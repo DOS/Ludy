@@ -256,6 +256,7 @@ const MEMBER_VY_READS = new Map<string, (member: string) => string>([
   ['ludy_hr.payroll_run', () => 'false'], // HR, as above.
   ['ludy_hr.payslip_email_delivery', () => 'false'], // HR, as above.
   ['ludy_hr.payslip_receipt', () => 'false'], // HR, as above.
+  ['ludy_hr.pit_finalization_item', () => 'false'], // HR, as above (#6742, closed by member_vy_sealed_closed).
   ['ludy_hr.policy_acknowledgement', () => 'false'], // HR, as above.
   ['ludy_hr.probation_review', () => 'false'], // HR, as above.
   ['ludy_hr.pulse_survey', () => 'false'], // HR, as above.
@@ -468,6 +469,7 @@ const AUTHOR_ONLY = new Map<string, string>([
   ['ludy_hr.payroll_run', 'false'],
   ['ludy_hr.payslip_email_delivery', 'false'],
   ['ludy_hr.payslip_receipt', 'false'],
+  ['ludy_hr.pit_finalization_item', 'false'],
   ['ludy_hr.policy_acknowledgement', 'false'],
   ['ludy_hr.probation_review', 'false'],
   ['ludy_hr.pulse_survey', 'false'],
@@ -3545,6 +3547,22 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
           employee_id: employee,
           letter_kind: 'employment_verification',
           status: 'pending',
+        },
+      };
+    },
+  },
+  // #6742 (Stage 13C, S13-3): annual PIT finalization checklist & 08/UQ-QTT-TNCN authorization items (owner/admin and linked member own attestation in a user context; system, agent, MCP, and member_vy contexts read and write none).
+  'ludy_hr.pit_finalization_item': {
+    update: { set: 'updated_at = updated_at' },
+    make: (o) => {
+      const employee = randomUUID();
+      return {
+        setup: [{ table: 'ludy_hr.payroll_employee', values: { org_id: o.id, id: employee, display_name: 'RLS matrix' } }],
+        row: {
+          org_id: o.id,
+          id: randomUUID(),
+          tax_year: 2026,
+          employee_id: employee,
         },
       };
     },

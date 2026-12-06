@@ -16,6 +16,7 @@ import { Label } from '@ludy/ui/components/label';
 import { NativeSelect, NativeSelectOption } from '@ludy/ui/components/native-select';
 import { TableCell, TableRow } from '@ludy/ui/components/table';
 import { StepUpPrompt } from '../components/two-factor.tsx';
+import { HrPitFinalizationPanel } from '../components/hr-pit-finalization-panel.tsx';
 import { DataTable, ErrorText, PageHeader } from '../components/ui.tsx';
 import { useFormat } from '../i18n/provider.tsx';
 import { apiFetch, client, clientForOrg, errorMessage, getCurrentOrg, isStepUpRequired } from '../lib/api.ts';
@@ -484,6 +485,7 @@ export function HrDeclarationsContent({ orgSlug }: { orgSlug: string }) {
           </section>
         </article>
       )}
+      <HrPitFinalizationPanel orgSlug={orgSlug} initialYear={Number(year) || undefined} />
     </>
   );
 }
