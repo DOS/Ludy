@@ -24658,6 +24658,7 @@ export const en = {
       VAT_OFFSET_ZERO: 'At the end of this period account 133 or 3331 has no balance to offset.',
       VAT_OFFSET_EXISTS: 'An offset entry for the VAT of this period already stands and has not been reversed. Reverse it before proposing again.',
       VAT_OFFSET_LATER_EXISTS: 'An offset entry for the VAT of a later period already stands and has not been reversed. Reverse it before offsetting this period.',
+      VAT_OFFSET_REVERSAL_LATE: 'The offset entry of this period was reversed by an entry dated after the period end, so the books at the period end still hold it and this proposal cannot make it again. Make a general journal voucher by hand (a reversal cannot be reversed); next time date the reversal on or before the period end.',
       VAT_OFFSET_KEY_RESERVED: 'The [vat-offset:period] tag is made only by the VAT offset proposal. Use that proposal instead of typing the tag.',
       VAT_OFFSET_PENDING: 'A proposal to offset the VAT of this period is waiting for approval. Approve or reject it first.',
       VAT_OFFSET_STALE: 'The balances of 133 and 3331 at the end of the period changed after the proposal was created; reject this proposal and propose it again.',

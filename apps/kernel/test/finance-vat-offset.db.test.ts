@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // The period-end offset of the input VAT against the output VAT on PostgreSQL 17 (#6766 step 2): Dr 3331 / Cr 133 for the smaller of the two balances at the period's last day, asked for through the journal
 // voucher proposal with {vatOffset: {period}}. A month or a quarter; refused before the period ends, before its return is filed (and after the mark is withdrawn), and when a side has nothing; 33312 and entries
-// after the period are left out; one standing or pending offset per entity and period, allowed again after a reversal (whatever its date); a balance that moved since the request is refused at approval, and a
+// after the period are left out; one standing or pending offset per entity and period, allowed again after a reversal dated on or before the period end (a later-dated reversal is refused for good); a balance that moved since the request is refused at approval, and a
 // hand-made voucher carrying the tag is refused when asked for; sub-accounts are read with their parents; another org cannot ask. Nothing posts until a person approves.
 // Set LUDY_TEST_ADMIN_URL (or CROVE_TEST_ADMIN_URL) to a superuser URL; each run makes its own database.
 import { randomUUID } from 'node:crypto';
@@ -324,7 +324,7 @@ suite('period-end VAT offset (#6766)', () => {
     expect((await detail(again.proposalId)).journalVoucher.total).toBe('50000');
   });
 
-  it('counts a reversal of the offset with the offset whatever its date, so the offset can be asked for again', async () => {
+  it('refuses to offer the offset again when it was reversed by an entry dated after the period end', async () => {
     await vatEntry(entities.laterReversal, '2025-09-05', '1331', 'debit', 100000);
     await vatEntry(entities.laterReversal, '2025-09-10', '3331', 'credit', 100000);
     await markFiled(entities.laterReversal, '2025-09');
@@ -336,14 +336,8 @@ suite('period-end VAT offset (#6766)', () => {
       { actor: asUser(member), orgId, idempotencyKey: randomUUID() },
     );
     await approve(revReq.proposalId);
-    // The reversal is dated in October, after the period: the books through 30 September are still as if the offset were never made.
-    const again = await askOffset(entities.laterReversal, '2025-09');
-    const d = await detail(again.proposalId);
-    expect(d.journalVoucher.total).toBe('100000');
-    expect(d.journalVoucher.lines).toEqual([
-      { account: '3331', party: null, debit: '100000', credit: '0' },
-      { account: '1331', party: null, debit: '0', credit: '100000' },
-    ]);
+    // The reversal is dated in October: the books at 30 September still hold the offset, and a second one would sit beside it in every dated report until 15 October. Refused for good, with the way out in the message.
+    await expect(askOffset(entities.laterReversal, '2025-09')).rejects.toMatchObject({ code: 'VAT_OFFSET_REVERSAL_LATE' });
   });
 
   it("does not let a late reversal of an earlier period's offset change the balances of a later period", async () => {

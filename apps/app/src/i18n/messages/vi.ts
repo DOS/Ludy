@@ -24662,6 +24662,7 @@ export const vi = {
       VAT_OFFSET_ZERO: 'Tại cuối kỳ này, tài khoản 133 hoặc 3331 không có số dư để bù trừ.',
       VAT_OFFSET_EXISTS: 'Đã có bút toán bù trừ thuế GTGT của kỳ này chưa đảo. Hãy đảo bút toán đó trước khi lập lại.',
       VAT_OFFSET_LATER_EXISTS: 'Đã có bút toán bù trừ thuế GTGT của một kỳ sau chưa đảo. Hãy đảo bút toán đó trước khi bù trừ kỳ này.',
+      VAT_OFFSET_REVERSAL_LATE: 'Bút toán bù trừ thuế GTGT của kỳ này đã bị đảo bằng bút toán ghi sau ngày cuối kỳ, nên sổ cuối kỳ vẫn còn bút toán đó và không lập lại bằng đề xuất này được. Hãy lập phiếu kế toán tay (một bút toán đảo không đảo lại được); lần sau hãy ghi ngày đảo không muộn hơn ngày cuối kỳ.',
       VAT_OFFSET_KEY_RESERVED: 'Nhãn [vat-offset:kỳ] chỉ do đề xuất bù trừ thuế GTGT tạo ra. Hãy dùng đề xuất đó thay vì tự gõ nhãn.',
       VAT_OFFSET_PENDING: 'Đã có đề xuất bù trừ thuế GTGT của kỳ này đang chờ duyệt. Hãy duyệt hoặc từ chối đề xuất đó trước.',
       VAT_OFFSET_STALE: 'Số dư 133 và 3331 cuối kỳ đã thay đổi từ khi lập đề xuất; hãy từ chối đề xuất này và lập lại.',

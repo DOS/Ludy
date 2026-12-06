@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // The period-end offset of the input VAT against the output VAT (#6766 step 2), as pure functions. At the end of a VAT period the input VAT the return deducts is set against the output VAT payable: Dr 3331 / Cr 133,
 // for the smaller of the two balances, so what is left on one account is what the return says is still to pay or still to carry.
-// The balances are each account's own through the period's last day, as the trial balance reads them (every entry and reversal; a reversal of an offset counts with the offset it undoes, whatever its date). Only a
+// The balances are each account's own through the period's last day, as the trial balance reads them (every entry and reversal dated on or before it). Only a
 // balance on its normal side counts: the input accounts (133 and everything under it) on the debit side, the output accounts (3331 and everything under it, never 33312, the VAT on imported goods, which is paid on its
 // own) on the credit side. The credit lines are spread over the input accounts and the debit lines over the output accounts in a fixed order, each up to its own balance, so no account is taken below zero. (decimal.js says a
 // zero is positive, so every test of "above zero" here is greaterThan(0), never isPositive().)
