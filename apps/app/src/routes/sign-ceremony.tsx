@@ -1916,13 +1916,33 @@ export function SignCeremonyReadyView(props: SignCeremonyReadyViewProps) {
     () => visibleFields.filter((field) => !isFieldComplete(field, answers[field.id], logicEval)),
     [visibleFields, answers, logicEval],
   );
+  const totalRequiredCount = useMemo(
+    () => visibleFields.filter((field) => field.required).length,
+    [visibleFields],
+  );
+  const completedRequiredCount = Math.max(0, totalRequiredCount - incompleteRequired.length);
+  const progressPercent =
+    totalRequiredCount > 0 ? Math.min(100, Math.round((completedRequiredCount / totalRequiredCount) * 100)) : 100;
+  const consentCardRef = useRef<HTMLDivElement | null>(null);
+
+  const handleMobileFinishClick = () => {
+    if (props.canSubmit && props.consentChecked) {
+      props.onSubmit();
+      return;
+    }
+    consentCardRef.current?.scrollIntoView?.({ behavior: 'smooth', block: 'center' });
+    document.getElementById('ceremony-consent-input')?.focus();
+  };
 
   return (
-    <div className="space-y-4" data-testid="sign-ceremony-ready">
-      <div className="sticky top-2 z-30 flex flex-wrap items-center justify-between gap-2 rounded-lg border bg-card/95 px-3 py-2.5">
+    <div
+      className={cn('space-y-4', !isApproverCeremony ? 'pb-28 sm:pb-8' : '')}
+      data-testid="sign-ceremony-ready"
+    >
+      <div className="sticky top-2 z-30 flex flex-wrap items-center justify-between gap-2 rounded-lg border bg-card/95 px-2.5 py-2 sm:px-3 sm:py-2.5">
         <div className="min-w-0 flex-1">
-          <div className="flex flex-wrap items-center gap-2">
-            <h1 className="min-w-0 truncate text-base font-semibold text-foreground">{viewState.title}</h1>
+          <div className="flex flex-wrap items-center gap-1.5 sm:gap-2">
+            <h1 className="min-w-0 truncate text-sm font-semibold text-foreground sm:text-base">{viewState.title}</h1>
             {isApproverCeremony ? (
               <Badge variant="brand" data-testid="ceremony-role-badge">
                 {t('approverBadge')}
@@ -1939,7 +1959,7 @@ export function SignCeremonyReadyView(props: SignCeremonyReadyViewProps) {
             </p>
           ) : null}
         </div>
-        <div className="flex flex-wrap items-center gap-2">
+        <div className="flex flex-wrap items-center gap-1.5 sm:gap-2">
           {viewState.commentsEnabled && !isInPerson && props.onCommentsOpenChange ? (
             <CeremonyCommentsTrigger
               count={(viewState.comments ?? []).length}
@@ -1969,7 +1989,7 @@ export function SignCeremonyReadyView(props: SignCeremonyReadyViewProps) {
               <Button
                 type="button"
                 size="sm"
-                className="min-h-11"
+                className={cn('min-h-11', !isApproverCeremony ? 'hidden sm:inline-flex' : '')}
                 onClick={props.onJumpToNext}
                 data-testid="ceremony-jump-next"
               >
@@ -1977,7 +1997,9 @@ export function SignCeremonyReadyView(props: SignCeremonyReadyViewProps) {
               </Button>
             </>
           ) : visibleFields.length > 0 || !isApproverCeremony ? (
-            <Badge variant="success">{t('allDoneBadge')}</Badge>
+            <Badge variant="success">
+              {t('allDoneBadge')}
+            </Badge>
           ) : null}
         </div>
       </div>
@@ -2081,7 +2103,7 @@ export function SignCeremonyReadyView(props: SignCeremonyReadyViewProps) {
                       height: `${field.hNorm * 100}%`,
                     }}
                     className={cn(
-                      'pointer-events-auto absolute flex items-center justify-center rounded border-2 p-1 text-xs font-medium',
+                      'pointer-events-auto absolute flex items-center justify-center rounded border-2 p-1 text-xs font-medium focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-1',
                       filled ? 'border-success bg-success/10 text-success' : 'border-primary bg-primary/10 text-primary',
                     )}
                   >
@@ -2455,8 +2477,9 @@ export function SignCeremonyReadyView(props: SignCeremonyReadyViewProps) {
         </Card>
       ) : null}
 
-      <Card>
-        <CardContent className="space-y-4 p-4">
+      <div ref={consentCardRef}>
+        <Card>
+          <CardContent className="space-y-4 p-4">
           {packetDocuments.length > 1 ? (
             <p className="text-xs text-muted-foreground" data-testid="ceremony-multi-doc-consent-note">
               {tPacket('singleConsentAllDocsNotice', { count: String(packetDocuments.length) })}
@@ -2524,6 +2547,66 @@ export function SignCeremonyReadyView(props: SignCeremonyReadyViewProps) {
           </div>
         </CardContent>
       </Card>
+      </div>
+
+      {!isApproverCeremony ? (
+        <div
+          className="fixed inset-x-0 bottom-0 z-40 border-t border-border bg-card/95 px-3 py-2.5 backdrop-blur sm:hidden"
+          data-testid="ceremony-mobile-dock"
+        >
+          <div className="mx-auto flex max-w-lg flex-col gap-2">
+            <div className="flex items-center justify-between gap-2 text-xs">
+              <span className="font-medium text-foreground" data-testid="ceremony-mobile-counter">
+                {t('mobileDockCounter', {
+                  completed: String(completedRequiredCount),
+                  total: String(totalRequiredCount),
+                })}
+              </span>
+              <span className="text-muted-foreground tabular-nums">{progressPercent}%</span>
+            </div>
+            <div
+              role="progressbar"
+              aria-valuenow={completedRequiredCount}
+              aria-valuemin={0}
+              aria-valuemax={Math.max(1, totalRequiredCount)}
+              aria-label={t('mobileDockProgressAria', {
+                completed: String(completedRequiredCount),
+                total: String(totalRequiredCount),
+              })}
+              className="h-1.5 w-full overflow-hidden rounded-full bg-muted"
+              data-testid="ceremony-mobile-progress"
+            >
+              <div
+                className="h-full rounded-full bg-primary transition-all"
+                style={{ width: `${progressPercent}%` }}
+              />
+            </div>
+            {incompleteRequired.length > 0 ? (
+              <Button
+                type="button"
+                className="min-h-11 w-full"
+                onClick={props.onJumpToNext}
+                data-testid="ceremony-mobile-next-btn"
+              >
+                {t('mobileDockNextField', { count: String(incompleteRequired.length) })}
+              </Button>
+            ) : (
+              <Button
+                type="button"
+                className={cn('min-h-11 w-full', submitCtaBrand.className)}
+                style={submitCtaBrand.style}
+                {...(submitCtaBrand['data-sign-branded-cta'] ? { 'data-sign-branded-cta': submitCtaBrand['data-sign-branded-cta'] } : {})}
+                loading={props.submitting}
+                disabled={props.submitting}
+                onClick={handleMobileFinishClick}
+                data-testid="ceremony-mobile-finish-btn"
+              >
+                {t('submitButton')}
+              </Button>
+            )}
+          </div>
+        </div>
+      ) : null}
 
       {!isApproverCeremony ? (
         (() => {

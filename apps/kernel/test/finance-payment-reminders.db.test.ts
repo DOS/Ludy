@@ -10,7 +10,7 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { createDb, createPool, type Db } from '@ludy/db';
 import { migrate, setRolePasswords } from '@ludy/db/migrate';
 import { createOrg, kernelCommands, kernelQueries, upsertIdentity } from '@ludy/kernel';
-import { vietnamToday, type CustomerCollectionList, type PaymentReminderDraft, type PaymentReminderList, type PaymentReminderSent } from '@ludy/kernel-contract';
+import { normalizeStatementAmount, vietnamToday, type BankLineVoucher, type BankStatementRow, type CustomerCollectionList, type PaymentReminderDraft, type PaymentReminderList, type PaymentReminderSent } from '@ludy/kernel-contract';
 import { Runtime } from '@ludy/kernel-runtime';
 import { addDays, financeCommands, financeQueries, paymentReminderSource, renderPaymentReminderMail, zPaymentReminderMail } from '@ludy/mod-finance';
 import { TEST_MANIFESTS } from './manifests.ts';
@@ -287,6 +287,91 @@ suite('customer payment reminders (#2488)', () => {
     // The list now shows the reminder.
     const row = (await list(o)).customers.find((x) => x.partyId === p);
     expect(row?.lastReminder).toMatchObject({ level: 2 });
+  });
+
+  it('gives the draft a transfer note that the mail prints with the chosen account, and no note without one (#6709)', async () => {
+    const o = await org();
+    const p = await customer(o, 'Công ty Ghi Chú', 'gc@ghichu.test');
+    await sale(o, p, '31', dated(12), '1800000');
+    await admin((c) => c.query(`INSERT INTO ludy_finance.bank_account_number (org_id, legal_entity_id, bank_account, account_number) VALUES ($1, $2, '112', '5544332211')`, [o.orgId, o.entity]));
+    const d = await draft(o, p);
+    expect(d.memo).toMatch(/^LN[A-HJ-NP-Z2-9]{8}$/);
+    // The same customer, level and day give the same note; nothing of the customer, the amount or a name is in it.
+    expect((await draft(o, p)).memo).toBe(d.memo);
+    expect(d.memo).not.toMatch(/[01IO]/);
+    // The QR is off while the account has no bank recorded, and the draft says which bank code the account has (none here).
+    expect(d.payTo[0]?.qr ?? null).toBeNull();
+    // With the account chosen, the mail carries the note and prints it after the account; without it, neither.
+    const withAccount = await execute<PaymentReminderSent>(o, 'finance.payment_reminder.send', sendInput(d), o.member);
+    const [first] = await mails(o, p);
+    expect(first?.id).toBe(withAccount.messageId);
+    const payload = zPaymentReminderMail.parse(first?.payload);
+    expect(payload.memo).toBe(d.memo);
+    const text = renderPaymentReminderMail(first?.payload, { replyTo: null }).text;
+    expect(text).toContain(`Nội dung chuyển khoản: ${d.memo}`);
+    expect(text.indexOf('Số tài khoản: 5544332211')).toBeLessThan(text.indexOf('Nội dung chuyển khoản'));
+    // No attachment and no word about a code: the account has no bank, and no bank of the list has a verified BIN yet.
+    expect(payload.qr).toBeUndefined();
+    expect(renderPaymentReminderMail(first?.payload, { replyTo: null }).attachments).toBeUndefined();
+    const p2 = await customer(o, 'Công ty Không Tài Khoản', 'kt2@khongtk.test');
+    await sale(o, p2, '32', dated(12), '700000');
+    const d2 = await draft(o, p2);
+    expect(d2.memo).not.toBe(d.memo);
+    await execute<PaymentReminderSent>(o, 'finance.payment_reminder.send', sendInput(d2, { payToId: null }), o.member);
+    const [second] = await mails(o, p2);
+    expect(zPaymentReminderMail.parse(second?.payload).memo).toBeUndefined();
+    expect(renderPaymentReminderMail(second?.payload, { replyTo: null }).text).not.toContain('Nội dung chuyển khoản');
+  });
+
+  it('keeps the QR off for an account whose bank is recorded while no bank has a verified BIN, and still sends the note (#6709)', async () => {
+    const o = await org();
+    const p = await customer(o, 'Công ty Có Ngân Hàng', 'cnh@cunganhang.test');
+    await sale(o, p, '35', dated(12), '1900000');
+    await admin((c) => c.query(`INSERT INTO ludy_finance.bank_account_number (org_id, legal_entity_id, bank_account, account_number, bank_code) VALUES ($1, $2, '112', '7766554433', 'VCB')`, [o.orgId, o.entity]));
+    const d = await draft(o, p);
+    expect(d.payTo[0]).toMatchObject({ number: '7766554433' });
+    expect(d.payTo[0]?.qr ?? null).toBeNull();
+    await execute<PaymentReminderSent>(o, 'finance.payment_reminder.send', sendInput(d), o.member);
+    const [mail] = await mails(o, p);
+    const payload = zPaymentReminderMail.parse(mail?.payload);
+    expect(payload.memo).toBe(d.memo);
+    expect(payload.qr).toBeUndefined();
+    const rendered = renderPaymentReminderMail(mail?.payload, { replyTo: null });
+    expect(rendered.attachments).toBeUndefined();
+    expect(rendered.text).not.toContain('QR');
+  });
+
+  it('recognises the transfer note of a sent reminder on a statement line as the strongest reason, however the bank writes it, and no other code (#6709)', async () => {
+    const o = await org();
+    const p = await customer(o, 'Công ty Nhận Mã', 'nm@nhanma.test');
+    const other = await customer(o, 'Công ty Mã Khác', 'mk@makhac.test');
+    await sale(o, p, '41', dated(16), '2500000');
+    await sale(o, other, '42', dated(16), '2500000');
+    await admin((c) => c.query(`INSERT INTO ludy_finance.bank_account_number (org_id, legal_entity_id, bank_account, account_number) VALUES ($1, $2, '112', '1100220033')`, [o.orgId, o.entity]));
+    const d = await draft(o, p);
+    await execute<PaymentReminderSent>(o, 'finance.payment_reminder.send', sendInput(d), o.member);
+    // The same note as a bank writes it: lower case, a space and a dash inside, text around it.
+    const spaced = `${d.memo.slice(0, 4)} ${d.memo.slice(4, 8)}-${d.memo.slice(8)}`.toLowerCase();
+    const day = TODAY.split('-').reverse().join('/');
+    let rowNo = 1;
+    const row = (reference: string, description: string): BankStatementRow => ({ rowNo: rowNo++, date: day, description, moneyIn: normalizeStatementAmount('2.500.000'), moneyOut: '', balance: '', reference });
+    await execute(
+      o,
+      'finance.bank.import',
+      {
+        bankAccount: '1121',
+        filename: 'sao-ke-ma-nhac.xlsx',
+        rows: [row('R1', `CT DEN:${spaced} FT123`), row('R2', 'CK THANH TOAN HD'), row('R3', 'CT DEN:LNAAAAAAAA FT999')],
+      },
+      o.member,
+    );
+    const lineOf = async (reference: string) =>
+      (await admin(async (c) => (await c.query<{ id: string }>('SELECT id FROM ludy_finance.bank_line WHERE org_id = $1 AND bank_ref = $2', [o.orgId, reference])).rows))[0]?.id as string;
+    const suggest = async (reference: string) => (await query<BankLineVoucher>(o, 'finance.bank.line_voucher', { bankLineId: await lineOf(reference) }, o.member)).suggested;
+    expect(await suggest('R1')).toMatchObject({ reason: 'reminder', party: { id: p } });
+    // No code in the text, or a code of the right shape that no reminder of the org carries: the code is no reason.
+    expect(await suggest('R2')).toBeNull();
+    expect(await suggest('R3')).toBeNull();
   });
 
   it('asks to confirm a second reminder of the same level within three days, and sends it when confirmed', async () => {

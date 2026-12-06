@@ -51,6 +51,11 @@ type TenantMailRatchetEntry = {
 
 // Explicit closure decisions for every tenant-readable mail/inbound/digest table across all non-system schemas.
 const TENANT_READABLE_MAIL_RATCHET: Record<string, TenantMailRatchetEntry> = {
+  'ludy_hr.candidate_email_delivery': {
+    mcp: 'mcp_sealed_closed',
+    memberVy: 'member_vy_sealed_closed',
+    reason: 'Stage 12C candidate recruiting email delivery log (#6672): closed to all mcp_* kinds by mcp_sealed_closed and to member_vy by member_vy_sealed_closed, with agent_write_guard and revoked DELETE.',
+  },
   'ludy_hr.payslip_email_delivery': {
     mcp: 'mcp_sealed_closed',
     memberVy: 'member_vy_sealed_closed',
@@ -99,14 +104,7 @@ const TENANT_READABLE_MAIL_RATCHET: Record<string, TenantMailRatchetEntry> = {
 // Step 0 pre-registrations (docs/security/invariant-suite.md): tables expected in upcoming migrations so
 // `Invariant suite (from base)` stays green while Step 2 lands, then promote into TENANT_READABLE_MAIL_RATCHET.
 // Every entry must cite an issue (#NNN) in `reason` and carry a YYYY-MM-DD `expires` date (expired entries fail CI).
-const PENDING_TENANT_READABLE_MAIL_RATCHET: Record<string, TenantMailRatchetEntry & { readonly expires: string }> = {
-  'ludy_hr.candidate_email_delivery': {
-    mcp: 'mcp_sealed_closed',
-    memberVy: 'member_vy_sealed_closed',
-    reason: 'Stage 12C candidate recruiting email delivery log (#6672): closed to all mcp_* kinds by mcp_sealed_closed and to member_vy by member_vy_sealed_closed, with agent_write_guard and revoked DELETE.',
-    expires: '2026-12-31',
-  },
-};
+const PENDING_TENANT_READABLE_MAIL_RATCHET: Record<string, TenantMailRatchetEntry & { readonly expires: string }> = {};
 
 // Definer-only mail/inbound machinery tables where ludy_tenant and PUBLIC must hold zero table privileges.
 const INTERNAL_MAIL_RATCHET: Record<string, string> = {

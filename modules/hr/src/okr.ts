@@ -11,6 +11,7 @@ import {
   tableWrite,
   vietnamToday,
   zHrOkrAiStatusAsk,
+  zHrOkrAlignmentOptionsAsk,
   zHrOkrDraftAudit,
   zHrOkrDraftCheckinAsk,
   zHrOkrKeyResultAdd,
@@ -24,6 +25,9 @@ import {
   zHrOkrProjectOptionsAsk,
   zHrOkrProjectTasksAsk,
   zHrOkrTreeAsk,
+  type HrOkrAlignmentKeyResult,
+  type HrOkrAlignmentObjective,
+  type HrOkrAlignmentOptionsResult,
   type HrOkrDraftReadResult,
   type HrOkrKeyResultMutationResult,
   type HrOkrKeyResultRemoveResult,
@@ -366,6 +370,105 @@ function assertValidTargetValue(metricType: HrOkrMetricType, targetValue: string
     throw new DomainError('HR_OKR_TARGET_POSITIVE', 422, 'Giá trị mục tiêu phải lớn hơn 0');
   }
 }
+
+export const hrOkrAlignmentOptions = defineQuery({
+  name: 'hr.okr.alignment_options',
+  input: zHrOkrAlignmentOptionsAsk,
+  access: STAFF_ROLES,
+  handler: async (ctx, input): Promise<HrOkrAlignmentOptionsResult> => {
+    userOf(ctx.actor);
+    const hasObjectiveFilter = input.objectiveIds !== undefined;
+    const hasKeyResultFilter = input.keyResultIds !== undefined;
+    if (
+      (hasObjectiveFilter && input.objectiveIds!.length === 0 && !hasKeyResultFilter) ||
+      (hasKeyResultFilter && input.keyResultIds!.length === 0 && !hasObjectiveFilter) ||
+      (hasObjectiveFilter && hasKeyResultFilter && input.objectiveIds!.length === 0 && input.keyResultIds!.length === 0)
+    ) {
+      return { available: true, objectives: [] };
+    }
+
+    const wantedObjectiveIds = new Set<string>(input.objectiveIds ?? []);
+    if (input.keyResultIds && input.keyResultIds.length > 0) {
+      const matchedKrParents = await ctx.trx
+        .selectFrom('ludy_hr.okr_key_result')
+        .select('objective_id')
+        .where('org_id', '=', ctx.orgId)
+        .where('id', 'in', [...input.keyResultIds])
+        .execute();
+      for (const row of matchedKrParents) {
+        wantedObjectiveIds.add(row.objective_id);
+      }
+      if (wantedObjectiveIds.size === 0) {
+        return { available: true, objectives: [] };
+      }
+    }
+
+    let objQuery = ctx.trx
+      .selectFrom('ludy_hr.okr_objective')
+      .select(['id', 'title', 'quarter', 'scope', 'status'])
+      .where('org_id', '=', ctx.orgId);
+
+    if (wantedObjectiveIds.size > 0) {
+      objQuery = objQuery.where('id', 'in', Array.from(wantedObjectiveIds));
+    }
+    if (!input.includeArchived) {
+      objQuery = objQuery.where('status', '<>', 'archived');
+    }
+    if (input.quarter) {
+      objQuery = objQuery.where('quarter', '=', input.quarter);
+    }
+
+    const objectiveRows = await objQuery
+      .orderBy('quarter', 'desc')
+      .orderBy(sql`CASE scope WHEN 'company' THEN 0 WHEN 'department' THEN 1 ELSE 2 END`, 'asc')
+      .orderBy('created_at', 'asc')
+      .limit(200)
+      .execute();
+
+    if (objectiveRows.length === 0) {
+      return { available: true, objectives: [] };
+    }
+
+    const objectiveIds = objectiveRows.map((o) => o.id);
+    const krRows = await ctx.trx
+      .selectFrom('ludy_hr.okr_key_result')
+      .select(['id', 'objective_id', 'title', 'progress_pct', 'target_value', 'current_value', 'unit'])
+      .where('org_id', '=', ctx.orgId)
+      .where('objective_id', 'in', objectiveIds)
+      .orderBy('created_at', 'asc')
+      .execute();
+
+    const krsByObjective = new Map<string, HrOkrAlignmentKeyResult[]>();
+    for (const kr of krRows) {
+      const list = krsByObjective.get(kr.objective_id) ?? [];
+      list.push({
+        id: kr.id,
+        objectiveId: kr.objective_id,
+        title: kr.title,
+        progressPct: formatOkrDecimal(money(kr.progress_pct)),
+        targetValue: formatOkrDecimal(money(kr.target_value)),
+        currentValue: formatOkrDecimal(money(kr.current_value)),
+        unit: kr.unit,
+      });
+      krsByObjective.set(kr.objective_id, list);
+    }
+
+    const objectives: HrOkrAlignmentObjective[] = objectiveRows.map((obj) => {
+      const keyResults = krsByObjective.get(obj.id) ?? [];
+      return {
+        id: obj.id,
+        title: obj.title,
+        quarter: obj.quarter,
+        scope: obj.scope,
+        status: obj.status,
+        progressPct: computeObjectiveProgressPct(keyResults),
+        keyResults,
+      };
+    });
+
+    return { available: true, objectives };
+  },
+});
 
 export const hrOkrTree = defineQuery({
   name: 'hr.okr.tree',
@@ -1406,7 +1509,7 @@ export const hrOkrDraftAudit = defineCommand({
   },
 });
 
-export const hrOkrQueries = [hrOkrTree, hrOkrProjectOptions, hrOkrProjectTasks, hrOkrDraftRead, hrOkrAiStatus];
+export const hrOkrQueries = [hrOkrTree, hrOkrAlignmentOptions, hrOkrProjectOptions, hrOkrProjectTasks, hrOkrDraftRead, hrOkrAiStatus];
 export const hrOkrCommands = [
   hrOkrObjectiveCreate,
   hrOkrObjectiveUpdate,

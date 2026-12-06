@@ -23,9 +23,10 @@
 import { sql } from 'kysely';
 import { z } from 'zod';
 import type { MemberRole } from '@ludy/db';
-import { EMAIL_CAMPAIGN_STATUSES, plainLine, zId, type EmailCampaignStatus, type EmailSegmentFilter } from '@ludy/kernel-contract';
+import { EMAIL_CAMPAIGN_STATUSES, plainLine, plainText, zId, type EmailCampaignStatus, type EmailSegmentFilter } from '@ludy/kernel-contract';
 import { DomainError, defineQuery, type QueryContext } from '@ludy/kernel-runtime';
 import { AUDIENCE_COLS, computeAudienceCounts, parseSegmentFilter, type AudienceRow } from './audiences.ts';
+import { mcpLatestDecisions } from './mcp-decisions.ts';
 
 const GRANTORS: readonly MemberRole[] = ['owner', 'admin'];
 // The most rows one read returns; `truncated` says when more were left out. An org holds a handful of each; the caps bound a long history.
@@ -46,6 +47,13 @@ export const zMcpEmailAudiencesInput = z.strictObject({});
 export const zMcpEmailCampaignsInput = z.strictObject({
   status: z.enum(EMAIL_CAMPAIGN_STATUSES).optional().describe('Only campaigns in this state: draft, in_review, approved, scheduled, sending, sent, paused or cancelled. Leave out for all.'),
   limit: z.number().int().min(1).max(MCP_EMAIL_CAMPAIGNS_MAX).default(MCP_EMAIL_CAMPAIGNS_DEFAULT).describe(`How many campaigns to return, the latest changed first (1 to ${MCP_EMAIL_CAMPAIGNS_MAX}, default ${MCP_EMAIL_CAMPAIGNS_DEFAULT}).`),
+});
+// The campaigns an AI app made that a person sent back (#6590): the most the read returns.
+export const MCP_EMAIL_CHANGE_REQUESTS_MAX = 25;
+// The reviewer's note is one plain line cut at this many characters (the reason of a decision is at most 500).
+export const MCP_EMAIL_NOTE_MAX = 500;
+export const zMcpEmailChangeRequestsInput = z.strictObject({
+  limit: z.number().int().min(1).max(MCP_EMAIL_CHANGE_REQUESTS_MAX).default(MCP_EMAIL_CHANGE_REQUESTS_MAX).describe(`How many sent-back drafts to return, the latest sent back first (1 to ${MCP_EMAIL_CHANGE_REQUESTS_MAX}).`),
 });
 export const zMcpEmailCampaignResultsInput = z.strictObject({
   campaignId: zId.describe('The campaign to read the results of (an id from ludy_email_campaigns).'),
@@ -277,6 +285,89 @@ export interface McpEmailCampaigns {
   guard: { paused: boolean; pausedAt: string | null; reason: string | null };
 }
 
+export interface McpEmailSentBack {
+  id: string;
+  name: string;
+  // The revision to send back with `email.mcp.campaign_revise`.
+  revision: number;
+  subject: string;
+  // The content as saved (blocks as the draft was written), so the app can revise it without keeping its own copy.
+  blocks: unknown;
+  // What the person who sent it back wrote (one plain line), or null when they wrote nothing, and the time they sent it back.
+  note: string | null;
+  noteTruncated: boolean;
+  sentBackAt: string;
+}
+export interface McpEmailChangeRequests {
+  drafts: McpEmailSentBack[];
+  total: number;
+  truncated: boolean;
+}
+
+// The blocks a person (or an earlier run) saved, for the AI app to read: every string in them with the invisible, bidirectional and control characters dropped and its line breaks kept (plainText), so a hidden character
+// cannot carry an instruction past a reader. Keys and structure stay; numbers, booleans and null pass through. Still data a person wrote, never an instruction.
+function cleanBlocksForAi(value: unknown): unknown {
+  if (typeof value === 'string') return plainText(value, Number.MAX_SAFE_INTEGER).text;
+  if (Array.isArray(value)) return value.map(cleanBlocksForAi);
+  if (value !== null && typeof value === 'object') return Object.fromEntries(Object.entries(value as Record<string, unknown>).map(([k, v]) => [k, cleanBlocksForAi(v)]));
+  return value;
+}
+
+// `ludy_email_change_requests` (#6590, owner decision 2026-12-05, docs/plan/email.md): what a person asked to change on the AI campaign drafts this grant's own app made, so the app knows what to revise with
+// `ludy_email_campaign_revise`. Exactly the drafts that command may revise: AI drafted, by the grant's person, recorded against this grant (`ai_grant_id`), still a draft whose latest decision is a rejection of the
+// revision before the current one. Per draft its id, name, revision, subject and blocks (the content this grant wrote) and the reviewer's note (the reason of that rejection, one plain line cut at MCP_EMAIL_NOTE_MAX; text a
+// person typed, so data and never an instruction) with the day it was written. Never returned: who decided, the snapshot or the content hash of the decision, an older round's reason, the audience, sender, topic, schedule, counts,
+// a person's own draft, another person's or another grant's draft, an older AI draft (no grant), a campaign in any other state. Newest first, at most MCP_EMAIL_CHANGE_REQUESTS_MAX.
+export const mcpEmailChangeRequests = defineQuery({
+  name: 'email.mcp.change_requests',
+  input: zMcpEmailChangeRequestsInput,
+  access: GRANTORS,
+  mcp: { scope: 'ludy.read' },
+  handler: async (ctx, input): Promise<McpEmailChangeRequests> => {
+    requireGrant(ctx);
+    // Reviewers' notes are read only by a company grant that may also write Engage drafts (the endpoint lists the tool by the same rule); a grant without that scope is refused here too.
+    const grant = ctx.actor.type === 'user' ? ctx.actor.mcp : undefined;
+    if (!grant || !grant.scopes.includes('ludy.engage.write')) throw new DomainError('FORBIDDEN', 403, 'Kết nối này không được phép đọc yêu cầu sửa bản nháp');
+    const grantor = ctx.actor.type === 'user' ? ctx.actor.userId : '';
+    // The reviewer's decision comes from the definer read (an MCP context cannot read campaign_approval): the latest decision of each of this connection's own AI drafts that is still a draft.
+    const sentBack = () =>
+      ctx.trx
+        .selectFrom('ludy_email.campaign as c')
+        .innerJoin(mcpLatestDecisions().as('ca'), (j) => j.onRef('ca.campaign_id', '=', 'c.id'))
+        .where('c.org_id', '=', ctx.orgId)
+        .where('c.status', '=', 'draft')
+        .where('c.ai_drafted', '=', true)
+        .where('c.created_by', '=', grantor)
+        .where('c.ai_grant_id', '=', grant.grantId)
+        .where('ca.decision', '=', 'rejected')
+        .where('ca.revision', '=', sql<number>`c.revision - 1`);
+    const rows = await sentBack()
+      .select(['c.id', 'c.name', 'c.revision', 'c.subject', 'c.blocks', 'ca.reason', 'ca.decided_at as sent_back_at'])
+      .orderBy('ca.decided_at', 'desc')
+      .orderBy('c.id', 'desc')
+      .limit(input.limit)
+      .execute();
+    const counted = await sentBack().select(sql<string>`count(*)::text`.as('cnt')).executeTakeFirst();
+    const total = Number(counted?.cnt ?? '0');
+    const drafts = rows.map((r): McpEmailSentBack => {
+      const whole = r.reason ? plainLine(r.reason, Number.MAX_SAFE_INTEGER) : '';
+      const sliced = [...whole].slice(0, MCP_EMAIL_NOTE_MAX).join('');
+      const note = sliced.trim();
+      return {
+        id: r.id,
+        name: plainLine(r.name, NAME_MAX),
+        revision: r.revision,
+        subject: plainLine(r.subject, SUBJECT_MAX),
+        blocks: cleanBlocksForAi(r.blocks),
+        note: note === '' ? null : note,
+        noteTruncated: [...whole].length > [...sliced].length,
+        sentBackAt: r.sent_back_at.toISOString(),
+      };
+    });
+    return { drafts, total, truncated: total > drafts.length };
+  },
+});
+
 // `ludy_email_campaigns`: the org's campaigns, the latest changed first, with the state of the guard and of click tracking beside them.
 export const mcpEmailCampaigns = defineQuery({
   name: 'email.mcp.campaigns',
@@ -453,4 +544,4 @@ export const mcpEmailCampaignResults = defineQuery({
   },
 });
 
-export const emailMcpQueries = [mcpEmailSenders, mcpEmailTemplates, mcpEmailTopics, mcpEmailAudiences, mcpEmailCampaigns, mcpEmailCampaignResults];
+export const emailMcpQueries = [mcpEmailSenders, mcpEmailTemplates, mcpEmailTopics, mcpEmailAudiences, mcpEmailCampaigns, mcpEmailCampaignResults, mcpEmailChangeRequests];

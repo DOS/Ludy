@@ -12,7 +12,6 @@ import { z } from 'zod';
 import {
   JOURNAL_VOUCHER_KIND,
   YEAR_CLOSING_COMMAND,
-  fiscalYearBounds,
   zYearClosingProposal,
   zYearClosingRequest,
   type YearClosingProposal,
@@ -24,14 +23,16 @@ import { stampBooks } from './books-stamp.ts';
 import { JOURNAL_VOUCHER_SOURCE, journalVoucherTitle, journalVoucherTotal } from './domain/journal-voucher.ts';
 import { closingDescription, closingLines, type AccountBalance, type ClosingLine } from './domain/year-closing.ts';
 import { readFiscalYearEndMonth } from './fiscal-year.ts';
+import { isClosed, yearEnd } from './year-closed.ts';
 import { postJournalVoucher } from './journal-voucher.ts';
 import { resolveLegalEntity } from './legal-entity.ts';
 import { latestRevision } from './source-entry.ts';
 import { databaseToday, dateLabel, periodLockedThrough } from './period-lock.ts';
 
-const REQUESTERS: readonly MemberRole[] = ['owner', 'admin', 'member'];
+// Moved to year-closed.ts (the CIT entry asks it too, and year-closing.ts imports the voucher this entry goes through); kept importable from here.
+export { isClosed };
 
-const yearEnd = (year: number, fiscalYearEndMonth = 12) => fiscalYearBounds(year, fiscalYearEndMonth).to;
+const REQUESTERS: readonly MemberRole[] = ['owner', 'admin', 'member'];
 
 // Each class 5 to 9 account's debits and credits through the fiscal year's last day, every entry and reversal included, so
 // what an earlier closing moved is already netted out. Of one legal entity (#1280: each entity closes its own books).
@@ -48,28 +49,6 @@ async function resultBalances(ctx: QueryContext, yearEndDate: string, legalEntit
     .groupBy('l.account_code')
     .execute();
   return rows.map((r) => ({ accountCode: r.account_code, debit: r.debit ?? '0', credit: r.credit ?? '0' }));
-}
-
-// Whether the fiscal year has a closing in force: a closing voucher whose entry has no reversal dated in the year. A reversal
-// dated later leaves the year's balances closed, so the year stays closed. Of one legal entity (#1280).
-export async function isClosed(ctx: QueryContext, year: number, legalEntityId: string, fiscalYearEndMonth?: number): Promise<boolean> {
-  const fyEndMonth = fiscalYearEndMonth ?? (await readFiscalYearEndMonth(ctx, legalEntityId));
-  const yearEndDate = yearEnd(year, fyEndMonth);
-  const row = await ctx.trx
-    .selectFrom('ludy_finance.journal_voucher as v')
-    .innerJoin('ludy_finance.journal_entry as e', (join) =>
-      join.onRef('e.org_id', '=', 'v.org_id').onRef('e.source_id', '=', 'v.id').on('e.source_type', '=', JOURNAL_VOUCHER_SOURCE).on('e.reverses_entry_id', 'is', null).on(latestRevision('e')),
-    )
-    .select('v.id')
-    .where('v.org_id', '=', ctx.orgId)
-    .where('v.legal_entity_id', '=', legalEntityId)
-    .where('v.closing_year', '=', year)
-    .where('v.voucher_date', '=', yearEndDate)
-    .where(({ not, exists, selectFrom }) =>
-      not(exists(selectFrom('ludy_finance.journal_entry as r').select(sql<number>`1`.as('one')).whereRef('r.org_id', '=', 'e.org_id').whereRef('r.reverses_entry_id', '=', 'e.id').where('r.entry_date', '<=', yearEndDate))),
-    )
-    .executeTakeFirst();
-  return row !== undefined;
 }
 
 // The closing of the fiscal year as a proposal payload, from the ledger as it reads now. Refuses a year with nothing to

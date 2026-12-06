@@ -130,6 +130,20 @@ export const zDealUpdate = z.strictObject({
 });
 export type DealUpdate = z.infer<typeof zDealUpdate>;
 
+// The edit a connected AI app may make to a deal it made itself (#6624, epic #3857): the title, the amount (a decimal string) and the expected close day, the fields it set when it opened the deal. Never the
+// customer, the owner or the stage (a stage change stays on the move). A field left out keeps its value; `expectedClose: null` clears the day.
+export const zMcpDealUpdate = z
+  .strictObject({
+    dealId: zId,
+    // The version the app read: a save by someone else in between refuses the edit.
+    version: z.number().int().min(1),
+    title: zTitle.optional(),
+    amount: zDealAmount.optional(),
+    expectedClose: zLocalDate.nullable().optional(),
+  })
+  .refine((v) => v.title !== undefined || v.amount !== undefined || v.expectedClose !== undefined, { message: 'name at least one of title, amount and expectedClose' });
+export type McpDealUpdate = z.infer<typeof zMcpDealUpdate>;
+
 // Moves a deal to a stage and a place in it: after `afterDealId`, before `beforeDealId`, or at the end of the stage when
 // neither is named. Won and Lost close the deal; a reason may go with Lost.
 export const zDealMove = z

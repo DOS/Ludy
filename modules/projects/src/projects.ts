@@ -51,8 +51,10 @@ import { DomainError, defineCommand, defineQuery } from '@ludy/kernel-runtime';
 import { isValidScheduleRange } from './domain/timeline.ts';
 import { projectsManifest } from './manifest.ts';
 import { loadColumnsForProjects, loadProjectColumns, placeProjectTaskBetween, resolveTaskColumnId, type ProjectOrderRow } from './columns.ts';
+import { buildCustomFieldBoardPredicates, loadProjectCustomFields, loadTaskCustomFieldValuesMap } from './custom-fields.ts';
 import { loadActiveCycleView, loadCycle } from './cycles.ts';
 import { allocateProjectTaskNumber } from './github.ts';
+import { loadProjectAlignedGoalsSummary, readProjectsGoalsEnabled } from './goals.ts';
 import { loadIssueTemplateForTaskCreate, loadProjectIssueTemplates } from './issue-templates.ts';
 import { loadProjectLabels, loadTaskLabelsMap, syncTaskLabels, validateProjectLabelIds } from './labels.ts';
 import { loadProjectMilestones, validateProjectMilestone } from './milestones.ts';
@@ -565,11 +567,12 @@ export const projectTaskRemove = defineCommand({
     tableWrite(TABLES, 'ludy_projects', 'project_task', ['org_id', 'project_id', 'task_id', 'parent_project_task_id']),
     // Removing a task from a project closes any open cycle membership interval via trigger on project_task.
     tableWrite(TABLES, 'ludy_projects', 'project_cycle_task_history', ['left_at', 'left_reason']),
-    // Removing a task from a project cascades ON DELETE CASCADE to ludy_projects.task_dependency, github_task_link, project_task_label, and task_attachment.
+    // Removing a task from a project cascades ON DELETE CASCADE to ludy_projects.task_dependency, github_task_link, project_task_label, task_attachment, and project_task_field_value.
     tableWrite(TABLES, 'ludy_projects', 'task_dependency', ['org_id', 'project_id', 'id']),
     tableWrite(TABLES, 'ludy_projects', 'github_task_link', ['org_id', 'project_id', 'task_id']),
     tableWrite(TABLES, 'ludy_projects', 'project_task_label', ['org_id', 'project_id', 'project_task_id']),
     tableWrite(TABLES, 'ludy_projects', 'task_attachment', ['org_id', 'project_id', 'project_task_id']),
+    tableWrite(TABLES, 'ludy_projects', 'project_task_field_value', ['org_id', 'project_id', 'task_id']),
     // Cascading DELETE on task_attachment fires task_attachment_enqueue_cleanup into task_attachment_blob_cleanup.
     tableWrite(TABLES, 'ludy_projects', 'task_attachment_blob_cleanup', ['org_id', 'storage_key', 'queued_at', 'not_before']),
     // Removing a task from a project clears task_id via ON DELETE SET NULL (task_id) on ludy_projects.time_entry.
@@ -833,8 +836,9 @@ export const projectList = defineQuery({
   handler: async (ctx, input): Promise<ProjectListResult> => {
     const userId = userOf(ctx.actor);
     const canWrite = ctx.role !== null && ctx.role !== 'viewer';
+    const goalsEnabled = await readProjectsGoalsEnabled(ctx.trx, ctx.orgId);
     if (input.status !== undefined && input.status.length === 0) {
-      return { projects: [], canWrite, truncated: false, nextCursor: null };
+      return { projects: [], canWrite, goalsEnabled, truncated: false, nextCursor: null };
     }
 
     const limit = input.limit ?? PROJECT_LIST_LIMIT;
@@ -885,7 +889,7 @@ export const projectList = defineQuery({
     const truncated = rows.length > limit;
     const page = truncated ? rows.slice(0, limit) : rows;
     if (page.length === 0) {
-      return { projects: [], canWrite, truncated: false, nextCursor: null };
+      return { projects: [], canWrite, goalsEnabled, truncated: false, nextCursor: null };
     }
     const nextCursor = truncated ? (page[page.length - 1]?.id ?? null) : null;
 
@@ -935,7 +939,7 @@ export const projectList = defineQuery({
       };
     });
 
-    return { projects, canWrite, truncated, nextCursor };
+    return { projects, canWrite, goalsEnabled, truncated, nextCursor };
   },
 });
 
@@ -946,13 +950,16 @@ export const projectGet = defineQuery({
   handler: async (ctx, input): Promise<ProjectDetail> => {
     const userId = userOf(ctx.actor);
     const row = await loadProject(ctx.trx, ctx.orgId, input.id, false);
-    const profiles = await memberProfilesMap(ctx.trx, row.owner_user_id ? [row.owner_user_id] : []);
-    const binding = await ctx.trx
-      .selectFrom('ludy_projects.github_project_binding')
-      .select(['github_enabled', 'task_key_prefix'])
-      .where('org_id', '=', ctx.orgId)
-      .where('project_id', '=', row.id)
-      .executeTakeFirst();
+    const [profiles, binding, goalSummary] = await Promise.all([
+      memberProfilesMap(ctx.trx, row.owner_user_id ? [row.owner_user_id] : []),
+      ctx.trx
+        .selectFrom('ludy_projects.github_project_binding')
+        .select(['github_enabled', 'task_key_prefix'])
+        .where('org_id', '=', ctx.orgId)
+        .where('project_id', '=', row.id)
+        .executeTakeFirst(),
+      loadProjectAlignedGoalsSummary(ctx, row.id),
+    ]);
     const githubEnabled = Boolean(binding?.github_enabled);
     return {
       id: row.id,
@@ -969,6 +976,7 @@ export const projectGet = defineQuery({
       taskKeyPrefix: githubEnabled ? (binding?.task_key_prefix ?? null) : null,
       canManage: canManageProject(ctx.role, userId, row.owner_user_id),
       canWrite: canWriteProject(ctx.role, row.status),
+      ...(goalSummary.goalsEnabled ? { goals: goalSummary.projectGoals } : {}),
       createdAt: new Date(row.created_at).toISOString(),
       updatedAt: new Date(row.updated_at).toISOString(),
     };
@@ -1072,15 +1080,23 @@ export const projectBoard = defineQuery({
         ? sortTerms('kernel.task', input.sort, taskSortColumns(), sql`t.id`, { field: 'created', dir: 'asc' })
         : null;
 
-    const [columns, labels, milestones, issueTemplates, activeCycle] = await Promise.all([
+    const [columns, labels, rawMilestones, issueTemplates, customFields, activeCycle, goalSummary] = await Promise.all([
       loadProjectColumns(ctx.trx, ctx.orgId, row.id, false),
       loadProjectLabels(ctx.trx, ctx.orgId, row.id),
       loadProjectMilestones(ctx.trx, ctx.orgId, row.id, false),
       loadProjectIssueTemplates(ctx.trx, ctx.orgId, row.id),
+      loadProjectCustomFields(ctx.trx, ctx.orgId, row.id, false),
       row.cycles_enabled || input.cycleFilter?.mode === 'active'
         ? loadActiveCycleView(ctx.trx, ctx.orgId, row.id)
         : Promise.resolve(null),
+      loadProjectAlignedGoalsSummary(ctx, row.id),
     ]);
+    const milestones = goalSummary.goalsEnabled
+      ? rawMilestones.map((m) => ({ ...m, goals: goalSummary.milestoneGoals.get(m.id) ?? [] }))
+      : rawMilestones;
+    const projectWithGoals: ProjectDetail = goalSummary.goalsEnabled
+      ? { ...project, goals: goalSummary.projectGoals }
+      : project;
 
     const emptyFilter =
       (input.status !== undefined && input.status.length === 0) ||
@@ -1088,15 +1104,17 @@ export const projectBoard = defineQuery({
       (input.issueType !== undefined && input.issueType.length === 0);
     if (emptyFilter) {
       return {
-        project,
+        project: projectWithGoals,
         members,
         seats,
         isTeamOrg,
         viewerHasSeat,
+        goalsEnabled: goalSummary.goalsEnabled,
         columns,
         labels,
         milestones,
         issueTemplates,
+        customFields,
         tasks: [],
         activeCycle,
         totalVisible: 0,
@@ -1231,6 +1249,13 @@ export const projectBoard = defineQuery({
       countQuery = countQuery.where(labelExists);
     }
 
+    if (input.customFields && input.customFields.length > 0) {
+      for (const predicate of buildCustomFieldBoardPredicates(customFields, input.customFields)) {
+        taskQuery = taskQuery.where(predicate);
+        countQuery = countQuery.where(predicate);
+      }
+    }
+
     if (filterExpr) {
       taskQuery = taskQuery.where(filterExpr);
       countQuery = countQuery.where(filterExpr);
@@ -1283,9 +1308,10 @@ export const projectBoard = defineQuery({
       .map((t) => t.parent_project_task_id)
       .filter((id): id is string => id !== null);
 
-    const [{ commentCounts, openBlockerCounts, blockingCounts }, labelsByProjectTaskId, softwareCounts, extraMilestones] = await Promise.all([
+    const [{ commentCounts, openBlockerCounts, blockingCounts }, labelsByProjectTaskId, customFieldsByTaskId, softwareCounts, extraMilestones] = await Promise.all([
       loadProjectTaskCounts(ctx.trx, ctx.orgId, row.id, taskIds),
       loadTaskLabelsMap(ctx.trx, ctx.orgId, row.id, projectTaskIds),
+      loadTaskCustomFieldValuesMap(ctx.trx, ctx.orgId, row.id, taskIds),
       loadTaskAttachmentAndSubIssueStats(ctx.trx, ctx.orgId, row.id, projectTaskIds, parentProjectTaskIds),
       missingMilestoneIds.length > 0
         ? ctx.trx
@@ -1388,19 +1414,22 @@ export const projectBoard = defineQuery({
         subIssueCount: subStats?.total ?? 0,
         subIssueDoneCount: subStats?.done ?? 0,
         attachmentCount: softwareCounts.attachmentCounts.get(t.project_task_id) ?? 0,
+        customFields: customFieldsByTaskId.get(t.id) ?? [],
       };
     });
 
     return {
-      project,
+      project: projectWithGoals,
       members,
       seats,
       isTeamOrg,
       viewerHasSeat,
+      goalsEnabled: goalSummary.goalsEnabled,
       columns,
       labels,
       milestones,
       issueTemplates,
+      customFields,
       tasks,
       activeCycle,
       totalVisible,

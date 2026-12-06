@@ -87,6 +87,7 @@ Rules: at most 12 stages; exactly one `won` and one `lost` stage per org (`UNIQU
 | `closed_at` | set when the stage kind is `won` or `lost`, cleared when a deal moves back to an open stage |
 | `version` | optimistic concurrency, as `party.version`: an edit sends the version it read |
 | `created_by`, `created_at`, `updated_by`, `updated_at` | |
+| `ai_grant_id` | `uuid`, nullable (#6624): the connected AI app's grant that opened the deal over MCP, set by the trigger `mcp_deal_grant` from the sealed context only and never writable by a tenant role; it is what lets that same grant edit the title, amount and expected close later (`crm.mcp.deal_update`), and no other grant, person or closed deal |
 
 Indexes: `(org_id, stage_id, sort_key)` for the board, `(org_id, party_id)` for a contact's panel, `(org_id, owner_user_id)`, and `(org_id, expected_close) WHERE closed_at IS NULL`. A deal's status (open, won, lost) is its stage's kind, never stored twice. Deals are not scoped to a legal entity (CRM-6): a deal is a sales intention, and the legal entity appears with the invoice.
 

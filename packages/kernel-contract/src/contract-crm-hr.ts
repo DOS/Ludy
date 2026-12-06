@@ -21,6 +21,14 @@ import {
   zContactProfileSuggestions,
 } from './contact-profile.ts';
 import {
+  zHrCandidateEmailDeliveryView,
+  zHrCandidateEmailDraftAsk,
+  zHrCandidateEmailDraftResult,
+  zHrCandidateEmailList,
+  zHrCandidateEmailSend,
+  zHrCandidateEmailSendResult,
+} from './hr-stage12c.ts';
+import {
   zHrMinutesCopyDeleteInput,
   zHrMinutesCopyDeleteResult,
   zHrMinutesCopyGetInput,
@@ -333,6 +341,14 @@ import {
   zHrAttendanceCorrectionRef,
   zHrAttendanceCorrectionView,
   zHrAttendanceExceptionDecide,
+  zHrAttendanceImportAnomaliesBriefAsk,
+  zHrAttendanceImportAnomaliesBriefResult,
+  zHrAttendanceImportBatchesAsk,
+  zHrAttendanceImportBatchesResult,
+  zHrAttendanceImportCommitInput,
+  zHrAttendanceImportCommitResult,
+  zHrAttendanceImportPreviewInput,
+  zHrAttendanceImportPreviewResult,
   zHrAttendanceList,
   zHrAttendanceListResult,
   zHrAttendanceLogView,
@@ -524,6 +540,21 @@ import {
   zHrSelfCertificateListResult,
 } from './hr-certificates.ts';
 import {
+  zHrEmployeeDocumentChecklistAsk,
+  zHrEmployeeDocumentChecklistResult,
+  zHrEmployeeDocumentChecklistSummaryAsk,
+  zHrEmployeeDocumentChecklistSummaryResult,
+  zHrEmployeeDocumentList,
+  zHrEmployeeDocumentListResult,
+  zHrEmployeeDocumentRevoke,
+  zHrEmployeeDocumentUpsert,
+  zHrEmployeeDocumentVerify,
+  zHrEmployeeDocumentWriteResult,
+  zHrSelfEmployeeDocumentListAsk,
+  zHrSelfEmployeeDocumentListResult,
+  zHrSelfEmployeeDocumentSubmit,
+} from './hr-employee-documents.ts';
+import {
   zHrDisciplineExpunge,
   zHrRecognitionDisciplineCreate,
   zHrRecognitionDisciplineLinkBonus,
@@ -538,6 +569,19 @@ import {
   zHrSelfRecognitionDisciplineResult,
 } from './hr-recognition-discipline.ts';
 import {
+  zHrApprovalDelegationCreate,
+  zHrApprovalDelegationList,
+  zHrApprovalDelegationListResult,
+  zHrApprovalDelegationRevoke,
+  zHrApprovalDelegationView,
+  zHrApprovalTriageAsk,
+  zHrApprovalTriageResult,
+  zHrApprovalsBatchDecide,
+  zHrApprovalsBatchDecideResult,
+  zHrApprovalsInboxAsk,
+  zHrApprovalsInboxResult,
+} from './hr-stage12b.ts';
+import {
   zHrOkrDraftCheckinAsk,
   zHrOkrDraftCheckinResult,
   zHrOkrKeyResultAdd,
@@ -551,6 +595,8 @@ import {
   zHrOkrObjectiveMutationResult,
   zHrOkrObjectiveSetStatus,
   zHrOkrObjectiveUpdate,
+  zHrOkrAlignmentOptionsAsk,
+  zHrOkrAlignmentOptionsResult,
   zHrOkrProjectOptionsAsk,
   zHrOkrProjectOptionsResult,
   zHrOkrProjectTasksAsk,
@@ -953,6 +999,10 @@ export const hrContract = {
     certificates: {
       list: oc.input(zHrSelfCertificateListAsk).output(zHrSelfCertificateListResult),
     },
+    employeeDocuments: {
+      list: oc.input(zHrSelfEmployeeDocumentListAsk).output(zHrSelfEmployeeDocumentListResult),
+      submit: oc.input(zHrSelfEmployeeDocumentSubmit).output(zHrEmployeeDocumentWriteResult),
+    },
     recognitionDiscipline: {
       list: oc.input(zHrSelfRecognitionDisciplineAsk).output(zHrSelfRecognitionDisciplineResult),
       submitKudos: oc.input(zHrSelfKudosSubmit).output(zHrRecognitionDisciplineWriteResult),
@@ -1043,6 +1093,12 @@ export const hrContract = {
       upsert: oc.input(zHrOrgHolidayUpsert).output(zHrOrgHolidayOverrideView),
       delete: oc.input(zHrOrgHolidayDelete).output(zHrOrgHolidayDeleteResult),
     },
+    import: {
+      preview: oc.input(zHrAttendanceImportPreviewInput).output(zHrAttendanceImportPreviewResult),
+      commit: oc.input(zHrAttendanceImportCommitInput).output(zHrAttendanceImportCommitResult),
+      batches: oc.input(zHrAttendanceImportBatchesAsk).output(zHrAttendanceImportBatchesResult),
+      anomaliesBrief: oc.input(zHrAttendanceImportAnomaliesBriefAsk).output(zHrAttendanceImportAnomaliesBriefResult),
+    },
   },
   onboarding: {
     list: oc.input(zHrOnboardingList).output(z.array(zHrOnboardingSubmissionView)),
@@ -1118,6 +1174,16 @@ export const hrContract = {
       .input(zHrCertificateComplianceSummaryAsk)
       .output(zHrCertificateComplianceSummaryResult),
   },
+  employeeDocuments: {
+    list: oc.input(zHrEmployeeDocumentList).output(zHrEmployeeDocumentListResult),
+    upsert: oc.input(zHrEmployeeDocumentUpsert).output(zHrEmployeeDocumentWriteResult),
+    verify: oc.input(zHrEmployeeDocumentVerify).output(zHrEmployeeDocumentWriteResult),
+    revoke: oc.input(zHrEmployeeDocumentRevoke).output(zHrEmployeeDocumentWriteResult),
+    checklist: oc.input(zHrEmployeeDocumentChecklistAsk).output(zHrEmployeeDocumentChecklistResult),
+    checklistSummary: oc
+      .input(zHrEmployeeDocumentChecklistSummaryAsk)
+      .output(zHrEmployeeDocumentChecklistSummaryResult),
+  },
   recognitionDiscipline: {
     list: oc.input(zHrRecognitionDisciplineList).output(zHrRecognitionDisciplineListResult),
     create: oc.input(zHrRecognitionDisciplineCreate).output(zHrRecognitionDisciplineWriteResult),
@@ -1130,6 +1196,7 @@ export const hrContract = {
   },
   okr: {
     tree: oc.input(zHrOkrTreeAsk).output(zHrOkrTreeResult),
+    alignmentOptions: oc.input(zHrOkrAlignmentOptionsAsk).output(zHrOkrAlignmentOptionsResult),
     projectOptions: oc.input(zHrOkrProjectOptionsAsk).output(zHrOkrProjectOptionsResult),
     projectTasks: oc.input(zHrOkrProjectTasksAsk).output(zHrOkrProjectTasksResult),
     draftCheckin: oc.input(zHrOkrDraftCheckinAsk).output(zHrOkrDraftCheckinResult),
@@ -1345,6 +1412,11 @@ export const hrContract = {
     brief: oc.input(zHrRecruitingBriefAsk).output(zHrRecruitingBriefResult),
     analytics: oc.input(zHrRecruitingAnalyticsQuery).output(zHrRecruitingAnalyticsResult),
     inviteDraft: oc.input(zHrInviteDraftAsk).output(zHrInviteDraftResult),
+    email: {
+      list: oc.input(zHrCandidateEmailList).output(z.array(zHrCandidateEmailDeliveryView)),
+      send: oc.input(zHrCandidateEmailSend).output(zHrCandidateEmailSendResult),
+      draft: oc.input(zHrCandidateEmailDraftAsk).output(zHrCandidateEmailDraftResult),
+    },
   },
   // ADR-0063 (#5914): frozen HR copies of published interview or 1:1 meeting minutes (owner/admin only, sensitive reads).
   minutesCopy: {
@@ -1362,5 +1434,16 @@ export const hrContract = {
     decide: oc.input(zHrEmploymentLetterDecide).output(zHrEmploymentLetterActionResult),
     attachEnvelope: oc.input(zHrEmploymentLetterAttachEnvelope).output(zHrEmploymentLetterActionResult),
     pdf: oc.input(zHrEmploymentLetterPdfAsk).output(zHrEmploymentLetterPdfResult),
+  },
+  // Stage 12B (S12-2, #6671): Unified HR Approval Hub, clean operational batch approve & OOO delegation.
+  approvals: {
+    inbox: oc.input(zHrApprovalsInboxAsk).output(zHrApprovalsInboxResult),
+    batchDecide: oc.input(zHrApprovalsBatchDecide).output(zHrApprovalsBatchDecideResult),
+    triage: oc.input(zHrApprovalTriageAsk).output(zHrApprovalTriageResult),
+    delegation: {
+      list: oc.input(zHrApprovalDelegationList).output(zHrApprovalDelegationListResult),
+      create: oc.input(zHrApprovalDelegationCreate).output(zHrApprovalDelegationView),
+      revoke: oc.input(zHrApprovalDelegationRevoke).output(zHrApprovalDelegationView),
+    },
   },
 };

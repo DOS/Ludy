@@ -113,9 +113,11 @@ export function ReturningApplicantHistoryPanel({ candidate }: { candidate: HrCan
 export function InterviewBookingLinksPanel({
   candidate,
   interviewers,
+  onCreatedPath,
 }: {
   candidate: HrCandidateView;
   interviewers: readonly HrInterviewerOption[];
+  onCreatedPath?: (path: string) => void;
 }) {
   const t = useTranslations('hrRecruiting.stage9d.bookingLink');
   const f = useFormat();
@@ -165,6 +167,7 @@ export function InterviewBookingLinksPanel({
       }),
     onSuccess: async (res) => {
       setCreatedPath(res.path);
+      onCreatedPath?.(res.path);
       setCopied(false);
       setSelectedSlots([]);
       await refreshHr();

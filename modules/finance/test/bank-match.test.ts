@@ -16,6 +16,25 @@ const parties: MatchParty[] = [
 const line = (description: string, amount = '1500000') => ({ description, amount });
 
 describe('matchLine', () => {
+  it('names the party of a payment reminder whose transfer note the text holds, before any other reason (#6709)', () => {
+    // P2's tax code is written too, but the reminder's note is the strongest reason, and a party keeps the first reason it is found by.
+    const match = matchLine(line('LNABCD2345 MST 0309876546'), parties, [], [], [], [], undefined, [P1]);
+    expect(match.suggested).toEqual({ partyId: P1, reason: 'reminder' });
+    expect(match.candidates).toEqual([
+      { partyId: P1, reason: 'reminder' },
+      { partyId: P2, reason: 'tax_code' },
+    ]);
+    // The same party also named by its tax code is listed once, with the reminder reason.
+    expect(matchLine(line('LNABCD2345 0101234564'), parties, [], [], [], [], undefined, [P1]).candidates).toEqual([{ partyId: P1, reason: 'reminder' }]);
+    // Two reminders' notes on one line, for two parties, choose nobody and list both.
+    const both = matchLine(line('LNABCD2345 LNEFGH6789'), parties, [], [], [], [], undefined, [P1, P2]);
+    expect(both.suggested).toBeNull();
+    expect(both.candidates.map((c) => [c.partyId, c.reason])).toEqual([[P1, 'reminder'], [P2, 'reminder']]);
+    // A party the org does not have is not named, and without a reminder the text is read as before.
+    expect(matchLine(line('LNABCD2345'), parties, [], [], [], [], undefined, ['00000000-0000-7000-8000-0000000000ff']).suggested).toBeNull();
+    expect(matchLine(line('CK MST 0309876546'), parties, [], []).suggested).toEqual({ partyId: P2, reason: 'tax_code' });
+  });
+
   it('takes the tax code written in the description first', () => {
     const match = matchLine(line('CK MST 0309876546 THUONG MAI HOA BINH'), parties, [], []);
     expect(match.suggested).toEqual({ partyId: P2, reason: 'tax_code' });

@@ -8,6 +8,7 @@ import {
   EXTRACT_LIMITS,
   ExtractServiceError,
   encodeDocxMergeToPdfInput,
+  type DocxMergeTables,
   type ExtractClient,
 } from '@ludy/extract-contract';
 import {
@@ -52,6 +53,7 @@ export interface SignDocxMergeJob {
   sourceDocxGeneration: string;
   sourceDocxSha256: string;
   mergeValues?: Record<string, string>;
+  mergeTables?: DocxMergeTables | undefined;
 }
 
 export function isSignDocxConvertJob(job: unknown): job is SignDocxConvertJob {
@@ -259,12 +261,14 @@ export async function runSignDocxMergeJob(
     }
 
     let mergeValues: Record<string, string>;
+    let mergeTables: DocxMergeTables | undefined = job.mergeTables;
     if (job.mergeValues !== undefined) {
       mergeValues = job.mergeValues;
     } else {
       const payload = await deps.runtime.query<{
         inspectStatus?: string;
         pendingMergeValues: Record<string, string>;
+        pendingMergeTables?: DocxMergeTables | undefined;
       }>(
         'sign.docx_merge.payload',
         { envelopeId: job.envelopeId, ...(job.documentId ? { documentId: job.documentId } : {}) },
@@ -274,6 +278,9 @@ export async function runSignDocxMergeJob(
         return { status: 'completed' };
       }
       mergeValues = payload.pendingMergeValues;
+      if (payload.pendingMergeTables !== undefined) {
+        mergeTables = payload.pendingMergeTables;
+      }
     }
 
     const docxBytes = await readVerified(
@@ -289,6 +296,7 @@ export async function runSignDocxMergeJob(
     const payloadBytes = encodeDocxMergeToPdfInput({
       docxBase64: Buffer.from(docxBytes.buffer, docxBytes.byteOffset, docxBytes.byteLength).toString('base64'),
       variables: mergeValues,
+      ...(mergeTables ? { tables: mergeTables } : {}),
     });
 
     const extracted = await deps.extract.extract('docx_merge_to_pdf', payloadBytes);
