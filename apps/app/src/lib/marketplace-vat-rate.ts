@@ -19,7 +19,7 @@ export const buildSuggestedSchedule = (start: string, runEnd: string | null): re
 // The first day of the suggested schedule: the start of the year the marketplace postings begin. It is a starting point of the suggestion, not a date of the law.
 const SUGGESTED_START = '2026-01-01';
 
-// The schedule the law sets today (Resolution 204/2025/QH15 and the rows of REDUCED_RATE_PERIODS), offered once for an entity with no row yet. It is a suggestion shown to a person, not a rule the posting reads: the
+// The schedule the law sets today (the rows of REDUCED_RATE_PERIODS, each with its resolution and decree), offered once for an entity with no row yet. It is a suggestion shown to a person, not a rule the posting reads: the
 // posting reads only rows a person saved.
 export const SUGGESTED_SCHEDULE: readonly MarketplaceVatRateRow[] = buildSuggestedSchedule(SUGGESTED_START, reducedRateRunEnd(SUGGESTED_START));
 
