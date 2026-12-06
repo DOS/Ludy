@@ -145,7 +145,7 @@ describe('Wave 14B Slice 1: full-bleed path & nested Projects sidebar', () => {
     expect(html).toContain('data-testid="sidebar-project-item-p-2"');
     expect(html).toContain('Triển khai Website');
     expect(html).toContain('data-testid="project-nav-customize-trigger"');
-    expect(html).toContain('Tùy chỉnh điều hướng');
+    expect(html).toContain('Customize navigation');
     // Default mode is tabbed: accordion sub-items are not rendered under projects yet.
     expect(html).not.toContain('data-testid="sidebar-project-accordion-p-1"');
   });
