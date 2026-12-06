@@ -7,7 +7,17 @@
 import { useMutation, useQuery } from '@tanstack/react-query';
 import { useEffect, useMemo, useState, type ReactNode } from 'react';
 import { useLocale, useTranslations } from 'use-intl';
-import { HOUSEHOLD_EXPENSE_GROUPS, HOUSEHOLD_TRADES, vietnamToday, type HouseholdDeductionAllocation, type HouseholdProfileSet, type HouseholdS2a, type HouseholdVatCut, type HouseholdYearToDate } from '@ludy/kernel-contract';
+import {
+  HOUSEHOLD_EXPENSE_GROUPS,
+  HOUSEHOLD_TRADES,
+  vietnamToday,
+  type HouseholdDeductionAllocation,
+  type HouseholdProfileSet,
+  type HouseholdQttExpenseDecision,
+  type HouseholdS2a,
+  type HouseholdVatCut,
+  type HouseholdYearToDate,
+} from '@ludy/kernel-contract';
 import { Alert, AlertDescription } from '@ludy/ui/components/alert';
 import { Badge } from '@ludy/ui/components/badge';
 import { Button } from '@ludy/ui/components/button';
@@ -20,7 +30,7 @@ import { DateInput } from '../components/date-input.tsx';
 import { CardSkeleton, DataTable, Empty, ErrorText, PageHeader } from '../components/ui.tsx';
 import { useFormat } from '../i18n/provider.tsx';
 import { apiFetch, client, errorMessage, getCurrentOrg, orpc, queryClient } from '../lib/api.ts';
-import { worksheetRequest } from '../lib/household-worksheet.ts';
+import { cnkdAvailableFrom, cnkdQuarterOpen, worksheetRequest } from '../lib/household-worksheet.ts';
 import { HouseholdCalendar } from './household-calendar-card.tsx';
 
 type Kind = 'month' | 'quarter' | 'year';
@@ -885,7 +895,7 @@ const WHOLE_DONG = /^\d{1,16}$/;
 const isBadDong = (value: string) => value !== '' && !WHOLE_DONG.test(value);
 // The lines whose figures depend on a rule (the rate, a cost group, the form) that may still wait for the accountant.
 const QTT_RULE_LINES = new Set(['10', '10a', '10b', '10c', '10d', '10đ', '10e', '11', '12', '13', '17', '18', '19', '20']);
-function QttReturn({ entityId }: { entityId: string }) {
+function QttReturn({ entityId, canEdit }: { entityId: string; canEdit: boolean }) {
   const t = useTranslations('household');
   const lang = useLocale() === 'en' ? 'en' : 'vi';
   const f = useFormat();
@@ -893,6 +903,7 @@ function QttReturn({ entityId }: { entityId: string }) {
   const [withheldText, setWithheldText] = useState('');
   const [prepaidText, setPrepaidText] = useState('');
   const [noPaymentText, setNoPaymentText] = useState('');
+  const [notesByLine, setNotesByLine] = useState<Record<string, string>>({});
   const withheld = withheldText.trim();
   const prepaid = prepaidText.trim();
   const noPayment = noPaymentText.trim();
@@ -942,6 +953,21 @@ function QttReturn({ entityId }: { entityId: string }) {
       a.download = t('qttFile', { year, org: getCurrentOrg() ?? 'org' });
       a.click();
       URL.revokeObjectURL(url);
+    },
+  });
+  const overrideExpense = useMutation({
+    mutationFn: (vars: { entryId: string; lineNo: number; decision: HouseholdQttExpenseDecision; note: string | null }) =>
+      client.household.qttExpenseOverride({
+        legalEntityId: entityId,
+        year: Number(year),
+        entryId: vars.entryId,
+        lineNo: vars.lineNo,
+        decision: vars.decision,
+        note: vars.note,
+      }),
+    onSuccess: async () => {
+      await queryClient.invalidateQueries({ queryKey: orpc.household.qtt.key() });
+      await queryClient.invalidateQueries({ queryKey: orpc.household.qttExplain.key() });
     },
   });
   const provisional = (code: string, amount: string | null) =>
@@ -1037,6 +1063,126 @@ function QttReturn({ entityId }: { entityId: string }) {
             ))}
           </DataTable>
           {data.rate && <p className="mt-2 text-sm text-muted-foreground">{t('qttRate', { percent: data.rate.percent, over: f.money(data.rate.revenueOver) })}</p>}
+          {data.flaggedExpenses.length > 0 && (
+            <section className="mt-4" data-testid="household-qtt-flagged-expenses">
+              <h3 className="text-sm font-semibold text-foreground">{t('qttExpenses.title')}</h3>
+              <p className="mb-2 text-xs text-muted-foreground">{t('qttExpenses.hint')}</p>
+              <p className="mb-2 text-xs font-medium text-foreground" data-testid="household-qtt-excluded-summary">
+                {t('qttExpenses.excludedSummary', {
+                  total: f.money(data.excludedExpensesTotal),
+                  count: String(data.flaggedExpenses.filter((item) => item.status !== 'overridden_deductible').length),
+                })}
+              </p>
+              <div className="mb-3 rounded-md bg-muted/50 p-3 text-xs text-foreground" role="note" data-testid="household-qtt-expenses-coworker-note">
+                {t('qttExpenses.coworkerNote')}
+              </div>
+              {overrideExpense.error && <ErrorText>{errorMessage(overrideExpense.error)}</ErrorText>}
+              <DataTable
+                numeric={[3]}
+                head={
+                  canEdit
+                    ? [
+                        t('qttExpenses.columns.date'),
+                        t('qttExpenses.columns.account'),
+                        t('qttExpenses.columns.description'),
+                        t('qttExpenses.columns.amount'),
+                        t('qttExpenses.columns.reason'),
+                        t('qttExpenses.columns.status'),
+                        t('qttExpenses.columns.action'),
+                      ]
+                    : [
+                        t('qttExpenses.columns.date'),
+                        t('qttExpenses.columns.account'),
+                        t('qttExpenses.columns.description'),
+                        t('qttExpenses.columns.amount'),
+                        t('qttExpenses.columns.reason'),
+                        t('qttExpenses.columns.status'),
+                      ]
+                }
+              >
+                {data.flaggedExpenses.map((item) => {
+                  const key = `${item.entryId}:${item.lineNo}`;
+                  const noteValue = notesByLine[key] ?? item.note ?? '';
+                  return (
+                    <TableRow key={key} data-testid={`household-qtt-flagged-${item.entryId}-${item.lineNo}`}>
+                      <TableCell className="whitespace-nowrap text-foreground">{f.date(item.date)}</TableCell>
+                      <TableCell className="whitespace-nowrap font-mono text-xs text-foreground">{item.accountCode}</TableCell>
+                      <TableCell className="text-foreground">
+                        <div>{item.description}</div>
+                        {item.reference && <div className="text-xs text-muted-foreground">{item.reference}</div>}
+                        {item.note && <div className="text-xs text-muted-foreground">{item.note}</div>}
+                      </TableCell>
+                      <TableCell className="text-right tabular-nums text-foreground">{f.money(item.amount)}</TableCell>
+                      <TableCell>
+                        <div className="flex flex-wrap gap-1">
+                          {item.reasons.map((r) => (
+                            <Badge key={r} variant="secondary" data-testid={`household-qtt-reason-${r}`}>
+                              {t(`qttExpenses.reasons.${r}`)}
+                            </Badge>
+                          ))}
+                        </div>
+                      </TableCell>
+                      <TableCell>
+                        <Badge variant={item.status === 'overridden_deductible' ? 'outline' : 'secondary'} data-testid={`household-qtt-status-${item.status}`}>
+                          {t(`qttExpenses.statuses.${item.status}`)}
+                        </Badge>
+                      </TableCell>
+                      {canEdit && (
+                        <TableCell>
+                          <div className="flex flex-col gap-2">
+                            <Input
+                              className="min-h-11 w-44 text-xs"
+                              aria-label={t('qttExpenses.noteLabel')}
+                              placeholder={t('qttExpenses.notePlaceholder')}
+                              maxLength={500}
+                              value={noteValue}
+                              onChange={(e) => setNotesByLine((prev) => ({ ...prev, [key]: e.target.value }))}
+                            />
+                            <div className="flex flex-wrap gap-2">
+                              <Button
+                                type="button"
+                                variant="outline"
+                                className="min-h-11"
+                                disabled={overrideExpense.isPending || item.status === 'confirmed_excluded'}
+                                onClick={() =>
+                                  overrideExpense.mutate({
+                                    entryId: item.entryId,
+                                    lineNo: item.lineNo,
+                                    decision: 'confirm_exclude',
+                                    note: noteValue.trim() || null,
+                                  })
+                                }
+                                data-testid={`household-qtt-confirm-${item.entryId}-${item.lineNo}`}
+                              >
+                                {t('qttExpenses.confirmExclude')}
+                              </Button>
+                              <Button
+                                type="button"
+                                variant="secondary"
+                                className="min-h-11"
+                                disabled={overrideExpense.isPending || item.status === 'overridden_deductible'}
+                                onClick={() =>
+                                  overrideExpense.mutate({
+                                    entryId: item.entryId,
+                                    lineNo: item.lineNo,
+                                    decision: 'override_deductible',
+                                    note: noteValue.trim() || null,
+                                  })
+                                }
+                                data-testid={`household-qtt-override-${item.entryId}-${item.lineNo}`}
+                              >
+                                {t('qttExpenses.overrideDeductible')}
+                              </Button>
+                            </div>
+                          </div>
+                        </TableCell>
+                      )}
+                    </TableRow>
+                  );
+                })}
+              </DataTable>
+            </section>
+          )}
           {reduction && (
             <section className="mt-4" data-testid="household-qtt-cut">
               <h3 className="text-sm font-semibold text-foreground">{t('qttCutTitle', { percent: reduction.percent })}</h3>
@@ -1152,6 +1298,8 @@ function CnkdReturn({ entityId, trades }: { entityId: string; trades: readonly s
     if (liveData !== undefined) setLastSheet({ key: periodKey, data: liveData });
   }, [liveData, periodKey]);
   const data = liveData ?? (deductionDraft !== null && lastSheet?.key === periodKey ? lastSheet.data : undefined);
+  // A quarter that has not ended shows running figures as a preview: the file is refused for it by the server (#3217), so the button waits too and the note says from which day.
+  const quarterOpen = data !== undefined && cnkdQuarterOpen(data.period.to, today);
   const dataBefore = data?.yearToDate.revenueBefore;
   useEffect(() => {
     if (dataBefore !== undefined) setSeenBefore({ key: periodKey, amount: dataBefore });
@@ -1182,7 +1330,7 @@ function CnkdReturn({ entityId, trades }: { entityId: string; trades: readonly s
             ))}
           </NativeSelect>
         </div>
-        <Button variant="outline" loading={download.isPending} disabled={!liveData || liveData.totals === null || badDeduction} onClick={() => download.mutate()} data-testid="household-cnkd-download">
+        <Button variant="outline" loading={download.isPending} disabled={!liveData || liveData.totals === null || badDeduction || quarterOpen} aria-describedby={quarterOpen ? 'household-cnkd-open-note' : undefined} onClick={() => download.mutate()} data-testid="household-cnkd-download">
           {t('download')}
         </Button>
       </div>
@@ -1229,6 +1377,11 @@ function CnkdReturn({ entityId, trades }: { entityId: string; trades: readonly s
       {download.error && <ErrorText>{errorMessage(download.error)}</ErrorText>}
       {data && (
         <>
+          {quarterOpen && (
+            <Alert role="note" className="mb-3" id="household-cnkd-open-note" data-testid="household-cnkd-open">
+              <AlertDescription>{t('cnkdQuarterOpen', { date: f.date(cnkdAvailableFrom(data.period.to)) })}</AlertDescription>
+            </Alert>
+          )}
           <Alert className="mb-3" data-testid="household-cnkd-notice">
             <AlertDescription>{t('cnkdNotice')}</AlertDescription>
           </Alert>
@@ -1751,7 +1904,7 @@ export function HouseholdPage({ initialEntityId }: { initialEntityId?: string | 
           {hasS2d && <S2dBook key={`${entity.id}-s2d`} entityId={entity.id} />}
           {hasS2e && <S2eBook key={`${entity.id}-s2e`} entityId={entity.id} />}
           {cnkdTrades && <CnkdReturn key={entity.id} entityId={entity.id} trades={cnkdTrades} />}
-          {qttIncome && <QttReturn key={`${entity.id}-qtt`} entityId={entity.id} />}
+          {qttIncome && <QttReturn key={`${entity.id}-qtt`} entityId={entity.id} canEdit={canEdit} />}
         </>
       )}
     </>

@@ -44,6 +44,7 @@ import { searchQuery } from './search.ts';
 import { documentExports } from './document-exports.ts';
 import { misaGoodsCodeCommands, misaGoodsCodeQueries } from './misa-goods-codes.ts';
 import { customersList } from './parties.ts';
+import { partyBalanceConfirmation } from './party-balance-confirmation.ts';
 import { financeNotificationCommands } from './notifications.ts';
 import { collectionSettingCommands, collectionSettingQueries } from './collection-settings.ts';
 import { stockSettingCommands, stockSettingQueries } from './stock-settings.ts';
@@ -61,6 +62,7 @@ import { financeExpenseVarianceQuery } from './expense-variance.ts';
 import { financeUnusualEntriesQuery, unusualEntriesReview } from './unusual-entries.ts';
 import { financeQuarterSummaryQuery } from './quarter-summary.ts';
 import { financeCitEstimateQuery } from './cit-estimate.ts';
+import { financeReceivableReviewQuery } from './receivable-review.ts';
 import { citYearInputCommands } from './cit-year-input.ts';
 import { partyInvoiceSummaryQuery } from './invoice-summary.ts';
 import { supplierBriefSummaryQuery } from './supplier-brief-summary.ts';
@@ -120,7 +122,7 @@ import { householdBookCommands, householdBookQueries } from './household-books.t
 import { householdReturnQueries } from './household-return.ts';
 import { householdCalendarQueries } from './household-calendar.ts';
 import { householdTaxCommands } from './household-notifications.ts';
-import { householdQttQueries } from './household-qtt.ts';
+import { householdQttCommands, householdQttQueries } from './household-qtt.ts';
 import { householdS2aQueries } from './household-s2a.ts';
 import { householdS2bQueries } from './household-s2b.ts';
 import { householdS2cQueries } from './household-s2c.ts';
@@ -350,7 +352,7 @@ export { type FinancialStatements, type StatementLine, type UnmappedRow } from '
 export { type FinanceAging } from './aging.ts';
 export { type FinancePartyRanking } from './party-ranking.ts';
 
-export const financeCommands = [recordPurchase, revisePurchase, prepareReversal, reverseEntry, journalExport, vatExport, ledgerExport, statementsExport, openingBalancePost, periodLock, periodUnlock, booksRegimeSet, booksRegimeCancel, bankImport, bankIngest, bankStatementConfirm, bankStatementReject, createAccount, updateAccount, setVendorDefaultAccount, prepareVoucher, recordVoucher, prepareJournalVoucher, recordJournalVoucher, prepareYearClosing, recordYearClosing, portalListImport, portalListRemove, portalListRecord, missingInvoicesRequest, missingInvoicesReminderSet, missingInvoicesRemind, vatPaymentMark, vatReturnMark, ...portalSyncCommands, ...financeNotificationCommands, ...yearArchiveCommands, ...fixedAssetCommands, ...misaGoodsCodeCommands, ...cashForecastItemCommands, ...citYearInputCommands, ...categorizationCommands, ...bankFeedCommands, ...bankAccountNumberCommands, ...bankAccountRuleCommands, ...bankPartyRuleCommands, ...paymentReminderCommands, ...collectionSettingCommands, ...stockSettingCommands, ...einvoiceCommands, ...einvoiceConnectionCommands, ...marketplaceConnectionCommands, ...marketplaceVatRateCommands, ...misaAmisConnectionCommands, ...misaAmisMatchCommands, ...misaAmisItemLookupCommands, ...misaAmisPushCommands, ...einvoiceIssueCommands, ...einvoiceCorrectionCommands, ...einvoiceNoticeCommands, ...supplierBankAccountCommands, ...supplierPaymentCommands, ...supplierPaymentBankFileCommands, ...supplierPaymentSettleCommands, ...einvoiceJobCommands, ...stockCommands, ...stockLineCommands, ...orderHandoffCommands, ...stockCloseCommands, ...payrollPostingCommands, ...payrollPaymentCommands, ...stockCountCommands, ...stockOpeningCommands, ...stockExportCommands, ...marketplaceCommands, ...marketplaceReturnCommands, ...marketplaceColumnsCommands, ...marketplaceColumnProfileCommands, ...marketplaceIncomeCommands, ...marketplaceRetentionCommands, ...bankStatementRowsRetentionCommands, ...marketplaceSettlementCommands, ...marketplacePayoutCommands, ...marketplaceFeeClearingCommands, ...householdCommands, ...householdBookCommands, ...householdTaxCommands, unusualEntriesReview];
+export const financeCommands = [recordPurchase, revisePurchase, prepareReversal, reverseEntry, journalExport, vatExport, ledgerExport, statementsExport, openingBalancePost, periodLock, periodUnlock, booksRegimeSet, booksRegimeCancel, bankImport, bankIngest, bankStatementConfirm, bankStatementReject, createAccount, updateAccount, setVendorDefaultAccount, partyBalanceConfirmation, prepareVoucher, recordVoucher, prepareJournalVoucher, recordJournalVoucher, prepareYearClosing, recordYearClosing, portalListImport, portalListRemove, portalListRecord, missingInvoicesRequest, missingInvoicesReminderSet, missingInvoicesRemind, vatPaymentMark, vatReturnMark, ...portalSyncCommands, ...financeNotificationCommands, ...yearArchiveCommands, ...fixedAssetCommands, ...misaGoodsCodeCommands, ...cashForecastItemCommands, ...citYearInputCommands, ...categorizationCommands, ...bankFeedCommands, ...bankAccountNumberCommands, ...bankAccountRuleCommands, ...bankPartyRuleCommands, ...paymentReminderCommands, ...collectionSettingCommands, ...stockSettingCommands, ...einvoiceCommands, ...einvoiceConnectionCommands, ...marketplaceConnectionCommands, ...marketplaceVatRateCommands, ...misaAmisConnectionCommands, ...misaAmisMatchCommands, ...misaAmisItemLookupCommands, ...misaAmisPushCommands, ...einvoiceIssueCommands, ...einvoiceCorrectionCommands, ...einvoiceNoticeCommands, ...supplierBankAccountCommands, ...supplierPaymentCommands, ...supplierPaymentBankFileCommands, ...supplierPaymentSettleCommands, ...einvoiceJobCommands, ...stockCommands, ...stockLineCommands, ...orderHandoffCommands, ...stockCloseCommands, ...payrollPostingCommands, ...payrollPaymentCommands, ...stockCountCommands, ...stockOpeningCommands, ...stockExportCommands, ...marketplaceCommands, ...marketplaceReturnCommands, ...marketplaceColumnsCommands, ...marketplaceColumnProfileCommands, ...marketplaceIncomeCommands, ...marketplaceRetentionCommands, ...bankStatementRowsRetentionCommands, ...marketplaceSettlementCommands, ...marketplacePayoutCommands, ...marketplaceFeeClearingCommands, ...householdCommands, ...householdBookCommands, ...householdTaxCommands, ...householdQttCommands, unusualEntriesReview];
 export const financeQueries = [
   ...mcpFinanceQueries,
   financeOverdueReceivablesSignals,
@@ -407,6 +409,7 @@ export const financeQueries = [
   financeUnusualEntriesQuery,
   financeQuarterSummaryQuery,
   financeCitEstimateQuery,
+  financeReceivableReviewQuery,
   partyInvoiceSummaryQuery,
   supplierBriefSummaryQuery,
   customerBriefSummaryQuery,

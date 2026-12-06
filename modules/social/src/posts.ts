@@ -359,14 +359,39 @@ export const postCreate = defineCommand({
   },
 });
 
-// The one command an MCP grant may run (#3227, plan section 3.8, owner decision 2026-11-14): a draft post for a person to review, made by an AI app. The input is the person's own create
-// without what only the server may set (the AI mark, the idea, media), so the limits are the same ones: the text 100,000 characters, the title 500, 20 channels, one variant per channel, a live
+// The one command an MCP grant may run (#3227, plan section 3.8, owner decision 2026-11-14; amended #6819, owner decision 2026-12-06): a draft post for a person to review, made by an AI app. The input is the person's own create
+// without what only the server may set (the AI mark, the idea), with optional `mediaIds` referencing the org's non-archived media library (from `ludy_social_media_library`). So the limits are the same ones: the text 100,000 characters, the title 500, 20 channels, 20 media items, one variant per channel, a live
 // channel of the org. The post is `origin = ai`, `actor_origin = mcp` and tainted whatever the client sends (it cannot send them), lands as a draft exactly where the AI's drafts land, and
 // needs a person to send it to review and approve every channel before it can go out: this command submits, approves, schedules, publishes and deletes nothing. It runs in the grant's
-// sealed write context, where the database lets it insert the draft and its channels and nothing else. The endpoint takes the drafts budget (#386) before it runs, as for a person.
-// A channel of it is the channel and, at most, its own text and title: no media, no settings (the first comment, thread parts, auto-reply and removal time the publisher reads from them) and no link of its own.
+// sealed write context, where the database lets it insert the draft, its channels and its org-owned non-archived library media, and nothing else. Deterministic checks refuse any org banned word (`BANNED_WORDS`)
+// and refuse media-required channels (such as Instagram or TikTok) when no library media is attached (`MEDIA_REQUIRED`). The endpoint takes the drafts budget (#386) before it runs, as for a person.
+// A channel of it is the channel and, at most, its own text and title: no per-channel media, no settings (the first comment, thread parts, auto-reply and removal time the publisher reads from them) and no link of its own.
 const zMcpDraftChannel = zChannel.pick({ connectionId: true, body: true, title: true });
-export const zMcpDraftCreate = zPostCreate.omit({ origin: true, aiAssisted: true, ideaId: true, media: true, channels: true }).extend({ channels: z.array(zMcpDraftChannel).min(1).max(MAX_CHANNELS_PER_POST) });
+const zMcpMediaIds = z
+  .array(zId)
+  .max(MAX_MEDIA_PER_POST)
+  .refine((ids) => new Set(ids).size === ids.length, 'each media id once');
+
+function refuseMissingRequiredMedia(post: PostContent, variants: readonly VariantRow[]): void {
+  for (const v of variants) {
+    const missing = issuesOf(post, v).find((issue) => issue.code === 'MEDIA_REQUIRED');
+    if (missing) {
+      throw new DomainError('MEDIA_REQUIRED', 422, 'Kênh này cần ít nhất một ảnh hoặc video từ thư viện', {
+        variantId: v.id,
+        connectionId: v.channel_connection_id,
+        provider: v.provider,
+        min: missing.limit,
+      });
+    }
+  }
+}
+
+export const zMcpDraftCreate = zPostCreate
+  .omit({ origin: true, aiAssisted: true, ideaId: true, media: true, channels: true })
+  .extend({
+    channels: z.array(zMcpDraftChannel).min(1).max(MAX_CHANNELS_PER_POST),
+    mediaIds: zMcpMediaIds.optional().describe('Library media file IDs to attach to this draft (from ludy_social_media_library, up to 20, in order).'),
+  });
 export const mcpDraftCreate = defineCommand({
   name: 'social.mcp.draft_create',
   input: zMcpDraftCreate,
@@ -376,19 +401,29 @@ export const mcpDraftCreate = defineCommand({
   mcp: { scope: 'ludy.social.draft' },
   handler: async (ctx, input) => {
     if (ctx.actor.type !== 'user' || !ctx.actor.mcp) throw new DomainError('FORBIDDEN', 403, 'Chỉ khách MCP mới dùng được lệnh này');
-    const { post, variants } = await createPost(ctx, { ...input, origin: 'ai' }, 'mcp');
-    ctx.audit({ post_id: post.id, variants: variants.length, origin: 'ai', actor_origin: 'mcp' });
+    const { mediaIds, ...rest } = input;
+    const { post, variants, media } = await createPost(
+      ctx,
+      { ...rest, ...(mediaIds !== undefined ? { media: mediaIds.map((fileId) => ({ fileId })) } : {}), origin: 'ai' },
+      'mcp',
+    );
+    const variantRows = await lockVariants(ctx.trx, ctx.orgId, post.id);
+    const postContent = base(post);
+    await refuseBannedWords(ctx, postContent, variantRows);
+    refuseMissingRequiredMedia(postContent, variantRows);
+    ctx.audit({ post_id: post.id, variants: variants.length, media: media.length, origin: 'ai', actor_origin: 'mcp' });
     return { postId: post.id, revision: post.revision, variants };
   },
 });
 
-// The revision of an AI draft that a person sent back for changes (#6510, owner decision 2026-12-04, "Cho sửa, phạm vi hẹp"; plan section 3.8): the one other write an MCP grant has in Social. The AI app that made
-// a draft reads the reviewer's note (`social.mcp.change_requests`) and sends a new text for the same draft, which this command writes as the person's own edit would: the post's text and title, or a channel's
-// own text and title, each changed channel with a new revision and content hash (an approval binds to the hash, so none carries over) and back in draft. It touches only the text: no schedule, channel, media, link,
+// The revision of an AI draft that a person sent back for changes (#6510, owner decision 2026-12-04, "Cho sửa, phạm vi hẹp"; amended #6819, owner decision 2026-12-06; plan section 3.8): the one other write an MCP grant has in Social. The AI app that made
+// a draft reads the reviewer's note (`social.mcp.change_requests`) and sends a new text and/or replacement `mediaIds` (from the org's non-archived library) for the same draft, which this command writes as the person's own edit would: the post's text, title, and attached library media, or a channel's
+// own text and title, each changed channel with a new revision and content hash (an approval binds to the hash, so none carries over) and back in draft. Deterministic checks refuse any org banned word (`BANNED_WORDS`)
+// and refuse media-required channels when no media remains (`MEDIA_REQUIRED`). It touches no schedule, channel list, link,
 // setting, label or approval, and it does not send the draft back to review (a person does: `social.post.submit` is R2 and alerts the team) or publish anything. It works only on a post this very grant made
 // through MCP (origin ai, from MCP, tainted, authored by the grantor, recorded against this grant) while every live channel of it is sent back; any other post, a draft in any other state or a mixed post is refused here and, as the
-// last line, by the database (the sealed write context may update exactly that: `agent_write_guard`, migration 20270429110000). The post is written before its channels, while they are still sent back, because
-// the database reads the channels' states. The endpoint takes the drafts budget and the daily draft charge before it runs, as for a new draft. A revision appends no saved version (the sealed context may not
+// last line, by the database (the sealed write context may update exactly that: `agent_write_guard`, migrations 20270429110000 and 20270505220000). The post is written before its media and channels, while they are still sent back, because
+// the database reads the post's same-transaction stamp and the channels' states. The endpoint takes the drafts budget and the daily draft charge before it runs, as for a new draft. A revision appends no saved version (the sealed context may not
 // write the versions table); the review panel's diff reads the last decision's snapshot, which is what the reviewer saw.
 const zMcpReviseText = z.string().max(100_000).refine((v) => v.trim().length > 0, 'text must not be blank');
 const zMcpReviseChannel = z.strictObject({ variantId: zId, body: zMcpReviseText.optional(), title: zTitle.optional() });
@@ -399,9 +434,10 @@ export const zMcpDraftRevise = z
     revision: z.number().int().positive(),
     body: zMcpReviseText.optional(),
     title: zTitle.optional(),
+    mediaIds: zMcpMediaIds.optional().describe('Replace the draft\'s attached library media file IDs (from ludy_social_media_library, up to 20, in order; empty array clears attached media).'),
     channels: z.array(zMcpReviseChannel).min(1).max(MAX_CHANNELS_PER_POST).optional(),
   })
-  .refine((v) => v.body !== undefined || v.title !== undefined || v.channels !== undefined, 'nothing to revise');
+  .refine((v) => v.body !== undefined || v.title !== undefined || v.mediaIds !== undefined || v.channels !== undefined, 'nothing to revise');
 export const mcpDraftRevise = defineCommand({
   name: 'social.mcp.draft_revise',
   input: zMcpDraftRevise,
@@ -427,9 +463,12 @@ export const mcpDraftRevise = defineCommand({
     const own = new Map((input.channels ?? []).map((c) => [c.variantId, c]));
     if (own.size !== (input.channels ?? []).length) throw new DomainError('CHANNEL_REPEATED', 422, 'Một kênh chỉ được nêu một lần');
     for (const id of own.keys()) if (!live.some((v) => v.id === id)) throw new DomainError('VARIANT_NOT_FOUND', 404, 'Không tìm thấy kênh này trong bài', { variantId: id });
-    const next: PostRow = { ...post, body: input.body ?? post.body, title: input.title === undefined ? post.title : input.title === '' ? null : input.title };
+    const nextMedia = input.mediaIds !== undefined ? await resolveMedia(ctx, input.mediaIds.map((fileId) => ({ fileId }))) : post.media;
+    const mediaChanged = input.mediaIds !== undefined && !sameMedia(post.media, nextMedia);
+    const next: PostRow = { ...post, body: input.body ?? post.body, title: input.title === undefined ? post.title : input.title === '' ? null : input.title, media: nextMedia };
     const baseChanged = next.body !== post.body || next.title !== post.title;
-    // The channels whose effective content changes: the ones that inherit the changed post text, and the ones named with a text of their own.
+    // The channels whose effective content changes: the ones that inherit the changed post text or media, and the ones named with a text of their own.
+    const nextVariants: VariantRow[] = [];
     const changed: Array<{ v: VariantRow; values: Record<string, unknown> }> = [];
     for (const v of live) {
       const edit = own.get(v.id);
@@ -438,20 +477,25 @@ export const mcpDraftRevise = defineCommand({
         body: edit?.body === undefined ? v.body : edit.body,
         title: edit?.title === undefined ? v.title : edit.title === '' ? null : edit.title,
       };
+      nextVariants.push(nextV);
       const hash = hashOf(base(next), nextV);
       if (hash === v.content_hash) continue;
       changed.push({ v, values: { body: nextV.body, title: nextV.title, content_hash: hash, revision: v.revision + 1, status: step(v, { type: 'edit' }) } });
     }
-    if (!baseChanged && changed.length === 0) throw new DomainError('NOTHING_TO_REVISE', 422, 'Nội dung mới giống nội dung hiện có, không có gì để sửa');
-    // The post is always written first, even when only a channel changes: the database lets the channels land back in draft only in the transaction that revised their post (it stamps the post then).
+    if (!baseChanged && !mediaChanged && changed.length === 0) throw new DomainError('NOTHING_TO_REVISE', 422, 'Nội dung mới giống nội dung hiện có, không có gì để sửa');
+    const nextContent = base(next);
+    await refuseBannedWords(ctx, nextContent, nextVariants);
+    refuseMissingRequiredMedia(nextContent, nextVariants);
+    // The post is always written first, even when only a channel or media changes: the database lets post_media and the channels land only in the transaction that revised their post (it stamps the post then).
     await ctx.trx
       .updateTable('ludy_social.post')
       .set({ body: next.body, title: next.title, revision: post.revision + 1, updated_at: ctx.now })
       .where('org_id', '=', ctx.orgId)
       .where('id', '=', post.id)
       .execute();
+    if (mediaChanged) await writePostMedia(ctx, post.id, next.media);
     for (const { v, values } of changed) await setVariant(ctx, v.id, values);
-    ctx.audit({ post_id: post.id, variants: changed.map((c) => c.v.id), base_changed: baseChanged, origin: 'ai', actor_origin: 'mcp' });
+    ctx.audit({ post_id: post.id, variants: changed.map((c) => c.v.id), base_changed: baseChanged, media_changed: mediaChanged, media: next.media.length, origin: 'ai', actor_origin: 'mcp' });
     return {
       postId: post.id,
       revision: post.revision + 1,

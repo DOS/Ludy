@@ -295,9 +295,10 @@ import {
   zFinanceQuarterSummaryInput,
   zQuarterSummaryExplanation,
 } from './finance-quarter-summary.ts';
+import { zReceivableReview, zReceivableReviewInput } from './receivable-review.ts';
 import { zCitEstimateExplanation, zCitYearInputSaved, zCitYearInputSet, zFinanceCitEstimate, zFinanceCitEstimateExplainAsk, zFinanceCitEstimateInput } from './finance-cit-estimate.ts';
 import { zCashVoucherPage, zCashVoucherPrintView, zOpenForeignInvoice, zVoucherCursor } from './cash-voucher.ts';
-import { zFixedAsset, zFixedAssetCreate, zFixedAssetEnd, zFixedAssetEndResult, zUnregisteredAssets } from './fixed-asset.ts';
+import { zFixedAsset, zFixedAssetCreate, zFixedAssetEnd, zFixedAssetEndResult, zFixedAssetOpeningCheck, zUnregisteredAssets } from './fixed-asset.ts';
 import { zCashFlowMethod, zStatementsHtkkCheck, zStatementsHtkkExport, zStatementsHtkkYear } from './statements-htkk.ts';
 import { zBookEntity } from './legal-entity.ts';
 import {
@@ -325,6 +326,8 @@ import {
   zHouseholdCnkd,
   zHouseholdCnkdGet,
   zHouseholdQtt,
+  zHouseholdQttExpenseOverrideResult,
+  zHouseholdQttExpenseOverrideSet,
   zHouseholdQttExplainAsk,
   zHouseholdQttExplanation,
   zHouseholdQttGet,
@@ -498,6 +501,7 @@ export const financeContractParts = {
     // The declarations a household owes for a year and their due dates, from its profile and the year's revenue (#6784); a calendar, never a filing.
     taxCalendar: oc.input(zHouseholdTaxCalendarGet).output(zHouseholdTaxCalendar),
     qtt: oc.input(zHouseholdQttGet).output(zHouseholdQtt),
+    qttExpenseOverride: oc.input(zHouseholdQttExpenseOverrideSet).output(zHouseholdQttExpenseOverrideResult),
     qttExplain: oc.input(zHouseholdQttExplainAsk).output(zHouseholdQttExplanation),
     // S2a-HKD, the revenue book of a household that pays a percentage of revenue: S1a split by business line, with VAT and PIT per line (#2517 slice 2a); labelled provisional while its rows are unconfirmed.
     s2a: oc.input(zHouseholdS2aGet).output(zHouseholdS2a),
@@ -1010,6 +1014,10 @@ export const financeContractParts = {
     get: oc.input(zFinanceQuarterSummaryInput).output(zFinanceQuarterSummary),
     explain: oc.input(zFinanceQuarterSummaryExplainAsk).output(zQuarterSummaryExplanation),
   },
+  // The overdue receivables of a company by invoice with the longer bands of the year-end doubtful-debt review (#6881), every role, read only: a review aid, nothing is posted.
+  financeReceivableReview: {
+    get: oc.input(zReceivableReviewInput).output(zReceivableReview),
+  },
   // The quarterly CIT estimate worksheet (#6710), every role, read only, a company only: get answers the profit before tax of the year to date, the estimated CIT at the rate of the dated table, the part this quarter
   // adds and what 3334 already holds, labelled an estimate; explain is the finance coworker's explanation in at most two sentences, asked of the model outside any transaction, and a text that states anything the
   // worksheet does not show is dropped. Ludy files nothing.
@@ -1062,6 +1070,9 @@ export const financeContractParts = {
     list: oc.input(zLegalEntityChoice.optional()).output(z.array(zFixedAsset)),
     // The purchase lines of the entity booked to 211, 213 or 242 that no register entry names (#6641): what to enter next, each with the line's cost and account. Every member reads it, as the register.
     unregistered: oc.input(zLegalEntityChoice.optional()).output(zUnregisteredAssets),
+    // The brought-forward depreciation of the register set against account 214 of the opening entry (#6792): the totals per account, where they differ and the assets registered against another opening date. null when
+    // the register has no brought-forward asset. Every member reads it; nothing is refused.
+    openingCheck: oc.input(zLegalEntityChoice.optional()).output(zFixedAssetOpeningCheck.nullable()),
     create: oc.input(zFixedAssetCreate.extend({ idempotencyKey: zId })).output(z.object({ assetId: zId })),
     end: oc.input(zFixedAssetEnd.extend({ idempotencyKey: zId })).output(zFixedAssetEndResult),
   },

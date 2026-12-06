@@ -4,7 +4,7 @@
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
-import { worksheetRequest } from '../src/lib/household-worksheet.ts';
+import { cnkdAvailableFrom, cnkdQuarterOpen, worksheetRequest } from '../src/lib/household-worksheet.ts';
 
 describe('the household worksheet download request', () => {
   it('posts the input as a JSON body to a path with no query', () => {
@@ -32,5 +32,21 @@ describe('the household worksheet download request', () => {
     expect(source).toContain("worksheetRequest('/api/export/household-cnkd.xlsx'");
     expect(source).not.toMatch(/household-(qtt|cnkd)\.xlsx\?/);
     expect(source).not.toMatch(/URLSearchParams[^\n]*legalEntityId/);
+  });
+});
+
+describe('the 01/CNKD file of a quarter that has not ended (#3217)', () => {
+  it('is open until the quarter\'s last day included, and ended from the day after it', () => {
+    expect(cnkdQuarterOpen('2026-12-31', '2026-10-01')).toBe(true);
+    expect(cnkdQuarterOpen('2026-12-31', '2026-12-31')).toBe(true);
+    expect(cnkdQuarterOpen('2026-12-31', '2027-01-01')).toBe(false);
+    expect(cnkdQuarterOpen('2026-09-30', '2026-12-06')).toBe(false);
+  });
+
+  it('opens the day after the last day, across a month, a year and a leap day', () => {
+    expect(cnkdAvailableFrom('2026-09-30')).toBe('2026-10-01');
+    expect(cnkdAvailableFrom('2026-12-31')).toBe('2027-01-01');
+    expect(cnkdAvailableFrom('2028-02-29')).toBe('2028-03-01');
+    expect(cnkdAvailableFrom('2026-03-31')).toBe('2026-04-01');
   });
 });

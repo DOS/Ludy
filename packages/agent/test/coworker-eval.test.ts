@@ -749,6 +749,13 @@ function createStubRuntime() {
       },
       usage: zeroUsage,
     }),
+    hrC12Summary: async () => ({
+      output: {
+        summary:
+          'Kỳ 2026-11 có 2 dòng C12 gồm 1 khớp và 1 lệch mức đóng (E2 chênh 2.000.000 đ). Nhân sự/kế toán cần rà soát trước khi xác nhận; Ludy không tự sửa bảng lương hay ghi sổ.',
+      },
+      usage: zeroUsage,
+    }),
     hrSalaryAdvanceSummary: async () => ({
       output: {
         summary: 'E1 đề nghị tạm ứng 3,000,000 VND trên cơ sở lương 10,000,000 VND (hạn mức 50% là 5,000,000 VND), chia 2 kỳ, thực nhận ước tính 8,950,000 VND -> 7,450,000 VND.',
