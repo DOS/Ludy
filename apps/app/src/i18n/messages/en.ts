@@ -25721,6 +25721,8 @@ export const en = {
       SOURCE_MISMATCH: 'The purchase invoice line has a different account or amount than the asset.',
       ASSET_EXISTS: 'This invoice line is already in the register.',
       ASSET_ENDED: 'This asset has already been stopped.',
+      ASSET_END_MONTH_SET: 'This asset was stopped in a set month; its disposal voucher can only be prepared again for that month.',
+      ASSET_DISPOSAL_PROPOSED: 'This asset already has a disposal voucher waiting for approval or posted.',
       ASSET_END_BEFORE_START: "The end month cannot be more than one month before the asset's start month.",
       ASSET_END_BEFORE_POSTED: 'This asset was already depreciated past that month; pick an end month from the last month posted.',
       ASSET_DEPRECIATION_OPEN: 'Depreciation is not posted up to the end month yet; post it through that month before the disposal voucher, or pick an earlier end month.',

@@ -292,6 +292,37 @@ async function disposalVoucherRequest(ctx: QueryContext, asset: AssetRow, ended:
   return { date, description: memo, lines, legalEntityId: asset.legal_entity_id };
 }
 
+// The live link of an asset's end: its latest row of fixed_asset_end_proposal (#6715), or null when it has none, which is an end made before the table (nothing says whether a voucher was asked for it).
+async function endLink(ctx: QueryContext, assetId: string): Promise<{ proposalId: string | null } | null> {
+  const row = await ctx.trx
+    .selectFrom('ludy_finance.fixed_asset_end_proposal')
+    .select('proposal_id')
+    .where('org_id', '=', ctx.orgId)
+    .where('asset_id', '=', assetId)
+    .orderBy('created_at', 'desc')
+    .orderBy('id', 'desc')
+    .limit(1)
+    .executeTakeFirst();
+  return row ? { proposalId: row.proposal_id } : null;
+}
+
+// An asset that already ended is asked for its disposal voucher again (#6715): only to propose one (a plain second end stays refused), only for an end that has a link (an end before the table has none, so Ludy
+// cannot tell whether a voucher waits or posted), only for the month the end already holds, and only while no proposal of it waits or stands. An asset ended as something else, or whose proposal was rejected,
+// failed or expired, gets another. A posted voucher that was reversed is not handled here. The ended row itself is never touched: the new proposal is a new row of fixed_asset_end_proposal.
+async function refuseSecondEnd(ctx: QueryContext, asset: AssetRow, input: z.infer<typeof zFixedAssetEnd>): Promise<void> {
+  const link = input.disposal ? await endLink(ctx, asset.id) : null;
+  if (!link) throw new DomainError('ASSET_ENDED', 409, 'Tài sản này đã dừng');
+  const endedMonth = monthOf(asset.ended_month as string);
+  if (endedMonth !== input.month) {
+    throw new DomainError('ASSET_END_MONTH_SET', 422, `Tài sản đã dừng từ tháng ${monthLabel(endedMonth)}; chứng từ thanh lý chỉ lập lại cho tháng đó`, { endedMonth });
+  }
+  if (!link.proposalId) return;
+  const proposal = await ctx.trx.selectFrom('ludy_kernel.proposal').select('status').where('org_id', '=', ctx.orgId).where('id', '=', link.proposalId).executeTakeFirst();
+  if (proposal && ['pending', 'approved', 'executed'].includes(proposal.status)) {
+    throw new DomainError('ASSET_DISPOSAL_PROPOSED', 409, 'Tài sản này đã có chứng từ thanh lý đang chờ duyệt hoặc đã ghi sổ', { proposalId: link.proposalId, status: proposal.status });
+  }
+}
+
 export const endFixedAsset = defineCommand({
   name: 'finance.fixed_asset.end',
   input: zFixedAssetEnd,
@@ -303,8 +334,10 @@ export const endFixedAsset = defineCommand({
     if (ctx.actor.type !== 'user') throw new DomainError('FORBIDDEN', 403, 'Chỉ người dùng mới dừng được tài sản');
     const asset = await assetRows(ctx).where('id', '=', input.assetId).forUpdate().executeTakeFirst();
     if (!asset) throw new DomainError('NOT_FOUND', 404, 'Không tìm thấy tài sản');
-    if (asset.ended_month) throw new DomainError('ASSET_ENDED', 409, 'Tài sản này đã dừng');
-    const ended = firstDay(input.month);
+    // An ended asset can be ended again only to get its disposal voucher proposed again (#6715): the end itself stays as it was, set once.
+    const resume = asset.ended_month !== null;
+    if (asset.ended_month) await refuseSecondEnd(ctx, asset, input);
+    const ended = asset.ended_month ?? firstDay(input.month);
     if (monthsBetween(asset.start_month, ended) < -1) {
       throw new DomainError('ASSET_END_BEFORE_START', 422, `Tháng dừng phải từ tháng trước tháng bắt đầu ${monthLabel(monthOf(asset.start_month))}`);
     }
@@ -340,17 +373,24 @@ export const endFixedAsset = defineCommand({
     }
     // Disposed of or written off: the voucher is built from what the books hold now, before the asset is stopped, so a refusal leaves the asset as it was.
     const disposal = input.disposal ? await disposalVoucherRequest(ctx, asset, ended, input.disposal, posted?.total ?? '0', Number(lineMonths?.months ?? 0)) : null;
-    await ctx.trx
-      .updateTable('ludy_finance.fixed_asset')
-      .set({ ended_month: ended, end_reason: input.reason, ended_by: ctx.actor.userId })
-      .where('org_id', '=', ctx.orgId)
-      .where('id', '=', asset.id)
-      .execute();
-    // A person approves the voucher like any posting (R3, four-eyes, fresh MFA); nothing posts here. One per asset: an ended asset cannot be ended again.
+    if (!resume) {
+      await ctx.trx
+        .updateTable('ludy_finance.fixed_asset')
+        .set({ ended_month: ended, end_reason: input.reason, ended_by: ctx.actor.userId })
+        .where('org_id', '=', ctx.orgId)
+        .where('id', '=', asset.id)
+        .execute();
+    }
+    // A person approves the voucher like any posting (R3, four-eyes, fresh MFA); nothing posts here. One waits or stands per asset: another is asked for only after the first was rejected, failed or expired.
     const proposal = disposal ? await ctx.run<{ proposalId: string }>('kernel.proposal.request', { command: JOURNAL_VOUCHER_COMMAND, input: disposal }) : null;
     const proposalId = proposal?.proposalId ?? null;
-    ctx.audit({ asset_id: asset.id, ended_month: input.month, ...(input.disposal ? { disposal: input.disposal, proposal_id: proposalId } : {}) });
-    await ctx.activity('finance.fixed_asset', asset.id, 'fixed_asset.ended', `Dừng tài sản: ${asset.name}`);
+    // The link: a row for every end made now (the proposal is null when none was asked for, so a later disposal is allowed) and for every later proposal; the latest row is the live one.
+    await ctx.trx
+      .insertInto('ludy_finance.fixed_asset_end_proposal')
+      .values({ org_id: ctx.orgId, asset_id: asset.id, proposal_id: proposalId, created_by: ctx.actor.userId })
+      .execute();
+    ctx.audit({ asset_id: asset.id, ended_month: monthOf(ended), ...(resume ? { again: true } : {}), ...(input.disposal ? { disposal: input.disposal, proposal_id: proposalId } : {}) });
+    await ctx.activity('finance.fixed_asset', asset.id, 'fixed_asset.ended', `${resume ? 'Lập lại chứng từ thanh lý' : 'Dừng tài sản'}: ${asset.name}`);
     return { assetId: asset.id, proposalId };
   },
 });
