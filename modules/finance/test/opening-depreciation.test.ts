@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { describe, expect, it } from 'vitest';
 import { BF_214_MISMATCH, BF_OPENING_MOVED } from '@ludy/kernel-contract';
-import { openingDepreciationCheck, type BroughtForwardAsset } from '../src/domain/opening-depreciation.ts';
+import { firstPostedMonth, openingDepreciationCheck, type BroughtForwardAsset } from '../src/domain/opening-depreciation.ts';
 
 // Bought 2024-01, 24 months used by the opening date 2025-12-31: the first month Ludy posts is 2026-01.
 const asset = (id: string, amount: string, over: Partial<BroughtForwardAsset> = {}): BroughtForwardAsset => ({ id, name: `Máy ${id}`, accumulatedAccount: '2141', amount, broughtMonths: 24, startMonth: '2024-01-01', ...over });
@@ -52,6 +52,21 @@ describe('brought-forward depreciation against 214 of the opening entry (#6792)'
     expect(openingDepreciationCheck([asset('a', '48000000')], opening({ '2141': '48000000' }, '2025-12-31')).moved).toEqual([]);
     // Across a year end.
     expect(openingDepreciationCheck([asset('a', '1', { startMonth: '2025-06-01', broughtMonths: 7 })], opening({ '2141': '1' }, '2025-12-31')).moved).toEqual([]);
+  });
+
+  it('takes the first month to post from the day after the opening date, as the register create check does, for a date that is not a month end', () => {
+    expect(firstPostedMonth('2025-12-31')).toBe('2026-01');
+    expect(firstPostedMonth('2026-02-28')).toBe('2026-03');
+    expect(firstPostedMonth('2024-02-29')).toBe('2024-03');
+    // The 1st and mid-month: the books start in that same month, and the months brought forward stop just before it.
+    expect(firstPostedMonth('2026-01-01')).toBe('2026-01');
+    expect(firstPostedMonth('2025-12-15')).toBe('2025-12');
+    // Registered against an opening entry as at 2026-01-01: 24 months from 2024-01 end with 2025-12, and the schedule posts from 2026-01.
+    const onFirst = openingDepreciationCheck([asset('a', '48000000')], opening({ '2141': '48000000' }, '2026-01-01'));
+    expect(onFirst.moved).toEqual([]);
+    // As at 2025-12-15 the books start in 2025-12: 23 months from 2024-01 end with 2025-11.
+    const midMonth = openingDepreciationCheck([asset('a', '46000000', { broughtMonths: 23 })], opening({ '2141': '46000000' }, '2025-12-15'));
+    expect(midMonth.moved).toEqual([]);
   });
 
   it('flags every asset, and no account difference, when the opening entry is gone', () => {

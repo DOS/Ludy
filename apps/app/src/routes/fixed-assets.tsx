@@ -531,10 +531,12 @@ export function OpeningCheck() {
         <DataTable head={[t('account'), t('registered'), t('opening'), t('difference')]} numeric={[1, 2, 3]} stacked>
           {found.accounts.map((a) => (
             <TableRow key={a.account} data-testid="opening-check-account" data-differs={a.difference === '0' ? 'false' : 'true'}>
-              <TableCell data-label={t('account')} className="font-mono text-xs text-foreground">{a.account}</TableCell>
+              <TableCell data-label={t('account')} className="font-mono text-xs text-foreground">
+                {a.account} {a.difference !== '0' && <Badge variant="outline">{t('differs')}</Badge>}
+              </TableCell>
               <TableCell data-label={t('registered')} className="text-right text-muted-foreground tabular-nums">{f.money(a.registered)}</TableCell>
               <TableCell data-label={t('opening')} className="text-right text-muted-foreground tabular-nums">{f.money(a.opening)}</TableCell>
-              <TableCell data-label={t('difference')} className={`text-right tabular-nums ${a.difference === '0' ? 'text-muted-foreground' : 'font-medium text-warning'}`}>{f.money(a.difference)}</TableCell>
+              <TableCell data-label={t('difference')} className={`text-right tabular-nums ${a.difference === '0' ? 'text-muted-foreground' : 'font-medium text-foreground'}`}>{f.money(a.difference)}</TableCell>
             </TableRow>
           ))}
         </DataTable>

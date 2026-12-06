@@ -72,7 +72,20 @@ export async function openingEntryDate(ctx: QueryContext, legalEntityId: string)
 
 // The opening entry in force for the entity with its id (#6792: the register's brought-forward depreciation is set against its lines on 214), or null when there is none.
 export async function openingEntryInForce(ctx: QueryContext, legalEntityId: string): Promise<{ id: string; entryDate: string } | null> {
-  return (await ledgerFacts(ctx, legalEntityId)).openingEntry;
+  // Only the opening entry (the month close reads this on every load): not ledgerFacts, whose scan for the earliest other entry this check does not need.
+  const opening = await ctx.trx
+    .selectFrom('ludy_finance.journal_entry as e')
+    .select(['e.id', 'e.entry_date'])
+    .where('e.org_id', '=', ctx.orgId)
+    .where('e.legal_entity_id', '=', legalEntityId)
+    .where('e.source_type', '=', OPENING_BALANCE_SOURCE)
+    .where(({ not, exists, selectFrom }) =>
+      not(exists(selectFrom('ludy_finance.journal_entry as r').select('r.id').whereRef('r.org_id', '=', 'e.org_id').whereRef('r.reverses_entry_id', '=', 'e.id'))),
+    )
+    .orderBy('e.entry_date')
+    .orderBy('e.id')
+    .executeTakeFirst();
+  return opening ? { id: opening.id, entryDate: opening.entry_date } : null;
 }
 
 // The accounts are those of the chart the entity keeps its books under the day AFTER the date of the balances (#1403): they are the trial balance as at the end of that date, which the next day's entries

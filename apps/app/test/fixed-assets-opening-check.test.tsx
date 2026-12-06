@@ -101,6 +101,7 @@ describe('the brought-forward depreciation panel on the Fixed assets screen (#67
     expect(en).toContain('2141');
     expect(en).toContain('2142');
     expect(en).toMatch(/10[.,\s]000[.,\s]000/);
+    expect(en.match(/>Differs</g)).toHaveLength(2);
     expect(en).toContain('In the register');
     expect(en).toContain('In the opening entry');
     const vi = render(DIFFERENT, 'vi');

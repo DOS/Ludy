@@ -14300,7 +14300,8 @@ export const vi = {
     adjustmentNote: 'Hóa đơn điều chỉnh này điều chỉnh nguyên giá tài sản đã có trong sổ tài sản, không ghi thành tài sản mới.',
     openingCheck: {
       title: 'Khấu hao lũy kế mang sang so với bút toán số dư đầu kỳ',
-      hint: 'Theo từng tài khoản 214: số tài sản bạn đã đăng ký mang sang so với bút toán số dư đầu kỳ. Chênh lệch không chặn việc gì: kế toán quyết định sửa bên nào.',
+      hint: 'Theo từng tài khoản 214: số tài sản bạn đã đăng ký mang sang so với bút toán số dư đầu kỳ. Các tài khoản so theo đúng mã, nên số ghi vào tài khoản 214 khác sẽ hiện chênh lệch ở cả hai. Chênh lệch không chặn việc gì: kế toán quyết định sửa bên nào.',
+      differs: 'Chênh',
       ok: 'Khấu hao lũy kế mang sang khớp tài khoản 214 của bút toán số dư đầu kỳ.',
       noOpening: 'Hiện không có bút toán số dư đầu kỳ đang hiệu lực (đã đảo và chưa ghi lại), nên chưa đối chiếu được khấu hao lũy kế mang sang.',
       account: 'Tài khoản',

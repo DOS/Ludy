@@ -14301,7 +14301,8 @@ export const en = {
     adjustmentNote: 'This adjustment invoice changes the cost of an asset that is already in the register: it is not a new asset.',
     openingCheck: {
       title: 'Depreciation brought forward against the opening entry',
-      hint: 'Per account 214, what the assets you registered carry compared with the opening entry. A difference blocks nothing: the accountant decides which side to correct.',
+      hint: 'Per account 214, what the assets you registered carry compared with the opening entry. Accounts are compared by their exact code, so a balance posted to another 214 account shows as a difference on both. A difference blocks nothing: the accountant decides which side to correct.',
+      differs: 'Differs',
       ok: 'The depreciation brought forward matches account 214 of the opening entry.',
       noOpening: 'There is no opening entry in force (it was reversed and not posted again), so the depreciation brought forward cannot be checked against it.',
       account: 'Account',

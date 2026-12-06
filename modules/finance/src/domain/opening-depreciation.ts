@@ -58,9 +58,11 @@ export interface OpeningDepreciationCheck {
 
 const monthOf = (date: string) => date.slice(0, 7);
 
-// The first day of the month after a date (YYYY-MM-DD): the first month Ludy posts, as the register's create check computes it.
-function monthAfter(date: string): string {
-  return addMonths(firstOfMonth(date), 1);
+// The first month Ludy posts for an opening entry dated `date` (YYYY-MM-DD): the month of the DAY AFTER it, as the register's create check computes it (fixed-assets.ts, checkBroughtForward). An opening date
+// that is the last day of a month starts the next month; one on the 1st or mid-month starts that same month, and the months brought forward stop just before it.
+export function firstPostedMonth(date: string): string {
+  const [y, m, d] = date.split('-').map(Number) as [number, number, number];
+  return new Date(Date.UTC(y, m - 1, d + 1)).toISOString().slice(0, 7);
 }
 
 export function openingDepreciationCheck(assets: readonly BroughtForwardAsset[], opening: OpeningCredits | null): OpeningDepreciationCheck {
@@ -77,7 +79,7 @@ export function openingDepreciationCheck(assets: readonly BroughtForwardAsset[],
   });
   // With no opening entry in force there is nothing to set the register against: the moved assets carry the finding, and the totals are not a difference.
   const differences: AccountDifference[] = opening ? accounts.filter((r) => !money(r.difference).isZero()).map((r): AccountDifference => ({ code: BF_214_MISMATCH, ...r })) : [];
-  const openingFrom = opening ? monthOf(monthAfter(opening.entryDate)) : null;
+  const openingFrom = opening ? firstPostedMonth(opening.entryDate) : null;
   const moved: MovedAsset[] = assets.flatMap((a): MovedAsset[] => {
     const scheduledFrom = monthOf(addMonths(firstOfMonth(a.startMonth), a.broughtMonths));
     return scheduledFrom === openingFrom ? [] : [{ code: BF_OPENING_MOVED, assetId: a.id, name: a.name, scheduledFrom, openingFrom }];

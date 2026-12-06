@@ -38,7 +38,7 @@ const LABEL: Record<MonthCloseKey, string> = {
   stock: 'The stock close of the month has not been run',
   vat: 'The VAT return of the period is not marked as filed',
   depreciation: 'The depreciation of fixed assets and the allocation of prepaid costs of the month are not posted',
-  opening_depreciation: 'The depreciation brought forward on fixed assets does not match account 214 of the opening balances, or an asset was registered against another opening date',
+  opening_depreciation: 'The depreciation brought forward on fixed assets does not match the accumulated depreciation of the opening balances, or an asset was registered against another opening date',
   lock: 'The period lock does not cover the month',
 };
 const HINT: Record<MonthCloseKey, string> = {
