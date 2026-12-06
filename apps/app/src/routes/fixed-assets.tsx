@@ -2,7 +2,7 @@ import { useMutation, useQuery } from '@tanstack/react-query';
 import { Link, useParams } from '@tanstack/react-router';
 import { useId, useState } from 'react';
 import { useTranslations } from 'use-intl';
-import type { FixedAsset, FixedAssetDisposal, UnregisteredAsset } from '@ludy/kernel-contract';
+import { vietnamToday, type FixedAsset, type FixedAssetDisposal, type UnregisteredAsset } from '@ludy/kernel-contract';
 import { Alert, AlertDescription } from '@ludy/ui/components/alert';
 import { Badge } from '@ludy/ui/components/badge';
 import { Button } from '@ludy/ui/components/button';
@@ -33,7 +33,6 @@ import {
   type FixedAssetFormProblem,
   type FixedAssetKind,
 } from '../lib/fixed-assets.ts';
-import { localToday } from '../lib/reversal.ts';
 import { canEnterVoucher } from '../lib/vouchers.ts';
 
 // The register of fixed assets and prepaid costs (#919): every entry with what it posted and what is left. Owners,
@@ -55,7 +54,7 @@ function AssetFormPanel({ onClose, line }: { onClose: () => void; line: Unregist
           name: '',
           cost: '',
           ...defaultAccounts('fixed_asset'),
-          startMonth: localToday().slice(0, 7),
+          startMonth: vietnamToday().slice(0, 7),
           months: '36',
         },
   );
@@ -305,7 +304,7 @@ function AssetFormPanel({ onClose, line }: { onClose: () => void; line: Unregist
 function DepreciationPanel({ slug, onClose }: { slug: string; onClose: () => void }) {
   const root = useTranslations();
   const t = useTranslations('fixedAssets');
-  const months = recentMonths(previousMonth(localToday()));
+  const months = recentMonths(previousMonth(vietnamToday()));
   const [month, setMonth] = useState(months[0] ?? '');
   const [idempotencyKey] = useState(() => crypto.randomUUID());
   const request = useMutation(orpc.inbox.request.mutationOptions({ onSettled: () => void queryClient.invalidateQueries() }));
@@ -376,7 +375,7 @@ function DepreciationPanel({ slug, onClose }: { slug: string; onClose: () => voi
 function EndPanel({ asset, slug, onClose }: { asset: FixedAsset; slug: string; onClose: () => void }) {
   const root = useTranslations();
   const t = useTranslations('fixedAssets');
-  const [month, setMonth] = useState(asset.lastPostedMonth ?? previousMonth(localToday()));
+  const [month, setMonth] = useState(asset.lastPostedMonth ?? previousMonth(vietnamToday()));
   const [reason, setReason] = useState('');
   // Only a fixed asset has a disposal entry; disposal is the common case, so it is the default.
   const [kind, setKind] = useState<FixedAssetDisposal | 'other'>(asset.kind === 'fixed_asset' ? 'disposed' : 'other');

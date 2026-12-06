@@ -780,6 +780,11 @@ export const PERSONAL_DATA_COLUMNS = {
     handling: 'keep_record',
     reason: 'Uploaded attendance machine file name on an import batch (no employee FK, immutable under attendance_import_batch_write_guard, deleted on org purge)',
   },
+  'ludy_hr.bhxh_c12_reconcile.source_filename': {
+    kind: 'other',
+    handling: 'keep_record',
+    reason: 'Uploaded BHXH C12 notice file name on a monthly reconciliation record (no employee FK, immutable under bhxh_c12_reconcile_write_guard, deleted on org purge)',
+  },
   'ludy_hr.attendance_log.note': { kind: 'other', handling: 'erase', reason: "An employee's or HR admin's free-text note on a daily attendance log; hr.payroll.employee.erase clears it once the retention after the last day of work has passed" },
   'ludy_hr.attendance_correction_request.reason': { kind: 'other', handling: 'erase', reason: "An employee's free-text attendance correction reason; hr.payroll.employee.erase clears it once the retention after the last day of work has passed" },
   'ludy_hr.attendance_correction_request.decision_note': { kind: 'other', handling: 'erase', reason: "An approver's decision note on an employee's attendance correction request; hr.payroll.employee.erase clears it once the retention after the last day of work has passed" },
