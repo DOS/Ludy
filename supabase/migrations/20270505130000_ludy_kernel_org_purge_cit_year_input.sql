@@ -1,7 +1,7 @@
 -- SPDX-License-Identifier: AGPL-3.0-only
 -- Include ludy_finance.cit_year_input in ludy_kernel.org_purge (#6774): what a person told Ludy about an entity and tax year for the CIT estimate (founding date, revenue on the filed return, expected revenue, a
 -- related-company flag) goes with the org. Restates ludy_kernel.org_purge verbatim from 20270504170000_ludy_kernel_org_purge_wave13_slice3.sql with ludy_finance.cit_year_input added in v_kernel_first after
--- ludy_finance.cash_forecast_item (nothing else changes). The table is made by 20270505110000_ludy_finance_cit_year_input.sql.
+-- ludy_finance.cash_forecast_item (nothing else changes). The table is made by 20270505120000_ludy_finance_cit_year_input.sql.
 -- Idempotent; applied migrations stay untouched.
 SET LOCAL lock_timeout = '2s';
 
