@@ -174,6 +174,7 @@ export const zStockCard = z.object({
       balance: z.string(),
       documentId: zId.nullable(),
       lineNo: z.number().int().nullable(),
+      isOpening: z.boolean().optional(),
     }),
   ),
 });

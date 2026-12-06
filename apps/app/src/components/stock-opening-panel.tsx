@@ -254,7 +254,7 @@ export function StockOpeningPanel({
               {t('summaryLine', {
                 date: data.openingDate ? f.date(data.openingDate) : '',
                 count: data.itemCount,
-                total: f.currency(data.totalStockValue),
+                total: f.money(data.totalStockValue, 'VND'),
               })}
             </span>
           </div>
@@ -282,16 +282,16 @@ export function StockOpeningPanel({
                 <TableRow key={acc.accountCode} data-testid="stock-opening-account-row">
                   <TableCell data-label={t('accountCode')}>{acc.accountCode}</TableCell>
                   <TableCell data-label={t('stockTotal')} className={NUM}>
-                    {f.currency(acc.stockValue)}
+                    {f.money(acc.stockValue, 'VND')}
                   </TableCell>
                   <TableCell data-label={t('openingBalanceTotal')} className={NUM}>
-                    {f.currency(acc.openingBalance)}
+                    {f.money(acc.openingBalance, 'VND')}
                   </TableCell>
                   <TableCell data-label={t('difference')} className={NUM}>
                     {diff.isZero() ? (
                       <Badge variant="secondary">{t('matched')}</Badge>
                     ) : (
-                      <span className="font-medium text-foreground">{f.currency(acc.difference)}</span>
+                      <span className="font-medium text-foreground">{f.money(acc.difference, 'VND')}</span>
                     )}
                   </TableCell>
                 </TableRow>
@@ -405,7 +405,7 @@ export function StockOpeningPanel({
                       />
                     </TableCell>
                     <TableCell data-label={t('lineValue')} className={NUM}>
-                      {val ? f.currency(val) : '-'}
+                      {val ? f.money(val, 'VND') : '-'}
                     </TableCell>
                     <TableCell className="text-right">
                       <Button
@@ -434,7 +434,7 @@ export function StockOpeningPanel({
               {t('addRow')}
             </Button>
             <div className="text-sm font-medium tabular-nums text-foreground">
-              {t('draftTotal', { total: f.currency(draftTotal.toFixed()) })}
+              {t('draftTotal', { total: f.money(draftTotal.toFixed(), 'VND') })}
             </div>
           </div>
 
