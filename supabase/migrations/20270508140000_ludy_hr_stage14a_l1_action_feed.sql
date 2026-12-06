@@ -29,7 +29,7 @@ SET search_path = pg_catalog, pg_temp
 AS $$
 DECLARE
   v_today date := COALESCE(p_today, (pg_catalog.now() AT TIME ZONE 'Asia/Ho_Chi_Minh')::date);
-  v_window integer := pg_catalog.least(60, pg_catalog.greatest(1, COALESCE(p_window_days, 30)));
+  v_window integer := LEAST(60, GREATEST(1, COALESCE(p_window_days, 30)));
 BEGIN
   IF ludy_kernel.ctx_actor_type() IS DISTINCT FROM 'user'
      OR ludy_kernel.ctx_org_id() IS DISTINCT FROM p_org_id
