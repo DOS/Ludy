@@ -17,6 +17,9 @@ export const NOTES_SIDEBAR_EXPANDED_KEY = 'ludy:notes:sidebar-expanded';
 const PREFS_EVENT = 'ludy:notes-nav-prefs';
 export const NOTES_NAV_SELECT_EVENT = 'ludy:notes:nav-select';
 
+const getServerFalse = () => false;
+const getServerTrue = () => true;
+
 function canUseStorage(): boolean {
   return (
     typeof window !== 'undefined' &&
@@ -81,7 +84,7 @@ export function setNotesFocusMode(enabled: boolean): void {
 }
 
 export function useNotesFocusMode(): readonly [boolean, (enabled: boolean) => void] {
-  const focusMode = useSyncExternalStore(subscribePrefs, getNotesFocusMode, () => false);
+  const focusMode = useSyncExternalStore(subscribePrefs, getNotesFocusMode, getServerFalse);
   const update = useCallback((next: boolean) => {
     setNotesFocusMode(next);
   }, []);
@@ -109,7 +112,7 @@ export function setNotesInspectorOpen(open: boolean): void {
 }
 
 export function useNotesInspectorOpen(): readonly [boolean, (open: boolean) => void] {
-  const open = useSyncExternalStore(subscribePrefs, getNotesInspectorOpen, () => true);
+  const open = useSyncExternalStore(subscribePrefs, getNotesInspectorOpen, getServerTrue);
   const update = useCallback((next: boolean) => {
     setNotesInspectorOpen(next);
   }, []);
@@ -137,7 +140,7 @@ export function setNotesSidebarExpanded(expanded: boolean): void {
 }
 
 export function useNotesSidebarExpanded(): readonly [boolean, (expanded: boolean) => void] {
-  const expanded = useSyncExternalStore(subscribePrefs, getNotesSidebarExpanded, () => true);
+  const expanded = useSyncExternalStore(subscribePrefs, getNotesSidebarExpanded, getServerTrue);
   const update = useCallback((next: boolean) => {
     setNotesSidebarExpanded(next);
   }, []);

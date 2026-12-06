@@ -808,7 +808,7 @@ export function NotesPage() {
         window.history.replaceState(window.history.state, '', buildNotesHref(slug, pending));
       }
       notifyNotesNavSelect(pending);
-      void navigate({ to: '/o/$slug/notes', params: { slug }, search: searchForNotesNavSelection(pending, view) });
+      void navigate({ to: '/o/$slug/notes', params: { slug }, search: searchForNotesNavSelection(pending, view), replace: true });
     }
     if (
       typeof window === 'undefined' ||
@@ -820,7 +820,7 @@ export function NotesPage() {
     const onSelect = (event: Event) => {
       const detail = (event as CustomEvent<NotesNavSelection>).detail;
       if (detail?.view) {
-        void navigate({ to: '/o/$slug/notes', params: { slug }, search: searchForNotesNavSelection(detail, view) });
+        void navigate({ to: '/o/$slug/notes', params: { slug }, search: searchForNotesNavSelection(detail, view), replace: true });
       }
     };
     window.addEventListener(NOTES_NAV_SELECT_EVENT, onSelect);
@@ -983,7 +983,7 @@ export function NotesPage() {
                 type="button"
                 onClick={() => go({ list: view, ...(tag ? { tag } : {}) })}
                 aria-label={t('workspace.clearBucket')}
-                className="rounded-full text-muted-foreground hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/50 focus-visible:outline-none"
+                className="inline-flex items-center justify-center rounded-full text-muted-foreground hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/50 focus-visible:outline-none max-md:min-h-11 max-md:min-w-11"
               >
                 <ProjectIcon name="remove" className="size-3" />
               </button>
