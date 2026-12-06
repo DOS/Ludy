@@ -14,6 +14,7 @@ import { Textarea } from '@ludy/ui/components/textarea';
 import { OPEN_TASK_STATUSES, taskDueDay, taskDueFromDay } from '../lib/agents.ts';
 import { errorMessage, orpc, queryClient } from '../lib/api.ts';
 import { browserTimeZone } from '../lib/my-work.ts';
+import { useRootAssigneeLabel } from '../lib/root-assignee.ts';
 import { duplicateTaskSearch, findDuplicateTask, type DuplicateTaskHit } from '../lib/task-duplicate.ts';
 import { taskTitleHidden, taskTitleText } from '../lib/task-title.ts';
 import { useDebounced } from '../lib/use-debounced.ts';
@@ -48,6 +49,7 @@ export function DuplicateTaskLink({ slug, duplicate }: { slug: string; duplicate
 
 export function NewTaskPanel({ chart, onClose }: { chart: Chart | undefined; onClose: () => void }) {
   const t = useTranslations('tasks');
+  const rootAssignee = useRootAssigneeLabel();
   const { slug } = useParams({ strict: false }) as { slug: string };
   const [title, setTitle] = useState('');
   const [titleError, setTitleError] = useState(false);
@@ -123,7 +125,7 @@ export function NewTaskPanel({ chart, onClose }: { chart: Chart | undefined; onC
       <label className="block text-xs">
         <span className="text-subtle-foreground">{t('assignTo')}</span>
         <NativeSelect className="mt-1 w-full" value={assignee} onChange={(e) => setAssignee(e.target.value)}>
-          <NativeSelectOption value="">{t('rootAssignee')}</NativeSelectOption>
+          <NativeSelectOption value="">{rootAssignee}</NativeSelectOption>
           {assignable(chart, null).map((p) => (
             <NativeSelectOption key={p.id} value={p.id}>
               {p.title}
@@ -195,6 +197,7 @@ export function EditTaskPanel({ taskId, chart, onClose }: { taskId: string; char
 
 function EditTaskForm({ task, chart, opener, onClose }: { task: TaskDetail; chart: Chart | undefined; opener: Element | null; onClose: () => void }) {
   const t = useTranslations('tasks');
+  const rootAssignee = useRootAssigneeLabel();
   const tz = browserTimeZone();
   const [initial] = useState(task);
   const [title, setTitle] = useState(task.title);
@@ -305,7 +308,7 @@ function EditTaskForm({ task, chart, opener, onClose }: { task: TaskDetail; char
       <label className="block text-xs">
         <span className="text-subtle-foreground">{t('assignTo')}</span>
         <NativeSelect className="mt-1 w-full" value={assignee} onChange={(e) => setAssignee(e.target.value)}>
-          <NativeSelectOption value="">{t('rootAssignee')}</NativeSelectOption>
+          <NativeSelectOption value="">{rootAssignee}</NativeSelectOption>
           {assignable(chart, task.assigneePositionId).map((p) => (
             <NativeSelectOption key={p.id} value={p.id}>
               {p.title}

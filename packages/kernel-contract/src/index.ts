@@ -203,6 +203,7 @@ export * from './hr-certificates.ts';
 export * from './hr-employee-documents.ts';
 export * from './hr-recognition-discipline.ts';
 export * from './hr-stage12b.ts';
+export * from './hr-stage13a.ts';
 export * from './hr-pit-finalization.ts';
 export * from './notes.ts';
 export * from './notes-import.ts';

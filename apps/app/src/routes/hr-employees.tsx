@@ -72,6 +72,10 @@ import {
   HrEmployeeRecognitionDisciplinePanel,
   HrRecognitionDisciplineWorkspace,
 } from '../components/hr-recognition-discipline-panels.tsx';
+import {
+  HrAppraisalCyclesPanel,
+  HrEmployeeAppraisalPanel,
+} from '../components/hr-appraisal-panels.tsx';
 import { HrOnboardingReviewQueue, HrOvertimeReviewQueue } from '../components/hr-stage5b-queues.tsx';
 import { DependentRequestQueue, childAge18Status } from '../components/hr-dependents-cards.tsx';
 import { HrStage6bApprovalQueues } from '../components/hr-stage6b-cards.tsx';
@@ -1925,6 +1929,7 @@ export function Detail({
   const [certificatesOpen, setCertificatesOpen] = useState(false);
   const [documentsOpen, setDocumentsOpen] = useState(false);
   const [recognitionDisciplineOpen, setRecognitionDisciplineOpen] = useState(false);
+  const [appraisalOpen, setAppraisalOpen] = useState(false);
   const [offboardingOpen, setOffboardingOpen] = useState(false);
   const [localRenewal, setLocalRenewal] = useState<{ employeeId: string; mode?: HrContractRenewalMode } | null>(null);
   const triggerRenewal = (targetId: string, mode?: HrContractRenewalMode) => {
@@ -2437,6 +2442,16 @@ export function Detail({
               variant="outline"
               size="sm"
               className="max-md:min-h-11"
+              aria-pressed={appraisalOpen}
+              onClick={() => setAppraisalOpen((v) => !v)}
+              data-testid="hr-appraisal-toggle"
+            >
+              {t('appraisal.toggle')}
+            </Button>
+            <Button
+              variant="outline"
+              size="sm"
+              className="max-md:min-h-11"
               onClick={() => setOffboardingOpen((v) => !v)}
               data-testid="hr-offboarding-toggle"
             >
@@ -2474,6 +2489,9 @@ export function Detail({
           {documentsOpen && <HrEmployeeDocumentsPanel employeeId={e.id} active={active} />}
           {recognitionDisciplineOpen && (
             <HrEmployeeRecognitionDisciplinePanel employeeId={e.id} active={active} />
+          )}
+          {appraisalOpen && (
+            <HrEmployeeAppraisalPanel employeeId={e.id} active={active} />
           )}
           {offboardingOpen && <HrOffboardingPanel employeeId={e.id} defaultEndedOn={e.endedOn} />}
         </div>
@@ -3151,6 +3169,7 @@ export function HrEmployeesPage() {
           <HrCertificatesWorkspace employees={allRows} entities={entities} />
           <HrEmployeeDocumentsWorkspace employees={allRows} entities={entities} />
           <HrRecognitionDisciplineWorkspace employees={allRows} entities={entities} />
+          <HrAppraisalCyclesPanel entities={entities} />
           <HrTeamDirectoryWorkspace mode="manager" entities={entities} />
           <HrOkrPanel mode="manager" />
           <HrOneOnOnePanel mode="manager" />

@@ -601,6 +601,21 @@ import {
   zHrApprovalsInboxResult,
 } from './hr-stage12b.ts';
 import {
+  zHrAppraisalCycleCreate,
+  zHrAppraisalCycleSetStatus,
+  zHrAppraisalCycleView,
+  zHrAppraisalCyclesListAsk,
+  zHrAppraisalCyclesListResult,
+  zHrAppraisalFinalize,
+  zHrAppraisalListAsk,
+  zHrAppraisalListResult,
+  zHrAppraisalManagerSubmit,
+  zHrAppraisalParticipantView,
+  zHrAppraisalSelfSubmit,
+  zHrReviewDraftAsk,
+  zHrReviewDraftResult,
+} from './hr-stage13a.ts';
+import {
   zHrOkrDraftCheckinAsk,
   zHrOkrDraftCheckinResult,
   zHrOkrKeyResultAdd,
@@ -1491,6 +1506,17 @@ export const hrContract = {
       create: oc.input(zHrApprovalDelegationCreate).output(zHrApprovalDelegationView),
       revoke: oc.input(zHrApprovalDelegationRevoke).output(zHrApprovalDelegationView),
     },
+  },
+  // Stage 13A (S13-1, #6740): Lightweight 3-step SME performance appraisal cycle & Ly qualitative draft.
+  appraisal: {
+    cyclesList: oc.input(zHrAppraisalCyclesListAsk).output(zHrAppraisalCyclesListResult),
+    cycleCreate: oc.input(zHrAppraisalCycleCreate).output(zHrAppraisalCycleView),
+    cycleSetStatus: oc.input(zHrAppraisalCycleSetStatus).output(zHrAppraisalCycleView),
+    list: oc.input(zHrAppraisalListAsk).output(zHrAppraisalListResult),
+    selfSubmit: oc.input(zHrAppraisalSelfSubmit).output(zHrAppraisalParticipantView),
+    managerSubmit: oc.input(zHrAppraisalManagerSubmit).output(zHrAppraisalParticipantView),
+    finalize: oc.input(zHrAppraisalFinalize).output(zHrAppraisalParticipantView),
+    reviewDraft: oc.input(zHrReviewDraftAsk).output(zHrReviewDraftResult),
   },
   // Stage 13C (S13-3, #6742): Annual PIT finalization checklist, 08/UQ-QTT-TNCN PDF & eSign handoff, and Ly summary.
   declarations: {

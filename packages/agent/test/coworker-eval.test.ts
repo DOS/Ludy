@@ -812,6 +812,14 @@ function createStubRuntime() {
       },
       usage: zeroUsage,
     }),
+    hrReviewDraft: async () => ({
+      output: {
+        managerSummary: 'Trong kỳ 2026-Q4, E1 đạt 90% tiến độ P1 và hoàn thành P2.',
+        managerStrengths: 'E1 phối hợp tốt với 1 ghi nhận chính thức và 2 kudos.',
+        managerGrowth: 'E1 tiếp tục chú trọng kiểm thử tích hợp ở kỳ tới.',
+      },
+      usage: zeroUsage,
+    }),
     hrCandidateEmailDraft: async () => ({
       output: {
         subject: '[{{company_name}}] Thư mời phỏng vấn vị trí {{role_title}}',
