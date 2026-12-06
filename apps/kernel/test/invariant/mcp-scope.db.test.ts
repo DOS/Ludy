@@ -183,18 +183,32 @@ const SIGN_READS: readonly string[] = [];
 // authored by the grant's person whose every channel is sent back, the post's id, revision, title and text and per channel its id, connection, provider, name, text, title and revision with the reviewer's note on that
 // channel (one plain line, cut at 500 characters) and the day it was written; never who decided, a checklist, an internal comment, a person's own draft, or a post that is not sent back. Its projection pins land under
 // test/invariant/ with the query (a test that fails or is skipped before its query exists would fail the invariant job for every later protected PR).
-const SOCIAL_READS: readonly string[] = ['social.mcp.channels:ludy.read', 'social.mcp.change_requests:ludy.read'];
+// Batch 12 Step 0 pre-registration: `social.mcp.media_library` and `social.mcp.brand_context` (#6819) are optional on main until promoted from dev.
+const SOCIAL_READS: readonly string[] = [
+  'social.mcp.channels:ludy.read',
+  'social.mcp.change_requests:ludy.read',
+  'social.mcp.media_library:ludy.read',
+  'social.mcp.brand_context:ludy.read',
+];
 
-// Graduated into REACHABLE in #6441 step 1; pinned in test/invariant/mcp-email-reads.db.test.ts.
-const EMAIL_READS: readonly string[] = [];
+// Batch 12 Step 0 pre-registration: `email.mcp.segment_presets` (#6824) is optional on main until promoted from dev.
+const EMAIL_READS: readonly string[] = ['email.mcp.segment_presets:ludy.read'];
 
-// Graduated into REACHABLE in #6708 step 1.
-const ADS_READS: readonly string[] = [];
+// Batch 12 Step 0 pre-registration: `ads.mcp.attribution` (#6825) is optional on main until promoted from dev.
+const ADS_READS: readonly string[] = ['ads.mcp.attribution:ludy.read'];
 
 // Graduated into REACHABLE in #6625 step 1.
 
-// Graduated into REACHABLE in #6707 step 1; pinned in test/invariant/mcp-sales-orders.db.test.ts.
-const CRM_READS: readonly string[] = [];
+// Wake wave 2 for Dy and Uy (#6818, ADR-0051 decision 13, owner decision 2026-12-06), step 0 of the two-step landing: three more ids-only wake reads, run by the wake sweep as a company grant in its sealed context like
+// `kernel.wake.conversations` and `crm.wake.facts` above (whose shapes do not change). This list lets the names in before the queries exist, so the base copy of this test does not reject them in the next PR (it lets a
+// name in and does not require it); every check of the test on a query that carries `mcp` applies to them.
+const WAKE_READS: readonly string[] = ['crm.wake.signals:ludy.read', 'social.wake.facts:ludy.read', 'kernel.wake.channels:ludy.read'];
+
+// The coworker's own proposals and what became of them (#6817, ADR-0051 decisions 10 and 13, owner decision 2026-12-06), step 0 of the two-step landing: lets `kernel.mcp.my_proposals` in before its query exists.
+const PROPOSAL_READS: readonly string[] = ['kernel.mcp.my_proposals:ludy.read'];
+
+// Batch 12 Step 0 pre-registration: `crm.segment.behaviour_parties` (#6824) is optional on main until promoted from dev.
+const CRM_READS: readonly string[] = ['crm.segment.behaviour_parties:ludy.read'];
 
 // The commands an MCP grant may run under the Social draft scope (#3227, step 3, owner decision 2026-11-14: one new write scope and one command, "create a draft post for a person to review"). Exactly these,
 // with exactly this scope: another command that carries `mcp`, or one of these with another scope, fails, and so does its absence.
@@ -278,12 +292,18 @@ describe('which definitions an MCP grant can reach (#2975)', () => {
     // #6576: the twin that books a meeting for a known contact on an event type, run as the approver once approved.
     'crm.booking.create_approved': 'ludy.engage.write',
   };
+  // Step 0 two-step allowance for an upcoming Engage twin before it is registered: existing twins and arbitrary commands remain strictly pinned by PROPOSALS.
+  const PROPOSALS_PENDING: Record<string, string> = {
+    // Step 1 of 2 for #6820: the twin that records a customer's acceptance of a quote, citing the customer's message; it runs only from an approved proposal, as the approver; the change that adds it is the next PR.
+    'crm.quote.accept_approved': 'ludy.engage.write',
+  };
   it('has only the proposal-only twins of the Engage commands (E4) as commands a grant reaches as a proposal, each R2, access proposal, under its scope', () => {
+    const allowedProposals: Record<string, string> = { ...PROPOSALS, ...PROPOSALS_PENDING };
     const proposing = commands.filter((c) => (c as { mcp?: { mode?: string } }).mcp?.mode === 'proposal');
-    expect(proposing.filter((c) => !Object.hasOwn(PROPOSALS, c.name)).map((c) => c.name)).toEqual([]);
+    expect(proposing.filter((c) => !Object.hasOwn(allowedProposals, c.name)).map((c) => c.name)).toEqual([]);
     for (const c of proposing) {
       // Exactly the scope and the mode, nothing more (a command that runs for a grant carries the scope alone).
-      expect((c as { mcp: unknown }).mcp, c.name).toStrictEqual({ scope: PROPOSALS[c.name], mode: 'proposal' });
+      expect((c as { mcp: unknown }).mcp, c.name).toStrictEqual({ scope: allowedProposals[c.name], mode: 'proposal' });
       expect([c.risk, c.access], c.name).toEqual(['R2', 'proposal']);
       expect(c.permission, c.name).toBeUndefined();
       expect(c.extension, c.name).toBeUndefined();
@@ -298,7 +318,7 @@ describe('which definitions an MCP grant can reach (#2975)', () => {
   it('pins the queries that carry `mcp`, and none is sensitive, streamed, role-less or open to member mode or an extension token', () => {
     const carrying = queries.filter((q) => (q as { mcp?: unknown }).mcp !== undefined);
     const names = carrying.map((q) => `${q.name}:${(q as { mcp: { scope: string } }).mcp.scope}`).sort();
-    expect(names.filter((n) => !SIGNALS.includes(n) && !FINANCE_READS.includes(n) && !SIGN_READS.includes(n) && !SOCIAL_READS.includes(n) && !EMAIL_READS.includes(n) && !ADS_READS.includes(n) && !CRM_READS.includes(n))).toStrictEqual([...REACHABLE].sort());
+    expect(names.filter((n) => !SIGNALS.includes(n) && !FINANCE_READS.includes(n) && !SIGN_READS.includes(n) && !SOCIAL_READS.includes(n) && !EMAIL_READS.includes(n) && !ADS_READS.includes(n) && !CRM_READS.includes(n) && !WAKE_READS.includes(n) && !PROPOSAL_READS.includes(n))).toStrictEqual([...REACHABLE].sort());
     for (const q of carrying) {
       expect(Array.isArray(q.access), q.name).toBe(true);
       expect(q.sensitive === true, q.name).toBe(false);
