@@ -285,14 +285,14 @@ suite('Ludy Desktop token over HTTP (#4515, ADR-0055 slice 2 & slice 3 #4516)', 
     expect((await exchange(forDesktop.code, forDesktop.verifier)).status).toBe(200);
   });
 
-  it('keeps the scope rules off by default while letting Postgres enforce desktop capture scopes (#4516)', async () => {
+  it('enforces desktop capture opt-out when MEETINGS_DESKTOP_CAPTURE=off while letting Postgres enforce desktop capture scopes (#4516)', async () => {
     const publicCfg = (await (await app.request('/api/config')).json()) as { meetingsDesktopCapture?: boolean };
     expect(publicCfg.meetingsDesktopCapture).toBe(false);
     const noScope = await authorize('worker', EXT_ID, []);
     expect(noScope.status).toBe(422);
     expect((await authorize('worker', 'b'.repeat(32), ['meetings'])).status).toBe(403);
     expect((await authorize('viewer', DESKTOP_CLIENT_ID, [])).status).toBe(403);
-    // Off by default (MEETINGS_DESKTOP_CAPTURE=off): asking for meetings from Ludy Desktop is refused with 403 at authorize, while notes and notifications stay allowed (#4886).
+    // Explicit opt-out (MEETINGS_DESKTOP_CAPTURE=off): asking for meetings from Ludy Desktop is refused with 403 at authorize, while notes and notifications stay allowed (#4886).
     const captureOff = await authorize('worker', DESKTOP_CLIENT_ID, ['meetings']);
     expect(captureOff.status).toBe(403);
     expect(captureOff.body).toMatchObject({ code: 'FORBIDDEN' });
@@ -429,6 +429,17 @@ suite('Ludy Desktop token over HTTP (#4515, ADR-0055 slice 2 & slice 3 #4516)', 
   });
 
   it('lets a scoped desktop token open a desktop capture, heartbeat, upload media and stream live chunks when MEETINGS_DESKTOP_CAPTURE=on (#4516)', async () => {
+    const defaultCfg = loadConfig({
+      DATABASE_URL: appUrlString,
+      AUTH_JWT_SECRET: SECRET,
+      AUTH_ISSUER: ISSUER,
+      AUTH_SESSION_CHECK: 'off',
+      MIGRATIONS_DIR: MIGRATIONS,
+      WEB_DIST: '/nonexistent',
+      EXTENSION_IDS: EXT_ID,
+    });
+    expect(defaultCfg.MEETINGS_DESKTOP_CAPTURE).toBe('on');
+
     const store = new DirectMemoryStore();
     const captureApp = buildHttpApp('on', store);
     const publicCfg = (await (await captureApp.request('/api/config')).json()) as { meetingsDesktopCapture?: boolean };
