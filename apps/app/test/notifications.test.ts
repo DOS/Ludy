@@ -39,7 +39,7 @@ import { vi } from '../src/i18n/messages/vi.ts';
 
 describe('notificationKinds', () => {
   it("lists the kernel's kinds, and finance's where finance runs", () => {
-    expect(notificationKinds(['finance'])).toEqual(['kernel.approval_waiting', 'kernel.file_unreadable', 'kernel.task_assigned', 'kernel.task_rerouted', 'kernel.original_flagged', 'kernel.ai_budget', 'kernel.conversation_new', 'finance.bank_attention', 'finance.portal_attention', 'finance.period_closing', 'finance.connection_attention']);
+    expect(notificationKinds(['finance'])).toEqual(['kernel.approval_waiting', 'kernel.file_unreadable', 'kernel.task_assigned', 'kernel.task_rerouted', 'kernel.original_flagged', 'kernel.ai_budget', 'kernel.conversation_new', 'finance.bank_attention', 'finance.portal_attention', 'finance.period_closing', 'finance.tax_deadline', 'finance.connection_attention']);
     expect(notificationKinds(['social'])).toEqual(['kernel.approval_waiting', 'kernel.file_unreadable', 'kernel.task_assigned', 'kernel.task_rerouted', 'kernel.original_flagged', 'kernel.ai_budget', 'kernel.conversation_new']);
     expect(notificationKinds(['notes'])).toEqual(['kernel.approval_waiting', 'kernel.file_unreadable', 'kernel.task_assigned', 'kernel.task_rerouted', 'kernel.original_flagged', 'kernel.ai_budget', 'kernel.conversation_new', 'notes.todo_due']);
     expect(notificationKinds(['projects'])).toEqual(['kernel.approval_waiting', 'kernel.file_unreadable', 'kernel.task_assigned', 'kernel.task_rerouted', 'kernel.original_flagged', 'kernel.ai_budget', 'kernel.conversation_new', 'projects.weekly_status']);
@@ -61,6 +61,8 @@ describe('notificationKinds', () => {
     expect(isKnownKind('sign.approval_approved')).toBe(true);
     expect(isKnownKind('sign.approval_changes_requested')).toBe(true);
     expect(isKnownKind('finance.period_closing')).toBe(true);
+    // A tax obligation coming due (#6768) is a kind of Finance too, and can be turned off like the other finance notices.
+    expect(isKnownKind('finance.tax_deadline')).toBe(true);
     // A bank feed connection that expired (#6549) is a kind of Finance: it can be turned off like the other finance notices.
     expect(isKnownKind('finance.connection_attention')).toBe(true);
     expect(isKnownKind('social.comment')).toBe(false);
@@ -100,6 +102,8 @@ describe('notificationTarget', () => {
     expect(notificationTarget({ kind: 'finance.portal_attention', subjectId: id, detail: { direction: 'sale', period: '2026-09' }, legalEntityId: entityB })).toEqual({ to: 'portal', sale: true, legalEntityId: entityB });
     expect(notificationTarget({ kind: 'finance.portal_attention', subjectId: id, detail: { legalEntityId: entityB } })).toEqual({ to: 'portal', legalEntityId: entityB });
     expect(notificationTarget({ kind: 'finance.period_closing', subjectId: null, detail: {} })).toEqual({ to: 'ledger' });
+    // A tax deadline opens the overview, where the tax calendar lists it with its Done mark (#6768).
+    expect(notificationTarget({ kind: 'finance.tax_deadline', subjectId: null, detail: { obligation: 'cit_finalization', period: '2026' } })).toEqual({ to: 'overview' });
     // The notice of a bank feed connection that needs a person opens Settings > Connections, where it is connected again (#6549; slice 1a wrongly opened the bank screen).
     expect(notificationTarget({ kind: 'finance.connection_attention', subjectId: id, detail: { provider: 'bank_sepay', reason: 'expired' } })).toEqual({ to: 'connections' });
     // An e-invoice provider connection that expired opens the same page (#6557), for each of its closed reasons.
@@ -496,3 +500,26 @@ describe('sender domain failing notification (#6612)', () => {
     expect(emailDomainFailingReason(undefined)).toBe('other');
   });
 });
+
+// A tax obligation coming due (#6768): the notice names the obligation, the period, the date and the days left, from the tax calendar's own words.
+describe('the tax deadline notice', () => {
+  it('has its title, its preference label and its line in both languages, with every part the line fills in', () => {
+    for (const messages of [vi, en]) {
+      expect(messages.notifications.detail.titles.finance_tax_deadline).toBeTruthy();
+      expect(messages.notifications.kinds.finance_tax_deadline).toBeTruthy();
+      for (const part of ['{obligation}', '{period}', '{due}', '{left}']) expect(messages.notifications.text.tax_deadline, part).toContain(part);
+    }
+    // The words the line borrows exist for every obligation of the calendar and for the days left.
+    for (const messages of [vi, en]) {
+      for (const obligation of ['vat_return', 'pit_withholding', 'cit_provisional', 'cit_finalization', 'pit_finalization', 'financial_statements', 'license_fee'] as const) {
+        expect(messages.taxCalendar.obligations[obligation], obligation).toBeTruthy();
+      }
+      expect(messages.taxCalendar.daysLeft).toContain('=0');
+    }
+  });
+
+  it('belongs to Finance, so it can be turned off with the other finance notices', () => {
+    expect(notificationApp('finance.tax_deadline')).toBe('finance');
+  });
+});
+

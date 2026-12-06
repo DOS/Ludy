@@ -1,7 +1,8 @@
 // When a period is called closing (#671): its VAT return is due within PERIOD_CLOSING_DAYS days and the lock does not
 // cover it. The notification itself is written in apps/kernel/test/notifications.db.test.ts.
 import { describe, expect, it } from 'vitest';
-import { PERIOD_CLOSING_DAYS, closingPeriod, periodEnd, portalAttentionDetail } from '../src/notifications.ts';
+import { TAX_OBLIGATIONS, taxDues } from '@ludy/kernel-contract';
+import { PERIOD_CLOSING_DAYS, TAX_DEADLINE_REMIND_DAYS, closingPeriod, periodEnd, portalAttentionDetail, taxDeadlineReminders } from '../src/notifications.ts';
 
 describe('periodEnd', () => {
   it('is the last day of the month or quarter', () => {
@@ -59,3 +60,37 @@ describe('portalAttentionDetail', () => {
     });
   });
 });
+
+// The reminder of a tax obligation coming due (#6768): a week ahead and on the day, every obligation of the calendar but the VAT return, which keeps its own notice.
+describe('taxDeadlineReminders', () => {
+  const due = (obligation: 'vat_return' | 'cit_finalization' | 'financial_statements', daysLeft: number) => ({ obligation, period: '2026', dueDate: '2027-03-31', daysLeft });
+
+  it('reminds a week ahead and on the day, and on no other day', () => {
+    expect(TAX_DEADLINE_REMIND_DAYS).toEqual([7, 0]);
+    for (const daysLeft of [7, 0]) expect(taxDeadlineReminders([due('cit_finalization', daysLeft)])).toEqual([{ obligation: 'cit_finalization', period: '2026', dueDate: '2027-03-31', daysLeft }]);
+    // Further off, in between, and overdue: nothing (overdue ones show on the overview until they are marked done).
+    for (const daysLeft of [30, 8, 6, 3, 1, -1, -20]) expect(taxDeadlineReminders([due('cit_finalization', daysLeft)]), String(daysLeft)).toEqual([]);
+  });
+
+  it('leaves the VAT return to its own notice, and keeps every other obligation of the list', () => {
+    const list = taxDeadlineReminders([due('vat_return', 7), due('cit_finalization', 7), due('financial_statements', 7)]);
+    expect(list.map((r) => r.obligation)).toEqual(['cit_finalization', 'financial_statements']);
+    expect(taxDeadlineReminders([])).toEqual([]);
+  });
+
+  it('needs only a calendar row for a new obligation: each obligation the calendar lists reminds at 7 days and on the day, from the calendar alone', () => {
+    const settings = { obligations: TAX_OBLIGATIONS.filter((o) => o !== 'vat_return'), pitFilingPeriod: 'month' as const, fiscalYearEndMonth: 12, vatFilingPeriod: 'month' as const };
+    const dues = taxDues(settings, '2026-12-01', '2027-12-31');
+    const reminded = new Set<string>();
+    for (const d of dues) {
+      for (const daysLeft of TAX_DEADLINE_REMIND_DAYS) {
+        const reminders = taxDeadlineReminders([{ obligation: d.obligation, period: d.period, dueDate: d.dueDate, daysLeft }]);
+        if (d.obligation === 'vat_return') expect(reminders).toEqual([]);
+        else if (reminders.length === 1) reminded.add(d.obligation);
+      }
+    }
+    // The yearly ones a one-person company forgets, and the quarterly payment, are among them.
+    for (const obligation of ['cit_provisional', 'cit_finalization', 'pit_finalization', 'financial_statements', 'pit_withholding']) expect(reminded.has(obligation), obligation).toBe(true);
+  });
+});
+

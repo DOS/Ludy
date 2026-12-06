@@ -4,7 +4,7 @@ import { useQuery } from '@tanstack/react-query';
 import type { ReactNode } from 'react';
 import { Link } from '@tanstack/react-router';
 import { useLocale, useTranslations } from 'use-intl';
-import { parseTrackerAlertTerms, WEEKLY_TRACKED_MAX } from '@ludy/kernel-contract';
+import { parseTrackerAlertTerms, TAX_OBLIGATIONS, WEEKLY_TRACKED_MAX, type TaxObligation } from '@ludy/kernel-contract';
 import { Badge } from '@ludy/ui/components/badge';
 import { Button, buttonVariants } from '@ludy/ui/components/button';
 import { cn } from '@ludy/ui/lib/utils';
@@ -31,6 +31,7 @@ import {
 } from '../lib/notifications.ts';
 import type { ProposalSourceTag } from '../lib/proposal-source.ts';
 import { taskTitleText } from '../lib/task-title.ts';
+import { taxPeriodParts } from '../lib/tax-calendar.ts';
 import { PHONE_TARGET } from '../lib/touch-target.ts';
 import { CoworkerAttribution, type ProposalCoworkerKey } from './proposal-surface.tsx';
 import { Empty } from './ui.tsx';
@@ -61,6 +62,8 @@ function portalDetailCount(raw: string | undefined): number {
 // `wantsTrackerWords`: the page shows a tracker alert, whose words are written from the live list of tracked words (the notice keeps ids and counts only, so a deleted word is simply left out; #4873).
 export function useNotificationLine(wantsTrackerWords = false) {
   const t = useTranslations('notifications');
+  // The tax calendar's own words for an obligation, a year and the days left (a tax deadline notice, #6768).
+  const tc = useTranslations('taxCalendar');
   const trackerList = useQuery({ ...orpc.meetings.tracker.list.queryOptions({ input: {} }), enabled: wantsTrackerWords, staleTime: 60_000 });
   const f = useFormat();
   // An owner's notice before a personal-data erasure (#1678): how many of my private items, in the finder's words.
@@ -129,6 +132,19 @@ export function useNotificationLine(wantsTrackerWords = false) {
       }
       case 'finance.period_closing':
         return t('text.period_closing', { period: formatPeriod(n.detail.period, t), due: n.detail.dueDate ? f.date(n.detail.dueDate) : '' });
+      case 'finance.tax_deadline': {
+        // A tax obligation of the calendar coming due (#6768): its name from the calendar's own words, its period, its date and the days left; an obligation this build does not know reads as the plain title.
+        const obligation = (TAX_OBLIGATIONS as readonly string[]).includes(n.detail.obligation ?? '') ? n.detail.obligation : null;
+        if (!obligation || !n.detail.dueDate) return t('detail.titles.finance_tax_deadline');
+        const parts = taxPeriodParts(n.detail.period ?? '');
+        const period = parts?.kind === 'year' ? tc('periodYear', { year: String(parts.year) }) : formatPeriod(n.detail.period, t);
+        return t('text.tax_deadline', {
+          obligation: tc(`obligations.${obligation as TaxObligation}`),
+          period,
+          due: f.date(n.detail.dueDate),
+          left: tc('daysLeft', { days: Math.max(0, Number(n.detail.daysLeft) || 0) }),
+        });
+      }
       case 'notes.todo_due':
         return t('text.todo_due');
       case 'projects.weekly_status':
@@ -241,6 +257,8 @@ export function useNotificationTitle() {
         return titles('finance_portal_attention');
       case 'finance.period_closing':
         return titles('finance_period_closing');
+      case 'finance.tax_deadline':
+        return titles('finance_tax_deadline');
       case 'notes.todo_due':
         return titles('notes_todo_due');
       case 'projects.weekly_status':
@@ -328,6 +346,12 @@ export function NotificationTargetLink({
     case 'ledger':
       return (
         <Link to="/o/$slug/ledger" params={{ slug }} search={{ report: 'closing' as const }} {...shared}>
+          {children}
+        </Link>
+      );
+    case 'overview':
+      return (
+        <Link to="/o/$slug/overview" params={{ slug }} {...shared}>
           {children}
         </Link>
       );

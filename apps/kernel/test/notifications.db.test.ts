@@ -456,6 +456,46 @@ suite('in-app notifications of the kernel and finance (#671)', () => {
     });
   });
 
+  it('tells the owners and admins a week ahead and on the day about a tax obligation that is not marked done, once each, and leaves the VAT return to its own notice (#6768)', async () => {
+    const save = (who: string, orgId: string, obligations: string[]) =>
+      runtime.execute('kernel.tax_profile.save', { obligations, pitFilingPeriod: null, fiscalYearEndMonth: 12 }, { actor: asUser(who), orgId });
+    await save(people.owner, org.orgId, ['cit_finalization', 'financial_statements']);
+    const remind = (today: string) => workerRuntime.execute<{ sent: number }>('finance.tax_deadline.remind', { today }, { actor: SYSTEM, orgId: org.orgId });
+    const taxItems = async () => (await list(people.owner)).items.filter((i) => i.kind === 'finance.tax_deadline');
+    // The CIT finalization and the financial statements of 2026 are both due on Wednesday 31 March 2027.
+    expect(await remind('2027-03-23')).toEqual({ sent: 0 });
+    // A week ahead: one notice per obligation for each of the two (owner and admin).
+    expect(await remind('2027-03-24')).toEqual({ sent: 4 });
+    expect(await remind('2027-03-24')).toEqual({ sent: 0 });
+    for (const day of ['2027-03-25', '2027-03-28', '2027-03-30']) expect(await remind(day), day).toEqual({ sent: 0 });
+    expect((await taxItems()).map((i) => i.detail.obligation).sort()).toEqual(['cit_finalization', 'financial_statements']);
+    expect((await taxItems())[0]?.detail).toMatchObject({ period: '2026', dueDate: '2027-03-31', daysLeft: '7' });
+    // The statements are marked done: on the day only the finalization is called again.
+    await runtime.execute('kernel.tax_obligation.done', { obligation: 'financial_statements', period: '2026' }, { actor: asUser(people.owner), orgId: org.orgId });
+    expect(await remind('2027-03-31')).toEqual({ sent: 2 });
+    expect(await remind('2027-03-31')).toEqual({ sent: 0 });
+    const items = await taxItems();
+    expect(items).toHaveLength(3);
+    expect(items.filter((i) => i.detail.daysLeft === '0').map((i) => i.detail.obligation)).toEqual(['cit_finalization']);
+    // Overdue is not called again, and a member who is neither owner nor admin is told nothing.
+    expect(await remind('2027-04-02')).toEqual({ sent: 0 });
+    expect(await kinds(people.member)).not.toContain('finance.tax_deadline');
+    // No VAT return notice of this kind: that return has its own.
+    expect(items.some((i) => i.detail.obligation === 'vat_return')).toBe(false);
+  });
+
+  it('runs the tax-deadline pass once a day from the hourly sweep, for every org (#6768)', async () => {
+    await runtime.execute('kernel.tax_profile.save', { obligations: ['cit_finalization'], pitFilingPeriod: null, fiscalYearEndMonth: 12 }, { actor: asUser(people.outsider), orgId: other.orgId });
+    // 24 March 2027: a week before the CIT finalization of 2026. This org is told by the sweep, the first one of the day.
+    expect(await sweepPeriodClosing({ runtime: workerRuntime, workerDb, today: '2027-03-24' })).toBe(1);
+    expect((await list(people.outsider, other.orgId)).items.filter((i) => i.kind === 'finance.tax_deadline')).toEqual([expect.objectContaining({ detail: expect.objectContaining({ obligation: 'cit_finalization', daysLeft: '7' }) })]);
+    // The next sweep of the same day does not run the pass again; the day after, it runs and finds nothing new (6 days left).
+    expect(await sweepPeriodClosing({ runtime: workerRuntime, workerDb, today: '2027-03-24' })).toBe(0);
+    expect(await sweepPeriodClosing({ runtime: workerRuntime, workerDb, today: '2027-03-25' })).toBe(0);
+    // The day itself: told again, once, for the org that still owes it.
+    expect(await sweepPeriodClosing({ runtime: workerRuntime, workerDb, today: '2027-03-31' })).toBe(1);
+  });
+
   it("answers one row per org from the sweep's definer, with the earliest lock across its legal entities (#1532)", async () => {
     // Two more entities for the org, each with a lock of its own (one row per org and entity since #1503).
     const [second, third] = await admin(async (c) => {
