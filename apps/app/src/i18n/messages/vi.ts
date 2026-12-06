@@ -25806,6 +25806,9 @@ export const vi = {
         prepare_set: 'Đề nghị đặt hoặc tăng hạn mức chi tiêu quảng cáo',
         set: 'Đặt hoặc tăng hạn mức chi tiêu quảng cáo (đề nghị đã duyệt)',
       },
+      attribution: {
+        report: 'Xem báo cáo quy đổi quảng cáo Meta (chi phí mỗi hội thoại và mỗi cơ hội thắng)',
+      },
       budget: {
         lower: 'Giảm ngân sách ngày của lần chạy đang chạy',
         lower_approved: "Giảm ngân sách ngày của lần chạy đang chạy (do đồng nghiệp AI đề xuất, người duyệt)",
@@ -25892,6 +25895,7 @@ export const vi = {
       },
       mcp: {
         campaign_draft_save: 'Cho ứng dụng AI lưu một bản nháp chiến dịch quảng cáo mới chờ người xem',
+        attribution: 'Cho ứng dụng AI xem báo cáo quy đổi quảng cáo Meta (chi phí mỗi hội thoại và mỗi cơ hội thắng theo chiến dịch)',
         drafts: 'Cho ứng dụng AI xem các bản nháp chiến dịch quảng cáo và lỗi kiểm tra hợp lệ',
         flags: 'Cho ứng dụng AI xem các cảnh báo chi tiêu quảng cáo',
         launches: 'Cho ứng dụng AI xem các lần chạy quảng cáo đang chạy, cùng ngân sách và ngày kết thúc',
