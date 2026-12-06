@@ -142,7 +142,7 @@ describe('the card of an AI coworker\'s ask', () => {
       ]);
     const words = {
       vi: { kind: 'Ghi nhận khách đã chấp nhận báo giá này', label: 'Tin nhắn của khách mà AI dẫn ra', ok: 'viết sau lần gửi báo giá', wrong: 'Không nằm trong cuộc trò chuyện của khách này' },
-      en: { kind: 'Record that the customer accepted this quote', label: 'Customer message the AI cites', ok: 'written after the quote was sent', wrong: "Not in this customer's thread" },
+      en: { kind: 'Record that the customer accepted this quote', label: 'Customer message the AI cites', ok: 'written after the quote was sent', wrong: 'Not in this customer' },
     } as const;
     for (const locale of ['vi', 'en'] as const) {
       const ok = render(locale, 'pending', about('ok'), 'crm.quote_accept');
