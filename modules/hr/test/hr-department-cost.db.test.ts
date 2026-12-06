@@ -568,7 +568,7 @@ suite('HR Stage 14C Department Cost DB integration (#6973)', () => {
        WHERE org_id = $1 AND command = 'hr.payroll.department_cost.export'`,
       [o.orgId],
     );
-    expect(auditRows.rows).toHaveLength(1);
-    expect(auditRows.rows[0]?.outcome).toBe('ok');
+    expect(auditRows.rows.filter((r) => r.outcome === 'ok')).toHaveLength(1);
+    expect(auditRows.rows.filter((r) => r.outcome !== 'ok')).toHaveLength(2);
   });
 });
