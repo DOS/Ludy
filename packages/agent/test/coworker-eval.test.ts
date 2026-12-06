@@ -12,6 +12,7 @@ import {
   InboxReader,
   PayrollCoworker,
   CitEstimateCoworker,
+  AdvanceSettleCoworker,
   OpeningInvoiceDraftCoworker,
   QuarterSummaryCoworker,
   SchedulingReader,
@@ -948,6 +949,13 @@ function createStubRuntime() {
     openingInvoiceDraft: new OpeningInvoiceDraftCoworker(STUB_CONFIG, async () => ({
       text: JSON.stringify({
         rows: [{ invoiceNumber: 'HD001', issueDate: '2025-11-15', dueDate: '2025-12-15', amount: '5000000' }],
+      }),
+      usage: zeroUsage,
+    })),
+    advanceSettle: new AdvanceSettleCoworker(STUB_CONFIG, async () => ({
+      text: JSON.stringify({
+        selectedIds: ['11111111-1111-4111-8111-111111111111'],
+        note: 'Hoa don 0000123 khop ngay sau tam ung va nam trong so du 141.',
       }),
       usage: zeroUsage,
     })),

@@ -303,7 +303,8 @@ import { explainUnusualEntries, unusualEntriesAi } from './finance-unusual-entri
 import { explainQuarterSummary, quarterSummaryAi } from './finance-quarter-summary-ai.ts';
 import { citEstimateAi, explainCitEstimate } from './finance-cit-estimate-ai.ts';
 import { draftOpeningInvoices, openingInvoiceDraftAi } from './finance-opening-invoice-draft-ai.ts';
-import type { FinanceCitEstimate, FinanceQuarterSummary, OpeningInvoiceDraftSource, SignInPersonStatusOutput } from '@ludy/kernel-contract';
+import { advanceSettleAi, proposeAdvanceSettle } from './finance-advance-settle-ai.ts';
+import type { AdvanceSettleCandidates, FinanceCitEstimate, FinanceQuarterSummary, OpeningInvoiceDraftSource, SignInPersonStatusOutput } from '@ludy/kernel-contract';
 import { explainVatLate, vatLateAi } from './finance-vat-ai.ts';
 import { explainVatWorking, vatWorkingAi } from './finance-vat-working-ai.ts';
 import { marketplaceColumnsAi, proposeMarketplaceColumns } from './finance-marketplace-columns-ai.ts';
@@ -875,6 +876,10 @@ export function createRpcHandler(
   const financeCitEstimateAi = citEstimateAi(conversationReader?.citEstimateNote ? { citEstimateNote: conversationReader.citEstimateNote.bind(conversationReader) } : null, suggestionBudget());
   const financeOpeningInvoiceDraftAi = openingInvoiceDraftAi(
     conversationReader?.openingInvoiceDraft ? { openingInvoiceDraft: conversationReader.openingInvoiceDraft.bind(conversationReader) } : null,
+    draftBucket(6, 30),
+  );
+  const financeAdvanceSettleAi = advanceSettleAi(
+    conversationReader?.advanceSettleProposal ? { advanceSettleProposal: conversationReader.advanceSettleProposal.bind(conversationReader) } : null,
     draftBucket(6, 30),
   );
   // The finance coworker's one line on why a bank line may be a payroll payment (#2532): the same reader and model, a budget of its own; told the kind, month, amount and date only.
@@ -5776,6 +5781,24 @@ export function createRpcHandler(
     },
     financeStaffAdvances: {
       get: os.financeStaffAdvances.get.handler(({ context, input }) => inFinance(context, (orgId, actor) => runtime.query('finance.advance.list', input, { actor, orgId }))),
+      settleCandidates: os.financeStaffAdvances.settleCandidates.handler(({ context, input }) =>
+        inFinance(context, (orgId, actor) => runtime.query('finance.advance.settle_candidates', input, { actor, orgId })),
+      ),
+      // Runs the read-only candidate query first so the DB transaction closes before the metered LLM call starts.
+      proposeSettle: os.financeStaffAdvances.proposeSettle.handler(({ context, input }) =>
+        inFinance(context, async (orgId, actor) => {
+          const source = await runtime.query<AdvanceSettleCandidates>(
+            'finance.advance.settle_candidates',
+            {
+              partyId: input.partyId,
+              ...(input.asOf !== undefined ? { asOf: input.asOf } : {}),
+              ...(input.legalEntityId !== undefined ? { legalEntityId: input.legalEntityId } : {}),
+            },
+            { actor, orgId },
+          );
+          return proposeAdvanceSettle(financeAdvanceSettleAi, orgId, actor.userId, source, input.language);
+        }),
+      ),
     },
     financeReceivableReview: {
       get: os.financeReceivableReview.get.handler(({ context, input }) => inFinance(context, (orgId, actor) => runtime.query('finance.receivable.review', input, { actor, orgId }))),

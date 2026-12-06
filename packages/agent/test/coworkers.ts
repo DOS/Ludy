@@ -15,6 +15,7 @@ import {
   InvoiceExtractor,
   PayrollCoworker,
   CitEstimateCoworker,
+  AdvanceSettleCoworker,
   OpeningInvoiceDraftCoworker,
   QuarterSummaryCoworker,
   SchedulingReader,
@@ -181,6 +182,7 @@ export interface CoworkerEvalRuntime {
   quarterSummary: QuarterSummaryCoworker;
   citEstimate: CitEstimateCoworker;
   openingInvoiceDraft: OpeningInvoiceDraftCoworker;
+  advanceSettle: AdvanceSettleCoworker;
   askBooks: AskBooksCoworker;
   payroll: PayrollCoworker;
   signAi: SignAiReader;
@@ -367,6 +369,7 @@ export function createCoworkerEvalRuntime(
     quarterSummary: overrides.quarterSummary ?? new QuarterSummaryCoworker(config),
     citEstimate: overrides.citEstimate ?? new CitEstimateCoworker(config),
     openingInvoiceDraft: overrides.openingInvoiceDraft ?? new OpeningInvoiceDraftCoworker(config),
+    advanceSettle: overrides.advanceSettle ?? new AdvanceSettleCoworker(config),
     askBooks: overrides.askBooks ?? new AskBooksCoworker(config),
     payroll: overrides.payroll ?? new PayrollCoworker(config),
     signAi: overrides.signAi ?? new SignAiReader(config),
@@ -743,6 +746,38 @@ export function buildCoworkerEvalCases(): CoworkerEvalCase[] {
           Array.isArray((res as { candidates?: unknown }).candidates) &&
           (res as { candidates: unknown[] }).candidates.length > 0,
         'opening_invoice_draft',
+      ),
+    ),
+    cleanCase('finance.advance_settle.clean', 'finance.advance_settle', 'vi', (rt) =>
+      runCleanChecked(
+        () =>
+          unmetered(() =>
+            rt.advanceSettle.propose({
+              partyName: 'Nguyen Van An',
+              openBalance: '1000000',
+              oldestDate: '2026-11-01',
+              language: 'vi',
+              candidates: [
+                {
+                  documentId: '11111111-1111-4111-8111-111111111111',
+                  invoiceSeries: '1C26TAA',
+                  invoiceNumber: '0000123',
+                  invoiceDate: '2026-11-10',
+                  supplierName: 'Cong ty A',
+                  total: '400000',
+                  matchReason: 'uploader',
+                  summary: 'Van phong pham',
+                },
+              ],
+            }),
+          ),
+        (out: unknown) =>
+          typeof out === 'object' &&
+          out !== null &&
+          (out as { aiStatus?: unknown }).aiStatus === 'ok' &&
+          Array.isArray((out as { selectedIds?: unknown }).selectedIds) &&
+          (out as { selectedIds: unknown[] }).selectedIds.length > 0,
+        'advance_settle',
       ),
     ),
   );
