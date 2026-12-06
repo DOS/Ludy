@@ -4,11 +4,13 @@
 // Zero LLM cost; erased candidates (erased_at IS NOT NULL) are excluded and never unmasked.
 import { sql } from 'kysely';
 import {
+  HR_CANDIDATE_SOURCE_CHANNELS,
   HR_CANDIDATE_SOURCES,
   HR_CANDIDATE_STAGES,
   type HrCandidateSource,
   type HrCandidateStage,
   type HrRecruitingAnalyticsResult,
+  type HrRecruitingChannelMetric,
   type HrRecruitingConversionStep,
   type HrRecruitingSourceMetric,
   type HrRecruitingStageMetric,
@@ -258,6 +260,86 @@ export const recruitingAnalyticsQuery = defineQuery({
       };
     });
 
+    const channelRowsRes = await sql<{
+      channel: string;
+      count: number;
+      interview_count: number;
+      offer_count: number;
+      hired_count: number;
+    }>`
+      SELECT
+        coalesce(
+          c.source_channel,
+          CASE
+            WHEN c.source = 'job_board' THEN 'other'
+            WHEN c.applied_via_careers THEN 'careers_site'
+            ELSE c.source
+          END
+        ) AS channel,
+        pg_catalog.count(*)::int AS count,
+        pg_catalog.count(*) FILTER (
+          WHERE c.stage = 'interview'
+            OR EXISTS (
+              SELECT 1
+              FROM ludy_hr.candidate_stage_transition t
+              WHERE t.org_id = c.org_id
+                AND t.legal_entity_id = c.legal_entity_id
+                AND t.candidate_id = c.id
+                AND t.to_stage = 'interview'
+            )
+        )::int AS interview_count,
+        pg_catalog.count(*) FILTER (
+          WHERE c.stage = 'offer'
+            OR EXISTS (
+              SELECT 1
+              FROM ludy_hr.candidate_stage_transition t
+              WHERE t.org_id = c.org_id
+                AND t.legal_entity_id = c.legal_entity_id
+                AND t.candidate_id = c.id
+                AND t.to_stage = 'offer'
+            )
+        )::int AS offer_count,
+        pg_catalog.count(*) FILTER (WHERE c.stage = 'hired')::int AS hired_count
+      FROM ludy_hr.candidate c
+      WHERE ${commonFilters(false)}
+      GROUP BY 1
+    `.execute(ctx.trx);
+
+    const channelRowMap = new Map<string, (typeof channelRowsRes.rows)[number]>();
+    for (const row of channelRowsRes.rows) {
+      channelRowMap.set(row.channel, row);
+    }
+
+    const channelKeys: string[] = [...HR_CANDIDATE_SOURCE_CHANNELS];
+    for (const key of channelRowMap.keys()) {
+      if (!channelKeys.includes(key)) channelKeys.push(key);
+    }
+    const channelOrder = new Map<string, number>(channelKeys.map((ch, idx) => [ch, idx]));
+
+    const channelMetrics: HrRecruitingChannelMetric[] = channelKeys
+      .map((channel) => {
+        const row = channelRowMap.get(channel);
+        const count = Number(row?.count ?? 0);
+        const interviewCountForChannel = Number(row?.interview_count ?? 0);
+        const offerCountForChannel = Number(row?.offer_count ?? 0);
+        const hiredCountForChannel = Number(row?.hired_count ?? 0);
+        return {
+          channel,
+          count,
+          sharePct: pctString(count, totalCandidates),
+          interviewCount: interviewCountForChannel,
+          offerCount: offerCountForChannel,
+          hiredCount: hiredCountForChannel,
+          hireRatePct: nullablePctString(hiredCountForChannel, count),
+        };
+      })
+      .sort(
+        (a, b) =>
+          b.hiredCount - a.hiredCount ||
+          b.count - a.count ||
+          (channelOrder.get(a.channel) ?? 999) - (channelOrder.get(b.channel) ?? 999),
+      );
+
     return {
       legalEntityId,
       openingId: input.openingId ?? null,
@@ -277,6 +359,7 @@ export const recruitingAnalyticsQuery = defineQuery({
       stages,
       funnel,
       sources,
+      channelMetrics,
     };
   },
 });

@@ -428,7 +428,7 @@ export interface HrScorecardSummarySnapshot {
   forbidden: string[];
 }
 
-async function isHrAiStopped(ctx: Pick<QueryContext, 'trx' | 'orgId'>): Promise<boolean> {
+export async function isHrAiStopped(ctx: Pick<QueryContext, 'trx' | 'orgId'>): Promise<boolean> {
   const { rows } = await sql<{ ai_stopped: boolean }>`
     SELECT
       (

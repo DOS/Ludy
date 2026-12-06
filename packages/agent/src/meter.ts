@@ -227,6 +227,8 @@ export const AI_FEATURES = {
   'projects.automation_vy_suggest': 'projects',
   // Ly's pseudonymized recruiting screening brief and interview focus questions (#3403 Stage 3 slice 3b-1 / #3413): reads alias C1, role facts, readiness flags, and scrubbed untrusted notes only; never decides hire or reject.
   'hr.recruiting_brief': 'hr',
+  // Ly's pseudonymized JD-CV criteria screening explainer (#6972 Stage 14B S14-2): reads alias C1, deterministic match %, criteria breakdown, and optional scrubbed notes only; never auto-rejects or disqualifies.
+  'hr.candidate_screen_draft': 'hr',
   // Ly's pseudonymized monthly attendance anomaly narration (#4447 Stage 5C): reads E1..En aliases and deterministic anomaly counts/flags only; detection and payroll rollup stay 100% deterministic.
   'hr.attendance_anomaly': 'hr',
   // Ly's structured CV field extraction into a tainted editable proposal draft (#4446 Stage 5D): reads sandboxed PDF/DOCX text via crove-extract only; never auto-creates or auto-rejects candidates.

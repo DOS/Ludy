@@ -2799,6 +2799,7 @@ export interface HrCandidateTable {
   created_at: ColumnType<Date, Date | string | undefined, NotGranted>;
   updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
   source: Generated<string>;
+  source_channel: string | null;
   hired_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
   referred_by_employee_id: string | null;
   applied_via_careers: ColumnType<boolean, boolean | undefined, NotGranted>;
