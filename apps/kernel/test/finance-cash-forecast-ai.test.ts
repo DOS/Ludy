@@ -29,6 +29,8 @@ const FORECAST: CashForecast = {
   payableTermsDays: 30,
   notIncluded: ['payroll', 'insurance', 'tax', 'rent', 'loans', 'recurring'],
   taxMarkers: [{ obligation: 'vat_return', period: '2026-11', dueDate: '2026-12-20' }],
+  taxEstimates: [],
+  includeTaxEstimates: true,
   truncated: false,
 };
 const QUIET: CashForecast = { ...FORECAST, checkpoints: FORECAST.checkpoints.map((c) => ({ ...c, receipts: '0', payments: '0' })), topItems: [] };

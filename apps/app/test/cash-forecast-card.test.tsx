@@ -44,6 +44,8 @@ const FORECAST: CashForecast = {
   payableTermsDays: 30,
   notIncluded: ['payroll', 'insurance', 'tax', 'rent', 'loans', 'recurring'],
   taxMarkers: [{ obligation: 'vat_return', period: '2026-11', dueDate: '2026-12-20' }],
+  taxEstimates: [],
+  includeTaxEstimates: true,
   truncated: false,
 };
 
@@ -199,9 +201,34 @@ describe('CashForecastView', () => {
   it('keeps the Vietnamese and English texts in step and writes the Vietnamese card', () => {
     expect(Object.keys(viMessages.financeCashForecast).sort()).toEqual(Object.keys(en.financeCashForecast).sort());
     expect(Object.keys(viMessages.financeCashForecast.notIncluded).sort()).toEqual(Object.keys(en.financeCashForecast.notIncluded).sort());
+    expect(Object.keys(viMessages.financeCashForecast.taxEstimates).sort()).toEqual(Object.keys(en.financeCashForecast.taxEstimates).sort());
     const html = card(FORECAST, null, 'vi');
     expect(html).toContain(viMessages.financeCashForecast.title);
     expect(html).toContain('Chưa có trong các con số này: lương, bảo hiểm xã hội, thuế phải nộp, tiền thuê, khoản vay, chi phí định kỳ khác.');
     expect(html).toContain('Số dư thấp nhất dự kiến');
+  });
+
+  it('displays derived VAT and provisional CIT estimates with the read-only badge, accessible 44px toggle, and coworker note (#6773)', () => {
+    const withTax: CashForecast = {
+      ...FORECAST,
+      taxEstimates: [
+        { kind: 'vat_payable', obligation: 'vat_return', period: '2026-11', dueDate: '2026-12-21', amount: '12000000', source: 'derived_tax' },
+        { kind: 'cit_provisional', obligation: 'cit_provisional', period: '2026-Q3', dueDate: '2026-12-28', amount: '8000000', source: 'derived_tax' },
+      ],
+      includeTaxEstimates: true,
+    };
+    const htmlVi = card(withTax, null, 'vi');
+    expect(htmlVi).toContain('data-testid="cash-forecast-tax-estimates"');
+    expect(htmlVi).toContain('ước tính từ sổ');
+    expect(htmlVi).toContain('min-h-11');
+    expect(htmlVi).toContain('aria-pressed="true"');
+    expect(htmlVi).toContain('Thuế GTGT phải nộp kỳ 2026-11');
+    expect(htmlVi).toContain('Thuế TNDN tạm nộp kỳ 2026-Q3');
+    expect(htmlVi).toContain('data-testid="cash-forecast-tax-note"');
+
+    const hiddenHtml = card({ ...FORECAST, taxEstimates: [], includeTaxEstimates: false }, null, 'vi');
+    expect(hiddenHtml).toContain('aria-pressed="false"');
+    expect(hiddenHtml).toContain('data-testid="cash-forecast-tax-hidden"');
+    expect(hiddenHtml).not.toContain('data-testid="cash-forecast-tax-estimate-badge"');
   });
 });

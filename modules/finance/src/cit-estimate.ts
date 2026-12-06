@@ -105,14 +105,14 @@ export async function readYearInputs(ctx: Pick<QueryContext, 'trx' | 'orgId'>, e
   return { thisYear: view(year), priorYear: view(year - 1) };
 }
 
-export async function financeCitEstimate(ctx: QueryContext, input: { quarter: string; legalEntityId?: string | undefined }): Promise<FinanceCitEstimate> {
+export async function financeCitEstimate(ctx: QueryContext, input: { quarter: string; legalEntityId?: string | undefined }, asOf?: string): Promise<FinanceCitEstimate> {
   const entity = await resolveLegalEntity(ctx, input.legalEntityId);
   const entityRow = await ctx.trx.selectFrom('ludy_kernel.legal_entity').select('kind').where('org_id', '=', ctx.orgId).where('id', '=', entity).executeTakeFirstOrThrow();
   if (entityRow.kind === 'household') throw citNotForCompany();
   const period = ledgerPeriod(input.quarter);
   const year = Number(period.from.slice(0, 4));
   if (year < CIT_RATE_FIRST_YEAR) throw citYearUnsupported();
-  const today = await databaseToday(ctx.trx);
+  const today = asOf ?? (await databaseToday(ctx.trx));
   if (today < period.from) throw citQuarterNotStarted();
   const quarterEnded = period.to < today;
   const to = quarterEnded ? period.to : today;
