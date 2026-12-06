@@ -717,7 +717,7 @@ export function SocialChannelsPage() {
         {/* Keep mounted so half-typed settings persist across tabs and SSR tests see Inbox settings link. */}
         <TabsContent value="settings" keepMounted className="space-y-6">
           <section className="space-y-2.5">
-            <h2 className="text-xs font-semibold tracking-wide text-muted-foreground uppercase">{t('settingsGroups.brand')}</h2>
+            <h2 className="text-xs font-semibold text-muted-foreground">{t('settingsGroups.brand')}</h2>
             <SettingDisclosureRow title={t('voice.orgTitle')} hint={t('voice.orgHint')}>
               {!voices.isLoading && <VoiceEditor key={orgVoice?.updatedAt ?? 'none'} connectionId={null} voice={orgVoice} canEdit={isAdmin} />}
             </SettingDisclosureRow>
@@ -730,7 +730,7 @@ export function SocialChannelsPage() {
           </section>
 
           <section className="space-y-2.5">
-            <h2 className="text-xs font-semibold tracking-wide text-muted-foreground uppercase">{t('settingsGroups.safety')}</h2>
+            <h2 className="text-xs font-semibold text-muted-foreground">{t('settingsGroups.safety')}</h2>
             <SettingDisclosureRow title={t('publishHold.title')} hint={t('settingsHints.publishHold')}>
               <PublishHoldCard key={slug} />
             </SettingDisclosureRow>
@@ -746,7 +746,7 @@ export function SocialChannelsPage() {
           </section>
 
           <section className="space-y-2.5">
-            <h2 className="text-xs font-semibold tracking-wide text-muted-foreground uppercase">{t('settingsGroups.access')}</h2>
+            <h2 className="text-xs font-semibold text-muted-foreground">{t('settingsGroups.access')}</h2>
             <Card className="flex flex-col gap-3 p-4 sm:flex-row sm:items-center sm:justify-between" data-testid="channels-inbox-settings-card">
               <div className="min-w-0">
                 <p className="text-sm font-medium text-foreground">{t('inboxSettingsCard.title')}</p>

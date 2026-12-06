@@ -4,7 +4,6 @@
 import { useMutation } from '@tanstack/react-query';
 import { useEffect, useState } from 'react';
 import { useTranslations } from 'use-intl';
-import type { OAUTH_CHANNEL_PROVIDERS } from '@ludy/kernel-contract';
 import { Button } from '@ludy/ui/components/button';
 import { Card } from '@ludy/ui/components/card';
 import { Checkbox } from '@ludy/ui/components/checkbox';
@@ -15,10 +14,17 @@ import { cn } from '@ludy/ui/lib/utils';
 import { ErrorText } from './ui.tsx';
 import { client, errorMessage, queryClient } from '../lib/api.ts';
 import { providerName } from '../lib/social.ts';
+import {
+  INBOX_OPT_IN_PROVIDERS,
+  VIETNAM_PRIORITY,
+  needsFocusedStep,
+  orderVietnamFirst,
+  type ConnectPlatformId,
+  type ManualPlatformId,
+  type OAuthProvider,
+} from '../lib/social-connect.ts';
 
-export type OAuthProvider = (typeof OAUTH_CHANNEL_PROVIDERS)[number];
-export type ManualPlatformId = 'whatsapp' | 'telegram' | 'bluesky' | 'mastodon' | 'wordpress' | 'discord' | 'sandbox';
-export type ConnectPlatformId = OAuthProvider | ManualPlatformId;
+export { needsFocusedStep, orderVietnamFirst, type ConnectPlatformId, type ManualPlatformId, type OAuthProvider };
 
 export type ConnectPrefill = {
   blueskyHandle?: string;
@@ -38,10 +44,6 @@ export type EnabledPlatforms = {
   discord: boolean;
   sandbox: boolean;
 };
-
-// Vietnam SME platforms come first on the Channels screen and Connect modal (#6957).
-const VIETNAM_PRIORITY: readonly string[] = ['facebook_page', 'zalo_oa', 'instagram', 'threads'];
-const INBOX_OPT_IN_PROVIDERS: ReadonlySet<string> = new Set(['facebook_page', 'instagram', 'threads']);
 
 const MONOGRAMS: Readonly<Record<string, string>> = {
   facebook_page: 'FB',
@@ -88,14 +90,6 @@ const TAGLINE_KEYS = [
 type TaglineKey = (typeof TAGLINE_KEYS)[number];
 const TAGLINE_KEY_SET: ReadonlySet<string> = new Set(TAGLINE_KEYS);
 
-export function orderVietnamFirst<T extends string>(platforms: readonly T[]): T[] {
-  const rank = (p: string) => {
-    const idx = VIETNAM_PRIORITY.indexOf(p);
-    return idx === -1 ? VIETNAM_PRIORITY.length : idx;
-  };
-  return [...platforms].sort((a, b) => rank(a) - rank(b));
-}
-
 export function PlatformBadge({ provider, size = 'md' }: { provider: string; size?: 'sm' | 'md' }) {
   const isPrimary = VIETNAM_PRIORITY.includes(provider);
   const label = MONOGRAMS[provider] ?? provider.slice(0, 2).toUpperCase();
@@ -124,11 +118,6 @@ function platformLists(enabled: EnabledPlatforms): { primary: ConnectPlatformId[
   if (enabled.discord) other.push('discord');
   if (enabled.sandbox) other.push('sandbox');
   return { primary, other };
-}
-
-export function needsFocusedStep(platform: ConnectPlatformId, oauth: readonly OAuthProvider[]): boolean {
-  if (INBOX_OPT_IN_PROVIDERS.has(platform)) return true;
-  return !oauth.includes(platform as OAuthProvider);
 }
 
 // Nuelink/Buffer-style 3-column grid shown directly on /social/channels when 0 channels are connected.
@@ -257,7 +246,7 @@ export function SocialConnectDialog({
   open: boolean;
   onOpenChange: (open: boolean) => void;
   initialPlatform: ConnectPlatformId | null;
-  prefill?: ConnectPrefill;
+  prefill?: ConnectPrefill | undefined;
   enabled: EnabledPlatforms;
   oauthPending: boolean;
   oauthError: unknown;

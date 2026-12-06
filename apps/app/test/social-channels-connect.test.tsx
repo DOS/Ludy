@@ -4,7 +4,7 @@
 import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it } from 'vitest';
 import { GeneralSettings } from '../src/components/social-general-settings.tsx';
-import { needsFocusedStep, orderVietnamFirst } from '../src/components/social-connect-dialog.tsx';
+import { needsFocusedStep, orderVietnamFirst } from '../src/lib/social-connect.ts';
 import { I18nProvider } from '../src/i18n/provider.tsx';
 import { en } from '../src/i18n/messages/en.ts';
 import { vi } from '../src/i18n/messages/vi.ts';

@@ -926,12 +926,16 @@ test('moves a draft to review on the board and approves it with four-eyes; an il
   await signInNewUser(page, newEmail('social-board'));
   const slug = await createOrg(page, 'Công ty Bảng Bài');
   await connectSandbox(page, 'Trang Bảng Bài');
-  // Four-eyes on the channel (#740): the author approves nothing of their own post there.
-  const fourEyes = () => page.getByRole('checkbox', { name: /Người viết bài không tự duyệt bài của mình/ });
+  // Four-eyes on the channel (#740): set inside the channel's Settings Sheet; the author approves nothing of their own post there.
+  let sheet = await openChannelSettings(page, 'Trang Bảng Bài');
+  const fourEyes = () => sheet.getByRole('checkbox', { name: /Người viết bài không tự duyệt bài của mình/ });
   await fourEyes().click();
   await expect(fourEyes()).toBeChecked();
   await page.reload();
+  sheet = await openChannelSettings(page, 'Trang Bảng Bài');
   await expect(fourEyes()).toBeChecked();
+  await page.keyboard.press('Escape');
+  await expect(sheet).toBeHidden();
 
   await compose(page, 'Bài chuyển trên bảng');
   await page.getByRole('button', { name: 'Lưu nháp' }).click();
