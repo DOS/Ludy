@@ -1788,8 +1788,6 @@ export interface FinanceFixedAssetTable {
   chart_version: ColumnType<string, string | undefined, NotGranted>;
   brought_forward_amount: ColumnType<string, string | undefined, NotGranted>;
   brought_forward_months: ColumnType<number, number | undefined, NotGranted>;
-  end_proposal_id: string | null;
-  end_tracked: ColumnType<boolean, boolean | undefined, boolean>;
 }
 
 /** ludy_finance.household_expense_group_map */

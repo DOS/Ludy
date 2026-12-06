@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// A month of depreciation whose entry was reversed is depreciated again, and a disposal voucher is proposed again for an ended asset (#6715, slice 2), on PostgreSQL 17.
+// A month of depreciation whose entry was reversed is depreciated again (#6715, slice 2a), on PostgreSQL 17.
 // depreciation_line keeps one line per asset, month and generation; the database lets generation n above 1 in only when generation n - 1 of the same asset and month exists with its
-// entry reversed, so at most one line of a month is live. fixed_asset keeps the disposal proposal of its end (end_proposal_id, end_tracked): the end stays set once, the link is replaced.
+// entry reversed, so at most one line of a month is live. A month of an asset that has ended is not posted again: its disposal voucher takes it.
 // Set LUDY_TEST_ADMIN_URL (or CROVE_TEST_ADMIN_URL) to a superuser URL; each run makes its own database.
 import { randomUUID } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
@@ -19,7 +19,7 @@ const ADMIN = process.env.LUDY_TEST_ADMIN_URL ?? process.env.CROVE_TEST_ADMIN_UR
 const MIGRATIONS = fileURLToPath(new URL('../../../supabase/migrations', import.meta.url));
 const suite = ADMIN ? describe : describe.skip;
 
-suite('re-depreciation and re-proposal of a fixed asset (#6715)', () => {
+suite('re-depreciation of a reversed month (#6715)', () => {
   const dbName = `ludy_test_frp_${Date.now()}_${Math.floor(Math.random() * 1e6)}`;
   let adminUrl = '';
   let pool: pg.Pool;
@@ -55,7 +55,6 @@ suite('re-depreciation and re-proposal of a fixed asset (#6715)', () => {
     const list = () => rt.query<FixedAsset[]>('finance.fixed_assets.list', {}, { actor: asUser(org.member), orgId: org.orgId });
     const end = (assetId: string, month: string, disposal?: 'disposed' | 'written_off') =>
       run<{ assetId: string; proposalId: string | null }>('finance.fixed_asset.end', { assetId, month, reason: 'Hỏng không sửa được', ...(disposal ? { disposal } : {}) });
-    const reject = (proposalId: string) => rt.execute('kernel.proposal.reject', { id: proposalId, reason: 'Sai' }, { actor: asUser(org.owner), orgId: org.orgId });
     // Reverses the entry of the latest line of `assetId` for `month`.
     const reverseMonth = async (assetId: string, month: string) => {
       const row = await admin(async (c) =>
@@ -72,9 +71,7 @@ suite('re-depreciation and re-proposal of a fixed asset (#6715)', () => {
     };
     const lines = (assetId: string, month: string) =>
       admin(async (c) => (await c.query(`SELECT generation, entry_id FROM ludy_finance.depreciation_line WHERE org_id = $1 AND asset_id = $2 AND month = $3 ORDER BY generation`, [org.orgId, assetId, `${month}-01`])).rows as Array<{ generation: number; entry_id: string }>);
-    const asset = (assetId: string) =>
-      admin(async (c) => (await c.query(`SELECT ended_month::text AS ended_month, end_tracked, end_proposal_id FROM ludy_finance.fixed_asset WHERE org_id = $1 AND id = $2`, [org.orgId, assetId])).rows[0] as { ended_month: string | null; end_tracked: boolean; end_proposal_id: string | null });
-    return { run, approve, request, postMonth, create, list, end, reject, reverseMonth, lines, asset };
+    return { run, approve, request, postMonth, create, list, end, reverseMonth, lines };
   };
 
   const machine = (over: Partial<FixedAssetCreate> = {}): FixedAssetCreate => ({
@@ -213,61 +210,13 @@ suite('re-depreciation and re-proposal of a fixed asset (#6715)', () => {
     expect(await B.lines(lathe, '2026-03')).toHaveLength(1);
   });
 
-  it('depreciates again a reversed month of an asset ended as something else', async () => {
+  it('does not depreciate again a reversed month of an asset that has ended, whatever it ended as', async () => {
     const B = kit(b);
     const saw = (await B.create(machine({ name: 'Máy cưa', cost: '12000000', months: 12, startMonth: '2026-04' }))).assetId;
     await B.postMonth('2026-04');
     await B.reverseMonth(saw, '2026-04');
     await B.end(saw, '2026-04');
-    await B.postMonth('2026-04');
-    expect((await B.lines(saw, '2026-04')).map((l) => l.generation)).toEqual([1, 2]);
-  });
-
-  it('proposes the disposal voucher again after a rejected proposal, once, for the month the end holds', async () => {
-    const A = kit(o);
-    const vice = (await A.create(machine({ name: 'Êtô', cost: '6000000', months: 12, startMonth: '2026-10' }))).assetId;
-    const first = await A.end(vice, '2026-09', 'disposed');
-    expect(await A.asset(vice)).toMatchObject({ ended_month: '2026-09-01', end_tracked: true, end_proposal_id: first.proposalId });
-    // One proposal waits: a plain second end, another month and a second disposal are all refused.
-    await expect(A.end(vice, '2026-09')).rejects.toMatchObject({ code: 'ASSET_ENDED' });
-    await expect(A.end(vice, '2026-09', 'written_off')).rejects.toMatchObject({ code: 'ASSET_DISPOSAL_PROPOSED', status: 409 });
-    await expect(A.end(vice, '2026-08', 'disposed')).rejects.toMatchObject({ code: 'ASSET_END_MONTH_SET', status: 422 });
-    await A.reject(first.proposalId as string);
-    const second = await A.end(vice, '2026-09', 'written_off');
-    expect(second.proposalId).toEqual(expect.any(String));
-    expect(second.proposalId).not.toBe(first.proposalId);
-    expect(await A.asset(vice)).toMatchObject({ ended_month: '2026-09-01', end_tracked: true, end_proposal_id: second.proposalId });
-    // Approved and posted: no third one.
-    await A.approve(second.proposalId as string);
-    await expect(A.end(vice, '2026-09', 'disposed')).rejects.toMatchObject({ code: 'ASSET_DISPOSAL_PROPOSED' });
-  });
-
-  it('proposes a disposal voucher for an asset that was ended as something else', async () => {
-    const A = kit(o);
-    const vase = (await A.create(machine({ name: 'Bình', cost: '6000000', months: 12, startMonth: '2026-10' }))).assetId;
-    expect(await A.end(vase, '2026-09')).toEqual({ assetId: vase, proposalId: null });
-    expect(await A.asset(vase)).toMatchObject({ end_tracked: true, end_proposal_id: null });
-    const later = await A.end(vase, '2026-09', 'disposed');
-    expect(later.proposalId).toEqual(expect.any(String));
-    expect(await A.asset(vase)).toMatchObject({ ended_month: '2026-09-01', end_proposal_id: later.proposalId });
-  });
-
-  it('keeps refusing a second end of an asset ended before the link was kept, and never untracks one', async () => {
-    const A = kit(o);
-    const old = (await A.create(machine({ name: 'Tủ cũ', cost: '6000000', months: 12, startMonth: '2026-10' }))).assetId;
-    await A.end(old, '2026-09');
-    // An end made before the migration: nothing says whether a disposal was asked. Triggers are off for this one write, as no tenant could make it.
-    await admin(async (c) => {
-      await c.query('BEGIN');
-      await c.query(`SET LOCAL session_replication_role = replica`);
-      await c.query(`UPDATE ludy_finance.fixed_asset SET end_tracked = false WHERE org_id = $1 AND id = $2`, [o.orgId, old]);
-      await c.query('COMMIT');
-    });
-    await expect(A.end(old, '2026-09', 'disposed')).rejects.toMatchObject({ code: 'ASSET_ENDED' });
-    // With the trigger on, a tracked end cannot be untracked, and the end itself cannot change.
-    const tracked = (await A.create(machine({ name: 'Tủ mới', cost: '6000000', months: 12, startMonth: '2026-10' }))).assetId;
-    await A.end(tracked, '2026-09');
-    await expect(admin((c) => c.query(`UPDATE ludy_finance.fixed_asset SET end_tracked = false WHERE org_id = $1 AND id = $2`, [o.orgId, tracked]))).rejects.toMatchObject({ code: '55000' });
-    await expect(admin((c) => c.query(`UPDATE ludy_finance.fixed_asset SET end_reason = 'Khác' WHERE org_id = $1 AND id = $2`, [o.orgId, tracked]))).rejects.toMatchObject({ code: '55000' });
+    await expect(B.request('2026-04')).rejects.toMatchObject({ code: 'DEPRECIATION_REVERSED', status: 409 });
+    expect((await B.lines(saw, '2026-04')).map((l) => l.generation)).toEqual([1]);
   });
 });

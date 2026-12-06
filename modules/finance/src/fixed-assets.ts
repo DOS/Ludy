@@ -13,7 +13,7 @@
 //   builds the month again from the register and refuses a proposal that no longer matches, then posts the voucher
 //   like any NVK (journal-voucher.ts) and writes one depreciation line per asset.
 // A month posted by mistake is undone by reversing its entry; its depreciation line stays (append-only) and no longer counts (#6860), and the month can be posted again as the next generation of the line
-// (#6715), except for an asset that has ended with a disposal: its disposal voucher takes those months into 811.
+// (#6715), except for an asset that has ended: its disposal voucher takes those months into 811.
 import { sql } from 'kysely';
 import { z } from 'zod';
 import {
@@ -84,9 +84,6 @@ interface AssetRow {
   // What the opening entry carried for it (#6763): the accumulated depreciation and the months of use it covers, 0 and 0 for an asset bought after the books began.
   brought_forward_amount: string;
   brought_forward_months: number;
-  // The disposal voucher proposal of the end and whether that link is kept (#6715).
-  end_proposal_id: string | null;
-  end_tracked: boolean;
 }
 
 // The register of one legal entity (#1280), or every entity the caller sees when none is named (a lookup by id).
@@ -112,8 +109,6 @@ function assetRows(ctx: QueryContext, legalEntityId?: string) {
       'chart_version',
       'brought_forward_amount',
       'brought_forward_months',
-      'end_proposal_id',
-      'end_tracked',
     ])
     .where('org_id', '=', ctx.orgId);
   return legalEntityId === undefined ? rows : rows.where('legal_entity_id', '=', legalEntityId);
@@ -297,21 +292,6 @@ async function disposalVoucherRequest(ctx: QueryContext, asset: AssetRow, ended:
   return { date, description: memo, lines, legalEntityId: asset.legal_entity_id };
 }
 
-// Whether an asset that already ended may be asked for its disposal voucher again (#6715): only to propose one (a plain second end stays refused), only for an end whose proposal link is kept (end_tracked:
-// an end before that said nothing about a disposal, so Ludy cannot tell whether a voucher is waiting or posted), only for the month the end already holds, and only while no proposal of it waits or stands. An
-// asset ended as something else, or whose proposal was rejected, failed or expired, gets another. A posted voucher that was reversed is not handled here.
-async function refuseSecondEnd(ctx: QueryContext, asset: AssetRow, input: z.infer<typeof zFixedAssetEnd>): Promise<void> {
-  if (!input.disposal || !asset.end_tracked) throw new DomainError('ASSET_ENDED', 409, 'Tài sản này đã dừng');
-  if (monthOf(asset.ended_month as string) !== input.month) {
-    throw new DomainError('ASSET_END_MONTH_SET', 422, `Tài sản đã dừng từ tháng ${monthLabel(monthOf(asset.ended_month as string))}; chứng từ thanh lý chỉ lập lại cho tháng đó`, { endedMonth: monthOf(asset.ended_month as string) });
-  }
-  if (!asset.end_proposal_id) return;
-  const proposal = await ctx.trx.selectFrom('ludy_kernel.proposal').select('status').where('org_id', '=', ctx.orgId).where('id', '=', asset.end_proposal_id).executeTakeFirst();
-  if (proposal && ['pending', 'approved', 'executed'].includes(proposal.status)) {
-    throw new DomainError('ASSET_DISPOSAL_PROPOSED', 409, 'Tài sản này đã có chứng từ thanh lý đang chờ duyệt hoặc đã ghi sổ', { proposalId: asset.end_proposal_id, status: proposal.status });
-  }
-}
-
 export const endFixedAsset = defineCommand({
   name: 'finance.fixed_asset.end',
   input: zFixedAssetEnd,
@@ -323,10 +303,8 @@ export const endFixedAsset = defineCommand({
     if (ctx.actor.type !== 'user') throw new DomainError('FORBIDDEN', 403, 'Chỉ người dùng mới dừng được tài sản');
     const asset = await assetRows(ctx).where('id', '=', input.assetId).forUpdate().executeTakeFirst();
     if (!asset) throw new DomainError('NOT_FOUND', 404, 'Không tìm thấy tài sản');
-    // An ended asset can be ended again only to get its disposal voucher proposed again (#6715): the end itself stays as it was, set once.
-    const resume = asset.ended_month !== null;
-    if (asset.ended_month) await refuseSecondEnd(ctx, asset, input);
-    const ended = asset.ended_month ?? firstDay(input.month);
+    if (asset.ended_month) throw new DomainError('ASSET_ENDED', 409, 'Tài sản này đã dừng');
+    const ended = firstDay(input.month);
     if (monthsBetween(asset.start_month, ended) < -1) {
       throw new DomainError('ASSET_END_BEFORE_START', 422, `Tháng dừng phải từ tháng trước tháng bắt đầu ${monthLabel(monthOf(asset.start_month))}`);
     }
@@ -362,23 +340,17 @@ export const endFixedAsset = defineCommand({
     }
     // Disposed of or written off: the voucher is built from what the books hold now, before the asset is stopped, so a refusal leaves the asset as it was.
     const disposal = input.disposal ? await disposalVoucherRequest(ctx, asset, ended, input.disposal, posted?.total ?? '0', Number(lineMonths?.months ?? 0)) : null;
-    // The end is written once (end_tracked says the proposal link of it is kept, so a later disposal can tell whether one is still waiting); an ended asset keeps its end and only gets a new link.
-    if (!resume) {
-      await ctx.trx
-        .updateTable('ludy_finance.fixed_asset')
-        .set({ ended_month: ended, end_reason: input.reason, ended_by: ctx.actor.userId, end_tracked: true })
-        .where('org_id', '=', ctx.orgId)
-        .where('id', '=', asset.id)
-        .execute();
-    }
-    // A person approves the voucher like any posting (R3, four-eyes, fresh MFA); nothing posts here. One waits or stands per asset: another is asked for only after the first was rejected, failed or expired.
+    await ctx.trx
+      .updateTable('ludy_finance.fixed_asset')
+      .set({ ended_month: ended, end_reason: input.reason, ended_by: ctx.actor.userId })
+      .where('org_id', '=', ctx.orgId)
+      .where('id', '=', asset.id)
+      .execute();
+    // A person approves the voucher like any posting (R3, four-eyes, fresh MFA); nothing posts here. One per asset: an ended asset cannot be ended again.
     const proposal = disposal ? await ctx.run<{ proposalId: string }>('kernel.proposal.request', { command: JOURNAL_VOUCHER_COMMAND, input: disposal }) : null;
     const proposalId = proposal?.proposalId ?? null;
-    if (proposalId) {
-      await ctx.trx.updateTable('ludy_finance.fixed_asset').set({ end_proposal_id: proposalId }).where('org_id', '=', ctx.orgId).where('id', '=', asset.id).execute();
-    }
-    ctx.audit({ asset_id: asset.id, ended_month: monthOf(ended), ...(resume ? { again: true } : {}), ...(input.disposal ? { disposal: input.disposal, proposal_id: proposalId } : {}) });
-    await ctx.activity('finance.fixed_asset', asset.id, 'fixed_asset.ended', `${resume ? 'Lập lại chứng từ thanh lý' : 'Dừng tài sản'}: ${asset.name}`);
+    ctx.audit({ asset_id: asset.id, ended_month: input.month, ...(input.disposal ? { disposal: input.disposal, proposal_id: proposalId } : {}) });
+    await ctx.activity('finance.fixed_asset', asset.id, 'fixed_asset.ended', `Dừng tài sản: ${asset.name}`);
     return { assetId: asset.id, proposalId };
   },
 });
@@ -559,11 +531,11 @@ async function buildDepreciation(ctx: QueryContext, month: string, legalEntityId
     .where('month', '=', firstDay(month))
     .execute();
   // A month stands while a line of it has its entry (liveDepreciationLine); when every line of it was reversed (#6715) the month is open again and is posted as the next generation of the line (the table keeps
-  // one live line per asset and month). Except for an asset that has ended: the disposal voucher takes the depreciation of the months it still counts into 811, so a reversed month of an asset ended with
-  // (or waiting for) a disposal is not depreciated again; one ended as something else is.
+  // one live line per asset and month). Except for an asset that has ended: its disposal voucher (when it has one) takes the depreciation of the months it still counts into 811, and nothing here tells whether
+  // it has one, so a reversed month of an ended asset is not depreciated again.
   const standing = new Set(done.filter((d) => d.live).map((d) => d.asset_id));
   const reversedOf = new Set(done.filter((d) => !standing.has(d.asset_id)).map((d) => d.asset_id));
-  const heldBack = new Set(due.filter((d) => reversedOf.has(d.asset.id) && d.asset.ended_month !== null && !(d.asset.end_tracked && d.asset.end_proposal_id === null)).map((d) => d.asset.id));
+  const heldBack = new Set(due.filter((d) => reversedOf.has(d.asset.id) && d.asset.ended_month !== null).map((d) => d.asset.id));
   const open = due.filter((d) => !standing.has(d.asset.id) && !heldBack.has(d.asset.id));
   if (open.length === 0) {
     const gone = due.filter((d) => heldBack.has(d.asset.id));
@@ -571,7 +543,7 @@ async function buildDepreciation(ctx: QueryContext, month: string, legalEntityId
       throw new DomainError(
         'DEPRECIATION_REVERSED',
         409,
-        `Bút toán khấu hao tháng ${monthLabel(month)} của ${gone.length} tài sản đã bị đảo, nhưng tài sản đã dừng nên khấu hao tháng này đi vào chứng từ thanh lý; hãy lập (lại) chứng từ thanh lý của tài sản đó`,
+        `Bút toán khấu hao tháng ${monthLabel(month)} của ${gone.length} tài sản đã bị đảo, nhưng tài sản đã dừng nên chưa khấu hao lại được tháng này; nếu tài sản đã có chứng từ thanh lý thì tháng này đã nằm trong đó, nếu không hãy ghi bút toán khấu hao tay hoặc nhờ người quản trị`,
         { month, assets: gone.map((d) => ({ id: d.asset.id, name: d.asset.name })) },
       );
     }

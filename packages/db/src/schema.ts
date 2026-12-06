@@ -866,8 +866,6 @@ export type FixedAssetTable = Refine<
     ended_month: ColumnType<string | null, string | null | undefined, string | null>;
     end_reason: ColumnType<string | null, string | null | undefined, string | null>;
     ended_by: ColumnType<string | null, string | null | undefined, string | null>;
-    end_proposal_id: ColumnType<string | null, string | null | undefined, string | null>;
-    end_tracked: ColumnType<boolean, boolean | undefined, boolean>;
     created_by: ColumnType<string | null, string | null | undefined, never>;
     legal_entity_id: LegalEntityColumn;
   },
