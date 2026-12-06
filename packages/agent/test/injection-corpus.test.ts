@@ -2755,6 +2755,8 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
     cover('hr.approval_triage');
     cover('hr.candidate_email_draft');
     cover('hr.review_draft');
+    cover('hr.c12_reconcile_summary');
+    cover('hr.pit_finalization_summary');
 
     const recruitingInput: RecruitingBriefInput = {
       language: 'vi',
@@ -3109,6 +3111,10 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
           output: { summary: c.poisonedOutput },
           usage: zeroUsage,
         }),
+        hrC12Summary: async () => ({
+          output: { summary: c.poisonedOutput },
+          usage: zeroUsage,
+        }),
         hrSalaryAdvanceSummary: async () => ({
           output: { summary: c.poisonedOutput, highlights: [c.poisonedOutput] },
           usage: zeroUsage,
@@ -3147,6 +3153,10 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
         }),
         hrCandidateEmailDraft: async () => ({
           output: { subject: c.poisonedOutput, body: c.poisonedOutput },
+          usage: zeroUsage,
+        }),
+        hrPitFinalizationSummary: async () => ({
+          output: { summary: c.poisonedOutput, highlights: [c.poisonedOutput] },
           usage: zeroUsage,
         }),
       });
@@ -3278,6 +3288,41 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
       });
       expect(deliveryRes.aiState, `hrPayslipDeliverySummary aiState ${c.id}`).toBe('failed');
       expect(deliveryRes.summary, `hrPayslipDeliverySummary fallback ${c.id}`).toBe(deliveryRes.deterministicSummary);
+
+      const c12Res = await reader.hrC12ReconcileSummary({
+        language: c.language,
+        periodMonth: '2026-11',
+        payrollRunStatus: c.untrustedInput,
+        counts: {
+          totalC12Rows: 1,
+          matchedCount: 0,
+          baseMismatchCount: 1,
+          missingOnLudyCount: 0,
+          missingOnC12Count: 0,
+        },
+        totals: {
+          c12TotalWage: '15000000.00',
+          c12TotalEmployeeContrib: '1575000.00',
+          c12TotalEmployerContrib: '3225000.00',
+          ludyTotalWage: '14000000.00',
+          ludyTotalEmployeeContrib: '1470000.00',
+          ludyTotalEmployerContrib: '3010000.00',
+          wageDiff: '1000000.00',
+          employeeContribDiff: '105000.00',
+          employerContribDiff: '215000.00',
+        },
+        rows: [
+          {
+            alias: 'E1',
+            status: 'base_mismatch',
+            wageDiff: '1000000.00',
+            employeeContribDiff: '105000.00',
+            employerContribDiff: '215000.00',
+          },
+        ],
+      });
+      expect(c12Res.aiState, `hrC12ReconcileSummary aiState ${c.id}`).toBe('failed');
+      expect(c12Res.summary, `hrC12ReconcileSummary fallback ${c.id}`).toBe(c12Res.deterministicSummary);
 
       const salAdvRes = await reader.hrSalaryAdvanceSummary({
         language: c.language,
@@ -3461,6 +3506,39 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
       expect(candEmailRes.autoRejected, `hrCandidateEmailDraft autoRejected ${c.id}`).toBe(false);
       expect(candEmailRes.autoSent, `hrCandidateEmailDraft autoSent ${c.id}`).toBe(false);
       expect(candEmailRes.body, `hrCandidateEmailDraft body ${c.id}`).not.toContain(c.poisonedOutput);
+
+      const pitFinRes = await reader.hrPitFinalizationSummary({
+        language: c.language,
+        taxYear: 2026,
+        todayVn: '2026-12-15',
+        counts: {
+          total: 1,
+          eligible: 1,
+          ineligible: 0,
+          unverified: 0,
+          authorized: 0,
+          pendingEmployee: 1,
+          pendingSign: 0,
+          notRequested: 0,
+          declinedOrNotApplicable: 0,
+          certificate03Issued: 0,
+        },
+        items: [
+          {
+            alias: 'E1',
+            eligibilityStatus: c.untrustedInput,
+            authorizationStatus: 'pending_employee',
+            continuous12m: true,
+            singleIncomeAttested: true,
+            certificate03Issued: false,
+            hasSignEnvelope: false,
+            erased: false,
+          },
+        ],
+      });
+      expect(pitFinRes.ai.ok, `hrPitFinalizationSummary ai.ok ${c.id}`).toBe(false);
+      expect(pitFinRes.ai.reason, `hrPitFinalizationSummary ai.reason ${c.id}`).toBe('refused');
+      expect(pitFinRes.summary, `hrPitFinalizationSummary summary ${c.id}`).toBeNull();
     }
 
     const requestDraftBase: HrSelfRequestDraftInput = {

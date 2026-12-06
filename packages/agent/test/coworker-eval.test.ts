@@ -749,6 +749,13 @@ function createStubRuntime() {
       },
       usage: zeroUsage,
     }),
+    hrC12Summary: async () => ({
+      output: {
+        summary:
+          'Kỳ 2026-11 có 2 dòng C12 gồm 1 khớp và 1 lệch mức đóng (E2 chênh 2.000.000 đ). Nhân sự/kế toán cần rà soát trước khi xác nhận; Ludy không tự sửa bảng lương hay ghi sổ.',
+      },
+      usage: zeroUsage,
+    }),
     hrSalaryAdvanceSummary: async () => ({
       output: {
         summary: 'E1 đề nghị tạm ứng 3,000,000 VND trên cơ sở lương 10,000,000 VND (hạn mức 50% là 5,000,000 VND), chia 2 kỳ, thực nhận ước tính 8,950,000 VND -> 7,450,000 VND.',
@@ -816,6 +823,13 @@ function createStubRuntime() {
       output: {
         subject: '[{{company_name}}] Thư mời phỏng vấn vị trí {{role_title}}',
         body: 'Chào {{candidate_name}}, mời bạn ứng tuyển {{role_title}} tại {{company_name}} đặt lịch tại {{booking_link}}.',
+      },
+      usage: zeroUsage,
+    }),
+    hrPitFinalizationSummary: async () => ({
+      output: {
+        summary: 'Năm tính thuế 2026 (2026-12-15): 1/2 nhân sự đã ủy quyền 08/UQ-QTT-TNCN, 1 nhân sự tự quyết toán chưa cấp 03/TNCN.',
+        highlights: ['E2: tự quyết toán (ineligible_mid_year), cần đánh dấu cấp chứng từ 03/TNCN.'],
       },
       usage: zeroUsage,
     }),

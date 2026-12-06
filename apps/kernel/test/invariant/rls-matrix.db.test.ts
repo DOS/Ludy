@@ -153,9 +153,9 @@ const PENDING_TABLES = new Set<string>([
   'ludy_email.template_version',
   // #542 (Email E5, step 1): subscription topics.
   'ludy_email.topic',
-  // Stage 13 HR (#6741, #6742, Step 0): monthly BHXH C12 reconcile and annual PIT finalization checklist & 08/UQ-QTT-TNCN (org_id, le_scope, apply_tenant_rls, mcp_sealed_closed, member_vy_sealed_closed). #6740 (review_cycle, review_participant) graduated to active checks in Stage 13A.
-  'ludy_hr.bhxh_c12_reconcile',
-  'ludy_hr.pit_finalization_item',
+  // #6715 (step 0): the disposal voucher proposal of a fixed asset's end, one row per end or re-proposal, the latest row of an asset is the live link (org_id, le_scope, SELECT and INSERT only). Lands before its table.
+  'ludy_finance.fixed_asset_end_proposal',
+  // Stage 13 HR (#6740, #6741, #6742): all three Stage 13 features (BHXH C12 reconcile #6741, PIT finalization #6742, and 3-step SME performance appraisal #6740) are graduated to active RLS checks.
   // Stage 12 HR (#6670, #6671, #6672, #6673 promoted): #6671 (approval_delegation) landed in 20270504110000 alongside 12A/12C/12D and is covered by active RLS checks.
   // #542 (Email E5, step 1): kernel contact points (kind email, value_norm not unique, source_trust, verified_at) backfilled from party.email.
   'ludy_kernel.contact_point',
@@ -169,6 +169,8 @@ const PENDING_TABLES = new Set<string>([
   // #6296 (eSign Slice 8a, step 1 of 2): bulk send batch header and per-recipient fan-out rows for bulk send from one template. Lands before their tables.
   'ludy_sign.bulk_send',
   'ludy_sign.bulk_send_recipient',
+  // #6828 (bio inquiry form, step 0): consent record per public bio page inquiry submission (org_id, apply_tenant_rls). Lands before its migration.
+  'ludy_social.bio_inquiry',
 ]);
 // Tables whose rows belong to one member (ADR-0037, notes plan §3.6 and step N1): unlike saved_view and notification,
 // the system context reads only what the value's predicate selects (over alias t, operators schema-qualified so a
@@ -413,6 +415,7 @@ const MEMBER_VY_UNREACHED = new Map<string, ReadonlyArray<'update' | 'delete'>>(
   ['ludy_finance.misa_amis_match', ['delete']],
   ['ludy_finance.misa_amis_match_check', ['update']],
   ['ludy_finance.misa_amis_push', ['update']],
+  ['ludy_finance.opening_invoice', ['update', 'delete']],
   ['ludy_finance.stock_alias', ['delete']],
   ['ludy_finance.stock_count', ['update']],
   ['ludy_finance.stock_item', ['update']],
@@ -637,6 +640,8 @@ const APPEND_ONLY = new Set<string>([
   'ludy_finance.channel_settlement_line',
   // #5182: a person's mark that one hit of the monthly review of unusual entries was looked at; a second mark is a no-op and nothing edits or deletes one (insert-only grant).
   'ludy_finance.entry_review_mark',
+  // #6715: the disposal voucher proposal of an ended fixed asset: a new proposal after a rejected one is a new row, the latest wins; an earlier row is never edited or deleted (insert-only grant).
+  'ludy_finance.fixed_asset_end_proposal',
   // The household profile of an entity (#2517): a change of tax group, method or trades is a new row from its effective date, never an edit of an earlier one.
   'ludy_finance.household_profile',
   // #4037 (slice 2 of #3850): a confirmed mapping of a marketplace report's columns is a new row per org and platform, the latest wins; an earlier one is never edited or deleted.
@@ -1339,6 +1344,9 @@ const signBulkSendSetup = (o: { id: string; owner: string; file: string }) => {
   };
   return { setup, bulkSend };
 };
+// An org has one opening entry in force, and an opening invoice (#6898) can only hang on a line of it (the check trigger refuses any other entry): the first factory call for an org builds it (the seed's,
+// committed, dated 2000-01-01 so every entry of the fixture comes after it) and every later call names it, as a probe's own transaction cannot post a second one.
+const openingEntries = new Map<string, string>();
 const journalEntry = (org: string, id: string): Row => ({
   table: 'ludy_finance.journal_entry',
   values: { org_id: org, id, entry_date: '2026-10-01', description: 'rls matrix', source_type: 'rls.matrix', source_id: randomUUID() },
@@ -2645,6 +2653,17 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
     update: { set: 'end_reason = end_reason' },
     make: (o) => ({ row: fixedAssetRow(o) }),
   },
+  // #6715: the disposal voucher proposal of the end of a fixed asset (a row only for an ended asset, so the seeded asset is ended); append-only, the latest row of an asset is the live link. The entity
+  // is the asset's, filled by its b_legal_entity trigger.
+  'ludy_finance.fixed_asset_end_proposal': {
+    make: (o) => {
+      const asset = { ...fixedAssetRow(o), ended_month: '2026-09-01', end_reason: 'RLS matrix end', ended_by: o.owner };
+      return {
+        setup: [{ table: 'ludy_finance.fixed_asset', values: asset }],
+        row: { org_id: o.id, id: randomUUID(), asset_id: asset.id, proposal_id: randomUUID(), created_by: o.owner },
+      };
+    },
+  },
   // #2517: the household business profile of a legal entity of kind household (ADR-0045, plan stock-and-marketplaces.md section 8.5): the tax group, the PIT method, the trades, whether it is
   // registered for e-invoices and the representative's name, one row per (org, entity, effective_from), so a change is a new dated row. Only an entity of kind household may have one, so each
   // seeded row names a household entity of its own (seeded with it). Tenant roles read and insert; nothing updates or deletes it. The columns with a default or that may be empty (the PIT method, the trades,
@@ -2657,6 +2676,13 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
         row: { org_id: o.id, id: randomUUID(), legal_entity_id: entity, effective_from: '2026-01-01', tax_group: 3, created_by: o.owner },
       };
     },
+  },
+  // #6782 (step 1 of 2): per-line human confirm/override on flagged non-deductible expenses in 02/CNKD-TNCN-QTT.
+  // One row per (org, entity, tax_year, entry_id, line_no). Tenant roles read, insert and update editable columns
+  // (decision, note, decided_by, decided_at); nothing deletes a row. Entity is filled by b_legal_entity trigger.
+  'ludy_finance.household_qtt_expense_override': {
+    update: { set: 'decision = decision' },
+    make: (o) => ({ row: { org_id: o.id, id: randomUUID(), tax_year: 2026, entry_id: randomUUID(), line_no: 1, decision: 'confirm_exclude' } }),
   },
   // The accountant's marks on input invoices that need proof of non-cash payment (#917): append-only, the latest mark of
   // a document wins (paid by bank, optionally with its bank voucher, not deductible, or cleared). Tenant roles read and
@@ -2920,6 +2946,25 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
   // 156 or a sub-account of one), one row per (org, account). Owners and admins set and clear them.
   'ludy_finance.misa_goods_code': {
     make: (o) => ({ row: { org_id: o.id, id: randomUUID(), account_code: `156.${tag().toUpperCase()}`, item_code: 'RLS', warehouse_code: 'KHO' } }),
+  },
+  // #6898: an open invoice behind an opening balance line of a customer: a row on line 1 of the org's opening entry (a 131 debit line of the org's party), built once per org (see openingEntries). Tenant roles read,
+  // insert and delete, and update four columns (a column grant); only owners and admins (and the system context) write, by RESTRICTIVE policies on the actor, so a member context finds no row to update or delete.
+  // (org, entry, line, number) is unique, so each row takes a number of its own. The entity is the entry's, filled by the check trigger.
+  'ludy_finance.opening_invoice': {
+    update: { set: 'invoice_number = invoice_number' },
+    make: (o) => {
+      const built = openingEntries.get(o.id);
+      const entry = built ?? randomUUID();
+      openingEntries.set(o.id, entry);
+      const setup: Row[] = built
+        ? []
+        : [
+            { table: 'ludy_finance.journal_entry', values: { org_id: o.id, id: entry, entry_date: '2000-01-01', description: 'rls matrix opening', source_type: 'finance.opening_balance', source_id: randomUUID() } },
+            { table: 'ludy_finance.journal_line', values: { org_id: o.id, entry_id: entry, line_no: 1, account_code: '131', debit: '1000000', credit: '0', party_id: o.party } },
+            { table: 'ludy_finance.journal_line', values: { org_id: o.id, entry_id: entry, line_no: 2, account_code: '331', debit: '0', credit: '1000000' } },
+          ];
+      return { setup, row: { org_id: o.id, id: randomUUID(), entry_id: entry, line_no: 1, invoice_number: `RLS-${tag()}`, issue_date: '1999-12-01', amount: '100' } };
+    },
   },
   // An org's sub-accounts under the TT133 chart (#319): one row per (org, code), never deleted. The code extends its
   // parent's (here 6422.<tag>); a trigger fills root_code. Tenant roles update only name, active and updated_by (a
@@ -3303,7 +3348,7 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
       },
     }),
   },
-  // #6741 (Stage 13B, Step 0): monthly BHXH C12 Excel/CSV reconciliation against Ludy payroll (owners and admins only in a user context; sealed-closed to mcp_* and member_vy; system and agent contexts read and write none). Lands in PENDING_TABLES before its migration.
+  // #6741 (Stage 13B, S13-2): monthly BHXH C12 Excel/CSV reconciliation against Ludy payroll (owners and admins only in a user context; sealed-closed to mcp_* and member_vy; system and agent contexts read and write none).
   'ludy_hr.bhxh_c12_reconcile': {
     update: { set: 'updated_at = updated_at' },
     make: (o) => {
@@ -3958,7 +4003,7 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
       };
     },
   },
-  // #6742 (Stage 13C, Step 0): annual PIT finalization checklist & 08/UQ-QTT-TNCN authorization item (owner/admin ALL and linked self-employee SELECT/INSERT/UPDATE in a user context; sealed-closed to mcp_* and member_vy; system and agent contexts read and write none). Lands in PENDING_TABLES before its migration.
+  // #6742 (Stage 13C, S13-3): annual PIT finalization checklist & 08/UQ-QTT-TNCN authorization item (owner/admin ALL and linked self-employee SELECT/INSERT/UPDATE in a user context; sealed-closed to mcp_* and member_vy; system and agent contexts read and write none). Graduated from PENDING_TABLES.
   'ludy_hr.pit_finalization_item': {
     update: { set: 'updated_at = updated_at' },
     make: (o) => {
@@ -7076,6 +7121,16 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
       return { setup: [{ table: 'ludy_social.bio_page', values: page }], row: { org_id: o.id, page_id: page.id, target: 'button:0', day: '2026-10-20', clicks: 2 } };
     },
     noInsertControl: 'only the bio page definer counts clicks, for a visitor following a link; tenant roles may only read them',
+  },
+  // Consent record per public bio page inquiry submission (#6828, step 0): stores consent_version and consented_at without duplicating PII; lands in PENDING_TABLES before its migration.
+  'ludy_social.bio_inquiry': {
+    make: (o) => {
+      const page = socialBioPageRow(o);
+      return {
+        setup: [{ table: 'ludy_social.bio_page', values: page }],
+        row: { org_id: o.id, id: randomUUID(), page_id: page.id, consent_version: 'v1-draft-pending-62' },
+      };
+    },
   },
   'ludy_social.bio_page': { make: (o) => ({ row: socialBioPageRow(o) }) },
   // The org's brand voice for AI drafts, or one channel's (#741).

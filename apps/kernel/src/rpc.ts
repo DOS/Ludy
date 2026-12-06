@@ -40,7 +40,7 @@ import {
   type GithubLinkPrepareResult,
   type GithubTaskLinkView,
 } from '@ludy/kernel-contract';
-import type { BankAccountSuggestRead, BankLineVoucher, MarketplaceColumnsStatus, AdAccountView, AdsChange, AdsChangeRequest, ConversationDetail, ConversationListed, BankPayrollMatch, BankSignDepositMatch, ConversationEvent, EInvoiceConnection, EInvoiceCorrectionRate, MisaAmisConnection, EInvoiceReasonSource, StockSurplusSource, EInvoiceSeriesTemplate, ChatPreview, CashForecast, FinanceExpenseVariance, FinanceUnusualEntries, FinanceHomeMoney, FinanceOverview, HouseholdQtt, MonthClose, YearEnd, FollowupDraft, HrPayslip, HrRunSheet, HrRunSummary, MarketplaceBalance, MarketplaceConnection, MarketplaceFacts, SupplierPayableList, PaymentReminderDraft, TodayList, VatLateSource, VatWorkingSource, WeeklyFigures } from '@ludy/kernel-contract';
+import type { BankAccountSuggestRead, BankLineVoucher, MarketplaceColumnsStatus, AdAccountView, AdsChange, AdsChangeRequest, ConversationDetail, ConversationListed, BankPayrollMatch, BankSignDepositMatch, ConversationEvent, EInvoiceConnection, EInvoiceCorrectionRate, MisaAmisConnection, EInvoiceReasonSource, StockSurplusSource, EInvoiceSeriesTemplate, ChatPreview, CashForecast, FinanceExpenseVariance, FinanceUnusualEntries, FinanceHomeMoney, FinanceOverview, HouseholdQtt, MonthClose, YearEnd, FxRevaluation, FollowupDraft, HrPayslip, HrRunSheet, HrRunSummary, MarketplaceBalance, MarketplaceConnection, MarketplaceFacts, SupplierPayableList, PaymentReminderDraft, TodayList, VatLateSource, VatWorkingSource, WeeklyFigures } from '@ludy/kernel-contract';
 import { briefAnswer } from './today-brief.ts';
 import { weeklyAnswer } from './today-weekly.ts';
 import { CalDavAdapter, calDavSecretOf, type CalendarAdapter, type MeetingPlatformAdapter, BlueskyError, ConnectorError, MeetingPlatformConsentError, MeetingPlatformError, hasOAuth, blueskyLogin, connectBluesky, connectDiscord, connectMastodon, connectTelegram, connectWhatsApp, connectWordPress, discordLogin, mastodonLogin, telegramLogin, whatsappLogin, wordpressLogin, newOAuthAttempt, oauthStateComments, oauthStateHash, sandbox, sandboxNoticeBody, type OAuthConnector } from '@ludy/channel';
@@ -138,6 +138,11 @@ import {
   type HrPayslipDeliveryPorts,
 } from './hr-payslip-delivery-ai.ts';
 import {
+  hrC12Ai,
+  summarizeBhxhC12Reconciliation,
+  type HrC12Ports,
+} from './hr-c12-ai.ts';
+import {
   generateCandidateEmailDraft,
   hrCandidateEmailAi,
   type HrCandidateEmailDraftPorts,
@@ -172,6 +177,11 @@ import {
   hrReviewDraftAi,
   type HrReviewDraftPorts,
 } from './hr-review-draft-ai.ts';
+import {
+  hrPitFinalizationAi,
+  summarizeHrPitFinalizationWithLy,
+  type HrPitFinalizationPorts,
+} from './hr-pit-finalization-ai.ts';
 import {
   generateShiftCoverageBrief,
   type ShiftCoverageAi,
@@ -226,6 +236,8 @@ import type {
   HrRecognitionDisciplineAiSource,
   HrApprovalTriageAiSource,
   HrAppraisalReviewDraftSource,
+  HrC12AiSource,
+  HrPitFinalizationAiSource,
   HrRecruitingBriefSnapshot,
   HrSalaryAdvanceAiSource,
   HrScorecardSummarySnapshot,
@@ -1003,6 +1015,12 @@ export function createRpcHandler(
       : null,
     suggestionBudget(),
   );
+  const c12Ai = hrC12Ai(
+    conversationReader?.hrC12ReconcileSummary
+      ? { hrC12ReconcileSummary: conversationReader.hrC12ReconcileSummary.bind(conversationReader) }
+      : null,
+    suggestionBudget(),
+  );
   const salaryAdvanceAi = hrSalaryAdvanceAi(
     conversationReader?.hrSalaryAdvanceSummary
       ? { hrSalaryAdvanceSummary: conversationReader.hrSalaryAdvanceSummary.bind(conversationReader) }
@@ -1060,6 +1078,14 @@ export function createRpcHandler(
     conversationReader?.hrReviewDraft
       ? {
           hrReviewDraft: conversationReader.hrReviewDraft.bind(conversationReader),
+        }
+      : null,
+    suggestionBudget(),
+  );
+  const pitFinalizationAi = hrPitFinalizationAi(
+    conversationReader?.hrPitFinalizationSummary
+      ? {
+          hrPitFinalizationSummary: conversationReader.hrPitFinalizationSummary.bind(conversationReader),
         }
       : null,
     suggestionBudget(),
@@ -1467,6 +1493,11 @@ export function createRpcHandler(
     isAiStopped: async () => (await runtime.query<{ aiStopped: boolean }>('hr.addendum.ai_status', {}, { actor, orgId })).aiStopped,
     record: (input) => runtime.execute('hr.payslip.email.ai_audit', input, { actor, orgId }),
   });
+  const hrC12Ports = (orgId: string, actor: UserActor): HrC12Ports => ({
+    read: (input) => runtime.query<HrC12AiSource>('hr.declaration.c12.ai_source', input, { actor, orgId }),
+    isAiStopped: async () => (await runtime.query<{ aiStopped: boolean }>('hr.addendum.ai_status', {}, { actor, orgId })).aiStopped,
+    record: (input) => runtime.execute('hr.declaration.c12.ai_audit', input, { actor, orgId }),
+  });
   const hrContractRenewalPorts = (orgId: string, actor: UserActor): HrContractRenewalPorts => ({
     read: (input) => runtime.query<HrContractRenewalCheckSource>('hr.contract.renewal_check.read', input, { actor, orgId }),
     isAiStopped: async () => (await runtime.query<{ aiStopped: boolean }>('hr.contract.renewal_ai_status', {}, { actor, orgId })).aiStopped,
@@ -1533,6 +1564,11 @@ export function createRpcHandler(
   const hrReviewDraftPorts = (orgId: string, actor: UserActor): HrReviewDraftPorts => ({
     readSource: (input) => runtime.query<HrAppraisalReviewDraftSource>('hr.appraisal.draft_source', input, { actor, orgId }),
     recordAudit: (input) => runtime.execute('hr.appraisal.draft_audit', input, { actor, orgId }),
+    isAiStopped: async () => (await runtime.query<{ aiStopped: boolean }>('hr.stage8d.ai_status', {}, { actor, orgId })).aiStopped,
+  });
+  const hrPitFinalizationPorts = (orgId: string, actor: UserActor): HrPitFinalizationPorts => ({
+    readSource: (input) => runtime.query<HrPitFinalizationAiSource>('hr.declarations.pit_finalization.ai_source', input, { actor, orgId }),
+    recordAudit: (input) => runtime.execute('hr.declarations.pit_finalization.ai_audit', input, { actor, orgId }),
     isAiStopped: async () => (await runtime.query<{ aiStopped: boolean }>('hr.stage8d.ai_status', {}, { actor, orgId })).aiStopped,
   });
   const hrQuery =
@@ -2186,6 +2222,11 @@ export function createRpcHandler(
           cancel: os.hr.self.letters.cancel.handler(hrCommand('hr.self.employment_letter.cancel')),
           pdf: os.hr.self.letters.pdf.handler(hrQuery('hr.employment_letter.pdf')),
         },
+        pitAuthorization: {
+          get: os.hr.self.pitAuthorization.get.handler(hrQuery('hr.self.pit_authorization.get')),
+          submit: os.hr.self.pitAuthorization.submit.handler(hrCommand('hr.self.pit_authorization.submit')),
+          pdf: os.hr.self.pitAuthorization.pdf.handler(hrQuery('hr.declarations.pit_authorization.pdf')),
+        },
       },
       shifts: {
         templates: {
@@ -2546,6 +2587,27 @@ export function createRpcHandler(
         laborCheck: os.hr.payroll.laborCheck.handler(({ context, input }) =>
           inHr(context, (orgId, actor) => checkLaborReadiness(laborCheckAi, laborCheckPorts(orgId, actor), orgId, actor.userId, input)),
         ),
+        c12: {
+          preview: os.hr.payroll.c12.preview.handler(hrQuery('hr.declaration.c12.preview')),
+          save: os.hr.payroll.c12.save.handler(hrCommand('hr.declaration.c12.save')),
+          confirm: os.hr.payroll.c12.confirm.handler(hrCommand('hr.declaration.c12.confirm')),
+          archive: os.hr.payroll.c12.archive.handler(hrCommand('hr.declaration.c12.archive')),
+          list: os.hr.payroll.c12.list.handler(hrQuery('hr.declaration.c12.list')),
+          summary: os.hr.payroll.c12.summary.handler(({ context, input }) =>
+            inHr(context, (orgId, actor) =>
+              summarizeBhxhC12Reconciliation(
+                c12Ai,
+                hrC12Ports(orgId, actor),
+                runtime,
+                orgId,
+                actor,
+                input,
+                aiMeter ? aiMeter(actor) : 'runtime',
+                aiPrice ? { price: aiPrice } : undefined,
+              ),
+            ),
+          ),
+        },
         employments: { add: os.hr.payroll.employments.add.handler(hrCommand('hr.payroll.employment.add')) },
         dependents: {
           add: os.hr.payroll.dependents.add.handler(hrCommand('hr.payroll.dependent.add')),
@@ -2891,6 +2953,31 @@ export function createRpcHandler(
           ),
         ),
       },
+      declarations: {
+        pitFinalization: {
+          list: os.hr.declarations.pitFinalization.list.handler(hrQuery('hr.declarations.pit_finalization.list')),
+          sync: os.hr.declarations.pitFinalization.sync.handler(hrCommand('hr.declarations.pit_finalization.sync')),
+          update: os.hr.declarations.pitFinalization.update.handler(hrCommand('hr.declarations.pit_finalization.update')),
+          attachEnvelope: os.hr.declarations.pitFinalization.attachEnvelope.handler(
+            hrCommand('hr.declarations.pit_authorization.attach_envelope'),
+          ),
+          syncSign: os.hr.declarations.pitFinalization.syncSign.handler(hrCommand('hr.declarations.pit_finalization.sync_sign')),
+          pdf: os.hr.declarations.pitFinalization.pdf.handler(hrQuery('hr.declarations.pit_authorization.pdf')),
+          summary: os.hr.declarations.pitFinalization.summary.handler(({ context, input }) =>
+            inHr(context, (orgId, actor) =>
+              summarizeHrPitFinalizationWithLy(
+                pitFinalizationAi,
+                hrPitFinalizationPorts(orgId, actor),
+                runtime,
+                orgId,
+                actor,
+                input,
+                aiMeter ? aiMeter(actor) : 'runtime',
+              ),
+            ),
+          ),
+        },
+      },
     },
     notes: {
       list: os.notes.list.handler(notesQuery('notes.note.list')),
@@ -2975,6 +3062,8 @@ export function createRpcHandler(
         reopen: os.notes.todos.reopen.handler(notesCommand('notes.todo.reopen')),
         reorder: os.notes.todos.reorder.handler(notesCommand('notes.todo.reorder')),
         reschedule: os.notes.todos.reschedule.handler(notesCommand('notes.todo.reschedule')),
+        timeblock: os.notes.todos.timeblock.handler(notesCommand('notes.todo.timeblock')),
+        untimeblock: os.notes.todos.untimeblock.handler(notesCommand('notes.todo.untimeblock')),
         delete: os.notes.todos.delete.handler(notesCommand('notes.todo.delete')),
         restore: os.notes.todos.restore.handler(notesCommand('notes.todo.restore')),
         linkAdd: os.notes.todos.linkAdd.handler(notesCommand('notes.todo.link_add')),
@@ -5123,6 +5212,9 @@ export function createRpcHandler(
       customers: os.parties.customers.handler(({ context, input }) =>
         inFinance(context, (orgId, actor) => runtime.query('finance.customers.list', input, { actor, orgId })),
       ),
+      balanceConfirmation: os.parties.balanceConfirmation.handler(({ context, input }) =>
+        inFinance(context, (orgId, actor) => runtime.execute('finance.party.balance_confirmation', input, { actor, orgId })),
+      ),
       timeline: os.parties.timeline.handler(({ context, input }) => inOrg(context, (orgId, actor) => runtime.query('kernel.party.timeline', input, { actor, orgId }))),
       create: os.parties.create.handler(({ context, input }) => inOrg(context, (orgId, actor) => runtime.execute('kernel.party.create', input, { actor, orgId }))),
       update: os.parties.update.handler(({ context, input }) => inOrg(context, (orgId, actor) => runtime.execute('kernel.party.update', input, { actor, orgId }))),
@@ -5427,6 +5519,10 @@ export function createRpcHandler(
       list: os.vouchers.list.handler(({ context, input }) =>
         inFinance(context, (orgId, actor) => runtime.query('finance.vouchers.list', input, { actor, orgId })),
       ),
+      // One posted voucher for its print view (#6814).
+      get: os.vouchers.get.handler(({ context, input }) =>
+        inFinance(context, (orgId, actor) => runtime.query('finance.voucher.get', input, { actor, orgId })),
+      ),
       openForeignInvoices: os.vouchers.openForeignInvoices.handler(({ context, input }) =>
         inFinance(context, (orgId, actor) => runtime.query('finance.vouchers.open_foreign_invoices', input, { actor, orgId })),
       ),
@@ -5491,6 +5587,10 @@ export function createRpcHandler(
           return runtime.execute('finance.opening_balance.post', rest, { actor, orgId, idempotencyKey });
         }),
       ),
+    },
+    openingInvoice: {
+      list: os.openingInvoice.list.handler(({ context, input }) => inFinance(context, (orgId, actor) => runtime.query('finance.opening_invoice.list', input, { actor, orgId }))),
+      replace: os.openingInvoice.replace.handler(({ context, input }) => inFinance(context, (orgId, actor) => runtime.execute('finance.opening_invoice.replace', input, { actor, orgId }))),
     },
     accounts: {
       list: os.accounts.list.handler(({ context }) =>
@@ -5573,6 +5673,9 @@ export function createRpcHandler(
         }),
       ),
     },
+    financeFxRevaluation: {
+      get: os.financeFxRevaluation.get.handler(({ context, input }) => inFinance(context, (orgId, actor) => runtime.query<FxRevaluation>('finance.fx.revaluation', input, { actor, orgId }))),
+    },
     financeYearEnd: {
       get: os.financeYearEnd.get.handler(({ context, input }) => inFinance(context, (orgId, actor) => runtime.query<YearEnd>('finance.year_end', input, { actor, orgId }))),
       // The note is asked of the model outside any transaction, from which items the checklist found open and ready in the member's own one (their legal entities only).
@@ -5638,6 +5741,9 @@ export function createRpcHandler(
           return explainQuarterSummary(financeQuarterSummaryAi, orgId, actor.userId, summary, lang ?? 'vi');
         }),
       ),
+    },
+    financeReceivableReview: {
+      get: os.financeReceivableReview.get.handler(({ context, input }) => inFinance(context, (orgId, actor) => runtime.query('finance.receivable.review', input, { actor, orgId }))),
     },
     financeCitEstimate: {
       get: os.financeCitEstimate.get.handler(({ context, input }) => inFinance(context, (orgId, actor) => runtime.query<FinanceCitEstimate>('finance.cit.estimate', input, { actor, orgId }))),
@@ -5705,7 +5811,11 @@ export function createRpcHandler(
       rules: os.household.rules.handler(({ context, input }) => inFinance(context, (orgId, actor) => runtime.query('finance.household.rules', input ?? {}, { actor, orgId }))),
       s1a: os.household.s1a.handler(({ context, input }) => inFinance(context, (orgId, actor) => runtime.query('finance.household.s1a', input, { actor, orgId }))),
       cnkd: os.household.cnkd.handler(({ context, input }) => inFinance(context, (orgId, actor) => runtime.query('finance.household.cnkd', input, { actor, orgId }))),
+      taxCalendar: os.household.taxCalendar.handler(({ context, input }) => inFinance(context, (orgId, actor) => runtime.query('finance.household.tax_calendar', input, { actor, orgId }))),
       qtt: os.household.qtt.handler(({ context, input }) => inFinance(context, (orgId, actor) => runtime.query('finance.household.qtt', input, { actor, orgId }))),
+      qttExpenseOverride: os.household.qttExpenseOverride.handler(({ context, input }) =>
+        inFinance(context, (orgId, actor) => runtime.execute('finance.household.qtt_expense_override', input, { actor, orgId })),
+      ),
       // The plain-words explanation is asked of the model outside any transaction, from the worksheet result read in the member's own transaction (zero PII).
       qttExplain: os.household.qttExplain.handler(({ context, input }) =>
         inFinance(context, async (orgId, actor) => {
@@ -6424,6 +6534,9 @@ export function createRpcHandler(
       ledgerTie: os.vat.ledgerTie.handler(({ context, input }) =>
         inFinance(context, (orgId, actor) => runtime.query('finance.vat.ledger_tie', input, { actor, orgId })),
       ),
+      offsetCheck: os.vat.offsetCheck.handler(({ context, input }) =>
+        inFinance(context, (orgId, actor) => runtime.query('finance.vat.offset_check', input, { actor, orgId })),
+      ),
       // The sentence is asked of the model outside any transaction, from the lists the working read in the member's own one (their legal entities only).
       explain: os.vat.explain.handler(({ context, input }) =>
         inFinance(context, async (orgId, actor) => {
@@ -6529,6 +6642,9 @@ export function createRpcHandler(
       unregistered: os.fixedAssets.unregistered.handler(({ context, input }) =>
         inFinance(context, (orgId, actor) => runtime.query('finance.fixed_assets.unregistered', input ?? {}, { actor, orgId })),
       ),
+      openingCheck: os.fixedAssets.openingCheck.handler(({ context, input }) =>
+        inFinance(context, (orgId, actor) => runtime.query('finance.fixed_assets.opening_check', input ?? {}, { actor, orgId })),
+      ),
       create: os.fixedAssets.create.handler(({ context, input }) =>
         inFinance(context, (orgId, actor) => {
           const { idempotencyKey, ...rest } = input;
@@ -6627,6 +6743,9 @@ export function createRpcHandler(
       ),
       internalTransferMatches: os.bank.internalTransferMatches.handler(({ context, input }) =>
         inFinance(context, (orgId, actor) => runtime.query('finance.bank.internal_transfer_matches', input, { actor, orgId })),
+      ),
+      balanceCheck: os.bank.balanceCheck.handler(({ context, input }) =>
+        inFinance(context, (orgId, actor) => runtime.query('finance.bank.balance_check', input, { actor, orgId })),
       ),
       // The candidates are read again here in the owner's or admin's own transaction, so the facts the model is told come from the books and the line, never from the caller.
       payrollExplain: os.bank.payrollExplain.handler(({ context, input }) =>

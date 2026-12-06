@@ -3,7 +3,8 @@
 // admins record the digits a bank statement names on a bank account (112 or a sub-account under it), so a statement that
 // arrives by email or in the Inbox finds its account without a bank feed. Nothing is paid or posted here; a statement
 // still waits for a member to import it. The server enforces every rule (digits only, one number per bank account of the
-// org) and the screen shows its reason.
+// org) and the screen shows its reason. Recording a number, or replacing its bank, needs a fresh second factor (#6816): the
+// kernel answers STEP_UP_REQUIRED, the screen asks for a code and repeats the same request (the same idempotency key).
 import { useMutation, useQuery } from '@tanstack/react-query';
 import { useId, useState, type FormEvent } from 'react';
 import { useTranslations } from 'use-intl';
@@ -16,7 +17,8 @@ import { NativeSelect, NativeSelectOption } from '@ludy/ui/components/native-sel
 import { DuplicateHint } from '../components/form-panel.tsx';
 import { FormDialog } from '../components/form-dialog.tsx';
 import { ErrorText, Field, focusFirstInvalid, RowsSkeleton, useFieldErrors } from '../components/ui.tsx';
-import { errorMessage, orpc, queryClient } from '../lib/api.ts';
+import { StepUpDialog } from '../components/two-factor.tsx';
+import { errorMessage, isStepUpRequired, orpc, queryClient, type client } from '../lib/api.ts';
 import { accountLabel, type ChartAccount } from '../lib/accounts.ts';
 import { bankAccountChoices } from '../lib/bank-feeds.ts';
 import { duplicateBankNumber } from '../lib/duplicates.ts';
@@ -30,6 +32,47 @@ const bankLabelOf = (code: string): string | undefined => {
 };
 
 const refresh = () => queryClient.invalidateQueries({ queryKey: orpc.bankAccountNumbers.list.key() });
+
+type RecordNumberInput = Parameters<typeof client.bankAccountNumbers.set>[0];
+
+// Recording a number is R3 (#6816). A refused attempt (STEP_UP_REQUIRED) is kept, a code is asked for in a dialog, and the verified retry sends the very same request, idempotency key included, so it can never record twice.
+// The step-up dialog is returned to be rendered NEXT TO the form dialog, never inside it: a submit of the code's own form would otherwise bubble through the React tree to the form dialog's onSubmit and send the record again.
+export function useRecordNumber(onDone: () => void) {
+  const t = useTranslations('bankAccountNumbers');
+  const set = useMutation(
+    orpc.bankAccountNumbers.set.mutationOptions({
+      onSuccess: async () => {
+        await refresh();
+        onDone();
+      },
+    }),
+  );
+  const [attempt, setAttempt] = useState<RecordNumberInput | null>(null);
+  const needsStepUp = attempt !== null && set.error !== null && isStepUpRequired(set.error);
+  return {
+    set,
+    record: (input: Omit<RecordNumberInput, 'idempotencyKey'>) => {
+      const next: RecordNumberInput = { ...input, idempotencyKey: crypto.randomUUID() };
+      setAttempt(next);
+      set.mutate(next);
+    },
+    // Every refusal but the one the dialog answers.
+    error: set.error !== null && !isStepUpRequired(set.error) ? set.error : null,
+    stepUpDialog: (
+      <StepUpDialog
+        open={needsStepUp}
+        action={t('stepUp')}
+        onVerified={async () => {
+          if (attempt) await set.mutateAsync(attempt).catch(() => undefined);
+        }}
+        onCancel={() => {
+          setAttempt(null);
+          set.reset();
+        }}
+      />
+    ),
+  };
+}
 
 export function AddBankNumberDialog({
   bankAccounts,
@@ -59,14 +102,7 @@ export function AddBankNumberDialog({
   const several = entities.length > 1;
   // The number already recorded, flagged as it is typed: the module refuses a second one, so this saves a round trip.
   const repeated = duplicateBankNumber(numbers, number);
-  const set = useMutation(
-    orpc.bankAccountNumbers.set.mutationOptions({
-      onSuccess: async () => {
-        await refresh();
-        onClose();
-      },
-    }),
-  );
+  const { set, record, error, stepUpDialog } = useRecordNumber(onClose);
   const submit = (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
     if (!fields.checkAll(['bankAccount', 'number'])) {
@@ -74,79 +110,82 @@ export function AddBankNumberDialog({
       return;
     }
     if (repeated) return;
-    set.mutate({ bankAccount, accountNumber: number.trim(), ...(bankCode ? { bankCode } : {}), ...(several && legalEntityId ? { legalEntityId } : {}), idempotencyKey: crypto.randomUUID() });
+    record({ bankAccount, accountNumber: number.trim(), ...(bankCode ? { bankCode } : {}), ...(several && legalEntityId ? { legalEntityId } : {}) });
   };
   return (
-    <FormDialog
-      title={t('addTitle')}
-      description={t('addHint')}
-      label={t('form')}
-      busy={set.isPending}
-      dirty={number.trim() !== '' || bankAccount !== '' || bankCode !== '' || legalEntityId !== (defaultEntity?.id ?? '')}
-      submitLabel={t('add')}
-      submitDisabled={repeated !== null}
-      onClose={onClose}
-      onSubmit={submit}
-    >
-      {/* The number first: it is what the owner has in front of them (the statement). */}
-      <Field id={numberId} label={t('number')} error={fields.of('number')}>
-        {(control) => (
-          <Input
-            {...control}
-            autoFocus
-            className="font-mono"
-            inputMode="numeric"
-            autoComplete="off"
-            placeholder={t('numberPlaceholder')}
-            value={number}
-            onChange={(e) => {
-              setNumber(e.target.value);
-              fields.edit('number');
-            }}
-          />
-        )}
-      </Field>
-      <DuplicateHint testId="bank-number-duplicate">{repeated ? t('duplicate', { account: repeated.bankAccount }) : null}</DuplicateHint>
-      <Field id={bankId} label={t('bankAccount')} error={fields.of('bankAccount')}>
-        {(control) => (
-          <NativeSelect
-            {...control}
-            value={bankAccount}
-            onChange={(e) => {
-              setBankAccount(e.target.value);
-              fields.edit('bankAccount');
-            }}
-          >
-            <NativeSelectOption value="">{t('chooseBankAccount')}</NativeSelectOption>
-            {choices.map((a) => (
-              <NativeSelectOption key={a.code} value={a.code}>
-                {accountLabel(a)}
-              </NativeSelectOption>
-            ))}
-          </NativeSelect>
-        )}
-      </Field>
-      <div className="space-y-1">
-        <Label htmlFor={bankCodeId}>{t('bank')}</Label>
-        <BankSelect id={bankCodeId} value={bankCode} onChange={setBankCode} />
-      </div>
-      <p className="text-xs text-subtle-foreground">{t('bankHint')}</p>
-      {several && (
-        <Field label={t('legalEntity')}>
+    <>
+      <FormDialog
+        title={t('addTitle')}
+        description={t('addHint')}
+        label={t('form')}
+        busy={set.isPending}
+        dirty={number.trim() !== '' || bankAccount !== '' || bankCode !== '' || legalEntityId !== (defaultEntity?.id ?? '')}
+        submitLabel={t('add')}
+        submitDisabled={repeated !== null}
+        onClose={onClose}
+        onSubmit={submit}
+      >
+        {/* The number first: it is what the owner has in front of them (the statement). */}
+        <Field id={numberId} label={t('number')} error={fields.of('number')}>
           {(control) => (
-            <NativeSelect {...control} value={legalEntityId} onChange={(e) => setLegalEntityId(e.target.value)}>
-              {entities.map((e) => (
-                <NativeSelectOption key={e.id} value={e.id}>
-                  {e.name}
+            <Input
+              {...control}
+              autoFocus
+              className="font-mono"
+              inputMode="numeric"
+              autoComplete="off"
+              placeholder={t('numberPlaceholder')}
+              value={number}
+              onChange={(e) => {
+                setNumber(e.target.value);
+                fields.edit('number');
+              }}
+            />
+          )}
+        </Field>
+        <DuplicateHint testId="bank-number-duplicate">{repeated ? t('duplicate', { account: repeated.bankAccount }) : null}</DuplicateHint>
+        <Field id={bankId} label={t('bankAccount')} error={fields.of('bankAccount')}>
+          {(control) => (
+            <NativeSelect
+              {...control}
+              value={bankAccount}
+              onChange={(e) => {
+                setBankAccount(e.target.value);
+                fields.edit('bankAccount');
+              }}
+            >
+              <NativeSelectOption value="">{t('chooseBankAccount')}</NativeSelectOption>
+              {choices.map((a) => (
+                <NativeSelectOption key={a.code} value={a.code}>
+                  {accountLabel(a)}
                 </NativeSelectOption>
               ))}
             </NativeSelect>
           )}
         </Field>
-      )}
-      {choices.length === 0 && <p className="text-xs text-subtle-foreground">{t('noBankAccounts')}</p>}
-      {set.error && <ErrorText>{errorMessage(set.error)}</ErrorText>}
-    </FormDialog>
+        <div className="space-y-1">
+          <Label htmlFor={bankCodeId}>{t('bank')}</Label>
+          <BankSelect id={bankCodeId} value={bankCode} onChange={setBankCode} />
+        </div>
+        <p className="text-xs text-subtle-foreground">{t('bankHint')}</p>
+        {several && (
+          <Field label={t('legalEntity')}>
+            {(control) => (
+              <NativeSelect {...control} value={legalEntityId} onChange={(e) => setLegalEntityId(e.target.value)}>
+                {entities.map((e) => (
+                  <NativeSelectOption key={e.id} value={e.id}>
+                    {e.name}
+                  </NativeSelectOption>
+                ))}
+              </NativeSelect>
+            )}
+          </Field>
+        )}
+        {choices.length === 0 && <p className="text-xs text-subtle-foreground">{t('noBankAccounts')}</p>}
+        {error && <ErrorText>{errorMessage(error)}</ErrorText>}
+      </FormDialog>
+    {stepUpDialog}
+    </>
   );
 }
 
@@ -155,37 +194,34 @@ function ChangeBankDialog({ number, onClose }: { number: BankAccountNumberView; 
   const t = useTranslations('bankAccountNumbers');
   const [bankCode, setBankCode] = useState(number.bankCode ?? '');
   const bankCodeId = useId();
-  const set = useMutation(
-    orpc.bankAccountNumbers.set.mutationOptions({
-      onSuccess: async () => {
-        await refresh();
-        onClose();
-      },
-    }),
-  );
+  const { set, record, error, stepUpDialog } = useRecordNumber(onClose);
   return (
-    <FormDialog
-      title={t('changeBankTitle')}
-      description={t('changeBankHint')}
-      label={t('changeBankTitle')}
-      busy={set.isPending}
-      dirty={bankCode !== (number.bankCode ?? '')}
-      submitLabel={t('saveBank')}
-      submitDisabled={bankCode === '' || bankCode === (number.bankCode ?? '')}
-      onClose={onClose}
-      onSubmit={(event) => {
-        event.preventDefault();
-        if (bankCode === '') return;
-        set.mutate({ bankAccount: number.bankAccount, accountNumber: number.accountNumber, legalEntityId: number.legalEntityId, bankCode, idempotencyKey: crypto.randomUUID() });
-      }}
-    >
-      <p className="font-mono text-sm">{number.accountNumber}</p>
-      <div className="space-y-1">
-        <Label htmlFor={bankCodeId}>{t('bank')}</Label>
-        <BankSelect id={bankCodeId} value={bankCode} onChange={setBankCode} />
-      </div>
-      {set.error && <ErrorText>{errorMessage(set.error)}</ErrorText>}
-    </FormDialog>
+    <>
+      <FormDialog
+        title={t('changeBankTitle')}
+        description={t('changeBankHint')}
+        label={t('changeBankTitle')}
+        busy={set.isPending}
+        dirty={bankCode !== (number.bankCode ?? '')}
+        submitLabel={t('saveBank')}
+        submitDisabled={bankCode === (number.bankCode ?? '')}
+        onClose={onClose}
+        onSubmit={(event) => {
+          event.preventDefault();
+          if (bankCode === (number.bankCode ?? '')) return;
+          // The empty choice says no bank on purpose (#6732): null removes the bank on record, while leaving the field out would keep it.
+          record({ bankAccount: number.bankAccount, accountNumber: number.accountNumber, legalEntityId: number.legalEntityId, bankCode: bankCode === '' ? null : bankCode });
+        }}
+      >
+        <p className="font-mono text-sm">{number.accountNumber}</p>
+        <div className="space-y-1">
+          <Label htmlFor={bankCodeId}>{t('bank')}</Label>
+          <BankSelect id={bankCodeId} value={bankCode} emptyLabel={t('noBank')} onChange={setBankCode} />
+        </div>
+        {error && <ErrorText>{errorMessage(error)}</ErrorText>}
+      </FormDialog>
+    {stepUpDialog}
+    </>
   );
 }
 

@@ -69,6 +69,17 @@ const PENDING_CHECKED: ReadonlyArray<CheckedDefiner & PendingEntry> = [
     reason: 'Wave 14A Slice 3 (#6748 / #6749 / #6752, ADR-0067): per-member revocable to-do ICS feed events definer behind public_page_gate',
     expires: '2027-01-31',
   },
+  {
+    fn: 'ludy_social.bio_page_inquiry_submit(text,text,text,text,text)',
+    app: 'social',
+    mode: 'direct',
+    entitlement: 'public_page_gate',
+    callerFile: 'bio-page.ts',
+    secdef: true,
+    appExecutable: true,
+    reason: 'Bio page inquiry form (#6828): public inquiry submission definer behind public_page_gate',
+    expires: '2027-01-31',
+  },
 ];
 const PENDING_EXEMPT: ReadonlyArray<readonly [fn: string, exemption: string, pending: PendingEntry]> = [];
 

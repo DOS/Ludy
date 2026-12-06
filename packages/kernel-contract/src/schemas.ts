@@ -874,10 +874,22 @@ export const zJournalVoucherProposal = z.object({
 });
 export type JournalVoucherProposal = z.infer<typeof zJournalVoucherProposal>;
 
-// A journal voucher shown in the Inbox detail: accepts multi-month marketplace settlement proposals up to MARKETPLACE_SETTLEMENT_MAX_LINES (#4341).
+// A reversed month of an ended asset held back from a depreciation proposal (#6909, follow-up to #6715):
+// re-posting it could double-count depreciation against the asset's disposal voucher.
+export const zDepreciationHeldBack = z.object({
+  assetId: zId,
+  name: z.string().min(1).max(500),
+  month: z.string().regex(/^(20\d{2}|2100)-(0[1-9]|1[0-2])$/, 'YYYY-MM'),
+});
+export type DepreciationHeldBack = z.infer<typeof zDepreciationHeldBack>;
+
+// A journal voucher shown in the Inbox detail: accepts multi-month marketplace settlement proposals up to MARKETPLACE_SETTLEMENT_MAX_LINES (#4341)
+// and optional held-back ended assets on depreciation proposals (#6909).
 export const zInboxJournalVoucherProposal = zJournalVoucherProposal.extend({
   lines: z.array(zJournalVoucherLine).min(2).max(MARKETPLACE_SETTLEMENT_MAX_LINES),
+  heldBack: z.array(zDepreciationHeldBack).max(2000).optional(),
 });
+export type InboxJournalVoucherProposal = z.infer<typeof zInboxJournalVoucherProposal>;
 
 // Payload of a finance.journal_reversal proposal (#138), asked for with inbox.request and executed by
 // finance.journal.reverse on approval.
@@ -936,6 +948,7 @@ export const zEngageProposalAbout = z.object({
     'campaignAudience',
     'campaignTopic',
     'campaignAi',
+    'citationState',
   ]),
   value: z.string(),
 });
@@ -1539,6 +1552,10 @@ export const zVatLateSale = z.object({
 export const zVatLedgerTieLine = z.object({ working: zMoney, ledger: zMoney, difference: zMoney });
 export const zVatLedgerTie = z.object({ input: zVatLedgerTieLine, output: zVatLedgerTieLine });
 export type VatLedgerTie = z.infer<typeof zVatLedgerTie>;
+// What the period-end offset leaves on 133 beside what the filed return carries out ([43]) (#6838): read only, `differs` is a warning for the accountant and changes nothing. `offset` is what the proposal would offset
+// (or, once it is posted, 0: the balances already hold it), `inputAfter` what 133 holds after it, `carriedOut` the filed return's [43] (null while the return is not marked filed).
+export const zVatOffsetCheck = z.object({ period: zVatPeriod, filed: z.boolean(), offset: zMoney, inputAfter: zMoney, carriedOut: zMoney.nullable(), differs: z.boolean() });
+export type VatOffsetCheck = z.infer<typeof zVatOffsetCheck>;
 export const zVatReport = z.object({
   period: z.object({ period: zVatPeriod, kind: z.enum(['month', 'quarter']), from: zLocalDate, to: zLocalDate }),
   input: zVatSide,

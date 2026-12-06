@@ -29,6 +29,25 @@ import {
   zHrCandidateEmailSendResult,
 } from './hr-stage12c.ts';
 import {
+  zHrPitAuthorizationAttachEnvelope,
+  zHrPitAuthorizationPdfAsk,
+  zHrPitAuthorizationPdfResult,
+  zHrPitFinalizationActionResult,
+  zHrPitFinalizationListAsk,
+  zHrPitFinalizationListResult,
+  zHrPitFinalizationSummaryAsk,
+  zHrPitFinalizationSummaryResult,
+  zHrPitFinalizationSync,
+  zHrPitFinalizationSyncResult,
+  zHrPitFinalizationSyncSign,
+  zHrPitFinalizationSyncSignResult,
+  zHrPitFinalizationUpdate,
+  zHrSelfPitAuthorizationGetAsk,
+  zHrSelfPitAuthorizationState,
+  zHrSelfPitAuthorizationSubmit,
+  zHrSelfPitAuthorizationSubmitResult,
+} from './hr-pit-finalization.ts';
+import {
   zHrMinutesCopyDeleteInput,
   zHrMinutesCopyDeleteResult,
   zHrMinutesCopyGetInput,
@@ -699,7 +718,20 @@ import {
   zHrTeamOrgChartAsk,
   zHrTeamOrgChartResult,
 } from './hr-team.ts';
-import { zHrLaborCheckAsk, zHrLaborCheckResult } from './hr-declarations.ts';
+import {
+  zHrC12ListAsk,
+  zHrC12ListResult,
+  zHrC12PreviewInput,
+  zHrC12PreviewResult,
+  zHrC12ReconcileView,
+  zHrC12Ref,
+  zHrC12SaveInput,
+  zHrC12SaveResult,
+  zHrC12SummaryAsk,
+  zHrC12SummaryResult,
+  zHrLaborCheckAsk,
+  zHrLaborCheckResult,
+} from './hr-declarations.ts';
 import {
   zHrDependentRequestActionResult,
   zHrDependentRequestApproveResult,
@@ -1046,6 +1078,11 @@ export const hrContract = {
       cancel: oc.input(zHrEmploymentLetterRef).output(zHrEmploymentLetterActionResult),
       pdf: oc.input(zHrEmploymentLetterPdfAsk).output(zHrEmploymentLetterPdfResult),
     },
+    pitAuthorization: {
+      get: oc.input(zHrSelfPitAuthorizationGetAsk).output(zHrSelfPitAuthorizationState),
+      submit: oc.input(zHrSelfPitAuthorizationSubmit).output(zHrSelfPitAuthorizationSubmitResult),
+      pdf: oc.input(zHrPitAuthorizationPdfAsk).output(zHrPitAuthorizationPdfResult),
+    },
   },
   shifts: {
     templates: {
@@ -1267,6 +1304,15 @@ export const hrContract = {
     },
     // Pre-export readiness and Labor Code contract compliance review for labor_register and 01/PLI (#3372).
     laborCheck: oc.input(zHrLaborCheckAsk).output(zHrLaborCheckResult),
+    // Stage 13B (S13-2, #6741): Monthly BHXH C12 Excel/CSV reconciliation against Ludy payroll & Ly summary.
+    c12: {
+      preview: oc.input(zHrC12PreviewInput).output(zHrC12PreviewResult),
+      save: oc.input(zHrC12SaveInput).output(zHrC12SaveResult),
+      confirm: oc.input(zHrC12Ref).output(zHrC12ReconcileView),
+      archive: oc.input(zHrC12Ref).output(zHrC12ReconcileView),
+      list: oc.input(zHrC12ListAsk).output(zHrC12ListResult),
+      summary: oc.input(zHrC12SummaryAsk).output(zHrC12SummaryResult),
+    },
     employments: { add: oc.input(zHrEmploymentAdd).output(zHrWritten) },
     dependents: { add: oc.input(zHrDependentAdd).output(zHrWritten), end: oc.input(zHrDependentEnd).output(zHrWritten) },
     // The monthly pay run (#2531): open a month, type its inputs, read the sheet, approve it (R3, a fresh second factor), and correct an approved month by an adjustment line in a later run.
@@ -1471,5 +1517,17 @@ export const hrContract = {
     managerSubmit: oc.input(zHrAppraisalManagerSubmit).output(zHrAppraisalParticipantView),
     finalize: oc.input(zHrAppraisalFinalize).output(zHrAppraisalParticipantView),
     reviewDraft: oc.input(zHrReviewDraftAsk).output(zHrReviewDraftResult),
+  },
+  // Stage 13C (S13-3, #6742): Annual PIT finalization checklist, 08/UQ-QTT-TNCN PDF & eSign handoff, and Ly summary.
+  declarations: {
+    pitFinalization: {
+      list: oc.input(zHrPitFinalizationListAsk).output(zHrPitFinalizationListResult),
+      sync: oc.input(zHrPitFinalizationSync).output(zHrPitFinalizationSyncResult),
+      update: oc.input(zHrPitFinalizationUpdate).output(zHrPitFinalizationActionResult),
+      attachEnvelope: oc.input(zHrPitAuthorizationAttachEnvelope).output(zHrPitFinalizationActionResult),
+      syncSign: oc.input(zHrPitFinalizationSyncSign).output(zHrPitFinalizationSyncSignResult),
+      pdf: oc.input(zHrPitAuthorizationPdfAsk).output(zHrPitAuthorizationPdfResult),
+      summary: oc.input(zHrPitFinalizationSummaryAsk).output(zHrPitFinalizationSummaryResult),
+    },
   },
 };

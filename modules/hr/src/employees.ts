@@ -1000,6 +1000,7 @@ export const employeeErase = defineCommand({
       'erased_at',
       'updated_at',
     ]),
+    tableWrite(hrManifest.tables, 'ludy_hr', 'pit_finalization_item', ['authorization_status', 'certificate_03_ref', 'employee_note', 'hr_note', 'erased_at', 'updated_at']),
     // The person's key, deleted by ludy_kernel.subject_key_shred.
     tableWrite(kernelManifest.tables, 'ludy_kernel', 'subject_key', ['ref']),
   ],
@@ -1654,6 +1655,36 @@ export const employeeErase = defineCommand({
       )
       .returning('id')
       .execute();
+    const erasedPitFinalizationPending = await ctx.trx
+      .updateTable('ludy_hr.pit_finalization_item')
+      .set({
+        authorization_status: 'not_applicable',
+        certificate_03_ref: null,
+        employee_note: null,
+        hr_note: null,
+        erased_at: ctx.now,
+        updated_at: ctx.now,
+      })
+      .where('org_id', '=', ctx.orgId)
+      .where('employee_id', '=', input.employeeId)
+      .where('erased_at', 'is', null)
+      .where('authorization_status', 'in', ['not_requested', 'pending_employee', 'pending_sign'])
+      .returning('id')
+      .execute();
+    const erasedPitFinalizationOther = await ctx.trx
+      .updateTable('ludy_hr.pit_finalization_item')
+      .set({
+        certificate_03_ref: null,
+        employee_note: null,
+        hr_note: null,
+        erased_at: ctx.now,
+        updated_at: ctx.now,
+      })
+      .where('org_id', '=', ctx.orgId)
+      .where('employee_id', '=', input.employeeId)
+      .where('erased_at', 'is', null)
+      .returning('id')
+      .execute();
     const { rows } = await sql<{ n: number }>`SELECT ludy_kernel.subject_key_shred(ARRAY[${subjectOf(input.employeeId)}]::text[]) AS n`.execute(ctx.trx);
     const shreddedKeys = Number(rows[0]?.n ?? 0);
     ctx.audit({
@@ -1701,6 +1732,7 @@ export const employeeErase = defineCommand({
       erasedProfileChanges: erasedProfileChanges.length,
       erasedEmploymentLetters: erasedEmploymentLetters.length,
       erasedReviewParticipants: erasedReviewParticipants.length,
+      erasedPitFinalizationItems: erasedPitFinalizationPending.length + erasedPitFinalizationOther.length,
       retentionEnded: until,
     });
     return {

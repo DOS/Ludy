@@ -15,7 +15,7 @@ import { createDb, createPool, type Db } from '@ludy/db';
 import type { ExtractClient } from '@ludy/extract-contract';
 import { migrate, setRolePasswords } from '@ludy/db/migrate';
 import { kernelCommands, kernelQueries, upsertIdentity } from '@ludy/kernel';
-import type { BankStatementRow, CashVoucherPage, FixedAsset, JournalVoucherRequest, CashVoucherRequest } from '@ludy/kernel-contract';
+import type { BankStatementRow, CashVoucherPage, CashVoucherPrintView, FixedAsset, JournalVoucherRequest, CashVoucherRequest } from '@ludy/kernel-contract';
 import { Runtime, fileKey, sha256Hex, type BlobStore } from '@ludy/kernel-runtime';
 import { extractAndPropose, financeCommands, financeQueries, type JournalEntryView, type VatReport } from '@ludy/mod-finance';
 import { createAuthenticator } from '../src/auth.ts';
@@ -229,6 +229,9 @@ suite('finance books per legal entity, part 2b (#1280)', () => {
     expect(plainVouchers.items.map((v) => v.id)).toEqual([inDefault.voucherId]);
     const cash = await runtime.query<Array<{ code: string }>>('finance.vouchers.cash', { type: 'cash_payment', legalEntityId: branch }, as(member));
     expect(cash).toHaveLength(1);
+    // One voucher by its id (#6814) needs no entity: the voucher says which entity it is in, and the caller reads it where their scope allows.
+    expect((await runtime.query<CashVoucherPrintView | null>('finance.voucher.get', { id: inBranch.voucherId as string }, as(member)))).toMatchObject({ id: inBranch.voucherId, code: 'PC00001', legalEntityId: branch });
+    expect((await runtime.query<CashVoucherPrintView | null>('finance.voucher.get', { id: inDefault.voucherId as string }, as(member)))).toMatchObject({ id: inDefault.voucherId, code: 'PC00001', legalEntityId: defaultEntity });
 
     const journal = await approve((await request('finance.journal_voucher.record', nvk('2026-10-05', '450000', 'Trích trước tiền điện chi nhánh', branch))).proposalId);
     expect(journal.code).toBe('NVK00001');
@@ -516,6 +519,15 @@ suite('finance books per legal entity, part 2b (#1280)', () => {
     expect(audit).toMatchObject({ legal_entity_id: branch, entries: 6 });
     expect((await download(`/api/export/ledger.xlsx?period=2026-10&legalEntityId=${randomUUID()}`)).status).toBe(403);
     expect((await download('/api/export/fixed-assets.xlsx')).status).toBe(200);
+    // The overdue receivables by invoice (#6894): a file for the entity asked for, with its audit row; an entity the caller cannot read is refused.
+    const overdue = await download(`/api/export/receivable-review.xlsx?legalEntityId=${branch}`);
+    expect(overdue.status).toBe(200);
+    expect(overdue.headers.get('content-disposition')).toContain('no-phai-thu-qua-han');
+    const overdueAudit = await admin(async (c) =>
+      (await c.query<{ detail: { legal_entity_id?: string; invoices: number } }>(`SELECT detail FROM ludy_kernel.audit_event WHERE org_id = $1 AND command = 'finance.receivable.export' ORDER BY occurred_at DESC LIMIT 1`, [org.orgId])).rows[0]?.detail,
+    );
+    expect(overdueAudit).toMatchObject({ legal_entity_id: branch, invoices: 0 });
+    expect((await download(`/api/export/receivable-review.xlsx?legalEntityId=${randomUUID()}`)).status).toBe(403);
   });
 
   it('shows a proposal under the same legal entity in the Inbox list and on its own screen, read from the same kinds (#1625)', async () => {

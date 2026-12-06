@@ -10,6 +10,7 @@ import type { MemberRole } from '@ludy/db';
 import { zAccountCode, zId, zLedgerPeriod } from '@ludy/kernel-contract';
 import { DomainError, defineCommand, defineQuery, type QueryContext } from '@ludy/kernel-runtime';
 import { mergeChart, type OrgAccountRow, type Tt133AccountRow } from './accounts.ts';
+import type { BookExportUnit } from './book-export-chrome.ts';
 import { fiscalYearEndMonthForPeriod, readFiscalYearEndMonth } from './fiscal-year.ts';
 import { resolveLegalEntity } from './legal-entity.ts';
 import {
@@ -55,6 +56,7 @@ export interface AccountLedgerView extends Omit<AccountLedger, 'lines'> {
 export interface LedgerBook extends LedgerReport {
   ledgers: AccountLedgerView[];
   lines: number;
+  unit?: BookExportUnit;
 }
 
 interface LedgerData {
@@ -339,10 +341,18 @@ export const ledgerBookQuery = defineQuery({
     if (input.fiscalYearEndMonth !== undefined && ctx.actor.type !== 'system') {
       throw new DomainError('FORBIDDEN', 403, 'Không thể tự chọn tháng kết thúc năm tài chính');
     }
-    const data = await loadLedgerData(ctx, input.period, await resolveLegalEntity(ctx, input.legalEntityId), input.fiscalYearEndMonth);
+    const legalEntityId = await resolveLegalEntity(ctx, input.legalEntityId);
+    const data = await loadLedgerData(ctx, input.period, legalEntityId, input.fiscalYearEndMonth);
+    const entityRow = await ctx.trx
+      .selectFrom('ludy_kernel.legal_entity')
+      .select(['name', 'tax_code'])
+      .where('org_id', '=', ctx.orgId)
+      .where('id', '=', legalEntityId)
+      .executeTakeFirst();
     const base = report(data);
     const ledgers = base.trialBalance.rows.filter((row) => row.level === 0).map((row) => ledgerView(data, row.accountCode));
-    return { ...base, ledgers, lines: data.lines.length };
+    const unit: BookExportUnit | undefined = entityRow ? { name: entityRow.name, taxCode: entityRow.tax_code } : undefined;
+    return { ...base, ledgers, lines: data.lines.length, ...(unit ? { unit } : {}) };
   },
 });
 

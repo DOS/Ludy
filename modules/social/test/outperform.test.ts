@@ -1,7 +1,7 @@
 // A post doing much better than usual (#1132): the median and ratio against the channel's earlier posts, and the
 // ratio as a notice names it.
 import { describe, expect, it } from 'vitest';
-import { OUTPERFORM_HISTORY, OUTPERFORM_MIN_HISTORY, RATIO_LABEL, outperformance, ratioLabel } from '../src/index.ts';
+import { OUTPERFORM_HISTORY, OUTPERFORM_MIN_HISTORY, RATIO_LABEL, outperformRatio, outperformance, ratioLabel } from '../src/index.ts';
 
 // n earlier posts whose engagement (reactions alone here) is `each`, with an optional reach.
 const posts = (n: number, each: number, reach?: number) => Array.from({ length: n }, () => ({ reactions: each, ...(reach === undefined ? {} : { reach }) }));
@@ -57,6 +57,29 @@ describe('outperformance (#1132)', () => {
     expect(outperformance({ reactions: 20 }, posts(10, 10, 1000))?.reach).toBeNull();
     expect(outperformance({ reactions: 20, reach: 3000 }, [...posts(9, 10, 1000), ...posts(1, 10)])?.reach).toBeNull();
     expect(outperformance({ reactions: 20, reach: 3000 }, posts(10, 10, 0))?.reach).toBeNull();
+  });
+});
+
+describe('outperformRatio (#6539, the measure an automatic Boost rule weighs against its threshold)', () => {
+  it('is the post engagement over the median of the earlier posts, with no threshold', () => {
+    expect(outperformRatio({ reactions: 15 }, posts(10, 10))).toBe(1.5);
+    expect(outperformRatio({ reactions: 30 }, posts(10, 10))).toBe(3);
+    expect(outperformRatio({ reactions: 5, comments: 5, shares: 5, saves: 5, reach: 9999 }, posts(10, 10))).toBe(2);
+  });
+
+  it('agrees with outperformance at and above its own threshold', () => {
+    expect(outperformRatio({ reactions: 20 }, posts(10, 10))).toBe(outperformance({ reactions: 20 }, posts(10, 10))?.engagement.ratio);
+  });
+
+  it(`has no usual to compare with under ${OUTPERFORM_MIN_HISTORY} earlier posts with counts, with a usual of 0, or for a post with no counts`, () => {
+    expect(outperformRatio({ reactions: 100 }, posts(OUTPERFORM_MIN_HISTORY - 1, 10))).toBeNull();
+    expect(outperformRatio({ reactions: 100 }, [...posts(OUTPERFORM_MIN_HISTORY - 1, 10), {}, {}])).toBeNull();
+    expect(outperformRatio({ reactions: 50 }, posts(10, 0))).toBeNull();
+    expect(outperformRatio({}, posts(10, 10))).toBeNull();
+  });
+
+  it(`weighs the ${OUTPERFORM_HISTORY} newest earlier posts only`, () => {
+    expect(outperformRatio({ reactions: 150 }, [...posts(OUTPERFORM_HISTORY, 100), ...posts(50, 10)])).toBe(1.5);
   });
 });
 

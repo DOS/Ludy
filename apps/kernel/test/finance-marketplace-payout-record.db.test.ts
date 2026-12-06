@@ -216,12 +216,13 @@ suite('the posting of a platform payout on PostgreSQL (#2516)', () => {
     const { proposalId } = await ask(o, settlement, line);
     const stored = await payloadOf(o, proposalId);
     expect(stored).toMatchObject({ settlementId: settlement, bankLineId: line, platform: 'shopee', date: '2026-10-20', received: RECEIVED, fees: '28000', taxWithheld: '3000', total: '335000', legalEntityId: o.entity });
-    expect(stored?.lines.map((l) => [l.account, l.debit, l.credit, l.party?.id ?? null])).toEqual([['1121', RECEIVED, '0', null], ['331', '28000', '0', party], ['3331', '2000', '0', null], ['3335', '1000', '0', null], ['131', '0', '335000', party]]);
+    // On 2026-10-15, Decree 398 30% PIT cut is active (1% VAT vs 0.35% effective PIT): 3000 splits as 2222 (3331) and 778 (3335).
+    expect(stored?.lines.map((l) => [l.account, l.debit, l.credit, l.party?.id ?? null])).toEqual([['1121', RECEIVED, '0', null], ['331', '28000', '0', party], ['3331', '2222', '0', null], ['3335', '778', '0', null], ['131', '0', '335000', party]]);
     expect(await payoutsOf(o, settlement)).toHaveLength(0);
     const done = await approve(o, proposalId);
     const [voucher] = await payoutsOf(o, settlement);
     expect(voucher).toMatchObject({ id: done.voucherId, proposal_id: proposalId, payout_bank_line_id: line });
-    expect((await entryOf(o, done.journalEntryId)).map((l) => [l.account_code, l.debit, l.credit, l.party_id])).toEqual([['1121', RECEIVED, '0', null], ['331', '28000', '0', party], ['3331', '2000', '0', null], ['3335', '1000', '0', null], ['131', '0', '335000', party]]);
+    expect((await entryOf(o, done.journalEntryId)).map((l) => [l.account_code, l.debit, l.credit, l.party_id])).toEqual([['1121', RECEIVED, '0', null], ['331', '28000', '0', party], ['3331', '2222', '0', null], ['3335', '778', '0', null], ['131', '0', '335000', party]]);
     expect((await rows<{ status: string }>('SELECT status FROM ludy_kernel.proposal WHERE org_id = $1 AND id = $2', [o.orgId, proposalId]))[0]?.status).toBe('executed');
     // The Sàn read: the receivable is cleared (the whole credit, fees and tax included) and the fees wait on 331 for their invoice.
     expect((await balance(o)).rows[0]).toMatchObject({ platform: 'shopee', salesPosted: '335000', paidOut: '335000', awaitingPayout: '0', feesAwaitingInvoice: '28000' });
@@ -234,7 +235,7 @@ suite('the posting of a platform payout on PostgreSQL (#2516)', () => {
       "SELECT account_code, sum(debit)::bigint::text AS debit, sum(credit)::bigint::text AS credit FROM ludy_finance.journal_line WHERE org_id = $1 AND account_code IN ('3331', '3335', '333') GROUP BY 1 ORDER BY 1",
       [o.orgId],
     );
-    expect(totals).toEqual([{ account_code: '3331', debit: '2000', credit: '2000' }, { account_code: '3335', debit: '1000', credit: '1000' }]);
+    expect(totals).toEqual([{ account_code: '3331', debit: '2222', credit: '2222' }, { account_code: '3335', debit: '778', credit: '778' }]);
     // An enterprise seller: the settlement posts with no tax lines, and a payout that would debit tax nobody credited is refused, never booked to 333.
     const e = await org('tt133', false);
     const s2 = await seed(e, 'shopee', '2026-10-01', '2026-10-15', PAID);
@@ -260,8 +261,8 @@ suite('the posting of a platform payout on PostgreSQL (#2516)', () => {
     );
     const byAccount = Object.fromEntries(totals.map((t) => [t.account_code, [t.debit, t.credit]]));
     // The withheld VAT and PIT net to zero as before; the output VAT is credited and never debited by the payout.
-    expect(byAccount['3331']).toEqual(['2000', '2000']);
-    expect(byAccount['3335']).toEqual(['1000', '1000']);
+    expect(byAccount['3331']).toEqual(['2222', '2222']);
+    expect(byAccount['3335']).toEqual(['778', '778']);
     expect(byAccount['33311']?.[0]).toBe('0');
     expect(Number(byAccount['33311']?.[1])).toBeGreaterThan(0);
   });
@@ -1071,13 +1072,13 @@ suite('the posting of a platform payout on PostgreSQL (#2516)', () => {
     // While reversed and un-reposted, payout stays refused.
     const line = await bankLine(o, '2026-10-20', RECEIVED);
     await expect(ask(o, settlement, line)).rejects.toMatchObject({ code: 'MARKETPLACE_PAYOUT_SETTLEMENT_NOT_POSTED', status: 409 });
-    // Re-post the settlement, then record the payout: the payout entry debits 3331/3335 once (2000/1000, not doubled by the reversed voucher), and the whole ledger nets to zero.
+    // Re-post the settlement, then record the payout: the payout entry debits 3331/3335 once (2222/778, not doubled by the reversed voucher), and the whole ledger nets to zero.
     await post(o, settlement);
     const paid = await approve(o, (await ask(o, settlement, line)).proposalId);
     expect(paid.voucherId).toBeTruthy();
     const payoutLines = await entryOf(o, paid.journalEntryId);
-    expect(payoutLines.filter((l) => l.account_code === '3331').map((l) => [l.debit, l.credit])).toEqual([['2000', '0']]);
-    expect(payoutLines.filter((l) => l.account_code === '3335').map((l) => [l.debit, l.credit])).toEqual([['1000', '0']]);
+    expect(payoutLines.filter((l) => l.account_code === '3331').map((l) => [l.debit, l.credit])).toEqual([['2222', '0']]);
+    expect(payoutLines.filter((l) => l.account_code === '3335').map((l) => [l.debit, l.credit])).toEqual([['778', '0']]);
     const taxTotals = await rows<{ account_code: string; debit: string; credit: string }>(
       `SELECT account_code, sum(debit)::bigint::text AS debit, sum(credit)::bigint::text AS credit
        FROM ludy_finance.journal_line
@@ -1086,8 +1087,8 @@ suite('the posting of a platform payout on PostgreSQL (#2516)', () => {
       [o.orgId],
     );
     expect(taxTotals).toEqual([
-      { account_code: '3331', debit: '4000', credit: '4000' },
-      { account_code: '3335', debit: '2000', credit: '2000' },
+      { account_code: '3331', debit: '4444', credit: '4444' },
+      { account_code: '3335', debit: '1556', credit: '1556' },
     ]);
     expect((await balance(o)).rows).toEqual([
       expect.objectContaining({ platform: 'shopee', salesPosted: '335000', paidOut: '335000', awaitingPayout: '0', feesAwaitingInvoice: '28000' }),
