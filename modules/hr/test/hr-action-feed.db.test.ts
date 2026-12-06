@@ -566,13 +566,36 @@ suite('HR Weekly Unified Action Feed (#6971, Stage 14A)', () => {
     expect(defaultFeed.items.find((i) => i.id === 'contract-renewal-overdue')).toBeUndefined();
     expect(branchContractEmp.employeeId).toBeTruthy();
 
-    // Active L1 department manager scoping: mgrEng sees ONLY deptEng pending_l1 (1) linking to /hr/my,
-    // without leaking deptSales approvals or org-wide admin/owner categories.
+    // Active L1 department manager scoping: mgrEng sees ONLY deptEng pending_l1 (1) and deptEng
+    // probation/contract deadlines linking to /hr/my, without leaking deptSales approvals/deadlines
+    // or org-wide admin/owner categories.
     const mgrEngFeed = await o.query<HrActionFeedResult>(o.mgrEng, 'hr.action_feed', { now: asOf });
     expect(zHrActionFeedResult.parse(mgrEngFeed)).toEqual(mgrEngFeed);
     expect(mgrEngFeed.isL1Manager).toBe(true);
     expect(mgrEngFeed.callerRole).toBe('member');
     expect(mgrEngFeed.items).toEqual([
+      {
+        id: 'probation-upcoming',
+        category: 'probation',
+        bucket: 'within_7d',
+        count: 1,
+        dueDate: '2026-11-26',
+        daysRemaining: 4,
+        href: '/hr/my',
+        tabHint: 'probation',
+        severity: 'warn',
+      },
+      {
+        id: 'contract-renewal-upcoming',
+        category: 'contract_renewal',
+        bucket: 'days_16_30',
+        count: 1,
+        dueDate: '2026-12-14',
+        daysRemaining: 22,
+        href: '/hr/my',
+        tabHint: 'contracts',
+        severity: 'info',
+      },
       {
         id: 'pending-approvals-l1',
         category: 'pending_approvals',
@@ -585,6 +608,11 @@ suite('HR Weekly Unified Action Feed (#6971, Stage 14A)', () => {
         severity: 'warn',
       },
     ]);
+    // Verify hr.payroll.employee.list focus='probation' includes overdue probation employees too.
+    const probationFocusList = await o.query<{ id: string }[]>(o.owner, 'hr.payroll.employee.list', {
+      focus: 'probation',
+    });
+    expect(probationFocusList.map((e) => e.id)).toContain(salesOverdueProbEmp.employeeId);
     // mgrEng querying branchId (where they manage 0 depts) gets empty feed
     const mgrEngBranchFeed = await o.query<HrActionFeedResult>(o.mgrEng, 'hr.action_feed', {
       legalEntityId: branchId,
@@ -618,6 +646,84 @@ suite('HR Weekly Unified Action Feed (#6971, Stage 14A)', () => {
 
     // Zero audit writes on read
     expect(await countAuditAndWrites()).toBe(auditBefore);
+
+    // L1 shift_swap_request exclusions:
+    // 1) pending swap where L1 manager is target_employee_id is excluded;
+    // 2) pending swap involving an erased employee is excluded by shift_swap_employees_active;
+    // 3) L1 manager's own self probation is excluded by l1_managed_probation_contract_summary.
+    const engMgrEmp = await o.exec<HrWritten>(o.owner, 'hr.payroll.employee.add', {
+      displayName: 'Canary Eng Manager',
+      departmentId: deptEng,
+      employment: {
+        effectiveFrom: '2025-01-01',
+        contractType: 'indefinite',
+        probationRoleTier: 'college_or_above',
+        probationEndOn: '2026-11-25',
+        region: 'I',
+        baseWage: '35000000',
+        probationWage: '30000000',
+      },
+    });
+    await o.exec(o.owner, 'hr.payroll.employee.link_member', {
+      employeeId: engMgrEmp.employeeId,
+      userId: o.mgrEng,
+    });
+    const engPeerEmp = await o.exec<HrWritten>(o.owner, 'hr.payroll.employee.add', {
+      displayName: 'Canary Eng Peer',
+      departmentId: deptEng,
+      employment: {
+        effectiveFrom: '2010-01-01',
+        contractType: 'indefinite',
+        region: 'I',
+        baseWage: '20000000',
+      },
+    });
+    const seedShifts = await o.exec<{ templates: { id: string }[] }>(
+      o.owner,
+      'hr.shift.template.seed_defaults',
+      { legalEntityId: o.defaultEntityId },
+    );
+    const tplId = seedShifts.templates[0]!.id;
+    const assign1 = await o.exec<{ id: string }>(o.owner, 'hr.shift.assignment.upsert', {
+      legalEntityId: o.defaultEntityId,
+      employeeId: engProbEmp.employeeId,
+      shiftTemplateId: tplId,
+      workDate: '2026-12-03',
+    });
+    const assign2 = await o.exec<{ id: string }>(o.owner, 'hr.shift.assignment.upsert', {
+      legalEntityId: o.defaultEntityId,
+      employeeId: engProbEmp.employeeId,
+      shiftTemplateId: tplId,
+      workDate: '2026-12-04',
+    });
+    await o.exec(o.staffEng, 'hr.self.shift_swap.submit', {
+      requesterAssignmentId: assign1.id,
+      targetEmployeeId: engMgrEmp.employeeId,
+      reason: 'Đổi ca với quản lý',
+    });
+    const feedWithMgrTargetSwap = await o.query<HrActionFeedResult>(o.mgrEng, 'hr.action_feed', { now: asOf });
+    expect(feedWithMgrTargetSwap.items.find((i) => i.id === 'pending-approvals-l1')?.count).toBe(1);
+    expect(feedWithMgrTargetSwap.items.find((i) => i.id === 'probation-upcoming')).toMatchObject({
+      count: 1,
+      dueDate: '2026-11-26',
+    });
+
+    await o.exec(o.staffEng, 'hr.self.shift_swap.submit', {
+      requesterAssignmentId: assign2.id,
+      targetEmployeeId: engPeerEmp.employeeId,
+      reason: 'Đổi ca với đồng nghiệp',
+    });
+    const feedWithPeerSwap = await o.query<HrActionFeedResult>(o.mgrEng, 'hr.action_feed', { now: asOf });
+    expect(feedWithPeerSwap.items.find((i) => i.id === 'pending-approvals-l1')?.count).toBe(2);
+
+    await adminPool.query(
+      `UPDATE ludy_hr.payroll_employee
+          SET status = 'ended', ended_on = '2015-01-01'::date, erased_at = now()
+        WHERE org_id = $1 AND id = $2`,
+      [o.orgId, engPeerEmp.employeeId],
+    );
+    const feedAfterPeerErased = await o.query<HrActionFeedResult>(o.mgrEng, 'hr.action_feed', { now: asOf });
+    expect(feedAfterPeerErased.items.find((i) => i.id === 'pending-approvals-l1')?.count).toBe(1);
 
     // MODULE_OFF gating: disabling 'hr' rejects runtime query with MODULE_OFF and direct ludy_tenant handler returns empty
     await o.exec(o.owner, 'kernel.org.set_app', { module: 'hr', enabled: false });

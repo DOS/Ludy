@@ -264,12 +264,14 @@ async function loadActiveEmploymentLifecycle(
     bucket.push(h);
   }
 
+  const currentEmployeeIds = currentEmployments.map((pe) => pe.employee_id);
   const futureEmployments =
-    currentEmployments.length > 0
+    currentEmployeeIds.length > 0
       ? await ctx.trx
           .selectFrom('ludy_hr.payroll_employment')
           .select(['employee_id', 'effective_from', 'contract_end_on', 'probation_end_on'])
           .where('org_id', '=', ctx.orgId)
+          .where('employee_id', 'in', currentEmployeeIds)
           .where('effective_from', '>', todayVn)
           .execute()
       : [];
@@ -1454,7 +1456,8 @@ function classifyActionFeedBucket(daysRemaining: number | null, windowDays: numb
   if (daysRemaining > windowDays) return 'attention';
   if (daysRemaining <= 7) return 'within_7d';
   if (daysRemaining <= 15) return 'days_8_15';
-  return 'days_16_30';
+  if (daysRemaining <= 30) return 'days_16_30';
+  return 'attention';
 }
 
 function severityForActionFeedBucket(bucket: HrActionFeedBucket): HrActionFeedSeverity {
@@ -1565,7 +1568,7 @@ function appendLifecycleActionItems(
   items: HrActionFeedItem[],
   todayVn: string,
   windowDays: number,
-  lifecycle: ActiveEmploymentLifecycleResult,
+  lifecycle: Omit<ActiveEmploymentLifecycleResult, 'activeEmployees'>,
   hrefs: { probation: string; contract: string },
 ): void {
   if (lifecycle.probationOverdueCount > 0) {
@@ -1686,7 +1689,7 @@ function l1NonErasedSql(table: L1DeptPendingTable) {
     case 'ludy_hr.business_trip_request':
       return sql`AND ludy_hr.hr_stage6b_request_employee_name(r.org_id, 'business_trip', r.id) IS NOT NULL`;
     case 'ludy_hr.shift_swap_request':
-      return sql``;
+      return sql`AND ludy_hr.shift_swap_employees_active(r.org_id, r.id)`;
   }
 }
 
@@ -1701,6 +1704,10 @@ async function countL1DeptPendingRows(
   const empCol = table === 'ludy_hr.shift_swap_request' ? 'requester_employee_id' : 'employee_id';
   const statusList = sql.join(statuses.map((s) => sql`${s}`));
   const deptList = sql.join(departmentIds.map((id) => sql`${id}::uuid`));
+  const targetExclusionSql =
+    table === 'ludy_hr.shift_swap_request'
+      ? sql`AND (r.target_employee_id IS NULL OR NOT ludy_hr.is_self_employee(r.org_id, r.target_employee_id))`
+      : sql``;
   const { rows } = await sql<{ total: number }>`
     SELECT pg_catalog.count(*)::int AS total
     FROM ${sql.table(table)} r
@@ -1708,6 +1715,7 @@ async function countL1DeptPendingRows(
       AND r.department_id IN (${deptList})
       AND r.status IN (${statusList})
       AND NOT ludy_hr.is_self_employee(r.org_id, r.${sql.id(empCol)})
+      ${targetExclusionSql}
       ${l1NonErasedSql(table)}
       AND ${leFilterSql('r.legal_entity_id', legalEntityId)}
   `.execute(ctx.trx);
@@ -2042,26 +2050,29 @@ async function hrActionFeedForManager(
   }
 
   // Open appraisal cycles
-  const openCycles = await ctx.trx
+  const openCycleRow = await ctx.trx
     .selectFrom('ludy_hr.review_cycle')
-    .select(['ends_on', 'manager_due_on'])
+    .select([
+      sql<number>`pg_catalog.count(*)::int`.as('total'),
+      sql<string | null>`pg_catalog.min(COALESCE(manager_due_on, ends_on))::text`.as('earliest_due'),
+    ])
     .where('org_id', '=', ctx.orgId)
     .where('status', '=', 'open')
     .where(leFilterSql('legal_entity_id', legalEntityId))
-    .execute();
-  if (openCycles.length > 0) {
-    let earliestDue: string | null = null;
-    for (const cycle of openCycles) {
-      const due = cycle.manager_due_on !== null ? isoDate(cycle.manager_due_on) : isoDate(cycle.ends_on);
-      earliestDue = minDate(earliestDue, due);
-    }
+    .executeTakeFirst();
+  const openCycleCount = Number(openCycleRow?.total ?? 0);
+  if (openCycleCount > 0) {
+    const earliestDue =
+      openCycleRow?.earliest_due !== null && openCycleRow?.earliest_due !== undefined
+        ? isoDate(openCycleRow.earliest_due)
+        : null;
     const days = daysRemainingFromToday(todayVn, earliestDue);
     const bucket = classifyActionFeedBucket(days, windowDays);
     items.push({
       id: 'open-appraisal-cycles',
       category: 'open_appraisal_cycles',
       bucket,
-      count: openCycles.length,
+      count: openCycleCount,
       dueDate: earliestDue,
       daysRemaining: days,
       href: '/hr/employees',
@@ -2190,6 +2201,8 @@ async function hrActionFeedForManager(
 async function hrActionFeedForL1Manager(
   ctx: QueryContext,
   userId: string,
+  todayVn: string,
+  windowDays: number,
   legalEntityId?: string,
 ): Promise<{ isL1Manager: boolean; items: HrActionFeedItem[] }> {
   const managedDepts = await ctx.trx
@@ -2208,21 +2221,72 @@ async function hrActionFeedForL1Manager(
   const items: HrActionFeedItem[] = [];
 
   // Query each operational approval table directly via SECURITY DEFINER non-erased helpers
+  // and managed-department probation/contract deadlines via SECURITY DEFINER aggregate summary
   // so member L1 managers never hit owner/admin-only RLS on payroll_employee or payroll_employment.
-  const l1Counts = await Promise.all([
-    countL1DeptPendingRows(ctx, 'ludy_hr.leave_request', ['pending_l1'], legalEntityId, managedDeptIds),
-    countL1DeptPendingRows(ctx, 'ludy_hr.overtime_request', ['pending_l1'], legalEntityId, managedDeptIds),
-    countL1DeptPendingRows(
-      ctx,
-      'ludy_hr.attendance_correction_request',
-      ['pending', 'pending_l1'],
-      legalEntityId,
-      managedDeptIds,
-    ),
-    countL1DeptPendingRows(ctx, 'ludy_hr.shift_swap_request', ['pending'], legalEntityId, managedDeptIds),
-    countL1DeptPendingRows(ctx, 'ludy_hr.salary_advance_request', ['pending_l1'], legalEntityId, managedDeptIds),
-    countL1DeptPendingRows(ctx, 'ludy_hr.business_trip_request', ['pending_l1'], legalEntityId, managedDeptIds),
+  const [l1Counts, lifecycleSummaryRes] = await Promise.all([
+    Promise.all([
+      countL1DeptPendingRows(ctx, 'ludy_hr.leave_request', ['pending_l1'], legalEntityId, managedDeptIds),
+      countL1DeptPendingRows(ctx, 'ludy_hr.overtime_request', ['pending_l1'], legalEntityId, managedDeptIds),
+      countL1DeptPendingRows(
+        ctx,
+        'ludy_hr.attendance_correction_request',
+        ['pending', 'pending_l1'],
+        legalEntityId,
+        managedDeptIds,
+      ),
+      countL1DeptPendingRows(ctx, 'ludy_hr.shift_swap_request', ['pending'], legalEntityId, managedDeptIds),
+      countL1DeptPendingRows(ctx, 'ludy_hr.salary_advance_request', ['pending_l1'], legalEntityId, managedDeptIds),
+      countL1DeptPendingRows(ctx, 'ludy_hr.business_trip_request', ['pending_l1'], legalEntityId, managedDeptIds),
+    ]),
+    sql<{
+      probation_overdue_count: number;
+      probation_overdue_earliest: Date | string | null;
+      probation_upcoming_count: number;
+      probation_upcoming_earliest: Date | string | null;
+      contract_expired_count: number;
+      contract_expired_earliest: Date | string | null;
+      contract_upcoming_count: number;
+      contract_upcoming_earliest: Date | string | null;
+    }>`
+      SELECT
+        probation_overdue_count,
+        probation_overdue_earliest,
+        probation_upcoming_count,
+        probation_upcoming_earliest,
+        contract_expired_count,
+        contract_expired_earliest,
+        contract_upcoming_count,
+        contract_upcoming_earliest
+      FROM ludy_hr.l1_managed_probation_contract_summary(
+        ${ctx.orgId}::uuid,
+        ${legalEntityId ?? null}::uuid,
+        ${todayVn}::date,
+        ${windowDays}::int
+      )
+    `.execute(ctx.trx),
   ]);
+
+  const lifecycleSummary = lifecycleSummaryRes.rows[0];
+  if (lifecycleSummary) {
+    const toOptIso = (d: Date | string | null | undefined): string | null =>
+      d === null || d === undefined ? null : isoDate(d);
+    appendLifecycleActionItems(
+      items,
+      todayVn,
+      windowDays,
+      {
+        probationOverdueCount: Number(lifecycleSummary.probation_overdue_count ?? 0),
+        probationOverdueEarliest: toOptIso(lifecycleSummary.probation_overdue_earliest),
+        probationEndingCount: Number(lifecycleSummary.probation_upcoming_count ?? 0),
+        probationEarliest: toOptIso(lifecycleSummary.probation_upcoming_earliest),
+        contractExpiredCount: Number(lifecycleSummary.contract_expired_count ?? 0),
+        contractExpiredEarliest: toOptIso(lifecycleSummary.contract_expired_earliest),
+        contractExpiringCount: Number(lifecycleSummary.contract_upcoming_count ?? 0),
+        contractExpiringEarliest: toOptIso(lifecycleSummary.contract_upcoming_earliest),
+      },
+      { probation: '/hr/my', contract: '/hr/my' },
+    );
+  }
 
   const totalL1Approvals = l1Counts.reduce((acc, n) => acc + n, 0);
   if (totalL1Approvals > 0) {
@@ -2284,6 +2348,8 @@ export const hrActionFeed = defineQuery({
       const { isL1Manager, items } = await hrActionFeedForL1Manager(
         ctx,
         userOf(ctx.actor),
+        todayVn,
+        windowDays,
         input.legalEntityId,
       );
       const sorted = sortActionFeedItems(items);
