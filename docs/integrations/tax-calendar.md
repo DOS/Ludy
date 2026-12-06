@@ -80,3 +80,18 @@ How periods are named:
 4. Should the calendar add other recurring obligations your clients have, such as the land rental fee, the environmental fee, or the statistics reports?
 5. With the license fee abolished from 2026 (Resolution 198/2025/QH15), is there anything left to file for it?
 6. When a public holiday falls on a Saturday (1 May 2027 is one), does the tax authority give the Monday as a compensatory day off, so that a deadline on 30 April 2027 is Tuesday 4 May? The code counts a make-up day only once a notice lists it (Labor Code Art. 111(3) makes it a worker's right; the Ministry's notices state the days), so until the notice for 30 April and 1 May 2027 exists the deadline is shown on Monday 3 May. Please confirm against the notice you use each year; the first three questions on #2143 (which schedule the tax authority follows, whether make-up days count, and 24 November) can only move a date earlier or confirm it.
+
+## Household businesses (#6784 slice 1)
+
+A household business (a legal entity of kind household) has its own calendar, `finance.household.tax_calendar`, shown on the Household screen. It does not use the org's obligation list above: the rows are chosen from the household's profile and the year's revenue, read from the ledger (account 511, the same source as S1a and 01/CNKD, entries before the first profile included because the thresholds are yearly figures). It is a calendar, never a filing: Ludy files nothing.
+
+- **Rules:** `modules/finance/src/domain/household-calendar.ts` (pure; unit tests `modules/finance/test/household-calendar.test.ts`), query in `modules/finance/src/household-calendar.ts` (database tests `apps/kernel/test/finance-household-calendar.db.test.ts`). Every row carries its legal basis and `confirmed: false` until the partner's accountant (#61) confirms the table.
+- **Thresholds:** `no_tax_revenue` (1 billion VND) and `income_method_revenue` (3 billion VND) are dated rows of `household_threshold` in force on the year's last day. The 50 billion VND monthly threshold is Decree 68/2026/NĐ-CP Art. 10.1, named once in the rules file.
+- **Rows** (Decree 68/2026/NĐ-CP Art. 8.1, 8.3, 10.1, as amended by Decree 141/2026/NĐ-CP; Decree 252/2026/NĐ-CP Art. 10.9, which sends household deadlines back to Decree 68; forms of Circular 18/2026/TT-BTC):
+  - revenue at or below the no-tax threshold all year: the yearly notice 01/TKN-CNKD by 31 January of the next year; a household whose books open after 1 January and by 30 June also gets the notice for the first half by 31 July (the opening day is only a hint, and the row says so);
+  - from the quarter the year's revenue passes the threshold: the 01/CNKD for that quarter and each later one, by the last day of the first month after it;
+  - above 50 billion VND: the 01/CNKD each month, by the 20th of the next month;
+  - the income method, or revenue above the income-method threshold: the annual PIT finalization 02/CNKD-TNCN-QTT by 31 March of the next year (a percentage-method household above the threshold is flagged `income_method_compulsory`).
+- **Cautions the rows carry:** `year_revenue` while the year is not over (the row depends on the revenue of the whole year), `new_business_assumed`, `income_method_compulsory`.
+- **Day off:** a due date on a day off moves to the next working day, as above (Decree 252/2026/NĐ-CP Art. 3(7)).
+- **Not in this slice:** done marks for household declarations, reminders (the tax deadline sweep reads the org calendar only), the income-method 01/CNKD worksheet and the revenue alerts (#6784 slices 2 and 3).

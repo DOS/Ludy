@@ -82,6 +82,19 @@ export async function salesTotalsOf(ctx: Ctx, entity: string, range: { yearStart
   };
 }
 
+// The net movement of account 511 in each month of a calendar year, January first, entries before the household's first profile included (the thresholds are yearly figures). One statement, no line cap (#6784).
+export async function salesByMonthOf(ctx: Ctx, entity: string, year: number): Promise<string[]> {
+  const rows = await salesLines(ctx, entity)
+    .select([sql<number>`EXTRACT(MONTH FROM j.entry_date)::int`.as('month'), sql<string>`SUM(l.credit - l.debit)::text`.as('amount')])
+    .where('j.entry_date', '>=', `${year}-01-01`)
+    .where('j.entry_date', '<=', `${year}-12-31`)
+    .groupBy(sql`EXTRACT(MONTH FROM j.entry_date)`)
+    .execute();
+  const out = Array.from({ length: 12 }, () => '0');
+  for (const r of rows) out[Number(r.month) - 1] = normalizeSalesTotal(r.amount);
+  return out;
+}
+
 // With one trade the year's revenue is put on it whole, which is wrong when an earlier profile of the year named another trade: the sales before the book's first day were made under that one. True when a profile
 // in force during the year before `from` (the one in force on 1 January, which may start that day, and any later one) names other trades than `trades`; the yearly figures then wait for the accountant (#3710 slice 3 review).
 export async function tradesDifferEarlierInYear(ctx: Ctx, entity: string, year: string, from: string, trades: readonly string[]): Promise<boolean> {
