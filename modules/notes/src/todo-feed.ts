@@ -146,7 +146,10 @@ export const todoFeedRevoke = defineCommand({
 
 function parseMemberEventPayload(payload: unknown): { userId: string; newRole?: string } | null {
   try {
-    return z.object({ userId: zId, newRole: z.string().optional() }).parse(payload);
+    const parsed = z.object({ userId: zId, newRole: z.string().optional() }).parse(payload);
+    return typeof parsed.newRole === 'string'
+      ? { userId: parsed.userId, newRole: parsed.newRole }
+      : { userId: parsed.userId };
   } catch {
     return null;
   }
