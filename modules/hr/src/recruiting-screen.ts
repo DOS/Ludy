@@ -16,12 +16,15 @@ import { candidateNotFound } from './recruiting.ts';
 import { isHrAiStopped } from './recruiting-offers.ts';
 
 const MAX_JD_CRITERIA = 12;
-const MIN_YEARS_RE = /(\d{1,2})\s*\+?\s*(?:năm|years?)\s*(?:kinh\s*nghiệm|experience|kn\b)/iu;
-const REQ_HEADING_RE = /(?:yêu\s*cầu|kỹ\s*năng|requirements?|qualifications?|skills?)\s*:/iu;
-const BULLET_LINE_RE = /^\s*[-*+•]\s*(.+)$/;
+const MIN_YEARS_RE = /\b(\d{1,2})(?:\s?\+\s?|\s)(?:năm|years?)\s(?:kinh nghiệm|experience|kn\b)/iu;
+const REQ_HEADING_RE = /(?:yêu cầu|kỹ năng|requirements?|qualifications?|skills?)\s?:/iu;
 
 function normalizeToken(value: string): string {
   return value.normalize('NFKC').replace(/\s+/g, ' ').trim().toLowerCase();
+}
+
+function collapseSpaces(value: string): string {
+  return value.replace(/\s+/g, ' ').trim();
 }
 
 function extractDescriptionCriteria(description: string | null): string[] {
@@ -30,7 +33,7 @@ function extractDescriptionCriteria(description: string | null): string[] {
   const lines = description.split(/\r?\n/);
   let inReqSection = false;
   for (const rawLine of lines) {
-    const line = rawLine.trim();
+    const line = collapseSpaces(rawLine);
     if (!line) {
       inReqSection = false;
       continue;
@@ -46,10 +49,10 @@ function extractDescriptionCriteria(description: string | null): string[] {
       }
       continue;
     }
-    const bullet = BULLET_LINE_RE.exec(line);
-    if (bullet && (inReqSection || bullet[1]!.length <= 50)) {
-      const clean = bullet[1]!.trim();
-      if (clean.length >= 2 && clean.length <= 50 && !MIN_YEARS_RE.test(clean)) {
+    const firstChar = line[0];
+    if (firstChar === '-' || firstChar === '*' || firstChar === '+' || firstChar === '•') {
+      const clean = line.slice(1).trim();
+      if ((inReqSection || clean.length <= 50) && clean.length >= 2 && clean.length <= 50 && !MIN_YEARS_RE.test(clean)) {
         extracted.push(clean);
       }
       continue;
@@ -67,8 +70,10 @@ function extractDescriptionCriteria(description: string | null): string[] {
 }
 
 export function extractMinYearsExperience(title: string, description: string | null): number | null {
-  const fromDesc = description ? MIN_YEARS_RE.exec(description) : null;
-  const match = fromDesc ?? MIN_YEARS_RE.exec(title);
+  const normalizedDesc = description ? collapseSpaces(description) : '';
+  const normalizedTitle = collapseSpaces(title);
+  const fromDesc = normalizedDesc ? MIN_YEARS_RE.exec(normalizedDesc) : null;
+  const match = fromDesc ?? MIN_YEARS_RE.exec(normalizedTitle);
   if (!match) return null;
   const parsed = Number.parseInt(match[1] ?? '', 10);
   if (!Number.isInteger(parsed) || parsed < 0 || parsed > 40) return null;
@@ -125,7 +130,6 @@ export function evaluateCandidateJdScreen(
     .map((s) => ({ raw: s.trim(), norm: normalizeToken(s) }))
     .filter((s) => s.norm.length > 0);
   const candidateSkillSet = new Set(candidateSkillsNorm.map((s) => s.norm));
-  const candidateNotesNorm = params.candidateNotes ? normalizeToken(params.candidateNotes) : '';
 
   const criteria: HrCandidateScreenCriterion[] = [];
   const matchedCriteria: string[] = [];
@@ -149,18 +153,13 @@ export function evaluateCandidateJdScreen(
         (s.norm.length >= 2 && critNorm.includes(s.norm)) ||
         (critNorm.length >= 2 && s.norm.includes(critNorm)),
     );
-    const inNotes = critNorm.length >= 2 && candidateNotesNorm.includes(critNorm);
-    if (partialSkill || inNotes) {
+    if (partialSkill) {
       criteria.push({
         criterion,
         status: 'partial',
-        evidence: partialSkill
-          ? vi
-            ? `Khớp một phần với kỹ năng "${partialSkill.raw}"`
-            : `Partially matched with skill "${partialSkill.raw}"`
-          : vi
-            ? 'Được nhắc đến trong ghi chú hồ sơ'
-            : 'Mentioned in candidate profile notes',
+        evidence: vi
+          ? `Khớp một phần với kỹ năng "${partialSkill.raw}"`
+          : `Partially matched with skill "${partialSkill.raw}"`,
       });
       earnedUnits = earnedUnits.plus('0.5');
       continue;
@@ -178,9 +177,11 @@ export function evaluateCandidateJdScreen(
       ? params.openingMinYearsExperience
       : extractMinYearsExperience(params.openingTitle, params.openingDescription);
 
-  let experienceStatus: HrCandidateScreenExperienceStatus = 'unknown';
-  if (params.candidateYearsExperience !== null) {
-    if (minYearsRequired !== null && params.candidateYearsExperience < minYearsRequired) {
+  let experienceStatus: HrCandidateScreenExperienceStatus = 'not_specified';
+  if (minYearsRequired !== null) {
+    if (params.candidateYearsExperience === null) {
+      experienceStatus = 'unknown';
+    } else if (params.candidateYearsExperience < minYearsRequired) {
       experienceStatus = 'below';
     } else {
       experienceStatus = 'meets';
@@ -208,7 +209,7 @@ export function evaluateCandidateJdScreen(
     yearsExperience: params.candidateYearsExperience,
     skillsMatchedCount: matchedCriteria.length,
     skillsRequiredCount: dedupedCriteria.length,
-    hasNotes: Boolean(params.candidateNotes?.trim()),
+    hasNotes: false,
     expectedWage: params.candidateExpectedWage,
     budgetMinWage: params.budgetMinWage,
     budgetMaxWage: params.budgetMaxWage,
@@ -359,8 +360,9 @@ export const recruitingScreenRead = defineQuery({
       const trimmed = v?.trim();
       if (trimmed && trimmed.length >= 2) forbiddenSet.add(trimmed);
     };
-    addForbidden(row.display_name);
-    const nameParts = row.display_name.trim().split(/\s+/).filter(Boolean);
+    const displayName = row.display_name ?? '';
+    addForbidden(displayName);
+    const nameParts = displayName.trim().split(/\s+/).filter(Boolean);
     if (nameParts.length >= 3) {
       const given = nameParts.slice(1).join(' ');
       if (given.length >= 4) forbiddenSet.add(given);
@@ -384,7 +386,7 @@ export const recruitingScreenRead = defineQuery({
       candidateYearsExperience: row.years_experience ?? null,
       candidateMatchedSkills: row.matched_skills ?? [],
       candidateExpectedWage: row.expected_wage ?? null,
-      candidateNotes: includeNotes ? (row.notes ?? null) : null,
+      candidateNotes: null,
       candidateStage: row.stage,
     });
 

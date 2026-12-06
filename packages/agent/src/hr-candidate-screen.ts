@@ -31,7 +31,7 @@ export const SCREEN_NOTES_MAX = 4;
 
 export type HrCandidateScreenAiReason = 'ok' | 'off' | 'budget' | 'rate_limited' | 'unavailable' | 'refused';
 export type HrCandidateScreenCriterionStatus = 'matched' | 'partial' | 'missing';
-export type HrCandidateScreenExperienceStatus = 'meets' | 'below' | 'unknown';
+export type HrCandidateScreenExperienceStatus = 'meets' | 'below' | 'unknown' | 'not_specified';
 export type HrCandidateScreenWageComparison =
   | 'within_budget'
   | 'above_budget'
@@ -159,11 +159,13 @@ const EXP_LABELS: Record<'vi' | 'en', Record<HrCandidateScreenExperienceStatus, 
     meets: 'kinh nghiệm đáp ứng yêu cầu',
     below: 'kinh nghiệm thấp hơn mức tham chiếu',
     unknown: 'chưa rõ số năm kinh nghiệm',
+    not_specified: 'vị trí không quy định số năm tối thiểu',
   },
   en: {
     meets: 'experience meets reference',
     below: 'experience below reference',
     unknown: 'experience unrecorded',
+    not_specified: 'no minimum years specified',
   },
 };
 

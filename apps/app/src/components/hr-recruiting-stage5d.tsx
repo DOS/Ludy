@@ -299,13 +299,15 @@ export function FunnelAnalyticsSection({
               ]}
               numeric={[1, 2, 3, 4, 5, 6]}
             >
-              {[...data.channelMetrics]
+              {[...(data.channelMetrics ?? [])]
                 .sort((a, b) => b.hiredCount - a.hiredCount || b.count - a.count)
                 .map((row) => {
                   const isKnownChannel = (HR_CANDIDATE_SOURCE_CHANNELS as readonly string[]).includes(row.channel);
                   const channelLabel = isKnownChannel
                     ? t(`channels.${row.channel as HrCandidateSourceChannel}`)
-                    : row.channel;
+                    : row.channel === 'legacy_job_board'
+                      ? t('analytics.legacyJobBoardChannel')
+                      : row.channel;
                   return (
                     <TableRow key={row.channel} data-testid="hr-analytics-channel-row">
                       <TableCell className="font-medium">{channelLabel}</TableCell>

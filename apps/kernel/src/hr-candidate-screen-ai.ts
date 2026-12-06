@@ -155,13 +155,20 @@ export async function screenCandidateDraftWithLy(
     return finish(busyOutcome);
   }
 
+  let refunded = false;
+  const refundOnce = () => {
+    if (refunded) return;
+    refunded = true;
+    ticket.refund?.();
+  };
+
   const baseMeter =
     meter === 'runtime' ? memberMeter(runtime as Runtime, actor, meterOptions ?? {}) : meter;
   const guardedMeter = guardAiMeter(baseMeter, {
     isStopped: () => ports.isAiStopped(),
     stoppedError: () => new HrCandidateScreenAiStoppedError(),
     checkStoppedAfterAdmit: true,
-    onAdmitRejected: () => ticket.refund?.(),
+    onAdmitRejected: refundOnce,
   });
 
   try {
@@ -183,7 +190,7 @@ export async function screenCandidateDraftWithLy(
       );
     }
     if (error instanceof PayrollPromptLeakError) {
-      ticket.refund?.();
+      refundOnce();
       const refusedFallback = await screenCandidateWithLy(screenInput, {
         generate: null,
         aiDisabledReason: 'unavailable',
