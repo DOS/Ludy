@@ -214,8 +214,9 @@ describe('hr.c12_reconcile_summary (#6741 Stage 13B)', () => {
       expect.objectContaining({ feature: 'hr.c12_reconcile_summary', orgId: 'org-c12' }),
     );
     expect(record).toHaveBeenCalledWith(
-      'res-c12',
+      expect.objectContaining({ feature: 'hr.c12_reconcile_summary', orgId: 'org-c12' }),
       expect.objectContaining({ inputTokens: 120, outputTokens: 45 }),
+      'res-c12',
     );
   });
 });

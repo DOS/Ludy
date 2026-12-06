@@ -2602,7 +2602,7 @@ export interface HrBhxhC12ReconcileTable {
   legal_entity_id: ColumnType<string, string, NotGranted>;
   period_month: ColumnType<string, string, NotGranted>;
   payroll_run_id: string | null;
-  source_filename: ColumnType<string, string, NotGranted>;
+  source_filename: ColumnType<string, string | undefined, NotGranted>;
   file_sha256: ColumnType<string, string, NotGranted>;
   total_c12_rows: Generated<number>;
   matched_count: Generated<number>;

@@ -430,7 +430,7 @@ suite('HR Stage 13B monthly BHXH C12 Excel/CSV reconciliation & Ly summary (#674
 
     // Payroll run and lines remain untouched
     const runAfter = await o.query<HrRunSheet>(o.owner, 'hr.payroll.run.sheet', { runId: run.runId });
-    expect(runAfter.status).toBe('draft');
+    expect(runAfter.run.status).toBe('draft');
     expect(runAfter.lines).toHaveLength(3);
 
     // 5. Ly AI summary (saved reconcileId & server-recomputed preview source, AI off fallback & metered AI on)
