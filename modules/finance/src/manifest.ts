@@ -35,6 +35,8 @@ export const financeManifest = defineModule({
       channel_settlement_line: columns(['org_id', 'id', 'legal_entity_id', 'settlement_id', 'order_id', 'line_key', 'sales', 'seller_discount', 'commission', 'service_fee', 'payment_fee', 'shipping', 'tax_withheld', 'refund', 'other', 'net', 'source_row', 'adjustment', 'created_at']),
       chart: columns(['regime', 'version', 'name']),
       chart_account: columns(['regime', 'version', 'code', 'name', 'parent_code']),
+      // What a person told Ludy about an entity and tax year for the CIT estimate (#6774): numbers, dates and a flag, no names or free text.
+      cit_year_input: columns(['org_id', 'id', 'legal_entity_id', 'tax_year', 'founded_on', 'filed_revenue', 'expected_revenue', 'related_company', 'updated_by', 'created_at', 'updated_at']),
       collection_setting: columns(['org_id', 'id', 'terms_days', 'weekly_item', 'stock_lead_days', 'set_by', 'created_at', 'updated_at']),
       customer_collection: columns(['org_id', 'id', 'party_id', 'terms_days', 'paused_until', 'set_by', 'created_at', 'updated_at']),
       depreciation_line: columns(['org_id', 'id', 'asset_id', 'month', 'amount', 'entry_id', 'created_at', 'legal_entity_id']),

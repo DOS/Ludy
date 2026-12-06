@@ -4,7 +4,7 @@
 // change of the year-to-date estimate, and what is booked on 3334. The query that reads the books is tested on PostgreSQL in apps/kernel/test/finance-cit-estimate.db.test.ts.
 import { describe, expect, it } from 'vitest';
 import { CIT_NOT_COUNTED, CIT_RATE_FIRST_YEAR } from '@ludy/kernel-contract';
-import { CIT_RATE_TABLE, bookedOn3334, citFigures, citOn, citRateFor, citRateRow, priorYearKnown, profitBeforeTax, revenueBase } from '../src/domain/cit-estimate.ts';
+import { CIT_RATE_TABLE, bookedOn3334, citFigures, citOn, booksCoverPriorYear, decideCitRate, monthsOperating, scaleToTwelveMonths, citRateFor, citRateRow, priorYearKnown, profitBeforeTax, revenueBase, type CitRateFacts } from '../src/domain/cit-estimate.ts';
 
 const row = (accountCode: string, debit: string, credit: string) => ({ accountCode, debit, credit });
 
@@ -185,5 +185,94 @@ describe('bookedOn3334', () => {
 describe('what the estimate does not count', () => {
   it('names the five things it never reads (the income of Điều 23 khoản 9 included)', () => {
     expect(CIT_NOT_COUNTED).toEqual(['non_deductible', 'incentives', 'loss_carry_forward', 'related_party', 'excluded_income']);
+  });
+});
+
+describe('monthsOperating and scaleToTwelveMonths: a prior year of fewer than 12 months', () => {
+  it('counts the start month in full, 12 for January and 1 for December', () => {
+    expect(monthsOperating('2025-01-01')).toBe(12);
+    expect(monthsOperating('2025-01-31')).toBe(12);
+    expect(monthsOperating('2025-06-15')).toBe(7);
+    expect(monthsOperating('2025-06-30')).toBe(7);
+    expect(monthsOperating('2025-12-31')).toBe(1);
+  });
+
+  it('divides by the months actually operated, multiplies by 12 and rounds to the dong half up', () => {
+    expect(scaleToTwelveMonths('400000000', 7)).toBe('685714286');
+    expect(scaleToTwelveMonths('100000000', 6)).toBe('200000000');
+    expect(scaleToTwelveMonths('1', 8)).toBe('2');
+    expect(scaleToTwelveMonths('1', 12)).toBe('1');
+    // 5 over 8 months is 7.5 dong: half up.
+    expect(scaleToTwelveMonths('5', 8)).toBe('8');
+  });
+});
+
+describe('booksCoverPriorYear', () => {
+  it('without a founding date it is priorYearKnown', () => {
+    expect(booksCoverPriorYear('2025-01-01', 2026, null)).toBe(true);
+    expect(booksCoverPriorYear('2025-01-02', 2026, null)).toBe(false);
+    expect(booksCoverPriorYear(null, 2026, null)).toBe(false);
+  });
+
+  it('with a founding date the books must begin in the founding month or before it', () => {
+    expect(booksCoverPriorYear('2025-06-20', 2026, '2025-06-15')).toBe(true);
+    expect(booksCoverPriorYear('2025-06-01', 2026, '2025-06-15')).toBe(true);
+    expect(booksCoverPriorYear('2025-07-01', 2026, '2025-06-15')).toBe(false);
+    expect(booksCoverPriorYear(null, 2026, '2025-06-15')).toBe(false);
+  });
+});
+
+describe('decideCitRate: what is known decides the rate', () => {
+  const base: CitRateFacts = { year: 2026, relatedCompany: false, firstPeriod: false, expectedRevenue: null, priorFoundedOn: null, filedRevenue: null, booksRevenue: null };
+  const SRC_RELATED = 'Nghị định 320/2025/NĐ-CP Điều 11 khoản 4 điểm c; Nghị định 320/2025/NĐ-CP Điều 4 khoản 15.3 điểm d';
+
+  it('is the table\'s rate by the books\' revenue, with nothing scaled, as before', () => {
+    expect(decideCitRate({ ...base, booksRevenue: '2000000000' })).toMatchObject({ percent: '15', basis: 'reduced_15', revenue: '2000000000', revenueSource: 'books', scaledMonths: null, unscaledRevenue: null });
+    expect(decideCitRate({ ...base, booksRevenue: '1000000000' })).toMatchObject({ percent: '0', basis: 'exempt' });
+    expect(decideCitRate({ ...base, booksRevenue: '50000000000' })).toMatchObject({ percent: '17', basis: 'reduced_17' });
+    expect(decideCitRate({ ...base, booksRevenue: '50000000001' })).toMatchObject({ percent: '20', basis: 'standard_over_ceiling' });
+    expect(decideCitRate(base)).toMatchObject({ percent: '20', basis: 'standard_unknown_revenue', revenue: null, revenueSource: null });
+    expect(decideCitRate({ ...base, year: 2024 })).toBeNull();
+  });
+
+  it('takes the filed return\'s revenue over the books\' when a person entered it, and over an unknown prior year', () => {
+    expect(decideCitRate({ ...base, filedRevenue: '900000000', booksRevenue: '5000000000' })).toMatchObject({ percent: '0', basis: 'exempt', revenue: '900000000', revenueSource: 'filed_return' });
+    expect(decideCitRate({ ...base, filedRevenue: '2000000000' })).toMatchObject({ percent: '15', revenueSource: 'filed_return' });
+  });
+
+  it('scales a prior year of fewer than 12 months before the band is chosen, whichever figure it is', () => {
+    // 7 months with 600,000,000: scaled to 1,028,571,429, just above the exemption, so 15%; the same 7 months with 580,000,000 scales to 994,285,714: exempt.
+    const young = { ...base, priorFoundedOn: '2025-06-15' };
+    expect(decideCitRate({ ...young, booksRevenue: '600000000' })).toMatchObject({ percent: '15', revenue: '1028571429', revenueSource: 'books', scaledMonths: 7, unscaledRevenue: '600000000' });
+    expect(decideCitRate({ ...young, booksRevenue: '580000000' })).toMatchObject({ percent: '0', basis: 'exempt', revenue: '994285714', scaledMonths: 7 });
+    expect(decideCitRate({ ...young, filedRevenue: '400000000' })).toMatchObject({ basis: 'exempt', revenue: '685714286', revenueSource: 'filed_return', unscaledRevenue: '400000000' });
+    // Set up in January: a whole year, nothing to scale. Nothing known: no scaling either.
+    expect(decideCitRate({ ...base, priorFoundedOn: '2025-01-10', booksRevenue: '600000000' })).toMatchObject({ revenue: '600000000', scaledMonths: null, unscaledRevenue: null });
+    expect(decideCitRate({ ...young })).toMatchObject({ basis: 'standard_unknown_revenue', scaledMonths: null });
+  });
+
+  it('rests a first period on the revenue a person expects, and on none known uses the standard rate', () => {
+    const first = { ...base, firstPeriod: true };
+    expect(decideCitRate({ ...first, expectedRevenue: '800000000' })).toMatchObject({ percent: '0', basis: 'exempt', revenue: '800000000', revenueSource: 'expected', scaledMonths: null });
+    expect(decideCitRate({ ...first, expectedRevenue: '2500000000' })).toMatchObject({ percent: '15', basis: 'reduced_15', revenueSource: 'expected' });
+    expect(decideCitRate({ ...first, expectedRevenue: '30000000000' })).toMatchObject({ percent: '17', basis: 'reduced_17' });
+    expect(decideCitRate({ ...first, expectedRevenue: '60000000000' })).toMatchObject({ percent: '20', basis: 'standard_over_ceiling' });
+    expect(decideCitRate(first)).toMatchObject({ percent: '20', basis: 'standard_unknown_revenue', revenue: null, revenueSource: null });
+    // A first period never reads the prior year, whatever the books or a filed return say.
+    expect(decideCitRate({ ...first, filedRevenue: '5000000000', booksRevenue: '5000000000', expectedRevenue: '800000000' })).toMatchObject({ basis: 'exempt', revenueSource: 'expected' });
+  });
+
+  it('forces the standard rate on a related company, with no exemption, and names the clauses it rests on', () => {
+    expect(decideCitRate({ ...base, relatedCompany: true, booksRevenue: '500000000' })).toEqual({
+      percent: '20',
+      basis: 'standard_related_company',
+      source: SRC_RELATED,
+      revenue: null,
+      revenueSource: null,
+      scaledMonths: null,
+      unscaledRevenue: null,
+    });
+    expect(decideCitRate({ ...base, year: 2025, relatedCompany: true })).toMatchObject({ percent: '20', basis: 'standard_related_company', source: 'Nghị định 320/2025/NĐ-CP Điều 11 khoản 4 điểm c' });
+    expect(decideCitRate({ ...base, relatedCompany: true, firstPeriod: true, expectedRevenue: '800000000' })).toMatchObject({ percent: '20', basis: 'standard_related_company' });
   });
 });

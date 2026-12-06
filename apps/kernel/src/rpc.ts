@@ -5596,6 +5596,7 @@ export function createRpcHandler(
     financeCitEstimate: {
       get: os.financeCitEstimate.get.handler(({ context, input }) => inFinance(context, (orgId, actor) => runtime.query<FinanceCitEstimate>('finance.cit.estimate', input, { actor, orgId }))),
       // The text is asked of the model outside any transaction, from the figures the worksheet read in the member's own one (their legal entities only); the model is told the worksheet's own result and nothing else.
+      setYearInput: os.financeCitEstimate.setYearInput.handler(({ context, input }) => inFinance(context, (orgId, actor) => runtime.execute('finance.cit.year_input.set', input, { actor, orgId }))),
       explain: os.financeCitEstimate.explain.handler(({ context, input }) =>
         inFinance(context, async (orgId, actor) => {
           const { lang, ...ask } = input;

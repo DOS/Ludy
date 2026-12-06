@@ -13,9 +13,10 @@ export type CitEstimateQuarter = z.infer<typeof zCitEstimateQuarter>;
 export const zFinanceCitEstimateInput = z.object({ quarter: zCitEstimateQuarter, legalEntityId: zId.optional() });
 export type FinanceCitEstimateInput = z.infer<typeof zFinanceCitEstimateInput>;
 
-// Why this rate was used. exempt (from the 2026 period): the prior year's revenue is known and is up to 1 billion dong, so no CIT is estimated (Nghị định 320/2025/NĐ-CP Điều 4 khoản 15.3). reduced_15 and reduced_17: the prior year's revenue is known and falls in the band. standard_over_ceiling: it is known and above the top band. standard_unknown_revenue: Ludy does not know it (the books do not
+// Why this rate was used. standard_related_company: the person says the company is a subsidiary or related company of an enterprise that does not qualify, so it pays the standard rate whatever its revenue and gets no
+// exemption (Nghị định 320/2025/NĐ-CP Điều 11 khoản 4 điểm c; Điều 4 khoản 15.3 điểm d). exempt (from the 2026 period): the prior year's revenue is known and is up to 1 billion dong, so no CIT is estimated (Nghị định 320/2025/NĐ-CP Điều 4 khoản 15.3). reduced_15 and reduced_17: the prior year's revenue is known and falls in the band. standard_over_ceiling: it is known and above the top band. standard_unknown_revenue: Ludy does not know it (the books do not
 // cover the whole prior year), so the standard rate is used and the worksheet says so.
-export const CIT_RATE_BASES = ['exempt', 'reduced_15', 'reduced_17', 'standard_over_ceiling', 'standard_unknown_revenue'] as const;
+export const CIT_RATE_BASES = ['exempt', 'standard_related_company', 'reduced_15', 'reduced_17', 'standard_over_ceiling', 'standard_unknown_revenue'] as const;
 export const zCitRateBasis = z.enum(CIT_RATE_BASES);
 export type CitRateBasis = z.infer<typeof zCitRateBasis>;
 
@@ -27,6 +28,42 @@ export type CitNotCounted = z.infer<typeof zCitNotCounted>;
 
 // The first tax period the dated rate table covers (Luật 67/2025/QH15 applies from the 2025 period); an earlier quarter is refused.
 export const CIT_RATE_FIRST_YEAR = 2025;
+
+// Where the revenue that decides the rate came from: the books (accounts 511, 521, 515 and 711 of the prior year), the revenue of the filed return a person entered, or the revenue a person expects in the first period
+// of a company set up in the year (Nghị định 320/2025/NĐ-CP Điều 11 khoản 4 điểm b).
+export const CIT_REVENUE_SOURCES = ['books', 'filed_return', 'expected'] as const;
+export const zCitRevenueSource = z.enum(CIT_REVENUE_SOURCES);
+export type CitRevenueSource = z.infer<typeof zCitRevenueSource>;
+
+// What a person told Ludy about one tax year of one entity (the table ludy_finance.cit_year_input): all of it optional, so an entity with no row reads as nothing known and no related-company flag.
+export const zCitYearInputView = z.object({
+  // The day the company was set up, only in the year it names.
+  foundedOn: zLocalDate.nullable(),
+  // The revenue of THIS year as its filed return shows it (it decides the next year's rate).
+  filedRevenue: zMoney.nullable(),
+  // The revenue the company expects in THIS year, for one set up in it.
+  expectedRevenue: zMoney.nullable(),
+  relatedCompany: z.boolean(),
+});
+export type CitYearInputView = z.infer<typeof zCitYearInputView>;
+
+// Sets the facts of one tax year of one entity (finance.cit.year_input.set): every field is written as sent (null clears). The founding date must fall in `year`, not in the future; the revenues are whole dong.
+export const zCitYearInputRevenue = z.string().regex(/^\d{1,15}$/, 'whole amount in dong');
+export const zCitYearInputSet = z
+  .object({
+    year: z.number().int().min(CIT_RATE_FIRST_YEAR).max(2100),
+    legalEntityId: zId.optional(),
+    foundedOn: zLocalDate.nullable(),
+    filedRevenue: zCitYearInputRevenue.nullable(),
+    expectedRevenue: zCitYearInputRevenue.nullable(),
+    relatedCompany: z.boolean(),
+  })
+  .superRefine((input, ctx) => {
+    if (input.foundedOn !== null && Number(input.foundedOn.slice(0, 4)) !== input.year) ctx.addIssue({ code: 'custom', path: ['foundedOn'], message: 'the founding date is in the year it is entered for' });
+  });
+export type CitYearInputSet = z.infer<typeof zCitYearInputSet>;
+export const zCitYearInputSaved = z.object({ year: z.number().int(), legalEntityId: zId });
+export type CitYearInputSaved = z.infer<typeof zCitYearInputSaved>;
 
 export const zFinanceCitEstimate = z.object({
   quarter: zCitEstimateQuarter,
@@ -53,7 +90,12 @@ export const zFinanceCitEstimate = z.object({
     // The prior year's revenue that decides the rate when the basis needs it, null when Ludy does not know it: the sales revenue net of its deductions plus the financial and other income (accounts 511 less 521, 515 and 711 of
     // the year before, closing entries left out; Nghị định 320/2025/NĐ-CP Điều 11 khoản 4).
     priorYearRevenue: zMoney.nullable(),
-    // The parts of that revenue (null with it): 511 sales, 521 deductions as a positive amount subtracted, 515 financial income and 711 other income.
+    // Where it came from (null with it) and, for a prior year of fewer than 12 months, the months the company actually operated (the start month counted in full) and the revenue before it was scaled to 12 months;
+    // for a first period the revenue is the one a person expects for the year, not the prior year's.
+    revenueSource: zCitRevenueSource.nullable(),
+    scaledMonths: z.number().int().min(1).max(11).nullable(),
+    unscaledRevenue: zMoney.nullable(),
+    // The parts of that revenue when the books gave it (null otherwise): 511 sales, 521 deductions as a positive amount subtracted, 515 financial income and 711 other income.
     priorYearParts: z.object({ sales: zMoney, deductions: zMoney, financial: zMoney, other: zMoney }).nullable(),
     // The legal source of the row that gave the rate, as printed in the rate table.
     source: z.string(),
@@ -69,6 +111,8 @@ export const zFinanceCitEstimate = z.object({
   // entries that still stand: an entry a reversal undid (whatever the reversal's date) is not an accrual. The card offers that entry for the fourth quarter of a year that has ended, when this is above 0; for any other quarter it is only this arithmetic.
   toBook: zMoney,
   notCounted: z.array(zCitNotCounted),
+  // What a person entered for this year and for the year before (nothing known when there is no row): the card edits them.
+  inputs: z.object({ thisYear: zCitYearInputView, priorYear: zCitYearInputView }),
 });
 export type FinanceCitEstimate = z.infer<typeof zFinanceCitEstimate>;
 

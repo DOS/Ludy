@@ -15,7 +15,7 @@
 // Điều 11 khoản 4 điểm c that a subsidiary or related company of an enterprise that does not qualify gets no reduced rate, and the income Điều 23 khoản 9 leaves out of the 15%, 17% and exempt rates (capital and real estate
 // transfers, work abroad, oil and gas and the like). Amounts are decimal strings through decimal.js; the estimate is rounded to the dong, half up
 // (the same rule as the reduced-rate appendix of #6647; the form fixes none, and the rounding is on the accountant's list on #61).
-import type { CitRateBasis } from '@ludy/kernel-contract';
+import type { CitRateBasis, CitRevenueSource } from '@ludy/kernel-contract';
 import { Decimal, money, sum, toMoney, type DecimalValue, type Money } from '@ludy/l10n-vn';
 
 export interface CitRateBand {
@@ -115,9 +115,85 @@ export function revenueBase(rows: readonly AccountBalance[]): RevenueBase {
   return { sales, deductions, financial, other, total: toMoney(money(sales).minus(money(deductions)).plus(money(financial)).plus(money(other))) };
 }
 
+// The months a company set up on a date operated in that year, the start month counted in full (Nghị định 320/2025/NĐ-CP Điều 11 khoản 4 điểm a: "số tháng thực tế hoạt động"): 12 for a company set up in January,
+// 1 for one set up in December.
+export const monthsOperating = (foundedOn: string): number => 13 - Number(foundedOn.slice(5, 7));
+
+// A revenue earned in a period of fewer than 12 months, scaled to 12: divided by the months actually operated and multiplied by 12, rounded to the dong half up.
+export const scaleToTwelveMonths = (revenue: string, months: number): string => toMoney(money(revenue).times(12).dividedBy(months).toDecimalPlaces(0, Decimal.ROUND_HALF_UP));
+
 // Does the ledger know the prior year's revenue? Only when the entity's books begin on or before the prior year's first day, so the whole year is in them. A company that began later is estimated at the standard
 // rate, and the worksheet says so, rather than guessing a scaling to 12 months from the first entry.
 export const priorYearKnown = (booksStart: string | null, year: number): boolean => booksStart !== null && booksStart <= `${year - 1}-01-01`;
+
+// Whether the books hold the whole of the prior year's activity: they begin on or before the first day of the prior year, or, for a company a person says was set up in it, in the month it was set up or before (nothing
+// earlier exists to be missing, and the start month is counted in full, as in the months of the scaling). Without a founding date this is priorYearKnown.
+export const booksCoverPriorYear = (booksStart: string | null, year: number, priorFoundedOn: string | null): boolean =>
+  priorFoundedOn === null ? priorYearKnown(booksStart, year) : booksStart !== null && booksStart.slice(0, 7) <= priorFoundedOn.slice(0, 7);
+
+export interface CitRateFacts {
+  year: number;
+  // The company is a subsidiary or related company of an enterprise that does not qualify (the person's say): standard rate, no exemption.
+  relatedCompany: boolean;
+  // Set up in this tax year (a founding date in this year's row): a first period, whose rate rests on the revenue a person expects.
+  firstPeriod: boolean;
+  expectedRevenue: string | null;
+  // Set up in the prior year (a founding date in the prior year's row): its revenue is for fewer than 12 months.
+  priorFoundedOn: string | null;
+  // The revenue of the prior year's filed return, when a person entered it.
+  filedRevenue: string | null;
+  // The prior year's revenue base from the books, null when the books do not hold the whole prior year.
+  booksRevenue: string | null;
+}
+
+export interface CitRateDecision extends CitRate {
+  // The revenue that decided the band (scaled to 12 months when the prior year was shorter), null when none is known.
+  revenue: string | null;
+  revenueSource: CitRevenueSource | null;
+  // The months actually operated and the revenue before scaling, for a prior year of fewer than 12 months.
+  scaledMonths: number | null;
+  unscaledRevenue: string | null;
+}
+
+// The rate of a tax period from what is known. A related company pays the standard rate and gets no exemption. A first period rests on the revenue a person expects (none known: the standard rate, as for an unknown prior
+// year). Otherwise the prior year's revenue decides: the filed return's when a person entered it, else the books' when they hold the whole year, else not known; a prior year of fewer than 12 months (a founding date in
+// it) is scaled to 12 months first. The band edges and the sources are the table's.
+export function decideCitRate(facts: CitRateFacts): CitRateDecision | null {
+  const row = citRateRow(facts.year);
+  if (row === null) return null;
+  const none = { revenue: null, revenueSource: null, scaledMonths: null, unscaledRevenue: null };
+  if (facts.relatedCompany) {
+    const exemption = row.bands.some((b) => b.basis === 'exempt') ? `; ${CIT_DECREE_320} Điều 4 khoản 15.3 điểm d` : '';
+    return { percent: row.standard.percent, basis: 'standard_related_company', source: `${CIT_DECREE_320} Điều 11 khoản 4 điểm c${exemption}`, ...none };
+  }
+  let revenue: string | null = null;
+  let revenueSource: CitRevenueSource | null = null;
+  let scaledMonths: number | null = null;
+  let unscaledRevenue: string | null = null;
+  if (facts.firstPeriod) {
+    if (facts.expectedRevenue !== null) {
+      revenue = facts.expectedRevenue;
+      revenueSource = 'expected';
+    }
+  } else {
+    if (facts.filedRevenue !== null) {
+      revenue = facts.filedRevenue;
+      revenueSource = 'filed_return';
+    } else if (facts.booksRevenue !== null) {
+      revenue = facts.booksRevenue;
+      revenueSource = 'books';
+    }
+    const months = facts.priorFoundedOn === null ? 12 : monthsOperating(facts.priorFoundedOn);
+    if (revenue !== null && months < 12) {
+      unscaledRevenue = toMoney(money(revenue));
+      scaledMonths = months;
+      revenue = scaleToTwelveMonths(revenue, months);
+    }
+  }
+  const rate = citRateFor(facts.year, revenue);
+  if (rate === null) return null;
+  return { ...rate, revenue: revenue === null ? null : toMoney(money(revenue)), revenueSource, scaledMonths, unscaledRevenue };
+}
 
 // CIT on a profit at a rate in percent: 0 when the profit is not above 0, else rounded to the dong, half up.
 export const citOn = (profit: string, percent: string): Money => {
