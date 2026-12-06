@@ -7,10 +7,11 @@ import { renderToString } from 'react-dom/server';
 import { IntlProvider } from 'use-intl';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
+const check = vi.hoisted(() => ({ current: undefined as undefined | { period: string; filed: boolean; offset: string; inputAfter: string; carriedOut: string | null; differs: boolean } }));
 const mutation = vi.hoisted(() => ({ current: { mutate: () => undefined, isPending: false, error: null as unknown, data: undefined as undefined | { proposalId: string } } }));
 
 vi.mock('../src/lib/api.ts', () => ({
-  orpc: { inbox: { request: { mutationOptions: () => ({}) } } },
+  orpc: { inbox: { request: { mutationOptions: () => ({}) } }, vat: { offsetCheck: { queryOptions: () => ({ queryKey: ['offset-check'], queryFn: () => Promise.resolve(null) }) } } },
   client: {},
   queryClient: { invalidateQueries: () => Promise.resolve() },
   apiFetch: () => undefined,
@@ -18,7 +19,7 @@ vi.mock('../src/lib/api.ts', () => ({
   errorMessage: (error: unknown) => String((error as { message?: string } | null)?.message ?? error),
 }));
 vi.mock('@tanstack/react-query', () => ({
-  useQuery: () => ({ data: undefined }),
+  useQuery: () => ({ data: check.current }),
   useMutation: () => mutation.current,
   useInfiniteQuery: () => ({ data: undefined }),
 }));
@@ -44,6 +45,7 @@ async function render(locale: 'vi' | 'en'): Promise<string> {
 }
 
 beforeEach(() => {
+  check.current = undefined;
   mutation.current = { mutate: () => undefined, isPending: false, error: null, data: undefined };
 });
 
@@ -60,6 +62,32 @@ describe("Ly's offer to offset the VAT of a filed period", () => {
     expect(vi).toContain('Nợ TK 3331 / Có TK 133');
     expect(vi).toContain('không có gì tự ghi sổ');
     expect(vi).toContain('Tạo đề xuất bù trừ');
+  });
+
+  it('sets what 133 holds after the offset beside the return\'s [43] and warns when they differ', async () => {
+    check.current = { period: '2026-09', filed: true, offset: '550000', inputAfter: '150000', carriedOut: '0', differs: true };
+    const en = await render('en');
+    expect(en).toContain('data-testid="vat-offset-check" data-differs="true"');
+    expect(en).toContain('After the offset, account 133 holds');
+    expect(en).toMatch(/150[.,]000/);
+    expect(en).toContain('These two figures differ');
+    expect(en).toContain('role="status"');
+    const vi = await render('vi');
+    expect(vi).toContain('Sau bù trừ, TK 133 còn');
+    expect(vi).toContain('Hai số này khác nhau');
+  });
+
+  it('shows the two figures without a warning when they agree, and nothing while the check has not come or the return is not filed', async () => {
+    check.current = { period: '2026-09', filed: true, offset: '0', inputAfter: '0', carriedOut: '0', differs: false };
+    const same = await render('en');
+    expect(same).toContain('data-testid="vat-offset-check" data-differs="false"');
+    expect(same).not.toContain('These two figures differ');
+    check.current = { period: '2026-09', filed: false, offset: '0', inputAfter: '0', carriedOut: null, differs: false };
+    expect(await render('en')).not.toContain('vat-offset-check');
+    check.current = undefined;
+    const none = await render('vi');
+    expect(none).not.toContain('vat-offset-check');
+    expect(none).toContain('data-testid="vat-offset-propose"');
   });
 
   it("shows the server's refusal and keeps the offer", async () => {

@@ -14457,6 +14457,10 @@ export const vi = {
       title: 'Đồng nghiệp AI {finance} đề xuất bù trừ thuế GTGT kỳ {period}',
       intro: 'Tạo một phiếu kế toán ngày cuối kỳ: Nợ TK 3331 / Có TK 133 theo số nhỏ hơn của hai số dư tại cuối kỳ. Tờ khai kỳ này đã đánh dấu đã nộp. Bạn kiểm tra và duyệt trong Hộp duyệt, không có gì tự ghi sổ.',
       submit: 'Tạo đề xuất bù trừ',
+      check: {
+        line: 'Sau bù trừ, TK 133 còn {after}; chỉ tiêu [43] của tờ khai đã nộp là {carried}.',
+        differs: 'Hai số này khác nhau. Số bù trừ lấy theo số dư sổ cái, không theo chỉ tiêu [25] của tờ khai; hãy kiểm tra với kế toán trước khi duyệt.',
+      },
       created: 'Đã tạo đề xuất bù trừ thuế GTGT kỳ {period}.',
       view: 'Xem trong Hộp duyệt',
     },
@@ -24658,6 +24662,7 @@ export const vi = {
       VAT_OFFSET_ZERO: 'Tại cuối kỳ này, tài khoản 133 hoặc 3331 không có số dư để bù trừ.',
       VAT_OFFSET_EXISTS: 'Đã có bút toán bù trừ thuế GTGT của kỳ này chưa đảo. Hãy đảo bút toán đó trước khi lập lại.',
       VAT_OFFSET_LATER_EXISTS: 'Đã có bút toán bù trừ thuế GTGT của một kỳ sau chưa đảo. Hãy đảo bút toán đó trước khi bù trừ kỳ này.',
+      VAT_OFFSET_KEY_RESERVED: 'Nhãn [vat-offset:kỳ] chỉ do đề xuất bù trừ thuế GTGT tạo ra. Hãy dùng đề xuất đó thay vì tự gõ nhãn.',
       VAT_OFFSET_PENDING: 'Đã có đề xuất bù trừ thuế GTGT của kỳ này đang chờ duyệt. Hãy duyệt hoặc từ chối đề xuất đó trước.',
       VAT_OFFSET_STALE: 'Số dư 133 và 3331 cuối kỳ đã thay đổi từ khi lập đề xuất; hãy từ chối đề xuất này và lập lại.',
       ASSET_ACCOUNTS: 'Tài khoản không đúng loại: tài sản cố định ghi vào 211 hoặc 213 và hao mòn 214, chi phí trả trước ghi vào 242; chi phí là 154, loại 6 hoặc loại 8',

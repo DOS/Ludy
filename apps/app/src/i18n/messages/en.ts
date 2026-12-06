@@ -14458,6 +14458,10 @@ export const en = {
       title: '{finance}, your AI coworker, proposes offsetting the VAT of {period}',
       intro: 'Creates one general journal voucher dated the last day of the period: Dr 3331 / Cr 133 for the smaller of the two balances at the end of the period. The return of this period is marked as filed. Review and approve it in the Inbox; nothing posts on its own.',
       submit: 'Propose the offset',
+      check: {
+        line: 'After the offset, account 133 holds {after}; the filed return carries out {carried} at [43].',
+        differs: 'These two figures differ. The offset follows the ledger balances, not the return\'s [25]; check with your accountant before approving.',
+      },
       created: 'Created a proposal to offset the VAT of {period}.',
       view: 'View in Inbox',
     },
@@ -24654,6 +24658,7 @@ export const en = {
       VAT_OFFSET_ZERO: 'At the end of this period account 133 or 3331 has no balance to offset.',
       VAT_OFFSET_EXISTS: 'An offset entry for the VAT of this period already stands and has not been reversed. Reverse it before proposing again.',
       VAT_OFFSET_LATER_EXISTS: 'An offset entry for the VAT of a later period already stands and has not been reversed. Reverse it before offsetting this period.',
+      VAT_OFFSET_KEY_RESERVED: 'The [vat-offset:period] tag is made only by the VAT offset proposal. Use that proposal instead of typing the tag.',
       VAT_OFFSET_PENDING: 'A proposal to offset the VAT of this period is waiting for approval. Approve or reject it first.',
       VAT_OFFSET_STALE: 'The balances of 133 and 3331 at the end of the period changed after the proposal was created; reject this proposal and propose it again.',
       ASSET_ACCOUNTS: 'The accounts do not fit: a fixed asset uses 211 or 213 with accumulated depreciation on 214, a prepaid cost uses 242; the expense is 154, class 6 or class 8.',

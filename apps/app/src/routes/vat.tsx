@@ -119,6 +119,7 @@ export function InvoiceTable({ invoices, partyLabel }: { invoices: Invoice[]; pa
 
 type VatReport = Awaited<ReturnType<typeof client.vat.period>>;
 type VatLedgerTie = Awaited<ReturnType<typeof client.vat.ledgerTie>>;
+type VatOffsetCheck = Awaited<ReturnType<typeof client.vat.offsetCheck>>;
 type PaymentCheck = VatReport['paymentChecks']['items'][number];
 
 // The coworker's sentence on the late sales of the working (#3540): each late invoice and the period of its sale. The template is built from the lists below with no model, so it shows
@@ -683,7 +684,10 @@ export function LedgerTie({ period, tie, slug }: { period: VatReport['period']; 
 // sent) and refuses a second one for the period; a person approves it in the Inbox, so nothing posts from here. No model is called: the offer is the button.
 export function VatOffsetPanel({ slug, period, legalEntityId }: { slug: string; period: string; legalEntityId: string | undefined }) {
   const t = useTranslations('vat.offset');
+  const f = useFormat();
   const [idempotencyKey] = useState(() => crypto.randomUUID());
+  // What the offset leaves on 133 beside the filed return's [43] (#6838): read only, a difference is a warning and changes nothing.
+  const check = useQuery({ ...orpc.vat.offsetCheck.queryOptions({ input: { period, legalEntityId } }), retry: false }).data as VatOffsetCheck | undefined;
   const request = useMutation(orpc.inbox.request.mutationOptions({ onSettled: () => void queryClient.invalidateQueries() }));
   if (request.data) {
     return (
@@ -713,6 +717,16 @@ export function VatOffsetPanel({ slug, period, legalEntityId }: { slug: string; 
     >
       <p className="text-sm font-medium text-foreground">{t('title', { period })}</p>
       <p className="text-xs text-subtle-foreground">{t('intro')}</p>
+      {check?.filed && check.carriedOut !== null && (
+        <div data-testid="vat-offset-check" data-differs={check.differs ? 'true' : 'false'} className="space-y-1 text-xs">
+          <p className="text-muted-foreground">{t('check.line', { after: f.money(check.inputAfter), carried: f.money(check.carriedOut) })}</p>
+          {check.differs && (
+            <p role="status" className="text-warning">
+              {t('check.differs')}
+            </p>
+          )}
+        </div>
+      )}
       {request.error && <ErrorText>{errorMessage(request.error)}</ErrorText>}
       <Button loading={request.isPending} type="submit" disabled={request.isPending} className="min-h-11">
         {t('submit')}

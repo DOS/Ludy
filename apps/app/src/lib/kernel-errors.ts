@@ -1745,6 +1745,7 @@ export const KERNEL_ERROR_CODES = [
   'VAT_OFFSET_LATER_EXISTS',
   'VAT_OFFSET_PENDING',
   'VAT_OFFSET_STALE',
+  'VAT_OFFSET_KEY_RESERVED',
   // Fixed assets, prepaid costs and their monthly depreciation (#919).
   'ASSET_ACCOUNTS',
   'SOURCE_MISMATCH',
