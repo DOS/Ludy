@@ -14,7 +14,7 @@ import { useFormat } from '../i18n/provider.tsx';
 import { errorMessage, orpc } from '../lib/api.ts';
 import { balanceSide } from '../lib/ledger.ts';
 import { useChosenEntity } from './entity-switcher.tsx';
-import { ErrorText, Spinner } from './ui.tsx';
+import { ErrorText, RowsSkeleton } from './ui.tsx';
 
 function defaultYearRange(): { fromDate: string; asOfDate: string } {
   const now = new Date();
@@ -169,8 +169,8 @@ export function PartyBalanceConfirmationDialog({
           {invalidRange && <ErrorText>{t('invalidDateRange')}</ErrorText>}
           {load.error && <ErrorText>{errorMessage(load.error)}</ErrorText>}
           {load.isPending && (
-            <div className="flex items-center justify-center py-8 print:hidden">
-              <Spinner />
+            <div className="py-4 print:hidden">
+              <RowsSkeleton rows={5} />
             </div>
           )}
 
