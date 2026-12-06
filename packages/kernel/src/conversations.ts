@@ -31,6 +31,9 @@ import {
   conversationRules,
   zConversationAssign,
   zConversationAutoDraftSet,
+  zConversationAwayReplyApprove,
+  zConversationAwayReplySet,
+  type ConversationAwayReply,
   zConversationAttachmentGet,
   zConversationAttachmentRecord,
   zConversationAttachmentRequest,
@@ -155,6 +158,7 @@ import type { MemberRole } from '@ludy/db';
 import { DomainError, conversationKey, defineCommand, defineQuery, newConversationBlobId, type CommandContext, type CommandDef, type QueryContext } from '@ludy/kernel-runtime';
 import { acquireAdvisoryXactLock, acquireChannelLocksForStoredRow, advisoryLockKey } from './advisory-lock.ts';
 import { parseBusinessAccounts } from './channels.ts';
+import { evaluateAwayReplyGate, formatAwayReplySetting, type AwayReplySettingRow } from './conversations-away-reply.ts';
 import { createMailMessage } from './mail.ts';
 import { notifyMembers, ownersAndAdmins } from './notifications.ts';
 
@@ -200,10 +204,11 @@ interface ConversationRow {
   reply_window_until: Date | null;
   resolved_at: Date | null;
   referral_ad_id: string | null;
+  away_reply_last_day: string | null;
 }
 const CONVERSATION_COLUMNS = [
   'id', 'channel_connection_id', 'kind', 'external_thread_id', 'external_post_id', 'identity_id', 'party_id', 'sender_unverified', 'status',
-  'assignee_user_id', 'last_seq', 'last_inbound_at', 'last_message_at', 'reply_window_until', 'resolved_at', 'referral_ad_id',
+  'assignee_user_id', 'last_seq', 'last_inbound_at', 'last_message_at', 'reply_window_until', 'resolved_at', 'referral_ad_id', 'away_reply_last_day',
 ] as const;
 
 // The thread, locked. A thread the caller may not read is not found (row-level security hides it).
@@ -2480,6 +2485,7 @@ async function ingestEvent(
   // person resolved the thread reopens it whatever the header says.
   const predatesResolution = inbound && event.kind !== 'email' && conversation.status === 'resolved' && conversation.resolved_at !== null && sentAt.getTime() <= conversation.resolved_at.getTime();
   const status = inbound ? (predatesResolution ? 'resolved' : 'new') : conversation.status === 'new' ? 'pending' : conversation.status;
+  const replyWindowUntil = lastInbound && windowHours !== null && event.kind === 'direct' ? new Date(lastInbound.getTime() + windowHours * HOUR_MS) : conversation.reply_window_until;
   await ctx.trx
     .updateTable('ludy_kernel.conversation')
     .set({
@@ -2487,7 +2493,7 @@ async function ingestEvent(
       last_message_at: newest,
       last_inbound_at: lastInbound,
       // Only direct-message threads have a platform reply window (24h/7d on Messenger, 48h on Zalo OA); public comment threads do not.
-      reply_window_until: lastInbound && windowHours !== null && event.kind === 'direct' ? new Date(lastInbound.getTime() + windowHours * HOUR_MS) : conversation.reply_window_until,
+      reply_window_until: replyWindowUntil,
       status,
       // A thread that stays resolved (the org's own message seen from the platform) keeps who resolved it and when.
       ...(status === 'resolved' ? {} : { resolved_at: null, resolved_by: null }),
@@ -2496,13 +2502,68 @@ async function ingestEvent(
     .where('org_id', '=', ctx.orgId)
     .where('id', '=', conversation.id)
     .execute();
+  let finalSeq = seq;
+  if (inbound && event.kind === 'direct' && status === 'new') {
+    const awaySetting = await awayReplySettingOf(ctx);
+    const decision = evaluateAwayReplyGate({
+      setting: awaySetting,
+      provider,
+      conversationKind: event.kind,
+      direction: event.direction,
+      fromBot: event.fromBot === true,
+      removed: event.removed === true,
+      edited: event.edited === true,
+      hiddenOnly: event.hiddenOnly === true,
+      predatesResolution,
+      replyWindowClosed: isReplyWindowClosed(provider, event.kind, conversation.external_thread_id, replyWindowUntil, lastInbound, ctx.now.getTime()),
+      replyWindowUntil,
+      awayReplyLastDay: conversation.away_reply_last_day,
+      now: ctx.now,
+    });
+    if (decision.send) {
+      finalSeq = seq + 1;
+      const autoReply = await ctx.trx
+        .insertInto('ludy_kernel.conversation_message')
+        .values({
+          org_id: ctx.orgId,
+          conversation_id: conversation.id,
+          channel_connection_id: connectionId,
+          kind: event.kind,
+          seq: finalSeq,
+          direction: 'out',
+          sent_at: ctx.now,
+          received_at: ctx.now,
+          author_kind: 'system',
+          body: decision.text,
+          send_state: 'queued',
+          send_attempt: 1,
+          tainted: false,
+          is_auto_reply: true,
+        })
+        .returning('id')
+        .executeTakeFirstOrThrow();
+      // Keep status as 'new' so a human and Dy still see the customer's message as unanswered.
+      await ctx.trx
+        .updateTable('ludy_kernel.conversation')
+        .set({
+          last_seq: finalSeq,
+          last_message_at: ctx.now,
+          away_reply_last_day: decision.vnDay,
+          updated_at: ctx.now,
+        })
+        .where('org_id', '=', ctx.orgId)
+        .where('id', '=', conversation.id)
+        .execute();
+      await ctx.emit(REPLY_QUEUED, { conversationId: conversation.id, messageId: autoReply.id, connectionId });
+    }
+  }
   await foldThreadsOpenedByMessage(ctx, connectionId, provider, event, conversation.id);
   // A thread that is New now and was not before (a first message, or a customer writing again after it was answered or resolved) is told to the
   // members who can answer it (CV3).
   // Not for a message the platform dated more than a day ago: an old thread brought in by a history read or a reconcile is not news, and a burst of
   // them would be a notice for each reader.
   if (inbound && status === 'new' && (conversation.status !== 'new' || conversation.last_seq === 0) && (event.kind === 'email' || sentAt.getTime() > ctx.now.getTime() - NEW_NOTICE_AGE_MS)) {
-    await routeNewConversation(ctx, conversation.id, conversation.assignee_user_id, seq);
+    await routeNewConversation(ctx, conversation.id, conversation.assignee_user_id, finalSeq);
   }
   return 'stored';
 }
@@ -6872,6 +6933,138 @@ export const conversationAutoDraftSet = defineCommand({
   },
 });
 
+const AWAY_REPLY_SETTING_COLUMNS = [
+  'away_reply_enabled',
+  'away_reply_text',
+  'away_reply_approved_at',
+  'away_reply_approved_by',
+  'away_reply_timezone',
+  'away_reply_work_days',
+  'away_reply_start_minute',
+  'away_reply_end_minute',
+  'away_reply_channels',
+] as const;
+
+const awayReplySettingOf = async (ctx: Pick<CommandContext, 'trx' | 'orgId'> | Pick<QueryContext, 'trx' | 'orgId'>): Promise<ConversationAwayReply> => {
+  const row = await ctx.trx
+    .selectFrom('ludy_kernel.conversation_setting')
+    .select(AWAY_REPLY_SETTING_COLUMNS)
+    .where('org_id', '=', ctx.orgId)
+    .executeTakeFirst();
+  return formatAwayReplySetting(row as AwayReplySettingRow | undefined);
+};
+
+// Fixed away auto-reply settings (#6830, owner decision 2026-12-06):
+// every member may read the current rule; only owners and admins may edit or approve it.
+export const conversationAwayReply = defineQuery({
+  name: 'kernel.conversation.away_reply',
+  input: z.strictObject({}),
+  access: ALL,
+  handler: async (ctx): Promise<ConversationAwayReply> => awayReplySettingOf(ctx),
+});
+
+export const conversationAwayReplySet = defineCommand({
+  name: 'kernel.conversation.away_reply_set',
+  input: zConversationAwayReplySet,
+  risk: 'R2',
+  sideEffect: 'internal',
+  access: ADMINS,
+  handler: async (ctx, input): Promise<ConversationAwayReply> => {
+    const me = requireUser(ctx);
+    const existing = await ctx.trx
+      .selectFrom('ludy_kernel.conversation_setting')
+      .select(AWAY_REPLY_SETTING_COLUMNS)
+      .where('org_id', '=', ctx.orgId)
+      .forUpdate()
+      .executeTakeFirst();
+    const textChanged = (existing?.away_reply_text ?? null) !== input.text;
+    const keepApproval = !textChanged && input.text !== null && existing?.away_reply_approved_at !== null && existing?.away_reply_approved_by !== null;
+    const approvedAt = keepApproval ? existing.away_reply_approved_at : null;
+    const approvedBy = keepApproval ? existing.away_reply_approved_by : null;
+    const saved = await ctx.trx
+      .insertInto('ludy_kernel.conversation_setting')
+      .values({
+        org_id: ctx.orgId,
+        away_reply_enabled: input.enabled,
+        away_reply_text: input.text,
+        away_reply_approved_at: approvedAt,
+        away_reply_approved_by: approvedBy,
+        away_reply_timezone: input.timezone,
+        away_reply_work_days: input.workDays,
+        away_reply_start_minute: input.startMinute,
+        away_reply_end_minute: input.endMinute,
+        away_reply_channels: input.channels,
+        set_by: me,
+      })
+      .onConflict((oc) =>
+        oc.column('org_id').doUpdateSet({
+          away_reply_enabled: input.enabled,
+          away_reply_text: input.text,
+          away_reply_approved_at: approvedAt,
+          away_reply_approved_by: approvedBy,
+          away_reply_timezone: input.timezone,
+          away_reply_work_days: input.workDays,
+          away_reply_start_minute: input.startMinute,
+          away_reply_end_minute: input.endMinute,
+          away_reply_channels: input.channels,
+          set_by: me,
+          updated_at: ctx.now,
+        }),
+      )
+      .returning(AWAY_REPLY_SETTING_COLUMNS)
+      .executeTakeFirstOrThrow();
+    const view = formatAwayReplySetting(saved as AwayReplySettingRow);
+    ctx.audit({
+      enabled: view.enabled,
+      text_changed: textChanged,
+      approved: view.approved,
+      timezone: view.timezone,
+      work_days: view.workDays,
+      start_minute: view.startMinute,
+      end_minute: view.endMinute,
+      channels: view.channels,
+    });
+    return view;
+  },
+});
+
+export const conversationAwayReplyApprove = defineCommand({
+  name: 'kernel.conversation.away_reply_approve',
+  input: zConversationAwayReplyApprove,
+  risk: 'R2',
+  sideEffect: 'internal',
+  access: ADMINS,
+  handler: async (ctx, input): Promise<ConversationAwayReply> => {
+    const me = requireUser(ctx);
+    const existing = await ctx.trx
+      .selectFrom('ludy_kernel.conversation_setting')
+      .select(AWAY_REPLY_SETTING_COLUMNS)
+      .where('org_id', '=', ctx.orgId)
+      .forUpdate()
+      .executeTakeFirst();
+    if (!existing?.away_reply_text) {
+      throw new DomainError('AWAY_REPLY_TEXT_REQUIRED', 409, 'Hãy lưu nội dung tin nhắn tự động trước khi duyệt');
+    }
+    if (existing.away_reply_text !== input.text) {
+      throw new DomainError('AWAY_REPLY_TEXT_CHANGED', 409, 'Nội dung tin nhắn tự động vừa thay đổi, hãy tải lại rồi duyệt');
+    }
+    const saved = await ctx.trx
+      .updateTable('ludy_kernel.conversation_setting')
+      .set({
+        away_reply_approved_at: ctx.now,
+        away_reply_approved_by: me,
+        set_by: me,
+        updated_at: ctx.now,
+      })
+      .where('org_id', '=', ctx.orgId)
+      .returning(AWAY_REPLY_SETTING_COLUMNS)
+      .executeTakeFirstOrThrow();
+    const view = formatAwayReplySetting(saved as AwayReplySettingRow);
+    ctx.audit({ approved: true, text_length: input.text.length });
+    return view;
+  },
+});
+
 // The opt-in and the day's quota units of the org's YouTube connections (#3134, #3149), for the Channels screen:
 // what Ludy counted for each connection and for the org as a whole (the project's own total is Google's).
 // A period that ended reads as zero. Access matches kernel.channel.list and social.channel.waiting (access: ALL,
@@ -6973,7 +7166,9 @@ async function openDraft(ctx: CommandContext, conversation: ConversationRow, sou
     .select(['direction', 'platform_removed_at'])
     .where('org_id', '=', ctx.orgId)
     .where('conversation_id', '=', conversation.id)
-    .where('seq', '=', conversation.last_seq)
+    .where('is_auto_reply', '=', false)
+    .orderBy('seq', 'desc')
+    .limit(1)
     .executeTakeFirst();
   if (!last || last.direction !== 'in' || last.platform_removed_at) throw new DomainError('DRAFT_NOT_NEEDED', 409, 'Chưa có tin nhắn mới của khách để soạn câu trả lời');
   // A draft nobody can send is not made: the channel does not take replies here, or the platform's reply window has closed.
@@ -7224,6 +7419,8 @@ export function buildConversationCommands(options: ConversationQuotaOptions = {}
     conversationSavedReplyUpdate,
     conversationSavedReplyDelete,
     conversationAutoDraftSet,
+    conversationAwayReplySet,
+    conversationAwayReplyApprove,
     conversationYoutubeCommentsSet,
     conversationDraftRequest,
     conversationDraftEnqueue,
@@ -7254,6 +7451,7 @@ export function buildConversationQueries(options: ConversationQuotaOptions & { n
     conversationAttachmentGet,
     conversationSavedReplyList,
     conversationAutoDraft,
+    conversationAwayReply,
     youtubeComments,
     conversationDraftSource,
   ];

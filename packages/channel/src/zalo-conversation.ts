@@ -78,9 +78,9 @@ const OA_PLACEHOLDER = '[Trang đã gửi một tệp đính kèm]';
 interface ZaloEvent {
   event_name?: unknown;
   timestamp?: unknown;
-  sender?: { id?: unknown };
+  sender?: { id?: unknown; is_bot?: unknown };
   recipient?: { id?: unknown };
-  message?: { msg_id?: unknown; text?: unknown; attachments?: unknown };
+  message?: { msg_id?: unknown; text?: unknown; attachments?: unknown; is_bot?: unknown };
 }
 
 // An id is a string, or a whole number a double holds exactly: a larger one was rounded by JSON.parse and would match no connection.
@@ -147,6 +147,7 @@ export function parseZaloNotice(body: Uint8Array): ConversationNotice {
   // The images of a customer's image message [S: attachments[].payload.url, type image]: https addresses only, a few at most. An address that
   // is not one, or an attachment of another shape, is left out and the message keeps its placeholder.
   const images = name === 'user_send_image' ? imagesOf(e.message?.attachments) : [];
+  const fromBot = fromCustomer && (e.sender?.is_bot === true || e.message?.is_bot === true);
   const event: InboundConversationEvent = {
     kind: 'direct',
     threadId: customer,
@@ -156,6 +157,7 @@ export function parseZaloNotice(body: Uint8Array): ConversationNotice {
     text: text === null ? placeholder : attachment ? `${text}\n${placeholder}`.slice(0, TEXT_MAX) : text,
     at,
     ...(images.length > 0 ? { attachments: images } : {}),
+    ...(fromBot ? { fromBot: true } : {}),
   };
   return { accountId: oa, events: [event] };
 }

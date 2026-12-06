@@ -39,6 +39,8 @@ export interface InboundConversationEvent {
   replyWindowHours?: number | undefined;
   // Meta Click-to-Message ad id from an inbound messaging referral (#6825): opaque validated id, inbound-only, never sent back to Meta.
   referralAdId?: string | undefined;
+  // Whether the platform marked this inbound sender/message as a bot or app (#6830): prevents away auto-reply loops.
+  fromBot?: boolean | undefined;
 }
 
 // A change in a business account's connection to a bot (Telegram Business, #3191), as the platform told it. The id is the platform's

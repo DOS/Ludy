@@ -183,6 +183,8 @@ export const zConversationEvent = z.strictObject({
   mailImageBytes: z.number().int().min(1).max(CONVERSATION_ATTACHMENTS_MAX * CONVERSATION_IMAGE_MAX_BYTES).optional(),
   // Meta Click-to-Message referral ad id (#6825): opaque validated id, inbound-only, never sent back to Meta.
   referralAdId: z.string().regex(REFERRAL_AD_ID).optional(),
+  // Whether the platform marked this inbound sender/message as a bot or app (#6830): prevents away auto-reply loops.
+  fromBot: z.boolean().optional(),
 });
 export type ConversationEvent = z.infer<typeof zConversationEvent>;
 
@@ -849,6 +851,78 @@ export type YoutubeCommentsStatus = z.infer<typeof zYoutubeCommentsStatus>;
 export const zConversationAutoDraft = z.strictObject({ autoDraft: z.boolean() });
 export const zConversationAutoDraftSet = z.strictObject({ autoDraft: z.boolean() });
 export type ConversationAutoDraft = z.infer<typeof zConversationAutoDraft>;
+
+// One fixed away message outside working hours (#6830, owner decision 2026-12-06):
+// Messenger (facebook_page) and Zalo OA (zalo_oa) only; WhatsApp is explicitly excluded.
+// Text is approved once by an owner/admin; any edit resets approval until explicitly re-approved.
+export const AWAY_REPLY_ALLOWED_CHANNELS = ['facebook_page', 'zalo_oa'] as const;
+export type AwayReplyChannel = (typeof AWAY_REPLY_ALLOWED_CHANNELS)[number];
+export const AWAY_REPLY_TEXT_MAX = 1000;
+export const AWAY_REPLY_DEFAULT_TIMEZONE = 'Asia/Ho_Chi_Minh';
+export const AWAY_REPLY_DEFAULT_WORK_DAYS = [1, 2, 3, 4, 5] as const;
+export const AWAY_REPLY_DEFAULT_START_MINUTE = 510; // 08:30
+export const AWAY_REPLY_DEFAULT_END_MINUTE = 1050; // 17:30
+
+export const zAwayReplyChannel = z.enum(AWAY_REPLY_ALLOWED_CHANNELS);
+const zAwayReplyTimezone = z
+  .string()
+  .trim()
+  .min(1)
+  .max(64)
+  .refine(noNul, 'NUL character')
+  .refine((tz) => {
+    try {
+      new Intl.DateTimeFormat('en-US', { timeZone: tz });
+      return true;
+    } catch {
+      return false;
+    }
+  }, 'Invalid IANA timezone');
+
+const zAwayReplyWorkDays = z
+  .array(z.number().int().min(1).max(7))
+  .max(7)
+  .transform((days) => [...new Set(days)].sort((a, b) => a - b));
+
+const zAwayReplyChannels = z
+  .array(zAwayReplyChannel)
+  .max(AWAY_REPLY_ALLOWED_CHANNELS.length)
+  .transform((channels) => [...new Set(channels)]);
+
+export const zConversationAwayReply = z.strictObject({
+  enabled: z.boolean(),
+  text: z.string().nullable(),
+  approved: z.boolean(),
+  approvedAt: z.string().nullable(),
+  approvedBy: zId.nullable(),
+  timezone: z.string(),
+  workDays: z.array(z.number().int().min(1).max(7)),
+  startMinute: z.number().int().min(0).max(1439),
+  endMinute: z.number().int().min(1).max(1440),
+  channels: z.array(zAwayReplyChannel),
+});
+export type ConversationAwayReply = z.infer<typeof zConversationAwayReply>;
+
+export const zConversationAwayReplySet = z
+  .strictObject({
+    enabled: z.boolean(),
+    text: z.string().trim().min(1).max(AWAY_REPLY_TEXT_MAX).refine(noNul, 'NUL character').nullable(),
+    timezone: zAwayReplyTimezone.default(AWAY_REPLY_DEFAULT_TIMEZONE),
+    workDays: zAwayReplyWorkDays.default([...AWAY_REPLY_DEFAULT_WORK_DAYS]),
+    startMinute: z.number().int().min(0).max(1439).default(AWAY_REPLY_DEFAULT_START_MINUTE),
+    endMinute: z.number().int().min(1).max(1440).default(AWAY_REPLY_DEFAULT_END_MINUTE),
+    channels: zAwayReplyChannels.default([...AWAY_REPLY_ALLOWED_CHANNELS]),
+  })
+  .refine((value) => value.endMinute > value.startMinute, {
+    message: 'endMinute must be greater than startMinute',
+    path: ['endMinute'],
+  });
+export type ConversationAwayReplySet = z.input<typeof zConversationAwayReplySet>;
+
+export const zConversationAwayReplyApprove = z.strictObject({
+  text: z.string().trim().min(1).max(AWAY_REPLY_TEXT_MAX).refine(noNul, 'NUL character'),
+});
+export type ConversationAwayReplyApprove = z.infer<typeof zConversationAwayReplyApprove>;
 
 // Saved replies: the org's own text for common answers. `keywords` are the words the reply answers, matched against the customer's text.
 export const zSavedReplyInput = z.strictObject({

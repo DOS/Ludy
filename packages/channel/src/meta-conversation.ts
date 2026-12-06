@@ -162,6 +162,7 @@ interface MessagingMessage {
   mid?: unknown;
   text?: unknown;
   is_echo?: unknown;
+  app_id?: unknown;
   is_deleted?: unknown;
   is_unsupported?: unknown;
   attachments?: MessagingAttachment[] | null;
@@ -169,7 +170,7 @@ interface MessagingMessage {
 }
 
 interface MessagingItem {
-  sender?: { id?: unknown } | null;
+  sender?: { id?: unknown; is_bot?: unknown } | null;
   recipient?: { id?: unknown } | null;
   timestamp?: unknown;
   message?: MessagingMessage | null;
@@ -315,6 +316,7 @@ function eventFromMessaging(pageId: string, entryTime: unknown, item: MessagingI
       ? CUSTOMER_IMAGE_PLACEHOLDER
       : DIRECT_CUSTOMER_ATTACHMENT_PLACEHOLDER;
   const referralAdId = !isEcho ? referralAdIdOf(item, msg) : undefined;
+  const fromBot = !isEcho && (item.sender?.is_bot === true || (msg.app_id !== undefined && msg.app_id !== null));
   return {
     kind: 'direct',
     threadId: customerId,
@@ -325,6 +327,7 @@ function eventFromMessaging(pageId: string, entryTime: unknown, item: MessagingI
     at,
     ...(images.length > 0 ? { attachments: images } : {}),
     ...(referralAdId ? { referralAdId } : {}),
+    ...(fromBot ? { fromBot: true } : {}),
   };
 }
 
