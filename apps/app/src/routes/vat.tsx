@@ -3,6 +3,7 @@ import { Link, useNavigate, useParams, useSearch } from '@tanstack/react-router'
 import { useState, type ReactNode } from 'react';
 import { useLocale, useTranslations } from 'use-intl';
 import { vatDueDate, vatLateFacts, vatLateKey, vatLateTemplate, type VAT_RATES, type VAT_WARNINGS, type VoucherCursor } from '@ludy/kernel-contract';
+import { Alert, AlertDescription } from '@ludy/ui/components/alert';
 import { Badge } from '@ludy/ui/components/badge';
 import { Button } from '@ludy/ui/components/button';
 import { NativeSelect, NativeSelectOption } from '@ludy/ui/components/native-select';
@@ -678,6 +679,48 @@ export function LedgerTie({ period, tie, slug }: { period: VatReport['period']; 
   );
 }
 
+// Ly's offer to offset the input VAT against the output VAT (#6766), shown once the period's return is marked filed. The server builds the voucher from the 133 and 3331 balances at the period's last day (no amount is
+// sent) and refuses a second one for the period; a person approves it in the Inbox, so nothing posts from here. No model is called: the offer is the button.
+export function VatOffsetPanel({ slug, period, legalEntityId }: { slug: string; period: string; legalEntityId: string | undefined }) {
+  const t = useTranslations('vat.offset');
+  const [idempotencyKey] = useState(() => crypto.randomUUID());
+  const request = useMutation(orpc.inbox.request.mutationOptions({ onSettled: () => void queryClient.invalidateQueries() }));
+  if (request.data) {
+    return (
+      <Alert data-testid="vat-offset-created">
+        <AlertDescription>
+          {t('created', { period })}{' '}
+          <Link to="/o/$slug/inbox/$id" params={{ slug, id: request.data.proposalId }} className="text-link underline">
+            {t('view')}
+          </Link>
+        </AlertDescription>
+      </Alert>
+    );
+  }
+  return (
+    <form
+      className="space-y-2 rounded-md border border-border bg-muted/30 p-3"
+      aria-label={t('title', { period })}
+      data-testid="vat-offset-propose"
+      onSubmit={(event) => {
+        event.preventDefault();
+        request.mutate({
+          command: 'finance.journal_voucher.record',
+          idempotencyKey,
+          input: { vatOffset: { period, ...(legalEntityId ? { legalEntityId } : {}) } },
+        });
+      }}
+    >
+      <p className="text-sm font-medium text-foreground">{t('title', { period })}</p>
+      <p className="text-xs text-subtle-foreground">{t('intro')}</p>
+      {request.error && <ErrorText>{errorMessage(request.error)}</ErrorText>}
+      <Button loading={request.isPending} type="submit" disabled={request.isPending} className="min-h-11">
+        {t('submit')}
+      </Button>
+    </form>
+  );
+}
+
 // The answer an owner opens this screen for (#3600), above the table: the period, the input and output VAT, what Ludy works out from them, the day the return is due, whether it is
 // filed, and the one action. Every figure is a decimal string from the report; the result is the form's own [35] - [25] - [22] and says it leaves [36] to [43] to the accountant.
 export function ResultStrip({
@@ -880,6 +923,7 @@ export function VatPage() {
           />
           <WorkingNote period={period} legalEntityId={entity.legalEntityId} ready={entity.ready} version={report.dataUpdatedAt} deduct={deduct} carryEdited={carried !== null && carried !== data.carryForward.amount} />
           <LedgerTie period={data.period} tie={ledgerTie.data} slug={slug} />
+          {data.filed && <VatOffsetPanel key={`${period}:${entity.legalEntityId ?? ''}`} slug={slug} period={data.period.period} legalEntityId={entity.legalEntityId ?? undefined} />}
           <CarryForward data={data} text={carriedText} onChange={(text) => setCarriedEdit(text === null ? null : { period, text })} />
           <section>
             <h2 className="mb-2 text-base font-semibold text-foreground">{t('indicatorsTitle')}</h2>
