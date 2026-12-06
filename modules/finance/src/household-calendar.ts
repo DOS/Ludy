@@ -29,7 +29,7 @@ export const householdTaxCalendar = defineQuery({
     const entity = await resolveLegalEntity(ctx, input.legalEntityId);
     const kind = await ctx.trx.selectFrom('ludy_kernel.legal_entity').select('kind').where('org_id', '=', ctx.orgId).where('id', '=', entity).executeTakeFirst();
     if (kind?.kind !== 'household') throw new DomainError('HOUSEHOLD_NOT_HOUSEHOLD', 422, 'Chỉ pháp nhân là hộ kinh doanh mới có lịch thuế hộ kinh doanh');
-    const today = vietnamToday(ctx.now);
+    const today = vietnamToday();
     const yearEnd = `${input.year}-12-31`;
     const opened = await ctx.trx
       .selectFrom('ludy_finance.household_profile')
