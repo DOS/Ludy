@@ -13,6 +13,7 @@ import {
   zLocalDate,
   zVatPeriod,
   zVatLedgerTie,
+  zVatOffsetCheck,
   zVatReport,
   zSalesNumberGaps,
   zInputVatCheckOutcome,
@@ -882,6 +883,8 @@ export const financeContractParts = {
     period: oc.input(z.object({ period: zVatPeriod, legalEntityId: zId.optional() })).output(zVatReport),
     // The working against the ledger's 133 and 3331 (#6766).
     ledgerTie: oc.input(z.object({ period: zVatPeriod, legalEntityId: zId.optional() })).output(zVatLedgerTie),
+    // What the period-end offset leaves on 133 beside the filed return's [43] (#6838).
+    offsetCheck: oc.input(z.object({ period: zVatPeriod, legalEntityId: zId.optional() })).output(zVatOffsetCheck),
     // explain (#3540; finance roles, read-only): the coworker's sentence naming each late sales invoice and its original period, from the working's own lists. AI off, spent or refused: `ai` says so
     // and the screen shows the template sentence built from the same lists. Nothing is declared or posted.
     explain: oc.input(zVatLateExplainAsk).output(zVatLateExplanation),

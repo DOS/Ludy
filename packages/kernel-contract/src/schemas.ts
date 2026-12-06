@@ -1539,6 +1539,10 @@ export const zVatLateSale = z.object({
 export const zVatLedgerTieLine = z.object({ working: zMoney, ledger: zMoney, difference: zMoney });
 export const zVatLedgerTie = z.object({ input: zVatLedgerTieLine, output: zVatLedgerTieLine });
 export type VatLedgerTie = z.infer<typeof zVatLedgerTie>;
+// What the period-end offset leaves on 133 beside what the filed return carries out ([43]) (#6838): read only, `differs` is a warning for the accountant and changes nothing. `offset` is what the proposal would offset
+// (or, once it is posted, 0: the balances already hold it), `inputAfter` what 133 holds after it, `carriedOut` the filed return's [43] (null while the return is not marked filed).
+export const zVatOffsetCheck = z.object({ period: zVatPeriod, filed: z.boolean(), offset: zMoney, inputAfter: zMoney, carriedOut: zMoney.nullable(), differs: z.boolean() });
+export type VatOffsetCheck = z.infer<typeof zVatOffsetCheck>;
 export const zVatReport = z.object({
   period: z.object({ period: zVatPeriod, kind: z.enum(['month', 'quarter']), from: zLocalDate, to: zLocalDate }),
   input: zVatSide,
