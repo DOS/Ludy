@@ -203,7 +203,7 @@ export function DraftCard({
             <DataTable head={[t('invoice'), t('invoiceDate'), t('dueDate'), t('overdue'), t('amountDue')]} numeric={[4]} foot={<FactsTotal draft={draft} />}>
               {draft.invoices.map((i) => (
                 <TableRow key={i.id}>
-                  <TableCell>{t('invoiceName', { number: i.number, series: i.series || '-' })}</TableCell>
+                  <TableCell>{i.opening ? t('openingInvoiceName', { number: i.number }) : t('invoiceName', { number: i.number, series: i.series || '-' })}</TableCell>
                   <TableCell className="tabular-nums">{f.date(i.date)}</TableCell>
                   <TableCell className="tabular-nums">{f.date(i.dueDate)}</TableCell>
                   <TableCell className="tabular-nums">{t('days', { count: i.daysOverdue })}</TableCell>
