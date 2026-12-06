@@ -188,7 +188,7 @@ describe('hr.c12_reconcile_summary (#6741 Stage 13B)', () => {
     const meter: AiMeter = { admit, record, release: vi.fn(async () => undefined) };
 
     const reader = new InboxReader(CONFIG, {
-      hrC12ReconcileSummary: async ({ prompt }) => {
+      hrC12Summary: async ({ prompt }) => {
         expect(prompt).toContain('E2: status=base_mismatch');
         expect(prompt).toContain('E3: status=missing_on_ludy');
         expect(prompt).not.toContain('Nguyễn Văn An');
