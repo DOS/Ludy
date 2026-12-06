@@ -5763,6 +5763,7 @@ export interface NotesTodoTable {
   source_action_item_id: ColumnType<string | null, string | null, NotGranted>;
   duration_minutes: number | null;
   calendar_event_id: string | null;
+  deadline_date: string | null;
 }
 
 /** ludy_projects.github_project_binding */

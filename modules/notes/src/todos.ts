@@ -107,6 +107,7 @@ export const TODO_SUMMARY_COLUMNS = [
   'section_id',
   'due_on',
   'due_at',
+  'deadline_date',
   'time_zone',
   'duration_minutes',
   'calendar_event_id',
@@ -138,6 +139,7 @@ interface SummaryRow {
   section_id: string | null;
   due_on: string | null;
   due_at: Date | string | null;
+  deadline_date: string | null;
   time_zone: string;
   duration_minutes: number | null;
   calendar_event_id: string | null;
@@ -200,6 +202,7 @@ export function todoSummaryRow(r: SummaryRow, now: Date, sourceNotes?: ReadonlyM
     dueOn: r.due_on,
     dueAt: dueAt?.toISOString() ?? null,
     dueTime: dueAt ? todoLocalTime(dueAt, r.time_zone) : null,
+    deadlineDate: r.deadline_date ?? null,
     durationMinutes: r.duration_minutes ?? null,
     calendarEventId: r.calendar_event_id ?? null,
     timeZone: r.time_zone,
@@ -708,6 +711,7 @@ export const todoCreate = defineCommand({
         list_id: listId,
         section_id: input.sectionId,
         ...when,
+        deadline_date: input.deadlineDate ?? null,
         remind_at: remind.at,
         reminded_at: remind.passed ? ctx.now : null,
         sort_key: sortKey,
@@ -739,6 +743,7 @@ export const todoCreate = defineCommand({
       ...(input.sectionId !== null ? { sectionId: input.sectionId } : {}),
       dueOn: input.dueOn,
       dueTime: input.dueTime !== null,
+      ...(input.deadlineDate !== undefined ? { deadlineDate: input.deadlineDate } : {}),
       timeZone: input.timeZone,
       reminder: reminderKind(input.reminder),
       remindAt: remind.at?.toISOString() ?? null,
@@ -891,6 +896,7 @@ export const todoUpdate = defineCommand({
     const checklist = checklistOf(input.checklist);
     const nextPriority = input.priority ?? before.priority;
     const nextTags = input.tags ?? before.tags;
+    const nextDeadlineDate = input.deadlineDate !== undefined ? input.deadlineDate : before.deadline_date;
     const nextListId = requestedListId !== undefined ? requestedListId : before.list_id;
     const listChanged = nextListId !== before.list_id;
     const nextSectionId =
@@ -940,6 +946,7 @@ export const todoUpdate = defineCommand({
       ...(listChanged ? ['listId'] : []),
       ...(before.section_id !== nextSectionId ? ['sectionId'] : []),
       ...(before.due_on !== next.due_on || beforeDueAt !== (next.due_at?.getTime() ?? null) ? ['due'] : []),
+      ...(before.deadline_date !== nextDeadlineDate ? ['deadlineDate'] : []),
       ...(before.time_zone !== next.time_zone ? ['timeZone'] : []),
       ...(remindChanged ? ['reminder'] : []),
       ...(recurrenceChanged ? ['recurrence'] : []),
@@ -957,6 +964,7 @@ export const todoUpdate = defineCommand({
         list_id: nextListId,
         section_id: nextSectionId,
         ...next,
+        deadline_date: nextDeadlineDate,
         ...calendarPatch,
         ...(remind !== null && remindChanged ? { remind_at: remind.at, reminded_at: remind.passed ? ctx.now : null } : {}),
         ...(input.recurrence !== undefined
@@ -977,6 +985,7 @@ export const todoUpdate = defineCommand({
       revision: row.revision,
       changed,
       dueOn: next.due_on,
+      ...(before.deadline_date !== nextDeadlineDate || nextDeadlineDate !== null ? { deadlineDate: nextDeadlineDate } : {}),
       priority: nextPriority,
       ...(nextListId !== null ? { listId: nextListId } : {}),
       ...(nextSectionId !== null ? { sectionId: nextSectionId } : {}),
@@ -1272,6 +1281,8 @@ export const todoComplete = defineCommand({
               section_id: nextSectionId,
               due_on: shifted.dueOn,
               due_at: shifted.dueAt,
+              // Do not copy an old hard deadline onto a future recurring occurrence (#6949).
+              deadline_date: null,
               duration_minutes: null,
               time_zone: before.time_zone,
               remind_at: shifted.remindAt,

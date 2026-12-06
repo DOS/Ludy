@@ -90,6 +90,7 @@ const makeTodoSummary = (id: string, title: string, sourceNote: TodoSummary['sou
   dueOn: null,
   dueAt: null,
   dueTime: null,
+  deadlineDate: null,
   durationMinutes: null,
   calendarEventId: null,
   timeZone: DEFAULT_TIME_ZONE,
