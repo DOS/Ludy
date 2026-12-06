@@ -22,19 +22,25 @@ import {
 } from '@ludy/kernel-contract';
 import { Badge } from '@ludy/ui/components/badge';
 import { Button } from '@ludy/ui/components/button';
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuTrigger,
+} from '@ludy/ui/components/dropdown-menu';
 import { Input } from '@ludy/ui/components/input';
+import { ProjectIcon } from '@ludy/ui/components/project-icon';
 import { Tabs, TabsList, TabsTrigger } from '@ludy/ui/components/tabs';
 import { Textarea } from '@ludy/ui/components/textarea';
+import { cn } from '@ludy/ui/lib/utils';
 import { NoteAttachments, useNoteAttachmentUploader } from '../components/note-attachments.tsx';
 import { NoteImportDialog } from '../components/note-import-dialog.tsx';
-import { NoteLinks, RecordLinkAdder } from '../components/note-links.tsx';
-import { NoteBacklinks, NoteNotebookPicker, NoteWikiAutocomplete, NotebooksSidebar, wikiComboboxAriaProps } from '../components/note-notebooks.tsx';
-import { NoteTaskProposals } from '../components/note-task-proposals.tsx';
-import { NewFromTemplateButton, NoteVersionHistoryButton, SaveAsTemplateButton } from '../components/note-templates-history.tsx';
-import { NoteVyPanel } from '../components/note-vy-panel.tsx';
+import { NoteInspectorPane, NoteInspectorPaneEmpty } from '../components/note-inspector-pane.tsx';
+import { NoteWikiAutocomplete, NotebooksSidebar, wikiComboboxAriaProps } from '../components/note-notebooks.tsx';
+import { NewFromTemplateButton } from '../components/note-templates-history.tsx';
 import { NotesVyOrganizerPanel, NotesVyOrganizerTrigger } from '../components/notes-vy-organizer.tsx';
 import { VisibilityBadge, refreshNotes } from '../components/notes-panel.tsx';
-import { Empty, ErrorText, ListSkeleton, LoadError, PageHeader, Spinner } from '../components/ui.tsx';
+import { Empty, ErrorText, ListSkeleton, LoadError, Spinner } from '../components/ui.tsx';
 import { useFormat } from '../i18n/provider.tsx';
 import { client, clientForOrg, errorMessage, orpc, queryClient } from '../lib/api.ts';
 import { Markdown, toggleMarkdownTaskLine, type WikiLinkResolver } from '../lib/markdown.tsx';
@@ -42,7 +48,17 @@ import { applyFormat, shortcutFormat, type MarkdownFormat } from '../lib/markdow
 import { createAutosaver, type Autosaver, type NoteValues, type SaveState } from '../lib/note-autosave.ts';
 import { notesMarkdown, saveText } from '../lib/notes-export.ts';
 import { browserTimeZone } from '../lib/my-work.ts';
-import { projectsInstalled } from '../lib/projects.ts';
+import {
+  NOTES_NAV_SELECT_EVENT,
+  buildNotesHref,
+  clearPendingNotesNav,
+  notifyNotesNavSelect,
+  peekPendingNotesNav,
+  useNotesFocusMode,
+  useNotesInspectorOpen,
+  type NotesNavSelection,
+} from '../lib/notes-nav-prefs.ts';
+import { useScreenTitle } from '../lib/screen-title.ts';
 import { toast } from '../lib/toast.ts';
 import {
   extractNoteTodoTitle,
@@ -50,6 +66,7 @@ import {
   insertWikiLinkAt,
   listOfNote,
   looksLikePassword,
+  matchesNotesBucket,
   normalizeWikiTitle,
   parseTags,
   tagCounts,
@@ -69,22 +86,17 @@ const FORMATS: ReadonlyArray<{ format: MarkdownFormat; key: string; aria: string
 ];
 const MOD = typeof navigator !== 'undefined' && /Mac|iPhone|iPad|iPod/.test(navigator.userAgent) ? '⌘' : 'Ctrl+';
 
-// A note's tags as buttons: each shows the notes with that tag (#1739).
 // The open editors' savers: a download first saves what they hold (#1678), so the file has what the screen shows.
 const openSavers = new Set<Autosaver>();
 
-function TagChips({ tags, onTag }: { tags: readonly string[]; onTag: (tag: string) => void }) {
-  const t = useTranslations('notes');
-  if (tags.length === 0) return null;
-  return (
-    <p className="flex flex-wrap gap-1">
-      {tags.map((tag) => (
-        <Button key={tag} variant="outline" size="sm" className="h-auto rounded-full px-2 py-0.5 text-xs" onClick={() => onTag(tag)} aria-label={t('tagShow', { tag })}>
-          {tag}
-        </Button>
-      ))}
-    </p>
-  );
+function searchForNotesNavSelection(selection: NotesNavSelection, currentList: NoteListView): NotesSearch {
+  if (selection.view === 'notebook' && selection.notebookId) {
+    return { list: currentList, notebook: selection.notebookId };
+  }
+  if (selection.view === 'daily' || selection.view === 'meetings') {
+    return { list: currentList, bucket: selection.view };
+  }
+  return { list: currentList };
 }
 
 function Editor({
@@ -93,6 +105,9 @@ function Editor({
   role,
   back,
   focusTitle,
+  focusMode,
+  inspectorOpen,
+  onCloseInspector,
   onTag,
   notebooks = [],
   linkableNotes = [],
@@ -102,6 +117,9 @@ function Editor({
   role: string | undefined;
   back: NotesSearch;
   focusTitle: boolean;
+  focusMode: boolean;
+  inspectorOpen: boolean;
+  onCloseInspector: () => void;
   onTag: (tag: string) => void;
   notebooks?: readonly NotebookSummary[];
   linkableNotes?: readonly NoteSummary[];
@@ -383,270 +401,349 @@ function Editor({
     makeTodo.mutate(title);
   };
 
+  const beforeAction = editable
+    ? async () => {
+        await saver.settle();
+        return !saver.dirty();
+      }
+    : undefined;
+  const beforeOpenHistory = editable ? () => saver.settle() : undefined;
+  const currentRevision = editable ? () => saver.revision() : undefined;
+
   return (
-    <article className="space-y-4" aria-labelledby="note-title">
-      <div className="flex flex-wrap items-center gap-2">
-        <VisibilityBadge note={note} />
-        {note.tainted && (
-          <Badge variant="proposal" title={t('taintedHint')} data-testid="note-ai-badge">
-            {t('aiBadge')}
-          </Badge>
-        )}
-        {note.pinned && <Badge variant="secondary">{t('pinnedBadge')}</Badge>}
-        {note.archivedAt && <Badge variant="outline">{t('archivedBadge')}</Badge>}
-        {inTrash && <Badge variant="destructive">{t('trashBadge')}</Badge>}
-        <span className="text-xs text-subtle-foreground">{note.mine ? t('byMe') : t('byOther')}</span>
-        <span className="text-xs text-subtle-foreground">{t('updated', { when: f.dateTime(note.updatedAt) })}</span>
-        <span className="ml-auto text-xs text-subtle-foreground" role="status">
-          {state === 'saving' ? t('saving') : state === 'saved' ? t('saved') : ''}
-        </span>
-      </div>
-
-      <NoteNotebookPicker
-        noteVisibility={note.visibility}
-        notebookId={note.notebookId}
-        notebooks={notebooks}
-        editable={mayManage && !inTrash}
-        disabled={blocked || notebookAssign.isPending || state === 'conflict'}
-        onChangeNotebook={(nextId) => notebookAssign.mutate(nextId)}
-      />
-      {notebookAssign.error && <ErrorText>{errorMessage(notebookAssign.error)}</ErrorText>}
-
-      {note.tainted && (
-        <p role="note" data-testid="note-tainted-hint" className="rounded-md border border-proposal/30 bg-proposal/5 px-3 py-2 text-xs text-foreground">
-          {t('taintedHint')}
-        </p>
-      )}
-
-      {editable ? (
-        <>
-          <label htmlFor="note-title" className="sr-only">
-            {t('titleLabel')}
-          </label>
-          <Input id="note-title" value={values.title} maxLength={200} disabled={locked} autoFocus={focusTitle} onChange={(e) => edit({ title: e.target.value })} className="text-base font-semibold" />
-          <div className="flex items-center gap-2">
-            <Button variant={preview ? 'ghost' : 'outline'} size="sm" onClick={() => setPreview(false)} aria-pressed={!preview}>
-              {t('write')}
-            </Button>
-            <Button variant={preview ? 'outline' : 'ghost'} size="sm" onClick={() => setPreview(true)} aria-pressed={preview}>
-              {t('preview')}
-            </Button>
-          </div>
-          {preview ? (
-            <div className="min-h-40 rounded-md border px-3 py-2">
-              {values.body.trim() === '' ? (
-                <p className="text-sm text-subtle-foreground">{t('emptyBody')}</p>
-              ) : (
-                <Markdown
-                  text={values.body}
-                  onMakeTodo={canMakeTodo ? makeTodoFromLine : undefined}
-                  makeTodoLabel={t('makeTodo')}
-                  makeTodoAriaLabel={(line) => t('makeTodoOf', { line })}
-                  makeTodoDisabled={makeTodo.isPending}
-                  onToggleTask={toggleTask}
-                  toggleTaskDisabled={locked || state === 'conflict'}
-                  resolveWikiLink={resolveWikiLink}
-                />
+    <div className="flex min-w-0 flex-1 flex-col xl:flex-row">
+      <section
+        data-testid="notes-editor-pane"
+        aria-label={t('noteLabel')}
+        className="min-w-0 flex-1 px-4 py-5 md:px-8"
+      >
+        <div className={cn('w-full', focusMode ? 'mx-auto max-w-3xl' : 'mx-auto max-w-4xl')}>
+          {!focusMode && (
+            <Link to="/o/$slug/notes" params={{ slug }} search={back} className="mb-3 inline-block text-sm text-link underline lg:hidden">
+              {t('back')}
+            </Link>
+          )}
+          <article className="space-y-4" aria-labelledby="note-title">
+            <div className="flex flex-wrap items-center gap-2">
+              <VisibilityBadge note={note} />
+              {note.tainted && (
+                <Badge variant="proposal" title={t('taintedHint')} data-testid="note-ai-badge">
+                  {t('aiBadge')}
+                </Badge>
               )}
+              {note.pinned && <Badge variant="secondary">{t('pinnedBadge')}</Badge>}
+              {note.archivedAt && <Badge variant="outline">{t('archivedBadge')}</Badge>}
+              {inTrash && <Badge variant="destructive">{t('trashBadge')}</Badge>}
+              <span className="text-xs text-subtle-foreground">{note.mine ? t('byMe') : t('byOther')}</span>
+              <span className="text-xs text-subtle-foreground">{t('updated', { when: f.dateTime(note.updatedAt) })}</span>
+              <span className="ml-auto text-xs text-subtle-foreground" role="status">
+                {state === 'saving' ? t('saving') : state === 'saved' ? t('saved') : ''}
+              </span>
             </div>
-          ) : (
-            <>
-              <div role="group" aria-label={t('toolbar.label')} className="flex flex-wrap items-center gap-1">
-                {FORMATS.map(({ format: kind, key, aria }) => (
-                  <Button
-                    key={kind}
-                    variant="ghost"
-                    size="sm"
-                    disabled={locked}
-                    // Keeps the textarea's selection: the button takes no focus from it.
-                    onMouseDown={(e) => e.preventDefault()}
-                    onClick={() => format(kind)}
-                    aria-keyshortcuts={aria}
-                    title={t(`toolbar.${kind}Hint`, { keys: `${MOD}${key}` })}
-                  >
-                    {t(`toolbar.${kind}`)}
+
+            {note.tainted && (
+              <p role="note" data-testid="note-tainted-hint" className="rounded-md border border-proposal/30 bg-proposal/5 px-3 py-2 text-xs text-foreground">
+                {t('taintedHint')}
+              </p>
+            )}
+
+            {editable ? (
+              <>
+                <label htmlFor="note-title" className="sr-only">
+                  {t('titleLabel')}
+                </label>
+                <Input id="note-title" value={values.title} maxLength={200} disabled={locked} autoFocus={focusTitle} onChange={(e) => edit({ title: e.target.value })} className="text-lg font-semibold" />
+                <div className="flex items-center gap-2">
+                  <Button variant={preview ? 'ghost' : 'outline'} size="sm" onClick={() => setPreview(false)} aria-pressed={!preview}>
+                    {t('write')}
                   </Button>
-                ))}
-                {canMakeTodo && (
-                  <Button
-                    type="button"
-                    variant="outline"
-                    size="sm"
-                    className="ml-auto"
-                    loading={makeTodo.isPending}
-                    disabled={makeTodo.isPending}
-                    onMouseDown={(e) => e.preventDefault()}
-                    onClick={makeTodoFromSelection}
-                    data-testid="note-make-todo"
-                  >
-                    {t('makeTodo')}
+                  <Button variant={preview ? 'outline' : 'ghost'} size="sm" onClick={() => setPreview(true)} aria-pressed={preview}>
+                    {t('preview')}
                   </Button>
+                </div>
+                {preview ? (
+                  <div className="min-h-40 rounded-md border px-3 py-2">
+                    {values.body.trim() === '' ? (
+                      <p className="text-sm text-subtle-foreground">{t('emptyBody')}</p>
+                    ) : (
+                      <Markdown
+                        text={values.body}
+                        onMakeTodo={canMakeTodo ? makeTodoFromLine : undefined}
+                        makeTodoLabel={t('makeTodo')}
+                        makeTodoAriaLabel={(line) => t('makeTodoOf', { line })}
+                        makeTodoDisabled={makeTodo.isPending}
+                        onToggleTask={toggleTask}
+                        toggleTaskDisabled={locked || state === 'conflict'}
+                        resolveWikiLink={resolveWikiLink}
+                      />
+                    )}
+                  </div>
+                ) : (
+                  <>
+                    <div role="group" aria-label={t('toolbar.label')} className="flex flex-wrap items-center gap-1">
+                      {FORMATS.map(({ format: kind, key, aria }) => (
+                        <Button
+                          key={kind}
+                          variant="ghost"
+                          size="sm"
+                          disabled={locked}
+                          // Keeps the textarea's selection: the button takes no focus from it.
+                          onMouseDown={(e) => e.preventDefault()}
+                          onClick={() => format(kind)}
+                          aria-keyshortcuts={aria}
+                          title={t(`toolbar.${kind}Hint`, { keys: `${MOD}${key}` })}
+                        >
+                          {t(`toolbar.${kind}`)}
+                        </Button>
+                      ))}
+                      {canMakeTodo && (
+                        <Button
+                          type="button"
+                          variant="outline"
+                          size="sm"
+                          className="ml-auto"
+                          loading={makeTodo.isPending}
+                          disabled={makeTodo.isPending}
+                          onMouseDown={(e) => e.preventDefault()}
+                          onClick={makeTodoFromSelection}
+                          data-testid="note-make-todo"
+                        >
+                          {t('makeTodo')}
+                        </Button>
+                      )}
+                    </div>
+                    <label htmlFor="note-body" className="sr-only">
+                      {t('bodyLabel')}
+                    </label>
+                    <Textarea
+                      id="note-body"
+                      ref={bodyRef}
+                      value={values.body}
+                      rows={16}
+                      maxLength={NOTE_BODY_MAX}
+                      disabled={locked}
+                      {...wikiComboboxAriaProps({
+                        open: wikiOpen !== null,
+                        listboxId: wikiListboxId,
+                        activeIndex: safeWikiIndex,
+                        matchCount: wikiFiltered.length,
+                      })}
+                      onPaste={attachmentUploader.onEditorPaste}
+                      onChange={(e) => {
+                        const nextPos = e.target.selectionStart ?? e.target.value.length;
+                        setCursorPos(nextPos);
+                        setWikiDismissedAt(null);
+                        setWikiIndex(0);
+                        edit({ body: e.target.value });
+                      }}
+                      onSelect={(e) => setCursorPos(e.currentTarget.selectionStart ?? 0)}
+                      onClick={(e) => setCursorPos(e.currentTarget.selectionStart ?? 0)}
+                      onKeyDown={(e) => {
+                        if (locked) return;
+                        if (wikiOpen !== null && !e.nativeEvent.isComposing) {
+                          if (e.key === 'Escape') {
+                            e.preventDefault();
+                            setWikiDismissedAt(wikiOpen.from);
+                            return;
+                          }
+                          if (wikiFiltered.length > 0 && e.key === 'ArrowDown') {
+                            e.preventDefault();
+                            setWikiIndex((safeWikiIndex + 1) % wikiFiltered.length);
+                            return;
+                          }
+                          if (wikiFiltered.length > 0 && e.key === 'ArrowUp') {
+                            e.preventDefault();
+                            setWikiIndex((safeWikiIndex - 1 + wikiFiltered.length) % wikiFiltered.length);
+                            return;
+                          }
+                          if (wikiFiltered.length > 0 && (e.key === 'Enter' || e.key === 'Tab')) {
+                            e.preventDefault();
+                            const chosen = wikiFiltered[safeWikiIndex]!;
+                            const dup = (wikiTitleCounts.get(normalizeWikiTitle(chosen.title)) ?? 0) > 1;
+                            pickWikiNote(chosen, dup);
+                            return;
+                          }
+                        }
+                        const kind = shortcutFormat({ ...e, code: e.code, isComposing: e.nativeEvent.isComposing });
+                        if (!kind) return;
+                        e.preventDefault();
+                        // Ctrl+K also opens the command palette from the window; here it is the editor's.
+                        e.stopPropagation();
+                        format(kind);
+                      }}
+                      placeholder={t('bodyPlaceholder')}
+                      className="font-mono text-sm"
+                    />
+                    {wikiOpen !== null && (
+                      <NoteWikiAutocomplete
+                        listboxId={wikiListboxId}
+                        query={wikiOpen.query}
+                        candidates={autocompletePool}
+                        activeIndex={safeWikiIndex}
+                        onPick={pickWikiNote}
+                      />
+                    )}
+                  </>
                 )}
-              </div>
-              <label htmlFor="note-body" className="sr-only">
-                {t('bodyLabel')}
-              </label>
-              <Textarea
-                id="note-body"
-                ref={bodyRef}
-                value={values.body}
-                rows={14}
-                maxLength={NOTE_BODY_MAX}
-                disabled={locked}
-                {...wikiComboboxAriaProps({
-                  open: wikiOpen !== null,
-                  listboxId: wikiListboxId,
-                  activeIndex: safeWikiIndex,
-                  matchCount: wikiFiltered.length,
-                })}
-                onPaste={attachmentUploader.onEditorPaste}
-                onChange={(e) => {
-                  const nextPos = e.target.selectionStart ?? e.target.value.length;
-                  setCursorPos(nextPos);
-                  setWikiDismissedAt(null);
-                  setWikiIndex(0);
-                  edit({ body: e.target.value });
-                }}
-                onSelect={(e) => setCursorPos(e.currentTarget.selectionStart ?? 0)}
-                onClick={(e) => setCursorPos(e.currentTarget.selectionStart ?? 0)}
-                onKeyDown={(e) => {
-                  if (locked) return;
-                  if (wikiOpen !== null && !e.nativeEvent.isComposing) {
-                    if (e.key === 'Escape') {
-                      e.preventDefault();
-                      setWikiDismissedAt(wikiOpen.from);
-                      return;
-                    }
-                    if (wikiFiltered.length > 0 && e.key === 'ArrowDown') {
-                      e.preventDefault();
-                      setWikiIndex((safeWikiIndex + 1) % wikiFiltered.length);
-                      return;
-                    }
-                    if (wikiFiltered.length > 0 && e.key === 'ArrowUp') {
-                      e.preventDefault();
-                      setWikiIndex((safeWikiIndex - 1 + wikiFiltered.length) % wikiFiltered.length);
-                      return;
-                    }
-                    if (wikiFiltered.length > 0 && (e.key === 'Enter' || e.key === 'Tab')) {
-                      e.preventDefault();
-                      const chosen = wikiFiltered[safeWikiIndex]!;
-                      const dup = (wikiTitleCounts.get(normalizeWikiTitle(chosen.title)) ?? 0) > 1;
-                      pickWikiNote(chosen, dup);
-                      return;
-                    }
-                  }
-                  const kind = shortcutFormat({ ...e, code: e.code, isComposing: e.nativeEvent.isComposing });
-                  if (!kind) return;
-                  e.preventDefault();
-                  // Ctrl+K also opens the command palette from the window; here it is the editor's.
-                  e.stopPropagation();
-                  format(kind);
-                }}
-                placeholder={t('bodyPlaceholder')}
-                className="font-mono text-sm"
+                {looksLikePassword(`${values.title}\n${values.body}`) && (
+                  <p role="note" className="rounded-md border border-warning/30 bg-warning/10 px-3 py-2 text-sm text-foreground">
+                    {t('passwordWarning')}
+                  </p>
+                )}
+              </>
+            ) : (
+              <>
+                <h2 id="note-title" className="text-lg font-semibold text-foreground">
+                  {note.title}
+                </h2>
+                {note.body.trim() === '' ? (
+                  <p className="text-sm text-subtle-foreground">{t('emptyBody')}</p>
+                ) : (
+                  <Markdown
+                    text={note.body}
+                    onMakeTodo={canMakeTodo ? makeTodoFromLine : undefined}
+                    makeTodoLabel={t('makeTodo')}
+                    makeTodoAriaLabel={(line) => t('makeTodoOf', { line })}
+                    makeTodoDisabled={makeTodo.isPending}
+                    resolveWikiLink={resolveWikiLink}
+                  />
+                )}
+                {!note.mine && <p className="text-xs text-subtle-foreground">{t('readOnly')}</p>}
+              </>
+            )}
+
+            {todoCreatedTitle && (
+              <p role="status" data-testid="note-todo-created" className="flex flex-wrap items-center gap-2 rounded-md border bg-muted/40 px-3 py-2 text-sm text-foreground">
+                <span>{t('todoCreated', { title: todoCreatedTitle })}</span>
+                <Link to="/o/$slug/my-work" params={{ slug }} className="text-link underline">
+                  {t('openMyWork')}
+                </Link>
+              </p>
+            )}
+            {todoLineError && <ErrorText>{todoLineError}</ErrorText>}
+            {makeTodo.error && <ErrorText>{errorMessage(makeTodo.error)}</ErrorText>}
+
+            {!inTrash && (
+              <NoteAttachments
+                attachments={note.attachments ?? []}
+                slug={slug}
+                canUpload={editable && !locked}
+                canDelete={mayManage && !locked}
+                uploader={attachmentUploader}
               />
-              {wikiOpen !== null && (
-                <NoteWikiAutocomplete
-                  listboxId={wikiListboxId}
-                  query={wikiOpen.query}
-                  candidates={autocompletePool}
-                  activeIndex={safeWikiIndex}
-                  onPick={pickWikiNote}
-                />
-              )}
-            </>
-          )}
-          {looksLikePassword(`${values.title}\n${values.body}`) && (
-            <p role="note" className="rounded-md border border-warning/30 bg-warning/10 px-3 py-2 text-sm text-foreground">
-              {t('passwordWarning')}
-            </p>
-          )}
-          <div className="space-y-1">
-            <label htmlFor="note-tags" className="text-xs font-medium text-muted-foreground">
-              {t('tagsLabel')}
-            </label>
-            <Input id="note-tags" value={values.tags} disabled={locked} onChange={(e) => edit({ tags: e.target.value })} placeholder={t('tagsHint')} />
-            <TagChips tags={note.tags} onTag={onTag} />
-          </div>
-        </>
-      ) : (
-        <>
-          <h2 id="note-title" className="text-lg font-semibold text-foreground">
-            {note.title}
-          </h2>
-          {note.body.trim() === '' ? (
-            <p className="text-sm text-subtle-foreground">{t('emptyBody')}</p>
-          ) : (
-            <Markdown
-              text={note.body}
-              onMakeTodo={canMakeTodo ? makeTodoFromLine : undefined}
-              makeTodoLabel={t('makeTodo')}
-              makeTodoAriaLabel={(line) => t('makeTodoOf', { line })}
-              makeTodoDisabled={makeTodo.isPending}
-              resolveWikiLink={resolveWikiLink}
-            />
-          )}
-          <TagChips tags={note.tags} onTag={onTag} />
-          {!note.mine && <p className="text-xs text-subtle-foreground">{t('readOnly')}</p>}
-        </>
-      )}
+            )}
 
-      {todoCreatedTitle && (
-        <p role="status" data-testid="note-todo-created" className="flex flex-wrap items-center gap-2 rounded-md border bg-muted/40 px-3 py-2 text-sm text-foreground">
-          <span>{t('todoCreated', { title: todoCreatedTitle })}</span>
-          <Link to="/o/$slug/my-work" params={{ slug }} className="text-link underline">
-            {t('openMyWork')}
-          </Link>
-        </p>
-      )}
-      {todoLineError && <ErrorText>{todoLineError}</ErrorText>}
-      {makeTodo.error && <ErrorText>{errorMessage(makeTodo.error)}</ErrorText>}
+            {summarySyncError && (
+              <div className="flex flex-wrap items-center gap-2" role="alert" data-testid="note-vy-sync-error">
+                <ErrorText>{t('vy.syncReloadError')}</ErrorText>
+                <Button size="sm" variant="outline" onClick={() => void reload().catch(() => {})}>
+                  {t('reload')}
+                </Button>
+              </div>
+            )}
+            {state === 'conflict' && (
+              <div className="flex flex-wrap items-center gap-2" role="alert">
+                <ErrorText>{t('conflict')}</ErrorText>
+                <Button size="sm" variant="outline" onClick={() => void reload()}>
+                  {t('reload')}
+                </Button>
+              </div>
+            )}
+            {state === 'error' && <ErrorText>{errorMessage(saveError)}</ErrorText>}
 
-      {!inTrash && (
-        <NoteAttachments
-          attachments={note.attachments ?? []}
+            {confirmShare && (
+              <div className="space-y-2 rounded-lg border p-3 text-sm" role="alertdialog" aria-label={t('shareTitle')}>
+                <p className="text-foreground">{t('shareConfirm')}</p>
+                <div className="flex gap-2">
+                  <Button size="sm" disabled={blocked} onClick={() => act.mutate('share')}>
+                    {t('makeShared')}
+                  </Button>
+                  <Button size="sm" variant="ghost" onClick={() => setConfirmShare(false)}>
+                    {t('cancel')}
+                  </Button>
+                </div>
+              </div>
+            )}
+
+            {mayManage && (
+              <div className="flex flex-wrap gap-2 border-t pt-3">
+                {inTrash ? (
+                  <Button size="sm" variant="outline" disabled={blocked} onClick={() => act.mutate('restore')}>
+                    {t('restore')}
+                  </Button>
+                ) : (
+                  <>
+                    {note.mine && !confirmShare && (
+                      <Button
+                        size="sm"
+                        variant="outline"
+                        disabled={blocked || inPrivateNotebook}
+                        onClick={() => (note.visibility === 'org' ? act.mutate('unshare') : setConfirmShare(true))}
+                      >
+                        {note.visibility === 'org' ? t('makePrivate') : t('makeShared')}
+                      </Button>
+                    )}
+                    <Button size="sm" variant="outline" disabled={blocked} onClick={() => act.mutate(note.pinned ? 'unpin' : 'pin')}>
+                      {note.pinned ? t('unpin') : t('pin')}
+                    </Button>
+                    <Button size="sm" variant="outline" disabled={blocked} onClick={() => act.mutate(note.archivedAt ? 'restore' : 'archive')}>
+                      {note.archivedAt ? t('restore') : t('archive')}
+                    </Button>
+                    <Button size="sm" variant="ghost" disabled={blocked} onClick={() => act.mutate('delete')}>
+                      {t('delete')}
+                    </Button>
+                  </>
+                )}
+                {act.isPending && <Spinner />}
+              </div>
+            )}
+            {note.mine && !inTrash && inPrivateNotebook && (
+              <p className="text-xs text-subtle-foreground" data-testid="note-private-notebook-share-hint">
+                {t('notebooks.privateNotebookShareHint')}
+              </p>
+            )}
+            {act.error && <ErrorText>{errorMessage(act.error)}</ErrorText>}
+            {inTrash && <p className="text-xs text-subtle-foreground">{t('trashHint')}</p>}
+          </article>
+        </div>
+      </section>
+      {!focusMode && inspectorOpen && (
+        <NoteInspectorPane
+          note={note}
           slug={slug}
-          canUpload={editable && !locked}
-          canDelete={mayManage && !locked}
-          uploader={attachmentUploader}
-        />
-      )}
-
-      <NoteLinks
-        links={note.links}
-        slug={slug}
-        onRemove={editable && !locked ? (linkId) => linkRemove.mutate(linkId) : undefined}
-        removingId={linkRemove.isPending ? linkRemove.variables : undefined}
-      />
-      {linkRemove.error && <ErrorText>{errorMessage(linkRemove.error)}</ErrorText>}
-      {editable && !locked && (
-        <RecordLinkAdder
-          existingLinks={note.links}
-          onAdd={(target) => linkAdd.mutateAsync(target)}
-          adding={linkAdd.isPending}
-          error={linkAdd.error}
-          onClearError={() => linkAdd.reset()}
-        />
-      )}
-
-      {!inTrash && <NoteBacklinks noteId={note.id} slug={slug} currentList={back.list} />}
-
-      {role !== undefined && !inTrash && (
-        <NoteVyPanel
-          key={note.id}
-          slug={slug}
-          note={editable ? { ...note, title: values.title, body: values.body } : note}
-          canWrite={writer}
-          currentRevision={editable ? () => saver.revision() : undefined}
-          beforeRun={
-            editable
-              ? async () => {
-                  await saver.settle();
-                  return !saver.dirty();
-                }
-              : undefined
-          }
-          saveBlocked={editable && (state === 'conflict' || state === 'error' || summarySyncError)}
+          role={role}
+          currentList={back.list}
+          notebooks={notebooks}
+          editable={editable}
+          mayManage={mayManage}
+          writer={writer}
+          inTrash={inTrash}
+          locked={locked}
+          blocked={blocked}
+          saveConflictOrError={state === 'conflict' || state === 'error'}
+          summarySyncError={summarySyncError}
+          titleValue={values.title}
+          bodyValue={values.body}
+          tagsValue={values.tags}
+          onChangeTags={(nextTags) => edit({ tags: nextTags })}
+          onClickTag={onTag}
+          onChangeNotebook={(nextId) => notebookAssign.mutate(nextId)}
+          notebookAssignPending={notebookAssign.isPending}
+          notebookAssignError={notebookAssign.error}
+          onAddLink={(target) => linkAdd.mutateAsync(target)}
+          linkAddPending={linkAdd.isPending}
+          linkAddError={linkAdd.error}
+          onClearLinkAddError={() => linkAdd.reset()}
+          onRemoveLink={(linkId) => linkRemove.mutate(linkId)}
+          removingLinkId={linkRemove.isPending ? linkRemove.variables : undefined}
+          linkRemoveError={linkRemove.error}
+          currentRevision={currentRevision}
+          beforeAction={beforeAction}
+          beforeOpenHistory={beforeOpenHistory}
+          onRestored={async () => {
+            await reload();
+            await refreshNotes();
+          }}
           onSummaryApplyingChange={setApplyingSummary}
           onSummaryAccepted={async () => {
             try {
@@ -657,143 +754,11 @@ function Editor({
               void refreshNotes();
             }
           }}
+          onTaskProposalCreated={() => void refreshNotes()}
+          onClose={onCloseInspector}
         />
       )}
-
-      {projectsInstalled() && writer && !inTrash && (
-        <NoteTaskProposals
-          slug={slug}
-          note={editable ? { ...note, title: values.title, body: values.body } : note}
-          beforePropose={
-            editable
-              ? async () => {
-                  await saver.settle();
-                  return !saver.dirty();
-                }
-              : undefined
-          }
-          saveBlocked={editable && (state === 'conflict' || state === 'error' || summarySyncError)}
-          onCreated={() => {
-            void refreshNotes();
-          }}
-        />
-      )}
-
-      {summarySyncError && (
-        <div className="flex flex-wrap items-center gap-2" role="alert" data-testid="note-vy-sync-error">
-          <ErrorText>{t('vy.syncReloadError')}</ErrorText>
-          <Button size="sm" variant="outline" onClick={() => void reload().catch(() => {})}>
-            {t('reload')}
-          </Button>
-        </div>
-      )}
-      {state === 'conflict' && (
-        <div className="flex flex-wrap items-center gap-2" role="alert">
-          <ErrorText>{t('conflict')}</ErrorText>
-          <Button size="sm" variant="outline" onClick={() => void reload()}>
-            {t('reload')}
-          </Button>
-        </div>
-      )}
-      {state === 'error' && <ErrorText>{errorMessage(saveError)}</ErrorText>}
-
-      {confirmShare && (
-        <div className="space-y-2 rounded-lg border p-3 text-sm" role="alertdialog" aria-label={t('shareTitle')}>
-          <p className="text-foreground">{t('shareConfirm')}</p>
-          <div className="flex gap-2">
-            <Button size="sm" disabled={blocked} onClick={() => act.mutate('share')}>
-              {t('makeShared')}
-            </Button>
-            <Button size="sm" variant="ghost" onClick={() => setConfirmShare(false)}>
-              {t('cancel')}
-            </Button>
-          </div>
-        </div>
-      )}
-
-      {(mayManage || (!inTrash && role !== undefined)) && (
-        <div className="flex flex-wrap gap-2 border-t pt-3">
-          {inTrash ? (
-            mayManage && (
-              <Button size="sm" variant="outline" disabled={blocked} onClick={() => act.mutate('restore')}>
-                {t('restore')}
-              </Button>
-            )
-          ) : (
-            <>
-              {role !== undefined && (
-                <NoteVersionHistoryButton
-                  slug={slug}
-                  note={note}
-                  currentTitle={editable ? values.title : note.title}
-                  currentBody={editable ? values.body : note.body}
-                  currentTags={editable ? parseTags(values.tags) : note.tags}
-                  canRestore={editable && !locked && state !== 'conflict' && state !== 'error'}
-                  disabled={blocked}
-                  beforeOpen={editable ? () => saver.settle() : undefined}
-                  prepareRestore={
-                    editable
-                      ? async () => {
-                          await saver.settle();
-                          return !saver.dirty();
-                        }
-                      : undefined
-                  }
-                  getCurrentRevision={editable ? () => saver.revision() : undefined}
-                  onRestored={async () => {
-                    await reload();
-                    await refreshNotes();
-                  }}
-                />
-              )}
-              {writer && (
-                <SaveAsTemplateButton
-                  slug={slug}
-                  title={editable ? values.title : note.title}
-                  body={editable ? values.body : note.body}
-                  tags={editable ? parseTags(values.tags) : note.tags}
-                  defaultVisibility={note.visibility}
-                  disabled={blocked || note.tainted}
-                  disabledHint={note.tainted ? t('templates.taintedBlocked') : undefined}
-                  beforeOpen={editable ? () => saver.settle() : undefined}
-                />
-              )}
-              {mayManage && (
-                <>
-                  {note.mine && !confirmShare && (
-                    <Button
-                      size="sm"
-                      variant="outline"
-                      disabled={blocked || inPrivateNotebook}
-                      onClick={() => (note.visibility === 'org' ? act.mutate('unshare') : setConfirmShare(true))}
-                    >
-                      {note.visibility === 'org' ? t('makePrivate') : t('makeShared')}
-                    </Button>
-                  )}
-                  <Button size="sm" variant="outline" disabled={blocked} onClick={() => act.mutate(note.pinned ? 'unpin' : 'pin')}>
-                    {note.pinned ? t('unpin') : t('pin')}
-                  </Button>
-                  <Button size="sm" variant="outline" disabled={blocked} onClick={() => act.mutate(note.archivedAt ? 'restore' : 'archive')}>
-                    {note.archivedAt ? t('restore') : t('archive')}
-                  </Button>
-                  <Button size="sm" variant="ghost" disabled={blocked} onClick={() => act.mutate('delete')}>
-                    {t('delete')}
-                  </Button>
-                </>
-              )}
-            </>
-          )}
-          {act.isPending && <Spinner />}
-        </div>
-      )}
-      {note.mine && !inTrash && inPrivateNotebook && (
-        <p className="text-xs text-subtle-foreground" data-testid="note-private-notebook-share-hint">
-          {t('notebooks.privateNotebookShareHint')}
-        </p>
-      )}
-      {act.error && <ErrorText>{errorMessage(act.error)}</ErrorText>}
-      {inTrash && <p className="text-xs text-subtle-foreground">{t('trashHint')}</p>}
-    </article>
+    </div>
   );
 }
 
@@ -819,18 +784,56 @@ export function resolveEnexPostImportSearch(
 export function NotesPage() {
   const t = useTranslations('notes');
   const f = useFormat();
+  useScreenTitle(t('title'));
   const navigate = useNavigate();
   const { slug } = useParams({ strict: false }) as { slug: string };
   const search: NotesSearch = useSearch({ strict: false });
   const view: NoteListView = search.list ?? 'mine';
+  const [focusMode, setFocusMode] = useNotesFocusMode();
+  const [inspectorOpen, setInspectorOpen] = useNotesInspectorOpen();
   const [q, setQ] = useState(search.q ?? '');
   // Back and forward change the address, and the search box follows it.
   useEffect(() => setQ(search.q ?? ''), [search.q]);
   const [created, setCreated] = useState<string | null>(null);
   const [importOpen, setImportOpen] = useState(false);
   const go = (next: NotesSearch) => void navigate({ to: '/o/$slug/notes', params: { slug }, search: next });
-  // A tag, notebook or stack filters the lists, not a search.
+
+  // StrictMode-safe sidebar navigation sync (Wave 14D Slice 1, #6953):
+  // Consumes pending selection set by ShellNav from another route and listens to live sidebar clicks.
+  useEffect(() => {
+    const pending = peekPendingNotesNav();
+    if (pending) {
+      clearPendingNotesNav();
+      if (typeof window !== 'undefined' && typeof window.history?.replaceState === 'function') {
+        window.history.replaceState(window.history.state, '', buildNotesHref(slug, pending));
+      }
+      notifyNotesNavSelect(pending);
+      void navigate({ to: '/o/$slug/notes', params: { slug }, search: searchForNotesNavSelection(pending, view) });
+    }
+    if (
+      typeof window === 'undefined' ||
+      typeof window.addEventListener !== 'function' ||
+      typeof window.removeEventListener !== 'function'
+    ) {
+      return;
+    }
+    const onSelect = (event: Event) => {
+      const detail = (event as CustomEvent<NotesNavSelection>).detail;
+      if (detail?.view) {
+        void navigate({ to: '/o/$slug/notes', params: { slug }, search: searchForNotesNavSelection(detail, view) });
+      }
+    };
+    window.addEventListener(NOTES_NAV_SELECT_EVENT, onSelect);
+    return () => {
+      if (typeof window !== 'undefined' && typeof window.removeEventListener === 'function') {
+        window.removeEventListener(NOTES_NAV_SELECT_EVENT, onSelect);
+      }
+    };
+  }, [navigate, slug, view]);
+
+  // A tag, notebook, stack or bucket filters the lists, not a search.
   const tag = search.q ? undefined : search.tag;
+  const bucket = search.q || search.notebook || search.stack ? undefined : search.bucket;
   const notebookFilter = search.q
     ? {}
     : search.notebook
@@ -838,11 +841,13 @@ export function NotesPage() {
       : search.stack
         ? { stackName: search.stack }
         : {};
-  const backScope: Pick<NotesSearch, 'notebook' | 'stack'> = search.notebook
+  const backScope: Pick<NotesSearch, 'notebook' | 'stack' | 'bucket'> = search.notebook
     ? { notebook: search.notebook }
     : search.stack
       ? { stack: search.stack }
-      : {};
+      : bucket
+        ? { bucket }
+        : {};
   const back: NotesSearch = search.q ? { q: search.q } : { list: view, ...backScope, ...(tag ? { tag } : {}) };
 
   const me = useQuery(orpc.me.get.queryOptions());
@@ -859,6 +864,11 @@ export function NotesPage() {
   const chips = tagCounts(all.data ?? []);
   const found = useQuery({ ...orpc.notes.search.queryOptions({ input: { q: search.q ?? '' } }), enabled: Boolean(search.q) });
   const notes = search.q ? found : list;
+  const visibleNotes = useMemo(() => {
+    const rows = notes.data ?? [];
+    if (!bucket) return rows;
+    return rows.filter((n) => matchesNotesBucket(n, bucket));
+  }, [notes.data, bucket]);
   const open = useQuery({ ...orpc.notes.get.queryOptions({ input: { noteId: search.note ?? '' } }), enabled: Boolean(search.note) });
   const mineLinkable = useQuery({ ...orpc.notes.list.queryOptions({ input: { view: 'mine' } }), enabled: Boolean(search.note) && role !== undefined });
   // Preview-only duplicate estimates capped at the notes.list schema max (200); the server import command checks all rows under lock.
@@ -901,7 +911,7 @@ export function NotesPage() {
     },
   });
   const newButton = writer ? (
-    <Button loading={create.isPending} onClick={() => create.mutate()}>
+    <Button size="sm" loading={create.isPending} onClick={() => create.mutate()} className="max-md:min-h-11">
       {t('new')}
     </Button>
   ) : undefined;
@@ -952,174 +962,286 @@ export function NotesPage() {
     };
     saveText(`${name}.md`, notesMarkdown(data, words), 'text/markdown;charset=utf-8');
   };
-  const actions =
-    role !== undefined ? (
-      <div className="flex flex-wrap gap-2">
-        <Button loading={exportMine.isPending && exportMine.variables === 'md'} variant="outline" disabled={exportMine.isPending} onClick={() => void download('md').catch(() => undefined)}>
-          {t('export.markdown')}
-        </Button>
-        <Button loading={exportMine.isPending && exportMine.variables === 'json'} variant="outline" disabled={exportMine.isPending} onClick={() => void download('json').catch(() => undefined)}>
-          {t('export.json')}
-        </Button>
-        {writer && (
-          <Button variant="outline" data-testid="notes-import-enex-btn" onClick={() => setImportOpen(true)}>
-            {t('import.button')}
-          </Button>
-        )}
-        <NewFromTemplateButton
-          slug={slug}
-          role={role}
-          onCreated={(noteId) => {
-            setCreated(noteId);
-            go({ list: 'mine', note: noteId });
-          }}
-        />
-        {writer && (
-          <NotesVyOrganizerTrigger
-            open={organizeOpen}
-            onToggle={() => setOrganizeOpen((v) => !v)}
-            buttonRef={organizeTriggerRef}
-          />
-        )}
-        {newButton}
-      </div>
-    ) : undefined;
+  const handleToggleInspector = () => {
+    if (focusMode) {
+      setFocusMode(false);
+      setInspectorOpen(true);
+      return;
+    }
+    setInspectorOpen(!inspectorOpen);
+  };
 
   return (
-    <div>
-      <PageHeader title={t('title')} subtitle={t('subtitle')} actions={actions} />
-      {writer && (
-        <NotesVyOrganizerPanel
-          slug={slug}
-          open={organizeOpen}
-          notebooks={notebooksList}
-          triggerRef={organizeTriggerRef}
-          onClose={() => setOrganizeOpen(false)}
-        />
-      )}
-      {create.error && <ErrorText>{errorMessage(create.error)}</ErrorText>}
-      {exportMine.error && <ErrorText>{errorMessage(exportMine.error)}</ErrorText>}
-      <div className="grid gap-6 lg:grid-cols-[18rem_minmax(0,1fr)]">
-        <section aria-label={t('listLabel')} className={search.note ? 'hidden lg:block' : undefined}>
-          <form
-            role="search"
-            onSubmit={(e) => {
-              e.preventDefault();
-              go(q.trim() ? { q: q.trim() } : { list: view, ...(tag ? { tag } : {}) });
-            }}
-          >
-            <label htmlFor="notes-search" className="sr-only">
-              {t('search')}
-            </label>
-            <Input id="notes-search" type="search" value={q} placeholder={t('search')} onChange={(e) => setQ(e.target.value)} />
-          </form>
-          {!search.q && (
-            <Tabs value={view} onValueChange={(v) => go({ list: v as NoteListView, ...backScope, ...(tag ? { tag } : {}) })} className="mt-3">
-              {/* Five lists wrap in the narrow column: the list grows with them (the variant's own h-8 would let the
-                  second row cover the tag chips below). */}
-              <TabsList className="flex flex-wrap group-data-horizontal/tabs:h-auto">
-                {NOTE_LIST_VIEWS.map((v) => (
-                  <TabsTrigger key={v} value={v}>
-                    {t(`views.${v}`)}
-                  </TabsTrigger>
-                ))}
-              </TabsList>
-            </Tabs>
-          )}
-          {!search.q && role !== undefined && (
-            <NotebooksSidebar
-              slug={slug}
-              canWrite={writer}
-              notebooks={notebooksList}
-              allCount={notebooksQuery.data?.allCount ?? (all.data?.length ?? 0)}
-              unfiledCount={notebooksQuery.data?.unfiledCount ?? 0}
-              selectedNotebook={search.notebook}
-              selectedStack={search.stack}
-              onSelectFilter={(filter) => go({ list: view, ...filter, ...(tag ? { tag } : {}) })}
-            />
-          )}
-          {!search.q && (chips.length > 0 || tag) && (
-            <div role="group" aria-label={t('tagFilter')} className="mt-3 flex flex-wrap gap-1">
-              {(tag && !chips.some((c) => c.tag === tag) ? [{ tag, count: 0 }, ...chips] : chips).map((c) => (
-                <Button
-                  key={c.tag}
-                  variant={c.tag === tag ? 'default' : 'outline'}
-                  size="sm"
-                  className="h-auto rounded-full px-2 py-0.5 text-xs"
-                  aria-pressed={c.tag === tag}
-                  onClick={() => go({ list: view, ...backScope, ...(c.tag === tag ? {} : { tag: c.tag }) })}
-                >
-                  {c.tag}
-                </Button>
-              ))}
-            </div>
-          )}
-          {search.q && (
-            <p className="mt-3 text-xs text-subtle-foreground">
-              {t('searchingFor', { q: search.q })}{' '}
-              <button type="button" className="text-link underline" onClick={() => go({ list: view })}>
-                {t('clearSearch')}
+    <div data-testid="notes-workspace" data-focus-mode={focusMode ? 'true' : 'false'} className="flex min-w-0 flex-col">
+      <header className="flex flex-wrap items-center justify-between gap-2 border-b border-border bg-background px-4 py-2.5 md:px-6">
+        <div className="flex min-w-0 items-center gap-2">
+          <h1 className="truncate text-base font-semibold tracking-tight text-foreground">{t('title')}</h1>
+          {bucket && (
+            <span className="inline-flex items-center gap-1 rounded-full border border-border bg-muted/40 px-2 py-0.5 text-xs text-foreground">
+              <span>{t(`workspace.buckets.${bucket}`)}</span>
+              <button
+                type="button"
+                onClick={() => go({ list: view, ...(tag ? { tag } : {}) })}
+                aria-label={t('workspace.clearBucket')}
+                className="rounded-full text-muted-foreground hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/50 focus-visible:outline-none"
+              >
+                <ProjectIcon name="remove" className="size-3" />
               </button>
-            </p>
+            </span>
           )}
-          <div className="mt-3">
-            {notes.error && <LoadError error={notes.error} refetch={notes.refetch} isFetching={notes.isFetching} />}
-            {notes.isPending && !notes.error ? (
-              <ListSkeleton />
-            ) : notes.data && notes.data.length === 0 ? (
-              <Empty title={search.q ? t('searchEmpty') : tag ? t('tagEmpty', { tag }) : t('emptyTitle')} hint={t('emptyScreenHint')} action={search.q || tag ? undefined : newButton} />
-            ) : (
-              <ul className="divide-y rounded-lg border">
-                {notes.data?.map((n) => (
-                  <li key={n.id}>
-                    <Link
-                      to="/o/$slug/notes"
-                      params={{ slug }}
-                      search={{ ...back, note: n.id }}
-                      className="block px-3 py-2 text-sm hover:bg-muted/50 focus-visible:bg-muted/50 aria-[current=page]:bg-muted"
-                      aria-current={n.id === search.note ? 'page' : undefined}
-                      data-testid="note-row"
-                    >
-                      <span className="block truncate font-medium text-foreground">{n.title}</span>
-                      <span className="mt-1 flex flex-wrap items-center gap-1 text-xs text-subtle-foreground">
-                        <VisibilityBadge note={n} />
-                        {n.tainted && <Badge variant="proposal">{t('aiBadge')}</Badge>}
-                        {n.pinned && <Badge variant="secondary">{t('pinnedBadge')}</Badge>}
-                        {f.date(n.updatedAt)}
-                      </span>
-                    </Link>
-                  </li>
+        </div>
+        <div className="flex flex-wrap items-center gap-1.5">
+          <Button
+            type="button"
+            variant={focusMode ? 'default' : 'outline'}
+            size="sm"
+            aria-pressed={focusMode}
+            onClick={() => setFocusMode(!focusMode)}
+            data-testid="notes-focus-mode-toggle"
+            className="max-md:min-h-11"
+          >
+            <ProjectIcon name="file" className="size-3.5" />
+            <span>{t('workspace.focusMode')}</span>
+          </Button>
+          <Button
+            type="button"
+            variant={!focusMode && inspectorOpen ? 'secondary' : 'outline'}
+            size="sm"
+            aria-pressed={!focusMode && inspectorOpen}
+            onClick={handleToggleInspector}
+            data-testid="notes-inspector-toggle"
+            className="max-md:min-h-11"
+          >
+            <ProjectIcon name="filters" className="size-3.5" />
+            <span>{t('workspace.inspector')}</span>
+          </Button>
+          {role !== undefined && (
+            <>
+              <NewFromTemplateButton
+                slug={slug}
+                role={role}
+                onCreated={(noteId) => {
+                  setCreated(noteId);
+                  go({ list: 'mine', note: noteId });
+                }}
+              />
+              {writer && (
+                <Button variant="outline" size="sm" data-testid="notes-import-enex-btn" onClick={() => setImportOpen(true)} className="max-md:min-h-11">
+                  {t('import.button')}
+                </Button>
+              )}
+              {writer && (
+                <NotesVyOrganizerTrigger
+                  open={organizeOpen}
+                  onToggle={() => setOrganizeOpen((v) => !v)}
+                  buttonRef={organizeTriggerRef}
+                />
+              )}
+              <DropdownMenu>
+                <DropdownMenuTrigger
+                  render={
+                    <Button type="button" variant="outline" size="sm" disabled={exportMine.isPending} className="max-md:min-h-11" />
+                  }
+                >
+                  <ProjectIcon name="download" className="size-3.5" />
+                  <span>{t('workspace.exportMenu')}</span>
+                </DropdownMenuTrigger>
+                <DropdownMenuContent align="end">
+                  <DropdownMenuItem onClick={() => void download('md').catch(() => undefined)}>
+                    {t('export.markdown')}
+                  </DropdownMenuItem>
+                  <DropdownMenuItem onClick={() => void download('json').catch(() => undefined)}>
+                    {t('export.json')}
+                  </DropdownMenuItem>
+                </DropdownMenuContent>
+              </DropdownMenu>
+              {newButton}
+            </>
+          )}
+        </div>
+      </header>
+      {writer && (
+        <div className="px-4 md:px-6">
+          <NotesVyOrganizerPanel
+            slug={slug}
+            open={organizeOpen}
+            notebooks={notebooksList}
+            triggerRef={organizeTriggerRef}
+            onClose={() => setOrganizeOpen(false)}
+          />
+        </div>
+      )}
+      {create.error && (
+        <div className="px-4 pt-2 md:px-6">
+          <ErrorText>{errorMessage(create.error)}</ErrorText>
+        </div>
+      )}
+      {exportMine.error && (
+        <div className="px-4 pt-2 md:px-6">
+          <ErrorText>{errorMessage(exportMine.error)}</ErrorText>
+        </div>
+      )}
+      <div className="flex min-h-[calc(100dvh-6.5rem)] min-w-0 flex-col lg:flex-row">
+        {!focusMode && (
+          <section
+            data-testid="notes-note-list"
+            aria-label={t('listLabel')}
+            className={cn(
+              'w-full shrink-0 border-b border-border p-4 lg:w-72 lg:border-r lg:border-b-0 xl:w-80',
+              search.note ? 'hidden lg:block' : 'block',
+            )}
+          >
+            <form
+              role="search"
+              onSubmit={(e) => {
+                e.preventDefault();
+                go(q.trim() ? { q: q.trim() } : { list: view, ...(tag ? { tag } : {}) });
+              }}
+            >
+              <label htmlFor="notes-search" className="sr-only">
+                {t('search')}
+              </label>
+              <Input id="notes-search" type="search" value={q} placeholder={t('search')} onChange={(e) => setQ(e.target.value)} />
+            </form>
+            {!search.q && (
+              <Tabs value={view} onValueChange={(v) => go({ list: v as NoteListView, ...backScope, ...(tag ? { tag } : {}) })} className="mt-3">
+                {/* Five lists wrap in the narrow column: the list grows with them (the variant's own h-8 would let the
+                    second row cover the tag chips below). */}
+                <TabsList className="flex flex-wrap group-data-horizontal/tabs:h-auto">
+                  {NOTE_LIST_VIEWS.map((v) => (
+                    <TabsTrigger key={v} value={v}>
+                      {t(`views.${v}`)}
+                    </TabsTrigger>
+                  ))}
+                </TabsList>
+              </Tabs>
+            )}
+            {!search.q && role !== undefined && (
+              <NotebooksSidebar
+                slug={slug}
+                canWrite={writer}
+                notebooks={notebooksList}
+                allCount={notebooksQuery.data?.allCount ?? (all.data?.length ?? 0)}
+                unfiledCount={notebooksQuery.data?.unfiledCount ?? 0}
+                selectedNotebook={search.notebook}
+                selectedStack={search.stack}
+                onSelectFilter={(filter) => go({ list: view, ...filter, ...(tag ? { tag } : {}) })}
+              />
+            )}
+            {!search.q && (chips.length > 0 || tag) && (
+              <div role="group" aria-label={t('tagFilter')} className="mt-3 flex flex-wrap gap-1">
+                {(tag && !chips.some((c) => c.tag === tag) ? [{ tag, count: 0 }, ...chips] : chips).map((c) => (
+                  <Button
+                    key={c.tag}
+                    variant={c.tag === tag ? 'default' : 'outline'}
+                    size="sm"
+                    className="h-auto rounded-full px-2 py-0.5 text-xs"
+                    aria-pressed={c.tag === tag}
+                    onClick={() => go({ list: view, ...backScope, ...(c.tag === tag ? {} : { tag: c.tag }) })}
+                  >
+                    {c.tag}
+                  </Button>
                 ))}
-              </ul>
+              </div>
+            )}
+            {search.q && (
+              <p className="mt-3 text-xs text-subtle-foreground">
+                {t('searchingFor', { q: search.q })}{' '}
+                <button type="button" className="text-link underline" onClick={() => go({ list: view })}>
+                  {t('clearSearch')}
+                </button>
+              </p>
+            )}
+            <div className="mt-3">
+              {notes.error && <LoadError error={notes.error} refetch={notes.refetch} isFetching={notes.isFetching} />}
+              {notes.isPending && !notes.error ? (
+                <ListSkeleton />
+              ) : notes.data && visibleNotes.length === 0 ? (
+                <Empty
+                  title={
+                    search.q
+                      ? t('searchEmpty')
+                      : bucket
+                        ? t('workspace.bucketEmpty', { bucket: t(`workspace.buckets.${bucket}`) })
+                        : tag
+                          ? t('tagEmpty', { tag })
+                          : t('emptyTitle')
+                  }
+                  hint={t('emptyScreenHint')}
+                  action={search.q || tag ? undefined : newButton}
+                />
+              ) : (
+                <ul className="divide-y rounded-lg border">
+                  {visibleNotes.map((n) => (
+                    <li key={n.id}>
+                      <Link
+                        to="/o/$slug/notes"
+                        params={{ slug }}
+                        search={{ ...back, note: n.id }}
+                        className="block px-3 py-2 text-sm hover:bg-muted/50 focus-visible:bg-muted/50 aria-[current=page]:bg-muted"
+                        aria-current={n.id === search.note ? 'page' : undefined}
+                        data-testid="note-row"
+                      >
+                        <span className="block truncate font-medium text-foreground">{n.title}</span>
+                        <span className="mt-1 flex flex-wrap items-center gap-1 text-xs text-subtle-foreground">
+                          <VisibilityBadge note={n} />
+                          {n.tainted && <Badge variant="proposal">{t('aiBadge')}</Badge>}
+                          {n.pinned && <Badge variant="secondary">{t('pinnedBadge')}</Badge>}
+                          {f.date(n.updatedAt)}
+                        </span>
+                      </Link>
+                    </li>
+                  ))}
+                </ul>
+              )}
+            </div>
+          </section>
+        )}
+        {search.note && open.data ? (
+          <Editor
+            key={open.data.id}
+            note={open.data}
+            slug={slug}
+            role={role}
+            back={back}
+            focusTitle={created === open.data.id}
+            focusMode={focusMode}
+            inspectorOpen={inspectorOpen}
+            onCloseInspector={() => setInspectorOpen(false)}
+            onTag={(tagVal) => go({ list: listOfNote(open.data, search.q ? undefined : search.list), ...backScope, tag: tagVal })}
+            notebooks={notebooksList}
+            linkableNotes={linkableNotes}
+          />
+        ) : (
+          <div className="flex min-w-0 flex-1 flex-col xl:flex-row">
+            <section
+              data-testid="notes-editor-pane"
+              aria-label={t('noteLabel')}
+              className={cn(
+                'min-w-0 flex-1 px-4 py-5 md:px-8',
+                !search.note && !focusMode ? 'hidden lg:block' : 'block',
+              )}
+            >
+              <div className={cn('w-full', focusMode ? 'mx-auto max-w-3xl' : 'mx-auto max-w-4xl')}>
+                {search.note && !focusMode && (
+                  <Link to="/o/$slug/notes" params={{ slug }} search={back} className="mb-3 inline-block text-sm text-link underline lg:hidden">
+                    {t('back')}
+                  </Link>
+                )}
+                {!search.note ? (
+                  <Empty title={t('pick')} />
+                ) : open.error ? (
+                  <LoadError error={open.error} refetch={open.refetch} isFetching={open.isFetching} />
+                ) : (
+                  <ListSkeleton />
+                )}
+              </div>
+            </section>
+            {!focusMode && inspectorOpen && (
+              <NoteInspectorPaneEmpty onClose={() => setInspectorOpen(false)} />
             )}
           </div>
-        </section>
-        <section aria-label={t('noteLabel')} className={search.note ? undefined : 'hidden lg:block'}>
-          {search.note && (
-            <Link to="/o/$slug/notes" params={{ slug }} search={back} className="mb-3 inline-block text-sm text-link underline lg:hidden">
-              {t('back')}
-            </Link>
-          )}
-          {!search.note ? (
-            <Empty title={t('pick')} />
-          ) : open.error ? (
-            <LoadError error={open.error} refetch={open.refetch} isFetching={open.isFetching} />
-          ) : open.data ? (
-            <Editor
-              key={open.data.id}
-              note={open.data}
-              slug={slug}
-              role={role}
-              back={back}
-              focusTitle={created === open.data.id}
-              onTag={(t) => go({ list: listOfNote(open.data, search.q ? undefined : search.list), ...backScope, tag: t })}
-              notebooks={notebooksList}
-              linkableNotes={linkableNotes}
-            />
-          ) : (
-            <ListSkeleton />
-          )}
-        </section>
+        )}
       </div>
       {writer && (
         <NoteImportDialog
