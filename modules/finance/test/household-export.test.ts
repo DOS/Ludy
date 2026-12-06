@@ -90,8 +90,9 @@ const sheetData = (over: Partial<HouseholdCnkd> = {}): HouseholdCnkd => ({
   unassigned: '0',
   totals: { revenue: '1600000', vat: '40000', pit: '17000', tax: '57000' },
   vatCut: { answer: 'no', percent: '20.0000', applied: false, lines: [{ trade: 'goods', cut: '0', vatPayable: '10000' }, { trade: 'services', cut: '0', vatPayable: '30000' }], total: { cut: '0', vatPayable: '40000' }, ifEligible: null },
-  yearToDate: { year: 2026, revenueToDate: '1500000', revenueBefore: '0', threshold: { amount: '1000000000', effectiveFrom: '2026-01-01', status: 'confirmed' }, crossed: false, deductionTrade: null, deductionNeeded: false, deductionShort: false, payable: { vatBefore: '0', vatCut: '0', vat: '0', pitBefore: '0', pitCut: '0', pit: '0' }, pitCut: null },
+  yearToDate: { year: 2026, revenueToDate: '1500000', revenueBefore: '0', threshold: { amount: '1000000000', effectiveFrom: '2026-01-01', status: 'confirmed' }, crossed: false, deductionTrade: null, deductionAllocation: [], deductionMode: null, deductionNeeded: false, deductionShort: false, payable: { vatBefore: '0', vatCut: '0', vat: '0', pitBefore: '0', pitCut: '0', pit: '0' }, pitCut: null },
   withheld: { total: '4200', settlements: [{ id: '00000000-0000-4000-8000-0000000000a1', platform: 'shopee', periodStart: '2026-10-01', periodEnd: '2026-10-15', taxWithheld: '4200' }] },
+  platformWithheldRevenue: '0',
   exempt: '0',
   due: '52800',
   overpaid: '0',
@@ -120,7 +121,7 @@ describe('the 01/CNKD worksheet workbook', () => {
     expect(all).toContain('Kỳ tính thuế: quý 4 năm 2026 (từ 01/10/2026 đến 31/12/2026)');
     expect(all.some((t) => t.includes('Ludy không nộp tờ khai'))).toBe(true);
     expect(all).toContain('(Ký, họ tên)');
-    // The exempt band is not deducted, and the file says so.
+    // The file notes that the threshold deduction is worked out in the yearly section.
     expect(all.some((t) => t.includes('được tính ở mục thuế theo doanh thu cả năm'))).toBe(true);
   });
 
@@ -235,7 +236,7 @@ describe('the 01/CNKD worksheet and the yearly rule (#3710 slice 3)', () => {
     });
     return value;
   };
-  const YT: HouseholdYearToDate = { year: 2026, revenueToDate: '1500000000', revenueBefore: '1000000000', threshold: { amount: '1000000000', effectiveFrom: '2026-01-01', status: 'confirmed' }, crossed: true, deductionTrade: 'goods', deductionNeeded: false, deductionShort: false, payable: { vatBefore: '12000000', vatCut: '2400000', vat: '9600000', pitBefore: '1000000', pitCut: '300000', pit: '700000' }, pitCut: { percent: '30', ceiling: '3000000000', applied: true } };
+  const YT: HouseholdYearToDate = { year: 2026, revenueToDate: '1500000000', revenueBefore: '1000000000', threshold: { amount: '1000000000', effectiveFrom: '2026-01-01', status: 'confirmed' }, crossed: true, deductionTrade: 'goods', deductionAllocation: [{ trade: 'goods', amount: '1000000000' }], deductionMode: 'default', deductionNeeded: false, deductionShort: false, payable: { vatBefore: '12000000', vatCut: '2400000', vat: '9600000', pitBefore: '1000000', pitCut: '300000', pit: '700000' }, pitCut: { percent: '30', ceiling: '3000000000', applied: true } };
   it('says nothing is owed yet below the threshold', async () => {
     const d = sheetData();
     expect((await allText(d)).some((t) => t.includes('chưa vượt ngưỡng nên chưa phải nộp thuế'))).toBe(true);
@@ -252,6 +253,7 @@ describe('the 01/CNKD worksheet and the yearly rule (#3710 slice 3)', () => {
     expect(await amountOf(d, 'Giảm thuế GTGT theo Nghị định 174')).toBe(2400000);
     expect(await amountOf(d, 'Thuế GTGT phải nộp của kỳ')).toBe(9600000);
     // On 01/CNKD (#6781): PIT stays before the Decree 398 cut, and the 30% cut is shown on its own separate line naming the Decree 398 form.
+    expect(await amountOf(d, '  Mức trừ ngành Phân phối, cung cấp hàng hóa')).toBe(1000000000);
     expect(await amountOf(d, 'Thuế TNCN phải nộp của kỳ trên 01/CNKD (trước giảm Nghị định 398)')).toBe(1000000);
     expect(await amountOf(d, 'Giảm thuế TNCN 30% khai riêng theo mẫu Nghị định 398/2026 (không trừ vào 01/CNKD)')).toBe(300000);
     expect(await amountOf(d, 'Thuế TNCN phải nộp của kỳ')).toBeUndefined();
@@ -276,6 +278,12 @@ describe('the 01/CNKD worksheet and the yearly rule (#3710 slice 3)', () => {
     expect(await amountOf(d, 'Số thuế còn phải nộp')).toBe(0);
     // When nothing is exempt (e.g. 50,001 VND payable), the exemption row is omitted.
     expect(await amountOf(sheetData({ exempt: '0', due: '50001' }), 'Số thuế được miễn (từ 50.000 đồng trở xuống theo Nghị định 252)')).toBeUndefined();
+  });
+
+  it('writes a separate platform-withheld revenue memo line on 01/CNKD when non-zero and omits it when zero (#6785)', async () => {
+    const memoLabel = 'Doanh thu qua sàn thương mại điện tử đã khấu trừ thuế (dòng ghi chú, mẫu 01/CNKD chưa có chỉ tiêu riêng)';
+    expect(await amountOf(sheetData({ platformWithheldRevenue: '280000' }), memoLabel)).toBe(280000);
+    expect(await amountOf(sheetData({ platformWithheldRevenue: '0' }), memoLabel)).toBeUndefined();
   });
 
   it('asks the household to choose the trade that takes the deduction and writes no PIT figure', async () => {
@@ -326,6 +334,8 @@ const qttData = (over: Partial<HouseholdQtt> = {}): HouseholdQtt => ({
   rate: { revenueOver: '0', percent: '15', effectiveFrom: '2026-01-01', status: 'confirmed' },
   threshold: '1000000000',
   unmappedCosts: '0',
+  flaggedExpenses: [],
+  excludedExpensesTotal: '0',
   holds: [],
   notes: ['costs_not_checked', 'reduction_not_in_form'],
   entered: { withheld: '10000000', prepaid: '50000000', noPaymentRevenue: '0' },

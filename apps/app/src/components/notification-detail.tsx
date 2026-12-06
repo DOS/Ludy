@@ -4,7 +4,7 @@ import { useQuery } from '@tanstack/react-query';
 import type { ReactNode } from 'react';
 import { Link } from '@tanstack/react-router';
 import { useLocale, useTranslations } from 'use-intl';
-import { parseTrackerAlertTerms, TAX_OBLIGATIONS, WEEKLY_TRACKED_MAX, type TaxObligation } from '@ludy/kernel-contract';
+import { HOUSEHOLD_DUE_KINDS, parseTrackerAlertTerms, TAX_OBLIGATIONS, WEEKLY_TRACKED_MAX, type HouseholdDueKind, type TaxObligation } from '@ludy/kernel-contract';
 import { Badge } from '@ludy/ui/components/badge';
 import { Button, buttonVariants } from '@ludy/ui/components/button';
 import { cn } from '@ludy/ui/lib/utils';
@@ -12,10 +12,12 @@ import { useFormat } from '../i18n/provider.tsx';
 import { orpc, type client } from '../lib/api.ts';
 import { keepEntity } from '../lib/legal-entity-choice.ts';
 import {
+  bankNumberChange,
   connectionAttentionReason,
   einvoiceConnectionReason,
   emailDomainFailingReason,
   isEInvoiceConnectionNotice,
+  memberNameOf,
   misaConnectionProduct,
   misaConnectionReason,
   formatRelativeNotificationTime,
@@ -60,11 +62,13 @@ function portalDetailCount(raw: string | undefined): number {
 }
 
 // `wantsTrackerWords`: the page shows a tracker alert, whose words are written from the live list of tracked words (the notice keeps ids and counts only, so a deleted word is simply left out; #4873).
-export function useNotificationLine(wantsTrackerWords = false) {
+// `wantsMembers`: the page shows a receiving-number notice (#6816), which keeps the id of the member who did it; the name is read from the org's members, which the app holds already.
+export function useNotificationLine(wantsTrackerWords = false, wantsMembers = false) {
   const t = useTranslations('notifications');
   // The tax calendar's own words for an obligation, a year and the days left (a tax deadline notice, #6768).
   const tc = useTranslations('taxCalendar');
   const trackerList = useQuery({ ...orpc.meetings.tracker.list.queryOptions({ input: {} }), enabled: wantsTrackerWords, staleTime: 60_000 });
+  const org = useQuery({ ...orpc.org.get.queryOptions(), enabled: wantsMembers, staleTime: 60_000 });
   const f = useFormat();
   // An owner's notice before a personal-data erasure (#1678): how many of my private items, in the finder's words.
   const p = useTranslations('personalData');
@@ -92,6 +96,12 @@ export function useNotificationLine(wantsTrackerWords = false) {
         const conflicts = Number(n.detail.conflicts ?? 0);
         // Some of the lines are references that came back with another date or amount (#2197): the text says so, with the number.
         return conflicts > 0 ? t('text.bank_attention_conflicts', { account: n.detail.bankAccount ?? '', lines, conflicts }) : t('text.bank_attention', { account: n.detail.bankAccount ?? '', lines });
+      }
+      case 'finance.bank_number_changed': {
+        // Who did it (the member's name, else "a member"), the chart account and the last four digits: never the number (#6816).
+        const c = bankNumberChange(n.detail);
+        const who = memberNameOf((org.data?.members ?? []) as ReadonlyArray<{ userId: string; displayName: string | null; email: string }>, c.by) ?? t('text.bank_number_someone');
+        return t(c.change === 'bank' ? 'text.bank_number_changed_bank' : 'text.bank_number_changed', { who, account: c.account, last4: c.last4 });
       }
       case 'finance.connection_attention': {
         // One closed message per reason (#6549); a reason a later version adds reads as the general one. An accountant (`audience`) cannot connect a feed or a provider again, so theirs says to tell the owner
@@ -141,6 +151,26 @@ export function useNotificationLine(wantsTrackerWords = false) {
         // Every rule of the calendar is unconfirmed until the partner's accountant checks it (#61): the notice says so, as the overview does, until a rule is confirmed.
         return t(n.detail.confirmed === 'true' ? 'text.tax_deadline' : 'text.tax_deadline_unconfirmed', {
           obligation: tc(`obligations.${obligation as TaxObligation}`),
+          period,
+          due: f.date(n.detail.dueDate),
+          left: tc('daysLeft', { days: Math.max(0, Number(n.detail.daysLeft) || 0) }),
+        });
+      }
+      case 'finance.household_tax': {
+        // A household business's tax calendar (#6784): a reminder of a declaration coming due, or a notice that the year's revenue passed a threshold. No name, no amount; the dates are unconfirmed until the accountant checks them (#61).
+        if (n.detail.topic === 'alert') {
+          const alert = n.detail.alert === 'passed_income_method' ? 'passed_income_method' : n.detail.alert === 'passed_no_tax' ? 'passed_no_tax' : null;
+          // The quarter is part of the first line: without it the line reads wrongly, so the plain title stands.
+          if (alert === 'passed_no_tax' && !n.detail.quarter) return t('detail.titles.finance_household_tax');
+          return alert ? t(`text.household_alert_${alert}`, { quarter: n.detail.quarter ?? '' }) : t('detail.titles.finance_household_tax');
+        }
+        const dueKind = (HOUSEHOLD_DUE_KINDS as readonly string[]).includes(n.detail.dueKind ?? '') ? (n.detail.dueKind as HouseholdDueKind) : null;
+        if (!dueKind || !n.detail.dueDate) return t('detail.titles.finance_household_tax');
+        // The period in the calendar's own words, as the tax deadline notice writes it: "2026" as the year, "2026-Q2" and "2026-09" as the ledger periods.
+        const parts = taxPeriodParts(n.detail.period ?? '');
+        const period = parts?.kind === 'year' ? tc('periodYear', { year: String(parts.year) }) : formatPeriod(n.detail.period, t);
+        return t(n.detail.confirmed === 'true' ? 'text.household_due' : 'text.household_due_unconfirmed', {
+          declaration: n.detail.form ? `${n.detail.form} (${t(`text.householdKinds.${dueKind}`)})` : t(`text.householdKinds.${dueKind}`),
           period,
           due: f.date(n.detail.dueDate),
           left: tc('daysLeft', { days: Math.max(0, Number(n.detail.daysLeft) || 0) }),
@@ -252,6 +282,8 @@ export function useNotificationTitle() {
         return titles('kernel_personal_data_notice');
       case 'finance.bank_attention':
         return titles('finance_bank_attention');
+      case 'finance.bank_number_changed':
+        return titles('finance_bank_number_changed');
       case 'finance.connection_attention':
         return titles('finance_connection_attention');
       case 'finance.portal_attention':
@@ -260,6 +292,8 @@ export function useNotificationTitle() {
         return titles('finance_period_closing');
       case 'finance.tax_deadline':
         return titles('finance_tax_deadline');
+      case 'finance.household_tax':
+        return titles('finance_household_tax');
       case 'notes.todo_due':
         return titles('notes_todo_due');
       case 'projects.weekly_status':
@@ -329,6 +363,12 @@ export function NotificationTargetLink({
           {children}
         </Link>
       );
+    case 'bankNumbers':
+      return (
+        <Link to="/o/$slug/settings/connections" params={{ slug }} hash="bank-account-numbers" {...shared}>
+          {children}
+        </Link>
+      );
     case 'portal':
       return (
         <Link
@@ -353,6 +393,12 @@ export function NotificationTargetLink({
     case 'overview':
       return (
         <Link to="/o/$slug/overview" params={{ slug }} {...shared}>
+          {children}
+        </Link>
+      );
+    case 'household':
+      return (
+        <Link to="/o/$slug/household" params={{ slug }} search={target.legalEntityId ? { legalEntityId: target.legalEntityId } : {}} {...shared}>
           {children}
         </Link>
       );
@@ -806,7 +852,7 @@ export function NotificationDetailBody({
   const t = useTranslations('notifications');
   const f = useFormat();
   const locale = useLocale() === 'en' ? 'en' : 'vi';
-  const line = useNotificationLine(row.type === 'group' ? row.items.some((n) => n.kind === 'meetings.tracker_alert') : row.item.kind === 'meetings.tracker_alert');
+  const line = useNotificationLine(row.type === 'group' ? row.items.some((n) => n.kind === 'meetings.tracker_alert') : row.item.kind === 'meetings.tracker_alert', row.type === 'group' ? row.items.some((n) => n.kind === 'finance.bank_number_changed') : row.item.kind === 'finance.bank_number_changed');
 
   if (row.type === 'group') {
     const count = groupSubjectCount(row.items);
@@ -864,7 +910,7 @@ export function NotificationDetailBody({
 }
 
 function SingleNotificationBody({ item }: { item: WorkNotification }) {
-  const line = useNotificationLine(item.kind === 'meetings.tracker_alert');
+  const line = useNotificationLine(item.kind === 'meetings.tracker_alert', item.kind === 'finance.bank_number_changed');
   const metadata = useMetadataEntries(item);
   return (
     <div className="space-y-4">

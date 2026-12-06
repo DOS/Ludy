@@ -7,6 +7,7 @@ import { Link, useParams, useSearch } from '@tanstack/react-router';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslations } from 'use-intl';
 import type {
+  BankAccountBalanceCheck,
   BankCashTransferCandidate,
   BankImportPreview,
   BankImportResult,
@@ -384,6 +385,65 @@ function LineState({ slug, line, canEnter, onEnter }: { slug: string; line: Bank
   );
 }
 
+function BalanceCheckCard({ check }: { check: BankAccountBalanceCheck }) {
+  const t = useTranslations('bank');
+  const f = useFormat();
+  const causeHint = (() => {
+    if (check.matched || !check.likelyCause) return null;
+    switch (check.likelyCause) {
+      case 'manual_voucher':
+        return t('balanceCheck.causes.manual_voucher', { count: check.manualVoucherCount, account: check.bankAccount });
+      case 'duplicate_import':
+        return t('balanceCheck.causes.duplicate_import', { count: check.duplicateLineCount });
+      case 'missing_statement_page':
+        return t('balanceCheck.causes.missing_statement_page', { count: check.balanceBreakCount });
+      case 'unknown':
+        return t('balanceCheck.causes.unknown', { account: check.bankAccount });
+    }
+  })();
+  return (
+    <Card className="mb-4 p-4" data-testid="bank-balance-check" data-matched={check.matched ? 'true' : 'false'}>
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div>
+          <h2 className="text-sm font-semibold text-foreground">{t('balanceCheck.title')}</h2>
+          <p className="text-xs text-subtle-foreground">{t('balanceCheck.asOf', { date: f.date(check.asOfDate) })}</p>
+        </div>
+        <Badge variant={check.matched ? 'success' : 'warning'} data-testid="bank-balance-check-status">
+          {check.matched ? t('balanceCheck.matched') : t('balanceCheck.mismatched')}
+        </Badge>
+      </div>
+      <dl className="mt-3 grid grid-cols-1 gap-3 sm:grid-cols-3">
+        <div>
+          <dt className="text-xs text-subtle-foreground">{t('balanceCheck.statementBalance')}</dt>
+          <dd className="mt-0.5 font-mono text-sm font-medium tabular-nums text-foreground" data-testid="bank-balance-statement">
+            {f.money(check.statementBalance)}
+          </dd>
+        </div>
+        <div>
+          <dt className="text-xs text-subtle-foreground">{t('balanceCheck.ledgerBalance', { account: check.bankAccount })}</dt>
+          <dd className="mt-0.5 font-mono text-sm font-medium tabular-nums text-foreground" data-testid="bank-balance-ledger">
+            {f.money(check.ledgerBalance)}
+          </dd>
+        </div>
+        <div>
+          <dt className="text-xs text-subtle-foreground">{t('balanceCheck.difference')}</dt>
+          <dd
+            className={cn('mt-0.5 font-mono text-sm font-medium tabular-nums', check.matched ? 'text-success' : 'text-warning')}
+            data-testid="bank-balance-difference"
+          >
+            {f.money(check.difference)}
+          </dd>
+        </div>
+      </dl>
+      {causeHint && (
+        <Alert className="mt-3 border-warning/30 bg-warning/10 text-warning" role="note" data-testid="bank-balance-cause">
+          <AlertDescription className="text-warning">{causeHint}</AlertDescription>
+        </Alert>
+      )}
+    </Card>
+  );
+}
+
 export function BankPage() {
   const t = useTranslations('bank');
   const f = useFormat();
@@ -414,6 +474,17 @@ export function BankPage() {
     ...orpc.bank.lines.queryOptions({ input: { bankAccount: account ?? '1121', period: month, legalEntityId: entity.legalEntityId } }),
     enabled: entity.ready && account !== null && /^\d{4}-\d{2}$/.test(month),
   });
+  const balanceCheck = useQuery({
+    ...orpc.bank.balanceCheck.queryOptions({
+      input: {
+        month,
+        bankAccount: account ?? '1121',
+        ...(entity.legalEntityId ? { legalEntityId: entity.legalEntityId } : {}),
+      },
+    }),
+    enabled: entity.ready && account !== null && /^\d{4}-\d{2}$/.test(month),
+  });
+  const accountBalanceCheck = balanceCheck.data?.accounts[0] ?? null;
   // The first open money-out lines of the month, for owners and admins: the ones that are asked what payroll payment they may be.
   const openOutflowLines = new Set(
     canManageAccounts
@@ -515,6 +586,7 @@ export function BankPage() {
           {canImport && current?.active && (
             <StatementImport key={`${account}:${entity.legalEntityId ?? ''}`} bankAccount={account} onImported={(_result, to) => to && setMonth(to.slice(0, 7))} />
           )}
+          {accountBalanceCheck && <BalanceCheckCard check={accountBalanceCheck} />}
           {canImport && /^\d{4}-\d{2}$/.test(month) && (
             <BankMatchGroups key={`${account}:${month}`} slug={slug} bankAccount={account} month={month} canApprove={canApproveProposals(org.data?.role, org.data?.permissions)} />
           )}

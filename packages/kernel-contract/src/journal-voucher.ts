@@ -5,7 +5,7 @@
 // entry. The finance module decides every rule; the shapes here are shared with the SPA.
 import { z } from 'zod';
 import { CIT_RATE_FIRST_YEAR } from './finance-cit-estimate.ts';
-import { JOURNAL_VOUCHER_MAX_LINES, zAccountCode, zId, zJournalAmount, zJournalVoucherProposal, zLocalDate } from './schemas.ts';
+import { JOURNAL_VOUCHER_MAX_LINES, zAccountCode, zDepreciationHeldBack, zId, zJournalAmount, zJournalVoucherProposal, zLocalDate, zVatPeriod } from './schemas.ts';
 
 // The proposal kind and the command its approval runs.
 export const JOURNAL_VOUCHER_KIND = 'finance.journal_voucher';
@@ -61,6 +61,15 @@ export const zCarryResultProposalRequest = z.strictObject({
 });
 export type CarryResultProposalRequest = z.infer<typeof zCarryResultProposalRequest>;
 
+// The period-end offset of the input VAT against the output VAT (#6766 step 2): asked for through the same proposal command (finance.journal_voucher.record) with this input instead of lines. The server reads the balances
+// of 133 (1331, 1332) and of 3331 (3331, 33311, never 33312, the VAT on imports) at the last day of `period` and builds ONE general journal voucher dated that day: Dr 3331 / Cr 133 for the smaller of the two balances.
+// Refused when the period has not ended, its return is not marked filed, either balance is not above 0, or a non-reversed offset voucher or a pending proposal already stands for the period; recomputed at approval, so a
+// balance that moved since the request is refused as stale. Nothing posts on its own: a person approves the proposal.
+export const zVatOffsetProposalRequest = z.strictObject({
+  vatOffset: z.strictObject({ period: zVatPeriod, legalEntityId: zId.optional() }),
+});
+export type VatOffsetProposalRequest = z.infer<typeof zVatOffsetProposalRequest>;
+
 // A correction of the CIT of a PRIOR year (#6774), asked for through the same proposal command with this input instead of lines: the tax found when the year's return is filed, above what was accrued. The server builds
 // the voucher, Dr the CIT expense account of the books on its date / Cr 3334, for the amount (a whole amount above 0, in dong), described with the tag `[cit-prior:<year>]` that makes the year's estimate leave it out of what
 // the current year has accrued. The tag is reserved for this request: a voucher typed by hand with it is refused. The date is today unless given; it must fall in a year after `year`. A refund is an ordinary voucher.
@@ -99,9 +108,10 @@ export const zMonth = z.string().regex(/^(20\d{2}|2100)-(0[1-9]|1[0-2])$/, 'YYYY
 export const zDepreciationRequest = z.object({ month: zMonth, legalEntityId: zId.optional() });
 export type DepreciationRequest = z.infer<typeof zDepreciationRequest>;
 // The proposal (kind finance.journal_voucher, shown as one) with the month and each asset's amount, which recording
-// writes to ludy_finance.depreciation_line.
+// writes to ludy_finance.depreciation_line, plus any reversed months held back for ended assets (#6909).
 export const zDepreciationProposal = zJournalVoucherProposal.extend({
   depreciationMonth: zMonth,
   assets: z.array(z.object({ assetId: zId, amount: zJournalAmount })).min(1).max(2000),
+  heldBack: z.array(zDepreciationHeldBack).max(2000).optional(),
 });
 export type DepreciationProposal = z.infer<typeof zDepreciationProposal>;

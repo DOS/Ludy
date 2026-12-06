@@ -11,7 +11,7 @@ import { auth, callbackNoticeText, clearCallbackNotice, getConfig, peekCallbackN
 import { screenFailure, screenFailureText, thrownFailure, type ScreenFailure } from '../lib/screen-failure.ts';
 import { offeredProviders, providerLabel } from '../lib/auth-providers.ts';
 import { startHostedLogin } from '../lib/hosted-login.ts';
-import { startOauthLogin } from '../lib/oauth-login.ts';
+import { clearOauthMfaAttempt, startOauthLogin } from '../lib/oauth-login.ts';
 import { LegalConsent } from '../components/legal-consent.tsx';
 import { SupportLink } from '../components/support-link.tsx';
 
@@ -122,6 +122,7 @@ export function AuthPage({ initialMode }: { initialMode?: Mode } = {}) {
     setNotice(null);
     setCallback(null);
     try {
+      clearOauthMfaAttempt();
       window.location.assign(await startOauthLogin(oauthOnly, { origin: window.location.origin, returnPath: '/', storage: window.sessionStorage }));
     } catch {
       setCallback({ error: true, code: 'oauth_login_failed' });

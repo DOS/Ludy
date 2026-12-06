@@ -14,10 +14,12 @@ import { Button } from '@ludy/ui/components/button';
 import { Card } from '@ludy/ui/components/card';
 import { useFormat } from '../i18n/provider.tsx';
 import { orpc } from '../lib/api.ts';
+import { getConfig } from '../lib/auth.ts';
 import { cutAt } from '../lib/ads-campaigns.ts';
 import { boostBlock, boostOver, continueDraft, boostStateText, boostStateTone, suggestBoosts, type BoostPost } from '../lib/ads-boost.ts';
 import { installedModules, useModulesVersion } from '../lib/org-modules.ts';
 import { BoostPanel } from './ads-boost-panel.tsx';
+import { CoworkerAttribution } from './proposal-surface.tsx';
 import { RowsSkeleton } from './ui.tsx';
 
 // While a boost is on its way (approved, being created, live) its state is read again every so often, so the post shows it without a reload.
@@ -128,12 +130,18 @@ export function BoostSuggestions({ slug }: { slug: string }) {
   );
   const [picked, setPicked] = useState<BoostPost | null>(null);
   if (!live) return null;
+  const aiOn = getConfig().aiEnabled === true;
   const loading = posts.isPending || metrics.isPending || (ids.length > 0 && boosts.isPending);
   return (
-    <section className="space-y-3" aria-labelledby="boost-suggest-title" data-testid="boost-suggestions">
-      <h2 id="boost-suggest-title" className="text-base font-semibold text-foreground">
-        {t('boost.suggestTitle')}
-      </h2>
+    <section className="space-y-3" aria-label={aiOn ? t('boost.suggestTitle') : t('boost.suggestTitlePlain')} data-testid="boost-suggestions">
+      {/* With AI on, the coworker that suggests is named (DESIGN.md 5.6); with it off the same ranking is plain copy, with no coworker named. */}
+      {aiOn ? (
+        <CoworkerAttribution coworker="marketing" title={t('boost.suggestTitle')} titleAs="h2" />
+      ) : (
+        <h2 className="text-base font-semibold text-foreground">
+          {t('boost.suggestTitlePlain')}
+        </h2>
+      )}
       <p className="text-sm text-muted-foreground">{t('boost.suggestHint')}</p>
       {loading && !posts.error ? (
         <RowsSkeleton rows={2} />
@@ -154,7 +162,7 @@ export function BoostSuggestions({ slug }: { slug: string }) {
           ))}
         </ul>
       )}
-      {picked !== null && options.data && <BoostPanel slug={slug} post={picked} options={options.data as AdsBoostOptions} canManage={canManage} suggestedBy onClose={() => setPicked(null)} />}
+      {picked !== null && options.data && <BoostPanel slug={slug} post={picked} options={options.data as AdsBoostOptions} canManage={canManage} suggestedBy={aiOn} onClose={() => setPicked(null)} />}
     </section>
   );
 }

@@ -22,6 +22,7 @@ import { MAX_REASON_LENGTH, canAskReversal, defaultReversalDate, reversalErrorMe
 import { canEnterVoucher } from '../lib/vouchers.ts';
 import { InvoiceCorrections } from '../components/invoice-corrections.tsx';
 import { JournalVoucherFormPanel } from './journal-voucher.tsx';
+import { isCopyableJournalEntry, journalCopyOf, type JournalCopy } from '../lib/journal-voucher.ts';
 import { YearClosingFormCard } from './year-closing.tsx';
 
 interface Entry {
@@ -175,6 +176,8 @@ export function JournalPage() {
   const [reversing, setReversing] = useState<string | null>(null);
   // The general journal voucher form (NVK, #888), for owners, admins and members.
   const [entering, setEntering] = useState(false);
+  // A posted journal voucher a new one is being copied from (#6882): the key makes each copy a fresh form.
+  const [copying, setCopying] = useState<{ id: string; copy: JournalCopy } | null>(null);
   const [closing, setClosing] = useState(false);
   const range = { ...(from ? { from } : {}), ...(to ? { to } : {}) };
   // The journal of the entity chosen in the shell (#1280); the exports follow it.
@@ -270,6 +273,7 @@ export function JournalPage() {
         }
       />
       {entering && <JournalVoucherFormPanel slug={slug} onClose={() => setEntering(false)} />}
+      {copying && <JournalVoucherFormPanel key={copying.id} slug={slug} copyFrom={copying.copy} onClose={() => setCopying(null)} />}
       {closing && <YearClosingFormCard slug={slug} onClose={() => setClosing(false)} />}
       <div className="mb-4 flex flex-wrap items-end gap-3">
         <div className="flex flex-wrap items-end gap-3">
@@ -385,6 +389,16 @@ export function JournalPage() {
                         {t('reversalPendingLink')}
                       </Link>
                     </p>
+                  )}
+                  {canEnterVoucher(org.data?.role) && isCopyableJournalEntry(entry) && (
+                    <div className="mt-2 flex justify-end">
+                      <Button variant="ghost" size="sm" className="border border-transparent hover:border-border focus-visible:border-ring" onClick={() => {
+                          setEntering(false);
+                          setCopying({ id: entry.id, copy: journalCopyOf(entry) });
+                        }} data-testid="journal-copy">
+                        {t('copy')}
+                      </Button>
+                    </div>
                   )}
                   {canAskReversal(entry, org.data?.role) && (
                     <div className="mt-2 flex justify-end">

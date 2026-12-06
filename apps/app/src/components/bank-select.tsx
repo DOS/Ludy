@@ -12,7 +12,8 @@ import { PHONE_TARGET } from '../lib/touch-target.ts';
 /** The text a bank shows in the select and in a record: its short name, then its full name. */
 export const bankLabel = (bank: VnBank): string => (bank.shortName === bank.name ? bank.name : `${bank.shortName} - ${bank.name}`);
 
-export function BankSelect({ id, value, disabled, onChange }: { id: string; value: string; disabled?: boolean; onChange: (code: string) => void }) {
+// `emptyLabel` is the words of the empty choice where it means something other than "not chosen yet" (the bank of a recorded account number, where it says no bank is kept, #6732).
+export function BankSelect({ id, value, disabled, emptyLabel, onChange }: { id: string; value: string; disabled?: boolean; emptyLabel?: string; onChange: (code: string) => void }) {
   const t = useTranslations('hrEmployees');
   const [query, setQuery] = useState('');
   const hits = searchBanks(query);
@@ -25,7 +26,7 @@ export function BankSelect({ id, value, disabled, onChange }: { id: string; valu
       </Label>
       <Input id={`${id}-search`} className={PHONE_TARGET} value={query} placeholder={t('bankSearch')} disabled={disabled} autoComplete="off" onChange={(e) => setQuery(e.target.value)} data-testid="hr-bank-search" />
       <NativeSelect id={id} className={PHONE_TARGET} value={value} disabled={disabled} onChange={(e) => onChange(e.target.value)} data-testid="hr-bank-select">
-        <NativeSelectOption value="">{t('bankChoose')}</NativeSelectOption>
+        <NativeSelectOption value="">{emptyLabel ?? t('bankChoose')}</NativeSelectOption>
         {options.map((bank) => (
           <NativeSelectOption key={bank.code} value={bank.code}>
             {bankLabel(bank)}
