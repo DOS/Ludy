@@ -3557,7 +3557,7 @@ export const personalDataErase = defineCommand({
     const candidateMatch = sql<boolean>`(${match('email', 'c.email') ?? never} OR ${match('phone', 'c.phone') ?? never})`;
     const { rows: candidates } = await sql<{ id: string; display_name: boolean; email: boolean; phone: boolean; notes: boolean; cv_filename: boolean }>`
       UPDATE ludy_hr.candidate c
-         SET display_name = ${ERASED_PARTY_NAME}, email = NULL, phone = NULL, notes = NULL,
+         SET display_name = ${ERASED_PARTY_NAME}, email = NULL, phone = NULL, notes = NULL, source_channel = NULL,
              cv_filename = NULL, cv_mime_type = NULL, cv_size_bytes = NULL, cv_sha256 = NULL, cv_storage_key = NULL, cv_storage_generation = NULL,
              erased_at = COALESCE(c.erased_at, ${ctx.now}), updated_at = ${ctx.now}
         FROM ludy_hr.candidate o

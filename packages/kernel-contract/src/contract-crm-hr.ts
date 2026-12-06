@@ -756,6 +756,8 @@ import {
   zHrCandidateMoveStage,
   zHrCandidateRef,
   zHrCandidateScheduleInterview,
+  zHrCandidateScreenAsk,
+  zHrCandidateScreenResult,
   zHrCandidateView,
   zHrCandidateWritten,
   zHrInterviewerOption,
@@ -1471,6 +1473,7 @@ export const hrContract = {
     },
     interviewSlots: oc.input(zHrInterviewSlotsAsk).output(zHrInterviewSlotsResult),
     brief: oc.input(zHrRecruitingBriefAsk).output(zHrRecruitingBriefResult),
+    screenDraft: oc.input(zHrCandidateScreenAsk).output(zHrCandidateScreenResult),
     analytics: oc.input(zHrRecruitingAnalyticsQuery).output(zHrRecruitingAnalyticsResult),
     inviteDraft: oc.input(zHrInviteDraftAsk).output(zHrInviteDraftResult),
     email: {
