@@ -1,6 +1,6 @@
 -- SPDX-License-Identifier: AGPL-3.0-only
 -- Wave 14A Slice 3 (#6752, Refs #6748):
--- Restate ludy_kernel.org_purge verbatim from 20270506080000_ludy_kernel_org_purge_stage13b.sql
+-- Restate ludy_kernel.org_purge verbatim from 20270507020000_ludy_kernel_org_purge_stage13c.sql
 -- adding ludy_notes.todo_feed to v_kernel_first ahead of ludy_notes.link.
 SET LOCAL lock_timeout = '2s';
 
@@ -176,6 +176,9 @@ BEGIN
   DELETE FROM ludy_hr.employment_letter_request elr WHERE elr.org_id = v_org;
   GET DIAGNOSTICS v_n = ROW_COUNT;
   v_deleted := v_deleted || pg_catalog.jsonb_build_object('ludy_hr.employment_letter_request', v_n);
+  DELETE FROM ludy_hr.pit_finalization_item pfi WHERE pfi.org_id = v_org;
+  GET DIAGNOSTICS v_n = ROW_COUNT;
+  v_deleted := v_deleted || pg_catalog.jsonb_build_object('ludy_hr.pit_finalization_item', v_n);
   DELETE FROM ludy_hr.approval_delegation ad WHERE ad.org_id = v_org;
   GET DIAGNOSTICS v_n = ROW_COUNT;
   v_deleted := v_deleted || pg_catalog.jsonb_build_object('ludy_hr.approval_delegation', v_n);
