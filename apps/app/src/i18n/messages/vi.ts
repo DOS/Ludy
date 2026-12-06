@@ -26000,6 +26000,7 @@ export const vi = {
         decline: 'Ghi nhận khách từ chối báo giá',
         send: 'Gửi báo giá bằng liên kết hoặc email',
         send_approved: "Gửi báo giá (do đồng nghiệp AI đề xuất, người duyệt)",
+        accept_approved: "Ghi nhận khách đã chấp nhận báo giá (do đồng nghiệp AI đề xuất, người duyệt)",
         create_link: 'Tạo liên kết xem báo giá đã gửi',
         revoke_link: 'Thu hồi liên kết xem báo giá',
         mail_data: 'Tạo liên kết cho thư báo giá đang gửi',

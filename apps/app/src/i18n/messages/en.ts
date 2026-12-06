@@ -25996,6 +25996,7 @@ export const en = {
         decline: 'Record that the customer declined a quote',
         send: 'Send a quote by a link or by email',
         send_approved: "Send a quote (asked for by an AI coworker, approved by a person)",
+        accept_approved: "Record that the customer accepted a quote (asked for by an AI coworker, approved by a person)",
         create_link: 'Make a link to view a sent quote',
         revoke_link: 'Revoke a quote link',
         mail_data: 'Make the link of a quote mail being sent',
