@@ -12,6 +12,7 @@
 //   more than it checks; applied migrations are never edited). The entry is this transaction's because this command
 //   writes it right after the insert, for a voucher id the database has just generated.
 // - finance.vouchers.list: the posted vouchers, page by page, with their reversal when their entry was reversed.
+// - finance.voucher.get: one posted voucher by its id, for its print view (#6814); null for a voucher that is not there or not readable.
 // - finance.vouchers.cash: the posted phiếu thu, phiếu chi, giấy báo Có or giấy báo Nợ of a date range, with their
 //   lines, for the MISA SME export (#657).
 // A voucher is corrected by reversing its entry (finance.journal.reverse); it keeps its number and shows as reversed.
@@ -34,6 +35,8 @@ import {
   zVoucherType,
   type BankMatchedBy,
   type CashVoucherPage,
+  type CashVoucherPrintView,
+  type CashVoucherView,
   type CashVoucherProposal,
   type Check,
   type OpenForeignInvoice,
@@ -615,6 +618,94 @@ export const recordVoucher = defineCommand({
   handler: (ctx, { payload }) => recordVoucherPayload(ctx, payload),
 });
 
+// The rows of the vouchers screen and of one voucher (#6814): the voucher with its party, the entry that posted it and the reversal of that entry. A voucher has at most one entry and that entry at most one reversal, so each
+// voucher is one row. Row security keeps a member to the legal entities they may read, here as in every read of the books.
+function voucherSelect(ctx: QueryContext) {
+  return ctx.trx
+    .selectFrom('ludy_finance.cash_voucher as v')
+    .leftJoin('ludy_kernel.party as p', (join) => join.onRef('p.org_id', '=', 'v.org_id').onRef('p.id', '=', 'v.party_id'))
+    .leftJoin('ludy_finance.journal_entry as j', (join) =>
+      join.onRef('j.org_id', '=', 'v.org_id').onRef('j.source_id', '=', 'v.id').on('j.source_type', '=', VOUCHER_SOURCE).on('j.reverses_entry_id', 'is', null).on(latestRevision('j')),
+    )
+    .leftJoin('ludy_finance.journal_entry as r', (join) => join.onRef('r.org_id', '=', 'j.org_id').onRef('r.reverses_entry_id', '=', 'j.id'))
+    .select([
+      'v.id',
+      'v.legal_entity_id',
+      'v.voucher_type',
+      'v.number',
+      'v.voucher_date',
+      'v.cash_account',
+      'v.party_id',
+      'p.name as party_name',
+      'p.tax_code as party_tax_code',
+      'v.person_name',
+      'v.description',
+      'v.amount',
+      'v.proposal_id',
+      'v.fx_settlements',
+      'j.id as entry_id',
+      'r.id as reversal_id',
+      'r.entry_date as reversal_date',
+    ])
+    .where('v.org_id', '=', ctx.orgId);
+}
+type VoucherRow = Awaited<ReturnType<ReturnType<typeof voucherSelect>['execute']>>[number];
+
+// The views of voucher rows, with the series and number of each invoice a foreign-currency settlement names.
+async function voucherViews(ctx: QueryContext, rows: readonly VoucherRow[]): Promise<CashVoucherView[]> {
+  const missingSeriesDocs = [
+    ...new Set(
+      rows.flatMap((r) =>
+        (r.fx_settlements ?? []).flatMap((fx) => (fx.invoiceNumber === undefined ? [fx.documentId] : [])),
+      ),
+    ),
+  ];
+  const docMeta = new Map<string, { series: string; number: string }>();
+  if (missingSeriesDocs.length > 0) {
+    const docs = await ctx.trx
+      .selectFrom('ludy_finance.purchase_document')
+      .select(['id', 'invoice_series', 'invoice_number'])
+      .where('org_id', '=', ctx.orgId)
+      .where('id', 'in', missingSeriesDocs)
+      .execute();
+    for (const d of docs) docMeta.set(d.id, { series: d.invoice_series, number: d.invoice_number });
+  }
+  return rows.map((r) => {
+    const fxSettlements: VoucherFxSettlement[] = (r.fx_settlements ?? []).map((fx) => {
+      const meta = docMeta.get(fx.documentId);
+      return {
+        documentId: fx.documentId,
+        invoiceSeries: fx.invoiceSeries ?? meta?.series ?? '',
+        invoiceNumber: fx.invoiceNumber ?? meta?.number ?? '',
+        currency: fx.currency,
+        foreignAmount: canonical(money(fx.foreignAmount)),
+        bookRate: canonical(money(fx.bookRate)),
+        settlementRate: canonical(money(fx.settlementRate)),
+        bookVnd: canonical(money(fx.bookVnd)),
+        paidVnd: canonical(money(fx.paidVnd)),
+        fxDiffAccount: fx.fxDiffAccount,
+        fxDiffVnd: canonical(money(fx.fxDiffVnd)),
+      };
+    });
+    return {
+      id: r.id,
+      type: r.voucher_type,
+      number: r.number,
+      code: voucherCode(r.voucher_type, r.number),
+      date: r.voucher_date,
+      cashAccount: r.cash_account,
+      party: r.party_id && r.party_name !== null ? { id: r.party_id, name: r.party_name, taxCode: r.party_tax_code } : null,
+      personName: r.person_name,
+      description: r.description,
+      amount: r.amount,
+      journalEntryId: r.entry_id,
+      reversal: r.reversal_id && r.reversal_date ? { id: r.reversal_id, entryDate: r.reversal_date } : null,
+      proposalId: r.proposal_id,
+      ...(fxSettlements.length > 0 ? { fxSettlements } : {}),
+    };
+  });
+}
+
 // The posted vouchers of a date range, newest first (by date, then by id: ids are time-ordered, so the newest voucher of
 // a day comes first), with the entry that posted each and its reversal, if any. One page holds at most
 // VOUCHER_PAGE_SIZE vouchers; before names the last voucher of the previous page, and more says whether older ones
@@ -633,32 +724,7 @@ export const vouchersList = defineQuery({
   handler: async (ctx, input): Promise<CashVoucherPage> => {
     // The vouchers of one legal entity (#1280).
     const legalEntityId = await resolveLegalEntity(ctx, input.legalEntityId);
-    let query = ctx.trx
-      .selectFrom('ludy_finance.cash_voucher as v')
-      .leftJoin('ludy_kernel.party as p', (join) => join.onRef('p.org_id', '=', 'v.org_id').onRef('p.id', '=', 'v.party_id'))
-      .leftJoin('ludy_finance.journal_entry as j', (join) =>
-        join.onRef('j.org_id', '=', 'v.org_id').onRef('j.source_id', '=', 'v.id').on('j.source_type', '=', VOUCHER_SOURCE).on('j.reverses_entry_id', 'is', null).on(latestRevision('j')),
-      )
-      .leftJoin('ludy_finance.journal_entry as r', (join) => join.onRef('r.org_id', '=', 'j.org_id').onRef('r.reverses_entry_id', '=', 'j.id'))
-      .select([
-        'v.id',
-        'v.voucher_type',
-        'v.number',
-        'v.voucher_date',
-        'v.cash_account',
-        'v.party_id',
-        'p.name as party_name',
-        'p.tax_code as party_tax_code',
-        'v.person_name',
-        'v.description',
-        'v.amount',
-        'v.proposal_id',
-        'v.fx_settlements',
-        'j.id as entry_id',
-        'r.id as reversal_id',
-        'r.entry_date as reversal_date',
-      ])
-      .where('v.org_id', '=', ctx.orgId)
+    let query = voucherSelect(ctx)
       .where('v.legal_entity_id', '=', legalEntityId)
       .orderBy('v.voucher_date', 'desc')
       .orderBy('v.id', 'desc')
@@ -671,58 +737,21 @@ export const vouchersList = defineQuery({
     if (input.before) query = query.where(sql<boolean>`(v.voucher_date, v.id) < (${input.before.date}::date, ${input.before.id}::uuid)`);
     const rows = await query.execute();
     const page = rows.slice(0, VOUCHER_PAGE_SIZE);
-    const missingSeriesDocs = [
-      ...new Set(
-        page.flatMap((r) =>
-          (r.fx_settlements ?? []).flatMap((fx) => (fx.invoiceNumber === undefined ? [fx.documentId] : [])),
-        ),
-      ),
-    ];
-    const docMeta = new Map<string, { series: string; number: string }>();
-    if (missingSeriesDocs.length > 0) {
-      const docs = await ctx.trx
-        .selectFrom('ludy_finance.purchase_document')
-        .select(['id', 'invoice_series', 'invoice_number'])
-        .where('org_id', '=', ctx.orgId)
-        .where('id', 'in', missingSeriesDocs)
-        .execute();
-      for (const d of docs) docMeta.set(d.id, { series: d.invoice_series, number: d.invoice_number });
-    }
-    const items = page.map((r) => {
-      const fxSettlements: VoucherFxSettlement[] = (r.fx_settlements ?? []).map((fx) => {
-        const meta = docMeta.get(fx.documentId);
-        return {
-          documentId: fx.documentId,
-          invoiceSeries: fx.invoiceSeries ?? meta?.series ?? '',
-          invoiceNumber: fx.invoiceNumber ?? meta?.number ?? '',
-          currency: fx.currency,
-          foreignAmount: canonical(money(fx.foreignAmount)),
-          bookRate: canonical(money(fx.bookRate)),
-          settlementRate: canonical(money(fx.settlementRate)),
-          bookVnd: canonical(money(fx.bookVnd)),
-          paidVnd: canonical(money(fx.paidVnd)),
-          fxDiffAccount: fx.fxDiffAccount,
-          fxDiffVnd: canonical(money(fx.fxDiffVnd)),
-        };
-      });
-      return {
-        id: r.id,
-        type: r.voucher_type,
-        number: r.number,
-        code: voucherCode(r.voucher_type, r.number),
-        date: r.voucher_date,
-        cashAccount: r.cash_account,
-        party: r.party_id && r.party_name !== null ? { id: r.party_id, name: r.party_name, taxCode: r.party_tax_code } : null,
-        personName: r.person_name,
-        description: r.description,
-        amount: r.amount,
-        journalEntryId: r.entry_id,
-        reversal: r.reversal_id && r.reversal_date ? { id: r.reversal_id, entryDate: r.reversal_date } : null,
-        proposalId: r.proposal_id,
-        ...(fxSettlements.length > 0 ? { fxSettlements } : {}),
-      };
-    });
-    return { items, more: rows.length > VOUCHER_PAGE_SIZE };
+    return { items: await voucherViews(ctx, page), more: rows.length > VOUCHER_PAGE_SIZE };
+  },
+});
+
+// One posted voucher by its id, for its print view (#6814): the same row as the vouchers screen shows, with its reversal when its entry was reversed, and its legal entity. `null` when there is no such voucher or the caller may not read its legal entity
+// (row security hides the row), the same answer for both so it tells nothing about a voucher the caller cannot see. The entry's lines come from finance.journal.get with the voucher's journalEntryId.
+export const voucherGet = defineQuery({
+  name: 'finance.voucher.get',
+  input: z.object({ id: zId }),
+  access: ALL,
+  handler: async (ctx, input): Promise<CashVoucherPrintView | null> => {
+    const row = await voucherSelect(ctx).where('v.id', '=', input.id).executeTakeFirst();
+    if (!row) return null;
+    const [view] = await voucherViews(ctx, [row]);
+    return view ? { ...view, legalEntityId: row.legal_entity_id } : null;
   },
 });
 

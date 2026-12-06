@@ -12,6 +12,8 @@
 // - finance.tax_deadline: a tax obligation of the calendar other than the VAT return (its own notice is finance.period_closing) is due within TAX_DEADLINE_REMIND_DAYS days and no entity that owes it has marked it
 //   done (#6768). The owners and admins, once per obligation, period and reminder day, from the same hourly sweep, which runs the check once a day and tries the orgs that failed again on its later sweeps (sweepTaxDeadlines). A new obligation of the calendar needs only
 //   its rule row (packages/kernel-contract/src/tax-calendar.ts): the reminder reads the calendar's own list.
+// - finance.household_tax (#6784 slice 2b): the household businesses of the org, from their own command run right after it by the same sweep (household-notifications.ts): a reminder on the same days for a declaration of the household
+//   calendar, and a notice in the month the year's revenue passes the no-tax or the income-method threshold. For the entity, to owners and admins; no name, no amount.
 // - finance.connection_attention: a connection of the books needs a person (#6549, #2524). Today: a bank feed connection that expired (`reason` 'expired'), told from the event
 //   `kernel.channel.expired` that the worker hands to finance's dispatch from its bank feed cleanup (the kernel's own handler of that event tells only ad providers). The owners and admins and the accountants of the entities it feeds (connection-attention.ts: an accountant's copy says to tell the owner or an admin, who alone can connect it again),
 //   once per expiry, with the provider id and a closed reason word only: no name, no account number, no token, no provider text. The notice opens Settings > Connections, where it is connected again.
@@ -370,7 +372,16 @@ async function remindTaxDeadlinesOf(deps: { runtime: Runtime; today: string }, o
     // An app that is off for the org (ADR-0053) has nothing to do here.
     if (!(await deps.runtime.appOn(orgId, 'finance'))) return { sent: 0, failed: false };
     const done = await deps.runtime.execute<{ sent: number }>('finance.tax_deadline.remind', { today: deps.today }, { actor: TAX_ACTOR, orgId });
-    return { sent: done.sent, failed: false };
+    // The household businesses of the org have their own command (#6784 slice 2b), so a household that cannot be read does not undo the org's own reminders above: they are written and kept, and the org is tried again.
+    let sent = done.sent;
+    let failed = false;
+    try {
+      sent += (await deps.runtime.execute<{ sent: number }>('finance.household_tax.remind', { today: deps.today }, { actor: TAX_ACTOR, orgId })).sent;
+    } catch (error) {
+      console.warn(`[household-tax] org ${orgId.slice(0, 8)}`, error instanceof DomainError ? error.code : error instanceof Error ? error.message : error);
+      failed = true;
+    }
+    return { sent, failed };
   } catch (error) {
     console.warn(`[tax-deadline] org ${orgId.slice(0, 8)}`, error instanceof DomainError ? error.code : error instanceof Error ? error.message : error);
     return { sent: 0, failed: true };

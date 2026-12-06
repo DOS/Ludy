@@ -12,7 +12,7 @@ export const NOTIFICATION_KINDS = {
   // A conversation that is New and needs an answer (CV3, #2306): told to the assignee, else the available members who read it, else owners and admins.
   kernel: ['kernel.approval_waiting', 'kernel.file_unreadable', 'kernel.task_assigned', 'kernel.task_rerouted', 'kernel.original_flagged', 'kernel.ai_budget', 'kernel.conversation_new'],
   // A connection of the books that needs a person (#6549): a bank feed connection that expired.
-  finance: ['finance.bank_attention', 'finance.portal_attention', 'finance.period_closing', 'finance.tax_deadline', 'finance.connection_attention'],
+  finance: ['finance.bank_attention', 'finance.portal_attention', 'finance.period_closing', 'finance.tax_deadline', 'finance.household_tax', 'finance.connection_attention'],
   // A to-do's reminder (#1675): it holds no text, the to-do shows in My work.
   notes: ['notes.todo_due'],
   // An ad account whose connection stopped, so its updates are paused until an owner or admin connects it again (#2219).
@@ -114,6 +114,7 @@ export type NotificationTarget =
   | { to: 'portal'; sale?: true; legalEntityId?: string }
   | { to: 'ledger' }
   | { to: 'overview' }
+  | { to: 'household'; legalEntityId?: string }
   | { to: 'myWork' }
   | { to: 'task'; id: string }
   | { to: 'conversation'; id: string }
@@ -168,6 +169,9 @@ export function notificationTarget(item: {
     // A tax obligation coming due (#6768) opens the overview, where the tax calendar lists it with its "Done" mark.
     case 'finance.tax_deadline':
       return { to: 'overview' };
+    // A reminder or an alert of a household business's tax calendar (#6784) opens the Household screen, where the calendar and the alerts are shown.
+    case 'finance.household_tax':
+      return { to: 'household', ...(item.legalEntityId ? { legalEntityId: item.legalEntityId } : {}) };
     // A bank feed or e-invoice provider connection that expired or keeps failing opens Settings > Connections, where its status is shown and it is connected again (#6549, #6557).
     // (Slice 1a sent it to the bank screen, which is the statement import and has no connection status: fixed with slice 1b.)
     case 'finance.connection_attention':

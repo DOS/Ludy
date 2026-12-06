@@ -181,6 +181,7 @@ export const householdCnkd = defineQuery({
       answer: profile.vatCutEligible,
       pitApplies: true,
       deductionTrade: input.deductionTrade,
+      ...(input.deductionAllocation !== undefined ? { deductionAllocation: input.deductionAllocation } : {}),
       revenue: {
         toDate,
         before: beforeGiven,
