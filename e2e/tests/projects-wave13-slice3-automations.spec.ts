@@ -60,7 +60,8 @@ test('automations rule builder, proposal/run tabs, task @Vy panel, and mobile WC
   await expect(page).toHaveURL(new RegExp(`/o/${slug}/projects/[0-9a-f-]+$`));
   const projectPath = new URL(page.url()).pathname;
 
-  // Open Automations dialog from toolbar before seeding tasks so Runs tab starts empty
+  // Open Automations dialog from project actions menu before seeding tasks so Runs tab starts empty
+  await page.getByTestId('project-actions-menu-trigger').click();
   await page.getByTestId('project-automations-button').click();
   const autoDialog = page.getByTestId('project-automations-dialog');
   await expect(autoDialog).toBeVisible();
@@ -116,6 +117,11 @@ test('automations rule builder, proposal/run tabs, task @Vy panel, and mobile WC
   await page.setViewportSize({ width: 360, height: 800 });
   problems.push(...(await auditScreen(page, projectPath, 'light')));
 
+  const actionsMenuTrigger = page.getByTestId('project-actions-menu-trigger');
+  const actionsMenuTriggerBox = await actionsMenuTrigger.boundingBox();
+  expect(actionsMenuTriggerBox && actionsMenuTriggerBox.height >= 44).toBe(true);
+
+  await actionsMenuTrigger.click();
   const toolbarAutoBtnBox = await page.getByTestId('project-automations-button').boundingBox();
   expect(toolbarAutoBtnBox && toolbarAutoBtnBox.height >= 44).toBe(true);
 

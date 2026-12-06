@@ -93,6 +93,9 @@ export interface ProjectAcceptanceSignHandoffProps {
   signEnabled?: boolean;
   financeEnabled?: boolean;
   onCreated?: (envelopeId: string) => void;
+  open?: boolean;
+  onOpenChange?: (open: boolean) => void;
+  hideOpenButton?: boolean;
 }
 
 export function projectAcceptanceModuleDeployed(moduleId: 'sign' | 'finance'): boolean {
@@ -947,6 +950,9 @@ function ProjectAcceptanceSignHandoffView({
   unfinishedEnvelopeId = null,
   financeEnabled,
   onCreated,
+  open: controlledOpen,
+  onOpenChange,
+  hideOpenButton = false,
 }: {
   project: ProjectAcceptanceProjectSource;
   completedTasks: readonly ProjectAcceptanceCompletedTask[];
@@ -961,11 +967,19 @@ function ProjectAcceptanceSignHandoffView({
   unfinishedEnvelopeId?: string | null;
   financeEnabled: boolean;
   onCreated?: (envelopeId: string) => void;
+  open?: boolean;
+  onOpenChange?: (open: boolean) => void;
+  hideOpenButton?: boolean;
 }) {
   const t = useTranslations('projects.acceptance');
   const tc = useTranslations('common');
   const { slug = '' } = useParams({ strict: false }) as { slug?: string };
-  const [dialogOpen, setDialogOpen] = useState(false);
+  const [uncontrolledOpen, setUncontrolledOpen] = useState(false);
+  const dialogOpen = controlledOpen ?? uncontrolledOpen;
+  const setDialogOpen = (next: boolean) => {
+    if (controlledOpen === undefined) setUncontrolledOpen(next);
+    onOpenChange?.(next);
+  };
 
   const downloadSealed = useMutation({
     mutationFn: async () => {
@@ -1053,7 +1067,7 @@ function ProjectAcceptanceSignHandoffView({
           {t('createInvoice')}
         </Link>
       )}
-      {showOpenButton && (
+      {showOpenButton && !hideOpenButton && (
         <Button
           type="button"
           variant="outline"
@@ -1115,6 +1129,9 @@ function ProjectAcceptanceSignHandoffConnected({
   unfinishedEnvelopeId,
   financeEnabled,
   onCreated,
+  open,
+  onOpenChange,
+  hideOpenButton = false,
 }: {
   project: ProjectAcceptanceProjectSource;
   completedTasks: readonly ProjectAcceptanceCompletedTask[];
@@ -1124,6 +1141,9 @@ function ProjectAcceptanceSignHandoffConnected({
   unfinishedEnvelopeId?: string | null;
   financeEnabled: boolean;
   onCreated?: (envelopeId: string) => void;
+  open?: boolean;
+  onOpenChange?: (open: boolean) => void;
+  hideOpenButton?: boolean;
 }) {
   const bySource = useQuery({
     ...apiModule.orpc.sign.envelope.by_source.queryOptions({
@@ -1155,6 +1175,9 @@ function ProjectAcceptanceSignHandoffConnected({
       financeEnabled={financeEnabled}
       {...(unfinishedEnvelopeId !== undefined ? { unfinishedEnvelopeId } : {})}
       {...(onCreated ? { onCreated } : {})}
+      {...(open !== undefined ? { open } : {})}
+      {...(onOpenChange ? { onOpenChange } : {})}
+      hideOpenButton={hideOpenButton}
     />
   );
 }
@@ -1173,6 +1196,9 @@ export function ProjectAcceptanceSignHandoff({
   signEnabled,
   financeEnabled,
   onCreated,
+  open,
+  onOpenChange,
+  hideOpenButton = false,
 }: ProjectAcceptanceSignHandoffProps) {
   const liveSignEnabled = useSignAppEnabled(signEnabled === undefined);
   const effectiveSignEnabled = signEnabled ?? liveSignEnabled;
@@ -1196,6 +1222,9 @@ export function ProjectAcceptanceSignHandoff({
         {...(onRetryEnvelope ? { onRetryEnvelope } : {})}
         {...(unfinishedEnvelopeId !== undefined ? { unfinishedEnvelopeId } : {})}
         {...(onCreated ? { onCreated } : {})}
+        {...(open !== undefined ? { open } : {})}
+        {...(onOpenChange ? { onOpenChange } : {})}
+        hideOpenButton={hideOpenButton}
       />
     );
   }
@@ -1210,6 +1239,9 @@ export function ProjectAcceptanceSignHandoff({
       {...(providerDefaultName !== undefined ? { providerDefaultName } : {})}
       {...(unfinishedEnvelopeId !== undefined ? { unfinishedEnvelopeId } : {})}
       {...(onCreated ? { onCreated } : {})}
+      {...(open !== undefined ? { open } : {})}
+      {...(onOpenChange ? { onOpenChange } : {})}
+      hideOpenButton={hideOpenButton}
     />
   );
 }

@@ -253,6 +253,7 @@ test('deeper GitHub sync controls: reopen toggle, branch copy, review/CI badges,
   expect(await page.evaluate(() => navigator.clipboard.readText())).toBe('chore/WEB-1-sua-loi-dong-bo-dang');
 
   // Toggle inbound_reopen_on_issue_reopened in Project GitHub settings.
+  await page.getByTestId('project-actions-menu-trigger').click();
   await page.getByTestId('project-settings-button').click();
   await page.getByTestId('open-github-settings-button').click();
   const reopenToggle = page.getByTestId('github-inbound-reopen-checkbox');
