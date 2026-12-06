@@ -37,14 +37,20 @@ const PHONE_INPUT_TARGET = 'max-md:min-h-11';
 const PHONE_SELECT_TARGET = 'max-md:min-h-11 [&_select]:max-md:min-h-11';
 const NUM = 'text-right tabular-nums';
 
-interface PendingC12File {
-  fileName: string;
-  fileSha256: string;
-  fileType: 'csv' | 'xlsx';
-  csvText?: string;
-  headers?: string[];
-  rows?: HrC12SheetRow[];
-}
+type PendingC12File =
+  | {
+      fileName: string;
+      fileSha256: string;
+      fileType: 'csv';
+      csvText: string;
+    }
+  | {
+      fileName: string;
+      fileSha256: string;
+      fileType: 'xlsx';
+      headers: string[];
+      rows: HrC12SheetRow[];
+    };
 
 async function sha256HexBytes(bytes: Uint8Array): Promise<string> {
   const copy = new Uint8Array(bytes.byteLength);

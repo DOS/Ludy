@@ -496,7 +496,7 @@ function readLudyInsuranceWageFromBreakdown(rawBreakdown: unknown): DecimalValue
 }
 
 async function assertC12Admin(ctx: QueryContext): Promise<string> {
-  const uid = userOf(ctx);
+  const uid = userOf(ctx.actor);
   const member = await ctx.trx
     .selectFrom('ludy_kernel.tenant_member')
     .select(['role'])
@@ -885,7 +885,7 @@ async function computeC12Reconciliation(
     storedDiscrepancies,
     viewDiscrepancies,
     deterministicSummary,
-    usedInsuranceNumberMatch: parsed.matchByInsuranceNumber,
+    usedInsuranceNumberMatch: parsed.matchByInsuranceNumber === true,
   };
 }
 
