@@ -18,9 +18,11 @@ import { ErrorText, Spinner } from './ui.tsx';
 function defaultYearRange(): { fromDate: string; asOfDate: string } {
   const now = new Date();
   const year = now.getFullYear();
+  const month = String(now.getMonth() + 1).padStart(2, '0');
+  const day = String(now.getDate()).padStart(2, '0');
   return {
     fromDate: `${year}-01-01`,
-    asOfDate: now.toISOString().slice(0, 10),
+    asOfDate: `${year}-${month}-${day}`,
   };
 }
 
@@ -54,6 +56,7 @@ export function PartyBalanceConfirmationDialog({
   defaultAsOfDate,
 }: PartyBalanceConfirmationDialogProps) {
   const t = useTranslations('balanceConfirmation');
+  const tCommon = useTranslations('common');
   const f = useFormat();
   const fallback = defaultYearRange();
   const [fromDate, setFromDate] = useState(defaultFromDate ?? fallback.fromDate);
@@ -97,7 +100,8 @@ export function PartyBalanceConfirmationDialog({
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent
-        className="max-h-[90dvh] max-w-4xl overflow-y-auto print:static print:max-h-none print:max-w-none print:translate-x-0 print:translate-y-0 print:overflow-visible print:border-0 print:p-0 print:shadow-none"
+        closeLabel={tCommon('close')}
+        className="max-h-[90dvh] max-w-4xl overflow-y-auto print:static print:max-h-none print:max-w-none print:translate-x-0 print:translate-y-0 print:overflow-visible print:border-0 print:p-0 print:shadow-none print:ring-0"
         data-testid="balance-confirmation-dialog"
       >
         <DialogHeader className="print:hidden">
