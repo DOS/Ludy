@@ -12,8 +12,8 @@ import pg from 'pg';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { createDb, createPool, type Db } from '@ludy/db';
 import { migrate, setRolePasswords } from '@ludy/db/migrate';
-import { createOrg, kernelCommands, kernelQueries, upsertIdentity } from '@ludy/kernel';
-import type { ConversationAwayReply } from '@ludy/kernel-contract';
+import { createOrg, kernelCommands, kernelQueries, upsertIdentity, type ReplyWork } from '@ludy/kernel';
+import type { ConversationAwayReply, ConversationDetail, ConversationUnansweredSignal, EngageWakeConversations } from '@ludy/kernel-contract';
 import { Runtime } from '@ludy/kernel-runtime';
 import { TEST_MANIFESTS } from './manifests.ts';
 
@@ -295,23 +295,49 @@ suite('inbox away auto-reply outside working hours on PostgreSQL (#6830)', () =>
     );
     expect(waAutoCount[0]?.n).toBe('0');
 
-    // 5. Expired platform reply window (inbound message dated 48h ago on Messenger) -> NO away reply.
-    const expiredIso = new Date(Date.now() - 48 * 3_600_000).toISOString();
+    // 5. Expired Messenger 24h standard window (25h-old inbound, inside 7d HUMAN_AGENT window) AND history backfill (observedAt set) -> ZERO away replies.
+    const past24hIso = new Date(Date.now() - 25 * 3_600_000).toISOString();
     await worker.execute(
       'kernel.conversation.ingest',
       {
         connectionId: o.fb,
-        events: [{ kind: 'direct', threadId: 'fb-old', messageId: 'fb-old-1', direction: 'in', contact: { id: 'fb-old' }, text: 'Tin cũ', at: expiredIso }],
+        events: [{ kind: 'direct', threadId: 'fb-old', messageId: 'fb-old-1', direction: 'in', contact: { id: 'fb-old' }, text: 'Tin cũ 25h', at: past24hIso }],
       },
       { actor: SYSTEM, orgId: o.orgId },
     );
-    const oldAutoCount = await rows<{ n: string }>(
+    await worker.execute(
+      'kernel.conversation.ingest',
+      {
+        connectionId: o.fb,
+        observedAt: nowIso,
+        events: [{ kind: 'direct', threadId: 'fb-backfill', messageId: 'fb-bf-1', direction: 'in', contact: { id: 'fb-backfill' }, text: 'Đồng bộ lịch sử', at: nowIso }],
+      },
+      { actor: SYSTEM, orgId: o.orgId },
+    );
+    const oldAndBackfillAutoCount = await rows<{ n: string }>(
       `SELECT count(*)::text AS n FROM ludy_kernel.conversation_message m
        JOIN ludy_kernel.conversation c ON c.org_id = m.org_id AND c.id = m.conversation_id
-       WHERE m.org_id = $1 AND c.external_thread_id = 'fb-old' AND m.is_auto_reply = true`,
+       WHERE m.org_id = $1 AND c.external_thread_id IN ('fb-old', 'fb-backfill') AND m.is_auto_reply = true`,
       [o.orgId],
     );
-    expect(oldAutoCount[0]?.n).toBe('0');
+    expect(oldAndBackfillAutoCount[0]?.n).toBe('0');
+
+    // 5b. Send-time guard in reply_begin: an auto-reply whose thread's last_inbound_at is > 24h old on Messenger
+    // MUST fail cleanly with AWAY_REPLY_WINDOW_CLOSED and never create an external_call (never uses HUMAN_AGENT).
+    const [fbAutoMsg] = await rows<{ id: string; conversation_id: string }>(
+      `SELECT m.id, m.conversation_id FROM ludy_kernel.conversation_message m
+       JOIN ludy_kernel.conversation c ON c.org_id = m.org_id AND c.id = m.conversation_id
+       WHERE m.org_id = $1 AND c.external_thread_id = 'fb-c1' AND m.is_auto_reply = true`,
+      [o.orgId],
+    );
+    await rows("UPDATE ludy_kernel.conversation SET last_inbound_at = now() - interval '25 hours' WHERE org_id = $1 AND id = $2", [o.orgId, fbAutoMsg!.conversation_id]);
+    const work = await worker.execute<ReplyWork>('kernel.conversation.reply_begin', { messageId: fbAutoMsg!.id }, { actor: SYSTEM, orgId: o.orgId });
+    expect(work).toEqual({ action: 'none', reason: 'settled' });
+    const [failedAuto] = await rows<{ send_state: string; send_error_code: string | null }>(
+      'SELECT send_state, send_error_code FROM ludy_kernel.conversation_message WHERE org_id = $1 AND id = $2',
+      [o.orgId, fbAutoMsg!.id],
+    );
+    expect(failedAuto).toEqual({ send_state: 'failed', send_error_code: 'AWAY_REPLY_WINDOW_CLOSED' });
 
     // 6. No loops: bot message (fromBot=true) and outbound echo (direction='out') -> NO away reply.
     await worker.execute(
@@ -388,5 +414,38 @@ suite('inbox away auto-reply outside working hours on PostgreSQL (#6830)', () =>
     );
     expect(drafted.queued).toBe(true);
     expect(drafted.draftId).toBeTruthy();
+
+    // Unanswered alerts (engage-wake + signals_unanswered) and saved-reply suggestions MUST ignore is_auto_reply rows.
+    const [party] = await rows<{ id: string }>(
+      "INSERT INTO ludy_kernel.party (org_id, kind, name) VALUES ($1, 'person', 'Khách ngoài giờ') RETURNING id",
+      [o.orgId],
+    );
+    await rows('UPDATE ludy_kernel.conversation SET party_id = $3 WHERE org_id = $1 AND id = $2', [o.orgId, conv!.id, party!.id]);
+
+    const signals = await rt.query<ConversationUnansweredSignal[]>(
+      'kernel.conversation.signals_unanswered',
+      { partyIds: [party!.id] },
+      { actor: asUser(o.owner), orgId: o.orgId },
+    );
+    expect(signals.map((s) => s.conversationId)).toContain(conv!.id);
+
+    const wake = await rt.query<EngageWakeConversations>(
+      'kernel.wake.conversations',
+      { unansweredHours: 4, replyWindowHours: 3, offset: 0 },
+      { actor: asUser(o.owner), orgId: o.orgId },
+    );
+    expect(wake.newInbound.map((w) => w.id)).toContain(conv!.id);
+
+    await rt.execute(
+      'kernel.conversation.saved_reply_create',
+      { title: 'Trả lời AI', body: 'Cảm ơn bạn đã nhắn tin!', keywords: ['tắt AI'] },
+      { actor: asUser(o.owner), orgId: o.orgId },
+    );
+    const detail = await rt.query<ConversationDetail>(
+      'kernel.conversation.get',
+      { conversationId: conv!.id },
+      { actor: asUser(o.owner), orgId: o.orgId },
+    );
+    expect(detail.suggestions.map((s) => s.title)).toContain('Trả lời AI');
   });
 });

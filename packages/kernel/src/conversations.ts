@@ -254,10 +254,11 @@ interface MessageRow {
   hide_call_started_at: Date | null;
   hide_settled_call_started_at: Date | null;
   platform_removed_at: Date | null;
+  is_auto_reply: boolean;
 }
 const MESSAGE_COLUMNS = [
   'id', 'conversation_id', 'channel_connection_id', 'kind', 'seq', 'direction', 'external_message_id', 'body', 'send_state', 'send_attempt',
-  'hidden_at', 'hidden_by', 'hide_request', 'hide_attempt', 'hide_error_code', 'hide_uncertain', 'hide_uncertain_at', 'hide_observed_at', 'hide_settled_at', 'hide_requested_at', 'hide_event_id', 'hide_active_calls', 'hide_overlap_attempt', 'hide_rejected', 'hide_call_seq', 'hide_contradicted', 'hide_call_started_at', 'hide_settled_call_started_at', 'platform_removed_at',
+  'hidden_at', 'hidden_by', 'hide_request', 'hide_attempt', 'hide_error_code', 'hide_uncertain', 'hide_uncertain_at', 'hide_observed_at', 'hide_settled_at', 'hide_requested_at', 'hide_event_id', 'hide_active_calls', 'hide_overlap_attempt', 'hide_rejected', 'hide_call_seq', 'hide_contradicted', 'hide_call_started_at', 'hide_settled_call_started_at', 'platform_removed_at', 'is_auto_reply',
 ] as const;
 
 async function lockMessage(ctx: CommandContext, messageId: string): Promise<MessageRow> {
@@ -2511,12 +2512,15 @@ async function ingestEvent(
       conversationKind: event.kind,
       direction: event.direction,
       fromBot: event.fromBot === true,
+      isHistorySync: observedTs !== null,
+      messageSentAt: sentAt,
       removed: event.removed === true,
       edited: event.edited === true,
       hiddenOnly: event.hiddenOnly === true,
       predatesResolution,
       replyWindowClosed: isReplyWindowClosed(provider, event.kind, conversation.external_thread_id, replyWindowUntil, lastInbound, ctx.now.getTime()),
       replyWindowUntil,
+      lastInboundAt: lastInbound,
       awayReplyLastDay: conversation.away_reply_last_day,
       now: ctx.now,
     });
@@ -2752,7 +2756,7 @@ export const conversationGet = defineQuery({
     if (!row) throw notFound();
     const messages = await ctx.trx
       .selectFrom('ludy_kernel.conversation_message')
-      .select(['id', 'seq', 'direction', 'author_kind', 'author_user_id', 'author_identity_id', 'external_message_id', 'body', 'attachments', 'sent_at', 'send_state', 'send_error_code', 'hidden_at', 'hide_request', 'hide_error_code', 'hide_uncertain', 'hide_rejected', 'platform_removed_at'])
+      .select(['id', 'seq', 'direction', 'author_kind', 'author_user_id', 'author_identity_id', 'external_message_id', 'body', 'attachments', 'sent_at', 'send_state', 'send_error_code', 'hidden_at', 'hide_request', 'hide_error_code', 'hide_uncertain', 'hide_rejected', 'platform_removed_at', 'is_auto_reply'])
       .where('org_id', '=', ctx.orgId)
       .where('conversation_id', '=', input.conversationId)
       .orderBy('seq', 'desc')
@@ -2843,8 +2847,11 @@ export const conversationGet = defineQuery({
       .where('conversation_id', '=', input.conversationId)
       .where('state', 'in', ['requested', 'live'])
       .executeTakeFirst();
-    const lastCustomer = [...messages].find((m) => m.direction === 'in' && m.platform_removed_at === null && m.body.trim() !== '');
-    const suggestions = lastCustomer && lastCustomer.seq === row.last_seq ? matchSavedReplies(lastCustomer.body, await savedRepliesOf(ctx), 3) : [];
+    const lastNonAuto = [...messages].find((m) => !m.is_auto_reply);
+    const suggestions =
+      lastNonAuto && lastNonAuto.direction === 'in' && lastNonAuto.platform_removed_at === null && lastNonAuto.body.trim() !== ''
+        ? matchSavedReplies(lastNonAuto.body, await savedRepliesOf(ctx), 3)
+        : [];
     // The customer's other threads that this reader may read (row-level security), for the contact panel: what they are, where they stand, and what tells
     // them apart (#3722): the email subject, the first words of the last message and the reader's unread mark, read by the list's own rule in the same
     // statement (at most CONVERSATION_OTHERS_MAX rows, each a seek on the thread's last message and the reader's read mark). The message is read under
@@ -3306,6 +3313,7 @@ export interface ReplyWork {
   contactId?: string;
   lastInboundAt?: string | null;
   text?: string;
+  isAutoReply?: boolean;
 }
 
 const replyCallKey = (messageId: string, attempt: number): string => `conversation.reply:${messageId}:${attempt}`;
@@ -3387,6 +3395,14 @@ export function conversationReplyBeginCommand(options: ConversationQuotaOptions 
       await ctx.trx.updateTable('ludy_kernel.conversation_message').set({ send_state: 'failed', send_error_code: businessBlockError(businessBlock).code }).where('org_id', '=', ctx.orgId).where('id', '=', message.id).execute();
       return { action: 'none', reason: 'settled' };
     }
+    // Automated away replies on Messenger MUST stay within Meta's 24h standard window and NEVER use HUMAN_AGENT (#6830).
+    if (message.is_auto_reply && connection.provider === 'facebook_page') {
+      const lastInboundMs = conversation.lastInboundAt ? conversation.lastInboundAt.getTime() : Number.NaN;
+      if (!Number.isFinite(lastInboundMs) || ctx.now.getTime() - lastInboundMs > 24 * HOUR_MS) {
+        await ctx.trx.updateTable('ludy_kernel.conversation_message').set({ send_state: 'failed', send_error_code: 'AWAY_REPLY_WINDOW_CLOSED' }).where('org_id', '=', ctx.orgId).where('id', '=', message.id).execute();
+        return { action: 'none', reason: 'settled' };
+      }
+    }
     const callKey = replyCallKey(message.id, message.send_attempt);
     await ctx.trx
       .insertInto('ludy_kernel.external_call')
@@ -3410,6 +3426,7 @@ export function conversationReplyBeginCommand(options: ConversationQuotaOptions 
       contactId: conversation.contact,
       lastInboundAt: conversation.lastInboundAt ? conversation.lastInboundAt.toISOString() : null,
       text: message.body,
+      ...(message.is_auto_reply ? { isAutoReply: true } : {}),
     };
     },
   });

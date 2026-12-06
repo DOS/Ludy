@@ -104,6 +104,8 @@ export interface ConversationReplyInput {
   lastInboundAt?: string | null | undefined;
   // The deterministic key of the call, for the platform's own record and the tests.
   callKey: string;
+  // Whether this outbound message is an automated away reply (#6830): enforces strict standard window (never HUMAN_AGENT).
+  isAutoReply?: boolean | undefined;
 }
 
 export interface ConversationHideInput {

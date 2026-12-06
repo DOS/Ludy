@@ -654,10 +654,13 @@ export class FacebookPageConversations implements ConversationAdapter {
         return { kind: 'rejected', error: 'bad_request', code: 'FB_WINDOW_CLOSED' };
       }
       const ageMs = Date.now() - inboundMs;
+      if (input.isAutoReply === true && ageMs > STANDARD_WINDOW_MS) {
+        return { kind: 'rejected', error: 'bad_request', code: 'FB_WINDOW_CLOSED' };
+      }
       if (ageMs > HUMAN_AGENT_WINDOW_MS) {
         return { kind: 'rejected', error: 'bad_request', code: 'FB_WINDOW_CLOSED' };
       }
-      const useHumanAgent = ageMs > STANDARD_WINDOW_MS;
+      const useHumanAgent = !input.isAutoReply && ageMs > STANDARD_WINDOW_MS;
       try {
         const answer = await this.graph.call<{ message_id?: unknown; id?: unknown }>('POST', `${input.externalAccountId}/messages`, {
           token,
@@ -927,10 +930,13 @@ export class InstagramConversations implements ConversationAdapter {
         return { kind: 'rejected', error: 'bad_request', code: 'FB_WINDOW_CLOSED' };
       }
       const ageMs = Date.now() - inboundMs;
+      if (input.isAutoReply === true && ageMs > STANDARD_WINDOW_MS) {
+        return { kind: 'rejected', error: 'bad_request', code: 'FB_WINDOW_CLOSED' };
+      }
       if (ageMs > HUMAN_AGENT_WINDOW_MS) {
         return { kind: 'rejected', error: 'bad_request', code: 'FB_WINDOW_CLOSED' };
       }
-      const useHumanAgent = ageMs > STANDARD_WINDOW_MS;
+      const useHumanAgent = !input.isAutoReply && ageMs > STANDARD_WINDOW_MS;
       try {
         const answer = await this.graph.call<{ message_id?: unknown; id?: unknown }>('POST', `${input.externalAccountId}/messages`, {
           token: s.accessToken,

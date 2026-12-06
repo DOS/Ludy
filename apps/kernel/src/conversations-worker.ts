@@ -1321,6 +1321,7 @@ export async function runConversationJob(deps: SendDeps, job: ConversationJob): 
       lastInboundAt: work.lastInboundAt ?? null,
       text: work.text,
       callKey: work.callKey,
+      ...(work.isAutoReply ? { isAutoReply: true } : {}),
     });
   } catch {
     answer = { kind: 'unknown' as const, code: 'ADAPTER_ERROR' };

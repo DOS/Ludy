@@ -40,12 +40,15 @@ function gateInput(overrides: Partial<AwayReplyGateInput> = {}): AwayReplyGateIn
     conversationKind: 'direct',
     direction: 'in',
     fromBot: false,
+    isHistorySync: false,
+    messageSentAt: now,
     removed: false,
     edited: false,
     hiddenOnly: false,
     predatesResolution: false,
     replyWindowClosed: false,
     replyWindowUntil: new Date(now.getTime() + 24 * 3_600_000),
+    lastInboundAt: now,
     awayReplyLastDay: null,
     now,
     ...overrides,
@@ -65,7 +68,7 @@ describe('away auto-reply deterministic gates (#6830)', () => {
     // Monday 08:29 ICT (01:29 UTC) -> outside working hours
     const beforeStart = new Date('2026-12-07T01:29:00.000Z');
     expect(isWithinWorkingHours(beforeStart, schedule)).toBe(false);
-    expect(evaluateAwayReplyGate(gateInput({ now: beforeStart, replyWindowUntil: new Date(beforeStart.getTime() + 3_600_000) }))).toEqual({
+    expect(evaluateAwayReplyGate(gateInput({ now: beforeStart, messageSentAt: beforeStart, lastInboundAt: beforeStart, replyWindowUntil: new Date(beforeStart.getTime() + 3_600_000) }))).toEqual({
       send: true,
       vnDay: '2026-12-07',
       text: approvedSetting().text,
@@ -74,7 +77,7 @@ describe('away auto-reply deterministic gates (#6830)', () => {
     // Monday 08:30 ICT (01:30 UTC) -> inside working hours
     const atStart = new Date('2026-12-07T01:30:00.000Z');
     expect(isWithinWorkingHours(atStart, schedule)).toBe(true);
-    expect(evaluateAwayReplyGate(gateInput({ now: atStart, replyWindowUntil: new Date(atStart.getTime() + 3_600_000) }))).toEqual({
+    expect(evaluateAwayReplyGate(gateInput({ now: atStart, messageSentAt: atStart, lastInboundAt: atStart, replyWindowUntil: new Date(atStart.getTime() + 3_600_000) }))).toEqual({
       send: false,
       reason: 'within_working_hours',
     });
@@ -86,22 +89,37 @@ describe('away auto-reply deterministic gates (#6830)', () => {
     // Monday 17:30 ICT (10:30 UTC) -> outside working hours
     const atEnd = new Date('2026-12-07T10:30:00.000Z');
     expect(isWithinWorkingHours(atEnd, schedule)).toBe(false);
-    expect(evaluateAwayReplyGate(gateInput({ now: atEnd, replyWindowUntil: new Date(atEnd.getTime() + 3_600_000) }))).toMatchObject({ send: true });
+    expect(evaluateAwayReplyGate(gateInput({ now: atEnd, messageSentAt: atEnd, lastInboundAt: atEnd, replyWindowUntil: new Date(atEnd.getTime() + 3_600_000) }))).toMatchObject({ send: true });
 
     // Sunday 10:00 ICT (03:00 UTC) -> weekend, outside working hours
     const sunday = new Date('2026-12-06T03:00:00.000Z');
     expect(isWithinWorkingHours(sunday, schedule)).toBe(false);
-    expect(evaluateAwayReplyGate(gateInput({ now: sunday, replyWindowUntil: new Date(sunday.getTime() + 3_600_000) }))).toMatchObject({
+    expect(evaluateAwayReplyGate(gateInput({ now: sunday, messageSentAt: sunday, lastInboundAt: sunday, replyWindowUntil: new Date(sunday.getTime() + 3_600_000) }))).toMatchObject({
       send: true,
       vnDay: '2026-12-06',
     });
   });
 
-  it('gate 2: requires open platform reply window', () => {
+  it('gate 2: requires open platform reply window (strict 24h standard window for Messenger, never HUMAN_AGENT) and rejects history backfill / stale messages', () => {
     const now = new Date('2026-12-07T12:00:00.000Z');
     expect(evaluateAwayReplyGate(gateInput({ now, replyWindowClosed: true }))).toEqual({ send: false, reason: 'window_closed' });
     expect(evaluateAwayReplyGate(gateInput({ now, replyWindowUntil: null }))).toEqual({ send: false, reason: 'window_closed' });
     expect(evaluateAwayReplyGate(gateInput({ now, replyWindowUntil: new Date(now.getTime() - 1000) }))).toEqual({ send: false, reason: 'window_closed' });
+    // Messenger 25h-old inbound: even though 7d HUMAN_AGENT replyWindowUntil is still in the future, away reply MUST be refused.
+    expect(
+      evaluateAwayReplyGate(
+        gateInput({
+          now,
+          provider: 'facebook_page',
+          lastInboundAt: new Date(now.getTime() - 25 * 3_600_000),
+          replyWindowUntil: new Date(now.getTime() + 5 * 24 * 3_600_000),
+        }),
+      ),
+    ).toEqual({ send: false, reason: 'window_closed' });
+    // History backfill (observedAt present) is always skipped.
+    expect(evaluateAwayReplyGate(gateInput({ now, isHistorySync: true }))).toEqual({ send: false, reason: 'history_sync' });
+    // Stale inbound message (> 15 min old) is skipped.
+    expect(evaluateAwayReplyGate(gateInput({ now, messageSentAt: new Date(now.getTime() - 20 * 60_000) }))).toEqual({ send: false, reason: 'stale_message' });
     expect(evaluateAwayReplyGate(gateInput({ now, replyWindowUntil: new Date(now.getTime() + 60_000) }))).toMatchObject({ send: true });
   });
 

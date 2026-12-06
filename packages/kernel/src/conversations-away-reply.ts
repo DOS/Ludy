@@ -14,6 +14,16 @@ import {
 
 export const VIETNAM_TIMEZONE = 'Asia/Ho_Chi_Minh';
 
+// Away auto-reply platform windows: Messenger MUST use the 24h standard window (never Meta's 7d HUMAN_AGENT tag,
+// which Meta prohibits for automated messages); Zalo OA allows 48h after customer inbound.
+export const AWAY_REPLY_WINDOW_HOURS: Readonly<Record<AwayReplyChannel, number>> = {
+  facebook_page: 24,
+  zalo_oa: 48,
+};
+// Only fire an away auto-reply for fresh inbound messages (never for stale messages or history backfills).
+export const AWAY_REPLY_STALE_MS = 15 * 60_000;
+const HOUR_MS = 3_600_000;
+
 const ALLOWED_CHANNEL_SET: ReadonlySet<string> = new Set(AWAY_REPLY_ALLOWED_CHANNELS);
 
 const WEEKDAY_MAP: Readonly<Record<string, number>> = {
@@ -128,6 +138,8 @@ export type AwayReplySkipReason =
   | 'not_inbound'
   | 'not_direct'
   | 'from_bot'
+  | 'history_sync'
+  | 'stale_message'
   | 'not_new_message'
   | 'channel_not_allowed'
   | 'window_closed'
@@ -140,12 +152,15 @@ export interface AwayReplyGateInput {
   conversationKind: string;
   direction: 'in' | 'out';
   fromBot: boolean;
+  isHistorySync: boolean;
+  messageSentAt: Date;
   removed: boolean;
   edited: boolean;
   hiddenOnly: boolean;
   predatesResolution: boolean;
   replyWindowClosed: boolean;
   replyWindowUntil: Date | null;
+  lastInboundAt: Date | null;
   awayReplyLastDay: string | null;
   now: Date;
 }
@@ -164,14 +179,25 @@ export function evaluateAwayReplyGate(input: AwayReplyGateInput): AwayReplyGateD
   if (input.direction !== 'in') return { send: false, reason: 'not_inbound' };
   if (input.conversationKind !== 'direct') return { send: false, reason: 'not_direct' };
   if (input.fromBot) return { send: false, reason: 'from_bot' };
+  if (input.isHistorySync) return { send: false, reason: 'history_sync' };
   if (input.removed || input.edited || input.hiddenOnly || input.predatesResolution) {
     return { send: false, reason: 'not_new_message' };
   }
   if (!ALLOWED_CHANNEL_SET.has(input.provider) || !input.setting.channels.includes(input.provider as AwayReplyChannel)) {
     return { send: false, reason: 'channel_not_allowed' };
   }
-  if (input.replyWindowClosed || input.replyWindowUntil === null || input.replyWindowUntil.getTime() <= input.now.getTime()) {
+  const channel = input.provider as AwayReplyChannel;
+  const maxWindowMs = AWAY_REPLY_WINDOW_HOURS[channel] * HOUR_MS;
+  const nowMs = input.now.getTime();
+  if (input.replyWindowClosed || input.replyWindowUntil === null || input.lastInboundAt === null) {
     return { send: false, reason: 'window_closed' };
+  }
+  const effectiveWindowEndMs = Math.min(input.replyWindowUntil.getTime(), input.lastInboundAt.getTime() + maxWindowMs);
+  if (effectiveWindowEndMs <= nowMs) {
+    return { send: false, reason: 'window_closed' };
+  }
+  if (nowMs - input.messageSentAt.getTime() > AWAY_REPLY_STALE_MS) {
+    return { send: false, reason: 'stale_message' };
   }
   if (isWithinWorkingHours(input.now, input.setting)) {
     return { send: false, reason: 'within_working_hours' };
