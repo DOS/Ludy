@@ -235,7 +235,7 @@ suite('household QTT Decree 68 expense rules and audited overrides (#6782)', () 
       rt.execute(
         'finance.household.qtt_expense_override',
         { legalEntityId: o1.household, year: 2026, entryId: fineId, lineNo: 1, decision: 'override_deductible' },
-        { actor: { type: 'system' }, orgId: o1.orgId, idempotencyKey: randomUUID() },
+        { actor: { type: 'system' as const, component: 'finance.household_qtt.test' }, orgId: o1.orgId, idempotencyKey: randomUUID() },
       ),
     ).rejects.toMatchObject({ code: 'FORBIDDEN' });
 
@@ -247,5 +247,16 @@ suite('household QTT Decree 68 expense rules and audited overrides (#6782)', () 
         { actor: asUser(o2.owner), orgId: o2.orgId, idempotencyKey: randomUUID() },
       ),
     ).rejects.toMatchObject({ code: 'HOUSEHOLD_QTT_EXPENSE_NOT_FOUND' });
+  });
+
+  it('subtracts excluded unmapped expense lines from unmappedCosts so they are not double-counted or falsely held', async () => {
+    const o = await org();
+    await entry(o, '2026-03-01', 'Bán hàng', [['112', 1_500_000_000, 0], ['511', 0, 1_500_000_000]]);
+    // Account 821 is unmapped in household_expense_group_map, and this line is flagged as household_pit.
+    await entry(o, '2026-05-10', 'Nộp thuế TNCN của hộ', [['821', 6_000_000, 0], ['112', 0, 6_000_000]]);
+    const w = await qtt(o);
+    expect(w.excludedExpensesTotal).toBe('6000000');
+    expect(w.unmappedCosts).toBe('0');
+    expect(w.holds).toEqual([]);
   });
 });

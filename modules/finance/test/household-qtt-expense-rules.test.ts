@@ -156,9 +156,25 @@ describe('household QTT Decree 68 Art. 6.1-6.2 expense rules (#6782)', () => {
     // c1 (12M) + c2 (3.5M) excluded; c3 (4M) overridden to deductible.
     expect(out.excludedByGroup.materials_goods).toBe('12000000');
     expect(out.excludedByGroup.other).toBe('3500000');
+    expect(out.excludedUnmapped).toBe('0');
     expect(out.excludedExpensesTotal).toBe('15500000');
     expect(statusFromDecision(null)).toBe('excluded');
     expect(statusFromDecision('confirm_exclude')).toBe('confirmed_excluded');
     expect(statusFromDecision('override_deductible')).toBe('overridden_deductible');
+  });
+
+  it('tracks excluded unmapped expense lines separately so unmappedCosts does not double-count excluded lines', () => {
+    const unmappedFlagged = baseCandidate({
+      entryId: '00000000-0000-4000-8000-000000000021',
+      lineNo: 1,
+      accountCode: '821',
+      group: null,
+      description: 'Tạm nộp thuế TNCN của hộ',
+      amount: '6000000',
+    });
+    const out = applyQttExpenseRules([unmappedFlagged], new Map());
+    expect(out.excludedUnmapped).toBe('6000000');
+    expect(out.excludedExpensesTotal).toBe('6000000');
+    expect(out.flaggedExpenses[0]?.reason).toBe('household_pit');
   });
 });

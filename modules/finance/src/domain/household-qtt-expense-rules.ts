@@ -136,6 +136,7 @@ export function evaluateQttExpenseLine(candidate: QttExpenseCandidate, options?:
 export interface QttExpenseEvaluation {
   flaggedExpenses: HouseholdQttFlaggedExpense[];
   excludedByGroup: Record<Group, string>;
+  excludedUnmapped: string;
   excludedExpensesTotal: string;
 }
 
@@ -145,6 +146,7 @@ export function applyQttExpenseRules(
   options?: QttExpenseRuleOptions,
 ): QttExpenseEvaluation {
   const excludedByGroup = Object.fromEntries(HOUSEHOLD_EXPENSE_GROUPS.map((g) => [g, money(0)])) as Record<Group, ReturnType<typeof money>>;
+  let excludedUnmapped = money(0);
   let excludedTotal = money(0);
   const flaggedExpenses: HouseholdQttFlaggedExpense[] = [];
 
@@ -160,6 +162,8 @@ export function applyQttExpenseRules(
       excludedTotal = excludedTotal.plus(amount);
       if (candidate.group !== null) {
         excludedByGroup[candidate.group] = excludedByGroup[candidate.group].plus(amount);
+      } else {
+        excludedUnmapped = excludedUnmapped.plus(amount);
       }
     }
 
@@ -183,6 +187,7 @@ export function applyQttExpenseRules(
   return {
     flaggedExpenses,
     excludedByGroup: Object.fromEntries(HOUSEHOLD_EXPENSE_GROUPS.map((g) => [g, toMoney(excludedByGroup[g])])) as Record<Group, string>,
+    excludedUnmapped: toMoney(excludedUnmapped),
     excludedExpensesTotal: toMoney(excludedTotal),
   };
 }

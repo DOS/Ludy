@@ -329,6 +329,10 @@ export const householdQtt = defineQuery({
     for (const group of HOUSEHOLD_EXPENSE_GROUPS) {
       costs[group] = costs[group].minus(money(expenseEval.excludedByGroup[group]));
     }
+    if (money(expenseEval.excludedUnmapped).gt(0)) {
+      const remainingUnmapped = unmappedGross.minus(money(expenseEval.excludedUnmapped));
+      unmappedGross = remainingUnmapped.gt(0) ? remainingUnmapped : money(0);
+    }
 
     // [12]: the band of the year's revenue among the rows in force on the last day.
     const rateRows = await ctx.trx
@@ -422,7 +426,7 @@ export const householdQttExpenseOverride = defineCommand({
     const yearStart = `${input.year}-01-01`;
     const to = `${input.year}-12-31`;
 
-    // Verify the entity is an income-method household for this tax year.
+    // Verify the entity is an income-method household in force for this tax year (using the year's end date so a mid-year switch to income is supported).
     const opened = await ctx.trx
       .selectFrom('ludy_finance.household_profile')
       .select('effective_from')
@@ -433,7 +437,7 @@ export const householdQttExpenseOverride = defineCommand({
       .executeTakeFirst();
     if (!opened || opened.effective_from > to) throw notRequired();
     const from = yearStart > opened.effective_from ? yearStart : opened.effective_from;
-    const profile = (await householdProfileView(ctx, entity, from)).profile;
+    const profile = (await householdProfileView(ctx, entity, to)).profile;
     if (!profile || profile.pitMethod !== 'income') throw notRequired();
 
     // Verify the target expense line exists in this entity and tax year and is a positive class 6/8 expense line.
@@ -453,7 +457,8 @@ export const householdQttExpenseOverride = defineCommand({
       .executeTakeFirst();
     if (!lineRow) throw expenseNotFound();
 
-    const note = input.note && input.note.trim().length > 0 ? input.note.trim() : null;
+    const trimmedExplanation = input.note && input.note.trim().length > 0 ? input.note.trim() : null;
+    const hasExplanation = trimmedExplanation !== null;
     await sql`SELECT pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtextextended(${`finance.household_qtt_expense_override:${ctx.orgId}:${entity}:${input.year}:${input.entryId}:${input.lineNo}`}, 0))`.execute(ctx.trx);
 
     const before = await ctx.trx
@@ -476,14 +481,14 @@ export const householdQttExpenseOverride = defineCommand({
         entry_id: input.entryId,
         line_no: input.lineNo,
         decision: input.decision,
-        note,
+        note: trimmedExplanation,
         decided_by: userId,
         decided_at: decidedAt,
       })
       .onConflict((oc) =>
         oc.columns(['org_id', 'legal_entity_id', 'tax_year', 'entry_id', 'line_no']).doUpdateSet({
           decision: input.decision,
-          note,
+          note: trimmedExplanation,
           decided_by: userId,
           decided_at: decidedAt,
         }),
@@ -498,7 +503,7 @@ export const householdQttExpenseOverride = defineCommand({
       account_code: lineRow.account_code,
       decision: input.decision,
       previous_decision: before?.decision ?? null,
-      has_note: note !== null,
+      has_note: hasExplanation,
     });
 
     const status = statusFromDecision(input.decision);
@@ -509,7 +514,7 @@ export const householdQttExpenseOverride = defineCommand({
       lineNo: input.lineNo,
       decision: input.decision,
       status: status === 'overridden_deductible' ? 'overridden_deductible' : 'confirmed_excluded',
-      note,
+      note: trimmedExplanation,
       decidedAt: decidedAt.toISOString(),
     });
   },
