@@ -1001,9 +1001,15 @@ suite('anomaly flags on a purchase proposal (#2380)', () => {
     }
 
     beforeAll(async () => {
-      ({ orgId: newSellerOrgId } = await createOrg(rt, asUser(users.owner), 'Công ty kiểm tra nhà cung cấp mới'));
+      const freshOwner = await upsertIdentity(db, { issuer: 'test', subject: 'new-seller-owner-6772', email: 'new-seller-owner@original-attach.test', name: null });
+      ({ orgId: newSellerOrgId } = await createOrg(rt, asUser(freshOwner), 'Công ty kiểm tra nhà cung cấp mới'));
       await admin(async (c) => {
-        await c.query(`INSERT INTO ludy_kernel.tenant_member (org_id, user_id, role) VALUES ($1, $2, 'admin'), ($1, $3, 'admin')`, [newSellerOrgId, users.admin, users.approver]);
+        await c.query(`INSERT INTO ludy_kernel.tenant_member (org_id, user_id, role) VALUES ($1, $2, 'admin'), ($1, $3, 'admin'), ($1, $4, 'admin')`, [
+          newSellerOrgId,
+          users.owner,
+          users.admin,
+          users.approver,
+        ]);
       });
     });
 
