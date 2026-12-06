@@ -1394,6 +1394,9 @@ export const en = {
       items: {
         balances: {
           open: '{count, plural, one {# balance to look at at the year end (a customer, a supplier, revenue received in advance or an advance)} other {# balances to look at at the year end (customers, suppliers, revenue received in advance or advances)}}',
+          partyless: '{count, plural, one {# balance on account 131/331 names no party (check the "No party" row in the Party ledger)} other {# balances on accounts 131/331 name no party (check the "No party" row in the Party ledger)}}',
+          partylessIncluded: 'Includes {count, plural, one {# balance on 131/331 with no party} other {# balances on 131/331 with no party}}.',
+          partylessLink: 'Open Party ledger (No party)',
           waiting: 'Balances to look at at the year end',
           done: 'No customer, supplier, revenue-in-advance or advance balance sits on the unusual side at the year end',
           na: 'Not applicable',

@@ -139,6 +139,17 @@ describe('buildYearEnd: the open items that can be done now', () => {
     expect(readyKeys(checklist)).toEqual(['balances', 'depreciation', 'einvoice_series']);
   });
 
+  it('includes partyless 131/331 balances in the balances count and omits the field when zero (#6883)', () => {
+    const only = buildYearEnd(ENTITY, 2026, '2026-11-28', base({ balances: 2, partylessBalances: 2 }));
+    expect(stateOf(only.items, 'balances')).toEqual({ key: 'balances', state: 'open', waiting: false, count: 2, partyless: 2, due: null });
+    expect(readyKeys(only)).toContain('balances');
+    const mixed = buildYearEnd(ENTITY, 2026, '2026-11-28', base({ balances: 4, partylessBalances: 1 }));
+    expect(stateOf(mixed.items, 'balances')).toEqual({ key: 'balances', state: 'open', waiting: false, count: 4, partyless: 1, due: null });
+    const none = buildYearEnd(ENTITY, 2026, '2026-11-28', base({ balances: 1, partylessBalances: 0 }));
+    expect(stateOf(none.items, 'balances')).toEqual({ key: 'balances', state: 'open', waiting: false, count: 1, due: null });
+    expect(stateOf(none.items, 'balances')).not.toHaveProperty('partyless');
+  });
+
   it('opens the returns and result_carried once the period has ended and is closed', () => {
     const checklist = buildYearEnd(ENTITY, 2026, '2027-01-10', base({ closed: true, lockedThrough: '2026-12-31' }));
     expect(checklist.over).toBe(true);
