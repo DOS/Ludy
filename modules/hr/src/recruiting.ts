@@ -25,6 +25,7 @@ import {
   zHrCandidateMoveStage,
   zHrCandidateRef,
   zHrCandidateScheduleInterview,
+  zHrCandidateSourceChannel,
   zHrInterviewerList,
   zHrInterviewBookingLinkCancel,
   zHrInterviewBookingLinkCreate,
@@ -1737,11 +1738,23 @@ export const candidateEdit = defineCommand({
     if (input.sourceChannel !== undefined) {
       set.source_channel = input.sourceChannel;
       changed.push('sourceChannel');
-      if (input.source === undefined && input.sourceChannel !== null) {
-        const derived = sourceFromChannel(input.sourceChannel);
-        if (derived !== existing.source) {
-          set.source = derived;
-          changed.push('source');
+      if (input.source === undefined) {
+        if (input.sourceChannel !== null) {
+          const derived = sourceFromChannel(input.sourceChannel);
+          if (derived !== existing.source) {
+            set.source = derived;
+            changed.push('source');
+          }
+        } else if (existing.source_channel !== null) {
+          const parsedPrevChannel = zHrCandidateSourceChannel.safeParse(existing.source_channel);
+          if (
+            parsedPrevChannel.success &&
+            existing.source === sourceFromChannel(parsedPrevChannel.data) &&
+            existing.source !== 'direct'
+          ) {
+            set.source = 'direct';
+            changed.push('source');
+          }
         }
       }
     }
@@ -1754,9 +1767,9 @@ export const candidateEdit = defineCommand({
           input.referredByEmployeeId,
           existing.legal_entity_id,
         );
-        if (input.source === undefined && existing.source === 'direct') {
+        if (input.source === undefined && (set.source ?? existing.source) === 'direct') {
           set.source = 'referral';
-          changed.push('source');
+          if (!changed.includes('source')) changed.push('source');
         }
       }
       changed.push('referredByEmployeeId');
