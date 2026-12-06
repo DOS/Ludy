@@ -346,6 +346,12 @@ CREATE INDEX IF NOT EXISTS review_participant_dept_fk_idx
   ON ludy_hr.review_participant (org_id, legal_entity_id, department_id)
   WHERE department_id IS NOT NULL;
 
+CREATE INDEX IF NOT EXISTS review_participant_cycle_fk_idx
+  ON ludy_hr.review_participant (org_id, legal_entity_id, cycle_id);
+
+CREATE INDEX IF NOT EXISTS review_participant_employee_fk_idx
+  ON ludy_hr.review_participant (org_id, legal_entity_id, employee_id);
+
 DROP TRIGGER IF EXISTS b_legal_entity ON ludy_hr.review_participant;
 CREATE TRIGGER b_legal_entity
   BEFORE INSERT ON ludy_hr.review_participant

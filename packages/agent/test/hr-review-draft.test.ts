@@ -104,13 +104,38 @@ describe('HR Stage 13A performance review draft assistant (hr.review_draft, #674
     expect(unknownAlias.ai).toEqual({ ok: false, reason: 'refused' });
   });
 
-  it('throws PayrollPromptLeakError before model call if forbidden PII appears in prompt', async () => {
+  it('scrubs forbidden PII from untrusted text and throws PayrollPromptLeakError if forbidden data leaks into prompt', async () => {
+    let seenPrompt = '';
+    const scrubbed = await draftPerformanceReview(
+      {
+        ...SAMPLE_INPUT,
+        selfSummary: 'Nguyễn Văn Minh (0901234567, minh@example.com) đã làm xong P1.',
+      },
+      {
+        forbidden: ['Nguyễn Văn Minh'],
+        generate: async ({ prompt }) => {
+          seenPrompt = prompt;
+          return {
+            output: {
+              managerSummary: 'Trong kỳ 2026-Q4, E1 hoàn thành tốt P1.',
+              managerStrengths: 'Tập trung triển khai P1 hiệu quả.',
+              managerGrowth: 'Tiếp tục duy trì kiểm thử.',
+            },
+          };
+        },
+      },
+    );
+    expect(scrubbed.ai).toEqual({ ok: true, reason: 'ok' });
+    expect(seenPrompt).not.toContain('Nguyễn Văn Minh');
+    expect(seenPrompt).not.toContain('0901234567');
+    expect(seenPrompt).not.toContain('minh@example.com');
+
     let called = false;
     await expect(
       draftPerformanceReview(
         {
           ...SAMPLE_INPUT,
-          selfSummary: 'Nguyễn Văn Minh đã làm xong P1.',
+          okrQuarter: 'Nguyễn Văn Minh 2026-Q4',
         },
         {
           forbidden: ['Nguyễn Văn Minh'],

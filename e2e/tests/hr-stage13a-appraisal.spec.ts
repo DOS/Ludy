@@ -101,9 +101,9 @@ test('Stage 13A (#6740) 3-step SME appraisal flow completes end-to-end with AI o
 
     const ownerToken = await requireAccessToken(page);
     const memberToken = await requireAccessToken(memberPage);
-    const orgMembersRes = await postRpc(page.request, 'org/members', ownerToken, slug, undefined);
-    expect(orgMembersRes.status).toBe(200);
-    const membersList = ((orgMembersRes.json as { json?: Array<{ userId: string; email?: string }> })?.json ?? []);
+    const orgRes = await postRpc(page.request, 'org/get', ownerToken, slug, undefined);
+    expect(orgRes.status).toBe(200);
+    const membersList = ((orgRes.json as { json?: { members?: Array<{ userId: string; email?: string }> } })?.json?.members ?? []);
     const memberUserId = membersList.find((m) => m.email === memberEmail)?.userId ?? '';
     expect(memberUserId).not.toBe('');
 
@@ -154,12 +154,24 @@ test('Stage 13A (#6740) 3-step SME appraisal flow completes end-to-end with AI o
     });
     expect(illegalFin.status).toBe(403);
 
-    // 3. Owner drafts Step 2 with Ly (AI off -> deterministic fallback), submits Step 2, and finalizes Step 3.
+    // 3. Owner checks Ly AI-off gating & deterministic RPC fallback, submits Step 2, and finalizes Step 3.
     await page.reload();
     await page.getByTestId(`hr-appraisal-manager-open-${participantId}`).click();
-    await page.getByTestId(`hr-appraisal-ly-draft-${participantId}`).click();
-    await expect(page.getByTestId(`hr-appraisal-ly-badge-${participantId}`)).toBeVisible();
+    const lyDraftBtn = page.getByTestId(`hr-appraisal-ly-draft-${participantId}`);
+    await expect(lyDraftBtn).toHaveAttribute('aria-disabled', 'true');
+    await expect(lyDraftBtn).toHaveAttribute('data-ai-blocked', 'off');
+
+    const fallbackDraftRes = await postRpc(page.request, 'hr/appraisal/reviewDraft', ownerToken, slug, {
+      participantId,
+      language: 'vi',
+    });
+    expect(fallbackDraftRes.status).toBe(200);
+    const fallbackDraft = (fallbackDraftRes.json as { json?: { status?: string; managerSummary?: string } })?.json;
+    expect(fallbackDraft?.status).toBe('deterministic_fallback');
+    expect(fallbackDraft?.managerSummary ?? '').toContain('E1');
+
     await page.locator(`#mgr-band-${participantId}`).selectOption('exceeds');
+    await page.locator(`#mgr-summary-${participantId}`).fill(fallbackDraft?.managerSummary ?? 'Hoàn thành tốt mục tiêu kỳ đánh giá.');
     await page.getByTestId(`hr-appraisal-manager-submit-${participantId}`).click();
     await expect(page.getByTestId(`hr-appraisal-step-${participantId}`)).toContainText('Chờ HR chốt');
 

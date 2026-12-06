@@ -260,7 +260,7 @@ suite('HR Stage 13A Performance Appraisal Cycle & Ly Review Draft (#6740 S13-1)'
       title: 'Giam do tre API duoi 120ms',
       ownerEmployeeId: empA,
       departmentId: dept.departmentId,
-      status: 'active',
+      activate: true,
     });
     const krRes = await o.exec<HrOkrKeyResultMutationResult>(o.owner, 'hr.okr.key_result.add', {
       objectiveId: objRes.objectiveId,

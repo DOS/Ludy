@@ -240,7 +240,7 @@ function buildReviewDraftPrompt(
     t.projectName ? `${t.label} | [${t.projectName}] ${t.title}` : `${t.label} | ${t.title}`,
   );
   return [
-    `Subject alias: E1`,
+    `Subject alias: ${input.employeeAlias}`,
     `Period: ${sanitized.periodLabel}`,
     `OKR quarter: ${input.okrQuarter ?? 'none'}`,
     `Department: ${sanitized.departmentLabel || 'none'}`,
@@ -363,7 +363,7 @@ export async function draftPerformanceReview(
   });
 
   const sanitized = {
-    periodLabel: cleanUntrusted(input.periodLabel, forbidden) || input.periodLabel,
+    periodLabel: cleanUntrusted(input.periodLabel, forbidden) || 'period',
     departmentLabel: cleanUntrusted(input.departmentLabel, forbidden),
     jobTitle: cleanUntrusted(input.jobTitle, forbidden),
     selfSummary: cleanUntrusted(input.selfSummary, forbidden),
@@ -375,16 +375,23 @@ export async function draftPerformanceReview(
 
   const prompt = buildReviewDraftPrompt(input, sanitized);
   if (forbidden.length > 0) {
-    const skeleton = buildReviewDraftPrompt(input, {
-      periodLabel: 'period',
-      departmentLabel: '',
-      jobTitle: '',
-      selfSummary: '',
-      selfHighlights: '',
-      selfChallenges: '',
-      okrItems: [],
-      tasks: [],
-    });
+    const skeleton = buildReviewDraftPrompt(
+      {
+        ...input,
+        employeeAlias: 'E1',
+        okrQuarter: null,
+      },
+      {
+        periodLabel: 'period',
+        departmentLabel: '',
+        jobTitle: '',
+        selfSummary: '',
+        selfHighlights: '',
+        selfChallenges: '',
+        okrItems: [],
+        tasks: [],
+      },
+    );
     const staticHits = new Set(findForbiddenLeaks(skeleton, forbidden));
     if (findForbiddenLeaks(prompt, forbidden).some((hit) => !staticHits.has(hit))) {
       throw new PayrollPromptLeakError();
