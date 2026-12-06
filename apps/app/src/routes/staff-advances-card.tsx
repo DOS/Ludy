@@ -45,10 +45,10 @@ export function StaffAdvancesTable({ data, canSettle, onJournal, onCash }: { dat
               {canSettle && (
                 <TableCell data-label={t('colSettle')}>
                   <div className="flex flex-wrap gap-2">
-                    <Button variant="outline" size="sm" className="min-h-11 md:min-h-0" onClick={() => onJournal(p)} data-testid="staff-advances-settle-journal">
+                    <Button variant="outline" size="sm" className="min-h-11 md:min-h-0" aria-label={t('settleJournalFor', { name: p.name })} onClick={() => onJournal(p)} data-testid="staff-advances-settle-journal">
                       {t('settleJournal')}
                     </Button>
-                    <Button variant="outline" size="sm" className="min-h-11 md:min-h-0" onClick={() => onCash(p)} data-testid="staff-advances-settle-cash">
+                    <Button variant="outline" size="sm" className="min-h-11 md:min-h-0" aria-label={t('settleCashFor', { name: p.name })} onClick={() => onCash(p)} data-testid="staff-advances-settle-cash">
                       {t('settleCash')}
                     </Button>
                   </div>
