@@ -152,7 +152,7 @@ suite('finance.advance.settle_candidates and proposeAdvanceSettle (#6927)', () =
         const revId = (
           await c.query<{ id: string }>(
             `INSERT INTO ludy_finance.journal_entry (org_id, entry_date, description, source_type, source_id, legal_entity_id, reverses_entry_id)
-             VALUES ($1, $2, 'void purchase', 'finance.purchase_document', $3, $4, $5) RETURNING id`,
+             VALUES ($1, $2, 'void purchase', 'finance.purchase_document_void', $3, $4, $5) RETURNING id`,
             [opts.orgId, opts.invoiceDate, docId, opts.entity, entryId],
           )
         ).rows[0]?.id as string;
@@ -313,7 +313,7 @@ suite('finance.advance.settle_candidates and proposeAdvanceSettle (#6927)', () =
     ]);
 
     // Out-of-transaction AI off fallback
-    const offRes = await proposeAdvanceSettle(advanceSettleAi(null, new DraftBudget(6, 30)), orgId, owner.userId, source, 'vi');
+    const offRes = await proposeAdvanceSettle(advanceSettleAi(null, new DraftBudget({ perUserPerMinute: 6, perOrgPerMinute: 30 })), orgId, owner.userId, source, 'vi');
     expect(offRes.aiStatus).toBe('off');
     expect(offRes.selectedIds).toEqual([]);
     expect(offRes.candidates).toHaveLength(3);
@@ -328,7 +328,7 @@ suite('finance.advance.settle_candidates and proposeAdvanceSettle (#6927)', () =
             note: 'Bo chung tu phu hop de quyet toan tam ung 141.',
           }),
         },
-        new DraftBudget(6, 30),
+        new DraftBudget({ perUserPerMinute: 6, perOrgPerMinute: 30 }),
       ),
       orgId,
       owner.userId,
@@ -345,7 +345,7 @@ suite('finance.advance.settle_candidates and proposeAdvanceSettle (#6927)', () =
     const budgetRes = await proposeAdvanceSettle(
       advanceSettleAi(
         { advanceSettleProposal: async () => ({ aiStatus: 'budget_exceeded', selectedIds: [], note: null }) },
-        new DraftBudget(6, 30),
+        new DraftBudget({ perUserPerMinute: 6, perOrgPerMinute: 30 }),
       ),
       orgId,
       owner.userId,
