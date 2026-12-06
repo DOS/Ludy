@@ -25,31 +25,31 @@ export const BOOK_SIGNATURE_HINTS = [
 export const BOOK_SIGNATURE_ROW_COUNT = 4;
 
 export interface BookExportUnit {
-  name?: string | null;
-  taxCode?: string | null;
-  address?: string | null;
+  name?: string | null | undefined;
+  taxCode?: string | null | undefined;
+  address?: string | null | undefined;
 }
 
 export interface BookExportHeaderOptions {
-  unit?: BookExportUnit;
-  fallbackName?: string;
+  unit?: BookExportUnit | undefined;
+  fallbackName?: string | undefined;
   /** Verified statutory form code only; omit when unverified. */
-  formCode?: string | null;
+  formCode?: string | null | undefined;
   title: string;
-  period?: string | null;
+  period?: string | null | undefined;
   /** Draft or regulatory notices placed at the top of the sheet in bold amber. */
-  notices?: readonly string[];
+  notices?: readonly string[] | undefined;
   /** Column index (1-based) or column key where header lines are placed. Defaults to 1. */
-  col?: number | string;
+  col?: number | string | undefined;
   /** Commit each row as it is added (required for streaming WorkbookWriter sheets). */
-  commit?: boolean;
+  commit?: boolean | undefined;
 }
 
 export interface BookExportFooterOptions {
   /** Total columns in the sheet table (minimum 3). */
   columnCount: number;
   /** Commit each row as it is added (required for streaming WorkbookWriter sheets). */
-  commit?: boolean;
+  commit?: boolean | undefined;
 }
 
 function writeText(cell: ExcelJS.Cell, value: string): void {

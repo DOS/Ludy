@@ -330,7 +330,7 @@ export interface ArchiveSource {
   files: ArchiveSourceFile[];
   // The legal entities whose books go in the package (#1280): the default entity, then every other entity with an entry
   // dated up to the fiscal year's end. Each gets its own journal, ledger, statements and VAT working.
-  legalEntities: Array<{ id: string; isDefault: boolean; name?: string; taxCode?: string | null }>;
+  legalEntities: Array<{ id: string; isDefault: boolean; name?: string | undefined; taxCode?: string | null | undefined }>;
 }
 
 export const yearArchiveSource = defineQuery({

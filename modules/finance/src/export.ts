@@ -94,10 +94,10 @@ export function setTextCell(cell: ExcelJS.Cell, value: string | null | undefined
 }
 
 export interface JournalExportOptions {
-  unit?: BookExportUnit;
-  period?: string | null;
-  from?: string | null;
-  to?: string | null;
+  unit?: BookExportUnit | undefined;
+  period?: string | null | undefined;
+  from?: string | null | undefined;
+  to?: string | null | undefined;
 }
 
 function journalPeriodLabel(entries: JournalEntryView[], options: JournalExportOptions): string | undefined {

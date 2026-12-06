@@ -130,7 +130,7 @@ export async function runYearArchive(
   const notes: string[] = [];
   // The books of each legal entity (#1280): the default entity's parts keep their names, another entity's carry the
   // start of its id. A source without the list (a package asked for before #1280) holds the default entity's books.
-  const entities: Array<{ id: string; isDefault: boolean; name?: string; taxCode?: string | null } | null> = source.legalEntities?.length
+  const entities: Array<{ id: string; isDefault: boolean; name?: string | undefined; taxCode?: string | null | undefined } | null> = source.legalEntities?.length
     ? source.legalEntities
     : [null];
   for (const entity of entities) {
