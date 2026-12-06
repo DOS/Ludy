@@ -119,18 +119,18 @@ function hasContiguousWordPhrase(phrase: readonly string[], target: readonly str
 
 const NOTE_REDACTED = '[redacted]';
 const NOTE_FENCE_TAG_RE = /\[\/? ?UNTRUSTED_NOTES ?\]/giu;
-const NOTE_EMAIL_RE = /[a-z0-9._%+-]+@[a-z0-9.-]+\.[a-z]{2,}/giu;
+const NOTE_EMAIL_RE = /(?<![a-z0-9._%+-])[a-z0-9._%+-]{1,64}@[a-z0-9.-]{1,120}\.[a-z]{2,12}(?![\p{L}\p{N}])/giu;
 const NOTE_OBFUSCATED_EMAIL_RE =
-  /(?<![\p{L}\p{N}])[a-z0-9._%+-]+(?:\s?(?:\.|\[\.\]|\(\.\)|\[dot\]|\(dot\))\s?[a-z0-9_-]+)*\s?(?:@|\(at\)|\[at\])\s?[a-z0-9-]+(?:\s?(?:\.|\[\.\]|\(\.\)|\[dot\]|\(dot\)|\bdot\b)\s?[a-z0-9-]+)+(?![\p{L}\p{N}])/giu;
+  /(?<![\p{L}\p{N}._%+-])[a-z0-9_%+-]{1,40}(?:\s?(?:\.|\[\.\]|\(\.\)|\[dot\]|\(dot\))\s?[a-z0-9_%+-]{1,30}){0,4}\s?(?:@|\(at\)|\[at\])\s?[a-z0-9-]{1,40}(?:(?:\s?(?:\.|\[\.\]|\(\.\)|\[dot\]|\(dot\))\s?|\s+dot\s+)[a-z0-9-]{1,30}){1,5}(?![\p{L}\p{N}])/giu;
 const NOTE_URL_RE = /(?:https?|ftp|hxxps?):\/\/[^\s<>()]+|\bwww\.[^\s<>()]+/giu;
 const NOTE_DOMAIN_TLD =
   'com|vn|net|org|me|ly|io|co|info|app|link|xyz|shop|store|click|top|site|online|page|id|tv|to|gl|be|us|biz|cc|dev|ai|gg|so|gd|ws|pw|tk|ml|ga|cf|edu|gov';
 const NOTE_BARE_DOMAIN_RE = new RegExp(
-  `(?<![\\p{L}\\p{N}@._-])[a-z0-9](?:[a-z0-9-]*[a-z0-9])?(?:\\.[a-z0-9](?:[a-z0-9-]*[a-z0-9])?)*(?:\\.(?:co|com|net|org|edu|gov)\\.[a-z]{2}|\\.(?:${NOTE_DOMAIN_TLD}))(?![\\p{L}\\p{N}])(?:\\/[^\\s<>()]*)?`,
+  `(?<![\\p{L}\\p{N}@._-])[a-z0-9-]{1,40}(?:\\.[a-z0-9-]{1,30}){0,4}(?:\\.(?:co|com|net|org|edu|gov)\\.[a-z]{2}|\\.(?:${NOTE_DOMAIN_TLD}))(?![\\p{L}\\p{N}])(?:\\/[^\\s<>()]{0,120})?`,
   'giu',
 );
 const NOTE_OBFUSCATED_DOMAIN_RE = new RegExp(
-  `(?<![\\p{L}\\p{N}@._-])[a-z0-9-]+(?:\\s?(?:\\[\\.\\]|\\(\\.\\)|\\[dot\\]|\\(dot\\)|\\bdot\\b)\\s?[a-z0-9-]+)*\\s?(?:\\[\\.\\]|\\(\\.\\)|\\[dot\\]|\\(dot\\)|\\bdot\\b)\\s?(?:${NOTE_DOMAIN_TLD})(?![\\p{L}\\p{N}])`,
+  `(?<![\\p{L}\\p{N}@._-])[a-z0-9-]{1,40}(?:(?:\\s?(?:\\[\\.\\]|\\(\\.\\)|\\[dot\\]|\\(dot\\))\\s?|\\s+dot\\s+)[a-z0-9-]{1,30}){0,4}(?:\\s?(?:\\[\\.\\]|\\(\\.\\)|\\[dot\\]|\\(dot\\))\\s?|\\s+dot\\s+)(?:${NOTE_DOMAIN_TLD})(?![\\p{L}\\p{N}])`,
   'giu',
 );
 const NOTE_INTL_PHONE_RE = /(?<![\p{L}\p{N}])(?:\+|00)\d{1,3}(?:[ .\-()/]?\d){7,12}(?![\p{L}\p{N}])/gu;

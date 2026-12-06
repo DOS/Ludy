@@ -209,6 +209,21 @@ suite('HR Stage 14B candidate screen & channel ROI (#6972)', () => {
     expect(scrubbedMix).not.toContain('K0123456');
     expect(scrubbedMix).not.toContain('Lê Văn Hải');
     expect(scrubbedMix).toContain('giỏi Excel');
+
+    expect(scrubCandidateNotesPii('ten.nguoi [at] congty [dot] vn')).toBe('[redacted]');
+    expect(scrubCandidateNotesPii('congty [dot] vn')).toBe('[redacted]');
+
+    const redosStart = performance.now();
+    for (const sample of [
+      `${'a.'.repeat(999)}zz`,
+      `${'a-dot-'.repeat(333)}zz`,
+      `${'a [dot] '.repeat(250)}zz`,
+      `${'a (dot) '.repeat(250)}zz`,
+      `${'Nguyễn Văn '.repeat(180)}zz`,
+    ]) {
+      expect(scrubCandidateNotesPii(sample).length).toBeLessThanOrEqual(500);
+    }
+    expect(performance.now() - redosStart).toBeLessThan(100);
   });
 
   it('persists source_channel, computes channelMetrics ROI, clears source_channel on R3 erase, and enforces RBAC + 422 on erased screen', async () => {
