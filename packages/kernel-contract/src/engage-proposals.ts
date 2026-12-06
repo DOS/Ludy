@@ -40,6 +40,7 @@ export const ENGAGE_PROPOSALS: readonly EngageProposalSpec[] = Object.freeze([
   { command: 'kernel.conversation.hide_approved', wraps: 'kernel.conversation.hide', kind: 'kernel.conversation_hide', scope: 'ludy.engage.write' },
   { command: 'kernel.conversation.follow_up_approved', wraps: 'kernel.conversation.follow_up', kind: 'kernel.conversation_follow_up', scope: 'ludy.engage.write' },
   { command: 'crm.quote.send_approved', wraps: 'crm.quote.send', kind: 'crm.quote_send', scope: 'ludy.engage.write' },
+  { command: 'crm.quote.accept_approved', wraps: 'crm.quote.accept', kind: 'crm.quote_accept', scope: 'ludy.engage.write' },
   { command: 'crm.booking.create_approved', wraps: 'crm.booking.create', kind: 'crm.booking_create', scope: 'ludy.engage.write' },
   { command: 'crm.booking.move_approved', wraps: 'crm.booking.move', kind: 'crm.booking_move', scope: 'ludy.engage.write' },
   { command: 'crm.booking.cancel_approved', wraps: 'crm.booking.cancel', kind: 'crm.booking_cancel', scope: 'ludy.engage.write' },
