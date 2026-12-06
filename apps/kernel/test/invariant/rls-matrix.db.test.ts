@@ -153,8 +153,6 @@ const PENDING_TABLES = new Set<string>([
   'ludy_email.template_version',
   // #542 (Email E5, step 1): subscription topics.
   'ludy_email.topic',
-  // #6774 (step 1 of 2): the CIT inputs of an entity and tax year. Lands before its table.
-  'ludy_finance.cit_year_input',
   // Stage 13 HR (#6741, #6742, Step 0): monthly BHXH C12 reconcile and annual PIT finalization checklist & 08/UQ-QTT-TNCN (org_id, le_scope, apply_tenant_rls, mcp_sealed_closed, member_vy_sealed_closed). #6740 (review_cycle, review_participant) graduated to active checks in Stage 13A.
   'ludy_hr.bhxh_c12_reconcile',
   'ludy_hr.pit_finalization_item',

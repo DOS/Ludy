@@ -83,6 +83,7 @@ export interface LudyFinanceSchema {
   'ludy_finance.channel_settlement_line': FinanceChannelSettlementLineTable;
   'ludy_finance.chart': FinanceChartTable;
   'ludy_finance.chart_account': FinanceChartAccountTable;
+  'ludy_finance.cit_year_input': FinanceCitYearInputTable;
   'ludy_finance.collection_setting': FinanceCollectionSettingTable;
   'ludy_finance.customer_collection': FinanceCustomerCollectionTable;
   'ludy_finance.depreciation_line': FinanceDepreciationLineTable;
@@ -1587,6 +1588,21 @@ export interface FinanceChartTable {
   regime: ColumnType<string, NotGranted, NotGranted>;
   version: ColumnType<string, NotGranted, NotGranted>;
   name: ColumnType<string, NotGranted, NotGranted>;
+}
+
+/** ludy_finance.cit_year_input */
+export interface FinanceCitYearInputTable {
+  org_id: ColumnType<string, string, NotGranted>;
+  id: ColumnType<string, string | undefined, NotGranted>;
+  legal_entity_id: ColumnType<string, string, NotGranted>;
+  tax_year: ColumnType<number, number, NotGranted>;
+  founded_on: string | null;
+  filed_revenue: string | null;
+  expected_revenue: string | null;
+  related_company: Generated<boolean>;
+  updated_by: string | null;
+  created_at: ColumnType<Date, Date | string | undefined, NotGranted>;
+  updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
 }
 
 /** ludy_finance.collection_setting */

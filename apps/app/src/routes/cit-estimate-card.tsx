@@ -67,11 +67,21 @@ export function CitEstimateTable({ data, note }: { data: FinanceCitEstimate; not
         <dl data-testid="cit-figures">
           <Figure label={t('rows.profitYtd')} value={f.money(data.profitYtd)} />
           <Figure label={t('rows.profitQuarter')} value={f.money(data.profitQuarter)} />
-          <Figure label={t('rows.rate')} value={rate.basis === 'exempt' ? t('rows.exempt') : `${f.decimal(rate.percent, 0)}%`} hint={t(`basis.${rate.basis}`, { revenue: rate.priorYearRevenue === null ? '' : f.money(rate.priorYearRevenue) })} />
+          <Figure label={t('rows.rate')} value={rate.basis === 'exempt' ? t('rows.exempt') : `${f.decimal(rate.percent, 0)}%`} hint={t(rate.revenueSource === 'expected' && rate.basis !== 'standard_unknown_revenue' && rate.basis !== 'standard_related_company' ? `basisFirst.${rate.basis}` : `basis.${rate.basis}`, { revenue: rate.priorYearRevenue === null ? '' : f.money(rate.priorYearRevenue) })} />
           <Figure label={t('rows.estimateYtd')} value={f.money(data.estimateYtd)} hint={t('rows.estimateYtdHint')} />
           <Figure label={t('rows.estimateQuarter')} value={f.money(data.estimateQuarter)} hint={t('rows.estimateQuarterHint')} />
           <Figure label={t('rows.booked')} value={f.money(data.booked.balance)} hint={t('rows.bookedHint', { debit: f.money(data.booked.debit), credit: f.money(data.booked.credit) })} />
         </dl>
+      )}
+      {rate.revenueSource === 'filed_return' && rate.unscaledRevenue === null && rate.priorYearRevenue !== null && (
+        <p className="mt-3 text-xs text-subtle-foreground" data-testid="cit-revenue-filed">
+          {t('rows.revenueFiled', { revenue: f.money(rate.priorYearRevenue) })}
+        </p>
+      )}
+      {rate.scaledMonths !== null && rate.unscaledRevenue !== null && rate.priorYearRevenue !== null && (
+        <p className="mt-3 text-xs text-subtle-foreground" data-testid="cit-revenue-scaled">
+          {t('rows.revenueScaled', { months: String(rate.scaledMonths), revenue: f.money(rate.unscaledRevenue), scaled: f.money(rate.priorYearRevenue) })}
+        </p>
       )}
       {rate.priorYearParts !== null && rate.priorYearRevenue !== null && (
         <p className="mt-3 text-xs text-subtle-foreground" data-testid="cit-revenue-base">
@@ -80,7 +90,8 @@ export function CitEstimateTable({ data, note }: { data: FinanceCitEstimate; not
             deductions: f.money(rate.priorYearParts.deductions),
             financial: f.money(rate.priorYearParts.financial),
             other: f.money(rate.priorYearParts.other),
-            total: f.money(rate.priorYearRevenue),
+            // The parts are the books' own figures: they add up to the revenue before any scaling.
+            total: f.money(rate.unscaledRevenue ?? rate.priorYearRevenue),
           })}
         </p>
       )}

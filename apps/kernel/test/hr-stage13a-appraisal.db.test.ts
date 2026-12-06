@@ -592,7 +592,7 @@ suite('HR Stage 13A Performance Appraisal Cycle & Ly Review Draft (#6740 S13-1)'
       asMfa(o.owner),
     );
     await adminPool.query(
-      `UPDATE ludy_hr.payroll_employee SET ended_on = '2020-01-01'::date WHERE org_id = $1 AND id = $2`,
+      `UPDATE ludy_hr.payroll_employee SET ended_on = '2010-01-01'::date WHERE org_id = $1 AND id = $2`,
       [o.orgId, empA],
     );
     await o.exec(o.owner, 'hr.payroll.employee.erase', { employeeId: empA }, asMfa(o.owner));

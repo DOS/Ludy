@@ -1270,6 +1270,8 @@ export const KERNEL_ERROR_CODES = [
   'CIT_YEAR_NOT_ENDED',
   'CIT_YEAR_CLOSED',
   'CIT_NOTHING_TO_BOOK',
+  // The facts a person gives for a tax year (#6774): the founding date cannot be in the future.
+  'CIT_FOUNDED_FUTURE',
   'CIT_ENTRY_STANDS',
   'CIT_PROPOSAL_PENDING',
   'CIT_STALE',
