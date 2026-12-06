@@ -5,7 +5,7 @@
 // entry. The finance module decides every rule; the shapes here are shared with the SPA.
 import { z } from 'zod';
 import { CIT_RATE_FIRST_YEAR } from './finance-cit-estimate.ts';
-import { JOURNAL_VOUCHER_MAX_LINES, zAccountCode, zId, zJournalAmount, zJournalVoucherProposal, zLocalDate, zVatPeriod } from './schemas.ts';
+import { JOURNAL_VOUCHER_MAX_LINES, zAccountCode, zDepreciationHeldBack, zId, zJournalAmount, zJournalVoucherProposal, zLocalDate, zVatPeriod } from './schemas.ts';
 
 // The proposal kind and the command its approval runs.
 export const JOURNAL_VOUCHER_KIND = 'finance.journal_voucher';
@@ -108,9 +108,10 @@ export const zMonth = z.string().regex(/^(20\d{2}|2100)-(0[1-9]|1[0-2])$/, 'YYYY
 export const zDepreciationRequest = z.object({ month: zMonth, legalEntityId: zId.optional() });
 export type DepreciationRequest = z.infer<typeof zDepreciationRequest>;
 // The proposal (kind finance.journal_voucher, shown as one) with the month and each asset's amount, which recording
-// writes to ludy_finance.depreciation_line.
+// writes to ludy_finance.depreciation_line, plus any reversed months held back for ended assets (#6909).
 export const zDepreciationProposal = zJournalVoucherProposal.extend({
   depreciationMonth: zMonth,
   assets: z.array(z.object({ assetId: zId, amount: zJournalAmount })).min(1).max(2000),
+  heldBack: z.array(zDepreciationHeldBack).max(2000).optional(),
 });
 export type DepreciationProposal = z.infer<typeof zDepreciationProposal>;

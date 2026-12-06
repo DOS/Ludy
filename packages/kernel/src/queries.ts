@@ -2,11 +2,13 @@ import { z } from 'zod';
 import { sql } from 'kysely';
 import {
   ANOMALY_CHECK_PREFIX,
+  DEPRECIATION_COMMAND,
   JOURNAL_VOUCHER_KIND,
   MARKETPLACE_SETTLEMENT_COMMAND,
   SUPPLIER_PAYMENT_KIND,
   VOUCHER_KIND,
   zCashVoucherProposal,
+  zDepreciationProposal,
   zJournalVoucherProposal,
   zMarketplaceSettlementProposal,
   zSupplierPaymentPayload,
@@ -26,8 +28,8 @@ import {
   zVoucherCode,
   type CashVoucherProposal,
   type FileStatus,
+  type InboxJournalVoucherProposal,
   type JournalReversal,
-  type JournalVoucherProposal,
   type PurchaseProposal,
   type SignatureStatus,
   type StagedStatementsPage,
@@ -202,7 +204,7 @@ function signatureStatusOf(value: string | null): SignatureStatus | null {
 }
 
 // A general journal voucher entered by hand (#888), or a multi-month marketplace settlement proposal (#4341).
-function parseJournalVoucher(kind: string, command: string | null, raw: unknown): JournalVoucherProposal | null {
+function parseJournalVoucher(kind: string, command: string | null, raw: unknown): InboxJournalVoucherProposal | null {
   if (kind !== JOURNAL_VOUCHER_KIND) return null;
   if (command === MARKETPLACE_SETTLEMENT_COMMAND) {
     const result = zMarketplaceSettlementProposal.safeParse(raw);
@@ -216,6 +218,23 @@ function parseJournalVoucher(kind: string, command: string | null, raw: unknown)
       ...(d.legalEntityId === undefined ? {} : { legalEntityId: d.legalEntityId }),
       ...(d.surplusCountId === undefined ? {} : { surplusCountId: d.surplusCountId }),
     };
+  }
+  if (command === DEPRECIATION_COMMAND) {
+    const result = zDepreciationProposal.safeParse(raw);
+    if (result.success) {
+      const d = result.data;
+      return {
+        date: d.date,
+        description: d.description,
+        lines: d.lines,
+        total: d.total,
+        ...(d.legalEntityId === undefined ? {} : { legalEntityId: d.legalEntityId }),
+        ...(d.surplusCountId === undefined ? {} : { surplusCountId: d.surplusCountId }),
+        ...(d.regime === undefined ? {} : { regime: d.regime }),
+        ...(d.chartVersion === undefined ? {} : { chartVersion: d.chartVersion }),
+        ...(d.heldBack && d.heldBack.length > 0 ? { heldBack: d.heldBack } : {}),
+      };
+    }
   }
   const result = zJournalVoucherProposal.safeParse(raw);
   return result.success ? result.data : null;
@@ -260,7 +279,7 @@ function toInboxItem(row: {
   mcp_client_name?: string | null;
   mcp_client_host?: string | null;
   legal_entity_id: string;
-}, agentName: string | null, parsedJournalVoucher?: JournalVoucherProposal | null) {
+}, agentName: string | null, parsedJournalVoucher?: InboxJournalVoucherProposal | null) {
   const payload = parsePayload(row.kind, row.payload);
   const cashVoucher = parseVoucher(row.kind, row.payload);
   const supplierPayment = parseSupplierPayment(row.kind, row.payload);
