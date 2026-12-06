@@ -1359,6 +1359,11 @@ export const en = {
           done: 'The depreciation and prepaid cost allocation of this month are posted',
           link: 'Open Fixed assets',
         },
+        opening_depreciation: {
+          open: '{count, plural, one {# thing to check: the depreciation brought forward on fixed assets does not match the opening balances (account 214)} other {# things to check: the depreciation brought forward on fixed assets does not match the opening balances (account 214)}}',
+          done: 'The depreciation brought forward on fixed assets matches the opening balances',
+          link: 'Open Fixed assets',
+        },
         lock: {
           open: 'The period lock does not cover this month',
           done: 'The period lock covers this month',
@@ -14319,6 +14324,20 @@ export const en = {
     unregisteredMore: '{count, plural, one {and # more line} other {and # more lines}}',
     registerLine: 'Add to the register',
     adjustmentNote: 'This adjustment invoice changes the cost of an asset that is already in the register: it is not a new asset.',
+    openingCheck: {
+      title: 'Depreciation brought forward against the opening entry',
+      hint: 'Per account 214, what the assets you registered carry compared with the opening entry. Accounts are compared by their exact code, so a balance posted to another 214 account shows as a difference on both. A difference blocks nothing: the accountant decides which side to correct.',
+      differs: 'Differs',
+      ok: 'The depreciation brought forward matches account 214 of the opening entry.',
+      noOpening: 'There is no opening entry in force (it was reversed and not posted again), so the depreciation brought forward cannot be checked against it.',
+      account: 'Account',
+      registered: 'In the register',
+      opening: 'In the opening entry',
+      difference: 'Difference',
+      movedTitle: 'Registered against another opening date',
+      moved: '{name}: its schedule posts from {scheduled}, the opening entry in force starts the books in {opening}',
+      movedNone: '{name}: its schedule posts from {scheduled}, there is no opening entry in force',
+    },
     coveredNote: '{count, plural, one {# purchase line is not listed: it replaces an invoice that is already in the register} other {# purchase lines are not listed: they replace invoices that are already in the register}}',
     fromLineIntro: 'From the purchase invoice dated {date}: the cost and the asset account are the line\'s. Enter the months of use, which the accountant decides under Circular 45/2013/TT-BTC.',
     columns: { name: 'Asset', accounts: 'Accounts', schedule: 'Period', cost: 'Cost', posted: 'Depreciated', remaining: 'Remaining' },
@@ -26333,6 +26352,7 @@ export const en = {
       },
       fixed_assets: {
         list: 'List fixed assets and prepaid costs',
+        opening_check: 'Check the depreciation brought forward against the opening entry',
         unregistered: 'List purchase lines on asset accounts that are not in the register',
       },
       journal: {

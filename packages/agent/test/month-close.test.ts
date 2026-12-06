@@ -20,7 +20,7 @@ describe('monthCloseFactsText and the prompt', () => {
   });
 
   it('tells the model about the depreciation item of the month, between the VAT return and the lock, and accepts it in an order (#6643)', () => {
-    expect(MONTH_CLOSE_KEYS.slice(-3)).toEqual(['vat', 'depreciation', 'lock']);
+    expect(MONTH_CLOSE_KEYS.slice(-4)).toEqual(['vat', 'depreciation', 'opening_depreciation', 'lock']);
     const open: MonthCloseFacts = { language: 'en', open: ['lock', 'depreciation', 'vat'] };
     const lines = monthCloseFactsText(open).split('\n');
     expect(lines).toHaveLength(4);
