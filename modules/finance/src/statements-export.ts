@@ -6,6 +6,12 @@
 // rules as the other exports (export.ts): amounts exact through moneyCell, text never read as a formula. Labels stay
 // Vietnamese in every locale.
 import ExcelJS from 'exceljs';
+import {
+  resolveBookUnit,
+  writeBookHeader,
+  writeBookSignatureFooter,
+  type BookExportUnit,
+} from './book-export-chrome.ts';
 import { setMoneyCell as setMoney, setTextCell as setText } from './export.ts';
 import type { B09AccountLine, B09NotesReport, B09PartyLine } from './domain/b09-notes.ts';
 import { b01For } from './domain/tt99-reports.ts';
@@ -34,6 +40,8 @@ function statementSheet(
   workbook: ExcelJS.Workbook,
   name: string,
   title: string,
+  period: string,
+  unit: BookExportUnit,
   column: string,
   lines: readonly StatementLine[],
   unmapped: readonly UnmappedRow[],
@@ -42,32 +50,29 @@ function statementSheet(
   notices: readonly string[] = [],
   // The codes of total assets and total sources the unbalanced warnings of the columns name.
   totals: { assets: string; sources: string } = { assets: '200', sources: '500' },
-): ExcelJS.Worksheet {
+): { sheet: ExcelJS.Worksheet; columnCount: number } {
   const sheet = workbook.addWorksheet(name);
+  const columnCount = 3 + comparisons.length;
   sheet.columns = [
     { key: 'label', width: 64 },
     { key: 'code', width: 10 },
     { key: 'amount', width: 22 },
     ...comparisons.map((_, i) => ({ key: `compare${i}`, width: 28 })),
   ];
-  const notice = sheet.addRow([]);
-  setText(notice.getCell('label'), DRAFT_NOTICE);
-  notice.font = { bold: true, color: { argb: 'FFB45309' } };
-  for (const text of notices) {
-    const extra = sheet.addRow([]);
-    setText(extra.getCell('label'), text);
-    extra.font = { bold: true, color: { argb: 'FFB45309' } };
-  }
-  const heading = sheet.addRow([]);
-  setText(heading.getCell('label'), title);
-  heading.font = { bold: true };
+  const headerRows = writeBookHeader(sheet, {
+    notices: [DRAFT_NOTICE, ...notices],
+    unit,
+    title,
+    period,
+    col: 'label',
+  });
   const head = sheet.addRow([]);
   setText(head.getCell('label'), 'Chỉ tiêu');
   setText(head.getCell('code'), 'Mã số');
   setText(head.getCell('amount'), column);
   comparisons.forEach((c, i) => setText(head.getCell(`compare${i}`), c.header));
   head.font = { bold: true };
-  sheet.views = [{ state: 'frozen', ySplit: 3 + notices.length }];
+  sheet.views = [{ state: 'frozen', ySplit: headerRows + 1 }];
   for (const line of lines) {
     const row = sheet.addRow([]);
     setText(row.getCell('label'), line.label);
@@ -97,12 +102,18 @@ function statementSheet(
       setText(sheet.addRow([]).getCell('label'), `Cảnh báo: cột ${c.header} có số dư chưa được chỉ tiêu nào đọc, báo cáo chưa đầy đủ`);
     }
   }
-  return sheet;
+  return { sheet, columnCount };
 }
 
 // brand: the product name users see (BRAND_NAME, #1045), as the file's creator.
-export async function buildStatementsWorkbook(statements: FinancialStatements, orgName: string, brand = 'Ludy'): Promise<Uint8Array> {
+export async function buildStatementsWorkbook(
+  statements: FinancialStatements,
+  orgName: string,
+  brand = 'Ludy',
+  unit?: BookExportUnit,
+): Promise<Uint8Array> {
   const workbook = new ExcelJS.Workbook();
+  const resolvedUnit = resolveBookUnit(unit ?? statements.unit, orgName);
   workbook.creator = brand;
   workbook.title = `Báo cáo tài chính ${statements.period.period} ${orgName}`;
   const { startOfYear, lastYear, previous } = statements.comparison;
@@ -114,6 +125,8 @@ export async function buildStatementsWorkbook(statements: FinancialStatements, o
     workbook,
     `B01-${form}`,
     `Báo cáo tình hình tài chính (B01-${form}) tại ngày ${statements.b01.asOf}`,
+    `Tại ngày ${statements.b01.asOf}`,
+    resolvedUnit,
     `Số cuối kỳ (${statements.b01.asOf})`,
     statements.b01.lines,
     statements.b01.unmapped,
@@ -122,14 +135,16 @@ export async function buildStatementsWorkbook(statements: FinancialStatements, o
     totals,
   );
   if (!statements.b01.balanced) {
-    const note = b01.addRow([]);
+    const note = b01.sheet.addRow([]);
     setText(note.getCell('label'), `Cảnh báo: tổng tài sản (mã ${totals.assets}) và tổng nguồn vốn (mã ${totals.sources}) không bằng nhau`);
     note.font = { bold: true };
   }
   const b02 = statementSheet(
     workbook,
     `B02-${form}`,
-    `Báo cáo kết quả hoạt động kinh doanh (B02-${form}), kỳ ${statements.period.period} (${statements.b02.from} đến ${statements.b02.to})`,
+    `Báo cáo kết quả hoạt động kinh doanh (B02-${form})`,
+    `kỳ ${statements.period.period} (${statements.b02.from} đến ${statements.b02.to})`,
+    resolvedUnit,
     `Kỳ này`,
     statements.b02.lines,
     statements.b02.unmapped,
@@ -138,14 +153,16 @@ export async function buildStatementsWorkbook(statements: FinancialStatements, o
       ...(previous ? [{ header: `Kỳ liền trước (${previous.period})`, amounts: previous.amounts, unmapped: previous.unmapped }] : []),
     ],
   );
-  if (tt99) setText(b02.addRow([]).getCell('label'), TT99_NOTICE);
-  const extraSheets: ExcelJS.Worksheet[] = [];
+  if (tt99) setText(b02.sheet.addRow([]).getCell('label'), TT99_NOTICE);
+  const extraSheets: Array<{ sheet: ExcelJS.Worksheet; columnCount: number }> = [];
   if (statements.b03) {
     const b03Last = statements.b03.lastYear;
     const b03 = statementSheet(
       workbook,
       'B03-DNN',
-      `Báo cáo lưu chuyển tiền tệ - phương pháp trực tiếp (B03-DNN), kỳ ${statements.period.period} (${statements.b03.from} đến ${statements.b03.to})`,
+      'Báo cáo lưu chuyển tiền tệ - phương pháp trực tiếp (B03-DNN)',
+      `kỳ ${statements.period.period} (${statements.b03.from} đến ${statements.b03.to})`,
+      resolvedUnit,
       'Kỳ này',
       statements.b03.lines,
       [],
@@ -157,10 +174,14 @@ export async function buildStatementsWorkbook(statements: FinancialStatements, o
     extraSheets.push(b03);
   }
   if (statements.b09) {
-    extraSheets.push(buildB09Sheet(workbook, statements.b09, statements.period.period, statements.period.from, statements.period.to));
+    extraSheets.push({
+      sheet: buildB09Sheet(workbook, statements.b09, statements.period.period, statements.period.from, statements.period.to, resolvedUnit),
+      columnCount: 8,
+    });
   }
-  for (const sheet of [b01, b02, ...extraSheets]) {
-    if (statements.mixedCharts === true) setText(sheet.addRow([]).getCell(1), MIXED_CHARTS_NOTICE);
+  for (const entry of [b01, b02, ...extraSheets]) {
+    if (statements.mixedCharts === true) setText(entry.sheet.addRow([]).getCell(1), MIXED_CHARTS_NOTICE);
+    writeBookSignatureFooter(entry.sheet, { columnCount: entry.columnCount });
   }
   return new Uint8Array(await workbook.xlsx.writeBuffer());
 }
@@ -244,7 +265,14 @@ function addPartySection(
   foot.font = { bold: true };
 }
 
-function buildB09Sheet(workbook: ExcelJS.Workbook, b09: B09NotesReport, period: string, from: string, to: string): ExcelJS.Worksheet {
+function buildB09Sheet(
+  workbook: ExcelJS.Workbook,
+  b09: B09NotesReport,
+  period: string,
+  from: string,
+  to: string,
+  unit: BookExportUnit,
+): ExcelJS.Worksheet {
   const sheet = workbook.addWorksheet('B09-DNN');
   sheet.columns = [
     { key: 'col1', width: 16 },
@@ -256,16 +284,14 @@ function buildB09Sheet(workbook: ExcelJS.Workbook, b09: B09NotesReport, period: 
     { key: 'col7', width: 20 },
     { key: 'col8', width: 20 },
   ];
-  const r1 = sheet.addRow([]);
-  setText(r1.getCell('col1'), DRAFT_NOTICE);
-  r1.font = { bold: true, color: { argb: 'FFB45309' } };
-  const r2 = sheet.addRow([]);
-  setText(r2.getCell('col1'), B09_DRAFT_NOTICE);
-  r2.font = { bold: true, color: { argb: 'FFB45309' } };
-  const r3 = sheet.addRow([]);
-  setText(r3.getCell('col1'), `Thuyết minh báo cáo tài chính (B09-DNN), kỳ ${period} (${from} đến ${to})`);
-  r3.font = { bold: true };
-  sheet.views = [{ state: 'frozen', ySplit: 3 }];
+  const headerRows = writeBookHeader(sheet, {
+    notices: [DRAFT_NOTICE, B09_DRAFT_NOTICE],
+    unit,
+    title: 'Thuyết minh báo cáo tài chính (B09-DNN)',
+    period: `kỳ ${period} (${from} đến ${to})`,
+    col: 'col1',
+  });
+  sheet.views = [{ state: 'frozen', ySplit: headerRows }];
 
   addMovementSection(sheet, '1. Tiền (TK 111, 112)', b09.cash.rows, b09.cash.total);
   addPartySection(sheet, '2. Phải thu của khách hàng (TK 131 theo đối tượng)', 'Khách hàng', b09.receivables.rows, b09.receivables.total);
