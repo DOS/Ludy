@@ -7,8 +7,10 @@ import { QUEUES } from '../src/jobs-schema.ts';
 import {
   NOTE_ATTACHMENT_EXTRACT_RETRY_LIMIT,
   NOTE_ATTACHMENT_EXTRACT_SINGLETON_SECONDS,
+  NOTES_TODO_FEED_REVOKE_RETRY_LIMIT,
   queueNoteAttachmentExtract,
   queueNotesMemberPurge,
+  queueNotesTodoFeedRevoke,
   requestDueNoteAttachmentExtracts,
 } from '../src/notes-worker.ts';
 
@@ -45,6 +47,35 @@ describe('notes worker (#1671)', () => {
     expect(queueNotesMemberPurge(boss, { ...row, type: 'kernel.member.role_changed' }, now)).toBeNull();
     expect(queueNotesMemberPurge(boss, { ...row, payload: {} }, now)).toBeNull();
     expect(sent).toEqual([]);
+  });
+
+  it('queues immediate todo feed revocation for member removal and role change events only (#6752)', async () => {
+    const { boss, sent } = fakeBoss();
+    await queueNotesTodoFeedRevoke(boss, row);
+    await queueNotesTodoFeedRevoke(boss, { org_id: orgId, event_id: 'event-2', type: 'kernel.member.role_changed' });
+    expect(queueNotesTodoFeedRevoke(boss, { org_id: orgId, event_id: 'event-3', type: 'notes.todo.created' })).toBeNull();
+    expect(sent).toEqual([
+      {
+        queue: QUEUES.notesTodoFeedRevoke,
+        data: { orgId, eventId: 'event-1' },
+        options: {
+          singletonKey: `${orgId}:notes-todo-feed-revoke:event-1`,
+          retryLimit: NOTES_TODO_FEED_REVOKE_RETRY_LIMIT,
+          retryDelay: 2,
+          retryBackoff: true,
+        },
+      },
+      {
+        queue: QUEUES.notesTodoFeedRevoke,
+        data: { orgId, eventId: 'event-2' },
+        options: {
+          singletonKey: `${orgId}:notes-todo-feed-revoke:event-2`,
+          retryLimit: NOTES_TODO_FEED_REVOKE_RETRY_LIMIT,
+          retryDelay: 2,
+          retryBackoff: true,
+        },
+      },
+    ]);
   });
 
   it('queues note attachment extraction with a 300s singleton slot on the standard queue (#4213)', async () => {

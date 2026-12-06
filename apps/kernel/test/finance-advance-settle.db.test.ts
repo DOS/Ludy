@@ -213,11 +213,11 @@ suite('finance.advance.settle_candidates and proposeAdvanceSettle (#6927)', () =
       await c.query(
         `INSERT INTO ludy_kernel.member_invite (org_id, email, role, token_sha256, status, invited_by, expires_at, accepted_at, accepted_by)
          VALUES ($1, $2, 'member', $3, 'accepted', $4, now() + interval '7 days', now(), $5)`,
-        [orgId, emp.email.toUpperCase(), tokHash, owner.userId, emp.userId],
+        [orgId, emp.email.toLowerCase(), tokHash, owner.userId, emp.userId],
       );
     });
 
-    const empParty = await createParty(orgId, 'Nguyen Van An', emp.email);
+    const empParty = await createParty(orgId, 'Nguyen Van An', emp.email.toUpperCase());
     const supplier = await createParty(orgId, 'Cong ty Van phong pham A');
     await postAdvance(orgId, entity, empParty, day(-10), '1000000');
 

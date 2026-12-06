@@ -43,6 +43,8 @@ export const notesManifest = defineModule({
         ],
         { title: 'pii', details: 'pii', checklist: 'pii', tags: 'pii', search: 'pii' },
       ),
+      // Per-member revocable personal to-do ICS feed (#6752, ADR-0067): SHA-256 token hash only.
+      todo_feed: columns(['org_id', 'id', 'owner_user_id', 'token_sha256', 'include_titles', 'revoked_at', 'created_at', 'updated_at']),
       // A member's own to-do list (#3558), always private: its name and section names are free text, so pii.
       todo_list: columns(
         ['org_id', 'id', 'owner_user_id', 'color', 'sort_key', 'revision', 'created_at', 'updated_at', 'deleted_at'],

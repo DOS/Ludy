@@ -116,9 +116,9 @@ describe('proposeAdvanceSettleBatch & AdvanceSettleCoworker', () => {
 
   it('returns budget_exceeded cleanly on AiBudgetExhaustedError', async () => {
     const coworker = new AdvanceSettleCoworker(
-      { baseUrl: 'http://localhost', apiKey: 'test', model: 'test' },
+      { baseURL: 'http://localhost', apiKey: 'test', model: 'test' },
       async () => {
-        throw new AiBudgetExhaustedError('finance.advance_settle', 'org');
+        throw new AiBudgetExhaustedError('org', null);
       },
     );
     const res = await coworker.propose({

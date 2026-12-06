@@ -34,7 +34,36 @@ export interface NotesMemberPurgeJob {
   eventId: string;
 }
 
+export interface NotesTodoFeedRevokeJob {
+  orgId: string;
+  eventId: string;
+}
+
+export const NOTES_TODO_FEED_REVOKE_RETRY_LIMIT = 5;
+
 const ACTOR = { type: 'system' as const, component: 'notes' };
+
+// Immediately revokes a member's personal to-do ICS feed when they leave the org or become a viewer (#6752, ADR-0067).
+export function queueNotesTodoFeedRevoke(
+  boss: JobSender,
+  row: { org_id: string; event_id: string; type: string },
+) {
+  if (row.type !== 'kernel.member.removed' && row.type !== 'kernel.member.role_changed') return null;
+  return boss.send(
+    QUEUES.notesTodoFeedRevoke,
+    { orgId: row.org_id, eventId: row.event_id } satisfies NotesTodoFeedRevokeJob,
+    {
+      singletonKey: jobKey(row.org_id, QUEUES.notesTodoFeedRevoke, row.event_id),
+      retryLimit: NOTES_TODO_FEED_REVOKE_RETRY_LIMIT,
+      retryDelay: 2,
+      retryBackoff: true,
+    },
+  );
+}
+
+export async function runNotesTodoFeedRevoke(runtime: Runtime, job: NotesTodoFeedRevokeJob): Promise<{ revoked: number }> {
+  return runtime.execute<{ revoked: number }>('notes.todo_feed.revoke_for_member', { eventId: job.eventId }, { actor: ACTOR, orgId: job.orgId });
+}
 
 // A member removed (kernel.member.removed, payload userId): their private notes are removed NOTE_MEMBER_PURGE_DAYS later,
 // unless they are a member again by then (the definer checks). One job per removal event. pg-boss keeps a delayed job
