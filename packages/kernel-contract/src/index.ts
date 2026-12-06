@@ -64,6 +64,7 @@ export * from './crm-meeting-facts.ts';
 export * from './crm-quotes.ts';
 export * from './crm-sales-orders.ts';
 export * from './finance-orders.ts';
+export * from './party-balance-confirmation.ts';
 export * from './contact-company.ts';
 export * from './contact-import.ts';
 export * from './contact-profile.ts';
