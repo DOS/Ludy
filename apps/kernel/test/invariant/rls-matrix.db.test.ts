@@ -416,6 +416,7 @@ const MEMBER_VY_UNREACHED = new Map<string, ReadonlyArray<'update' | 'delete'>>(
   ['ludy_finance.misa_amis_match', ['delete']],
   ['ludy_finance.misa_amis_match_check', ['update']],
   ['ludy_finance.misa_amis_push', ['update']],
+  ['ludy_finance.opening_invoice', ['update', 'delete']],
   ['ludy_finance.stock_alias', ['delete']],
   ['ludy_finance.stock_count', ['update']],
   ['ludy_finance.stock_item', ['update']],
@@ -1342,6 +1343,9 @@ const signBulkSendSetup = (o: { id: string; owner: string; file: string }) => {
   };
   return { setup, bulkSend };
 };
+// An org has one opening entry in force, and an opening invoice (#6898) can only hang on a line of it (the check trigger refuses any other entry): the first factory call for an org builds it (the seed's,
+// committed, dated 2000-01-01 so every entry of the fixture comes after it) and every later call names it, as a probe's own transaction cannot post a second one.
+const openingEntries = new Map<string, string>();
 const journalEntry = (org: string, id: string): Row => ({
   table: 'ludy_finance.journal_entry',
   values: { org_id: org, id, entry_date: '2026-10-01', description: 'rls matrix', source_type: 'rls.matrix', source_id: randomUUID() },
@@ -2930,6 +2934,25 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
   // 156 or a sub-account of one), one row per (org, account). Owners and admins set and clear them.
   'ludy_finance.misa_goods_code': {
     make: (o) => ({ row: { org_id: o.id, id: randomUUID(), account_code: `156.${tag().toUpperCase()}`, item_code: 'RLS', warehouse_code: 'KHO' } }),
+  },
+  // #6898: an open invoice behind an opening balance line of a customer: a row on line 1 of the org's opening entry (a 131 debit line of the org's party), built once per org (see openingEntries). Tenant roles read,
+  // insert and delete, and update four columns (a column grant); only owners and admins (and the system context) write, by RESTRICTIVE policies on the actor, so a member context finds no row to update or delete.
+  // (org, entry, line, number) is unique, so each row takes a number of its own. The entity is the entry's, filled by the check trigger.
+  'ludy_finance.opening_invoice': {
+    update: { set: 'invoice_number = invoice_number' },
+    make: (o) => {
+      const built = openingEntries.get(o.id);
+      const entry = built ?? randomUUID();
+      openingEntries.set(o.id, entry);
+      const setup: Row[] = built
+        ? []
+        : [
+            { table: 'ludy_finance.journal_entry', values: { org_id: o.id, id: entry, entry_date: '2000-01-01', description: 'rls matrix opening', source_type: 'finance.opening_balance', source_id: randomUUID() } },
+            { table: 'ludy_finance.journal_line', values: { org_id: o.id, entry_id: entry, line_no: 1, account_code: '131', debit: '1000000', credit: '0', party_id: o.party } },
+            { table: 'ludy_finance.journal_line', values: { org_id: o.id, entry_id: entry, line_no: 2, account_code: '331', debit: '0', credit: '1000000' } },
+          ];
+      return { setup, row: { org_id: o.id, id: randomUUID(), entry_id: entry, line_no: 1, invoice_number: `RLS-${tag()}`, issue_date: '1999-12-01', amount: '100' } };
+    },
   },
   // An org's sub-accounts under the TT133 chart (#319): one row per (org, code), never deleted. The code extends its
   // parent's (here 6422.<tag>); a trigger fills root_code. Tenant roles update only name, active and updated_by (a

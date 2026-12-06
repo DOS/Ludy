@@ -133,7 +133,7 @@ export type NumberSeriesPolicyTable = Refine<G.KernelNumberSeriesPolicyTable, { 
 
 // The calendar core (issue #1313): a member's weekly working hours and the events on their calendar. Holidays and the
 // slot rules are in @ludy/kernel-contract (calendar.ts).
-export const CALENDAR_EVENT_KINDS = ['manual', 'time_off', 'booking', 'google', 'microsoft', 'caldav'] as const;
+export const CALENDAR_EVENT_KINDS = ['manual', 'time_off', 'booking', 'google', 'microsoft', 'caldav', 'todo'] as const;
 export const CALENDAR_CONNECTION_STATUSES = ['active', 'expired', 'disconnecting'] as const;
 export const CALENDAR_PROVIDERS = ['google', 'microsoft', 'caldav'] as const;
 export const CALENDAR_LINK_STATES = ['written', 'removed', 'error'] as const;
@@ -643,6 +643,8 @@ export type HouseholdProfileTable = Refine<
 // Per-line human confirm/override decisions on flagged non-deductible expenses in 02/CNKD-TNCN-QTT (#6782).
 export const HOUSEHOLD_QTT_EXPENSE_DECISIONS = ['confirm_exclude', 'override_deductible'] as const;
 export type HouseholdQttExpenseDecision = (typeof HOUSEHOLD_QTT_EXPENSE_DECISIONS)[number];
+// The open invoices behind an opening balance line (#6898): the entity is the opening entry's, filled by the check trigger when the writer leaves it out; the line (entry_id, line_no) never changes.
+export type OpeningInvoiceTable = Refine<G.FinanceOpeningInvoiceTable, { legal_entity_id: LegalEntityColumn }, 'legal_entity_id'>;
 export type HouseholdQttExpenseOverrideTable = Refine<
   G.FinanceHouseholdQttExpenseOverrideTable,
   { decision: HouseholdQttExpenseDecision; legal_entity_id: LegalEntityColumn },
@@ -3070,6 +3072,7 @@ type Refined = Tables<{
   'ludy_finance.cash_forecast_item': CashForecastItemTable;
   'ludy_finance.household_profile': HouseholdProfileTable;
   'ludy_finance.household_qtt_expense_override': HouseholdQttExpenseOverrideTable;
+  'ludy_finance.opening_invoice': OpeningInvoiceTable;
   'ludy_finance.marketplace_vat_rate': MarketplaceVatRateTable;
   'ludy_finance.household_threshold': HouseholdThresholdTable;
   'ludy_finance.household_trade_rate': HouseholdTradeRateTable;

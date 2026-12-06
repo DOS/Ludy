@@ -119,6 +119,7 @@ export interface LudyFinanceSchema {
   'ludy_finance.misa_amis_match_check': FinanceMisaAmisMatchCheckTable;
   'ludy_finance.misa_amis_push': FinanceMisaAmisPushTable;
   'ludy_finance.misa_goods_code': FinanceMisaGoodsCodeTable;
+  'ludy_finance.opening_invoice': FinanceOpeningInvoiceTable;
   'ludy_finance.org_account': FinanceOrgAccountTable;
   'ludy_finance.period_balance_delta': FinancePeriodBalanceDeltaTable;
   'ludy_finance.period_lock': FinancePeriodLockTable;
@@ -2157,6 +2158,21 @@ export interface FinanceMisaGoodsCodeTable {
   warehouse_code: string | null;
   updated_by: string | null;
   updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
+}
+
+/** ludy_finance.opening_invoice */
+export interface FinanceOpeningInvoiceTable {
+  org_id: ColumnType<string, string, NotGranted>;
+  id: ColumnType<string, string | undefined, NotGranted>;
+  legal_entity_id: ColumnType<string, string, NotGranted>;
+  entry_id: ColumnType<string, string, NotGranted>;
+  line_no: ColumnType<number, number, NotGranted>;
+  invoice_number: string;
+  issue_date: string;
+  due_date: string | null;
+  amount: string;
+  created_by: ColumnType<string | null, string | null, NotGranted>;
+  created_at: ColumnType<Date, Date | string | undefined, NotGranted>;
 }
 
 /** ludy_finance.org_account */
@@ -5662,6 +5678,8 @@ export interface NotesTodoTable {
   section_id: string | null;
   source_meeting_id: ColumnType<string | null, string | null, NotGranted>;
   source_action_item_id: ColumnType<string | null, string | null, NotGranted>;
+  duration_minutes: number | null;
+  calendar_event_id: string | null;
 }
 
 /** ludy_projects.github_project_binding */

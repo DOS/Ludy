@@ -165,11 +165,16 @@ test('sign up, upload an e-invoice, approve it, then find it in the lists, the e
     await workbook.xlsx.readFile(await file.path());
     const sheet = workbook.worksheets[0];
     if (!sheet) throw new Error('the export has no worksheet');
-    const header = (sheet.getRow(1).values as unknown[]).slice(1).map(String);
+    const allRows = sheet.getRows(1, sheet.rowCount) ?? [];
+    const headerIdx = allRows.findIndex((r) => String(r.getCell(1).value ?? '') === 'Ngày hạch toán');
+    expect(headerIdx).toBeGreaterThan(0);
+    const header = ((allRows[headerIdx]?.values ?? []) as unknown[]).slice(1).map(String);
     const col = (name: string) => header.indexOf(name) + 1;
     expect(header).toEqual(expect.arrayContaining(['Số HĐ', 'MST đối tượng', 'TK Nợ', 'TK Có', 'Số tiền']));
 
-    const rows = sheet.getRows(2, sheet.rowCount - 1) ?? [];
+    const afterHeader = allRows.slice(headerIdx + 1);
+    const blankIdx = afterHeader.findIndex((r) => r.cellCount === 0);
+    const rows = blankIdx === -1 ? afterHeader : afterHeader.slice(0, blankIdx);
     expect(rows.length).toBeGreaterThan(0);
     let total = new Decimal(0);
     for (const row of rows) {
@@ -248,7 +253,7 @@ test('sign up, upload an e-invoice, approve it, then find it in the lists, the e
     expect(workbook.worksheets.map((s) => s.name)).toEqual(['Cân đối phát sinh', 'Sổ cái', 'Phải thu', 'Phải trả']);
     const rows = (name: string) => (workbook.getWorksheet(name)?.getRows(1, workbook.getWorksheet(name)?.rowCount ?? 0) ?? []).map((r) => (r.values as unknown[]).slice(1));
     expect(rows('Cân đối phát sinh').find((r) => r[0] === '331')).toEqual(['331', 'Phải trả cho người bán', 0, 0, 0, 1980000, 0, 1980000]);
-    expect(rows('Phải trả')[2]).toEqual([SELLER_TAX_CODE, SELLER, 0, 1980000, 0, 1980000]);
+    expect(rows('Phải trả').find((r) => r[0] === SELLER_TAX_CODE)).toEqual([SELLER_TAX_CODE, SELLER, 0, 1980000, 0, 1980000]);
   });
 
   await test.step('add a sub-account in Settings and make it the vendor default (#319)', async () => {

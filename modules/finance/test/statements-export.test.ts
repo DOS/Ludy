@@ -4,7 +4,16 @@
 // B02 for the same period of the previous year and the period right before; a comparison that does not exist has no column.
 import ExcelJS from 'exceljs';
 import { describe, expect, it } from 'vitest';
-import { buildStatementsWorkbook, ledgerPeriod, type FinancialStatements } from '../src/index.ts';
+import {
+  BOOK_SIGNATURE_DATE_LINE,
+  BOOK_SIGNATURE_HINTS,
+  BOOK_SIGNATURE_ROLES,
+  BOOK_SIGNATURE_ROW_COUNT,
+  buildStatementsWorkbook,
+  ledgerPeriod,
+  type BookExportUnit,
+  type FinancialStatements,
+} from '../src/index.ts';
 import { B01_TT99_DRAFT, B03_DRAFT_NOTICE, B09_DRAFT_NOTICE, DRAFT_NOTICE, MIXED_CHARTS_NOTICE, TT99_NOTICE } from '../src/statements-export.ts';
 import { expectExcelSheetNames } from './sheet-names.ts';
 
@@ -41,8 +50,8 @@ function statements(
   };
 }
 
-async function readBack(s: FinancialStatements) {
-  const bytes = await buildStatementsWorkbook(s, 'demo');
+async function readBack(s: FinancialStatements, unit?: BookExportUnit) {
+  const bytes = await buildStatementsWorkbook(s, 'demo', 'Ludy', unit);
   const workbook = new ExcelJS.Workbook();
   await workbook.xlsx.load(bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength) as ArrayBuffer);
   return workbook;
@@ -62,7 +71,7 @@ describe('buildStatementsWorkbook', () => {
       }),
     );
     const b01 = rowsOf(workbook.getWorksheet('B01-DNN'));
-    expect(b01.slice(2)).toEqual([
+    expect(b01.slice(4, -BOOK_SIGNATURE_ROW_COUNT)).toEqual([
       ['Chỉ tiêu', 'Mã số', 'Số cuối kỳ (2026-09-30)', 'Số đầu năm (2025-12-31)'],
       ['Thuế GTGT được khấu trừ', '181', 360000, 100000],
       ['TỔNG CỘNG TÀI SẢN', '200', 360000, 100000],
@@ -71,7 +80,7 @@ describe('buildStatementsWorkbook', () => {
       ['TỔNG CỘNG NGUỒN VỐN', '500', 360000, 100000],
     ]);
     const b02 = rowsOf(workbook.getWorksheet('B02-DNN'));
-    expect(b02.slice(2)).toEqual([
+    expect(b02.slice(4, -BOOK_SIGNATURE_ROW_COUNT)).toEqual([
       ['Chỉ tiêu', 'Mã số', 'Kỳ này', 'Cùng kỳ năm trước (2025-09)', 'Kỳ liền trước (2026-08)'],
       ['Chi phí quản lý kinh doanh', '24', 1800000, 900000, 1800000],
       ['=SUM(A1)', '60', -1800000, -900000, 0],
@@ -93,13 +102,13 @@ describe('buildStatementsWorkbook', () => {
     expect(b01[0]).toEqual([DRAFT_NOTICE]);
     expect(b01[1]).toEqual([B01_TT99_DRAFT]);
     expect(B01_TT99_DRAFT).toBe('Bản nháp, kế toán chưa xác nhận cách lập');
-    // The header row follows the label, and the freeze keeps it with the rows above.
-    expect(b01[3]?.[0]).toBe('Chỉ tiêu');
-    expect(tt99.getWorksheet('B01-DN')?.views[0]).toMatchObject({ state: 'frozen', ySplit: 4 });
+    // The header row follows the unit block, title and period, and the freeze keeps it with the rows above.
+    expect(b01[5]?.[0]).toBe('Chỉ tiêu');
+    expect(tt99.getWorksheet('B01-DN')?.views[0]).toMatchObject({ state: 'frozen', ySplit: 6 });
     expect(rowsOf(tt99.getWorksheet('B02-DN'))[1]).not.toEqual([B01_TT99_DRAFT]);
     const tt133 = await readBack(statements({ regime: 'tt133' }));
     for (const sheet of tt133.worksheets) expect(rowsOf(sheet).map((row) => row[0])).not.toContain(B01_TT99_DRAFT);
-    expect(tt133.getWorksheet('B01-DNN')?.views[0]).toMatchObject({ ySplit: 3 });
+    expect(tt133.getWorksheet('B01-DNN')?.views[0]).toMatchObject({ ySplit: 5 });
   });
 
   it('says on the TT99 B02 sheet that it is read under the TT99 chart, and adds the mixed-chart warning to both sheets only when asked (#5187)', async () => {
@@ -136,11 +145,13 @@ describe('buildStatementsWorkbook', () => {
       }),
     );
     // B01's own figures balance here, so the only warnings are the start of year's.
-    expect(rowsOf(workbook.getWorksheet('B01-DNN')).slice(7)).toEqual([
+    expect(rowsOf(workbook.getWorksheet('B01-DNN')).slice(9, -BOOK_SIGNATURE_ROW_COUNT)).toEqual([
       ['Cảnh báo: tổng tài sản (mã 200) và tổng nguồn vốn (mã 500) của cột Số đầu năm (2025-12-31) không bằng nhau'],
       ['Cảnh báo: cột Số đầu năm (2025-12-31) có số dư chưa được chỉ tiêu nào đọc, báo cáo chưa đầy đủ'],
     ]);
-    expect(rowsOf(workbook.getWorksheet('B02-DNN')).slice(5)).toEqual([['Cảnh báo: cột Cùng kỳ năm trước (2025-09) có số dư chưa được chỉ tiêu nào đọc, báo cáo chưa đầy đủ']]);
+    expect(rowsOf(workbook.getWorksheet('B02-DNN')).slice(7, -BOOK_SIGNATURE_ROW_COUNT)).toEqual([
+      ['Cảnh báo: cột Cùng kỳ năm trước (2025-09) có số dư chưa được chỉ tiêu nào đọc, báo cáo chưa đầy đủ'],
+    ]);
   });
 
   it('names the previous year for a year, and leaves out a comparison that does not exist', async () => {
@@ -150,12 +161,12 @@ describe('buildStatementsWorkbook', () => {
         comparison: { startOfYear: null, lastYear: { period: '2025', from: '2025-01-01', to: '2025-12-31', amounts: { '24': '5000' }, unmapped: 0 }, previous: null },
       }),
     );
-    expect(rowsOf(year.getWorksheet('B02-DNN')).slice(2, 4)).toEqual([
+    expect(rowsOf(year.getWorksheet('B02-DNN')).slice(4, 6)).toEqual([
       ['Chỉ tiêu', 'Mã số', 'Kỳ này', 'Năm trước (2025)'],
       ['Chi phí quản lý kinh doanh', '24', 1800000, 5000],
     ]);
     // B01 has no start of year here: its header row keeps the three columns.
-    expect(rowsOf(year.getWorksheet('B01-DNN'))[2]).toEqual(['Chỉ tiêu', 'Mã số', 'Số cuối kỳ (2026-09-30)']);
+    expect(rowsOf(year.getWorksheet('B01-DNN'))[4]).toEqual(['Chỉ tiêu', 'Mã số', 'Số cuối kỳ (2026-09-30)']);
   });
 
   it('writes B01 and B02, each under the draft notice, with totals in bold', async () => {
@@ -166,19 +177,27 @@ describe('buildStatementsWorkbook', () => {
     const b01 = workbook.getWorksheet('B01-DNN');
     expect(rowsOf(b01)).toEqual([
       [DRAFT_NOTICE],
+      ['Đơn vị: demo'],
       ['Báo cáo tình hình tài chính (B01-DNN) tại ngày 2026-09-30'],
+      ['Kỳ báo cáo: Tại ngày 2026-09-30'],
       ['Chỉ tiêu', 'Mã số', 'Số cuối kỳ (2026-09-30)'],
       ['Thuế GTGT được khấu trừ', '181', 360000],
       ['TỔNG CỘNG TÀI SẢN', '200', 360000],
       ['Phải trả người bán', '311', 3960000],
       ['TỔNG CỘNG NGUỒN VỐN', '500', 360000],
+      [],
+      [undefined, undefined, BOOK_SIGNATURE_DATE_LINE],
+      [BOOK_SIGNATURE_ROLES[0], BOOK_SIGNATURE_ROLES[1], BOOK_SIGNATURE_ROLES[2]],
+      [BOOK_SIGNATURE_HINTS[0], BOOK_SIGNATURE_HINTS[1], BOOK_SIGNATURE_HINTS[2]],
     ]);
-    expect(b01?.getRow(4).font?.bold).toBeFalsy();
-    expect(b01?.getRow(5).font?.bold).toBe(true);
+    expect(b01?.getRow(6).font?.bold).toBeFalsy();
+    expect(b01?.getRow(7).font?.bold).toBe(true);
     const b02 = rowsOf(workbook.getWorksheet('B02-DNN'));
     expect(b02[0]).toEqual([DRAFT_NOTICE]);
-    expect(b02[1]).toEqual(['Báo cáo kết quả hoạt động kinh doanh (B02-DNN), kỳ 2026-09 (2026-09-01 đến 2026-09-30)']);
-    expect(b02.slice(3)).toEqual([
+    expect(b02[1]).toEqual(['Đơn vị: demo']);
+    expect(b02[2]).toEqual(['Báo cáo kết quả hoạt động kinh doanh (B02-DNN)']);
+    expect(b02[3]).toEqual(['Kỳ báo cáo: kỳ 2026-09 (2026-09-01 đến 2026-09-30)']);
+    expect(b02.slice(5, -BOOK_SIGNATURE_ROW_COUNT)).toEqual([
       ['Chi phí quản lý kinh doanh', '24', 1800000],
       // A label that looks like a formula stays text.
       ['=SUM(A1)', '60', -1800000],
@@ -195,7 +214,7 @@ describe('buildStatementsWorkbook', () => {
     );
     const b01 = rowsOf(workbook.getWorksheet('B01-DNN'));
     expect(b01.find((r) => r[1] === '311')?.[2]).toBe('12345678901234567');
-    expect(b01.slice(7)).toEqual([
+    expect(b01.slice(9, -BOOK_SIGNATURE_ROW_COUNT)).toEqual([
       [],
       ['Cảnh báo: các số dư dưới đây chưa được chỉ tiêu nào đọc, báo cáo chưa đầy đủ (số dư Nợ dương, Có âm)'],
       ['Phải trả khác, Công ty TNHH ABC', '3388', -500000],
@@ -238,13 +257,29 @@ describe('buildStatementsWorkbook', () => {
     const b03Rows = rowsOf(workbook.getWorksheet('B03-DNN'));
     expect(b03Rows[0]).toEqual([DRAFT_NOTICE]);
     expect(b03Rows[1]).toEqual([B03_DRAFT_NOTICE]);
-    expect(b03Rows[3]).toEqual(['Chỉ tiêu', 'Mã số', 'Kỳ này', 'Năm trước (2025)']);
-    expect(b03Rows[5]).toEqual(['Lưu chuyển tiền thuần từ hoạt động kinh doanh', '20', 50000000, 40000000]);
+    expect(b03Rows[2]).toEqual(['Đơn vị: demo']);
+    expect(b03Rows[5]).toEqual(['Chỉ tiêu', 'Mã số', 'Kỳ này', 'Năm trước (2025)']);
+    expect(b03Rows[7]).toEqual(['Lưu chuyển tiền thuần từ hoạt động kinh doanh', '20', 50000000, 40000000]);
     const b09Rows = rowsOf(workbook.getWorksheet('B09-DNN'));
     expect(b09Rows[0]).toEqual([DRAFT_NOTICE]);
     expect(b09Rows[1]).toEqual([B09_DRAFT_NOTICE]);
+    expect(b09Rows[2]).toEqual(['Đơn vị: demo']);
     const formulaSafeParty = b09Rows.find((r) => r[0] === '0101234564');
     expect(formulaSafeParty?.[1]).toBe('=HYPERLINK("x")');
+
+    const unit: BookExportUnit = { name: 'Công ty TNHH Minh Anh', taxCode: '0101234564', address: '123 Lê Lợi, Q.1, TP.HCM' };
+    const withUnit = await readBack({ ...withNotes, unit });
+    for (const sheetName of ['B01-DNN', 'B02-DNN', 'B03-DNN', 'B09-DNN']) {
+      const rows = rowsOf(withUnit.getWorksheet(sheetName));
+      const firstCells = rows.map((r) => r[0]);
+      expect(firstCells).toContain('Đơn vị: Công ty TNHH Minh Anh');
+      expect(firstCells).toContain('MST: 0101234564');
+      expect(firstCells).toContain('Địa chỉ: 123 Lê Lợi, Q.1, TP.HCM');
+      const roleRow = rows.at(-2) ?? [];
+      expect(roleRow).toContain(BOOK_SIGNATURE_ROLES[0]);
+      expect(roleRow).toContain(BOOK_SIGNATURE_ROLES[1]);
+      expect(roleRow).toContain(BOOK_SIGNATURE_ROLES[2]);
+    }
 
     const mixedWorkbook = await readBack({ ...withNotes, mixedCharts: true });
     for (const sheetName of ['B01-DNN', 'B02-DNN', 'B03-DNN', 'B09-DNN']) {
