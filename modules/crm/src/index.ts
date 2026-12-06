@@ -38,6 +38,7 @@ import { quotePdfCommands, quotePdfQueries } from './quote-pdf.ts';
 import { quoteSuggestSource } from './quote-suggest.ts';
 import { quoteReport } from './quote-report.ts';
 import { salesOrderCommands, salesOrderQueries } from './sales-orders.ts';
+import { segmentBehaviourQueries } from './segment-behaviour.ts';
 import { crmOpenDealsSignals } from './signals-open-deals.ts';
 import { crmWonDealsSignals } from './signals-won-deals.ts';
 import { crmToday } from './today.ts';
@@ -72,9 +73,10 @@ export { BOOKING_PREP_LEAD_HOURS, BOOKING_PREP_MIN_MINUTES, BOOKING_PREP_PER_ORG
 export { quoteReport } from './quote-report.ts';
 
 export { dealSalesOrders, quoteAccept, quoteDecline, salesOrderCancel, salesOrderCommands, salesOrderDeliver, salesOrderGet, salesOrderHandoff, salesOrderList, salesOrderQueries, salesOrderUndeliver } from './sales-orders.ts';
+export { crmSegmentBehaviourParties, segmentBehaviourQueries } from './segment-behaviour.ts';
 
 export { crmToday } from './today.ts';
 
 export const crmCommands = [...crmEngageProposalCommands, ...eventTypeCommands, ...bookingCommands, ...bookingFeedCommands, ...dealCommands, ...dealMeetingUpdateCommands, ...stageCommands, ...importCommands, ...nextStepCommands, ...attentionCommands, ...quoteCommands, ...quotePdfCommands, ...salesOrderCommands, ...mcpCrmWriteCommands, ...meetingFactsCommands, ...profileSuggestCommands, ...bookingPrepCommands];
-export const crmQueries = [...eventTypeQueries, ...bookingQueries, ...crmAgentQueries, ...bookingFeedQueries, ...dealQueries, ...boardQueries, ...contactQueries, ...companySuggestQueries, ...profileSuggestQueries, ...importQueries, ...nextStepQueries, ...attentionQueries, ...quoteQueries, quoteSuggestSource, ...followupQueries, ...meetingBriefQueries, ...meetingFactsQueries, quoteReport, ...quotePdfQueries, ...salesOrderQueries, crmToday, crmWonDealsSignals, crmOpenDealsSignals, ...mcpCrmQueries, ...crmWakeQueries, ...bookingPrepQueries];
+export const crmQueries = [...eventTypeQueries, ...bookingQueries, ...crmAgentQueries, ...bookingFeedQueries, ...dealQueries, ...boardQueries, ...contactQueries, ...companySuggestQueries, ...profileSuggestQueries, ...importQueries, ...nextStepQueries, ...attentionQueries, ...quoteQueries, quoteSuggestSource, ...followupQueries, ...meetingBriefQueries, ...meetingFactsQueries, quoteReport, ...quotePdfQueries, ...salesOrderQueries, ...segmentBehaviourQueries, crmToday, crmWonDealsSignals, crmOpenDealsSignals, ...mcpCrmQueries, ...crmWakeQueries, ...bookingPrepQueries];
 export { crmManifest } from './manifest.ts';

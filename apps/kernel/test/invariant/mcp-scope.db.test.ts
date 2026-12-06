@@ -153,6 +153,9 @@ const REACHABLE = [
   'email.mcp.campaign_results:ludy.read',
   // What a person asked to change on a campaign draft this grant's own app made and a person sent back (#6590, owner decision 2026-12-05): the reviewer's note and the draft's content, only for the asking grant's own sent-back drafts, never who decided; pinned in test/invariant/mcp-email-campaign-revise.db.test.ts.
   'email.mcp.change_requests:ludy.read',
+  // Email preset behaviour segments for Uy (#6824, owner decision 2026-12-06): counts only for bought, quoted and booked over the last N days, masking presets below the minimum segment size, plus the internal CRM read port returning only deduplicated org-scoped party ids (never exposed as an MCP tool). Pinned in test/invariant/mcp-email-segment-presets.db.test.ts.
+  'email.mcp.segment_presets:ludy.read',
+  'crm.segment.behaviour_parties:ludy.read',
 ];
 // The cross-app signals (Vy V4 and V5, #2967 and #2969) may join the set, each one when its line has reviewed what it returns: the kernel rules and the line reads they
 // call (a query run inside a query keeps the caller's identity, so a rule over MCP needs every read it calls to declare the scope as well). They are optional here so each can land
@@ -200,11 +203,8 @@ const SOCIAL_READS: readonly string[] = [
   'social.mcp.change_requests:ludy.read',
 ];
 
-// The Email preset behaviour segments read for Uy (#6824, owner decision 2026-12-06), step 0 of the two-step landing: this list lets the name in before its query exists, so the base copy of this test does not
-// reject it in the next PR (it lets a name in and does not require it). `email.mcp.segment_presets` (`ludy_email_segment_presets`): counts only for the three built-in CRM behaviour presets (`bought`, `quoted`,
-// `booked`) over the last N days, masking any preset below the minimum segment size so a tiny segment cannot identify a person; never returns member lists, party ids, names or email addresses. Its projection pins
-// land under test/invariant/ with Step 1 and graduate this name into REACHABLE.
-const EMAIL_READS: readonly string[] = ['email.mcp.segment_presets:ludy.read'];
+// Graduated into REACHABLE in #6824 step 1; pinned in test/invariant/mcp-email-segment-presets.db.test.ts.
+const EMAIL_READS: readonly string[] = [];
 
 // Step 0 of #6825 (owner decision 2026-12-06, Engage PO popup): pre-register `ads.mcp.attribution` so step 1 can register the
 // Meta ad attribution report read (cost per conversation and per won deal by campaign, decimal strings, company grant of an owner
@@ -220,10 +220,8 @@ const ADS_READS: readonly string[] = ['ads.mcp.attribution:ludy.read'];
 // never another grant's proposal, a person's own proposal, who decided, or an amount's plan. Its projection pins land under test/invariant/ with Step 1 and graduate this name into REACHABLE.
 const PROPOSAL_READS: readonly string[] = ['kernel.mcp.my_proposals:ludy.read'];
 
-// The internal CRM behaviour read port for Email preset segments (#6824, owner decision 2026-12-06), step 0 of the two-step landing: `crm.segment.behaviour_parties` returns only deduplicated org-scoped party ids
-// matching `bought`, `quoted` or `booked` within the last N days, with no names, emails, phones, notes or amounts. Not exposed as an MCP tool; carries `ludy.read` solely so `email.mcp.audiences` and
-// `email.mcp.segment_presets` can call it via `ctx.query` under a company grant. Graduates into REACHABLE with Step 1.
-const CRM_READS: readonly string[] = ['crm.segment.behaviour_parties:ludy.read'];
+// Graduated into REACHABLE in #6824 step 1; pinned in test/invariant/mcp-email-segment-presets.db.test.ts.
+const CRM_READS: readonly string[] = [];
 
 // The commands an MCP grant may run under the Social draft scope (#3227, step 3, owner decision 2026-11-14: one new write scope and one command, "create a draft post for a person to review"). Exactly these,
 // with exactly this scope: another command that carries `mcp`, or one of these with another scope, fails, and so does its absence.
