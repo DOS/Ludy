@@ -254,7 +254,7 @@ The fit is the highest of any channel here for hộ kinh doanh (most of their cu
 - Adapter in `packages/channel/src/google-business-conversation.ts` exposed on `GoogleBusinessPublisher.conversations` (`packages/channel/src/google-business.ts`), reusing `GOOGLE_BUSINESS_HOSTS` (`mybusiness.googleapis.com`), `business.manage`, and sealed tokens.
 - Provider rule `google_business: { kinds: ['comment_thread'], replyMax: 4096, canHide: false, windowHours: null }`; review threads have `external_post_id = NULL` (location-scoped, never colliding with `social.post_comment_new`).
 - Bounded per-location polling with adaptive backoff (`15, 30, 60, 120` min) and 429 `quota_blocked_until` guard in `kernel.conversation.history_begin` and `kernel.conversation.history_record`.
-- Wake event `engage.review_new` registered in `ENGAGE_WAKE_RULES`, `LINE_WAKE_EVENTS`, `ludy_kernel.mcp_wake_event_type` (migration `20270508040000`), and `kernel.wake.conversations` (`reviews: [{ id, since }]`).
+- Wake event `engage.review_new` registered in `ENGAGE_WAKE_RULES`, `LINE_WAKE_EVENTS`, `ludy_kernel.mcp_wake_event_type` (migration `20270508150000`), and `kernel.wake.conversations` (`reviews: [{ id, since }]`).
 - Live check on a real location waits for Google Basic API Access approval (person-only step).
 
 ## 5. Who pays what
