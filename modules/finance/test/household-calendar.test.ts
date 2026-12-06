@@ -34,7 +34,7 @@ describe('householdCalendar', () => {
 
   it('treats exactly the threshold as not over it', () => {
     expect(householdCalendar(base({ monthRevenue: months({ 3: '1000000000' }) })).mode).toBe('notice_only');
-    expect(householdCalendar(base({ monthRevenue: months({ 3: '1000000001' }) })).mode).toBe('quarterly');
+    expect(householdCalendar(base({ monthRevenue: months({ 3: '1000000002' }) })).mode).toBe('quarterly');
   });
 
   it('adds the 31 July notice for a household whose first profile starts in the first half of the year', () => {

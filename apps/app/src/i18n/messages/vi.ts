@@ -25945,6 +25945,7 @@ export const vi = {
         s1a: 'Xem sổ doanh thu bán hàng S1a của hộ kinh doanh trong một kỳ',
         cnkd: 'Xem bảng tính tờ khai 01/CNKD của hộ kinh doanh trong một quý',
         qtt: 'Xem bảng tính tờ khai quyết toán thuế thu nhập cá nhân năm 02/CNKD-TNCN-QTT của hộ kinh doanh nộp theo thu nhập',
+        tax_calendar: 'Xem các tờ khai hộ kinh doanh phải nộp trong năm và ngày đến hạn',
         s2a: 'Xem sổ doanh thu S2a của hộ kinh doanh theo từng ngành nghề trong một kỳ, kèm thuế GTGT và TNCN',
         s2b: 'Xem sổ doanh thu S2b của hộ kinh doanh theo từng ngành nghề trong một kỳ, kèm thuế GTGT',
         s2c: 'Xem sổ chi tiết doanh thu, chi phí S2c của hộ kinh doanh trong một kỳ, chi phí xếp theo nhóm',

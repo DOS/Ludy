@@ -25941,6 +25941,7 @@ export const en = {
         s1a: 'View the household sales book S1a for a period',
         cnkd: 'View the 01/CNKD worksheet of a household business for a quarter',
         qtt: 'View the annual PIT finalization worksheet 02/CNKD-TNCN-QTT of a household business on the income method',
+        tax_calendar: 'View the declarations a household business owes for a year and their due dates',
         s2a: 'View the household revenue book S2a by business line for a period, with VAT and PIT per line',
         s2b: 'View the household revenue book S2b by business line for a period, with VAT per line',
         s2c: 'View the household revenue and expense detail S2c for a period, expenses by group',
