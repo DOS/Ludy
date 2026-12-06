@@ -12,6 +12,15 @@ export function cnkdAvailableFrom(to: string): string {
   return new Date(Date.UTC(y, m - 1, d + 1)).toISOString().slice(0, 10);
 }
 
+/** The quarter the 01/CNKD card opens on (#6872): the last quarter that has ended on `today` (Vietnam day), since the file of a quarter still running is refused (#3217) and the card should open on a file that can be made;
+ * the running quarter is one tap away as a preview. Before the first quarter the rules cover (2026-Q1) there is no ended one to open on, so the card opens on the quarter of today. */
+export function cnkdDefaultPeriod(today: string): { year: number; quarter: 1 | 2 | 3 | 4 } {
+  const year = Number(today.slice(0, 4));
+  const quarter = (Math.floor((Number(today.slice(5, 7)) - 1) / 3) + 1) as 1 | 2 | 3 | 4;
+  const last = quarter === 1 ? { year: year - 1, quarter: 4 as const } : { year, quarter: (quarter - 1) as 1 | 2 | 3 };
+  return last.year >= 2026 ? last : { year, quarter };
+}
+
 /** The arguments of apiFetch for one worksheet file: the input is the same one the screen asks the query with. */
 export function worksheetRequest(path: WorksheetPath, input: Record<string, unknown>): [string, RequestInit] {
   return [path, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(input) }];

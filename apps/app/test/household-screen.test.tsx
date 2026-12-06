@@ -188,6 +188,24 @@ describe('the household books screen (#2517)', () => {
       expect(more).toContain('Provisional figures: the accountant has not confirmed the percentages yet');
     });
 
+    it('opens on the last quarter that has ended, so the file of a quarter still running is not the first thing asked for (#6872)', () => {
+      vi.useFakeTimers({ toFake: ['Date'] });
+      try {
+        // 15 November 2026 (Vietnam): Q4 is running, Q3 is the last that has ended.
+        vi.setSystemTime(new Date('2026-11-15T05:00:00Z'));
+        const mid = page('owner', { profile: percentage() });
+        expect(mid).toMatch(/id="cnkd-year"[^>]*value="2026"/);
+        expect(mid).toMatch(/<option value="3"[^>]*selected/);
+        // 10 January 2027: the last that has ended is Q4 of the year before.
+        vi.setSystemTime(new Date('2027-01-10T05:00:00Z'));
+        const next = page('owner', { profile: percentage() });
+        expect(next).toMatch(/id="cnkd-year"[^>]*value="2026"/);
+        expect(next).toMatch(/<option value="4"[^>]*selected/);
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
     it('offers the download once every row is confirmed and shows no draft banner or label', () => {
       const html = page('owner', { profile: percentage(), cnkd: cnkd({ commentary: false, unconfirmed: [], form: { form: '01/CNKD', version: '2026.2', name: 'Tờ khai 01/CNKD', status: 'confirmed' } }) });
       expect(html).not.toContain('data-testid="household-cnkd-draft"');
