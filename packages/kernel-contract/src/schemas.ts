@@ -815,6 +815,8 @@ export const zCashVoucherProposal = z.object({
   total: zVoucherAmount,
   // The bank statement line the voucher settles (#326); absent on vouchers entered by hand.
   bankLineId: zId.optional(),
+  // Optional paired statement line on another bank account of the same legal entity for an internal transfer (#6764).
+  counterBankLineId: zId.optional(),
   // How the voucher's party was found when it was made from a bank line (#2385): the matcher's suggestion or the person's
   // own choice, as the server checked it when the voucher was asked for.
   matchedBy: zBankMatchedBy.optional(),
