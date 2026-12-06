@@ -130,11 +130,14 @@ export async function runYearArchive(
   const notes: string[] = [];
   // The books of each legal entity (#1280): the default entity's parts keep their names, another entity's carry the
   // start of its id. A source without the list (a package asked for before #1280) holds the default entity's books.
-  const entities: Array<{ id: string; isDefault: boolean } | null> = source.legalEntities?.length ? source.legalEntities : [null];
+  const entities: Array<{ id: string; isDefault: boolean; name?: string | undefined; taxCode?: string | null | undefined } | null> = source.legalEntities?.length
+    ? source.legalEntities
+    : [null];
   for (const entity of entities) {
     const own = entity && !entity.isDefault ? { legalEntityId: entity.id } : {};
     const of = entity ? { legalEntityId: entity.id } : {};
     const suffix = entity && !entity.isDefault ? `-${entity.id.slice(0, 8)}` : '';
+    const entityUnit = entity?.name || entity?.taxCode ? { name: entity.name, taxCode: entity.taxCode } : undefined;
     const store1 = async (name: string, kind: ArchivePart['kind'], bytes: Uint8Array, contentType: string) => {
       const sha256 = sha256Hex(bytes);
       const key = archiveKey(orgId, year, sha256);
@@ -146,7 +149,12 @@ export async function runYearArchive(
     if (entries.length >= JOURNAL_EXPORT_LIMIT) {
       throw new DomainError('EXPORT_TOO_LARGE', 422, `Năm ${year} có quá nhiều bút toán để đóng gói một lần`);
     }
-    await store1(`so-nhat-ky-${year}${suffix}.xlsx`, 'journal', await buildJournalWorkbook([...entries].reverse(), source.orgSlug, brand), XLSX);
+    await store1(
+      `so-nhat-ky-${year}${suffix}.xlsx`,
+      'journal',
+      await buildJournalWorkbook([...entries].reverse(), source.orgSlug, brand, { unit: entityUnit, from: yearStart, to: yearEnd }),
+      XLSX,
+    );
     const book = await runtime.query<LedgerBook>('finance.ledger.book', { period: String(year), fiscalYearEndMonth: fyEndMonth, ...of }, scope);
     await store1(`so-sach-${year}${suffix}.xlsx`, 'ledger', await buildLedgerWorkbook(book, source.orgSlug, brand), XLSX);
     const statements = await runtime.query<FinancialStatements>('finance.statements.period', { period: String(year), fiscalYearEndMonth: fyEndMonth, ...of }, scope);

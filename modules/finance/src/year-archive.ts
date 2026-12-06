@@ -85,10 +85,13 @@ async function lockedThrough(ctx: QueryContext): Promise<string | null> {
 
 // The legal entities whose books go in a year's package (#1280): the default entity, then every other entity with an
 // entry dated up to the fiscal year's end, as the caller reads them.
-async function archiveEntities(ctx: QueryContext, yearEndDate: string): Promise<Array<{ id: string; isDefault: boolean }>> {
+async function archiveEntities(
+  ctx: QueryContext,
+  yearEndDate: string,
+): Promise<Array<{ id: string; isDefault: boolean; name: string; taxCode: string | null }>> {
   const rows = await ctx.trx
     .selectFrom('ludy_kernel.legal_entity as e')
-    .select(['e.id', 'e.is_default'])
+    .select(['e.id', 'e.is_default', 'e.name', 'e.tax_code'])
     .where('e.org_id', '=', ctx.orgId)
     .where((eb) =>
       eb.or([
@@ -106,7 +109,7 @@ async function archiveEntities(ctx: QueryContext, yearEndDate: string): Promise<
     .orderBy('e.is_default', 'desc')
     .orderBy('e.id')
     .execute();
-  return rows.map((e) => ({ id: e.id, isDefault: e.is_default }));
+  return rows.map((e) => ({ id: e.id, isDefault: e.is_default, name: e.name, taxCode: e.tax_code }));
 }
 
 // A package holds the books of several legal entities, so its timeline rows go one per entity, each read only where
@@ -327,7 +330,7 @@ export interface ArchiveSource {
   files: ArchiveSourceFile[];
   // The legal entities whose books go in the package (#1280): the default entity, then every other entity with an entry
   // dated up to the fiscal year's end. Each gets its own journal, ledger, statements and VAT working.
-  legalEntities: Array<{ id: string; isDefault: boolean }>;
+  legalEntities: Array<{ id: string; isDefault: boolean; name?: string | undefined; taxCode?: string | null | undefined }>;
 }
 
 export const yearArchiveSource = defineQuery({

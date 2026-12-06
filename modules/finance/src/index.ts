@@ -270,7 +270,14 @@ export {
 import { yearArchiveCommands, yearArchiveQueries } from './year-archive.ts';
 export * from './domain/portal-reconcile.ts';
 export { foldVietnamese, portalStatus } from './domain/portal-status.ts';
-export { buildJournalWorkbook } from './export.ts';
+export {
+  BOOK_SIGNATURE_DATE_LINE,
+  BOOK_SIGNATURE_HINTS,
+  BOOK_SIGNATURE_ROLES,
+  BOOK_SIGNATURE_ROW_COUNT,
+  type BookExportUnit,
+} from './book-export-chrome.ts';
+export { buildJournalWorkbook, type JournalExportOptions } from './export.ts';
 export { buildSupplierPaymentBankFileWorkbook } from './supplier-payment-bank-file-xlsx.ts';
 export { buildVatWorkbook, VAT_RATE_LABELS, VAT_WARNING_LABELS, vatReportDocumentCount } from './vat-export.ts';
 export { buildVat01Xml, xmlCarryForward, type Vat01XmlOptions, type XmlCarryForwardSource } from './vat-xml.ts';
