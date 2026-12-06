@@ -25048,6 +25048,7 @@ export const vi = {
       AI_DRAFT_VISION_FAILED: '{marketing} chưa đọc được ảnh để soạn bài lúc này, hãy thử lại sau',
       AI_DRAFT_PHOTOS_EMPTY: '{marketing} không soạn được bài từ những ảnh này, hãy thêm vài dòng mô tả',
       MEDIA_NOT_ALLOWED: 'Bạn không dùng được tệp này: tệp đã được lưu trữ, hoặc chỉ thuộc riêng một kênh bạn không được dùng',
+      MEDIA_REQUIRED: 'Kênh này cần ít nhất một ảnh hoặc video từ thư viện',
       MEDIA_URLS_BUSY: 'Máy chủ đang tải nhiều ảnh; hãy thử lại sau vài giây',
       MEDIA_URLS_DISABLED: 'Máy chủ này chưa tải ảnh từ đường dẫn',
       AI_IDEAS_FAILED: '{marketing} chưa gợi ý được ý tưởng lúc này, hãy thử lại sau',
