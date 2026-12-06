@@ -38,6 +38,9 @@ export const zCashVoucherRequest = z.object({
   // The bank statement line a báo Có or báo Nợ settles (#326), when it is made from one: the voucher then has the
   // line's bank account, date, direction and amount.
   bankLineId: zId.optional(),
+  // Optional paired statement line on another bank account of the same legal entity for an internal transfer (#6764):
+  // one voucher settles both bank lines, and reversing the voucher reopens both.
+  counterBankLineId: zId.optional(),
   // How the party of a voucher made from a bank line was found (#2385). The server checks a claimed `vy` against the
   // matcher and keeps `manual` otherwise.
   matchedBy: zBankMatchedBy.optional(),

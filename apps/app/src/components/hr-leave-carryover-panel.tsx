@@ -32,6 +32,7 @@ const PHONE_INPUT_TARGET = 'max-md:min-h-11';
 const MONTH_RE = /^\d{4}-(0[1-9]|1[0-2])$/;
 const MONTH_DAY_RE = /^(0[1-9]|1[0-2])-(0[1-9]|[12]\d|3[01])$/;
 const DAYS_RE = /^\d{1,3}(\.\d{1,2})?$/;
+const YEAR_RE = /^\d{4}$/;
 
 const STATUS_BADGE: Record<HrLeaveCarryoverStatus, 'outline' | 'secondary' | 'warning' | 'success'> = {
   preview: 'outline',
@@ -46,8 +47,9 @@ export function HrLeaveCarryoverPanel({ legalEntityId }: { legalEntityId?: strin
   const f = useFormat();
   const today = vietnamToday();
   const currentYear = Number(today.slice(0, 4));
+  const defaultFromYear = currentYear - 1;
 
-  const [fromYear, setFromYear] = useState(currentYear - 1);
+  const [fromYearInput, setFromYearInput] = useState(() => String(defaultFromYear));
   const [maxCarryoverDays, setMaxCarryoverDays] = useState(HR_CARRYOVER_DEFAULT_MAX_DAYS);
   const [expiryMonthDay, setExpiryMonthDay] = useState(HR_CARRYOVER_DEFAULT_EXPIRY_MONTH_DAY);
   const [annualDaysDefault, setAnnualDaysDefault] = useState(HR_CARRYOVER_DEFAULT_ANNUAL_DAYS);
@@ -56,13 +58,17 @@ export function HrLeaveCarryoverPanel({ legalEntityId }: { legalEntityId?: strin
   const [statusFilter, setStatusFilter] = useState<HrLeaveCarryoverStatus | ''>('');
   const [settleRemainingCarried, setSettleRemainingCarried] = useState(false);
 
-  const toYear = fromYear + 1;
+  const trimmedFromYear = fromYearInput.trim();
+  const parsedFromYear = YEAR_RE.test(trimmedFromYear) ? Number(trimmedFromYear) : null;
+  const fromYearValid = parsedFromYear !== null && parsedFromYear >= 2000 && parsedFromYear <= 2100;
+  const fromYear = fromYearValid ? parsedFromYear : null;
+  const toYear = fromYear !== null ? fromYear + 1 : null;
 
   const listQ = useQuery({
     ...orpc.hr.payroll.leave.carryover.list.queryOptions({
       input: {
-        fromYear,
-        toYear,
+        fromYear: fromYear ?? defaultFromYear,
+        toYear: toYear ?? defaultFromYear + 1,
         ...(legalEntityId ? { legalEntityId } : {}),
         ...(statusFilter ? { status: statusFilter } : {}),
         limit: 100,
@@ -70,6 +76,7 @@ export function HrLeaveCarryoverPanel({ legalEntityId }: { legalEntityId?: strin
     }),
     ...ONCE,
     gcTime: 0,
+    enabled: fromYearValid,
   });
 
   const refreshCarryover = async () => {
@@ -78,8 +85,11 @@ export function HrLeaveCarryoverPanel({ legalEntityId }: { legalEntityId?: strin
   };
 
   const previewMut = useMutation({
-    mutationFn: () =>
-      client.hr.payroll.leave.carryover.preview({
+    mutationFn: () => {
+      if (fromYear === null || toYear === null) {
+        return Promise.reject(new Error('Invalid carry-over year'));
+      }
+      return client.hr.payroll.leave.carryover.preview({
         fromYear,
         toYear,
         ...(legalEntityId ? { legalEntityId } : {}),
@@ -87,27 +97,36 @@ export function HrLeaveCarryoverPanel({ legalEntityId }: { legalEntityId?: strin
         expiryMonthDay: expiryMonthDay.trim() || HR_CARRYOVER_DEFAULT_EXPIRY_MONTH_DAY,
         annualDaysDefault: annualDaysDefault.trim() || HR_CARRYOVER_DEFAULT_ANNUAL_DAYS,
         payoutMode,
-      }),
+      });
+    },
     onSuccess: () => void refreshCarryover(),
   });
 
   const commitMut = useMutation({
-    mutationFn: () =>
-      client.hr.payroll.leave.carryover.commit({
+    mutationFn: () => {
+      if (fromYear === null || toYear === null) {
+        return Promise.reject(new Error('Invalid carry-over year'));
+      }
+      return client.hr.payroll.leave.carryover.commit({
         fromYear,
         toYear,
         ...(legalEntityId ? { legalEntityId } : {}),
-      }),
+      });
+    },
     onSuccess: () => void refreshCarryover(),
   });
 
   const expireMut = useMutation({
-    mutationFn: () =>
-      client.hr.payroll.leave.carryover.expire({
+    mutationFn: () => {
+      if (toYear === null) {
+        return Promise.reject(new Error('Invalid carry-over year'));
+      }
+      return client.hr.payroll.leave.carryover.expire({
         toYear,
         asOfDate: today,
         ...(legalEntityId ? { legalEntityId } : {}),
-      }),
+      });
+    },
     onSuccess: () => void refreshCarryover(),
   });
 
@@ -129,13 +148,11 @@ export function HrLeaveCarryoverPanel({ legalEntityId }: { legalEntityId?: strin
     onSuccess: () => void refreshCarryover(),
   });
 
-  const data = listQ.data;
+  const data = fromYearValid ? listQ.data : undefined;
   const items = data?.items ?? [];
   const summary = data?.summary;
   const formValid =
-    Number.isInteger(fromYear) &&
-    fromYear >= 2000 &&
-    fromYear <= 2100 &&
+    fromYearValid &&
     DAYS_RE.test(maxCarryoverDays.trim()) &&
     MONTH_DAY_RE.test(expiryMonthDay.trim()) &&
     DAYS_RE.test(annualDaysDefault.trim()) &&
@@ -167,7 +184,7 @@ export function HrLeaveCarryoverPanel({ legalEntityId }: { legalEntityId?: strin
             type="button"
             size="sm"
             className={PHONE_TARGET}
-            disabled={(summary?.previewCount ?? 0) === 0}
+            disabled={!fromYearValid || (summary?.previewCount ?? 0) === 0}
             loading={commitMut.isPending}
             onClick={() => commitMut.mutate()}
             data-testid="hr-carryover-commit-btn"
@@ -179,7 +196,7 @@ export function HrLeaveCarryoverPanel({ legalEntityId }: { legalEntityId?: strin
             size="sm"
             variant="outline"
             className={PHONE_TARGET}
-            disabled={(summary?.committedCount ?? 0) === 0}
+            disabled={!fromYearValid || (summary?.committedCount ?? 0) === 0}
             loading={expireMut.isPending}
             onClick={() => expireMut.mutate()}
             data-testid="hr-carryover-expire-btn"
@@ -200,13 +217,9 @@ export function HrLeaveCarryoverPanel({ legalEntityId }: { legalEntityId?: strin
             min={2000}
             max={2100}
             className={PHONE_INPUT_TARGET}
-            value={String(fromYear)}
-            onChange={(e) => {
-              const next = Number(e.target.value);
-              if (Number.isInteger(next) && next >= 2000 && next <= 2100) {
-                setFromYear(next);
-              }
-            }}
+            value={fromYearInput}
+            aria-invalid={!fromYearValid}
+            onChange={(e) => setFromYearInput(e.target.value)}
             data-testid="hr-carryover-from-year"
           />
         </div>
@@ -345,9 +358,9 @@ export function HrLeaveCarryoverPanel({ legalEntityId }: { legalEntityId?: strin
       )}
 
       {mutationError && <ErrorText>{errorMessage(mutationError)}</ErrorText>}
-      {listQ.error && <ErrorText>{errorMessage(listQ.error)}</ErrorText>}
+      {fromYearValid && listQ.error && <ErrorText>{errorMessage(listQ.error)}</ErrorText>}
 
-      {listQ.isPending ? (
+      {!fromYearValid || fromYear === null || toYear === null ? null : listQ.isPending ? (
         <TableSkeleton columns={9} rows={3} />
       ) : items.length === 0 ? (
         <p className="text-sm text-muted-foreground" data-testid="hr-carryover-empty">

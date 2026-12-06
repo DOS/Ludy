@@ -153,11 +153,20 @@ const PENDING_TABLES = new Set<string>([
   'ludy_email.template_version',
   // #542 (Email E5, step 1): subscription topics.
   'ludy_email.topic',
+  // #6774 (step 1 of 2): the CIT inputs of an entity and tax year. Lands before its table.
+  'ludy_finance.cit_year_input',
+  // Stage 13 HR (#6740, #6741, #6742, Step 0): monthly BHXH C12 reconcile, annual PIT finalization checklist & 08/UQ-QTT-TNCN, and 3-step SME performance appraisal cycles/participants (org_id, le_scope, apply_tenant_rls, mcp_sealed_closed, member_vy_sealed_closed).
+  'ludy_hr.bhxh_c12_reconcile',
+  'ludy_hr.pit_finalization_item',
+  'ludy_hr.review_cycle',
+  'ludy_hr.review_participant',
   // Stage 12 HR (#6670, #6671, #6672, #6673 promoted): #6671 (approval_delegation) landed in 20270504110000 alongside 12A/12C/12D and is covered by active RLS checks.
   // #542 (Email E5, step 1): kernel contact points (kind email, value_norm not unique, source_trust, verified_at) backfilled from party.email.
   'ludy_kernel.contact_point',
   // #5073 / #5080 (ADR-0049 #5108): short-lived 36h prep lines for opted-in members, strict user + member_briefing RLS.
   'ludy_meetings.morning_brief_lines',
+  // #6748 / #6749 Step 0 / #6752 (Wave 14A Slice 3, ADR-0067): per-member private to-do ICS feed (token_sha256 only, owner-only RLS). Lands before its migration.
+  'ludy_notes.todo_feed',
   // #6617 / #6618 Step 0 (Projects Pro Wave 13, ADR-0066): Slice 1 (#6619) landed project_goal and project_goal_link;
   // Slice 2 (#6620) landed project_custom_field and project_task_field_value;
   // Slice 3 (#6621) graduated project_automation_proposal, project_automation_rule, and project_automation_run.
@@ -217,6 +226,7 @@ const MEMBER_VY_READS = new Map<string, (member: string) => string>([
   ['ludy_hr.attendance_import_batch', () => 'false'], // HR (#6673): closed to agent and sealed contexts; owner/admin import batches run only in a user context.
   ['ludy_hr.attendance_log', () => 'false'], // HR is for owners and admins or linked self employees in a user context (ADR-0046); an agent context reads none.
   ['ludy_hr.attendance_qr_config', () => 'false'], // HR, as above.
+  ['ludy_hr.bhxh_c12_reconcile', () => 'false'], // HR (#6741): closed to agent and sealed contexts (closed by member_vy_sealed_closed); owner/admin BHXH C12 reconciliation runs only in a user context.
   ['ludy_hr.business_trip_expense', () => 'false'], // HR, as above.
   ['ludy_hr.business_trip_request', () => 'false'], // HR, as above.
   ['ludy_hr.candidate', () => 'false'], // HR is for owners and admins in a user context (ADR-0046); an agent context reads none.
@@ -256,11 +266,14 @@ const MEMBER_VY_READS = new Map<string, (member: string) => string>([
   ['ludy_hr.payroll_run', () => 'false'], // HR, as above.
   ['ludy_hr.payslip_email_delivery', () => 'false'], // HR, as above.
   ['ludy_hr.payslip_receipt', () => 'false'], // HR, as above.
+  ['ludy_hr.pit_finalization_item', () => 'false'], // HR (#6742): closed to agent and sealed contexts (closed by member_vy_sealed_closed); owner/admin and linked self-employee PIT finalization runs only in a user context.
   ['ludy_hr.policy_acknowledgement', () => 'false'], // HR, as above.
   ['ludy_hr.probation_review', () => 'false'], // HR, as above.
   ['ludy_hr.pulse_survey', () => 'false'], // HR, as above.
   ['ludy_hr.record_minutes', () => 'false'], // HR, as above (#5914, ADR-0063).
   ['ludy_hr.recurring_allowance', () => 'false'], // HR, as above.
+  ['ludy_hr.review_cycle', () => 'false'], // HR (#6740): closed to agent and sealed contexts (closed by member_vy_sealed_closed); owner/admin and employee appraisal cycle reads run only in a user context.
+  ['ludy_hr.review_participant', () => 'false'], // HR (#6740): closed to agent and sealed contexts (closed by member_vy_sealed_closed); owner/admin, L1 manager, and linked self-employee appraisal reads run only in a user context.
   ['ludy_hr.salary_advance_installment', () => 'false'], // HR, as above.
   ['ludy_hr.salary_advance_request', () => 'false'], // HR, as above.
   ['ludy_hr.shift_assignment', () => 'false'], // HR, as above.
@@ -339,6 +352,7 @@ const MEMBER_VY_READS = new Map<string, (member: string) => string>([
   ['ludy_notes.note_version', () => 'false'], // Not in member_vy_table; reads through parent note with ctx_agent_id() IS NULL.
   ['ludy_notes.notebook', () => 'false'], // Not in member_vy_table; keyed to ctx_user_id() per ADR-0037.
   ['ludy_notes.todo', () => 'false'], // A to-do is its owner's alone.
+  ['ludy_notes.todo_feed', () => 'false'], // Per-member to-do ICS feed (#6748 / #6752, ADR-0067); owner-only in user context, agent contexts read none.
   ['ludy_notes.todo_list', () => 'false'], // A personal to-do list is its owner's alone (ADR-0037).
   ['ludy_projects.member_capacity', () => 'false'], // Per-member weekly capacity overrides (#5460 / #5461, ADR-0061); read in user and system (export) contexts only, agent contexts read none.
   ['ludy_projects.portal_feedback', () => 'false'], // Projects Client Portals (#5892 / #5894, ADR-0062); read in user and system contexts only, agent contexts read none.
@@ -427,6 +441,7 @@ const AUTHOR_ONLY = new Map<string, string>([
   ['ludy_hr.attendance_import_batch', 'false'],
   ['ludy_hr.attendance_log', 'false'],
   ['ludy_hr.attendance_qr_config', 'false'],
+  ['ludy_hr.bhxh_c12_reconcile', 'false'],
   ['ludy_hr.business_trip_expense', 'false'],
   ['ludy_hr.business_trip_request', 'false'],
   ['ludy_hr.candidate', 'false'],
@@ -468,11 +483,14 @@ const AUTHOR_ONLY = new Map<string, string>([
   ['ludy_hr.payroll_run', 'false'],
   ['ludy_hr.payslip_email_delivery', 'false'],
   ['ludy_hr.payslip_receipt', 'false'],
+  ['ludy_hr.pit_finalization_item', 'false'],
   ['ludy_hr.policy_acknowledgement', 'false'],
   ['ludy_hr.probation_review', 'false'],
   ['ludy_hr.pulse_survey', 'false'],
   ['ludy_hr.record_minutes', 'false'],
   ['ludy_hr.recurring_allowance', 'false'],
+  ['ludy_hr.review_cycle', 'false'],
+  ['ludy_hr.review_participant', 'false'],
   ['ludy_hr.salary_advance_installment', 'false'],
   ['ludy_hr.salary_advance_request', 'false'],
   ['ludy_hr.shift_assignment', 'false'],
@@ -569,6 +587,8 @@ const AUTHOR_ONLY = new Map<string, string>([
   ['ludy_notes.notebook', "t.visibility OPERATOR(pg_catalog.=) 'org'::text"],
   // A to-do is its owner's alone, the system context's included.
   ['ludy_notes.todo', 'false'],
+  // A member's personal to-do ICS feed (#6748 / #6752, ADR-0067): owner-only, the system context's included.
+  ['ludy_notes.todo_feed', 'false'],
   // A personal to-do list is its owner's alone, the system context's included (ADR-0037).
   ['ludy_notes.todo_list', 'false'],
   // A member's saved signature and initials (#3817): read and written by that member alone in a user context; the system context sees and changes none of it.
@@ -923,6 +943,8 @@ let taxObligationYear = 2000;
 let taxLookupCodeSeq = 1;
 // A legal entity's books take a regime from the first day of a fiscal year (#1403): each row its own year.
 let legalEntityBooksYear = 2000;
+// The CIT inputs of an entity are unique per tax year (#6774): each factory row takes the next year from 2000.
+let citYearInputYear = 2000;
 // Active bookings of one member never overlap (#1313): each calendar event row its own hour.
 let calendarHour = 0;
 // A bank account number is unique per org (#2183): every factory row takes the next one.
@@ -2517,6 +2539,14 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
       };
     },
   },
+  // #6774 (step 1 of 2): what a person tells Ludy about one entity and tax year for the CIT estimate: the founding date (only in the year it was founded), the revenue on the filed return, the revenue expected in a first period and
+  // whether the company is related to one that does not qualify for the small-business rates. One row per (org, entity, tax_year), so each factory row takes a year of its own. Tenant roles read, insert and update the editable
+  // columns (a column grant: never org_id, id, the entity or the year); nothing deletes a row. The owner's and an admin's write is the command's own access (finance.cit.year_input.set), as for the other finance settings. The
+  // entity is the org's default, by its trigger (b_legal_entity); the columns with a default or that may be empty are left out. Its factory lands before its table.
+  'ludy_finance.cit_year_input': {
+    update: { set: 'related_company = related_company' },
+    make: (o) => ({ row: { org_id: o.id, id: randomUUID(), tax_year: citYearInputYear++ } }),
+  },
   // #2488: the org's one row of payment reminder settings: the days after an invoice date a sale falls due, and the switch of the weekly "Hôm nay cần bạn"
   // item. Org-wide, so no entity. Tenant roles update the two values and who set them (a column grant), so the update probes assign a value to itself.
   'ludy_finance.collection_setting': {
@@ -3277,6 +3307,24 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
       },
     }),
   },
+  // #6741 (Stage 13B, Step 0): monthly BHXH C12 Excel/CSV reconciliation against Ludy payroll (owners and admins only in a user context; sealed-closed to mcp_* and member_vy; system and agent contexts read and write none). Lands in PENDING_TABLES before its migration.
+  'ludy_hr.bhxh_c12_reconcile': {
+    update: { set: 'updated_at = updated_at' },
+    make: (o) => {
+      const run = randomUUID();
+      const periodMonth = payrollMonth();
+      return {
+        setup: [{ table: 'ludy_hr.payroll_run', values: { org_id: o.id, id: run, month: periodMonth, working_days: '26' } }],
+        row: {
+          org_id: o.id,
+          id: randomUUID(),
+          period_month: periodMonth,
+          payroll_run_id: run,
+          file_sha256: hex64(),
+        },
+      };
+    },
+  },
   // #5420 (Stage 8A): post-trip expense line of a business trip (owner/admin, linked self employee in a user context; system and agent contexts read and write none).
   'ludy_hr.business_trip_expense': {
     update: { set: 'updated_at = updated_at' },
@@ -3914,6 +3962,22 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
       };
     },
   },
+  // #6742 (Stage 13C, Step 0): annual PIT finalization checklist & 08/UQ-QTT-TNCN authorization item (owner/admin ALL and linked self-employee SELECT/INSERT/UPDATE in a user context; sealed-closed to mcp_* and member_vy; system and agent contexts read and write none). Lands in PENDING_TABLES before its migration.
+  'ludy_hr.pit_finalization_item': {
+    update: { set: 'updated_at = updated_at' },
+    make: (o) => {
+      const employee = randomUUID();
+      return {
+        setup: [{ table: 'ludy_hr.payroll_employee', values: { org_id: o.id, id: employee, display_name: 'RLS matrix' } }],
+        row: {
+          org_id: o.id,
+          id: randomUUID(),
+          tax_year: 2026,
+          employee_id: employee,
+        },
+      };
+    },
+  },
   // #5382 (Stage 7E): audited handbook/policy read acknowledgement per employee (owner/admin and linked self-employee in a user context; system and agent contexts read and write none).
   'ludy_hr.policy_acknowledgement': {
     update: { set: 'updated_at = updated_at' },
@@ -4018,6 +4082,37 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
       return {
         setup: [{ table: 'ludy_hr.payroll_employee', values: { org_id: o.id, id: employee, display_name: 'RLS matrix' } }],
         row: { org_id: o.id, id: randomUUID(), employee_id: employee, code: 'lunch', label: 'RLS matrix lunch', amount: '730000', tax_exempt_amount: '730000', active: 'false' },
+      };
+    },
+  },
+  // #6740 (Stage 13A, Step 0): SME 3-step performance appraisal cycle (owner/admin write and participant/linked-employee read in a user context; sealed-closed to mcp_* and member_vy; system and agent contexts read and write none). Lands in PENDING_TABLES before its migration.
+  'ludy_hr.review_cycle': {
+    update: { set: 'updated_at = updated_at' },
+    make: (o) => ({
+      row: {
+        org_id: o.id,
+        id: randomUUID(),
+        title: `RLS matrix cycle ${tag()}`,
+      },
+    }),
+  },
+  // #6740 (Stage 13A, Step 0): SME 3-step performance appraisal participant record (owner/admin, L1 manager, and linked self-employee in a user context; sealed-closed to mcp_* and member_vy; system and agent contexts read and write none). Lands in PENDING_TABLES before its migration.
+  'ludy_hr.review_participant': {
+    update: { set: 'updated_at = updated_at' },
+    make: (o) => {
+      const cycle = randomUUID();
+      const employee = randomUUID();
+      return {
+        setup: [
+          { table: 'ludy_hr.review_cycle', values: { org_id: o.id, id: cycle, title: `RLS matrix cycle ${tag()}` } },
+          { table: 'ludy_hr.payroll_employee', values: { org_id: o.id, id: employee, display_name: 'RLS matrix' } },
+        ],
+        row: {
+          org_id: o.id,
+          id: randomUUID(),
+          cycle_id: cycle,
+          employee_id: employee,
+        },
       };
     },
   },
@@ -5593,6 +5688,11 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
   // Private by nature: the system context reads none.
   'ludy_notes.todo': {
     make: (o) => ({ row: { org_id: o.id, id: randomUUID(), owner_user_id: o.owner, title: 'RLS matrix to-do', time_zone: 'Asia/Ho_Chi_Minh', sort_key: 'a0' } }),
+  },
+  // Wave 14A Slice 3 (#6748 / #6749 Step 0 / #6752, ADR-0067): a member's revocable personal to-do ICS feed (SHA-256 token hash only); tenant roles update only revoked_at.
+  'ludy_notes.todo_feed': {
+    update: { set: 'revoked_at = revoked_at' },
+    make: (o) => ({ row: { org_id: o.id, id: randomUUID(), owner_user_id: o.owner, token_sha256: hex64() } }),
   },
   // Private by nature: the system context reads none.
   'ludy_notes.todo_list': {

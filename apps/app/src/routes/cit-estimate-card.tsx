@@ -7,10 +7,12 @@ import { useMutation, useQuery } from '@tanstack/react-query';
 import { Link } from '@tanstack/react-router';
 import { useState } from 'react';
 import { useLocale, useTranslations } from 'use-intl';
-import { vietnamToday, type FinanceCitEstimate } from '@ludy/kernel-contract';
+import { CIT_TRUE_UP_FIRST_YEAR, vietnamToday, type FinanceCitEstimate } from '@ludy/kernel-contract';
 import { Alert, AlertDescription } from '@ludy/ui/components/alert';
 import { Button } from '@ludy/ui/components/button';
 import { Card } from '@ludy/ui/components/card';
+import { Input } from '@ludy/ui/components/input';
+import { Label } from '@ludy/ui/components/label';
 import { NativeSelect, NativeSelectOption } from '@ludy/ui/components/native-select';
 import { useFormat } from '../i18n/provider.tsx';
 import { errorMessage, orpc, queryClient } from '../lib/api.ts';
@@ -65,11 +67,27 @@ export function CitEstimateTable({ data, note }: { data: FinanceCitEstimate; not
         <dl data-testid="cit-figures">
           <Figure label={t('rows.profitYtd')} value={f.money(data.profitYtd)} />
           <Figure label={t('rows.profitQuarter')} value={f.money(data.profitQuarter)} />
-          <Figure label={t('rows.rate')} value={`${f.decimal(rate.percent, 0)}%`} hint={t(`basis.${rate.basis}`, { revenue: rate.priorYearRevenue === null ? '' : f.money(rate.priorYearRevenue) })} />
+          <Figure label={t('rows.rate')} value={rate.basis === 'exempt' ? t('rows.exempt') : `${f.decimal(rate.percent, 0)}%`} hint={t(`basis.${rate.basis}`, { revenue: rate.priorYearRevenue === null ? '' : f.money(rate.priorYearRevenue) })} />
           <Figure label={t('rows.estimateYtd')} value={f.money(data.estimateYtd)} hint={t('rows.estimateYtdHint')} />
           <Figure label={t('rows.estimateQuarter')} value={f.money(data.estimateQuarter)} hint={t('rows.estimateQuarterHint')} />
           <Figure label={t('rows.booked')} value={f.money(data.booked.balance)} hint={t('rows.bookedHint', { debit: f.money(data.booked.debit), credit: f.money(data.booked.credit) })} />
         </dl>
+      )}
+      {rate.priorYearParts !== null && rate.priorYearRevenue !== null && (
+        <p className="mt-3 text-xs text-subtle-foreground" data-testid="cit-revenue-base">
+          {t('rows.revenueBase', {
+            sold: f.money(rate.priorYearParts.sales),
+            deductions: f.money(rate.priorYearParts.deductions),
+            financial: f.money(rate.priorYearParts.financial),
+            other: f.money(rate.priorYearParts.other),
+            total: f.money(rate.priorYearRevenue),
+          })}
+        </p>
+      )}
+      {!data.empty && !/^0+(\.0+)?$/.test(data.booked.priorYearTrueUps) && (
+        <p className="mt-2 text-xs text-subtle-foreground" data-testid="cit-true-ups">
+          {t('rows.trueUps', { amount: f.money(data.booked.priorYearTrueUps) })}
+        </p>
       )}
       <p className="mt-3 text-xs text-subtle-foreground" data-testid="cit-source">
         {t('source', { source: rate.source })}
@@ -82,6 +100,9 @@ export function CitEstimateTable({ data, note }: { data: FinanceCitEstimate; not
           ))}
         </ul>
       </div>
+      <p className="mt-3 text-xs text-subtle-foreground" data-testid="cit-rule80">
+        {t('rule80')}
+      </p>
       <p className="mt-3 text-xs text-subtle-foreground">{t('caution')}</p>
     </>
   );
@@ -109,6 +130,114 @@ export function CitProposeForm({ year, amount, pending, error, onSubmit }: { yea
         {t('submit')}
       </Button>
     </form>
+  );
+}
+
+// The correction of an earlier year's tax (#6774): the year and the extra tax found on that year's return. The server builds the voucher (Dr the CIT expense / Cr 3334, with the tag that keeps it out of this year's accrual)
+// and a person approves it in the Inbox; nothing is posted here.
+export function CitTrueUpForm({
+  years,
+  year,
+  amount,
+  valid,
+  pending,
+  error,
+  onYear,
+  onAmount,
+  onSubmit,
+}: {
+  years: readonly number[];
+  year: string;
+  amount: string;
+  valid: boolean;
+  pending: boolean;
+  error: string | null;
+  onYear: (value: string) => void;
+  onAmount: (value: string) => void;
+  onSubmit: () => void;
+}) {
+  const t = useTranslations('financeOverview.cit.trueUp');
+  return (
+    <form
+      className="mt-4 space-y-2 border-t pt-4"
+      aria-label={t('title')}
+      data-testid="cit-true-up"
+      onSubmit={(event) => {
+        event.preventDefault();
+        onSubmit();
+      }}
+    >
+      <h3 className="text-sm font-semibold">{t('title')}</h3>
+      <p className="text-xs text-subtle-foreground">{t('intro')}</p>
+      <div className="flex flex-wrap items-end gap-3">
+        <div className="space-y-1">
+          <Label htmlFor="cit-true-up-year">{t('year')}</Label>
+          <NativeSelect id="cit-true-up-year" className="min-h-11 w-32 md:min-h-8" value={year} onChange={(e) => onYear(e.target.value)}>
+            {years.map((value) => (
+              <NativeSelectOption key={value} value={String(value)}>
+                {value}
+              </NativeSelectOption>
+            ))}
+          </NativeSelect>
+        </div>
+        <div className="space-y-1">
+          <Label htmlFor="cit-true-up-amount">{t('amount')}</Label>
+          <Input id="cit-true-up-amount" className="min-h-11 w-48 md:min-h-8" inputMode="numeric" autoComplete="off" value={amount} aria-invalid={amount !== '' && !valid} aria-describedby={amount !== '' && !valid ? 'cit-true-up-invalid' : undefined} onChange={(e) => onAmount(e.target.value)} />
+        </div>
+      </div>
+      {amount !== '' && !valid && <ErrorText id="cit-true-up-invalid">{t('invalid')}</ErrorText>}
+      {error !== null && <ErrorText>{error}</ErrorText>}
+      <Button loading={pending} type="submit" disabled={pending || !valid}>
+        {t('submit')}
+      </Button>
+    </form>
+  );
+}
+
+// The amount as typed (dots, commas and spaces are only grouping) in whole dong above zero, as the contract takes it.
+// Only whole amounts: plain digits, or digits grouped by three with a dot, comma or space; a decimal part ("7,000,000.50") is refused rather than read as a hundred times the amount.
+export const citTrueUpAmount = (typed: string): string | null => {
+  const text = typed.trim();
+  if (!/^\d+$/.test(text) && !/^\d{1,3}([.,\s]\d{3})+$/.test(text)) return null;
+  const digits = text.replace(/[.,\s]/g, '');
+  return /^[1-9]\d{0,14}$/.test(digits) ? digits : null;
+};
+
+function CitTrueUpPanel({ slug, legalEntityId, years }: { slug: string; legalEntityId?: string | undefined; years: readonly number[] }) {
+  const t = useTranslations('financeOverview.cit.trueUp');
+  const [year, setYear] = useState(() => String(years[0] ?? ''));
+  const [amount, setAmount] = useState('');
+  // One key per form: a retry of the same request returns the same proposal.
+  const [idempotencyKey] = useState(() => crypto.randomUUID());
+  const request = useMutation(orpc.inbox.request.mutationOptions({ onSettled: () => void queryClient.invalidateQueries() }));
+  if (request.data) {
+    return (
+      <Alert className="mt-4">
+        <AlertDescription>
+          {t('created', { year })}{' '}
+          <Link to="/o/$slug/inbox/$id" params={{ slug, id: request.data.proposalId }} className="text-link underline">
+            {t('view')}
+          </Link>
+        </AlertDescription>
+      </Alert>
+    );
+  }
+  const whole = citTrueUpAmount(amount);
+  return (
+    <CitTrueUpForm
+      years={years}
+      year={year}
+      amount={amount}
+      valid={whole !== null}
+      pending={request.isPending}
+      error={request.error ? errorMessage(request.error) : null}
+      onYear={setYear}
+      onAmount={setAmount}
+      onSubmit={() => {
+        if (whole === null) return;
+        request.mutate({ command: 'finance.journal_voucher.record', idempotencyKey, input: { citTrueUp: { year: Number(year), amount: whole, ...(legalEntityId ? { legalEntityId } : {}) } } });
+      }}
+    />
   );
 }
 
@@ -153,6 +282,8 @@ export function CitEstimateCard({ slug, legalEntityId, ready }: { slug: string; 
   const t = useTranslations('financeOverview.cit');
   const today = vietnamToday();
   const quarters = citQuarters(today);
+  // The years whose tax can still be corrected: the three before this one (the form refuses a year not before the day's year), never before the first year the server takes.
+  const trueUpYears = [1, 2, 3].map((back) => Number(today.slice(0, 4)) - back).filter((y) => y >= CIT_TRUE_UP_FIRST_YEAR);
   const [quarter, setQuarter] = useState(() => quarters[0] ?? '');
   const input = { quarter, ...(legalEntityId ? { legalEntityId } : {}) };
   // Before the rate table's first year there is nothing to estimate, so no read is made.
@@ -195,6 +326,7 @@ export function CitEstimateCard({ slug, legalEntityId, ready }: { slug: string; 
         ) : (
           <>
             <CitEstimateTable data={data} note={note} />
+            {trueUpYears.length > 0 && <CitTrueUpPanel key={`true-up:${legalEntityId ?? ''}`} slug={slug} legalEntityId={legalEntityId} years={trueUpYears} />}
             {data.calendarYear && data.quarterEnded && quarter.endsWith('-Q4') && !data.empty && !/^0+(\.0+)?$/.test(data.toBook) && (
               <CitProposePanel key={`${quarter}:${legalEntityId ?? ''}`} slug={slug} year={String(data.year)} legalEntityId={legalEntityId} amount={data.toBook} />
             )}

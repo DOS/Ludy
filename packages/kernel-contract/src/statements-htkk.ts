@@ -6,9 +6,10 @@ import { z } from 'zod';
 export const zStatementsHtkkYear = z.number().int().min(2001).max(2099);
 
 // YEAR_NOT_CLOSED: the year's closing entries (#889) are not posted, so B01 shows the result outside 4212.
+// YEAR_CLOSING_STALE (#6761): a closing is in force, but an entry dated in the year was posted after it, so classes 5 to 8 or 911 are not zero at the year's last day and the result in 4212 is not the year's.
 // B01_UNBALANCED: B01 of the year or of the previous year does not balance. UNMAPPED_BALANCES: balances no line of
 // B01 or B02 reads. F01_UNCOVERED: accounts outside HTKK's trial balance list, left out of F01.
-export const STATEMENTS_HTKK_WARNINGS = ['YEAR_NOT_CLOSED', 'B01_UNBALANCED', 'UNMAPPED_BALANCES', 'F01_UNCOVERED'] as const;
+export const STATEMENTS_HTKK_WARNINGS = ['YEAR_NOT_CLOSED', 'YEAR_CLOSING_STALE', 'B01_UNBALANCED', 'UNMAPPED_BALANCES', 'F01_UNCOVERED'] as const;
 export type StatementsHtkkWarning = (typeof STATEMENTS_HTKK_WARNINGS)[number];
 
 // Optional B03-DNN cash flow appendix for HTKK form 683 (issue #967, DRAFT pending #61).

@@ -48,7 +48,7 @@ import { refuseChangedBooks, stampBooks } from './books-stamp.ts';
 import { assertUsableAccounts } from './accounts.ts';
 import { accountNumberIsOwn, maskAccountNumber } from './account-number.ts';
 import { learnAccountFromVoucher } from './bank-account-rules.ts';
-import { checkBankLineVoucher, lineMatchFor, lockBankLine, OPEN_READ_REASONS, readParties, type StoredBankLine } from './bank-match.ts';
+import { checkBankLineVoucher, checkCounterBankLineVoucher, lineMatchFor, lockBankLines, OPEN_READ_REASONS, readParties, type StoredBankLine } from './bank-match.ts';
 import {
   VOUCHER_LABELS,
   VOUCHER_SOURCE,
@@ -61,6 +61,8 @@ import {
 } from './domain/cash-voucher.ts';
 import { loadOpenForeignInvoices, lockFxDocument, lockFxPartyBalance, resolveFxSettlements } from './fx-settlement.ts';
 import { canonical } from './domain/money.ts';
+import { dailyCashNets } from './cash-balance.ts';
+import { firstNegativeAfter, negativeCashCheck } from './domain/cash-balance.ts';
 import { HISTORY_WINDOW, amountCheck, isSupplierCashAccount, payrollLiabilityCheck, supplierCashCheck } from './domain/anomaly.ts';
 import { nonCashThreshold } from './domain/non-cash-payment.ts';
 import { learnFromVoucher } from './bank-rules.ts';
@@ -249,13 +251,14 @@ async function isSupplierParty(ctx: QueryContext, partyGroupId: string, legalEnt
   return rows[0]?.found === true;
 }
 
-// The warnings of a voucher when it is asked for (#2419, #2793, #6644): a payment far from what the party is usually
-// paid, on a plain voucher a debit to a payroll payable that already has a pending or recorded pay-run payment, and a
+// The warnings of a voucher when it is asked for (#2419, #2793, #6644, #6769): a payment far from what the party is usually
+// paid, a cash payment that takes the cash account below zero, on a plain voucher a debit to a payroll payable that already has a pending or recorded pay-run payment, and a
 // cash payment to a supplier (or on 331/15x/6xx) at or above the dated non-cash threshold. Judged once, when the
 // voucher is asked for.
 async function voucherChecks(
   ctx: QueryContext,
   type: VoucherType,
+  cashAccount: string,
   date: string,
   partyId: string | null,
   partyGroupId: string | null,
@@ -269,6 +272,14 @@ async function voucherChecks(
   if (partyId !== null) {
     const flag = amountCheck(total, await paymentHistory(ctx, partyId, legalEntityId), 'payment');
     if (flag) checks.push(flag);
+  }
+  // A cash payment that would take the cash account below zero on its date or on any later day (#6769): a warning, never a block.
+  if (type === 'cash_payment') {
+    // Asked only of a cash book that has had money paid in: an entity that has recorded no receipt on this account has not started keeping its cash book, and every payment would be told the same (the month close
+    // still counts the days once such payments are posted).
+    const daily = await dailyCashNets(ctx, legalEntityId, { account: cashAccount });
+    const short = daily.some((r) => money(r.net).greaterThan(0)) ? firstNegativeAfter(daily, date, total) : null;
+    if (short) checks.push(negativeCashCheck({ account: cashAccount, day: short.day, balance: short.balance }));
   }
   if (plainVoucher) {
     const payrollFlag = await payrollPayableVoucherCheck(ctx, type, date, lines, legalEntityId);
@@ -301,12 +312,18 @@ export async function buildVoucherProposal(
   let matchedBy: BankMatchedBy | undefined;
   // Masked counterparty account tail shown on the proposal when approving teaches an `account` rule (#6432).
   let counterpartyAccountMask: string | undefined;
+  if (input.counterBankLineId && !input.bankLineId) {
+    throw new DomainError('VOUCHER_INVALID', 422, 'Dòng sao kê đối ứng chỉ dùng kèm dòng sao kê chính của chứng từ', { problems: ['COUNTER_WITHOUT_PRIMARY'] });
+  }
   if (input.bankLineId) {
-    // One voucher proposal per line at a time: a second request for the line waits here for the first to commit,
-    // then sees its proposal.
-    await lockBankLine(ctx, input.bankLineId);
+    // One voucher proposal per line at a time (locked in deterministic order for paired internal transfers):
+    // a second request for either line waits here for the first to commit, then sees its proposal.
+    await lockBankLines(ctx, [input.bankLineId, input.counterBankLineId]);
     const voucher = { type: input.type, date: input.date, cashAccount: input.cashAccount, total: voucherTotal(input.lines) };
     const line = await checkBankLineVoucher(ctx, input.bankLineId, voucher, { pendingToo: true, legalEntityId: input.legalEntityId });
+    if (input.counterBankLineId) {
+      await checkCounterBankLineVoucher(ctx, input.counterBankLineId, line, input.lines, { pendingToo: true });
+    }
     // The line's entity, checked against the caller's scope like a named one (the line's own policy already hides
     // another entity's lines).
     legalEntityId = await resolveLegalEntity(ctx, line.legalEntityId);
@@ -340,7 +357,7 @@ export async function buildVoucherProposal(
   // Asked for, not posted: the books are not locked here (the pay run's payment is asked for by a command that declares it writes nothing), and every check runs again, under the entity's lock, when it is approved.
   await checkVoucherAccounts(ctx, { cashAccount: input.cashAccount, lines: proposalLines }, { legalEntityId, date: input.date });
   const total = voucherTotal(input.lines);
-  const checks = [...(await voucherChecks(ctx, input.type, input.date, partyId, partyGroupId, input.lines, total, legalEntityId, options.plainVoucher === true)), ...extraChecks];
+  const checks = [...(await voucherChecks(ctx, input.type, input.cashAccount, input.date, partyId, partyGroupId, input.lines, total, legalEntityId, options.plainVoucher === true)), ...extraChecks];
   const built: CashVoucherProposal = {
     type: input.type,
     date: input.date,
@@ -352,6 +369,7 @@ export async function buildVoucherProposal(
     total: voucherTotal(input.lines),
     ...(checks.length > 0 ? { checks } : {}),
     ...(input.bankLineId ? { bankLineId: input.bankLineId } : {}),
+    ...(input.counterBankLineId ? { counterBankLineId: input.counterBankLineId } : {}),
     ...(matchedBy ? { matchedBy } : {}),
     ...(counterpartyAccountMask ? { counterpartyAccountMask } : {}),
     legalEntityId,
@@ -403,15 +421,21 @@ export async function recordVoucherPayload(
   let taughtBy: { description: string; counterpartyAccount: string | null } | null = null;
   // Original bank statement description when settling an open bank line (#5427), used to learn no-party account rules.
   let bankLineDescription: string | null = null;
+  if (payload.counterBankLineId && !payload.bankLineId) {
+    throw new DomainError('VOUCHER_INVALID', 422, 'Dòng sao kê đối ứng chỉ dùng kèm dòng sao kê chính của chứng từ', { problems: ['COUNTER_WITHOUT_PRIMARY'] });
+  }
   if (payload.bankLineId) {
-    // Under the line's lock, like the payout's record (#2516): a payout that holds the line commits first, and the check below then sees it; the database's own check sees only bank vouchers.
-    await lockBankLine(ctx, payload.bankLineId);
+    // Under deterministic locks for both lines, like the payout's record (#2516, #6764).
+    await lockBankLines(ctx, [payload.bankLineId, payload.counterBankLineId]);
     const line = await checkBankLineVoucher(
       ctx,
       payload.bankLineId,
       { type: payload.type, date: payload.date, cashAccount: payload.cashAccount, total },
       { pendingToo: false, legalEntityId: payload.legalEntityId },
     );
+    if (payload.counterBankLineId) {
+      await checkCounterBankLineVoucher(ctx, payload.counterBankLineId, line, payload.lines, { pendingToo: false });
+    }
     // The line's entity, checked against the caller's scope like a named one (the line's own policy already hides
     // another entity's lines).
     legalEntityId = await resolveLegalEntity(ctx, line.legalEntityId);
@@ -508,6 +532,7 @@ export async function recordVoucherPayload(
       amount: total,
       proposal_id: ctx.proposalId,
       bank_line_id: payload.bankLineId ?? null,
+      counter_bank_line_id: payload.counterBankLineId ?? null,
       ...(storedFxRows.length > 0 ? { fx_settlements: sql`${JSON.stringify(storedFxRows)}::jsonb` as unknown as typeof storedFxRows } : {}),
       ...(payroll ? { payroll_run_id: payroll.runId, payroll_payment_kind: payroll.kind } : {}),
       ...(supplierPaymentId ? { supplier_payment_id: supplierPaymentId } : {}),
@@ -554,7 +579,7 @@ export async function recordVoucherPayload(
   // A user approved a single-line bank voucher with no party: teach bank_account_rule for that chart account (#5427).
   const onlyLine = payload.lines.length === 1 ? payload.lines[0] : undefined;
   const learnedAccount =
-    bankLineDescription !== null && !party && !payroll && !supplierPaymentId && onlyLine
+    bankLineDescription !== null && !party && !payroll && !supplierPaymentId && !payload.counterBankLineId && onlyLine
       ? await learnAccountFromVoucher(ctx, {
           voucherId: voucher.id,
           voucherType: payload.type,

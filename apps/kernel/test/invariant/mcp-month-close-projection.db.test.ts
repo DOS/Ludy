@@ -21,9 +21,10 @@ const MIGRATIONS = fileURLToPath(new URL('../../../../supabase/migrations', impo
 const suite = ADMIN ? describe : describe.skip;
 const KEYS = ['items', 'month'];
 const ITEM_KEYS = ['count', 'key', 'period'];
-const ITEM_NAMES = ['proposals', 'invoices', 'bank', 'marketplace', 'stock', 'vat', 'depreciation', 'lock'];
-// Words and figures planted in the books that must never leave: the proposal's title and memo, the bank line's text and amount, and (#6712) the planted asset's name, its cost and its monthly amount.
-const SECRETS = ['Đề xuất bí mật', 'Ông Nam', 'chuyển khoản bí mật', '500000', 'secret supplier', 'Máy bí mật', '36000000', '1000000'];
+const ITEM_NAMES = ['proposals', 'invoices', 'bank', 'cash', 'marketplace', 'stock', 'vat', 'depreciation', 'lock'];
+// Words and figures planted in the books that must never leave: the proposal's title and memo, the bank line's text and amount, the planted asset's name, its cost and its monthly amount (#6712), and (#6801) the
+// planted cash payment's and receipt's words and amounts.
+const SECRETS = ['Đề xuất bí mật', 'Ông Nam', 'chuyển khoản bí mật', '500000', 'secret supplier', 'Máy bí mật', '36000000', '1000000', 'Chi tiền mặt bí mật', 'Thu tiền mặt bí mật', '750000', '800000', '1111'];
 const DROPPED = ['legalEntityId', 'note', 'text', 'direction'];
 
 suite('the privacy pin of finance.mcp.month_close (#5346)', () => {
@@ -80,6 +81,24 @@ suite('the privacy pin of finance.mcp.month_close (#5346)', () => {
       { kind: 'fixed_asset', name: 'Máy bí mật', cost: '36000000', assetAccount: '2111', accumulatedAccount: '2141', expenseAccount: '6422', startMonth: '2026-01', months: 36 },
       { actor: user(member), orgId },
     );
+    // And, for the cash item (#6769, #6801), a cash payment of March that leaves 1111 below zero for one day (the 5th) and the receipt that brings it back the day after: one negative day, and the item must say so as a count
+    // only: no amount, no account, no words of the entries.
+    await admin(async (c) => {
+      for (const [day, words, cash, other] of [
+        ['2026-03-05', 'Chi tiền mặt bí mật', ['0', '750000'], ['6422', '750000', '0']],
+        ['2026-03-06', 'Thu tiền mặt bí mật', ['800000', '0'], ['511', '0', '800000']],
+      ] as const) {
+        const entry = randomUUID();
+        await c.query('BEGIN');
+        await c.query(`INSERT INTO ludy_finance.journal_entry (org_id, id, entry_date, description, source_type, source_id, legal_entity_id) VALUES ($1, $2, $3, $4, 'finance.journal_voucher', $5, $6)`, [orgId, entry, day, words, randomUUID(), entity]);
+        await c.query(
+          `INSERT INTO ludy_finance.journal_line (org_id, entry_id, line_no, account_code, debit, credit, party_id, legal_entity_id)
+           VALUES ($1, $2, 1, '1111', $3, $4, NULL, $5), ($1, $2, 2, $6, $7, $8, NULL, $5)`,
+          [orgId, entry, cash[0], cash[1], entity, other[0], other[1], other[2]],
+        );
+        await c.query('COMMIT');
+      }
+    });
     const read = async (userId: string, input: unknown = { month: '2026-03' }) => rt.query<Record<string, unknown>>('finance.mcp.month_close', input, { actor: mcp(userId, await grant(userId)), orgId });
     return { orgId, owner, member, branchAdmin, branchMember, entity, grant, read };
   }
@@ -126,11 +145,13 @@ suite('the privacy pin of finance.mcp.month_close (#5346)', () => {
       expect(Number.isInteger(item.count)).toBe(true);
       expect(item.period === null || typeof item.period === 'string').toBe(true);
     }
-    // The planted proposal, the planted bank line, the planted asset's unposted month and the period that is not locked: one each, as counts.
+    // The planted proposal, the planted bank line, the planted asset's unposted month, the one negative cash day and the period that is not locked: one each, as counts.
     const count = (key: string) => items.find((i) => i.key === key)?.count;
     expect(count('proposals')).toBe(1);
     expect(count('bank')).toBe(1);
     expect(count('depreciation')).toBe(1);
+    // The planted cash payment left 1111 below zero on one day of March.
+    expect(count('cash')).toBe(1);
     expect(count('lock')).toBe(1);
     const wire = JSON.stringify(seen);
     for (const secret of [...SECRETS, o.entity, o.orgId]) expect(wire, secret).not.toContain(secret);
