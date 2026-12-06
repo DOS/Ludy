@@ -416,12 +416,26 @@ suite('HR Stage 14C Department Cost DB integration (#6973)', () => {
       amount: '1200000.25',
       description: 'Vé máy bay',
     });
-    // Mark voucher-settled expense approved directly in DB because modules/hr test runtime omits finance.* commands.
+    // Mark voucher-settled expense approved directly in DB with a valid proposal FK row
+    // because modules/hr test runtime omits finance.* commands (`business_trip_expense_settlement_ck`).
+    const { rows: proposalRows } = await adminPool.query<{ id: string }>(
+      `INSERT INTO ludy_kernel.proposal (org_id, kind, command, title, payload, eligible_approvers, authors, legal_entity_id, status)
+       VALUES ($1, 'finance.cash_voucher', 'finance.voucher.record', 'Hoàn ứng công tác', '{}', ARRAY[$2]::uuid[], '[]', $3, 'pending')
+       RETURNING id`,
+      [o.orgId, o.owner, o.defaultEntityId],
+    );
     await adminPool.query(
       `UPDATE ludy_hr.business_trip_expense
-       SET status = 'approved', settlement_mode = 'voucher', reviewed_by = $2, reviewed_at = now(), updated_at = now()
+       SET status = 'approved',
+           settlement_mode = 'voucher',
+           settlement_month = NULL,
+           payroll_run_id = NULL,
+           finance_proposal_id = $4,
+           reviewed_by = $2,
+           reviewed_at = now(),
+           updated_at = now()
        WHERE org_id = $3 AND id = $1`,
-      [exp1.expenseId, o.admin, o.orgId],
+      [exp1.expenseId, o.admin, o.orgId, proposalRows[0]!.id],
     );
 
     const exp2 = await o.exec<HrTripExpenseActionResult>(o.member, 'hr.self.business_trip_expense.submit', {
