@@ -42,6 +42,7 @@ import {
   saveCeremonyMemberSignature,
 } from '../lib/sign-api.ts';
 import { SIGN_ATTACHMENT_MAX_BYTES, isChoiceFieldType, type SignSignerRole } from '../lib/sign-fields.ts';
+import { prepareSignCaptureFile } from '../lib/sign-image-capture.ts';
 import {
   SIGN_DECLINE_REASON_MAX,
   SIGN_NUMERIC_VALUE_PATTERN,
@@ -659,6 +660,20 @@ export function SignCeremonyPage() {
   const [answers, setAnswers] = useState<Record<string, CeremonyFieldAnswer>>({});
   const [uploadingFieldIds, setUploadingFieldIds] = useState<Record<string, boolean>>({});
   const [attachmentErrors, setAttachmentErrors] = useState<Record<string, string>>({});
+  const [attachmentPreviews, setAttachmentPreviews] = useState<Record<string, string>>({});
+  const attachmentPreviewsRef = useRef<Record<string, string>>({});
+  useEffect(() => {
+    return () => {
+      for (const url of Object.values(attachmentPreviewsRef.current)) {
+        try {
+          URL.revokeObjectURL(url);
+        } catch {
+          // Ignore revoke errors during unmount.
+        }
+      }
+      attachmentPreviewsRef.current = {};
+    };
+  }, []);
   const [padFieldId, setPadFieldId] = useState<string | null>(null);
   const [consentChecked, setConsentChecked] = useState(false);
   const [submitting, setSubmitting] = useState(false);
@@ -981,14 +996,10 @@ export function SignCeremonyPage() {
       pdfRendered,
     });
 
-  const handleUploadAttachment = async (fieldId: string, file: File) => {
+  const handleUploadAttachment = async (fieldId: string, rawFile: File) => {
     if (!token || viewState?.state !== 'ready') return;
-    if (file.size === 0) {
+    if (rawFile.size === 0) {
       setAttachmentErrors((prev) => ({ ...prev, [fieldId]: t('attachmentEmptyError') }));
-      return;
-    }
-    if (file.size > SIGN_ATTACHMENT_MAX_BYTES) {
-      setAttachmentErrors((prev) => ({ ...prev, [fieldId]: t('attachmentTooLargeError') }));
       return;
     }
     setUploadingFieldIds((prev) => ({ ...prev, [fieldId]: true }));
@@ -1000,6 +1011,37 @@ export function SignCeremonyPage() {
     });
     setSubmitError(null);
     try {
+      const file = await prepareSignCaptureFile(rawFile);
+      if (file.size > SIGN_ATTACHMENT_MAX_BYTES) {
+        setAttachmentErrors((prev) => ({ ...prev, [fieldId]: t('attachmentTooLargeError') }));
+        return;
+      }
+      const isImage = file.type === 'image/jpeg' || file.type === 'image/png';
+      const prevPreview = attachmentPreviewsRef.current[fieldId];
+      if (prevPreview) {
+        try {
+          URL.revokeObjectURL(prevPreview);
+        } catch {
+          // Ignore revoke errors.
+        }
+        delete attachmentPreviewsRef.current[fieldId];
+      }
+      if (isImage && typeof URL !== 'undefined' && typeof URL.createObjectURL === 'function') {
+        try {
+          const nextPreview = URL.createObjectURL(file);
+          attachmentPreviewsRef.current[fieldId] = nextPreview;
+          setAttachmentPreviews((prev) => ({ ...prev, [fieldId]: nextPreview }));
+        } catch {
+          // Ignore preview creation failure in non-browser environments.
+        }
+      } else {
+        setAttachmentPreviews((prev) => {
+          if (!(fieldId in prev)) return prev;
+          const copy = { ...prev };
+          delete copy[fieldId];
+          return copy;
+        });
+      }
       const uploaded = await publicSignApi.uploadAttachment({ token, fieldId, file });
       setAnswers((prev) => ({
         ...prev,
@@ -1662,6 +1704,7 @@ export function SignCeremonyPage() {
             }}
             uploadingFieldIds={uploadingFieldIds}
             attachmentErrors={attachmentErrors}
+            attachmentPreviews={attachmentPreviews}
             onUploadAttachment={(fieldId, file) => void handleUploadAttachment(fieldId, file)}
             onConsentChange={(checked) => {
               setConsentChecked(checked);
@@ -1811,6 +1854,7 @@ export interface SignCeremonyReadyViewProps {
   padFieldId: string | null;
   uploadingFieldIds?: Readonly<Record<string, boolean>>;
   attachmentErrors?: Readonly<Record<string, string>>;
+  attachmentPreviews?: Readonly<Record<string, string>>;
   onUploadAttachment?: (fieldId: string, file: File) => void;
   onPageChange: (page: number) => void;
   onScaleChange: (scale: number) => void;
@@ -2354,13 +2398,32 @@ export function SignCeremonyReadyView(props: SignCeremonyReadyViewProps) {
                       </div>
                     </fieldset>
                   ) : field.fieldType === 'attachment' ? (
-                    <div className="w-full space-y-1.5 sm:max-w-xs" data-testid={`ceremony-attachment-${field.id}`}>
+                    <div className="w-full space-y-2 sm:max-w-xs" data-testid={`ceremony-attachment-${field.id}`}>
                       {(() => {
                         const isUploading = Boolean(props.uploadingFieldIds?.[field.id]);
                         const currentAttachment = answer?.attachment ?? field.attachment ?? null;
                         const fieldAttachmentError = props.attachmentErrors?.[field.id] ?? null;
+                        const localPreviewUrl = props.attachmentPreviews?.[field.id] ?? null;
                         return (
                           <>
+                            <input
+                              id={`ceremony-camera-picker-${field.id}`}
+                              type="file"
+                              tabIndex={-1}
+                              aria-hidden="true"
+                              accept="image/jpeg,image/png"
+                              capture="environment"
+                              disabled={isUploading}
+                              className="sr-only"
+                              onChange={(e) => {
+                                const picked = e.currentTarget.files?.[0];
+                                e.currentTarget.value = '';
+                                if (picked) {
+                                  props.onUploadAttachment?.(field.id, picked);
+                                }
+                              }}
+                              data-testid={`ceremony-attachment-camera-input-${field.id}`}
+                            />
                             <input
                               id={`ceremony-file-picker-${field.id}`}
                               type="file"
@@ -2378,28 +2441,51 @@ export function SignCeremonyReadyView(props: SignCeremonyReadyViewProps) {
                               }}
                               data-testid={`ceremony-attachment-input-${field.id}`}
                             />
-                            <Button
-                              id={`ceremony-field-input-${field.id}`}
-                              type="button"
-                              variant={currentAttachment ? 'outline' : 'default'}
-                              className="min-h-11 w-full"
-                              loading={isUploading}
-                              aria-label={`${fieldLabel} - ${
-                                isUploading
+                            <div className="flex flex-col gap-1.5">
+                              <Button
+                                id={`ceremony-field-input-${field.id}`}
+                                type="button"
+                                variant={currentAttachment ? 'outline' : 'default'}
+                                className="min-h-11 w-full"
+                                loading={isUploading}
+                                aria-label={`${fieldLabel} - ${
+                                  isUploading
+                                    ? t('attachmentUploading')
+                                    : currentAttachment
+                                      ? t('attachmentRetakeButton')
+                                      : t('attachmentCameraButton')
+                                }`}
+                                onClick={() => document.getElementById(`ceremony-camera-picker-${field.id}`)?.click()}
+                                data-testid={`ceremony-attachment-camera-btn-${field.id}`}
+                              >
+                                {isUploading
                                   ? t('attachmentUploading')
                                   : currentAttachment
-                                    ? t('attachmentReplaceButton')
-                                    : t('attachmentPickButton')
-                              }`}
-                              onClick={() => document.getElementById(`ceremony-file-picker-${field.id}`)?.click()}
-                              data-testid={`ceremony-attachment-btn-${field.id}`}
-                            >
-                              {isUploading
-                                ? t('attachmentUploading')
-                                : currentAttachment
-                                  ? t('attachmentReplaceButton')
-                                  : t('attachmentPickButton')}
-                            </Button>
+                                    ? t('attachmentRetakeButton')
+                                    : t('attachmentCameraButton')}
+                              </Button>
+                              <Button
+                                type="button"
+                                variant="outline"
+                                className="min-h-11 w-full"
+                                disabled={isUploading}
+                                aria-label={`${fieldLabel} - ${
+                                  currentAttachment ? t('attachmentReplaceButton') : t('attachmentPickFileButton')
+                                }`}
+                                onClick={() => document.getElementById(`ceremony-file-picker-${field.id}`)?.click()}
+                                data-testid={`ceremony-attachment-btn-${field.id}`}
+                              >
+                                {currentAttachment ? t('attachmentReplaceButton') : t('attachmentPickFileButton')}
+                              </Button>
+                            </div>
+                            {localPreviewUrl ? (
+                              <img
+                                src={localPreviewUrl}
+                                alt={fieldLabel}
+                                className="max-h-40 w-full rounded-md border border-border bg-card object-contain"
+                                data-testid={`ceremony-attachment-preview-${field.id}`}
+                              />
+                            ) : null}
                             {currentAttachment ? (
                               <div
                                 className="rounded-md border border-border bg-muted/40 px-2.5 py-1.5 text-xs"
