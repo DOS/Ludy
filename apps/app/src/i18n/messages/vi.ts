@@ -17316,6 +17316,10 @@ export const vi = {
     oauthProviderFallback: 'nhà cung cấp đăng nhập',
     oauthSignInIntro: 'Xác thực hai lớp được thực hiện trực tiếp tại {provider}. Tiếp tục đến {provider} để hoàn tất xác thực.',
     oauthSignInButton: 'Xác thực với {provider}',
+    oauthRedirecting: 'Đang chuyển tới {provider} để xác thực hai lớp...',
+    oauthIncompleteLoop:
+      '{provider} đã trả về phiên đăng nhập khi chưa hoàn tất xác thực hai lớp. Hãy thử xác thực lại hoặc đăng xuất rồi đăng nhập lại.',
+    oauthRetryButton: 'Thử xác thực lại với {provider}',
     oauthManagedIntro: 'Xác thực hai lớp cho tài khoản này được bật, tắt và quản lý trực tiếp trong phần cài đặt tài khoản tại {provider}.',
     oauthRedirectFailed: 'Không mở được trang xác thực. Hãy thử lại.',
     stepUp: {
