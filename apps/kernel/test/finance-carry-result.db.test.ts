@@ -116,7 +116,7 @@ suite('carry retained earnings 4212 to 4211 (#6765)', () => {
 
   const netCredit = async (entity: string, account: string) =>
     admin(async (a) =>
-      String(
+      Number(
         (
           await a.query<{ n: string | null }>(
             `SELECT (COALESCE(sum(l.credit), 0) - COALESCE(sum(l.debit), 0))::text AS n FROM ludy_finance.journal_line l WHERE l.org_id = $1 AND l.legal_entity_id = $2 AND l.account_code = $3`,
@@ -180,7 +180,7 @@ suite('carry retained earnings 4212 to 4211 (#6765)', () => {
     await expect(askCarry(profitEntity, 2025)).rejects.toMatchObject({ code: 'CARRY_RESULT_YEAR_NOT_CLOSED' });
 
     await closeYear(profitEntity, 2025);
-    expect(await netCredit(profitEntity, '4212')).toBe('550000.00');
+    expect(await netCredit(profitEntity, '4212')).toBe(550000);
     expect(await yearEndItem(profitEntity, 2025, 'result_carried')).toEqual({ key: 'result_carried', state: 'open', waiting: false, count: 1, due: null });
 
     const { proposalId } = await askCarry(profitEntity, 2025);
@@ -196,8 +196,8 @@ suite('carry retained earnings 4212 to 4211 (#6765)', () => {
     await expect(askCarry(profitEntity, 2025)).rejects.toMatchObject({ code: 'CARRY_RESULT_PENDING' });
 
     const posted = await approve(proposalId);
-    expect(await netCredit(profitEntity, '4212')).toBe('0.00');
-    expect(await netCredit(profitEntity, '4211')).toBe('550000.00');
+    expect(await netCredit(profitEntity, '4212')).toBe(0);
+    expect(await netCredit(profitEntity, '4211')).toBe(550000);
     expect(await yearEndItem(profitEntity, 2025, 'result_carried')).toEqual({ key: 'result_carried', state: 'done', waiting: false, count: 0, due: null });
 
     // Duplicate carry while standing is refused.
@@ -214,8 +214,8 @@ suite('carry retained earnings 4212 to 4211 (#6765)', () => {
 
     const second = await askCarry(profitEntity, 2025);
     await approve(second.proposalId);
-    expect(await netCredit(profitEntity, '4212')).toBe('0.00');
-    expect(await netCredit(profitEntity, '4211')).toBe('550000.00');
+    expect(await netCredit(profitEntity, '4212')).toBe(0);
+    expect(await netCredit(profitEntity, '4211')).toBe(550000);
     expect(await yearEndItem(profitEntity, 2025, 'result_carried')).toEqual({ key: 'result_carried', state: 'done', waiting: false, count: 0, due: null });
   });
 
@@ -223,7 +223,7 @@ suite('carry retained earnings 4212 to 4211 (#6765)', () => {
     await postSeedEntry(lossEntity, '2025-04-10', [['112', 200000, 0], ['511', 0, 200000]]);
     await postSeedEntry(lossEntity, '2025-07-10', [['6422', 500000, 0], ['112', 0, 500000]]);
     await closeYear(lossEntity, 2025);
-    expect(await netCredit(lossEntity, '4212')).toBe('-300000.00');
+    expect(await netCredit(lossEntity, '4212')).toBe(-300000);
 
     const { proposalId } = await askCarry(lossEntity, 2025);
     const d = await detail(proposalId);
@@ -233,8 +233,8 @@ suite('carry retained earnings 4212 to 4211 (#6765)', () => {
       { account: '4212', party: null, debit: '0', credit: '300000' },
     ]);
     await approve(proposalId);
-    expect(await netCredit(lossEntity, '4212')).toBe('0.00');
-    expect(await netCredit(lossEntity, '4211')).toBe('-300000.00');
+    expect(await netCredit(lossEntity, '4212')).toBe(0);
+    expect(await netCredit(lossEntity, '4211')).toBe(-300000);
   });
 
   it('refuses zero 4212 balance and marks result_carried na, refuses future years, and enforces org_id + legal_entity_id scoping', async () => {
