@@ -175,7 +175,17 @@ function S2aBook({ entityId, variant = 'S2a' }: { entityId: string; variant?: 'S
     },
   });
   // S2b has no PIT: its lines carry none, so the PIT columns are read only on S2a.
-  const data = book.data as ((HouseholdS2a | HouseholdS2b) & { lines: Array<{ trade: string; revenue: string; vatPercent: string; vat: string; pitPercent?: string; pit?: string }>; totals: { revenue: string; vat: string; pit?: string; tax?: string } | null }) | undefined;
+  type BookData = (HouseholdS2a | HouseholdS2b) & {
+    lines: Array<{ trade: string; revenue: string; vatPercent: string; vat: string; pitPercent?: string; pit?: string }>;
+    totals: { revenue: string; vat: string; pit?: string; tax?: string } | null;
+  };
+  const liveData = book.data as BookData | undefined;
+  // Remember the last good book for this period so editing a custom deduction allocation that transiently triggers a 422 keeps the editor and Reset button mounted.
+  const [lastBook, setLastBook] = useState<{ period: string; data: BookData } | null>(null);
+  useEffect(() => {
+    if (liveData !== undefined) setLastBook({ period, data: liveData });
+  }, [liveData, period]);
+  const data = liveData ?? (deductionDraft !== null && lastBook?.period === period ? lastBook.data : undefined);
   const tradeName = (trade: string) => (trade === 'unassigned' ? t('unassignedName') : t(`tradeNames.${trade as (typeof HOUSEHOLD_TRADES)[number]}`));
   const provisional = data?.commentary ? (
     <span className="block text-xs text-muted-foreground" data-testid={`household-${p}-provisional`}>
@@ -190,7 +200,14 @@ function S2aBook({ entityId, variant = 'S2a' }: { entityId: string; variant?: 'S
       <div className="mb-3 flex flex-wrap items-end gap-3">
         <div className="space-y-1">
           <Label htmlFor={`${p}-kind`}>{t('periodKind')}</Label>
-          <NativeSelect id={`${p}-kind`} value={kind} onChange={(e) => setKind(e.target.value as Kind)}>
+          <NativeSelect
+            id={`${p}-kind`}
+            value={kind}
+            onChange={(e) => {
+              setKind(e.target.value as Kind);
+              setDeductionDraft(null);
+            }}
+          >
             <NativeSelectOption value="month">{t('kinds.month')}</NativeSelectOption>
             <NativeSelectOption value="quarter">{t('kinds.quarter')}</NativeSelectOption>
             <NativeSelectOption value="year">{t('kinds.year')}</NativeSelectOption>
@@ -199,26 +216,52 @@ function S2aBook({ entityId, variant = 'S2a' }: { entityId: string; variant?: 'S
         {kind === 'month' && (
           <div className="space-y-1">
             <Label htmlFor={`${p}-month`}>{t('kinds.month')}</Label>
-            <DateInput id={`${p}-month`} kind="month" className="w-44" value={month} onChange={setMonth} />
+            <DateInput
+              id={`${p}-month`}
+              kind="month"
+              className="w-44"
+              value={month}
+              onChange={(v) => {
+                setMonth(v);
+                setDeductionDraft(null);
+              }}
+            />
           </div>
         )}
         {kind !== 'month' && (
           <div className="space-y-1">
             <Label htmlFor={`${p}-year`}>{t('kinds.year')}</Label>
-            <Input id={`${p}-year`} className="w-24" inputMode="numeric" maxLength={4} value={year} onChange={(e) => setYear(e.target.value)} />
+            <Input
+              id={`${p}-year`}
+              className="w-24"
+              inputMode="numeric"
+              maxLength={4}
+              value={year}
+              onChange={(e) => {
+                setYear(e.target.value);
+                setDeductionDraft(null);
+              }}
+            />
           </div>
         )}
         {kind === 'quarter' && (
           <div className="space-y-1">
             <Label htmlFor={`${p}-quarter`}>{t('kinds.quarter')}</Label>
-            <NativeSelect id={`${p}-quarter`} value={quarter} onChange={(e) => setQuarter(e.target.value)}>
+            <NativeSelect
+              id={`${p}-quarter`}
+              value={quarter}
+              onChange={(e) => {
+                setQuarter(e.target.value);
+                setDeductionDraft(null);
+              }}
+            >
               {['1', '2', '3', '4'].map((q) => (
                 <NativeSelectOption key={q} value={q}>{`Q${q}`}</NativeSelectOption>
               ))}
             </NativeSelect>
           </div>
         )}
-        <Button variant="outline" loading={download.isPending} disabled={!data} onClick={() => download.mutate()} data-testid={`household-${p}-download`}>
+        <Button variant="outline" loading={download.isPending} disabled={!liveData || badDeduction} onClick={() => download.mutate()} data-testid={`household-${p}-download`}>
           {t('download')}
         </Button>
       </div>
@@ -1093,7 +1136,13 @@ function CnkdReturn({ entityId, trades }: { entityId: string; trades: readonly s
       URL.revokeObjectURL(url);
     },
   });
-  const data = sheet.data;
+  const liveData = sheet.data;
+  // Remember the last good worksheet for this period so editing a custom deduction allocation that transiently triggers a 422 keeps the editor and Reset button mounted.
+  const [lastSheet, setLastSheet] = useState<{ key: string; data: NonNullable<typeof liveData> } | null>(null);
+  useEffect(() => {
+    if (liveData !== undefined) setLastSheet({ key: periodKey, data: liveData });
+  }, [liveData, periodKey]);
+  const data = liveData ?? (deductionDraft !== null && lastSheet?.key === periodKey ? lastSheet.data : undefined);
   const dataBefore = data?.yearToDate.revenueBefore;
   useEffect(() => {
     if (dataBefore !== undefined) setSeenBefore({ key: periodKey, amount: dataBefore });
@@ -1124,7 +1173,7 @@ function CnkdReturn({ entityId, trades }: { entityId: string; trades: readonly s
             ))}
           </NativeSelect>
         </div>
-        <Button variant="outline" loading={download.isPending} disabled={!data || data.totals === null} onClick={() => download.mutate()} data-testid="household-cnkd-download">
+        <Button variant="outline" loading={download.isPending} disabled={!liveData || liveData.totals === null || badDeduction} onClick={() => download.mutate()} data-testid="household-cnkd-download">
           {t('download')}
         </Button>
       </div>
@@ -1391,6 +1440,7 @@ function YearToDateNotes({
                     id={`${prefix}-deduction-${x}`}
                     className="min-h-11 w-44 tabular-nums"
                     inputMode="decimal"
+                    aria-invalid={badDraft || undefined}
                     value={current}
                     onChange={(e) => onChangeDraft(x, e.target.value)}
                     data-testid={`${prefix}-deduction-input-${x}`}

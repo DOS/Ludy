@@ -76,7 +76,7 @@ function sortPositiveByPitRate(
     if (!rateB) throw new Error(`no rate for ${tradeB}`);
     const cmp = money(rateB.pitPercent).comparedTo(money(rateA.pitPercent));
     if (cmp !== 0) return cmp;
-    return tradeA.localeCompare(tradeB);
+    return tradeA < tradeB ? -1 : tradeA > tradeB ? 1 : 0;
   });
 }
 
