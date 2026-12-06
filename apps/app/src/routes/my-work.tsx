@@ -674,7 +674,7 @@ function TaskRow({ task, slug, chart, projectsActive }: { task: MyWorkTask; slug
 }
 
 const MY_WORK_TABLE_GRID =
-  'grid grid-cols-[minmax(0,1fr)_auto] items-center sm:grid-cols-[minmax(0,1fr)_minmax(8.5rem,auto)_minmax(8rem,auto)] md:grid-cols-[minmax(0,1fr)_minmax(8.5rem,auto)_minmax(7.5rem,auto)_minmax(11rem,auto)]';
+  'grid grid-cols-[minmax(0,1fr)_auto] items-center sm:grid-cols-[minmax(0,1fr)_7.5rem_6.5rem] md:grid-cols-[minmax(0,1fr)_7.5rem_6.5rem_10rem]';
 
 function TaskTableRow({ task, slug, chart, projectsActive }: { task: MyWorkTask; slug: string; chart: Chart | undefined; projectsActive: boolean }) {
   const t = useTranslations('myWork');
@@ -2308,7 +2308,7 @@ export function MyWorkPage() {
         )}
       >
         <div role="cell" className="min-w-0 px-3 py-1.5">
-          <div className="flex flex-wrap items-center gap-2">
+          <div className="flex min-w-0 items-center gap-2">
             {(needsWork || view === 'done') && (todo.status === 'open' || todo.status === 'done') ? (
               <TodoPriorityCheckbox
                 priority={todo.priority}
@@ -2330,7 +2330,7 @@ export function MyWorkPage() {
               type="button"
               data-testid="todo-title"
               className={cn(
-                'min-h-6 min-w-32 flex-1 truncate text-left text-sm text-foreground hover:underline focus-visible:underline focus-visible:outline-none',
+                'min-h-6 min-w-0 flex-1 truncate text-left text-sm text-foreground hover:underline focus-visible:underline focus-visible:outline-none',
                 todo.status === 'done' && 'text-subtle-foreground line-through',
               )}
               onClick={() => {
@@ -2353,13 +2353,13 @@ export function MyWorkPage() {
                   setTagFilter((current) => (current === tag ? '' : tag));
                   setSelected(null);
                 }}
-                className="h-auto rounded-full px-2 py-0.5 text-xs font-normal"
+                className="h-auto shrink-0 rounded-full px-2 py-0.5 text-xs font-normal"
               >
                 #{tag}
               </Button>
             ))}
             {todo.steps.total > 0 && (
-              <span className="text-xs text-subtle-foreground tabular-nums" aria-label={t('stepsDone', { done: String(todo.steps.done), total: String(todo.steps.total) })}>
+              <span className="shrink-0 text-xs text-subtle-foreground tabular-nums" aria-label={t('stepsDone', { done: String(todo.steps.done), total: String(todo.steps.total) })}>
                 {todo.steps.done}/{todo.steps.total}
               </span>
             )}
@@ -2371,11 +2371,11 @@ export function MyWorkPage() {
             )}
             <TodoRecurrenceBadge recurrence={todo.recurrence} />
             {needsWork && todo.status === 'open' && writer && (
-              <div className="flex flex-wrap items-center gap-1">
+              <div className="flex shrink-0 items-center gap-1">
                 <Button
                   type="button"
                   variant="outline"
-                  size="sm"
+                  size="xs"
                   className="max-md:min-h-11"
                   onClick={() => {
                     timeblockMutation.reset();
@@ -2396,7 +2396,7 @@ export function MyWorkPage() {
                   <Button
                     type="button"
                     variant="ghost"
-                    size="sm"
+                    size="xs"
                     className="max-md:min-h-11"
                     disabled={untimeblockMutation.isPending}
                     onClick={() => untimeblockMutation.mutate({ todoId: todo.id, revision: todo.revision, title: todo.title })}
@@ -2464,16 +2464,35 @@ export function MyWorkPage() {
             )}
           </div>
         </div>
-        <div role="cell" className="px-3 py-1.5 whitespace-nowrap">
-          {isEditingDue && writer && todo.status === 'open' ? (
-            <div className="flex items-center gap-1">
+        <div role="cell" className="relative px-3 py-1.5 whitespace-nowrap">
+          <div className="flex items-center gap-1">
+            {todo.dueOn ? <DueChip todo={todo} /> : <span className="text-xs text-subtle-foreground">{t('table.noDate')}</span>}
+            {writer && todo.status === 'open' && (
+              <Button
+                type="button"
+                variant="ghost"
+                size="icon-xs"
+                aria-label={t('dueOnFor', { title: todo.title })}
+                data-testid="todo-inline-due-trigger"
+                onClick={() => {
+                  setInlineDeadlineId(null);
+                  setInlineDueId(todo.id);
+                }}
+                className="text-muted-foreground opacity-70 hover:opacity-100 max-md:min-h-11 max-md:min-w-11"
+              >
+                <ProjectIcon name="calendar" className="size-3.5" />
+              </Button>
+            )}
+          </div>
+          {isEditingDue && writer && todo.status === 'open' && (
+            <div className="absolute top-1/2 right-2 z-20 flex -translate-y-1/2 items-center gap-1 rounded-md border border-border bg-popover p-1 shadow-md">
               <DateInput
                 value={todo.dueOn ?? ''}
                 onChange={(next) => {
                   quickUpdate.mutate({ todoId: todo.id, dueOn: next || null });
                 }}
                 aria-label={t('dueOnFor', { title: todo.title })}
-                className="w-28"
+                className="w-32"
               />
               <Button
                 type="button"
@@ -2486,31 +2505,34 @@ export function MyWorkPage() {
                 <ProjectIcon name="remove" className="size-3" />
               </Button>
             </div>
-          ) : (
-            <div className="flex items-center gap-1">
-              {todo.dueOn ? <DueChip todo={todo} /> : <span className="text-xs text-subtle-foreground">{t('table.noDate')}</span>}
-              {writer && todo.status === 'open' && (
-                <Button
-                  type="button"
-                  variant="ghost"
-                  size="icon-xs"
-                  aria-label={t('dueOnFor', { title: todo.title })}
-                  data-testid="todo-inline-due-trigger"
-                  onClick={() => {
-                    setInlineDeadlineId(null);
-                    setInlineDueId(todo.id);
-                  }}
-                  className="text-muted-foreground opacity-70 hover:opacity-100 max-md:min-h-11 max-md:min-w-11"
-                >
-                  <ProjectIcon name="calendar" className="size-3.5" />
-                </Button>
-              )}
-            </div>
           )}
         </div>
-        <div role="cell" className="hidden px-3 py-1.5 whitespace-nowrap sm:block">
-          {isEditingDeadline && writer && todo.status === 'open' ? (
-            <div className="flex items-center gap-1">
+        <div role="cell" className="relative hidden px-3 py-1.5 whitespace-nowrap sm:block">
+          <div className="flex items-center gap-1">
+            {todo.deadlineDate ? (
+              <DeadlineChip deadlineDate={todo.deadlineDate} today={today} />
+            ) : (
+              <span className="text-xs text-subtle-foreground">{t('table.noDate')}</span>
+            )}
+            {writer && todo.status === 'open' && (
+              <Button
+                type="button"
+                variant="ghost"
+                size="icon-xs"
+                aria-label={t('deadlineFor', { title: todo.title })}
+                data-testid="todo-inline-deadline-trigger"
+                onClick={() => {
+                  setInlineDueId(null);
+                  setInlineDeadlineId(todo.id);
+                }}
+                className="text-muted-foreground opacity-70 hover:opacity-100 max-md:min-h-11 max-md:min-w-11"
+              >
+                <ProjectIcon name="flag" className="size-3.5" />
+              </Button>
+            )}
+          </div>
+          {isEditingDeadline && writer && todo.status === 'open' && (
+            <div className="absolute top-1/2 right-2 z-20 flex -translate-y-1/2 items-center gap-1 rounded-md border border-border bg-popover p-1 shadow-md">
               <DateInput
                 value={todo.deadlineDate ?? ''}
                 onChange={(next) => {
@@ -2541,30 +2563,6 @@ export function MyWorkPage() {
               >
                 <ProjectIcon name="remove" className="size-3" />
               </Button>
-            </div>
-          ) : (
-            <div className="flex items-center gap-1">
-              {todo.deadlineDate ? (
-                <DeadlineChip deadlineDate={todo.deadlineDate} today={today} />
-              ) : (
-                <span className="text-xs text-subtle-foreground">{t('table.noDate')}</span>
-              )}
-              {writer && todo.status === 'open' && (
-                <Button
-                  type="button"
-                  variant="ghost"
-                  size="icon-xs"
-                  aria-label={t('deadlineFor', { title: todo.title })}
-                  data-testid="todo-inline-deadline-trigger"
-                  onClick={() => {
-                    setInlineDueId(null);
-                    setInlineDeadlineId(todo.id);
-                  }}
-                  className="text-muted-foreground opacity-70 hover:opacity-100 max-md:min-h-11 max-md:min-w-11"
-                >
-                  <ProjectIcon name="flag" className="size-3.5" />
-                </Button>
-              )}
             </div>
           )}
         </div>
@@ -2611,7 +2609,7 @@ export function MyWorkPage() {
                   }
                   reschedule.mutate({ todoIds: [todo.id], dueOn: value });
                 }}
-                className="min-w-0 flex-1 text-xs"
+                className="w-24 min-w-0 text-xs"
                 data-testid="todo-move-date-select"
               >
                 <NativeSelectOption value="">{t('upcoming.moveDatePlaceholder')}</NativeSelectOption>
@@ -2800,7 +2798,7 @@ export function MyWorkPage() {
   const showSplitCalendar = splitCalendarOpen && view !== 'calendar' && needsWork;
 
   return (
-    <div className="space-y-4 px-4 pb-6 md:px-6" data-testid="my-work-workspace">
+    <div className="space-y-3 px-4 pb-6 md:px-6" data-testid="my-work-workspace">
       <header
         data-testid="my-work-header"
         className="flex flex-wrap items-center justify-between gap-2 border-b border-border pb-3"
@@ -2891,7 +2889,7 @@ export function MyWorkPage() {
         triggerRef={vyTriggerRef}
         onClose={() => setVyOpen(false)}
       />
-      <div className="grid gap-4 md:grid-cols-[220px_minmax(0,1fr)] md:items-start">
+      <div className="grid gap-4 md:grid-cols-[176px_minmax(0,1fr)] md:items-start">
         <aside aria-label={t('listsTitle')} data-testid="my-work-lists-sidebar" className="space-y-2">
           <div className="flex items-center justify-between px-1">
             {/* Capitals kept: a one-word caption (#6147). */}
@@ -2976,7 +2974,7 @@ export function MyWorkPage() {
         </aside>
 
         <div className={cn('min-w-0', showSplitCalendar ? 'grid gap-4 xl:grid-cols-[minmax(0,1fr)_300px] xl:items-start' : '')}>
-        <div className="min-w-0 space-y-4">
+        <div className="min-w-0 space-y-3">
           {activeList && (
             <div className="flex flex-wrap items-center justify-between gap-2 border-b pb-2" data-testid="selected-list-header">
               <div className="flex min-w-0 items-center gap-2">
