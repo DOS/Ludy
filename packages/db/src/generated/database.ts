@@ -1842,9 +1842,9 @@ export interface FinanceHouseholdQttExpenseOverrideTable {
   tax_year: ColumnType<number, number, NotGranted>;
   entry_id: ColumnType<string, string, NotGranted>;
   line_no: ColumnType<number, number, NotGranted>;
-  decision: ColumnType<string, string, string>;
-  note: ColumnType<string | null, string | null | undefined, string | null>;
-  decided_by: ColumnType<string | null, string | null | undefined, string | null>;
+  decision: string;
+  note: string | null;
+  decided_by: string | null;
   decided_at: ColumnType<Date, Date | string | undefined, Date | string>;
   created_at: ColumnType<Date, Date | string | undefined, NotGranted>;
 }
