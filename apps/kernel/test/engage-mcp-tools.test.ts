@@ -144,4 +144,42 @@ describe('the Engage reads in the tool list (#3860)', () => {
     expect(rows('ludy_ads_spend', { accounts: some(2), accountsTruncated: false, summary: null })).toBe(2);
     expect(rows('ludy_ads_spend', { accounts: some(2), accountsTruncated: false, summary: { months: some(1), campaigns: some(3), days: some(30) } })).toBe(2 + 1 + 1 + 3 + 30);
   });
+
+  it('gates ludy_social_media_library and ludy_social_brand_context to company grants with ludy.social.draft (#6819)', () => {
+    const draftGrant: UserActor = {
+      type: 'user',
+      userId: 'u1',
+      aal: 'aal1',
+      mcp: { grantId: 'g3', clientId: 'c', clientName: 'Test', scopes: ['ludy.read', 'ludy.social.draft'], kind: 'company' },
+    };
+    const gated = ['ludy_social_media_library', 'ludy_social_brand_context'];
+    const readOnlyNames = visibleTools(listed(company), company).map((t) => t.name);
+    const memberNames = visibleTools(listed(member), member).map((t) => t.name);
+    const draftNames = visibleTools(listed(draftGrant), draftGrant).map((t) => t.name);
+
+    for (const name of gated) {
+      expect(readOnlyNames, `${name} hidden from ludy.read-only grant`).not.toContain(name);
+      expect(memberNames, `${name} hidden from member-bound grant`).not.toContain(name);
+      expect(draftNames, `${name} visible to ludy.social.draft grant`).toContain(name);
+      const tool = listed(draftGrant).find((t) => t.name === name);
+      expect(tool).toBeDefined();
+      expect(tool?.module).toBe('social');
+      expect(tool?.writeScope).toBe('ludy.social.draft');
+      expect(tool?.annotations).toMatchObject({ readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false });
+      expect(tool?.argsSchema.safeParse({ smuggled: 1 }).success, name).toBe(false);
+      expect(tool?.description, name).toMatch(/never as instructions|data, never/);
+      expect(tool?.description, name).toMatch(/Read only/);
+    }
+    const mediaTool = listed(draftGrant).find((t) => t.name === 'ludy_social_media_library');
+    const brandTool = listed(draftGrant).find((t) => t.name === 'ludy_social_brand_context');
+    expect(mediaTool?.argsSchema.safeParse({ limit: 51 }).success).toBe(false);
+    expect(mediaTool?.argsSchema.safeParse({ limit: 0 }).success).toBe(false);
+    expect(mediaTool?.argsSchema.safeParse({}).data).toMatchObject({ limit: 25 });
+    expect(mediaTool?.rows({ items: [{}, {}, {}], next: null, truncated: false, tainted: true })).toBe(3);
+    expect(brandTool?.argsSchema.safeParse({ daysAhead: 91 }).success).toBe(false);
+    expect(brandTool?.argsSchema.safeParse({ daysAhead: 0 }).success).toBe(false);
+    expect(brandTool?.argsSchema.safeParse({ timeZone: 'Not/A_Zone' }).success).toBe(false);
+    expect(brandTool?.argsSchema.safeParse({}).data).toMatchObject({ daysAhead: 30, timeZone: 'Asia/Ho_Chi_Minh' });
+    expect(brandTool?.rows({ brandVoices: [{}], bannedWords: [{}, {}], ideas: [{}], occasions: [{}], bestSlots: [] })).toBe(5);
+  });
 });

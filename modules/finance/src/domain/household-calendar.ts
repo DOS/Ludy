@@ -80,6 +80,8 @@ export interface CalendarInput {
 export interface CalendarAlert {
   kind: HouseholdAlertKind;
   quarter: number | null;
+  // The month (1 to 12) the running revenue first passed the threshold, for the two alerts about a threshold.
+  month: number | null;
   until: string | null;
 }
 
@@ -163,15 +165,19 @@ export function householdCalendar(input: CalendarInput): Calendar {
     add('finalization', String(year), date(year, 1, 1), date(year, 12, 31), date(year + 1, 3, 31), 'income_method_compulsory');
   }
   const alerts: CalendarAlert[] = [];
+  // The first month (1 to 12) the revenue to the month's end is over `limit`.
+  const monthOver = (limit: string) => running.findIndex((r) => over(r, limit)) + 1;
   if (input.noTax !== null && crossed) {
     const quarter = [1, 2, 3, 4].find((q) => over(running[q * 3 - 1]!, input.noTax));
-    alerts.push({ kind: 'passed_no_tax', quarter: quarter ?? null, until: null });
+    alerts.push({ kind: 'passed_no_tax', quarter: quarter ?? null, month: monthOver(input.noTax), until: null });
   }
-  if (input.method !== 'income' && over(revenueToDate, input.incomeMethod)) alerts.push({ kind: 'passed_income_method', quarter: null, until: null });
+  if (input.method !== 'income' && input.incomeMethod !== null && over(revenueToDate, input.incomeMethod)) {
+    alerts.push({ kind: 'passed_income_method', quarter: null, month: monthOver(input.incomeMethod), until: null });
+  }
   // The lock-in holds while the latest profile that names a method is on the income method, a group 1 profile in between included (profile_set refuses the way back to the percentage method the same way).
   if (input.incomeSince !== null) {
     const until = incomeMethodLockedUntil(input.incomeSince);
-    if (until >= input.today) alerts.push({ kind: 'income_method_locked', quarter: null, until });
+    if (until >= input.today) alerts.push({ kind: 'income_method_locked', quarter: null, month: null, until });
   }
   dues.sort((a, b) => (a.dueDate < b.dueDate ? -1 : a.dueDate > b.dueDate ? 1 : a.period < b.period ? -1 : 1));
   return { mode, revenueToDate, yearEnded, dues, alerts };
