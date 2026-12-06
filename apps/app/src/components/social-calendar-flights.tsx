@@ -12,6 +12,7 @@ import { buttonVariants } from '@ludy/ui/components/button';
 import { cn } from '@ludy/ui/lib/utils';
 import { useFormat } from '../i18n/provider.tsx';
 import { flightIsCoworkerDraft, flightIsPlan, type Flight } from '../lib/social-flights.ts';
+import { CoworkerAttribution, ProposalSurface } from './proposal-surface.tsx';
 
 export function FlightChip({ slug, flight }: { slug: string; flight: Flight }) {
   const t = useTranslations('social.calendarFlights');
@@ -45,18 +46,20 @@ function FlightRow({ slug, flight }: { slug: string; flight: Flight }) {
   const f = useFormat();
   const mine = flightIsCoworkerDraft(flight);
   return (
-    <li data-testid="day-flight" data-state={flight.state} className="space-y-1 rounded-lg border p-2.5">
+    <ProposalSurface as="li" proposed={mine} data-testid="day-flight" data-state={flight.state} className="space-y-1 rounded-lg p-2.5">
+      {/* The coworker's draft names who drafted it, as every AI surface does (DESIGN.md 5.6); it is a proposal until a person sends it. */}
+      {mine && <CoworkerAttribution coworker="marketing" showRole={false} source={t('state.aiDraftSource')} tag="ai" />}
       <div className="flex min-w-0 flex-wrap items-baseline gap-2">
         <Link to="/o/$slug/ads/campaigns" params={{ slug }} search={{ draft: flight.draftId }} className="min-w-0 flex-1 truncate text-sm text-foreground hover:underline">
           {flight.name}
         </Link>
-        <Badge variant={mine ? 'proposal' : flightIsPlan(flight.state) ? 'outline' : 'success'}>{mine ? t('state.aiDraft') : t(`state.${flight.state}`)}</Badge>
+        {!mine && <Badge variant={flightIsPlan(flight.state) ? 'outline' : 'success'}>{t(`state.${flight.state}`)}</Badge>}
       </div>
       <p className="text-xs text-muted-foreground">
         {t('period', { from: f.date(flight.startOn), to: f.date(flight.endOn) })}
         {flight.dailyBudget !== null && flight.currency !== null ? ` · ${t('budget', { amount: f.money(flight.dailyBudget, flight.currency) })}` : ''}
       </p>
-    </li>
+    </ProposalSurface>
   );
 }
 

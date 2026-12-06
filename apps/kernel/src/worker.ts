@@ -196,6 +196,7 @@ import { pruneAdsStateReads } from './ads-state-prune.ts';
 import { runAdsPause, type AdsPauseJob } from './ads-pause.ts';
 import { runAdsRevoke } from './ads-revoke.ts';
 import { ADS_DUE_PAGE, adsDue, pruneAdsRuns, runAdsSync, type AdsSyncJob } from './ads-sync.ts';
+import { runAdsAutoboostForOrg } from './ads-autoboost.ts';
 import { runEmailDomainChecks } from './email-domain-check.ts';
 import { HELD_SWEEP_MS, holdEvents, planHolds, releaseHeld, releaseHeldOfOrg, type SweepCursor } from './outbox-hold.ts';
 import { failUnaskable, runAdsCampaignDraft, sweepAdsCampaignRequests, type AdsCampaignDraftJob } from './ads-worker.ts';
@@ -2675,9 +2676,12 @@ export async function startWorker(deps: WorkerDeps): Promise<() => Promise<void>
       if ('sweep' in job.data) {
         // Every active ad account, a page of connections at a time by key.
         let after: { orgId: string; connectionId: string } | null = null;
+        // The orgs with an ad account, once each, for the automatic Boost rules below.
+        const boostOrgs = new Set<string>();
         for (;;) {
           const page = await adsDue(deps.workerDb, after);
           for (const row of page.filter((r) => Object.hasOwn(adPlatforms, r.provider))) {
+            boostOrgs.add(row.orgId);
             await boss.send(QUEUES.adsSync, { orgId: row.orgId, connectionId: row.connectionId } satisfies AdsSyncJob, {
               singletonKey: jobKey(row.orgId, QUEUES.adsSync, row.connectionId),
               retryLimit: ADS_SYNC_RETRY_LIMIT,
@@ -2688,6 +2692,16 @@ export async function startWorker(deps: WorkerDeps): Promise<() => Promise<void>
           const last = page.at(-1);
           if (!last || page.length < ADS_DUE_PAGE) break;
           after = { orgId: last.orgId, connectionId: last.connectionId };
+        }
+        // The automatic Boost rules (#6539): per org, the posts that did better than their Page's usual are offered to each rule that is on; every run is judged again by ads.autoboost.run_one
+        // under the org's lock. One org's failure never stops the others.
+        for (const orgId of boostOrgs) {
+          try {
+            const boosted = await runAdsAutoboostForOrg({ runtime: deps.runtime }, orgId);
+            if (boosted.rules > 0) console.log(`[ads-autoboost] ${orgId}: ${boosted.rules} rule(s), ${boosted.offered} post(s) offered, ${boosted.launched} launched, ${boosted.waiting} waiting for a person, ${boosted.skipped} skipped, ${boosted.failed} refused`);
+          } catch (error) {
+            console.warn(`[ads-autoboost] ${orgId}: the run failed (${error instanceof Error ? error.name : 'error'}); the next sweep asks again`);
+          }
         }
         // The runs older than 90 days.
         const pruned = await pruneAdsRuns(deps.workerDb, new Date());
