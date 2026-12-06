@@ -13,6 +13,7 @@ import {
   zLocalDate,
   zVatPeriod,
   zVatLedgerTie,
+  zVatOffsetCheck,
   zVatReport,
   zSalesNumberGaps,
   zInputVatCheckOutcome,
@@ -296,7 +297,7 @@ import {
 } from './finance-quarter-summary.ts';
 import { zCitEstimateExplanation, zCitYearInputSaved, zCitYearInputSet, zFinanceCitEstimate, zFinanceCitEstimateExplainAsk, zFinanceCitEstimateInput } from './finance-cit-estimate.ts';
 import { zCashVoucherPage, zCashVoucherPrintView, zOpenForeignInvoice, zVoucherCursor } from './cash-voucher.ts';
-import { zFixedAsset, zFixedAssetCreate, zFixedAssetEnd, zFixedAssetEndResult, zUnregisteredAssets } from './fixed-asset.ts';
+import { zFixedAsset, zFixedAssetCreate, zFixedAssetEnd, zFixedAssetEndResult, zFixedAssetOpeningCheck, zUnregisteredAssets } from './fixed-asset.ts';
 import { zCashFlowMethod, zStatementsHtkkCheck, zStatementsHtkkExport, zStatementsHtkkYear } from './statements-htkk.ts';
 import { zBookEntity } from './legal-entity.ts';
 import {
@@ -882,6 +883,8 @@ export const financeContractParts = {
     period: oc.input(z.object({ period: zVatPeriod, legalEntityId: zId.optional() })).output(zVatReport),
     // The working against the ledger's 133 and 3331 (#6766).
     ledgerTie: oc.input(z.object({ period: zVatPeriod, legalEntityId: zId.optional() })).output(zVatLedgerTie),
+    // What the period-end offset leaves on 133 beside the filed return's [43] (#6838).
+    offsetCheck: oc.input(z.object({ period: zVatPeriod, legalEntityId: zId.optional() })).output(zVatOffsetCheck),
     // explain (#3540; finance roles, read-only): the coworker's sentence naming each late sales invoice and its original period, from the working's own lists. AI off, spent or refused: `ai` says so
     // and the screen shows the template sentence built from the same lists. Nothing is declared or posted.
     explain: oc.input(zVatLateExplainAsk).output(zVatLateExplanation),
@@ -1059,6 +1062,9 @@ export const financeContractParts = {
     list: oc.input(zLegalEntityChoice.optional()).output(z.array(zFixedAsset)),
     // The purchase lines of the entity booked to 211, 213 or 242 that no register entry names (#6641): what to enter next, each with the line's cost and account. Every member reads it, as the register.
     unregistered: oc.input(zLegalEntityChoice.optional()).output(zUnregisteredAssets),
+    // The brought-forward depreciation of the register set against account 214 of the opening entry (#6792): the totals per account, where they differ and the assets registered against another opening date. null when
+    // the register has no brought-forward asset. Every member reads it; nothing is refused.
+    openingCheck: oc.input(zLegalEntityChoice.optional()).output(zFixedAssetOpeningCheck.nullable()),
     create: oc.input(zFixedAssetCreate.extend({ idempotencyKey: zId })).output(z.object({ assetId: zId })),
     end: oc.input(zFixedAssetEnd.extend({ idempotencyKey: zId })).output(zFixedAssetEndResult),
   },

@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // The VAT rate card of marketplace sales (#4303 S3a): what the lib offers and what a saved row looks like on the screen. The server checks every rule again; these pin only what the screen chooses to show.
 import { describe, expect, it } from 'vitest';
-import { currentSchedule, draftProblem, draftToRow, periodEndHint, rowInForce, showPercent, suggestedRows, suggestionOffered, SUGGESTED_SCHEDULE } from '../src/lib/marketplace-vat-rate.ts';
+import { REDUCED_RATE_PERIODS, reducedRateRunEnd } from '@ludy/l10n-vn';
+import { buildSuggestedSchedule, currentSchedule, draftProblem, draftToRow, periodEndHint, rowInForce, showPercent, suggestedRows, suggestionOffered, SUGGESTED_SCHEDULE } from '../src/lib/marketplace-vat-rate.ts';
 
 const row = (effectiveFrom: string, vatPercent: string | null) => ({ effectiveFrom, method: vatPercent === null ? ('none' as const) : ('deduction' as const), vatPercent });
 
@@ -14,6 +15,19 @@ describe('marketplace VAT rate lib', () => {
     expect(suggestedRows([], 'none')).toEqual([{ effectiveFrom: '2026-01-01', method: 'none', vatPercent: null }]);
     expect(suggestedRows([row('2026-01-01', '8')], 'deduction')).toEqual([]);
     expect(SUGGESTED_SCHEDULE.map((r) => `${r.effectiveFrom}:${r.vatPercent}`)).toEqual(['2026-01-01:8', '2027-01-01:10']);
+  });
+
+  it('reads the end of the reduced rate from the one table, so no date of the law is written in the app (#6640)', () => {
+    const dayAfter = (date: string) => new Date(Date.parse(`${date}T00:00:00Z`) + 86_400_000).toISOString().slice(0, 10);
+    // The second row of the suggestion is the day after the end of the run of periods that covers its first day: the table's last period today.
+    expect(SUGGESTED_SCHEDULE[1]?.effectiveFrom).toBe(dayAfter(reducedRateRunEnd(SUGGESTED_SCHEDULE[0]?.effectiveFrom ?? '') ?? ''));
+    // Today the run is the table's last period (the table ends 2026-12-31); when a law change adds a row, this test and the pinned schedule above are updated with it.
+    expect(REDUCED_RATE_PERIODS.at(-1)?.to).toBe('2026-12-31');
+    // A period added to the table (an extension) moves the second row; nothing in the app changes.
+    expect(buildSuggestedSchedule('2026-01-01', '2027-06-30').map((r) => `${r.effectiveFrom}:${r.vatPercent}`)).toEqual(['2026-01-01:8', '2027-07-01:10']);
+    expect(buildSuggestedSchedule('2026-01-01', '2026-12-31').map((r) => `${r.effectiveFrom}:${r.vatPercent}`)).toEqual(['2026-01-01:8', '2027-01-01:10']);
+    // The reduced rate does not apply on the first day: 10% from it, no 8% row.
+    expect(buildSuggestedSchedule('2030-01-01', null).map((r) => `${r.effectiveFrom}:${r.vatPercent}`)).toEqual(['2030-01-01:10']);
   });
 
   it('finds the row in force on a date: the greatest date that has begun, the latest entry of that date', () => {

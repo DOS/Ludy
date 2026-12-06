@@ -12,6 +12,7 @@ import { catalog } from '../src/i18n/runtime.ts';
 
 const client = vi.hoisted(() => ({ current: null as unknown as import('@tanstack/react-query').QueryClient }));
 const modules = vi.hoisted(() => ({ installed: ['ads', 'social'] as string[] }));
+const config = vi.hoisted(() => ({ aiEnabled: true }));
 
 vi.mock('@tanstack/react-router', async (importOriginal) => {
   const { createElement } = await import('react');
@@ -21,6 +22,7 @@ vi.mock('@tanstack/react-router', async (importOriginal) => {
       createElement('a', { href: to.replace(/\$(\w+)/g, (_match, name: string) => params?.[name] ?? '') + (search ? `?draft=${search.draft}` : '') }, children),
   };
 });
+vi.mock('../src/lib/auth.ts', () => ({ getConfig: () => config }));
 vi.mock('../src/lib/org-modules.ts', async (importOriginal) => ({ ...(await importOriginal<object>()), installedModules: () => modules.installed }));
 vi.mock('../src/lib/api.ts', async () => {
   const { QueryClient: QC } = await import('@tanstack/react-query');
@@ -39,7 +41,7 @@ vi.mock('../src/lib/api.ts', async () => {
   return { orpc: node([]), queryClient: client.current, errorMessage: (e: unknown) => String(e), isStepUpRequired: () => false, client: {} };
 });
 
-const { BoostCard } = await import('../src/components/ads-boost.tsx');
+const { BoostCard, BoostSuggestions } = await import('../src/components/ads-boost.tsx');
 
 function render(node: ReactNode, locale: 'en' | 'vi' = 'en'): string {
   return renderToStaticMarkup(
@@ -166,5 +168,39 @@ describe('the boost card on a published post', () => {
     expect(card()).toContain('Created, starts on its first day');
     seed('owner', options(), [boost('launching', { step: 'ad_set' })]);
     expect(card()).toContain('Being created at the ad platform');
+  });
+});
+
+// The posts the coworker suggests (DESIGN.md 5.6, #6747): the shared header names the marketing coworker with AI on, and with AI off the same list keeps a plain heading.
+describe('the boost suggestions on the Campaigns screen', () => {
+  const suggestions = (locale: 'en' | 'vi' = 'en') => {
+    client.current.clear();
+    client.current.setQueryData(['me', 'get'], { orgs: [{ slug: 'acme', role: 'owner' }] });
+    client.current.setQueryData(['ads', 'boostOptions'], options());
+    client.current.setQueryData(['social', 'posts', 'list', { stage: 'done', limit: 30 }], []);
+    client.current.setQueryData(['social', 'metrics', 'summary', { days: 14 }], []);
+    return render(<BoostSuggestions slug="acme" />, locale);
+  };
+
+  it('names the coworker through the shared attribution header, as a labelled region', () => {
+    modules.installed = ['ads', 'social'];
+    config.aiEnabled = true;
+    const html = suggestions();
+    expect(html).toContain('data-testid="boost-suggestions"');
+    expect(html).toContain('data-testid="coworker-attribution"');
+    expect(html).toMatch(/text-xs font-medium text-foreground[^>]*>Uy</);
+    expect(html).toContain('<h2');
+    expect(html).toContain('aria-label="Posts suggested for boosting"');
+    expect(suggestions('vi')).toContain('Bài được gợi ý nên đẩy');
+  });
+
+  it('keeps the list with AI off, under a plain heading that names no coworker', () => {
+    modules.installed = ['ads', 'social'];
+    config.aiEnabled = false;
+    const html = suggestions();
+    config.aiEnabled = true;
+    expect(html).toContain('data-testid="boost-suggestions"');
+    expect(html).toContain('Posts worth boosting');
+    expect(html).not.toContain('data-testid="coworker-attribution"');
   });
 });

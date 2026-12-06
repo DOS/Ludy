@@ -256,46 +256,118 @@ suite('the yearly rule of the household tax (#3710 slice 3)', () => {
       expect(book.yearToDate.payable).toMatchObject({ pitBefore: '45000000', pitCut: '0', pit: '45000000' });
     });
 
-    it('asks a household of several trades which trade takes the deduction, holds the PIT back until it is given, and never picks one', async () => {
+    it('allocates the deduction optimally by default (highest PIT rate first) and accepts custom allocations across trades (#6783)', async () => {
       const o = await org();
       await setProfile(o, { vatCutEligible: 'yes' });
       const shirt = await item(o, 'AO', 'goods');
       const repair = await item(o, 'SUA', 'services');
       await entry(o, '2026-09-05', 'Bán hàng và sửa chữa', [['111', 2 * BILLION, 0], ['511', 0, 2 * BILLION]], { sale: [{ amount: 0.8 * BILLION, item: shirt }, { amount: 1.2 * BILLION, item: repair }] });
-      const asked = await s2a(o, '2026-09');
-      expect(asked.yearToDate).toMatchObject({ crossed: true, deductionNeeded: true, deductionTrade: null, payable: null });
-      // Goods have less than the threshold in the year, so they cannot take it: still asked.
-      expect((await query<HouseholdS2a>(o, 'finance.household.s2a', { legalEntityId: o.household, period: '2026-09', deductionTrade: 'goods' })).yearToDate).toMatchObject({ deductionNeeded: true, payable: null });
-      // Services take it: VAT goods 8 000 000 and services 60 000 000, less the cut (1 600 000 and 12 000 000); PIT goods 4 000 000 and services (1.2bn - 1bn) x 2% = 4 000 000, less 30%.
-      const picked = await query<HouseholdS2a>(o, 'finance.household.s2a', { legalEntityId: o.household, period: '2026-09', deductionTrade: 'services' });
-      expect(picked.yearToDate).toMatchObject({ deductionNeeded: false, deductionTrade: 'services' });
-      expect(picked.yearToDate.payable).toEqual({ vatBefore: '68000000', vatCut: '13600000', vat: '54400000', pitBefore: '8000000', pitCut: '2400000', pit: '5600000' });
+      // Default optimal allocation: services (2% PIT > 0.5%) takes the full 1 billion VND automatically, zero setup.
+      const auto = await s2a(o, '2026-09');
+      expect(auto.yearToDate).toMatchObject({
+        crossed: true,
+        deductionNeeded: false,
+        deductionShort: false,
+        deductionTrade: 'services',
+        deductionMode: 'default',
+        deductionAllocation: [{ trade: 'services', amount: '1000000000' }],
+      });
+      expect(auto.yearToDate.payable).toEqual({ vatBefore: '68000000', vatCut: '13600000', vat: '54400000', pitBefore: '8000000', pitCut: '2400000', pit: '5600000' });
+      // Custom per-trade allocation: goods 600M + services 400M -> PIT = goods (200M x 0.5% = 1M) + services (800M x 2% = 16M) = 17M, less 30% cut = 11.9M.
+      const custom = await query<HouseholdS2a>(o, 'finance.household.s2a', {
+        legalEntityId: o.household,
+        period: '2026-09',
+        deductionAllocation: [
+          { trade: 'goods', amount: '600000000' },
+          { trade: 'services', amount: '400000000' },
+        ],
+      });
+      expect(custom.yearToDate).toMatchObject({
+        deductionNeeded: false,
+        deductionTrade: null,
+        deductionMode: 'custom',
+        deductionAllocation: [
+          { trade: 'goods', amount: '600000000' },
+          { trade: 'services', amount: '400000000' },
+        ],
+        payable: { vatBefore: '68000000', vatCut: '13600000', vat: '54400000', pitBefore: '17000000', pitCut: '5100000', pit: '11900000' },
+      });
+      // Legacy deductionTrade: 'goods' (800M < 1B) puts 800M on goods and flows remaining 200M to services -> PIT = 0 + (1B x 2%) 20M, less 30% = 14M.
+      const legacy = await query<HouseholdS2a>(o, 'finance.household.s2a', { legalEntityId: o.household, period: '2026-09', deductionTrade: 'goods' });
+      expect(legacy.yearToDate).toMatchObject({
+        deductionNeeded: false,
+        deductionTrade: null,
+        deductionMode: 'custom',
+        deductionAllocation: [
+          { trade: 'goods', amount: '800000000' },
+          { trade: 'services', amount: '200000000' },
+        ],
+        payable: { pitBefore: '20000000', pitCut: '6000000', pit: '14000000' },
+      });
     });
 
-    it('does not ask for a pick when no single trade reaches the threshold: the PIT is held back for the accountant, the research giving no rule for the rest of the deduction', async () => {
+    it('shares the 1 billion VND deduction across trades when no single trade reaches 1 billion (700M + 600M, #6783)', async () => {
       const o = await org();
       await setProfile(o);
       const shirt = await item(o, 'AO', 'goods');
       const repair = await item(o, 'SUA', 'services');
-      // Goods 600 million and services 700 million: 1.3 billion in all, but neither trade has the 1 billion the deduction takes.
+      // Goods 600 million (0.5% PIT) and services 700 million (2% PIT): 1.3 billion total.
       await entry(o, '2026-09-05', 'Bán hàng và sửa chữa', [['111', 1.3 * BILLION, 0], ['511', 0, 1.3 * BILLION]], { sale: [{ amount: 0.6 * BILLION, item: shirt }, { amount: 0.7 * BILLION, item: repair }] });
+      // Default optimal: services takes 700M, goods takes 300M -> PIT = goods (300M x 0.5%) = 1 500 000, less 30% cut (450 000) = 1 050 000.
       const book = await s2a(o, '2026-09');
-      expect(book.yearToDate).toMatchObject({ crossed: true, deductionNeeded: false, deductionShort: true, deductionTrade: null, payable: null });
-      // A pick changes nothing.
-      const picked = await query<HouseholdS2a>(o, 'finance.household.s2a', { legalEntityId: o.household, period: '2026-09', deductionTrade: 'services' });
-      expect(picked.yearToDate).toMatchObject({ deductionNeeded: false, deductionShort: true, payable: null });
+      expect(book.yearToDate).toMatchObject({
+        crossed: true,
+        deductionNeeded: false,
+        deductionShort: false,
+        deductionTrade: null,
+        deductionMode: 'default',
+        deductionAllocation: [
+          { trade: 'services', amount: '700000000' },
+          { trade: 'goods', amount: '300000000' },
+        ],
+        payable: { vatBefore: '41000000', vatCut: '0', vat: '41000000', pitBefore: '1500000', pitCut: '450000', pit: '1050000' },
+      });
+      // Rejects custom allocations exceeding trade revenue, exceeding threshold, negative, or outside profile trades.
+      await expect(
+        query<HouseholdS2a>(o, 'finance.household.s2a', { legalEntityId: o.household, period: '2026-09', deductionAllocation: [{ trade: 'goods', amount: '600000001' }] }),
+      ).rejects.toMatchObject({ code: 'HOUSEHOLD_DEDUCTION_INVALID' });
+      await expect(
+        query<HouseholdS2a>(o, 'finance.household.s2a', {
+          legalEntityId: o.household,
+          period: '2026-09',
+          deductionAllocation: [
+            { trade: 'goods', amount: '500000000' },
+            { trade: 'services', amount: '500000001' },
+          ],
+        }),
+      ).rejects.toMatchObject({ code: 'HOUSEHOLD_DEDUCTION_INVALID' });
+      await expect(
+        query<HouseholdS2a>(o, 'finance.household.s2a', { legalEntityId: o.household, period: '2026-09', deductionAllocation: [{ trade: 'goods', amount: '-1' }] }),
+      ).rejects.toMatchObject({ code: 'HOUSEHOLD_DEDUCTION_INVALID' });
+      await expect(
+        query<HouseholdS2a>(o, 'finance.household.s2a', { legalEntityId: o.household, period: '2026-09', deductionAllocation: [{ trade: 'catering', amount: '100000000' }] }),
+      ).rejects.toMatchObject({ code: 'HOUSEHOLD_DEDUCTION_INVALID' });
     });
 
-    it('holds the period back as short when the side before it could not be worked out, though the pick is usable at its end', async () => {
+    it('computes the period tax cleanly when the earlier part of the year had no single trade reaching 1 billion (#6783)', async () => {
       const o = await org();
       await setProfile(o);
       const shirt = await item(o, 'AO', 'goods');
       const repair = await item(o, 'SUA', 'services');
-      // By the end of June: goods 500 million and services 600 million (1.1 billion, no trade reaching the threshold). In September services reach 1.5 billion.
+      // By the end of August: goods 500M + services 600M (1.1B) -> before deduction: services 600M, goods 400M -> before PIT = 100M x 0.5% = 500 000, cut 150 000, net 350 000.
+      // In September: +900M services -> YTD goods 500M + services 1.5B (2.0B) -> end deduction: services 1B -> end PIT = 2.5M + 10M = 12.5M, cut 3.75M, net 8.75M.
+      // Period PIT before cut = 12.5M - 0.5M = 12M, cut = 3.6M, net = 8.4M.
       await entry(o, '2026-02-10', 'Quý một', [['111', 1.1 * BILLION, 0], ['511', 0, 1.1 * BILLION]], { sale: [{ amount: 0.5 * BILLION, item: shirt }, { amount: 0.6 * BILLION, item: repair }] });
       await entry(o, '2026-09-10', 'Quý ba', [['111', 0.9 * BILLION, 0], ['511', 0, 0.9 * BILLION]], { sale: [{ amount: 0.9 * BILLION, item: repair }] });
       const book = await query<HouseholdS2a>(o, 'finance.household.s2a', { legalEntityId: o.household, period: '2026-09', deductionTrade: 'services' });
-      expect(book.yearToDate).toMatchObject({ revenueToDate: '2000000000', revenueBefore: '1100000000', deductionNeeded: false, deductionShort: true, payable: null });
+      expect(book.yearToDate).toMatchObject({
+        revenueToDate: '2000000000',
+        revenueBefore: '1100000000',
+        deductionNeeded: false,
+        deductionShort: false,
+        deductionTrade: 'services',
+        payable: { pitBefore: '12000000', pitCut: '3600000', pit: '8400000' },
+      });
     });
 
     it('holds the tax back while revenue has no trade yet, but still says the threshold is crossed', async () => {
@@ -365,31 +437,77 @@ suite('the yearly rule of the household tax (#3710 slice 3)', () => {
       expect(q3.due).toBe('10600000');
     });
 
-    it('asks a household of several trades for the split of the year before the quarter and for the deduction trade, and holds the tax back until they are given', async () => {
+    it('defaults the 01/CNKD deduction allocation optimally across trades and supports custom per-trade allocation (#6783)', async () => {
       const o = await org();
       await setProfile(o, { vatCutEligible: 'yes' });
       await revenue(o, '2026-02-10', 0.6 * BILLION);
       await revenue(o, '2026-08-12', 1.4 * BILLION);
       const quarter = [{ trade: 'services', revenue: String(1.4 * BILLION) }];
       const before = [{ trade: 'goods', revenue: String(0.6 * BILLION) }];
-      // Everything given: goods 600m and services 1.4bn. VAT goods 6 000 000 and services 70 000 000, less the cut (1 200 000 and 14 000 000); PIT goods 3 000 000 and services (1.4bn - 1bn) x 2% = 8 000 000, less 30%.
-      const full = await cnkd(o, 3, { split: quarter, splitBefore: before, deductionTrade: 'services' });
-      expect(full.yearToDate.payable).toEqual({ vatBefore: '76000000', vatCut: '15200000', vat: '60800000', pitBefore: '11000000', pitCut: '3300000', pit: '7700000' });
+      // Without specifying deductionTrade or deductionAllocation: optimal default puts all 1B on services (2% > 0.5%)!
+      // VAT goods 6M + services 70M = 76M, less 20% = 60.8M; PIT goods 3M + services (400M x 2%) 8M = 11M, less 30% = 7.7M.
+      const auto = await cnkd(o, 3, { split: quarter, splitBefore: before });
+      expect(auto.yearToDate).toMatchObject({
+        deductionNeeded: false,
+        deductionTrade: 'services',
+        deductionMode: 'default',
+        deductionAllocation: [{ trade: 'services', amount: '1000000000' }],
+        payable: { vatBefore: '76000000', vatCut: '15200000', vat: '60800000', pitBefore: '11000000', pitCut: '3300000', pit: '7700000' },
+      });
       // VAT 60 800 000 plus PIT before Decree 398 cut 11 000 000 = 71 800 000 (the 3 300 000 cut is not netted into 01/CNKD due).
-      expect(full.exempt).toBe('0');
-      expect(full.due).toBe('71800000');
-      // No pick: the PIT is held back, and so is the amount due; the Excel ask is refused.
-      const asked = await cnkd(o, 3, { split: quarter, splitBefore: before });
-      expect(asked.yearToDate).toMatchObject({ deductionNeeded: true, payable: null });
-      expect(asked.due).toBeNull();
-      await expect(cnkd(o, 3, { split: quarter, splitBefore: before, forExport: true })).rejects.toMatchObject({ code: 'HOUSEHOLD_SPLIT_INVALID' });
-      // The revenue before the quarter not given a trade holds the tax back.
+      expect(auto.exempt).toBe('0');
+      expect(auto.due).toBe('71800000');
+      // Custom split: goods 600M + services 400M -> PIT = goods 0 + services (1B x 2%) = 20M -> due = 60.8M + 20M = 80.8M.
+      const custom = await cnkd(o, 3, {
+        split: quarter,
+        splitBefore: before,
+        deductionAllocation: [
+          { trade: 'goods', amount: '600000000' },
+          { trade: 'services', amount: '400000000' },
+        ],
+      });
+      expect(custom.yearToDate).toMatchObject({
+        deductionMode: 'custom',
+        deductionTrade: null,
+        deductionAllocation: [
+          { trade: 'goods', amount: '600000000' },
+          { trade: 'services', amount: '400000000' },
+        ],
+      });
+      expect(custom.due).toBe('80800000');
+      // The revenue before the quarter not given a trade still holds the tax back.
       const missing = await cnkd(o, 3, { split: quarter, deductionTrade: 'services' });
       expect(missing.yearToDate.payable).toBeNull();
+      expect(missing.yearToDate.deductionAllocation).toEqual([]);
       expect(missing.due).toBeNull();
+      await expect(cnkd(o, 3, { split: quarter, forExport: true })).rejects.toMatchObject({ code: 'HOUSEHOLD_SPLIT_INVALID' });
       // The year's totals are the ledger's whatever the household has split: the revenue before the quarter shows even with no split (the screen needs it to ask for one), and the threshold is judged on it.
       expect(missing.yearToDate).toMatchObject({ revenueBefore: '600000000', revenueToDate: '2000000000', crossed: true });
       expect((await cnkd(o, 3, { split: quarter })).yearToDate).toMatchObject({ revenueBefore: '600000000', revenueToDate: '2000000000', crossed: true, payable: null });
+    });
+
+    it('shares the 1 billion VND deduction across 700M + 600M trades on 01/CNKD with zero setup (#6783)', async () => {
+      const o = await org();
+      await setProfile(o);
+      await revenue(o, '2026-08-12', 1.3 * BILLION);
+      const quarter = [
+        { trade: 'goods', revenue: String(0.6 * BILLION) },
+        { trade: 'services', revenue: String(0.7 * BILLION) },
+      ];
+      const w = await cnkd(o, 3, { split: quarter, forExport: true });
+      expect(w.yearToDate).toMatchObject({
+        crossed: true,
+        deductionNeeded: false,
+        deductionShort: false,
+        deductionMode: 'default',
+        deductionAllocation: [
+          { trade: 'services', amount: '700000000' },
+          { trade: 'goods', amount: '300000000' },
+        ],
+        payable: { vatBefore: '41000000', vatCut: '0', vat: '41000000', pitBefore: '1500000', pitCut: '450000', pit: '1050000' },
+      });
+      // VAT 41M + PIT before Decree 398 cut 1.5M = 42.5M.
+      expect(w.due).toBe('42500000');
     });
 
     it('holds the tax back, and says so, when net returns or an earlier profile with other trades leave revenue that no split can place', async () => {

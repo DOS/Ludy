@@ -3,6 +3,7 @@
 // - finance.fixed_asset.end (R1, audited): stops a schedule early (disposed of, written off); the month named still counts. A fixed asset ended as disposed or written off also gets a disposal voucher proposal
 //   (#6711): Dr 214x what was posted, Dr 811 what is left, Cr 211x or 213x at cost, through kernel.proposal.request; a person approves it, nothing posts here.
 // - finance.fixed_assets.list: the register with what was posted and what is left.
+// - finance.fixed_assets.opening_check (fixed-asset-opening-check.ts): the brought-forward depreciation against account 214 of the opening entry (#6792).
 // - finance.fixed_assets.unregistered: the purchase lines in force booked to 211, 213 or 242 that no register entry names (#6641; the lines of a replacement that an earlier entry covers are not asked for, and the lines of an adjustment invoice are marked, #6654), so a person can enter them; a read, nothing is created.
 // - finance.depreciation.prepare: a user names a month through kernel.proposal.request; this reads the register and
 //   builds one general journal voucher dated the month's last day, Dr expense / Cr 214x (fixed assets) or 242
@@ -42,6 +43,7 @@ import { journalVoucherTitle, journalVoucherTotal } from './domain/journal-vouch
 import { canonical } from './domain/money.ts';
 import { liveDepreciationLine } from './depreciation-live.ts';
 import { postJournalVoucher } from './journal-voucher.ts';
+import { fixedAssetOpeningCheckQuery } from './fixed-asset-opening-check.ts';
 import { openingEntryDate } from './opening-balance.ts';
 import { resolveLegalEntity } from './legal-entity.ts';
 import { dateLabel, periodLockedThrough } from './period-lock.ts';
@@ -654,4 +656,4 @@ export const exportFixedAssets = defineCommand({
 });
 
 export const fixedAssetCommands = [createFixedAsset, endFixedAsset, prepareDepreciation, recordDepreciation, exportFixedAssets];
-export const fixedAssetQueries = [fixedAssetsQuery, unregisteredAssetsQuery];
+export const fixedAssetQueries = [fixedAssetsQuery, unregisteredAssetsQuery, fixedAssetOpeningCheckQuery];
