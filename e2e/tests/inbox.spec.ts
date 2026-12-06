@@ -125,9 +125,9 @@ test('sign up, upload an e-invoice, approve it, then find it in the lists, the e
     const vendor = page.getByRole('row').filter({ hasText: SELLER });
     await expect(vendor).toHaveCount(1);
     // The fifth cell is the vendor's default account (#319): for an owner, a picker on the account approving set. The
-    // last one opens the edit form (#887), the bank accounts (#3113) and the vendor's notes (#1671).
+    // last one opens balance confirmation (#6815), the edit form (#887), the bank accounts (#3113) and the vendor's notes (#1671).
     // Under the name, the contact the invoice gave: the seller's email.
-    await expect(vendor.getByRole('cell')).toHaveText([`${SELLER}hoadon@example.com`, SELLER_TAX_CODE, /Hà Nội/, '1', /6422 · Chi phí quản lý doanh nghiệp/, 'SửaNgân hàngGhi chú']);
+    await expect(vendor.getByRole('cell')).toHaveText([`${SELLER}hoadon@example.com`, SELLER_TAX_CODE, /Hà Nội/, '1', /6422 · Chi phí quản lý doanh nghiệp/, 'Đối chiếu công nợSửaNgân hàngGhi chú']);
     await expect(vendor.getByRole('combobox', { name: `Tài khoản mặc định của ${SELLER}` })).toHaveValue('6422');
 
     // A member of the team adds the vendor's phone (#887); the tax code from the invoice stays locked.
@@ -237,7 +237,7 @@ test('sign up, upload an e-invoice, approve it, then find it in the lists, the e
     // Payables per vendor.
     await page.getByRole('tab', { name: 'Công nợ' }).click();
     const vendor = page.getByRole('row').filter({ hasText: SELLER });
-    await expect(vendor.getByRole('cell')).toHaveText([SELLER_TAX_CODE, SELLER, /^0/, /^1\.980\.000/, /^0/, /^1\.980\.000/]);
+    await expect(vendor.getByRole('cell')).toHaveText([SELLER_TAX_CODE, SELLER, /^0/, /^1\.980\.000/, /^0/, /^1\.980\.000/, 'Đối chiếu công nợ']);
 
     const download = page.waitForEvent('download');
     await page.getByRole('button', { name: 'Xuất Excel' }).click();
