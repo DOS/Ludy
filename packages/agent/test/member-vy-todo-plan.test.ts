@@ -2,13 +2,21 @@
 // Agent-level checks for Vy free-window timeblock slot proposals in member-vy/todo-plan.ts (#6751).
 import { describe, expect, it } from 'vitest';
 import {
+  bindPorts,
   buildTodoPlanSubjectJson,
   checkTodoPlan,
+  noKnowledge,
   planTodosForToday,
+  type MemoryPort,
   type TodoPlanFreeWindow,
   type TodoPlanInputItem,
-  type TodoPlanPorts,
-} from '../src/member-vy/todo-plan.ts';
+} from '../src/member-vy/index.ts';
+
+const noopMemory: MemoryPort = {
+  read: async () => [],
+  write: async () => ({ id: 'm-1' }),
+  forget: async () => {},
+};
 
 const TODAY = '2026-11-18';
 
@@ -135,31 +143,37 @@ describe('Vy free-slot timeblock validation (#6751)', () => {
   });
 
   it('forwards freeWindows into the model prompt and preserves valid slot through planTodosForToday', async () => {
-    let seenPrompt = '';
-    const ports: TodoPlanPorts = {
-      complete: async ({ prompt }) => {
-        seenPrompt = prompt;
-        return {
-          text: JSON.stringify({
-            focus: [
-              {
-                todoId: '22222222-2222-4222-8222-222222222222',
-                reason: 'Khớp khung giờ trống chiều',
-                proposedTime: '14:00',
-                proposedDurationMinutes: 30,
-              },
-            ],
-            reschedules: [],
-          }),
-          tokens: 150,
-          model: 'test-model',
-        };
+    let seenPrompt: { system: string; user: string } | undefined;
+    const ports = bindPorts(
+      { orgId: 'org-1', memberUserId: 'user-1' },
+      {
+        model: {
+          generate: async (_who, prompt) => {
+            seenPrompt = prompt;
+            return {
+              text: JSON.stringify({
+                focus: [
+                  {
+                    todoId: '22222222-2222-4222-8222-222222222222',
+                    reason: 'Khớp khung giờ trống chiều',
+                    proposedTime: '14:00',
+                    proposedDurationMinutes: 30,
+                  },
+                ],
+                reschedules: [],
+              }),
+              usage: { inputTokens: 100, outputTokens: 50 },
+            };
+          },
+        },
+        memory: noopMemory,
+        knowledge: noKnowledge,
       },
-    };
+    );
 
     const plan = await planTodosForToday({ todos: TODOS, today: TODAY, language: 'vi', freeWindows: WINDOWS }, ports);
-    expect(seenPrompt).toContain('08:00-09:30');
-    expect(seenPrompt).toContain('14:00-16:00');
+    expect(seenPrompt?.user).toContain('08:00-09:30');
+    expect(seenPrompt?.user).toContain('14:00-16:00');
     expect(buildTodoPlanSubjectJson(TODOS)).toContain('"durationMinutes":30');
     expect(plan.focus).toEqual([
       {

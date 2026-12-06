@@ -2800,6 +2800,9 @@ export function MyWorkPage() {
           )}
           {act.error && <ErrorText>{errorMessage(act.error)}</ErrorText>}
           {reschedule.error && <ErrorText>{errorMessage(reschedule.error)}</ErrorText>}
+          {!timeblockPrompt && (timeblockMutation.error || untimeblockMutation.error) && (
+            <ErrorText>{errorMessage(timeblockMutation.error ?? untimeblockMutation.error)}</ErrorText>
+          )}
           <p className="text-xs text-subtle-foreground">{t('shortcuts')}</p>
         </div>
       </div>

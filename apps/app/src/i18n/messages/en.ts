@@ -23401,6 +23401,7 @@ export const en = {
       WORKING_HOURS_EMPTY: 'Choose at least one working window.',
       CALENDAR_EVENT_NOT_FOUND: 'This event is not on your calendar.',
       CALENDAR_EVENT_IS_BOOKING: 'This is a client booking; cancel it from Appointments.',
+      CALENDAR_EVENT_IS_TODO: 'This is a personal to-do timeblock; clear it from My Work.',
       CALENDAR_EVENT_IS_EXTERNAL: 'This is busy time from an outside calendar; disconnect that calendar if you do not want it used',
       CALENDAR_NOT_ACTIVE: 'This calendar is no longer active, connect it again',
       CALENDAR_NOT_FOUND: 'This connected calendar was not found',
@@ -28118,6 +28119,8 @@ export const en = {
         reorder: 'Reorder your to-dos',
         reschedule: 'Reschedule one or more of your to-dos',
         restore: 'Restore one of your to-dos',
+        timeblock: 'Schedule a personal to-do timeblock on the calendar',
+        untimeblock: 'Clear a personal to-do timeblock from the calendar',
         update: 'Edit one of your to-dos',
       },
       todo_list: {

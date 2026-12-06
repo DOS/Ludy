@@ -23405,6 +23405,7 @@ export const vi = {
       WORKING_HOURS_EMPTY: 'Hãy chọn ít nhất một khung giờ làm việc',
       CALENDAR_EVENT_NOT_FOUND: 'Không tìm thấy sự kiện này trên lịch của bạn',
       CALENDAR_EVENT_IS_BOOKING: 'Đây là lịch hẹn của khách; hãy hủy từ mục Lịch hẹn',
+      CALENDAR_EVENT_IS_TODO: 'Đây là khung giờ việc cá nhân; hãy bỏ khung giờ từ Việc của tôi',
       CALENDAR_EVENT_IS_EXTERNAL: 'Đây là giờ bận từ lịch bên ngoài; hãy ngắt kết nối lịch đó nếu không muốn dùng',
       CALENDAR_NOT_ACTIVE: 'Lịch này không còn hoạt động, hãy kết nối lại',
       CALENDAR_NOT_FOUND: 'Không tìm thấy lịch đã kết nối này',
@@ -28122,6 +28123,8 @@ export const vi = {
         reorder: 'Sắp xếp lại việc của mình',
         reschedule: 'Đổi hạn một hoặc nhiều việc của mình',
         restore: 'Khôi phục việc của mình',
+        timeblock: 'Xếp khung giờ trên lịch cho việc của mình',
+        untimeblock: 'Bỏ khung giờ trên lịch khỏi việc của mình',
         update: 'Sửa việc của mình',
       },
       todo_list: {
