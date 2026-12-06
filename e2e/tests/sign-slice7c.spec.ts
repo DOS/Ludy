@@ -444,11 +444,12 @@ test.describe('eSign Slice 7c E2E', () => {
       await mobilePage.getByTestId('ceremony-submit-btn').click();
       await expect(mobilePage.getByTestId('sign-ceremony-completed')).toBeVisible({ timeout: 30_000 });
 
-      // VN_BANKS omits napasBin pending #2535 and formula mode clears fixed static PNGs,
-      // so the ceremony card renders manual transfer instructions alongside the computed VND amount.
+      // VCB has a sourced NAPAS BIN in VN_BANK_BINS (#6757), so formula completion
+      // generates an offline EMVCo VietQR SVG alongside the computed VND amount.
       const ceremonyDepositCard = mobilePage.getByTestId('sign-ceremony-deposit-card');
       await expect(ceremonyDepositCard).toBeVisible({ timeout: 15_000 });
-      await expect(mobilePage.getByTestId('sign-ceremony-deposit-manual-notice')).toBeVisible();
+      await expect(mobilePage.getByTestId('sign-ceremony-deposit-qr-svg')).toBeVisible();
+      await expect(mobilePage.getByTestId('sign-ceremony-deposit-manual-notice')).toHaveCount(0);
       await expect(mobilePage.getByTestId('sign-ceremony-deposit-amount')).toHaveText(/^3\.300\.000[\s\u00a0]₫$/);
       await expect(mobilePage.getByTestId('sign-ceremony-deposit-account')).toHaveText('0123456789');
       await expect(mobilePage.getByTestId('sign-ceremony-deposit-memo')).toHaveText(depositMemo);

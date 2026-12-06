@@ -5,7 +5,7 @@ import { useMutation, useQuery } from '@tanstack/react-query';
 import { useEffect, useId, useRef, useState, type ChangeEvent, type FormEvent } from 'react';
 import { useTranslations } from 'use-intl';
 import { ACCOUNT_CODE_PATTERN, normalizeAccountCode } from '@ludy/kernel-contract';
-import { bankByCode } from '@ludy/l10n-vn';
+import { bankByCode, vietQrBinOf } from '@ludy/l10n-vn';
 import { Alert, AlertDescription } from '@ludy/ui/components/alert';
 import { Badge } from '@ludy/ui/components/badge';
 import { Button } from '@ludy/ui/components/button';
@@ -287,8 +287,11 @@ function ProfileFormBody({
     clearStoredQr,
     pendingPngBase64,
   });
-  const bankObj = bankCode ? bankByCode(bankCode) : undefined;
-  const hasVerifiedBin = Boolean(bankObj?.napasBin);
+  const normalizedBankCode = bankCode ? bankCode.trim().toUpperCase() : '';
+  const bankObj = normalizedBankCode ? bankByCode(normalizedBankCode) : undefined;
+  const hasVerifiedBin = Boolean(
+    bankObj?.napasBin ?? (normalizedBankCode ? vietQrBinOf(normalizedBankCode) : undefined),
+  );
 
   if (!canEdit) {
     if (!profile) {
