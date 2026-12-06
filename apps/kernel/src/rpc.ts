@@ -2972,6 +2972,8 @@ export function createRpcHandler(
         reopen: os.notes.todos.reopen.handler(notesCommand('notes.todo.reopen')),
         reorder: os.notes.todos.reorder.handler(notesCommand('notes.todo.reorder')),
         reschedule: os.notes.todos.reschedule.handler(notesCommand('notes.todo.reschedule')),
+        timeblock: os.notes.todos.timeblock.handler(notesCommand('notes.todo.timeblock')),
+        untimeblock: os.notes.todos.untimeblock.handler(notesCommand('notes.todo.untimeblock')),
         delete: os.notes.todos.delete.handler(notesCommand('notes.todo.delete')),
         restore: os.notes.todos.restore.handler(notesCommand('notes.todo.restore')),
         linkAdd: os.notes.todos.linkAdd.handler(notesCommand('notes.todo.link_add')),
@@ -5495,6 +5497,10 @@ export function createRpcHandler(
           return runtime.execute('finance.opening_balance.post', rest, { actor, orgId, idempotencyKey });
         }),
       ),
+    },
+    openingInvoice: {
+      list: os.openingInvoice.list.handler(({ context, input }) => inFinance(context, (orgId, actor) => runtime.query('finance.opening_invoice.list', input, { actor, orgId }))),
+      replace: os.openingInvoice.replace.handler(({ context, input }) => inFinance(context, (orgId, actor) => runtime.execute('finance.opening_invoice.replace', input, { actor, orgId }))),
     },
     accounts: {
       list: os.accounts.list.handler(({ context }) =>

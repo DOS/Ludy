@@ -259,8 +259,16 @@ export const zMarketplaceSettlementProposal = zJournalVoucherProposal.extend({
   sellerDiscount: zJournalAmount,
   refund: zJournalAmount,
   // A household seller's withheld tax is one amount the platform gave, split into VAT and PIT only as an estimate (research D1, #3711 slice 5): what the platform withheld, what the household's rate pair
-  // would take from the revenue, and the difference (negative when the platform withheld less). A fact beside the estimate for the annual certificate, never posted; absent for a seller with no withheld tax.
-  taxEstimate: z.strictObject({ withheld: zJournalAmount, expected: zJournalAmount, difference: z.string().regex(/^-?\d+(\.\d{1,4})?$/) }).optional(),
+  // (after active VAT/PIT cuts; highest combined trade rate when mixed trades cannot be separated under Decree 252 Art. 44.2.b) would take from the revenue, and the difference (negative when the platform
+  // withheld less). A fact beside the estimate for the annual certificate, never posted; absent for a seller with no withheld tax.
+  taxEstimate: z
+    .strictObject({
+      withheld: zJournalAmount,
+      expected: zJournalAmount,
+      difference: z.string().regex(/^-?\d+(\.\d{1,4})?$/),
+      mixedTradeHighestRate: z.boolean().optional(),
+    })
+    .optional(),
   // The months (YYYY-MM) with a piece delivered on a day whose rate in force is 8% while the reduced-rate period does not cover that day (#6639): a warning for the person who approves, never a refusal (a rate row
   // is a person's confirmation). Present only when there is such a month; it is not part of the proposal's comparison at approval, so a rate row added in between does not make the proposal stale.
   reducedRateOutsideMonths: z.array(zMonth).max(MARKETPLACE_SETTLEMENT_MAX_MONTHS).optional(),
