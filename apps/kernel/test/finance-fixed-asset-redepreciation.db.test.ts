@@ -131,7 +131,13 @@ suite('re-depreciation of a reversed month (#6715)', () => {
 
 
   const voucher = (org: Org, proposalId: string) =>
-    rt.query<{ journalVoucher: { lines: Array<{ account: string; debit: string; credit: string }> } }>('kernel.inbox.get', { id: proposalId }, { actor: asUser(org.owner), orgId: org.orgId });
+    rt.query<{
+      journalVoucher: {
+        total: string;
+        lines: Array<{ account: string; debit: string; credit: string }>;
+        heldBack?: Array<{ assetId: string; name: string; month: string }>;
+      };
+    }>('kernel.inbox.get', { id: proposalId }, { actor: asUser(org.owner), orgId: org.orgId });
   // The entry of the i-th line of a month (the tests name lines they know exist).
   const entryAt = (rows: Array<{ entry_id: string }>, i: number): string => {
     const row = rows[i];
@@ -226,5 +232,25 @@ suite('re-depreciation of a reversed month (#6715)', () => {
     await B.end(saw, '2026-04');
     await expect(B.request('2026-04')).rejects.toMatchObject({ code: 'DEPRECIATION_REVERSED', status: 409 });
     expect((await B.lines(saw, '2026-04')).map((l) => l.generation)).toEqual([1]);
+  });
+
+  it('lists reversed months held back for ended assets when active assets are proposed in the same month (#6909)', async () => {
+    const B = kit(b);
+    const drill = (await B.create(machine({ name: 'Máy khoan', cost: '12000000', months: 12, startMonth: '2026-05' }))).assetId;
+    const grinder = (await B.create(machine({ name: 'Máy mài', cost: '12000000', months: 12, startMonth: '2026-05' }))).assetId;
+    const first = await B.request('2026-05');
+    // No ended asset is held back yet: heldBack is omitted.
+    expect((await voucher(b, first.proposalId)).journalVoucher.heldBack).toBeUndefined();
+    await B.approve(first.proposalId);
+    // Reverse May and end the grinder so only the active drill is re-posted while the grinder is held back.
+    await B.reverseMonth(grinder, '2026-05');
+    await B.end(grinder, '2026-05');
+    const second = await B.request('2026-05');
+    const detail = await voucher(b, second.proposalId);
+    expect(detail.journalVoucher.total).toBe('1000000');
+    expect(detail.journalVoucher.heldBack).toEqual([{ assetId: grinder, name: 'Máy mài', month: '2026-05' }]);
+    await B.approve(second.proposalId);
+    expect((await B.lines(drill, '2026-05')).map((l) => l.generation)).toEqual([1, 2]);
+    expect((await B.lines(grinder, '2026-05')).map((l) => l.generation)).toEqual([1]);
   });
 });
