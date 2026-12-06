@@ -312,13 +312,9 @@ suite('the automated Boost within a monthly cap on PostgreSQL (ads W6, #6511)', 
     const [draft] = await rows<{ id: string }>('SELECT id FROM ludy_ads.ad_campaign_draft WHERE org_id = $1 AND source_post_id = $2', [o.orgId, over]);
     const draftId = draft?.id as string;
     expect(await waitingOf(o)).toHaveLength(1);
-    // A person's change to the plan raises the draft's revision; the counter is set here as the admin with triggers off, standing in for the whole draft command.
-    await admin(async (c) => {
-      await c.query('BEGIN');
-      await c.query("SET LOCAL session_replication_role = 'replica'");
-      await c.query('UPDATE ludy_ads.ad_campaign_draft SET revision = 2 WHERE org_id = $1 AND id = $2', [o.orgId, draftId]);
-      await c.query('COMMIT');
-    });
+    // A member changes the plan the ordinary way (any member may save a draft): the draft's revision goes up and the draft is the member's from then on.
+    const saved = await rt.execute<{ revision: number }>('ads.campaign.draft_save', { draftId, adAccountId: o.accountId, plan: { name: 'Tên mới', objective: 'traffic' } }, { actor: asUser(o.member), orgId: o.orgId });
+    expect(saved.revision).toBeGreaterThan(1);
     expect(await waitingOf(o)).toEqual([]);
     await expect(askAbout(o, draftId)).rejects.toMatchObject({ code: 'ADS_AUTOBOOST_NOT_WAITING' });
   });
