@@ -172,7 +172,7 @@ suite('Google Business Profile reviews on PostgreSQL (#6827)', () => {
     const due = await dueConversationSync(workerDb, { history: ['google_business'], profile: [] });
     expect(due.some((d) => d.connectionId === connectionId && d.action === 'history')).toBe(true);
 
-    const syncOutcome = await runConversationSync({ orgId: orgA, connectionId, action: 'history' }, deps);
+    const syncOutcome = await runConversationSync(deps, { orgId: orgA, connectionId, action: 'history' });
     expect(syncOutcome).toBe('complete');
 
     // 2. Review is stored in orgA's inbox as tainted data; orgB sees nothing (tenancy).
@@ -240,7 +240,7 @@ suite('Google Business Profile reviews on PostgreSQL (#6827)', () => {
       { conversationId: convId, body: 'Cảm ơn anh Trần Văn B rất nhiều!', lastSeenSeq: 1 },
       asOwnerA,
     );
-    const sendOutcome = await runConversationJob({ orgId: orgA, messageId: replied.messageId, action: 'reply' }, deps);
+    const sendOutcome = await runConversationJob(deps, { orgId: orgA, messageId: replied.messageId, action: 'reply' });
     expect(sendOutcome).toBe('sent');
     const putCalls = platformCalls.filter((c) => c.method === 'PUT');
     expect(putCalls).toHaveLength(1);
@@ -253,11 +253,11 @@ suite('Google Business Profile reviews on PostgreSQL (#6827)', () => {
     // 6. Rate-limit 429 on poll records `quota_blocked_until`, and the next poll is held without calling Google.
     rateLimited = true;
     const callsBefore429 = platformCalls.length;
-    const failOutcome = await runConversationSync({ orgId: orgA, connectionId, action: 'history' }, deps);
+    const failOutcome = await runConversationSync(deps, { orgId: orgA, connectionId, action: 'history' });
     expect(failOutcome).toBe('failed');
     expect(platformCalls.length).toBe(callsBefore429 + 1);
 
-    const heldOutcome = await runConversationSync({ orgId: orgA, connectionId, action: 'history' }, deps);
+    const heldOutcome = await runConversationSync(deps, { orgId: orgA, connectionId, action: 'history' });
     expect(heldOutcome).toBe('none');
     expect(platformCalls.length).toBe(callsBefore429 + 1);
   });
