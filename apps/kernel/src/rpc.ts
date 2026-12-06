@@ -3022,6 +3022,9 @@ export function createRpcHandler(
           ),
         },
       },
+      today: {
+        actionFeed: os.hr.today.actionFeed.handler(hrQuery('hr.action_feed')),
+      },
     },
     notes: {
       list: os.notes.list.handler(notesQuery('notes.note.list')),
