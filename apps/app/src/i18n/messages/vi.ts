@@ -26321,6 +26321,7 @@ export const vi = {
       },
       fixed_assets: {
         list: 'Xem sổ tài sản cố định và chi phí trả trước',
+        opening_check: 'Đối chiếu khấu hao lũy kế mang sang với bút toán số dư đầu kỳ',
         unregistered: 'Xem dòng hóa đơn mua ở tài khoản tài sản chưa có trong sổ',
       },
       journal: {

@@ -26317,6 +26317,7 @@ export const en = {
       },
       fixed_assets: {
         list: 'List fixed assets and prepaid costs',
+        opening_check: 'Check the depreciation brought forward against the opening entry',
         unregistered: 'List purchase lines on asset accounts that are not in the register',
       },
       journal: {
