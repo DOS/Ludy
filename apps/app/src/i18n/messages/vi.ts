@@ -7511,6 +7511,7 @@ export const vi = {
     overdue: 'Quá hạn',
     amountDue: 'Còn phải thu',
     invoiceName: 'Số {number}, ký hiệu {series}',
+    openingInvoiceName: 'Số dư đầu kỳ, hóa đơn số {number}',
     days: '{count, plural, other {# ngày}}',
     total: 'Tổng cộng',
     totalBooked: 'Tổng cộng (ghi sổ)',

@@ -7510,6 +7510,7 @@ export const en = {
     overdue: 'Overdue',
     amountDue: 'Still owed',
     invoiceName: 'No. {number}, series {series}',
+    openingInvoiceName: 'Opening balance, invoice no. {number}',
     days: '{count, plural, one {# day} other {# days}}',
     total: 'Total',
     totalBooked: 'Total (booked)',

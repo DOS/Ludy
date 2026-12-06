@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Regression coverage for the Ludy eSign public landing page (/esign and /en/esign, #4605, #5109, #5583, #5677, #5731, #6278, #6745, #6870):
-// verifies Slices 1 through 13 coverage, 36-bank automatic deposit VietQR (#6757), 6 SME starters, 19 Vy features, bilingual group/visual parity, and DESIGN.md visual/copy rules.
+// Regression coverage for the Ludy eSign public landing page (/esign and /en/esign, #4605, #5109, #5583, #5677, #5731, #6278, #6745, #6870, #6980):
+// verifies v0.3.22 pilot (Slices 1 through 13 + 36-bank automatic deposit VietQR #6757), Slice 14 on dev (Counter QR kiosk, mobile CCCD capture, Vy Vision KYC), 6 SME starters, 19 Vy features, bilingual group/visual parity, and DESIGN.md visual/copy rules.
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
@@ -9,8 +9,8 @@ import { esignVi } from '../src/content/esign-vi';
 
 const WEB_SRC = join(import.meta.dirname, '..', 'src');
 
-describe('Ludy eSign landing page (#4605, #5109, #5583, #5677, #5731, #6278, #6745, #6870)', () => {
-  it('covers Slices 1 through 13 capabilities, 36-bank automatic VietQR (#6757), 6 SME starters, 19 Vy features and lean nav in both Vietnamese and English', () => {
+describe('Ludy eSign landing page (#4605, #5109, #5583, #5677, #5731, #6278, #6745, #6870, #6980)', () => {
+  it('covers v0.3.22 pilot (Slices 1-13 + 36-bank VietQR #6757), Slice 14 on dev, 6 SME starters, 19 Vy features and lean nav in both Vietnamese and English', () => {
     const viText = JSON.stringify(esignVi);
     const enText = JSON.stringify(esignEn);
 
@@ -48,9 +48,18 @@ describe('Ludy eSign landing page (#4605, #5109, #5583, #5677, #5731, #6278, #67
       'freeze_envelope_deposit_snapshot',
       'jsQR',
       '14 ngân hàng',
-      'v0.3.21',
       'v0.3.22',
-      'v12',
+      '5f91262544',
+      'v13',
+      'Slice 14',
+      'SignCounterQrDialog',
+      'prepareSignCaptureFile',
+      'capture=\\"environment\\"',
+      'EXIF/GPS',
+      'EnvelopeKycCard',
+      'extractVietnameseIdDocumentFields',
+      'idQrOrText',
+      '********XXXX',
       'CK-',
       'zero escrow',
       '19 tính năng',
@@ -139,9 +148,18 @@ describe('Ludy eSign landing page (#4605, #5109, #5583, #5677, #5731, #6278, #67
       'freeze_envelope_deposit_snapshot',
       'jsQR',
       '14 excluded banks',
-      'v0.3.21',
       'v0.3.22',
-      'v12',
+      '5f91262544',
+      'v13',
+      'Slice 14',
+      'SignCounterQrDialog',
+      'prepareSignCaptureFile',
+      'capture=\\"environment\\"',
+      'EXIF/GPS',
+      'EnvelopeKycCard',
+      'extractVietnameseIdDocumentFields',
+      'idQrOrText',
+      '********XXXX',
       'CK-',
       'zero escrow',
       '19 metered',

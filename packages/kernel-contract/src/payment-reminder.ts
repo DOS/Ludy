@@ -77,6 +77,8 @@ export const zReminderInvoiceView = z.object({
   currency: z.string(),
   foreignTotal: z.string().nullable(),
   foreignAmountDue: z.string().nullable(),
+  // An invoice entered behind the opening balance (#6898): no e-invoice series, worded as "số dư đầu kỳ" in the reminder.
+  opening: z.boolean().optional(),
 });
 // A bank account of the org with a number recorded (#2183) the reminder can ask to be paid into, with the holder's name.
 // `qr` (#6709) is the VietQR payload (EMVCo text) of a transfer of the total due to this account with the draft's memo, or null when none can be made: the account's bank is not recorded, the bank has no verified
