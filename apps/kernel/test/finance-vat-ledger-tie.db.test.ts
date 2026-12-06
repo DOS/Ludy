@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// The tie-out of the 01/GTGT working to the ledger (#6766), on PostgreSQL 17: finance.vat.period answers, per side, the working's VAT, the ledger's turnover of the period (the debit turnover of 133, the credit turnover of
+// The tie-out of the 01/GTGT working to the ledger (#6766), on PostgreSQL 17: finance.vat.ledger_tie answers, per side, the working's VAT, the ledger's turnover of the period (the debit turnover of 133, the credit turnover of
 // 3331, entries in force only) and the difference. A manual journal on the account shows up as a difference; the period-end offset (Dr 3331 / Cr 133) is in neither figure; a reversed entry and its reversal are left out; an
 // entry of another period is not counted.
 // Set LUDY_TEST_ADMIN_URL (or CROVE_TEST_ADMIN_URL) to a superuser URL; each run makes its own database.
@@ -99,7 +99,7 @@ suite('the VAT working against the ledger (#6766)', () => {
         })
       ).proposalId,
     );
-  const tie = async (period: string) => (await rt.query<{ ledgerTie?: VatLedgerTie }>('finance.vat.period', { period }, { actor: asUser(o.owner), orgId: o.orgId })).ledgerTie;
+  const tie = async (period: string) => await rt.query<VatLedgerTie>('finance.vat.ledger_tie', { period }, { actor: asUser(o.owner), orgId: o.orgId });
 
   beforeAll(async () => {
     const root = new pg.Client({ connectionString: ADMIN });
@@ -148,7 +148,7 @@ suite('the VAT working against the ledger (#6766)', () => {
 
   it('nets a credit note: its VAT is negative in the working and posted on the other side of 3331, and the two still tie', async () => {
     await document('sale', '000202', '2026-10-16', '-100000', '-10000', customer, '000201');
-    expect((await tie('2026-10'))?.output).toEqual({ working: '70000', ledger: '70000', difference: '0' });
+    expect((await tie('2026-10')).output).toEqual({ working: '70000', ledger: '70000', difference: '0' });
   });
 
   it('shows a manual journal on 133 or 3331 as a difference of its own side, and leaves 33312 (the VAT on imports) out of the output', async () => {
@@ -178,8 +178,8 @@ suite('the VAT working against the ledger (#6766)', () => {
     const wrong = await journal('2026-10-20', 'Ghi nhầm vào 1331', '1331', '3388', '70000');
     await approve((await ask('finance.journal.reverse', { entryId: wrong.journalEntryId, entryDate: '2026-10-21', reason: 'Ghi nhầm' })).proposalId);
     await journal('2026-11-05', 'Bút toán của kỳ sau', '1331', '3388', '30000');
-    expect((await tie('2026-10'))?.input).toEqual({ working: '100000', ledger: '175000', difference: '75000' });
+    expect((await tie('2026-10')).input).toEqual({ working: '100000', ledger: '175000', difference: '75000' });
     // November: nothing recorded as an invoice, 30,000 on 133 in the ledger.
-    expect((await tie('2026-11'))?.input).toEqual({ working: '0', ledger: '30000', difference: '30000' });
+    expect((await tie('2026-11')).input).toEqual({ working: '0', ledger: '30000', difference: '30000' });
   });
 });

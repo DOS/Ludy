@@ -1531,7 +1531,7 @@ export const zVatLateSale = z.object({
 // dong. Input: 133 (1331, 1332); output: 3331 (not 33312, the VAT on imports). The entries in force of the period count, an invoice's entry net (a credit note posts on the other side of the account, as the working
 // nets it) and every other entry on one side only (the debit side of 133, the credit side of 3331). A difference is a manual journal on the account, an invoice posted to a wrong VAT account, a marketplace settlement
 // (posted through a journal voucher, not in the working), an opening balance, or a date that differs between the invoice and its entry; the screen links to the entries of the period. The period-end offset
-// (Dr 3331 / Cr 133) is on the other side of each account and is in neither figure. Read only; answered by finance.vat.period alone.
+// (Dr 3331 / Cr 133) is on the other side of each account and is in neither figure. Read only; answered by finance.vat.ledger_tie, a read of its own beside the working.
 export const zVatLedgerTieLine = z.object({ working: zMoney, ledger: zMoney, difference: zMoney });
 export const zVatLedgerTie = z.object({ input: zVatLedgerTieLine, output: zVatLedgerTieLine });
 export type VatLedgerTie = z.infer<typeof zVatLedgerTie>;
@@ -1551,8 +1551,6 @@ export const zVatReport = z.object({
   // Whether the signed-in member may mark this entity's return filed (#1508): an owner or an admin, or a chief
   // accountant for the entity. Answered by finance.vat.period; the server checks again.
   filable: z.boolean().optional(),
-  // The working against the ledger's 133 and 3331 (#6766); answered by finance.vat.period, absent from the other reads of the working.
-  ledgerTie: zVatLedgerTie.optional(),
 });
 // Gaps in the org's own sales e-invoice number series (#2140): per template, series and year, the runs of numbers missing
 // between the lowest and the highest recorded. Each run carries the invoice dates of the recorded numbers on either side

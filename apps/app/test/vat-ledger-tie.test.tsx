@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // The tie-out of the VAT working to the ledger (#6766), rendered on the server in Vietnamese and English: per side the working's VAT, the ledger's turnover on 133 or 3331 and the difference, "match" where there is none,
-// and a link to the entries of the period only when they differ; nothing at all when the answer carries no tie-out (the other reads of the working).
+// and a link to the entries of the period only when they differ; nothing at all while the tie-out has not come (or its read failed).
 import { RouterProvider, createMemoryHistory, createRootRoute, createRouter } from '@tanstack/react-router';
 import { renderToString } from 'react-dom/server';
 import { IntlProvider } from 'use-intl';
@@ -26,7 +26,7 @@ async function render(ledgerTie: typeof tied | undefined, locale: 'vi' | 'en'): 
     component: () => (
       <I18nProvider>
         <IntlProvider locale={locale} messages={catalog(locale)} timeZone="Asia/Ho_Chi_Minh">
-          <LedgerTie data={{ period, ...(ledgerTie ? { ledgerTie } : {}) }} slug="demo" />
+          <LedgerTie period={period} tie={ledgerTie} slug="demo" />
         </IntlProvider>
       </I18nProvider>
     ),
@@ -64,7 +64,7 @@ describe('the tie-out of the VAT working to the ledger', () => {
     expect(vi).toContain('Xem các bút toán của kỳ');
   });
 
-  it('renders nothing when the answer has no tie-out', async () => {
+  it('renders nothing while there is no tie-out', async () => {
     expect(await render(undefined, 'en')).not.toContain('vat-ledger-tie');
   });
 });

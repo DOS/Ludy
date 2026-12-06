@@ -175,8 +175,6 @@ export interface VatReport {
   filed: VatFiledReturn | null;
   // Whether the signed-in member may mark this entity's return filed (#1508); answered by finance.vat.period only.
   filable?: boolean;
-  // The working against the ledger's 133 and 3331 (#6766); answered by finance.vat.period only.
-  ledgerTie?: VatLedgerTie;
 }
 
 function invoiceView(
@@ -1163,10 +1161,20 @@ export const vatPeriodQuery = defineQuery({
   access: ALL,
   handler: async (ctx, input): Promise<VatReport> => {
     const legalEntityId = await resolveLegalEntity(ctx, input.legalEntityId);
+    return { ...(await loadVatReport(ctx, input.period, legalEntityId)), filable: await mayFileVat(ctx, legalEntityId) };
+  },
+});
+
+// The working against the ledger's 133 and 3331 (#6766). A read of its own, not a field of finance.vat.period: the working is read in one statement (#613) and the ledger in the next, so the tie-out must not
+// ride on the report that the declaration, the exports and the snapshot guarantee compare as one. The working's two VAT totals are the report's own, the ledger's turnover is summed from the entries in force.
+export const vatLedgerTieQuery = defineQuery({
+  name: 'finance.vat.ledger_tie',
+  input: zVatPeriodInput,
+  access: ALL,
+  handler: async (ctx, input): Promise<VatLedgerTie> => {
+    const legalEntityId = await resolveLegalEntity(ctx, input.legalEntityId);
     const report = await loadVatReport(ctx, input.period, legalEntityId);
-    // The working against the ledger's 133 and 3331 (#6766).
-    const ledgerTie = await vatLedgerTie(ctx, legalEntityId, report.period, { input: report.input.totals.vat, output: report.output.totals.vat });
-    return { ...report, filable: await mayFileVat(ctx, legalEntityId), ledgerTie };
+    return vatLedgerTie(ctx, legalEntityId, report.period, { input: report.input.totals.vat, output: report.output.totals.vat });
   },
 });
 
