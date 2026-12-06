@@ -171,6 +171,8 @@ const PENDING_TABLES = new Set<string>([
   // #6296 (eSign Slice 8a, step 1 of 2): bulk send batch header and per-recipient fan-out rows for bulk send from one template. Lands before their tables.
   'ludy_sign.bulk_send',
   'ludy_sign.bulk_send_recipient',
+  // #6828 (bio inquiry form, step 0): consent record per public bio page inquiry submission (org_id, apply_tenant_rls). Lands before its migration.
+  'ludy_social.bio_inquiry',
 ]);
 // Tables whose rows belong to one member (ADR-0037, notes plan §3.6 and step N1): unlike saved_view and notification,
 // the system context reads only what the value's predicate selects (over alias t, operators schema-qualified so a
@@ -7085,6 +7087,16 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
       return { setup: [{ table: 'ludy_social.bio_page', values: page }], row: { org_id: o.id, page_id: page.id, target: 'button:0', day: '2026-10-20', clicks: 2 } };
     },
     noInsertControl: 'only the bio page definer counts clicks, for a visitor following a link; tenant roles may only read them',
+  },
+  // Consent record per public bio page inquiry submission (#6828, step 0): stores consent_version and consented_at without duplicating PII; lands in PENDING_TABLES before its migration.
+  'ludy_social.bio_inquiry': {
+    make: (o) => {
+      const page = socialBioPageRow(o);
+      return {
+        setup: [{ table: 'ludy_social.bio_page', values: page }],
+        row: { org_id: o.id, id: randomUUID(), page_id: page.id, consent_version: 'v1-draft-pending-62' },
+      };
+    },
   },
   'ludy_social.bio_page': { make: (o) => ({ row: socialBioPageRow(o) }) },
   // The org's brand voice for AI drafts, or one channel's (#741).
