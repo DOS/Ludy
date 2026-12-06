@@ -638,11 +638,14 @@ test('lets an owner approve and schedule their own post in one step (#638)', asy
   await signInNewUser(page, newEmail('social-one-step'));
   await createOrg(page, 'Công ty Một Bước');
   await connectSandbox(page, 'Trang Một Bước');
-  // The channel's queue gives the post its slot.
-  await page.getByRole('textbox', { name: 'Giờ' }).fill('09:00');
-  await page.getByRole('button', { name: 'Thêm cho mọi ngày' }).click();
-  await page.getByRole('button', { name: 'Lưu hàng đợi' }).click();
-  await expect(page.getByText(/Khung giờ trống kế tiếp:/)).toBeVisible();
+  // The channel's queue gives the post its slot, set inside the channel's Settings Sheet.
+  const sheet = await openChannelSettings(page, 'Trang Một Bước');
+  await sheet.getByRole('textbox', { name: 'Giờ' }).fill('09:00');
+  await sheet.getByRole('button', { name: 'Thêm cho mọi ngày' }).click();
+  await sheet.getByRole('button', { name: 'Lưu hàng đợi' }).click();
+  await expect(sheet.getByText(/Khung giờ trống kế tiếp:/)).toBeVisible();
+  await page.keyboard.press('Escape');
+  await expect(sheet).toBeHidden();
   await compose(page, 'Khai trương chi nhánh mới');
   // The channel has slots, so the next free slot is the default and the button says so (#3653).
   await expect(page.getByRole('button', { name: 'Khung giờ trống kế tiếp', pressed: true })).toBeVisible();

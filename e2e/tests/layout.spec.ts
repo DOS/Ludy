@@ -317,6 +317,8 @@ test.describe('at phone width', () => {
   test('the Social home fits its tab row at 360px with no horizontal scroll (#1043)', async ({ page }) => {
     await signInNewUser(page, newEmail('layout-social'));
     const slug = await createOrg(page, 'Công ty Màn hình hẹp');
+    await page.goto(`/o/${slug}/social/channels`);
+    await connectSandboxChannel(page, 'Trang Màn Hình Hẹp');
     await page.goto(`/o/${slug}/social`);
     // Six status tabs and three views, not ten tabs (#3655); the photo library and the figures are in the tools menu.
     const tabs = page.getByRole('tab');
@@ -324,7 +326,7 @@ test.describe('at phone width', () => {
     await expect(page.getByRole('button', { name: 'Công cụ' })).toBeVisible();
     await expect(page.getByRole('group', { name: 'Cách xem bài' }).getByRole('button')).toHaveCount(3);
     // The header is the tools menu and "Soạn bài", on one row at this width (#3655: no more than two rows on a phone).
-    const header = await Promise.all([page.getByRole('button', { name: 'Công cụ' }), page.getByRole('button', { name: 'Soạn bài' })].map((b) => b.evaluate((el) => el.getBoundingClientRect().top)));
+    const header = await Promise.all([page.getByRole('button', { name: 'Công cụ' }), page.getByRole('link', { name: 'Soạn bài' })].map((b) => b.evaluate((el) => el.getBoundingClientRect().top)));
     expect(Math.abs((header[0] ?? 0) - (header[1] ?? 0))).toBeLessThan(8);
     // Every tab lies inside the screen, without scrolling the page or the tab row.
     for (const box of await tabs.evaluateAll((els) => els.map((el) => el.getBoundingClientRect().toJSON() as { left: number; right: number }))) {
