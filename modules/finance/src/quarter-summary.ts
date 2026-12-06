@@ -104,6 +104,8 @@ async function householdTaxOf(ctx: QueryContext, entity: string, period: LedgerP
   const quarter = Number(period.period.slice(6)) as 1 | 2 | 3 | 4;
   try {
     const sheet = await householdCnkd.handler(ctx, { legalEntityId: entity, year, quarter });
+    // The income method's sheet holds its provisional PIT (#6784 slice 3): the card has no tax to show for it, as before the sheet existed.
+    if (sheet.pitHeld) return { state: 'not_required', tax: null, due: null, overpaid: null, commentary: false };
     if (sheet.totals === null) return { state: 'held', tax: null, due: null, overpaid: null, commentary: sheet.commentary };
     return { state: 'ready', tax: sheet.totals.tax, due: sheet.due, overpaid: sheet.overpaid, commentary: sheet.commentary };
   } catch (error: unknown) {

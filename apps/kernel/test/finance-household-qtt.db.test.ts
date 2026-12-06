@@ -312,7 +312,8 @@ suite('the 02/CNKD-TNCN-QTT annual worksheet of a household business (#5285)', (
     ]);
     const forms = await admin((c) => c.query<{ form: string; version: string; pit_methods: string[]; status: string; source: string }>('SELECT form, version, pit_methods, status, source FROM ludy_finance.household_return_form_version ORDER BY form'));
     expect(forms.rows.map((r) => [r.form, r.version, r.pit_methods, r.status])).toEqual([
-      ['01/CNKD', '2026.1', ['percentage'], 'confirmed'],
+      // The income method files the quarterly return too (#6784 slice 3): a later migration adds it to the methods of the form.
+      ['01/CNKD', '2026.1', ['percentage', 'income'], 'confirmed'],
       ['02/CNKD-TNCN-QTT', '2026.1', ['income'], 'confirmed'],
     ]);
     // 01/TKN-CNKD is the revenue notice of a household at or under the threshold, not the yearly settlement.

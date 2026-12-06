@@ -1082,7 +1082,7 @@ function QttReturn({ entityId }: { entityId: string }) {
 // The quarterly worksheet 01/CNKD (#2518): a household with one trade has all revenue on it; with several it types the split, which the screen keeps for the ask only and the server never stores.
 // While a row behind the figures is unconfirmed (#2520) every figure that depends on it carries "Số liệu tạm, kế toán chưa xác nhận tỷ lệ" and the Excel file says the same; the label goes when the rows are
 // confirmed, with no code change. Totals wait for every dong of revenue to have a trade.
-function CnkdReturn({ entityId, trades }: { entityId: string; trades: readonly string[] }) {
+function CnkdReturn({ entityId, trades, income = false }: { entityId: string; trades: readonly string[]; income?: boolean }) {
   const t = useTranslations('household');
   const f = useFormat();
   const today = vietnamToday();
@@ -1168,7 +1168,7 @@ function CnkdReturn({ entityId, trades }: { entityId: string; trades: readonly s
   return (
     <Card className="mb-6 block p-4" data-testid="household-cnkd">
       <h2 className="text-sm font-semibold text-foreground">{t('cnkdTitle')}</h2>
-      <p className="mb-3 text-sm text-muted-foreground">{t('cnkdHint')}</p>
+      <p className="mb-3 text-sm text-muted-foreground">{t(income ? 'cnkdIncomeHint' : 'cnkdHint')}</p>
       <div className="mb-3 flex flex-wrap items-end gap-3">
         <div className="space-y-1">
           <Label htmlFor="cnkd-year">{t('kinds.year')}</Label>
@@ -1182,7 +1182,7 @@ function CnkdReturn({ entityId, trades }: { entityId: string; trades: readonly s
             ))}
           </NativeSelect>
         </div>
-        <Button variant="outline" loading={download.isPending} disabled={!liveData || liveData.totals === null || badDeduction} onClick={() => download.mutate()} data-testid="household-cnkd-download">
+        <Button variant="outline" loading={download.isPending} disabled={income || !liveData || liveData.totals === null || badDeduction} onClick={() => download.mutate()} data-testid="household-cnkd-download">
           {t('download')}
         </Button>
       </div>
@@ -1238,14 +1238,23 @@ function CnkdReturn({ entityId, trades }: { entityId: string; trades: readonly s
                 {t('cnkdDraft')}
                 <ul className="mt-1 list-disc pl-5">
                   {data.unconfirmed.map((u) => (
-                    <li key={`${u.kind}-${u.key}`}>{u.kind === 'form' ? t('cnkdUnconfirmedForm', { key: u.key, date: f.date(u.effectiveFrom) }) : u.kind === 'threshold' ? t('cnkdUnconfirmedThreshold', { date: f.date(u.effectiveFrom) }) : u.kind === 'reduction' ? t(u.key === 'pit' ? 'cnkdUnconfirmedPitReduction' : 'cnkdUnconfirmedReduction', { date: f.date(u.effectiveFrom) }) : t('cnkdUnconfirmedRate', { trade: t(`tradeNames.${u.key as (typeof HOUSEHOLD_TRADES)[number]}`), date: f.date(u.effectiveFrom) })}</li>
+                    <li key={`${u.kind}-${u.key}`}>{u.kind === 'form' ? t('cnkdUnconfirmedForm', { key: u.key, date: f.date(u.effectiveFrom) }) : u.kind === 'threshold' ? t('cnkdUnconfirmedThreshold', { date: f.date(u.effectiveFrom) }) : u.kind === 'reduction' ? t(u.key === 'pit' ? 'cnkdUnconfirmedPitReduction' : 'cnkdUnconfirmedReduction', { date: f.date(u.effectiveFrom) }) : u.kind === 'rule' ? t('cnkdUnconfirmedRule') : t('cnkdUnconfirmedRate', { trade: t(`tradeNames.${u.key as (typeof HOUSEHOLD_TRADES)[number]}`), date: f.date(u.effectiveFrom) })}</li>
                   ))}
                 </ul>
               </AlertDescription>
             </Alert>
           )}
+          {data.pitHeld && (
+            <Alert className="mb-3" data-testid="household-cnkd-pit-held">
+              <AlertDescription>{t('cnkdPitHeld')}</AlertDescription>
+            </Alert>
+          )}
           <p className="mb-2 text-sm text-muted-foreground">{t('cnkdPeriod', { from: f.date(data.period.from), to: f.date(data.period.to), revenue: f.money(data.revenue) })}</p>
-          <DataTable stickyFirstCol numeric={[1, 2, 3, 4, 5]} head={[t('cnkdColumns.trade'), t('cnkdColumns.revenue'), t('cnkdColumns.vatPercent'), t('cnkdColumns.vat'), t('cnkdColumns.pitPercent'), t('cnkdColumns.pit')]}>
+          <DataTable
+            stickyFirstCol
+            numeric={income ? [1, 2, 3] : [1, 2, 3, 4, 5]}
+            head={[t('cnkdColumns.trade'), t('cnkdColumns.revenue'), t('cnkdColumns.vatPercent'), t('cnkdColumns.vat'), ...(income ? [] : [t('cnkdColumns.pitPercent'), t('cnkdColumns.pit')])]}
+          >
             {data.lines.map((l) => (
               <TableRow key={l.trade}>
                 <TableCell className="text-foreground">
@@ -1258,11 +1267,13 @@ function CnkdReturn({ entityId, trades }: { entityId: string; trades: readonly s
                   {f.money(l.vat)}
                   {provisionalForReader}
                 </TableCell>
-                <TableCell className="text-right tabular-nums">{l.pitPercent}</TableCell>
-                <TableCell className="text-right tabular-nums">
-                  {f.money(l.pit)}
-                  {provisionalForReader}
-                </TableCell>
+                {!income && <TableCell className="text-right tabular-nums">{l.pitPercent}</TableCell>}
+                {!income && (
+                  <TableCell className="text-right tabular-nums">
+                    {f.money(l.pit)}
+                    {provisionalForReader}
+                  </TableCell>
+                )}
               </TableRow>
             ))}
           </DataTable>
@@ -1272,7 +1283,7 @@ function CnkdReturn({ entityId, trades }: { entityId: string; trades: readonly s
             </Alert>
           ) : (
             <dl className="mt-3 grid grid-cols-[auto_1fr] gap-x-4 gap-y-1 text-sm" data-testid="household-cnkd-totals">
-              <dt className="text-subtle-foreground">{t('cnkdTotalTax')}</dt>
+              <dt className="text-subtle-foreground">{t(income ? 'cnkdTotalVat' : 'cnkdTotalTax')}</dt>
               <dd className="tabular-nums" data-testid="household-cnkd-tax">
                 {f.money(data.totals.tax)}
                 {provisional}
@@ -1292,7 +1303,7 @@ function CnkdReturn({ entityId, trades }: { entityId: string; trades: readonly s
               )}
               <dt className="font-medium text-foreground">{t('cnkdDue')}</dt>
               <dd className="font-medium tabular-nums" data-testid="household-cnkd-due">
-                {data.due === null ? t('cnkdDuePending') : f.money(data.due)}
+                {data.due === null ? t(data.pitHeld ? 'cnkdDuePitHeld' : 'cnkdDuePending') : f.money(data.due)}
                 {data.due === null ? null : provisional}
               </dd>
               {data.overpaid && data.overpaid !== '0' && (
@@ -1311,8 +1322,8 @@ function CnkdReturn({ entityId, trades }: { entityId: string; trades: readonly s
             ytd={data.yearToDate}
             prefix="household-cnkd-ytd"
             mark={provisional}
-            withPit
-            separatePitCut
+            withPit={!income}
+            separatePitCut={!income}
             trades={trades}
             draft={deductionDraft}
             badDraft={badDeduction}
@@ -1334,7 +1345,7 @@ function CnkdReturn({ entityId, trades }: { entityId: string; trades: readonly s
               ))}
             </ul>
           )}
-          <p className="mt-3 text-xs text-muted-foreground">{t('cnkdExemptNote')}</p>
+          {!income && <p className="mt-3 text-xs text-muted-foreground">{t('cnkdExemptNote')}</p>}
         </>
       )}
     </Card>
@@ -1715,8 +1726,9 @@ export function HouseholdPage({ initialEntityId }: { initialEntityId?: string | 
   const hasS2c = view.data?.books.some((b) => b.book === 'S2c') ?? false;
   const hasS2d = view.data?.books.some((b) => b.book === 'S2d') ?? false;
   const hasS2e = view.data?.books.some((b) => b.book === 'S2e') ?? false;
-  // The quarterly worksheet is for the percentage method alone today (the income method and group 1 have no quarterly worksheet here).
-  const cnkdTrades = view.data?.profile?.pitMethod === 'percentage' ? view.data.profile.trades : null;
+  // The quarterly worksheet is for the two methods that file it (group 1 files none): by percentage, and on income with the provisional PIT held (#6784).
+  const cnkdTrades = view.data?.profile?.pitMethod ? view.data.profile.trades : null;
+  const cnkdIncome = view.data?.profile?.pitMethod === 'income';
   // The yearly finalization worksheet is for the income method alone (the percentage method files the quarterly 01/CNKD).
   const qttIncome = view.data?.profile?.pitMethod === 'income';
   return (
@@ -1750,7 +1762,7 @@ export function HouseholdPage({ initialEntityId }: { initialEntityId?: string | 
           {hasS2c && <S2cBook key={entity.id} entityId={entity.id} />}
           {hasS2d && <S2dBook key={`${entity.id}-s2d`} entityId={entity.id} />}
           {hasS2e && <S2eBook key={`${entity.id}-s2e`} entityId={entity.id} />}
-          {cnkdTrades && <CnkdReturn key={entity.id} entityId={entity.id} trades={cnkdTrades} />}
+          {cnkdTrades && <CnkdReturn key={`${entity.id}-${cnkdIncome ? 'income' : 'percentage'}`} entityId={entity.id} trades={cnkdTrades} income={cnkdIncome} />}
           {qttIncome && <QttReturn key={`${entity.id}-qtt`} entityId={entity.id} />}
         </>
       )}
