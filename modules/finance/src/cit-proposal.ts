@@ -143,6 +143,8 @@ export async function citTrueUpVoucherRequest(ctx: QueryContext, request: CitTru
   if (entity.kind === 'household') throw citNotForCompany();
   const date = request.citTrueUp.date ?? (await databaseToday(ctx.trx));
   if (Number(date.slice(0, 4)) <= year) throw citTrueUpYear(year);
+  // An entry dated in a year already closed to 911 would never reach the closing (as for the year-end entry).
+  if (await isClosed(ctx, Number(date.slice(0, 4)), legalEntityId)) throw citYearClosed(Number(date.slice(0, 4)));
   const books = await booksOn(ctx, legalEntityId, date);
   return {
     date,

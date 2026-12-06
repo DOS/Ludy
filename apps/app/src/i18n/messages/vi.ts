@@ -1227,7 +1227,7 @@ export const vi = {
       rule80: 'Cần nhớ: tổng số thuế tạm nộp của 4 quý không được thấp hơn 80% số thuế phải nộp theo quyết toán năm (Nghị định 252/2026/NĐ-CP Điều 24 khoản 3, từ 01/07/2026).',
       trueUp: {
         title: 'Điều chỉnh thuế của năm trước',
-        intro: 'Dùng khi tờ khai của một năm trước ra số thuế cao hơn số đã ghi sổ. {finance} đề xuất bút toán Nợ chi phí thuế TNDN / Có tài khoản 3334 cho số tiền bạn nhập, ngày hôm nay; một người duyệt trong Hộp thư. Số ước tính của năm nay không tính bút toán này vào số đã ghi của năm nay.',
+        intro: 'Dùng khi tờ khai của một năm trước ra số thuế cao hơn số đã ghi sổ. Hệ thống tạo một đề xuất bút toán Nợ chi phí thuế TNDN / Có tài khoản 3334 cho số tiền bạn nhập, ngày hôm nay; một người duyệt trong Hộp thư. Số ước tính của năm nay không tính bút toán này vào số đã ghi của năm nay.',
         year: 'Năm thuế cần điều chỉnh',
         amount: 'Số thuế phải ghi thêm (đồng)',
         submit: 'Tạo đề xuất',

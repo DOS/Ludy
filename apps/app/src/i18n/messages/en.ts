@@ -1225,7 +1225,7 @@ export const en = {
       rule80: 'Rule to keep in mind: the four quarterly payments together must not be below 80% of the tax of the year\'s final return (Decree 252/2026/ND-CP, Article 24, clause 3, from 1 July 2026).',
       trueUp: {
         title: 'Correct the tax of an earlier year',
-        intro: 'Use this when the return of an earlier year showed more tax than was booked. {finance} proposes Dr corporate income tax expense / Cr account 3334 for the amount you enter, dated today; a person approves it in the Inbox. The estimate of this year leaves it out of what this year has booked.',
+        intro: 'Use this when the return of an earlier year showed more tax than was booked. A proposal is created: Dr corporate income tax expense / Cr account 3334 for the amount you enter, dated today; a person approves it in the Inbox. The estimate of this year leaves it out of what this year has booked.',
         year: 'Tax year being corrected',
         amount: 'Extra tax to book (dong)',
         submit: 'Create the proposal',

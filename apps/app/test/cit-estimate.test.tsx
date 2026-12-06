@@ -205,7 +205,8 @@ describe('the correction of an earlier year\'s tax (#6774)', () => {
   });
 
   it('disables the submit until the amount is a whole amount above zero, and says so for a typed one that is not', () => {
-    expect(form('vi')).toContain('disabled');
+    expect(form('vi')).toContain('disabled=""');
+    expect(form('vi', { amount: '5.000.000', valid: true })).not.toContain('disabled=""');
     const bad = form('vi', { amount: '0', valid: false });
     expect(bad).toContain('Hãy nhập số tiền đồng nguyên, lớn hơn không.');
     expect(form('vi', { amount: '5.000.000', valid: true })).not.toContain('Hãy nhập số tiền');
@@ -217,6 +218,11 @@ describe('the correction of an earlier year\'s tax (#6774)', () => {
     expect(citTrueUpAmount('0')).toBeNull();
     expect(citTrueUpAmount('')).toBeNull();
     expect(citTrueUpAmount('12a')).toBeNull();
+    // A decimal part would be read as a hundred times the amount, so it is refused, as is a group that is not of three digits.
+    expect(citTrueUpAmount('7,000,000.50')).toBeNull();
+    expect(citTrueUpAmount('7.000.000,5')).toBeNull();
+    expect(citTrueUpAmount('7.00.000')).toBeNull();
+    expect(citTrueUpAmount('7000000')).toBe('7000000');
     expect(citTrueUpAmount('1'.repeat(16))).toBeNull();
   });
 });

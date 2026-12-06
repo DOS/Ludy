@@ -46,14 +46,14 @@ suite('the year-end CIT entry (#6710 slice 2)', () => {
   }
 
   // A balanced entry of one entity, written by the database owner (the triggers fire as for any writer); returns its id.
-  async function entry(entity: string, date: string, lines: Array<[string, number, number]>): Promise<string> {
+  async function entry(entity: string, date: string, lines: Array<[string, number, number]>, description = 'Bút toán thử', source = 'finance.journal_voucher'): Promise<string> {
     return admin(async (a) => {
       await a.query('BEGIN');
       try {
         const id = (
           await a.query<{ id: string }>(
-            `INSERT INTO ludy_finance.journal_entry (org_id, entry_date, description, source_type, source_id, legal_entity_id) VALUES ($1, $2, 'Bút toán thử', 'finance.journal_voucher', $3, $4) RETURNING id`,
-            [orgId, date, randomUUID(), entity],
+            `INSERT INTO ludy_finance.journal_entry (org_id, entry_date, description, source_type, source_id, legal_entity_id) VALUES ($1, $2, $5, $6, $3, $4) RETURNING id`,
+            [orgId, date, randomUUID(), entity, description, source],
           )
         ).rows[0]?.id as string;
         let no = 1;
@@ -130,7 +130,7 @@ suite('the year-end CIT entry (#6710 slice 2)', () => {
       main = (await a.query<{ id: string }>('SELECT id FROM ludy_kernel.legal_entity WHERE org_id = $1 AND is_default', [orgId])).rows[0]?.id as string;
       const entity = async (name: string, kind = 'company') =>
         (await a.query<{ id: string }>(`INSERT INTO ludy_kernel.legal_entity (org_id, name, kind, created_by) VALUES ($1, $2, $3, $4) RETURNING id`, [orgId, name, kind, owner])).rows[0]?.id as string;
-      for (const name of ['tt99', 'pending', 'stale', 'forged', 'closed', 'loss', 'part', 'locked', 'trueup']) ids[name] = await entity(`Công ty ${name}`);
+      for (const name of ['tt99', 'pending', 'stale', 'forged', 'closed', 'loss', 'part', 'locked', 'trueup', 'tagcash']) ids[name] = await entity(`Công ty ${name}`);
       ids.home = await entity('Hộ kinh doanh', 'household');
       // Two approvers besides the member who asks, so the owner may approve what the member asked for (four-eyes).
       await a.query(`INSERT INTO ludy_kernel.tenant_member (org_id, user_id, role) VALUES ($1, $2, 'member'), ($1, $3, 'admin')`, [orgId, member, second]);
@@ -151,6 +151,9 @@ suite('the year-end CIT entry (#6710 slice 2)', () => {
     await rt.execute('finance.period.lock', { month: '2025-12', legalEntityId: ids.locked }, { actor: asMfa(owner), orgId });
     // The company that corrects a prior year's tax: 1,000,000,000 of sales in the first quarter of 2026 and no books before (the standard 20% applies: 200,000,000 estimated).
     await entry(ids.trueup!, '2026-02-10', [['131', 1000000000, 0], ['5111', 0, 1000000000]]);
+    // A company with a 3334 credit on a cash voucher whose description holds the tag by chance: it is no true-up, so the year's estimate still counts it as accrued.
+    await entry(ids.tagcash!, '2026-02-10', [['131', 1000000000, 0], ['5111', 0, 1000000000]]);
+    await entry(ids.tagcash!, '2026-03-10', [['1111', 5000000, 0], ['3334', 0, 5000000]], 'NTM00001 Hoàn thuế [cit-prior:2025]', 'finance.cash_voucher');
     await entry(ids.home!, '2025-04-10', [['111', 600000, 0], ['511', 0, 600000]]);
   }, 240_000);
 
@@ -267,6 +270,12 @@ suite('the year-end CIT entry (#6710 slice 2)', () => {
     await expect(ask({ ...typed, date: '2025-12-20', description: 'Điều chỉnh thuế TNDN của năm 2025, ghi bổ sung [cit-prior:2025]' })).rejects.toMatchObject({ code: 'CIT_PRIOR_TAG_RESERVED' });
   });
 
+  it('counts the tag only on a general journal voucher: a cash voucher that holds the text is still an accrual of the year', async () => {
+    const q1 = await estimate(ids.tagcash!, '2026-Q1');
+    expect(q1.booked).toMatchObject({ credit: '5000000', priorYearTrueUps: '0' });
+    expect(q1.toBook).toBe('195000000');
+  });
+
   it('refuses a correction dated in the year it corrects, in a household and with an amount that is not a whole amount above zero', async () => {
     await expect(ask({ citTrueUp: { year: 2026, amount: '1000', date: '2026-03-15', legalEntityId: ids.trueup } })).rejects.toMatchObject({ code: 'CIT_TRUE_UP_YEAR', status: 422 });
     await expect(ask({ citTrueUp: { year: 2025, amount: '1000', legalEntityId: ids.home } })).rejects.toMatchObject({ code: 'CIT_NOT_FOR_COMPANY', status: 422 });
@@ -286,6 +295,8 @@ suite('the year-end CIT entry (#6710 slice 2)', () => {
     );
     await approve(closing.proposalId);
     await expect(askCit(ids.closed!)).rejects.toMatchObject({ code: 'CIT_YEAR_CLOSED', status: 409 });
+    // A correction of an earlier year dated in the closed year would never reach the closing either.
+    await expect(ask({ citTrueUp: { year: 2024, amount: '1000', date: '2025-12-20', legalEntityId: ids.closed } })).rejects.toMatchObject({ code: 'CIT_YEAR_CLOSED', status: 409 });
   });
 
   it('refuses at approval an amount the books moved past since the proposal was made', async () => {

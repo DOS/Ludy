@@ -182,10 +182,10 @@ export function CitTrueUpForm({
         </div>
         <div className="space-y-1">
           <Label htmlFor="cit-true-up-amount">{t('amount')}</Label>
-          <Input id="cit-true-up-amount" className="min-h-11 w-48 md:min-h-8" inputMode="numeric" autoComplete="off" value={amount} aria-invalid={amount !== '' && !valid} onChange={(e) => onAmount(e.target.value)} />
+          <Input id="cit-true-up-amount" className="min-h-11 w-48 md:min-h-8" inputMode="numeric" autoComplete="off" value={amount} aria-invalid={amount !== '' && !valid} aria-describedby={amount !== '' && !valid ? 'cit-true-up-invalid' : undefined} onChange={(e) => onAmount(e.target.value)} />
         </div>
       </div>
-      {amount !== '' && !valid && <ErrorText>{t('invalid')}</ErrorText>}
+      {amount !== '' && !valid && <ErrorText id="cit-true-up-invalid">{t('invalid')}</ErrorText>}
       {error !== null && <ErrorText>{error}</ErrorText>}
       <Button loading={pending} type="submit" disabled={pending || !valid}>
         {t('submit')}
@@ -195,8 +195,11 @@ export function CitTrueUpForm({
 }
 
 // The amount as typed (dots, commas and spaces are only grouping) in whole dong above zero, as the contract takes it.
+// Only whole amounts: plain digits, or digits grouped by three with a dot, comma or space; a decimal part ("7,000,000.50") is refused rather than read as a hundred times the amount.
 export const citTrueUpAmount = (typed: string): string | null => {
-  const digits = typed.replace(/[.,\s]/g, '');
+  const text = typed.trim();
+  if (!/^\d+$/.test(text) && !/^\d{1,3}([.,\s]\d{3})+$/.test(text)) return null;
+  const digits = text.replace(/[.,\s]/g, '');
   return /^[1-9]\d{0,14}$/.test(digits) ? digits : null;
 };
 
