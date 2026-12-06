@@ -3,11 +3,15 @@
 import ExcelJS from 'exceljs';
 import { describe, expect, it } from 'vitest';
 import {
+  BOOK_SIGNATURE_DATE_LINE,
+  BOOK_SIGNATURE_HINTS,
+  BOOK_SIGNATURE_ROLES,
   accountLedger,
   buildLedgerWorkbook,
   ledgerPeriod,
   partyLedger,
   trialBalance,
+  type BookExportUnit,
   type ChartAccount,
   type LedgerBook,
   type OpeningBalance,
@@ -53,8 +57,8 @@ const purchase = (amount: string, vat: string, total: string): PeriodLine[] => [
   { entryId: 'e1', entryDate: '2026-09-15', reference: 'C26TAB-1234', description: 'HĐ C26TAB-1234', reversal: false, lineNo: 3, accountCode: '331', partyId: VENDOR, debit: '0', credit: total },
 ];
 
-async function readBack(b: LedgerBook): Promise<ExcelJS.Workbook> {
-  const bytes = await buildLedgerWorkbook(b, 'demo');
+async function readBack(b: LedgerBook, unit?: BookExportUnit): Promise<ExcelJS.Workbook> {
+  const bytes = await buildLedgerWorkbook(b, 'demo', 'Ludy', unit);
   const workbook = new ExcelJS.Workbook();
   await workbook.xlsx.load(bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength) as ArrayBuffer);
   return workbook;
@@ -74,7 +78,9 @@ describe('buildLedgerWorkbook', () => {
     expect(workbook.title).toBe('Sổ sách 2026-09 demo');
 
     expect(rowsOf(workbook.getWorksheet('Cân đối phát sinh'))).toEqual([
-      [undefined, 'Bảng cân đối số phát sinh, kỳ 2026-09 (2026-09-01 đến 2026-09-30)'],
+      ['Đơn vị: demo'],
+      ['Bảng cân đối số phát sinh'],
+      ['Kỳ báo cáo: kỳ 2026-09 (2026-09-01 đến 2026-09-30)'],
       ['Số hiệu TK', 'Tên tài khoản', 'Dư Nợ đầu kỳ', 'Dư Có đầu kỳ', 'Phát sinh Nợ', 'Phát sinh Có', 'Dư Nợ cuối kỳ', 'Dư Có cuối kỳ'],
       ['111', 'Tiền mặt', 5000000, 0, 0, 0, 5000000, 0],
       ['133', 'Thuế GTGT được khấu trừ', 0, 0, 180000, 0, 180000, 0],
@@ -82,10 +88,19 @@ describe('buildLedgerWorkbook', () => {
       ['331', 'Phải trả cho người bán', 0, 5000000, 0, 1980000, 0, 6980000],
       ['642', 'Chi phí quản lý kinh doanh', 0, 0, 1800000, 0, 1800000, 0],
       [undefined, 'Tổng cộng', 5000000, 5000000, 1980000, 1980000, 6980000, 6980000],
+      [],
+      [undefined, undefined, undefined, undefined, undefined, undefined, undefined, BOOK_SIGNATURE_DATE_LINE],
+      [BOOK_SIGNATURE_ROLES[0], undefined, undefined, BOOK_SIGNATURE_ROLES[1], undefined, undefined, undefined, BOOK_SIGNATURE_ROLES[2]],
+      [BOOK_SIGNATURE_HINTS[0], undefined, undefined, BOOK_SIGNATURE_HINTS[1], undefined, undefined, undefined, BOOK_SIGNATURE_HINTS[2]],
     ]);
 
     const ledger = rowsOf(workbook.getWorksheet('Sổ cái'));
-    expect(ledger[1]).toEqual(['Ngày ghi sổ', 'Số chứng từ', 'Diễn giải', 'TK', 'TK đối ứng', 'Đối tượng', 'Phát sinh Nợ', 'Phát sinh Có', 'Dư Nợ', 'Dư Có']);
+    expect(ledger.slice(0, 4)).toEqual([
+      ['Đơn vị: demo'],
+      ['Sổ cái'],
+      ['Kỳ báo cáo: kỳ 2026-09 (2026-09-01 đến 2026-09-30)'],
+      ['Ngày ghi sổ', 'Số chứng từ', 'Diễn giải', 'TK', 'TK đối ứng', 'Đối tượng', 'Phát sinh Nợ', 'Phát sinh Có', 'Dư Nợ', 'Dư Có'],
+    ]);
     const start = ledger.findIndex((r) => r[2] === 'Tài khoản 331: Phải trả cho người bán');
     expect(ledger.slice(start, start + 5)).toEqual([
       [undefined, undefined, 'Tài khoản 331: Phải trả cho người bán'],
@@ -101,15 +116,29 @@ describe('buildLedgerWorkbook', () => {
       'Tài khoản 331: Phải trả cho người bán',
       'Tài khoản 642: Chi phí quản lý kinh doanh',
     ]);
+    expect(ledger.slice(-3)).toEqual([
+      [undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, BOOK_SIGNATURE_DATE_LINE],
+      [BOOK_SIGNATURE_ROLES[0], undefined, undefined, undefined, BOOK_SIGNATURE_ROLES[1], undefined, undefined, undefined, undefined, BOOK_SIGNATURE_ROLES[2]],
+      [BOOK_SIGNATURE_HINTS[0], undefined, undefined, undefined, BOOK_SIGNATURE_HINTS[1], undefined, undefined, undefined, undefined, BOOK_SIGNATURE_HINTS[2]],
+    ]);
 
     expect(rowsOf(workbook.getWorksheet('Phải trả'))).toEqual([
-      [undefined, 'Công nợ phải trả người bán (TK 331), kỳ 2026-09 (2026-09-01 đến 2026-09-30)'],
+      ['Đơn vị: demo'],
+      ['Công nợ phải trả người bán (TK 331)'],
+      ['Kỳ báo cáo: kỳ 2026-09 (2026-09-01 đến 2026-09-30)'],
       ['Mã số thuế', 'Nhà cung cấp', 'Số dư đầu kỳ', 'Phát sinh tăng', 'Phát sinh giảm', 'Số dư cuối kỳ'],
       ['0101234564', 'Công ty TNHH ABC', 5000000, 1980000, 0, 6980000],
       [undefined, 'Tổng cộng', 5000000, 1980000, 0, 6980000],
       [undefined, 'Số âm: khoản trả trước'],
+      [],
+      [undefined, undefined, undefined, undefined, undefined, BOOK_SIGNATURE_DATE_LINE],
+      [BOOK_SIGNATURE_ROLES[0], undefined, BOOK_SIGNATURE_ROLES[1], undefined, undefined, BOOK_SIGNATURE_ROLES[2]],
+      [BOOK_SIGNATURE_HINTS[0], undefined, BOOK_SIGNATURE_HINTS[1], undefined, undefined, BOOK_SIGNATURE_HINTS[2]],
     ]);
-    expect(rowsOf(workbook.getWorksheet('Phải thu')).slice(2)).toEqual([[undefined, 'Tổng cộng', 0, 0, 0, 0], [undefined, 'Số âm: khoản trả trước']]);
+    expect(rowsOf(workbook.getWorksheet('Phải thu')).slice(4, 6)).toEqual([
+      [undefined, 'Tổng cộng', 0, 0, 0, 0],
+      [undefined, 'Số âm: khoản trả trước'],
+    ]);
   });
 
   it('keeps amounts exact: text beyond 15 significant digits', async () => {
@@ -125,9 +154,27 @@ describe('buildLedgerWorkbook', () => {
   it('writes a formula-like name as inert text', async () => {
     const workbook = await readBack(book([], purchase('100', '10', '110'), '=HYPERLINK("http://x","y")'));
     const sheet = workbook.getWorksheet('Phải trả');
-    const cell = sheet?.getRow(3).getCell(2);
+    const cell = sheet?.getRow(5).getCell(2);
     expect(cell?.value).toBe('=HYPERLINK("http://x","y")');
     expect(cell?.type).toBe(ExcelJS.ValueType.String);
     expect(cell?.numFmt).toBe('@');
+  });
+
+  it('writes legal entity name, tax code, address and signature lines on all four sheets (#6880)', async () => {
+    const unit: BookExportUnit = { name: 'Công ty TNHH Minh Anh', taxCode: '0101234564', address: '123 Lê Lợi, Q.1, TP.HCM' };
+    const workbook = await readBack({ ...book([], purchase('100', '10', '110')), unit });
+    for (const sheetName of ['Cân đối phát sinh', 'Sổ cái', 'Phải thu', 'Phải trả']) {
+      const sheet = workbook.getWorksheet(sheetName);
+      const rows = rowsOf(sheet);
+      expect(rows[0]).toEqual(['Đơn vị: Công ty TNHH Minh Anh']);
+      expect(rows[1]).toEqual(['MST: 0101234564']);
+      expect(rows[2]).toEqual(['Địa chỉ: 123 Lê Lợi, Q.1, TP.HCM']);
+      expect(rows[4]).toEqual(['Kỳ báo cáo: kỳ 2026-09 (2026-09-01 đến 2026-09-30)']);
+      expect(sheet?.views[0]).toMatchObject({ state: 'frozen', ySplit: 6 });
+      const roleRow = rows.at(-2) ?? [];
+      expect(roleRow).toContain(BOOK_SIGNATURE_ROLES[0]);
+      expect(roleRow).toContain(BOOK_SIGNATURE_ROLES[1]);
+      expect(roleRow).toContain(BOOK_SIGNATURE_ROLES[2]);
+    }
   });
 });

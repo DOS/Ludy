@@ -142,7 +142,7 @@ function writeYearToDate(
 
 // Excel export of the 01/CNKD return worksheet (#2518): the household's name and tax code, the form and the quarter, revenue by trade with VAT and PIT by the percentages in force, the total, the tax the
 // platforms already withheld (one line per settlement), what is left to pay (or paid too much) and a place for the representative's signature. It says on its face that it is a worksheet to file from
-// through the tax portal or eTax Mobile, that Ludy files nothing, and that the exempt band of the year is not deducted (the rule is unconfirmed, #2520). While a row behind the figures is `commentary`
+// through the tax portal or eTax Mobile, that Ludy files nothing, and shows the year-to-date block where the yearly revenue threshold is deducted from the PIT base (#3710 slice 3). While a row behind the figures is `commentary`
 // (the accountant has not confirmed it) the file says so on top, lists the rows, and puts HOUSEHOLD_PROVISIONAL_LABEL in a note column on every figure that depends on them (each trade, the total, the tax, what
 // is left to pay); the tax the platforms withheld comes from the settlements and is not labelled. The label is data: it is gone once the rows are confirmed. The query refuses the ask only while revenue is
 // unassigned, so the totals here are always whole. Same cell rules as the other exports.
@@ -236,6 +236,9 @@ export async function buildCnkdWorkbook(sheetData: HouseholdCnkd, brand = 'Ludy'
     true,
   );
   sheet.addRow([]);
+  if (!decimal(sheetData.platformWithheldRevenue).isZero()) {
+    money('Doanh thu qua sàn thương mại điện tử đã khấu trừ thuế (dòng ghi chú, mẫu 01/CNKD chưa có chỉ tiêu riêng)', sheetData.platformWithheldRevenue);
+  }
   line('Thuế sàn thương mại điện tử đã khấu trừ và nộp thay (theo từng kỳ đối soát):', true);
   for (const w of sheetData.withheld.settlements) money(`  ${w.platform}, ${dateLabel(w.periodStart)} - ${dateLabel(w.periodEnd)}`, w.taxWithheld);
   money('Cộng thuế đã khấu trừ', sheetData.withheld.total);

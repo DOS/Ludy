@@ -116,7 +116,7 @@ async function buildSettlement(ctx: QueryContext, maps: Maps, settlementId: stri
     .where('m.legal_entity_id', '=', settlement.legal_entity_id)
     .where('m.platform', '=', settlement.platform)
     .executeTakeFirst();
-  // A household seller's withheld tax is split by its one line of business's rate pair (read only when something was withheld); any other seller has no tax lines.
+  // A household seller's withheld tax is split by its effective rate pair (highest combined rate for mixed trades under Decree 252 Art. 44.2.b, read only when something was withheld); any other seller has no tax lines.
   const withheld = months.some((m) => m.lines.some((l) => money(l.taxWithheld ?? '0').greaterThan(0)));
   const tax = withheld ? await householdTaxRate(ctx, settlement.legal_entity_id, periodTo) : null;
   // The VAT rate in force on the delivery day of each piece (marketplaceVatRateAt, the one function of the rate table); a day with no row holds the settlement back (the proposal refuses it). A month that has
@@ -188,7 +188,12 @@ const monthLines = (built: Built, month: SettlementProposal, party: Party) =>
 function taxEstimateOf(months: SettlementProposal[]): MarketplaceSettlementProposal['taxEstimate'] {
   const own = months.flatMap((m) => (m.taxEstimate ? [m.taxEstimate] : []));
   if (own.length === 0) return undefined;
-  return { withheld: toMoney(sum(own.map((t) => t.withheld))), expected: toMoney(sum(own.map((t) => t.expected))), difference: toMoney(sum(own.map((t) => t.difference))) };
+  return {
+    withheld: toMoney(sum(own.map((t) => t.withheld))),
+    expected: toMoney(sum(own.map((t) => t.expected))),
+    difference: toMoney(sum(own.map((t) => t.difference))),
+    ...(own.some((t) => t.mixedTradeHighestRate) ? { mixedTradeHighestRate: true } : {}),
+  };
 }
 
 // The proposal of a built settlement: ONE proposal for all its months. `lines` shows the entry of each month one after the other (each line's memo names its month), `months` lists the months with the

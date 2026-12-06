@@ -153,8 +153,6 @@ const PENDING_TABLES = new Set<string>([
   'ludy_email.template_version',
   // #542 (Email E5, step 1): subscription topics.
   'ludy_email.topic',
-  // #6898 (step 1 of 2): the open invoices behind an opening balance line of a customer or supplier (org_id, le_scope, apply_tenant_rls; written by owners and admins). Lands before its table.
-  'ludy_finance.opening_invoice',
   // Stage 13 HR (#6740, #6741, #6742): BHXH C12 reconcile (#6741) and PIT finalization (#6742) graduated to active RLS checks; 3-step SME performance appraisal cycles/participants remain pending Stage 13A.
   'ludy_hr.review_cycle',
   'ludy_hr.review_participant',
