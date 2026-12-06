@@ -153,6 +153,8 @@ const PENDING_TABLES = new Set<string>([
   'ludy_email.template_version',
   // #542 (Email E5, step 1): subscription topics.
   'ludy_email.topic',
+  // #6715 (step 0): the disposal voucher proposal of a fixed asset's end, one row per end or re-proposal, the latest row of an asset is the live link (org_id, le_scope, SELECT and INSERT only). Lands before its table.
+  'ludy_finance.fixed_asset_end_proposal',
   // Stage 13 HR (#6740, #6742, Step 0): annual PIT finalization checklist & 08/UQ-QTT-TNCN, and 3-step SME performance appraisal cycles/participants (org_id, le_scope, apply_tenant_rls, mcp_sealed_closed, member_vy_sealed_closed); #6741 (bhxh_c12_reconcile) graduated to active RLS checks.
   'ludy_hr.pit_finalization_item',
   'ludy_hr.review_cycle',
@@ -640,6 +642,8 @@ const APPEND_ONLY = new Set<string>([
   'ludy_finance.channel_settlement_line',
   // #5182: a person's mark that one hit of the monthly review of unusual entries was looked at; a second mark is a no-op and nothing edits or deletes one (insert-only grant).
   'ludy_finance.entry_review_mark',
+  // #6715: the disposal voucher proposal of an ended fixed asset: a new proposal after a rejected one is a new row, the latest wins; an earlier row is never edited or deleted (insert-only grant).
+  'ludy_finance.fixed_asset_end_proposal',
   // The household profile of an entity (#2517): a change of tax group, method or trades is a new row from its effective date, never an edit of an earlier one.
   'ludy_finance.household_profile',
   // #4037 (slice 2 of #3850): a confirmed mapping of a marketplace report's columns is a new row per org and platform, the latest wins; an earlier one is never edited or deleted.
@@ -2650,6 +2654,17 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
   'ludy_finance.fixed_asset': {
     update: { set: 'end_reason = end_reason' },
     make: (o) => ({ row: fixedAssetRow(o) }),
+  },
+  // #6715: the disposal voucher proposal of the end of a fixed asset (a row only for an ended asset, so the seeded asset is ended); append-only, the latest row of an asset is the live link. The entity
+  // is the asset's, filled by its b_legal_entity trigger.
+  'ludy_finance.fixed_asset_end_proposal': {
+    make: (o) => {
+      const asset = { ...fixedAssetRow(o), ended_month: '2026-09-01', end_reason: 'RLS matrix end', ended_by: o.owner };
+      return {
+        setup: [{ table: 'ludy_finance.fixed_asset', values: asset }],
+        row: { org_id: o.id, id: randomUUID(), asset_id: asset.id, proposal_id: randomUUID(), created_by: o.owner },
+      };
+    },
   },
   // #2517: the household business profile of a legal entity of kind household (ADR-0045, plan stock-and-marketplaces.md section 8.5): the tax group, the PIT method, the trades, whether it is
   // registered for e-invoices and the representative's name, one row per (org, entity, effective_from), so a change is a new dated row. Only an entity of kind household may have one, so each
