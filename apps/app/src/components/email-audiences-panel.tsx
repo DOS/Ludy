@@ -4,7 +4,12 @@ import { useState, type FormEvent } from 'react';
 import { useTranslations } from 'use-intl';
 import {
   EMAIL_AUDIENCE_KINDS,
+  EMAIL_BEHAVIOUR_DEFAULT_DAYS,
+  EMAIL_BEHAVIOUR_MAX_DAYS,
+  EMAIL_BEHAVIOUR_MIN_DAYS,
+  EMAIL_BEHAVIOUR_PRESETS,
   type EmailAudienceKind,
+  type EmailBehaviourPreset,
   type EmailTopic,
 } from '@ludy/kernel-contract';
 import { Badge } from '@ludy/ui/components/badge';
@@ -32,6 +37,8 @@ export function EmailAudiencesPanel({ topics }: { topics: readonly EmailTopic[] 
   const [filterVerifiedOnly, setFilterVerifiedOnly] = useState(false);
   const [filterPartyKind, setFilterPartyKind] = useState<'' | 'person' | 'organization'>('');
   const [filterQuery, setFilterQuery] = useState('');
+  const [filterBehaviourPreset, setFilterBehaviourPreset] = useState<'' | EmailBehaviourPreset>('');
+  const [filterBehaviourDays, setFilterBehaviourDays] = useState(String(EMAIL_BEHAVIOUR_DEFAULT_DAYS));
   const [previewTopicId, setPreviewTopicId] = useState('');
   const [contactSearch, setContactSearch] = useState('');
   const [selectedContactIds, setSelectedContactIds] = useState<string[]>([]);
@@ -72,6 +79,8 @@ export function EmailAudiencesPanel({ topics }: { topics: readonly EmailTopic[] 
         setFilterVerifiedOnly(false);
         setFilterPartyKind('');
         setFilterQuery('');
+        setFilterBehaviourPreset('');
+        setFilterBehaviourDays(String(EMAIL_BEHAVIOUR_DEFAULT_DAYS));
         setLocalError(null);
         selectAudience(created.id);
         refreshAudiences();
@@ -116,6 +125,20 @@ export function EmailAudiencesPanel({ topics }: { topics: readonly EmailTopic[] 
       setLocalError(t('nameNeeded'));
       return;
     }
+    const parsedDays = Number(filterBehaviourDays);
+    if (
+      kind === 'segment' &&
+      filterBehaviourPreset &&
+      (!Number.isInteger(parsedDays) || parsedDays < EMAIL_BEHAVIOUR_MIN_DAYS || parsedDays > EMAIL_BEHAVIOUR_MAX_DAYS)
+    ) {
+      setLocalError(
+        t('behaviourDaysInvalid', {
+          min: String(EMAIL_BEHAVIOUR_MIN_DAYS),
+          max: String(EMAIL_BEHAVIOUR_MAX_DAYS),
+        }),
+      );
+      return;
+    }
     setLocalError(null);
     createMutation.mutate({
       kind,
@@ -128,6 +151,14 @@ export function EmailAudiencesPanel({ topics }: { topics: readonly EmailTopic[] 
               ...(filterVerifiedOnly ? { verifiedOnly: true } : {}),
               ...(filterPartyKind ? { partyKind: filterPartyKind } : {}),
               ...(filterQuery.trim() ? { query: filterQuery.trim() } : {}),
+              ...(filterBehaviourPreset
+                ? {
+                    behaviour: {
+                      preset: filterBehaviourPreset,
+                      withinDays: parsedDays,
+                    },
+                  }
+                : {}),
             },
           }
         : {}),
@@ -245,6 +276,41 @@ export function EmailAudiencesPanel({ topics }: { topics: readonly EmailTopic[] 
                   )}
                 </Field>
               </div>
+              <div className="grid gap-3 sm:grid-cols-2">
+                <Field label={t('filterBehaviourPreset')} id="email-segment-behaviour-preset">
+                  {(control) => (
+                    <NativeSelect
+                      {...control}
+                      className="min-h-11 w-full"
+                      value={filterBehaviourPreset}
+                      onChange={(e) => setFilterBehaviourPreset(e.target.value as '' | EmailBehaviourPreset)}
+                    >
+                      <NativeSelectOption value="">{t('anyBehaviourPreset')}</NativeSelectOption>
+                      {EMAIL_BEHAVIOUR_PRESETS.map((preset) => (
+                        <NativeSelectOption key={preset} value={preset}>
+                          {t(`behaviourPresets.${preset}`)}
+                        </NativeSelectOption>
+                      ))}
+                    </NativeSelect>
+                  )}
+                </Field>
+                {filterBehaviourPreset && (
+                  <Field label={t('filterBehaviourDays')} id="email-segment-behaviour-days">
+                    {(control) => (
+                      <Input
+                        {...control}
+                        type="number"
+                        inputMode="numeric"
+                        min={EMAIL_BEHAVIOUR_MIN_DAYS}
+                        max={EMAIL_BEHAVIOUR_MAX_DAYS}
+                        className="min-h-11"
+                        value={filterBehaviourDays}
+                        onChange={(e) => setFilterBehaviourDays(e.target.value)}
+                      />
+                    )}
+                  </Field>
+                )}
+              </div>
               <label className="flex min-h-[44px] items-center gap-2 text-sm text-foreground cursor-pointer">
                 <input
                   type="checkbox"
@@ -283,6 +349,14 @@ export function EmailAudiencesPanel({ topics }: { topics: readonly EmailTopic[] 
                   <div className="flex flex-wrap items-center gap-2">
                     <span className="font-medium text-foreground">{aud.name}</span>
                     <Badge variant="outline">{t(`kinds.${aud.kind}`)}</Badge>
+                    {aud.filter.behaviour && (
+                      <Badge variant="outline">
+                        {t('behaviourBadge', {
+                          preset: t(`behaviourPresets.${aud.filter.behaviour.preset}`),
+                          days: String(aud.filter.behaviour.withinDays),
+                        })}
+                      </Badge>
+                    )}
                     <Badge variant="secondary">{t('memberCount', { count: String(aud.memberCount) })}</Badge>
                   </div>
                   {aud.description && <p className="text-sm text-muted-foreground">{aud.description}</p>}

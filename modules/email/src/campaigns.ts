@@ -391,7 +391,7 @@ async function hasIndependentSecondApprover(
 }
 
 async function computeEstimatedEligibleCount(
-  ctx: Pick<QueryContext, 'orgId' | 'trx'>,
+  ctx: Pick<QueryContext, 'orgId' | 'trx' | 'query' | 'installed' | 'appEnabled'>,
   audienceId: string,
   topicId: string,
 ): Promise<number> {

@@ -759,12 +759,38 @@ export const EMAIL_DEFAULT_FOUR_EYES_ABOVE = 500;
 export const EMAIL_GUARD_MAX_COMPLAINT_RATE = 0.003;
 export const EMAIL_GUARD_MAX_HARD_BOUNCE_RATE = 0.05;
 
+export const EMAIL_BEHAVIOUR_PRESETS = ['bought', 'quoted', 'booked'] as const;
+export type EmailBehaviourPreset = (typeof EMAIL_BEHAVIOUR_PRESETS)[number];
+export const EMAIL_BEHAVIOUR_DEFAULT_DAYS = 90;
+export const EMAIL_BEHAVIOUR_MIN_DAYS = 1;
+export const EMAIL_BEHAVIOUR_MAX_DAYS = 365;
+// Minimum segment size for behaviour presets so a tiny segment cannot identify a person (#6824).
+export const EMAIL_BEHAVIOUR_MIN_SEGMENT_SIZE = 10;
+
+export const zEmailBehaviourFilter = z.strictObject({
+  preset: z.enum(EMAIL_BEHAVIOUR_PRESETS),
+  withinDays: z.number().int().min(EMAIL_BEHAVIOUR_MIN_DAYS).max(EMAIL_BEHAVIOUR_MAX_DAYS).default(EMAIL_BEHAVIOUR_DEFAULT_DAYS),
+});
+export type EmailBehaviourFilter = z.infer<typeof zEmailBehaviourFilter>;
+
+export const zCrmSegmentBehaviourPartiesInput = z.strictObject({
+  preset: z.enum(EMAIL_BEHAVIOUR_PRESETS),
+  withinDays: z.number().int().min(EMAIL_BEHAVIOUR_MIN_DAYS).max(EMAIL_BEHAVIOUR_MAX_DAYS).default(EMAIL_BEHAVIOUR_DEFAULT_DAYS),
+});
+export type CrmSegmentBehaviourPartiesInput = z.infer<typeof zCrmSegmentBehaviourPartiesInput>;
+
+export const zCrmSegmentBehaviourPartiesResult = z.strictObject({
+  partyIds: z.array(zId),
+});
+export type CrmSegmentBehaviourPartiesResult = z.infer<typeof zCrmSegmentBehaviourPartiesResult>;
+
 export const zEmailSegmentFilter = z.strictObject({
   topicId: zId.optional(),
   sourceTrust: z.enum(['external', 'user', 'system']).optional(),
   verifiedOnly: z.boolean().optional(),
   partyKind: z.enum(['person', 'organization']).optional(),
   query: z.string().trim().max(120).optional(),
+  behaviour: zEmailBehaviourFilter.optional(),
 });
 export type EmailSegmentFilter = z.infer<typeof zEmailSegmentFilter>;
 
