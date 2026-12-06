@@ -12213,6 +12213,19 @@ export const en = {
         },
       },
     },
+    quietCustomers: {
+      title: 'Quiet past customers',
+      subtitle: 'Customers with a won deal, no contact for {days}+ days, an active Email or Telegram thread, and no opt-out.',
+      loading: 'Loading quiet customers...',
+      empty: 'No quiet past customers to check in with.',
+      emptyHint: 'Customers with a won deal and no contact for {days}+ days on Email or Telegram appear here automatically.',
+      channelEmail: 'Email',
+      channelTelegram: 'Telegram',
+      wonOn: 'Won {date}',
+      lastContact: 'Last contact: {date} ({days} days ago)',
+      openThread: 'Open thread',
+      openDeal: 'View deal',
+    },
     setting: {
       title: 'Reminders for forgotten deals',
       hint: 'An open deal with no change after this many days ({min} to {max}) shows in "Next steps". A deal past its expected close date always does. Applies from the next daily run.',
@@ -27125,6 +27138,9 @@ export const en = {
         raise: 'Raise next steps for forgotten deals',
         snooze: 'Snooze the next steps of deals',
       },
+      quiet_customers: {
+        list: 'List quiet past customers',
+      },
       party: {
         attention: 'See items needing attention for a contact',
         attention_seen: 'Mark a contact attention item as seen',
@@ -28766,6 +28782,7 @@ export const en = {
           begin: 'Start sending a queued mail',
           record: "Record a queued mail's send",
         },
+        suppressed_parties: 'Check suppressed or unsubscribed email customers (system)',
         record_direct: 'Record a mail sent at once',
         roadmap_shipped: {
           queue: 'Queue roadmap shipped announcement emails (system)',
