@@ -3724,6 +3724,9 @@ export type SignKycAiDiscrepancyContract = z.infer<typeof zSignKycAiDiscrepancy>
 export const zSignKycAiProposal = z.strictObject({
   suggestedStatus: z.enum(['matched', 'mismatch', 'needs_review']),
   summaryNote: z.string().nullable(),
+  documentKind: zSignKycDocKind.optional(),
+  extractedSignerName: z.string().nullable().optional(),
+  maskedIdNumber: z.string().nullable().optional(),
   findings: z.array(zSignKycAiDiscrepancy),
   promptVersion: z.string(),
   proposedByAi: z.literal(true),
@@ -3744,6 +3747,8 @@ export const zSignKycFindings = z.strictObject({
   extractedTaxCodes: z.array(z.string()),
   extractedNationalIds: z.array(z.string()),
   extractedTextPreview: z.string().nullable(),
+  extractedSignerName: z.string().nullable().optional(),
+  maskedIdNumber: z.string().nullable().optional(),
   deterministicChecks: z.array(zSignKycDeterministicItem),
   aiProposal: zSignKycAiProposal.nullable(),
   manualNote: z.string().nullable(),
@@ -3802,10 +3807,46 @@ export const zSignKycRunDeterministicInput = z.strictObject({
   expectedEntityName: z.string().trim().max(300).nullable().optional(),
   expectedTaxCode: z.string().trim().max(32).nullable().optional(),
   expectedSignerName: z.string().trim().max(200).nullable().optional(),
+  idQrOrText: z.string().max(1000).optional(),
   attachmentPages: z.array(zSignKycPageTextInput).max(SIGN_MAX_PAGES).optional(),
   idempotencyKey: zId.optional(),
 });
 export type SignKycRunDeterministicInput = z.infer<typeof zSignKycRunDeterministicInput>;
+
+// Lightweight R0 polling status for the live counter QR host modal (Slice 14a, #6955).
+export const zSignInPersonStatusInput = z.strictObject({
+  envelopeId: zId,
+  signerId: zId,
+});
+
+const zSignInPersonStatusUploadedAttachment = z.strictObject({
+  fieldId: zId,
+  label: z.string().nullable(),
+  filename: z.string(),
+  contentType: z.string(),
+  sha256: z.string(),
+  kycStatus: zSignKycCheckStatus.nullable(),
+});
+
+const zSignInPersonStatusNextSigner = z.strictObject({
+  id: zId,
+  name: z.string(),
+  roleLabel: z.string(),
+});
+
+export const zSignInPersonStatusOutput = z.strictObject({
+  envelopeId: zId,
+  envelopeStatus: zSignEnvelopeStatus,
+  signerId: zId,
+  signerName: z.string(),
+  signerStatus: zSignSignerStatus,
+  viewedAt: z.string().nullable(),
+  signedAt: z.string().nullable(),
+  activeInPersonExpiresAt: z.string().nullable(),
+  uploadedAttachments: z.array(zSignInPersonStatusUploadedAttachment),
+  nextDueSigner: zSignInPersonStatusNextSigner.nullable(),
+});
+export type SignInPersonStatusOutput = z.infer<typeof zSignInPersonStatusOutput>;
 
 export const zSignKycAnalyzeInput = z.strictObject({
   envelopeId: zId,

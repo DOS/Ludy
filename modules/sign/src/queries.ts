@@ -1248,6 +1248,7 @@ import { signAcceptanceQueries } from './acceptance.ts';
 import { signBulkQueries } from './bulk-send.ts';
 import { signCaQueries } from './ca.ts';
 import { signKycQueries } from './kyc.ts';
+import { signInPersonQueries } from './in-person.ts';
 import { signObligationQueries } from './obligations.ts';
 import { signPlaybookQueries } from './playbook.ts';
 import { signProfileQueries } from './profiles.ts';
@@ -1734,6 +1735,7 @@ export const signQueries = [
   ...signAcceptanceQueries,
   ...signCaQueries,
   ...signKycQueries,
+  ...signInPersonQueries,
   ...signObligationQueries,
   ...signProfileQueries,
   ...signVaultQueries,

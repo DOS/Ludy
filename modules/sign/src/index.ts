@@ -149,7 +149,12 @@ export {
   signTemplateQueries,
   type SignTemplateInspectJobData,
 } from './templates.ts';
-export { signInPersonCommands, signerStartInPerson } from './in-person.ts';
+export {
+  signInPersonCommands,
+  signInPersonQueries,
+  signSignerInPersonStatusQuery,
+  signerStartInPerson,
+} from './in-person.ts';
 export {
   OBLIGATION_DUE_SOON_DAYS,
   RENEWAL_NOTICE_ALERT_WINDOW_DAYS,
@@ -273,6 +278,7 @@ export {
   evaluateDeterministicKycAttachment,
   extractVietnamNationalIds,
   extractVietnamTaxCodes,
+  maskIdNumberLast4,
   normalizeFoldedVi,
   signKycCommands,
   signKycConfirm,
