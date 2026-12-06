@@ -983,9 +983,6 @@ export const todoUpdate = defineCommand({
       ...(remind !== null && remindChanged ? { remindAt: remind.at?.toISOString() ?? null } : {}),
       ...(assignedSeriesId !== null ? { seriesId: assignedSeriesId } : {}),
     });
-    if (before.calendar_event_id !== null && (dueMoved || next.due_at === null || before.title !== input.title)) {
-      await ctx.emit('notes.todo.updated', { todoId: row.id, calendarEventId: before.calendar_event_id });
-    }
     return written(row);
   },
 });
@@ -1304,9 +1301,6 @@ export const todoComplete = defineCommand({
       ...(stopSeries ? { stopSeries: true } : {}),
       ...(nextTodoId !== null ? { nextTodoId, nextDueOn } : {}),
     });
-    if (before.calendar_event_id !== null) {
-      await ctx.emit('notes.todo.completed', { todoId: row.id, calendarEventId: before.calendar_event_id });
-    }
     return {
       ...written(row),
       ...(nextTodoId !== null ? { nextTodoId, nextDueOn } : {}),
@@ -1673,9 +1667,6 @@ export const todoReschedule = defineCommand({
     }
     const updatedIds = rows.map((r) => r.id);
     ctx.audit({ todoIds: updatedIds, count: updatedIds.length, dueOn: input.dueOn });
-    if (calendarSyncs.length > 0) {
-      await ctx.emit('notes.todo.rescheduled', { todoIds: calendarSyncs.map((c) => c.row.id) });
-    }
     return { updated: updatedIds.length, todoIds: updatedIds };
   },
 });
@@ -1784,9 +1775,6 @@ function trashCommand(name: string, toTrash: boolean) {
         throw error;
       }
       ctx.audit({ todoId: input.todoId, changed: ['deletedAt'] });
-      if (toTrash && before.calendar_event_id !== null) {
-        await ctx.emit('notes.todo.deleted', { todoId: input.todoId, calendarEventId: before.calendar_event_id });
-      }
       return written(before);
     },
   });
@@ -2595,7 +2583,6 @@ export const todoTimeblock = defineCommand({
       calendarEventId,
       timeZone: input.timeZone,
     });
-    await ctx.emit('notes.todo.timeblocked', { todoId: row.id, calendarEventId });
     return { ...written(row), calendarEventId, durationMinutes: input.durationMinutes };
   },
 });
@@ -2654,9 +2641,6 @@ export const todoUntimeblock = defineCommand({
       ...(before.calendar_event_id !== null ? { calendarEventId: before.calendar_event_id } : {}),
       clearedDueTime,
     });
-    if (before.calendar_event_id !== null) {
-      await ctx.emit('notes.todo.untimeblocked', { todoId: row.id, calendarEventId: before.calendar_event_id });
-    }
     return { ...written(row), clearedDueTime };
   },
 });

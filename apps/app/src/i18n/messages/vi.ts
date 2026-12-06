@@ -27544,6 +27544,9 @@ export const vi = {
         write_back: {
           set: 'Bật hoặc tắt ghi lịch hẹn vào lịch ngoài',
         },
+        write_back_todos: {
+          set: 'Bật hoặc tắt đồng bộ khung giờ và tên việc cá nhân sang lịch ngoài',
+        },
         writeback_plan: 'Xem việc cần ghi vào lịch ngoài',
         writeback_connections: 'Xem các lịch ngoài được ghi lịch hẹn vào',
         live_take: 'Tính một lần đọc trực tiếp lịch ngoài vào hạn mức',

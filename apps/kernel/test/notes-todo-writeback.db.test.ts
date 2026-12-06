@@ -430,7 +430,7 @@ suite('opt-in 2-way write-back for timeblocked to-dos on PostgreSQL (#6753)', ()
     );
     expect(storedAfterTitleOn.rows.map((r) => r.starts_at.toISOString())).toEqual([atIso(day, 700)]);
 
-    // Updating to-do title triggers notes.todo.updated outbox event and re-syncs external summary.
+    // Updating to-do title triggers hash change on the next write-back pass and re-syncs external summary.
     await o.exec(o.member, 'notes.todo.update', { todoId, revision: 2, title: renamedTitle, dueOn: day, dueTime: '09:00', timeZone: VN });
     const afterRename = await plan(o, conn.connectionId);
     expect(afterRename).toMatchObject([{ eventId: tb.calendarEventId, kind: 'upsert', summary: renamedTitle }]);
@@ -509,22 +509,12 @@ suite('opt-in 2-way write-back for timeblocked to-dos on PostgreSQL (#6753)', ()
     const outbox = await admin((c) =>
       c.query<{ type: string; payload: Record<string, unknown> }>(
         `SELECT type, payload FROM ludy_kernel.outbox_event
-          WHERE org_id = $1 AND (type LIKE 'notes.todo.%' OR type = 'kernel.calendar.write_back_changed')
+          WHERE org_id = $1
           ORDER BY id`,
         [o.orgId],
       ),
     );
-    expect(outbox.rows.map((r) => r.type)).toEqual(
-      expect.arrayContaining([
-        'notes.todo.timeblocked',
-        'notes.todo.updated',
-        'notes.todo.rescheduled',
-        'notes.todo.completed',
-        'notes.todo.untimeblocked',
-        'notes.todo.deleted',
-        'kernel.calendar.write_back_changed',
-      ]),
-    );
+    expect(outbox.rows.map((r) => r.type)).toContain('kernel.calendar.write_back_changed');
     const outboxText = JSON.stringify(outbox.rows);
     for (const leaked of [secretTitle, renamedTitle, 'Việc thứ hai bí mật', 'Việc thứ ba bí mật']) {
       expect(outboxText).not.toContain(leaked);

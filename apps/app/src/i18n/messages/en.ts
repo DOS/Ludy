@@ -27540,6 +27540,9 @@ export const en = {
         write_back: {
           set: 'Turn writing appointments to an outside calendar on or off',
         },
+        write_back_todos: {
+          set: 'Turn writing to-do timeblocks and titles to an outside calendar on or off',
+        },
         writeback_plan: 'Read what has to be written to an outside calendar',
         writeback_connections: 'List the outside calendars that bookings are written to',
         live_take: 'Count a live read of an outside calendar against its budget',

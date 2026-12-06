@@ -1115,7 +1115,7 @@ export const calendarWriteBackTodosSet = defineCommand({
       .set({ write_back_todos: nextWriteBackTodos, todo_write_back_titles: nextTodoWriteBackTitles })
       .where('org_id', '=', ctx.orgId)
       .where('id', '=', input.connectionId)
-      .execute();
+      .executeTakeFirst();
     if (nextWriteBackTodos) await resetErrorLinkAttempts(ctx, userId, input.connectionId);
     ctx.audit({
       connection_id: input.connectionId,
