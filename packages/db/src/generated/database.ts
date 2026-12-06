@@ -6988,10 +6988,10 @@ export interface SocialBioPageTable {
   buttons: ColumnType<unknown, string | undefined, string>;
   show_posts: Generated<boolean>;
   published: Generated<boolean>;
-  inquiry_enabled: Generated<boolean>;
   created_by: string;
   created_at: ColumnType<Date, Date | string | undefined, Date | string>;
   updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
+  inquiry_enabled: Generated<boolean>;
 }
 
 /** ludy_social.brand_voice */

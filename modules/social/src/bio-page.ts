@@ -139,5 +139,26 @@ export const bioGet = defineQuery({
   },
 });
 
-export const bioCommands = [bioSave];
+// Links an ingested Hộp thư conversation back to its ludy_social.bio_inquiry consent record (#6828).
+export const bioInquiryLink = defineCommand({
+  name: 'social.bio.inquiry_link',
+  input: z.strictObject({ inquiryId: zId, conversationId: zId }),
+  risk: 'R1',
+  sideEffect: 'internal',
+  access: 'system',
+  handler: async (ctx, input): Promise<{ linked: boolean }> => {
+    if (ctx.actor.type !== 'system') throw new DomainError('FORBIDDEN', 403, 'Chỉ tiến trình hệ thống mới thực hiện được việc này');
+    await ctx.trx
+      .updateTable('ludy_social.bio_inquiry')
+      .set({ conversation_id: input.conversationId })
+      .where('org_id', '=', ctx.orgId)
+      .where('id', '=', input.inquiryId)
+      .where('conversation_id', 'is', null)
+      .execute();
+    ctx.audit({ inquiry_id: input.inquiryId, conversation_id: input.conversationId });
+    return { linked: true };
+  },
+});
+
+export const bioCommands = [bioSave, bioInquiryLink];
 export const bioQueries = [bioGet];

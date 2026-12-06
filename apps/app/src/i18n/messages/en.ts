@@ -29228,6 +29228,7 @@ export const en = {
       },
       bio: {
         get: 'Read the link in bio page',
+        inquiry_link: 'Link an Inbox conversation back to its bio inquiry consent record',
         save: 'Save the link in bio page',
       },
       brand_voice: {

@@ -253,7 +253,10 @@ export async function runConversationIntake(deps: IntakeDeps): Promise<{ stored:
       }
       const { orgId, ...inquiry } = parsedBio.data;
       try {
-        const done = await deps.runtime.execute<{ stored: number }>('kernel.conversation.bio_inquiry_ingest', inquiry, { actor: SYSTEM, orgId });
+        const done = await deps.runtime.execute<{ stored: number; conversationId?: string | null }>('kernel.conversation.bio_inquiry_ingest', inquiry, { actor: SYSTEM, orgId });
+        if (done.conversationId && deps.runtime.installed('social')) {
+          await deps.runtime.execute('social.bio.inquiry_link', { inquiryId: inquiry.inquiryId, conversationId: done.conversationId }, { actor: SYSTEM, orgId });
+        }
         out.stored += done.stored;
         await finishNotice(deps.workerDb, notice.seq);
       } catch (error) {

@@ -29232,6 +29232,7 @@ export const vi = {
       },
       bio: {
         get: 'Xem trang link bio',
+        inquiry_link: 'Gắn hội thoại Hộp thư với bản ghi đồng ý từ trang link bio',
         save: 'Lưu trang link bio',
       },
       brand_voice: {

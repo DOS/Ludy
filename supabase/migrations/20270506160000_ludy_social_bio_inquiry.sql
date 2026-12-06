@@ -109,11 +109,7 @@ BEGIN
      OR pg_catalog.length(v_phone) NOT BETWEEN 6 AND 30
      OR pg_catalog.length(pg_catalog.regexp_replace(v_phone, '[^0-9]', '', 'g')) < 6
      OR pg_catalog.length(v_message) NOT BETWEEN 1 AND 2000
-     OR pg_catalog.length(v_consent) NOT BETWEEN 1 AND 64
-     OR pg_catalog.strpos(v_name, pg_catalog.chr(0)) > 0
-     OR pg_catalog.strpos(v_phone, pg_catalog.chr(0)) > 0
-     OR pg_catalog.strpos(v_message, pg_catalog.chr(0)) > 0
-     OR pg_catalog.strpos(v_consent, pg_catalog.chr(0)) > 0 THEN
+     OR pg_catalog.length(v_consent) NOT BETWEEN 1 AND 64 THEN
     RAISE EXCEPTION 'invalid bio inquiry' USING ERRCODE = '22023';
   END IF;
 

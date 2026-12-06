@@ -1283,7 +1283,7 @@ export const conversationBioInquiryIngest = defineCommand({
   risk: 'R1',
   sideEffect: 'internal',
   access: 'system',
-  handler: async (ctx, input): Promise<ConversationIngested> => {
+  handler: async (ctx, input): Promise<ConversationIngested & { conversationId: string | null }> => {
     requireSystem(ctx);
     const connectionId = await bioInquiryConnectionId(ctx);
     const contactId = phoneKey(input.phone) ?? input.phone.trim();
@@ -1308,17 +1308,8 @@ export const conversationBioInquiryIngest = defineCommand({
       .where('channel_connection_id', '=', connectionId)
       .where('external_thread_id', '=', threadId)
       .executeTakeFirst();
-    if (conv) {
-      await ctx.trx
-        .updateTable('ludy_social.bio_inquiry')
-        .set({ conversation_id: conv.id })
-        .where('org_id', '=', ctx.orgId)
-        .where('id', '=', input.inquiryId)
-        .where('conversation_id', 'is', null)
-        .execute();
-    }
     ctx.audit({ inquiry_id: input.inquiryId, page_id: input.pageId, consent_version: input.consentVersion, stored: result.stored });
-    return result;
+    return { ...result, conversationId: conv?.id ?? null };
   },
 });
 
