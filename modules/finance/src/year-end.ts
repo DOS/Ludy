@@ -13,7 +13,7 @@ import { countUnregisteredAssetLines } from './fixed-assets.ts';
 import { householdProfileView } from './household.ts';
 import { resolveLegalEntity } from './legal-entity.ts';
 import { databaseToday, periodLockedThrough } from './period-lock.ts';
-import { isClosed } from './year-closing.ts';
+import { closingIsStale, isClosed } from './year-closing.ts';
 
 const ALL: readonly MemberRole[] = ['owner', 'admin', 'member', 'viewer'];
 
@@ -40,7 +40,7 @@ async function assetMonthsOpen(ctx: QueryContext, entity: string, year: number, 
   const to = yearLast(year, fiscalYearEndMonth);
   const assets = await ctx.trx
     .selectFrom('ludy_finance.fixed_asset')
-    .select(['id', 'cost', 'months', sql<string>`pg_catalog.to_char(start_month, 'YYYY-MM-DD')`.as('start_month'), sql<string | null>`pg_catalog.to_char(ended_month, 'YYYY-MM-DD')`.as('ended_month')])
+    .select(['id', 'cost', 'months', 'brought_forward_amount', 'brought_forward_months', sql<string>`pg_catalog.to_char(start_month, 'YYYY-MM-DD')`.as('start_month'), sql<string | null>`pg_catalog.to_char(ended_month, 'YYYY-MM-DD')`.as('ended_month')])
     .where('org_id', '=', ctx.orgId)
     .where('legal_entity_id', '=', entity)
     .where('start_month', '<=', to)
@@ -56,7 +56,7 @@ async function assetMonthsOpen(ctx: QueryContext, entity: string, year: number, 
     .execute();
   const posted = new Set(lines.map((l) => `${l.asset_id}|${l.month}`));
   return openAssetMonths(
-    assets.map((a) => ({ id: a.id, cost: a.cost, startMonth: a.start_month, months: a.months, endedMonth: a.ended_month })),
+    assets.map((a) => ({ id: a.id, cost: a.cost, startMonth: a.start_month, months: a.months, endedMonth: a.ended_month, broughtForwardAmount: a.brought_forward_amount, broughtForwardMonths: a.brought_forward_months })),
     posted,
     year,
     today,
@@ -138,6 +138,7 @@ export async function financeYearEnd(ctx: QueryContext, input: FinanceYearEndInp
   const tax = household ? { obligations: [], fiscalYearEndMonth: 12, marked: new Set<TaxObligation>() } : await taxMarks(ctx, entity, input.year);
   const fyEndMonth = tax.fiscalYearEndMonth;
   const stock = await stockCount(ctx, entity, input.year, fyEndMonth);
+  const closed = household ? false : await isClosed(ctx, input.year, entity, fyEndMonth);
   return buildYearEnd(entity, input.year, today, {
     household,
     balances: await balancesToReview(ctx, entity, input.year, fyEndMonth),
@@ -145,7 +146,9 @@ export async function financeYearEnd(ctx: QueryContext, input: FinanceYearEndInp
     unregisteredAssets: await countUnregisteredAssetLines(ctx, entity, yearLast(input.year, fyEndMonth)),
     stockKept: stock.kept,
     stockCounted: stock.counted,
-    closed: household ? false : await isClosed(ctx, input.year, entity, fyEndMonth),
+    closed,
+    // Only a year with a closing in force can be stale: one ledger read, skipped for every other year.
+    closingStale: closed ? await closingIsStale(ctx, input.year, entity, fyEndMonth) : false,
     lockedThrough: await periodLockedThrough(ctx, entity),
     tax,
     householdReturn: household ? await householdReturn(ctx, entity, input.year) : { required: false, prepared: false },

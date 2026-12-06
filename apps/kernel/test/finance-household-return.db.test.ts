@@ -186,7 +186,9 @@ suite('the 01/CNKD return worksheet of a household business (#2518)', () => {
     expect(w.unassigned).toBe('0');
     expect(w.totals).toEqual({ revenue: '1600000', vat: '16000', pit: '8000', tax: '24000' });
     expect(w.withheld).toEqual({ total: '0', settlements: [] });
-    expect(w.due).toBe('24000');
+    // Tax payable <= 50,000 VND is exempt on 01/CNKD (Decree 252/2026 Art. 32.2.b, #6781).
+    expect(w.exempt).toBe('24000');
+    expect(w.due).toBe('0');
     expect(w.overpaid).toBe('0');
     expect(w.commentary).toBe(true);
     expect(w.unconfirmed).toEqual([
@@ -252,7 +254,8 @@ suite('the 01/CNKD return worksheet of a household business (#2518)', () => {
     ]);
     expect(w.withheld.total).toBe('4200');
     expect(w.totals?.tax).toBe('24000');
-    expect(w.due).toBe('19800');
+    expect(w.exempt).toBe('19800');
+    expect(w.due).toBe('0');
     expect(w.overpaid).toBe('0');
     // More withheld than owed is shown as overpaid, never as a negative amount to pay.
     const small = await org();
@@ -261,8 +264,33 @@ suite('the 01/CNKD return worksheet of a household business (#2518)', () => {
     await settlement(small, 'shopee', '2026-07-01', '2026-07-15', 5000);
     const s = await cnkd(small, 3);
     expect(s.totals?.tax).toBe('1500');
+    expect(s.exempt).toBe('0');
     expect(s.due).toBe('0');
     expect(s.overpaid).toBe('3500');
+  });
+
+  it('exempts tax payable of 50,000 VND or less and charges 50,001 VND in full on 01/CNKD (Decree 252 Art. 32.2.b, #6781)', async () => {
+    // Asset rental / agents: VAT 5% + PIT 5% = 10%. On 600,000 VND revenue, tax owed is 60,000 VND.
+    // With 10,000 withheld -> payable 50,000 -> exempt 50,000, due 0.
+    const exact = await org();
+    await percentage(exact, { trades: ['asset_rental_agents'] });
+    await entry(exact.household, exact.orgId, '2026-08-12', 'Cho thuê tài sản', [['111', 600000, 0], ['511', 0, 600000]]);
+    await settlement(exact, 'shopee', '2026-07-01', '2026-07-15', 10000);
+    const wExact = await cnkd(exact, 3);
+    expect(wExact.totals?.tax).toBe('60000');
+    expect(wExact.exempt).toBe('50000');
+    expect(wExact.due).toBe('0');
+    expect(wExact.overpaid).toBe('0');
+    // With 9,999 withheld -> payable 50,001 -> exempt 0, due 50,001.
+    const above = await org();
+    await percentage(above, { trades: ['asset_rental_agents'] });
+    await entry(above.household, above.orgId, '2026-08-12', 'Cho thuê tài sản', [['111', 600000, 0], ['511', 0, 600000]]);
+    await settlement(above, 'shopee', '2026-07-01', '2026-07-15', 9999);
+    const wAbove = await cnkd(above, 3);
+    expect(wAbove.totals?.tax).toBe('60000');
+    expect(wAbove.exempt).toBe('0');
+    expect(wAbove.due).toBe('50001');
+    expect(wAbove.overpaid).toBe('0');
   });
 
   it('asks the household for the split of a profile with several trades and never guesses it', async () => {
@@ -399,8 +427,9 @@ suite('the 01/CNKD return worksheet of a household business (#2518)', () => {
         total: { cut: '3200', vatPayable: '12800' },
         ifEligible: null,
       });
-      // Owed: VAT payable 12 800 plus PIT 8 000 = 20 800; less the 4 200 the platform withheld.
-      expect(w.due).toBe('16600');
+      // Owed: VAT payable 12 800 plus PIT 8 000 = 20 800; less the 4 200 the platform withheld = 16 600 (<= 50,000, so exempt under Decree 252).
+      expect(w.exempt).toBe('16600');
+      expect(w.due).toBe('0');
       expect(w.overpaid).toBe('0');
     });
 
@@ -409,7 +438,8 @@ suite('the 01/CNKD return worksheet of a household business (#2518)', () => {
       await quarter(o, { vatCutEligible: 'no' });
       const w = await cnkd(o, 3);
       expect(w.vatCut).toMatchObject({ answer: 'no', applied: false, total: { cut: '0', vatPayable: '16000' }, ifEligible: null });
-      expect(w.due).toBe('24000');
+      expect(w.exempt).toBe('24000');
+      expect(w.due).toBe('0');
     });
 
     it('computes without the cut when the profile has no answer, and shows what the VAT would be if eligible', async () => {
@@ -417,7 +447,8 @@ suite('the 01/CNKD return worksheet of a household business (#2518)', () => {
       await quarter(o);
       const w = await cnkd(o, 3);
       expect(w.vatCut).toMatchObject({ answer: null, applied: false, total: { cut: '0', vatPayable: '16000' }, ifEligible: { cut: '3200', vatPayable: '12800' } });
-      expect(w.due).toBe('24000');
+      expect(w.exempt).toBe('24000');
+      expect(w.due).toBe('0');
     });
 
     it('cuts nothing in a quarter after the cut ends, whatever the answer', async () => {
@@ -427,7 +458,9 @@ suite('the 01/CNKD return worksheet of a household business (#2518)', () => {
       const w = await cnkd(o, 1, {}, o.household, o.owner, 2027);
       // The VAT percentage of 2027 is whatever the dated rows say (an earlier test of this file adds a row), so the figures are compared with the book's own, not with a number.
       expect(w.vatCut).toMatchObject({ answer: 'yes', percent: '0', applied: false, total: { cut: '0', vatPayable: w.totals?.vat }, ifEligible: null });
-      expect(w.due).toBe(w.totals?.tax);
+      // 2027 tax is 48,000 <= 50,000, so exempt under Decree 252.
+      expect(w.exempt).toBe(w.totals?.tax);
+      expect(w.due).toBe('0');
     });
 
     it('holds the cut totals back while revenue has no trade, like the tax totals', async () => {
@@ -546,7 +579,8 @@ suite('the 01/CNKD return worksheet of a household business (#2518)', () => {
     const q3 = await cnkd(o, 3);
     expect(q3.revenue).toBe('1500000');
     expect(q3.totals).toEqual({ revenue: '1500000', vat: '15000', pit: '7500', tax: '22500' });
-    expect(q3.due).toBe('22500');
+    expect(q3.exempt).toBe('22500');
+    expect(q3.due).toBe('0');
 
     const q4 = await cnkd(o, 4);
     expect(q4.revenue).toBe('2500100');
