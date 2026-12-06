@@ -132,7 +132,8 @@ describe('the year-end checklist card', () => {
     expect(partyHref).toBeDefined();
     expect(partyHref).toContain('/o/demo/ledger?');
     expect(partyHref).toContain('period=%222026%22');
-    expect(onlyEn).toMatch(/<a [^>]*href="[^"]*report=parties[^"]*"[^>]*class="[^"]*min-h-11[^"]*"/);
+    const partyLinkTag = onlyEn.match(/<a [^>]*report=parties[^>]*>/)?.[0];
+    expect(partyLinkTag).toContain('min-h-11');
 
     const mixedEn = await render(withBalances({ count: 4, partyless: 1 }), NONE('off'), 'en');
     expect(mixedEn).toContain('4 balances to look at at the year end');
