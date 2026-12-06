@@ -3,8 +3,8 @@
 import { deflateRawSync } from 'node:zlib';
 import { describe, expect, it } from 'vitest';
 import { OPENING_BALANCE_MAX_ROWS } from '@ludy/kernel-contract';
-import { buildTemplate, PARTY_HEADERS, sheetToRows, TEMPLATE_HEADERS } from '../src/lib/opening-balance.ts';
-import { crc32, MAX_XLSX_BYTES, readFirstSheet, XlsxError, zipStored, type SheetRows } from '../src/lib/xlsx.ts';
+import { buildTemplate, INVOICE_HEADERS, PARTY_HEADERS, sheetToRows, TEMPLATE_HEADERS } from '../src/lib/opening-balance.ts';
+import { crc32, MAX_XLSX_BYTES, readFirstSheet, XlsxError, zipStored, type SheetCell, type SheetRows } from '../src/lib/xlsx.ts';
 
 // A zip with deflated entries, as Excel writes it.
 function zipDeflated(files: Record<string, string>): Uint8Array {
@@ -174,7 +174,7 @@ describe('opening balance template', () => {
       { code: '1331', name: 'Thuế GTGT được khấu trừ <hàng hóa> & "dịch vụ"' },
     ]);
     const sheet = await readFirstSheet(bytes);
-    expect([0, 1, 2, 3, 4, 5].map((c) => sheet.get(1)?.get(c)?.value)).toEqual([...TEMPLATE_HEADERS, ...PARTY_HEADERS]);
+    expect([0, 1, 2, 3, 4, 5, 6, 7, 8].map((c) => sheet.get(1)?.get(c)?.value)).toEqual([...TEMPLATE_HEADERS, ...PARTY_HEADERS, ...INVOICE_HEADERS]);
     expect(sheet.get(3)?.get(1)).toEqual({ kind: 'text', value: 'Thuế GTGT được khấu trừ <hàng hóa> & "dịch vụ"' });
     // Nothing filled yet: every account row is skipped, so the import is empty.
     expect(sheetToRows(sheet)).toEqual({
@@ -191,7 +191,7 @@ describe('opening balance template', () => {
 describe('sheetToRows', () => {
   const text = (value: string) => ({ kind: 'text' as const, value });
   const num = (value: string) => ({ kind: 'number' as const, value });
-  const sheetOf = (rows: Record<number, Array<ReturnType<typeof text> | ReturnType<typeof num> | undefined>>): SheetRows =>
+  const sheetOf = (rows: Record<number, Array<SheetCell | undefined>>): SheetRows =>
     new Map(
       Object.entries(rows).map(([r, cells]) => [
         Number(r),
@@ -271,6 +271,42 @@ describe('sheetToRows', () => {
   it('reads a template without the party columns as before, ignoring what is written in E and F (#689)', () => {
     const result = sheetToRows(sheetOf({ 1: HEAD, 2: [text('131'), undefined, num('5'), undefined, text('0101234564'), text('Khách A')] }));
     expect(result).toEqual({ ok: true, extraColumns: true, rows: [{ rowNo: 2, accountCode: '131', accountName: '', debit: '5', credit: '' }] });
+  });
+
+  it('reads the optional invoice columns when row 1 names them, and flags cells only after column I (#6905)', () => {
+    const head = [...HEAD, ...PARTY_HEADERS.map(text), ...INVOICE_HEADERS.map(text)];
+    const result = sheetToRows(
+      sheetOf({
+        1: head,
+        2: [text('131'), undefined, num('10000000'), undefined, text('0101234564'), text('Công ty Khách A'), { kind: 'number', value: '123', pad: 7 }, text('15/11/2025'), text('15/12/2025')],
+        3: [text('131'), undefined, num('20000000'), undefined, text('0101234564'), text('Công ty Khách A'), text('HD-002'), num('46006')],
+        4: [text('331'), undefined, undefined, num('5000000'), undefined, text('NCC B'), text('NCC-1'), text('2025-12-01'), undefined, text('ghi chú')],
+      }),
+    );
+    expect(result).toEqual({
+      ok: true,
+      extraColumns: true,
+      rows: [
+        { rowNo: 2, accountCode: '131', accountName: '', debit: '10000000', credit: '', partyTaxCode: '0101234564', partyName: 'Công ty Khách A', invoiceNumber: '0000123', issueDate: '15/11/2025', dueDate: '15/12/2025' },
+        { rowNo: 3, accountCode: '131', accountName: '', debit: '20000000', credit: '', partyTaxCode: '0101234564', partyName: 'Công ty Khách A', invoiceNumber: 'HD-002', issueDate: '46006' },
+        { rowNo: 4, accountCode: '331', accountName: '', debit: '', credit: '5000000', partyName: 'NCC B', invoiceNumber: 'NCC-1', issueDate: '2025-12-01' },
+      ],
+    });
+  });
+
+  it('keeps 6-column templates without invoice headers backward compatible, ignoring G..I (#6905)', () => {
+    const head = [...HEAD, ...PARTY_HEADERS.map(text)];
+    const result = sheetToRows(
+      sheetOf({
+        1: head,
+        2: [text('131'), undefined, num('10000000'), undefined, text('0101234564'), text('Khách A'), text('HD-001'), text('2025-12-01')],
+      }),
+    );
+    expect(result).toEqual({
+      ok: true,
+      extraColumns: true,
+      rows: [{ rowNo: 2, accountCode: '131', accountName: '', debit: '10000000', credit: '', partyTaxCode: '0101234564', partyName: 'Khách A' }],
+    });
   });
 
   it('refuses a sheet that is not the template, an empty one and one with too many rows', () => {
