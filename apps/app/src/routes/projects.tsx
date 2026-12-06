@@ -634,10 +634,17 @@ export function resolveTimeTabTasks({
 }
 
 export function ProjectDetailPage() {
-  return <ProjectDetailView />;
+  const { id } = useParams({ strict: false }) as { id?: string };
+  return <ProjectDetailView key={id} />;
 }
 
-export function ProjectDetailView({ initialView }: { initialView?: ProjectViewMode } = {}) {
+export function ProjectDetailView({
+  initialView,
+  initialCyclesExpanded = false,
+}: {
+  initialView?: ProjectViewMode;
+  initialCyclesExpanded?: boolean;
+} = {}) {
   const { slug, id } = useParams({ strict: false }) as { slug: string; id: string };
   const t = useTranslations('projects');
   const tc = useTranslations('common');
@@ -659,9 +666,11 @@ export function ProjectDetailView({ initialView }: { initialView?: ProjectViewMo
   const [lastWorkView, setLastWorkView] = useState<'board' | 'list' | 'timeline'>(() =>
     initialRequestedView === 'list' || initialRequestedView === 'timeline' ? initialRequestedView : 'board',
   );
+  const lastWorkViewRef = useRef<'board' | 'list' | 'timeline'>(lastWorkView);
+  lastWorkViewRef.current = lastWorkView;
   const [weeklyStatusOpen, setWeeklyStatusOpen] = useState(false);
   const [acceptanceOpen, setAcceptanceOpen] = useState(false);
-  const [cyclesExpanded, setCyclesExpanded] = useState(false);
+  const [cyclesExpanded, setCyclesExpanded] = useState(initialCyclesExpanded);
   const [customizeNavOpen, setCustomizeNavOpen] = useState(false);
   const [quickAddOpen, setQuickAddOpen] = useState(false);
   const [quickAddTitle, setQuickAddTitle] = useState('');
@@ -1042,7 +1051,7 @@ export function ProjectDetailView({ initialView }: { initialView?: ProjectViewMo
     };
     const onPopState = () => {
       const parsed = parseProjectViewParam(new URLSearchParams(window.location.search).get('view'));
-      if (parsed) handleViewChange(parsed);
+      handleViewChange(parsed ?? lastWorkViewRef.current);
     };
     window.addEventListener(PROJECT_VIEW_SELECT_EVENT, onSelect);
     window.addEventListener('popstate', onPopState);
@@ -1196,7 +1205,7 @@ export function ProjectDetailView({ initialView }: { initialView?: ProjectViewMo
       <header
         data-testid="project-detail-header"
         data-nav-mode={projectNavMode}
-        className="sticky top-12 z-20 flex min-h-11.5 flex-wrap items-center justify-between gap-x-3 gap-y-1.5 border-b border-border bg-background/95 px-3 py-1 backdrop-blur-sm md:px-4"
+        className="z-20 flex min-h-11.5 flex-wrap items-center justify-between gap-x-3 gap-y-1.5 border-b border-border bg-background/95 px-3 py-1 backdrop-blur-sm md:sticky md:top-12 md:px-4"
       >
         <div className="flex min-w-0 flex-wrap items-center gap-1.5 sm:gap-2">
           <Link
@@ -1254,12 +1263,35 @@ export function ProjectDetailView({ initialView }: { initialView?: ProjectViewMo
               <div
                 role="tablist"
                 aria-label={t('detail.featureTabsLabel')}
+                onKeyDown={(event) => {
+                  const keys = ['ArrowRight', 'ArrowLeft', 'Home', 'End'];
+                  if (!keys.includes(event.key)) return;
+                  const tabs = Array.from(
+                    event.currentTarget.querySelectorAll<HTMLButtonElement>('[role="tab"]'),
+                  );
+                  if (tabs.length === 0) return;
+                  const currentIndex = tabs.indexOf(document.activeElement as HTMLButtonElement);
+                  if (currentIndex < 0) return;
+                  event.preventDefault();
+                  const nextIndex =
+                    event.key === 'Home'
+                      ? 0
+                      : event.key === 'End'
+                        ? tabs.length - 1
+                        : event.key === 'ArrowRight'
+                          ? (currentIndex + 1) % tabs.length
+                          : (currentIndex - 1 + tabs.length) % tabs.length;
+                  const nextTab = tabs[nextIndex];
+                  nextTab?.focus();
+                  nextTab?.click();
+                }}
                 className="flex flex-wrap items-center gap-0.5"
               >
                 <button
                   type="button"
                   role="tab"
                   aria-selected={isWorkItemsView}
+                  tabIndex={isWorkItemsView ? 0 : -1}
                   onClick={() => handleViewChange(lastWorkView)}
                   data-testid="project-tab-work-items"
                   className={cn(
@@ -1282,6 +1314,7 @@ export function ProjectDetailView({ initialView }: { initialView?: ProjectViewMo
                   type="button"
                   role="tab"
                   aria-selected={view === 'triage'}
+                  tabIndex={view === 'triage' ? 0 : -1}
                   onClick={() => handleViewChange('triage')}
                   data-testid="view-toggle-triage"
                   className={cn(
@@ -1303,6 +1336,7 @@ export function ProjectDetailView({ initialView }: { initialView?: ProjectViewMo
                     type="button"
                     role="tab"
                     aria-selected={view === 'notes'}
+                    tabIndex={view === 'notes' ? 0 : -1}
                     onClick={() => handleViewChange('notes')}
                     data-testid="view-toggle-notes"
                     className={cn(
@@ -1319,6 +1353,7 @@ export function ProjectDetailView({ initialView }: { initialView?: ProjectViewMo
                   type="button"
                   role="tab"
                   aria-selected={view === 'time'}
+                  tabIndex={view === 'time' ? 0 : -1}
                   onClick={() => handleViewChange('time')}
                   data-testid="view-toggle-time"
                   className={cn(
@@ -1334,6 +1369,7 @@ export function ProjectDetailView({ initialView }: { initialView?: ProjectViewMo
                   type="button"
                   role="tab"
                   aria-selected={view === 'analytics'}
+                  tabIndex={view === 'analytics' ? 0 : -1}
                   onClick={() => handleViewChange('analytics')}
                   data-testid="view-toggle-analytics"
                   className={cn(
@@ -1349,6 +1385,7 @@ export function ProjectDetailView({ initialView }: { initialView?: ProjectViewMo
                   type="button"
                   role="tab"
                   aria-selected={view === 'portal'}
+                  tabIndex={view === 'portal' ? 0 : -1}
                   onClick={() => handleViewChange('portal')}
                   data-testid="view-toggle-portal"
                   className={cn(

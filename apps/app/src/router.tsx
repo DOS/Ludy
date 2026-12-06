@@ -97,6 +97,7 @@ import { SocialSharePage } from './routes/social-share.tsx';
 import { SHARE_PATH, forgetShare, pendingShare, readShareFragment, readShareOrg, rememberShare } from './lib/social-share.ts';
 import { TaskDetailPage, TasksPage } from './routes/tasks.tsx';
 import { ProjectDetailPage, ProjectsPage } from './routes/projects.tsx';
+import { parseProjectViewParam, type ProjectViewMode } from './lib/projects.ts';
 import { BookingsPage } from './routes/bookings.tsx';
 import { ContactImportPage } from './routes/contact-import.tsx';
 import { CompaniesPage, ContactsPage } from './routes/contacts.tsx';
@@ -904,7 +905,15 @@ const adsCampaignsRoute = createRoute({ getParentRoute: () => orgRoute, path: 'a
 const reportsRoute = createRoute({ getParentRoute: () => orgRoute, path: 'reports', validateSearch: parseReportsSearch, component: ReportsPage });
 const taskDetailRoute = createRoute({ getParentRoute: () => orgRoute, path: 'tasks/$id', component: TaskDetailPage });
 const projectsRoute = createRoute({ getParentRoute: () => orgRoute, path: 'projects', component: ProjectsPage });
-const projectDetailRoute = createRoute({ getParentRoute: () => orgRoute, path: 'projects/$id', component: ProjectDetailPage });
+const projectDetailRoute = createRoute({
+  getParentRoute: () => orgRoute,
+  path: 'projects/$id',
+  validateSearch: (search: Record<string, unknown>): { view?: ProjectViewMode } => {
+    const view = parseProjectViewParam(typeof search.view === 'string' ? search.view : undefined);
+    return view ? { view } : {};
+  },
+  component: ProjectDetailPage,
+});
 // eSign Slice 1c (#3325): envelopes, field placer + Vy overlays, and offline SHA-256 verifier.
 const signEnvelopesRoute = createRoute({ getParentRoute: () => orgRoute, path: 'sign/envelopes', component: SignEnvelopesPage });
 const signEnvelopeDetailRoute = createRoute({ getParentRoute: () => orgRoute, path: 'sign/envelopes/$id', component: SignEnvelopeDetailPage });

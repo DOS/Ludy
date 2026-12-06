@@ -46,6 +46,7 @@ import {
   useProjectNavMode,
   useProjectsSidebarExpanded,
 } from '../lib/project-nav-prefs.ts';
+import type { ProjectViewMode } from '../lib/projects.ts';
 import { ProjectNavCustomizeDialog } from './project-nav-customize-dialog.tsx';
 import { StatusLink } from './status-link.tsx';
 import { SupportLink } from './support-link.tsx';
@@ -62,7 +63,6 @@ const IN_MENU_LABEL: Partial<Record<NavLabel, NavMessage>> = { ...MENU_JOB_NAME 
 export interface SidebarProjectItem {
   id: string;
   name: string;
-  taskKeyPrefix?: string | null;
 }
 
 export interface ShellNavProps {
@@ -155,13 +155,18 @@ export function ShellNav({
   const showProjectsCustomize =
     current?.id === 'teamwork' &&
     current.groups.some((group) => group.items.some((item) => item.to === '/o/$slug/projects'));
-  const accordionTabs = [
-    { key: 'board', label: t('projectTabs.workItems'), icon: 'board' as const, isActive: (v: string | null) => !v || v === 'board' || v === 'list' || v === 'timeline' },
-    { key: 'triage', label: t('projectTabs.triage'), icon: 'filters' as const, isActive: (v: string | null) => v === 'triage' },
-    ...(notesEnabled ? [{ key: 'notes', label: t('projectTabs.notes'), icon: 'file' as const, isActive: (v: string | null) => v === 'notes' }] : []),
-    { key: 'time', label: t('projectTabs.time'), icon: 'clock' as const, isActive: (v: string | null) => v === 'time' },
-    { key: 'analytics', label: t('projectTabs.analytics'), icon: 'trendingUp' as const, isActive: (v: string | null) => v === 'analytics' },
-    { key: 'portal', label: t('projectTabs.portal'), icon: 'link' as const, isActive: (v: string | null) => v === 'portal' },
+  const accordionTabs: ReadonlyArray<{
+    key: ProjectViewMode;
+    label: string;
+    icon: 'board' | 'filters' | 'file' | 'clock' | 'trendingUp' | 'link';
+    isActive: (v: string | null) => boolean;
+  }> = [
+    { key: 'board', label: t('projectTabs.workItems'), icon: 'board', isActive: (v) => !v || v === 'board' || v === 'list' || v === 'timeline' },
+    { key: 'triage', label: t('projectTabs.triage'), icon: 'filters', isActive: (v) => v === 'triage' },
+    ...(notesEnabled ? [{ key: 'notes' as const, label: t('projectTabs.notes'), icon: 'file' as const, isActive: (v: string | null) => v === 'notes' }] : []),
+    { key: 'time', label: t('projectTabs.time'), icon: 'clock', isActive: (v) => v === 'time' },
+    { key: 'analytics', label: t('projectTabs.analytics'), icon: 'trendingUp', isActive: (v) => v === 'analytics' },
+    { key: 'portal', label: t('projectTabs.portal'), icon: 'link', isActive: (v) => v === 'portal' },
   ];
   // The item rows of one group; the "Thêm" group draws the same rows (#4790).
   const itemRows = (items: readonly (NavItem | SettingsNavItem)[]) =>
@@ -274,7 +279,7 @@ export function ShellNav({
                               <Link
                                 to="/o/$slug/projects/$id"
                                 params={{ slug, id: proj.id }}
-                                search={tab.key === 'board' ? undefined : { view: tab.key }}
+                                search={tab.key === 'board' ? {} : { view: tab.key }}
                                 onClick={() => {
                                   notifyProjectViewSelect(proj.id, tab.key);
                                   onNavigate?.();

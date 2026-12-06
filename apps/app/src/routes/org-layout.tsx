@@ -182,7 +182,6 @@ export function OrgLayout() {
       (sidebarProjectsQuery.data?.projects ?? []).slice(0, 20).map((project) => ({
         id: project.id,
         name: project.name,
-        taskKeyPrefix: project.taskKeyPrefix,
       })),
     [sidebarProjectsQuery.data?.projects],
   );

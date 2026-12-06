@@ -23,6 +23,7 @@ const NAV_MODES: readonly ProjectNavMode[] = ['tabbed', 'accordion'];
 
 export function ProjectNavCustomizeDialog({ open, onOpenChange }: ProjectNavCustomizeDialogProps) {
   const t = useTranslations('nav.projectNavCustomize');
+  const tc = useTranslations('common');
   const [mode, setMode] = useProjectNavMode();
 
   const handleKeyDown = (event: React.KeyboardEvent<HTMLDivElement>) => {
@@ -32,12 +33,16 @@ export function ProjectNavCustomizeDialog({ open, onOpenChange }: ProjectNavCust
     event.preventDefault();
     const nextIndex = (NAV_MODES.indexOf(mode) + 1) % NAV_MODES.length;
     const next = NAV_MODES[nextIndex];
-    if (next) setMode(next);
+    if (next) {
+      setMode(next);
+      const radios = event.currentTarget.querySelectorAll<HTMLButtonElement>('[role="radio"]');
+      radios[nextIndex]?.focus();
+    }
   };
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="sm:max-w-md" data-testid="project-nav-customize-dialog">
+      <DialogContent className="sm:max-w-md" closeLabel={tc('close')} data-testid="project-nav-customize-dialog">
         <DialogHeader>
           <DialogTitle>{t('title')}</DialogTitle>
           <DialogDescription>{t('description')}</DialogDescription>

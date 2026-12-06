@@ -125,12 +125,12 @@ describe('Wave 14B Slice 1: full-bleed path & nested Projects sidebar', () => {
             app="teamwork"
             badges={{}}
             sidebarProjects={[
-              { id: 'p-1', name: 'Quyết toán Quý IV', taskKeyPrefix: 'QT' },
-              { id: 'p-2', name: 'Triển khai Website', taskKeyPrefix: 'WEB' },
+              { id: 'p-1', name: 'Quyết toán Quý IV' },
+              { id: 'p-2', name: 'Triển khai Website' },
             ]}
             notesEnabled={true}
             orgs={[{ orgId: 'org-1', slug: 'acme', name: 'Acme' }]}
-            email="owner@acme.vn"
+            email="owner@example.com"
             onOpenPalette={() => {}}
             paletteKeys="⌘ K"
           />

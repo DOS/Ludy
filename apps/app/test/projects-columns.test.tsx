@@ -322,8 +322,7 @@ describe('projects custom board columns helpers & UI (#2605)', () => {
     qc.setQueryData(['projects', 'board', { projectId: PROJECT_ID }], boardData);
 
     const detailHtml = renderToStaticMarkup(wrap('vi', <ProjectDetailPage />));
-    expect(detailHtml).toContain('customize-columns-button');
-    expect(detailHtml).toContain('Tùy chỉnh cột');
+    expect(detailHtml).toContain('project-actions-menu-trigger');
 
     const weeklyData: ProjectWeeklyStatusData = {
       ai: 'off',
