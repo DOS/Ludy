@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // The tax calendar of a household business (#6784 slice 1), on PostgreSQL 17: the notices up to the threshold, the quarterly return from the quarter the year's revenue passes it, the 02/CNKD-TNCN-QTT of the income
 // method, revenue read from account 511 of the household's own entity (the days before its first profile included, another entity's lines left out), the thresholds read from household_threshold, and the cases the query
-// refuses. Set LUDY_TEST_ADMIN_URL (or CROVE_TEST_ADMIN_URL) to a superuser connection to run it.
+// refuses; and (slice 2b) the notices the daily tax-deadline command writes for a household. Set LUDY_TEST_ADMIN_URL (or CROVE_TEST_ADMIN_URL) to a superuser connection to run it.
 import { randomUUID } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import pg from 'pg';
@@ -9,7 +9,7 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { createDb, createPool, type Db } from '@ludy/db';
 import { migrate, setRolePasswords } from '@ludy/db/migrate';
 import { createOrg, kernelCommands, kernelQueries, upsertIdentity } from '@ludy/kernel';
-import type { HouseholdProfileView, HouseholdTaxCalendar } from '@ludy/kernel-contract';
+import { zNotifications, type HouseholdProfileView, type HouseholdTaxCalendar } from '@ludy/kernel-contract';
 import { Runtime } from '@ludy/kernel-runtime';
 import { financeCommands, financeQueries } from '@ludy/mod-finance';
 import { TEST_MANIFESTS } from './manifests.ts';
@@ -17,13 +17,16 @@ import { TEST_MANIFESTS } from './manifests.ts';
 const ADMIN = process.env.LUDY_TEST_ADMIN_URL ?? process.env.CROVE_TEST_ADMIN_URL;
 const MIGRATIONS = fileURLToPath(new URL('../../../supabase/migrations', import.meta.url));
 const suite = ADMIN ? describe : describe.skip;
+const SYSTEM = { type: 'system' as const, component: 'test.household-notice' };
 
 suite('the tax calendar of a household business (#6784 slice 1)', () => {
   const dbName = `ludy_test_household_calendar_${Date.now()}_${Math.floor(Math.random() * 1e6)}`;
   let adminUrl = '';
   let pool: pg.Pool;
+  let workerPool: pg.Pool;
   let db: Db;
   let rt: Runtime;
+  let workerRt: Runtime;
   const asUser = (userId: string) => ({ type: 'user' as const, userId, aal: 'aal2' as const, mfaAt: Math.floor(Date.now() / 1000) });
 
   async function admin<T>(fn: (client: pg.Client) => Promise<T>): Promise<T> {
@@ -78,14 +81,23 @@ suite('the tax calendar of a household business (#6784 slice 1)', () => {
     app.username = 'ludy_app';
     app.password = 'test-app-pw';
     pool = createPool({ connectionString: app.toString(), max: 4 });
+    const worker = new URL(adminUrl);
+    worker.username = 'ludy_worker';
+    worker.password = 'test-worker-pw';
+    workerPool = createPool({ connectionString: worker.toString(), max: 2 });
     db = createDb(pool);
     rt = new Runtime(db, { manifests: TEST_MANIFESTS }).register({
+      commands: [...kernelCommands, ...financeCommands],
+      queries: [...kernelQueries({ inboundDomain: null }), ...financeQueries],
+    });
+    workerRt = new Runtime(createDb(workerPool), { manifests: TEST_MANIFESTS }).register({
       commands: [...kernelCommands, ...financeCommands],
       queries: [...kernelQueries({ inboundDomain: null }), ...financeQueries],
     });
   }, 120_000);
 
   afterAll(async () => {
+    await workerPool?.end();
     await pool?.end();
     if (!ADMIN) return;
     const root = new pg.Client({ connectionString: ADMIN });
@@ -198,5 +210,36 @@ suite('the tax calendar of a household business (#6784 slice 1)', () => {
     const c = await calendar(o, 2026);
     expect(c.alerts.map((a) => a.kind)).toEqual(['passed_no_tax', 'passed_income_method']);
     expect(c.alerts.every((a) => a.legalBasis.includes('Nghị định 68/2026/NĐ-CP'))).toBe(true);
+  });
+
+  it('tells the owners a week ahead and on the day about a declaration of the household calendar, and once a year about a threshold, with no name or amount (#6784 slice 2b)', async () => {
+    const o = await org();
+    await setProfile(o, { taxGroup: 2, pitMethod: 'percentage' });
+    await entry(o, '2026-02-10', 'Bán hàng', [['111', 1500000000, 0], ['511', 0, 1500000000]]);
+    const remind = (today: string) => workerRt.execute<{ sent: number }>('finance.tax_deadline.remind', { today }, { actor: SYSTEM, orgId: o.orgId });
+    const notices = async (user: string) => zNotifications.parse(await query(o, 'kernel.notification.list', {}, user)).items.filter((i) => i.kind === 'finance.household_tax');
+    // The first pass tells once that the year's revenue passed the threshold (Q1), whatever the day.
+    expect(await remind('2026-07-23')).toEqual({ sent: 1 });
+    // The Q2 01/CNKD of 2026 is due on Friday 31 July 2026 (Q1 to Q4 are filed from the quarter the threshold was passed). A week ahead: the reminder.
+    expect(await remind('2026-07-24')).toEqual({ sent: 1 });
+    expect(await remind('2026-07-24')).toEqual({ sent: 0 });
+    expect(await remind('2026-07-27')).toEqual({ sent: 0 });
+    // On the day: the reminder (the notice of the threshold is once for the year).
+    expect(await remind('2026-07-31')).toEqual({ sent: 1 });
+    const items = await notices(o.owner);
+    expect(items).toHaveLength(3);
+    expect(items.map((i) => i.detail)).toEqual(
+      expect.arrayContaining([
+        { topic: 'due', dueKind: 'periodic_quarter', form: '01/CNKD', period: '2026-Q2', dueDate: '2026-07-31', daysLeft: '7', confirmed: 'false' },
+        { topic: 'due', dueKind: 'periodic_quarter', form: '01/CNKD', period: '2026-Q2', dueDate: '2026-07-31', daysLeft: '0', confirmed: 'false' },
+        { topic: 'alert', alert: 'passed_no_tax', year: '2026', quarter: '1' },
+      ]),
+    );
+    // No name and no amount in a notice; for that entity; and a viewer is told nothing.
+    expect(JSON.stringify(items.map((i) => i.detail))).not.toMatch(/Nguyễn|1500000000/);
+    expect(await notices(o.viewer)).toEqual([]);
+    // An org with no household is told nothing.
+    const none = await org();
+    await expect(workerRt.execute('finance.tax_deadline.remind', { today: '2026-07-24' }, { actor: SYSTEM, orgId: none.orgId })).resolves.toEqual({ sent: 0 });
   });
 });

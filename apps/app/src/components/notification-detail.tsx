@@ -4,7 +4,7 @@ import { useQuery } from '@tanstack/react-query';
 import type { ReactNode } from 'react';
 import { Link } from '@tanstack/react-router';
 import { useLocale, useTranslations } from 'use-intl';
-import { parseTrackerAlertTerms, TAX_OBLIGATIONS, WEEKLY_TRACKED_MAX, type TaxObligation } from '@ludy/kernel-contract';
+import { HOUSEHOLD_DUE_KINDS, parseTrackerAlertTerms, TAX_OBLIGATIONS, WEEKLY_TRACKED_MAX, type HouseholdDueKind, type TaxObligation } from '@ludy/kernel-contract';
 import { Badge } from '@ludy/ui/components/badge';
 import { Button, buttonVariants } from '@ludy/ui/components/button';
 import { cn } from '@ludy/ui/lib/utils';
@@ -156,6 +156,21 @@ export function useNotificationLine(wantsTrackerWords = false, wantsMembers = fa
           left: tc('daysLeft', { days: Math.max(0, Number(n.detail.daysLeft) || 0) }),
         });
       }
+      case 'finance.household_tax': {
+        // A household business's tax calendar (#6784): a reminder of a declaration coming due, or a notice that the year's revenue passed a threshold. No name, no amount; the dates are unconfirmed until the accountant checks them (#61).
+        if (n.detail.topic === 'alert') {
+          const alert = n.detail.alert === 'passed_income_method' ? 'passed_income_method' : n.detail.alert === 'passed_no_tax' ? 'passed_no_tax' : null;
+          return alert ? t(`text.household_alert_${alert}`, { quarter: n.detail.quarter ?? '' }) : t('detail.titles.finance_household_tax');
+        }
+        const dueKind = (HOUSEHOLD_DUE_KINDS as readonly string[]).includes(n.detail.dueKind ?? '') ? (n.detail.dueKind as HouseholdDueKind) : null;
+        if (!dueKind || !n.detail.dueDate) return t('detail.titles.finance_household_tax');
+        return t(n.detail.confirmed === 'true' ? 'text.household_due' : 'text.household_due_unconfirmed', {
+          declaration: n.detail.form ? `${n.detail.form} (${t(`text.householdKinds.${dueKind}`)})` : t(`text.householdKinds.${dueKind}`),
+          period: n.detail.period ?? '',
+          due: f.date(n.detail.dueDate),
+          left: tc('daysLeft', { days: Math.max(0, Number(n.detail.daysLeft) || 0) }),
+        });
+      }
       case 'notes.todo_due':
         return t('text.todo_due');
       case 'projects.weekly_status':
@@ -272,6 +287,8 @@ export function useNotificationTitle() {
         return titles('finance_period_closing');
       case 'finance.tax_deadline':
         return titles('finance_tax_deadline');
+      case 'finance.household_tax':
+        return titles('finance_household_tax');
       case 'notes.todo_due':
         return titles('notes_todo_due');
       case 'projects.weekly_status':
@@ -371,6 +388,12 @@ export function NotificationTargetLink({
     case 'overview':
       return (
         <Link to="/o/$slug/overview" params={{ slug }} {...shared}>
+          {children}
+        </Link>
+      );
+    case 'household':
+      return (
+        <Link to="/o/$slug/household" params={{ slug }} {...shared}>
           {children}
         </Link>
       );
