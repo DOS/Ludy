@@ -24984,6 +24984,8 @@ export const en = {
       FX_REVALUATION_RATE_DUPLICATE: 'A currency has two rates; give one rate per currency',
       FX_REVALUATION_ACCOUNT: 'This account cannot be typed in: use an asset account (class 1 or 2) or a liability account (class 3); 131 and 331 come from the invoices',
       FX_REVALUATION_CURRENCY: 'This currency is not supported',
+      FX_REVALUATION_EXISTS: 'This reporting date already has a foreign-currency revaluation entry that still stands in the books of that date (not reversed, or reversed by an entry dated after the reporting date). Reverse it with an entry dated no later than the reporting date before proposing a new one.',
+      FX_REVALUATION_PENDING: 'A proposal for this reporting date\'s foreign-currency revaluation entry is already waiting for approval. Approve or reject it first.',
       FX_REVALUATION_OVERLAP: 'Two accounts take the same ledger balance, so it would count twice; type the book value for one of them',
       FX_REVALUATION_AMOUNT: 'An amount is not valid for its currency, or the book value is not a whole number of dong',
       HOUSEHOLD_CNKD_QUARTER_OPEN: 'This quarter has not ended yet, so the 01/CNKD file cannot be made; it is available the day after the quarter ends',

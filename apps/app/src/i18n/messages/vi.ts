@@ -24988,6 +24988,8 @@ export const vi = {
       FX_REVALUATION_RATE_DUPLICATE: 'Một loại tiền có hai tỷ giá; mỗi loại tiền chỉ một tỷ giá',
       FX_REVALUATION_ACCOUNT: 'Không nhập tay được tài khoản này: dùng tài khoản tài sản (loại 1, 2) hoặc nợ phải trả (loại 3); 131 và 331 lấy từ hóa đơn',
       FX_REVALUATION_CURRENCY: 'Chưa hỗ trợ loại tiền này',
+      FX_REVALUATION_EXISTS: 'Ngày báo cáo này đã có bút toán đánh giá lại chênh lệch tỷ giá còn hiệu lực trong sổ ngày đó (chưa đảo, hoặc đảo bằng bút toán ghi sau ngày báo cáo). Hãy đảo bút toán đó bằng bút toán ghi ngày không muộn hơn ngày báo cáo trước khi lập bút toán mới.',
+      FX_REVALUATION_PENDING: 'Đã có đề xuất bút toán đánh giá lại chênh lệch tỷ giá của ngày báo cáo này đang chờ duyệt. Hãy duyệt hoặc từ chối đề xuất đó trước.',
       FX_REVALUATION_OVERLAP: 'Hai tài khoản cùng lấy một số dư sổ cái nên bị tính hai lần; hãy nhập giá trị sổ sách cho một trong hai',
       FX_REVALUATION_AMOUNT: 'Số tiền không hợp lệ với loại tiền của nó, hoặc giá trị sổ sách không phải số đồng nguyên',
       HOUSEHOLD_CNKD_QUARTER_OPEN: 'Quý này chưa kết thúc nên chưa xuất được tờ khai 01/CNKD; xuất được từ ngày hôm sau ngày cuối quý',

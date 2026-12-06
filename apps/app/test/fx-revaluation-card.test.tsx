@@ -34,8 +34,8 @@ const DATA: FxRevaluation = {
   bankName: null,
   currencies: [{ currency: 'USD', rate: null }],
   rows: [
-    { source: 'invoice', side: 'liability', account: '331', documentId: DOC, label: 'Acme Inc · C26TAA 42', currency: 'USD', foreignBalance: '1000', bookVnd: '24000000', bookSource: 'invoice', rate: null, revaluedVnd: null, difference: null, outcome: 'needs_rate', excluded: false },
-    { source: 'typed', side: 'asset', account: '1122', documentId: null, label: 'Vietcombank USD', currency: 'USD', foreignBalance: '2000', bookVnd: '48000000', bookSource: 'typed', rate: '25000', revaluedVnd: '50000000', difference: '2000000', outcome: 'gain', excluded: false },
+    { source: 'invoice', side: 'liability', account: '331', documentId: DOC, partyId: '0190a000-0000-7000-8000-0000000000b1', label: 'Acme Inc · C26TAA 42', currency: 'USD', foreignBalance: '1000', bookVnd: '24000000', bookSource: 'invoice', rate: null, revaluedVnd: null, difference: null, outcome: 'needs_rate', excluded: false },
+    { source: 'typed', side: 'asset', account: '1122', documentId: null, partyId: null, label: 'Vietcombank USD', currency: 'USD', foreignBalance: '2000', bookVnd: '48000000', bookSource: 'typed', rate: '25000', revaluedVnd: '50000000', difference: '2000000', outcome: 'gain', excluded: false },
   ],
   byCurrency: [{ currency: 'USD', gain: '2000000', loss: '0', net: '2000000' }],
   totals: { gain: '2000000', loss: '0', net: '2000000' },

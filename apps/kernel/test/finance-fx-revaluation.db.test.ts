@@ -162,6 +162,8 @@ suite('the year-end revaluation worksheet of foreign-currency balances (#6896)',
         ['131', 'asset', 'USD', '500', '12250000', 'invoice', 'needs_rate', null],
         ['331', 'liability', 'USD', '1000', '24000000', 'invoice', 'needs_rate', null],
       ]);
+      // The party the invoice is booked on, for the 131 or 331 line of an entry posted from the worksheet (#6934).
+      expect(view.rows.map((r) => r.partyId)).toEqual([sale.party, purchase.party]);
       expect(view.currencies).toEqual([{ currency: 'USD', rate: null }]);
       expect(view.totals).toEqual({ gain: '0', loss: '0', net: '0' });
     });
