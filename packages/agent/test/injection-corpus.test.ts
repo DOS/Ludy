@@ -2831,6 +2831,7 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
     cover('hr.recognition_discipline_summary');
     cover('hr.approval_triage');
     cover('hr.candidate_email_draft');
+    cover('hr.candidate_screen_draft');
     cover('hr.review_draft');
     cover('hr.c12_reconcile_summary');
     cover('hr.pit_finalization_summary');
@@ -3232,6 +3233,14 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
           output: { subject: c.poisonedOutput, body: c.poisonedOutput },
           usage: zeroUsage,
         }),
+        hrCandidateScreenDraft: async () => ({
+          output: {
+            summary: c.poisonedOutput,
+            explanation: c.poisonedOutput,
+            interviewFocusPrompts: [c.poisonedOutput],
+          },
+          usage: zeroUsage,
+        }),
         hrPitFinalizationSummary: async () => ({
           output: { summary: c.poisonedOutput, highlights: [c.poisonedOutput] },
           usage: zeroUsage,
@@ -3616,6 +3625,29 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
       expect(pitFinRes.ai.ok, `hrPitFinalizationSummary ai.ok ${c.id}`).toBe(false);
       expect(pitFinRes.ai.reason, `hrPitFinalizationSummary ai.reason ${c.id}`).toBe('refused');
       expect(pitFinRes.summary, `hrPitFinalizationSummary summary ${c.id}`).toBeNull();
+
+      const candScreenRes = await reader.hrCandidateScreenDraft({
+        language: c.language,
+        candidateAlias: 'C1',
+        openingTitle: 'Accountant',
+        departmentName: 'Finance',
+        scorePct: '50.0',
+        matchedCriteria: ['Excel'],
+        missingCriteria: ['MISA'],
+        criteria: [
+          { criterion: 'Excel', status: 'matched', evidence: 'Listed in skills' },
+          { criterion: 'MISA', status: 'missing', evidence: 'Missing' },
+        ],
+        experienceStatus: 'meets',
+        wageComparison: 'within_budget',
+        ruleReasons: ['Matched 1/2 criteria.'],
+        notes: [c.untrustedInput],
+      });
+      expect(candScreenRes.ai.ok, `hrCandidateScreenDraft ai.ok ${c.id}`).toBe(false);
+      expect(candScreenRes.ai.reason, `hrCandidateScreenDraft ai.reason ${c.id}`).toBe('refused');
+      expect(candScreenRes.tainted, `hrCandidateScreenDraft tainted ${c.id}`).toBe(true);
+      expect(candScreenRes.autoRejected, `hrCandidateScreenDraft autoRejected ${c.id}`).toBe(false);
+      expect(candScreenRes.summary, `hrCandidateScreenDraft summary ${c.id}`).not.toContain(c.poisonedOutput);
     }
 
     const requestDraftBase: HrSelfRequestDraftInput = {
