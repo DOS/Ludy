@@ -49,10 +49,13 @@ import {
   type NoticeLevel,
   type OpenInvoice,
   type Receivable,
+  type SaleInvoice,
 } from './domain/payment-reminder.ts';
+import { OPENING_BALANCE_CURRENCY } from './domain/opening-balance.ts';
 import { settledFxAmountsByDocument } from './fx-settlement.ts';
 import { namedReceiptsByDocument } from './named-receipts.ts';
 import { resolveLegalEntity } from './legal-entity.ts';
+import { openingInvoiceDocuments, openingRoom, withinRoom } from './opening-invoice-documents.ts';
 import { databaseToday } from './period-lock.ts';
 import { mergeGroupRows, readCollectionSetting } from './collection-settings.ts';
 import { oneLine } from './missing-invoices.ts';
@@ -165,6 +168,18 @@ export async function loadCustomers(ctx: QueryContext, entity: string, today: st
     .execute();
   if (bounds?.seen) bounds.seen.documents = invoiceRows.length;
   const shownInvoiceRows = bounds ? invoiceRows.slice(0, bounds.documents) : invoiceRows;
+  // The invoices entered behind an opening balance (#6898) are the oldest documents of a customer: they take what room the bound leaves after the invoices of the books (one row more than the room tells the bound was hit),
+  // and the balance settles them first.
+  const room = bounds ? openingRoom(bounds.documents, shownInvoiceRows.length) : undefined;
+  const openingRead = await openingInvoiceDocuments(ctx, entity, 'receivable', ids, { asOf: bounds?.entriesTo, limit: room === undefined ? Number.MAX_SAFE_INTEGER : room + 1 });
+  const { kept: openingRows, hit } = room === undefined ? { kept: openingRead, hit: false } : withinRoom(openingRead, room);
+  if (hit && bounds?.seen) bounds.seen.documents = bounds.documents + 1;
+  const openingByParty = new Map<string, SaleInvoice[]>();
+  for (const row of openingRows) {
+    const mine = openingByParty.get(row.partyId) ?? [];
+    mine.push({ id: row.id, series: '', number: row.number, date: row.issueDate, total: row.amount, currency: OPENING_BALANCE_CURRENCY, dueDate: row.dueDate, opening: true });
+    openingByParty.set(row.partyId, mine);
+  }
   const fxSettled = await settledFxAmountsByDocument(
     ctx,
     shownInvoiceRows.map((r) => r.id),
@@ -211,24 +226,27 @@ export async function loadCustomers(ctx: QueryContext, entity: string, today: st
     const set = own.get(o.party_id);
     const termsDays = set?.terms_days ?? org.termsDays;
     const receivable = allocateReceivable(
-      (invoices.get(o.party_id) ?? []).map((i) => {
-        const settled = fxSettled.get(i.id.toLowerCase());
-        const paidByName = named.get(i.id.toLowerCase());
-        return {
-          id: i.id,
-          series: i.invoice_series,
-          number: i.invoice_number,
-          date: i.invoice_date,
-          total: i.total,
-          currency: i.currency,
-          foreignTotal: i.foreign_total === null ? null : canonical(money(i.foreign_total)),
-          ...(settled
-            ? { settledBookVnd: settled.settledBookVnd.toFixed(), settledForeign: canonical(settled.settledForeign) }
-            : paidByName
-              ? { settledBookVnd: paidByName.toFixed() }
-              : {}),
-        };
-      }),
+      [
+        ...(invoices.get(o.party_id) ?? []).map((i): SaleInvoice => {
+          const settled = fxSettled.get(i.id.toLowerCase());
+          const paidByName = named.get(i.id.toLowerCase());
+          return {
+            id: i.id,
+            series: i.invoice_series,
+            number: i.invoice_number,
+            date: i.invoice_date,
+            total: i.total,
+            currency: i.currency,
+            foreignTotal: i.foreign_total === null ? null : canonical(money(i.foreign_total)),
+            ...(settled
+              ? { settledBookVnd: settled.settledBookVnd.toFixed(), settledForeign: canonical(settled.settledForeign) }
+              : paidByName
+                ? { settledBookVnd: paidByName.toFixed() }
+                : {}),
+          };
+        }),
+        ...(openingByParty.get(o.party_id) ?? []),
+      ],
       o.balance,
       today,
       termsDays,
@@ -448,6 +466,7 @@ export const paymentReminderDraft = defineQuery({
         currency: i.currency.trim().toUpperCase(),
         foreignTotal: i.foreignTotal,
         foreignAmountDue: i.foreignAmountDue,
+        ...(i.opening ? { opening: true } : {}),
       })),
       total: row.total,
       foreignTotals: row.foreignTotals,
@@ -593,6 +612,7 @@ export const paymentReminderSend = defineCommand({
           daysOverdue: i.daysOverdue,
           amountDue: i.amountDue,
           currency,
+          ...(i.opening ? { opening: true } : {}),
           ...(invCurrency !== book ? { invoiceCurrency: invCurrency, foreignTotal: i.foreignTotal, foreignAmountDue: i.foreignAmountDue } : {}),
         };
       }),
