@@ -218,11 +218,17 @@ suite('personal to-do timeblocking and calendar overlay on PostgreSQL (#6751)', 
     const cal = await o.query<MyCalendar>(o.mine, 'kernel.calendar.get', { from, to });
     expect(cal.events.find((e) => e.id === tb.calendarEventId)).toMatchObject({ kind: 'todo', title: null });
 
+    await o.exec(o.mine, 'kernel.calendar.hours.save', {
+      timeZone: VN,
+      windows: [{ weekday: 1, start: 480, end: 720 }],
+    });
+
     const slots = await o.query<{ start: string; end: string }[]>(o.mine, 'kernel.calendar.slots', {
       from: new Date(zonedInstant(VN, day, 570)).toISOString(), // 09:30
       to: new Date(zonedInstant(VN, day, 660)).toISOString(), // 11:00
       durationMin: 30,
     });
+    expect(slots.map((s) => s.start)).toContain(new Date(zonedInstant(VN, day, 570)).toISOString());
     expect(slots.map((s) => s.start)).not.toContain(new Date(zonedInstant(VN, day, 600)).toISOString());
 
     await expect(o.exec(o.mine, 'kernel.calendar.event.cancel', { eventId: tb.calendarEventId })).rejects.toMatchObject({
@@ -357,7 +363,7 @@ suite('personal to-do timeblocking and calendar overlay on PostgreSQL (#6751)', 
       durationMinutes: 60,
       timeZone: VN,
     });
-    await o.exec(o.mine, 'notes.todo.delete', { todoId: tDel.todoId, toTrash: true });
+    await o.exec(o.mine, 'notes.todo.delete', { todoId: tDel.todoId });
     const evDelSoft = await admin((c) =>
       c.query<{ status: string }>('SELECT status FROM ludy_kernel.calendar_event WHERE org_id = $1 AND id = $2', [o.orgId, tbDel.calendarEventId]),
     );
