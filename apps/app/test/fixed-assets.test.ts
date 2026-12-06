@@ -112,3 +112,40 @@ describe('the duplicate asset hint', () => {
     expect(findDuplicateAsset([asset()], 'Máy in văn phòng', '0')).toBeNull();
   });
 });
+
+// An asset carried in with the opening balances (#6763): both numbers or neither, within the cost and the months of use.
+describe('the brought-forward fields of the form', () => {
+  const carried = (over: Partial<FixedAssetForm> = {}) => form({ cost: '120.000.000', months: '60', startMonth: '2024-01', broughtAmount: '48.000.000', broughtMonths: '24', ...over });
+
+  it('sends nothing for an entry with both fields empty, and the pair for one with both filled', () => {
+    expect(fixedAssetFormProblem(form())).toBeNull();
+    expect(fixedAssetInput(form())).not.toHaveProperty('broughtForward');
+    expect(fixedAssetFormProblem(carried())).toBeNull();
+    expect(fixedAssetInput(carried())).toMatchObject({ cost: '120000000', months: 60, broughtForward: { amount: '48000000', months: 24 } });
+  });
+
+  it('needs both, an amount above 0 not above the cost, and months from 1 to the months of use', () => {
+    for (const over of [
+      { broughtMonths: '' },
+      { broughtAmount: '' },
+      { broughtAmount: '0' },
+      { broughtAmount: '120.000.001' },
+      { broughtMonths: '0' },
+      { broughtMonths: '61' },
+      { broughtMonths: 'abc' },
+    ]) {
+      expect(fixedAssetFieldProblem(carried(over), 'broughtForward'), JSON.stringify(over)).toBe(true);
+    }
+    // The whole cost exactly when every month is used.
+    expect(fixedAssetFieldProblem(carried({ broughtAmount: '120.000.000', broughtMonths: '60' }), 'broughtForward')).toBe(false);
+    expect(fixedAssetFieldProblem(carried({ broughtAmount: '120.000.000', broughtMonths: '59' }), 'broughtForward')).toBe(true);
+    expect(fixedAssetFieldProblem(carried({ broughtMonths: '60' }), 'broughtForward')).toBe(true);
+  });
+
+  it('is last among the form fields, and ignored for a prepaid cost, which sends nothing of it', () => {
+    expect(FIXED_ASSET_FORM_FIELDS.at(-1)).toBe('broughtForward');
+    const prepaid = carried({ kind: 'prepaid_cost', ...defaultAccounts('prepaid_cost') });
+    expect(fixedAssetFieldProblem(prepaid, 'broughtForward')).toBe(false);
+    expect(fixedAssetInput(prepaid)).not.toHaveProperty('broughtForward');
+  });
+});

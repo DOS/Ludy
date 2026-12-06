@@ -1767,6 +1767,8 @@ export interface FinanceFixedAssetTable {
   legal_entity_id: ColumnType<string, string, NotGranted>;
   regime: ColumnType<string, string | undefined, NotGranted>;
   chart_version: ColumnType<string, string | undefined, NotGranted>;
+  brought_forward_amount: ColumnType<string, string | undefined, NotGranted>;
+  brought_forward_months: ColumnType<number, number | undefined, NotGranted>;
 }
 
 /** ludy_finance.household_expense_group_map */

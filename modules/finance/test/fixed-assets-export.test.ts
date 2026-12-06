@@ -38,11 +38,23 @@ describe('buildFixedAssetsWorkbook', () => {
     const sheet = workbook.getWorksheet('Sổ tài sản');
     const rows = (sheet?.getRows(1, sheet.rowCount) ?? []).map((row) => (row.values as unknown[]).slice(1));
     expect(rows[0]?.[0]).toBe('Loại');
-    expect(rows[1]).toEqual(['Tài sản cố định', 'Máy in văn phòng', '2111', '2141', '6422', 36000000, '08/2026', 36, '07/2029', 2000000, 34000000, '09/2026', 'Từ sau tháng 10/2026: Thanh lý']);
+    expect(rows[1]).toEqual(['Tài sản cố định', 'Máy in văn phòng', '2111', '2141', '6422', 36000000, '08/2026', 36, '07/2029', '', '', 2000000, 34000000, '09/2026', 'Từ sau tháng 10/2026: Thanh lý']);
     // A name that looks like a formula stays text; an amount too large for a double stays exact.
     expect(rows[2]?.[0]).toBe('Chi phí trả trước');
     expect(rows[2]?.[1]).toBe('=SUM(A1)');
     expect(rows[2]?.[3]).toBe('');
     expect(rows[2]?.[5]).toBe('12345678901234567');
+  });
+
+  it('writes what an asset carried in with the opening balances brought forward, and leaves the cells blank for one that did not (#6763)', async () => {
+    const carried: FixedAsset = { ...printer, ended: null, startMonth: '2024-01', months: 60, lastMonth: '2028-12', cost: '120000000', broughtForward: { amount: '48000000', months: 24 }, posted: '4000000', postedMonths: 2, remaining: '68000000', lastPostedMonth: '2026-02' };
+    const bytes = await buildFixedAssetsWorkbook([carried, printer], 'demo');
+    const workbook = new ExcelJS.Workbook();
+    await workbook.xlsx.load(bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength) as ArrayBuffer);
+    const sheet = workbook.getWorksheet('Sổ tài sản');
+    const rows = (sheet?.getRows(1, sheet.rowCount) ?? []).map((row) => (row.values as unknown[]).slice(1));
+    expect(rows[0]?.slice(9, 12)).toEqual(['Khấu hao lũy kế mang sang', 'Số tháng đã dùng trước sổ', 'Đã khấu hao, phân bổ']);
+    expect(rows[1]?.slice(9, 13)).toEqual([48000000, 24, 4000000, 68000000]);
+    expect(rows[2]?.slice(9, 11)).toEqual(['', '']);
   });
 });

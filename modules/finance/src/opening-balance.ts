@@ -65,6 +65,11 @@ async function ledgerFacts(ctx: QueryContext, legalEntityId: string): Promise<Le
   };
 }
 
+// The date of the opening entry in force for the entity (#6763: a fixed asset carried in with it needs to know where the books start), or null when there is none.
+export async function openingEntryDate(ctx: QueryContext, legalEntityId: string): Promise<string | null> {
+  return (await ledgerFacts(ctx, legalEntityId)).openingEntry?.entryDate ?? null;
+}
+
 // The accounts are those of the chart the entity keeps its books under the day AFTER the date of the balances (#1403): they are the trial balance as at the end of that date, which the next day's entries
 // carry on, and the database picks the chart of an opening entry the same way (20270403010000). An entity that starts TT99 books on 1 January opens its balances as at 31 December on TT99 accounts.
 async function check(ctx: QueryContext, input: OpeningBalanceImport, legalEntityId: string): Promise<OpeningCheck> {
