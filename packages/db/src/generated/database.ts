@@ -183,9 +183,9 @@ export interface LudyHrSchema {
   'ludy_hr.payroll_leave_entry': HrPayrollLeaveEntryTable;
   'ludy_hr.payroll_line': HrPayrollLineTable;
   'ludy_hr.payroll_run': HrPayrollRunTable;
-  'ludy_hr.pit_finalization_item': HrPitFinalizationItemTable;
   'ludy_hr.payslip_email_delivery': HrPayslipEmailDeliveryTable;
   'ludy_hr.payslip_receipt': HrPayslipReceiptTable;
+  'ludy_hr.pit_finalization_item': HrPitFinalizationItemTable;
   'ludy_hr.policy_acknowledgement': HrPolicyAcknowledgementTable;
   'ludy_hr.probation_review': HrProbationReviewTable;
   'ludy_hr.pulse_survey': HrPulseSurveyTable;
@@ -3430,30 +3430,7 @@ export interface HrPayrollRunTable {
   updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
 }
 
-/** ludy_hr.pit_finalization_item */
-export interface HrPitFinalizationItemTable {
-  org_id: ColumnType<string, string, NotGranted>;
-  id: ColumnType<string, string | undefined, NotGranted>;
-  legal_entity_id: ColumnType<string, string, NotGranted>;
-  tax_year: ColumnType<number, number, NotGranted>;
-  employee_id: ColumnType<string, string, NotGranted>;
-  eligibility_status: Generated<string>;
-  continuous_12m: Generated<boolean>;
-  single_income_attested: Generated<boolean>;
-  authorization_status: Generated<string>;
-  sign_envelope_id: string | null;
-  signed_pdf_file_id: string | null;
-  certificate_03_issued: Generated<boolean>;
-  certificate_03_ref: string | null;
-  employee_note: string | null;
-  hr_note: string | null;
-  attested_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
-  decided_by: string | null;
-  decided_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
-  erased_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
-  created_at: ColumnType<Date, Date | string | undefined, NotGranted>;
-  updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
-}
+/** ludy_hr.payslip_email_delivery */
 export interface HrPayslipEmailDeliveryTable {
   org_id: ColumnType<string, string, NotGranted>;
   id: ColumnType<string, string | undefined, NotGranted>;
@@ -3496,6 +3473,31 @@ export interface HrPayslipReceiptTable {
   created_at: ColumnType<Date, Date | string | undefined, NotGranted>;
   updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
   disputed_by: string | null;
+}
+
+/** ludy_hr.pit_finalization_item */
+export interface HrPitFinalizationItemTable {
+  org_id: ColumnType<string, string, NotGranted>;
+  id: ColumnType<string, string | undefined, NotGranted>;
+  legal_entity_id: ColumnType<string, string, NotGranted>;
+  tax_year: ColumnType<number, number, NotGranted>;
+  employee_id: ColumnType<string, string, NotGranted>;
+  eligibility_status: Generated<string>;
+  continuous_12m: Generated<boolean>;
+  single_income_attested: Generated<boolean>;
+  authorization_status: Generated<string>;
+  sign_envelope_id: string | null;
+  signed_pdf_file_id: string | null;
+  certificate_03_issued: Generated<boolean>;
+  certificate_03_ref: string | null;
+  employee_note: string | null;
+  hr_note: string | null;
+  attested_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
+  decided_by: string | null;
+  decided_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
+  erased_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
+  created_at: ColumnType<Date, Date | string | undefined, NotGranted>;
+  updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
 }
 
 /** ludy_hr.policy_acknowledgement */
