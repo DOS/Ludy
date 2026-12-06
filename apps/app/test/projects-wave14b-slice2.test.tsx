@@ -25,6 +25,9 @@ vi.mock('@tanstack/react-router', async (importOriginal) => {
   const { createElement } = await import('react');
   return {
     ...(await importOriginal<Record<string, unknown>>()),
+    useParams: () => ({ slug: 'demo-org', id: '00000000-0000-4000-8000-000000000001' }),
+    useNavigate: () => vi.fn(),
+    useLocation: () => ({ pathname: '/o/demo-org/projects/00000000-0000-4000-8000-000000000001', searchStr: '' }),
     Link: ({ children, to, ...rest }: { children?: ReactNode; to?: string } & Record<string, unknown>) =>
       createElement('a', { href: to ?? '#', ...rest }, children),
   };
@@ -39,7 +42,7 @@ const qc = new QueryClient();
 function wrap(locale: 'vi' | 'en', node: ReactNode): ReactNode {
   return (
     <QueryClientProvider client={qc}>
-      <IntlProvider locale={locale} messages={catalog(locale)}>
+      <IntlProvider locale={locale} timeZone="Asia/Ho_Chi_Minh" messages={catalog(locale)}>
         {node}
       </IntlProvider>
     </QueryClientProvider>
