@@ -62,13 +62,14 @@ suite('quiet past customer check-in rule (#6831)', () => {
     const tgChan = randomUUID();
     const tgOffChan = randomUUID();
     const fbChan = randomUUID();
+    const tgHook = randomBytes(32).toString('base64url');
     await rows(
-      `INSERT INTO ludy_kernel.channel_connection (org_id, id, provider, external_account_id, display_name, status, chat_state, connected_by) VALUES
-        ($1, $2, 'email', 'inbox', 'Email', 'active', 'on', $6),
-        ($1, $3, 'telegram', 'tg-bot-1', 'Telegram', 'active', 'on', $6),
-        ($1, $4, 'telegram', 'tg-bot-off', 'Telegram Off', 'active', 'off', $6),
-        ($1, $5, 'facebook_page', 'fb-page-1', 'Facebook', 'active', 'on', $6)`,
-      [orgId, emailChan, tgChan, tgOffChan, fbChan, owner],
+      `INSERT INTO ludy_kernel.channel_connection (org_id, id, provider, external_account_id, display_name, status, chat_state, chat_hook, connected_by) VALUES
+        ($1, $2, 'email', 'inbox', 'Email', 'active', 'off', NULL, $6),
+        ($1, $3, 'telegram', 'tg-bot-1', 'Telegram', 'active', 'on', $7, $6),
+        ($1, $4, 'telegram', 'tg-bot-off', 'Telegram Off', 'active', 'off', NULL, $6),
+        ($1, $5, 'facebook_page', 'fb-page-1', 'Facebook', 'active', 'off', NULL, $6)`,
+      [orgId, emailChan, tgChan, tgOffChan, fbChan, owner, tgHook],
     );
 
     const createParty = async (name: string, email: string | null, opts: { duplicateOf?: string | null; erased?: boolean } = {}) => {
@@ -107,8 +108,8 @@ suite('quiet past customer check-in rule (#6831)', () => {
         );
       }
       await rows(
-        `INSERT INTO ludy_kernel.conversation (org_id, id, channel_connection_id, kind, external_thread_id, identity_id, party_id, sender_unverified, status, last_seq, last_inbound_at, last_message_at, opened_at)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, 'resolved', 1, now() - ($9::int * interval '1 day'), now() - ($9::int * interval '1 day'), now() - ($9::int * interval '1 day'))`,
+        `INSERT INTO ludy_kernel.conversation (org_id, id, channel_connection_id, kind, external_thread_id, identity_id, party_id, sender_unverified, status, resolved_at, last_seq, last_inbound_at, last_message_at, opened_at)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, 'resolved', now() - ($9::int * interval '1 day'), 1, now() - ($9::int * interval '1 day'), now() - ($9::int * interval '1 day'), now() - ($9::int * interval '1 day'))`,
         [orgId, convId, channelId, kind, opts.externalThreadId ?? `th-${convId}`, identityId, partyId, opts.senderUnverified === true, daysAgo],
       );
       return convId;

@@ -27138,6 +27138,9 @@ export const en = {
         raise: 'Raise next steps for forgotten deals',
         snooze: 'Snooze the next steps of deals',
       },
+      quiet_customers: {
+        list: 'List quiet past customers',
+      },
       party: {
         attention: 'See items needing attention for a contact',
         attention_seen: 'Mark a contact attention item as seen',
@@ -28779,6 +28782,7 @@ export const en = {
           begin: 'Start sending a queued mail',
           record: "Record a queued mail's send",
         },
+        suppressed_parties: 'Check suppressed or unsubscribed email customers (system)',
         record_direct: 'Record a mail sent at once',
         roadmap_shipped: {
           queue: 'Queue roadmap shipped announcement emails (system)',

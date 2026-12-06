@@ -177,8 +177,8 @@ suite('who reaches the wake reads of Engage, and what they give back (#3862)', (
       [o.orgId, quietIdentity, CANARY, quietParty],
     );
     await rows(
-      `INSERT INTO ludy_kernel.conversation (org_id, id, channel_connection_id, kind, external_thread_id, identity_id, party_id, status, last_seq, last_inbound_at, last_message_at, opened_at, subject)
-       VALUES ($1, $2, $3, 'email', $4, $5, $6, 'resolved', 1, now() - interval '70 days', now() - interval '70 days', now() - interval '75 days', $7)`,
+      `INSERT INTO ludy_kernel.conversation (org_id, id, channel_connection_id, kind, external_thread_id, identity_id, party_id, status, resolved_at, last_seq, last_inbound_at, last_message_at, opened_at, subject)
+       VALUES ($1, $2, $3, 'email', $4, $5, $6, 'resolved', now() - interval '70 days', 1, now() - interval '70 days', now() - interval '70 days', now() - interval '75 days', $7)`,
       [o.orgId, quietConv, emailChannel, `email-thread-${quietConv}`, quietIdentity, quietParty, `Chủ đề ${CANARY}`],
     );
     const grantId = await o.grant(SCOPES);

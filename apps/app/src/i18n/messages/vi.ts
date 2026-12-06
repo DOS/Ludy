@@ -27142,6 +27142,9 @@ export const vi = {
         raise: 'Tạo việc tiếp theo cho các cơ hội bị bỏ quên',
         snooze: 'Hoãn việc tiếp theo của cơ hội',
       },
+      quiet_customers: {
+        list: 'Xem danh sách khách cũ lâu chưa liên hệ',
+      },
       party: {
         attention: 'Xem danh sách mục cần chú ý của khách hàng',
         attention_seen: 'Đánh dấu đã xem một mục cần chú ý của khách hàng',
@@ -28783,6 +28786,7 @@ export const vi = {
           begin: 'Bắt đầu gửi thư trong hàng đợi',
           record: 'Ghi kết quả gửi thư trong hàng đợi',
         },
+        suppressed_parties: 'Kiểm tra danh sách khách hàng đã chặn hoặc hủy nhận email',
         record_direct: 'Ghi kết quả gửi thư ngay',
         roadmap_shipped: {
           queue: 'Xếp email thông báo tính năng mới trên lộ trình vào hàng đợi (hệ thống)',
