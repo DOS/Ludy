@@ -12139,6 +12139,8 @@ export const en = {
     cnkdUnassigned: '{amount} of revenue has no trade yet, so the totals wait. Enter the revenue of each trade above.',
     cnkdTotalTax: 'VAT and personal income tax by percentage on the revenue of the period, before the yearly threshold (for reference)',
     cnkdWithheld: 'Tax the platforms already withheld',
+    cnkdPlatformRevenue: 'Platform-withheld revenue (memo line)',
+    cnkdPlatformRevenueHint: 'Form 01/CNKD has no dedicated row for platform-withheld revenue, so the worksheet shows it here as a separate memo line for reference rather than dropping it.',
     cnkdExempt: 'Tax exempt (50,000 VND or less)',
     cnkdDuePending: 'Not worked out yet',
     cnkdDue: 'Left to pay',
