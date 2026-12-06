@@ -153,6 +153,10 @@ const PENDING_TABLES = new Set<string>([
   'ludy_email.template_version',
   // #542 (Email E5, step 1): subscription topics.
   'ludy_email.topic',
+  // Stage 13 HR (#6740, #6741, #6742, Step 0): monthly BHXH C12 reconcile and 3-step SME performance appraisal cycles/participants (org_id, le_scope, apply_tenant_rls, mcp_sealed_closed, member_vy_sealed_closed); #6742 (pit_finalization_item) graduated in Stage 13C.
+  'ludy_hr.bhxh_c12_reconcile',
+  'ludy_hr.review_cycle',
+  'ludy_hr.review_participant',
   // Stage 12 HR (#6670, #6671, #6672, #6673 promoted): #6671 (approval_delegation) landed in 20270504110000 alongside 12A/12C/12D and is covered by active RLS checks.
   // #542 (Email E5, step 1): kernel contact points (kind email, value_norm not unique, source_trust, verified_at) backfilled from party.email.
   'ludy_kernel.contact_point',
@@ -217,6 +221,7 @@ const MEMBER_VY_READS = new Map<string, (member: string) => string>([
   ['ludy_hr.attendance_import_batch', () => 'false'], // HR (#6673): closed to agent and sealed contexts; owner/admin import batches run only in a user context.
   ['ludy_hr.attendance_log', () => 'false'], // HR is for owners and admins or linked self employees in a user context (ADR-0046); an agent context reads none.
   ['ludy_hr.attendance_qr_config', () => 'false'], // HR, as above.
+  ['ludy_hr.bhxh_c12_reconcile', () => 'false'], // HR (#6741): closed to agent and sealed contexts (closed by member_vy_sealed_closed); owner/admin BHXH C12 reconciliation runs only in a user context.
   ['ludy_hr.business_trip_expense', () => 'false'], // HR, as above.
   ['ludy_hr.business_trip_request', () => 'false'], // HR, as above.
   ['ludy_hr.candidate', () => 'false'], // HR is for owners and admins in a user context (ADR-0046); an agent context reads none.
@@ -256,12 +261,14 @@ const MEMBER_VY_READS = new Map<string, (member: string) => string>([
   ['ludy_hr.payroll_run', () => 'false'], // HR, as above.
   ['ludy_hr.payslip_email_delivery', () => 'false'], // HR, as above.
   ['ludy_hr.payslip_receipt', () => 'false'], // HR, as above.
-  ['ludy_hr.pit_finalization_item', () => 'false'], // HR, as above (#6742, closed by member_vy_sealed_closed).
+  ['ludy_hr.pit_finalization_item', () => 'false'], // HR (#6742): closed to agent and sealed contexts (closed by member_vy_sealed_closed); owner/admin and linked self-employee PIT finalization runs only in a user context.
   ['ludy_hr.policy_acknowledgement', () => 'false'], // HR, as above.
   ['ludy_hr.probation_review', () => 'false'], // HR, as above.
   ['ludy_hr.pulse_survey', () => 'false'], // HR, as above.
   ['ludy_hr.record_minutes', () => 'false'], // HR, as above (#5914, ADR-0063).
   ['ludy_hr.recurring_allowance', () => 'false'], // HR, as above.
+  ['ludy_hr.review_cycle', () => 'false'], // HR (#6740): closed to agent and sealed contexts (closed by member_vy_sealed_closed); owner/admin and employee appraisal cycle reads run only in a user context.
+  ['ludy_hr.review_participant', () => 'false'], // HR (#6740): closed to agent and sealed contexts (closed by member_vy_sealed_closed); owner/admin, L1 manager, and linked self-employee appraisal reads run only in a user context.
   ['ludy_hr.salary_advance_installment', () => 'false'], // HR, as above.
   ['ludy_hr.salary_advance_request', () => 'false'], // HR, as above.
   ['ludy_hr.shift_assignment', () => 'false'], // HR, as above.
@@ -428,6 +435,7 @@ const AUTHOR_ONLY = new Map<string, string>([
   ['ludy_hr.attendance_import_batch', 'false'],
   ['ludy_hr.attendance_log', 'false'],
   ['ludy_hr.attendance_qr_config', 'false'],
+  ['ludy_hr.bhxh_c12_reconcile', 'false'],
   ['ludy_hr.business_trip_expense', 'false'],
   ['ludy_hr.business_trip_request', 'false'],
   ['ludy_hr.candidate', 'false'],
@@ -475,6 +483,8 @@ const AUTHOR_ONLY = new Map<string, string>([
   ['ludy_hr.pulse_survey', 'false'],
   ['ludy_hr.record_minutes', 'false'],
   ['ludy_hr.recurring_allowance', 'false'],
+  ['ludy_hr.review_cycle', 'false'],
+  ['ludy_hr.review_participant', 'false'],
   ['ludy_hr.salary_advance_installment', 'false'],
   ['ludy_hr.salary_advance_request', 'false'],
   ['ludy_hr.shift_assignment', 'false'],
@@ -3279,6 +3289,24 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
       },
     }),
   },
+  // #6741 (Stage 13B, Step 0): monthly BHXH C12 Excel/CSV reconciliation against Ludy payroll (owners and admins only in a user context; sealed-closed to mcp_* and member_vy; system and agent contexts read and write none). Lands in PENDING_TABLES before its migration.
+  'ludy_hr.bhxh_c12_reconcile': {
+    update: { set: 'updated_at = updated_at' },
+    make: (o) => {
+      const run = randomUUID();
+      const periodMonth = payrollMonth();
+      return {
+        setup: [{ table: 'ludy_hr.payroll_run', values: { org_id: o.id, id: run, month: periodMonth, working_days: '26' } }],
+        row: {
+          org_id: o.id,
+          id: randomUUID(),
+          period_month: periodMonth,
+          payroll_run_id: run,
+          file_sha256: hex64(),
+        },
+      };
+    },
+  },
   // #5420 (Stage 8A): post-trip expense line of a business trip (owner/admin, linked self employee in a user context; system and agent contexts read and write none).
   'ludy_hr.business_trip_expense': {
     update: { set: 'updated_at = updated_at' },
@@ -3547,22 +3575,6 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
           employee_id: employee,
           letter_kind: 'employment_verification',
           status: 'pending',
-        },
-      };
-    },
-  },
-  // #6742 (Stage 13C, S13-3): annual PIT finalization checklist & 08/UQ-QTT-TNCN authorization items (owner/admin and linked member own attestation in a user context; system, agent, MCP, and member_vy contexts read and write none).
-  'ludy_hr.pit_finalization_item': {
-    update: { set: 'updated_at = updated_at' },
-    make: (o) => {
-      const employee = randomUUID();
-      return {
-        setup: [{ table: 'ludy_hr.payroll_employee', values: { org_id: o.id, id: employee, display_name: 'RLS matrix' } }],
-        row: {
-          org_id: o.id,
-          id: randomUUID(),
-          tax_year: 2026,
-          employee_id: employee,
         },
       };
     },
@@ -3932,6 +3944,22 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
       };
     },
   },
+  // #6742 (Stage 13C, S13-3): annual PIT finalization checklist & 08/UQ-QTT-TNCN authorization item (owner/admin ALL and linked self-employee SELECT/INSERT/UPDATE in a user context; sealed-closed to mcp_* and member_vy; system and agent contexts read and write none). Graduated from PENDING_TABLES.
+  'ludy_hr.pit_finalization_item': {
+    update: { set: 'updated_at = updated_at' },
+    make: (o) => {
+      const employee = randomUUID();
+      return {
+        setup: [{ table: 'ludy_hr.payroll_employee', values: { org_id: o.id, id: employee, display_name: 'RLS matrix' } }],
+        row: {
+          org_id: o.id,
+          id: randomUUID(),
+          tax_year: 2026,
+          employee_id: employee,
+        },
+      };
+    },
+  },
   // #5382 (Stage 7E): audited handbook/policy read acknowledgement per employee (owner/admin and linked self-employee in a user context; system and agent contexts read and write none).
   'ludy_hr.policy_acknowledgement': {
     update: { set: 'updated_at = updated_at' },
@@ -4036,6 +4064,37 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
       return {
         setup: [{ table: 'ludy_hr.payroll_employee', values: { org_id: o.id, id: employee, display_name: 'RLS matrix' } }],
         row: { org_id: o.id, id: randomUUID(), employee_id: employee, code: 'lunch', label: 'RLS matrix lunch', amount: '730000', tax_exempt_amount: '730000', active: 'false' },
+      };
+    },
+  },
+  // #6740 (Stage 13A, Step 0): SME 3-step performance appraisal cycle (owner/admin write and participant/linked-employee read in a user context; sealed-closed to mcp_* and member_vy; system and agent contexts read and write none). Lands in PENDING_TABLES before its migration.
+  'ludy_hr.review_cycle': {
+    update: { set: 'updated_at = updated_at' },
+    make: (o) => ({
+      row: {
+        org_id: o.id,
+        id: randomUUID(),
+        title: `RLS matrix cycle ${tag()}`,
+      },
+    }),
+  },
+  // #6740 (Stage 13A, Step 0): SME 3-step performance appraisal participant record (owner/admin, L1 manager, and linked self-employee in a user context; sealed-closed to mcp_* and member_vy; system and agent contexts read and write none). Lands in PENDING_TABLES before its migration.
+  'ludy_hr.review_participant': {
+    update: { set: 'updated_at = updated_at' },
+    make: (o) => {
+      const cycle = randomUUID();
+      const employee = randomUUID();
+      return {
+        setup: [
+          { table: 'ludy_hr.review_cycle', values: { org_id: o.id, id: cycle, title: `RLS matrix cycle ${tag()}` } },
+          { table: 'ludy_hr.payroll_employee', values: { org_id: o.id, id: employee, display_name: 'RLS matrix' } },
+        ],
+        row: {
+          org_id: o.id,
+          id: randomUUID(),
+          cycle_id: cycle,
+          employee_id: employee,
+        },
       };
     },
   },

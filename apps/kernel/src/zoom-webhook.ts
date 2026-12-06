@@ -5,8 +5,7 @@
 // - The notice carries a download address, a download token and the host's email. None is read, stored, logged or used: a recording is fetched only through the member's own sealed token, by the adapter,
 //   after the member's click. A forged notice, even a correctly shaped one, can at worst cause one extra listing.
 // - The route names no org, neither in its path nor in any answer, and answers 200 whether or not a connection matched, so nobody can learn which accounts exist.
-// - The signature is checked before the event is looked at: a missing, malformed, stale or wrong one is refused with the same answer. Zoom's URL validation challenge may arrive without a signature
-//   (unverified whether it does), so it is answered for a plainToken of a safe shape only (see meeting-platform-zoom-webhook.ts, THE SIGNING ORACLE), and it is charged to the same rate limit as a refusal.
+// - The signature is checked before the event is parsed or handled: every request — including Zoom's `endpoint.url_validation` challenge (#4011) — must pass `x-zm-signature` verification; a missing, malformed, stale or wrong signature is refused with 401. For `endpoint.url_validation`, the answer still requires a `plainToken` of safe shape (see meeting-platform-zoom-webhook.ts, THE SIGNING ORACLE).
 // - Nothing of the body is logged.
 import { sql } from 'kysely';
 import { ZOOM_MAX_NOTICE_BYTES, ZOOM_SIGNATURE_HEADER, ZOOM_TIMESTAMP_HEADER, ZoomNoticeError, parseZoomNotice, zoomSignatureOk, zoomValidationAnswer } from '@ludy/channel';
@@ -57,7 +56,7 @@ export class ZoomReplayCache {
 }
 
 export type ZoomWebhookOutcome =
-  // `unsigned`: the answer was a URL validation challenge that came without a signature; the route charges it to the rate limit like a refusal.
+  // Kept optional for http.ts compatibility; acceptZoomWebhook refuses all unsigned requests (#4011).
   | { status: 200; body: Record<string, unknown>; unsigned?: true }
   | { status: 401; code: 'WEBHOOK_SIGNATURE' }
   | { status: 400; code: 'WEBHOOK_MALFORMED' };
@@ -70,24 +69,31 @@ export async function acceptZoomWebhook(
   request: { signature: string | undefined; timestamp: string | undefined; body: Uint8Array },
   replays?: ZoomReplayCache,
 ): Promise<ZoomWebhookOutcome> {
-  const signed = request.signature !== undefined && request.signature.trim() !== '';
-  // A request that carries a signature must verify, whatever event it names (the validation challenge included).
-  if (signed && !zoomSignatureOk({ body: request.body, signature: request.signature, timestamp: request.timestamp, secret: config.secretToken, secretPrevious: config.secretTokenPrevious, nowMs: (config.now ?? Date.now)() })) return REFUSED;
+  // Every request — including `endpoint.url_validation` (#4011) — must verify `x-zm-signature` before the body is parsed.
+  if (
+    !zoomSignatureOk({
+      body: request.body,
+      signature: request.signature,
+      timestamp: request.timestamp,
+      secret: config.secretToken,
+      secretPrevious: config.secretTokenPrevious,
+      nowMs: (config.now ?? Date.now)(),
+    })
+  ) {
+    return REFUSED;
+  }
   let notice: ReturnType<typeof parseZoomNotice>;
   try {
     notice = parseZoomNotice(request.body);
   } catch (error) {
     if (!(error instanceof ZoomNoticeError)) throw error;
-    // An unsigned body that is no notice is just an unauthenticated request; a signed one is Zoom's own and malformed.
-    return signed ? { status: 400, code: 'WEBHOOK_MALFORMED' } : REFUSED;
+    return { status: 400, code: 'WEBHOOK_MALFORMED' };
   }
   if (notice.kind === 'validation') {
     const answer = zoomValidationAnswer(config.secretToken, notice.plainToken);
-    if (!answer) return signed ? { status: 400, code: 'WEBHOOK_MALFORMED' } : REFUSED;
-    return signed ? { status: 200, body: answer } : { status: 200, body: answer, unsigned: true };
+    if (!answer) return { status: 400, code: 'WEBHOOK_MALFORMED' };
+    return { status: 200, body: answer };
   }
-  // Nothing else is answered without a verified signature.
-  if (!signed) return REFUSED;
   if (notice.kind === 'recording') {
     const key = notice.uuid !== '' && notice.eventTs !== '' ? `${notice.event}:${notice.uuid}:${notice.eventTs}` : null;
     if (!(key && replays?.has(key))) {
