@@ -2,7 +2,7 @@
 // Stage 14A (S14-1, #6971): Weekly HR Unified Action Feed (/hr/today action center & 1-click links).
 // Zero AI cost (deterministic Vy weekly brief), zero PII in feed payloads, >=44 px tap targets.
 import { useQuery } from '@tanstack/react-query';
-import { useParams, useRouter } from '@tanstack/react-router';
+import { useRouter } from '@tanstack/react-router';
 import { useState, type MouseEvent } from 'react';
 import { useTranslations } from 'use-intl';
 import type {
@@ -90,10 +90,9 @@ export function HrActionFeedPanel({
 }) {
   const t = useTranslations('hrEmployees.actionFeed');
   const f = useFormat();
-  const router = useRouter();
-  const params = useParams({ strict: false }) as { slug?: string } | undefined;
+  const router = useRouter({ warn: false }) as { history?: { push: (path: string) => void } } | undefined;
   const activeSlug =
-    orgSlug || params?.slug || (typeof getCurrentOrg === 'function' ? getCurrentOrg() : null) || '';
+    orgSlug || (typeof getCurrentOrg === 'function' ? getCurrentOrg() : null) || '';
 
   const [legalEntityId, setLegalEntityId] = useState('');
   const [bucketFilter, setBucketFilter] = useState<HrActionFeedFilterBucket>(initialBucket);
@@ -142,11 +141,12 @@ export function HrActionFeedPanel({
       ) {
         return;
       }
-      event.preventDefault();
       if (onFocusSelect) {
         if (item.href === '/hr/employees?focus=probation') onFocusSelect('probation');
         else if (item.href === '/hr/employees?focus=expiring') onFocusSelect('expiring');
       }
+      if (!router?.history) return;
+      event.preventDefault();
       router.history.push(path);
     };
 

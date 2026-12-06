@@ -24,7 +24,6 @@ const cache = vi.hoisted(() => ({
 }));
 
 vi.mock('@tanstack/react-router', () => ({
-  useParams: () => ({ slug: routerState.slug }),
   useRouter: () => ({
     history: {
       push: (path: string) => {

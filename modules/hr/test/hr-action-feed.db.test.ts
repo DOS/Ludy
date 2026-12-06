@@ -251,11 +251,11 @@ suite('HR Weekly Unified Action Feed (#6971, Stage 14A)', () => {
       displayName: 'Canary Sales Overdue Prob',
       departmentId: deptSales,
       employment: {
-        effectiveFrom: '2026-09-19',
+        effectiveFrom: '2026-09-25',
         contractType: 'fixed_term',
         contractForm: 'written',
         termMonths: 12,
-        contractEndOn: '2027-09-18',
+        contractEndOn: '2027-09-24',
         fixedTermSequence: 1,
         probationRoleTier: 'college_or_above',
         probationEndOn: '2026-11-18',
@@ -655,7 +655,7 @@ suite('HR Weekly Unified Action Feed (#6971, Stage 14A)', () => {
       displayName: 'Canary Eng Manager',
       departmentId: deptEng,
       employment: {
-        effectiveFrom: '2025-01-01',
+        effectiveFrom: '2026-10-01',
         contractType: 'indefinite',
         probationRoleTier: 'college_or_above',
         probationEndOn: '2026-11-25',
