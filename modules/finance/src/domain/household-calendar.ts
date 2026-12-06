@@ -10,7 +10,7 @@
 //   counts this year's or the previous year's revenue is a question for the accountant, #61, and until then the rows say they depend on the year's revenue);
 // - the income method (or revenue above the income-method threshold): the annual PIT finalization 02/CNKD-TNCN-QTT by 31 March of the next year.
 // A due date on a day off moves to the next working day (Decree 252/2026/ND-CP Art. 3(7)). Revenue is the ledger's net movement of account 511; money is decimal strings through decimal.js, never JS numbers.
-import { onOrAfterWorkingDay, type HouseholdDueKind, type HouseholdDueNote } from '@ludy/kernel-contract';
+import { onOrAfterWorkingDay, type HouseholdAlertKind, type HouseholdDueKind, type HouseholdDueNote } from '@ludy/kernel-contract';
 import { money, sum, toMoney } from '@ludy/l10n-vn';
 
 // Decree 68/2026/ND-CP Art. 10.1: VAT (and the PIT of the percentage method with it) is declared by the month above this yearly revenue, by the quarter up to it. Not a household_threshold row: the table keeps the thresholds
@@ -35,6 +35,33 @@ const FORM: Record<HouseholdDueKind, string | null> = {
   finalization: '02/CNKD-TNCN-QTT',
 };
 
+// What an alert rests on. The first two are the thresholds of Decree 68/2026/NĐ-CP Art. 8.1.a and Art. 4.5.b; the lock-in is Art. 4.5.đ (the income method, once applied, is kept for two consecutive years, and a household whose
+// actual revenue for the year passes the income-method threshold moves to it from the next year).
+export const HOUSEHOLD_ALERT_BASIS: Record<HouseholdAlertKind, string> = {
+  passed_no_tax: `${DECREE_68}, Điều 8 khoản 1 điểm a và Điều 9 khoản 1, 2 (sửa đổi bởi Nghị định 141/2026/NĐ-CP)`,
+  passed_income_method: `${DECREE_68}, Điều 4 khoản 5 điểm b và điểm đ; Luật Thuế thu nhập cá nhân, Điều 7 khoản 2`,
+  income_method_locked: `${DECREE_68}, Điều 4 khoản 5 điểm đ`,
+};
+
+// The last day of the lock-in of the income method: it is kept for the year it starts in and the next one (two consecutive years, Decree 68 Art. 4.5.đ). `runStart` is the day the current run of income-method profiles began.
+export function incomeMethodLockedUntil(runStart: string): string {
+  return `${Number(runStart.slice(0, 4)) + 1}-12-31`;
+}
+
+// The day the household's current run of income-method profiles began: walking back from the latest row, a row with no method (group 1: nothing to apply, so it neither counts nor breaks the run) is skipped, a `percentage` row ends the
+// run, and the earliest income row reached is the start. Null when the latest row that names a method is not `income`. A group 1 profile in between therefore cannot be used to get round the lock-in. Rows are in any order.
+export function incomeRunStart(rows: ReadonlyArray<{ effective_from: string; pit_method: string | null }>): string | null {
+  const sorted = [...rows].sort((a, b) => (a.effective_from < b.effective_from ? -1 : a.effective_from > b.effective_from ? 1 : 0));
+  let start: string | null = null;
+  for (let i = sorted.length - 1; i >= 0; i -= 1) {
+    const method = sorted[i]!.pit_method;
+    if (method === null) continue;
+    if (method !== 'income') break;
+    start = sorted[i]!.effective_from;
+  }
+  return start;
+}
+
 export interface CalendarInput {
   year: number;
   today: string;
@@ -46,6 +73,14 @@ export interface CalendarInput {
   // The household_threshold rows in force on the year's last day; null when the table has none.
   noTax: string | null;
   incomeMethod: string | null;
+  // The day the current run of income-method profiles began (incomeRunStart); null when the household is not on the income method.
+  incomeSince: string | null;
+}
+
+export interface CalendarAlert {
+  kind: HouseholdAlertKind;
+  quarter: number | null;
+  until: string | null;
 }
 
 export interface CalendarDue {
@@ -63,6 +98,7 @@ export interface Calendar {
   revenueToDate: string;
   yearEnded: boolean;
   dues: CalendarDue[];
+  alerts: CalendarAlert[];
 }
 
 const pad = (n: number) => String(n).padStart(2, '0');
@@ -126,6 +162,17 @@ export function householdCalendar(input: CalendarInput): Calendar {
   } else if (over(revenueToDate, input.incomeMethod)) {
     add('finalization', String(year), date(year, 1, 1), date(year, 12, 31), date(year + 1, 3, 31), 'income_method_compulsory');
   }
+  const alerts: CalendarAlert[] = [];
+  if (input.noTax !== null && crossed) {
+    const quarter = [1, 2, 3, 4].find((q) => over(running[q * 3 - 1]!, input.noTax));
+    alerts.push({ kind: 'passed_no_tax', quarter: quarter ?? null, until: null });
+  }
+  if (input.method !== 'income' && over(revenueToDate, input.incomeMethod)) alerts.push({ kind: 'passed_income_method', quarter: null, until: null });
+  // The lock-in holds while the latest profile that names a method is on the income method, a group 1 profile in between included (profile_set refuses the way back to the percentage method the same way).
+  if (input.incomeSince !== null) {
+    const until = incomeMethodLockedUntil(input.incomeSince);
+    if (until >= input.today) alerts.push({ kind: 'income_method_locked', quarter: null, until });
+  }
   dues.sort((a, b) => (a.dueDate < b.dueDate ? -1 : a.dueDate > b.dueDate ? 1 : a.period < b.period ? -1 : 1));
-  return { mode, revenueToDate, yearEnded, dues };
+  return { mode, revenueToDate, yearEnded, dues, alerts };
 }
