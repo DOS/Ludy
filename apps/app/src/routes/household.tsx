@@ -30,7 +30,7 @@ import { DateInput } from '../components/date-input.tsx';
 import { CardSkeleton, DataTable, Empty, ErrorText, PageHeader } from '../components/ui.tsx';
 import { useFormat } from '../i18n/provider.tsx';
 import { apiFetch, client, errorMessage, getCurrentOrg, orpc, queryClient } from '../lib/api.ts';
-import { cnkdAvailableFrom, cnkdQuarterOpen, worksheetRequest } from '../lib/household-worksheet.ts';
+import { cnkdAvailableFrom, cnkdDefaultPeriod, cnkdQuarterOpen, worksheetRequest } from '../lib/household-worksheet.ts';
 import { HouseholdCalendar } from './household-calendar-card.tsx';
 
 type Kind = 'month' | 'quarter' | 'year';
@@ -1232,8 +1232,9 @@ function CnkdReturn({ entityId, trades, income = false }: { entityId: string; tr
   const t = useTranslations('household');
   const f = useFormat();
   const today = vietnamToday();
-  const [year, setYear] = useState(today.slice(0, 4));
-  const [quarter, setQuarter] = useState<1 | 2 | 3 | 4>((Math.floor((Number(today.slice(5, 7)) - 1) / 3) + 1) as 1 | 2 | 3 | 4);
+  // Opens on the last quarter that has ended (#6872): the file of a quarter still running is refused (#3217), and the running one is a tap away as a preview.
+  const [year, setYear] = useState(() => String(cnkdDefaultPeriod(today).year));
+  const [quarter, setQuarter] = useState<1 | 2 | 3 | 4>(() => cnkdDefaultPeriod(today).quarter);
   const [split, setSplit] = useState<Record<string, string>>({});
   const [splitBefore, setSplitBefore] = useState<Record<string, string>>({});
   const [deductionDraft, setDeductionDraft] = useState<Record<string, string> | null>(null);
