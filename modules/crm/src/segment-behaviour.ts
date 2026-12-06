@@ -59,7 +59,7 @@ export const crmSegmentBehaviourParties = defineQuery({
           FROM ludy_crm.quote q
          WHERE q.org_id = ${ctx.orgId}::uuid
            AND q.status IN ('sent', 'accepted')
-           AND pg_catalog.coalesce(q.sent_at, q.decided_at, q.updated_at) >= ${cutoff}
+           AND COALESCE(q.sent_at, q.decided_at, q.updated_at) >= ${cutoff}
          ORDER BY q.party_id
          LIMIT ${CRM_BEHAVIOUR_PARTIES_MAX}
       `.execute(ctx.trx);
