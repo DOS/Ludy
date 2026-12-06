@@ -46,41 +46,7 @@ interface PendingEntry {
 // Two-step escape hatches (docs/security/invariant-suite.md): pre-register an upcoming definer here in step 1
 // so `Invariant suite (from base)` stays green while step 2 lands its migration/caller, then promote in step 3.
 // Every entry must cite an issue (#NNN) in `reason` and carry a YYYY-MM-DD `expires` date (expired entries fail CI).
-const PENDING_CHECKED: ReadonlyArray<CheckedDefiner & PendingEntry> = [
-  {
-    fn: 'ludy_notes.public_page_org(text,text)',
-    app: 'notes',
-    mode: 'direct',
-    entitlement: 'public_page_gate',
-    callerFile: 'public-page-gate.ts',
-    secdef: true,
-    appExecutable: true,
-    reason: 'Wave 14A Slice 3 (#6748 / #6749 / #6752, ADR-0067): public page org resolver for personal to-do ICS feed on GET /cal/:file',
-    expires: '2027-01-31',
-  },
-  {
-    fn: 'ludy_notes.todo_feed_events(text)',
-    app: 'notes',
-    mode: 'direct',
-    entitlement: 'public_page_gate',
-    callerFile: 'notes-todo-feed.ts',
-    secdef: true,
-    appExecutable: true,
-    reason: 'Wave 14A Slice 3 (#6748 / #6749 / #6752, ADR-0067): per-member revocable to-do ICS feed events definer behind public_page_gate',
-    expires: '2027-01-31',
-  },
-  {
-    fn: 'ludy_social.bio_page_inquiry_submit(text,text,text,text,text)',
-    app: 'social',
-    mode: 'direct',
-    entitlement: 'public_page_gate',
-    callerFile: 'bio-page.ts',
-    secdef: true,
-    appExecutable: true,
-    reason: 'Bio page inquiry form (#6828): public inquiry submission definer behind public_page_gate',
-    expires: '2027-01-31',
-  },
-];
+const PENDING_CHECKED: ReadonlyArray<CheckedDefiner & PendingEntry> = [];
 const PENDING_EXEMPT: ReadonlyArray<readonly [fn: string, exemption: string, pending: PendingEntry]> = [];
 
 const CHECKED: ReadonlyArray<CheckedDefiner> = [
@@ -90,6 +56,7 @@ const CHECKED: ReadonlyArray<CheckedDefiner> = [
   { fn: 'ludy_social.bio_page_view(text)', app: 'social', mode: 'direct', entitlement: 'public_page_gate', callerFile: 'bio-page.ts', secdef: true, appExecutable: true },
   { fn: 'ludy_social.bio_page_go(text,text,boolean)', app: 'social', mode: 'direct', entitlement: 'public_page_gate', callerFile: 'bio-page.ts', secdef: true, appExecutable: true },
   { fn: 'ludy_social.bio_page_file(text,uuid)', app: 'social', mode: 'direct', entitlement: 'public_page_gate', callerFile: 'bio-page.ts', secdef: true, appExecutable: true },
+  { fn: 'ludy_social.bio_page_inquiry_submit(text,text,text,text,text)', app: 'social', mode: 'direct', entitlement: 'public_page_gate', callerFile: 'bio-page.ts', secdef: true, appExecutable: true },
   { fn: 'ludy_social.calendar_feed_events(text)', app: 'social', mode: 'direct', entitlement: 'public_page_gate', callerFile: 'calendar-feed.ts', secdef: true, appExecutable: true },
   { fn: 'ludy_social.public_page_org(text,text)', app: 'social', mode: 'direct', entitlement: 'public_page_gate', callerFile: 'public-page-gate.ts', secdef: true, appExecutable: true },
   { fn: 'ludy_social.review_link_view(text)', app: 'social', mode: 'delegate', delegate: 'ludy_social.review_link_by_token(text,boolean)', entitlement: 'public_page_gate', callerFile: 'review-link.ts', secdef: true, appExecutable: true },
@@ -188,6 +155,8 @@ const CHECKED: ReadonlyArray<CheckedDefiner> = [
   { fn: 'ludy_email.unsubscribe_view(uuid,uuid,uuid,uuid,text)', app: 'email', mode: 'direct', entitlement: 'public_page_gate', callerFile: 'email-unsubscribe.ts', secdef: true, appExecutable: true },
   { fn: 'ludy_email.unsubscribe_apply(uuid,uuid,uuid,uuid,text,text,uuid[],uuid[])', app: 'email', mode: 'direct', entitlement: 'public_page_gate', callerFile: 'email-unsubscribe.ts', secdef: true, appExecutable: true },
   { fn: 'ludy_email.campaign_click_resolve(uuid,uuid,uuid,text)', app: 'email', mode: 'direct', entitlement: 'public_page_gate', callerFile: 'email-click.ts', secdef: true, appExecutable: true },
+  { fn: 'ludy_notes.public_page_org(text,text)', app: 'notes', mode: 'direct', entitlement: 'public_page_gate', callerFile: 'public-page-gate.ts', secdef: true, appExecutable: true },
+  { fn: 'ludy_notes.todo_feed_events(text)', app: 'notes', mode: 'direct', entitlement: 'public_page_gate', callerFile: 'notes-todo-feed.ts', secdef: true, appExecutable: true },
   { fn: 'ludy_hr.public_interview_booking_resolve(text)', app: 'hr', mode: 'direct', entitlement: 'edge_entitlement', callerFile: 'hr-interview-booking-http.ts', secdef: true, appExecutable: true },
   { fn: 'ludy_hr.public_interview_booking_view(text)', app: 'hr', mode: 'direct', entitlement: 'edge_entitlement', callerFile: 'hr-interview-booking-http.ts', secdef: true, appExecutable: true },
   { fn: 'ludy_hr.public_interview_booking_consume(text,timestamp with time zone,timestamp with time zone)', app: 'hr', mode: 'direct', entitlement: 'edge_entitlement', callerFile: 'hr-interview-booking-http.ts', secdef: true, appExecutable: true },

@@ -6,20 +6,33 @@
 import { useQuery } from '@tanstack/react-query';
 import { useState } from 'react';
 import { useTranslations } from 'use-intl';
-import type { StaffAdvance, StaffAdvances } from '@ludy/kernel-contract';
+import type { AdvanceSettleCandidate, StaffAdvance, StaffAdvances } from '@ludy/kernel-contract';
 import { Button } from '@ludy/ui/components/button';
 import { Card } from '@ludy/ui/components/card';
 import { TableCell, TableRow } from '@ludy/ui/components/table';
+import { AdvanceSettlePanel } from '../components/advance-settle-panel.tsx';
 import { DataTable, ErrorText } from '../components/ui.tsx';
 import { useFormat } from '../i18n/provider.tsx';
 import { errorMessage, orpc } from '../lib/api.ts';
-import { settleByCash, settleByJournal } from '../lib/staff-advances.ts';
+import { settleByCash, settleByJournal, settleByPurchaseDocuments } from '../lib/staff-advances.ts';
 import { canEnterVoucher } from '../lib/vouchers.ts';
 import { JournalVoucherFormPanel } from './journal-voucher.tsx';
 import { VoucherFormPanel } from './vouchers.tsx';
 
 // The persons with something open, and the two lines that are not persons (a balance naming nobody, persons the company owes).
-export function StaffAdvancesTable({ data, canSettle, onJournal, onCash }: { data: StaffAdvances; canSettle: boolean; onJournal: (person: StaffAdvance) => void; onCash: (person: StaffAdvance) => void }) {
+export function StaffAdvancesTable({
+  data,
+  canSettle,
+  onJournal,
+  onCash,
+  onPropose,
+}: {
+  data: StaffAdvances;
+  canSettle: boolean;
+  onJournal: (person: StaffAdvance) => void;
+  onCash: (person: StaffAdvance) => void;
+  onPropose?: ((person: StaffAdvance) => void) | undefined;
+}) {
   const t = useTranslations('financeOverview.staffAdvances');
   const f = useFormat();
   const head = [t('colPerson'), t('colBalance'), t('colSince'), ...(canSettle ? [t('colSettle')] : [])];
@@ -45,6 +58,11 @@ export function StaffAdvancesTable({ data, canSettle, onJournal, onCash }: { dat
               {canSettle && (
                 <TableCell data-label={t('colSettle')}>
                   <div className="flex flex-wrap gap-2">
+                    {onPropose && (
+                      <Button variant="outline" size="sm" className="min-h-11 md:min-h-0" aria-label={t('proposeDocumentsFor', { name: p.name })} onClick={() => onPropose(p)} data-testid="staff-advances-propose-docs">
+                        {t('proposeDocuments')}
+                      </Button>
+                    )}
                     <Button variant="outline" size="sm" className="min-h-11 md:min-h-0" aria-label={t('settleJournalFor', { name: p.name })} onClick={() => onJournal(p)} data-testid="staff-advances-settle-journal">
                       {t('settleJournal')}
                     </Button>
@@ -86,8 +104,13 @@ export function StaffAdvancesCard({ slug, legalEntityId, ready }: { slug: string
   const t = useTranslations('financeOverview.staffAdvances');
   const read = useQuery({ ...orpc.financeStaffAdvances.get.queryOptions({ input: legalEntityId ? { legalEntityId } : {} }), enabled: ready });
   const org = useQuery(orpc.org.get.queryOptions());
-  // The form a "Hoàn ứng" opened, and the person it is for; the key makes each start a fresh form.
-  const [settling, setSettling] = useState<{ kind: 'journal' | 'cash'; person: StaffAdvance } | null>(null);
+  // The form or candidate panel a "Hoàn ứng" opened, and the person it is for; the key makes each start a fresh form.
+  const [settling, setSettling] = useState<
+    | { kind: 'journal'; person: StaffAdvance; documents?: AdvanceSettleCandidate[] }
+    | { kind: 'cash'; person: StaffAdvance }
+    | { kind: 'propose'; person: StaffAdvance }
+    | null
+  >(null);
   const data = read.data;
   const canSettle = canEnterVoucher(org.data?.role);
   return (
@@ -109,11 +132,35 @@ export function StaffAdvancesCard({ slug, legalEntityId, ready }: { slug: string
             {t('loading')}
           </p>
         ) : (
-          <StaffAdvancesTable data={data} canSettle={canSettle} onJournal={(person) => setSettling({ kind: 'journal', person })} onCash={(person) => setSettling({ kind: 'cash', person })} />
+          <StaffAdvancesTable
+            data={data}
+            canSettle={canSettle}
+            onPropose={(person) => setSettling({ kind: 'propose', person })}
+            onJournal={(person) => setSettling({ kind: 'journal', person })}
+            onCash={(person) => setSettling({ kind: 'cash', person })}
+          />
         )}
       </Card>
+      {settling?.kind === 'propose' && (
+        <AdvanceSettlePanel
+          key={`propose-${settling.person.partyId}`}
+          person={settling.person}
+          legalEntityId={legalEntityId}
+          onApprove={(documents) => setSettling({ kind: 'journal', person: settling.person, documents })}
+          onClose={() => setSettling(null)}
+        />
+      )}
       {settling?.kind === 'journal' && (
-        <JournalVoucherFormPanel key={`journal-${settling.person.partyId}`} slug={slug} onClose={() => setSettling(null)} copyFrom={settleByJournal(settling.person, t('settleDescription', { name: settling.person.name }), t('settleNote'))} />
+        <JournalVoucherFormPanel
+          key={`journal-${settling.person.partyId}-${settling.documents?.map((d) => d.documentId).join(',') ?? 'blank'}`}
+          slug={slug}
+          onClose={() => setSettling(null)}
+          copyFrom={
+            settling.documents && settling.documents.length > 0
+              ? settleByPurchaseDocuments(settling.person, settling.documents, t('settleDescription', { name: settling.person.name }), t('settleBatchNote'))
+              : settleByJournal(settling.person, t('settleDescription', { name: settling.person.name }), t('settleNote'))
+          }
+        />
       )}
       {settling?.kind === 'cash' && (
         <VoucherFormPanel key={`cash-${settling.person.partyId}`} slug={slug} onClose={() => setSettling(null)} copy={settleByCash(settling.person, t('settleCashDescription', { name: settling.person.name }), t('settleNote'))} />

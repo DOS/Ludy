@@ -38,6 +38,7 @@ const baseSummaryRow = (id: string, sourceNoteId: string | null = null) => ({
   section_id: null,
   due_on: null,
   due_at: null,
+  deadline_date: null,
   duration_minutes: null,
   calendar_event_id: null,
   time_zone: 'Asia/Ho_Chi_Minh',

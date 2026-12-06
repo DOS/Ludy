@@ -79,6 +79,10 @@ const KERNEL_MODULE_REFERENCES: Record<string, { modules: readonly string[]; why
     modules: ['projects'],
     why: 'kernel.projects_roadmap.otp_cleanup and kernel.projects_portal.otp_cleanup prune expired/invalidated OTP challenges older than 24 hours through crove_projects.cleanup_roadmap_otp_org (#4399, ADR-0053, ADR-0057) and ludy_projects.cleanup_portal_otp_org (#5894, ADR-0062) whether or not projects is switched on',
   },
+  'packages/kernel/src/calendar-connections.ts': {
+    modules: ['notes'],
+    why: "when a member opts a connection into real-title to-do write-back, the worker calls ludy_notes.todo_writeback_titles (ludy_worker-only definer) inside calendarWriteBackPlan, writtenCopyCuts, and calendarBusyAdd only when notes is installed and active (org_app_on) (#6753)",
+  },
   'packages/kernel/src/engage-view.ts': {
     modules: ['ads', 'crm', 'email', 'social'],
     why: "the Inbox card of an Engage proposal (E4 #3863) says what the proposal is about, read as the approver: a booking and its event type (crm), a quote and its customer (crm), a post and its variants (social), an Email campaign with its audience and topic (email, #6441) and a live ad launch with its draft and account (ads). The kernel cannot import a module and the card shows the thing to be changed, so it reads those rows by plain SQL, only for the commands of the twin list, in the approver's own context (RLS applies) and only for an owner or an admin",
@@ -169,6 +173,7 @@ const KERNEL_MODULE_REFERENCES: Record<string, { modules: readonly string[]; why
   'apps/kernel/src/email-unsubscribe.ts': { modules: ['email'], why: 'public email one-click unsubscribe (RFC 8058) and topic preference routes (ludy_email.unsubscribe_view and unsubscribe_apply definers, #543), registered only when email is installed (http.ts)' },
   'apps/kernel/src/inbound.ts': { modules: ['email'], why: 'worker-side mailto:unsubscribe+<token>@INBOUND_DOMAIN handler calls worker-only ludy_email.unsubscribe_token_resolve_mail only when runtime.installed(\'email\') is true (#543)' },
   'apps/kernel/src/mail-queue.ts': { modules: ['email'], why: 'worker outbound mail queue (#544): opens per-org DKIM keys through worker-only ludy_email.dkim_key_get when sending email campaigns via SMTP with an org sender domain' },
+  'apps/kernel/src/notes-todo-feed.ts': { modules: ['notes'], why: 'public personal to-do ICS calendar feed resolver (ludy_notes.todo_feed_events definer, #6752), mounted on GET /cal/:file only when notes is installed (http.ts)' },
   'apps/kernel/src/notes-worker.ts': { modules: ['notes'], why: 'the notes jobs, worked and scheduled only when notes is installed (worker.ts)' },
   'apps/kernel/src/projects-attachments-worker.ts': {
     modules: ['projects'],
@@ -190,8 +195,8 @@ const KERNEL_MODULE_REFERENCES: Record<string, { modules: readonly string[]; why
   'apps/kernel/src/sign-worker.ts': { modules: ['sign'], why: 'the eSign PDF inspect/seal workers and sweeps, worked and scheduled only when sign is installed (worker.ts)' },
   'apps/kernel/src/period-balance.ts': { modules: ['finance'], why: 'the period balance reconciliation, worked and scheduled only when finance is installed (worker.ts)' },
   'apps/kernel/src/public-page-gate.ts': {
-    modules: ['crm', 'email', 'meetings', 'projects', 'social'],
-    why: 'orgless public-page entitlement gate (#3393, #4903, #5893, #542, #543, #545, ADR-0053): calls ludy_social.public_page_org only from social public routes (mounted only when social is installed), ludy_crm.public_page_org only from crm public routes (mounted only when crm is installed), ludy_email.public_page_org only from email signup, unsubscribe, and click routes (mounted only when email is installed), ludy_projects.public_page_org only from projects portal routes behind POST /api/projects/portal/view (mounted only when projects is installed), and ludy_meetings.public_page_org only from apps/kernel/src/minutes-link.ts behind POST /api/minutes/view (mounted only when meetings is installed)',
+    modules: ['crm', 'email', 'meetings', 'notes', 'projects', 'social'],
+    why: 'orgless public-page entitlement gate (#3393, #4903, #5893, #542, #543, #545, #6752, ADR-0053): calls ludy_social.public_page_org only from social public routes (mounted only when social is installed), ludy_crm.public_page_org only from crm public routes (mounted only when crm is installed), ludy_email.public_page_org only from email signup, unsubscribe, and click routes (mounted only when email is installed), ludy_notes.public_page_org only from personal to-do ICS feed behind GET /cal/:file (mounted only when notes is installed), ludy_projects.public_page_org only from projects portal routes behind POST /api/projects/portal/view (mounted only when projects is installed), and ludy_meetings.public_page_org only from apps/kernel/src/minutes-link.ts behind POST /api/minutes/view (mounted only when meetings is installed)',
   },
   'apps/kernel/src/quote-link.ts': { modules: ['crm'], why: 'the public quote page route (the definer crove_crm.quote_link_view), registered only when crm is installed (http.ts)' },
   'apps/kernel/src/report-link.ts': { modules: ['social'], why: 'public report link routes, registered only when social is installed (http.ts)' },

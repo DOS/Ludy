@@ -126,6 +126,14 @@ test('custom fields end-to-end: settings, task detail, card pills, list columns,
   await page.getByTestId('view-toggle-board').click();
 
   // 5) Filter by custom field + save view + reload + restore
+  const ensureFilterOpen = async () => {
+    const popover = page.getByTestId('project-filter-popover');
+    if (!(await popover.isVisible())) {
+      await page.getByTestId('project-filter-button').click();
+      await expect(popover).toBeVisible();
+    }
+  };
+  await ensureFilterOpen();
   await page.getByTestId('project-custom-fields-filter').click();
   await page.getByTestId('custom-field-filter-field-select').selectOption({ label: 'Ngân sách' });
   await page.getByTestId('custom-field-filter-op-select').selectOption('gte');
@@ -137,6 +145,7 @@ test('custom fields end-to-end: settings, task detail, card pills, list columns,
   await expect(cards).toHaveCount(1);
   await expect(boardCard('Deliverable One')).toBeVisible();
 
+  await ensureFilterOpen();
   await page.getByTestId('project-saved-view-save').click();
   await page.getByTestId('project-saved-view-name-input').fill('High Budget Items');
   await page.getByTestId('project-saved-view-submit').click();
@@ -145,11 +154,13 @@ test('custom fields end-to-end: settings, task detail, card pills, list columns,
   await page.waitForLoadState('networkidle');
   await expect(cards).toHaveCount(2);
 
+  await ensureFilterOpen();
   await page.getByTestId('project-saved-views-bar').getByRole('tab', { name: 'High Budget Items' }).click();
   await expect(cards).toHaveCount(1);
   await expect(boardCard('Deliverable One')).toBeVisible();
   await page.getByTestId('project-saved-view-all').click();
   await expect(cards).toHaveCount(2);
+  await page.keyboard.press('Escape');
 
   // 6) Atomic bulk update on both tasks
   const selectBoxes = page.locator('[data-testid="project-board"] [data-testid="task-bulk-select"]');
@@ -194,6 +205,8 @@ test('custom fields end-to-end: settings, task detail, card pills, list columns,
   await page.setViewportSize({ width: 360, height: 800 });
   problems.push(...(await auditScreen(page, projectPath, 'light')));
 
+  await page.getByTestId('project-filter-button').click();
+  await expect(page.getByTestId('project-filter-popover')).toBeVisible();
   const filterBtnBox = await page.getByTestId('project-custom-fields-filter').boundingBox();
   expect(filterBtnBox && filterBtnBox.height >= 44).toBe(true);
 

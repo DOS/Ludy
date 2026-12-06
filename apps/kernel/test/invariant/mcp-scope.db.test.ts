@@ -305,19 +305,15 @@ describe('which definitions an MCP grant can reach (#2975)', () => {
     'email.campaign.schedule_approved': 'ludy.engage.write',
     // #6576: the twin that books a meeting for a known contact on an event type, run as the approver once approved.
     'crm.booking.create_approved': 'ludy.engage.write',
-  };
-  // Step 0 two-step allowance for an upcoming Engage twin before it is registered: existing twins and arbitrary commands remain strictly pinned by PROPOSALS.
-  const PROPOSALS_PENDING: Record<string, string> = {
-    // Step 1 of 2 for #6820: the twin that records a customer's acceptance of a quote, citing the customer's message; it runs only from an approved proposal, as the approver; the change that adds it is the next PR.
+    // #6820: the twin that records a customer's acceptance of a quote, citing the customer's message; it runs only from an approved proposal, as the approver.
     'crm.quote.accept_approved': 'ludy.engage.write',
   };
   it('has only the proposal-only twins of the Engage commands (E4) as commands a grant reaches as a proposal, each R2, access proposal, under its scope', () => {
-    const allowedProposals: Record<string, string> = { ...PROPOSALS, ...PROPOSALS_PENDING };
     const proposing = commands.filter((c) => (c as { mcp?: { mode?: string } }).mcp?.mode === 'proposal');
-    expect(proposing.filter((c) => !Object.hasOwn(allowedProposals, c.name)).map((c) => c.name)).toEqual([]);
+    expect(proposing.filter((c) => !Object.hasOwn(PROPOSALS, c.name)).map((c) => c.name)).toEqual([]);
     for (const c of proposing) {
       // Exactly the scope and the mode, nothing more (a command that runs for a grant carries the scope alone).
-      expect((c as { mcp: unknown }).mcp, c.name).toStrictEqual({ scope: allowedProposals[c.name], mode: 'proposal' });
+      expect((c as { mcp: unknown }).mcp, c.name).toStrictEqual({ scope: PROPOSALS[c.name], mode: 'proposal' });
       expect([c.risk, c.access], c.name).toEqual(['R2', 'proposal']);
       expect(c.permission, c.name).toBeUndefined();
       expect(c.extension, c.name).toBeUndefined();

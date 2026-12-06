@@ -602,6 +602,7 @@ export const zTodoCreate = z
     sectionId: zTodoSectionId.nullable().default(null),
     dueOn: zDay.nullable().default(null),
     dueTime: zTime.nullable().default(null),
+    deadlineDate: zDay.nullable().optional(),
     timeZone: zTimeZone.default(DEFAULT_TIME_ZONE),
     reminder: zTodoReminder.default('auto'),
     recurrence: zTodoRecurrence.nullable().optional(),
@@ -652,6 +653,7 @@ export const zTodoUpdate = z
     sectionId: zTodoSectionId.nullable().optional(),
     dueOn: zDay.nullable(),
     dueTime: zTime.nullable(),
+    deadlineDate: zDay.nullable().optional(),
     timeZone: zTimeZone,
     reminder: zTodoReminder.optional(),
     recurrence: zTodoRecurrence.nullable().optional(),
@@ -774,6 +776,7 @@ export const zTodoSummary = z.object({
   dueOn: z.string().nullable(),
   dueAt: z.string().nullable(),
   dueTime: z.string().nullable(),
+  deadlineDate: zDay.nullable().default(null),
   durationMinutes: z.number().int().nullable().default(null),
   calendarEventId: z.string().nullable().default(null),
   timeZone: z.string(),
@@ -914,6 +917,43 @@ export const zMyWork = z.object({
   noSeatHint: z.boolean(),
 });
 export type MyWork = z.infer<typeof zMyWork>;
+
+// Personal to-do .ics / webcal:// subscription feed (#6752, ADR-0067 D-3):
+// Token is returned once on create/rotate; includeTitles defaults to false (masked summary).
+export const zTodoFeedView = z.object({
+  createdAt: z.string(),
+  updatedAt: z.string(),
+  includeTitles: z.boolean(),
+});
+export type TodoFeedView = z.infer<typeof zTodoFeedView>;
+
+export const zTodoFeedCreate = z.strictObject({
+  includeTitles: z.boolean().optional(),
+});
+export type TodoFeedCreateInput = z.input<typeof zTodoFeedCreate>;
+
+export const zTodoFeedCreated = z.object({
+  token: z.string(),
+  includeTitles: z.boolean(),
+  createdAt: z.string(),
+});
+export type TodoFeedCreated = z.infer<typeof zTodoFeedCreated>;
+
+export const zTodoFeedSetIncludeTitles = z.strictObject({
+  includeTitles: z.boolean(),
+});
+export type TodoFeedSetIncludeTitlesInput = z.input<typeof zTodoFeedSetIncludeTitles>;
+
+export const zTodoFeedIncludeTitlesUpdated = z.object({
+  includeTitles: z.boolean(),
+  updatedAt: z.string(),
+});
+export type TodoFeedIncludeTitlesUpdated = z.infer<typeof zTodoFeedIncludeTitlesUpdated>;
+
+export const zTodoFeedRevoked = z.object({
+  revoked: z.boolean(),
+});
+export type TodoFeedRevoked = z.infer<typeof zTodoFeedRevoked>;
 
 const MINUTE_MS = 60_000;
 const DAY_MS = 86_400_000;
@@ -1210,6 +1250,7 @@ export const zNotesExport = z.object({
       sectionId: z.string().nullable(),
       dueOn: z.string().nullable(),
       dueAt: z.string().nullable(),
+      deadlineDate: zDay.nullable().optional(),
       timeZone: z.string(),
       remindAt: z.string().nullable(),
       createdAt: z.string(),

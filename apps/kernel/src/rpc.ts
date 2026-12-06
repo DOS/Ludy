@@ -303,7 +303,8 @@ import { explainUnusualEntries, unusualEntriesAi } from './finance-unusual-entri
 import { explainQuarterSummary, quarterSummaryAi } from './finance-quarter-summary-ai.ts';
 import { citEstimateAi, explainCitEstimate } from './finance-cit-estimate-ai.ts';
 import { draftOpeningInvoices, openingInvoiceDraftAi } from './finance-opening-invoice-draft-ai.ts';
-import type { FinanceCitEstimate, FinanceQuarterSummary, OpeningInvoiceDraftSource } from '@ludy/kernel-contract';
+import { advanceSettleAi, proposeAdvanceSettle } from './finance-advance-settle-ai.ts';
+import type { AdvanceSettleCandidates, FinanceCitEstimate, FinanceQuarterSummary, OpeningInvoiceDraftSource, SignInPersonStatusOutput } from '@ludy/kernel-contract';
 import { explainVatLate, vatLateAi } from './finance-vat-ai.ts';
 import { explainVatWorking, vatWorkingAi } from './finance-vat-working-ai.ts';
 import { marketplaceColumnsAi, proposeMarketplaceColumns } from './finance-marketplace-columns-ai.ts';
@@ -875,6 +876,10 @@ export function createRpcHandler(
   const financeCitEstimateAi = citEstimateAi(conversationReader?.citEstimateNote ? { citEstimateNote: conversationReader.citEstimateNote.bind(conversationReader) } : null, suggestionBudget());
   const financeOpeningInvoiceDraftAi = openingInvoiceDraftAi(
     conversationReader?.openingInvoiceDraft ? { openingInvoiceDraft: conversationReader.openingInvoiceDraft.bind(conversationReader) } : null,
+    draftBucket(6, 30),
+  );
+  const financeAdvanceSettleAi = advanceSettleAi(
+    conversationReader?.advanceSettleProposal ? { advanceSettleProposal: conversationReader.advanceSettleProposal.bind(conversationReader) } : null,
     draftBucket(6, 30),
   );
   // The finance coworker's one line on why a bank line may be a payroll payment (#2532): the same reader and model, a budget of its own; told the kind, month, amount and date only.
@@ -2691,6 +2696,9 @@ export function createRpcHandler(
         settlement: os.hr.payroll.settlement.handler(({ context, input }) => inFinance(context, (orgId, actor) => runtime.query('finance.payroll.settlement', input, { actor, orgId }))),
         // Continuous payroll fluctuation preview and What-Changed diff (#4445): read-only, owners and admins.
         previewDiff: os.hr.payroll.previewDiff.handler(hrQuery('hr.payroll.preview_diff')),
+        // Stage 14C (S14-3, #6973): Department personnel cost summary & accounting Excel export.
+        departmentCostSummary: os.hr.payroll.departmentCostSummary.handler(hrQuery('hr.payroll.department_cost.summary')),
+        departmentCostExport: os.hr.payroll.departmentCostExport.handler(hrCommand('hr.payroll.department_cost.export')),
         lines: {
           setInputs: os.hr.payroll.lines.setInputs.handler(hrCommand('hr.payroll.line.inputs.set')),
           adjust: os.hr.payroll.lines.adjust.handler(hrCommand('hr.payroll.line.adjust')),
@@ -3076,6 +3084,12 @@ export function createRpcHandler(
         handOver: os.notes.todos.handOver.handler(notesCommand('notes.todo.hand_over')),
         myWork: os.notes.todos.myWork.handler(notesQuery('notes.my_work')),
         counts: os.notes.todos.counts.handler(notesQuery('notes.todo.counts')),
+        feed: {
+          get: os.notes.todos.feed.get.handler(notesQuery('notes.todo_feed.get')),
+          create: os.notes.todos.feed.create.handler(notesCommand('notes.todo_feed.create')),
+          setIncludeTitles: os.notes.todos.feed.setIncludeTitles.handler(notesCommand('notes.todo_feed.set_include_titles')),
+          revoke: os.notes.todos.feed.revoke.handler(notesCommand('notes.todo_feed.revoke')),
+        },
         lists: {
           list: os.notes.todos.lists.list.handler(notesQuery('notes.todo_list.list')),
           create: os.notes.todos.lists.create.handler(notesCommand('notes.todo_list.create')),
@@ -4934,6 +4948,7 @@ export function createRpcHandler(
         }),
       ),
       setWriteBack: os.calendar.setWriteBack.handler(({ context, input }) => inOrg(context, (orgId, actor) => runtime.execute('kernel.calendar.write_back.set', input, { actor, orgId }))),
+      setWriteBackTodos: os.calendar.setWriteBackTodos.handler(({ context, input }) => inOrg(context, (orgId, actor) => runtime.execute('kernel.calendar.write_back_todos.set', input, { actor, orgId }))),
       // The cached meetings of the connection go at once, not when the worker finishes the revoke (the list hides them meanwhile, as the connection is no longer active).
       disconnect: os.calendar.disconnect.handler(({ context, input }) =>
         inOrg(context, async (orgId, actor) => {
@@ -5477,6 +5492,9 @@ export function createRpcHandler(
       draftDiscard: os.conversations.draftDiscard.handler(({ context, input }) => inOrg(context, (orgId, actor) => runtime.execute('kernel.conversation.draft_discard', input, { actor, orgId }))),
       autoDraft: os.conversations.autoDraft.handler(({ context }) => inOrg(context, (orgId, actor) => runtime.query('kernel.conversation.auto_draft', {}, { actor, orgId }))),
       setAutoDraft: os.conversations.setAutoDraft.handler(({ context, input }) => inOrg(context, (orgId, actor) => runtime.execute('kernel.conversation.auto_draft_set', input, { actor, orgId }))),
+      awayReply: os.conversations.awayReply.handler(({ context }) => inOrg(context, (orgId, actor) => runtime.query('kernel.conversation.away_reply', {}, { actor, orgId }))),
+      setAwayReply: os.conversations.setAwayReply.handler(({ context, input }) => inOrg(context, (orgId, actor) => runtime.execute('kernel.conversation.away_reply_set', input, { actor, orgId }))),
+      approveAwayReply: os.conversations.approveAwayReply.handler(({ context, input }) => inOrg(context, (orgId, actor) => runtime.execute('kernel.conversation.away_reply_approve', input, { actor, orgId }))),
       youtubeComments: os.conversations.youtubeComments.handler(({ context }) => inOrg(context, (orgId, actor) => runtime.query('kernel.conversation.youtube_comments', {}, { actor, orgId }))),
       setYoutubeComments: os.conversations.setYoutubeComments.handler(({ context, input }) => inOrg(context, (orgId, actor) => runtime.execute('kernel.conversation.youtube_comments_set', input, { actor, orgId }))),
       savedReplies: os.conversations.savedReplies.handler(({ context, input }) => inOrg(context, (orgId, actor) => runtime.query('kernel.conversation.saved_reply_list', input, { actor, orgId }))),
@@ -5766,6 +5784,24 @@ export function createRpcHandler(
     },
     financeStaffAdvances: {
       get: os.financeStaffAdvances.get.handler(({ context, input }) => inFinance(context, (orgId, actor) => runtime.query('finance.advance.list', input, { actor, orgId }))),
+      settleCandidates: os.financeStaffAdvances.settleCandidates.handler(({ context, input }) =>
+        inFinance(context, (orgId, actor) => runtime.query('finance.advance.settle_candidates', input, { actor, orgId })),
+      ),
+      // Runs the read-only candidate query first so the DB transaction closes before the metered LLM call starts.
+      proposeSettle: os.financeStaffAdvances.proposeSettle.handler(({ context, input }) =>
+        inFinance(context, async (orgId, actor) => {
+          const source = await runtime.query<AdvanceSettleCandidates>(
+            'finance.advance.settle_candidates',
+            {
+              partyId: input.partyId,
+              ...(input.asOf !== undefined ? { asOf: input.asOf } : {}),
+              ...(input.legalEntityId !== undefined ? { legalEntityId: input.legalEntityId } : {}),
+            },
+            { actor, orgId },
+          );
+          return proposeAdvanceSettle(financeAdvanceSettleAi, orgId, actor.userId, source, input.language);
+        }),
+      ),
     },
     financeReceivableReview: {
       get: os.financeReceivableReview.get.handler(({ context, input }) => inFinance(context, (orgId, actor) => runtime.query('finance.receivable.review', input, { actor, orgId }))),
@@ -8724,6 +8760,14 @@ export function createRpcHandler(
         create_link: os.sign.signer.create_link.handler(signNoIdempotencyCommand('sign.signer.create_link')),
         correct_recipient: os.sign.signer.correct_recipient.handler(signNoIdempotencyCommand('sign.signer.correct_recipient')),
         start_in_person: os.sign.signer.start_in_person.handler(signNoIdempotencyCommand('sign.signer.start_in_person')),
+        in_person_status: os.sign.signer.in_person_status.handler(({ context, input }) =>
+          inSign(context, async (orgId, actor) => {
+            if (!(await runtime.appOn(orgId, 'sign', { fresh: true }))) {
+              throw new DomainError('MODULE_OFF', 404, 'Mô-đun Ký kết đang tắt cho tổ chức này');
+            }
+            return runtime.query<SignInPersonStatusOutput>('sign.signer.in_person_status', input, { actor, orgId });
+          }),
+        ),
         start_self_sign: os.sign.signer.start_self_sign.handler(signNoIdempotencyCommand('sign.signer.start_self_sign')),
       },
       field: {
@@ -9454,6 +9498,7 @@ export function createRpcHandler(
                 source.storedTextPreview && source.storedTextPreview.trim().length > 0
                   ? [{ page: 1, text: source.storedTextPreview }]
                   : [],
+              ...(store ? { store } : {}),
               meter: aiMeter ? aiMeter(actor) : 'runtime',
               ...(aiPrice ? { meterOptions: { price: aiPrice } } : {}),
             });

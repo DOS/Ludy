@@ -21,10 +21,10 @@ const MIGRATIONS = fileURLToPath(new URL('../../../../supabase/migrations', impo
 const suite = ADMIN ? describe : describe.skip;
 const KEYS = ['items', 'month'];
 const ITEM_KEYS = ['count', 'key', 'period'];
-const ITEM_NAMES = ['proposals', 'invoices', 'bank', 'cash', 'marketplace', 'stock', 'vat', 'depreciation', 'lock'];
-// Words and figures planted in the books that must never leave: the proposal's title and memo, the bank line's text and amount, the planted asset's name, its cost and its monthly amount (#6712), and (#6801) the
-// planted cash payment's and receipt's words and amounts.
-const SECRETS = ['Đề xuất bí mật', 'Ông Nam', 'chuyển khoản bí mật', '500000', 'secret supplier', 'Máy bí mật', '36000000', '1000000', 'Chi tiền mặt bí mật', 'Thu tiền mặt bí mật', '750000', '800000', '1111'];
+const ITEM_NAMES = ['proposals', 'invoices', 'bank', 'cash', 'advances', 'marketplace', 'stock', 'vat', 'depreciation', 'lock'];
+// Words and figures planted in the books that must never leave: the proposal's title and memo, the bank line's text and amount, the planted asset's name, its cost and its monthly amount (#6712), (#6801) the
+// planted cash payment's and receipt's words and amounts, and (#6925) the planted staff advance's employee name, description and amount.
+const SECRETS = ['Đề xuất bí mật', 'Ông Nam', 'chuyển khoản bí mật', '500000', 'secret supplier', 'Máy bí mật', '36000000', '1000000', 'Chi tiền mặt bí mật', 'Thu tiền mặt bí mật', '750000', '800000', '1111', 'Nhân viên tạm ứng bí mật', 'Tạm ứng công tác bí mật', '2350000', '141'];
 const DROPPED = ['legalEntityId', 'note', 'text', 'direction'];
 
 suite('the privacy pin of finance.mcp.month_close (#5346)', () => {
@@ -98,6 +98,18 @@ suite('the privacy pin of finance.mcp.month_close (#5346)', () => {
         );
         await c.query('COMMIT');
       }
+      // And, for the advances item (#6925), a staff advance on account 141 in March for a named person: one open person, and the item must say so as a count only (no person name, no amount, no account, no description).
+      const staffParty = randomUUID();
+      const advEntry = randomUUID();
+      await c.query('BEGIN');
+      await c.query(`INSERT INTO ludy_kernel.party (org_id, id, kind, name) VALUES ($1, $2, 'person', 'Nhân viên tạm ứng bí mật')`, [orgId, staffParty]);
+      await c.query(`INSERT INTO ludy_finance.journal_entry (org_id, id, entry_date, description, source_type, source_id, legal_entity_id) VALUES ($1, $2, '2026-03-15', 'Tạm ứng công tác bí mật', 'finance.journal_voucher', $3, $4)`, [orgId, advEntry, randomUUID(), entity]);
+      await c.query(
+        `INSERT INTO ludy_finance.journal_line (org_id, entry_id, line_no, account_code, debit, credit, party_id, legal_entity_id)
+         VALUES ($1, $2, 1, '141', '2350000', '0', $3, $4), ($1, $2, 2, '1121', '0', '2350000', NULL, $4)`,
+        [orgId, advEntry, staffParty, entity],
+      );
+      await c.query('COMMIT');
     });
     const read = async (userId: string, input: unknown = { month: '2026-03' }) => rt.query<Record<string, unknown>>('finance.mcp.month_close', input, { actor: mcp(userId, await grant(userId)), orgId });
     return { orgId, owner, member, branchAdmin, branchMember, entity, grant, read };
@@ -152,6 +164,8 @@ suite('the privacy pin of finance.mcp.month_close (#5346)', () => {
     expect(count('depreciation')).toBe(1);
     // The planted cash payment left 1111 below zero on one day of March.
     expect(count('cash')).toBe(1);
+    // The planted staff advance left one person with an open 141 balance at the end of March.
+    expect(count('advances')).toBe(1);
     expect(count('lock')).toBe(1);
     const wire = JSON.stringify(seen);
     for (const secret of [...SECRETS, o.entity, o.orgId]) expect(wire, secret).not.toContain(secret);

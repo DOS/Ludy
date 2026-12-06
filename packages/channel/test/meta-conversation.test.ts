@@ -1853,4 +1853,93 @@ describe('Meta Click-to-Message referral ad_id parsing (#6825)', () => {
     const notice = parseFacebookNotice(Buffer.from(JSON.stringify(payload), 'utf8'), now);
     expect(notice.events[0]?.referralAdId).toBe('2385987654321');
   });
+
+  it('marks Meta bot/app inbound messages with fromBot=true and leaves human messages unset (#6830)', () => {
+    const payload = {
+      object: 'page',
+      entry: [
+        {
+          id: PAGE_ID,
+          time: 1762000600,
+          messaging: [
+            {
+              sender: { id: '2002', is_bot: true },
+              recipient: { id: PAGE_ID },
+              timestamp: 1762000610000,
+              message: { mid: 'm_bot_1', text: 'Auto ping' },
+            },
+            {
+              sender: { id: '2003' },
+              recipient: { id: PAGE_ID },
+              timestamp: 1762000611000,
+              message: { mid: 'm_app_1', text: 'App ping', app_id: 99999 },
+            },
+            {
+              sender: { id: '2004' },
+              recipient: { id: PAGE_ID },
+              timestamp: 1762000612000,
+              message: { mid: 'm_human_1', text: 'Xin chào' },
+            },
+          ],
+        },
+      ],
+    };
+    const notice = parseFacebookNotice(Buffer.from(JSON.stringify(payload), 'utf8'), now);
+    expect(notice.events.find((e) => e.messageId === 'm_bot_1')?.fromBot).toBe(true);
+    expect(notice.events.find((e) => e.messageId === 'm_app_1')?.fromBot).toBe(true);
+    expect(notice.events.find((e) => e.messageId === 'm_human_1')?.fromBot).toBeUndefined();
+  });
+
+  it('enforces strict 24h standard window (never HUMAN_AGENT) when isAutoReply=true (#6830)', async () => {
+    const psid = '700800900100200';
+    const sentPayloads: Record<string, unknown>[] = [];
+    const fetchImpl: Fetch = async (input, init) => {
+      const url = new URL(input);
+      if (init?.method === 'POST' && url.pathname === `/v24.0/${PAGE_ID}/messages`) {
+        const body = JSON.parse(String(init.body ?? '{}')) as Record<string, unknown>;
+        sentPayloads.push(body);
+        return new Response(JSON.stringify({ recipient_id: psid, message_id: `m_auto_${sentPayloads.length}` }), { status: 200 });
+      }
+      throw new Error(`unexpected request ${url.pathname}`);
+    };
+    const conversations = new FacebookPagePublisher({ appSecret: SECRET }, fetchImpl).conversations!;
+
+    // >24h (inside 7d HUMAN_AGENT window): MUST be refused with FB_WINDOW_CLOSED and never call Graph API.
+    const past24h = new Date(Date.now() - 25 * 3600_000).toISOString();
+    const refused = await conversations.reply({
+      secret: TOKEN,
+      externalAccountId: PAGE_ID,
+      kind: 'direct',
+      threadId: psid,
+      postId: null,
+      contactId: psid,
+      text: 'Tin nhắn ngoài giờ',
+      lastInboundAt: past24h,
+      callKey: 'auto-1',
+      isAutoReply: true,
+    });
+    expect(refused).toEqual({ kind: 'rejected', error: 'bad_request', code: 'FB_WINDOW_CLOSED' });
+    expect(sentPayloads).toHaveLength(0);
+
+    // <=24h: MUST send with messaging_type RESPONSE and NO HUMAN_AGENT tag.
+    const within24h = new Date(Date.now() - 5 * 60_000).toISOString();
+    const accepted = await conversations.reply({
+      secret: TOKEN,
+      externalAccountId: PAGE_ID,
+      kind: 'direct',
+      threadId: psid,
+      postId: null,
+      contactId: psid,
+      text: 'Tin nhắn ngoài giờ',
+      lastInboundAt: within24h,
+      callKey: 'auto-2',
+      isAutoReply: true,
+    });
+    expect(accepted).toEqual({ kind: 'accepted', externalId: 'm_auto_1' });
+    expect(sentPayloads[0]).toEqual({
+      recipient: { id: psid },
+      messaging_type: 'RESPONSE',
+      message: { text: 'Tin nhắn ngoài giờ' },
+    });
+  });
 });

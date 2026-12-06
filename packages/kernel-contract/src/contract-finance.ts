@@ -297,7 +297,14 @@ import {
   zQuarterSummaryExplanation,
 } from './finance-quarter-summary.ts';
 import { zReceivableReview, zReceivableReviewInput } from './receivable-review.ts';
-import { zStaffAdvances, zStaffAdvancesInput } from './staff-advances.ts';
+import {
+  zAdvanceSettleCandidates,
+  zAdvanceSettleCandidatesInput,
+  zAdvanceSettleProposal,
+  zAdvanceSettleProposeInput,
+  zStaffAdvances,
+  zStaffAdvancesInput,
+} from './staff-advances.ts';
 import { zCitEstimateExplanation, zCitYearInputSaved, zCitYearInputSet, zFinanceCitEstimate, zFinanceCitEstimateExplainAsk, zFinanceCitEstimateInput } from './finance-cit-estimate.ts';
 import { zCashVoucherPage, zCashVoucherPrintView, zOpenForeignInvoice, zVoucherCursor } from './cash-voucher.ts';
 import { zFixedAsset, zFixedAssetCreate, zFixedAssetEnd, zFixedAssetEndResult, zFixedAssetOpeningCheck, zUnregisteredAssets } from './fixed-asset.ts';
@@ -1043,8 +1050,11 @@ export const financeContractParts = {
   },
   // The overdue receivables of a company by invoice with the longer bands of the year-end doubtful-debt review (#6881), every role, read only: a review aid, nothing is posted.
   // The staff advances (account 141) still open per person (#6916), every role, read only: who holds how much and since when; nothing is posted.
+  // Slice 2 (#6927): settleCandidates lists eligible purchase documents deterministically; proposeSettle asks Ly outside any DB transaction to propose a batch <= open balance for human approval via journal voucher.
   financeStaffAdvances: {
     get: oc.input(zStaffAdvancesInput).output(zStaffAdvances),
+    settleCandidates: oc.input(zAdvanceSettleCandidatesInput).output(zAdvanceSettleCandidates),
+    proposeSettle: oc.input(zAdvanceSettleProposeInput).output(zAdvanceSettleProposal),
   },
   financeReceivableReview: {
     get: oc.input(zReceivableReviewInput).output(zReceivableReview),

@@ -4,7 +4,7 @@ import { Outlet, useLocation, useNavigate, useParams, useRouter, useRouterState 
 import { useTranslations } from 'use-intl';
 import { COWORKER_ROSTER } from '@ludy/kernel-contract';
 import { cn } from '@ludy/ui/lib/utils';
-import { NavDrawer, ShellNav, type SidebarProjectItem } from '../components/app-nav.tsx';
+import { NavDrawer, ShellNav, type SidebarMyWorkData, type SidebarProjectItem } from '../components/app-nav.tsx';
 import { GlobalTopBar } from '../components/global-top-bar.tsx';
 import { PhoneHeader } from '../components/phone-header.tsx';
 import { CommandPalette, type PaletteEntry } from '../components/command-palette.tsx';
@@ -184,6 +184,27 @@ export function OrgLayout() {
         name: project.name,
       })),
     [sidebarProjectsQuery.data?.projects],
+  );
+  const sidebarTodoListsQuery = useQuery({
+    ...orpc.notes.todos.lists.list.queryOptions({ input: {} }),
+    enabled: notesOn && Boolean(org) && (screenApp === 'teamwork' || menuOpen),
+    staleTime: 30_000,
+    refetchInterval: pollEvery(live, 60_000, SAFETY_POLL_MS),
+  });
+  const sidebarMyWork: SidebarMyWorkData | undefined = useMemo(
+    () =>
+      notesOn
+        ? {
+            inboxCount: sidebarTodoListsQuery.data?.inboxCount,
+            lists: (sidebarTodoListsQuery.data?.lists ?? []).slice(0, 20).map((list) => ({
+              id: list.id,
+              name: list.name,
+              color: list.color,
+              openCount: list.openCount,
+            })),
+          }
+        : undefined,
+    [notesOn, sidebarTodoListsQuery.data?.inboxCount, sidebarTodoListsQuery.data?.lists],
   );
   const fullBleed = isFullBleedWorkspacePath(pathname);
   const canQuickCapture = notesOn && me.isSuccess && Boolean(org) && roleHere !== 'viewer';
@@ -518,6 +539,7 @@ export function OrgLayout() {
       // The pending count sits on the Documents item, whose first tab is "Chờ duyệt" (#3225).
       badges={{ documents: menuBadges.inbox, social: menuBadges.social, alerts: workUnread }}
       sidebarProjects={projectsOn ? sidebarProjects : undefined}
+      sidebarMyWork={sidebarMyWork}
       notesEnabled={notesOn}
       orgs={me.data?.orgs ?? []}
       email={me.data?.email}
@@ -626,7 +648,13 @@ export function OrgLayout() {
             )}
           >
             <OrgLeftNotice />
-            <ScreenTabs slug={slug} installed={NAV} badges={tabBadges} />
+            {fullBleed ? (
+              <div className="px-4 pt-2 md:px-6">
+                <ScreenTabs slug={slug} installed={NAV} badges={tabBadges} />
+              </div>
+            ) : (
+              <ScreenTabs slug={slug} installed={NAV} badges={tabBadges} />
+            )}
             {me.isSuccess && !org ? <p className="text-sm text-destructive">{t('notMember')}</p> : <Outlet />}
           </main>
           <CommandPalette

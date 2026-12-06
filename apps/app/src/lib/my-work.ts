@@ -181,6 +181,17 @@ export function upcomingDates(today: string, horizon: UpcomingHorizon): string[]
   return days;
 }
 
+/** Mon-Sun 7-day sequence (`YYYY-MM-DD`) containing `anchorDay` (Wave 14C Slice 2, #6950). */
+export function weekDaysStartingMonday(anchorDay: string): string[] {
+  const wd = weekdayOf(anchorDay); // 1=Mon .. 7=Sun
+  const monday = addTodoLocalDays(anchorDay, -(wd - 1));
+  const days: string[] = [];
+  for (let i = 0; i < 7; i++) {
+    days.push(addTodoLocalDays(monday, i));
+  }
+  return days;
+}
+
 /** Local `YYYY-MM-DD` day of a team task's `due` timestamp in `viewerTimeZone`, or null when undated/invalid. */
 export function localDueDayOfTask(task: MyWorkTask, viewerTimeZone: string): string | null {
   if (!task.due) return null;

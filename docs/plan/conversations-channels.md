@@ -278,7 +278,7 @@ The rows each runbook must settle (**[PERSON]** acts, **[AGENT]** reads the logs
 - **Viber, LINE, SMS, WeChat, Signal and others:** not researched in this pass. None was in the owner's list, none is a first channel for Vietnamese small businesses by the figures found [S], and some are paid per message (an official Viber Business and SMS bill the sender), which this plan treats as out of scope until the owner names them.
 - **Telegram groups and channels' comments:** noise and no customer relationship in v1.
 - **Instagram, Facebook Messenger and Page comments, Zalo OA, email:** built; their live checks are the PO's with the owner.
-- **Auto-reply on any channel:** none, as everywhere in the core (no auto-send, section 5.6 of [conversations.md](conversations.md)).
+- **Auto-reply on any channel:** amended by owner decision 2026-12-06 (#6830, section 5.6 of [conversations.md](conversations.md)). One fixed, owner/admin-approved away message outside working hours is allowed on Messenger (`facebook_page`) and Zalo OA (`zalo_oa`) only (at most once per conversation per Vietnam day, inside the platform reply window, never AI-generated, no loops); WhatsApp and all other channels remain excluded, and AI auto-send remains forbidden everywhere.
 - **Deleting or removing others' content on a platform:** out of v1 everywhere (irreversible).
 
 ## 9. Build order and the issues

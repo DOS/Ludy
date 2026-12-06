@@ -98,6 +98,7 @@ import {
   type SignFollowupRelationshipKind,
   type SignRelationshipKind,
   type SignFollowupRenderPdfInput,
+  type SignInPersonStatusOutput,
   type SignKycAttachmentSlotContract,
   type SignKycListResultContract,
   type SignObligationProposalContract,
@@ -246,6 +247,7 @@ export type {
   SignEnvelopeDocumentSummary,
   SignFieldCondition,
   SignFieldFormula,
+  SignInPersonStatusOutput,
   SignPacketConsistencyCheckInput,
   SignPacketConsistencyCheckResult,
   SignPublicDepositNoticeResult,
@@ -1136,6 +1138,8 @@ export const signApi = {
   }) => client.sign.signer.correct_recipient(input),
   startInPersonSigning: (envelopeId: string, signerId: string, expiresInMinutes?: number) =>
     client.sign.signer.start_in_person({ envelopeId, signerId, ...(expiresInMinutes ? { expiresInMinutes } : {}) }),
+  getInPersonStatus: (envelopeId: string, signerId: string): Promise<SignInPersonStatusOutput> =>
+    client.sign.signer.in_person_status({ envelopeId, signerId }),
   startSelfSign: (envelopeId: string, signerId: string) =>
     client.sign.signer.start_self_sign({ envelopeId, signerId }),
   setFields: (
@@ -1492,6 +1496,7 @@ export const signApi = {
     expectedEntityName?: string | null;
     expectedTaxCode?: string | null;
     expectedSignerName?: string | null;
+    idQrOrText?: string | undefined;
     attachmentPages?: ReadonlyArray<{ page: number; text: string }>;
   }) =>
     client.sign.kyc.run_deterministic({
@@ -1500,6 +1505,9 @@ export const signApi = {
       ...(input.expectedEntityName !== undefined ? { expectedEntityName: input.expectedEntityName } : {}),
       ...(input.expectedTaxCode !== undefined ? { expectedTaxCode: input.expectedTaxCode } : {}),
       ...(input.expectedSignerName !== undefined ? { expectedSignerName: input.expectedSignerName } : {}),
+      ...(input.idQrOrText !== undefined && input.idQrOrText.trim().length > 0
+        ? { idQrOrText: input.idQrOrText.trim() }
+        : {}),
       ...(input.attachmentPages ? { attachmentPages: [...input.attachmentPages] } : {}),
       idempotencyKey: crypto.randomUUID(),
     }),
