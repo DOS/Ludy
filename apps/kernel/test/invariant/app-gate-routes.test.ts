@@ -57,7 +57,7 @@ const CLASSES: Record<string, { app: string; gate: Gate; why: string }> = {
   '/b/:slug': { app: 'social', gate: 'sql', why: 'bio_page_view' },
   '/b/:slug/go/:target': { app: 'social', gate: 'sql', why: 'bio_page_go: no click is counted for an off org' },
   '/b/:slug/img/:file': { app: 'social', gate: 'sql', why: 'bio_page_file' },
-  '/b/:slug/inquiry': { app: 'social', gate: 'pending', why: '#6828 (bio_page_inquiry_submit gates org_app_on + entitlement + published + inquiry_enabled -> opaque 404)' },
+  '/b/:slug/inquiry': { app: 'social', gate: 'sql', why: '#6828 (bio_page_inquiry_submit gates org_app_on + entitlement + published + inquiry_enabled -> opaque 404)' },
   '/api/booking/:org/:type': { app: 'crm', gate: 'sql', why: 'booking_event_type and booking_manage_find cover the page, the request, the status and the manage link' },
   '/assets/*': { app: 'kernel', gate: 'kernel', why: 'SPA static files' },
   '/favicon.svg': { app: 'kernel', gate: 'kernel', why: 'SPA icon' },

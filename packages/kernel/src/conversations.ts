@@ -20,6 +20,7 @@
 import { createHash } from 'node:crypto';
 import { sql } from 'kysely';
 import {
+  BIO_INQUIRY_PROVIDER,
   CONVERSATION_CALL_STALE_MS,
   CONVERSATION_DRAFT_MAX,
   CONVERSATION_FACEBOOK_DIRECT_MAX,
@@ -52,6 +53,7 @@ import {
   zConversationHistoryRecord,
   zConversationHide,
   zConversationId,
+  zConversationBioInquiryIngest,
   zConversationEmailIngest,
   zConversationIngest,
   zConversationLinkContact,
@@ -1244,6 +1246,79 @@ export const conversationAddressIssue = defineCommand({
     const { rows } = await sql<{ token: string | null }>`SELECT ludy_kernel.conversation_address_issue() AS token`.execute(ctx.trx);
     if (!rows[0]?.token) throw new DomainError('INTERNAL', 500, 'Không tạo được địa chỉ email của Hộp thư');
     return { issued: true };
+  },
+});
+
+// The org's bio inquiry connection (#6828): one virtual direct channel made when the first visitor inquiry arrives
+// from the org's public link-in-bio page. Carries no platform credential.
+async function bioInquiryConnectionId(ctx: CommandContext): Promise<string> {
+  const find = () =>
+    ctx.trx
+      .selectFrom('ludy_kernel.channel_connection')
+      .select('id')
+      .where('org_id', '=', ctx.orgId)
+      .where('provider', '=', BIO_INQUIRY_PROVIDER)
+      .where('status', '<>', 'revoked')
+      .orderBy('connected_at')
+      .limit(1)
+      .executeTakeFirst();
+  const existing = await find();
+  if (existing) return existing.id;
+  const org = await ctx.trx.selectFrom('ludy_kernel.tenant').select('created_by').where('org_id', '=', ctx.orgId).executeTakeFirstOrThrow();
+  await ctx.trx
+    .insertInto('ludy_kernel.channel_connection')
+    .values({ org_id: ctx.orgId, provider: BIO_INQUIRY_PROVIDER, external_account_id: 'bio', display_name: 'Trang giới thiệu', status: 'active', connected_by: org.created_by, connected_at: ctx.now, updated_at: ctx.now })
+    .onConflict((oc) => oc.columns(['org_id', 'provider', 'external_account_id']).where('status', '<>', 'revoked').doNothing())
+    .execute();
+  const made = await find();
+  if (!made) throw new DomainError('BIO_INQUIRY_CONNECTION', 409, 'Không mở được kênh liên hệ từ trang bio');
+  return made.id;
+}
+
+// A public bio page inquiry the worker claimed (#6828): lands in Hop thu as a direct conversation so Dy wakes via
+// engage.conversation_new (or a person answers by hand with AI off), and links conversation_id back to bio_inquiry.
+export const conversationBioInquiryIngest = defineCommand({
+  name: 'kernel.conversation.bio_inquiry_ingest',
+  input: zConversationBioInquiryIngest,
+  risk: 'R1',
+  sideEffect: 'internal',
+  access: 'system',
+  handler: async (ctx, input): Promise<ConversationIngested> => {
+    requireSystem(ctx);
+    const connectionId = await bioInquiryConnectionId(ctx);
+    const contactId = phoneKey(input.phone) ?? input.phone.trim();
+    const threadId = `bio:${input.inquiryId}`;
+    const messageId = `bio-msg:${input.inquiryId}`;
+    const text = `Họ tên: ${input.name}\nSố điện thoại: ${input.phone}\n\n${input.message}`;
+    const result = await ingestEvents(ctx, connectionId, [
+      {
+        kind: 'direct',
+        threadId,
+        messageId,
+        direction: 'in',
+        contact: { id: contactId, name: input.name },
+        text,
+        at: input.consentedAt,
+      },
+    ]);
+    const conv = await ctx.trx
+      .selectFrom('ludy_kernel.conversation')
+      .select('id')
+      .where('org_id', '=', ctx.orgId)
+      .where('channel_connection_id', '=', connectionId)
+      .where('external_thread_id', '=', threadId)
+      .executeTakeFirst();
+    if (conv) {
+      await ctx.trx
+        .updateTable('ludy_social.bio_inquiry')
+        .set({ conversation_id: conv.id })
+        .where('org_id', '=', ctx.orgId)
+        .where('id', '=', input.inquiryId)
+        .where('conversation_id', 'is', null)
+        .execute();
+    }
+    ctx.audit({ inquiry_id: input.inquiryId, page_id: input.pageId, consent_version: input.consentVersion, stored: result.stored });
+    return result;
   },
 });
 
@@ -7183,6 +7258,7 @@ export function buildConversationCommands(options: ConversationQuotaOptions = {}
   const hasCustomBudget = options.youtubeOrgDailyBudget !== undefined;
   return [
     conversationAddressIssue,
+    conversationBioInquiryIngest,
     conversationEmailIngest,
     conversationIngest,
     conversationMerge,

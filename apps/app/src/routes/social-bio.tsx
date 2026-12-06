@@ -19,12 +19,12 @@ import { client, errorMessage, orpc, queryClient } from '../lib/api.ts';
 import { bioUrl, slugFrom } from '../lib/social-bio.ts';
 
 type Page = NonNullable<Awaited<ReturnType<typeof client.social.bio.get>>>;
-type Draft = { slug: string; title: string; about: string; avatar: MediaItem[]; buttons: { label: string; url: string }[]; showPosts: boolean; published: boolean };
+type Draft = { slug: string; title: string; about: string; avatar: MediaItem[]; buttons: { label: string; url: string }[]; showPosts: boolean; published: boolean; inquiryEnabled: boolean };
 
 const draftOf = (p: Page | null, orgName: string): Draft =>
   p
-    ? { slug: p.slug, title: p.title, about: p.about ?? '', avatar: p.avatarFileId ? [{ fileId: p.avatarFileId, altText: '', mime: 'image/jpeg', sizeBytes: 0 }] : [], buttons: p.buttons, showPosts: p.showPosts, published: p.published }
-    : { slug: slugFrom(orgName), title: orgName, about: '', avatar: [], buttons: [{ label: '', url: '' }], showPosts: true, published: false };
+    ? { slug: p.slug, title: p.title, about: p.about ?? '', avatar: p.avatarFileId ? [{ fileId: p.avatarFileId, altText: '', mime: 'image/jpeg', sizeBytes: 0 }] : [], buttons: p.buttons, showPosts: p.showPosts, published: p.published, inquiryEnabled: p.inquiryEnabled }
+    : { slug: slugFrom(orgName), title: orgName, about: '', avatar: [], buttons: [{ label: '', url: '' }], showPosts: true, published: false, inquiryEnabled: false };
 
 function Preview({ d }: { d: Draft }) {
   const t = useTranslations('social.bio');
@@ -41,6 +41,7 @@ function Preview({ d }: { d: Draft }) {
           </span>
         ))}
       {d.showPosts && <p className="text-xs text-subtle-foreground">{t('postsPreview')}</p>}
+      {d.inquiryEnabled && <p className="rounded-lg border px-3 py-2 text-xs text-muted-foreground">{t('inquiryPreview')}</p>}
     </div>
   );
 }
@@ -58,6 +59,7 @@ function Editor({ page, orgName, canManage }: { page: Page | null; orgName: stri
         buttons: d.buttons.filter((b) => b.label.trim() || b.url.trim()).map((b) => ({ label: b.label.trim(), url: b.url.trim() })),
         showPosts: d.showPosts,
         published: d.published,
+        inquiryEnabled: d.inquiryEnabled,
       }),
     onSuccess: () => void queryClient.invalidateQueries({ queryKey: orpc.social.bio.key() }),
   });
@@ -103,11 +105,18 @@ function Editor({ page, orgName, canManage }: { page: Page | null; orgName: stri
             </Button>
           )}
         </div>
-        <label className="flex items-center gap-2 text-sm text-muted-foreground">
+        <label className="flex min-h-11 items-center gap-2 text-sm text-muted-foreground">
           <Checkbox checked={d.showPosts} disabled={off} onCheckedChange={(checked) => setD({ ...d, showPosts: checked === true })} />
           {t('showPosts')}
         </label>
-        <label className="flex items-center gap-2 text-sm text-muted-foreground">
+        <div className="space-y-1">
+          <label className="flex min-h-11 items-center gap-2 text-sm text-muted-foreground">
+            <Checkbox checked={d.inquiryEnabled} disabled={off} onCheckedChange={(checked) => setD({ ...d, inquiryEnabled: checked === true })} />
+            {t('inquiryEnabled')}
+          </label>
+          <p className="text-xs text-subtle-foreground">{t('inquiryHint')}</p>
+        </div>
+        <label className="flex min-h-11 items-center gap-2 text-sm text-muted-foreground">
           <Checkbox checked={d.published} disabled={off} onCheckedChange={(checked) => setD({ ...d, published: checked === true })} />
           {t('published')}
         </label>
