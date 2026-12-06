@@ -131,8 +131,14 @@ export function openingInvoiceDraftPrompt(input: OpeningInvoiceDraftRequest): st
 
 function stripJsonFence(raw: string): string {
   const trimmed = raw.trim();
-  const fenced = /^```(?:json)?\s*\n?([\s\S]*?)\n?```$/i.exec(trimmed);
-  return fenced ? (fenced[1] as string).trim() : trimmed;
+  if (!trimmed.startsWith('```')) return trimmed;
+  const firstNewline = trimmed.indexOf('\n');
+  if (firstNewline === -1) return trimmed;
+  const afterHeader = trimmed.slice(firstNewline + 1);
+  if (afterHeader.endsWith('```')) {
+    return afterHeader.slice(0, -3).trim();
+  }
+  return trimmed;
 }
 
 function coerceScalarString(value: unknown): string {

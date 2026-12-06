@@ -3,7 +3,7 @@
 // Shown to owners and admins on the Opening Balance screen when an opening entry is in force:
 // - Select a 131 (receivable) or 331 (payable) party line from the in-force opening entry.
 // - Paste a debt statement or pick a .csv/.xlsx file (parsed client-side via readFirstSheet / File.text).
-// - Ask the finance coworker ({finance}) to draft candidate invoice rows via finance.opening_invoice.draft_from_statement (R1, zero DB writes).
+// - Ask the finance coworker ({finance}) to draft candidate invoice rows via openingInvoice.draftFromStatement (finance.opening_invoice.draft_source + out-of-transaction AI call, zero DB writes).
 // - Review, add, edit, or remove rows in an editable table with live Decimal totals vs the opening line, then explicitly click Save
 //   to persist through the audited finance.opening_invoice.replace (R2) command.
 // - Works cleanly when AI is off or over budget: shows an inline notice and keeps manual row entry and saving fully available.
