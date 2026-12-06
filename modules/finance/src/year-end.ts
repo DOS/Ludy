@@ -12,6 +12,7 @@ import { RETURN_OBLIGATION, buildYearEnd, openAssetMonths, yearLast, yearStart, 
 import { carryResultLines } from './domain/year-closing.ts';
 import { isResultCarried, retainedEarningsBalance } from './carry-result.ts';
 import { countUnregisteredAssetLines } from './fixed-assets.ts';
+import { liveDepreciationLine } from './depreciation-live.ts';
 import { householdProfileView } from './household.ts';
 import { resolveLegalEntity } from './legal-entity.ts';
 import { databaseToday, periodLockedThrough } from './period-lock.ts';
@@ -55,6 +56,7 @@ async function assetMonthsOpen(ctx: QueryContext, entity: string, year: number, 
     .where('legal_entity_id', '=', entity)
     .where('month', '>=', from)
     .where('month', '<=', to)
+    .where(liveDepreciationLine('depreciation_line'))
     .execute();
   const posted = new Set(lines.map((l) => `${l.asset_id}|${l.month}`));
   return openAssetMonths(
