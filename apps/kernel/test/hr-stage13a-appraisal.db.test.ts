@@ -328,7 +328,7 @@ suite('HR Stage 13A Performance Appraisal Cycle & Ly Review Draft (#6740 S13-1)'
         selfSummary: 'Co tinh gui thay',
         selfRatingBand: 'exceeds',
       }),
-    ).rejects.toMatchObject({ code: 'FORBIDDEN', status: 403 });
+    ).rejects.toMatchObject({ code: 'HR_REVIEW_PARTICIPANT_NOT_FOUND', status: 404 });
 
     const afterSelf = await o.exec<HrAppraisalParticipantView>(o.staffA, 'hr.appraisal.self.submit', {
       participantId: partA.id,
@@ -356,7 +356,7 @@ suite('HR Stage 13A Performance Appraisal Cycle & Ly Review Draft (#6740 S13-1)'
         managerSummary: 'Khong co quyen quan ly',
         managerRatingBand: 'meets',
       }),
-    ).rejects.toMatchObject({ code: 'FORBIDDEN', status: 403 });
+    ).rejects.toMatchObject({ code: 'HR_REVIEW_PARTICIPANT_NOT_FOUND', status: 404 });
 
     await expect(
       o.exec(o.staffA, 'hr.appraisal.manager.submit', {
