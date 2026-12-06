@@ -14,13 +14,18 @@
 // - The Decree 174 VAT cut is not applied to all revenue (#3710): the profile's answer decides. `vatCut` carries the cut by line, `totals.vat` stays the VAT before the cut.
 // - On 01/CNKD (#6781): PIT on the return lines stays BEFORE the Decree 398 30% PIT cut (the cut is claimed on its own Decree 398 form, so netting it here would double-claim it); and tax payable
 //   of 50,000 VND or less after deducting platform withholding is exempt (Decree 252/2026 Art. 32.2.b), with `exempt` holding the exempted amount and `due` set to 0.
+// - The Excel file (`forExport`) is refused while the quarter has not ended (#3217): today in Vietnam is on or before the quarter's last day, so the revenue is partial (a quarter in progress) or zero (a quarter to come)
+//   and a normal-looking worksheet would be wrong to file. Code HOUSEHOLD_CNKD_QUARTER_OPEN, with the day the file becomes available (the day after the quarter's last day) in the data and the message. The screen keeps asking
+//   without `forExport`, so the running figures stay visible as a preview and are labelled as not final there.
 // Amounts are decimal strings through decimal.js, never JS numbers.
 import type { HouseholdCnkd, HouseholdCnkdLine } from '@ludy/kernel-contract';
 import { HOUSEHOLD_TRADES, zHouseholdCnkd, zHouseholdCnkdGet } from '@ludy/kernel-contract';
 import type { MemberRole } from '@ludy/db';
 import { DomainError, defineQuery } from '@ludy/kernel-runtime';
 import { money, sum, toMoney } from '@ludy/l10n-vn';
+import { dayAfter } from './books.ts';
 import { ledgerPeriod } from './domain/ledger-reports.ts';
+import { quarterEnded } from './domain/quarter-summary.ts';
 import { settle } from './domain/household-qtt.ts';
 import { pickInForce } from './domain/household-rules.ts';
 import { taxOn } from './domain/household-tax.ts';
@@ -29,6 +34,7 @@ import { yearToDateBlock } from './household-annual.ts';
 import { salesTotalsOf, tradesDifferEarlierInYear } from './household-year-sales.ts';
 import { vatCutBlock, vatCutInForce, vatCutUnconfirmed } from './household-vat-cut.ts';
 import { resolveLegalEntity } from './legal-entity.ts';
+import { databaseToday, dateLabel } from './period-lock.ts';
 
 const ALL: readonly MemberRole[] = ['owner', 'admin', 'member', 'viewer'];
 const FORM = '01/CNKD';
@@ -69,6 +75,16 @@ export const householdCnkd = defineQuery({
     if (!profile || profile.pitMethod === null) throw notRequired();
     // The income method files the same quarterly return (Decree 68/2026 Art. 10.2.b, #6784 slice 3): VAT as for the percentage method, the provisional PIT held for the accountant (#61).
     const income = profile.pitMethod === 'income';
+    // The file is for a quarter that has ended (#3217); the screen's own ask (no forExport) still answers, as a preview. The day is the database's own in Vietnam, as the period lock's.
+    if (input.forExport && !quarterEnded(to, await databaseToday(ctx.trx))) {
+      const availableFrom = dayAfter(to);
+      throw new DomainError(
+        'HOUSEHOLD_CNKD_QUARTER_OPEN',
+        422,
+        `Quý này chưa kết thúc nên chưa xuất được tờ khai 01/CNKD (số liệu mới chạy một phần); xuất được từ ngày ${dateLabel(availableFrom)}`,
+        { quarterEnd: to, availableFrom },
+      );
+    }
 
     // The form in force on the quarter's last day, and the percentage of each trade the profile names.
     const forms = await ctx.trx
