@@ -139,24 +139,34 @@ suite('who reaches the wake reads of Engage, and what they give back (#3862)', (
     const draft = await rt.execute<{ id: string }>('crm.quote.save', { dealId: deal.id, lines: [{ kind: 'item', description: `Dòng ${CANARY}`, unit: 'cái', quantity: '1', unitPrice: '1000', vatRate: '10%' }] }, { actor: asUser(o.owner), orgId: o.orgId });
     await rows("UPDATE ludy_crm.quote SET status = 'sent', number = 'BG-2026-0001', sent_at = now() - interval '8 days', sent_via = 'link', valid_until = (now() AT TIME ZONE 'Asia/Ho_Chi_Minh')::date + 30 WHERE org_id = $1 AND id = $2", [o.orgId, draft.id]);
     await worker.execute('crm.next_step.raise', {}, { actor: SYSTEM, orgId: o.orgId });
+    // Seed a Google Business Profile review with canary text to pin `reviews` projection keys and zero text leakage (#6827).
+    const gbpChannel = randomUUID();
+    const reviewId = randomUUID();
+    const reviewerId = randomUUID();
+    await rows(
+      `INSERT INTO ludy_kernel.channel_connection (org_id, id, provider, external_account_id, display_name, connected_by) VALUES ($1, $2, 'google_business', $3, $4, $5)`,
+      [o.orgId, gbpChannel, `accounts/100/locations/200`, `Cửa hàng ${CANARY}`, o.owner],
+    );
+    await rows(
+      `INSERT INTO ludy_kernel.conversation_identity (org_id, id, provider, external_user_id, display_name) VALUES ($1, $2, 'google_business', $3, $4)`,
+      [o.orgId, reviewerId, `review:${reviewId}`, CANARY],
+    );
+    await rows(
+      `INSERT INTO ludy_kernel.conversation (org_id, id, channel_connection_id, kind, external_thread_id, identity_id, status, last_seq, last_inbound_at) VALUES ($1, $2, $3, 'comment_thread', $4, $5, 'new', 1, now() - interval '1 hour')`,
+      [o.orgId, reviewId, gbpChannel, `accounts/100/locations/200/reviews/${reviewId}`, reviewerId],
+    );
+    await rows(
+      `INSERT INTO ludy_kernel.conversation_message (org_id, conversation_id, channel_connection_id, kind, seq, direction, sent_at, received_at, author_kind, body, tainted) VALUES ($1, $2, $3, 'comment_thread', 1, 'in', now() - interval '1 hour', now() - interval '1 hour', 'contact', $4, true)`,
+      [o.orgId, reviewId, gbpChannel, `[5/5 sao] ${CANARY} đánh giá rất tốt`],
+    );
     const grantId = await o.grant(SCOPES);
     const conversations = await worker.query<EngageWakeConversations>('kernel.wake.conversations', { unansweredHours: 4, replyWindowHours: 3 }, { actor: o.actor(grantId), orgId: o.orgId });
     const crm = await worker.query<EngageWakeCrm>('crm.wake.facts', {}, { actor: o.actor(grantId), orgId: o.orgId });
-    // Step 0 for #6827 (Google Maps reviews in Hộp thư): allow `reviews` optionally until Step 1 lands,
-    // pinning its row shape (`id`, `since`) whenever present so no customer or review text can ride in it.
-    const conversationKeys = Object.keys(conversations).sort();
-    const baseKeys = ['comments', 'newInbound', 'replyWindow', 'unanswered'];
-    expect(
-      conversationKeys.every((k) => baseKeys.includes(k) || k === 'reviews') && baseKeys.every((k) => conversationKeys.includes(k)),
-      `unexpected keys on kernel.wake.conversations: ${conversationKeys.join(', ')}`,
-    ).toBe(true);
+    expect(Object.keys(conversations).sort()).toEqual(['comments', 'newInbound', 'replyWindow', 'reviews', 'unanswered']);
     for (const r of conversations.unanswered) expect(Object.keys(r).sort()).toEqual(['id', 'kind', 'since']);
     for (const r of conversations.replyWindow) expect(Object.keys(r).sort()).toEqual(['closesAt', 'id']);
-    const reviews = (conversations as { reviews?: Array<Record<string, unknown>> }).reviews;
-    if (reviews !== undefined) {
-      expect(Array.isArray(reviews)).toBe(true);
-      for (const r of reviews) expect(Object.keys(r).sort()).toEqual(['id', 'since']);
-    }
+    expect(conversations.reviews.map((r) => r.id)).toEqual([reviewId]);
+    for (const r of conversations.reviews) expect(Object.keys(r).sort()).toEqual(['id', 'since']);
     expect(crm.quoteSteps).toHaveLength(1);
     for (const r of crm.quoteSteps) expect(Object.keys(r).sort()).toEqual(['currency', 'dealAmount', 'dealId', 'sinceOn', 'stepId']);
     const text = JSON.stringify([conversations, crm]);

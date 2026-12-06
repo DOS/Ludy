@@ -582,6 +582,7 @@ const schema = z.object({
   // Poll the comments of connected YouTube channels whose owner opted in (#3134). Each connection has its own daily unit budget; the default is on,
   // since nothing is read for a channel without the opt-in.
   CHANNEL_YOUTUBE_HISTORY: z.enum(['true', 'false']).default('true'),
+  CHANNEL_GOOGLE_BUSINESS_HISTORY: z.enum(['true', 'false']).default('true'),
   // Fair-share daily Google/YouTube Data API quota cap per org across all its YouTube channels (polls, replies, and hides, #3149).
   // Default 1,000 units/day works out of the box for OPC/SMEs while preventing any single org from exhausting a shared 10,000-unit Google project.
   CHANNEL_YOUTUBE_ORG_DAILY_BUDGET: z.coerce.number().int().min(1).max(YOUTUBE_ORG_DAILY_BUDGET_MAX).default(YOUTUBE_ORG_DAILY_BUDGET_UNITS),

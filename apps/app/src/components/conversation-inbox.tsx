@@ -1345,9 +1345,7 @@ export function ReplyBox({ detail, seen, masked = false, onMoved }: { detail: Co
           ? CONVERSATION_WHATSAPP_REPLY_MAX
           : detail.conversation.channel.provider === 'facebook_page' && kind === 'direct'
             ? CONVERSATION_FACEBOOK_DIRECT_MAX
-            : detail.conversation.channel.provider === 'telegram'
-              ? (conversationRules('telegram')?.replyMax ?? CONVERSATION_REPLY_MAX)
-              : CONVERSATION_REPLY_MAX;
+            : conversationRules(detail.conversation.channel.provider)?.replyMax ?? CONVERSATION_REPLY_MAX;
   const [insertTooLong, setInsertTooLong] = useState(false);
   // The listener below reads what is in the box now without being set up again at every keystroke.
   const textNow = useRef(text);
