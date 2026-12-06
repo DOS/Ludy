@@ -153,8 +153,6 @@ const PENDING_TABLES = new Set<string>([
   'ludy_email.template_version',
   // #542 (Email E5, step 1): subscription topics.
   'ludy_email.topic',
-  // #6715 (step 0): the disposal voucher proposal of a fixed asset's end, one row per end or re-proposal, the latest row of an asset is the live link (org_id, le_scope, SELECT and INSERT only). Lands before its table.
-  'ludy_finance.fixed_asset_end_proposal',
   // Stage 13 HR (#6740, #6741, #6742, Step 0): monthly BHXH C12 reconcile, annual PIT finalization checklist & 08/UQ-QTT-TNCN, and 3-step SME performance appraisal cycles/participants (org_id, le_scope, apply_tenant_rls, mcp_sealed_closed, member_vy_sealed_closed).
   'ludy_hr.bhxh_c12_reconcile',
   'ludy_hr.pit_finalization_item',
