@@ -236,13 +236,17 @@ suite('the Engage R1 write tools (#3861)', () => {
     expect((await refusal(run('crm.mcp.deal_update', { dealId: deal.id, version: deal.version, title: 'Muộn' }, g))).code).toBe('STALE_VERSION');
     // An edit that names the stored values changes nothing (#6556): the deal comes back as it is, with no new version, and it is neither forbidden nor written. A title that differs only by white space is the
     // same title once stored. The version is still checked.
+    const stamp = async () => (await one<{ version: number; updated_at: Date }>(`SELECT version, updated_at FROM ludy_crm.deal WHERE id = $1`, [deal.id]));
+    const stored = await stamp();
     const same = await run<Deal>('crm.mcp.deal_update', { dealId: deal.id, version: edited.version, title: '  Gói   mới ', amount: '2500000.25' }, g);
     expect(same).toMatchObject({ title: 'Gói mới', amount: '2500000.25', version: edited.version });
-    expect(await one(`SELECT version, updated_at FROM ludy_crm.deal WHERE id = $1`, [deal.id])).toMatchObject({ version: edited.version });
+    expect(await stamp()).toEqual(stored);
     expect((await refusal(run('crm.mcp.deal_update', { dealId: deal.id, version: deal.version, title: 'Gói mới' }, g))).code).toBe('STALE_VERSION');
     // Another grant, even of the same person, does not own it.
     const g2 = await dy();
     expect((await refusal(run('crm.mcp.deal_update', { dealId: deal.id, version: edited.version, title: 'Của grant khác' }, g2))).code).toBe('DEAL_NOT_EDITABLE');
+    // ... and that holds for an edit that names the stored values too: ownership is judged before the no-op answer.
+    expect((await refusal(run('crm.mcp.deal_update', { dealId: deal.id, version: edited.version, title: 'Gói mới' }, g2))).code).toBe('DEAL_NOT_EDITABLE');
     // A deal a person made is theirs, not the agent's.
     const theirs = await runtime.execute<Deal>('crm.deal.create', { partyId: party.partyId, title: 'Của người', amount: '5', expectedClose: null, ownerUserId: users.owner }, { actor: browser('owner'), orgId: orgA });
     expect((await refusal(run('crm.mcp.deal_update', { dealId: theirs.id, version: theirs.version, title: 'Dy sửa' }, g))).code).toBe('DEAL_NOT_EDITABLE');
@@ -252,6 +256,7 @@ suite('the Engage R1 write tools (#3861)', () => {
     const won = stages.find((s) => s.kind === 'won') as PipelineStage;
     const closed = await run<Deal>('crm.mcp.deal_move', { dealId: deal.id, version: edited.version, stageId: won.id }, g);
     expect((await refusal(run('crm.mcp.deal_update', { dealId: deal.id, version: closed.version, title: 'Sau khi chốt' }, g))).code).toBe('DEAL_CLOSED');
+    expect((await refusal(run('crm.mcp.deal_update', { dealId: deal.id, version: closed.version, title: 'Gói mới' }, g))).code).toBe('DEAL_CLOSED');
     // Amounts are decimal strings, never numbers.
     await expect(run('crm.mcp.deal_update', { dealId: deal.id, version: closed.version, amount: 3 }, g)).rejects.toBeDefined();
   });
