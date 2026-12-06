@@ -173,6 +173,7 @@ export const EXPORT_TABLES = {
   'finance.stock_period': { from: 'ludy_finance.stock_period', omit: [] },
   'finance.stock_period_item': { from: 'ludy_finance.stock_period_item', omit: [] },
   'finance.fixed_asset': { from: 'ludy_finance.fixed_asset', omit: [] },
+  'finance.fixed_asset_end_proposal': { from: 'ludy_finance.fixed_asset_end_proposal', omit: [] },
   'finance.depreciation_line': { from: 'ludy_finance.depreciation_line', omit: [] },
   'finance.einvoice_connection': { from: 'ludy_finance.einvoice_connection', omit: [] },
   'finance.einvoice_notice': { from: 'ludy_finance.einvoice_notice', omit: [] },
