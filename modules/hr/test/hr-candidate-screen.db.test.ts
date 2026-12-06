@@ -139,54 +139,40 @@ suite('HR Stage 14B candidate screen & channel ROI (#6972)', () => {
     const match = evaluateCandidateJdScreen({
       lang: 'vi',
       openingTitle: 'Kế toán tổng hợp',
-      openingRequiredSkills: ['MISA AMIS', 'Excel', 'Thuế GTGT'],
-      openingDescription: 'Yêu cầu: 2 năm kinh nghiệm kế toán SME.\n- Quyết toán thuế',
+      openingRequiredSkills: ['MISA AMIS', 'Excel', 'Thuế GTGT', 'HR'],
+      openingDescription:
+        'Yêu cầu: 2 năm kinh nghiệm kế toán SME.\n- Quyết toán thuế\nQuyền lợi:\n- Thưởng lễ Tết\n- BHXH đầy đủ',
       budgetMinWage: '12000000',
       budgetMaxWage: '18000000',
       candidateYearsExperience: 3,
-      candidateMatchedSkills: ['MISA', 'Excel'],
+      candidateMatchedSkills: ['MISA', 'Excel', 'Chrome', 'Email'],
       candidateExpectedWage: '15000000',
-      candidateNotes: 'Đã từng làm Quyết toán thuế cuối năm.',
     });
 
     expect(match.matchedCriteria).toEqual(['Excel']);
-    expect(match.missingCriteria).toEqual(['Thuế GTGT', 'Quyết toán thuế']);
+    expect(match.missingCriteria).toEqual(['Thuế GTGT', 'HR', 'Quyết toán thuế']);
     expect(match.criteria.find((c) => c.criterion === 'MISA AMIS')?.status).toBe('partial');
+    expect(match.criteria.find((c) => c.criterion === 'HR')?.status).toBe('missing');
     expect(match.criteria.find((c) => c.criterion === 'Quyết toán thuế')?.status).toBe('missing');
+    expect(match.criteria.some((c) => c.criterion.includes('Thưởng lễ Tết'))).toBe(false);
     expect(match.experienceStatus).toBe('meets');
     expect(match.wageComparison).toBe('within_budget');
-    expect(match.scorePct).toBe('50.0');
+    expect(match.scorePct).toBe('41.7');
 
-    const matchWithoutNotes = evaluateCandidateJdScreen({
+    const matchWithoutMinYears = evaluateCandidateJdScreen({
       lang: 'vi',
       openingTitle: 'Kế toán tổng hợp',
-      openingRequiredSkills: ['MISA AMIS', 'Excel', 'Thuế GTGT'],
+      openingRequiredSkills: ['MISA AMIS', 'Excel', 'AI'],
       openingDescription: 'Yêu cầu: Đọc hiểu báo cáo tài chính.',
       budgetMinWage: null,
       budgetMaxWage: null,
       candidateYearsExperience: 3,
-      candidateMatchedSkills: ['MISA', 'Excel'],
+      candidateMatchedSkills: ['MISA', 'Excel', 'Email'],
       candidateExpectedWage: null,
-      candidateNotes: null,
     });
-    expect(matchWithoutNotes.experienceStatus).toBe('not_specified');
-    expect(matchWithoutNotes.minYearsRequired).toBeNull();
-
-    const notesRemoved = evaluateCandidateJdScreen({
-      lang: 'vi',
-      openingTitle: 'Kế toán tổng hợp',
-      openingRequiredSkills: ['MISA AMIS', 'Excel', 'Thuế GTGT'],
-      openingDescription: 'Yêu cầu: 2 năm kinh nghiệm kế toán SME.\n- Quyết toán thuế',
-      budgetMinWage: '12000000',
-      budgetMaxWage: '18000000',
-      candidateYearsExperience: 3,
-      candidateMatchedSkills: ['MISA', 'Excel'],
-      candidateExpectedWage: '15000000',
-      candidateNotes: null,
-    });
-    expect(notesRemoved.scorePct).toBe(match.scorePct);
-    expect(notesRemoved.criteria).toEqual(match.criteria);
-    expect(notesRemoved.ruleReasons).toEqual(match.ruleReasons);
+    expect(matchWithoutMinYears.experienceStatus).toBe('not_specified');
+    expect(matchWithoutMinYears.minYearsRequired).toBeNull();
+    expect(matchWithoutMinYears.criteria.find((c) => c.criterion === 'AI')?.status).toBe('missing');
   });
 
   it('persists source_channel, computes channelMetrics ROI, clears source_channel on R3 erase, and enforces RBAC + 422 on erased screen', async () => {
