@@ -141,10 +141,10 @@ describe('HR Stage 14B JD-CV criteria screening (hr.candidate_screen_draft, #697
       screenCandidateWithLy(
         {
           ...SAMPLE_INPUT,
-          openingTitle: 'Kế toán cho Nguyễn Thị Lan Anh',
+          openingTitle: 'Kế toán cho Alex Mercer',
         },
         {
-          forbidden: ['Nguyễn Thị Lan Anh'],
+          forbidden: ['Alex Mercer'],
           generate: async () => {
             called = true;
             return { output: null };
