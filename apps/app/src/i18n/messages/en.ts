@@ -26394,6 +26394,9 @@ export const en = {
       tax_deadline: {
         remind: 'Remind before a tax deadline that is not marked done',
       },
+      household_tax: {
+        remind: 'Remind before a declaration of a household business tax calendar, and when its revenue passes a threshold',
+      },
       portal_list: {
         import: 'Import an invoice list from the tax portal',
         reconcile: "Reconcile the tax portal's invoice list",

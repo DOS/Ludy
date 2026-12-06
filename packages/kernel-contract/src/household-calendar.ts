@@ -25,13 +25,17 @@ export const zHouseholdTaxAlert = z.strictObject({
   kind: z.enum(HOUSEHOLD_ALERT_KINDS),
   // The quarter (1 to 4) the household declares from, for `passed_no_tax`; null otherwise.
   quarter: z.number().int().min(1).max(4).nullable(),
+  // The month (1 to 12) of the year in which the running revenue first passed the threshold, for `passed_no_tax` and `passed_income_method`; null otherwise.
+  month: z.number().int().min(1).max(12).nullable(),
   // The last day of the lock-in, for `income_method_locked`; null otherwise.
   until: zLocalDate.nullable(),
   legalBasis: z.string(),
 });
 export type HouseholdTaxAlert = z.infer<typeof zHouseholdTaxAlert>;
 
-export const zHouseholdTaxCalendarGet = z.strictObject({ legalEntityId: zId, year: z.number().int().min(2026).max(2099) });
+// The first year of the calendar: the household rules of 2026 (Decree 68/2026/NĐ-CP) start with it.
+export const HOUSEHOLD_CALENDAR_MIN_YEAR = 2026;
+export const zHouseholdTaxCalendarGet = z.strictObject({ legalEntityId: zId, year: z.number().int().min(HOUSEHOLD_CALENDAR_MIN_YEAR).max(2099) });
 export type HouseholdTaxCalendarGet = z.infer<typeof zHouseholdTaxCalendarGet>;
 
 export const zHouseholdTaxDue = z.strictObject({

@@ -26398,6 +26398,9 @@ export const vi = {
       tax_deadline: {
         remind: 'Nhắc trước hạn nộp thuế chưa đánh dấu đã xong',
       },
+      household_tax: {
+        remind: 'Nhắc trước hạn tờ khai trong lịch thuế của hộ kinh doanh, và khi doanh thu vượt ngưỡng',
+      },
       portal_list: {
         import: 'Nhập danh sách hóa đơn từ cổng thuế',
         reconcile: 'Đối chiếu danh sách hóa đơn của cổng thuế',

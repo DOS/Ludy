@@ -12,8 +12,8 @@
 // - finance.tax_deadline: a tax obligation of the calendar other than the VAT return (its own notice is finance.period_closing) is due within TAX_DEADLINE_REMIND_DAYS days and no entity that owes it has marked it
 //   done (#6768). The owners and admins, once per obligation, period and reminder day, from the same hourly sweep, which runs the check once a day and tries the orgs that failed again on its later sweeps (sweepTaxDeadlines). A new obligation of the calendar needs only
 //   its rule row (packages/kernel-contract/src/tax-calendar.ts): the reminder reads the calendar's own list.
-// - finance.household_tax (#6784 slice 2b): the household businesses of the org, from the same command: a reminder on the same days for a declaration of the household calendar, and a notice once a year when the year's revenue passes
-//   the no-tax or the income-method threshold (household-notifications.ts). For the entity, to owners and admins; no name, no amount.
+// - finance.household_tax (#6784 slice 2b): the household businesses of the org, from their own command run right after it by the same sweep (household-notifications.ts): a reminder on the same days for a declaration of the household
+//   calendar, and a notice in the month the year's revenue passes the no-tax or the income-method threshold. For the entity, to owners and admins; no name, no amount.
 // - finance.connection_attention: a connection of the books needs a person (#6549, #2524). Today: a bank feed connection that expired (`reason` 'expired'), told from the event
 //   `kernel.channel.expired` that the worker hands to finance's dispatch from its bank feed cleanup (the kernel's own handler of that event tells only ad providers). The owners and admins and the accountants of the entities it feeds (connection-attention.ts: an accountant's copy says to tell the owner or an admin, who alone can connect it again),
 //   once per expiry, with the provider id and a closed reason word only: no name, no account number, no token, no provider text. The notice opens Settings > Connections, where it is connected again.
@@ -33,7 +33,6 @@ import { notifyMembers, orgOwners, outboxEvent, ownersAndAdmins, taxDuesOf } fro
 import { DomainError, defineCommand, type Runtime } from '@ludy/kernel-runtime';
 import { BANK_ACCOUNT_NUMBER_CHANGED_EVENT } from './bank-account-number.ts';
 import { notifyConnectionAttention } from './connection-attention.ts';
-import { sendHouseholdTaxNotices } from './household-notifications.ts';
 import { isMisaChannelProvider } from './misa-amis-connections.ts';
 import { bankFeedStopClass } from './domain/bank-feed-stop.ts';
 
@@ -350,22 +349,19 @@ export const taxDeadlineRemind = defineCommand({
     if (org?.status !== 'active') return { sent: 0 };
     // The calendar's own list of what is still to do (the done marks of every entity that owes it are applied there), as the home screen reads it.
     const reminders = taxDeadlineReminders(await taxDuesOf(ctx, (org.vat_filing_period as VatFilingPeriod | null) ?? null, input.today));
-    // Owners and admins, read once and only when there is something to tell.
-    let told: string[] | null = null;
-    const users = async () => (told ??= await ownersAndAdmins(ctx));
+    if (reminders.length === 0) return { sent: 0 };
+    const users = await ownersAndAdmins(ctx);
     let sent = 0;
     for (const r of reminders) {
       // The obligation's key, its period and the day only: no name, no amount.
       sent += await notifyMembers(ctx, {
         kind: TAX_DEADLINE,
-        users: await users(),
+        users,
         key: `tax_deadline:${r.obligation}:${r.period}:${r.daysLeft}`,
         // Whether the calendar's rule is confirmed by the accountant rides along, so the notice can say when it is not (every rule is not yet).
         detail: { obligation: r.obligation, period: r.period, dueDate: r.dueDate, daysLeft: String(r.daysLeft), confirmed: String(r.confirmed) },
       });
     }
-    // The household businesses of the org: the same days, the same sweep (#6784 slice 2b).
-    sent += await sendHouseholdTaxNotices(ctx, input.today, TAX_DEADLINE_REMIND_DAYS, users);
     return { sent };
   },
 });
@@ -376,7 +372,16 @@ async function remindTaxDeadlinesOf(deps: { runtime: Runtime; today: string }, o
     // An app that is off for the org (ADR-0053) has nothing to do here.
     if (!(await deps.runtime.appOn(orgId, 'finance'))) return { sent: 0, failed: false };
     const done = await deps.runtime.execute<{ sent: number }>('finance.tax_deadline.remind', { today: deps.today }, { actor: TAX_ACTOR, orgId });
-    return { sent: done.sent, failed: false };
+    // The household businesses of the org have their own command (#6784 slice 2b), so a household that cannot be read does not undo the org's own reminders above: they are written and kept, and the org is tried again.
+    let sent = done.sent;
+    let failed = false;
+    try {
+      sent += (await deps.runtime.execute<{ sent: number }>('finance.household_tax.remind', { today: deps.today }, { actor: TAX_ACTOR, orgId })).sent;
+    } catch (error) {
+      console.warn(`[household-tax] org ${orgId.slice(0, 8)}`, error instanceof DomainError ? error.code : error instanceof Error ? error.message : error);
+      failed = true;
+    }
+    return { sent, failed };
   } catch (error) {
     console.warn(`[tax-deadline] org ${orgId.slice(0, 8)}`, error instanceof DomainError ? error.code : error instanceof Error ? error.message : error);
     return { sent: 0, failed: true };
