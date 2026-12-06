@@ -24,7 +24,8 @@ export const citDescription = (year: number): string => `Chi phí thuế TNDN n�
 // The tag of a true-up of a PRIOR year's CIT: a general journal voucher whose description carries `[cit-prior:<year>]` (the year of the tax it settles, for example the difference found when the return is filed). The estimate
 // leaves such an entry out of what the current year has accrued on 3334, so a true-up does not lower the current year's entry. Only a tag that names an EARLIER year than the estimate's counts: a tag naming the year being
 // estimated or a later one is ignored, so the credit stays an accrual of that year and is not booked twice.
-export const CIT_PRIOR_PATTERN = '\\[cit-prior:([0-9]{4})\\]';
+// A PostgreSQL POSIX pattern (substring(text, pattern) returns the group: the year), written with bracket expressions instead of backslashes so no escaping can be misread.
+export const CIT_PRIOR_PATTERN = '[[]cit-prior:([0-9]{4})[]]';
 const PRIOR = /\[cit-prior:(\d{4})\]/;
 
 // The year a description's prior-year tag names, or null for a description with none.

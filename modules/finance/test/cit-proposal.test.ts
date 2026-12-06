@@ -25,7 +25,8 @@ describe('the prior-year true-up tag', () => {
     expect(parseCitPriorYear('Điều chỉnh thuế TNDN năm 2025 [cit-prior:2025]')).toBe(2025);
     expect(parseCitKey('Điều chỉnh thuế TNDN năm 2025 [cit-prior:2025]')).toBeNull();
     expect(parseCitPriorYear(citDescription(2026))).toBeNull();
-    expect(new RegExp(CIT_PRIOR_PATTERN).exec('x [cit-prior:2024] y')?.[1]).toBe('2024');
+    // The database's pattern: bracket expressions for the literal brackets, the year as the one group (it runs on PostgreSQL in finance-cit-estimate.db.test.ts).
+    expect(CIT_PRIOR_PATTERN).toBe('[[]cit-prior:([0-9]{4})[]]');
   });
 
   it('counts as a true-up only for an earlier year than the estimate\'s, never for the year itself or a later one', () => {
