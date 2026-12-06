@@ -11846,8 +11846,8 @@ export const en = {
       threshold: 'The no-tax threshold is {amount} a year.',
       empty: 'No declaration to show for this year.',
       alert: {
-        passed_no_tax: 'This year revenue has passed the no-tax threshold: the household declares from quarter {quarter}, with the quarterly 01/CNKD.',
-        passed_income_method: 'This year revenue has passed the income-method threshold: the household must move to the income method from next year. Ask your accountant.',
+        passed_no_tax: 'This year's revenue has passed the no-tax threshold: the household declares from quarter {quarter}, with the quarterly 01/CNKD.',
+        passed_income_method: 'This year's revenue has passed the income-method threshold: the household must move to the income method from next year. Ask your accountant.',
         income_method_locked: 'The household is on the income method, which it keeps for two consecutive years: it cannot go back to the percentage method before {until}.',
       },
       colForm: 'Form',

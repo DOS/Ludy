@@ -120,6 +120,8 @@ describe('householdCalendar', () => {
     expect(householdCalendar({ ...on, today: '2027-12-31' }).alerts).toHaveLength(1);
     expect(householdCalendar({ ...on, today: '2028-01-01' }).alerts).toEqual([]);
     expect(householdCalendar({ ...on, method: 'percentage', incomeSince: null }).alerts).toEqual([]);
+    // A group 1 profile after the income method (no method) does not lift the lock-in: the alert stays.
+    expect(householdCalendar({ ...on, method: null }).alerts).toEqual([{ kind: 'income_method_locked', quarter: null, until: '2027-12-31' }]);
     for (const basis of Object.values(HOUSEHOLD_ALERT_BASIS)) expect(basis).toContain('Nghị định 68/2026/NĐ-CP');
   });
 });

@@ -168,7 +168,8 @@ export function householdCalendar(input: CalendarInput): Calendar {
     alerts.push({ kind: 'passed_no_tax', quarter: quarter ?? null, until: null });
   }
   if (input.method !== 'income' && over(revenueToDate, input.incomeMethod)) alerts.push({ kind: 'passed_income_method', quarter: null, until: null });
-  if (input.method === 'income' && input.incomeSince !== null) {
+  // The lock-in holds while the latest profile that names a method is on the income method, a group 1 profile in between included (profile_set refuses the way back to the percentage method the same way).
+  if (input.incomeSince !== null) {
     const until = incomeMethodLockedUntil(input.incomeSince);
     if (until >= input.today) alerts.push({ kind: 'income_method_locked', quarter: null, until });
   }
