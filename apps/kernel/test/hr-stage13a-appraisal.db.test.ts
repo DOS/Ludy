@@ -275,7 +275,7 @@ suite('HR Stage 13A Performance Appraisal Cycle & Ly Review Draft (#6740 S13-1)'
 
     const recogRes = await o.exec<{ recordId: string }>(o.owner, 'hr.recognition_discipline.create', {
       employeeId: empA,
-      entryKind: 'recognition',
+      entryKind: 'kudos',
       title: 'Ho tro release dung han',
       issuedOn: todayVn,
     });
@@ -319,7 +319,7 @@ suite('HR Stage 13A Performance Appraisal Cycle & Ly Review Draft (#6740 S13-1)'
     expect(partA.canSelfSubmit).toBe(true);
     expect(partA.evidence.okrs).toHaveLength(1);
     expect(partA.evidence.okrs[0]!.progressPct).toBe('90');
-    expect(partA.evidence.recognitionCount).toBe(1);
+    expect(partA.evidence.kudosCount).toBe(1);
 
     await expect(
       o.exec(o.staffB, 'hr.appraisal.self.submit', {
@@ -393,7 +393,7 @@ suite('HR Stage 13A Performance Appraisal Cycle & Ly Review Draft (#6740 S13-1)'
         {
           hrReviewDraft: async () =>
             metered('hr.review_draft', async () => ({
-              managerSummary: `Trong kỳ ${quarter}, E1 đạt 90% tiến độ P1 và có 1 ghi nhận chính thức.`,
+              managerSummary: `Trong kỳ ${quarter}, E1 đạt 90% tiến độ P1 và có 1 kudos đồng nghiệp.`,
               managerStrengths: 'E1 hoàn thành P1 đúng tiến độ.',
               managerGrowth: 'E1 cần tăng cường kiểm thử tích hợp ở kỳ tới.',
               ai: { ok: true, reason: 'ok' as const },

@@ -6616,6 +6616,9 @@ export function createRpcHandler(
       signDepositMatches: os.bank.signDepositMatches.handler(({ context, input }) =>
         inFinance(context, (orgId, actor) => runtime.query('finance.bank.sign_deposit_matches', input, { actor, orgId })),
       ),
+      internalTransferMatches: os.bank.internalTransferMatches.handler(({ context, input }) =>
+        inFinance(context, (orgId, actor) => runtime.query('finance.bank.internal_transfer_matches', input, { actor, orgId })),
+      ),
       // The candidates are read again here in the owner's or admin's own transaction, so the facts the model is told come from the books and the line, never from the caller.
       payrollExplain: os.bank.payrollExplain.handler(({ context, input }) =>
         inFinance(context, async (orgId, actor) => {

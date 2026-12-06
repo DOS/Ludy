@@ -40,6 +40,10 @@ export const isPriorYearTrueUp = (description: string, year: number): boolean =>
   return tagged !== null && tagged < year;
 };
 
+// "Điều chỉnh thuế TNDN của năm 2025, ghi bổ sung [cit-prior:2025]": the description of a prior-year true-up, which only the form's request builds.
+export const citPriorKey = (year: number): string => `[cit-prior:${year}]`;
+export const citTrueUpDescription = (year: number): string => `Điều chỉnh thuế TNDN của năm ${year}, ghi bổ sung ${citPriorKey(year)}`;
+
 // The CIT expense account of the books the year is kept under: 82111 (the CIT-law tax, below 8211) under Circular 99, whose chart has 8211 with 82111 and 82112 below it; 821 otherwise (Circular 133's chart has no 8211).
 export const citExpenseAccount = (regime: string): '821' | '82111' => (regime === 'tt99' ? '82111' : '821');
 
@@ -59,6 +63,32 @@ export const citVoucherLines = (expenseAccount: string, amount: string): CitVouc
   { account: expenseAccount, debit: amount, credit: '0' },
   { account: CIT_PAYABLE_ACCOUNT, debit: '0', credit: amount },
 ];
+
+export interface CitTrueUpExpected {
+  year: number;
+  account: string;
+}
+
+// Whether a stored voucher with a prior-year tag is exactly what the form builds: its description, two lines on the expense account (debit) and 3334 (credit) for the same amount, no party, the matching total, and a date in a
+// year after the tag's year.
+export function isCitTrueUpVoucher(
+  voucher: { date: string; description: string; total: string; lines: ReadonlyArray<{ account: string; debit: string; credit: string; party: unknown }> },
+  expected: CitTrueUpExpected,
+): boolean {
+  if (voucher.description !== citTrueUpDescription(expected.year) || Number(voucher.date.slice(0, 4)) <= expected.year) return false;
+  const [debit, credit] = voucher.lines;
+  return (
+    voucher.lines.length === 2 &&
+    debit?.account === expected.account &&
+    debit.credit === '0' &&
+    debit.debit === voucher.total &&
+    debit.party === null &&
+    credit?.account === CIT_PAYABLE_ACCOUNT &&
+    credit.debit === '0' &&
+    credit.credit === voucher.total &&
+    credit.party === null
+  );
+}
 
 export interface CitExpected {
   year: number;
