@@ -14396,6 +14396,7 @@ export const vi = {
   journalVoucher: {
     moreDetails: 'Thêm ghi chú cho từng dòng',
     title: 'Phiếu kế toán khác',
+    copied: 'Sao chép từ chứng từ trước, ghi ngày hôm nay. Hãy kiểm tra ngày, số tiền và khách hàng hoặc nhà cung cấp trước khi gửi.',
     intro:
       'Ghi một bút toán tự lập (trích trước, tiền lương, khấu hao, điều chỉnh): mỗi dòng một tài khoản, ghi Nợ hoặc Có. Tổng Nợ phải bằng tổng Có. Chủ sở hữu hoặc quản trị viên duyệt ở màn Chứng từ chờ duyệt; khi duyệt, {brand} cấp số NVK và ghi sổ.',
     date: 'Ngày chứng từ',
@@ -14440,6 +14441,7 @@ export const vi = {
     exportGroup: 'Xuất sổ nhật ký',
     exportMenu: 'Xuất',
     account: 'Tài khoản',
+    copy: 'Sao chép',
     linesOf: 'Các dòng hạch toán của {name}',
     moreMenu: 'Thêm',
     debit: 'Nợ',
@@ -15672,6 +15674,12 @@ export const vi = {
     accountsLink: 'Danh mục tài khoản kế toán',
     subtitle: 'Phiếu thu, phiếu chi qua quỹ tiền mặt và giấy báo Có, giấy báo Nợ qua ngân hàng. Chứng từ được ghi sổ khi chủ sở hữu hoặc quản trị duyệt.',
     new: 'Lập chứng từ',
+    copy: {
+      action: 'Sao chép',
+      title: 'Sao chép chứng từ',
+      foreign: 'Chứng từ này tất toán hóa đơn ngoại tệ nên không sao chép được: một hóa đơn không thể tất toán hai lần. Hãy lập chứng từ mới.',
+      complex: 'Chứng từ này không sao chép nguyên văn được: bút toán của nó không phải một dòng tiền mặt hoặc ngân hàng đối ứng với các dòng phía bên kia. Hãy lập chứng từ mới.',
+    },
     exportMenu: 'Xuất',
     exportReceipts: 'Xuất phiếu thu cho MISA',
     exportReceiptsFile: '{brandSlug}-misa-phieu-thu-{org}.xlsx',

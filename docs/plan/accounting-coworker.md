@@ -210,6 +210,13 @@ Rows go with the org (`org_purge` restated in its own migration, #6774) and are 
 
 **Open for the accountant (#61).** The rate table; whether "không bao gồm các khoản giảm trừ doanh thu" means before or after the 521 deductions (the worksheet reads 511 before them); scaling a prior period under 12 months instead of using the standard rate; the calendar year as the tax period (a fiscal year is not read); rounding the estimate to the dong, half up; the related-company condition (not read).
 
+## Start a voucher from a posted one (#6882)
+
+Web only, no migration, no server or contract change, no AI. A "Sao chép" action on a posted cash or bank voucher (Vouchers list) and on an entry posted as a journal voucher that is not a reversal (General journal), for owners, admins and members. It opens the same form pre-filled and dated today (Vietnam time); the new voucher is a proposal like any other (R3, four-eyes, fresh MFA), so nothing is posted by copying.
+
+- **Cash and bank vouchers** copy the type, the cash or bank account, the party, the person, the description and the counter lines (account and amount). The lines are read from the voucher's own entry (`finance.journal.get`, as the print view does) by `voucherCopyOf` in `apps/app/src/lib/vouchers.ts`: one cash line against counter lines on the other side that add up to the amount, whole dong. A foreign-currency settlement is never copied (an invoice cannot be settled twice), nor an entry that does not reduce to that shape: the panel says why and offers a new voucher. A voucher made from a bank statement line copies as a plain one, naming no line, so it never settles one twice. Line notes are not in the entry view and start empty. The form's own duplicate hint still warns when the same voucher exists on the day.
+- **Journal vouchers** copy the description and the lines (`journalCopyOf` in `apps/app/src/lib/journal-voucher.ts`). The journal view carries no party per line, so a line on 131 or 331 comes with its party empty and the form asks for it as for any new voucher; a hint says to check the date, amounts and parties.
+
 ## Ask the books in plain words (#5181)
 
 **What the coworker does.** It reads the owner's question and returns a structured choice: one entry of the catalogue (or "none"), a kind of period (`this_month`, `last_month`, `this_quarter`, `last_quarter`, `this_year`, `last_year`, `named`, `as_of_today`) and at most one short sentence. It never returns a figure, a date, SQL or a name. Everything else is code, and the core works with AI off: the question box is hidden and the list of reports below it does the same job, without the sentence.

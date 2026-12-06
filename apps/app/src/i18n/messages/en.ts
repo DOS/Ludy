@@ -14397,6 +14397,7 @@ export const en = {
   journalVoucher: {
     moreDetails: 'Add a note to each line',
     title: 'General journal voucher',
+    copied: 'Copied from an earlier voucher, dated today. Check the date, the amounts and the customer or supplier before you send it.',
     intro:
       'Record an entry you prepare yourself (accruals, salaries, depreciation, adjustments): one account per line, debit or credit. Total debits must equal total credits. An owner or admin approves it in the Inbox; on approval {brand} gives it an NVK number and posts it.',
     date: 'Voucher date',
@@ -14441,6 +14442,7 @@ export const en = {
     exportGroup: 'Export the journal',
     exportMenu: 'Export',
     account: 'Account',
+    copy: 'Copy',
     linesOf: 'Lines of {name}',
     moreMenu: 'More',
     debit: 'Debit',
@@ -15672,6 +15674,12 @@ export const en = {
     accountsLink: 'Chart of accounts',
     subtitle: 'Cash receipts and payments through the cash box, and bank credit and debit notes through the bank. A voucher is posted when an owner or admin approves it.',
     new: 'New voucher',
+    copy: {
+      action: 'Copy',
+      title: 'Copy a voucher',
+      foreign: 'This voucher settles a foreign-currency invoice, so it cannot be copied: an invoice cannot be settled twice. Enter a new voucher instead.',
+      complex: 'This voucher cannot be copied as it is: its entry is not one cash or bank line against lines on the other side. Enter a new voucher instead.',
+    },
     exportMenu: 'Export',
     exportReceipts: 'Export cash receipts for MISA',
     exportReceiptsFile: '{brandSlug}-misa-cash-receipts-{org}.xlsx',
