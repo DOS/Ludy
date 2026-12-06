@@ -4,7 +4,7 @@
 import { MONTH_CLOSE_ITEMS, vietnamMonth, type MonthCloseItem, type MonthCloseKey } from '@ludy/kernel-contract';
 
 // The items that count things (a number is shown); the others are a yes or no (the stock close, the VAT mark, the period lock).
-export const COUNTED_ITEMS: readonly MonthCloseKey[] = ['proposals', 'invoices', 'bank', 'cash', 'marketplace', 'opening_depreciation'];
+export const COUNTED_ITEMS: readonly MonthCloseKey[] = ['proposals', 'invoices', 'bank', 'cash', 'advances', 'marketplace', 'opening_depreciation'];
 
 const pad = (n: number) => String(n).padStart(2, '0');
 const keyOf = (year: number, month: number) => `${year}-${pad(month)}`;

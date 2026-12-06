@@ -33,6 +33,18 @@ describe('monthCloseFactsText and the prompt', () => {
     expect(checkMonthCloseNote(open, { note, order: ['vat', 'lock'] })).toEqual({ kind: 'none', code: 'ORDER' });
   });
 
+  it('tells the model about open staff advances, after cash and before marketplace, with no digits, and accepts it in an order (#6925)', () => {
+    expect(MONTH_CLOSE_KEYS.indexOf('advances')).toBe(MONTH_CLOSE_KEYS.indexOf('cash') + 1);
+    expect(MONTH_CLOSE_KEYS.indexOf('marketplace')).toBe(MONTH_CLOSE_KEYS.indexOf('advances') + 1);
+    const open: MonthCloseFacts = { language: 'en', open: ['lock', 'advances', 'bank'] };
+    const text = monthCloseFactsText(open);
+    expect(text).toMatch(/^- advances: .*staff advances.*before the month is locked/m);
+    expect(text).not.toMatch(/\p{Nd}/u);
+    const note = 'Settle the open staff advances and book the bank lines before the period lock.';
+    expect(checkMonthCloseNote(open, { note, order: ['bank', 'advances', 'lock'] })).toEqual({ kind: 'note', text: note, order: ['bank', 'advances', 'lock'] });
+    expect(checkMonthCloseNote(open, { note, order: ['bank', 'lock'] })).toEqual({ kind: 'none', code: 'ORDER' });
+  });
+
   it('tells no count, date, name or amount: not a single digit in what the model is shown', () => {
     for (const language of ['vi', 'en'] as const) {
       const all = { language, open: MONTH_CLOSE_KEYS };
