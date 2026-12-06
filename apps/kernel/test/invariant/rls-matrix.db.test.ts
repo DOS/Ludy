@@ -217,6 +217,7 @@ const MEMBER_VY_READS = new Map<string, (member: string) => string>([
   ['ludy_hr.attendance_import_batch', () => 'false'], // HR (#6673): closed to agent and sealed contexts; owner/admin import batches run only in a user context.
   ['ludy_hr.attendance_log', () => 'false'], // HR is for owners and admins or linked self employees in a user context (ADR-0046); an agent context reads none.
   ['ludy_hr.attendance_qr_config', () => 'false'], // HR, as above.
+  ['ludy_hr.bhxh_c12_reconcile', () => 'false'], // HR (#6741): closed to agent and sealed contexts; owner/admin C12 reconciliations run only in a user context.
   ['ludy_hr.business_trip_expense', () => 'false'], // HR, as above.
   ['ludy_hr.business_trip_request', () => 'false'], // HR, as above.
   ['ludy_hr.candidate', () => 'false'], // HR is for owners and admins in a user context (ADR-0046); an agent context reads none.
@@ -427,6 +428,7 @@ const AUTHOR_ONLY = new Map<string, string>([
   ['ludy_hr.attendance_import_batch', 'false'],
   ['ludy_hr.attendance_log', 'false'],
   ['ludy_hr.attendance_qr_config', 'false'],
+  ['ludy_hr.bhxh_c12_reconcile', 'false'],
   ['ludy_hr.business_trip_expense', 'false'],
   ['ludy_hr.business_trip_request', 'false'],
   ['ludy_hr.candidate', 'false'],
@@ -3276,6 +3278,24 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
         active: 'false',
       },
     }),
+  },
+  // #6741 (Stage 13B, S13-2): monthly BHXH C12 Excel/CSV reconciliation (owners and admins only in a user context; sealed-closed to mcp_* and member_vy; system and agent contexts read and write none).
+  'ludy_hr.bhxh_c12_reconcile': {
+    update: { set: 'updated_at = updated_at' },
+    make: (o) => {
+      const run = randomUUID();
+      const month = payrollMonth();
+      return {
+        setup: [{ table: 'ludy_hr.payroll_run', values: { org_id: o.id, id: run, month, working_days: '26' } }],
+        row: {
+          org_id: o.id,
+          id: randomUUID(),
+          period_month: month,
+          payroll_run_id: run,
+          file_sha256: hex64(),
+        },
+      };
+    },
   },
   // #5420 (Stage 8A): post-trip expense line of a business trip (owner/admin, linked self employee in a user context; system and agent contexts read and write none).
   'ludy_hr.business_trip_expense': {

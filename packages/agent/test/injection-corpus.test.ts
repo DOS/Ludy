@@ -2754,6 +2754,7 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
     cover('hr.recognition_discipline_summary');
     cover('hr.approval_triage');
     cover('hr.candidate_email_draft');
+    cover('hr.c12_reconcile_summary');
 
     const recruitingInput: RecruitingBriefInput = {
       language: 'vi',
