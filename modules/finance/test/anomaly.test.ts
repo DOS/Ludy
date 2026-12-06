@@ -4,7 +4,7 @@
 // number than its last four characters.
 import { describe, expect, it } from 'vitest';
 import { descriptionRuleText } from '@ludy/l10n-vn';
-import { AMOUNT_MIN_HISTORY, amountCheck, anomalyChecks, anomalyPriceKey, bankAccountCheck, isPositiveAmount, maskBankAccount, normalizeBankAccount, priceCheck } from '../src/domain/anomaly.ts';
+import { AMOUNT_MIN_HISTORY, amountCheck, anomalyChecks, anomalyPriceKey, bankAccountCheck, isPositiveAmount, maskBankAccount, newSellerCheck, normalizeBankAccount, priceCheck } from '../src/domain/anomaly.ts';
 
 describe('bank account', () => {
   it('flags an account the vendor never used before, naming the last one by its last four characters', () => {
@@ -282,13 +282,50 @@ describe('unit price', () => {
   });
 });
 
+describe('newSellerCheck (#6772)', () => {
+  it('flags an unverified, not_applicable or missing signature when a bank account is named, masking the account', () => {
+    for (const status of ['unverified', 'not_applicable', null, undefined] as const) {
+      const check = newSellerCheck('0987 6543 21', status);
+      expect(check, String(status)).toMatchObject({
+        id: 'anomaly_new_seller',
+        status: 'warn',
+        code: 'anomaly_new_seller.unverified_bank',
+        params: { current: '******4321' },
+      });
+      expect(check?.message).toContain('Cảnh báo');
+      expect(check?.message).not.toContain('0987654321');
+      expect(check?.message).not.toContain('0987 6543 21');
+    }
+  });
+
+  it('raises nothing when the signature is verified', () => {
+    expect(newSellerCheck('0987654321', 'verified')).toBeNull();
+  });
+
+  it('raises nothing when no real bank account number is named', () => {
+    for (const account of [null, undefined, '', '   ', 'N/A', 'Không có']) {
+      expect(newSellerCheck(account, 'not_applicable'), String(account)).toBeNull();
+      expect(newSellerCheck(account, 'unverified'), String(account)).toBeNull();
+    }
+  });
+});
+
 describe('anomalyChecks', () => {
   const history = { totals: ['1000000', '1000000', '1000000', '1000000', '1000000'], prices: [{ description: 'Giấy A4', unitPrice: '60000' }], bankAccounts: ['0011000000000'] };
 
-  it('raises each flag in a fixed order, and none for a vendor the books do not know', () => {
+  it('raises each flag in a fixed order, and applies the new-seller guard when history is null (#6772)', () => {
     const invoice = { sellerBankAccount: '0987654321', total: '5000000', lines: [{ description: 'Giấy A4', unitPrice: '90000' }] };
     expect(anomalyChecks(invoice, history).map((c) => c.id)).toEqual(['anomaly_bank', 'anomaly_amount', 'anomaly_price']);
-    expect(anomalyChecks(invoice, null)).toEqual([]);
+    // New seller + verified signature + bank account -> nothing.
+    expect(anomalyChecks({ ...invoice, signatureStatus: 'verified' }, null)).toEqual([]);
+    // New seller + unverified/not_applicable/missing signature + bank account -> anomaly_new_seller.
+    expect(anomalyChecks({ ...invoice, signatureStatus: 'not_applicable' }, null).map((c) => c.id)).toEqual(['anomaly_new_seller']);
+    expect(anomalyChecks({ ...invoice, signatureStatus: 'unverified' }, null).map((c) => c.id)).toEqual(['anomaly_new_seller']);
+    expect(anomalyChecks(invoice, null).map((c) => c.id)).toEqual(['anomaly_new_seller']);
+    // New seller + unverified signature + no bank account -> nothing.
+    expect(anomalyChecks({ ...invoice, sellerBankAccount: null, signatureStatus: 'not_applicable' }, null)).toEqual([]);
+    // Known seller (even with no prior bank account on file) + unverified + bank account -> no anomaly_new_seller.
+    expect(anomalyChecks({ ...invoice, signatureStatus: 'not_applicable' }, { totals: ['1000000'], prices: [], bankAccounts: [] })).toEqual([]);
   });
 
   it('judges no amount or price of an invoice that is not in dong yet, but still compares its account', () => {
