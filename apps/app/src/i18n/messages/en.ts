@@ -25144,6 +25144,7 @@ export const en = {
       AI_DRAFT_VISION_FAILED: '{marketing} could not read the photos to draft a post right now; try again later',
       AI_DRAFT_PHOTOS_EMPTY: '{marketing} could not draft a post from these photos; add a few lines about them',
       MEDIA_NOT_ALLOWED: 'You cannot use this file: it is archived, or it belongs to a channel you may not use',
+      MEDIA_REQUIRED: 'This channel requires at least one image or video from the library',
       MEDIA_URLS_BUSY: 'The server is downloading many images; try again in a few seconds',
       MEDIA_URLS_DISABLED: 'This server does not download images from links',
       AI_IDEAS_FAILED: '{marketing} could not suggest ideas right now; try again later',
@@ -29054,6 +29055,8 @@ export const en = {
         channels: 'Let an AI app list the Engage channels',
         draft_revise: 'Let an AI app rewrite the text of its own Engage post draft that a person sent back',
         change_requests: 'Let an AI app read what a person asked to change on its Engage post drafts',
+        media_library: 'Let an AI app read metadata of the Engage media library',
+        brand_context: 'Let an AI app read the Engage brand voice, banned words, content ideas, occasions and best posting slots',
       },
       media: {
         archive: 'Archive a library file',
