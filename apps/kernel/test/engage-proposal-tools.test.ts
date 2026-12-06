@@ -24,6 +24,7 @@ const TOOLS: Record<string, string> = {
   ludy_conversation_hide: 'kernel.conversation.hide_approved',
   ludy_conversation_follow_up: 'kernel.conversation.follow_up_approved',
   ludy_quote_send: 'crm.quote.send_approved',
+  ludy_quote_accept: 'crm.quote.accept_approved',
   ludy_booking_create: 'crm.booking.create_approved',
   ludy_booking_move: 'crm.booking.move_approved',
   ludy_booking_cancel: 'crm.booking.cancel_approved',
@@ -75,6 +76,7 @@ describe('the Engage proposal tools (#3863)', () => {
     expect(module('ludy_booking_create')).toBe('crm');
     expect(module('ludy_booking_move')).toBe('crm');
     expect(module('ludy_quote_send')).toBe('crm');
+    expect(module('ludy_quote_accept')).toBe('crm');
     expect(module('ludy_email_campaign_schedule')).toBe('email');
     for (const tool of ADS_TOOLS) expect(module(tool), tool).toBe('ads');
     expect(module('ludy_post_submit')).toBe('social');

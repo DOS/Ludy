@@ -3,9 +3,10 @@
 // `ludy.engage.write` calls `crm.quote.send_approved` and the like; the call never runs, it leaves a pending proposal (tainted) that a person approves in Ludy, and the approval runs the
 // original command as the approver, so every check the original has runs then, on what stands then (a quote that was edited since is refused as stale, a booking that already started is not
 // changeable). The payload is the original's own strict input.
-import { zApprovedCall } from '@ludy/kernel-contract';
-import { defineCommand } from '@ludy/kernel-runtime';
+import { zApprovedCall, zQuoteAcceptProposal } from '@ludy/kernel-contract';
+import { DomainError, defineCommand } from '@ludy/kernel-runtime';
 import { requireApprover } from '@ludy/kernel';
+import { sql } from 'kysely';
 import { bookingCancel, bookingCreate, bookingMove } from './bookings.ts';
 import { quoteSend } from './quotes.ts';
 
@@ -23,6 +24,46 @@ export const quoteSendApproved = defineCommand({
     const sent = await ctx.run<Record<string, unknown>>('crm.quote.send', input.payload);
     ctx.audit({ approved_command: 'crm.quote.send' });
     return sent;
+  },
+});
+
+// Recording a customer's acceptance of a sent quote (#6820, owner decision 2026-12-06). The coworker reads the customer's message and cites it; the card shows the message beside the quote. The
+// citation is checked here, at the approval, on what stands then: the message exists, the customer wrote it (not the seller), it was not removed on the platform, it sits in a thread of the
+// quote's own customer (a person linked the thread to that customer), and it is newer than the quote's last send. Then `crm.quote.accept` runs as the approver with the payload minus the citation,
+// so an expired, edited, replaced or already accepted quote is refused by the original exactly as for a person.
+export const quoteAcceptApproved = defineCommand({
+  name: 'crm.quote.accept_approved',
+  input: zApprovedCall(zQuoteAcceptProposal),
+  risk: 'R2',
+  sideEffect: 'external',
+  access: 'proposal',
+  proposalKind: 'crm.quote_accept',
+  mcp: { scope: 'ludy.engage.write', mode: 'proposal' },
+  target: (input) => ({ type: 'crm.quote', id: input.payload.quoteId }),
+  handler: async (ctx, input) => {
+    requireApprover(ctx);
+    const { messageId, ...accept } = input.payload;
+    const { rows } = await sql<{ party_id: string | null; sent_at: Date | string | null; msg_party_id: string | null; direction: string | null; sent_msg_at: Date | string | null; removed: boolean | null; found: boolean | null }>`
+      SELECT q.party_id AS party_id, q.sent_at AS sent_at,
+             COALESCE(c.party_id, i.party_id) AS msg_party_id, m.direction AS direction, m.sent_at AS sent_msg_at,
+             (m.platform_removed_at IS NOT NULL) AS removed, (m.id IS NOT NULL) AS found
+      FROM ludy_crm.quote q
+      LEFT JOIN ludy_kernel.conversation_message m ON m.org_id = q.org_id AND m.id = ${messageId}::uuid
+      LEFT JOIN ludy_kernel.conversation c ON c.org_id = m.org_id AND c.id = m.conversation_id
+      LEFT JOIN ludy_kernel.conversation_identity i ON i.org_id = c.org_id AND i.id = c.identity_id
+      WHERE q.org_id = ${ctx.orgId}::uuid AND q.id = ${accept.quoteId}::uuid
+      LIMIT 1`.execute(ctx.trx);
+    const row = rows[0];
+    // A quote that is not there is the original's to refuse (QUOTE_NOT_FOUND), with the same words as for a person.
+    if (row) {
+      if (!row.found) throw new DomainError('ACCEPT_MESSAGE_NOT_FOUND', 404, 'Không tìm thấy tin nhắn của khách mà đề xuất dẫn ra');
+      if (row.direction !== 'in' || row.removed) throw new DomainError('ACCEPT_MESSAGE_NOT_CUSTOMER', 422, 'Tin nhắn dẫn ra không phải lời khách còn lại trên kênh');
+      if (!row.party_id || !row.msg_party_id || row.party_id !== row.msg_party_id) throw new DomainError('ACCEPT_MESSAGE_WRONG_THREAD', 422, 'Tin nhắn dẫn ra không thuộc cuộc trò chuyện của khách của báo giá này');
+      if (!row.sent_at || !row.sent_msg_at || new Date(row.sent_msg_at).getTime() <= new Date(row.sent_at).getTime()) throw new DomainError('ACCEPT_MESSAGE_BEFORE_SEND', 409, 'Tin nhắn dẫn ra có trước lần gửi báo giá gần nhất, nên chưa thể là lời đồng ý với báo giá này');
+    }
+    const decided = await ctx.run<Record<string, unknown>>('crm.quote.accept', accept);
+    ctx.audit({ approved_command: 'crm.quote.accept', cited_message_id: messageId });
+    return decided;
   },
 });
 
@@ -77,4 +118,4 @@ export const bookingCancelApproved = defineCommand({
   },
 });
 
-export const crmEngageProposalCommands = [quoteSendApproved, bookingCreateApproved, bookingMoveApproved, bookingCancelApproved];
+export const crmEngageProposalCommands = [quoteSendApproved, quoteAcceptApproved, bookingCreateApproved, bookingMoveApproved, bookingCancelApproved];

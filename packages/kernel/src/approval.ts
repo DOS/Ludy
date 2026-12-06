@@ -166,7 +166,8 @@ export function liveApprovalCommands(): string[] {
 // 21: the proposal-only twin that books a meeting for a known contact (crm.booking.create_approved, #6576, in ENGAGE_PROPOSALS) was given its approval policy.
 // 22: the proposal-only twin that sends an approved Email campaign (email.campaign.schedule_approved, #6441, in ENGAGE_PROPOSALS) was given its approval policy.
 // 23: the ads.autoboost.enable command (ads W6, #6511, turns on an automatic Boost rule and freezes its monthly cap) was given its approval policy (ads.cap.set's).
-export const APPROVAL_POLICY_VERSION = 23;
+// 24: the proposal-only twin that records a customer's acceptance of a quote (crm.quote.accept_approved, #6820, in ENGAGE_PROPOSALS) was given its approval policy.
+export const APPROVAL_POLICY_VERSION = 24;
 
 // The org's approval policy (#1402): its preset, a data row of ludy_kernel.approval_preset, and the version of the
 // org's choice, which grows by one on every change (kernel.org.set_approval_preset).
