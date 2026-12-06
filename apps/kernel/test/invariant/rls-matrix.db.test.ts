@@ -153,10 +153,7 @@ const PENDING_TABLES = new Set<string>([
   'ludy_email.template_version',
   // #542 (Email E5, step 1): subscription topics.
   'ludy_email.topic',
-  // #6774 (step 1 of 2): the CIT inputs of an entity and tax year. Lands before its table.
-  'ludy_finance.cit_year_input',
-  // Stage 13 HR (#6740, #6741, #6742, Step 0): monthly BHXH C12 reconcile and 3-step SME performance appraisal cycles/participants (org_id, le_scope, apply_tenant_rls, mcp_sealed_closed, member_vy_sealed_closed); #6742 (pit_finalization_item) graduated in Stage 13C.
-  'ludy_hr.bhxh_c12_reconcile',
+  // Stage 13 HR (#6740, #6741, #6742): BHXH C12 reconcile (#6741) and PIT finalization (#6742) graduated to active RLS checks; 3-step SME performance appraisal cycles/participants remain pending Stage 13A.
   'ludy_hr.review_cycle',
   'ludy_hr.review_participant',
   // Stage 12 HR (#6670, #6671, #6672, #6673 promoted): #6671 (approval_delegation) landed in 20270504110000 alongside 12A/12C/12D and is covered by active RLS checks.
@@ -2661,6 +2658,13 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
       };
     },
   },
+  // #6782 (step 1 of 2): per-line human confirm/override on flagged non-deductible expenses in 02/CNKD-TNCN-QTT.
+  // One row per (org, entity, tax_year, entry_id, line_no). Tenant roles read, insert and update editable columns
+  // (decision, note, decided_by, decided_at); nothing deletes a row. Entity is filled by b_legal_entity trigger.
+  'ludy_finance.household_qtt_expense_override': {
+    update: { set: 'decision = decision' },
+    make: (o) => ({ row: { org_id: o.id, id: randomUUID(), tax_year: 2026, entry_id: randomUUID(), line_no: 1, decision: 'confirm_exclude' } }),
+  },
   // The accountant's marks on input invoices that need proof of non-cash payment (#917): append-only, the latest mark of
   // a document wins (paid by bank, optionally with its bank voucher, not deductible, or cleared). Tenant roles read and
   // insert; nothing updates or deletes a mark.
@@ -3306,7 +3310,7 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
       },
     }),
   },
-  // #6741 (Stage 13B, Step 0): monthly BHXH C12 Excel/CSV reconciliation against Ludy payroll (owners and admins only in a user context; sealed-closed to mcp_* and member_vy; system and agent contexts read and write none). Lands in PENDING_TABLES before its migration.
+  // #6741 (Stage 13B, S13-2): monthly BHXH C12 Excel/CSV reconciliation against Ludy payroll (owners and admins only in a user context; sealed-closed to mcp_* and member_vy; system and agent contexts read and write none).
   'ludy_hr.bhxh_c12_reconcile': {
     update: { set: 'updated_at = updated_at' },
     make: (o) => {

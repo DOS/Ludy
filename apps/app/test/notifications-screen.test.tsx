@@ -148,7 +148,7 @@ const approvals = (count: number, read = false): Item[] =>
   Array.from({ length: count }, (_v, i) => ({ id: `00000000-0000-4000-8000-0000000000${String(i).padStart(2, '0')}`, kind: 'kernel.approval_waiting', subjectId: `00000000-0000-4000-9000-0000000000${String(i).padStart(2, '0')}`, detail: { title: `HĐ C26TFA-${1185 + i}` }, read, createdAt: '2026-11-18T08:00:00.000Z' }));
 const bank = (n: number): Item => ({ id: `00000000-0000-4000-a000-00000000000${n}`, kind: 'finance.bank_attention', subjectId: null, detail: { bankAccount: '1121', lines: '3' }, read: false, createdAt: '2026-11-18T07:00:00.000Z' });
 
-function render(node: ReactNode, seed: { items?: Item[]; muted?: string[]; unread?: number }, locale: 'en' | 'vi' = 'en'): string {
+function render(node: ReactNode, seed: { items?: Item[]; muted?: string[]; unread?: number; members?: Array<{ userId: string; displayName: string | null; email: string }> }, locale: 'en' | 'vi' = 'en'): string {
   state.qc.clear();
   state.qc.setQueryData(['notifications', 'list', {}], {
     items: seed.items ?? [],
@@ -157,6 +157,8 @@ function render(node: ReactNode, seed: { items?: Item[]; muted?: string[]; unrea
     muted: seed.muted ?? [],
   });
   state.qc.setQueryData(['today', 'mail', 'get'], { enabled: false });
+  // The org's members, which a notice that keeps a user id is named from.
+  if (seed.members) state.qc.setQueryData(['org', 'get'], { members: seed.members });
   vi.stubGlobal('window', { location: { search: '' } });
   setActiveLocale(locale);
   try {
@@ -200,6 +202,46 @@ describe('the Engage reads notice (#4069)', () => {
   it('is shown in English too, and is not a kind a member can turn off in the settings', () => {
     expect(page({ items: [notice('company')] })).toContain('also reads the Engage Inbox');
     expect(notificationKinds(['finance', 'ads'])).not.toContain('kernel.mcp_engage_reads');
+  });
+});
+
+describe('the receiving account number notice (#6816)', () => {
+  const MEMBER = '00000000-0000-4000-d000-000000000001';
+  const members = [{ userId: MEMBER, displayName: 'Nguyễn Văn An', email: 'an@example.test' }];
+  const notice = (detail: Record<string, string>): Item => ({ id: '00000000-0000-4000-c000-000000000001', kind: 'finance.bank_number_changed', subjectId: null, detail, read: false, createdAt: '2026-12-06T08:00:00.000Z' });
+  const added = { bankAccount: '1121', last4: '1234', change: 'new', by: MEMBER };
+
+  it('names who recorded the number, the chart account and the last four digits, in Vietnamese and in English, and where to look', () => {
+    const vi = page({ items: [notice(added)], members }, 'vi');
+    expect(vi).toContain('Nguyễn Văn An vừa ghi số tài khoản nhận tiền mới ••••1234 vào tài khoản 1121');
+    expect(vi).toContain('Cài đặt &gt; Kết nối');
+    const en = page({ items: [notice(added)], members }, 'en');
+    expect(en).toContain('Nguyễn Văn An recorded a new receiving account number ending 1234 on account 1121');
+    expect(en).toContain('Settings &gt; Connections');
+  });
+
+  it('says it when only the bank of a number was replaced', () => {
+    const replaced = { ...added, change: 'bank' };
+    expect(page({ items: [notice(replaced)], members }, 'vi')).toContain('vừa đổi ngân hàng của số tài khoản nhận tiền ••••1234 (tài khoản 1121)');
+    expect(page({ items: [notice(replaced)], members }, 'en')).toContain('changed the bank of the receiving account number ending 1234 (account 1121)');
+  });
+
+  it('says "a member" for someone who is no longer in the org, or when the notice names nobody, and never copies a name from the notice', () => {
+    expect(page({ items: [notice(added)], members: [] }, 'en')).toContain('A member recorded a new receiving account number ending 1234');
+    expect(page({ items: [notice(added)], members: [] }, 'vi')).toContain('Một thành viên vừa ghi số tài khoản nhận tiền mới ••••1234');
+    const { by: _by, ...nobody } = added;
+    expect(page({ items: [notice(nobody)], members }, 'en')).toContain('A member recorded a new receiving account number ending 1234');
+  });
+
+  it('shows four digits at most: a longer string in the notice is not printed', () => {
+    const html = page({ items: [notice({ ...added, last4: '0123456789' })], members }, 'en');
+    expect(html).not.toContain('0123456789');
+    expect(html).not.toContain('••••0123');
+  });
+
+  it('is a security notice no member can turn off: it is known to the app and absent from the settings list', () => {
+    expect(notificationKinds(['kernel', 'finance'])).not.toContain('finance.bank_number_changed');
+    expect(render(<NotificationPreferences />, {}, 'en')).not.toContain(catalog('en').notifications.kinds.finance_bank_number_changed);
   });
 });
 

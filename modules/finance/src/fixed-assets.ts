@@ -3,6 +3,7 @@
 // - finance.fixed_asset.end (R1, audited): stops a schedule early (disposed of, written off); the month named still counts. A fixed asset ended as disposed or written off also gets a disposal voucher proposal
 //   (#6711): Dr 214x what was posted, Dr 811 what is left, Cr 211x or 213x at cost, through kernel.proposal.request; a person approves it, nothing posts here.
 // - finance.fixed_assets.list: the register with what was posted and what is left.
+// - finance.fixed_assets.opening_check (fixed-asset-opening-check.ts): the brought-forward depreciation against account 214 of the opening entry (#6792).
 // - finance.fixed_assets.unregistered: the purchase lines in force booked to 211, 213 or 242 that no register entry names (#6641; the lines of a replacement that an earlier entry covers are not asked for, and the lines of an adjustment invoice are marked, #6654), so a person can enter them; a read, nothing is created.
 // - finance.depreciation.prepare: a user names a month through kernel.proposal.request; this reads the register and
 //   builds one general journal voucher dated the month's last day, Dr expense / Cr 214x (fixed assets) or 242
@@ -40,7 +41,9 @@ import { booksOn, dayAfter, lockBooks, type BooksOn } from './books.ts';
 import { addMonths, firstScheduledMonth, lastMonth, monthAmount, monthsBetween, remainingValue } from './domain/depreciation.ts';
 import { journalVoucherTitle, journalVoucherTotal } from './domain/journal-voucher.ts';
 import { canonical } from './domain/money.ts';
+import { liveDepreciationLine } from './depreciation-live.ts';
 import { postJournalVoucher } from './journal-voucher.ts';
+import { fixedAssetOpeningCheckQuery } from './fixed-asset-opening-check.ts';
 import { openingEntryDate } from './opening-balance.ts';
 import { resolveLegalEntity } from './legal-entity.ts';
 import { dateLabel, periodLockedThrough } from './period-lock.ts';
@@ -275,7 +278,7 @@ async function disposalVoucherRequest(ctx: QueryContext, asset: AssetRow, ended:
       { assetId: asset.id },
     );
   }
-  // Never more than the cost: a reversed month's depreciation line stays in the register (follow-up #6715), and a total above the cost would leave the voucher unbalanced.
+  // Never more than the cost: a total above the cost would leave the voucher unbalanced. `postedTotal` is what the books carry (a reversed month is left out, #6715), so what it lacks falls to 811 with the rest.
   // What 214 holds for the asset: the amount the opening entry carried plus what Ludy posted.
   const carried = money(postedTotal).plus(money(asset.brought_forward_amount));
   const accumulated = carried.greaterThan(money(asset.cost)) ? canonical(money(asset.cost)) : canonical(carried);
@@ -314,19 +317,29 @@ export const endFixedAsset = defineCommand({
         `Tài sản mang sang từ số dư đầu kỳ chỉ dừng được từ tháng ${monthLabel(monthOf(firstScheduledMonth(scheduled(asset))))}, tháng đầu tiên sau ngày bắt đầu sổ`,
       );
     }
-    // A month already posted still counts: the schedule cannot end before it.
+    // A month already posted still counts: the schedule cannot end before it. The amounts and the last month read only the lines whose entry still stands (#6715): a month whose entry was reversed is not in the books,
+    // so it is not in the disposal voucher's 214 either, and its depreciation goes into the loss line. Its line still holds the month (the table keeps one per asset and month and cannot post it again), so the
+    // months count reads every line up to the stop month: such an asset can be disposed of, instead of being stuck behind a month nobody can post.
+    const lineMonths = await ctx.trx
+      .selectFrom('ludy_finance.depreciation_line')
+      .select((eb) => eb.fn.countAll<string>().as('months'))
+      .where('org_id', '=', ctx.orgId)
+      .where('asset_id', '=', asset.id)
+      .where('month', '<=', ended)
+      .executeTakeFirst();
     const posted = await ctx.trx
       .selectFrom('ludy_finance.depreciation_line')
       .select(sql<string | null>`pg_catalog.to_char(pg_catalog.max(month), 'YYYY-MM-DD')`.as('last'))
-      .select((eb) => [eb.fn.sum<string | null>('amount').as('total'), eb.fn.countAll<string>().as('months')])
+      .select((eb) => eb.fn.sum<string | null>('amount').as('total'))
       .where('org_id', '=', ctx.orgId)
       .where('asset_id', '=', asset.id)
+      .where(liveDepreciationLine('depreciation_line'))
       .executeTakeFirst();
     if (posted?.last && posted.last > ended) {
       throw new DomainError('ASSET_END_BEFORE_POSTED', 409, `Tài sản đã khấu hao đến tháng ${monthLabel(monthOf(posted.last))}; hãy chọn tháng dừng từ tháng đó`);
     }
     // Disposed of or written off: the voucher is built from what the books hold now, before the asset is stopped, so a refusal leaves the asset as it was.
-    const disposal = input.disposal ? await disposalVoucherRequest(ctx, asset, ended, input.disposal, posted?.total ?? '0', Number(posted?.months ?? 0)) : null;
+    const disposal = input.disposal ? await disposalVoucherRequest(ctx, asset, ended, input.disposal, posted?.total ?? '0', Number(lineMonths?.months ?? 0)) : null;
     await ctx.trx
       .updateTable('ludy_finance.fixed_asset')
       .set({ ended_month: ended, end_reason: input.reason, ended_by: ctx.actor.userId })
@@ -357,6 +370,7 @@ export const fixedAssetsQuery = defineQuery({
       .select((eb) => [eb.fn.sum<string>('amount').as('posted'), eb.fn.countAll<string>().as('months'), sql<string>`pg_catalog.to_char(pg_catalog.max(month), 'YYYY-MM-DD')`.as('last')])
       .where('org_id', '=', ctx.orgId)
       .where('legal_entity_id', '=', legalEntityId)
+      .where(liveDepreciationLine('depreciation_line'))
       .groupBy('asset_id')
       .execute();
     const byAsset = new Map(posted.map((p) => [p.asset_id, p]));
@@ -511,14 +525,27 @@ async function buildDepreciation(ctx: QueryContext, month: string, legalEntityId
   if (due.length === 0) throw new DomainError('DEPRECIATION_EMPTY', 422, `Tháng ${monthLabel(month)} không có tài sản nào cần khấu hao hay phân bổ`);
   const done = await ctx.trx
     .selectFrom('ludy_finance.depreciation_line')
-    .select('asset_id')
+    .select(['asset_id', liveDepreciationLine('depreciation_line').as('live')])
     .where('org_id', '=', ctx.orgId)
     .where('legal_entity_id', '=', legalEntityId)
     .where('month', '=', firstDay(month))
     .execute();
+  // Every line holds its month, a reversed one too: the table keeps one line per asset and month, so a month whose entry was reversed cannot be posted again here (#6715). It is told apart from a month that stands.
   const posted = new Set(done.map((d) => d.asset_id));
+  const reversed = new Set(done.filter((d) => !d.live).map((d) => d.asset_id));
   const open = due.filter((d) => !posted.has(d.asset.id));
-  if (open.length === 0) throw new DomainError('DEPRECIATION_DONE', 409, `Tháng ${monthLabel(month)} đã khấu hao và phân bổ rồi`);
+  if (open.length === 0) {
+    const gone = due.filter((d) => reversed.has(d.asset.id));
+    if (gone.length > 0) {
+      throw new DomainError(
+        'DEPRECIATION_REVERSED',
+        409,
+        `Bút toán khấu hao tháng ${monthLabel(month)} của ${gone.length} tài sản đã bị đảo, nên tháng này chưa có khấu hao trong sổ; Ludy chưa cho khấu hao lại một tháng đã đảo, hãy ghi bút toán khấu hao tay hoặc nhờ người quản trị`,
+        { month, assets: gone.map((d) => ({ id: d.asset.id, name: d.asset.name })) },
+      );
+    }
+    throw new DomainError('DEPRECIATION_DONE', 409, `Tháng ${monthLabel(month)} đã khấu hao và phân bổ rồi`);
+  }
   // An asset's accounts were checked under the books in force in its start month when it was registered, and those are kept with it. Where the books of this month are another chart and one of its accounts is one the
   // two circulars use for different things (211, 3386, 6421, 6422), its entry would post that account under the new meaning: the month is not posted, and the message names the assets, so the accountant decides what they become.
   const monthBooks = await booksOn(ctx, legalEntityId, date);
@@ -629,4 +656,4 @@ export const exportFixedAssets = defineCommand({
 });
 
 export const fixedAssetCommands = [createFixedAsset, endFixedAsset, prepareDepreciation, recordDepreciation, exportFixedAssets];
-export const fixedAssetQueries = [fixedAssetsQuery, unregisteredAssetsQuery];
+export const fixedAssetQueries = [fixedAssetsQuery, unregisteredAssetsQuery, fixedAssetOpeningCheckQuery];

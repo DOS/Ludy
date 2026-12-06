@@ -451,6 +451,33 @@ suite('cash and bank vouchers (#327)', () => {
     expect(((await rpc('vouchers/list', await tokenFor(outsider), {}, other.slug)).body.items as any[]).map((v) => v.code)).toEqual(['PC00001']);
   });
 
+  it('reads one voucher by its id for its print view: the row the list shows, its reversal, and null for an id that is not there or is another org\'s (#6814)', async () => {
+    const token = await tokenFor(viewer);
+    const cashPayments = (await rpc('vouchers/list', token, { type: 'cash_payment' })).body.items as any[];
+    // The first voucher was reversed by an earlier test: the row carries its reversal, and the voucher keeps its number.
+    const reversed = cashPayments.find((v) => v.id === paymentVoucher);
+    expect(reversed).toMatchObject({ code: 'PC00001', reversal: { entryDate: '2026-09-30' } });
+    const one = await rpc('vouchers/get', token, { id: paymentVoucher });
+    expect(one.status).toBe(200);
+    expect(one.body).toEqual({ ...reversed, legalEntityId: expect.any(String) });
+    // A voucher that is not reversed has no reversal, and names the entry that posted it.
+    const plain = cashPayments.find((v) => v.reversal === null);
+    expect(plain.journalEntryId).toBeTruthy();
+    expect((await rpc('vouchers/get', token, { id: plain.id })).body).toEqual({ ...plain, legalEntityId: expect.any(String) });
+    // Both belong to the org's one legal entity.
+    expect((one.body as any).legalEntityId).toBe(((await rpc('vouchers/get', token, { id: plain.id })).body as any).legalEntityId);
+    // An id that is not there, and another org's voucher asked in this org, answer null: nothing tells whether it exists.
+    expect((await rpc('vouchers/get', token, { id: randomUUID() })).body).toBeNull();
+    const theirs = ((await rpc('vouchers/list', await tokenFor(outsider), {}, other.slug)).body.items as any[])[0];
+    expect(theirs).toMatchObject({ code: 'PC00001' });
+    expect((await rpc('vouchers/get', token, { id: theirs.id })).body).toBeNull();
+    // Each org reads its own, and not the other's.
+    expect((await rpc('vouchers/get', await tokenFor(outsider), { id: theirs.id }, other.slug)).body).toEqual({ ...theirs, legalEntityId: expect.any(String) });
+    expect((await rpc('vouchers/get', await tokenFor(outsider), { id: paymentVoucher }, other.slug)).body).toBeNull();
+    // The caller needs no role beyond reading the org: a non-member is refused as for the list.
+    expect((await rpc('vouchers/get', await tokenFor(outsider), { id: paymentVoucher }, org.slug)).status).toBe(403);
+  });
+
   it('holds every writer to the numbering, the cash account, the entry and append-only', async () => {
     const asApp = async <T>(fn: (c: pg.Client) => Promise<T>) => {
       const url = new URL(adminUrl);

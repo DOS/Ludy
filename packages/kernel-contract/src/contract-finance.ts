@@ -12,6 +12,8 @@ import {
   zJournalEntry,
   zLocalDate,
   zVatPeriod,
+  zVatLedgerTie,
+  zVatOffsetCheck,
   zVatReport,
   zSalesNumberGaps,
   zInputVatCheckOutcome,
@@ -293,9 +295,10 @@ import {
   zFinanceQuarterSummaryInput,
   zQuarterSummaryExplanation,
 } from './finance-quarter-summary.ts';
-import { zCitEstimateExplanation, zFinanceCitEstimate, zFinanceCitEstimateExplainAsk, zFinanceCitEstimateInput } from './finance-cit-estimate.ts';
-import { zCashVoucherPage, zOpenForeignInvoice, zVoucherCursor } from './cash-voucher.ts';
-import { zFixedAsset, zFixedAssetCreate, zFixedAssetEnd, zFixedAssetEndResult, zUnregisteredAssets } from './fixed-asset.ts';
+import { zReceivableReview, zReceivableReviewInput } from './receivable-review.ts';
+import { zCitEstimateExplanation, zCitYearInputSaved, zCitYearInputSet, zFinanceCitEstimate, zFinanceCitEstimateExplainAsk, zFinanceCitEstimateInput } from './finance-cit-estimate.ts';
+import { zCashVoucherPage, zCashVoucherPrintView, zOpenForeignInvoice, zVoucherCursor } from './cash-voucher.ts';
+import { zFixedAsset, zFixedAssetCreate, zFixedAssetEnd, zFixedAssetEndResult, zFixedAssetOpeningCheck, zUnregisteredAssets } from './fixed-asset.ts';
 import { zCashFlowMethod, zStatementsHtkkCheck, zStatementsHtkkExport, zStatementsHtkkYear } from './statements-htkk.ts';
 import { zBookEntity } from './legal-entity.ts';
 import {
@@ -323,6 +326,8 @@ import {
   zHouseholdCnkd,
   zHouseholdCnkdGet,
   zHouseholdQtt,
+  zHouseholdQttExpenseOverrideResult,
+  zHouseholdQttExpenseOverrideSet,
   zHouseholdQttExplainAsk,
   zHouseholdQttExplanation,
   zHouseholdQttGet,
@@ -344,8 +349,11 @@ import {
   zHouseholdRules,
   zHouseholdRulesGet,
 } from './household.ts';
+import { zHouseholdTaxCalendar, zHouseholdTaxCalendarGet } from './household-calendar.ts';
 import {
   zBankAccountSuggestion,
+  zBankBalanceCheck,
+  zBankBalanceCheckInput,
   zBankAccountSuggestionAsk,
   zBankCandidatesLine,
   zBankCandidatesLineAsk,
@@ -405,6 +413,8 @@ export const financeContractParts = {
         }),
       )
       .output(zCashVoucherPage),
+    // One posted voucher by its id, for its print view (#6814): null when there is none or the caller may not read its legal entity. The entry's lines are read with journal.get.
+    get: oc.input(z.object({ id: zId })).output(zCashVoucherPrintView.nullable()),
     // Open foreign-currency invoices for a party & direction (#963), available for settlement with FX gain/loss.
     openForeignInvoices: oc
       .input(z.object({ partyId: zId, direction: z.enum(['purchase', 'sale']), search: z.string().trim().max(50).optional(), legalEntityId: zId.optional() }))
@@ -488,7 +498,10 @@ export const financeContractParts = {
     s1a: oc.input(zHouseholdS1aGet).output(zHouseholdS1a),
     // The 01/CNKD return worksheet of a household that pays by a percentage of revenue, one quarter (#2518); a worksheet, never filed by Ludy.
     cnkd: oc.input(zHouseholdCnkdGet).output(zHouseholdCnkd),
+    // The declarations a household owes for a year and their due dates, from its profile and the year's revenue (#6784); a calendar, never a filing.
+    taxCalendar: oc.input(zHouseholdTaxCalendarGet).output(zHouseholdTaxCalendar),
     qtt: oc.input(zHouseholdQttGet).output(zHouseholdQtt),
+    qttExpenseOverride: oc.input(zHouseholdQttExpenseOverrideSet).output(zHouseholdQttExpenseOverrideResult),
     qttExplain: oc.input(zHouseholdQttExplainAsk).output(zHouseholdQttExplanation),
     // S2a-HKD, the revenue book of a household that pays a percentage of revenue: S1a split by business line, with VAT and PIT per line (#2517 slice 2a); labelled provisional while its rows are unconfirmed.
     s2a: oc.input(zHouseholdS2aGet).output(zHouseholdS2a),
@@ -872,6 +885,10 @@ export const financeContractParts = {
   // when the voucher is not a báo Nợ of the org.
   vat: {
     period: oc.input(z.object({ period: zVatPeriod, legalEntityId: zId.optional() })).output(zVatReport),
+    // The working against the ledger's 133 and 3331 (#6766).
+    ledgerTie: oc.input(z.object({ period: zVatPeriod, legalEntityId: zId.optional() })).output(zVatLedgerTie),
+    // What the period-end offset leaves on 133 beside the filed return's [43] (#6838).
+    offsetCheck: oc.input(z.object({ period: zVatPeriod, legalEntityId: zId.optional() })).output(zVatOffsetCheck),
     // explain (#3540; finance roles, read-only): the coworker's sentence naming each late sales invoice and its original period, from the working's own lists. AI off, spent or refused: `ai` says so
     // and the screen shows the template sentence built from the same lists. Nothing is declared or posted.
     explain: oc.input(zVatLateExplainAsk).output(zVatLateExplanation),
@@ -997,12 +1014,18 @@ export const financeContractParts = {
     get: oc.input(zFinanceQuarterSummaryInput).output(zFinanceQuarterSummary),
     explain: oc.input(zFinanceQuarterSummaryExplainAsk).output(zQuarterSummaryExplanation),
   },
+  // The overdue receivables of a company by invoice with the longer bands of the year-end doubtful-debt review (#6881), every role, read only: a review aid, nothing is posted.
+  financeReceivableReview: {
+    get: oc.input(zReceivableReviewInput).output(zReceivableReview),
+  },
   // The quarterly CIT estimate worksheet (#6710), every role, read only, a company only: get answers the profit before tax of the year to date, the estimated CIT at the rate of the dated table, the part this quarter
   // adds and what 3334 already holds, labelled an estimate; explain is the finance coworker's explanation in at most two sentences, asked of the model outside any transaction, and a text that states anything the
   // worksheet does not show is dropped. Ludy files nothing.
   financeCitEstimate: {
     get: oc.input(zFinanceCitEstimateInput).output(zFinanceCitEstimate),
     explain: oc.input(zFinanceCitEstimateExplainAsk).output(zCitEstimateExplanation),
+    // What a person tells Ludy about one tax year of an entity (#6774): the founding date, the filed return's revenue, an expected revenue, the related-company flag (owners and admins, user actors only).
+    setYearInput: oc.input(zCitYearInputSet).output(zCitYearInputSaved),
   },
   // Ledger reports of a month, quarter or year (issue #321): the trial balance and the receivables and payables per
   // party, and the general ledger of one account. The Excel workbook is GET /api/export/ledger.xlsx?period=<period>.
@@ -1047,6 +1070,9 @@ export const financeContractParts = {
     list: oc.input(zLegalEntityChoice.optional()).output(z.array(zFixedAsset)),
     // The purchase lines of the entity booked to 211, 213 or 242 that no register entry names (#6641): what to enter next, each with the line's cost and account. Every member reads it, as the register.
     unregistered: oc.input(zLegalEntityChoice.optional()).output(zUnregisteredAssets),
+    // The brought-forward depreciation of the register set against account 214 of the opening entry (#6792): the totals per account, where they differ and the assets registered against another opening date. null when
+    // the register has no brought-forward asset. Every member reads it; nothing is refused.
+    openingCheck: oc.input(zLegalEntityChoice.optional()).output(zFixedAssetOpeningCheck.nullable()),
     create: oc.input(zFixedAssetCreate.extend({ idempotencyKey: zId })).output(z.object({ assetId: zId })),
     end: oc.input(zFixedAssetEnd.extend({ idempotencyKey: zId })).output(zFixedAssetEndResult),
   },
@@ -1095,6 +1121,8 @@ export const financeContractParts = {
     signDepositMatches: oc.input(zBankSignDepositMatchesInput).output(zBankSignDepositMatches),
     // Batched lookup of internal bank-to-bank transfer pairs and cash deposit/withdrawal hints across up to 50 open bank lines (#6764).
     internalTransferMatches: oc.input(zBankInternalTransferMatchesInput).output(zBankInternalTransferMatches),
+    // Compare each 112* bank account's ledger balance with its last statement running balance at month end (#6771). Read only, no posting.
+    balanceCheck: oc.input(zBankBalanceCheckInput).output(zBankBalanceCheck),
     // The coworker's one line on why a line may be one of those payments (#2532): code decided, the model only words it; no text when AI is off, busy, over budget or refused.
     payrollExplain: oc.input(zBankPayrollExplainAsk).output(zBankPayrollExplanation),
     // The coworker's one sentence on why a money-in bank line matches a signed envelope deposit (#4723), from non-PII facts only.

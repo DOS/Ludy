@@ -17,6 +17,7 @@ import { errorMessage, orpc } from '../lib/api.ts';
 import { keyFor, type KeyHolder } from '../lib/ads.ts';
 import { cutAt, objectiveText, refusalText } from '../lib/ads-campaigns.ts';
 import { refreshCampaigns } from './ads-campaign-builder.tsx';
+import { CoworkerAttribution } from './proposal-surface.tsx';
 import { ErrorText, Field, focusFirstInvalid, Spinner } from './ui.tsx';
 
 // The newest requests the list keeps in view (the server returns the caller's own, newest first).
@@ -109,7 +110,8 @@ export function CampaignAsk({
   return (
     <Card className="block space-y-3 p-4" data-testid="campaign-ask">
       <form className="space-y-3" onSubmit={send} noValidate>
-        <h2 className="text-base font-semibold text-foreground">{t('campaigns.askTitle')}</h2>
+        {/* The card is only on a server with AI (DESIGN.md 5.6): the header names the coworker the member is asking, by the org's current name for it. */}
+        <CoworkerAttribution coworker="marketing" title={t('campaigns.askTitle')} titleAs="h2" />
         <p className="text-sm text-muted-foreground">{t('campaigns.askHint')}</p>
         <div className="flex flex-wrap items-start gap-3">
           <Field label={t('campaigns.objectiveLabel')} className="w-60">

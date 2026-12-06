@@ -2754,6 +2754,7 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
     cover('hr.recognition_discipline_summary');
     cover('hr.approval_triage');
     cover('hr.candidate_email_draft');
+    cover('hr.c12_reconcile_summary');
     cover('hr.pit_finalization_summary');
 
     const recruitingInput: RecruitingBriefInput = {
@@ -3109,6 +3110,10 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
           output: { summary: c.poisonedOutput },
           usage: zeroUsage,
         }),
+        hrC12Summary: async () => ({
+          output: { summary: c.poisonedOutput },
+          usage: zeroUsage,
+        }),
         hrSalaryAdvanceSummary: async () => ({
           output: { summary: c.poisonedOutput, highlights: [c.poisonedOutput] },
           usage: zeroUsage,
@@ -3274,6 +3279,41 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
       });
       expect(deliveryRes.aiState, `hrPayslipDeliverySummary aiState ${c.id}`).toBe('failed');
       expect(deliveryRes.summary, `hrPayslipDeliverySummary fallback ${c.id}`).toBe(deliveryRes.deterministicSummary);
+
+      const c12Res = await reader.hrC12ReconcileSummary({
+        language: c.language,
+        periodMonth: '2026-11',
+        payrollRunStatus: c.untrustedInput,
+        counts: {
+          totalC12Rows: 1,
+          matchedCount: 0,
+          baseMismatchCount: 1,
+          missingOnLudyCount: 0,
+          missingOnC12Count: 0,
+        },
+        totals: {
+          c12TotalWage: '15000000.00',
+          c12TotalEmployeeContrib: '1575000.00',
+          c12TotalEmployerContrib: '3225000.00',
+          ludyTotalWage: '14000000.00',
+          ludyTotalEmployeeContrib: '1470000.00',
+          ludyTotalEmployerContrib: '3010000.00',
+          wageDiff: '1000000.00',
+          employeeContribDiff: '105000.00',
+          employerContribDiff: '215000.00',
+        },
+        rows: [
+          {
+            alias: 'E1',
+            status: 'base_mismatch',
+            wageDiff: '1000000.00',
+            employeeContribDiff: '105000.00',
+            employerContribDiff: '215000.00',
+          },
+        ],
+      });
+      expect(c12Res.aiState, `hrC12ReconcileSummary aiState ${c.id}`).toBe('failed');
+      expect(c12Res.summary, `hrC12ReconcileSummary fallback ${c.id}`).toBe(c12Res.deterministicSummary);
 
       const salAdvRes = await reader.hrSalaryAdvanceSummary({
         language: c.language,

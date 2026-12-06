@@ -11,6 +11,7 @@ import {
   isCalendarDate,
   isInflow,
   levelOneAccount,
+  vietnamToday,
   type BankLineVoucher,
   type OpenForeignInvoice,
   type VoucherCursor,
@@ -36,7 +37,7 @@ import { apiFetch, errorMessage, getCurrentOrg, orpc, queryClient } from '../lib
 import { exportQuery } from '../lib/legal-entity-choice.ts';
 import { accountLabel, pickableAccounts } from '../lib/accounts.ts';
 import { isZeroAmount } from '../lib/decimal.ts';
-import { localToday } from '../lib/reversal.ts';
+import { isPrintableVoucherType } from '../lib/voucher-print.ts';
 import { withSearch } from '../lib/search.ts';
 import { useDebounced } from '../lib/use-debounced.ts';
 import {
@@ -106,7 +107,7 @@ export function VoucherFormPanel({
   const parties = useQuery(orpc.parties.list.queryOptions({ input: { all: true } }));
   const prefill = fromLine?.voucher ?? null;
   const [type, setType] = useState<VoucherType>(prefill?.type ?? 'cash_payment');
-  const [date, setDate] = useState(() => prefill?.date ?? localToday());
+  const [date, setDate] = useState(() => prefill?.date ?? vietnamToday());
   const [cashAccount, setCashAccount] = useState(prefill ? (fromLine?.bankAccount ?? '') : '');
   const [partyId, setPartyId] = useState(fromLine?.suggested?.party.id ?? '');
   const [personName, setPersonName] = useState('');
@@ -993,6 +994,12 @@ export function VouchersPage() {
                   {v.journalEntryId && (
                     <Link to="/o/$slug/journal" params={{ slug }} hash={`entry-${v.journalEntryId}`} className="mt-1 block text-xs text-link hover:underline max-sm:flex max-sm:w-fit">
                       {t('viewEntry')}
+                    </Link>
+                  )}
+                  {/* A paper for the cash vouchers (#6814): the print view opens in its own tab, so the list keeps its filters. */}
+                  {isPrintableVoucherType(v.type) && v.journalEntryId && (
+                    <Link to="/o/$slug/vouchers/$id/print" params={{ slug, id: v.id }} target="_blank" rel="noreferrer" className="mt-1 block text-xs text-link hover:underline max-sm:flex max-sm:w-fit">
+                      {t('print.open')}
                     </Link>
                   )}
                 </TableCell>

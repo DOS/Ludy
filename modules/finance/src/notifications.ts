@@ -1,11 +1,19 @@
 // Finance's in-app notifications (#671), written through the kernel's notifyMembers() (packages/kernel/src/notifications.ts):
 // - finance.bank_attention: a bank statement import left lines that need a look (ambiguous ones: the bank's file could
 //   not tell them apart from lines already there; and conflicts, a reference that came back with another date or amount, #2197, named in detail.conflicts). The owners and admins, never the person who imported it.
+// - finance.bank_number_changed: a receiving bank account number was recorded, or the bank of a recorded one replaced (#6816; finance.bank_account_number.set is R3, so a fresh second factor was shown). The owners only, the person who did it
+//   included (a stolen owner session must reach the real owner, and a sole owner has nobody else), and not one a member can turn off. It holds the chart code, the last four digits, the member who did it (a user id, named by the app) and
+//   whether a number was added or only its bank replaced: never the number. The time is the notice's own.
 // - finance.portal_attention: the tax portal's purchase (or, with detail.direction 'sale', sales, #2141) list of a period was read, and the period has invoices the
 //   portal lists and Ludy does not, whose amounts differ, or that were cancelled or replaced on the portal while still in Ludy (#2152); or the list could not be read.
 //   The member who imported it, and the owners and admins.
 // - finance.period_closing: the VAT return of a period is due within PERIOD_CLOSING_DAYS days and the period is not
 //   locked yet. The owners and admins, once per period, from an hourly sweep (sweepPeriodClosing).
+// - finance.tax_deadline: a tax obligation of the calendar other than the VAT return (its own notice is finance.period_closing) is due within TAX_DEADLINE_REMIND_DAYS days and no entity that owes it has marked it
+//   done (#6768). The owners and admins, once per obligation, period and reminder day, from the same hourly sweep, which runs the check once a day and tries the orgs that failed again on its later sweeps (sweepTaxDeadlines). A new obligation of the calendar needs only
+//   its rule row (packages/kernel-contract/src/tax-calendar.ts): the reminder reads the calendar's own list.
+// - finance.household_tax (#6784 slice 2b): the household businesses of the org, from their own command run right after it by the same sweep (household-notifications.ts): a reminder on the same days for a declaration of the household
+//   calendar, and a notice in the month the year's revenue passes the no-tax or the income-method threshold. For the entity, to owners and admins; no name, no amount.
 // - finance.connection_attention: a connection of the books needs a person (#6549, #2524). Today: a bank feed connection that expired (`reason` 'expired'), told from the event
 //   `kernel.channel.expired` that the worker hands to finance's dispatch from its bank feed cleanup (the kernel's own handler of that event tells only ad providers). The owners and admins and the accountants of the entities it feeds (connection-attention.ts: an accountant's copy says to tell the owner or an admin, who alone can connect it again),
 //   once per expiry, with the provider id and a closed reason word only: no name, no account number, no token, no provider text. The notice opens Settings > Connections, where it is connected again.
@@ -19,10 +27,11 @@
 import { sql } from 'kysely';
 import { z } from 'zod';
 import { isEInvoiceProvider } from '@ludy/einvoice';
-import { isBankFeedProviderId, nextVatDeadline, zBankFeedPullOutcome, zId, zLocalDate, type PortalReconciliation, type VatFilingPeriod } from '@ludy/kernel-contract';
+import { isBankFeedProviderId, nextVatDeadline, zBankFeedPullOutcome, zId, zLocalDate, type PortalReconciliation, type TaxDueView, type VatFilingPeriod } from '@ludy/kernel-contract';
 import type { Db } from '@ludy/db';
-import { notifyMembers, outboxEvent, ownersAndAdmins } from '@ludy/kernel';
+import { notifyMembers, orgOwners, outboxEvent, ownersAndAdmins, taxDuesOf } from '@ludy/kernel';
 import { DomainError, defineCommand, type Runtime } from '@ludy/kernel-runtime';
+import { BANK_ACCOUNT_NUMBER_CHANGED_EVENT } from './bank-account-number.ts';
 import { notifyConnectionAttention } from './connection-attention.ts';
 import { isMisaChannelProvider } from './misa-amis-connections.ts';
 import { bankFeedStopClass } from './domain/bank-feed-stop.ts';
@@ -30,7 +39,9 @@ import { bankFeedStopClass } from './domain/bank-feed-stop.ts';
 export const BANK_ATTENTION = 'finance.bank_attention';
 export const PORTAL_ATTENTION = 'finance.portal_attention';
 export const PERIOD_CLOSING = 'finance.period_closing';
+export const TAX_DEADLINE = 'finance.tax_deadline';
 export const CONNECTION_ATTENTION = 'finance.connection_attention';
+export const BANK_NUMBER_CHANGED = 'finance.bank_number_changed';
 
 // The closed reason words of an e-invoice connection's expiry notice: the reason the event carries is the job's own text, so only these two are kept and any other one is the plain word `expired`.
 const EINVOICE_EXPIRY_REASONS = ['credentials_refused', 'owner_left'] as const;
@@ -42,7 +53,7 @@ const misaExpiryReason = (reason: string | undefined): string => ((MISA_EXPIRY_R
 const isEInvoiceChannelProvider = (provider: string): boolean => provider.startsWith('einvoice_') && isEInvoiceProvider(provider.slice('einvoice_'.length));
 
 // The events finance.notification.dispatch handles.
-export const FINANCE_NOTIFYING_EVENTS = ['finance.bank.imported', 'finance.portal_list.recorded', 'finance.bank_feed.stopped'] as const;
+export const FINANCE_NOTIFYING_EVENTS = ['finance.bank.imported', 'finance.portal_list.recorded', 'finance.bank_feed.stopped', BANK_ACCOUNT_NUMBER_CHANGED_EVENT] as const;
 
 // Builds the detail payload for a finance.portal_attention notice, or null when nothing needs a look.
 export function portalAttentionDetail(
@@ -152,6 +163,22 @@ export const notificationDispatch = defineCommand({
         });
         return { sent };
       }
+      case BANK_ACCOUNT_NUMBER_CHANGED_EVENT: {
+        // A receiving number was recorded (#6816): ids, the chart code, the last four digits and a closed word, nothing else. The member who did it is the event's own actor (set by the runtime), not a name in the payload.
+        const e = z.object({ numberId: zId, bankAccount: z.string().max(50), legalEntityId: zId, last4: z.string().regex(/^\d{4}$/), change: z.enum(['new', 'bank']) }).safeParse(event.payload);
+        if (!e.success) return { sent: 0 };
+        const sent = await notifyMembers(ctx, {
+          kind: BANK_NUMBER_CHANGED,
+          users: await orgOwners(ctx),
+          key: `bank_number_changed:${event.id}`,
+          legalEntityId: e.data.legalEntityId,
+          detail: { bankAccount: e.data.bankAccount, last4: e.data.last4, change: e.data.change, ...(event.actor ? { by: event.actor } : {}) },
+          eventId: event.id,
+          // Not `actor`: notifyMembers would leave out the member who did it, and when that is the only owner (or a stolen owner session) nobody would be told. Not mutable: it is a security notice.
+          required: true,
+        });
+        return { sent };
+      }
       case 'kernel.channel.expired': {
         // A bank feed connection (#6549), an e-invoice provider connection (#6557) or a MISA accounting connection (#6694) that expired. The kernel's handler of this event tells ad providers only; this one is
         // reached from the worker, which hands it the event for a bank feed (its cleanup), for an e-invoice provider and for a MISA connection (their own route).
@@ -242,6 +269,11 @@ export const periodClosingRemind = defineCommand({
 });
 
 const ACTOR = { type: 'system' as const, component: 'finance.period_closing' };
+const TAX_ACTOR = { type: 'system' as const, component: 'finance.tax_deadline' };
+// The Vietnam day the tax-deadline pass last ran through all the orgs, and the orgs of that pass that failed: the reminder days are whole days, so one pass a day is enough and the hourly sweep does not repeat it;
+// the next sweeps of the day try only the failed orgs again (each run of the command writes an audit row, so a failing org does not make every org run every hour).
+let taxDeadlinesSweptOn: string | null = null;
+let taxDeadlinesRetry: string[] = [];
 
 // Pages through the active orgs (ludy_finance.period_close_due, worker only) and reminds those whose period is
 // closing. Returns how many notifications it wrote.
@@ -266,9 +298,112 @@ export async function sweepPeriodClosing(deps: { runtime: Runtime; workerDb: Db;
         console.warn(`[period-closing] org ${row.org_id.slice(0, 8)}`, error instanceof DomainError ? error.code : error instanceof Error ? error.message : error);
       }
     }
-    if (rows.length < PERIOD_CLOSING_PAGE) return sent;
+    if (rows.length < PERIOD_CLOSING_PAGE) break;
+    after = rows.at(-1)?.org_id ?? null;
+  }
+  // The tax obligations other than the VAT return (#6768): once a day, after the VAT pass, whichever sweep of the day comes first; later sweeps of the day try the orgs that failed again. A failure of this pass
+  // is logged and never costs the VAT pass its count.
+  try {
+    if (taxDeadlinesSweptOn !== deps.today) {
+      const tax = await sweepTaxDeadlines(deps);
+      sent += tax.sent;
+      taxDeadlinesSweptOn = deps.today;
+      taxDeadlinesRetry = tax.failedOrgs;
+    } else if (taxDeadlinesRetry.length > 0) {
+      const again: string[] = [];
+      for (const orgId of taxDeadlinesRetry) {
+        const done = await remindTaxDeadlinesOf(deps, orgId);
+        sent += done.sent;
+        if (done.failed) again.push(orgId);
+      }
+      taxDeadlinesRetry = again;
+    }
+  } catch (error) {
+    console.warn('[tax-deadline] sweep', error instanceof Error ? error.message : error);
+  }
+  return sent;
+}
+
+// The days before a tax obligation's due date on which its reminder is written (#6768): a week ahead, to have time to prepare, and the day itself. Each day is its own notice, deduplicated by obligation, period and day.
+export const TAX_DEADLINE_REMIND_DAYS = [7, 0] as const;
+
+// The reminders a calendar's open dues call for on `daysLeft`, with no VAT return: the VAT return keeps its own notice (period_closing, which also asks for the lock). A due that is overdue, or further off than the
+// first reminder day, or on a day between two reminder days, calls for none. Pure, so the rule is tested without a database.
+export function taxDeadlineReminders(
+  dues: readonly Pick<TaxDueView, 'obligation' | 'period' | 'dueDate' | 'daysLeft' | 'confirmed'>[],
+): Array<{ obligation: string; period: string; dueDate: string; daysLeft: number; confirmed: boolean }> {
+  return dues
+    .filter((d) => d.obligation !== 'vat_return' && (TAX_DEADLINE_REMIND_DAYS as readonly number[]).includes(d.daysLeft))
+    .map((d) => ({ obligation: d.obligation, period: d.period, dueDate: d.dueDate, daysLeft: d.daysLeft, confirmed: d.confirmed }));
+}
+
+export const taxDeadlineRemind = defineCommand({
+  name: 'finance.tax_deadline.remind',
+  // Today in Vietnam, from the sweep (as for the VAT reminder): a notice, so the worker's clock is good enough.
+  input: z.object({ today: zLocalDate }),
+  risk: 'R1',
+  sideEffect: 'internal',
+  access: 'system',
+  handler: async (ctx, input) => {
+    const org = await ctx.trx.selectFrom('ludy_kernel.tenant').select(['vat_filing_period', 'status']).where('org_id', '=', ctx.orgId).executeTakeFirst();
+    if (org?.status !== 'active') return { sent: 0 };
+    // The calendar's own list of what is still to do (the done marks of every entity that owes it are applied there), as the home screen reads it.
+    const reminders = taxDeadlineReminders(await taxDuesOf(ctx, (org.vat_filing_period as VatFilingPeriod | null) ?? null, input.today));
+    if (reminders.length === 0) return { sent: 0 };
+    const users = await ownersAndAdmins(ctx);
+    let sent = 0;
+    for (const r of reminders) {
+      // The obligation's key, its period and the day only: no name, no amount.
+      sent += await notifyMembers(ctx, {
+        kind: TAX_DEADLINE,
+        users,
+        key: `tax_deadline:${r.obligation}:${r.period}:${r.daysLeft}`,
+        // Whether the calendar's rule is confirmed by the accountant rides along, so the notice can say when it is not (every rule is not yet).
+        detail: { obligation: r.obligation, period: r.period, dueDate: r.dueDate, daysLeft: String(r.daysLeft), confirmed: String(r.confirmed) },
+      });
+    }
+    return { sent };
+  },
+});
+
+// One org's reminder: how many notifications it wrote, and whether it failed (logged, never thrown, so one org cannot stop the others).
+async function remindTaxDeadlinesOf(deps: { runtime: Runtime; today: string }, orgId: string): Promise<{ sent: number; failed: boolean }> {
+  try {
+    // An app that is off for the org (ADR-0053) has nothing to do here.
+    if (!(await deps.runtime.appOn(orgId, 'finance'))) return { sent: 0, failed: false };
+    const done = await deps.runtime.execute<{ sent: number }>('finance.tax_deadline.remind', { today: deps.today }, { actor: TAX_ACTOR, orgId });
+    // The household businesses of the org have their own command (#6784 slice 2b), so a household that cannot be read does not undo the org's own reminders above: they are written and kept, and the org is tried again.
+    let sent = done.sent;
+    let failed = false;
+    try {
+      sent += (await deps.runtime.execute<{ sent: number }>('finance.household_tax.remind', { today: deps.today }, { actor: TAX_ACTOR, orgId })).sent;
+    } catch (error) {
+      console.warn(`[household-tax] org ${orgId.slice(0, 8)}`, error instanceof DomainError ? error.code : error instanceof Error ? error.message : error);
+      failed = true;
+    }
+    return { sent, failed };
+  } catch (error) {
+    console.warn(`[tax-deadline] org ${orgId.slice(0, 8)}`, error instanceof DomainError ? error.code : error instanceof Error ? error.message : error);
+    return { sent: 0, failed: true };
+  }
+}
+
+// Reminds, org by org, those with a tax obligation coming due that is not marked done. Returns how many notifications it wrote and the orgs that failed (the caller tries those again on the next sweeps of
+// the day; the reminders are deduplicated, so a second pass writes nothing twice).
+export async function sweepTaxDeadlines(deps: { runtime: Runtime; workerDb: Db; today: string }): Promise<{ sent: number; failedOrgs: string[] }> {
+  let after: string | null = null;
+  let sent = 0;
+  const failedOrgs: string[] = [];
+  for (;;) {
+    const { rows }: { rows: Array<{ org_id: string }> } = await sql<{ org_id: string }>`SELECT org_id FROM ludy_finance.period_close_due(${after}::uuid, ${PERIOD_CLOSING_PAGE}::int)`.execute(deps.workerDb);
+    for (const row of rows) {
+      const done = await remindTaxDeadlinesOf(deps, row.org_id);
+      sent += done.sent;
+      if (done.failed) failedOrgs.push(row.org_id);
+    }
+    if (rows.length < PERIOD_CLOSING_PAGE) return { sent, failedOrgs };
     after = rows.at(-1)?.org_id ?? null;
   }
 }
 
-export const financeNotificationCommands = [notificationDispatch, periodClosingRemind];
+export const financeNotificationCommands = [notificationDispatch, periodClosingRemind, taxDeadlineRemind];

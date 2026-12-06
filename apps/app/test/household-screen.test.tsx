@@ -44,7 +44,8 @@ const s1a: HouseholdS1a = {
 // The attribute, not the class text (the button's classes mention `disabled:`).
 const DOWNLOAD_DISABLED = /<button[^>]*data-testid="household-cnkd-download"[^>]*\sdisabled=""|<button[^>]*\sdisabled=""[^>]*data-testid="household-cnkd-download"/;
 const cnkd = (over: Partial<HouseholdCnkd> = {}): HouseholdCnkd => ({
-  period: { year: 2026, quarter: 4, from: '2026-10-01', to: '2026-12-31' },
+  // A quarter that has ended (Q3 of 2026): the Excel is offered for it; the quarter still running has its own tests below (#3217).
+  period: { year: 2026, quarter: 3, from: '2026-07-01', to: '2026-09-30' },
   household: { name: 'Hộ kinh doanh Nguyễn Văn A', taxCode: null, representativeName: 'Nguyễn Văn A' },
   form: { form: '01/CNKD', version: '2026.1', name: 'Tờ khai 01/CNKD', status: 'commentary' },
   revenue: '1600000',
@@ -52,8 +53,8 @@ const cnkd = (over: Partial<HouseholdCnkd> = {}): HouseholdCnkd => ({
   unassigned: '0',
   totals: { revenue: '1600000', vat: '16000', pit: '8000', tax: '24000' },
   vatCut: { answer: 'no', percent: '20.0000', applied: false, lines: [], total: null, ifEligible: null },
-  yearToDate: { year: 2026, revenueToDate: '1500000', revenueBefore: '0', threshold: { amount: '1000000000', effectiveFrom: '2026-01-01', status: 'confirmed' }, crossed: false, deductionTrade: null, deductionNeeded: false, deductionShort: false, payable: { vatBefore: '0', vatCut: '0', vat: '0', pitBefore: '0', pitCut: '0', pit: '0' }, pitCut: null },
-  withheld: { total: '4200', settlements: [{ id: '00000000-0000-4000-8000-0000000000a1', platform: 'shopee', periodStart: '2026-10-01', periodEnd: '2026-10-15', taxWithheld: '4200' }] },
+  yearToDate: { year: 2026, revenueToDate: '1500000', revenueBefore: '0', threshold: { amount: '1000000000', effectiveFrom: '2026-01-01', status: 'confirmed' }, crossed: false, deductionTrade: null, deductionAllocation: [], deductionMode: null, deductionNeeded: false, deductionShort: false, payable: { vatBefore: '0', vatCut: '0', vat: '0', pitBefore: '0', pitCut: '0', pit: '0' }, pitCut: null },
+  withheld: { total: '4200', settlements: [{ id: '00000000-0000-4000-8000-0000000000a1', platform: 'shopee', periodStart: '2026-07-01', periodEnd: '2026-07-15', taxWithheld: '4200' }] },
   exempt: '0',
   due: '19800',
   overpaid: '0',
@@ -195,6 +196,27 @@ describe('the household books screen (#2517)', () => {
       expect(html).not.toMatch(DOWNLOAD_DISABLED);
     });
 
+    it('keeps the running figures of a quarter that has not ended as a preview, says from which day the file opens and holds the download back (#3217)', () => {
+      // 2099 never ends on any day the tests run, so the quarter is still running.
+      const running = cnkd({ period: { year: 2099, quarter: 3, from: '2099-07-01', to: '2099-09-30' } });
+      const en = page('owner', { profile: percentage(), cnkd: running }, 'en');
+      expect(en).toContain('data-testid="household-cnkd-open"');
+      expect(en).toContain('This quarter has not ended, so these are running figures and not final. The 01/CNKD file is available from');
+      // The day after the last day (1 October 2099), in the screen's own date format.
+      expect(en).toMatch(/available from[^<]*2099/);
+      // The preview stays: the figures and the totals are on screen, and the download waits, tied to the note.
+      expect(en).toContain('data-testid="household-cnkd-tax"');
+      expect(en).toMatch(DOWNLOAD_DISABLED);
+      expect(en).toContain('aria-describedby="household-cnkd-open-note"');
+      expect(en).toContain('id="household-cnkd-open-note"');
+      const vi = page('owner', { profile: percentage(), cnkd: running }, 'vi');
+      expect(vi).toContain('Quý này chưa kết thúc nên đây là số liệu đang chạy, chưa phải số cuối.');
+      // An ended quarter has no such note, and the download is offered.
+      const ended = page('owner', { profile: percentage(), cnkd: cnkd() }, 'en');
+      expect(ended).not.toContain('household-cnkd-open');
+      expect(ended).not.toMatch(DOWNLOAD_DISABLED);
+    });
+
     it('asks a household with several trades for the split and holds the totals back while revenue has no trade', () => {
       const html = page('owner', {
         profile: percentage(['goods', 'services']),
@@ -302,16 +324,36 @@ describe('the yearly threshold on the 01/CNKD screen (#3710 slice 3)', () => {
     expect(payableHtml).not.toContain('data-testid="household-cnkd-exempt"');
   });
 
-  it('asks for the deduction trade and, from the second quarter, the revenue before the quarter by trade', () => {
+  it('shows per-trade deduction allocation with optimal default pre-selected, Ly note, and revenue before the quarter (#6783)', () => {
     const html = page('owner', {
       profile: percentage(['goods', 'services']),
-      cnkd: cnkd({ yearToDate: { ...base, revenueToDate: '1200000000', revenueBefore: '1100000000', crossed: true, deductionNeeded: true, deductionShort: false, payable: null } }),
+      cnkd: cnkd({
+        yearToDate: {
+          ...base,
+          revenueToDate: '1300000000',
+          revenueBefore: '1100000000',
+          crossed: true,
+          deductionTrade: null,
+          deductionAllocation: [
+            { trade: 'services', amount: '700000000' },
+            { trade: 'goods', amount: '300000000' },
+          ],
+          deductionMode: 'default',
+          deductionNeeded: false,
+          deductionShort: false,
+          payable: { vatBefore: '41000000', vatCut: '0', vat: '41000000', pitBefore: '1500000', pitCut: '450000', pit: '1050000' },
+        },
+      }),
     });
     expect(html).toContain('data-testid="household-cnkd-ytd-deduction"');
-    expect(html).toContain('value="services"');
+    expect(html).toContain('data-testid="household-cnkd-ytd-deduction-input-services"');
+    expect(html).toContain('data-testid="household-cnkd-ytd-deduction-input-goods"');
+    expect(html).toContain('data-testid="household-cnkd-ytd-deduction-summary"');
+    expect(html).toContain('data-testid="household-cnkd-ytd-ly-note"');
     expect(html).toContain('data-testid="household-cnkd-split-before"');
+    expect(text(html)).toContain('Optimal default');
     expect(text(html)).toContain('had ₫1,100,000,000 of revenue');
-    expect(html).not.toContain('household-cnkd-ytd-pit"');
+    expect(html).toContain('household-cnkd-ytd-pit"');
   });
 
   it('shows "Not worked out yet" and not a zero when the amount due is not known', () => {

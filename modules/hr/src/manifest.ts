@@ -48,6 +48,20 @@ export const hrManifest = defineModule({
       ),
       // Office attendance QR secret hashes per legal entity (#4447 Stage 5C): SHA-256 secret hashes, owner/admin only.
       attendance_qr_config: columns(['org_id', 'id', 'legal_entity_id', 'active', 'created_by', 'created_at', 'updated_at'], { qr_secret_hash: 'sensitive' }),
+      // Monthly BHXH C12 Excel/CSV reconciliation against Ludy payroll (#6741 Stage 13B): counts, decimal totals, and anonymized discrepancy rows only; owner/admin only.
+      bhxh_c12_reconcile: columns(
+        ['org_id', 'id', 'legal_entity_id', 'period_month', 'payroll_run_id', 'file_sha256', 'total_c12_rows', 'matched_count', 'base_mismatch_count', 'missing_on_ludy_count', 'missing_on_c12_count', 'status', 'reconciled_by', 'confirmed_at', 'created_at', 'updated_at'],
+        {
+          source_filename: 'pii',
+          c12_total_wage: 'sensitive',
+          c12_total_employee_contrib: 'sensitive',
+          c12_total_employer_contrib: 'sensitive',
+          ludy_total_wage: 'sensitive',
+          ludy_total_employee_contrib: 'sensitive',
+          ludy_total_employer_contrib: 'sensitive',
+          discrepancies_json: 'sensitive',
+        },
+      ),
       // Post-trip expense reimbursement line items (#5420 Stage 8A): `amount` stays `internal` in the global bare-column map (`audit-facts.test.ts`), omitted from `ctx.audit` so employee figures never enter WORM `audit_event`.
       business_trip_expense: columns(
         ['org_id', 'id', 'legal_entity_id', 'trip_request_id', 'employee_id', 'department_id', 'category', 'expense_on', 'amount', 'receipt_mime_type', 'receipt_size_bytes', 'receipt_sha256', 'ocr_suggested', 'status', 'settlement_mode', 'settlement_month', 'payroll_run_id', 'finance_proposal_id', 'reviewed_by', 'reviewed_at', 'created_by', 'created_at', 'updated_at'],
@@ -614,6 +628,7 @@ export const hrManifest = defineModule({
     { type: 'hr.attendance_import_batch', table: 'attendance_import_batch', legalEntityScoped: true, audit: 'command' },
     { type: 'hr.attendance_log', table: 'attendance_log', legalEntityScoped: true, audit: 'command' },
     { type: 'hr.attendance_qr_config', table: 'attendance_qr_config', legalEntityScoped: true, audit: 'command' },
+    { type: 'hr.bhxh_c12_reconcile', table: 'bhxh_c12_reconcile', legalEntityScoped: true, audit: 'command' },
     // Employee business trip requests and post-trip expense reimbursements (#4527 Stage 6B, #5420 Stage 8A).
     { type: 'hr.business_trip_expense', table: 'business_trip_expense', legalEntityScoped: true, audit: 'command' },
     { type: 'hr.business_trip_request', table: 'business_trip_request', legalEntityScoped: true, audit: 'command' },

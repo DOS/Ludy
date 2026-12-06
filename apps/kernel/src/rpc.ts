@@ -111,6 +111,7 @@ import {
 } from './meeting-portal-update-ai.ts';
 import { minutesLink, postMinutesFromClick, saveMinutesChannel, type MinutesChatDeps } from './meeting-chat.ts';
 import { saveMeetingSummaryAsNote } from './notes-meeting-summary.ts';
+import { saveMeetingActionItemsAsTodos } from './notes-meeting-todos.ts';
 import { explainPayrollDiff, explainPayslip, explainSelfPayslip, flagMonth, prepareMonth, type PayrollAi, type PayrollExplainAi, type PayrollReads, type SelfPayrollExplainReads } from './payroll-coworker-ai.ts';
 import { checkLaborReadiness, type LaborCheckAi, type LaborCheckPorts } from './labor-coworker-ai.ts';
 import { generateRecruitingBrief, type RecruitingBriefAi, type RecruitingBriefPorts } from './recruiting-coworker-ai.ts';
@@ -136,6 +137,11 @@ import {
   summarizePayslipDelivery,
   type HrPayslipDeliveryPorts,
 } from './hr-payslip-delivery-ai.ts';
+import {
+  hrC12Ai,
+  summarizeBhxhC12Reconciliation,
+  type HrC12Ports,
+} from './hr-c12-ai.ts';
 import {
   generateCandidateEmailDraft,
   hrCandidateEmailAi,
@@ -224,6 +230,7 @@ import type {
   HrRaiseImpactSource,
   HrRecognitionDisciplineAiSource,
   HrApprovalTriageAiSource,
+  HrC12AiSource,
   HrPitFinalizationAiSource,
   HrRecruitingBriefSnapshot,
   HrSalaryAdvanceAiSource,
@@ -1002,6 +1009,12 @@ export function createRpcHandler(
       : null,
     suggestionBudget(),
   );
+  const c12Ai = hrC12Ai(
+    conversationReader?.hrC12ReconcileSummary
+      ? { hrC12ReconcileSummary: conversationReader.hrC12ReconcileSummary.bind(conversationReader) }
+      : null,
+    suggestionBudget(),
+  );
   const salaryAdvanceAi = hrSalaryAdvanceAi(
     conversationReader?.hrSalaryAdvanceSummary
       ? { hrSalaryAdvanceSummary: conversationReader.hrSalaryAdvanceSummary.bind(conversationReader) }
@@ -1465,6 +1478,11 @@ export function createRpcHandler(
     read: (input) => runtime.query<HrPayslipDeliveryAiSource>('hr.payslip.email.ai_source', input, { actor, orgId }),
     isAiStopped: async () => (await runtime.query<{ aiStopped: boolean }>('hr.addendum.ai_status', {}, { actor, orgId })).aiStopped,
     record: (input) => runtime.execute('hr.payslip.email.ai_audit', input, { actor, orgId }),
+  });
+  const hrC12Ports = (orgId: string, actor: UserActor): HrC12Ports => ({
+    read: (input) => runtime.query<HrC12AiSource>('hr.declaration.c12.ai_source', input, { actor, orgId }),
+    isAiStopped: async () => (await runtime.query<{ aiStopped: boolean }>('hr.addendum.ai_status', {}, { actor, orgId })).aiStopped,
+    record: (input) => runtime.execute('hr.declaration.c12.ai_audit', input, { actor, orgId }),
   });
   const hrContractRenewalPorts = (orgId: string, actor: UserActor): HrContractRenewalPorts => ({
     read: (input) => runtime.query<HrContractRenewalCheckSource>('hr.contract.renewal_check.read', input, { actor, orgId }),
@@ -2550,6 +2568,27 @@ export function createRpcHandler(
         laborCheck: os.hr.payroll.laborCheck.handler(({ context, input }) =>
           inHr(context, (orgId, actor) => checkLaborReadiness(laborCheckAi, laborCheckPorts(orgId, actor), orgId, actor.userId, input)),
         ),
+        c12: {
+          preview: os.hr.payroll.c12.preview.handler(hrQuery('hr.declaration.c12.preview')),
+          save: os.hr.payroll.c12.save.handler(hrCommand('hr.declaration.c12.save')),
+          confirm: os.hr.payroll.c12.confirm.handler(hrCommand('hr.declaration.c12.confirm')),
+          archive: os.hr.payroll.c12.archive.handler(hrCommand('hr.declaration.c12.archive')),
+          list: os.hr.payroll.c12.list.handler(hrQuery('hr.declaration.c12.list')),
+          summary: os.hr.payroll.c12.summary.handler(({ context, input }) =>
+            inHr(context, (orgId, actor) =>
+              summarizeBhxhC12Reconciliation(
+                c12Ai,
+                hrC12Ports(orgId, actor),
+                runtime,
+                orgId,
+                actor,
+                input,
+                aiMeter ? aiMeter(actor) : 'runtime',
+                aiPrice ? { price: aiPrice } : undefined,
+              ),
+            ),
+          ),
+        },
         employments: { add: os.hr.payroll.employments.add.handler(hrCommand('hr.payroll.employment.add')) },
         dependents: {
           add: os.hr.payroll.dependents.add.handler(hrCommand('hr.payroll.dependent.add')),
@@ -2910,6 +2949,7 @@ export function createRpcHandler(
       fromMeetingSummary: os.notes.fromMeetingSummary.handler(({ context, input }) =>
         inNotes(context, (orgId, actor) => saveMeetingSummaryAsNote(runtime, orgId, actor, input)),
       ),
+      meetingHandoffState: os.notes.meetingHandoffState.handler(notesQuery('notes.meeting_handoff.state')),
       update: os.notes.update.handler(notesCommand('notes.note.update')),
       versions: os.notes.versions.handler(notesQuery('notes.note.versions')),
       restoreVersion: os.notes.restoreVersion.handler(notesCommand('notes.note.restore_version')),
@@ -2973,6 +3013,9 @@ export function createRpcHandler(
         create: os.notes.todos.create.handler(notesCommand('notes.todo.create')),
         quickCapture: os.notes.todos.quickCapture.handler(notesCommand('notes.todo.quick_capture')),
         acceptSuggestions: os.notes.todos.acceptSuggestions.handler(notesCommand('notes.todo.accept_suggestions')),
+        fromMeetingActionItem: os.notes.todos.fromMeetingActionItem.handler(({ context, input }) =>
+          inNotes(context, (orgId, actor) => saveMeetingActionItemsAsTodos(runtime, orgId, actor, input)),
+        ),
         update: os.notes.todos.update.handler(notesCommand('notes.todo.update')),
         complete: os.notes.todos.complete.handler(notesCommand('notes.todo.complete')),
         reopen: os.notes.todos.reopen.handler(notesCommand('notes.todo.reopen')),
@@ -5126,6 +5169,9 @@ export function createRpcHandler(
       customers: os.parties.customers.handler(({ context, input }) =>
         inFinance(context, (orgId, actor) => runtime.query('finance.customers.list', input, { actor, orgId })),
       ),
+      balanceConfirmation: os.parties.balanceConfirmation.handler(({ context, input }) =>
+        inFinance(context, (orgId, actor) => runtime.execute('finance.party.balance_confirmation', input, { actor, orgId })),
+      ),
       timeline: os.parties.timeline.handler(({ context, input }) => inOrg(context, (orgId, actor) => runtime.query('kernel.party.timeline', input, { actor, orgId }))),
       create: os.parties.create.handler(({ context, input }) => inOrg(context, (orgId, actor) => runtime.execute('kernel.party.create', input, { actor, orgId }))),
       update: os.parties.update.handler(({ context, input }) => inOrg(context, (orgId, actor) => runtime.execute('kernel.party.update', input, { actor, orgId }))),
@@ -5430,6 +5476,10 @@ export function createRpcHandler(
       list: os.vouchers.list.handler(({ context, input }) =>
         inFinance(context, (orgId, actor) => runtime.query('finance.vouchers.list', input, { actor, orgId })),
       ),
+      // One posted voucher for its print view (#6814).
+      get: os.vouchers.get.handler(({ context, input }) =>
+        inFinance(context, (orgId, actor) => runtime.query('finance.voucher.get', input, { actor, orgId })),
+      ),
       openForeignInvoices: os.vouchers.openForeignInvoices.handler(({ context, input }) =>
         inFinance(context, (orgId, actor) => runtime.query('finance.vouchers.open_foreign_invoices', input, { actor, orgId })),
       ),
@@ -5642,9 +5692,13 @@ export function createRpcHandler(
         }),
       ),
     },
+    financeReceivableReview: {
+      get: os.financeReceivableReview.get.handler(({ context, input }) => inFinance(context, (orgId, actor) => runtime.query('finance.receivable.review', input, { actor, orgId }))),
+    },
     financeCitEstimate: {
       get: os.financeCitEstimate.get.handler(({ context, input }) => inFinance(context, (orgId, actor) => runtime.query<FinanceCitEstimate>('finance.cit.estimate', input, { actor, orgId }))),
       // The text is asked of the model outside any transaction, from the figures the worksheet read in the member's own one (their legal entities only); the model is told the worksheet's own result and nothing else.
+      setYearInput: os.financeCitEstimate.setYearInput.handler(({ context, input }) => inFinance(context, (orgId, actor) => runtime.execute('finance.cit.year_input.set', input, { actor, orgId }))),
       explain: os.financeCitEstimate.explain.handler(({ context, input }) =>
         inFinance(context, async (orgId, actor) => {
           const { lang, ...ask } = input;
@@ -5707,7 +5761,11 @@ export function createRpcHandler(
       rules: os.household.rules.handler(({ context, input }) => inFinance(context, (orgId, actor) => runtime.query('finance.household.rules', input ?? {}, { actor, orgId }))),
       s1a: os.household.s1a.handler(({ context, input }) => inFinance(context, (orgId, actor) => runtime.query('finance.household.s1a', input, { actor, orgId }))),
       cnkd: os.household.cnkd.handler(({ context, input }) => inFinance(context, (orgId, actor) => runtime.query('finance.household.cnkd', input, { actor, orgId }))),
+      taxCalendar: os.household.taxCalendar.handler(({ context, input }) => inFinance(context, (orgId, actor) => runtime.query('finance.household.tax_calendar', input, { actor, orgId }))),
       qtt: os.household.qtt.handler(({ context, input }) => inFinance(context, (orgId, actor) => runtime.query('finance.household.qtt', input, { actor, orgId }))),
+      qttExpenseOverride: os.household.qttExpenseOverride.handler(({ context, input }) =>
+        inFinance(context, (orgId, actor) => runtime.execute('finance.household.qtt_expense_override', input, { actor, orgId })),
+      ),
       // The plain-words explanation is asked of the model outside any transaction, from the worksheet result read in the member's own transaction (zero PII).
       qttExplain: os.household.qttExplain.handler(({ context, input }) =>
         inFinance(context, async (orgId, actor) => {
@@ -6423,6 +6481,12 @@ export function createRpcHandler(
       period: os.vat.period.handler(({ context, input }) =>
         inFinance(context, (orgId, actor) => runtime.query('finance.vat.period', input, { actor, orgId })),
       ),
+      ledgerTie: os.vat.ledgerTie.handler(({ context, input }) =>
+        inFinance(context, (orgId, actor) => runtime.query('finance.vat.ledger_tie', input, { actor, orgId })),
+      ),
+      offsetCheck: os.vat.offsetCheck.handler(({ context, input }) =>
+        inFinance(context, (orgId, actor) => runtime.query('finance.vat.offset_check', input, { actor, orgId })),
+      ),
       // The sentence is asked of the model outside any transaction, from the lists the working read in the member's own one (their legal entities only).
       explain: os.vat.explain.handler(({ context, input }) =>
         inFinance(context, async (orgId, actor) => {
@@ -6528,6 +6592,9 @@ export function createRpcHandler(
       unregistered: os.fixedAssets.unregistered.handler(({ context, input }) =>
         inFinance(context, (orgId, actor) => runtime.query('finance.fixed_assets.unregistered', input ?? {}, { actor, orgId })),
       ),
+      openingCheck: os.fixedAssets.openingCheck.handler(({ context, input }) =>
+        inFinance(context, (orgId, actor) => runtime.query('finance.fixed_assets.opening_check', input ?? {}, { actor, orgId })),
+      ),
       create: os.fixedAssets.create.handler(({ context, input }) =>
         inFinance(context, (orgId, actor) => {
           const { idempotencyKey, ...rest } = input;
@@ -6626,6 +6693,9 @@ export function createRpcHandler(
       ),
       internalTransferMatches: os.bank.internalTransferMatches.handler(({ context, input }) =>
         inFinance(context, (orgId, actor) => runtime.query('finance.bank.internal_transfer_matches', input, { actor, orgId })),
+      ),
+      balanceCheck: os.bank.balanceCheck.handler(({ context, input }) =>
+        inFinance(context, (orgId, actor) => runtime.query('finance.bank.balance_check', input, { actor, orgId })),
       ),
       // The candidates are read again here in the owner's or admin's own transaction, so the facts the model is told come from the books and the line, never from the caller.
       payrollExplain: os.bank.payrollExplain.handler(({ context, input }) =>

@@ -35,6 +35,8 @@ export const financeManifest = defineModule({
       channel_settlement_line: columns(['org_id', 'id', 'legal_entity_id', 'settlement_id', 'order_id', 'line_key', 'sales', 'seller_discount', 'commission', 'service_fee', 'payment_fee', 'shipping', 'tax_withheld', 'refund', 'other', 'net', 'source_row', 'adjustment', 'created_at']),
       chart: columns(['regime', 'version', 'name']),
       chart_account: columns(['regime', 'version', 'code', 'name', 'parent_code']),
+      // What a person told Ludy about an entity and tax year for the CIT estimate (#6774): numbers, dates and a flag, no names or free text.
+      cit_year_input: columns(['org_id', 'id', 'legal_entity_id', 'tax_year', 'founded_on', 'filed_revenue', 'expected_revenue', 'related_company', 'updated_by', 'created_at', 'updated_at']),
       collection_setting: columns(['org_id', 'id', 'terms_days', 'weekly_item', 'stock_lead_days', 'set_by', 'created_at', 'updated_at']),
       customer_collection: columns(['org_id', 'id', 'party_id', 'terms_days', 'paused_until', 'set_by', 'created_at', 'updated_at']),
       depreciation_line: columns(['org_id', 'id', 'asset_id', 'month', 'amount', 'entry_id', 'created_at', 'legal_entity_id']),
@@ -49,6 +51,8 @@ export const financeManifest = defineModule({
       household_form_version: columns(['book', 'version', 'effective_from', 'name', 'pit_methods', 'source', 'status']),
       household_income_rate: columns(['revenue_over', 'effective_from', 'percent', 'source', 'status']),
       household_profile: columns(['org_id', 'id', 'legal_entity_id', 'effective_from', 'tax_group', 'pit_method', 'trades', 'einvoice_registered', 'vat_cut_eligible', 'created_by', 'created_at'], { representative_name: 'pii' }),
+      // Per-line human confirm/override decisions on flagged non-deductible expenses in 02/CNKD-TNCN-QTT (#6782).
+      household_qtt_expense_override: columns(['org_id', 'id', 'legal_entity_id', 'tax_year', 'entry_id', 'line_no', 'decision', 'decided_by', 'decided_at', 'created_at'], { note: 'pii' }),
       household_return_form_version: columns(['form', 'version', 'effective_from', 'name', 'pit_methods', 'source', 'status']),
       household_tax_reduction: columns(['kind', 'effective_from', 'cut_percent', 'revenue_ceiling', 'source', 'status']),
       household_threshold: columns(['code', 'effective_from', 'amount', 'source', 'status']),
