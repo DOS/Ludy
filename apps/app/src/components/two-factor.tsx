@@ -100,10 +100,9 @@ function OauthMfaAction({
 
   if (autoRedirect && !loopBlocked && !failed) {
     return (
-      <div className="flex items-center gap-3 text-sm text-muted-foreground" role="status" aria-live="polite">
-        <Spinner />
-        <span>{t('oauthRedirecting', { provider: provider ?? t('oauthProviderFallback') })}</span>
-      </div>
+      <p className="text-sm text-muted-foreground" role="status" aria-live="polite">
+        {t('oauthRedirecting', { provider: provider ?? t('oauthProviderFallback') })}
+      </p>
     );
   }
 
