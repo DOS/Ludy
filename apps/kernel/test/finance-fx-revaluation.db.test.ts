@@ -52,7 +52,7 @@ suite('the year-end revaluation worksheet of foreign-currency balances (#6896)',
     rt.query<FxRevaluation>('finance.fx.revaluation', { asOf: '2026-12-31', ...over }, { actor: asUser(o.owner), orgId: o.orgId });
 
   // A balanced entry written by the database owner (the triggers fire as for any writer), with its lines; a line may name a party (131 and 331 lines do).
-  async function entry(o: Org, date: string, lines: Array<{ account: string; debit?: number; credit?: number; party?: string }>, over: { document?: string; reverses?: string; revision?: number } = {}): Promise<string> {
+  async function entry(o: Org, date: string, lines: Array<{ account: string; debit?: number; credit?: number; party?: string }>, over: { document?: string; reverses?: string; revision?: number; voids?: string } = {}): Promise<string> {
     return admin(async (a) => {
       await a.query('BEGIN');
       try {
@@ -65,6 +65,10 @@ suite('the year-end revaluation worksheet of foreign-currency balances (#6896)',
         let no = 1;
         for (const l of lines) {
           await a.query('INSERT INTO ludy_finance.journal_line (org_id, entry_id, line_no, account_code, debit, credit, party_id) VALUES ($1, $2, $3, $4, $5, $6, $7)', [o.orgId, id, no++, l.account, l.debit ?? 0, l.credit ?? 0, l.party ?? null]);
+        }
+        // Reversing a purchase document's entry must void that document in the same transaction (the database refuses it otherwise).
+        if (over.voids) {
+          await a.query("INSERT INTO ludy_finance.purchase_document_void (org_id, document_id, reversal_entry_id, reason) VALUES ($1, $2, $3, 'Hủy hóa đơn thử')", [o.orgId, over.voids, id]);
         }
         await a.query('COMMIT');
         return id;
@@ -185,7 +189,7 @@ suite('the year-end revaluation worksheet of foreign-currency balances (#6896)',
       expect((await worksheet(o)).rows.map((r) => r.documentId)).toEqual([sale.documentId, purchase.documentId]);
       expect((await worksheet(o, { asOf: '2027-01-31' })).rows.map((r) => r.documentId)).toEqual([sale.documentId, purchase.documentId, late.documentId]);
       // The purchase is voided on 2027-01-05: still open at the year end, gone at the end of January.
-      await entry(o, '2027-01-05', [{ account: '6422', credit: purchase.book }, { account: '331', debit: purchase.book, party: purchase.party }], { reverses: purchase.entryId });
+      await entry(o, '2027-01-05', [{ account: '6422', credit: purchase.book }, { account: '331', debit: purchase.book, party: purchase.party }], { reverses: purchase.entryId, voids: purchase.documentId });
       expect((await worksheet(o)).rows.map((r) => r.documentId)).toContain(purchase.documentId);
       expect((await worksheet(o, { asOf: '2027-01-31' })).rows.map((r) => r.documentId)).toEqual([sale.documentId, late.documentId]);
     });
@@ -195,7 +199,7 @@ suite('the year-end revaluation worksheet of foreign-currency balances (#6896)',
     const o = await newOrg();
     const inv = await invoice(o, { direction: 'purchase', number: '301', date: '2026-11-10', currency: 'USD', rate: 24000, foreign: 100 });
     // Revision 1 is reversed on 2027-01-15 and revision 2 is posted the same day (the posting path posts revision n + 1 once revision n is reversed).
-    await entry(o, '2027-01-15', [{ account: '6422', credit: inv.book }, { account: '331', debit: inv.book, party: inv.party }], { reverses: inv.entryId });
+    await entry(o, '2027-01-15', [{ account: '6422', credit: inv.book }, { account: '331', debit: inv.book, party: inv.party }], { reverses: inv.entryId, voids: inv.documentId });
     await entry(o, '2027-01-15', [{ account: '6422', debit: inv.book }, { account: '331', credit: inv.book, party: inv.party }], { document: inv.documentId, revision: 2 });
     expect((await worksheet(o)).rows.map((r) => r.documentId)).toEqual([inv.documentId]);
     expect((await worksheet(o, { asOf: '2027-01-31' })).rows.map((r) => r.documentId)).toEqual([inv.documentId]);
