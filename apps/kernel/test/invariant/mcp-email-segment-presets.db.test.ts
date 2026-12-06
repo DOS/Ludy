@@ -234,7 +234,8 @@ suite('Email preset behaviour segments and internal CRM read port (#6824)', () =
       );
     }
 
-    // Seed 2 booked contacts in orgA (below minimum) + 1 old booking (120 days ago, excluded at 90 days).
+    // Seed 2 booked contacts in orgA (1 confirmed with calendar_event_id + 1 pending, both below minimum)
+    // plus 1 old confirmed booking (120 days ago, excluded at 90 days).
     const eventTypeA = (
       await sqlAdmin<{ id: string }>(
         `INSERT INTO ludy_crm.event_type (org_id, slug, title, duration_min, host_user_id, created_by)
@@ -250,11 +251,27 @@ suite('Email preset behaviour segments and internal CRM read port (#6824)', () =
         consentBasis: 'in_person',
       });
       bookedPartyIdsA.push(contact.partyId);
-      await sqlAdmin(
-        `INSERT INTO ludy_crm.booking (org_id, event_type_id, starts_at, ends_at, status, party_id, time_zone, created_at)
-         VALUES ($1, $2, now() + interval '2 days', now() + interval '2 days 30 minutes', 'confirmed', $3, 'Asia/Ho_Chi_Minh', now() - interval '2 days')`,
-        [orgA, eventTypeA, contact.partyId],
-      );
+      if (i === 0) {
+        const calEventId = (
+          await sqlAdmin<{ id: string }>(
+            `INSERT INTO ludy_kernel.calendar_event (org_id, user_id, starts_at, ends_at, time_zone, title, created_by)
+             VALUES ($1, $2, now() + interval '2 days', now() + interval '2 days 30 minutes', 'Asia/Ho_Chi_Minh', 'Lich tu van 0', $2)
+             RETURNING id`,
+            [orgA, users.owner],
+          )
+        ).rows[0]!.id;
+        await sqlAdmin(
+          `INSERT INTO ludy_crm.booking (org_id, event_type_id, starts_at, ends_at, status, calendar_event_id, party_id, time_zone, created_at)
+           VALUES ($1, $2, now() + interval '2 days', now() + interval '2 days 30 minutes', 'confirmed', $3, $4, 'Asia/Ho_Chi_Minh', now() - interval '2 days')`,
+          [orgA, eventTypeA, calEventId, contact.partyId],
+        );
+      } else {
+        await sqlAdmin(
+          `INSERT INTO ludy_crm.booking (org_id, event_type_id, starts_at, ends_at, status, party_id, time_zone, created_at)
+           VALUES ($1, $2, now() + interval '3 days', now() + interval '3 days 30 minutes', 'pending', $3, 'Asia/Ho_Chi_Minh', now() - interval '2 days')`,
+          [orgA, eventTypeA, contact.partyId],
+        );
+      }
     }
     const oldBooked = await exec<{ id: string; partyId: string }>(orgA, 'owner', 'email.contact.create', {
       email: `booked-old-${CANARY.toLowerCase()}@example.test`,
@@ -262,10 +279,18 @@ suite('Email preset behaviour segments and internal CRM read port (#6824)', () =
       topicIds: [topicA.id],
       consentBasis: 'in_person',
     });
+    const oldCalEventId = (
+      await sqlAdmin<{ id: string }>(
+        `INSERT INTO ludy_kernel.calendar_event (org_id, user_id, starts_at, ends_at, time_zone, title, created_by)
+         VALUES ($1, $2, now() - interval '120 days', now() - interval '119 days', 'Asia/Ho_Chi_Minh', 'Lich cu', $2)
+         RETURNING id`,
+        [orgA, users.owner],
+      )
+    ).rows[0]!.id;
     await sqlAdmin(
-      `INSERT INTO ludy_crm.booking (org_id, event_type_id, starts_at, ends_at, status, party_id, time_zone, created_at)
-       VALUES ($1, $2, now() - interval '120 days', now() - interval '119 days', 'confirmed', $3, 'Asia/Ho_Chi_Minh', now() - interval '120 days')`,
-      [orgA, eventTypeA, oldBooked.partyId],
+      `INSERT INTO ludy_crm.booking (org_id, event_type_id, starts_at, ends_at, status, calendar_event_id, party_id, time_zone, created_at)
+       VALUES ($1, $2, now() - interval '120 days', now() - interval '119 days', 'confirmed', $3, $4, 'Asia/Ho_Chi_Minh', now() - interval '120 days')`,
+      [orgA, eventTypeA, oldCalEventId, oldBooked.partyId],
     );
 
     // Seed 12 bought contacts in orgB to prove cross-org isolation.

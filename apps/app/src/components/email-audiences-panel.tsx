@@ -43,6 +43,7 @@ export function EmailAudiencesPanel({ topics }: { topics: readonly EmailTopic[] 
   const [contactSearch, setContactSearch] = useState('');
   const [selectedContactIds, setSelectedContactIds] = useState<string[]>([]);
   const [localError, setLocalError] = useState<string | null>(null);
+  const [behaviourDaysError, setBehaviourDaysError] = useState<string | null>(null);
 
   const selectAudience = (nextId: string | null) => {
     setSelectedId(nextId);
@@ -82,6 +83,7 @@ export function EmailAudiencesPanel({ topics }: { topics: readonly EmailTopic[] 
         setFilterBehaviourPreset('');
         setFilterBehaviourDays(String(EMAIL_BEHAVIOUR_DEFAULT_DAYS));
         setLocalError(null);
+        setBehaviourDaysError(null);
         selectAudience(created.id);
         refreshAudiences();
         toast(t('createdToast'));
@@ -123,6 +125,7 @@ export function EmailAudiencesPanel({ topics }: { topics: readonly EmailTopic[] 
     const trimmed = name.trim();
     if (!trimmed) {
       setLocalError(t('nameNeeded'));
+      setBehaviourDaysError(null);
       return;
     }
     const parsedDays = Number(filterBehaviourDays);
@@ -131,7 +134,8 @@ export function EmailAudiencesPanel({ topics }: { topics: readonly EmailTopic[] 
       filterBehaviourPreset &&
       (!Number.isInteger(parsedDays) || parsedDays < EMAIL_BEHAVIOUR_MIN_DAYS || parsedDays > EMAIL_BEHAVIOUR_MAX_DAYS)
     ) {
-      setLocalError(
+      setLocalError(null);
+      setBehaviourDaysError(
         t('behaviourDaysInvalid', {
           min: String(EMAIL_BEHAVIOUR_MIN_DAYS),
           max: String(EMAIL_BEHAVIOUR_MAX_DAYS),
@@ -140,6 +144,7 @@ export function EmailAudiencesPanel({ topics }: { topics: readonly EmailTopic[] 
       return;
     }
     setLocalError(null);
+    setBehaviourDaysError(null);
     createMutation.mutate({
       kind,
       name: trimmed,
@@ -295,7 +300,7 @@ export function EmailAudiencesPanel({ topics }: { topics: readonly EmailTopic[] 
                   )}
                 </Field>
                 {filterBehaviourPreset && (
-                  <Field label={t('filterBehaviourDays')} id="email-segment-behaviour-days">
+                  <Field label={t('filterBehaviourDays')} id="email-segment-behaviour-days" error={behaviourDaysError ?? undefined}>
                     {(control) => (
                       <Input
                         {...control}
@@ -305,7 +310,10 @@ export function EmailAudiencesPanel({ topics }: { topics: readonly EmailTopic[] 
                         max={EMAIL_BEHAVIOUR_MAX_DAYS}
                         className="min-h-11"
                         value={filterBehaviourDays}
-                        onChange={(e) => setFilterBehaviourDays(e.target.value)}
+                        onChange={(e) => {
+                          setFilterBehaviourDays(e.target.value);
+                          setBehaviourDaysError(null);
+                        }}
                       />
                     )}
                   </Field>

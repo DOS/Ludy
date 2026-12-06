@@ -25,7 +25,8 @@ export const crmSegmentBehaviourParties = defineQuery({
       throw new DomainError('FORBIDDEN', 403, 'Chỉ khách MCP của công ty mới dùng được truy vấn này');
     }
 
-    const cutoff = new Date(ctx.now.getTime() - input.withinDays * MS_PER_DAY);
+    const now = new Date();
+    const cutoff = new Date(now.getTime() - input.withinDays * MS_PER_DAY);
     let rows: Array<{ party_id: string }> = [];
 
     if (input.preset === 'bought') {

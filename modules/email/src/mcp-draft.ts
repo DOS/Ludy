@@ -83,6 +83,17 @@ export const mcpEmailCampaignDraftSave = defineCommand({
       ? { type: 'email.audience', id: input.audienceId }
       : { type: 'email.segment_preset', id: input.behaviourPreset ?? 'unknown' },
   handler: async (ctx, input): Promise<EmailCampaign> => {
+    const activeTopic = await ctx.trx
+      .selectFrom('ludy_email.topic')
+      .select('id')
+      .where('org_id', '=', ctx.orgId)
+      .where('id', '=', input.topicId)
+      .where('archived_at', 'is', null)
+      .executeTakeFirst();
+    if (!activeTopic) {
+      throw new DomainError('TOPIC_NOT_FOUND', 404, 'Không tìm thấy chủ đề tiếp thị đang hoạt động này');
+    }
+
     let resolvedAudienceId = input.audienceId;
     if (input.behaviourPreset) {
       const segments = (await ctx.trx
