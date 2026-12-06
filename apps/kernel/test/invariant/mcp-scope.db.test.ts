@@ -194,8 +194,11 @@ const SOCIAL_READS: readonly string[] = [
   'social.mcp.brand_context:ludy.read',
 ];
 
-// Graduated into REACHABLE in #6441 step 1; pinned in test/invariant/mcp-email-reads.db.test.ts.
-const EMAIL_READS: readonly string[] = [];
+// The Email preset behaviour segments read for Uy (#6824, owner decision 2026-12-06), step 0 of the two-step landing: this list lets the name in before its query exists, so the base copy of this test does not
+// reject it in the next PR (it lets a name in and does not require it). `email.mcp.segment_presets` (`ludy_email_segment_presets`): counts only for the three built-in CRM behaviour presets (`bought`, `quoted`,
+// `booked`) over the last N days, masking any preset below the minimum segment size so a tiny segment cannot identify a person; never returns member lists, party ids, names or email addresses. Its projection pins
+// land under test/invariant/ with Step 1 and graduate this name into REACHABLE.
+const EMAIL_READS: readonly string[] = ['email.mcp.segment_presets:ludy.read'];
 
 // Step 0 of #6825 (owner decision 2026-12-06, Engage PO popup): pre-register `ads.mcp.attribution` so step 1 can register the
 // Meta ad attribution report read (cost per conversation and per won deal by campaign, decimal strings, company grant of an owner
@@ -205,8 +208,10 @@ const ADS_READS: readonly string[] = ['ads.mcp.attribution:ludy.read'];
 
 // Graduated into REACHABLE in #6625 step 1.
 
-// Graduated into REACHABLE in #6707 step 1; pinned in test/invariant/mcp-sales-orders.db.test.ts.
-const CRM_READS: readonly string[] = [];
+// The internal CRM behaviour read port for Email preset segments (#6824, owner decision 2026-12-06), step 0 of the two-step landing: `crm.segment.behaviour_parties` returns only deduplicated org-scoped party ids
+// matching `bought`, `quoted` or `booked` within the last N days, with no names, emails, phones, notes or amounts. Not exposed as an MCP tool; carries `ludy.read` solely so `email.mcp.audiences` and
+// `email.mcp.segment_presets` can call it via `ctx.query` under a company grant. Graduates into REACHABLE with Step 1.
+const CRM_READS: readonly string[] = ['crm.segment.behaviour_parties:ludy.read'];
 
 // The commands an MCP grant may run under the Social draft scope (#3227, step 3, owner decision 2026-11-14: one new write scope and one command, "create a draft post for a person to review"). Exactly these,
 // with exactly this scope: another command that carries `mcp`, or one of these with another scope, fails, and so does its absence.
