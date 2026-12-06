@@ -293,10 +293,12 @@ suite('household business profile and rules (#2517)', () => {
     const rules = await query<HouseholdRules>(o, 'finance.household.rules', { date: '2026-06-30' }, o.viewer);
     // The expense groups, the catering rate and the digital content rate are still `commentary`, so the answer still says so.
     expect(rules.commentary).toBe(true);
-    expect(rules.thresholds.map((t) => t.code).sort()).toEqual(['income_method_revenue', 'no_tax_revenue']);
+    expect(rules.thresholds.map((t) => t.code).sort()).toEqual(['einvoice_mandatory_revenue', 'income_method_revenue', 'no_tax_revenue']);
     expect(rules.thresholds.find((t) => t.code === 'no_tax_revenue')).toMatchObject({ amount: '1000000000.0000', status: 'confirmed', effectiveFrom: '2026-01-01' });
-    // The e-invoice threshold starts on 2026-07-01.
-    expect((await query<HouseholdRules>(o, 'finance.household.rules', { date: '2026-07-01' })).thresholds.map((t) => t.code)).toContain('einvoice_mandatory_revenue');
+    // The e-invoice threshold is effective from 2026-01-01 under Decree 68 Art. 8.5 as amended by Decree 141 (#6785).
+    const einvoiceThreshold = rules.thresholds.find((t) => t.code === 'einvoice_mandatory_revenue');
+    expect(einvoiceThreshold).toMatchObject({ amount: '1000000000.0000', status: 'confirmed', effectiveFrom: '2026-01-01' });
+    expect(einvoiceThreshold?.source).toContain('Decree 68/2026/ND-CP Art. 8.5 as amended by Decree 141/2026/ND-CP');
     expect(rules.tradeRates.map((r) => [r.trade, r.vatPercent, r.pitPercent])).toEqual(
       expect.arrayContaining([
         ['goods', '1.0000', '0.5000'],
