@@ -35,7 +35,9 @@ export interface StockMoveWrite {
   quantity: string;
   source:
     | { type: 'document_line'; documentId: string; lineNo: number }
-    | { type: 'manual' }
+    | { type: 'manual'; opening?: false }
+    // Opening stock on hand when the books begin (#6762): carries its opening value, no ledger entry.
+    | { type: 'manual'; opening: true; amount: string }
     | { type: 'reversal'; reversesMoveId: string }
     // A shipment (out) or a return (in) of a marketplace order line (#2515), each once per line.
     // `attempt` is the line's live attempt (#2633): unassigning a line moves it to the next one.
@@ -130,9 +132,10 @@ export async function writeStockMove(ctx: CommandContext, move: StockMoveWrite):
       count_line_id: move.source.type === 'count' ? move.source.countLineId : null,
       crm_order_id: move.source.type === 'crm_order_line' ? move.source.orderId : null,
       crm_order_line_no: move.source.type === 'crm_order_line' ? move.source.lineNo : null,
-      amount: move.source.type === 'count' ? move.source.amount : null,
+      amount: move.source.type === 'count' ? move.source.amount : move.source.type === 'manual' && move.source.opening ? move.source.amount : null,
       reverses_move_id: move.source.type === 'reversal' ? move.source.reversesMoveId : null,
       return_of_move_id: move.source.type === 'sale_return' ? move.source.returnOfMoveId : null,
+      is_opening: move.source.type === 'manual' && move.source.opening === true,
       created_by: userId,
     })
     .returning('id')
@@ -293,7 +296,7 @@ export const stockMoveReverse = defineCommand({
   handler: async (ctx, input): Promise<{ id: string }> => {
     const move = await ctx.trx
       .selectFrom('ludy_finance.stock_move')
-      .select(['id', 'item_id', 'quantity', 'source_type', 'return_of_move_id'])
+      .select(['id', 'item_id', 'quantity', 'source_type', 'return_of_move_id', 'is_opening'])
       .where('org_id', '=', ctx.orgId)
       .where('id', '=', input.moveId)
       .executeTakeFirst();
@@ -301,6 +304,7 @@ export const stockMoveReverse = defineCommand({
     // The undo of a return and the cascade that undoes the returns of a sale take the sale's lock first, so each sees what the other committed.
     await lockSaleReturns(ctx, move.return_of_move_id ?? move.id);
     if (move.source_type === 'reversal') throw new DomainError('STOCK_MOVE_IS_REVERSAL', 409, 'Đây đã là một phát sinh đảo, không đảo thêm được');
+    if (move.is_opening) throw new DomainError('STOCK_MOVE_OPENING', 409, 'Phát sinh tồn đầu kỳ không đảo được');
     // The stock an order line moved follows the line's own shipment and a person's "goods back" answer (#4355); reversing it alone would leave the line shipped with nothing to move again.
     if (move.source_type === 'count') throw new DomainError('STOCK_MOVE_COUNT', 409, 'Phát sinh này là điều chỉnh của một lần kiểm kê nên không đảo được; hãy kiểm kê lại');
     if (move.source_type === 'order_line') throw new DomainError('STOCK_MOVE_ORDER_LINE', 409, 'Phát sinh này đến từ đơn hàng sàn nên không đảo riêng được; hãy bỏ gán dòng đơn hàng đó, hoặc, nếu hàng đã về, xác nhận "hàng đã về" ở việc cần làm để nhập lại kho');
@@ -454,7 +458,7 @@ export const stockMoveList = defineQuery({
     await loadItem(ctx, input.itemId);
     const rows = await ctx.trx
       .selectFrom('ludy_finance.stock_move as m')
-      .select(['m.id', 'm.item_id', 'm.legal_entity_id', 'm.move_date', 'm.quantity', 'm.source_type', 'm.document_id', 'm.line_no', 'm.reverses_move_id', 'm.return_of_move_id'])
+      .select(['m.id', 'm.item_id', 'm.legal_entity_id', 'm.move_date', 'm.quantity', 'm.source_type', 'm.document_id', 'm.line_no', 'm.reverses_move_id', 'm.return_of_move_id', 'm.is_opening'])
       .select((eb) => eb.exists(eb.selectFrom('ludy_finance.stock_move as r').select('r.id').whereRef('r.org_id', '=', 'm.org_id').whereRef('r.reverses_move_id', '=', 'm.id')).as('reversed'))
       // What the live returns (not undone) of this move already took back; only a sale move has any.
       .select(
@@ -480,6 +484,7 @@ export const stockMoveList = defineQuery({
       reversed: Boolean(r.reversed),
       returnOfMoveId: r.return_of_move_id,
       returnable: !r.reversed && isSaleOut({ source: r.source_type, quantity: r.quantity }) ? returnableQuantity(r.quantity, r.returned) : '0',
+      isOpening: r.is_opening,
     }));
   },
 });

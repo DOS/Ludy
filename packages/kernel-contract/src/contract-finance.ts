@@ -154,6 +154,10 @@ import {
   zStockMove,
   zStockMoveReturn,
   zStockMoveReverse,
+  zStockOpeningCheck,
+  zStockOpeningCheckInput,
+  zStockOpeningRecordInput,
+  zStockOpeningRecordResult,
   zStockPeriod,
   zStockPeriodsInput,
   zStockReorderAsk,
@@ -836,6 +840,12 @@ export const financeContractParts = {
       create: oc.input(zStockCountCreate).output(z.object({ id: zId })),
       cancel: oc.input(zStockCountIdInput).output(z.object({ id: zId })),
       confirmEmpty: oc.input(zStockCountIdInput).output(z.object({ id: zId })),
+    },
+    // Opening stock on hand when the books begin (#6762): check compares opening stock value per stock account against the active opening balance entry (non-blocking);
+    // record (owners and admins; R2, audited, idempotent) writes manual opening stock moves with zero journal entries, allowed once per entity before any other stock move for those items.
+    opening: {
+      check: oc.input(zStockOpeningCheckInput.optional()).output(zStockOpeningCheck),
+      record: oc.input(zStockOpeningRecordInput.extend({ idempotencyKey: zId })).output(zStockOpeningRecordResult),
     },
   },
   accountRules: {

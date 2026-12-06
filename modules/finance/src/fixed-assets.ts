@@ -36,11 +36,12 @@ import { DomainError, defineCommand, defineQuery, type QueryContext } from '@lud
 import { money } from '@ludy/l10n-vn';
 import { stampBooks } from './books-stamp.ts';
 import { assertUsableAccounts } from './accounts.ts';
-import { booksOn, lockBooks, type BooksOn } from './books.ts';
-import { addMonths, lastMonth, monthAmount, monthsBetween, remainingValue } from './domain/depreciation.ts';
+import { booksOn, dayAfter, lockBooks, type BooksOn } from './books.ts';
+import { addMonths, firstScheduledMonth, lastMonth, monthAmount, monthsBetween, remainingValue } from './domain/depreciation.ts';
 import { journalVoucherTitle, journalVoucherTotal } from './domain/journal-voucher.ts';
 import { canonical } from './domain/money.ts';
 import { postJournalVoucher } from './journal-voucher.ts';
+import { openingEntryDate } from './opening-balance.ts';
 import { resolveLegalEntity } from './legal-entity.ts';
 import { dateLabel, periodLockedThrough } from './period-lock.ts';
 import { chartChangeRefused } from './purchase-regime.ts';
@@ -77,6 +78,9 @@ interface AssetRow {
   // The books its accounts were checked under when it was registered.
   regime: string;
   chart_version: string;
+  // What the opening entry carried for it (#6763): the accumulated depreciation and the months of use it covers, 0 and 0 for an asset bought after the books began.
+  brought_forward_amount: string;
+  brought_forward_months: number;
 }
 
 // The register of one legal entity (#1280), or every entity the caller sees when none is named (a lookup by id).
@@ -100,12 +104,54 @@ function assetRows(ctx: QueryContext, legalEntityId?: string) {
       'legal_entity_id',
       'regime',
       'chart_version',
+      'brought_forward_amount',
+      'brought_forward_months',
     ])
     .where('org_id', '=', ctx.orgId);
   return legalEntityId === undefined ? rows : rows.where('legal_entity_id', '=', legalEntityId);
 }
 
-const scheduled = (a: AssetRow) => ({ cost: a.cost, startMonth: a.start_month, months: a.months, endedMonth: a.ended_month });
+const scheduled = (a: AssetRow) => ({
+  cost: a.cost,
+  startMonth: a.start_month,
+  months: a.months,
+  endedMonth: a.ended_month,
+  broughtForwardAmount: a.brought_forward_amount,
+  broughtForwardMonths: a.brought_forward_months,
+});
+
+// What the opening entry carries for an asset registered with it (#6763), checked against the books. The months of use must run exactly to the books' start: a month that is neither brought forward nor postable
+// (an entry dated on or before the opening entry is refused) would hold the month-close and year-end depreciation items open for ever, and a month counted twice would be depreciated twice. The first month Ludy
+// posts is the one whose last day is after the opening date, the month of the day after it. Fixed assets only: a prepaid cost is registered at what is left (cost and months left), as 242 carries it.
+async function checkBroughtForward(ctx: QueryContext, legalEntityId: string, input: { cost: string; startMonth: string; months: number }, bf: { amount: string; months: number }, fixed: boolean): Promise<void> {
+  if (!fixed) {
+    throw new DomainError('ASSET_BROUGHT_FORWARD', 422, 'Chi phí trả trước ghi theo phần còn lại (giá trị còn lại và số tháng còn lại); không có khấu hao lũy kế mang sang');
+  }
+  // An amount above 0 (the database holds both fields or neither): a zero would reach its CHECK as an unmapped error.
+  if (!money(bf.amount).greaterThan(0) || bf.months > input.months || money(bf.amount).greaterThan(money(input.cost))) {
+    throw new DomainError('ASSET_BROUGHT_FORWARD', 422, 'Số tháng đã dùng không được quá số tháng khấu hao, khấu hao lũy kế phải lớn hơn 0 và không được quá nguyên giá');
+  }
+  // Fully used exactly when fully depreciated: otherwise the schedule would be left with months and nothing to spread, or an amount and no month to carry it.
+  if ((bf.months === input.months) !== money(bf.amount).equals(money(input.cost))) {
+    throw new DomainError('ASSET_BROUGHT_FORWARD', 422, 'Khấu hao lũy kế chỉ bằng nguyên giá khi tài sản đã dùng hết số tháng khấu hao');
+  }
+  const asOf = await openingEntryDate(ctx, legalEntityId);
+  if (asOf === null) {
+    throw new DomainError('ASSET_NO_OPENING', 422, 'Hãy ghi số dư đầu kỳ trước: tài sản mang sang chỉ đăng ký được sau khi bút toán số dư đầu kỳ đã ghi (khấu hao lũy kế mang sang là số trong bút toán đó, tài khoản 214)');
+  }
+  const firstMonth = firstDay(monthOf(dayAfter(asOf)));
+  const expected = monthsBetween(firstDay(input.startMonth), firstMonth);
+  if (expected !== bf.months) {
+    throw new DomainError(
+      'ASSET_BROUGHT_FORWARD_MONTHS',
+      422,
+      expected < 1
+        ? `Tài sản bắt đầu từ tháng ${monthLabel(input.startMonth)}, không trước tháng đầu tiên của sổ (${monthLabel(monthOf(firstMonth))}), nên không có khấu hao mang sang; hãy ghi như tài sản mua sau ngày bắt đầu sổ`
+        : `Số tháng đã dùng phải chạy đúng đến ngày bắt đầu sổ: từ tháng ${monthLabel(input.startMonth)} đến hết tháng ${monthLabel(monthOf(addMonths(firstMonth, -1)))} là ${expected} tháng`,
+      { expectedMonths: expected, firstMonth: monthOf(firstMonth) },
+    );
+  }
+}
 
 export const createFixedAsset = defineCommand({
   name: 'finance.fixed_asset.create',
@@ -135,6 +181,10 @@ export const createFixedAsset = defineCommand({
     await assertUsableAccounts(ctx, [input.assetAccount, input.expenseAccount, ...(accumulated ? [accumulated] : [])], { legalEntityId, date: firstDay(input.startMonth) });
     // The books those accounts were checked under are kept with the entry: depreciation judges a later month against them, whatever books are added afterwards.
     const registeredUnder = await booksOn(ctx, legalEntityId, firstDay(input.startMonth));
+    const broughtForward = input.broughtForward ?? null;
+    // A purchase line is an asset bought in the books' own time, so it has nothing carried in with the opening balances.
+    if (broughtForward && input.source) throw new DomainError('ASSET_BROUGHT_FORWARD', 422, 'Tài sản nhập từ dòng hóa đơn mua vào không có khấu hao mang sang từ số dư đầu kỳ');
+    if (broughtForward) await checkBroughtForward(ctx, legalEntityId, input, broughtForward, fixed);
     const source = input.source ?? null;
     if (source) {
       // A live purchase of the org and entity whose line was posted to this asset account, for this cost.
@@ -172,6 +222,8 @@ export const createFixedAsset = defineCommand({
         source_line_no: source?.lineNo ?? null,
         regime: registeredUnder.regime,
         chart_version: registeredUnder.version,
+        brought_forward_amount: broughtForward?.amount ?? '0',
+        brought_forward_months: broughtForward?.months ?? 0,
         created_by: ctx.actor.type === 'user' ? ctx.actor.userId : null,
       })
       .returning('id')
@@ -180,7 +232,14 @@ export const createFixedAsset = defineCommand({
         if (error?.code === '23505') throw new DomainError('ASSET_EXISTS', 409, 'Dòng hóa đơn này đã có trong sổ tài sản');
         throw error;
       });
-    ctx.audit({ asset_id: row.id, kind: input.kind, cost: input.cost, months: input.months, legal_entity_id: legalEntityId });
+    ctx.audit({
+      asset_id: row.id,
+      kind: input.kind,
+      cost: input.cost,
+      months: input.months,
+      ...(broughtForward ? { brought_forward_amount: broughtForward.amount, brought_forward_months: broughtForward.months } : {}),
+      legal_entity_id: legalEntityId,
+    });
     await ctx.activity('finance.fixed_asset', row.id, 'fixed_asset.created', `Ghi sổ tài sản: ${input.name}`);
     return { assetId: row.id };
   },
@@ -193,13 +252,15 @@ async function disposalVoucherRequest(ctx: QueryContext, asset: AssetRow, ended:
   if (asset.kind !== 'fixed_asset' || asset.accumulated_account === null) {
     throw new DomainError('ASSET_NOT_DISPOSABLE', 422, 'Chỉ tài sản cố định mới có bút toán thanh lý; chi phí trả trước chỉ dừng phân bổ');
   }
+  // The months the schedule counts, less those the opening entry already carries (#6763): Ludy posts only the rest.
   const due = Math.min(monthsBetween(asset.start_month, ended) + 1, asset.months);
-  if (postedMonths < due) {
+  const dueHere = Math.max(0, due - asset.brought_forward_months);
+  if (postedMonths < dueHere) {
     throw new DomainError(
       'ASSET_DEPRECIATION_OPEN',
       409,
       `Hãy ghi khấu hao đến hết tháng ${monthLabel(monthOf(addMonths(asset.start_month, due - 1)))} trước khi ghi thanh lý, hoặc chọn tháng dừng sớm hơn`,
-      { postedMonths, dueMonths: due },
+      { postedMonths, dueMonths: dueHere },
     );
   }
   // As the monthly depreciation does: an account the two circulars use for different things (211, ...) is not posted under the other chart than the one the asset was registered under; the accountant decides what it becomes.
@@ -215,7 +276,9 @@ async function disposalVoucherRequest(ctx: QueryContext, asset: AssetRow, ended:
     );
   }
   // Never more than the cost: a reversed month's depreciation line stays in the register (follow-up #6715), and a total above the cost would leave the voucher unbalanced.
-  const accumulated = money(postedTotal).greaterThan(money(asset.cost)) ? canonical(money(asset.cost)) : canonical(money(postedTotal));
+  // What 214 holds for the asset: the amount the opening entry carried plus what Ludy posted.
+  const carried = money(postedTotal).plus(money(asset.brought_forward_amount));
+  const accumulated = carried.greaterThan(money(asset.cost)) ? canonical(money(asset.cost)) : canonical(carried);
   const remaining = remainingValue(asset.cost, [accumulated]);
   const label = disposal === 'disposed' ? 'Thanh lý' : 'Xóa sổ';
   const memo = `${label} ${asset.name}`.slice(0, 300);
@@ -241,6 +304,15 @@ export const endFixedAsset = defineCommand({
     const ended = firstDay(input.month);
     if (monthsBetween(asset.start_month, ended) < -1) {
       throw new DomainError('ASSET_END_BEFORE_START', 422, `Tháng dừng phải từ tháng trước tháng bắt đầu ${monthLabel(monthOf(asset.start_month))}`);
+    }
+    // An asset carried in with the opening balances cannot be stopped inside the months the opening entry already carries (#6763): its disposal voucher is dated the last day of the month it still counts, which
+    // must be after the opening date.
+    if (asset.brought_forward_months > 0 && ended < firstScheduledMonth(scheduled(asset))) {
+      throw new DomainError(
+        'ASSET_END_BEFORE_BOOKS',
+        422,
+        `Tài sản mang sang từ số dư đầu kỳ chỉ dừng được từ tháng ${monthLabel(monthOf(firstScheduledMonth(scheduled(asset))))}, tháng đầu tiên sau ngày bắt đầu sổ`,
+      );
     }
     // A month already posted still counts: the schedule cannot end before it.
     const posted = await ctx.trx
@@ -301,12 +373,13 @@ export const fixedAssetsQuery = defineQuery({
         expenseAccount: a.expense_account,
         startMonth: monthOf(a.start_month),
         months: a.months,
+        broughtForward: a.brought_forward_months > 0 ? { amount: canonical(money(a.brought_forward_amount)), months: a.brought_forward_months } : null,
         lastMonth: monthOf(lastMonth(scheduled(a))),
         ended: a.ended_month && a.end_reason ? { month: monthOf(a.ended_month), reason: a.end_reason } : null,
         source: a.source_document_id && a.source_line_no !== null ? { documentId: a.source_document_id, lineNo: a.source_line_no } : null,
         posted: total,
         postedMonths: p ? Number(p.months) : 0,
-        remaining: remainingValue(a.cost, [total]),
+        remaining: remainingValue(a.cost, [a.brought_forward_amount, total]),
         lastPostedMonth: p?.last ? monthOf(p.last) : null,
       };
     });

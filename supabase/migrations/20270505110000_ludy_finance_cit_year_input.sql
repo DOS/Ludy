@@ -14,7 +14,7 @@
 -- The entity of a row is the org's default unless the writer names one (trigger b_legal_entity with legal_entity_fill; the entity never changes after the insert), and le_scope narrows reads and writes to the entities
 -- the caller may see, as on every finance table (#1280). Tenant roles read and insert, and update the editable columns only (a column grant: never org_id, id, the entity, the year or the creation date). The agent
 -- write guard that apply_tenant_rls installs refuses a write of an agent context. Rows go with the org: ludy_kernel.org_purge is restated with the table added in the next file,
--- 20270504190100_ludy_kernel_org_purge_cit_year_input.sql (a ludy_kernel change).
+-- 20270505120000_ludy_kernel_org_purge_cit_year_input.sql (a ludy_kernel change).
 SET LOCAL lock_timeout = '2s';
 
 -- ---------------------------------------------------------------------------

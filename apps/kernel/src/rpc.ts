@@ -6350,6 +6350,15 @@ export function createRpcHandler(
         cancel: os.stock.counts.cancel.handler(({ context, input }) => inFinance(context, (orgId, actor) => runtime.execute('finance.stock_count.cancel', input, { actor, orgId }))),
         confirmEmpty: os.stock.counts.confirmEmpty.handler(({ context, input }) => inFinance(context, (orgId, actor) => runtime.execute('finance.stock_count.confirm_empty', input, { actor, orgId }))),
       },
+      opening: {
+        check: os.stock.opening.check.handler(({ context, input }) => inFinance(context, (orgId, actor) => runtime.query('finance.stock.opening.check', input ?? {}, { actor, orgId }))),
+        record: os.stock.opening.record.handler(({ context, input }) =>
+          inFinance(context, (orgId, actor) => {
+            const { idempotencyKey, ...rest } = input;
+            return runtime.execute('finance.stock.opening.record', rest, { actor, orgId, idempotencyKey });
+          }),
+        ),
+      },
     },
     accountRules: {
       list: os.accountRules.list.handler(({ context, input }) =>
