@@ -55,6 +55,18 @@ export function cashAccountChoices(accounts: readonly ChartAccount[], type: Vouc
   return accounts.filter((a) => a.active && a.code.startsWith(root));
 }
 
+// What a new voucher starts from when it is copied from a posted one (#6882), or started from a staff advance to settle (#6916).
+export interface VoucherCopyStart {
+  type: VoucherType;
+  cashAccount: string;
+  partyId: string;
+  personName: string;
+  description: string;
+  lines: Array<{ account: string; amount: string }>;
+  // Words that replace the sentence saying the form was copied from an earlier voucher, when the form is not a copy (a staff advance to settle, #6916).
+  note?: string;
+}
+
 // The part of a posted voucher a new one can start from (#6882): its counter lines, read from the voucher's own journal entry (finance.journal.get, the read the print view uses). The cash or bank line is the account the
 // voucher moves; every other line sits on the opposite side and adds up to the amount. A foreign-currency settlement is never copied (an invoice cannot be settled twice) and neither is an entry that does not reduce to
 // one cash line and counter lines on one side (it needs a person's hand). A voucher made from a bank statement line copies as a plain one: the copy names no line, so it never settles one twice. Line notes are not in the

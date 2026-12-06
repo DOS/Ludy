@@ -666,4 +666,95 @@ suite('opening balances from Excel (#320)', () => {
     // A year start further on is not touched by it.
     expect(await start('2027-01-01')).toBeNull();
   });
+
+  it('posts repeated 131/331 invoice rows as one journal line per party plus opening_invoice rows, and rolls back on invalid invoice date (#6905)', async () => {
+    const entity = await newEntity('Pháp nhân hóa đơn đầu kỳ');
+    const invRow = (
+      accountCode: string,
+      debit: string,
+      credit: string,
+      opts: { partyTaxCode?: string; partyName?: string; invoiceNumber?: string; issueDate?: string; dueDate?: string },
+    ) => ({
+      ...row(accountCode, debit, credit),
+      ...opts,
+    });
+
+    // Invalid invoice date (after openingDate): refused cleanly, writes neither entry nor opening_invoice rows.
+    const badInput = {
+      asOf: '2025-12-31',
+      legalEntityId: entity,
+      rows: [
+        invRow('131', '10000000', '', { partyTaxCode: '0101234564', partyName: 'Công ty Khách A', invoiceNumber: 'HD-BAD', issueDate: '2026-01-02' }),
+        row('411', '', '10000000'),
+      ],
+    };
+    expect(await post(owner, badInput)).toMatchObject({ status: 422, body: { code: 'OPENING_BALANCE_INVALID' } });
+    const badEntries = await admin((c) => c.query<{ n: number }>('SELECT count(*)::int AS n FROM ludy_finance.journal_entry WHERE org_id = $1 AND legal_entity_id = $2', [org.orgId, entity]));
+    const badInvoices = await admin((c) => c.query<{ n: number }>('SELECT count(*)::int AS n FROM ludy_finance.opening_invoice WHERE org_id = $1 AND legal_entity_id = $2', [org.orgId, entity]));
+    expect(badEntries.rows[0]?.n).toBe(0);
+    expect(badInvoices.rows[0]?.n).toBe(0);
+
+    // Valid import: Customer A has 2 invoices on 131, Supplier B has 2 invoices on 331, balanced with 411.
+    const validInput = {
+      asOf: '2025-12-31',
+      legalEntityId: entity,
+      rows: [
+        invRow('131', '10000000', '', { partyTaxCode: '0101234564', partyName: 'Công ty Khách A', invoiceNumber: 'HD-001', issueDate: '15/11/2025', dueDate: '15/12/2025' }),
+        invRow('131', '20000000', '', { partyTaxCode: '0101234564', partyName: 'Công ty Khách A', invoiceNumber: 'HD-002', issueDate: '2025-12-20' }),
+        invRow('331', '', '7000000', { partyTaxCode: '0312345670', partyName: 'NCC B', invoiceNumber: 'NCC-01', issueDate: '2025-10-01', dueDate: '2025-11-01' }),
+        invRow('331', '', '8000000', { partyTaxCode: '0312345670', partyName: 'NCC B', invoiceNumber: 'NCC-02', issueDate: '2025-12-10' }),
+        row('411', '', '15000000'),
+      ],
+    };
+    const preview = await rpc('openingBalance/preview', await tokenFor(owner), validInput);
+    expect(preview.status).toBe(200);
+    expect(preview.body).toMatchObject({ ok: true, lines: 3, invoices: 4, totals: { debit: '30000000', credit: '30000000', difference: '0' } });
+
+    const posted = await post(owner, validInput);
+    expect(posted).toMatchObject({ status: 200, body: { journalEntryId: expect.any(String), lines: 3, invoices: 4 } });
+
+    // One journal line per party/account on the ledger.
+    const journalLines = await admin(
+      async (c) =>
+        (
+          await c.query<{ line_no: number; account_code: string; debit: string; credit: string; party_id: string | null }>(
+            'SELECT line_no, account_code, debit::text, credit::text, party_id FROM ludy_finance.journal_line WHERE org_id = $1 AND entry_id = $2 ORDER BY line_no',
+            [org.orgId, posted.body.journalEntryId],
+          )
+        ).rows,
+    );
+    expect(journalLines.map((l) => [l.line_no, l.account_code, l.debit, l.credit, Boolean(l.party_id)])).toEqual([
+      [1, '131', '30000000.0000', '0.0000', true],
+      [2, '331', '0.0000', '15000000.0000', true],
+      [3, '411', '0.0000', '15000000.0000', false],
+    ]);
+
+    // Readable through finance.opening_invoice.list with exact amounts and dates.
+    const listed = await rpc('openingInvoice/list', await tokenFor(member), { legalEntityId: entity });
+    expect(listed.status).toBe(200);
+    expect(listed.body.openingEntry).toEqual({ id: posted.body.journalEntryId, entryDate: '2025-12-31' });
+    expect(listed.body.lines).toHaveLength(2);
+    expect(listed.body.lines[0]).toMatchObject({
+      accountCode: '131',
+      side: 'receivable',
+      amount: '30000000',
+      invoicedAmount: '30000000',
+      remainingAmount: '0',
+      invoices: [
+        { invoiceNumber: 'HD-001', issueDate: '2025-11-15', dueDate: '2025-12-15', amount: '10000000' },
+        { invoiceNumber: 'HD-002', issueDate: '2025-12-20', dueDate: null, amount: '20000000' },
+      ],
+    });
+    expect(listed.body.lines[1]).toMatchObject({
+      accountCode: '331',
+      side: 'payable',
+      amount: '15000000',
+      invoicedAmount: '15000000',
+      remainingAmount: '0',
+      invoices: [
+        { invoiceNumber: 'NCC-01', issueDate: '2025-10-01', dueDate: '2025-11-01', amount: '7000000' },
+        { invoiceNumber: 'NCC-02', issueDate: '2025-12-10', dueDate: null, amount: '8000000' },
+      ],
+    });
+  });
 });

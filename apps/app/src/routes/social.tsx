@@ -429,6 +429,82 @@ function ReportLine({ slug }: { slug: string }) {
   );
 }
 
+// Clean Hootsuite-style onboarding card when 0 channels & 0 posts exist (#6957): one clear CTA, zero empty tabs or filters.
+function SocialOnboardingCard({ slug, canConnect, showMemberNote }: { slug: string; canConnect: boolean; showMemberNote: boolean }) {
+  const t = useTranslations('social');
+  const steps = [
+    {
+      title: t('onboarding.stepComposeTitle'),
+      hint: t('onboarding.stepComposeHint'),
+      icon: (
+        <svg aria-hidden="true" viewBox="0 0 16 16" className="size-4 text-primary" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round">
+          <path d="M11.5 2.5l2 2L5.5 12.5l-3 .5.5-3 8.5-7.5z" />
+        </svg>
+      ),
+    },
+    {
+      title: t('onboarding.stepScheduleTitle'),
+      hint: t('onboarding.stepScheduleHint'),
+      icon: (
+        <svg aria-hidden="true" viewBox="0 0 16 16" className="size-4 text-primary" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round">
+          <rect x="2" y="3" width="12" height="11" rx="2" />
+          <path d="M5 1.5v3M11 1.5v3M2 7h12" />
+        </svg>
+      ),
+    },
+    {
+      title: t('onboarding.stepPublishTitle'),
+      hint: t('onboarding.stepPublishHint'),
+      icon: (
+        <svg aria-hidden="true" viewBox="0 0 16 16" className="size-4 text-primary" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round">
+          <path d="M14 2L7 9M14 2l-4 12-3-5-5-3 12-4z" />
+        </svg>
+      ),
+    },
+  ];
+  const checkIcon = (
+    <svg aria-hidden="true" viewBox="0 0 16 16" className="size-4 shrink-0 text-primary" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round">
+      <circle cx="8" cy="8" r="6" />
+      <path d="M5.5 8l1.75 1.75L10.75 6.25" />
+    </svg>
+  );
+  return (
+    <Card className="block space-y-6 p-6 sm:p-8" data-testid="social-onboarding-card">
+      <div className="max-w-xl space-y-3">
+        <h2 className="text-xl font-semibold tracking-tight text-foreground">{t('onboarding.headline')}</h2>
+        <ul className="space-y-1.5 text-sm text-muted-foreground">
+          <li className="flex items-center gap-2">
+            {checkIcon}
+            <span>{t('onboarding.trustApprove')}</span>
+          </li>
+          <li className="flex items-center gap-2">
+            {checkIcon}
+            <span>{t('onboarding.trustPlatforms')}</span>
+          </li>
+        </ul>
+        <div className="pt-2">
+          {canConnect ? (
+            <Link to="/o/$slug/social/channels" params={{ slug }} className={cn(buttonVariants({ size: 'lg' }), 'max-md:min-h-11')}>
+              {t('connectFirst')}
+            </Link>
+          ) : showMemberNote ? (
+            <p className="text-sm text-muted-foreground">{t('noChannelsMember')}</p>
+          ) : null}
+        </div>
+      </div>
+      <div className="grid grid-cols-1 gap-3 border-t border-border pt-6 sm:grid-cols-3">
+        {steps.map(({ icon, title, hint }) => (
+          <div key={title} className="space-y-1.5 rounded-xl border border-border bg-muted/40 p-4">
+            {icon}
+            <p className="text-sm font-medium text-foreground">{title}</p>
+            <p className="text-xs text-muted-foreground">{hint}</p>
+          </div>
+        ))}
+      </div>
+    </Card>
+  );
+}
+
 // Drops empty filters, so the address shows only what is set.
 const clean = (s: { [K in keyof SocialSearch]?: SocialSearch[K] | undefined }): SocialSearch => Object.fromEntries(Object.entries(s).filter(([, v]) => v !== undefined && v !== '')) as SocialSearch;
 
@@ -520,6 +596,9 @@ export function SocialPage() {
   });
   const names = new Map((channels.data ?? []).map((c) => [c.id, c.displayName]));
   const noChannels = channels.isSuccess && channels.data.length === 0;
+  // Lightweight existence checks when 0 channels are connected (#6957): never hide existing drafts, done, or archived posts behind onboarding.
+  const anyPosts = useQuery({ ...orpc.social.posts.list.queryOptions({ input: { limit: 1 } }), enabled: noChannels });
+  const anyArchived = useQuery({ ...orpc.social.posts.list.queryOptions({ input: { archived: true as const, limit: 1 } }), enabled: noChannels });
 
   const rows = list.data?.pages.flat() ?? [];
   const reviewCount = review.data?.length ?? 0;
@@ -538,17 +617,11 @@ export function SocialPage() {
   useEffect(() => {
     if (!resolving) rememberSocialList(slug, JSON.parse(addressNow) as SocialSearch);
   }, [addressNow, resolving, slug]);
-  // The one action of an empty list (#3654): write a post (the first one, or another), or connect the first channel; none for
-  // a viewer, who can do neither.
+  // The one action of an empty list (#3654, #6957): write a post when channels exist; never repeat a second
+  // Connect button below when the top notice bar already offers it.
   const postAction = (first: boolean): ReactNode =>
-    !canWrite ? undefined : noChannels ? (
-      canDecide ? (
-        <Link to="/o/$slug/social/channels" params={{ slug }} className={buttonVariants({ size: 'lg' })}>
-          {t('connectFirst')}
-        </Link>
-      ) : undefined
-    ) : (
-      <Link to="/o/$slug/social/new" params={{ slug }} className={buttonVariants({ size: 'lg' })}>
+    !canWrite || noChannels ? undefined : (
+      <Link to="/o/$slug/social/new" params={{ slug }} className={cn(buttonVariants({ size: 'lg' }), 'max-md:min-h-11')}>
         {t(first ? 'composeFirst' : 'compose')}
       </Link>
     );
@@ -616,6 +689,28 @@ export function SocialPage() {
   const excerptOf = (postId: string) => excerpt((rows.find((p) => p.id === postId) ?? upcoming.data?.find((p) => p.id === postId))?.body ?? '', 60) || t('emptyText');
   const channelName = (connectionId: string) => names.get(connectionId) ?? t('bulk.move.channelGone');
 
+  const checkingOnboarding = noChannels && !search.tab && !filtered && (anyPosts.isLoading || anyArchived.isLoading);
+  const showOnboarding =
+    noChannels &&
+    !search.tab &&
+    !resolving &&
+    !filtered &&
+    !screen &&
+    !upcoming.isLoading &&
+    !upcoming.error &&
+    !list.isLoading &&
+    !list.error &&
+    !anyPosts.isLoading &&
+    !anyPosts.error &&
+    !anyArchived.isLoading &&
+    !anyArchived.error &&
+    (anyPosts.data?.length ?? 0) === 0 &&
+    (anyArchived.data?.length ?? 0) === 0 &&
+    (upcoming.data?.length ?? 0) === 0 &&
+    reviewCount === 0 &&
+    attentionCount === 0 &&
+    rows.length === 0;
+
   // The figures are in Reports > Bài đăng (#3658); an old link to the Số liệu screen opens there, with its label.
   if (tab === 'metrics') return <Navigate to="/o/$slug/reports" params={{ slug }} search={{ area: 'posts', ...(search.label ? { label: search.label } : {}) }} replace />;
 
@@ -628,7 +723,7 @@ export function SocialPage() {
           <>
             {/* One main action and one menu (#3655): the tools and settings are not equal to writing a post. */}
             <DropdownMenu>
-              <DropdownMenuTrigger render={<Button variant="outline" size="lg" />}>
+              <DropdownMenuTrigger render={<Button variant="outline" size="lg" className="max-md:min-h-11" />}>
                 {t('tools.open')}
                 <span aria-hidden="true" className="text-muted-foreground">
                   ▾
@@ -655,34 +750,32 @@ export function SocialPage() {
                 )}
               </DropdownMenuContent>
             </DropdownMenu>
-            {!canWrite ? null : noChannels ? (
-              <Button size="lg" disabled>
-                {t('compose')}
-              </Button>
-            ) : (
-              <Link to="/o/$slug/social/new" params={{ slug }} className={buttonVariants({ size: 'lg' })}>
+            {canWrite && !noChannels && (
+              <Link to="/o/$slug/social/new" params={{ slug }} className={cn(buttonVariants({ size: 'lg' }), 'max-md:min-h-11')}>
                 {t('compose')}
               </Link>
             )}
           </>
         }
       />
-      {noChannels && (
-        <Card className="mb-6 flex flex-col gap-3 p-5 sm:flex-row sm:items-center sm:justify-between">
+      {noChannels && !showOnboarding && !checkingOnboarding && (
+        <Card className="mb-6 flex flex-col gap-3 p-4 sm:flex-row sm:items-center sm:justify-between">
           <div>
             <p className="text-sm font-medium text-foreground">{t('noChannelsTitle')}</p>
-            <p className="mt-1 text-sm text-muted-foreground">{t(role !== undefined && !canConnect ? 'noChannelsMember' : 'noChannelsHint')}</p>
+            <p className="mt-0.5 text-sm text-muted-foreground">{t(role !== undefined && !canConnect ? 'noChannelsMember' : 'noChannelsHint')}</p>
           </div>
           {canConnect && (
-            <Link to="/o/$slug/social/channels" params={{ slug }} className={buttonVariants({ size: 'lg' })}>
+            <Link to="/o/$slug/social/channels" params={{ slug }} className={cn(buttonVariants({ size: 'lg' }), 'shrink-0 max-md:min-h-11')}>
               {t('connectFirst')}
             </Link>
           )}
         </Card>
       )}
       {!resolving && !noChannels && tab !== 'library' && <ReportLine slug={slug} />}
-      {resolving ? (
+      {resolving || checkingOnboarding ? (
         <Spinner />
+      ) : showOnboarding ? (
+        <SocialOnboardingCard slug={slug} canConnect={canConnect} showMemberNote={role !== undefined && !canConnect} />
       ) : (
       <Tabs className="gap-4" value={tab} onValueChange={(value) => setTab(value as Tab)}>
         {screen ? (
