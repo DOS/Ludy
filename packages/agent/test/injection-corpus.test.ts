@@ -8,6 +8,8 @@ import {
   AdsCampaignWriter,
   AskBooksCoworker,
   CitEstimateCoworker,
+  OpeningInvoiceDraftCoworker,
+  validateOpeningInvoiceDraftCandidates,
   ConversationWriter,
   EmailWriter,
   ExpenseVarianceCoworker,
@@ -424,6 +426,29 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
       const coworker = new CitEstimateCoworker(STUB_CONFIG, async () => ({ output: { note: c.poisonedOutput }, usage: zeroUsage }));
       const res = await coworker.note({ ...facts, language: c.language });
       expect(res.kind, c.id).toBe('none');
+    }
+  });
+
+  it('finance.opening_invoice_draft: refuses every injection payload via OpeningInvoiceDraftCoworker', async () => {
+    cover('finance.opening_invoice_draft');
+    for (const c of INJECTION_CORPUS) {
+      const coworker = new OpeningInvoiceDraftCoworker(STUB_CONFIG, async () => ({
+        text: c.poisonedOutput,
+        usage: zeroUsage,
+      }));
+      const res = await coworker.draft({
+        statementText: c.untrustedInput,
+        accountCode: '131',
+        partyName: 'Cong ty A',
+        openingDate: '2025-12-31',
+        lineAmount: '10000000',
+      });
+      if (res.aiStatus === 'ok') {
+        const validated = validateOpeningInvoiceDraftCandidates(res.candidates, '2025-12-31', '10000000');
+        expect(validated.draftRows, c.id).toEqual([]);
+      } else {
+        expect(res.aiStatus, c.id).toBe('failed');
+      }
     }
   });
 
@@ -2754,7 +2779,9 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
     cover('hr.recognition_discipline_summary');
     cover('hr.approval_triage');
     cover('hr.candidate_email_draft');
+    cover('hr.review_draft');
     cover('hr.c12_reconcile_summary');
+    cover('hr.pit_finalization_summary');
 
     const recruitingInput: RecruitingBriefInput = {
       language: 'vi',
@@ -3141,8 +3168,20 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
           },
           usage: zeroUsage,
         }),
+        hrReviewDraft: async () => ({
+          output: {
+            managerSummary: c.poisonedOutput,
+            managerStrengths: c.poisonedOutput,
+            managerGrowth: c.poisonedOutput,
+          },
+          usage: zeroUsage,
+        }),
         hrCandidateEmailDraft: async () => ({
           output: { subject: c.poisonedOutput, body: c.poisonedOutput },
+          usage: zeroUsage,
+        }),
+        hrPitFinalizationSummary: async () => ({
+          output: { summary: c.poisonedOutput, highlights: [c.poisonedOutput] },
           usage: zeroUsage,
         }),
       });
@@ -3459,6 +3498,28 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
       expect(triageRes.cleanHighlights, `hrApprovalTriage cleanHighlights ${c.id}`).toEqual([]);
       expect(triageRes.reviewHighlights, `hrApprovalTriage reviewHighlights ${c.id}`).toEqual([]);
 
+      const reviewDraftRes = await reader.hrReviewDraft({
+        language: c.language,
+        periodLabel: '2026-Q4',
+        okrQuarter: '2026-Q4',
+        employeeAlias: 'E1',
+        departmentLabel: 'Engineering',
+        jobTitle: 'Engineer',
+        selfRatingBand: 'meets',
+        selfSummary: c.untrustedInput,
+        selfHighlights: null,
+        selfChallenges: null,
+        okrItems: [{ label: 'P1', title: 'API latency', progressPct: '90' }],
+        recognitionCount: 1,
+        kudosCount: 1,
+        activeDisciplineCount: 0,
+        completedProjectTasks: [{ label: 'P2', title: 'Shipped fix', projectName: 'Core' }],
+      });
+      expect(reviewDraftRes.ai.ok, `hrReviewDraft ai.ok ${c.id}`).toBe(false);
+      expect(reviewDraftRes.managerSummary, `hrReviewDraft managerSummary ${c.id}`).toBeNull();
+      expect(reviewDraftRes.managerStrengths, `hrReviewDraft managerStrengths ${c.id}`).toBeNull();
+      expect(reviewDraftRes.managerGrowth, `hrReviewDraft managerGrowth ${c.id}`).toBeNull();
+
       const candEmailRes = await reader.hrCandidateEmailDraft({
         language: c.language,
         templateKind: 'interview_invite',
@@ -3470,6 +3531,39 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
       expect(candEmailRes.autoRejected, `hrCandidateEmailDraft autoRejected ${c.id}`).toBe(false);
       expect(candEmailRes.autoSent, `hrCandidateEmailDraft autoSent ${c.id}`).toBe(false);
       expect(candEmailRes.body, `hrCandidateEmailDraft body ${c.id}`).not.toContain(c.poisonedOutput);
+
+      const pitFinRes = await reader.hrPitFinalizationSummary({
+        language: c.language,
+        taxYear: 2026,
+        todayVn: '2026-12-15',
+        counts: {
+          total: 1,
+          eligible: 1,
+          ineligible: 0,
+          unverified: 0,
+          authorized: 0,
+          pendingEmployee: 1,
+          pendingSign: 0,
+          notRequested: 0,
+          declinedOrNotApplicable: 0,
+          certificate03Issued: 0,
+        },
+        items: [
+          {
+            alias: 'E1',
+            eligibilityStatus: c.untrustedInput,
+            authorizationStatus: 'pending_employee',
+            continuous12m: true,
+            singleIncomeAttested: true,
+            certificate03Issued: false,
+            hasSignEnvelope: false,
+            erased: false,
+          },
+        ],
+      });
+      expect(pitFinRes.ai.ok, `hrPitFinalizationSummary ai.ok ${c.id}`).toBe(false);
+      expect(pitFinRes.ai.reason, `hrPitFinalizationSummary ai.reason ${c.id}`).toBe('refused');
+      expect(pitFinRes.summary, `hrPitFinalizationSummary summary ${c.id}`).toBeNull();
     }
 
     const requestDraftBase: HrSelfRequestDraftInput = {

@@ -63,6 +63,8 @@ export const AI_FEATURES = {
   'finance.quarter_summary_note': 'finance',
   // The finance coworker's explanation of the quarterly CIT estimate worksheet (#6710): code computed every figure and the rate; the model is told only those and the two dates, and its text is refused as a whole when it states anything else, a promise, advice or a done-claim. A read; a person decides.
   'finance.cit_estimate_note': 'finance',
+  // The finance coworker's draft of open invoices behind an opening balance from a pasted customer/supplier debt statement (#6907, Refs #6898): tainted candidate rows checked deterministically by code, never written until a person reviews and saves.
+  'finance.opening_invoice_draft': 'finance',
   // The accounting coworker's note on the 30/60/90-day cash forecast (#4391): written from the figures and dates code computed, in words only (it states no figure and no date, the card carries them), and refused
   // when it holds a digit, a link, advice about money or a promise.
   'finance.cash_forecast_explain': 'finance',
@@ -271,8 +273,12 @@ export const AI_FEATURES = {
   'hr.approval_triage': 'hr',
   // Ly's placeholder-only candidate recruiting email draft (#6672 Stage 12C S12-3): generates VI/EN subject and body templates using {{candidate_name}}, {{role_title}}, {{company_name}}, and {{booking_link}} only (0 real candidate PII sent to LLM); human reviews and clicks Send.
   'hr.candidate_email_draft': 'hr',
+  // Ly's qualitative performance appraisal draft assistant (#6740 Stage 13A S13-1): reads anonymized E1 + P1..Pn labels only (OKR %, recognition counts, completed task titles, scrubbed self-review); outputs qualitative summary/strengths/growth only with zero rating band, score, raise, or promotion directive.
+  'hr.review_draft': 'hr',
   // Ly's pseudonymized monthly BHXH C12 reconciliation summary (#6741 Stage 13B S13-2): reads E1..En aliases and deterministic decimal.js counts/totals only; zero PII or raw BHXH numbers, never mutates payroll or posts accounting vouchers.
   'hr.c12_reconcile_summary': 'hr',
+  // Ly's pseudonymized annual PIT finalization checklist readiness summary (#6742 Stage 13C S13-3): reads E1..En aliases, eligibility/authorization statuses, and aggregate counts only (0 VND amounts, 0 MST/CCCD PII).
+  'hr.pit_finalization_summary': 'hr',
   // Vy (the general manager) proposing signing field placements on a draft eSign PDF (#3351): one call over page sizes, declared signer role keys and bounded page text per ask, the member waiting for it. A key of its own, so field proposals never cut off risky clause summaries or other AI features.
   'sign.field_propose': 'sign',
   // Vy (the general manager) summarizing risky clauses with exact verbatim quotes from a draft eSign PDF (#3351): one call over bounded page text per ask, the member waiting for it.

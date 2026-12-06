@@ -74,7 +74,7 @@ vi.mock('@tanstack/react-router', async (importOriginal) => {
 const { orpc } = await import('../src/lib/api.ts');
 const { parseStoryPointsDraft } = await import('../src/components/project-board.tsx');
 const { refreshProjectQueries } = await import('../src/components/project-task-dialog.tsx');
-const { ProjectDetailPage } = await import('../src/routes/projects.tsx');
+const { ProjectDetailPage, ProjectDetailView } = await import('../src/routes/projects.tsx');
 const {
   ProjectCyclesPanel,
   buildBurndownPolylinePoints,
@@ -246,7 +246,10 @@ describe('Projects cycles UI & accessibility (#4361)', () => {
     queryClientState.current.setQueryData(['projects', 'listCycles', { projectId: PROJECT_ID }], cyclesRes);
     queryClientState.current.setQueryData(['projects', 'cycleMetrics', { projectId: PROJECT_ID }], metricsRes);
 
-    const html = renderToStaticMarkup(wrap('en', <ProjectDetailPage />));
+    const headerHtml = renderToStaticMarkup(wrap('en', <ProjectDetailPage />));
+    expect(headerHtml).toContain('project-tab-cycles');
+
+    const html = renderToStaticMarkup(wrap('en', <ProjectDetailView initialCyclesExpanded />));
     expect(html).toContain('project-cycles-panel');
     expect(html).toContain('active-cycle-card');
     expect(html).toContain('role="progressbar"');
@@ -311,7 +314,7 @@ describe('Projects cycles UI & accessibility (#4361)', () => {
       hiddenByEntityCount: 0,
       truncated: false,
     });
-    const html = renderToStaticMarkup(wrap('en', <ProjectDetailPage />));
+    const html = renderToStaticMarkup(wrap('en', <ProjectDetailView initialCyclesExpanded />));
     expect(html).toContain('project-cycles-panel');
     expect(html).not.toContain('ask-vy-cycle-summary');
   });
@@ -380,7 +383,7 @@ describe('Projects cycles UI & accessibility (#4361)', () => {
     queryClientState.current.setQueryData(['projects', 'listCycles', { projectId: PROJECT_ID }], cyclesRes);
     queryClientState.current.setQueryData(['projects', 'cycleMetrics', { projectId: PROJECT_ID }], metricsRes);
 
-    const html = renderToStaticMarkup(wrap('en', <ProjectDetailPage />));
+    const html = renderToStaticMarkup(wrap('en', <ProjectDetailView initialCyclesExpanded />));
     expect(html).toContain('cycle-burndown-single-point');
     expect(html).toContain('Avg: 3 tasks/cycle');
     expect(html).not.toContain('pts/cycle');

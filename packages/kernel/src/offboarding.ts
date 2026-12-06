@@ -697,6 +697,7 @@ export const OWNER_RUN_EXPORT_TABLES = {
   'hr.shift_swap_request': { from: 'ludy_hr.shift_swap_request', omit: [] },
   'hr.payslip_email_delivery': { from: 'ludy_hr.payslip_email_delivery', omit: [] },
   'hr.payslip_receipt': { from: 'ludy_hr.payslip_receipt', omit: [] },
+  'hr.pit_finalization_item': { from: 'ludy_hr.pit_finalization_item', omit: [] },
   'hr.policy_acknowledgement': { from: 'ludy_hr.policy_acknowledgement', omit: [] },
   'hr.workplace_geofence': { from: 'ludy_hr.workplace_geofence', omit: [] },
   'hr.org_holiday_override': { from: 'ludy_hr.org_holiday_override', omit: [] },
@@ -705,6 +706,8 @@ export const OWNER_RUN_EXPORT_TABLES = {
   'hr.offboarding_task': { from: 'ludy_hr.offboarding_task', omit: [] },
   'hr.one_on_one_note': { from: 'ludy_hr.one_on_one_note', omit: [] },
   'hr.pulse_survey': { from: 'ludy_hr.pulse_survey', omit: [] },
+  'hr.review_cycle': { from: 'ludy_hr.review_cycle', omit: [] },
+  'hr.review_participant': { from: 'ludy_hr.review_participant', omit: [] },
   // Lightweight recruiting openings, candidates, scorecards, offers, and transition history (#3425, #4487, #5383), readable by owners and admins only; credential-bearing 1-time interview booking links (#6012) stay out (NOT_EXPORTED).
   'hr.job_opening': { from: 'ludy_hr.job_opening', omit: [] },
   'hr.candidate': { from: 'ludy_hr.candidate', omit: ['cv_storage_key', 'cv_storage_generation'] },

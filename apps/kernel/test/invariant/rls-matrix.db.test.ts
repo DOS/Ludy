@@ -153,17 +153,15 @@ const PENDING_TABLES = new Set<string>([
   'ludy_email.template_version',
   // #542 (Email E5, step 1): subscription topics.
   'ludy_email.topic',
-  // Stage 13 HR (#6740, #6742, Step 0): annual PIT finalization checklist & 08/UQ-QTT-TNCN, and 3-step SME performance appraisal cycles/participants (org_id, le_scope, apply_tenant_rls, mcp_sealed_closed, member_vy_sealed_closed); #6741 (bhxh_c12_reconcile) graduated to active RLS checks.
-  'ludy_hr.pit_finalization_item',
-  'ludy_hr.review_cycle',
-  'ludy_hr.review_participant',
+  // #6715 (step 0): the disposal voucher proposal of a fixed asset's end, one row per end or re-proposal, the latest row of an asset is the live link (org_id, le_scope, SELECT and INSERT only). Lands before its table.
+  'ludy_finance.fixed_asset_end_proposal',
+  // Stage 13 HR (#6740, #6741, #6742): all three Stage 13 features (BHXH C12 reconcile #6741, PIT finalization #6742, and 3-step SME performance appraisal #6740) are graduated to active RLS checks.
   // Stage 12 HR (#6670, #6671, #6672, #6673 promoted): #6671 (approval_delegation) landed in 20270504110000 alongside 12A/12C/12D and is covered by active RLS checks.
   // #542 (Email E5, step 1): kernel contact points (kind email, value_norm not unique, source_trust, verified_at) backfilled from party.email.
   'ludy_kernel.contact_point',
   // #5073 / #5080 (ADR-0049 #5108): short-lived 36h prep lines for opted-in members, strict user + member_briefing RLS.
   'ludy_meetings.morning_brief_lines',
-  // #6748 / #6749 Step 0 / #6752 (Wave 14A Slice 3, ADR-0067): per-member private to-do ICS feed (token_sha256 only, owner-only RLS). Lands before its migration.
-  'ludy_notes.todo_feed',
+  // #6748 / #6749 Step 0 -> #6752 (Wave 14A Slice 3, ADR-0067): ludy_notes.todo_feed graduated to active RLS checks.
   // #6617 / #6618 Step 0 (Projects Pro Wave 13, ADR-0066): Slice 1 (#6619) landed project_goal and project_goal_link;
   // Slice 2 (#6620) landed project_custom_field and project_task_field_value;
   // Slice 3 (#6621) graduated project_automation_proposal, project_automation_rule, and project_automation_run.
@@ -641,6 +639,8 @@ const APPEND_ONLY = new Set<string>([
   'ludy_finance.channel_settlement_line',
   // #5182: a person's mark that one hit of the monthly review of unusual entries was looked at; a second mark is a no-op and nothing edits or deletes one (insert-only grant).
   'ludy_finance.entry_review_mark',
+  // #6715: the disposal voucher proposal of an ended fixed asset: a new proposal after a rejected one is a new row, the latest wins; an earlier row is never edited or deleted (insert-only grant).
+  'ludy_finance.fixed_asset_end_proposal',
   // The household profile of an entity (#2517): a change of tax group, method or trades is a new row from its effective date, never an edit of an earlier one.
   'ludy_finance.household_profile',
   // #4037 (slice 2 of #3850): a confirmed mapping of a marketplace report's columns is a new row per org and platform, the latest wins; an earlier one is never edited or deleted.
@@ -2652,6 +2652,17 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
     update: { set: 'end_reason = end_reason' },
     make: (o) => ({ row: fixedAssetRow(o) }),
   },
+  // #6715: the disposal voucher proposal of the end of a fixed asset (a row only for an ended asset, so the seeded asset is ended); append-only, the latest row of an asset is the live link. The entity
+  // is the asset's, filled by its b_legal_entity trigger.
+  'ludy_finance.fixed_asset_end_proposal': {
+    make: (o) => {
+      const asset = { ...fixedAssetRow(o), ended_month: '2026-09-01', end_reason: 'RLS matrix end', ended_by: o.owner };
+      return {
+        setup: [{ table: 'ludy_finance.fixed_asset', values: asset }],
+        row: { org_id: o.id, id: randomUUID(), asset_id: asset.id, proposal_id: randomUUID(), created_by: o.owner },
+      };
+    },
+  },
   // #2517: the household business profile of a legal entity of kind household (ADR-0045, plan stock-and-marketplaces.md section 8.5): the tax group, the PIT method, the trades, whether it is
   // registered for e-invoices and the representative's name, one row per (org, entity, effective_from), so a change is a new dated row. Only an entity of kind household may have one, so each
   // seeded row names a household entity of its own (seeded with it). Tenant roles read and insert; nothing updates or deletes it. The columns with a default or that may be empty (the PIT method, the trades,
@@ -3991,7 +4002,7 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
       };
     },
   },
-  // #6742 (Stage 13C, Step 0): annual PIT finalization checklist & 08/UQ-QTT-TNCN authorization item (owner/admin ALL and linked self-employee SELECT/INSERT/UPDATE in a user context; sealed-closed to mcp_* and member_vy; system and agent contexts read and write none). Lands in PENDING_TABLES before its migration.
+  // #6742 (Stage 13C, S13-3): annual PIT finalization checklist & 08/UQ-QTT-TNCN authorization item (owner/admin ALL and linked self-employee SELECT/INSERT/UPDATE in a user context; sealed-closed to mcp_* and member_vy; system and agent contexts read and write none). Graduated from PENDING_TABLES.
   'ludy_hr.pit_finalization_item': {
     update: { set: 'updated_at = updated_at' },
     make: (o) => {
@@ -4114,7 +4125,7 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
       };
     },
   },
-  // #6740 (Stage 13A, Step 0): SME 3-step performance appraisal cycle (owner/admin write and participant/linked-employee read in a user context; sealed-closed to mcp_* and member_vy; system and agent contexts read and write none). Lands in PENDING_TABLES before its migration.
+  // #6740 (Stage 13A, S13-1): SME 3-step performance appraisal cycle (owner/admin write and participant/linked-employee read in a user context; sealed-closed to mcp_* and member_vy; system and agent contexts read and write none).
   'ludy_hr.review_cycle': {
     update: { set: 'updated_at = updated_at' },
     make: (o) => ({
@@ -4125,7 +4136,7 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
       },
     }),
   },
-  // #6740 (Stage 13A, Step 0): SME 3-step performance appraisal participant record (owner/admin, L1 manager, and linked self-employee in a user context; sealed-closed to mcp_* and member_vy; system and agent contexts read and write none). Lands in PENDING_TABLES before its migration.
+  // #6740 (Stage 13A, S13-1): SME 3-step performance appraisal participant record (owner/admin, L1 manager, and linked self-employee in a user context; sealed-closed to mcp_* and member_vy; system and agent contexts read and write none).
   'ludy_hr.review_participant': {
     update: { set: 'updated_at = updated_at' },
     make: (o) => {

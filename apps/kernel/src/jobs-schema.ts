@@ -77,6 +77,8 @@ export const QUEUES = {
   notesRemind: 'notes-reminders',
   // Created by the notes attachments migration (20270126190000): extracts text from PDF/DOCX/UTF-8 note attachments in crove-extract (#3561).
   notesAttachmentExtract: 'notes-attachment-extract',
+  // Created by the notes to-do ICS feed migration (20270507140000): immediately revokes a member's to-do ICS feed on removal or viewer downgrade (#6752).
+  notesTodoFeedRevoke: 'notes-todo-feed-revoke',
   // Created by the member Vy sweeps migration (20261212100000): the daily expiry of results and purge of a former member's Vy data (#2822).
   memberVySweep: 'kernel-member-vy-sweep',
   // Created by the kernel member Vy stale-run sweep migration (20270410140000): the sweep, every 5 minutes, that closes expired member-Vy runs (#2906, #5817, #5822).
@@ -247,6 +249,7 @@ const QUEUE_EGRESS: { readonly [Q in QueueName]: JobEgress } = {
   [QUEUES.notesTrash]: 'none',
   [QUEUES.notesRemind]: 'none',
   [QUEUES.notesAttachmentExtract]: 'none',
+  [QUEUES.notesTodoFeedRevoke]: 'none',
   // The sweep reads the database and runs a command that writes an in-app notice; it reaches nothing.
   [QUEUES.meetingsSeriesNudge]: 'none',
   // The sweep reads the database and runs a command that writes an in-app notice and queues a mail (the mail queues send it); it reaches nothing itself.

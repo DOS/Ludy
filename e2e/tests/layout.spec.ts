@@ -10,6 +10,7 @@ import { expect, test, type Locator, type Page } from '@playwright/test';
 import { collectCspViolations } from '../lib/csp.ts';
 import { confirmUnverifiedSignature } from '../lib/inbox.ts';
 import { createOrg, newEmail, signInNewUser, signUp } from '../lib/session.ts';
+import { connectSandboxChannel } from '../lib/social-channels.ts';
 import { nextTotp } from '../lib/totp.ts';
 
 test.use({ viewport: { width: 1280, height: 600 } });
@@ -38,9 +39,9 @@ test('the top bar and sidebar stay fixed without vertical icon shift, and each a
   await expect(topBar.getByTestId('shell-quick-capture-btn')).toBeInViewport();
   await expect(topBar.getByTestId('topbar-notifications-link')).toBeInViewport();
   await expect(topBar.getByRole('link', { name: 'Cài đặt', exact: true })).toBeInViewport();
-  // A new org opens on the overview, which belongs to no app: the 64px rail shows with no 224px secondary panel (#3588, #4519, #4926).
+  // A new org opens on the overview, which belongs to no app: the 80px rail shows with no 208px secondary panel (#3588, #4519, #4926, #6924).
   const sidebarWidth = () => desktopSidebar.boundingBox().then((box) => Math.round(box?.width ?? 0));
-  await expect.poll(sidebarWidth).toBe(64);
+  await expect.poll(sidebarWidth).toBe(80);
   await expect(topBar.getByTestId('sidebar-toggle-btn')).toHaveCount(0);
   await expect(sidebar.getByRole('list', { name: 'Ứng dụng' })).toBeVisible();
   await expect(sidebar.getByRole('link', { name: 'Việc', exact: true })).toHaveCount(0);
@@ -67,7 +68,7 @@ test('the top bar and sidebar stay fixed without vertical icon shift, and each a
   await ledgerLink.focus();
   await page.keyboard.press('[');
   await expect(sidebar.getByRole('link', { name: 'Sổ sách' })).toHaveCount(0);
-  await expect.poll(sidebarWidth).toBe(64);
+  await expect.poll(sidebarWidth).toBe(80);
   await expect(toggleBtn).toBeFocused();
   await page.keyboard.press('[');
   await expect(ledgerLink).toBeVisible();
@@ -77,18 +78,18 @@ test('the top bar and sidebar stay fixed without vertical icon shift, and each a
   await toggleBtn.focus();
   await page.keyboard.press('Enter');
   await expect(sidebar.getByRole('link', { name: 'Sổ sách' })).toHaveCount(0);
-  await expect.poll(sidebarWidth).toBe(64);
+  await expect.poll(sidebarWidth).toBe(80);
   await expect(toggleBtn).toBeFocused();
   await page.reload();
   await expect(apps.getByRole('link', { name: 'Tài chính', exact: true })).toBeVisible();
-  await expect.poll(sidebarWidth).toBe(64);
+  await expect.poll(sidebarWidth).toBe(80);
   // `[` inside an input field does not toggle the sidebar.
   await page.goto(`/o/${slug}/my-work`);
   const quickInput = page.getByRole('textbox', { name: 'Thêm việc, Enter để lưu' });
   await quickInput.focus();
   await page.keyboard.press('[');
   await expect(quickInput).toHaveValue('[');
-  await expect.poll(sidebarWidth).toBe(64);
+  await expect.poll(sidebarWidth).toBe(80);
   await quickInput.evaluate((el) => (el as HTMLElement).blur());
   await page.keyboard.press('[');
   await expect(desktopSidebar.getByRole('link', { name: 'Việc', exact: true })).toBeVisible();
@@ -109,9 +110,9 @@ test('the top bar and sidebar stay fixed without vertical icon shift, and each a
     const href = (await link.getAttribute('href')) ?? '';
     await link.click();
     await page.waitForLoadState('networkidle');
-    // Overview (first entry of the switcher) collapses to the 64px rail with no secondary menu (#4519).
+    // Overview (first entry of the switcher) collapses to the 80px rail with no secondary menu (#4519, #6924).
     if (href.endsWith('/overview')) {
-      await expect.poll(sidebarWidth).toBe(64);
+      await expect.poll(sidebarWidth).toBe(80);
     } else {
       expect(await menuScrolls(), `app ${i}`).toBe(false);
     }
@@ -257,9 +258,7 @@ test('every sidebar screen and the detail pages pass the 360px and axe walk on a
   await test.step('connect the sandbox channel and submit a post for review', async () => {
     await page.goto(`/o/${slug}/social`);
     await page.getByRole('link', { name: 'Kết nối kênh' }).first().click();
-    await page.getByLabel('Tên kênh thử').fill('Fanpage Kiểm tra');
-    await page.getByRole('button', { name: 'Kết nối kênh thử' }).click();
-    await expect(page.getByText('Fanpage Kiểm tra').first()).toBeVisible();
+    await connectSandboxChannel(page, 'Fanpage Kiểm tra');
     await page.getByRole('link', { name: 'Về Bài đăng' }).click();
     await page.getByRole('link', { name: 'Soạn bài' }).first().click();
     await page.getByLabel('Nội dung chung').fill('Khai trương chi nhánh mới, giảm 10% tuần đầu.');
@@ -318,6 +317,8 @@ test.describe('at phone width', () => {
   test('the Social home fits its tab row at 360px with no horizontal scroll (#1043)', async ({ page }) => {
     await signInNewUser(page, newEmail('layout-social'));
     const slug = await createOrg(page, 'Công ty Màn hình hẹp');
+    await page.goto(`/o/${slug}/social/channels`);
+    await connectSandboxChannel(page, 'Trang Màn Hình Hẹp');
     await page.goto(`/o/${slug}/social`);
     // Six status tabs and three views, not ten tabs (#3655); the photo library and the figures are in the tools menu.
     const tabs = page.getByRole('tab');
@@ -325,7 +326,7 @@ test.describe('at phone width', () => {
     await expect(page.getByRole('button', { name: 'Công cụ' })).toBeVisible();
     await expect(page.getByRole('group', { name: 'Cách xem bài' }).getByRole('button')).toHaveCount(3);
     // The header is the tools menu and "Soạn bài", on one row at this width (#3655: no more than two rows on a phone).
-    const header = await Promise.all([page.getByRole('button', { name: 'Công cụ' }), page.getByRole('button', { name: 'Soạn bài' })].map((b) => b.evaluate((el) => el.getBoundingClientRect().top)));
+    const header = await Promise.all([page.getByRole('button', { name: 'Công cụ' }), page.getByRole('link', { name: 'Soạn bài' }).first()].map((b) => b.evaluate((el) => el.getBoundingClientRect().top)));
     expect(Math.abs((header[0] ?? 0) - (header[1] ?? 0))).toBeLessThan(8);
     // Every tab lies inside the screen, without scrolling the page or the tab row.
     for (const box of await tabs.evaluateAll((els) => els.map((el) => el.getBoundingClientRect().toJSON() as { left: number; right: number }))) {

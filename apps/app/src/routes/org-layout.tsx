@@ -4,7 +4,7 @@ import { Outlet, useLocation, useNavigate, useParams, useRouter, useRouterState 
 import { useTranslations } from 'use-intl';
 import { COWORKER_ROSTER } from '@ludy/kernel-contract';
 import { cn } from '@ludy/ui/lib/utils';
-import { NavDrawer, ShellNav } from '../components/app-nav.tsx';
+import { NavDrawer, ShellNav, type SidebarProjectItem } from '../components/app-nav.tsx';
 import { GlobalTopBar } from '../components/global-top-bar.tsx';
 import { PhoneHeader } from '../components/phone-header.tsx';
 import { CommandPalette, type PaletteEntry } from '../components/command-palette.tsx';
@@ -39,6 +39,7 @@ import { canApproveProposals, proposalName } from '../lib/review.ts';
 import { useThemeSetting } from '../lib/theme-runtime.ts';
 import { signOut } from '../lib/session-actions.ts';
 import { hasSecondaryNav, isSidebarToggleShortcut, useSidebarCollapsed } from '../lib/sidebar-rail.ts';
+import { isFullBleedWorkspacePath } from '../lib/project-nav-prefs.ts';
 import { useRouteFocus } from '../lib/route-focus.ts';
 import { useScrollRoom } from '../lib/scroll-room.ts';
 import { SAFETY_POLL_MS, pollEvery, useInvalidationStream, useStreamLive } from '../lib/stream-hook.ts';
@@ -169,6 +170,22 @@ export function OrgLayout() {
   // and the notes the member may read, where notes runs (#1675).
   const financeOn = NAV.some((n) => n.module === 'finance');
   const notesOn = installedModules().includes('notes');
+  const projectsOn = installedModules().includes('projects');
+  const sidebarProjectsQuery = useQuery({
+    ...orpc.projects.list.queryOptions({ input: { status: ['active'] } }),
+    enabled: projectsOn && Boolean(org) && (screenApp === 'teamwork' || menuOpen),
+    staleTime: 30_000,
+    refetchInterval: pollEvery(live, 60_000, SAFETY_POLL_MS),
+  });
+  const sidebarProjects: readonly SidebarProjectItem[] = useMemo(
+    () =>
+      (sidebarProjectsQuery.data?.projects ?? []).slice(0, 20).map((project) => ({
+        id: project.id,
+        name: project.name,
+      })),
+    [sidebarProjectsQuery.data?.projects],
+  );
+  const fullBleed = isFullBleedWorkspacePath(pathname);
   const canQuickCapture = notesOn && me.isSuccess && Boolean(org) && roleHere !== 'viewer';
   const canCreateTeamTask = me.isSuccess && Boolean(org) && agentPermissions(roleHere).tasks;
   const orgDetail = useQuery({ ...orpc.org.get.queryOptions(), enabled: Boolean(org) });
@@ -500,6 +517,8 @@ export function OrgLayout() {
       appDots={{ engage: unread !== null }}
       // The pending count sits on the Documents item, whose first tab is "Chờ duyệt" (#3225).
       badges={{ documents: menuBadges.inbox, social: menuBadges.social, alerts: workUnread }}
+      sidebarProjects={projectsOn ? sidebarProjects : undefined}
+      notesEnabled={notesOn}
       orgs={me.data?.orgs ?? []}
       email={me.data?.email}
       mode={mode}
@@ -586,7 +605,7 @@ export function OrgLayout() {
           data-collapsed={sidebarCollapsed ? 'true' : 'false'}
           className={cn(
             'sticky top-12 hidden h-[calc(100dvh-3rem)] shrink-0 border-r bg-sidebar md:flex print:hidden',
-            sidebarCollapsed ? 'w-16' : 'w-72',
+            sidebarCollapsed ? 'w-20' : 'w-72',
           )}
         >
           {shellNav({ mode: 'sidebar' })}
@@ -596,7 +615,16 @@ export function OrgLayout() {
             {shellNav({ mode: 'drawer', onNavigate: () => setMenuOpen(false) })}
           </NavDrawer>
           {/* Focusable from code only: where the focus goes when the toast that held it leaves (#2026). */}
-          <main ref={main} id="main-content" tabIndex={-1} className="mx-auto w-full max-w-6xl px-4 py-6 outline-none md:px-8 md:py-8 print:max-w-none print:p-0">
+          <main
+            ref={main}
+            id="main-content"
+            tabIndex={-1}
+            data-full-bleed={fullBleed ? 'true' : undefined}
+            className={cn(
+              'mx-auto w-full outline-none print:max-w-none print:p-0',
+              fullBleed ? 'max-w-none px-0 py-0' : 'max-w-6xl px-4 py-6 md:px-8 md:py-8',
+            )}
+          >
             <OrgLeftNotice />
             <ScreenTabs slug={slug} installed={NAV} badges={tabBadges} />
             {me.isSuccess && !org ? <p className="text-sm text-destructive">{t('notMember')}</p> : <Outlet />}

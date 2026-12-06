@@ -75,7 +75,8 @@ const TRADE_LABEL: Readonly<Record<string, string>> = {
 };
 
 // The line that names a row behind the figures which the accountant has not confirmed (#2520).
-function unconfirmedLine(u: { kind: 'form' | 'rate' | 'reduction' | 'threshold'; key: string; effectiveFrom: string }): string {
+function unconfirmedLine(u: HouseholdCnkd['unconfirmed'][number]): string {
+  if (u.kind === 'rule') return '  Chưa xác nhận: công thức thuế TNCN tạm nộp theo phương pháp thu nhập (Nghị định 68/2026/NĐ-CP, Điều 10 khoản 2 điểm b)';
   if (u.kind === 'form') return `  Chưa xác nhận: mẫu ${u.key}, hiệu lực từ ${dateLabel(u.effectiveFrom)}`;
   if (u.kind === 'threshold') return `  Chưa xác nhận: ngưỡng doanh thu năm, từ ${dateLabel(u.effectiveFrom)}`;
   if (u.kind === 'reduction') {
@@ -147,6 +148,8 @@ function writeYearToDate(
 // is left to pay); the tax the platforms withheld comes from the settlements and is not labelled. The label is data: it is gone once the rows are confirmed. The query refuses the ask only while revenue is
 // unassigned, so the totals here are always whole. Same cell rules as the other exports.
 export async function buildCnkdWorkbook(sheetData: HouseholdCnkd, brand = 'Ludy'): Promise<Uint8Array> {
+  // The layout has the PIT lines: a sheet whose provisional PIT is held (the income method, #6784) is never written as a file.
+  if (sheetData.pitHeld === true) throw new Error('a worksheet with its provisional PIT held has no Excel file');
   const workbook = new ExcelJS.Workbook();
   workbook.creator = brand;
   workbook.title = `${sheetData.form.name} quý ${sheetData.period.quarter}/${sheetData.period.year} ${sheetData.household.name}`;

@@ -517,6 +517,11 @@ export const hrManifest = defineModule({
         ['org_id', 'id', 'legal_entity_id', 'run_id', 'employee_id', 'status', 'viewed_at', 'confirmed_at', 'disputed_at', 'disputed_by', 'resolved_by', 'resolved_at', 'published_by', 'published_at', 'created_by', 'created_at', 'updated_at'],
         { dispute_reason: 'pii', resolution_note: 'pii' },
       ),
+      // Annual PIT finalization checklist & 08/UQ-QTT-TNCN authorization to Ludy Sign (#6742 Stage 13C): sealed-closed to MCP and member_vy; member updates own attestation only, notes scrubbed on PDPL erase.
+      pit_finalization_item: columns(
+        ['org_id', 'id', 'legal_entity_id', 'tax_year', 'employee_id', 'eligibility_status', 'continuous_12m', 'single_income_attested', 'authorization_status', 'sign_envelope_id', 'signed_pdf_file_id', 'certificate_03_issued', 'attested_at', 'decided_by', 'decided_at', 'erased_at', 'created_at', 'updated_at'],
+        { certificate_03_ref: 'pii', employee_note: 'pii', hr_note: 'pii' },
+      ),
       // Audited handbook/policy read acknowledgements (#5382 Stage 7E).
       policy_acknowledgement: columns(['org_id', 'id', 'legal_entity_id', 'employee_id', 'note_id', 'policy_title', 'policy_version', 'status', 'acknowledged_at', 'created_by', 'created_at', 'updated_at']),
       // End-of-probation reviews with Projects/attendance evidence snapshot and optional editable Ly draft (#4448 Stage 5B).
@@ -577,6 +582,23 @@ export const hrManifest = defineModule({
       recurring_allowance: columns(
         ['org_id', 'id', 'legal_entity_id', 'employee_id', 'code', 'amount', 'tax_exempt_amount', 'named_in_contract', 'active', 'effective_from', 'effective_to', 'created_by', 'created_at', 'updated_at'],
         { label: 'pii', note: 'pii' },
+      ),
+      // Lightweight 3-step SME performance appraisal cycles (#6740 Stage 13A).
+      review_cycle: columns(
+        ['org_id', 'id', 'legal_entity_id', 'title', 'period_label', 'okr_quarter', 'starts_on', 'ends_on', 'self_due_on', 'manager_due_on', 'status', 'created_by', 'closed_by', 'closed_at', 'created_at', 'updated_at'],
+      ),
+      // Lightweight 3-step SME performance appraisal participant reviews (#6740 Stage 13A): free-text notes & links scrubbed on PDPL employee erase.
+      review_participant: columns(
+        ['org_id', 'id', 'legal_entity_id', 'cycle_id', 'employee_id', 'department_id', 'step_status', 'self_rating_band', 'self_submitted_at', 'manager_rating_band', 'manager_submitted_at', 'final_rating_band', 'final_outcome', 'linked_okr_objective_ids', 'linked_recognition_ids', 'finalized_by', 'finalized_at', 'erased_at', 'created_at', 'updated_at'],
+        {
+          self_summary: 'pii',
+          self_highlights: 'pii',
+          self_challenges: 'pii',
+          manager_summary: 'pii',
+          manager_strengths: 'pii',
+          manager_growth: 'pii',
+          final_note: 'pii',
+        },
       ),
       // Employee salary advance installment offset schedule (#6406 Stage 10B): <= 1 installment per month per request, feeding monthly draft payroll deduction Cr 141.
       salary_advance_installment: columns(
@@ -666,11 +688,14 @@ export const hrManifest = defineModule({
     { type: 'hr.payroll_run', table: 'payroll_run', legalEntityScoped: true, audit: 'command' },
     { type: 'hr.payslip_email_delivery', table: 'payslip_email_delivery', legalEntityScoped: true, audit: 'command' },
     { type: 'hr.payslip_receipt', table: 'payslip_receipt', legalEntityScoped: true, audit: 'command' },
+    { type: 'hr.pit_finalization_item', table: 'pit_finalization_item', legalEntityScoped: true, audit: 'command' },
     { type: 'hr.policy_acknowledgement', table: 'policy_acknowledgement', legalEntityScoped: true, audit: 'command' },
     { type: 'hr.probation_review', table: 'probation_review', legalEntityScoped: true, audit: 'command' },
     { type: 'hr.pulse_survey', table: 'pulse_survey', legalEntityScoped: true, audit: 'command' },
     { type: 'hr.record_minutes', table: 'record_minutes', legalEntityScoped: true, audit: 'command' },
     { type: 'hr.recurring_allowance', table: 'recurring_allowance', legalEntityScoped: true, audit: 'command' },
+    { type: 'hr.review_cycle', table: 'review_cycle', legalEntityScoped: true, audit: 'command' },
+    { type: 'hr.review_participant', table: 'review_participant', legalEntityScoped: true, audit: 'command' },
     // Employee salary advance requests and installment schedules (#4527 Stage 6B, #6406 Stage 10B).
     { type: 'hr.salary_advance_installment', table: 'salary_advance_installment', legalEntityScoped: true, audit: 'command' },
     { type: 'hr.salary_advance_request', table: 'salary_advance_request', legalEntityScoped: true, audit: 'command' },

@@ -113,7 +113,7 @@ export const openingBalancePost = defineCommand({
     await sql`SELECT pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtextextended(${`${OPENING_BALANCE_SOURCE}:${ctx.orgId}:${legalEntityId}`}, 0))`.execute(ctx.trx);
     // The books are read under the entity's lock: a switch of regime cannot commit between the chart read in the check and this post's commit.
     await lockBooks(ctx, legalEntityId);
-    const { preview, lines } = await check(ctx, input, legalEntityId);
+    const { preview, lines, invoices } = await check(ctx, input, legalEntityId);
     if (preview.openingEntry) {
       throw new DomainError('OPENING_BALANCE_EXISTS', 409, 'Đã có bút toán số dư đầu kỳ; hãy đảo bút toán đó trước khi nhập lại', {
         entryId: preview.openingEntry.id,
@@ -163,9 +163,29 @@ export const openingBalancePost = defineCommand({
       legalEntityId,
       lines: posted,
     });
+    if (invoices.length > 0) {
+      const createdBy = ctx.actor.type === 'user' ? ctx.actor.userId : null;
+      await ctx.trx
+        .insertInto('ludy_finance.opening_invoice')
+        .values(
+          invoices.map((inv) => ({
+            org_id: ctx.orgId,
+            legal_entity_id: legalEntityId,
+            entry_id: journalEntryId,
+            line_no: inv.lineNo,
+            invoice_number: inv.invoiceNumber,
+            issue_date: inv.issueDate,
+            due_date: inv.dueDate,
+            amount: inv.amount,
+            created_by: createdBy,
+          })),
+        )
+        .execute();
+    }
     ctx.audit({
       as_of: input.asOf,
       lines: lines.length,
+      invoices: invoices.length,
       parties: partyIds.size,
       total_debit: preview.totals.debit,
       total_credit: preview.totals.credit,
@@ -173,6 +193,6 @@ export const openingBalancePost = defineCommand({
     });
     await ctx.activity('finance.journal_entry', journalEntryId, 'opening_balance.posted', `Ghi số dư đầu kỳ tại ngày ${input.asOf}`);
     await ctx.emit('finance.opening_balance.posted', { entryId: journalEntryId, asOf: input.asOf });
-    return { journalEntryId, lines: lines.length };
+    return { journalEntryId, lines: lines.length, invoices: invoices.length };
   },
 });

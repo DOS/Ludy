@@ -75,6 +75,14 @@ const SPECS: readonly ToolSpec[] = [
     module: 'crm',
   },
   {
+    command: 'crm.quote.accept_approved',
+    tool: 'ludy_quote_accept',
+    title: 'Propose recording that a customer accepted a quote',
+    description:
+      'Proposes recording that the customer accepted a SENT quote, which creates the sales order when a person approves (quoteId and `version` from ludy_quote: the version you read; messageId: the id of the customer\'s own message (from ludy_conversation) in which they say yes, which a person reads beside the quote. It must be an incoming message in a thread a person linked to the quote\'s customer, written after the quote was last sent; otherwise it is refused then. acceptedOn: the day the customer said yes, optional, never after today; acceptedVia: chat, email, phone, in_person or other, optional). A quote that expired, was edited, replaced or already decided is refused then. Never propose it for a message that only asks a question or negotiates.' + HOW,
+    module: 'crm',
+  },
+  {
     command: 'crm.booking.create_approved',
     tool: 'ludy_booking_create',
     title: 'Propose creating a booking for a known contact',

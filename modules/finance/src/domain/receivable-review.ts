@@ -57,7 +57,7 @@ export function bandOf(daysOverdue: number, months: number): ReceivableReviewBan
   return 'years_3_plus';
 }
 
-export function buildReceivableReview(invoices: readonly ReviewInvoice[], asOf: string): Pick<ReceivableReview, 'bands' | 'invoices' | 'overdueTotal' | 'referenceTotal'> & { listed: number } {
+export function buildReceivableReview(invoices: readonly ReviewInvoice[], asOf: string, rowsMax: number = RECEIVABLE_REVIEW_ROWS_MAX): Pick<ReceivableReview, 'bands' | 'invoices' | 'overdueTotal' | 'referenceTotal'> & { listed: number } {
   const totals = new Map<ReceivableReviewBand, { count: number; amount: InstanceType<typeof Decimal> }>(RECEIVABLE_REVIEW_BANDS.map((band) => [band, { count: 0, amount: new Decimal(0) }]));
   const rows = invoices.map((invoice) => {
     const months = monthsOverdue(invoice.dueDate, asOf);
@@ -83,5 +83,5 @@ export function buildReceivableReview(invoices: readonly ReviewInvoice[], asOf: 
   const listed = rows
     .filter((row) => row.band !== 'not_due')
     .sort((a, b) => new Decimal(b.amountDue).comparedTo(a.amountDue) || b.daysOverdue - a.daysOverdue || a.series.localeCompare(b.series) || a.number.localeCompare(b.number) || a.documentId.localeCompare(b.documentId));
-  return { bands, invoices: listed.slice(0, RECEIVABLE_REVIEW_ROWS_MAX), overdueTotal: canonical(overdue), referenceTotal: canonical(reference), listed: listed.length };
+  return { bands, invoices: listed.slice(0, rowsMax), overdueTotal: canonical(overdue), referenceTotal: canonical(reference), listed: listed.length };
 }

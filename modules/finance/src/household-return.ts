@@ -9,7 +9,8 @@
 // - The worksheet is `commentary` while any row behind it (the form, a percentage) is not confirmed by the accountant (owner's direction of 2026-11-17: build on the working answers while the accountant
 //   reviews, #2520). It is still given, with `commentary` and the list of unconfirmed rows, so the screen and the Excel file label every figure "Số liệu tạm, kế toán chưa xác nhận tỷ lệ"; the label goes
 //   when the rows are confirmed, with no code change. `forExport` still refuses while revenue is unassigned. Refused too for an entity with no profile in the quarter, a household that files no
-//   return (group 1), the income method (a later slice), and a profile that changes inside the quarter (the quarter cannot be asked for in parts).
+//   return (group 1), and a profile that changes inside the quarter (the quarter cannot be asked for in parts).
+// - The income method files the same return (#6784 slice 3, Decree 68/2026 Art. 10.2.b): the VAT as above, the provisional PIT HELD (`pitHeld`: the rate and base are not settled in the sources, #61), `due`, `exempt` and `overpaid` null, no Excel (HOUSEHOLD_RETURN_PIT_HELD).
 // - The Decree 174 VAT cut is not applied to all revenue (#3710): the profile's answer decides. `vatCut` carries the cut by line, `totals.vat` stays the VAT before the cut.
 // - On 01/CNKD (#6781): PIT on the return lines stays BEFORE the Decree 398 30% PIT cut (the cut is claimed on its own Decree 398 form, so netting it here would double-claim it); and tax payable
 //   of 50,000 VND or less after deducting platform withholding is exempt (Decree 252/2026 Art. 32.2.b), with `exempt` holding the exempted amount and `due` set to 0.
@@ -72,7 +73,8 @@ export const householdCnkd = defineQuery({
     const view = await householdProfileView(ctx, entity, from);
     const profile = view.profile;
     if (!profile || profile.pitMethod === null) throw notRequired();
-    if (profile.pitMethod !== 'percentage') throw new DomainError('HOUSEHOLD_RETURN_METHOD', 422, 'Tờ khai theo phương pháp thu nhập chưa có trong Ludy: hộ nộp theo thu nhập nhờ kế toán lập');
+    // The income method files the same quarterly return (Decree 68/2026 Art. 10.2.b, #6784 slice 3): VAT as for the percentage method, the provisional PIT held for the accountant (#61).
+    const income = profile.pitMethod === 'income';
     // The file is for a quarter that has ended (#3217); the screen's own ask (no forExport) still answers, as a preview. The day is the database's own in Vietnam, as the period lock's.
     if (input.forExport && !quarterEnded(to, await databaseToday(ctx.trx))) {
       const availableFrom = dayAfter(to);
@@ -92,7 +94,7 @@ export const householdCnkd = defineQuery({
       .where('effective_from', '<=', to)
       .execute();
     const form = pickInForce(forms, (r) => r.form, to)[0];
-    if (!form || !form.pit_methods.includes('percentage')) throw notRequired();
+    if (!form || !form.pit_methods.includes(profile.pitMethod)) throw notRequired();
     const rateRows = await ctx.trx
       .selectFrom('ludy_finance.household_trade_rate')
       .select(['trade', 'effective_from', 'vat_percent', 'pit_percent', 'status'])
@@ -131,13 +133,13 @@ export const householdCnkd = defineQuery({
       const rev = given.get(trade) ?? '0';
       const vatPercent = toMoney(money(rate.vat_percent));
       const pitPercent = toMoney(money(rate.pit_percent));
-      return { trade, revenue: rev, vatPercent, pitPercent, vat: taxOn(rev, vatPercent), pit: taxOn(rev, pitPercent) };
+      return income ? { trade, revenue: rev, vatPercent, pitPercent: '0', vat: taxOn(rev, vatPercent), pit: '0' } : { trade, revenue: rev, vatPercent, pitPercent, vat: taxOn(rev, vatPercent), pit: taxOn(rev, pitPercent) };
     });
     // The totals wait for the whole revenue to have a trade.
     const complete = money(unassigned).isZero();
     const totalVat = sum(lines.map((l) => l.vat));
     const totalPit = sum(lines.map((l) => l.pit));
-    const totals = complete ? { revenue: toMoney(sum(lines.map((l) => l.revenue))), vat: toMoney(totalVat), pit: toMoney(totalPit), tax: toMoney(totalVat.plus(totalPit)) } : null;
+    const totals = complete ? { revenue: toMoney(sum(lines.map((l) => l.revenue))), vat: toMoney(totalVat), pit: toMoney(totalPit), tax: toMoney(totalVat.plus(totalPit)) } : null; // income: pit is 0 (held), tax the VAT alone
 
     // The tax the platforms already withheld: settlements of the entity that stand (not reversed, not a reversal) and end in the quarter.
     const settlements = await ctx.trx
@@ -205,7 +207,7 @@ export const householdCnkd = defineQuery({
       trades,
       rates,
       answer: profile.vatCutEligible,
-      pitApplies: true,
+      pitApplies: !income,
       deductionTrade: input.deductionTrade,
       ...(input.deductionAllocation !== undefined ? { deductionAllocation: input.deductionAllocation } : {}),
       revenue: {
@@ -217,7 +219,8 @@ export const householdCnkd = defineQuery({
     });
     // PIT on 01/CNKD stays before the Decree 398 30% cut (#6781): that cut is claimed on the separate Decree 398 form, so netting it here would double-claim it.
     // Tax payable of 50,000 VND or less after platform withholding is exempt (Decree 252/2026 Art. 32.2.b).
-    const owed = year.block.payable ? money(year.block.payable.vat).plus(year.block.payable.pitBefore) : null;
+    // On the income method the provisional PIT is held, so what is owed on the return cannot be stated and the exemption (about the tax payable of both) is not applied: `due`, `exempt` and `overpaid` stay null.
+    const owed = year.block.payable && !income ? money(year.block.payable.vat).plus(year.block.payable.pitBefore) : null;
     const settled = owed ? settle(toMoney(owed), toMoney(withheldTotal), '0') : null;
 
     const unconfirmed: HouseholdCnkd['unconfirmed'] = [];
@@ -229,7 +232,10 @@ export const householdCnkd = defineQuery({
     const cutUnconfirmed = vatCutUnconfirmed(vatCut, cutRow);
     if (cutUnconfirmed) unconfirmed.push(cutUnconfirmed);
     unconfirmed.push(...year.unconfirmed);
+    // The rule that says what the provisional PIT of a quarter is on the income method is not settled in the sources (#61): the line is held until the accountant answers.
+    if (income) unconfirmed.push({ kind: 'rule', key: 'income_method_provisional_pit', effectiveFrom: form.effective_from });
     const commentary = unconfirmed.length > 0;
+    if (input.forExport && income) throw new DomainError('HOUSEHOLD_RETURN_PIT_HELD', 422, 'Thuế thu nhập cá nhân tạm nộp theo phương pháp thu nhập đang chờ kế toán xác nhận công thức nên chưa xuất được tờ khai Excel');
     if (input.forExport && !totals) throw invalid('Chưa chia hết doanh thu theo ngành nghề nên chưa xuất được tờ khai');
     if (input.forExport && !year.block.payable) {
       // Revenue that no split can place (net returns, or an earlier profile with other trades) is the accountant's; the rest the household can finish.
@@ -246,6 +252,8 @@ export const householdCnkd = defineQuery({
 
     const entityRow = await ctx.trx.selectFrom('ludy_kernel.legal_entity').select(['name', 'tax_code']).where('org_id', '=', ctx.orgId).where('id', '=', entity).executeTakeFirstOrThrow();
     return zHouseholdCnkd.parse({
+      method: profile.pitMethod,
+      pitHeld: income,
       period: { year: input.year, quarter: input.quarter, from, to },
       household: { name: entityRow.name, taxCode: entityRow.tax_code, representativeName: profile.representativeName },
       form: { form: FORM, version: form.version, name: form.name, status: form.status },

@@ -6,6 +6,7 @@
 // budget), and its own org, on the offline sandbox channel.
 import { expect, test, type Page } from '@playwright/test';
 import { createOrg, newEmail, signInNewUser } from '../lib/session.ts';
+import { connectSandboxChannel, openPublishingSetting } from '../lib/social-channels.ts';
 
 test.use({ timezoneId: 'Asia/Ho_Chi_Minh' });
 
@@ -19,9 +20,7 @@ async function connectSandbox(page: Page, name: string): Promise<void> {
   await page.getByRole('navigation').getByRole('link', { name: 'Engage' }).click();
   await page.getByRole('navigation').getByRole('link', { name: 'Bài đăng', exact: true }).click();
   await page.getByRole('link', { name: 'Kết nối kênh' }).first().click();
-  await page.getByLabel('Tên kênh thử').fill(name);
-  await page.getByRole('button', { name: 'Kết nối kênh thử' }).click();
-  await expect(page.getByText(name).first()).toBeVisible();
+  await connectSandboxChannel(page, name);
 }
 
 // From the Social home: writes a post and sends it for review; stays on its page.
@@ -38,7 +37,8 @@ test('approves three posts with a checklist in a row from the keyboard and lands
   await createOrg(page, 'Công ty Duyệt Bằng Phím');
   await connectSandbox(page, 'Trang Duyệt Phím');
 
-  // The org's review checklist: two items every channel's approval needs.
+  // The org's review checklist: two items every channel's approval needs, in Tab 2.
+  await openPublishingSetting(page, /Danh sách kiểm tra khi duyệt/);
   await page.getByRole('button', { name: 'Thêm mục' }).click();
   await page.getByLabel('Mục 1', { exact: true }).fill('Đã soát chính tả');
   await page.getByRole('button', { name: 'Thêm mục' }).click();

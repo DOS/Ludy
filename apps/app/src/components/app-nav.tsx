@@ -40,6 +40,16 @@ import { installedModules } from '../lib/org-modules.ts';
 import type { QuickCreateItem } from '../lib/quick-create.ts';
 import { signOut } from '../lib/session-actions.ts';
 import { hasSecondaryNav } from '../lib/sidebar-rail.ts';
+import {
+  activeProjectIdFromPath,
+  notifyProjectViewSelect,
+  setPendingProjectView,
+  useActiveProjectView,
+  useProjectNavMode,
+  useProjectsSidebarExpanded,
+} from '../lib/project-nav-prefs.ts';
+import type { ProjectViewMode } from '../lib/projects.ts';
+import { ProjectNavCustomizeDialog } from './project-nav-customize-dialog.tsx';
 import { StatusLink } from './status-link.tsx';
 import { SupportLink } from './support-link.tsx';
 import { EntitySwitcher } from './entity-switcher.tsx';
@@ -51,6 +61,11 @@ import { Logo } from './ui.tsx';
 // switcher; Tài chính names its jobs (lean nav F2, #4792): the sales invoices open Bán hàng (with the customers and the reminders as tabs), the vendors are Mua hàng, the journal opens Sổ sách (with the ledger and the
 // assets as tabs). Ctrl K and the tabs keep the screens' own names. None may contain another item's name: a link is found by its name (e2e), and a name inside another matches both.
 const IN_MENU_LABEL: Partial<Record<NavLabel, NavMessage>> = { ...MENU_JOB_NAME };
+
+export interface SidebarProjectItem {
+  id: string;
+  name: string;
+}
 
 export interface ShellNavProps {
   slug: string;
@@ -65,6 +80,9 @@ export interface ShellNavProps {
   appDots?: Partial<Record<AppId, boolean>>;
   // The count shown on an item (pending proposals on the inbox, unread notifications); an app with a count gets a dot.
   badges: Partial<Record<string, string | number | null | undefined>>;
+  // Active projects nested directly under the Projects item in Ludy Cong tac (Wave 14B #6946, DESIGN.md §3.8).
+  sidebarProjects?: readonly SidebarProjectItem[] | undefined;
+  notesEnabled?: boolean | undefined;
   orgs: readonly { orgId: string; slug: string; name: string }[];
   email: string | undefined;
   onOpenPalette: () => void;
@@ -73,7 +91,7 @@ export interface ShellNavProps {
   onOpenQuickCapture?: (() => void) | undefined;
   // Called after a link or the org switch navigates: the phone drawer closes then.
   onNavigate?: () => void;
-  // Desktop sidebar mode renders strictly navigation destinations on the 64px rail and contextual 224px submenus (#4926).
+  // Desktop sidebar mode renders strictly navigation destinations on the 80px rail and contextual 208px submenus (#4926, #6924).
   // Mobile drawer mode always stays expanded with full labels, Bell, Settings, Search, `+`, AccountPopover, and 44px targets.
   mode?: 'sidebar' | 'drawer';
   secondaryCollapsed?: boolean;
@@ -81,7 +99,7 @@ export interface ShellNavProps {
 }
 
 const railItemClass = (selected: boolean) =>
-  `relative flex min-h-14 w-14 flex-col items-center justify-center gap-0.5 rounded-lg px-1 py-1.5 text-center text-[11px] leading-tight hover:bg-sidebar-accent hover:text-foreground focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:outline-none md:min-h-10 md:py-0.5 md:text-[10.5px] md:leading-[1.15] ${selected ? 'bg-primary/15 text-foreground' : 'text-muted-foreground'}`;
+  `relative flex min-h-14 w-[72px] flex-col items-center justify-center gap-0.5 rounded-lg px-1 py-1.5 text-center text-[11px] leading-tight hover:bg-sidebar-accent focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:outline-none md:min-h-10 md:py-0.5 md:text-[10.5px] md:leading-[1.15] ${selected ? 'bg-primary/15 font-medium text-primary hover:text-primary' : 'text-muted-foreground hover:text-foreground'}`;
 
 // What the desktop sidebar and mobile phone drawer hold (#1245, #1528, #4926):
 // Desktop (>= md) rail holds strictly navigation destinations (`Tổng quan` + active org Apps) with constant md:py-3 padding,
@@ -94,6 +112,8 @@ export function ShellNav({
   settingsItems,
   appDots,
   badges,
+  sidebarProjects,
+  notesEnabled = false,
   orgs,
   email,
   onOpenPalette,
@@ -114,31 +134,188 @@ export function ShellNav({
   const hasBadge = (items: readonly NavItem[]) => items.some((item) => Boolean(badges[item.label]));
   // Exactly one item is marked current: the one of the longest path that holds the screen, a tab keeping its menu item (#3225).
   // The router's own fuzzy match would also mark Engage's Posts (`social`) on the Inbox (`social/inbox`), so it is turned off below.
-  const { pathname } = useLocation();
+  const { pathname, searchStr } = useLocation();
   const currentTo = currentMenuItem(pathname);
   const settingsSelected = current === undefined && isSettingsPath(pathname);
   const hasSecondary = hasSecondaryNav(app, apps, pathname);
   const railOnly = mode === 'sidebar' && (!hasSecondary || secondaryCollapsed);
   const isDrawer = mode === 'drawer';
+  const [projectNavMode] = useProjectNavMode();
+  const [projectsExpanded, setProjectsExpanded] = useProjectsSidebarExpanded();
+  const [customizeNavOpen, setCustomizeNavOpen] = useState(false);
+  const activeProjectId = activeProjectIdFromPath(pathname);
+  const activeProjectView = useActiveProjectView(activeProjectId, searchStr);
+  const [expandedProjectIds, setExpandedProjectIds] = useState<Record<string, boolean>>({});
+  const isProjectAccordionExpanded = (projectId: string) =>
+    expandedProjectIds[projectId] ?? (activeProjectId === projectId);
+  const toggleProjectAccordion = (projectId: string) => {
+    setExpandedProjectIds((prev) => ({
+      ...prev,
+      [projectId]: !(prev[projectId] ?? (activeProjectId === projectId)),
+    }));
+  };
+  const showProjectsCustomize =
+    current?.id === 'teamwork' &&
+    current.groups.some((group) => group.items.some((item) => item.to === '/o/$slug/projects'));
+  const accordionTabs: ReadonlyArray<{
+    key: ProjectViewMode;
+    label: string;
+    icon: 'board' | 'filters' | 'file' | 'clock' | 'trendingUp' | 'link';
+    isActive: (v: string | null) => boolean;
+  }> = [
+    { key: 'board', label: t('projectTabs.workItems'), icon: 'board', isActive: (v) => !v || v === 'board' || v === 'list' || v === 'timeline' },
+    { key: 'triage', label: t('projectTabs.triage'), icon: 'filters', isActive: (v) => v === 'triage' },
+    ...(notesEnabled ? [{ key: 'notes' as const, label: t('projectTabs.notes'), icon: 'file' as const, isActive: (v: string | null) => v === 'notes' }] : []),
+    { key: 'time', label: t('projectTabs.time'), icon: 'clock', isActive: (v) => v === 'time' },
+    { key: 'analytics', label: t('projectTabs.analytics'), icon: 'trendingUp', isActive: (v) => v === 'analytics' },
+    { key: 'portal', label: t('projectTabs.portal'), icon: 'link', isActive: (v) => v === 'portal' },
+  ];
   // The item rows of one group; the "Thêm" group draws the same rows (#4790).
   const itemRows = (items: readonly (NavItem | SettingsNavItem)[]) =>
     items.map((item) => {
       const badge = badges[item.label];
       const isCurrent = item.to === currentTo;
+      const isProjectsRoot = item.to === '/o/$slug/projects' && current?.id === 'teamwork';
+      const nestedProjects = isProjectsRoot && sidebarProjects && sidebarProjects.length > 0 ? sidebarProjects : null;
+      const nestedListId = `${groupIdBase}-nested-projects`;
       return (
         <li key={item.to}>
-          <Link
-            to={item.to}
-            params={{ slug }}
-            onClick={onNavigate}
-            className={`flex min-h-11 items-center gap-2.5 rounded-lg px-3 py-1.5 text-sm hover:bg-sidebar-accent hover:text-foreground md:min-h-0 md:py-0.5 ${isCurrent ? 'bg-primary/15 text-foreground' : 'text-muted-foreground'}`}
-            activeOptions={{ exact: true }}
-            {...(isCurrent ? { 'aria-current': 'page' as const } : {})}
-          >
-            <NavIcon name={menuIcon(item.label)} />
-            <span className="min-w-0 flex-1 truncate">{t(IN_MENU_LABEL[item.label as NavLabel] ?? item.label)}</span>
-            {badge ? <span className="rounded-full bg-primary px-1.5 text-xs text-primary-foreground tabular-nums">{badge}</span> : null}
-          </Link>
+          <div className="flex items-center gap-0.5">
+            <Link
+              to={item.to}
+              params={{ slug }}
+              onClick={onNavigate}
+              className={`flex min-h-11 min-w-0 flex-1 items-center gap-2.5 rounded-lg px-3 py-1.5 text-sm hover:bg-sidebar-accent hover:text-foreground md:min-h-0 md:py-0.5 ${isCurrent && !activeProjectId ? 'bg-primary/15 text-foreground' : isCurrent && activeProjectId ? 'font-medium text-foreground' : 'text-muted-foreground'}`}
+              activeOptions={{ exact: true }}
+              {...(isCurrent && !activeProjectId ? { 'aria-current': 'page' as const } : {})}
+            >
+              <NavIcon name={menuIcon(item.label)} />
+              <span className="min-w-0 flex-1 truncate">{t(IN_MENU_LABEL[item.label as NavLabel] ?? item.label)}</span>
+              {badge ? <span className="rounded-full bg-primary px-1.5 text-xs text-primary-foreground tabular-nums">{badge}</span> : null}
+            </Link>
+            {nestedProjects && (
+              <button
+                type="button"
+                aria-expanded={projectsExpanded}
+                aria-controls={nestedListId}
+                aria-label={t('projectNavCustomize.toggleProjectsList')}
+                onClick={() => setProjectsExpanded(!projectsExpanded)}
+                data-testid="sidebar-projects-toggle"
+                className="flex min-h-11 min-w-11 shrink-0 items-center justify-center rounded-md text-muted-foreground hover:bg-sidebar-accent hover:text-foreground focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:outline-none md:size-6 md:min-h-0 md:min-w-0"
+              >
+                <NavIcon
+                  name="expand"
+                  className={cn(
+                    'size-3.5 transition-transform motion-reduce:transition-none',
+                    !projectsExpanded && '-rotate-90',
+                  )}
+                />
+              </button>
+            )}
+          </div>
+          {nestedProjects && projectsExpanded && (
+            <ul
+              id={nestedListId}
+              data-testid="sidebar-projects-list"
+              className="mt-0.5 ml-4 flex flex-col gap-0.5 border-l border-sidebar-border pl-2"
+            >
+              {nestedProjects.map((proj) => {
+                const isProjActive = activeProjectId === proj.id;
+                const projExpanded = projectNavMode === 'accordion' && isProjectAccordionExpanded(proj.id);
+                const projSubListId = `${groupIdBase}-proj-${proj.id}`;
+                return (
+                  <li key={proj.id}>
+                    <div className="flex items-center gap-0.5">
+                      <Link
+                        to="/o/$slug/projects/$id"
+                        params={{ slug, id: proj.id }}
+                        onClick={onNavigate}
+                        data-testid={`sidebar-project-item-${proj.id}`}
+                        className={cn(
+                          'flex min-h-11 min-w-0 flex-1 items-center gap-2 rounded-md px-2 py-1 text-xs hover:bg-sidebar-accent hover:text-foreground md:min-h-7 md:py-0.5',
+                          isProjActive ? 'bg-primary/15 font-medium text-foreground' : 'text-muted-foreground',
+                        )}
+                        {...(isProjActive ? { 'aria-current': 'page' as const } : {})}
+                      >
+                        <span
+                          aria-hidden="true"
+                          className={cn(
+                            'size-1.5 shrink-0 rounded-full',
+                            isProjActive ? 'bg-primary' : 'bg-muted-foreground/50',
+                          )}
+                        />
+                        <span className="min-w-0 flex-1 truncate" title={proj.name}>
+                          {proj.name}
+                        </span>
+                      </Link>
+                      {projectNavMode === 'accordion' && (
+                        <button
+                          type="button"
+                          aria-expanded={projExpanded}
+                          aria-controls={projSubListId}
+                          aria-label={t('projectNavCustomize.toggleProjectSections', { name: proj.name })}
+                          onClick={() => toggleProjectAccordion(proj.id)}
+                          data-testid={`sidebar-project-accordion-toggle-${proj.id}`}
+                          className="flex min-h-11 min-w-11 shrink-0 items-center justify-center rounded-md text-muted-foreground hover:bg-sidebar-accent hover:text-foreground focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:outline-none md:size-6 md:min-h-0 md:min-w-0"
+                        >
+                          <NavIcon
+                            name="expand"
+                            className={cn(
+                              'size-3 transition-transform motion-reduce:transition-none',
+                              !projExpanded && '-rotate-90',
+                            )}
+                          />
+                        </button>
+                      )}
+                    </div>
+                    {projectNavMode === 'accordion' && projExpanded && (
+                      <ul
+                        id={projSubListId}
+                        data-testid={`sidebar-project-accordion-${proj.id}`}
+                        className="mt-0.5 ml-3 flex flex-col gap-0.5 border-l border-sidebar-border pl-2"
+                      >
+                        {accordionTabs.map((tab) => {
+                          const tabActive = isProjActive && tab.isActive(activeProjectView);
+                          const tabHref = `/o/${encodeURIComponent(slug)}/projects/${encodeURIComponent(proj.id)}${tab.key === 'board' ? '' : `?view=${tab.key}`}`;
+                          return (
+                            <li key={tab.key}>
+                              <a
+                                href={tabHref}
+                                onClick={(event) => {
+                                  if (event.defaultPrevented || event.button !== 0 || event.metaKey || event.altKey || event.ctrlKey || event.shiftKey) {
+                                    return;
+                                  }
+                                  event.preventDefault();
+                                  if (isProjActive) {
+                                    if (typeof window !== 'undefined') {
+                                      window.history.pushState(window.history.state, '', tabHref);
+                                    }
+                                    notifyProjectViewSelect(proj.id, tab.key);
+                                  } else {
+                                    setPendingProjectView(proj.id, tab.key);
+                                    void navigate({ to: '/o/$slug/projects/$id', params: { slug, id: proj.id } });
+                                  }
+                                  onNavigate?.();
+                                }}
+                                data-testid={`sidebar-project-tab-${proj.id}-${tab.key}`}
+                                className={cn(
+                                  'flex min-h-11 items-center gap-2 rounded-md px-2 py-1 text-xs hover:bg-sidebar-accent hover:text-foreground md:min-h-6 md:py-0.5',
+                                  tabActive ? 'bg-primary/10 font-medium text-primary' : 'text-muted-foreground',
+                                )}
+                              >
+                                <ProjectIcon name={tab.icon} className="size-3.5 shrink-0" />
+                                <span className="truncate">{tab.label}</span>
+                              </a>
+                            </li>
+                          );
+                        })}
+                      </ul>
+                    )}
+                  </li>
+                );
+              })}
+            </ul>
+          )}
         </li>
       );
     });
@@ -167,7 +344,7 @@ export function ShellNav({
         {...(item.to === currentTo ? { 'aria-current': 'page' as const } : {})}
       >
         <NavIcon name={menuIcon(item.label)} className="size-5 md:size-4" />
-        <span>{name}</span>
+        <span className="whitespace-nowrap">{name}</span>
         {badge ? <span className="absolute top-1.5 right-2.5 size-2 rounded-full bg-primary md:top-1" aria-hidden="true" /> : null}
       </Link>
     </li>
@@ -179,7 +356,7 @@ export function ShellNav({
     // up the row vanishes (`contents`) and the sidebar keeps constant md:py-3 vertical padding across all routes (#4926).
     <nav aria-label={t('menu')} className="flex min-h-0 min-w-0 flex-1 max-md:items-start max-md:overflow-y-auto">
       <div className="flex min-w-0 flex-1 max-md:min-h-full md:contents">
-        <div className={cn('flex shrink-0 flex-col py-3 md:py-3', railOnly ? 'w-full' : 'w-16 border-r')}>
+        <div className={cn('flex shrink-0 flex-col py-3 md:py-3', railOnly ? 'w-full' : 'w-20 border-r')}>
           <ul aria-label={t('appsLabel')} className="flex flex-col items-center gap-1 md:gap-0.5">
             {TOP_ITEMS.map((item) => railLink(item, t(item.label)))}
             {apps.map((a) => {
@@ -194,7 +371,7 @@ export function ShellNav({
                     className={railItemClass(selected)}
                   >
                     <NavIcon name={APP_ICON[a.id]} className="size-5 md:size-4" />
-                    <span>{t(`apps.${a.id}`)}</span>
+                    <span className="whitespace-nowrap">{t(`apps.${a.id}`)}</span>
                     {(hasBadge(a.groups.flatMap((g) => g.items)) || appDots?.[a.id] === true) && <span className="absolute top-1.5 right-2.5 size-2 rounded-full bg-primary md:top-1" aria-hidden="true" />}
                   </Link>
                 </li>
@@ -222,7 +399,7 @@ export function ShellNav({
                         className={railItemClass(settingsSelected)}
                       >
                         <NavIcon name={menuIcon(item.label)} className="size-5 md:size-4" />
-                        <span>{t(item.label)}</span>
+                        <span className="whitespace-nowrap">{t(item.label)}</span>
                       </a>
                     </li>
                   );
@@ -272,8 +449,8 @@ export function ShellNav({
             )}
             {/* The legal entity of the finance books (#1486), when the caller sees more than one. */}
             <EntitySwitcher slug={slug} />
-            {/* On desktop Overview, Notifications, Audit and Personal Data there is no secondary menu, only the 64px rail (#3588, #4926);
-                Apps and Settings show their contextual 224px menu. On a phone the nav drawer scrolls as one column. */}
+            {/* On desktop Overview, Notifications, Audit and Personal Data there is no secondary menu, only the 80px rail (#3588, #4926, #6924);
+                Apps and Settings show their contextual 208px menu. On a phone the nav drawer scrolls as one column. */}
             <div className="flex min-h-0 flex-1 flex-col overflow-y-auto max-md:overflow-y-visible">
               {menuTitle && (
                 <p className="px-3 pb-1.5 text-sm font-semibold text-foreground">{menuTitle}</p>
@@ -308,6 +485,20 @@ export function ShellNav({
                 );
               })}
             </div>
+            {showProjectsCustomize && (
+              <div className="border-t border-sidebar-border pt-2">
+                <button
+                  type="button"
+                  onClick={() => setCustomizeNavOpen(true)}
+                  data-testid="project-nav-customize-trigger"
+                  className="flex min-h-11 w-full items-center gap-2 rounded-lg px-3 py-1.5 text-left text-xs font-medium text-muted-foreground hover:bg-sidebar-accent hover:text-foreground focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:outline-none md:min-h-7 md:py-1"
+                >
+                  <ProjectIcon name="filters" className="size-3.5 shrink-0" />
+                  <span className="truncate">{t('projectNavCustomize.trigger')}</span>
+                </button>
+                <ProjectNavCustomizeDialog open={customizeNavOpen} onOpenChange={setCustomizeNavOpen} />
+              </div>
+            )}
             {isDrawer && <AccountPopover slug={slug} orgs={orgs} email={email} variant="drawer" onNavigate={onNavigate} />}
           </div>
         )}

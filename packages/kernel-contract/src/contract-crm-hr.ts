@@ -29,6 +29,25 @@ import {
   zHrCandidateEmailSendResult,
 } from './hr-stage12c.ts';
 import {
+  zHrPitAuthorizationAttachEnvelope,
+  zHrPitAuthorizationPdfAsk,
+  zHrPitAuthorizationPdfResult,
+  zHrPitFinalizationActionResult,
+  zHrPitFinalizationListAsk,
+  zHrPitFinalizationListResult,
+  zHrPitFinalizationSummaryAsk,
+  zHrPitFinalizationSummaryResult,
+  zHrPitFinalizationSync,
+  zHrPitFinalizationSyncResult,
+  zHrPitFinalizationSyncSign,
+  zHrPitFinalizationSyncSignResult,
+  zHrPitFinalizationUpdate,
+  zHrSelfPitAuthorizationGetAsk,
+  zHrSelfPitAuthorizationState,
+  zHrSelfPitAuthorizationSubmit,
+  zHrSelfPitAuthorizationSubmitResult,
+} from './hr-pit-finalization.ts';
+import {
   zHrMinutesCopyDeleteInput,
   zHrMinutesCopyDeleteResult,
   zHrMinutesCopyGetInput,
@@ -582,6 +601,21 @@ import {
   zHrApprovalsInboxResult,
 } from './hr-stage12b.ts';
 import {
+  zHrAppraisalCycleCreate,
+  zHrAppraisalCycleSetStatus,
+  zHrAppraisalCycleView,
+  zHrAppraisalCyclesListAsk,
+  zHrAppraisalCyclesListResult,
+  zHrAppraisalFinalize,
+  zHrAppraisalListAsk,
+  zHrAppraisalListResult,
+  zHrAppraisalManagerSubmit,
+  zHrAppraisalParticipantView,
+  zHrAppraisalSelfSubmit,
+  zHrReviewDraftAsk,
+  zHrReviewDraftResult,
+} from './hr-stage13a.ts';
+import {
   zHrOkrDraftCheckinAsk,
   zHrOkrDraftCheckinResult,
   zHrOkrKeyResultAdd,
@@ -1044,6 +1078,11 @@ export const hrContract = {
       cancel: oc.input(zHrEmploymentLetterRef).output(zHrEmploymentLetterActionResult),
       pdf: oc.input(zHrEmploymentLetterPdfAsk).output(zHrEmploymentLetterPdfResult),
     },
+    pitAuthorization: {
+      get: oc.input(zHrSelfPitAuthorizationGetAsk).output(zHrSelfPitAuthorizationState),
+      submit: oc.input(zHrSelfPitAuthorizationSubmit).output(zHrSelfPitAuthorizationSubmitResult),
+      pdf: oc.input(zHrPitAuthorizationPdfAsk).output(zHrPitAuthorizationPdfResult),
+    },
   },
   shifts: {
     templates: {
@@ -1466,6 +1505,29 @@ export const hrContract = {
       list: oc.input(zHrApprovalDelegationList).output(zHrApprovalDelegationListResult),
       create: oc.input(zHrApprovalDelegationCreate).output(zHrApprovalDelegationView),
       revoke: oc.input(zHrApprovalDelegationRevoke).output(zHrApprovalDelegationView),
+    },
+  },
+  // Stage 13A (S13-1, #6740): Lightweight 3-step SME performance appraisal cycle & Ly qualitative draft.
+  appraisal: {
+    cyclesList: oc.input(zHrAppraisalCyclesListAsk).output(zHrAppraisalCyclesListResult),
+    cycleCreate: oc.input(zHrAppraisalCycleCreate).output(zHrAppraisalCycleView),
+    cycleSetStatus: oc.input(zHrAppraisalCycleSetStatus).output(zHrAppraisalCycleView),
+    list: oc.input(zHrAppraisalListAsk).output(zHrAppraisalListResult),
+    selfSubmit: oc.input(zHrAppraisalSelfSubmit).output(zHrAppraisalParticipantView),
+    managerSubmit: oc.input(zHrAppraisalManagerSubmit).output(zHrAppraisalParticipantView),
+    finalize: oc.input(zHrAppraisalFinalize).output(zHrAppraisalParticipantView),
+    reviewDraft: oc.input(zHrReviewDraftAsk).output(zHrReviewDraftResult),
+  },
+  // Stage 13C (S13-3, #6742): Annual PIT finalization checklist, 08/UQ-QTT-TNCN PDF & eSign handoff, and Ly summary.
+  declarations: {
+    pitFinalization: {
+      list: oc.input(zHrPitFinalizationListAsk).output(zHrPitFinalizationListResult),
+      sync: oc.input(zHrPitFinalizationSync).output(zHrPitFinalizationSyncResult),
+      update: oc.input(zHrPitFinalizationUpdate).output(zHrPitFinalizationActionResult),
+      attachEnvelope: oc.input(zHrPitAuthorizationAttachEnvelope).output(zHrPitFinalizationActionResult),
+      syncSign: oc.input(zHrPitFinalizationSyncSign).output(zHrPitFinalizationSyncSignResult),
+      pdf: oc.input(zHrPitAuthorizationPdfAsk).output(zHrPitAuthorizationPdfResult),
+      summary: oc.input(zHrPitFinalizationSummaryAsk).output(zHrPitFinalizationSummaryResult),
     },
   },
 };

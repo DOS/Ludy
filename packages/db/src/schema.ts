@@ -1240,6 +1240,7 @@ export type NotesAttachmentTable = Refine<G.NotesAttachmentTable, { extract_stat
 export const TODO_STATUSES = ['open', 'done', 'handed_over', 'cancelled'] as const;
 export type TodoStatus = (typeof TODO_STATUSES)[number];
 export type NotesTodoTable = Refine<G.NotesTodoTable, { status: Generated<TodoStatus> }>;
+export type NotesTodoFeedTable = G.NotesTodoFeedTable;
 
 // The ads module (#2217, ADR-0040): the level of a row of daily figures (the account, or one of its campaigns), how a sync
 // of an ad account ended, and how it failed (the channel layer's typed errors).
@@ -1982,6 +1983,49 @@ export type HrRecurringAllowanceTable = Refine<
   },
   'legal_entity_id'
 >;
+export const HR_REVIEW_CYCLE_STATUSES = ['draft', 'open', 'closed'] as const;
+export type HrReviewCycleStatus = (typeof HR_REVIEW_CYCLE_STATUSES)[number];
+export type HrReviewCycleTable = Refine<
+  G.HrReviewCycleTable,
+  {
+    legal_entity_id: LegalEntityColumn;
+    status: Generated<HrReviewCycleStatus>;
+  },
+  'legal_entity_id'
+>;
+export const HR_REVIEW_STEP_STATUSES = [
+  'pending_self',
+  'pending_manager',
+  'pending_final',
+  'finalized',
+] as const;
+export type HrReviewStepStatus = (typeof HR_REVIEW_STEP_STATUSES)[number];
+export const HR_REVIEW_RATING_BANDS = [
+  'exceeds',
+  'meets',
+  'developing',
+  'needs_attention',
+] as const;
+export type HrReviewRatingBand = (typeof HR_REVIEW_RATING_BANDS)[number];
+export const HR_REVIEW_FINAL_OUTCOMES = [
+  'keep',
+  'commend',
+  'coaching',
+  'followup_later',
+] as const;
+export type HrReviewFinalOutcome = (typeof HR_REVIEW_FINAL_OUTCOMES)[number];
+export type HrReviewParticipantTable = Refine<
+  G.HrReviewParticipantTable,
+  {
+    legal_entity_id: LegalEntityColumn;
+    step_status: Generated<HrReviewStepStatus>;
+    self_rating_band: HrReviewRatingBand | null;
+    manager_rating_band: HrReviewRatingBand | null;
+    final_rating_band: HrReviewRatingBand | null;
+    final_outcome: HrReviewFinalOutcome | null;
+  },
+  'legal_entity_id'
+>;
 export const HR_KPI_COMMISSION_KINDS = ['kpi_bonus', 'commission'] as const;
 export type HrKpiCommissionKind = (typeof HR_KPI_COMMISSION_KINDS)[number];
 export const HR_KPI_COMMISSION_STATUSES = ['draft', 'approved', 'rejected', 'cancelled'] as const;
@@ -2048,6 +2092,33 @@ export type HrPayrollRunTable = Refine<G.HrPayrollRunTable, { status: Generated<
 export type HrPayrollLineTable = Refine<
   G.HrPayrollLineTable,
   { kind: ColumnType<(typeof HR_LINE_KINDS)[number], (typeof HR_LINE_KINDS)[number] | undefined, never>; status: Generated<(typeof HR_LINE_STATUSES)[number]> }
+>;
+export const HR_PIT_ELIGIBILITY_STATUSES = [
+  'eligible',
+  'ineligible_mid_year',
+  'ineligible_multi_income',
+  'ineligible_ended',
+  'ineligible_flat_tax',
+  'unverified',
+] as const;
+export type HrPitEligibilityStatus = (typeof HR_PIT_ELIGIBILITY_STATUSES)[number];
+export const HR_PIT_AUTHORIZATION_STATUSES = [
+  'not_requested',
+  'pending_employee',
+  'pending_sign',
+  'authorized',
+  'declined',
+  'not_applicable',
+] as const;
+export type HrPitAuthorizationStatus = (typeof HR_PIT_AUTHORIZATION_STATUSES)[number];
+export type HrPitFinalizationItemTable = Refine<
+  G.HrPitFinalizationItemTable,
+  {
+    eligibility_status: Generated<HrPitEligibilityStatus>;
+    authorization_status: Generated<HrPitAuthorizationStatus>;
+    legal_entity_id: LegalEntityColumn;
+  },
+  'legal_entity_id'
 >;
 export const HR_SHIFT_SWAP_STATUSES = ['pending', 'approved', 'rejected', 'cancelled'] as const;
 export type HrShiftSwapStatus = (typeof HR_SHIFT_SWAP_STATUSES)[number];
@@ -2902,11 +2973,14 @@ type Refined = Tables<{
   'ludy_hr.payroll_run': HrPayrollRunTable;
   'ludy_hr.payslip_email_delivery': HrPayslipEmailDeliveryTable;
   'ludy_hr.payslip_receipt': HrPayslipReceiptTable;
+  'ludy_hr.pit_finalization_item': HrPitFinalizationItemTable;
   'ludy_hr.policy_acknowledgement': HrPolicyAcknowledgementTable;
   'ludy_hr.probation_review': HrProbationReviewTable;
   'ludy_hr.pulse_survey': HrPulseSurveyTable;
   'ludy_hr.record_minutes': HrRecordMinutesTable;
   'ludy_hr.recurring_allowance': HrRecurringAllowanceTable;
+  'ludy_hr.review_cycle': HrReviewCycleTable;
+  'ludy_hr.review_participant': HrReviewParticipantTable;
   'ludy_hr.salary_advance_installment': HrSalaryAdvanceInstallmentTable;
   'ludy_hr.salary_advance_request': HrSalaryAdvanceRequestTable;
   'ludy_hr.shift_assignment': HrShiftAssignmentTable;
@@ -2934,6 +3008,7 @@ type Refined = Tables<{
   'ludy_notes.note_template': NotesNoteTemplateTable;
   'ludy_notes.notebook': NotesNotebookTable;
   'ludy_notes.todo': NotesTodoTable;
+  'ludy_notes.todo_feed': NotesTodoFeedTable;
   'ludy_projects.github_task_link': ProjectsGithubTaskLinkTable;
   'ludy_projects.portal_feedback': ProjectsPortalFeedbackTable;
   'ludy_projects.portal_update': ProjectsPortalUpdateTable;

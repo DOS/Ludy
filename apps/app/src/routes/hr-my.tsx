@@ -36,6 +36,7 @@ import {
   type HrSelfEmploymentLetterPrefill,
   type HrSelfProfileChangePrefill,
 } from '../components/hr-stage11c-cards.tsx';
+import { HrSelfPitAuthorizationCard } from '../components/hr-pit-finalization-self-card.tsx';
 import {
   HrSelfCoworkerCard,
   type HrSelfCorrectionPrefill,
@@ -49,6 +50,7 @@ import { HrSelfAssetsCard } from '../components/hr-stage6c-panels.tsx';
 import { HrSelfCertificatesCard } from '../components/hr-certificates-panels.tsx';
 import { HrSelfEmployeeDocumentsCard } from '../components/hr-employee-documents-panels.tsx';
 import { HrSelfRecognitionDisciplineCard } from '../components/hr-recognition-discipline-panels.tsx';
+import { HrSelfAppraisalCard } from '../components/hr-appraisal-panels.tsx';
 import { HrSelfDependentsCard } from '../components/hr-dependents-cards.tsx';
 import { HrSelfPayslipReceiptBar, HrSelfPoliciesCard, receiptStatusVariant } from '../components/hr-stage7e-self-cards.tsx';
 import { HrSelfCompensationCard } from '../components/hr-stage8c-panels.tsx';
@@ -1148,6 +1150,7 @@ export function HrSelfServicePage() {
           prefillEmploymentLetter={employmentLetterPrefill}
         />
       )}
+      {profile && linked && <HrSelfPitAuthorizationCard />}
       {profile && (linked || managesTeam) && <HrAttendanceCorrectionCard linked={linked} managesTeam={managesTeam} prefill={correctionPrefill} />}
       {profile && linked && <HrSelfDependentsCard linked={linked} />}
       {profile && (linked || managesTeam) && <HrSelfOvertimeCard linked={linked} prefill={otPrefill} />}
@@ -1156,6 +1159,7 @@ export function HrSelfServicePage() {
       {profile && linked && <HrSelfCertificatesCard />}
       {profile && linked && <HrSelfEmployeeDocumentsCard />}
       {profile && linked && <HrSelfRecognitionDisciplineCard />}
+      {profile && (linked || managesTeam) && <HrSelfAppraisalCard linked={linked} managesTeam={managesTeam} />}
       {profile && (linked || managesTeam) && <HrOkrPanel mode="self" />}
       {profile && (linked || managesTeam) && <HrOneOnOnePanel mode="self" />}
       {profile && linked && <HrSelfPulseCard />}

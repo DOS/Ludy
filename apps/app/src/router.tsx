@@ -6,7 +6,7 @@ import { Button } from '@ludy/ui/components/button';
 import { ScreenTitle } from './components/ui.tsx';
 import { errorMessage, getCurrentOrg, isUnauthenticated, orpc, queryClient, setCurrentOrg } from './lib/api.ts';
 import { auth, getConfig, needsSecondFactor, needsSecondFactorNow, passwordResetBlocked } from './lib/auth.ts';
-import { clearOauthMfaAttempt } from './lib/oauth-login.ts';
+import { clearOauthLoginAttempt, clearOauthMfaAttempt, clearOauthSignedOut } from './lib/oauth-login.ts';
 import { landingFor } from './lib/clients.ts';
 import { parseHouseholdSearch, type HouseholdSearch } from './lib/household-search.ts';
 import { effectiveModules, outsideInstalled, screenInstalled } from './lib/modules.ts';
@@ -162,6 +162,8 @@ async function requireAuth() {
   await requireSession();
   if (await needsSecondFactor()) throw redirect({ to: '/mfa' });
   clearOauthMfaAttempt();
+  clearOauthLoginAttempt();
+  clearOauthSignedOut();
 }
 
 function ErrorPage({ error }: ErrorComponentProps) {
@@ -479,6 +481,8 @@ const mfaRoute = createRoute({
     await requireSession();
     if (!(await needsSecondFactorNow())) {
       clearOauthMfaAttempt();
+      clearOauthLoginAttempt();
+      clearOauthSignedOut();
       throw redirect({ to: '/' });
     }
   },

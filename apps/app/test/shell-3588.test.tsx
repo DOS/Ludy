@@ -200,7 +200,7 @@ describe('SH-1: the org\'s own screens show no app menu', () => {
       const membersLabel = locale === 'vi' ? 'Thành viên và quyền' : 'Members and roles';
       expect(drawerHtml).toContain(`<p class="px-3 pb-1.5 text-sm font-semibold text-foreground">${settingsLabel}</p>`);
       expect(drawerHtml).toContain(`aria-label="${settingsLabel}"`);
-      expect(drawerHtml).toMatch(new RegExp(`href="/o/acme/settings"[^>]*aria-current="true"[^>]*>.*?<span>${settingsLabel}</span>`, 's'));
+      expect(drawerHtml).toMatch(new RegExp(`href="/o/acme/settings"[^>]*aria-current="true"[^>]*>.*?<span class="whitespace-nowrap">${settingsLabel}</span>`, 's'));
       expect(drawerHtml).toMatch(new RegExp(`href="/o/acme/settings"[^>]*aria-current="page"[^>]*>.*?<span[^>]*>${orgLabel}</span>`, 's'));
       expect(drawerHtml).toContain(membersLabel);
       expect(drawerHtml).not.toMatch(/href="\/o\/acme\/settings\/members"[^>]*aria-current="page"/);
@@ -213,7 +213,7 @@ describe('SH-1: the org\'s own screens show no app menu', () => {
     expect(topBar('/o/acme/settings/members', 'vi')).toMatch(/aria-current="true"[^>]*data-testid="topbar-settings-link"/);
     const onNavigate = vi.fn();
     const membersDrawerHtml = shell('/o/acme/settings/members', 'vi', undefined, onNavigate, { mode: 'drawer' });
-    expect(membersDrawerHtml).toMatch(/href="\/o\/acme\/settings"[^>]*aria-current="true"[^>]*>.*?<span>Cài đặt<\/span>/s);
+    expect(membersDrawerHtml).toMatch(/href="\/o\/acme\/settings"[^>]*aria-current="true"[^>]*>.*?<span class="whitespace-nowrap">Cài đặt<\/span>/s);
     expect(membersDrawerHtml).toMatch(/href="\/o\/acme\/settings\/members"[^>]*aria-current="page"[^>]*>.*?<span[^>]*>Thành viên và quyền<\/span>/s);
     expect(membersDrawerHtml).not.toMatch(/href="\/o\/acme\/settings"[^>]*aria-current="page"[^>]*>.*?<span[^>]*>Tổ chức<\/span>/s);
     expect(membersDrawerHtml).toContain('min-h-11');
@@ -239,7 +239,7 @@ describe('SH-1: the org\'s own screens show no app menu', () => {
     expect(html).toContain('>Việc</span>');
     expect(html).not.toContain('Việc của tôi');
     expect(html).not.toContain('Việc nhóm');
-    expect(html).toMatch(/aria-current="true"[^>]*class="[^"]*"[^>]*>(?:<svg[^>]*>.*?<\/svg>)?<span>Cộng tác<\/span>/s);
+    expect(html).toMatch(/aria-current="true"[^>]*class="[^"]*"[^>]*>(?:<svg[^>]*>.*?<\/svg>)?<span class="whitespace-nowrap">Cộng tác<\/span>/s);
   });
 
   it('shows Tài chính\'s own menu, not the last app\'s, on a deep link into it', () => {
@@ -458,7 +458,7 @@ describe('SH-7: "hoa don" finds Chứng từ in Ctrl K', () => {
   });
 });
 
-describe('SH-8: Persistent 48px Global Top Bar, fixed-padding 64px rail, and contextual 224px submenu (#4519, #4926)', () => {
+describe('SH-8: Persistent 48px Global Top Bar, fixed-padding 80px rail, and contextual 208px submenu (#4519, #4926, #6924)', () => {
   it.each(['/o/acme/overview', '/o/acme/notifications', '/o/acme/audit', '/o/acme/personal-data'])(
     'keeps %s desktop rail navigation-only with constant md:py-3 padding and houses global actions in GlobalTopBar',
     (path) => {
@@ -466,7 +466,7 @@ describe('SH-8: Persistent 48px Global Top Bar, fixed-padding 64px rail, and con
         mode: 'sidebar',
         onOpenQuickCapture: () => undefined,
       });
-      // Fixed 64px rail padding with zero vertical shift, no secondary 224px column, and no duplicate utilities.
+      // Fixed 80px rail padding with zero vertical shift, no secondary 208px column, and no duplicate utilities.
       expect(desktopRail).toContain('md:py-3');
       expect(desktopRail).not.toContain('md:py-2');
       expect(desktopRail).not.toContain('md:py-4');
@@ -568,5 +568,43 @@ describe('SH-8: Persistent 48px Global Top Bar, fixed-padding 64px rail, and con
       expect(drawer).not.toContain('data-testid="rail-search-btn"');
       expect(drawer).toContain('min-h-11');
     }
+  });
+
+  it('keeps app rail labels single-line on an 80px rail and uses brand purple for active icon and text (#6924)', () => {
+    const journalVi = shell('/o/acme/journal', 'vi', undefined, undefined, { mode: 'sidebar', secondaryCollapsed: false });
+    expect(journalVi).toContain('w-20 border-r');
+    expect(journalVi).not.toContain('w-16 border-r');
+    expect(journalVi).toContain('w-[72px]');
+    expect(journalVi).not.toContain('w-14');
+    expect(journalVi).toContain('min-h-14');
+
+    // Active rail item (Tài chính) uses brand purple on active and hover; inactive items (Tổng quan, Cộng tác) stay muted gray.
+    expect(journalVi).toMatch(
+      /<a href="\/o\/acme\/[^"]+" aria-current="true" class="[^"]*min-h-14 w-\[72px\][^"]*bg-primary\/15 font-medium text-primary hover:text-primary">(?:<svg[^>]*>.*?<\/svg>)?<span class="whitespace-nowrap">Tài chính<\/span>/s,
+    );
+    expect(journalVi).toMatch(
+      /<a href="\/o\/acme\/overview" class="[^"]*min-h-14 w-\[72px\][^"]*text-muted-foreground hover:text-foreground">(?:<svg[^>]*>.*?<\/svg>)?<span class="whitespace-nowrap">Tổng quan<\/span>/s,
+    );
+    expect(journalVi).toMatch(
+      /<a href="\/o\/acme\/[^"]+" class="[^"]*min-h-14 w-\[72px\][^"]*text-muted-foreground hover:text-foreground">(?:<svg[^>]*>.*?<\/svg>)?<span class="whitespace-nowrap">Cộng tác<\/span>/s,
+    );
+
+    // Overview active rail item in English uses brand purple and whitespace-nowrap.
+    const overviewEn = shell('/o/acme/overview', 'en', undefined, undefined, { mode: 'sidebar' });
+    expect(overviewEn).toMatch(
+      /<a href="\/o\/acme\/overview" class="[^"]*min-h-14 w-\[72px\][^"]*bg-primary\/15 font-medium text-primary hover:text-primary" aria-current="page">(?:<svg[^>]*>.*?<\/svg>)?<span class="whitespace-nowrap">Overview<\/span>/s,
+    );
+    expect(overviewEn).toContain('<span class="whitespace-nowrap">Teamwork</span>');
+
+    // Mobile drawer includes Bell and Settings with single-line labels and >= 44px targets (min-h-14).
+    const settingsDrawerEn = shell('/o/acme/settings', 'en', undefined, undefined, { mode: 'drawer' });
+    expect(settingsDrawerEn).toContain('<span class="whitespace-nowrap">Alerts</span>');
+    expect(settingsDrawerEn).toMatch(
+      /<a href="\/o\/acme\/settings" aria-current="true" class="[^"]*min-h-14 w-\[72px\][^"]*bg-primary\/15 font-medium text-primary hover:text-primary">(?:<svg[^>]*>.*?<\/svg>)?<span class="whitespace-nowrap">Settings<\/span>/s,
+    );
+
+    // Collapsed desktop sidebar width in org-layout matches the 80px rail.
+    const orgLayout = readFileSync(new URL('../src/routes/org-layout.tsx', import.meta.url), 'utf8');
+    expect(orgLayout).toContain("sidebarCollapsed ? 'w-20' : 'w-72'");
   });
 });

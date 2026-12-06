@@ -40,7 +40,7 @@ import {
   type GithubLinkPrepareResult,
   type GithubTaskLinkView,
 } from '@ludy/kernel-contract';
-import type { BankAccountSuggestRead, BankLineVoucher, MarketplaceColumnsStatus, AdAccountView, AdsChange, AdsChangeRequest, ConversationDetail, ConversationListed, BankPayrollMatch, BankSignDepositMatch, ConversationEvent, EInvoiceConnection, EInvoiceCorrectionRate, MisaAmisConnection, EInvoiceReasonSource, StockSurplusSource, EInvoiceSeriesTemplate, ChatPreview, CashForecast, FinanceExpenseVariance, FinanceUnusualEntries, FinanceHomeMoney, FinanceOverview, HouseholdQtt, MonthClose, YearEnd, FollowupDraft, HrPayslip, HrRunSheet, HrRunSummary, MarketplaceBalance, MarketplaceConnection, MarketplaceFacts, SupplierPayableList, PaymentReminderDraft, TodayList, VatLateSource, VatWorkingSource, WeeklyFigures } from '@ludy/kernel-contract';
+import type { BankAccountSuggestRead, BankLineVoucher, MarketplaceColumnsStatus, AdAccountView, AdsChange, AdsChangeRequest, ConversationDetail, ConversationListed, BankPayrollMatch, BankSignDepositMatch, ConversationEvent, EInvoiceConnection, EInvoiceCorrectionRate, MisaAmisConnection, EInvoiceReasonSource, StockSurplusSource, EInvoiceSeriesTemplate, ChatPreview, CashForecast, FinanceExpenseVariance, FinanceUnusualEntries, FinanceHomeMoney, FinanceOverview, HouseholdQtt, MonthClose, YearEnd, FxRevaluation, FollowupDraft, HrPayslip, HrRunSheet, HrRunSummary, MarketplaceBalance, MarketplaceConnection, MarketplaceFacts, SupplierPayableList, PaymentReminderDraft, TodayList, VatLateSource, VatWorkingSource, WeeklyFigures } from '@ludy/kernel-contract';
 import { briefAnswer } from './today-brief.ts';
 import { weeklyAnswer } from './today-weekly.ts';
 import { CalDavAdapter, calDavSecretOf, type CalendarAdapter, type MeetingPlatformAdapter, BlueskyError, ConnectorError, MeetingPlatformConsentError, MeetingPlatformError, hasOAuth, blueskyLogin, connectBluesky, connectDiscord, connectMastodon, connectTelegram, connectWhatsApp, connectWordPress, discordLogin, mastodonLogin, telegramLogin, whatsappLogin, wordpressLogin, newOAuthAttempt, oauthStateComments, oauthStateHash, sandbox, sandboxNoticeBody, type OAuthConnector } from '@ludy/channel';
@@ -173,6 +173,16 @@ import {
   type HrApprovalTriagePorts,
 } from './hr-approval-triage-ai.ts';
 import {
+  draftHrReviewWithLy,
+  hrReviewDraftAi,
+  type HrReviewDraftPorts,
+} from './hr-review-draft-ai.ts';
+import {
+  hrPitFinalizationAi,
+  summarizeHrPitFinalizationWithLy,
+  type HrPitFinalizationPorts,
+} from './hr-pit-finalization-ai.ts';
+import {
   generateShiftCoverageBrief,
   type ShiftCoverageAi,
   type ShiftCoveragePorts,
@@ -225,7 +235,9 @@ import type {
   HrRaiseImpactSource,
   HrRecognitionDisciplineAiSource,
   HrApprovalTriageAiSource,
+  HrAppraisalReviewDraftSource,
   HrC12AiSource,
+  HrPitFinalizationAiSource,
   HrRecruitingBriefSnapshot,
   HrSalaryAdvanceAiSource,
   HrScorecardSummarySnapshot,
@@ -290,7 +302,8 @@ import { explainExpenseVariance, expenseVarianceAi } from './finance-expense-var
 import { explainUnusualEntries, unusualEntriesAi } from './finance-unusual-entries-ai.ts';
 import { explainQuarterSummary, quarterSummaryAi } from './finance-quarter-summary-ai.ts';
 import { citEstimateAi, explainCitEstimate } from './finance-cit-estimate-ai.ts';
-import type { FinanceCitEstimate, FinanceQuarterSummary } from '@ludy/kernel-contract';
+import { draftOpeningInvoices, openingInvoiceDraftAi } from './finance-opening-invoice-draft-ai.ts';
+import type { FinanceCitEstimate, FinanceQuarterSummary, OpeningInvoiceDraftSource } from '@ludy/kernel-contract';
 import { explainVatLate, vatLateAi } from './finance-vat-ai.ts';
 import { explainVatWorking, vatWorkingAi } from './finance-vat-working-ai.ts';
 import { marketplaceColumnsAi, proposeMarketplaceColumns } from './finance-marketplace-columns-ai.ts';
@@ -860,6 +873,10 @@ export function createRpcHandler(
   const financeQuarterSummaryAi = quarterSummaryAi(conversationReader?.quarterSummaryNotes ? { quarterSummaryNotes: conversationReader.quarterSummaryNotes.bind(conversationReader) } : null, suggestionBudget());
   // The finance coworker's explanation of the quarterly CIT estimate worksheet (#6710): the same reader and model, a budget of its own; told the worksheet's figures, its one rate and its two dates only.
   const financeCitEstimateAi = citEstimateAi(conversationReader?.citEstimateNote ? { citEstimateNote: conversationReader.citEstimateNote.bind(conversationReader) } : null, suggestionBudget());
+  const financeOpeningInvoiceDraftAi = openingInvoiceDraftAi(
+    conversationReader?.openingInvoiceDraft ? { openingInvoiceDraft: conversationReader.openingInvoiceDraft.bind(conversationReader) } : null,
+    draftBucket(6, 30),
+  );
   // The finance coworker's one line on why a bank line may be a payroll payment (#2532): the same reader and model, a budget of its own; told the kind, month, amount and date only.
   const financePayrollMatchAi = payrollMatchAi(conversationReader?.payrollMatchSentence ? { payrollMatchSentence: conversationReader.payrollMatchSentence.bind(conversationReader) } : null, suggestionBudget());
   // The accounting coworker's one sentence on why a money-in bank line may match a completed eSign deposit request (#4723): non-PII facts only.
@@ -1058,6 +1075,22 @@ export function createRpcHandler(
     conversationReader?.hrCandidateEmailDraft
       ? {
           hrCandidateEmailDraft: conversationReader.hrCandidateEmailDraft.bind(conversationReader),
+        }
+      : null,
+    suggestionBudget(),
+  );
+  const reviewDraftAi = hrReviewDraftAi(
+    conversationReader?.hrReviewDraft
+      ? {
+          hrReviewDraft: conversationReader.hrReviewDraft.bind(conversationReader),
+        }
+      : null,
+    suggestionBudget(),
+  );
+  const pitFinalizationAi = hrPitFinalizationAi(
+    conversationReader?.hrPitFinalizationSummary
+      ? {
+          hrPitFinalizationSummary: conversationReader.hrPitFinalizationSummary.bind(conversationReader),
         }
       : null,
     suggestionBudget(),
@@ -1531,6 +1564,16 @@ export function createRpcHandler(
   const hrApprovalTriagePorts = (orgId: string, actor: UserActor): HrApprovalTriagePorts => ({
     readSource: (input) => runtime.query<HrApprovalTriageAiSource>('hr.approvals.triage_source', input, { actor, orgId }),
     recordAudit: (input) => runtime.execute('hr.approvals.triage_audit', input, { actor, orgId }),
+    isAiStopped: async () => (await runtime.query<{ aiStopped: boolean }>('hr.stage8d.ai_status', {}, { actor, orgId })).aiStopped,
+  });
+  const hrReviewDraftPorts = (orgId: string, actor: UserActor): HrReviewDraftPorts => ({
+    readSource: (input) => runtime.query<HrAppraisalReviewDraftSource>('hr.appraisal.draft_source', input, { actor, orgId }),
+    recordAudit: (input) => runtime.execute('hr.appraisal.draft_audit', input, { actor, orgId }),
+    isAiStopped: async () => (await runtime.query<{ aiStopped: boolean }>('hr.stage8d.ai_status', {}, { actor, orgId })).aiStopped,
+  });
+  const hrPitFinalizationPorts = (orgId: string, actor: UserActor): HrPitFinalizationPorts => ({
+    readSource: (input) => runtime.query<HrPitFinalizationAiSource>('hr.declarations.pit_finalization.ai_source', input, { actor, orgId }),
+    recordAudit: (input) => runtime.execute('hr.declarations.pit_finalization.ai_audit', input, { actor, orgId }),
     isAiStopped: async () => (await runtime.query<{ aiStopped: boolean }>('hr.stage8d.ai_status', {}, { actor, orgId })).aiStopped,
   });
   const hrQuery =
@@ -2183,6 +2226,11 @@ export function createRpcHandler(
           submit: os.hr.self.letters.submit.handler(hrCommand('hr.self.employment_letter.submit')),
           cancel: os.hr.self.letters.cancel.handler(hrCommand('hr.self.employment_letter.cancel')),
           pdf: os.hr.self.letters.pdf.handler(hrQuery('hr.employment_letter.pdf')),
+        },
+        pitAuthorization: {
+          get: os.hr.self.pitAuthorization.get.handler(hrQuery('hr.self.pit_authorization.get')),
+          submit: os.hr.self.pitAuthorization.submit.handler(hrCommand('hr.self.pit_authorization.submit')),
+          pdf: os.hr.self.pitAuthorization.pdf.handler(hrQuery('hr.declarations.pit_authorization.pdf')),
         },
       },
       shifts: {
@@ -2888,6 +2936,53 @@ export function createRpcHandler(
           revoke: os.hr.approvals.delegation.revoke.handler(hrCommand('hr.approvals.delegation.revoke')),
         },
       },
+      appraisal: {
+        cyclesList: os.hr.appraisal.cyclesList.handler(hrQuery('hr.appraisal.cycles.list')),
+        cycleCreate: os.hr.appraisal.cycleCreate.handler(hrCommand('hr.appraisal.cycle.create')),
+        cycleSetStatus: os.hr.appraisal.cycleSetStatus.handler(hrCommand('hr.appraisal.cycle.set_status')),
+        list: os.hr.appraisal.list.handler(hrQuery('hr.appraisal.list')),
+        selfSubmit: os.hr.appraisal.selfSubmit.handler(hrCommand('hr.appraisal.self.submit')),
+        managerSubmit: os.hr.appraisal.managerSubmit.handler(hrCommand('hr.appraisal.manager.submit')),
+        finalize: os.hr.appraisal.finalize.handler(hrCommand('hr.appraisal.finalize')),
+        reviewDraft: os.hr.appraisal.reviewDraft.handler(({ context, input }) =>
+          inHr(context, (orgId, actor) =>
+            draftHrReviewWithLy(
+              reviewDraftAi,
+              hrReviewDraftPorts(orgId, actor),
+              runtime,
+              orgId,
+              actor,
+              input,
+              aiMeter ? aiMeter(actor) : 'runtime',
+            ),
+          ),
+        ),
+      },
+      declarations: {
+        pitFinalization: {
+          list: os.hr.declarations.pitFinalization.list.handler(hrQuery('hr.declarations.pit_finalization.list')),
+          sync: os.hr.declarations.pitFinalization.sync.handler(hrCommand('hr.declarations.pit_finalization.sync')),
+          update: os.hr.declarations.pitFinalization.update.handler(hrCommand('hr.declarations.pit_finalization.update')),
+          attachEnvelope: os.hr.declarations.pitFinalization.attachEnvelope.handler(
+            hrCommand('hr.declarations.pit_authorization.attach_envelope'),
+          ),
+          syncSign: os.hr.declarations.pitFinalization.syncSign.handler(hrCommand('hr.declarations.pit_finalization.sync_sign')),
+          pdf: os.hr.declarations.pitFinalization.pdf.handler(hrQuery('hr.declarations.pit_authorization.pdf')),
+          summary: os.hr.declarations.pitFinalization.summary.handler(({ context, input }) =>
+            inHr(context, (orgId, actor) =>
+              summarizeHrPitFinalizationWithLy(
+                pitFinalizationAi,
+                hrPitFinalizationPorts(orgId, actor),
+                runtime,
+                orgId,
+                actor,
+                input,
+                aiMeter ? aiMeter(actor) : 'runtime',
+              ),
+            ),
+          ),
+        },
+      },
     },
     notes: {
       list: os.notes.list.handler(notesQuery('notes.note.list')),
@@ -2981,6 +3076,12 @@ export function createRpcHandler(
         handOver: os.notes.todos.handOver.handler(notesCommand('notes.todo.hand_over')),
         myWork: os.notes.todos.myWork.handler(notesQuery('notes.my_work')),
         counts: os.notes.todos.counts.handler(notesQuery('notes.todo.counts')),
+        feed: {
+          get: os.notes.todos.feed.get.handler(notesQuery('notes.todo_feed.get')),
+          create: os.notes.todos.feed.create.handler(notesCommand('notes.todo_feed.create')),
+          setIncludeTitles: os.notes.todos.feed.setIncludeTitles.handler(notesCommand('notes.todo_feed.set_include_titles')),
+          revoke: os.notes.todos.feed.revoke.handler(notesCommand('notes.todo_feed.revoke')),
+        },
         lists: {
           list: os.notes.todos.lists.list.handler(notesQuery('notes.todo_list.list')),
           create: os.notes.todos.lists.create.handler(notesCommand('notes.todo_list.create')),
@@ -5504,6 +5605,23 @@ export function createRpcHandler(
     openingInvoice: {
       list: os.openingInvoice.list.handler(({ context, input }) => inFinance(context, (orgId, actor) => runtime.query('finance.opening_invoice.list', input, { actor, orgId }))),
       replace: os.openingInvoice.replace.handler(({ context, input }) => inFinance(context, (orgId, actor) => runtime.execute('finance.opening_invoice.replace', input, { actor, orgId }))),
+      // Runs the read-only source query first so the DB transaction closes before the metered LLM call starts.
+      draftFromStatement: os.openingInvoice.draftFromStatement.handler(({ context, input }) =>
+        inFinance(context, async (orgId, actor) => {
+          const source = await runtime.query<OpeningInvoiceDraftSource>(
+            'finance.opening_invoice.draft_source',
+            { ...(input.legalEntityId !== undefined ? { legalEntityId: input.legalEntityId } : {}), partyId: input.partyId, accountCode: input.accountCode },
+            { actor, orgId },
+          );
+          return draftOpeningInvoices(financeOpeningInvoiceDraftAi, orgId, actor.userId, source, input.statementText);
+        }),
+      ),
+      carryOverPreview: os.openingInvoice.carryOverPreview.handler(({ context, input }) =>
+        inFinance(context, (orgId, actor) => runtime.query('finance.opening_invoice.carry_over_preview', input, { actor, orgId })),
+      ),
+      carryOver: os.openingInvoice.carryOver.handler(({ context, input }) =>
+        inFinance(context, (orgId, actor) => runtime.execute('finance.opening_invoice.carry_over', input, { actor, orgId })),
+      ),
     },
     accounts: {
       list: os.accounts.list.handler(({ context }) =>
@@ -5586,6 +5704,9 @@ export function createRpcHandler(
         }),
       ),
     },
+    financeFxRevaluation: {
+      get: os.financeFxRevaluation.get.handler(({ context, input }) => inFinance(context, (orgId, actor) => runtime.query<FxRevaluation>('finance.fx.revaluation', input, { actor, orgId }))),
+    },
     financeYearEnd: {
       get: os.financeYearEnd.get.handler(({ context, input }) => inFinance(context, (orgId, actor) => runtime.query<YearEnd>('finance.year_end', input, { actor, orgId }))),
       // The note is asked of the model outside any transaction, from which items the checklist found open and ready in the member's own one (their legal entities only).
@@ -5651,6 +5772,9 @@ export function createRpcHandler(
           return explainQuarterSummary(financeQuarterSummaryAi, orgId, actor.userId, summary, lang ?? 'vi');
         }),
       ),
+    },
+    financeStaffAdvances: {
+      get: os.financeStaffAdvances.get.handler(({ context, input }) => inFinance(context, (orgId, actor) => runtime.query('finance.advance.list', input, { actor, orgId }))),
     },
     financeReceivableReview: {
       get: os.financeReceivableReview.get.handler(({ context, input }) => inFinance(context, (orgId, actor) => runtime.query('finance.receivable.review', input, { actor, orgId }))),

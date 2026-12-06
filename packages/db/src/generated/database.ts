@@ -189,11 +189,14 @@ export interface LudyHrSchema {
   'ludy_hr.payroll_run': HrPayrollRunTable;
   'ludy_hr.payslip_email_delivery': HrPayslipEmailDeliveryTable;
   'ludy_hr.payslip_receipt': HrPayslipReceiptTable;
+  'ludy_hr.pit_finalization_item': HrPitFinalizationItemTable;
   'ludy_hr.policy_acknowledgement': HrPolicyAcknowledgementTable;
   'ludy_hr.probation_review': HrProbationReviewTable;
   'ludy_hr.pulse_survey': HrPulseSurveyTable;
   'ludy_hr.record_minutes': HrRecordMinutesTable;
   'ludy_hr.recurring_allowance': HrRecurringAllowanceTable;
+  'ludy_hr.review_cycle': HrReviewCycleTable;
+  'ludy_hr.review_participant': HrReviewParticipantTable;
   'ludy_hr.salary_advance_installment': HrSalaryAdvanceInstallmentTable;
   'ludy_hr.salary_advance_request': HrSalaryAdvanceRequestTable;
   'ludy_hr.shift_assignment': HrShiftAssignmentTable;
@@ -333,6 +336,7 @@ export interface LudyNotesSchema {
   'ludy_notes.note_version': NotesNoteVersionTable;
   'ludy_notes.notebook': NotesNotebookTable;
   'ludy_notes.todo': NotesTodoTable;
+  'ludy_notes.todo_feed': NotesTodoFeedTable;
   'ludy_notes.todo_list': NotesTodoListTable;
 }
 
@@ -3556,6 +3560,31 @@ export interface HrPayslipReceiptTable {
   disputed_by: string | null;
 }
 
+/** ludy_hr.pit_finalization_item */
+export interface HrPitFinalizationItemTable {
+  org_id: ColumnType<string, string, NotGranted>;
+  id: ColumnType<string, string | undefined, NotGranted>;
+  legal_entity_id: ColumnType<string, string, NotGranted>;
+  tax_year: ColumnType<number, number, NotGranted>;
+  employee_id: ColumnType<string, string, NotGranted>;
+  eligibility_status: Generated<string>;
+  continuous_12m: Generated<boolean>;
+  single_income_attested: Generated<boolean>;
+  authorization_status: Generated<string>;
+  sign_envelope_id: string | null;
+  signed_pdf_file_id: string | null;
+  certificate_03_issued: Generated<boolean>;
+  certificate_03_ref: string | null;
+  employee_note: string | null;
+  hr_note: string | null;
+  attested_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
+  decided_by: string | null;
+  decided_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
+  erased_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
+  created_at: ColumnType<Date, Date | string | undefined, NotGranted>;
+  updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
+}
+
 /** ludy_hr.policy_acknowledgement */
 export interface HrPolicyAcknowledgementTable {
   org_id: ColumnType<string, string, NotGranted>;
@@ -3656,6 +3685,57 @@ export interface HrRecurringAllowanceTable {
   effective_to: string | null;
   note: string | null;
   created_by: ColumnType<string | null, string | null, NotGranted>;
+  created_at: ColumnType<Date, Date | string | undefined, NotGranted>;
+  updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
+}
+
+/** ludy_hr.review_cycle */
+export interface HrReviewCycleTable {
+  org_id: ColumnType<string, string, NotGranted>;
+  id: ColumnType<string, string | undefined, NotGranted>;
+  legal_entity_id: ColumnType<string, string, NotGranted>;
+  title: string;
+  period_label: Generated<string>;
+  okr_quarter: string | null;
+  starts_on: Generated<string>;
+  ends_on: Generated<string>;
+  self_due_on: string | null;
+  manager_due_on: string | null;
+  status: Generated<string>;
+  created_by: ColumnType<string | null, string | null, NotGranted>;
+  closed_by: string | null;
+  closed_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
+  created_at: ColumnType<Date, Date | string | undefined, NotGranted>;
+  updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
+}
+
+/** ludy_hr.review_participant */
+export interface HrReviewParticipantTable {
+  org_id: ColumnType<string, string, NotGranted>;
+  id: ColumnType<string, string | undefined, NotGranted>;
+  legal_entity_id: ColumnType<string, string, NotGranted>;
+  cycle_id: ColumnType<string, string, NotGranted>;
+  employee_id: ColumnType<string, string, NotGranted>;
+  department_id: string | null;
+  step_status: Generated<string>;
+  self_summary: string | null;
+  self_highlights: string | null;
+  self_challenges: string | null;
+  self_rating_band: string | null;
+  self_submitted_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
+  manager_summary: string | null;
+  manager_strengths: string | null;
+  manager_growth: string | null;
+  manager_rating_band: string | null;
+  manager_submitted_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
+  final_rating_band: string | null;
+  final_outcome: string | null;
+  final_note: string | null;
+  linked_okr_objective_ids: Generated<string[]>;
+  linked_recognition_ids: Generated<string[]>;
+  finalized_by: string | null;
+  finalized_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
+  erased_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
   created_at: ColumnType<Date, Date | string | undefined, NotGranted>;
   updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
 }
@@ -5625,6 +5705,18 @@ export interface NotesNotebookTable {
   pinned: Generated<boolean>;
   sort_key: Generated<string>;
   revision: Generated<number>;
+  created_at: ColumnType<Date, Date | string | undefined, NotGranted>;
+  updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
+}
+
+/** ludy_notes.todo_feed */
+export interface NotesTodoFeedTable {
+  org_id: ColumnType<string, string, NotGranted>;
+  id: ColumnType<string, string | undefined, NotGranted>;
+  owner_user_id: ColumnType<string, string, NotGranted>;
+  token_sha256: ColumnType<string, string, NotGranted>;
+  include_titles: Generated<boolean>;
+  revoked_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
   created_at: ColumnType<Date, Date | string | undefined, NotGranted>;
   updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
 }

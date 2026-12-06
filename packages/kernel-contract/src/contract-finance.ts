@@ -275,6 +275,7 @@ import {
   zYearEnd,
   zYearEndNote,
 } from './finance-year-end.ts';
+import { zFxRevaluation, zFxRevaluationInput } from './finance-fx-revaluation.ts';
 import {
   zExpenseVarianceExplanation,
   zFinanceExpenseVariance,
@@ -296,6 +297,7 @@ import {
   zQuarterSummaryExplanation,
 } from './finance-quarter-summary.ts';
 import { zReceivableReview, zReceivableReviewInput } from './receivable-review.ts';
+import { zStaffAdvances, zStaffAdvancesInput } from './staff-advances.ts';
 import { zCitEstimateExplanation, zCitYearInputSaved, zCitYearInputSet, zFinanceCitEstimate, zFinanceCitEstimateExplainAsk, zFinanceCitEstimateInput } from './finance-cit-estimate.ts';
 import { zCashVoucherPage, zCashVoucherPrintView, zOpenForeignInvoice, zVoucherCursor } from './cash-voucher.ts';
 import { zFixedAsset, zFixedAssetCreate, zFixedAssetEnd, zFixedAssetEndResult, zFixedAssetOpeningCheck, zUnregisteredAssets } from './fixed-asset.ts';
@@ -309,7 +311,16 @@ import {
   zStockMoveFromOrderLineResult,
 } from './finance-orders.ts';
 import { zOpeningBalanceImport, zOpeningBalancePreview } from './opening-balance.ts';
-import { zOpeningInvoiceList, zOpeningInvoiceListResult, zOpeningInvoiceReplace, zOpeningInvoiceReplaceResult } from './opening-invoice.ts';
+import {
+  zOpeningInvoiceCarryOverInput,
+  zOpeningInvoiceCarryOverPreviewResult,
+  zOpeningInvoiceCarryOverResult,
+  zOpeningInvoiceList,
+  zOpeningInvoiceListResult,
+  zOpeningInvoiceReplace,
+  zOpeningInvoiceReplaceResult,
+} from './opening-invoice.ts';
+import { zOpeningInvoiceDraftFromStatement, zOpeningInvoiceDraftFromStatementResult } from './opening-invoice-draft.ts';
 import {
   MISSING_INVOICE_REMINDER_DAY_MAX,
   PORTAL_LIST_DIRECTIONS,
@@ -440,7 +451,7 @@ export const financeContractParts = {
     preview: oc.input(zOpeningBalanceImport).output(zOpeningBalancePreview),
     post: oc
       .input(zOpeningBalanceImport.extend({ idempotencyKey: zId }))
-      .output(z.object({ journalEntryId: zId, lines: z.number().int().positive() })),
+      .output(z.object({ journalEntryId: zId, lines: z.number().int().positive(), invoices: z.number().int().nonnegative() })),
   },
   // The open invoices behind the opening balance of a customer (131) or supplier (331) (#6898), so they age like any other open invoice. list: every member who reads the books; replace (R2, owners and
   // admins, humans only, audited) swaps the whole breakdown of one party's opening line, an empty list clears it. Errors: OPENING_INVOICE_NO_OPENING_ENTRY (409), OPENING_INVOICE_NO_OPENING_LINE (404),
@@ -448,6 +459,9 @@ export const financeContractParts = {
   openingInvoice: {
     list: oc.input(zOpeningInvoiceList).output(zOpeningInvoiceListResult),
     replace: oc.input(zOpeningInvoiceReplace).output(zOpeningInvoiceReplaceResult),
+    draftFromStatement: oc.input(zOpeningInvoiceDraftFromStatement).output(zOpeningInvoiceDraftFromStatementResult),
+    carryOverPreview: oc.input(zOpeningInvoiceCarryOverInput).output(zOpeningInvoiceCarryOverPreviewResult),
+    carryOver: oc.input(zOpeningInvoiceCarryOverInput).output(zOpeningInvoiceCarryOverResult),
   },
   // The org's chart: the TT133 accounts and its own sub-accounts (#319), inactive ones included (pickers hide them).
   accounts: {
@@ -995,6 +1009,11 @@ export const financeContractParts = {
   // depreciation through December, the stock count, the closing entry, the period lock, the returns of a company or a household, the e-invoice series of the new year) and the due date of
   // each return from the tax calendar; explain is the finance coworker's short note ordering the open items, asked of the model outside any transaction from which items are open (no count,
   // no date) and refused when it states a number, a date, a link, a promise, a done step, advice to move money or a certainty (ai says why there is none).
+  // The year-end revaluation worksheet of foreign-currency balances (#6896, slice 1), read only: for a reporting date, the open foreign-currency invoices and the balances the user typed, set at the rate typed per
+  // currency, with the difference and where it goes under the entity's regime. Nothing is posted or stored; the rates, the bank and the typed rows travel with the ask.
+  financeFxRevaluation: {
+    get: oc.input(zFxRevaluationInput).output(zFxRevaluation),
+  },
   financeYearEnd: {
     get: oc.input(zFinanceYearEndInput).output(zYearEnd),
     explain: oc.input(zFinanceYearEndExplainAsk).output(zYearEndNote),
@@ -1023,6 +1042,10 @@ export const financeContractParts = {
     explain: oc.input(zFinanceQuarterSummaryExplainAsk).output(zQuarterSummaryExplanation),
   },
   // The overdue receivables of a company by invoice with the longer bands of the year-end doubtful-debt review (#6881), every role, read only: a review aid, nothing is posted.
+  // The staff advances (account 141) still open per person (#6916), every role, read only: who holds how much and since when; nothing is posted.
+  financeStaffAdvances: {
+    get: oc.input(zStaffAdvancesInput).output(zStaffAdvances),
+  },
   financeReceivableReview: {
     get: oc.input(zReceivableReviewInput).output(zReceivableReview),
   },

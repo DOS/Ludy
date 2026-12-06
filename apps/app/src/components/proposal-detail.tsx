@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { useMutation, useQuery } from '@tanstack/react-query';
-import { BLOCKING_CHECK_IDS, UNCLASSIFIED_ACCOUNT_CODE, isEngageProposalKind, vietnamToday, type CashVoucherProposal, type JournalVoucherProposal } from '@ludy/kernel-contract';
+import { BLOCKING_CHECK_IDS, UNCLASSIFIED_ACCOUNT_CODE, isEngageProposalKind, vietnamToday, type CashVoucherProposal, type InboxJournalVoucherProposal } from '@ludy/kernel-contract';
 import { Link, useNavigate } from '@tanstack/react-router';
 import { Fragment, useEffect, useId, useMemo, useRef, useState } from 'react';
 import { useLocale, useTranslations } from 'use-intl';
@@ -30,7 +30,7 @@ import { OriginalDifference } from './original-difference.tsx';
 import { OriginalRemedy } from './original-remedy.tsx';
 import { PROPOSAL_STATUS_VARIANT } from '../lib/status.ts';
 import { isZeroAmount, linesBalance, previewPurchaseJournal, previewSalesJournal } from '../lib/decimal.ts';
-import { nextDay, postingDateAllowed } from '../lib/period-lock.ts';
+import { monthLabel, nextDay, postingDateAllowed } from '../lib/period-lock.ts';
 import { useFormat } from '../i18n/provider.tsx';
 import { isAdsManageChange, visibleBidi } from '../lib/ads-change.ts';
 import { invoiceCheckMessage } from '../lib/invoice-checks.ts';
@@ -517,7 +517,7 @@ export function JournalVoucherCard({
   proposalId,
   attribution,
 }: {
-  voucher: JournalVoucherProposal;
+  voucher: InboxJournalVoucherProposal;
   code: string | null;
   slug: string;
   accountName: (code: string) => string;
@@ -578,6 +578,17 @@ export function JournalVoucherCard({
           {t('viewJournal')}
         </Link>
       </div>
+      {voucher.heldBack && voucher.heldBack.length > 0 && (
+        <section className="rounded-md border border-warning/60 p-3 text-sm" data-testid="depreciation-held-back" aria-label={t('depreciationHeldBackTitle')}>
+          <p className="text-xs font-medium text-warning">{t('depreciationHeldBackTitle')}</p>
+          <p className="mt-1 text-xs text-muted-foreground">{t('depreciationHeldBackHint')}</p>
+          <ul className="mt-2 list-disc space-y-1 pl-5 text-foreground">
+            {voucher.heldBack.map((h) => (
+              <li key={`${h.assetId}-${h.month}`}>{t('depreciationHeldBackItem', { name: h.name, month: monthLabel(h.month) })}</li>
+            ))}
+          </ul>
+        </section>
+      )}
       <MarketplaceProposalNote proposalId={proposalId} />
     </ProposalSurface>
   );

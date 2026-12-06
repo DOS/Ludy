@@ -17,11 +17,13 @@ import { CashForecastCard } from '../components/cash-forecast-card.tsx';
 import { useChosenEntity } from '../components/entity-switcher.tsx';
 import { MonthCloseCard } from '../components/month-close-card.tsx';
 import { YearEndCard } from '../components/year-end-card.tsx';
+import { FxRevaluationCard } from '../components/fx-revaluation-card.tsx';
 import { ExpenseVarianceCard } from './expense-variance-card.tsx';
 import { UnusualEntriesCard } from './unusual-entries-card.tsx';
 import { QuarterSummaryCard } from './quarter-summary-card.tsx';
 import { CitEstimateCard } from './cit-estimate-card.tsx';
 import { ReceivableReviewCard } from './receivable-review-card.tsx';
+import { StaffAdvancesCard } from './staff-advances-card.tsx';
 import { CardSkeleton, Empty, ErrorText, PageHeader } from '../components/ui.tsx';
 import { useFormat } from '../i18n/provider.tsx';
 import { errorMessage, orpc } from '../lib/api.ts';
@@ -301,6 +303,8 @@ export function AccountingOverviewPage() {
               <ExpenseMix expenses={data.expenses} />
               <MonthCloseCard slug={slug} />
               <YearEndCard slug={slug} />
+              {/* A household keeps no foreign-currency balances to revalue (#6896); a company's worksheet follows the year end. */}
+              {chosenKind !== 'household' && <FxRevaluationCard legalEntityId={entity.legalEntityId} ready={entity.ready} />}
               <ExpenseVarianceCard legalEntityId={entity.legalEntityId} ready={entity.ready} />
               <UnusualEntriesCard slug={slug} legalEntityId={entity.legalEntityId} ready={entity.ready} />
               <QuarterSummaryCard legalEntityId={entity.legalEntityId} ready={entity.ready} />
@@ -308,6 +312,8 @@ export function AccountingOverviewPage() {
               {chosenKind !== 'household' && <CitEstimateCard slug={slug} legalEntityId={entity.legalEntityId} ready={entity.ready} />}
               {/* The overdue receivables by invoice for the year-end review of doubtful debts (#6881); a household has no such list. */}
               {chosenKind !== 'household' && <ReceivableReviewCard legalEntityId={entity.legalEntityId} ready={entity.ready} />}
+              {/* The staff advances (account 141) still open per person (#6916); a household has none. */}
+              {chosenKind !== 'household' && <StaffAdvancesCard slug={slug} legalEntityId={entity.legalEntityId} ready={entity.ready} />}
             </>
           )}
         </>
