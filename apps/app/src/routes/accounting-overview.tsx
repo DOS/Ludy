@@ -23,6 +23,7 @@ import { UnusualEntriesCard } from './unusual-entries-card.tsx';
 import { QuarterSummaryCard } from './quarter-summary-card.tsx';
 import { CitEstimateCard } from './cit-estimate-card.tsx';
 import { ReceivableReviewCard } from './receivable-review-card.tsx';
+import { StaffAdvancesCard } from './staff-advances-card.tsx';
 import { CardSkeleton, Empty, ErrorText, PageHeader } from '../components/ui.tsx';
 import { useFormat } from '../i18n/provider.tsx';
 import { errorMessage, orpc } from '../lib/api.ts';
@@ -311,6 +312,8 @@ export function AccountingOverviewPage() {
               {chosenKind !== 'household' && <CitEstimateCard slug={slug} legalEntityId={entity.legalEntityId} ready={entity.ready} />}
               {/* The overdue receivables by invoice for the year-end review of doubtful debts (#6881); a household has no such list. */}
               {chosenKind !== 'household' && <ReceivableReviewCard legalEntityId={entity.legalEntityId} ready={entity.ready} />}
+              {/* The staff advances (account 141) still open per person (#6916); a household has none. */}
+              {chosenKind !== 'household' && <StaffAdvancesCard slug={slug} legalEntityId={entity.legalEntityId} ready={entity.ready} />}
             </>
           )}
         </>

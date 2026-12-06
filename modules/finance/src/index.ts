@@ -17,6 +17,7 @@ import { prepareYearClosing, recordYearClosing } from './year-closing.ts';
 import { prepareReversal, reverseEntry } from './reversal.ts';
 import { openingBalancePost, openingBalancePreview } from './opening-balance.ts';
 import { openingInvoiceCommands, openingInvoiceQueries } from './opening-invoice.ts';
+import { openingInvoiceDraftQueries } from './opening-invoice-draft.ts';
 import { fileForExtraction, purchaseLookup } from './extract.ts';
 import { accountsList, documentGet, documentsList, journalExport, journalGet, journalList, purchaseVouchers, salesVouchers, vendorsList, voidedProposals } from './queries.ts';
 import { salesNumberGapsQuery, vatDeclarationQuery, vatExport, vatLedgerTieQuery, vatPaymentMark, vatPeriodQuery, vatReturnMark } from './vat.ts';
@@ -65,6 +66,7 @@ import { financeUnusualEntriesQuery, unusualEntriesReview } from './unusual-entr
 import { financeQuarterSummaryQuery } from './quarter-summary.ts';
 import { financeCitEstimateQuery } from './cit-estimate.ts';
 import { exportReceivableReview, financeReceivableReviewQuery } from './receivable-review.ts';
+import { financeAdvanceListQuery } from './advance-list.ts';
 import { citYearInputCommands } from './cit-year-input.ts';
 import { partyInvoiceSummaryQuery } from './invoice-summary.ts';
 import { supplierBriefSummaryQuery } from './supplier-brief-summary.ts';
@@ -421,11 +423,13 @@ export const financeQueries = [
   financeQuarterSummaryQuery,
   financeCitEstimateQuery,
   financeReceivableReviewQuery,
+  financeAdvanceListQuery,
   partyInvoiceSummaryQuery,
   supplierBriefSummaryQuery,
   customerBriefSummaryQuery,
   openingBalancePreview,
   ...openingInvoiceQueries,
+  ...openingInvoiceDraftQueries,
   vouchersList,
   voucherGet,
   openForeignInvoices,

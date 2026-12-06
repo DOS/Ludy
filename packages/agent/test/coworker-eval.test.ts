@@ -12,6 +12,7 @@ import {
   InboxReader,
   PayrollCoworker,
   CitEstimateCoworker,
+  OpeningInvoiceDraftCoworker,
   QuarterSummaryCoworker,
   SchedulingReader,
   SignAcceptanceReader,
@@ -811,6 +812,14 @@ function createStubRuntime() {
       },
       usage: zeroUsage,
     }),
+    hrReviewDraft: async () => ({
+      output: {
+        managerSummary: 'Trong kỳ 2026-Q4, E1 đạt 90% tiến độ P1 và hoàn thành P2.',
+        managerStrengths: 'E1 phối hợp tốt với 1 ghi nhận chính thức và 2 kudos.',
+        managerGrowth: 'E1 tiếp tục chú trọng kiểm thử tích hợp ở kỳ tới.',
+      },
+      usage: zeroUsage,
+    }),
     hrCandidateEmailDraft: async () => ({
       output: {
         subject: '[{{company_name}}] Thư mời phỏng vấn vị trí {{role_title}}',
@@ -934,6 +943,12 @@ function createStubRuntime() {
     })),
     citEstimate: new CitEstimateCoworker(STUB_CONFIG, async () => ({
       output: { note: 'Lợi nhuận trước thuế từ đầu năm đến nay là 500.000.000 đồng, nên với thuế suất 17% thuế TNDN ước tính là 85.000.000 đồng.' },
+      usage: zeroUsage,
+    })),
+    openingInvoiceDraft: new OpeningInvoiceDraftCoworker(STUB_CONFIG, async () => ({
+      text: JSON.stringify({
+        rows: [{ invoiceNumber: 'HD001', issueDate: '2025-11-15', dueDate: '2025-12-15', amount: '5000000' }],
+      }),
       usage: zeroUsage,
     })),
     askBooks: new AskBooksCoworker(STUB_CONFIG, async () => ({

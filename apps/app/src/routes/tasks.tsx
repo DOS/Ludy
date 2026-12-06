@@ -36,6 +36,7 @@ import { errorMessage, orpc, queryClient } from '../lib/api.ts';
 import { isModuleOff } from '../lib/errors.ts';
 import { filterTasksByProject, projectsInstalled, taskProjectMap, taskProjectOptions } from '../lib/projects.ts';
 import { myWorkShortcut, stepSelection } from '../lib/my-work.ts';
+import { useRootAssigneeLabel } from '../lib/root-assignee.ts';
 import { withSearch } from '../lib/search.ts';
 import { EMPTY_TASK_FILTER, astToTaskFilter, taskFilterToAst, type TaskFilterState } from '../lib/task-filter.ts';
 import { taskTitleText } from '../lib/task-title.ts';
@@ -60,6 +61,7 @@ function positionTitle(chart: Chart | undefined, id: string | null, root: string
 export function TasksPage() {
   const { slug } = useParams({ strict: false }) as { slug: string };
   const t = useTranslations('tasks');
+  const rootAssignee = useRootAssigneeLabel();
   const f = useFormat();
   // The tab and project filter live in the address (#1513, #2593), left out for the defaults.
   const search: TasksSearch = useSearch({ strict: false });
@@ -310,7 +312,7 @@ export function TasksPage() {
                       )}
                     </TableCell>
                   )}
-                  <TableCell data-label={t('colAssignee')} className="text-sm text-muted-foreground">{positionTitle(chart.data, task.assigneePositionId, t('rootAssignee'), t('unknownPosition'))}</TableCell>
+                  <TableCell data-label={t('colAssignee')} className="text-sm text-muted-foreground">{positionTitle(chart.data, task.assigneePositionId, rootAssignee, t('unknownPosition'))}</TableCell>
                   <TableCell>
                     <Badge variant={statusVariant(task.status)}>{t(`status.${task.status}`)}</Badge>
                   </TableCell>
@@ -338,6 +340,7 @@ export function TasksPage() {
 export function TaskDetailPage() {
   const { slug, id } = useParams({ strict: false }) as { slug: string; id: string };
   const t = useTranslations('tasks');
+  const rootAssignee = useRootAssigneeLabel();
   const ta = useTranslations('agents');
   const tn = useTranslations('notes');
   const tp = useTranslations('projects');
@@ -415,7 +418,7 @@ export function TaskDetailPage() {
       <div>{back}</div>
       <PageHeader
         title={taskTitleText(task)}
-        subtitle={positionTitle(chart.data, task.assigneePositionId, t('rootAssignee'), t('unknownPosition'))}
+        subtitle={positionTitle(chart.data, task.assigneePositionId, rootAssignee, t('unknownPosition'))}
         actions={
           perms.tasks ? (
             <Button
