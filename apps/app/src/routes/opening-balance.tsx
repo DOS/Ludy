@@ -10,6 +10,7 @@ import { Card } from '@ludy/ui/components/card';
 import { Input } from '@ludy/ui/components/input';
 import { TableCell, TableRow } from '@ludy/ui/components/table';
 import { DateInput } from '../components/date-input.tsx';
+import { OpeningInvoicesCard } from '../components/opening-invoices-card.tsx';
 import { useChosenEntity } from '../components/entity-switcher.tsx';
 import { StepUpPrompt } from '../components/two-factor.tsx';
 import { DataTable, ErrorText, fieldErrorId, fieldHintId, Notice, PageHeader, PageSkeleton } from '../components/ui.tsx';
@@ -256,6 +257,9 @@ function OpeningBalanceForm() {
             ) : null}
           </Card>
         )}
+
+        {/* The invoices behind each customer's or supplier's opening balance (#6898), for the entity chosen in the shell. */}
+        <OpeningInvoicesCard legalEntityId={entity.legalEntityId} ready={entity.ready} />
       </div>
     </>
   );
