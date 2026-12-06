@@ -13,6 +13,7 @@ import { NativeSelect, NativeSelectOption } from '@ludy/ui/components/native-sel
 import { useFormat } from '../i18n/provider.tsx';
 import { errorMessage, orpc } from '../lib/api.ts';
 import { balanceSide } from '../lib/ledger.ts';
+import { useChosenEntity } from './entity-switcher.tsx';
 import { ErrorText, Spinner } from './ui.tsx';
 
 function defaultYearRange(): { fromDate: string; asOfDate: string } {
@@ -58,6 +59,8 @@ export function PartyBalanceConfirmationDialog({
   const t = useTranslations('balanceConfirmation');
   const tCommon = useTranslations('common');
   const f = useFormat();
+  const chosenEntity = useChosenEntity();
+  const effectiveLegalEntityId = legalEntityId ?? chosenEntity.legalEntityId;
   const fallback = defaultYearRange();
   const [fromDate, setFromDate] = useState(defaultFromDate ?? fallback.fromDate);
   const [asOfDate, setAsOfDate] = useState(defaultAsOfDate ?? fallback.asOfDate);
@@ -79,9 +82,9 @@ export function PartyBalanceConfirmationDialog({
       accountCode: defaultAccountCode,
       fromDate: nextFrom,
       asOfDate: nextTo,
-      ...(legalEntityId ? { legalEntityId } : {}),
+      ...(effectiveLegalEntityId ? { legalEntityId: effectiveLegalEntityId } : {}),
     });
-  }, [open, partyId, legalEntityId, defaultAccountCode, defaultFromDate, defaultAsOfDate, fallback.fromDate, fallback.asOfDate]);
+  }, [open, partyId, effectiveLegalEntityId, defaultAccountCode, defaultFromDate, defaultAsOfDate, fallback.fromDate, fallback.asOfDate]);
 
   const invalidRange = fromDate > asOfDate;
   const data = load.data;
@@ -93,7 +96,7 @@ export function PartyBalanceConfirmationDialog({
       accountCode,
       fromDate,
       asOfDate,
-      ...(legalEntityId ? { legalEntityId } : {}),
+      ...(effectiveLegalEntityId ? { legalEntityId: effectiveLegalEntityId } : {}),
     });
   };
 
@@ -178,7 +181,7 @@ export function PartyBalanceConfirmationDialog({
               data-testid="balance-confirmation-sheet"
             >
               <header className="space-y-1 text-center">
-                <p className="text-xs font-semibold tracking-wide uppercase">{t('nationalMottoTop')}</p>
+                <p className="text-xs font-semibold">{t('nationalMottoTop')}</p>
                 <p className="text-xs font-medium">{t('nationalMottoBottom')}</p>
                 <h2 className="pt-2 text-lg font-bold tracking-tight">{data.wording.title}</h2>
                 <p className="text-xs text-muted-foreground">{data.wording.subtitle}</p>
@@ -186,7 +189,7 @@ export function PartyBalanceConfirmationDialog({
 
               <section className="grid gap-4 border-y border-border py-3 sm:grid-cols-2 print:grid-cols-2">
                 <div className="space-y-0.5">
-                  <p className="text-xs font-semibold text-muted-foreground uppercase">{t('sideA')}</p>
+                  <p className="text-xs font-semibold text-muted-foreground">{t('sideA')}</p>
                   <p className="font-semibold text-foreground">{data.entity.name}</p>
                   {data.entity.taxCode && (
                     <p className="text-xs text-muted-foreground">
@@ -200,7 +203,7 @@ export function PartyBalanceConfirmationDialog({
                   )}
                 </div>
                 <div className="space-y-0.5">
-                  <p className="text-xs font-semibold text-muted-foreground uppercase">{t('sideB')}</p>
+                  <p className="text-xs font-semibold text-muted-foreground">{t('sideB')}</p>
                   <p className="font-semibold text-foreground">{data.party.name}</p>
                   {data.party.taxCode && (
                     <p className="text-xs text-muted-foreground">
@@ -312,13 +315,13 @@ export function PartyBalanceConfirmationDialog({
 
               <section className="grid grid-cols-2 gap-8 pt-4 text-center print:break-inside-avoid">
                 <div className="space-y-1">
-                  <p className="text-xs font-semibold uppercase">{data.signatures.entitySide.title}</p>
+                  <p className="text-xs font-semibold">{data.signatures.entitySide.title}</p>
                   <p className="text-xs font-medium">{data.signatures.entitySide.partyName}</p>
                   <p className="text-xs text-muted-foreground italic">{data.signatures.entitySide.roleLabel}</p>
                   <div className="h-20" aria-hidden="true" />
                 </div>
                 <div className="space-y-1">
-                  <p className="text-xs font-semibold uppercase">{data.signatures.counterpartySide.title}</p>
+                  <p className="text-xs font-semibold">{data.signatures.counterpartySide.title}</p>
                   <p className="text-xs font-medium">{data.signatures.counterpartySide.partyName}</p>
                   <p className="text-xs text-muted-foreground italic">{data.signatures.counterpartySide.roleLabel}</p>
                   <div className="h-20" aria-hidden="true" />

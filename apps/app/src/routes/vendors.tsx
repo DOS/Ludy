@@ -7,7 +7,6 @@ import { Button, buttonVariants } from '@ludy/ui/components/button';
 import { Input } from '@ludy/ui/components/input';
 import { NativeSelect, NativeSelectOption } from '@ludy/ui/components/native-select';
 import { TableCell, TableRow } from '@ludy/ui/components/table';
-import { useChosenEntity } from '../components/entity-switcher.tsx';
 import { RecordNotesPanel, notesInstalled } from '../components/notes-panel.tsx';
 import { PartyBalanceConfirmationDialog } from '../components/party-balance-confirmation-dialog.tsx';
 import { SupplierBankPanel } from '../components/supplier-bank-panel.tsx';
@@ -87,7 +86,6 @@ function VendorRow({
   canManage,
   canEdit,
   isOwner,
-  legalEntityId,
 }: {
   vendor: Party;
   others: readonly Party[];
@@ -95,7 +93,6 @@ function VendorRow({
   canManage: boolean;
   canEdit: boolean;
   isOwner: boolean;
-  legalEntityId?: string | undefined;
 }) {
   const t = useTranslations('vendors');
   const tc = useTranslations('balanceConfirmation');
@@ -158,7 +155,6 @@ function VendorRow({
           onOpenChange={setConfirmOpen}
           partyId={vendor.id}
           partyName={vendor.name}
-          legalEntityId={legalEntityId}
           defaultAccountCode="331"
         />
       )}
@@ -205,7 +201,6 @@ export function VendorsPage() {
   const vendors = useQuery(orpc.parties.list.queryOptions({ input: term ? { q: term } : {} }));
   const accounts = useQuery(orpc.accounts.list.queryOptions());
   const org = useQuery(orpc.org.get.queryOptions());
-  const entity = useChosenEntity();
   const canManage = org.data?.role === 'owner' || org.data?.role === 'admin';
   const canEdit = canManage || org.data?.role === 'member';
   const isOwner = org.data?.role === 'owner';
@@ -242,7 +237,7 @@ export function VendorsPage() {
           stacked
         >
           {vendors.data?.map((v) => (
-            <VendorRow key={v.id} vendor={v} others={vendors.data ?? []} accounts={accounts.data ?? []} canManage={canManage} canEdit={canEdit} isOwner={isOwner} legalEntityId={entity.legalEntityId} />
+            <VendorRow key={v.id} vendor={v} others={vendors.data ?? []} accounts={accounts.data ?? []} canManage={canManage} canEdit={canEdit} isOwner={isOwner} />
           ))}
         </DataTable>
       )}

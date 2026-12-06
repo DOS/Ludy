@@ -268,7 +268,7 @@ async function loadPartyDocumentsForOpenInvoices(
   const merged = mergeGroupRows(collectionRows, keptPartyId);
   return {
     documents,
-    receivableTermsDays: merged?.terms_days ?? orgSetting.paymentTermsDays,
+    receivableTermsDays: merged?.terms_days ?? orgSetting.termsDays,
   };
 }
 
