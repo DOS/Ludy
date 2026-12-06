@@ -21,6 +21,7 @@ import {
 } from '@ludy/kernel-contract';
 import type { MemberRole } from '@ludy/db';
 import { DomainError, defineCommand, defineQuery, type QueryContext } from '@ludy/kernel-runtime';
+import { incomeMethodLockedUntil, incomeRunStart } from './domain/household-calendar.ts';
 import { pickInForce } from './domain/household-rules.ts';
 import { resolveLegalEntity } from './legal-entity.ts';
 
@@ -127,6 +128,16 @@ export const householdProfileSet = defineCommand({
     const lockedThrough = (await sql<{ locked_through: string | null }>`SELECT ludy_finance.period_lock_share(${entity}::uuid) AS locked_through`.execute(ctx.trx)).rows[0]?.locked_through ?? null;
     if (lockedThrough && input.effectiveFrom <= lockedThrough) {
       throw new DomainError('HOUSEHOLD_PROFILE_LOCKED', 409, `Kỳ đến hết ngày ${lockedThrough} đã khóa sổ; hồ sơ mới phải có hiệu lực sau ngày đó`);
+    }
+    // The income method, once applied, is kept for two consecutive years (Decree 68/2026/NĐ-CP Art. 4.5.đ): a household on it cannot go back to the percentage method in the year it began or the next one. The run of income rows
+    // that ends at the latest profile starts the count. Group 1 (no method, no PIT) is not a method and is not held back. No override: a wrong profile is corrected by the accountant with a new row after the lock.
+    if (input.pitMethod === 'percentage' && latest) {
+      const rows = await ctx.trx.selectFrom('ludy_finance.household_profile').select(['effective_from', 'pit_method']).where('org_id', '=', ctx.orgId).where('legal_entity_id', '=', entity).execute();
+      const since = incomeRunStart(rows);
+      const until = since === null ? null : incomeMethodLockedUntil(since);
+      if (until !== null && input.effectiveFrom <= until) {
+        throw new DomainError('HOUSEHOLD_INCOME_METHOD_LOCKED', 409, `Hộ đã tính thuế theo thu nhập từ ${since}; phương pháp này giữ ít nhất 2 năm liên tiếp nên chưa chuyển về tính theo tỷ lệ được trước ngày ${until}`, { since, until });
+      }
     }
     const userId = ctx.actor.type === 'user' ? ctx.actor.userId : null;
     await ctx.trx

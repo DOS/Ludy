@@ -2,7 +2,7 @@
 // The household tax calendar rules (#6784 slice 1): the notices up to the threshold, the quarterly return from the quarter the revenue passes it, the monthly return above the monthly threshold, the annual PIT
 // finalization of the income method, and a due date on a day off moving to the next working day.
 import { describe, expect, it } from 'vitest';
-import { HOUSEHOLD_DUE_BASIS, HOUSEHOLD_MONTHLY_ABOVE, householdCalendar, type CalendarInput } from '../src/domain/household-calendar.ts';
+import { HOUSEHOLD_ALERT_BASIS, HOUSEHOLD_DUE_BASIS, HOUSEHOLD_MONTHLY_ABOVE, householdCalendar, incomeMethodLockedUntil, incomeRunStart, type CalendarInput } from '../src/domain/household-calendar.ts';
 
 const months = (over: Record<number, string> = {}) => Array.from({ length: 12 }, (_, i) => over[i + 1] ?? '0');
 const base = (over: Partial<CalendarInput> = {}): CalendarInput => ({
@@ -13,6 +13,7 @@ const base = (over: Partial<CalendarInput> = {}): CalendarInput => ({
   monthRevenue: months({ 1: '100000000' }),
   noTax: '1000000000',
   incomeMethod: '3000000000',
+  incomeSince: null,
   ...over,
 });
 const brief = (c: ReturnType<typeof householdCalendar>) => c.dues.map((d) => `${d.kind}|${d.period}|${d.dueDate}|${d.note ?? ''}`);
@@ -97,5 +98,49 @@ describe('householdCalendar', () => {
   it('cites a legal basis for every kind and needs twelve months', () => {
     for (const basis of Object.values(HOUSEHOLD_DUE_BASIS)) expect(basis).toContain('Nghị định');
     expect(() => householdCalendar(base({ monthRevenue: ['0'] }))).toThrow('twelve months');
+  });
+
+  it('alerts when the revenue passes the no-tax threshold, naming the quarter the household declares from', () => {
+    expect(householdCalendar(base()).alerts).toEqual([]);
+    const c = householdCalendar(base({ monthRevenue: months({ 1: '300000000', 5: '800000000' }) }));
+    expect(c.alerts).toEqual([{ kind: 'passed_no_tax', quarter: 2, until: null }]);
+  });
+
+  it('alerts a percentage-method household above the income-method threshold, and not one already on the income method', () => {
+    const rich = months({ 2: '3500000000' });
+    expect(householdCalendar(base({ monthRevenue: rich })).alerts.map((a) => a.kind)).toEqual(['passed_no_tax', 'passed_income_method']);
+    expect(householdCalendar(base({ monthRevenue: rich, method: 'income', incomeSince: '2020-01-01' })).alerts.map((a) => a.kind)).toEqual(['passed_no_tax']);
+    // Exactly the threshold is not past it.
+    expect(householdCalendar(base({ monthRevenue: months({ 2: '3000000000' }) })).alerts.map((a) => a.kind)).toEqual(['passed_no_tax']);
+  });
+
+  it('shows the lock-in of the income method until the end of the next year, then stops', () => {
+    const on = base({ method: 'income', incomeSince: '2026-03-01', monthRevenue: months() });
+    expect(householdCalendar(on).alerts).toEqual([{ kind: 'income_method_locked', quarter: null, until: '2027-12-31' }]);
+    expect(householdCalendar({ ...on, today: '2027-12-31' }).alerts).toHaveLength(1);
+    expect(householdCalendar({ ...on, today: '2028-01-01' }).alerts).toEqual([]);
+    expect(householdCalendar({ ...on, method: 'percentage', incomeSince: null }).alerts).toEqual([]);
+    for (const basis of Object.values(HOUSEHOLD_ALERT_BASIS)) expect(basis).toContain('Nghị định 68/2026/NĐ-CP');
+  });
+});
+
+describe('incomeRunStart and incomeMethodLockedUntil', () => {
+  const row = (effective_from: string, pit_method: string | null) => ({ effective_from, pit_method });
+  it('starts the run at the first income row of the unbroken run that ends at the latest row', () => {
+    expect(incomeRunStart([])).toBeNull();
+    expect(incomeRunStart([row('2026-01-01', 'percentage')])).toBeNull();
+    expect(incomeRunStart([row('2026-01-01', 'income')])).toBe('2026-01-01');
+    expect(incomeRunStart([row('2027-01-01', 'income'), row('2026-01-01', 'income'), row('2025-01-01', 'percentage')])).toBe('2026-01-01');
+    // Out of the income method and back: the run restarts.
+    expect(incomeRunStart([row('2024-01-01', 'income'), row('2026-01-01', 'percentage'), row('2028-01-01', 'income')])).toBe('2028-01-01');
+    // A row with no method (group 1) neither counts nor breaks the run, so it cannot be used to get round the lock-in; a percentage row ends it.
+    expect(incomeRunStart([row('2024-01-01', 'income'), row('2026-01-01', null)])).toBe('2024-01-01');
+    expect(incomeRunStart([row('2024-01-01', 'income'), row('2025-01-01', null), row('2026-01-01', 'percentage')])).toBeNull();
+    expect(incomeRunStart([row('2024-01-01', 'percentage'), row('2025-01-01', null)])).toBeNull();
+  });
+
+  it('keeps the method for the year it starts in and the next one', () => {
+    expect(incomeMethodLockedUntil('2026-01-01')).toBe('2027-12-31');
+    expect(incomeMethodLockedUntil('2026-12-31')).toBe('2027-12-31');
   });
 });

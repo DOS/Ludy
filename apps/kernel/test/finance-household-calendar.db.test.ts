@@ -167,4 +167,36 @@ suite('the tax calendar of a household business (#6784 slice 1)', () => {
     await expect(calendar(o, 2026, o.company)).rejects.toMatchObject({ code: 'HOUSEHOLD_NOT_HOUSEHOLD' });
     await expect(query(o, 'finance.household.tax_calendar', { legalEntityId: o.household, year: 2025 })).rejects.toBeDefined();
   });
+
+  it('keeps the income method for two years: alerts while it lasts, refuses the way back to the percentage method, and does not hold a household that began long ago', async () => {
+    const year = Math.max(2026, new Date().getFullYear());
+    const o = await org();
+    await setProfile(o, { effectiveFrom: `${year}-01-01` });
+    const c = await calendar(o, year);
+    expect(c.alerts).toEqual([expect.objectContaining({ kind: 'income_method_locked', until: `${year + 1}-12-31` })]);
+    await expect(setProfile(o, { effectiveFrom: `${year + 1}-06-01`, taxGroup: 2, pitMethod: 'percentage' })).rejects.toMatchObject({ code: 'HOUSEHOLD_INCOME_METHOD_LOCKED' });
+    // Group 1 names no method and is not held back; going through it does not open the way to the percentage method.
+    await setProfile(o, { effectiveFrom: `${year}-07-01`, taxGroup: 1, pitMethod: null });
+    await expect(setProfile(o, { effectiveFrom: `${year + 1}-06-01`, taxGroup: 2, pitMethod: 'percentage' })).rejects.toMatchObject({ code: 'HOUSEHOLD_INCOME_METHOD_LOCKED' });
+    // Staying on the income method is not a change.
+    await setProfile(o, { effectiveFrom: `${year + 1}-06-01`, taxGroup: 3, pitMethod: 'income' });
+
+    // On the income method since 2024: the lock ended in 2025, so the household may change in 2026.
+    const old = await org();
+    await setProfile(old, { effectiveFrom: '2024-01-01' });
+    await setProfile(old, { effectiveFrom: '2026-07-01', taxGroup: 2, pitMethod: 'percentage' });
+    expect((await query<HouseholdProfileView>(old, 'finance.household.profile_get', { legalEntityId: old.household, date: '2026-12-31' })).profile?.pitMethod).toBe('percentage');
+  });
+
+  it('alerts when the year revenue passes the no-tax threshold and the income-method threshold', async () => {
+    const o = await org();
+    await setProfile(o, { taxGroup: 2, pitMethod: 'percentage' });
+    expect((await calendar(o, 2026)).alerts).toEqual([]);
+    await entry(o, '2026-02-10', 'Bán hàng', [['111', 1500000000, 0], ['511', 0, 1500000000]]);
+    expect((await calendar(o, 2026)).alerts).toEqual([expect.objectContaining({ kind: 'passed_no_tax', quarter: 1 })]);
+    await entry(o, '2026-08-10', 'Bán hàng', [['111', 2000000000, 0], ['511', 0, 2000000000]]);
+    const c = await calendar(o, 2026);
+    expect(c.alerts.map((a) => a.kind)).toEqual(['passed_no_tax', 'passed_income_method']);
+    expect(c.alerts.every((a) => a.legalBasis.includes('Nghị định 68/2026/NĐ-CP'))).toBe(true);
+  });
 });
