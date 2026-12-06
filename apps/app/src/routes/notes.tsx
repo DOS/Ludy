@@ -9,7 +9,7 @@
 import { useMutation, useQuery } from '@tanstack/react-query';
 import { Link, useNavigate, useParams, useSearch } from '@tanstack/react-router';
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { useTranslations } from 'use-intl';
+import { useLocale, useTranslations } from 'use-intl';
 import {
   NOTE_BODY_MAX,
   NOTE_LIST_VIEWS,
@@ -36,16 +36,30 @@ import { cn } from '@ludy/ui/lib/utils';
 import { NoteAttachments, useNoteAttachmentUploader } from '../components/note-attachments.tsx';
 import { NoteImportDialog } from '../components/note-import-dialog.tsx';
 import { NoteInspectorPane, NoteInspectorPaneEmpty } from '../components/note-inspector-pane.tsx';
-import { NoteWikiAutocomplete, NotebooksSidebar, wikiComboboxAriaProps } from '../components/note-notebooks.tsx';
+import { NotebooksSidebar, wikiComboboxAriaProps } from '../components/note-notebooks.tsx';
+import { NoteSlashMenu, NoteWikilinkMenu } from '../components/note-slash-menu.tsx';
 import { NewFromTemplateButton } from '../components/note-templates-history.tsx';
 import { NotesVyOrganizerPanel, NotesVyOrganizerTrigger } from '../components/notes-vy-organizer.tsx';
 import { VisibilityBadge, refreshNotes } from '../components/notes-panel.tsx';
 import { Empty, ErrorText, ListSkeleton, LoadError, Spinner } from '../components/ui.tsx';
 import { useFormat } from '../i18n/provider.tsx';
 import { client, clientForOrg, errorMessage, orpc, queryClient } from '../lib/api.ts';
-import { Markdown, toggleMarkdownTaskLine, type WikiLinkResolver } from '../lib/markdown.tsx';
+import { Markdown, toggleMarkdownTaskLine, type CalloutVariant, type WikiLinkResolver } from '../lib/markdown.tsx';
 import { applyFormat, shortcutFormat, type MarkdownFormat } from '../lib/markdown-edit.ts';
 import { createAutosaver, type Autosaver, type NoteValues, type SaveState } from '../lib/note-autosave.ts';
+import {
+  NOTE_SLASH_COMMANDS,
+  applySlashCommand,
+  buildDailyNotePayload,
+  filterSlashCommands,
+  filterWikilinkNotes,
+  findActiveSlashCommand,
+  findTodayDailyNote,
+  foldSearchText,
+  todayLocalDate,
+  type NoteSlashCommandId,
+  type NoteSlashCommandItem,
+} from '../lib/note-editor-commands.ts';
 import { notesMarkdown, saveText } from '../lib/notes-export.ts';
 import { browserTimeZone } from '../lib/my-work.ts';
 import {
@@ -61,6 +75,7 @@ import {
 import { useScreenTitle } from '../lib/screen-title.ts';
 import { toast } from '../lib/toast.ts';
 import {
+  cleanNoteLineText,
   extractNoteTodoTitle,
   findActiveWikiAutocomplete,
   insertWikiLinkAt,
@@ -105,6 +120,7 @@ function Editor({
   role,
   back,
   focusTitle,
+  focusBody = false,
   focusMode,
   inspectorOpen,
   onCloseInspector,
@@ -117,6 +133,7 @@ function Editor({
   role: string | undefined;
   back: NotesSearch;
   focusTitle: boolean;
+  focusBody?: boolean;
   focusMode: boolean;
   inspectorOpen: boolean;
   onCloseInspector: () => void;
@@ -140,9 +157,12 @@ function Editor({
   const [cursorPos, setCursorPos] = useState(0);
   const [wikiDismissedAt, setWikiDismissedAt] = useState<number | null>(null);
   const [wikiIndex, setWikiIndex] = useState(0);
+  const [slashDismissedAt, setSlashDismissedAt] = useState<number | null>(null);
+  const [slashIndex, setSlashIndex] = useState(0);
   const locked = applyingSummary || summarySyncError;
   const bodyRef = useRef<HTMLTextAreaElement>(null);
   const wikiListboxId = `note-wiki-listbox-${note.id}`;
+  const slashListboxId = `note-slash-listbox-${note.id}`;
   // Bound to the note's org: a save that runs as the editor closes, after the user switched org, still goes to its own.
   const api = useRef(clientForOrg(slug)).current;
   const saver = useRef(
@@ -165,6 +185,17 @@ function Editor({
   const editable = note.mine && writer && !inTrash;
   const canMakeTodo = writer && !inTrash;
   const attachmentUploader = useNoteAttachmentUploader({ noteId: note.id, slug, enabled: editable && !locked });
+
+  // Focus body immediately when opening a newly created Daily Note.
+  useEffect(() => {
+    if (!focusBody || !editable || preview) return;
+    const el = bodyRef.current;
+    if (!el) return;
+    el.focus();
+    const end = el.value.length;
+    el.setSelectionRange(end, end);
+    setCursorPos(end);
+  }, [focusBody, editable, preview]);
 
   // A change made elsewhere (another tab, the stream's refetch) replaces the text while nothing waits to save.
   useEffect(() => {
@@ -278,14 +309,116 @@ function Editor({
   const assignedNotebook = note.notebookId ? notebooks.find((b) => b.id === note.notebookId) : undefined;
   const inPrivateNotebook = note.visibility === 'private' && assignedNotebook?.visibility === 'private';
 
+  const openLinkedTodos = useQuery({
+    ...orpc.notes.todos.list.queryOptions({ input: { view: 'open', limit: 200 } }),
+    enabled: canMakeTodo && preview,
+  });
+  const doneLinkedTodos = useQuery({
+    ...orpc.notes.todos.list.queryOptions({ input: { view: 'done', limit: 200 } }),
+    enabled: canMakeTodo && preview,
+  });
+  const linkedTodosByTitle = useMemo(() => {
+    const map = new Map<string, { id: string; status: 'open' | 'done' }>();
+    for (const item of openLinkedTodos.data ?? []) {
+      if (item.sourceNoteId !== note.id || item.status !== 'open') continue;
+      const key = foldSearchText(cleanNoteLineText(item.title));
+      if (key && !map.has(key)) map.set(key, { id: item.id, status: 'open' });
+    }
+    for (const item of doneLinkedTodos.data ?? []) {
+      if (item.sourceNoteId !== note.id || item.status !== 'done') continue;
+      const key = foldSearchText(cleanNoteLineText(item.title));
+      if (key && !map.has(key)) map.set(key, { id: item.id, status: 'done' });
+    }
+    return map;
+  }, [openLinkedTodos.data, doneLinkedTodos.data, note.id]);
+
+  const calloutLabels = useMemo<Record<CalloutVariant, string>>(
+    () => ({
+      note: t('callouts.note'),
+      tip: t('callouts.tip'),
+      important: t('callouts.important'),
+      warning: t('callouts.warning'),
+    }),
+    [t],
+  );
+
+  const isTaskSynced = (rawLine: string): boolean => {
+    const key = foldSearchText(cleanNoteLineText(rawLine));
+    return key !== '' && linkedTodosByTitle.has(key);
+  };
+
   const toggleTask = (lineIndex: number, nextChecked: boolean) => {
     if (locked || state === 'conflict') return;
+    const rawLine = values.body.replace(/\r\n?/g, '\n').split('\n')[lineIndex] ?? '';
     const nextBody = toggleMarkdownTaskLine(values.body, lineIndex, nextChecked);
     if (nextBody === null) return;
     const next = { ...values, body: nextBody };
     setValues(next);
     saver.edit(next);
     void saver.flush();
+
+    const key = foldSearchText(cleanNoteLineText(rawLine));
+    const linked = key ? linkedTodosByTitle.get(key) : undefined;
+    if (!linked) return;
+    if (nextChecked && linked.status === 'open') {
+      void api.notes.todos
+        .complete({ todoId: linked.id })
+        .then(() => {
+          void queryClient.invalidateQueries({ queryKey: orpc.notes.todos.key() });
+        })
+        .catch((err) => {
+          toast(t('syncedTodoError', { reason: errorMessage(err) }), 'error');
+        });
+    } else if (!nextChecked && linked.status === 'done') {
+      void api.notes.todos
+        .reopen({ todoId: linked.id })
+        .then(() => {
+          void queryClient.invalidateQueries({ queryKey: orpc.notes.todos.key() });
+        })
+        .catch((err) => {
+          toast(t('syncedTodoError', { reason: errorMessage(err) }), 'error');
+        });
+    }
+  };
+
+  const slashCommands = useMemo<NoteSlashCommandItem[]>(
+    () =>
+      NOTE_SLASH_COMMANDS.map((spec) => ({
+        ...spec,
+        label: t(`slashMenu.commands.${spec.id}.label`),
+        description: t(`slashMenu.commands.${spec.id}.description`),
+      })),
+    [t],
+  );
+  const slashMatch = editable && !preview && !locked ? findActiveSlashCommand(values.body, cursorPos) : null;
+  const slashOpen = slashMatch !== null && slashDismissedAt !== slashMatch.from ? slashMatch : null;
+  const slashFiltered = useMemo(
+    () => (slashOpen ? filterSlashCommands(slashOpen.query, slashCommands) : []),
+    [slashOpen, slashCommands],
+  );
+  const safeSlashIndex = slashFiltered.length === 0 ? 0 : Math.min(slashIndex, slashFiltered.length - 1);
+
+  const pickSlashCommand = (commandId: NoteSlashCommandId) => {
+    if (!slashOpen || locked) return;
+    const next = applySlashCommand(values.body, slashOpen.from, cursorPos, commandId, {
+      tableCol1: t('slashMenu.tableCol1'),
+      tableCol2: t('slashMenu.tableCol2'),
+    });
+    if (next.value.length > NOTE_BODY_MAX) return;
+    edit({ body: next.value });
+    setCursorPos(next.caret);
+    setSlashDismissedAt(null);
+    setSlashIndex(0);
+    if (commandId === 'wikilink') {
+      setWikiDismissedAt(null);
+      setWikiIndex(0);
+    }
+    requestAnimationFrame(() => {
+      const el = bodyRef.current;
+      if (!el) return;
+      el.focus();
+      el.setSelectionRange(next.caret, next.caret);
+    });
   };
 
   const autocompletePool = useMemo(
@@ -305,9 +438,7 @@ function Editor({
   const wikiOpen = wikiMatch !== null && wikiDismissedAt !== wikiMatch.from ? wikiMatch : null;
   const wikiFiltered = useMemo(() => {
     if (!wikiOpen) return [];
-    const query = normalizeWikiTitle(wikiOpen.query);
-    const items = query === '' ? [...autocompletePool] : autocompletePool.filter((n) => normalizeWikiTitle(n.title).includes(query));
-    return items.slice(0, 8);
+    return filterWikilinkNotes(autocompletePool, wikiOpen.query, 8);
   }, [autocompletePool, wikiOpen]);
   const safeWikiIndex = wikiFiltered.length === 0 ? 0 : Math.min(wikiIndex, wikiFiltered.length - 1);
 
@@ -475,6 +606,9 @@ function Editor({
                         onToggleTask={toggleTask}
                         toggleTaskDisabled={locked || state === 'conflict'}
                         resolveWikiLink={resolveWikiLink}
+                        calloutLabels={calloutLabels}
+                        isTaskSynced={canMakeTodo ? isTaskSynced : undefined}
+                        syncedTaskLabel={t('syncedTodoBadge')}
                       />
                     )}
                   </div>
@@ -522,18 +656,29 @@ function Editor({
                       rows={16}
                       maxLength={NOTE_BODY_MAX}
                       disabled={locked}
-                      {...wikiComboboxAriaProps({
-                        open: wikiOpen !== null,
-                        listboxId: wikiListboxId,
-                        activeIndex: safeWikiIndex,
-                        matchCount: wikiFiltered.length,
-                      })}
+                      {...wikiComboboxAriaProps(
+                        wikiOpen !== null
+                          ? {
+                              open: true,
+                              listboxId: wikiListboxId,
+                              activeIndex: safeWikiIndex,
+                              matchCount: wikiFiltered.length,
+                            }
+                          : {
+                              open: slashOpen !== null,
+                              listboxId: slashListboxId,
+                              activeIndex: safeSlashIndex,
+                              matchCount: slashFiltered.length,
+                            },
+                      )}
                       onPaste={attachmentUploader.onEditorPaste}
                       onChange={(e) => {
                         const nextPos = e.target.selectionStart ?? e.target.value.length;
                         setCursorPos(nextPos);
                         setWikiDismissedAt(null);
                         setWikiIndex(0);
+                        setSlashDismissedAt(null);
+                        setSlashIndex(0);
                         edit({ body: e.target.value });
                       }}
                       onSelect={(e) => setCursorPos(e.currentTarget.selectionStart ?? 0)}
@@ -564,6 +709,29 @@ function Editor({
                             return;
                           }
                         }
+                        if (slashOpen !== null && !e.nativeEvent.isComposing) {
+                          if (e.key === 'Escape') {
+                            e.preventDefault();
+                            setSlashDismissedAt(slashOpen.from);
+                            return;
+                          }
+                          if (slashFiltered.length > 0 && e.key === 'ArrowDown') {
+                            e.preventDefault();
+                            setSlashIndex((safeSlashIndex + 1) % slashFiltered.length);
+                            return;
+                          }
+                          if (slashFiltered.length > 0 && e.key === 'ArrowUp') {
+                            e.preventDefault();
+                            setSlashIndex((safeSlashIndex - 1 + slashFiltered.length) % slashFiltered.length);
+                            return;
+                          }
+                          if (slashFiltered.length > 0 && e.key === 'Enter') {
+                            e.preventDefault();
+                            const chosen = slashFiltered[safeSlashIndex]!;
+                            pickSlashCommand(chosen.id);
+                            return;
+                          }
+                        }
                         const kind = shortcutFormat({ ...e, code: e.code, isComposing: e.nativeEvent.isComposing });
                         if (!kind) return;
                         e.preventDefault();
@@ -574,8 +742,16 @@ function Editor({
                       placeholder={t('bodyPlaceholder')}
                       className="font-mono text-sm"
                     />
+                    {slashOpen !== null && (
+                      <NoteSlashMenu
+                        listboxId={slashListboxId}
+                        commands={slashFiltered}
+                        activeIndex={safeSlashIndex}
+                        onPick={pickSlashCommand}
+                      />
+                    )}
                     {wikiOpen !== null && (
-                      <NoteWikiAutocomplete
+                      <NoteWikilinkMenu
                         listboxId={wikiListboxId}
                         query={wikiOpen.query}
                         candidates={autocompletePool}
@@ -606,6 +782,7 @@ function Editor({
                     makeTodoAriaLabel={(line) => t('makeTodoOf', { line })}
                     makeTodoDisabled={makeTodo.isPending}
                     resolveWikiLink={resolveWikiLink}
+                    calloutLabels={calloutLabels}
                   />
                 )}
                 {!note.mine && <p className="text-xs text-subtle-foreground">{t('readOnly')}</p>}
@@ -783,6 +960,7 @@ export function resolveEnexPostImportSearch(
 
 export function NotesPage() {
   const t = useTranslations('notes');
+  const locale = useLocale();
   const f = useFormat();
   useScreenTitle(t('title'));
   const navigate = useNavigate();
@@ -795,6 +973,8 @@ export function NotesPage() {
   // Back and forward change the address, and the search box follows it.
   useEffect(() => setQ(search.q ?? ''), [search.q]);
   const [created, setCreated] = useState<string | null>(null);
+  const [focusBodyNoteId, setFocusBodyNoteId] = useState<string | null>(null);
+  const dailyPendingRef = useRef(false);
   const [importOpen, setImportOpen] = useState(false);
   const go = (next: NotesSearch) => void navigate({ to: '/o/$slug/notes', params: { slug }, search: next });
 
@@ -902,10 +1082,60 @@ export function NotesPage() {
     return [...byId.values()];
   }, [mineLinkable.data, sharedLinkable.data]);
   const selectedNotebookObj = search.notebook && search.notebook !== 'unfiled' ? notebooksList.find((b) => b.id === search.notebook) : undefined;
+  const today = todayLocalDate(browserTimeZone());
+  const unfilteredMineNotes = view === 'mine' && !search.notebook && !search.stack ? all.data : undefined;
+  const loadedMineNotes = mineLinkable.data ?? unfilteredMineNotes ?? [];
+  const existingTodayDailyNote = useMemo(
+    () => findTodayDailyNote(loadedMineNotes, today),
+    [loadedMineNotes, today],
+  );
+  const dailyNote = useMutation({
+    mutationFn: async () => {
+      const currentToday = todayLocalDate(browserTimeZone());
+      let pool: readonly NoteSummary[] = loadedMineNotes;
+      try {
+        pool = await queryClient.fetchQuery({
+          ...orpc.notes.list.queryOptions({ input: { view: 'mine', limit: 200 } }),
+          staleTime: 5_000,
+        });
+      } catch {
+        pool = loadedMineNotes;
+      }
+      const existing = findTodayDailyNote(pool, currentToday);
+      if (existing) {
+        return { noteId: existing.id, created: false, list: listOfNote(existing, view) };
+      }
+      if (!writer) return null;
+      const payload = buildDailyNotePayload(currentToday, locale.startsWith('en') ? 'en' : 'vi');
+      const done = await client.notes.create(payload);
+      return { noteId: done.noteId, created: true, list: 'mine' as NoteListView };
+    },
+    onSuccess: (result) => {
+      if (!result) return;
+      setCreated(null);
+      setFocusBodyNoteId(result.noteId);
+      if (result.created) {
+        void refreshNotes();
+        toast(t('dailyNote.createdToast'), 'success');
+      }
+      go({ list: result.list, ...(bucket ? { bucket } : {}), note: result.noteId });
+    },
+    onSettled: () => {
+      dailyPendingRef.current = false;
+    },
+  });
+  const handleOpenTodayDailyNote = () => {
+    if (dailyPendingRef.current || dailyNote.isPending) return;
+    if (!writer && !existingTodayDailyNote) return;
+    dailyPendingRef.current = true;
+    dailyNote.mutate();
+  };
+  const showDailyTodayAction = role !== undefined && (writer || existingTodayDailyNote !== null);
   const create = useMutation({
     mutationFn: () => client.notes.create({ title: t('newTitle'), ...(selectedNotebookObj ? { notebookId: selectedNotebookObj.id } : {}) }),
     onSuccess: (done) => {
       void refreshNotes();
+      setFocusBodyNoteId(null);
       setCreated(done.noteId);
       go({ list: 'mine', ...(selectedNotebookObj ? { notebook: selectedNotebookObj.id } : {}), note: done.noteId });
     },
@@ -1015,6 +1245,21 @@ export function NotesPage() {
             <ProjectIcon name="filters" className="size-3.5" />
             <span>{t('workspace.inspector')}</span>
           </Button>
+          {showDailyTodayAction && (
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              loading={dailyNote.isPending}
+              disabled={dailyNote.isPending}
+              onClick={handleOpenTodayDailyNote}
+              data-testid="notes-daily-today-btn"
+              className="max-md:min-h-11"
+            >
+              <ProjectIcon name="calendar" className="size-3.5" />
+              <span>{t('dailyNote.todayButton')}</span>
+            </Button>
+          )}
           {role !== undefined && (
             <>
               <NewFromTemplateButton
@@ -1074,6 +1319,11 @@ export function NotesPage() {
       {create.error && (
         <div className="px-4 pt-2 md:px-6">
           <ErrorText>{errorMessage(create.error)}</ErrorText>
+        </div>
+      )}
+      {dailyNote.error && (
+        <div className="px-4 pt-2 md:px-6">
+          <ErrorText>{errorMessage(dailyNote.error)}</ErrorText>
         </div>
       )}
       {exportMine.error && (
@@ -1152,6 +1402,25 @@ export function NotesPage() {
                 </button>
               </p>
             )}
+            {!search.q && bucket === 'daily' && showDailyTodayAction && (
+              <div
+                data-testid="notes-daily-bucket-header"
+                className="mt-3 flex items-center justify-between gap-2 rounded-lg border border-border bg-muted/40 p-2.5"
+              >
+                <p className="min-w-0 flex-1 text-xs text-foreground">{t('dailyNote.bucketHeading')}</p>
+                <Button
+                  type="button"
+                  size="xs"
+                  loading={dailyNote.isPending}
+                  disabled={dailyNote.isPending}
+                  onClick={handleOpenTodayDailyNote}
+                  data-testid="notes-daily-bucket-today-btn"
+                  className="shrink-0 max-md:min-h-11"
+                >
+                  {t('dailyNote.todayButton')}
+                </Button>
+              </div>
+            )}
             <div className="mt-3">
               {notes.error && <LoadError error={notes.error} refetch={notes.refetch} isFetching={notes.isFetching} />}
               {notes.isPending && !notes.error ? (
@@ -1168,7 +1437,24 @@ export function NotesPage() {
                           : t('emptyTitle')
                   }
                   hint={t('emptyScreenHint')}
-                  action={search.q || tag ? undefined : newButton}
+                  action={
+                    search.q || tag
+                      ? undefined
+                      : bucket === 'daily' && showDailyTodayAction
+                        ? (
+                            <Button
+                              type="button"
+                              size="sm"
+                              loading={dailyNote.isPending}
+                              disabled={dailyNote.isPending}
+                              onClick={handleOpenTodayDailyNote}
+                              className="max-md:min-h-11"
+                            >
+                              {t('dailyNote.todayButton')}
+                            </Button>
+                          )
+                        : newButton
+                  }
                 />
               ) : (
                 <ul className="divide-y rounded-lg border">
@@ -1205,6 +1491,7 @@ export function NotesPage() {
             role={role}
             back={back}
             focusTitle={created === open.data.id}
+            focusBody={focusBodyNoteId === open.data.id}
             focusMode={focusMode}
             inspectorOpen={inspectorOpen}
             onCloseInspector={() => setInspectorOpen(false)}
