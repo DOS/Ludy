@@ -7,10 +7,11 @@ import { describe, expect, it } from 'vitest';
 import { BankSelect } from '../src/components/bank-select.tsx';
 import { en } from '../src/i18n/messages/en.ts';
 import { vi } from '../src/i18n/messages/vi.ts';
+import { catalog } from '../src/i18n/runtime.ts';
 
 const render = (props: { value: string; emptyLabel?: string }) =>
   renderToStaticMarkup(
-    <IntlProvider locale="en" messages={en}>
+    <IntlProvider locale="en" messages={catalog('en')} timeZone="UTC">
       <BankSelect id="bank" onChange={() => undefined} {...props} />
     </IntlProvider>,
   );
