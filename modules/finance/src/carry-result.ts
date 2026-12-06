@@ -89,10 +89,11 @@ export async function pendingCarryResultProposal(ctx: Ctx, legalEntityId: string
   return (await query.executeTakeFirst())?.id ?? null;
 }
 
-export async function refuseSecondCarryResult(ctx: Ctx, legalEntityId: string, description: string, ownProposalId?: string): Promise<void> {
-  const year = parseCarryResultKey(description);
-  if (year === null) return;
+async function lockCarryResult(ctx: Ctx, legalEntityId: string, year: number): Promise<void> {
   await sql`SELECT pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtextextended(${`carry_result:${ctx.orgId}:${legalEntityId}:${year}`}, 0))`.execute(ctx.trx);
+}
+
+async function assertNoStandingCarryResult(ctx: Ctx, legalEntityId: string, year: number): Promise<void> {
   const standing = (await standingCarryResultEntries(ctx, legalEntityId, year))[0];
   if (standing) {
     throw new DomainError(
@@ -102,6 +103,13 @@ export async function refuseSecondCarryResult(ctx: Ctx, legalEntityId: string, d
       { entryId: standing.entryId },
     );
   }
+}
+
+export async function refuseSecondCarryResult(ctx: Ctx, legalEntityId: string, description: string, ownProposalId?: string): Promise<void> {
+  const year = parseCarryResultKey(description);
+  if (year === null) return;
+  await lockCarryResult(ctx, legalEntityId, year);
+  await assertNoStandingCarryResult(ctx, legalEntityId, year);
   if (await pendingCarryResultProposal(ctx, legalEntityId, year, ownProposalId)) {
     throw new DomainError(
       'CARRY_RESULT_PENDING',
@@ -158,6 +166,8 @@ export async function checkCarryResultVoucher(ctx: QueryContext, payload: Journa
   const stale = () =>
     new DomainError('CARRY_RESULT_STALE', 409, `Số dư 4212 cuối năm ${year} đã thay đổi từ khi lập đề xuất; hãy từ chối đề xuất này và lập lại`);
   if (!payload.legalEntityId) throw stale();
+  await lockCarryResult(ctx, payload.legalEntityId, year);
+  await assertNoStandingCarryResult(ctx, payload.legalEntityId, year);
   await sql`SELECT pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtext(${`ludy_kernel.tax_profile:${ctx.orgId}`}))`.execute(ctx.trx);
   const expected = await carryResultExpected(ctx, payload.legalEntityId, year);
   if (!isCarryResultVoucher(payload, expected)) throw stale();
