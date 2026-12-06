@@ -133,6 +133,28 @@ describe('the card of an AI coworker\'s ask', () => {
     expect(render('en', 'pending', withAbout([{ label: 'launchState', value: 'odd_state' }]))).toContain('odd_state');
   });
 
+  it('quote accept: names the action, shows the cited customer message and the verdict of the citation check in both languages', () => {
+    const about = (state: string) =>
+      withAbout([
+        { label: 'quote', value: 'BG-2026-0007' },
+        { label: 'customerMessage', value: 'Đồng ý nhé, chốt giúp mình' },
+        { label: 'citationState', value: state },
+      ]);
+    const words = {
+      vi: { kind: 'Ghi nhận khách đã chấp nhận báo giá này', label: 'Tin nhắn của khách mà AI dẫn ra', ok: 'viết sau lần gửi báo giá', wrong: 'Không nằm trong cuộc trò chuyện của khách này' },
+      en: { kind: 'Record that the customer accepted this quote', label: 'Customer message the AI cites', ok: 'written after the quote was sent', wrong: 'Not in this customer' },
+    } as const;
+    for (const locale of ['vi', 'en'] as const) {
+      const ok = render(locale, 'pending', about('ok'), 'crm.quote_accept');
+      expect(ok, locale).toContain(words[locale].kind);
+      expect(ok, locale).toContain(words[locale].label);
+      expect(ok, locale).toContain(words[locale].ok);
+      expect(ok, locale).toContain('Đồng ý nhé, chốt giúp mình');
+      expect(render(locale, 'pending', about('wrong_thread'), 'crm.quote_accept'), locale).toContain(words[locale].wrong);
+      expect(ok, locale).not.toContain('engageAbout');
+    }
+  });
+
   it('says in words which waiting ad change a cancel is about: its kind, its state and what it would set, in both languages (#4181)', () => {
     const cancel = { command: 'ads.manage.cancel_approved', fields: [{ key: 'changeId', value: '7d1f', long: false }], about: [
       { label: 'launch', value: 'Khuyến mãi Tết' },

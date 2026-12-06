@@ -32,6 +32,9 @@ export const zYearEndItem = z.object({
   state: zYearEndState,
   waiting: z.boolean(),
   count: z.number().int().nonnegative(),
+  // Only on `balances`, and only when above zero (#6883): the non-zero 131 and 331 balances whose journal lines name no party (party_id IS NULL), which no balance confirmation letter can cover. Included
+  // in `count`; absent on every other item and when there is none.
+  partyless: z.number().int().positive().optional(),
   // Only on `depreciation`, and only when above zero (#6641): the purchase lines booked to an asset account (211, 213, 242) that no register entry names, which the register has to be told of before anything is
   // depreciated. Absent on every other item and when there is none.
   unregistered: z.number().int().positive().optional(),

@@ -36,6 +36,8 @@ export function citEstimateFacts(estimate: FinanceCitEstimate, language: 'vi' | 
     percent: estimate.rate.percent,
     basis: estimate.rate.basis,
     priorYearRevenue: estimate.rate.priorYearRevenue,
+    revenueSource: estimate.rate.revenueSource,
+    scaledMonths: estimate.rate.scaledMonths,
     estimateYtd: estimate.estimateYtd,
     estimateQuarter: estimate.estimateQuarter,
     bookedDebit: estimate.booked.debit,

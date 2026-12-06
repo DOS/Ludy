@@ -358,6 +358,69 @@ describe('ProposalSurface and CoworkerAttribution (#4643)', () => {
     expect(journalAgentHtml).not.toMatch(/\bshadow-/);
   });
 
+  it('lists reversed months held back for ended assets on a depreciation journal voucher, and hides the box when absent or empty', () => {
+    const withoutHeldBack = renderTree(
+      <JournalVoucherCard
+        voucher={sampleJournalVoucher()}
+        code={null}
+        slug="acme"
+        accountName={(c) => `TK ${c}`}
+        proposalId="00000000-0000-4000-8000-000000000042"
+        attribution={{ pending: true }}
+      />,
+      'vi',
+    );
+    expect(withoutHeldBack).not.toContain('data-testid="depreciation-held-back"');
+
+    const emptyHeldBack = renderTree(
+      <JournalVoucherCard
+        voucher={{ ...sampleJournalVoucher(), heldBack: [] }}
+        code={null}
+        slug="acme"
+        accountName={(c) => `TK ${c}`}
+        proposalId="00000000-0000-4000-8000-000000000043"
+        attribution={{ pending: true }}
+      />,
+      'vi',
+    );
+    expect(emptyHeldBack).not.toContain('data-testid="depreciation-held-back"');
+
+    const heldBack = [{ assetId: '00000000-0000-4000-8000-000000000099', name: 'Máy mài CNC', month: '2026-05' }];
+    const viHtml = renderTree(
+      <JournalVoucherCard
+        voucher={{ ...sampleJournalVoucher(), heldBack }}
+        code={null}
+        slug="acme"
+        accountName={(c) => `TK ${c}`}
+        proposalId="00000000-0000-4000-8000-000000000044"
+        attribution={{ pending: true }}
+      />,
+      'vi',
+    );
+    expect(viHtml).toContain('data-testid="depreciation-held-back"');
+    expect(viHtml).toContain('Các tháng đã đảo được giữ lại cho tài sản đã dừng');
+    expect(viHtml).toContain('Máy mài CNC (tháng 05/2026)');
+    expect(viHtml).toContain('chứng từ thanh lý');
+    expect(viHtml).toContain('ghi bút toán khấu hao tay');
+
+    const enHtml = renderTree(
+      <JournalVoucherCard
+        voucher={{ ...sampleJournalVoucher(), heldBack }}
+        code={null}
+        slug="acme"
+        accountName={(c) => `TK ${c}`}
+        proposalId="00000000-0000-4000-8000-000000000045"
+        attribution={{ pending: true }}
+      />,
+      'en',
+    );
+    expect(enHtml).toContain('data-testid="depreciation-held-back"');
+    expect(enHtml).toContain('Reversed months held back for ended assets');
+    expect(enHtml).toContain('Máy mài CNC (month 05/2026)');
+    expect(enHtml).toContain('disposal voucher');
+    expect(enHtml).toContain('post the depreciation by hand');
+  });
+
   it('shows a plain source tag from what the proposal recorded, and none where it recorded nothing', () => {
     const tagged = (reason: 'tax_code' | 'learned' | 'account' | 'name') =>
       renderTree(

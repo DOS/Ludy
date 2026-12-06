@@ -28,7 +28,7 @@ describe('the member Vy sweep schedule', () => {
     expect(worker.slice(anchor, runsSweep)).not.toContain('installed(');
     expect(worker).toContain('\n  await boss.work(QUEUES.memberVyRunsSweep,');
     expect(worker).toContain('\n  await boss.schedule(QUEUES.memberVyRunsSweep,');
-    expect(worker).toContain("await dropCron('meetings-summary-sweep');");
+    expect(worker).not.toContain('meetings-summary-sweep');
     expect(worker).not.toContain('dropCron(QUEUES.memberVyRunsSweep)');
   });
 });

@@ -4,6 +4,7 @@
 // below has a plain unit test. Every item is a count and no amount leaves the checklist (the depreciation item reads each asset's amount for the month only to know whether it is above zero).
 import { money } from '@ludy/l10n-vn';
 import { MONTH_CLOSE_ITEMS, type MonthClose, type MonthCloseItem, type MonthCloseKey, type VatFilingPeriod } from '@ludy/kernel-contract';
+import type { MonthBankBalanceMismatchSummary } from './bank-balance-check.ts';
 import { monthAmount, type ScheduledAsset } from './depreciation.ts';
 
 export interface MonthBounds {
@@ -52,12 +53,17 @@ export interface MonthCloseCounts {
   proposals: number;
   invoices: { count: number; period: string; direction?: 'sale' } | null;
   bank: number;
+  // Mismatched bank accounts whose ledger balance differs from the last statement running balance up to the month's last day (#6771); null or absent when all match or no statement has a balance column.
+  bankBalanceMismatch?: MonthBankBalanceMismatchSummary | null;
   marketplace: number;
   // The stock close is open: the month is over, the entity has stock moves up to it and no close covers the month.
   stock: boolean | null;
   vat: { period: string; open: boolean } | null;
   // The depreciation of the month is open: the month is over, the entity has a fixed asset or prepaid cost that starts by it, and one of them has an amount for the month and no depreciation line.
   depreciation: boolean | null;
+  // What the register's brought-forward depreciation leaves open against 214 of the opening entry (#6792): the accounts that differ plus the assets registered against another opening date. null or absent when the register
+  // holds no brought-forward asset, and then the checklist has no such row; 0 when everything matches.
+  openingDepreciation?: number | null;
   // The days of the month on which cash on hand (111) ended below zero (#6769); 0 or absent when it never did, and then the checklist has no cash row.
   cash?: number;
   // The entity's lock does not cover the whole month.
@@ -71,12 +77,13 @@ export function buildMonthClose(legalEntityId: string, bounds: MonthBounds, coun
   const rows: Record<MonthCloseKey, MonthCloseItem | null> = {
     proposals: { key: 'proposals', count: counts.proposals, period: null },
     invoices: counts.invoices === null ? null : { key: 'invoices', count: counts.invoices.count, period: counts.invoices.period, ...(counts.invoices.direction ? { direction: counts.invoices.direction } : {}) },
-    bank: { key: 'bank', count: counts.bank, period: null },
+    bank: { key: 'bank', count: counts.bank, period: null, ...(counts.bankBalanceMismatch ? { bankBalanceMismatch: counts.bankBalanceMismatch } : {}) },
     cash: counts.cash !== undefined && counts.cash > 0 ? { key: 'cash', count: counts.cash, period: null } : null,
     marketplace: { key: 'marketplace', count: counts.marketplace, period: null },
     stock: counts.stock === null ? null : { key: 'stock', count: counts.stock ? 1 : 0, period: null },
     vat: counts.vat === null ? null : { key: 'vat', count: counts.vat.open ? 1 : 0, period: counts.vat.period },
     depreciation: counts.depreciation === null ? null : { key: 'depreciation', count: counts.depreciation ? 1 : 0, period: null },
+    opening_depreciation: counts.openingDepreciation === undefined || counts.openingDepreciation === null ? null : { key: 'opening_depreciation', count: counts.openingDepreciation, period: null },
     lock: { key: 'lock', count: counts.lock ? 1 : 0, period: null },
   };
   return { month: bounds.month, legalEntityId, items: MONTH_CLOSE_ITEMS.flatMap((key) => rows[key] ?? []) };

@@ -274,6 +274,14 @@ describe('a translation is never a source: the migrations (E1, #3184)', () => {
       'ludy_kernel_org_purge_stage12b.sql',
       // #6621 (Projects Pro Wave 13 Slice 3): org_purge restates the full table list adding project_automation_proposal, project_automation_run, and project_automation_rule before project_task and project.
       'ludy_kernel_org_purge_wave13_slice3.sql',
+      // #6774 (CIT year inputs): org_purge restates the full table list with ludy_finance.cit_year_input added after cash_forecast_item.
+      'ludy_kernel_org_purge_cit_year_input.sql',
+      // #6782 (household QTT expense overrides): org_purge restates the full table list with ludy_finance.household_qtt_expense_override added after cit_year_input.
+      'ludy_kernel_org_purge_household_qtt_expense_override.sql',
+      // #6741 (HR Stage 13B S13-2): org_purge restates the full table list deleting ludy_hr.bhxh_c12_reconcile ahead of payroll_run and payroll_employee.
+      'ludy_kernel_org_purge_stage13b.sql',
+      // #6742 (HR Stage 13C S13-3): org_purge restates the full table list with ludy_hr.pit_finalization_item deleted inside the ludy.org_purge GUC window ahead of payroll_employee.
+      'ludy_kernel_org_purge_stage13c.sql',
     ]);
   });
 });

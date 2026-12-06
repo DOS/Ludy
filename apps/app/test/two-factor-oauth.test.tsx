@@ -4,12 +4,21 @@
 // `oauthSignIn` is configured and instead guide the user to verify or manage 2FA on the identity provider. Non-OAuth
 // deployments keep the existing 6-digit TOTP form and enrollment card.
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
-import type { ReactElement } from 'react';
+import { act, type ReactElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { IntlProvider } from 'use-intl';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { catalog } from '../src/i18n/runtime.ts';
-import type { OauthSignInConfig } from '../src/lib/oauth-login.ts';
+import type { HostedStorage } from '../src/lib/hosted-login.ts';
+import {
+  clearOauthMfaAttempt,
+  hasRecentOauthMfaAttempt,
+  markOauthMfaAttempt,
+  OAUTH_MFA_ATTEMPT_KEY,
+  OAUTH_MFA_ATTEMPT_TTL_MS,
+  type OauthSignInConfig,
+} from '../src/lib/oauth-login.ts';
+import { createScopedDomHarness, FakeDomNode } from './fake-dom.ts';
 
 const state = vi.hoisted(() => ({
   oauth: null as OauthSignInConfig | null,
@@ -43,6 +52,13 @@ vi.mock('../src/lib/auth.ts', () => ({
   verifySecondFactor: state.challengeAndVerify,
 }));
 
+const bootstrapDom = createScopedDomHarness();
+bootstrapDom.installScopedDom();
+(globalThis.document as unknown as Record<string, unknown>).oninput = null;
+(globalThis.document as unknown as Record<string, unknown>).onchange = null;
+const { createRoot } = await import('react-dom/client');
+await bootstrapDom.teardownScopedDom();
+
 const { MfaChallengeForm, StepUpPrompt, TwoFactorCard } = await import('../src/components/two-factor.tsx');
 
 const OAUTH: OauthSignInConfig = {
@@ -53,6 +69,20 @@ const OAUTH: OauthSignInConfig = {
 };
 
 const FACTOR = { id: 'f1', factor_type: 'totp', status: 'verified' };
+
+function createMemoryStorage(): HostedStorage & { data: Map<string, string> } {
+  const data = new Map<string, string>();
+  return {
+    data,
+    getItem: (key) => data.get(key) ?? null,
+    setItem: (key, value) => {
+      data.set(key, value);
+    },
+    removeItem: (key) => {
+      data.delete(key);
+    },
+  };
+}
 
 function render(node: ReactElement, locale: 'vi' | 'en' = 'vi', factors?: unknown): string {
   const qc = new QueryClient();
@@ -143,5 +173,186 @@ describe('two-factor components under OAuth App sign-in (#6650)', () => {
     const stepUp = render(<StepUpPrompt action="approve posting" onVerified={() => undefined} />, 'en', { totp: [FACTOR], all: [FACTOR] });
     expect(stepUp).toContain('<form');
     expect(stepUp).toContain('autoComplete="one-time-code"');
+  });
+});
+
+describe('OAuth /mfa auto-redirect and aal1 loop guard (#6874)', () => {
+  const domHarness = createScopedDomHarness();
+
+  beforeEach(() => {
+    state.oauth = OAUTH;
+    state.listFactors.mockReset();
+    state.challengeAndVerify.mockReset();
+    state.enroll.mockReset();
+    state.redirectOauthMfa.mockReset();
+    state.redirectOauthMfa.mockResolvedValue(undefined);
+  });
+
+  afterEach(async () => {
+    await domHarness.teardownScopedDom();
+    delete (globalThis as Record<string, unknown>).sessionStorage;
+  });
+
+  it('tracks attempt state in sessionStorage with a 5-minute TTL and cleans up expired or corrupt entries', () => {
+    const storage = createMemoryStorage();
+    const start = 1_700_000_000_000;
+
+    expect(hasRecentOauthMfaAttempt({ storage, now: () => start })).toBe(false);
+
+    markOauthMfaAttempt({ storage, now: () => start });
+    expect(storage.data.get(OAUTH_MFA_ATTEMPT_KEY)).toBe(String(start));
+    expect(hasRecentOauthMfaAttempt({ storage, now: () => start + 1_000 })).toBe(true);
+    expect(hasRecentOauthMfaAttempt({ storage, now: () => start + OAUTH_MFA_ATTEMPT_TTL_MS - 1 })).toBe(true);
+
+    // Expired after TTL: returns false and removes the stale key.
+    expect(hasRecentOauthMfaAttempt({ storage, now: () => start + OAUTH_MFA_ATTEMPT_TTL_MS })).toBe(false);
+    expect(storage.data.has(OAUTH_MFA_ATTEMPT_KEY)).toBe(false);
+
+    // Corrupt value is ignored and removed.
+    storage.setItem(OAUTH_MFA_ATTEMPT_KEY, 'not-a-timestamp');
+    expect(hasRecentOauthMfaAttempt({ storage, now: () => start })).toBe(false);
+    expect(storage.data.has(OAUTH_MFA_ATTEMPT_KEY)).toBe(false);
+
+    // Explicit clear removes a fresh attempt.
+    markOauthMfaAttempt({ storage, now: () => start });
+    clearOauthMfaAttempt(storage);
+    expect(hasRecentOauthMfaAttempt({ storage, now: () => start + 1_000 })).toBe(false);
+  });
+
+  it('auto-redirects immediately once on first /mfa arrival with a loading status and no manual click-through button', async () => {
+    const body = domHarness.installScopedDom();
+    const storage = createMemoryStorage();
+    (globalThis as Record<string, unknown>).sessionStorage = storage;
+
+    const container = new FakeDomNode(1, 'div');
+    body.appendChild(container);
+    const root = createRoot(container as unknown as Element);
+    domHarness.setMountedRoot(root);
+
+    const qc = new QueryClient();
+    await act(async () => {
+      root.render(
+        <QueryClientProvider client={qc}>
+          <IntlProvider locale="vi" messages={catalog('vi')}>
+            <MfaChallengeForm onVerified={() => undefined} returnPath="/" autoRedirect />
+          </IntlProvider>
+        </QueryClientProvider>,
+      );
+    });
+
+    expect(state.redirectOauthMfa).toHaveBeenCalledTimes(1);
+    expect(state.redirectOauthMfa).toHaveBeenCalledWith('/');
+    expect(storage.data.has(OAUTH_MFA_ATTEMPT_KEY)).toBe(true);
+    expect(container.textContent).toContain('Đang chuyển tới DOS ID để xác thực hai lớp...');
+    expect(container.querySelectorAll('button')).toHaveLength(0);
+  });
+
+  it('breaks the aal1 redirect loop on second arrival, shows actionable error in vi/en, and retries manually once on click', async () => {
+    const body = domHarness.installScopedDom();
+    const storage = createMemoryStorage();
+    (globalThis as Record<string, unknown>).sessionStorage = storage;
+    markOauthMfaAttempt({ storage });
+
+    const container = new FakeDomNode(1, 'div');
+    body.appendChild(container);
+    const root = createRoot(container as unknown as Element);
+    domHarness.setMountedRoot(root);
+
+    const qc = new QueryClient();
+    await act(async () => {
+      root.render(
+        <QueryClientProvider client={qc}>
+          <IntlProvider locale="vi" messages={catalog('vi')}>
+            <MfaChallengeForm onVerified={() => undefined} returnPath="/" autoRedirect />
+          </IntlProvider>
+        </QueryClientProvider>,
+      );
+    });
+
+    expect(state.redirectOauthMfa).not.toHaveBeenCalled();
+    expect(container.textContent).toContain('DOS ID đã trả về phiên đăng nhập khi chưa hoàn tất xác thực hai lớp.');
+    const retryButton = container.querySelector('button');
+    expect(retryButton).not.toBeNull();
+    expect(retryButton?.textContent).toContain('Thử xác thực lại với DOS ID');
+    expect(String(retryButton?.getAttribute('class') ?? '')).toMatch(/\bmin-h-11\b/);
+
+    // Verify English copy renders cleanly when loop-blocked.
+    await act(async () => {
+      root.render(
+        <QueryClientProvider client={qc}>
+          <IntlProvider locale="en" messages={catalog('en')}>
+            <MfaChallengeForm onVerified={() => undefined} returnPath="/" autoRedirect />
+          </IntlProvider>
+        </QueryClientProvider>,
+      );
+    });
+    expect(state.redirectOauthMfa).not.toHaveBeenCalled();
+    expect(container.textContent).toContain('DOS ID returned a session without completing two-factor authentication.');
+    expect(container.textContent).toContain('Try verifying again with DOS ID');
+
+    // Manual retry clears and re-marks the guard, then calls redirectOauthMfa once.
+    const enRetryButton = container.querySelector('button');
+    expect(enRetryButton).not.toBeNull();
+    await act(async () => {
+      enRetryButton!.dispatchEvent({ type: 'click', button: 0, bubbles: true, cancelable: true });
+    });
+
+    expect(state.redirectOauthMfa).toHaveBeenCalledTimes(1);
+    expect(state.redirectOauthMfa).toHaveBeenCalledWith('/');
+    expect(storage.data.has(OAUTH_MFA_ATTEMPT_KEY)).toBe(true);
+  });
+
+  it('clears the loop guard and shows a retry button if auto-redirect throws', async () => {
+    const body = domHarness.installScopedDom();
+    const storage = createMemoryStorage();
+    (globalThis as Record<string, unknown>).sessionStorage = storage;
+    state.redirectOauthMfa.mockRejectedValueOnce(new Error('storage blocked'));
+
+    const container = new FakeDomNode(1, 'div');
+    body.appendChild(container);
+    const root = createRoot(container as unknown as Element);
+    domHarness.setMountedRoot(root);
+
+    const qc = new QueryClient();
+    await act(async () => {
+      root.render(
+        <QueryClientProvider client={qc}>
+          <IntlProvider locale="en" messages={catalog('en')}>
+            <MfaChallengeForm onVerified={() => undefined} returnPath="/" autoRedirect />
+          </IntlProvider>
+        </QueryClientProvider>,
+      );
+    });
+
+    expect(state.redirectOauthMfa).toHaveBeenCalledTimes(1);
+    expect(storage.data.has(OAUTH_MFA_ATTEMPT_KEY)).toBe(false);
+    expect(container.textContent).toContain('Could not open the verification page. Please try again.');
+    expect(container.querySelector('button')?.textContent).toContain('Verify with DOS ID');
+  });
+
+  it('does not auto-redirect when autoRedirect is omitted (in-app step-up dialogs)', async () => {
+    const body = domHarness.installScopedDom();
+    const storage = createMemoryStorage();
+    (globalThis as Record<string, unknown>).sessionStorage = storage;
+
+    const container = new FakeDomNode(1, 'div');
+    body.appendChild(container);
+    const root = createRoot(container as unknown as Element);
+    domHarness.setMountedRoot(root);
+
+    const qc = new QueryClient();
+    await act(async () => {
+      root.render(
+        <QueryClientProvider client={qc}>
+          <IntlProvider locale="en" messages={catalog('en')}>
+            <MfaChallengeForm onVerified={() => undefined} returnPath="/" />
+          </IntlProvider>
+        </QueryClientProvider>,
+      );
+    });
+
+    expect(state.redirectOauthMfa).not.toHaveBeenCalled();
+    expect(storage.data.has(OAUTH_MFA_ATTEMPT_KEY)).toBe(false);
+    expect(container.querySelector('button')?.textContent).toContain('Verify with DOS ID');
   });
 });

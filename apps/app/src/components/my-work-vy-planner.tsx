@@ -2,7 +2,7 @@
 // Member-scoped Vy daily planner for My Work (Notes v2 T4b, #3563, ADR-0049): proposes top-3 focus to-dos and overdue
 // date reschedules on demand without automatic writes. Human edits or confirms every change before saving.
 import { useMutation, useQuery } from '@tanstack/react-query';
-import type { TodoPlanResult, TodoPriority } from '@ludy/kernel-contract';
+import { TODO_DURATION_PRESETS, type TodoPlanResult, type TodoPriority } from '@ludy/kernel-contract';
 import { Badge } from '@ludy/ui/components/badge';
 import { Button } from '@ludy/ui/components/button';
 import { NativeSelect, NativeSelectOption } from '@ludy/ui/components/native-select';
@@ -19,10 +19,11 @@ import {
 import { useEffect, useRef, useState, type RefObject } from 'react';
 import { useLocale, useTranslations } from 'use-intl';
 import { useFormat } from '../i18n/provider.tsx';
-import { clientForOrg, orpc } from '../lib/api.ts';
+import { clientForOrg, orpc, queryClient } from '../lib/api.ts';
 import { useAiAvailability } from '../lib/ai-availability.ts';
 import { toast } from '../lib/toast.ts';
 import { DateInput } from './date-input.tsx';
+import { TimeInput } from './time-input.tsx';
 import { errorCodeOf, noteVyBlocked, noteVyErrorKey } from './note-vy-panel.tsx';
 import { refreshNotes } from './notes-panel.tsx';
 import { CoworkerAttribution, ProposalSurface } from './proposal-surface.tsx';
@@ -31,6 +32,8 @@ import { ErrorText } from './ui.tsx';
 interface FocusRowDraft {
   priority: TodoPriority;
   dueOn: string;
+  proposedTime: string;
+  proposedDurationMinutes: number | null;
   edited: boolean;
   applied: boolean;
   error: string | null;
@@ -52,6 +55,8 @@ export function buildFocusDrafts(plan: TodoPlanResult | null): Record<string, Fo
     nextFocus[item.todoId] = {
       priority: item.priority,
       dueOn: item.dueOn && item.dueOn >= plan.today ? item.dueOn : plan.today,
+      proposedTime: item.proposedTime ?? '',
+      proposedDurationMinutes: item.proposedDurationMinutes ?? item.durationMinutes ?? null,
       edited: false,
       applied: false,
       error: null,
@@ -189,6 +194,8 @@ export function MyWorkVyPlannerPanel({
       const draft = focusDrafts[item.todoId] ?? {
         priority: item.priority,
         dueOn: item.dueOn && result && item.dueOn >= result.today ? item.dueOn : (result?.today ?? ''),
+        proposedTime: item.proposedTime ?? '',
+        proposedDurationMinutes: item.proposedDurationMinutes ?? item.durationMinutes ?? null,
         edited: false,
         applied: false,
         error: null,
@@ -199,53 +206,71 @@ export function MyWorkVyPlannerPanel({
       }
       const dateChanged = nextDueOn !== item.dueOn;
       const priorityChanged = draft.priority !== item.priority;
+      const wantsTimeblock = draft.proposedTime !== '' && draft.proposedDurationMinutes !== null && nextDueOn !== null;
 
-      if (!dateChanged && !priorityChanged) {
-        return item.todoId;
+      if (!dateChanged && !priorityChanged && !wantsTimeblock) {
+        return { todoId: item.todoId, timeblockedAt: null as string | null };
       }
-      if (!priorityChanged && nextDueOn !== null) {
+
+      let currentRevision = item.revision;
+      if (priorityChanged) {
+        const full = await api.notes.todos.get({ todoId: item.todoId });
+        if (full.deletedAt !== null) {
+          throw Object.assign(new Error('TODO_IN_TRASH'), { code: 'TODO_IN_TRASH' });
+        }
+        if (full.status !== 'open') {
+          throw Object.assign(new Error('TODO_NOT_CHANGEABLE'), { code: 'TODO_NOT_CHANGEABLE' });
+        }
+        if (full.revision !== item.revision) {
+          throw Object.assign(new Error('TODO_REVISION_CONFLICT'), { code: 'TODO_REVISION_CONFLICT' });
+        }
+
+        const updated = await api.notes.todos.update({
+          todoId: full.id,
+          revision: item.revision,
+          title: full.title,
+          details: full.details,
+          checklist: full.checklist,
+          priority: draft.priority,
+          tags: full.tags,
+          listId: full.listId,
+          sectionId: full.sectionId,
+          dueOn: nextDueOn,
+          dueTime: nextDueOn ? full.dueTime : null,
+          timeZone: full.timeZone,
+        });
+        currentRevision = updated.revision;
+      }
+
+      if (wantsTimeblock && draft.proposedDurationMinutes !== null && nextDueOn !== null) {
+        await api.notes.todos.timeblock({
+          todoId: item.todoId,
+          revision: currentRevision,
+          dueOn: nextDueOn,
+          dueTime: draft.proposedTime,
+          durationMinutes: draft.proposedDurationMinutes,
+          timeZone: viewerTz,
+        });
+        return { todoId: item.todoId, timeblockedAt: draft.proposedTime };
+      }
+
+      if (!priorityChanged && dateChanged && nextDueOn !== null) {
         await api.notes.todos.reschedule({
           todoIds: [item.todoId],
           dueOn: nextDueOn,
           expectedRevision: item.revision,
         });
-        return item.todoId;
       }
-
-      const full = await api.notes.todos.get({ todoId: item.todoId });
-      if (full.deletedAt !== null) {
-        throw Object.assign(new Error('TODO_IN_TRASH'), { code: 'TODO_IN_TRASH' });
-      }
-      if (full.status !== 'open') {
-        throw Object.assign(new Error('TODO_NOT_CHANGEABLE'), { code: 'TODO_NOT_CHANGEABLE' });
-      }
-      if (full.revision !== item.revision) {
-        throw Object.assign(new Error('TODO_REVISION_CONFLICT'), { code: 'TODO_REVISION_CONFLICT' });
-      }
-
-      await api.notes.todos.update({
-        todoId: full.id,
-        revision: item.revision,
-        title: full.title,
-        details: full.details,
-        checklist: full.checklist,
-        priority: draft.priority,
-        tags: full.tags,
-        listId: full.listId,
-        sectionId: full.sectionId,
-        dueOn: nextDueOn,
-        dueTime: nextDueOn ? full.dueTime : null,
-        timeZone: full.timeZone,
-      });
-      return item.todoId;
+      return { todoId: item.todoId, timeblockedAt: null as string | null };
     },
-    onSuccess: (todoId) => {
+    onSuccess: ({ todoId, timeblockedAt }) => {
       setFocusDrafts((prev) => {
         const cur = prev[todoId];
         return cur ? { ...prev, [todoId]: { ...cur, applied: true, error: null } } : prev;
       });
       void refreshNotes();
-      toast(t('focusAppliedToast'), 'success');
+      void queryClient.invalidateQueries({ queryKey: orpc.calendar.get.key() });
+      toast(timeblockedAt ? t('applyWithTimeblockToast', { time: timeblockedAt }) : t('focusAppliedToast'), 'success');
     },
     onError: (err, item) => {
       const key = noteVyErrorKey(errorCodeOf(err));
@@ -423,6 +448,21 @@ export function MyWorkVyPlannerPanel({
                   </p>
                 ) : (
                   <div className="space-y-4">
+                    {result.freeWindows && (
+                      <div
+                        data-testid="my-work-vy-free-windows"
+                        className="rounded-lg border border-border bg-muted/40 px-3 py-2 text-xs text-muted-foreground"
+                      >
+                        <span className="font-medium text-foreground">{t('freeWindowsHeading')}: </span>
+                        {result.freeWindows.length === 0 ? (
+                          <span>{t('noFreeWindows')}</span>
+                        ) : (
+                          <span className="tabular-nums">
+                            {result.freeWindows.map((w) => `${w.startTime}-${w.endTime}`).join(', ')}
+                          </span>
+                        )}
+                      </div>
+                    )}
                     <div className="space-y-2 rounded-lg border border-border bg-card p-3">
                       <h3 className="text-xs font-semibold text-foreground">{t('focusHeading')}</h3>
                       {result.focus.length === 0 ? (
@@ -433,12 +473,15 @@ export function MyWorkVyPlannerPanel({
                             const draft = focusDrafts[item.todoId] ?? {
                               priority: item.priority,
                               dueOn: item.dueOn && item.dueOn >= result.today ? item.dueOn : result.today,
+                              proposedTime: item.proposedTime ?? '',
+                              proposedDurationMinutes: item.proposedDurationMinutes ?? item.durationMinutes ?? null,
                               edited: false,
                               applied: false,
                               error: null,
                             };
                             const showProposal = !draft.edited && !draft.applied;
                             const isPastDate = draft.dueOn !== '' && draft.dueOn < result.today;
+                            const hasSlotDraft = draft.proposedTime !== '' && draft.proposedDurationMinutes !== null;
                             return (
                               <ProposalSurface
                                 as="li"
@@ -460,6 +503,14 @@ export function MyWorkVyPlannerPanel({
                                   ) : null}
                                 </div>
                                 {item.reason && <p className="text-xs text-muted-foreground">{item.reason}</p>}
+                                {item.proposedTime && item.proposedDurationMinutes && (
+                                  <p
+                                    className="text-xs font-medium text-proposal tabular-nums"
+                                    data-testid={`my-work-vy-focus-slot-${item.todoId}`}
+                                  >
+                                    {t('proposedSlot', { time: item.proposedTime, minutes: item.proposedDurationMinutes })}
+                                  </p>
+                                )}
                                 <div className="flex flex-wrap items-center gap-2">
                                   <NativeSelect
                                     size="sm"
@@ -493,10 +544,56 @@ export function MyWorkVyPlannerPanel({
                                       }))
                                     }
                                   />
+                                  <TimeInput
+                                    aria-label={t('slotTimeLabel', { title: item.title })}
+                                    value={draft.proposedTime}
+                                    disabled={draft.applied || planMutation.isPending || applyFocus.isPending}
+                                    className="w-28"
+                                    inputClassName="text-xs max-md:min-h-11"
+                                    onChange={(nextTime) =>
+                                      setFocusDrafts((prev) => ({
+                                        ...prev,
+                                        [item.todoId]: {
+                                          ...draft,
+                                          proposedTime: nextTime,
+                                          proposedDurationMinutes:
+                                            nextTime === '' ? null : (draft.proposedDurationMinutes ?? 30),
+                                          edited: true,
+                                        },
+                                      }))
+                                    }
+                                  />
+                                  <NativeSelect
+                                    size="sm"
+                                    aria-label={t('slotDurationLabel', { title: item.title })}
+                                    value={draft.proposedDurationMinutes ? String(draft.proposedDurationMinutes) : ''}
+                                    disabled={draft.applied || planMutation.isPending || applyFocus.isPending}
+                                    className="max-md:min-h-11"
+                                    onChange={(e) => {
+                                      const raw = e.target.value;
+                                      const mins = raw ? Number(raw) : null;
+                                      setFocusDrafts((prev) => ({
+                                        ...prev,
+                                        [item.todoId]: {
+                                          ...draft,
+                                          proposedDurationMinutes: mins,
+                                          proposedTime: mins === null ? '' : draft.proposedTime,
+                                          edited: true,
+                                        },
+                                      }));
+                                    }}
+                                  >
+                                    <NativeSelectOption value="">{t('slotDurationNone')}</NativeSelectOption>
+                                    {TODO_DURATION_PRESETS.map((m) => (
+                                      <NativeSelectOption key={m} value={m}>
+                                        {tt('timeblock.presetMinutes', { minutes: m })}
+                                      </NativeSelectOption>
+                                    ))}
+                                  </NativeSelect>
                                   <Button
                                     type="button"
                                     size="sm"
-                                    variant={draft.applied ? 'outline' : 'default'}
+                                    variant={draft.applied ? 'outline' : hasSlotDraft ? 'default' : 'secondary'}
                                     className="ml-auto max-md:min-h-11"
                                     disabled={draft.applied || isPastDate || planMutation.isPending || applyFocus.isPending}
                                     loading={applyFocus.isPending && applyFocus.variables?.todoId === item.todoId}

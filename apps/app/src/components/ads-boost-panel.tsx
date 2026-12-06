@@ -23,6 +23,7 @@ import { audienceText, BOOST_AUDIENCES, BOOST_DAYS, boostCopy, boostDefaults, bo
 import { parseMoneyInput } from '../lib/money-input.ts';
 import { toast } from '../lib/toast.ts';
 import { FormPanel } from './form-panel.tsx';
+import { CoworkerAttribution } from './proposal-surface.tsx';
 import { ErrorText, Field, focusFirstInvalid } from './ui.tsx';
 
 // The boosts of posts, and the drafts and committed spend they make, are read again after a draft or a request.
@@ -250,11 +251,7 @@ export function BoostPanel({
       }
     >
       <div className="space-y-4" data-testid="boost-form">
-        {suggestedBy && (
-          <p>
-            <Badge variant="proposal">{t('boost.suggestedBy')}</Badge>
-          </p>
-        )}
+        {suggestedBy && <CoworkerAttribution coworker="marketing" badgeLabel={t('boost.suggestedBy')} showRole={false} />}
         {accounts.length > 1 && (
           <Field label={t('boost.account')}>
             {(control) => (

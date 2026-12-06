@@ -1,6 +1,9 @@
 // Finance's in-app notifications (#671), written through the kernel's notifyMembers() (packages/kernel/src/notifications.ts):
 // - finance.bank_attention: a bank statement import left lines that need a look (ambiguous ones: the bank's file could
 //   not tell them apart from lines already there; and conflicts, a reference that came back with another date or amount, #2197, named in detail.conflicts). The owners and admins, never the person who imported it.
+// - finance.bank_number_changed: a receiving bank account number was recorded, or the bank of a recorded one replaced (#6816; finance.bank_account_number.set is R3, so a fresh second factor was shown). The owners only, the person who did it
+//   included (a stolen owner session must reach the real owner, and a sole owner has nobody else), and not one a member can turn off. It holds the chart code, the last four digits, the member who did it (a user id, named by the app) and
+//   whether a number was added or only its bank replaced: never the number. The time is the notice's own.
 // - finance.portal_attention: the tax portal's purchase (or, with detail.direction 'sale', sales, #2141) list of a period was read, and the period has invoices the
 //   portal lists and Ludy does not, whose amounts differ, or that were cancelled or replaced on the portal while still in Ludy (#2152); or the list could not be read.
 //   The member who imported it, and the owners and admins.
@@ -9,6 +12,8 @@
 // - finance.tax_deadline: a tax obligation of the calendar other than the VAT return (its own notice is finance.period_closing) is due within TAX_DEADLINE_REMIND_DAYS days and no entity that owes it has marked it
 //   done (#6768). The owners and admins, once per obligation, period and reminder day, from the same hourly sweep, which runs the check once a day and tries the orgs that failed again on its later sweeps (sweepTaxDeadlines). A new obligation of the calendar needs only
 //   its rule row (packages/kernel-contract/src/tax-calendar.ts): the reminder reads the calendar's own list.
+// - finance.household_tax (#6784 slice 2b): the household businesses of the org, from their own command run right after it by the same sweep (household-notifications.ts): a reminder on the same days for a declaration of the household
+//   calendar, and a notice in the month the year's revenue passes the no-tax or the income-method threshold. For the entity, to owners and admins; no name, no amount.
 // - finance.connection_attention: a connection of the books needs a person (#6549, #2524). Today: a bank feed connection that expired (`reason` 'expired'), told from the event
 //   `kernel.channel.expired` that the worker hands to finance's dispatch from its bank feed cleanup (the kernel's own handler of that event tells only ad providers). The owners and admins and the accountants of the entities it feeds (connection-attention.ts: an accountant's copy says to tell the owner or an admin, who alone can connect it again),
 //   once per expiry, with the provider id and a closed reason word only: no name, no account number, no token, no provider text. The notice opens Settings > Connections, where it is connected again.
@@ -24,8 +29,9 @@ import { z } from 'zod';
 import { isEInvoiceProvider } from '@ludy/einvoice';
 import { isBankFeedProviderId, nextVatDeadline, zBankFeedPullOutcome, zId, zLocalDate, type PortalReconciliation, type TaxDueView, type VatFilingPeriod } from '@ludy/kernel-contract';
 import type { Db } from '@ludy/db';
-import { notifyMembers, outboxEvent, ownersAndAdmins, taxDuesOf } from '@ludy/kernel';
+import { notifyMembers, orgOwners, outboxEvent, ownersAndAdmins, taxDuesOf } from '@ludy/kernel';
 import { DomainError, defineCommand, type Runtime } from '@ludy/kernel-runtime';
+import { BANK_ACCOUNT_NUMBER_CHANGED_EVENT } from './bank-account-number.ts';
 import { notifyConnectionAttention } from './connection-attention.ts';
 import { isMisaChannelProvider } from './misa-amis-connections.ts';
 import { bankFeedStopClass } from './domain/bank-feed-stop.ts';
@@ -35,6 +41,7 @@ export const PORTAL_ATTENTION = 'finance.portal_attention';
 export const PERIOD_CLOSING = 'finance.period_closing';
 export const TAX_DEADLINE = 'finance.tax_deadline';
 export const CONNECTION_ATTENTION = 'finance.connection_attention';
+export const BANK_NUMBER_CHANGED = 'finance.bank_number_changed';
 
 // The closed reason words of an e-invoice connection's expiry notice: the reason the event carries is the job's own text, so only these two are kept and any other one is the plain word `expired`.
 const EINVOICE_EXPIRY_REASONS = ['credentials_refused', 'owner_left'] as const;
@@ -46,7 +53,7 @@ const misaExpiryReason = (reason: string | undefined): string => ((MISA_EXPIRY_R
 const isEInvoiceChannelProvider = (provider: string): boolean => provider.startsWith('einvoice_') && isEInvoiceProvider(provider.slice('einvoice_'.length));
 
 // The events finance.notification.dispatch handles.
-export const FINANCE_NOTIFYING_EVENTS = ['finance.bank.imported', 'finance.portal_list.recorded', 'finance.bank_feed.stopped'] as const;
+export const FINANCE_NOTIFYING_EVENTS = ['finance.bank.imported', 'finance.portal_list.recorded', 'finance.bank_feed.stopped', BANK_ACCOUNT_NUMBER_CHANGED_EVENT] as const;
 
 // Builds the detail payload for a finance.portal_attention notice, or null when nothing needs a look.
 export function portalAttentionDetail(
@@ -153,6 +160,22 @@ export const notificationDispatch = defineCommand({
           // The platform's id and the closed kind only: the account's name and number are read where the notice opens (Settings > Connections).
           detail: { provider: e.data.provider, reason: e.data.kind },
           eventId: event.id,
+        });
+        return { sent };
+      }
+      case BANK_ACCOUNT_NUMBER_CHANGED_EVENT: {
+        // A receiving number was recorded (#6816): ids, the chart code, the last four digits and a closed word, nothing else. The member who did it is the event's own actor (set by the runtime), not a name in the payload.
+        const e = z.object({ numberId: zId, bankAccount: z.string().max(50), legalEntityId: zId, last4: z.string().regex(/^\d{4}$/), change: z.enum(['new', 'bank']) }).safeParse(event.payload);
+        if (!e.success) return { sent: 0 };
+        const sent = await notifyMembers(ctx, {
+          kind: BANK_NUMBER_CHANGED,
+          users: await orgOwners(ctx),
+          key: `bank_number_changed:${event.id}`,
+          legalEntityId: e.data.legalEntityId,
+          detail: { bankAccount: e.data.bankAccount, last4: e.data.last4, change: e.data.change, ...(event.actor ? { by: event.actor } : {}) },
+          eventId: event.id,
+          // Not `actor`: notifyMembers would leave out the member who did it, and when that is the only owner (or a stolen owner session) nobody would be told. Not mutable: it is a security notice.
+          required: true,
         });
         return { sent };
       }
@@ -349,7 +372,16 @@ async function remindTaxDeadlinesOf(deps: { runtime: Runtime; today: string }, o
     // An app that is off for the org (ADR-0053) has nothing to do here.
     if (!(await deps.runtime.appOn(orgId, 'finance'))) return { sent: 0, failed: false };
     const done = await deps.runtime.execute<{ sent: number }>('finance.tax_deadline.remind', { today: deps.today }, { actor: TAX_ACTOR, orgId });
-    return { sent: done.sent, failed: false };
+    // The household businesses of the org have their own command (#6784 slice 2b), so a household that cannot be read does not undo the org's own reminders above: they are written and kept, and the org is tried again.
+    let sent = done.sent;
+    let failed = false;
+    try {
+      sent += (await deps.runtime.execute<{ sent: number }>('finance.household_tax.remind', { today: deps.today }, { actor: TAX_ACTOR, orgId })).sent;
+    } catch (error) {
+      console.warn(`[household-tax] org ${orgId.slice(0, 8)}`, error instanceof DomainError ? error.code : error instanceof Error ? error.message : error);
+      failed = true;
+    }
+    return { sent, failed };
   } catch (error) {
     console.warn(`[tax-deadline] org ${orgId.slice(0, 8)}`, error instanceof DomainError ? error.code : error instanceof Error ? error.message : error);
     return { sent: 0, failed: true };

@@ -13,7 +13,7 @@ export const CIT_ESTIMATE_NOTE_MAX = 500;
 export const CIT_ESTIMATE_SENTENCES_MAX = 2;
 
 // The rate bases of the worksheet (the same list as kernel-contract finance-cit-estimate.ts; the facts builder in apps/kernel only passes what the contract holds).
-export type CitEstimateBasis = 'exempt' | 'reduced_15' | 'reduced_17' | 'standard_over_ceiling' | 'standard_unknown_revenue';
+export type CitEstimateBasis = 'exempt' | 'standard_related_company' | 'reduced_15' | 'reduced_17' | 'standard_over_ceiling' | 'standard_unknown_revenue';
 
 export interface CitEstimateFacts {
   language: 'vi' | 'en';
@@ -26,6 +26,9 @@ export interface CitEstimateFacts {
   percent: string;
   basis: CitEstimateBasis;
   priorYearRevenue: string | null;
+  // Where that revenue came from, and for a prior year of fewer than 12 months the months actually operated: a person's entries and the books, never a name or text a person typed.
+  revenueSource?: 'books' | 'filed_return' | 'expected' | null | undefined;
+  scaledMonths?: number | null | undefined;
   estimateYtd: string;
   estimateQuarter: string;
   bookedDebit: string;
@@ -44,12 +47,15 @@ const escaped = (text: string): string => text.replace(/[.*+?^${}()|[\]\\]/g, '\
 const canonicalPercent = (value: string): string => value.trim().replace(',', '.').replace(/\.0+$/, '');
 
 const BASIS_FACT: Record<CitEstimateBasis, string> = {
+  standard_related_company: 'the standard rate, because the company was declared a related company of an enterprise that does not qualify for the reduced rates (so no exemption and no reduced rate applies)',
   exempt: 'no tax at all (an exemption for small revenue), because the revenue of the prior year is within the exempt revenue band',
   reduced_15: 'the small-enterprise rate, because the revenue of the prior year is within the lowest revenue band',
   reduced_17: 'the small-enterprise rate, because the revenue of the prior year is within the middle revenue band',
   standard_over_ceiling: 'the standard rate, because the revenue of the prior year is above the top revenue band',
   standard_unknown_revenue: 'the standard rate, because Ludy does not know the sales revenue of the prior year (its books do not cover the whole prior year)',
 };
+
+const REVENUE_SOURCE_FACT = { books: 'the books of the prior year', filed_return: 'the filed return of the prior year, entered by a person', expected: 'the revenue a person expects in the first period of a new company' } as const;
 
 /** The deterministic worksheet facts sent to the model, and the one text the answer's figures are checked against. */
 export function citEstimateFactsText(facts: CitEstimateFacts): string {
@@ -60,7 +66,8 @@ export function citEstimateFactsText(facts: CitEstimateFacts): string {
     `Profit before tax, year to date: ${money(facts.profitYtd)} (a loss when below zero)`,
     `Profit before tax, this period alone: ${money(facts.profitQuarter)}`,
     `Rate used: ${facts.percent}%, ${BASIS_FACT[facts.basis]}`,
-    `Revenue of the prior year that decides the rate (sales less deductions, plus financial and other income): ${facts.priorYearRevenue === null ? 'not known' : money(facts.priorYearRevenue)}`,
+    `${facts.revenueSource === 'expected' ? 'Revenue a person expects in the first period of a new company, which decides the rate' : 'Revenue of the prior year that decides the rate (sales less deductions, plus financial and other income)'}: ${facts.priorYearRevenue === null ? 'not known' : money(facts.priorYearRevenue)}`,
+    ...(facts.revenueSource ? [`That revenue comes from: ${REVENUE_SOURCE_FACT[facts.revenueSource]}${facts.scaledMonths ? `; the prior year had only ${facts.scaledMonths} months of activity, so its revenue was scaled to 12 months` : ''}`] : []),
     `Estimated CIT on the profit of the year to date: ${money(facts.estimateYtd)} (${facts.basis === 'exempt' ? 'no tax at all, whatever the profit, because of the exemption' : 'none when there is no profit'})`,
     `Part of that estimate this period adds: ${money(facts.estimateQuarter)} (below zero when this period lowers the estimate)`,
     `Booked on account 3334 this year: debit ${money(facts.bookedDebit)}, credit ${money(facts.bookedCredit)}; balance ${money(facts.bookedBalance)} (a credit balance is owed)`,
@@ -171,7 +178,7 @@ export function checkCitEstimateNote(facts: CitEstimateFacts, output: { note?: s
   if (DONE_HAS.test(read)) return { kind: 'none', code: 'CLAIM' };
   // It must say it is an estimate, and must not call the rate a reduction when the standard rate was used.
   if (!ESTIMATE_WORDS.test(read)) return { kind: 'none', code: 'GROUNDING' };
-  if ((facts.basis === 'standard_over_ceiling' || facts.basis === 'standard_unknown_revenue') && REDUCTION_WORDS.test(read)) return { kind: 'none', code: 'CLAIM' };
+  if ((facts.basis === 'standard_over_ceiling' || facts.basis === 'standard_unknown_revenue' || facts.basis === 'standard_related_company') && REDUCTION_WORDS.test(read)) return { kind: 'none', code: 'CLAIM' };
   if (facts.basis !== 'exempt' && EXEMPT_WORDS.test(read)) return { kind: 'none', code: 'CLAIM' };
   return { kind: 'note', text };
 }
