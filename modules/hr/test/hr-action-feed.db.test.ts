@@ -625,11 +625,6 @@ suite('HR Weekly Unified Action Feed (#6971, Stage 14A)', () => {
         severity: 'warn',
       },
     ]);
-    // Verify hr.payroll.employee.list focus='probation' includes overdue probation employees too.
-    const probationFocusList = await o.query<{ id: string }[]>(o.owner, 'hr.payroll.employee.list', {
-      focus: 'probation',
-    });
-    expect(probationFocusList.map((e) => e.id)).toContain(salesOverdueProbEmp.employeeId);
     // mgrEng querying branchId (where they manage 0 depts) gets empty feed
     const mgrEngBranchFeed = await o.query<HrActionFeedResult>(o.mgrEng, 'hr.action_feed', {
       legalEntityId: branchId,
@@ -663,6 +658,13 @@ suite('HR Weekly Unified Action Feed (#6971, Stage 14A)', () => {
 
     // Zero audit writes on read
     expect(await countAuditAndWrites()).toBe(auditBefore);
+
+    // Verify hr.payroll.employee.list focus='probation' includes overdue probation employees too
+    // (after auditBefore check because employee.list is sensitive: true and writes 1 read-audit event).
+    const probationFocusList = await o.query<{ id: string }[]>(o.owner, 'hr.payroll.employee.list', {
+      focus: 'probation',
+    });
+    expect(probationFocusList.map((e) => e.id)).toContain(salesOverdueProbEmp.employeeId);
 
     // L1 shift_swap_request exclusions:
     // 1) pending swap where L1 manager is target_employee_id is excluded;
