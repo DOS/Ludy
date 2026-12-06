@@ -135,9 +135,9 @@ suite('the readers over the invoices behind an opening balance (#6898)', () => {
     await root.end();
   });
 
-  // The opening entry of a customer with 1,000,000 on 131 and 900,000 of it broken down into two invoices (the rest, 100,000, has no invoice behind it).
+  // The opening entry of a customer with 1,000,000 on 131, dated 30 days ago, and 900,000 of it broken down into two invoices issued before that date (the rest, 100,000, has no invoice behind it).
   async function customerOpening(o: Org, a: string): Promise<string> {
-    const opening = await entry(o, 'finance.opening_balance', day(-200), [{ account: '131', debit: '1000000', party: a }, { account: '421', credit: '1000000' }]);
+    const opening = await entry(o, 'finance.opening_balance', day(-30), [{ account: '131', debit: '1000000', party: a }, { account: '421', credit: '1000000' }]);
     await breakdown(o, opening, 1, [
       { number: 'HD-1', issue: day(-150), amount: '600000' },
       { number: 'HD-2', issue: day(-100), due: day(-40), amount: '300000' },
@@ -164,7 +164,7 @@ suite('the readers over the invoices behind an opening balance (#6898)', () => {
   it('ages the payables by the invoices behind the opening balance: a due date given, and an estimate when none', async () => {
     const o = await org();
     const s = await party(o, 'Nhà cung cấp S');
-    const opening = await entry(o, 'finance.opening_balance', day(-200), [{ account: '156', debit: '800000' }, { account: '331', credit: '800000', party: s }]);
+    const opening = await entry(o, 'finance.opening_balance', day(-10), [{ account: '156', debit: '800000' }, { account: '331', credit: '800000', party: s }]);
     await breakdown(o, opening, 2, [
       { number: 'NCC-1', issue: day(-60), due: day(-10), amount: '500000' },
       { number: 'NCC-2', issue: day(-20), amount: '300000' },
@@ -178,7 +178,7 @@ suite('the readers over the invoices behind an opening balance (#6898)', () => {
   it('puts the payable behind the opening balance on its due date in the cash forecast', async () => {
     const o = await org();
     const s = await party(o, 'Nhà cung cấp S');
-    const opening = await entry(o, 'finance.opening_balance', day(-200), [
+    const opening = await entry(o, 'finance.opening_balance', day(-5), [
       { account: '112', debit: '5000000' },
       { account: '156', debit: '800000' },
       { account: '331', credit: '800000', party: s },
@@ -196,7 +196,7 @@ suite('the readers over the invoices behind an opening balance (#6898)', () => {
     const o = await org();
     const a = await party(o, 'Khách A');
     const d = await party(o, 'Khách A trùng');
-    const opening = await entry(o, 'finance.opening_balance', day(-200), [
+    const opening = await entry(o, 'finance.opening_balance', day(-30), [
       { account: '131', debit: '500000', party: a },
       { account: '131', debit: '400000', party: d },
       { account: '421', credit: '900000' },
@@ -217,12 +217,12 @@ suite('the readers over the invoices behind an opening balance (#6898)', () => {
     const o = await org();
     const a = await party(o, 'Khách A');
     const opening = await customerOpening(o, a);
-    // The opening entry is reversed 100 days ago (not on its own date, 200 days ago).
-    await entry(o, 'kernel.proposal', day(-100), [{ account: '131', credit: '1000000', party: a }, { account: '421', debit: '1000000' }], opening);
-    // Read as at 150 days ago the reversal has not happened: the balance still holds the line and HD-1 (dated that day) is its open invoice, not yet due (due in 30 days), the rest of the line undated; HD-2 is dated later.
-    const past = await rt.query<FinanceAging>('finance.aging', { side: 'receivable', asOf: day(-150) }, { actor: asUser(o.owner), orgId: o.orgId });
-    expect(past.buckets).toEqual({ ...ZERO, not_due: '600000' });
-    expect(past.undated).toBe('400000');
+    // The opening entry (30 days ago) is reversed 10 days ago, not on its own date.
+    await entry(o, 'kernel.proposal', day(-10), [{ account: '131', credit: '1000000', party: a }, { account: '421', debit: '1000000' }], opening);
+    // Read as at 20 days ago the reversal has not happened: the balance still holds the line, so both invoices are open: HD-1 was due 100 days before that day, HD-2 20 days before it, and 100,000 of the line has no invoice.
+    const past = await rt.query<FinanceAging>('finance.aging', { side: 'receivable', asOf: day(-20) }, { actor: asUser(o.owner), orgId: o.orgId });
+    expect(past.buckets).toEqual({ ...ZERO, overdue_over_90: '600000', overdue_1_30: '300000' });
+    expect(past.undated).toBe('100000');
   });
 
   it('counts the invoices of a reversed opening entry for nothing, and a new opening entry starts with none', async () => {
@@ -231,8 +231,8 @@ suite('the readers over the invoices behind an opening balance (#6898)', () => {
     const opening = await customerOpening(o, a);
     expect((await aging(o, 'receivable')).buckets.overdue_over_90).toBe('600000');
     // The opening entry is reversed on its own date and imported again with the same balance and no breakdown.
-    await entry(o, 'kernel.proposal', day(-200), [{ account: '131', credit: '1000000', party: a }, { account: '421', debit: '1000000' }], opening);
-    await entry(o, 'finance.opening_balance', day(-200), [{ account: '131', debit: '1000000', party: a }, { account: '421', credit: '1000000' }]);
+    await entry(o, 'kernel.proposal', day(-30), [{ account: '131', credit: '1000000', party: a }, { account: '421', debit: '1000000' }], opening);
+    await entry(o, 'finance.opening_balance', day(-30), [{ account: '131', debit: '1000000', party: a }, { account: '421', credit: '1000000' }]);
     const view = await aging(o, 'receivable');
     expect(view.buckets).toEqual(ZERO);
     expect(view.undated).toBe('1000000');
