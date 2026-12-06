@@ -102,6 +102,8 @@ export const INVOICE_CHECK_CODES = [
   'anomaly_cash.payroll_limit',
   // A cash payment voucher to a supplier or on 331/15x/6xx at or above the dated non-cash threshold (#6644).
   'anomaly_cash.supplier_limit',
+  // A cash payment voucher that takes a cash account (111) below zero on its date or on a later day (#6769): a warning that never blocks and is not an anomaly flag (bulk approval stays), asked of a cash book that has had money paid in.
+  'cash_balance.negative',
   // An ordinary payment voucher debiting a payroll payable while a pay-run payment of that liability is pending or recorded (#2793).
   'anomaly_payroll.active_payment',
 ] as const;
@@ -813,6 +815,8 @@ export const zCashVoucherProposal = z.object({
   total: zVoucherAmount,
   // The bank statement line the voucher settles (#326); absent on vouchers entered by hand.
   bankLineId: zId.optional(),
+  // Optional paired statement line on another bank account of the same legal entity for an internal transfer (#6764).
+  counterBankLineId: zId.optional(),
   // How the voucher's party was found when it was made from a bank line (#2385): the matcher's suggestion or the person's
   // own choice, as the server checked it when the voucher was asked for.
   matchedBy: zBankMatchedBy.optional(),

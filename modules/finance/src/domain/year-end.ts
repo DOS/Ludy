@@ -75,6 +75,10 @@ export interface YearEndReads {
   stockCounted: boolean;
   // A closing entry of the year is in force.
   closed: boolean;
+  // A non-reversed carry-forward voucher from 4212 to 4211 for the year is in force (#6765).
+  resultCarried?: boolean;
+  // Whether account 4212 has a non-zero balance at the year's last day (false when zero after closing, so nothing to carry).
+  hasResultToCarry?: boolean;
   // The closing is in force but an entry dated in the year was posted after it (#6761): classes 5 to 8 or 911 are not zero at the year's last day. Read only when `closed`; absent or false otherwise.
   closingStale?: boolean;
   lockedThrough: string | null;
@@ -116,6 +120,15 @@ export function buildYearEnd(legalEntityId: string, year: number, today: string,
         ? // A closing is in force but an entry was posted into the year after it (#6761): open and ready now (the closing is reversed and made again), never waiting, and it says why.
           { ...item('closing_entry', 'open', false, 1), stale: true }
         : one('closing_entry', reads.closed, !over),
+    result_carried: reads.household
+      ? na('result_carried')
+      : reads.resultCarried
+        ? item('result_carried', 'done', false, 0)
+        : !over || !reads.closed || reads.closingStale === true
+          ? item('result_carried', 'open', true, 1)
+          : reads.hasResultToCarry === false
+            ? na('result_carried')
+            : item('result_carried', 'open', false, 1),
     months_locked: one('months_locked', reads.lockedThrough !== null && reads.lockedThrough >= yearLast(year, fyEndMonth), !over),
     statements: na('statements'),
     cit: na('cit'),

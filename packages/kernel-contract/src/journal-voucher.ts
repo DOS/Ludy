@@ -53,6 +53,28 @@ export const zCitProposalRequest = z.strictObject({
 });
 export type CitProposalRequest = z.infer<typeof zCitProposalRequest>;
 
+// Carrying last year's retained earnings from 4212 to 4211 at the start of the new fiscal year (#6765): asked for through the same proposal command (finance.journal_voucher.record) with this input instead of lines.
+// The server reads the 4212 balance at the last day of `year` (the closed fiscal year) and builds ONE general journal voucher dated the first day of the next fiscal year: Dr 4212 / Cr 4211 for a profit, or Dr 4211 / Cr 4212 for a loss.
+// Refused when the year has not ended, is not closed, is a household, has zero balance on 4212, or already has a non-reversed carry voucher or pending proposal for that year.
+export const zCarryResultProposalRequest = z.strictObject({
+  carryResult: z.strictObject({ year: z.number().int().min(2000).max(2100), legalEntityId: zId.optional() }),
+});
+export type CarryResultProposalRequest = z.infer<typeof zCarryResultProposalRequest>;
+
+// A correction of the CIT of a PRIOR year (#6774), asked for through the same proposal command with this input instead of lines: the tax found when the year's return is filed, above what was accrued. The server builds
+// the voucher, Dr the CIT expense account of the books on its date / Cr 3334, for the amount (a whole amount above 0, in dong), described with the tag `[cit-prior:<year>]` that makes the year's estimate leave it out of what
+// the current year has accrued. The tag is reserved for this request: a voucher typed by hand with it is refused. The date is today unless given; it must fall in a year after `year`. A refund is an ordinary voucher.
+export const CIT_TRUE_UP_FIRST_YEAR = 2020;
+export const zCitTrueUpRequest = z.strictObject({
+  citTrueUp: z.strictObject({
+    year: z.number().int().min(CIT_TRUE_UP_FIRST_YEAR).max(2100),
+    amount: z.string().regex(/^[1-9]\d{0,14}$/, 'whole amount in dong above 0'),
+    date: zLocalDate.optional(),
+    legalEntityId: zId.optional(),
+  }),
+});
+export type CitTrueUpRequest = z.infer<typeof zCitTrueUpRequest>;
+
 // NVK00001 and the like.
 export function journalVoucherCode(number: number): string {
   return `NVK${String(number).padStart(5, '0')}`;

@@ -1262,6 +1262,9 @@ export const KERNEL_ERROR_CODES = [
   'CIT_ENTRY_STANDS',
   'CIT_PROPOSAL_PENDING',
   'CIT_STALE',
+  // The correction of a prior year's CIT (#6774): it is dated after that year, and its tag belongs to the form.
+  'CIT_TRUE_UP_YEAR',
+  'CIT_PRIOR_TAG_RESERVED',
   // The year-end filing file (HTKK) exists only for TT133 books (#5187) ending on a calendar quarter (#1404).
   'STATEMENTS_HTKK_REGIME',
   'STATEMENTS_HTKK_FISCAL_YEAR',
@@ -1722,6 +1725,13 @@ export const KERNEL_ERROR_CODES = [
   'CLOSING_EMPTY',
   'CLOSING_UNSUPPORTED',
   'CLOSING_STALE',
+  'CARRY_RESULT_NOT_FOR_HOUSEHOLD',
+  'CARRY_RESULT_YEAR_NOT_ENDED',
+  'CARRY_RESULT_YEAR_NOT_CLOSED',
+  'CARRY_RESULT_ZERO',
+  'CARRY_RESULT_EXISTS',
+  'CARRY_RESULT_PENDING',
+  'CARRY_RESULT_STALE',
   // Fixed assets, prepaid costs and their monthly depreciation (#919).
   'ASSET_ACCOUNTS',
   'SOURCE_MISMATCH',
