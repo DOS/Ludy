@@ -3,6 +3,7 @@
 // request after the share target's first GET carries them. Its own user, created confirmed without the sign-up form.
 import { expect, test, type Page, type Request } from '@playwright/test';
 import { createOrg, newEmail, signInNewUser } from '../lib/session.ts';
+import { openPublishingSetting } from '../lib/social-channels.ts';
 
 const TITLE = 'Giá cà phê tăng mạnh đầu vụ';
 const TEXT = 'Đoạn đáng chú ý: tăng 2.000 đồng/kg & còn tăng';
@@ -63,6 +64,7 @@ test('the bookmarklet from the Social settings opens a draft with the page link,
   await signInNewUser(page, newEmail('social-bookmarklet'));
   const slug = await createOrg(page, 'Công ty Dấu Trang');
   await page.goto(`/o/${slug}/social/channels`);
+  await openPublishingSetting(page, /Chia sẻ trang vào bài nháp/);
   const code = await page.getByLabel('Mã nút chia sẻ').inputValue();
   expect(code).toMatch(SCHEME);
   expect(code).not.toMatch(/token|session/i);
@@ -93,9 +95,9 @@ test.describe('at phone width', () => {
     await signInNewUser(page, newEmail('social-share-narrow'));
     const slug = await createOrg(page, 'Công ty Màn hình hẹp Chia Sẻ');
     await page.goto(`/o/${slug}/social/channels`);
-    // On a phone the general settings start folded (#3651): open them to reach the share card.
-    await page.getByRole('button', { name: /Cài đặt chung/ }).click();
-    await expect(page.getByText('Chia sẻ trang vào bài nháp')).toBeVisible();
+    // Org-wide settings live in Tab 2 (Cài đặt đăng bài) as collapsed disclosure rows (#6957).
+    await openPublishingSetting(page, /Chia sẻ trang vào bài nháp/);
+    await expect(page.getByLabel('Mã nút chia sẻ')).toBeVisible();
     const fits = () => page.evaluate(() => document.documentElement.scrollWidth <= document.documentElement.clientWidth);
     expect(await fits()).toBe(true);
     await page.goto(`/-/share?${new URLSearchParams({ text: `${TEXT} ${URL_SHARED}` }).toString()}`);

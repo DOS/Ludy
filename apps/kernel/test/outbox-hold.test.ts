@@ -37,6 +37,7 @@ const KERNEL_OWN = new Set([
   'kernel.conversation.reply_queued',
   'kernel.conversation.sync_queued',
   'kernel.member.removed',
+  'kernel.calendar.write_back_changed',
   // Sign's own recovery runs on it (the worker's relay step for a switch-on).
   'kernel.org.apps_changed',
   'kernel.member.role_changed',

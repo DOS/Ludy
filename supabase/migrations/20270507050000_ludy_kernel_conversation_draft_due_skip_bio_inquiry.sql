@@ -1,6 +1,7 @@
 -- SPDX-License-Identifier: AGPL-3.0-only
 -- Bio page inquiry form (#6828):
--- Restate ludy_kernel.conversation_draft_due(integer) excluding bio_inquiry threads (ch.provider <> 'bio_inquiry'),
+-- Restate ludy_kernel.conversation_draft_due(integer) verbatim from 20270507200000_ludy_kernel_conversation_away_auto_reply.sql
+-- (preserving #6830's NOT m.is_auto_reply clause) and adding ch.provider <> 'bio_inquiry',
 -- because bio_inquiry has no external platform reply path and openDraft refuses it with REPLY_NOT_SUPPORTED;
 -- leaving it in the global LIMIT 5 scan would starve automatic drafting across all tenants for 48 hours.
 SET LOCAL lock_timeout = '2s';
@@ -29,8 +30,13 @@ BEGIN
     AND (c.reply_window_until IS NULL OR c.reply_window_until > pg_catalog.now())
     AND (SELECT pg_catalog.count(*) FROM ludy_kernel.conversation_draft a
          WHERE a.org_id = c.org_id AND a.conversation_id = c.id AND a.source = 'auto' AND a.created_at > pg_catalog.now() - pg_catalog.make_interval(hours => 1)) < 3
-    AND EXISTS (SELECT 1 FROM ludy_kernel.conversation_message m
-                WHERE m.org_id = c.org_id AND m.conversation_id = c.id AND m.seq = c.last_seq AND m.direction = 'in' AND m.platform_removed_at IS NULL)
+    AND COALESCE((
+      SELECT m.direction = 'in' AND m.platform_removed_at IS NULL
+      FROM ludy_kernel.conversation_message m
+      WHERE m.org_id = c.org_id AND m.conversation_id = c.id AND NOT m.is_auto_reply
+      ORDER BY m.seq DESC
+      LIMIT 1
+    ), false)
     AND NOT EXISTS (SELECT 1 FROM ludy_kernel.conversation_draft d
                     WHERE d.org_id = c.org_id AND d.conversation_id = c.id AND (d.state IN ('requested', 'live') OR d.basis_seq >= c.last_seq))
   ORDER BY c.last_inbound_at, c.id

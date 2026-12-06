@@ -707,6 +707,8 @@ export const OWNER_RUN_EXPORT_TABLES = {
   'hr.offboarding_task': { from: 'ludy_hr.offboarding_task', omit: [] },
   'hr.one_on_one_note': { from: 'ludy_hr.one_on_one_note', omit: [] },
   'hr.pulse_survey': { from: 'ludy_hr.pulse_survey', omit: [] },
+  'hr.review_cycle': { from: 'ludy_hr.review_cycle', omit: [] },
+  'hr.review_participant': { from: 'ludy_hr.review_participant', omit: [] },
   // Lightweight recruiting openings, candidates, scorecards, offers, and transition history (#3425, #4487, #5383), readable by owners and admins only; credential-bearing 1-time interview booking links (#6012) stay out (NOT_EXPORTED).
   'hr.job_opening': { from: 'ludy_hr.job_opening', omit: [] },
   'hr.candidate': { from: 'ludy_hr.candidate', omit: ['cv_storage_key', 'cv_storage_generation'] },

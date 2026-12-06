@@ -4,6 +4,7 @@
 import { expect, test } from '@playwright/test';
 import { exec } from '../lib/db.ts';
 import { createOrg, newEmail, signInNewUser } from '../lib/session.ts';
+import { connectSandboxChannel } from '../lib/social-channels.ts';
 
 test('an agency sees each client’s Social figures on the overview and opens the list behind one', async ({ page }) => {
   await page.goto('/');
@@ -14,9 +15,7 @@ test('an agency sees each client’s Social figures on the overview and opens th
     await page.getByRole('navigation').getByRole('link', { name: 'Engage' }).click();
     await page.getByRole('navigation').getByRole('link', { name: 'Bài đăng', exact: true }).click();
     await page.getByRole('link', { name: 'Kết nối kênh' }).first().click();
-    await page.getByLabel('Tên kênh thử').fill('Fanpage An Bình');
-    await page.getByRole('button', { name: 'Kết nối kênh thử' }).click();
-    await expect(page.getByText('Fanpage An Bình').first()).toBeVisible();
+    await connectSandboxChannel(page, 'Fanpage An Bình');
     await page.getByRole('link', { name: 'Về Bài đăng' }).click();
     await page.getByRole('link', { name: 'Soạn bài' }).first().click();
     await page.getByLabel('Nội dung chung').fill('Khuyến mãi cuối tuần của An Bình');

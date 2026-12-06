@@ -195,6 +195,8 @@ export interface LudyHrSchema {
   'ludy_hr.pulse_survey': HrPulseSurveyTable;
   'ludy_hr.record_minutes': HrRecordMinutesTable;
   'ludy_hr.recurring_allowance': HrRecurringAllowanceTable;
+  'ludy_hr.review_cycle': HrReviewCycleTable;
+  'ludy_hr.review_participant': HrReviewParticipantTable;
   'ludy_hr.salary_advance_installment': HrSalaryAdvanceInstallmentTable;
   'ludy_hr.salary_advance_request': HrSalaryAdvanceRequestTable;
   'ludy_hr.shift_assignment': HrShiftAssignmentTable;
@@ -334,6 +336,7 @@ export interface LudyNotesSchema {
   'ludy_notes.note_version': NotesNoteVersionTable;
   'ludy_notes.notebook': NotesNotebookTable;
   'ludy_notes.todo': NotesTodoTable;
+  'ludy_notes.todo_feed': NotesTodoFeedTable;
   'ludy_notes.todo_list': NotesTodoListTable;
 }
 
@@ -3687,6 +3690,57 @@ export interface HrRecurringAllowanceTable {
   updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
 }
 
+/** ludy_hr.review_cycle */
+export interface HrReviewCycleTable {
+  org_id: ColumnType<string, string, NotGranted>;
+  id: ColumnType<string, string | undefined, NotGranted>;
+  legal_entity_id: ColumnType<string, string, NotGranted>;
+  title: string;
+  period_label: Generated<string>;
+  okr_quarter: string | null;
+  starts_on: Generated<string>;
+  ends_on: Generated<string>;
+  self_due_on: string | null;
+  manager_due_on: string | null;
+  status: Generated<string>;
+  created_by: ColumnType<string | null, string | null, NotGranted>;
+  closed_by: string | null;
+  closed_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
+  created_at: ColumnType<Date, Date | string | undefined, NotGranted>;
+  updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
+}
+
+/** ludy_hr.review_participant */
+export interface HrReviewParticipantTable {
+  org_id: ColumnType<string, string, NotGranted>;
+  id: ColumnType<string, string | undefined, NotGranted>;
+  legal_entity_id: ColumnType<string, string, NotGranted>;
+  cycle_id: ColumnType<string, string, NotGranted>;
+  employee_id: ColumnType<string, string, NotGranted>;
+  department_id: string | null;
+  step_status: Generated<string>;
+  self_summary: string | null;
+  self_highlights: string | null;
+  self_challenges: string | null;
+  self_rating_band: string | null;
+  self_submitted_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
+  manager_summary: string | null;
+  manager_strengths: string | null;
+  manager_growth: string | null;
+  manager_rating_band: string | null;
+  manager_submitted_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
+  final_rating_band: string | null;
+  final_outcome: string | null;
+  final_note: string | null;
+  linked_okr_objective_ids: Generated<string[]>;
+  linked_recognition_ids: Generated<string[]>;
+  finalized_by: string | null;
+  finalized_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
+  erased_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
+  created_at: ColumnType<Date, Date | string | undefined, NotGranted>;
+  updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
+}
+
 /** ludy_hr.salary_advance_installment */
 export interface HrSalaryAdvanceInstallmentTable {
   org_id: ColumnType<string, string, NotGranted>;
@@ -3964,6 +4018,8 @@ export interface KernelCalendarConnectionTable {
   updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
   read_events: Generated<boolean>;
   url_hash: string | null;
+  write_back_todos: Generated<boolean>;
+  todo_write_back_titles: Generated<boolean>;
 }
 
 /** ludy_kernel.calendar_event_link */
@@ -4185,6 +4241,7 @@ export interface KernelConversationMessageTable {
   hide_settled_call_started_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
   hide_uncheckable: Generated<boolean>;
   hide_recheck_after: ColumnType<Date | null, Date | string | null, Date | string | null>;
+  is_auto_reply: ColumnType<boolean, boolean | undefined, NotGranted>;
 }
 
 /** ludy_kernel.conversation_note */
@@ -4221,6 +4278,15 @@ export interface KernelConversationSettingTable {
   wake_unanswered_hours: Generated<number>;
   wake_reply_window_hours: Generated<number>;
   wake_quote_days: Generated<number>;
+  away_reply_enabled: Generated<boolean>;
+  away_reply_text: string | null;
+  away_reply_approved_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
+  away_reply_approved_by: string | null;
+  away_reply_timezone: Generated<string>;
+  away_reply_work_days: Generated<number[]>;
+  away_reply_start_minute: Generated<number>;
+  away_reply_end_minute: Generated<number>;
+  away_reply_channels: Generated<string[]>;
 }
 
 /** ludy_kernel.conversation */
@@ -4251,6 +4317,7 @@ export interface KernelConversationTable {
   subject: ColumnType<string | null, string | null, NotGranted>;
   sender_unverified: Generated<boolean>;
   referral_ad_id: string | null;
+  away_reply_last_day: string | null;
 }
 
 /** ludy_kernel.currency */
@@ -5645,6 +5712,18 @@ export interface NotesNotebookTable {
   updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
 }
 
+/** ludy_notes.todo_feed */
+export interface NotesTodoFeedTable {
+  org_id: ColumnType<string, string, NotGranted>;
+  id: ColumnType<string, string | undefined, NotGranted>;
+  owner_user_id: ColumnType<string, string, NotGranted>;
+  token_sha256: ColumnType<string, string, NotGranted>;
+  include_titles: Generated<boolean>;
+  revoked_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
+  created_at: ColumnType<Date, Date | string | undefined, NotGranted>;
+  updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
+}
+
 /** ludy_notes.todo_list */
 export interface NotesTodoListTable {
   org_id: ColumnType<string, string, NotGranted>;
@@ -5696,6 +5775,7 @@ export interface NotesTodoTable {
   source_action_item_id: ColumnType<string | null, string | null, NotGranted>;
   duration_minutes: number | null;
   calendar_event_id: string | null;
+  deadline_date: string | null;
 }
 
 /** ludy_projects.github_project_binding */

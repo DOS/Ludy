@@ -31,6 +31,7 @@ import { BIO_INQUIRY_PROVIDER, zConversationBioInquiryIngest, zId } from '@ludy/
 import { BlobConflictError, DomainError, putFile, sha256Hex, type BlobStore, type CredentialBroker, type Runtime } from '@ludy/kernel-runtime';
 import { AiBudgetExhaustedError, withAiScope, type AiMeter, type ConversationWriter, type ReplyDraftResult } from '@ludy/agent';
 import type { AttachmentSource, DraftSource, HideWork, HistoryWork, ProfileWork, ReplyWork, TelegramChatWork, UsageLimits } from '@ludy/kernel';
+import type { ConversationAwayReplyEnqueue } from '@ludy/kernel-contract';
 import type { DraftBudget } from './ai-draft-limit.ts';
 import { fetchConversationImage, fetchConversationMedia, mediaHostsOf, type FetchConversationImageOptions } from './conversation-media.ts';
 import { opsAlert } from './ops-alert.ts';
@@ -329,7 +330,7 @@ export async function runConversationIntake(deps: IntakeDeps): Promise<{ stored:
             const outcome = await readBackBusinessConnection(deps, deps.businessLookup, lookups, target, parsed.businessConnectionId);
             if (outcome !== 'known' && outcome !== 'limited') log(`a telegram business connection read back: ${outcome}`);
           }
-          const done = await deps.runtime.execute<{ stored: number; deferred?: number }>(
+          const done = await deps.runtime.execute<{ stored: number; deferred?: number; awayReplyCandidates?: ConversationAwayReplyEnqueue[] }>(
             'kernel.conversation.ingest',
             {
               connectionId: target.connectionId,
@@ -340,6 +341,14 @@ export async function runConversationIntake(deps: IntakeDeps): Promise<{ stored:
             { actor: SYSTEM, orgId: target.orgId },
           );
           out.stored += done.stored;
+          for (const candidate of done.awayReplyCandidates ?? []) {
+            try {
+              await deps.runtime.execute('kernel.conversation.away_reply_enqueue', candidate, { actor: SYSTEM, orgId: target.orgId });
+            } catch (awayError) {
+              const code = awayError instanceof DomainError ? awayError.code : 'UNKNOWN';
+              log(`away auto-reply enqueue skipped (${notice.provider}, ${code})`);
+            }
+          }
           // A failed status that arrived before its reply's id was recorded (#3148): the notice stays for its next lease, when the id is stored.
           if ((done.deferred ?? 0) > 0) failed = true;
         } catch (error) {
@@ -1352,6 +1361,7 @@ export async function runConversationJob(deps: SendDeps, job: ConversationJob): 
       lastInboundAt: work.lastInboundAt ?? null,
       text: work.text,
       callKey: work.callKey,
+      ...(work.isAutoReply ? { isAutoReply: true } : {}),
     });
   } catch {
     answer = { kind: 'unknown' as const, code: 'ADAPTER_ERROR' };

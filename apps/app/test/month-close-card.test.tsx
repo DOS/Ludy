@@ -92,6 +92,24 @@ describe('the month-close checklist card', () => {
     expect(await render(CHECKLIST, NONE('off'), 'en')).not.toContain('cash on hand (111)');
   });
 
+  it('shows the advances row with the open person count and links to the Staff advances card on Accounting overview (#6925)', async () => {
+    const withAdvances: MonthClose = { ...CHECKLIST, items: [item('bank', 17), item('advances', 2), item('lock', 1)] };
+    const en = await render(withAdvances, NONE('off'), 'en');
+    expect(rowKeys(en)).toEqual(['bank', 'advances', 'lock']);
+    expect(en).toMatch(/data-testid="month-close-count-advances"[^>]*>2</);
+    expect(en).toContain('2 people still have open staff advances (141) at the end of this month');
+    expect(hrefs(en)).toContain('/o/demo/accounting#overview-staff-advances');
+    expect(en).toContain('View Staff advances');
+    const vi = await render(withAdvances, NONE('off'), 'vi');
+    expect(vi).toContain('2 người còn khoản tạm ứng (141) chưa hoàn đến cuối tháng này');
+    expect(vi).toContain('Xem Tạm ứng nhân viên');
+    // Singular English form.
+    const one = await render({ ...CHECKLIST, items: [item('advances', 1)] }, NONE('off'), 'en');
+    expect(one).toContain('1 person still has an open staff advance (141) at the end of this month');
+    // No advances row when absent.
+    expect(rowKeys(await render(CHECKLIST, NONE('off'), 'en'))).not.toContain('advances');
+  });
+
   it('shows every item with its fixed text and count, open ones first in the fixed order, and the done one last', async () => {
     const html = await render(CHECKLIST, NONE('off'), 'en');
     expect(rowKeys(html)).toEqual(['proposals', 'invoices', 'bank', 'stock', 'vat', 'lock', 'marketplace']);

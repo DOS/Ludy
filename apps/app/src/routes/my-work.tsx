@@ -58,6 +58,7 @@ import { MyWorkVyPlannerPanel, MyWorkVyPlannerTrigger } from '../components/my-w
 import { NoteImportDialog } from '../components/note-import-dialog.tsx';
 import { NoteLinks, RecordLinkAdder } from '../components/note-links.tsx';
 import { TimeInput } from '../components/time-input.tsx';
+import { TodoFeedDialog } from '../components/todo-feed-dialog.tsx';
 import { Empty, ErrorText, ListSkeleton, PageHeader } from '../components/ui.tsx';
 import { refreshProjectQueries } from '../components/project-task-dialog.tsx';
 import { TaskChecklistBadge } from '../components/task-checklist.tsx';
@@ -93,6 +94,7 @@ import {
 } from '../lib/my-work.ts';
 import { parseTags, tagCounts } from '../lib/notes.ts';
 import { projectsInstalled } from '../lib/projects.ts';
+import { useRootAssigneeLabel } from '../lib/root-assignee.ts';
 import { taskTitleText } from '../lib/task-title.ts';
 
 const LIST_COLOR_DOT: Record<TodoListColor, string> = {
@@ -600,6 +602,7 @@ function positionTitle(chart: Chart | undefined, id: string | null, root: string
 function TaskRow({ task, slug, chart, projectsActive }: { task: MyWorkTask; slug: string; chart: Chart | undefined; projectsActive: boolean }) {
   const t = useTranslations('myWork');
   const tt = useTranslations('tasks');
+  const rootAssignee = useRootAssigneeLabel();
   const f = useFormat();
   return (
     <li data-testid="my-work-task" className="flex flex-wrap items-center gap-3 px-4 py-2">
@@ -624,7 +627,7 @@ function TaskRow({ task, slug, chart, projectsActive }: { task: MyWorkTask; slug
           {tt('tainted')}
         </Badge>
       )}
-      <span className="text-xs text-subtle-foreground">{positionTitle(chart, task.positionId, tt('rootAssignee'), tt('unknownPosition'))}</span>
+      <span className="text-xs text-subtle-foreground">{positionTitle(chart, task.positionId, rootAssignee, tt('unknownPosition'))}</span>
       {task.steps && task.steps.total > 0 && (
         <TaskChecklistBadge
           steps={task.steps}
@@ -1420,6 +1423,7 @@ export function MyWorkPage() {
   const [editing, setEditing] = useState<string | null>(null);
   const [listDialog, setListDialog] = useState<{ mode: 'create'; list: null } | { mode: 'edit'; list: TodoListSummary } | null>(null);
   const [importOpen, setImportOpen] = useState(false);
+  const [feedDialogOpen, setFeedDialogOpen] = useState(false);
   const me = useQuery(orpc.me.get.queryOptions());
   const role = me.data?.orgs.find((o) => o.slug === slug)?.role;
   const writer = role !== undefined && role !== 'viewer';
@@ -2053,9 +2057,26 @@ export function MyWorkPage() {
               buttonRef={vyTriggerRef}
             />
             {writer && (
-              <Button type="button" variant="outline" data-testid="my-work-import-csv-btn" onClick={() => setImportOpen(true)}>
-                {t('import.button')}
-              </Button>
+              <>
+                <Button
+                  type="button"
+                  variant="outline"
+                  data-testid="my-work-ics-feed-btn"
+                  className="max-md:min-h-11"
+                  onClick={() => setFeedDialogOpen(true)}
+                >
+                  {t('feed.button')}
+                </Button>
+                <Button
+                  type="button"
+                  variant="outline"
+                  data-testid="my-work-import-csv-btn"
+                  className="max-md:min-h-11"
+                  onClick={() => setImportOpen(true)}
+                >
+                  {t('import.button')}
+                </Button>
+              </>
             )}
           </div>
         }
@@ -2275,6 +2296,18 @@ export function MyWorkPage() {
                       {t('calendar.next')}
                     </Button>
                   </div>
+                  {writer && (
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="outline"
+                      onClick={() => setFeedDialogOpen(true)}
+                      data-testid="calendar-ics-feed-btn"
+                      className="max-md:min-h-11"
+                    >
+                      {t('feed.shortButton')}
+                    </Button>
+                  )}
                 </div>
               )}
               {view === 'upcoming' && (
@@ -2859,6 +2892,12 @@ export function MyWorkPage() {
         onSave={(v) => timeblockMutation.mutate(v)}
         onClear={(v) => untimeblockMutation.mutate(v)}
       />
+      {writer && (
+        <TodoFeedDialog
+          open={feedDialogOpen}
+          onOpenChange={setFeedDialogOpen}
+        />
+      )}
       {writer && (
         <NoteImportDialog
           mode="todoist"

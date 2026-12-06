@@ -4,6 +4,7 @@
 import { expect, test, type Page } from '@playwright/test';
 import { exec, sql } from '../lib/db.ts';
 import { createOrg, newEmail, signInNewUser } from '../lib/session.ts';
+import { connectSandboxChannel } from '../lib/social-channels.ts';
 
 const userIdOf = (email: string) => sql<{ id: string }>(`SELECT id FROM ludy_kernel.user_account WHERE lower(email) = lower(:'email')`, { email })[0]?.id ?? '';
 
@@ -21,9 +22,7 @@ test('filters the drafts by a writer, keeps it in the link, and shares it as a s
   await page.getByRole('navigation').getByRole('link', { name: 'Engage' }).click();
   await page.getByRole('navigation').getByRole('link', { name: 'Bài đăng', exact: true }).click();
   await page.getByRole('link', { name: 'Kết nối kênh' }).first().click();
-  await page.getByLabel('Tên kênh thử').fill('Kênh Chung');
-  await page.getByRole('button', { name: 'Kết nối kênh thử' }).click();
-  await expect(page.getByText('Kênh Chung').first()).toBeVisible();
+  await connectSandboxChannel(page, 'Kênh Chung');
   await draft(page, slug, 'Bài nháp của chủ');
 
   // Lan, a member, writes a draft from a browser of her own.

@@ -6,6 +6,7 @@
 import { expect, test, type Page } from '@playwright/test';
 import { exec, sql } from '../lib/db.ts';
 import { createOrg, newEmail, signInNewUser } from '../lib/session.ts';
+import { connectSandboxChannel } from '../lib/social-channels.ts';
 
 const TIME_ZONE = 'Asia/Ho_Chi_Minh';
 test.use({ timezoneId: TIME_ZONE });
@@ -26,9 +27,7 @@ test('a reviewer suggests an edit, the author accepts it by keyboard, and the po
   await page.getByRole('navigation').getByRole('link', { name: 'Engage' }).click();
   await page.getByRole('navigation').getByRole('link', { name: 'Bài đăng', exact: true }).click();
   await page.getByRole('link', { name: 'Kết nối kênh' }).first().click();
-  await page.getByLabel('Tên kênh thử').fill('Trang Đề Xuất');
-  await page.getByRole('button', { name: 'Kết nối kênh thử' }).click();
-  await expect(page.getByText('Trang Đề Xuất').first()).toBeVisible();
+  await connectSandboxChannel(page, 'Trang Đề Xuất');
 
   // The writer, a member of the org, writes the post and sends it for review.
   const writer = newEmail('social-suggest-writer');

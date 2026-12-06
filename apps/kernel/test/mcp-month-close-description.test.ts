@@ -22,5 +22,6 @@ describe('the month-close MCP tool description (#6864)', () => {
     expect(tool).toBeDefined();
     for (const key of MONTH_CLOSE_ITEMS) expect(tool!.description, key).toContain(`${key}: `);
     expect(tool!.description).toContain('cash is the number of days of the month on which cash on hand was below zero');
+    expect(tool!.description).toContain('advances is the number of persons with an open staff advance balance on account 141 through the end of the month');
   });
 });
