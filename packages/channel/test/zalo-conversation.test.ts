@@ -313,4 +313,27 @@ describe('ZaloConversations.profile and history (CV5b, #2329; the answers shapes
     expect(await new ZaloConversations(APP, zalo([{ throws: true }]).fetchImpl).history(input)).toEqual({ kind: 'failed', retry: true, code: 'ZALO_UNREACHABLE' });
     expect(await new ZaloConversations(APP, zalo([{ body: { error: 0, data: [msg('l-1', 1, NOW - 1000, 'x')] } }, { body: { error: -32, message: 'x' } }]).fetchImpl).history(input)).toEqual({ kind: 'failed', retry: true, code: 'ZALO_RATE_LIMIT' });
   });
+
+  it('marks Zalo bot inbound messages with fromBot=true and leaves human messages unset (#6830)', () => {
+    const botPayload = Buffer.from(
+      JSON.stringify({
+        event_name: 'user_send_text',
+        timestamp: String(Date.now()),
+        sender: { id: 'z_bot_1', is_bot: true },
+        recipient: { id: 'oa_1' },
+        message: { msg_id: 'zm_bot_1', text: 'Bot ping' },
+      }),
+    );
+    const humanPayload = Buffer.from(
+      JSON.stringify({
+        event_name: 'user_send_text',
+        timestamp: String(Date.now()),
+        sender: { id: 'z_human_1' },
+        recipient: { id: 'oa_1' },
+        message: { msg_id: 'zm_human_1', text: 'Xin chào' },
+      }),
+    );
+    expect(parseZaloNotice(botPayload).events[0]?.fromBot).toBe(true);
+    expect(parseZaloNotice(humanPayload).events[0]?.fromBot).toBeUndefined();
+  });
 });

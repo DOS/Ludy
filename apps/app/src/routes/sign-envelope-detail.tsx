@@ -52,6 +52,7 @@ import { SignExtendExpiryDialog } from '../components/sign/sign-extend-expiry-di
 import { SignSmartRemindDialog } from '../components/sign/sign-smart-remind-dialog.tsx';
 import { SenderSharedSummaryEditor } from '../components/sign/shared-summary-card.tsx';
 import { SignerPanel, type AddSignerFormInput } from '../components/sign/signer-panel.tsx';
+import { SignCounterQrDialog } from '../components/sign/sign-counter-qr-dialog.tsx';
 import { SignQrModal } from '../components/sign/sign-qr-modal.tsx';
 import { SignZaloHandoffPanel } from '../components/sign/sign-zalo-handoff-panel.tsx';
 import { VyClauseSheet, VyClauseTrigger } from '../components/sign/vy-clause-panel.tsx';
@@ -555,6 +556,8 @@ export function SignEnvelopeDetailPage() {
   const [correctRequireOtp, setCorrectRequireOtp] = useState(false);
   const [correctFormError, setCorrectFormError] = useState<string | null>(null);
   const [inPersonSignerId, setInPersonSignerId] = useState<string | null>(null);
+  const [counterQrSignerId, setCounterQrSignerId] = useState<string | null>(null);
+  const kycSectionRef = useRef<HTMLDivElement | null>(null);
   const [inPersonSession, setInPersonSession] = useState<{
     signerId: string;
     signerName: string;
@@ -574,6 +577,7 @@ export function SignEnvelopeDetailPage() {
 
   useEffect(() => {
     selectInPersonDialogSigner(null);
+    setCounterQrSignerId(null);
     return () => {
       inPersonDialogGenRef.current += 1;
       inPersonSignerIdRef.current = null;
@@ -1662,7 +1666,11 @@ export function SignEnvelopeDetailPage() {
     t('fields.defaultOptionN', { index: '2' }),
   ];
 
-  const handleAddField = (fieldType: SignFieldType, coords?: { pageNumber: number; xCenterNorm: number; yCenterNorm: number }) => {
+  const handleAddField = (
+    fieldType: SignFieldType,
+    coords?: { pageNumber: number; xCenterNorm: number; yCenterNorm: number },
+    labelOverride?: string,
+  ) => {
     if (!canEditDraft || !activeSignerId) return;
     const targetPage = coords?.pageNumber ?? pageNumber;
     const existingOnPageCount = fieldsForActiveDoc.filter((item) => item.pageNumber === targetPage).length;
@@ -1672,7 +1680,12 @@ export function SignEnvelopeDetailPage() {
       existingOnPageCount,
     });
     const localId = `draft-${globalThis.crypto.randomUUID()}`;
-    const label = fieldType === 'attachment' ? t('fields.attachmentPresets.idCard') : null;
+    const label =
+      labelOverride !== undefined
+        ? labelOverride
+        : fieldType === 'attachment'
+          ? t('fields.attachmentPresets.idCard')
+          : null;
     updateDraftFields((prev) => {
       const existingKeys = new Set(prev.map((f) => f.fieldKey).filter((k): k is string => Boolean(k)));
       const fieldKey = autoFieldKeyFromLabel(label, fieldType, existingKeys);
@@ -2369,6 +2382,13 @@ export function SignEnvelopeDetailPage() {
                   }
                 : undefined
             }
+            onOpenCounterQr={
+              canRemind && !envelope.isDirectLink
+                ? (signerId) => {
+                    setCounterQrSignerId(signerId);
+                  }
+                : undefined
+            }
             currentUserId={currentUserId}
             onStartSelfSign={
               canWriteSign
@@ -2611,6 +2631,21 @@ export function SignEnvelopeDetailPage() {
                       + {t(`fields.types.${fieldType}`)}
                     </Button>
                   ))}
+                </div>
+                <div className="flex flex-wrap items-center gap-2 border-t border-border pt-2">
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="secondary"
+                    className="min-h-11"
+                    disabled={!activeSignerId}
+                    onClick={() =>
+                      handleAddField('attachment', undefined, t('fields.attachmentPresets.idPhotoQuickLabel'))
+                    }
+                    data-testid="palette-quick-add-id-photo"
+                  >
+                    + {t('fields.quickAddIdPhoto')}
+                  </Button>
                 </div>
                 {effectivePageCount >= 2 ? (
                   <div
@@ -2913,11 +2948,13 @@ export function SignEnvelopeDetailPage() {
           ) : null}
 
           {!isDraft ? (
-            <EnvelopeKycCard
-              envelopeId={envelope.id}
-              hasUploadedAttachments={Boolean(detailQuery.data?.fields.some((fItem) => Boolean(fItem.attachmentFileId)))}
-              onDownloadAttachment={(fileId, filename) => handleDownload(fileId, filename)}
-            />
+            <div ref={kycSectionRef} tabIndex={-1}>
+              <EnvelopeKycCard
+                envelopeId={envelope.id}
+                hasUploadedAttachments={Boolean(detailQuery.data?.fields.some((fItem) => Boolean(fItem.attachmentFileId)))}
+                onDownloadAttachment={(fileId, filename) => handleDownload(fileId, filename)}
+              />
+            </div>
           ) : null}
 
           <EnvelopePlaybookCard
@@ -3675,6 +3712,24 @@ export function SignEnvelopeDetailPage() {
           )}
         </DialogContent>
       </Dialog>
+
+      <SignCounterQrDialog
+        open={counterQrSignerId !== null}
+        onOpenChange={(open) => {
+          if (!open) setCounterQrSignerId(null);
+        }}
+        envelopeId={envelope.id}
+        envelopeTitle={envelope.title}
+        initialSignerId={counterQrSignerId}
+        initialSignerName={signers.find((s) => s.id === counterQrSignerId)?.name}
+        onSignedOrChanged={invalidateAll}
+        onJumpToKyc={() => {
+          const target = kycSectionRef.current;
+          if (!target) return;
+          target.scrollIntoView({ behavior: 'smooth', block: 'start' });
+          target.focus();
+        }}
+      />
 
       <SignQrModal
         open={qrModalTarget !== null}

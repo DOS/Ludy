@@ -4240,6 +4240,7 @@ export interface KernelConversationMessageTable {
   hide_settled_call_started_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
   hide_uncheckable: Generated<boolean>;
   hide_recheck_after: ColumnType<Date | null, Date | string | null, Date | string | null>;
+  is_auto_reply: ColumnType<boolean, boolean | undefined, NotGranted>;
 }
 
 /** ludy_kernel.conversation_note */
@@ -4276,6 +4277,15 @@ export interface KernelConversationSettingTable {
   wake_unanswered_hours: Generated<number>;
   wake_reply_window_hours: Generated<number>;
   wake_quote_days: Generated<number>;
+  away_reply_enabled: Generated<boolean>;
+  away_reply_text: string | null;
+  away_reply_approved_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
+  away_reply_approved_by: string | null;
+  away_reply_timezone: Generated<string>;
+  away_reply_work_days: Generated<number[]>;
+  away_reply_start_minute: Generated<number>;
+  away_reply_end_minute: Generated<number>;
+  away_reply_channels: Generated<string[]>;
 }
 
 /** ludy_kernel.conversation */
@@ -4306,6 +4316,7 @@ export interface KernelConversationTable {
   subject: ColumnType<string | null, string | null, NotGranted>;
   sender_unverified: Generated<boolean>;
   referral_ad_id: string | null;
+  away_reply_last_day: string | null;
 }
 
 /** ludy_kernel.currency */
