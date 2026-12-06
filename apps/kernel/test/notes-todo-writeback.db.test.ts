@@ -345,10 +345,10 @@ suite('opt-in 2-way write-back for timeblocked to-dos on PostgreSQL (#6753)', ()
     ]);
 
     // 7. When Notes app is turned off -> returns empty (ADR-0053).
-    await o.exec(o.owner, 'kernel.org.apps.set', { module: 'notes', enabled: false });
+    await o.exec(o.owner, 'kernel.org.set_app', { module: 'notes', enabled: false });
     expect(await callAsSystem([myTb.calendarEventId])).toEqual([]);
     expect(await plan(o, conn.connectionId)).toEqual([]);
-    await o.exec(o.owner, 'kernel.org.apps.set', { module: 'notes', enabled: true });
+    await o.exec(o.owner, 'kernel.org.set_app', { module: 'notes', enabled: true });
     expect(await callAsSystem([myTb.calendarEventId])).toEqual([{ event_id: myTb.calendarEventId, title: secretTitle }]);
 
     // 8. When member is demoted to viewer (or disabled) -> returns empty.
@@ -431,7 +431,7 @@ suite('opt-in 2-way write-back for timeblocked to-dos on PostgreSQL (#6753)', ()
     expect(storedAfterTitleOn.rows.map((r) => r.starts_at.toISOString())).toEqual([atIso(day, 700)]);
 
     // Updating to-do title triggers hash change on the next write-back pass and re-syncs external summary.
-    await o.exec(o.member, 'notes.todo.update', { todoId, revision: 2, title: renamedTitle, dueOn: day, dueTime: '09:00', timeZone: VN });
+    await o.exec(o.member, 'notes.todo.update', { todoId, revision: 2, title: renamedTitle, details: '', checklist: [], dueOn: day, dueTime: '09:00', timeZone: VN });
     const afterRename = await plan(o, conn.connectionId);
     expect(afterRename).toMatchObject([{ eventId: tb.calendarEventId, kind: 'upsert', summary: renamedTitle }]);
     await record(o, conn.connectionId, afterRename[0] as WriteBackAction, 'written');
