@@ -566,14 +566,20 @@ suite('invariant (#2604, ADR-0056): private projects visibility and cross-module
           'portal_task',
           'portal_update',
           'project',
+          'project_automation_proposal',
+          'project_automation_rule',
+          'project_automation_run',
           'project_column',
+          'project_custom_field',
           'project_cycle',
+          'project_goal_link',
           'project_issue_template',
           'project_label',
           'project_member',
           'project_milestone',
           'project_saved_view',
           'project_task',
+          'project_task_field_value',
           'project_task_label',
           'project_triage_item',
           'roadmap_board',
@@ -883,6 +889,65 @@ suite('invariant (#2604, ADR-0056): private projects visibility and cross-module
         [orgId, privateProjectId, targetUid],
       );
       expect(insSavedView).toMatchObject({ ok: false, code: '42501' });
+      const insCustomField = await attemptSql(
+        actor,
+        `INSERT INTO ludy_projects.project_custom_field (org_id, project_id, key, name, field_type, position) VALUES ($1, $2, 'hijack_cf', 'Hijack CF', 'text', 0)`,
+        [orgId, privateProjectId],
+      );
+      expect(insCustomField).toMatchObject({ ok: false, code: '42501' });
+      expect(
+        await attemptSql(
+          actor,
+          `UPDATE ludy_projects.project_custom_field SET name = 'Hijacked CF' WHERE org_id = $1 AND project_id = $2`,
+          [orgId, privateProjectId],
+        ),
+      ).toEqual({ ok: true, rowCount: 0 });
+      expect(
+        await attemptSql(
+          actor,
+          `DELETE FROM ludy_projects.project_custom_field WHERE org_id = $1 AND project_id = $2`,
+          [orgId, privateProjectId],
+        ),
+      ).toEqual({ ok: true, rowCount: 0 });
+      const insAutomationRule = await attemptSql(
+        actor,
+        `INSERT INTO ludy_projects.project_automation_rule (org_id, project_id, name, trigger_event, conditions, actions) VALUES ($1, $2, 'Hijack rule', 'task.created', '[]'::jsonb, '[]'::jsonb)`,
+        [orgId, privateProjectId],
+      );
+      expect(insAutomationRule).toMatchObject({ ok: false, code: '42501' });
+      expect(
+        await attemptSql(
+          actor,
+          `UPDATE ludy_projects.project_automation_rule SET enabled = false WHERE org_id = $1 AND project_id = $2`,
+          [orgId, privateProjectId],
+        ),
+      ).toEqual({ ok: true, rowCount: 0 });
+      const insAutomationProposal = await attemptSql(
+        actor,
+        `INSERT INTO ludy_projects.project_automation_proposal (org_id, project_id, action_type, payload, tainted) VALUES ($1, $2, 'bulk_edit', '{}'::jsonb, true)`,
+        [orgId, privateProjectId],
+      );
+      expect(insAutomationProposal).toMatchObject({ ok: false, code: '42501' });
+      expect(
+        await attemptSql(
+          actor,
+          `UPDATE ludy_projects.project_task_field_value SET text_value = 'Hijacked' WHERE org_id = $1 AND project_id = $2`,
+          [orgId, privateProjectId],
+        ),
+      ).toEqual({ ok: true, rowCount: 0 });
+      expect(
+        await attemptSql(
+          actor,
+          `DELETE FROM ludy_projects.project_task_field_value WHERE org_id = $1 AND project_id = $2`,
+          [orgId, privateProjectId],
+        ),
+      ).toEqual({ ok: true, rowCount: 0 });
+      const insGoalLink = await attemptSql(
+        actor,
+        `INSERT INTO ludy_projects.project_goal_link (org_id, goal_id, project_id, created_by) VALUES ($1, $2, $3, $4)`,
+        [orgId, randomUUID(), privateProjectId, targetUid],
+      );
+      expect(insGoalLink).toMatchObject({ ok: false, code: '42501' });
       expect(
         await attemptSql(
           actor,

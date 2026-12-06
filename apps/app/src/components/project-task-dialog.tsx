@@ -14,6 +14,7 @@ import {
   serializeTaskChecklist,
   type ProjectBoard,
   type ProjectCandidateTask,
+  type ProjectCustomField,
   type ProjectCycle,
   type ProjectDetail,
   type ProjectLabel,
@@ -48,11 +49,21 @@ import { DateInput } from './date-input.tsx';
 import { FormDialog } from './form-dialog.tsx';
 import { FormPanel } from './form-panel.tsx';
 import { ProjectDependencies } from './project-dependencies.tsx';
+import {
+  ProjectCustomFieldTypedControl,
+  draftFromTaskCustomFieldValue,
+  draftToCustomFieldWriteValue,
+  draftsEqualForField,
+  emptyCustomFieldInputDraft,
+  validateCustomFieldDraft,
+  type CustomFieldInputDraft,
+} from './project-custom-fields-dialog.tsx';
 import { ProjectTaskLabelsSelector } from './project-labels-dialog.tsx';
 import { ProjectSubIssuesSection } from './project-sub-issues.tsx';
 import { ProjectTaskAttachmentsSection } from './project-task-attachments.tsx';
 import { TaskChecklistEditor, hasBlankChecklistStep, isTaskStaleRevision, normalizeChecklistSteps, taskRevisionPrecondition } from './task-checklist.tsx';
 import { ProjectTaskGithubLinks } from './project-task-github-links.tsx';
+import { ProjectTaskVyAssistPanel } from './project-task-vy-assist-panel.tsx';
 import { TaskTimeTrackingPanel } from './project-time-panel.tsx';
 import { TaskRecurrenceControl } from './task-recurrence-control.tsx';
 import { ErrorText, FieldError, RowsSkeleton, fieldControl, fieldErrorId, fieldHintId } from './ui.tsx';
@@ -384,6 +395,7 @@ export function EditProjectTaskDialog({
   cycles = [],
   labels = [],
   milestones = [],
+  customFields = [],
   open,
   onOpenChange,
 }: {
@@ -399,6 +411,7 @@ export function EditProjectTaskDialog({
   cycles?: readonly ProjectCycle[];
   labels?: readonly ProjectLabel[] | undefined;
   milestones?: readonly ProjectMilestone[] | undefined;
+  customFields?: readonly ProjectCustomField[] | undefined;
   open: boolean;
   onOpenChange: (open: boolean) => void;
 }) {
@@ -418,6 +431,7 @@ export function EditProjectTaskDialog({
       cycles={cycles}
       labels={labels}
       milestones={milestones}
+      customFields={customFields}
       onOpenChange={onOpenChange}
     />
   );
@@ -436,6 +450,7 @@ export function EditProjectTaskPanel({
   cycles,
   labels = [],
   milestones = [],
+  customFields = [],
   onOpenChange,
   initialEstimateError = false,
 }: {
@@ -451,6 +466,7 @@ export function EditProjectTaskPanel({
   cycles: readonly ProjectCycle[];
   labels?: readonly ProjectLabel[] | undefined;
   milestones?: readonly ProjectMilestone[] | undefined;
+  customFields?: readonly ProjectCustomField[] | undefined;
   onOpenChange: (open: boolean) => void;
   initialEstimateError?: boolean;
 }) {
@@ -500,6 +516,16 @@ export function EditProjectTaskPanel({
   const [stepError, setStepError] = useState(false);
   const [pointsError, setPointsError] = useState(false);
   const [estimateError, setEstimateError] = useState(initialEstimateError);
+  const activeCustomFields = customFields.filter((f) => f.archivedAt === null);
+  const initialCustomFieldDrafts = Object.fromEntries(
+    activeCustomFields.map((f) => [
+      f.id,
+      draftFromTaskCustomFieldValue((task.customFields ?? []).find((v) => v.fieldId === f.id)),
+    ]),
+  ) as Record<string, CustomFieldInputDraft>;
+  const [customFieldBaseline, setCustomFieldBaseline] = useState<Record<string, CustomFieldInputDraft>>(initialCustomFieldDrafts);
+  const [customFieldDrafts, setCustomFieldDrafts] = useState<Record<string, CustomFieldInputDraft>>(initialCustomFieldDrafts);
+  const [customFieldErrors, setCustomFieldErrors] = useState<Record<string, 'url' | 'money' | null>>({});
   const [isSaving, setIsSaving] = useState(false);
   const [recurrenceOverride, setRecurrenceOverride] = useState<ProjectTaskRecurrenceView | null>(null);
 
@@ -516,6 +542,7 @@ export function EditProjectTaskPanel({
   const setTaskPoints = useMutation(orpc.projects.setTaskPoints.mutationOptions());
   const setTaskEstimate = useMutation(orpc.projects.setTaskEstimate.mutationOptions());
   const setTaskMetadata = useMutation(orpc.projects.task.setMetadata.mutationOptions());
+  const setTaskCustomField = useMutation(orpc.projects.task.setCustomField.mutationOptions());
 
   // A tainted title that holds characters nobody can see in the field is written out beside it (#4423); the field is described by it.
   const hiddenInTitle = taskTitleHidden({ title, tainted: task.tainted });
@@ -535,6 +562,14 @@ export function EditProjectTaskPanel({
   const effectiveChecklistJson = serializeTaskChecklist(effectiveChecklist);
   const initialPointsText = baseline.points === null ? '' : String(baseline.points);
   const initialEstimateText = baseline.estimatedMinutes === null ? '' : String(baseline.estimatedMinutes);
+  const customFieldsChanged = activeCustomFields.filter(
+    (f) =>
+      !draftsEqualForField(
+        f.fieldType,
+        customFieldDrafts[f.id] ?? emptyCustomFieldInputDraft(),
+        customFieldBaseline[f.id] ?? emptyCustomFieldInputDraft(),
+      ),
+  );
   const dirty =
     !task.checkedOut &&
     (title !== baseline.title ||
@@ -549,7 +584,8 @@ export function EditProjectTaskPanel({
       priority !== baseline.priority ||
       issueType !== baseline.issueType ||
       (milestoneId || null) !== baseline.milestoneId ||
-      !stringArraysEqual(labelIds, baseline.labelIds));
+      !stringArraysEqual(labelIds, baseline.labelIds) ||
+      customFieldsChanged.length > 0);
 
   const busy =
     isSaving ||
@@ -557,7 +593,8 @@ export function EditProjectTaskPanel({
     setTaskCycle.isPending ||
     setTaskPoints.isPending ||
     setTaskEstimate.isPending ||
-    setTaskMetadata.isPending;
+    setTaskMetadata.isPending ||
+    setTaskCustomField.isPending;
 
   const submit = (e: FormEvent<HTMLFormElement>) => {
     e.preventDefault();
@@ -623,7 +660,28 @@ export function EditProjectTaskPanel({
     const labelsChanged = !stringArraysEqual(labelIds, baseline.labelIds);
     const metadataChanged = priorityChanged || issueTypeChanged || milestoneChanged || labelsChanged;
 
-    if (Object.keys(patch).length === 0 && !cycleChanged && !pointsChanged && !estimateChanged && !metadataChanged) {
+    const nextCfErrors: Record<string, 'url' | 'money' | null> = {};
+    let hasCfError = false;
+    for (const cf of customFieldsChanged) {
+      const errKind = validateCustomFieldDraft(cf.fieldType, customFieldDrafts[cf.id] ?? emptyCustomFieldInputDraft());
+      if (errKind !== null) {
+        nextCfErrors[cf.id] = errKind;
+        hasCfError = true;
+      }
+    }
+    if (hasCfError) {
+      setCustomFieldErrors(nextCfErrors);
+      return;
+    }
+
+    if (
+      Object.keys(patch).length === 0 &&
+      !cycleChanged &&
+      !pointsChanged &&
+      !estimateChanged &&
+      !metadataChanged &&
+      customFieldsChanged.length === 0
+    ) {
       onOpenChange(false);
       return;
     }
@@ -633,6 +691,7 @@ export function EditProjectTaskPanel({
     setTaskPoints.reset();
     setTaskEstimate.reset();
     setTaskMetadata.reset();
+    setTaskCustomField.reset();
     setTitleError(false);
     setStepError(false);
     setPointsError(false);
@@ -724,6 +783,20 @@ export function EditProjectTaskPanel({
               milestoneId: savedMeta?.milestoneId !== undefined ? savedMeta.milestoneId : nextMilestoneId,
               labelIds: savedLabelIds,
             }));
+          }
+        }
+        for (const cf of customFieldsChanged) {
+          const cfDraft = customFieldDrafts[cf.id] ?? emptyCustomFieldInputDraft();
+          await setTaskCustomField.mutateAsync({
+            projectId,
+            taskId: submitTaskId,
+            fieldId: cf.id,
+            value: draftToCustomFieldWriteValue(cf.fieldType, cfDraft),
+            idempotencyKey: crypto.randomUUID(),
+          });
+          anyWriteSucceeded = true;
+          if (activeRef.current) {
+            setCustomFieldBaseline((prev) => ({ ...prev, [cf.id]: cfDraft }));
           }
         }
         if (activeRef.current) {
@@ -1017,6 +1090,13 @@ export function EditProjectTaskPanel({
           testIdPrefix="edit-task-ai-triage"
         />
       )}
+      {canWrite && (
+        <ProjectTaskVyAssistPanel
+          projectId={projectId}
+          taskId={task.id}
+          disabled={task.checkedOut}
+        />
+      )}
       {(cyclesEnabled || pointsEnabled) && (
         <div className="grid gap-3 sm:grid-cols-2">
           {cyclesEnabled && (
@@ -1099,12 +1179,33 @@ export function EditProjectTaskPanel({
           if (stepError && !hasBlankChecklistStep(next)) setStepError(false);
         }}
       />
-      {(update.error ?? setTaskCycle.error ?? setTaskPoints.error ?? setTaskEstimate.error ?? setTaskMetadata.error) && (
+      {(update.error ?? setTaskCycle.error ?? setTaskPoints.error ?? setTaskEstimate.error ?? setTaskMetadata.error ?? setTaskCustomField.error) && (
         <ErrorText>
           {errorMessage(
-            update.error ?? setTaskCycle.error ?? setTaskPoints.error ?? setTaskEstimate.error ?? setTaskMetadata.error,
+            update.error ?? setTaskCycle.error ?? setTaskPoints.error ?? setTaskEstimate.error ?? setTaskMetadata.error ?? setTaskCustomField.error,
           )}
         </ErrorText>
+      )}
+      {activeCustomFields.length > 0 && (
+        <div className="space-y-3 rounded-lg border border-border bg-muted/20 p-3" data-testid="edit-task-custom-fields">
+          <p className="text-xs font-semibold text-foreground">{t('customFields.taskSectionHeading')}</p>
+          <div className="grid gap-3 sm:grid-cols-2">
+            {activeCustomFields.map((cf) => (
+              <ProjectCustomFieldTypedControl
+                key={cf.id}
+                idPrefix={`edit-task-${task.id}`}
+                field={cf}
+                draft={customFieldDrafts[cf.id] ?? emptyCustomFieldInputDraft()}
+                disabled={task.checkedOut || !canWrite}
+                errorKind={customFieldErrors[cf.id] ?? null}
+                onChange={(nextDraft) => {
+                  setCustomFieldDrafts((prev) => ({ ...prev, [cf.id]: nextDraft }));
+                  setCustomFieldErrors((prev) => ({ ...prev, [cf.id]: null }));
+                }}
+              />
+            ))}
+          </div>
+        </div>
       )}
       {(task.openBlockerCount ?? 0) > 0 && (
         <Alert data-testid="edit-task-open-blockers-warning">
@@ -1146,6 +1247,8 @@ export function ProjectSettingsDialog({
   members,
   canConfigureGithub = false,
   onOpenGithubSettings,
+  onOpenCustomFields,
+  onOpenAutomations,
 }: {
   open: boolean;
   onOpenChange: (open: boolean) => void;
@@ -1153,6 +1256,8 @@ export function ProjectSettingsDialog({
   members: ProjectBoard['members'];
   canConfigureGithub?: boolean;
   onOpenGithubSettings?: (() => void) | undefined;
+  onOpenCustomFields?: (() => void) | undefined;
+  onOpenAutomations?: (() => void) | undefined;
 }) {
   if (!open) return null;
   return (
@@ -1162,6 +1267,8 @@ export function ProjectSettingsDialog({
       members={members}
       canConfigureGithub={canConfigureGithub}
       onOpenGithubSettings={onOpenGithubSettings}
+      onOpenCustomFields={onOpenCustomFields}
+      onOpenAutomations={onOpenAutomations}
       onOpenChange={onOpenChange}
     />
   );
@@ -1173,12 +1280,16 @@ function ProjectSettingsPanel({
   members,
   canConfigureGithub,
   onOpenGithubSettings,
+  onOpenCustomFields,
+  onOpenAutomations,
 }: {
   onOpenChange: (open: boolean) => void;
   project: ProjectDetail;
   members: ProjectBoard['members'];
   canConfigureGithub: boolean;
   onOpenGithubSettings?: (() => void) | undefined;
+  onOpenCustomFields?: (() => void) | undefined;
+  onOpenAutomations?: (() => void) | undefined;
 }) {
   const t = useTranslations('projects');
   const tc = useTranslations('common');
@@ -1534,6 +1645,44 @@ function ProjectSettingsPanel({
           </span>
         </label>
       </div>
+      {onOpenCustomFields && (
+        <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-border bg-muted/20 p-3">
+          <div className="space-y-0.5">
+            <p className="text-xs font-semibold text-foreground">{t('customFields.heading')}</p>
+            <p className="text-[11px] text-muted-foreground">{t('customFields.settingsHint')}</p>
+          </div>
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            onClick={onOpenCustomFields}
+            className="min-h-11 shrink-0 sm:min-h-9"
+            data-testid="open-custom-fields-settings-button"
+          >
+            <ProjectIcon name="tag" className="size-3.5" />
+            <span>{t('customFields.manageButton')}</span>
+          </Button>
+        </div>
+      )}
+      {onOpenAutomations && (
+        <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-border bg-muted/20 p-3">
+          <div className="space-y-0.5">
+            <p className="text-xs font-semibold text-foreground">{t('automations.heading')}</p>
+            <p className="text-[11px] text-muted-foreground">{t('automations.settingsHint')}</p>
+          </div>
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            onClick={onOpenAutomations}
+            className="min-h-11 shrink-0 sm:min-h-9"
+            data-testid="open-automations-settings-button"
+          >
+            <ProjectIcon name="repeat" className="size-3.5" />
+            <span>{t('automations.manageButton')}</span>
+          </Button>
+        </div>
+      )}
       {canConfigureGithub && onOpenGithubSettings && (
         <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-border bg-muted/20 p-3">
           <div className="space-y-0.5">

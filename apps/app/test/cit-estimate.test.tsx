@@ -1,0 +1,159 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// The CIT estimate card of the Kế toán Tổng quan (#6710): the pure parts (the quarters the picker offers, none before the rate table's first year) and the worksheet in Vietnamese and in English: every figure, the rate
+// and its legal source come from the server, it is called an estimate and names what it does not count, the coworker's text appears only when it came back (with AI off the worksheet is the same with no gap and no
+// notice), a running quarter says so, and an entity with no books shows the empty line.
+import { renderToString } from 'react-dom/server';
+import { IntlProvider } from 'use-intl';
+import { describe, expect, it, vi } from 'vitest';
+import type { FinanceCitEstimate } from '@ludy/kernel-contract';
+import { catalog } from '../src/i18n/runtime.ts';
+import { citQuarterParts, citQuarters } from '../src/lib/cit-estimate.ts';
+
+vi.mock('../src/lib/api.ts', () => ({ orpc: {}, client: {}, queryClient: {}, apiFetch: () => undefined, getCurrentOrg: () => null, errorMessage: String }));
+
+const { CitEstimateTable, CitProposeForm } = await import('../src/routes/cit-estimate-card.tsx');
+
+const DATA: FinanceCitEstimate = {
+  quarter: '2026-Q3',
+  legalEntityId: 'le-1',
+  year: 2026,
+  from: '2026-01-01',
+  to: '2026-09-30',
+  quarterEnded: true,
+  calendarYear: true,
+  empty: false,
+  profitYtd: '500000000',
+  profitQuarter: '-120000000',
+  rate: { percent: '17', basis: 'reduced_17', priorYearRevenue: '8000000000', source: 'Luật 67/2025/QH15 Điều 10 khoản 3' },
+  estimateYtd: '85000000',
+  estimateQuarter: '-20400000',
+  booked: { debit: '10000000', credit: '60000000', balance: '50000000' },
+  toBook: '25000000',
+  notCounted: ['non_deductible', 'incentives', 'loss_carry_forward', 'related_party'],
+};
+
+const render = (locale: 'vi' | 'en', data: FinanceCitEstimate, note: string | null = null) =>
+  renderToString(
+    <IntlProvider locale={locale} messages={catalog(locale)} timeZone="Asia/Ho_Chi_Minh">
+      <CitEstimateTable data={data} note={note} />
+    </IntlProvider>,
+  );
+
+describe('the quarters of the picker', () => {
+  it('offers the running quarter first and then up to seven earlier ones, none before 2025', () => {
+    const quarters = citQuarters('2026-11-27');
+    expect(quarters).toHaveLength(8);
+    expect(quarters[0]).toBe('2026-Q4');
+    expect(quarters[7]).toBe('2025-Q1');
+    expect(citQuarters('2026-02-10')).toEqual(['2026-Q1', '2025-Q4', '2025-Q3', '2025-Q2', '2025-Q1']);
+    expect(citQuarters('2025-01-05')).toEqual(['2025-Q1']);
+    expect(citQuarters('2024-12-31')).toEqual([]);
+    expect(citQuarterParts('2026-Q3')).toEqual({ year: '2026', n: '3' });
+  });
+
+  it('counts the first day of a quarter as inside it', () => {
+    expect(citQuarters('2026-04-01')[0]).toBe('2026-Q2');
+    expect(citQuarters('2026-03-31')[0]).toBe('2026-Q1');
+  });
+});
+
+describe('the worksheet', () => {
+  it('shows every figure, the rate with its reason and its legal source, and says it is an estimate (vi)', () => {
+    const html = render('vi', DATA);
+    for (const text of ['Ước tính', 'Lợi nhuận trước thuế, cộng dồn từ đầu năm', 'Lợi nhuận trước thuế riêng quý này', 'Thuế suất dùng để ước tính', 'Thuế TNDN ước tính trên lợi nhuận cộng dồn', 'Phần quý này làm tăng số ước tính', 'tài khoản 3334', 'Luật 67/2025/QH15 Điều 10 khoản 3', 'không phải tờ khai']) {
+      expect(html, text).toContain(text);
+    }
+    expect(html).toMatch(/500[.,]000[.,]000/);
+    expect(html).toMatch(/85[.,]000[.,]000/);
+    expect(html).toContain('17%');
+    expect(html).toMatch(/từ trên 3 tỷ đến không quá 50 tỷ đồng nên dùng thuế suất 17%/);
+    expect(html).toContain('data-testid="cit-badge"');
+    expect(html).toContain('data-testid="cit-source"');
+  });
+
+  it('names what the estimate does not count, always all of it', () => {
+    const html = render('vi', DATA);
+    expect(html).toContain('data-testid="cit-not-counted"');
+    for (const text of ['Chi phí không được trừ khi tính thuế', 'Ưu đãi thuế', 'Lỗ được chuyển từ các năm trước', 'công ty con, công ty liên kết']) expect(html, text).toContain(text);
+    const en = render('en', DATA);
+    for (const text of ['Expenses that are not deductible for tax', 'Tax incentives', 'Losses carried forward from earlier years', 'related-company condition']) expect(en, text).toContain(text);
+  });
+
+  it('says why the standard rate was used when the prior year is not known (vi and en)', () => {
+    const unknown: FinanceCitEstimate = { ...DATA, rate: { percent: '20', basis: 'standard_unknown_revenue', priorYearRevenue: null, source: 'Luật 67/2025/QH15 Điều 10 khoản 1' } };
+    expect(render('vi', unknown)).toContain('chưa biết doanh thu năm trước');
+    expect(render('vi', unknown)).toContain('20%');
+    expect(render('en', unknown)).toContain('does not know the revenue of the prior year');
+    const over: FinanceCitEstimate = { ...unknown, rate: { percent: '20', basis: 'standard_over_ceiling', priorYearRevenue: '60000000000', source: 'Luật 67/2025/QH15 Điều 10 khoản 1' } };
+    expect(render('vi', over)).toContain('trên 50 tỷ đồng nên dùng thuế suất chung 20%');
+    const low: FinanceCitEstimate = { ...DATA, rate: { percent: '15', basis: 'reduced_15', priorYearRevenue: '2000000000', source: 'Luật 67/2025/QH15 Điều 10 khoản 2' } };
+    expect(render('en', low)).toContain('no more than 3 billion dong, so the 15% rate is used');
+  });
+
+  it('is in English too, with no coworker name typed in the copy', () => {
+    const html = render('en', DATA, 'The estimated CIT is 85,000,000 dong.');
+    for (const text of ['Estimate', 'Profit before tax, year to date', 'Estimated CIT on the profit of the year to date', 'not a return']) expect(html, text).toContain(text);
+    expect(html).not.toContain('{finance}');
+    expect(html).not.toContain('{brand}');
+  });
+
+  it('shows the coworker\'s text only when it came back, with the name of the coworker and the caution', () => {
+    const noted = render('vi', DATA, 'Thuế TNDN ước tính từ đầu năm đến nay là 85.000.000 đồng.');
+    expect(noted).toContain('data-testid="cit-note"');
+    expect(noted).toContain('Thuế TNDN ước tính từ đầu năm đến nay là 85.000.000 đồng.');
+    expect(noted).toContain('giải thích số ước tính');
+    expect(noted).toContain('một người kiểm tra trước khi quyết định');
+    expect(noted).not.toContain('{finance}');
+  });
+
+  it('is the same figures with no text, no gap and no notice when the AI is off', () => {
+    const off = render('vi', DATA, null);
+    expect(off).not.toContain('cit-note');
+    expect(off).not.toContain('giải thích số ước tính');
+    expect(off).toContain('data-testid="cit-figures"');
+  });
+
+  it('says a quarter that is still running is read up to its date, and not otherwise', () => {
+    expect(render('vi', { ...DATA, quarterEnded: false })).toContain('data-testid="cit-running"');
+    expect(render('vi', DATA)).not.toContain('cit-running');
+  });
+
+  it('warns when the fiscal year is not the calendar year, and not otherwise', () => {
+    expect(render('vi', { ...DATA, calendarYear: false })).toContain('data-testid="cit-fiscal-year"');
+    expect(render('en', { ...DATA, calendarYear: false })).toContain('does not end on 31 December');
+    expect(render('vi', DATA)).not.toContain('cit-fiscal-year');
+  });
+
+  it('shows the empty line, and no figures, for an entity with no books', () => {
+    const html = render('vi', { ...DATA, empty: true, profitYtd: '0', profitQuarter: '0', estimateYtd: '0', estimateQuarter: '0', booked: { debit: '0', credit: '0', balance: '0' } });
+    expect(html).toContain('Chưa có bút toán nào đến ngày này');
+    expect(html).not.toContain('data-testid="cit-figures"');
+    // What it does not count and that it is an estimate are still said.
+    expect(html).toContain('data-testid="cit-not-counted"');
+  });
+});
+
+describe('the year-end entry form', () => {
+  const form = (locale: 'vi' | 'en', props: { pending?: boolean; error?: string | null } = {}) =>
+    renderToString(
+      <IntlProvider locale={locale} messages={catalog(locale)} timeZone="Asia/Ho_Chi_Minh">
+        <CitProposeForm year="2025" amount="20000000" pending={props.pending ?? false} error={props.error ?? null} onSubmit={() => undefined} />
+      </IntlProvider>,
+    );
+
+  it('says what is proposed, for how much, who approves it and how, in Vietnamese and in English', () => {
+    const vi = form('vi');
+    for (const text of ['Ghi nhận chi phí thuế TNDN năm 2025', 'Nợ chi phí thuế TNDN / Có tài khoản 3334', 'xác thực lại', 'Tạo đề xuất']) expect(vi, text).toContain(text);
+    expect(vi).toMatch(/20[.,]000[.,]000/);
+    expect(vi).toContain('data-testid="cit-propose"');
+    expect(vi).not.toContain('{finance}');
+    const en = form('en');
+    for (const text of ['Book the corporate income tax of 2025', 'Cr account 3334', 'Create the proposal']) expect(en, text).toContain(text);
+    expect(en).not.toContain('{finance}');
+  });
+
+  it('shows a refusal in words and no refusal otherwise', () => {
+    expect(form('vi', { error: 'Năm này đã có bút toán thuế thu nhập doanh nghiệp chưa đảo.' })).toContain('chưa đảo');
+    expect(form('vi')).not.toContain('chưa đảo');
+  });
+});

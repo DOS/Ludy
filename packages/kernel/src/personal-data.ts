@@ -26,10 +26,21 @@ import {
   NOTE_TITLE_MAX,
   NOTEBOOK_NAME_MAX,
   NOTEBOOK_STACK_MAX,
+  PROJECT_AUTOMATION_DECISION_NOTE_MAX,
+  PROJECT_AUTOMATION_PROPOSAL_TITLE_MAX,
+  PROJECT_AUTOMATION_REASON_MAX,
+  PROJECT_AUTOMATION_RULE_DESCRIPTION_MAX,
+  PROJECT_AUTOMATION_RULE_NAME_MAX,
   PROJECT_COLUMN_NAME_MAX,
+  PROJECT_CUSTOM_FIELD_NAME_MAX,
+  PROJECT_CUSTOM_FIELD_OPTIONS_MAX_BYTES,
+  PROJECT_CUSTOM_FIELD_OPTION_LABEL_MAX,
+  PROJECT_CUSTOM_FIELD_TEXT_MAX,
   PROJECT_CYCLE_GOAL_MAX,
   PROJECT_CYCLE_NAME_MAX,
   PROJECT_DESCRIPTION_MAX,
+  PROJECT_GOAL_DESCRIPTION_MAX,
+  PROJECT_GOAL_TITLE_MAX,
   PROJECT_ISSUE_TEMPLATE_BODY_MAX,
   PROJECT_ISSUE_TEMPLATE_NAME_MAX,
   PROJECT_ISSUE_TEMPLATE_TITLE_PREFIX_MAX,
@@ -764,6 +775,11 @@ export const PERSONAL_DATA_COLUMNS = {
   'ludy_hr.leave_request.decision_note': { kind: 'other', handling: 'erase', reason: "An approver's note on an employee's leave request; hr.payroll.employee.erase clears it once the retention after the last day of work has passed" },
   'ludy_hr.leave_request.hospital_discharge_on': { kind: 'other', handling: 'erase', reason: "An employee's optional BHXH hospital discharge date on a sickness/maternity leave request; hr.payroll.employee.erase clears it once the retention after the last day of work has passed" },
   'ludy_hr.leave_request.bhxh_certificate_no': { kind: 'other', handling: 'erase', reason: "An employee's optional BHXH certificate reference on a sickness/maternity leave request; hr.payroll.employee.erase clears it once the retention after the last day of work has passed" },
+  'ludy_hr.attendance_import_batch.source_filename': {
+    kind: 'other',
+    handling: 'keep_record',
+    reason: 'Uploaded attendance machine file name on an import batch (no employee FK, immutable under attendance_import_batch_write_guard, deleted on org purge)',
+  },
   'ludy_hr.attendance_log.note': { kind: 'other', handling: 'erase', reason: "An employee's or HR admin's free-text note on a daily attendance log; hr.payroll.employee.erase clears it once the retention after the last day of work has passed" },
   'ludy_hr.attendance_correction_request.reason': { kind: 'other', handling: 'erase', reason: "An employee's free-text attendance correction reason; hr.payroll.employee.erase clears it once the retention after the last day of work has passed" },
   'ludy_hr.attendance_correction_request.decision_note': { kind: 'other', handling: 'erase', reason: "An approver's decision note on an employee's attendance correction request; hr.payroll.employee.erase clears it once the retention after the last day of work has passed" },
@@ -803,11 +819,15 @@ export const PERSONAL_DATA_COLUMNS = {
   'ludy_hr.employee_asset_handover.condition_on_return': { kind: 'other', handling: 'not_personal', reason: 'Equipment physical condition recorded on return/waiver; describes hardware state only, not personal data' },
   'ludy_hr.employee_asset_handover.notes': { kind: 'other', handling: 'erase', reason: "Free-text handover/return note on an employee asset checklist row; hr.payroll.employee.erase clears it once the retention after the last day of work has passed" },
   'ludy_hr.employee_asset_handover.acknowledged_note': { kind: 'other', handling: 'erase', reason: "Employee's free-text receipt acknowledgement note on an assigned asset row; hr.payroll.employee.erase clears it once the retention after the last day of work has passed" },
+  'ludy_hr.approval_delegation.note': { kind: 'other', handling: 'keep_record', reason: 'Optional manager or admin handoff note on an out-of-office L1 operational approval delegation (#6671); immutable once revoked, has no employee link, and is deleted with the org by org_purge' },
   'ludy_hr.employee_certificate.title': { kind: 'other', handling: 'erase', reason: "Training course or certificate title linked to an employee; hr.payroll.employee.erase redacts it to '[erased]' once the retention after the last day of work has passed" },
   'ludy_hr.employee_certificate.issuer': { kind: 'other', handling: 'erase', reason: "Issuing organization name on an employee certificate; hr.payroll.employee.erase clears it once the retention after the last day of work has passed" },
   'ludy_hr.employee_certificate.certificate_no': { kind: 'other', handling: 'erase', reason: "Certificate or license reference number linked to an employee; hr.payroll.employee.erase clears it once the retention after the last day of work has passed" },
   'ludy_hr.employee_certificate.note': { kind: 'other', handling: 'erase', reason: "Free-text remark on an employee training/certificate row; hr.payroll.employee.erase clears it once the retention after the last day of work has passed" },
   'ludy_hr.employee_certificate.revoke_reason': { kind: 'other', handling: 'erase', reason: "Optional revocation note on an employee certificate; hr.payroll.employee.erase clears it once the retention after the last day of work has passed" },
+  'ludy_hr.employee_document.title': { kind: 'other', handling: 'erase', reason: "Document title in an employee's HR vault (#6670); hr.payroll.employee.erase redacts it to '[Đã xóa PDPL]' once the retention after the last day of work has passed" },
+  'ludy_hr.employee_document.issuer': { kind: 'other', handling: 'erase', reason: "Issuing organization name on an employee vault document (#6670); hr.payroll.employee.erase clears it once the retention after the last day of work has passed" },
+  'ludy_hr.employee_document.notes': { kind: 'other', handling: 'erase', reason: "Free-text review or filing note on an employee vault document (#6670); hr.payroll.employee.erase clears it once the retention after the last day of work has passed" },
   'ludy_hr.employee_profile_change_request.proposed_bank_code': { kind: 'other', handling: 'erase', reason: "Proposed bank code on a self-service profile change request (#6515); hr.payroll.employee.erase clears it once the retention after the last day of work has passed" },
   'ludy_hr.employee_profile_change_request.proposed_bank_name': { kind: 'other', handling: 'erase', reason: "Proposed bank name on a self-service profile change request (#6515); hr.payroll.employee.erase clears it once the retention after the last day of work has passed" },
   'ludy_hr.employee_profile_change_request.proposed_bank_account_masked': { kind: 'other', handling: 'erase', reason: "Masked last-4 bank account hint on a self-service profile change request (#6515); hr.payroll.employee.erase clears it once the retention after the last day of work has passed" },
@@ -847,6 +867,10 @@ export const PERSONAL_DATA_COLUMNS = {
   'ludy_hr.candidate.phone': { kind: 'phone', handling: 'erase', reason: 'A job applicant phone number; erased by personal-data erasure or hr.recruiting.candidate.erase' },
   'ludy_hr.candidate.notes': { kind: 'free_text', handling: 'erase', reason: 'Recruiting notes for a candidate, which may mention personal details: cleared on direct erasure and mentions redacted on text match' },
   'ludy_hr.candidate.cv_filename': { kind: 'free_text', handling: 'erase', reason: 'Uploaded CV filename for a candidate, which may name the applicant: cleared on direct erasure and mentions redacted on text match' },
+  'ludy_hr.candidate_email_delivery.recipient_email': { kind: 'email', handling: 'erase', reason: 'Recipient email address snapshot on a candidate recruiting email delivery row (#6672 Stage 12C): cleared on candidate erasure' },
+  'ludy_hr.candidate_email_delivery.subject': { kind: 'free_text', handling: 'erase', reason: 'Email subject snapshot on a candidate recruiting email delivery row (#6672 Stage 12C): cleared on candidate erasure' },
+  'ludy_hr.candidate_email_delivery.body_preview': { kind: 'free_text', handling: 'erase', reason: 'Email body preview snapshot on a candidate recruiting email delivery row (#6672 Stage 12C): cleared on candidate erasure' },
+  'ludy_hr.candidate_email_delivery.failure_reason': { kind: 'free_text', handling: 'erase', reason: 'Delivery failure detail on a candidate recruiting email delivery row (#6672 Stage 12C): cleared on candidate erasure' },
   'ludy_hr.interview_booking_link.token_hash': { kind: 'other', handling: 'hashed', machinery: true, reason: 'SHA-256 hash of a 1-time candidate interview slot-picker capability link; contains no personal data, cancelled on candidate erasure, and deleted on org purge' },
   'ludy_hr.interview_scorecard.notes': { kind: 'free_text', handling: 'erase', reason: 'Interviewer notes on a candidate scorecard, which may mention personal details: cleared on candidate erasure and mentions redacted on text match' },
   'ludy_hr.job_offer.notes': { kind: 'free_text', handling: 'erase', reason: 'Optional terms or remarks on a candidate job offer, which may mention personal details: cleared on candidate erasure and mentions redacted on text match' },
@@ -861,10 +885,55 @@ export const PERSONAL_DATA_COLUMNS = {
     handling: 'erase',
     reason: 'Template task titles and descriptions in a project template, which may mention a person: mentions are replaced with a redaction marker',
   },
+  'ludy_projects.project_automation_rule.name': {
+    kind: 'free_text',
+    handling: 'erase',
+    reason: "An automation rule's name, which may mention a person: mentions are replaced with a redaction marker",
+  },
+  'ludy_projects.project_automation_rule.description': {
+    kind: 'free_text',
+    handling: 'erase',
+    reason: "An automation rule's description, which may mention a person: mentions are replaced with a redaction marker",
+  },
+  'ludy_projects.project_automation_proposal.title': {
+    kind: 'free_text',
+    handling: 'erase',
+    reason: "An automation proposal's title, which may mention a person: mentions are replaced with a redaction marker",
+  },
+  'ludy_projects.project_automation_proposal.reason': {
+    kind: 'free_text',
+    handling: 'erase',
+    reason: "An automation proposal's reason text, which may mention a person: mentions are replaced with a redaction marker",
+  },
+  'ludy_projects.project_automation_proposal.payload': {
+    kind: 'free_text',
+    handling: 'erase',
+    reason: 'Text values stored in a pending or decided automation proposal payload, which may mention a person: matching strings are replaced with a redaction marker',
+  },
+  'ludy_projects.project_automation_proposal.decision_note': {
+    kind: 'free_text',
+    handling: 'erase',
+    reason: "A human reviewer's decision note on an automation proposal, which may mention a person: mentions are replaced with a redaction marker",
+  },
   'ludy_projects.project_column.name': {
     kind: 'free_text',
     handling: 'erase',
     reason: "A project board column's name, which may name a person: mentions are replaced with a redaction marker",
+  },
+  'ludy_projects.project_custom_field.name': {
+    kind: 'free_text',
+    handling: 'erase',
+    reason: "A project custom field's name, which may mention a person: mentions are replaced with a redaction marker",
+  },
+  'ludy_projects.project_custom_field.options': {
+    kind: 'free_text',
+    handling: 'erase',
+    reason: 'Select option labels stored on a project custom field, which may mention a person: matching option labels are replaced with a redaction marker',
+  },
+  'ludy_projects.project_task_field_value.text_value': {
+    kind: 'free_text',
+    handling: 'erase',
+    reason: "Text or URL value stored in a task's custom field, which may mention a person: mentions are replaced with a redaction marker",
   },
   'ludy_projects.project_cycle.name': {
     kind: 'free_text',
@@ -895,6 +964,16 @@ export const PERSONAL_DATA_COLUMNS = {
     kind: 'free_text',
     handling: 'erase',
     reason: "A project milestone's description, which may mention a person: mentions are replaced with a redaction marker",
+  },
+  'ludy_projects.project_goal.title': {
+    kind: 'free_text',
+    handling: 'erase',
+    reason: "A project goal's title, which may mention a person: mentions are replaced with a redaction marker",
+  },
+  'ludy_projects.project_goal.description': {
+    kind: 'free_text',
+    handling: 'erase',
+    reason: "A project goal's description, which may mention a person: mentions are replaced with a redaction marker",
   },
   'ludy_projects.project_saved_view.name': {
     kind: 'free_text',
@@ -1805,11 +1884,98 @@ const templateTasksRedact = (probe: Probe, column: RawBuilder<unknown>, mark: st
     '[]'::jsonb
   )`;
 
+const projectCustomFieldOptionsMatch = (probe: Probe, column: RawBuilder<unknown>): RawBuilder<boolean> => sql<boolean>`
+  EXISTS (
+    SELECT 1
+      FROM pg_catalog.jsonb_array_elements(${column}) AS opt(elem)
+     WHERE pg_catalog.jsonb_typeof(opt.elem) = 'object'
+       AND pg_catalog.jsonb_typeof(opt.elem -> 'label') = 'string'
+       AND ${freeTextMatch(probe, sql`opt.elem ->> 'label'`)}
+  )`;
+
+const projectCustomFieldOptionsRedact = (probe: Probe, column: RawBuilder<unknown>, mark: string): RawBuilder<unknown> => sql`
+  (
+    WITH redacted_opts AS (
+      SELECT COALESCE(
+        (
+          SELECT pg_catalog.jsonb_agg(
+            CASE
+              WHEN pg_catalog.jsonb_typeof(opt.elem) = 'object'
+                AND pg_catalog.jsonb_typeof(opt.elem -> 'label') = 'string'
+                AND ${freeTextMatch(probe, sql`opt.elem ->> 'label'`)}
+              THEN pg_catalog.jsonb_set(
+                opt.elem,
+                '{label}',
+                pg_catalog.to_jsonb(
+                  COALESCE(
+                    NULLIF(pg_catalog.btrim(pg_catalog.left(${freeTextRedact(probe, sql`opt.elem ->> 'label'`, mark)}, ${PROJECT_CUSTOM_FIELD_OPTION_LABEL_MAX}::int)), ''),
+                    ${mark}::text
+                  )
+                )
+              )
+              ELSE opt.elem
+            END
+            ORDER BY opt.ord
+          )
+          FROM pg_catalog.jsonb_array_elements(${column}) WITH ORDINALITY AS opt(elem, ord)
+        ),
+        ${column}
+      ) AS next_opts
+    )
+    SELECT CASE
+             WHEN pg_catalog.octet_length(next_opts::text) <= ${PROJECT_CUSTOM_FIELD_OPTIONS_MAX_BYTES}::int THEN next_opts
+             ELSE pg_catalog.jsonb_build_array(pg_catalog.jsonb_build_object('key', 'redacted', 'label', ${mark}::text, 'colorToken', 'neutral'))
+           END
+      FROM redacted_opts
+  )`;
+
 const projectSavedViewFiltersMatch = (probe: Probe, column: RawBuilder<unknown>): RawBuilder<boolean> => sql<boolean>`
   EXISTS (
     SELECT 1
       FROM pg_catalog.jsonb_path_query(${column}, '$.** ? (@.type() == "string")') AS s(val)
      WHERE ${freeTextMatch(probe, sql`(s.val #>> '{}')`)}
+  )`;
+
+const projectAutomationProposalPayloadRedact = (probe: Probe, column: RawBuilder<unknown>, mark: string): RawBuilder<unknown> => sql`
+  (
+    WITH transformed AS (
+      SELECT COALESCE(
+        (
+          SELECT pg_catalog.jsonb_object_agg(
+            kv.key,
+            CASE
+              WHEN pg_catalog.jsonb_typeof(kv.value) = 'string'
+                AND ${freeTextMatch(probe, sql`(kv.value #>> '{}')`)}
+              THEN pg_catalog.to_jsonb(${freeTextRedact(probe, sql`(kv.value #>> '{}')`, mark)})
+              WHEN pg_catalog.jsonb_typeof(kv.value) = 'array'
+              THEN COALESCE(
+                (
+                  SELECT pg_catalog.jsonb_agg(
+                    CASE
+                      WHEN pg_catalog.jsonb_typeof(el.val) = 'string'
+                        AND ${freeTextMatch(probe, sql`(el.val #>> '{}')`)}
+                      THEN pg_catalog.to_jsonb(${freeTextRedact(probe, sql`(el.val #>> '{}')`, mark)})
+                      ELSE el.val
+                    END
+                    ORDER BY el.ord
+                  )
+                  FROM pg_catalog.jsonb_array_elements(kv.value) WITH ORDINALITY AS el(val, ord)
+                ),
+                '[]'::jsonb
+              )
+              ELSE kv.value
+            END
+          )
+          FROM pg_catalog.jsonb_each(${column}) AS kv(key, value)
+        ),
+        '{}'::jsonb
+      ) AS next_val
+    )
+    SELECT CASE
+             WHEN pg_catalog.octet_length(next_val::text) <= 16384 THEN next_val
+             ELSE '{}'::jsonb
+           END
+      FROM transformed
   )`;
 
 const projectSavedViewFiltersRedact = (probe: Probe, column: RawBuilder<unknown>, mark: string): RawBuilder<unknown> => sql`
@@ -1863,6 +2029,45 @@ const projectSavedViewFiltersRedact = (probe: Probe, column: RawBuilder<unknown>
                   ),
                   '[]'::jsonb
                 )
+              )
+              WHEN kv.key = 'customFields'
+                AND pg_catalog.jsonb_typeof(kv.value) = 'array'
+              THEN COALESCE(
+                (
+                  SELECT pg_catalog.jsonb_agg(
+                    CASE
+                      WHEN pg_catalog.jsonb_typeof(c.cond) = 'object'
+                        AND pg_catalog.jsonb_typeof(c.cond -> 'value') = 'string'
+                        AND ${freeTextMatch(probe, sql`c.cond ->> 'value'`)}
+                      THEN pg_catalog.jsonb_set(c.cond, '{value}', pg_catalog.to_jsonb(${freeTextRedact(probe, sql`c.cond ->> 'value'`, mark)}))
+                      WHEN pg_catalog.jsonb_typeof(c.cond) = 'object'
+                        AND pg_catalog.jsonb_typeof(c.cond -> 'value') = 'array'
+                      THEN pg_catalog.jsonb_set(
+                        c.cond,
+                        '{value}',
+                        COALESCE(
+                          (
+                            SELECT pg_catalog.jsonb_agg(
+                              CASE
+                                WHEN pg_catalog.jsonb_typeof(el.val) = 'string'
+                                  AND ${freeTextMatch(probe, sql`(el.val #>> '{}')`)}
+                                THEN pg_catalog.to_jsonb(${freeTextRedact(probe, sql`(el.val #>> '{}')`, mark)})
+                                ELSE el.val
+                              END
+                              ORDER BY el.ord
+                            )
+                            FROM pg_catalog.jsonb_array_elements(c.cond -> 'value') WITH ORDINALITY AS el(val, ord)
+                          ),
+                          '[]'::jsonb
+                        )
+                      )
+                      ELSE c.cond
+                    END
+                    ORDER BY c.ord
+                  )
+                  FROM pg_catalog.jsonb_array_elements(kv.value) WITH ORDINALITY AS c(cond, ord)
+                ),
+                '[]'::jsonb
               )
               WHEN pg_catalog.jsonb_typeof(kv.value) = 'string'
                 AND ${freeTextMatch(probe, sql`(kv.value #>> '{}')`)}
@@ -2239,9 +2444,11 @@ async function findPersonalData(
         ? cpMatchExpr
         : key === 'ludy_projects.project.template_tasks'
           ? templateTasksMatch(probe, ref)
-          : key === 'ludy_projects.project_saved_view.filters'
+          : key === 'ludy_projects.project_saved_view.filters' || key === 'ludy_projects.project_automation_proposal.payload'
             ? projectSavedViewFiltersMatch(probe, ref)
-            : key === 'ludy_hr.record_minutes.decisions'
+            : key === 'ludy_projects.project_custom_field.options'
+              ? projectCustomFieldOptionsMatch(probe, ref)
+              : key === 'ludy_hr.record_minutes.decisions'
             ? recordMinutesDecisionsMatch(probe, ref)
             : key === 'ludy_hr.record_minutes.action_items'
               ? recordMinutesActionItemsMatch(probe, ref)
@@ -2646,8 +2853,19 @@ const SHORT_NUMBER_COLUMNS = new Set([
   'ludy_projects.project_label.description',
   'ludy_projects.project_milestone.name',
   'ludy_projects.project_milestone.description',
+  'ludy_projects.project_goal.title',
+  'ludy_projects.project_goal.description',
+  'ludy_projects.project_automation_rule.name',
+  'ludy_projects.project_automation_rule.description',
+  'ludy_projects.project_automation_proposal.title',
+  'ludy_projects.project_automation_proposal.reason',
+  'ludy_projects.project_automation_proposal.payload',
+  'ludy_projects.project_automation_proposal.decision_note',
   'ludy_projects.project_saved_view.name',
   'ludy_projects.project_saved_view.filters',
+  'ludy_projects.project_custom_field.name',
+  'ludy_projects.project_custom_field.options',
+  'ludy_projects.project_task_field_value.text_value',
   'ludy_projects.project_issue_template.name',
   'ludy_projects.project_issue_template.title_prefix',
   'ludy_projects.project_issue_template.body_template',
@@ -3352,6 +3570,30 @@ export const personalDataErase = defineCommand({
          WHERE jo.org_id = ${ctx.orgId}::uuid AND jo.candidate_id = ANY(${matchedCandidateIds}::uuid[]) AND jo.notes IS NOT NULL
          RETURNING jo.id`.execute(ctx.trx);
       add('ludy_hr.job_offer.notes', clearedOfferNotes.length);
+      const { rows: clearedCandidateEmails } = await sql<{ id: string }>`
+        UPDATE ludy_hr.candidate_email_delivery ced
+           SET recipient_email = NULL,
+               subject = NULL,
+               body_preview = NULL,
+               failure_reason = NULL,
+               erased_at = COALESCE(ced.erased_at, ${ctx.now}),
+               updated_at = ${ctx.now}
+         WHERE ced.org_id = ${ctx.orgId}::uuid
+           AND ced.candidate_id = ANY(${matchedCandidateIds}::uuid[])
+           AND (
+             ced.erased_at IS NULL
+             OR ced.recipient_email IS NOT NULL
+             OR ced.subject IS NOT NULL
+             OR ced.body_preview IS NOT NULL
+             OR ced.failure_reason IS NOT NULL
+           )
+         RETURNING ced.id`.execute(ctx.trx);
+      if (clearedCandidateEmails.length > 0) {
+        add('ludy_hr.candidate_email_delivery.recipient_email', clearedCandidateEmails.length);
+        add('ludy_hr.candidate_email_delivery.subject', clearedCandidateEmails.length);
+        add('ludy_hr.candidate_email_delivery.body_preview', clearedCandidateEmails.length);
+        add('ludy_hr.candidate_email_delivery.failure_reason', clearedCandidateEmails.length);
+      }
       await sql`
         UPDATE ludy_hr.interview_booking_link ibl
            SET status = 'cancelled', cancelled_at = ${ctx.now}, updated_at = ${ctx.now}
@@ -4480,6 +4722,42 @@ export const personalDataErase = defineCommand({
       add('ludy_projects.project_milestone.name', projectMilestones.filter((m) => m.name).length);
       add('ludy_projects.project_milestone.description', projectMilestones.filter((m) => m.description).length);
 
+      const goalTitleMatch = freeTextMatch(probe, sql.ref('pg.title'));
+      const goalDescriptionMatch = freeTextMatch(probe, sql.ref('pg.description'));
+      const { rows: projectGoals } = await sql<{ title: boolean; description: boolean }>`
+        WITH matched AS (
+          SELECT pg.org_id,
+                 pg.id,
+                 ${goalTitleMatch} AS title_matched,
+                 coalesce(${goalDescriptionMatch}, false) AS description_matched,
+                 CASE
+                   WHEN ${goalTitleMatch}
+                     THEN COALESCE(
+                       NULLIF(pg_catalog.btrim(pg_catalog.left(${freeTextRedact(probe, sql.ref('pg.title'), REDACTED_MARK)}, ${PROJECT_GOAL_TITLE_MAX}::int)), ''),
+                       ${REDACTED_MARK}
+                     )
+                   ELSE pg.title
+                 END AS next_title,
+                 CASE
+                   WHEN pg.description IS NOT NULL AND ${goalDescriptionMatch}
+                     THEN pg_catalog.left(${freeTextRedact(probe, sql.ref('pg.description'), REDACTED_MARK)}, ${PROJECT_GOAL_DESCRIPTION_MAX}::int)
+                   ELSE pg.description
+                 END AS next_description
+            FROM ludy_projects.project_goal pg
+           WHERE pg.org_id = ${ctx.orgId}::uuid
+             AND (${goalTitleMatch} OR coalesce(${goalDescriptionMatch}, false))
+        )
+        UPDATE ludy_projects.project_goal pg
+           SET title = m.next_title,
+               description = m.next_description,
+               updated_at = ${ctx.now}
+          FROM matched m
+         WHERE pg.org_id = m.org_id
+           AND pg.id = m.id
+         RETURNING m.title_matched AS title, m.description_matched AS description`.execute(ctx.trx);
+      add('ludy_projects.project_goal.title', projectGoals.filter((g) => g.title).length);
+      add('ludy_projects.project_goal.description', projectGoals.filter((g) => g.description).length);
+
       const { rows: anyProjectSavedView } = await sql<{ id: string }>`
         SELECT psv.id
           FROM ludy_projects.project_saved_view psv
@@ -4568,6 +4846,189 @@ export const personalDataErase = defineCommand({
       }
       add('ludy_projects.project_saved_view.name', projectSavedViews.filter((v) => v.name).length);
       add('ludy_projects.project_saved_view.filters', projectSavedViews.filter((v) => v.filters).length);
+
+      const customFieldNameMatch = freeTextMatch(probe, sql.ref('pcf.name'));
+      const customFieldOptionsMatch = projectCustomFieldOptionsMatch(probe, sql.ref('pcf.options'));
+      const { rows: customFields } = await sql<{ name: boolean; options: boolean }>`
+        WITH matched AS (
+          SELECT pcf.org_id,
+                 pcf.id,
+                 pcf.project_id,
+                 pcf.archived_at,
+                 ${customFieldNameMatch} AS name_matched,
+                 (pcf.options IS NOT NULL AND coalesce(${customFieldOptionsMatch}, false)) AS options_matched,
+                 CASE
+                   WHEN ${customFieldNameMatch}
+                     THEN COALESCE(
+                       NULLIF(pg_catalog.btrim(pg_catalog.left(${freeTextRedact(probe, sql.ref('pcf.name'), REDACTED_MARK)}, ${PROJECT_CUSTOM_FIELD_NAME_MAX}::int)), ''),
+                       ${REDACTED_MARK}
+                     )
+                   ELSE pcf.name
+                 END AS base_name,
+                 CASE
+                   WHEN pcf.options IS NOT NULL AND coalesce(${customFieldOptionsMatch}, false)
+                     THEN ${projectCustomFieldOptionsRedact(probe, sql.ref('pcf.options'), REDACTED_MARK)}
+                   ELSE pcf.options
+                 END AS next_options
+            FROM ludy_projects.project_custom_field pcf
+           WHERE pcf.org_id = ${ctx.orgId}::uuid
+             AND (${customFieldNameMatch} OR (pcf.options IS NOT NULL AND coalesce(${customFieldOptionsMatch}, false)))
+        ),
+        deduped AS (
+          SELECT m.org_id,
+                 m.id,
+                 m.name_matched,
+                 m.options_matched,
+                 m.next_options,
+                 CASE
+                   WHEN m.name_matched AND m.archived_at IS NULL AND (
+                     EXISTS (
+                       SELECT 1
+                         FROM ludy_projects.project_custom_field ex
+                        WHERE ex.org_id = m.org_id
+                          AND ex.project_id = m.project_id
+                          AND ex.archived_at IS NULL
+                          AND ex.id <> m.id
+                          AND NOT EXISTS (
+                            SELECT 1
+                              FROM matched m2
+                             WHERE m2.org_id = ex.org_id
+                               AND m2.id = ex.id
+                               AND m2.name_matched
+                          )
+                          AND pg_catalog.lower(ex.name) = pg_catalog.lower(m.base_name)
+                     )
+                     OR pg_catalog.row_number() OVER (
+                       PARTITION BY m.org_id, m.project_id, pg_catalog.lower(m.base_name), m.name_matched, (m.archived_at IS NULL)
+                       ORDER BY m.id
+                     ) > 1
+                   )
+                     THEN pg_catalog.btrim(pg_catalog.left(m.base_name, ${PROJECT_CUSTOM_FIELD_NAME_MAX - 9}::int)) || ' ' || pg_catalog.right(m.id::text, 8)
+                   ELSE m.base_name
+                 END AS final_name
+            FROM matched m
+        )
+        UPDATE ludy_projects.project_custom_field pcf
+           SET name = d.final_name,
+               options = d.next_options,
+               updated_at = ${ctx.now}
+          FROM deduped d
+         WHERE pcf.org_id = d.org_id
+           AND pcf.id = d.id
+         RETURNING d.name_matched AS name, d.options_matched AS options`.execute(ctx.trx);
+      add('ludy_projects.project_custom_field.name', customFields.filter((f) => f.name).length);
+      add('ludy_projects.project_custom_field.options', customFields.filter((f) => f.options).length);
+
+      const customFieldValueMatch = freeTextMatch(probe, sql.ref('ptfv.text_value'));
+      const { rows: customFieldValues } = await sql<{ id: string }>`
+        UPDATE ludy_projects.project_task_field_value ptfv
+           SET text_value = COALESCE(
+                 NULLIF(pg_catalog.btrim(pg_catalog.left(${freeTextRedact(probe, sql.ref('ptfv.text_value'), REDACTED_MARK)}, ${PROJECT_CUSTOM_FIELD_TEXT_MAX}::int)), ''),
+                 ${REDACTED_MARK}
+               ),
+               updated_at = ${ctx.now}
+         WHERE ptfv.org_id = ${ctx.orgId}::uuid
+           AND ptfv.text_value IS NOT NULL
+           AND ${customFieldValueMatch}
+         RETURNING ptfv.id`.execute(ctx.trx);
+      add('ludy_projects.project_task_field_value.text_value', customFieldValues.length);
+
+      const ruleNameMatch = freeTextMatch(probe, sql.ref('par.name'));
+      const ruleDescriptionMatch = freeTextMatch(probe, sql.ref('par.description'));
+      const { rows: automationRules } = await sql<{ name: boolean; description: boolean }>`
+        WITH matched AS (
+          SELECT par.org_id,
+                 par.id,
+                 ${ruleNameMatch} AS name_matched,
+                 (par.description IS NOT NULL AND coalesce(${ruleDescriptionMatch}, false)) AS description_matched,
+                 CASE
+                   WHEN ${ruleNameMatch}
+                     THEN COALESCE(
+                       NULLIF(pg_catalog.btrim(pg_catalog.left(${freeTextRedact(probe, sql.ref('par.name'), REDACTED_MARK)}, ${PROJECT_AUTOMATION_RULE_NAME_MAX}::int)), ''),
+                       ${REDACTED_MARK}
+                     )
+                   ELSE par.name
+                 END AS next_name,
+                 CASE
+                   WHEN par.description IS NOT NULL AND coalesce(${ruleDescriptionMatch}, false)
+                     THEN pg_catalog.left(${freeTextRedact(probe, sql.ref('par.description'), REDACTED_MARK)}, ${PROJECT_AUTOMATION_RULE_DESCRIPTION_MAX}::int)
+                   ELSE par.description
+                 END AS next_description
+            FROM ludy_projects.project_automation_rule par
+           WHERE par.org_id = ${ctx.orgId}::uuid
+             AND (${ruleNameMatch} OR (par.description IS NOT NULL AND coalesce(${ruleDescriptionMatch}, false)))
+        )
+        UPDATE ludy_projects.project_automation_rule par
+           SET name = m.next_name,
+               description = m.next_description,
+               updated_at = ${ctx.now}
+          FROM matched m
+         WHERE par.org_id = m.org_id
+           AND par.id = m.id
+         RETURNING m.name_matched AS name, m.description_matched AS description`.execute(ctx.trx);
+      add('ludy_projects.project_automation_rule.name', automationRules.filter((r) => r.name).length);
+      add('ludy_projects.project_automation_rule.description', automationRules.filter((r) => r.description).length);
+
+      const proposalTitleMatch = freeTextMatch(probe, sql.ref('pap.title'));
+      const proposalReasonMatch = freeTextMatch(probe, sql.ref('pap.reason'));
+      const proposalPayloadMatch = projectSavedViewFiltersMatch(probe, sql.ref('pap.payload'));
+      const proposalDecisionNoteMatch = freeTextMatch(probe, sql.ref('pap.decision_note'));
+      const { rows: automationProposals } = await sql<{
+        title: boolean;
+        reason: boolean;
+        payload: boolean;
+        decision_note: boolean;
+      }>`
+        WITH matched AS (
+          SELECT pap.org_id,
+                 pap.id,
+                 (pap.title IS NOT NULL AND coalesce(${proposalTitleMatch}, false)) AS title_matched,
+                 (pap.reason IS NOT NULL AND coalesce(${proposalReasonMatch}, false)) AS reason_matched,
+                 coalesce(${proposalPayloadMatch}, false) AS payload_matched,
+                 (pap.decision_note IS NOT NULL AND coalesce(${proposalDecisionNoteMatch}, false)) AS decision_note_matched,
+                 CASE
+                   WHEN pap.title IS NOT NULL AND coalesce(${proposalTitleMatch}, false)
+                     THEN pg_catalog.left(${freeTextRedact(probe, sql.ref('pap.title'), REDACTED_MARK)}, ${PROJECT_AUTOMATION_PROPOSAL_TITLE_MAX}::int)
+                   ELSE pap.title
+                 END AS next_title,
+                 CASE
+                   WHEN pap.reason IS NOT NULL AND coalesce(${proposalReasonMatch}, false)
+                     THEN pg_catalog.left(${freeTextRedact(probe, sql.ref('pap.reason'), REDACTED_MARK)}, ${PROJECT_AUTOMATION_REASON_MAX}::int)
+                   ELSE pap.reason
+                 END AS next_reason,
+                 CASE
+                   WHEN coalesce(${proposalPayloadMatch}, false)
+                     THEN ${projectAutomationProposalPayloadRedact(probe, sql.ref('pap.payload'), REDACTED_MARK)}
+                   ELSE pap.payload
+                 END AS next_payload,
+                 CASE
+                   WHEN pap.decision_note IS NOT NULL AND coalesce(${proposalDecisionNoteMatch}, false)
+                     THEN pg_catalog.left(${freeTextRedact(probe, sql.ref('pap.decision_note'), REDACTED_MARK)}, ${PROJECT_AUTOMATION_DECISION_NOTE_MAX}::int)
+                   ELSE pap.decision_note
+                 END AS next_decision_note
+            FROM ludy_projects.project_automation_proposal pap
+           WHERE pap.org_id = ${ctx.orgId}::uuid
+             AND (
+               (pap.title IS NOT NULL AND coalesce(${proposalTitleMatch}, false))
+               OR (pap.reason IS NOT NULL AND coalesce(${proposalReasonMatch}, false))
+               OR coalesce(${proposalPayloadMatch}, false)
+               OR (pap.decision_note IS NOT NULL AND coalesce(${proposalDecisionNoteMatch}, false))
+             )
+        )
+        UPDATE ludy_projects.project_automation_proposal pap
+           SET title = m.next_title,
+               reason = m.next_reason,
+               payload = m.next_payload,
+               decision_note = m.next_decision_note,
+               updated_at = ${ctx.now}
+          FROM matched m
+         WHERE pap.org_id = m.org_id
+           AND pap.id = m.id
+         RETURNING m.title_matched AS title, m.reason_matched AS reason, m.payload_matched AS payload, m.decision_note_matched AS decision_note`.execute(ctx.trx);
+      add('ludy_projects.project_automation_proposal.title', automationProposals.filter((p) => p.title).length);
+      add('ludy_projects.project_automation_proposal.reason', automationProposals.filter((p) => p.reason).length);
+      add('ludy_projects.project_automation_proposal.payload', automationProposals.filter((p) => p.payload).length);
+      add('ludy_projects.project_automation_proposal.decision_note', automationProposals.filter((p) => p.decision_note).length);
 
       const templateNameMatch = freeTextMatch(probe, sql.ref('pit.name'));
       const templatePrefixMatch = freeTextMatch(probe, sql.ref('pit.title_prefix'));

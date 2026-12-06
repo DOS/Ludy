@@ -21,12 +21,21 @@ export const BRIEF_PAYABLE_CURRENCIES_MAX = 5;
 export const BRIEF_SUPPLIER_LINES_MAX = 1 + BRIEF_BILLS_MAX;
 export const BRIEF_INVOICES_MAX = 3;
 export const BRIEF_RECEIVABLE_LINES_MAX = 1 + BRIEF_INVOICES_MAX;
+export const BRIEF_CONTRACTS_MAX = 3;
+export const BRIEF_OBLIGATIONS_MAX = 3;
+export const BRIEF_SIGN_OBLIGATION_ITEMS_MAX = 3;
+export const BRIEF_SIGN_LINES_MAX = BRIEF_CONTRACTS_MAX + BRIEF_OBLIGATIONS_MAX;
 // What goes to the model, and what it may write: two to three sentences ("Vy's two- or three-line summary").
 export const BRIEF_LINES_MAX =
-  BRIEF_DECISIONS_MAX + BRIEF_ITEMS_MAX + BRIEF_DEALS_MAX + BRIEF_SUPPLIER_LINES_MAX + BRIEF_RECEIVABLE_LINES_MAX;
+  BRIEF_DECISIONS_MAX +
+  BRIEF_ITEMS_MAX +
+  BRIEF_DEALS_MAX +
+  BRIEF_SUPPLIER_LINES_MAX +
+  BRIEF_RECEIVABLE_LINES_MAX +
+  BRIEF_SIGN_LINES_MAX;
 export const BRIEF_SENTENCES_MAX = 3;
 export const BRIEF_SENTENCE_CHARS_MAX = 400;
-// What one brief is expected to use (one short call over at most 31 short facts), for the cost shown before the member asks. An estimate, not a promise: the meter records what the provider reports.
+// What one brief is expected to use (one short call over at most 37 short facts), for the cost shown before the member asks. An estimate, not a promise: the meter records what the provider reports.
 export const BRIEF_ESTIMATE = { inputTokens: 1_800, outputTokens: 300 } as const;
 
 // The page is for a meeting the member reads, or for a calendar event of their own agenda (a meeting not recorded yet): exactly one of the two.
@@ -111,6 +120,51 @@ export type BriefCustomerSummaryInput = z.infer<typeof zBriefCustomerSummaryInpu
 export const zBriefCustomerSummaryOutput = z.strictObject({ receivable: zBriefReceivable.nullable() });
 export type BriefCustomerSummaryOutput = z.infer<typeof zBriefCustomerSummaryOutput>;
 
+export const zBriefSignContract = z.strictObject({
+  id: zId,
+  title: z.string().max(300),
+  status: z.enum(['sent', 'in_progress', 'completed']),
+  signedCount: z.number().int().min(0),
+  signerCount: z.number().int().min(0),
+  expiresAt: z.string().nullable(),
+  completedAt: z.string().nullable(),
+});
+export type BriefSignContract = z.infer<typeof zBriefSignContract>;
+
+export const zBriefSignObligationItem = z.strictObject({
+  id: z.string().max(80),
+  title: z.string().max(300),
+  dueDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).nullable(),
+  overdue: z.boolean(),
+});
+export type BriefSignObligationItem = z.infer<typeof zBriefSignObligationItem>;
+
+export const zBriefSignObligation = z.strictObject({
+  envelopeId: zId,
+  title: z.string().max(300),
+  expiryDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).nullable(),
+  renewalNoticeDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).nullable(),
+  autoRenew: z.boolean(),
+  contractValue: z.string().regex(/^\d+(?:\.\d+)?$/).nullable(),
+  currency: z.string().min(1).max(10),
+  pendingCount: z.number().int().min(0),
+  overdueCount: z.number().int().min(0),
+  pendingItems: z.array(zBriefSignObligationItem).max(BRIEF_SIGN_OBLIGATION_ITEMS_MAX),
+});
+export type BriefSignObligation = z.infer<typeof zBriefSignObligation>;
+
+export const zBriefSign = z.strictObject({
+  partyId: zId,
+  contracts: z.array(zBriefSignContract).max(BRIEF_CONTRACTS_MAX),
+  obligations: z.array(zBriefSignObligation).max(BRIEF_OBLIGATIONS_MAX),
+});
+export type BriefSign = z.infer<typeof zBriefSign>;
+
+export const zBriefSignSummaryInput = z.strictObject({ partyId: zId });
+export type BriefSignSummaryInput = z.infer<typeof zBriefSignSummaryInput>;
+export const zBriefSignSummaryOutput = z.strictObject({ sign: zBriefSign.nullable() });
+export type BriefSignSummaryOutput = z.infer<typeof zBriefSignSummaryOutput>;
+
 export const zBriefFacts = z.strictObject({
   // The latest earlier meeting of the series that the caller reads, or null (no series, nothing earlier, or one the caller did not read: nothing of it, not even that it exists, is told).
   previous: z.strictObject({ meetingId: zId, title: z.string(), startedAt: z.string() }).nullable(),
@@ -125,7 +179,9 @@ export const zBriefFacts = z.strictObject({
   supplier: zBriefSupplier.nullable().default(null),
   // Open/overdue receivables and the last 3 sales invoices when the linked party is a customer and the caller reads Finance.
   receivable: zBriefReceivable.nullable().default(null),
-  // Nothing to say: no decision, no open item, no open deal and no supplier/receivable billing facts. The page then shows no brief at all.
+  // Matched active/completed eSign contracts and confirmed obligations when the sign module is enabled and the caller is a sign writer.
+  sign: zBriefSign.nullable().default(null),
+  // Nothing to say: no decision, no open item, no open deal and no supplier/receivable/eSign facts. The page then shows no brief at all.
   empty: z.boolean(),
 });
 export type BriefFacts = z.infer<typeof zBriefFacts>;
@@ -183,16 +239,26 @@ export type DailyBriefFacts = z.infer<typeof zDailyBriefFacts>;
 // The numbered facts
 // ---------------------------------------------------------------------------------------------------------------------------------------------------------------
 
-// Where a fact comes from, so the page can link to it: the previous meeting (a decision or an item), a deal, a supplier, or a customer receivable.
+// Where a fact comes from, so the page can link to it: the previous meeting (a decision or an item), a deal, a supplier, a customer receivable, or an eSign envelope.
 export type BriefSource =
   | { type: 'meeting'; id: string }
   | { type: 'deal'; id: string }
   | { type: 'supplier'; id: string }
-  | { type: 'receivable'; id: string };
+  | { type: 'receivable'; id: string }
+  | { type: 'envelope'; id: string };
 export interface BriefLine {
   // Counting from 1: the number a sentence cites.
   n: number;
-  kind: 'decision' | 'item' | 'deal' | 'supplier_payable' | 'supplier_bill' | 'customer_receivable' | 'customer_invoice';
+  kind:
+    | 'decision'
+    | 'item'
+    | 'deal'
+    | 'supplier_payable'
+    | 'supplier_bill'
+    | 'customer_receivable'
+    | 'customer_invoice'
+    | 'sign_contract'
+    | 'sign_obligation';
   // The fact as the model is given it (English words around the data, which stays as people wrote it).
   text: string;
   source: BriefSource;
@@ -216,7 +282,7 @@ export function groupedAmount(amount: string): string {
 const STATUS_TEXT: Record<string, string> = { todo: 'to do', in_progress: 'in progress', waiting: 'waiting', in_review: 'in review' };
 
 /**
- * The facts of a brief as numbered lines, in a fixed order (decisions, open items, open deals, supplier payables and recent bills, customer receivables and recent sales invoices), each with its source.
+ * The facts of a brief as numbered lines, in a fixed order (decisions, open items, open deals, supplier payables and recent bills, customer receivables and recent sales invoices, eSign contracts and confirmed obligations), each with its source.
  * The model is given exactly these lines, a sentence cites their numbers, and the page lists the same lines: so a citation can only name a fact the member can see. Pure.
  */
 export function briefLines(facts: BriefFacts): BriefLine[] {
@@ -296,6 +362,52 @@ export function briefLines(facts: BriefFacts): BriefLine[] {
         inv.status,
       ];
       lines.push({ kind: 'customer_invoice', text: `Recent sales invoice${who}: ${parts.join('; ')}`, source: receivableSource });
+    }
+  }
+  if (facts.sign !== null) {
+    const who = facts.customer ? ` for ${oneLine(facts.customer.name, 100)}` : '';
+    for (const contract of facts.sign.contracts.slice(0, BRIEF_CONTRACTS_MAX)) {
+      const statusText = contract.status === 'in_progress' ? 'in progress' : contract.status;
+      const parts = [
+        statusText,
+        `signed: ${contract.signedCount} of ${contract.signerCount}`,
+        ...(contract.expiresAt !== null && contract.status !== 'completed' ? [`expires: ${vnDateOf(contract.expiresAt)}`] : []),
+        ...(contract.completedAt !== null && contract.status === 'completed' ? [`completed: ${vnDateOf(contract.completedAt)}`] : []),
+      ];
+      lines.push({
+        kind: 'sign_contract',
+        text: `eSign contract${who}: ${oneLine(contract.title, TEXT_CHARS)} (${parts.join('; ')})`,
+        source: { type: 'envelope', id: contract.id },
+      });
+    }
+    for (const obl of facts.sign.obligations.slice(0, BRIEF_OBLIGATIONS_MAX)) {
+      const parts: string[] = [];
+      if (obl.contractValue !== null) {
+        parts.push(`value: ${groupedAmount(obl.contractValue)} ${oneLine(obl.currency, 10)}`);
+      }
+      if (obl.expiryDate !== null) {
+        parts.push(`expires: ${obl.expiryDate}`);
+      }
+      if (obl.renewalNoticeDate !== null) {
+        parts.push(`renewal notice: ${obl.renewalNoticeDate}`);
+      }
+      if (obl.autoRenew) {
+        parts.push('auto-renew');
+      }
+      if (obl.pendingCount > 0) {
+        parts.push(
+          `${obl.pendingCount} pending ${obl.pendingCount === 1 ? 'obligation' : 'obligations'}${obl.overdueCount > 0 ? ` (${obl.overdueCount} overdue)` : ''}`,
+        );
+      }
+      for (const item of obl.pendingItems.slice(0, BRIEF_SIGN_OBLIGATION_ITEMS_MAX)) {
+        const due = item.dueDate !== null ? ` due ${item.dueDate}${item.overdue ? ' overdue' : ''}` : '';
+        parts.push(`${oneLine(item.title, 100)}${due}`);
+      }
+      lines.push({
+        kind: 'sign_obligation',
+        text: `Confirmed obligation${who}: ${oneLine(obl.title, TEXT_CHARS)} (${parts.length > 0 ? parts.join('; ') : 'confirmed'})`,
+        source: { type: 'envelope', id: obl.envelopeId },
+      });
     }
   }
   return lines.slice(0, BRIEF_LINES_MAX).map((line, index) => ({ ...line, n: index + 1 }));

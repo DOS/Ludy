@@ -156,10 +156,14 @@ export function MinutesLinkSwitchCard({ slug }: { slug?: string | undefined } = 
                         <p className="text-xs text-muted-foreground">
                           {[
                             l.createdByName ? t('orgListCreatedBy', { name: l.createdByName }) : null,
-                            tLink('views', { count: l.views }),
+                            l.views !== null ? tLink('views', { count: l.views }) : null,
                             tLink('created', { at: f.dateTime(l.createdAt) }),
                             tLink('expires', { at: f.dateTime(l.expiresAt) }),
-                            l.firstViewedAt ? tLink('firstViewed', { at: f.dateTime(l.firstViewedAt) }) : tLink('neverViewed'),
+                            l.canOpenMeeting && l.views !== null
+                              ? l.firstViewedAt
+                                ? tLink('firstViewed', { at: f.dateTime(l.firstViewedAt) })
+                                : tLink('neverViewed')
+                              : null,
                           ]
                             .filter((part): part is string => part !== null)
                             .join(' · ')}

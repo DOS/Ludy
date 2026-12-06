@@ -152,14 +152,18 @@ export function SignaturePadModal({
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="sm:max-w-lg" closeLabel={common('close')}>
+      <DialogContent
+        className="max-h-[90dvh] overflow-y-auto sm:max-w-lg max-sm:fixed max-sm:inset-x-0 max-sm:bottom-0 max-sm:top-auto max-sm:left-0 max-sm:right-0 max-sm:translate-x-0 max-sm:translate-y-0 max-sm:max-w-none max-sm:rounded-t-2xl max-sm:rounded-b-none max-sm:border-x-0 max-sm:border-b-0"
+        closeLabel={common('close')}
+        data-testid="signature-pad-dialog"
+      >
         <DialogHeader>
           <DialogTitle>{mode === 'initials' ? t('initialsPadTitle') : t('padTitle')}</DialogTitle>
         </DialogHeader>
 
         {savedSignature ? (
           <div
-            className="flex flex-col gap-2 rounded-lg border border-border bg-muted/30 p-3 sm:flex-row sm:items-center sm:justify-between"
+            className="flex flex-col gap-2 rounded-lg border border-border bg-muted p-3 sm:flex-row sm:items-center sm:justify-between"
             data-testid="signature-pad-saved-banner"
           >
             <div className="flex items-center gap-3">
@@ -208,7 +212,7 @@ export function SignaturePadModal({
                 onPointerMove={handlePointerMove}
                 onPointerUp={finishStroke}
                 onPointerCancel={finishStroke}
-                className="h-44 w-full touch-none select-none"
+                className="h-48 w-full touch-none select-none sm:h-44"
               />
             </div>
             <div className="flex items-center justify-between gap-2">
@@ -230,7 +234,7 @@ export function SignaturePadModal({
                 onChange={(e) => setTypedName(e.target.value)}
               />
             </div>
-            <div className="flex h-32 items-center justify-center rounded-lg border border-field-border bg-muted/30 px-4">
+            <div className="flex h-32 items-center justify-center rounded-lg border border-field-border bg-muted px-4">
               <span className="truncate text-3xl font-semibold italic text-foreground">
                 {typedName.trim() || t('typePlaceholder')}
               </span>

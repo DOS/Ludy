@@ -61,6 +61,8 @@ export const AI_FEATURES = {
   'finance.unusual_entries_note': 'finance',
   // The finance coworker's sentences on the quarter card (#5183): code computed every figure and how each moved; the model is told only fixed row names and movement labels (rose, fell, steady, first time, none), never a figure, a date, a code or a name, and a sentence is dropped when it states any of those, a cause, a promise or advice. A read; a person decides.
   'finance.quarter_summary_note': 'finance',
+  // The finance coworker's explanation of the quarterly CIT estimate worksheet (#6710): code computed every figure and the rate; the model is told only those and the two dates, and its text is refused as a whole when it states anything else, a promise, advice or a done-claim. A read; a person decides.
+  'finance.cit_estimate_note': 'finance',
   // The accounting coworker's note on the 30/60/90-day cash forecast (#4391): written from the figures and dates code computed, in words only (it states no figure and no date, the card carries them), and refused
   // when it holds a digit, a link, advice about money or a promise.
   'finance.cash_forecast_explain': 'finance',
@@ -216,6 +218,9 @@ export const AI_FEATURES = {
   'projects.workload_rebalance_assist': 'projects',
   // Vy's transient sprint delivery analytics insights (#6487, ADR-0065 §D2): zero tools, <<< >>> fenced untrusted titles, deterministic checks, explicit human-confirmed Save as Note only.
   'projects.delivery_insights': 'projects',
+  // Vy's natural-language automation rule builder & Tier 2 non-destructive task/portal suggestions (#6621, ADR-0066 §D-3): zero tools, <<< >>> fenced untrusted content, tainted draft/proposal outputs only.
+  'projects.automation_rule_draft': 'projects',
+  'projects.automation_vy_suggest': 'projects',
   // Ly's pseudonymized recruiting screening brief and interview focus questions (#3403 Stage 3 slice 3b-1 / #3413): reads alias C1, role facts, readiness flags, and scrubbed untrusted notes only; never decides hire or reject.
   'hr.recruiting_brief': 'hr',
   // Ly's pseudonymized monthly attendance anomaly narration (#4447 Stage 5C): reads E1..En aliases and deterministic anomaly counts/flags only; detection and payroll rollup stay 100% deterministic.
@@ -258,8 +263,14 @@ export const AI_FEATURES = {
   'hr.asset_clearance_summary': 'hr',
   // Ly's pseudonymized training & certificate compliance gap summary (#6408 Stage 10D S10-4): reads anonymized category counts and E1..En expiry flags only; zero PII or cert numbers.
   'hr.certificate_compliance_summary': 'hr',
+  // Ly's pseudonymized employee document vault & onboarding checklist gap summary (#6670 Stage 12A S12-1): reads anonymized document kinds, counts, and E1..En aliases only; zero PII, file names, or file contents.
+  'hr.document_checklist_summary': 'hr',
   // Ly's pseudonymized recognition note & Labor Code Arts. 122-126 procedural checklist helper (#6516 Stage 11D S11-4): reads alias P1 and factual counts/dates only; never recommends discipline punishment or bonus amounts.
   'hr.recognition_discipline_summary': 'hr',
+  // Ly's pseudonymized HR approval hub triage assistant (#6671 Stage 12B S12-2): reads E1..En counts, request kinds, and deterministic risk flags only; zero PII and zero auto-approval.
+  'hr.approval_triage': 'hr',
+  // Ly's placeholder-only candidate recruiting email draft (#6672 Stage 12C S12-3): generates VI/EN subject and body templates using {{candidate_name}}, {{role_title}}, {{company_name}}, and {{booking_link}} only (0 real candidate PII sent to LLM); human reviews and clicks Send.
+  'hr.candidate_email_draft': 'hr',
   // Vy (the general manager) proposing signing field placements on a draft eSign PDF (#3351): one call over page sizes, declared signer role keys and bounded page text per ask, the member waiting for it. A key of its own, so field proposals never cut off risky clause summaries or other AI features.
   'sign.field_propose': 'sign',
   // Vy (the general manager) summarizing risky clauses with exact verbatim quotes from a draft eSign PDF (#3351): one call over bounded page text per ask, the member waiting for it.

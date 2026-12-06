@@ -260,6 +260,20 @@ describe('a translation is never a source: the migrations (E1, #3184)', () => {
       'ludy_kernel_org_purge_stage11a.sql',
       // #6515 (Stage 11C): org_purge restates the full table list with employee_profile_change_request and employment_letter_request ahead of payroll_employee.
       'ludy_kernel_org_purge_stage11c.sql',
+      // #6619 (Wave 13 Slice 1): org_purge restates the full table list adding project_goal_link and project_goal before project_milestone and project.
+      'ludy_kernel_org_purge_wave13_slice1.sql',
+      // #6670 (Stage 12A): org_purge restates the full table list with ludy_hr.employee_document deleted ahead of payroll_employee.
+      'ludy_kernel_org_purge_stage12a.sql',
+      // #6673 (Stage 12D S12-4): org_purge restates the full table list with attendance_import_batch ahead of payroll_employee.
+      'ludy_kernel_org_purge_stage12d.sql',
+      // #6620 (Projects Pro Wave 13 Slice 2): org_purge restates the full table list with project_task_field_value before project_custom_field ahead of project.
+      'ludy_kernel_org_purge_wave13_slice2.sql',
+      // #6672 (Stage 12C): org_purge restates the full table list with candidate_email_delivery ahead of candidate and job_opening.
+      'ludy_kernel_org_purge_stage12c.sql',
+      // #6671 (Stage 12B S12-2): org_purge restates the full table list with ludy_hr.approval_delegation ahead of payroll_employee and tenant_member.
+      'ludy_kernel_org_purge_stage12b.sql',
+      // #6621 (Projects Pro Wave 13 Slice 3): org_purge restates the full table list adding project_automation_proposal, project_automation_run, and project_automation_rule before project_task and project.
+      'ludy_kernel_org_purge_wave13_slice3.sql',
     ]);
   });
 });

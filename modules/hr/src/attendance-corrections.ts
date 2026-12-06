@@ -545,7 +545,7 @@ export const attendanceCorrectionApproveL1 = defineCommand({
 
     await lockEmployeeErasure(ctx.trx, ctx.orgId, preRead.employee_id);
     await assertEmployeeNotErasedForCorrection(ctx.trx, ctx.orgId, preRead.id);
-    const authority = await assertL1Authority(ctx.trx, ctx.orgId, callerUserId, preRead);
+    const authority = await assertL1Authority(ctx.trx, ctx.orgId, callerUserId, preRead, ctx.now);
     if (preRead.status !== 'pending' && preRead.status !== 'pending_l1') {
       throw invalidCorrectionState('Chỉ duyệt cấp 1 được đơn giải trình đang chờ duyệt bước 1');
     }
@@ -566,7 +566,7 @@ export const attendanceCorrectionApproveL1 = defineCommand({
       if (preRead.department_id === null) {
         throw new DomainError('FORBIDDEN', 403, 'Chỉ quản lý phòng ban hoặc quản trị viên mới duyệt được đơn này');
       }
-      q = q.where(sql<boolean>`ludy_hr.lock_active_department_manager(${ctx.orgId}::uuid, ${preRead.department_id}::uuid)`);
+      q = q.where(sql<boolean>`ludy_hr.lock_active_department_l1_actor(${ctx.orgId}::uuid, ${preRead.department_id}::uuid)`);
     }
     const updated = await q.executeTakeFirst();
     if (!updated || updated.numUpdatedRows === 0n) {
@@ -870,7 +870,7 @@ export const attendanceCorrectionReject = defineCommand({
       if (existing.status !== 'pending' && existing.status !== 'pending_l1') {
         throw new DomainError('FORBIDDEN', 403, 'Chỉ chủ sở hữu hoặc quản trị viên mới từ chối được đơn chờ duyệt chính thức');
       }
-      await assertL1Authority(ctx.trx, ctx.orgId, callerUserId, existing);
+      await assertL1Authority(ctx.trx, ctx.orgId, callerUserId, existing, ctx.now);
       authority = 'l1';
       if (existing.department_id === null) {
         throw new DomainError('FORBIDDEN', 403, 'Chỉ quản lý phòng ban hoặc quản trị viên mới từ chối được đơn này');
@@ -887,7 +887,7 @@ export const attendanceCorrectionReject = defineCommand({
         .where('org_id', '=', ctx.orgId)
         .where('id', '=', existing.id)
         .where('status', 'in', ['pending', 'pending_l1'])
-        .where(sql<boolean>`ludy_hr.lock_active_department_manager(${ctx.orgId}::uuid, ${existing.department_id}::uuid)`)
+        .where(sql<boolean>`ludy_hr.lock_active_department_l1_actor(${ctx.orgId}::uuid, ${existing.department_id}::uuid)`)
         .executeTakeFirst();
       if (!updated || updated.numUpdatedRows === 0n) {
         throw invalidCorrectionState('Chỉ từ chối được đơn giải trình công đang chờ duyệt bước 1');

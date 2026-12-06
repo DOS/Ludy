@@ -22,6 +22,7 @@ import { DateInput } from '../components/date-input.tsx';
 import { useChosenEntity } from '../components/entity-switcher.tsx';
 import { DataTable, Empty, ErrorText, fieldControl, fieldErrorId, fieldHintId, LoadError, PageHeader, TableSkeleton } from '../components/ui.tsx';
 import { useFormat } from '../i18n/provider.tsx';
+import { safeQrSvgPath } from '../lib/qr-svg.ts';
 import { client, errorMessage, orpc, queryClient } from '../lib/api.ts';
 
 const NUM = 'text-right tabular-nums';
@@ -248,6 +249,7 @@ export function DraftCard({
               <NativeSelectOption value="">{t('payToSkip')}</NativeSelectOption>
             </NativeSelect>
           )}
+          <TransferNote draft={draft} payToId={payToId} />
         </div>
 
         <div className="space-y-1">
@@ -298,6 +300,30 @@ export function DraftCard({
         </div>
       )}
     </Card>
+  );
+}
+
+// The transfer note the mail asks the customer to write with the account (#6709), and the VietQR picture of the transfer when the chosen account can have one. The picture is dormant until an account records its
+// bank and the bank has a verified NAPAS BIN: until then `qr` is null and only the note shows.
+function TransferNote({ draft, payToId }: { draft: PaymentReminderDraft; payToId: string | null }) {
+  const t = useTranslations('paymentReminders');
+  const chosen = draft.payTo.find((p) => p.id === payToId);
+  if (!chosen) return null;
+  const qr = chosen.qr ? safeQrSvgPath(chosen.qr) : null;
+  return (
+    <div className="mt-2 space-y-2" data-testid="reminder-transfer-note">
+      <p className="text-xs text-subtle-foreground">
+        {t('memoLabel')}: <span className="font-mono font-medium text-foreground" data-testid="reminder-memo">{draft.memo}</span>
+      </p>
+      <p className="text-xs text-subtle-foreground">{t('memoHint')}</p>
+      {qr?.ok && (
+        <div className="w-fit rounded-xl border border-border bg-image-surface p-3 text-foreground dark:text-background">
+          <svg viewBox={qr.viewBox} className="h-40 w-40" role="img" aria-label={t('qrAlt')} shapeRendering="crispEdges" data-testid="reminder-qr">
+            <path d={qr.d} fill="currentColor" />
+          </svg>
+        </div>
+      )}
+    </div>
   );
 }
 

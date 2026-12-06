@@ -83,6 +83,7 @@ describe('the one AI-off rule', () => {
 // The Sign AI triggers say before the click that AI is off or the budget is spent (#6170): a plain Button on one of them fails
 // here. Each is found by the text of its own opening tag; the sign module's budget covers them.
 const SIGN_TRIGGERS = [
+  ['components/sign/contract-drafter-dialog.tsx', 'data-testid="drafter-vy-prefill-btn"'],
   ['components/sign/contract-drafter-dialog.tsx', 'data-testid="drafter-vy-propose-btn"'],
   ['components/sign/audit-dossier-dialog.tsx', 'data-testid="sign-audit-dossier-vy-btn"'],
   ['components/sign/followup-envelope-dialog.tsx', 'data-testid="followup-vy-draft-btn"'],
@@ -96,6 +97,7 @@ const SIGN_TRIGGERS = [
   ['routes/sign-envelope-detail.tsx', 'data-testid="vy-suggest-logic-btn"'],
   ['components/sign/envelope-approval-card.tsx', 'data-testid="sign-approval-vy-brief-btn"'],
   ['components/sign/vy-invite-composer.tsx', 'data-testid={triggerTestId}'],
+  ['routes/sign-templates.tsx', 'data-testid="template-quote-vy-prefill-btn"'],
 ] as const;
 
 describe('Sign AI triggers', () => {

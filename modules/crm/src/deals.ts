@@ -24,6 +24,7 @@ import {
   zDealRef,
   zDealUpdate,
   zId,
+  zMcpDealUpdate,
   PARTY_SEARCH_LIMIT,
   zPartyDealsQuery,
   zPartySearchQuery,
@@ -368,6 +369,33 @@ export const dealUpdate = defineCommand({
     return loadView(ctx, input.dealId);
   },
 });
+
+// The edit of a deal by a connected AI app (#6624, epic #3857; ADR-0051 decisions 2, 10 and 11): the twin of `crm.deal.update` that `crm.mcp.deal_update` runs. It edits only a deal THIS grant made (`ai_grant_id`
+// was written by the database from the sealed context when the deal was inserted, and the database refuses any other edit again), only while the deal is open, and only the title, the amount and the expected
+// close day: the customer and the owner are passed on unchanged and the stage is not touched. Everything else, the version check, the closing of a moot next step, the audit row, is `crm.deal.update`'s own.
+export const dealUpdateByGrant = async (ctx: CommandContext, input: z.infer<typeof zMcpDealUpdate>): Promise<Deal> => {
+  if (ctx.actor.type !== 'user' || !ctx.actor.mcp) throw new DomainError('FORBIDDEN', 403, 'Chỉ khách MCP mới dùng được lệnh này');
+  const row = await ctx.trx
+    .selectFrom('ludy_crm.deal')
+    .select(['party_id', 'title', 'amount', 'expected_close', 'owner_user_id', 'closed_at', 'actor_origin', 'ai_grant_id'])
+    .where('org_id', '=', ctx.orgId)
+    .where('id', '=', input.dealId)
+    .executeTakeFirst();
+  if (!row) throw notFound();
+  if (row.actor_origin !== 'mcp' || row.ai_grant_id !== ctx.actor.mcp.grantId) {
+    throw new DomainError('DEAL_NOT_EDITABLE', 403, 'Chỉ sửa được cơ hội do chính kết nối này tạo', { dealId: input.dealId });
+  }
+  if (row.closed_at !== null) throw new DomainError('DEAL_CLOSED', 409, 'Cơ hội đã đóng nên không sửa được', { dealId: input.dealId });
+  return dealUpdate.handler(ctx, {
+    dealId: input.dealId,
+    version: input.version,
+    partyId: row.party_id,
+    title: input.title ?? row.title,
+    amount: input.amount ?? money2(row.amount),
+    expectedClose: input.expectedClose === undefined ? day(row.expected_close) : input.expectedClose,
+    ownerUserId: row.owner_user_id,
+  });
+};
 
 export const dealMove = defineCommand({
   name: 'crm.deal.move',

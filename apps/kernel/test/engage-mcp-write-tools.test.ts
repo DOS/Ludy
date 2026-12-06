@@ -28,6 +28,7 @@ const ENGAGE: Record<string, string> = {
   ludy_party_fill_contact: 'kernel.mcp.party_fill_contact',
   ludy_deal_create: 'crm.mcp.deal_create',
   ludy_deal_move: 'crm.mcp.deal_move',
+  ludy_deal_update: 'crm.mcp.deal_update',
   ludy_quote_save: 'crm.mcp.quote_save',
   ludy_quote_revise: 'crm.mcp.quote_revise',
   ludy_next_step_done: 'crm.mcp.next_step_done',
@@ -41,7 +42,7 @@ describe('the Engage write tools in the tool list (#3861)', () => {
     for (const name of [...Object.keys(ENGAGE), ...Object.keys(ADS)]) expect(names(grant(['ludy.read'])), name).not.toContain(name);
     expect(names(grant(['ludy.read', 'ludy.engage.write'])).filter((n) => n in ENGAGE || n in ADS).sort()).toEqual(Object.keys(ENGAGE).sort());
     expect(names(grant(['ludy.read', 'ludy.ads.draft'])).filter((n) => n in ENGAGE || n in ADS)).toEqual(Object.keys(ADS));
-    expect(names(grant(['ludy.read', 'ludy.engage.write', 'ludy.ads.draft'])).filter((n) => n in ENGAGE || n in ADS).length).toBe(14);
+    expect(names(grant(['ludy.read', 'ludy.engage.write', 'ludy.ads.draft'])).filter((n) => n in ENGAGE || n in ADS).length).toBe(15);
     // A member-bound grant never writes, whatever it claims; neither does a person's own session.
     expect(names(grant(['ludy.member.read', 'ludy.engage.write', 'ludy.ads.draft'], 'member')).filter((n) => n in ENGAGE || n in ADS)).toEqual([]);
     expect(toolsFor(runtime, { type: 'user', userId: 'u', aal: 'aal1' }, 'org', new DraftBudget(), new McpWriteBudget()).filter((t) => t.name in ENGAGE || t.name in ADS)).toEqual([]);
@@ -51,7 +52,7 @@ describe('the Engage write tools in the tool list (#3861)', () => {
     const tools = listed(grant(['ludy.read', 'ludy.engage.write', 'ludy.ads.draft'])).filter((t) => t.name in ENGAGE || t.name in ADS);
     for (const tool of tools) {
       // Never read only, never idempotent; a draft quote's save replaces its lines and says so.
-      expect(tool.annotations, tool.name).toEqual({ readOnlyHint: false, destructiveHint: tool.name === 'ludy_quote_save', idempotentHint: false, openWorldHint: false });
+      expect(tool.annotations, tool.name).toEqual({ readOnlyHint: false, destructiveHint: ['ludy_quote_save', 'ludy_deal_update'].includes(tool.name), idempotentHint: false, openWorldHint: false });
       expect(tool.writeScope, tool.name).toBe(tool.name in ADS ? 'ludy.ads.draft' : 'ludy.engage.write');
       expect(tool.argsSchema.safeParse({ smuggled: 1 }).success, tool.name).toBe(false);
       expect(tool.inputSchema.type, tool.name).toBe('object');
@@ -78,6 +79,26 @@ describe('the Engage write tools in the tool list (#3861)', () => {
     const deal = tools.find((t) => t.name === 'ludy_deal_move');
     expect(Object.keys((await deal?.read({})) ?? {}).sort()).toEqual(['amount', 'currency', 'id', 'partyId', 'stageId', 'stageKind', 'version']);
     expect(calls.map((c) => c[0])).toEqual(['kernel.mcp.conversation_resolve', 'crm.mcp.deal_move']);
+  });
+
+  it('describes the deal edit as the deal this connection made, with an optional version-checked change of the title, amount and day, and runs its twin as the grant', async () => {
+    calls.length = 0;
+    const tools = listed(grant(['ludy.read', 'ludy.engage.write']));
+    const edit = tools.find((t) => t.name === 'ludy_deal_update');
+    expect(edit?.module).toBe('crm');
+    expect(edit?.description).toMatch(/this very connection created/);
+    expect(edit?.description).toMatch(/DEAL_NOT_EDITABLE/);
+    expect(edit?.description).toMatch(/decimal string/);
+    const id = '0190a3a8-6b5e-7c1a-9f3e-2a4b6c8d0e1f';
+    expect(edit?.argsSchema.safeParse({ dealId: id, version: 2, amount: '1500000.50' }).success).toBe(true);
+    expect(edit?.argsSchema.safeParse({ dealId: id, version: 2, expectedClose: null }).success).toBe(true);
+    // At least one field, a decimal string for the amount (never a number), and nothing that moves a stage or changes the customer or the owner.
+    expect(edit?.argsSchema.safeParse({ dealId: id, version: 2 }).success).toBe(false);
+    expect(edit?.argsSchema.safeParse({ dealId: id, version: 2, amount: 1500000 }).success).toBe(false);
+    expect(edit?.argsSchema.safeParse({ dealId: id, version: 2, amount: '1.234' }).success).toBe(false);
+    for (const extra of [{ stageId: id }, { partyId: id }, { ownerUserId: id }]) expect(edit?.argsSchema.safeParse({ dealId: id, version: 2, title: 'x', ...extra }).success, JSON.stringify(extra)).toBe(false);
+    await edit?.read({ dealId: id, version: 2, title: 'x' });
+    expect(calls.map((c) => c[0])).toEqual(['crm.mcp.deal_update']);
   });
 
   it('stops a client that loops with a 429 and the seconds to wait, before the command runs, and counts each grant on its own', async () => {

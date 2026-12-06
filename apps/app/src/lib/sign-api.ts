@@ -74,6 +74,8 @@ import {
   type SignDocxToPdfWarning,
   type SignDossierEnvelopeReadiness,
   type SignDossierFilterInput,
+  type SignDrafterPrefillFromBriefInput,
+  type SignDrafterPrefillFromBriefResult,
   type SignDrafterProposeInput,
   type SignDrafterProposeResult,
   type SignDrafterRenderPdfResult,
@@ -116,12 +118,18 @@ import {
   type SignPublicDepositNoticeResult,
   type SignPublicDepositSummary,
   type SignPublicDocument,
+  type SignQuoteTableRowInput,
   type SignReminderSettingsGetResult,
   type SignReminderSettingsResetResult,
   type SignReminderSettingsSaveInput,
   type SignReminderSettingsSaveResult,
   type SignSharedKeyTerm,
   type SignSharedSummary,
+  type SignStarterCatalogItem,
+  type SignStarterCatalogResult,
+  type SignStarterTemplateKind,
+  type SignTemplateInstallStarterInput,
+  type SignTemplateInstallStarterResult,
   type SignTemplatePrefillInput,
   type SignTemplatePrefillResult,
   type SignVaultAskResult,
@@ -245,6 +253,9 @@ export type {
   SignPublicDocument,
   SignSharedKeyTerm,
   SignSharedSummary,
+  SignStarterCatalogItem,
+  SignStarterTemplateKind,
+  SignTemplateInstallStarterResult,
   SignTemplatePrefillInput,
   SignTemplatePrefillResult,
   SignWebhookDeliveryRecord,
@@ -1169,6 +1180,8 @@ export const signApi = {
     client.sign.diff.compare(input),
   proposeContractClauses: (input: SignDrafterProposeInput): Promise<SignDrafterProposeResult> =>
     client.sign.drafter.proposeClauses(input),
+  prefillFromBrief: (input: SignDrafterPrefillFromBriefInput): Promise<SignDrafterPrefillFromBriefResult> =>
+    client.sign.drafter.prefillFromBrief(input),
   renderStarterContractPdf: (input: SignContractDraftVariables): Promise<SignDrafterRenderPdfResult> =>
     client.sign.drafter.renderPdf(input),
   renderFollowupPdf: (input: SignFollowupRenderPdfInput): Promise<SignDrafterRenderPdfResult> =>
@@ -1222,6 +1235,9 @@ export const signApi = {
   }): Promise<SignCommentDraftReplyResult> => client.sign.comment.draft_reply(input),
   getEnvelopeLineage: (envelopeId: string): Promise<SignEnvelopeLineageResult> =>
     client.sign.envelope.lineage({ envelopeId }),
+  starterCatalog: (): Promise<SignStarterCatalogResult> => client.sign.template.starterCatalog(),
+  installStarter: (input: SignTemplateInstallStarterInput): Promise<SignTemplateInstallStarterResult> =>
+    client.sign.template.installStarter(input),
   listTemplates: (input: { status?: SignTemplateStatus; query?: string; limit?: number } = {}) =>
     client.sign.template.list(input),
   getTemplate: (templateId: string) => client.sign.template.get({ templateId }),
@@ -1329,6 +1345,8 @@ export const signApi = {
       requireEmailOtp?: boolean;
     }>;
     mergeValues?: Record<string, string>;
+    quoteItems?: SignQuoteTableRowInput[];
+    quoteCurrency?: string;
   }) => client.sign.template.instantiate(input),
   prefillTemplateVariables: (input: SignTemplatePrefillInput): Promise<SignTemplatePrefillResult> =>
     client.sign.template.prefill(input),
