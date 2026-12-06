@@ -148,6 +148,7 @@ export interface LudyHrSchema {
   'ludy_hr.attendance_import_batch': HrAttendanceImportBatchTable;
   'ludy_hr.attendance_log': HrAttendanceLogTable;
   'ludy_hr.attendance_qr_config': HrAttendanceQrConfigTable;
+  'ludy_hr.bhxh_c12_reconcile': HrBhxhC12ReconcileTable;
   'ludy_hr.business_trip_expense': HrBusinessTripExpenseTable;
   'ludy_hr.business_trip_request': HrBusinessTripRequestTable;
   'ludy_hr.candidate': HrCandidateTable;
@@ -2626,6 +2627,34 @@ export interface HrAttendanceQrConfigTable {
   qr_secret_hash: ColumnType<string, string, NotGranted>;
   active: Generated<boolean>;
   created_by: ColumnType<string | null, string | null, NotGranted>;
+  created_at: ColumnType<Date, Date | string | undefined, NotGranted>;
+  updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
+}
+
+/** ludy_hr.bhxh_c12_reconcile */
+export interface HrBhxhC12ReconcileTable {
+  org_id: ColumnType<string, string, NotGranted>;
+  id: ColumnType<string, string | undefined, NotGranted>;
+  legal_entity_id: ColumnType<string, string, NotGranted>;
+  period_month: ColumnType<string, string, NotGranted>;
+  payroll_run_id: string | null;
+  source_filename: ColumnType<string, string | undefined, NotGranted>;
+  file_sha256: ColumnType<string, string, NotGranted>;
+  total_c12_rows: Generated<number>;
+  matched_count: Generated<number>;
+  base_mismatch_count: Generated<number>;
+  missing_on_ludy_count: Generated<number>;
+  missing_on_c12_count: Generated<number>;
+  c12_total_wage: Generated<string>;
+  c12_total_employee_contrib: Generated<string>;
+  c12_total_employer_contrib: Generated<string>;
+  ludy_total_wage: Generated<string>;
+  ludy_total_employee_contrib: Generated<string>;
+  ludy_total_employer_contrib: Generated<string>;
+  discrepancies_json: ColumnType<unknown, string | undefined, string>;
+  status: Generated<string>;
+  reconciled_by: ColumnType<string | null, string | null, NotGranted>;
+  confirmed_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
   created_at: ColumnType<Date, Date | string | undefined, NotGranted>;
   updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
 }
