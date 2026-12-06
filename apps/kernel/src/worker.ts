@@ -105,7 +105,7 @@ import { meetingPlatformRefreshCommand } from './meeting-platform-credential.ts'
 import { MEETINGS_IMPORT_SWEEP_CRON, MEETINGS_IMPORT_SWEEP_EXPIRE_SECONDS, runMeetingsImportSweep } from './meetings-import-sweep.ts';
 import { CHAT_JOB_EXPIRE_SECONDS, CHAT_RETRY_DELAY_SECONDS, CHAT_RETRY_LIMIT, runMeetingChat, type ChatJob } from './meeting-chat-job.ts';
 import { MEETING_CHAT_SWEEP_CRON, MEETING_CHAT_SWEEP_EXPIRE_SECONDS, runMeetingChatSweep } from './meeting-chat-sweep.ts';
-import { NOTES_REMIND_CRON, NOTES_TRASH_CRON, NOTES_TRASH_TZ, queueNoteAttachmentExtract, queueNotesMemberPurge, requestDueNoteAttachmentExtracts, runNoteAttachmentExtract, runNotesMemberPurge, sweepNoteAttachmentBlobs, sweepNotesFormerMembers, sweepNotesReminders, sweepNotesTrash, type NotesAttachmentExtractJob, type NotesMemberPurgeJob } from './notes-worker.ts';
+import { NOTES_REMIND_CRON, NOTES_TRASH_CRON, NOTES_TRASH_TZ, queueNoteAttachmentExtract, queueNotesMemberPurge, queueNotesTodoFeedRevoke, requestDueNoteAttachmentExtracts, runNoteAttachmentExtract, runNotesMemberPurge, runNotesTodoFeedRevoke, sweepNoteAttachmentBlobs, sweepNotesFormerMembers, sweepNotesReminders, sweepNotesTrash, type NotesAttachmentExtractJob, type NotesMemberPurgeJob, type NotesTodoFeedRevokeJob } from './notes-worker.ts';
 import { sweepProjectTaskAttachmentBlobs } from './projects-attachments-worker.ts';
 import { HR_CV_RETRY_LIMIT, runHrCvExtractJob, type HrCvExtractJob } from './hr-cv-worker.ts';
 import {
@@ -446,9 +446,9 @@ export interface JobSender {
 export const KEEPING_EVENT_COMMANDS: Readonly<Record<string, readonly string[]>> = {
   // A stop of ads, or a revocation, pauses the launches at the platform: spend stops whatever the switch says.
   'ads.pause.queued': ['ads.pause.begin', 'ads.pause.record', 'ads.pause.pending'],
-  // A member who left or changed role: the booking feed, the review and report links and the private notes of a leaver go.
-  'kernel.member.removed': ['crm.booking_feed.revoke_for_member', 'social.links.revoke_for_member', 'notes.member_items.purge'],
-  'kernel.member.role_changed': ['crm.booking_feed.revoke_for_member', 'social.links.revoke_for_member'],
+  // A member who left or changed role: the booking feed, the to-do feed, the review and report links and the private notes of a leaver go.
+  'kernel.member.removed': ['crm.booking_feed.revoke_for_member', 'social.links.revoke_for_member', 'notes.member_items.purge', 'notes.todo_feed.revoke_for_member'],
+  'kernel.member.role_changed': ['crm.booking_feed.revoke_for_member', 'social.links.revoke_for_member', 'notes.todo_feed.revoke_for_member'],
 };
 
 // The events a relay step may drop when its app is off: an allowlist, so a step added later (money, an approval, a keeping duty) is never dropped silently
@@ -1257,7 +1257,7 @@ export async function startWorker(deps: WorkerDeps): Promise<() => Promise<void>
   // The queues whose job runs a keeping duty (stop spend, revoke, retention, an AI agent's approval) are not ended quietly on MODULE_OFF: a refusal there
   // is a defect and fails loudly, retried and dead-lettered as before.
   withJobLogContext(boss, {
-    loudQueues: new Set<string>([QUEUES.adsPause, QUEUES.adsRevoke, QUEUES.notesMemberPurge, QUEUES.notesTrash, QUEUES.crmImportExpire, QUEUES.agentProposal]),
+    loudQueues: new Set<string>([QUEUES.adsPause, QUEUES.adsRevoke, QUEUES.notesMemberPurge, QUEUES.notesTodoFeedRevoke, QUEUES.notesTrash, QUEUES.crmImportExpire, QUEUES.agentProposal]),
     // The queues whose job makes a call at a platform or a provider and then records it (recordAfterCall): the first attempt may fail loudly on a refused record, and
     // its retries then end loudly too, so the job reaches the dead letter queue and a person learns of it. Their work() asks for the job's metadata (retryCount).
     loudOnRetryQueues: new Set<string>([QUEUES.adsLaunch, QUEUES.adsActivate, QUEUES.adsManage, QUEUES.einvoiceIssue]),
@@ -1848,6 +1848,9 @@ export async function startWorker(deps: WorkerDeps): Promise<() => Promise<void>
   if (notes) {
     await boss.work<NotesMemberPurgeJob>(QUEUES.notesMemberPurge, { batchSize: 1 }, async ([job]) => {
       if (job) await runNotesMemberPurge(deps.runtime, job.data);
+    });
+    await boss.work<NotesTodoFeedRevokeJob>(QUEUES.notesTodoFeedRevoke, { batchSize: 1 }, async ([job]) => {
+      if (job) await runNotesTodoFeedRevoke(deps.runtime, job.data);
     });
     await boss.work(QUEUES.notesTrash, { batchSize: 1 }, async () => {
       console.log(`[notes-trash] removed ${await sweepNotesTrash({ runtime: deps.runtime, workerDb: deps.workerDb })}`);
@@ -4056,7 +4059,11 @@ export async function startWorker(deps: WorkerDeps): Promise<() => Promise<void>
                 await boss.send(QUEUES.meetingsLiveNotes, liveJob, { singletonKey: jobKey(row.org_id, QUEUES.meetingsLiveNotes, liveJob.runId), retryLimit: 0, expireInSeconds: 1800 });
               }
               // A member who left (#1671): their private notes are removed 30 days later, beside the rest.
-              if (notes) await queueNotesMemberPurge(boss, row);
+              // Their personal to-do ICS feed (#6752) revokes immediately on removal or viewer downgrade.
+              if (notes) {
+                await queueNotesMemberPurge(boss, row);
+                await queueNotesTodoFeedRevoke(boss, row);
+              }
               if (notes && row.type === 'notes.attachment.extract_queued') {
                 await queueNoteAttachmentExtract(boss, row);
               }
