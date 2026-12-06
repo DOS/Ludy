@@ -5156,7 +5156,8 @@ export function createHttpApp(deps: HttpDeps) {
       const effectiveScopes = desktopCaptureOn ? extension.scopes : extension.scopes.filter((s) => s !== 'meetings' && s !== 'agenda');
       const needsMeetings = desktopCaptureOn && runtime.installed('meetings') && (effectiveScopes.includes('meetings') || effectiveScopes.includes('agenda'));
       const needsNotes = runtime.installed('notes') && effectiveScopes.includes('notes');
-      const meetingsOn = needsMeetings ? await requireAppOn(extension.orgId, 'meetings') : false;
+      const checkOrgMeetings = (extension.client === 'desktop' || needsMeetings) && desktopCaptureOn && runtime.installed('meetings');
+      const orgMeetingsOn = checkOrgMeetings ? await requireAppOn(extension.orgId, 'meetings') : false;
       const notesOn = needsNotes ? await requireAppOn(extension.orgId, 'notes') : false;
       return c.json({
         tokenId: extension.tokenId,
@@ -5166,9 +5167,12 @@ export function createHttpApp(deps: HttpDeps) {
         client: extension.client ?? 'extension',
         expiresAt: extension.expiresAt,
         features: {
-          meetings: desktopCaptureOn && effectiveScopes.includes('meetings') && meetingsOn,
-          agenda: desktopCaptureOn && effectiveScopes.includes('agenda') && meetingsOn,
+          meetings: desktopCaptureOn && effectiveScopes.includes('meetings') && orgMeetingsOn,
+          agenda: desktopCaptureOn && effectiveScopes.includes('agenda') && orgMeetingsOn,
           notes: effectiveScopes.includes('notes') && notesOn,
+        },
+        orgFeatures: {
+          meetings: orgMeetingsOn,
         },
       });
     } catch (error) {
