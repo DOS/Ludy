@@ -110,7 +110,7 @@ export function ReceivableReviewCard({ legalEntityId, ready }: { legalEntityId?:
             </button>
           </ErrorText>
         ) : !data ? (
-          <p className="text-sm text-muted-foreground" aria-busy="true">
+          <p className="text-sm text-muted-foreground" role="status" aria-busy="true">
             {t('loading')}
           </p>
         ) : (
