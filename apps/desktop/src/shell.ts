@@ -165,7 +165,8 @@ export function createShell(deps: ShellDeps): Shell {
       const hasAgendaScope = status.me.scopes.includes('agenda');
       const meetingsEnabled = publicCfg.meetingsDesktopCapture && status.me.features.meetings && hasMeetingsScope;
       const agendaEnabled = meetingsEnabled && status.me.features.agenda && hasAgendaScope;
-      const reconnectNeeded = publicCfg.meetingsDesktopCapture && publicCfg.modules.includes('meetings') && !hasMeetingsScope;
+      const orgMeetingsOn = status.me.orgFeatures ? status.me.orgFeatures.meetings : true;
+      const reconnectNeeded = publicCfg.meetingsDesktopCapture && publicCfg.modules.includes('meetings') && orgMeetingsOn && !hasMeetingsScope;
       capture = { ...capture, enabled: meetingsEnabled, agendaEnabled, reconnectNeeded };
       if (auth.kind === 'signed-in') {
         auth = { ...auth, online: true };
@@ -259,7 +260,11 @@ export function createShell(deps: ShellDeps): Shell {
         ...capture,
         enabled: meetingsEnabled,
         agendaEnabled,
-        reconnectNeeded: publicCfg.meetingsDesktopCapture && publicCfg.modules.includes('meetings') && !hasMeetingsScope,
+        reconnectNeeded:
+          publicCfg.meetingsDesktopCapture &&
+          publicCfg.modules.includes('meetings') &&
+          !requestedScopes.includes('meetings') &&
+          !hasMeetingsScope,
       };
       setAuth({ kind: 'signed-in', orgSlug: result.org, online: true, persisted: saved === 'persisted' });
     } catch (error) {

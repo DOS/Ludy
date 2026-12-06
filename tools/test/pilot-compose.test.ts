@@ -368,4 +368,15 @@ describe.skipIf(!hasCompose)('compose.pilot.yml', { timeout: 60_000 }, () => {
     expect(split['worker']?.stop_grace_period).toBe('20s');
     expect(config(['docker-compose.yml', 'docker-compose.split.yml'], {}, ['all-in-one'])['ludy']?.stop_grace_period).toBe('20s');
   });
+
+  it('defaults MEETINGS_DESKTOP_CAPTURE to on and forwards explicit off on ludy and pilot api (#6983)', () => {
+    expect(config(['docker-compose.yml'])['ludy']?.environment?.['MEETINGS_DESKTOP_CAPTURE']).toBe('on');
+    expect(config(['docker-compose.yml'], { MEETINGS_DESKTOP_CAPTURE: 'off' })['ludy']?.environment?.['MEETINGS_DESKTOP_CAPTURE']).toBe('off');
+
+    const pilotDefault = config(['docker-compose.yml', 'compose.pilot.yml']);
+    expect(pilotDefault['api']?.environment?.['MEETINGS_DESKTOP_CAPTURE']).toBe('on');
+
+    const pilotOff = config(['docker-compose.yml', 'compose.pilot.yml'], { MEETINGS_DESKTOP_CAPTURE: 'off' });
+    expect(pilotOff['api']?.environment?.['MEETINGS_DESKTOP_CAPTURE']).toBe('off');
+  });
 });
