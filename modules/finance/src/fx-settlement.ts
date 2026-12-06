@@ -18,7 +18,7 @@ export const lockFxPartyBalance = (ctx: QueryContext, legalEntityId: string, dir
   );
 
 // True when `cv` has no reversal posted on or before `beforeEntryDate` (or ever when `beforeEntryDate` is omitted).
-const voucherActiveAsOfSql = (cvAlias: 'cv', beforeEntryDate?: string) => {
+export const voucherActiveAsOfSql = (cvAlias: 'cv', beforeEntryDate?: string) => {
   const cv = sql.raw(cvAlias);
   if (beforeEntryDate === undefined) {
     return sql<boolean>`NOT EXISTS (
