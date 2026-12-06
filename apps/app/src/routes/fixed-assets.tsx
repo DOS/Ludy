@@ -509,6 +509,54 @@ function UnregisteredLines({ canEnter, onEnter }: { canEnter: boolean; onEnter: 
   );
 }
 
+// The depreciation brought forward on the register's assets against account 214 of the opening entry (#6792): per account what the register carries and what the opening entry carries, with the difference,
+// and the assets registered against another opening date. A reconciliation for the accountant: nothing here refuses or changes anything. Shown only when the register holds a brought-forward asset.
+export function OpeningCheck() {
+  const t = useTranslations('fixedAssets.openingCheck');
+  const f = useFormat();
+  const entity = useChosenEntity();
+  const check = useQuery({ ...orpc.fixedAssets.openingCheck.queryOptions({ input: { legalEntityId: entity.legalEntityId } }), enabled: entity.ready });
+  const found = check.data;
+  if (!found) return null;
+  const clean = found.open === 0;
+  return (
+    <section aria-labelledby="opening-check" className={`mb-4 rounded-lg border p-4 ${clean ? 'border-border' : 'border-warning/40 bg-warning/5'}`} data-testid="opening-check" data-open={clean ? 'false' : 'true'}>
+      <h2 id="opening-check" className="text-sm font-medium text-foreground">
+        {t('title')}
+      </h2>
+      <p className="mt-1 text-xs text-muted-foreground">{t('hint')}</p>
+      {clean && <p className="mt-2 text-sm text-foreground" data-testid="opening-check-ok">{t('ok')}</p>}
+      {found.openingDate === null && <p className="mt-2 text-sm text-foreground" data-testid="opening-check-none">{t('noOpening')}</p>}
+      {found.openingDate !== null && found.accounts.length > 0 && (
+        <DataTable head={[t('account'), t('registered'), t('opening'), t('difference')]} numeric={[1, 2, 3]} stacked>
+          {found.accounts.map((a) => (
+            <TableRow key={a.account} data-testid="opening-check-account" data-differs={a.difference === '0' ? 'false' : 'true'}>
+              <TableCell data-label={t('account')} className="font-mono text-xs text-foreground">{a.account}</TableCell>
+              <TableCell data-label={t('registered')} className="text-right text-muted-foreground tabular-nums">{f.money(a.registered)}</TableCell>
+              <TableCell data-label={t('opening')} className="text-right text-muted-foreground tabular-nums">{f.money(a.opening)}</TableCell>
+              <TableCell data-label={t('difference')} className={`text-right tabular-nums ${a.difference === '0' ? 'text-muted-foreground' : 'font-medium text-warning'}`}>{f.money(a.difference)}</TableCell>
+            </TableRow>
+          ))}
+        </DataTable>
+      )}
+      {found.moved.length > 0 && (
+        <div className="mt-3">
+          <h3 className="text-xs font-medium text-foreground">{t('movedTitle')}</h3>
+          <ul className="mt-1 list-disc pl-5 text-xs text-muted-foreground">
+            {found.moved.map((m) => (
+              <li key={m.assetId} data-testid="opening-check-moved">
+                {m.openingFrom === null
+                  ? t('movedNone', { name: m.name, scheduled: monthLabel(m.scheduledFrom) })
+                  : t('moved', { name: m.name, scheduled: monthLabel(m.scheduledFrom), opening: monthLabel(m.openingFrom) })}
+              </li>
+            ))}
+          </ul>
+        </div>
+      )}
+    </section>
+  );
+}
+
 export function FixedAssetsPage() {
   const t = useTranslations('fixedAssets');
   const f = useFormat();
@@ -565,6 +613,7 @@ export function FixedAssetsPage() {
       {depreciating && <DepreciationPanel slug={slug} onClose={() => setDepreciating(false)} />}
       {ending && <EndPanel key={ending.id} asset={ending} slug={slug} onClose={() => setEnding(null)} />}
       <UnregisteredLines canEnter={canEnter} onEnter={(line) => setAdding({ line })} />
+      <OpeningCheck />
       {assets.isPending ? (
         <TableSkeleton columns={5} />
       ) : assets.error ? (
