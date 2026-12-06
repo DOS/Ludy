@@ -7,9 +7,9 @@ import { useParams } from '@tanstack/react-router';
 import { useState } from 'react';
 import { useLocale, useTranslations } from 'use-intl';
 import { Button } from '@ludy/ui/components/button';
-import { Card } from '@ludy/ui/components/card';
 import { Label } from '@ludy/ui/components/label';
 import { Textarea } from '@ludy/ui/components/textarea';
+import { CoworkerAttribution, ProposalSurface } from './proposal-surface.tsx';
 import { ErrorText } from './ui.tsx';
 import { getConfig } from '../lib/auth.ts';
 import { client, errorMessage, orpc } from '../lib/api.ts';
@@ -81,9 +81,10 @@ export function MetricsSummary({ summary }: { summary: ReturnType<typeof useMetr
     }
   };
   return (
-    <Card className="block space-y-3 p-4">
-      <div>
-        <h3 className="text-sm font-medium text-foreground">{t('title', { days: open.days })}</h3>
+    <ProposalSurface as="section" aria-label={t('title', { days: open.days })} className="space-y-3" data-testid="metrics-summary-box">
+      {/* An AI draft (DESIGN.md 5.6): the header names the coworker that wrote it; nothing is saved until a person copies it. */}
+      <div className="space-y-1">
+        <CoworkerAttribution coworker="marketing" title={t('title', { days: open.days })} titleAs="h3" tag={text && !write.isPending ? 'ai' : null} />
         <p className="text-xs text-subtle-foreground">{t('hint')}</p>
       </div>
       {write.isPending && <p className="text-sm text-muted-foreground">{t('writing')}</p>}
@@ -126,6 +127,6 @@ export function MetricsSummary({ summary }: { summary: ReturnType<typeof useMetr
           {t('close')}
         </Button>
       </div>
-    </Card>
+    </ProposalSurface>
   );
 }

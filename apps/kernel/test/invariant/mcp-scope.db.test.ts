@@ -56,6 +56,10 @@ const REACHABLE = [
   // sensitive, and the checks below apply to them as to every query.
   'social.mcp.posts:ludy.read',
   'social.mcp.review_queue:ludy.read',
+  // Media library metadata and brand context reads for Uy (#6819, owner decision 2026-12-06, epic #3857; graduated from SOCIAL_READS in step 1): company grants holding `ludy.social.draft` only
+  // (refused to `ludy.read`-only and member-bound grants at both the query handler and the MCP endpoint). Pinned in test/invariant/mcp-social-media-brand.db.test.ts.
+  'social.mcp.media_library:ludy.read',
+  'social.mcp.brand_context:ludy.read',
   // The two Meetings reads of a company grant (#3731, owner decision 2026-11-18, Meetings PO design review): the published results of meetings whose visibility is 'org', nothing else. Their privacy pins
   // are in test/invariant/mcp-meetings-company.db.test.ts and the projection test of the read.
   'meetings.mcp.list:ludy.read',
@@ -183,15 +187,10 @@ const SIGN_READS: readonly string[] = [];
 // authored by the grant's person whose every channel is sent back, the post's id, revision, title and text and per channel its id, connection, provider, name, text, title and revision with the reviewer's note on that
 // channel (one plain line, cut at 500 characters) and the day it was written; never who decided, a checklist, an internal comment, a person's own draft, or a post that is not sent back. Its projection pins land under
 // test/invariant/ with the query (a test that fails or is skipped before its query exists would fail the invariant job for every later protected PR).
-// `social.mcp.media_library` and `social.mcp.brand_context` (#6819, owner decision 2026-12-06, epic #3857, step 0): two company-grant reads gated to grants that also hold `ludy.social.draft` (refused to `ludy.read`-only
-// and member-bound grants at both the query handler and the MCP endpoint, like `social.mcp.change_requests`; queries declare `ludy.read` at `register()`, since write scopes on queries are refused below).
-// `social.mcp.media_library` returns metadata only (tags, alt text, type, size; never bytes or storage keys, never archived or another org's media); `social.mcp.brand_context` returns brand voice, banned words, ideas,
-// occasions (#702) and best slots (plain tainted data, never credentials or another org's rows). Their projection pins land under test/invariant/ with Step 1.
+// `social.mcp.media_library` and `social.mcp.brand_context` (#6819): graduated into REACHABLE in step 1; pinned in test/invariant/mcp-social-media-brand.db.test.ts.
 const SOCIAL_READS: readonly string[] = [
   'social.mcp.channels:ludy.read',
   'social.mcp.change_requests:ludy.read',
-  'social.mcp.media_library:ludy.read',
-  'social.mcp.brand_context:ludy.read',
 ];
 
 // The Email preset behaviour segments read for Uy (#6824, owner decision 2026-12-06), step 0 of the two-step landing: this list lets the name in before its query exists, so the base copy of this test does not
@@ -207,6 +206,13 @@ const EMAIL_READS: readonly string[] = ['email.mcp.segment_presets:ludy.read'];
 const ADS_READS: readonly string[] = ['ads.mcp.attribution:ludy.read'];
 
 // Graduated into REACHABLE in #6625 step 1.
+
+// Wake wave 2 for Dy and Uy (#6818, ADR-0051 decision 13, owner decision 2026-12-06), step 0 of the two-step landing: three more ids-only wake reads, run by the wake sweep as a company grant in its sealed context like
+// `kernel.wake.conversations` and `crm.wake.facts` above (whose shapes do not change). This list lets the names in before the queries exist, so the base copy of this test does not reject them in the next PR (it lets a
+// name in and does not require it); every check of the test on a query that carries `mcp` applies to them. `crm.wake.signals`: the ids of sent quotes a customer opened, and of open deals with no next step or movement,
+// each with a day. `social.wake.facts`: the ids of posts that failed to publish and of queues that are low (only queues with `low_days` set), each with a day. `kernel.wake.channels`: the ids of Social sign-ins that expired
+// or broke, with a day. Never a name, a title, a message, a quote's number, a link or a token. Their reach and projection pins land under test/invariant/ with Step 1, which graduates the names into REACHABLE.
+const WAKE_READS: readonly string[] = ['crm.wake.signals:ludy.read', 'social.wake.facts:ludy.read', 'kernel.wake.channels:ludy.read'];
 
 // The coworker's own proposals and what became of them (#6817, ADR-0051 decisions 10 and 13, owner decision 2026-12-06), step 0 of the two-step landing: this list lets the name in before its query exists, so the base copy
 // of this test does not reject it in the next PR (it lets a name in and does not require it). `kernel.mcp.my_proposals` (`ludy_my_proposals`): a company grant that holds the engage write scope reads the proposals THIS grant
@@ -321,7 +327,7 @@ describe('which definitions an MCP grant can reach (#2975)', () => {
   it('pins the queries that carry `mcp`, and none is sensitive, streamed, role-less or open to member mode or an extension token', () => {
     const carrying = queries.filter((q) => (q as { mcp?: unknown }).mcp !== undefined);
     const names = carrying.map((q) => `${q.name}:${(q as { mcp: { scope: string } }).mcp.scope}`).sort();
-    expect(names.filter((n) => !SIGNALS.includes(n) && !FINANCE_READS.includes(n) && !SIGN_READS.includes(n) && !SOCIAL_READS.includes(n) && !EMAIL_READS.includes(n) && !ADS_READS.includes(n) && !CRM_READS.includes(n) && !PROPOSAL_READS.includes(n))).toStrictEqual([...REACHABLE].sort());
+    expect(names.filter((n) => !SIGNALS.includes(n) && !FINANCE_READS.includes(n) && !SIGN_READS.includes(n) && !SOCIAL_READS.includes(n) && !EMAIL_READS.includes(n) && !ADS_READS.includes(n) && !CRM_READS.includes(n) && !WAKE_READS.includes(n) && !PROPOSAL_READS.includes(n))).toStrictEqual([...REACHABLE].sort());
     for (const q of carrying) {
       expect(Array.isArray(q.access), q.name).toBe(true);
       expect(q.sensitive === true, q.name).toBe(false);
