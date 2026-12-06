@@ -90,7 +90,7 @@ suite('the 02/CNKD-TNCN-QTT worksheet download (#5285)', () => {
   const entry = (a: pg.Client, entity: string, date: string, lines: Array<[string, number, number]>) =>
     (async () => {
       await a.query('BEGIN');
-      const id = (await a.query<{ id: string }>("INSERT INTO ludy_finance.journal_entry (org_id, entry_date, description, source_type, source_id, legal_entity_id) VALUES ($1, $2, 'Sổ cái', 'finance.journal_voucher', $3, $4) RETURNING id", [orgId, date, randomUUID(), entity])).rows[0]?.id;
+      const id = (await a.query<{ id: string }>("INSERT INTO ludy_finance.journal_entry (org_id, entry_date, description, source_type, source_id, legal_entity_id) VALUES ($1, $2, 'Sổ cái', 'finance.bank_match', $3, $4) RETURNING id", [orgId, date, randomUUID(), entity])).rows[0]?.id;
       let no = 1;
       for (const [account, debit, credit] of lines) await a.query('INSERT INTO ludy_finance.journal_line (org_id, entry_id, line_no, account_code, debit, credit) VALUES ($1, $2, $3, $4, $5, $6)', [orgId, id, no++, account, debit, credit]);
       await a.query('COMMIT');
@@ -144,7 +144,7 @@ suite('the 02/CNKD-TNCN-QTT worksheet download (#5285)', () => {
       }
       // 1.5 billion of revenue and 500 million of cost of goods: above the 1 billion threshold, income 1 billion, the 15% band.
       await entry(a, income, '2026-03-10', [['111', 1_500_000_000, 0], ['511', 0, 1_500_000_000]]);
-      await entry(a, income, '2026-04-10', [['632', 500_000_000, 0], ['111', 0, 500_000_000]]);
+      await entry(a, income, '2026-04-10', [['632', 500_000_000, 0], ['112', 0, 500_000_000]]);
       // 900 million: at or under the threshold, so the worksheet is held.
       await entry(a, small, '2026-03-10', [['111', 900_000_000, 0], ['511', 0, 900_000_000]]);
     });
