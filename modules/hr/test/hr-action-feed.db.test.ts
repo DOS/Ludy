@@ -394,7 +394,12 @@ suite('HR Weekly Unified Action Feed (#6971, Stage 14A)', () => {
       taxYear: 2026,
     });
 
-    // 11. Q1 leave carryover expiry (committed 2026 -> 2027, expires 2027-03-31; tested on 2027-03-20 below)
+    // 11. Q1 leave carryover expiry (preview + commit 2026 -> 2027, expires 2027-03-31; tested on 2027-03-20 below)
+    await o.exec(o.admin, 'hr.payroll.leave.carryover.preview', {
+      fromYear: 2026,
+      toYear: 2027,
+      legalEntityId: o.defaultEntityId,
+    });
     await o.exec<HrLeaveCarryoverCommitResult>(o.admin, 'hr.payroll.leave.carryover.commit', {
       fromYear: 2026,
       toYear: 2027,

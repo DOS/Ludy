@@ -206,7 +206,7 @@ function renderSsr(ui: ReactNode, locale: 'vi' | 'en'): string {
 }
 
 function clickNode(node: FakeDomNode): void {
-  node.dispatchEvent({ type: 'click', button: 0, bubbles: true, cancelable: true } as unknown as Event);
+  node.dispatchEvent({ type: 'click', button: 0, bubbles: true, cancelable: true });
 }
 
 describe('HR Stage 14A Action Feed Panel UI (#6971)', () => {
