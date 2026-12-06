@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Zoom's signed webhook through the real HTTP app, without a database (meetings integrations C3, #3175): the route exists only with the secret token and the Meetings module, a verified recording notice
 // only rings the sweep (one call of the definer with the provider and the host id), every refusal is the same answer and calls nothing, the challenge is no signing oracle, the rate limit is charged to
-// refusals and unsigned challenges only, and nothing of a body reaches a log. The runtime is a fake that records the SQL the route runs; the definer itself is tested on a real database in
+// refusals only (every event — including the validation challenge, #4011 — requires a valid signature), and nothing of a body reaches a log. The runtime is a fake that records the SQL the route runs; the definer itself is tested on a real database in
 // meeting-platform-ring.db.test.ts.
 import { createHmac } from 'node:crypto';
 import { DummyDriver, Kysely, PostgresAdapter, PostgresIntrospector, PostgresQueryCompiler } from 'kysely';
@@ -151,16 +151,22 @@ describe('the Zoom webhook route', () => {
 describe('the URL validation challenge', () => {
   const challenge = (plainToken: unknown) => JSON.stringify({ event: 'endpoint.url_validation', payload: { plainToken } });
 
-  it('is answered with the HMAC of the plainToken, signed or not, and the answer carries nothing else', async () => {
+  it('requires a valid signature (current or previous secret) and answers with the HMAC of plainToken', async () => {
     const { post, signed, calls } = app();
     const text = challenge('challenge-token-0001');
     const expected = { plainToken: 'challenge-token-0001', encryptedToken: createHmac('sha256', SECRET).update('challenge-token-0001').digest('hex') };
-    expect(await bodyOf(await post(text))).toEqual(expected);
+    const unsigned = await post(text);
+    expect(unsigned.status).toBe(401);
+    const refused = await bodyOf(unsigned);
+    expect(refused).toEqual({ code: 'WEBHOOK_SIGNATURE' });
+    expect(JSON.stringify(refused)).not.toContain(expected.encryptedToken);
+    expect((await signed(text)).status).toBe(200);
     expect(await bodyOf(await signed(text))).toEqual(expected);
+    expect(await bodyOf(await signed(text, TS, PREVIOUS))).toEqual(expected);
     expect(calls).toEqual([]);
   });
 
-  it('gives no HMAC for a plainToken that is shaped like a signed message (the signing oracle), signed or not', async () => {
+  it('gives no HMAC for a plainToken that is shaped like a signed message (the signing oracle)', async () => {
     const { post, signed, calls } = app();
     const victim = recording();
     const message = `v0:${TS}:${victim}`;
@@ -175,14 +181,20 @@ describe('the URL validation challenge', () => {
     const signedAnswer = await signed(text);
     expect(signedAnswer.status).toBe(400);
     expect(JSON.stringify(await bodyOf(signedAnswer))).not.toContain(wanted);
-    for (const token of ['v0:1:', 'a b', '', 'x'.repeat(129), 5, null]) expect((await post(challenge(token))).status, String(token)).toBe(401);
+    for (const token of ['v0:1:', 'a b', '', 'x'.repeat(129), 5, null]) {
+      expect((await post(challenge(token))).status, String(token)).toBe(401);
+      expect((await signed(challenge(token))).status, String(token)).toBe(400);
+    }
     expect(calls).toEqual([]);
   });
 
-  it('is the only event answered without a verified signature, and a signature that is present must be right', async () => {
-    const { post } = app();
+  it('refuses missing, wrong, stale, or malformed signatures on validation challenges', async () => {
+    const { post, signed } = app();
+    const text = challenge('abc');
     expect((await post(recording())).status).toBe(401);
-    expect((await post(challenge('abc'), { 'x-zm-signature': 'v0=' + '0'.repeat(64), 'x-zm-request-timestamp': TS })).status).toBe(401);
+    expect((await post(text)).status).toBe(401);
+    expect((await post(text, { 'x-zm-signature': 'v0=' + '0'.repeat(64), 'x-zm-request-timestamp': TS })).status).toBe(401);
+    expect((await signed(text, String(Number(TS) - 3600))).status).toBe(401);
   });
 });
 
@@ -200,11 +212,11 @@ describe('the rate limit', () => {
     expect((await signed(recording({ event_ts: 5 }))).status).toBe(200);
   });
 
-  it('counts an unsigned challenge against the same limit', async () => {
+  it('counts unsigned validation challenges against the same refusal limit', async () => {
     const { post } = app({ zoomWebhookLimit: new RateLimiter({ perMinute: 2 }) });
     const text = JSON.stringify({ event: 'endpoint.url_validation', payload: { plainToken: 'abc' } });
-    expect((await post(text)).status).toBe(200);
-    expect((await post(text)).status).toBe(200);
+    expect((await post(text)).status).toBe(401);
+    expect((await post(text)).status).toBe(401);
     expect((await post(text)).status).toBe(429);
   });
 });
@@ -216,6 +228,7 @@ describe('what reaches a log', () => {
     await post(recording());
     await signed('not json');
     await post(JSON.stringify({ event: 'endpoint.url_validation', payload: { plainToken: 'plain-token-not-real' } }));
+    await signed(JSON.stringify({ event: 'endpoint.url_validation', payload: { plainToken: 'plain-token-not-real' } }));
     const all = logs.join('\n');
     for (const secret of ['download-token-not-real', 'Họp khách A', HOST, SECRET, 'plain-token-not-real', 'not json', sign(recording())]) expect(all, secret).not.toContain(secret);
   });

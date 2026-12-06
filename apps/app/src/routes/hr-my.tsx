@@ -2,7 +2,7 @@
 // Employee self-service portal & L1 department leave approvals (issue #4300).
 import { useMutation, useQuery } from '@tanstack/react-query';
 import { useParams } from '@tanstack/react-router';
-import { useEffect, useRef, useState, type FormEvent } from 'react';
+import { useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
 import { useLocale, useTranslations } from 'use-intl';
 import {
   HR_LEAVE_REQUEST_KINDS,
@@ -393,16 +393,19 @@ export function HrSelfServicePage() {
   });
 
   const sameMonth = startOn.slice(0, 7) === endOn.slice(0, 7);
-  const leaveSpanMetrics =
-    startOn && endOn && endOn >= startOn && sameMonth
-      ? countEffectiveLeaveWorkdays(startOn, endOn, selfHolidaysQ.data?.overrides)
-      : null;
+  const leaveSpanMetrics = useMemo(
+    () =>
+      startOn && endOn && endOn >= startOn && sameMonth
+        ? countEffectiveLeaveWorkdays(startOn, endOn, selfHolidaysQ.data?.overrides)
+        : null,
+    [startOn, endOn, sameMonth, selfHolidaysQ.data?.overrides],
+  );
 
   useEffect(() => {
     if (!daysTouchedRef.current && leaveSpanMetrics && endOn > startOn) {
       setDays(String(Math.max(0.5, leaveSpanMetrics.workdays)));
     }
-  }, [startOn, endOn, selfHolidaysQ.data?.overrides]);
+  }, [endOn, leaveSpanMetrics, startOn]);
   const canSubmit = linked && Boolean(startOn) && Boolean(endOn) && endOn >= startOn && sameMonth && isValidSelfLeaveDays(kind, days);
   const handleSubmit = (ev: FormEvent<HTMLFormElement>) => {
     ev.preventDefault();
