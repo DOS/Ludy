@@ -29,6 +29,7 @@ import {
   type DepreciationProposal,
   type FixedAsset,
   type FixedAssetDisposal,
+  type FixedAssetDisposalState,
   type JournalVoucherRequest,
   type UnregisteredAssets,
 } from '@ludy/kernel-contract';
@@ -395,6 +396,14 @@ export const endFixedAsset = defineCommand({
   },
 });
 
+function disposalState(asset: AssetRow, link: { proposal_id: string | null; proposal_status: string | null } | undefined): FixedAssetDisposalState {
+  if (asset.kind !== 'fixed_asset' || asset.ended_month === null) return 'none';
+  if (!link) return 'not_tracked';
+  if (link.proposal_status === 'pending' || link.proposal_status === 'approved') return 'waiting';
+  if (link.proposal_status === 'executed') return 'done';
+  return 'can_propose';
+}
+
 export const fixedAssetsQuery = defineQuery({
   name: 'finance.fixed_assets.list',
   input: z.object({ legalEntityId: zId.optional() }),
@@ -414,6 +423,24 @@ export const fixedAssetsQuery = defineQuery({
       .groupBy('asset_id')
       .execute();
     const byAsset = new Map(posted.map((p) => [p.asset_id, p]));
+    // Latest disposal proposal link per ended fixed asset in one bounded batch query (#6902).
+    const endedFixedIds = assets.filter((a) => a.kind === 'fixed_asset' && a.ended_month !== null).map((a) => a.id);
+    const endLinks =
+      endedFixedIds.length === 0
+        ? []
+        : await ctx.trx
+            .selectFrom('ludy_finance.fixed_asset_end_proposal as e')
+            .leftJoin('ludy_kernel.proposal as p', (join) => join.onRef('p.org_id', '=', 'e.org_id').onRef('p.id', '=', 'e.proposal_id'))
+            .distinctOn('e.asset_id')
+            .select(['e.asset_id', 'e.proposal_id', 'p.status as proposal_status'])
+            .where('e.org_id', '=', ctx.orgId)
+            .where('e.legal_entity_id', '=', legalEntityId)
+            .where('e.asset_id', 'in', endedFixedIds)
+            .orderBy('e.asset_id')
+            .orderBy('e.created_at', 'desc')
+            .orderBy('e.id', 'desc')
+            .execute();
+    const linkByAsset = new Map(endLinks.map((l) => [l.asset_id, l]));
     return assets.map((a) => {
       const p = byAsset.get(a.id);
       const total = p ? canonical(money(p.posted)) : '0';
@@ -435,6 +462,7 @@ export const fixedAssetsQuery = defineQuery({
         postedMonths: p ? Number(p.months) : 0,
         remaining: remainingValue(a.cost, [a.brought_forward_amount, total]),
         lastPostedMonth: p?.last ? monthOf(p.last) : null,
+        disposal: disposalState(a, linkByAsset.get(a.id)),
       };
     });
   },
