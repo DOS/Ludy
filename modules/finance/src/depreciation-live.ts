@@ -2,9 +2,8 @@
 // A depreciation line that still counts (#6715). `ludy_finance.depreciation_line` is append-only: when the journal entry
 // of a month is reversed, the line stays, so a plain read of the table still counts a month the books no longer carry.
 // Every read of the lines that answers "what is posted" (the register, the disposal voucher, the month and year-end
-// checklists) keeps only the lines whose entry has no reversing entry. The monthly posting check reads all lines, because
-// the table's unique key (org_id, asset_id, month) still holds a reversed month: it can name a reversed month, but it
-// cannot post it again until that key is changed (a migration, left to the owner's decision).
+// checklists) keeps only the lines whose entry has no reversing entry. The monthly posting check also inspects reversed
+// lines so an active asset can re-post a reversed month while an ended/disposed asset cannot (#6861).
 import { sql, type RawBuilder, type SqlBool } from 'kysely';
 
 // True for the line `alias` (a table name or alias with org_id and entry_id) when its entry has not been reversed. Say in

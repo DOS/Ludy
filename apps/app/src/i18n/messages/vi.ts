@@ -24930,7 +24930,7 @@ export const vi = {
       ASSET_BOOKS_CHANGED: 'Chế độ kế toán của sổ đã đổi từ khi đăng ký tài sản và tài khoản của nó được hai thông tư hiểu khác nhau, nên chưa lập được chứng từ thanh lý; hãy nhờ kế toán xác nhận tài khoản theo chế độ mới',
       DEPRECIATION_EMPTY: 'Tháng này không có tài sản nào cần khấu hao hay phân bổ',
       DEPRECIATION_DONE: 'Tháng này đã khấu hao và phân bổ rồi',
-      DEPRECIATION_REVERSED: 'Bút toán khấu hao tháng này đã bị đảo nên tháng chưa có khấu hao trong sổ; Ludy chưa cho khấu hao lại một tháng đã đảo, hãy ghi bút toán khấu hao tay hoặc nhờ người quản trị',
+      DEPRECIATION_REVERSED: 'Bút toán khấu hao tháng này đã bị đảo và tài sản đã dừng hoặc thanh lý, nên không thể khấu hao lại tháng này',
       DEPRECIATION_UNSUPPORTED: 'Không lập được bút toán khấu hao tháng này: quá nhiều tài khoản hoặc có số tiền lẻ dưới 1 đồng',
       DEPRECIATION_STALE: 'Sổ tài sản đã thay đổi từ khi lập đề xuất khấu hao; hãy từ chối đề xuất này và lập lại',
       REPLACEMENT_BEFORE_ORIGINAL: 'Hóa đơn thay thế ghi sổ trước ngày ghi sổ của hóa đơn gốc; hãy chọn ngày ghi sổ từ ngày của hóa đơn gốc trở đi',

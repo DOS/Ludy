@@ -1779,7 +1779,7 @@ export const KERNEL_ERROR_CODES = [
   'ASSET_BOOKS_CHANGED',
   'DEPRECIATION_EMPTY',
   'DEPRECIATION_DONE',
-  // A month whose depreciation entry was reversed (#6715).
+  // A reversed month belonging to an asset that has already ended or been disposed of (#6715, #6861).
   'DEPRECIATION_REVERSED',
   'DEPRECIATION_UNSUPPORTED',
   'DEPRECIATION_STALE',

@@ -1,8 +1,10 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// A reversed month of depreciation no longer counts (#6715), on PostgreSQL 17. `depreciation_line` is append-only, so when
-// the journal entry of a month is reversed its line stays. The register, the disposal voucher and the month and year-end
-// checklists count only the lines whose entry has no reversing entry; the monthly posting says a reversed month is
-// reversed (not "already posted") and cannot post it again, because the table keeps one line per asset and month.
+// A reversed month of depreciation no longer counts (#6715) and can be re-posted for an active asset (#6861),
+// on PostgreSQL 17. `depreciation_line` is append-only, so when the journal entry of a month is reversed its line
+// stays. The register, the disposal voucher and the month and year-end checklists count only the lines whose entry
+// has no reversing entry; an active asset can re-post a reversed month (clearing the checklists on its own), while
+// an asset already ended/disposed cannot re-post a reversed month (its disposal voucher already expensed it to 811).
+// An advisory-locked BEFORE INSERT trigger guarantees at most one live line per (org_id, asset_id, month).
 // Set LUDY_TEST_ADMIN_URL (or CROVE_TEST_ADMIN_URL) to a superuser URL; each run makes its own database.
 import { randomUUID } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
@@ -110,10 +112,19 @@ suite('reversed depreciation of a fixed asset (#6715)', () => {
     await root.end();
   });
 
-  // Reverses the entry that posted `month` for `assetId`: the member asks, the owner approves with a fresh second factor.
+  // Reverses the live entry that posted `month` for `assetId`: the member asks, the owner approves with a fresh second factor.
   async function reverseMonth(assetId: string, month: string) {
     const row = await admin(async (c) =>
-      (await c.query(`SELECT d.entry_id, e.entry_date::text AS date FROM ludy_finance.depreciation_line d JOIN ludy_finance.journal_entry e ON e.org_id = d.org_id AND e.id = d.entry_id WHERE d.org_id = $1 AND d.asset_id = $2 AND d.month = $3`, [o.orgId, assetId, `${month}-01`])).rows[0],
+      (
+        await c.query(
+          `SELECT d.entry_id, e.entry_date::text AS date
+           FROM ludy_finance.depreciation_line d
+           JOIN ludy_finance.journal_entry e ON e.org_id = d.org_id AND e.id = d.entry_id
+           WHERE d.org_id = $1 AND d.asset_id = $2 AND d.month = $3
+             AND NOT EXISTS (SELECT 1 FROM ludy_finance.journal_entry r WHERE r.org_id = d.org_id AND r.reverses_entry_id = d.entry_id)`,
+          [o.orgId, assetId, `${month}-01`],
+        )
+      ).rows[0],
     );
     const asked = await rt.execute<{ proposalId: string }>(
       'kernel.proposal.request',
@@ -123,6 +134,20 @@ suite('reversed depreciation of a fixed asset (#6715)', () => {
     await approve(asked.proposalId);
   }
   const lineCount = () => admin(async (c) => Number((await c.query('SELECT count(*)::int AS n FROM ludy_finance.depreciation_line WHERE org_id = $1', [o.orgId])).rows[0]?.n));
+  const liveLineCountFor = (assetId: string, month: string) =>
+    admin(async (c) =>
+      Number(
+        (
+          await c.query(
+            `SELECT count(*)::int AS n
+             FROM ludy_finance.depreciation_line d
+             WHERE d.org_id = $1 AND d.asset_id = $2 AND d.month = $3
+               AND NOT EXISTS (SELECT 1 FROM ludy_finance.journal_entry r WHERE r.org_id = d.org_id AND r.reverses_entry_id = d.entry_id)`,
+            [o.orgId, assetId, `${month}-01`],
+          )
+        ).rows[0]?.n,
+      ),
+    );
   const request = (month: string) =>
     rt.execute<{ proposalId: string }>('kernel.proposal.request', { command: 'finance.depreciation.record', input: { month } }, { actor: asUser(o.member), orgId: o.orgId, idempotencyKey: randomUUID() });
   const monthClose = (month: string) => rt.query<{ items: Array<{ key: string; count: number }> }>('finance.month_close', { month }, { actor: asUser(o.member), orgId: o.orgId });
@@ -145,14 +170,8 @@ suite('reversed depreciation of a fixed asset (#6715)', () => {
     expect(await list()).toEqual([expect.objectContaining({ id: cnc, posted: '2000000', postedMonths: 2, lastPostedMonth: '2026-02', remaining: '34000000' })]);
   });
 
-  it('names a reversed month as reversed, not as already posted, and posts nothing', async () => {
-    await expect(request('2026-03')).rejects.toMatchObject({ code: 'DEPRECIATION_REVERSED', status: 409 });
-    // A month that stands is still "done".
+  it('keeps a standing month done and the next month postable while an earlier one is reversed', async () => {
     await expect(request('2026-02')).rejects.toMatchObject({ code: 'DEPRECIATION_DONE', status: 409 });
-    expect(await lineCount()).toBe(3);
-  });
-
-  it('keeps the next month postable while an earlier one is reversed', async () => {
     await postMonth('2026-04');
     expect(await lineCount()).toBe(4);
     expect(await list()).toEqual([expect.objectContaining({ id: cnc, posted: '3000000', postedMonths: 3, lastPostedMonth: '2026-04' })]);
@@ -165,29 +184,77 @@ suite('reversed depreciation of a fixed asset (#6715)', () => {
     expect(await yearOpen()).toBe(yearOpenBefore);
   });
 
-  it('takes a reversed month out of 214 in the disposal voucher and leaves it to 811', async () => {
-    // Posted and standing: January, February, April (3,000,000). March is reversed. Stopped in April: the schedule counts four months.
+  it('re-posts a reversed month for an active asset, clears checklists, and disposes accurately (#6861)', async () => {
+    await postMonth('2026-03');
+    // Both the reversed line and the new live line stay in the append-only table; only the live line counts.
+    expect(await lineCount()).toBe(5);
+    expect(await liveLineCountFor(cnc, '2026-03')).toBe(1);
+    expect(await list()).toEqual([expect.objectContaining({ id: cnc, posted: '4000000', postedMonths: 4, lastPostedMonth: '2026-04', remaining: '32000000' })]);
+    // Both checklists clear on their own once the reversed month is re-posted.
+    expect((await monthClose('2026-03')).items.find((i) => i.key === 'depreciation')).toMatchObject({ count: 0 });
+    expect(await yearOpen()).toBe(yearOpenBefore - 1);
+    // Posting the re-posted month again is refused as already done.
+    await expect(request('2026-03')).rejects.toMatchObject({ code: 'DEPRECIATION_DONE', status: 409 });
+
+    // Disposal after re-post uses the exact 4 live months in 2141 (no double depreciation for March).
     const done = await end(cnc, '2026-04', 'disposed');
     const inbox = await voucher(done.proposalId as string);
     expect(inbox).toMatchObject({ issueDate: '2026-04-30', total: '36000000' });
     expect(inbox.journalVoucher.lines).toHaveLength(3);
     expect(inbox.journalVoucher.lines).toEqual(
       expect.arrayContaining([
-        expect.objectContaining({ account: '2141', debit: '3000000', credit: '0' }),
-        expect.objectContaining({ account: '811', debit: '33000000', credit: '0' }),
+        expect.objectContaining({ account: '2141', debit: '4000000', credit: '0' }),
+        expect.objectContaining({ account: '811', debit: '32000000', credit: '0' }),
         expect.objectContaining({ account: '2111', debit: '0', credit: '36000000' }),
       ]),
     );
-    // The voucher balances and an approver can post it.
     expect((await approve(done.proposalId as string)).code).toMatch(/^NVK/);
   });
 
+  it('takes a reversed month out of 214 in the disposal voucher and refuses re-depreciating it after disposal (#6860, #6861)', async () => {
+    const lathe = (await create(machine({ name: 'Máy phay CNC', cost: '36000000', months: 36, startMonth: '2026-05' }))).assetId;
+    for (const month of ['2026-05', '2026-06', '2026-07']) await postMonth(month);
+    await reverseMonth(lathe, '2026-06');
+    // Posted and standing: May, July (2,000,000). June is reversed and goes to 811.
+    const done = await end(lathe, '2026-07', 'disposed');
+    const inbox = await voucher(done.proposalId as string);
+    expect(inbox).toMatchObject({ issueDate: '2026-07-31', total: '36000000' });
+    expect(inbox.journalVoucher.lines).toHaveLength(3);
+    expect(inbox.journalVoucher.lines).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ account: '2141', debit: '2000000', credit: '0' }),
+        expect.objectContaining({ account: '811', debit: '34000000', credit: '0' }),
+        expect.objectContaining({ account: '2111', debit: '0', credit: '36000000' }),
+      ]),
+    );
+    expect((await approve(done.proposalId as string)).code).toMatch(/^NVK/);
+
+    // Re-depreciating June after disposal would expense it twice: strictly refused at both app and DB levels.
+    await expect(request('2026-06')).rejects.toMatchObject({ code: 'DEPRECIATION_REVERSED', status: 409 });
+    const entity = (await admin((c) => c.query<{ legal_entity_id: string }>('SELECT legal_entity_id FROM ludy_finance.fixed_asset WHERE org_id = $1 AND id = $2', [o.orgId, lathe]))).rows[0]?.legal_entity_id;
+    await expect(
+      admin((c) =>
+        c.query('INSERT INTO ludy_finance.depreciation_line (org_id, asset_id, month, amount, entry_id, legal_entity_id) VALUES ($1, $2, $3, 1000000, $4, $5)', [o.orgId, lathe, '2026-06-01', randomUUID(), entity]),
+      ),
+    ).rejects.toMatchObject({ code: '23514' });
+  });
+
+  it('counts distinct months on disposal so a re-posted month cannot mask an unposted month (#6861)', async () => {
+    const drill = (await create(machine({ name: 'Máy khoan', cost: '12000000', months: 12, startMonth: '2026-08' }))).assetId;
+    await postMonth('2026-08');
+    await reverseMonth(drill, '2026-08');
+    await postMonth('2026-08');
+    // Two rows exist for 2026-08, zero for 2026-09: disposal at 2026-09 must still refuse.
+    await expect(end(drill, '2026-09', 'disposed')).rejects.toMatchObject({ code: 'ASSET_DEPRECIATION_OPEN', status: 409 });
+    await end(drill, '2026-08');
+  });
+
   it('lets an asset be stopped before a reversed month, and disposed of with the reversed month left out', async () => {
-    const other = (await create(machine({ name: 'Máy tiện', cost: '12000000', months: 12, startMonth: '2026-05' }))).assetId;
-    for (const month of ['2026-05', '2026-06']) await postMonth(month);
-    await reverseMonth(other, '2026-06');
-    // June is reversed and beyond the stop month: stopping in May needs only May, which stands.
-    const done = await end(other, '2026-05', 'written_off');
+    const other = (await create(machine({ name: 'Máy tiện', cost: '12000000', months: 12, startMonth: '2026-10' }))).assetId;
+    for (const month of ['2026-10', '2026-11']) await postMonth(month);
+    await reverseMonth(other, '2026-11');
+    // November is reversed and beyond the stop month: stopping in October needs only October, which stands.
+    const done = await end(other, '2026-10', 'written_off');
     const inbox = await voucher(done.proposalId as string);
     expect(inbox.journalVoucher.lines).toHaveLength(3);
     expect(inbox.journalVoucher.lines).toEqual(
@@ -200,7 +267,41 @@ suite('reversed depreciation of a fixed asset (#6715)', () => {
   });
 
   it('still refuses a disposal while a month with no line at all is open', async () => {
-    const gap = (await create(machine({ name: 'Máy hàn', cost: '12000000', months: 12, startMonth: '2026-07' }))).assetId;
-    await expect(end(gap, '2026-08', 'disposed')).rejects.toMatchObject({ code: 'ASSET_DEPRECIATION_OPEN', status: 409 });
+    const gap = (await create(machine({ name: 'Máy hàn', cost: '12000000', months: 12, startMonth: '2026-12' }))).assetId;
+    await expect(end(gap, '2027-01', 'disposed')).rejects.toMatchObject({ code: 'ASSET_DEPRECIATION_OPEN', status: 409 });
+    await end(gap, '2026-11');
+  });
+
+  it('serializes two concurrent re-posts for the same asset and month: exactly one wins (#6861)', async () => {
+    // Command-level concurrency: two proposals requested while reversed, approved concurrently.
+    const press = (await create(machine({ name: 'Máy ép thủy lực', cost: '12000000', months: 12, startMonth: '2027-01' }))).assetId;
+    await postMonth('2027-01');
+    await reverseMonth(press, '2027-01');
+    const [p1, p2] = await Promise.all([request('2027-01'), request('2027-01')]);
+    const settled = await Promise.allSettled([approve(p1.proposalId), approve(p2.proposalId)]);
+    const won = settled.filter((r) => r.status === 'fulfilled');
+    const lost = settled.filter((r): r is PromiseRejectedResult => r.status === 'rejected');
+    expect(won).toHaveLength(1);
+    expect(lost).toHaveLength(1);
+    expect(lost[0]?.reason).toMatchObject({ code: 'DEPRECIATION_DONE', status: 409 });
+    expect(await liveLineCountFor(press, '2027-01')).toBe(1);
+    await end(press, '2027-01');
+
+    // Database-trigger-level concurrency: two concurrent direct inserts for a reversed month serialize via advisory lock.
+    const mill = (await create(machine({ name: 'Máy bào', cost: '12000000', months: 12, startMonth: '2027-02' }))).assetId;
+    await postMonth('2027-02');
+    await reverseMonth(mill, '2027-02');
+    const entity = (await admin((c) => c.query<{ legal_entity_id: string }>('SELECT legal_entity_id FROM ludy_finance.fixed_asset WHERE org_id = $1 AND id = $2', [o.orgId, mill]))).rows[0]?.legal_entity_id;
+    const directInsert = () =>
+      admin((c) =>
+        c.query('INSERT INTO ludy_finance.depreciation_line (org_id, asset_id, month, amount, entry_id, legal_entity_id) VALUES ($1, $2, $3, 1000000, $4, $5)', [o.orgId, mill, '2027-02-01', randomUUID(), entity]),
+      );
+    const dbSettled = await Promise.allSettled([directInsert(), directInsert()]);
+    const dbWon = dbSettled.filter((r) => r.status === 'fulfilled');
+    const dbLost = dbSettled.filter((r): r is PromiseRejectedResult => r.status === 'rejected');
+    expect(dbWon).toHaveLength(1);
+    expect(dbLost).toHaveLength(1);
+    expect(dbLost[0]?.reason).toMatchObject({ code: '23505' });
+    expect(await liveLineCountFor(mill, '2027-02')).toBe(1);
   });
 });

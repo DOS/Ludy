@@ -12,8 +12,9 @@
 // - finance.depreciation.record: runs only through kernel.proposal.approve (R3, P10 four-eyes, P11 fresh MFA, P12). It
 //   builds the month again from the register and refuses a proposal that no longer matches, then posts the voucher
 //   like any NVK (journal-voucher.ts) and writes one depreciation line per asset.
-// A month posted by mistake is undone by reversing its entry; its depreciation lines stay, so the month is not posted
-// twice by accident: posting it again is a general journal voucher by hand.
+// A month posted by mistake is undone by reversing its entry; its reversed line stays (the table is append-only), and
+// an active asset can be depreciated for that month again (#6861). Once an asset has ended or been disposed of, a
+// reversed month is never re-depreciated because its disposal voucher already expensed that month to 811 (#6860).
 import { sql } from 'kysely';
 import { z } from 'zod';
 import {
@@ -318,11 +319,11 @@ export const endFixedAsset = defineCommand({
       );
     }
     // A month already posted still counts: the schedule cannot end before it. The amounts and the last month read only the lines whose entry still stands (#6715): a month whose entry was reversed is not in the books,
-    // so it is not in the disposal voucher's 214 either, and its depreciation goes into the loss line. Its line still holds the month (the table keeps one per asset and month and cannot post it again), so the
-    // months count reads every line up to the stop month: such an asset can be disposed of, instead of being stuck behind a month nobody can post.
+    // so it is not in the disposal voucher's 214 either, and its depreciation goes into the loss line. The months count reads distinct months that have at least one line up to the stop month (so a month reversed and
+    // re-posted counts once, #6861, while a reversed month that was not re-posted still lets the asset be disposed of into 811).
     const lineMonths = await ctx.trx
       .selectFrom('ludy_finance.depreciation_line')
-      .select((eb) => eb.fn.countAll<string>().as('months'))
+      .select((eb) => eb.fn.count<string>('month').distinct().as('months'))
       .where('org_id', '=', ctx.orgId)
       .where('asset_id', '=', asset.id)
       .where('month', '<=', ended)
@@ -530,17 +531,19 @@ async function buildDepreciation(ctx: QueryContext, month: string, legalEntityId
     .where('legal_entity_id', '=', legalEntityId)
     .where('month', '=', firstDay(month))
     .execute();
-  // Every line holds its month, a reversed one too: the table keeps one line per asset and month, so a month whose entry was reversed cannot be posted again here (#6715). It is told apart from a month that stands.
-  const posted = new Set(done.map((d) => d.asset_id));
+  // A live line holds the month as posted. A reversed line of an active asset can be re-posted (#6861); a reversed line
+  // of an asset that has already ended/disposed cannot be re-depreciated, because its disposal voucher already expensed
+  // that month to 811 (#6860).
+  const live = new Set(done.filter((d) => d.live).map((d) => d.asset_id));
   const reversed = new Set(done.filter((d) => !d.live).map((d) => d.asset_id));
-  const open = due.filter((d) => !posted.has(d.asset.id));
+  const open = due.filter((d) => !live.has(d.asset.id) && !(d.asset.ended_month !== null && reversed.has(d.asset.id)));
   if (open.length === 0) {
-    const gone = due.filter((d) => reversed.has(d.asset.id));
+    const gone = due.filter((d) => !live.has(d.asset.id) && d.asset.ended_month !== null && reversed.has(d.asset.id));
     if (gone.length > 0) {
       throw new DomainError(
         'DEPRECIATION_REVERSED',
         409,
-        `Bút toán khấu hao tháng ${monthLabel(month)} của ${gone.length} tài sản đã bị đảo, nên tháng này chưa có khấu hao trong sổ; Ludy chưa cho khấu hao lại một tháng đã đảo, hãy ghi bút toán khấu hao tay hoặc nhờ người quản trị`,
+        `Bút toán khấu hao tháng ${monthLabel(month)} của ${gone.length} tài sản đã bị đảo và tài sản đã dừng hoặc thanh lý, nên không thể khấu hao lại tháng này`,
         { month, assets: gone.map((d) => ({ id: d.asset.id, name: d.asset.name })) },
       );
     }
