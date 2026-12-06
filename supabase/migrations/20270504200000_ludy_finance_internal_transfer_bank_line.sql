@@ -90,8 +90,13 @@ BEGIN
     PERFORM pg_catalog.pg_advisory_xact_lock(
       pg_catalog.hashtextextended('ludy_finance.bank_line:' || NEW.org_id::text || ':' || NEW.bank_line_id::text, 0));
   ELSE
-    v_first_lock := pg_catalog.least(NEW.bank_line_id::text, NEW.counter_bank_line_id::text);
-    v_second_lock := pg_catalog.greatest(NEW.bank_line_id::text, NEW.counter_bank_line_id::text);
+    IF NEW.bank_line_id::text <= NEW.counter_bank_line_id::text THEN
+      v_first_lock := NEW.bank_line_id::text;
+      v_second_lock := NEW.counter_bank_line_id::text;
+    ELSE
+      v_first_lock := NEW.counter_bank_line_id::text;
+      v_second_lock := NEW.bank_line_id::text;
+    END IF;
     PERFORM pg_catalog.pg_advisory_xact_lock(
       pg_catalog.hashtextextended('ludy_finance.bank_line:' || NEW.org_id::text || ':' || v_first_lock, 0));
     IF v_second_lock <> v_first_lock THEN

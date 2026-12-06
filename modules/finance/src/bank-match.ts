@@ -849,15 +849,15 @@ export async function internalTransferMatchesForLines(
 
     let minDate = wholeLines[0]!.date;
     let maxDate = wholeLines[0]!.date;
-    const absAmounts = new Set<string>();
+    const counterAmounts = new Set<string>();
     for (const l of wholeLines) {
       if (l.date < minDate) minDate = l.date;
       if (l.date > maxDate) maxDate = l.date;
-      absAmounts.add(money(l.amount).abs().toFixed());
+      counterAmounts.add(money(l.amount).negated().toFixed());
     }
     const windowFrom = shiftIsoDate(minDate, -INTERNAL_TRANSFER_MAX_DAYS);
     const windowTo = shiftIsoDate(maxDate, INTERNAL_TRANSFER_MAX_DAYS);
-    const amountList = [...absAmounts];
+    const amountList = [...counterAmounts];
 
     const rawCandidates = await ctx.trx
       .selectFrom('ludy_finance.bank_line')
@@ -866,7 +866,7 @@ export async function internalTransferMatchesForLines(
       .where('legal_entity_id', '=', legalEntityId)
       .where('value_date', '>=', windowFrom)
       .where('value_date', '<=', windowTo)
-      .where(sql<boolean>`pg_catalog.abs(amount) = ANY(${amountList}::numeric[])`)
+      .where(sql<boolean>`amount = ANY(${amountList}::numeric[])`)
       .orderBy('value_date')
       .orderBy('id')
       .limit(INTERNAL_TRANSFER_CANDIDATE_ROWS)
