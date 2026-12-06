@@ -48,6 +48,12 @@ import {
   zHrSelfPitAuthorizationSubmitResult,
 } from './hr-pit-finalization.ts';
 import {
+  zHrDepartmentCostAsk,
+  zHrDepartmentCostExportAsk,
+  zHrDepartmentCostExportResult,
+  zHrDepartmentCostResult,
+} from './hr-department-cost.ts';
+import {
   zHrMinutesCopyDeleteInput,
   zHrMinutesCopyDeleteResult,
   zHrMinutesCopyGetInput,
@@ -1376,6 +1382,9 @@ export const hrContract = {
     settlement: oc.input(zPayrollSettlementRef).output(zPayrollSettlement),
     // Continuous payroll fluctuation preview and What-Changed diff (#4445, Stage 5E): read-only, owners and admins, compares draft or projected month against prior finalized run.
     previewDiff: oc.input(zHrPayrollPreviewDiffAsk).output(zHrPayrollPreviewDiff),
+    // Stage 14C (S14-3, #6973): Department personnel cost summary & accounting Excel export from locked payroll runs and approved trip expenses.
+    departmentCostSummary: oc.input(zHrDepartmentCostAsk).output(zHrDepartmentCostResult),
+    departmentCostExport: oc.input(zHrDepartmentCostExportAsk).output(zHrDepartmentCostExportResult),
     lines: {
       setInputs: oc.input(zHrLineInputsSet).output(zHrRunWritten),
       adjust: oc.input(zHrLineAdjust).output(zHrRunWritten),
