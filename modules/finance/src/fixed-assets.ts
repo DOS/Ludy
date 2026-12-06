@@ -127,8 +127,9 @@ async function checkBroughtForward(ctx: QueryContext, legalEntityId: string, inp
   if (!fixed) {
     throw new DomainError('ASSET_BROUGHT_FORWARD', 422, 'Chi phí trả trước ghi theo phần còn lại (giá trị còn lại và số tháng còn lại); không có khấu hao lũy kế mang sang');
   }
-  if (bf.months > input.months || money(bf.amount).greaterThan(money(input.cost))) {
-    throw new DomainError('ASSET_BROUGHT_FORWARD', 422, 'Số tháng đã dùng không được quá số tháng khấu hao, và khấu hao lũy kế không được quá nguyên giá');
+  // An amount above 0 (the database holds both fields or neither): a zero would reach its CHECK as an unmapped error.
+  if (!money(bf.amount).greaterThan(0) || bf.months > input.months || money(bf.amount).greaterThan(money(input.cost))) {
+    throw new DomainError('ASSET_BROUGHT_FORWARD', 422, 'Số tháng đã dùng không được quá số tháng khấu hao, khấu hao lũy kế phải lớn hơn 0 và không được quá nguyên giá');
   }
   // Fully used exactly when fully depreciated: otherwise the schedule would be left with months and nothing to spread, or an amount and no month to carry it.
   if ((bf.months === input.months) !== money(bf.amount).equals(money(input.cost))) {
@@ -136,7 +137,7 @@ async function checkBroughtForward(ctx: QueryContext, legalEntityId: string, inp
   }
   const asOf = await openingEntryDate(ctx, legalEntityId);
   if (asOf === null) {
-    throw new DomainError('ASSET_NO_OPENING', 422, 'Hãy ghi số dư đầu kỳ trước: khấu hao lũy kế mang sang phải khớp với số dư tài khoản 214 trong bút toán số dư đầu kỳ');
+    throw new DomainError('ASSET_NO_OPENING', 422, 'Hãy ghi số dư đầu kỳ trước: tài sản mang sang chỉ đăng ký được sau khi bút toán số dư đầu kỳ đã ghi (khấu hao lũy kế mang sang là số trong bút toán đó, tài khoản 214)');
   }
   const firstMonth = firstDay(monthOf(dayAfter(asOf)));
   const expected = monthsBetween(firstDay(input.startMonth), firstMonth);
@@ -181,6 +182,8 @@ export const createFixedAsset = defineCommand({
     // The books those accounts were checked under are kept with the entry: depreciation judges a later month against them, whatever books are added afterwards.
     const registeredUnder = await booksOn(ctx, legalEntityId, firstDay(input.startMonth));
     const broughtForward = input.broughtForward ?? null;
+    // A purchase line is an asset bought in the books' own time, so it has nothing carried in with the opening balances.
+    if (broughtForward && input.source) throw new DomainError('ASSET_BROUGHT_FORWARD', 422, 'Tài sản nhập từ dòng hóa đơn mua vào không có khấu hao mang sang từ số dư đầu kỳ');
     if (broughtForward) await checkBroughtForward(ctx, legalEntityId, input, broughtForward, fixed);
     const source = input.source ?? null;
     if (source) {

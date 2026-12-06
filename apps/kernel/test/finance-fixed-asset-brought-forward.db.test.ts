@@ -147,6 +147,8 @@ suite('a fixed asset carried in with the opening balances (#6763)', () => {
     await expect(create(carried({ months: 20 }))).rejects.toMatchObject({ code: 'ASSET_BROUGHT_FORWARD' });
     await expect(create(carried({ broughtForward: { amount: '120000001', months: 24 } }))).rejects.toMatchObject({ code: 'ASSET_BROUGHT_FORWARD' });
     await expect(create(carried({ months: 24, broughtForward: { amount: '48000000', months: 24 } }))).rejects.toMatchObject({ code: 'ASSET_BROUGHT_FORWARD' });
+    // An amount of 0 with months used is refused here, with a reason, and not left to the database's CHECK.
+    await expect(create(carried({ broughtForward: { amount: '0', months: 24 } }))).rejects.toMatchObject({ code: 'ASSET_BROUGHT_FORWARD', status: 422 });
     expect(await list()).toEqual([]);
   });
 

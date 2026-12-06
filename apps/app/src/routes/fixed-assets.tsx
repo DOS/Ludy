@@ -234,6 +234,7 @@ function AssetFormPanel({ onClose, line }: { onClose: () => void; line: Unregist
                 <span className="text-subtle-foreground">{t('broughtAmount')}</span>
                 <AmountInput
                   {...control('broughtForward')}
+                  id={`${idOf('broughtForward')}-amount`}
                   className="mt-1 text-right tabular-nums"
                   value={form.broughtAmount ?? ''}
                   onChange={(broughtAmount) => edited('broughtForward', { broughtAmount })}
@@ -246,6 +247,7 @@ function AssetFormPanel({ onClose, line }: { onClose: () => void; line: Unregist
                 <span className="text-subtle-foreground">{t('broughtMonths')}</span>
                 <Input
                   {...control('broughtForward')}
+                  id={`${idOf('broughtForward')}-months`}
                   className="mt-1"
                   inputMode="numeric"
                   value={form.broughtMonths ?? ''}
