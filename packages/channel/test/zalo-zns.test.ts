@@ -4,7 +4,7 @@
 // - Validates normalized Vietnamese mobile numbers (84xxxxxxxxx) and template IDs before calling Zalo
 // - Maps Zalo ZNS error codes (token, insufficient balance, invalid template, invalid phone, rate limit, network) cleanly
 import { describe, expect, it } from 'vitest';
-import { ZaloPublisher } from '../src/zalo.ts';
+import { ZaloOaPublisher } from '../src/zalo.ts';
 
 const SECRET = JSON.stringify({ accessToken: 'oa_token_test', refreshToken: 'oa_refresh_test' });
 const CONFIG = { appId: '123456789', appSecret: 'test_secret' };
@@ -22,18 +22,16 @@ const BASE_INPUT = {
   trackingId: '00000000-0000-4000-8000-000000000001',
 };
 
-describe('ZaloPublisher.sendZnsTemplate (#6829)', () => {
+describe('ZaloOaPublisher.sendZnsTemplate (#6829)', () => {
   it('posts fixed template_id and structured template_data to business.openapi.zalo.me with access_token header', async () => {
     let seenUrl = '';
     let seenHeaders: Record<string, string> = {};
     let seenBody: Record<string, unknown> = {};
-    const pub = new ZaloPublisher(CONFIG, {
-      fetch: async (url, init) => {
-        seenUrl = String(url);
-        seenHeaders = Object.fromEntries(new Headers(init?.headers).entries());
-        seenBody = JSON.parse(String(init?.body ?? '{}')) as Record<string, unknown>;
-        return new Response(JSON.stringify({ error: 0, message: 'Success', data: { msg_id: 'zns_msg_123' } }), { status: 200 });
-      },
+    const pub = new ZaloOaPublisher(CONFIG, async (url, init) => {
+      seenUrl = String(url);
+      seenHeaders = Object.fromEntries(new Headers(init?.headers).entries());
+      seenBody = JSON.parse(String(init?.body ?? '{}')) as Record<string, unknown>;
+      return new Response(JSON.stringify({ error: 0, message: 'Success', data: { msg_id: 'zns_msg_123' } }), { status: 200 });
     });
     const res = await pub.sendZnsTemplate(BASE_INPUT);
     expect(res).toEqual({ kind: 'sent', msgId: 'zns_msg_123' });
@@ -55,11 +53,9 @@ describe('ZaloPublisher.sendZnsTemplate (#6829)', () => {
 
   it('refuses invalid phone numbers and invalid template IDs locally without calling Zalo', async () => {
     let calls = 0;
-    const pub = new ZaloPublisher(CONFIG, {
-      fetch: async () => {
-        calls++;
-        return new Response('{}', { status: 200 });
-      },
+    const pub = new ZaloOaPublisher(CONFIG, async () => {
+      calls++;
+      return new Response('{}', { status: 200 });
     });
     expect(await pub.sendZnsTemplate({ ...BASE_INPUT, phone: '0901234567' })).toEqual({ kind: 'failed', code: 'ZALO_ZNS_PHONE_INVALID' });
     expect(await pub.sendZnsTemplate({ ...BASE_INPUT, templateId: 'bad template!' })).toEqual({ kind: 'failed', code: 'ZALO_ZNS_TEMPLATE_INVALID' });
@@ -69,9 +65,7 @@ describe('ZaloPublisher.sendZnsTemplate (#6829)', () => {
 
   it('maps Zalo ZNS balance, template, token, and server errors into failed vs unknown outcomes', async () => {
     const run = async (status: number, body: unknown) => {
-      const pub = new ZaloPublisher(CONFIG, {
-        fetch: async () => new Response(JSON.stringify(body), { status }),
-      });
+      const pub = new ZaloOaPublisher(CONFIG, async () => new Response(JSON.stringify(body), { status }));
       return pub.sendZnsTemplate(BASE_INPUT);
     };
     expect(await run(200, { error: -112, message: 'Insufficient balance' })).toMatchObject({ kind: 'failed', code: 'ZALO_ZNS_INSUFFICIENT_BALANCE' });

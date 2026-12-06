@@ -248,7 +248,7 @@ suite('Zalo ZNS booking reminders within a monthly cap (#6829)', () => {
     expect(proposed.status).toBe('pending');
     const approved = await app.execute<{ sendId: string; status: string; costVnd: string }>(
       'kernel.proposal.approve',
-      { proposalId: proposed.proposalId },
+      { id: proposed.proposalId, revision: 1 },
       { actor: asUser(o.adminUser, true), orgId: o.orgId },
     );
     expect(approved.status).toBe('queued');
@@ -259,11 +259,15 @@ suite('Zalo ZNS booking reminders within a monthly cap (#6829)', () => {
       code: 'BOOKING_ZNS_CAP_REACHED',
     });
 
-    // Failed send releases its 350 VND back under the monthly cap.
-    await worker.execute('crm.booking.zns_send_settle', { sendId: approved.sendId, status: 'failed', errorCode: 'ZALO_ZNS_INSUFFICIENT_BALANCE' }, { actor: SYSTEM, orgId: o.orgId });
-    const afterFail = await app.query<BookingZnsConfigView>('crm.booking.zns_config', {}, { actor: asUser(o.owner), orgId: o.orgId });
-    expect(afterFail.spentVnd).toBe('350.00');
-    expect(afterFail.remainingVnd).toBe('350.00');
-    expect(afterFail.failedCount).toBe(1);
+    // Disabling ZNS (kill-switch) blocks pre-send read (returns null) and settling as SKIPPED_BEFORE_SEND releases the cap reservation cleanly.
+    await app.execute('crm.booking.zns_config_disable', {}, { actor: asUser(o.adminUser), orgId: o.orgId });
+    const skippedPayload = await worker.query('crm.booking.zns_send_read', { sendId: approved.sendId }, { actor: SYSTEM, orgId: o.orgId });
+    expect(skippedPayload).toBeNull();
+    await worker.execute('crm.booking.zns_send_settle', { sendId: approved.sendId, status: 'failed', errorCode: 'SKIPPED_BEFORE_SEND' }, { actor: SYSTEM, orgId: o.orgId });
+    const afterSkip = await app.query<BookingZnsConfigView>('crm.booking.zns_config', {}, { actor: asUser(o.owner), orgId: o.orgId });
+    expect(afterSkip.enabled).toBe(false);
+    expect(afterSkip.spentVnd).toBe('350.00');
+    expect(afterSkip.remainingVnd).toBe('350.00');
+    expect(afterSkip.failedCount).toBe(1);
   });
 });

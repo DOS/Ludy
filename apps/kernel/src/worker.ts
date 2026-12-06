@@ -1810,7 +1810,11 @@ export async function startWorker(deps: WorkerDeps): Promise<() => Promise<void>
         businessName: string;
         location: string | null;
       } | null>('crm.booking.zns_send_read', { sendId }, { actor, orgId });
-      if (!payload) return;
+      if (!payload) {
+        // Release any queued monthly cap reservation cleanly when ZNS was disabled, booking cancelled/passed, or consent/phone removed before send.
+        await deps.runtime.execute('crm.booking.zns_send_settle', { sendId, status: 'failed', errorCode: 'SKIPPED_BEFORE_SEND' }, { actor, orgId });
+        return;
+      }
       const broker = deps.channels?.broker;
       const publisher = deps.channels?.publishers?.zalo_oa;
       if (!broker || !publisher?.sendZnsTemplate) {

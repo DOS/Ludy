@@ -382,6 +382,8 @@ export interface BookingZnsSendPayload {
 }
 
 // System read used only by the ZNS delivery worker to fetch the queued send and normalized phone right before calling Zalo.
+// Re-verifies kill-switch (`cfg.enabled`), booking status/future start time, PDPL consent, and valid Vietnamese phone so a
+// late disable, cancel, or erasure never sends to Zalo.
 export const bookingZnsSendRead = defineQuery({
   name: 'crm.booking.zns_send_read',
   input: z.strictObject({ sendId: zId }),
@@ -389,6 +391,7 @@ export const bookingZnsSendRead = defineQuery({
   handler: async (ctx, input): Promise<BookingZnsSendPayload | null> => {
     const row = await ctx.trx
       .selectFrom('ludy_crm.booking_zns_send as s')
+      .innerJoin('ludy_crm.booking_zns_config as cfg', 'cfg.org_id', 's.org_id')
       .innerJoin('ludy_crm.booking as b', (join) => join.onRef('b.org_id', '=', 's.org_id').onRef('b.id', '=', 's.booking_id'))
       .innerJoin('ludy_crm.event_type as et', (join) => join.onRef('et.org_id', '=', 'b.org_id').onRef('et.id', '=', 'b.event_type_id'))
       .innerJoin('ludy_kernel.tenant as t', 't.org_id', 's.org_id')
@@ -397,6 +400,7 @@ export const bookingZnsSendRead = defineQuery({
         's.status as send_status',
         's.channel_connection_id',
         's.template_id',
+        'cfg.enabled as zns_enabled',
         'b.status as booking_status',
         'b.phone',
         'b.visitor_name',
@@ -411,8 +415,9 @@ export const bookingZnsSendRead = defineQuery({
       .where('s.org_id', '=', ctx.orgId)
       .where('s.id', '=', input.sendId.toLowerCase())
       .executeTakeFirst();
-    if (!row || row.send_status !== 'queued') return null;
-    if (row.booking_status !== 'confirmed' || !row.zns_consent_at || !row.zns_consent_version) return null;
+    if (!row || row.send_status !== 'queued' || !row.zns_enabled) return null;
+    if (row.booking_status !== 'confirmed' || new Date(row.starts_at).getTime() <= Date.now()) return null;
+    if (!row.zns_consent_at || !row.zns_consent_version) return null;
     const phone = normalizeVietnamZnsPhone(row.phone);
     if (!phone) return null;
     return {

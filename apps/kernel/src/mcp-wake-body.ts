@@ -96,6 +96,7 @@ export const LINE_WAKE_EVENTS: LineWakeRegistry = Object.freeze({
   'engage.email_campaign_sent': { scope: ENGAGE, fields: { campaign_id: 'id', sent_on: 'date' } },
   'engage.email_marketing_paused': { scope: ENGAGE, fields: { subject_id: 'id', paused_on: 'date' } },
   'engage.review_new': { scope: ENGAGE, fields: { conversation_id: 'id', since: 'date' } },
+  'engage.customer_quiet': { scope: ENGAGE, fields: { party_id: 'id', deal_id: 'id', conversation_id: 'id', channel: ['email', 'telegram'], last_contact_on: 'date' } },
   'social.post_comment_new': { scope: SOCIAL, fields: { conversation_id: 'id', since: 'date' } },
   'ads.pace_over': { scope: ADS, fields: { subject_id: 'id', scope: ['org', 'account'], month: 'date', projected: 'amount', cap: 'amount', currency: WAKE_CURRENCIES } },
   'ads.daily_cap_over': { scope: ADS, fields: { subject_id: 'id', scope: ['org', 'account'], day: 'date', spend: 'amount', cap: 'amount', currency: WAKE_CURRENCIES } },
