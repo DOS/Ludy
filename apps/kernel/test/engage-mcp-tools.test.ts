@@ -47,6 +47,8 @@ describe('the Engage reads in the tool list (#3860)', () => {
     expect(memberNames.sort()).toEqual(MEMBER_OFFERED);
     // No write tool is added by them: a company grant without a write scope has no tool that writes.
     expect(listed(company).filter((t) => !t.annotations.readOnlyHint)).toEqual([]);
+    // Internal CRM behaviour port is never exposed as a public MCP tool.
+    expect(names(company).filter((n) => n.includes('behaviour_parties'))).toEqual([]);
   });
 
   it('keeps a grant that is not an MCP grant, and a tool that names a write scope without it, out of the list', () => {
