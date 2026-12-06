@@ -2140,8 +2140,6 @@ export async function startWorker(deps: WorkerDeps): Promise<() => Promise<void>
     if (done.closed + done.failures > 0) console.log(`[member-vy-runs-sweep] closed ${done.closed}, failures ${done.failures}`);
   });
   await boss.schedule(QUEUES.memberVyRunsSweep, MEMBER_VY_RUNS_SWEEP_CRON, null, { tz: MEMBER_VY_SWEEP_TZ });
-  // Unschedule the legacy Meetings-named sweep queue on rollout while keeping the queue/definer in DB for rollback safety (#5822).
-  await dropCron('meetings-summary-sweep');
 
   // The wake-up webhook of an MCP grant (ADR-0051 decision 4, #3024): a sweep every minute stores and hands over what is due (mcp-wake-sweep.ts), and one job per delivery posts
   // it to the receiver the org set (mcp-wake.ts). Without a credential key no secret can be opened, so neither runs and nothing is sent; the queue's retries are bounded.

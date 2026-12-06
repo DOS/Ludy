@@ -276,7 +276,8 @@ suite('the 02/CNKD-TNCN-QTT annual worksheet of a household business (#5285)', (
     await expect(qtt(percentage)).rejects.toMatchObject({ code: 'HOUSEHOLD_RETURN_METHOD' });
 
     const changed = await org();
-    await setProfile(changed);
+    // On the income method since 2024, so the two-year lock-in (Decree 68 Art. 4.5.đ, #6784) ended in 2025 and the method may change in 2026.
+    await setProfile(changed, { effectiveFrom: '2024-01-01' });
     await setProfile(changed, { effectiveFrom: '2026-07-01', taxGroup: 2, pitMethod: 'percentage' });
     await expect(qtt(changed)).rejects.toMatchObject({ code: 'HOUSEHOLD_RETURN_PROFILE_CHANGED' });
 

@@ -9,6 +9,13 @@ import { describe, expect, it } from 'vitest';
 import { ENGAGE_WAKE_RULES } from '@ludy/kernel-contract';
 import { LINE_WAKE_EVENTS, lineTypeProblem, wakeBody } from '../../src/mcp-wake-body.ts';
 
+// The events a person's decision raises for the coworker that proposed (#6817, ADR-0051 decisions 10 and 13, step 0): registered like a rule's type, in the engage namespace and under `ludy.engage.write`, but no sweep
+// runs them, so they are not in ENGAGE_WAKE_RULES. The list lets a name in and does not require it (the registry may hold none of them yet); every check below applies to a name that is registered.
+const DECISION_EVENTS: Record<string, string> = { 'engage.proposal_decided': 'ludy.engage.write' };
+const REGISTERED: { type: string; scope: string }[] = [
+  ...ENGAGE_WAKE_RULES.map((r) => ({ type: r.type, scope: r.scope })),
+  ...Object.entries(DECISION_EVENTS).filter(([type]) => type in LINE_WAKE_EVENTS).map(([type, scope]) => ({ type, scope })),
+];
 const SCOPE_OF_LINE: Record<string, string> = { engage: 'ludy.engage.write', social: 'ludy.social.draft', ads: 'ludy.ads.draft' };
 const head = (type: string) => ({ id: randomUUID(), type, created_at: '2026-11-19T03:00:00.000Z', org: randomUUID(), grant: randomUUID() });
 
@@ -18,8 +25,8 @@ const dataOf = (type: string): Record<string, string> => Object.fromEntries(Obje
 
 describe('the wake events of Engage carry ids, days, amounts and enum words only (#3862)', () => {
   it('registers the types the contract lists, each well formed, in its line\'s namespace and with its line\'s scope', () => {
-    expect(Object.keys(LINE_WAKE_EVENTS).sort()).toEqual(ENGAGE_WAKE_RULES.map((r) => r.type).sort());
-    for (const rule of ENGAGE_WAKE_RULES) {
+    expect(Object.keys(LINE_WAKE_EVENTS).sort()).toEqual(REGISTERED.map((r) => r.type).sort());
+    for (const rule of REGISTERED) {
       const entry = LINE_WAKE_EVENTS[rule.type]!;
       expect(entry.scope, rule.type).toBe(rule.scope);
       expect(SCOPE_OF_LINE[rule.type.split('.')[0]!], rule.type).toBe(entry.scope);
@@ -38,7 +45,7 @@ describe('the wake events of Engage carry ids, days, amounts and enum words only
     }
   });
 
-  it.each(ENGAGE_WAKE_RULES.map((r) => r.type))('%s builds from sample data and refuses a name, a message, a note, an account number, an extra key and a missing field', (type) => {
+  it.each(REGISTERED.map((r) => r.type))('%s builds from sample data and refuses a name, a message, a note, an account number, an extra key and a missing field', (type) => {
     const data = dataOf(type);
     const event = { ...head(type), data };
     const body = JSON.parse(wakeBody(event)) as { type: string; data: Record<string, string> };
@@ -57,7 +64,7 @@ describe('the wake events of Engage carry ids, days, amounts and enum words only
     expect(() => wakeBody({ ...event, data: { ...data, customer_name: 'Nguyễn Văn A' } })).toThrow();
     expect(() => wakeBody({ ...event, note: 'gọi lại khách' })).toThrow();
     // Never the data of one type in the clothes of another.
-    const other = ENGAGE_WAKE_RULES.find((r) => r.type !== type && JSON.stringify(Object.keys(LINE_WAKE_EVENTS[r.type]!.fields)) !== JSON.stringify(Object.keys(LINE_WAKE_EVENTS[type]!.fields)));
+    const other = REGISTERED.find((r) => r.type !== type && JSON.stringify(Object.keys(LINE_WAKE_EVENTS[r.type]!.fields)) !== JSON.stringify(Object.keys(LINE_WAKE_EVENTS[type]!.fields)));
     if (other) expect(() => wakeBody({ ...head(other.type), data })).toThrow();
   });
 });
