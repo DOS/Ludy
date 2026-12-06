@@ -2840,7 +2840,7 @@ export const conversationGet = defineQuery({
     const hideAllowed = Boolean(rules?.canHide) && (connection?.provider !== 'youtube' || connection.scopes.includes(YOUTUBE_COMMENT_SCOPE));
     let reason: ConversationDetail['reply']['reason'] = null;
     if (!connection || connection.status !== 'active') reason = 'channel_inactive';
-    else if (!rules || !rules.kinds.includes(row.kind as ConversationKind) || (parent?.external_thread_id?.startsWith('private:') && row.last_inbound_at === null)) reason = 'not_supported';
+    else if (!rules || !rules.kinds.includes(row.kind as ConversationKind) || connection.provider === BIO_INQUIRY_PROVIDER || (parent?.external_thread_id?.startsWith('private:') && row.last_inbound_at === null)) reason = 'not_supported';
     else if (isReplyWindowClosed(connection.provider, row.kind as ConversationKind, parent?.external_thread_id ?? '', row.reply_window_until, row.last_inbound_at, Date.now())) reason = 'window_closed';
     else reason = (await businessReplyBlock(ctx, row.channel_connection_id, connection.provider, parent?.external_thread_id ?? '', row.reply_window_until, Date.now())) ?? null;
     let gap: ConversationDetail['gap'] = null;
@@ -2984,7 +2984,7 @@ export function conversationReplyCommand(options: ConversationQuotaOptions = {})
       const connection = await connectionOf(ctx, conversation.channel_connection_id);
       if (!connection || connection.status !== 'active') throw new DomainError('CHANNEL_NOT_ACTIVE', 409, 'Kênh này không còn hoạt động, hãy kết nối lại');
       const rules = conversationRules(connection.provider);
-      if (!rules || !rules.kinds.includes(conversation.kind) || (conversation.external_thread_id.startsWith('private:') && conversation.last_inbound_at === null)) {
+      if (!rules || !rules.kinds.includes(conversation.kind) || connection.provider === BIO_INQUIRY_PROVIDER || (conversation.external_thread_id.startsWith('private:') && conversation.last_inbound_at === null)) {
         throw new DomainError('REPLY_NOT_SUPPORTED', 409, 'Kênh này chưa hỗ trợ trả lời tại đây');
       }
       const replyMax =
@@ -7054,7 +7054,7 @@ async function openDraft(ctx: CommandContext, conversation: ConversationRow, sou
   // A draft nobody can send is not made: the channel does not take replies here, or the platform's reply window has closed.
   const connection = await connectionOf(ctx, conversation.channel_connection_id);
   const rules = connection ? conversationRules(connection.provider) : null;
-  if (!rules || !rules.kinds.includes(conversation.kind) || (conversation.external_thread_id.startsWith('private:') && conversation.last_inbound_at === null)) {
+  if (!rules || !rules.kinds.includes(conversation.kind) || connection?.provider === BIO_INQUIRY_PROVIDER || (conversation.external_thread_id.startsWith('private:') && conversation.last_inbound_at === null)) {
     throw new DomainError('REPLY_NOT_SUPPORTED', 409, 'Kênh này chưa hỗ trợ trả lời tại đây');
   }
   if (connection && isReplyWindowClosed(connection.provider, conversation.kind, conversation.external_thread_id, conversation.reply_window_until, conversation.last_inbound_at, ctx.now.getTime())) {

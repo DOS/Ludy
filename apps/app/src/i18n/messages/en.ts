@@ -23056,6 +23056,7 @@ export const en = {
     shuffledNone: 'No post could change places.',
     connectTitle: 'Connect a channel',
     providerSandbox: 'Test channel',
+    providerBioInquiry: 'Bio page',
     sandboxName: 'Test channel name',
     sandboxPlaceholder: 'Test page',
     sandboxHint: 'The test channel runs right here, with no platform account: use it to try composing, reviewing and scheduling.',

@@ -11,7 +11,7 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { createDb, createPool, type Db } from '@ludy/db';
 import { migrate, setRolePasswords } from '@ludy/db/migrate';
 import { createOrg, kernelCommands, kernelQueries, upsertIdentity } from '@ludy/kernel';
-import { BIO_INQUIRY_CONSENT_LINE_VI, BIO_INQUIRY_CONSENT_VERSION, type EngageWakeConversations } from '@ludy/kernel-contract';
+import { BIO_INQUIRY_CONSENT_LINE_VI, BIO_INQUIRY_CONSENT_VERSION, type ConversationDetail, type EngageWakeConversations } from '@ludy/kernel-contract';
 import { DomainError, Runtime, type BlobStore } from '@ludy/kernel-runtime';
 import { socialCommands, socialQueries, type BioPage } from '@ludy/mod-social';
 import { BIO_PAGE_CSP, bioView, renderBioPage } from '../src/bio-page.ts';
@@ -176,7 +176,7 @@ suite('bio page inquiry form end-to-end (#6828)', () => {
     const disabledRes = await app.request(`/b/${slugOff}/inquiry`, {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ name: 'Lan', phone: '0901234567', message: 'Hỏi giá', consent: true, consentVersion: BIO_INQUIRY_CONSENT_VERSION }),
+      body: JSON.stringify({ name: 'Lan', phone: '0000000100', message: 'Hỏi giá', consent: true, consentVersion: BIO_INQUIRY_CONSENT_VERSION }),
     });
     expect(disabledRes.status).toBe(404);
 
@@ -184,7 +184,7 @@ suite('bio page inquiry form end-to-end (#6828)', () => {
     const noConsentRes = await app.request(`/b/${slugA}/inquiry`, {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ name: 'Lan', phone: '0901234567', message: 'Hỏi giá', consent: false, consentVersion: BIO_INQUIRY_CONSENT_VERSION }),
+      body: JSON.stringify({ name: 'Lan', phone: '0000000100', message: 'Hỏi giá', consent: false, consentVersion: BIO_INQUIRY_CONSENT_VERSION }),
     });
     expect(noConsentRes.status).toBe(422);
 
@@ -192,7 +192,7 @@ suite('bio page inquiry form end-to-end (#6828)', () => {
     const badVerRes = await app.request(`/b/${slugA}/inquiry`, {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ name: 'Lan', phone: '0901234567', message: 'Hỏi giá', consent: true, consentVersion: 'old-version' }),
+      body: JSON.stringify({ name: 'Lan', phone: '0000000100', message: 'Hỏi giá', consent: true, consentVersion: 'old-version' }),
     });
     expect(badVerRes.status).toBe(422);
 
@@ -200,7 +200,7 @@ suite('bio page inquiry form end-to-end (#6828)', () => {
     const injectOrgRes = await app.request(`/b/${slugA}/inquiry`, {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ orgId: orgB.orgId, name: 'Lan', phone: '0901234567', message: 'Hỏi giá', consent: true, consentVersion: BIO_INQUIRY_CONSENT_VERSION }),
+      body: JSON.stringify({ orgId: orgB.orgId, name: 'Lan', phone: '0000000100', message: 'Hỏi giá', consent: true, consentVersion: BIO_INQUIRY_CONSENT_VERSION }),
     });
     expect(injectOrgRes.status).toBe(422);
 
@@ -208,7 +208,7 @@ suite('bio page inquiry form end-to-end (#6828)', () => {
     const oversizedRes = await app.request(`/b/${slugA}/inquiry`, {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ name: 'Lan', phone: '0901234567', message: 'a'.repeat(5000), consent: true, consentVersion: BIO_INQUIRY_CONSENT_VERSION }),
+      body: JSON.stringify({ name: 'Lan', phone: '0000000100', message: 'a'.repeat(5000), consent: true, consentVersion: BIO_INQUIRY_CONSENT_VERSION }),
     });
     expect(oversizedRes.status).toBe(413);
 
@@ -216,7 +216,7 @@ suite('bio page inquiry form end-to-end (#6828)', () => {
     const tooLongMsg = await app.request(`/b/${slugA}/inquiry`, {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ name: 'Lan', phone: '0901234567', message: 'a'.repeat(2001), consent: true, consentVersion: BIO_INQUIRY_CONSENT_VERSION }),
+      body: JSON.stringify({ name: 'Lan', phone: '0000000100', message: 'a'.repeat(2001), consent: true, consentVersion: BIO_INQUIRY_CONSENT_VERSION }),
     });
     expect(tooLongMsg.status).toBe(422);
 
@@ -224,7 +224,7 @@ suite('bio page inquiry form end-to-end (#6828)', () => {
     const honeypotRes = await app.request(`/b/${slugA}/inquiry`, {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ name: 'Bot', phone: '0901234567', message: 'Spam', consent: true, consentVersion: BIO_INQUIRY_CONSENT_VERSION, website: 'https://spam.invalid' }),
+      body: JSON.stringify({ name: 'Bot', phone: '0000000100', message: 'Spam', consent: true, consentVersion: BIO_INQUIRY_CONSENT_VERSION, website: 'https://spam.invalid' }),
     });
     expect(honeypotRes.status).toBe(202);
     const countAfterTraps = await admin((c) => c.query<{ n: number }>('SELECT count(*)::int AS n FROM ludy_social.bio_inquiry WHERE org_id = $1', [orgA.orgId]));
@@ -238,13 +238,13 @@ suite('bio page inquiry form end-to-end (#6828)', () => {
     const first = await tightApp.request(`/b/${slugA}/inquiry`, {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ name: 'Khách 1', phone: '0901112233', message: 'Cần tư vấn', consent: true, consentVersion: BIO_INQUIRY_CONSENT_VERSION }),
+      body: JSON.stringify({ name: 'Khách 1', phone: '0000000101', message: 'Cần tư vấn', consent: true, consentVersion: BIO_INQUIRY_CONSENT_VERSION }),
     });
     expect(first.status).toBe(202);
     const second = await tightApp.request(`/b/${slugA}/inquiry`, {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ name: 'Khách 2', phone: '0901112244', message: 'Cần tư vấn', consent: true, consentVersion: BIO_INQUIRY_CONSENT_VERSION }),
+      body: JSON.stringify({ name: 'Khách 2', phone: '0000000102', message: 'Cần tư vấn', consent: true, consentVersion: BIO_INQUIRY_CONSENT_VERSION }),
     });
     expect(second.status).toBe(429);
 
@@ -266,7 +266,7 @@ suite('bio page inquiry form end-to-end (#6828)', () => {
     // Native HTML form POST (no JS) redirects 303 to /b/<slug>?inquiry=sent.
     const formBody = new URLSearchParams({
       name: 'Nguyễn Minh',
-      phone: '0912 345 678',
+      phone: '0000 000 104',
       message: 'Mình muốn đặt bó hoa hồng giao chiều nay <img src=x>',
       consent: 'on',
       consentVersion: BIO_INQUIRY_CONSENT_VERSION,
@@ -325,7 +325,20 @@ suite('bio page inquiry form end-to-end (#6828)', () => {
     expect(convRows.rows[0]?.status).toBe('new');
     expect(convRows.rows[0]?.tainted).toBe(true);
     expect(convRows.rows[0]?.body).toContain('Nguyễn Minh');
-    expect(convRows.rows[0]?.body).toContain('0912 345 678');
+    expect(convRows.rows[0]?.body).toContain('0000 000 104');
+
+    // Outbound platform reply is blocked (no external platform behind bio_inquiry) and bio_inquiry is excluded from default Social channel pickers.
+    const detail = await rt.query<ConversationDetail>('kernel.conversation.get', { conversationId: convId! }, { actor: asUser(o.owner), orgId: o.orgId });
+    expect(detail.reply.allowed).toBe(false);
+    expect(detail.reply.reason).toBe('not_supported');
+    await expect(
+      rt.execute('kernel.conversation.reply', { conversationId: convId!, text: 'Xin chào', basisSeq: detail.conversation.lastSeq }, { actor: asUser(o.owner), orgId: o.orgId }),
+    ).rejects.toMatchObject({ code: 'REPLY_NOT_SUPPORTED', status: 409 });
+
+    const defaultChannels = await rt.query<Array<{ provider: string }>>('kernel.channel.list', {}, { actor: asUser(o.owner), orgId: o.orgId });
+    expect(defaultChannels.some((ch) => ch.provider === 'bio_inquiry')).toBe(false);
+    const messagingChannels = await rt.query<Array<{ provider: string }>>('kernel.channel.list', { includeMessaging: true }, { actor: asUser(o.owner), orgId: o.orgId });
+    expect(messagingChannels.some((ch) => ch.provider === 'bio_inquiry')).toBe(true);
 
     // Dy wake feed picks up the new direct conversation as engage.conversation_new.
     const wakeRead = await rt.query<EngageWakeConversations>(

@@ -23060,6 +23060,7 @@ export const vi = {
     shuffledNone: 'Không có bài nào đổi chỗ được.',
     connectTitle: 'Kết nối kênh',
     providerSandbox: 'Kênh thử',
+    providerBioInquiry: 'Trang Bio',
     sandboxName: 'Tên kênh thử',
     sandboxPlaceholder: 'Trang thử nghiệm',
     sandboxHint: 'Kênh thử chạy ngay trên máy, không cần tài khoản nền tảng: dùng để thử soạn, duyệt và lên lịch.',
