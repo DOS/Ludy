@@ -16,6 +16,10 @@ import {
   PROJECTS_AUTOMATION_WAKE_TYPE,
   PROJECT_AUTOMATION_TASK_STATUSES,
   PROJECT_AUTOMATION_WAKE_EVENT,
+  PROPOSAL_DECIDED_EVENT,
+  PROPOSAL_DECIDED_WAKE_MAX_AGE_MS,
+  zProposalDecidedEvent,
+  type ProposalDecidedOutcome,
   PROJECT_TASK_PRIORITIES,
   mcpWakeUrlProblem,
   zMcpWakeGetInput,
@@ -480,6 +484,41 @@ export const mcpWakeProjectsTargets = defineCommand({
   },
 });
 
+// The grant to wake for a decided proposal (#6817): the event `kernel.proposal.decided` names one grant (the one that made the proposal), so the list is that grant alone; whether it stands, holds the Engage write scope and
+// has its wake-up on is decided by the database when the delivery is stored (`mcp_wake_enqueue`). An event older than 24 hours when it would be sent is dropped and audited by its id, as the minutes' is; the coworker reads the outcome
+// and the note through `ludy_my_proposals`, so nothing is lost. Never the person's note or the title: the event holds none.
+export interface McpWakeProposalDecidedTargets {
+  proposalId: string;
+  outcome: ProposalDecidedOutcome;
+  decidedOn: string;
+  grants: string[];
+  dropped: boolean;
+}
+
+export const mcpWakeProposalDecidedTargets = defineCommand({
+  name: 'kernel.mcp.wake.proposal_decided_targets',
+  input: zMcpWakeMinutesTargets,
+  risk: 'R1',
+  sideEffect: 'internal',
+  access: 'system',
+  handler: async (ctx, input): Promise<McpWakeProposalDecidedTargets | null> => {
+    if (ctx.actor.type !== 'system') throw new DomainError('FORBIDDEN', 403, 'Chỉ hệ thống mới tìm quyền kết nối cần báo thức về đề xuất đã xử lý');
+    const event = await ctx.trx
+      .selectFrom('ludy_kernel.outbox_event')
+      .select(['type', 'payload', 'created_at'])
+      .where('org_id', '=', ctx.orgId)
+      .where('id', '=', input.eventId)
+      .executeTakeFirst();
+    if (!event || event.type !== PROPOSAL_DECIDED_EVENT) return null;
+    const decided = zProposalDecidedEvent.parse(event.payload);
+    const stale = Date.parse(input.now) - event.created_at.getTime() > PROPOSAL_DECIDED_WAKE_MAX_AGE_MS;
+    // The deciding grant itself, never picked from a capped list of the org's grants: the database refuses the store (MCP_WAKE_GRANT) unless that grant stands and its wake-up is on, and the scope (MCP_WAKE_SCOPE).
+    const grants = stale ? [] : [decided.grantId];
+    ctx.audit({ eventId: input.eventId, dropped: stale, ...(stale ? { cause: 'stale' } : {}), grants: grants.length });
+    return { proposalId: decided.proposalId, outcome: decided.outcome, decidedOn: decided.decidedOn, grants, dropped: stale };
+  },
+});
+
 // Which of a line source's item keys are new for the grant (#3862): the keys are noted as seen by the event that carries them (kernel.mcp.wake.enqueue), so a failure between the two sends the event again.
 export const mcpWakeLineCheck = defineCommand({
   name: 'kernel.mcp.wake.line_check',
@@ -506,5 +545,5 @@ export const mcpWakeLinePlan = defineQuery({
   },
 });
 
-export const mcpWakeCommands = [mcpWakeSet, mcpWakeRotate, mcpWakeClear, mcpWakeTest, mcpWakeEnqueue, mcpWakeTouch, mcpWakeRecord, mcpWakeSignalsCheck, mcpWakeLineCheck, mcpWakeMinutesTargets, mcpWakeProjectsTargets];
+export const mcpWakeCommands = [mcpWakeSet, mcpWakeRotate, mcpWakeClear, mcpWakeTest, mcpWakeEnqueue, mcpWakeTouch, mcpWakeRecord, mcpWakeSignalsCheck, mcpWakeLineCheck, mcpWakeMinutesTargets, mcpWakeProjectsTargets, mcpWakeProposalDecidedTargets];
 export const mcpWakeQueries = [mcpWakeGet, mcpWakeDelivery, mcpWakeTarget, mcpWakeLinePlan];

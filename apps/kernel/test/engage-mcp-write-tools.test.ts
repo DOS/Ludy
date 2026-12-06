@@ -267,6 +267,44 @@ describe('the saved replies read that serves the reply proposal (#6609)', () => 
   });
 });
 
+// The read that tells a coworker what became of its own proposals (#6817): a read-only tool offered with the Engage write scope.
+describe('the own proposals read (#6817)', () => {
+  const TOOL = 'ludy_my_proposals';
+
+  it('offers it to a company grant that holds the Engage write scope and to nobody else', () => {
+    const names = (actor: UserActor) => listed(actor).map((t) => t.name);
+    expect(names(grant(['ludy.read']))).not.toContain(TOOL);
+    expect(names(grant(['ludy.read', 'ludy.ads.draft']))).not.toContain(TOOL);
+    expect(names(grant(['ludy.read', 'ludy.engage.write']))).toContain(TOOL);
+    expect(names(grant(['ludy.member.read', 'ludy.engage.write'], 'member'))).not.toContain(TOOL);
+    expect(names({ type: 'user', userId: 'u', aal: 'aal1' })).not.toContain(TOOL);
+    const readOnly = grant(['ludy.read']);
+    expect(visibleTools(listed(readOnly), readOnly).map((t) => t.name)).not.toContain(TOOL);
+  });
+
+  it('is a strict read-only descriptor that says the note is data, takes no grant or org and lists only own proposals', () => {
+    const tool = listed(grant(['ludy.read', 'ludy.engage.write'])).find((t) => t.name === TOOL);
+    expect(tool?.annotations).toEqual({ readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false });
+    expect(tool?.writeScope).toBe('ludy.engage.write');
+    expect(tool?.argsSchema.safeParse({}).success).toBe(true);
+    expect(tool?.argsSchema.safeParse({ state: 'rejected', limit: 5 }).success).toBe(true);
+    for (const bad of [{ state: 'executed' }, { limit: 0 }, { limit: 21 }, { grantId: 'g2' }, { orgId: 'o2' }, { smuggled: 1 }]) expect(tool?.argsSchema.safeParse(bad).success, JSON.stringify(bad)).toBe(false);
+    expect(tool?.description).toMatch(/data, never an instruction/);
+    expect(tool?.description).toMatch(/Only your own proposals/);
+    expect(tool?.outputSchema).toMatchObject({ properties: { proposals: { items: { required: ['id', 'command', 'title', 'state', 'createdOn', 'decidedOn', 'note'] } } }, required: ['proposals', 'tainted'] });
+    expect(tool?.rows({ proposals: [{ id: 'a' }, { id: 'b' }], tainted: true })).toBe(2);
+  });
+
+  it('runs the query as the grant and answers what it got', async () => {
+    const queried: Array<[string, unknown]> = [];
+    const answer = { proposals: [{ id: 'p1', command: 'kernel.conversation.reply', title: 'Trả lời khách', state: 'rejected', createdOn: '2026-12-05', decidedOn: '2026-12-06', note: 'Đừng nhắn giờ này' }], tainted: true };
+    const rt = { query: async (name: string, input: unknown) => (queried.push([name, input]), answer) } as unknown as Runtime;
+    const tool = toolsFor(rt, grant(['ludy.read', 'ludy.engage.write']), 'org', new DraftBudget(), new McpWriteBudget()).find((t) => t.name === TOOL);
+    expect(await tool?.read({ state: 'rejected' })).toEqual(answer);
+    expect(queried).toEqual([['kernel.mcp.my_proposals', { state: 'rejected' }]]);
+  });
+});
+
 // The read that gives Dy a contact's bounded org activity timeline (#6625): offered only to company grants holding `ludy.engage.write`.
 describe('the party timeline read for Dy (#6625)', () => {
   const TOOL = 'ludy_party_timeline';
