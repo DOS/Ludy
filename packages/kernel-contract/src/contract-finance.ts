@@ -12,6 +12,7 @@ import {
   zJournalEntry,
   zLocalDate,
   zVatPeriod,
+  zVatLedgerTie,
   zVatReport,
   zSalesNumberGaps,
   zInputVatCheckOutcome,
@@ -875,6 +876,8 @@ export const financeContractParts = {
   // when the voucher is not a báo Nợ of the org.
   vat: {
     period: oc.input(z.object({ period: zVatPeriod, legalEntityId: zId.optional() })).output(zVatReport),
+    // The working against the ledger's 133 and 3331 (#6766).
+    ledgerTie: oc.input(z.object({ period: zVatPeriod, legalEntityId: zId.optional() })).output(zVatLedgerTie),
     // explain (#3540; finance roles, read-only): the coworker's sentence naming each late sales invoice and its original period, from the working's own lists. AI off, spent or refused: `ai` says so
     // and the screen shows the template sentence built from the same lists. Nothing is declared or posted.
     explain: oc.input(zVatLateExplainAsk).output(zVatLateExplanation),

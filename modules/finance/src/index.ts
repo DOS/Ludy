@@ -18,7 +18,7 @@ import { prepareReversal, reverseEntry } from './reversal.ts';
 import { openingBalancePost, openingBalancePreview } from './opening-balance.ts';
 import { fileForExtraction, purchaseLookup } from './extract.ts';
 import { accountsList, documentGet, documentsList, journalExport, journalGet, journalList, purchaseVouchers, salesVouchers, vendorsList, voidedProposals } from './queries.ts';
-import { salesNumberGapsQuery, vatDeclarationQuery, vatExport, vatPaymentMark, vatPeriodQuery, vatReturnMark } from './vat.ts';
+import { salesNumberGapsQuery, vatDeclarationQuery, vatExport, vatLedgerTieQuery, vatPaymentMark, vatPeriodQuery, vatReturnMark } from './vat.ts';
 import { ledgerAccountQuery, ledgerBookQuery, ledgerExport, ledgerPeriodQuery } from './ledger-reports.ts';
 import { portalListImport, portalListReconcile, portalListRecord, portalListRemove, portalListSource } from './portal-list.ts';
 import { portalSyncCommands, portalSyncQueries } from './portal-sync.ts';
@@ -382,6 +382,7 @@ export const financeQueries = [
   purchaseVouchers,
   salesVouchers,
   vatPeriodQuery,
+  vatLedgerTieQuery,
   salesNumberGapsQuery,
   vatDeclarationQuery,
   ledgerPeriodQuery,

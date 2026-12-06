@@ -6380,6 +6380,9 @@ export function createRpcHandler(
       period: os.vat.period.handler(({ context, input }) =>
         inFinance(context, (orgId, actor) => runtime.query('finance.vat.period', input, { actor, orgId })),
       ),
+      ledgerTie: os.vat.ledgerTie.handler(({ context, input }) =>
+        inFinance(context, (orgId, actor) => runtime.query('finance.vat.ledger_tie', input, { actor, orgId })),
+      ),
       // The sentence is asked of the model outside any transaction, from the lists the working read in the member's own one (their legal entities only).
       explain: os.vat.explain.handler(({ context, input }) =>
         inFinance(context, async (orgId, actor) => {
