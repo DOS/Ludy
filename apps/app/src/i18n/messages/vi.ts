@@ -1218,9 +1218,18 @@ export const vi = {
         bookedHint: 'Từ đầu năm: ghi nợ {debit}, ghi có {credit}.',
         exempt: 'Miễn thuế',
         trueUps: 'Trong số ghi có, {amount} được gắn nhãn điều chỉnh thuế của năm trước và không tính là số đã trích của năm nay.',
+        revenueFiled: 'Doanh thu năm trước lấy theo tờ khai quyết toán bạn đã nhập: {revenue}.',
+        revenueScaled: 'Doanh nghiệp hoạt động {months} tháng của năm trước, nên doanh thu {revenue} được quy đổi thành 12 tháng: {scaled}.',
         revenueBase: 'Doanh thu quyết định thuế suất: doanh thu bán hàng {sold} trừ các khoản giảm trừ {deductions}, cộng doanh thu tài chính {financial} và thu nhập khác {other}, tổng cộng {total}.',
       },
+      basisFirst: {
+        exempt: 'Đây là kỳ đầu của doanh nghiệp và bạn dự kiến doanh thu {revenue}, không quá 1 tỷ đồng nên không ước tính thuế thu nhập doanh nghiệp (miễn thuế từ kỳ tính thuế năm 2026).',
+        reduced_15: 'Đây là kỳ đầu của doanh nghiệp và bạn dự kiến doanh thu {revenue}, không quá 3 tỷ đồng nên dùng thuế suất 15%.',
+        reduced_17: 'Đây là kỳ đầu của doanh nghiệp và bạn dự kiến doanh thu {revenue}, từ trên 3 tỷ đến không quá 50 tỷ đồng nên dùng thuế suất 17%.',
+        standard_over_ceiling: 'Đây là kỳ đầu của doanh nghiệp và bạn dự kiến doanh thu {revenue}, trên 50 tỷ đồng nên dùng thuế suất chung 20%.',
+      },
       basis: {
+        standard_related_company: 'Bạn đã khai doanh nghiệp này là công ty liên kết của một doanh nghiệp không đủ điều kiện hưởng thuế suất thấp, nên dùng thuế suất chung 20% và không được miễn thuế.',
         exempt: 'Doanh thu năm trước là {revenue}, không quá 1 tỷ đồng nên không ước tính thuế thu nhập doanh nghiệp (miễn thuế từ kỳ tính thuế năm 2026).',
         reduced_15: 'Doanh thu năm trước là {revenue}, không quá 3 tỷ đồng nên dùng thuế suất 15%.',
         reduced_17: 'Doanh thu năm trước là {revenue}, từ trên 3 tỷ đến không quá 50 tỷ đồng nên dùng thuế suất 17%.',
@@ -24358,6 +24367,7 @@ export const vi = {
       CIT_YEAR_NOT_ENDED: 'Năm này chưa kết thúc nên chưa đề xuất được bút toán thuế thu nhập doanh nghiệp của cả năm.',
       CIT_YEAR_CLOSED: 'Năm này đã kết chuyển về tài khoản 911, nên bút toán thuế thu nhập doanh nghiệp lập bây giờ sẽ không được kết chuyển theo. Hãy đảo bút toán kết chuyển, ghi bút toán thuế rồi kết chuyển lại.',
       CIT_NOTHING_TO_BOOK: 'Năm này không còn khoản thuế thu nhập doanh nghiệp nào cần ghi: số ước tính không vượt quá số đã ghi có trên tài khoản 3334.',
+      CIT_FOUNDED_FUTURE: 'Ngày thành lập không được ở tương lai.',
       CIT_ENTRY_STANDS: 'Năm này đã có bút toán thuế thu nhập doanh nghiệp chưa đảo. Hãy đảo bút toán đó trước khi đề xuất bút toán mới.',
       CIT_PROPOSAL_PENDING: 'Đã có đề xuất bút toán thuế thu nhập doanh nghiệp của năm này đang chờ duyệt. Hãy duyệt hoặc từ chối đề xuất đó trước.',
       CIT_TRUE_UP_YEAR: 'Bút toán điều chỉnh thuế thu nhập doanh nghiệp của một năm phải ghi vào năm sau năm đó. Thuế của chính năm đó nằm trong bút toán cuối năm.',
@@ -25824,6 +25834,9 @@ export const vi = {
       quarter_summary: 'Xem số liệu của một quý đã qua: doanh thu, chi phí, lợi nhuận, tiền, công nợ, thuế và kho',
       cit: {
         estimate: 'Xem ước tính thuế thu nhập doanh nghiệp của một quý: lợi nhuận trước thuế, thuế suất đã dùng và số đã ghi trên tài khoản 3334',
+        year_input: {
+          set: 'Nhập thông tin của một năm thuế để ước tính thuế TNDN: ngày thành lập, doanh thu theo tờ khai, doanh thu dự kiến, công ty liên kết',
+        },
       },
       today: 'Xem việc kế toán cần bạn hôm nay',
       month_close: 'Xem những việc còn mở khi chốt sổ tháng',

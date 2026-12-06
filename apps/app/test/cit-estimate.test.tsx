@@ -24,12 +24,13 @@ const DATA: FinanceCitEstimate = {
   empty: false,
   profitYtd: '500000000',
   profitQuarter: '-120000000',
-  rate: { percent: '17', basis: 'reduced_17', priorYearRevenue: '8000000000', priorYearParts: { sales: '8000000000', deductions: '0', financial: '0', other: '0' }, source: 'Luật 67/2025/QH15 Điều 10 khoản 3' },
+  rate: { percent: '17', basis: 'reduced_17', priorYearRevenue: '8000000000', revenueSource: 'books', scaledMonths: null, unscaledRevenue: null, priorYearParts: { sales: '8000000000', deductions: '0', financial: '0', other: '0' }, source: 'Luật 67/2025/QH15 Điều 10 khoản 3' },
   estimateYtd: '85000000',
   estimateQuarter: '-20400000',
   booked: { debit: '10000000', credit: '60000000', balance: '50000000', priorYearTrueUps: '0' },
   toBook: '25000000',
   notCounted: ['non_deductible', 'incentives', 'loss_carry_forward', 'related_party', 'excluded_income'],
+  inputs: { thisYear: { foundedOn: null, filedRevenue: null, expectedRevenue: null, relatedCompany: false }, priorYear: { foundedOn: null, filedRevenue: null, expectedRevenue: null, relatedCompany: false } },
 };
 
 const render = (locale: 'vi' | 'en', data: FinanceCitEstimate, note: string | null = null) =>
@@ -80,13 +81,13 @@ describe('the worksheet', () => {
   });
 
   it('says why the standard rate was used when the prior year is not known (vi and en)', () => {
-    const unknown: FinanceCitEstimate = { ...DATA, rate: { percent: '20', basis: 'standard_unknown_revenue', priorYearRevenue: null, priorYearParts: null, source: 'Luật 67/2025/QH15 Điều 10 khoản 1' } };
+    const unknown: FinanceCitEstimate = { ...DATA, rate: { percent: '20', basis: 'standard_unknown_revenue', priorYearRevenue: null, revenueSource: null, scaledMonths: null, unscaledRevenue: null, priorYearParts: null, source: 'Luật 67/2025/QH15 Điều 10 khoản 1' } };
     expect(render('vi', unknown)).toContain('chưa biết doanh thu năm trước');
     expect(render('vi', unknown)).toContain('20%');
     expect(render('en', unknown)).toContain('does not know the revenue of the prior year');
-    const over: FinanceCitEstimate = { ...unknown, rate: { percent: '20', basis: 'standard_over_ceiling', priorYearRevenue: '60000000000', priorYearParts: null, source: 'Luật 67/2025/QH15 Điều 10 khoản 1' } };
+    const over: FinanceCitEstimate = { ...unknown, rate: { percent: '20', basis: 'standard_over_ceiling', priorYearRevenue: '60000000000', revenueSource: 'books', scaledMonths: null, unscaledRevenue: null, priorYearParts: null, source: 'Luật 67/2025/QH15 Điều 10 khoản 1' } };
     expect(render('vi', over)).toContain('trên 50 tỷ đồng nên dùng thuế suất chung 20%');
-    const low: FinanceCitEstimate = { ...DATA, rate: { percent: '15', basis: 'reduced_15', priorYearRevenue: '2000000000', priorYearParts: null, source: 'Luật 67/2025/QH15 Điều 10 khoản 2' } };
+    const low: FinanceCitEstimate = { ...DATA, rate: { percent: '15', basis: 'reduced_15', priorYearRevenue: '2000000000', revenueSource: 'books', scaledMonths: null, unscaledRevenue: null, priorYearParts: null, source: 'Luật 67/2025/QH15 Điều 10 khoản 2' } };
     expect(render('en', low)).toContain('no more than 3 billion dong, so the 15% rate is used');
   });
 
@@ -95,7 +96,7 @@ describe('the worksheet', () => {
       ...DATA,
       estimateYtd: '0',
       estimateQuarter: '0',
-      rate: { percent: '0', basis: 'exempt', priorYearRevenue: '900000000', priorYearParts: null, source: 'Nghị định 320/2025/NĐ-CP Điều 4 khoản 15.3 (thêm bởi Nghị định 141/2026/NĐ-CP Điều 2)' },
+      rate: { percent: '0', basis: 'exempt', priorYearRevenue: '900000000', revenueSource: 'books', scaledMonths: null, unscaledRevenue: null, priorYearParts: null, source: 'Nghị định 320/2025/NĐ-CP Điều 4 khoản 15.3 (thêm bởi Nghị định 141/2026/NĐ-CP Điều 2)' },
     };
     const vi = render('vi', exempt);
     expect(vi).toContain('Miễn thuế');
@@ -108,7 +109,7 @@ describe('the worksheet', () => {
   it('shows the parts of the prior-year revenue and the prior-year true-ups when there are any, and the 80% rule with its citation', () => {
     const parts: FinanceCitEstimate = {
       ...DATA,
-      rate: { ...DATA.rate, priorYearRevenue: '8250000000', priorYearParts: { sales: '8500000000', deductions: '400000000', financial: '100000000', other: '50000000' } },
+      rate: { ...DATA.rate, priorYearRevenue: '8250000000', revenueSource: 'books', priorYearParts: { sales: '8500000000', deductions: '400000000', financial: '100000000', other: '50000000' } },
       booked: { ...DATA.booked, priorYearTrueUps: '5000000' },
     };
     const html = render('vi', parts);
