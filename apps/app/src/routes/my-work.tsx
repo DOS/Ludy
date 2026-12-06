@@ -20,11 +20,8 @@ import {
   addTodoLocalDays,
   nextMondayFrom,
   nextTodoOccurrenceDate,
-  normalizeTodoRecurrence,
   zonedDate,
   type MyWorkTask,
-  type NoteLinkTargetInput,
-  type Todo,
   type TodoCompleteResult,
   type TodoListColor,
   type TodoListSectionInput,
@@ -35,14 +32,12 @@ import {
   type TodoRecurrence,
   type TodoRecurrenceFreq,
   type TodoSourceNote,
-  type TodoStep,
   type TodoSummary,
 } from '@ludy/kernel-contract';
 import { Alert, AlertDescription } from '@ludy/ui/components/alert';
 import { Badge } from '@ludy/ui/components/badge';
 import { Button } from '@ludy/ui/components/button';
 import { Card } from '@ludy/ui/components/card';
-import { Checkbox } from '@ludy/ui/components/checkbox';
 import { Dialog, DialogClose, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@ludy/ui/components/dialog';
 import { Input } from '@ludy/ui/components/input';
 import { Label } from '@ludy/ui/components/label';
@@ -51,19 +46,18 @@ import { Popover, PopoverContent, PopoverTrigger } from '@ludy/ui/components/pop
 import { ProjectIcon } from '@ludy/ui/components/project-icon';
 import { RepeatIcon } from '@ludy/ui/components/repeat-icon';
 import { Tabs, TabsList, TabsTrigger } from '@ludy/ui/components/tabs';
-import { Textarea } from '@ludy/ui/components/textarea';
 import { cn } from '@ludy/ui/lib/utils';
 import { DateInput } from '../components/date-input.tsx';
 import { meetingsInstalled } from '../components/linked-meetings.tsx';
 import { MyWorkDayStrip } from '../components/my-work-day-strip.tsx';
+import { MyWorkSplitCalendarRail } from '../components/my-work-split-calendar-rail.tsx';
 import { MyWorkVyPlannerPanel, MyWorkVyPlannerTrigger } from '../components/my-work-vy-planner.tsx';
 import { NoteImportDialog } from '../components/note-import-dialog.tsx';
-import { NoteLinks, RecordLinkAdder } from '../components/note-links.tsx';
 import { TimeInput } from '../components/time-input.tsx';
+import { TodoDetailModal } from '../components/todo-detail-modal.tsx';
 import { TodoFeedDialog } from '../components/todo-feed-dialog.tsx';
 import { TodoPriorityCheckbox } from '../components/todo-priority-checkbox.tsx';
 import { Empty, ErrorText, ListSkeleton } from '../components/ui.tsx';
-import { refreshProjectQueries } from '../components/project-task-dialog.tsx';
 import { TaskChecklistBadge } from '../components/task-checklist.tsx';
 import { TodoQuickAddBar } from '../components/todo-quick-add.tsx';
 import { useFormat } from '../i18n/provider.tsx';
@@ -81,14 +75,12 @@ import {
   groupTodos,
   groupTodosBySection,
   groupUpcomingAgenda,
-  handOverDescription,
   localDueDayOfTask,
   mergeMyWorkCalendarItems,
   moveTarget,
   myWorkProjects,
   myWorkShortcut,
   stepSelection,
-  todoRecurrenceEqual,
   todoRecurrencePreset,
   type MyWorkAction,
   type MyWorkCalendarItem,
@@ -107,7 +99,7 @@ import {
   useMyWorkSplitCalendar,
   type MyWorkNavSelection,
 } from '../lib/my-work-prefs.ts';
-import { parseTags, tagCounts } from '../lib/notes.ts';
+import { tagCounts } from '../lib/notes.ts';
 import { projectsInstalled } from '../lib/projects.ts';
 import { useRootAssigneeLabel } from '../lib/root-assignee.ts';
 import { useScreenTitle } from '../lib/screen-title.ts';
@@ -503,126 +495,6 @@ export function TodoSourceDetail({ sourceNote, slug }: { sourceNote: TodoSourceN
   );
 }
 
-// Hands a to-do over to a position as a team task (#1674). The dialog shows the title and description the team will
-// read, proposed from the to-do and editable; nothing goes to the task but what the member confirms here. It hands over
-// the to-do as saved, so it waits while the editor holds unsaved changes (`disabled`), and it says when the task is due.
-function HandOverDialog({ todo, disabled, onDone }: { todo: Todo; disabled: boolean; onDone: () => void }) {
-  const t = useTranslations('myWork');
-  const common = useTranslations('common');
-  const f = useFormat();
-  const hasProjects = projectsInstalled();
-  const chart = useQuery(orpc.chart.get.queryOptions());
-  const positions = (chart.data?.positions ?? []).filter((p) => p.status !== 'archived');
-  const [open, setOpen] = useState(false);
-  const [positionId, setPositionId] = useState('');
-  const [projectId, setProjectId] = useState('');
-  const projects = useQuery({
-    ...orpc.projects.list.queryOptions({ input: {} }),
-    enabled: open && hasProjects,
-    retry: (count, error) => !isModuleOff(error) && count < 1,
-  });
-  const projectsActive = hasProjects && !isModuleOff(projects.error);
-  const activeProjects = (projects.data?.projects ?? []).filter((p) => p.status !== 'archived');
-  const [title, setTitle] = useState(todo.title);
-  const [description, setDescription] = useState(() => handOverDescription(todo));
-  const handOver = useMutation({
-    mutationFn: (v: { positionId: string; projectId: string; title: string; description: string }) =>
-      client.notes.todos.handOver({
-        todoId: todo.id,
-        revision: todo.revision,
-        positionId: v.positionId,
-        ...(v.projectId ? { projectId: v.projectId } : {}),
-        title: v.title.trim(),
-        description: v.description,
-      }),
-    onSuccess: () => {
-      refresh();
-      void queryClient.invalidateQueries({ queryKey: orpc.tasks.key() });
-      if (hasProjects) void refreshProjectQueries();
-      setOpen(false);
-      onDone();
-    },
-  });
-  const resetForm = () => {
-    setPositionId('');
-    setProjectId('');
-    setTitle(todo.title);
-    setDescription(handOverDescription(todo));
-    handOver.reset();
-  };
-  const onOpenChange = (nextOpen: boolean) => {
-    setOpen(nextOpen);
-    if (nextOpen) resetForm();
-    else handOver.reset();
-  };
-  // The dialog renders in a portal but sits inside the editor's form in React's tree, so its submit stops here and
-  // never saves the editor (the editor ignores keys from outside its own form).
-  const submit = (event: FormEvent) => {
-    event.preventDefault();
-    event.stopPropagation();
-    if (positionId && title.trim() && !handOver.isPending) handOver.mutate({ positionId, projectId, title, description });
-  };
-  return (
-    <Dialog open={open} onOpenChange={onOpenChange}>
-      <Button type="button" variant="outline" disabled={disabled} title={disabled ? t('handOverSaveFirst') : undefined} onClick={() => onOpenChange(true)} data-testid="todo-hand-over">
-        {t('handOver')}
-      </Button>
-      <DialogContent closeLabel={common('close')} className="sm:max-w-lg">
-        <form onSubmit={submit} className="grid gap-4">
-          <DialogHeader>
-            <DialogTitle>{t('handOverTitle')}</DialogTitle>
-            <DialogDescription>{t('handOverHint')}</DialogDescription>
-          </DialogHeader>
-          <label className="block text-xs">
-            <span className="text-subtle-foreground">{t('handOverPosition')}</span>
-            <NativeSelect required className="mt-1 w-full" value={positionId} onChange={(e) => setPositionId(e.target.value)} data-testid="hand-over-position">
-              <NativeSelectOption value="">{t('handOverPick')}</NativeSelectOption>
-              {positions.map((p) => (
-                <NativeSelectOption key={p.id} value={p.id}>
-                  {p.holder?.type === 'agent' ? t('handOverAgentHeld', { position: p.title }) : p.title}
-                </NativeSelectOption>
-              ))}
-            </NativeSelect>
-          </label>
-          {projectsActive && (
-            <label className="block text-xs">
-              <span className="text-subtle-foreground">{t('handOverProject')}</span>
-              <NativeSelect className="mt-1 w-full" value={projectId} onChange={(e) => setProjectId(e.target.value)} data-testid="hand-over-project">
-                <NativeSelectOption value="">{t('handOverNoProject')}</NativeSelectOption>
-                {activeProjects.map((p) => (
-                  <NativeSelectOption key={p.id} value={p.id}>
-                    {p.name}
-                  </NativeSelectOption>
-                ))}
-              </NativeSelect>
-            </label>
-          )}
-          <label className="block text-xs">
-            <span className="text-subtle-foreground">{t('handOverTaskTitle')}</span>
-            <Input required maxLength={300} value={title} onChange={(e) => setTitle(e.target.value)} className="mt-1" />
-          </label>
-          <label className="block text-xs">
-            <span className="text-subtle-foreground">{t('handOverDescription')}</span>
-            <Textarea rows={6} maxLength={10000} value={description} onChange={(e) => setDescription(e.target.value)} className="mt-1" />
-          </label>
-          <p className="text-xs text-subtle-foreground" data-testid="hand-over-due">
-            {todo.dueOn === null ? t('handOverNoDue') : t('handOverDue', { due: todo.dueTime ? t('dueAt', { day: f.date(todo.dueOn), time: todo.dueTime }) : f.date(todo.dueOn) })}
-          </p>
-          {chart.data && positions.length === 0 && <p className="text-xs text-subtle-foreground">{t('handOverNoPositions')}</p>}
-          {projectsActive && projects.error && <ErrorText>{errorMessage(projects.error)}</ErrorText>}
-          {handOver.error && <ErrorText>{errorMessage(handOver.error)}</ErrorText>}
-          <DialogFooter>
-            <DialogClose render={<Button type="button" variant="outline" />}>{common('cancel')}</DialogClose>
-            <Button loading={handOver.isPending} type="submit" disabled={!positionId || !title.trim() || handOver.isPending}>
-              {t('handOverConfirm')}
-            </Button>
-          </DialogFooter>
-        </form>
-      </DialogContent>
-    </Dialog>
-  );
-}
-
 function positionTitle(chart: Chart | undefined, id: string | null, root: string, unknown: string): string {
   if (id === null) return root;
   return chart?.positions.find((p) => p.id === id)?.title ?? unknown;
@@ -738,401 +610,6 @@ function TaskTableRow({ task, slug, chart, projectsActive }: { task: MyWorkTask;
       </div>
     </div>
   );
-}
-
-// The editor of one to-do: title, details, checklist steps, the due day and time and whether to be reminded (#1675),
-// saved against its revision. The reminder is on unless the member turned it off: a to-do with a due day and no
-// reminder had it turned off (or its time had passed when it was written). Untouched, the box sends nothing and the
-// server keeps the reminder, moving an automatic one with the due day; a time picked elsewhere stays.
-function TodoEditor({ todo, lists, onClose }: { todo: Todo; lists: readonly TodoListSummary[]; onClose: () => void }) {
-  const { slug } = useParams({ strict: false }) as { slug: string };
-  const t = useTranslations('myWork');
-  const common = useTranslations('common');
-  const f = useFormat();
-  const [title, setTitle] = useState(todo.title);
-  const [details, setDetails] = useState(todo.details);
-  const [steps, setSteps] = useState<TodoStep[]>(todo.checklist);
-  const [newStep, setNewStep] = useState('');
-  const [priority, setPriority] = useState<TodoPriority>(todo.priority);
-  const [tagsInput, setTagsInput] = useState(todo.tags.join(', '));
-  const [listId, setListId] = useState<string>(todo.listId ?? '');
-  const [sectionId, setSectionId] = useState<string>(todo.sectionId ?? '');
-  const [dueOn, setDueOn] = useState(todo.dueOn ?? '');
-  const [dueTime, setDueTime] = useState(todo.dueTime ?? '');
-  const [deadlineDate, setDeadlineDate] = useState(todo.deadlineDate ?? '');
-  const [recurrence, setRecurrence] = useState<TodoRecurrence | null>(todo.recurrence);
-  const [remind, setRemind] = useState(todo.remindAt !== null || todo.dueOn === null);
-  const [remindTouched, setRemindTouched] = useState(false);
-  const titleRef = useRef<HTMLInputElement>(null);
-  useEffect(() => titleRef.current?.focus(), []);
-  const selectedList = lists.find((l) => l.id === listId);
-  const availableSections = selectedList?.sections ?? [];
-  const parsedTags = parseTags(
-    tagsInput
-      .split(',')
-      .map((tag) => tag.trim().replace(/^#+/, ''))
-      .join(','),
-  );
-  // A change not saved yet: the hand-over waits for it, so it never hands over a to-do other than the one shown.
-  const dirty =
-    title !== todo.title ||
-    details !== todo.details ||
-    JSON.stringify(steps) !== JSON.stringify(todo.checklist) ||
-    priority !== todo.priority ||
-    JSON.stringify(parsedTags) !== JSON.stringify(todo.tags) ||
-    (listId || null) !== todo.listId ||
-    (sectionId || null) !== todo.sectionId ||
-    dueOn !== (todo.dueOn ?? '') ||
-    dueTime !== (todo.dueTime ?? '') ||
-    deadlineDate !== (todo.deadlineDate ?? '') ||
-    !todoRecurrenceEqual(recurrence, todo.recurrence) ||
-    remind !== (todo.remindAt !== null || todo.dueOn === null) ||
-    newStep.trim() !== '';
-  // The values of one save are its variables, so an edit made while it runs does not change what it sends.
-  const save = useMutation({
-    mutationFn: (v: {
-      title: string;
-      details: string;
-      steps: TodoStep[];
-      priority: TodoPriority;
-      tags: string[];
-      listId: string | null;
-      sectionId: string | null;
-      dueOn: string;
-      dueTime: string;
-      deadlineDate: string;
-      recurrence: TodoRecurrence | null;
-      remind: boolean;
-      remindTouched: boolean;
-    }) =>
-      client.notes.todos.update({
-        todoId: todo.id,
-        revision: todo.revision,
-        title: v.title.trim(),
-        details: v.details,
-        checklist: v.steps,
-        priority: v.priority,
-        tags: v.tags,
-        listId: v.listId,
-        sectionId: v.listId === null ? null : v.sectionId,
-        dueOn: v.dueOn || null,
-        dueTime: v.dueOn && v.dueTime ? v.dueTime : null,
-        deadlineDate: v.deadlineDate || null,
-        // A due day is read in the zone the to-do was written in, unless it gets a new day here.
-        timeZone: v.dueOn && v.dueOn !== todo.dueOn ? browserTimeZone() : todo.timeZone,
-        ...(v.remindTouched ? { reminder: v.remind ? ('auto' as const) : ('off' as const) } : {}),
-        ...(todoRecurrenceEqual(v.recurrence, todo.recurrence) ? {} : { recurrence: v.recurrence ? normalizeTodoRecurrence(v.recurrence) : null }),
-      }),
-    onSuccess: () => {
-      refresh();
-      onClose();
-    },
-  });
-  const completeStop = useMutation({
-    mutationFn: () => client.notes.todos.complete({ todoId: todo.id, stopSeries: true }),
-    onSuccess: (done) => {
-      refresh();
-      onClose();
-      toastWithUndo(
-        t('completedToast', { title: todo.title }),
-        t('undoneToast', { title: todo.title }),
-        () =>
-          clientForOrg(slug).notes.todos.reopen({
-            todoId: todo.id,
-            expectedRevision: done.revision,
-            ...(done.stoppedRecurrence ? { restoreRecurrence: done.stoppedRecurrence } : {}),
-            ...(done.stoppedSiblings && done.stoppedSiblings.length > 0 ? { restoreSiblings: done.stoppedSiblings } : {}),
-          }),
-        { undo: common('undo'), failed: (reason) => common('undoFailed', { reason }) },
-      );
-    },
-  });
-  const remove = useMutation({
-    mutationFn: () => client.notes.todos.delete({ todoId: todo.id }),
-    onSuccess: () => {
-      refresh();
-      onClose();
-      toastWithUndo(t('deletedToast', { title: todo.title }), t('undoneToast', { title: todo.title }), () => clientForOrg(slug).notes.todos.restore({ todoId: todo.id }), {
-        undo: common('undo'),
-        failed: (reason) => common('undoFailed', { reason }),
-      });
-    },
-  });
-  const linkAdd = useMutation({
-    mutationFn: (target: NoteLinkTargetInput) => client.notes.todos.linkAdd({ todoId: todo.id, ...target }),
-    onSuccess: () => {
-      refresh();
-      void queryClient.invalidateQueries({ queryKey: orpc.notes.panel.key() });
-    },
-  });
-  const linkRemove = useMutation({
-    mutationFn: (linkId: string) => client.notes.todos.linkRemove({ linkId }),
-    onSuccess: () => {
-      refresh();
-      void queryClient.invalidateQueries({ queryKey: orpc.notes.panel.key() });
-    },
-  });
-  const addStep = () => {
-    const text = newStep.trim();
-    if (!text || steps.length >= 50) return;
-    setSteps([...steps, { text, done: false }]);
-    setNewStep('');
-  };
-  const submit = (event: FormEvent) => {
-    event.preventDefault();
-    if (title.trim()) {
-      save.mutate({
-        title,
-        details,
-        steps,
-        priority,
-        tags: parsedTags,
-        listId: listId || null,
-        sectionId: sectionId || null,
-        dueOn,
-        dueTime,
-        deadlineDate,
-        recurrence,
-        remind,
-        remindTouched,
-      });
-    }
-  };
-  return (
-    <div className="mt-2 border-t pt-3" data-testid="todo-editor">
-      {todo.tainted && (
-        <div className="mb-2 flex items-center gap-2">
-          <Badge variant="proposal" title={t('taintedTodoHint')} data-testid="todo-editor-tainted-badge">
-            {t('proposalMark')}
-          </Badge>
-        </div>
-      )}
-      <form onSubmit={submit} className="space-y-3" onKeyDown={(e) => e.key === 'Escape' && e.currentTarget.contains(e.target as Node) && onClose()}>
-        <label className="block text-xs">
-          <span className="text-subtle-foreground">{t('fieldTitle')}</span>
-          <Input ref={titleRef} required maxLength={300} value={title} onChange={(e) => setTitle(e.target.value)} className="mt-1" />
-        </label>
-        <label className="block text-xs">
-          <span className="text-subtle-foreground">{t('fieldDetails')}</span>
-          <Textarea rows={3} maxLength={10000} value={details} onChange={(e) => setDetails(e.target.value)} className="mt-1" />
-        </label>
-        <fieldset className="space-y-2">
-          <legend className="text-xs text-subtle-foreground">{t('checklist')}</legend>
-          <ul className="space-y-1">
-            {steps.map((step, i) => (
-              <li key={i} className="flex items-center gap-2" data-testid="todo-step">
-                <Checkbox
-                  checked={step.done}
-                  aria-label={t('stepDone', { step: step.text })}
-                  onCheckedChange={(checked) => setSteps(steps.map((s, j) => (j === i ? { ...s, done: checked === true } : s)))}
-                />
-                <Input
-                  aria-label={t('stepText', { n: String(i + 1) })}
-                  maxLength={300}
-                  value={step.text}
-                  onChange={(e) => setSteps(steps.map((s, j) => (j === i ? { ...s, text: e.target.value } : s)))}
-                  className={cn('h-8', step.done && 'text-subtle-foreground line-through')}
-                />
-                <Button type="button" variant="ghost" size="sm" onClick={() => setSteps(steps.filter((_, j) => j !== i))}>
-                  {t('removeStep')}
-                </Button>
-              </li>
-            ))}
-          </ul>
-          <div className="flex gap-2">
-            <Input
-              aria-label={t('newStep')}
-              placeholder={t('newStep')}
-              maxLength={300}
-              value={newStep}
-              onChange={(e) => setNewStep(e.target.value)}
-              onKeyDown={(e) => {
-                if (e.key === 'Enter') {
-                  e.preventDefault();
-                  addStep();
-                }
-              }}
-              className="h-8"
-            />
-            <Button type="button" variant="outline" size="sm" onClick={addStep} disabled={!newStep.trim() || steps.length >= 50}>
-              {t('addStep')}
-            </Button>
-          </div>
-        </fieldset>
-        <div className="grid gap-3 sm:grid-cols-2">
-          <label className="block text-xs">
-            <span className="text-subtle-foreground">{t('fieldPriority')}</span>
-            <NativeSelect
-              data-testid="todo-editor-priority"
-              aria-label={t('fieldPriority')}
-              value={String(priority)}
-              onChange={(e) => setPriority(Number(e.target.value) as TodoPriority)}
-              className="mt-1 h-9 w-full text-xs sm:h-8"
-            >
-              {TODO_PRIORITIES.map((p) => (
-                <NativeSelectOption key={p} value={String(p)}>
-                  {t(`priorities.p${p}`)}
-                </NativeSelectOption>
-              ))}
-            </NativeSelect>
-          </label>
-          <label className="block text-xs">
-            <span className="text-subtle-foreground">{t('fieldTags')}</span>
-            <Input
-              data-testid="todo-editor-tags"
-              aria-label={t('fieldTags')}
-              placeholder={t('tagsPlaceholder')}
-              value={tagsInput}
-              onChange={(e) => setTagsInput(e.target.value)}
-              className="mt-1 h-9 text-xs sm:h-8"
-            />
-          </label>
-        </div>
-        {parsedTags.length > 0 && (
-          <div className="flex flex-wrap gap-1">
-            {parsedTags.map((tag) => (
-              <Badge key={tag} variant="outline" className="text-xs font-normal">
-                #{tag}
-              </Badge>
-            ))}
-          </div>
-        )}
-        <div className="grid gap-3 sm:grid-cols-2">
-          <label className="block text-xs">
-            <span className="text-subtle-foreground">{t('fieldList')}</span>
-            <NativeSelect
-              data-testid="todo-editor-list"
-              aria-label={t('fieldList')}
-              value={listId}
-              onChange={(e) => {
-                const nextId = e.target.value;
-                setListId(nextId);
-                const nextList = lists.find((l) => l.id === nextId);
-                if (!nextList || !nextList.sections.some((s) => s.id === sectionId)) {
-                  setSectionId('');
-                }
-              }}
-              className="mt-1 h-9 w-full text-xs sm:h-8"
-            >
-              <NativeSelectOption value="">{t('listInbox')}</NativeSelectOption>
-              {lists.map((l) => (
-                <NativeSelectOption key={l.id} value={l.id}>
-                  {l.name}
-                </NativeSelectOption>
-              ))}
-            </NativeSelect>
-          </label>
-          {listId && availableSections.length > 0 && (
-            <label className="block text-xs">
-              <span className="text-subtle-foreground">{t('fieldSection')}</span>
-              <NativeSelect
-                data-testid="todo-editor-section"
-                aria-label={t('fieldSection')}
-                value={sectionId}
-                onChange={(e) => setSectionId(e.target.value)}
-                className="mt-1 h-9 w-full text-xs sm:h-8"
-              >
-                <NativeSelectOption value="">{t('noSection')}</NativeSelectOption>
-                {availableSections.map((s) => (
-                  <NativeSelectOption key={s.id} value={s.id}>
-                    {s.name}
-                  </NativeSelectOption>
-                ))}
-              </NativeSelect>
-            </label>
-          )}
-        </div>
-        <div className="grid gap-3 sm:grid-cols-3">
-          <label className="block text-xs">
-            <span className="text-subtle-foreground">{t('fieldDueOn')}</span>
-            <DateInput value={dueOn} onChange={setDueOn} className="mt-1" aria-label={t('fieldDueOn')} />
-          </label>
-          <label className="block text-xs">
-            <span className="text-subtle-foreground">{t('fieldDueTime')}</span>
-            <TimeInput value={dueTime} onChange={setDueTime} disabled={!dueOn} className="mt-1" aria-label={t('fieldDueTime')} />
-          </label>
-          <label className="block text-xs" data-testid="todo-editor-deadline">
-            <span className="text-subtle-foreground">{t('fieldDeadline')}</span>
-            <DateInput value={deadlineDate} onChange={setDeadlineDate} className="mt-1" aria-label={t('fieldDeadline')} />
-          </label>
-        </div>
-        <TodoRecurrenceField value={recurrence} onChange={setRecurrence} />
-        <label className="flex items-start gap-2 text-xs">
-          <Checkbox
-            checked={remind && (dueOn !== '' || todo.remindAt !== null)}
-            disabled={!dueOn && todo.remindAt === null}
-            onCheckedChange={(checked) => {
-              setRemind(checked === true);
-              setRemindTouched(true);
-            }}
-            className="mt-0.5"
-            data-testid="todo-remind"
-          />
-          <span>
-            <span className="block text-foreground">{t('fieldRemind')}</span>
-            <span className="block text-subtle-foreground">
-              {todo.remindAt && Date.parse(todo.remindAt) > Date.now() && remind && !remindTouched && dueOn === (todo.dueOn ?? '') && dueTime === (todo.dueTime ?? '')
-                ? t('remindAt', { time: f.dateTime(todo.remindAt) })
-                : t('remindHint')}
-            </span>
-          </span>
-        </label>
-        <TodoSourceDetail sourceNote={todo.sourceNote} slug={slug} />
-        <NoteLinks
-          links={todo.links}
-          slug={slug}
-          onRemove={todo.deletedAt === null ? (linkId) => linkRemove.mutate(linkId) : undefined}
-          removingId={linkRemove.isPending ? linkRemove.variables : undefined}
-        />
-        {linkRemove.error && <ErrorText>{errorMessage(linkRemove.error)}</ErrorText>}
-        {todo.deletedAt === null && (
-          <RecordLinkAdder
-            existingLinks={todo.links}
-            onAdd={(target) => linkAdd.mutateAsync(target)}
-            adding={linkAdd.isPending}
-            error={linkAdd.error}
-            onClearError={() => linkAdd.reset()}
-          />
-        )}
-        <div className="flex flex-wrap items-center gap-2">
-          <Button loading={save.isPending} type="submit" disabled={save.isPending || !title.trim()}>
-            {t('save')}
-          </Button>
-          <Button type="button" variant="outline" onClick={onClose}>
-            {t('cancel')}
-          </Button>
-          {todo.status === 'open' && todo.deletedAt === null && todo.recurrence !== null && (
-            <Button
-              type="button"
-              variant="outline"
-              loading={completeStop.isPending}
-              disabled={completeStop.isPending || dirty}
-              onClick={() => completeStop.mutate()}
-              data-testid="todo-complete-stop-series"
-            >
-              {t('recurrence.stopSeries')}
-            </Button>
-          )}
-          {todo.status === 'open' && todo.deletedAt === null && <HandOverDialog todo={todo} disabled={dirty} onDone={onClose} />}
-          <Button type="button" variant="destructive" className="ml-auto" disabled={remove.isPending} onClick={() => remove.mutate()}>
-            {t('delete')}
-          </Button>
-        </div>
-        {dirty && todo.status === 'open' && <p className="text-xs text-subtle-foreground">{t('handOverSaveFirst')}</p>}
-        {save.error && <ErrorText>{errorMessage(save.error)}</ErrorText>}
-        {completeStop.error && <ErrorText>{errorMessage(completeStop.error)}</ErrorText>}
-        {remove.error && <ErrorText>{errorMessage(remove.error)}</ErrorText>}
-      </form>
-    </div>
-  );
-}
-
-function EditorFor({ id, lists, onClose }: { id: string; lists: readonly TodoListSummary[]; onClose: () => void }) {
-  const todo = useQuery(orpc.notes.todos.get.queryOptions({ input: { todoId: id } }));
-  if (todo.isPending) return <ListSkeleton rows={1} />;
-  if (todo.error) return <ErrorText>{errorMessage(todo.error)}</ErrorText>;
-  // Keyed by revision, so a change saved elsewhere opens fresh.
-  return <TodoEditor key={`${todo.data.id}:${todo.data.revision}`} todo={todo.data} lists={lists} onClose={onClose} />;
 }
 
 function ListEditDialog({
@@ -1536,6 +1013,7 @@ export function MyWorkPage() {
   });
   const [selectedDayFilter, setSelectedDayFilter] = useState<string | null>(() => (initialNav?.bucket === 'today' ? today : null));
   const [weekAnchor, setWeekAnchor] = useState<string>(() => today);
+  const [splitRailAnchor, setSplitRailAnchor] = useState<string | null>(null);
   const [inlineAddDay, setInlineAddDay] = useState<string | null>(null);
   const [inlineDeadlineId, setInlineDeadlineId] = useState<string | null>(null);
   const [inlineDueId, setInlineDueId] = useState<string | null>(null);
@@ -1631,9 +1109,10 @@ export function MyWorkPage() {
     () => (view === 'upcoming' ? groupUpcomingAgenda(filtered.todos, filtered.tasks, today, horizon, viewerTz) : null),
     [view, filtered.todos, filtered.tasks, today, horizon, viewerTz],
   );
+  const splitRailDay = splitRailAnchor ?? selectedDayFilter ?? weekAnchor;
   const calendarRange = useMemo(
-    () => calendarDayRange(view === 'calendar' ? calendarAnchor : (selectedDayFilter ?? today), view === 'calendar' ? calendarMode : 'day', viewerTz),
-    [view, calendarAnchor, selectedDayFilter, today, calendarMode, viewerTz],
+    () => calendarDayRange(view === 'calendar' ? calendarAnchor : splitRailDay, view === 'calendar' ? calendarMode : 'day', viewerTz),
+    [view, calendarAnchor, splitRailDay, calendarMode, viewerTz],
   );
   const needsCalendarData = view === 'calendar' || (splitCalendarOpen && needsWork);
   const calendarQuery = useQuery({
@@ -1713,7 +1192,7 @@ export function MyWorkPage() {
   }, [view, activeList, selectedDayFilter, groups, today, viewerTz]);
   const unscheduledTodos = useMemo(
     () =>
-      view === 'calendar'
+      needsCalendarData
         ? filtered.todos.filter(
             (item) =>
               item.status === 'open'
@@ -1721,7 +1200,7 @@ export function MyWorkPage() {
               && (item.dueTime === null || item.durationMinutes === null || item.calendarEventId === null),
           )
         : [],
-    [view, filtered.todos],
+    [needsCalendarData, filtered.todos],
   );
   const overduePersonalTodos = useMemo(() => (needsWork ? filtered.todos.filter((item) => item.overdue) : []), [needsWork, filtered.todos]);
   const quickMoveDays = useMemo(() => {
@@ -2256,12 +1735,6 @@ export function MyWorkPage() {
             {t('restore')}
           </Button>
         )}
-        {editing === todo.id && (
-          <div className="basis-full">
-            {/* A save or delete that ends after another to-do was opened leaves that one's editor open. */}
-            <EditorFor id={todo.id} lists={personalLists} onClose={() => setEditing((current) => (current === todo.id ? null : current))} />
-          </div>
-        )}
       </li>
     );
   };
@@ -2658,15 +2131,6 @@ export function MyWorkPage() {
           )}
         </div>
       </div>,
-      ...(editing === todo.id
-        ? [
-            <div role="row" key={`${todo.id}:editor`} className="border-b border-border/60 bg-muted/20">
-              <div role="cell" className="px-4 pb-3">
-                <EditorFor id={todo.id} lists={personalLists} onClose={() => setEditing((current) => (current === todo.id ? null : current))} />
-              </div>
-            </div>,
-          ]
-        : []),
     ];
   };
 
@@ -2810,7 +2274,6 @@ export function MyWorkPage() {
     upcoming !== null &&
     (upcoming.overdueTodos.length > 0 || upcoming.overdueTasks.length > 0 || upcoming.days.some((d) => d.todos.length > 0 || d.tasks.length > 0));
 
-  const splitRailDay = selectedDayFilter ?? today;
   const splitRailItems = calendarItemsByDay[splitRailDay] ?? [];
   const showSplitCalendar = splitCalendarOpen && view !== 'calendar' && needsWork;
 
@@ -2990,7 +2453,7 @@ export function MyWorkPage() {
           </nav>
         </aside>
 
-        <div className={cn('min-w-0', showSplitCalendar ? 'grid gap-4 xl:grid-cols-[minmax(0,1fr)_300px] xl:items-start' : '')}>
+        <div className={cn('min-w-0', showSplitCalendar ? 'grid gap-4 lg:grid-cols-[minmax(0,1fr)_340px] lg:items-start' : '')}>
         <div className="min-w-0 space-y-3">
           {activeList && (
             <div className="flex flex-wrap items-center justify-between gap-2 border-b pb-2" data-testid="selected-list-header">
@@ -3263,8 +2726,12 @@ export function MyWorkPage() {
                 selectedDay={selectedDayFilter}
                 countsByDay={dayStripCounts}
                 locale={locale}
-                onWeekAnchorChange={setWeekAnchor}
+                onWeekAnchorChange={(nextWeek) => {
+                  setWeekAnchor(nextWeek);
+                  setSplitRailAnchor(null);
+                }}
                 onSelectDay={(day) => {
+                  setSplitRailAnchor(null);
                   if (view === 'upcoming') {
                     setSelectedDayFilter((cur) => (cur === day ? null : day));
                     if (typeof document !== 'undefined') {
@@ -3276,6 +2743,7 @@ export function MyWorkPage() {
                 }}
                 onTodayClick={() => {
                   setWeekAnchor(today);
+                  setSplitRailAnchor(null);
                   if (view === 'upcoming') {
                     setSelectedDayFilter(null);
                     if (typeof document !== 'undefined') {
@@ -3778,61 +3246,69 @@ export function MyWorkPage() {
           <p className="text-xs text-subtle-foreground">{t('shortcuts')}</p>
         </div>
         {showSplitCalendar && (
-          <aside
-            aria-label={t('splitRail.title')}
-            data-testid="my-work-split-calendar-rail"
-            className="space-y-3 rounded-lg border border-border bg-card p-3"
-          >
-            <div className="flex items-center justify-between gap-2 border-b border-border pb-2">
-              <div className="min-w-0">
-                <h2 className="truncate text-sm font-medium text-foreground">{t('splitRail.title')}</h2>
-                <p className="text-xs text-subtle-foreground">{dayBucketHeading(splitRailDay)}</p>
-              </div>
-              <Button
-                type="button"
-                size="xs"
-                variant="ghost"
-                onClick={() => {
-                  setCalendarAnchor(splitRailDay);
-                  setView('calendar');
-                }}
-                className="shrink-0 max-md:min-h-11"
-              >
-                {t('splitRail.openFullCalendar')}
-              </Button>
-            </div>
-            {calendarQuery.isPending ? (
-              <ListSkeleton rows={2} />
-            ) : calendarQuery.error ? (
-              <ErrorText>{errorMessage(calendarQuery.error)}</ErrorText>
-            ) : splitRailItems.length === 0 ? (
-              <p className="py-2 text-xs text-subtle-foreground">{t('splitRail.empty')}</p>
-            ) : (
-              <ul className="space-y-2">
-                {splitRailItems.map((item) => (
-                  <li
-                    key={item.id}
-                    className={cn(
-                      'space-y-1 rounded-md border p-2 text-xs',
-                      item.source === 'todo'
-                        ? 'border-primary/40 bg-primary/5'
-                        : item.source === 'meeting'
-                          ? 'border-border bg-secondary/40'
-                          : 'border-border bg-muted/40',
-                    )}
-                  >
-                    <div className="font-medium tabular-nums text-foreground">
-                      {item.startTime}-{item.endTime}
-                    </div>
-                    <p className="truncate text-foreground">{item.title ?? t('calendar.externalBusy')}</p>
-                  </li>
-                ))}
-              </ul>
-            )}
-          </aside>
+          <MyWorkSplitCalendarRail
+            day={splitRailDay}
+            today={today}
+            dayHeading={dayBucketHeading(splitRailDay)}
+            items={splitRailItems}
+            unscheduledTodos={unscheduledTodos}
+            loading={calendarQuery.isPending}
+            error={calendarQuery.error}
+            writer={writer}
+            vyOpen={vyOpen}
+            onDayChange={(nextDay) => {
+              setSplitRailAnchor(nextDay);
+            }}
+            onOpenFullCalendar={() => {
+              setCalendarAnchor(splitRailDay);
+              setView('calendar');
+            }}
+            onOpenTodo={(todoId) => {
+              if (view !== 'trash') setEditing(todoId);
+            }}
+            onOpenTimeblock={(todo) => {
+              timeblockMutation.reset();
+              untimeblockMutation.reset();
+              setTimeblockPrompt({
+                todo,
+                dueOn: todo.dueOn ?? splitRailDay,
+                dueTime: todo.dueTime ?? '09:00',
+                durationMinutes: todo.durationMinutes ?? 30,
+              });
+            }}
+            onQuickSchedule={(todo, targetDay) => {
+              timeblockMutation.reset();
+              untimeblockMutation.reset();
+              setTimeblockPrompt({
+                todo,
+                dueOn: targetDay,
+                dueTime: todo.dueTime ?? '09:00',
+                durationMinutes: todo.durationMinutes ?? 30,
+              });
+            }}
+            onOpenVyPlanner={() => setVyOpen(true)}
+          />
         )}
         </div>
       </div>
+      <TodoDetailModal
+        todoId={editing}
+        lists={personalLists}
+        writer={writer}
+        onClose={() => setEditing(null)}
+        onOpenTimeblock={(todo) => {
+          timeblockMutation.reset();
+          untimeblockMutation.reset();
+          setTimeblockPrompt({
+            todo,
+            dueOn: todo.dueOn ?? today,
+            dueTime: todo.dueTime ?? '09:00',
+            durationMinutes: todo.durationMinutes ?? 30,
+          });
+        }}
+        renderRecurrenceField={({ value, onChange }) => <TodoRecurrenceField value={value} onChange={onChange} />}
+        renderSourceDetail={({ sourceNote, slug: s }) => <TodoSourceDetail sourceNote={sourceNote} slug={s} />}
+      />
       {listDialog && (
         <ListEditDialog
           mode={listDialog.mode}
