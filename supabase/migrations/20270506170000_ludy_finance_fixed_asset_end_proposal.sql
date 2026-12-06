@@ -45,14 +45,21 @@ CREATE POLICY le_scope ON ludy_finance.fixed_asset_end_proposal AS RESTRICTIVE F
   USING ('*' = ANY ((SELECT ludy_kernel.ctx_le_scope())::text[]) OR legal_entity_id::text = ANY ((SELECT ludy_kernel.ctx_le_scope())::text[]))
   WITH CHECK ('*' = ANY ((SELECT ludy_kernel.ctx_le_scope())::text[]) OR legal_entity_id::text = ANY ((SELECT ludy_kernel.ctx_le_scope())::text[]));
 
--- A row is accepted only for an asset that has ended: the end is what a proposal belongs to. SECURITY INVOKER, so the asset is read under the writer's row security.
+-- A row is accepted only for an asset that has ended: the end is what a proposal belongs to. SECURITY INVOKER, so the asset is read under the writer's row security: an asset the writer cannot see (another
+-- org's, or an entity the writer is limited away from) is refused with the row-security error (42501) that the table's own policy would give, before the policy's check runs; an asset that is visible but has not
+-- ended is a check violation (23514).
 CREATE OR REPLACE FUNCTION ludy_finance.fixed_asset_end_proposal_guard() RETURNS trigger
 LANGUAGE plpgsql SET search_path = pg_catalog, pg_temp AS $$
+DECLARE
+  v_ended boolean;
 BEGIN
-  IF NOT EXISTS (
-       SELECT 1
-       FROM ludy_finance.fixed_asset a
-       WHERE a.org_id = NEW.org_id AND a.id = NEW.asset_id AND a.ended_month IS NOT NULL) THEN
+  SELECT a.ended_month IS NOT NULL INTO v_ended
+  FROM ludy_finance.fixed_asset a
+  WHERE a.org_id = NEW.org_id AND a.id = NEW.asset_id;
+  IF NOT FOUND THEN
+    RAISE EXCEPTION 'new row violates row-level security policy for table "fixed_asset_end_proposal"' USING ERRCODE = '42501', HINT = 'FIXED_ASSET_NOT_VISIBLE';
+  END IF;
+  IF NOT v_ended THEN
     RAISE EXCEPTION 'fixed asset % has not ended: no disposal proposal belongs to it', NEW.asset_id USING ERRCODE = '23514';
   END IF;
   RETURN NEW;
