@@ -2049,6 +2049,33 @@ export type HrPayrollLineTable = Refine<
   G.HrPayrollLineTable,
   { kind: ColumnType<(typeof HR_LINE_KINDS)[number], (typeof HR_LINE_KINDS)[number] | undefined, never>; status: Generated<(typeof HR_LINE_STATUSES)[number]> }
 >;
+export const HR_PIT_ELIGIBILITY_STATUSES = [
+  'eligible',
+  'ineligible_mid_year',
+  'ineligible_multi_income',
+  'ineligible_ended',
+  'ineligible_flat_tax',
+  'unverified',
+] as const;
+export type HrPitEligibilityStatus = (typeof HR_PIT_ELIGIBILITY_STATUSES)[number];
+export const HR_PIT_AUTHORIZATION_STATUSES = [
+  'not_requested',
+  'pending_employee',
+  'pending_sign',
+  'authorized',
+  'declined',
+  'not_applicable',
+] as const;
+export type HrPitAuthorizationStatus = (typeof HR_PIT_AUTHORIZATION_STATUSES)[number];
+export type HrPitFinalizationItemTable = Refine<
+  G.HrPitFinalizationItemTable,
+  {
+    eligibility_status: Generated<HrPitEligibilityStatus>;
+    authorization_status: Generated<HrPitAuthorizationStatus>;
+    legal_entity_id: LegalEntityColumn;
+  },
+  'legal_entity_id'
+>;
 export const HR_SHIFT_SWAP_STATUSES = ['pending', 'approved', 'rejected', 'cancelled'] as const;
 export type HrShiftSwapStatus = (typeof HR_SHIFT_SWAP_STATUSES)[number];
 export type HrShiftTemplateTable = Refine<
@@ -2902,6 +2929,7 @@ type Refined = Tables<{
   'ludy_hr.payroll_run': HrPayrollRunTable;
   'ludy_hr.payslip_email_delivery': HrPayslipEmailDeliveryTable;
   'ludy_hr.payslip_receipt': HrPayslipReceiptTable;
+  'ludy_hr.pit_finalization_item': HrPitFinalizationItemTable;
   'ludy_hr.policy_acknowledgement': HrPolicyAcknowledgementTable;
   'ludy_hr.probation_review': HrProbationReviewTable;
   'ludy_hr.pulse_survey': HrPulseSurveyTable;
