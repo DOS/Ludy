@@ -2822,6 +2822,7 @@ export interface HrCandidateTable {
   cv_sha256: string | null;
   cv_storage_key: string | null;
   cv_storage_generation: string | null;
+  source_channel: string | null;
 }
 
 /** ludy_hr.comp_off_entry */
