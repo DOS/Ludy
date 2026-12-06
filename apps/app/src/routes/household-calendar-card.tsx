@@ -48,6 +48,18 @@ export function HouseholdCalendar({ entityId }: { entityId: string }) {
             {t(`calendar.mode.${data.mode}`, { revenue: f.money(data.revenueToDate) })}
             {data.thresholds.noTax !== null && ` ${t('calendar.threshold', { amount: f.money(data.thresholds.noTax) })}`}
           </p>
+          {data.alerts.length > 0 && (
+            <div className="mb-3 space-y-2" data-testid="household-calendar-alerts">
+              {data.alerts.map((a) => (
+                <Alert key={a.kind} data-testid={`household-calendar-alert-${a.kind}`}>
+                  <AlertDescription>
+                    {t(`calendar.alert.${a.kind}`, { quarter: String(a.quarter ?? ''), until: a.until ? f.date(a.until) : '' })}
+                    <span className="mt-1 block text-xs text-muted-foreground">{a.legalBasis}</span>
+                  </AlertDescription>
+                </Alert>
+              ))}
+            </div>
+          )}
           {data.dues.length === 0 ? (
             <p className="text-sm text-muted-foreground" data-testid="household-calendar-empty">
               {t('calendar.empty')}
