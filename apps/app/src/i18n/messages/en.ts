@@ -23088,8 +23088,10 @@ export const en = {
     anomaly_bank: { changed: "Warning: the receiving bank account differs from last time (before {previous}, now {current}). Confirm it with the vendor before paying." },
     anomaly_cash: {
       payrollLimit: 'Warning: {count} people have a net pay of 5,000,000 dong or more but the payment is in cash; a payment of 5 million in one go must be non-cash for the pay to be deductible. Pay by transfer or ask the accountant.',
-      negative: 'Warning: this payment takes cash account {account} below zero, to {amount}, from {date}; usually a receipt is recorded after the payment it funded, or money from the owner is not recorded. Check it before approving.',
       supplierLimit: 'Warning: a cash payment voucher for a supplier or expense of {threshold} or more risks losing input VAT deduction and deductible expense unless paid non-cash; pay by bank transfer or ask the accountant.',
+    },
+    cash_balance: {
+      negative: 'Warning: this payment takes cash account {account} below zero, to {amount}, from {date}; usually a receipt is recorded after the payment it funded, or money from the owner is not recorded. Check it before approving.',
     },
     anomaly_payroll: { activePayment: 'Warning: this voucher debits payroll payable account {accounts} while this legal entity has a pending or recorded pay-run payment voucher; check that it does not pay the same payroll obligation twice.' },
     anomaly_amount: {

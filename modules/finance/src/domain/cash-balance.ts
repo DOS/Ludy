@@ -56,14 +56,15 @@ export function firstNegativeAfter(daily: readonly Pick<DailyCash, 'day' | 'net'
 const label = (date: string) => `${date.slice(8, 10)}/${date.slice(5, 7)}/${date.slice(0, 4)}`;
 const grouped = (value: string) => value.replace(/\B(?=(\d{3})+(?!\d))/g, '.');
 
-// The warning on a cash payment that would take the account below zero: non-blocking, in the anomaly family (id starts with `anomaly`), so the proposal is approved one by one. It names the account, the first day
-// and the shortfall, never a person.
+// The warning on a cash payment that would take the account below zero: non-blocking. Its id is its own, not in the `anomaly` family: an anomaly flag makes the proposal approved one by one and is read by the pay run's
+// cash check (payroll-payment.ts), and a warning about the cash book must do neither: a business that has not started keeping its cash book would otherwise lose bulk approval of every cash payment. It names the account,
+// the first day and the shortfall, never a person.
 export function negativeCashCheck(input: { account: string; day: string; balance: string }): InvoiceCheck {
   const short = canonical(money(input.balance).abs());
   return {
-    id: 'anomaly_cash',
+    id: 'cash_balance',
     status: 'warn',
-    code: 'anomaly_cash.negative',
+    code: 'cash_balance.negative',
     message: `Cảnh báo: phiếu chi này làm quỹ tiền mặt ${input.account} âm ${grouped(short)} đồng từ ngày ${label(input.day)}; thường do phiếu thu ghi sau phiếu chi, hoặc vốn góp hay khoản vay của chủ chưa ghi. Hãy kiểm tra trước khi duyệt`,
     params: { account: input.account, date: input.day, amount: short },
   };

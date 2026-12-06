@@ -57,10 +57,11 @@ describe('firstNegativeAfter', () => {
 });
 
 describe('negativeCashCheck', () => {
-  it('is a non-blocking warning in the anomaly family that names the account, the first day and the shortfall', () => {
+  it('is a non-blocking warning of its own, outside the anomaly family, that names the account, the first day and the shortfall', () => {
     const check = negativeCashCheck({ account: '1111', day: '2026-10-05', balance: '-1234567' });
-    expect(check).toMatchObject({ id: 'anomaly_cash', status: 'warn', code: 'anomaly_cash.negative', params: { account: '1111', date: '2026-10-05', amount: '1234567' } });
-    expect(check.id.startsWith('anomaly')).toBe(true);
+    expect(check).toMatchObject({ id: 'cash_balance', status: 'warn', code: 'cash_balance.negative', params: { account: '1111', date: '2026-10-05', amount: '1234567' } });
+    // An anomaly id would make the proposal approved one by one and would be read by the pay run's cash check.
+    expect(check.id.startsWith('anomaly')).toBe(false);
     expect(check.message).toContain('1.234.567 đồng');
     expect(check.message).toContain('05/10/2026');
   });

@@ -23092,8 +23092,10 @@ export const vi = {
     anomaly_bank: { changed: 'Cảnh báo: tài khoản nhận tiền khác lần trước (lần trước {previous}, lần này {current}). Hãy xác nhận với nhà cung cấp trước khi thanh toán.' },
     anomaly_cash: {
       payrollLimit: 'Cảnh báo: {count} người có lương thực lĩnh từ 5.000.000 đồng trở lên mà chi bằng tiền mặt; khoản chi từ 5 triệu đồng một lần cần thanh toán không dùng tiền mặt mới được tính chi phí được trừ. Hãy chuyển khoản hoặc hỏi kế toán.',
-      negative: 'Cảnh báo: phiếu chi này làm quỹ tiền mặt {account} âm {amount} từ ngày {date}; thường do phiếu thu ghi sau phiếu chi, hoặc vốn góp hay khoản vay của chủ chưa ghi. Hãy kiểm tra trước khi duyệt.',
       supplierLimit: 'Cảnh báo: phiếu chi tiền mặt cho nhà cung cấp hoặc chi phí từ {threshold} trở lên có rủi ro không được khấu trừ thuế GTGT đầu vào và không được tính chi phí được trừ nếu không thanh toán không dùng tiền mặt; hãy chuyển khoản ngân hàng hoặc hỏi kế toán.',
+    },
+    cash_balance: {
+      negative: 'Cảnh báo: phiếu chi này làm quỹ tiền mặt {account} âm {amount} từ ngày {date}; thường do phiếu thu ghi sau phiếu chi, hoặc vốn góp hay khoản vay của chủ chưa ghi. Hãy kiểm tra trước khi duyệt.',
     },
     anomaly_payroll: { activePayment: 'Cảnh báo: chứng từ chi thẳng vào tài khoản công nợ lương ({accounts}) trong khi pháp nhân đang có chứng từ chi lương theo bảng lương chờ duyệt hoặc đã ghi sổ; hãy kiểm tra để tránh chi trùng nghĩa vụ của bảng lương.' },
     anomaly_amount: {

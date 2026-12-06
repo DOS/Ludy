@@ -275,7 +275,10 @@ async function voucherChecks(
   }
   // A cash payment that would take the cash account below zero on its date or on any later day (#6769): a warning, never a block.
   if (type === 'cash_payment') {
-    const short = firstNegativeAfter(await dailyCashNets(ctx, legalEntityId, { account: cashAccount }), date, total);
+    // Asked only of a cash book that has had money paid in: an entity that has recorded no receipt on this account has not started keeping its cash book, and every payment would be told the same (the month close
+    // still counts the days once such payments are posted).
+    const daily = await dailyCashNets(ctx, legalEntityId, { account: cashAccount });
+    const short = daily.some((r) => money(r.net).greaterThan(0)) ? firstNegativeAfter(daily, date, total) : null;
     if (short) checks.push(negativeCashCheck({ account: cashAccount, day: short.day, balance: short.balance }));
   }
   if (plainVoucher) {

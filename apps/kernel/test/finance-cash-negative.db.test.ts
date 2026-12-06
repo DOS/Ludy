@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Cash on hand below zero (#6769), on PostgreSQL 17: a cash payment voucher that would take a cash account (1111) below zero on its date or on a later day carries a non-blocking warning (anomaly_cash.negative)
+// Cash on hand below zero (#6769), on PostgreSQL 17: a cash payment voucher that would take a cash account (1111) below zero on its date or on a later day carries a non-blocking warning (cash_balance.negative)
 // with the first day and the shortfall, and the month-close checklist has a cash row, a count of days, only for a month in which the balance ended some day below zero. Nothing is refused.
 // Set LUDY_TEST_ADMIN_URL (or CROVE_TEST_ADMIN_URL) to a superuser URL; each run makes its own database.
 import { randomUUID } from 'node:crypto';
@@ -72,7 +72,7 @@ suite('cash on hand below zero (#6769)', () => {
     const rows = await admin(async (c) => (await c.query<{ checks: Check[] | null }>(`SELECT payload -> 'checks' AS checks FROM ludy_kernel.proposal WHERE org_id = $1 AND id = $2`, [o.orgId, asked.proposalId])).rows);
     return rows[0]?.checks ?? [];
   }
-  const cashChecks = (checks: Check[]) => checks.filter((c) => c.code === 'anomaly_cash.negative');
+  const cashChecks = (checks: Check[]) => checks.filter((c) => c.code === 'cash_balance.negative');
   const close = (month: string) => rt.query<MonthClose>('finance.month_close', { month }, { actor: asUser(o.owner), orgId: o.orgId });
 
   beforeAll(async () => {
@@ -115,7 +115,7 @@ suite('cash on hand below zero (#6769)', () => {
     // 1,000,000 is on hand on the 20th; paying 2,000,000 that day leaves -1,000,000.
     const checks = cashChecks(await checksOf('cash_payment', '2026-10-20', '2000000'));
     expect(checks).toHaveLength(1);
-    expect(checks[0]).toMatchObject({ id: 'anomaly_cash', status: 'warn', code: 'anomaly_cash.negative', params: { account: '1111', date: '2026-10-20', amount: '1000000' } });
+    expect(checks[0]).toMatchObject({ id: 'cash_balance', status: 'warn', code: 'cash_balance.negative', params: { account: '1111', date: '2026-10-20', amount: '1000000' } });
     expect(checks[0]?.message).toContain('1.000.000 đồng');
   });
 
@@ -130,6 +130,18 @@ suite('cash on hand below zero (#6769)', () => {
 
   it('raises nothing on a payment that is not in cash', async () => {
     expect(cashChecks(await checksOf('bank_debit', '2026-10-07', '9000000'))).toEqual([]);
+  });
+
+  it('asks nothing of a cash book that has had no money paid in, whatever is paid out', async () => {
+    const { orgId } = await createOrg(rt, asUser(o.owner), `Org Empty ${randomUUID().slice(0, 6)}`);
+    await admin((c) => c.query('INSERT INTO ludy_kernel.tenant_member (org_id, user_id, role) VALUES ($1, $2, $3)', [orgId, o.member, 'member']));
+    const asked = await rt.execute<{ proposalId: string }>(
+      'kernel.proposal.request',
+      { command: 'finance.voucher.record', input: { type: 'cash_payment', date: '2026-10-20', cashAccount: '1111', description: 'Chi văn phòng phẩm', lines: [{ account: '6422', amount: '2000000' }] } },
+      { actor: asUser(o.member), orgId, idempotencyKey: randomUUID() },
+    );
+    const rows = await admin(async (c) => (await c.query<{ checks: Check[] | null }>(`SELECT payload -> 'checks' AS checks FROM ludy_kernel.proposal WHERE org_id = $1 AND id = $2`, [orgId, asked.proposalId])).rows);
+    expect(cashChecks(rows[0]?.checks ?? [])).toEqual([]);
   });
 
   it('adds the cash row to the month close only for the month in which the balance ended a day below zero, counting the days', async () => {

@@ -270,7 +270,8 @@ export async function financeMonthClose(ctx: QueryContext, input: FinanceMonthCl
     proposals: await pendingProposals(ctx, entity, b),
     invoices: await unmatchedInvoices(ctx, entity, b.month, kind),
     bank: await unbookedBankLines(ctx, entity, b),
-    cash: negativeCashDays(await dailyCashNets(ctx, entity, { upTo: b.last }), b.from, b.last).length,
+    // Only the days that have happened: a balance that is negative today is not also negative on the days still to come.
+    cash: negativeCashDays(await dailyCashNets(ctx, entity, { upTo: b.last < today ? b.last : today }), b.from, b.last < today ? b.last : today).length,
     marketplace: await openMarketplace(ctx, entity, b),
     stock: await stockCloseOpen(ctx, entity, b, today),
     vat: markPeriod === null ? null : { period: markPeriod, open: await vatMarkOpen(ctx, entity, markPeriod) },
