@@ -1,10 +1,14 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // The generated QR PNG read back by a real QR decoder (#6709, the condition for switching the reminder QR on): the image a customer's banking app would scan must decode to exactly the payload
 // buildVietQrPayload made, with a valid CRC-16. jsQR (pure JavaScript, no network, no native build) is a dev dependency of this package only; the PNG is read here with node:zlib, no PNG library.
+import { createRequire } from 'node:module';
 import { inflateSync } from 'node:zlib';
-import jsQR from 'jsqr';
 import { describe, expect, it } from 'vitest';
 import { buildVietQrPayload, crc16Ccitt, qrPng } from '../src/index.ts';
+
+// jsQR is a CommonJS package whose published typings do not fit a default import under NodeNext, so it is loaded with require and given the one signature used here.
+type JsQr = (data: Uint8ClampedArray, width: number, height: number, options?: { inversionAttempts?: 'dontInvert' | 'onlyInvert' | 'attemptBoth' }) => { data: string } | null;
+const jsQR = createRequire(import.meta.url)('jsqr') as JsQr;
 
 // 970436 is the example BIN of these tests (the bank list holds the checked BINs themselves).
 const EXAMPLE_BIN = '970436';
