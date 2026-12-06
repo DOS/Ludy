@@ -113,6 +113,16 @@ function writeYearToDate(
     put.text('Doanh thu của năm chưa được gán hết cho ngành nghề nên chưa tính thuế phải nộp theo doanh thu cả năm; gán ngành cho mặt hàng đã bán rồi lập lại sổ.');
     return;
   }
+  if (pit && ytd.crossed && ytd.deductionAllocation.length > 0) {
+    put.text(
+      ytd.deductionMode === 'custom'
+        ? 'Phân bổ mức trừ doanh thu miễn thuế TNCN (hộ tự chọn):'
+        : 'Phân bổ mức trừ doanh thu miễn thuế TNCN (mặc định tối ưu theo tỷ lệ TNCN cao nhất trước):',
+    );
+    for (const part of ytd.deductionAllocation) {
+      put.money(`  Mức trừ ngành ${TRADE_LABEL[part.trade] ?? part.trade}`, part.amount);
+    }
+  }
   put.money('Thuế GTGT của kỳ theo doanh thu cả năm (trước giảm)', pay.vatBefore);
   if (decimal(pay.vatCut).gt(0)) put.money('Giảm thuế GTGT theo Nghị định 174', pay.vatCut);
   put.money('Thuế GTGT phải nộp của kỳ', pay.vat);

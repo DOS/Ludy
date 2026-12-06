@@ -12,7 +12,7 @@
 // - The Decree 174 VAT cut is not applied to all revenue (#3710): the profile's answer decides (yes applies it, no applies none, not answered computes without it and shows the VAT if eligible). `vatCut`
 //   carries the cut by line; `vat` stays the VAT before the cut. A profile whose answer changes inside the period is refused (HOUSEHOLD_VAT_CUT_CHANGED), like a change of trades.
 // Amounts are decimal strings through decimal.js, never JS numbers.
-import type { HouseholdS2a, HouseholdS2aRow } from '@ludy/kernel-contract';
+import type { HouseholdDeductionAllocation, HouseholdS2a, HouseholdS2aRow } from '@ludy/kernel-contract';
 import { HOUSEHOLD_TRADES, zHouseholdS2a, zHouseholdS2aGet, type HouseholdTrade } from '@ludy/kernel-contract';
 import type { MemberRole } from '@ludy/db';
 import { DomainError, defineQuery, type QueryContext } from '@ludy/kernel-runtime';
@@ -153,7 +153,13 @@ async function yearRevenue(ctx: QueryContext, w: HouseholdBookWindow, trades: re
   return { toDate: text(toDate), before: text(before), unassigned: { toDate: toMoney(unassignedToDate), before: toMoney(unassignedBefore) }, unassignedHeld: !unassignedGross.isZero() || ambiguous };
 }
 
-export async function tradeRevenueBook(ctx: QueryContext, w: HouseholdBookWindow, book: 'S2a' | 'S2b', deductionTrade?: HouseholdTrade) {
+export async function tradeRevenueBook(
+  ctx: QueryContext,
+  w: HouseholdBookWindow,
+  book: 'S2a' | 'S2b',
+  deductionTrade?: HouseholdTrade,
+  deductionAllocation?: readonly HouseholdDeductionAllocation[],
+) {
   const trades = HOUSEHOLD_TRADES.filter((t) => w.profile.trades.includes(t));
 
   // The percentage of each trade the profile names, in force on the period's last day.
@@ -215,8 +221,17 @@ export async function tradeRevenueBook(ctx: QueryContext, w: HouseholdBookWindow
 
   const cutUnconfirmed = vatCutUnconfirmed(vatCut, cutRow);
   if (cutUnconfirmed) unconfirmed.push(cutUnconfirmed);
-  // The yearly rule (#3710 slice 3): the threshold, VAT on all revenue above it, PIT only above it, and the PIT cut; the period's tax is the difference of two year-to-date figures.
-  const year = await yearToDateBlock(ctx, { to: w.to, trades, rates, answer: w.profile.vatCutEligible, pitApplies: book === 'S2a', deductionTrade, revenue: await yearRevenue(ctx, w, trades) });
+  // The yearly rule (#3710 slice 3, #6783): the threshold, VAT on all revenue above it, PIT only above it with shared deduction across trades, and the PIT cut; the period's tax is the difference of two year-to-date figures.
+  const year = await yearToDateBlock(ctx, {
+    to: w.to,
+    trades,
+    rates,
+    answer: w.profile.vatCutEligible,
+    pitApplies: book === 'S2a',
+    deductionTrade,
+    ...(deductionAllocation !== undefined ? { deductionAllocation } : {}),
+    revenue: await yearRevenue(ctx, w, trades),
+  });
   unconfirmed.push(...year.unconfirmed);
 
   const entityRow = await ctx.trx.selectFrom('ludy_kernel.legal_entity').select(['name', 'tax_code']).where('org_id', '=', ctx.orgId).where('id', '=', w.entity).executeTakeFirstOrThrow();
@@ -245,7 +260,7 @@ export const householdS2a = defineQuery({
     const w = await householdBookWindow(ctx, input.legalEntityId, input.period, 'S2a');
     // S2a is the book of the percentage method; the form row says so, and the profile must agree on the last day.
     if (w.profile.pitMethod !== 'percentage') throw new DomainError('HOUSEHOLD_BOOK_NOT_REQUIRED', 422, 'Hồ sơ hộ kinh doanh của pháp nhân này không yêu cầu sổ S2a trong kỳ đã chọn');
-    return zHouseholdS2a.parse(await tradeRevenueBook(ctx, w, 'S2a', input.deductionTrade));
+    return zHouseholdS2a.parse(await tradeRevenueBook(ctx, w, 'S2a', input.deductionTrade, input.deductionAllocation));
   },
 });
 

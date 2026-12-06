@@ -5386,6 +5386,10 @@ export function createRpcHandler(
       list: os.vouchers.list.handler(({ context, input }) =>
         inFinance(context, (orgId, actor) => runtime.query('finance.vouchers.list', input, { actor, orgId })),
       ),
+      // One posted voucher for its print view (#6814).
+      get: os.vouchers.get.handler(({ context, input }) =>
+        inFinance(context, (orgId, actor) => runtime.query('finance.voucher.get', input, { actor, orgId })),
+      ),
       openForeignInvoices: os.vouchers.openForeignInvoices.handler(({ context, input }) =>
         inFinance(context, (orgId, actor) => runtime.query('finance.vouchers.open_foreign_invoices', input, { actor, orgId })),
       ),
@@ -6383,6 +6387,9 @@ export function createRpcHandler(
       ),
       ledgerTie: os.vat.ledgerTie.handler(({ context, input }) =>
         inFinance(context, (orgId, actor) => runtime.query('finance.vat.ledger_tie', input, { actor, orgId })),
+      ),
+      offsetCheck: os.vat.offsetCheck.handler(({ context, input }) =>
+        inFinance(context, (orgId, actor) => runtime.query('finance.vat.offset_check', input, { actor, orgId })),
       ),
       // The sentence is asked of the model outside any transaction, from the lists the working read in the member's own one (their legal entities only).
       explain: os.vat.explain.handler(({ context, input }) =>

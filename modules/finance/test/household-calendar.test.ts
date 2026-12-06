@@ -103,12 +103,15 @@ describe('householdCalendar', () => {
   it('alerts when the revenue passes the no-tax threshold, naming the quarter the household declares from', () => {
     expect(householdCalendar(base()).alerts).toEqual([]);
     const c = householdCalendar(base({ monthRevenue: months({ 1: '300000000', 5: '800000000' }) }));
-    expect(c.alerts).toEqual([{ kind: 'passed_no_tax', quarter: 2, until: null }]);
+    expect(c.alerts).toEqual([{ kind: 'passed_no_tax', quarter: 2, month: 5, until: null }]);
   });
 
   it('alerts a percentage-method household above the income-method threshold, and not one already on the income method', () => {
     const rich = months({ 2: '3500000000' });
     expect(householdCalendar(base({ monthRevenue: rich })).alerts.map((a) => a.kind)).toEqual(['passed_no_tax', 'passed_income_method']);
+    // The month each threshold was first passed: 3.5 billion in February is over both at once.
+    expect(householdCalendar(base({ monthRevenue: rich })).alerts.map((a) => a.month)).toEqual([2, 2]);
+    expect(householdCalendar(base({ monthRevenue: months({ 2: '1500000000', 9: '2000000000' }) })).alerts.map((a) => a.month)).toEqual([2, 9]);
     expect(householdCalendar(base({ monthRevenue: rich, method: 'income', incomeSince: '2020-01-01' })).alerts.map((a) => a.kind)).toEqual(['passed_no_tax']);
     // Exactly the threshold is not past it.
     expect(householdCalendar(base({ monthRevenue: months({ 2: '3000000000' }) })).alerts.map((a) => a.kind)).toEqual(['passed_no_tax']);
@@ -116,12 +119,12 @@ describe('householdCalendar', () => {
 
   it('shows the lock-in of the income method until the end of the next year, then stops', () => {
     const on = base({ method: 'income', incomeSince: '2026-03-01', monthRevenue: months() });
-    expect(householdCalendar(on).alerts).toEqual([{ kind: 'income_method_locked', quarter: null, until: '2027-12-31' }]);
+    expect(householdCalendar(on).alerts).toEqual([{ kind: 'income_method_locked', quarter: null, month: null, until: '2027-12-31' }]);
     expect(householdCalendar({ ...on, today: '2027-12-31' }).alerts).toHaveLength(1);
     expect(householdCalendar({ ...on, today: '2028-01-01' }).alerts).toEqual([]);
     expect(householdCalendar({ ...on, method: 'percentage', incomeSince: null }).alerts).toEqual([]);
     // A group 1 profile after the income method (no method) does not lift the lock-in: the alert stays.
-    expect(householdCalendar({ ...on, method: null }).alerts).toEqual([{ kind: 'income_method_locked', quarter: null, until: '2027-12-31' }]);
+    expect(householdCalendar({ ...on, method: null }).alerts).toEqual([{ kind: 'income_method_locked', quarter: null, month: null, until: '2027-12-31' }]);
     for (const basis of Object.values(HOUSEHOLD_ALERT_BASIS)) expect(basis).toContain('Nghị định 68/2026/NĐ-CP');
   });
 });
