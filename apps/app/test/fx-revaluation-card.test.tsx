@@ -43,6 +43,22 @@ vi.mock('../src/components/entity-switcher.tsx', () => ({
   useChosenEntity: () => ({ ready: true, legalEntityId: '0190a000-0000-7000-8000-000000000001', entities: [] }),
 }));
 
+// FormPanel portals to document.body, which renderToString does not emit; render its body inline so pre-filled fields can be asserted.
+vi.mock('../src/components/form-panel.tsx', async (importOriginal) => {
+  const { createElement } = await import('react');
+  return {
+    ...(await importOriginal<object>()),
+    FormPanel: (p: { title: string; description?: ReactNode; footer: ReactNode | ((close: () => void) => ReactNode); children: ReactNode }) =>
+      createElement(
+        'form',
+        { 'aria-label': p.title },
+        p.description ? createElement('p', null, p.description) : null,
+        p.children,
+        typeof p.footer === 'function' ? p.footer(() => undefined) : p.footer,
+      ),
+  };
+});
+
 vi.mock('../src/lib/api.ts', async () => {
   const { QueryClient: QC } = await import('@tanstack/react-query');
   cache.current = new QC();
