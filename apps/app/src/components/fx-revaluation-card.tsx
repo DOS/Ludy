@@ -42,6 +42,7 @@ function FxRevaluationTable({ data, excluded, onToggle }: { data: FxRevaluation;
       ) : (
         <div className="overflow-x-auto">
           <table className="w-full min-w-[44rem] text-sm">
+            <caption className="sr-only">{t('tableCaption')}</caption>
             <thead>
               <tr className="border-b text-left text-xs text-subtle-foreground">
                 <th scope="col" className="py-2 pr-3 font-medium">{t('col.item')}</th>
@@ -60,7 +61,7 @@ function FxRevaluationTable({ data, excluded, onToggle }: { data: FxRevaluation;
                     {r.label}
                     {r.documentId && (
                       <span className="mt-1 flex items-center gap-2 text-xs">
-                        <Checkbox id={`fx-ex-${r.documentId}`} checked={excluded.has(r.documentId)} onCheckedChange={() => onToggle(r.documentId as string)} />
+                        <Checkbox id={`fx-ex-${r.documentId}`} aria-label={`${t('leaveOut')}: ${r.label}`} checked={excluded.has(r.documentId)} onCheckedChange={() => onToggle(r.documentId as string)} />
                         <Label htmlFor={`fx-ex-${r.documentId}`} className="text-xs">{t('leaveOut')}</Label>
                       </span>
                     )}
@@ -162,8 +163,7 @@ export function FxRevaluationCard({ legalEntityId, ready, today = new Date() }: 
   const input = { ...asked, ...(legalEntityId ? { legalEntityId } : {}) };
   const read = useQuery({ ...orpc.financeFxRevaluation.get.queryOptions({ input }), enabled: ready, retry: false });
   const data = read.data;
-  const ask = (nextExcluded: ReadonlySet<string> = excluded) =>
-    setAsked({ asOf, ...(bank.trim() !== '' ? { bankName: bank.trim() } : {}), rates, items, excludedDocumentIds: [...nextExcluded] });
+  const ask = () => setAsked({ asOf, ...(bank.trim() !== '' ? { bankName: bank.trim() } : {}), rates, items, excludedDocumentIds: [...excluded] });
   return (
     <section aria-labelledby="overview-fx" className="mt-8" data-testid="fx-revaluation">
       <Card className="p-4">
@@ -225,7 +225,8 @@ export function FxRevaluationCard({ legalEntityId, ready, today = new Date() }: 
                 if (next.has(id)) next.delete(id);
                 else next.add(id);
                 setExcluded(next);
-                ask(next);
+                // Only the list of invoices left out changes: the rest of the last ask stays, so a half-typed row or rate is neither sent nor lost.
+                setAsked({ ...asked, excludedDocumentIds: [...next] });
               }}
             />
           </div>

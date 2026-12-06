@@ -12,7 +12,8 @@ import { DomainError, defineQuery, type QueryContext } from '@ludy/kernel-runtim
 import { money } from '@ludy/l10n-vn';
 import { booksOn } from './books.ts';
 import { buildFxRevaluation, accountSide, type InvoiceItem, type TypedItem } from './domain/fx-revaluation.ts';
-import { MoneyError, canonical, checkAmount, checkRate } from './domain/money.ts';
+import { checkRate } from './domain/foreign-currency.ts';
+import { MoneyError, canonical, checkAmount } from './domain/money.ts';
 import { loadOpenForeignInvoicesAsAt } from './fx-open-as-at.ts';
 import { resolveLegalEntity } from './legal-entity.ts';
 
@@ -21,17 +22,26 @@ const ALL: readonly MemberRole[] = ['owner', 'admin', 'member', 'viewer'];
 // 131 and 331 come from the open invoices: a typed row on them would be counted twice.
 const FROM_INVOICES = ['131', '331'];
 
-// The ledger's balance of an account (and its sub-accounts) of the entity on the date, as a debit balance for an asset and a credit balance for a liability.
-async function ledgerBalance(ctx: QueryContext, entity: string, account: string, side: 'asset' | 'liability', asOf: string): Promise<string> {
-  const { rows } = await sql<{ balance: string }>`
-    SELECT coalesce(pg_catalog.sum(${side === 'asset' ? sql`l.debit - l.credit` : sql`l.credit - l.debit`}), 0)::text AS balance
-      FROM ludy_finance.journal_line l
-      JOIN ludy_finance.journal_entry e ON e.org_id = l.org_id AND e.id = l.entry_id
-     WHERE l.org_id = ${ctx.orgId}::uuid
-       AND l.legal_entity_id = ${entity}::uuid
-       AND e.entry_date <= ${asOf}::date
-       AND l.account_code LIKE ${`${account}%`}`.execute(ctx.trx);
-  return canonical(money(rows[0]?.balance ?? '0'));
+// The ledger's balance of each account (and its sub-accounts) of the entity on the date, as a debit balance for an asset and a credit balance for a liability (class 3), in one read of the entity's lines.
+// The codes come from ACCOUNT_CODE_PATTERN (digits and an optional dotted suffix), so the LIKE pattern holds no wildcard.
+async function ledgerBalances(ctx: QueryContext, entity: string, codes: readonly string[], asOf: string): Promise<Map<string, string>> {
+  const out = new Map<string, string>();
+  if (codes.length === 0) return out;
+  const { rows } = await sql<{ code: string; balance: string }>`
+    SELECT c.code,
+           coalesce(pg_catalog.sum(CASE WHEN pg_catalog.left(c.code, 1) = '3' THEN x.credit - x.debit ELSE x.debit - x.credit END), 0)::text AS balance
+      FROM pg_catalog.unnest(${sql.val([...codes])}::text[]) AS c(code)
+      LEFT JOIN (
+        SELECT l.account_code, l.debit, l.credit
+          FROM ludy_finance.journal_line l
+          JOIN ludy_finance.journal_entry e ON e.org_id = l.org_id AND e.id = l.entry_id
+         WHERE l.org_id = ${ctx.orgId}::uuid
+           AND l.legal_entity_id = ${entity}::uuid
+           AND e.entry_date <= ${asOf}::date
+      ) x ON x.account_code LIKE c.code || '%'
+     GROUP BY c.code`.execute(ctx.trx);
+  for (const r of rows) out.set(r.code, canonical(money(r.balance)));
+  return out;
 }
 
 export async function financeFxRevaluation(ctx: QueryContext, input: FxRevaluationInput): Promise<FxRevaluation> {
@@ -46,7 +56,7 @@ export async function financeFxRevaluation(ctx: QueryContext, input: FxRevaluati
       throw error;
     }
   }
-  const typed: TypedItem[] = [];
+  const raw: Array<Omit<TypedItem, 'bookVnd' | 'bookSource'> & { bookVnd: string | undefined }> = [];
   for (const item of input.items) {
     const side = accountSide(item.account);
     if (side === null || FROM_INVOICES.includes(item.account.slice(0, 3))) {
@@ -68,15 +78,23 @@ export async function financeFxRevaluation(ctx: QueryContext, input: FxRevaluati
     if (item.bookVnd !== undefined && money(item.bookVnd).decimalPlaces() > 0) {
       throw new DomainError('FX_REVALUATION_AMOUNT', 422, `Giá trị sổ sách của tài khoản ${item.account} phải là số đồng nguyên`, { account: item.account });
     }
-    typed.push({
-      account: item.account,
-      currency: item.currency,
-      label: item.label && item.label !== '' ? item.label : null,
-      foreignBalance,
-      bookVnd: item.bookVnd !== undefined ? canonical(money(item.bookVnd)) : await ledgerBalance(ctx, entity, item.account, side, input.asOf),
-      bookSource: item.bookVnd !== undefined ? 'typed' : 'ledger',
-    });
+    raw.push({ account: item.account, currency: item.currency, label: item.label && item.label !== '' ? item.label : null, foreignBalance, bookVnd: item.bookVnd !== undefined ? canonical(money(item.bookVnd)) : undefined });
   }
+  // Two rows that take their book value from the ledger must not cover the same balance (an account and itself, or an account and one of its sub-accounts): each would get all of it and it would count twice.
+  const fromLedger = raw.filter((r) => r.bookVnd === undefined).map((r) => r.account);
+  for (const [i, a] of fromLedger.entries()) {
+    const clash = fromLedger.find((b, j) => j !== i && (a.startsWith(b) || b.startsWith(a)));
+    if (clash !== undefined) throw new DomainError('FX_REVALUATION_OVERLAP', 422, `Tài khoản ${a} và ${clash} cùng lấy số dư sổ cái nên bị tính hai lần; hãy nhập giá trị sổ sách cho một trong hai`, { account: a, other: clash });
+  }
+  const ledger = await ledgerBalances(ctx, entity, [...new Set(fromLedger)], input.asOf);
+  const typed: TypedItem[] = raw.map((r) => ({
+    account: r.account,
+    currency: r.currency,
+    label: r.label,
+    foreignBalance: r.foreignBalance,
+    bookVnd: r.bookVnd ?? ledger.get(r.account) ?? '0',
+    bookSource: r.bookVnd !== undefined ? 'typed' : 'ledger',
+  }));
   const books = await booksOn(ctx, entity, input.asOf);
   const invoices: InvoiceItem[] = [];
   let truncated = false;

@@ -83,8 +83,8 @@ suite('the year-end revaluation worksheet of foreign-currency balances (#6896)',
       const id = (
         await a.query<{ id: string }>(
           `INSERT INTO ludy_finance.purchase_document
-             (org_id, party_id, invoice_series, invoice_number, invoice_date, currency, subtotal, vat_amount, total, direction, exchange_rate, foreign_subtotal, foreign_vat_amount, foreign_total, legal_entity_id)
-           VALUES ($1, $2, 'C26TAA', $3, $4, $5, $6, 0, $6, $7, $8, $9, 0, $9, $10) RETURNING id`,
+             (org_id, party_id, invoice_series, invoice_number, invoice_date, currency, subtotal, vat_amount, total, direction, exchange_rate, exchange_rate_source, foreign_subtotal, foreign_vat_amount, foreign_total, legal_entity_id)
+           VALUES ($1, $2, 'C26TAA', $3, $4, $5, $6, 0, $6, $7, $8, 'entered', $9, 0, $9, $10) RETURNING id`,
           [o.orgId, partyId, p.number, p.date, p.currency, book, p.direction, p.rate, p.foreign, o.entity],
         )
       ).rows[0]?.id as string;
@@ -206,6 +206,14 @@ suite('the year-end revaluation worksheet of foreign-currency balances (#6896)',
       expect(view.totals).toEqual({ gain: '1000000', loss: '0', net: '1000000' });
     });
 
+    it('refuses two rows that take the same ledger balance, and accepts them once one has its own book value', async () => {
+      const rates = [{ currency: 'USD', rate: '25000' }];
+      await expect(worksheet(o, { rates, items: [{ account: '1122', currency: 'USD', foreignBalance: '1' }, { account: '112', currency: 'USD', foreignBalance: '1' }] })).rejects.toMatchObject({ code: 'FX_REVALUATION_OVERLAP', status: 422 });
+      await expect(worksheet(o, { rates, items: [{ account: '1122', currency: 'USD', foreignBalance: '1' }, { account: '1122', currency: 'EUR', foreignBalance: '1' }] })).rejects.toMatchObject({ code: 'FX_REVALUATION_OVERLAP' });
+      const view = await worksheet(o, { rates, items: [{ account: '1122', currency: 'USD', foreignBalance: '1' }, { account: '112', currency: 'USD', foreignBalance: '1', bookVnd: '30000' }] });
+      expect(view.rows.map((r) => [r.account, r.bookVnd, r.bookSource])).toEqual([['1122', '48000000', 'ledger'], ['112', '30000', 'typed']]);
+    });
+
     it('refuses what it cannot work out: a typed row on 131 or 331, a class 5 account, two rates for one currency, a currency it does not know, a book value with cents', async () => {
       await expect(worksheet(o, { items: [{ account: '331', currency: 'USD', foreignBalance: '1' }] })).rejects.toMatchObject({ code: 'FX_REVALUATION_ACCOUNT', status: 422 });
       await expect(worksheet(o, { items: [{ account: '1311', currency: 'USD', foreignBalance: '1' }] })).rejects.toMatchObject({ code: 'FX_REVALUATION_ACCOUNT' });
@@ -215,6 +223,15 @@ suite('the year-end revaluation worksheet of foreign-currency balances (#6896)',
       await expect(worksheet(o, { items: [{ account: '1122', currency: 'USD', foreignBalance: '1', bookVnd: '100.5' }] })).rejects.toMatchObject({ code: 'FX_REVALUATION_AMOUNT' });
       await expect(worksheet(o, { items: [{ account: '1122', currency: 'USD', foreignBalance: '1.234' }] })).rejects.toMatchObject({ code: 'FX_REVALUATION_AMOUNT' });
     });
+  });
+
+  it('says where the difference goes under the books the entity keeps: TT133 through 413, TT99 straight to 515 or 635', async () => {
+    const o = await newOrg();
+    expect(await worksheet(o)).toMatchObject({ regime: 'tt133', destination: 'tt133_413_net' });
+    await admin((c) => c.query("INSERT INTO ludy_finance.legal_entity_books (org_id, legal_entity_id, regime, chart_version, effective_from) VALUES ($1, $2, 'tt99', '2026.1', '2026-01-01')", [o.orgId, o.entity]));
+    expect(await worksheet(o)).toMatchObject({ regime: 'tt99', destination: 'tt99_direct' });
+    // The books on the date decide: before the switch the entity still kept TT133.
+    expect(await worksheet(o, { asOf: '2025-12-31' })).toMatchObject({ regime: 'tt133', destination: 'tt133_413_net' });
   });
 
   it('reads only the org asked for: another org sees none of these invoices or balances', async () => {

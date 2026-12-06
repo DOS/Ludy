@@ -5,7 +5,7 @@
 // date and not reversed by then (settledFxAmountsByDocument's rule), the party's 131 (sales) or 331 (purchases) balance up to the date is still positive, no supplier payment of it was paid by then, and no exactly-matching
 // VND voucher posted by then settles it. Whole remaining foreign and VND amounts only, as for a settlement.
 import { sql } from 'kysely';
-import { DomainError, type QueryContext } from '@ludy/kernel-runtime';
+import type { QueryContext } from '@ludy/kernel-runtime';
 import { money } from '@ludy/l10n-vn';
 import { VOUCHER_SOURCE } from './domain/cash-voucher.ts';
 import { canonical } from './domain/money.ts';
@@ -40,7 +40,6 @@ export async function loadOpenForeignInvoicesAsAt(
   options: { legalEntityId: string; direction: 'purchase' | 'sale'; asOf: string; limit: number },
 ): Promise<{ invoices: OpenAsAt[]; more: boolean }> {
   const { legalEntityId, direction, asOf, limit } = options;
-  if (!/^\d{4}-\d{2}-\d{2}$/.test(asOf)) throw new DomainError('INVALID_DATE', 400, 'Ngày báo cáo không hợp lệ');
   const expectedVoucherTypes = direction === 'sale' ? ['cash_receipt', 'bank_credit'] : ['cash_payment', 'bank_debit'];
   const accountPrefix = direction === 'sale' ? '131%' : '331%';
   const sideBalance = direction === 'sale' ? sql`coalesce(pg_catalog.sum(l.debit - l.credit), 0)` : sql`coalesce(pg_catalog.sum(l.credit - l.debit), 0)`;
