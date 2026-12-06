@@ -28,7 +28,7 @@ import { refuseChangedBooks, refuseChangedBooksFirst, stampBooks } from './books
 import { assertUsableAccounts } from './accounts.ts';
 import { lockBooks } from './books.ts';
 import { checkCitVoucher, citVoucherRequest, refuseSecondCitEntry } from './cit-proposal.ts';
-import { carryResultVoucherRequest, checkCarryResultVoucher, refuseSecondCarryResult } from './carry-result.ts';
+import { carryResultVoucherRequest, checkCarryResultVoucher, lockCarryResultTaxProfile, refuseSecondCarryResult } from './carry-result.ts';
 import {
   JOURNAL_VOUCHER_LABEL,
   JOURNAL_VOUCHER_SOURCE,
@@ -239,6 +239,8 @@ export const recordJournalVoucher = defineCommand({
   handler: async (ctx, { payload }) => {
     if (!ctx.proposalId) throw new DomainError('FORBIDDEN', 403, 'Lệnh này chỉ chạy qua đề xuất đã duyệt');
     const lines = payload.lines.map((l) => ({ account: l.account, partyId: l.party?.id ?? null, debit: l.debit, credit: l.credit }));
+    // Global lock order for carry-result approvals (#6765): tax_profile -> period_lock -> carry_result, matching set_books_regime / revert_books_regime and recordYearClosing to prevent AB-BA deadlocks.
+    await lockCarryResultTaxProfile(ctx, payload.description);
     // Books switched since the voucher was prepared: refused as such before its accounts are read in the new chart (#5320).
     await refuseChangedBooksFirst(ctx, payload, payload.lines.map((l) => l.account));
     // The stored payload is checked as if new: a sub-account deactivated or a party gone since it was asked for is

@@ -89,6 +89,11 @@ export async function pendingCarryResultProposal(ctx: Ctx, legalEntityId: string
   return (await query.executeTakeFirst())?.id ?? null;
 }
 
+export async function lockCarryResultTaxProfile(ctx: Ctx, description: string): Promise<void> {
+  if (parseCarryResultKey(description) === null) return;
+  await sql`SELECT pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtext(${`ludy_kernel.tax_profile:${ctx.orgId}`}))`.execute(ctx.trx);
+}
+
 async function lockCarryResult(ctx: Ctx, legalEntityId: string, year: number): Promise<void> {
   await sql`SELECT pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtextextended(${`carry_result:${ctx.orgId}:${legalEntityId}:${year}`}, 0))`.execute(ctx.trx);
 }
@@ -168,7 +173,7 @@ export async function checkCarryResultVoucher(ctx: QueryContext, payload: Journa
   if (!payload.legalEntityId) throw stale();
   await lockCarryResult(ctx, payload.legalEntityId, year);
   await assertNoStandingCarryResult(ctx, payload.legalEntityId, year);
-  await sql`SELECT pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtext(${`ludy_kernel.tax_profile:${ctx.orgId}`}))`.execute(ctx.trx);
+  await lockCarryResultTaxProfile(ctx, payload.description);
   const expected = await carryResultExpected(ctx, payload.legalEntityId, year);
   if (!isCarryResultVoucher(payload, expected)) throw stale();
 }
