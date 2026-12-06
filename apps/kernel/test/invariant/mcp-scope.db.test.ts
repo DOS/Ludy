@@ -183,7 +183,16 @@ const SIGN_READS: readonly string[] = [];
 // authored by the grant's person whose every channel is sent back, the post's id, revision, title and text and per channel its id, connection, provider, name, text, title and revision with the reviewer's note on that
 // channel (one plain line, cut at 500 characters) and the day it was written; never who decided, a checklist, an internal comment, a person's own draft, or a post that is not sent back. Its projection pins land under
 // test/invariant/ with the query (a test that fails or is skipped before its query exists would fail the invariant job for every later protected PR).
-const SOCIAL_READS: readonly string[] = ['social.mcp.channels:ludy.read', 'social.mcp.change_requests:ludy.read'];
+// `social.mcp.media_library` and `social.mcp.brand_context` (#6819, owner decision 2026-12-06, epic #3857, step 0): two company-grant reads gated to grants that also hold `ludy.social.draft` (refused to `ludy.read`-only
+// and member-bound grants at both the query handler and the MCP endpoint, like `social.mcp.change_requests`; queries declare `ludy.read` at `register()`, since write scopes on queries are refused below).
+// `social.mcp.media_library` returns metadata only (tags, alt text, type, size; never bytes or storage keys, never archived or another org's media); `social.mcp.brand_context` returns brand voice, banned words, ideas,
+// occasions (#702) and best slots (plain tainted data, never credentials or another org's rows). Their projection pins land under test/invariant/ with Step 1.
+const SOCIAL_READS: readonly string[] = [
+  'social.mcp.channels:ludy.read',
+  'social.mcp.change_requests:ludy.read',
+  'social.mcp.media_library:ludy.read',
+  'social.mcp.brand_context:ludy.read',
+];
 
 // Graduated into REACHABLE in #6441 step 1; pinned in test/invariant/mcp-email-reads.db.test.ts.
 const EMAIL_READS: readonly string[] = [];
