@@ -110,21 +110,28 @@ suite('finance.advance.settle_candidates and proposeAdvanceSettle (#6927)', () =
           [opts.orgId, sourceFileId, sha, `org/${opts.orgId}/${sha}`, opts.uploaderUserId],
         );
       }
+      const currency = opts.currency ?? 'VND';
+      const isForeign = currency !== 'VND';
       const docId = (
         await c.query<{ id: string }>(
           `INSERT INTO ludy_finance.purchase_document
-            (org_id, legal_entity_id, direction, party_id, invoice_series, invoice_number, invoice_date, currency, subtotal, vat_amount, total, source_file_id, created_by)
-           VALUES ($1, $2, 'purchase', $3, '1C26TAA', $4, $5, $6, $7, 0, $7, $8, $9) RETURNING id`,
+            (org_id, legal_entity_id, direction, party_id, invoice_series, invoice_number, invoice_date, currency, subtotal, vat_amount, total, source_file_id, created_by, exchange_rate, exchange_rate_source, foreign_subtotal, foreign_vat_amount, foreign_total)
+           VALUES ($1, $2, 'purchase', $3, '1C26TAA', $4, $5, $6, $7, 0, $7, $8, $9, $10, $11, $12, $13, $14) RETURNING id`,
           [
             opts.orgId,
             opts.entity,
             opts.supplierPartyId,
             opts.invoiceNumber,
             opts.invoiceDate,
-            opts.currency ?? 'VND',
+            currency,
             opts.total,
             sourceFileId,
             opts.createdBy ?? null,
+            isForeign ? '25000' : null,
+            isForeign ? 'invoice' : null,
+            isForeign ? '8' : null,
+            isForeign ? '0' : null,
+            isForeign ? '8' : null,
           ],
         )
       ).rows[0]?.id as string;
@@ -156,6 +163,14 @@ suite('finance.advance.settle_candidates and proposeAdvanceSettle (#6927)', () =
             [opts.orgId, opts.invoiceDate, docId, opts.entity, entryId],
           )
         ).rows[0]?.id as string;
+        await c.query(
+          'INSERT INTO ludy_finance.journal_line (org_id, entry_id, line_no, account_code, debit, credit, party_id, legal_entity_id) VALUES ($1, $2, 1, $3, 0, $4, NULL, $5)',
+          [opts.orgId, revId, '6422', opts.total, opts.entity],
+        );
+        await c.query(
+          'INSERT INTO ludy_finance.journal_line (org_id, entry_id, line_no, account_code, debit, credit, party_id, legal_entity_id) VALUES ($1, $2, 2, $3, $4, 0, $5, $6)',
+          [opts.orgId, revId, '331', opts.total, opts.supplierPartyId, opts.entity],
+        );
         await c.query(
           `INSERT INTO ludy_finance.purchase_document_void (org_id, legal_entity_id, document_id, reversal_entry_id, reason)
            VALUES ($1, $2, $3, $4, 'test void')`,
