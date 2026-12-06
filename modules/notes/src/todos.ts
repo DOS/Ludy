@@ -2401,7 +2401,8 @@ export const todoCommands = [
   todoLinkAdd,
   todoLinkRemove,
 ];
-export const todoQueries = [todoList, todoGet, todoCounts, meetingHandoffState];
+export const todoQueries = [todoList, todoGet, todoCounts];
+export const meetingHandoffQueries = [meetingHandoffState];
 export const todoListCommands = [todoListCreate, todoListUpdate, todoListDelete];
 export const todoListQueries = [todoListList];
 // My work reads to-dos and the kernel's tasks, so it is the module's, not the to-do list's.
