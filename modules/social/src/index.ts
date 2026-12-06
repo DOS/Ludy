@@ -94,4 +94,4 @@ export * from './domain/duplicate.ts';
 export * from './suggestions.ts';
 export * from './domain/suggestion.ts';
 export { socialManifest } from './manifest.ts';
-export { MCP_POSTS_DEFAULT, MCP_POSTS_MAX, MCP_TEXT_MAX, MCP_CHANNELS_MAX, MCP_NOTE_MAX, MCP_METRICS_DEFAULT, MCP_METRICS_MAX, MCP_EXCERPT_MAX, zMcpPostsInput, zMcpReviewQueueInput, zMcpChannelsInput, zMcpChangeRequestsInput, zMcpMetricsSummaryInput, zMcpMetricsTotalsInput } from './mcp.ts';
+export { MCP_POSTS_DEFAULT, MCP_POSTS_MAX, MCP_TEXT_MAX, MCP_CHANNELS_MAX, MCP_NOTE_MAX, MCP_METRICS_DEFAULT, MCP_METRICS_MAX, MCP_EXCERPT_MAX, MCP_MEDIA_DEFAULT, MCP_MEDIA_MAX, MCP_BRAND_VOICES_MAX, MCP_BRAND_IDEAS_MAX, MCP_BRAND_OCCASIONS_MAX, MCP_BRAND_SLOTS_CHANNELS_MAX, zMcpPostsInput, zMcpReviewQueueInput, zMcpChannelsInput, zMcpChangeRequestsInput, zMcpMetricsSummaryInput, zMcpMetricsTotalsInput, zMcpMediaLibraryInput, zMcpBrandContextInput } from './mcp.ts';
