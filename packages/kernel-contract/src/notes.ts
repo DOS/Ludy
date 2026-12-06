@@ -235,6 +235,35 @@ export const zNoteSetVisibility = z.strictObject({ noteId: zId, visibility: z.en
 export const zNoteRef = z.strictObject({ noteId: zId });
 export const zNoteFromMeetingSummary = z.strictObject({ meetingId: zId, title: zTitle.optional() });
 export type NoteFromMeetingSummaryInput = z.input<typeof zNoteFromMeetingSummary>;
+
+/** Formats a meeting's summary and decisions into a bounded Markdown note body and title, returning null when both are empty. */
+export function formatMeetingSummaryNote(input: {
+  meetingTitle: string;
+  summary: string;
+  decisions: readonly string[];
+  overrideTitle?: string | undefined;
+}): { title: string; body: string } | null {
+  const summaryText = input.summary.trim();
+  const decisions = input.decisions.map((d) => d.trim()).filter(Boolean);
+  if (summaryText === '' && decisions.length === 0) return null;
+  const decisionsText = decisions.length > 0 ? `## Quyết định\n${decisions.map((d) => `- ${d}`).join('\n')}` : '';
+  const body = [summaryText, decisionsText].filter(Boolean).join('\n\n').slice(0, NOTE_BODY_MAX);
+  const title = (input.overrideTitle?.trim() || input.meetingTitle.trim() || 'Tóm tắt cuộc họp').slice(0, NOTE_TITLE_MAX);
+  return { title, body };
+}
+
+export const zNoteMeetingHandoffStateInput = z.strictObject({ meetingId: zId });
+export type NoteMeetingHandoffStateInput = z.input<typeof zNoteMeetingHandoffStateInput>;
+export const zNoteMeetingHandoffState = z.object({
+  summaryNoteId: z.string().nullable(),
+  actionItemTodos: z.array(
+    z.object({
+      actionItemId: z.string(),
+      todoId: z.string(),
+    }),
+  ),
+});
+export type NoteMeetingHandoffState = z.infer<typeof zNoteMeetingHandoffState>;
 export const zNoteLinkAdd = z.strictObject({ noteId: zId, targetType: z.enum(NOTE_LINK_TARGETS), targetId: zId });
 export const zNoteLinkRemove = z.strictObject({ linkId: zId });
 export const zNoteList = z.strictObject({
@@ -723,6 +752,8 @@ export const zTodoSummary = z.object({
   steps: z.object({ done: z.number().int(), total: z.number().int() }),
   sourceNoteId: z.string().nullable(),
   sourceNote: zTodoSourceNote.nullable(),
+  sourceMeetingId: z.string().nullable().optional(),
+  sourceActionItemId: z.string().nullable().optional(),
   taskId: z.string().nullable(),
   recurrence: zTodoRecurrence.nullable(),
   seriesId: z.string().nullable(),
@@ -752,6 +783,45 @@ export type NoteRecordPanel = z.infer<typeof zNoteRecordPanelView>;
 export const zTodoLinkAdd = z.strictObject({ todoId: zId, targetType: z.enum(NOTE_LINK_TARGETS), targetId: zId });
 export const zTodoLinkRemove = z.strictObject({ linkId: zId });
 export const zTodoLinkWritten = z.object({ todoId: z.string(), linkId: z.string() });
+
+// Creates personal to-dos from one or more meeting action items (#6750, ADR-0067), idempotently per (org, owner, action item).
+export const zTodoFromMeetingActionItems = z.strictObject({
+  meetingId: zId,
+  itemIds: z
+    .array(zId)
+    .min(1)
+    .max(100)
+    .transform((ids) => [...new Set(ids.map((id) => id.toLowerCase()))]),
+  timeZone: zTimeZone.default(DEFAULT_TIME_ZONE),
+});
+export type TodoFromMeetingActionItemsInput = z.input<typeof zTodoFromMeetingActionItems>;
+
+export const zTodoFromMeetingActionItemCreated = z.object({
+  actionItemId: z.string(),
+  todoId: z.string(),
+  revision: z.number().int(),
+  created: z.boolean(),
+});
+export type TodoFromMeetingActionItemCreated = z.infer<typeof zTodoFromMeetingActionItemCreated>;
+
+export const zTodoFromMeetingActionItemsResult = z.object({
+  todos: z.array(zTodoFromMeetingActionItemCreated),
+});
+export type TodoFromMeetingActionItemsResult = z.infer<typeof zTodoFromMeetingActionItemsResult>;
+
+export const zTodoFromMeetingActionItemEntry = z.strictObject({
+  actionItemId: zId,
+  title: zTodoTitle,
+  dueOn: zDay.nullable().default(null),
+  tainted: z.boolean().default(true),
+});
+
+export const zTodoFromMeetingActionItemCommand = z.strictObject({
+  meetingId: zId,
+  items: z.array(zTodoFromMeetingActionItemEntry).min(1).max(100),
+  timeZone: zTimeZone.default(DEFAULT_TIME_ZONE),
+});
+export type TodoFromMeetingActionItemCommandInput = z.input<typeof zTodoFromMeetingActionItemCommand>;
 
 // How many to-dos each member has, for an owner or admin before removing them (ADR-0037 §4). No text.
 export const zTodoCount = z.object({ userId: z.string(), todos: z.number().int() });
