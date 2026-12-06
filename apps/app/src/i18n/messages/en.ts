@@ -20416,7 +20416,6 @@ export const en = {
     },
     timeblock: {
       button: 'Timeblock',
-      buttonFor: 'Timeblock: {title}',
       badge: '{time} · {minutes, number}m',
       title: 'Schedule on calendar',
       dateLabel: 'Date',

@@ -172,8 +172,8 @@ describe('Vy free-slot timeblock validation (#6751)', () => {
     );
 
     const plan = await planTodosForToday({ todos: TODOS, today: TODAY, language: 'vi', freeWindows: WINDOWS }, ports);
-    expect(seenPrompt?.user).toContain('08:00-09:30');
-    expect(seenPrompt?.user).toContain('14:00-16:00');
+    expect(seenPrompt?.user).toContain('"startTime":"08:00","endTime":"09:30"');
+    expect(seenPrompt?.user).toContain('"startTime":"14:00","endTime":"16:00"');
     expect(buildTodoPlanSubjectJson(TODOS)).toContain('"durationMinutes":30');
     expect(plan.focus).toEqual([
       {

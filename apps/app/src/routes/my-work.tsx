@@ -1829,7 +1829,6 @@ export function MyWorkPage() {
               variant="outline"
               size="sm"
               className="max-md:min-h-11"
-              aria-label={t('timeblock.buttonFor', { title: todo.title })}
               onClick={() => {
                 timeblockMutation.reset();
                 untimeblockMutation.reset();
@@ -1843,6 +1842,7 @@ export function MyWorkPage() {
               data-testid="todo-timeblock-trigger"
             >
               {t('timeblock.button')}
+              <span className="sr-only"> ({todo.title})</span>
             </Button>
             {todo.dueTime !== null && todo.durationMinutes !== null && (
               <Button

@@ -8,7 +8,7 @@ import pg from 'pg';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { createDb, createPool } from '@ludy/db';
 import { migrate, setRolePasswords } from '@ludy/db/migrate';
-import { createOrg, kernelCommands, kernelQueries, upsertIdentity, type ExportBatch } from '@ludy/kernel';
+import { createOrg, kernelCommands, kernelQueries, upsertIdentity } from '@ludy/kernel';
 import {
   addTodoLocalDays,
   nextMondayFrom,
@@ -271,8 +271,8 @@ suite('personal to-do timeblocking and calendar overlay on PostgreSQL (#6751)', 
       'kernel.org.export.snapshot',
       { table: 'kernel.calendar_event' },
       { actor: { type: 'system', component: 'org-export' }, orgId: o.orgId },
-      async (batch: ExportBatch) => {
-        for (const line of batch.lines) {
+      async (batch) => {
+        for (const line of (batch as { lines: string[] }).lines) {
           const parsed = JSON.parse(line) as { id: string; kind: string };
           exportedIds.push(parsed.id);
           expect(parsed.kind).not.toBe('todo');

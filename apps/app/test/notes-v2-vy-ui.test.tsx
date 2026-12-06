@@ -550,6 +550,8 @@ describe('Notes v2 Vy polish & validation (#4322)', () => {
       '30000000-0000-4000-8000-000000000011': {
         priority: 1,
         dueOn: '2026-11-21',
+        proposedTime: '',
+        proposedDurationMinutes: null,
         edited: false,
         applied: false,
         error: null,
@@ -557,6 +559,8 @@ describe('Notes v2 Vy polish & validation (#4322)', () => {
       '30000000-0000-4000-8000-000000000012': {
         priority: 2,
         dueOn: '2026-11-21',
+        proposedTime: '',
+        proposedDurationMinutes: null,
         edited: false,
         applied: false,
         error: null,

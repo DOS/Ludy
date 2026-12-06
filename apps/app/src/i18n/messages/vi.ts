@@ -20420,7 +20420,6 @@ export const vi = {
     },
     timeblock: {
       button: 'Xếp giờ',
-      buttonFor: 'Xếp khung giờ cho: {title}',
       badge: '{time} · {minutes, number}p',
       title: 'Xếp khung giờ trên lịch',
       dateLabel: 'Ngày',
