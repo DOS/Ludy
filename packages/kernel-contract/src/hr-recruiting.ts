@@ -29,6 +29,22 @@ export const HR_CANDIDATE_SOURCES = ['direct', 'zalo_oa', 'facebook', 'referral'
 export type HrCandidateSource = (typeof HR_CANDIDATE_SOURCES)[number];
 export const zHrCandidateSource = z.enum(HR_CANDIDATE_SOURCES);
 
+export const HR_CANDIDATE_SOURCE_CHANNELS = [
+  'topcv',
+  'linkedin',
+  'vietnamworks',
+  'itviec',
+  'careerviet',
+  'careers_site',
+  'referral',
+  'zalo_oa',
+  'facebook',
+  'direct',
+  'other',
+] as const;
+export type HrCandidateSourceChannel = (typeof HR_CANDIDATE_SOURCE_CHANNELS)[number];
+export const zHrCandidateSourceChannel = z.enum(HR_CANDIDATE_SOURCE_CHANNELS);
+
 export const HR_ENGAGE_CHANNELS = ['zalo_oa', 'facebook'] as const;
 export type HrEngageChannel = (typeof HR_ENGAGE_CHANNELS)[number];
 
@@ -187,6 +203,7 @@ export const zHrCandidateView = z.strictObject({
   phone: z.string().nullable(),
   stage: z.enum(HR_CANDIDATE_STAGES),
   source: zHrCandidateSource,
+  sourceChannel: zHrCandidateSourceChannel.nullable(),
   referredByEmployeeId: zId.nullable(),
   referredByEmployeeName: z.string().nullable(),
   appliedViaCareers: z.boolean(),
@@ -218,6 +235,7 @@ export const zHrCandidateList = z.strictObject({
   openingId: zId.optional(),
   stage: z.enum(HR_CANDIDATE_STAGES).optional(),
   source: zHrCandidateSource.optional(),
+  sourceChannel: zHrCandidateSourceChannel.optional(),
   cursor: zId.optional(),
   limit: z.number().int().min(1).max(HR_CANDIDATE_PAGE_MAX).default(HR_CANDIDATE_PAGE_MAX),
 });
@@ -232,6 +250,7 @@ export const zHrCandidateAdd = z.strictObject({
   legalEntityId: zId.optional(),
   openingId: zId.nullable().optional(),
   source: zHrCandidateSource.default('direct'),
+  sourceChannel: zHrCandidateSourceChannel.nullable().optional(),
   referredByEmployeeId: zId.nullable().optional(),
   displayName: z.string().trim().min(1).max(200),
   email: zEmail.nullable().optional(),
@@ -250,6 +269,7 @@ export const zHrCandidateEdit = z.strictObject({
   candidateId: zId,
   openingId: zId.nullable().optional(),
   source: zHrCandidateSource.optional(),
+  sourceChannel: zHrCandidateSourceChannel.nullable().optional(),
   referredByEmployeeId: zId.nullable().optional(),
   displayName: z.string().trim().min(1).max(200).optional(),
   email: zEmail.nullable().optional(),
@@ -469,6 +489,17 @@ export const zHrRecruitingSourceMetric = z.strictObject({
 });
 export type HrRecruitingSourceMetric = z.infer<typeof zHrRecruitingSourceMetric>;
 
+export const zHrRecruitingChannelMetric = z.strictObject({
+  channel: z.string(),
+  count: z.number().int().nonnegative(),
+  sharePct: z.string(),
+  interviewCount: z.number().int().nonnegative(),
+  offerCount: z.number().int().nonnegative(),
+  hiredCount: z.number().int().nonnegative(),
+  hireRatePct: z.string().nullable(),
+});
+export type HrRecruitingChannelMetric = z.infer<typeof zHrRecruitingChannelMetric>;
+
 export const zHrRecruitingAnalyticsResult = z.strictObject({
   legalEntityId: zId,
   openingId: zId.nullable(),
@@ -488,6 +519,7 @@ export const zHrRecruitingAnalyticsResult = z.strictObject({
   stages: z.array(zHrRecruitingStageMetric),
   funnel: z.array(zHrRecruitingConversionStep),
   sources: z.array(zHrRecruitingSourceMetric),
+  channelMetrics: z.array(zHrRecruitingChannelMetric),
 });
 export type HrRecruitingAnalyticsResult = z.infer<typeof zHrRecruitingAnalyticsResult>;
 
@@ -500,6 +532,7 @@ export const zHrCvExtractDraft = z.strictObject({
   yearsExperience: z.number().int().min(0).max(80).nullable(),
   matchedSkills: z.array(z.string()),
   suggestedSource: zHrCandidateSource,
+  suggestedSourceChannel: zHrCandidateSourceChannel.nullable().optional(),
   notes: z.string().nullable(),
   aiSummary: z.string().nullable(),
   sourceKind: z.enum(['pdf_text', 'docx_text']),
@@ -601,4 +634,62 @@ export const zHrInviteDraftAuditInput = z.strictObject({
   slotCount: z.number().int().min(0).max(50),
 });
 export type HrInviteDraftAuditInput = z.infer<typeof zHrInviteDraftAuditInput>;
+
+// Stage 14B (#6972, S14-2): JD-CV Criteria Screening (`hr.candidate_screen_draft`)
+export const HR_CANDIDATE_SCREEN_STATUSES = ['matched', 'partial', 'missing'] as const;
+export type HrCandidateScreenStatus = (typeof HR_CANDIDATE_SCREEN_STATUSES)[number];
+
+export const HR_CANDIDATE_SCREEN_EXPERIENCE_STATUSES = ['meets', 'below', 'unknown'] as const;
+export type HrCandidateScreenExperienceStatus = (typeof HR_CANDIDATE_SCREEN_EXPERIENCE_STATUSES)[number];
+
+export const HR_CANDIDATE_SCREEN_REASONS = ['ok', 'off', 'budget', 'rate_limited', 'unavailable', 'refused'] as const;
+export type HrCandidateScreenReason = (typeof HR_CANDIDATE_SCREEN_REASONS)[number];
+
+export const zHrCandidateScreenAsk = z.strictObject({
+  candidateId: zId,
+  lang: z.enum(['vi', 'en']).default('vi'),
+  includeNotes: z.boolean().default(false),
+});
+export type HrCandidateScreenAsk = z.input<typeof zHrCandidateScreenAsk>;
+
+export const zHrCandidateScreenCriterion = z.strictObject({
+  criterion: z.string(),
+  status: z.enum(HR_CANDIDATE_SCREEN_STATUSES),
+  evidence: z.string(),
+});
+export type HrCandidateScreenCriterion = z.infer<typeof zHrCandidateScreenCriterion>;
+
+export const zHrCandidateScreenAudit = z.strictObject({
+  candidateId: zId,
+  criteriaCount: z.number().int().nonnegative(),
+  scorePct: z.string(),
+  includeNotes: z.boolean().default(false),
+  aiReason: z.enum(HR_CANDIDATE_SCREEN_REASONS),
+});
+export type HrCandidateScreenAudit = z.input<typeof zHrCandidateScreenAudit>;
+
+export const zHrCandidateScreenResult = z.strictObject({
+  candidateId: zId,
+  alias: z.literal('C1'),
+  openingId: zId.nullable(),
+  openingTitle: z.string(),
+  scorePct: z.string(),
+  matchedCriteria: z.array(z.string()),
+  missingCriteria: z.array(z.string()),
+  criteria: z.array(zHrCandidateScreenCriterion),
+  experienceStatus: z.enum(HR_CANDIDATE_SCREEN_EXPERIENCE_STATUSES),
+  wageComparison: z.enum(HR_WAGE_COMPARISONS),
+  ruleReasons: z.array(z.string()),
+  summary: z.string(),
+  explanation: z.string(),
+  interviewFocusPrompts: z.array(z.string()),
+  tainted: z.literal(true),
+  autoRejected: z.literal(false),
+  humanDecisionRequired: z.literal(true),
+  ai: z.strictObject({
+    ok: z.boolean(),
+    reason: z.enum(HR_CANDIDATE_SCREEN_REASONS),
+  }),
+});
+export type HrCandidateScreenResult = z.infer<typeof zHrCandidateScreenResult>;
 

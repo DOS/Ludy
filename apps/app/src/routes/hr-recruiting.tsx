@@ -7,6 +7,7 @@ import { useEffect, useRef, useState } from 'react';
 import { useLocale, useTranslations } from 'use-intl';
 import {
   HR_CANDIDATE_PAGE_MAX,
+  HR_CANDIDATE_SOURCE_CHANNELS,
   HR_CANDIDATE_SOURCES,
   HR_CANDIDATE_STAGES,
   HR_CANDIDATE_TRANSITION_STAGES,
@@ -15,6 +16,7 @@ import {
   HR_REGIONS,
   vietnamToday,
   type HrCandidateSource,
+  type HrCandidateSourceChannel,
   type HrCandidateStage,
   type HrCandidateView,
   type HrContractType,
@@ -52,12 +54,14 @@ import {
   ReturningApplicantHistoryPanel,
 } from '../components/hr-recruiting-stage9d.tsx';
 import { CandidateEmailPanel } from '../components/hr-recruiting-stage12c.tsx';
+import { CandidateScreenPanel } from '../components/hr-recruiting-stage14b.tsx';
 import { StepUpPrompt } from '../components/two-factor.tsx';
 import { HrRecordMinutesPanel } from '../components/hr-record-minutes-panel.tsx';
 
 export {
   CandidateCvAndConsentSummary,
   CandidateEmailPanel,
+  CandidateScreenPanel,
   CvIntakePanel,
   EngageInvitePanel,
   FunnelAnalyticsSection,
@@ -480,6 +484,9 @@ export function CandidateForm({
     candidate ? (candidate.openingId ?? '') : cvDraft ? (cvDraft.openingId ?? '') : (defaultOpeningId ?? ''),
   );
   const [source, setSource] = useState<HrCandidateSource>(candidate?.source ?? cvDraft?.suggestedSource ?? 'direct');
+  const [sourceChannel, setSourceChannel] = useState<HrCandidateSourceChannel | ''>(
+    candidate?.sourceChannel ?? cvDraft?.suggestedSourceChannel ?? '',
+  );
   const [referredByEmployeeId, setReferredByEmployeeId] = useState(candidate?.referredByEmployeeId ?? '');
   const employeesQuery = useQuery({
     ...orpc.hr.payroll.employees.list.queryOptions({ input: { includeEnded: false } }),
@@ -522,11 +529,13 @@ export function CandidateForm({
       const cleanNotes = notes.trim() || null;
       const cleanReferrer = referredByEmployeeId.trim() || null;
       const effectiveSource: HrCandidateSource = cleanReferrer ? 'referral' : source;
+      const cleanChannel: HrCandidateSourceChannel | null = sourceChannel || null;
       if (candidate) {
         return client.hr.recruiting.candidates.edit({
           candidateId: candidate.id,
           openingId: openingId || null,
           source: effectiveSource,
+          sourceChannel: cleanChannel,
           referredByEmployeeId: cleanReferrer,
           displayName: displayName.trim(),
           email: cleanEmail,
@@ -542,6 +551,7 @@ export function CandidateForm({
       return client.hr.recruiting.candidates.add({
         ...(openingId ? { openingId } : {}),
         source: effectiveSource,
+        ...(cleanChannel ? { sourceChannel: cleanChannel } : {}),
         ...(cleanReferrer ? { referredByEmployeeId: cleanReferrer } : {}),
         displayName: displayName.trim(),
         ...(cleanEmail ? { email: cleanEmail } : {}),
@@ -605,6 +615,37 @@ export function CandidateForm({
             {HR_CANDIDATE_SOURCES.map((src) => (
               <NativeSelectOption key={src} value={src}>
                 {t(`sources.${src}`)}
+              </NativeSelectOption>
+            ))}
+          </NativeSelect>
+        </div>
+        <div className="space-y-1">
+          <Label htmlFor="hr-cand-source-channel">{t('channelLabel')}</Label>
+          <NativeSelect
+            id="hr-cand-source-channel"
+            className="max-md:[&_select]:min-h-11"
+            value={sourceChannel}
+            onChange={(e) => {
+              const nextChannel = e.target.value as HrCandidateSourceChannel | '';
+              setSourceChannel(nextChannel);
+              if (
+                nextChannel === 'topcv' ||
+                nextChannel === 'linkedin' ||
+                nextChannel === 'vietnamworks' ||
+                nextChannel === 'itviec' ||
+                nextChannel === 'careerviet'
+              ) {
+                setSource('job_board');
+              } else if (nextChannel === 'zalo_oa' || nextChannel === 'facebook' || nextChannel === 'referral' || nextChannel === 'direct' || nextChannel === 'other') {
+                setSource(nextChannel);
+              }
+            }}
+            data-testid="hr-candidate-source-channel"
+          >
+            <NativeSelectOption value="">{t('noChannel')}</NativeSelectOption>
+            {HR_CANDIDATE_SOURCE_CHANNELS.map((ch) => (
+              <NativeSelectOption key={ch} value={ch}>
+                {t(`channels.${ch}`)}
               </NativeSelectOption>
             ))}
           </NativeSelect>
@@ -1457,6 +1498,10 @@ export function CandidateDetailPanel({
           <dd>{t(`sources.${candidate.source}`)}</dd>
         </div>
         <div>
+          <dt className="text-xs text-subtle-foreground">{t('channelLabel')}</dt>
+          <dd>{candidate.sourceChannel ? t(`channels.${candidate.sourceChannel}`) : '-'}</dd>
+        </div>
+        <div>
           <dt className="text-xs text-subtle-foreground">{t('fields.plannedStartOn')}</dt>
           <dd>{candidate.plannedStartOn ? f.date(candidate.plannedStartOn) : '-'}</dd>
         </div>
@@ -1528,6 +1573,10 @@ export function CandidateDetailPanel({
             candidateId={candidate.id}
             candidateVersion={`${candidate.updatedAt}:${candidate.openingId ?? ''}:${candidate.interviewEventId ?? ''}:${opening?.updatedAt ?? ''}:${candidate.openingTitle ?? ''}:${candidate.departmentName ?? ''}`}
           />
+          <CandidateScreenPanel
+            candidateId={candidate.id}
+            candidateVersion={`${candidate.updatedAt}:${candidate.openingId ?? ''}:${opening?.updatedAt ?? ''}:${candidate.matchedSkills.join(',')}:${candidate.yearsExperience ?? ''}:${candidate.expectedWage ?? ''}`}
+          />
           <InterviewScorecardsPanel candidate={candidate} interviewers={interviewersQuery.data ?? []} />
           <JobOffersPanel candidate={candidate} opening={opening} />
           <CandidateEmailPanel
@@ -1588,6 +1637,7 @@ export function HrRecruitingPage() {
   const [selectedOpeningId, setSelectedOpeningId] = useState('');
   const [selectedStage, setSelectedStage] = useState<HrCandidateStage | ''>('');
   const [selectedSource, setSelectedSource] = useState<HrCandidateSource | ''>('');
+  const [selectedSourceChannel, setSelectedSourceChannel] = useState<HrCandidateSourceChannel | ''>('');
   const [addingOpening, setAddingOpening] = useState(false);
   const [editingOpening, setEditingOpening] = useState<HrOpeningView | null>(null);
   const [uploadingCv, setUploadingCv] = useState(false);
@@ -1604,13 +1654,14 @@ export function HrRecruitingPage() {
   });
   const openings = openingsQuery.data ?? [];
   const selectedOpening = selectedOpeningId ? openings.find((o) => o.id === selectedOpeningId) ?? null : null;
-  const knownTotalCandidates = selectedOpening && !selectedStage && !selectedSource ? selectedOpening.candidateCount : undefined;
+  const knownTotalCandidates = selectedOpening && !selectedStage && !selectedSource && !selectedSourceChannel ? selectedOpening.candidateCount : undefined;
   const candidatesQuery = useInfiniteQuery({
     ...orpc.hr.recruiting.candidates.list.infiniteOptions({
       input: (cursor: string | undefined) => ({
         ...(selectedOpeningId ? { openingId: selectedOpeningId } : {}),
         ...(selectedStage ? { stage: selectedStage } : {}),
         ...(selectedSource ? { source: selectedSource } : {}),
+        ...(selectedSourceChannel ? { sourceChannel: selectedSourceChannel } : {}),
         ...(cursor ? { cursor } : {}),
         limit: CANDIDATE_PAGE_SIZE,
       }),
@@ -1835,6 +1886,20 @@ export function HrRecruitingPage() {
                 </NativeSelectOption>
               ))}
             </NativeSelect>
+            <NativeSelect
+              className="min-w-0 max-w-full max-md:[&_select]:min-h-11"
+              value={selectedSourceChannel}
+              onChange={(e) => setSelectedSourceChannel(e.target.value as HrCandidateSourceChannel | '')}
+              aria-label={t('channelLabel')}
+              data-testid="hr-filter-source-channel"
+            >
+              <NativeSelectOption value="">{t('allChannels')}</NativeSelectOption>
+              {HR_CANDIDATE_SOURCE_CHANNELS.map((ch) => (
+                <NativeSelectOption key={ch} value={ch}>
+                  {t(`channels.${ch}`)}
+                </NativeSelectOption>
+              ))}
+            </NativeSelect>
           </div>
         </div>
         {candidatesQuery.isPending ? (
@@ -1854,7 +1919,9 @@ export function HrRecruitingPage() {
                   </TableCell>
                   <TableCell>{c.openingTitle ?? '-'}</TableCell>
                   <TableCell>
-                    <Badge variant="outline">{t(`sources.${c.source}`)}</Badge>
+                    <Badge variant="outline">
+                      {c.sourceChannel ? t(`channels.${c.sourceChannel}`) : t(`sources.${c.source}`)}
+                    </Badge>
                   </TableCell>
                   <TableCell>
                     <Badge variant="outline">{t(`stages.${c.stage}`)}</Badge>

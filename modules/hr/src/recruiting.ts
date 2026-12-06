@@ -43,6 +43,7 @@ import {
   type HrCandidateInterviewScheduled,
   type HrCandidateReturningHistory,
   type HrCandidateSource,
+  type HrCandidateSourceChannel,
   type HrCandidateStage,
   type HrCandidateView,
   type HrCandidateWritten,
@@ -127,12 +128,35 @@ const OPENING_EDIT_COLUMNS = [
 ] as const;
 
 export const CANDIDATE = hrManifest.tables.ludy_hr.candidate;
+
+function sourceFromChannel(channel: HrCandidateSourceChannel): HrCandidateSource {
+  switch (channel) {
+    case 'topcv':
+    case 'linkedin':
+    case 'vietnamworks':
+    case 'itviec':
+    case 'careerviet':
+      return 'job_board';
+    case 'zalo_oa':
+      return 'zalo_oa';
+    case 'facebook':
+      return 'facebook';
+    case 'referral':
+      return 'referral';
+    case 'other':
+      return 'other';
+    case 'careers_site':
+    case 'direct':
+      return 'direct';
+  }
+}
 const CANDIDATE_INSERT_COLUMNS = [
   'org_id',
   'id',
   'legal_entity_id',
   'opening_id',
   'source',
+  'source_channel',
   'referred_by_employee_id',
   'display_name',
   'email',
@@ -154,6 +178,7 @@ const CANDIDATE_INSERT_COLUMNS = [
 const CANDIDATE_EDIT_COLUMNS = [
   'opening_id',
   'source',
+  'source_channel',
   'referred_by_employee_id',
   'display_name',
   'email',
@@ -596,6 +621,7 @@ function toCandidateView(
     phone: string | null;
     stage: HrCandidateStage;
     source: HrCandidateSource;
+    source_channel: string | null;
     referred_by_employee_id: string | null;
     referrer_display_name: string | null;
     referrer_erased_at: Date | string | null;
@@ -638,6 +664,7 @@ function toCandidateView(
     phone: erased ? null : r.phone,
     stage: r.stage,
     source: r.source,
+    sourceChannel: erased ? null : ((r.source_channel as HrCandidateSourceChannel | null) ?? null),
     referredByEmployeeId: erased ? null : r.referred_by_employee_id,
     referredByEmployeeName: erased || r.referrer_erased_at !== null ? null : (r.referrer_display_name ?? null),
     appliedViaCareers: Boolean(r.applied_via_careers),
@@ -949,6 +976,7 @@ export const candidateList = defineQuery({
         'c.phone',
         'c.stage',
         'c.source',
+        'c.source_channel',
         'c.referred_by_employee_id',
         'ref_emp.display_name as referrer_display_name',
         'ref_emp.erased_at as referrer_erased_at',
@@ -977,6 +1005,7 @@ export const candidateList = defineQuery({
     if (input.openingId !== undefined) q = q.where('c.opening_id', '=', input.openingId);
     if (input.stage !== undefined) q = q.where('c.stage', '=', input.stage);
     if (input.source !== undefined) q = q.where('c.source', '=', input.source);
+    if (input.sourceChannel !== undefined) q = q.where('c.source_channel', '=', input.sourceChannel);
     if (input.cursor !== undefined) {
       // Compare against the cursor row's stored microsecond timestamptz in PostgreSQL rather than an ISO millisecond
       // copy so candidates created or updated within the same millisecond paginate deterministically without gaps or duplicates.
@@ -1024,6 +1053,7 @@ export const candidateGet = defineQuery({
         'c.phone',
         'c.stage',
         'c.source',
+        'c.source_channel',
         'c.referred_by_employee_id',
         'ref_emp.display_name as referrer_display_name',
         'ref_emp.erased_at as referrer_erased_at',
@@ -1606,7 +1636,11 @@ export const candidateAdd = defineCommand({
       ? await resolveReferrerEmployee(ctx, input.referredByEmployeeId, legalEntityId)
       : null;
     const effectiveSource: HrCandidateSource =
-      referrerId !== null && input.source === 'direct' ? 'referral' : input.source;
+      referrerId !== null && input.source === 'direct'
+        ? 'referral'
+        : input.sourceChannel && input.source === 'direct'
+          ? sourceFromChannel(input.sourceChannel)
+          : input.source;
     const row = await ctx.trx
       .insertInto('ludy_hr.candidate')
       .values({
@@ -1614,6 +1648,7 @@ export const candidateAdd = defineCommand({
         legal_entity_id: legalEntityId,
         opening_id: input.openingId ?? null,
         source: effectiveSource,
+        source_channel: input.sourceChannel ?? null,
         referred_by_employee_id: referrerId,
         display_name: input.displayName,
         email: input.email ?? null,
@@ -1673,6 +1708,7 @@ export const candidateEdit = defineCommand({
     const set: Partial<{
       opening_id: string | null;
       source: HrCandidateSource;
+      source_channel: string | null;
       referred_by_employee_id: string | null;
       display_name: string;
       email: string | null;
@@ -1697,6 +1733,14 @@ export const candidateEdit = defineCommand({
     if (input.source !== undefined) {
       set.source = input.source;
       changed.push('source');
+    }
+    if (input.sourceChannel !== undefined) {
+      set.source_channel = input.sourceChannel;
+      changed.push('sourceChannel');
+      if (input.source === undefined && existing.source === 'direct' && input.sourceChannel !== null) {
+        set.source = sourceFromChannel(input.sourceChannel);
+        changed.push('source');
+      }
     }
     if (input.referredByEmployeeId !== undefined) {
       if (input.referredByEmployeeId === null) {
@@ -2236,6 +2280,7 @@ export const candidateErase = defineCommand({
     tableWrite(kernelManifest.tables, 'ludy_kernel', 'calendar_event', ['status', 'cancelled_by', 'cancelled_at']),
     tableWrite(hrManifest.tables, 'ludy_hr', 'candidate', [
       'referred_by_employee_id',
+      'source_channel',
       'display_name',
       'email',
       'phone',
@@ -2278,6 +2323,7 @@ export const candidateErase = defineCommand({
       .updateTable('ludy_hr.candidate')
       .set({
         referred_by_employee_id: null,
+        source_channel: null,
         display_name: HR_ERASED_NAME,
         email: null,
         phone: null,
@@ -2383,7 +2429,18 @@ export const candidateErase = defineCommand({
       legalEntityId: existing.legal_entity_id,
       stage: existing.stage,
       erasedAt: ctx.now.toISOString(),
-      cleared: ['displayName', 'email', 'phone', 'notes', 'cvFilename', 'scorecardNotes', 'offerNotes', 'recordMinutes', 'candidateEmails'],
+      cleared: [
+        'displayName',
+        'email',
+        'phone',
+        'notes',
+        'cvFilename',
+        'sourceChannel',
+        'scorecardNotes',
+        'offerNotes',
+        'recordMinutes',
+        'candidateEmails',
+      ],
       cancelledInterviewEventId,
     });
     return {

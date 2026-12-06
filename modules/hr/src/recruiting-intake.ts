@@ -14,6 +14,7 @@ import {
   zHrCvExtractRequestInput,
   zHrInviteDraftAsk,
   zHrInviteDraftAuditInput,
+  type HrCandidateSourceChannel,
   type HrCvExtractDraft,
   type HrCvExtractReason,
   type HrEngageChannel,
@@ -114,6 +115,34 @@ function hostnameMatches(hostname: string, domains: readonly string[]): boolean 
   return domains.some((domain) => normalized === domain || normalized.endsWith(`.${domain}`));
 }
 
+export function inferSuggestedSourceChannel(text: string): HrCandidateSourceChannel | null {
+  const urlMatches = text.match(/https?:\/\/[^\s<>()]+/gi) ?? [];
+  for (const rawUrl of urlMatches) {
+    try {
+      const host = new URL(rawUrl).hostname;
+      if (hostnameMatches(host, ['topcv.vn'])) return 'topcv';
+      if (hostnameMatches(host, ['linkedin.com'])) return 'linkedin';
+      if (hostnameMatches(host, ['vietnamworks.com'])) return 'vietnamworks';
+      if (hostnameMatches(host, ['itviec.com'])) return 'itviec';
+      if (hostnameMatches(host, ['careerviet.vn', 'careerviet.com'])) return 'careerviet';
+      if (hostnameMatches(host, ['zalo.me'])) return 'zalo_oa';
+      if (hostnameMatches(host, ['facebook.com', 'fb.com', 'm.me'])) return 'facebook';
+    } catch {
+      // Ignore malformed URLs found inside untrusted CV plain text.
+    }
+  }
+  const withoutUrls = text.replace(/https?:\/\/[^\s<>()]+/gi, ' ');
+  if (/\btopcv\b/i.test(withoutUrls)) return 'topcv';
+  if (/\blinkedin\b/i.test(withoutUrls)) return 'linkedin';
+  if (/\bvietnamworks\b/i.test(withoutUrls)) return 'vietnamworks';
+  if (/\bitviec\b/i.test(withoutUrls)) return 'itviec';
+  if (/\bcareerviet\b/i.test(withoutUrls)) return 'careerviet';
+  if (/\bzalo\b/i.test(withoutUrls)) return 'zalo_oa';
+  if (/\bfacebook\b/i.test(withoutUrls)) return 'facebook';
+  if (/\b(?:giới\s+thiệu|referral)\b/iu.test(withoutUrls)) return 'referral';
+  return null;
+}
+
 export function inferSuggestedSource(text: string): (typeof HR_CANDIDATE_SOURCES)[number] {
   const urlMatches = text.match(/https?:\/\/[^\s<>()]+/gi) ?? [];
   for (const rawUrl of urlMatches) {
@@ -121,7 +150,9 @@ export function inferSuggestedSource(text: string): (typeof HR_CANDIDATE_SOURCES
       const host = new URL(rawUrl).hostname;
       if (hostnameMatches(host, ['zalo.me'])) return 'zalo_oa';
       if (hostnameMatches(host, ['facebook.com', 'fb.com', 'm.me'])) return 'facebook';
-      if (hostnameMatches(host, ['vietnamworks.com', 'topcv.vn', 'itviec.com', 'linkedin.com'])) return 'job_board';
+      if (hostnameMatches(host, ['vietnamworks.com', 'topcv.vn', 'itviec.com', 'linkedin.com', 'careerviet.vn', 'careerviet.com'])) {
+        return 'job_board';
+      }
     } catch {
       // Ignore malformed URLs found inside untrusted CV plain text.
     }
@@ -129,7 +160,7 @@ export function inferSuggestedSource(text: string): (typeof HR_CANDIDATE_SOURCES
   const withoutUrls = text.replace(/https?:\/\/[^\s<>()]+/gi, ' ');
   if (/\bzalo\b/i.test(withoutUrls)) return 'zalo_oa';
   if (/\bfacebook\b/i.test(withoutUrls)) return 'facebook';
-  if (/\b(?:vietnamworks|topcv|itviec|linkedin)\b/i.test(withoutUrls)) {
+  if (/\b(?:vietnamworks|topcv|itviec|linkedin|careerviet)\b/i.test(withoutUrls)) {
     return 'job_board';
   }
   if (/\b(?:giới\s+thiệu|referral)\b/iu.test(withoutUrls)) return 'referral';
@@ -151,6 +182,7 @@ export async function buildCvExtractDraft(deps: {
 }): Promise<HrCvExtractDraft> {
   const lang = deps.lang ?? 'vi';
   const suggestedSource = inferSuggestedSource(deps.text);
+  const suggestedSourceChannel = inferSuggestedSourceChannel(deps.text);
 
   if (deps.propose) {
     const proposed = await deps.propose({
@@ -169,6 +201,7 @@ export async function buildCvExtractDraft(deps: {
       yearsExperience: proposed.yearsExperience,
       matchedSkills: proposed.matchedSkills,
       suggestedSource,
+      suggestedSourceChannel,
       notes: proposed.notes,
       aiSummary: proposed.aiSummary,
       sourceKind: deps.sourceKind,
@@ -192,6 +225,7 @@ export async function buildCvExtractDraft(deps: {
     yearsExperience: deterministic.yearsExperience,
     matchedSkills: deterministic.matchedSkills,
     suggestedSource,
+    suggestedSourceChannel,
     notes: deterministic.notes,
     aiSummary: null,
     sourceKind: deps.sourceKind,
