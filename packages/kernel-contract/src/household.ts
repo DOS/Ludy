@@ -167,7 +167,13 @@ export const zHouseholdCnkdGet = z.strictObject({
 export type HouseholdCnkdGet = z.infer<typeof zHouseholdCnkdGet>;
 export const zHouseholdCnkdLine = z.strictObject({ trade: zHouseholdTrade, revenue: zMoney, vatPercent: z.string(), pitPercent: z.string(), vat: zMoney, pit: zMoney });
 export type HouseholdCnkdLine = z.infer<typeof zHouseholdCnkdLine>;
+// Income method (#6784 slice 3): the same quarterly return of a household that pays PIT on income. `method` says which; with `income` the VAT lines and totals are the same (Decree 68/2026 Art. 3.2: the trade's VAT rate on all
+// revenue once the year's is above the threshold), `pit` and `pitPercent` of a line are '0' and not shown, and the provisional PIT of the period (Decree 68 Art. 10.2.b, "rate x revenue of the period", the rate and the base
+// not settled in the sources, #61) is HELD (`pitHeld`): `totals.tax` is the VAT alone, `exempt`, `due` and `overpaid` are null (the 50,000 VND rule is about the tax payable of both), and an unconfirmed `rule` entry says so.
 export const zHouseholdCnkd = z.strictObject({
+  // Both are always set by the query; absent reads as the percentage method with nothing held, so a sheet built without them (a fixture) is still the percentage sheet it always was.
+  method: z.enum(HOUSEHOLD_PIT_METHODS).optional(),
+  pitHeld: z.boolean().optional(),
   period: z.strictObject({ year: z.number().int(), quarter: z.number().int().min(1).max(4), from: zLocalDate, to: zLocalDate }),
   household: z.strictObject({ name: z.string(), taxCode: z.string().nullable(), representativeName: z.string().nullable() }),
   form: z.strictObject({ form: zHouseholdReturnForm, version: z.string(), name: z.string(), status: zHouseholdRuleStatus }),
@@ -187,7 +193,7 @@ export const zHouseholdCnkd = z.strictObject({
   exempt: zMoney.nullable(),
   due: zMoney.nullable(),
   overpaid: zMoney.nullable(),
-  unconfirmed: z.array(z.strictObject({ kind: z.enum(['form', 'rate', 'reduction', 'threshold']), key: z.string(), effectiveFrom: zLocalDate })),
+  unconfirmed: z.array(z.strictObject({ kind: z.enum(['form', 'rate', 'reduction', 'threshold', 'rule']), key: z.string(), effectiveFrom: zLocalDate })),
   commentary: z.boolean(),
 });
 export type HouseholdCnkd = z.infer<typeof zHouseholdCnkd>;

@@ -188,10 +188,10 @@ describe('the 02/CNKD-TNCN-QTT worksheet on the household screen (#5285)', () =>
     expect(text).toContain('[15] Tax prepaid in the year (dong)');
     expect(text).toContain('[09c] Revenue on platforms with no payment function (dong)');
     expect(html).not.toContain('data-testid="household-qtt-invalid"');
-    // The file is there to download, and the percentage method's worksheet is not here.
+    // The file is there to download. The quarterly worksheet shows for the income method too (#6784), with its own Excel button off.
     expect(html).toContain('data-testid="household-qtt-download"');
     expect(html).not.toMatch(DOWNLOAD_DISABLED);
-    expect(html).not.toContain('data-testid="household-cnkd"');
+    expect(html).toContain('data-testid="household-cnkd"');
   });
 
   it('marks a year that is not valid and links a wrongly typed amount to its error (labels, not colour, carry the state)', () => {

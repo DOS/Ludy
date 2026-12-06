@@ -247,6 +247,11 @@ export const KERNEL_ERROR_CODES = [
   'QUOTE_ALREADY_ACCEPTED',
   'QUOTE_ALREADY_DECLINED',
   'QUOTE_EXPIRED',
+  // The citation of a customer's acceptance a coworker proposed (#6820).
+  'ACCEPT_MESSAGE_NOT_FOUND',
+  'ACCEPT_MESSAGE_NOT_CUSTOMER',
+  'ACCEPT_MESSAGE_WRONG_THREAD',
+  'ACCEPT_MESSAGE_BEFORE_SEND',
   'QUOTE_INCOMPLETE',
   'QUOTE_TOTALS_MISMATCH',
   'ORDER_DATE_INVALID',
@@ -657,6 +662,7 @@ export const KERNEL_ERROR_CODES = [
   // The 01/CNKD quarterly return worksheet (#2518).
   'HOUSEHOLD_RETURN_NOT_REQUIRED',
   'HOUSEHOLD_RETURN_METHOD',
+  'HOUSEHOLD_RETURN_PIT_HELD',
   'HOUSEHOLD_RETURN_PROFILE_CHANGED',
   'HOUSEHOLD_CNKD_QUARTER_OPEN',
   // The year-end revaluation worksheet of foreign-currency balances (#6896).

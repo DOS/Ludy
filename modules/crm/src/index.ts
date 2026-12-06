@@ -22,7 +22,7 @@ import { dealMeetingUpdateCommands } from './deal-meeting-update.ts';
 import { dealCommands, dealQueries } from './deals.ts';
 import { boardQueries, stageCommands } from './stages.ts';
 import { crmEngageProposalCommands } from './engage-proposals.ts';
-export { crmEngageProposalCommands, bookingCancelApproved, bookingCreateApproved, bookingMoveApproved, quoteSendApproved } from './engage-proposals.ts';
+export { crmEngageProposalCommands, bookingCancelApproved, bookingCreateApproved, bookingMoveApproved, quoteAcceptApproved, quoteSendApproved } from './engage-proposals.ts';
 import { eventTypeCommands, eventTypeQueries } from './event-types.ts';
 import { importCommands, importQueries } from './import.ts';
 import { mcpCrmQueries } from './mcp.ts';
