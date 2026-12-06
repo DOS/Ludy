@@ -1643,9 +1643,7 @@ export const candidateAdd = defineCommand({
           ? sourceFromChannel(input.sourceChannel)
           : input.source;
     const effectiveSourceChannel: HrCandidateSourceChannel | null =
-      referrerId !== null &&
-      input.source === 'direct' &&
-      (!input.sourceChannel || input.sourceChannel === 'direct' || input.sourceChannel === 'careers_site')
+      referrerId !== null && input.source === 'direct'
         ? 'referral'
         : (input.sourceChannel ?? null);
     const row = await ctx.trx
@@ -1740,10 +1738,25 @@ export const candidateEdit = defineCommand({
     if (input.source !== undefined) {
       set.source = input.source;
       changed.push('source');
+      if (input.sourceChannel === undefined && existing.source_channel !== null) {
+        const parsedPrevChannel = zHrCandidateSourceChannel.safeParse(existing.source_channel);
+        const matchesNewSource =
+          parsedPrevChannel.success && sourceFromChannel(parsedPrevChannel.data) === input.source;
+        if (!matchesNewSource) {
+          set.source_channel =
+            input.source === 'zalo_oa' ||
+            input.source === 'facebook' ||
+            input.source === 'referral' ||
+            input.source === 'other'
+              ? input.source
+              : null;
+          changed.push('sourceChannel');
+        }
+      }
     }
     if (input.sourceChannel !== undefined) {
       set.source_channel = input.sourceChannel;
-      changed.push('sourceChannel');
+      if (!changed.includes('sourceChannel')) changed.push('sourceChannel');
       if (input.source === undefined) {
         if (input.sourceChannel !== null) {
           const derived = sourceFromChannel(input.sourceChannel);
@@ -1776,12 +1789,7 @@ export const candidateEdit = defineCommand({
         if (input.source === undefined && (set.source ?? existing.source) === 'direct') {
           set.source = 'referral';
           if (!changed.includes('source')) changed.push('source');
-          if (
-            input.sourceChannel === undefined &&
-            (existing.source_channel === null ||
-              existing.source_channel === 'direct' ||
-              existing.source_channel === 'careers_site')
-          ) {
+          if (input.sourceChannel === undefined && (set.source_channel ?? existing.source_channel) !== 'referral') {
             set.source_channel = 'referral';
             if (!changed.includes('sourceChannel')) changed.push('sourceChannel');
           }

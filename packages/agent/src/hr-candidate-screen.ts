@@ -125,15 +125,20 @@ function sanitizeNoEmDash(text: string): string {
 }
 
 const SCREEN_LABELED_ID_PHONE_RE =
-  /((?:sđt|điện thoại|hotline|tel|phone|zalo|cccd|cmnd|căn cước|hộ chiếu|passport|mst|mã số thuế)(?:: |:| ))[\d+][\d.\- /]{5,19}/giu;
+  /(?<![\p{L}\p{N}])((?:sđt|điện thoại|hotline|tel|phone|zalo|cccd|cmnd|căn cước|hộ chiếu|passport|mst|mã số thuế)(?:: |:| số | là | ))(?:[\p{Lu}]{1,2}\d{6,9}|[\d+][\d.\- /]{4,18}\d)(?![\p{L}\p{N}])/giu;
+const SCREEN_GROUPED_DIGITS_RE = /(?<![\p{L}\p{N}])\d{2,6}(?:[ .\-/]\d{2,6}){1,4}(?![\p{L}\p{N}])/gu;
 const SCREEN_DOB_RE =
-  /((?:ngày sinh|năm sinh|sinh ngày|sinh năm|dob|date of birth|birth date)(?:: |:| là | ))(?:\d{1,4}[/-]\d{1,2}(?:[/-]\d{2,4})?|\d{4})/giu;
+  /(?<![\p{L}\p{N}])((?:ngày sinh|năm sinh|sinh ngày|sinh năm|dob|date of birth|birth date)(?:: |:| là | ))(?:\d{1,4}[./-]\d{1,2}(?:[./-]\d{2,4})?|\d{4})(?![\p{L}\p{N}])/giu;
 const SCREEN_ADDRESS_RE =
-  /((?:địa chỉ|chỗ ở|nơi ở|thường trú|tạm trú|hộ khẩu|ngụ tại|trú tại|address)(?:: |:| tại | ))[^.;\n]{3,90}/giu;
+  /(?<![\p{L}\p{N}])((?:địa chỉ|chỗ ở|nơi ở|thường trú|tạm trú|hộ khẩu|ngụ tại|trú tại|address)(?:: |:| tại | ))[^.;\n]{3,90}/giu;
 const SCREEN_LABELED_NAME_RE =
-  /((?:ứng viên|họ tên|họ và tên|người giới thiệu|liên hệ|candidate|applicant|referred by|contact|anh|chị|ông|bà|mr\.?|mrs\.?|ms\.?)(?:: |:| ))\p{Lu}\p{Ll}{0,15}(?: \p{Lu}\p{Ll}{0,15}){1,4}(?![\p{L}\p{N}])/giu;
-const SCREEN_VN_FULLNAME_RE =
-  /\b(?:Nguyễn|Trần|Lê|Phạm|Hoàng|Huỳnh|Phan|Vũ|Võ|Đặng|Bùi|Đỗ|Hồ|Ngô|Dương|Lý|Đào|Đoàn|Vương|Trịnh|Trương|Đinh|Lâm|Mai|Tô|Châu|Tạ|Thái|Hà|Lưu|Tăng|Cao|Nguyen|Tran|Pham|Hoang|Huynh|Dang|Bui|Duong|Trinh|Truong)(?: \p{Lu}\p{Ll}{0,15}){1,4}(?![\p{L}\p{N}])/gu;
+  /(?<![\p{L}\p{N}])((?:Ứng viên|ứng viên|Họ tên|họ tên|Họ và tên|họ và tên|Người giới thiệu|người giới thiệu|Liên hệ|liên hệ|Candidate|candidate|Applicant|applicant|Referred by|referred by|Referrer|referrer|Contact|contact)(?:: |:| ))(?:\p{Lu}{2,15}(?: \p{Lu}{1,15}){1,4}|\p{Lu}\p{Ll}{1,15}(?: \p{Lu}\p{Ll}{0,15}){1,4})(?![\p{L}\p{N}])/gu;
+const SCREEN_HONORIFIC_NAME_RE =
+  /(?<![\p{L}\p{N}])(?<![Tt]i[eế]ng )((?:Anh|anh|Chị|chị|Ông|ông|Bà|bà|Mr\.?|Mrs\.?|Ms\.?|Dr\.?)(?:: |:| ))(?:\p{Lu}{2,15}(?: \p{Lu}{1,15}){0,4}|\p{Lu}\p{Ll}{1,15}(?: \p{Lu}\p{Ll}{0,15}){0,4})(?![\p{L}\p{N}])/gu;
+const SCREEN_VN_TITLE_FULLNAME_RE =
+  /(?<![\p{L}\p{N}])(?:(?:Nguyễn|Trần|Lê|Phạm|Hoàng|Huỳnh|Phan|Vũ|Võ|Đặng|Bùi|Đỗ|Hồ|Ngô|Dương|Lý|Đào|Đoàn|Vương|Trịnh|Trương|Đinh|Lương|Quách|Kiều|Tống|Mạc|Triệu|Nghiêm|Lâm|Mai|Tô|Châu|Tạ|Thái|Hà|Lưu|Tăng|Cao|Diệp|Doãn|Nguyen|Tran|Pham|Hoang|Huynh|Dang|Bui|Duong|Trinh|Truong|Luong|Quach|Kieu|Tong|Trieu|Nghiem|Lam|Thai|Diep|Doan)(?: \p{Lu}\p{Ll}{0,15}){1,4}|Khoa(?: \p{Lu}\p{Ll}{0,15}){2,4})(?![\p{L}\p{N}])/gu;
+const SCREEN_VN_CAPS_FULLNAME_RE =
+  /(?<![\p{L}\p{N}])(?:(?:NGUYỄN|TRẦN|LÊ|PHẠM|HOÀNG|HUỲNH|PHAN|VŨ|VÕ|ĐẶNG|BÙI|ĐỖ|HỒ|NGÔ|DƯƠNG|LÝ|ĐÀO|ĐOÀN|VƯƠNG|TRỊNH|TRƯƠNG|ĐINH|LƯƠNG|QUÁCH|KIỀU|TỐNG|MẠC|TRIỆU|NGHIÊM|LÂM|MAI|TÔ|CHÂU|TẠ|THÁI|HÀ|LƯU|TĂNG|CAO|DIỆP|DOÃN|NGUYEN|TRAN|PHAM|HOANG|HUYNH|DANG|BUI|DUONG|TRINH|TRUONG)(?: \p{Lu}{1,15}){1,4}|KHOA(?: \p{Lu}{1,15}){2,4})(?![\p{L}\p{N}])/gu;
 
 function cleanUntrusted(value: string | null | undefined, forbidden: readonly string[]): string {
   if (!value) return '';
@@ -146,10 +151,16 @@ function cleanUntrusted(value: string | null | undefined, forbidden: readonly st
     .trim();
   return base
     .replace(SCREEN_LABELED_ID_PHONE_RE, '$1[redacted]')
+    .replace(SCREEN_GROUPED_DIGITS_RE, (match) => {
+      const digitCount = match.replace(/\D/g, '').length;
+      return digitCount >= 9 && digitCount <= 12 ? '[redacted]' : match;
+    })
     .replace(SCREEN_DOB_RE, '$1[redacted]')
     .replace(SCREEN_ADDRESS_RE, '$1[redacted]')
     .replace(SCREEN_LABELED_NAME_RE, '$1[redacted]')
-    .replace(SCREEN_VN_FULLNAME_RE, '[redacted]')
+    .replace(SCREEN_HONORIFIC_NAME_RE, '$1[redacted]')
+    .replace(SCREEN_VN_TITLE_FULLNAME_RE, '[redacted]')
+    .replace(SCREEN_VN_CAPS_FULLNAME_RE, '[redacted]')
     .replace(/\s+/g, ' ')
     .trim();
 }

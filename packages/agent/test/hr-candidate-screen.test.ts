@@ -104,7 +104,7 @@ describe('HR Stage 14B JD-CV criteria screening (hr.candidate_screen_draft, #697
       {
         ...SAMPLE_INPUT,
         notes: [
-          'Ứng viên Nguyễn Thị Lan Anh, SĐT 0912345678, CCCD 079201012345, ngày sinh 12/05/1996, giỏi Excel.',
+          'Đặng Thị Bích, Đỗ Minh Quân, NGUYỄN THỊ LAN ANH, CCCD số 079 201 012 345, ngày sinh 12.05.1996, Passport: B1234567, tiếng anh giao tiếp tốt, ứng viên giỏi excel và kế toán tổng hợp, kinh doanh phần mềm b2b, không gian làm việc nhóm.',
         ],
       },
       {
@@ -122,11 +122,15 @@ describe('HR Stage 14B JD-CV criteria screening (hr.candidate_screen_draft, #697
       },
     );
     expect(unforbiddenPrompts).toHaveLength(1);
-    expect(unforbiddenPrompts[0]).not.toContain('Nguyễn Thị Lan Anh');
-    expect(unforbiddenPrompts[0]).not.toContain('0912345678');
-    expect(unforbiddenPrompts[0]).not.toContain('079201012345');
-    expect(unforbiddenPrompts[0]).not.toContain('12/05/1996');
-    expect(unforbiddenPrompts[0]).toContain('giỏi Excel');
+    expect(unforbiddenPrompts[0]).not.toContain('Đặng Thị Bích');
+    expect(unforbiddenPrompts[0]).not.toContain('Đỗ Minh Quân');
+    expect(unforbiddenPrompts[0]).not.toContain('NGUYỄN THỊ LAN ANH');
+    expect(unforbiddenPrompts[0]).not.toContain('079 201 012 345');
+    expect(unforbiddenPrompts[0]).not.toContain('12.05.1996');
+    expect(unforbiddenPrompts[0]).not.toContain('B1234567');
+    expect(unforbiddenPrompts[0]).toContain(
+      'tiếng anh giao tiếp tốt, ứng viên giỏi excel và kế toán tổng hợp, kinh doanh phần mềm b2b, không gian làm việc nhóm',
+    );
     expect(okRes.tainted).toBe(true);
     expect(okRes.autoRejected).toBe(false);
     expect(okRes.criteria).toEqual(SAMPLE_INPUT.criteria);

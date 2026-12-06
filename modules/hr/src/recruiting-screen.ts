@@ -120,20 +120,38 @@ function hasContiguousWordPhrase(phrase: readonly string[], target: readonly str
 const NOTE_REDACTED = '[redacted]';
 const NOTE_FENCE_TAG_RE = /\[\/? ?UNTRUSTED_NOTES ?\]/giu;
 const NOTE_EMAIL_RE = /[a-z0-9._%+-]+@[a-z0-9.-]+\.[a-z]{2,}/giu;
+const NOTE_OBFUSCATED_EMAIL_RE =
+  /(?<![\p{L}\p{N}])[a-z0-9._%+-]+(?:\s?(?:\.|\[\.\]|\(\.\)|\[dot\]|\(dot\))\s?[a-z0-9_-]+)*\s?(?:@|\(at\)|\[at\])\s?[a-z0-9-]+(?:\s?(?:\.|\[\.\]|\(\.\)|\[dot\]|\(dot\)|\bdot\b)\s?[a-z0-9-]+)+(?![\p{L}\p{N}])/giu;
 const NOTE_URL_RE = /(?:https?|ftp|hxxps?):\/\/[^\s<>()]+|\bwww\.[^\s<>()]+/giu;
+const NOTE_DOMAIN_TLD =
+  'com|vn|net|org|me|ly|io|co|info|app|link|xyz|shop|store|click|top|site|online|page|id|tv|to|gl|be|us|biz|cc|dev|ai|gg|so|gd|ws|pw|tk|ml|ga|cf|edu|gov';
+const NOTE_BARE_DOMAIN_RE = new RegExp(
+  `(?<![\\p{L}\\p{N}@._-])[a-z0-9](?:[a-z0-9-]*[a-z0-9])?(?:\\.[a-z0-9](?:[a-z0-9-]*[a-z0-9])?)*(?:\\.(?:co|com|net|org|edu|gov)\\.[a-z]{2}|\\.(?:${NOTE_DOMAIN_TLD}))(?![\\p{L}\\p{N}])(?:\\/[^\\s<>()]*)?`,
+  'giu',
+);
+const NOTE_OBFUSCATED_DOMAIN_RE = new RegExp(
+  `(?<![\\p{L}\\p{N}@._-])[a-z0-9-]+(?:\\s?(?:\\[\\.\\]|\\(\\.\\)|\\[dot\\]|\\(dot\\)|\\bdot\\b)\\s?[a-z0-9-]+)*\\s?(?:\\[\\.\\]|\\(\\.\\)|\\[dot\\]|\\(dot\\)|\\bdot\\b)\\s?(?:${NOTE_DOMAIN_TLD})(?![\\p{L}\\p{N}])`,
+  'giu',
+);
 const NOTE_INTL_PHONE_RE = /(?<![\p{L}\p{N}])(?:\+|00)\d{1,3}(?:[ .\-()/]?\d){7,12}(?![\p{L}\p{N}])/gu;
+const NOTE_PAREN_PHONE_RE = /\(\s?0\d{1,3}\s?\)(?:[ .\-/]?\d){6,9}(?![\p{L}\p{N}])/gu;
 const NOTE_VN_PHONE_RE = /(?<![\p{L}\p{N}])0(?:[ .\-()/]?\d){8,10}(?![\p{L}\p{N}])/gu;
+const NOTE_GROUPED_DIGITS_RE = /(?<![\p{L}\p{N}])\d{2,6}(?:[ .\-/]\d{2,6}){1,4}(?![\p{L}\p{N}])/gu;
 const NOTE_BARE_ID_RE = /(?<![\p{L}\p{N}])\d{9,12}(?![\p{L}\p{N}])/gu;
 const NOTE_LABELED_ID_PHONE_RE =
-  /((?:sđt|điện thoại|hotline|tel|phone|zalo|cccd|cmnd|căn cước|hộ chiếu|passport|mst|mã số thuế)(?:: |:| ))[\d+][\d.\- /]{5,19}/giu;
+  /(?<![\p{L}\p{N}])((?:sđt|điện thoại|hotline|tel|phone|zalo|cccd|cmnd|căn cước|hộ chiếu|passport|mst|mã số thuế)(?:: |:| số | là | ))(?:[\p{Lu}]{1,2}\d{6,9}|[\d+][\d.\- /]{4,18}\d)(?![\p{L}\p{N}])/giu;
 const NOTE_DOB_RE =
-  /((?:ngày sinh|năm sinh|sinh ngày|sinh năm|dob|date of birth|birth date)(?:: |:| là | ))(?:\d{1,4}[/-]\d{1,2}(?:[/-]\d{2,4})?|\d{4})/giu;
+  /(?<![\p{L}\p{N}])((?:ngày sinh|năm sinh|sinh ngày|sinh năm|dob|date of birth|birth date)(?:: |:| là | ))(?:\d{1,4}[./-]\d{1,2}(?:[./-]\d{2,4})?|\d{4})(?![\p{L}\p{N}])/giu;
 const NOTE_ADDRESS_RE =
-  /((?:địa chỉ|chỗ ở|nơi ở|thường trú|tạm trú|hộ khẩu|ngụ tại|trú tại|address)(?:: |:| tại | ))[^.;\n]{3,90}/giu;
+  /(?<![\p{L}\p{N}])((?:địa chỉ|chỗ ở|nơi ở|thường trú|tạm trú|hộ khẩu|ngụ tại|trú tại|address)(?:: |:| tại | ))[^.;\n]{3,90}/giu;
 const NOTE_LABELED_NAME_RE =
-  /((?:ứng viên|họ tên|họ và tên|người giới thiệu|liên hệ|candidate|applicant|referred by|contact|anh|chị|ông|bà|mr\.?|mrs\.?|ms\.?)(?:: |:| ))\p{Lu}\p{Ll}{0,15}(?: \p{Lu}\p{Ll}{0,15}){1,4}(?![\p{L}\p{N}])/giu;
-const NOTE_VN_FULLNAME_RE =
-  /\b(?:Nguyễn|Trần|Lê|Phạm|Hoàng|Huỳnh|Phan|Vũ|Võ|Đặng|Bùi|Đỗ|Hồ|Ngô|Dương|Lý|Đào|Đoàn|Vương|Trịnh|Trương|Đinh|Lâm|Mai|Tô|Châu|Tạ|Thái|Hà|Lưu|Tăng|Cao|Nguyen|Tran|Pham|Hoang|Huynh|Dang|Bui|Duong|Trinh|Truong)(?: \p{Lu}\p{Ll}{0,15}){1,4}(?![\p{L}\p{N}])/gu;
+  /(?<![\p{L}\p{N}])((?:Ứng viên|ứng viên|Họ tên|họ tên|Họ và tên|họ và tên|Người giới thiệu|người giới thiệu|Liên hệ|liên hệ|Candidate|candidate|Applicant|applicant|Referred by|referred by|Referrer|referrer|Contact|contact)(?:: |:| ))(?:\p{Lu}{2,15}(?: \p{Lu}{1,15}){1,4}|\p{Lu}\p{Ll}{1,15}(?: \p{Lu}\p{Ll}{0,15}){1,4})(?![\p{L}\p{N}])/gu;
+const NOTE_HONORIFIC_NAME_RE =
+  /(?<![\p{L}\p{N}])(?<![Tt]i[eế]ng )((?:Anh|anh|Chị|chị|Ông|ông|Bà|bà|Mr\.?|Mrs\.?|Ms\.?|Dr\.?)(?:: |:| ))(?:\p{Lu}{2,15}(?: \p{Lu}{1,15}){0,4}|\p{Lu}\p{Ll}{1,15}(?: \p{Lu}\p{Ll}{0,15}){0,4})(?![\p{L}\p{N}])/gu;
+const NOTE_VN_TITLE_FULLNAME_RE =
+  /(?<![\p{L}\p{N}])(?:(?:Nguyễn|Trần|Lê|Phạm|Hoàng|Huỳnh|Phan|Vũ|Võ|Đặng|Bùi|Đỗ|Hồ|Ngô|Dương|Lý|Đào|Đoàn|Vương|Trịnh|Trương|Đinh|Lương|Quách|Kiều|Tống|Mạc|Triệu|Nghiêm|Lâm|Mai|Tô|Châu|Tạ|Thái|Hà|Lưu|Tăng|Cao|Diệp|Doãn|Nguyen|Tran|Pham|Hoang|Huynh|Dang|Bui|Duong|Trinh|Truong|Luong|Quach|Kieu|Tong|Trieu|Nghiem|Lam|Thai|Diep|Doan)(?: \p{Lu}\p{Ll}{0,15}){1,4}|Khoa(?: \p{Lu}\p{Ll}{0,15}){2,4})(?![\p{L}\p{N}])/gu;
+const NOTE_VN_CAPS_FULLNAME_RE =
+  /(?<![\p{L}\p{N}])(?:(?:NGUYỄN|TRẦN|LÊ|PHẠM|HOÀNG|HUỲNH|PHAN|VŨ|VÕ|ĐẶNG|BÙI|ĐỖ|HỒ|NGÔ|DƯƠNG|LÝ|ĐÀO|ĐOÀN|VƯƠNG|TRỊNH|TRƯƠNG|ĐINH|LƯƠNG|QUÁCH|KIỀU|TỐNG|MẠC|TRIỆU|NGHIÊM|LÂM|MAI|TÔ|CHÂU|TẠ|THÁI|HÀ|LƯU|TĂNG|CAO|DIỆP|DOÃN|NGUYEN|TRAN|PHAM|HOANG|HUYNH|DANG|BUI|DUONG|TRINH|TRUONG)(?: \p{Lu}{1,15}){1,4}|KHOA(?: \p{Lu}{1,15}){2,4})(?![\p{L}\p{N}])/gu;
 
 function escapeRegexLiteral(value: string): string {
   return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
@@ -151,15 +169,25 @@ export function scrubCandidateNotesPii(rawNotes: string, forbidden: readonly str
     .replace(/<{3,}|>{3,}/g, (run) => run.split('').join(' '))
     .replace(NOTE_FENCE_TAG_RE, NOTE_REDACTED)
     .replace(NOTE_EMAIL_RE, NOTE_REDACTED)
+    .replace(NOTE_OBFUSCATED_EMAIL_RE, NOTE_REDACTED)
     .replace(NOTE_URL_RE, NOTE_REDACTED)
+    .replace(NOTE_BARE_DOMAIN_RE, NOTE_REDACTED)
+    .replace(NOTE_OBFUSCATED_DOMAIN_RE, NOTE_REDACTED)
     .replace(NOTE_INTL_PHONE_RE, NOTE_REDACTED)
-    .replace(NOTE_VN_PHONE_RE, NOTE_REDACTED)
+    .replace(NOTE_PAREN_PHONE_RE, NOTE_REDACTED)
     .replace(NOTE_LABELED_ID_PHONE_RE, `$1${NOTE_REDACTED}`)
+    .replace(NOTE_GROUPED_DIGITS_RE, (match) => {
+      const digitCount = match.replace(/\D/g, '').length;
+      return digitCount >= 9 && digitCount <= 12 ? NOTE_REDACTED : match;
+    })
     .replace(NOTE_BARE_ID_RE, NOTE_REDACTED)
+    .replace(NOTE_VN_PHONE_RE, NOTE_REDACTED)
     .replace(NOTE_DOB_RE, `$1${NOTE_REDACTED}`)
     .replace(NOTE_ADDRESS_RE, `$1${NOTE_REDACTED}`)
     .replace(NOTE_LABELED_NAME_RE, `$1${NOTE_REDACTED}`)
-    .replace(NOTE_VN_FULLNAME_RE, NOTE_REDACTED);
+    .replace(NOTE_HONORIFIC_NAME_RE, `$1${NOTE_REDACTED}`)
+    .replace(NOTE_VN_TITLE_FULLNAME_RE, NOTE_REDACTED)
+    .replace(NOTE_VN_CAPS_FULLNAME_RE, NOTE_REDACTED);
 
   const orderedForbidden = [...forbidden]
     .map((v) => v.normalize('NFKC').replace(/\s+/g, ' ').trim())

@@ -493,12 +493,11 @@ function defaultChannelForSource(source: HrCandidateSource): HrCandidateSourceCh
       return source;
     case 'direct':
     case 'job_board':
-    case 'agency':
       return '';
   }
 }
 
-function CandidateForm({
+export function CandidateForm({
   candidate,
   cvDraft,
   openings,

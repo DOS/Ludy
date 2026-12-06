@@ -26,6 +26,7 @@ import {
   inferSuggestedSourceChannel,
   type HrRecruitingScreenSnapshot,
 } from '../src/index.ts';
+import { scrubCandidateNotesPii } from '../src/recruiting-screen.ts';
 
 const ADMIN = process.env.LUDY_TEST_ADMIN_URL ?? process.env.CROVE_TEST_ADMIN_URL;
 const MIGRATIONS = fileURLToPath(new URL('../../../supabase/migrations', import.meta.url));
@@ -188,6 +189,26 @@ suite('HR Stage 14B candidate screen & channel ROI (#6972)', () => {
       candidateExpectedWage: null,
     });
     expect(phraseMatch.criteria.find((c) => c.criterion === 'Kế toán')?.status).toBe('partial');
+
+    const safeSkills =
+      'tiếng anh giao tiếp tốt, ứng viên giỏi excel và kế toán tổng hợp, kinh doanh phần mềm b2b, không gian làm việc nhóm';
+    expect(scrubCandidateNotesPii(safeSkills)).toBe(safeSkills);
+
+    const scrubbedMix = scrubCandidateNotesPii(
+      'Đặng Thị Bích, Đỗ Minh Quân, NGUYỄN THỊ LAN ANH, ĐẶNG THỊ BÍCH, CCCD số 079 201 012 345, (028) 3822 1234, ngày sinh 12.05.1996, Passport: B1234567, Hộ chiếu: K0123456, Người giới thiệu: Lê Văn Hải, giỏi Excel.',
+    );
+    expect(scrubbedMix).not.toContain('Đặng Thị Bích');
+    expect(scrubbedMix).not.toContain('Đỗ Minh Quân');
+    expect(scrubbedMix).not.toContain('NGUYỄN THỊ LAN ANH');
+    expect(scrubbedMix).not.toContain('ĐẶNG THỊ BÍCH');
+    expect(scrubbedMix).not.toContain('079 201 012 345');
+    expect(scrubbedMix).not.toContain('345');
+    expect(scrubbedMix).not.toContain('3822 1234');
+    expect(scrubbedMix).not.toContain('12.05.1996');
+    expect(scrubbedMix).not.toContain('B1234567');
+    expect(scrubbedMix).not.toContain('K0123456');
+    expect(scrubbedMix).not.toContain('Lê Văn Hải');
+    expect(scrubbedMix).toContain('giỏi Excel');
   });
 
   it('persists source_channel, computes channelMetrics ROI, clears source_channel on R3 erase, and enforces RBAC + 422 on erased screen', async () => {
@@ -375,6 +396,17 @@ suite('HR Stage 14B candidate screen & channel ROI (#6972)', () => {
       [o.orgId, careersCand.candidateId],
     );
     expect(referredRow.rows[0]).toEqual({ source: 'referral', source_channel: 'referral' });
+
+    // Editing source explicitly to another channel keeps source_channel synchronized
+    await o.exec(o.admin, 'hr.recruiting.candidate.edit', {
+      candidateId: careersCand.candidateId,
+      source: 'zalo_oa',
+    });
+    const zaloRow = await adminPool.query<{ source: string; source_channel: string | null }>(
+      `SELECT source, source_channel FROM ludy_hr.candidate WHERE org_id = $1 AND id = $2`,
+      [o.orgId, careersCand.candidateId],
+    );
+    expect(zaloRow.rows[0]).toEqual({ source: 'zalo_oa', source_channel: 'zalo_oa' });
 
     await expect(
       o.query(o.admin, 'hr.recruiting.screen_read', { candidateId: erasedCand.candidateId, lang: 'vi' }),
