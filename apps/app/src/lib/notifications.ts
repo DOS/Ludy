@@ -45,11 +45,31 @@ export const REQUIRED_NOTIFICATION_KINDS = [
   'kernel.telegram_chat_displaced',
   'email.guard_paused',
   'email.domain_failing',
+  // A receiving bank account number was recorded or its bank replaced (#6816): a security notice to the owners, never muted.
+  'finance.bank_number_changed',
 ] as const;
 type ShownNotificationKind = KnownNotificationKind | (typeof REQUIRED_NOTIFICATION_KINDS)[number];
 
 export const isKnownKind = (kind: string): kind is ShownNotificationKind =>
   (REQUIRED_NOTIFICATION_KINDS as readonly string[]).includes(kind) || Object.values(NOTIFICATION_KINDS).some((kinds) => (kinds as readonly string[]).includes(kind));
+
+// What a finance.bank_number_changed notice says (#6816): the last four digits (never more), the chart account, whether a number was added or only its bank replaced, and who did it. `by` is a user id the notice
+// keeps; the name is read from the org's members when the notice is shown, so a member who left or was renamed is never copied here. Anything that is not four digits reads as no digits.
+export function bankNumberChange(detail: Readonly<Record<string, string | undefined>>): { last4: string; account: string; change: 'new' | 'bank'; by: string | null } {
+  return {
+    last4: /^\d{4}$/.test(detail.last4 ?? '') ? (detail.last4 as string) : '',
+    account: detail.bankAccount ?? '',
+    change: detail.change === 'bank' ? 'bank' : 'new',
+    by: detail.by ? detail.by : null,
+  };
+}
+
+// The name of a member by id, from the org's members: the display name, else the email, else nothing (the caller says "a member").
+export function memberNameOf(members: ReadonlyArray<{ userId: string; displayName: string | null; email: string }>, userId: string | null): string | null {
+  if (!userId) return null;
+  const m = members.find((x) => x.userId === userId);
+  return m ? m.displayName?.trim() || m.email || null : null;
+}
 
 // The reasons a finance.connection_attention notice carries (#6549): an expired connection and the closed kinds a bank feed's last pull ended in. The text of each is its own message
 // (text.connection_attention_<reason>); anything else (a reason a later version adds) reads as the general one.
@@ -90,6 +110,7 @@ export type NotificationTarget =
   | { to: 'inbox' }
   | { to: 'bank'; account?: string }
   | { to: 'connections' }
+  | { to: 'bankNumbers' }
   | { to: 'portal'; sale?: true; legalEntityId?: string }
   | { to: 'ledger' }
   | { to: 'overview' }
@@ -151,6 +172,9 @@ export function notificationTarget(item: {
     // (Slice 1a sent it to the bank screen, which is the statement import and has no connection status: fixed with slice 1b.)
     case 'finance.connection_attention':
       return { to: 'connections' };
+    // A receiving number that was recorded or whose bank was replaced (#6816) opens the card of the numbers (Settings > Connections), where the owner reads it and removes it if it is not theirs.
+    case 'finance.bank_number_changed':
+      return { to: 'bankNumbers' };
     case 'notes.todo_due':
       return { to: 'myWork' };
     case 'projects.weekly_status':

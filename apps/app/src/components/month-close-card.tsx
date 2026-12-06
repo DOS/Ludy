@@ -14,6 +14,7 @@ import { cn } from '@ludy/ui/lib/utils';
 import { CardSkeleton, ErrorText } from './ui.tsx';
 import { useChosenEntity } from './entity-switcher.tsx';
 import { errorMessage, orpc } from '../lib/api.ts';
+import { formatMoney } from '../lib/format.ts';
 import { COUNTED_ITEMS, closeMonths, defaultCloseMonth, orderItems } from '../lib/month-close.ts';
 import { SAFETY_POLL_MS, pollEvery, useStreamLive } from '../lib/stream-hook.ts';
 
@@ -47,15 +48,27 @@ function ItemLink({ item, month, slug, children }: { item: MonthCloseItem; month
 
 function Row({ item, month, slug }: { item: MonthCloseItem; month: string; slug: string }) {
   const t = useTranslations('financeOverview.monthClose');
+  const locale = useLocale() === 'en' ? 'en' : 'vi';
   const open = item.count > 0;
   const counted = COUNTED_ITEMS.includes(item.key);
+  const bankMismatch = item.key === 'bank' ? item.bankBalanceMismatch : undefined;
   return (
     <li className="flex flex-wrap items-center gap-x-3 gap-y-1 border-t border-border py-1 first:border-t-0" data-testid={`month-close-item-${item.key}`} data-open={open ? 'true' : 'false'}>
-      <span className={cn('inline-flex min-h-11 min-w-16 items-center justify-center rounded-md px-2 text-xs font-medium', open ? 'bg-warning/15 text-warning' : 'bg-success/15 text-success')}>
-        {counted && open ? <span className="font-mono text-sm tabular-nums" data-testid={`month-close-count-${item.key}`}>{item.count}</span> : open ? t('status.open') : t('status.done')}
+      <span className={cn('inline-flex min-h-11 min-w-16 items-center justify-center rounded-md px-2 text-xs font-medium', open || bankMismatch ? 'bg-warning/15 text-warning' : 'bg-success/15 text-success')}>
+        {counted && open ? <span className="font-mono text-sm tabular-nums" data-testid={`month-close-count-${item.key}`}>{item.count}</span> : open || bankMismatch ? t('status.open') : t('status.done')}
       </span>
-      <span className="min-w-0 flex-1 text-sm text-foreground">{open ? t(`items.${item.key}.open`, { count: item.count }) : t(`items.${item.key}.done`)}</span>
-      {open && (
+      <div className="min-w-0 flex-1">
+        <span className="text-sm text-foreground">{open ? t(`items.${item.key}.open`, { count: item.count }) : t(`items.${item.key}.done`)}</span>
+        {bankMismatch && (
+          <p className="mt-0.5 text-xs text-warning" data-testid="month-close-bank-balance-mismatch">
+            {t('items.bank.balanceMismatch', {
+              count: bankMismatch.count,
+              difference: formatMoney(bankMismatch.difference, locale),
+            })}
+          </p>
+        )}
+      </div>
+      {(open || bankMismatch) && (
         <ItemLink item={item} month={month} slug={slug}>
           {t(`items.${item.key}.link`)}
         </ItemLink>

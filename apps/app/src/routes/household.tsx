@@ -21,6 +21,7 @@ import { CardSkeleton, DataTable, Empty, ErrorText, PageHeader } from '../compon
 import { useFormat } from '../i18n/provider.tsx';
 import { apiFetch, client, errorMessage, getCurrentOrg, orpc, queryClient } from '../lib/api.ts';
 import { worksheetRequest } from '../lib/household-worksheet.ts';
+import { HouseholdCalendar } from './household-calendar-card.tsx';
 
 type Kind = 'month' | 'quarter' | 'year';
 
@@ -1741,6 +1742,7 @@ export function HouseholdPage() {
             </div>
           )}
           <ProfileCard key={entity.id} entityId={entity.id} canEdit={canEdit} />
+          <HouseholdCalendar key={`${entity.id}-calendar`} entityId={entity.id} />
           {hasS1a && <S1aBook key={entity.id} entityId={entity.id} />}
           {hasS2a && <S2aBook key={entity.id} entityId={entity.id} />}
           {hasS2b && <S2aBook key={`${entity.id}-s2b`} entityId={entity.id} variant="S2b" />}

@@ -345,8 +345,11 @@ import {
   zHouseholdRules,
   zHouseholdRulesGet,
 } from './household.ts';
+import { zHouseholdTaxCalendar, zHouseholdTaxCalendarGet } from './household-calendar.ts';
 import {
   zBankAccountSuggestion,
+  zBankBalanceCheck,
+  zBankBalanceCheckInput,
   zBankAccountSuggestionAsk,
   zBankCandidatesLine,
   zBankCandidatesLineAsk,
@@ -489,6 +492,8 @@ export const financeContractParts = {
     s1a: oc.input(zHouseholdS1aGet).output(zHouseholdS1a),
     // The 01/CNKD return worksheet of a household that pays by a percentage of revenue, one quarter (#2518); a worksheet, never filed by Ludy.
     cnkd: oc.input(zHouseholdCnkdGet).output(zHouseholdCnkd),
+    // The declarations a household owes for a year and their due dates, from its profile and the year's revenue (#6784); a calendar, never a filing.
+    taxCalendar: oc.input(zHouseholdTaxCalendarGet).output(zHouseholdTaxCalendar),
     qtt: oc.input(zHouseholdQttGet).output(zHouseholdQtt),
     qttExplain: oc.input(zHouseholdQttExplainAsk).output(zHouseholdQttExplanation),
     // S2a-HKD, the revenue book of a household that pays a percentage of revenue: S1a split by business line, with VAT and PIT per line (#2517 slice 2a); labelled provisional while its rows are unconfirmed.
@@ -1100,6 +1105,8 @@ export const financeContractParts = {
     signDepositMatches: oc.input(zBankSignDepositMatchesInput).output(zBankSignDepositMatches),
     // Batched lookup of internal bank-to-bank transfer pairs and cash deposit/withdrawal hints across up to 50 open bank lines (#6764).
     internalTransferMatches: oc.input(zBankInternalTransferMatchesInput).output(zBankInternalTransferMatches),
+    // Compare each 112* bank account's ledger balance with its last statement running balance at month end (#6771). Read only, no posting.
+    balanceCheck: oc.input(zBankBalanceCheckInput).output(zBankBalanceCheck),
     // The coworker's one line on why a line may be one of those payments (#2532): code decided, the model only words it; no text when AI is off, busy, over budget or refused.
     payrollExplain: oc.input(zBankPayrollExplainAsk).output(zBankPayrollExplanation),
     // The coworker's one sentence on why a money-in bank line matches a signed envelope deposit (#4723), from non-PII facts only.
