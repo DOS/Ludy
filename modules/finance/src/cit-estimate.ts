@@ -60,7 +60,7 @@ async function readParts(ctx: QueryContext, entity: string, parts: { name: strin
 async function standingCredits3334(ctx: QueryContext, entity: string, year: number, from: string, to: string): Promise<{ credit: string; priorYear: string }> {
   // A true-up counts only when its tag names an earlier year than the estimate's; no tag (or a later or the same year) is an accrual of this year.
   // Only a general journal voucher can carry the tag (the form's request builds it, and the voucher check refuses a typed one): a cash voucher or a party name that happens to hold the text is no true-up.
-  const trueUp = sql<boolean>`e.source_type = 'finance.journal_voucher' AND coalesce(pg_catalog.substring(e.description, ${CIT_PRIOR_PATTERN}::text)::integer, 2147483647) < ${year}::integer`;
+  const trueUp = sql<boolean>`(e.source_type = 'finance.journal_voucher' AND coalesce(pg_catalog.substring(e.description, ${CIT_PRIOR_PATTERN}::text)::integer, 2147483647) < ${year}::integer)`;
   const row = await ctx.trx
     .selectFrom('ludy_finance.journal_line as l')
     .innerJoin('ludy_finance.journal_entry as e', (join) => join.onRef('e.org_id', '=', 'l.org_id').onRef('e.id', '=', 'l.entry_id'))
