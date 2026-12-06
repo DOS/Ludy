@@ -98,6 +98,8 @@ export const INVOICE_CHECK_CODES = [
   'anomaly_bank.changed',
   'anomaly_amount.unusual',
   'anomaly_price.jump',
+  // First invoice from a seller with no earlier in-force purchase document, without a verified signature, naming a bank account (#6772).
+  'anomaly_new_seller.unverified_bank',
   // The payment of a pay run in cash while a net pay is 5 million or more (#2532): a warning, approved one by one like the other anomaly flags.
   'anomaly_cash.payroll_limit',
   // A cash payment voucher to a supplier or on 331/15x/6xx at or above the dated non-cash threshold (#6644).

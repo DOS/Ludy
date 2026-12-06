@@ -4,7 +4,7 @@
 import { createRequire } from 'node:module';
 import { inflateSync } from 'node:zlib';
 import { describe, expect, it } from 'vitest';
-import { buildVietQrPayload, crc16Ccitt, qrPng } from '../src/index.ts';
+import { buildVietQrPayload, crc16Ccitt, encodeQrMatrix, qrPng, vietQrBinOf } from '../src/index.ts';
 
 // jsQR is a CommonJS package whose published typings do not fit a default import under NodeNext, so it is loaded with require and given the one signature used here.
 type JsQr = (data: Uint8ClampedArray, width: number, height: number, options?: { inversionAttempts?: 'dontInvert' | 'onlyInvert' | 'attemptBoth' }) => { data: string } | null;
@@ -99,4 +99,84 @@ describe('the reminder QR PNG, decoded back', () => {
     expect(decode(a)).not.toBe(decode(b));
     expect(decode(b)).toBe(b);
   });
+});
+
+function tlvAscii(tag: string, value: string): string {
+  return `${tag}${String(value.length).padStart(2, '0')}${value}`;
+}
+
+function buildSignDepositPayload(input: { bin: string; accountNumber: string; amount: string; memoToken: string }): string {
+  const beneficiary = tlvAscii('00', input.bin) + tlvAscii('01', input.accountNumber);
+  const merchant = tlvAscii('00', 'A000000727') + tlvAscii('01', beneficiary) + tlvAscii('02', 'QRIBFTTA');
+  const additionalData = tlvAscii('08', input.memoToken);
+  const unsigned =
+    tlvAscii('00', '01') +
+    tlvAscii('01', '12') +
+    tlvAscii('38', merchant) +
+    tlvAscii('53', '704') +
+    tlvAscii('54', input.amount) +
+    tlvAscii('58', 'VN') +
+    tlvAscii('62', additionalData) +
+    '6304';
+  return `${unsigned}${crc16Ccitt(unsigned)}`;
+}
+
+function decodeEncodedMatrix(text: string, quietZone = 4, scale = 6): string | null {
+  const matrix = encodeQrMatrix(text);
+  const modules = matrix.length + quietZone * 2;
+  const size = modules * scale;
+  const rgba = new Uint8ClampedArray(size * size * 4);
+  rgba.fill(255);
+  for (let r = 0; r < matrix.length; r += 1) {
+    const row = matrix[r]!;
+    for (let c = 0; c < matrix.length; c += 1) {
+      if (!row[c]) continue;
+      const y0 = (r + quietZone) * scale;
+      const x0 = (c + quietZone) * scale;
+      for (let dy = 0; dy < scale; dy += 1) {
+        for (let dx = 0; dx < scale; dx += 1) {
+          const at = ((y0 + dy) * size + (x0 + dx)) * 4;
+          rgba[at] = 0;
+          rgba[at + 1] = 0;
+          rgba[at + 2] = 0;
+          rgba[at + 3] = 255;
+        }
+      }
+    }
+  }
+  return jsQR(rgba, size, size, { inversionAttempts: 'dontInvert' })?.data ?? null;
+}
+
+describe('the e-sign deposit VietQR payload (CK- memo and sourced VN_BANK_BINS), decoded back', () => {
+  const vcbBin = vietQrBinOf('VCB')!;
+  const SIGN_CASES = [
+    { name: 'typical VND deposit', accountNumber: '0123456789', amount: '3300000', memoToken: 'CK-AB12CD34' },
+    { name: 'minimum VND deposit', accountNumber: '1234', amount: '1', memoToken: 'CK-AB12CD34' },
+    { name: 'maximum 13-digit VND deposit', accountNumber: '0123456789ABCDEF', amount: '9999999999999', memoToken: 'CK-AB12CD34' },
+  ] as const;
+
+  for (const tc of SIGN_CASES) {
+    it(`round-trips via both qrPng and encodeQrMatrix (quietZone=4) with valid CRC-16: ${tc.name}`, () => {
+      expect(vcbBin).toBe('970436');
+      const payload = buildSignDepositPayload({
+        bin: vcbBin,
+        accountNumber: tc.accountNumber,
+        amount: tc.amount,
+        memoToken: tc.memoToken,
+      });
+
+      const fromPng = decode(payload);
+      const fromMatrix = decodeEncodedMatrix(payload, 4, 6);
+      expect(fromPng).toBe(payload);
+      expect(fromMatrix).toBe(payload);
+
+      for (const decoded of [fromPng!, fromMatrix!]) {
+        expect(decoded.slice(-8, -4)).toBe('6304');
+        expect(decoded.slice(-4)).toBe(crc16Ccitt(decoded.slice(0, -4)));
+        expect(decoded).toContain('0006970436');
+        expect(decoded).toContain('QRIBFTTA');
+        expect(decoded).toContain('0811CK-AB12CD34');
+      }
+    });
+  }
 });

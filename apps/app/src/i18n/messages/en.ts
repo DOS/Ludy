@@ -1216,9 +1216,18 @@ export const en = {
         bookedHint: 'This year: debit {debit}, credit {credit}.',
         exempt: 'Exempt',
         trueUps: 'Of the credits, {amount} is tagged as a true-up of a prior year and is not counted as this year\'s accrual.',
+        revenueFiled: 'The revenue of the prior year is the one from the filed return you entered: {revenue}.',
+        revenueScaled: 'The company operated {months} months of the prior year, so its revenue of {revenue} is scaled to 12 months: {scaled}.',
         revenueBase: 'Revenue that decides the rate: sales {sold} less deductions {deductions}, plus financial income {financial} and other income {other}, in all {total}.',
       },
+      basisFirst: {
+        exempt: 'This is the company\'s first period and you expect revenue of {revenue}, no more than 1 billion dong, so no corporate income tax is estimated (exempt from the 2026 tax period).',
+        reduced_15: 'This is the company\'s first period and you expect revenue of {revenue}, no more than 3 billion dong, so the 15% rate is used.',
+        reduced_17: 'This is the company\'s first period and you expect revenue of {revenue}, above 3 billion and up to 50 billion dong, so the 17% rate is used.',
+        standard_over_ceiling: 'This is the company\'s first period and you expect revenue of {revenue}, above 50 billion dong, so the standard 20% rate is used.',
+      },
       basis: {
+        standard_related_company: 'You said this company is related to an enterprise that does not qualify for the reduced rates, so the standard 20% rate is used and there is no exemption.',
         exempt: 'Revenue of the prior year was {revenue}, no more than 1 billion dong, so no corporate income tax is estimated (exempt from the 2026 tax period).',
         reduced_15: 'Revenue of the prior year was {revenue}, no more than 3 billion dong, so the 15% rate is used.',
         reduced_17: 'Revenue of the prior year was {revenue}, above 3 billion and up to 50 billion dong, so the 17% rate is used.',
@@ -23299,6 +23308,7 @@ export const en = {
     duplicate: { found: 'This invoice is already in the Inbox or in the books' },
     // Anomaly flags against the vendor's own history (#2380): Ly's warnings, which never block and are approved one by one.
     anomaly_bank: { changed: "Warning: the receiving bank account differs from last time (before {previous}, now {current}). Confirm it with the vendor before paying." },
+    anomaly_new_seller: { unverified_bank: 'Warning: first invoice from a seller not yet in the books, without a verified digital signature, naming a receiving bank account ({current}). Confirm the seller and bank account before paying.' },
     anomaly_cash: {
       payrollLimit: 'Warning: {count} people have a net pay of 5,000,000 dong or more but the payment is in cash; a payment of 5 million in one go must be non-cash for the pay to be deductible. Pay by transfer or ask the accountant.',
       supplierLimit: 'Warning: a cash payment voucher for a supplier or expense of {threshold} or more risks losing input VAT deduction and deductible expense unless paid non-cash; pay by bank transfer or ask the accountant.',
@@ -24444,6 +24454,7 @@ export const en = {
       CIT_YEAR_NOT_ENDED: 'This year has not ended yet, so the corporate income tax entry for the whole year cannot be proposed.',
       CIT_YEAR_CLOSED: 'This year is already closed to account 911, so a corporate income tax entry made now would not be closed with it. Reverse the closing entry, record the tax entry, then close the year again.',
       CIT_NOTHING_TO_BOOK: 'There is no corporate income tax left to book for this year: the estimate is not above what is already credited to account 3334.',
+      CIT_FOUNDED_FUTURE: 'The date the company was set up cannot be in the future.',
       CIT_ENTRY_STANDS: 'This year already has a corporate income tax entry that has not been reversed. Reverse it before proposing a new one.',
       CIT_PROPOSAL_PENDING: 'A proposal for this year\'s corporate income tax entry is already waiting for approval. Approve or reject it first.',
       CIT_TRUE_UP_YEAR: 'The correction of a year\'s corporate income tax must be booked in a year after that year. That year\'s own tax is in its year-end entry.',
@@ -25910,6 +25921,9 @@ export const en = {
       quarter_summary: 'View the figures of a quarter that has ended: revenue, costs, profit, cash, receivables, payables, tax and stock',
       cit: {
         estimate: 'View the estimated corporate income tax of a quarter: profit before tax, the rate used and what account 3334 holds',
+        year_input: {
+          set: 'Enter the facts of a tax year for the corporate income tax estimate: founding date, filed revenue, expected revenue, related company',
+        },
       },
       today: 'Read what needs you in accounting today',
       month_close: 'Read what is still open for the month close',
