@@ -10,6 +10,7 @@ import AxeBuilder from '@axe-core/playwright';
 import { expect, test, type Locator, type Page } from '@playwright/test';
 import { exec, sql } from '../lib/db.ts';
 import { createOrg, newEmail, signInNewUser } from '../lib/session.ts';
+import { connectSandboxChannel, openChannelSettings, openPublishingSetting } from '../lib/social-channels.ts';
 
 // The schedule form takes local times; the browser runs in the queue's default zone whatever the machine's zone is.
 const TIME_ZONE = 'Asia/Ho_Chi_Minh';
@@ -44,9 +45,7 @@ async function connectSandbox(page: Page, ...names: string[]): Promise<void> {
   await page.getByRole('navigation').getByRole('link', { name: 'Bài đăng', exact: true }).click();
   await page.getByRole('link', { name: 'Kết nối kênh' }).first().click();
   for (const name of names) {
-    await page.getByLabel('Tên kênh thử').fill(name);
-    await page.getByRole('button', { name: 'Kết nối kênh thử' }).click();
-    await expect(page.getByText(name).first()).toBeVisible();
+    await connectSandboxChannel(page, name);
   }
 }
 
@@ -114,13 +113,17 @@ test('a channel that needs two approvals waits for a second admin, then is appro
   const channel = 'Trang Duyệt Kép';
   await connectSandbox(page, channel);
 
-  // The channel's review policy, set on the channels screen and kept after a reload.
-  const policy = page.getByLabel('Duyệt trước khi đăng');
+  // The channel's review policy, set in the channel's Settings Sheet and kept after a reload.
+  let sheet = await openChannelSettings(page, channel);
+  const policy = sheet.getByLabel('Duyệt trước khi đăng');
   await expect(policy).toBeEnabled();
   await policy.selectOption('2');
   await expect(policy).toHaveValue('2');
   await page.reload();
-  await expect(page.getByLabel('Duyệt trước khi đăng')).toHaveValue('2');
+  sheet = await openChannelSettings(page, channel);
+  await expect(sheet.getByLabel('Duyệt trước khi đăng')).toHaveValue('2');
+  await page.keyboard.press('Escape');
+  await expect(sheet).toBeHidden();
 
   await compose(page, 'Bài cần hai người duyệt');
   await page.getByRole('button', { name: 'Lưu và gửi duyệt' }).click();
@@ -321,6 +324,7 @@ test('asks in the app\'s dialog before cancelling many posts and before revoking
 
   await test.step('revoking the calendar address asks first, and Escape changes nothing', async () => {
     await page.goto(`/o/${slug}/social/channels`);
+    await openPublishingSetting(page, /Đăng ký lịch/);
     // Found by its title: the button it holds changes once an address exists, so a locator built on it would lose the card.
     const card = calendarCard(page);
     await card.getByRole('button', { name: 'Tạo địa chỉ đăng ký' }).click();
@@ -687,42 +691,34 @@ test('a draft saved from the composer keeps no time the person did not choose (#
   expect(planned).toEqual([{ at: null }]);
 });
 
-test('puts the connect card first on a phone and folds the general settings below the channels (#3651)', async ({ page }) => {
+test('uses a clean 2-tab single-column layout on Channels with Connect Dialog and Tab 2 publishing settings (#3651, #6957)', async ({ page }) => {
   await signInNewUser(page, newEmail('social-connect-first'));
   const slug = await createOrg(page, 'Công ty Kết Nối Trước');
   await page.setViewportSize({ width: 390, height: 844 });
   await page.goto(`/o/${slug}/social/channels`);
-  const connect = page.getByTestId('connect-card');
-  await expect(connect).toBeVisible();
-  // The demo channel is labelled and below any real platform; no noise about what the server cannot do.
-  await expect(connect.getByText('Kênh thử (chỉ để dùng thử)')).toBeVisible();
+  const grid = page.getByTestId('connect-platform-grid');
+  await expect(grid).toBeVisible();
+  // Niche/manual platforms are folded behind Nền tảng khác; no noise about unconfigured server flags.
   await expect(page.getByText('Chưa cấu hình')).toHaveCount(0);
   await expect(page.getByText('Kênh thử đã tắt trên máy chủ này.')).toHaveCount(0);
-  // The settings of the whole line are one folded group, under the connect card.
-  const settings = page.getByRole('button', { name: /Cài đặt chung/ });
-  await expect(settings).toHaveAttribute('aria-expanded', 'false');
+  // Org-wide publishing settings live on Tab 2 (Cài đặt đăng bài), out of the way of Tab 1 (Kênh).
   await expect(page.getByTestId('channels-inbox-settings-card')).toBeHidden();
   await expect(page.getByTestId('saved-replies')).toHaveCount(0);
   await expect(page.getByTestId('auto-draft')).toHaveCount(0);
-  const cardBox = await connect.boundingBox();
-  const settingsBox = await settings.boundingBox();
-  expect(cardBox && settingsBox && cardBox.y < settingsBox.y).toBe(true);
-  await settings.click();
-  await expect(settings).toHaveAttribute('aria-expanded', 'true');
+
+  await page.getByRole('tab', { name: 'Cài đặt đăng bài' }).click();
   await expect(page.getByTestId('channels-inbox-settings-card')).toBeVisible();
   const inboxLinkBox = await page.getByTestId('channels-inbox-settings-link').boundingBox();
   expect(inboxLinkBox?.height ?? 0).toBeGreaterThanOrEqual(44);
-  // With a channel connected, the connect card is still above it on a phone.
-  await page.getByLabel('Tên kênh thử').fill('Trang Kết Nối Trước');
-  await page.getByRole('button', { name: 'Kết nối kênh thử' }).click();
-  await expect(page.getByText('Trang Kết Nối Trước').first()).toBeVisible();
-  const after = await connect.boundingBox();
+
+  // Switch back to Tab 1 and connect a sandbox channel via the Connect Dialog.
+  await page.getByRole('tab', { name: /^Kênh/ }).click();
+  await connectSandboxChannel(page, 'Trang Kết Nối Trước');
+  await expect(page.getByTestId('connected-channels-list')).toContainText('Trang Kết Nối Trước');
+  // Header + Kết nối kênh button remains above the connected channel card on a phone.
+  const addBox = await page.getByTestId('add-channel-button').boundingBox();
   const channelBox = await page.getByText('Trang Kết Nối Trước').first().boundingBox();
-  expect(after && channelBox && after.y < channelBox.y).toBe(true);
-  // A wide screen keeps the settings open, beside the connect card's column.
-  await page.setViewportSize({ width: 1280, height: 800 });
-  await page.reload();
-  await expect(page.getByRole('button', { name: /Cài đặt chung/ })).toHaveAttribute('aria-expanded', 'true');
+  expect(addBox && channelBox && addBox.y < channelBox.y).toBe(true);
 });
 
 test('moves saved replies and auto-draft from Channels to the Inbox settings drawer (#3673)', async ({ page }) => {
@@ -730,7 +726,7 @@ test('moves saved replies and auto-draft from Channels to the Inbox settings dra
   const slug = await createOrg(page, 'Công ty Cài Đặt Hộp Thư');
   await page.setViewportSize({ width: 390, height: 844 });
   await page.goto(`/o/${slug}/social/channels`);
-  await page.getByRole('button', { name: /Cài đặt chung/ }).click();
+  await page.getByRole('tab', { name: 'Cài đặt đăng bài' }).click();
   await expect(page.getByTestId('saved-replies')).toHaveCount(0);
   await expect(page.getByTestId('auto-draft')).toHaveCount(0);
 
@@ -1056,11 +1052,14 @@ test('puts an approved post in an open queue slot by dropping it there, then mov
   await signInNewUser(page, newEmail('social-slots'));
   const slug = await createOrg(page, 'Công ty Khung Giờ');
   await connectSandbox(page, 'Trang Khung Giờ');
-  // A queue posting every day at 19:00, set on the channels screen.
-  await page.getByRole('textbox', { name: 'Giờ' }).fill('19:00');
-  await page.getByRole('button', { name: 'Thêm cho mọi ngày' }).click();
-  await page.getByRole('button', { name: 'Lưu hàng đợi' }).click();
-  await expect(page.getByText(/Khung giờ trống kế tiếp:/)).toBeVisible();
+  // A queue posting every day at 19:00, set inside the channel's Settings Sheet.
+  const sheet = await openChannelSettings(page, 'Trang Khung Giờ');
+  await sheet.getByRole('textbox', { name: 'Giờ' }).fill('19:00');
+  await sheet.getByRole('button', { name: 'Thêm cho mọi ngày' }).click();
+  await sheet.getByRole('button', { name: 'Lưu hàng đợi' }).click();
+  await expect(sheet.getByText(/Khung giờ trống kế tiếp:/)).toBeVisible();
+  await page.keyboard.press('Escape');
+  await expect(sheet).toBeHidden();
   await compose(page, 'Bài vào khung giờ');
   await page.getByRole('button', { name: 'Lưu và gửi duyệt' }).click();
   await expect(page).toHaveURL(/\/social\/[0-9a-f-]{36}$/);
@@ -1104,7 +1103,8 @@ test('corrects a published post on its channel: a blocked word is refused, the t
   const slug = await createOrg(page, 'Quán Phở Sửa Bài');
   const channel = 'Trang Sửa Bài';
   await connectSandbox(page, channel);
-  // A blocked word of the org, on the channels screen.
+  // A blocked word of the org, in Tab 2 (Cài đặt đăng bài) -> Từ cấm và từ nhạy cảm.
+  await openPublishingSetting(page, /Từ cấm và từ nhạy cảm/);
   await page.getByLabel('Từ hoặc cụm từ').fill('rẻ nhất');
   await page.getByLabel('Mức', { exact: true }).selectOption('block');
   await page.getByRole('button', { name: 'Thêm từ' }).click();

@@ -277,19 +277,6 @@ export function SocialConnectDialog({
   const [wa, setWa] = useState({ accessToken: '', phoneNumberId: '', wabaId: '' });
   const [webhookUrl, setWebhookUrl] = useState('');
 
-  useEffect(() => {
-    setSandboxName('');
-    setTg({ botToken: '', channel: '' });
-    setWebhookUrl('');
-    setBsky({ handle: open ? (prefill?.blueskyHandle ?? '') : '', appPassword: '' });
-    setWa({ accessToken: '', phoneNumberId: open ? (prefill?.whatsappPhoneNumberId ?? '') : '', wabaId: '' });
-    setMdn({ instance: open ? (prefill?.mastodonInstance ?? '') : '', accessToken: '' });
-    setWp({ site: open ? (prefill?.wordpressSite ?? '') : '', username: '', appPassword: '' });
-    if (!open) return;
-    setSelected(initialPlatform);
-    setInboxOptIn(true);
-  }, [open, initialPlatform, prefill]);
-
   const finish = () => {
     void queryClient.invalidateQueries();
     onOpenChange(false);
@@ -344,6 +331,38 @@ export function SocialConnectDialog({
       finish();
     },
   });
+
+  const resetMutations = () => {
+    connectSandbox.reset();
+    connectBluesky.reset();
+    connectMastodon.reset();
+    connectWordPress.reset();
+    connectTelegram.reset();
+    connectWhatsApp.reset();
+    connectDiscord.reset();
+  };
+
+  useEffect(() => {
+    setSandboxName('');
+    setTg({ botToken: '', channel: '' });
+    setWebhookUrl('');
+    setBsky({ handle: open ? (prefill?.blueskyHandle ?? '') : '', appPassword: '' });
+    setWa({ accessToken: '', phoneNumberId: open ? (prefill?.whatsappPhoneNumberId ?? '') : '', wabaId: '' });
+    setMdn({ instance: open ? (prefill?.mastodonInstance ?? '') : '', accessToken: '' });
+    setWp({ site: open ? (prefill?.wordpressSite ?? '') : '', username: '', appPassword: '' });
+    setShowOther(false);
+    connectSandbox.reset();
+    connectBluesky.reset();
+    connectMastodon.reset();
+    connectWordPress.reset();
+    connectTelegram.reset();
+    connectWhatsApp.reset();
+    connectDiscord.reset();
+    if (!open) return;
+    setSelected(initialPlatform);
+    setInboxOptIn(true);
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- mutation .reset() handles are stable in TanStack Query
+  }, [open, initialPlatform, prefill]);
 
   const { primary, other } = platformLists(enabled);
   const taglineOf = (p: string) => (TAGLINE_KEY_SET.has(p) ? t(`connect.taglines.${p as TaglineKey}`) : '');
@@ -429,7 +448,15 @@ export function SocialConnectDialog({
           <div className="space-y-4">
             <DialogHeader>
               <div className="flex items-center gap-2">
-                <Button variant="ghost" size="sm" className="-ml-2 max-md:min-h-11" onClick={() => setSelected(null)}>
+                <Button
+                  variant="ghost"
+                  size="sm"
+                  className="-ml-2 max-md:min-h-11"
+                  onClick={() => {
+                    resetMutations();
+                    setSelected(null);
+                  }}
+                >
                   <svg aria-hidden="true" viewBox="0 0 16 16" className="size-4" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round">
                     <path d="M10 3.5L5.5 8l4.5 4.5" />
                   </svg>

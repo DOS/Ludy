@@ -10,6 +10,7 @@ import { expect, test, type Locator, type Page } from '@playwright/test';
 import { collectCspViolations } from '../lib/csp.ts';
 import { confirmUnverifiedSignature } from '../lib/inbox.ts';
 import { createOrg, newEmail, signInNewUser, signUp } from '../lib/session.ts';
+import { connectSandboxChannel } from '../lib/social-channels.ts';
 import { nextTotp } from '../lib/totp.ts';
 
 test.use({ viewport: { width: 1280, height: 600 } });
@@ -257,9 +258,7 @@ test('every sidebar screen and the detail pages pass the 360px and axe walk on a
   await test.step('connect the sandbox channel and submit a post for review', async () => {
     await page.goto(`/o/${slug}/social`);
     await page.getByRole('link', { name: 'Kết nối kênh' }).first().click();
-    await page.getByLabel('Tên kênh thử').fill('Fanpage Kiểm tra');
-    await page.getByRole('button', { name: 'Kết nối kênh thử' }).click();
-    await expect(page.getByText('Fanpage Kiểm tra').first()).toBeVisible();
+    await connectSandboxChannel(page, 'Fanpage Kiểm tra');
     await page.getByRole('link', { name: 'Về Bài đăng' }).click();
     await page.getByRole('link', { name: 'Soạn bài' }).first().click();
     await page.getByLabel('Nội dung chung').fill('Khai trương chi nhánh mới, giảm 10% tuần đầu.');

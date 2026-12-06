@@ -4,6 +4,7 @@
 import { expect, test } from '@playwright/test';
 import { exec } from '../lib/db.ts';
 import { createOrg, newEmail, signInNewUser } from '../lib/session.ts';
+import { connectSandboxChannel, openChannelSettings } from '../lib/social-channels.ts';
 
 // Queue slots are set in the queue's time zone (Asia/Ho_Chi_Minh by default) and the agenda shows the viewer's local
 // time, so the browser runs in that zone whatever the machine's zone is.
@@ -15,16 +16,17 @@ test('composes, reviews and schedules a post on the sandbox channel', async ({ p
 
   await page.getByRole('navigation').getByRole('link', { name: 'Engage' }).click();
   await page.getByRole('navigation').getByRole('link', { name: 'Bài đăng', exact: true }).click();
-  await expect(page.getByText('Chưa kết nối kênh nào')).toBeVisible();
+  await expect(page.getByText('Soạn, lên lịch và đăng bài từ một chỗ')).toBeVisible();
   await page.getByRole('link', { name: 'Kết nối kênh' }).first().click();
 
-  await page.getByLabel('Tên kênh thử').fill('Fanpage E2E');
-  await page.getByRole('button', { name: 'Kết nối kênh thử' }).click();
-  await expect(page.getByText('Fanpage E2E').first()).toBeVisible();
-  await page.getByRole('textbox', { name: 'Giờ' }).fill('09:00');
-  await page.getByRole('button', { name: 'Thêm cho mọi ngày' }).click();
-  await page.getByRole('button', { name: 'Lưu hàng đợi' }).click();
-  await expect(page.getByText(/Khung giờ trống kế tiếp:/)).toBeVisible();
+  await connectSandboxChannel(page, 'Fanpage E2E');
+  const sheet = await openChannelSettings(page, 'Fanpage E2E');
+  await sheet.getByRole('textbox', { name: 'Giờ' }).fill('09:00');
+  await sheet.getByRole('button', { name: 'Thêm cho mọi ngày' }).click();
+  await sheet.getByRole('button', { name: 'Lưu hàng đợi' }).click();
+  await expect(sheet.getByText(/Khung giờ trống kế tiếp:/)).toBeVisible();
+  await page.keyboard.press('Escape');
+  await expect(sheet).toBeHidden();
 
   await page.getByRole('link', { name: 'Về Bài đăng' }).click();
   await page.getByRole('link', { name: 'Soạn bài' }).first().click();
@@ -67,9 +69,7 @@ test('attaches images to a post, shows them in the preview and keeps them out of
   await page.getByRole('navigation').getByRole('link', { name: 'Engage' }).click();
   await page.getByRole('navigation').getByRole('link', { name: 'Bài đăng', exact: true }).click();
   await page.getByRole('link', { name: 'Kết nối kênh' }).first().click();
-  await page.getByLabel('Tên kênh thử').fill('Trang Ảnh');
-  await page.getByRole('button', { name: 'Kết nối kênh thử' }).click();
-  await expect(page.getByText('Trang Ảnh').first()).toBeVisible();
+  await connectSandboxChannel(page, 'Trang Ảnh');
   await page.getByRole('link', { name: 'Về Bài đăng' }).click();
   await page.getByRole('link', { name: 'Soạn bài' }).first().click();
   await page.getByLabel('Nội dung chung').fill('Bài có ảnh');
@@ -97,9 +97,7 @@ test('keeps unsaved edits when another tab approves the post', async ({ page, co
   await page.getByRole('navigation').getByRole('link', { name: 'Engage' }).click();
   await page.getByRole('navigation').getByRole('link', { name: 'Bài đăng', exact: true }).click();
   await page.getByRole('link', { name: 'Kết nối kênh' }).first().click();
-  await page.getByLabel('Tên kênh thử').fill('Trang Hai Tab');
-  await page.getByRole('button', { name: 'Kết nối kênh thử' }).click();
-  await expect(page.getByText('Trang Hai Tab').first()).toBeVisible();
+  await connectSandboxChannel(page, 'Trang Hai Tab');
   await page.getByRole('link', { name: 'Về Bài đăng' }).click();
   await page.getByRole('link', { name: 'Soạn bài' }).first().click();
   await page.getByLabel('Nội dung chung').fill('Bản gốc');

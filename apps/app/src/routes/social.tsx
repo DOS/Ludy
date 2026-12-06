@@ -596,6 +596,9 @@ export function SocialPage() {
   });
   const names = new Map((channels.data ?? []).map((c) => [c.id, c.displayName]));
   const noChannels = channels.isSuccess && channels.data.length === 0;
+  // Lightweight existence checks when 0 channels are connected (#6957): never hide existing drafts, done, or archived posts behind onboarding.
+  const anyPosts = useQuery({ ...orpc.social.posts.list.queryOptions({ input: { limit: 1 } }), enabled: noChannels });
+  const anyArchived = useQuery({ ...orpc.social.posts.list.queryOptions({ input: { archived: true as const, limit: 1 } }), enabled: noChannels });
 
   const rows = list.data?.pages.flat() ?? [];
   const reviewCount = review.data?.length ?? 0;
@@ -686,13 +689,23 @@ export function SocialPage() {
   const excerptOf = (postId: string) => excerpt((rows.find((p) => p.id === postId) ?? upcoming.data?.find((p) => p.id === postId))?.body ?? '', 60) || t('emptyText');
   const channelName = (connectionId: string) => names.get(connectionId) ?? t('bulk.move.channelGone');
 
+  const checkingOnboarding = noChannels && !search.tab && !filtered && (anyPosts.isLoading || anyArchived.isLoading);
   const showOnboarding =
     noChannels &&
+    !search.tab &&
     !resolving &&
     !filtered &&
     !screen &&
     !upcoming.isLoading &&
+    !upcoming.error &&
     !list.isLoading &&
+    !list.error &&
+    !anyPosts.isLoading &&
+    !anyPosts.error &&
+    !anyArchived.isLoading &&
+    !anyArchived.error &&
+    (anyPosts.data?.length ?? 0) === 0 &&
+    (anyArchived.data?.length ?? 0) === 0 &&
     (upcoming.data?.length ?? 0) === 0 &&
     reviewCount === 0 &&
     attentionCount === 0 &&
@@ -745,7 +758,7 @@ export function SocialPage() {
           </>
         }
       />
-      {noChannels && !showOnboarding && (
+      {noChannels && !showOnboarding && !checkingOnboarding && (
         <Card className="mb-6 flex flex-col gap-3 p-4 sm:flex-row sm:items-center sm:justify-between">
           <div>
             <p className="text-sm font-medium text-foreground">{t('noChannelsTitle')}</p>
@@ -759,7 +772,7 @@ export function SocialPage() {
         </Card>
       )}
       {!resolving && !noChannels && tab !== 'library' && <ReportLine slug={slug} />}
-      {resolving ? (
+      {resolving || checkingOnboarding ? (
         <Spinner />
       ) : showOnboarding ? (
         <SocialOnboardingCard slug={slug} canConnect={canConnect} showMemberNote={role !== undefined && !canConnect} />
