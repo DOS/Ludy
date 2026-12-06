@@ -3,6 +3,7 @@
 // rule; the SPA only finds the columns and shows the answer.
 import { z } from 'zod';
 import { zOpenForeignInvoice, zVoucherCode } from './cash-voucher.ts';
+import { zCloseMonth } from './finance-month-close.ts';
 import { PAYROLL_PAYMENT_KINDS } from './hr-payroll.ts';
 import { BANK_MATCH_REASONS, zAccountCode, zBankMatchedBy, zId, zLocalDate, zMoney, zVoucherAmount, zVoucherType } from './schemas.ts';
 
@@ -636,3 +637,40 @@ export const zBankSignDepositExplanation = z.strictObject({
   text: z.string().nullable(),
 });
 export type BankSignDepositExplanation = z.infer<typeof zBankSignDepositExplanation>;
+
+// Bank ledger vs statement balance check at month end (#6771): compares each 112* bank account's last statement
+// running balance on or before the month's last day against the ledger cumulative balance (SUM(debit - credit)) of
+// that 112* account at that date. Skips accounts with no statement running_balance. Read only, no posting.
+export const BANK_BALANCE_CAUSES = ['manual_voucher', 'duplicate_import', 'missing_statement_page', 'unknown'] as const;
+export const zBankBalanceCause = z.enum(BANK_BALANCE_CAUSES);
+export type BankBalanceCause = z.infer<typeof zBankBalanceCause>;
+
+export const zBankBalanceCheckInput = z.object({
+  month: zCloseMonth,
+  bankAccount: zAccountCode.optional(),
+  legalEntityId: zId.optional(),
+});
+export type BankBalanceCheckInput = z.infer<typeof zBankBalanceCheckInput>;
+
+export const zBankAccountBalanceCheck = z.object({
+  bankAccount: z.string(),
+  asOfDate: zLocalDate,
+  statementBalance: zMoney,
+  ledgerBalance: zMoney,
+  // ledgerBalance - statementBalance; '0' when matched.
+  difference: zMoney,
+  matched: z.boolean(),
+  // Deterministic likely cause when mismatched; null when matched.
+  likelyCause: zBankBalanceCause.nullable(),
+  manualVoucherCount: z.number().int().nonnegative(),
+  duplicateLineCount: z.number().int().nonnegative(),
+  balanceBreakCount: z.number().int().nonnegative(),
+});
+export type BankAccountBalanceCheck = z.infer<typeof zBankAccountBalanceCheck>;
+
+export const zBankBalanceCheck = z.object({
+  month: zCloseMonth,
+  legalEntityId: zId,
+  accounts: z.array(zBankAccountBalanceCheck),
+});
+export type BankBalanceCheck = z.infer<typeof zBankBalanceCheck>;

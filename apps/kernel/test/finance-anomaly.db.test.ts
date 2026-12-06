@@ -15,7 +15,7 @@ import { createOrg, kernelCommands, kernelQueries, upsertIdentity } from '@ludy/
 import { Runtime, fileKey, sha256Hex, type BlobStore } from '@ludy/kernel-runtime';
 import { extractAndPropose, financeCommands, financeQueries } from '@ludy/mod-finance';
 import type { ExtractClient } from '@ludy/extract-contract';
-import { Decimal, type ParsedInvoice } from '@ludy/l10n-vn';
+import { Decimal, enterpriseCheckDigit, type ParsedInvoice } from '@ludy/l10n-vn';
 import { inProcessExtract } from './extract-service.ts';
 import { TEST_MANIFESTS } from './manifests.ts';
 
@@ -188,10 +188,16 @@ suite('anomaly flags on a purchase proposal (#2380)', () => {
     admin(async (c) => (await c.query<{ checks: Array<{ id: string; status: string; code: string; params?: Record<string, string> }> }>(`SELECT payload -> 'checks' AS checks FROM ludy_kernel.proposal WHERE org_id = $1 AND id = $2`, [orgId, id])).rows[0]?.checks ?? []);
   const anomalies = async (id: string) => (await checksOf(id)).filter((c) => c.id.startsWith('anomaly'));
 
-  it('raises nothing for the first invoices of a vendor, while its history builds up', async () => {
+  it('flags the first unverified PDF with a bank account (#6772) and raises nothing for invoices 2..5 while history builds up', async () => {
     for (let n = 1; n <= 5; n++) {
       const id = await propose(`870${n}`, withBank(BANK));
-      expect(await anomalies(id), `invoice ${n}`).toEqual([]);
+      if (n === 1) {
+        expect(await anomalies(id), 'invoice 1').toMatchObject([
+          { id: 'anomaly_new_seller', status: 'warn', code: 'anomaly_new_seller.unverified_bank', params: { current: '********0000' } },
+        ]);
+      } else {
+        expect(await anomalies(id), `invoice ${n}`).toEqual([]);
+      }
       await approveOne(id);
     }
     expect(await admin(async (c) => Number((await c.query<{ n: string }>(`SELECT count(*) AS n FROM ludy_finance.purchase_document WHERE org_id = $1`, [orgId])).rows[0]?.n))).toBe(5);
@@ -869,8 +875,8 @@ suite('anomaly flags on a purchase proposal (#2380)', () => {
     it('judges an invoice only against the documents of its own entity: entity A history never shows in B, and B never shows in A', async () => {
       // Entity A (default) books five invoices of the vendor from one account, about 1 980 000 each.
       for (let n = 1; n <= 5; n++) await book(`94${n}0`, `2026-09-0${n}`, BANK);
-      // Entity B has no history of this vendor: a new account and the same amount raise nothing, since A's invoices are not B's.
-      expect(await check('9460', '2026-09-06', BANK_NEW, entityB)).toEqual([]);
+      // Entity B has no history of this vendor: A's invoices are not B's, so only anomaly_new_seller fires (never anomaly_bank against A's account).
+      expect((await check('9460', '2026-09-06', BANK_NEW, entityB)).map((c) => [c.id, c.code])).toEqual([['anomaly_new_seller', 'anomaly_new_seller.unverified_bank']]);
       // B books its own invoices from its own account, so its history starts (below the 5 invoices the amount rule needs; the bank rule needs one).
       await book('9461', '2026-09-07', BANK_B, entityB);
 
@@ -912,6 +918,158 @@ suite('anomaly flags on a purchase proposal (#2380)', () => {
       expect(flags.map((c) => [c.id, c.code])).toEqual([['anomaly_bank', 'anomaly_bank.changed']]);
       expect(flags[0]?.params).toEqual({ previous: '********5555', current: '******4321' });
       expect(JSON.stringify(flags)).not.toContain('0000');
+    });
+  });
+
+  describe('new seller unverified bank account flag (#6772)', () => {
+    let newSellerOrgId = '';
+    const NEW_BANK = '091122334455';
+    const taxCode = (base9: string) => `${base9}${enterpriseCheckDigit(base9)}`;
+    const SELLER_PDF_BANK = taxCode('990000101');
+    const SELLER_XML_VERIFIED = taxCode('990000102');
+    const SELLER_PDF_NO_BANK = taxCode('990000103');
+
+    const verifiedExtract: ExtractClient = {
+      extract: async (kind, bytes) => {
+        if (kind === 'pdf_text') return { ok: true, kind: 'pdf_text', text: 'x'.repeat(100), pages: 1 } as never;
+        const result = (await real.extract(kind, bytes)) as { ok: boolean; kind: string; invoice?: ParsedInvoice };
+        if (result.ok && result.invoice) {
+          result.invoice.signature = { status: 'verified', reason: null, signer: result.invoice.seller.name, issuer: 'CA', signedAt: '2026-09-15T03:00:00.000Z' };
+        }
+        return result as never;
+      },
+    };
+
+    const detailIn = (userId: string, id: string) => rt.query<Detail>('kernel.inbox.get', { id }, { actor: asUser(userId), orgId: newSellerOrgId });
+    const anomaliesIn = async (id: string) =>
+      (
+        await admin(
+          async (c) =>
+            (
+              await c.query<{ checks: Array<{ id: string; status: string; code: string; message: string; params?: Record<string, string> }> }>(
+                `SELECT payload -> 'checks' AS checks FROM ludy_kernel.proposal WHERE org_id = $1 AND id = $2`,
+                [newSellerOrgId, id],
+              )
+            ).rows[0]?.checks ?? [],
+        )
+      ).filter((c) => c.id.startsWith('anomaly'));
+
+    async function proposePdf(number: string, sellerTaxCode: string, bankAccount: string | null) {
+      const bytes = pdfOf(number);
+      const sha256 = sha256Hex(bytes);
+      const storageKey = fileKey(newSellerOrgId, sha256);
+      const generation = await store.put(storageKey, bytes);
+      const { fileId } = await rt.execute<{ fileId: string }>(
+        'kernel.file.ingest',
+        { filename: `hd-${number}.pdf`, contentType: 'application/pdf', sizeBytes: bytes.byteLength, sha256, storageKey, generation, source: 'upload' },
+        { actor: asUser(users.owner), orgId: newSellerOrgId },
+      );
+      const { proposalId } = await extractAndPropose(
+        {
+          runtime: worker,
+          store,
+          extractor: reading(number, (invoice) => {
+            invoice.seller = { ...invoice.seller, taxCode: sellerTaxCode, ...(bankAccount === null ? {} : { bankAccount }) };
+            if (bankAccount === null) delete invoice.seller.bankAccount;
+          }) as never,
+          extract,
+          today: () => '2026-10-13',
+        },
+        newSellerOrgId,
+        fileId,
+      );
+      const read = await detailIn(users.owner, proposalId as string);
+      await rt.execute('kernel.proposal.edit', { id: proposalId, revision: read.revision, lineAccounts: [{ lineNo: 3, account: '6421' }] }, { actor: asUser(users.owner), orgId: newSellerOrgId });
+      return proposalId as string;
+    }
+
+    async function proposeVerifiedXml(number: string, sellerTaxCode: string, bankAccount: string) {
+      const xml = xmlWith(BASIC_XML, { number, date: '2026-09-15', bank: bankAccount }).replace(/<MST>0101234564<\/MST>/, `<MST>${sellerTaxCode}</MST>`);
+      const bytes = new TextEncoder().encode(xml);
+      const sha256 = sha256Hex(bytes);
+      const storageKey = fileKey(newSellerOrgId, sha256);
+      const generation = await store.put(storageKey, bytes);
+      const { fileId } = await rt.execute<{ fileId: string }>(
+        'kernel.file.ingest',
+        { filename: `hd-${number}.xml`, contentType: 'application/xml', sizeBytes: bytes.byteLength, sha256, storageKey, generation, source: 'upload' },
+        { actor: asUser(users.owner), orgId: newSellerOrgId },
+      );
+      const { proposalId } = await extractAndPropose({ runtime: worker, store, extractor: null, extract: verifiedExtract, today: () => '2026-10-13' }, newSellerOrgId, fileId);
+      const read = await detailIn(users.owner, proposalId as string);
+      await rt.execute('kernel.proposal.edit', { id: proposalId, revision: read.revision, lineAccounts: [{ lineNo: 3, account: '6421' }] }, { actor: asUser(users.owner), orgId: newSellerOrgId });
+      return proposalId as string;
+    }
+
+    beforeAll(async () => {
+      const freshOwner = await upsertIdentity(db, { issuer: 'test', subject: 'new-seller-owner-6772', email: 'new-seller-owner@original-attach.test', name: null });
+      ({ orgId: newSellerOrgId } = await createOrg(rt, asUser(freshOwner), 'Công ty kiểm tra nhà cung cấp mới'));
+      await admin(async (c) => {
+        await c.query(`INSERT INTO ludy_kernel.tenant_member (org_id, user_id, role) VALUES ($1, $2, 'admin'), ($1, $3, 'admin'), ($1, $4, 'admin')`, [
+          newSellerOrgId,
+          users.owner,
+          users.admin,
+          users.approver,
+        ]);
+      });
+    });
+
+    it('refuses bulk approval for an unverified PDF with bank account from a new seller while passing verified XML and no-bank PDF', async () => {
+      const pdfWithBank = await proposePdf('9701', SELLER_PDF_BANK, NEW_BANK);
+      const xmlVerified = await proposeVerifiedXml('9702', SELLER_XML_VERIFIED, NEW_BANK);
+      const pdfNoBank = await proposePdf('9703', SELLER_PDF_NO_BANK, null);
+
+      const flags = await anomaliesIn(pdfWithBank);
+      expect(flags).toMatchObject([{ id: 'anomaly_new_seller', status: 'warn', code: 'anomaly_new_seller.unverified_bank', params: { current: '********4455' } }]);
+      expect(JSON.stringify(flags)).not.toContain(NEW_BANK);
+      expect(await anomaliesIn(xmlVerified)).toEqual([]);
+      expect(await anomaliesIn(pdfNoBank)).toEqual([]);
+
+      const list = await rt.query<Array<{ id: string; anomalyChecks: number }>>('kernel.inbox.list', { status: 'pending' }, { actor: asUser(users.approver), orgId: newSellerOrgId });
+      expect(list.find((i) => i.id === pdfWithBank)?.anomalyChecks).toBe(1);
+      expect(list.find((i) => i.id === xmlVerified)?.anomalyChecks).toBe(0);
+      expect(list.find((i) => i.id === pdfNoBank)?.anomalyChecks).toBe(0);
+
+      const dPdfBank = await detailIn(users.approver, pdfWithBank);
+      const dXmlVerified = await detailIn(users.approver, xmlVerified);
+      const dPdfNoBank = await detailIn(users.approver, pdfNoBank);
+
+      const bulk = await rt.execute<{ results: Array<{ id: string; outcome: string; code?: string }> }>(
+        'kernel.proposal.approve_many',
+        {
+          items: [
+            { id: pdfWithBank, revision: dPdfBank.revision, acceptUnverifiedSignature: true },
+            { id: xmlVerified, revision: dXmlVerified.revision },
+            { id: pdfNoBank, revision: dPdfNoBank.revision, acceptUnverifiedSignature: true },
+          ],
+        },
+        { actor: asMfa(users.approver), orgId: newSellerOrgId },
+      );
+      expect(bulk.results.find((r) => r.id === pdfWithBank)).toMatchObject({ outcome: 'refused', code: 'BULK_NOT_ALLOWED' });
+      expect(bulk.results.find((r) => r.id === xmlVerified)).toMatchObject({ outcome: 'approved' });
+      expect(bulk.results.find((r) => r.id === pdfNoBank)).toMatchObject({ outcome: 'approved' });
+
+      // Individual human approval of the flagged proposal still succeeds.
+      const single = await rt.execute<{ documentId: string; journalEntryId: string }>(
+        'kernel.proposal.approve',
+        { id: pdfWithBank, revision: dPdfBank.revision, acceptUnverifiedSignature: true },
+        { actor: asMfa(users.approver), orgId: newSellerOrgId },
+      );
+      expect(single.documentId).toEqual(expect.any(String));
+
+      // Second invoice from the now-known seller raises no anomaly_new_seller.
+      const second = await proposePdf('9704', SELLER_PDF_BANK, NEW_BANK);
+      expect(await anomaliesIn(second)).toEqual([]);
+
+      // Voiding the only in-force document of that seller via reversal returns it to no-history state, so a new unverified PDF with bank account is flagged again.
+      const rev = await rt.execute<{ proposalId: string }>(
+        'kernel.proposal.request',
+        { command: 'finance.journal.reverse', input: { entryId: single.journalEntryId, entryDate: '2026-10-13', reason: 'Hủy hóa đơn nhập nhầm' } },
+        { actor: asUser(users.owner), orgId: newSellerOrgId, idempotencyKey: randomUUID() },
+      );
+      const revDetail = await detailIn(users.approver, rev.proposalId);
+      await rt.execute('kernel.proposal.approve', { id: rev.proposalId, revision: revDetail.revision }, { actor: asMfa(users.approver), orgId: newSellerOrgId });
+      const afterVoid = await proposePdf('9705', SELLER_PDF_BANK, NEW_BANK);
+      expect(await anomaliesIn(afterVoid)).toMatchObject([{ id: 'anomaly_new_seller', status: 'warn', code: 'anomaly_new_seller.unverified_bank', params: { current: '********4455' } }]);
     });
   });
 });
