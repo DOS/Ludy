@@ -636,6 +636,8 @@ export function CandidateForm({
                 nextChannel === 'careerviet'
               ) {
                 setSource('job_board');
+              } else if (nextChannel === 'careers_site') {
+                setSource('direct');
               } else if (nextChannel === 'zalo_oa' || nextChannel === 'facebook' || nextChannel === 'referral' || nextChannel === 'direct' || nextChannel === 'other') {
                 setSource(nextChannel);
               }

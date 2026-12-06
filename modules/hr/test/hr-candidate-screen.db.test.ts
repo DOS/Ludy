@@ -150,12 +150,43 @@ suite('HR Stage 14B candidate screen & channel ROI (#6972)', () => {
     });
 
     expect(match.matchedCriteria).toEqual(['Excel']);
-    expect(match.missingCriteria).toEqual(['Thuế GTGT']);
+    expect(match.missingCriteria).toEqual(['Thuế GTGT', 'Quyết toán thuế']);
     expect(match.criteria.find((c) => c.criterion === 'MISA AMIS')?.status).toBe('partial');
-    expect(match.criteria.find((c) => c.criterion === 'Quyết toán thuế')?.status).toBe('partial');
+    expect(match.criteria.find((c) => c.criterion === 'Quyết toán thuế')?.status).toBe('missing');
     expect(match.experienceStatus).toBe('meets');
     expect(match.wageComparison).toBe('within_budget');
-    expect(match.scorePct).toBe('60.0');
+    expect(match.scorePct).toBe('50.0');
+
+    const matchWithoutNotes = evaluateCandidateJdScreen({
+      lang: 'vi',
+      openingTitle: 'Kế toán tổng hợp',
+      openingRequiredSkills: ['MISA AMIS', 'Excel', 'Thuế GTGT'],
+      openingDescription: 'Yêu cầu: Đọc hiểu báo cáo tài chính.',
+      budgetMinWage: null,
+      budgetMaxWage: null,
+      candidateYearsExperience: 3,
+      candidateMatchedSkills: ['MISA', 'Excel'],
+      candidateExpectedWage: null,
+      candidateNotes: null,
+    });
+    expect(matchWithoutNotes.experienceStatus).toBe('not_specified');
+    expect(matchWithoutNotes.minYearsRequired).toBeNull();
+
+    const notesRemoved = evaluateCandidateJdScreen({
+      lang: 'vi',
+      openingTitle: 'Kế toán tổng hợp',
+      openingRequiredSkills: ['MISA AMIS', 'Excel', 'Thuế GTGT'],
+      openingDescription: 'Yêu cầu: 2 năm kinh nghiệm kế toán SME.\n- Quyết toán thuế',
+      budgetMinWage: '12000000',
+      budgetMaxWage: '18000000',
+      candidateYearsExperience: 3,
+      candidateMatchedSkills: ['MISA', 'Excel'],
+      candidateExpectedWage: '15000000',
+      candidateNotes: null,
+    });
+    expect(notesRemoved.scorePct).toBe(match.scorePct);
+    expect(notesRemoved.criteria).toEqual(match.criteria);
+    expect(notesRemoved.ruleReasons).toEqual(match.ruleReasons);
   });
 
   it('persists source_channel, computes channelMetrics ROI, clears source_channel on R3 erase, and enforces RBAC + 422 on erased screen', async () => {
@@ -254,7 +285,7 @@ suite('HR Stage 14B candidate screen & channel ROI (#6972)', () => {
       openingId: opening.openingId,
     });
     expect(analytics.erasedExcludedCount).toBe(1);
-    const topcvMetric = analytics.channelMetrics.find((m) => m.channel === 'topcv');
+    const topcvMetric = analytics.channelMetrics?.find((m) => m.channel === 'topcv');
     expect(topcvMetric).toEqual({
       channel: 'topcv',
       count: 1,
@@ -264,7 +295,7 @@ suite('HR Stage 14B candidate screen & channel ROI (#6972)', () => {
       hiredCount: 1,
       hireRatePct: '100.0',
     });
-    const linkedinMetric = analytics.channelMetrics.find((m) => m.channel === 'linkedin');
+    const linkedinMetric = analytics.channelMetrics?.find((m) => m.channel === 'linkedin');
     expect(linkedinMetric).toEqual({
       channel: 'linkedin',
       count: 1,
@@ -274,15 +305,22 @@ suite('HR Stage 14B candidate screen & channel ROI (#6972)', () => {
       hiredCount: 0,
       hireRatePct: '0.0',
     });
-    const itviecMetric = analytics.channelMetrics.find((m) => m.channel === 'itviec');
+    const itviecMetric = analytics.channelMetrics?.find((m) => m.channel === 'itviec');
     expect(itviecMetric?.count).toBe(0);
 
-    // screen_read builds PII-free snapshot + forbidden list; erased candidate refuses 422
+    // screen_read builds PII-free snapshot + forbidden list and keeps deterministic fields invariant across includeNotes
     const screenSnap = await o.query<HrRecruitingScreenSnapshot>(o.admin, 'hr.recruiting.screen_read', {
       candidateId: topcvCand.candidateId,
       lang: 'vi',
       includeNotes: true,
     });
+    const screenSnapNoNotes = await o.query<HrRecruitingScreenSnapshot>(o.admin, 'hr.recruiting.screen_read', {
+      candidateId: topcvCand.candidateId,
+      lang: 'vi',
+      includeNotes: false,
+    });
+    expect(screenSnapNoNotes.deterministic).toEqual(screenSnap.deterministic);
+    expect(screenSnapNoNotes.notes).toEqual([]);
     expect(screenSnap.deterministic.scorePct).toBe('100.0');
     expect(screenSnap.forbidden).toContain('Nguyễn Minh TopCV');
     expect(screenSnap.forbidden).toContain('topcv@hr.test');

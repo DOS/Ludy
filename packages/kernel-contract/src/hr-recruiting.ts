@@ -203,7 +203,7 @@ export const zHrCandidateView = z.strictObject({
   phone: z.string().nullable(),
   stage: z.enum(HR_CANDIDATE_STAGES),
   source: zHrCandidateSource,
-  sourceChannel: zHrCandidateSourceChannel.nullable(),
+  sourceChannel: zHrCandidateSourceChannel.nullable().optional(),
   referredByEmployeeId: zId.nullable(),
   referredByEmployeeName: z.string().nullable(),
   appliedViaCareers: z.boolean(),
@@ -519,7 +519,7 @@ export const zHrRecruitingAnalyticsResult = z.strictObject({
   stages: z.array(zHrRecruitingStageMetric),
   funnel: z.array(zHrRecruitingConversionStep),
   sources: z.array(zHrRecruitingSourceMetric),
-  channelMetrics: z.array(zHrRecruitingChannelMetric),
+  channelMetrics: z.array(zHrRecruitingChannelMetric).optional(),
 });
 export type HrRecruitingAnalyticsResult = z.infer<typeof zHrRecruitingAnalyticsResult>;
 
@@ -639,7 +639,7 @@ export type HrInviteDraftAuditInput = z.infer<typeof zHrInviteDraftAuditInput>;
 export const HR_CANDIDATE_SCREEN_STATUSES = ['matched', 'partial', 'missing'] as const;
 export type HrCandidateScreenStatus = (typeof HR_CANDIDATE_SCREEN_STATUSES)[number];
 
-export const HR_CANDIDATE_SCREEN_EXPERIENCE_STATUSES = ['meets', 'below', 'unknown'] as const;
+export const HR_CANDIDATE_SCREEN_EXPERIENCE_STATUSES = ['meets', 'below', 'unknown', 'not_specified'] as const;
 export type HrCandidateScreenExperienceStatus = (typeof HR_CANDIDATE_SCREEN_EXPERIENCE_STATUSES)[number];
 
 export const HR_CANDIDATE_SCREEN_REASONS = ['ok', 'off', 'budget', 'rate_limited', 'unavailable', 'refused'] as const;

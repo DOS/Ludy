@@ -1737,9 +1737,12 @@ export const candidateEdit = defineCommand({
     if (input.sourceChannel !== undefined) {
       set.source_channel = input.sourceChannel;
       changed.push('sourceChannel');
-      if (input.source === undefined && existing.source === 'direct' && input.sourceChannel !== null) {
-        set.source = sourceFromChannel(input.sourceChannel);
-        changed.push('source');
+      if (input.source === undefined && input.sourceChannel !== null) {
+        const derived = sourceFromChannel(input.sourceChannel);
+        if (derived !== existing.source) {
+          set.source = derived;
+          changed.push('source');
+        }
       }
     }
     if (input.referredByEmployeeId !== undefined) {
