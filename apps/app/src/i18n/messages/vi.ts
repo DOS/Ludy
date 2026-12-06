@@ -1626,7 +1626,7 @@ export const vi = {
         portal: 'Mở đối chiếu cổng thuế',
         ledger: 'Mở sổ sách khóa kỳ',
         overview: 'Mở tổng quan',
-        household: 'Mở màn Hộ kinh doanh',
+        household: 'Mở màn hình Hộ kinh doanh',
         myWork: 'Mở Việc của tôi',
         task: 'Mở công việc',
         tasks: 'Mở danh sách việc',

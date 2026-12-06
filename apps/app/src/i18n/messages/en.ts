@@ -1624,7 +1624,7 @@ export const en = {
         portal: 'Open tax portal check',
         ledger: 'Open ledgers',
         overview: 'Open overview',
-        household: 'Open the household screen',
+        household: 'Open the Household screen',
         myWork: 'Open My work',
         task: 'Open task',
         tasks: 'Open team tasks',

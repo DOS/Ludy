@@ -160,13 +160,18 @@ export function useNotificationLine(wantsTrackerWords = false, wantsMembers = fa
         // A household business's tax calendar (#6784): a reminder of a declaration coming due, or a notice that the year's revenue passed a threshold. No name, no amount; the dates are unconfirmed until the accountant checks them (#61).
         if (n.detail.topic === 'alert') {
           const alert = n.detail.alert === 'passed_income_method' ? 'passed_income_method' : n.detail.alert === 'passed_no_tax' ? 'passed_no_tax' : null;
+          // The quarter is part of the first line: without it the line reads wrongly, so the plain title stands.
+          if (alert === 'passed_no_tax' && !n.detail.quarter) return t('detail.titles.finance_household_tax');
           return alert ? t(`text.household_alert_${alert}`, { quarter: n.detail.quarter ?? '' }) : t('detail.titles.finance_household_tax');
         }
         const dueKind = (HOUSEHOLD_DUE_KINDS as readonly string[]).includes(n.detail.dueKind ?? '') ? (n.detail.dueKind as HouseholdDueKind) : null;
         if (!dueKind || !n.detail.dueDate) return t('detail.titles.finance_household_tax');
+        // The period in the calendar's own words, as the tax deadline notice writes it: "2026" as the year, "2026-Q2" and "2026-09" as the ledger periods.
+        const parts = taxPeriodParts(n.detail.period ?? '');
+        const period = parts?.kind === 'year' ? tc('periodYear', { year: String(parts.year) }) : formatPeriod(n.detail.period, t);
         return t(n.detail.confirmed === 'true' ? 'text.household_due' : 'text.household_due_unconfirmed', {
           declaration: n.detail.form ? `${n.detail.form} (${t(`text.householdKinds.${dueKind}`)})` : t(`text.householdKinds.${dueKind}`),
-          period: n.detail.period ?? '',
+          period,
           due: f.date(n.detail.dueDate),
           left: tc('daysLeft', { days: Math.max(0, Number(n.detail.daysLeft) || 0) }),
         });
@@ -393,7 +398,7 @@ export function NotificationTargetLink({
       );
     case 'household':
       return (
-        <Link to="/o/$slug/household" params={{ slug }} {...shared}>
+        <Link to="/o/$slug/household" params={{ slug }} search={target.legalEntityId ? { legalEntityId: target.legalEntityId } : {}} {...shared}>
           {children}
         </Link>
       );

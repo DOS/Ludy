@@ -114,7 +114,7 @@ export type NotificationTarget =
   | { to: 'portal'; sale?: true; legalEntityId?: string }
   | { to: 'ledger' }
   | { to: 'overview' }
-  | { to: 'household' }
+  | { to: 'household'; legalEntityId?: string }
   | { to: 'myWork' }
   | { to: 'task'; id: string }
   | { to: 'conversation'; id: string }
@@ -171,7 +171,7 @@ export function notificationTarget(item: {
       return { to: 'overview' };
     // A reminder or an alert of a household business's tax calendar (#6784) opens the Household screen, where the calendar and the alerts are shown.
     case 'finance.household_tax':
-      return { to: 'household' };
+      return { to: 'household', ...(item.legalEntityId ? { legalEntityId: item.legalEntityId } : {}) };
     // A bank feed or e-invoice provider connection that expired or keeps failing opens Settings > Connections, where its status is shown and it is connected again (#6549, #6557).
     // (Slice 1a sent it to the bank screen, which is the statement import and has no connection status: fixed with slice 1b.)
     case 'finance.connection_attention':

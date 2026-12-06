@@ -5,6 +5,7 @@
 // never asked for an account or a book: the profile decides which books it sees. The law behind a book is data still waiting for the accountant (#2520) and the screen says so. Owners and admins
 // change the profile; every role reads the books.
 import { useMutation, useQuery } from '@tanstack/react-query';
+import { useSearch } from '@tanstack/react-router';
 import { useEffect, useMemo, useState, type ReactNode } from 'react';
 import { useLocale, useTranslations } from 'use-intl';
 import { HOUSEHOLD_EXPENSE_GROUPS, HOUSEHOLD_TRADES, vietnamToday, type HouseholdProfileSet, type HouseholdS2a, type HouseholdS2b, type HouseholdVatCut, type HouseholdYearToDate } from '@ludy/kernel-contract';
@@ -21,6 +22,7 @@ import { CardSkeleton, DataTable, Empty, ErrorText, PageHeader } from '../compon
 import { useFormat } from '../i18n/provider.tsx';
 import { apiFetch, client, errorMessage, getCurrentOrg, orpc, queryClient } from '../lib/api.ts';
 import { worksheetRequest } from '../lib/household-worksheet.ts';
+import type { HouseholdSearch } from '../lib/household-search.ts';
 import { HouseholdCalendar } from './household-calendar-card.tsx';
 
 type Kind = 'month' | 'quarter' | 'year';
@@ -1545,7 +1547,9 @@ export function HouseholdPage() {
   const org = useQuery(orpc.org.get.queryOptions());
   const entities = useQuery(orpc.bookEntities.list.queryOptions());
   const households = useMemo(() => (entities.data ?? []).filter((e) => e.kind === 'household'), [entities.data]);
-  const [picked, setPicked] = useState<string | null>(null);
+  // A notice opens the household it is about (?legalEntityId=); without one, the first.
+  const search: HouseholdSearch = useSearch({ strict: false });
+  const [picked, setPicked] = useState<string | null>(search.legalEntityId ?? null);
   const entity = households.find((e) => e.id === picked) ?? households[0] ?? null;
   const canEdit = org.data?.role === 'owner' || org.data?.role === 'admin';
   const view = useQuery({ ...orpc.household.profile.queryOptions({ input: { legalEntityId: entity?.id ?? '' } }), enabled: entity !== null });

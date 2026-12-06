@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // The tax calendar of a household business (#6784 slice 1), on PostgreSQL 17: the notices up to the threshold, the quarterly return from the quarter the year's revenue passes it, the 02/CNKD-TNCN-QTT of the income
 // method, revenue read from account 511 of the household's own entity (the days before its first profile included, another entity's lines left out), the thresholds read from household_threshold, and the cases the query
-// refuses; and (slice 2b) the notices the daily tax-deadline command writes for a household. Set LUDY_TEST_ADMIN_URL (or CROVE_TEST_ADMIN_URL) to a superuser connection to run it.
+// refuses; and (slice 2b) the notices the daily household tax command writes for a household. Set LUDY_TEST_ADMIN_URL (or CROVE_TEST_ADMIN_URL) to a superuser connection to run it.
 import { randomUUID } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import pg from 'pg';
@@ -212,34 +212,45 @@ suite('the tax calendar of a household business (#6784 slice 1)', () => {
     expect(c.alerts.every((a) => a.legalBasis.includes('Nghị định 68/2026/NĐ-CP'))).toBe(true);
   });
 
-  it('tells the owners a week ahead and on the day about a declaration of the household calendar, and once a year about a threshold, with no name or amount (#6784 slice 2b)', async () => {
+  it('tells the owners a week ahead and on the day about a declaration of the household calendar, and a threshold only in the month it was passed, with no name or amount (#6784 slice 2b)', async () => {
     const o = await org();
     await setProfile(o, { taxGroup: 2, pitMethod: 'percentage' });
     await entry(o, '2026-02-10', 'Bán hàng', [['111', 1500000000, 0], ['511', 0, 1500000000]]);
-    const remind = (today: string) => workerRt.execute<{ sent: number }>('finance.tax_deadline.remind', { today }, { actor: SYSTEM, orgId: o.orgId });
+    const remind = (today: string, orgId = o.orgId) => workerRt.execute<{ sent: number }>('finance.household_tax.remind', { today }, { actor: SYSTEM, orgId });
     const notices = async (user: string) => zNotifications.parse(await query(o, 'kernel.notification.list', {}, user)).items.filter((i) => i.kind === 'finance.household_tax');
-    // The first pass tells once that the year's revenue passed the threshold (Q1), whatever the day.
-    expect(await remind('2026-07-23')).toEqual({ sent: 1 });
-    // The Q2 01/CNKD of 2026 is due on Friday 31 July 2026 (Q1 to Q4 are filed from the quarter the threshold was passed). A week ahead: the reminder.
+    // January: the sale is already in the ledger, but the month the revenue passed the threshold is February, so nothing is told in January.
+    expect(await remind('2026-01-20')).toEqual({ sent: 0 });
+    // February, the month the revenue passed the no-tax threshold (Q1): told once.
+    expect(await remind('2026-02-20')).toEqual({ sent: 1 });
+    expect(await remind('2026-02-21')).toEqual({ sent: 0 });
+    expect((await notices(o.owner)).map((i) => i.detail)).toEqual([{ topic: 'alert', alert: 'passed_no_tax', year: '2026', quarter: '1' }]);
+    // The owner read it long ago: notifyMembers deletes a read notice after 30 days, together with the key that stops a repeat. The alert is not written again, because it is told only in its month.
+    await admin((c) => c.query("UPDATE ludy_kernel.notification SET read_at = now() - interval '40 days' WHERE org_id = $1 AND kind = 'finance.household_tax'", [o.orgId]));
+    expect(await remind('2026-03-25')).toEqual({ sent: 0 });
+    // The Q2 01/CNKD of 2026 is due on Friday 31 July 2026 (Q1 to Q4 are filed from the quarter the threshold was passed). A week ahead: the reminder, and only it (the alert is not told again).
     expect(await remind('2026-07-24')).toEqual({ sent: 1 });
     expect(await remind('2026-07-24')).toEqual({ sent: 0 });
     expect(await remind('2026-07-27')).toEqual({ sent: 0 });
-    // On the day: the reminder (the notice of the threshold is once for the year).
+    // On the day.
     expect(await remind('2026-07-31')).toEqual({ sent: 1 });
     const items = await notices(o.owner);
-    expect(items).toHaveLength(3);
     expect(items.map((i) => i.detail)).toEqual(
       expect.arrayContaining([
         { topic: 'due', dueKind: 'periodic_quarter', form: '01/CNKD', period: '2026-Q2', dueDate: '2026-07-31', daysLeft: '7', confirmed: 'false' },
         { topic: 'due', dueKind: 'periodic_quarter', form: '01/CNKD', period: '2026-Q2', dueDate: '2026-07-31', daysLeft: '0', confirmed: 'false' },
-        { topic: 'alert', alert: 'passed_no_tax', year: '2026', quarter: '1' },
       ]),
     );
-    // No name and no amount in a notice; for that entity; and a viewer is told nothing.
+    // The alert read 40 days ago went with the first write after it, and did not come back.
+    expect(items.filter((i) => i.detail.topic === 'alert')).toEqual([]);
+    // No name and no amount in a notice; and a viewer is told nothing.
     expect(JSON.stringify(items.map((i) => i.detail))).not.toMatch(/Nguyễn|1500000000/);
     expect(await notices(o.viewer)).toEqual([]);
+    // New Year: the Q4 01/CNKD of 2026 is due on Monday 1 February 2027 (31 January is a Sunday), a week from 25 January: it comes from the calendar of the year before.
+    expect(await remind('2027-01-25')).toEqual({ sent: 1 });
+    expect((await notices(o.owner)).map((i) => i.detail)).toContainEqual({ topic: 'due', dueKind: 'periodic_quarter', form: '01/CNKD', period: '2026-Q4', dueDate: '2027-02-01', daysLeft: '7', confirmed: 'false' });
     // An org with no household is told nothing.
-    const none = await org();
-    await expect(workerRt.execute('finance.tax_deadline.remind', { today: '2026-07-24' }, { actor: SYSTEM, orgId: none.orgId })).resolves.toEqual({ sent: 0 });
+    const owner2 = await identity('owner');
+    const { orgId: bare } = await createOrg(rt, asUser(owner2), `Công ty ${randomUUID().slice(0, 6)}`);
+    expect(await remind('2026-02-20', bare)).toEqual({ sent: 0 });
   });
 });
