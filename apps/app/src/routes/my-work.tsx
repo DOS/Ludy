@@ -674,7 +674,7 @@ function TaskRow({ task, slug, chart, projectsActive }: { task: MyWorkTask; slug
 }
 
 const MY_WORK_TABLE_GRID =
-  'grid grid-cols-[minmax(0,1fr)_auto] items-center sm:grid-cols-[minmax(0,1fr)_7.5rem_7rem] md:grid-cols-[minmax(0,1fr)_7.5rem_7rem_12rem]';
+  'grid grid-cols-[minmax(0,1fr)_auto] items-center sm:grid-cols-[minmax(0,1fr)_minmax(8.5rem,auto)_minmax(8rem,auto)] md:grid-cols-[minmax(0,1fr)_minmax(8.5rem,auto)_minmax(7.5rem,auto)_minmax(11rem,auto)]';
 
 function TaskTableRow({ task, slug, chart, projectsActive }: { task: MyWorkTask; slug: string; chart: Chart | undefined; projectsActive: boolean }) {
   const t = useTranslations('myWork');
@@ -1684,7 +1684,11 @@ export function MyWorkPage() {
     if (!selectedDayFilter) return sectionGroups;
     return sectionGroups.map((sec) => ({
       ...sec,
-      items: sec.items.filter((item) => item.dueOn === selectedDayFilter || (selectedDayFilter === today && item.group === 'today')),
+      items: sec.items.filter(
+        (item) =>
+          item.dueOn === selectedDayFilter ||
+          (selectedDayFilter === today && (item.group === 'today' || item.group === 'overdue')),
+      ),
     }));
   }, [view, activeList, selectedDayFilter, sectionGroups, today]);
   const visibleGroups = useMemo(() => {
@@ -2564,13 +2568,7 @@ export function MyWorkPage() {
             </div>
           )}
         </div>
-        <div
-          role="cell"
-          className={cn(
-            'px-3 py-1.5 whitespace-nowrap',
-            view === 'upcoming' && todo.status === 'open' ? 'col-span-2 pt-0 sm:col-span-3 md:col-span-1 md:pt-1.5' : 'hidden md:block',
-          )}
-        >
+        <div role="cell" className="hidden px-3 py-1.5 whitespace-nowrap md:block">
           {view === 'upcoming' && todo.status === 'open' ? (
             <div className="flex items-center gap-1" data-testid="todo-upcoming-move">
               {todo.dueOn && (
@@ -2578,7 +2576,7 @@ export function MyWorkPage() {
                   <Button
                     type="button"
                     variant="ghost"
-                    size="xs"
+                    size="icon-xs"
                     disabled={reschedule.isPending}
                     aria-label={t('upcoming.prevDay', { title: todo.title })}
                     onClick={() => reschedule.mutate({ todoIds: [todo.id], dueOn: addTodoLocalDays(todo.dueOn!, -1) })}
@@ -2589,7 +2587,7 @@ export function MyWorkPage() {
                   <Button
                     type="button"
                     variant="ghost"
-                    size="xs"
+                    size="icon-xs"
                     disabled={reschedule.isPending}
                     aria-label={t('upcoming.nextDay', { title: todo.title })}
                     onClick={() => reschedule.mutate({ todoIds: [todo.id], dueOn: addTodoLocalDays(todo.dueOn!, 1) })}
@@ -2601,6 +2599,7 @@ export function MyWorkPage() {
               )}
               <NativeSelect
                 aria-label={t('upcoming.moveDateLabel', { title: todo.title })}
+                size="sm"
                 value=""
                 disabled={reschedule.isPending}
                 onChange={(e) => {
@@ -2612,7 +2611,7 @@ export function MyWorkPage() {
                   }
                   reschedule.mutate({ todoIds: [todo.id], dueOn: value });
                 }}
-                className="h-7 min-w-0 flex-1 text-xs"
+                className="min-w-0 flex-1 text-xs"
                 data-testid="todo-move-date-select"
               >
                 <NativeSelectOption value="">{t('upcoming.moveDatePlaceholder')}</NativeSelectOption>
