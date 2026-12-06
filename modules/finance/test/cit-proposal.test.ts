@@ -2,7 +2,7 @@
 // The year-end CIT entry (#6710, slice 2) as pure functions: the key in the description, the expense account of the books (821 under Circular 133, 82111 under Circular 99), the amount (the year's estimate less the credits on
 // 3334, to the dong, half up, 0 when not above 0) and the exact shape of the voucher the approval accepts. The preparer, the guard and the approval run on PostgreSQL in apps/kernel/test/finance-cit-proposal.db.test.ts.
 import { describe, expect, it } from 'vitest';
-import { CIT_PAYABLE_ACCOUNT, CIT_PRIOR_TAG, citAmount, citDescription, citExpenseAccount, citKey, citVoucherLines, isCitVoucher, parseCitKey } from '../src/domain/cit-proposal.ts';
+import { CIT_PAYABLE_ACCOUNT, CIT_PRIOR_PATTERN, citAmount, citDescription, citExpenseAccount, citKey, citVoucherLines, isCitVoucher, isPriorYearTrueUp, parseCitKey, parseCitPriorYear } from '../src/domain/cit-proposal.ts';
 
 describe('the key', () => {
   it('is a tag with the year, found in the description it is part of', () => {
@@ -22,10 +22,18 @@ describe('the key', () => {
 
 describe('the prior-year true-up tag', () => {
   it('is not a key of the current year\'s entry, so a true-up neither blocks nor is blocked by it', () => {
-    expect(CIT_PRIOR_TAG).toBe('[cit-prior:');
-    expect('Điều chỉnh thuế TNDN năm 2025 [cit-prior:2025]'.includes(CIT_PRIOR_TAG)).toBe(true);
+    expect(parseCitPriorYear('Điều chỉnh thuế TNDN năm 2025 [cit-prior:2025]')).toBe(2025);
     expect(parseCitKey('Điều chỉnh thuế TNDN năm 2025 [cit-prior:2025]')).toBeNull();
-    expect(citDescription(2026).includes(CIT_PRIOR_TAG)).toBe(false);
+    expect(parseCitPriorYear(citDescription(2026))).toBeNull();
+    expect(new RegExp(CIT_PRIOR_PATTERN).exec('x [cit-prior:2024] y')?.[1]).toBe('2024');
+  });
+
+  it('counts as a true-up only for an earlier year than the estimate\'s, never for the year itself or a later one', () => {
+    expect(isPriorYearTrueUp('Điều chỉnh [cit-prior:2025]', 2026)).toBe(true);
+    expect(isPriorYearTrueUp('Điều chỉnh [cit-prior:2025]', 2025)).toBe(false);
+    expect(isPriorYearTrueUp('Điều chỉnh [cit-prior:2027]', 2026)).toBe(false);
+    expect(isPriorYearTrueUp(citDescription(2026), 2026)).toBe(false);
+    expect(isPriorYearTrueUp('Không có nhãn', 2026)).toBe(false);
   });
 });
 

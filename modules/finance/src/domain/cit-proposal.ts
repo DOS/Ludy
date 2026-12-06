@@ -22,8 +22,22 @@ export function parseCitKey(description: string): number | null {
 export const citDescription = (year: number): string => `Chi phí thuế TNDN năm ${year}, ước tính ${citKey(year)}`;
 
 // The tag of a true-up of a PRIOR year's CIT: a general journal voucher whose description carries `[cit-prior:<year>]` (the year of the tax it settles, for example the difference found when the return is filed). The estimate
-// leaves such an entry out of what the current year has accrued on 3334, so a true-up does not lower the current year's entry. The tag is read by prefix, so any year in it counts.
-export const CIT_PRIOR_TAG = '[cit-prior:';
+// leaves such an entry out of what the current year has accrued on 3334, so a true-up does not lower the current year's entry. Only a tag that names an EARLIER year than the estimate's counts: a tag naming the year being
+// estimated or a later one is ignored, so the credit stays an accrual of that year and is not booked twice.
+export const CIT_PRIOR_PATTERN = '\\[cit-prior:([0-9]{4})\\]';
+const PRIOR = /\[cit-prior:(\d{4})\]/;
+
+// The year a description's prior-year tag names, or null for a description with none.
+export function parseCitPriorYear(description: string): number | null {
+  const m = PRIOR.exec(description);
+  return m ? Number(m[1]) : null;
+}
+
+// Whether a description marks a true-up of a year before `year`.
+export const isPriorYearTrueUp = (description: string, year: number): boolean => {
+  const tagged = parseCitPriorYear(description);
+  return tagged !== null && tagged < year;
+};
 
 // The CIT expense account of the books the year is kept under: 82111 (the CIT-law tax, below 8211) under Circular 99, whose chart has 8211 with 82111 and 82112 below it; 821 otherwise (Circular 133's chart has no 8211).
 export const citExpenseAccount = (regime: string): '821' | '82111' => (regime === 'tt99' ? '82111' : '821');

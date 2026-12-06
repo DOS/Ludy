@@ -1204,7 +1204,7 @@ export const en = {
         bookedHint: 'This year: debit {debit}, credit {credit}.',
         exempt: 'Exempt',
         trueUps: 'Of the credits, {amount} is tagged as a true-up of a prior year and is not counted as this year\'s accrual.',
-        revenueBase: 'Revenue that decides the rate: sales {sales} less deductions {deductions}, plus financial income {financial} and other income {other}, in all {total}.',
+        revenueBase: 'Revenue that decides the rate: sales {sold} less deductions {deductions}, plus financial income {financial} and other income {other}, in all {total}.',
       },
       basis: {
         exempt: 'Revenue of the prior year was {revenue}, no more than 1 billion dong, so no corporate income tax is estimated (exempt from the 2026 tax period).',

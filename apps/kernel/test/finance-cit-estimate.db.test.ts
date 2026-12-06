@@ -114,6 +114,8 @@ suite('the quarterly CIT estimate worksheet (#6710)', () => {
       trueUpCo = await entity('Công ty có điều chỉnh thuế năm trước');
       empty = await entity('Pháp nhân chưa có sổ');
       home = await entity('Hộ kinh doanh', 'household');
+      // The exempt company keeps TT99 books from the start of 2025 (its chart has 521 and 511, the TT133 chart has neither 521 nor 5111 split), set before it has any entry.
+      await a.query(`INSERT INTO ludy_finance.legal_entity_books (org_id, legal_entity_id, regime, chart_version, effective_from) VALUES ($1, $2, 'tt99', '2026.1', '2025-01-01')`, [orgId, exemptCo]);
       await a.query(`INSERT INTO ludy_kernel.tenant_member (org_id, user_id, role) VALUES ($1, $2, 'member')`, [orgId, member]);
       // The member reads the fresh company only.
       await a.query(`INSERT INTO ludy_kernel.role_assignment (org_id, user_id, role_key, legal_entity_id, granted_by) VALUES ($1, $2, 'external_accountant', $3, $4)`, [orgId, member, fresh, owner]);
@@ -145,11 +147,11 @@ suite('the quarterly CIT estimate worksheet (#6710)', () => {
 
     // A company whose 2025 revenue base is exactly 1,000,000,000: sales 1,200,000,000 less deductions 300,000,000 (521), plus financial income 80,000,000 (515) and other income 20,000,000 (711). It is exempt in 2026 (the edge is
     // included), so its first quarter's profit of 80,000,000 estimates no tax.
-    await entry(exemptCo, '2025-01-01', [['131', 1200000000, 0], ['5111', 0, 1200000000]]);
+    await entry(exemptCo, '2025-01-01', [['131', 1200000000, 0], ['511', 0, 1200000000]]);
     await entry(exemptCo, '2025-03-01', [['521', 300000000, 0], ['131', 0, 300000000]]);
     await entry(exemptCo, '2025-06-01', [['112', 80000000, 0], ['515', 0, 80000000]]);
     await entry(exemptCo, '2025-09-01', [['112', 20000000, 0], ['711', 0, 20000000]]);
-    await entry(exemptCo, '2026-02-10', [['131', 100000000, 0], ['5111', 0, 100000000]]);
+    await entry(exemptCo, '2026-02-10', [['131', 100000000, 0], ['511', 0, 100000000]]);
     await entry(exemptCo, '2026-02-20', [['6422', 20000000, 0], ['331', 0, 20000000]]);
 
     // A company of 2,000,000,000 in 2025 (15%) with a profit of 600,000,000 in the first quarter of 2026 (estimate 90,000,000). On 3334 it holds an accrual of 20,000,000 and a true-up of 2025's tax of 7,000,000 tagged
@@ -159,6 +161,8 @@ suite('the quarterly CIT estimate worksheet (#6710)', () => {
     await entry(trueUpCo, '2026-02-20', [['6422', 400000000, 0], ['331', 0, 400000000]]);
     await entry(trueUpCo, '2026-03-10', [['821', 20000000, 0], ['3334', 0, 20000000]], 'Trích trước thuế TNDN tạm tính');
     await entry(trueUpCo, '2026-03-15', [['821', 7000000, 0], ['3334', 0, 7000000]], 'Điều chỉnh thuế TNDN năm 2025 [cit-prior:2025]');
+    // A tag that names the year being estimated is not a true-up of a prior year: it stays an accrual of 2026.
+    await entry(trueUpCo, '2026-03-20', [['821', 3000000, 0], ['3334', 0, 3000000]], 'Trích trước thuế TNDN năm 2026 [cit-prior:2026]');
 
     // A company whose books begin on 10 January 2026: it has no prior year in them, so the standard rate is used and the worksheet says so.
     await entry(fresh, '2026-01-10', [['131', 500000000, 0], ['5111', 0, 500000000]]);
@@ -250,9 +254,9 @@ suite('the quarterly CIT estimate worksheet (#6710)', () => {
   it('leaves a true-up tagged [cit-prior:YEAR] out of what the year has accrued, so it does not lower the year-end amount', async () => {
     const s = await estimate({ quarter: '2026-Q1', legalEntityId: trueUpCo });
     expect(s).toMatchObject({ profitYtd: '600000000', estimateYtd: '90000000' });
-    // Both entries are credits on 3334, but only the accrual of 20,000,000 counts as this year's: 90,000,000 less 20,000,000, not less 27,000,000.
-    expect(s.booked).toMatchObject({ credit: '27000000', priorYearTrueUps: '7000000' });
-    expect(s.toBook).toBe('70000000');
+    // Three credits on 3334: the accrual of 20,000,000, the true-up of 2025 (7,000,000) and an entry tagged with the year itself (3,000,000, an accrual). Only the true-up is left out: 90,000,000 less 23,000,000.
+    expect(s.booked).toMatchObject({ credit: '30000000', priorYearTrueUps: '7000000' });
+    expect(s.toBook).toBe('67000000');
   });
 
   it('uses the standard rate and says why when the books do not cover the whole prior year', async () => {

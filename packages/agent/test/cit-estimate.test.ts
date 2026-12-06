@@ -65,6 +65,12 @@ describe('the exempt basis (from the 2026 period)', () => {
     expect(check(ok, EXEMPT)).toEqual({ kind: 'note', text: ok });
     refused('Thuế TNDN ước tính là 0 đồng với thuế suất 15%.', EXEMPT);
   });
+
+  it('refuses a claim of exemption when the worksheet found none, in either language', () => {
+    refused('Doanh nghiệp được miễn thuế, thuế TNDN ước tính là 85.000.000 đồng.');
+    refused('The company is exempt, so the estimated CIT is 85,000,000 dong.', { ...FACTS, language: 'en' });
+    refused('Thuế TNDN ước tính là 100.000.000 đồng, không phải nộp thuế.', STANDARD);
+  });
 });
 
 describe('checkCitEstimateNote: clean explanations', () => {

@@ -74,7 +74,7 @@ export function CitEstimateTable({ data, note }: { data: FinanceCitEstimate; not
       {rate.priorYearParts !== null && rate.priorYearRevenue !== null && (
         <p className="mt-3 text-xs text-subtle-foreground" data-testid="cit-revenue-base">
           {t('rows.revenueBase', {
-            sales: f.money(rate.priorYearParts.sales),
+            sold: f.money(rate.priorYearParts.sales),
             deductions: f.money(rate.priorYearParts.deductions),
             financial: f.money(rate.priorYearParts.financial),
             other: f.money(rate.priorYearParts.other),

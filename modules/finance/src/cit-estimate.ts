@@ -12,7 +12,7 @@ import { CIT_NOT_COUNTED, CIT_RATE_FIRST_YEAR, zFinanceCitEstimate, zFinanceCitE
 import { money, toMoney } from '@ludy/l10n-vn';
 import { DomainError, defineQuery, type QueryContext } from '@ludy/kernel-runtime';
 import { bookedOn3334, citFigures, citRateFor, priorYearKnown, profitBeforeTax, revenueBase, type AccountBalance } from './domain/cit-estimate.ts';
-import { CIT_PRIOR_TAG, citAmount } from './domain/cit-proposal.ts';
+import { CIT_PRIOR_PATTERN, citAmount } from './domain/cit-proposal.ts';
 import { ledgerPeriod } from './domain/ledger-reports.ts';
 import { resolveLegalEntity } from './legal-entity.ts';
 import { readFiscalYearEndMonth } from './fiscal-year.ts';
@@ -56,14 +56,16 @@ async function readParts(ctx: QueryContext, entity: string, parts: { name: strin
 }
 
 // The standing entries of a range that credit 3334, as the original entries no reversal undid (whatever the reversal's date), with the credit of each line and whether the entry is tagged as a true-up of a prior year
-// (`[cit-prior:<year>]`, domain/cit-proposal.ts). A reversal dated after the range (the way a wrong year-end entry is undone) still takes its entry out, and a reversal entry is not an accrual.
-async function standingCredits3334(ctx: QueryContext, entity: string, from: string, to: string): Promise<{ credit: string; priorYear: string }> {
+// (`[cit-prior:<year>]` naming an earlier year than the estimate's, domain/cit-proposal.ts). A reversal dated after the range (the way a wrong year-end entry is undone) still takes its entry out, and a reversal entry is not an accrual.
+async function standingCredits3334(ctx: QueryContext, entity: string, year: number, from: string, to: string): Promise<{ credit: string; priorYear: string }> {
+  // A true-up counts only when its tag names an earlier year than the estimate's; no tag (or a later or the same year) is an accrual of this year.
+  const trueUp = sql<boolean>`coalesce(pg_catalog.substring(e.description, ${CIT_PRIOR_PATTERN}::text)::integer, 2147483647) < ${year}::integer`;
   const row = await ctx.trx
     .selectFrom('ludy_finance.journal_line as l')
     .innerJoin('ludy_finance.journal_entry as e', (join) => join.onRef('e.org_id', '=', 'l.org_id').onRef('e.id', '=', 'l.entry_id'))
     .select([
-      sql<string | null>`sum(l.credit) FILTER (WHERE pg_catalog.strpos(e.description, ${CIT_PRIOR_TAG}) = 0)`.as('credit'),
-      sql<string | null>`sum(l.credit) FILTER (WHERE pg_catalog.strpos(e.description, ${CIT_PRIOR_TAG}) > 0)`.as('prior'),
+      sql<string | null>`sum(l.credit) FILTER (WHERE NOT ${trueUp})`.as('credit'),
+      sql<string | null>`sum(l.credit) FILTER (WHERE ${trueUp})`.as('prior'),
     ])
     .where('l.org_id', '=', ctx.orgId)
     .where('l.legal_entity_id', '=', entity)
@@ -116,7 +118,7 @@ export async function financeCitEstimate(ctx: QueryContext, input: { quarter: st
   if (rate === null) throw citYearUnsupported();
   const profitYtd = profitBeforeTax(rows.ytd ?? []);
   const figures = citFigures(profitYtd, previousEnd === null ? null : profitBeforeTax(rows.before ?? []), rate.percent);
-  const standing = await standingCredits3334(ctx, entity, yearStart, to);
+  const standing = await standingCredits3334(ctx, entity, year, yearStart, to);
   const booked = { ...bookedOn3334(rows.booked_year ?? [], rows.booked_all ?? []), priorYearTrueUps: toMoney(money(standing.priorYear)) };
 
   // The answer is held to the contract before it leaves.

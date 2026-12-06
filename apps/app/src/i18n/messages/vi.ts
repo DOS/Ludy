@@ -1206,7 +1206,7 @@ export const vi = {
         bookedHint: 'Từ đầu năm: ghi nợ {debit}, ghi có {credit}.',
         exempt: 'Miễn thuế',
         trueUps: 'Trong số ghi có, {amount} được gắn nhãn điều chỉnh thuế của năm trước và không tính là số đã trích của năm nay.',
-        revenueBase: 'Doanh thu quyết định thuế suất: doanh thu bán hàng {sales} trừ các khoản giảm trừ {deductions}, cộng doanh thu tài chính {financial} và thu nhập khác {other}, tổng cộng {total}.',
+        revenueBase: 'Doanh thu quyết định thuế suất: doanh thu bán hàng {sold} trừ các khoản giảm trừ {deductions}, cộng doanh thu tài chính {financial} và thu nhập khác {other}, tổng cộng {total}.',
       },
       basis: {
         exempt: 'Doanh thu năm trước là {revenue}, không quá 1 tỷ đồng nên không ước tính thuế thu nhập doanh nghiệp (miễn thuế từ kỳ tính thuế năm 2026).',
