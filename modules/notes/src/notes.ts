@@ -459,8 +459,29 @@ export const noteFromMeetingSummary = defineCommand({
   handler: async (ctx, input): Promise<NoteWritten> => {
     const userId = userOf(ctx.actor);
     const meetingRes = await ctx.query<MeetingDetail>('meetings.meeting.get', { meetingId: input.meetingId });
-    if (meetingRes.status === 'not_installed') {
+    if (meetingRes.status !== 'ok') {
       throw new DomainError('NOTES_MEETING_UNAVAILABLE', 400, 'Tính năng Biên bản cuộc họp đang tắt');
+    }
+    await lockNotesEraseShared(ctx);
+    const summaryLockKey = `notes.summary_note:${ctx.orgId.toLowerCase()}:${userId.toLowerCase()}:${input.meetingId.toLowerCase()}`;
+    await sql`SELECT pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtextextended(${summaryLockKey}, 0))`.execute(ctx.trx);
+    const existing = await ctx.trx
+      .selectFrom('ludy_notes.note')
+      .select(['id', 'visibility', 'revision'])
+      .where('org_id', '=', ctx.orgId)
+      .where('author_user_id', '=', userId)
+      .where('source_meeting_id', '=', input.meetingId)
+      .where('source_kind', '=', 'summary')
+      .where('deleted_at', 'is', null)
+      .executeTakeFirst();
+    if (existing) {
+      ctx.audit({
+        noteId: existing.id,
+        visibility: existing.visibility,
+        idempotent: true,
+        ...linkTargetFact(existing.visibility as NoteVisibility, 'meetings.meeting', input.meetingId),
+      });
+      return written(existing);
     }
     const title = input.title.trim().slice(0, NOTE_TITLE_MAX) || 'Tóm tắt cuộc họp';
     const body = input.body.slice(0, NOTE_BODY_MAX);

@@ -9963,6 +9963,13 @@ export const en = {
       savedAsNote: 'Saved as a shared note (marked for review until you edit it).',
       savedAsPrivateNote: 'Saved as your private note, because this meeting is for attendees only (marked for review until you edit it). You can share it later from Notes.',
       openSavedNote: 'Open note',
+      saveNoteAndTodos: 'Save as Note + My to-dos',
+      saveAsPersonalTodo: 'Save as my to-do',
+      savedAsPersonalTodo: 'Saved to my work',
+      openMyWork: 'Open My work',
+      publishHandoffLabel: 'Create Note + Personal to-dos',
+      publishHandoffHintOrg: 'Saves the summary as a shared note (matching meeting visibility) and adds your action items to My Work.',
+      publishHandoffHintPrivate: 'Saves the summary as your private note (attendees-only meeting) and adds your action items to My Work.',
     },
     redaction: {
       nudgeTitle: 'Possible sensitive details found in draft: {count}',
@@ -28007,6 +28014,9 @@ export const en = {
         list: 'List notebooks',
         update: 'Edit a notebook',
       },
+      meeting_handoff: {
+        state: 'Read saved note and personal to-do handoff state for a meeting',
+      },
       private_counts: "Count each member's private notes",
       record: {
         panel: "Read a record's notes",
@@ -28023,6 +28033,7 @@ export const en = {
         counts: "Count each member's to-dos",
         create: 'Add a to-do of your own',
         delete: 'Move one of your to-dos to the trash',
+        from_meeting_action_item: 'Save meeting action items as personal to-dos',
         get: 'Read one of your to-dos',
         hand_over: 'Hand one of your to-dos over to a position as a team task',
         import_todoist: 'Import personal to-dos from Todoist (.csv)',

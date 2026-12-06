@@ -9964,6 +9964,13 @@ export const vi = {
       savedAsNote: 'Đã lưu thành ghi chú dùng chung (đánh dấu cần rà soát cho tới khi bạn sửa).',
       savedAsPrivateNote: 'Đã lưu thành ghi chú riêng của bạn vì cuộc họp này chỉ dành cho người dự (đánh dấu cần rà soát cho tới khi bạn sửa). Bạn có thể chia sẻ sau trong Ghi chú.',
       openSavedNote: 'Mở ghi chú',
+      saveNoteAndTodos: 'Lưu thành Ghi chú + Việc của tôi',
+      saveAsPersonalTodo: 'Lưu thành việc của tôi',
+      savedAsPersonalTodo: 'Đã lưu vào việc của tôi',
+      openMyWork: 'Mở Việc của tôi',
+      publishHandoffLabel: 'Tạo Ghi chú + Việc cá nhân',
+      publishHandoffHintOrg: 'Lưu tóm tắt thành ghi chú dùng chung (theo phạm vi cuộc họp) và thêm việc của bạn vào Việc của tôi.',
+      publishHandoffHintPrivate: 'Lưu tóm tắt thành ghi chú riêng của bạn (vì cuộc họp chỉ dành cho người dự) và thêm việc của bạn vào Việc của tôi.',
     },
     redaction: {
       nudgeTitle: 'Phát hiện {count} thông tin nhạy cảm có thể cần ẩn trong bản nháp',
@@ -28011,6 +28018,9 @@ export const vi = {
         list: 'Xem danh sách sổ tay ghi chú',
         update: 'Sửa sổ tay ghi chú',
       },
+      meeting_handoff: {
+        state: 'Xem trạng thái đã lưu ghi chú và việc cá nhân từ cuộc họp',
+      },
       private_counts: 'Đếm ghi chú riêng của từng thành viên',
       record: {
         panel: 'Xem ghi chú của một bản ghi',
@@ -28027,6 +28037,7 @@ export const vi = {
         counts: 'Đếm việc riêng của từng thành viên',
         create: 'Thêm việc của mình',
         delete: 'Chuyển việc của mình vào thùng rác',
+        from_meeting_action_item: 'Lưu việc cần làm từ cuộc họp thành việc cá nhân',
         get: 'Xem việc của mình',
         hand_over: 'Giao việc của mình cho một vị trí thành việc nhóm',
         import_todoist: 'Nhập việc cá nhân từ tệp Todoist (.csv)',

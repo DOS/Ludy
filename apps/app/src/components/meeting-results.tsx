@@ -40,6 +40,7 @@ import { MeetingVoiceCues } from './meeting-voice-cues.tsx';
 import { clock } from './meeting-transcript.tsx';
 import { TalkTimeLine } from './meeting-talk-time.tsx';
 import { notesInstalled } from './notes-panel.tsx';
+import { browserTimeZone } from '../lib/my-work.ts';
 import { errorMessage, orpc, queryClient } from '../lib/api.ts';
 
 // A member as people read them: the name, else the email, else a plain fallback; never an id.
@@ -358,17 +359,35 @@ function AskVy({ itemId, answer, onAnswer }: { itemId: string; answer: AssigneeA
   );
 }
 
-function Item({ item, isRecorder, redactedEpoch = 0 }: { item: ActionItemView; isRecorder: boolean; redactedEpoch?: number }) {
+function Item({
+  meetingId,
+  item,
+  isRecorder,
+  redactedEpoch = 0,
+  notesOn = false,
+  slug,
+  savedTodoId = null,
+}: {
+  meetingId: string;
+  item: ActionItemView;
+  isRecorder: boolean;
+  redactedEpoch?: number;
+  notesOn?: boolean;
+  slug?: string | undefined;
+  savedTodoId?: string | null;
+}) {
   const t = useTranslations('meetings.results');
   const chart = useQuery(orpc.chart.get.queryOptions());
   // Who the item points at: the attendee it names, else the person the said name probably means (a suggestion only, found by code).
   // Vy's answer to a click (step 2) stands in for it when code found nobody; it is only text on the page, never stored.
   const [vy, setVy] = useState<AssigneeAnswer | null>(null);
+  const [localSavedTodoId, setLocalSavedTodoId] = useState<string | null>(null);
   const lastEpochRef = useRef(redactedEpoch);
   useEffect(() => {
     if (redactedEpoch !== lastEpochRef.current) {
       lastEpochRef.current = redactedEpoch;
       setVy(null);
+      setLocalSavedTodoId(null);
     }
   }, [redactedEpoch]);
   const suggested = item.whoUserId === null ? (item.suggestion ?? (vy?.suggestion ? { ...vy.suggestion, source: 'vy' as const } : null)) : null;
@@ -388,8 +407,46 @@ function Item({ item, isRecorder, redactedEpoch = 0 }: { item: ActionItemView; i
       orpc.meetings.actionItems.accept.call({ itemId: item.id, confirmed: true, title: title.trim(), due: due || null, positionId: seat, ...(item.updatedAt === undefined ? {} : { basedOn: item.updatedAt }) }),
     onSuccess: refresh,
   });
+  const saveTodo = useMutation({
+    mutationFn: () =>
+      orpc.notes.todos.fromMeetingActionItem.call({
+        meetingId,
+        itemIds: [item.id],
+        timeZone: browserTimeZone(),
+      }),
+    onSuccess: (res) => {
+      const first = res.todos[0];
+      if (first) setLocalSavedTodoId(first.todoId);
+      void queryClient.invalidateQueries({ queryKey: orpc.notes.key() });
+    },
+  });
   const remove = useMutation({ mutationFn: () => orpc.meetings.actionItems.delete.call({ itemId: item.id }), onSuccess: refresh });
   const open = item.status === 'suggested';
+  const canSavePersonalTodo = notesOn && (item.stage === 'published' || (isRecorder && !item.tainted));
+  const effectiveTodoId = savedTodoId ?? localSavedTodoId;
+  const personalTodoControl = canSavePersonalTodo ? (
+    effectiveTodoId !== null ? (
+      <span className="inline-flex flex-wrap items-center gap-2 text-xs text-muted-foreground" data-testid="saved-as-personal-todo">
+        <Badge variant="secondary">{t('savedAsPersonalTodo')}</Badge>
+        {slug ? (
+          <Link to="/o/$slug/my-work" params={{ slug }} className={`text-link underline ${PHONE_TARGET}`}>
+            {t('openMyWork')}
+          </Link>
+        ) : null}
+      </span>
+    ) : (
+      <Button
+        type="button"
+        size="sm"
+        variant="outline"
+        loading={saveTodo.isPending}
+        onClick={() => saveTodo.mutate()}
+        data-testid="save-as-personal-todo"
+      >
+        {t('saveAsPersonalTodo')}
+      </Button>
+    )
+  ) : null;
   return (
     <li {...(item.stage === 'published' ? { id: `meeting-action-${item.id}` } : {})} className="space-y-2 py-3 text-sm" data-testid="action-item">
       <div className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
@@ -418,6 +475,7 @@ function Item({ item, isRecorder, redactedEpoch = 0 }: { item: ActionItemView; i
             <Button size="sm" loading={accept.isPending} disabled={title.trim() === '' || seat === ''} onClick={() => accept.mutate()}>
               {t('makeTask')}
             </Button>
+            {personalTodoControl}
             {isRecorder && item.stage === 'draft' && (
               <Button size="sm" variant="ghost" loading={remove.isPending} onClick={() => remove.mutate()}>
                 {t('delete')}
@@ -442,10 +500,14 @@ function Item({ item, isRecorder, redactedEpoch = 0 }: { item: ActionItemView; i
             />
           )}
           {!suggested && item.positions.length > 1 && <p className="text-xs text-muted-foreground">{t('severalSeats')}</p>}
-          {(accept.error || remove.error) && <ErrorText>{errorMessage(accept.error ?? remove.error)}</ErrorText>}
+          {(accept.error || remove.error || saveTodo.error) && <ErrorText>{errorMessage(accept.error ?? remove.error ?? saveTodo.error)}</ErrorText>}
         </div>
       ) : (
-        <p>{item.title}</p>
+        <div className="space-y-2">
+          <p>{item.title}</p>
+          {personalTodoControl}
+          {saveTodo.error && <ErrorText>{errorMessage(saveTodo.error)}</ErrorText>}
+        </div>
       )}
     </li>
   );
@@ -574,15 +636,22 @@ export function SaveSummaryAsNote({
   visibility,
   slug,
   unsavedDraft = false,
+  initialSavedNoteId = null,
+  eligibleItemIds = [],
+  savedTodoCount = 0,
 }: {
   meetingId: string;
   visibility: MeetingVisibility | undefined;
   slug: string | undefined;
   unsavedDraft?: boolean | undefined;
+  initialSavedNoteId?: string | null | undefined;
+  eligibleItemIds?: readonly string[] | undefined;
+  savedTodoCount?: number | undefined;
 }) {
   const t = useTranslations('meetings.results');
   const hintId = useId();
   const [savedNoteId, setSavedNoteId] = useState<string | null>(null);
+  const [savedTodosBatch, setSavedTodosBatch] = useState(false);
   const save = useMutation({
     mutationFn: () => orpc.notes.fromMeetingSummary.call({ meetingId }),
     onSuccess: (done) => {
@@ -590,37 +659,75 @@ export function SaveSummaryAsNote({
       void queryClient.invalidateQueries({ queryKey: orpc.notes.key() });
     },
   });
-  const disabled = save.isPending || unsavedDraft;
+  const saveAll = useMutation({
+    mutationFn: async () => {
+      const note = await orpc.notes.fromMeetingSummary.call({ meetingId });
+      if (eligibleItemIds.length > 0) {
+        await orpc.notes.todos.fromMeetingActionItem.call({
+          meetingId,
+          itemIds: [...eligibleItemIds],
+          timeZone: browserTimeZone(),
+        });
+      }
+      return note;
+    },
+    onSuccess: (done) => {
+      setSavedNoteId(done.noteId);
+      setSavedTodosBatch(true);
+      void queryClient.invalidateQueries({ queryKey: orpc.notes.key() });
+    },
+  });
+  const disabled = save.isPending || saveAll.isPending || unsavedDraft;
+  const effectiveSavedNoteId = savedNoteId ?? initialSavedNoteId ?? null;
+  const hasSavedTodos = savedTodosBatch || savedTodoCount > 0;
   // The server decides: the note is shared with the org only when the meeting is open to the org, and is the author's private note otherwise (#6108). The label says which.
   const shared = visibility === 'org';
   return (
     <div className="space-y-2 border-t pt-3" data-testid="save-summary-as-note-box">
-      <Button
-        type="button"
-        size="sm"
-        variant="outline"
-        loading={save.isPending}
-        disabled={disabled}
-        {...(unsavedDraft ? { 'aria-describedby': hintId } : {})}
-        onClick={() => save.mutate()}
-        data-testid="save-summary-as-note"
-      >
-        {t(shared ? 'saveAsNote' : 'saveAsPrivateNote')}
-      </Button>
+      <div className="flex flex-wrap items-center gap-2">
+        <Button
+          type="button"
+          size="sm"
+          variant="outline"
+          loading={save.isPending}
+          disabled={disabled}
+          {...(unsavedDraft ? { 'aria-describedby': hintId } : {})}
+          onClick={() => save.mutate()}
+          data-testid="save-summary-as-note"
+        >
+          {t(shared ? 'saveAsNote' : 'saveAsPrivateNote')}
+        </Button>
+        {eligibleItemIds.length > 0 && (
+          <Button
+            type="button"
+            size="sm"
+            variant="outline"
+            loading={saveAll.isPending}
+            disabled={disabled}
+            {...(unsavedDraft ? { 'aria-describedby': hintId } : {})}
+            onClick={() => saveAll.mutate()}
+            data-testid="save-summary-and-todos"
+          >
+            {t('saveNoteAndTodos')}
+          </Button>
+        )}
+      </div>
       <div id={hintId} role="status" aria-live="polite" className="empty:mb-0" data-testid={unsavedDraft ? 'save-summary-unsaved-warning' : undefined}>
         {unsavedDraft ? <p className="text-xs text-warning">{t('saveAsNoteUnsavedDraft')}</p> : null}
       </div>
-      {save.error && <ErrorText>{errorMessage(save.error)}</ErrorText>}
-      {savedNoteId !== null && (
-        <p role="status" className="text-xs text-muted-foreground" data-testid="saved-summary-note">
-          {t(shared ? 'savedAsNote' : 'savedAsPrivateNote')}
+      {(save.error || saveAll.error) && <ErrorText>{errorMessage(save.error ?? saveAll.error)}</ErrorText>}
+      {effectiveSavedNoteId !== null && (
+        <p role="status" className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground" data-testid="saved-summary-note">
+          <span>{t(shared ? 'savedAsNote' : 'savedAsPrivateNote')}</span>
           {slug ? (
-            <>
-              {' '}
-              <Link to="/o/$slug/notes" params={{ slug }} search={{ note: savedNoteId }} className={`text-link underline ${PHONE_TARGET}`}>
-                {t('openSavedNote')}
-              </Link>
-            </>
+            <Link to="/o/$slug/notes" params={{ slug }} search={{ note: effectiveSavedNoteId }} className={`text-link underline ${PHONE_TARGET}`}>
+              {t('openSavedNote')}
+            </Link>
+          ) : null}
+          {hasSavedTodos && slug ? (
+            <Link to="/o/$slug/my-work" params={{ slug }} className={`text-link underline ${PHONE_TARGET}`} data-testid="saved-summary-my-work-link">
+              {t('openMyWork')}
+            </Link>
           ) : null}
         </p>
       )}
@@ -676,14 +783,23 @@ export function MeetingResults({
   const t = useTranslations('meetings.results');
   const rootT = useTranslations();
   const minutesEsignOn = useMinutesEsign();
+  const notesOn = hasNotesModule();
   const query = useQuery({ ...orpc.meetings.results.get.queryOptions({ input: { meetingId } }), ...READ_ONCE });
+  const handoffQuery = useQuery({
+    ...orpc.notes.meetingHandoffState.queryOptions({ input: { meetingId } }),
+    enabled: notesOn,
+    staleTime: 60_000,
+    refetchOnWindowFocus: false,
+  });
   const [localRedactOpen, setLocalRedactOpen] = useState(false);
   const [localLastRedacted, setLocalLastRedacted] = useState<TranscriptRedacted | null>(null);
   const [localRedactedEpoch, setLocalRedactedEpoch] = useState(0);
   const localDoneRef = useRef<HTMLDivElement | null>(null);
   const [hasUnsavedDraft, setHasUnsavedDraft] = useState(false);
+  const [handoffOnPublish, setHandoffOnPublish] = useState(true);
   useEffect(() => {
     setHasUnsavedDraft(false);
+    setHandoffOnPublish(true);
   }, [meetingId]);
   const redactEnabled = redaction
     ? redaction.queryEnabled
@@ -701,13 +817,21 @@ export function MeetingResults({
     }
   }, [focusPublished, hasPublished]);
   const publish = useMutation({
-    mutationFn: () => orpc.meetings.results.publish.call({ meetingId, confirmed: true }),
+    mutationFn: () =>
+      orpc.meetings.results.publish.call(
+        notesOn && handoffOnPublish
+          ? { meetingId, confirmed: true, createNote: true, createPersonalTodos: true, timeZone: browserTimeZone() }
+          : { meetingId, confirmed: true },
+      ),
     // Waits for the results to be read again, so the heading is the one of the result that was just shared.
     onSuccess: async () => {
       await queryClient.invalidateQueries({ queryKey: orpc.meetings.results.key() });
       await queryClient.invalidateQueries({ queryKey: orpc.meetings.transcript.redactCandidates.key() });
       // The transcript lines are shared with the summary (#4899): the transcript card and the lists that read them read again.
       await queryClient.invalidateQueries({ queryKey: orpc.meetings.transcript.key() });
+      if (notesOn) {
+        await queryClient.invalidateQueries({ queryKey: orpc.notes.key() });
+      }
       setFocusPublished(true);
     },
   });
@@ -724,8 +848,15 @@ export function MeetingResults({
   const canPublish = hasDraft || data.transcriptDraft > 0;
   const hasPublishedSummary = hasSummaryText(published);
   const hasDraftSummary = isRecorder && !hasPublishedSummary && draft !== null && !draft.tainted && hasSummaryText(draft);
-  const canSaveAsNote = hasNotesModule() && (hasPublishedSummary || hasDraftSummary);
+  const canSaveAsNote = notesOn && (hasPublishedSummary || hasDraftSummary);
   const unsavedDraftForNote = !hasPublishedSummary && hasUnsavedDraft;
+  const savedSummaryNoteId = handoffQuery.data?.summaryNoteId ?? null;
+  const savedTodoByActionItem = new Map(
+    (handoffQuery.data?.actionItemTodos ?? []).map((entry) => [entry.actionItemId.toLowerCase(), entry.todoId]),
+  );
+  const eligibleTodoItemIds = items
+    .filter((item) => item.stage === 'published' || (isRecorder && !item.tainted))
+    .map((item) => item.id);
   // What Vy wrote and the recorder has not read: the draft is not shared until they confirm it (or rewrite it).
   // The rows on the screen that Vy wrote: the review names exactly these, so a row copied in another tab after this one loaded keeps its mark.
   const unreadIds = [...(draft?.tainted ? [draft.id] : []), ...items.filter((i) => i.stage === 'draft' && i.tainted).map((i) => i.id)];
@@ -771,6 +902,9 @@ export function MeetingResults({
             visibility={visibility}
             slug={slug}
             unsavedDraft={unsavedDraftForNote}
+            initialSavedNoteId={savedSummaryNoteId}
+            eligibleItemIds={eligibleTodoItemIds}
+            savedTodoCount={savedTodoByActionItem.size}
           />
         )}
         {/* Ký biên bản họp (#4703): the handoff shows only while the org setting is on; the server refuses a new minutes envelope while it is off. */}
@@ -872,7 +1006,16 @@ export function MeetingResults({
             {acceptClean.error && <ErrorText>{errorMessage(acceptClean.error)}</ErrorText>}
             <ul className="divide-y">
               {items.map((item) => (
-                <Item key={item.id} item={item} isRecorder={isRecorder} redactedEpoch={effectiveRedactedEpoch} />
+                <Item
+                  key={item.id}
+                  meetingId={meetingId}
+                  item={item}
+                  isRecorder={isRecorder}
+                  redactedEpoch={effectiveRedactedEpoch}
+                  notesOn={notesOn}
+                  slug={slug}
+                  savedTodoId={savedTodoByActionItem.get(item.id.toLowerCase()) ?? null}
+                />
               ))}
             </ul>
           </section>
@@ -926,6 +1069,24 @@ export function MeetingResults({
                   ? (kernelErrorMessage('DRAFT_NOT_REVIEWED', null, rootT, { server: null }) ?? errorMessage(publish.error))
                   : errorMessage(publish.error)}
               </ErrorText>
+            )}
+            {notesOn && (
+              <div className="space-y-1 rounded-md border bg-muted/30 px-3 py-2" data-testid="publish-handoff-option">
+                <label className="flex min-h-11 cursor-pointer items-center gap-2.5 text-sm font-medium">
+                  <input
+                    type="checkbox"
+                    className="size-4 shrink-0 accent-primary"
+                    checked={handoffOnPublish}
+                    disabled={publish.isPending}
+                    onChange={(e) => setHandoffOnPublish(e.target.checked)}
+                    data-testid="publish-handoff-checkbox"
+                  />
+                  <span>{t('publishHandoffLabel')}</span>
+                </label>
+                <p className="pl-6.5 text-xs text-muted-foreground">
+                  {t(visibility === 'org' ? 'publishHandoffHintOrg' : 'publishHandoffHintPrivate')}
+                </p>
+              </div>
             )}
             <Button size="sm" loading={publish.isPending} disabled={unread} onClick={() => publish.mutate()}>
               {t('publish')}

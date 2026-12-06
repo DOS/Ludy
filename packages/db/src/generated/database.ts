@@ -5569,6 +5569,8 @@ export interface NotesTodoTable {
   reminded_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
   sort_key: string;
   source_note_id: ColumnType<string | null, string | null, NotGranted>;
+  source_meeting_id: ColumnType<string | null, string | null, NotGranted>;
+  source_action_item_id: ColumnType<string | null, string | null, NotGranted>;
   task_id: string | null;
   tainted: ColumnType<boolean, boolean | undefined, NotGranted>;
   search: ColumnType<string, string | undefined, NotGranted>;

@@ -15,7 +15,9 @@
 // transcript's does; no agent context writes these tables. Audit rows carry ids and counts, never the text.
 import { sql } from 'kysely';
 import {
+  DEFAULT_TIME_ZONE,
   ITEMS_PER_MEETING_MAX,
+  formatMeetingSummaryNote,
   parseStoredSections,
   zActionItemAccept,
   zActionItemAcceptClean,
@@ -34,6 +36,8 @@ import {
   type ActionItemView,
   type ItemFlag,
   type MeetingResults,
+  type NoteWritten,
+  type TodoFromMeetingActionItemsResult,
 } from '@ludy/kernel-contract';
 import { DomainError, defineCommand, defineQuery, type CommandContext, type QueryContext } from '@ludy/kernel-runtime';
 import { enqueueMinutesHook } from './hook.ts';
@@ -325,10 +329,16 @@ export const resultPublish = defineCommand({
   access: ROLES,
   target: (input) => ({ type: 'meetings.meeting', id: input.meetingId }),
   handler: async (ctx, input) => {
-    await recorderMeeting(ctx, input.meetingId, 'share its summary');
+    const { userId } = await recorderMeeting(ctx, input.meetingId, 'share its summary');
     // The meeting row is held first, before any row of it is locked, in the order the personal-data erasure and a meeting's delete take (the meeting, then its rows), so a publish cannot deadlock with
     // them; meetings.chapters.save holds it too, so a save and this publish are one after the other.
-    await ctx.trx.selectFrom('ludy_meetings.meeting').select('id').where('org_id', '=', ctx.orgId).where('id', '=', input.meetingId).forNoKeyUpdate().execute();
+    const meetingRow = await ctx.trx
+      .selectFrom('ludy_meetings.meeting')
+      .select(['id', 'title'])
+      .where('org_id', '=', ctx.orgId)
+      .where('id', '=', input.meetingId)
+      .forNoKeyUpdate()
+      .executeTakeFirstOrThrow();
     // Then the published lines, exclusively: a highlight added at this moment (by a reader, who cannot hold the row) is checked against the lines before this publish or the ones it leaves, never half of each (#4971).
     await lockPublishedLines(ctx.trx, ctx.orgId, input.meetingId, 'replace');
     // Text the model wrote is shared only after the recorder has read it (meetings.draft.review) or rewritten it; the database refuses it too.
@@ -371,7 +381,7 @@ export const resultPublish = defineCommand({
       .where('meeting_id', '=', input.meetingId)
       .where('stage', '=', 'draft')
       .where('status', '=', 'suggested')
-      .returning(['id', 'title', 'who_drafted', 'when_parsed'])
+      .returning(['id', 'title', 'who_drafted', 'who_parsed', 'when_parsed', 'tainted', 'source_run_id'])
       .execute();
     // The draft transcript lines (#4899) replace the lines published before them, as the summary and the chapters do: a reader reads the transcript only once the recorder has shared it (ADR-0047 point 3).
     // The tenant role may not set a line's stage nor delete a published line, so the database function does the move (the recorder's user context, the draft lines locked first, the whole publish refused
@@ -440,8 +450,94 @@ export const resultPublish = defineCommand({
     // The alert for a tracked word in the minutes (#4873): one event with the meeting's id and language when this call published a summary (a publish of items alone emits nothing). Who is told, and
     // what they may read, is decided by the worker's dispatch when it runs.
     if (published !== null) await emitTrackerAlert(ctx, input.meetingId);
-    ctx.audit({ meetingId: input.meetingId, results, items: items.length, chapters, lines });
-    return { meetingId: input.meetingId, results, items: items.length, chapters, lines };
+
+    const wantsHandoff = Boolean(input.createNote || input.createPersonalTodos);
+    let handoffNoteId: string | null = null;
+    let handoffTodoIds: string[] = [];
+    if (wantsHandoff) {
+      const notesOn = ctx.appEnabled ? await ctx.appEnabled('notes') : ctx.installed('notes');
+      if (notesOn) {
+        if (input.createNote) {
+          const summarySource =
+            published ??
+            (await ctx.trx
+              .selectFrom('ludy_meetings.meeting_result')
+              .select(['summary', 'decisions'])
+              .where('org_id', '=', ctx.orgId)
+              .where('meeting_id', '=', input.meetingId)
+              .where('stage', '=', 'published')
+              .executeTakeFirst()) ??
+            null;
+          const formatted = summarySource
+            ? formatMeetingSummaryNote({
+                meetingTitle: meetingRow.title,
+                summary: summarySource.summary,
+                decisions: Array.isArray(summarySource.decisions) ? summarySource.decisions.filter((d): d is string => typeof d === 'string') : [],
+              })
+            : null;
+          if (formatted) {
+            const noteRes = await ctx.tryRun<NoteWritten>(
+              'notes.note.from_meeting_summary',
+              { meetingId: input.meetingId, title: formatted.title, body: formatted.body },
+              { recover: (r) => r.code === 'MODULE_OFF' || r.code === 'COMMAND_NOT_FOUND' },
+            );
+            if (noteRes.status === 'ok') {
+              handoffNoteId = noteRes.value.noteId;
+            }
+          }
+        }
+        if (input.createPersonalTodos) {
+          const publishedItems = await ctx.trx
+            .selectFrom('ludy_meetings.action_item')
+            .select(['id', 'title', 'who_parsed', sql<string | null>`when_parsed::text`.as('when_parsed'), 'tainted', 'source_run_id'])
+            .where('org_id', '=', ctx.orgId)
+            .where('meeting_id', '=', input.meetingId)
+            .where('stage', '=', 'published')
+            .orderBy('created_at')
+            .orderBy('id')
+            .execute();
+          const eligible = publishedItems.filter(
+            (item) => (item.who_parsed === null || item.who_parsed === userId) && item.title.trim() !== '',
+          );
+          if (eligible.length > 0) {
+            const todoRes = await ctx.tryRun<TodoFromMeetingActionItemsResult>(
+              'notes.todo.from_meeting_action_item',
+              {
+                meetingId: input.meetingId,
+                items: eligible.map((item) => ({
+                  actionItemId: item.id,
+                  title: item.title.trim(),
+                  dueOn: item.when_parsed,
+                  tainted: item.source_run_id !== null || item.tainted,
+                })),
+                timeZone: input.timeZone ?? DEFAULT_TIME_ZONE,
+              },
+              { recover: (r) => r.code === 'MODULE_OFF' || r.code === 'COMMAND_NOT_FOUND' },
+            );
+            if (todoRes.status === 'ok') {
+              handoffTodoIds = todoRes.value.todos.map((t) => t.todoId);
+            }
+          }
+        }
+      }
+    }
+
+    ctx.audit({
+      meetingId: input.meetingId,
+      results,
+      items: items.length,
+      chapters,
+      lines,
+      ...(wantsHandoff ? { handoffNoteId, handoffTodoCount: handoffTodoIds.length } : {}),
+    });
+    return {
+      meetingId: input.meetingId,
+      results,
+      items: items.length,
+      chapters,
+      lines,
+      ...(wantsHandoff ? { handoff: { noteId: handoffNoteId, todoIds: handoffTodoIds } } : {}),
+    };
   },
 });
 
@@ -582,7 +678,7 @@ export const meetingResultGet = defineQuery({
     const results = await ctx.trx.selectFrom('ludy_meetings.meeting_result').select(['id', 'feature', 'stage', 'summary', 'decisions', 'tainted', sql<string>`updated_at::text`.as('updated_at')]).where('org_id', '=', ctx.orgId).where('meeting_id', '=', input.meetingId).execute();
     const items = await ctx.trx
       .selectFrom('ludy_meetings.action_item')
-      .select(['id', 'stage', 'status', 'title', 'who_drafted', 'who_parsed', 'when_drafted', sql<string | null>`when_parsed::text`.as('when_parsed'), 'transcript_seconds', 'flags', 'tainted', 'task_id', sql<string>`updated_at::text`.as('updated_at')])
+      .select(['id', 'stage', 'status', 'title', 'who_drafted', 'who_parsed', 'when_drafted', sql<string | null>`when_parsed::text`.as('when_parsed'), 'transcript_seconds', 'flags', 'tainted', 'source_run_id', 'task_id', sql<string>`updated_at::text`.as('updated_at')])
       .where('org_id', '=', ctx.orgId)
       .where('meeting_id', '=', input.meetingId)
       .orderBy('transcript_seconds')
@@ -631,6 +727,7 @@ export const meetingResultGet = defineQuery({
           transcriptSeconds: i.transcript_seconds,
           flags,
           tainted: i.tainted,
+          fromAi: i.source_run_id !== null,
           taskId: i.task_id,
           positions: held,
           clean: i.status === 'suggested' && itemIsClean({ flags, whoUserId: i.who_parsed, whenDate: i.when_parsed }, held.length),
