@@ -24937,7 +24937,7 @@ export const en = {
       ASSET_BOOKS_CHANGED: 'The books changed accounting regime since this asset was registered, and its account means different things in the two circulars, so the disposal voucher cannot be prepared yet; ask your accountant to confirm the account under the new regime.',
       DEPRECIATION_EMPTY: 'No asset needs depreciation or allocation in this month.',
       DEPRECIATION_DONE: "This month's depreciation and allocation are already posted.",
-      DEPRECIATION_REVERSED: "This month's depreciation entry was reversed, so the books carry no depreciation for it; Ludy cannot depreciate a reversed month again yet, so post the depreciation by hand or ask an administrator.",
+      DEPRECIATION_REVERSED: "This month's depreciation entry was reversed, but the asset has ended, so Ludy cannot depreciate that month again; if the asset has a disposal voucher the month is already in it, otherwise post the depreciation by hand or ask an administrator.",
       DEPRECIATION_UNSUPPORTED: "The month's depreciation entry cannot be made: too many accounts, or an amount with a fraction of a dong.",
       DEPRECIATION_STALE: 'The register changed after the depreciation was proposed; reject this proposal and propose it again.',
       REPLACEMENT_BEFORE_ORIGINAL: "The replacement invoice would post before its original's posting date; choose a posting date on or after the original's.",
