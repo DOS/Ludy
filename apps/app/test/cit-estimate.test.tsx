@@ -24,12 +24,12 @@ const DATA: FinanceCitEstimate = {
   empty: false,
   profitYtd: '500000000',
   profitQuarter: '-120000000',
-  rate: { percent: '17', basis: 'reduced_17', priorYearRevenue: '8000000000', source: 'Luật 67/2025/QH15 Điều 10 khoản 3' },
+  rate: { percent: '17', basis: 'reduced_17', priorYearRevenue: '8000000000', priorYearParts: { sales: '8000000000', deductions: '0', financial: '0', other: '0' }, source: 'Luật 67/2025/QH15 Điều 10 khoản 3' },
   estimateYtd: '85000000',
   estimateQuarter: '-20400000',
-  booked: { debit: '10000000', credit: '60000000', balance: '50000000' },
+  booked: { debit: '10000000', credit: '60000000', balance: '50000000', priorYearTrueUps: '0' },
   toBook: '25000000',
-  notCounted: ['non_deductible', 'incentives', 'loss_carry_forward', 'related_party'],
+  notCounted: ['non_deductible', 'incentives', 'loss_carry_forward', 'related_party', 'excluded_income'],
 };
 
 const render = (locale: 'vi' | 'en', data: FinanceCitEstimate, note: string | null = null) =>
@@ -80,14 +80,45 @@ describe('the worksheet', () => {
   });
 
   it('says why the standard rate was used when the prior year is not known (vi and en)', () => {
-    const unknown: FinanceCitEstimate = { ...DATA, rate: { percent: '20', basis: 'standard_unknown_revenue', priorYearRevenue: null, source: 'Luật 67/2025/QH15 Điều 10 khoản 1' } };
+    const unknown: FinanceCitEstimate = { ...DATA, rate: { percent: '20', basis: 'standard_unknown_revenue', priorYearRevenue: null, priorYearParts: null, source: 'Luật 67/2025/QH15 Điều 10 khoản 1' } };
     expect(render('vi', unknown)).toContain('chưa biết doanh thu năm trước');
     expect(render('vi', unknown)).toContain('20%');
     expect(render('en', unknown)).toContain('does not know the revenue of the prior year');
-    const over: FinanceCitEstimate = { ...unknown, rate: { percent: '20', basis: 'standard_over_ceiling', priorYearRevenue: '60000000000', source: 'Luật 67/2025/QH15 Điều 10 khoản 1' } };
+    const over: FinanceCitEstimate = { ...unknown, rate: { percent: '20', basis: 'standard_over_ceiling', priorYearRevenue: '60000000000', priorYearParts: null, source: 'Luật 67/2025/QH15 Điều 10 khoản 1' } };
     expect(render('vi', over)).toContain('trên 50 tỷ đồng nên dùng thuế suất chung 20%');
-    const low: FinanceCitEstimate = { ...DATA, rate: { percent: '15', basis: 'reduced_15', priorYearRevenue: '2000000000', source: 'Luật 67/2025/QH15 Điều 10 khoản 2' } };
+    const low: FinanceCitEstimate = { ...DATA, rate: { percent: '15', basis: 'reduced_15', priorYearRevenue: '2000000000', priorYearParts: null, source: 'Luật 67/2025/QH15 Điều 10 khoản 2' } };
     expect(render('en', low)).toContain('no more than 3 billion dong, so the 15% rate is used');
+  });
+
+  it('shows the exempt band as "Miễn thuế" instead of 0% with its source (2026)', () => {
+    const exempt: FinanceCitEstimate = {
+      ...DATA,
+      estimateYtd: '0',
+      estimateQuarter: '0',
+      rate: { percent: '0', basis: 'exempt', priorYearRevenue: '900000000', priorYearParts: null, source: 'Nghị định 320/2025/NĐ-CP Điều 4 khoản 15.3 (thêm bởi Nghị định 141/2026/NĐ-CP Điều 2)' },
+    };
+    const vi = render('vi', exempt);
+    expect(vi).toContain('Miễn thuế');
+    expect(vi).toContain('không quá 1 tỷ đồng nên không ước tính thuế thu nhập doanh nghiệp');
+    expect(vi).toContain('Nghị định 320/2025/NĐ-CP Điều 4 khoản 15.3');
+    expect(vi).not.toContain('>0%<');
+    expect(render('en', exempt)).toContain('no corporate income tax is estimated');
+  });
+
+  it('shows the parts of the prior-year revenue and the prior-year true-ups when there are any, and the 80% rule with its citation', () => {
+    const parts: FinanceCitEstimate = {
+      ...DATA,
+      rate: { ...DATA.rate, priorYearRevenue: '8250000000', priorYearParts: { sales: '8500000000', deductions: '400000000', financial: '100000000', other: '50000000' } },
+      booked: { ...DATA.booked, priorYearTrueUps: '5000000' },
+    };
+    const html = render('vi', parts);
+    expect(html).toContain('data-testid="cit-revenue-base"');
+    for (const text of ['8.500.000.000', '400.000.000', 'tổng cộng', '8.250.000.000']) expect(html, text).toContain(text);
+    expect(html).toContain('data-testid="cit-true-ups"');
+    expect(html).toContain('Nghị định 252/2026/NĐ-CP Điều 24 khoản 3');
+    expect(html).toContain('[cit-prior:NĂM]');
+    expect(render('vi', DATA)).not.toContain('cit-true-ups');
+    expect(render('vi', { ...DATA, rate: { ...DATA.rate, priorYearParts: null } })).not.toContain('cit-revenue-base');
   });
 
   it('is in English too, with no coworker name typed in the copy', () => {
@@ -125,7 +156,7 @@ describe('the worksheet', () => {
   });
 
   it('shows the empty line, and no figures, for an entity with no books', () => {
-    const html = render('vi', { ...DATA, empty: true, profitYtd: '0', profitQuarter: '0', estimateYtd: '0', estimateQuarter: '0', booked: { debit: '0', credit: '0', balance: '0' } });
+    const html = render('vi', { ...DATA, empty: true, profitYtd: '0', profitQuarter: '0', estimateYtd: '0', estimateQuarter: '0', booked: { debit: '0', credit: '0', balance: '0', priorYearTrueUps: '0' } });
     expect(html).toContain('Chưa có bút toán nào đến ngày này');
     expect(html).not.toContain('data-testid="cit-figures"');
     // What it does not count and that it is an estimate are still said.

@@ -13,7 +13,7 @@ export const CIT_ESTIMATE_NOTE_MAX = 500;
 export const CIT_ESTIMATE_SENTENCES_MAX = 2;
 
 // The rate bases of the worksheet (the same list as kernel-contract finance-cit-estimate.ts; the facts builder in apps/kernel only passes what the contract holds).
-export type CitEstimateBasis = 'reduced_15' | 'reduced_17' | 'standard_over_ceiling' | 'standard_unknown_revenue';
+export type CitEstimateBasis = 'exempt' | 'reduced_15' | 'reduced_17' | 'standard_over_ceiling' | 'standard_unknown_revenue';
 
 export interface CitEstimateFacts {
   language: 'vi' | 'en';
@@ -44,9 +44,10 @@ const escaped = (text: string): string => text.replace(/[.*+?^${}()|[\]\\]/g, '\
 const canonicalPercent = (value: string): string => value.trim().replace(',', '.').replace(/\.0+$/, '');
 
 const BASIS_FACT: Record<CitEstimateBasis, string> = {
-  reduced_15: 'the small-enterprise rate, because the sales revenue of the prior year is within the lowest revenue band',
-  reduced_17: 'the small-enterprise rate, because the sales revenue of the prior year is within the middle revenue band',
-  standard_over_ceiling: 'the standard rate, because the sales revenue of the prior year is above the top revenue band',
+  exempt: 'no tax at all (an exemption for small revenue), because the revenue of the prior year is within the exempt revenue band',
+  reduced_15: 'the small-enterprise rate, because the revenue of the prior year is within the lowest revenue band',
+  reduced_17: 'the small-enterprise rate, because the revenue of the prior year is within the middle revenue band',
+  standard_over_ceiling: 'the standard rate, because the revenue of the prior year is above the top revenue band',
   standard_unknown_revenue: 'the standard rate, because Ludy does not know the sales revenue of the prior year (its books do not cover the whole prior year)',
 };
 
@@ -59,7 +60,7 @@ export function citEstimateFactsText(facts: CitEstimateFacts): string {
     `Profit before tax, year to date: ${money(facts.profitYtd)} (a loss when below zero)`,
     `Profit before tax, this period alone: ${money(facts.profitQuarter)}`,
     `Rate used: ${facts.percent}%, ${BASIS_FACT[facts.basis]}`,
-    `Sales revenue of the prior year: ${facts.priorYearRevenue === null ? 'not known' : money(facts.priorYearRevenue)}`,
+    `Revenue of the prior year that decides the rate (sales less deductions, plus financial and other income): ${facts.priorYearRevenue === null ? 'not known' : money(facts.priorYearRevenue)}`,
     `Estimated CIT on the profit of the year to date: ${money(facts.estimateYtd)} (none when there is no profit)`,
     `Part of that estimate this period adds: ${money(facts.estimateQuarter)} (below zero when this period lowers the estimate)`,
     `Booked on account 3334 this year: debit ${money(facts.bookedDebit)}, credit ${money(facts.bookedCredit)}; balance ${money(facts.bookedBalance)} (a credit balance is owed)`,

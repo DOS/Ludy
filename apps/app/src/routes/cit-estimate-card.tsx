@@ -65,11 +65,27 @@ export function CitEstimateTable({ data, note }: { data: FinanceCitEstimate; not
         <dl data-testid="cit-figures">
           <Figure label={t('rows.profitYtd')} value={f.money(data.profitYtd)} />
           <Figure label={t('rows.profitQuarter')} value={f.money(data.profitQuarter)} />
-          <Figure label={t('rows.rate')} value={`${f.decimal(rate.percent, 0)}%`} hint={t(`basis.${rate.basis}`, { revenue: rate.priorYearRevenue === null ? '' : f.money(rate.priorYearRevenue) })} />
+          <Figure label={t('rows.rate')} value={rate.basis === 'exempt' ? t('rows.exempt') : `${f.decimal(rate.percent, 0)}%`} hint={t(`basis.${rate.basis}`, { revenue: rate.priorYearRevenue === null ? '' : f.money(rate.priorYearRevenue) })} />
           <Figure label={t('rows.estimateYtd')} value={f.money(data.estimateYtd)} hint={t('rows.estimateYtdHint')} />
           <Figure label={t('rows.estimateQuarter')} value={f.money(data.estimateQuarter)} hint={t('rows.estimateQuarterHint')} />
           <Figure label={t('rows.booked')} value={f.money(data.booked.balance)} hint={t('rows.bookedHint', { debit: f.money(data.booked.debit), credit: f.money(data.booked.credit) })} />
         </dl>
+      )}
+      {rate.priorYearParts !== null && rate.priorYearRevenue !== null && (
+        <p className="mt-3 text-xs text-subtle-foreground" data-testid="cit-revenue-base">
+          {t('rows.revenueBase', {
+            sales: f.money(rate.priorYearParts.sales),
+            deductions: f.money(rate.priorYearParts.deductions),
+            financial: f.money(rate.priorYearParts.financial),
+            other: f.money(rate.priorYearParts.other),
+            total: f.money(rate.priorYearRevenue),
+          })}
+        </p>
+      )}
+      {!data.empty && !/^0+(\.0+)?$/.test(data.booked.priorYearTrueUps) && (
+        <p className="mt-2 text-xs text-subtle-foreground" data-testid="cit-true-ups">
+          {t('rows.trueUps', { amount: f.money(data.booked.priorYearTrueUps) })}
+        </p>
       )}
       <p className="mt-3 text-xs text-subtle-foreground" data-testid="cit-source">
         {t('source', { source: rate.source })}
@@ -82,6 +98,12 @@ export function CitEstimateTable({ data, note }: { data: FinanceCitEstimate; not
           ))}
         </ul>
       </div>
+      <p className="mt-3 text-xs text-subtle-foreground" data-testid="cit-rule80">
+        {t('rule80')}
+      </p>
+      <p className="mt-1 text-xs text-subtle-foreground" data-testid="cit-true-up-tag">
+        {t('trueUpTag')}
+      </p>
       <p className="mt-3 text-xs text-subtle-foreground">{t('caution')}</p>
     </>
   );
