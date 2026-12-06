@@ -516,7 +516,7 @@ suite('HR Stage 13A Performance Appraisal Cycle & Ly Review Draft (#6740 S13-1)'
       }),
     ).rejects.toMatchObject({ code: 'HR_REVIEW_FINALIZED_IMMUTABLE', status: 409 });
 
-    const sqlClient = await appPool.connect();
+    const sqlClient = await adminPool.connect();
     try {
       await sqlClient.query('BEGIN');
       await sqlClient.query(
@@ -548,7 +548,7 @@ suite('HR Stage 13A Performance Appraisal Cycle & Ly Review Draft (#6740 S13-1)'
         [o.orgId, o.owner],
       )
     ).rows[0]!.id;
-    const leClient = await appPool.connect();
+    const leClient = await adminPool.connect();
     try {
       await leClient.query('BEGIN');
       await leClient.query(
