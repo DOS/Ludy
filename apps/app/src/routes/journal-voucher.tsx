@@ -16,7 +16,7 @@ import { ErrorText, FieldError, fieldControl, fieldErrorId, focusFirstInvalid } 
 import { useFormat } from '../i18n/provider.tsx';
 import { accountLabel, pickableAccounts } from '../lib/accounts.ts';
 import { errorMessage, orpc, queryClient } from '../lib/api.ts';
-import { journalAmount, journalFormProblem, journalLineProblem, journalTotals, journalVoucherProblem } from '../lib/journal-voucher.ts';
+import { journalAmount, journalFormProblem, journalLineProblem, journalTotals, journalVoucherProblem, type JournalCopy } from '../lib/journal-voucher.ts';
 
 interface Line {
   key: string;
@@ -32,15 +32,16 @@ const newLine = (account = ''): Line => ({ key: crypto.randomUUID(), account, pa
 // Enters a phiếu kế toán khác, NVK (#888): a balanced entry by hand, for accruals, salaries, depreciation and the like.
 // It becomes a proposal; an owner or admin approves it in the Inbox (R3, four-eyes, fresh MFA), which numbers it
 // NVK00001 ... and posts its entry.
-export function JournalVoucherFormPanel({ slug, onClose }: { slug: string; onClose: () => void }) {
+// A new one can start from a posted journal voucher (#6882): its description and lines, dated today; it is a proposal like any other.
+export function JournalVoucherFormPanel({ slug, onClose, copyFrom }: { slug: string; onClose: () => void; copyFrom?: JournalCopy | undefined }) {
   const root = useTranslations();
   const t = useTranslations('journalVoucher');
   const f = useFormat();
   const accounts = useQuery(orpc.accounts.list.queryOptions());
   const parties = useQuery(orpc.parties.list.queryOptions({ input: { all: true } }));
   const [date, setDate] = useState(() => vietnamToday());
-  const [description, setDescription] = useState('');
-  const [lines, setLines] = useState<Line[]>(() => [newLine(), newLine()]);
+  const [description, setDescription] = useState(copyFrom?.description ?? '');
+  const [lines, setLines] = useState<Line[]>(() => (copyFrom ? copyFrom.lines.map((l) => ({ ...newLine(l.account), debit: l.debit, credit: l.credit })) : [newLine(), newLine()]));
   const [touched, setTouched] = useState(false);
   // A note on each line opens on request: most entries are explained once, by the reason above.
   const [details, setDetails] = useState(false);
@@ -116,7 +117,7 @@ export function JournalVoucherFormPanel({ slug, onClose }: { slug: string; onClo
   return (
     <FormPanel
       title={t('title')}
-      description={t('intro')}
+      description={copyFrom ? `${t('copied')} ${t('intro')}` : t('intro')}
       wide
       busy={request.isPending}
       onClose={onClose}

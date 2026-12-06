@@ -14508,6 +14508,7 @@ export const vi = {
   journalVoucher: {
     moreDetails: 'Thêm ghi chú cho từng dòng',
     title: 'Phiếu kế toán khác',
+    copied: 'Sao chép từ chứng từ trước, ghi ngày hôm nay. Hãy kiểm tra ngày, số tiền và khách hàng hoặc nhà cung cấp trước khi gửi.',
     intro:
       'Ghi một bút toán tự lập (trích trước, tiền lương, khấu hao, điều chỉnh): mỗi dòng một tài khoản, ghi Nợ hoặc Có. Tổng Nợ phải bằng tổng Có. Chủ sở hữu hoặc quản trị viên duyệt ở màn Chứng từ chờ duyệt; khi duyệt, {brand} cấp số NVK và ghi sổ.',
     date: 'Ngày chứng từ',
@@ -14552,6 +14553,7 @@ export const vi = {
     exportGroup: 'Xuất sổ nhật ký',
     exportMenu: 'Xuất',
     account: 'Tài khoản',
+    copy: 'Sao chép',
     linesOf: 'Các dòng hạch toán của {name}',
     moreMenu: 'Thêm',
     debit: 'Nợ',
@@ -15784,6 +15786,13 @@ export const vi = {
     accountsLink: 'Danh mục tài khoản kế toán',
     subtitle: 'Phiếu thu, phiếu chi qua quỹ tiền mặt và giấy báo Có, giấy báo Nợ qua ngân hàng. Chứng từ được ghi sổ khi chủ sở hữu hoặc quản trị duyệt.',
     new: 'Lập chứng từ',
+    copy: {
+      action: 'Sao chép',
+      title: 'Sao chép chứng từ',
+      hint: 'Sao chép từ chứng từ trước, ghi ngày hôm nay. Hãy kiểm tra ngày, số tiền, tài khoản và khách hàng hoặc nhà cung cấp trước khi gửi.',
+      foreign: 'Chứng từ này tất toán hóa đơn ngoại tệ nên không sao chép được: một hóa đơn không thể tất toán hai lần. Hãy lập chứng từ mới.',
+      complex: 'Chứng từ này không sao chép nguyên văn được: bút toán của nó không phải một dòng tiền mặt hoặc ngân hàng đối ứng với các dòng phía bên kia. Hãy lập chứng từ mới.',
+    },
     exportMenu: 'Xuất',
     exportReceipts: 'Xuất phiếu thu cho MISA',
     exportReceiptsFile: '{brandSlug}-misa-phieu-thu-{org}.xlsx',
@@ -24974,7 +24983,7 @@ export const vi = {
       ASSET_BOOKS_CHANGED: 'Chế độ kế toán của sổ đã đổi từ khi đăng ký tài sản và tài khoản của nó được hai thông tư hiểu khác nhau, nên chưa lập được chứng từ thanh lý; hãy nhờ kế toán xác nhận tài khoản theo chế độ mới',
       DEPRECIATION_EMPTY: 'Tháng này không có tài sản nào cần khấu hao hay phân bổ',
       DEPRECIATION_DONE: 'Tháng này đã khấu hao và phân bổ rồi',
-      DEPRECIATION_REVERSED: 'Bút toán khấu hao tháng này đã bị đảo nên tháng chưa có khấu hao trong sổ; Ludy chưa cho khấu hao lại một tháng đã đảo, hãy ghi bút toán khấu hao tay hoặc nhờ người quản trị',
+      DEPRECIATION_REVERSED: 'Bút toán khấu hao tháng này đã bị đảo, nhưng tài sản đã dừng nên chưa khấu hao lại được tháng này; nếu tài sản đã có chứng từ thanh lý thì tháng này đã nằm trong đó, nếu không hãy ghi bút toán khấu hao tay hoặc nhờ người quản trị',
       DEPRECIATION_UNSUPPORTED: 'Không lập được bút toán khấu hao tháng này: quá nhiều tài khoản hoặc có số tiền lẻ dưới 1 đồng',
       DEPRECIATION_STALE: 'Sổ tài sản đã thay đổi từ khi lập đề xuất khấu hao; hãy từ chối đề xuất này và lập lại',
       REPLACEMENT_BEFORE_ORIGINAL: 'Hóa đơn thay thế ghi sổ trước ngày ghi sổ của hóa đơn gốc; hãy chọn ngày ghi sổ từ ngày của hóa đơn gốc trở đi',
