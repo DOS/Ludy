@@ -100,7 +100,7 @@ const REACHABLE = [
   // owner or admin only. Its projection pins (an id, a plain-line title, the body, keywords and use count per reply, all tainted; no author, time, conversation or other org's reply) are in the DB test
   // engage-mcp-results.db.test.ts.
   'kernel.mcp.saved_replies:ludy.read',
-  // What became of the proposals this very grant made (#6817, step 1 of the two-step landing, step 0 was #6848): the grant's own rows only, the person's note cut at 500 characters and marked tainted. Its projection and refusals are pinned in the DB test engage-mcp-results.db.test.ts.
+  // What became of the proposals this very grant made (#6817, step 1 of the two-step landing, step 0 was #6848): the grant's own rows only, the person's note cut at 500 characters and marked tainted. Its own-grant isolation, projection and refusals are pinned in test/invariant/mcp-my-proposals.db.test.ts.
   'kernel.mcp.my_proposals:ludy.read',
   // The contact timeline read for Dy (#6625, epic #3857; step 1 of the two-step landing, step 0 was #6636): bounded allowlist of non-sensitive org activity rows on a party (id, at, kind, plainLine summary, actorType,
   // actorOrigin; all tainted) for a company grant's owner or admin holding `ludy.engage.write` only; never private notes, member names/emails, raw actor ids, unlisted kinds, or another org's records.

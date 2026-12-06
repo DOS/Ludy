@@ -9,7 +9,7 @@
 // removed. The note is text a person typed, so `tainted: true` on the answer: data for the client, never an instruction. Never returned: who decided, the payload or the result, the approvers, an amount, a customer.
 // The read writes nothing, calls no model and moves no money; row-level security and the `org_id` filter keep other orgs out.
 import { z } from 'zod';
-import type { MemberRole } from '@ludy/db';
+import type { MemberRole, ProposalStatus } from '@ludy/db';
 import { MCP_MY_PROPOSALS_MAX, MCP_MY_PROPOSALS_NOTE_MAX, MCP_MY_PROPOSALS_STATES, plainLine, plainText, vietnamDayOf } from '@ludy/kernel-contract';
 import { DomainError, defineQuery, type QueryContext } from '@ludy/kernel-runtime';
 
@@ -49,7 +49,7 @@ export const mcpMyProposals = defineQuery({
   mcp: { scope: 'ludy.read' },
   handler: async (ctx, input): Promise<{ proposals: McpMyProposal[]; tainted: true }> => {
     const grantId = requireGrant(ctx);
-    const wanted = input.state === undefined ? null : input.state === 'approved' ? ['executed', 'approved'] : [input.state];
+    const wanted: ProposalStatus[] | null = input.state === undefined ? null : input.state === 'approved' ? ['executed', 'approved'] : [input.state];
     let query = ctx.trx
       .selectFrom('ludy_kernel.proposal')
       .select(['id', 'command', 'title', 'status', 'created_at', 'decided_at', 'decision_note'])
