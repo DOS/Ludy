@@ -3721,16 +3721,20 @@ export async function runNotesTodoPlan(
       }
       let slotValid = false;
       if (item.proposedTime !== undefined && item.proposedDurationMinutes !== undefined) {
-        const [hh, mm] = item.proposedTime.split(':').map(Number);
-        const startMin = (hh ?? 0) * 60 + (mm ?? 0);
-        const endMin = startMin + item.proposedDurationMinutes;
-        const fits = latestWindows.some((w) => w.startMinute <= startMin && endMin <= w.endMinute);
-        const overlaps = acceptedLiveSlots.some(([s, e]) => s < endMin && startMin < e);
-        if (fits && !overlaps) {
-          acceptedLiveSlots.push([startMin, endMin]);
-          slotValid = true;
-        } else {
+        if (!/^([01]\d|2[0-3]):[0-5]\d$/.test(item.proposedTime)) {
           extraDropped += 1;
+        } else {
+          const [hh, mm] = item.proposedTime.split(':').map(Number);
+          const startMin = (hh ?? 0) * 60 + (mm ?? 0);
+          const endMin = startMin + item.proposedDurationMinutes;
+          const fits = latestWindows.some((w) => w.startMinute <= startMin && endMin <= w.endMinute);
+          const overlaps = acceptedLiveSlots.some(([s, e]) => s < endMin && startMin < e);
+          if (fits && !overlaps) {
+            acceptedLiveSlots.push([startMin, endMin]);
+            slotValid = true;
+          } else {
+            extraDropped += 1;
+          }
         }
       }
       focus.push({

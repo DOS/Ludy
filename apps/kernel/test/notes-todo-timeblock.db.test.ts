@@ -258,6 +258,21 @@ suite('personal to-do timeblocking and calendar overlay on PostgreSQL (#6751)', 
       durationMin: 30,
     });
     expect(slotsAfter.map((s) => s.start)).toContain(new Date(zonedInstant(VN, day, 600)).toISOString());
+
+    // Calling untimeblock (even with clearDueTime: true) on an un-timeblocked to-do with a manual dueTime is a no-op and preserves dueTime.
+    const manualTimed = await o.exec<TodoWritten>(o.mine, 'notes.todo.create', {
+      title: 'Việc hẹn giờ thủ công',
+      dueOn: day,
+      dueTime: '11:30',
+      timeZone: VN,
+    });
+    const noopUntime = await o.exec<TodoUntimeblocked>(o.mine, 'notes.todo.untimeblock', {
+      todoId: manualTimed.todoId,
+      clearDueTime: true,
+    });
+    expect(noopUntime).toEqual({ todoId: manualTimed.todoId, revision: 1, clearedDueTime: false });
+    const manualAfter = await o.query<Todo>(o.mine, 'notes.todo.get', { todoId: manualTimed.todoId });
+    expect(manualAfter).toMatchObject({ dueOn: day, dueTime: '11:30', durationMinutes: null, calendarEventId: null });
   });
 
   it('excludes kind = todo from org offboarding calendar_event snapshot while preserving manual events', async () => {
@@ -359,7 +374,7 @@ suite('personal to-do timeblocking and calendar overlay on PostgreSQL (#6751)', 
     expect(evRecAfterComp.rows[0]?.status).toBe('cancelled');
     const nextTodo = await o.query<Todo>(o.mine, 'notes.todo.get', { todoId: comp.nextTodoId! });
     expect(nextTodo.calendarEventId).toBeNull();
-    expect(nextTodo.durationMinutes).toBe(30);
+    expect(nextTodo.durationMinutes).toBeNull();
 
     // 3. Soft-delete to trash cancels event; BEFORE DELETE trigger cancels any still-active event on hard delete.
     const tDel = await o.exec<TodoWritten>(o.mine, 'notes.todo.create', { title: 'Việc xóa thẳng' });

@@ -395,8 +395,8 @@ export function mergeMyWorkCalendarItems(input: {
 
   for (const todo of input.todos) {
     if (todo.status !== 'open' || todo.deletedAt !== null) continue;
-    if (!todo.dueOn || !todo.dueTime || todo.durationMinutes === null) continue;
-    if (todo.calendarEventId) linkedEventIds.add(todo.calendarEventId);
+    if (!todo.dueOn || !todo.dueTime || todo.durationMinutes === null || todo.calendarEventId === null) continue;
+    linkedEventIds.add(todo.calendarEventId);
     const bucket = byDay[todo.dueOn];
     if (!bucket) continue;
     const startMin = parseHmMinutes(todo.dueTime);

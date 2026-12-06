@@ -1539,7 +1539,12 @@ export function MyWorkPage() {
   const unscheduledTodos = useMemo(
     () =>
       view === 'calendar'
-        ? filtered.todos.filter((item) => item.status === 'open' && item.deletedAt === null && (item.dueTime === null || item.durationMinutes === null))
+        ? filtered.todos.filter(
+            (item) =>
+              item.status === 'open'
+              && item.deletedAt === null
+              && (item.dueTime === null || item.durationMinutes === null || item.calendarEventId === null),
+          )
         : [],
     [view, filtered.todos],
   );

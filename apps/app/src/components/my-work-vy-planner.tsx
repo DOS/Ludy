@@ -236,7 +236,7 @@ export function MyWorkVyPlannerPanel({
           listId: full.listId,
           sectionId: full.sectionId,
           dueOn: nextDueOn,
-          dueTime: wantsTimeblock ? draft.proposedTime : nextDueOn ? full.dueTime : null,
+          dueTime: nextDueOn ? full.dueTime : null,
           timeZone: full.timeZone,
         });
         currentRevision = updated.revision;

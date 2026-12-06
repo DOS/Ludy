@@ -1272,7 +1272,7 @@ export const todoComplete = defineCommand({
               section_id: nextSectionId,
               due_on: shifted.dueOn,
               due_at: shifted.dueAt,
-              duration_minutes: before.duration_minutes,
+              duration_minutes: null,
               time_zone: before.time_zone,
               remind_at: shifted.remindAt,
               reminded_at: passedAt(shifted.remindAt, ctx.now),
@@ -2602,10 +2602,10 @@ export const todoUntimeblock = defineCommand({
     if (input.revision !== undefined && before.revision !== input.revision) throw revisionConflict(before.revision);
     if (before.status !== 'open') throw new DomainError('TODO_NOT_CHANGEABLE', 409, 'Chỉ bỏ khung giờ được việc chưa xong');
 
-    const clearedDueTime = input.clearDueTime && before.due_at !== null;
-    if (before.calendar_event_id === null && before.duration_minutes === null && !clearedDueTime) {
+    if (before.calendar_event_id === null && before.duration_minutes === null) {
       return { ...written(before), clearedDueTime: false };
     }
+    const clearedDueTime = input.clearDueTime && before.due_at !== null;
 
     if (before.calendar_event_id !== null) {
       await cancelTodoCalendarEvent(ctx, userId, before.calendar_event_id);
