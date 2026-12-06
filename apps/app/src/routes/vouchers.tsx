@@ -26,6 +26,7 @@ import { Input } from '@ludy/ui/components/input';
 import { Menu, MenuChevron, MenuContent, MenuItem, MenuTrigger } from '@ludy/ui/components/menu';
 import { NativeSelect, NativeSelectOption } from '@ludy/ui/components/native-select';
 import { TableCell, TableRow } from '@ludy/ui/components/table';
+import { AdvanceOpenHint } from '../components/advance-open-hint.tsx';
 import { AmountInput } from '../components/amount-input.tsx';
 import { BankAccountSuggestion } from '../components/bank-account-suggestion.tsx';
 import { DateInput } from '../components/date-input.tsx';
@@ -40,6 +41,7 @@ import { accountLabel, pickableAccounts } from '../lib/accounts.ts';
 import { isZeroAmount } from '../lib/decimal.ts';
 import { isPrintableVoucherType } from '../lib/voucher-print.ts';
 import { withSearch } from '../lib/search.ts';
+import { voucherAdvancePartyIds } from '../lib/staff-advances.ts';
 import { useDebounced } from '../lib/use-debounced.ts';
 import {
   addExactAmounts,
@@ -308,6 +310,7 @@ export function VoucherFormPanel({
   const formLevel = touched ? (voucherFieldError(form, 'lines', root) ?? totalProblem) : null;
   const journal = previewVoucherJournal(form);
   const duplicate = findDuplicateVoucher(dayVouchers.data?.items ?? [], { type, date, total, partyId, personName });
+  const advancePartyIds = voucherAdvancePartyIds({ type, partyId, lines }, parties.data);
   const accountName = (code: string) => chart.find((a) => a.code === code)?.name ?? '';
   const refusedProblem = voucherProblem(request.error);
 
@@ -849,6 +852,8 @@ export function VoucherFormPanel({
           </>
         )}
       </DuplicateHint>
+
+      <AdvanceOpenHint partyIds={advancePartyIds} date={date} legalEntityId={entity.legalEntityId} ready={entity.ready} />
 
       {details ? (
       <label className="block text-xs">
