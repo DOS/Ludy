@@ -205,4 +205,78 @@ suite('disposal proposals of an ended fixed asset (#6715)', () => {
     // The ended row never changes, whatever is recorded beside it.
     await expect(admin((c) => c.query(`UPDATE ludy_finance.fixed_asset SET end_reason = 'Khác' WHERE org_id = $1 AND id = $2`, [b.orgId, bench]))).rejects.toMatchObject({ code: '55000' });
   });
+
+  it('reports server-computed disposal state on finance.fixed_assets.list for every asset state and isolates tenants (#6902)', async () => {
+    const A = kit(o);
+    const B = kit(b);
+    const stateOf = async (k: ReturnType<typeof kit>, assetId: string) => (await k.list()).find((a) => a.id === assetId)?.disposal;
+
+    // 1. Open fixed asset -> none
+    const openAsset = (await A.create(machine({ name: 'Máy khoan mở', cost: '6000000', months: 12, startMonth: '2026-10' }))).assetId;
+    expect(await stateOf(A, openAsset)).toBe('none');
+
+    // 2. Ended prepaid cost -> none (prepaid costs never have a disposal voucher)
+    const prepaid = (
+      await A.create({
+        kind: 'prepaid_cost',
+        name: 'Công cụ dụng cụ',
+        cost: '2400000',
+        assetAccount: '242',
+        accumulatedAccount: null,
+        expenseAccount: '6422',
+        startMonth: '2026-10',
+        months: 12,
+      })
+    ).assetId;
+    await A.end(prepaid, '2026-09');
+    expect(await stateOf(A, prepaid)).toBe('none');
+
+    // 3. Legacy ended fixed asset with no link row -> not_tracked
+    const legacy = (await A.create(machine({ name: 'Tủ cũ không link', cost: '6000000', months: 12, startMonth: '2026-10' }))).assetId;
+    await A.end(legacy, '2026-09');
+    await admin((c) => c.query(`DELETE FROM ludy_finance.fixed_asset_end_proposal WHERE org_id = $1 AND asset_id = $2`, [o.orgId, legacy]));
+    expect(await stateOf(A, legacy)).toBe('not_tracked');
+
+    // 4. Ended as something else (proposal_id IS NULL) -> can_propose
+    const otherEnd = (await A.create(machine({ name: 'Bàn dừng khác', cost: '6000000', months: 12, startMonth: '2026-10' }))).assetId;
+    await A.end(otherEnd, '2026-09');
+    expect(await stateOf(A, otherEnd)).toBe('can_propose');
+
+    // 5. Pending -> waiting; rejected -> can_propose; re-proposed -> waiting; executed -> done
+    const lifecycle = (await A.create(machine({ name: 'Máy tiện vòng đời', cost: '6000000', months: 12, startMonth: '2026-10' }))).assetId;
+    const p1 = await A.end(lifecycle, '2026-09', 'disposed');
+    expect(await stateOf(A, lifecycle)).toBe('waiting');
+    await A.reject(p1.proposalId as string);
+    expect(await stateOf(A, lifecycle)).toBe('can_propose');
+    const p2 = await A.end(lifecycle, '2026-09', 'written_off');
+    expect(await stateOf(A, lifecycle)).toBe('waiting');
+    await A.approve(p2.proposalId as string);
+    expect(await stateOf(A, lifecycle)).toBe('done');
+
+    // 6. Approved (not yet executed) -> waiting; failed -> can_propose
+    const approvedFailed = (await A.create(machine({ name: 'Máy hàn chờ chạy', cost: '6000000', months: 12, startMonth: '2026-10' }))).assetId;
+    const pApproved = await A.end(approvedFailed, '2026-09', 'disposed');
+    await admin((c) =>
+      c.query(`UPDATE ludy_kernel.proposal SET status = 'approved', decided_by = $3, decided_at = now(), executed_command_id = gen_random_uuid() WHERE org_id = $1 AND id = $2`, [
+        o.orgId,
+        pApproved.proposalId,
+        o.owner,
+      ]),
+    );
+    expect(await stateOf(A, approvedFailed)).toBe('waiting');
+    await admin((c) => c.query(`UPDATE ludy_kernel.proposal SET status = 'failed' WHERE org_id = $1 AND id = $2`, [o.orgId, pApproved.proposalId]));
+    expect(await stateOf(A, approvedFailed)).toBe('can_propose');
+
+    // 7. Expired -> can_propose
+    const expiredAsset = (await A.create(machine({ name: 'Máy in hết hạn', cost: '6000000', months: 12, startMonth: '2026-10' }))).assetId;
+    const pExpired = await A.end(expiredAsset, '2026-09', 'disposed');
+    await admin((c) => c.query(`UPDATE ludy_kernel.proposal SET status = 'expired', decided_at = now() WHERE org_id = $1 AND id = $2`, [o.orgId, pExpired.proposalId]));
+    expect(await stateOf(A, expiredAsset)).toBe('can_propose');
+
+    // 8. Tenant isolation: Org B's ended asset stays invisible to Org A and keeps its own state in Org B.
+    const orgBAsset = (await B.create(machine({ name: 'Tài sản B', cost: '6000000', months: 12, startMonth: '2026-10' }))).assetId;
+    await B.end(orgBAsset, '2026-09', 'disposed');
+    expect(await stateOf(B, orgBAsset)).toBe('waiting');
+    expect(await stateOf(A, orgBAsset)).toBeUndefined();
+  });
 });
