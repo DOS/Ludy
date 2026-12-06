@@ -53,6 +53,7 @@ export function conversationItems(read: EngageWakeConversations): LineWakeItem[]
   for (const r of read.unanswered) out.push(item('engage.conversation_unanswered', r.id, vietnamDayOf(r.since), { conversation_id: r.id, kind: r.kind, since: vietnamDayOf(r.since) }));
   for (const r of read.replyWindow) out.push(item('engage.reply_window_closing', r.id, vietnamDayOf(r.closesAt), { conversation_id: r.id, closes_on: vietnamDayOf(r.closesAt) }));
   for (const r of read.comments) out.push(item('social.post_comment_new', r.id, vietnamDayOf(r.since), { conversation_id: r.id, since: vietnamDayOf(r.since) }));
+  for (const r of read.reviews) out.push(item('engage.review_new', r.id, vietnamDayOf(r.since), { conversation_id: r.id, since: vietnamDayOf(r.since) }));
   return out;
 }
 
@@ -142,7 +143,7 @@ async function readPages<T>(runtime: Runtime, name: string, base: Record<string,
 
 export function engageWakeFeed(runtime: Runtime): LineWakeFeed {
   return {
-    types: ['engage.conversation_new', 'engage.conversation_unanswered', 'engage.reply_window_closing', 'engage.quote_unanswered', 'engage.booking_tomorrow', 'engage.email_campaign_sent', 'engage.email_marketing_paused', 'social.post_comment_new', 'ads.pace_over', 'ads.daily_cap_over', 'ads.monthly_cap_over'],
+    types: ['engage.conversation_new', 'engage.conversation_unanswered', 'engage.reply_window_closing', 'engage.quote_unanswered', 'engage.booking_tomorrow', 'engage.email_campaign_sent', 'engage.email_marketing_paused', 'engage.review_new', 'social.post_comment_new', 'ads.pace_over', 'ads.daily_cap_over', 'ads.monthly_cap_over'],
     read: async (grant, plan) => {
       const out: LineWakeItem[] = [];
       const scopes = plan.scopes;
@@ -163,8 +164,8 @@ export function engageWakeFeed(runtime: Runtime): LineWakeFeed {
             const parsed = zEngageWakeConversations.safeParse(raw);
             return parsed.success ? parsed.data : null;
           },
-          (pages) => ({ newInbound: pages.flatMap((p) => p.newInbound), unanswered: pages.flatMap((p) => p.unanswered), replyWindow: pages.flatMap((p) => p.replyWindow), comments: pages.flatMap((p) => p.comments) }),
-          (p) => [p.newInbound, p.unanswered, p.replyWindow, p.comments].some((list) => list.length >= ENGAGE_WAKE_ROWS_MAX),
+          (pages) => ({ newInbound: pages.flatMap((p) => p.newInbound), unanswered: pages.flatMap((p) => p.unanswered), replyWindow: pages.flatMap((p) => p.replyWindow), comments: pages.flatMap((p) => p.comments), reviews: pages.flatMap((p) => p.reviews) }),
+          (p) => [p.newInbound, p.unanswered, p.replyWindow, p.comments, p.reviews].some((list) => list.length >= ENGAGE_WAKE_ROWS_MAX),
         );
         if (read) {
           for (const it of conversationItems(read)) {

@@ -46,6 +46,8 @@ export const zEngageWakeConversations = z.strictObject({
   replyWindow: z.array(z.strictObject({ id: zId, closesAt: zInstant })).max(ENGAGE_WAKE_ROWS_MAX),
   // Comment threads under a published post that got their first comment in the last day and nobody has answered.
   comments: z.array(z.strictObject({ id: zId, since: zInstant })).max(ENGAGE_WAKE_ROWS_MAX),
+  // Google Maps reviews on a connected Google Business Profile location that arrived in the last day and nobody has answered (#6827).
+  reviews: z.array(z.strictObject({ id: zId, since: zInstant })).max(ENGAGE_WAKE_ROWS_MAX),
 });
 export type EngageWakeConversations = z.infer<typeof zEngageWakeConversations>;
 export const zEngageWakeConversationsInput = z.strictObject({
@@ -86,6 +88,7 @@ export const ENGAGE_WAKE_RULES = [
   { type: 'engage.booking_tomorrow', scope: 'ludy.engage.write' },
   { type: 'engage.email_campaign_sent', scope: 'ludy.engage.write' },
   { type: 'engage.email_marketing_paused', scope: 'ludy.engage.write' },
+  { type: 'engage.review_new', scope: 'ludy.engage.write' },
   { type: 'social.post_comment_new', scope: 'ludy.social.draft' },
   { type: 'ads.pace_over', scope: 'ludy.ads.draft' },
   { type: 'ads.daily_cap_over', scope: 'ludy.ads.draft' },

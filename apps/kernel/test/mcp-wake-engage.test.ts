@@ -17,19 +17,21 @@ describe('Engage wake feed helpers', () => {
   });
 
   it('turns the inbox rows into events by Vietnam\'s day, each a body the builder accepts', () => {
-    const [a, b, c, d] = [randomUUID(), randomUUID(), randomUUID(), randomUUID()];
+    const [a, b, c, d, e] = [randomUUID(), randomUUID(), randomUUID(), randomUUID(), randomUUID()];
     // 18:00 UTC is 01:00 the next day in Vietnam.
     const items = conversationItems({
       newInbound: [{ id: a, kind: 'direct', since: '2026-11-18T18:00:00.000Z' }],
       unanswered: [{ id: b, kind: 'email', since: '2026-11-18T10:00:00.000Z' }],
       replyWindow: [{ id: c, closesAt: '2026-11-19T05:00:00.000Z' }],
       comments: [{ id: d, since: '2026-11-19T02:00:00.000Z' }],
+      reviews: [{ id: e, since: '2026-11-19T03:00:00.000Z' }],
     });
     expect(items.map((i) => [i.type, i.key])).toEqual([
       ['engage.conversation_new', `engage_conversation_new:${a}:2026-11-19`],
       ['engage.conversation_unanswered', `engage_conversation_unanswered:${b}:2026-11-18`],
       ['engage.reply_window_closing', `engage_reply_window_closing:${c}:2026-11-19`],
       ['social.post_comment_new', `social_post_comment_new:${d}:2026-11-19`],
+      ['engage.review_new', `engage_review_new:${e}:2026-11-19`],
     ]);
     for (const i of items) {
       expect(i.key).toMatch(KEY);

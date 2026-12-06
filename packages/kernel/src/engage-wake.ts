@@ -92,7 +92,7 @@ export const wakeConversations = defineQuery({
   // Read by the wake sweep as a company grant's own sealed context (the database says which threads it may read), and by Home as the member.
   mcp: { scope: 'ludy.read' },
   handler: async (ctx, input): Promise<EngageWakeConversations> => {
-    const empty: EngageWakeConversations = { newInbound: [], unanswered: [], replyWindow: [], comments: [] };
+    const empty: EngageWakeConversations = { newInbound: [], unanswered: [], replyWindow: [], comments: [], reviews: [] };
     // A person's own session, or a grant's sealed context: nothing else (no agent, no system).
     if (ctx.actor.type !== 'user') throw new DomainError('FORBIDDEN', 403, 'Chỉ người dùng mới thực hiện được việc này');
     const grant = ctx.actor.mcp !== undefined;
@@ -134,6 +134,15 @@ export const wakeConversations = defineQuery({
       freshFrom,
     );
     const comments = await waiting(sql`AND c.kind = 'comment_thread' AND c.external_post_id IS NOT NULL AND w.since >= ${freshFrom}::timestamptz`, sql`w.since DESC, c.id`, freshFrom);
+    // Google Maps reviews on a connected Google Business Profile location (#6827): public review threads with no Social post, unanswered in the last day.
+    const reviews = await waiting(
+      sql`AND c.kind = 'comment_thread' AND c.external_post_id IS NULL
+          AND EXISTS (SELECT 1 FROM ludy_kernel.channel_connection cc WHERE cc.org_id = c.org_id AND cc.id = c.channel_connection_id AND cc.provider = 'google_business')
+          AND w.since >= ${freshFrom}::timestamptz
+          AND NOT EXISTS (SELECT 1 FROM ludy_kernel.conversation_message o WHERE o.org_id = c.org_id AND o.conversation_id = c.id AND o.direction = 'out')`,
+      sql`w.since DESC, c.id`,
+      freshFrom,
+    );
     // The reply windows are chosen on their own, soonest first: a thread with a few minutes left is never hidden behind a longer inbox.
     const closing = await sql<{ id: string; reply_window_until: Date }>`
       SELECT c.id, c.reply_window_until
@@ -150,6 +159,7 @@ export const wakeConversations = defineQuery({
       unanswered: unanswered.rows.map((r) => ({ id: r.id, kind: r.kind, since: r.at.toISOString() })),
       replyWindow: closing.rows.map((r) => ({ id: r.id, closesAt: r.reply_window_until.toISOString() })),
       comments: comments.rows.map((r) => ({ id: r.id, since: r.at.toISOString() })),
+      reviews: reviews.rows.map((r) => ({ id: r.id, since: r.at.toISOString() })),
     });
   },
 });
