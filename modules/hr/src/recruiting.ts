@@ -1642,6 +1642,12 @@ export const candidateAdd = defineCommand({
         : input.sourceChannel && input.source === 'direct'
           ? sourceFromChannel(input.sourceChannel)
           : input.source;
+    const effectiveSourceChannel: HrCandidateSourceChannel | null =
+      referrerId !== null &&
+      input.source === 'direct' &&
+      (!input.sourceChannel || input.sourceChannel === 'direct' || input.sourceChannel === 'careers_site')
+        ? 'referral'
+        : (input.sourceChannel ?? null);
     const row = await ctx.trx
       .insertInto('ludy_hr.candidate')
       .values({
@@ -1649,7 +1655,7 @@ export const candidateAdd = defineCommand({
         legal_entity_id: legalEntityId,
         opening_id: input.openingId ?? null,
         source: effectiveSource,
-        source_channel: input.sourceChannel ?? null,
+        source_channel: effectiveSourceChannel,
         referred_by_employee_id: referrerId,
         display_name: input.displayName,
         email: input.email ?? null,
@@ -1770,6 +1776,15 @@ export const candidateEdit = defineCommand({
         if (input.source === undefined && (set.source ?? existing.source) === 'direct') {
           set.source = 'referral';
           if (!changed.includes('source')) changed.push('source');
+          if (
+            input.sourceChannel === undefined &&
+            (existing.source_channel === null ||
+              existing.source_channel === 'direct' ||
+              existing.source_channel === 'careers_site')
+          ) {
+            set.source_channel = 'referral';
+            if (!changed.includes('sourceChannel')) changed.push('sourceChannel');
+          }
         }
       }
       changed.push('referredByEmployeeId');

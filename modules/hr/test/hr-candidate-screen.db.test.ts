@@ -11,6 +11,7 @@ import { createDb, createPool } from '@ludy/db';
 import { migrate, setRolePasswords } from '@ludy/db/migrate';
 import { createOrg, kernelCommands, kernelManifest, kernelQueries, upsertIdentity } from '@ludy/kernel';
 import type {
+  HrCandidateHireResult,
   HrCandidateView,
   HrCandidateWritten,
   HrOpeningWritten,
@@ -162,17 +163,31 @@ suite('HR Stage 14B candidate screen & channel ROI (#6972)', () => {
     const matchWithoutMinYears = evaluateCandidateJdScreen({
       lang: 'vi',
       openingTitle: 'Kế toán tổng hợp',
-      openingRequiredSkills: ['MISA AMIS', 'Excel', 'AI'],
+      openingRequiredSkills: ['MISA AMIS', 'Excel', 'AI', 'Kế toán'],
       openingDescription: 'Yêu cầu: Đọc hiểu báo cáo tài chính.',
       budgetMinWage: null,
       budgetMaxWage: null,
       candidateYearsExperience: 3,
-      candidateMatchedSkills: ['MISA', 'Excel', 'Email'],
+      candidateMatchedSkills: ['MISA', 'Excel', 'Email', 'toán học'],
       candidateExpectedWage: null,
     });
     expect(matchWithoutMinYears.experienceStatus).toBe('not_specified');
     expect(matchWithoutMinYears.minYearsRequired).toBeNull();
     expect(matchWithoutMinYears.criteria.find((c) => c.criterion === 'AI')?.status).toBe('missing');
+    expect(matchWithoutMinYears.criteria.find((c) => c.criterion === 'Kế toán')?.status).toBe('missing');
+
+    const phraseMatch = evaluateCandidateJdScreen({
+      lang: 'vi',
+      openingTitle: 'Kế toán tổng hợp',
+      openingRequiredSkills: ['Kế toán'],
+      openingDescription: null,
+      budgetMinWage: null,
+      budgetMaxWage: null,
+      candidateYearsExperience: null,
+      candidateMatchedSkills: ['Kế toán tổng hợp'],
+      candidateExpectedWage: null,
+    });
+    expect(phraseMatch.criteria.find((c) => c.criterion === 'Kế toán')?.status).toBe('partial');
   });
 
   it('persists source_channel, computes channelMetrics ROI, clears source_channel on R3 erase, and enforces RBAC + 422 on erased screen', async () => {
@@ -203,7 +218,7 @@ suite('HR Stage 14B candidate screen & channel ROI (#6972)', () => {
       yearsExperience: 3,
       matchedSkills: ['MISA AMIS', 'Excel'],
       expectedWage: '16000000',
-      notes: 'Ứng viên Nguyễn Minh TopCV rất nhiệt tình.',
+      notes: 'Ứng viên Nguyễn Thị Lan Anh, SĐT 0912345678, CCCD 079201012345, ngày sinh 12/05/1996, giỏi Excel.',
     });
     await o.exec(o.admin, 'hr.recruiting.candidate.move_stage', {
       candidateId: topcvCand.candidateId,
@@ -220,7 +235,7 @@ suite('HR Stage 14B candidate screen & channel ROI (#6972)', () => {
       agreedWage: '17000000',
       plannedStartOn: '2027-06-15',
     });
-    await o.exec(o.admin, 'hr.recruiting.candidate.hire', {
+    const hiredTopcv = await o.exec<HrCandidateHireResult>(o.admin, 'hr.recruiting.candidate.hire', {
       candidateId: topcvCand.candidateId,
       effectiveFrom: '2027-06-15',
       baseWage: '17000000',
@@ -307,6 +322,12 @@ suite('HR Stage 14B candidate screen & channel ROI (#6972)', () => {
     });
     expect(screenSnapNoNotes.deterministic).toEqual(screenSnap.deterministic);
     expect(screenSnapNoNotes.notes).toEqual([]);
+    expect(screenSnap.notes).toHaveLength(1);
+    expect(screenSnap.notes[0]).not.toContain('Nguyễn Thị Lan Anh');
+    expect(screenSnap.notes[0]).not.toContain('0912345678');
+    expect(screenSnap.notes[0]).not.toContain('079201012345');
+    expect(screenSnap.notes[0]).not.toContain('12/05/1996');
+    expect(screenSnap.notes[0]).toContain('giỏi Excel');
     expect(screenSnap.deterministic.scorePct).toBe('100.0');
     expect(screenSnap.forbidden).toContain('Nguyễn Minh TopCV');
     expect(screenSnap.forbidden).toContain('topcv@hr.test');
@@ -336,6 +357,24 @@ suite('HR Stage 14B candidate screen & channel ROI (#6972)', () => {
       [o.orgId, clearChannelCand.candidateId],
     );
     expect(clearedRow.rows[0]).toEqual({ source: 'direct', source_channel: null });
+
+    // Adding a referrer on a direct/careers_site candidate upgrades both source and source_channel to 'referral'
+    const careersCand = await o.exec<HrCandidateWritten>(o.admin, 'hr.recruiting.candidate.add', {
+      openingId: opening.openingId,
+      source: 'direct',
+      sourceChannel: 'careers_site',
+      displayName: 'Hoàng Thị Careers',
+      email: 'careers@hr.test',
+    });
+    await o.exec(o.admin, 'hr.recruiting.candidate.edit', {
+      candidateId: careersCand.candidateId,
+      referredByEmployeeId: hiredTopcv.employeeId,
+    });
+    const referredRow = await adminPool.query<{ source: string; source_channel: string | null }>(
+      `SELECT source, source_channel FROM ludy_hr.candidate WHERE org_id = $1 AND id = $2`,
+      [o.orgId, careersCand.candidateId],
+    );
+    expect(referredRow.rows[0]).toEqual({ source: 'referral', source_channel: 'referral' });
 
     await expect(
       o.query(o.admin, 'hr.recruiting.screen_read', { candidateId: erasedCand.candidateId, lang: 'vi' }),

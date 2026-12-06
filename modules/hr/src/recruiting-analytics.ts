@@ -271,8 +271,8 @@ export const recruitingAnalyticsQuery = defineQuery({
         coalesce(
           c.source_channel,
           CASE
-            WHEN c.source = 'job_board' THEN 'legacy_job_board'
             WHEN c.applied_via_careers THEN 'careers_site'
+            WHEN c.source = 'job_board' THEN 'legacy_job_board'
             ELSE c.source
           END
         ) AS channel,

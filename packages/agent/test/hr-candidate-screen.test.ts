@@ -98,6 +98,35 @@ describe('HR Stage 14B JD-CV criteria screening (hr.candidate_screen_draft, #697
     expect(sentPrompt).not.toContain('0912345678');
     expect(sentPrompt).not.toContain('079201012345');
     expect(okRes.ai).toEqual({ ok: true, reason: 'ok' });
+
+    const unforbiddenPrompts: string[] = [];
+    await screenCandidateWithLy(
+      {
+        ...SAMPLE_INPUT,
+        notes: [
+          'Ứng viên Nguyễn Thị Lan Anh, SĐT 0912345678, CCCD 079201012345, ngày sinh 12/05/1996, giỏi Excel.',
+        ],
+      },
+      {
+        forbidden: [],
+        generate: async ({ prompt }) => {
+          unforbiddenPrompts.push(prompt);
+          return {
+            output: {
+              summary: 'Ứng viên C1 đạt mức khớp 66.7% cho vị trí Kế toán tổng hợp, phù hợp để nhân sự xem xét.',
+              explanation: 'C1 khớp Excel và Thuế GTGT, cần trao đổi thêm về MISA AMIS trong buổi phỏng vấn.',
+              interviewFocusPrompts: ['Hãy chia sẻ kinh nghiệm sử dụng Excel của bạn.'],
+            },
+          };
+        },
+      },
+    );
+    expect(unforbiddenPrompts).toHaveLength(1);
+    expect(unforbiddenPrompts[0]).not.toContain('Nguyễn Thị Lan Anh');
+    expect(unforbiddenPrompts[0]).not.toContain('0912345678');
+    expect(unforbiddenPrompts[0]).not.toContain('079201012345');
+    expect(unforbiddenPrompts[0]).not.toContain('12/05/1996');
+    expect(unforbiddenPrompts[0]).toContain('giỏi Excel');
     expect(okRes.tainted).toBe(true);
     expect(okRes.autoRejected).toBe(false);
     expect(okRes.criteria).toEqual(SAMPLE_INPUT.criteria);

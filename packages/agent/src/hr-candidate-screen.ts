@@ -124,13 +124,34 @@ function sanitizeNoEmDash(text: string): string {
   return text.replace(/[\u2013\u2014]/gu, '-');
 }
 
+const SCREEN_LABELED_ID_PHONE_RE =
+  /((?:sđt|điện thoại|hotline|tel|phone|zalo|cccd|cmnd|căn cước|hộ chiếu|passport|mst|mã số thuế)(?:: |:| ))[\d+][\d.\- /]{5,19}/giu;
+const SCREEN_DOB_RE =
+  /((?:ngày sinh|năm sinh|sinh ngày|sinh năm|dob|date of birth|birth date)(?:: |:| là | ))(?:\d{1,4}[/-]\d{1,2}(?:[/-]\d{2,4})?|\d{4})/giu;
+const SCREEN_ADDRESS_RE =
+  /((?:địa chỉ|chỗ ở|nơi ở|thường trú|tạm trú|hộ khẩu|ngụ tại|trú tại|address)(?:: |:| tại | ))[^.;\n]{3,90}/giu;
+const SCREEN_LABELED_NAME_RE =
+  /((?:ứng viên|họ tên|họ và tên|người giới thiệu|liên hệ|candidate|applicant|referred by|contact|anh|chị|ông|bà|mr\.?|mrs\.?|ms\.?)(?:: |:| ))\p{Lu}\p{Ll}{0,15}(?: \p{Lu}\p{Ll}{0,15}){1,4}(?![\p{L}\p{N}])/giu;
+const SCREEN_VN_FULLNAME_RE =
+  /\b(?:Nguyễn|Trần|Lê|Phạm|Hoàng|Huỳnh|Phan|Vũ|Võ|Đặng|Bùi|Đỗ|Hồ|Ngô|Dương|Lý|Đào|Đoàn|Vương|Trịnh|Trương|Đinh|Lâm|Mai|Tô|Châu|Tạ|Thái|Hà|Lưu|Tăng|Cao|Nguyen|Tran|Pham|Hoang|Huynh|Dang|Bui|Duong|Trinh|Truong)(?: \p{Lu}\p{Ll}{0,15}){1,4}(?![\p{L}\p{N}])/gu;
+
 function cleanUntrusted(value: string | null | undefined, forbidden: readonly string[]): string {
   if (!value) return '';
-  return sanitizeNoEmDash(
+  const base = sanitizeNoEmDash(
     escapePromptFences(
       sanitizeCandidateTextForPrompt(value, forbidden).replace(FENCE_NOTES_RE, '[redacted]'),
     ),
-  );
+  )
+    .replace(/\s+/g, ' ')
+    .trim();
+  return base
+    .replace(SCREEN_LABELED_ID_PHONE_RE, '$1[redacted]')
+    .replace(SCREEN_DOB_RE, '$1[redacted]')
+    .replace(SCREEN_ADDRESS_RE, '$1[redacted]')
+    .replace(SCREEN_LABELED_NAME_RE, '$1[redacted]')
+    .replace(SCREEN_VN_FULLNAME_RE, '[redacted]')
+    .replace(/\s+/g, ' ')
+    .trim();
 }
 
 function classifyProviderCatch(

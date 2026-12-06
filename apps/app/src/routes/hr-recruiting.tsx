@@ -465,7 +465,40 @@ export function OpeningForm({
   );
 }
 
-export function CandidateForm({
+export function sourceForChannel(channel: HrCandidateSourceChannel): HrCandidateSource {
+  switch (channel) {
+    case 'topcv':
+    case 'linkedin':
+    case 'vietnamworks':
+    case 'itviec':
+    case 'careerviet':
+      return 'job_board';
+    case 'careers_site':
+    case 'direct':
+      return 'direct';
+    case 'zalo_oa':
+    case 'facebook':
+    case 'referral':
+    case 'other':
+      return channel;
+  }
+}
+
+function defaultChannelForSource(source: HrCandidateSource): HrCandidateSourceChannel | '' {
+  switch (source) {
+    case 'zalo_oa':
+    case 'facebook':
+    case 'referral':
+    case 'other':
+      return source;
+    case 'direct':
+    case 'job_board':
+    case 'agency':
+      return '';
+  }
+}
+
+function CandidateForm({
   candidate,
   cvDraft,
   openings,
@@ -529,7 +562,11 @@ export function CandidateForm({
       const cleanNotes = notes.trim() || null;
       const cleanReferrer = referredByEmployeeId.trim() || null;
       const effectiveSource: HrCandidateSource = cleanReferrer ? 'referral' : source;
-      const cleanChannel: HrCandidateSourceChannel | null = sourceChannel || null;
+      const cleanChannel: HrCandidateSourceChannel | null = cleanReferrer
+        ? 'referral'
+        : sourceChannel && sourceForChannel(sourceChannel) === effectiveSource
+          ? sourceChannel
+          : null;
       if (candidate) {
         return client.hr.recruiting.candidates.edit({
           candidateId: candidate.id,
@@ -609,7 +646,13 @@ export function CandidateForm({
             id="hr-cand-source"
             className="max-md:[&_select]:min-h-11"
             value={source}
-            onChange={(e) => setSource(e.target.value as HrCandidateSource)}
+            onChange={(e) => {
+              const nextSource = e.target.value as HrCandidateSource;
+              setSource(nextSource);
+              if (sourceChannel && sourceForChannel(sourceChannel) !== nextSource) {
+                setSourceChannel(defaultChannelForSource(nextSource));
+              }
+            }}
             data-testid="hr-candidate-source"
           >
             {HR_CANDIDATE_SOURCES.map((src) => (
@@ -628,18 +671,8 @@ export function CandidateForm({
             onChange={(e) => {
               const nextChannel = e.target.value as HrCandidateSourceChannel | '';
               setSourceChannel(nextChannel);
-              if (
-                nextChannel === 'topcv' ||
-                nextChannel === 'linkedin' ||
-                nextChannel === 'vietnamworks' ||
-                nextChannel === 'itviec' ||
-                nextChannel === 'careerviet'
-              ) {
-                setSource('job_board');
-              } else if (nextChannel === 'careers_site') {
-                setSource('direct');
-              } else if (nextChannel === 'zalo_oa' || nextChannel === 'facebook' || nextChannel === 'referral' || nextChannel === 'direct' || nextChannel === 'other') {
-                setSource(nextChannel);
+              if (nextChannel) {
+                setSource(sourceForChannel(nextChannel));
               }
             }}
             data-testid="hr-candidate-source-channel"
@@ -662,7 +695,10 @@ export function CandidateForm({
               onChange={(e) => {
                 const nextRef = e.target.value;
                 setReferredByEmployeeId(nextRef);
-                if (nextRef) setSource('referral');
+                if (nextRef) {
+                  setSource('referral');
+                  setSourceChannel('referral');
+                }
               }}
               data-testid="hr-candidate-referrer"
             >
