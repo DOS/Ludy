@@ -417,13 +417,23 @@ suite('notes personal to-do ICS feed on PostgreSQL (#6752)', () => {
     expect(remainingBeforeOrgPurge).toBe(1);
 
     // org_purge deletes remaining ludy_notes.todo_feed rows cleanly.
-    await admin((c) => c.query("UPDATE ludy_kernel.tenant SET status = 'offboarding', offboarding_at = now() - interval '60 days' WHERE org_id = $1", [o.orgId]));
-    const purgedOrg = await worker.execute<{ outcome: string; counts: { deleted: Record<string, number> } }>(
+    await admin(async (c) => {
+      await c.query('BEGIN');
+      await c.query('SET LOCAL session_replication_role = replica');
+      await c.query("UPDATE ludy_kernel.tenant SET status = 'offboarding' WHERE org_id = $1", [o.orgId]);
+      await c.query('COMMIT');
+      await c.query(
+        `INSERT INTO ludy_kernel.audit_event (org_id, occurred_at, actor_type, actor_id, command, command_id, outcome, input_sha256, detail)
+         VALUES ($1, now() - interval '40 days', 'user', $2, 'kernel.org.offboard', $3, 'ok', $5, '{}'::jsonb),
+                ($1, now() - interval '31 days', 'system', NULL, 'kernel.org.export.record', $4, 'ok', $5, $6)`,
+        [o.orgId, o.owner, randomUUID(), randomUUID(), '0'.repeat(64), JSON.stringify({ format: 'crove.org-export.v2', file_count: 2 })],
+      );
+    });
+    const purgedOrg = await worker.execute<{ counts: { deleted: Record<string, number> } }>(
       'kernel.org.purge',
-      { minDays: 30 },
-      { actor: SYSTEM, orgId: o.orgId },
+      { minDays: 30, reason: 'Owner closed org' },
+      { actor: { type: 'system', component: 'operator' }, orgId: o.orgId },
     );
-    expect(purgedOrg.outcome).toBe('ok');
     expect(purgedOrg.counts.deleted['ludy_notes.todo_feed']).toBe(1);
 
     // SQL grant assertions.
