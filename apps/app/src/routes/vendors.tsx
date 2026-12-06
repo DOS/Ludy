@@ -8,6 +8,7 @@ import { Input } from '@ludy/ui/components/input';
 import { NativeSelect, NativeSelectOption } from '@ludy/ui/components/native-select';
 import { TableCell, TableRow } from '@ludy/ui/components/table';
 import { RecordNotesPanel, notesInstalled } from '../components/notes-panel.tsx';
+import { PartyBalanceConfirmationDialog } from '../components/party-balance-confirmation-dialog.tsx';
 import { SupplierBankPanel } from '../components/supplier-bank-panel.tsx';
 import { SupplierPayablePanel } from '../components/supplier-payable-panel.tsx';
 import { SupplierPaymentsPanel } from '../components/supplier-payments-panel.tsx';
@@ -94,12 +95,14 @@ function VendorRow({
   isOwner: boolean;
 }) {
   const t = useTranslations('vendors');
+  const tc = useTranslations('balanceConfirmation');
   const f = useFormat();
   const [editing, setEditing] = useState(false);
   const tn = useTranslations('notes');
   const { slug } = useParams({ strict: false }) as { slug: string };
   const [notesOpen, setNotesOpen] = useState(false);
   const [bankOpen, setBankOpen] = useState(false);
+  const [confirmOpen, setConfirmOpen] = useState(false);
   return (
     <>
       <TableRow>
@@ -116,6 +119,16 @@ function VendorRow({
         </TableCell>
         {canEdit && (
           <TableCell className="text-right">
+            <Button
+              type="button"
+              variant="ghost"
+              size="sm"
+              className="min-h-11"
+              onClick={() => setConfirmOpen(true)}
+              aria-label={tc('actionOf', { name: vendor.name })}
+            >
+              {tc('action')}
+            </Button>
             {!editing && (
               <Button variant="ghost" size="sm" onClick={() => setEditing(true)} aria-label={t('editOf', { name: vendor.name })}>
                 {t('edit')}
@@ -136,6 +149,15 @@ function VendorRow({
           </TableCell>
         )}
       </TableRow>
+      {confirmOpen && (
+        <PartyBalanceConfirmationDialog
+          open={confirmOpen}
+          onOpenChange={setConfirmOpen}
+          partyId={vendor.id}
+          partyName={vendor.name}
+          defaultAccountCode="331"
+        />
+      )}
       {editing && (
         <TableRow>
           <TableCell colSpan={6} className="py-3">

@@ -4177,6 +4177,7 @@ export interface KernelConversationTable {
   intent_set_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
   subject: ColumnType<string | null, string | null, NotGranted>;
   sender_unverified: Generated<boolean>;
+  referral_ad_id: string | null;
 }
 
 /** ludy_kernel.currency */
