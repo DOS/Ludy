@@ -1,6 +1,9 @@
 // Finance's in-app notifications (#671), written through the kernel's notifyMembers() (packages/kernel/src/notifications.ts):
 // - finance.bank_attention: a bank statement import left lines that need a look (ambiguous ones: the bank's file could
 //   not tell them apart from lines already there; and conflicts, a reference that came back with another date or amount, #2197, named in detail.conflicts). The owners and admins, never the person who imported it.
+// - finance.bank_number_changed: a receiving bank account number was recorded, or the bank of a recorded one replaced (#6816; finance.bank_account_number.set is R3, so a fresh second factor was shown). The owners only, the person who did it
+//   included (a stolen owner session must reach the real owner, and a sole owner has nobody else), and not one a member can turn off. It holds the chart code, the last four digits, the member who did it (a user id, named by the app) and
+//   whether a number was added or only its bank replaced: never the number. The time is the notice's own.
 // - finance.portal_attention: the tax portal's purchase (or, with detail.direction 'sale', sales, #2141) list of a period was read, and the period has invoices the
 //   portal lists and Ludy does not, whose amounts differ, or that were cancelled or replaced on the portal while still in Ludy (#2152); or the list could not be read.
 //   The member who imported it, and the owners and admins.
@@ -24,8 +27,9 @@ import { z } from 'zod';
 import { isEInvoiceProvider } from '@ludy/einvoice';
 import { isBankFeedProviderId, nextVatDeadline, zBankFeedPullOutcome, zId, zLocalDate, type PortalReconciliation, type TaxDueView, type VatFilingPeriod } from '@ludy/kernel-contract';
 import type { Db } from '@ludy/db';
-import { notifyMembers, outboxEvent, ownersAndAdmins, taxDuesOf } from '@ludy/kernel';
+import { notifyMembers, orgOwners, outboxEvent, ownersAndAdmins, taxDuesOf } from '@ludy/kernel';
 import { DomainError, defineCommand, type Runtime } from '@ludy/kernel-runtime';
+import { BANK_ACCOUNT_NUMBER_CHANGED_EVENT } from './bank-account-number.ts';
 import { notifyConnectionAttention } from './connection-attention.ts';
 import { isMisaChannelProvider } from './misa-amis-connections.ts';
 import { bankFeedStopClass } from './domain/bank-feed-stop.ts';
@@ -35,6 +39,7 @@ export const PORTAL_ATTENTION = 'finance.portal_attention';
 export const PERIOD_CLOSING = 'finance.period_closing';
 export const TAX_DEADLINE = 'finance.tax_deadline';
 export const CONNECTION_ATTENTION = 'finance.connection_attention';
+export const BANK_NUMBER_CHANGED = 'finance.bank_number_changed';
 
 // The closed reason words of an e-invoice connection's expiry notice: the reason the event carries is the job's own text, so only these two are kept and any other one is the plain word `expired`.
 const EINVOICE_EXPIRY_REASONS = ['credentials_refused', 'owner_left'] as const;
@@ -46,7 +51,7 @@ const misaExpiryReason = (reason: string | undefined): string => ((MISA_EXPIRY_R
 const isEInvoiceChannelProvider = (provider: string): boolean => provider.startsWith('einvoice_') && isEInvoiceProvider(provider.slice('einvoice_'.length));
 
 // The events finance.notification.dispatch handles.
-export const FINANCE_NOTIFYING_EVENTS = ['finance.bank.imported', 'finance.portal_list.recorded', 'finance.bank_feed.stopped'] as const;
+export const FINANCE_NOTIFYING_EVENTS = ['finance.bank.imported', 'finance.portal_list.recorded', 'finance.bank_feed.stopped', BANK_ACCOUNT_NUMBER_CHANGED_EVENT] as const;
 
 // Builds the detail payload for a finance.portal_attention notice, or null when nothing needs a look.
 export function portalAttentionDetail(
@@ -153,6 +158,22 @@ export const notificationDispatch = defineCommand({
           // The platform's id and the closed kind only: the account's name and number are read where the notice opens (Settings > Connections).
           detail: { provider: e.data.provider, reason: e.data.kind },
           eventId: event.id,
+        });
+        return { sent };
+      }
+      case BANK_ACCOUNT_NUMBER_CHANGED_EVENT: {
+        // A receiving number was recorded (#6816): ids, the chart code, the last four digits and a closed word, nothing else. The member who did it is the event's own actor (set by the runtime), not a name in the payload.
+        const e = z.object({ numberId: zId, bankAccount: z.string().max(50), legalEntityId: zId, last4: z.string().regex(/^\d{4}$/), change: z.enum(['new', 'bank']) }).safeParse(event.payload);
+        if (!e.success) return { sent: 0 };
+        const sent = await notifyMembers(ctx, {
+          kind: BANK_NUMBER_CHANGED,
+          users: await orgOwners(ctx),
+          key: `bank_number_changed:${event.id}`,
+          legalEntityId: e.data.legalEntityId,
+          detail: { bankAccount: e.data.bankAccount, last4: e.data.last4, change: e.data.change, ...(event.actor ? { by: event.actor } : {}) },
+          eventId: event.id,
+          // Not `actor`: notifyMembers would leave out the member who did it, and when that is the only owner (or a stolen owner session) nobody would be told. Not mutable: it is a security notice.
+          required: true,
         });
         return { sent };
       }
