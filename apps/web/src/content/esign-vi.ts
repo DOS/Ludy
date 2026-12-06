@@ -453,7 +453,7 @@ export const esignVi = {
         label: 'Tự cài đặt, thương hiệu riêng & bản quyền',
         values: [
           'AGPL-3.0 tự cài đặt đầy đủ qua docker compose up, không thu phí theo người dùng hay số lượt ký, kèm thương hiệu tổ chức riêng (logo, màu nhấn, chân trang email) và 6 mẫu SME Việt Nam cài 1 chạm.',
-          'AGPL-3.0 bản Cộng đồng để đánh giá; thương hiệu riêng ở gói Platform Cloud ($250/tháng) hoặc bản thương mại tự cài trả phí.',
+          'AGPL-3.0 bản Cộng đồng để đánh giá; thương hiệu riêng ở gói Platform Cloud trả phí hoặc bản thương mại tự cài trả phí.',
           'Chỉ có SaaS đóng, thu phí thuê bao hằng năm theo người dùng, giới hạn số hồ sơ và mức IAM.',
           'SaaS Việt Nam đóng, thu phí phần mềm hằng năm cộng lượt tài liệu và chứng thư số MISA eSign CA.',
         ],

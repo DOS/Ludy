@@ -448,7 +448,7 @@ export const esignEn: EsignCopy = {
         label: 'Self-host, custom branding & licensing',
         values: [
           'Full AGPL-3.0 self-host via docker compose up with zero per-seat or per-envelope fees, custom org branding (logo, accent color, custom email footer) and 6 ready-to-use Vietnamese SME starters.',
-          'AGPL-3.0 Community Edition for evaluation; white-label branding requires Platform Cloud ($250/mo) or paid commercial self-host.',
+          'AGPL-3.0 Community Edition for evaluation; white-label branding requires paid Platform Cloud or paid commercial self-host.',
           'Closed SaaS only, billed via annual per-user seat plans, envelope caps and IAM tiers.',
           'Closed Vietnam SaaS billed via annual software license, document packs and MISA eSign CA.',
         ],
