@@ -26231,6 +26231,7 @@ export const en = {
       vat: {
         declaration: 'Read the VAT return',
         export: 'Export the VAT listing',
+        ledger_tie: 'Tie the VAT to the ledger',
         payment_mark: 'Mark the VAT as paid',
         period: 'Read the VAT for a period',
         return_mark: 'Mark the VAT return as filed',

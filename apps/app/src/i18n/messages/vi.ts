@@ -26235,6 +26235,7 @@ export const vi = {
       vat: {
         declaration: 'Xem tờ khai thuế GTGT',
         export: 'Xuất bảng kê thuế GTGT',
+        ledger_tie: 'Đối chiếu thuế GTGT với sổ cái',
         payment_mark: 'Đánh dấu đã nộp thuế GTGT',
         period: 'Xem thuế GTGT theo kỳ',
         return_mark: 'Đánh dấu đã nộp tờ khai thuế GTGT',
