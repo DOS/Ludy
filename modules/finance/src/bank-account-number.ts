@@ -6,7 +6,8 @@
 //   use). One number belongs to one bank account of an org: the same number on the same account is a no-op, on another
 //   account (or as a bank feed mapping of another account) is BANK_ACCOUNT_NUMBER_TAKEN. A bank account may hold several.
 //   The bank the number is at (a code of the bank list, #6709) may be given with it; the same number on the same account with another bank replaces the record (a row is never updated: it is removed and made
-//   again in one transaction with the same id, recorder and time; one set event is audited, with the previous bank).
+//   again in one transaction with the same id, recorder and time; one set event is audited, with the previous bank). `bankCode: null` says "no bank" on purpose (#6732): an existing record loses its bank the same way
+//   (replaced, with the previous bank audited) and the reminder's QR stays off; omitted still keeps the bank on record.
 //   A set is R3 (#6816): the number is also what the reminder mail's VietQR encodes (#6709), so a wrong number is scanned and paid without a person reading it. It needs a fresh second factor, as a
 //   supplier's bank account does (supplier-bank-account.ts), and the owners are told who set it and when, with the number masked (finance.bank_number_changed, notifications.ts). Who may set it is unchanged.
 // - finance.bank_account_number.clear: removes a number; the lines already imported stay. Changing a number is a clear
@@ -52,7 +53,7 @@ export const bankAccountNumberSet = defineCommand({
     const digits = accountNumberDigits(input.accountNumber);
     if (digits === null) throw new DomainError('BANK_ACCOUNT_NUMBER_INVALID', 422, 'Số tài khoản chỉ gồm chữ số (6 đến 20 chữ số); khoảng trắng, dấu chấm và dấu gạch ngang giữa các nhóm số được bỏ qua');
     // The bank is one of the list (never typed free), so the QR names a bank the list holds (#6709).
-    if (input.bankCode !== undefined && !isBankCode(input.bankCode)) throw new DomainError('BANK_CODE_UNKNOWN', 422, 'Ngân hàng này chưa có trong danh sách; hãy chọn một ngân hàng trong danh sách');
+    if (input.bankCode !== undefined && input.bankCode !== null && !isBankCode(input.bankCode)) throw new DomainError('BANK_CODE_UNKNOWN', 422, 'Ngân hàng này chưa có trong danh sách; hãy chọn một ngân hàng trong danh sách');
     await bankAccount(ctx, input.bankAccount, true);
     const legalEntityId = await resolveLegalEntity(ctx, input.legalEntityId);
     // Two records of one number at once: the second waits, then finds the first's row (a lookup of a row that does not

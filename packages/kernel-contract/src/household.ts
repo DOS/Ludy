@@ -203,6 +203,56 @@ export type HouseholdCnkd = z.infer<typeof zHouseholdCnkd>;
 export const HOUSEHOLD_QTT_FORM = '02/CNKD-TNCN-QTT' as const;
 export const HOUSEHOLD_QTT_HOLDS = ['below_threshold', 'loss', 'unmapped_costs', 'platform_split', 'rate_missing', 'closing_entries'] as const;
 export const HOUSEHOLD_QTT_NOTES = ['withheld_not_entered', 'prepaid_not_entered', 'costs_not_checked', 'year_not_ended', 'reduction_not_in_form'] as const;
+// Decree 68/2026/ND-CP Art. 6.1-6.2 expense deductibility rules on the income-method finalization (#6782).
+export const HOUSEHOLD_QTT_EXPENSE_FLAG_REASONS = [
+  'no_document',
+  'cash_over_5m',
+  'owner_family_wages',
+  'fines',
+  'personal_expense',
+  'household_pit',
+] as const;
+export type HouseholdQttExpenseFlagReason = (typeof HOUSEHOLD_QTT_EXPENSE_FLAG_REASONS)[number];
+export const HOUSEHOLD_QTT_EXPENSE_STATUSES = ['excluded', 'confirmed_excluded', 'overridden_deductible'] as const;
+export type HouseholdQttExpenseStatus = (typeof HOUSEHOLD_QTT_EXPENSE_STATUSES)[number];
+export const HOUSEHOLD_QTT_EXPENSE_DECISIONS = ['confirm_exclude', 'override_deductible'] as const;
+export type HouseholdQttExpenseDecision = (typeof HOUSEHOLD_QTT_EXPENSE_DECISIONS)[number];
+export const zHouseholdQttFlaggedExpense = z.strictObject({
+  entryId: zId,
+  lineNo: z.number().int().positive(),
+  date: zLocalDate,
+  accountCode: z.string(),
+  group: z.enum(HOUSEHOLD_EXPENSE_GROUPS).nullable(),
+  reference: z.string().nullable(),
+  description: z.string(),
+  amount: zMoney,
+  reason: z.enum(HOUSEHOLD_QTT_EXPENSE_FLAG_REASONS),
+  reasons: z.array(z.enum(HOUSEHOLD_QTT_EXPENSE_FLAG_REASONS)).min(1),
+  status: z.enum(HOUSEHOLD_QTT_EXPENSE_STATUSES),
+  note: z.string().nullable(),
+  decidedAt: z.string().nullable(),
+});
+export type HouseholdQttFlaggedExpense = z.infer<typeof zHouseholdQttFlaggedExpense>;
+export const zHouseholdQttExpenseOverrideSet = z.strictObject({
+  legalEntityId: zId,
+  year: z.number().int().min(2026).max(HOUSEHOLD_RETURN_MAX_YEAR),
+  entryId: zId,
+  lineNo: z.number().int().positive(),
+  decision: z.enum(HOUSEHOLD_QTT_EXPENSE_DECISIONS),
+  note: z.string().trim().max(500).nullable().optional(),
+});
+export type HouseholdQttExpenseOverrideSet = z.infer<typeof zHouseholdQttExpenseOverrideSet>;
+export const zHouseholdQttExpenseOverrideResult = z.strictObject({
+  legalEntityId: zId,
+  year: z.number().int(),
+  entryId: zId,
+  lineNo: z.number().int().positive(),
+  decision: z.enum(HOUSEHOLD_QTT_EXPENSE_DECISIONS),
+  status: z.enum(['confirmed_excluded', 'overridden_deductible']),
+  note: z.string().nullable(),
+  decidedAt: z.string(),
+});
+export type HouseholdQttExpenseOverrideResult = z.infer<typeof zHouseholdQttExpenseOverrideResult>;
 // What the household enters on the worksheet is whole dong (the form's amounts are whole dong): a fraction would carry into [17] to [20]. The sign is checked by the query, which says why.
 const zWholeDong = z.string().regex(/^-?\d{1,16}$/, 'whole dong');
 export const zHouseholdQttGet = z.strictObject({
@@ -223,6 +273,8 @@ export const zHouseholdQtt = z.strictObject({
   rate: z.strictObject({ revenueOver: zMoney, percent: z.string(), effectiveFrom: zLocalDate, status: zHouseholdRuleStatus }).nullable(),
   threshold: zMoney,
   unmappedCosts: zMoney,
+  flaggedExpenses: z.array(zHouseholdQttFlaggedExpense),
+  excludedExpensesTotal: zMoney,
   holds: z.array(z.enum(HOUSEHOLD_QTT_HOLDS)),
   notes: z.array(z.enum(HOUSEHOLD_QTT_NOTES)),
   entered: z.strictObject({ withheld: zMoney, prepaid: zMoney, noPaymentRevenue: zMoney }),
