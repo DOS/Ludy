@@ -239,6 +239,70 @@ describe('GoogleBusinessConversations.history (#6827)', () => {
     expect(failed.retry).toBe(true);
     expect(failed.quotaUntil).toBeInstanceOf(Date);
   });
+
+  it('bounds astral-emoji display names and comments by UTF-16 length without splitting surrogate pairs, enforces 193-char review id cap, and ignores prototype starRating keys', async () => {
+    const okId = 'r'.repeat(193);
+    const tooLongId = 'r'.repeat(194);
+    const emojiName = '😀'.repeat(150); // 150 code points = 300 UTF-16 code units
+    const emojiComment = '🔥'.repeat(10_500); // 10,500 code points = 21,000 UTF-16 code units
+    const fetchImpl: Fetch = async () =>
+      jsonResponse({
+        reviews: [
+          {
+            name: `${LOCATION}/reviews/${okId}`,
+            reviewId: okId,
+            reviewer: { displayName: emojiName },
+            starRating: 'toString',
+            comment: emojiComment,
+            createTime: '2026-12-06T10:00:00.000Z',
+            updateTime: '2026-12-06T10:00:00.000Z',
+          },
+          {
+            name: `${LOCATION}/reviews/${tooLongId}`,
+            reviewId: tooLongId,
+            reviewer: { displayName: 'Ignored' },
+            starRating: 'FIVE',
+            comment: 'Should be skipped',
+            createTime: '2026-12-06T10:00:00.000Z',
+            updateTime: '2026-12-06T10:00:00.000Z',
+          },
+        ],
+      });
+
+    const adapter = new GoogleBusinessPublisher(APP, fetchImpl).conversations;
+    const res = await adapter.history({
+      externalAccountId: LOCATION,
+      secret: SECRET,
+      since: new Date('2026-12-06T00:00:00.000Z'),
+      maxChats: 50,
+      scopes: [GOOGLE_BUSINESS_REVIEW_SCOPE_ID],
+    });
+    expect(res.kind).toBe('ok');
+    if (res.kind !== 'ok') return;
+    expect(res.events).toHaveLength(1);
+    const ev = res.events[0]!;
+    expect(ev.contact.id).toBe(`review:${okId}`);
+    expect(ev.contact.id.length).toBe(200);
+    expect(ev.contact.name).toBeDefined();
+    expect(ev.contact.name!.length).toBeLessThanOrEqual(200);
+    expect(ev.contact.name!.isWellFormed()).toBe(true);
+    expect(ev.text.length).toBeLessThanOrEqual(20_000);
+    expect(ev.text.isWellFormed()).toBe(true);
+    expect(ev.text.startsWith('[')).toBe(false);
+
+    // Reply also enforces 193-char max on review id.
+    const badReply = await adapter.reply({
+      externalAccountId: LOCATION,
+      secret: SECRET,
+      kind: 'comment_thread',
+      threadId: `${LOCATION}/reviews/${tooLongId}`,
+      postId: null,
+      contactId: `review:${okId}`,
+      text: 'Cảm ơn!',
+      callKey: 'call-id-cap',
+    });
+    expect(badReply).toMatchObject({ kind: 'rejected', error: 'bad_request', code: 'BAD_REVIEW_ID' });
+  });
 });
 
 describe('GoogleBusinessConversations.reply (#6827)', () => {

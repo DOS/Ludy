@@ -24,8 +24,9 @@ const RATE_LIMIT_BACKOFF_MS = 60 * 60_000;
 const REPLY_RATE_LIMIT_RETRY_MS = 60_000;
 const API = 'https://mybusiness.googleapis.com/v4';
 const LOCATION = /^accounts\/\d{1,32}\/locations\/\d{1,32}$/;
-const REVIEW_NAME = /^accounts\/\d{1,32}\/locations\/\d{1,32}\/reviews\/([A-Za-z0-9_-]{1,200})$/;
-const REVIEW_ID = /^[A-Za-z0-9_-]{1,200}$/;
+// Bounded to 193 chars so `review:${reviewId}` fits `zConversationEvent.contact.id.max(200)` and DB CHECK (length <= 200).
+const REVIEW_NAME = /^accounts\/\d{1,32}\/locations\/\d{1,32}\/reviews\/([A-Za-z0-9_-]{1,193})$/;
+const REVIEW_ID = /^[A-Za-z0-9_-]{1,193}$/;
 const PAGE_TOKEN_MAX = 500;
 const NAME_MAX = 200;
 const TEXT_MAX = 20_000;
@@ -73,11 +74,19 @@ interface RawReviewList {
   nextPageToken?: unknown;
 }
 
+// Strips NULs, trims, and bounds to JS UTF-16 `.length <= max` without splitting a surrogate pair,
+// matching `zConversationEvent` `.max()` and PostgreSQL `length()` checks.
 function cleanText(raw: unknown, max: number): string {
   if (typeof raw !== 'string') return '';
   const stripped = raw.replaceAll('\u0000', '').trim();
   if (!stripped) return '';
-  return [...stripped].length <= max ? stripped : [...stripped].slice(0, max).join('');
+  if (stripped.length <= max) return stripped;
+  let out = '';
+  for (const cp of stripped) {
+    if (out.length + cp.length > max) break;
+    out += cp;
+  }
+  return out.trim();
 }
 
 function parseIso(raw: unknown): { iso: string; ms: number } | null {
@@ -88,7 +97,7 @@ function parseIso(raw: unknown): { iso: string; ms: number } | null {
 }
 
 function formatReviewText(starRating: unknown, comment: unknown): string {
-  const stars = typeof starRating === 'string' ? STAR_RATING_VALUE[starRating] : undefined;
+  const stars = typeof starRating === 'string' && Object.hasOwn(STAR_RATING_VALUE, starRating) ? STAR_RATING_VALUE[starRating] : undefined;
   const body = cleanText(comment, TEXT_MAX - 16);
   if (stars !== undefined && body) return `[${stars}/5 sao] ${body}`;
   if (stars !== undefined) return `[${stars}/5 sao]`;
