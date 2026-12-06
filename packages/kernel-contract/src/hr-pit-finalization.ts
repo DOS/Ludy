@@ -236,3 +236,12 @@ export const zHrPitFinalizationSummaryResult = z.object({
   counts: zHrPitFinalizationCounts,
 });
 export type HrPitFinalizationSummaryResult = z.infer<typeof zHrPitFinalizationSummaryResult>;
+
+export const zHrPitFinalizationAiAudit = z.strictObject({
+  taxYear: zHrPitTaxYear,
+  aiStatus: z.enum(HR_PIT_SUMMARY_AI_STATES),
+  totalCount: z.number().int().min(0),
+  eligibleCount: z.number().int().min(0),
+  authorizedCount: z.number().int().min(0),
+});
+export type HrPitFinalizationAiAudit = z.input<typeof zHrPitFinalizationAiAudit>;

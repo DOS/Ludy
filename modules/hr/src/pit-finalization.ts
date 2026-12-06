@@ -10,6 +10,7 @@ import {
   vietnamToday,
   zHrPitAuthorizationAttachEnvelope,
   zHrPitAuthorizationPdfAsk,
+  zHrPitFinalizationAiAudit,
   zHrPitFinalizationListAsk,
   zHrPitFinalizationSummaryAsk,
   zHrPitFinalizationSync,
@@ -37,7 +38,6 @@ import {
   type CommandContext,
   type QueryContext,
 } from '@ludy/kernel-runtime';
-import { z } from 'zod';
 import { defaultEmployeeCode } from './contract-pdf.ts';
 import {
   IDENTITY_PLACE,
@@ -59,13 +59,7 @@ import { resolveSelfEmployee, selfNotLinked, STAFF_ROLES } from './self-helpers.
 
 const PIT_ITEM = hrManifest.tables.ludy_hr.pit_finalization_item;
 
-export const zHrPitFinalizationAiAudit = z.strictObject({
-  taxYear: z.number().int().min(2020).max(2100),
-  aiStatus: z.enum(['used', 'off', 'budget', 'busy', 'failed', 'no_data']),
-  totalCount: z.number().int().min(0),
-  eligibleCount: z.number().int().min(0),
-  authorizedCount: z.number().int().min(0),
-});
+export { zHrPitFinalizationAiAudit };
 
 export interface HrPitFinalizationAiItemFact {
   alias: string;
