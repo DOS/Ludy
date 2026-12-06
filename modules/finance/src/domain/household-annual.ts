@@ -138,52 +138,30 @@ export function validateDeductionAllocation(
 }
 
 // Clamps a custom year-to-date allocation for an earlier YTD snapshot (`before`), where a trade may have had less revenue than at period end.
-// Preserves the requested total deduction (capped at threshold and total positive revenue), clamping each trade to its positive revenue in `revenue` and redistributing any excess to other positive trades by highest PIT rate first.
+// Caps each trade's user-allocated amount at min(allocated, max(0, beforeRevenue)) up to the threshold and drops non-positive entries; never redistributes unabsorbed surplus to another trade.
 export function clampDeductionAllocation(
   allocation: readonly DeductionAllocationEntry[],
   revenue: ReadonlyMap<HouseholdTrade, string>,
-  rates: ReadonlyMap<HouseholdTrade, AnnualRates>,
   threshold: string,
 ): DeductionAllocationEntry[] {
-  const rawTarget = sum(allocation.map((a) => (money(a.amount).gt(0) ? a.amount : ZERO)));
   const cap = money(threshold);
-  const target = rawTarget.lte(cap) ? rawTarget : cap;
-  if (target.lte(0)) return [];
+  if (cap.lte(0)) return [];
 
-  const taken = new Map<HouseholdTrade, ReturnType<typeof money>>();
   let allocated = money(0);
+  const out: DeductionAllocationEntry[] = [];
   for (const entry of allocation) {
     const want = money(entry.amount);
     if (want.lte(0)) continue;
     const rawRev = money(revenue.get(entry.trade) ?? ZERO);
     const posRev = rawRev.gt(0) ? rawRev : money(0);
-    const leftBudget = target.minus(allocated);
+    const leftBudget = cap.minus(allocated);
     if (leftBudget.lte(0)) break;
-    const take = want.lte(posRev) ? (want.lte(leftBudget) ? want : leftBudget) : posRev.lte(leftBudget) ? posRev : leftBudget;
+    const cappedByRev = want.lte(posRev) ? want : posRev;
+    const take = cappedByRev.lte(leftBudget) ? cappedByRev : leftBudget;
     if (take.gt(0)) {
-      taken.set(entry.trade, (taken.get(entry.trade) ?? money(0)).plus(take));
+      out.push({ trade: entry.trade, amount: toMoney(take) });
       allocated = allocated.plus(take);
     }
-  }
-
-  let remainder = target.minus(allocated);
-  if (remainder.gt(0)) {
-    const positive = [...revenue.entries()].filter(([, rev]) => money(rev).gt(0));
-    const ordered = sortPositiveByPitRate(positive, rates, null);
-    for (const [trade, rev] of ordered) {
-      if (remainder.lte(0)) break;
-      const already = taken.get(trade) ?? money(0);
-      const room = money(rev).minus(already);
-      if (room.lte(0)) continue;
-      const add = remainder.lte(room) ? remainder : room;
-      taken.set(trade, already.plus(add));
-      remainder = remainder.minus(add);
-    }
-  }
-
-  const out: DeductionAllocationEntry[] = [];
-  for (const [trade, amt] of taken.entries()) {
-    if (amt.gt(0)) out.push({ trade, amount: toMoney(amt) });
   }
   return out;
 }

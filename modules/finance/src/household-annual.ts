@@ -92,7 +92,7 @@ export async function yearToDateBlock(
   const endAllocation = args.pitApplies && !args.revenue.unassignedHeld ? args.deductionAllocation : undefined;
   const beforeAllocation =
     args.pitApplies && !args.revenue.unassignedHeld && args.deductionAllocation !== undefined
-      ? clampDeductionAllocation(args.deductionAllocation, beforeByTrade, rates, threshold)
+      ? clampDeductionAllocation(args.deductionAllocation, beforeByTrade, threshold)
       : undefined;
 
   const end = annualTax({

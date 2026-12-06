@@ -228,16 +228,29 @@ describe('annualTax', () => {
     expect(() => annualTax(input([...rev.entries()], { deductionAllocation: [{ trade: 'goods', amount: '600000001' }] }))).toThrow(/exceeds_trade_revenue/);
   });
 
-  it('clamps a custom YTD allocation safely for an earlier period snapshot', () => {
-    const before = new Map<HouseholdTrade, string>([
+  it('clamps each trade to its earlier positive revenue without redistributing unabsorbed surplus to another trade', () => {
+    const beforeRev = new Map<HouseholdTrade, string>([
       ['goods', '500000000'],
       ['services', '600000000'],
     ]);
-    // Custom end-of-year allocation was services 1B; before only had 600M services, so 400M flows to goods.
-    expect(clampDeductionAllocation([{ trade: 'services', amount: '1000000000' }], before, RATES, '1000000000')).toEqual([
+    const endRev: Array<[HouseholdTrade, string]> = [
+      ['goods', '600000000'],
+      ['services', '700000000'],
+    ];
+    const customAlloc = [
+      { trade: 'services' as const, amount: '700000000' },
+      { trade: 'goods' as const, amount: '300000000' },
+    ];
+    // Services only had 600M before; the 100M surplus stays unabsorbed and is NOT shifted onto goods (goods stays at 300M, not 400M).
+    const clampedBefore = clampDeductionAllocation(customAlloc, beforeRev, '1000000000');
+    expect(clampedBefore).toEqual([
       { trade: 'services', amount: '600000000' },
-      { trade: 'goods', amount: '400000000' },
+      { trade: 'goods', amount: '300000000' },
     ]);
+    // Period PIT before cut: end goods taxable (600M - 300M = 300M) x 0.5% = 1.5M, before goods taxable (500M - 300M = 200M) x 0.5% = 1.0M -> period PIT = 500 000 (= 100M x 0.5%).
+    const end = annualTax(input(endRev, { deductionAllocation: customAlloc }));
+    const before = annualTax(input([...beforeRev.entries()], { deductionAllocation: clampedBefore }));
+    expect(periodTax(end, before)).toMatchObject({ pitBefore: '500000', pit: '500000' });
   });
 
   it('works no PIT and allocates no deduction where the book carries none (the income method)', () => {

@@ -282,6 +282,8 @@ describe('the yearly threshold on the S2a screen (#3710 slice 3)', () => {
     expect(html).toContain('data-testid="household-s2a-ytd-deduction-reset"');
     expect(html).toContain('data-testid="household-s2a-ytd-deduction-item-services"');
     expect(html).toContain('data-testid="household-s2a-ytd-deduction-item-goods"');
+    expect(html).toContain('data-testid="household-s2a-custom-export-note"');
+    expect(html).toMatch(/<button[^>]*disabled=""[^>]*data-testid="household-s2a-download"|<button[^>]*data-testid="household-s2a-download"[^>]*disabled=""/);
     expect(text(html)).toContain('Custom allocation');
   });
 

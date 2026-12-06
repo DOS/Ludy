@@ -188,6 +188,7 @@ function S2aBook({ entityId, variant = 'S2a' }: { entityId: string; variant?: 'S
     if (liveData !== undefined) setLastBook({ period, data: liveData });
   }, [liveData, period]);
   const data = liveData ?? (deductionDraft !== null && lastBook?.period === period ? lastBook.data : undefined);
+  const s2aCustomAllocation = withPit && (deductionDraft !== null || data?.yearToDate.deductionMode === 'custom');
   const tradeName = (trade: string) => (trade === 'unassigned' ? t('unassignedName') : t(`tradeNames.${trade as (typeof HOUSEHOLD_TRADES)[number]}`));
   const provisional = data?.commentary ? (
     <span className="block text-xs text-muted-foreground" data-testid={`household-${p}-provisional`}>
@@ -263,10 +264,15 @@ function S2aBook({ entityId, variant = 'S2a' }: { entityId: string; variant?: 'S
             </NativeSelect>
           </div>
         )}
-        <Button variant="outline" loading={download.isPending} disabled={!liveData || badDeduction} onClick={() => download.mutate()} data-testid={`household-${p}-download`}>
+        <Button variant="outline" loading={download.isPending} disabled={!liveData || badDeduction || s2aCustomAllocation} onClick={() => download.mutate()} data-testid={`household-${p}-download`}>
           {t('download')}
         </Button>
       </div>
+      {s2aCustomAllocation && (
+        <p className="mb-3 text-xs text-muted-foreground" data-testid="household-s2a-custom-export-note">
+          {t('s2aCustomExportNote')}
+        </p>
+      )}
       {book.isLoading && valid && <CardSkeleton />}
       {book.error && <ErrorText>{errorMessage(book.error)}</ErrorText>}
       {download.error && <ErrorText>{errorMessage(download.error)}</ErrorText>}

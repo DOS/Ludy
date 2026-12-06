@@ -11853,6 +11853,7 @@ export const en = {
     ytdDeductionCustomBadge: 'Custom allocation',
     ytdDeductionAllocationHint: 'Under Decree 68 (Art. 4.3) and item [14] of Form 01/CNKD, you can share up to {amount} across your trades or locations. By default, the highest-PIT-rate trades are deducted first; you can edit each trade amount (non-negative, up to that trade\'s revenue, and at most {amount} in total).',
     ytdDeductionReset: 'Use optimal default',
+    s2aCustomExportNote: 'S2a Excel currently exports the optimal default allocation; use the 01/CNKD Excel export for custom allocations, or click "Use optimal default" to download S2a.',
     ytdDeductionInvalid: 'Enter non-negative plain amounts such as 700000000 (no separators or letters); the total cannot exceed {amount}.',
     ytdDeductionLyTitle: 'Note from AI coworker {finance}',
     ytdDeductionLyDefault: '{finance} automatically allocated the {amount} deduction to the highest-PIT-rate trades first to minimize PIT. This worksheet and calculation run deterministically even when AI is off.',

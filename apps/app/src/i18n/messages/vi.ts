@@ -11854,6 +11854,7 @@ export const vi = {
     ytdDeductionCustomBadge: 'Hộ tự chọn',
     ytdDeductionAllocationHint: 'Theo Nghị định 68 (Điều 4.3) và chỉ tiêu [14] mẫu 01/CNKD, hộ có thể chia mức trừ tối đa {amount} cho các ngành nghề hoặc địa điểm kinh doanh. Mặc định ưu tiên trừ vào ngành có tỷ lệ thuế TNCN cao nhất trước; bạn có thể sửa mức trừ của từng ngành (không âm, không vượt doanh thu ngành và tổng không vượt {amount}).',
     ytdDeductionReset: 'Dùng mức tối ưu mặc định',
+    s2aCustomExportNote: 'Xuất Excel sổ S2a hiện dùng mức phân bổ tối ưu mặc định; hãy dùng xuất Excel tờ khai 01/CNKD cho mức phân bổ tự chọn hoặc bấm "Dùng mức tối ưu mặc định" để tải sổ S2a.',
     ytdDeductionInvalid: 'Hãy nhập số tiền không âm như 700000000 (không dấu phân cách, không chữ); tổng mức trừ không được vượt {amount}.',
     ytdDeductionLyTitle: 'Ghi chú từ đồng nghiệp AI {finance}',
     ytdDeductionLyDefault: '{finance} đã tự động phân bổ mức trừ {amount} vào ngành có tỷ lệ thuế TNCN cao nhất trước để tối ưu số thuế phải nộp. Bảng tính và quy tắc này chạy hoàn toàn theo công thức xác định ngay cả khi tắt AI.',
