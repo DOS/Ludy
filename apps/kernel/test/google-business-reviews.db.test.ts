@@ -240,8 +240,8 @@ suite('Google Business Profile reviews on PostgreSQL (#6827)', () => {
       { conversationId: convId, body: 'Cảm ơn anh Trần Văn B rất nhiều!', lastSeenSeq: 1 },
       asOwnerA,
     );
-    const sendOutcome = await runConversationJob(deps, { orgId: orgA, messageId: replied.messageId, action: 'reply' });
-    expect(sendOutcome).toBe('sent');
+    const sendOutcome = await runConversationJob(deps, { orgId: orgA, connectionId, messageId: replied.messageId, action: 'reply' });
+    expect(sendOutcome).toBe('accepted');
     const putCalls = platformCalls.filter((c) => c.method === 'PUT');
     expect(putCalls).toHaveLength(1);
     expect(putCalls[0]).toEqual({
