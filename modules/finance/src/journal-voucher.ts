@@ -31,7 +31,8 @@ import { assertUsableAccounts } from './accounts.ts';
 import { lockBooks } from './books.ts';
 import { checkCitPriorVoucher, checkCitVoucher, citTrueUpVoucherRequest, citVoucherRequest, refuseSecondCitEntry } from './cit-proposal.ts';
 import { carryResultVoucherRequest, checkCarryResultVoucher, lockCarryResultTaxProfile, refuseSecondCarryResult } from './carry-result.ts';
-import { checkVatOffsetVoucher, refuseSecondVatOffset, vatOffsetVoucherRequest } from './vat-offset.ts';
+import { checkVatOffsetVoucher, refuseSecondVatOffset, vatOffsetKeyReserved, vatOffsetVoucherRequest } from './vat-offset.ts';
+import { VAT_OFFSET_KEY_PREFIX } from './domain/vat-offset.ts';
 import {
   JOURNAL_VOUCHER_LABEL,
   JOURNAL_VOUCHER_SOURCE,
@@ -107,6 +108,8 @@ export const prepareJournalVoucher = defineCommand({
     } else if ('vatOffset' in raw) {
       input = await vatOffsetVoucherRequest(ctx, raw);
     } else {
+      // The offset's tag is the proposal's own (#6838): a voucher typed by hand with it is refused now, not only at approval, so it cannot wait in the Inbox and block the real request.
+      if (raw.description.includes(VAT_OFFSET_KEY_PREFIX)) throw vatOffsetKeyReserved();
       input = raw;
     }
     const lines = input.lines.map((l) => ({ ...l, partyId: l.partyId ?? null }));

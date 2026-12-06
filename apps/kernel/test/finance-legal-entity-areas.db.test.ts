@@ -15,7 +15,7 @@ import { createDb, createPool, type Db } from '@ludy/db';
 import type { ExtractClient } from '@ludy/extract-contract';
 import { migrate, setRolePasswords } from '@ludy/db/migrate';
 import { kernelCommands, kernelQueries, upsertIdentity } from '@ludy/kernel';
-import type { BankStatementRow, CashVoucherPage, FixedAsset, JournalVoucherRequest, CashVoucherRequest } from '@ludy/kernel-contract';
+import type { BankStatementRow, CashVoucherPage, CashVoucherPrintView, FixedAsset, JournalVoucherRequest, CashVoucherRequest } from '@ludy/kernel-contract';
 import { Runtime, fileKey, sha256Hex, type BlobStore } from '@ludy/kernel-runtime';
 import { extractAndPropose, financeCommands, financeQueries, type JournalEntryView, type VatReport } from '@ludy/mod-finance';
 import { createAuthenticator } from '../src/auth.ts';
@@ -229,6 +229,9 @@ suite('finance books per legal entity, part 2b (#1280)', () => {
     expect(plainVouchers.items.map((v) => v.id)).toEqual([inDefault.voucherId]);
     const cash = await runtime.query<Array<{ code: string }>>('finance.vouchers.cash', { type: 'cash_payment', legalEntityId: branch }, as(member));
     expect(cash).toHaveLength(1);
+    // One voucher by its id (#6814) needs no entity: the voucher says which entity it is in, and the caller reads it where their scope allows.
+    expect((await runtime.query<CashVoucherPrintView | null>('finance.voucher.get', { id: inBranch.voucherId as string }, as(member)))).toMatchObject({ id: inBranch.voucherId, code: 'PC00001', legalEntityId: branch });
+    expect((await runtime.query<CashVoucherPrintView | null>('finance.voucher.get', { id: inDefault.voucherId as string }, as(member)))).toMatchObject({ id: inDefault.voucherId, code: 'PC00001', legalEntityId: defaultEntity });
 
     const journal = await approve((await request('finance.journal_voucher.record', nvk('2026-10-05', '450000', 'Trích trước tiền điện chi nhánh', branch))).proposalId);
     expect(journal.code).toBe('NVK00001');

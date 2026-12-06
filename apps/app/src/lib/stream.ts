@@ -54,6 +54,8 @@ export function hintMatches(hint: StreamHint, query: Query): boolean {
         path === 'ledger.period' ||
         path === 'ledger.account' ||
         path === 'vouchers.list' ||
+        // The print view of one voucher (#6814) shows it as reversed once its entry is.
+        path === 'vouchers.get' ||
         path === 'parties.customers' ||
         // The Kế toán overview (#2631) and the coworker's sentence on it read the same entries.
         path === 'financeOverview.get' ||

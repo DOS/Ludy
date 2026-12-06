@@ -52,7 +52,7 @@ const cnkd = (over: Partial<HouseholdCnkd> = {}): HouseholdCnkd => ({
   unassigned: '0',
   totals: { revenue: '1600000', vat: '16000', pit: '8000', tax: '24000' },
   vatCut: { answer: 'no', percent: '20.0000', applied: false, lines: [], total: null, ifEligible: null },
-  yearToDate: { year: 2026, revenueToDate: '1500000', revenueBefore: '0', threshold: { amount: '1000000000', effectiveFrom: '2026-01-01', status: 'confirmed' }, crossed: false, deductionTrade: null, deductionNeeded: false, deductionShort: false, payable: { vatBefore: '0', vatCut: '0', vat: '0', pitBefore: '0', pitCut: '0', pit: '0' }, pitCut: null },
+  yearToDate: { year: 2026, revenueToDate: '1500000', revenueBefore: '0', threshold: { amount: '1000000000', effectiveFrom: '2026-01-01', status: 'confirmed' }, crossed: false, deductionTrade: null, deductionAllocation: [], deductionMode: null, deductionNeeded: false, deductionShort: false, payable: { vatBefore: '0', vatCut: '0', vat: '0', pitBefore: '0', pitCut: '0', pit: '0' }, pitCut: null },
   withheld: { total: '4200', settlements: [{ id: '00000000-0000-4000-8000-0000000000a1', platform: 'shopee', periodStart: '2026-10-01', periodEnd: '2026-10-15', taxWithheld: '4200' }] },
   exempt: '0',
   due: '19800',
@@ -302,16 +302,36 @@ describe('the yearly threshold on the 01/CNKD screen (#3710 slice 3)', () => {
     expect(payableHtml).not.toContain('data-testid="household-cnkd-exempt"');
   });
 
-  it('asks for the deduction trade and, from the second quarter, the revenue before the quarter by trade', () => {
+  it('shows per-trade deduction allocation with optimal default pre-selected, Ly note, and revenue before the quarter (#6783)', () => {
     const html = page('owner', {
       profile: percentage(['goods', 'services']),
-      cnkd: cnkd({ yearToDate: { ...base, revenueToDate: '1200000000', revenueBefore: '1100000000', crossed: true, deductionNeeded: true, deductionShort: false, payable: null } }),
+      cnkd: cnkd({
+        yearToDate: {
+          ...base,
+          revenueToDate: '1300000000',
+          revenueBefore: '1100000000',
+          crossed: true,
+          deductionTrade: null,
+          deductionAllocation: [
+            { trade: 'services', amount: '700000000' },
+            { trade: 'goods', amount: '300000000' },
+          ],
+          deductionMode: 'default',
+          deductionNeeded: false,
+          deductionShort: false,
+          payable: { vatBefore: '41000000', vatCut: '0', vat: '41000000', pitBefore: '1500000', pitCut: '450000', pit: '1050000' },
+        },
+      }),
     });
     expect(html).toContain('data-testid="household-cnkd-ytd-deduction"');
-    expect(html).toContain('value="services"');
+    expect(html).toContain('data-testid="household-cnkd-ytd-deduction-input-services"');
+    expect(html).toContain('data-testid="household-cnkd-ytd-deduction-input-goods"');
+    expect(html).toContain('data-testid="household-cnkd-ytd-deduction-summary"');
+    expect(html).toContain('data-testid="household-cnkd-ytd-ly-note"');
     expect(html).toContain('data-testid="household-cnkd-split-before"');
+    expect(text(html)).toContain('Optimal default');
     expect(text(html)).toContain('had ₫1,100,000,000 of revenue');
-    expect(html).not.toContain('household-cnkd-ytd-pit"');
+    expect(html).toContain('household-cnkd-ytd-pit"');
   });
 
   it('shows "Not worked out yet" and not a zero when the amount due is not known', () => {

@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // The period-end offset of the input VAT against the output VAT on PostgreSQL 17 (#6766 step 2): Dr 3331 / Cr 133 for the smaller of the two balances at the period's last day, asked for through the journal
 // voucher proposal with {vatOffset: {period}}. A month or a quarter; refused before the period ends, before its return is filed (and after the mark is withdrawn), and when a side has nothing; 33312 and entries
-// after the period are left out; one standing or pending offset per entity and period, allowed again after a reversal; a balance that moved since the request, or a hand-made voucher carrying the key, is refused
-// at approval; another org cannot ask. Nothing posts until a person approves.
+// after the period are left out; one standing or pending offset per entity and period, allowed again after a reversal dated on or before the period end (a later-dated reversal is refused for good); a balance that moved since the request is refused at approval, and a
+// hand-made voucher carrying the tag is refused when asked for; sub-accounts are read with their parents; another org cannot ask. Nothing posts until a person approves.
 // Set LUDY_TEST_ADMIN_URL (or CROVE_TEST_ADMIN_URL) to a superuser URL; each run makes its own database.
 import { randomUUID } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
@@ -33,7 +33,18 @@ suite('period-end VAT offset (#6766)', () => {
   let member = '';
   let otherOwner = '';
   let entityA = '';
-  const entities: Record<'zero' | 'inputOnly' | 'stale' | 'handMade' | 'quarter' | 'withdrawn' | 'order', string> = { zero: '', inputOnly: '', stale: '', handMade: '', quarter: '', withdrawn: '', order: '' };
+  const entities: Record<'zero' | 'inputOnly' | 'stale' | 'handMade' | 'quarter' | 'withdrawn' | 'order' | 'laterReversal' | 'earlier' | 'sub', string> = {
+    zero: '',
+    inputOnly: '',
+    stale: '',
+    handMade: '',
+    quarter: '',
+    withdrawn: '',
+    order: '',
+    laterReversal: '',
+    earlier: '',
+    sub: '',
+  };
   const asUser = (userId: string) => ({ type: 'user' as const, userId, aal: 'aal1' as const });
   const asMfa = (userId: string) => ({ type: 'user' as const, userId, aal: 'aal2' as const, sessionId: randomUUID(), mfaAt: Math.floor(Date.now() / 1000) });
 
@@ -89,10 +100,10 @@ suite('period-end VAT offset (#6766)', () => {
     );
   }
 
-  const markFiled = (entity: string, period: string, done = true) =>
+  const markFiled = (entity: string, period: string, done = true, carriedOut = '0') =>
     rt.execute(
       'finance.vat.return_mark',
-      { period, done, ...(done ? { figures: { carriedIn: '0', deductible: '0', carriedOut: '0' } } : {}), legalEntityId: entity },
+      { period, done, ...(done ? { figures: { carriedIn: '0', deductible: '0', carriedOut } } : {}), legalEntityId: entity },
       { actor: asUser(owner), orgId, idempotencyKey: randomUUID() },
     );
 
@@ -101,6 +112,13 @@ suite('period-end VAT offset (#6766)', () => {
       'kernel.proposal.request',
       { command: VOUCHER, input: { vatOffset: { period, legalEntityId: entity } } },
       { actor: asUser(actor), orgId: org, idempotencyKey: randomUUID() },
+    );
+
+  const offsetCheck = (entity: string, period: string) =>
+    rt.query<{ period: string; filed: boolean; offset: string; inputAfter: string; carriedOut: string | null; differs: boolean }>(
+      'finance.vat.offset_check',
+      { period, legalEntityId: entity },
+      { actor: asUser(member), orgId },
     );
 
   const netDebit = async (entity: string, account: string) =>
@@ -159,6 +177,9 @@ suite('period-end VAT offset (#6766)', () => {
     entities.quarter = await makeBranch('Chi nhánh khai theo quý');
     entities.withdrawn = await makeBranch('Chi nhánh rút đánh dấu');
     entities.order = await makeBranch('Chi nhánh bù trừ sai thứ tự');
+    entities.laterReversal = await makeBranch('Chi nhánh đảo bút toán muộn');
+    entities.earlier = await makeBranch('Chi nhánh đảo bút toán kỳ trước');
+    entities.sub = await makeBranch('Chi nhánh tài khoản con');
   }, 120_000);
 
   afterAll(async () => {
@@ -182,6 +203,8 @@ suite('period-end VAT offset (#6766)', () => {
     await expect(askOffset(entityA, '2099-03')).rejects.toMatchObject({ code: 'VAT_OFFSET_PERIOD_OPEN' });
     await markFiled(entityA, '2025-09');
 
+    // 133 would hold 150000 after the offset, the return carries out 0: a warning, whatever the proposal says.
+    expect(await offsetCheck(entityA, '2025-09')).toEqual({ period: '2025-09', filed: true, offset: '550000', inputAfter: '150000', carriedOut: '0', differs: true });
     const { proposalId } = await askOffset(entityA, '2025-09');
     const d = await detail(proposalId);
     expect(d.journalVoucher.date).toBe('2025-09-30');
@@ -205,6 +228,8 @@ suite('period-end VAT offset (#6766)', () => {
     expect(await netDebit(entityA, '1331')).toBe(111111);
     expect(await netDebit(entityA, '1332')).toBe(150000);
     expect(await netDebit(entityA, '33312')).toBe(-999999);
+    // Once posted, the balances already hold the offset: nothing more to offset, and 133 holds the same 150000.
+    expect(await offsetCheck(entityA, '2025-09')).toMatchObject({ offset: '0', inputAfter: '150000', differs: true });
     await expect(askOffset(entityA, '2025-09')).rejects.toMatchObject({ code: 'VAT_OFFSET_EXISTS' });
 
     // Reversed, the offset can be asked for again, and it is the same voucher.
@@ -221,6 +246,8 @@ suite('period-end VAT offset (#6766)', () => {
   it('offers nothing when a side has no balance, and nothing after the filed mark is withdrawn', async () => {
     await markFiled(entities.zero, '2025-09');
     await expect(askOffset(entities.zero, '2025-09')).rejects.toMatchObject({ code: 'VAT_OFFSET_ZERO' });
+    // 133 holds 0 and the return carries out 0: the two agree.
+    expect(await offsetCheck(entities.zero, '2025-09')).toEqual({ period: '2025-09', filed: true, offset: '0', inputAfter: '0', carriedOut: '0', differs: false });
 
     await vatEntry(entities.inputOnly, '2025-09-05', '1331', 'debit', 100000);
     await markFiled(entities.inputOnly, '2025-09');
@@ -231,9 +258,10 @@ suite('period-end VAT offset (#6766)', () => {
     await markFiled(entities.withdrawn, '2025-09');
     await markFiled(entities.withdrawn, '2025-09', false);
     await expect(askOffset(entities.withdrawn, '2025-09')).rejects.toMatchObject({ code: 'VAT_OFFSET_NOT_FILED' });
+    expect(await offsetCheck(entities.withdrawn, '2025-09')).toMatchObject({ filed: false, carriedOut: null, differs: false });
   });
 
-  it('refuses at approval a balance that moved since the request, and a hand-made voucher that carries the key', async () => {
+  it('refuses at approval a balance that moved since the request, and refuses a hand-made voucher that carries the key when it is asked for', async () => {
     await vatEntry(entities.stale, '2025-09-05', '1331', 'debit', 300000);
     await vatEntry(entities.stale, '2025-09-10', '3331', 'credit', 500000);
     await markFiled(entities.stale, '2025-09');
@@ -246,7 +274,9 @@ suite('period-end VAT offset (#6766)', () => {
     await vatEntry(entities.handMade, '2025-09-05', '1331', 'debit', 300000);
     await vatEntry(entities.handMade, '2025-09-10', '3331', 'credit', 500000);
     await markFiled(entities.handMade, '2025-09');
-    const typed = await rt.execute<{ proposalId: string }>(
+    // The tag is the proposal's own: a voucher typed with it is refused when it is asked for, so it cannot wait in the Inbox and block the real request.
+    await expect(
+      rt.execute(
       'kernel.proposal.request',
       {
         command: VOUCHER,
@@ -261,8 +291,10 @@ suite('period-end VAT offset (#6766)', () => {
         },
       },
       { actor: asUser(member), orgId, idempotencyKey: randomUUID() },
-    );
-    await expect(approve(typed.proposalId)).rejects.toMatchObject({ code: 'VAT_OFFSET_STALE' });
+      ),
+    ).rejects.toMatchObject({ code: 'VAT_OFFSET_KEY_RESERVED' });
+    // The real request still goes through: nothing waits on the typed one.
+    expect((await detail((await askOffset(entities.handMade, '2025-09')).proposalId)).journalVoucher.total).toBe('300000');
   });
 
   it('refuses to offset an earlier period while the offset of a later one stands, because balances are cumulative', async () => {
@@ -290,6 +322,67 @@ suite('period-end VAT offset (#6766)', () => {
     await approve(august.proposalId);
     const again = await askOffset(entities.order, '2025-09');
     expect((await detail(again.proposalId)).journalVoucher.total).toBe('50000');
+  });
+
+  it('refuses to offer the offset again when it was reversed by an entry dated after the period end', async () => {
+    await vatEntry(entities.laterReversal, '2025-09-05', '1331', 'debit', 100000);
+    await vatEntry(entities.laterReversal, '2025-09-10', '3331', 'credit', 100000);
+    await markFiled(entities.laterReversal, '2025-09');
+    const first = await askOffset(entities.laterReversal, '2025-09');
+    const posted = await approve(first.proposalId);
+    const revReq = await rt.execute<{ proposalId: string }>(
+      'kernel.proposal.request',
+      { command: REVERSE, input: { entryId: posted.journalEntryId, reason: 'Đảo bút toán bù trừ vào tháng sau', entryDate: '2025-10-15' } },
+      { actor: asUser(member), orgId, idempotencyKey: randomUUID() },
+    );
+    await approve(revReq.proposalId);
+    // The reversal is dated in October: the books at 30 September still hold the offset, and a second one would sit beside it in every dated report until 15 October. Refused for good, with the way out in the message.
+    await expect(askOffset(entities.laterReversal, '2025-09')).rejects.toMatchObject({ code: 'VAT_OFFSET_REVERSAL_LATE' });
+  });
+
+  it("does not let a late reversal of an earlier period's offset change the balances of a later period", async () => {
+    await vatEntry(entities.earlier, '2025-08-05', '1331', 'debit', 100000);
+    await vatEntry(entities.earlier, '2025-08-10', '3331', 'credit', 100000);
+    await vatEntry(entities.earlier, '2025-09-05', '1331', 'debit', 40000);
+    await vatEntry(entities.earlier, '2025-09-10', '3331', 'credit', 30000);
+    await markFiled(entities.earlier, '2025-08');
+    await markFiled(entities.earlier, '2025-09');
+    const august = await askOffset(entities.earlier, '2025-08');
+    const posted = await approve(august.proposalId);
+    const revReq = await rt.execute<{ proposalId: string }>(
+      'kernel.proposal.request',
+      { command: REVERSE, input: { entryId: posted.journalEntryId, reason: 'Đảo bút toán bù trừ tháng 8 vào tháng 10', entryDate: '2025-10-15' } },
+      { actor: asUser(member), orgId, idempotencyKey: randomUUID() },
+    );
+    await approve(revReq.proposalId);
+    // The August offset stands in the books until 15 October: September's balances still hold it, so September offsets only its own 30000, not August's 100000 as well.
+    const september = await askOffset(entities.earlier, '2025-09');
+    expect((await detail(september.proposalId)).journalVoucher.total).toBe('30000');
+  });
+
+  it("reads an organisation's sub-accounts of 133 and 3331 with their parents and takes from them in code order", async () => {
+    for (const [parentCode, code, name] of [
+      ['1331', '1331.HN', 'Thuế GTGT đầu vào Hà Nội'],
+      ['3331', '3331.HN', 'Thuế GTGT đầu ra Hà Nội'],
+    ] as const) {
+      await rt.execute('finance.account.create', { parentCode, code, name }, { actor: asUser(owner), orgId, idempotencyKey: randomUUID() });
+    }
+    await vatEntry(entities.sub, '2025-09-05', '1331', 'debit', 30000);
+    await postSeedEntry(entities.sub, '2025-09-06', [['1331.HN', 70000, 0], ['331', 0, 70000]]);
+    await postSeedEntry(entities.sub, '2025-09-10', [['131', 90000, 0], ['3331.HN', 0, 90000]]);
+    await markFiled(entities.sub, '2025-09');
+    const { proposalId } = await askOffset(entities.sub, '2025-09');
+    const d = await detail(proposalId);
+    expect(d.journalVoucher.total).toBe('90000');
+    expect(d.journalVoucher.lines).toEqual([
+      { account: '3331.HN', party: null, debit: '90000', credit: '0' },
+      { account: '1331', party: null, debit: '0', credit: '30000' },
+      { account: '1331.HN', party: null, debit: '0', credit: '60000' },
+    ]);
+    await approve(proposalId);
+    expect(await netDebit(entities.sub, '3331.HN')).toBe(0);
+    expect(await netDebit(entities.sub, '1331')).toBe(0);
+    expect(await netDebit(entities.sub, '1331.HN')).toBe(10000);
   });
 
   it('offsets a filed quarter at the quarter end, and another org cannot ask', async () => {
