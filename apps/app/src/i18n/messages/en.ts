@@ -17251,6 +17251,10 @@ export const en = {
     oauthProviderFallback: 'your sign-in provider',
     oauthSignInIntro: 'Two-factor verification is completed on {provider}. Continue to {provider} to finish signing in.',
     oauthSignInButton: 'Verify with {provider}',
+    oauthRedirecting: 'Redirecting to {provider} for two-factor verification...',
+    oauthIncompleteLoop:
+      '{provider} returned a session without completing two-factor authentication. Try verifying again, or sign out and sign in again.',
+    oauthRetryButton: 'Try verifying again with {provider}',
     oauthManagedIntro: 'Two-factor authentication for this account is managed directly in your account settings on {provider}.',
     oauthRedirectFailed: 'Could not open the verification page. Please try again.',
     stepUp: {
