@@ -167,7 +167,7 @@ test('Stage 13A (#6740) 3-step SME appraisal flow completes end-to-end with AI o
     });
     expect(fallbackDraftRes.status).toBe(200);
     const fallbackDraft = (fallbackDraftRes.json as { json?: { status?: string; managerSummary?: string } })?.json;
-    expect(fallbackDraft?.status).toBe('deterministic_fallback');
+    expect(fallbackDraft?.status).toBe('off');
     expect(fallbackDraft?.managerSummary ?? '').toContain('E1');
 
     await page.locator(`#mgr-band-${participantId}`).selectOption('exceeds');

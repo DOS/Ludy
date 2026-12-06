@@ -262,13 +262,13 @@ suite('HR Stage 13A Performance Appraisal Cycle & Ly Review Draft (#6740 S13-1)'
       departmentId: dept.departmentId,
       activate: true,
     });
-    const krRes = await o.exec<HrOkrKeyResultMutationResult>(o.owner, 'hr.okr.key_result.add', {
+    const krRes = await o.exec<HrOkrKeyResultMutationResult>(o.owner, 'hr.okr.kr.add', {
       objectiveId: objRes.objectiveId,
       title: 'Toi uu 10 truy van cham',
-      metricType: 'numeric',
+      metricType: 'number',
       targetValue: '10',
     });
-    await o.exec(o.owner, 'hr.okr.key_result.checkin', {
+    await o.exec(o.owner, 'hr.okr.kr.checkin', {
       keyResultId: krRes.keyResultId,
       currentValue: '9',
       note: 'Da toi uu 9/10 truy van',

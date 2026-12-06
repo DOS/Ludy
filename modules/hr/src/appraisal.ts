@@ -331,7 +331,7 @@ async function loadRawParticipantRows(
     .innerJoin('ludy_hr.review_cycle as c', (j) =>
       j.onRef('c.org_id', '=', 'rp.org_id').onRef('c.id', '=', 'rp.cycle_id'),
     )
-    .innerJoin('ludy_hr.payroll_employee as e', (j) =>
+    .leftJoin('ludy_hr.payroll_employee as e', (j) =>
       j.onRef('e.org_id', '=', 'rp.org_id').onRef('e.id', '=', 'rp.employee_id'),
     )
     .leftJoin('ludy_hr.department as d', (j) =>
@@ -386,11 +386,28 @@ async function loadRawParticipantRows(
     query = query.where('rp.step_status', '=', filters.stepStatus);
   }
 
-  return (await query
-    .orderBy('c.starts_on', 'desc')
-    .orderBy('e.display_name', 'asc')
-    .limit(filters.limit)
-    .execute()) as RawParticipantRow[];
+  const [rawRows, visibleRes] = await Promise.all([
+    query
+      .orderBy('c.starts_on', 'desc')
+      .orderBy('e.display_name', 'asc')
+      .limit(filters.limit)
+      .execute(),
+    sql<{ id: string; display_name: string; job_title: string | null }>`
+      SELECT id, display_name, job_title
+        FROM ludy_hr.okr_visible_employees(${orgId}::uuid)
+    `.execute(trx),
+  ]);
+
+  const visibleById = new Map(visibleRes.rows.map((v) => [v.id, v]));
+  return rawRows.map((r) => {
+    const visible = visibleById.get(r.employee_id);
+    return {
+      ...r,
+      employee_name: r.employee_name ?? visible?.display_name ?? 'Nhân viên',
+      employee_user_id: r.employee_user_id ?? null,
+      job_title: r.job_title ?? visible?.job_title ?? null,
+    } as RawParticipantRow;
+  });
 }
 
 async function hydrateEvidenceMap(
@@ -507,24 +524,36 @@ async function hydrateEvidenceMap(
     const entries = [...taskLookups.entries()].slice(0, 30);
     await Promise.all(
       entries.map(async ([key, arg]) => {
-        const res = await ctx.query<ProjectMemberCompletedTasksResult>('projects.member_completed_tasks', {
-          userId: arg.userId,
-          from: arg.from,
-          to: arg.to,
-          limit: 25,
-        });
-        if (res.status === 'ok') {
-          tasksByKey.set(key, {
-            projectsAvailable: true,
-            completedTasksCount: res.value.totalCount,
-            completedTasks: res.value.tasks,
+        try {
+          const res = await ctx.query<ProjectMemberCompletedTasksResult>('projects.member_completed_tasks', {
+            userId: arg.userId,
+            from: arg.from,
+            to: arg.to,
+            limit: 25,
           });
-        } else {
-          tasksByKey.set(key, {
-            projectsAvailable: false,
-            completedTasksCount: 0,
-            completedTasks: [],
-          });
+          if (res.status === 'ok') {
+            tasksByKey.set(key, {
+              projectsAvailable: true,
+              completedTasksCount: res.value.totalCount,
+              completedTasks: res.value.tasks,
+            });
+          } else {
+            tasksByKey.set(key, {
+              projectsAvailable: false,
+              completedTasksCount: 0,
+              completedTasks: [],
+            });
+          }
+        } catch (err: unknown) {
+          if (err instanceof DomainError && (err.code === 'MODULE_OFF' || err.code === 'FORBIDDEN')) {
+            tasksByKey.set(key, {
+              projectsAvailable: false,
+              completedTasksCount: 0,
+              completedTasks: [],
+            });
+          } else {
+            throw err;
+          }
         }
       }),
     );
@@ -949,6 +978,7 @@ export const appraisalList = defineQuery({
     ]);
 
     const role = memberRow.role as 'owner' | 'admin' | 'member';
+    const isAdmin = role === 'owner' || role === 'admin';
     let scopedRows = rows;
     if (parsed.scope === 'self') {
       scopedRows = selfEmp ? rows.filter((r) => r.employee_id === selfEmp.id) : [];
@@ -957,7 +987,7 @@ export const appraisalList = defineQuery({
     }
 
     const participants = await hydrateParticipantViews(ctx, scopedRows, {
-      includeTasks: scopedRows.length <= 30,
+      includeTasks: isAdmin && scopedRows.length <= 30,
     });
     return {
       callerRole: role,
@@ -1028,11 +1058,20 @@ export const appraisalSelfSubmit = defineCommand({
       selfSummary: auditValue(REVIEW_PARTICIPANT_TABLE, 'self_summary', parsed.selfSummary),
     });
 
-    const refreshed = await loadRawParticipantRows(ctx.trx, ctx.orgId, {
-      participantId: existing.id,
-      limit: 1,
-    });
-    const [view] = await hydrateParticipantViews(ctx, refreshed, { includeTasks: true });
+    const [memberRow, refreshed] = await Promise.all([
+      ctx.trx
+        .selectFrom('ludy_kernel.tenant_member')
+        .select('role')
+        .where('org_id', '=', ctx.orgId)
+        .where('user_id', '=', callerUserId)
+        .executeTakeFirstOrThrow(),
+      loadRawParticipantRows(ctx.trx, ctx.orgId, {
+        participantId: existing.id,
+        limit: 1,
+      }),
+    ]);
+    const isAdmin = memberRow.role === 'owner' || memberRow.role === 'admin';
+    const [view] = await hydrateParticipantViews(ctx, refreshed, { includeTasks: isAdmin });
     return view!;
   },
 });
@@ -1066,7 +1105,7 @@ export const appraisalManagerSubmit = defineCommand({
     const existing = existingList[0];
     if (!existing) throw participantNotFound();
 
-    await assertManagerOrAdminForParticipant(ctx, existing);
+    const { role } = await assertManagerOrAdminForParticipant(ctx, existing);
 
     if (existing.cycle_status !== 'open') throw cycleNotOpenErr();
     if (existing.erased_at !== null || existing.step_status === 'finalized') {
@@ -1138,7 +1177,8 @@ export const appraisalManagerSubmit = defineCommand({
       participantId: existing.id,
       limit: 1,
     });
-    const [view] = await hydrateParticipantViews(ctx, refreshed, { includeTasks: true });
+    const isAdmin = role === 'owner' || role === 'admin';
+    const [view] = await hydrateParticipantViews(ctx, refreshed, { includeTasks: isAdmin });
     return view!;
   },
 });
@@ -1242,10 +1282,11 @@ export const appraisalReviewDraftSource = defineQuery({
     const existing = existingList[0];
     if (!existing) throw participantNotFound();
 
-    await assertManagerOrAdminForParticipant(ctx, existing);
+    const { role } = await assertManagerOrAdminForParticipant(ctx, existing);
+    const isAdmin = role === 'owner' || role === 'admin';
 
     const [evidenceMap, { rows: aiRows }] = await Promise.all([
-      hydrateEvidenceMap(ctx, [existing], { includeTasks: true }),
+      hydrateEvidenceMap(ctx, [existing], { includeTasks: isAdmin }),
       sql<{ ai_stopped: boolean; budget_spent: boolean }>`
         SELECT
           (
