@@ -909,6 +909,18 @@ export const en = {
     overdue: '{amount} of sales invoices are already past their due date. They are not counted here.',
     unlinked: '{amount} of what customers owe belongs to no sales invoice and is not counted here.',
     taxMarkers: 'Tax due dates in the next 30 days (no amount is counted):',
+    taxEstimates: {
+      title: 'Tax estimates from the books',
+      badge: 'estimated from books',
+      toggleOn: 'Tax estimates included in forecast',
+      toggleOff: 'Tax estimates hidden from forecast',
+      toggleHint: 'Switch derived VAT payable and provisional CIT estimates on or off.',
+      vatPayable: 'VAT payable for {period}',
+      citProvisional: 'Provisional CIT for {period}',
+      dueDate: 'Due {date}',
+      lyNote: '{finance} note: Upcoming VAT and provisional CIT estimates from the books are placed on their statutory due dates so you can see the outflow early. They are read-only estimates, kept separate from items you entered.',
+      hiddenNote: 'Derived tax estimates from the books are turned off; the forecast counts only book balances and items you entered.',
+    },
     truncated: 'The books hold more customers or invoices than one forecast reads, so these figures are partial.',
     notIncluded: {
       line: 'Not in these figures: {items}.',

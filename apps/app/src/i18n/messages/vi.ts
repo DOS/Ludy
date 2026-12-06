@@ -911,6 +911,18 @@ export const vi = {
     overdue: '{amount} hóa đơn bán đã quá hạn thanh toán. Khoản này không được tính ở đây.',
     unlinked: '{amount} khách hàng còn nợ không gắn với hóa đơn bán nào và không được tính ở đây.',
     taxMarkers: 'Ngày đến hạn thuế trong 30 ngày tới (không tính số tiền):',
+    taxEstimates: {
+      title: 'Khoản thuế ước tính từ sổ',
+      badge: 'ước tính từ sổ',
+      toggleOn: 'Đang tính thuế ước tính vào dự báo',
+      toggleOff: 'Đang ẩn thuế ước tính khỏi dự báo',
+      toggleHint: 'Bật hoặc tắt khoản thuế GTGT và TNDN tạm nộp ước tính từ sổ sách.',
+      vatPayable: 'Thuế GTGT phải nộp kỳ {period}',
+      citProvisional: 'Thuế TNDN tạm nộp kỳ {period}',
+      dueDate: 'Hạn nộp {date}',
+      lyNote: '{finance} lưu ý: Dự báo đang tính các khoản thuế ước tính từ sổ vào đúng hạn nộp để bạn sớm thấy áp lực dòng tiền. Đây là ước tính, tách riêng với khoản bạn tự nhập.',
+      hiddenNote: 'Đã tắt các khoản thuế ước tính từ sổ; dự báo hiện chỉ tính số dư sổ sách và các khoản bạn nhập.',
+    },
     truncated: 'Sổ có nhiều khách hàng hoặc hóa đơn hơn mức một lần dự báo đọc, nên các con số này chưa đầy đủ.',
     notIncluded: {
       line: 'Chưa có trong các con số này: {items}.',
