@@ -17,6 +17,8 @@ const ENGAGE: Record<string, string> = {
   ludy_deal: 'crm.mcp.deal',
   ludy_quotes_list: 'crm.mcp.quotes',
   ludy_quote: 'crm.mcp.quote',
+  ludy_sales_orders_list: 'crm.mcp.sales_orders',
+  ludy_sales_order: 'crm.mcp.sales_order',
   ludy_conversations_list: 'kernel.mcp.conversations',
   ludy_conversation: 'kernel.mcp.conversation',
   ludy_social_metrics_summary: 'social.mcp.metrics_summary',
@@ -25,6 +27,7 @@ const ENGAGE: Record<string, string> = {
   ludy_ads_flags: 'ads.mcp.flags',
   ludy_ads_today: 'ads.mcp.today',
   ludy_ads_launches: 'ads.mcp.launches',
+  ludy_ads_drafts_list: 'ads.mcp.drafts',
   ludy_bookings_list: 'crm.mcp.bookings',
   ludy_booking_slots: 'crm.mcp.booking_slots',
   ludy_projects_roadmap_ideas: 'projects.mcp.roadmap_ideas',
@@ -33,7 +36,7 @@ const ENGAGE: Record<string, string> = {
 };
 // What a member-bound grant is offered of them: the records every role reads in the app (the database narrows the conversations to the member's rights). The results of Social and Ads and the guests' bookings
 // are a company grant's alone.
-const MEMBER_OFFERED = ['ludy_conversation', 'ludy_conversations_list', 'ludy_deal', 'ludy_deals_list', 'ludy_quote', 'ludy_quotes_list'];
+const MEMBER_OFFERED = ['ludy_conversation', 'ludy_conversations_list', 'ludy_deal', 'ludy_deals_list', 'ludy_quote', 'ludy_quotes_list', 'ludy_sales_order', 'ludy_sales_orders_list'];
 
 describe('the Engage reads in the tool list (#3860)', () => {
   it('offers a company grant every one of them, and a member-bound grant only the records every role reads', () => {
@@ -63,6 +66,8 @@ describe('the Engage reads in the tool list (#3860)', () => {
     }
     const module = (name: string) => listed(company).find((t) => t.name === name)?.module;
     expect(module('ludy_deals_list')).toBe('crm');
+    expect(module('ludy_sales_orders_list')).toBe('crm');
+    expect(module('ludy_sales_order')).toBe('crm');
     expect(module('ludy_bookings_list')).toBe('crm');
     expect(module('ludy_booking_slots')).toBe('crm');
     expect(module('ludy_ads_spend')).toBe('ads');
@@ -76,6 +81,7 @@ describe('the Engage reads in the tool list (#3860)', () => {
     const over: Array<[string, Record<string, unknown>]> = [
       ['ludy_deals_list', { limit: 51 }],
       ['ludy_quotes_list', { limit: 51 }],
+      ['ludy_sales_orders_list', { limit: 51 }],
       ['ludy_bookings_list', { limit: 51 }],
       // More than five windows, a window that ends before it starts and an impossible day are refused as input.
       ['ludy_booking_slots', { windows: Array.from({ length: 6 }, () => ({ date: '2026-12-07', from: 540, to: 600 })) }],
@@ -89,16 +95,21 @@ describe('the Engage reads in the tool list (#3860)', () => {
       // An impossible day, and a message number past what the database holds, are refused as input, not left to fail in the query.
       ['ludy_ads_spend', { from: '2026-02-30' }],
       ['ludy_ads_spend', { to: '2026-13-01' }],
+      ['ludy_ads_drafts_list', { limit: 0 }],
+      ['ludy_ads_drafts_list', { limit: 51 }],
+      ['ludy_ads_drafts_list', { status: 'discarded' }],
       ['ludy_conversation', { conversationId: '00000000-0000-4000-8000-000000000001', beforeSeq: 2_147_483_648 }],
     ];
     for (const [name, input] of over) expect(args(name).safeParse(input).success, `${name} ${JSON.stringify(input)}`).toBe(false);
     const defaults: Array<[string, Record<string, unknown>, Record<string, unknown>]> = [
       ['ludy_deals_list', {}, { limit: 25 }],
       ['ludy_quotes_list', {}, { limit: 25 }],
+      ['ludy_sales_orders_list', {}, { limit: 20 }],
       ['ludy_bookings_list', {}, { limit: 25, period: 'upcoming' }],
       ['ludy_conversations_list', {}, { limit: 15 }],
       ['ludy_conversation', { conversationId: '00000000-0000-4000-8000-000000000001' }, { limit: 30 }],
       ['ludy_social_metrics_summary', {}, { limit: 25, days: 30 }],
+      ['ludy_ads_drafts_list', {}, { limit: 20 }],
     ];
     for (const [name, input, expected] of defaults) expect(args(name).safeParse(input).data, name).toMatchObject(expected);
   });
@@ -109,6 +120,8 @@ describe('the Engage reads in the tool list (#3860)', () => {
     expect(rows('ludy_deals_list', { deals: some(7), next: null })).toBe(7);
     expect(rows('ludy_quotes_list', { quotes: some(3), next: null })).toBe(3);
     expect(rows('ludy_quote', { lines: some(4) })).toBe(5);
+    expect(rows('ludy_sales_orders_list', { orders: some(4), next: null })).toBe(4);
+    expect(rows('ludy_sales_order', { lines: some(3) })).toBe(4);
     expect(rows('ludy_deal', {})).toBe(1);
     expect(rows('ludy_bookings_list', { bookings: some(2), truncated: false })).toBe(2);
     expect(rows('ludy_booking_slots', { eventTypes: some(3), truncated: false })).toBe(3);
@@ -119,6 +132,7 @@ describe('the Engage reads in the tool list (#3860)', () => {
     expect(rows('ludy_ads_flags', { flags: some(4), truncated: false })).toBe(4);
     expect(rows('ludy_ads_today', { items: some(2) })).toBe(2);
     expect(rows('ludy_ads_launches', { launches: some(3), truncated: false })).toBe(3);
+    expect(rows('ludy_ads_drafts_list', { drafts: some(4), truncated: false })).toBe(4);
     // The accounts listed, and for a chosen account its total, months, campaigns and days.
     expect(rows('ludy_ads_spend', { accounts: some(2), accountsTruncated: false, summary: null })).toBe(2);
     expect(rows('ludy_ads_spend', { accounts: some(2), accountsTruncated: false, summary: { months: some(1), campaigns: some(3), days: some(30) } })).toBe(2 + 1 + 1 + 3 + 30);

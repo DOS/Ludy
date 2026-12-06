@@ -40,7 +40,16 @@ vi.mock('@tanstack/react-router', async (importOriginal) => {
 vi.mock('../src/lib/api.ts', async () => {
   const { QueryClient: QC } = await import('@tanstack/react-query');
   return {
-    orpc: {},
+    orpc: {
+      ai: {
+        meter: {
+          queryOptions: (options?: { input?: unknown }) => ({
+            queryKey: ['ai', 'meter', options?.input],
+            queryFn: async () => undefined,
+          }),
+        },
+      },
+    },
     queryClient: new QC(),
     client: {},
     getCurrentOrg: () => 'acme',
@@ -644,21 +653,23 @@ describe('eSign templates UI components (#3526)', () => {
       expect(createBusy).toContain('aria-busy="true"');
 
       const instBusy = renderToStaticMarkup(
-        <IntlProvider locale={locale} timeZone="Asia/Ho_Chi_Minh" messages={catalog(locale)}>
-          <InstantiateTemplateForm
-            roles={detail.roles}
-            title="Hop dong moi"
-            recipients={{}}
-            autoSend={false}
-            autoSendAllowed={true}
-            error={null}
-            pending={true}
-            onChangeTitle={() => {}}
-            onChangeRecipient={() => {}}
-            onChangeAutoSend={() => {}}
-            onSubmit={() => {}}
-          />
-        </IntlProvider>,
+        <QueryClientProvider client={new QueryClient()}>
+          <IntlProvider locale={locale} timeZone="Asia/Ho_Chi_Minh" messages={catalog(locale)}>
+            <InstantiateTemplateForm
+              roles={detail.roles}
+              title="Hop dong moi"
+              recipients={{}}
+              autoSend={false}
+              autoSendAllowed={true}
+              error={null}
+              pending={true}
+              onChangeTitle={() => {}}
+              onChangeRecipient={() => {}}
+              onChangeAutoSend={() => {}}
+              onSubmit={() => {}}
+            />
+          </IntlProvider>
+        </QueryClientProvider>,
       );
       assertPairedLabels(instBusy);
       expect(instBusy).toContain(expectedInst);
@@ -686,38 +697,40 @@ describe('eSign templates UI components (#3526)', () => {
       expect(rotateBusy).toMatch(/<button[^>]*max-sm:min-h-11[^>]*>/);
 
       const instMerge = renderToStaticMarkup(
-        <IntlProvider locale={locale} timeZone="Asia/Ho_Chi_Minh" messages={catalog(locale)}>
-          <InstantiateTemplateForm
-            roles={detail.roles}
-            title="Hop dong co bien"
-            recipients={{}}
-            mergeVariables={['company_name', 'tax_code']}
-            mergeValues={{ company_name: 'Cong ty ABC', tax_code: '' }}
-            crmEnabled={true}
-            crmContacts={[{ id: '01900000-0000-7000-8000-0000000000c1', name: 'Cong ty ABC', kind: 'company', taxCode: '0101234567' }]}
-            crmSalesOrders={[{ id: '01900000-0000-7000-8000-0000000000c2', number: 'SO-001', buyerName: 'Cong ty ABC', total: '15000000' }]}
-            selectedContactId="01900000-0000-7000-8000-0000000000c1"
-            selectedSalesOrderId=""
-            prefillNotes=""
-            prefillAiSuggested={true}
-            prefillSummary={null}
-            prefillWarning={null}
-            prefillPending={false}
-            autoSend={false}
-            autoSendAllowed={false}
-            error={null}
-            pending={false}
-            onChangeTitle={() => {}}
-            onChangeRecipient={() => {}}
-            onChangeMergeValue={() => {}}
-            onChangeSelectedContactId={() => {}}
-            onChangeSelectedSalesOrderId={() => {}}
-            onChangePrefillNotes={() => {}}
-            onRunPrefill={() => {}}
-            onChangeAutoSend={() => {}}
-            onSubmit={() => {}}
-          />
-        </IntlProvider>,
+        <QueryClientProvider client={new QueryClient()}>
+          <IntlProvider locale={locale} timeZone="Asia/Ho_Chi_Minh" messages={catalog(locale)}>
+            <InstantiateTemplateForm
+              roles={detail.roles}
+              title="Hop dong co bien"
+              recipients={{}}
+              mergeVariables={['company_name', 'tax_code']}
+              mergeValues={{ company_name: 'Cong ty ABC', tax_code: '' }}
+              crmEnabled={true}
+              crmContacts={[{ id: '01900000-0000-7000-8000-0000000000c1', name: 'Cong ty ABC', kind: 'company', taxCode: '0101234567' }]}
+              crmSalesOrders={[{ id: '01900000-0000-7000-8000-0000000000c2', number: 'SO-001', buyerName: 'Cong ty ABC', total: '15000000' }]}
+              selectedContactId="01900000-0000-7000-8000-0000000000c1"
+              selectedSalesOrderId=""
+              prefillNotes=""
+              prefillAiSuggested={true}
+              prefillSummary={null}
+              prefillWarning={null}
+              prefillPending={false}
+              autoSend={false}
+              autoSendAllowed={false}
+              error={null}
+              pending={false}
+              onChangeTitle={() => {}}
+              onChangeRecipient={() => {}}
+              onChangeMergeValue={() => {}}
+              onChangeSelectedContactId={() => {}}
+              onChangeSelectedSalesOrderId={() => {}}
+              onChangePrefillNotes={() => {}}
+              onRunPrefill={() => {}}
+              onChangeAutoSend={() => {}}
+              onSubmit={() => {}}
+            />
+          </IntlProvider>
+        </QueryClientProvider>,
       );
       assertPairedLabels(instMerge);
       expect(instMerge).toContain('data-testid="sign-tpl-inst-merge-section"');
@@ -836,22 +849,24 @@ describe('eSign templates UI components (#3526)', () => {
       expect(bundleMarkup).toContain('min-h-11');
 
       const instBundle = renderToStaticMarkup(
-        <IntlProvider locale={locale} timeZone="Asia/Ho_Chi_Minh" messages={msg}>
-          <InstantiateTemplateForm
-            roles={base.roles}
-            documents={docs}
-            title="Hop dong tron goi"
-            recipients={{}}
-            autoSend={false}
-            autoSendAllowed={true}
-            error={null}
-            pending={false}
-            onChangeTitle={() => {}}
-            onChangeRecipient={() => {}}
-            onChangeAutoSend={() => {}}
-            onSubmit={() => {}}
-          />
-        </IntlProvider>,
+        <QueryClientProvider client={new QueryClient()}>
+          <IntlProvider locale={locale} timeZone="Asia/Ho_Chi_Minh" messages={msg}>
+            <InstantiateTemplateForm
+              roles={base.roles}
+              documents={docs}
+              title="Hop dong tron goi"
+              recipients={{}}
+              autoSend={false}
+              autoSendAllowed={true}
+              error={null}
+              pending={false}
+              onChangeTitle={() => {}}
+              onChangeRecipient={() => {}}
+              onChangeAutoSend={() => {}}
+              onSubmit={() => {}}
+            />
+          </IntlProvider>
+        </QueryClientProvider>,
       );
       assertPairedLabels(instBundle);
       expect(instBundle).toContain('data-testid="sign-tpl-inst-bundle-summary"');
@@ -1091,26 +1106,28 @@ describe('eSign templates UI components (#3526)', () => {
       expect(otherUserPanelHtml).not.toContain('data-testid="signer-self-sign-btn-sig-2"');
 
       const instHtml = renderToStaticMarkup(
-        <IntlProvider locale={locale} timeZone="Asia/Ho_Chi_Minh" messages={msg}>
-          <InstantiateTemplateForm
-            roles={twoWayDocx.roles}
-            members={[
-              { userId: '01900000-0000-7000-8000-000000000077', displayName: 'Minh Owner', email: 'minh@example.com', role: 'owner' },
-            ]}
-            title="Hop dong 2 ben"
-            recipients={{}}
-            mergeVariables={['ten_cong_ty']}
-            mergeValues={{ ten_cong_ty: '' }}
-            autoSend={false}
-            autoSendAllowed={false}
-            error={null}
-            pending={false}
-            onChangeTitle={() => {}}
-            onChangeRecipient={() => {}}
-            onChangeAutoSend={() => {}}
-            onSubmit={() => {}}
-          />
-        </IntlProvider>,
+        <QueryClientProvider client={new QueryClient()}>
+          <IntlProvider locale={locale} timeZone="Asia/Ho_Chi_Minh" messages={msg}>
+            <InstantiateTemplateForm
+              roles={twoWayDocx.roles}
+              members={[
+                { userId: '01900000-0000-7000-8000-000000000077', displayName: 'Minh Owner', email: 'minh@example.com', role: 'owner' },
+              ]}
+              title="Hop dong 2 ben"
+              recipients={{}}
+              mergeVariables={['ten_cong_ty']}
+              mergeValues={{ ten_cong_ty: '' }}
+              autoSend={false}
+              autoSendAllowed={false}
+              error={null}
+              pending={false}
+              onChangeTitle={() => {}}
+              onChangeRecipient={() => {}}
+              onChangeAutoSend={() => {}}
+              onSubmit={() => {}}
+            />
+          </IntlProvider>
+        </QueryClientProvider>,
       );
       expect(instHtml).toContain('data-testid="sign-tpl-inst-fixed-role-r2"');
       expect(instHtml).toContain('Minh Owner (minh@example.com)');

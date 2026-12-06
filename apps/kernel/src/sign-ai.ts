@@ -25,6 +25,7 @@ import {
   type SignFieldProposeResult,
   type SignPacketConsistencyDocumentInput,
   type SignTemplatePrefillContactContext,
+  type SignTemplatePrefillQuoteContext,
   type SignTemplatePrefillSalesOrderContext,
 } from '@ludy/agent';
 import {
@@ -32,6 +33,7 @@ import {
   SIGN_PLAYBOOK_MAX_TOTAL_CHARS,
   SIGN_BULK_CHECK_HEADERS_MAX,
   SIGN_BULK_CHECK_ROWS_MAX,
+  SIGN_QUOTE_TABLE_MAX_ROWS,
   SIGN_UNCONDITIONAL_FIELD_TYPES,
   extractSignConditionReferences,
   extractSignFormulaReferences,
@@ -42,6 +44,8 @@ import {
   zSignFieldFormula,
   zSignFieldKey,
   type Contact,
+  type Quote,
+  type QuoteLine,
   type SalesOrder,
   type SignAiFieldKeyPatch,
   type SignAiLogicSuggestion,
@@ -79,6 +83,8 @@ import {
   type SignPlaybookAiOutcome,
   type SignPlaybookEvaluateResult,
   type SignPostSealDraftResult,
+  type SignQuoteTableRowInput,
+  type SignQuoteTableTotals,
   type SignTemplatePrefillInput,
   type SignTemplatePrefillResult,
   type SignVaultAskInput,
@@ -99,6 +105,7 @@ import { Decimal, money } from '@ludy/l10n-vn';
 import {
   STARTER_CONTRACT_TEMPLATES,
   buildDeterministicStarterVariables,
+  computeSignQuoteTable,
   computeSignVersionDiff,
   neutralizeContractInputText,
   type SignAiAnalysisRecord,
@@ -2032,6 +2039,39 @@ export interface PrefillSignTemplateVariablesParams {
   meterOptions?: MeterOptions;
 }
 
+const CRM_DECIMAL_PERCENT_RE = /^\d{1,3}(?:\.\d{1,4})?$/;
+const CRM_DECIMAL_QTY_RE = /^\d{1,12}(?:\.\d{1,4})?$/;
+const CRM_DECIMAL_PRICE_RE = /^\d{1,16}(?:\.\d{1,4})?$/;
+
+function mapCrmLinesToSignQuoteItems(lines: readonly QuoteLine[]): SignQuoteTableRowInput[] {
+  const out: SignQuoteTableRowInput[] = [];
+  for (const line of lines) {
+    if (out.length >= SIGN_QUOTE_TABLE_MAX_ROWS) break;
+    if (line.kind !== 'item') continue;
+    const desc = line.description.trim().slice(0, 300);
+    const qty = line.quantity?.trim() ?? '';
+    const unitPrice = line.unitPrice?.trim() ?? '';
+    if (!desc || !CRM_DECIMAL_QTY_RE.test(qty) || !CRM_DECIMAL_PRICE_RE.test(unitPrice)) {
+      continue;
+    }
+    if (new Decimal(qty).lte(0)) continue;
+    const rawDiscount = line.discountPercent?.trim() ?? '0';
+    const discountPercent = CRM_DECIMAL_PERCENT_RE.test(rawDiscount) ? rawDiscount : '0';
+    const rawVat = (line.vatRate ?? '0').trim().replace(/%$/, '');
+    const vatRate = CRM_DECIMAL_PERCENT_RE.test(rawVat) ? rawVat : '0';
+    const unit = line.unit?.trim().slice(0, 40);
+    out.push({
+      description: desc,
+      ...(unit ? { unit } : {}),
+      quantity: qty,
+      unitPrice,
+      discountPercent,
+      vatRate,
+    });
+  }
+  return out;
+}
+
 export async function prefillSignTemplateVariables(
   params: PrefillSignTemplateVariablesParams,
 ): Promise<SignTemplatePrefillResult> {
@@ -2059,9 +2099,11 @@ export async function prefillSignTemplateVariables(
   }
 
   let crmContact: SignTemplatePrefillContactContext | null = null;
+  let crmQuote: SignTemplatePrefillQuoteContext | null = null;
   let crmSalesOrder: SignTemplatePrefillSalesOrderContext | null = null;
+  let crmSourceLines: readonly QuoteLine[] = [];
 
-  const hasCrmSelection = Boolean(input.crmContactId || input.crmSalesOrderId);
+  const hasCrmSelection = Boolean(input.crmContactId || input.crmQuoteId || input.crmSalesOrderId);
   const crmAvailable =
     hasCrmSelection &&
     (runtime.installed ? runtime.installed('crm') : true) &&
@@ -2084,6 +2126,33 @@ export async function prefillSignTemplateVariables(
         email: contact.email,
         phone: contact.phone,
       };
+    }
+    if (input.crmQuoteId) {
+      const quote = await runtime.query<Quote>(
+        'crm.quote.get',
+        { quoteId: input.crmQuoteId },
+        { actor, orgId },
+      );
+      crmQuote = {
+        id: quote.id,
+        number: quote.number,
+        validUntil: quote.validUntil,
+        dealTitle: quote.dealTitle,
+        buyerName: quote.buyer?.name ?? quote.partyName,
+        buyerTaxCode: quote.buyer?.taxCode ?? null,
+        buyerAddress: quote.buyer?.address ?? null,
+        buyerEmail: quote.buyer?.email ?? null,
+        subtotal: quote.subtotal,
+        vatAmount: quote.vatAmount,
+        total: quote.total,
+        lines: quote.lines.map((l) => ({
+          description: l.description,
+          quantity: l.quantity,
+          unit: l.unit ?? null,
+          amount: l.amount,
+        })),
+      };
+      crmSourceLines = quote.lines;
     }
     if (input.crmSalesOrderId) {
       const order = await runtime.query<SalesOrder>(
@@ -2110,19 +2179,37 @@ export async function prefillSignTemplateVariables(
           amount: l.amount,
         })),
       };
+      crmSourceLines = order.lines;
     }
   }
+
+  const quoteItems = mapCrmLinesToSignQuoteItems(crmSourceLines);
+  const computedQuote =
+    quoteItems.length > 0 ? computeSignQuoteTable({ rows: quoteItems, currency: 'VND' }) : null;
+  const quoteTotals: SignQuoteTableTotals | undefined = computedQuote?.totals;
+  const quoteExtras: Pick<SignTemplatePrefillResult, 'quoteItems' | 'quoteTotals'> =
+    computedQuote && quoteTotals ? { quoteItems, quoteTotals } : {};
 
   const deterministicValues = deterministicPrefillTemplateVariables({
     mergeVariables,
     crmContact,
+    crmQuote,
     crmSalesOrder,
   });
+  if (computedQuote) {
+    const mergeVarSet = new Set(mergeVariables);
+    for (const [k, v] of Object.entries(computedQuote.summaryVariables)) {
+      if (mergeVarSet.has(k)) {
+        deterministicValues[k] = v;
+      }
+    }
+  }
 
   if (!ai.reader?.prefillTemplateVariables || aiSource.aiStopped) {
     return {
       status: 'off',
       values: deterministicValues,
+      ...quoteExtras,
       proposedByAi: false,
       summary: null,
       warning: null,
@@ -2135,6 +2222,7 @@ export async function prefillSignTemplateVariables(
     return {
       status: 'busy',
       values: deterministicValues,
+      ...quoteExtras,
       proposedByAi: false,
       summary: null,
       warning: null,
@@ -2163,6 +2251,7 @@ export async function prefillSignTemplateVariables(
         templateTitle: detail.template.title,
         mergeVariables,
         crmContact,
+        crmQuote,
         crmSalesOrder,
         ...(input.notes ? { notes: input.notes } : {}),
         ...(input.language ? { language: input.language } : {}),
@@ -2173,6 +2262,7 @@ export async function prefillSignTemplateVariables(
       return {
         status: 'off',
         values: deterministicValues,
+        ...quoteExtras,
         proposedByAi: false,
         summary: null,
         warning: null,
@@ -2184,6 +2274,7 @@ export async function prefillSignTemplateVariables(
       return {
         status: aiRes.code === 'REFUSED' ? 'failed' : 'used',
         values: deterministicValues,
+        ...quoteExtras,
         proposedByAi: false,
         summary: null,
         warning:
@@ -2203,6 +2294,7 @@ export async function prefillSignTemplateVariables(
     return {
       status: 'used',
       values: mergedValues,
+      ...quoteExtras,
       proposedByAi: usedAiForAnyKey,
       summary: aiRes.summary,
       warning: aiRes.droppedCount > 0 ? 'Một số giá trị Vy đề xuất chưa đủ căn cứ đã được lọc bỏ.' : null,
@@ -2213,6 +2305,7 @@ export async function prefillSignTemplateVariables(
       return {
         status: 'off',
         values: deterministicValues,
+        ...quoteExtras,
         proposedByAi: false,
         summary: null,
         warning: null,
@@ -2223,6 +2316,7 @@ export async function prefillSignTemplateVariables(
       return {
         status: 'budget',
         values: deterministicValues,
+        ...quoteExtras,
         proposedByAi: false,
         summary: null,
         warning: null,
@@ -2239,6 +2333,7 @@ export async function prefillSignTemplateVariables(
     return {
       status: 'failed',
       values: deterministicValues,
+      ...quoteExtras,
       proposedByAi: false,
       summary: null,
       warning: null,

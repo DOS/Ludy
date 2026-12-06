@@ -1,0 +1,142 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// finance.cit.estimate (#6710, slice 1): the quarterly CIT estimate worksheet of one legal entity, read only. It gives the profit before tax of the year to date from the ledger (classes 5 to 8 without the CIT expense 821,
+// closing entries left out, as the year closing reads them), the CIT that profit would owe at the rate of the dated rate table (domain/cit-estimate.ts: the standard rate, or the small-enterprise rate by the prior year's
+// revenue where the books cover that whole year), the part of it this quarter adds, and what the books already hold on 3334. It is an ESTIMATE: nothing is filed, and what it does not count is named in the answer.
+//
+// It runs in the member's own transaction: the entity is the caller's own (resolveLegalEntity), every journal read filters org and entity and the tables' le_scope policy applies; all the balances come in ONE statement so every
+// column sees the same entries even in the query's READ COMMITTED transaction. A household pays no CIT (CIT_NOT_FOR_COMPANY), a tax period before the rate table's first year has no rate (CIT_YEAR_UNSUPPORTED) and a quarter
+// that has not begun has nothing to read (CIT_QUARTER_NOT_STARTED). A quarter still running is read up to today and says so (`quarterEnded`). It writes nothing.
+import { sql } from 'kysely';
+import type { MemberRole } from '@ludy/db';
+import { CIT_NOT_COUNTED, CIT_RATE_FIRST_YEAR, zFinanceCitEstimate, zFinanceCitEstimateInput, type FinanceCitEstimate } from '@ludy/kernel-contract';
+import { DomainError, defineQuery, type QueryContext } from '@ludy/kernel-runtime';
+import { bookedOn3334, citFigures, citRateFor, priorYearKnown, profitBeforeTax, salesRevenue, type AccountBalance } from './domain/cit-estimate.ts';
+import { citAmount } from './domain/cit-proposal.ts';
+import { ledgerPeriod } from './domain/ledger-reports.ts';
+import { resolveLegalEntity } from './legal-entity.ts';
+import { readFiscalYearEndMonth } from './fiscal-year.ts';
+import { databaseToday } from './period-lock.ts';
+import { balances, type BalanceRow } from './statements.ts';
+
+const ALL: readonly MemberRole[] = ['owner', 'admin', 'member', 'viewer'];
+
+export const citNotForCompany = () => new DomainError('CIT_NOT_FOR_COMPANY', 422, 'Hộ kinh doanh không nộp thuế thu nhập doanh nghiệp; bảng ước tính này chỉ dành cho công ty');
+export const citYearUnsupported = () => new DomainError('CIT_YEAR_UNSUPPORTED', 422, `Bảng thuế suất bắt đầu từ kỳ tính thuế năm ${CIT_RATE_FIRST_YEAR}; hãy chọn một quý từ năm đó`);
+export const citQuarterNotStarted = () => new DomainError('CIT_QUARTER_NOT_STARTED', 422, 'Quý này chưa bắt đầu; hãy chọn quý hiện tại hoặc một quý đã qua');
+
+type Rows = Record<string, AccountBalance[]>;
+
+// The day before a date, for the end of the previous quarter.
+const dayBefore = (date: string): string => {
+  const d = new Date(`${date}T00:00:00Z`);
+  d.setUTCDate(d.getUTCDate() - 1);
+  return d.toISOString().slice(0, 10);
+};
+
+// Every part's balances in ONE statement: the year to date, the year to date at the previous quarter's end (not for the first quarter), the prior year's sales revenue (only when the books cover that year), and 3334's
+// movement of the year and balance to date.
+async function readParts(ctx: QueryContext, entity: string, parts: { name: string; from: string | null; to: string; accounts: string }[]): Promise<Rows> {
+  const selects = parts.map((p) =>
+    balances(ctx, entity, p.from, p.to, true)
+      .where(sql<boolean>`l.account_code ~ ${p.accounts}`)
+      .select(sql.lit(p.name).as('part')),
+  );
+  const [first, ...rest] = selects;
+  if (!first) throw new Error('the CIT estimate reads no part');
+  let query = first;
+  for (const part of rest) query = query.unionAll(part);
+  const rows = await query.orderBy('part').orderBy('account_code').execute();
+  const split: Rows = {};
+  for (const { part, ...row } of rows) {
+    const r = row as BalanceRow;
+    (split[part as string] ??= []).push({ accountCode: r.account_code, debit: r.debit ?? '0', credit: r.credit ?? '0' });
+  }
+  return split;
+}
+
+// What 3334 was credited in a range as an accrual that still stands: the credits of the original entries of the range that no reversal undid, whatever the reversal's date. A reversal dated after the range (the way a wrong
+// year-end entry is undone) still takes its entry out, and a reversal entry is not an accrual. This is what the year-end entry subtracts from the estimate (toBook), so reversing that entry lets a corrected one be proposed.
+async function accruedOn3334(ctx: QueryContext, entity: string, from: string, to: string): Promise<string> {
+  const row = await ctx.trx
+    .selectFrom('ludy_finance.journal_line as l')
+    .innerJoin('ludy_finance.journal_entry as e', (join) => join.onRef('e.org_id', '=', 'l.org_id').onRef('e.id', '=', 'l.entry_id'))
+    .select(sql<string | null>`sum(l.credit)`.as('credit'))
+    .where('l.org_id', '=', ctx.orgId)
+    .where('l.legal_entity_id', '=', entity)
+    .where('l.account_code', 'like', '3334%')
+    .where('e.entry_date', '>=', from)
+    .where('e.entry_date', '<=', to)
+    .where('e.reverses_entry_id', 'is', null)
+    .where(sql<boolean>`NOT EXISTS (SELECT 1 FROM ludy_finance.journal_entry r WHERE r.org_id = e.org_id AND r.reverses_entry_id = e.id)`)
+    .executeTakeFirst();
+  return row?.credit ?? '0';
+}
+
+export async function financeCitEstimate(ctx: QueryContext, input: { quarter: string; legalEntityId?: string | undefined }): Promise<FinanceCitEstimate> {
+  const entity = await resolveLegalEntity(ctx, input.legalEntityId);
+  const entityRow = await ctx.trx.selectFrom('ludy_kernel.legal_entity').select('kind').where('org_id', '=', ctx.orgId).where('id', '=', entity).executeTakeFirstOrThrow();
+  if (entityRow.kind === 'household') throw citNotForCompany();
+  const period = ledgerPeriod(input.quarter);
+  const year = Number(period.from.slice(0, 4));
+  if (year < CIT_RATE_FIRST_YEAR) throw citYearUnsupported();
+  const today = await databaseToday(ctx.trx);
+  if (today < period.from) throw citQuarterNotStarted();
+  const quarterEnded = period.to < today;
+  const to = quarterEnded ? period.to : today;
+  const yearStart = `${year}-01-01`;
+  // The previous quarter's last day, none for the first quarter (the year to date there is 0).
+  const previousEnd = period.from === yearStart ? null : dayBefore(period.from);
+
+  const first = await ctx.trx
+    .selectFrom('ludy_finance.journal_entry')
+    .select((eb) => eb.fn.min<string | null>('entry_date').as('first'))
+    .where('org_id', '=', ctx.orgId)
+    .where('legal_entity_id', '=', entity)
+    .executeTakeFirst();
+  const booksStart = first?.first ? String(first.first).slice(0, 10) : null;
+  const knowsPriorYear = priorYearKnown(booksStart, year);
+
+  const parts: { name: string; from: string | null; to: string; accounts: string }[] = [
+    { name: 'ytd', from: yearStart, to, accounts: '^[5-8]' },
+    { name: 'booked_year', from: yearStart, to, accounts: '^3334' },
+    { name: 'booked_all', from: null, to, accounts: '^3334' },
+  ];
+  if (previousEnd !== null) parts.push({ name: 'before', from: yearStart, to: previousEnd, accounts: '^[5-8]' });
+  if (knowsPriorYear) parts.push({ name: 'prior_year', from: `${year - 1}-01-01`, to: `${year - 1}-12-31`, accounts: '^511' });
+  const rows = await readParts(ctx, entity, parts);
+
+  const priorYearRevenue = knowsPriorYear ? salesRevenue(rows.prior_year ?? []) : null;
+  // The table has a row for every year from CIT_RATE_FIRST_YEAR, which was checked above.
+  const rate = citRateFor(year, priorYearRevenue);
+  if (rate === null) throw citYearUnsupported();
+  const profitYtd = profitBeforeTax(rows.ytd ?? []);
+  const figures = citFigures(profitYtd, previousEnd === null ? null : profitBeforeTax(rows.before ?? []), rate.percent);
+  const booked = bookedOn3334(rows.booked_year ?? [], rows.booked_all ?? []);
+
+  // The answer is held to the contract before it leaves.
+  return zFinanceCitEstimate.parse({
+    quarter: period.period,
+    legalEntityId: entity,
+    year,
+    from: yearStart,
+    to,
+    quarterEnded,
+    calendarYear: (await readFiscalYearEndMonth(ctx, entity)) === 12,
+    empty: booksStart === null || booksStart > to,
+    profitYtd,
+    profitQuarter: figures.profitQuarter,
+    rate: { percent: rate.percent, basis: rate.basis, priorYearRevenue, source: rate.source },
+    estimateYtd: figures.estimateYtd,
+    estimateQuarter: figures.estimateQuarter,
+    booked,
+    toBook: citAmount(figures.estimateYtd, await accruedOn3334(ctx, entity, yearStart, to)),
+    notCounted: [...CIT_NOT_COUNTED],
+  } satisfies FinanceCitEstimate);
+}
+
+export const financeCitEstimateQuery = defineQuery({
+  name: 'finance.cit.estimate',
+  input: zFinanceCitEstimateInput,
+  access: ALL,
+  handler: (ctx, input): Promise<FinanceCitEstimate> => financeCitEstimate(ctx, input),
+});

@@ -109,5 +109,23 @@ export async function processMailEvent(deps: { runtime: Runtime; workerDb: Db },
       )
       .catch((error: unknown) => console.error(`[email.campaign] event_settled ${mail.message_id.slice(0, 8)}: ${error instanceof Error ? error.message : String(error)}`));
   }
+  if (
+    deps.runtime.installed('hr') &&
+    'recorded' in recorded &&
+    recorded.recorded &&
+    (job.kind === 'delivered' || job.kind === 'bounce_hard')
+  ) {
+    await deps.runtime
+      .execute(
+        'hr.recruiting.email_settle',
+        {
+          mailId: mail.message_id,
+          outcome: job.kind === 'delivered' ? 'delivered' : 'bounced',
+          ...(job.kind === 'bounce_hard' ? { failureReason: 'HARD_BOUNCE' } : {}),
+        },
+        { actor: { type: 'system', component: 'kernel.mail' }, orgId: mail.org_id },
+      )
+      .catch((error: unknown) => console.error(`[hr.recruiting.email] event_settled ${mail.message_id.slice(0, 8)}: ${error instanceof Error ? error.message : String(error)}`));
+  }
   return recorded;
 }

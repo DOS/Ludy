@@ -1,0 +1,69 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// The year-end CIT entry (#6710, slice 2), as pure functions: its stable key, its description, the expense account of the books, the amount and the exact shape of the voucher. The entry is an ordinary general journal
+// voucher a person approves (finance.journal_voucher.record), so it has no command of its own and nothing in the voucher's tables names it; like the month-end fee accrual (marketplace-fee-accrual-guard.ts) its STABLE KEY
+// is a tag in the voucher's description, `[cit:<year>]`, read back from journal_entry.description and kernel.proposal.payload. The voucher is Dr the CIT expense account (821 under Circular 133, which has no 8211;
+// 8211 under Circular 99, whose chart has 8211 with 82111 and 82112 below it) / Cr 3334, dated 31 December of the year, for the year's estimated CIT less the credits already on 3334 in that year. Amounts are decimal
+// strings through decimal.js; the amount is rounded to the dong, half up.
+import { Decimal, money, toMoney, type Money } from '@ludy/l10n-vn';
+
+export const CIT_PAYABLE_ACCOUNT = '3334';
+
+const KEY = /\[cit:(\d{4})\]/;
+
+export const citKey = (year: number): string => `[cit:${year}]`;
+
+// The year a description's key names, or null for a description with none.
+export function parseCitKey(description: string): number | null {
+  const m = KEY.exec(description);
+  return m ? Number(m[1]) : null;
+}
+
+// "Chi phí thuế TNDN năm 2026, ước tính [cit:2026]": the proposal's title is made from this text, so it says what it is for the approver.
+export const citDescription = (year: number): string => `Chi phí thuế TNDN năm ${year}, ước tính ${citKey(year)}`;
+
+// The CIT expense account of the books the year is kept under: 8211 under Circular 99, 821 otherwise (Circular 133's chart has no 8211).
+export const citExpenseAccount = (regime: string): '821' | '8211' => (regime === 'tt99' ? '8211' : '821');
+
+// What the entry books: the year's estimate less the credits already on 3334 in the year (of entries that still stand), to the dong, half up; 0 when that is not above 0.
+export function citAmount(estimateYtd: string, bookedCredit: string): Money {
+  const left = money(estimateYtd).minus(money(bookedCredit)).toDecimalPlaces(0, Decimal.ROUND_HALF_UP);
+  return left.greaterThan(0) ? toMoney(left) : '0';
+}
+
+export interface CitVoucherLine {
+  account: string;
+  debit: string;
+  credit: string;
+}
+
+export const citVoucherLines = (expenseAccount: string, amount: string): CitVoucherLine[] => [
+  { account: expenseAccount, debit: amount, credit: '0' },
+  { account: CIT_PAYABLE_ACCOUNT, debit: '0', credit: amount },
+];
+
+export interface CitExpected {
+  year: number;
+  date: string;
+  account: string;
+  amount: string;
+}
+
+// Whether a stored voucher is exactly the entry the books ask for now: its description, its date, two lines on the expense account (debit) and 3334 (credit) for the amount, no party and the matching total.
+export function isCitVoucher(
+  voucher: { date: string; description: string; total: string; lines: ReadonlyArray<{ account: string; debit: string; credit: string; party: unknown }> },
+  expected: CitExpected,
+): boolean {
+  if (voucher.date !== expected.date || voucher.description !== citDescription(expected.year) || voucher.total !== expected.amount) return false;
+  const [debit, credit] = voucher.lines;
+  return (
+    voucher.lines.length === 2 &&
+    debit?.account === expected.account &&
+    debit.debit === expected.amount &&
+    debit.credit === '0' &&
+    debit.party === null &&
+    credit?.account === CIT_PAYABLE_ACCOUNT &&
+    credit.credit === expected.amount &&
+    credit.debit === '0' &&
+    credit.party === null
+  );
+}

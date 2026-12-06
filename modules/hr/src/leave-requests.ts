@@ -822,7 +822,7 @@ export const leaveRequestApproveL1 = defineCommand({
       .executeTakeFirst();
     if (!existing) throw requestNotFound();
 
-    const role = await assertL1Authority(ctx.trx, ctx.orgId, callerUserId, existing);
+    const role = await assertL1Authority(ctx.trx, ctx.orgId, callerUserId, existing, ctx.now);
     await transitionLeaveRequestGuarded(ctx.trx, {
       orgId: ctx.orgId,
       callerUserId,
@@ -1111,7 +1111,7 @@ export const leaveRequestReject = defineCommand({
         },
       });
     } else {
-      await assertL1Authority(ctx.trx, ctx.orgId, callerUserId, existing);
+      await assertL1Authority(ctx.trx, ctx.orgId, callerUserId, existing, ctx.now);
       // DB hr_leave_request_update WITH CHECK requires L1 fields (and NULL final fields) when a member L1 manager rejects.
       await transitionLeaveRequestGuarded(ctx.trx, {
         orgId: ctx.orgId,

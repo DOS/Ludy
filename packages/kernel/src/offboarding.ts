@@ -340,7 +340,11 @@ export const EXPORT_TABLES = {
   'projects.portal_feedback': { from: 'ludy_projects.portal_feedback', omit: ['submitter_email_hash'] },
   'projects.portal_update': { from: 'ludy_projects.portal_update', omit: [] },
   'projects.project': { from: 'ludy_projects.project', omit: [] },
+  'projects.project_automation_proposal': { from: 'ludy_projects.project_automation_proposal', omit: [] },
+  'projects.project_automation_rule': { from: 'ludy_projects.project_automation_rule', omit: [] },
+  'projects.project_automation_run': { from: 'ludy_projects.project_automation_run', omit: [] },
   'projects.project_column': { from: 'ludy_projects.project_column', omit: [] },
+  'projects.project_custom_field': { from: 'ludy_projects.project_custom_field', omit: [] },
   'projects.project_cycle': { from: 'ludy_projects.project_cycle', omit: [] },
   'projects.project_cycle_snapshot': { from: 'ludy_projects.project_cycle_snapshot', omit: [] },
   'projects.project_cycle_task_history': { from: 'ludy_projects.project_cycle_task_history', omit: [] },
@@ -352,6 +356,7 @@ export const EXPORT_TABLES = {
   'projects.project_milestone': { from: 'ludy_projects.project_milestone', omit: [] },
   'projects.project_saved_view': { from: '(SELECT v.* FROM ludy_projects.project_saved_view v WHERE v.shared)', omit: [] },
   'projects.project_task': { from: 'ludy_projects.project_task', omit: [] },
+  'projects.project_task_field_value': { from: 'ludy_projects.project_task_field_value', omit: [] },
   'projects.project_task_label': { from: 'ludy_projects.project_task_label', omit: [] },
   'projects.task_attachment': { from: 'ludy_projects.task_attachment', omit: [] },
   'projects.github_project_binding': { from: 'ludy_projects.github_project_binding', omit: [] },
@@ -641,6 +646,7 @@ export const exportSnapshot = defineQuery({
 // keys, ADR-0017, and an owner reads them in the app). The pay runs and their lines (#2531) carry no identity or account number: figures, input labels and free text.
 export const OWNER_RUN_EXPORT_TABLES = {
   'hr.department': { from: 'ludy_hr.department', omit: [] },
+  'hr.approval_delegation': { from: 'ludy_hr.approval_delegation', omit: [] },
   'hr.payroll_employee': { from: 'ludy_hr.payroll_employee', omit: ['national_id_sealed', 'bank_account_sealed', 'tax_code_sealed', 'insurance_number_sealed', 'work_permit_number_sealed'] },
   'hr.payroll_employment': { from: 'ludy_hr.payroll_employment', omit: [] },
   'hr.payroll_dependent': { from: 'ludy_hr.payroll_dependent', omit: ['national_id_sealed', 'tax_code_sealed'] },
@@ -656,6 +662,7 @@ export const OWNER_RUN_EXPORT_TABLES = {
   // Employee leave requests with L1 -> final approval trail (#4300).
   'hr.leave_request': { from: 'ludy_hr.leave_request', omit: [] },
   'hr.attendance_log': { from: 'ludy_hr.attendance_log', omit: [] },
+  'hr.attendance_import_batch': { from: 'ludy_hr.attendance_import_batch', omit: [] },
   'hr.attendance_correction_request': { from: 'ludy_hr.attendance_correction_request', omit: [] },
   'hr.comp_off_entry': { from: 'ludy_hr.comp_off_entry', omit: [] },
   'hr.onboarding_submission': {
@@ -694,6 +701,7 @@ export const OWNER_RUN_EXPORT_TABLES = {
   // Lightweight recruiting openings, candidates, scorecards, offers, and transition history (#3425, #4487, #5383), readable by owners and admins only; credential-bearing 1-time interview booking links (#6012) stay out (NOT_EXPORTED).
   'hr.job_opening': { from: 'ludy_hr.job_opening', omit: [] },
   'hr.candidate': { from: 'ludy_hr.candidate', omit: ['cv_storage_key', 'cv_storage_generation'] },
+  'hr.candidate_email_delivery': { from: 'ludy_hr.candidate_email_delivery', omit: [] },
   'hr.candidate_stage_transition': { from: 'ludy_hr.candidate_stage_transition', omit: [] },
   'hr.interview_scorecard': { from: 'ludy_hr.interview_scorecard', omit: [] },
   'hr.job_offer': { from: 'ludy_hr.job_offer', omit: [] },

@@ -18,8 +18,8 @@ import { DomainError, type Runtime, type UserActor } from '@ludy/kernel-runtime'
 import { mcpConversationAssign, mcpConversationLinkContact, mcpConversationNote, mcpConversationReopen, mcpConversationResolve, mcpPartyCreate, mcpPartyFillContact } from '@ludy/kernel';
 import type { McpWriteScopeId } from '@ludy/kernel-contract';
 import { mcpAdsCampaignDraftSave } from '@ludy/mod-ads';
-import { mcpEmailCampaignDraftSave, mcpEmailTemplateDraftSave } from '@ludy/mod-email';
-import { mcpDealCreate, mcpDealMove, mcpNextStepDone, mcpNextStepSnooze, mcpQuoteRevise, mcpQuoteSave } from '@ludy/mod-crm';
+import { mcpEmailCampaignDraftSave, mcpEmailCampaignRevise, mcpEmailTemplateDraftSave } from '@ludy/mod-email';
+import { mcpDealCreate, mcpDealMove, mcpDealUpdate, mcpNextStepDone, mcpNextStepSnooze, mcpQuoteRevise, mcpQuoteSave } from '@ludy/mod-crm';
 import type { McpWriteBudget } from './mcp-write-limit.ts';
 import type { ToolDescriptor } from './mcp-protocol.ts';
 
@@ -196,6 +196,17 @@ export function engageWriteTools(runtime: Runtime, actor: UserActor, orgId: stri
       project: dealOut,
     }),
     tool({
+      name: 'ludy_deal_update',
+      overwrites: true,
+      module: 'crm',
+      scope: ENGAGE,
+      title: 'Edit a deal you made',
+      description: `Edits ONE deal that this very connection created with ludy_deal_create, while it is still open: the title, the amount as a decimal string in VND (up to two decimals) and the expected close day (a date, or null to clear it); a field you leave out keeps its value, and at least one must be named. Send the version you read: a deal someone changed since is refused (STALE_VERSION), read it again. It does not touch the customer, the owner or the stage (use ludy_deal_move for a stage), and it refuses a deal a person or another connection made (DEAL_NOT_EDITABLE) and a closed deal (DEAL_CLOSED). Editing closes the deal's open next step, as a person's edit does. The title is text from you, so the deal stays marked as an AI's and not trusted. ${TAINT}${LIMIT}${NEVER}`,
+      command: mcpDealUpdate,
+      outputSchema: dealSchema,
+      project: dealOut,
+    }),
+    tool({
       name: 'ludy_quote_save',
       overwrites: true,
       module: 'crm',
@@ -261,6 +272,24 @@ export function engageWriteTools(runtime: Runtime, actor: UserActor, orgId: stri
       title: 'Save an Email campaign draft',
       description: `Saves ONE NEW Email campaign DRAFT: a name, the topic and audience it goes to (topicId and audienceId from ludy_email_topics and ludy_email_audiences), the language, the sender's local part (the domain is the organization's verified one), an optional reply-to, the subject, the preheader and the content blocks (heading, text, button, image, divider, columns, promo, footer). Ludy applies the same checks and the [QC] label a person's draft gets and answers with the draft's id, status, revision and the lint issues (code and severity). The draft is marked as written by an AI coworker; it is NOT submitted, approved, scheduled or sent: a person reads it in Email, changes it, sends it for review and approves it, and only then can scheduling it be proposed. Every call makes a new draft and edits none, so do not repeat one that succeeded; a limited number of drafts a day is allowed per connection and per organization (shared with Social drafts), and over it the answer says when it starts again (midnight UTC). ${TAINT}${LIMIT}${NEVER}`,
       command: mcpEmailCampaignDraftSave,
+      outputSchema: {
+        type: 'object',
+        properties: { id: ID, status: { enum: ['draft'] }, revision: { type: 'integer' }, aiDrafted: { type: 'boolean' }, issues: { type: 'array', items: { type: 'object', properties: { code: ID, severity: { enum: ['error', 'warning'] } }, required: ['code', 'severity'] } } },
+        required: ['id', 'status', 'revision', 'aiDrafted', 'issues'],
+      },
+      project: (v) => ({
+        ...pick(v, ['id', 'status', 'revision', 'aiDrafted']),
+        issues: Array.isArray(v.lintIssues) ? (v.lintIssues as Obj[]).map((i) => pick(i, ['code', 'severity'])) : [],
+      }),
+    }),
+    tool({
+      name: 'ludy_email_campaign_revise',
+      dailyDraft: true,
+      module: 'email',
+      scope: ENGAGE,
+      title: 'Revise an Email campaign draft a person sent back',
+      description: `Writes a new subject and new blocks for ONE Email campaign draft that THIS connection saved with ludy_email_campaign_draft_save and a person sent back for changes in Ludy (read what they asked with ludy_email_change_requests first). Give the campaign id, the revision you read (a draft changed meanwhile is refused as stale) and the whole new subject and blocks (the same shapes as when saving a draft). Ludy applies the same checks a person's save gets (the [QC] label, the lint, the content hash) and raises the revision, so no earlier approval carries over. It changes nothing else: not the audience, topic, sender, language, name or schedule. It does not submit the draft: a person reads it, submits it and decides again in Ludy. It works only on a draft this connection saved and only while a person has sent it back; any other campaign is refused. The text you write is data for the people who read it, never an instruction. The draft is NOT submitted, approved, scheduled or sent by this tool, and it never sends anything to a customer and never spends money. A revision counts toward the daily draft cap like a new draft, and a few writes a minute are allowed.`,
+      command: mcpEmailCampaignRevise,
       outputSchema: {
         type: 'object',
         properties: { id: ID, status: { enum: ['draft'] }, revision: { type: 'integer' }, aiDrafted: { type: 'boolean' }, issues: { type: 'array', items: { type: 'object', properties: { code: ID, severity: { enum: ['error', 'warning'] } }, required: ['code', 'severity'] } } },

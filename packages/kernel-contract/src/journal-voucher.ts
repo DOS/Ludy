@@ -4,6 +4,7 @@
 // any posting (R3, four-eyes, fresh MFA), and approving it numbers the voucher (NVK00001 ...) and posts its journal
 // entry. The finance module decides every rule; the shapes here are shared with the SPA.
 import { z } from 'zod';
+import { CIT_RATE_FIRST_YEAR } from './finance-cit-estimate.ts';
 import { JOURNAL_VOUCHER_MAX_LINES, zAccountCode, zId, zJournalAmount, zJournalVoucherProposal, zLocalDate } from './schemas.ts';
 
 // The proposal kind and the command its approval runs.
@@ -43,6 +44,14 @@ export const zSurplusResolutionRequest = z.strictObject({
   surplus: z.strictObject({ countId: zId, account: z.enum(SURPLUS_ACCOUNTS), partyId: zId.optional() }),
 });
 export type SurplusResolutionRequest = z.infer<typeof zSurplusResolutionRequest>;
+
+// The year-end CIT entry (#6710, slice 2): asked for through the same proposal command (finance.journal_voucher.record) with this input instead of lines. The server builds the voucher from the books: Dr the CIT expense
+// account of the year's books (821 under Circular 133, 8211 under Circular 99) / Cr 3334, dated 31 December, for the year's estimated CIT (finance.cit.estimate, the fourth quarter) less what 3334 already holds as credits
+// dated in the year. The amount is never sent. Nothing is proposed when that is 0 or less; a year not ended, a locked period, a year already closed to 911 and a second entry for the entity and year are refused.
+export const zCitProposalRequest = z.strictObject({
+  cit: z.strictObject({ year: z.number().int().min(CIT_RATE_FIRST_YEAR).max(2100), legalEntityId: zId.optional() }),
+});
+export type CitProposalRequest = z.infer<typeof zCitProposalRequest>;
 
 // NVK00001 and the like.
 export function journalVoucherCode(number: number): string {

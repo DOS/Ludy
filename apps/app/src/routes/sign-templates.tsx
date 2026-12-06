@@ -5,7 +5,7 @@
 import { useMutation, useQuery } from '@tanstack/react-query';
 import { Link, useNavigate, useParams } from '@tanstack/react-router';
 import { useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
-import { useTranslations } from 'use-intl';
+import { useLocale, useTranslations } from 'use-intl';
 import { Alert, AlertDescription } from '@ludy/ui/components/alert';
 import { Badge } from '@ludy/ui/components/badge';
 import { Button, buttonVariants } from '@ludy/ui/components/button';
@@ -19,7 +19,13 @@ import { NativeSelect, NativeSelectOption } from '@ludy/ui/components/native-sel
 import { Tabs, TabsList, TabsTrigger } from '@ludy/ui/components/tabs';
 import { Textarea } from '@ludy/ui/components/textarea';
 import { ConfirmDialog } from '../components/confirm-dialog.tsx';
+import { AiActionButton } from '../components/ai-action-button.tsx';
 import { ContractDrafterDialog } from '../components/sign/contract-drafter-dialog.tsx';
+import {
+  SignQuoteTableEditor,
+  createEmptyQuoteRow,
+  hasQuoteTableMergeVariables,
+} from '../components/sign/sign-quote-table-editor.tsx';
 import { SignStarterGallery } from '../components/sign/sign-starter-gallery.tsx';
 import {
   DocxConversionNotice,
@@ -30,7 +36,7 @@ import {
 import { FieldOptionsAndAttachmentEditor } from '../components/sign/field-options-editor.tsx';
 import { FieldLogicEditor } from '../components/sign/field-logic-editor.tsx';
 import { FieldOverlayLayer } from '../components/sign/field-placer.tsx';
-import type { SignFieldCondition, SignFieldFormula } from '@ludy/kernel-contract';
+import type { SignFieldCondition, SignFieldFormula, SignQuoteTableRowInput } from '@ludy/kernel-contract';
 import { PdfCanvasViewer } from '../components/sign/pdf-canvas-viewer.tsx';
 import { SignPacketTabs } from '../components/sign/sign-packet-tabs.tsx';
 import { SignTemplatePacketManager } from '../components/sign/sign-template-packet-manager.tsx';
@@ -965,9 +971,12 @@ const EMPTY_MERGE_VARIABLES: readonly string[] = [];
 const EMPTY_TEMPLATE_DOCUMENTS: readonly SignTemplateDocumentSummary[] = [];
 const EMPTY_MERGE_VALUES: Readonly<Record<string, string>> = {};
 const EMPTY_CRM_CONTACTS: readonly { id: string; name: string; kind: string; taxCode: string | null }[] = [];
+const EMPTY_CRM_QUOTES: readonly { id: string; number: string | null; partyName: string; total: string }[] = [];
 const EMPTY_CRM_SALES_ORDERS: readonly { id: string; number: string; buyerName: string; total: string }[] = [];
+const EMPTY_QUOTE_ITEMS: readonly SignQuoteTableRowInput[] = [];
 const EMPTY_TEMPLATE_MEMBERS: readonly { userId: string; displayName: string | null; email: string; role: string }[] = [];
 const NOOP_VAR_CHANGE = (_varKey: string, _value: string) => {};
+const NOOP_QUOTE_ITEMS_CHANGE = (_next: SignQuoteTableRowInput[]) => {};
 const NOOP_STR_CHANGE = (_value: string) => {};
 const NOOP_VOID = () => {};
 
@@ -979,10 +988,13 @@ export function InstantiateTemplateForm({
   recipients,
   mergeVariables = EMPTY_MERGE_VARIABLES,
   mergeValues = EMPTY_MERGE_VALUES,
+  quoteItems = EMPTY_QUOTE_ITEMS,
   crmEnabled = false,
   crmContacts = EMPTY_CRM_CONTACTS,
+  crmQuotes = EMPTY_CRM_QUOTES,
   crmSalesOrders = EMPTY_CRM_SALES_ORDERS,
   selectedContactId = '',
+  selectedQuoteId = '',
   selectedSalesOrderId = '',
   prefillNotes = '',
   prefillAiSuggested = false,
@@ -997,10 +1009,13 @@ export function InstantiateTemplateForm({
   onChangeTitle,
   onChangeRecipient,
   onChangeMergeValue = NOOP_VAR_CHANGE,
+  onChangeQuoteItems = NOOP_QUOTE_ITEMS_CHANGE,
   onChangeSelectedContactId = NOOP_STR_CHANGE,
+  onChangeSelectedQuoteId = NOOP_STR_CHANGE,
   onChangeSelectedSalesOrderId = NOOP_STR_CHANGE,
   onChangePrefillNotes = NOOP_STR_CHANGE,
   onRunPrefill = NOOP_VOID,
+  onRunVyPrefill,
   onChangeAutoSend,
   onSubmit,
 }: {
@@ -1011,10 +1026,13 @@ export function InstantiateTemplateForm({
   recipients: Readonly<Record<string, RecipientDraft>>;
   mergeVariables?: readonly string[];
   mergeValues?: Readonly<Record<string, string>>;
+  quoteItems?: readonly SignQuoteTableRowInput[] | undefined;
   crmEnabled?: boolean;
   crmContacts?: readonly { id: string; name: string; kind: string; taxCode: string | null }[];
+  crmQuotes?: readonly { id: string; number: string | null; partyName: string; total: string }[] | undefined;
   crmSalesOrders?: readonly { id: string; number: string; buyerName: string; total: string }[];
   selectedContactId?: string;
+  selectedQuoteId?: string | undefined;
   selectedSalesOrderId?: string;
   prefillNotes?: string;
   prefillAiSuggested?: boolean;
@@ -1029,17 +1047,28 @@ export function InstantiateTemplateForm({
   onChangeTitle: (value: string) => void;
   onChangeRecipient: (roleKey: string, next: RecipientDraft) => void;
   onChangeMergeValue?: (varKey: string, value: string) => void;
+  onChangeQuoteItems?: ((next: SignQuoteTableRowInput[]) => void) | undefined;
   onChangeSelectedContactId?: (contactId: string) => void;
+  onChangeSelectedQuoteId?: ((quoteId: string) => void) | undefined;
   onChangeSelectedSalesOrderId?: (orderId: string) => void;
   onChangePrefillNotes?: (value: string) => void;
   onRunPrefill?: () => void;
+  onRunVyPrefill?: (() => void) | undefined;
   onChangeAutoSend: (value: boolean) => void;
   onSubmit: (e: FormEvent) => void;
 }) {
   const t = useTranslations('sign.templates');
   const tSign = useTranslations('sign');
   const hasMergeVars = mergeVariables.length > 0;
+  const hasQuoteTable = hasQuoteTableMergeVariables(mergeVariables);
+  const scalarMergeVariables = useMemo(
+    () => (hasQuoteTable ? mergeVariables.filter((v) => !v.startsWith('items.')) : mergeVariables),
+    [hasQuoteTable, mergeVariables],
+  );
   const totalPages = documents.reduce((sum, d) => sum + (d.pageCount ?? 0), 0);
+  const hasAnyPrefillSource = Boolean(
+    selectedContactId || selectedQuoteId || selectedSalesOrderId || prefillNotes.trim(),
+  );
 
   return (
     <form onSubmit={onSubmit} className="space-y-3">
@@ -1084,11 +1113,12 @@ export function InstantiateTemplateForm({
               ) : null}
             </div>
             {crmEnabled ? (
-              <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+              <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
                 <div className="space-y-1">
                   <Label htmlFor="sign-tpl-crm-contact">{t('crmContactLabel')}</Label>
                   <NativeSelect
                     id="sign-tpl-crm-contact"
+                    className="min-h-11"
                     value={selectedContactId}
                     onChange={(e) => onChangeSelectedContactId(e.target.value)}
                     data-testid="sign-tpl-crm-contact-select"
@@ -1103,9 +1133,27 @@ export function InstantiateTemplateForm({
                   </NativeSelect>
                 </div>
                 <div className="space-y-1">
+                  <Label htmlFor="sign-tpl-crm-quote">{t('crmQuoteLabel')}</Label>
+                  <NativeSelect
+                    id="sign-tpl-crm-quote"
+                    className="min-h-11"
+                    value={selectedQuoteId}
+                    onChange={(e) => onChangeSelectedQuoteId(e.target.value)}
+                    data-testid="sign-tpl-crm-quote-select"
+                  >
+                    <NativeSelectOption value="">{t('crmQuoteNone')}</NativeSelectOption>
+                    {crmQuotes.map((q) => (
+                      <NativeSelectOption key={q.id} value={q.id}>
+                        {(q.number ?? q.id.slice(0, 8))} - {q.partyName} ({q.total})
+                      </NativeSelectOption>
+                    ))}
+                  </NativeSelect>
+                </div>
+                <div className="space-y-1">
                   <Label htmlFor="sign-tpl-crm-order">{t('crmSalesOrderLabel')}</Label>
                   <NativeSelect
                     id="sign-tpl-crm-order"
+                    className="min-h-11"
                     value={selectedSalesOrderId}
                     onChange={(e) => onChangeSelectedSalesOrderId(e.target.value)}
                     data-testid="sign-tpl-crm-order-select"
@@ -1136,45 +1184,72 @@ export function InstantiateTemplateForm({
                 type="button"
                 variant="outline"
                 size="sm"
+                className="min-h-11"
                 loading={prefillPending}
-                disabled={prefillPending || (!selectedContactId && !selectedSalesOrderId && !prefillNotes.trim())}
+                disabled={prefillPending || !hasAnyPrefillSource}
                 onClick={onRunPrefill}
                 data-testid="sign-tpl-prefill-btn"
               >
                 {t('prefillButton')}
               </Button>
+              <AiActionButton
+                aiModule="sign"
+                type="button"
+                variant="outline"
+                size="sm"
+                className="min-h-11"
+                loading={prefillPending}
+                disabled={prefillPending || !hasAnyPrefillSource}
+                onClick={onRunVyPrefill ?? onRunPrefill}
+                data-testid="template-quote-vy-prefill-btn"
+              >
+                {t('prefillVyButton')}
+              </AiActionButton>
             </div>
             {prefillSummary ? <p className="text-xs text-muted-foreground">{prefillSummary}</p> : null}
             {prefillWarning ? <p className="text-xs text-warning">{prefillWarning}</p> : null}
           </div>
 
-          <div className="space-y-2">
-            <div>
-              <p className="text-sm font-medium text-foreground">
-                {t('mergeValuesSectionTitle', { count: String(mergeVariables.length) })}
-              </p>
-              <p className="text-xs text-muted-foreground">{t('mergeValuesSectionHint')}</p>
+          {hasQuoteTable ? (
+            <SignQuoteTableEditor
+              rows={quoteItems}
+              currency="VND"
+              disabled={pending}
+              aiSuggested={prefillAiSuggested}
+              onChangeRows={onChangeQuoteItems}
+            />
+          ) : null}
+
+          {scalarMergeVariables.length > 0 ? (
+            <div className="space-y-2">
+              <div>
+                <p className="text-sm font-medium text-foreground">
+                  {t('mergeValuesSectionTitle', { count: String(scalarMergeVariables.length) })}
+                </p>
+                <p className="text-xs text-muted-foreground">{t('mergeValuesSectionHint')}</p>
+              </div>
+              <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+                {scalarMergeVariables.map((varKey) => {
+                  const inputId = `sign-tpl-merge-var-${varKey}`;
+                  return (
+                    <div key={varKey} className="space-y-1">
+                      <Label htmlFor={inputId}>
+                        {t('mergeVarValueLabel', { name: `{{${varKey}}}` })}
+                      </Label>
+                      <Input
+                        id={inputId}
+                        maxLength={500}
+                        className="min-h-11"
+                        value={mergeValues[varKey] ?? ''}
+                        onChange={(e) => onChangeMergeValue(varKey, e.target.value)}
+                        data-testid={`sign-tpl-merge-var-input-${varKey}`}
+                      />
+                    </div>
+                  );
+                })}
+              </div>
             </div>
-            <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
-              {mergeVariables.map((varKey) => {
-                const inputId = `sign-tpl-merge-var-${varKey}`;
-                return (
-                  <div key={varKey} className="space-y-1">
-                    <Label htmlFor={inputId}>
-                      {t('mergeVarValueLabel', { name: `{{${varKey}}}` })}
-                    </Label>
-                    <Input
-                      id={inputId}
-                      maxLength={500}
-                      value={mergeValues[varKey] ?? ''}
-                      onChange={(e) => onChangeMergeValue(varKey, e.target.value)}
-                      data-testid={`sign-tpl-merge-var-input-${varKey}`}
-                    />
-                  </div>
-                );
-              })}
-            </div>
-          </div>
+          ) : null}
         </div>
       ) : null}
 
@@ -1309,6 +1384,7 @@ export function SignTemplatesPage() {
   const t = useTranslations('sign.templates');
   const tSign = useTranslations('sign');
   const common = useTranslations('common');
+  const locale = useLocale();
   const navigate = useNavigate();
   const { slug } = useParams({ strict: false }) as { slug?: string };
 
@@ -1372,7 +1448,9 @@ export function SignTemplatesPage() {
   const [instAutoSend, setInstAutoSend] = useState(false);
   const [instRecipients, setInstRecipients] = useState<Record<string, RecipientDraft>>({});
   const [instMergeValues, setInstMergeValues] = useState<Record<string, string>>({});
+  const [instQuoteItems, setInstQuoteItems] = useState<SignQuoteTableRowInput[]>([]);
   const [instCrmContactId, setInstCrmContactId] = useState('');
+  const [instCrmQuoteId, setInstCrmQuoteId] = useState('');
   const [instCrmSalesOrderId, setInstCrmSalesOrderId] = useState('');
   const [instPrefillNotes, setInstPrefillNotes] = useState('');
   const [instPrefillAiSuggested, setInstPrefillAiSuggested] = useState(false);
@@ -1506,6 +1584,23 @@ export function SignTemplatesPage() {
         }
       : {
           queryKey: ['crm', 'contacts', 'list', 'noop'],
+          queryFn: async () => null,
+          enabled: false,
+        },
+  );
+  const hasCrmQuotesQuery = Boolean(
+    (orpc as { crm?: { quotes?: { list?: { queryOptions?: (args: unknown) => unknown } } } }).crm?.quotes?.list
+      ?.queryOptions,
+  );
+  const crmQuotesQuery = useQuery(
+    hasCrmQuotesQuery
+      ? {
+          ...orpc.crm.quotes.list.queryOptions({ input: { limit: 50 } }),
+          enabled: instOpen && detailMergeVars.length > 0 && crmEnabled,
+          retry: false,
+        }
+      : {
+          queryKey: ['crm', 'quotes', 'list', 'noop'],
           queryFn: async () => null,
           enabled: false,
         },
@@ -1950,12 +2045,17 @@ export function SignTemplatesPage() {
         ];
       });
       const mergeVariables = detail.template.mergeVariables ?? [];
+      const hasQuoteTable = hasQuoteTableMergeVariables(mergeVariables);
+      const validQuoteItems = hasQuoteTable
+        ? instQuoteItems.filter((row) => row.description.trim().length > 0)
+        : [];
       const res = await signApi.instantiateTemplate({
         templateId: detail.template.id,
         title: instTitle.trim() || detail.template.title,
         autoSend: mergeVariables.length > 0 ? false : instAutoSend,
         recipients,
         ...(mergeVariables.length > 0 ? { mergeValues: instMergeValues } : {}),
+        ...(validQuoteItems.length > 0 ? { quoteItems: validQuoteItems, quoteCurrency: 'VND' } : {}),
       });
       return { res, capturedSlug: vars.capturedSlug };
     },
@@ -1983,23 +2083,32 @@ export function SignTemplatesPage() {
   });
 
   const prefillMutation = useMutation({
-    mutationFn: async (vars: { capturedSlug: string | undefined }) => {
+    mutationFn: async (vars: { capturedSlug: string | undefined; mode: 'crm' | 'vy' }) => {
       if (!detail) throw new Error('No template selected');
+      const hasCrmRecord = Boolean(instCrmContactId || instCrmQuoteId || instCrmSalesOrderId);
+      const trimmedNotes = instPrefillNotes.trim();
+      const includeNotes = vars.mode === 'vy' || !hasCrmRecord;
       const res = await signApi.prefillTemplateVariables({
         templateId: detail.template.id,
         ...(instCrmContactId ? { crmContactId: instCrmContactId } : {}),
+        ...(instCrmQuoteId ? { crmQuoteId: instCrmQuoteId } : {}),
         ...(instCrmSalesOrderId ? { crmSalesOrderId: instCrmSalesOrderId } : {}),
-        ...(instPrefillNotes.trim() ? { notes: instPrefillNotes.trim() } : {}),
+        ...(includeNotes && trimmedNotes ? { notes: trimmedNotes } : {}),
+        ...(vars.mode === 'vy' ? { language: locale === 'en' ? 'en' : 'vi' } : {}),
       });
       return { res, capturedSlug: vars.capturedSlug };
     },
     onSuccess: ({ res, capturedSlug }) => {
       if (!isSameActiveOrgContext(capturedSlug)) return;
       setInstMergeValues((prev) => ({ ...prev, ...res.values }));
+      if (res.quoteItems && res.quoteItems.length > 0) {
+        setInstQuoteItems(res.quoteItems);
+      }
       setInstPrefillAiSuggested(res.proposedByAi);
       setInstPrefillSummary(res.summary);
       setInstPrefillWarning(res.warning);
-      if (Object.keys(res.values).length === 0) {
+      const hasMatchedValues = Object.keys(res.values).length > 0 || (res.quoteItems?.length ?? 0) > 0;
+      if (!hasMatchedValues) {
         toast(t('prefillNoMatchToast'));
         return;
       }
@@ -2018,16 +2127,21 @@ export function SignTemplatesPage() {
     setInstError(null);
     setInstCompleted(null);
     setInstCrmContactId('');
+    setInstCrmQuoteId('');
     setInstCrmSalesOrderId('');
     setInstPrefillNotes('');
     setInstPrefillAiSuggested(false);
     setInstPrefillSummary(null);
     setInstPrefillWarning(null);
+    const mergeVars = detail.template.mergeVariables ?? [];
     const nextVars: Record<string, string> = {};
-    for (const v of detail.template.mergeVariables ?? []) {
-      nextVars[v] = '';
+    for (const v of mergeVars) {
+      if (!v.startsWith('items.')) {
+        nextVars[v] = '';
+      }
     }
     setInstMergeValues(nextVars);
+    setInstQuoteItems(hasQuoteTableMergeVariables(mergeVars) ? [createEmptyQuoteRow()] : []);
     const nextRecipients: Record<string, RecipientDraft> = {};
     for (const r of detail.roles) {
       nextRecipients[r.roleKey] = {
@@ -3263,12 +3377,19 @@ export function SignTemplatesPage() {
               recipients={instRecipients}
               mergeVariables={detail?.template.mergeVariables ?? []}
               mergeValues={instMergeValues}
+              quoteItems={instQuoteItems}
               crmEnabled={crmEnabled}
               crmContacts={(crmContactsQuery.data?.items ?? []).map((c) => ({
                 id: c.id,
                 name: c.name,
                 kind: c.kind,
                 taxCode: c.taxCode,
+              }))}
+              crmQuotes={(crmQuotesQuery.data?.items ?? []).map((q) => ({
+                id: q.id,
+                number: q.number,
+                partyName: q.partyName,
+                total: q.total,
               }))}
               crmSalesOrders={(crmSalesOrdersQuery.data?.items ?? []).map((o) => ({
                 id: o.id,
@@ -3277,6 +3398,7 @@ export function SignTemplatesPage() {
                 total: o.total,
               }))}
               selectedContactId={instCrmContactId}
+              selectedQuoteId={instCrmQuoteId}
               selectedSalesOrderId={instCrmSalesOrderId}
               prefillNotes={instPrefillNotes}
               prefillAiSuggested={instPrefillAiSuggested}
@@ -3295,10 +3417,13 @@ export function SignTemplatesPage() {
               onChangeMergeValue={(varKey, value) =>
                 setInstMergeValues((prev) => ({ ...prev, [varKey]: value }))
               }
+              onChangeQuoteItems={setInstQuoteItems}
               onChangeSelectedContactId={setInstCrmContactId}
+              onChangeSelectedQuoteId={setInstCrmQuoteId}
               onChangeSelectedSalesOrderId={setInstCrmSalesOrderId}
               onChangePrefillNotes={setInstPrefillNotes}
-              onRunPrefill={() => prefillMutation.mutate({ capturedSlug: slug })}
+              onRunPrefill={() => prefillMutation.mutate({ capturedSlug: slug, mode: 'crm' })}
+              onRunVyPrefill={() => prefillMutation.mutate({ capturedSlug: slug, mode: 'vy' })}
               onChangeAutoSend={setInstAutoSend}
               onSubmit={onSubmitInstantiate}
             />

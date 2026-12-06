@@ -54,6 +54,13 @@ import {
 } from './saved-views.ts';
 import { projectBulkCommands, projectTaskBulkUpdate } from './bulk.ts';
 import {
+  projectAutomationCommands,
+  projectAutomationQueries,
+  type ProjectAutomationDraftSource,
+  type ProjectAutomationVySuggestSource,
+} from './automations.ts';
+export type { ProjectAutomationDraftSource, ProjectAutomationVySuggestSource };
+import {
   projectGoalCommands,
   projectGoalCreate,
   projectGoalDelete,
@@ -249,6 +256,15 @@ export {
   type SourceQueryFn,
   type SourceQueryResponse,
 } from './tasks-from-source.ts';
+import {
+  projectCustomFieldArchive,
+  projectCustomFieldCommands,
+  projectCustomFieldCreate,
+  projectCustomFieldList,
+  projectCustomFieldQueries,
+  projectCustomFieldUpdate,
+  projectTaskSetCustomField,
+} from './custom-fields.ts';
 import { projectsCommands as baseProjectsCommands } from './projects.ts';
 import {
   projectColumnCreate,
@@ -437,6 +453,11 @@ export {
   projectLabelList,
   projectLabelUpdate,
   projectTaskSetMetadata,
+  projectCustomFieldArchive,
+  projectCustomFieldCreate,
+  projectCustomFieldList,
+  projectCustomFieldUpdate,
+  projectTaskSetCustomField,
   projectSavedViewDelete,
   projectSavedViewList,
   projectSavedViewRename,
@@ -513,6 +534,7 @@ export const projectsCommands: CommandDef<unknown, unknown>[] = [
   projectTaskSetDates,
   ...projectCycleCommands,
   ...projectLabelCommands,
+  ...projectCustomFieldCommands,
   ...projectSavedViewCommands,
   ...projectBulkCommands,
   ...projectGoalCommands,
@@ -531,6 +553,7 @@ export const projectsCommands: CommandDef<unknown, unknown>[] = [
   projectTimeDelete,
   ...projectsWorkloadCommands,
   ...projectPortalCommands,
+  ...projectAutomationCommands,
 ] as unknown as CommandDef<unknown, unknown>[];
 
 export const projectsQueries: QueryDef<unknown, unknown>[] = [
@@ -554,6 +577,7 @@ export const projectsQueries: QueryDef<unknown, unknown>[] = [
   projectTimeline,
   ...projectCycleQueries,
   ...projectLabelQueries,
+  ...projectCustomFieldQueries,
   ...projectSavedViewQueries,
   ...projectGoalQueries,
   ...projectMilestoneQueries,
@@ -571,4 +595,5 @@ export const projectsQueries: QueryDef<unknown, unknown>[] = [
   ...projectsWorkloadQueries,
   ...projectPortalQueries,
   ...projectDeliveryAnalyticsQueries,
+  ...projectAutomationQueries,
 ] as unknown as QueryDef<unknown, unknown>[];

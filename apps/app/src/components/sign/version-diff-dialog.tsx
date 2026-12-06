@@ -1,11 +1,15 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// PDF Contract Version Diff modal (So sanh ban sua doi, #3822):
-// compares two uploaded or org-stored PDFs deterministically (100% AI-off parity) and optionally requests
-// Vy's metered commercial risk delta summary ('sign.version_diff') with verbatim quote verification.
+// PDF Contract Version Diff modal (So sanh ban sua doi, #3822, #6722):
+// compares two uploaded or org-stored PDFs deterministically (100% AI-off parity) with word-level
+// side-by-side and inline redline rendering, smart material-change filters, and optional Vy risk deltas.
 import { useMutation } from '@tanstack/react-query';
-import { useId, useState } from 'react';
+import { useEffect, useId, useMemo, useRef, useState } from 'react';
 import { useTranslations } from 'use-intl';
-import { MAX_UPLOAD_BYTES } from '@ludy/kernel-contract';
+import {
+  MAX_UPLOAD_BYTES,
+  type SignDiffChangeTag,
+  type SignDiffHunk,
+} from '@ludy/kernel-contract';
 import { Badge } from '@ludy/ui/components/badge';
 import { Button } from '@ludy/ui/components/button';
 import { Checkbox } from '@ludy/ui/components/checkbox';
@@ -24,13 +28,23 @@ import {
   type SignDiffCompareResult,
   type SignEnvelopeSummary,
 } from '../../lib/sign-api.ts';
+import { copyTextToClipboard } from '../../lib/sign-hash.ts';
 import { extractPdfPagesText, looksLikePdfBytes } from '../../lib/sign-pdf.ts';
+import { toast } from '../../lib/toast.ts';
+
+type DiffViewMode = 'inline' | 'side-by-side';
+type DiffFilterMode = 'all' | 'changes' | 'material';
 
 export interface VersionDiffDialogProps {
   open: boolean;
   onOpenChange: (open: boolean) => void;
-  existingEnvelopes: readonly SignEnvelopeSummary[];
-  onEnvelopeCreated?: (envelopeId: string) => void;
+  existingEnvelopes: readonly Pick<SignEnvelopeSummary, 'id' | 'title' | 'sourceFileId'>[];
+  initialV1EnvelopeId?: string | undefined;
+  initialV2EnvelopeId?: string | undefined;
+  initialResult?: SignDiffCompareResult | undefined;
+  initialViewMode?: DiffViewMode | undefined;
+  initialFilterMode?: DiffFilterMode | undefined;
+  onEnvelopeCreated?: ((envelopeId: string) => void) | undefined;
 }
 
 const SEVERITY_BADGE = {
@@ -46,18 +60,158 @@ const HUNK_BADGE = {
   unchanged: 'outline',
 } as const;
 
+const MATERIAL_TAGS: ReadonlySet<SignDiffChangeTag> = new Set(['money', 'date', 'term']);
+const DISPLAY_TAGS: readonly SignDiffChangeTag[] = ['money', 'date', 'term', 'party'];
+
+function isMaterialHunk(hunk: SignDiffHunk): boolean {
+  if (hunk.kind === 'unchanged') return false;
+  return (hunk.changeTags ?? []).some((tag) => MATERIAL_TAGS.has(tag));
+}
+
+function tagBadgeVariant(tag: SignDiffChangeTag): 'warning' | 'secondary' | 'outline' {
+  if (tag === 'money') return 'warning';
+  if (tag === 'date') return 'secondary';
+  return 'outline';
+}
+
+function renderInlineRedlineBlock(hunk: SignDiffHunk) {
+  const segments = hunk.inlineSegments;
+  if (segments && segments.length > 0) {
+    return (
+      <div className="rounded bg-muted/30 px-2.5 py-1.5 leading-relaxed text-foreground break-words" data-testid={`diff-inline-hunk-${hunk.index}`}>
+        {segments.map((seg, idx) => {
+          if (seg.kind === 'removed') {
+            return (
+              <del
+                key={idx}
+                className="rounded bg-destructive/15 px-0.5 text-destructive line-through"
+                data-diff-seg="removed"
+              >
+                {seg.text}
+              </del>
+            );
+          }
+          if (seg.kind === 'added') {
+            return (
+              <ins
+                key={idx}
+                className="rounded bg-success/15 px-0.5 text-success underline"
+                data-diff-seg="added"
+              >
+                {seg.text}
+              </ins>
+            );
+          }
+          return <span key={idx}>{seg.text}</span>;
+        })}
+      </div>
+    );
+  }
+
+  return (
+    <div className="space-y-1 rounded bg-muted/30 px-2.5 py-1.5 leading-relaxed text-foreground break-words" data-testid={`diff-inline-hunk-${hunk.index}`}>
+      {hunk.beforeText && hunk.kind !== 'added' ? (
+        <p>
+          <del className="rounded bg-destructive/15 px-0.5 text-destructive line-through" data-diff-seg="removed">
+            {hunk.beforeText}
+          </del>
+        </p>
+      ) : null}
+      {hunk.afterText && hunk.kind !== 'removed' ? (
+        <p>
+          <ins className="rounded bg-success/15 px-0.5 text-success underline" data-diff-seg="added">
+            {hunk.afterText}
+          </ins>
+        </p>
+      ) : null}
+    </div>
+  );
+}
+
+function renderSideBySideBlock(hunk: SignDiffHunk, beforeLabel: string, afterLabel: string) {
+  const segments = hunk.inlineSegments;
+  const hasSegments = Boolean(segments && segments.length > 0);
+
+  return (
+    <div className="grid grid-cols-1 gap-2 sm:grid-cols-2" data-testid={`diff-sbs-hunk-${hunk.index}`}>
+      <div className="min-w-0 rounded bg-destructive/10 px-2.5 py-1.5 leading-relaxed text-foreground break-words">
+        <p className="mb-1 text-[11px] font-medium text-destructive">{beforeLabel}</p>
+        {hasSegments ? (
+          <div>
+            {segments!
+              .filter((seg) => seg.kind !== 'added')
+              .map((seg, idx) =>
+                seg.kind === 'removed' ? (
+                  <del
+                    key={idx}
+                    className="rounded bg-destructive/15 px-0.5 text-destructive line-through"
+                    data-diff-seg="removed"
+                  >
+                    {seg.text}
+                  </del>
+                ) : (
+                  <span key={idx}>{seg.text}</span>
+                ),
+              )}
+          </div>
+        ) : hunk.beforeText && hunk.kind !== 'added' ? (
+          <del className="rounded bg-destructive/15 px-0.5 text-destructive line-through" data-diff-seg="removed">
+            {hunk.beforeText}
+          </del>
+        ) : (
+          <span className="text-muted-foreground">-</span>
+        )}
+      </div>
+
+      <div className="min-w-0 rounded bg-success/10 px-2.5 py-1.5 leading-relaxed text-foreground break-words">
+        <p className="mb-1 text-[11px] font-medium text-success">{afterLabel}</p>
+        {hasSegments ? (
+          <div>
+            {segments!
+              .filter((seg) => seg.kind !== 'removed')
+              .map((seg, idx) =>
+                seg.kind === 'added' ? (
+                  <ins
+                    key={idx}
+                    className="rounded bg-success/15 px-0.5 text-success underline"
+                    data-diff-seg="added"
+                  >
+                    {seg.text}
+                  </ins>
+                ) : (
+                  <span key={idx}>{seg.text}</span>
+                ),
+              )}
+          </div>
+        ) : hunk.afterText && hunk.kind !== 'removed' ? (
+          <ins className="rounded bg-success/15 px-0.5 text-success underline" data-diff-seg="added">
+            {hunk.afterText}
+          </ins>
+        ) : (
+          <span className="text-muted-foreground">-</span>
+        )}
+      </div>
+    </div>
+  );
+}
+
 export function VersionDiffDialog({
   open,
   onOpenChange,
   existingEnvelopes,
+  initialV1EnvelopeId,
+  initialV2EnvelopeId,
+  initialResult,
+  initialViewMode = 'inline',
+  initialFilterMode = 'changes',
   onEnvelopeCreated,
 }: VersionDiffDialogProps) {
   const t = useTranslations('sign.diff');
   const tSign = useTranslations('sign');
   const common = useTranslations('common');
 
-  const [envIdV1, setEnvIdV1] = useState('');
-  const [envIdV2, setEnvIdV2] = useState('');
+  const [envIdV1, setEnvIdV1] = useState(initialV1EnvelopeId ?? '');
+  const [envIdV2, setEnvIdV2] = useState(initialV2EnvelopeId ?? '');
   const [fileV1, setFileV1] = useState<File | null>(null);
   const [fileV2, setFileV2] = useState<File | null>(null);
   const [includeAi, setIncludeAi] = useState(true);
@@ -66,50 +220,30 @@ export function VersionDiffDialog({
   const aiBlocked = aiBlock.reason !== null;
   const includeAiNow = includeAi && !aiBlocked;
   const aiReasonId = useId();
-  const [changesOnly, setChangesOnly] = useState(true);
+  const [viewMode, setViewMode] = useState<DiffViewMode>(initialViewMode);
+  const [filterMode, setFilterMode] = useState<DiffFilterMode>(initialFilterMode);
   const [formError, setFormError] = useState<string | null>(null);
-  const [result, setResult] = useState<SignDiffCompareResult | null>(null);
+  const [result, setResult] = useState<SignDiffCompareResult | null>(initialResult ?? null);
   const [resolvedV2Source, setResolvedV2Source] = useState<{
     title: string;
     existingFileId?: string;
     uploadedFile?: File;
   } | null>(null);
 
-  const handleFilePick = async (
-    event: React.ChangeEvent<HTMLInputElement>,
-    slot: 'v1' | 'v2',
-  ) => {
-    setFormError(null);
-    const file = event.target.files?.[0] ?? null;
-    if (!file) {
-      if (slot === 'v1') setFileV1(null);
-      else setFileV2(null);
-      return;
-    }
-    if (file.size > MAX_UPLOAD_BYTES) {
-      setFormError(tSign('pdfTooLarge'));
-      return;
-    }
-    const head = new Uint8Array(await file.slice(0, 8).arrayBuffer());
-    if (!looksLikePdfBytes(head)) {
-      setFormError(tSign('pdfInvalidType'));
-      return;
-    }
-    if (slot === 'v1') {
-      setFileV1(file);
-      setEnvIdV1('');
-    } else {
-      setFileV2(file);
-      setEnvIdV2('');
-    }
-  };
+  const wasOpenRef = useRef(false);
+  const autoComparePendingRef = useRef(false);
 
-  const selectableEnvelopes = existingEnvelopes.filter((e) => e.sourceFileId !== null);
+  const selectableEnvelopes = useMemo(
+    () => existingEnvelopes.filter((e) => e.sourceFileId !== null),
+    [existingEnvelopes],
+  );
 
   const compareMutation = useMutation({
-    mutationFn: async () => {
-      const env1 = selectableEnvelopes.find((e) => e.id === envIdV1) ?? null;
-      const env2 = selectableEnvelopes.find((e) => e.id === envIdV2) ?? null;
+    mutationFn: async (overrides?: { envIdV1?: string; envIdV2?: string }) => {
+      const targetV1 = overrides?.envIdV1 ?? envIdV1;
+      const targetV2 = overrides?.envIdV2 ?? envIdV2;
+      const env1 = selectableEnvelopes.find((e) => e.id === targetV1) ?? null;
+      const env2 = selectableEnvelopes.find((e) => e.id === targetV2) ?? null;
       const fileIdV1 = env1?.sourceFileId ?? null;
       const fileIdV2 = env2?.sourceFileId ?? null;
       if ((!fileIdV1 && !fileV1) || (!fileIdV2 && !fileV2)) {
@@ -157,6 +291,68 @@ export function VersionDiffDialog({
     },
   });
 
+  // Poll-safe open transition sync: pre-select initial v1/v2 envelopes once per open without overwriting user edits on background refetch.
+  useEffect(() => {
+    if (open && !wasOpenRef.current) {
+      wasOpenRef.current = true;
+      if (initialV1EnvelopeId !== undefined || initialV2EnvelopeId !== undefined) {
+        setEnvIdV1(initialV1EnvelopeId ?? '');
+        setEnvIdV2(initialV2EnvelopeId ?? '');
+        setFileV1(null);
+        setFileV2(null);
+        if (!initialResult) {
+          setResult(null);
+        }
+        setFormError(null);
+        autoComparePendingRef.current = Boolean(initialV1EnvelopeId && initialV2EnvelopeId && !initialResult);
+      }
+    } else if (!open) {
+      wasOpenRef.current = false;
+      autoComparePendingRef.current = false;
+    }
+  }, [open, initialV1EnvelopeId, initialV2EnvelopeId, initialResult]);
+
+  // Auto-trigger comparison once both pre-selected envelopes are available in selectableEnvelopes.
+  useEffect(() => {
+    if (!open || !autoComparePendingRef.current) return;
+    if (!initialV1EnvelopeId || !initialV2EnvelopeId) return;
+    const hasV1 = selectableEnvelopes.some((e) => e.id === initialV1EnvelopeId);
+    const hasV2 = selectableEnvelopes.some((e) => e.id === initialV2EnvelopeId);
+    if (hasV1 && hasV2 && !compareMutation.isPending) {
+      autoComparePendingRef.current = false;
+      compareMutation.mutate({ envIdV1: initialV1EnvelopeId, envIdV2: initialV2EnvelopeId });
+    }
+  }, [open, initialV1EnvelopeId, initialV2EnvelopeId, selectableEnvelopes, compareMutation]);
+
+  const handleFilePick = async (
+    event: React.ChangeEvent<HTMLInputElement>,
+    slot: 'v1' | 'v2',
+  ) => {
+    setFormError(null);
+    const file = event.target.files?.[0] ?? null;
+    if (!file) {
+      if (slot === 'v1') setFileV1(null);
+      else setFileV2(null);
+      return;
+    }
+    if (file.size > MAX_UPLOAD_BYTES) {
+      setFormError(tSign('pdfTooLarge'));
+      return;
+    }
+    const head = new Uint8Array(await file.slice(0, 8).arrayBuffer());
+    if (!looksLikePdfBytes(head)) {
+      setFormError(tSign('pdfInvalidType'));
+      return;
+    }
+    if (slot === 'v1') {
+      setFileV1(file);
+      setEnvIdV1('');
+    } else {
+      setFileV2(file);
+      setEnvIdV2('');
+    }
+  };
+
   const createFromV2Mutation = useMutation({
     mutationFn: async () => {
       if (!resolvedV2Source) throw new Error(t('missingBothError'));
@@ -178,15 +374,64 @@ export function VersionDiffDialog({
     },
   });
 
-  const visibleHunks = result
-    ? changesOnly
-      ? result.diff.hunks.filter((h) => h.kind !== 'unchanged')
-      : result.diff.hunks
-    : [];
+  const materialCount = useMemo(() => {
+    if (!result) return 0;
+    if (typeof result.diff.stats.materialCount === 'number') {
+      return result.diff.stats.materialCount;
+    }
+    return result.diff.hunks.filter(isMaterialHunk).length;
+  }, [result]);
+
+  const visibleHunks = useMemo(() => {
+    if (!result) return [];
+    if (filterMode === 'all') return result.diff.hunks;
+    if (filterMode === 'material') return result.diff.hunks.filter(isMaterialHunk);
+    return result.diff.hunks.filter((h) => h.kind !== 'unchanged');
+  }, [result, filterMode]);
+
+  const handleCopySummary = async () => {
+    if (!result) return;
+    const lines: string[] = [
+      `${t('copySummaryHeader')} (+${result.diff.stats.addedCount} / -${result.diff.stats.removedCount} / ~${result.diff.stats.modifiedCount}, ${t('filterMaterial')}: ${materialCount})`,
+    ];
+    if (result.summaryText) {
+      lines.push('', `${t('vyDeltaHeading')}: ${result.summaryText}`);
+    }
+    if (result.riskDeltas.length > 0) {
+      for (const delta of result.riskDeltas) {
+        lines.push(`- [${delta.severity}] ${delta.title}: ${delta.explanation}`);
+      }
+    }
+    const highlights = result.diff.hunks.filter(isMaterialHunk).slice(0, 5);
+    const fallbackChanges = highlights.length > 0
+      ? highlights
+      : result.diff.hunks.filter((h) => h.kind !== 'unchanged').slice(0, 5);
+    if (fallbackChanges.length > 0) {
+      lines.push('', t('copySummaryTopChangesHeading'));
+      for (const h of fallbackChanges) {
+        const before = h.beforeText ? h.beforeText.slice(0, 140) : '-';
+        const after = h.afterText ? h.afterText.slice(0, 140) : '-';
+        lines.push(`- [${h.kind}] ${before} -> ${after}`);
+      }
+    }
+    const ok = await copyTextToClipboard(lines.join('\n'));
+    if (ok) {
+      toast(t('copySummaryToast'));
+    } else {
+      toast(t('copySummaryFailedToast'), 'error');
+    }
+  };
+
+  const tagLabel = (tag: SignDiffChangeTag): string => {
+    if (tag === 'money') return t('tagMoney');
+    if (tag === 'date') return t('tagDate');
+    if (tag === 'term') return t('tagTerm');
+    return t('tagParty');
+  };
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="max-h-[90vh] overflow-y-auto sm:max-w-3xl" closeLabel={common('close')}>
+      <DialogContent className="max-h-[90vh] overflow-y-auto sm:max-w-4xl" closeLabel={common('close')}>
         <DialogHeader>
           <DialogTitle>{t('dialogTitle')}</DialogTitle>
           <DialogDescription>{t('dialogDescription')}</DialogDescription>
@@ -221,6 +466,7 @@ export function VersionDiffDialog({
                       setEnvIdV1(e.target.value);
                       if (e.target.value) setFileV1(null);
                     }}
+                    data-testid="sign-diff-env-v1"
                   >
                     <NativeSelectOption value="">{t('sourceNoneOption')}</NativeSelectOption>
                     {selectableEnvelopes.map((env) => (
@@ -257,6 +503,7 @@ export function VersionDiffDialog({
                       setEnvIdV2(e.target.value);
                       if (e.target.value) setFileV2(null);
                     }}
+                    data-testid="sign-diff-env-v2"
                   >
                     <NativeSelectOption value="">{t('sourceNoneOption')}</NativeSelectOption>
                     {selectableEnvelopes.map((env) => (
@@ -286,7 +533,7 @@ export function VersionDiffDialog({
               type="button"
               className="min-h-11"
               loading={compareMutation.isPending}
-              onClick={() => compareMutation.mutate()}
+              onClick={() => compareMutation.mutate(undefined)}
               data-testid="sign-diff-run-btn"
             >
               {compareMutation.isPending ? t('comparingButton') : t('compareButton')}
@@ -307,14 +554,82 @@ export function VersionDiffDialog({
                   <Badge variant="warning">{t('statsModified', { count: String(result.diff.stats.modifiedCount) })}</Badge>
                   <Badge variant="outline">{t('statsUnchanged', { count: String(result.diff.stats.unchangedCount) })}</Badge>
                 </div>
-                <label htmlFor="sign-diff-changes-only" className="flex min-h-11 cursor-pointer items-center gap-2">
-                  <Checkbox
-                    id="sign-diff-changes-only"
-                    checked={changesOnly}
-                    onCheckedChange={(checked) => setChangesOnly(Boolean(checked))}
-                  />
-                  <span>{t('showChangesOnlyLabel')}</span>
-                </label>
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  className="min-h-11"
+                  onClick={() => void handleCopySummary()}
+                  data-testid="diff-copy-summary-btn"
+                >
+                  {t('copySummaryButton')}
+                </Button>
+              </div>
+
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex flex-wrap items-center gap-1.5" role="group" aria-label={t('viewModeGroupLabel')}>
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant={viewMode === 'inline' ? 'default' : 'outline'}
+                    className="min-h-11"
+                    aria-pressed={viewMode === 'inline'}
+                    onClick={() => setViewMode('inline')}
+                    data-testid="diff-mode-inline"
+                  >
+                    {t('viewModeInline')}
+                  </Button>
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant={viewMode === 'side-by-side' ? 'default' : 'outline'}
+                    className="min-h-11"
+                    aria-pressed={viewMode === 'side-by-side'}
+                    onClick={() => setViewMode('side-by-side')}
+                    data-testid="diff-mode-side-by-side"
+                  >
+                    {t('viewModeSideBySide')}
+                  </Button>
+                </div>
+
+                <div className="flex flex-wrap items-center gap-1.5" role="group" aria-label={t('filterGroupLabel')}>
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant={filterMode === 'all' ? 'secondary' : 'outline'}
+                    className="min-h-11"
+                    aria-pressed={filterMode === 'all'}
+                    onClick={() => setFilterMode('all')}
+                    data-testid="diff-filter-all"
+                  >
+                    {t('filterAll')}
+                  </Button>
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant={filterMode === 'changes' ? 'secondary' : 'outline'}
+                    className="min-h-11"
+                    aria-pressed={filterMode === 'changes'}
+                    onClick={() => setFilterMode('changes')}
+                    data-testid="diff-filter-changes"
+                  >
+                    {t('filterChanges')}
+                  </Button>
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant={filterMode === 'material' ? 'secondary' : 'outline'}
+                    className="min-h-11 gap-1.5"
+                    aria-pressed={filterMode === 'material'}
+                    onClick={() => setFilterMode('material')}
+                    data-testid="diff-filter-material"
+                  >
+                    <span>{t('filterMaterial')}</span>
+                    <Badge variant="warning" data-testid="diff-material-count-badge">
+                      {materialCount}
+                    </Badge>
+                  </Button>
+                </div>
               </div>
 
               {includeAiNow && (result.ai === 'off' || result.ai === 'budget') ? (
@@ -357,41 +672,47 @@ export function VersionDiffDialog({
 
               {result.diff.stats.identical ? (
                 <p className="rounded-md border bg-muted/30 p-3 text-muted-foreground">{t('identicalNotice')}</p>
+              ) : visibleHunks.length === 0 ? (
+                <p className="rounded-md border bg-muted/30 p-3 text-muted-foreground" data-testid="sign-diff-empty-filter">
+                  {t('emptyFilterNotice')}
+                </p>
               ) : (
-                <ul className="max-h-72 space-y-2 overflow-y-auto" data-testid="sign-diff-hunk-list">
-                  {visibleHunks.map((hunk) => (
-                    <li key={hunk.index} className="space-y-1.5 rounded-md border bg-card p-2.5">
-                      <div className="flex flex-wrap items-center gap-1.5">
-                        <Badge variant={HUNK_BADGE[hunk.kind]}>
-                          {hunk.kind === 'added'
-                            ? t('kindAdded')
-                            : hunk.kind === 'removed'
-                              ? t('kindRemoved')
-                              : hunk.kind === 'modified'
-                                ? t('kindModified')
-                                : t('kindUnchanged')}
-                        </Badge>
-                        {hunk.pageV1 !== null ? (
-                          <span className="text-muted-foreground">{t('pageV1Badge', { page: String(hunk.pageV1) })}</span>
-                        ) : null}
-                        {hunk.pageV2 !== null ? (
-                          <span className="text-muted-foreground">{t('pageV2Badge', { page: String(hunk.pageV2) })}</span>
-                        ) : null}
-                      </div>
-                      {hunk.beforeText && hunk.kind !== 'added' ? (
-                        <div className="rounded bg-destructive/10 px-2 py-1 text-foreground">
-                          <span className="font-medium text-destructive">{t('beforeLabel')} </span>
-                          <span>{hunk.beforeText}</span>
+                <ul className="max-h-80 space-y-2 overflow-y-auto" data-testid="sign-diff-hunk-list">
+                  {visibleHunks.map((hunk) => {
+                    const tags = (hunk.changeTags ?? []).filter((tag) => DISPLAY_TAGS.includes(tag));
+                    return (
+                      <li key={hunk.index} className="space-y-1.5 rounded-md border bg-card p-2.5">
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <Badge variant={HUNK_BADGE[hunk.kind]}>
+                            {hunk.kind === 'added'
+                              ? t('kindAdded')
+                              : hunk.kind === 'removed'
+                                ? t('kindRemoved')
+                                : hunk.kind === 'modified'
+                                  ? t('kindModified')
+                                  : t('kindUnchanged')}
+                          </Badge>
+                          {hunk.kind !== 'unchanged'
+                            ? tags.map((tag) => (
+                                <Badge key={tag} variant={tagBadgeVariant(tag)} data-testid={`diff-hunk-tag-${tag}`}>
+                                  {tagLabel(tag)}
+                                </Badge>
+                              ))
+                            : null}
+                          {hunk.pageV1 !== null ? (
+                            <span className="text-muted-foreground">{t('pageV1Badge', { page: String(hunk.pageV1) })}</span>
+                          ) : null}
+                          {hunk.pageV2 !== null ? (
+                            <span className="text-muted-foreground">{t('pageV2Badge', { page: String(hunk.pageV2) })}</span>
+                          ) : null}
                         </div>
-                      ) : null}
-                      {hunk.afterText && hunk.kind !== 'removed' ? (
-                        <div className="rounded bg-success/10 px-2 py-1 text-foreground">
-                          <span className="font-medium text-success">{t('afterLabel')} </span>
-                          <span>{hunk.afterText}</span>
-                        </div>
-                      ) : null}
-                    </li>
-                  ))}
+
+                        {viewMode === 'side-by-side'
+                          ? renderSideBySideBlock(hunk, t('beforeLabel'), t('afterLabel'))
+                          : renderInlineRedlineBlock(hunk)}
+                      </li>
+                    );
+                  })}
                 </ul>
               )}
             </div>

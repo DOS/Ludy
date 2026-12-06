@@ -11,6 +11,7 @@ import {
   UnusualEntriesCoworker,
   InboxReader,
   PayrollCoworker,
+  CitEstimateCoworker,
   QuarterSummaryCoworker,
   SchedulingReader,
   SignAcceptanceReader,
@@ -456,6 +457,62 @@ function createStubRuntime() {
       },
       usage: zeroUsage,
     }),
+    projectAutomationRuleDraft: async () => ({
+      output: {
+        name: 'Gan nhan Gap khi khan cap',
+        description: null,
+        triggerEvent: 'task.priority_changed',
+        conditions: [
+          {
+            field: 'priority',
+            op: 'eq',
+            customFieldId: null,
+            stringValue: 'urgent',
+            numberValue: null,
+            boolValue: null,
+            stringArrayValue: null,
+          },
+        ],
+        actions: [
+          {
+            type: 'set_priority',
+            status: null,
+            columnId: null,
+            priority: 'urgent',
+            userId: null,
+            labelId: null,
+            fieldId: null,
+            textValue: null,
+            numericValue: null,
+            currencyCode: null,
+            dateValue: null,
+            boolValue: null,
+            optionKeys: null,
+            templateId: null,
+            subtaskTitles: null,
+            notifyTarget: null,
+            webhookUrl: null,
+            grantId: null,
+          },
+        ],
+        reason: 'Chuyen nhanh viec khan cap de xu ly som.',
+      },
+      usage: zeroUsage,
+    }),
+    projectAutomationVySuggest: async () => ({
+      output: {
+        title: 'Danh sach viec con goi y',
+        reason: 'Chia nho buoc kiem thu va ban giao',
+        issueType: null,
+        priority: null,
+        labelIds: [],
+        summaryText: null,
+        subtaskTitles: ['Tai hien loi thanh toan', 'Them kiem thu tu dong'],
+        releaseNotesMd: null,
+        portalReplyBody: null,
+      },
+      usage: zeroUsage,
+    }),
     recruitingBrief: async () => ({
       output: {
         summary: 'Ung vien C1 co 3 nam kinh nghiem ke toan va khop 1 trong 2 ky nang yeu cau.',
@@ -738,6 +795,22 @@ function createStubRuntime() {
       },
       usage: zeroUsage,
     }),
+    hrApprovalTriage: async () => ({
+      output: {
+        summary:
+          'Tính đến 2026-12-05, có 2 đơn vận hành sạch và 1 đơn cần xem xét riêng (1 đơn ngân hàng MFA bị loại khỏi duyệt nhóm).',
+        cleanHighlights: ['E1: leave_request (2026-12-08) đủ điều kiện duyệt nhóm.'],
+        reviewHighlights: ['E2: profile_change [mfa_bank_excluded] cần duyệt MFA riêng.'],
+      },
+      usage: zeroUsage,
+    }),
+    hrCandidateEmailDraft: async () => ({
+      output: {
+        subject: '[{{company_name}}] Thư mời phỏng vấn vị trí {{role_title}}',
+        body: 'Chào {{candidate_name}}, mời bạn ứng tuyển {{role_title}} tại {{company_name}} đặt lịch tại {{booking_link}}.',
+      },
+      usage: zeroUsage,
+    }),
   });
 
   return createCoworkerEvalRuntime(STUB_CONFIG, {
@@ -843,6 +916,10 @@ function createStubRuntime() {
           { row: 3, text: 'Cash fell against the previous quarter and the same quarter last year.' },
         ],
       },
+      usage: zeroUsage,
+    })),
+    citEstimate: new CitEstimateCoworker(STUB_CONFIG, async () => ({
+      output: { note: 'Lợi nhuận trước thuế từ đầu năm đến nay là 500.000.000 đồng, nên với thuế suất 17% thuế TNDN ước tính là 85.000.000 đồng.' },
       usage: zeroUsage,
     })),
     askBooks: new AskBooksCoworker(STUB_CONFIG, async () => ({

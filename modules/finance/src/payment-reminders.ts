@@ -347,8 +347,8 @@ export const paymentRemindersList = defineQuery({
   },
 });
 
-// The VietQR payload for a transfer of `total` to a recorded account with the reminder's memo (#6709), or null. Dormant for now: a recorded account has no bank code (slice 1b adds it) and no bank of the list has a
-// verified NAPAS BIN yet (the accountant's checked list, #2535), so every call answers null until both exist; only a VND total with no foreign amount in it is ever asked for. `lookup` is the bank list (a test passes its own).
+// The VietQR payload for a transfer of `total` to a recorded account with the reminder's memo (#6709), or null. It needs the account's bank (recorded in Settings) and a verified NAPAS BIN for that bank (the accountant's
+// checked list, #2535; no bank of the list has one yet, so every call answers null until the first lands); only a VND total with no foreign amount in it is ever asked for. `lookup` is the bank list (a test passes its own).
 export function reminderQr(
   option: { bankCode: string | null; number: string },
   total: string,
@@ -360,11 +360,11 @@ export function reminderQr(
   return vietQrForBank(option.bankCode, { accountNumber: option.number, amount: total, memo }, lookup);
 }
 
-// The org's bank accounts with a number recorded in the entity, oldest record first, as the mail would name them. `bankCode` is null until slice 1b records the bank of an account (#6709).
+// The org's bank accounts with a number recorded in the entity, oldest record first, as the mail would name them. `bankCode` is the bank the owner recorded for the number (#6709), null for none.
 async function payToOptions(ctx: QueryContext, entity: string): Promise<Array<{ id: string; bank: string; number: string; holder: string; bankCode: string | null }>> {
   const rows = await ctx.trx
     .selectFrom('ludy_finance.bank_account_number')
-    .select(['id', 'bank_account', 'account_number'])
+    .select(['id', 'bank_account', 'account_number', 'bank_code'])
     .where('org_id', '=', ctx.orgId)
     .where('legal_entity_id', '=', entity)
     .orderBy('created_at')
@@ -373,7 +373,7 @@ async function payToOptions(ctx: QueryContext, entity: string): Promise<Array<{ 
   if (rows.length === 0) return [];
   const holder = await ctx.trx.selectFrom('ludy_kernel.legal_entity').select('name').where('org_id', '=', ctx.orgId).where('id', '=', entity).executeTakeFirst();
   const accounts = await chartAccounts(ctx, [...new Set(rows.map((r) => r.bank_account))]);
-  return rows.map((r) => ({ id: r.id, bank: accounts.get(r.bank_account)?.name ?? r.bank_account, number: r.account_number, holder: holder?.name ?? '', bankCode: null }));
+  return rows.map((r) => ({ id: r.id, bank: accounts.get(r.bank_account)?.name ?? r.bank_account, number: r.account_number, holder: holder?.name ?? '', bankCode: r.bank_code }));
 }
 
 export async function orgName(ctx: QueryContext, entity: string): Promise<string> {
@@ -546,17 +546,25 @@ export const paymentReminderSend = defineCommand({
     let payTo: PaymentReminderMail['payTo'] = null;
     // The transfer note goes with an account only: the mail names the account and the note together (#6709).
     let memoCode: string | undefined;
+    let chosenOption: { bankCode: string | null; number: string } | undefined;
     if (input.payToId) {
       const payToId = input.payToId.toLowerCase();
       const chosen = (await payToOptions(ctx, entity)).find((o) => o.id === payToId);
       if (!chosen) throw new DomainError('PAY_TO_NOT_FOUND', 422, 'Tài khoản nhận tiền đã chọn không còn; hãy chọn lại');
       payTo = { bank: chosen.bank, number: chosen.number, holder: chosen.holder };
+      chosenOption = { bankCode: chosen.bankCode, number: chosen.number };
       memoCode = reminderMemo({ orgId: ctx.orgId, legalEntityId: entity, partyId: customer.partyId, level, day: await databaseToday(ctx.trx) });
     }
     const currency = await bookCurrency(ctx);
     const book = currency.trim().toUpperCase();
     const foreignTotals = foreignTotalsOf(customer.overdue, book);
     const allForeignAmounts = allForeignAmountsOf(customer.overdue, book);
+    // The VietQR text, stored with the mail so the worker only draws it (the image is made at render, no third party sees the account or the amount): it needs a chosen account with a recorded bank
+    // that has a verified BIN, a book currency of VND and no foreign amount among the invoices. Otherwise the mail goes without a code, as before.
+    const qr =
+      chosenOption && memoCode !== undefined && book === 'VND' && !customer.overdue.some((i) => i.currency.trim().toUpperCase() !== book)
+        ? reminderQr(chosenOption, total, memoCode, true)
+        : null;
     const shown = customer.overdue.slice(0, PAYMENT_REMINDER_INVOICES_MAX);
     const payload: PaymentReminderMail = {
       legalEntityId: entity,
@@ -586,6 +594,7 @@ export const paymentReminderSend = defineCommand({
       allForeignAmounts,
       payTo,
       ...(memoCode === undefined ? {} : { memo: memoCode }),
+      ...(qr === null ? {} : { qr }),
     };
     // The worker validates this at render; a mail it would refuse is refused here, before anything is queued or audited as sent.
     if (!zPaymentReminderMail.safeParse(payload).success) {

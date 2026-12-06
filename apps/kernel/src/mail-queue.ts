@@ -185,6 +185,9 @@ export async function runMailJob(deps: MailQueueDeps, job: MailJob): Promise<Mai
       await deps.runtime
         .execute('hr.payslip.email_settle', { mailId: job.messageId, outcome: 'suppressed', errorCode: 'MAIL_SUPPRESSED' }, ctx)
         .catch((error: unknown) => console.error(`[mail] hr payslip suppressed ${job.messageId.slice(0, 8)} not settled: ${mailErrorCode(error)}`));
+      await deps.runtime
+        .execute('hr.recruiting.email_settle', { mailId: job.messageId, outcome: 'suppressed', failureReason: 'MAIL_SUPPRESSED' }, ctx)
+        .catch((error: unknown) => console.error(`[mail] hr candidate email suppressed ${job.messageId.slice(0, 8)} not settled: ${mailErrorCode(error)}`));
     }
     return begun;
   }
@@ -226,6 +229,23 @@ export async function runMailJob(deps: MailQueueDeps, job: MailJob): Promise<Mai
         ctx,
       )
       .catch((error: unknown) => console.error(`[mail] hr payslip ${job.messageId.slice(0, 8)} not settled: ${mailErrorCode(error)}`));
+  }
+  if (begun.source === 'hr.candidate_email' && deps.runtime.installed('hr')) {
+    await deps.runtime
+      .execute(
+        'hr.recruiting.email_settle',
+        {
+          mailId: job.messageId,
+          outcome: result.outcome,
+          ...(result.outcome === 'sent'
+            ? result.providerMessageId
+              ? { providerMessageId: result.providerMessageId }
+              : {}
+            : { failureReason: result.code }),
+        },
+        ctx,
+      )
+      .catch((error: unknown) => console.error(`[mail] hr candidate email ${job.messageId.slice(0, 8)} not settled: ${mailErrorCode(error)}`));
   }
   return { action: 'recorded', outcome: result.outcome, code: result.outcome === 'sent' ? null : result.code };
 }

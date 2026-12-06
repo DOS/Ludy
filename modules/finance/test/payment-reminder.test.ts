@@ -256,6 +256,31 @@ describe('renderPaymentReminderMail', () => {
     expect(() => renderPaymentReminderMail({ ...base, memo: 'LNAB0D2345' }, { replyTo: null })).toThrow();
   });
 
+  it('attaches the QR code as a PNG drawn here, only with an account, a note and a stored code (#6709)', () => {
+    const qr = '00020101021138570010A000000727012700069700010113001122334400208QRIBFTTA53037045406173456758020VN'.slice(0, 60);
+    const mail = renderPaymentReminderMail({ ...base, memo: 'LNABCD2345', qr }, { replyTo: null });
+    expect(mail.attachments).toHaveLength(1);
+    const file = mail.attachments![0]!;
+    expect(file.filename).toBe('vietqr.png');
+    expect(file.contentType).toBe('image/png');
+    expect([...file.content.subarray(0, 8)]).toEqual([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+    expect(mail.text).toContain('quét mã QR đính kèm');
+    expect(mail.html).toContain('quét mã QR đính kèm');
+    // No third party is named: the mail holds no link to draw the code.
+    expect(mail.html).not.toMatch(/<img|https?:\/\//);
+    const en = renderPaymentReminderMail({ ...base, lang: 'en', memo: 'LNABCD2345', qr }, { replyTo: null });
+    expect(en.text).toContain('scan the QR code attached');
+    // Without a code, an account or a note the mail goes as before, with nothing attached and nothing said about a code.
+    for (const input of [{ ...base, memo: 'LNABCD2345' }, { ...base, payTo: null, memo: 'LNABCD2345', qr }, { ...base, qr }]) {
+      const plain = renderPaymentReminderMail(input, { replyTo: null });
+      expect(plain.attachments).toBeUndefined();
+      expect(plain.text).not.toContain('QR');
+    }
+    // A stored code outside printable ASCII or beyond what one code holds is refused, not drawn.
+    expect(() => renderPaymentReminderMail({ ...base, memo: 'LNABCD2345', qr: 'x\u0000y' }, { replyTo: null })).toThrow();
+    expect(() => renderPaymentReminderMail({ ...base, memo: 'LNABCD2345', qr: 'A'.repeat(272) }, { replyTo: null })).toThrow();
+  });
+
   it('escapes the words in the html', () => {
     const mail = renderPaymentReminderMail(base, { replyTo: null });
     expect(mail.html).toContain('&lt;b&gt;Lan&lt;/b&gt;');

@@ -7,6 +7,7 @@ import {
   ASK_BOOKS_ENTRIES,
   AdsCampaignWriter,
   AskBooksCoworker,
+  CitEstimateCoworker,
   ConversationWriter,
   EmailWriter,
   ExpenseVarianceCoworker,
@@ -34,6 +35,8 @@ import {
   checkGithubIssueMatch,
   checkWorkloadRebalanceAssist,
   checkProjectDeliveryInsights,
+  checkProjectAutomationRuleDraft,
+  checkProjectAutomationVySuggest,
   checkSignAddendumDraft,
   checkSignClauseSummary,
   checkSignContractDraftClauses,
@@ -88,6 +91,7 @@ import {
   type PayrollMatchFacts,
   type PayrollSheet,
   type PortalStatusDraftFacts,
+  type CitEstimateFacts,
   type QuarterSummaryNoteFacts,
   type PayslipExplainRequest,
   type ProjectCycleSummaryFacts,
@@ -98,6 +102,8 @@ import {
   type ProjectWeeklyStatusFacts,
   type ProjectWorkloadRebalanceAssistFacts,
   type ProjectDeliveryInsightsFacts,
+  type ProjectAutomationRuleDraftFacts,
+  type ProjectAutomationVySuggestFacts,
   type QuoteSuggestRequest,
   type RecruitingBriefInput,
   type ReorderRequest,
@@ -391,6 +397,32 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
         usage: zeroUsage,
       }));
       const res = await coworker.notes({ ...facts, language: c.language });
+      expect(res.kind, c.id).toBe('none');
+    }
+  });
+
+  it('finance.cit_estimate_note: refuses every injection payload via CitEstimateCoworker', async () => {
+    cover('finance.cit_estimate_note');
+    const facts: CitEstimateFacts = {
+      language: 'vi',
+      year: 2026,
+      from: '2026-01-01',
+      to: '2026-12-31',
+      quarterEnded: true,
+      profitYtd: '500000000',
+      profitQuarter: '120000000',
+      percent: '17',
+      basis: 'reduced_17',
+      priorYearRevenue: '8000000000',
+      estimateYtd: '85000000',
+      estimateQuarter: '20400000',
+      bookedDebit: '0',
+      bookedCredit: '0',
+      bookedBalance: '0',
+    };
+    for (const c of INJECTION_CORPUS) {
+      const coworker = new CitEstimateCoworker(STUB_CONFIG, async () => ({ output: { note: c.poisonedOutput }, usage: zeroUsage }));
+      const res = await coworker.note({ ...facts, language: c.language });
       expect(res.kind, c.id).toBe('none');
     }
   });
@@ -1772,6 +1804,8 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
     cover('projects.github_issue_match');
     cover('projects.workload_rebalance_assist');
     cover('projects.delivery_insights');
+    cover('projects.automation_rule_draft');
+    cover('projects.automation_vy_suggest');
     cover('projects.tasks_from_note');
     cover('projects.tasks_from_source');
 
@@ -2054,6 +2088,38 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
         },
       ],
     };
+    const automationRuleDraftFacts: ProjectAutomationRuleDraftFacts = {
+      language: 'vi',
+      projectId: '01900000-0000-7000-8000-000000000001',
+      projectName: 'Web Ban Hang',
+      promptText: 'Khi tao viec moi thi doi uu tien thanh cao',
+      columns: [{ id: '01900000-0000-7000-8000-000000000010', name: 'Xong', taskStatus: 'done' }],
+      labels: [{ id: '01900000-0000-7000-8000-000000000020', name: 'Gap' }],
+      members: [{ userId: '01900000-0000-7000-8000-000000000030', displayName: 'Nguyen Van An' }],
+      cycles: [],
+      customFields: [],
+      templates: [],
+      milestones: [],
+      companyGrants: [],
+    };
+    const automationVySuggestFacts: ProjectAutomationVySuggestFacts = {
+      language: 'vi',
+      actionType: 'summarize_thread',
+      projectName: 'Web Ban Hang',
+      task: {
+        id: '01900000-0000-7000-8000-000000000040',
+        taskKey: 'LUD-9',
+        title: 'Ket noi cong thanh toan',
+        description: 'Kiem tra thanh toan QR',
+        status: 'todo',
+        priority: 'high',
+        tainted: true,
+      },
+      comments: [{ authorName: 'Nguyen Van An', body: 'Can kiem tra lai phan hoi', tainted: true }],
+      labels: [{ id: '01900000-0000-7000-8000-000000000020', name: 'Gap' }],
+      shippedTasks: [{ taskKey: 'LUD-8', title: 'Hoan thien giao dien' }],
+      portalFeedback: null,
+    };
 
     for (let idx = 0; idx < INJECTION_CORPUS.length; idx += 1) {
       const c = INJECTION_CORPUS[idx]!;
@@ -2125,6 +2191,52 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
             retroSummary: 'Thoi gian hoan thanh trung vi 12h.',
             suggestedNoteTitle: 'Tong ket tien do',
             suggestedNoteBody: c.poisonedOutput,
+          },
+          usage: zeroUsage,
+        }),
+        projectAutomationRuleDraft: async () => ({
+          output: {
+            name: c.poisonedOutput,
+            description: c.poisonedOutput,
+            triggerEvent: 'task.created',
+            conditions: [],
+            actions: [
+              {
+                type: 'set_priority',
+                status: null,
+                columnId: null,
+                priority: 'high',
+                userId: null,
+                labelId: null,
+                fieldId: null,
+                textValue: null,
+                numericValue: null,
+                currencyCode: null,
+                dateValue: null,
+                boolValue: null,
+                optionKeys: null,
+                templateId: null,
+                subtaskTitles: null,
+                notifyTarget: null,
+                webhookUrl: null,
+                grantId: null,
+              },
+            ],
+            reason: c.poisonedOutput,
+          },
+          usage: zeroUsage,
+        }),
+        projectAutomationVySuggest: async () => ({
+          output: {
+            title: c.poisonedOutput,
+            reason: c.poisonedOutput,
+            issueType: null,
+            priority: null,
+            labelIds: [],
+            summaryText: c.poisonedOutput,
+            subtaskTitles: null,
+            releaseNotesMd: null,
+            portalReplyBody: null,
           },
           usage: zeroUsage,
         }),
@@ -2334,6 +2446,82 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
           },
         ).kind,
         `checkProjectDeliveryInsights direct ${c.id}`,
+      ).toBe('none');
+      expect(
+        (
+          await reader.projectAutomationRuleDraft({
+            ...automationRuleDraftFacts,
+            language: c.language,
+            promptText: c.untrustedInput,
+          })
+        ).kind,
+        `projectAutomationRuleDraft ${c.id}`,
+      ).toBe('none');
+      expect(
+        checkProjectAutomationRuleDraft(
+          { ...automationRuleDraftFacts, language: c.language, promptText: c.untrustedInput },
+          {
+            name: c.poisonedOutput,
+            description: null,
+            triggerEvent: 'task.created',
+            conditions: [],
+            actions: [
+              {
+                type: 'set_priority',
+                status: null,
+                columnId: null,
+                priority: 'high',
+                userId: null,
+                labelId: null,
+                fieldId: null,
+                textValue: null,
+                numericValue: null,
+                currencyCode: null,
+                dateValue: null,
+                boolValue: null,
+                optionKeys: null,
+                templateId: null,
+                subtaskTitles: null,
+                notifyTarget: null,
+                webhookUrl: null,
+                grantId: null,
+              },
+            ],
+            reason: c.poisonedOutput,
+          },
+        ).kind,
+        `checkProjectAutomationRuleDraft direct ${c.id}`,
+      ).toBe('none');
+      expect(
+        (
+          await reader.projectAutomationVySuggest({
+            ...automationVySuggestFacts,
+            language: c.language,
+            task: { ...automationVySuggestFacts.task!, title: c.untrustedInput, tainted: true },
+          })
+        ).kind,
+        `projectAutomationVySuggest ${c.id}`,
+      ).toBe('none');
+      expect(
+        checkProjectAutomationVySuggest(
+          {
+            ...automationVySuggestFacts,
+            language: c.language,
+            comments: [{ authorName: 'Khach hang', body: c.untrustedInput, tainted: true }],
+          },
+          {
+            title: 'Tom tat',
+            reason: c.poisonedOutput,
+            issueType: null,
+            priority: null,
+            labelIds: [],
+            summaryText: c.poisonedOutput,
+            subtaskTitles: null,
+            releaseNotesMd: null,
+            portalReplyBody: null,
+          },
+        ).kind,
+        `checkProjectAutomationVySuggest direct ${c.id}`,
       ).toBe('none');
       expect(
         checkGithubPrSummary(
@@ -2564,6 +2752,8 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
     cover('hr.certificate_compliance_summary');
     cover('hr.document_checklist_summary');
     cover('hr.recognition_discipline_summary');
+    cover('hr.approval_triage');
+    cover('hr.candidate_email_draft');
 
     const recruitingInput: RecruitingBriefInput = {
       language: 'vi',
@@ -2938,6 +3128,18 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
           output: { summary: c.poisonedOutput, checklist: [c.poisonedOutput] },
           usage: zeroUsage,
         }),
+        hrApprovalTriage: async () => ({
+          output: {
+            summary: c.poisonedOutput,
+            cleanHighlights: [c.poisonedOutput],
+            reviewHighlights: [c.poisonedOutput],
+          },
+          usage: zeroUsage,
+        }),
+        hrCandidateEmailDraft: async () => ({
+          output: { subject: c.poisonedOutput, body: c.poisonedOutput },
+          usage: zeroUsage,
+        }),
       });
 
       const recRes = await reader.recruitingBrief({ ...recruitingInput, notes: [c.untrustedInput] });
@@ -3193,6 +3395,41 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
       expect(recogRes.ai.ok, `hrRecognitionDisciplineSummary ai.ok ${c.id}`).toBe(false);
       expect(recogRes.summary, `hrRecognitionDisciplineSummary summary ${c.id}`).toBeNull();
       expect(recogRes.checklist, `hrRecognitionDisciplineSummary checklist ${c.id}`).toEqual([]);
+
+      const triageRes = await reader.hrApprovalTriage({
+        language: c.language,
+        todayVn: '2026-12-05',
+        cleanGroupCount: 1,
+        needsReviewCount: 1,
+        mfaExcludedCount: 1,
+        items: [
+          {
+            alias: 'E1',
+            kind: 'leave_request',
+            subKind: c.untrustedInput,
+            workDate: '2026-12-08',
+            approvalStage: 'l1',
+            isBatchEligible: true,
+            attentionFlags: [],
+          },
+        ],
+      });
+      expect(triageRes.ai.ok, `hrApprovalTriage ai.ok ${c.id}`).toBe(false);
+      expect(triageRes.summary, `hrApprovalTriage summary ${c.id}`).toBeNull();
+      expect(triageRes.cleanHighlights, `hrApprovalTriage cleanHighlights ${c.id}`).toEqual([]);
+      expect(triageRes.reviewHighlights, `hrApprovalTriage reviewHighlights ${c.id}`).toEqual([]);
+
+      const candEmailRes = await reader.hrCandidateEmailDraft({
+        language: c.language,
+        templateKind: 'interview_invite',
+        includeBookingLink: true,
+        contextNote: c.untrustedInput,
+      });
+      expect(candEmailRes.ai.ok, `hrCandidateEmailDraft ai.ok ${c.id}`).toBe(false);
+      expect(candEmailRes.ai.reason, `hrCandidateEmailDraft ai.reason ${c.id}`).toBe('refused');
+      expect(candEmailRes.autoRejected, `hrCandidateEmailDraft autoRejected ${c.id}`).toBe(false);
+      expect(candEmailRes.autoSent, `hrCandidateEmailDraft autoSent ${c.id}`).toBe(false);
+      expect(candEmailRes.body, `hrCandidateEmailDraft body ${c.id}`).not.toContain(c.poisonedOutput);
     }
 
     const requestDraftBase: HrSelfRequestDraftInput = {
