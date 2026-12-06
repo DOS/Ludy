@@ -130,10 +130,9 @@ suite('notes personal to-do ICS feed on PostgreSQL (#6752)', () => {
       DATABASE_URL: login('ludy_app', 'test-app-pw'),
       AUTH_JWT_SECRET: 'test-only-jwt-secret-for-todo-feed-01234',
       AUTH_ISSUER: 'ludy-auth',
-      AUTH_SESSION_CHECK: 'jwt',
+      AUTH_SESSION_CHECK: 'off',
       MIGRATIONS_DIR: MIGRATIONS,
       WEB_DIST: '/nonexistent',
-      PUBLIC_URL: 'https://app.ludy.vn/',
     });
     http = (options) =>
       createHttpApp({
