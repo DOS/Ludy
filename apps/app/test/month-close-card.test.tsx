@@ -218,4 +218,21 @@ describe('the month-close checklist card', () => {
     expect(loading).toContain('aria-busy="true"');
     expect(rowKeys(loading)).toEqual([]);
   });
+
+  it('shows the bank balance mismatch sub-line under bank even when unbooked lines are zero (#6771)', async () => {
+    const withMismatch: MonthClose = {
+      ...CHECKLIST,
+      items: [
+        { key: 'bank', count: 0, period: null, bankBalanceMismatch: { count: 1, difference: '2500000' } },
+        item('lock', 1),
+      ],
+    };
+    const vi = await render(withMismatch, NONE('off'), 'vi');
+    expect(vi).toContain('data-testid="month-close-bank-balance-mismatch"');
+    expect(vi).toContain('Số dư sổ khác sao kê: 1 tài khoản lệch');
+    expect(vi).toContain('href="/o/demo/bank?month=2026-10"');
+    const en = await render(withMismatch, NONE('off'), 'en');
+    expect(en).toContain('Ledger balance differs from statement: 1 account, difference');
+    expect(en).toContain('href="/o/demo/bank?month=2026-10"');
+  });
 });

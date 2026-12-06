@@ -9,8 +9,10 @@ import { zFinanceMonthCloseInput, type FinanceMonthCloseInput, type MonthClose, 
 import type { MemberRole } from '@ludy/db';
 import { defineQuery, type QueryContext } from '@ludy/kernel-runtime';
 import { MARKETPLACE_PAYOUT_ADJUSTMENTS_MAX, MARKETPLACE_PAYOUT_COMMAND, MARKETPLACE_SETTLEMENT_COMMAND } from '@ludy/kernel-contract';
+import { bankBalanceChecks } from './bank-balance-check.ts';
 import { BANK_LINE_PENDING_COMMANDS } from './bank-match.ts';
 import { dailyCashNets } from './cash-balance.ts';
+import { summarizeMonthBankBalanceMismatches } from './domain/bank-balance-check.ts';
 import { negativeCashDays } from './domain/cash-balance.ts';
 import { VOUCHER_SOURCE } from './domain/cash-voucher.ts';
 import { JOURNAL_VOUCHER_SOURCE } from './domain/journal-voucher.ts';
@@ -272,6 +274,7 @@ export async function financeMonthClose(ctx: QueryContext, input: FinanceMonthCl
     proposals: await pendingProposals(ctx, entity, b),
     invoices: await unmatchedInvoices(ctx, entity, b.month, kind),
     bank: await unbookedBankLines(ctx, entity, b),
+    bankBalanceMismatch: summarizeMonthBankBalanceMismatches(await bankBalanceChecks(ctx, entity, b.month)),
     // Only the days that have happened: a balance that is negative today is not also negative on the days still to come.
     cash: negativeCashDays(await dailyCashNets(ctx, entity, { upTo: b.last < today ? b.last : today }), b.from, b.last < today ? b.last : today).length,
     marketplace: await openMarketplace(ctx, entity, b),

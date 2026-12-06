@@ -346,6 +346,8 @@ import {
 } from './household.ts';
 import {
   zBankAccountSuggestion,
+  zBankBalanceCheck,
+  zBankBalanceCheckInput,
   zBankAccountSuggestionAsk,
   zBankCandidatesLine,
   zBankCandidatesLineAsk,
@@ -1095,6 +1097,8 @@ export const financeContractParts = {
     signDepositMatches: oc.input(zBankSignDepositMatchesInput).output(zBankSignDepositMatches),
     // Batched lookup of internal bank-to-bank transfer pairs and cash deposit/withdrawal hints across up to 50 open bank lines (#6764).
     internalTransferMatches: oc.input(zBankInternalTransferMatchesInput).output(zBankInternalTransferMatches),
+    // Compare each 112* bank account's ledger balance with its last statement running balance at month end (#6771). Read only, no posting.
+    balanceCheck: oc.input(zBankBalanceCheckInput).output(zBankBalanceCheck),
     // The coworker's one line on why a line may be one of those payments (#2532): code decided, the model only words it; no text when AI is off, busy, over budget or refused.
     payrollExplain: oc.input(zBankPayrollExplainAsk).output(zBankPayrollExplanation),
     // The coworker's one sentence on why a money-in bank line matches a signed envelope deposit (#4723), from non-PII facts only.
