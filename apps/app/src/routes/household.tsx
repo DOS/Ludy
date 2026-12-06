@@ -1540,12 +1540,13 @@ function ProfileCard({ entityId, canEdit }: { entityId: string; canEdit: boolean
   );
 }
 
-export function HouseholdPage() {
+export function HouseholdPage({ initialEntityId }: { initialEntityId?: string | undefined } = {}) {
   const t = useTranslations('household');
   const org = useQuery(orpc.org.get.queryOptions());
   const entities = useQuery(orpc.bookEntities.list.queryOptions());
   const households = useMemo(() => (entities.data ?? []).filter((e) => e.kind === 'household'), [entities.data]);
-  const [picked, setPicked] = useState<string | null>(null);
+  // A notice opens the household it is about (?legalEntityId=, read by the route and passed in); without one, the first.
+  const [picked, setPicked] = useState<string | null>(initialEntityId ?? null);
   const entity = households.find((e) => e.id === picked) ?? households[0] ?? null;
   const canEdit = org.data?.role === 'owner' || org.data?.role === 'admin';
   const view = useQuery({ ...orpc.household.profile.queryOptions({ input: { legalEntityId: entity?.id ?? '' } }), enabled: entity !== null });
