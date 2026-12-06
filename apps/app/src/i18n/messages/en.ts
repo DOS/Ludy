@@ -1315,6 +1315,7 @@ export const en = {
           open: '{count, plural, one {# bank statement line is not booked yet} other {# bank statement lines are not booked yet}}',
           done: 'Every bank statement line of this month is booked',
           link: 'Open bank statements',
+          balanceMismatch: 'Ledger balance differs from statement: {count, plural, one {# account} other {# accounts}}, difference {difference}',
         },
         cash: {
           open: '{finance} sees cash on hand (111) below zero on {count, plural, one {# day} other {# days}} of this month, usually because a receipt is recorded after the payment it funded, or money from the owner is not recorded',
@@ -15137,6 +15138,21 @@ export const en = {
       cashDepositDescription: 'Cash deposit into bank account',
       cashWithdrawalDescription: 'Cash withdrawal from bank account',
     },
+    balanceCheck: {
+      title: 'Ledger vs statement balance',
+      asOf: 'As of {date}',
+      matched: 'Matched',
+      mismatched: 'Balance mismatch',
+      statementBalance: 'Statement balance',
+      ledgerBalance: 'Ledger balance ({account})',
+      difference: 'Difference (ledger minus statement)',
+      causes: {
+        manual_voucher: '{finance} suggests: {count, plural, one {# manual voucher} other {# manual vouchers}} on account {account} is not linked to any bank statement line. Check Vouchers or Ledgers.',
+        duplicate_import: '{finance} suggests: {count, plural, one {# statement line} other {# statement lines}} may have been imported twice (same date and amount with different references). Review the imported lines.',
+        missing_statement_page: '{finance} suggests: the statement running balance chain has {count, plural, one {# gap} other {# gaps}}, usually from a missing statement page or skipped lines.',
+        unknown: '{finance} suggests: check the opening balance of account {account}, unbooked statement lines, or manual vouchers not linked to a statement line.',
+      },
+    },
   },
   ledger: {
     closingTitle: 'Closing and archiving',
@@ -25926,6 +25942,7 @@ export const en = {
         sign_deposit_match: 'List executed eSign deposit requests a money-in bank line may match',
         sign_deposit_matches: 'List executed eSign deposit requests that open money-in bank lines may match',
         internal_transfer_matches: 'Detect paired transfers between own bank accounts and cash deposit or withdrawal hints on open bank lines',
+        balance_check: 'Compare each bank account ledger balance with the statement running balance at month end',
         supplier_match: 'List the approved supplier payments a money-out statement line may be',
         platform_lines: 'List the statement lines that name an ad platform',
         preview: 'Preview a bank statement',

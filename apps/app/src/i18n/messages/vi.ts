@@ -1317,6 +1317,7 @@ export const vi = {
           open: '{count, plural, other {# dòng sao kê ngân hàng chưa hạch toán}}',
           done: 'Mọi dòng sao kê của tháng này đã hạch toán',
           link: 'Mở sao kê ngân hàng',
+          balanceMismatch: 'Số dư sổ khác sao kê: {count, plural, other {# tài khoản}} lệch {difference}',
         },
         cash: {
           open: '{finance} thấy tiền mặt (111) âm ở {count, plural, other {# ngày}} trong tháng này, thường do phiếu thu ghi sau phiếu chi hoặc vốn góp, khoản vay của chủ chưa ghi',
@@ -15137,6 +15138,21 @@ export const vi = {
       cashDepositDescription: 'Nộp tiền mặt vào tài khoản ngân hàng',
       cashWithdrawalDescription: 'Rút tiền gửi ngân hàng về quỹ tiền mặt',
     },
+    balanceCheck: {
+      title: 'Đối chiếu số dư sổ với sao kê',
+      asOf: 'Tính đến ngày {date}',
+      matched: 'Khớp sổ',
+      mismatched: 'Số dư sổ khác sao kê',
+      statementBalance: 'Số dư sao kê',
+      ledgerBalance: 'Số dư sổ cái ({account})',
+      difference: 'Chênh lệch (sổ trừ sao kê)',
+      causes: {
+        manual_voucher: '{finance} gợi ý: có {count, plural, other {# chứng từ}} hạch toán tay trên tài khoản {account} chưa gắn với dòng sao kê nào. Hãy kiểm tra Phiếu thu chi hoặc Sổ cái.',
+        duplicate_import: '{finance} gợi ý: có {count, plural, other {# dòng}} sao kê nghi nhập trùng (cùng ngày và số tiền nhưng khác mã tham chiếu). Hãy rà lại các dòng nhập sao kê.',
+        missing_statement_page: '{finance} gợi ý: chuỗi số dư sao kê có {count, plural, other {# chỗ}} bị đứt đoạn, thường do thiếu một trang sao kê hoặc thiếu dòng giao dịch.',
+        unknown: '{finance} gợi ý: kiểm tra số dư đầu kỳ tài khoản {account}, các dòng sao kê chưa hạch toán hoặc chứng từ nhập tay không gắn dòng sao kê.',
+      },
+    },
   },
   ledger: {
     closingTitle: 'Khóa sổ và lưu trữ',
@@ -25930,6 +25946,7 @@ export const vi = {
         sign_deposit_match: 'Xem yêu cầu đặt cọc VietQR từ hồ sơ đã ký có thể khớp với dòng tiền vào trên sao kê',
         sign_deposit_matches: 'Xem yêu cầu đặt cọc VietQR từ hồ sơ đã ký có thể khớp với nhiều dòng tiền vào trên sao kê',
         internal_transfer_matches: 'Tìm cặp chuyển khoản giữa hai tài khoản ngân hàng của mình và giao dịch nộp hoặc rút tiền mặt từ sao kê',
+        balance_check: 'Đối chiếu số dư sổ cái 112 với số dư cuối sao kê ngân hàng theo tháng',
         supplier_match: 'Xem khoản chi nhà cung cấp đã duyệt mà một dòng sao kê chi ra có thể là',
         platform_lines: 'Xem các dòng sao kê mang tên một nền tảng quảng cáo',
         preview: 'Xem trước sao kê ngân hàng',
