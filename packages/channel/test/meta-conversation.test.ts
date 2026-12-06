@@ -1902,7 +1902,7 @@ describe('Meta Click-to-Message referral ad_id parsing (#6825)', () => {
       }
       throw new Error(`unexpected request ${url.pathname}`);
     };
-    const conversations = new FacebookPageConversations(fetchImpl);
+    const conversations = new FacebookPagePublisher({ appSecret: SECRET }, fetchImpl).conversations!;
 
     // >24h (inside 7d HUMAN_AGENT window): MUST be refused with FB_WINDOW_CLOSED and never call Graph API.
     const past24h = new Date(Date.now() - 25 * 3600_000).toISOString();
