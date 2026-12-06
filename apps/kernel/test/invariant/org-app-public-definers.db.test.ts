@@ -47,7 +47,12 @@ interface PendingEntry {
 // so `Invariant suite (from base)` stays green while step 2 lands its migration/caller, then promote in step 3.
 // Every entry must cite an issue (#NNN) in `reason` and carry a YYYY-MM-DD `expires` date (expired entries fail CI).
 const PENDING_CHECKED: ReadonlyArray<CheckedDefiner & PendingEntry> = [];
-const PENDING_EXEMPT: ReadonlyArray<readonly [fn: string, exemption: string, pending: PendingEntry]> = [];
+const PENDING_EXEMPT: ReadonlyArray<readonly [fn: string, exemption: string, pending: PendingEntry]> = [
+  // Batch 10 Step 0 (#6703, #6638): pre-register upcoming sealed-context definers from dev 52dd6ecfda.
+  ['ludy_hr.is_active_operational_l1_delegate(uuid,uuid)', 'sealed-context definer (requires ctx_org_id/ctx_user_id); only reachable after Runtime enforces MODULE_OFF and entitlement (or runsWhenOff keeping duty)', { reason: '#6703 Batch 10 Step 0', expires: '2027-01-15' }],
+  ['ludy_hr.lock_active_department_l1_actor(uuid,uuid)', 'sealed-context definer (requires ctx_org_id/ctx_user_id); only reachable after Runtime enforces MODULE_OFF and entitlement (or runsWhenOff keeping duty)', { reason: '#6703 Batch 10 Step 0', expires: '2027-01-15' }],
+  ['ludy_kernel.mcp_email_latest_decisions()', 'sealed-context definer answering the latest review decision of the asking MCP grant\'s own AI Email campaign drafts (#6590; no parameter, org, grant and grantor from ctx_verified, an MCP context only, empty otherwise)', { reason: '#6638 Batch 10 Step 0', expires: '2027-01-15' }],
+];
 
 const CHECKED: ReadonlyArray<CheckedDefiner> = [
   { fn: 'ludy_social.review_link_by_token(text,boolean)', app: 'social', mode: 'direct', entitlement: 'sql_helper', secdef: false, appExecutable: false },
