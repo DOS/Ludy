@@ -130,7 +130,7 @@ suite('the year-end CIT entry (#6710 slice 2)', () => {
       main = (await a.query<{ id: string }>('SELECT id FROM ludy_kernel.legal_entity WHERE org_id = $1 AND is_default', [orgId])).rows[0]?.id as string;
       const entity = async (name: string, kind = 'company') =>
         (await a.query<{ id: string }>(`INSERT INTO ludy_kernel.legal_entity (org_id, name, kind, created_by) VALUES ($1, $2, $3, $4) RETURNING id`, [orgId, name, kind, owner])).rows[0]?.id as string;
-      for (const name of ['tt99', 'pending', 'stale', 'forged', 'closed', 'loss', 'part', 'locked']) ids[name] = await entity(`Công ty ${name}`);
+      for (const name of ['tt99', 'pending', 'stale', 'forged', 'closed', 'loss', 'part', 'locked', 'trueup']) ids[name] = await entity(`Công ty ${name}`);
       ids.home = await entity('Hộ kinh doanh', 'household');
       // Two approvers besides the member who asks, so the owner may approve what the member asked for (four-eyes).
       await a.query(`INSERT INTO ludy_kernel.tenant_member (org_id, user_id, role) VALUES ($1, $2, 'member'), ($1, $3, 'admin')`, [orgId, member, second]);
@@ -149,6 +149,8 @@ suite('the year-end CIT entry (#6710 slice 2)', () => {
     await entry(ids.locked!, '2025-12-05', [['131', 1000000000, 0], ['5111', 0, 1000000000]]);
     await entry(ids.locked!, '2025-12-10', [['6422', 400000000, 0], ['331', 0, 400000000]]);
     await rt.execute('finance.period.lock', { month: '2025-12', legalEntityId: ids.locked }, { actor: asMfa(owner), orgId });
+    // The company that corrects a prior year's tax: 1,000,000,000 of sales in the first quarter of 2026 and no books before (the standard 20% applies: 200,000,000 estimated).
+    await entry(ids.trueup!, '2026-02-10', [['131', 1000000000, 0], ['5111', 0, 1000000000]]);
     await entry(ids.home!, '2025-04-10', [['111', 600000, 0], ['511', 0, 600000]]);
   }, 240_000);
 
@@ -238,6 +240,38 @@ suite('the year-end CIT entry (#6710 slice 2)', () => {
     await expect(askCit(main, 2099)).rejects.toMatchObject({ code: 'CIT_YEAR_NOT_ENDED', status: 422 });
     await expect(askCit(main, 2024)).rejects.toMatchObject({ status: 422 });
     await expect(askCit(ids.home!)).rejects.toMatchObject({ code: 'CIT_NOT_FOR_COMPANY', status: 422 });
+  });
+
+  it('builds the correction of a prior year from the form request, which the year\'s estimate leaves out, and refuses a tag typed by hand', async () => {
+    const entity = ids.trueup!;
+    const { proposalId } = await ask({ citTrueUp: { year: 2025, amount: '7000000', date: '2026-03-15', legalEntityId: entity } });
+    const d = await detail(proposalId);
+    expect(d.journalVoucher).toMatchObject({
+      date: '2026-03-15',
+      description: 'Điều chỉnh thuế TNDN của năm 2025, ghi bổ sung [cit-prior:2025]',
+      total: '7000000',
+      lines: [
+        { account: '821', party: null, debit: '7000000', credit: '0' },
+        { account: '3334', party: null, debit: '0', credit: '7000000' },
+      ],
+    });
+    await approve(proposalId);
+    expect(await net(entity, '3334')).toBe(-7000000);
+    // 3334 holds the credit, but the year's estimate (200,000,000) does not count it as accrued: nothing of it is taken off what is to book.
+    const q1 = await estimate(entity, '2026-Q1');
+    expect(q1).toMatchObject({ estimateYtd: '200000000', toBook: '200000000', booked: { credit: '7000000', priorYearTrueUps: '7000000' } });
+    // A tag typed on a voucher of one's own would take its credit out of the accrual: it is refused, at the request.
+    const typed = { date: '2026-03-16', description: 'Điều chỉnh gõ tay [cit-prior:2025]', legalEntityId: entity, lines: [{ account: '821', debit: '1000', credit: '0' }, { account: '3334', debit: '0', credit: '1000' }] };
+    await expect(ask(typed)).rejects.toMatchObject({ code: 'CIT_PRIOR_TAG_RESERVED', status: 422 });
+    // The same description with the amount as built still needs the year after the tag's year: a tag of the year of the date is refused too.
+    await expect(ask({ ...typed, date: '2025-12-20', description: 'Điều chỉnh thuế TNDN của năm 2025, ghi bổ sung [cit-prior:2025]' })).rejects.toMatchObject({ code: 'CIT_PRIOR_TAG_RESERVED' });
+  });
+
+  it('refuses a correction dated in the year it corrects, in a household and with an amount that is not a whole amount above zero', async () => {
+    await expect(ask({ citTrueUp: { year: 2026, amount: '1000', date: '2026-03-15', legalEntityId: ids.trueup } })).rejects.toMatchObject({ code: 'CIT_TRUE_UP_YEAR', status: 422 });
+    await expect(ask({ citTrueUp: { year: 2025, amount: '1000', legalEntityId: ids.home } })).rejects.toMatchObject({ code: 'CIT_NOT_FOR_COMPANY', status: 422 });
+    await expect(ask({ citTrueUp: { year: 2025, amount: '0', legalEntityId: ids.trueup } })).rejects.toMatchObject({ status: 422 });
+    await expect(ask({ citTrueUp: { year: 2025, amount: '10.5', legalEntityId: ids.trueup } })).rejects.toMatchObject({ status: 422 });
   });
 
   it('refuses a locked period', async () => {
