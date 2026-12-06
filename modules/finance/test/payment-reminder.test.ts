@@ -63,6 +63,35 @@ describe('allocateReceivable', () => {
     expect(later?.daysOverdue).toBe(-16);
   });
 
+  it('takes the due date an invoice behind the opening balance carries, and the terms rule when it has none (#6898)', () => {
+    const opening = (n: string, date: string, total: string, dueDate: string | null): SaleInvoice => ({ ...inv(n, date, total), series: '', dueDate, opening: true });
+    const r = allocateReceivable([opening('7', '2026-06-01', '1000000', '2026-07-15'), opening('8', '2026-06-10', '500000', null)], '1500000', today);
+    // 7 is due on the day it carries, 8 on its issue date plus the terms; both carry the opening flag through.
+    expect(r.open.map((i) => [i.number, i.dueDate, i.opening])).toEqual([
+      ['7', '2026-07-15', true],
+      ['8', '2026-07-10', true],
+    ]);
+    // A longer terms setting changes only the one with no due date of its own.
+    const longer = allocateReceivable([opening('7', '2026-06-01', '1000000', '2026-07-15'), opening('8', '2026-06-10', '500000', null)], '1500000', today, 90);
+    expect(longer.open.map((i) => i.dueDate)).toEqual(['2026-07-15', '2026-09-08']);
+  });
+
+  it('settles the invoices behind the opening balance before the invoices of the books (they are the oldest) (#6898)', () => {
+    const opening: SaleInvoice = { ...inv('9', '2026-03-01', '1000000'), series: '', dueDate: '2026-04-01', opening: true };
+    // 1,000,000 behind the opening balance, then invoices of 2,000,000 and 3,000,000: a balance of 4,500,000 after receipts of 1,500,000 settles the opening invoice first and half of the next.
+    const r = allocateReceivable([opening, inv('2', '2026-09-01', '2000000'), inv('3', '2026-10-01', '3000000')], '4500000', today);
+    expect(r.open.map((i) => [i.number, i.amountDue, i.opening ?? false])).toEqual([
+      ['2', '1500000', false],
+      ['3', '3000000', false],
+    ]);
+    // A balance that still holds the whole opening invoice leaves it open and oldest, with the part it was entered for.
+    const whole = allocateReceivable([opening, inv('2', '2026-09-01', '2000000')], '3000000', today);
+    expect(whole.open.map((i) => [i.number, i.amountDue, i.daysOverdue > 0])).toEqual([
+      ['9', '1000000', true],
+      ['2', '2000000', true],
+    ]);
+  });
+
   it('keeps a balance no invoice covers as other, never as an invoice', () => {
     const r = allocateReceivable([inv('1', '2026-09-01', '1000000')], '1800000', today);
     expect(r.open.map((i) => [i.number, i.amountDue])).toEqual([['1', '1000000']]);
@@ -239,6 +268,15 @@ describe('renderPaymentReminderMail', () => {
     expect(mail.text).toContain('Số tài khoản: 0011223344');
     expect(mail.text).toContain('01/10/2026');
     expect(mail.replyTo).toBe('in@example.test');
+  });
+
+  it('names an invoice behind the opening balance as the opening balance, with its number and no series (#6898)', () => {
+    const opening = { series: '', number: 'HD-77', date: '2026-01-10', dueDate: '2026-02-10', daysOverdue: 300, amountDue: '900000', currency: 'VND', opening: true };
+    const vi = renderPaymentReminderMail({ ...base, invoices: [opening], count: 1, total: '900000' }, { replyTo: null });
+    expect(vi.text).toContain('số dư đầu kỳ, hóa đơn số HD-77');
+    expect(vi.text).not.toContain('ký hiệu -');
+    const en = renderPaymentReminderMail({ ...base, lang: 'en', invoices: [opening], count: 1, total: '900000' }, { replyTo: null });
+    expect(en.text).toContain('opening balance, invoice no. HD-77');
   });
 
   it('prints the transfer note after the account in the text and the html, and only with an account (#6709)', () => {
