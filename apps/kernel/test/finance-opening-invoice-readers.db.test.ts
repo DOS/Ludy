@@ -213,6 +213,18 @@ suite('the readers over the invoices behind an opening balance (#6898)', () => {
     expect(view.total).toBe('900000');
   });
 
+  it('keeps the invoices of an opening entry in force on a day before a later reversal', async () => {
+    const o = await org();
+    const a = await party(o, 'Khách A');
+    const opening = await customerOpening(o, a);
+    // The opening entry is reversed 100 days ago (not on its own date, 200 days ago).
+    await entry(o, 'kernel.proposal', day(-100), [{ account: '131', credit: '1000000', party: a }, { account: '421', debit: '1000000' }], opening);
+    // Read as at 150 days ago the reversal has not happened: the balance still holds the line and HD-1 (dated that day) is its open invoice, not yet due (due in 30 days), the rest of the line undated; HD-2 is dated later.
+    const past = await rt.query<FinanceAging>('finance.aging', { side: 'receivable', asOf: day(-150) }, { actor: asUser(o.owner), orgId: o.orgId });
+    expect(past.buckets).toEqual({ ...ZERO, not_due: '600000' });
+    expect(past.undated).toBe('400000');
+  });
+
   it('counts the invoices of a reversed opening entry for nothing, and a new opening entry starts with none', async () => {
     const o = await org();
     const a = await party(o, 'Khách A');

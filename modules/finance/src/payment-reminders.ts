@@ -55,7 +55,7 @@ import { OPENING_BALANCE_CURRENCY } from './domain/opening-balance.ts';
 import { settledFxAmountsByDocument } from './fx-settlement.ts';
 import { namedReceiptsByDocument } from './named-receipts.ts';
 import { resolveLegalEntity } from './legal-entity.ts';
-import { openingInvoiceDocuments } from './opening-invoice-documents.ts';
+import { openingInvoiceDocuments, openingRoom, withinRoom } from './opening-invoice-documents.ts';
 import { databaseToday } from './period-lock.ts';
 import { mergeGroupRows, readCollectionSetting } from './collection-settings.ts';
 import { oneLine } from './missing-invoices.ts';
@@ -170,11 +170,12 @@ export async function loadCustomers(ctx: QueryContext, entity: string, today: st
   const shownInvoiceRows = bounds ? invoiceRows.slice(0, bounds.documents) : invoiceRows;
   // The invoices entered behind an opening balance (#6898) are the oldest documents of a customer: they take what room the bound leaves after the invoices of the books (one row more than the room tells the bound was hit),
   // and the balance settles them first.
-  const room = bounds ? Math.max(0, bounds.documents - shownInvoiceRows.length) : undefined;
-  const openingRows = await openingInvoiceDocuments(ctx, entity, 'receivable', ids, { asOf: bounds?.entriesTo, limit: room === undefined ? Number.MAX_SAFE_INTEGER : room + 1 });
-  if (room !== undefined && openingRows.length > room && bounds?.seen) bounds.seen.documents = bounds.documents + 1;
+  const room = bounds ? openingRoom(bounds.documents, shownInvoiceRows.length) : undefined;
+  const openingRead = await openingInvoiceDocuments(ctx, entity, 'receivable', ids, { asOf: bounds?.entriesTo, limit: room === undefined ? Number.MAX_SAFE_INTEGER : room + 1 });
+  const { kept: openingRows, hit } = room === undefined ? { kept: openingRead, hit: false } : withinRoom(openingRead, room);
+  if (hit && bounds?.seen) bounds.seen.documents = bounds.documents + 1;
   const openingByParty = new Map<string, SaleInvoice[]>();
-  for (const row of room === undefined ? openingRows : openingRows.slice(0, room)) {
+  for (const row of openingRows) {
     const mine = openingByParty.get(row.partyId) ?? [];
     mine.push({ id: row.id, series: '', number: row.number, date: row.issueDate, total: row.amount, currency: OPENING_BALANCE_CURRENCY, dueDate: row.dueDate, opening: true });
     openingByParty.set(row.partyId, mine);

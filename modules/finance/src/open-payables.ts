@@ -88,9 +88,10 @@ export async function purchaseDocuments(ctx: QueryContext, entity: string, asOf:
     };
   });
   const opening = await openingInvoiceDocuments(ctx, entity, 'payable', partyIds, { asOf, limit: limit - documents.length });
+  // Newest first overall (the allocator sorts by date itself; the order is kept as the function says it): the books' invoices, then the opening ones, each already newest first, merged by date.
   return [
     ...documents,
     ...opening.map((o) => ({ partyId: o.partyId, id: o.id, series: '', number: o.number, date: o.issueDate, dueDate: o.dueDate, total: o.amount, currency: OPENING_BALANCE_CURRENCY, opening: true })),
-  ];
+  ].sort((a, b) => (a.date === b.date ? 0 : a.date < b.date ? 1 : -1));
 }
 

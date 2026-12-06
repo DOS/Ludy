@@ -6,6 +6,16 @@
 import { sql } from 'kysely';
 import type { QueryContext } from '@ludy/kernel-runtime';
 
+// The documents bound (CASH_FORECAST_DOCUMENTS_MAX for the forecast and the aging) is shared with the invoices of the books: the opening invoices take what room it leaves after them.
+export function openingRoom(bound: number, booksShown: number): number {
+  return Math.max(0, bound - booksShown);
+}
+
+// The opening documents read with ONE ROW MORE than the room, cut to the room; `hit` says the bound was hit (more rows than room), which the callers report as `truncated`.
+export function withinRoom<T>(rows: readonly T[], room: number): { kept: T[]; hit: boolean } {
+  return { kept: rows.slice(0, room), hit: rows.length > room };
+}
+
 export interface OpeningInvoiceDocument {
   // The kept party (a duplicate folds into the party it was marked a duplicate of).
   partyId: string;
@@ -38,8 +48,12 @@ export async function openingInvoiceDocuments(
     .where('o.org_id', '=', ctx.orgId)
     .where('o.legal_entity_id', '=', entity)
     .where('e.source_type', '=', 'finance.opening_balance')
-    // The opening entry in force: not reversed by another entry.
-    .where(sql<boolean>`not exists (select 1 from ludy_finance.journal_entry r where r.org_id = e.org_id and r.reverses_entry_id = e.id)`)
+    // The opening entry in force: not reversed by another entry (as of the day, when one is asked: a reversal dated later leaves it in force then, as its balance still is).
+    .where(
+      options.asOf === undefined
+        ? sql<boolean>`not exists (select 1 from ludy_finance.journal_entry r where r.org_id = e.org_id and r.reverses_entry_id = e.id)`
+        : sql<boolean>`not exists (select 1 from ludy_finance.journal_entry r where r.org_id = e.org_id and r.reverses_entry_id = e.id and r.entry_date <= ${options.asOf}::date)`,
+    )
     .where('l.account_code', 'like', side === 'receivable' ? '131%' : '331%')
     .where(sql<boolean>`${kept} = ANY(${sql.val([...partyIds])}::uuid[])`)
     .$if(options.asOf !== undefined, (q) => q.where('e.entry_date', '<=', options.asOf ?? '').where('o.issue_date', '<=', options.asOf ?? ''))
