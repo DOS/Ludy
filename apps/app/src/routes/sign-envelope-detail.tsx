@@ -56,6 +56,7 @@ import { SignQrModal } from '../components/sign/sign-qr-modal.tsx';
 import { SignZaloHandoffPanel } from '../components/sign/sign-zalo-handoff-panel.tsx';
 import { VyClauseSheet, VyClauseTrigger } from '../components/sign/vy-clause-panel.tsx';
 import { VyInviteComposer } from '../components/sign/vy-invite-composer.tsx';
+import { VersionDiffDialog } from '../components/sign/version-diff-dialog.tsx';
 import { ConfirmDialog } from '../components/confirm-dialog.tsx';
 import { ErrorText, isEmailAddress, ListSkeleton, PageHeader } from '../components/ui.tsx';
 import { useFormat } from '../i18n/provider.tsx';
@@ -535,6 +536,7 @@ export function SignEnvelopeDetailPage() {
   const [smartRemindSignerId, setSmartRemindSignerId] = useState<string | null>(null);
   const [followupOpen, setFollowupOpen] = useState(false);
   const [revisionOpen, setRevisionOpen] = useState(false);
+  const [diffParentId, setDiffParentId] = useState<string | null>(null);
   const [vyOpen, setVyOpen] = useState(false);
   const [vyLogicResult, setVyLogicResult] = useState<SignAiSuggestLogicResult | null>(null);
   const vyTriggerRef = useRef<HTMLButtonElement>(null);
@@ -694,6 +696,22 @@ export function SignEnvelopeDetailPage() {
     ];
   }, [detailQuery.data?.documents, envelope]);
   const doc1Id = documents[0]?.id ?? null;
+  const parentDiffEnvelopeQuery = useQuery({
+    queryKey: ['sign', 'envelope', 'parent-diff', diffParentId],
+    queryFn: () => signApi.getEnvelope(diffParentId!),
+    enabled: Boolean(diffParentId),
+  });
+  const diffEnvelopes = useMemo(() => {
+    const items: Array<{ id: string; title: string; sourceFileId: string | null }> = [];
+    const parentEnv = parentDiffEnvelopeQuery.data?.envelope;
+    if (parentEnv) {
+      items.push({ id: parentEnv.id, title: parentEnv.title, sourceFileId: parentEnv.sourceFileId });
+    }
+    if (envelope) {
+      items.push({ id: envelope.id, title: envelope.title, sourceFileId: envelope.sourceFileId });
+    }
+    return items;
+  }, [parentDiffEnvelopeQuery.data?.envelope, envelope]);
   const signers = useMemo(() => detailQuery.data?.signers ?? [], [detailQuery.data?.signers]);
   const assignableSigners = useMemo(() => signers.filter((s) => s.signerRole !== 'cc'), [signers]);
   const isDraft = envelope?.status === 'draft';
@@ -2844,7 +2862,12 @@ export function SignEnvelopeDetailPage() {
             />
           ) : null}
 
-          <EnvelopeLineageCard slug={slug} envelopeId={envelope.id} />
+          <EnvelopeLineageCard
+            slug={slug}
+            envelopeId={envelope.id}
+            parentEnvelopeId={envelope.parentEnvelopeId ?? null}
+            onCompareWithPrevious={(parentId) => setDiffParentId(parentId)}
+          />
 
           {canUseClauseComments ? (
             <EnvelopeCommentsCard
@@ -3695,6 +3718,19 @@ export function SignEnvelopeDetailPage() {
           }}
         />
       ) : null}
+      <VersionDiffDialog
+        open={diffParentId !== null}
+        onOpenChange={(next) => {
+          if (!next) setDiffParentId(null);
+        }}
+        existingEnvelopes={diffEnvelopes}
+        initialV1EnvelopeId={diffParentId ?? undefined}
+        initialV2EnvelopeId={envelope.id}
+        onEnvelopeCreated={(newEnvelopeId) => {
+          setDiffParentId(null);
+          void navigate({ to: '/o/$slug/sign/envelopes/$id', params: { slug, id: newEnvelopeId } });
+        }}
+      />
     </div>
   );
 }

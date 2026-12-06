@@ -56,7 +56,8 @@ export const SIGN_DEPOSIT_PROOF_CONTENT_TYPES = ['image/png', 'image/jpeg'] as c
 export type SignDepositProofContentType = (typeof SIGN_DEPOSIT_PROOF_CONTENT_TYPES)[number];
 export const SIGN_DEPOSIT_DUE_DAYS_MAX = 365;
 export const SIGN_DEPOSIT_NOTE_MAX = 300;
-export const SIGN_DOCX_VAR_KEY_PATTERN = /^[a-z0-9_]{1,64}$/;
+export const SIGN_DOCX_VAR_KEY_PATTERN = /^(?:[a-z0-9_]{1,64}|[a-z0-9_]{1,32}\.[a-z0-9_]{1,32})$/;
+export const SIGN_QUOTE_TABLE_MAX_ROWS = 100;
 export const SIGN_DOCX_MAX_MERGE_VARS = 40;
 export const SIGN_DOCX_MAX_VAR_VALUE_CHARS = 500;
 export const SIGN_DOCX_MAX_VAR_TOTAL_CHARS = 500_000;
@@ -2076,6 +2077,25 @@ export const zSignTemplateRecipientInput = z.strictObject({
   requireEmailOtp: z.boolean().optional(),
 });
 
+export const zSignQuoteTableRowInput = z.strictObject({
+  description: z.string().trim().min(1).max(300),
+  unit: z.string().trim().max(40).optional(),
+  quantity: z.string().trim().regex(/^\d{1,12}(?:\.\d{1,4})?$/, 'Positive decimal quantity'),
+  unitPrice: z.string().trim().regex(/^\d{1,16}(?:\.\d{1,4})?$/, 'Non-negative decimal unit price'),
+  discountPercent: z.string().trim().regex(/^\d{1,3}(?:\.\d{1,4})?$/, 'Discount percent 0..100').optional(),
+  vatRate: z.string().trim().regex(/^\d{1,3}(?:\.\d{1,4})?$/, 'VAT rate percent 0..100').optional(),
+});
+export type SignQuoteTableRowInput = z.infer<typeof zSignQuoteTableRowInput>;
+
+export const zSignQuoteTableTotals = z.strictObject({
+  subtotal: z.string(),
+  vatAmount: z.string(),
+  grandTotal: z.string(),
+  rowCount: z.number().int().min(0).max(SIGN_QUOTE_TABLE_MAX_ROWS),
+  currency: z.string().min(1).max(12),
+});
+export type SignQuoteTableTotals = z.infer<typeof zSignQuoteTableTotals>;
+
 export const zSignTemplateInstantiateInput = z.strictObject({
   templateId: zId,
   title: z.string().trim().min(1).max(300).optional(),
@@ -2088,6 +2108,8 @@ export const zSignTemplateInstantiateInput = z.strictObject({
   autoSend: z.boolean().default(false),
   recipients: z.array(zSignTemplateRecipientInput).max(SIGN_MAX_SIGNERS),
   mergeValues: zSignDocxMergeValues.optional(),
+  quoteItems: z.array(zSignQuoteTableRowInput).max(SIGN_QUOTE_TABLE_MAX_ROWS).optional(),
+  quoteCurrency: z.string().trim().regex(/^[A-Z]{3}$/, 'ISO 4217 currency code').optional(),
 });
 
 export const SIGN_TEMPLATE_PREFILL_STATUSES = ['used', 'off', 'budget', 'busy', 'no_vars', 'failed'] as const;
@@ -2097,6 +2119,7 @@ export type SignTemplatePrefillStatus = z.infer<typeof zSignTemplatePrefillStatu
 export const zSignTemplatePrefillInput = z.strictObject({
   templateId: zId,
   crmContactId: zId.optional(),
+  crmQuoteId: zId.optional(),
   crmSalesOrderId: zId.optional(),
   notes: z.string().trim().max(2000).optional(),
   language: z.enum(['vi', 'en']).optional(),
@@ -2106,6 +2129,8 @@ export type SignTemplatePrefillInput = z.infer<typeof zSignTemplatePrefillInput>
 export const zSignTemplatePrefillResult = z.strictObject({
   status: zSignTemplatePrefillStatus,
   values: zSignDocxMergeValues,
+  quoteItems: z.array(zSignQuoteTableRowInput).max(SIGN_QUOTE_TABLE_MAX_ROWS).optional(),
+  quoteTotals: zSignQuoteTableTotals.optional(),
   proposedByAi: z.boolean(),
   summary: z.string().nullable(),
   warning: z.string().nullable(),
@@ -2232,6 +2257,15 @@ export const SIGN_DIFF_CHANGE_KINDS = ['unchanged', 'added', 'removed', 'modifie
 export type SignDiffChangeKind = (typeof SIGN_DIFF_CHANGE_KINDS)[number];
 export const zSignDiffChangeKind = z.enum(SIGN_DIFF_CHANGE_KINDS);
 
+export const zSignDiffInlineSegment = z.strictObject({
+  kind: z.enum(['equal', 'removed', 'added']),
+  text: z.string(),
+});
+export type SignDiffInlineSegment = z.infer<typeof zSignDiffInlineSegment>;
+
+export const zSignDiffChangeTag = z.enum(['money', 'date', 'term', 'party', 'clause']);
+export type SignDiffChangeTag = z.infer<typeof zSignDiffChangeTag>;
+
 export const zSignDiffHunk = z.strictObject({
   index: z.number().int().min(0),
   kind: zSignDiffChangeKind,
@@ -2239,6 +2273,8 @@ export const zSignDiffHunk = z.strictObject({
   pageV2: z.number().int().min(1).max(SIGN_MAX_PAGES).nullable(),
   beforeText: z.string().nullable(),
   afterText: z.string().nullable(),
+  inlineSegments: z.array(zSignDiffInlineSegment).optional(),
+  changeTags: z.array(zSignDiffChangeTag).optional(),
 });
 export type SignDiffHunk = z.infer<typeof zSignDiffHunk>;
 
@@ -2248,6 +2284,7 @@ export const zSignVersionDiffSummary = z.strictObject({
   removedCount: z.number().int().min(0),
   modifiedCount: z.number().int().min(0),
   unchangedCount: z.number().int().min(0),
+  materialCount: z.number().int().min(0).optional(),
   identical: z.boolean(),
 });
 export type SignVersionDiffSummary = z.infer<typeof zSignVersionDiffSummary>;

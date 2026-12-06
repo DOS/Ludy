@@ -1,0 +1,81 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// The year-end CIT entry (#6710, slice 2) as pure functions: the key in the description, the expense account of the books (821 under Circular 133, 8211 under Circular 99), the amount (the year's estimate less the credits on
+// 3334, to the dong, half up, 0 when not above 0) and the exact shape of the voucher the approval accepts. The preparer, the guard and the approval run on PostgreSQL in apps/kernel/test/finance-cit-proposal.db.test.ts.
+import { describe, expect, it } from 'vitest';
+import { CIT_PAYABLE_ACCOUNT, citAmount, citDescription, citExpenseAccount, citKey, citVoucherLines, isCitVoucher, parseCitKey } from '../src/domain/cit-proposal.ts';
+
+describe('the key', () => {
+  it('is a tag with the year, found in the description it is part of', () => {
+    expect(citKey(2026)).toBe('[cit:2026]');
+    expect(citDescription(2026)).toBe('Chi phí thuế TNDN năm 2026, ước tính [cit:2026]');
+    expect(parseCitKey(citDescription(2026))).toBe(2026);
+    expect(parseCitKey('Trích trước chi phí [cit:2031] của năm sau')).toBe(2031);
+  });
+
+  it('is absent from a description that has none or a malformed one', () => {
+    expect(parseCitKey('Chi phí thuế TNDN năm 2026')).toBeNull();
+    expect(parseCitKey('[cit:26]')).toBeNull();
+    expect(parseCitKey('[cit:20266]')).toBeNull();
+    expect(parseCitKey('[fee-accrual:shopee:2026-10]')).toBeNull();
+  });
+});
+
+describe('the expense account of the books', () => {
+  it('is 8211 under Circular 99 and 821 under Circular 133 (whose chart has no 8211)', () => {
+    expect(citExpenseAccount('tt99')).toBe('8211');
+    expect(citExpenseAccount('tt133')).toBe('821');
+    expect(citExpenseAccount('anything else')).toBe('821');
+  });
+});
+
+describe('citAmount: the estimate less the credits already on 3334', () => {
+  it('is the difference when the estimate is above the credits', () => {
+    expect(citAmount('135000000', '120000000')).toBe('15000000');
+    expect(citAmount('90000000', '0')).toBe('90000000');
+  });
+
+  it('is 0 when the credits cover the estimate or the estimate is 0', () => {
+    expect(citAmount('135000000', '135000000')).toBe('0');
+    expect(citAmount('100', '250')).toBe('0');
+    expect(citAmount('0', '0')).toBe('0');
+  });
+
+  it('rounds to the dong, half up, and is 0 when the rounded difference is 0', () => {
+    expect(citAmount('100.5', '0')).toBe('101');
+    expect(citAmount('100.4', '0')).toBe('100');
+    expect(citAmount('10.4', '10')).toBe('0');
+    expect(citAmount('10.5', '10')).toBe('1');
+  });
+});
+
+describe('the voucher', () => {
+  const expected = { year: 2026, date: '2026-12-31', account: '821', amount: '15000000' };
+  const line = (account: string, debit: string, credit: string, party: unknown = null) => ({ account, debit, credit, party });
+  const voucher = {
+    date: '2026-12-31',
+    description: citDescription(2026),
+    total: '15000000',
+    lines: [line('821', '15000000', '0'), line(CIT_PAYABLE_ACCOUNT, '0', '15000000')],
+  };
+
+  it('has two lines: Dr the expense account, Cr 3334, for the amount', () => {
+    expect(citVoucherLines('821', '15000000')).toEqual([
+      { account: '821', debit: '15000000', credit: '0' },
+      { account: '3334', debit: '0', credit: '15000000' },
+    ]);
+    expect(isCitVoucher(voucher, expected)).toBe(true);
+    expect(isCitVoucher({ ...voucher, lines: [line('8211', '15000000', '0'), line('3334', '0', '15000000')] }, { ...expected, account: '8211' })).toBe(true);
+  });
+
+  it('is refused when the date, the description, the amount, the account or the shape is not exactly that', () => {
+    expect(isCitVoucher({ ...voucher, date: '2026-12-30' }, expected)).toBe(false);
+    expect(isCitVoucher({ ...voucher, description: 'Chi phí thuế TNDN năm 2026 [cit:2026]' }, expected)).toBe(false);
+    expect(isCitVoucher({ ...voucher, total: '16000000', lines: [line('821', '16000000', '0'), line('3334', '0', '16000000')] }, expected)).toBe(false);
+    expect(isCitVoucher({ ...voucher, lines: [line('8211', '15000000', '0'), line('3334', '0', '15000000')] }, expected)).toBe(false);
+    expect(isCitVoucher({ ...voucher, lines: [line('821', '15000000', '0'), line('3335', '0', '15000000')] }, expected)).toBe(false);
+    expect(isCitVoucher({ ...voucher, lines: [line('3334', '0', '15000000'), line('821', '15000000', '0')] }, expected)).toBe(false);
+    expect(isCitVoucher({ ...voucher, lines: [line('821', '15000000', '0', { id: 'p' }), line('3334', '0', '15000000')] }, expected)).toBe(false);
+    expect(isCitVoucher({ ...voucher, lines: [line('821', '10000000', '0'), line('821', '5000000', '0'), line('3334', '0', '15000000')] }, expected)).toBe(false);
+    expect(isCitVoucher(voucher, { ...expected, year: 2027 })).toBe(false);
+  });
+});

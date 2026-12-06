@@ -79,7 +79,9 @@ export const zReminderInvoiceView = z.object({
   foreignAmountDue: z.string().nullable(),
 });
 // A bank account of the org with a number recorded (#2183) the reminder can ask to be paid into, with the holder's name.
-export const zReminderPayTo = z.object({ id: zId, bank: z.string(), number: z.string(), holder: z.string() });
+// `qr` (#6709) is the VietQR payload (EMVCo text) of a transfer of the total due to this account with the draft's memo, or null when none can be made: the account's bank is not recorded, the bank has no verified
+// NAPAS BIN, the book currency is not VND or the total holds a foreign amount. The screen draws the picture; the mail never waits for it.
+export const zReminderPayTo = z.object({ id: zId, bank: z.string(), number: z.string(), holder: z.string(), qr: z.string().nullable().optional() });
 
 export const zPaymentReminderWords = z.object({
   subject: z.string(),
@@ -116,6 +118,9 @@ export const zPaymentReminderDraft = z.object({
   words: zPaymentReminderWords,
   // The org's bank accounts with a recorded number in this entity, the first is the one a reminder asks for unless another is chosen.
   payTo: z.array(zReminderPayTo),
+  // The transfer note the mail asks the customer to write (#6709): `LN` and eight characters, worked out from the org, the entity, the customer, the notice level and today; the bank matcher recognises it on the
+  // statement. It holds no name, tax code, amount or free text. The mail prints the code of the day it is sent (a draft read before midnight and sent after it prints the new day's code).
+  memo: z.string(),
 });
 export type PaymentReminderDraft = z.infer<typeof zPaymentReminderDraft>;
 

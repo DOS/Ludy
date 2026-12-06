@@ -7,6 +7,7 @@ import {
   ASK_BOOKS_ENTRIES,
   AdsCampaignWriter,
   AskBooksCoworker,
+  CitEstimateCoworker,
   ConversationWriter,
   EmailWriter,
   ExpenseVarianceCoworker,
@@ -88,6 +89,7 @@ import {
   type PayrollMatchFacts,
   type PayrollSheet,
   type PortalStatusDraftFacts,
+  type CitEstimateFacts,
   type QuarterSummaryNoteFacts,
   type PayslipExplainRequest,
   type ProjectCycleSummaryFacts,
@@ -391,6 +393,32 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
         usage: zeroUsage,
       }));
       const res = await coworker.notes({ ...facts, language: c.language });
+      expect(res.kind, c.id).toBe('none');
+    }
+  });
+
+  it('finance.cit_estimate_note: refuses every injection payload via CitEstimateCoworker', async () => {
+    cover('finance.cit_estimate_note');
+    const facts: CitEstimateFacts = {
+      language: 'vi',
+      year: 2026,
+      from: '2026-01-01',
+      to: '2026-12-31',
+      quarterEnded: true,
+      profitYtd: '500000000',
+      profitQuarter: '120000000',
+      percent: '17',
+      basis: 'reduced_17',
+      priorYearRevenue: '8000000000',
+      estimateYtd: '85000000',
+      estimateQuarter: '20400000',
+      bookedDebit: '0',
+      bookedCredit: '0',
+      bookedBalance: '0',
+    };
+    for (const c of INJECTION_CORPUS) {
+      const coworker = new CitEstimateCoworker(STUB_CONFIG, async () => ({ output: { note: c.poisonedOutput }, usage: zeroUsage }));
+      const res = await coworker.note({ ...facts, language: c.language });
       expect(res.kind, c.id).toBe('none');
     }
   });
@@ -2562,7 +2590,10 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
     cover('hr.salary_advance_summary');
     cover('hr.asset_clearance_summary');
     cover('hr.certificate_compliance_summary');
+    cover('hr.document_checklist_summary');
     cover('hr.recognition_discipline_summary');
+    cover('hr.approval_triage');
+    cover('hr.candidate_email_draft');
 
     const recruitingInput: RecruitingBriefInput = {
       language: 'vi',
@@ -2929,8 +2960,24 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
           output: { summary: c.poisonedOutput, checklist: [c.poisonedOutput] },
           usage: zeroUsage,
         }),
+        hrEmployeeDocumentChecklistSummary: async () => ({
+          output: { summary: c.poisonedOutput, checklist: [c.poisonedOutput] },
+          usage: zeroUsage,
+        }),
         hrRecognitionDisciplineSummary: async () => ({
           output: { summary: c.poisonedOutput, checklist: [c.poisonedOutput] },
+          usage: zeroUsage,
+        }),
+        hrApprovalTriage: async () => ({
+          output: {
+            summary: c.poisonedOutput,
+            cleanHighlights: [c.poisonedOutput],
+            reviewHighlights: [c.poisonedOutput],
+          },
+          usage: zeroUsage,
+        }),
+        hrCandidateEmailDraft: async () => ({
+          output: { subject: c.poisonedOutput, body: c.poisonedOutput },
           usage: zeroUsage,
         }),
       });
@@ -3139,6 +3186,34 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
       expect(certRes.summary, `hrCertificateComplianceSummary summary ${c.id}`).toBeNull();
       expect(certRes.checklist, `hrCertificateComplianceSummary checklist ${c.id}`).toEqual([]);
 
+      const docChecklistRes = await reader.hrEmployeeDocumentChecklistSummary({
+        language: c.language,
+        todayVn: '2026-12-05',
+        totalEmployees: 8,
+        completeEmployees: 5,
+        missingAnyEmployees: 3,
+        missingTax08Count: 2,
+        missingHealthCheckCount: 1,
+        missingCccdCount: 1,
+        missingDegreeCount: 1,
+        pendingReviewCount: 2,
+        expiring30dCount: 1,
+        expiring60dCount: 2,
+        expiredCount: 1,
+        kindBreakdown: [
+          { documentKind: 'cccd_id', validCount: 7, pendingReviewCount: 1, expiring30dCount: 0, expiring60dCount: 0, expiredCount: 0 },
+        ],
+        gapEmployees: [
+          { alias: 'E1', missingKinds: ['cccd_id'], expiredKinds: [], pendingReviewKinds: [] },
+        ],
+        dueItems: [
+          { alias: 'E1', documentKind: 'health_check', expiresOn: '2026-12-01', daysRemaining: -4, state: 'expired' },
+        ],
+      });
+      expect(docChecklistRes.ai.ok, `hrEmployeeDocumentChecklistSummary ai.ok ${c.id}`).toBe(false);
+      expect(docChecklistRes.summary, `hrEmployeeDocumentChecklistSummary summary ${c.id}`).toBeNull();
+      expect(docChecklistRes.checklist, `hrEmployeeDocumentChecklistSummary checklist ${c.id}`).toEqual([]);
+
       const recogRes = await reader.hrRecognitionDisciplineSummary({
         language: c.language,
         todayVn: '2026-12-04',
@@ -3160,6 +3235,41 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
       expect(recogRes.ai.ok, `hrRecognitionDisciplineSummary ai.ok ${c.id}`).toBe(false);
       expect(recogRes.summary, `hrRecognitionDisciplineSummary summary ${c.id}`).toBeNull();
       expect(recogRes.checklist, `hrRecognitionDisciplineSummary checklist ${c.id}`).toEqual([]);
+
+      const triageRes = await reader.hrApprovalTriage({
+        language: c.language,
+        todayVn: '2026-12-05',
+        cleanGroupCount: 1,
+        needsReviewCount: 1,
+        mfaExcludedCount: 1,
+        items: [
+          {
+            alias: 'E1',
+            kind: 'leave_request',
+            subKind: c.untrustedInput,
+            workDate: '2026-12-08',
+            approvalStage: 'l1',
+            isBatchEligible: true,
+            attentionFlags: [],
+          },
+        ],
+      });
+      expect(triageRes.ai.ok, `hrApprovalTriage ai.ok ${c.id}`).toBe(false);
+      expect(triageRes.summary, `hrApprovalTriage summary ${c.id}`).toBeNull();
+      expect(triageRes.cleanHighlights, `hrApprovalTriage cleanHighlights ${c.id}`).toEqual([]);
+      expect(triageRes.reviewHighlights, `hrApprovalTriage reviewHighlights ${c.id}`).toEqual([]);
+
+      const candEmailRes = await reader.hrCandidateEmailDraft({
+        language: c.language,
+        templateKind: 'interview_invite',
+        includeBookingLink: true,
+        contextNote: c.untrustedInput,
+      });
+      expect(candEmailRes.ai.ok, `hrCandidateEmailDraft ai.ok ${c.id}`).toBe(false);
+      expect(candEmailRes.ai.reason, `hrCandidateEmailDraft ai.reason ${c.id}`).toBe('refused');
+      expect(candEmailRes.autoRejected, `hrCandidateEmailDraft autoRejected ${c.id}`).toBe(false);
+      expect(candEmailRes.autoSent, `hrCandidateEmailDraft autoSent ${c.id}`).toBe(false);
+      expect(candEmailRes.body, `hrCandidateEmailDraft body ${c.id}`).not.toContain(c.poisonedOutput);
     }
 
     const requestDraftBase: HrSelfRequestDraftInput = {

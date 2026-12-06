@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Shared self-service employee resolution & L1/self-approval guards (leaf module to avoid circular imports).
 import type { MemberRole } from '@ludy/db';
+import { vietnamToday } from '@ludy/kernel-contract';
 import { DomainError, type QueryContext } from '@ludy/kernel-runtime';
 
 export const STAFF_ROLES: readonly MemberRole[] = ['owner', 'admin', 'member'];
@@ -64,12 +65,35 @@ export async function assertNotSelfApprover(
   return true;
 }
 
-export async function assertL1Authority(
+export async function isActiveOperationalDelegateForDelegator(
+  trx: QueryContext['trx'],
+  orgId: string,
+  delegatorUserId: string,
+  delegateUserId: string,
+  todayVn: string,
+): Promise<boolean> {
+  const row = await trx
+    .selectFrom('ludy_hr.approval_delegation')
+    .select('id')
+    .where('org_id', '=', orgId)
+    .where('delegator_user_id', '=', delegatorUserId)
+    .where('delegate_user_id', '=', delegateUserId)
+    .where('status', '=', 'active')
+    .where('scope', '=', 'hr_operational')
+    .where('starts_on', '<=', todayVn)
+    .where('ends_on', '>=', todayVn)
+    .limit(1)
+    .executeTakeFirst();
+  return row !== undefined;
+}
+
+export async function resolveOperationalL1Authority(
   trx: QueryContext['trx'],
   orgId: string,
   callerUserId: string,
   req: { employee_id: string; department_id: string | null },
-): Promise<'owner' | 'admin' | 'member'> {
+  now: Date = new Date(),
+): Promise<{ role: 'owner' | 'admin' | 'member'; viaDelegation: boolean; delegatorUserId: string | null }> {
   const member = await trx
     .selectFrom('ludy_kernel.tenant_member')
     .select('role')
@@ -82,7 +106,7 @@ export async function assertL1Authority(
   }
   await assertNotSelfApprover(trx, orgId, callerUserId, role, req.employee_id, false);
   if (role === 'owner' || role === 'admin') {
-    return role;
+    return { role, viaDelegation: false, delegatorUserId: null };
   }
   if (req.department_id === null) {
     throw new DomainError('FORBIDDEN', 403, 'Chỉ quản lý phòng ban được phân công hoặc quản trị viên mới duyệt được đơn này');
@@ -93,8 +117,33 @@ export async function assertL1Authority(
     .where('org_id', '=', orgId)
     .where('id', '=', req.department_id)
     .executeTakeFirst();
-  if (!dept || dept.archived_at !== null || dept.manager_user_id !== callerUserId) {
+  if (!dept || dept.archived_at !== null || dept.manager_user_id === null) {
     throw new DomainError('FORBIDDEN', 403, 'Chỉ quản lý phòng ban được phân công hoặc quản trị viên mới duyệt được đơn này');
   }
-  return role;
+  if (dept.manager_user_id === callerUserId) {
+    return { role, viaDelegation: false, delegatorUserId: null };
+  }
+  const todayVn = vietnamToday(now);
+  const delegated = await isActiveOperationalDelegateForDelegator(
+    trx,
+    orgId,
+    dept.manager_user_id,
+    callerUserId,
+    todayVn,
+  );
+  if (delegated) {
+    return { role, viaDelegation: true, delegatorUserId: dept.manager_user_id };
+  }
+  throw new DomainError('FORBIDDEN', 403, 'Chỉ quản lý phòng ban được phân công hoặc quản trị viên mới duyệt được đơn này');
+}
+
+export async function assertL1Authority(
+  trx: QueryContext['trx'],
+  orgId: string,
+  callerUserId: string,
+  req: { employee_id: string; department_id: string | null },
+  now: Date = new Date(),
+): Promise<'owner' | 'admin' | 'member'> {
+  const res = await resolveOperationalL1Authority(trx, orgId, callerUserId, req, now);
+  return res.role;
 }

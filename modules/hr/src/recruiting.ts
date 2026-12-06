@@ -2253,6 +2253,14 @@ export const candidateErase = defineCommand({
       'updated_at',
     ]),
     tableWrite(hrManifest.tables, 'ludy_hr', 'interview_booking_link', BOOKING_LINK_CANCEL_COLUMNS),
+    tableWrite(hrManifest.tables, 'ludy_hr', 'candidate_email_delivery', [
+      'recipient_email',
+      'subject',
+      'body_preview',
+      'failure_reason',
+      'erased_at',
+      'updated_at',
+    ]),
     tableWrite(hrManifest.tables, 'ludy_hr', 'interview_scorecard', ['notes', 'updated_at']),
     tableWrite(hrManifest.tables, 'ludy_hr', 'job_offer', ['notes', 'updated_at']),
     tableWrite(hrManifest.tables, 'ludy_hr', 'record_minutes', ['summary', 'decisions', 'action_items', 'consent_subject_name', 'erased_at', 'updated_at']),
@@ -2333,6 +2341,28 @@ export const candidateErase = defineCommand({
       .where('status', '=', 'active')
       .execute();
     await ctx.trx
+      .updateTable('ludy_hr.candidate_email_delivery')
+      .set({
+        recipient_email: null,
+        subject: null,
+        body_preview: null,
+        failure_reason: null,
+        erased_at: ctx.now,
+        updated_at: ctx.now,
+      })
+      .where('org_id', '=', ctx.orgId)
+      .where('candidate_id', '=', existing.id)
+      .where((eb) =>
+        eb.or([
+          eb('erased_at', 'is', null),
+          eb('recipient_email', 'is not', null),
+          eb('subject', 'is not', null),
+          eb('body_preview', 'is not', null),
+          eb('failure_reason', 'is not', null),
+        ]),
+      )
+      .execute();
+    await ctx.trx
       .updateTable('ludy_hr.record_minutes')
       .set({
         summary: '[erased]',
@@ -2353,7 +2383,7 @@ export const candidateErase = defineCommand({
       legalEntityId: existing.legal_entity_id,
       stage: existing.stage,
       erasedAt: ctx.now.toISOString(),
-      cleared: ['displayName', 'email', 'phone', 'notes', 'cvFilename', 'scorecardNotes', 'offerNotes', 'recordMinutes'],
+      cleared: ['displayName', 'email', 'phone', 'notes', 'cvFilename', 'scorecardNotes', 'offerNotes', 'recordMinutes', 'candidateEmails'],
       cancelledInterviewEventId,
     });
     return {

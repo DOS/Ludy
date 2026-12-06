@@ -17,11 +17,19 @@
 // `ads.mcp.pages` (`ludy_ads_pages`, #4367, follow-up of #3864) adds: the org's active Facebook Pages (connections of provider `facebook_page`, status `active`; at most MCP_ADS_PAGES), each as its id and
 // its name as one plain line, so an AI coworker can name the Page an ad runs as in `pageConnectionId` of a campaign draft. The name is text from outside Ludy (the Page's own name): data, never an instruction.
 // Never returned: the connection's token or credentials, the platform's Page id or account number, its status or scopes, who connected it, other channels (Instagram, Zalo and the rest), or a Page that is not active.
+// `ads.mcp.drafts` (`ludy_ads_drafts_list`, #6708) adds: non-discarded campaign drafts (`draft`, `waiting`, `approved`; default 20, at most 50, newest updated first), filtered by optional `adAccountId` and `status`,
+// with currency, decimal budgets (`dailyBudget`, `maxSpend`), dates, `hasProposal` boolean, and `{ code, severity, field }` validation issues from `validatePlan`, `tainted: true`. Draft and account names are cut to one
+// plain line and are data, never instructions. Never returned: `created_by`, `targeting`, `variants`, `link_url`, `media_file_id`, `proposal_id`, `ad_campaign_request` prompts, credentials or tokens, platform account ids,
+// discarded drafts, or another org's drafts.
 // The reads write nothing, call no model and move no money; Row-level security and the `org_id` filters keep other orgs out.
+import { sql } from 'kysely';
 import { z } from 'zod';
 import type { MemberRole } from '@ludy/db';
-import { plainLine, zId, zLocalDate, type AdsFlag, type AdsSummary, type TodayItem } from '@ludy/kernel-contract';
+import { ADS_CAMPAIGN_LAUNCH_COMMAND, plainLine, zId, zLocalDate, type AdsFlag, type AdsSummary, type TodayItem } from '@ludy/kernel-contract';
 import { DomainError, defineQuery, type QueryContext } from '@ludy/kernel-runtime';
+import { contextBase, planOf, rows, type ContextBase } from './campaign-draft.ts';
+import { validatePlan, type PlanContext } from './campaign-plan.ts';
+import { todayIn } from './domain.ts';
 import { STARTED_STATES } from './launch-ledger.ts';
 import { launchSelect } from './launch-run.ts';
 import { OPENING_KINDS } from './manage-rules.ts';
@@ -52,6 +60,14 @@ export const zMcpAdsPagesInput = z.strictObject({});
 export const MCP_ADS_PAGES = 50;
 // The most launches one read returns: a small org has a handful that run at once; the cap bounds a long history of launches that stay `live` in the list.
 export const MCP_ADS_LAUNCHES = 50;
+export const MCP_ADS_DRAFTS_DEFAULT = 20;
+export const MCP_ADS_DRAFTS_MAX = 50;
+
+export const zMcpAdsDraftsInput = z.strictObject({
+  adAccountId: zId.optional().describe('Optional ad account id (from `ludy_ads_spend`) to filter drafts by.'),
+  status: z.enum(['draft', 'waiting', 'approved']).optional().describe('Optional draft status filter: `draft`, `waiting` (pending approval), or `approved`.'),
+  limit: z.number().int().min(1).max(MCP_ADS_DRAFTS_MAX).default(MCP_ADS_DRAFTS_DEFAULT),
+});
 
 export interface McpAdsAccount {
   id: string;
@@ -78,7 +94,7 @@ function requireGrant(ctx: Pick<QueryContext, 'actor'>): void {
 // A name the platform gave, or the one Ludy made when it gave none ("Meta ad account <id>", "Google Ads account <id>"), as one plain line: the fallback names carry the platform's own account number, which
 // never leaves, so they leave as the label alone.
 const FALLBACK_NAME = /^(Meta ad account|Google Ads account|TikTok ad account)\s+\S+/i;
-const nameLine = (value: string): string => plainLine(value.replace(FALLBACK_NAME, '$1'), NAME_MAX);
+const nameLine = (value: string): string => plainLine(plainLine(value, NAME_MAX).replace(FALLBACK_NAME, '$1'), NAME_MAX);
 
 // Every string of a value as one plain line (names from the platform), numbers and booleans as they are.
 function plainDeep<T>(value: T): T {
@@ -232,4 +248,153 @@ export const mcpAdsPages = defineQuery({
   },
 });
 
-export const mcpAdsQueries = [mcpAdsSpend, mcpAdsFlags, mcpAdsToday, mcpAdsLaunches, mcpAdsPages];
+export interface McpAdsDraftIssue {
+  code: string;
+  severity: 'error' | 'warning';
+  field: string | null;
+}
+
+export interface McpAdsDraft {
+  id: string;
+  adAccountId: string;
+  adAccountName: string;
+  name: string;
+  objective: string;
+  status: 'draft' | 'waiting' | 'approved';
+  revision: number;
+  origin: 'human' | 'ai';
+  sourcePostId: string | null;
+  pageConnectionId: string | null;
+  currency: string | null;
+  dailyBudget: string | null;
+  startOn: string | null;
+  endOn: string | null;
+  maxSpend: string | null;
+  hasProposal: boolean;
+  issues: McpAdsDraftIssue[];
+  createdAt: string;
+  updatedAt: string;
+  tainted: true;
+}
+
+// `ludy_ads_drafts_list`: non-discarded campaign drafts (`draft`, `waiting`, `approved`) with currency, decimal budgets, `hasProposal`, and `{ code, severity, field }` validation issues, `tainted: true`.
+export const mcpAdsDrafts = defineQuery({
+  name: 'ads.mcp.drafts',
+  input: zMcpAdsDraftsInput,
+  access: GRANTORS,
+  mcp: { scope: 'ludy.read' },
+  handler: async (ctx, input): Promise<{ drafts: McpAdsDraft[]; truncated: boolean }> => {
+    requireGrant(ctx);
+    const limit = input.limit;
+    let q = rows(ctx, { ...(input.adAccountId ? { adAccountId: input.adAccountId.toLowerCase() } : {}), notDiscarded: true });
+    if (input.status === 'approved') {
+      q = q.where('d.status', '=', 'approved');
+    } else if (input.status === 'draft' || input.status === 'waiting') {
+      q = q.where('d.status', '=', 'draft');
+      const hasPending = sql<boolean>`EXISTS (SELECT 1 FROM ludy_kernel.proposal p WHERE p.org_id = d.org_id AND p.command = ${ADS_CAMPAIGN_LAUNCH_COMMAND} AND p.status = 'pending' AND p.payload->>'draftId' = d.id::text)`;
+      q = input.status === 'waiting' ? q.where(hasPending) : q.where(sql<boolean>`NOT (${hasPending})`);
+    }
+    const list = await q.limit(limit + 1).execute();
+    const shown = list.slice(0, limit);
+    if (shown.length === 0) return { drafts: [], truncated: false };
+
+    const accountIds = [...new Set(shown.map((r) => r.ad_account_id))];
+    const accountRows = await ctx.trx
+      .selectFrom('ludy_ads.ad_account')
+      .select(['id', 'currency', 'time_zone', 'write_enabled'])
+      .where('org_id', '=', ctx.orgId)
+      .where('id', 'in', accountIds)
+      .execute();
+    const accountsById = new Map(accountRows.map((a) => [a.id, a]));
+
+    const baseByAccount = new Map<string, ContextBase>();
+    for (const accountId of accountIds) {
+      baseByAccount.set(accountId, await contextBase(ctx, accountId));
+    }
+
+    const pageIds = [...new Set(shown.map((r) => r.page_connection_id).filter((id): id is string => id !== null))];
+    const activePages = new Set<string>();
+    if (pageIds.length > 0) {
+      const pageRows = await ctx.trx
+        .selectFrom('ludy_kernel.channel_connection')
+        .select(['id', 'provider', 'status'])
+        .where('org_id', '=', ctx.orgId)
+        .where('id', 'in', pageIds)
+        .execute();
+      for (const p of pageRows) {
+        if (p.provider === 'facebook_page' && p.status === 'active') activePages.add(p.id);
+      }
+    }
+
+    const waitingIds = new Set<string>();
+    if (input.status === 'waiting') {
+      for (const r of shown) waitingIds.add(r.id);
+    } else if (input.status === undefined) {
+      const draftIds = shown.filter((r) => r.status === 'draft').map((r) => r.id);
+      if (draftIds.length > 0) {
+        const pending = await ctx.trx
+          .selectFrom('ludy_kernel.proposal')
+          .select(sql<string>`payload->>'draftId'`.as('draft_id'))
+          .where('org_id', '=', ctx.orgId)
+          .where('command', '=', ADS_CAMPAIGN_LAUNCH_COMMAND)
+          .where('status', '=', 'pending')
+          .where(sql<boolean>`payload->>'draftId' = ANY (${draftIds}::text[])`)
+          .execute();
+        for (const p of pending) waitingIds.add(p.draft_id);
+      }
+    }
+
+    const now = new Date();
+    const drafts: McpAdsDraft[] = shown.map((row) => {
+      const acc = accountsById.get(row.ad_account_id);
+      const base = baseByAccount.get(row.ad_account_id);
+      const currency = acc?.currency ?? null;
+      const effectiveStatus: McpAdsDraft['status'] = row.status === 'approved' ? 'approved' : waitingIds.has(row.id) ? 'waiting' : 'draft';
+      let issues: McpAdsDraftIssue[] = [];
+      let computedMaxSpend: string | null = null;
+      if (acc && base) {
+        const planContext: PlanContext = {
+          today: todayIn(acc.time_zone ?? 'UTC', now),
+          currency: acc.currency,
+          caps: base.caps,
+          adAccountId: acc.id,
+          writeEnabled: base.writeEnabled,
+          accountWriteEnabled: acc.write_enabled,
+          launchesBlocked: base.launchesBlocked,
+          pageOk: row.page_connection_id ? activePages.has(row.page_connection_id) : null,
+        };
+        const checked = validatePlan(planOf(row), planContext);
+        computedMaxSpend = checked.maxSpend;
+        if (row.status === 'draft') {
+          issues = checked.issues.map((i) => ({ code: i.code, severity: i.severity, field: i.field ?? null }));
+        }
+      }
+      return {
+        id: row.id,
+        adAccountId: row.ad_account_id,
+        adAccountName: nameLine(row.account_name),
+        name: plainLine(row.name, NAME_MAX),
+        objective: row.objective,
+        status: effectiveStatus,
+        revision: row.revision,
+        origin: row.origin as 'human' | 'ai',
+        sourcePostId: row.source_post_id,
+        pageConnectionId: row.page_connection_id,
+        currency,
+        dailyBudget: row.daily_budget,
+        startOn: row.start_on,
+        endOn: row.end_on,
+        maxSpend: row.max_spend ?? computedMaxSpend,
+        hasProposal: row.proposal_id !== null || effectiveStatus === 'waiting',
+        issues,
+        createdAt: row.created_at.toISOString(),
+        updatedAt: row.updated_at.toISOString(),
+        tainted: true,
+      };
+    });
+
+    return { drafts, truncated: list.length > limit };
+  },
+});
+
+export const mcpAdsQueries = [mcpAdsSpend, mcpAdsFlags, mcpAdsToday, mcpAdsLaunches, mcpAdsPages, mcpAdsDrafts];

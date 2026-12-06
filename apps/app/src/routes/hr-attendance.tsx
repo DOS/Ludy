@@ -26,7 +26,9 @@ import { Label } from '@ludy/ui/components/label';
 import { NativeSelect, NativeSelectOption } from '@ludy/ui/components/native-select';
 import { TableCell, TableRow } from '@ludy/ui/components/table';
 import { formatMinutesLabel, formatVietnamTime } from '../components/hr-attendance-checkin-card.tsx';
+import { HrAttendanceImportPanel } from '../components/hr-attendance-import-panel.tsx';
 import { HrGeofencePanel } from '../components/hr-geofence-panel.tsx';
+import { HrApprovalHubPanel } from '../components/hr-approval-hub-panel.tsx';
 import { HrLeaveCarryoverPanel } from '../components/hr-leave-carryover-panel.tsx';
 import { HrShiftsPanel } from '../components/hr-shifts-panel.tsx';
 import {
@@ -205,7 +207,7 @@ export function HrAttendancePage() {
   const { locale } = useLocaleSetting();
 
   const [month, setMonth] = useState(() => vietnamMonth(new Date()));
-  const [activeTab, setActiveTab] = useState<'attendance' | 'shifts'>('attendance');
+  const [activeTab, setActiveTab] = useState<'attendance' | 'shifts' | 'approvals'>('attendance');
   const [selectedEntityId, setSelectedEntityId] = useState('');
   const [anomaliesOnly, setAnomaliesOnly] = useState(false);
   const [rotatedQr, setRotatedQr] = useState<RotatedQrBanner | null>(null);
@@ -216,6 +218,7 @@ export function HrAttendancePage() {
   const [rollupResult, setRollupResult] = useState<HrAttendanceRollupResult | null>(null);
 
   const [adjustOpen, setAdjustOpen] = useState(false);
+  const [importOpen, setImportOpen] = useState(false);
   const [editingRow, setEditingRow] = useState<HrAdminAttendanceRow | null>(null);
   const [adjEmpId, setAdjEmpId] = useState('');
   const [adjDate, setAdjDate] = useState(() => vietnamToday(new Date()));
@@ -231,6 +234,13 @@ export function HrAttendancePage() {
 
   const l1RosterQ = useQuery({
     ...orpc.hr.shifts.roster.get.queryOptions({ input: {} }),
+    enabled: !canManage && roleHere === 'member',
+    retry: false,
+    staleTime: 15_000,
+  });
+
+  const l1ApprovalsQ = useQuery({
+    ...orpc.hr.approvals.inbox.queryOptions({ input: { limit: 1 } }),
     enabled: !canManage && roleHere === 'member',
     retry: false,
     staleTime: 15_000,
@@ -269,20 +279,45 @@ export function HrAttendancePage() {
   const qrConfigRef = useRef<{ legalEntityId: string; activeConfigId: string | null } | null>(null);
   const attendanceTabRef = useRef<HTMLButtonElement>(null);
   const shiftsTabRef = useRef<HTMLButtonElement>(null);
+  const approvalsTabRef = useRef<HTMLButtonElement>(null);
+  const memberApprovalsTabRef = useRef<HTMLButtonElement>(null);
+  const memberShiftsTabRef = useRef<HTMLButtonElement>(null);
 
-  const onTabKeyDown = (e: KeyboardEvent<HTMLButtonElement>, current: 'attendance' | 'shifts') => {
+  const onTabKeyDown = (e: KeyboardEvent<HTMLButtonElement>, current: 'attendance' | 'shifts' | 'approvals') => {
     if (e.key !== 'ArrowLeft' && e.key !== 'ArrowRight' && e.key !== 'Home' && e.key !== 'End') return;
     e.preventDefault();
-    const next: 'attendance' | 'shifts' =
+    const order: readonly ('attendance' | 'shifts' | 'approvals')[] = ['attendance', 'shifts', 'approvals'];
+    const idx = order.indexOf(current);
+    const next: 'attendance' | 'shifts' | 'approvals' =
       e.key === 'Home'
         ? 'attendance'
         : e.key === 'End'
-          ? 'shifts'
-          : current === 'attendance'
-            ? 'shifts'
-            : 'attendance';
+          ? 'approvals'
+          : e.key === 'ArrowRight'
+            ? order[(idx + 1) % order.length]!
+            : order[(idx - 1 + order.length) % order.length]!;
     setActiveTab(next);
-    (next === 'attendance' ? attendanceTabRef : shiftsTabRef).current?.focus();
+    (next === 'attendance' ? attendanceTabRef : next === 'shifts' ? shiftsTabRef : approvalsTabRef).current?.focus();
+  };
+
+  const onMemberTabKeyDown = (
+    e: KeyboardEvent<HTMLButtonElement>,
+    current: 'approvals' | 'shifts',
+    showShifts: boolean,
+  ) => {
+    if (!showShifts) return;
+    if (e.key !== 'ArrowLeft' && e.key !== 'ArrowRight' && e.key !== 'Home' && e.key !== 'End') return;
+    e.preventDefault();
+    const order: readonly ('approvals' | 'shifts')[] = ['approvals', 'shifts'];
+    const idx = order.indexOf(current);
+    const next: 'approvals' | 'shifts' =
+      e.key === 'Home'
+        ? 'approvals'
+        : e.key === 'End'
+          ? 'shifts'
+          : order[(idx + 1) % order.length]!;
+    setActiveTab(next);
+    (next === 'approvals' ? memberApprovalsTabRef : memberShiftsTabRef).current?.focus();
   };
 
   const rotateQr = useMutation({
@@ -370,11 +405,71 @@ export function HrAttendancePage() {
   }
 
   if (!canManage) {
-    if (l1RosterQ.data) {
+    const hasL1Approvals = Boolean(
+      l1ApprovalsQ.data &&
+        (l1ApprovalsQ.data.counts.total > 0 || l1ApprovalsQ.data.activeDelegationsAsDelegate.length > 0),
+    );
+    if (l1RosterQ.data || hasL1Approvals) {
+      const showShifts = Boolean(l1RosterQ.data);
+      const effectiveMemberTab = activeTab === 'shifts' && showShifts ? 'shifts' : 'approvals';
       return (
         <div className="space-y-6">
           <PageHeader title={t('title')} subtitle={t('subtitle')} />
-          <HrShiftsPanel legalEntityId={l1RosterQ.data.legalEntityId} canManageOrgRoster={false} />
+          <div className="flex flex-wrap gap-2" role="tablist" aria-label={t('title')}>
+            <Button
+              ref={memberApprovalsTabRef}
+              id="hr-attendance-member-tab-approvals"
+              type="button"
+              role="tab"
+              aria-selected={effectiveMemberTab === 'approvals'}
+              aria-controls={effectiveMemberTab === 'approvals' ? 'hr-attendance-member-tabpanel-approvals' : undefined}
+              tabIndex={effectiveMemberTab === 'approvals' ? 0 : -1}
+              variant={effectiveMemberTab === 'approvals' ? 'default' : 'outline'}
+              size="sm"
+              className={PHONE_TARGET}
+              onClick={() => setActiveTab('approvals')}
+              onKeyDown={(e) => onMemberTabKeyDown(e, 'approvals', showShifts)}
+              data-testid="hr-attendance-tab-approvals"
+            >
+              {t('approvalsTab')}
+            </Button>
+            {showShifts && (
+              <Button
+                ref={memberShiftsTabRef}
+                id="hr-attendance-member-tab-shifts"
+                type="button"
+                role="tab"
+                aria-selected={effectiveMemberTab === 'shifts'}
+                aria-controls={effectiveMemberTab === 'shifts' ? 'hr-attendance-member-tabpanel-shifts' : undefined}
+                tabIndex={effectiveMemberTab === 'shifts' ? 0 : -1}
+                variant={effectiveMemberTab === 'shifts' ? 'default' : 'outline'}
+                size="sm"
+                className={PHONE_TARGET}
+                onClick={() => setActiveTab('shifts')}
+                onKeyDown={(e) => onMemberTabKeyDown(e, 'shifts', showShifts)}
+                data-testid="hr-attendance-tab-shifts"
+              >
+                {t('shiftsTab')}
+              </Button>
+            )}
+          </div>
+          {effectiveMemberTab === 'shifts' && l1RosterQ.data ? (
+            <div
+              id="hr-attendance-member-tabpanel-shifts"
+              role="tabpanel"
+              aria-labelledby="hr-attendance-member-tab-shifts"
+            >
+              <HrShiftsPanel legalEntityId={l1RosterQ.data.legalEntityId} canManageOrgRoster={false} />
+            </div>
+          ) : (
+            <div
+              id="hr-attendance-member-tabpanel-approvals"
+              role="tabpanel"
+              aria-labelledby="hr-attendance-member-tab-approvals"
+            >
+              <HrApprovalHubPanel canManage={false} />
+            </div>
+          )}
         </div>
       );
     }
@@ -549,9 +644,38 @@ export function HrAttendancePage() {
         >
           {t('shiftsTab')}
         </Button>
+        <Button
+          ref={approvalsTabRef}
+          id="hr-attendance-tab-approvals"
+          type="button"
+          role="tab"
+          aria-selected={activeTab === 'approvals'}
+          aria-controls={activeTab === 'approvals' ? 'hr-attendance-tabpanel-approvals' : undefined}
+          tabIndex={activeTab === 'approvals' ? 0 : -1}
+          variant={activeTab === 'approvals' ? 'default' : 'outline'}
+          size="sm"
+          className={PHONE_TARGET}
+          onClick={() => setActiveTab('approvals')}
+          onKeyDown={(e) => onTabKeyDown(e, 'approvals')}
+          data-testid="hr-attendance-tab-approvals"
+        >
+          {t('approvalsTab')}
+        </Button>
       </div>
 
-      {activeTab === 'shifts' ? (
+      {activeTab === 'approvals' ? (
+        <div
+          id="hr-attendance-tabpanel-approvals"
+          role="tabpanel"
+          aria-labelledby="hr-attendance-tab-approvals"
+        >
+          <HrApprovalHubPanel
+            legalEntityId={activeEntityId}
+            canManage={true}
+            onChanged={refreshAttendance}
+          />
+        </div>
+      ) : activeTab === 'shifts' ? (
         <div
           id="hr-attendance-tabpanel-shifts"
           role="tabpanel"
@@ -894,22 +1018,42 @@ export function HrAttendancePage() {
       </Card>
 
       {/* Attendance Logs & Manual Adjustment */}
+      {importOpen && (
+        <HrAttendanceImportPanel
+          legalEntityId={activeEntityId}
+          onCommitted={refreshAttendance}
+          onClose={() => setImportOpen(false)}
+        />
+      )}
+
       <Card className="block space-y-4 p-4 print:hidden" data-testid="hr-attendance-logs-card">
         <div className="flex flex-wrap items-center justify-between gap-2">
             <div>
               <h2 className="text-base font-semibold">{t('logsTitle', { count: String(logs.length) })}</h2>
               <p className="text-xs text-muted-foreground">{t('noLateFineNote')}</p>
             </div>
-          <Button
-            type="button"
-            variant="outline"
-            size="sm"
-            className={PHONE_TARGET}
-            onClick={openNewAdjust}
-            data-testid="hr-attendance-add-adjust"
-          >
-            {t('addAdjustBtn')}
-          </Button>
+          <div className="flex flex-wrap gap-2">
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              className={PHONE_TARGET}
+              onClick={() => setImportOpen((prev) => !prev)}
+              data-testid="hr-attendance-open-import"
+            >
+              {t('import.openBtn')}
+            </Button>
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              className={PHONE_TARGET}
+              onClick={openNewAdjust}
+              data-testid="hr-attendance-add-adjust"
+            >
+              {t('addAdjustBtn')}
+            </Button>
+          </div>
         </div>
 
         {adjustOpen && (

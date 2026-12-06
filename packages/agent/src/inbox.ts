@@ -142,6 +142,14 @@ import {
   type SummarizeScorecardsOptions,
 } from './hr-stage7f.ts';
 import {
+  createHrCandidateEmailDraftGenerator,
+  draftCandidateEmail,
+  type DraftCandidateEmailOptions,
+  type HrCandidateEmailDraftGenerator,
+  type HrCandidateEmailDraftInput,
+  type HrCandidateEmailDraftOutcome,
+} from './hr-candidate-email.ts';
+import {
   createRaiseImpactGenerator,
   generateRaiseImpactSummary,
   type GenerateRaiseImpactOptions,
@@ -196,6 +204,14 @@ import {
   type SummarizeCertComplianceOptions,
 } from './hr-certificates.ts';
 import {
+  createHrEmployeeDocumentChecklistGenerator,
+  summarizeEmployeeDocumentChecklist,
+  type HrEmployeeDocChecklistGenerator,
+  type HrEmployeeDocumentChecklistInput,
+  type HrEmployeeDocumentChecklistOutcome,
+  type SummarizeEmployeeDocChecklistOptions,
+} from './hr-employee-documents.ts';
+import {
   createHrRecognitionDisciplineGenerator,
   summarizeRecognitionDiscipline,
   type HrRecognitionDisciplineGenerator,
@@ -203,6 +219,14 @@ import {
   type HrRecognitionDisciplineSummaryOutcome,
   type SummarizeRecognitionDisciplineOptions,
 } from './hr-recognition-discipline.ts';
+import {
+  createHrApprovalTriageGenerator,
+  summarizeApprovalTriage,
+  type HrApprovalTriageGenerator,
+  type HrApprovalTriageInput,
+  type HrApprovalTriageOutcome,
+  type SummarizeApprovalTriageOptions,
+} from './hr-approval-triage.ts';
 import { ORDER_FIELDS } from '@ludy/l10n-vn';
 import { checkMarketplaceColumns, marketplaceColumnsHaveNews, marketplaceColumnsInstructions, marketplaceColumnsPrompt, type MarketplaceColumnFacts, type MarketplaceColumnsResult } from './marketplace-columns.ts';
 import { checkOriginalDifferenceNote, originalDifferenceNoteInstructions, originalDifferenceNotePrompt, type OriginalDifferenceNoteFacts, type OriginalDifferenceNoteResult } from './original-difference-note.ts';
@@ -240,6 +264,8 @@ import {
 import { ExpenseVarianceCoworker } from './expense-variance-coworker.ts';
 import { UnusualEntriesCoworker } from './unusual-entries-coworker.ts';
 import { QuarterSummaryCoworker } from './quarter-summary-coworker.ts';
+import { CitEstimateCoworker } from './cit-estimate-coworker.ts';
+import type { CitEstimateFacts, CitEstimateNoteResult } from './cit-estimate.ts';
 import type { QuarterSummaryNoteFacts, QuarterSummaryNotesResult } from './quarter-summary.ts';
 import { AskBooksCoworker } from './ask-books-coworker.ts';
 import type { AskBooksResult } from './ask-books.ts';
@@ -746,20 +772,25 @@ export class InboxReader {
   private readonly generateHrSalaryAdvanceSummary: HrSalaryAdvanceSummaryGenerator;
   private readonly generateHrAssetClearanceSummary: HrAssetClearanceGenerator;
   private readonly generateHrCertComplianceSummary: HrCertComplianceGenerator;
+  private readonly generateHrEmployeeDocChecklistSummary: HrEmployeeDocChecklistGenerator;
   private readonly generateHrRecognitionDisciplineSummary: HrRecognitionDisciplineGenerator;
+  private readonly generateHrApprovalTriage: HrApprovalTriageGenerator;
+  private readonly generateHrCandidateEmailDraft: HrCandidateEmailDraftGenerator;
   private readonly generateSignAcceptanceDraft: SignAcceptanceDraftGenerator;
   private readonly payroll: PayrollCoworker;
   private readonly expenseVariance: ExpenseVarianceCoworker;
   private readonly unusualEntries: UnusualEntriesCoworker;
   private readonly quarterSummary: QuarterSummaryCoworker;
+  private readonly citEstimate: CitEstimateCoworker;
   private readonly askBooks: AskBooksCoworker;
 
   // The generators replace the model calls in tests; by default both go to the deployment's OpenAI-compatible endpoint, through the AI meter.
-  constructor(config: AiConfig, generators: { intents?: IntentGenerator; rank?: RankGenerator; companyRank?: CompanyRankGenerator; reminder?: ReminderGenerator; followup?: FollowupGenerator; meetingReminder?: MeetingReminderGenerator; crmFollowup?: CrmFollowupGenerator; meetingBrief?: MeetingBriefGenerator; meetingResearch?: MeetingResearchGenerator; contactProfile?: ContactProfileGenerator | undefined; taskTitle?: ConversationTaskTitleGenerator | undefined; overview?: OverviewGenerator; monthClose?: MonthCloseGenerator; yearEnd?: YearEndGenerator; householdQtt?: HouseholdQttGenerator; vatWorking?: VatWorkingGenerator; cashForecast?: CashForecastGenerator; vatLate?: VatLateGenerator; payrollMatch?: PayrollMatchGenerator; signDepositMatch?: SignDepositMatchGenerator; einvoiceReason?: EInvoiceReasonGenerator; einvoiceRate?: EInvoiceRateGenerator; marketplaceLine?: MarketplaceLineGenerator; supplierPayableLine?: SupplierPayableLineGenerator; misaCheckLine?: MisaCheckLineGenerator; misaAmisBlockerNotes?: MisaAmisBlockerNotesGenerator; marketplaceFeeNotes?: MarketplaceFeeNotesGenerator; marketplaceProposalNote?: MarketplaceProposalNoteGenerator; originalDifferenceNote?: OriginalDifferenceNoteGenerator; marketplaceColumns?: MarketplaceColumnsGenerator; bankCandidatesLine?: BankCandidatesLineGenerator; bankLineAccount?: BankLineAccountGenerator; stockSurplus?: StockSurplusGenerator; stockMatch?: StockMatchGenerator; reorder?: ReorderGenerator; einvoiceDraft?: EInvoiceDraftGenerator; quoteLines?: QuoteLinesGenerator; projectWeeklyStatus?: ProjectWeeklyStatusGenerator; projectCycleSummary?: ProjectCycleSummaryGenerator; roadmapDedupe?: RoadmapDedupeGenerator; roadmapChangelogDraft?: RoadmapChangelogDraftGenerator; portalStatusDraft?: PortalStatusDraftGenerator; meetingPortalUpdateDraft?: MeetingPortalUpdateDraftGenerator; roadmapSignalMatch?: RoadmapSignalMatchGenerator; projectTriageAssist?: ProjectTriageAssistGenerator; projectIssueTriageSuggest?: ProjectIssueTriageGenerator; projectGithubPrSummary?: ProjectGithubPrSummaryGenerator; projectGithubIssueMatch?: ProjectGithubIssueMatchGenerator; projectWorkloadRebalanceAssist?: ProjectWorkloadRebalanceAssistGenerator; projectDeliveryInsights?: ProjectDeliveryInsightsGenerator; laborCheck?: LaborComplianceGenerator; recruitingBrief?: RecruitingBriefGenerator; attendanceAnomalies?: AttendanceAnomalyGenerator; cvExtract?: CvExtractGenerator; hrProbationSummary?: HrProbationSummaryGenerator; hrRequestDraft?: HrSelfRequestDraftGenerator; hrPolicyQa?: HrSelfPolicyQaGenerator; hrAddendumCheck?: HrAddendumCheckGenerator; hrOkrCheckinDraft?: HrOkrCheckinDraftGenerator; shiftCoverageSuggest?: ShiftCoverageGenerator; hrExecutiveDigest?: ExecutiveDigestGenerator; absenceCoverageSummary?: AbsenceCoverageGenerator; receiptOcr?: HrReceiptOcrGenerator; hrRaiseImpactSummary?: RaiseImpactGenerator; hrJdDraft?: HrJdDraftGenerator; hrScorecardSummary?: HrScorecardSummaryGenerator; hrOneOnOneSummary?: HrOneOnOneSummaryGenerator; hrPulseSummary?: HrPulseSummaryGenerator; hrPayslipDeliverySummary?: HrPayslipDeliveryGenerator; hrSalaryAdvanceSummary?: HrSalaryAdvanceSummaryGenerator; hrAssetClearanceSummary?: HrAssetClearanceGenerator; hrCertificateComplianceSummary?: HrCertComplianceGenerator; hrRecognitionDisciplineSummary?: HrRecognitionDisciplineGenerator; signAcceptanceDraft?: SignAcceptanceDraftGenerator; payroll?: ConstructorParameters<typeof PayrollCoworker>[1] } = {}) {
+  constructor(config: AiConfig, generators: { intents?: IntentGenerator; rank?: RankGenerator; companyRank?: CompanyRankGenerator; reminder?: ReminderGenerator; followup?: FollowupGenerator; meetingReminder?: MeetingReminderGenerator; crmFollowup?: CrmFollowupGenerator; meetingBrief?: MeetingBriefGenerator; meetingResearch?: MeetingResearchGenerator; contactProfile?: ContactProfileGenerator | undefined; taskTitle?: ConversationTaskTitleGenerator | undefined; overview?: OverviewGenerator; monthClose?: MonthCloseGenerator; yearEnd?: YearEndGenerator; householdQtt?: HouseholdQttGenerator; vatWorking?: VatWorkingGenerator; cashForecast?: CashForecastGenerator; vatLate?: VatLateGenerator; payrollMatch?: PayrollMatchGenerator; signDepositMatch?: SignDepositMatchGenerator; einvoiceReason?: EInvoiceReasonGenerator; einvoiceRate?: EInvoiceRateGenerator; marketplaceLine?: MarketplaceLineGenerator; supplierPayableLine?: SupplierPayableLineGenerator; misaCheckLine?: MisaCheckLineGenerator; misaAmisBlockerNotes?: MisaAmisBlockerNotesGenerator; marketplaceFeeNotes?: MarketplaceFeeNotesGenerator; marketplaceProposalNote?: MarketplaceProposalNoteGenerator; originalDifferenceNote?: OriginalDifferenceNoteGenerator; marketplaceColumns?: MarketplaceColumnsGenerator; bankCandidatesLine?: BankCandidatesLineGenerator; bankLineAccount?: BankLineAccountGenerator; stockSurplus?: StockSurplusGenerator; stockMatch?: StockMatchGenerator; reorder?: ReorderGenerator; einvoiceDraft?: EInvoiceDraftGenerator; quoteLines?: QuoteLinesGenerator; projectWeeklyStatus?: ProjectWeeklyStatusGenerator; projectCycleSummary?: ProjectCycleSummaryGenerator; roadmapDedupe?: RoadmapDedupeGenerator; roadmapChangelogDraft?: RoadmapChangelogDraftGenerator; portalStatusDraft?: PortalStatusDraftGenerator; meetingPortalUpdateDraft?: MeetingPortalUpdateDraftGenerator; roadmapSignalMatch?: RoadmapSignalMatchGenerator; projectTriageAssist?: ProjectTriageAssistGenerator; projectIssueTriageSuggest?: ProjectIssueTriageGenerator; projectGithubPrSummary?: ProjectGithubPrSummaryGenerator; projectGithubIssueMatch?: ProjectGithubIssueMatchGenerator; projectWorkloadRebalanceAssist?: ProjectWorkloadRebalanceAssistGenerator; projectDeliveryInsights?: ProjectDeliveryInsightsGenerator; laborCheck?: LaborComplianceGenerator; recruitingBrief?: RecruitingBriefGenerator; attendanceAnomalies?: AttendanceAnomalyGenerator; cvExtract?: CvExtractGenerator; hrProbationSummary?: HrProbationSummaryGenerator; hrRequestDraft?: HrSelfRequestDraftGenerator; hrPolicyQa?: HrSelfPolicyQaGenerator; hrAddendumCheck?: HrAddendumCheckGenerator; hrOkrCheckinDraft?: HrOkrCheckinDraftGenerator; shiftCoverageSuggest?: ShiftCoverageGenerator; hrExecutiveDigest?: ExecutiveDigestGenerator; absenceCoverageSummary?: AbsenceCoverageGenerator; receiptOcr?: HrReceiptOcrGenerator; hrRaiseImpactSummary?: RaiseImpactGenerator; hrJdDraft?: HrJdDraftGenerator; hrScorecardSummary?: HrScorecardSummaryGenerator; hrOneOnOneSummary?: HrOneOnOneSummaryGenerator; hrPulseSummary?: HrPulseSummaryGenerator; hrPayslipDeliverySummary?: HrPayslipDeliveryGenerator; hrSalaryAdvanceSummary?: HrSalaryAdvanceSummaryGenerator; hrAssetClearanceSummary?: HrAssetClearanceGenerator; hrCertificateComplianceSummary?: HrCertComplianceGenerator; hrEmployeeDocumentChecklistSummary?: HrEmployeeDocChecklistGenerator; hrRecognitionDisciplineSummary?: HrRecognitionDisciplineGenerator; hrApprovalTriage?: HrApprovalTriageGenerator; hrCandidateEmailDraft?: HrCandidateEmailDraftGenerator; signAcceptanceDraft?: SignAcceptanceDraftGenerator; payroll?: ConstructorParameters<typeof PayrollCoworker>[1] } = {}) {
     this.payroll = new PayrollCoworker(config, generators.payroll);
     this.expenseVariance = new ExpenseVarianceCoworker(config);
     this.unusualEntries = new UnusualEntriesCoworker(config);
     this.quarterSummary = new QuarterSummaryCoworker(config);
+    this.citEstimate = new CitEstimateCoworker(config);
     this.askBooks = new AskBooksCoworker(config);
     this.generateLaborCheck = generators.laborCheck ?? createLaborComplianceGenerator(config);
     this.generateRecruitingBrief = generators.recruitingBrief ?? createRecruitingBriefGenerator(config);
@@ -784,8 +815,14 @@ export class InboxReader {
     this.generateHrAssetClearanceSummary = generators.hrAssetClearanceSummary ?? createHrAssetClearanceGenerator(config);
     this.generateHrCertComplianceSummary =
       generators.hrCertificateComplianceSummary ?? createHrCertComplianceGenerator(config);
+    this.generateHrEmployeeDocChecklistSummary =
+      generators.hrEmployeeDocumentChecklistSummary ?? createHrEmployeeDocumentChecklistGenerator(config);
     this.generateHrRecognitionDisciplineSummary =
       generators.hrRecognitionDisciplineSummary ?? createHrRecognitionDisciplineGenerator(config);
+    this.generateHrApprovalTriage =
+      generators.hrApprovalTriage ?? createHrApprovalTriageGenerator(config);
+    this.generateHrCandidateEmailDraft =
+      generators.hrCandidateEmailDraft ?? createHrCandidateEmailDraftGenerator(config);
     this.generateSignAcceptanceDraft = generators.signAcceptanceDraft ?? createSignAcceptanceDraftGenerator(config);
     const timeoutMs = config.timeoutMs ?? 60_000;
     this.generateIntents =
@@ -1482,6 +1519,15 @@ export class InboxReader {
       generate: this.generateHrCertComplianceSummary,
     });
   }
+  hrEmployeeDocumentChecklistSummary(
+    input: HrEmployeeDocumentChecklistInput,
+    options?: Omit<SummarizeEmployeeDocChecklistOptions, 'generate'>,
+  ): Promise<HrEmployeeDocumentChecklistOutcome> {
+    return summarizeEmployeeDocumentChecklist(input, {
+      ...options,
+      generate: this.generateHrEmployeeDocChecklistSummary,
+    });
+  }
   hrRecognitionDisciplineSummary(
     input: HrRecognitionDisciplineSummaryInput,
     options?: Omit<SummarizeRecognitionDisciplineOptions, 'generate'>,
@@ -1489,6 +1535,24 @@ export class InboxReader {
     return summarizeRecognitionDiscipline(input, {
       ...options,
       generate: this.generateHrRecognitionDisciplineSummary,
+    });
+  }
+  hrApprovalTriage(
+    input: HrApprovalTriageInput,
+    options?: Omit<SummarizeApprovalTriageOptions, 'generate'>,
+  ): Promise<HrApprovalTriageOutcome> {
+    return summarizeApprovalTriage(input, {
+      ...options,
+      generate: this.generateHrApprovalTriage,
+    });
+  }
+  hrCandidateEmailDraft(
+    input: HrCandidateEmailDraftInput,
+    options?: Omit<DraftCandidateEmailOptions, 'generate'>,
+  ): Promise<HrCandidateEmailDraftOutcome> {
+    return draftCandidateEmail(input, {
+      ...options,
+      generate: this.generateHrCandidateEmailDraft,
     });
   }
   signAcceptanceDraft(request: SignAcceptanceDraftRequest, onUsage?: (usage: AiUsage) => void): Promise<SignAcceptanceDraftOutcome> {
@@ -1511,6 +1575,12 @@ export class InboxReader {
    * cause, a promise or advice, or says a direction its row does not have, is dropped, and a set below its floor is dropped whole (quarter-summary.ts). onUsage gets the tokens the call used. */
   quarterSummaryNotes(facts: QuarterSummaryNoteFacts, onUsage?: (usage: AiUsage) => void): Promise<QuarterSummaryNotesResult> {
     return this.quarterSummary.notes(facts, onUsage);
+  }
+
+  /** The finance coworker's explanation of the quarterly CIT estimate worksheet (#6710), at most two sentences, told the worksheet's figures, its one rate and its two dates only; a text that states anything else, names a
+   * quarter, promises, advises, claims a step was done or does not call the figure an estimate is refused as a whole (cit-estimate.ts). onUsage gets the tokens the call used. */
+  citEstimateNote(facts: CitEstimateFacts, onUsage?: (usage: AiUsage) => void): Promise<CitEstimateNoteResult> {
+    return this.citEstimate.note(facts, onUsage);
   }
 
   /** The accounting coworker's choice of one catalogue report and period kind for a question about the books (#5181), from the redacted question only; a choice outside the closed lists is refused whole and a sentence that

@@ -671,7 +671,7 @@ async function updatePendingL1WithGuard(
       throw new DomainError('FORBIDDEN', 403, 'Chỉ quản lý phòng ban được phân công hoặc quản trị viên mới duyệt được đơn này');
     }
     updateQ = updateQ.where(
-      sql<boolean>`ludy_hr.lock_active_department_manager(${orgId}::uuid, ${departmentId}::uuid)`,
+      sql<boolean>`ludy_hr.lock_active_department_l1_actor(${orgId}::uuid, ${departmentId}::uuid)`,
     );
   }
   const updated = await updateQ.executeTakeFirst();
@@ -713,7 +713,7 @@ export const overtimeApproveL1 = defineCommand({
     if (!existing) throw otNotFound();
 
     await assertEmployeeNotErasedForRequest(ctx.trx, ctx.orgId, existing.id);
-    const authority = await assertL1Authority(ctx.trx, ctx.orgId, callerUserId, existing);
+    const authority = await assertL1Authority(ctx.trx, ctx.orgId, callerUserId, existing, ctx.now);
     if (existing.status !== 'pending_l1') {
       throw invalidOtState('Chỉ duyệt cấp 1 được đơn đang ở trạng thái chờ cấp 1');
     }
@@ -1003,7 +1003,7 @@ export const overtimeReject = defineCommand({
         selfApproved = await assertNotSelfApprover(ctx.trx, ctx.orgId, callerUserId, role, existing.employee_id, true);
         authority = role;
       } else {
-        await assertL1Authority(ctx.trx, ctx.orgId, callerUserId, existing);
+        await assertL1Authority(ctx.trx, ctx.orgId, callerUserId, existing, ctx.now);
         authority = 'l1';
       }
     } else {

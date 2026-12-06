@@ -116,6 +116,8 @@ const ALLOWED: Record<string, Record<string, string>> = {
   'modules/finance/src/bank-account-number.ts': {
     'bankAccount <- input.bankAccount': 'the chart account code (112x) a bank account number is recorded on, not the number',
     'bankAccount <- removed.bank_account': 'the chart account code (112x) the removed number was recorded on, not the number',
+    'bankCode <- input.bankCode': 'the bank list code (a public code such as VCB) the number is recorded at, not an account number; the name only collides with the HR payment column of the same name',
+    'previousBankCode <- replaced.bankCode': 'the bank list code the number was recorded at before the change, a public code, not an account number',
   },
   'modules/finance/src/bank-feed.ts': {
     'bankAccount <- input.bankAccount': 'the chart account code (112x) a bank feed account maps to, not a bank account number',

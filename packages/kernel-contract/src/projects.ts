@@ -5,6 +5,16 @@ import { DEFAULT_TIME_ZONE, zTimeZone } from './calendar.ts';
 import { NOTE_TITLE_MAX } from './notes.ts';
 import { zFilterAstShape, zSavedViewSortShape } from './saved-view.ts';
 import { zGithubCiState, zGithubReviewState } from './projects-github.ts';
+import {
+  PROJECT_CUSTOM_FIELD_FILTER_MAX,
+  PROJECT_CUSTOM_FIELDS_MAX,
+  zProjectBulkCustomFieldUpdateItem,
+  zProjectCustomField,
+  zProjectCustomFieldFilter,
+  zProjectTaskCustomFieldValue,
+  type ProjectBulkCustomFieldUpdateItem,
+} from './projects-custom-fields.ts';
+import { zProjectGoalAlignmentBadge } from './projects-goals.ts';
 import { zId, zLocalDate, zPositionStatus, zRole, zTaskChecklist, zTaskChecklistStepView, zTaskStatus } from './schemas.ts';
 
 export const PROJECT_NAME_MAX = 200;
@@ -127,6 +137,7 @@ export const zProjectMilestone = z.object({
   updatedAt: z.string(),
   taskCount: z.number().int().nonnegative(),
   doneTaskCount: z.number().int().nonnegative(),
+  goals: z.array(zProjectGoalAlignmentBadge).optional(),
 });
 export type ProjectMilestone = z.infer<typeof zProjectMilestone>;
 
@@ -492,6 +503,7 @@ export const zProjectDetail = z.object({
   taskKeyPrefix: z.string().nullable().optional(),
   canManage: z.boolean(),
   canWrite: z.boolean(),
+  goals: z.array(zProjectGoalAlignmentBadge).optional(),
   createdAt: z.string(),
   updatedAt: z.string(),
 });
@@ -564,6 +576,7 @@ export const zProjectTaskCard = z.object({
   subIssueCount: z.number().int().nonnegative().optional(),
   subIssueDoneCount: z.number().int().nonnegative().optional(),
   attachmentCount: z.number().int().nonnegative().optional(),
+  customFields: z.array(zProjectTaskCustomFieldValue).optional(),
 });
 export type ProjectTaskCard = z.infer<typeof zProjectTaskCard>;
 
@@ -612,6 +625,7 @@ export const zProjectListInput = z.strictObject({
 export const zProjectListResult = z.object({
   projects: z.array(zProjectSummary),
   canWrite: z.boolean(),
+  goalsEnabled: z.boolean().optional(),
   truncated: z.boolean(),
   nextCursor: zId.nullable().optional(),
 });
@@ -662,6 +676,7 @@ export const zProjectBoardInput = z.strictObject({
   labelId: zId.optional(),
   labelIds: z.array(zId).max(PROJECT_BOARD_FILTER_LABELS_MAX).optional(),
   milestoneId: zId.optional(),
+  customFields: z.array(zProjectCustomFieldFilter).max(PROJECT_CUSTOM_FIELD_FILTER_MAX).optional(),
   filters: zFilterAstShape.optional(),
   sort: zSavedViewSortShape.nullable().optional(),
 });
@@ -673,10 +688,12 @@ export const zProjectBoard = z.object({
   seats: z.array(zProjectSeat),
   isTeamOrg: z.boolean(),
   viewerHasSeat: z.boolean(),
+  goalsEnabled: z.boolean().optional(),
   columns: z.array(zProjectColumn).optional(),
   labels: z.array(zProjectLabel).optional(),
   milestones: z.array(zProjectMilestone).optional(),
   issueTemplates: z.array(zProjectIssueTemplate).optional(),
+  customFields: z.array(zProjectCustomField).optional(),
   tasks: z.array(zProjectTaskCard),
   activeCycle: zProjectCycle.nullable().optional(),
   totalVisible: z.number().int().nonnegative(),
@@ -2654,6 +2671,7 @@ export const zProjectSavedViewFilters = z
     cycleFilter: zProjectCycleFilter.optional(),
     positionId: z.union([zId, z.literal('root')]).optional(),
     includeCancelled: z.boolean().optional(),
+    customFields: z.array(zProjectCustomFieldFilter).max(PROJECT_CUSTOM_FIELD_FILTER_MAX).optional(),
     bar: zFilterAstShape.optional(),
   })
   .refine((v) => utf8ByteLength(JSON.stringify(v)) <= PROJECT_SAVED_VIEW_FILTERS_MAX_BYTES, {
@@ -2762,6 +2780,7 @@ export const zProjectTaskBulkUpdateFields = z.strictObject({
   assigneePositionId: zId.nullable().optional(),
   addLabelIds: z.array(zId).max(PROJECT_LABELS_MAX).optional(),
   removeLabelIds: z.array(zId).max(PROJECT_LABELS_MAX).optional(),
+  customFieldUpdates: z.array(zProjectBulkCustomFieldUpdateItem).min(1).max(PROJECT_CUSTOM_FIELDS_MAX).optional(),
 });
 
 export function uniqueBulkTaskIds(v: { taskIds: readonly string[] }): boolean {
@@ -2773,6 +2792,18 @@ export const PROJECT_TASK_BULK_UPDATE_UNIQUE_IDS_ISSUE = {
   path: ['taskIds'],
 };
 
+export function uniqueBulkCustomFieldIds(v: {
+  customFieldUpdates?: readonly ProjectBulkCustomFieldUpdateItem[] | undefined;
+}): boolean {
+  if (!v.customFieldUpdates) return true;
+  return new Set(v.customFieldUpdates.map((item) => item.fieldId)).size === v.customFieldUpdates.length;
+}
+
+export const PROJECT_TASK_BULK_UPDATE_UNIQUE_CUSTOM_FIELDS_ISSUE = {
+  message: 'customFieldUpdates must target unique fieldIds',
+  path: ['customFieldUpdates'],
+};
+
 export function validProjectTaskBulkUpdateInput(v: {
   columnId?: string | undefined;
   priority?: ProjectTaskPriority | undefined;
@@ -2782,6 +2813,7 @@ export function validProjectTaskBulkUpdateInput(v: {
   assigneePositionId?: string | null | undefined;
   addLabelIds?: readonly string[] | undefined;
   removeLabelIds?: readonly string[] | undefined;
+  customFieldUpdates?: readonly ProjectBulkCustomFieldUpdateItem[] | undefined;
 }): boolean {
   return (
     v.columnId !== undefined ||
@@ -2791,7 +2823,8 @@ export function validProjectTaskBulkUpdateInput(v: {
     v.cycleId !== undefined ||
     v.assigneePositionId !== undefined ||
     (v.addLabelIds !== undefined && v.addLabelIds.length > 0) ||
-    (v.removeLabelIds !== undefined && v.removeLabelIds.length > 0)
+    (v.removeLabelIds !== undefined && v.removeLabelIds.length > 0) ||
+    (v.customFieldUpdates !== undefined && v.customFieldUpdates.length > 0)
   );
 }
 
@@ -2802,6 +2835,7 @@ export const PROJECT_TASK_BULK_UPDATE_ISSUE = {
 
 export const zProjectTaskBulkUpdateInput = zProjectTaskBulkUpdateFields
   .refine(uniqueBulkTaskIds, PROJECT_TASK_BULK_UPDATE_UNIQUE_IDS_ISSUE)
+  .refine(uniqueBulkCustomFieldIds, PROJECT_TASK_BULK_UPDATE_UNIQUE_CUSTOM_FIELDS_ISSUE)
   .refine(validProjectTaskBulkUpdateInput, PROJECT_TASK_BULK_UPDATE_ISSUE);
 export type ProjectTaskBulkUpdateInput = z.infer<typeof zProjectTaskBulkUpdateInput>;
 
@@ -2812,4 +2846,6 @@ export const zProjectTaskBulkUpdateResult = z.strictObject({
 });
 export type ProjectTaskBulkUpdateResult = z.infer<typeof zProjectTaskBulkUpdateResult>;
 
+export * from './projects-goals.ts';
 export * from './projects-portal.ts';
+export * from './projects-custom-fields.ts';

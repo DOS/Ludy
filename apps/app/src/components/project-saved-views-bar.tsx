@@ -8,6 +8,7 @@ import {
   PROJECT_SAVED_VIEWS_MAX,
   PROJECT_SAVED_VIEW_NAME_MAX,
   type FilterAst,
+  type ProjectCustomFieldFilter,
   type ProjectSavedView,
   type ProjectSavedViewFilters,
   type ProjectSavedViewMode,
@@ -53,6 +54,42 @@ export function resolveSavedViewIssueTypes(filters: ProjectSavedViewFilters): Pr
   ];
 }
 
+export function normalizeProjectCustomFieldFilters(
+  customFields?: readonly ProjectCustomFieldFilter[],
+): ProjectCustomFieldFilter[] | undefined {
+  if (!customFields || customFields.length === 0) return undefined;
+  const dedup = new Map<string, ProjectCustomFieldFilter>();
+  for (const item of customFields) {
+    const normalizedVal = Array.isArray(item.value) ? [...new Set(item.value)].sort() : item.value;
+    dedup.set(`${item.fieldId}:${item.op}`, {
+      fieldId: item.fieldId,
+      op: item.op,
+      ...(normalizedVal !== undefined ? { value: normalizedVal } : {}),
+    });
+  }
+  const sorted = [...dedup.values()].sort((a, b) =>
+    a.fieldId === b.fieldId ? a.op.localeCompare(b.op) : a.fieldId.localeCompare(b.fieldId),
+  );
+  return sorted.length > 0 ? sorted : undefined;
+}
+
+export function sameProjectCustomFieldFilters(
+  a?: readonly ProjectCustomFieldFilter[],
+  b?: readonly ProjectCustomFieldFilter[],
+): boolean {
+  const left = normalizeProjectCustomFieldFilters(a) ?? [];
+  const right = normalizeProjectCustomFieldFilters(b) ?? [];
+  if (left.length !== right.length) return false;
+  return left.every((item, i) => {
+    const other = right[i];
+    if (!other || item.fieldId !== other.fieldId || item.op !== other.op) return false;
+    if (Array.isArray(item.value) && Array.isArray(other.value)) {
+      return stringArraysEqual(item.value, other.value);
+    }
+    return item.value === other.value;
+  });
+}
+
 export function normalizeProjectSavedViewFilters(filters: ProjectSavedViewFilters): ProjectSavedViewFilters {
   const bar = filters.bar && filters.bar.all.length > 0 ? (filters.bar as FilterAst) : undefined;
   const labelIds = filters.labelIds && filters.labelIds.length > 0 ? [...new Set(filters.labelIds)].sort() : undefined;
@@ -62,6 +99,7 @@ export function normalizeProjectSavedViewFilters(filters: ProjectSavedViewFilter
   const firstIssueType = resolvedIssueTypes[0];
   const cycleFilter =
     filters.cycleFilter && filters.cycleFilter.mode !== 'all' ? filters.cycleFilter : undefined;
+  const customFields = normalizeProjectCustomFieldFilters(filters.customFields);
 
   return {
     ...(resolvedPriorities.length === 1 && firstPriority !== undefined
@@ -83,6 +121,7 @@ export function normalizeProjectSavedViewFilters(filters: ProjectSavedViewFilter
     ...(cycleFilter !== undefined ? { cycleFilter } : {}),
     ...(filters.positionId !== undefined && filters.positionId !== '' ? { positionId: filters.positionId } : {}),
     ...(filters.includeCancelled ? { includeCancelled: true } : {}),
+    ...(customFields !== undefined ? { customFields } : {}),
     ...(bar !== undefined ? { bar } : {}),
   };
 }
@@ -109,6 +148,7 @@ export function sameProjectSavedViewFilters(a: ProjectSavedViewFilters, b: Proje
     sameProjectCycleFilter(na.cycleFilter, nb.cycleFilter) &&
     (na.positionId ?? null) === (nb.positionId ?? null) &&
     Boolean(na.includeCancelled) === Boolean(nb.includeCancelled) &&
+    sameProjectCustomFieldFilters(na.customFields, nb.customFields) &&
     sameFilter((na.bar ?? EMPTY_AST) as FilterAst, (nb.bar ?? EMPTY_AST) as FilterAst)
   );
 }

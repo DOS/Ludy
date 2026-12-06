@@ -136,6 +136,8 @@ export const zBankAccountNumberSet = z.object({
   accountNumber: z.string().trim().min(1).max(40),
   // The entity whose books the account belongs to (as zLegalEntityChoice): the default one when omitted.
   legalEntityId: zId.optional(),
+  // The bank the number is at, a code of the bank list (#6709): the payment reminder's VietQR names the bank by it. Omitted: none is said (an existing record keeps the bank it has).
+  bankCode: z.string().regex(/^[A-Z0-9]{2,12}$/).optional(),
 });
 export type BankAccountNumberSet = z.infer<typeof zBankAccountNumberSet>;
 
@@ -146,6 +148,8 @@ export const zBankAccountNumberView = z.object({
   accountNumber: z.string(),
   legalEntityId: zId,
   createdAt: z.string(),
+  // The bank code the owner recorded (#6709), null for none; left out by a server that does not know it yet.
+  bankCode: z.string().nullable().optional(),
 });
 export type BankAccountNumberView = z.infer<typeof zBankAccountNumberView>;
 

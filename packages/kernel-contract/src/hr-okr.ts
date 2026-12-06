@@ -305,3 +305,39 @@ export const zHrOkrDraftAudit = z.strictObject({
   progressPct: z.string(),
   completedLinkedTasks: z.number().int().nonnegative(),
 });
+
+export const zHrOkrAlignmentOptionsAsk = z.strictObject({
+  quarter: zHrOkrQuarter.optional(),
+  includeArchived: z.boolean().optional(),
+  objectiveIds: z.array(zId).max(200).optional(),
+  keyResultIds: z.array(zId).max(200).optional(),
+});
+export type HrOkrAlignmentOptionsAsk = z.input<typeof zHrOkrAlignmentOptionsAsk>;
+
+export const zHrOkrAlignmentKeyResult = z.object({
+  id: zId,
+  objectiveId: zId,
+  title: z.string(),
+  progressPct: z.string(),
+  targetValue: z.string(),
+  currentValue: z.string(),
+  unit: z.string().nullable(),
+});
+export type HrOkrAlignmentKeyResult = z.infer<typeof zHrOkrAlignmentKeyResult>;
+
+export const zHrOkrAlignmentObjective = z.object({
+  id: zId,
+  title: z.string(),
+  quarter: zHrOkrQuarter,
+  scope: z.enum(HR_OKR_SCOPES),
+  status: z.enum(HR_OKR_STATUSES),
+  progressPct: z.string(),
+  keyResults: z.array(zHrOkrAlignmentKeyResult),
+});
+export type HrOkrAlignmentObjective = z.infer<typeof zHrOkrAlignmentObjective>;
+
+export const zHrOkrAlignmentOptionsResult = z.object({
+  available: z.literal(true),
+  objectives: z.array(zHrOkrAlignmentObjective),
+});
+export type HrOkrAlignmentOptionsResult = z.infer<typeof zHrOkrAlignmentOptionsResult>;
