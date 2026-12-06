@@ -16,7 +16,8 @@ export const WEEKDAYS = [1, 2, 3, 4, 5, 6, 7] as const;
 export type Weekday = (typeof WEEKDAYS)[number];
 
 // google, microsoft and caldav are the busy blocks of a connected outside calendar (start and end only, #2123).
-export const CALENDAR_EVENT_KINDS = ['manual', 'time_off', 'booking', 'google', 'microsoft', 'caldav'] as const;
+// todo is an active personal to-do timeblock (#6751, title is always NULL for ADR-0037 privacy).
+export const CALENDAR_EVENT_KINDS = ['manual', 'time_off', 'booking', 'google', 'microsoft', 'caldav', 'todo'] as const;
 export type CalendarEventKind = (typeof CALENDAR_EVENT_KINDS)[number];
 
 // A calendar event is at most this long: a day off is one event per day range, not an open-ended block.

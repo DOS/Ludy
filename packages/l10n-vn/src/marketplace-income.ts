@@ -47,7 +47,7 @@ export interface IncomeProfile {
 
 export const INCOME_PROFILES: readonly IncomeProfile[] = [
   {
-    // The "Income" sheet of Shopee's "Đã thanh toán" (released) export: per order, with the fees, vouchers, VAT and PIT of Decree 117/2025. Vietnamese headers as far as help pages quote them,
+    // The "Income" sheet of Shopee's "Đã thanh toán" (released) export: per order, with the fees, vouchers, VAT and PIT withheld by the platform (Decree 117/2025 through 2026-06-30; Decree 252/2026 Arts. 43-46 from 2026-07-01). Vietnamese headers as far as help pages quote them,
     // the English ones of the same product beside them. Deductions are negative (plan section 7).
     platform: 'shopee',
     version: 'shopee-income-2026-11-a',

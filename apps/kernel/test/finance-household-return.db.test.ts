@@ -143,7 +143,7 @@ suite('the 01/CNKD return worksheet of a household business (#2518)', () => {
   // quarter that has ended (#3217), and Q4 of 2026 runs until the end of the year, so the asks below are for Q2 and Q3.
   async function confirmFromQ3() {
     await admin(async (a) => {
-      await a.query("INSERT INTO ludy_finance.household_return_form_version (form, version, effective_from, name, pit_methods, source, status) VALUES ('01/CNKD', '2026.2', DATE '2026-07-01', 'Tờ khai 01/CNKD', ARRAY['percentage','income'], 'test', 'confirmed') ON CONFLICT DO NOTHING");
+      await a.query("INSERT INTO ludy_finance.household_return_form_version (form, version, effective_from, name, pit_methods, source, status) VALUES ('01/CNKD', '2026.3', DATE '2026-07-01', 'Tờ khai 01/CNKD', ARRAY['percentage','income'], 'test', 'confirmed') ON CONFLICT DO NOTHING");
       for (const [trade, vat, pit] of [['goods', 1, 0.5], ['services', 5, 2], ['catering', 3, 1.5], ['other', 2, 1]] as const) {
         await a.query("INSERT INTO ludy_finance.household_trade_rate (trade, effective_from, vat_percent, pit_percent, source, status) VALUES ($1, DATE '2026-07-01', $2, $3, 'test', 'confirmed') ON CONFLICT DO NOTHING", [trade, vat, pit]);
       }
@@ -178,7 +178,9 @@ suite('the 01/CNKD return worksheet of a household business (#2518)', () => {
     const w = await cnkd(o, 3);
     expect(w.period).toEqual({ year: 2026, quarter: 3, from: '2026-07-01', to: '2026-09-30' });
     expect(w.household).toEqual({ name: 'Hộ kinh doanh Nguyễn Văn A', taxCode: null, representativeName: 'Nguyễn Văn A' });
-    expect(w.form).toMatchObject({ form: '01/CNKD', version: '2026.1', status: 'commentary' });
+    expect(w.form).toMatchObject({ form: '01/CNKD', version: '2026.2', status: 'commentary' });
+    // Q1 2026 uses the Circular 18 version (2026.1, effective 2026-01-01); Q2/Q3 use Circular 50 (2026.2, effective 2026-05-13, #6785).
+    expect((await cnkd(o, 1)).form).toMatchObject({ form: '01/CNKD', version: '2026.1', status: 'commentary' });
     // Revenue is the ledger's own movement of 511, so it ties to the account's credit less debit.
     const ledger = await query<{ debit: string; credit: string }>(o, 'finance.ledger.account', { period: '2026-Q3', legalEntityId: o.household, accountCode: '511' });
     expect(w.revenue).toBe(String(Number(ledger.credit) - Number(ledger.debit)));
@@ -187,13 +189,14 @@ suite('the 01/CNKD return worksheet of a household business (#2518)', () => {
     expect(w.unassigned).toBe('0');
     expect(w.totals).toEqual({ revenue: '1600000', vat: '16000', pit: '8000', tax: '24000' });
     expect(w.withheld).toEqual({ total: '0', settlements: [] });
+    expect(w.platformWithheldRevenue).toBe('0');
     // Tax payable <= 50,000 VND is exempt on 01/CNKD (Decree 252/2026 Art. 32.2.b, #6781).
     expect(w.exempt).toBe('24000');
     expect(w.due).toBe('0');
     expect(w.overpaid).toBe('0');
     expect(w.commentary).toBe(true);
     expect(w.unconfirmed).toEqual([
-      { kind: 'form', key: '01/CNKD 2026.1', effectiveFrom: '2026-01-01' },
+      { kind: 'form', key: '01/CNKD 2026.2', effectiveFrom: '2026-05-13' },
       { kind: 'rate', key: 'goods', effectiveFrom: '2026-01-01' },
     ]);
     // Every role that reads the ledger reads it.
@@ -214,7 +217,7 @@ suite('the 01/CNKD return worksheet of a household business (#2518)', () => {
     // Q2 keeps the rows it was made under (still provisional); Q3 sees the confirmed ones.
     expect((await cnkd(o, 2, { forExport: true })).commentary).toBe(true);
     const q3 = await cnkd(o, 3, { forExport: true });
-    expect(q3).toMatchObject({ commentary: false, unconfirmed: [], form: { version: '2026.2', status: 'confirmed' } });
+    expect(q3).toMatchObject({ commentary: false, unconfirmed: [], form: { version: '2026.3', status: 'confirmed' } });
     expect(q3.totals).toEqual({ revenue: '400000', vat: '4000', pit: '2000', tax: '6000' });
     // The audit row of the download names the return like a book.
     await expect(execute(o, 'finance.household.export', { legalEntityId: o.household, book: '01/CNKD', period: '2026-Q3', rows: 1 })).resolves.toEqual({ ok: true });
@@ -280,6 +283,8 @@ suite('the 01/CNKD return worksheet of a household business (#2518)', () => {
       ['tiktok_shop', '2026-09-01', '2026-09-30', '3000'],
     ]);
     expect(w.withheld.total).toBe('4200');
+    // Two standing settlements with tax withheld (10,000 sales each); reversed Lazada and October settlement are excluded (#6785).
+    expect(w.platformWithheldRevenue).toBe('20000');
     expect(w.totals?.tax).toBe('24000');
     expect(w.exempt).toBe('19800');
     expect(w.due).toBe('0');
@@ -427,7 +432,7 @@ suite('the 01/CNKD return worksheet of a household business (#2518)', () => {
     // A later dated row with no method retires the form from its date; the quarters before it keep it.
     await admin((a) => a.query("INSERT INTO ludy_finance.household_return_form_version (form, version, effective_from, name, pit_methods, source, status) VALUES ('01/CNKD', '2027.1', DATE '2027-04-01', 'Tờ khai 01/CNKD', ARRAY[]::text[], 'test', 'commentary') ON CONFLICT DO NOTHING"));
     await expect(cnkd(o, 2, {}, o.household, o.owner, 2027)).rejects.toMatchObject({ code: 'HOUSEHOLD_RETURN_NOT_REQUIRED' });
-    expect((await cnkd(o, 1, {}, o.household, o.owner, 2027)).form.version).toMatch(/^2026\.[12]$/);
+    expect((await cnkd(o, 1, {}, o.household, o.owner, 2027)).form.version).toMatch(/^2026\.[123]$/);
   });
 
   // The income method files the same quarterly return (#6784 slice 3, Decree 68/2026 Art. 10.2.b): the VAT as for the percentage method, the provisional PIT held for the accountant, no Excel.
