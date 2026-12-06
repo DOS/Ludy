@@ -30,7 +30,7 @@ import { DateInput } from '../components/date-input.tsx';
 import { CardSkeleton, DataTable, Empty, ErrorText, PageHeader } from '../components/ui.tsx';
 import { useFormat } from '../i18n/provider.tsx';
 import { apiFetch, client, errorMessage, getCurrentOrg, orpc, queryClient } from '../lib/api.ts';
-import { worksheetRequest } from '../lib/household-worksheet.ts';
+import { cnkdAvailableFrom, cnkdQuarterOpen, worksheetRequest } from '../lib/household-worksheet.ts';
 import { HouseholdCalendar } from './household-calendar-card.tsx';
 
 type Kind = 'month' | 'quarter' | 'year';
@@ -1298,6 +1298,8 @@ function CnkdReturn({ entityId, trades }: { entityId: string; trades: readonly s
     if (liveData !== undefined) setLastSheet({ key: periodKey, data: liveData });
   }, [liveData, periodKey]);
   const data = liveData ?? (deductionDraft !== null && lastSheet?.key === periodKey ? lastSheet.data : undefined);
+  // A quarter that has not ended shows running figures as a preview: the file is refused for it by the server (#3217), so the button waits too and the note says from which day.
+  const quarterOpen = data !== undefined && cnkdQuarterOpen(data.period.to, today);
   const dataBefore = data?.yearToDate.revenueBefore;
   useEffect(() => {
     if (dataBefore !== undefined) setSeenBefore({ key: periodKey, amount: dataBefore });
@@ -1328,7 +1330,7 @@ function CnkdReturn({ entityId, trades }: { entityId: string; trades: readonly s
             ))}
           </NativeSelect>
         </div>
-        <Button variant="outline" loading={download.isPending} disabled={!liveData || liveData.totals === null || badDeduction} onClick={() => download.mutate()} data-testid="household-cnkd-download">
+        <Button variant="outline" loading={download.isPending} disabled={!liveData || liveData.totals === null || badDeduction || quarterOpen} aria-describedby={quarterOpen ? 'household-cnkd-open-note' : undefined} onClick={() => download.mutate()} data-testid="household-cnkd-download">
           {t('download')}
         </Button>
       </div>
@@ -1375,6 +1377,11 @@ function CnkdReturn({ entityId, trades }: { entityId: string; trades: readonly s
       {download.error && <ErrorText>{errorMessage(download.error)}</ErrorText>}
       {data && (
         <>
+          {quarterOpen && (
+            <Alert role="note" className="mb-3" id="household-cnkd-open-note" data-testid="household-cnkd-open">
+              <AlertDescription>{t('cnkdQuarterOpen', { date: f.date(cnkdAvailableFrom(data.period.to)) })}</AlertDescription>
+            </Alert>
+          )}
           <Alert className="mb-3" data-testid="household-cnkd-notice">
             <AlertDescription>{t('cnkdNotice')}</AlertDescription>
           </Alert>

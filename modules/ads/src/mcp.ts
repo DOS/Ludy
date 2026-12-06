@@ -25,8 +25,9 @@
 import { sql } from 'kysely';
 import { z } from 'zod';
 import type { MemberRole } from '@ludy/db';
-import { ADS_CAMPAIGN_LAUNCH_COMMAND, plainLine, zId, zLocalDate, type AdsFlag, type AdsSummary, type TodayItem } from '@ludy/kernel-contract';
+import { ADS_CAMPAIGN_LAUNCH_COMMAND, plainLine, zAdsAttributionInput, zId, zLocalDate, type AdsAttributionReport, type AdsFlag, type AdsSummary, type TodayItem } from '@ludy/kernel-contract';
 import { DomainError, defineQuery, type QueryContext } from '@ludy/kernel-runtime';
+import { loadMetaAttribution } from './attribution.ts';
 import { contextBase, planOf, rows, type ContextBase } from './campaign-draft.ts';
 import { validatePlan, type PlanContext } from './campaign-plan.ts';
 import { todayIn } from './domain.ts';
@@ -62,6 +63,8 @@ export const MCP_ADS_PAGES = 50;
 export const MCP_ADS_LAUNCHES = 50;
 export const MCP_ADS_DRAFTS_DEFAULT = 20;
 export const MCP_ADS_DRAFTS_MAX = 50;
+
+export const zMcpAdsAttributionInput = zAdsAttributionInput;
 
 export const zMcpAdsDraftsInput = z.strictObject({
   adAccountId: zId.optional().describe('Optional ad account id (from `ludy_ads_spend`) to filter drafts by.'),
@@ -397,4 +400,18 @@ export const mcpAdsDrafts = defineQuery({
   },
 });
 
-export const mcpAdsQueries = [mcpAdsSpend, mcpAdsFlags, mcpAdsToday, mcpAdsLaunches, mcpAdsPages, mcpAdsDrafts];
+// `ludy_ads_attribution` (#6825): Meta Click-to-Message ad attribution report (spend, attributed conversations, won deals,
+// and decimal-string cost per conversation / cost per won deal by campaign, plus unlinked Meta referral ad ids), `tainted: true`.
+// Company grant of an owner or admin only; inbound only, zero data sent back to Meta.
+export const mcpAdsAttribution = defineQuery({
+  name: 'ads.mcp.attribution',
+  input: zMcpAdsAttributionInput,
+  access: GRANTORS,
+  mcp: { scope: 'ludy.read' },
+  handler: async (ctx, input): Promise<AdsAttributionReport> => {
+    requireGrant(ctx);
+    return loadMetaAttribution(ctx, input);
+  },
+});
+
+export const mcpAdsQueries = [mcpAdsSpend, mcpAdsFlags, mcpAdsToday, mcpAdsLaunches, mcpAdsPages, mcpAdsDrafts, mcpAdsAttribution];

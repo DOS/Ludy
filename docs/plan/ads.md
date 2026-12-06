@@ -366,3 +366,12 @@ Without an answer: A.
 Without an answer: slice E waits; Zalo Ads is not covered.
 
 **Answer (JOY, 2026-11-01): "Bỏ qua Zalo ads".** Zalo Ads is not supported: slice E is dropped and nobody contacts Adtima.
+
+## 13. Plan Amendment: Meta Click-to-Message Attribution (Owner decision 2026-12-06, #6825)
+
+Approved by the owner on 2026-12-06 (Engage PO popup) as part of epic #3857 (ADR-0051):
+
+- **Inbound only, Meta only:** when a Messenger or Instagram DM webhook carries a Click-to-Message `referral.ad_id` (`item.referral` or `item.message.referral`), intake validates it as an opaque ASCII id (`^[A-Za-z0-9_-]{1,64}$`) and stores first-touch `referral_ad_id` on `ludy_kernel.conversation` (never overwriting an existing value). Zero conversion events, pixel calls, or customer data are sent back to Meta.
+- **Org-scoped attribution report:** `ads.attribution.report` (human-readable, works with AI off for owners and admins) and `ads.mcp.attribution` (`ludy_ads_attribution`, company MCP grant of owner/admin only) join org Meta campaign spend and `ad_object` mappings with attributed conversations and CRM won deals (read through `crm.signals.won_deals`, never cross-module SQL) under RLS.
+- **Money and AI coworker role:** `spend`, `wonAmount`, `costPerConversation`, and `costPerWonDeal` are computed in `decimal.js` as decimal strings (`null` when the count is zero); external names are scrubbed and marked `tainted: true`. Uy reads the report and proposes pausing or lowering budgets through the existing ads proposal tools, which a person approves.
+

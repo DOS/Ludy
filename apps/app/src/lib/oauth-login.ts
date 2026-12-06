@@ -28,9 +28,64 @@ export interface OauthSignInConfig {
 }
 
 export const OAUTH_STORAGE_KEY = 'ludy-oauth-login';
+export const OAUTH_MFA_ATTEMPT_KEY = 'ludy-oauth-mfa-attempted';
+export const OAUTH_MFA_ATTEMPT_TTL_MS = 5 * 60_000;
 export const OAUTH_CALLBACK_PATH = '/oauth-login/callback';
 export const OAUTH_SCOPE = 'openid email profile';
 export const OAUTH_MAX_AGE_MS = 10 * 60_000;
+
+function defaultSessionStorage(): HostedStorage | null {
+  try {
+    return typeof window === 'undefined' ? null : (window.sessionStorage ?? null);
+  } catch {
+    return null;
+  }
+}
+
+// Tab-scoped loop guard for OAuth /mfa auto-redirect (#6874): if the identity provider still returns an aal1 session
+// after one re-auth attempt, /mfa stops auto-redirecting and shows an actionable error with a manual retry button.
+export function hasRecentOauthMfaAttempt(deps?: { storage?: HostedStorage | null; now?: () => number }): boolean {
+  const storage = deps?.storage !== undefined ? deps.storage : defaultSessionStorage();
+  if (!storage) return false;
+  let raw: string | null = null;
+  try {
+    raw = storage.getItem(OAUTH_MFA_ATTEMPT_KEY);
+  } catch {
+    return false;
+  }
+  if (raw === null) return false;
+  const attemptedAt = Number(raw);
+  const now = (deps?.now ?? Date.now)();
+  if (!Number.isFinite(attemptedAt) || now - attemptedAt >= OAUTH_MFA_ATTEMPT_TTL_MS || attemptedAt > now + 60_000) {
+    try {
+      storage.removeItem(OAUTH_MFA_ATTEMPT_KEY);
+    } catch {
+      // Ignore storage cleanup errors in restricted browsing modes.
+    }
+    return false;
+  }
+  return true;
+}
+
+export function markOauthMfaAttempt(deps?: { storage?: HostedStorage | null; now?: () => number }): void {
+  const storage = deps?.storage !== undefined ? deps.storage : defaultSessionStorage();
+  if (!storage) return;
+  try {
+    storage.setItem(OAUTH_MFA_ATTEMPT_KEY, String((deps?.now ?? Date.now)()));
+  } catch {
+    // Ignore storage write failures in restricted browsing modes.
+  }
+}
+
+export function clearOauthMfaAttempt(storage?: HostedStorage | null): void {
+  const target = storage !== undefined ? storage : defaultSessionStorage();
+  if (!target) return;
+  try {
+    target.removeItem(OAUTH_MFA_ATTEMPT_KEY);
+  } catch {
+    // Ignore storage removal failures in restricted browsing modes.
+  }
+}
 // What a code may look like on the way back: a one-time token, never more than this and never anything but these characters.
 const CODE_PATTERN = /^[A-Za-z0-9._~-]{16,512}$/;
 const STATE_PATTERN = /^[A-Za-z0-9_-]{43}$/;

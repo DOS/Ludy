@@ -139,12 +139,13 @@ suite('the 01/CNKD return worksheet of a household business (#2518)', () => {
   const cnkd = (o: Org, quarter: 1 | 2 | 3 | 4, over: Record<string, unknown> = {}, entity = o.household, user = o.owner, year = 2026) =>
     query<HouseholdCnkd>(o, 'finance.household.cnkd', { legalEntityId: entity, year, quarter, ...over }, user);
   const percentage = (o: Org, over: Record<string, unknown> = {}) => setProfile(o, { taxGroup: 2, pitMethod: 'percentage', ...over });
-  // The accountant's confirmation is a later dated row, never an edit: from 2026-10-01 the form and the four percentages are `confirmed`, so Q4 uses them and Q3 still sees `commentary`.
-  async function confirmFromQ4() {
+  // The accountant's confirmation is a later dated row, never an edit: from 2026-07-01 the form and the four percentages are `confirmed`, so Q3 uses them and Q2 still sees `commentary`. The Excel ask is only for a
+  // quarter that has ended (#3217), and Q4 of 2026 runs until the end of the year, so the asks below are for Q2 and Q3.
+  async function confirmFromQ3() {
     await admin(async (a) => {
-      await a.query("INSERT INTO ludy_finance.household_return_form_version (form, version, effective_from, name, pit_methods, source, status) VALUES ('01/CNKD', '2026.3', DATE '2026-10-01', 'Tờ khai 01/CNKD', ARRAY['percentage'], 'test', 'confirmed') ON CONFLICT DO NOTHING");
+      await a.query("INSERT INTO ludy_finance.household_return_form_version (form, version, effective_from, name, pit_methods, source, status) VALUES ('01/CNKD', '2026.3', DATE '2026-07-01', 'Tờ khai 01/CNKD', ARRAY['percentage'], 'test', 'confirmed') ON CONFLICT DO NOTHING");
       for (const [trade, vat, pit] of [['goods', 1, 0.5], ['services', 5, 2], ['catering', 3, 1.5], ['other', 2, 1]] as const) {
-        await a.query("INSERT INTO ludy_finance.household_trade_rate (trade, effective_from, vat_percent, pit_percent, source, status) VALUES ($1, DATE '2026-10-01', $2, $3, 'test', 'confirmed') ON CONFLICT DO NOTHING", [trade, vat, pit]);
+        await a.query("INSERT INTO ludy_finance.household_trade_rate (trade, effective_from, vat_percent, pit_percent, source, status) VALUES ($1, DATE '2026-07-01', $2, $3, 'test', 'confirmed') ON CONFLICT DO NOTHING", [trade, vat, pit]);
       }
     });
   }
@@ -205,22 +206,48 @@ suite('the 01/CNKD return worksheet of a household business (#2518)', () => {
   it('gives the Excel ask while a row behind the figures is commentary (the figures are labelled provisional), and drops the label once a later dated row confirms them (#2518)', async () => {
     const o = await org();
     await percentage(o);
-    await entry(o.household, o.orgId, '2026-08-12', 'Bán hàng', [['111', 600000, 0], ['511', 0, 600000]]);
-    await entry(o.household, o.orgId, '2026-11-12', 'Bán hàng', [['111', 400000, 0], ['511', 0, 400000]]);
+    await entry(o.household, o.orgId, '2026-05-12', 'Bán hàng', [['111', 600000, 0], ['511', 0, 600000]]);
+    await entry(o.household, o.orgId, '2026-08-12', 'Bán hàng', [['111', 400000, 0], ['511', 0, 400000]]);
     // Not refused: the answer says it is provisional and names the rows still waiting, and its totals are whole.
+    const q2 = await cnkd(o, 2, { forExport: true });
+    expect(q2.commentary).toBe(true);
+    expect(q2.unconfirmed.length).toBeGreaterThan(0);
+    expect(q2.totals).not.toBeNull();
+    await confirmFromQ3();
+    // Q2 keeps the rows it was made under (still provisional); Q3 sees the confirmed ones.
+    expect((await cnkd(o, 2, { forExport: true })).commentary).toBe(true);
     const q3 = await cnkd(o, 3, { forExport: true });
-    expect(q3.commentary).toBe(true);
-    expect(q3.unconfirmed.length).toBeGreaterThan(0);
-    expect(q3.totals).not.toBeNull();
-    await confirmFromQ4();
-    // Q3 keeps the rows it was made under (still provisional); Q4 sees the confirmed ones.
-    expect((await cnkd(o, 3, { forExport: true })).commentary).toBe(true);
-    const q4 = await cnkd(o, 4, { forExport: true });
-    expect(q4).toMatchObject({ commentary: false, unconfirmed: [], form: { version: '2026.3', status: 'confirmed' } });
-    expect(q4.totals).toEqual({ revenue: '400000', vat: '4000', pit: '2000', tax: '6000' });
+    expect(q3).toMatchObject({ commentary: false, unconfirmed: [], form: { version: '2026.3', status: 'confirmed' } });
+    expect(q3.totals).toEqual({ revenue: '400000', vat: '4000', pit: '2000', tax: '6000' });
     // The audit row of the download names the return like a book.
-    await expect(execute(o, 'finance.household.export', { legalEntityId: o.household, book: '01/CNKD', period: '2026-Q4', rows: 1 })).resolves.toEqual({ ok: true });
-    await expect(execute(o, 'finance.household.export', { legalEntityId: o.household, book: '01/XXX', period: '2026-Q4', rows: 1 })).rejects.toBeDefined();
+    await expect(execute(o, 'finance.household.export', { legalEntityId: o.household, book: '01/CNKD', period: '2026-Q3', rows: 1 })).resolves.toEqual({ ok: true });
+    await expect(execute(o, 'finance.household.export', { legalEntityId: o.household, book: '01/XXX', period: '2026-Q3', rows: 1 })).rejects.toBeDefined();
+  });
+
+  it('refuses the Excel ask for a quarter that has not ended and names the day it opens, while the screen\'s ask keeps answering as a preview (#3217)', async () => {
+    const o = await org();
+    await percentage(o);
+    // The database's own day in Vietnam, as the rule reads it, so the test holds on any day it runs.
+    const today = await admin(async (a) => (await a.query<{ d: string }>("SELECT to_char(now() AT TIME ZONE 'Asia/Ho_Chi_Minh', 'YYYY-MM-DD') AS d")).rows[0]?.d as string);
+    const year = Number(today.slice(0, 4));
+    const quarter = (Math.floor((Number(today.slice(5, 7)) - 1) / 3) + 1) as 1 | 2 | 3 | 4;
+    const lastDay = new Date(Date.UTC(year, quarter * 3, 0)).toISOString().slice(0, 10);
+    const opens = new Date(Date.UTC(year, quarter * 3, 1)).toISOString().slice(0, 10);
+    const label = `${opens.slice(8, 10)}/${opens.slice(5, 7)}/${opens.slice(0, 4)}`;
+    // The quarter in progress: the file is refused with the day after its last day, in the code, the data and the message.
+    const running = await cnkd(o, quarter, { forExport: true }, o.household, o.owner, year).catch((error: unknown) => error);
+    expect(running).toMatchObject({ code: 'HOUSEHOLD_CNKD_QUARTER_OPEN', status: 422, details: { quarterEnd: lastDay, availableFrom: opens }, message: expect.stringContaining(label) });
+    // The screen's own ask (no forExport) still answers the running figures.
+    const preview = await cnkd(o, quarter, {}, o.household, o.owner, year);
+    expect(preview.period).toMatchObject({ year, quarter, to: lastDay });
+    // A quarter that has not started is refused too, and its preview is a zero worksheet (the year stays inside the supported range).
+    if (year < 2100) {
+      await expect(cnkd(o, 1, { forExport: true }, o.household, o.owner, year + 1)).rejects.toMatchObject({ code: 'HOUSEHOLD_CNKD_QUARTER_OPEN', status: 422 });
+      expect((await cnkd(o, 1, {}, o.household, o.owner, year + 1)).revenue).toBe('0');
+    }
+    // The refusal comes after the checks that say the household files no such return: a household with no profile is not told to wait.
+    const none = await org();
+    await expect(cnkd(none, quarter, { forExport: true }, none.household, none.owner, year)).rejects.toMatchObject({ code: 'HOUSEHOLD_RETURN_NOT_REQUIRED' });
   });
 
   it('rounds each tax to a whole dong and never lets a quarter of net returns owe a negative tax', async () => {
@@ -331,11 +358,11 @@ suite('the 01/CNKD return worksheet of a household business (#2518)', () => {
     const single = await org();
     await percentage(single);
     await expect(cnkd(single, 3, { split: [{ trade: 'goods', revenue: '0' }] })).rejects.toMatchObject({ code: 'HOUSEHOLD_SPLIT_INVALID' });
-    await confirmFromQ4();
-    await entry(o.household, o.orgId, '2026-11-12', 'Bán hàng và dịch vụ', [['111', 400000, 0], ['511', 0, 400000]]);
-    await expect(cnkd(o, 4, { forExport: true })).rejects.toMatchObject({ code: 'HOUSEHOLD_SPLIT_INVALID' });
-    // The August revenue is before this quarter in the same year, so the yearly rule (#3710 slice 3) also needs its split: all of it was goods.
-    expect((await cnkd(o, 4, { forExport: true, split: [{ trade: 'goods', revenue: '400000' }], splitBefore: [{ trade: 'goods', revenue: '1600000' }] })).totals?.tax).toBe('6000');
+    await confirmFromQ3();
+    await entry(o.household, o.orgId, '2026-05-12', 'Bán hàng và dịch vụ', [['111', 400000, 0], ['511', 0, 400000]]);
+    await expect(cnkd(o, 3, { forExport: true })).rejects.toMatchObject({ code: 'HOUSEHOLD_SPLIT_INVALID' });
+    // The May revenue is before this quarter in the same year, so the yearly rule (#3710 slice 3) also needs its split: all of it was goods.
+    expect((await cnkd(o, 3, { forExport: true, split: [{ trade: 'goods', revenue: '1600000' }], splitBefore: [{ trade: 'goods', revenue: '400000' }] })).totals?.tax).toBe('24000');
   });
 
   it('refuses the entities and profiles that file no quarterly worksheet', async () => {
