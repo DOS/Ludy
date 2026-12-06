@@ -173,6 +173,11 @@ import {
   type HrApprovalTriagePorts,
 } from './hr-approval-triage-ai.ts';
 import {
+  hrPitFinalizationAi,
+  summarizeHrPitFinalizationWithLy,
+  type HrPitFinalizationPorts,
+} from './hr-pit-finalization-ai.ts';
+import {
   generateShiftCoverageBrief,
   type ShiftCoverageAi,
   type ShiftCoveragePorts,
@@ -226,6 +231,7 @@ import type {
   HrRecognitionDisciplineAiSource,
   HrApprovalTriageAiSource,
   HrC12AiSource,
+  HrPitFinalizationAiSource,
   HrRecruitingBriefSnapshot,
   HrSalaryAdvanceAiSource,
   HrScorecardSummarySnapshot,
@@ -1067,6 +1073,14 @@ export function createRpcHandler(
       : null,
     suggestionBudget(),
   );
+  const pitFinalizationAi = hrPitFinalizationAi(
+    conversationReader?.hrPitFinalizationSummary
+      ? {
+          hrPitFinalizationSummary: conversationReader.hrPitFinalizationSummary.bind(conversationReader),
+        }
+      : null,
+    suggestionBudget(),
+  );
   // The finance coworker's wording of a payment reminder (#2488): the same reader and model, a budget of its own. It reads no customer text (the model is told the
   // notice level, the language and the sender's name), so the org's switch for AI on its customers' messages does not apply.
   const reminderAi: ReminderAi = { reader: conversationReader?.reminderWords ? { reminderWords: conversationReader.reminderWords.bind(conversationReader) } : null, budget: suggestionBudget() };
@@ -1536,6 +1550,11 @@ export function createRpcHandler(
   const hrApprovalTriagePorts = (orgId: string, actor: UserActor): HrApprovalTriagePorts => ({
     readSource: (input) => runtime.query<HrApprovalTriageAiSource>('hr.approvals.triage_source', input, { actor, orgId }),
     recordAudit: (input) => runtime.execute('hr.approvals.triage_audit', input, { actor, orgId }),
+    isAiStopped: async () => (await runtime.query<{ aiStopped: boolean }>('hr.stage8d.ai_status', {}, { actor, orgId })).aiStopped,
+  });
+  const hrPitFinalizationPorts = (orgId: string, actor: UserActor): HrPitFinalizationPorts => ({
+    readSource: (input) => runtime.query<HrPitFinalizationAiSource>('hr.declarations.pit_finalization.ai_source', input, { actor, orgId }),
+    recordAudit: (input) => runtime.execute('hr.declarations.pit_finalization.ai_audit', input, { actor, orgId }),
     isAiStopped: async () => (await runtime.query<{ aiStopped: boolean }>('hr.stage8d.ai_status', {}, { actor, orgId })).aiStopped,
   });
   const hrQuery =
@@ -2188,6 +2207,11 @@ export function createRpcHandler(
           submit: os.hr.self.letters.submit.handler(hrCommand('hr.self.employment_letter.submit')),
           cancel: os.hr.self.letters.cancel.handler(hrCommand('hr.self.employment_letter.cancel')),
           pdf: os.hr.self.letters.pdf.handler(hrQuery('hr.employment_letter.pdf')),
+        },
+        pitAuthorization: {
+          get: os.hr.self.pitAuthorization.get.handler(hrQuery('hr.self.pit_authorization.get')),
+          submit: os.hr.self.pitAuthorization.submit.handler(hrCommand('hr.self.pit_authorization.submit')),
+          pdf: os.hr.self.pitAuthorization.pdf.handler(hrQuery('hr.declarations.pit_authorization.pdf')),
         },
       },
       shifts: {
@@ -2891,6 +2915,31 @@ export function createRpcHandler(
           list: os.hr.approvals.delegation.list.handler(hrQuery('hr.approvals.delegation.list')),
           create: os.hr.approvals.delegation.create.handler(hrCommand('hr.approvals.delegation.create')),
           revoke: os.hr.approvals.delegation.revoke.handler(hrCommand('hr.approvals.delegation.revoke')),
+        },
+      },
+      declarations: {
+        pitFinalization: {
+          list: os.hr.declarations.pitFinalization.list.handler(hrQuery('hr.declarations.pit_finalization.list')),
+          sync: os.hr.declarations.pitFinalization.sync.handler(hrCommand('hr.declarations.pit_finalization.sync')),
+          update: os.hr.declarations.pitFinalization.update.handler(hrCommand('hr.declarations.pit_finalization.update')),
+          attachEnvelope: os.hr.declarations.pitFinalization.attachEnvelope.handler(
+            hrCommand('hr.declarations.pit_authorization.attach_envelope'),
+          ),
+          syncSign: os.hr.declarations.pitFinalization.syncSign.handler(hrCommand('hr.declarations.pit_finalization.sync_sign')),
+          pdf: os.hr.declarations.pitFinalization.pdf.handler(hrQuery('hr.declarations.pit_authorization.pdf')),
+          summary: os.hr.declarations.pitFinalization.summary.handler(({ context, input }) =>
+            inHr(context, (orgId, actor) =>
+              summarizeHrPitFinalizationWithLy(
+                pitFinalizationAi,
+                hrPitFinalizationPorts(orgId, actor),
+                runtime,
+                orgId,
+                actor,
+                input,
+                aiMeter ? aiMeter(actor) : 'runtime',
+              ),
+            ),
+          ),
         },
       },
     },
