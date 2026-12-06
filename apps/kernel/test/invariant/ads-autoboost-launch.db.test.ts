@@ -173,6 +173,22 @@ suite('where a launch of the automatic Boost may come from (#6511, #6539)', () =
   const own = (r: Run): Ask => ({ rule: r.ruleId, draft: r.draftId, account: r.accountId, currency: 'VND', daily: '100000', start: r.start, end: r.end, amount: '300000' });
   const addDays = (day: string, days: number): string => new Date(Date.parse(`${day}T00:00:00Z`) + days * 86_400_000).toISOString().slice(0, 10);
 
+  // A second post the rule dealt with and launched, whose draft is the rule's own in every value but its start, which is `shift` days after the first run's: seeded as the table's owner (no
+  // login writes these rows). With a shift of 0 the judge answers it (the control: nothing but the start differs below), and with a later one the start window alone must refuse it.
+  async function shifted(o: Org, r: Run, shift: number): Promise<Ask> {
+    const draft = randomUUID();
+    const start = addDays(r.start, shift);
+    const end = addDays(r.end, shift);
+    const post = randomUUID();
+    await rows(
+      `INSERT INTO ludy_ads.ad_campaign_draft (org_id, id, ad_account_id, name, objective, page_connection_id, daily_budget, start_on, end_on, source_post_id, origin, created_by)
+       VALUES ($1, $2, $3, 'Của bài đến sau', 'traffic', $4, '100000', $5::date, $6::date, $7, 'human', $8)`,
+      [o.orgId, draft, r.accountId, o.pageId, start, end, post, o.owner],
+    );
+    await rows("INSERT INTO ludy_ads.ad_autoboost_post (org_id, rule_id, ad_account_id, post_id, outcome, draft_id, amount) VALUES ($1, $2, $3, $4, 'launched', $5, '300000')", [o.orgId, r.ruleId, r.accountId, post, draft]);
+    return { ...own(r), draft, start, end };
+  }
+
   // The launch row a caller writes that names a rule, as the statement the system's run makes; rolled back, so the refusal is what is read.
   const launchInsert = (o: Org, a: Ask, createdBy: string): [string, unknown[]] => [
     `INSERT INTO ludy_ads.ad_launch (org_id, ad_account_id, legal_entity_id, draft_id, proposal_id, plan_hash, currency, daily_budget, start_on, end_on, amount, created_by, autoboost_rule_id)
@@ -260,9 +276,12 @@ suite('where a launch of the automatic Boost may come from (#6511, #6539)', () =
     for (const amount of ['300001', '299999', '600000', '100000']) expect(await judged(o, { ...own(r), amount })).toBe(false);
     for (const daily of ['100001', '99999', '200000']) expect(await judged(o, { ...own(r), daily })).toBe(false);
     for (const end of [addDays(r.end, 1), addDays(r.end, -1), r.start]) expect(await judged(o, { ...own(r), end })).toBe(false);
-    // A start after tomorrow (the same three days, two days later): spend could fall in a month the cap was not computed for.
-    expect(await judged(o, { ...own(r), start: addDays(r.start, 2), end: addDays(r.end, 2) })).toBe(false);
-    expect(await judged(o, { ...own(r), start: addDays(r.start, -3), end: addDays(r.end, -3) })).toBe(false);
+    // A start after tomorrow (the same three days, two days later): spend could fall in a month the cap was not computed for. The draft is the rule's own for that start (a launched post of the
+    // rule, every other value the rule's), so the start window alone refuses it; the same draft starting tomorrow is the control that the judge answers.
+    expect(await judged(o, await shifted(o, r, 0))).toBe(true);
+    expect(await judged(o, await shifted(o, r, 2))).toBe(false);
+    // And a start in the past (the draft of that start is just as much the rule's).
+    expect(await judged(o, await shifted(o, r, -3))).toBe(false);
     // Another currency or another account.
     expect(await judged(o, { ...own(r), currency: 'USD' })).toBe(false);
     expect(await judged(o, { ...own(r), account: randomUUID() })).toBe(false);
@@ -300,13 +319,13 @@ suite('where a launch of the automatic Boost may come from (#6511, #6539)', () =
   it('refuses a person and an agent who write a launch row naming a rule that is on, with the rule’s own values', async () => {
     const o = await org();
     const r = await runOf(o, o.accountId);
-    for (const who of [o.owner, o.admin, o.member]) await expect(writtenAsUser(o, who, own(r))).rejects.toMatchObject({ code: '42501' });
+    for (const who of [o.owner, o.admin, o.member]) await expect(writtenAsUser(o, who, own(r))).rejects.toMatchObject({ code: '42501', message: expect.stringContaining('ADS_LAUNCH_FORBIDDEN') });
     // An agent of the org, in a live run, is not the system either.
     const installed = await rt.execute<{ agentId: string; positionId: string }>('kernel.agent.template.install', { templateKey: 'finance.chief_accountant', reportsTo: null }, { actor: asMfa(o.owner), orgId: o.orgId });
     await rt.execute('kernel.task.create', { title: 'Kiểm tra quy tắc đẩy bài', assigneePositionId: installed.positionId }, { actor: asUser(o.owner), orgId: o.orgId });
     const started = await worker.execute<{ runId: string | null }>('kernel.agent.run.start', { agentId: installed.agentId }, { actor: SYSTEM, orgId: o.orgId });
     expect(started.runId).toEqual(expect.any(String));
-    await expect(writtenAsAgent(o, installed.agentId, started.runId as string, own(r))).rejects.toMatchObject({ code: '42501' });
+    await expect(writtenAsAgent(o, installed.agentId, started.runId as string, own(r))).rejects.toMatchObject({ code: '42501', message: expect.stringContaining('ADS_LAUNCH_FORBIDDEN') });
   });
 
   it('refuses at the ledger the system’s own launch row when it is not the rule’s boost: another draft, amount, daily budget, days or start', async () => {
@@ -322,11 +341,13 @@ suite('where a launch of the automatic Boost may come from (#6511, #6539)', () =
       ['a larger daily budget', { ...own(r), daily: '200000', amount: '600000' }],
       ['one day more', { ...own(r), end: addDays(r.end, 1), amount: '400000' }],
       ['one day less', { ...own(r), end: addDays(r.end, -1), amount: '200000' }],
-      ['a start after tomorrow', { ...own(r), start: addDays(r.start, 2), end: addDays(r.end, 2) }],
+      ['a start the draft does not have', { ...own(r), start: addDays(r.start, 2), end: addDays(r.end, 2) }],
       ['another currency', { ...own(r), currency: 'USD' }],
+      // The draft of a launched post of the rule whose start is after tomorrow: only the start window refuses it.
+      ['a start after tomorrow, with a draft of that start', await shifted(o, r, 2)],
     ];
     for (const [label, ask] of cases) {
-      await expect(writtenAsSystem(o, ask), label).rejects.toMatchObject({ code: '42501' });
+      await expect(writtenAsSystem(o, ask), label).rejects.toMatchObject({ code: '42501', message: expect.stringContaining('ADS_LAUNCH_FORBIDDEN') });
     }
     // Nothing of the refused rows was kept: the ledger holds the two runs' launches and no more.
     const [held] = await rows<{ n: string }>('SELECT count(*)::text AS n FROM ludy_ads.ad_launch WHERE org_id = $1', [o.orgId]);
