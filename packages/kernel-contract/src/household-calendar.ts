@@ -14,8 +14,22 @@ export type HouseholdDueKind = (typeof HOUSEHOLD_DUE_KINDS)[number];
 // first half of the year; `income_method_compulsory` the revenue is above the income-method threshold while the profile still names the percentage method.
 export const HOUSEHOLD_DUE_NOTES = ['year_revenue', 'new_business_assumed', 'income_method_compulsory'] as const;
 export type HouseholdDueNote = (typeof HOUSEHOLD_DUE_NOTES)[number];
+// What the year's revenue and the method call the household's attention to (#6784 slice 2): `passed_no_tax` the revenue passed the no-tax threshold, so the household declares from `quarter`; `passed_income_method` the revenue passed the
+// income-method threshold while the profile uses the percentage method, so the income method is compulsory from the next year; `income_method_locked` the household is on the income method, which it keeps until `until`.
+export const HOUSEHOLD_ALERT_KINDS = ['passed_no_tax', 'passed_income_method', 'income_method_locked'] as const;
+export type HouseholdAlertKind = (typeof HOUSEHOLD_ALERT_KINDS)[number];
 // The filing rhythm the year's revenue puts the household in: `monthly` above the monthly threshold, `quarterly` from the quarter the revenue passes the no-tax threshold, `notice_only` while it stays at or below it.
 export const HOUSEHOLD_CALENDAR_MODES = ['notice_only', 'quarterly', 'monthly'] as const;
+
+export const zHouseholdTaxAlert = z.strictObject({
+  kind: z.enum(HOUSEHOLD_ALERT_KINDS),
+  // The quarter (1 to 4) the household declares from, for `passed_no_tax`; null otherwise.
+  quarter: z.number().int().min(1).max(4).nullable(),
+  // The last day of the lock-in, for `income_method_locked`; null otherwise.
+  until: zLocalDate.nullable(),
+  legalBasis: z.string(),
+});
+export type HouseholdTaxAlert = z.infer<typeof zHouseholdTaxAlert>;
 
 export const zHouseholdTaxCalendarGet = z.strictObject({ legalEntityId: zId, year: z.number().int().min(2026).max(2099) });
 export type HouseholdTaxCalendarGet = z.infer<typeof zHouseholdTaxCalendarGet>;
@@ -51,6 +65,7 @@ export const zHouseholdTaxCalendar = z.strictObject({
   // The amounts the rhythm turns on. `noTax` and `incomeMethod` are rows of household_threshold in force on the year's last day (null when none); `monthlyAbove` is Decree 68 Art. 10.1.
   thresholds: z.strictObject({ noTax: zMoney.nullable(), incomeMethod: zMoney.nullable(), monthlyAbove: zMoney }),
   dues: z.array(zHouseholdTaxDue),
+  alerts: z.array(zHouseholdTaxAlert),
   // True while a threshold row or a rule of the table is not confirmed by the accountant.
   commentary: z.boolean(),
 });
