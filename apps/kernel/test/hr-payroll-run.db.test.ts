@@ -1386,6 +1386,7 @@ suite('HR monthly pay run on PostgreSQL (#2531)', () => {
       payroll_run: ['INSERT', 'SELECT'],
       payslip_email_delivery: ['INSERT', 'SELECT'],
       payslip_receipt: ['INSERT', 'SELECT'],
+      pit_finalization_item: ['INSERT', 'SELECT'],
       policy_acknowledgement: ['INSERT', 'SELECT'],
       probation_review: ['INSERT', 'SELECT'],
       pulse_participation: [],
