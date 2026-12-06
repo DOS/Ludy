@@ -347,8 +347,9 @@ export const paymentRemindersList = defineQuery({
   },
 });
 
-// The VietQR payload for a transfer of `total` to a recorded account with the reminder's memo (#6709), or null. It needs the account's bank (recorded in Settings) and a verified NAPAS BIN for that bank (the accountant's
-// checked list, #2535; no bank of the list has one yet, so every call answers null until the first lands); only a VND total with no foreign amount in it is ever asked for. `lookup` is the bank list (a test passes its own).
+// The VietQR payload for a transfer of `total` to a recorded account with the reminder's memo (#6709), or null. It needs the account's bank (recorded in Settings) and a verified NAPAS BIN for that bank
+// (`VN_BANK_BINS`, sourced 2026-12-06; a bank without one, named with the reason in banks.ts, gets no QR and the mail still prints the account and the note); only a VND total with no foreign amount in it is ever
+// asked for. `lookup` is the BIN source (a test passes its own).
 export function reminderQr(
   option: { bankCode: string | null; number: string },
   total: string,

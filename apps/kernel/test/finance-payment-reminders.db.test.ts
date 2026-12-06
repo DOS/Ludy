@@ -12,6 +12,7 @@ import { migrate, setRolePasswords } from '@ludy/db/migrate';
 import { createOrg, kernelCommands, kernelQueries, upsertIdentity } from '@ludy/kernel';
 import { normalizeStatementAmount, vietnamToday, type BankLineVoucher, type BankStatementRow, type CustomerCollectionList, type PaymentReminderDraft, type PaymentReminderList, type PaymentReminderSent } from '@ludy/kernel-contract';
 import { Runtime } from '@ludy/kernel-runtime';
+import { buildVietQrPayload } from '@ludy/l10n-vn';
 import { addDays, financeCommands, financeQueries, paymentReminderSource, renderPaymentReminderMail, zPaymentReminderMail } from '@ludy/mod-finance';
 import { TEST_MANIFESTS } from './manifests.ts';
 
@@ -310,7 +311,7 @@ suite('customer payment reminders (#2488)', () => {
     const text = renderPaymentReminderMail(first?.payload, { replyTo: null }).text;
     expect(text).toContain(`Nội dung chuyển khoản: ${d.memo}`);
     expect(text.indexOf('Số tài khoản: 5544332211')).toBeLessThan(text.indexOf('Nội dung chuyển khoản'));
-    // No attachment and no word about a code: the account has no bank, and no bank of the list has a verified BIN yet.
+    // No attachment and no word about a code: the account has no bank recorded.
     expect(payload.qr).toBeUndefined();
     expect(renderPaymentReminderMail(first?.payload, { replyTo: null }).attachments).toBeUndefined();
     const p2 = await customer(o, 'Công ty Không Tài Khoản', 'kt2@khongtk.test');
@@ -323,13 +324,35 @@ suite('customer payment reminders (#2488)', () => {
     expect(renderPaymentReminderMail(second?.payload, { replyTo: null }).text).not.toContain('Nội dung chuyển khoản');
   });
 
-  it('keeps the QR off for an account whose bank is recorded while no bank has a verified BIN, and still sends the note (#6709)', async () => {
+  it('draws the QR for an account whose bank has a sourced BIN: the draft and the sent mail carry the payload, and the mail attaches the PNG (#6709)', async () => {
     const o = await org();
     const p = await customer(o, 'Công ty Có Ngân Hàng', 'cnh@cunganhang.test');
     await sale(o, p, '35', dated(12), '1900000');
     await admin((c) => c.query(`INSERT INTO ludy_finance.bank_account_number (org_id, legal_entity_id, bank_account, account_number, bank_code) VALUES ($1, $2, '112', '7766554433', 'VCB')`, [o.orgId, o.entity]));
     const d = await draft(o, p);
     expect(d.payTo[0]).toMatchObject({ number: '7766554433' });
+    // The payload names the BIN of the bank, the account, the total in whole dong and the note of this reminder.
+    const expected = buildVietQrPayload({ bin: '970436', accountNumber: '7766554433', amount: d.total, memo: d.memo });
+    expect(expected).not.toBeNull();
+    expect(d.payTo[0]?.qr).toBe(expected);
+    await execute<PaymentReminderSent>(o, 'finance.payment_reminder.send', sendInput(d), o.member);
+    const [mail] = await mails(o, p);
+    const payload = zPaymentReminderMail.parse(mail?.payload);
+    expect(payload.memo).toBe(d.memo);
+    expect(payload.qr).toBe(expected);
+    const rendered = renderPaymentReminderMail(mail?.payload, { replyTo: null });
+    expect(rendered.attachments).toHaveLength(1);
+    expect(rendered.attachments?.[0]).toMatchObject({ filename: 'vietqr.png', contentType: 'image/png' });
+    expect(rendered.text).toContain('QR');
+    expect(rendered.html).not.toMatch(/<img|https?:\/\//);
+  });
+
+  it('sends no QR for an account whose bank has no verified BIN, and still sends the account and the note (#6709)', async () => {
+    const o = await org();
+    const p = await customer(o, 'Công ty Ngân Hàng Chưa BIN', 'cbin@chuabin.test');
+    await sale(o, p, '36', dated(12), '1100000');
+    await admin((c) => c.query(`INSERT INTO ludy_finance.bank_account_number (org_id, legal_entity_id, bank_account, account_number, bank_code) VALUES ($1, $2, '112', '6655443322', 'DAB')`, [o.orgId, o.entity]));
+    const d = await draft(o, p);
     expect(d.payTo[0]?.qr ?? null).toBeNull();
     await execute<PaymentReminderSent>(o, 'finance.payment_reminder.send', sendInput(d), o.member);
     const [mail] = await mails(o, p);
@@ -339,6 +362,8 @@ suite('customer payment reminders (#2488)', () => {
     const rendered = renderPaymentReminderMail(mail?.payload, { replyTo: null });
     expect(rendered.attachments).toBeUndefined();
     expect(rendered.text).not.toContain('QR');
+    expect(rendered.text).toContain('Số tài khoản: 6655443322');
+    expect(rendered.text).toContain(`Nội dung chuyển khoản: ${d.memo}`);
   });
 
   it('recognises the transfer note of a sent reminder on a statement line as the strongest reason, however the bank writes it, and no other code (#6709)', async () => {

@@ -52,7 +52,7 @@ test('automations rule builder, proposal/run tabs, task @Vy panel, and mobile WC
   await page.goto(`/o/${slug}/projects`);
   await page.waitForLoadState('networkidle');
 
-  // Create project and seed a task
+  // Create project
   await page.getByTestId('new-project-button').click();
   const createDialog = page.getByTestId('create-project-dialog');
   await createDialog.getByLabel('Tên dự án').fill('Automations Launch');
@@ -60,13 +60,7 @@ test('automations rule builder, proposal/run tabs, task @Vy panel, and mobile WC
   await expect(page).toHaveURL(new RegExp(`/o/${slug}/projects/[0-9a-f-]+$`));
   const projectPath = new URL(page.url()).pathname;
 
-  await page.getByTestId('quick-add-todo').click();
-  const todoForm = page.getByTestId('quick-add-form-todo');
-  await todoForm.getByLabel('Tên việc').fill('Release Review Task');
-  await todoForm.getByRole('button', { name: 'Thêm', exact: true }).click();
-  await expect(todoForm).toBeHidden();
-
-  // Open Automations dialog from toolbar
+  // Open Automations dialog from toolbar before seeding tasks so Runs tab starts empty
   await page.getByTestId('project-automations-button').click();
   const autoDialog = page.getByTestId('project-automations-dialog');
   await expect(autoDialog).toBeVisible();
@@ -99,7 +93,13 @@ test('automations rule builder, proposal/run tabs, task @Vy panel, and mobile WC
   await page.keyboard.press('Escape');
   await expect(autoDialog).toBeHidden();
 
-  // Open Task Dialog and inspect Tier 2 @Vy Assist Panel
+  // Seed task after checking empty Runs tab, then open Task Dialog to inspect Tier 2 @Vy Assist Panel
+  await page.getByTestId('quick-add-todo').click();
+  const todoForm = page.getByTestId('quick-add-form-todo');
+  await todoForm.getByLabel('Tên việc').fill('Release Review Task');
+  await todoForm.getByRole('button', { name: 'Thêm', exact: true }).click();
+  await expect(todoForm).toBeHidden();
+
   const taskCard = page.locator('[data-testid="project-board"] [data-testid="project-task-card"]', {
     hasText: 'Release Review Task',
   });
