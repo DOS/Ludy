@@ -27,7 +27,7 @@ export interface StandingFxRevaluationEntry {
 export async function standingFxRevaluationEntries(ctx: Ctx, legalEntityId: string, asOf: string): Promise<StandingFxRevaluationEntry[]> {
   const rows = await ctx.trx
     .selectFrom('ludy_finance.journal_entry as e')
-    .select(['e.id', 'e.entry_date', sql<string | null>`(SELECT pg_catalog.min(r.entry_date)::text FROM ludy_finance.journal_entry r WHERE r.org_id = e.org_id AND r.reverses_entry_id = e.id)`.as('reversed_on')])
+    .select(['e.id', sql<string>`e.entry_date::text`.as('entry_date'), sql<string | null>`(SELECT pg_catalog.min(r.entry_date)::text FROM ludy_finance.journal_entry r WHERE r.org_id = e.org_id AND r.reverses_entry_id = e.id)`.as('reversed_on')])
     .where('e.org_id', '=', ctx.orgId)
     .where('e.legal_entity_id', '=', legalEntityId)
     .where('e.source_type', '=', VOUCHER_SOURCE)

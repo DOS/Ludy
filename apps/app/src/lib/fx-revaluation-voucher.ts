@@ -7,7 +7,7 @@
 //  - TT99: straight to 515 (Cr, all the gains) and 635 (Dr, all the losses).
 //  - TT133: through 413, gross (Cr 413 for the gains, Dr 413 for the losses), then the net closed out of 413: Dr 413 and Cr 515 for a net gain, Dr 635 and Cr 413 for a net loss. 413 ends at nil.
 // Lines are grouped per account and party (the net of the group) so the entry fits the voucher's line limit; an entry that still does not fit is refused, never cut. Rates are typed, never fixed or fetched.
-import { JOURNAL_VOUCHER_MAX_LINES, fxRevalKey, needsParty, parseFxRevalKey, type FxRevaluation } from '@ludy/kernel-contract';
+import { JOURNAL_VOUCHER_MAX_LINES, fxRevalKey, needsParty, parseFxRevalKey, type FxRevaluation, type FxRevaluationRow } from '@ludy/kernel-contract';
 
 export const FX_REVAL_SOURCE_TYPE = 'finance.journal_voucher';
 export const FX_DESCRIPTION_MAX = 300;
@@ -65,16 +65,16 @@ function describe(view: FxRevaluation, body: string): string {
 export function fxRevaluationVoucher(view: FxRevaluation, options: { body: string }): FxVoucherResult {
   if (view.truncated) return { ok: false, block: 'truncated' };
   if (view.needsRate > 0) return { ok: false, block: 'needs_rate' };
-  const live = view.rows.filter((r) => !r.excluded && r.difference !== null);
-  if (live.some((r) => !WHOLE.test(r.difference as string))) return { ok: false, block: 'not_whole' };
-  const counted = live.filter((r) => BigInt(r.difference as string) !== 0n);
+  const live = view.rows.filter((r): r is FxRevaluationRow & { difference: string } => !r.excluded && r.difference !== null);
+  if (live.some((r) => !WHOLE.test(r.difference))) return { ok: false, block: 'not_whole' };
+  const counted = live.filter((r) => BigInt(r.difference) !== 0n);
   if (counted.length === 0) return { ok: false, block: 'nothing_to_post' };
 
   let gains = 0n;
   let losses = 0n;
   const groups = new Map<string, Group>();
   for (const row of counted) {
-    const d = BigInt(row.difference as string);
+    const d = BigInt(row.difference);
     if (d > 0n) gains += d;
     else losses -= d;
     const partyId = row.partyId ?? '';
