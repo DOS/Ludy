@@ -3,11 +3,12 @@
 // know (foreign cash and bank, loans, deposits: typed here), each set at the rate typed for its currency, with the difference and where it goes under the entity's regime. A WORKSHEET: nothing is posted or stored, the
 // card says so on its face and labels every figure provisional until the accountant confirms it (#61). One rate per currency for assets and liabilities alike, never fixed or fetched. No AI part.
 import { useQuery } from '@tanstack/react-query';
+import { Link } from '@tanstack/react-router';
 import { useState } from 'react';
 import { useTranslations } from 'use-intl';
 import type { FxRevaluation, FxRevaluationRow } from '@ludy/kernel-contract';
 import { Alert, AlertDescription } from '@ludy/ui/components/alert';
-import { Button } from '@ludy/ui/components/button';
+import { Button, buttonVariants } from '@ludy/ui/components/button';
 import { Card } from '@ludy/ui/components/card';
 import { Checkbox } from '@ludy/ui/components/checkbox';
 import { Input } from '@ludy/ui/components/input';
@@ -16,6 +17,10 @@ import { NativeSelect, NativeSelectOption } from '@ludy/ui/components/native-sel
 import { useFormat } from '../i18n/provider.tsx';
 import { errorMessage, orpc } from '../lib/api.ts';
 import { FX_CURRENCIES, defaultFxDate, emptyFxRow, fxItemsOf, fxRatesOf, type FxRowDraft } from '../lib/fx-revaluation.ts';
+import { fxRevaluationVoucher, fxVoucherToJournalCopy, postedFxRevaluation } from '../lib/fx-revaluation-voucher.ts';
+import type { JournalCopy } from '../lib/journal-voucher.ts';
+import { canEnterVoucher } from '../lib/vouchers.ts';
+import { JournalVoucherFormPanel } from '../routes/journal-voucher.tsx';
 import { ErrorText } from './ui.tsx';
 
 const FIELD = 'min-h-11 md:min-h-8';
@@ -143,13 +148,16 @@ function RowEditor({ index, row, bad, onChange, onRemove }: { index: number; row
   );
 }
 
-export function FxRevaluationCard({ legalEntityId, ready, today = new Date() }: { legalEntityId?: string | undefined; ready: boolean; today?: Date }) {
+export function FxRevaluationCard({ slug, legalEntityId, ready, today = new Date() }: { slug: string; legalEntityId?: string | undefined; ready: boolean; today?: Date }) {
   const t = useTranslations('financeOverview.fx');
+  const f = useFormat();
   const [asOf, setAsOf] = useState(() => defaultFxDate(today));
   const [bank, setBank] = useState('');
   const [rateTexts, setRateTexts] = useState<Record<string, string>>({});
   const [drafts, setDrafts] = useState<FxRowDraft[]>([]);
   const [excluded, setExcluded] = useState<ReadonlySet<string>>(new Set());
+  // The pre-filled general journal voucher panel opened from the worksheet (#6934); nothing is posted until approved in the Inbox.
+  const [voucherOpen, setVoucherOpen] = useState<{ seq: number; copy: JournalCopy } | null>(null);
   // What was last asked: the card reads on the first look and again only when the user presses the button, so typing never fires a read.
   const [asked, setAsked] = useState<{ asOf: string; bankName?: string; rates: Array<{ currency: string; rate: string }>; items: ReturnType<typeof fxItemsOf>['items']; excludedDocumentIds: string[] }>(() => ({
     asOf: defaultFxDate(today),
@@ -165,6 +173,7 @@ export function FxRevaluationCard({ legalEntityId, ready, today = new Date() }: 
     setRateTexts({});
     setDrafts([]);
     setExcluded(new Set());
+    setVoucherOpen(null);
     setAsked({ asOf, rates: [], items: [], excludedDocumentIds: [] });
   }
   const { rates, invalid: badRates } = fxRatesOf(rateTexts);
@@ -173,8 +182,21 @@ export function FxRevaluationCard({ legalEntityId, ready, today = new Date() }: 
   const canAsk = dateOk && badRates.length === 0 && badRows.length === 0;
   const input = { ...asked, ...(legalEntityId ? { legalEntityId } : {}) };
   const read = useQuery({ ...orpc.financeFxRevaluation.get.queryOptions({ input }), enabled: ready, retry: false });
+  const org = useQuery(orpc.org.get.queryOptions());
   const data = read.data;
-  const ask = () => setAsked({ asOf, ...(bank.trim() !== '' ? { bankName: bank.trim() } : {}), rates, items, excludedDocumentIds: [...excluded] });
+  const entryDate = data?.asOf ?? asked.asOf;
+  const journal = useQuery({
+    ...orpc.journal.list.queryOptions({ input: { from: entryDate, to: entryDate, ...(legalEntityId ? { legalEntityId } : {}) } }),
+    enabled: ready && Boolean(data),
+    retry: false,
+  });
+  const canPropose = canEnterVoucher(org.data?.role);
+  const posted = data && journal.data ? postedFxRevaluation(journal.data, data.asOf) : null;
+  const voucherResult = data ? fxRevaluationVoucher(data, { body: t('voucher.description') }) : null;
+  const ask = () => {
+    setVoucherOpen(null);
+    setAsked({ asOf, ...(bank.trim() !== '' ? { bankName: bank.trim() } : {}), rates, items, excludedDocumentIds: [...excluded] });
+  };
   return (
     <section aria-labelledby="overview-fx" className="mt-8" data-testid="fx-revaluation">
       <Card className="p-4">
@@ -240,9 +262,67 @@ export function FxRevaluationCard({ legalEntityId, ready, today = new Date() }: 
                 setAsked({ ...asked, excludedDocumentIds: [...next] });
               }}
             />
+            <div className="mt-4 space-y-2 border-t pt-4" data-testid="fx-voucher-section">
+              {posted ? (
+                <Alert role="status" data-testid="fx-posted">
+                  <AlertDescription className="flex flex-wrap items-center justify-between gap-2">
+                    <span>
+                      {posted.voucher?.code
+                        ? t('voucher.postedWithCode', { code: posted.voucher.code, date: f.date(data.asOf) })
+                        : t('voucher.posted', { date: f.date(data.asOf) })}
+                    </span>
+                    <Link
+                      to="/o/$slug/journal"
+                      params={{ slug }}
+                      search={{ from: posted.entryDate, to: posted.entryDate }}
+                      hash={`entry-${posted.id}`}
+                      className={`${buttonVariants({ variant: 'outline', size: 'sm' })} min-h-11 md:min-h-8`}
+                      data-testid="fx-posted-link"
+                    >
+                      {t('voucher.openEntry')}
+                    </Link>
+                  </AlertDescription>
+                </Alert>
+              ) : canPropose && voucherResult ? (
+                <div className="flex flex-wrap items-center gap-3" data-testid="fx-voucher-action">
+                  <Button
+                    type="button"
+                    className="min-h-11 md:min-h-8"
+                    disabled={!voucherResult.ok}
+                    aria-describedby={voucherResult.ok ? undefined : 'fx-voucher-block'}
+                    onClick={() => {
+                      if (!voucherResult.ok) return;
+                      setVoucherOpen((prev) => ({ seq: (prev?.seq ?? 0) + 1, copy: fxVoucherToJournalCopy(voucherResult.voucher, t('voucher.note')) }));
+                    }}
+                    data-testid="fx-propose-button"
+                  >
+                    {t('voucher.button')}
+                  </Button>
+                  {!voucherResult.ok && (
+                    <p id="fx-voucher-block" className="text-xs text-subtle-foreground" data-testid="fx-voucher-block" data-block={voucherResult.block}>
+                      {t(`voucher.blocks.${voucherResult.block}`)}
+                    </p>
+                  )}
+                </div>
+              ) : null}
+              <p className="text-xs text-subtle-foreground" data-testid="fx-inbox-disclosure">
+                {t('voucher.inboxNote')}
+              </p>
+              <p className="text-xs text-subtle-foreground" data-testid="fx-reversal-disclosure">
+                {t('voucher.reversalNote')}
+              </p>
+            </div>
           </div>
         )}
       </Card>
+      {voucherOpen && data && (
+        <JournalVoucherFormPanel
+          key={`fx-${data.asOf}-${data.legalEntityId}-${voucherOpen.seq}`}
+          slug={slug}
+          copyFrom={voucherOpen.copy}
+          onClose={() => setVoucherOpen(null)}
+        />
+      )}
     </section>
   );
 }

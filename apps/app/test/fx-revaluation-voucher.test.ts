@@ -2,7 +2,7 @@
 // The entry the year-end revaluation worksheet turns into (#6934): the lines per regime, the grouping, the refusals and the double-post guard.
 import { describe, expect, it } from 'vitest';
 import { JOURNAL_VOUCHER_MAX_LINES, fxRevalKey, parseFxRevalKey, type FxRevaluation, type FxRevaluationRow } from '@ludy/kernel-contract';
-import { FX_DESCRIPTION_MAX, fxRevaluationVoucher, postedFxRevaluation } from '../src/lib/fx-revaluation-voucher.ts';
+import { FX_DESCRIPTION_MAX, fxRevaluationVoucher, fxVoucherToJournalCopy, postedFxRevaluation } from '../src/lib/fx-revaluation-voucher.ts';
 
 const P1 = '0190a000-0000-7000-8000-0000000000b1';
 const P2 = '0190a000-0000-7000-8000-0000000000b2';
@@ -309,5 +309,31 @@ describe('the card state (the guard itself is the server\'s)', () => {
 
   it('offers the entry again once the posted one was reversed, and finds the live one among several', () => {
     expect(postedFxRevaluation([entry({ id: 'old', reversedBy: { id: 'y' } }), entry({ id: 'new' })], '2026-12-31')?.id).toBe('new');
+  });
+});
+
+describe('fxVoucherToJournalCopy', () => {
+  it('maps the reporting date, description, note, and line partyId/memo into a JournalCopy without empty optional fields', () => {
+    const built = build(
+      view(
+        [
+          row({ account: '331', partyId: P1, difference: '1000000' }),
+          row({ account: '1122', difference: '-250000' }),
+        ],
+        { asOf: '2026-12-31', bankName: 'Vietcombank' },
+      ),
+    );
+    if (!built.ok) throw new Error(`blocked: ${built.block}`);
+    const copy = fxVoucherToJournalCopy(built.voucher, 'Pre-filled from worksheet.');
+    expect(copy.date).toBe('2026-12-31');
+    expect(copy.description).toContain('[fx-reval:2026-12-31]');
+    expect(copy.description).toContain('USD 25000');
+    expect(copy.note).toBe('Pre-filled from worksheet.');
+    expect(copy.lines[0]).toEqual({ account: '1122', debit: '', credit: '250000', memo: 'USD @ 25000 x1' });
+    expect('partyId' in (copy.lines[0] ?? {})).toBe(false);
+    expect(copy.lines[1]).toEqual({ account: '331', debit: '1000000', credit: '', partyId: P1, memo: 'USD @ 25000 x1' });
+    // Counter lines carry neither partyId nor memo.
+    expect('memo' in (copy.lines[2] ?? {})).toBe(false);
+    expect('partyId' in (copy.lines[2] ?? {})).toBe(false);
   });
 });

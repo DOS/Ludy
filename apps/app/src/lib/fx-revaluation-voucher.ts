@@ -8,6 +8,7 @@
 //  - TT133: through 413, gross (Cr 413 for the gains, Dr 413 for the losses), then the net closed out of 413: Dr 413 and Cr 515 for a net gain, Dr 635 and Cr 413 for a net loss. 413 ends at nil.
 // Lines are grouped per account and party (the net of the group) so the entry fits the voucher's line limit; an entry that still does not fit is refused, never cut. Rates are typed, never fixed or fetched.
 import { JOURNAL_VOUCHER_MAX_LINES, fxRevalKey, needsParty, parseFxRevalKey, type FxRevaluation, type FxRevaluationRow } from '@ludy/kernel-contract';
+import type { JournalCopy } from './journal-voucher.ts';
 
 export const FX_REVAL_SOURCE_TYPE = 'finance.journal_voucher';
 export const FX_DESCRIPTION_MAX = 300;
@@ -131,6 +132,21 @@ export interface FxEntryLike {
   lines: ReadonlyArray<{ accountCode: string }>;
   reverses: unknown;
   reversedBy: unknown;
+}
+
+export function fxVoucherToJournalCopy(voucher: FxVoucherStart, note: string): JournalCopy {
+  return {
+    date: voucher.date,
+    description: voucher.description,
+    note,
+    lines: voucher.lines.map((l) => ({
+      account: l.account,
+      debit: l.debit,
+      credit: l.credit,
+      ...(l.partyId ? { partyId: l.partyId } : {}),
+      ...(l.memo ? { memo: l.memo } : {}),
+    })),
+  };
 }
 
 export function postedFxRevaluation<T extends FxEntryLike>(entries: readonly T[], asOf: string): T | null {
