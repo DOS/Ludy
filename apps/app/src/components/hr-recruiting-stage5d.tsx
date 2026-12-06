@@ -7,7 +7,9 @@ import { useMutation, useQuery } from '@tanstack/react-query';
 import { useEffect, useRef, useState } from 'react';
 import { useLocale, useTranslations } from 'use-intl';
 import {
+  HR_CANDIDATE_SOURCE_CHANNELS,
   HR_ENGAGE_CHANNELS,
+  type HrCandidateSourceChannel,
   type HrCandidateView,
   type HrCvExtractDraft,
   type HrEngageChannel,
@@ -281,6 +283,46 @@ export function FunnelAnalyticsSection({
                 ))}
               </DataTable>
             </div>
+          </div>
+
+          <div className="min-w-0" data-testid="hr-analytics-channel-roi">
+            <h3 className="mb-2 text-sm font-medium text-foreground">{t('analytics.channelsTitle')}</h3>
+            <DataTable
+              head={[
+                t('analytics.channelName'),
+                t('analytics.applicationsCount'),
+                t('analytics.sharePct'),
+                t('analytics.interviewCount'),
+                t('analytics.offerCount'),
+                t('analytics.hiredCount'),
+                t('analytics.hireRatePct'),
+              ]}
+              numeric={[1, 2, 3, 4, 5, 6]}
+            >
+              {[...(data.channelMetrics ?? [])]
+                .sort((a, b) => b.hiredCount - a.hiredCount || b.count - a.count)
+                .map((row) => {
+                  const isKnownChannel = (HR_CANDIDATE_SOURCE_CHANNELS as readonly string[]).includes(row.channel);
+                  const channelLabel = isKnownChannel
+                    ? t(`channels.${row.channel as HrCandidateSourceChannel}`)
+                    : row.channel === 'legacy_job_board'
+                      ? t('analytics.legacyJobBoardChannel')
+                      : row.channel;
+                  return (
+                    <TableRow key={row.channel} data-testid="hr-analytics-channel-row">
+                      <TableCell className="font-medium">{channelLabel}</TableCell>
+                      <TableCell className={NUM}>{row.count}</TableCell>
+                      <TableCell className={NUM}>{`${f.decimal(row.sharePct, 1)}%`}</TableCell>
+                      <TableCell className={NUM}>{row.interviewCount}</TableCell>
+                      <TableCell className={NUM}>{row.offerCount}</TableCell>
+                      <TableCell className={NUM}>{row.hiredCount}</TableCell>
+                      <TableCell className={NUM}>
+                        {row.hireRatePct !== null ? `${f.decimal(row.hireRatePct, 2)}%` : t('analytics.noData')}
+                      </TableCell>
+                    </TableRow>
+                  );
+                })}
+            </DataTable>
           </div>
         </div>
       )}
