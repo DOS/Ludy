@@ -327,13 +327,21 @@ suite('bio page inquiry form end-to-end (#6828)', () => {
     expect(convRows.rows[0]?.body).toContain('Nguyễn Minh');
     expect(convRows.rows[0]?.body).toContain('0000 000 104');
 
-    // Outbound platform reply is blocked (no external platform behind bio_inquiry) and bio_inquiry is excluded from default Social channel pickers.
+    // Outbound platform reply and in-app auto-draft are blocked (no external platform behind bio_inquiry) and bio_inquiry is excluded from default Social channel pickers.
     const detail = await rt.query<ConversationDetail>('kernel.conversation.get', { conversationId: convId! }, { actor: asUser(o.owner), orgId: o.orgId });
     expect(detail.reply.allowed).toBe(false);
     expect(detail.reply.reason).toBe('not_supported');
     await expect(
-      rt.execute('kernel.conversation.reply', { conversationId: convId!, text: 'Xin chào', basisSeq: detail.conversation.lastSeq }, { actor: asUser(o.owner), orgId: o.orgId }),
+      rt.execute('kernel.conversation.reply', { conversationId: convId!, body: 'Xin chào', lastSeenSeq: detail.conversation.lastSeq }, { actor: asUser(o.owner), orgId: o.orgId }),
     ).rejects.toMatchObject({ code: 'REPLY_NOT_SUPPORTED', status: 409 });
+    await expect(
+      rt.execute('kernel.conversation.draft_request', { conversationId: convId! }, { actor: asUser(o.owner), orgId: o.orgId }),
+    ).rejects.toMatchObject({ code: 'REPLY_NOT_SUPPORTED', status: 409 });
+
+    // Backdate last_inbound_at past the 20s burst window and verify conversation_draft_due never returns bio_inquiry (prevents global auto-draft starvation).
+    await admin((c) => c.query("UPDATE ludy_kernel.conversation SET last_inbound_at = now() - interval '60 seconds' WHERE org_id = $1 AND id = $2", [o.orgId, convId]));
+    const draftDue = await workerPool.query<{ conversation_id: string }>('SELECT conversation_id FROM ludy_kernel.conversation_draft_due(50)');
+    expect(draftDue.rows.some((r) => r.conversation_id === convId)).toBe(false);
 
     const defaultChannels = await rt.query<Array<{ provider: string }>>('kernel.channel.list', {}, { actor: asUser(o.owner), orgId: o.orgId });
     expect(defaultChannels.some((ch) => ch.provider === 'bio_inquiry')).toBe(false);
