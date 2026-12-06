@@ -71,6 +71,8 @@ const FINANCE_SCREENS = {
     { path: 'journal/opening-balances' },
     // The third tab of Chứng từ, after "Chờ duyệt" and "Tất cả chứng từ" (lean nav F3, #4793): not a menu item, and found with Ctrl K as "Phiếu thu chi".
     { path: 'vouchers', app: 'finance', find: 'vouchers' },
+    // The print view of one posted cash voucher (#6814), opened from its row in the list: not a menu item and not found with Ctrl K, and only where finance runs.
+    { path: 'vouchers/$id/print', app: 'finance' },
     // The drafts of the sales e-invoices a business will issue (#2500).
     { path: 'sales-invoices' },
     // The items of stock, their moves and the goods lines not yet assigned to an item (#2512).

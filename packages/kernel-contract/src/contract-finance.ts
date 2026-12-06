@@ -295,7 +295,7 @@ import {
   zQuarterSummaryExplanation,
 } from './finance-quarter-summary.ts';
 import { zCitEstimateExplanation, zCitYearInputSaved, zCitYearInputSet, zFinanceCitEstimate, zFinanceCitEstimateExplainAsk, zFinanceCitEstimateInput } from './finance-cit-estimate.ts';
-import { zCashVoucherPage, zOpenForeignInvoice, zVoucherCursor } from './cash-voucher.ts';
+import { zCashVoucherPage, zCashVoucherPrintView, zOpenForeignInvoice, zVoucherCursor } from './cash-voucher.ts';
 import { zFixedAsset, zFixedAssetCreate, zFixedAssetEnd, zFixedAssetEndResult, zUnregisteredAssets } from './fixed-asset.ts';
 import { zCashFlowMethod, zStatementsHtkkCheck, zStatementsHtkkExport, zStatementsHtkkYear } from './statements-htkk.ts';
 import { zBookEntity } from './legal-entity.ts';
@@ -409,6 +409,8 @@ export const financeContractParts = {
         }),
       )
       .output(zCashVoucherPage),
+    // One posted voucher by its id, for its print view (#6814): null when there is none or the caller may not read its legal entity. The entry's lines are read with journal.get.
+    get: oc.input(z.object({ id: zId })).output(zCashVoucherPrintView.nullable()),
     // Open foreign-currency invoices for a party & direction (#963), available for settlement with FX gain/loss.
     openForeignInvoices: oc
       .input(z.object({ partyId: zId, direction: z.enum(['purchase', 'sale']), search: z.string().trim().max(50).optional(), legalEntityId: zId.optional() }))

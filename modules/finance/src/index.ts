@@ -11,7 +11,7 @@ import { fixedAssetCommands, fixedAssetQueries } from './fixed-assets.ts';
 import { createAccount, setVendorDefaultAccount, updateAccount } from './accounts.ts';
 import { categorizationCommands, categorizationQueries } from './categorization.ts';
 import { recordPurchase, revisePurchase } from './record.ts';
-import { cashVouchers, openForeignInvoices, prepareVoucher, recordVoucher, vouchersList } from './cash-voucher.ts';
+import { cashVouchers, openForeignInvoices, prepareVoucher, recordVoucher, voucherGet, vouchersList } from './cash-voucher.ts';
 import { prepareJournalVoucher, recordJournalVoucher } from './journal-voucher.ts';
 import { prepareYearClosing, recordYearClosing } from './year-closing.ts';
 import { prepareReversal, reverseEntry } from './reversal.ts';
@@ -409,6 +409,7 @@ export const financeQueries = [
   customerBriefSummaryQuery,
   openingBalancePreview,
   vouchersList,
+  voucherGet,
   openForeignInvoices,
   cashVouchers,
   portalListSource,

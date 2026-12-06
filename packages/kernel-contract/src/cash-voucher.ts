@@ -110,6 +110,10 @@ export const zCashVoucherView = z.object({
 });
 export type CashVoucherView = z.infer<typeof zCashVoucherView>;
 
+// One voucher for its print view (#6814): the row the list shows and the legal entity it belongs to, whose name and tax code head the paper.
+export const zCashVoucherPrintView = zCashVoucherView.extend({ legalEntityId: zId });
+export type CashVoucherPrintView = z.infer<typeof zCashVoucherPrintView>;
+
 // An open foreign-currency invoice available to settle with a cash/bank voucher (#963).
 export const zOpenForeignInvoice = z.object({
   documentId: zId,
