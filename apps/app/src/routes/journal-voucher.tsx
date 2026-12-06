@@ -41,12 +41,12 @@ export function JournalVoucherFormPanel({ slug, onClose, copyFrom }: { slug: str
   const f = useFormat();
   const accounts = useQuery(orpc.accounts.list.queryOptions());
   const parties = useQuery(orpc.parties.list.queryOptions({ input: { all: true } }));
-  const [date, setDate] = useState(() => vietnamToday());
+  const [date, setDate] = useState(() => copyFrom?.date ?? vietnamToday());
   const [description, setDescription] = useState(copyFrom?.description ?? '');
-  const [lines, setLines] = useState<Line[]>(() => (copyFrom ? copyFrom.lines.map((l) => ({ ...newLine(l.account), debit: l.debit, credit: l.credit, partyId: l.partyId ?? '' })) : [newLine(), newLine()]));
+  const [lines, setLines] = useState<Line[]>(() => (copyFrom ? copyFrom.lines.map((l) => ({ ...newLine(l.account), debit: l.debit, credit: l.credit, partyId: l.partyId ?? '', memo: l.memo ?? '' })) : [newLine(), newLine()]));
   const [touched, setTouched] = useState(false);
-  // A note on each line opens on request: most entries are explained once, by the reason above.
-  const [details, setDetails] = useState(false);
+  // A note on each line opens on request, or right away when a pre-fill carries line memos (#6934).
+  const [details, setDetails] = useState(() => Boolean(copyFrom?.lines.some((l) => Boolean(l.memo))));
   // Lines whose amounts the user left with something typed: their problem shows under them before the submit (#1515).
   const [checked, setChecked] = useState<ReadonlySet<string>>(() => new Set());
   const ids = useId();
