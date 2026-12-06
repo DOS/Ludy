@@ -250,6 +250,8 @@ describe('Notes N8 contracts (#1677)', () => {
       dueOn: null,
       dueAt: null,
       dueTime: null,
+      durationMinutes: null,
+      calendarEventId: null,
       timeZone: 'Asia/Ho_Chi_Minh',
       remindAt: null,
       group: 'none',

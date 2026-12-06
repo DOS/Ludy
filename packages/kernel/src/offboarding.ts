@@ -67,9 +67,9 @@ export const EXPORT_TABLES = {
   'kernel.agent': { from: 'ludy_kernel.agent', omit: [] },
   'kernel.task': { from: 'ludy_kernel.task', omit: [] },
   'kernel.task_comment': { from: 'ludy_kernel.task_comment', omit: [] },
-  // Members' calendars (#1313): working hours and events, bookings included.
+  // Members' calendars (#1313): working hours and events, bookings included. Personal to-do timeblocks (kind = 'todo', ADR-0037 / ADR-0067) stay out of org exports.
   'kernel.availability_rule': { from: 'ludy_kernel.availability_rule', omit: [] },
-  'kernel.calendar_event': { from: 'ludy_kernel.calendar_event', omit: [] },
+  'kernel.calendar_event': { from: "(SELECT e.* FROM ludy_kernel.calendar_event e WHERE e.kind <> 'todo')", omit: [] },
   // Connected channel accounts (ADR-0025). Their sealed tokens (ludy_kernel.credential) are secrets and stay out.
   // The keyed hash of the Meta user who granted a connection (Meta's data deletion callback) is the deployment's, not the org's.
   'kernel.channel_connection': { from: 'ludy_kernel.channel_connection', omit: ['granted_by_hash', 'chat_hook', 'chat_hook_next', 'chat_hook_key_id', 'chat_displace_pending', 'chat_hook_rekey_after', 'chat_business_order', 'hide_uncertain_cursor', 'hide_uncertain_pages'] },
