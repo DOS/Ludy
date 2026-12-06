@@ -97,8 +97,9 @@ export function MyWorkDayStrip({
                   ? 'border-primary bg-primary/15 text-foreground'
                   : isToday
                     ? 'border-primary/50 bg-primary/5 text-foreground hover:bg-accent'
-                    : 'border-transparent bg-transparent text-muted-foreground hover:bg-accent hover:text-foreground',
-                isPast && !isSelected && 'opacity-70',
+                    : isPast
+                      ? 'border-transparent bg-muted/30 text-muted-foreground hover:bg-accent hover:text-foreground'
+                      : 'border-transparent bg-transparent text-foreground hover:bg-accent',
               )}
             >
               <span className="truncate text-[10px] font-medium uppercase">{weekday}</span>

@@ -21188,7 +21188,7 @@ export const vi = {
     },
     reschedule: {
       today: 'Dời lịch',
-      todayAria: 'Dời tất cả việc quá hạn về hôm nay',
+      todayAria: 'Dời lịch tất cả việc quá hạn về hôm nay',
       tomorrow: 'Ngày mai',
       nextMonday: 'Đầu tuần sau',
       pickDate: 'Chọn ngày',

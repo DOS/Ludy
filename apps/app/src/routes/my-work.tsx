@@ -109,6 +109,7 @@ import {
 import { parseTags, tagCounts } from '../lib/notes.ts';
 import { projectsInstalled } from '../lib/projects.ts';
 import { useRootAssigneeLabel } from '../lib/root-assignee.ts';
+import { useScreenTitle } from '../lib/screen-title.ts';
 import { taskTitleText } from '../lib/task-title.ts';
 
 const LIST_COLOR_DOT: Record<TodoListColor, string> = {
@@ -508,6 +509,7 @@ function HandOverDialog({ todo, disabled, onDone }: { todo: Todo; disabled: bool
   const t = useTranslations('myWork');
   const common = useTranslations('common');
   const f = useFormat();
+  useScreenTitle(t('title'));
   const hasProjects = projectsInstalled();
   const chart = useQuery(orpc.chart.get.queryOptions());
   const positions = (chart.data?.positions ?? []).filter((p) => p.status !== 'archived');
@@ -672,14 +674,21 @@ function TaskRow({ task, slug, chart, projectsActive }: { task: MyWorkTask; slug
   );
 }
 
+const MY_WORK_TABLE_GRID =
+  'grid grid-cols-[minmax(0,1fr)_auto] items-center sm:grid-cols-[minmax(0,1fr)_10rem_10rem] md:grid-cols-[minmax(0,1fr)_10rem_10rem_9rem]';
+
 function TaskTableRow({ task, slug, chart, projectsActive }: { task: MyWorkTask; slug: string; chart: Chart | undefined; projectsActive: boolean }) {
   const t = useTranslations('myWork');
   const tt = useTranslations('tasks');
   const rootAssignee = useRootAssigneeLabel();
   const f = useFormat();
   return (
-    <tr data-testid="my-work-task" className="border-b border-border/60 last:border-b-0 hover:bg-muted/30">
-      <td className="px-3 py-2 align-middle">
+    <div
+      role="row"
+      data-testid="my-work-task"
+      className={cn(MY_WORK_TABLE_GRID, 'border-b border-border/60 last:border-b-0 hover:bg-muted/30')}
+    >
+      <div role="cell" className="min-w-0 px-3 py-2">
         <div className="flex flex-wrap items-center gap-2">
           <Badge variant="secondary">{t('teamTask')}</Badge>
           <Link to="/o/$slug/tasks/$id" params={{ slug, id: task.id }} className="min-w-0 flex-1 truncate text-sm text-link hover:underline">
@@ -710,8 +719,8 @@ function TaskTableRow({ task, slug, chart, projectsActive }: { task: MyWorkTask;
             />
           )}
         </div>
-      </td>
-      <td className="px-3 py-2 align-middle whitespace-nowrap">
+      </div>
+      <div role="cell" className="px-3 py-2 whitespace-nowrap">
         {task.due ? (
           <Badge variant={task.overdue ? 'destructive' : 'outline'}>
             {task.overdue && <span className="sr-only">{t('overdue')}: </span>}
@@ -720,14 +729,14 @@ function TaskTableRow({ task, slug, chart, projectsActive }: { task: MyWorkTask;
         ) : (
           <span className="text-xs text-subtle-foreground">{t('table.noDate')}</span>
         )}
-      </td>
-      <td className="hidden px-3 py-2 align-middle whitespace-nowrap sm:table-cell">
+      </div>
+      <div role="cell" className="hidden px-3 py-2 whitespace-nowrap sm:block">
         <span className="text-xs text-subtle-foreground">{t('table.noDate')}</span>
-      </td>
-      <td className="hidden px-3 py-2 align-middle whitespace-nowrap md:table-cell">
+      </div>
+      <div role="cell" className="hidden px-3 py-2 whitespace-nowrap md:block">
         <span className="text-xs text-subtle-foreground">{t('teamTask')}</span>
-      </td>
-    </tr>
+      </div>
+    </div>
   );
 }
 
@@ -740,6 +749,7 @@ function TodoEditor({ todo, lists, onClose }: { todo: Todo; lists: readonly Todo
   const t = useTranslations('myWork');
   const common = useTranslations('common');
   const f = useFormat();
+  useScreenTitle(t('title'));
   const [title, setTitle] = useState(todo.title);
   const [details, setDetails] = useState(todo.details);
   const [steps, setSteps] = useState<TodoStep[]>(todo.checklist);
@@ -1495,6 +1505,7 @@ export function MyWorkPage() {
   const t = useTranslations('myWork');
   const common = useTranslations('common');
   const f = useFormat();
+  useScreenTitle(t('title'));
   const locale = useLocale() === 'en' ? 'en' : 'vi';
   const viewerTz = browserTimeZone();
   const [dayTick, setDayTick] = useState(0);
@@ -2251,7 +2262,8 @@ export function MyWorkPage() {
     const isEditingDue = inlineDueId === todo.id;
     const isEditingDeadline = inlineDeadlineId === todo.id;
     return [
-      <tr
+      <div
+        role="row"
         key={todo.id}
         data-todo-id={todo.id}
         data-testid="todo-row"
@@ -2278,12 +2290,13 @@ export function MyWorkPage() {
             : undefined
         }
         className={cn(
+          MY_WORK_TABLE_GRID,
           'border-b border-border/60 last:border-b-0 hover:bg-muted/25',
           visibleSelected === todo.id && 'bg-primary/5 ring-1 ring-primary/40 ring-inset',
           draggedTodoId === todo.id && 'opacity-60',
         )}
       >
-        <td className="px-3 py-2 align-middle">
+        <div role="cell" className="min-w-0 px-3 py-2">
           <div className="flex flex-wrap items-center gap-2">
             {(needsWork || view === 'done') && (todo.status === 'open' || todo.status === 'done') ? (
               <TodoPriorityCheckbox
@@ -2417,6 +2430,73 @@ export function MyWorkPage() {
                 </Button>
               </div>
             )}
+            {todo.status === 'handed_over' && todo.taskId && (
+              <Link to="/o/$slug/tasks/$id" params={{ slug, id: todo.taskId }} data-testid="todo-handed-over" className="text-xs text-link hover:underline">
+                <Badge variant="secondary">{t('handedOver')}</Badge> {t('openTask')}
+              </Link>
+            )}
+            {view === 'done' && todo.doneAt && <span className="text-xs text-subtle-foreground">{t('doneOn', { at: f.dateTime(todo.doneAt) })}</span>}
+            {view === 'open' && (
+              <span className="flex gap-1">
+                <Button type="button" variant="ghost" size="sm" disabled={!up || act.isPending} aria-label={t('moveUp', { title: todo.title })} onClick={() => up && act.mutate({ what: 'reorder', todoId: todo.id, ...up })}>
+                  ↑
+                </Button>
+                <Button type="button" variant="ghost" size="sm" disabled={!down || act.isPending} aria-label={t('moveDown', { title: todo.title })} onClick={() => down && act.mutate({ what: 'reorder', todoId: todo.id, ...down })}>
+                  ↓
+                </Button>
+              </span>
+            )}
+            {view === 'trash' && (
+              <Button type="button" variant="outline" size="sm" disabled={act.isPending} onClick={() => act.mutate({ what: 'restore', todoId: todo.id })}>
+                {t('restore')}
+              </Button>
+            )}
+          </div>
+        </div>
+        <div role="cell" className="px-3 py-2">
+          <div className="flex flex-wrap items-center gap-1">
+            {isEditingDue && writer && todo.status === 'open' ? (
+              <div className="flex items-center gap-1">
+                <DateInput
+                  value={todo.dueOn ?? ''}
+                  onChange={(next) => {
+                    quickUpdate.mutate({ todoId: todo.id, dueOn: next || null });
+                  }}
+                  aria-label={t('dueOnFor', { title: todo.title })}
+                  className="w-32"
+                />
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="icon-xs"
+                  aria-label={common('close')}
+                  onClick={() => setInlineDueId(null)}
+                  className="max-md:min-h-11 max-md:min-w-11"
+                >
+                  <ProjectIcon name="remove" className="size-3" />
+                </Button>
+              </div>
+            ) : (
+              <div className="flex items-center gap-1">
+                {todo.dueOn ? <DueChip todo={todo} /> : <span className="text-xs text-subtle-foreground">{t('table.noDate')}</span>}
+                {writer && todo.status === 'open' && (
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="icon-xs"
+                    aria-label={t('dueOnFor', { title: todo.title })}
+                    data-testid="todo-inline-due-trigger"
+                    onClick={() => {
+                      setInlineDeadlineId(null);
+                      setInlineDueId(todo.id);
+                    }}
+                    className="text-muted-foreground opacity-70 hover:opacity-100 max-md:min-h-11 max-md:min-w-11"
+                  >
+                    <ProjectIcon name="calendar" className="size-3.5" />
+                  </Button>
+                )}
+              </div>
+            )}
             {view === 'upcoming' && todo.status === 'open' && (
               <div className="flex flex-wrap items-center gap-1" data-testid="todo-upcoming-move">
                 {todo.dueOn && (
@@ -2471,74 +2551,9 @@ export function MyWorkPage() {
                 </NativeSelect>
               </div>
             )}
-            {todo.status === 'handed_over' && todo.taskId && (
-              <Link to="/o/$slug/tasks/$id" params={{ slug, id: todo.taskId }} data-testid="todo-handed-over" className="text-xs text-link hover:underline">
-                <Badge variant="secondary">{t('handedOver')}</Badge> {t('openTask')}
-              </Link>
-            )}
-            {view === 'done' && todo.doneAt && <span className="text-xs text-subtle-foreground">{t('doneOn', { at: f.dateTime(todo.doneAt) })}</span>}
-            {view === 'open' && (
-              <span className="flex gap-1">
-                <Button type="button" variant="ghost" size="sm" disabled={!up || act.isPending} aria-label={t('moveUp', { title: todo.title })} onClick={() => up && act.mutate({ what: 'reorder', todoId: todo.id, ...up })}>
-                  ↑
-                </Button>
-                <Button type="button" variant="ghost" size="sm" disabled={!down || act.isPending} aria-label={t('moveDown', { title: todo.title })} onClick={() => down && act.mutate({ what: 'reorder', todoId: todo.id, ...down })}>
-                  ↓
-                </Button>
-              </span>
-            )}
-            {view === 'trash' && (
-              <Button type="button" variant="outline" size="sm" disabled={act.isPending} onClick={() => act.mutate({ what: 'restore', todoId: todo.id })}>
-                {t('restore')}
-              </Button>
-            )}
           </div>
-        </td>
-        <td className="px-3 py-2 align-middle whitespace-nowrap">
-          {isEditingDue && writer && todo.status === 'open' ? (
-            <div className="flex items-center gap-1">
-              <DateInput
-                value={todo.dueOn ?? ''}
-                onChange={(next) => {
-                  quickUpdate.mutate({ todoId: todo.id, dueOn: next || null });
-                }}
-                aria-label={t('dueOnFor', { title: todo.title })}
-                className="w-32"
-              />
-              <Button
-                type="button"
-                variant="ghost"
-                size="icon-xs"
-                aria-label={common('close')}
-                onClick={() => setInlineDueId(null)}
-                className="max-md:min-h-11 max-md:min-w-11"
-              >
-                <ProjectIcon name="remove" className="size-3" />
-              </Button>
-            </div>
-          ) : (
-            <div className="flex items-center gap-1">
-              {todo.dueOn ? <DueChip todo={todo} /> : <span className="text-xs text-subtle-foreground">{t('table.noDate')}</span>}
-              {writer && todo.status === 'open' && (
-                <Button
-                  type="button"
-                  variant="ghost"
-                  size="icon-xs"
-                  aria-label={t('dueOnFor', { title: todo.title })}
-                  data-testid="todo-inline-due-trigger"
-                  onClick={() => {
-                    setInlineDeadlineId(null);
-                    setInlineDueId(todo.id);
-                  }}
-                  className="text-muted-foreground opacity-70 hover:opacity-100 max-md:min-h-11 max-md:min-w-11"
-                >
-                  <ProjectIcon name="calendar" className="size-3.5" />
-                </Button>
-              )}
-            </div>
-          )}
-        </td>
-        <td className="hidden px-3 py-2 align-middle whitespace-nowrap sm:table-cell">
+        </div>
+        <div role="cell" className="hidden px-3 py-2 whitespace-nowrap sm:block">
           {isEditingDeadline && writer && todo.status === 'open' ? (
             <div className="flex items-center gap-1">
               <DateInput
@@ -2597,8 +2612,8 @@ export function MyWorkPage() {
               )}
             </div>
           )}
-        </td>
-        <td className="hidden px-3 py-2 align-middle whitespace-nowrap md:table-cell">
+        </div>
+        <div role="cell" className="hidden px-3 py-2 whitespace-nowrap md:block">
           {todoList ? (
             <Button
               type="button"
@@ -2617,15 +2632,15 @@ export function MyWorkPage() {
           ) : (
             <span className="text-xs text-subtle-foreground">{t('listInbox')}</span>
           )}
-        </td>
-      </tr>,
+        </div>
+      </div>,
       ...(editing === todo.id
         ? [
-            <tr key={`${todo.id}:editor`} className="border-b border-border/60 bg-muted/20">
-              <td colSpan={4} className="px-4 pb-3">
+            <div role="row" key={`${todo.id}:editor`} className="border-b border-border/60 bg-muted/20">
+              <div role="cell" className="px-4 pb-3">
                 <EditorFor id={todo.id} lists={personalLists} onClose={() => setEditing((current) => (current === todo.id ? null : current))} />
-              </td>
-            </tr>,
+              </div>
+            </div>,
           ]
         : []),
     ];
@@ -2644,22 +2659,25 @@ export function MyWorkPage() {
     }
     return (
       <div className="overflow-x-auto">
-        <table className="w-full border-collapse text-sm" data-testid="my-work-table">
-          <thead>
-            <tr className="border-b border-border bg-muted/35 text-left text-xs font-medium text-subtle-foreground">
-              <th scope="col" className="px-3 py-2 font-medium">{t('table.colTask')}</th>
-              <th scope="col" className="w-40 px-3 py-2 font-medium whitespace-nowrap">{t('table.colDueOn')}</th>
-              <th scope="col" className="hidden w-40 px-3 py-2 font-medium whitespace-nowrap sm:table-cell">{t('table.colDeadline')}</th>
-              <th scope="col" className="hidden w-36 px-3 py-2 font-medium whitespace-nowrap md:table-cell">{t('table.colList')}</th>
-            </tr>
-          </thead>
-          <tbody>
+        <div role="table" className="w-full text-sm" data-testid="my-work-table">
+          <div role="rowgroup">
+            <div
+              role="row"
+              className={cn(MY_WORK_TABLE_GRID, 'border-b border-border bg-muted/35 text-left text-xs font-medium text-subtle-foreground')}
+            >
+              <div role="columnheader" className="px-3 py-2 font-medium">{t('table.colTask')}</div>
+              <div role="columnheader" className="px-3 py-2 font-medium whitespace-nowrap">{t('table.colDueOn')}</div>
+              <div role="columnheader" className="hidden px-3 py-2 font-medium whitespace-nowrap sm:block">{t('table.colDeadline')}</div>
+              <div role="columnheader" className="hidden px-3 py-2 font-medium whitespace-nowrap md:block">{t('table.colList')}</div>
+            </div>
+          </div>
+          <div role="rowgroup">
             {groupTodosList.flatMap((todo) => tableRowsForTodo(todo, groupTodosList))}
             {groupTasksList.map((task) => (
               <TaskTableRow key={task.id} task={task} slug={slug} chart={chart.data} projectsActive={projectsActive} />
             ))}
-          </tbody>
-        </table>
+          </div>
+        </div>
       </div>
     );
   };

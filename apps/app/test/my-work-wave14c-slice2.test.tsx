@@ -45,6 +45,15 @@ vi.mock('../src/lib/api-base.ts', () => ({
   serverOrigin: () => 'https://app.ludy.vn',
 }));
 
+vi.mock('../src/lib/my-work-prefs.ts', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../src/lib/my-work-prefs.ts')>();
+  return {
+    ...actual,
+    useMyWorkLayoutMode: () => [actual.getMyWorkLayoutMode(), actual.setMyWorkLayoutMode] as const,
+    useMyWorkSplitCalendar: () => [actual.getMyWorkSplitCalendar(), actual.setMyWorkSplitCalendar] as const,
+  };
+});
+
 vi.mock('../src/lib/api.ts', async () => {
   const { QueryClient: QC } = await import('@tanstack/react-query');
   state.client = new QC({ defaultOptions: { queries: { retry: false, retryOnMount: false } } });
