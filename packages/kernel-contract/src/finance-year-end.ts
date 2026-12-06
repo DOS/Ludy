@@ -35,6 +35,9 @@ export const zYearEndItem = z.object({
   // Only on `depreciation`, and only when above zero (#6641): the purchase lines booked to an asset account (211, 213, 242) that no register entry names, which the register has to be told of before anything is
   // depreciated. Absent on every other item and when there is none.
   unregistered: z.number().int().positive().optional(),
+  // Only on `closing_entry`, and only true (#6761): a closing is in force but an entry dated in the year was posted after it, so classes 5 to 8 or 911 are not zero at the year's last day and the closing no
+  // longer covers the books. The item is open (the closing is to be reversed and made again); absent on every other item and when the closing is current.
+  stale: z.literal(true).optional(),
   due: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).nullable(),
 });
 export type YearEndItem = z.infer<typeof zYearEndItem>;

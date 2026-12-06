@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // The transfer note of a payment reminder (#6709): always the same for the same reminder, a different one for any other, never a look-alike character or anything personal, found in a bank's text however the bank
-// writes it, and the QR path that stays dormant until an account has a bank with a verified BIN.
+// writes it, and the QR path that is on only for an account whose bank has a sourced BIN.
 import { describe, expect, it } from 'vitest';
 import { REMINDER_MEMO_TOKENS_MAX, isReminderMemo, reminderMemo, reminderMemosIn, reminderQr } from '../src/index.ts';
 
@@ -79,13 +79,22 @@ describe('reminderMemosIn', () => {
   });
 });
 
-describe('reminderQr (dormant until an account has a bank with a verified BIN)', () => {
+describe('reminderQr (on only for an account whose bank has a verified BIN)', () => {
   const memo = reminderMemo(input);
   const account = { bankCode: null as string | null, number: '0123456789' };
 
-  it('gives no QR for an account with no recorded bank, for any bank of the list today, or for a total that is not plain VND', () => {
+  it('gives a QR for an account at a bank with a sourced BIN (the real list), naming that BIN and the note', () => {
+    const qr = reminderQr({ ...account, bankCode: 'VCB' }, '1500000', memo, true);
+    expect(qr).toContain('0006970436');
+    expect(qr).toContain(`0810${memo}`);
+    expect(qr).toContain('540715000005802VN');
+  });
+
+  it('gives no QR for an account with no recorded bank, a bank without a verified BIN, a code outside the list, or a total that is not plain VND', () => {
     expect(reminderQr(account, '1500000', memo, true)).toBeNull();
-    expect(reminderQr({ ...account, bankCode: 'VCB' }, '1500000', memo, true)).toBeNull();
+    expect(reminderQr({ ...account, bankCode: 'CIMB' }, '1500000', memo, true)).toBeNull();
+    expect(reminderQr({ ...account, bankCode: 'DAB' }, '1500000', memo, true)).toBeNull();
+    expect(reminderQr({ ...account, bankCode: 'VCB' }, '1500000', memo, false)).toBeNull();
     expect(reminderQr({ ...account, bankCode: 'NOSUCHBANK' }, '1500000', memo, true)).toBeNull();
     expect(reminderQr({ ...account, bankCode: 'TESTBANK' }, '1500000', memo, false, () => ({ napasBin: '970001' }))).toBeNull();
   });

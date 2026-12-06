@@ -158,6 +158,18 @@ describe('buildYearEnd: the open items that can be done now', () => {
     expect(stateOf(carried.items, 'result_carried')).toEqual({ key: 'result_carried', state: 'done', waiting: false, count: 0, due: null });
   });
 
+  it('opens the closing entry with a reason when a closing is in force but an entry was posted into the year after it (#6761)', () => {
+    const stale = buildYearEnd(ENTITY, 2026, '2027-02-10', base({ closed: true, closingStale: true, lockedThrough: null }));
+    // Open and ready now (the closing is reversed and made again), one thing to do, and it says why.
+    expect(stateOf(stale.items, 'closing_entry')).toEqual({ key: 'closing_entry', state: 'open', waiting: false, count: 1, stale: true, due: null });
+    expect(readyKeys(stale)).toContain('closing_entry');
+    // A current closing stays done and carries no flag; the flag is read only when a closing is in force, so a year with none is plainly open without it.
+    expect(stateOf(buildYearEnd(ENTITY, 2026, '2027-02-10', base({ closed: true, closingStale: false })).items, 'closing_entry')).toEqual({ key: 'closing_entry', state: 'done', waiting: false, count: 0, due: null });
+    expect(stateOf(buildYearEnd(ENTITY, 2026, '2027-02-10', base({ closed: false, closingStale: true })).items, 'closing_entry')).toEqual({ key: 'closing_entry', state: 'open', waiting: false, count: 1, due: null });
+    // A household has no closing to go stale.
+    expect(stateOf(buildYearEnd(ENTITY, 2026, '2027-02-10', base({ household: true, closed: false, closingStale: true })).items, 'closing_entry')?.state).toBe('na');
+  });
+
   it('is done when every item is done, with the marks of the returns', () => {
     const checklist = buildYearEnd(
       ENTITY,

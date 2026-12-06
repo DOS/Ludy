@@ -79,6 +79,8 @@ export interface YearEndReads {
   resultCarried?: boolean;
   // Whether account 4212 has a non-zero balance at the year's last day (false when zero after closing, so nothing to carry).
   hasResultToCarry?: boolean;
+  // The closing is in force but an entry dated in the year was posted after it (#6761): classes 5 to 8 or 911 are not zero at the year's last day. Read only when `closed`; absent or false otherwise.
+  closingStale?: boolean;
   lockedThrough: string | null;
   // The org's tax calendar: the obligations it turned on, the last month of its fiscal year, and which of them are marked done for the year.
   tax: { obligations: readonly TaxObligation[]; fiscalYearEndMonth: number; marked: ReadonlySet<TaxObligation> };
@@ -112,12 +114,17 @@ export function buildYearEnd(legalEntityId: string, year: number, today: string,
             ? item('depreciation', 'done', false, 0)
             : item('depreciation', 'open', true, 0),
     stock_count: reads.stockKept ? one('stock_count', reads.stockCounted, !over) : na('stock_count'),
-    closing_entry: reads.household ? na('closing_entry') : one('closing_entry', reads.closed, !over),
+    closing_entry: reads.household
+      ? na('closing_entry')
+      : reads.closed && reads.closingStale === true
+        ? // A closing is in force but an entry was posted into the year after it (#6761): open and ready now (the closing is reversed and made again), never waiting, and it says why.
+          { ...item('closing_entry', 'open', false, 1), stale: true }
+        : one('closing_entry', reads.closed, !over),
     result_carried: reads.household
       ? na('result_carried')
       : reads.resultCarried
         ? item('result_carried', 'done', false, 0)
-        : !over || !reads.closed
+        : !over || !reads.closed || reads.closingStale === true
           ? item('result_carried', 'open', true, 1)
           : reads.hasResultToCarry === false
             ? na('result_carried')
