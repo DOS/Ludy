@@ -5455,6 +5455,10 @@ export function createRpcHandler(
         }),
       ),
     },
+    openingInvoice: {
+      list: os.openingInvoice.list.handler(({ context, input }) => inFinance(context, (orgId, actor) => runtime.query('finance.opening_invoice.list', input, { actor, orgId }))),
+      replace: os.openingInvoice.replace.handler(({ context, input }) => inFinance(context, (orgId, actor) => runtime.execute('finance.opening_invoice.replace', input, { actor, orgId }))),
+    },
     accounts: {
       list: os.accounts.list.handler(({ context }) =>
         inFinance(context, (orgId, actor) => runtime.query('finance.accounts.list', {}, { actor, orgId })),

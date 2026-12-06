@@ -45,6 +45,7 @@ export type ContractRouter = {
   journal: typeof financeContractParts.journal;
   vouchers: typeof financeContractParts.vouchers;
   openingBalance: typeof financeContractParts.openingBalance;
+  openingInvoice: typeof financeContractParts.openingInvoice;
   accounts: typeof financeContractParts.accounts;
   misaGoodsCodes: typeof financeContractParts.misaGoodsCodes;
   bankPartyRules: typeof financeContractParts.bankPartyRules;
@@ -123,6 +124,7 @@ export const contract: ContractRouter = {
   journal: financeContractParts.journal,
   vouchers: financeContractParts.vouchers,
   openingBalance: financeContractParts.openingBalance,
+  openingInvoice: financeContractParts.openingInvoice,
   accounts: financeContractParts.accounts,
   misaGoodsCodes: financeContractParts.misaGoodsCodes,
   bankPartyRules: financeContractParts.bankPartyRules,

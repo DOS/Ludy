@@ -278,6 +278,8 @@ describe('a translation is never a source: the migrations (E1, #3184)', () => {
       'ludy_kernel_org_purge_cit_year_input.sql',
       // #6782 (household QTT expense overrides): org_purge restates the full table list with ludy_finance.household_qtt_expense_override added after cit_year_input.
       'ludy_kernel_org_purge_household_qtt_expense_override.sql',
+      // #6898 (opening invoices): org_purge restates the full table list with ludy_finance.opening_invoice added after household_qtt_expense_override.
+      'ludy_kernel_org_purge_opening_invoice.sql',
     ]);
   });
 });
