@@ -5501,6 +5501,12 @@ export function createRpcHandler(
     openingInvoice: {
       list: os.openingInvoice.list.handler(({ context, input }) => inFinance(context, (orgId, actor) => runtime.query('finance.opening_invoice.list', input, { actor, orgId }))),
       replace: os.openingInvoice.replace.handler(({ context, input }) => inFinance(context, (orgId, actor) => runtime.execute('finance.opening_invoice.replace', input, { actor, orgId }))),
+      carryOverPreview: os.openingInvoice.carryOverPreview.handler(({ context, input }) =>
+        inFinance(context, (orgId, actor) => runtime.query('finance.opening_invoice.carry_over_preview', input, { actor, orgId })),
+      ),
+      carryOver: os.openingInvoice.carryOver.handler(({ context, input }) =>
+        inFinance(context, (orgId, actor) => runtime.execute('finance.opening_invoice.carry_over', input, { actor, orgId })),
+      ),
     },
     accounts: {
       list: os.accounts.list.handler(({ context }) =>

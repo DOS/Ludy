@@ -11,6 +11,7 @@ import { Input } from '@ludy/ui/components/input';
 import { TableCell, TableRow } from '@ludy/ui/components/table';
 import { DateInput } from '../components/date-input.tsx';
 import { useChosenEntity } from '../components/entity-switcher.tsx';
+import { OpeningInvoiceCarryOverBanner } from '../components/opening-invoice-carryover-banner.tsx';
 import { StepUpPrompt } from '../components/two-factor.tsx';
 import { DataTable, ErrorText, fieldErrorId, fieldHintId, Notice, PageHeader, PageSkeleton } from '../components/ui.tsx';
 import { useFormat } from '../i18n/provider.tsx';
@@ -117,6 +118,7 @@ function OpeningBalanceForm() {
     <>
       <PageHeader title={t('title')} subtitle={t('subtitle')} />
       <div className="space-y-4">
+        <OpeningInvoiceCarryOverBanner />
         <Card className="block p-4">
           <h2 className="text-sm font-medium text-foreground">{t('stepTemplate')}</h2>
           <p className="mt-1 text-sm text-muted-foreground">{t('templateHint')}</p>

@@ -15636,6 +15636,32 @@ export const en = {
     post: 'Post opening balances',
     stepUp: 'post the opening balances',
     posted: 'Opening balances posted.',
+    carryOver: {
+      title: 'Carry over opening invoice breakdown',
+      summary: '{count, plural, one {# opening invoice remains} other {# opening invoices remain}} on a reversed opening entry. You can carry the matching invoices over to the new opening entry.',
+      confirm: 'Carry over ({count, number})',
+      showPreview: 'Preview invoices',
+      hidePreview: 'Hide preview',
+      fittingBadge: '{count, plural, one {# invoice ready} other {# invoices ready}}',
+      skippedBadge: '{count, plural, one {# invoice skipped} other {# invoices skipped}}',
+      fittingHeading: 'Invoices that will be carried over',
+      skippedHeading: 'Skipped invoices (re-enter manually if needed)',
+      done: 'Carried over {carried, number} invoices to the new opening entry ({skipped, number} skipped).',
+      columns: {
+        party: 'Party',
+        account: 'Account',
+        invoiceNumber: 'Invoice number',
+        issueDate: 'Issue date',
+        amount: 'Amount',
+        reason: 'Reason',
+      },
+      reasons: {
+        already_has_invoices: 'The new opening line already has invoices',
+        party_missing: 'No matching line in the new opening entry',
+        issue_date_after_opening: 'Invoice date is after the new opening date',
+        exceeds_line: 'Invoices add up to more than the new opening balance',
+      },
+    },
   },
   // The check before a MISA SME export (#3848): what MISA's import will refuse or cut, found over the rows the file is built from. It only warns; the download is never held back.
   misaAmisPreview: {
@@ -26783,6 +26809,8 @@ export const en = {
       opening_invoice: {
         list: 'View the open invoices behind the opening balances of customers and suppliers',
         replace: 'Break the opening balance of one customer or supplier down into its open invoices',
+        carry_over_preview: 'Preview opening invoices that can be carried over from a reversed opening entry to the new one',
+        carry_over: 'Carry matching opening invoices over from a reversed opening entry to the new opening entry',
       },
       overview: 'View the accounting overview: cash, profit, receivables, payables',
       cash_flows: 'Read cash and bank inflows and outflows (111, 112) in a date window',
