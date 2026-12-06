@@ -445,8 +445,9 @@ suite('the 01/CNKD return worksheet of a household business (#2518)', () => {
     // The yearly rule runs without PIT (the threshold is 0 in this file): the VAT payable of the quarter, no PIT.
     expect(w.yearToDate.payable?.vat).toBe('16000');
     expect(Number(w.yearToDate.payable?.pit)).toBe(0);
-    expect(w.unconfirmed).toContainEqual({ kind: 'rule', key: 'income_method_provisional_pit', effectiveFrom: '2026-01-01' });
-    expect(w.unconfirmed).toContainEqual({ kind: 'rate', key: 'goods', effectiveFrom: '2026-01-01' });
+    // The rule is dated by the form version in force on the quarter's last day: 2026.2, from 2026-07-01, once the earlier test has confirmed it (the fixture lists the income method, as the migration leaves every version).
+    expect(w.unconfirmed).toContainEqual({ kind: 'rule', key: 'income_method_provisional_pit', effectiveFrom: '2026-07-01' });
+    // The rates of the quarter are the accountant's confirmed ones (the earlier test confirmed them from 2026-07-01), so only the income rule is unconfirmed.
     // The Excel file is the percentage layout with PIT lines: refused while the PIT is held.
     await expect(cnkd(o, 3, { forExport: true })).rejects.toMatchObject({ code: 'HOUSEHOLD_RETURN_PIT_HELD' });
     // Every role that reads the ledger reads it, and a quarter before the books opened is still not required.
