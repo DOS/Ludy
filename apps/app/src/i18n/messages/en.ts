@@ -1611,6 +1611,7 @@ export const en = {
         agents: 'Open AI team',
         aiConnections: 'Open AI connections',
         connections: 'Open Connections',
+        bankNumbers: 'Open receiving account numbers',
         signEnvelope: 'Open signing envelope',
         signEnvelopes: 'Open signing envelopes',
         openItem: 'Open',

@@ -1613,6 +1613,7 @@ export const vi = {
         agents: 'Mở Đội ngũ AI',
         aiConnections: 'Mở Kết nối AI',
         connections: 'Mở Kết nối',
+        bankNumbers: 'Mở số tài khoản nhận tiền',
         signEnvelope: 'Mở hồ sơ ký',
         signEnvelopes: 'Mở danh sách hồ sơ ký',
         openItem: 'Mở',

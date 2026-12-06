@@ -79,6 +79,9 @@ describe('notificationKinds', () => {
     expect(vi.notifications.kinds.finance_bank_number_changed).toBeTruthy();
     expect(en.notifications.kinds.finance_bank_number_changed).toBeTruthy();
     expect(vi.notifications.detail.titles.finance_bank_number_changed).toBeTruthy();
+    // The button of the detail pane is named after the target the notice opens.
+    expect(vi.notifications.detail.actions.bankNumbers).toBeTruthy();
+    expect(en.notifications.detail.actions.bankNumbers).toBeTruthy();
     expect(en.notifications.detail.titles.finance_bank_number_changed).toBeTruthy();
   });
 });
