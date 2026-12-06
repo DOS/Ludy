@@ -65,6 +65,7 @@ test('custom fields end-to-end: settings, task detail, card pills, list columns,
   const projectPath = new URL(page.url()).pathname;
 
   // 1) Open Project Settings -> Custom Fields manager and create 2 custom fields
+  await page.getByTestId('project-actions-menu-trigger').click();
   await page.getByTestId('project-settings-button').click();
   await page.getByTestId('open-custom-fields-settings-button').click();
   const cfDialog = page.getByTestId('project-custom-fields-dialog');

@@ -140,8 +140,24 @@ export const PROJECT_BOARD_COLUMNS = ['todo', 'in_progress', 'waiting', 'in_revi
 export const PROJECT_STATUSES = ['active', 'on_hold', 'done', 'archived'] as const;
 export const PHONE_BREAKPOINT_PX = 768;
 
-export type ProjectViewMode = 'board' | 'list' | 'timeline' | 'time' | 'triage' | 'analytics' | 'portal';
+export type ProjectViewMode = 'board' | 'list' | 'timeline' | 'time' | 'triage' | 'analytics' | 'portal' | 'notes';
 export type ProjectStatusFilter = 'open' | ProjectStatus | 'all';
+
+const PROJECT_VIEW_MODES = new Set<ProjectViewMode>([
+  'board',
+  'list',
+  'timeline',
+  'time',
+  'triage',
+  'analytics',
+  'portal',
+  'notes',
+]);
+
+export function parseProjectViewParam(value: string | null | undefined): ProjectViewMode | undefined {
+  if (!value) return undefined;
+  return PROJECT_VIEW_MODES.has(value as ProjectViewMode) ? (value as ProjectViewMode) : undefined;
+}
 
 export function defaultProjectView(width: number): ProjectViewMode {
   return width < PHONE_BREAKPOINT_PX ? 'list' : 'board';

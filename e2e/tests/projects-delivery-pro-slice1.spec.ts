@@ -64,6 +64,7 @@ test('saved views, multi-label filter, priority sort, and atomic bulk update on 
   const projectPath = new URL(page.url()).pathname;
 
   // Create 2 labels
+  await page.getByTestId('project-actions-menu-trigger').click();
   await page.getByTestId('project-labels-button').click();
   for (const labelName of ['Frontend', 'Backend']) {
     await page.getByTestId('project-label-name-input').fill(labelName);
