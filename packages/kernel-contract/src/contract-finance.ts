@@ -325,6 +325,8 @@ import {
   zHouseholdCnkd,
   zHouseholdCnkdGet,
   zHouseholdQtt,
+  zHouseholdQttExpenseOverrideResult,
+  zHouseholdQttExpenseOverrideSet,
   zHouseholdQttExplainAsk,
   zHouseholdQttExplanation,
   zHouseholdQttGet,
@@ -498,6 +500,7 @@ export const financeContractParts = {
     // The declarations a household owes for a year and their due dates, from its profile and the year's revenue (#6784); a calendar, never a filing.
     taxCalendar: oc.input(zHouseholdTaxCalendarGet).output(zHouseholdTaxCalendar),
     qtt: oc.input(zHouseholdQttGet).output(zHouseholdQtt),
+    qttExpenseOverride: oc.input(zHouseholdQttExpenseOverrideSet).output(zHouseholdQttExpenseOverrideResult),
     qttExplain: oc.input(zHouseholdQttExplainAsk).output(zHouseholdQttExplanation),
     // S2a-HKD, the revenue book of a household that pays a percentage of revenue: S1a split by business line, with VAT and PIT per line (#2517 slice 2a); labelled provisional while its rows are unconfirmed.
     s2a: oc.input(zHouseholdS2aGet).output(zHouseholdS2a),

@@ -647,11 +647,13 @@ export const KERNEL_ERROR_CODES = [
   'HOUSEHOLD_RETURN_NOT_REQUIRED',
   'HOUSEHOLD_RETURN_METHOD',
   'HOUSEHOLD_RETURN_PROFILE_CHANGED',
+  'HOUSEHOLD_CNKD_QUARTER_OPEN',
   // The items an owner enters into the 90-day cash forecast (#5326).
   'CASH_FORECAST_ITEM_LIMIT',
-  // The 02/CNKD-TNCN-QTT annual finalization worksheet (#5285).
+  // The 02/CNKD-TNCN-QTT annual finalization worksheet (#5285, #6782).
   'HOUSEHOLD_RETURN_HELD',
   'HOUSEHOLD_QTT_INPUT',
+  'HOUSEHOLD_QTT_EXPENSE_NOT_FOUND',
   'HOUSEHOLD_RATE_MISSING',
   'HOUSEHOLD_SPLIT_INVALID',
   'HOUSEHOLD_DEDUCTION_INVALID',
@@ -1767,6 +1769,8 @@ export const KERNEL_ERROR_CODES = [
   'ASSET_BOOKS_CHANGED',
   'DEPRECIATION_EMPTY',
   'DEPRECIATION_DONE',
+  // A month whose depreciation entry was reversed (#6715).
+  'DEPRECIATION_REVERSED',
   'DEPRECIATION_UNSUPPORTED',
   'DEPRECIATION_STALE',
   // A replacement invoice posted before its original (#916).
