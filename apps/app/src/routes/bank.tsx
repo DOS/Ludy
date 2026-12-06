@@ -526,7 +526,7 @@ export function BankPage() {
               slug={slug}
               onClose={() => setEnteringTransfer(null)}
               fromLine={enteringTransfer.fromLine}
-              initialCounterBankLine={enteringTransfer.counterBankLine}
+              {...(enteringTransfer.counterBankLine ? { initialCounterBankLine: enteringTransfer.counterBankLine } : {})}
             />
           )}
           {lines.isLoading ? (

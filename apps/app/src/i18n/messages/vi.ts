@@ -25731,6 +25731,7 @@ export const vi = {
         payroll_match: 'Xem khoản chi lương mà một dòng sao kê chi ra có thể là',
         sign_deposit_match: 'Xem yêu cầu đặt cọc VietQR từ hồ sơ đã ký có thể khớp với dòng tiền vào trên sao kê',
         sign_deposit_matches: 'Xem yêu cầu đặt cọc VietQR từ hồ sơ đã ký có thể khớp với nhiều dòng tiền vào trên sao kê',
+        internal_transfer_matches: 'Tìm cặp chuyển khoản giữa hai tài khoản ngân hàng của mình và giao dịch nộp hoặc rút tiền mặt từ sao kê',
         supplier_match: 'Xem khoản chi nhà cung cấp đã duyệt mà một dòng sao kê chi ra có thể là',
         platform_lines: 'Xem các dòng sao kê mang tên một nền tảng quảng cáo',
         preview: 'Xem trước sao kê ngân hàng',

@@ -25727,6 +25727,7 @@ export const en = {
         payroll_match: 'List the payroll payments a money-out statement line may be',
         sign_deposit_match: 'List executed eSign deposit requests a money-in bank line may match',
         sign_deposit_matches: 'List executed eSign deposit requests that open money-in bank lines may match',
+        internal_transfer_matches: 'Detect paired transfers between own bank accounts and cash deposit or withdrawal hints on open bank lines',
         supplier_match: 'List the approved supplier payments a money-out statement line may be',
         platform_lines: 'List the statement lines that name an ad platform',
         preview: 'Preview a bank statement',

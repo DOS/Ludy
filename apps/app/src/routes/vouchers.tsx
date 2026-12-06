@@ -96,8 +96,8 @@ export function VoucherFormPanel({
 }: {
   slug: string;
   onClose: () => void;
-  fromLine?: BankLineVoucher;
-  initialCounterBankLine?: { id: string; bankAccount: string; date: string };
+  fromLine?: BankLineVoucher | undefined;
+  initialCounterBankLine?: { id: string; bankAccount: string; date: string } | undefined;
 }) {
   const root = useTranslations();
   const t = useTranslations('vouchers');
