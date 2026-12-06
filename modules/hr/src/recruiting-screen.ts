@@ -44,7 +44,9 @@ function extractDescriptionCriteria(description: string | null): string[] {
       if (afterColon) {
         for (const part of afterColon.split(/[,;/]/)) {
           const clean = part.trim();
-          if (clean.length >= 2 && clean.length <= 50) extracted.push(clean);
+          if (clean.length >= 2 && clean.length <= 50 && !MIN_YEARS_RE.test(clean)) {
+            extracted.push(clean);
+          }
         }
       }
       continue;
