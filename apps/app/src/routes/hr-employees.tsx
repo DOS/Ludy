@@ -76,6 +76,7 @@ import {
   HrAppraisalCyclesPanel,
   HrEmployeeAppraisalPanel,
 } from '../components/hr-appraisal-panels.tsx';
+import { HrActionFeedPanel } from '../components/hr-action-feed-panel.tsx';
 import { HrOnboardingReviewQueue, HrOvertimeReviewQueue } from '../components/hr-stage5b-queues.tsx';
 import { DependentRequestQueue, childAge18Status } from '../components/hr-dependents-cards.tsx';
 import { HrStage6bApprovalQueues } from '../components/hr-stage6b-cards.tsx';
@@ -2991,6 +2992,12 @@ export function HrEmployeesPage() {
           entities={entities}
           onClose={() => setBulkOpen(false)}
           onImported={() => refresh()}
+        />
+      )}
+      {manager && (
+        <HrActionFeedPanel
+          entities={entities}
+          onFocusSelect={(focus) => setFocusFilter(focus)}
         />
       )}
       <DepartmentsSection

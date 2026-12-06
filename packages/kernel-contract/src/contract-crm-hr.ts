@@ -29,6 +29,10 @@ import {
   zHrCandidateEmailSendResult,
 } from './hr-stage12c.ts';
 import {
+  zHrActionFeedAsk,
+  zHrActionFeedResult,
+} from './hr-today.ts';
+import {
   zHrPitAuthorizationAttachEnvelope,
   zHrPitAuthorizationPdfAsk,
   zHrPitAuthorizationPdfResult,
@@ -1529,5 +1533,9 @@ export const hrContract = {
       pdf: oc.input(zHrPitAuthorizationPdfAsk).output(zHrPitAuthorizationPdfResult),
       summary: oc.input(zHrPitFinalizationSummaryAsk).output(zHrPitFinalizationSummaryResult),
     },
+  },
+  // Stage 14A (S14-1, #6971): Weekly HR Unified Action Feed & 0 VND Vy Brief.
+  today: {
+    actionFeed: oc.input(zHrActionFeedAsk).output(zHrActionFeedResult),
   },
 };
