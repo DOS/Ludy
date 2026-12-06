@@ -270,6 +270,20 @@ export const coreContractParts = {
     disconnect: oc.input(z.strictObject({ connectionId: zId })).output(z.strictObject({ connectionId: zId, disconnected: z.literal(true) })),
     // Whether bookings are written to this connection's calendar (#2124); on only for a grant with the events scope.
     setWriteBack: oc.input(z.strictObject({ connectionId: zId, enabled: z.boolean() })).output(z.strictObject({ connectionId: zId, writeBack: z.boolean() })),
+    // Opt-in two-way write-back for personal timeblocked to-dos (#6753, ADR-0067); requires write-back scope and defaults to off.
+    setWriteBackTodos: oc
+      .input(
+        z
+          .strictObject({
+            connectionId: zId,
+            writeBackTodos: z.boolean().optional(),
+            todoWriteBackTitles: z.boolean().optional(),
+          })
+          .refine((v) => v.writeBackTodos !== undefined || v.todoWriteBackTitles !== undefined, {
+            message: 'At least one todo write-back option is required',
+          }),
+      )
+      .output(z.strictObject({ connectionId: zId, writeBackTodos: z.boolean(), todoWriteBackTitles: z.boolean() })),
   },
   // Meeting platforms a member connects (meetings integrations C1, #3173): their own connections and the recordings the platform finished, to import with a click. The OAuth steps of the real
   // providers are C2 to C4; the offline sandbox connects here when the deployment enables it.

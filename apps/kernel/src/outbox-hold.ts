@@ -21,6 +21,13 @@ export const NEVER_HELD_EVENTS: ReadonlySet<string> = new Set([
   'ads.pause.queued',
   'kernel.member.removed',
   'kernel.member.role_changed',
+  'notes.todo.completed',
+  'notes.todo.deleted',
+  'notes.todo.handed_over',
+  'notes.todo.rescheduled',
+  'notes.todo.timeblocked',
+  'notes.todo.untimeblocked',
+  'notes.todo.updated',
   'social.variant.remove_requested',
   'social.variant.remove_failed',
 ]);

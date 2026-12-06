@@ -368,6 +368,9 @@ export const zCalendarConnectionView = z.strictObject({
   writeBack: z.boolean(),
   // The grant carries the events scope, so write-back may be turned on; false: the member connects again, asking for it.
   canWriteBack: z.boolean(),
+  // Opt-in two-way write-back for personal timeblocked to-dos (#6753, ADR-0067); both default to false.
+  writeBackTodos: z.boolean(),
+  todoWriteBackTitles: z.boolean(),
   // B1: the member's switch for reading their meetings' names and times, and whether the grant carries the events-read scope (false: the member connects again, asking for it).
   readEvents: z.boolean(),
   canReadEvents: z.boolean(),

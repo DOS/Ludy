@@ -4555,9 +4555,22 @@ export async function startWorker(deps: WorkerDeps): Promise<() => Promise<void>
                   retryBackoff: true,
                 });
               }
-              // A booking confirmed, moved or cancelled (#2124): the events of the org's write-back connections are made to
-              // match it, beside whatever else the event starts. One job per event; the jobs name the org only.
-              if (crm && calendarWriteBackOn && (row.type === 'crm.booking.scheduled' || row.type === 'crm.booking.cancelled')) {
+              // A booking confirmed, moved or cancelled (#2124), a timeblocked personal to-do changed (#6753), or a connection's
+              // to-do write-back flags toggled: the events of the org's write-back connections are made to match it, beside
+              // whatever else the event starts. One job per event; the jobs name the org only.
+              if (
+                calendarWriteBackOn &&
+                ((crm && (row.type === 'crm.booking.scheduled' || row.type === 'crm.booking.cancelled')) ||
+                  row.type === 'kernel.calendar.write_back_changed' ||
+                  (notes &&
+                    (row.type === 'notes.todo.timeblocked' ||
+                      row.type === 'notes.todo.untimeblocked' ||
+                      row.type === 'notes.todo.rescheduled' ||
+                      row.type === 'notes.todo.updated' ||
+                      row.type === 'notes.todo.completed' ||
+                      row.type === 'notes.todo.deleted' ||
+                      row.type === 'notes.todo.handed_over')))
+              ) {
                 await boss.send(QUEUES.calendarWriteback, { orgId: row.org_id } satisfies CalendarWriteBackJob, {
                   singletonKey: jobKey(row.org_id, QUEUES.calendarWriteback, row.event_id),
                   retryLimit: CALENDAR_WRITEBACK_RETRY_LIMIT,

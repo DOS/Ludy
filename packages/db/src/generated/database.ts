@@ -3933,6 +3933,8 @@ export interface KernelCalendarConnectionTable {
   expires_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
   last_synced_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
   write_back: Generated<boolean>;
+  write_back_todos: Generated<boolean>;
+  todo_write_back_titles: Generated<boolean>;
   connected_at: ColumnType<Date, Date | string | undefined, NotGranted>;
   updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
   read_events: Generated<boolean>;
