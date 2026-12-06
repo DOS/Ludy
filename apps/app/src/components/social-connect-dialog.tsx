@@ -278,13 +278,16 @@ export function SocialConnectDialog({
   const [webhookUrl, setWebhookUrl] = useState('');
 
   useEffect(() => {
+    setSandboxName('');
+    setTg({ botToken: '', channel: '' });
+    setWebhookUrl('');
+    setBsky({ handle: open ? (prefill?.blueskyHandle ?? '') : '', appPassword: '' });
+    setWa({ accessToken: '', phoneNumberId: open ? (prefill?.whatsappPhoneNumberId ?? '') : '', wabaId: '' });
+    setMdn({ instance: open ? (prefill?.mastodonInstance ?? '') : '', accessToken: '' });
+    setWp({ site: open ? (prefill?.wordpressSite ?? '') : '', username: '', appPassword: '' });
     if (!open) return;
     setSelected(initialPlatform);
     setInboxOptIn(true);
-    if (prefill?.blueskyHandle) setBsky({ handle: prefill.blueskyHandle, appPassword: '' });
-    if (prefill?.whatsappPhoneNumberId) setWa({ accessToken: '', phoneNumberId: prefill.whatsappPhoneNumberId, wabaId: '' });
-    if (prefill?.mastodonInstance) setMdn({ instance: prefill.mastodonInstance, accessToken: '' });
-    if (prefill?.wordpressSite) setWp({ site: prefill.wordpressSite, username: '', appPassword: '' });
   }, [open, initialPlatform, prefill]);
 
   const finish = () => {
