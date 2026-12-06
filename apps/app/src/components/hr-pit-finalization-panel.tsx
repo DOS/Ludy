@@ -19,7 +19,7 @@ import { Card } from '@ludy/ui/components/card';
 import { Input } from '@ludy/ui/components/input';
 import { Label } from '@ludy/ui/components/label';
 import { NativeSelect, NativeSelectOption } from '@ludy/ui/components/native-select';
-import { CardSkeleton, Empty, ErrorText } from './ui.tsx';
+import { Empty, ErrorText, RowsSkeleton } from './ui.tsx';
 import { useFormat } from '../i18n/provider.tsx';
 import { client, clientForOrg, errorMessage, getCurrentOrg, orpc, queryClient } from '../lib/api.ts';
 import { uploadSignPdf } from '../lib/sign-api.ts';
@@ -365,12 +365,12 @@ export function HrPitFinalizationPanel({
 
       {counts && (
         <div className="flex flex-wrap gap-2 text-xs" data-testid="hr-pit-counts">
-          <Badge variant="outline">{t('countBadges.total', { count: counts.total })}</Badge>
-          <Badge variant="success">{t('countBadges.authorized', { count: counts.authorized })}</Badge>
-          <Badge variant="warning">{t('countBadges.pendingEmployee', { count: counts.pendingEmployee })}</Badge>
-          <Badge variant="secondary">{t('countBadges.pendingSign', { count: counts.pendingSign })}</Badge>
-          <Badge variant="outline">{t('countBadges.ineligible', { count: counts.ineligible })}</Badge>
-          <Badge variant="outline">{t('countBadges.cert03', { count: counts.certificate03Issued })}</Badge>
+          <Badge variant="outline">{t('countBadges.total', { count: String(counts.total) })}</Badge>
+          <Badge variant="success">{t('countBadges.authorized', { count: String(counts.authorized) })}</Badge>
+          <Badge variant="warning">{t('countBadges.pendingEmployee', { count: String(counts.pendingEmployee) })}</Badge>
+          <Badge variant="secondary">{t('countBadges.pendingSign', { count: String(counts.pendingSign) })}</Badge>
+          <Badge variant="outline">{t('countBadges.ineligible', { count: String(counts.ineligible) })}</Badge>
+          <Badge variant="outline">{t('countBadges.cert03', { count: String(counts.certificate03Issued) })}</Badge>
         </div>
       )}
 
@@ -389,7 +389,9 @@ export function HrPitFinalizationPanel({
           data-testid="hr-pit-ly-summary-card"
         >
           <div className="flex flex-wrap items-center justify-between gap-2">
-            <span className="text-xs font-medium text-foreground">{t('lySummaryTitle', { year: lySummary.taxYear })}</span>
+            <span className="text-xs font-medium text-foreground">
+              {t('lySummaryTitle', { year: String(lySummary.taxYear) })}
+            </span>
             <Badge variant="outline">{t(`lyAiStatus.${lySummary.status}`)}</Badge>
           </div>
           <p className="text-sm text-foreground">{lySummary.summary}</p>
@@ -404,7 +406,7 @@ export function HrPitFinalizationPanel({
       )}
 
       {listQ.isPending ? (
-        <CardSkeleton rows={3} />
+        <RowsSkeleton rows={3} />
       ) : items.length === 0 ? (
         <Empty title={t('emptyTitle')} hint={t('emptyHint')} />
       ) : (

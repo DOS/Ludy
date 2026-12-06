@@ -15,7 +15,7 @@ import { Card } from '@ludy/ui/components/card';
 import { Input } from '@ludy/ui/components/input';
 import { Label } from '@ludy/ui/components/label';
 import { NativeSelect, NativeSelectOption } from '@ludy/ui/components/native-select';
-import { CardSkeleton, ErrorText } from './ui.tsx';
+import { ErrorText, RowsSkeleton } from './ui.tsx';
 import { useFormat } from '../i18n/provider.tsx';
 import { client, errorMessage, orpc, queryClient } from '../lib/api.ts';
 import { PHONE_TARGET } from '../lib/touch-target.ts';
@@ -162,7 +162,7 @@ export function HrSelfPitAuthorizationCard() {
       </div>
 
       {stateQ.isPending ? (
-        <CardSkeleton rows={2} />
+        <RowsSkeleton rows={2} />
       ) : stateQ.error ? (
         <ErrorText>{errorMessage(stateQ.error)}</ErrorText>
       ) : (
