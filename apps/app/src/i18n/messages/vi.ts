@@ -26203,6 +26203,9 @@ export const vi = {
         lock_state: 'Xem tình trạng khóa sổ',
         unlock: 'Mở khóa sổ kỳ kế toán',
       },
+      tax_deadline: {
+        remind: 'Nhắc trước hạn nộp thuế chưa đánh dấu đã xong',
+      },
       portal_list: {
         import: 'Nhập danh sách hóa đơn từ cổng thuế',
         reconcile: 'Đối chiếu danh sách hóa đơn của cổng thuế',

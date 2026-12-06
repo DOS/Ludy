@@ -26199,6 +26199,9 @@ export const en = {
         lock_state: 'Read the period lock state',
         unlock: 'Unlock a period',
       },
+      tax_deadline: {
+        remind: 'Remind before a tax deadline that is not marked done',
+      },
       portal_list: {
         import: 'Import an invoice list from the tax portal',
         reconcile: "Reconcile the tax portal's invoice list",
