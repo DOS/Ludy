@@ -37,6 +37,11 @@ export const ADS_BACKFILL_MONTHS = 13;
 export const ADS_MAX_ROWS_PER_RUN = 20_000;
 // The most days a summary spans.
 export const ADS_SUMMARY_MAX_DAYS = 400;
+// Meta ad attribution report bounds (#6825).
+export const ADS_ATTRIBUTION_MAX_DAYS = 93;
+export const ADS_ATTRIBUTION_CAMPAIGNS_DEFAULT = 20;
+export const ADS_ATTRIBUTION_CAMPAIGNS_MAX = 50;
+export const ADS_ATTRIBUTION_UNLINKED_ADS_MAX = 50;
 // The most result keys a row carries.
 export const ADS_RESULTS_MAX_KEYS = 50;
 // A manual refresh of one account is refused when the last one is younger than this.
@@ -598,4 +603,46 @@ export const zAdsWeeklyNote = z.object({
   skippedAccounts: z.number().int(),
 });
 export type AdsWeeklyNote = z.infer<typeof zAdsWeeklyNote>;
+
+export const zAdsAttributionInput = z.strictObject({
+  adAccountId: zId.optional().describe('Optional Meta ad account id (from `ludy_ads_spend`) to filter campaigns by.'),
+  from: zLocalDate.optional().describe('First day (YYYY-MM-DD, Vietnam calendar day, inclusive). Default: 29 days before `to`.'),
+  to: zLocalDate.optional().describe('Last day (YYYY-MM-DD, Vietnam calendar day, inclusive). Default: today in UTC.'),
+  limit: z.number().int().min(1).max(ADS_ATTRIBUTION_CAMPAIGNS_MAX).default(ADS_ATTRIBUTION_CAMPAIGNS_DEFAULT),
+});
+export type AdsAttributionInput = z.infer<typeof zAdsAttributionInput>;
+
+export interface AdsAttributionCampaign {
+  adAccountId: string;
+  adAccountName: string;
+  launchId: string | null;
+  campaignExternalId: string;
+  campaignName: string;
+  currency: string | null;
+  spend: string;
+  conversations: number;
+  wonDeals: number;
+  wonAmount: string;
+  costPerConversation: string | null;
+  costPerWonDeal: string | null;
+}
+
+export interface AdsAttributionUnlinkedAd {
+  referralAdId: string;
+  conversations: number;
+  wonDeals: number;
+  wonAmount: string;
+}
+
+export interface AdsAttributionReport {
+  from: string;
+  to: string;
+  crmAvailable: boolean;
+  campaigns: AdsAttributionCampaign[];
+  truncated: boolean;
+  unlinkedAds: AdsAttributionUnlinkedAd[];
+  unlinkedAdsTruncated: boolean;
+  tainted: true;
+}
+
 
