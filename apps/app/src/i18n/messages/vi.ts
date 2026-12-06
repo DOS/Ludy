@@ -28938,6 +28938,8 @@ export const vi = {
         channels: 'Cho ứng dụng AI xem danh sách kênh đăng của Engage',
         draft_revise: 'Cho ứng dụng AI viết lại nội dung bản nháp bài đăng Engage của chính nó khi người duyệt gửi lại để sửa',
         change_requests: 'Cho ứng dụng AI đọc điều người duyệt yêu cầu sửa trên bản nháp bài đăng Engage của nó',
+        media_library: 'Cho ứng dụng AI đọc thông tin tệp trong thư viện ảnh và video của Engage',
+        brand_context: 'Cho ứng dụng AI đọc giọng điệu thương hiệu, từ cấm, ý tưởng, dịp đăng và khung giờ tốt của Engage',
       },
       media: {
         archive: 'Lưu trữ tệp trong thư viện',

@@ -28934,6 +28934,8 @@ export const en = {
         channels: 'Let an AI app list the Engage channels',
         draft_revise: 'Let an AI app rewrite the text of its own Engage post draft that a person sent back',
         change_requests: 'Let an AI app read what a person asked to change on its Engage post drafts',
+        media_library: 'Let an AI app read metadata of the Engage media library',
+        brand_context: 'Let an AI app read the Engage brand voice, banned words, content ideas, occasions and best posting slots',
       },
       media: {
         archive: 'Archive a library file',
