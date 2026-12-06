@@ -105,8 +105,11 @@ export function ReceivableReviewCard({ legalEntityId, ready }: { legalEntityId?:
       const a = document.createElement('a');
       a.href = url;
       a.download = t('exportFile', { org: getCurrentOrg() ?? 'org' });
+      // Attached for the click and revoked a moment later: some browsers start the download asynchronously.
+      document.body.appendChild(a);
       a.click();
-      URL.revokeObjectURL(url);
+      document.body.removeChild(a);
+      setTimeout(() => URL.revokeObjectURL(url), 100);
     },
   });
   return (
