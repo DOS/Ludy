@@ -1476,6 +1476,11 @@ export const vi = {
           done: 'Tiền mặt không âm ngày nào trong tháng này',
           link: 'Mở Phiếu thu chi',
         },
+        advances: {
+          open: '{count, plural, other {# người còn khoản tạm ứng (141) chưa hoàn đến cuối tháng này}}',
+          done: 'Không còn người nào giữ khoản tạm ứng chưa hoàn đến cuối tháng này',
+          link: 'Xem Tạm ứng nhân viên',
+        },
         marketplace: {
           open: '{count, plural, other {# đối soát hoặc khoản sàn trả chưa ghi sổ}}',
           done: 'Mọi đối soát và khoản sàn trả của tháng này đã ghi sổ',
