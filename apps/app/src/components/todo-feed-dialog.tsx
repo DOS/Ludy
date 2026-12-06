@@ -86,13 +86,36 @@ export function TodoFeedDialog({
 
   const httpsUrl = madeToken ? todoFeedHttpsUrl(serverOrigin(), madeToken) : null;
   const webcalUrl = httpsUrl ? todoFeedWebcalUrl(httpsUrl) : null;
-  const includeTitles = live ? live.includeTitles : draftIncludeTitles;
+  const includeTitles = toggleTitlesMutation.isPending
+    ? toggleTitlesMutation.variables
+    : live
+      ? live.includeTitles
+      : draftIncludeTitles;
   const busy = createMutation.isPending || toggleTitlesMutation.isPending || revokeMutation.isPending;
 
   const copyUrl = async (value: string, mode: 'https' | 'webcal') => {
     try {
-      await navigator.clipboard.writeText(value);
-      setCopiedMode(mode);
+      if (typeof navigator !== 'undefined' && navigator.clipboard?.writeText) {
+        await navigator.clipboard.writeText(value);
+        setCopiedMode(mode);
+        return;
+      }
+      if (typeof document !== 'undefined') {
+        const area = document.createElement('textarea');
+        area.value = value;
+        area.setAttribute('readonly', '');
+        area.style.position = 'fixed';
+        area.style.left = '-9999px';
+        area.style.top = '0';
+        document.body.appendChild(area);
+        area.focus();
+        area.select();
+        const copied = document.execCommand('copy');
+        document.body.removeChild(area);
+        setCopiedMode(copied ? mode : null);
+        return;
+      }
+      setCopiedMode(null);
     } catch {
       setCopiedMode(null);
     }
@@ -150,7 +173,7 @@ export function TodoFeedDialog({
               </div>
             </div>
             {!includeTitles && (
-              <Alert variant="info" className="py-2">
+              <Alert className="py-2">
                 <AlertDescription className="text-xs">{t('maskedPreview')}</AlertDescription>
               </Alert>
             )}

@@ -24563,6 +24563,7 @@ export const en = {
       TODO_LIST_REVISION_CONFLICT: 'This list was just changed elsewhere; reload it before saving.',
       TODO_SECTION_NOT_FOUND: 'This section was not found in the list.',
       TODO_LIST_LIMIT_REACHED: 'You have reached the maximum number of personal lists.',
+      TODO_FEED_NOT_FOUND: 'No personal to-do calendar feed link has been created yet.',
       PROJECT_NOT_FOUND: 'This project was not found.',
       PROJECT_ARCHIVED: 'This project is archived and cannot be modified.',
       PROJECT_MEMBER_NOT_FOUND: 'This member no longer belongs to the organization.',

@@ -24567,6 +24567,7 @@ export const vi = {
       TODO_LIST_REVISION_CONFLICT: 'Danh sách này vừa được sửa ở nơi khác; hãy tải lại trước khi lưu',
       TODO_SECTION_NOT_FOUND: 'Không tìm thấy mục này trong danh sách',
       TODO_LIST_LIMIT_REACHED: 'Bạn đã tạo tối đa số danh sách cá nhân',
+      TODO_FEED_NOT_FOUND: 'Bạn chưa tạo liên kết đăng ký lịch (.ics)',
       PROJECT_NOT_FOUND: 'Không tìm thấy dự án này',
       PROJECT_ARCHIVED: 'Dự án đã được lưu trữ nên không thể thay đổi nữa',
       PROJECT_MEMBER_NOT_FOUND: 'Thành viên này không còn thuộc tổ chức',

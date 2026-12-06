@@ -144,6 +144,14 @@ export const todoFeedRevoke = defineCommand({
   },
 });
 
+function parseMemberEventPayload(payload: unknown): { userId: string; newRole?: string } | null {
+  try {
+    return z.object({ userId: zId, newRole: z.string().optional() }).parse(payload);
+  } catch {
+    return null;
+  }
+}
+
 export const todoFeedRevokeForMember = defineCommand({
   name: 'notes.todo_feed.revoke_for_member',
   runsWhenOff: "revokes a leaving member's personal to-do calendar feed while the app is off",
@@ -160,13 +168,13 @@ export const todoFeedRevokeForMember = defineCommand({
       .where('id', '=', input.eventId)
       .executeTakeFirst();
     if (!event) return { revoked: 0 };
-    const parsed = z.object({ userId: zId, newRole: z.string().optional() }).safeParse(event.payload);
-    if (!parsed.success) return { revoked: 0 };
+    const parsed = parseMemberEventPayload(event.payload);
+    if (!parsed) return { revoked: 0 };
     const stops =
       event.type === 'kernel.member.removed' ||
-      (event.type === 'kernel.member.role_changed' && parsed.data.newRole === 'viewer');
+      (event.type === 'kernel.member.role_changed' && parsed.newRole === 'viewer');
     if (!stops) return { revoked: 0 };
-    const userId = parsed.data.userId;
+    const userId = parsed.userId;
     const { rows } = await sql<{ ids: string[] }>`
       SELECT ludy_notes.todo_feed_revoke_for_member(${userId}::uuid, ${event.created_at}::timestamptz, ${ctx.now}::timestamptz) AS ids
     `.execute(ctx.trx);
