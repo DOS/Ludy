@@ -441,7 +441,7 @@ export const financeContractParts = {
     preview: oc.input(zOpeningBalanceImport).output(zOpeningBalancePreview),
     post: oc
       .input(zOpeningBalanceImport.extend({ idempotencyKey: zId }))
-      .output(z.object({ journalEntryId: zId, lines: z.number().int().positive() })),
+      .output(z.object({ journalEntryId: zId, lines: z.number().int().positive(), invoices: z.number().int().nonnegative() })),
   },
   // The open invoices behind the opening balance of a customer (131) or supplier (331) (#6898), so they age like any other open invoice. list: every member who reads the books; replace (R2, owners and
   // admins, humans only, audited) swaps the whole breakdown of one party's opening line, an empty list clears it. Errors: OPENING_INVOICE_NO_OPENING_ENTRY (409), OPENING_INVOICE_NO_OPENING_LINE (404),

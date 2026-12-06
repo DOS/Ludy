@@ -12,6 +12,8 @@ export const OPENING_BALANCE_MAX_ROWS = 1000;
 // normalizeAmountText; the module parses and checks it. rowNo is the sheet's row number, for messages.
 // The party (#689) is optional and only for receivables (131) and payables (331) rows: a customer or vendor by tax
 // code, or by name when it has none. A template without the party columns sends neither.
+// Open invoices behind a 131 or 331 party line (#6905) are optional too: invoiceNumber and issueDate (plus optional
+// dueDate) let one party repeat across rows, which are summed into one journal line and saved as opening_invoice rows.
 export const zOpeningBalanceRow = z.object({
   rowNo: z.number().int().positive(),
   accountCode: z.string().max(50),
@@ -20,6 +22,9 @@ export const zOpeningBalanceRow = z.object({
   credit: z.string().max(50),
   partyTaxCode: z.string().max(50).optional(),
   partyName: z.string().max(200).optional(),
+  invoiceNumber: z.string().max(100).optional(),
+  issueDate: z.string().max(50).optional(),
+  dueDate: z.string().max(50).optional(),
 });
 export type OpeningBalanceRow = z.infer<typeof zOpeningBalanceRow>;
 
@@ -46,6 +51,26 @@ export const OPENING_ROW_ERRORS = [
   'PARTY_NOT_ALLOWED',
   // A party tax code that is not one (10 digits, 10 digits and a 3-digit branch, or 12 digits).
   'PARTY_TAX_CODE_INVALID',
+  // Invoice details on an account that is not 131* or 331* (#6905).
+  'INVOICE_NOT_ALLOWED',
+  // Invoice details on a 131* or 331* row without a customer or vendor (#6905).
+  'INVOICE_PARTY_REQUIRED',
+  // Invoice details on the wrong side (credit on 131*, debit on 331*, or both debit and credit) (#6905).
+  'INVOICE_WRONG_SIDE',
+  // Missing or overly long (> 50 chars) invoice number when invoice date or due date is given (#6905).
+  'INVOICE_NUMBER_REQUIRED',
+  // Missing issue date when invoice number or due date is given (#6905).
+  'INVOICE_ISSUE_DATE_REQUIRED',
+  // Issue date or due date is not a valid calendar date (#6905).
+  'INVOICE_DATE_INVALID',
+  // Issue date is after the opening balance date (#6905).
+  'INVOICE_ISSUE_AFTER_OPENING',
+  // Due date is before the issue date (#6905).
+  'INVOICE_DUE_BEFORE_ISSUE',
+  // Same invoice number appears more than once for the same account and party (#6905).
+  'INVOICE_DUPLICATE',
+  // An invoice row has no positive amount (#6905).
+  'INVOICE_AMOUNT_REQUIRED',
   // Not a number.
   'AMOUNT_INVALID',
   'AMOUNT_NEGATIVE',
@@ -84,6 +109,10 @@ export const zOpeningBalancePreview = z.object({
       // The row's party as read (#689): the tax code normalized when it is valid, as written otherwise.
       partyTaxCode: z.string().nullable(),
       partyName: z.string().nullable(),
+      // The row's open invoice details as read (#6905): normalized YYYY-MM-DD when valid, as written otherwise.
+      invoiceNumber: z.string().nullable(),
+      issueDate: z.string().nullable(),
+      dueDate: z.string().nullable(),
       // No amount on either side: the row is left out of the entry.
       skipped: z.boolean(),
       errors: z.array(z.enum(OPENING_ROW_ERRORS)),
@@ -98,6 +127,8 @@ export const zOpeningBalancePreview = z.object({
   firstEntryDate: zLocalDate.nullable(),
   // The number of journal lines the entry would have.
   lines: z.number().int().nonnegative(),
+  // The number of opening invoices that will be saved with the entry (#6905).
+  invoices: z.number().int().nonnegative(),
   ok: z.boolean(),
 });
 export type OpeningBalancePreview = z.infer<typeof zOpeningBalancePreview>;
