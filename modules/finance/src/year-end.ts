@@ -9,6 +9,8 @@ import { zFinanceYearEndInput, type FinanceYearEndInput, type TaxObligation, typ
 import type { MemberRole } from '@ludy/db';
 import { defineQuery, type QueryContext } from '@ludy/kernel-runtime';
 import { RETURN_OBLIGATION, buildYearEnd, openAssetMonths, yearLast, yearStart, type YearEndReads } from './domain/year-end.ts';
+import { carryResultLines } from './domain/year-closing.ts';
+import { isResultCarried, retainedEarningsBalance } from './carry-result.ts';
 import { countUnregisteredAssetLines } from './fixed-assets.ts';
 import { householdProfileView } from './household.ts';
 import { resolveLegalEntity } from './legal-entity.ts';
@@ -138,6 +140,12 @@ export async function financeYearEnd(ctx: QueryContext, input: FinanceYearEndInp
   const tax = household ? { obligations: [], fiscalYearEndMonth: 12, marked: new Set<TaxObligation>() } : await taxMarks(ctx, entity, input.year);
   const fyEndMonth = tax.fiscalYearEndMonth;
   const stock = await stockCount(ctx, entity, input.year, fyEndMonth);
+  const closed = household ? false : await isClosed(ctx, input.year, entity, fyEndMonth);
+  const resultCarried = household ? false : await isResultCarried(ctx, input.year, entity);
+  const hasResultToCarry =
+    household || resultCarried || !closed
+      ? true
+      : carryResultLines(await retainedEarningsBalance(ctx, entity, yearLast(input.year, fyEndMonth))).length > 0;
   return buildYearEnd(entity, input.year, today, {
     household,
     balances: await balancesToReview(ctx, entity, input.year, fyEndMonth),
@@ -145,7 +153,9 @@ export async function financeYearEnd(ctx: QueryContext, input: FinanceYearEndInp
     unregisteredAssets: await countUnregisteredAssetLines(ctx, entity, yearLast(input.year, fyEndMonth)),
     stockKept: stock.kept,
     stockCounted: stock.counted,
-    closed: household ? false : await isClosed(ctx, input.year, entity, fyEndMonth),
+    closed,
+    resultCarried,
+    hasResultToCarry,
     lockedThrough: await periodLockedThrough(ctx, entity),
     tax,
     householdReturn: household ? await householdReturn(ctx, entity, input.year) : { required: false, prepared: false },

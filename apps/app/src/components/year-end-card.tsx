@@ -4,18 +4,20 @@
 // shown here by code, never by the model. The card shows all the items and does nothing itself. The finance coworker's short note, and the order it puts the items to do now in, are read from the same
 // items by the model and hidden when there is no model, the AI budget is spent or its answer was refused, so the checklist never waits for it and looks the same with AI off, only in the fixed order
 // and without the note.
-import { useQuery } from '@tanstack/react-query';
+import { useMutation, useQuery } from '@tanstack/react-query';
 import { useState, type ReactNode } from 'react';
 import { Link } from '@tanstack/react-router';
 import { useLocale, useTranslations } from 'use-intl';
 import type { YearEndItem, YearEndKey } from '@ludy/kernel-contract';
+import { Alert, AlertDescription } from '@ludy/ui/components/alert';
+import { Button } from '@ludy/ui/components/button';
 import { Card } from '@ludy/ui/components/card';
 import { NativeSelect, NativeSelectOption } from '@ludy/ui/components/native-select';
 import { cn } from '@ludy/ui/lib/utils';
 import { CardSkeleton, ErrorText } from './ui.tsx';
 import { useChosenEntity } from './entity-switcher.tsx';
 import { useFormat } from '../i18n/provider.tsx';
-import { errorMessage, orpc } from '../lib/api.ts';
+import { errorMessage, orpc, queryClient } from '../lib/api.ts';
 import { effectiveFiscalYearEndMonth } from '../lib/legal-entity-choice.ts';
 import { COUNTED_ITEMS, closeYears, defaultCloseYear, isReady, orderYearEndItems } from '../lib/year-end.ts';
 import { SAFETY_POLL_MS, pollEvery, useStreamLive } from '../lib/stream-hook.ts';
@@ -29,6 +31,7 @@ function ItemLink({ item, slug, children }: { item: YearEndItem; slug: string; c
   switch (item.key) {
     case 'balances':
     case 'closing_entry':
+    case 'result_carried':
     case 'months_locked':
       return <Link to="/o/$slug/ledger" params={params} className={LINK_CLASS}>{children}</Link>;
     case 'depreciation':
@@ -109,6 +112,47 @@ function useNote(input: { year: number; legalEntityId?: string }, ready: boolean
   return note.data?.ai === 'used' && note.data.text ? { text: note.data.text, order: note.data.order as YearEndKey[] } : null;
 }
 
+// Ly's proposal prompt for carrying last year's 4212 balance to 4211 (#6765): shown once the prior year is closed and the new year has begun. The server builds the voucher from the books (no amount sent) and a person approves it in the Inbox.
+function CarryResultProposePanel({ slug, year, legalEntityId }: { slug: string; year: number; legalEntityId?: string | undefined }) {
+  const t = useTranslations('financeOverview.yearEnd.carryResult');
+  const [idempotencyKey] = useState(() => crypto.randomUUID());
+  const request = useMutation(orpc.inbox.request.mutationOptions({ onSettled: () => void queryClient.invalidateQueries() }));
+  if (request.data) {
+    return (
+      <Alert className="mt-3" data-testid="year-end-carry-created">
+        <AlertDescription>
+          {t('created', { year: String(year) })}{' '}
+          <Link to="/o/$slug/inbox/$id" params={{ slug, id: request.data.proposalId }} className="text-link underline">
+            {t('view')}
+          </Link>
+        </AlertDescription>
+      </Alert>
+    );
+  }
+  return (
+    <form
+      className="mt-3 space-y-2 rounded-md border border-border bg-muted/30 p-3"
+      aria-label={t('title', { year: String(year) })}
+      data-testid="year-end-carry-propose"
+      onSubmit={(event) => {
+        event.preventDefault();
+        request.mutate({
+          command: 'finance.journal_voucher.record',
+          idempotencyKey,
+          input: { carryResult: { year, ...(legalEntityId ? { legalEntityId } : {}) } },
+        });
+      }}
+    >
+      <p className="text-xs font-medium text-foreground">{t('title', { year: String(year) })}</p>
+      <p className="text-xs text-subtle-foreground">{t('intro', { year: String(year) })}</p>
+      {request.error && <ErrorText>{errorMessage(request.error)}</ErrorText>}
+      <Button loading={request.isPending} type="submit" disabled={request.isPending} className="min-h-11">
+        {t('submit')}
+      </Button>
+    </form>
+  );
+}
+
 export function YearEndCard({ slug, today = new Date() }: { slug: string; today?: Date }) {
   const t = useTranslations('financeOverview.yearEnd');
   const entity = useChosenEntity();
@@ -126,6 +170,7 @@ export function YearEndCard({ slug, today = new Date() }: { slug: string; today?
   const items = data ? orderYearEndItems(data.items, note?.order ?? []) : [];
   const applicable = items.filter((item) => item.state !== 'na');
   const openCount = applicable.filter((item) => item.state === 'open').length;
+  const carryReady = items.some((item) => item.key === 'result_carried' && isReady(item));
   return (
     <section className="mt-6" aria-labelledby="year-end-title" data-testid="year-end">
       <Card className="p-4">
@@ -176,6 +221,9 @@ export function YearEndCard({ slug, today = new Date() }: { slug: string; today?
               <Row key={item.key} item={item} slug={slug} />
             ))}
           </ul>
+        )}
+        {data && carryReady && (
+          <CarryResultProposePanel key={`${year}:${entity.legalEntityId ?? ''}`} slug={slug} year={year} legalEntityId={entity.legalEntityId ?? undefined} />
         )}
         {data && items.some((item) => item.due !== null && item.state === 'open') && <p className="mt-2 text-xs text-subtle-foreground" data-testid="year-end-due-hint">{t('due.hint')}</p>}
       </Card>

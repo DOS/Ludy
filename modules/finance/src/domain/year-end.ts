@@ -75,6 +75,10 @@ export interface YearEndReads {
   stockCounted: boolean;
   // A closing entry of the year is in force.
   closed: boolean;
+  // A non-reversed carry-forward voucher from 4212 to 4211 for the year is in force (#6765).
+  resultCarried?: boolean;
+  // Whether account 4212 has a non-zero balance at the year's last day (false when zero after closing, so nothing to carry).
+  hasResultToCarry?: boolean;
   lockedThrough: string | null;
   // The org's tax calendar: the obligations it turned on, the last month of its fiscal year, and which of them are marked done for the year.
   tax: { obligations: readonly TaxObligation[]; fiscalYearEndMonth: number; marked: ReadonlySet<TaxObligation> };
@@ -109,6 +113,15 @@ export function buildYearEnd(legalEntityId: string, year: number, today: string,
             : item('depreciation', 'open', true, 0),
     stock_count: reads.stockKept ? one('stock_count', reads.stockCounted, !over) : na('stock_count'),
     closing_entry: reads.household ? na('closing_entry') : one('closing_entry', reads.closed, !over),
+    result_carried: reads.household
+      ? na('result_carried')
+      : reads.resultCarried
+        ? item('result_carried', 'done', false, 0)
+        : !over || !reads.closed
+          ? item('result_carried', 'open', true, 1)
+          : reads.hasResultToCarry === false
+            ? na('result_carried')
+            : item('result_carried', 'open', false, 1),
     months_locked: one('months_locked', reads.lockedThrough !== null && reads.lockedThrough >= yearLast(year, fyEndMonth), !over),
     statements: na('statements'),
     cit: na('cit'),

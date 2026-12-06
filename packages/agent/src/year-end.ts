@@ -16,7 +16,7 @@ export const YEAR_END_NOTE_MAX = 320;
 export const YEAR_END_SENTENCES_MAX = 2;
 
 // The keys of the checklist, in the code's fixed order (the same as @ludy/kernel-contract's YEAR_END_ITEMS, which the kernel checks it matches).
-export const YEAR_END_KEYS = ['balances', 'depreciation', 'stock_count', 'closing_entry', 'months_locked', 'statements', 'cit', 'pit', 'household_return', 'einvoice_series'] as const;
+export const YEAR_END_KEYS = ['balances', 'depreciation', 'stock_count', 'closing_entry', 'result_carried', 'months_locked', 'statements', 'cit', 'pit', 'household_return', 'einvoice_series'] as const;
 export type YearEndKey = (typeof YEAR_END_KEYS)[number];
 
 // What the note is written from: the language and the keys of the items that are open and can be done now (not the ones that wait for the year to end). Never a count.
@@ -38,6 +38,7 @@ const LABEL: Record<YearEndKey, string> = {
   depreciation: 'Fixed assets and prepaid costs not yet entered in the register (purchase lines booked to an asset account), or their depreciation and allocation not posted for the months that have ended',
   stock_count: 'The stock count at the year end has not been confirmed',
   closing_entry: 'The year-closing entry to the result account has not been made',
+  result_carried: 'The prior year result has not been carried forward into retained earnings of prior years for the new fiscal year',
   months_locked: 'The period lock does not cover the whole year',
   statements: 'The annual financial statements are not marked as filed',
   cit: 'The annual corporate income tax finalization is not marked as filed',
@@ -50,6 +51,7 @@ const HINT: Record<YearEndKey, string> = {
   depreciation: 'it changes the expenses, and so the result that the closing entry and the returns use',
   stock_count: 'it sets the stock the year closes with and the cost of goods sold',
   closing_entry: 'it needs every entry of the year to be in first, and it is made before the lock covers the end of the year',
+  result_carried: 'it comes after the closing entry once the new fiscal year has started, so the statements separate prior-year and current-year retained earnings',
   months_locked: 'it comes after the closing entry, because it stops further changes to the year',
   statements: 'they need the closing entry and the stock count first',
   cit: 'it starts from the result after the closing entry',
