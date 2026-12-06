@@ -35,7 +35,7 @@ export function MyWorkDayStrip({
   return (
     <div
       data-testid="my-work-day-strip"
-      className="flex flex-wrap items-center gap-2 rounded-lg border border-border bg-card px-2.5 py-2"
+      className="flex flex-wrap items-center gap-2 rounded-lg border border-border bg-card px-2.5 py-1.5"
     >
       <div className="flex shrink-0 items-center gap-1">
         <Button
@@ -92,7 +92,7 @@ export function MyWorkDayStrip({
               aria-current={isToday ? 'date' : undefined}
               onClick={() => onSelectDay(day)}
               className={cn(
-                'flex min-h-11 min-w-0 flex-col items-center justify-center gap-0.5 rounded-md border px-1 py-1 text-center transition-colors motion-reduce:transition-none focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:outline-none md:min-h-12',
+                'flex min-h-11 min-w-0 flex-col items-center justify-center gap-0.5 rounded-md border px-1 py-1 text-center transition-colors motion-reduce:transition-none focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:outline-none md:min-h-11',
                 isSelected
                   ? 'border-primary bg-primary/15 text-foreground'
                   : isToday

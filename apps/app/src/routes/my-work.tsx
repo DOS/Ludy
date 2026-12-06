@@ -674,7 +674,7 @@ function TaskRow({ task, slug, chart, projectsActive }: { task: MyWorkTask; slug
 }
 
 const MY_WORK_TABLE_GRID =
-  'grid grid-cols-[minmax(0,1fr)_auto] items-center sm:grid-cols-[minmax(0,1fr)_10rem_10rem] md:grid-cols-[minmax(0,1fr)_10rem_10rem_9rem]';
+  'grid grid-cols-[minmax(0,1fr)_auto] items-center sm:grid-cols-[minmax(0,1fr)_7.5rem_7rem] md:grid-cols-[minmax(0,1fr)_7.5rem_7rem_12rem]';
 
 function TaskTableRow({ task, slug, chart, projectsActive }: { task: MyWorkTask; slug: string; chart: Chart | undefined; projectsActive: boolean }) {
   const t = useTranslations('myWork');
@@ -1693,8 +1693,16 @@ export function MyWorkPage() {
     return groups
       .map((g) => ({
         ...g,
-        items: g.items.filter((item) => item.dueOn === selectedDayFilter || (selectedDayFilter === today && g.id === 'today')),
-        tasks: g.tasks.filter((task) => localDueDayOfTask(task, viewerTz) === selectedDayFilter || (selectedDayFilter === today && g.id === 'today')),
+        items: g.items.filter(
+          (item) =>
+            item.dueOn === selectedDayFilter ||
+            (selectedDayFilter === today && (g.id === 'today' || g.id === 'overdue')),
+        ),
+        tasks: g.tasks.filter(
+          (task) =>
+            localDueDayOfTask(task, viewerTz) === selectedDayFilter ||
+            (selectedDayFilter === today && (g.id === 'today' || g.id === 'overdue')),
+        ),
       }))
       .filter((g) => g.items.length > 0 || g.tasks.length > 0);
   }, [view, activeList, selectedDayFilter, groups, today, viewerTz]);
@@ -1837,6 +1845,7 @@ export function MyWorkPage() {
       const full = await client.notes.todos.get({ todoId: v.todoId });
       const nextDueOn = v.dueOn !== undefined ? v.dueOn : full.dueOn;
       const nextDueTime = nextDueOn ? full.dueTime : null;
+      const nextListId = v.listId !== undefined ? v.listId : full.listId;
       return client.notes.todos.update({
         todoId: full.id,
         revision: full.revision,
@@ -1845,8 +1854,8 @@ export function MyWorkPage() {
         checklist: full.checklist,
         priority: full.priority,
         tags: full.tags,
-        listId: v.listId !== undefined ? v.listId : full.listId,
-        sectionId: v.listId !== undefined ? null : full.sectionId,
+        listId: nextListId,
+        sectionId: nextListId !== full.listId ? null : full.sectionId,
         dueOn: nextDueOn,
         dueTime: nextDueTime,
         deadlineDate: v.deadlineDate !== undefined ? v.deadlineDate : full.deadlineDate,
@@ -2294,7 +2303,7 @@ export function MyWorkPage() {
           draggedTodoId === todo.id && 'opacity-60',
         )}
       >
-        <div role="cell" className="min-w-0 px-3 py-2">
+        <div role="cell" className="min-w-0 px-3 py-1.5">
           <div className="flex flex-wrap items-center gap-2">
             {(needsWork || view === 'done') && (todo.status === 'open' || todo.status === 'done') ? (
               <TodoPriorityCheckbox
@@ -2451,107 +2460,51 @@ export function MyWorkPage() {
             )}
           </div>
         </div>
-        <div role="cell" className="px-3 py-2">
-          <div className="flex flex-wrap items-center gap-1">
-            {isEditingDue && writer && todo.status === 'open' ? (
-              <div className="flex items-center gap-1">
-                <DateInput
-                  value={todo.dueOn ?? ''}
-                  onChange={(next) => {
-                    quickUpdate.mutate({ todoId: todo.id, dueOn: next || null });
-                  }}
-                  aria-label={t('dueOnFor', { title: todo.title })}
-                  className="w-32"
-                />
+        <div role="cell" className="px-3 py-1.5 whitespace-nowrap">
+          {isEditingDue && writer && todo.status === 'open' ? (
+            <div className="flex items-center gap-1">
+              <DateInput
+                value={todo.dueOn ?? ''}
+                onChange={(next) => {
+                  quickUpdate.mutate({ todoId: todo.id, dueOn: next || null });
+                }}
+                aria-label={t('dueOnFor', { title: todo.title })}
+                className="w-28"
+              />
+              <Button
+                type="button"
+                variant="ghost"
+                size="icon-xs"
+                aria-label={common('close')}
+                onClick={() => setInlineDueId(null)}
+                className="max-md:min-h-11 max-md:min-w-11"
+              >
+                <ProjectIcon name="remove" className="size-3" />
+              </Button>
+            </div>
+          ) : (
+            <div className="flex items-center gap-1">
+              {todo.dueOn ? <DueChip todo={todo} /> : <span className="text-xs text-subtle-foreground">{t('table.noDate')}</span>}
+              {writer && todo.status === 'open' && (
                 <Button
                   type="button"
                   variant="ghost"
                   size="icon-xs"
-                  aria-label={common('close')}
-                  onClick={() => setInlineDueId(null)}
-                  className="max-md:min-h-11 max-md:min-w-11"
-                >
-                  <ProjectIcon name="remove" className="size-3" />
-                </Button>
-              </div>
-            ) : (
-              <div className="flex items-center gap-1">
-                {todo.dueOn ? <DueChip todo={todo} /> : <span className="text-xs text-subtle-foreground">{t('table.noDate')}</span>}
-                {writer && todo.status === 'open' && (
-                  <Button
-                    type="button"
-                    variant="ghost"
-                    size="icon-xs"
-                    aria-label={t('dueOnFor', { title: todo.title })}
-                    data-testid="todo-inline-due-trigger"
-                    onClick={() => {
-                      setInlineDeadlineId(null);
-                      setInlineDueId(todo.id);
-                    }}
-                    className="text-muted-foreground opacity-70 hover:opacity-100 max-md:min-h-11 max-md:min-w-11"
-                  >
-                    <ProjectIcon name="calendar" className="size-3.5" />
-                  </Button>
-                )}
-              </div>
-            )}
-            {view === 'upcoming' && todo.status === 'open' && (
-              <div className="flex flex-wrap items-center gap-1" data-testid="todo-upcoming-move">
-                {todo.dueOn && (
-                  <>
-                    <Button
-                      type="button"
-                      variant="ghost"
-                      size="sm"
-                      disabled={reschedule.isPending}
-                      aria-label={t('upcoming.prevDay', { title: todo.title })}
-                      onClick={() => reschedule.mutate({ todoIds: [todo.id], dueOn: addTodoLocalDays(todo.dueOn!, -1) })}
-                      data-testid="todo-move-prev-day"
-                    >
-                      ‹
-                    </Button>
-                    <Button
-                      type="button"
-                      variant="ghost"
-                      size="sm"
-                      disabled={reschedule.isPending}
-                      aria-label={t('upcoming.nextDay', { title: todo.title })}
-                      onClick={() => reschedule.mutate({ todoIds: [todo.id], dueOn: addTodoLocalDays(todo.dueOn!, 1) })}
-                      data-testid="todo-move-next-day"
-                    >
-                      ›
-                    </Button>
-                  </>
-                )}
-                <NativeSelect
-                  aria-label={t('upcoming.moveDateLabel', { title: todo.title })}
-                  value=""
-                  disabled={reschedule.isPending}
-                  onChange={(e) => {
-                    const value = e.target.value;
-                    if (!value) return;
-                    if (value === '__pick__') {
-                      setReschedulePrompt({ todoIds: [todo.id], bulk: false, dueOn: todo.dueOn ?? tomorrow });
-                      return;
-                    }
-                    reschedule.mutate({ todoIds: [todo.id], dueOn: value });
+                  aria-label={t('dueOnFor', { title: todo.title })}
+                  data-testid="todo-inline-due-trigger"
+                  onClick={() => {
+                    setInlineDeadlineId(null);
+                    setInlineDueId(todo.id);
                   }}
-                  className="h-8 min-w-0 text-xs"
-                  data-testid="todo-move-date-select"
+                  className="text-muted-foreground opacity-70 hover:opacity-100 max-md:min-h-11 max-md:min-w-11"
                 >
-                  <NativeSelectOption value="">{t('upcoming.moveDatePlaceholder')}</NativeSelectOption>
-                  {quickMoveDays.map((day) => (
-                    <NativeSelectOption key={day} value={day}>
-                      {dayBucketHeading(day)}
-                    </NativeSelectOption>
-                  ))}
-                  <NativeSelectOption value="__pick__">{t('upcoming.pickOtherDate')}</NativeSelectOption>
-                </NativeSelect>
-              </div>
-            )}
-          </div>
+                  <ProjectIcon name="calendar" className="size-3.5" />
+                </Button>
+              )}
+            </div>
+          )}
         </div>
-        <div role="cell" className="hidden px-3 py-2 whitespace-nowrap sm:block">
+        <div role="cell" className="hidden px-3 py-1.5 whitespace-nowrap sm:block">
           {isEditingDeadline && writer && todo.status === 'open' ? (
             <div className="flex items-center gap-1">
               <DateInput
@@ -2611,8 +2564,67 @@ export function MyWorkPage() {
             </div>
           )}
         </div>
-        <div role="cell" className="hidden px-3 py-2 whitespace-nowrap md:block">
-          {todoList ? (
+        <div
+          role="cell"
+          className={cn(
+            'px-3 py-1.5 whitespace-nowrap',
+            view === 'upcoming' && todo.status === 'open' ? 'col-span-2 pt-0 sm:col-span-3 md:col-span-1 md:pt-1.5' : 'hidden md:block',
+          )}
+        >
+          {view === 'upcoming' && todo.status === 'open' ? (
+            <div className="flex items-center gap-1" data-testid="todo-upcoming-move">
+              {todo.dueOn && (
+                <>
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="xs"
+                    disabled={reschedule.isPending}
+                    aria-label={t('upcoming.prevDay', { title: todo.title })}
+                    onClick={() => reschedule.mutate({ todoIds: [todo.id], dueOn: addTodoLocalDays(todo.dueOn!, -1) })}
+                    data-testid="todo-move-prev-day"
+                  >
+                    ‹
+                  </Button>
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="xs"
+                    disabled={reschedule.isPending}
+                    aria-label={t('upcoming.nextDay', { title: todo.title })}
+                    onClick={() => reschedule.mutate({ todoIds: [todo.id], dueOn: addTodoLocalDays(todo.dueOn!, 1) })}
+                    data-testid="todo-move-next-day"
+                  >
+                    ›
+                  </Button>
+                </>
+              )}
+              <NativeSelect
+                aria-label={t('upcoming.moveDateLabel', { title: todo.title })}
+                value=""
+                disabled={reschedule.isPending}
+                onChange={(e) => {
+                  const value = e.target.value;
+                  if (!value) return;
+                  if (value === '__pick__') {
+                    setReschedulePrompt({ todoIds: [todo.id], bulk: false, dueOn: todo.dueOn ?? tomorrow });
+                    return;
+                  }
+                  reschedule.mutate({ todoIds: [todo.id], dueOn: value });
+                }}
+                className="h-7 min-w-0 flex-1 text-xs"
+                data-testid="todo-move-date-select"
+              >
+                <NativeSelectOption value="">{t('upcoming.moveDatePlaceholder')}</NativeSelectOption>
+                {quickMoveDays.map((day) => (
+                  <NativeSelectOption key={day} value={day}>
+                    {dayBucketHeading(day)}
+                  </NativeSelectOption>
+                ))}
+                <NativeSelectOption value="__pick__">{t('upcoming.pickOtherDate')}</NativeSelectOption>
+              </NativeSelect>
+            </div>
+          ) : todoList ? (
             <Button
               type="button"
               variant="ghost"
@@ -3491,7 +3503,7 @@ export function MyWorkPage() {
                 }
               />
             ) : (
-              <div className="space-y-4" data-testid="my-work-upcoming-agenda">
+              <div className="space-y-2.5" data-testid="my-work-upcoming-agenda">
                 {(upcoming.overdueTodos.length > 0 || upcoming.overdueTasks.length > 0) && (
                   <section aria-labelledby="upcoming-group-overdue" data-testid="upcoming-group-overdue">
                     <div className="mb-1 flex flex-wrap items-center justify-between gap-2">
@@ -3561,11 +3573,45 @@ export function MyWorkPage() {
                       </div>
                       <Card className={cn('block p-0 motion-safe:transition-colors', isDropTarget && 'bg-primary/5 ring-2 ring-primary/50')}>
                         {count === 0 ? (
-                          <p className="px-4 py-2 text-xs text-subtle-foreground">{t('upcoming.emptyDay')}</p>
+                          inlineAddDay === bucket.date && writer ? (
+                            <div className="p-3" data-testid={`day-bucket-quick-add-form-${bucket.date}`}>
+                              <TodoQuickAddBar
+                                listId={activeList ? activeList.id : null}
+                                defaultDueOn={bucket.date}
+                                lists={personalLists}
+                                ariaLabel={t('inlineAdd.placeholderForDay', { day: f.date(bucket.date) })}
+                                placeholder={t('inlineAdd.placeholderForDay', { day: f.date(bucket.date) })}
+                                autoFocus
+                                showInlineSubmit={false}
+                                showHint={false}
+                                testIdPrefix={`day-${bucket.date}`}
+                                onCreated={() => setInlineAddDay(null)}
+                              />
+                            </div>
+                          ) : (
+                            <div className="flex items-center justify-between gap-2 px-3 py-1">
+                              <p className="text-xs text-subtle-foreground">{t('upcoming.emptyDay')}</p>
+                              {writer && (
+                                <Button
+                                  type="button"
+                                  variant="ghost"
+                                  size="xs"
+                                  data-testid={`day-bucket-quick-add-trigger-${bucket.date}`}
+                                  onClick={() => setInlineAddDay(bucket.date)}
+                                  className="h-7 gap-1 text-xs text-muted-foreground hover:text-foreground max-md:min-h-11"
+                                >
+                                  <ProjectIcon name="plus" className="size-3.5" />
+                                  {t('inlineAdd.button')}
+                                </Button>
+                              )}
+                            </div>
+                          )
                         ) : (
-                          renderGroupItems(bucket.todos, bucket.tasks)
+                          <>
+                            {renderGroupItems(bucket.todos, bucket.tasks)}
+                            {renderInlineDayQuickAdd(bucket.date)}
+                          </>
                         )}
-                        {renderInlineDayQuickAdd(bucket.date)}
                       </Card>
                     </section>
                   );
