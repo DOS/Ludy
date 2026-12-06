@@ -380,8 +380,15 @@ suite('opt-in 2-way write-back for timeblocked to-dos on PostgreSQL (#6753)', ()
     expect(await o.sysQuery<string[]>('kernel.calendar.writeback_connections', {})).toEqual([]);
     expect(await plan(o, conn.connectionId)).toEqual([]);
 
-    // Enable writeBackTodos (booking writeBack remains false): connection appears in writeback_connections and exports generic summary.
+    // Enable writeBackTodos (booking writeBack remains false): connection_state keeps writeBack strictly false while reporting writeBackTodos & hasWriteBackWork (#AS-I3, #ATQIv).
     await o.exec(o.member, 'kernel.calendar.write_back_todos.set', { connectionId: conn.connectionId, writeBackTodos: true });
+    expect(await o.sysQuery('kernel.calendar.connection_state', { connectionId: conn.connectionId })).toMatchObject({
+      writeBack: false,
+      writeBackTodos: true,
+      todoWriteBackTitles: false,
+      hasOwedTodoDeletes: false,
+      hasWriteBackWork: true,
+    });
     expect(await o.sysQuery<string[]>('kernel.calendar.writeback_connections', {})).toEqual([conn.connectionId]);
 
     const genericPlan = await plan(o, conn.connectionId);
@@ -446,24 +453,36 @@ suite('opt-in 2-way write-back for timeblocked to-dos on PostgreSQL (#6753)', ()
     expect(afterReschedule).toMatchObject([{ eventId: tb.calendarEventId, kind: 'upsert', startsAt: atIso(nextDay, 540), endsAt: atIso(nextDay, 600), summary: renamedTitle }]);
     await record(o, conn.connectionId, afterReschedule[0] as WriteBackAction, 'written');
 
-    // Flipping writeBackTodos back to false emits delete even while the todo is still active and writeBack is false!
+    // Flipping writeBackTodos back to false emits delete immediately (even for future/cancelled todos, #AS-Iy), and connection_state reports owed deletes separately from booking writeBack (#AS-I3, #ATQIv).
     await o.exec(o.member, 'kernel.calendar.write_back_todos.set', { connectionId: conn.connectionId, writeBackTodos: false });
+    expect(await o.sysQuery('kernel.calendar.connection_state', { connectionId: conn.connectionId })).toMatchObject({
+      writeBack: false,
+      writeBackTodos: false,
+      hasOwedTodoDeletes: true,
+      hasWriteBackWork: true,
+    });
     expect(await o.sysQuery<string[]>('kernel.calendar.writeback_connections', {})).toEqual([conn.connectionId]);
     const wbOutcome = await runCalendarWriteBack({ runtime: worker, broker: vault, adapters: { google_calendar: mock.adapter } }, { orgId: o.orgId });
     expect(wbOutcome).toMatchObject({ connections: 1, ran: 1 });
     expect(mock.removes).toEqual([writeBackEventId(o.orgId, tb.calendarEventId, conn.connectionId)]);
+    expect(await o.sysQuery('kernel.calendar.connection_state', { connectionId: conn.connectionId })).toMatchObject({
+      writeBack: false,
+      writeBackTodos: false,
+      hasOwedTodoDeletes: false,
+      hasWriteBackWork: false,
+    });
     expect(await o.sysQuery<string[]>('kernel.calendar.writeback_connections', {})).toEqual([]);
     expect(await plan(o, conn.connectionId)).toEqual([]);
 
-    // Re-enabling writeBackTodos writes it back (with masked title since todoWriteBackTitles reset to false),
-    // and completing / untimeblocking / deleting removes the external copy.
+    // Re-enabling writeBackTodos writes it back, then completing it while writeBackTodos flips off still plans delete immediately regardless of ends_at (#AS-Iy).
     await o.exec(o.member, 'kernel.calendar.write_back_todos.set', { connectionId: conn.connectionId, writeBackTodos: true });
     const reEnabled = await plan(o, conn.connectionId);
     expect(reEnabled).toMatchObject([{ eventId: tb.calendarEventId, kind: 'upsert', summary: TODO_WRITEBACK_GENERIC_SUMMARY }]);
     await record(o, conn.connectionId, reEnabled[0] as WriteBackAction, 'written');
 
     await o.exec(o.member, 'notes.todo.complete', { todoId });
-    // Stale copy at provider after completion is also ignored by busy_add before delete runs.
+    await o.exec(o.member, 'kernel.calendar.write_back_todos.set', { connectionId: conn.connectionId, writeBackTodos: false });
+    // Stale copy at provider after completion is ignored by busy_add before delete runs.
     expect(await o.sys('kernel.calendar.busy_add', { connectionId: conn.connectionId, busy: [{ start: atIso(nextDay, 540), end: atIso(nextDay, 600) }] })).toMatchObject({
       added: 0,
     });
@@ -471,6 +490,11 @@ suite('opt-in 2-way write-back for timeblocked to-dos on PostgreSQL (#6753)', ()
     expect(afterComplete).toMatchObject([{ eventId: tb.calendarEventId, kind: 'delete', hash: 'deleted' }]);
     await record(o, conn.connectionId, afterComplete[0] as WriteBackAction, 'removed');
     expect(await plan(o, conn.connectionId)).toEqual([]);
+    // Once removed, a genuine unrelated meeting in that same slot IS recorded by busy_add (#AS-I1).
+    expect(await o.sys('kernel.calendar.busy_add', { connectionId: conn.connectionId, busy: [{ start: atIso(nextDay, 540), end: atIso(nextDay, 600) }] })).toMatchObject({
+      added: 1,
+    });
+    await o.exec(o.member, 'kernel.calendar.write_back_todos.set', { connectionId: conn.connectionId, writeBackTodos: true });
 
     // Verify untimeblock and soft delete also emit deletes and ID-only outbox events without leaking title PII.
     const second = await o.exec<TodoWritten>(o.member, 'notes.todo.create', { title: 'Việc thứ hai bí mật' });

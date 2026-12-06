@@ -598,25 +598,21 @@ async function todoWriteBackTitlesOf(ctx: TrxContext, connectionId: string, even
 // The time of every booking or personal to-do written to the connection's calendar and unchanged since (state written,
 // its hash matching the written event) that ends after `from`: the provider's busy answer holds their copies, which the
 // local events already cover.
-async function writtenCopyCuts(
-  ctx: TrxContext,
-  conn: { connectionId: string; writeBackTodos: boolean; todoWriteBackTitles: boolean },
-  from: number,
-  to?: number,
-): Promise<BusyPiece[]> {
+async function writtenCopyCuts(ctx: TrxContext, connectionId: string, from: number, to?: number): Promise<BusyPiece[]> {
   const copies = await ctx.trx
     .selectFrom('ludy_kernel.calendar_event_link as l')
     .innerJoin('ludy_kernel.calendar_event as e', (join) => join.onRef('e.org_id', '=', 'l.org_id').onRef('e.id', '=', 'l.event_id'))
     .select(['l.synced_hash', 'e.id', 'e.kind', 'e.starts_at', 'e.ends_at', 'e.title'])
     .where('l.org_id', '=', ctx.orgId)
-    .where('l.connection_id', '=', conn.connectionId)
+    .where('l.connection_id', '=', connectionId)
     .where('l.state', '=', 'written')
+    .where('l.synced_hash', '<>', DELETED_HASH)
     .where('e.status', '=', 'active')
     .where('e.ends_at', '>', new Date(from))
     .$if(to !== undefined, (q) => q.where('e.starts_at', '<', new Date(to as number)))
     .execute();
-  const todoIds = conn.writeBackTodos && conn.todoWriteBackTitles ? copies.filter((c) => c.kind === 'todo').map((c) => c.id) : [];
-  const todoTitles = await todoWriteBackTitlesOf(ctx, conn.connectionId, todoIds);
+  const todoIds = copies.filter((c) => c.kind === 'todo').map((c) => c.id);
+  const todoTitles = await todoWriteBackTitlesOf(ctx, connectionId, todoIds);
   const cuts: BusyPiece[] = [];
   for (const c of copies) {
     const s = new Date(c.starts_at);
@@ -656,7 +652,7 @@ export const calendarBusyReplace = defineCommand({
     if (ctx.actor.type !== 'system') throw new DomainError('FORBIDDEN', 403, 'Chỉ tiến trình hệ thống mới thực hiện được việc này');
     const conn = await ctx.trx
       .selectFrom('ludy_kernel.calendar_connection')
-      .select(['status', 'provider', 'user_id', 'write_back_todos', 'todo_write_back_titles'])
+      .select(['status', 'provider', 'user_id'])
       .where('org_id', '=', ctx.orgId)
       .where('id', '=', input.connectionId)
       .forUpdate()
@@ -669,11 +665,7 @@ export const calendarBusyReplace = defineCommand({
     // calendar event already covers that time, and its copy must not stand in the way of moving the booking (nor of the
     // booking next to it), so the time of every written, unchanged booking is cut out of the answer. A genuine event that
     // overlaps a booking keeps the part outside it; the part under it is covered by the booking until the next sweep.
-    const cuts = await writtenCopyCuts(
-      ctx,
-      { connectionId: input.connectionId, writeBackTodos: conn.write_back_todos, todoWriteBackTitles: conn.todo_write_back_titles },
-      from,
-    );
+    const cuts = await writtenCopyCuts(ctx, input.connectionId, from);
     const answered = input.busy.map((b) => ({ start: Date.parse(b.start), end: Date.parse(b.end) }));
     const wanted = new Map(busyPieces(cuts.length > 0 ? cutOut(answered, cuts) : answered, from, to).map((p) => [pieceKey(p), p]));
     const existing = await ctx.trx
@@ -741,7 +733,7 @@ export const calendarBusyAdd = defineCommand({
     if (ctx.actor.type !== 'system') throw new DomainError('FORBIDDEN', 403, 'Chỉ tiến trình hệ thống mới thực hiện được việc này');
     const conn = await ctx.trx
       .selectFrom('ludy_kernel.calendar_connection')
-      .select(['status', 'provider', 'user_id', 'write_back_todos', 'todo_write_back_titles'])
+      .select(['status', 'provider', 'user_id'])
       .where('org_id', '=', ctx.orgId)
       .where('id', '=', input.connectionId)
       .forUpdate()
@@ -756,17 +748,15 @@ export const calendarBusyAdd = defineCommand({
     const copies = await ctx.trx
       .selectFrom('ludy_kernel.calendar_event_link as l')
       .innerJoin('ludy_kernel.calendar_event as e', (join) => join.onRef('e.org_id', '=', 'l.org_id').onRef('e.id', '=', 'l.event_id'))
-      .select(['l.synced_hash', 'e.id', 'e.kind', 'e.status', 'e.starts_at', 'e.ends_at', 'e.title'])
+      .select(['l.state', 'l.synced_hash', 'e.id', 'e.kind', 'e.status', 'e.starts_at', 'e.ends_at', 'e.title'])
       .where('l.org_id', '=', ctx.orgId)
       .where('l.connection_id', '=', input.connectionId)
       .where('l.state', '=', 'written')
+      .where('l.synced_hash', '<>', DELETED_HASH)
       .orderBy('l.updated_at', 'desc')
       .limit(500)
       .execute();
-    const activeTodoIds =
-      conn.write_back_todos && conn.todo_write_back_titles
-        ? copies.filter((c) => c.kind === 'todo' && c.status === 'active').map((c) => c.id)
-        : [];
+    const activeTodoIds = copies.filter((c) => c.kind === 'todo' && c.status === 'active').map((c) => c.id);
     const todoTitles = await todoWriteBackTitlesOf(ctx, input.connectionId, activeTodoIds);
     const isWrittenCopy = (b: { start: number; end: number }) =>
       copies.some((c) => {
@@ -777,19 +767,18 @@ export const calendarBusyAdd = defineCommand({
           return (
             writeBackHash(bs, be, TODO_WRITEBACK_GENERIC_SUMMARY) === c.synced_hash ||
             (realTitle !== undefined && writeBackHash(bs, be, realTitle) === c.synced_hash) ||
-            (c.status === 'cancelled' && new Date(c.starts_at).getTime() === b.start && new Date(c.ends_at).getTime() === b.end)
+            (c.state === 'written' &&
+              c.synced_hash !== DELETED_HASH &&
+              c.status === 'cancelled' &&
+              new Date(c.starts_at).getTime() === b.start &&
+              new Date(c.ends_at).getTime() === b.end)
           );
         }
         return writeBackHash(new Date(b.start), new Date(b.end), c.title) === c.synced_hash;
       });
     const seen = copies.length === 0 ? answered : answered.filter((b) => !isWrittenCopy(b));
     if (seen.length === 0) return { connectionId: input.connectionId, added: 0 };
-    const cuts = await writtenCopyCuts(
-      ctx,
-      { connectionId: input.connectionId, writeBackTodos: conn.write_back_todos, todoWriteBackTitles: conn.todo_write_back_titles },
-      from,
-      to,
-    );
+    const cuts = await writtenCopyCuts(ctx, input.connectionId, from, to);
     const wanted = busyPieces(cuts.length > 0 ? cutOut(seen, cuts) : seen, from, to);
     if (wanted.length === 0) return { connectionId: input.connectionId, added: 0 };
     const existing = await ctx.trx
@@ -919,7 +908,7 @@ export const calendarConnectionState = defineQuery({
     if (!row) return null;
     const canWrite = canWriteBackWith(row.provider, row.scopes);
     let hasOwedTodoDeletes = false;
-    if (canWrite && !row.write_back && !row.write_back_todos) {
+    if (canWrite && !row.write_back_todos) {
       const owedTodo = await ctx.trx
         .selectFrom('ludy_kernel.calendar_event_link as l')
         .innerJoin('ludy_kernel.calendar_event as e', (join) => join.onRef('e.org_id', '=', 'l.org_id').onRef('e.id', '=', 'l.event_id'))
@@ -929,7 +918,7 @@ export const calendarConnectionState = defineQuery({
         .where('e.kind', '=', 'todo')
         .where((eb) =>
           eb.or([
-            eb('l.state', '=', 'written'),
+            eb.and([eb('l.state', '=', 'written'), eb('l.synced_hash', '<>', DELETED_HASH)]),
             eb.and([
               eb('l.state', '=', 'error'),
               eb.or([eb('l.synced_hash', '<>', DELETED_HASH), eb('l.attempts', '<', CALENDAR_LINK_MAX_ATTEMPTS)]),
@@ -945,10 +934,12 @@ export const calendarConnectionState = defineQuery({
       provider: row.provider,
       expiresAt: row.expires_at ? row.expires_at.toISOString() : null,
       updatedAt: row.updated_at.toISOString(),
-      // Bookings or timeblocked to-dos (including cleanup of external copies after opt-out) are written when the grant carries the events scope.
-      writeBack: canWrite && (row.write_back || row.write_back_todos || hasOwedTodoDeletes),
+      // Bookings write-back toggle only; to-do write-back and owed external deletions are exposed separately.
+      writeBack: canWrite && row.write_back,
       writeBackTodos: canWrite && row.write_back_todos,
       todoWriteBackTitles: canWrite && row.write_back_todos && row.todo_write_back_titles,
+      hasOwedTodoDeletes,
+      hasWriteBackWork: canWrite && (row.write_back || row.write_back_todos || hasOwedTodoDeletes),
       // The member's meetings are read through this connection (B1): the member turned it on and the grant carries the events-read scope.
       readEvents: row.read_events && canReadEventsWith(row.provider, row.scopes),
     };
@@ -1240,7 +1231,7 @@ export const calendarWriteBackPlan = defineQuery({
       // in the window is deleted by its derived id; the provider's "not there" is recorded and ends it. Outside the window
       // only a link that says something is there is looked at.
       if (!link) return window;
-      if (link.state === 'written') return true;
+      if (link.state === 'written') return link.synced_hash !== DELETED_HASH;
       if (link.state === 'error') {
         if (link.synced_hash !== DELETED_HASH) return true;
         return link.attempts < CALENDAR_LINK_MAX_ATTEMPTS && !inBackoff(link);
@@ -1330,7 +1321,15 @@ export const calendarWriteBackPlan = defineQuery({
               : [eb('e.kind', '=', 'todo')]),
           ]),
         )
-        .where((eb) => eb.or([eb('l.state', '=', 'written'), eb.and([eb('l.state', '=', 'error'), eb.or([eb('l.synced_hash', '<>', DELETED_HASH), eb('l.attempts', '<', CALENDAR_LINK_MAX_ATTEMPTS)])])]))
+        .where((eb) =>
+          eb.or([
+            eb.and([eb('l.state', '=', 'written'), eb('l.synced_hash', '<>', DELETED_HASH)]),
+            eb.and([
+              eb('l.state', '=', 'error'),
+              eb.or([eb('l.synced_hash', '<>', DELETED_HASH), eb('l.attempts', '<', CALENDAR_LINK_MAX_ATTEMPTS)]),
+            ]),
+          ]),
+        )
         .$if(after !== null, (q) => q.where((eb) => eb.or([eb('e.ends_at', '>', (after as { endsAt: Date }).endsAt), eb.and([eb('e.ends_at', '=', (after as { endsAt: Date }).endsAt), eb('e.id', '>', (after as { id: string }).id)])])))
         .orderBy('e.ends_at')
         .orderBy('e.id')

@@ -211,10 +211,20 @@ async function disconnectSeen(deps: CalendarSyncDeps, job: CalendarSyncJob, stat
   return finishDisconnect();
 }
 
+type WriteBackState = {
+  writeBack?: boolean;
+  writeBackTodos?: boolean;
+  hasOwedTodoDeletes?: boolean;
+  hasWriteBackWork?: boolean;
+};
+
+const hasWriteBackWork = (state: WriteBackState): boolean =>
+  Boolean(state.hasWriteBackWork ?? (state.writeBack || state.writeBackTodos || state.hasOwedTodoDeletes));
+
 export async function runCalendarSync(deps: CalendarSyncDeps, job: CalendarSyncJob): Promise<CalendarSyncOutcome> {
   const options = { actor: ACTOR, orgId: job.orgId };
   const now = deps.now ?? (() => new Date());
-  const state = await deps.runtime.query<{ status: string; provider: string; expiresAt: string | null; updatedAt: string; writeBack?: boolean; readEvents?: boolean } | null>('kernel.calendar.connection_state', { connectionId: job.connectionId }, options);
+  const state = await deps.runtime.query<({ status: string; provider: string; expiresAt: string | null; updatedAt: string; readEvents?: boolean } & WriteBackState) | null>('kernel.calendar.connection_state', { connectionId: job.connectionId }, options);
   if (!state || state.status !== 'active') return { outcome: 'skipped', reason: 'not_active' };
   // An adapter switched off (the app credentials removed) syncs nothing; the connection and its blocks stay.
   const adapter = adapterFor(deps.adapters, state.provider);
@@ -323,9 +333,9 @@ export async function runCalendarSync(deps: CalendarSyncDeps, job: CalendarSyncJ
     const stopped = await renew();
     if (stopped) return stopped;
   }
-  // Write-back (#2124): make the member's calendar match their bookings before the busy times are read, so a sweep never
+  // Write-back (#2124, #6753): make the member's calendar match their bookings and opted-in/owed to-dos before the busy times are read, so a sweep never
   // reads busy times that still hold an event it is about to delete. A write that fails never stops the busy read.
-  if (state.writeBack) {
+  if (hasWriteBackWork(state)) {
     let stopped: CalendarSyncOutcome | null = null;
     try {
       // Held by a booking-event job: it does the reconcile, and the sweep's next pass is the backstop.
@@ -442,8 +452,8 @@ async function writeBackBatch(b: WriteBackBatch): Promise<CalendarSyncOutcome | 
     // A batch that has held the connection (and the sweep) for its budget leaves the rest for the next sweep.
     if (!first && b.now().getTime() - startedAt > WRITE_BACK_BUDGET_MS) return null;
     if (!first) {
-      const current = await b.runtime.query<{ status: string; writeBack: boolean } | null>('kernel.calendar.connection_state', { connectionId: b.connectionId }, b.options);
-      if (!current || current.status !== 'active' || !current.writeBack) return null;
+      const current = await b.runtime.query<({ status: string } & WriteBackState) | null>('kernel.calendar.connection_state', { connectionId: b.connectionId }, b.options);
+      if (!current || current.status !== 'active' || !hasWriteBackWork(current)) return null;
     }
     first = false;
     let result = await call(a, b.secret());
@@ -513,8 +523,8 @@ export async function runCalendarWriteBack(deps: CalendarSyncDeps, job: Calendar
   let expiring = 0;
   for (const connectionId of ids) {
     try {
-      const state = await deps.runtime.query<{ status: string; provider: string; expiresAt: string | null; updatedAt: string; writeBack?: boolean } | null>('kernel.calendar.connection_state', { connectionId }, options);
-      if (!state || state.status !== 'active' || !state.writeBack) continue;
+      const state = await deps.runtime.query<({ status: string; provider: string; expiresAt: string | null; updatedAt: string } & WriteBackState) | null>('kernel.calendar.connection_state', { connectionId }, options);
+      if (!state || state.status !== 'active' || !hasWriteBackWork(state)) continue;
       const adapter = adapterFor(deps.adapters, state.provider);
       // A token that would run out during the batch is renewed by the sweep, which comes within 15 minutes.
       if (!adapter) continue;

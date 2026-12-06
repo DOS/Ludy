@@ -833,6 +833,16 @@ describe('runCalendarWriteBack (the job a booking event queues)', () => {
     expect(await job(other, adapter())).toEqual({ connections: 1, ran: 0, busy: 0, expiring: 0 });
   });
 
+  it('runs write-back when booking writeBack is false but writeBackTodos or hasOwedTodoDeletes sets hasWriteBackWork', async () => {
+    const { runtime, calls } = jobRuntime([CONNECTION], {
+      [CONNECTION]: { ...fresh, writeBack: false, writeBackTodos: true, hasOwedTodoDeletes: false, hasWriteBackWork: true },
+    });
+    const a = adapter();
+    expect(await job(runtime, a)).toEqual({ connections: 1, ran: 1, busy: 0, expiring: 0 });
+    expect(a.writes).toHaveLength(1);
+    expect(records(calls)).toEqual([{ connectionId: CONNECTION, eventId: 'e1', state: 'written' }]);
+  });
+
   // A booking's Google Meet (C7, #1375) is made by this write, so the worker asks for a sweep at once when it leaves a connection to it: the count says so.
   it('counts the connections it leaves to the sweep for a token that is about to run out or has no known end, and none otherwise', async () => {
     const soon = { ...on, expiresAt: new Date(NOW.getTime() + 60_000).toISOString() };
