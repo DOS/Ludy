@@ -57,6 +57,7 @@ import {
   voucherCopyOf,
   voucherProblem,
   voucherTotal,
+  type VoucherCopyStart,
   type VoucherForm,
   type VouchersSearch,
 } from '../lib/vouchers.ts';
@@ -86,16 +87,6 @@ const newLine = (account: string): Line => ({
 
 // The fields of the voucher form an error sits under; a line by its key, so its error stays with it when one above is removed.
 type FormField = 'date' | 'cashAccount' | 'description' | 'party' | `line:${string}`;
-
-// What a new voucher starts from when it is copied from a posted one (#6882).
-interface VoucherCopyStart {
-  type: VoucherType;
-  cashAccount: string;
-  partyId: string;
-  personName: string;
-  description: string;
-  lines: Array<{ account: string; amount: string }>;
-}
 
 // Opens the voucher form with a posted voucher's content (#6882): the counter lines come from the voucher's own entry, read once; a voucher that cannot be copied says why instead. The copy is a new proposal like any other.
 function VoucherCopyPanel({ slug, voucher, onClose }: { slug: string; voucher: CashVoucherView; onClose: () => void }) {
@@ -391,7 +382,7 @@ export function VoucherFormPanel({
   return (
     <FormPanel
       title={t('new')}
-      description={copy ? `${t('copy.hint')} ${t('form.intro')}` : t('form.intro')}
+      description={copy ? `${copy.note ?? t('copy.hint')} ${t('form.intro')}` : t('form.intro')}
       wide
       busy={request.isPending}
       onClose={onClose}

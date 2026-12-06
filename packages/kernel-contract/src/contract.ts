@@ -75,6 +75,7 @@ export type ContractRouter = {
   financeQuarterSummary: typeof financeContractParts.financeQuarterSummary;
   financeCitEstimate: typeof financeContractParts.financeCitEstimate;
   financeReceivableReview: typeof financeContractParts.financeReceivableReview;
+  financeStaffAdvances: typeof financeContractParts.financeStaffAdvances;
   ledger: typeof financeContractParts.ledger;
   bookEntities: typeof financeContractParts.bookEntities;
   periodLock: typeof financeContractParts.periodLock;
@@ -155,6 +156,7 @@ export const contract: ContractRouter = {
   financeQuarterSummary: financeContractParts.financeQuarterSummary,
   financeCitEstimate: financeContractParts.financeCitEstimate,
   financeReceivableReview: financeContractParts.financeReceivableReview,
+  financeStaffAdvances: financeContractParts.financeStaffAdvances,
   ledger: financeContractParts.ledger,
   bookEntities: financeContractParts.bookEntities,
   periodLock: financeContractParts.periodLock,

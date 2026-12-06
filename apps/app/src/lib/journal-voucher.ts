@@ -14,7 +14,10 @@ export function isCopyableJournalEntry(entry: { sourceType: string; reverses: un
 
 export interface JournalCopy {
   description: string;
-  lines: Array<{ account: string; debit: string; credit: string }>;
+  // The party of a line, when the start names one (a staff advance to settle, #6916); a copy of an entry has none, the entry view carries no party per line.
+  lines: Array<{ account: string; debit: string; credit: string; partyId?: string }>;
+  // Words that replace the sentence saying the form was copied from an earlier voucher, when the form is not a copy.
+  note?: string;
 }
 
 // The description and the lines (account, debit, credit) of an entry, in line order. The entry view carries no party or note per line, so those start empty (a line on 131 or 331 asks for its party on the form).
