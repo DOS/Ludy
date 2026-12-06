@@ -94,10 +94,10 @@ suite('the year-end revaluation entry (#6934)', () => {
         await a.query<{ id: string }>(`SELECT id FROM ludy_finance.journal_entry WHERE org_id = $1 AND legal_entity_id = $2 AND strpos(description, $3) > 0 AND reverses_entry_id IS NULL AND NOT EXISTS (SELECT 1 FROM ludy_finance.journal_entry r WHERE r.org_id = journal_entry.org_id AND r.reverses_entry_id = journal_entry.id)`, [orgId, entity, fxRevalKey(asOf)])
       ).rows[0]?.id as string,
     );
-  const reverse = async (entryId: string) => {
+  const reverse = async (entryId: string, entryDate = DATE) => {
     const { proposalId } = await rt.execute<{ proposalId: string }>(
       'kernel.proposal.request',
-      { command: 'finance.journal.reverse', input: { entryId, entryDate: '2026-01-05', reason: 'Lập lại bút toán đánh giá lại' } },
+      { command: 'finance.journal.reverse', input: { entryId, entryDate, reason: 'Lập lại bút toán đánh giá lại' } },
       { actor: asUser(member), orgId, idempotencyKey: randomUUID() },
     );
     await approve(proposalId);
@@ -133,7 +133,7 @@ suite('the year-end revaluation entry (#6934)', () => {
       main = (await a.query<{ id: string }>('SELECT id FROM ludy_kernel.legal_entity WHERE org_id = $1 AND is_default', [orgId])).rows[0]?.id as string;
       const entity = async (name: string) =>
         (await a.query<{ id: string }>(`INSERT INTO ludy_kernel.legal_entity (org_id, name, kind, created_by) VALUES ($1, $2, 'company', $3) RETURNING id`, [orgId, name, owner])).rows[0]?.id as string;
-      for (const name of ['other', 'rejected', 'approval', 'tag', 'hidden']) ids[name] = await entity(`Công ty ${name}`);
+      for (const name of ['other', 'rejected', 'approval', 'tag', 'hidden', 'late']) ids[name] = await entity(`Công ty ${name}`);
       // Two approvers besides the member who asks, so the owner may approve what the member asked for (four-eyes).
       await a.query(`INSERT INTO ludy_kernel.tenant_member (org_id, user_id, role) VALUES ($1, $2, 'member'), ($1, $3, 'admin')`, [orgId, member, second]);
     });
@@ -169,12 +169,20 @@ suite('the year-end revaluation entry (#6934)', () => {
     await ask(voucher(ids.hidden!));
   });
 
-  it('lets the date be revalued again once the standing entry is reversed', async () => {
+  it('lets the date be revalued again once the standing entry is reversed on the reporting date', async () => {
     await reverse(await standingId(ids.approval!));
     const again = await ask(voucher(ids.approval!));
     await approve(again.proposalId);
     expect(await standingId(ids.approval!)).toBeTruthy();
     await expect(ask(voucher(ids.approval!))).rejects.toMatchObject({ code: 'FX_REVALUATION_EXISTS', status: 409 });
+  });
+
+  it('keeps the date taken when the entry is reversed after the reporting date: it still stands in the books of that date', async () => {
+    const mine = await ask(voucher(ids.late!));
+    await approve(mine.proposalId);
+    // Reversed on 5 January 2026: the books of 31 December 2025 still hold the entry, so a second one would carry the difference twice.
+    await reverse(await standingId(ids.late!), '2026-01-05');
+    await expect(ask(voucher(ids.late!))).rejects.toMatchObject({ code: 'FX_REVALUATION_EXISTS', status: 409 });
   });
 
   it('takes a rejected proposal as none', async () => {

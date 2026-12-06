@@ -211,6 +211,18 @@ describe('when no entry is offered', () => {
     expect(build(view([]))).toEqual({ ok: false, block: 'nothing_to_post' });
   });
 
+  it('a difference is not whole dong: refused, not dropped', () => {
+    expect(build(view([row({ account: '1122', difference: '1000' }), row({ account: '1121', difference: '1500000.5' })]))).toEqual({ ok: false, block: 'not_whole' });
+    // A row the user left out is not looked at.
+    expect(lines(view([row({ account: '1122', difference: '1000' }), row({ account: '1121', difference: '1500000.5', excluded: true })]))[0]).toEqual(['1122', '', '1000', '']);
+  });
+
+  it('under TT133 every group netting to nil leaves nothing to post, while TT99 still has its gross 515 and 635', () => {
+    const rows = [row({ account: '331', partyId: P1, difference: '400000' }), row({ account: '331', partyId: P1, difference: '-400000' })];
+    expect(build(view(rows))).toEqual({ ok: false, block: 'nothing_to_post' });
+    expect(build(view(rows, { regime: 'tt99', destination: 'tt99_direct' })).ok).toBe(true);
+  });
+
   it('a 131 or 331 row has no party', () => {
     expect(build(view([row({ account: '331', difference: '5' })]))).toEqual({ ok: false, block: 'party_missing' });
   });
@@ -269,7 +281,15 @@ describe('the key of the entry', () => {
 });
 
 describe('the card state (the guard itself is the server\'s)', () => {
-  const entry = (over: Record<string, unknown> = {}) => ({ id: 'e1', description: `${fxRevalKey('2026-12-31')} Đánh giá lại`, sourceType: 'finance.journal_voucher', reverses: null, reversedBy: null, ...over });
+  const entry = (over: Record<string, unknown> = {}) => ({
+    id: 'e1',
+    description: `${fxRevalKey('2026-12-31')} Đánh giá lại`,
+    sourceType: 'finance.journal_voucher',
+    lines: [{ accountCode: '1122' }, { accountCode: '515' }],
+    reverses: null,
+    reversedBy: null,
+    ...over,
+  });
 
   it('finds a posted entry made from the worksheet for the date', () => {
     expect(postedFxRevaluation([entry()], '2026-12-31')?.id).toBe('e1');
@@ -281,6 +301,8 @@ describe('the card state (the guard itself is the server\'s)', () => {
     expect(postedFxRevaluation([entry({ description: `${fxRevalKey('2025-12-31')} x` })], '2026-12-31')).toBeNull();
     expect(postedFxRevaluation([entry({ description: 'Đánh giá lại không có khóa' })], '2026-12-31')).toBeNull();
     expect(postedFxRevaluation([entry({ sourceType: 'finance.cash_voucher' })], '2026-12-31')).toBeNull();
+    expect(postedFxRevaluation([entry({ lines: [{ accountCode: '1111' }, { accountCode: '5111' }] })], '2026-12-31')).toBeNull();
+    expect(postedFxRevaluation([entry({ lines: [{ accountCode: '1122' }, { accountCode: '4131' }] })], '2026-12-31')).not.toBeNull();
     expect(postedFxRevaluation([entry({ reverses: { id: 'x' } })], '2026-12-31')).toBeNull();
     expect(postedFxRevaluation([entry({ reversedBy: { id: 'y' } })], '2026-12-31')).toBeNull();
   });

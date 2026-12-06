@@ -14,6 +14,7 @@ export const FX_DESCRIPTION_MAX = 300;
 
 // The accounts the counter lines use. 413 has no sub-account under TT133 (khoản 3).
 export const FX_ACCOUNTS = { revaluation: '413', gain: '515', loss: '635' } as const;
+const FX_REVAL_ACCOUNT = /^(413|515|635)/;
 
 export interface FxVoucherLine {
   account: string;
@@ -29,8 +30,8 @@ export interface FxVoucherStart {
   lines: FxVoucherLine[];
 }
 
-// Why no entry is offered: a row waits for a rate, the list of open invoices was cut, every difference is nil, the lines do not fit one voucher, or an invoice row has no party.
-export type FxVoucherBlock = 'needs_rate' | 'truncated' | 'nothing_to_post' | 'too_many_lines' | 'party_missing';
+// Why no entry is offered: a row waits for a rate, the list of open invoices was cut, every difference is nil, the lines do not fit one voucher, an invoice row has no party, or a difference is not whole dong (a voucher takes whole dong only and nothing is cut silently).
+export type FxVoucherBlock = 'needs_rate' | 'truncated' | 'nothing_to_post' | 'too_many_lines' | 'party_missing' | 'not_whole';
 
 export type FxVoucherResult = { ok: true; voucher: FxVoucherStart } | { ok: false; block: FxVoucherBlock };
 
@@ -64,7 +65,9 @@ function describe(view: FxRevaluation, body: string): string {
 export function fxRevaluationVoucher(view: FxRevaluation, options: { body: string }): FxVoucherResult {
   if (view.truncated) return { ok: false, block: 'truncated' };
   if (view.needsRate > 0) return { ok: false, block: 'needs_rate' };
-  const counted = view.rows.filter((r) => !r.excluded && r.difference !== null && WHOLE.test(r.difference) && BigInt(r.difference) !== 0n);
+  const live = view.rows.filter((r) => !r.excluded && r.difference !== null);
+  if (live.some((r) => !WHOLE.test(r.difference as string))) return { ok: false, block: 'not_whole' };
+  const counted = live.filter((r) => BigInt(r.difference as string) !== 0n);
   if (counted.length === 0) return { ok: false, block: 'nothing_to_post' };
 
   let gains = 0n;
@@ -94,6 +97,9 @@ export function fxRevaluationVoucher(view: FxRevaluation, options: { body: strin
       memo: [...g.rates].map(([currency, rate]) => `${currency}${rate ? ` @ ${rate}` : ''}`).join(', ') + ` x${g.count}`,
     }));
 
+  // Under TT133 the gains and losses meet in 413 and only the net moves: when every group nets to nil there is nothing to post (a Cr 413 against a Dr 413 would be a voucher that does nothing).
+  if (view.regime === 'tt133' && lines.length === 0) return { ok: false, block: 'nothing_to_post' };
+
   const counter = (account: string, amount: bigint, debit: boolean): FxVoucherLine => ({ account, partyId: '', debit: debit ? amount.toString() : '', credit: debit ? '' : amount.toString(), memo: '' });
   const { revaluation, gain, loss } = FX_ACCOUNTS;
   if (view.regime === 'tt99') {
@@ -122,10 +128,13 @@ export interface FxEntryLike {
   id: string;
   description: string;
   sourceType: string;
+  lines: ReadonlyArray<{ accountCode: string }>;
   reverses: unknown;
   reversedBy: unknown;
 }
 
 export function postedFxRevaluation<T extends FxEntryLike>(entries: readonly T[], asOf: string): T | null {
-  return entries.find((e) => e.sourceType === FX_REVAL_SOURCE_TYPE && !e.reverses && !e.reversedBy && parseFxRevalKey(e.description) === asOf) ?? null;
+  // As the server counts it: a journal voucher with the key and a line on 413, 515 or 635 (or a sub-account), not a reversal and not reversed.
+  const revaluation = (e: FxEntryLike) => e.lines.some((l) => FX_REVAL_ACCOUNT.test(l.accountCode));
+  return entries.find((e) => e.sourceType === FX_REVAL_SOURCE_TYPE && !e.reverses && !e.reversedBy && parseFxRevalKey(e.description) === asOf && revaluation(e)) ?? null;
 }
