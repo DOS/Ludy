@@ -15,7 +15,6 @@ import {
   type HouseholdProfileSet,
   type HouseholdQttExpenseDecision,
   type HouseholdS2a,
-  type HouseholdS2b,
   type HouseholdVatCut,
   type HouseholdYearToDate,
 } from '@ludy/kernel-contract';
