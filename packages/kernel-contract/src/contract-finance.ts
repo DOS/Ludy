@@ -311,6 +311,7 @@ import {
 } from './finance-orders.ts';
 import { zOpeningBalanceImport, zOpeningBalancePreview } from './opening-balance.ts';
 import { zOpeningInvoiceList, zOpeningInvoiceListResult, zOpeningInvoiceReplace, zOpeningInvoiceReplaceResult } from './opening-invoice.ts';
+import { zOpeningInvoiceDraftFromStatement, zOpeningInvoiceDraftFromStatementResult } from './opening-invoice-draft.ts';
 import {
   MISSING_INVOICE_REMINDER_DAY_MAX,
   PORTAL_LIST_DIRECTIONS,
@@ -449,6 +450,7 @@ export const financeContractParts = {
   openingInvoice: {
     list: oc.input(zOpeningInvoiceList).output(zOpeningInvoiceListResult),
     replace: oc.input(zOpeningInvoiceReplace).output(zOpeningInvoiceReplaceResult),
+    draftFromStatement: oc.input(zOpeningInvoiceDraftFromStatement).output(zOpeningInvoiceDraftFromStatementResult),
   },
   // The org's chart: the TT133 accounts and its own sub-accounts (#319), inactive ones included (pickers hide them).
   accounts: {
