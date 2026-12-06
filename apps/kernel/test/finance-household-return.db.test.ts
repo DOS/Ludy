@@ -139,11 +139,11 @@ suite('the 01/CNKD return worksheet of a household business (#2518)', () => {
   const cnkd = (o: Org, quarter: 1 | 2 | 3 | 4, over: Record<string, unknown> = {}, entity = o.household, user = o.owner, year = 2026) =>
     query<HouseholdCnkd>(o, 'finance.household.cnkd', { legalEntityId: entity, year, quarter, ...over }, user);
   const percentage = (o: Org, over: Record<string, unknown> = {}) => setProfile(o, { taxGroup: 2, pitMethod: 'percentage', ...over });
-  // The accountant's confirmation is a later dated row, never an edit: from 2026-07-01 the form and the four percentages are `confirmed`, so Q3 uses them and Q2 still sees `commentary`. The Excel ask is only for a
+  // The accountant's confirmation is a later dated row, never an edit (its methods list the income method too, as the migration of #6784 slice 3 leaves every 01/CNKD version): from 2026-07-01 the form and the four percentages are `confirmed`, so Q3 uses them and Q2 still sees `commentary`. The Excel ask is only for a
   // quarter that has ended (#3217), and Q4 of 2026 runs until the end of the year, so the asks below are for Q2 and Q3.
   async function confirmFromQ3() {
     await admin(async (a) => {
-      await a.query("INSERT INTO ludy_finance.household_return_form_version (form, version, effective_from, name, pit_methods, source, status) VALUES ('01/CNKD', '2026.2', DATE '2026-07-01', 'Tờ khai 01/CNKD', ARRAY['percentage'], 'test', 'confirmed') ON CONFLICT DO NOTHING");
+      await a.query("INSERT INTO ludy_finance.household_return_form_version (form, version, effective_from, name, pit_methods, source, status) VALUES ('01/CNKD', '2026.2', DATE '2026-07-01', 'Tờ khai 01/CNKD', ARRAY['percentage','income'], 'test', 'confirmed') ON CONFLICT DO NOTHING");
       for (const [trade, vat, pit] of [['goods', 1, 0.5], ['services', 5, 2], ['catering', 3, 1.5], ['other', 2, 1]] as const) {
         await a.query("INSERT INTO ludy_finance.household_trade_rate (trade, effective_from, vat_percent, pit_percent, source, status) VALUES ($1, DATE '2026-07-01', $2, $3, 'test', 'confirmed') ON CONFLICT DO NOTHING", [trade, vat, pit]);
       }
