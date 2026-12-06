@@ -272,12 +272,15 @@ describe('the household books screen (#2517)', () => {
         expect(past).toContain('Personal income tax %');
         expect(past).not.toMatch(DOWNLOAD_DISABLED);
         expect(past).not.toContain('data-testid="household-cnkd-pit-held"');
+        // The hint follows the sheet too.
+        expect(past).toContain('VAT and personal income tax by the percentages in force');
         // Percentage today, an income sheet for a past quarter: no PIT columns, the held notice, no file.
         cache.current.clear();
         const other = page('owner', { profile: percentage(), cnkd: sheet() });
         expect(other).not.toContain('Personal income tax %');
         expect(other).toContain('data-testid="household-cnkd-pit-held"');
         expect(other).toMatch(DOWNLOAD_DISABLED);
+        expect(other).toContain('is not worked out here yet');
       });
 
       it('is in Vietnamese too', () => {

@@ -1170,7 +1170,7 @@ function CnkdReturn({ entityId, trades, income = false }: { entityId: string; tr
   return (
     <Card className="mb-6 block p-4" data-testid="household-cnkd">
       <h2 className="text-sm font-semibold text-foreground">{t('cnkdTitle')}</h2>
-      <p className="mb-3 text-sm text-muted-foreground">{t(income ? 'cnkdIncomeHint' : 'cnkdHint')}</p>
+      <p className="mb-3 text-sm text-muted-foreground">{t(held ? 'cnkdIncomeHint' : 'cnkdHint')}</p>
       <div className="mb-3 flex flex-wrap items-end gap-3">
         <div className="space-y-1">
           <Label htmlFor="cnkd-year">{t('kinds.year')}</Label>
