@@ -1469,6 +1469,10 @@ export const bhxhC12AiSource = defineQuery({
     }
 
     const view = toReconcileView(reconcileRow, new Map());
+    const prioritized = [
+      ...view.discrepancies.filter((d) => d.status !== 'matched'),
+      ...view.discrepancies.filter((d) => d.status === 'matched'),
+    ];
     return {
       reconcileId: view.id,
       legalEntityId,
@@ -1476,7 +1480,7 @@ export const bhxhC12AiSource = defineQuery({
       payrollRunStatus: payrollRunRow?.status ?? null,
       counts: view.counts,
       totals: view.totals,
-      rows: view.discrepancies.slice(0, 200).map((d) => ({
+      rows: prioritized.slice(0, 200).map((d) => ({
         alias: d.alias,
         status: d.status,
         wageDiff: d.wageDiff,

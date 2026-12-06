@@ -485,7 +485,7 @@ export function HrDeclarationsContent({ orgSlug }: { orgSlug: string }) {
           </section>
         </article>
       )}
-      <HrBhxhC12ReconcilePanel orgSlug={orgSlug} />
+      <HrBhxhC12ReconcilePanel key={orgSlug} orgSlug={orgSlug} />
     </>
   );
 }
