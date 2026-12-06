@@ -83,3 +83,60 @@ export const zOpeningInvoiceListResult = z.object({
   truncated: z.boolean(),
 });
 export type OpeningInvoiceListResult = z.infer<typeof zOpeningInvoiceListResult>;
+
+// Carry-over of an opening invoice breakdown after the opening entry is reversed and re-imported (#6906, slice 2 of #6898).
+export const zOpeningInvoiceCarryOverInput = z.object({ legalEntityId: zId.optional() });
+export type OpeningInvoiceCarryOverInput = z.infer<typeof zOpeningInvoiceCarryOverInput>;
+
+export const zOpeningInvoiceCarryOverSkipReason = z.enum([
+  'already_has_invoices',
+  'party_missing',
+  'issue_date_after_opening',
+  'exceeds_line',
+]);
+export type OpeningInvoiceCarryOverSkipReason = z.infer<typeof zOpeningInvoiceCarryOverSkipReason>;
+
+export const zOpeningInvoiceCarryOverFittingItem = z.object({
+  accountCode: z.string(),
+  partyId: zId,
+  partyName: z.string(),
+  side: z.enum(['receivable', 'payable']),
+  targetLineNo: z.number().int().positive(),
+  invoiceNumber: z.string(),
+  issueDate: zLocalDate,
+  dueDate: zLocalDate.nullable(),
+  amount: zMoney,
+});
+export type OpeningInvoiceCarryOverFittingItem = z.infer<typeof zOpeningInvoiceCarryOverFittingItem>;
+
+export const zOpeningInvoiceCarryOverSkippedItem = z.object({
+  accountCode: z.string(),
+  partyId: zId,
+  partyName: z.string(),
+  invoiceNumber: z.string(),
+  issueDate: zLocalDate,
+  dueDate: zLocalDate.nullable(),
+  amount: zMoney,
+  reason: zOpeningInvoiceCarryOverSkipReason,
+});
+export type OpeningInvoiceCarryOverSkippedItem = z.infer<typeof zOpeningInvoiceCarryOverSkippedItem>;
+
+export const zOpeningInvoiceCarryOverPreviewResult = z.object({
+  legalEntityId: zId,
+  sourceEntryId: zId.nullable(),
+  targetEntryId: zId,
+  targetOpeningDate: zLocalDate,
+  fitting: z.array(zOpeningInvoiceCarryOverFittingItem),
+  skipped: z.array(zOpeningInvoiceCarryOverSkippedItem),
+});
+export type OpeningInvoiceCarryOverPreviewResult = z.infer<typeof zOpeningInvoiceCarryOverPreviewResult>;
+
+export const zOpeningInvoiceCarryOverResult = z.object({
+  legalEntityId: zId,
+  sourceEntryId: zId.nullable(),
+  targetEntryId: zId,
+  carriedCount: z.number().int().nonnegative(),
+  skippedCount: z.number().int().nonnegative(),
+  skipped: z.array(zOpeningInvoiceCarryOverSkippedItem),
+});
+export type OpeningInvoiceCarryOverResult = z.infer<typeof zOpeningInvoiceCarryOverResult>;

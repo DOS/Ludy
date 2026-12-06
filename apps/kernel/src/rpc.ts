@@ -5607,6 +5607,12 @@ export function createRpcHandler(
           return draftOpeningInvoices(financeOpeningInvoiceDraftAi, orgId, actor.userId, source, input.statementText);
         }),
       ),
+      carryOverPreview: os.openingInvoice.carryOverPreview.handler(({ context, input }) =>
+        inFinance(context, (orgId, actor) => runtime.query('finance.opening_invoice.carry_over_preview', input, { actor, orgId })),
+      ),
+      carryOver: os.openingInvoice.carryOver.handler(({ context, input }) =>
+        inFinance(context, (orgId, actor) => runtime.execute('finance.opening_invoice.carry_over', input, { actor, orgId })),
+      ),
     },
     accounts: {
       list: os.accounts.list.handler(({ context }) =>
