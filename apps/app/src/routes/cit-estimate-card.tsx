@@ -7,12 +7,13 @@ import { useMutation, useQuery } from '@tanstack/react-query';
 import { Link } from '@tanstack/react-router';
 import { useState } from 'react';
 import { useLocale, useTranslations } from 'use-intl';
-import { CIT_TRUE_UP_FIRST_YEAR, vietnamToday, type FinanceCitEstimate } from '@ludy/kernel-contract';
+import { CIT_TRUE_UP_FIRST_YEAR, vietnamToday, type CitYearInputView, type FinanceCitEstimate } from '@ludy/kernel-contract';
 import { Alert, AlertDescription } from '@ludy/ui/components/alert';
 import { Button } from '@ludy/ui/components/button';
 import { Card } from '@ludy/ui/components/card';
 import { Input } from '@ludy/ui/components/input';
 import { Label } from '@ludy/ui/components/label';
+import { Checkbox } from '@ludy/ui/components/checkbox';
 import { NativeSelect, NativeSelectOption } from '@ludy/ui/components/native-select';
 import { useFormat } from '../i18n/provider.tsx';
 import { errorMessage, orpc, queryClient } from '../lib/api.ts';
@@ -141,6 +142,150 @@ export function CitProposeForm({ year, amount, pending, error, onSubmit }: { yea
         {t('submit')}
       </Button>
     </form>
+  );
+}
+
+// What a person tells Ludy about a tax year (#6774): the day the company was set up (only in the year it names), and for the year being estimated the revenue it expects (a first period) and whether it is related to an enterprise
+// that does not qualify for the reduced rates, for the year before the revenue of its filed return. Nothing is posted: it feeds the rate of the estimate above. Only an owner or an admin can save; the server says so to anyone else.
+export type CitInputKind = 'thisYear' | 'priorYear';
+
+// An optional whole amount in dong as typed (grouping dots, commas and spaces allowed, zero allowed): '' for none, null for one that is not a whole amount, else the digits.
+export const citInputAmount = (typed: string): string | '' | null => {
+  const text = typed.trim();
+  if (text === '') return '';
+  if (!/^\d+$/.test(text) && !/^\d{1,3}([.,\s]\d{3})+$/.test(text)) return null;
+  const digits = text.replace(/[.,\s]/g, '');
+  return /^(0|[1-9]\d{0,14})$/.test(digits) ? digits : null;
+};
+
+// An optional founding date: '' for none; a date only when it falls in the year the form is for.
+export const citInputDateValid = (typed: string, year: number): boolean => typed === '' || (/^\d{4}-\d{2}-\d{2}$/.test(typed) && Number(typed.slice(0, 4)) === year);
+
+export function CitYearInputForm({
+  kind,
+  year,
+  foundedOn,
+  amount,
+  related,
+  amountValid,
+  dateValid,
+  pending,
+  saved,
+  error,
+  onFoundedOn,
+  onAmount,
+  onRelated,
+  onSubmit,
+}: {
+  kind: CitInputKind;
+  year: number;
+  foundedOn: string;
+  amount: string;
+  related: boolean;
+  amountValid: boolean;
+  dateValid: boolean;
+  pending: boolean;
+  saved: boolean;
+  error: string | null;
+  onFoundedOn: (value: string) => void;
+  onAmount: (value: string) => void;
+  onRelated: (value: boolean) => void;
+  onSubmit: () => void;
+}) {
+  const t = useTranslations('financeOverview.cit.inputs');
+  const id = `cit-input-${kind}`;
+  const first = kind === 'thisYear';
+  const y = String(year);
+  return (
+    <form
+      className="space-y-2 rounded-md border p-3"
+      aria-label={t(first ? 'thisYear' : 'priorYear', { year: y })}
+      data-testid={`cit-inputs-${kind}`}
+      onSubmit={(event) => {
+        event.preventDefault();
+        onSubmit();
+      }}
+    >
+      <h4 className="text-sm font-medium">{t(first ? 'thisYear' : 'priorYear', { year: y })}</h4>
+      <div className="flex flex-wrap items-end gap-3">
+        <div className="space-y-1">
+          <Label htmlFor={`${id}-founded`}>{t('foundedOn', { year: y })}</Label>
+          <Input id={`${id}-founded`} className="min-h-11 w-44 md:min-h-8" type="date" min={`${year}-01-01`} max={`${year}-12-31`} value={foundedOn} aria-invalid={!dateValid} onChange={(e) => onFoundedOn(e.target.value)} />
+        </div>
+        <div className="space-y-1">
+          <Label htmlFor={`${id}-amount`}>{t(first ? 'expected' : 'filed', { year: y })}</Label>
+          <Input id={`${id}-amount`} className="min-h-11 w-52 md:min-h-8" inputMode="numeric" autoComplete="off" value={amount} aria-invalid={!amountValid} aria-describedby={`${id}-hint`} onChange={(e) => onAmount(e.target.value)} />
+        </div>
+      </div>
+      <p id={`${id}-hint`} className="text-xs text-subtle-foreground">
+        {t(first ? 'expectedHint' : 'filedHint', { year: y })}
+      </p>
+      {first && (
+        <Label className="flex min-h-11 items-center gap-2 text-sm md:min-h-8">
+          <Checkbox checked={related} onCheckedChange={(value) => onRelated(value === true)} />
+          <span>{t('related')}</span>
+        </Label>
+      )}
+      {!dateValid && <ErrorText>{t('invalidDate', { year: y })}</ErrorText>}
+      {!amountValid && <ErrorText>{t('invalidAmount')}</ErrorText>}
+      {error !== null && <ErrorText>{error}</ErrorText>}
+      {saved && error === null && (
+        <p className="text-xs text-success" role="status" data-testid={`${id}-saved`}>
+          {t('saved')}
+        </p>
+      )}
+      <Button loading={pending} type="submit" size="sm" disabled={pending || !amountValid || !dateValid}>
+        {t('save')}
+      </Button>
+    </form>
+  );
+}
+
+function CitYearInputPanel({ kind, year, legalEntityId, view }: { kind: CitInputKind; year: number; legalEntityId?: string | undefined; view: CitYearInputView }) {
+  const first = kind === 'thisYear';
+  const [foundedOn, setFoundedOn] = useState(view.foundedOn ?? '');
+  const [amount, setAmount] = useState((first ? view.expectedRevenue : view.filedRevenue) ?? '');
+  const [related, setRelated] = useState(view.relatedCompany);
+  const save = useMutation(orpc.financeCitEstimate.setYearInput.mutationOptions({ onSettled: () => void queryClient.invalidateQueries() }));
+  const whole = citInputAmount(amount);
+  const dateOk = citInputDateValid(foundedOn, year);
+  return (
+    <CitYearInputForm
+      kind={kind}
+      year={year}
+      foundedOn={foundedOn}
+      amount={amount}
+      related={related}
+      amountValid={whole !== null}
+      dateValid={dateOk}
+      pending={save.isPending}
+      saved={save.isSuccess}
+      error={save.error ? errorMessage(save.error) : null}
+      onFoundedOn={(value) => {
+        setFoundedOn(value);
+        save.reset();
+      }}
+      onAmount={(value) => {
+        setAmount(value);
+        save.reset();
+      }}
+      onRelated={(value) => {
+        setRelated(value);
+        save.reset();
+      }}
+      onSubmit={() => {
+        if (whole === null || !dateOk) return;
+        // The row of one year is written as sent, so the facts this form does not show are sent as they are.
+        save.mutate({
+          year,
+          ...(legalEntityId ? { legalEntityId } : {}),
+          foundedOn: foundedOn === '' ? null : foundedOn,
+          expectedRevenue: first ? (whole === '' ? null : whole) : view.expectedRevenue,
+          filedRevenue: first ? view.filedRevenue : whole === '' ? null : whole,
+          relatedCompany: first ? related : view.relatedCompany,
+        });
+      }}
+    />
   );
 }
 
@@ -337,6 +482,15 @@ export function CitEstimateCard({ slug, legalEntityId, ready }: { slug: string; 
         ) : (
           <>
             <CitEstimateTable data={data} note={note} />
+            <details className="mt-4" data-testid="cit-inputs">
+              <summary className="min-h-11 cursor-pointer text-sm font-medium md:min-h-8">{t('inputs.title')}</summary>
+              <p className="mt-2 text-xs text-subtle-foreground">{t('inputs.intro')}</p>
+              <div className="mt-3 grid gap-3 md:grid-cols-2">
+                <CitYearInputPanel key={`this:${legalEntityId ?? ''}:${JSON.stringify(data.inputs.thisYear)}`} kind="thisYear" year={data.year} legalEntityId={legalEntityId} view={data.inputs.thisYear} />
+                <CitYearInputPanel key={`prior:${legalEntityId ?? ''}:${JSON.stringify(data.inputs.priorYear)}`} kind="priorYear" year={data.year - 1} legalEntityId={legalEntityId} view={data.inputs.priorYear} />
+              </div>
+              <p className="mt-2 text-xs text-subtle-foreground">{t('inputs.ownerHint')}</p>
+            </details>
             {trueUpYears.length > 0 && <CitTrueUpPanel key={`true-up:${legalEntityId ?? ''}`} slug={slug} legalEntityId={legalEntityId} years={trueUpYears} />}
             {data.calendarYear && data.quarterEnded && quarter.endsWith('-Q4') && !data.empty && !/^0+(\.0+)?$/.test(data.toBook) && (
               <CitProposePanel key={`${quarter}:${legalEntityId ?? ''}`} slug={slug} year={String(data.year)} legalEntityId={legalEntityId} amount={data.toBook} />

@@ -11,7 +11,7 @@ import { citQuarterParts, citQuarters } from '../src/lib/cit-estimate.ts';
 
 vi.mock('../src/lib/api.ts', () => ({ orpc: {}, client: {}, queryClient: {}, apiFetch: () => undefined, getCurrentOrg: () => null, errorMessage: String }));
 
-const { CitEstimateTable, CitProposeForm, CitTrueUpForm, citTrueUpAmount } = await import('../src/routes/cit-estimate-card.tsx');
+const { CitEstimateTable, CitProposeForm, CitTrueUpForm, CitYearInputForm, citInputAmount, citInputDateValid, citTrueUpAmount } = await import('../src/routes/cit-estimate-card.tsx');
 
 const DATA: FinanceCitEstimate = {
   quarter: '2026-Q3',
@@ -225,5 +225,74 @@ describe('the correction of an earlier year\'s tax (#6774)', () => {
     expect(citTrueUpAmount('7.00.000')).toBeNull();
     expect(citTrueUpAmount('7000000')).toBe('7000000');
     expect(citTrueUpAmount('1'.repeat(16))).toBeNull();
+  });
+});
+
+describe('the facts of a tax year a person enters (#6774)', () => {
+  const noop = () => undefined;
+  const form = (locale: 'vi' | 'en', kind: 'thisYear' | 'priorYear', props: Partial<Parameters<typeof CitYearInputForm>[0]> = {}) =>
+    renderToString(
+      <IntlProvider locale={locale} messages={catalog(locale)} timeZone="Asia/Ho_Chi_Minh">
+        <CitYearInputForm
+          kind={kind}
+          year={kind === 'thisYear' ? 2026 : 2025}
+          foundedOn=""
+          amount=""
+          related={false}
+          amountValid
+          dateValid
+          pending={false}
+          saved={false}
+          error={null}
+          onFoundedOn={noop}
+          onAmount={noop}
+          onRelated={noop}
+          onSubmit={noop}
+          {...props}
+        />
+      </IntlProvider>,
+    );
+
+  it('asks for the founding date, the expected revenue and the related-company flag for the year being estimated', () => {
+    const vi = form('vi', 'thisYear');
+    for (const text of ['Về năm 2026', 'Ngày thành lập, nếu thành lập trong năm 2026', 'Doanh thu bạn dự kiến năm 2026', 'công ty con hoặc công ty liên kết', 'min="2026-01-01"', 'max="2026-12-31"']) expect(vi, text).toContain(text);
+    expect(vi).not.toContain('{brand}');
+    expect(form('en', 'thisYear')).toContain('related company of an enterprise that does not qualify');
+  });
+
+  it('asks for the founding date and the revenue of the filed return, and no related flag, for the year before', () => {
+    const vi = form('vi', 'priorYear');
+    for (const text of ['Về năm 2025, năm trước', 'Doanh thu theo tờ khai quyết toán năm 2025', 'min="2025-01-01"']) expect(vi, text).toContain(text);
+    expect(vi).not.toContain('công ty liên kết');
+    expect(form('en', 'priorYear')).toContain('Revenue of the 2025 return');
+  });
+
+  it('shows what is wrong and keeps the save button off until the date and the amount are valid', () => {
+    expect(form('vi', 'thisYear')).not.toContain('disabled=""');
+    const bad = form('vi', 'thisYear', { amountValid: false, dateValid: false });
+    expect(bad).toContain('Ngày phải nằm trong năm 2026.');
+    expect(bad).toContain('Hãy nhập số tiền đồng nguyên, hoặc để trống.');
+    expect(bad).toContain('disabled=""');
+    expect(form('vi', 'thisYear', { saved: true })).toContain('Đã lưu.');
+    expect(form('vi', 'thisYear', { saved: true, error: 'Lỗi' })).not.toContain('Đã lưu.');
+  });
+
+  it('reads an optional whole amount: empty is none, grouping is allowed, zero is allowed, a decimal part is not', () => {
+    expect(citInputAmount('')).toBe('');
+    expect(citInputAmount('  ')).toBe('');
+    expect(citInputAmount('2.500.000.000')).toBe('2500000000');
+    expect(citInputAmount('0')).toBe('0');
+    expect(citInputAmount('800000000')).toBe('800000000');
+    expect(citInputAmount('1,5')).toBeNull();
+    expect(citInputAmount('2.500.000.000,5')).toBeNull();
+    expect(citInputAmount('12a')).toBeNull();
+    expect(citInputAmount('1'.repeat(16))).toBeNull();
+  });
+
+  it('accepts no date or one in the year the form is for', () => {
+    expect(citInputDateValid('', 2026)).toBe(true);
+    expect(citInputDateValid('2026-03-01', 2026)).toBe(true);
+    expect(citInputDateValid('2025-12-31', 2026)).toBe(false);
+    expect(citInputDateValid('26-03-01', 2026)).toBe(false);
   });
 });
