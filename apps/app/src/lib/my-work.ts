@@ -8,7 +8,11 @@ import {
   TODO_RESCHEDULE_BATCH_MAX,
   addTodoLocalDays,
   isTimeZone,
+  weekdayOf,
   zonedDate,
+  zonedInstant,
+  type AgendaEvent,
+  type CalendarEventView,
   type MyWorkTask,
   type TodoDueGroup,
   type TodoListSection,
@@ -284,4 +288,195 @@ export function todoRecurrenceEqual(a: TodoRecurrence | null | undefined, b: Tod
     && (a.byWeekday ?? null) === (b.byWeekday ?? null)
     && (a.byMonthDay ?? null) === (b.byMonthDay ?? null)
   );
+}
+
+export type MyWorkCalendarMode = 'day' | 'week';
+
+export interface MyWorkCalendarRange {
+  days: string[];
+  from: string;
+  to: string;
+}
+
+/** Parse "HH:mm" into minutes since midnight, or null when malformed. */
+export function parseHmMinutes(hhmm: string): number | null {
+  const m = /^(\d{2}):(\d{2})$/.exec(hhmm);
+  if (!m) return null;
+  const h = Number(m[1]);
+  const min = Number(m[2]);
+  if (h > 24 || min >= 60 || (h === 24 && min > 0)) return null;
+  return h * 60 + min;
+}
+
+/** Format minutes since midnight (0..1440) as "HH:mm". */
+export function formatMinutesHm(minutes: number): string {
+  const clamped = Math.max(0, Math.min(24 * 60, Math.round(minutes)));
+  const h = String(Math.floor(clamped / 60)).padStart(2, '0');
+  const m = String(clamped % 60).padStart(2, '0');
+  return `${h}:${m}`;
+}
+
+/** Adds `minutes` to an "HH:mm" wall-clock time, clamped to "24:00" on the same day. */
+export function addMinutesToTime(hhmm: string, minutes: number): string {
+  const base = parseHmMinutes(hhmm);
+  if (base === null) return hhmm;
+  return formatMinutesHm(base + minutes);
+}
+
+/** Local "HH:mm" wall-clock time for an ISO instant in `timeZone`. */
+export function localTimeHm(iso: string, timeZone: string): string {
+  const zone = isTimeZone(timeZone) ? timeZone : DEFAULT_TIME_ZONE;
+  const ms = Date.parse(iso);
+  if (Number.isNaN(ms)) return '00:00';
+  const parts = new Intl.DateTimeFormat('en-GB', {
+    timeZone: zone,
+    hour: '2-digit',
+    minute: '2-digit',
+    hourCycle: 'h23',
+  }).formatToParts(new Date(ms));
+  const h = parts.find((p) => p.type === 'hour')?.value ?? '00';
+  const m = parts.find((p) => p.type === 'minute')?.value ?? '00';
+  return `${h === '24' ? '00' : h}:${m}`;
+}
+
+/** Returns local `YYYY-MM-DD` days and UTC `[from, to)` instant bounds for a day or Mon-Sun week view. */
+export function calendarDayRange(anchorDay: string, mode: MyWorkCalendarMode, timeZone: string): MyWorkCalendarRange {
+  const zone = isTimeZone(timeZone) ? timeZone : DEFAULT_TIME_ZONE;
+  const days: string[] = [];
+  if (mode === 'day') {
+    days.push(anchorDay);
+  } else {
+    const weekday = weekdayOf(anchorDay); // 1=Mon .. 7=Sun
+    const monday = addTodoLocalDays(anchorDay, -(weekday - 1));
+    for (let i = 0; i < 7; i++) {
+      days.push(addTodoLocalDays(monday, i));
+    }
+  }
+  const firstDay = days[0] ?? anchorDay;
+  const lastDay = days[days.length - 1] ?? anchorDay;
+  const from = new Date(zonedInstant(zone, firstDay, 0)).toISOString();
+  const to = new Date(zonedInstant(zone, addTodoLocalDays(lastDay, 1), 0)).toISOString();
+  return { days, from, to };
+}
+
+export interface MyWorkCalendarItem {
+  id: string;
+  source: 'todo' | 'meeting' | 'calendar';
+  kind: CalendarEventView['kind'] | 'meeting';
+  day: string;
+  startTime: string;
+  endTime: string;
+  startMin: number;
+  endMin: number;
+  durationMinutes: number;
+  title: string | null;
+  todo?: TodoSummary;
+  meeting?: AgendaEvent;
+  event?: CalendarEventView;
+}
+
+/**
+ * Merges the member's timeblocked to-dos, non-todo calendar events, and Meetings agenda events
+ * into per-day sorted items, preserving ADR-0037 privacy (`title: null` renders opaque busy).
+ */
+export function mergeMyWorkCalendarItems(input: {
+  days: readonly string[];
+  timeZone: string;
+  todos: readonly TodoSummary[];
+  events: readonly CalendarEventView[];
+  agendaEvents: readonly AgendaEvent[];
+}): Record<string, MyWorkCalendarItem[]> {
+  const zone = isTimeZone(input.timeZone) ? input.timeZone : DEFAULT_TIME_ZONE;
+  const byDay: Record<string, MyWorkCalendarItem[]> = {};
+  for (const d of input.days) byDay[d] = [];
+
+  const linkedEventIds = new Set<string>();
+  const meetingSpans = new Set<string>();
+
+  for (const todo of input.todos) {
+    if (todo.status !== 'open' || todo.deletedAt !== null) continue;
+    if (!todo.dueOn || !todo.dueTime || todo.durationMinutes === null) continue;
+    if (todo.calendarEventId) linkedEventIds.add(todo.calendarEventId);
+    const bucket = byDay[todo.dueOn];
+    if (!bucket) continue;
+    const startMin = parseHmMinutes(todo.dueTime);
+    if (startMin === null) continue;
+    const endMin = Math.min(24 * 60, startMin + todo.durationMinutes);
+    bucket.push({
+      id: `todo:${todo.id}`,
+      source: 'todo',
+      kind: 'todo',
+      day: todo.dueOn,
+      startTime: todo.dueTime,
+      endTime: formatMinutesHm(endMin),
+      startMin,
+      endMin,
+      durationMinutes: todo.durationMinutes,
+      title: todo.title,
+      todo,
+    });
+  }
+
+  for (const meeting of input.agendaEvents) {
+    const startMs = Date.parse(meeting.startsAt);
+    const endMs = Date.parse(meeting.endsAt);
+    if (Number.isNaN(startMs) || Number.isNaN(endMs)) continue;
+    const day = zonedDate(zone, startMs);
+    meetingSpans.add(`${day}|${startMs}|${endMs}`);
+    const bucket = byDay[day];
+    if (!bucket) continue;
+    const startTime = localTimeHm(meeting.startsAt, zone);
+    const startMin = parseHmMinutes(startTime) ?? 0;
+    const rawMins = Math.max(15, Math.round((endMs - startMs) / 60_000));
+    const endMin = Math.min(24 * 60, startMin + rawMins);
+    bucket.push({
+      id: `meeting:${meeting.id}`,
+      source: 'meeting',
+      kind: 'meeting',
+      day,
+      startTime,
+      endTime: formatMinutesHm(endMin),
+      startMin,
+      endMin,
+      durationMinutes: rawMins,
+      title: meeting.title,
+      meeting,
+    });
+  }
+
+  for (const event of input.events) {
+    if (event.kind === 'todo' && linkedEventIds.has(event.id)) continue;
+    const startMs = Date.parse(event.startsAt);
+    const endMs = Date.parse(event.endsAt);
+    if (Number.isNaN(startMs) || Number.isNaN(endMs)) continue;
+    const day = zonedDate(zone, startMs);
+    // Avoid duplicating an opaque external calendar block that matches a loaded Meetings agenda entry.
+    if ((event.kind === 'google' || event.kind === 'microsoft') && event.title === null && meetingSpans.has(`${day}|${startMs}|${endMs}`)) {
+      continue;
+    }
+    const bucket = byDay[day];
+    if (!bucket) continue;
+    const startTime = localTimeHm(event.startsAt, zone);
+    const startMin = parseHmMinutes(startTime) ?? 0;
+    const rawMins = Math.max(15, Math.round((endMs - startMs) / 60_000));
+    const endMin = Math.min(24 * 60, startMin + rawMins);
+    bucket.push({
+      id: `cal:${event.id}`,
+      source: 'calendar',
+      kind: event.kind,
+      day,
+      startTime,
+      endTime: formatMinutesHm(endMin),
+      startMin,
+      endMin,
+      durationMinutes: rawMins,
+      title: event.title,
+      event,
+    });
+  }
+
+  for (const d of input.days) {
+    byDay[d]?.sort((a, b) => a.startMin - b.startMin || a.endMin - b.endMin || a.id.localeCompare(b.id));
+  }
+  return byDay;
 }

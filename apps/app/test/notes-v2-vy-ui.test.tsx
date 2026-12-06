@@ -38,6 +38,12 @@ const apiMocks = vi.hoisted(() => ({
   })),
   todosGet: vi.fn(),
   todosUpdate: vi.fn(async () => ({ todoId: '30000000-0000-4000-8000-000000000011', revision: 2 })),
+  todosTimeblock: vi.fn(async (input: { todoId: string; durationMinutes: number }) => ({
+    todoId: input.todoId,
+    revision: 2,
+    calendarEventId: '40000000-0000-4000-8000-000000000011',
+    durationMinutes: input.durationMinutes,
+  })),
   toast: vi.fn(),
 }));
 
@@ -176,6 +182,7 @@ vi.mock('../src/lib/api.ts', async () => {
         reschedule: apiMocks.todosReschedule,
         get: apiMocks.todosGet,
         update: apiMocks.todosUpdate,
+        timeblock: apiMocks.todosTimeblock,
       },
     },
   };
@@ -1209,5 +1216,93 @@ describe('Notes v2 Vy polish & validation (#4322)', () => {
     rejectPlan(Object.assign(new Error('Busy'), { code: 'AI_BUSY' }));
     await hookDriver.mutations[0]!.inFlight;
     expect(renderProbe()).not.toContain(catalog('vi').notes.vy.errors.TODO_REVISION_CONFLICT);
+  });
+
+  it('renders Vy freeWindows and suggested timeblock slots and applies timeblock on confirm (#6751)', async () => {
+    const focusId = '30000000-0000-4000-8000-000000000099';
+    const plan: TodoPlanResult = {
+      state: 'ready',
+      today: '2026-11-18',
+      timeZone: 'Asia/Ho_Chi_Minh',
+      dropped: 0,
+      freeWindows: [
+        { startMinute: 480, endMinute: 600, startTime: '08:00', endTime: '10:00', minutes: 120 },
+      ],
+      focus: [
+        {
+          todoId: focusId,
+          title: 'Xếp khung giờ chốt sổ',
+          dueOn: '2026-11-18',
+          dueTime: null,
+          durationMinutes: null,
+          proposedTime: '08:30',
+          proposedDurationMinutes: 60,
+          priority: 1,
+          overdue: false,
+          revision: 4,
+          reason: 'Rảnh buổi sáng',
+        },
+      ],
+      reschedules: [],
+    };
+    const drafts = buildFocusDrafts(plan);
+    expect(drafts[focusId]?.proposedTime).toBe('08:30');
+    expect(drafts[focusId]?.proposedDurationMinutes).toBe(60);
+
+    queryClientState.current.setQueryData(orpc.me.get.queryOptions().queryKey, {
+      user: { id: 'u1', email: 'a@test', name: 'A' },
+      orgs: [{ id: 'org-1', slug: 'acme', name: 'Acme', role: 'member' }],
+    });
+    queryClientState.current.setQueryData(orpc.notes.vyStatus.queryOptions({ input: {} }).queryKey, {
+      enabled: true,
+      paused: false,
+      monthlyLimitTokens: 100000,
+      usedTokens: 0,
+      remainingTokens: 100000,
+    });
+    queryClientState.current.setQueryData(['ai', 'availability', 'notes'], { available: true });
+
+    let capturedTree: ReactElement | null = null;
+    const renderProbe = () => {
+      hookDriver.stateCursor = 0;
+      hookDriver.refCursor = 0;
+      hookDriver.mutationCursor = 0;
+      hookDriver.inTargetComponent = true;
+      try {
+        capturedTree = MyWorkVyPlannerPanel({
+          slug: 'acme',
+          open: true,
+          viewerTz: 'Asia/Ho_Chi_Minh',
+          triggerRef: createRef<HTMLButtonElement>(),
+          onClose: () => {},
+          initialResult: plan,
+        });
+      } finally {
+        hookDriver.inTargetComponent = false;
+      }
+      return renderToStaticMarkup(
+        <IntlProvider locale="vi" messages={catalog('vi')}>
+          {capturedTree}
+        </IntlProvider>,
+      );
+    };
+
+    const html = renderProbe();
+    expect(html).toContain('08:00-10:00');
+    expect(html).toContain('my-work-vy-free-windows');
+    expect(html).toContain(`my-work-vy-focus-slot-${focusId}`);
+
+    apiMocks.todosTimeblock.mockClear();
+    (requireByTestId(capturedTree, `my-work-vy-focus-apply-${focusId}`).props.onClick as () => void)();
+    await hookDriver.mutations[1]!.inFlight;
+
+    expect(apiMocks.todosTimeblock).toHaveBeenCalledWith({
+      todoId: focusId,
+      revision: 4,
+      dueOn: '2026-11-18',
+      dueTime: '08:30',
+      durationMinutes: 60,
+      timeZone: 'Asia/Ho_Chi_Minh',
+    });
   });
 });

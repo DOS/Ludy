@@ -80,6 +80,8 @@ function makeTodo(overrides: Partial<TodoSummary> & { id: string; title: string 
     dueOn: null,
     dueAt: null,
     dueTime: null,
+    durationMinutes: null,
+    calendarEventId: null,
     timeZone: DEFAULT_TIME_ZONE,
     remindAt: null,
     group: 'none',

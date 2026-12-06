@@ -359,6 +359,8 @@ describe('projects SSR screens & board (#2591)', () => {
           dueOn: '2026-11-20',
           dueAt: '2026-11-20T16:59:59.000Z',
           dueTime: null,
+          durationMinutes: null,
+          calendarEventId: null,
           timeZone: 'Asia/Ho_Chi_Minh',
           remindAt: null,
           group: 'week',

@@ -5585,6 +5585,8 @@ export interface NotesTodoTable {
   tags: Generated<string[]>;
   list_id: string | null;
   section_id: string | null;
+  duration_minutes: number | null;
+  calendar_event_id: string | null;
 }
 
 /** ludy_projects.github_project_binding */

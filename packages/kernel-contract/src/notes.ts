@@ -419,6 +419,10 @@ export const TODO_TITLE_MAX = 300;
 export const TODO_DETAILS_MAX = 10_000;
 export const TODO_STEPS_MAX = 50;
 export const TODO_STEP_MAX = 300;
+export const TODO_DURATION_MIN = 15;
+export const TODO_DURATION_MAX = 480;
+export const TODO_DURATION_PRESETS = [15, 30, 60, 120] as const;
+export const zTodoDurationMinutes = z.number().int().min(TODO_DURATION_MIN).max(TODO_DURATION_MAX);
 export const TODO_PRIORITIES = [1, 2, 3, 4] as const;
 export type TodoPriority = (typeof TODO_PRIORITIES)[number];
 export const zTodoPriority = z.union([z.literal(1), z.literal(2), z.literal(3), z.literal(4)]);
@@ -665,6 +669,23 @@ export const zTodoReorder = z
   .strictObject({ todoId: zId, place: z.enum(['before', 'after']), anchorId: zId })
   .refine((v) => v.todoId !== v.anchorId, { message: 'A to-do is not moved next to itself', path: ['anchorId'] });
 export type TodoReorderInput = z.input<typeof zTodoReorder>;
+
+export const zTodoTimeblock = z.strictObject({
+  todoId: zId,
+  revision: z.number().int().positive().optional(),
+  dueOn: zDay,
+  dueTime: zTime,
+  durationMinutes: zTodoDurationMinutes,
+  timeZone: zTimeZone.default(DEFAULT_TIME_ZONE),
+});
+export type TodoTimeblockInput = z.input<typeof zTodoTimeblock>;
+
+export const zTodoUntimeblock = z.strictObject({
+  todoId: zId,
+  revision: z.number().int().positive().optional(),
+  clearDueTime: z.boolean().default(true),
+});
+export type TodoUntimeblockInput = z.input<typeof zTodoUntimeblock>;
 // `q` keeps the to-dos whose title, details, tags or steps hold every word, typed with or without Vietnamese marks.
 export const zTodoList = z.strictObject({
   view: z.enum(TODO_LIST_VIEWS),
@@ -692,6 +713,15 @@ export const zTodoRescheduled = z.object({
   todoIds: z.array(z.string()),
 });
 export type TodoRescheduled = z.infer<typeof zTodoRescheduled>;
+export const zTodoTimeblocked = zTodoWritten.extend({
+  calendarEventId: z.string(),
+  durationMinutes: z.number().int(),
+});
+export type TodoTimeblocked = z.infer<typeof zTodoTimeblocked>;
+export const zTodoUntimeblocked = zTodoWritten.extend({
+  clearedDueTime: z.boolean(),
+});
+export type TodoUntimeblocked = z.infer<typeof zTodoUntimeblocked>;
 
 // The source note a to-do was made from (notes.md step N7): available says the caller can read the non-trashed
 // note now; false when it is trashed or another member's private note (never leaking its title).
@@ -715,6 +745,8 @@ export const zTodoSummary = z.object({
   dueOn: z.string().nullable(),
   dueAt: z.string().nullable(),
   dueTime: z.string().nullable(),
+  durationMinutes: z.number().int().nullable(),
+  calendarEventId: z.string().nullable(),
   timeZone: z.string(),
   // The reminder's time, or null for none; it may have passed (sent, or already past when it was set).
   remindAt: z.string().nullable(),
@@ -1162,15 +1194,27 @@ export const zTodoPlanInput = z.strictObject({
 });
 export type TodoPlanInput = z.infer<typeof zTodoPlanInput>;
 
+export const zTodoPlanFreeWindow = z.object({
+  startMinute: z.number().int().min(0).max(1439),
+  endMinute: z.number().int().min(1).max(1440),
+  startTime: z.string(),
+  endTime: z.string(),
+  minutes: z.number().int().min(1).max(1440),
+});
+export type TodoPlanFreeWindow = z.infer<typeof zTodoPlanFreeWindow>;
+
 export const zTodoPlanFocusItem = z.object({
   todoId: zId,
   title: z.string(),
   priority: zTodoPriority,
   dueOn: zDay.nullable(),
   dueTime: zTime.nullable(),
+  durationMinutes: z.number().int().nullable().optional(),
   overdue: z.boolean(),
   reason: z.string(),
   revision: z.number().int().min(1),
+  proposedTime: zTime.nullable().optional(),
+  proposedDurationMinutes: zTodoDurationMinutes.nullable().optional(),
 });
 export type TodoPlanFocusItem = z.infer<typeof zTodoPlanFocusItem>;
 
@@ -1190,6 +1234,7 @@ export const zTodoPlanResult = z.object({
   today: zDay,
   focus: z.array(zTodoPlanFocusItem),
   reschedules: z.array(zTodoPlanRescheduleItem),
+  freeWindows: z.array(zTodoPlanFreeWindow).optional(),
   dropped: z.number().int().min(0),
   errorCode: z.string().nullable(),
 });
