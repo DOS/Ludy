@@ -94,6 +94,7 @@ export interface LudyFinanceSchema {
   'ludy_finance.einvoice_series': FinanceEinvoiceSeriesTable;
   'ludy_finance.entry_review_mark': FinanceEntryReviewMarkTable;
   'ludy_finance.fixed_asset': FinanceFixedAssetTable;
+  'ludy_finance.fixed_asset_end_proposal': FinanceFixedAssetEndProposalTable;
   'ludy_finance.household_expense_group_map': FinanceHouseholdExpenseGroupMapTable;
   'ludy_finance.household_form_version': FinanceHouseholdFormVersionTable;
   'ludy_finance.household_income_rate': FinanceHouseholdIncomeRateTable;
@@ -1769,6 +1770,17 @@ export interface FinanceEntryReviewMarkTable {
   rule: ColumnType<string, string, NotGranted>;
   marked_by: ColumnType<string, string, NotGranted>;
   created_at: ColumnType<Date, Date | string | undefined, NotGranted>;
+}
+
+/** ludy_finance.fixed_asset_end_proposal */
+export interface FinanceFixedAssetEndProposalTable {
+  org_id: ColumnType<string, string, NotGranted>;
+  id: ColumnType<string, string | undefined, NotGranted>;
+  legal_entity_id: ColumnType<string, string, NotGranted>;
+  asset_id: ColumnType<string, string, NotGranted>;
+  proposal_id: ColumnType<string | null, string | null, NotGranted>;
+  created_at: ColumnType<Date, Date | string | undefined, NotGranted>;
+  created_by: ColumnType<string, string, NotGranted>;
 }
 
 /** ludy_finance.fixed_asset */

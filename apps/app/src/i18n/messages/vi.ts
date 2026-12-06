@@ -25704,6 +25704,8 @@ export const vi = {
       SOURCE_MISMATCH: 'Dòng hóa đơn mua vào không cùng tài khoản hoặc nguyên giá với tài sản',
       ASSET_EXISTS: 'Dòng hóa đơn này đã có trong sổ tài sản',
       ASSET_ENDED: 'Tài sản này đã dừng',
+      ASSET_END_MONTH_SET: 'Tài sản đã dừng ở một tháng nhất định; chứng từ thanh lý chỉ lập lại cho đúng tháng đó',
+      ASSET_DISPOSAL_PROPOSED: 'Tài sản này đã có chứng từ thanh lý đang chờ duyệt hoặc đã ghi sổ',
       ASSET_END_BEFORE_START: 'Tháng dừng phải từ tháng trước tháng bắt đầu của tài sản',
       ASSET_END_BEFORE_POSTED: 'Tài sản đã khấu hao qua tháng này; hãy chọn tháng dừng từ tháng khấu hao cuối',
       ASSET_DEPRECIATION_OPEN: 'Còn tháng chưa ghi khấu hao đến tháng dừng; hãy ghi khấu hao đến hết tháng đó trước khi ghi thanh lý, hoặc chọn tháng dừng sớm hơn',

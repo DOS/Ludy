@@ -1804,6 +1804,9 @@ export const KERNEL_ERROR_CODES = [
   'SOURCE_MISMATCH',
   'ASSET_EXISTS',
   'ASSET_ENDED',
+  // An ended asset asked for its disposal voucher again (#6715).
+  'ASSET_END_MONTH_SET',
+  'ASSET_DISPOSAL_PROPOSED',
   'ASSET_END_BEFORE_START',
   'ASSET_END_BEFORE_POSTED',
   // The disposal voucher of an ended fixed asset (#6711).
