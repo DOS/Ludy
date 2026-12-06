@@ -206,6 +206,7 @@ export * from './hr-recognition-discipline.ts';
 export * from './hr-stage12b.ts';
 export * from './hr-stage13a.ts';
 export * from './hr-pit-finalization.ts';
+export * from './hr-department-cost.ts';
 export * from './notes.ts';
 export * from './notes-import.ts';
 export * from './extension.ts';

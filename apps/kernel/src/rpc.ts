@@ -2696,6 +2696,9 @@ export function createRpcHandler(
         settlement: os.hr.payroll.settlement.handler(({ context, input }) => inFinance(context, (orgId, actor) => runtime.query('finance.payroll.settlement', input, { actor, orgId }))),
         // Continuous payroll fluctuation preview and What-Changed diff (#4445): read-only, owners and admins.
         previewDiff: os.hr.payroll.previewDiff.handler(hrQuery('hr.payroll.preview_diff')),
+        // Stage 14C (S14-3, #6973): Department personnel cost summary & accounting Excel export.
+        departmentCostSummary: os.hr.payroll.departmentCostSummary.handler(hrQuery('hr.payroll.department_cost.summary')),
+        departmentCostExport: os.hr.payroll.departmentCostExport.handler(hrCommand('hr.payroll.department_cost.export')),
         lines: {
           setInputs: os.hr.payroll.lines.setInputs.handler(hrCommand('hr.payroll.line.inputs.set')),
           adjust: os.hr.payroll.lines.adjust.handler(hrCommand('hr.payroll.line.adjust')),
