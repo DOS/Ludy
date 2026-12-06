@@ -45,6 +45,8 @@ import {
   XLSX_CONTENT_TYPE,
   accountParents,
   type FixedAsset,
+  CASH_FORECAST_DOCUMENTS_MAX,
+  type ReceivableReview,
   type HrBankFile,
   type HrDeclarationDocument,
   zHrBankFileQuery,
@@ -108,6 +110,7 @@ import {
   buildStatementsWorkbook,
   buildStatementsHtkkXml,
   buildFixedAssetsWorkbook,
+  buildReceivableReviewWorkbook,
   buildStockWorkbook,
   buildCnkdWorkbook,
   buildQttWorkbook,
@@ -7213,6 +7216,30 @@ export function createHttpApp(deps: HttpDeps) {
           headers: {
             'content-type': 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
             'content-disposition': attachmentDisposition(orgSlug, [brandSlug(config.BRAND_NAME), 'so-tai-san', ORG_SLUG], 'xlsx'),
+            'cache-control': 'private, no-store',
+          },
+        });
+      } catch (error) {
+        return problem(c, error);
+      }
+    });
+
+    // The overdue receivables by invoice (#6894), for the year-end review of doubtful debts: the list of finance.receivable.review with every invoice (not the card's first rows), in one sheet, with the reference-only caution. A read
+    // that hit a bound is refused (EXPORT_TOO_LARGE) rather than given as a file that looks complete.
+    app.get('/api/export/receivable-review.xlsx', async (c) => {
+      try {
+        const user = c.get('user');
+        const orgSlug = readOrgHeader(c);
+        const orgId = await resolveOrg(runtime, user, orgSlug);
+        const review = await runtime.query<ReceivableReview>('finance.receivable.review', { ...entityQuery(c), rows: CASH_FORECAST_DOCUMENTS_MAX }, { actor: actorOf(user), orgId });
+        if (review.truncated) throw new DomainError('EXPORT_TOO_LARGE', 422, 'Quá nhiều hóa đơn hoặc khách hàng còn nợ để xuất một lần; hãy chọn một pháp nhân hoặc liên hệ kế toán');
+        const bytes = await buildReceivableReviewWorkbook(review, orgSlug ?? '', config.BRAND_NAME);
+        // The export's audit row (the number of invoices listed, the entity read). No row, no download.
+        await runtime.execute('finance.receivable.export', { invoices: review.invoices.length, legalEntityId: review.legalEntityId }, { actor: actorOf(user), orgId });
+        return new Response(body(bytes), {
+          headers: {
+            'content-type': 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+            'content-disposition': attachmentDisposition(orgSlug, [brandSlug(config.BRAND_NAME), 'no-phai-thu-qua-han', ORG_SLUG], 'xlsx'),
             'cache-control': 'private, no-store',
           },
         });
