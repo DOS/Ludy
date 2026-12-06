@@ -92,6 +92,9 @@ describe('the year-end revaluation card (#6896)', () => {
     const tt99 = render({ ...DATA, regime: 'tt99', destination: 'tt99_direct' }, 'en');
     expect(tt99).toContain('Circular 99');
     expect(tt99).toContain('straight to 515');
+    // The note says what the as-at read can and cannot promise about amounts.
+    expect(tt133).toContain('data-testid="fx-as-at-note"');
+    expect(tt133).toContain('as it is now');
     expect(tt133).toContain('data-testid="fx-not-revalued"');
     expect(tt133).toContain('Payments in advance to suppliers in foreign currency');
     expect(render(DATA, 'vi')).toContain('Thông tư 133 (Điều 52)');

@@ -1240,6 +1240,7 @@ export const vi = {
       ruleTt99: 'Theo Thông tư 99 (Phụ lục II, tài khoản 413), mọi khoản mục tiền tệ có gốc ngoại tệ được đánh giá lại theo tỷ giá chuyển khoản trung bình tại thời điểm kết thúc kỳ kế toán.',
       destTt133: 'Chênh lệch đi qua tài khoản 413 (số thuần sau khi bù trừ Nợ và Có), rồi kết chuyển sang 515 (doanh thu hoạt động tài chính) nếu lãi hoặc 635 (chi phí tài chính) nếu lỗ.',
       destTt99: 'Chênh lệch ghi thẳng vào 515 (doanh thu hoạt động tài chính) nếu lãi hoặc 635 (chi phí tài chính) nếu lỗ, trình bày theo số thuần.',
+      asAtNote: 'Hóa đơn nào còn mở tại ngày báo cáo được xác định theo bút toán và ngày của chúng; số tiền lấy từ hóa đơn như hiện nay, nên hóa đơn đã sửa số tiền sau ngày đó sẽ hiện số tiền đã sửa.',
       truncated: 'Có nhiều hóa đơn còn mở hơn số bảng tính đọc (500 mỗi bên) nên bảng chưa đầy đủ.',
       empty: 'Không có hóa đơn ngoại tệ nào còn mở tại ngày này. Hãy thêm bên dưới các số dư mà sổ sách không biết.',
       col: { item: 'Khoản mục', account: 'Tài khoản', foreign: 'Số dư ngoại tệ', book: 'Giá trị sổ sách (đồng)', revalued: 'Sau đánh giá lại (đồng)', difference: 'Chênh lệch (đồng)', outcome: 'Kết quả' },

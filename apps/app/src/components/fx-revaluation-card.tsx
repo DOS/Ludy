@@ -32,6 +32,7 @@ function FxRevaluationTable({ data, excluded, onToggle }: { data: FxRevaluation;
           {t(data.regime === 'tt99' ? 'ruleTt99' : 'ruleTt133')} {t(data.destination === 'tt99_direct' ? 'destTt99' : 'destTt133')}
         </AlertDescription>
       </Alert>
+      <p className="mb-3 text-xs text-subtle-foreground" data-testid="fx-as-at-note">{t('asAtNote')}</p>
       {data.truncated && (
         <Alert role="note" className="mb-3" data-testid="fx-truncated">
           <AlertDescription>{t('truncated')}</AlertDescription>

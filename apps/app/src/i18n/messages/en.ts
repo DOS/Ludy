@@ -1238,6 +1238,7 @@ export const en = {
       ruleTt99: 'Under Circular 99 (appendix II, account 413) every foreign-currency monetary item is set at the average transfer rate at the end of the period.',
       destTt133: 'The difference goes through account 413 (net of debits and credits), then to 515 (financial income) if a gain or 635 (financial expense) if a loss.',
       destTt99: 'The difference goes straight to 515 (financial income) if a gain or 635 (financial expense) if a loss, shown net.',
+      asAtNote: 'Which invoices were open on the date follows their entries and their dates; the amounts come from each invoice as it is now, so an invoice whose amounts were corrected after the date shows the corrected amounts.',
       truncated: 'There are more open invoices than the worksheet reads (500 on each side), so it is incomplete.',
       empty: 'No open foreign-currency invoice on this date. Add the balances the books cannot know below.',
       col: { item: 'Item', account: 'Account', foreign: 'Foreign balance', book: 'Book value (VND)', revalued: 'Revalued (VND)', difference: 'Difference (VND)', outcome: 'Result' },
