@@ -535,16 +535,16 @@ async function buildDepreciation(ctx: QueryContext, month: string, legalEntityId
   // it has one, so a reversed month of an ended asset is not depreciated again.
   const standing = new Set(done.filter((d) => d.live).map((d) => d.asset_id));
   const reversedOf = new Set(done.filter((d) => !standing.has(d.asset_id)).map((d) => d.asset_id));
-  const heldBack = new Set(due.filter((d) => reversedOf.has(d.asset.id) && d.asset.ended_month !== null).map((d) => d.asset.id));
-  const open = due.filter((d) => !standing.has(d.asset.id) && !heldBack.has(d.asset.id));
+  const heldBackRows = due.filter((d) => reversedOf.has(d.asset.id) && d.asset.ended_month !== null);
+  const heldBackIds = new Set(heldBackRows.map((d) => d.asset.id));
+  const open = due.filter((d) => !standing.has(d.asset.id) && !heldBackIds.has(d.asset.id));
   if (open.length === 0) {
-    const gone = due.filter((d) => heldBack.has(d.asset.id));
-    if (gone.length > 0) {
+    if (heldBackRows.length > 0) {
       throw new DomainError(
         'DEPRECIATION_REVERSED',
         409,
-        `Bút toán khấu hao tháng ${monthLabel(month)} của ${gone.length} tài sản đã bị đảo, nhưng tài sản đã dừng nên chưa khấu hao lại được tháng này; nếu tài sản đã có chứng từ thanh lý thì tháng này đã nằm trong đó, nếu không hãy ghi bút toán khấu hao tay hoặc nhờ người quản trị`,
-        { month, assets: gone.map((d) => ({ id: d.asset.id, name: d.asset.name })) },
+        `Bút toán khấu hao tháng ${monthLabel(month)} của ${heldBackRows.length} tài sản đã bị đảo, nhưng tài sản đã dừng nên chưa khấu hao lại được tháng này; nếu tài sản đã có chứng từ thanh lý thì tháng này đã nằm trong đó, nếu không hãy ghi bút toán khấu hao tay hoặc nhờ người quản trị`,
+        { month, assets: heldBackRows.map((d) => ({ id: d.asset.id, name: d.asset.name })) },
       );
     }
     throw new DomainError('DEPRECIATION_DONE', 409, `Tháng ${monthLabel(month)} đã khấu hao và phân bổ rồi`);
@@ -579,6 +579,7 @@ async function buildDepreciation(ctx: QueryContext, month: string, legalEntityId
     ...sorted(debit).map(([account, v]) => ({ account, party: null, debit: canonical(v), credit: '0' })),
     ...sorted(credit).map(([account, v]) => ({ account, party: null, debit: '0', credit: canonical(v) })),
   ];
+  const heldBack = heldBackRows.map((d) => ({ assetId: d.asset.id, name: d.asset.name, month }));
   const built = {
     date,
     description: `Khấu hao TSCĐ và phân bổ chi phí trả trước tháng ${monthLabel(month)}`,
@@ -586,6 +587,7 @@ async function buildDepreciation(ctx: QueryContext, month: string, legalEntityId
     total: journalVoucherTotal(lines),
     depreciationMonth: month,
     assets: open.map((d) => ({ assetId: d.asset.id, amount: d.amount })),
+    ...(heldBack.length > 0 ? { heldBack } : {}),
     legalEntityId,
   };
   const parsed = zDepreciationProposal.safeParse(built);

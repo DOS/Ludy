@@ -16891,6 +16891,10 @@ export const vi = {
     proposalNoteAi: '{finance} viết bằng lời, không kèm con số. Hãy đối chiếu với các con số và dòng bút toán đang hiển thị.',
     proposalUncertainTitle: 'Điểm còn chưa chắc',
     proposalUncertainHint: 'Các điểm này do hệ thống chọn từ bảng tài khoản, không phải do AI. Kế toán sẽ chốt.',
+    depreciationHeldBackTitle: 'Các tháng đã đảo được giữ lại cho tài sản đã dừng',
+    depreciationHeldBackHint:
+      'Các tài sản đã dừng dưới đây có bút toán khấu hao bị đảo ở tháng tương ứng nên được giữ lại ngoài đề xuất này. Nếu tài sản đã có chứng từ thanh lý thì tháng này đã nằm trong đó; nếu không hãy ghi bút toán khấu hao tay hoặc nhờ người quản trị.',
+    depreciationHeldBackItem: '{name} (tháng {month})',
     viewVouchers: 'Xem danh sách thu chi',
     viewJournal: 'Xem sổ bút toán',
     reversalDate: 'Ngày bút toán đảo',
