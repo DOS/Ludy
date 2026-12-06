@@ -24,7 +24,7 @@ import {
 } from '@ludy/kernel-runtime';
 import { financeCommands, financeQueries } from '@ludy/mod-finance';
 import { meetingsCommands, meetingsQueries } from '@ludy/mod-meetings';
-import { pngCrc32, signCommands, signQueries } from '@ludy/mod-sign';
+import { buildVietQrEmvcoPayload, computeEmvcoCrc16, pngCrc32, signCommands, signQueries } from '@ludy/mod-sign';
 import { createAuthenticator } from '../src/auth.ts';
 import { AVAILABLE_MODULES, loadConfig } from '../src/config.ts';
 import { createHttpApp } from '../src/http.ts';
@@ -626,6 +626,14 @@ suite('eSign Slice 6d post-sign VietQR deposit & accounting bridge (#4723)', () 
     expect(frozen.snapshotAccountHolder).toBe('CONG TY FROZEN TEST');
     expect(frozen.snapshotFinanceBankAccount).toBe('1121');
     expect(typeof frozen.snapshotVietqrFileId).toBe('string');
+    expect(typeof frozen.snapshotEmvcoPayload).toBe('string');
+    const frozenEmvco = String(frozen.snapshotEmvcoPayload);
+    expect(frozenEmvco.startsWith('000201010212')).toBe(true);
+    expect(frozenEmvco).toContain('0006970436');
+    expect(frozenEmvco).toContain('0999888777');
+    expect(frozenEmvco).toContain('54075000000');
+    expect(frozenEmvco).toContain('CK-DEPOSIT1');
+    expect(computeEmvcoCrc16(frozenEmvco.slice(0, -4))).toBe(frozenEmvco.slice(-4));
 
     // Post-send edits rejected at command layer (SQL trigger invariants live in test/invariant/sign-deposit-vietqr-security.db.test.ts)
     const postSendEdit = await rpc('sign/deposit/set', member, {
@@ -1379,5 +1387,106 @@ suite('eSign Slice 6d post-sign VietQR deposit & accounting bridge (#4723)', () 
     });
     expect(legacyQrRes.status).toBe(200);
     expect(legacyQrRes.headers.get('content-type')).toBe('image/png');
+  });
+
+  it('freezes null snapshotEmvcoPayload for excluded bank CIMB and rejects tampered EMVCo in SQL freeze_envelope_deposit_snapshot (#6757)', async () => {
+    const cimbProfile = await rpc('sign/depositProfile/upsert', owner, {
+      bankCode: 'CIMB',
+      accountNumber: '0888777666',
+      accountHolder: 'CONG TY CIMB EXCLUDED',
+      isDefault: false,
+    });
+    expect(cimbProfile.status, JSON.stringify(cimbProfile.body)).toBe(200);
+    const cimbProfileId = String(cimbProfile.body.id);
+
+    const cimbEnvId = await createInspectedDraft(member, { title: 'Hop dong CIMB khong co BIN' });
+    const cimbSet = await rpc('sign/deposit/set', member, {
+      envelopeId: cimbEnvId,
+      amount: '2500000',
+      memoToken: 'CK-CIMB001',
+      depositProfileId: cimbProfileId,
+    });
+    expect(cimbSet.status, JSON.stringify(cimbSet.body)).toBe(200);
+    await runtime.execute(
+      'sign.signer.add',
+      { envelopeId: cimbEnvId, signerRole: 'approver', name: 'CIMB Signer', deliveryMode: 'link', requireEmailOtp: false },
+      { actor: asUser(member), orgId: org.orgId },
+    );
+    await runtime.execute(
+      'sign.envelope.send',
+      { envelopeId: cimbEnvId },
+      { actor: asUser(member), orgId: org.orgId },
+    );
+    const cimbDetail = await rpc('sign/envelope/get', member, { envelopeId: cimbEnvId });
+    expect(cimbDetail.status).toBe(200);
+    const cimbDep = cimbDetail.body.deposit as Record<string, unknown>;
+    expect(cimbDep.snapshotBankCode).toBe('CIMB');
+    expect(cimbDep.snapshotEmvcoPayload).toBeNull();
+
+    // Direct SQL freeze_envelope_deposit_snapshot must reject tampered BIN, amount, or CRC payloads.
+    const vcbProfile = await rpc('sign/depositProfile/upsert', owner, {
+      bankCode: 'VCB',
+      accountNumber: '0777666555',
+      accountHolder: 'CONG TY VCB TAMPER CHECK',
+      isDefault: false,
+    });
+    expect(vcbProfile.status, JSON.stringify(vcbProfile.body)).toBe(200);
+    const vcbProfileId = String(vcbProfile.body.id);
+
+    const probeEnvId = await createInspectedDraft(member, { title: 'SQL EMVCo Tamper Probe' });
+    const probeSet = await rpc('sign/deposit/set', member, {
+      envelopeId: probeEnvId,
+      amount: '1500000',
+      memoToken: 'CK-TAMP001',
+      depositProfileId: vcbProfileId,
+    });
+    expect(probeSet.status, JSON.stringify(probeSet.body)).toBe(200);
+    await admin(async (c) => {
+      await c.query(`UPDATE ludy_sign.envelope SET status = 'sent', sent_at = now() WHERE org_id = $1 AND id = $2`, [
+        org.orgId,
+        probeEnvId,
+      ]);
+    });
+
+    const validPayload = buildVietQrEmvcoPayload({
+      bankCode: 'VCB',
+      accountNumber: '0777666555',
+      amount: '1500000',
+      memoToken: 'CK-TAMP001',
+    })!;
+    const tamperedBin = buildVietQrEmvcoPayload({
+      bankCode: 'VCB',
+      accountNumber: '0777666555',
+      amount: '1500000',
+      memoToken: 'CK-TAMP001',
+      napasBin: '970407',
+    })!;
+    const tamperedAmount = buildVietQrEmvcoPayload({
+      bankCode: 'VCB',
+      accountNumber: '0777666555',
+      amount: '9999999',
+      memoToken: 'CK-TAMP001',
+    })!;
+    const tamperedCrc = `${validPayload.slice(0, -4)}${validPayload.endsWith('0000') ? 'FFFF' : '0000'}`;
+
+    const appClient = new pg.Client({ connectionString: appUrl });
+    await appClient.connect();
+    try {
+      for (const badPayload of [tamperedBin, tamperedAmount, tamperedCrc]) {
+        await appClient.query('BEGIN');
+        await appClient.query(`SET LOCAL ROLE ludy_tenant`);
+        await appClient.query(`SELECT pg_catalog.set_config('ludy.actor_type', 'user', true)`);
+        await appClient.query(`SELECT pg_catalog.set_config('ludy.user_id', $1, true)`, [member.userId]);
+        await appClient.query(`SELECT pg_catalog.set_config('ludy.org_id', $1, true)`, [org.orgId]);
+        const res = await appClient.query<{ res: { frozen?: boolean; error?: string } }>(
+          `SELECT ludy_sign.freeze_envelope_deposit_snapshot($1::uuid, $2::uuid, $3, $4::uuid, now()) AS res`,
+          [org.orgId, probeEnvId, badPayload, member.userId],
+        );
+        expect(res.rows[0]?.res).toEqual({ frozen: false, error: 'SIGN_DEPOSIT_EMVCO_INVALID' });
+        await appClient.query('ROLLBACK');
+      }
+    } finally {
+      await appClient.end();
+    }
   });
 });
