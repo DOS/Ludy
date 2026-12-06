@@ -285,13 +285,13 @@ suite('member-Vy stale-run worker sweep (#2906, #5817, #5822)', () => {
     expect(await readResult(liveTranscribe.resultId)).toEqual({ status: 'running', error_code: null, body: null });
   });
 
-  it('closes expired runs when the Meetings module is not installed and keeps the legacy Meetings definer and queue for rollback (#5822)', async () => {
+  it('closes expired runs when the Meetings module is not installed and verifies the legacy Meetings definer and queue are dropped (#5990)', async () => {
     expect(workerNoMeetings.installed('meetings')).toBe(false);
 
     const legacyFn = await sqlAdmin<{ fn: string | null }>(
       `SELECT pg_catalog.to_regprocedure('ludy_meetings.summary_runs_expired_due(integer)')::text AS fn`,
     );
-    expect(legacyFn.rows[0]?.fn).toBe('ludy_meetings.summary_runs_expired_due(integer)');
+    expect(legacyFn.rows[0]?.fn).toBeNull();
 
     const queues = await sqlAdmin<{ name: string }>(
       `SELECT name FROM ludy_jobs.queue WHERE name = ANY($1::text[]) ORDER BY name`,
@@ -299,8 +299,12 @@ suite('member-Vy stale-run worker sweep (#2906, #5817, #5822)', () => {
     );
     expect(queues.rows).toEqual([
       { name: QUEUES.memberVyRunsSweep },
-      { name: 'meetings-summary-sweep' },
     ]);
+
+    const legacySchedules = await sqlAdmin<{ n: number }>(
+      `SELECT count(*)::int AS n FROM ludy_jobs.schedule WHERE name = 'meetings-summary-sweep'`,
+    );
+    expect(legacySchedules.rows[0]?.n).toBe(0);
 
     const staleNote = await startRun(users.recorder, 'notes.summary');
     await expireRun(staleNote.runId);
@@ -355,7 +359,6 @@ suite('member-Vy stale-run worker sweep (#2906, #5817, #5822)', () => {
     await asApp.connect();
     try {
       await expect(asApp.query('SELECT * FROM ludy_kernel.member_vy_runs_expired_due(10)')).rejects.toThrow(/permission denied/);
-      await expect(asApp.query('SELECT * FROM ludy_meetings.summary_runs_expired_due(10)')).rejects.toThrow(/permission denied/);
     } finally {
       await asApp.end();
     }
@@ -365,10 +368,7 @@ suite('member-Vy stale-run worker sweep (#2906, #5817, #5822)', () => {
     try {
       await asWorkerInCtx.query('BEGIN');
       await asWorkerInCtx.query('SELECT ludy_kernel.enter_system_context($1::uuid)', [orgId]);
-      await asWorkerInCtx.query('SAVEPOINT sp_kernel');
       await expect(asWorkerInCtx.query('SELECT * FROM ludy_kernel.member_vy_runs_expired_due(10)')).rejects.toThrow(/MEMBER_VY_WORKER_ONLY/);
-      await asWorkerInCtx.query('ROLLBACK TO SAVEPOINT sp_kernel');
-      await expect(asWorkerInCtx.query('SELECT * FROM ludy_meetings.summary_runs_expired_due(10)')).rejects.toThrow(/MEETINGS_WORKER_ONLY/);
     } finally {
       await asWorkerInCtx.query('ROLLBACK').catch(() => {});
       await asWorkerInCtx.end();
@@ -385,10 +385,7 @@ suite('member-Vy stale-run worker sweep (#2906, #5817, #5822)', () => {
         runRow?.agent_id,
         liveRun.runId,
       ]);
-      await asWorkerAgent.query('SAVEPOINT sp_kernel_agent');
       await expect(asWorkerAgent.query('SELECT * FROM ludy_kernel.member_vy_runs_expired_due(10)')).rejects.toThrow(/AGENT_FORBIDDEN/);
-      await asWorkerAgent.query('ROLLBACK TO SAVEPOINT sp_kernel_agent');
-      await expect(asWorkerAgent.query('SELECT * FROM ludy_meetings.summary_runs_expired_due(10)')).rejects.toThrow(/AGENT_FORBIDDEN/);
     } finally {
       await asWorkerAgent.query('ROLLBACK').catch(() => {});
       await asWorkerAgent.end();
