@@ -35,6 +35,10 @@ suite('the quarterly CIT estimate worksheet (#6710)', () => {
   let fresh = '';
   let exemptCo = '';
   let trueUpCo = '';
+  let youngCo = '';
+  let newCo = '';
+  let relatedCo = '';
+  let filedCo = '';
   let empty = '';
   let home = '';
   const asUser = (userId: string) => ({ type: 'user' as const, userId, aal: 'aal1' as const });
@@ -112,6 +116,10 @@ suite('the quarterly CIT estimate worksheet (#6710)', () => {
       fresh = await entity('Công ty mới có sổ từ 2026');
       exemptCo = await entity('Công ty doanh thu 1 tỷ');
       trueUpCo = await entity('Công ty có điều chỉnh thuế năm trước');
+      youngCo = await entity('Công ty lập giữa năm 2025');
+      newCo = await entity('Công ty lập năm 2026');
+      relatedCo = await entity('Công ty liên kết');
+      filedCo = await entity('Công ty có tờ khai');
       empty = await entity('Pháp nhân chưa có sổ');
       home = await entity('Hộ kinh doanh', 'household');
       // The exempt company keeps TT99 books from the start of 2025 (its chart has 521 and 511, the TT133 chart has neither 521 nor 5111 split), set before it has any entry.
@@ -164,6 +172,20 @@ suite('the quarterly CIT estimate worksheet (#6710)', () => {
     // A tag that names the year being estimated is not a true-up of a prior year: it stays an accrual of 2026.
     await entry(trueUpCo, '2026-03-20', [['821', 3000000, 0], ['3334', 0, 3000000]], 'Trích trước thuế TNDN năm 2026 [cit-prior:2026]');
 
+    // A company set up in the middle of 2025 (its books begin on 20 June, 400,000,000 of sales to the end of the year) with a profit of 800,000,000 in the first quarter of 2026.
+    await entry(youngCo, '2025-06-20', [['131', 400000000, 0], ['5111', 0, 400000000]]);
+    await entry(youngCo, '2026-02-10', [['131', 1000000000, 0], ['5111', 0, 1000000000]]);
+    await entry(youngCo, '2026-02-20', [['6422', 200000000, 0], ['331', 0, 200000000]]);
+    // A company set up in March 2026 (its books begin then): a first period, with a profit of 800,000,000 in the first quarter.
+    await entry(newCo, '2026-03-10', [['131', 1000000000, 0], ['5111', 0, 1000000000]]);
+    await entry(newCo, '2026-03-20', [['6422', 200000000, 0], ['331', 0, 200000000]]);
+    // A company with 500,000,000 of sales in 2025 (exempt in 2026) and a profit of 800,000,000 in the first quarter of 2026; and a company whose books begin in 2026 (prior year unknown) with the same profit.
+    await entry(relatedCo, '2025-01-01', [['131', 500000000, 0], ['5111', 0, 500000000]]);
+    await entry(relatedCo, '2026-02-10', [['131', 1000000000, 0], ['5111', 0, 1000000000]]);
+    await entry(relatedCo, '2026-02-20', [['6422', 200000000, 0], ['331', 0, 200000000]]);
+    await entry(filedCo, '2026-02-10', [['131', 1000000000, 0], ['5111', 0, 1000000000]]);
+    await entry(filedCo, '2026-02-20', [['6422', 200000000, 0], ['331', 0, 200000000]]);
+
     // A company whose books begin on 10 January 2026: it has no prior year in them, so the standard rate is used and the worksheet says so.
     await entry(fresh, '2026-01-10', [['131', 500000000, 0], ['5111', 0, 500000000]]);
     // The household has books too; a household pays no CIT.
@@ -202,6 +224,9 @@ suite('the quarterly CIT estimate worksheet (#6710)', () => {
       percent: '15',
       basis: 'reduced_15',
       priorYearRevenue: '2000000000',
+      revenueSource: 'books',
+      scaledMonths: null,
+      unscaledRevenue: null,
       priorYearParts: { sales: '2000000000', deductions: '0', financial: '0', other: '0' },
       source: 'Luật 67/2025/QH15 Điều 10 khoản 2',
     });
@@ -245,6 +270,9 @@ suite('the quarterly CIT estimate worksheet (#6710)', () => {
       percent: '0',
       basis: 'exempt',
       priorYearRevenue: '1000000000',
+      revenueSource: 'books',
+      scaledMonths: null,
+      unscaledRevenue: null,
       priorYearParts: { sales: '1200000000', deductions: '300000000', financial: '80000000', other: '20000000' },
       source: 'Nghị định 320/2025/NĐ-CP Điều 4 khoản 15.3 (thêm bởi Nghị định 141/2026/NĐ-CP Điều 2)',
     });
@@ -259,9 +287,104 @@ suite('the quarterly CIT estimate worksheet (#6710)', () => {
     expect(s.toBook).toBe('67000000');
   });
 
+  const setInput = (entity: string, year: number, patch: Partial<{ foundedOn: string | null; filedRevenue: string | null; expectedRevenue: string | null; relatedCompany: boolean }> = {}, user = owner) =>
+    rt.execute<{ year: number; legalEntityId: string }>(
+      'finance.cit.year_input.set',
+      { year, legalEntityId: entity, foundedOn: null, filedRevenue: null, expectedRevenue: null, relatedCompany: false, ...patch },
+      { actor: asUser(user), orgId, idempotencyKey: randomUUID() },
+    );
+
+  it('scales a prior year of fewer than 12 months once a person gives the founding date, and not before', async () => {
+    // Books begin on 20 June 2025: without the founding date the prior year is not known, so the standard rate.
+    const before = await estimate({ quarter: '2026-Q1', legalEntityId: youngCo });
+    expect(before.rate).toMatchObject({ percent: '20', basis: 'standard_unknown_revenue', priorYearRevenue: null });
+    expect(before.estimateYtd).toBe('160000000');
+    expect((await setInput(youngCo, 2025, { foundedOn: '2025-06-15' }))).toEqual({ year: 2025, legalEntityId: youngCo });
+    const after = await estimate({ quarter: '2026-Q1', legalEntityId: youngCo });
+    // 400,000,000 over the 7 months of June to December is 685,714,286 a year: exempt.
+    expect(after.rate).toMatchObject({ percent: '0', basis: 'exempt', priorYearRevenue: '685714286', revenueSource: 'books', scaledMonths: 7, unscaledRevenue: '400000000' });
+    expect(after.estimateYtd).toBe('0');
+    expect(after.inputs.priorYear).toEqual({ foundedOn: '2025-06-15', filedRevenue: null, expectedRevenue: null, relatedCompany: false });
+    expect(after.inputs.thisYear.foundedOn).toBeNull();
+    // The filed return's figure takes the books' place, and is scaled the same way: 600,000,000 in 7 months is 1,028,571,429, just above the exemption.
+    await setInput(youngCo, 2025, { foundedOn: '2025-06-15', filedRevenue: '600000000' });
+    const filed = await estimate({ quarter: '2026-Q1', legalEntityId: youngCo });
+    expect(filed.rate).toMatchObject({ percent: '15', basis: 'reduced_15', priorYearRevenue: '1028571429', revenueSource: 'filed_return', scaledMonths: 7, unscaledRevenue: '600000000' });
+    expect(filed.rate.priorYearParts).toBeNull();
+    expect(filed.estimateYtd).toBe('120000000');
+  });
+
+  it('rests a first period on the revenue a person expects, exempt up to 1 billion, 15% above', async () => {
+    // No founding date entered: the books begin in 2026 and the prior year is not known.
+    expect((await estimate({ quarter: '2026-Q1', legalEntityId: newCo })).rate).toMatchObject({ percent: '20', basis: 'standard_unknown_revenue' });
+    await setInput(newCo, 2026, { foundedOn: '2026-03-01', expectedRevenue: '2500000000' });
+    const fifteen = await estimate({ quarter: '2026-Q1', legalEntityId: newCo });
+    expect(fifteen.rate).toMatchObject({ percent: '15', basis: 'reduced_15', priorYearRevenue: '2500000000', revenueSource: 'expected', scaledMonths: null });
+    expect(fifteen.estimateYtd).toBe('120000000');
+    expect(fifteen.inputs.thisYear).toEqual({ foundedOn: '2026-03-01', filedRevenue: null, expectedRevenue: '2500000000', relatedCompany: false });
+    await setInput(newCo, 2026, { foundedOn: '2026-03-01', expectedRevenue: '800000000' });
+    const exempt = await estimate({ quarter: '2026-Q1', legalEntityId: newCo });
+    expect(exempt.rate).toMatchObject({ percent: '0', basis: 'exempt', priorYearRevenue: '800000000', revenueSource: 'expected' });
+    expect(exempt.estimateYtd).toBe('0');
+    // A first period with no expected revenue entered uses the standard rate.
+    await setInput(newCo, 2026, { foundedOn: '2026-03-01' });
+    expect((await estimate({ quarter: '2026-Q1', legalEntityId: newCo })).rate).toMatchObject({ percent: '20', basis: 'standard_unknown_revenue', revenueSource: null });
+  });
+
+  it('forces the standard rate on a related company, whatever its revenue, and takes the flag back', async () => {
+    expect((await estimate({ quarter: '2026-Q1', legalEntityId: relatedCo })).rate).toMatchObject({ percent: '0', basis: 'exempt' });
+    await setInput(relatedCo, 2026, { relatedCompany: true });
+    const related = await estimate({ quarter: '2026-Q1', legalEntityId: relatedCo });
+    expect(related.rate).toMatchObject({
+      percent: '20',
+      basis: 'standard_related_company',
+      priorYearRevenue: null,
+      source: 'Nghị định 320/2025/NĐ-CP Điều 11 khoản 4 điểm c; Nghị định 320/2025/NĐ-CP Điều 4 khoản 15.3 điểm d',
+    });
+    expect(related.estimateYtd).toBe('160000000');
+    expect(related.inputs.thisYear.relatedCompany).toBe(true);
+    await setInput(relatedCo, 2026, { relatedCompany: false });
+    expect((await estimate({ quarter: '2026-Q1', legalEntityId: relatedCo })).rate).toMatchObject({ percent: '0', basis: 'exempt' });
+  });
+
+  it('takes the revenue of the filed return where the books do not know the prior year', async () => {
+    await setInput(filedCo, 2025, { filedRevenue: '2000000000' });
+    const s = await estimate({ quarter: '2026-Q1', legalEntityId: filedCo });
+    expect(s.rate).toMatchObject({ percent: '15', basis: 'reduced_15', priorYearRevenue: '2000000000', revenueSource: 'filed_return', scaledMonths: null, unscaledRevenue: null });
+    expect(s.estimateYtd).toBe('120000000');
+    expect(s.inputs.priorYear.filedRevenue).toBe('2000000000');
+  });
+
+  it('audits every change of the facts with the ones it replaced, and no name or text', async () => {
+    const rows = await admin(async (a) => (await a.query<{ detail: Record<string, unknown> }>("SELECT detail FROM ludy_kernel.audit_event WHERE org_id = $1 AND command = 'finance.cit.year_input.set' AND outcome = 'ok' ORDER BY occurred_at, id", [orgId])).rows.map((r) => r.detail));
+    expect(rows.length).toBeGreaterThanOrEqual(8);
+    const related = rows.find((d) => d.legal_entity_id === relatedCo && d.related_company === true);
+    expect(related).toMatchObject({ year: 2026, previous_related_company: false, founded_on: null, filed_revenue: null });
+    const back = rows.find((d) => d.legal_entity_id === relatedCo && d.related_company === false && d.previous_related_company === true);
+    expect(back).toBeDefined();
+  });
+
+  it('refuses a household, a founding date in the future or in another year, an amount that is not whole, a year too early, a member and a system actor', async () => {
+    expect(await refusal(setInput(home, 2026))).toMatchObject({ code: 'CIT_NOT_FOR_COMPANY', status: 422 });
+    expect(await refusal(setInput(main, 2099, { foundedOn: '2099-01-01' }))).toMatchObject({ code: 'CIT_FOUNDED_FUTURE', status: 422 });
+    expect(await refusal(setInput(main, 2026, { foundedOn: '2025-06-01' }))).toMatchObject({ status: 422 });
+    expect(await refusal(setInput(main, 2026, { expectedRevenue: '10.5' }))).toMatchObject({ status: 422 });
+    expect(await refusal(setInput(main, 2023))).toMatchObject({ status: 422 });
+    expect(await refusal(setInput(fresh, 2026, {}, member))).toMatchObject({ status: 403 });
+    expect(await refusal(rt.execute('finance.cit.year_input.set', { year: 2026, foundedOn: null, filedRevenue: null, expectedRevenue: null, relatedCompany: false }, { actor: { type: 'system' as const, component: 'finance.cit_year_input.test' }, orgId, idempotencyKey: randomUUID() }))).toMatchObject({ status: 403 });
+  });
+
+  it('keeps one row per entity and year: setting a year again changes the row, never adds one', async () => {
+    const count = () => admin(async (a) => Number((await a.query<{ n: string }>('SELECT count(*) AS n FROM ludy_finance.cit_year_input WHERE legal_entity_id = $1 AND tax_year = 2026', [relatedCo])).rows[0]?.n));
+    expect(await count()).toBe(1);
+    await setInput(relatedCo, 2026, { relatedCompany: true });
+    await setInput(relatedCo, 2026, { relatedCompany: false });
+    expect(await count()).toBe(1);
+  });
+
   it('uses the standard rate and says why when the books do not cover the whole prior year', async () => {
     const s = await estimate({ quarter: '2026-Q1', legalEntityId: fresh });
-    expect(s.rate).toEqual({ percent: '20', basis: 'standard_unknown_revenue', priorYearRevenue: null, priorYearParts: null, source: 'Luật 67/2025/QH15 Điều 10 khoản 1' });
+    expect(s.rate).toEqual({ percent: '20', basis: 'standard_unknown_revenue', priorYearRevenue: null, revenueSource: null, scaledMonths: null, unscaledRevenue: null, priorYearParts: null, source: 'Luật 67/2025/QH15 Điều 10 khoản 1' });
     expect(s).toMatchObject({ profitYtd: '500000000', estimateYtd: '100000000' });
   });
 

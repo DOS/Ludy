@@ -6,7 +6,9 @@
 //
 // What each rule compares with is the vendor's own history, read by finance.extraction.lookup from the books: the totals
 // of its last invoices, the unit prices of their lines, and the bank accounts its earlier proposals carried. A vendor
-// with too little history raises nothing: the first account, the first few invoices and the first price are never odd.
+// with too little history raises nothing against history, except the narrow first-invoice fraud guard (#6772): a seller
+// never seen in the books whose invoice is not signature-verified and names a receiving bank account.
+import type { SignatureStatus } from '@ludy/kernel-contract';
 import { bankAccountRuns, Decimal, money, normalizeRuleText, type DecimalValue, type InvoiceCheck } from '@ludy/l10n-vn';
 import { nonCashThreshold, type NonCashThreshold } from './non-cash-payment.ts';
 
@@ -207,7 +209,28 @@ export function priceCheck(
   };
 }
 
-// The flags of a purchase invoice, in a fixed order. `history` is null for a vendor the books do not know yet.
+// First invoice from a seller not yet in the books (no earlier in-force purchase document), when its digital signature
+// is not verified and it names a receiving bank account (#6772): the classic fake-invoice payment fraud. A verified XML
+// from a new seller raises nothing, and an invoice without a bank account raises nothing.
+export function newSellerCheck(
+  account: string | null | undefined,
+  signatureStatus: SignatureStatus | null | undefined,
+): InvoiceCheck | null {
+  if (signatureStatus === 'verified') return null;
+  const runs = account ? bankAccountRuns(account) : [];
+  if (runs.length === 0) return null;
+  const current = maskBankAccount(runs[0] as string);
+  return {
+    id: 'anomaly_new_seller',
+    status: 'warn',
+    code: 'anomaly_new_seller.unverified_bank',
+    message: `Cảnh báo: hóa đơn đầu tiên từ nhà cung cấp chưa từng ghi sổ, chưa xác minh chữ ký số và có tài khoản nhận tiền (${current}); hãy xác nhận nhà cung cấp và số tài khoản trước khi thanh toán`,
+    params: { current },
+  };
+}
+
+// The flags of a purchase invoice, in a fixed order. `history` is null when the books have no earlier in-force purchase
+// document for this vendor in the legal entity.
 // An adjustment or replacement invoice (`related` set) carries a delta or reissued total against an earlier invoice, so
 // the amount rule skips it while bank account and unit price checks still run (#2425).
 export function anomalyChecks(
@@ -216,10 +239,14 @@ export function anomalyChecks(
     total: string | null;
     lines: ReadonlyArray<{ description: string; unitPrice: string | null }>;
     related?: boolean | { kind: 'replacement' | 'adjustment' } | null | undefined;
+    signatureStatus?: SignatureStatus | null | undefined;
   },
   history: VendorHistory | null,
 ): InvoiceCheck[] {
-  if (history === null) return [];
+  if (history === null) {
+    const flag = newSellerCheck(invoice.sellerBankAccount, invoice.signatureStatus);
+    return flag ? [flag] : [];
+  }
   return [
     bankAccountCheck(invoice.sellerBankAccount, history.bankAccounts),
     invoice.related ? null : amountCheck(invoice.total, history.totals),

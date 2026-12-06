@@ -77,6 +77,10 @@ describe('invoice check wording', () => {
     expect(invoiceCheckMessage(check('anomaly_cash.supplier_limit', { threshold: '5000000' }), vi, format)).toContain('<5000000>');
     expect(invoiceCheckMessage(check('anomaly_cash.supplier_limit', { threshold: '5000000' }), en, format)).toContain('<5000000>');
     expect(invoiceCheckMessage(check('anomaly_cash.supplier_limit', null), en, format)).toBe('STORED');
+    // #6772: first invoice from a new seller, unverified signature, naming a bank account.
+    expect(invoiceCheckMessage(check('anomaly_new_seller.unverified_bank', { current: '****9876' }), vi, format)).toContain('****9876');
+    expect(invoiceCheckMessage(check('anomaly_new_seller.unverified_bank', { current: '****9876' }), en, format)).toContain('****9876');
+    expect(invoiceCheckMessage(check('anomaly_new_seller.unverified_bank', null), en, format)).toBe('STORED');
   });
 
   it('keeps the stored sentence without a code, for an unknown code and when a parameter is missing', () => {

@@ -113,6 +113,8 @@ describe('invoice check codes', () => {
       { sellerBankAccount: '0987654321', total: '5000000', lines: [{ description: 'Giấy A4', unitPrice: '90000' }] },
       { totals: ['1000000', '1000000', '1000000', '1000000', '1000000'], prices: [{ description: 'Giấy A4', unitPrice: '60000' }], bankAccounts: ['0011000000000'] },
     ),
+    // And the new-seller unverified bank-account flag (#6772).
+    ...anomalyChecks({ sellerBankAccount: '0987654321', total: '1000000', lines: [], signatureStatus: 'not_applicable' }, null),
   ];
 
   it('gives every check a listed code named after its id, and fits the stored check schema', () => {

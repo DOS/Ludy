@@ -5603,6 +5603,7 @@ export function createRpcHandler(
     financeCitEstimate: {
       get: os.financeCitEstimate.get.handler(({ context, input }) => inFinance(context, (orgId, actor) => runtime.query<FinanceCitEstimate>('finance.cit.estimate', input, { actor, orgId }))),
       // The text is asked of the model outside any transaction, from the figures the worksheet read in the member's own one (their legal entities only); the model is told the worksheet's own result and nothing else.
+      setYearInput: os.financeCitEstimate.setYearInput.handler(({ context, input }) => inFinance(context, (orgId, actor) => runtime.execute('finance.cit.year_input.set', input, { actor, orgId }))),
       explain: os.financeCitEstimate.explain.handler(({ context, input }) =>
         inFinance(context, async (orgId, actor) => {
           const { lang, ...ask } = input;
@@ -5665,6 +5666,7 @@ export function createRpcHandler(
       rules: os.household.rules.handler(({ context, input }) => inFinance(context, (orgId, actor) => runtime.query('finance.household.rules', input ?? {}, { actor, orgId }))),
       s1a: os.household.s1a.handler(({ context, input }) => inFinance(context, (orgId, actor) => runtime.query('finance.household.s1a', input, { actor, orgId }))),
       cnkd: os.household.cnkd.handler(({ context, input }) => inFinance(context, (orgId, actor) => runtime.query('finance.household.cnkd', input, { actor, orgId }))),
+      taxCalendar: os.household.taxCalendar.handler(({ context, input }) => inFinance(context, (orgId, actor) => runtime.query('finance.household.tax_calendar', input, { actor, orgId }))),
       qtt: os.household.qtt.handler(({ context, input }) => inFinance(context, (orgId, actor) => runtime.query('finance.household.qtt', input, { actor, orgId }))),
       // The plain-words explanation is asked of the model outside any transaction, from the worksheet result read in the member's own transaction (zero PII).
       qttExplain: os.household.qttExplain.handler(({ context, input }) =>
@@ -6587,6 +6589,9 @@ export function createRpcHandler(
       ),
       internalTransferMatches: os.bank.internalTransferMatches.handler(({ context, input }) =>
         inFinance(context, (orgId, actor) => runtime.query('finance.bank.internal_transfer_matches', input, { actor, orgId })),
+      ),
+      balanceCheck: os.bank.balanceCheck.handler(({ context, input }) =>
+        inFinance(context, (orgId, actor) => runtime.query('finance.bank.balance_check', input, { actor, orgId })),
       ),
       // The candidates are read again here in the owner's or admin's own transaction, so the facts the model is told come from the books and the line, never from the caller.
       payrollExplain: os.bank.payrollExplain.handler(({ context, input }) =>
