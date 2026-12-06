@@ -195,14 +195,16 @@ suite('the year-end revaluation worksheet of foreign-currency balances (#6896)',
     });
   });
 
-  it('keeps an invoice that was revised after the date: the revision posted in January does not take it out of the year end', async () => {
+  it('keeps the amount an invoice had on the date when it is corrected after it: voided and recorded again in January, the year end still shows the original', async () => {
     const o = await newOrg();
+    // The database allows one revision of a purchase document entry, so a document is corrected by voiding it and recording it again.
     const inv = await invoice(o, { direction: 'purchase', number: '301', date: '2026-11-10', currency: 'USD', rate: 24000, foreign: 100 });
-    // Revision 1 is reversed on 2027-01-15 and revision 2 is posted the same day (the posting path posts revision n + 1 once revision n is reversed).
     await entry(o, '2027-01-15', [{ account: '6422', credit: inv.book }, { account: '331', debit: inv.book, party: inv.party }], { reverses: inv.entryId, voids: inv.documentId });
-    await entry(o, '2027-01-15', [{ account: '6422', debit: inv.book }, { account: '331', credit: inv.book, party: inv.party }], { document: inv.documentId, revision: 2 });
-    expect((await worksheet(o)).rows.map((r) => r.documentId)).toEqual([inv.documentId]);
-    expect((await worksheet(o, { asOf: '2027-01-31' })).rows.map((r) => r.documentId)).toEqual([inv.documentId]);
+    const again = await invoice(o, { direction: 'purchase', number: '301A', date: '2027-01-15', currency: 'USD', rate: 24500, foreign: 100 });
+    const yearEnd = await worksheet(o);
+    expect(yearEnd.rows.map((r) => [r.documentId, r.bookVnd])).toEqual([[inv.documentId, '2400000']]);
+    const january = await worksheet(o, { asOf: '2027-01-31' });
+    expect(january.rows.map((r) => [r.documentId, r.bookVnd])).toEqual([[again.documentId, '2450000']]);
   });
 
   describe('the balances the user types', () => {
