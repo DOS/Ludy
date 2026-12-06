@@ -1762,6 +1762,8 @@ export const KERNEL_ERROR_CODES = [
   'ASSET_BOOKS_CHANGED',
   'DEPRECIATION_EMPTY',
   'DEPRECIATION_DONE',
+  // A month whose depreciation entry was reversed (#6715).
+  'DEPRECIATION_REVERSED',
   'DEPRECIATION_UNSUPPORTED',
   'DEPRECIATION_STALE',
   // A replacement invoice posted before its original (#916).

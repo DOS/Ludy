@@ -23,6 +23,7 @@ import { unreversedPayoutForLine } from './marketplace-payout-line.ts';
 import { settlementMonthsFor } from './marketplace-settlement-months.ts';
 import type { SettlementVatRate } from './marketplace-settlement-posting.ts';
 import { offeredMonths, separateReturnOn } from './marketplace-settlement-vat.ts';
+import { liveDepreciationLine } from './depreciation-live.ts';
 import { databaseToday, periodLockedThrough } from './period-lock.ts';
 import { reconcilePeriod } from './portal-list.ts';
 import { latestRevision, reversedSource } from './source-entry.ts';
@@ -255,6 +256,7 @@ async function depreciationOpenFor(ctx: QueryContext, entity: string, b: MonthBo
     .where('org_id', '=', ctx.orgId)
     .where('legal_entity_id', '=', entity)
     .where('month', '=', b.from)
+    .where(liveDepreciationLine('depreciation_line'))
     .execute();
   const posted = new Set(lines.map((l) => `${l.asset_id}|${b.from}`));
   return depreciationOpen(
