@@ -118,7 +118,7 @@ export function AdvanceSettlePanelView({
       case 'exceeds_balance':
         return t('warningExceedsBalance');
       case 'too_many_selected':
-        return t('warningTooManySelected', { max: ADVANCE_SETTLE_SELECTED_MAX });
+        return t('warningTooManySelected', { max: String(ADVANCE_SETTLE_SELECTED_MAX) });
       case 'note_dropped':
         return t('warningNoteDropped');
     }
@@ -258,7 +258,7 @@ export function AdvanceSettlePanelView({
           <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
             <div className="flex flex-wrap items-center gap-4 text-sm">
               <span className={exceedsBalance ? 'font-medium text-destructive' : 'text-foreground'} data-testid="advance-settle-selected-total">
-                {t('selectedTotal', { amount: f.money(selectedTotal.toFixed(0)), count: selectedDocs.length })}
+                {t('selectedTotal', { amount: f.money(selectedTotal.toFixed(0)), count: String(selectedDocs.length) })}
               </span>
               {exceedsBalance && (
                 <span className="text-xs text-destructive" data-testid="advance-settle-exceeds-balance">

@@ -107,7 +107,7 @@ suite('finance.advance.settle_candidates and proposeAdvanceSettle (#6927)', () =
         await c.query(
           `INSERT INTO ludy_kernel.file (org_id, id, sha256, storage_key, filename, content_type, size_bytes, source, created_by)
            VALUES ($1, $2, $3, $4, 'inv.pdf', 'application/pdf', 1024, 'upload', $5)`,
-          [opts.orgId, sourceFileId, sha, `test/${sourceFileId}.pdf`, opts.uploaderUserId],
+          [opts.orgId, sourceFileId, sha, `org/${opts.orgId}/${sha}`, opts.uploaderUserId],
         );
       }
       const docId = (
