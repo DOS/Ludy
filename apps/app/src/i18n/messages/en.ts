@@ -15677,6 +15677,7 @@ export const en = {
     copy: {
       action: 'Copy',
       title: 'Copy a voucher',
+      hint: 'Copied from an earlier voucher, dated today. Check the date, the amounts, the account and the customer or supplier before you send it.',
       foreign: 'This voucher settles a foreign-currency invoice, so it cannot be copied: an invoice cannot be settled twice. Enter a new voucher instead.',
       complex: 'This voucher cannot be copied as it is: its entry is not one cash or bank line against lines on the other side. Enter a new voucher instead.',
     },

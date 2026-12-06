@@ -374,7 +374,7 @@ export function VoucherFormPanel({
   return (
     <FormPanel
       title={t('new')}
-      description={t('form.intro')}
+      description={copy ? `${t('copy.hint')} ${t('form.intro')}` : t('form.intro')}
       wide
       busy={request.isPending}
       onClose={onClose}

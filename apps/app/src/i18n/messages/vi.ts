@@ -15677,6 +15677,7 @@ export const vi = {
     copy: {
       action: 'Sao chép',
       title: 'Sao chép chứng từ',
+      hint: 'Sao chép từ chứng từ trước, ghi ngày hôm nay. Hãy kiểm tra ngày, số tiền, tài khoản và khách hàng hoặc nhà cung cấp trước khi gửi.',
       foreign: 'Chứng từ này tất toán hóa đơn ngoại tệ nên không sao chép được: một hóa đơn không thể tất toán hai lần. Hãy lập chứng từ mới.',
       complex: 'Chứng từ này không sao chép nguyên văn được: bút toán của nó không phải một dòng tiền mặt hoặc ngân hàng đối ứng với các dòng phía bên kia. Hãy lập chứng từ mới.',
     },
