@@ -14327,7 +14327,7 @@ export const vi = {
     ledgerTie: {
       title: 'Đối chiếu với sổ cái',
       ok: 'Thuế GTGT của bảng kê khớp số phát sinh của sổ cái trong kỳ.',
-      off: 'Thuế GTGT của bảng kê lệch số phát sinh của sổ cái trong kỳ. Thường do bút toán tay trên tài khoản thuế, hóa đơn hạch toán sai tài khoản thuế, hoặc ngày hóa đơn khác ngày ghi sổ; hãy xem các bút toán của kỳ.',
+      off: 'Thuế GTGT của bảng kê lệch số phát sinh của sổ cái trong kỳ. Thường do bút toán tay trên tài khoản thuế, hóa đơn hạch toán sai tài khoản thuế, đối soát sàn thương mại điện tử (hạch toán qua phiếu kế toán, không nằm trong bảng kê), số dư đầu kỳ, hoặc ngày hóa đơn khác ngày ghi sổ; hãy xem các bút toán của kỳ.',
       columns: { side: 'Bên', working: 'Bảng kê', ledger: 'Sổ cái', difference: 'Chênh lệch' },
       rows: { input: 'Thuế đầu vào so với phát sinh Nợ TK {account}', output: 'Thuế đầu ra so với phát sinh Có TK {account}' },
       match: 'Khớp',

@@ -1528,9 +1528,10 @@ export const zVatLateSale = z.object({
   supplementary: z.boolean(),
 });
 // The tie-out of the VAT working to the ledger (#6766): per side, what the working says (the VAT of the period's invoices), what the ledger holds for the period and the difference (ledger less working), whole
-// dong. Input: the debit turnover of 133 (1331, 1332) by the entries in force of the period; output: the credit turnover of 3331 (33311). A difference is a manual journal on the account, an invoice posted to a
-// wrong VAT account, or a date that differs between the invoice and its entry; the screen links to the entries of the period. The period-end offset (Dr 3331 / Cr 133) is on the other side of each account and is
-// not in either figure. Read only; answered by finance.vat.period alone.
+// dong. Input: 133 (1331, 1332); output: 3331 (not 33312, the VAT on imports). The entries in force of the period count, an invoice's entry net (a credit note posts on the other side of the account, as the working
+// nets it) and every other entry on one side only (the debit side of 133, the credit side of 3331). A difference is a manual journal on the account, an invoice posted to a wrong VAT account, a marketplace settlement
+// (posted through a journal voucher, not in the working), an opening balance, or a date that differs between the invoice and its entry; the screen links to the entries of the period. The period-end offset
+// (Dr 3331 / Cr 133) is on the other side of each account and is in neither figure. Read only; answered by finance.vat.period alone.
 export const zVatLedgerTieLine = z.object({ working: zMoney, ledger: zMoney, difference: zMoney });
 export const zVatLedgerTie = z.object({ input: zVatLedgerTieLine, output: zVatLedgerTieLine });
 export type VatLedgerTie = z.infer<typeof zVatLedgerTie>;

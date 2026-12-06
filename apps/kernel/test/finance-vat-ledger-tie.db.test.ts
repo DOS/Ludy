@@ -43,16 +43,17 @@ suite('the VAT working against the ledger (#6766)', () => {
   const person = (name: string) => upsertIdentity(db, { issuer: 'test', subject: randomUUID(), email: `${name}-${randomUUID().slice(0, 8)}@vat-tie.test`, name: null });
 
   // A recorded invoice with its entry in one transaction (the books insist a document commits with its entry): a purchase (Dr 156, Dr 1331, Cr 331) or a sale (Dr 131, Cr 511, Cr 3331).
-  async function document(direction: 'purchase' | 'sale', number: string, date: string, subtotal: string, vat: string, party: string) {
+  // `adjusts`: the number of the sale this one decreases (a credit note: negative amounts, posted on the other side: Dr 511, Dr 3331, Cr 131).
+  async function document(direction: 'purchase' | 'sale', number: string, date: string, subtotal: string, vat: string, party: string, adjusts?: string) {
     const total = String(Number(subtotal) + Number(vat));
     await admin(async (c) => {
       const doc = randomUUID();
       const entry = randomUUID();
       await c.query('BEGIN');
       await c.query(
-        `INSERT INTO ludy_finance.purchase_document (org_id, id, party_id, invoice_series, invoice_number, invoice_date, currency, subtotal, vat_amount, total, direction, legal_entity_id)
-         VALUES ($1, $2, $3, 'C26TAA', $4, $5, 'VND', $6, $7, $8, $9, $10)`,
-        [o.orgId, doc, party, number, date, subtotal, vat, total, direction, o.entity],
+        `INSERT INTO ludy_finance.purchase_document (org_id, id, party_id, invoice_series, invoice_number, invoice_date, currency, subtotal, vat_amount, total, direction, legal_entity_id, correction_kind, corrected_series, corrected_number, corrected_date)
+         VALUES ($1, $2, $3, 'C26TAA', $4, $5, 'VND', $6, $7, $8, $9, $10, $11, $12, $13, $14)`,
+        [o.orgId, doc, party, number, date, subtotal, vat, total, direction, o.entity, adjusts ? 'adjustment' : null, adjusts ? 'C26TAA' : null, adjusts ?? null, adjusts ? '2026-10-15' : null],
       );
       await c.query(`INSERT INTO ludy_finance.journal_entry (org_id, id, entry_date, description, source_type, source_id, legal_entity_id) VALUES ($1, $2, $3, $4, 'finance.purchase_document', $5, $6)`, [
         o.orgId,
@@ -62,10 +63,13 @@ suite('the VAT working against the ledger (#6766)', () => {
         doc,
         o.entity,
       ]);
+      const abs = (value: string) => String(Math.abs(Number(value)));
       const lines =
         direction === 'purchase'
           ? [['156', subtotal, '0', null], ['1331', vat, '0', null], ['331', '0', total, party]]
-          : [['131', total, '0', party], ['511', '0', subtotal, null], ['3331', '0', vat, null]];
+          : adjusts
+            ? [['131', '0', abs(total), party], ['511', abs(subtotal), '0', null], ['3331', abs(vat), '0', null]]
+            : [['131', total, '0', party], ['511', '0', subtotal, null], ['3331', '0', vat, null]];
       let no = 0;
       for (const [account, debit, credit, partyId] of lines) {
         no += 1;
@@ -142,20 +146,31 @@ suite('the VAT working against the ledger (#6766)', () => {
     expect(await tie('2026-09')).toEqual({ input: { working: '0', ledger: '0', difference: '0' }, output: { working: '0', ledger: '0', difference: '0' } });
   });
 
-  it('shows a manual journal on 133 or 3331 as a difference of its own side', async () => {
+  it('nets a credit note: its VAT is negative in the working and posted on the other side of 3331, and the two still tie', async () => {
+    await document('sale', '000202', '2026-10-16', '-100000', '-10000', customer, '000201');
+    expect((await tie('2026-10'))?.output).toEqual({ working: '70000', ledger: '70000', difference: '0' });
+  });
+
+  it('shows a manual journal on 133 or 3331 as a difference of its own side, and leaves 33312 (the VAT on imports) out of the output', async () => {
     await journal('2026-10-12', 'Bút toán tay trên 1331', '1331', '3388', '50000');
     await journal('2026-10-18', 'Bút toán tay trên 3331', '3388', '3331', '20000');
     expect(await tie('2026-10')).toEqual({
       input: { working: '100000', ledger: '150000', difference: '50000' },
-      output: { working: '80000', ledger: '100000', difference: '20000' },
+      output: { working: '70000', ledger: '90000', difference: '20000' },
+    });
+    // The VAT of an import, Dr 1331 / Cr 33312: input VAT, not the output VAT of a sale.
+    await journal('2026-10-14', 'Thuế GTGT hàng nhập khẩu', '1331', '33312', '25000');
+    expect(await tie('2026-10')).toEqual({
+      input: { working: '100000', ledger: '175000', difference: '75000' },
+      output: { working: '70000', ledger: '90000', difference: '20000' },
     });
   });
 
   it('leaves the period-end offset out of both figures: Dr 3331 / Cr 1331 is the other side of each account', async () => {
     await journal('2026-10-31', 'Khấu trừ thuế GTGT tháng 10', '3331', '1331', '40000');
     expect(await tie('2026-10')).toEqual({
-      input: { working: '100000', ledger: '150000', difference: '50000' },
-      output: { working: '80000', ledger: '100000', difference: '20000' },
+      input: { working: '100000', ledger: '175000', difference: '75000' },
+      output: { working: '70000', ledger: '90000', difference: '20000' },
     });
   });
 
@@ -163,7 +178,7 @@ suite('the VAT working against the ledger (#6766)', () => {
     const wrong = await journal('2026-10-20', 'Ghi nhầm vào 1331', '1331', '3388', '70000');
     await approve((await ask('finance.journal.reverse', { entryId: wrong.journalEntryId, entryDate: '2026-10-21', reason: 'Ghi nhầm' })).proposalId);
     await journal('2026-11-05', 'Bút toán của kỳ sau', '1331', '3388', '30000');
-    expect((await tie('2026-10'))?.input).toEqual({ working: '100000', ledger: '150000', difference: '50000' });
+    expect((await tie('2026-10'))?.input).toEqual({ working: '100000', ledger: '175000', difference: '75000' });
     // November: nothing recorded as an invoice, 30,000 on 133 in the ledger.
     expect((await tie('2026-11'))?.input).toEqual({ working: '0', ledger: '30000', difference: '30000' });
   });

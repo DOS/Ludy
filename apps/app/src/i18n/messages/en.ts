@@ -14328,7 +14328,7 @@ export const en = {
     ledgerTie: {
       title: 'Tie-out to the ledger',
       ok: 'The working VAT matches the ledger turnover of the period.',
-      off: 'The working VAT differs from the ledger turnover of the period. Usually a manual journal on a tax account, an invoice posted to another tax account, or an invoice date that differs from its posting date; look at the entries of the period.',
+      off: 'The working VAT differs from the ledger turnover of the period. Usually a manual journal on a tax account, an invoice posted to another tax account, a marketplace settlement (posted through a journal voucher, not in the working), an opening balance, or an invoice date that differs from its posting date; look at the entries of the period.',
       columns: { side: 'Side', working: 'Working', ledger: 'Ledger', difference: 'Difference' },
       rows: { input: 'Input VAT against the debit turnover of account {account}', output: 'Output VAT against the credit turnover of account {account}' },
       match: 'Match',
