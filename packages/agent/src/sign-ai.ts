@@ -5185,13 +5185,15 @@ function checkSignKycVisionOutput(
 
   let maskedIdNumber: string | null = null;
   if (typeof raw.maskedIdNumber === 'string' && raw.maskedIdNumber.trim().length > 0) {
+    const masked = maskKycIdLast4(raw.maskedIdNumber);
     if (
+      masked &&
       !hasPromptMarkupLeak(raw.maskedIdNumber) &&
+      !hasAutonomousActionDirective(raw.maskedIdNumber) &&
       !hasUnsourcedLinkOrEmail(raw.maskedIdNumber, sourceAddresses) &&
-      !isUnsafeText(raw.maskedIdNumber)
+      !isUnsafeText(masked)
     ) {
-      const masked = maskKycIdLast4(raw.maskedIdNumber);
-      if (masked) maskedIdNumber = masked;
+      maskedIdNumber = masked;
     } else {
       droppedCount += 1;
     }
