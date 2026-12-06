@@ -14325,6 +14325,15 @@ export const en = {
     rules: {
       title: 'How it is worked out',
     },
+    ledgerTie: {
+      title: 'Tie-out to the ledger',
+      ok: 'The working VAT matches the ledger turnover of the period.',
+      off: 'The working VAT differs from the ledger turnover of the period. Usually a manual journal on a tax account, an invoice posted to another tax account, or an invoice date that differs from its posting date; look at the entries of the period.',
+      columns: { side: 'Side', working: 'Working', ledger: 'Ledger', difference: 'Difference' },
+      rows: { input: 'Input VAT against the debit turnover of account {account}', output: 'Output VAT against the credit turnover of account {account}' },
+      match: 'Match',
+      link: 'See the entries of the period',
+    },
     indicatorsTitle: 'Form 01/GTGT indicators',
     indicatorsNote:
       'Indicator [25] (deductible input VAT) and those from [36] on are for your accountant to decide. Sales at the reduced 8% rate go in [32] and [33] with the VAT reduction appendix. Voided documents are left out.',

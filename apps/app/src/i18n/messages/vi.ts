@@ -14324,6 +14324,15 @@ export const vi = {
     rules: {
       title: 'Cách tính',
     },
+    ledgerTie: {
+      title: 'Đối chiếu với sổ cái',
+      ok: 'Thuế GTGT của bảng kê khớp số phát sinh của sổ cái trong kỳ.',
+      off: 'Thuế GTGT của bảng kê lệch số phát sinh của sổ cái trong kỳ. Thường do bút toán tay trên tài khoản thuế, hóa đơn hạch toán sai tài khoản thuế, hoặc ngày hóa đơn khác ngày ghi sổ; hãy xem các bút toán của kỳ.',
+      columns: { side: 'Bên', working: 'Bảng kê', ledger: 'Sổ cái', difference: 'Chênh lệch' },
+      rows: { input: 'Thuế đầu vào so với phát sinh Nợ TK {account}', output: 'Thuế đầu ra so với phát sinh Có TK {account}' },
+      match: 'Khớp',
+      link: 'Xem các bút toán của kỳ',
+    },
     indicatorsTitle: 'Chỉ tiêu tờ khai 01/GTGT',
     indicatorsNote:
       'Chỉ tiêu [25] (thuế GTGT được khấu trừ) và các chỉ tiêu từ [36] do kế toán xác định. Hàng hóa, dịch vụ thuế suất 8% kê khai ở [32], [33] và kèm phụ lục giảm thuế GTGT. Không gồm chứng từ đã hủy.',

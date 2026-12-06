@@ -56,6 +56,7 @@ import {
   type VatPeriod,
 } from './domain/vat-return.ts';
 import { legalEntityNotAllowed, resolveLegalEntity } from './legal-entity.ts';
+import { vatLedgerTie } from './vat-ledger-tie.ts';
 import { findPaymentChecks, needsPaymentCheck, nonCashThreshold, paymentMethodKind, type PaymentCheckReason, type PaymentMethodKind } from './domain/non-cash-payment.ts';
 import { HtkkAmountError, form01XmlValues } from './domain/vat-01gtgt-xml.ts';
 import { salesNumberGaps, type SalesNumberGaps } from './domain/number-gaps.ts';
@@ -1159,7 +1160,10 @@ export const vatPeriodQuery = defineQuery({
   access: ALL,
   handler: async (ctx, input): Promise<VatReport> => {
     const legalEntityId = await resolveLegalEntity(ctx, input.legalEntityId);
-    return { ...(await loadVatReport(ctx, input.period, legalEntityId)), filable: await mayFileVat(ctx, legalEntityId) };
+    const report = await loadVatReport(ctx, input.period, legalEntityId);
+    // The working against the ledger's 133 and 3331 (#6766).
+    const ledgerTie = await vatLedgerTie(ctx, legalEntityId, report.period, { input: report.input.totals.vat, output: report.output.totals.vat });
+    return { ...report, filable: await mayFileVat(ctx, legalEntityId), ledgerTie };
   },
 });
 
