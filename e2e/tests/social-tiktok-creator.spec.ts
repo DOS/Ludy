@@ -5,6 +5,7 @@ import { randomUUID } from 'node:crypto';
 import { expect, test } from '@playwright/test';
 import { exec, sql } from '../lib/db.ts';
 import { createOrg, newEmail, signInNewUser } from '../lib/session.ts';
+import { connectSandboxChannel } from '../lib/social-channels.ts';
 
 // Its own name each run: the e2e database keeps the channels of earlier runs.
 const CHANNEL = `Tiệm Bánh TikTok ${randomUUID().slice(0, 8)}`;
@@ -22,9 +23,7 @@ test("the TikTok block lists only the account's options and fits 360px", async (
   await signInNewUser(page, newEmail('social-tiktok-creator'));
   const slug = await createOrg(page, 'Công ty Tiệm Bánh TikTok');
   await page.goto(`/o/${slug}/social/channels`);
-  await page.getByLabel('Tên kênh thử').fill(CHANNEL);
-  await page.getByRole('button', { name: 'Kết nối kênh thử' }).click();
-  await expect(page.getByText(CHANNEL).first()).toBeVisible();
+  await connectSandboxChannel(page, CHANNEL);
   const [channel] = sql<{ org: string; id: string }>(`SELECT org_id AS org, id FROM ludy_kernel.channel_connection WHERE display_name = :'name'`, { name: CHANNEL });
   exec(`UPDATE ludy_kernel.channel_connection SET provider = 'tiktok' WHERE org_id = :'org' AND id = :'id'`, { org: channel?.org ?? '', id: channel?.id ?? '' });
   exec(
