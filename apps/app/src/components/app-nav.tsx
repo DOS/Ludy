@@ -43,6 +43,7 @@ import { hasSecondaryNav } from '../lib/sidebar-rail.ts';
 import {
   activeProjectIdFromPath,
   notifyProjectViewSelect,
+  setPendingProjectView,
   useProjectNavMode,
   useProjectsSidebarExpanded,
 } from '../lib/project-nav-prefs.ts';
@@ -196,7 +197,7 @@ export function ShellNav({
                 type="button"
                 aria-expanded={projectsExpanded}
                 aria-controls={nestedListId}
-                aria-label={t('toggleProjectsList')}
+                aria-label={t('projectNavCustomize.toggleProjectsList')}
                 onClick={() => setProjectsExpanded(!projectsExpanded)}
                 data-testid="sidebar-projects-toggle"
                 className="flex min-h-11 min-w-11 shrink-0 items-center justify-center rounded-md text-muted-foreground hover:bg-sidebar-accent hover:text-foreground focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:outline-none md:size-6 md:min-h-0 md:min-w-0"
@@ -251,7 +252,7 @@ export function ShellNav({
                           type="button"
                           aria-expanded={projExpanded}
                           aria-controls={projSubListId}
-                          aria-label={t('toggleProjectSections', { name: proj.name })}
+                          aria-label={t('projectNavCustomize.toggleProjectSections', { name: proj.name })}
                           onClick={() => toggleProjectAccordion(proj.id)}
                           data-testid={`sidebar-project-accordion-toggle-${proj.id}`}
                           className="flex min-h-11 min-w-11 shrink-0 items-center justify-center rounded-md text-muted-foreground hover:bg-sidebar-accent hover:text-foreground focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:outline-none md:size-6 md:min-h-0 md:min-w-0"
@@ -274,14 +275,25 @@ export function ShellNav({
                       >
                         {accordionTabs.map((tab) => {
                           const tabActive = isProjActive && tab.isActive(activeProjectView);
+                          const tabHref = `/o/${encodeURIComponent(slug)}/projects/${encodeURIComponent(proj.id)}${tab.key === 'board' ? '' : `?view=${tab.key}`}`;
                           return (
                             <li key={tab.key}>
-                              <Link
-                                to="/o/$slug/projects/$id"
-                                params={{ slug, id: proj.id }}
-                                search={tab.key === 'board' ? {} : { view: tab.key }}
-                                onClick={() => {
-                                  notifyProjectViewSelect(proj.id, tab.key);
+                              <a
+                                href={tabHref}
+                                onClick={(event) => {
+                                  if (event.defaultPrevented || event.button !== 0 || event.metaKey || event.altKey || event.ctrlKey || event.shiftKey) {
+                                    return;
+                                  }
+                                  event.preventDefault();
+                                  if (isProjActive) {
+                                    if (typeof window !== 'undefined') {
+                                      window.history.pushState(null, '', tabHref);
+                                    }
+                                    notifyProjectViewSelect(proj.id, tab.key);
+                                  } else {
+                                    setPendingProjectView(proj.id, tab.key);
+                                    void navigate({ to: '/o/$slug/projects/$id', params: { slug, id: proj.id } });
+                                  }
                                   onNavigate?.();
                                 }}
                                 data-testid={`sidebar-project-tab-${proj.id}-${tab.key}`}
@@ -292,7 +304,7 @@ export function ShellNav({
                               >
                                 <ProjectIcon name={tab.icon} className="size-3.5 shrink-0" />
                                 <span className="truncate">{tab.label}</span>
-                              </Link>
+                              </a>
                             </li>
                           );
                         })}

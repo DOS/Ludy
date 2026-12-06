@@ -136,6 +136,7 @@ import { EMPTY_PROJECT_TIME_FILTER, type ProjectTimeFilterState } from '../lib/p
 import { EMPTY_TASK_FILTER, astToTaskFilter, taskFilterToAst, type TaskFilterState } from '../lib/task-filter.ts';
 import {
   PROJECT_VIEW_SELECT_EVENT,
+  consumePendingProjectView,
   useProjectNavMode,
   type ProjectViewSelectDetail,
 } from '../lib/project-nav-prefs.ts';
@@ -653,11 +654,15 @@ export function ProjectDetailView({
   const [projectNavMode] = useProjectNavMode();
   const signAppEnabled = useSignAppEnabled();
 
-  const urlView =
-    initialView === undefined && typeof window !== 'undefined'
-      ? parseProjectViewParam(new URLSearchParams(window.location.search).get('view'))
-      : undefined;
-  const initialRequestedView: ProjectViewMode | undefined = initialView ?? urlView;
+  const [initialRequestedView] = useState<ProjectViewMode | undefined>(() => {
+    if (initialView !== undefined) return initialView;
+    const pending = parseProjectViewParam(consumePendingProjectView(id));
+    if (pending) return pending;
+    if (typeof window !== 'undefined') {
+      return parseProjectViewParam(new URLSearchParams(window.location.search).get('view'));
+    }
+    return undefined;
+  });
   const userPickedView = useRef(Boolean(initialRequestedView));
   const [view, setView] = useState<ProjectViewMode>(() => {
     if (initialRequestedView) return initialRequestedView;

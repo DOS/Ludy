@@ -120,8 +120,6 @@ export const vi = {
     org: 'Tổ chức',
     allClients: 'Tất cả doanh nghiệp',
     addOrg: 'Thêm tổ chức',
-    toggleProjectsList: 'Mở rộng hoặc thu gọn danh sách dự án',
-    toggleProjectSections: 'Mở rộng hoặc thu gọn các mục của dự án {name}',
     projectTabs: {
       workItems: 'Công việc',
       triage: 'Phân loại',
@@ -131,6 +129,8 @@ export const vi = {
       portal: 'Cổng khách hàng',
     },
     projectNavCustomize: {
+      toggleProjectsList: 'Mở rộng hoặc thu gọn danh sách dự án',
+      toggleProjectSections: 'Mở rộng hoặc thu gọn các mục của dự án {name}',
       trigger: 'Tùy chỉnh điều hướng',
       title: 'Tùy chỉnh điều hướng dự án',
       description: 'Chọn cách hiển thị các mục của dự án phù hợp với thói quen làm việc của bạn. Thay đổi có hiệu lực ngay lập tức.',

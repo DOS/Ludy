@@ -104,6 +104,18 @@ export interface ProjectViewSelectDetail {
   view: string;
 }
 
+const pendingProjectViews = new Map<string, string>();
+
+export function setPendingProjectView(projectId: string, view: string): void {
+  pendingProjectViews.set(projectId, view);
+}
+
+export function consumePendingProjectView(projectId: string): string | undefined {
+  const view = pendingProjectViews.get(projectId);
+  if (view !== undefined) pendingProjectViews.delete(projectId);
+  return view;
+}
+
 export function notifyProjectViewSelect(projectId: string, view: string): void {
   if (typeof window === 'undefined') return;
   window.dispatchEvent(

@@ -122,8 +122,6 @@ export const en = {
     org: 'Organization',
     allClients: 'All companies',
     addOrg: 'Add organization',
-    toggleProjectsList: 'Expand or collapse projects list',
-    toggleProjectSections: 'Expand or collapse sections for {name}',
     projectTabs: {
       workItems: 'Work items',
       triage: 'Triage',
@@ -133,6 +131,8 @@ export const en = {
       portal: 'Client Portal',
     },
     projectNavCustomize: {
+      toggleProjectsList: 'Expand or collapse projects list',
+      toggleProjectSections: 'Expand or collapse sections for {name}',
       trigger: 'Customize navigation',
       title: 'Customize project navigation',
       description: 'Choose how project sections appear across your workspace. Changes apply live immediately.',
