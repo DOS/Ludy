@@ -27,6 +27,8 @@ import { WAKE_CURRENCIES } from './mcp-wake-body.ts';
 const ENGAGE_SCOPE = 'ludy.engage.write';
 const SOCIAL_SCOPE = 'ludy.social.draft';
 const ADS_SCOPE = 'ludy.ads.draft';
+const SUPPRESSED_PARTIES_CHUNK_MAX = 500;
+const WAKE_ENGAGE_SYSTEM = { type: 'system' as const, component: 'mcp-wake-engage' };
 
 // The key of an item: the type's name (dots as underscores), the id the item is about and the day of its window. Nothing a person typed.
 export const wakeKey = (type: string, id: string, day: string): string => `${type.replaceAll('.', '_')}:${id}:${day}`;
@@ -206,9 +208,38 @@ export function engageWakeFeed(runtime: Runtime): LineWakeFeed {
           (p) =>
             p.quoteSteps.length >= ENGAGE_WAKE_ROWS_MAX ||
             p.bookingsTomorrow.length >= ENGAGE_WAKE_ROWS_MAX ||
-            p.quietCustomers.length >= ENGAGE_WAKE_ROWS_MAX,
+            (inboxOn && p.quietCustomers.length >= ENGAGE_WAKE_ROWS_MAX),
         );
-        if (crm) out.push(...crmItems(crm, { includeQuietCustomers: inboxOn }));
+        if (crm) {
+          // `ludy_kernel.mail_suppression` carries `mcp_sealed_closed` (hidden from `mcp_company`), so filter quiet
+          // customers through the SYSTEM-only `kernel.mail.suppressed_parties` read outside `mcp_company`. Fail-closed
+          // on error so Dy is never woken for an opted-out customer (#6831).
+          let includeQuiet = inboxOn;
+          let filteredCrm = crm;
+          if (includeQuiet && crm.quietCustomers.length > 0) {
+            const uniquePartyIds = [...new Set(crm.quietCustomers.map((q) => q.partyId))];
+            const suppressed = new Set<string>();
+            try {
+              for (let i = 0; i < uniquePartyIds.length; i += SUPPRESSED_PARTIES_CHUNK_MAX) {
+                const chunk = uniquePartyIds.slice(i, i + SUPPRESSED_PARTIES_CHUNK_MAX);
+                const res = await runtime.query<{ suppressedPartyIds: string[] }>(
+                  'kernel.mail.suppressed_parties',
+                  { partyIds: chunk },
+                  { actor: WAKE_ENGAGE_SYSTEM, orgId: grant.orgId },
+                );
+                for (const id of res.suppressedPartyIds) suppressed.add(id);
+              }
+              filteredCrm = {
+                ...crm,
+                quietCustomers: crm.quietCustomers.filter((q) => !suppressed.has(q.partyId)),
+              };
+            } catch {
+              console.warn(`[mcp-wake-engage] kernel.mail.suppressed_parties failed for ${grant.grantId.slice(0, 8)}: skipping quiet customers`);
+              includeQuiet = false;
+            }
+          }
+          out.push(...crmItems(filteredCrm, { includeQuietCustomers: includeQuiet }));
+        }
       }
       // Email: the sent campaigns of the week and the guard's state, from the read the Email tools use (an owner's or an admin's company grant; with the Email module off the read is not there and nothing is sent).
       if (engage && !plan.appsOff.includes('email')) {

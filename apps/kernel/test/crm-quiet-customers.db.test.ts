@@ -294,13 +294,18 @@ suite('quiet past customer check-in rule (#6831)', () => {
     const uiListB = await rt.query<QuietCustomersList>('crm.quiet_customers.list', {}, { actor: asUser(b.owner), orgId: b.orgId });
     expect(uiListB.items.map((x) => x.partyId)).toEqual([pB]);
 
-    // MCP wake facts (`crm.wake.facts`)
+    // MCP wake facts (`crm.wake.facts`) runs inside `mcp_company` where `mcp_sealed_closed` hides `mail_suppression`,
+    // so `pSuppressed` appears in the raw MCP read (while `pUnsub` is still excluded by `unsubscribedEmailPartyIds`).
     const grantId = await a.grant();
     const facts = await worker.query<EngageWakeCrm>('crm.wake.facts', {}, { actor: a.grantActor(grantId), orgId: a.orgId });
-    expect(facts.quietCustomers).toHaveLength(2);
-    expect(facts.quietCustomers.map((q) => q.partyId)).toEqual([pTg, pEmail]);
+    expect(facts.quietCustomers.map((q) => q.partyId)).toEqual([pTg, pEmail, pSuppressed]);
 
-    // Wake sweep deduplication: wakes once per window per customer, second sweep adds zero new deliveries
+    // `kernel.mail.suppressed_parties` is SYSTEM-only: refuses browser users and MCP grants (403).
+    await expect(rt.query('kernel.mail.suppressed_parties', { partyIds: [pSuppressed] }, { actor: asUser(a.owner), orgId: a.orgId })).rejects.toMatchObject({ status: 403 });
+    await expect(worker.query('kernel.mail.suppressed_parties', { partyIds: [pSuppressed] }, { actor: a.grantActor(grantId), orgId: a.orgId })).rejects.toMatchObject({ status: 403 });
+
+    // Wake sweep (`engageWakeFeed` + `runWakeSweep`) filters `pSuppressed` outside `mcp_company` via
+    // `kernel.mail.suppressed_parties` (SYSTEM), so ONLY `[pEmail, pTg]` wake Dy, once per quiet window.
     const feeds = [engageWakeFeed(worker)];
     await runWakeSweep({ runtime: worker, workerDb, send: async () => undefined, evaluate: async () => ({ items: [], complete: [] }), feeds });
     const firstDeliveries = await rows<{ type: string; body: { data: Record<string, string> } }>(

@@ -1016,5 +1016,83 @@ export const queueRoadmapShippedMail = defineCommand({
   },
 });
 
+// SYSTEM-only internal read used by the Engage wake sweep outside `mcp_company` (`mcp_sealed_closed` hides
+// `ludy_kernel.mail_suppression` from MCP contexts): returns only canonical party IDs that are opted out via
+// `ludy_kernel.mail_suppression` (`all`/`marketing`) or `ludy_email.subscription` (`unsubscribed`), never hashes,
+// addresses or raw rows (#6831).
+export const mailSuppressedParties = defineQuery({
+  name: 'kernel.mail.suppressed_parties',
+  input: z.strictObject({ partyIds: z.array(zId).max(500) }),
+  access: 'system',
+  handler: async (ctx, input): Promise<{ suppressedPartyIds: string[] }> => {
+    if (ctx.actor.type !== 'system') {
+      throw new DomainError('FORBIDDEN', 403, 'Chỉ tiến trình hệ thống mới dùng được truy vấn này');
+    }
+    const unique = [...new Set(input.partyIds)];
+    if (unique.length === 0) return { suppressedPartyIds: [] };
+    const { rows } = await sql<{ canonical_party_id: string }>`
+      WITH party_members AS (
+        SELECT
+          u.canonical_party_id,
+          p.id AS member_party_id,
+          p.email AS member_email
+        FROM pg_catalog.unnest(${unique}::uuid[]) AS u(canonical_party_id)
+        JOIN ludy_kernel.party p
+          ON p.org_id = ${ctx.orgId}::uuid
+         AND p.erased_at IS NULL
+         AND (COALESCE(p.duplicate_of, p.id) = u.canonical_party_id OR p.company_id = u.canonical_party_id)
+      )
+      SELECT DISTINCT canonical_party_id
+      FROM (
+        SELECT pm.canonical_party_id
+        FROM party_members pm
+        JOIN ludy_kernel.mail_suppression ms
+          ON ms.org_id = ${ctx.orgId}::uuid
+         AND ms.lifted_at IS NULL
+         AND ms.scope IN ('all', 'marketing')
+         AND pm.member_email IS NOT NULL
+         AND pg_catalog.btrim(pm.member_email) <> ''
+         AND ms.to_hash = ludy_kernel.mail_address_hash(pm.member_email)
+        UNION
+        SELECT pm.canonical_party_id
+        FROM party_members pm
+        JOIN ludy_kernel.contact_point cp
+          ON cp.org_id = ${ctx.orgId}::uuid
+         AND cp.party_id = pm.member_party_id
+         AND cp.kind = 'email'
+         AND cp.erased_at IS NULL
+         AND cp.value_norm IS NOT NULL
+         AND pg_catalog.btrim(cp.value_norm) <> ''
+        JOIN ludy_kernel.mail_suppression ms
+          ON ms.org_id = ${ctx.orgId}::uuid
+         AND ms.lifted_at IS NULL
+         AND ms.scope IN ('all', 'marketing')
+         AND ms.to_hash = ludy_kernel.mail_address_hash(cp.value_norm)
+        UNION
+        SELECT pm.canonical_party_id
+        FROM party_members pm
+        JOIN ludy_kernel.conversation c
+          ON c.org_id = ${ctx.orgId}::uuid
+         AND c.party_id = pm.member_party_id
+        INNER JOIN ludy_kernel.conversation_identity ci
+          ON ci.org_id = ${ctx.orgId}::uuid
+         AND ci.id = c.identity_id
+         AND ci.erased_at IS NULL
+         AND ci.provider = 'email'
+         AND ci.external_user_id IS NOT NULL
+         AND pg_catalog.btrim(ci.external_user_id) <> ''
+        JOIN ludy_kernel.mail_suppression ms
+          ON ms.org_id = ${ctx.orgId}::uuid
+         AND ms.lifted_at IS NULL
+         AND ms.scope IN ('all', 'marketing')
+         AND ms.to_hash = ludy_kernel.mail_address_hash(ci.external_user_id)
+      ) suppressed`.execute(ctx.trx);
+    const suppressed = new Set(rows.map((r) => r.canonical_party_id));
+    const unsubscribed = await unsubscribedEmailPartyIds(ctx, unique);
+    for (const id of unsubscribed) suppressed.add(id);
+    return { suppressedPartyIds: [...suppressed] };
+  },
+});
+
 export const mailCommands = [recordDirectMail, addMailSuppression, liftMailSuppression, recordMailEvent, beginQueuedMail, recordQueuedMail, queueRoadmapShippedMail];
-export const mailQueries = [directMailGet];
+export const mailQueries = [directMailGet, mailSuppressedParties];

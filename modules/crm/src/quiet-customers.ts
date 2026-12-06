@@ -28,6 +28,7 @@ import { DomainError, defineQuery, type QueryContext } from '@ludy/kernel-runtim
 // and never reports a false-positive 60-day quiet customer due to hidden channels.
 const MANAGERS: readonly MemberRole[] = ['owner', 'admin'];
 const DAY_MS = 86_400_000;
+const QUIET_BATCH_MAX = 5;
 
 export interface QuietCustomerRow {
   partyId: string;
@@ -64,8 +65,12 @@ export async function queryQuietCustomers(
   const cutoff = new Date(now.getTime() - QUIET_CUSTOMER_DAYS * DAY_MS);
   const limit = Math.min(Math.max(1, opts.limit ?? ENGAGE_WAKE_ROWS_MAX), ENGAGE_WAKE_ROWS_MAX);
   const offset = Math.max(0, opts.offset ?? 0);
+  const batchSize = Math.max(limit, ENGAGE_WAKE_ROWS_MAX);
+  const collected: QuietCustomerRow[] = [];
 
-  const { rows } = await sql<RawQuietRow>`
+  for (let batch = 0; batch < QUIET_BATCH_MAX && collected.length < limit; batch += 1) {
+    const batchOffset = offset + batch * batchSize;
+    const { rows } = await sql<RawQuietRow>`
     WITH won_deals AS (
       SELECT DISTINCT ON (kp.id)
         kp.id AS party_id,
@@ -244,20 +249,19 @@ export async function queryQuietCustomers(
     FROM unsuppressed_quiet uq
     JOIN eligible_thread et ON et.party_id = uq.party_id
     ORDER BY uq.last_contact_at DESC, uq.party_id ASC
-    LIMIT ${limit} OFFSET ${offset}`.execute(ctx.trx);
+    LIMIT ${batchSize} OFFSET ${batchOffset}`.execute(ctx.trx);
 
-  const unsubscribed = await unsubscribedEmailPartyIds(
-    ctx,
-    rows.map((r) => r.party_id),
-  );
-
-  return rows
-    .filter((r) => !unsubscribed.has(r.party_id))
-    .map((r) => {
+    if (rows.length === 0) break;
+    const unsubscribed = await unsubscribedEmailPartyIds(
+      ctx,
+      rows.map((r) => r.party_id),
+    );
+    for (const r of rows) {
+      if (unsubscribed.has(r.party_id)) continue;
       const wonAt = r.won_at instanceof Date ? r.won_at : new Date(r.won_at);
       const lastContactAt = r.last_contact_at instanceof Date ? r.last_contact_at : new Date(r.last_contact_at);
       const daysQuiet = Math.max(QUIET_CUSTOMER_DAYS, Math.floor((now.getTime() - lastContactAt.getTime()) / DAY_MS));
-      return {
+      collected.push({
         partyId: r.party_id,
         partyName: r.party_name,
         dealId: r.deal_id,
@@ -269,8 +273,13 @@ export async function queryQuietCustomers(
         channel: r.channel,
         lastContactOn: vietnamDayOf(lastContactAt),
         daysQuiet,
-      };
-    });
+      });
+      if (collected.length >= limit) break;
+    }
+    if (rows.length < batchSize) break;
+  }
+
+  return collected.slice(0, limit);
 }
 
 // Browser query for owners and admins on the CRM Deals -> Next Steps screen (#6831): works with AI off.
