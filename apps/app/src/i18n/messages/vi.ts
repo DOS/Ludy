@@ -26324,6 +26324,17 @@ export const vi = {
         },
         renewal_preview: 'Xem trước lịch sử hợp đồng xác định thời hạn theo Điều 20 BLLĐ 2019 và điều khoản đề xuất',
       },
+      declaration: {
+        c12: {
+          ai_audit: 'Ghi nhận một lần Ly tóm tắt đối chiếu BHXH C12 (chỉ lưu kỳ và trạng thái AI, không lưu dữ liệu cá nhân)',
+          ai_source: 'Đọc số liệu tổng hợp và danh sách ẩn danh E1..En để Ly tóm tắt đối chiếu BHXH C12',
+          archive: 'Lưu trữ bản đối chiếu thông báo BHXH C12 đã lưu',
+          confirm: 'Xác nhận hoàn tất đối chiếu thông báo BHXH C12 tháng',
+          list: 'Xem danh sách các bản đối chiếu BHXH C12 theo pháp nhân',
+          preview: 'Xem trước kết quả đối chiếu thông báo BHXH C12 với bảng lương Ludy (không ghi dữ liệu)',
+          save: 'Lưu bản đối chiếu BHXH C12 tháng theo mã băm tệp SHA-256 (chống trùng lặp)',
+        },
+      },
       today: 'Xem các cảnh báo nhân sự và đơn xin nghỉ phép cần bạn xử lý hôm nay',
       department: {
         add: 'Thêm phòng ban mới cho pháp nhân',
@@ -26734,15 +26745,6 @@ export const vi = {
           access: 'Kiểm tra quyền chủ tổ chức hoặc quản trị viên trước khi gọi đồng nghiệp bảng lương',
         },
         declaration: {
-          c12: {
-            ai_audit: 'Ghi nhận một lần Ly tóm tắt đối chiếu BHXH C12 (chỉ lưu kỳ và trạng thái AI, không lưu dữ liệu cá nhân)',
-            ai_source: 'Đọc số liệu tổng hợp và danh sách ẩn danh E1..En để Ly tóm tắt đối chiếu BHXH C12',
-            archive: 'Lưu trữ bản đối chiếu thông báo BHXH C12 đã lưu',
-            confirm: 'Xác nhận hoàn tất đối chiếu thông báo BHXH C12 tháng',
-            list: 'Xem danh sách các bản đối chiếu BHXH C12 theo pháp nhân',
-            preview: 'Xem trước kết quả đối chiếu thông báo BHXH C12 với bảng lương Ludy (không ghi dữ liệu)',
-            save: 'Lưu bản đối chiếu BHXH C12 tháng theo mã băm tệp SHA-256 (chống trùng lặp)',
-          },
           export: 'Ghi nhận một lần tải bảng kê khai báo (chỉ số lượng, không có tên hay số tiền)',
           get: 'Xem bảng kê để khai báo (D02-LT, 05/KK-TNCN, 05/QTT-TNCN, dữ liệu chứng từ 03/TNCN, Sổ quản lý lao động, Báo cáo 01/PLI), kể cả số định danh, mã số thuế và số sổ BHXH',
         },

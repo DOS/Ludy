@@ -26320,6 +26320,17 @@ export const en = {
         },
         renewal_preview: 'Preview Labor Code 2019 Art. 20 consecutive fixed-term history and suggested renewal terms',
       },
+      declaration: {
+        c12: {
+          ai_audit: 'Record an AI summary run for BHXH C12 reconciliation (counts and period only, no PII)',
+          ai_source: 'Read pseudonymized counts, totals, and E1..En rows for BHXH C12 AI summary',
+          archive: 'Archive a saved BHXH C12 reconciliation record',
+          confirm: 'Confirm a monthly BHXH C12 reconciliation record',
+          list: 'List saved monthly BHXH C12 reconciliation records for a legal entity',
+          preview: 'Preview a monthly BHXH C12 reconciliation against Ludy payroll without writing data',
+          save: 'Save a monthly BHXH C12 reconciliation snapshot idempotently by file SHA-256',
+        },
+      },
       today: 'List HR compliance alerts and leave approvals needing your attention today',
       department: {
         add: 'Add a new department for a legal entity',
@@ -26730,15 +26741,6 @@ export const en = {
           access: 'Check owner or admin access before calling the payroll coworker',
         },
         declaration: {
-          c12: {
-            ai_audit: 'Record an AI summary run for BHXH C12 reconciliation (counts and period only, no PII)',
-            ai_source: 'Read pseudonymized counts, totals, and E1..En rows for BHXH C12 AI summary',
-            archive: 'Archive a saved BHXH C12 reconciliation record',
-            confirm: 'Confirm a monthly BHXH C12 reconciliation record',
-            list: 'List saved monthly BHXH C12 reconciliation records for a legal entity',
-            preview: 'Preview a monthly BHXH C12 reconciliation against Ludy payroll without writing data',
-            save: 'Save a monthly BHXH C12 reconciliation snapshot idempotently by file SHA-256',
-          },
           export: 'Record a download of a declaration list (counts only, no name or amount)',
           get: 'Open a list to declare from (D02-LT, 05/KK-TNCN, 05/QTT-TNCN, data of the 03/TNCN certificate, labor register, 01/PLI report), with identity numbers, tax codes and insurance numbers',
         },

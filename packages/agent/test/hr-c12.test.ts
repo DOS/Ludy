@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Unit tests for HR Stage 13B Ly BHXH C12 reconciliation summary (`hr.c12_reconcile_summary`, #6741).
 import { describe, expect, it, vi } from 'vitest';
+import { metered } from '../src/meter.ts';
 import {
   AI_FEATURES,
   AiBudgetExhaustedError,
@@ -193,13 +194,13 @@ describe('hr.c12_reconcile_summary (#6741 Stage 13B)', () => {
         expect(prompt).toContain('E3: status=missing_on_ludy');
         expect(prompt).not.toContain('Nguyễn Văn An');
         expect(prompt).not.toContain('7912345670');
-        return {
+        return metered('hr.c12_reconcile_summary', async () => ({
           output: {
             summary:
               'Kỳ 2026-11 có 3 dòng C12 với 1 khớp, 1 lệch mức đóng (E2 chênh 5.000.000 đ) và 1 thiếu trên Ludy (E3). Nhân sự/kế toán cần rà soát trước khi xác nhận.',
           },
           usage: { inputTokens: 120, outputTokens: 45 },
-        };
+        }));
       },
     });
 
