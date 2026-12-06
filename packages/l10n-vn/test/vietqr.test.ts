@@ -2,7 +2,8 @@
 // The VietQR payload builder (#6709): the checksum against the published check values, the payload field by field against a hand-assembled string whose checksum was computed by an independent CRC-16/CCITT-FALSE
 // (Python's binascii.crc_hqx with the initial value 0xFFFF), and every refusal that must leave a mail without a code.
 import { describe, expect, it } from 'vitest';
-import { VN_BANKS, buildVietQrPayload, crc16Ccitt, vietQrForBank } from '../src/index.ts';
+import { readFileSync } from 'node:fs';
+import { VN_BANKS, VN_BANK_BINS, VN_BANK_BINS_SOURCE, buildVietQrPayload, crc16Ccitt, vietQrBinOf, vietQrForBank } from '../src/index.ts';
 
 // A BIN made up for the tests; no real bank's code is written anywhere in this repository.
 const TEST_BIN = '970001';
@@ -60,10 +61,15 @@ describe('buildVietQrPayload', () => {
 describe('vietQrForBank', () => {
   const rest = { accountNumber: '0123456789', amount: '1500000', memo: 'LNABCD2345' };
 
-  it('gives no code for any bank of the list while none has a verified BIN, and none for a code outside the list', () => {
-    expect(VN_BANKS.some((bank) => bank.napasBin !== undefined)).toBe(false);
-    for (const bank of VN_BANKS) expect(vietQrForBank(bank.code, rest), bank.code).toBeNull();
+  it('gives a code for a bank with a sourced BIN, naming that BIN, and none for a bank without one or for a code outside the list', () => {
+    const payload = vietQrForBank('VCB', rest);
+    expect(payload).toBe(buildVietQrPayload({ bin: '970436', ...rest }));
+    expect(payload).toContain('0006970436');
+    expect(vietQrForBank(' vcb ', rest)).toBe(payload);
+    // Without a verified BIN: the conflict, the secondary-source-only banks, the obsolete row and the banks the VietQR list marks not transfer-supported.
+    for (const code of ['CIMB', 'VBSP', 'CAKE', 'UBANK', 'TIMO', 'HSBC', 'ANZVL', 'DAB', 'GPB', 'HLBVN', 'PBVN', 'SCVN', 'UOB', 'VRB']) expect(vietQrForBank(code, rest), code).toBeNull();
     expect(vietQrForBank('NOSUCHBANK', rest)).toBeNull();
+    expect(vietQrForBank('__proto__', rest)).toBeNull();
     expect(vietQrForBank('', rest)).toBeNull();
   });
 
@@ -75,5 +81,43 @@ describe('vietQrForBank', () => {
     expect(vietQrForBank(' testbank ', rest, own)).toBe(expected);
     expect(vietQrForBank('NOBIN', rest, own)).toBeNull();
     expect(vietQrForBank('OTHER', rest, own)).toBeNull();
+  });
+});
+
+describe('VN_BANK_BINS (the sourced BINs, 2026-12-06)', () => {
+  const banks = new Set(VN_BANKS.map((bank) => bank.code));
+
+  it('holds 6-digit BINs, each once, for banks of the list only', () => {
+    const entries = Object.entries(VN_BANK_BINS);
+    expect(entries).toHaveLength(36);
+    for (const [code, bin] of entries) {
+      expect(bin, code).toMatch(/^\d{6}$/);
+      expect(banks.has(code), `${code} is a bank of the list`).toBe(true);
+      expect(vietQrBinOf(code)).toBe(bin);
+    }
+    expect(new Set(entries.map(([, bin]) => bin)).size).toBe(entries.length);
+    expect(vietQrBinOf('NOSUCHBANK')).toBeUndefined();
+    expect(vietQrBinOf('constructor')).toBeUndefined();
+  });
+
+  it('leaves VnBank.napasBin unset, so the e-sign deposit QR (which reads it) stays off until the Sign line reviews it', () => {
+    expect(VN_BANKS.some((bank) => bank.napasBin !== undefined)).toBe(false);
+  });
+
+  it('says where the BINs come from', () => {
+    expect(VN_BANK_BINS_SOURCE.status).toBe('first-party SBV card BIN list, cross-checked');
+    expect(VN_BANK_BINS_SOURCE.readOn).toBe('2026-12-06');
+    expect(VN_BANK_BINS_SOURCE.source).toContain('sbv.gov.vn');
+  });
+
+  it('matches the research note row for row: a BIN changes in both places or not at all', () => {
+    const note = readFileSync(new URL('../../../docs/research/vietqr-bin-2026-12-06.md', import.meta.url), 'utf8');
+    const rule = note.slice(note.indexOf('## Rule'), note.indexOf('## Left without a BIN'));
+    const noted = new Map<string, string>();
+    for (const line of rule.split('\n')) {
+      const cells = line.split('|').map((cell) => cell.trim());
+      if (/^[A-Z0-9]{2,12}$/.test(cells[1] ?? '') && /^\d{6}$/.test(cells[3] ?? '')) noted.set(cells[1]!, cells[3]!);
+    }
+    expect(Object.fromEntries(noted)).toEqual({ ...VN_BANK_BINS });
   });
 });

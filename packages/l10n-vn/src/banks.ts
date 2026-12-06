@@ -3,8 +3,9 @@
 // Vietnamese name. The bank bulk-salary file writes the name from this list, or the header text of a saved template.
 //
 // STATUS: commentary. This list was written by hand from public knowledge on 2026-11-08 and is NOT checked against a first-party list (NAPAS or the State Bank of Vietnam): the session that wrote it
-// could not reach napas.com.vn (blocked network). It carries no NAPAS BIN on purpose: a code is never written from memory, because a wrong one sends a payment to the wrong bank; the BINs are
-// added when a sourced list is in hand. THE ACCOUNTANT CHECKS IT, in the same pass as the payroll rows (#2535); until then nothing here is a conclusion about which banks exist or how they are named.
+// could not reach napas.com.vn (blocked network). The bank rows carry no NAPAS BIN on purpose: a code is never written from memory, because a wrong one sends a payment to the wrong bank. The BINs of the
+// payment reminder QR are a separate, sourced map (`VN_BANK_BINS` below, 2026-12-06, from the State Bank of Vietnam list cross-checked with the VietQR list); `VnBank.napasBin` stays unset. THE ACCOUNTANT CHECKS
+// THE LIST, in the same pass as the payroll rows (#2535); until then nothing here is a conclusion about which banks exist or how they are named.
 // A bank missing from the list is added here (a data change), never typed free into a person's record.
 
 /** A bank of the list. `code` is the stored key: 2 to 12 capital letters or digits, never changed once records hold it. */
@@ -14,7 +15,10 @@ export interface VnBank {
   shortName: string;
   /** The full name in Vietnamese. */
   name: string;
-  /** Verified 6-digit NAPAS BIN for offline EMVCo VietQR payload generation (populated via #2535). */
+  /**
+   * Verified 6-digit NAPAS BIN, read by the Sign line's deposit QR (modules/sign). Deliberately left unset for every bank: the sourced BINs live in `VN_BANK_BINS` below and only the payment
+   * reminder reads them, so no QR goes live in the e-sign flow without that line's own review (#6709 slice 2, Accounting PO decision 2026-12-06).
+   */
   readonly napasBin?: string;
 }
 
@@ -25,6 +29,75 @@ export const VN_BANKS_SOURCE = {
   firstParty: false,
   checkedBy: 'the accountant, with the payroll rows (#2535)',
 } as const;
+
+/**
+ * Where the BINs of `VN_BANK_BINS` come from and how far to trust them. First party for the numbers, but they are card-issuer BINs: no reachable first-party page states they equal the VietQR field 38/01 BNB ID.
+ * The full table, the caveat and the exclusions are in docs/research/vietqr-bin-2026-12-06.md.
+ */
+export const VN_BANK_BINS_SOURCE = {
+  status: 'first-party SBV card BIN list, cross-checked',
+  source: 'State Bank of Vietnam, List of Bank Identification Numbers by December 31, 2023 (Document 1589/NHNN-TT of 05/03/2024), https://sbv.gov.vn/vi/w/bank-identification-numbers',
+  crossCheck: 'https://api.vietqr.io/v2/banks (secondary): same BIN and transferSupported = 1',
+  readOn: '2026-12-06',
+  rule: 'a BIN is listed only where the SBV list and the VietQR list agree on it and the VietQR list marks the bank transfer-supported',
+  researchNote: 'docs/research/vietqr-bin-2026-12-06.md',
+} as const;
+
+/**
+ * The verified NAPAS BIN of a bank, by its code in `VN_BANKS`, for the VietQR code of the payment reminder mail (#6709). A bank that is not here gets no QR (the mail still prints the account and the transfer note).
+ * A BIN is never written from memory, and a wrong one sends a transfer to the wrong bank: drop a row, never guess one.
+ *
+ * Banks WITHOUT a BIN, and why (docs/research/vietqr-bin-2026-12-06.md):
+ * - CIMB: conflict between the sources (SBV 970459, VietQR list 422589).
+ * - VBSP, CAKE, TIMO, HSBC: only the VietQR list names them, not the SBV list. UBANK: in neither.
+ * - ANZVL: in no source, so the row may be obsolete.
+ * - DAB (Vikki, 970406), GPB (970408), HLBVN (970442), PBVN (970439), SCVN (970410), UOB (970458), VRB (970421): both sources agree on the BIN, but the VietQR list marks them not transfer-supported.
+ *
+ * Follow-up: unify this map with `VnBank.napasBin` (which the Sign line's deposit QR reads) after a Sign-owner and security review; until then the e-sign flow is unchanged.
+ */
+export const VN_BANK_BINS: Readonly<Record<string, string>> = {
+  AGRIBANK: '970405',
+  BIDV: '970418',
+  VCB: '970436',
+  CTG: '970415',
+  COOPBANK: '970446',
+  ABB: '970425',
+  ACB: '970416',
+  BAB: '970409',
+  BVB: '970438',
+  CBB: '970444',
+  EIB: '970431',
+  HDB: '970437',
+  KLB: '970452',
+  LPB: '970449',
+  MBB: '970422',
+  MSB: '970426',
+  NAB: '970428',
+  NCB: '970419',
+  OCB: '970448',
+  OJB: '970414',
+  PGB: '970430',
+  PVCB: '970412',
+  SCB: '970429',
+  SGB: '970400',
+  SHB: '970443',
+  SSB: '970440',
+  STB: '970403',
+  TCB: '970407',
+  TPB: '970423',
+  VAB: '970427',
+  VCCB: '970454',
+  VIB: '970441',
+  VPB: '970432',
+  IVB: '970434',
+  SHBVN: '970424',
+  WOO: '970457',
+};
+
+const BIN_BY_CODE: ReadonlyMap<string, string> = new Map(Object.entries(VN_BANK_BINS));
+
+/** The verified BIN of a bank of the list by its code, or undefined for a bank without one (and for a code that is not a bank of the list). */
+export const vietQrBinOf = (code: string): string | undefined => BIN_BY_CODE.get(code);
 
 export const VN_BANK_CODE_PATTERN = /^[A-Z0-9]{2,12}$/;
 
