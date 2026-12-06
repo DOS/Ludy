@@ -51,7 +51,7 @@ export const zReceivableReview = z.strictObject({
   asOf: zLocalDate,
   legalEntityId: zId,
   bands: z.array(zReceivableReviewBand),
-  // Past due, by amount, largest first, at most RECEIVABLE_REVIEW_ROWS_MAX.
+  // Past due, by amount, largest first: at most `rows` of the input, else RECEIVABLE_REVIEW_ROWS_MAX.
   invoices: z.array(zReceivableReviewInvoice),
   overdueTotal: zMoney,
   referenceTotal: zMoney,

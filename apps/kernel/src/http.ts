@@ -7198,7 +7198,7 @@ export function createHttpApp(deps: HttpDeps) {
         const orgSlug = readOrgHeader(c);
         const orgId = await resolveOrg(runtime, user, orgSlug);
         const review = await runtime.query<ReceivableReview>('finance.receivable.review', { ...entityQuery(c), rows: CASH_FORECAST_DOCUMENTS_MAX }, { actor: actorOf(user), orgId });
-        if (review.truncated) throw new DomainError('EXPORT_TOO_LARGE', 422, 'Quá nhiều hóa đơn để xuất một lần; hãy chọn một pháp nhân');
+        if (review.truncated) throw new DomainError('EXPORT_TOO_LARGE', 422, 'Quá nhiều hóa đơn hoặc khách hàng còn nợ để xuất một lần; hãy chọn một pháp nhân hoặc liên hệ kế toán');
         const bytes = await buildReceivableReviewWorkbook(review, orgSlug ?? '', config.BRAND_NAME);
         // The export's audit row (the number of invoices listed, the entity read). No row, no download.
         await runtime.execute('finance.receivable.export', { invoices: review.invoices.length, legalEntityId: review.legalEntityId }, { actor: actorOf(user), orgId });
