@@ -2,7 +2,7 @@
 // The year-end CIT entry (#6710, slice 2), as pure functions: its stable key, its description, the expense account of the books, the amount and the exact shape of the voucher. The entry is an ordinary general journal
 // voucher a person approves (finance.journal_voucher.record), so it has no command of its own and nothing in the voucher's tables names it; like the month-end fee accrual (marketplace-fee-accrual-guard.ts) its STABLE KEY
 // is a tag in the voucher's description, `[cit:<year>]`, read back from journal_entry.description and kernel.proposal.payload. The voucher is Dr the CIT expense account (821 under Circular 133, which has no 8211;
-// 8211 under Circular 99, whose chart has 8211 with 82111 and 82112 below it) / Cr 3334, dated 31 December of the year, for the year's estimated CIT less the credits already on 3334 in that year. Amounts are decimal
+// 82111 under Circular 99, whose chart has 8211 with 82111, the CIT-law tax, and 82112, the global minimum tax, below it) / Cr 3334, dated 31 December of the year, for the year's estimated CIT less the credits already on 3334 in that year. Amounts are decimal
 // strings through decimal.js; the amount is rounded to the dong, half up.
 import { Decimal, money, toMoney, type Money } from '@ludy/l10n-vn';
 
@@ -21,8 +21,27 @@ export function parseCitKey(description: string): number | null {
 // "Chi phí thuế TNDN năm 2026, ước tính [cit:2026]": the proposal's title is made from this text, so it says what it is for the approver.
 export const citDescription = (year: number): string => `Chi phí thuế TNDN năm ${year}, ước tính ${citKey(year)}`;
 
-// The CIT expense account of the books the year is kept under: 8211 under Circular 99, 821 otherwise (Circular 133's chart has no 8211).
-export const citExpenseAccount = (regime: string): '821' | '8211' => (regime === 'tt99' ? '8211' : '821');
+// The tag of a true-up of a PRIOR year's CIT: a general journal voucher whose description carries `[cit-prior:<year>]` (the year of the tax it settles, for example the difference found when the return is filed). The estimate
+// leaves such an entry out of what the current year has accrued on 3334, so a true-up does not lower the current year's entry. Only a tag that names an EARLIER year than the estimate's counts: a tag naming the year being
+// estimated or a later one is ignored, so the credit stays an accrual of that year and is not booked twice.
+// A PostgreSQL POSIX pattern (substring(text, pattern) returns the group: the year), written with bracket expressions instead of backslashes so no escaping can be misread.
+export const CIT_PRIOR_PATTERN = '[[]cit-prior:([0-9]{4})[]]';
+const PRIOR = /\[cit-prior:(\d{4})\]/;
+
+// The year a description's prior-year tag names, or null for a description with none.
+export function parseCitPriorYear(description: string): number | null {
+  const m = PRIOR.exec(description);
+  return m ? Number(m[1]) : null;
+}
+
+// Whether a description marks a true-up of a year before `year`.
+export const isPriorYearTrueUp = (description: string, year: number): boolean => {
+  const tagged = parseCitPriorYear(description);
+  return tagged !== null && tagged < year;
+};
+
+// The CIT expense account of the books the year is kept under: 82111 (the CIT-law tax, below 8211) under Circular 99, whose chart has 8211 with 82111 and 82112 below it; 821 otherwise (Circular 133's chart has no 8211).
+export const citExpenseAccount = (regime: string): '821' | '82111' => (regime === 'tt99' ? '82111' : '821');
 
 // What the entry books: the year's estimate less the credits already on 3334 in the year (of entries that still stand), to the dong, half up; 0 when that is not above 0.
 export function citAmount(estimateYtd: string, bookedCredit: string): Money {
