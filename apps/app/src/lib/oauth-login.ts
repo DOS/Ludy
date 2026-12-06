@@ -177,7 +177,10 @@ export function shouldAutoRedirectOauthLogin(opts: {
     opts.hasOauth &&
     !opts.hasCallback &&
     !hasOauthSignedOutHold(opts.storage) &&
-    !hasRecentOauthLoginAttempt({ storage: opts.storage, now: opts.now })
+    !hasRecentOauthLoginAttempt({
+      ...(opts.storage !== undefined ? { storage: opts.storage } : {}),
+      ...(opts.now !== undefined ? { now: opts.now } : {}),
+    })
   );
 }
 // What a code may look like on the way back: a one-time token, never more than this and never anything but these characters.
