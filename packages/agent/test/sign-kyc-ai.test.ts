@@ -414,4 +414,64 @@ describe('SignAiReader.checkKycAttachment meter & zero-tools enforcement (#4443)
     expect(serialized).not.toContain('001090012345');
     expect(serialized).toContain('********2345');
   });
+
+  it('masks grouped CCCD numbers with spaces/dashes while preserving expectedTaxCode and ISO dates (#6955)', async () => {
+    const reader = new SignAiReader(CONFIG);
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () =>
+        new Response(
+          JSON.stringify(
+            completion({
+              suggestedStatus: 'matched',
+              summaryNote: 'CCCD 0010 9001 2345 cap ngay 2026-12-06, MST doanh nghiep 0100000000.',
+              documentKind: 'cccd',
+              extractedSignerName: 'NGUYEN VAN A',
+              maskedIdNumber: '001-090-012-345',
+              findings: [
+                {
+                  category: 'national_id',
+                  assessment: 'match',
+                  extractedValue: '001-090-012-345',
+                  expectedValue: null,
+                  pageNumber: 1,
+                  quoteExcerpt: 'So CCCD: 001-090-012-345 ngay 2026-12-06 MST 0100000000',
+                  explanation: 'Khop so CCCD 0010 9001 2345 va MST 0100000000.',
+                },
+              ],
+            }),
+          ),
+          { status: 200, headers: { 'content-type': 'application/json' } },
+        ),
+      ),
+    );
+
+    const meter: AiMeter = { admit: async () => {}, record: async () => {} };
+    const jpegBytes = new Uint8Array([0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10]);
+    const res = await withAiScope({ orgId: 'org-kyc-grouped', meter }, () =>
+      reader.checkKycAttachment({
+        envelopeTitle: 'Hop dong dich vu',
+        fieldLabel: 'Anh CCCD',
+        signerName: 'Nguyễn Văn A',
+        signerRoleLabel: 'Ben B',
+        expectedEntityName: null,
+        expectedTaxCode: '0100000000',
+        pageCount: 1,
+        pages: [],
+        image: { bytes: jpegBytes, mediaType: 'image/jpeg' },
+      }),
+    );
+
+    expect(res.kind).toBe('proposal');
+    expect(res.proposal?.maskedIdNumber).toBe('********2345');
+    expect(res.proposal?.summaryNote).toContain('********2345');
+    expect(res.proposal?.summaryNote).toContain('2026-12-06');
+    expect(res.proposal?.summaryNote).toContain('0100000000');
+    expect(res.proposal?.findings[0]?.quoteExcerpt).toContain('********2345');
+    expect(res.proposal?.findings[0]?.quoteExcerpt).toContain('2026-12-06');
+    expect(res.proposal?.findings[0]?.quoteExcerpt).toContain('0100000000');
+    const serialized = JSON.stringify(res.proposal);
+    expect(serialized).not.toContain('0010 9001 2345');
+    expect(serialized).not.toContain('001-090-012-345');
+  });
 });

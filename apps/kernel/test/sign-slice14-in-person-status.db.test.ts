@@ -113,9 +113,9 @@ suite('eSign Slice 14a: live counter QR status, CCCD QR match, and Vy Vision KYC
   let ownerBId: string;
   const store = new MemoryStore();
 
-  const asOwnerA = () => ({ type: 'user' as const, userId: ownerAId, sessionId: `sess-owner-a-${randomUUID()}`, aal: 'aal1' as const });
-  const asMemberA = () => ({ type: 'user' as const, userId: memberAId, sessionId: `sess-member-a-${randomUUID()}`, aal: 'aal1' as const });
-  const asOwnerB = () => ({ type: 'user' as const, userId: ownerBId, sessionId: `sess-owner-b-${randomUUID()}`, aal: 'aal1' as const });
+  const asOwnerA = () => ({ type: 'user' as const, userId: ownerAId, sessionId: randomUUID(), aal: 'aal1' as const });
+  const asMemberA = () => ({ type: 'user' as const, userId: memberAId, sessionId: randomUUID(), aal: 'aal1' as const });
+  const asOwnerB = () => ({ type: 'user' as const, userId: ownerBId, sessionId: randomUUID(), aal: 'aal1' as const });
   const asSystem = { type: 'system' as const, component: 'sign-slice14a-test' };
 
   async function ingestPdf(targetOrgId: string, actor: ReturnType<typeof asOwnerA>, tag: string) {

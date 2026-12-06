@@ -5103,9 +5103,11 @@ function maskKycIdLast4(raw: string): string {
 
 function scrubKycRawIds(text: string, allowedTaxCode?: string | null): string {
   const allowedDigits = allowedTaxCode ? allowedTaxCode.replace(/\D+/g, '') : '';
-  return text.replace(/(?<!\d)(\d{9,12})(?!\d)/g, (match) => {
-    if (allowedDigits && match === allowedDigits) return match;
-    return maskKycIdLast4(match);
+  return text.replace(/(?<!\d)\d(?:[\s.-]?\d){8,11}(?!\d)/g, (match) => {
+    const digits = match.replace(/\D+/g, '');
+    if (digits.length < 9 || digits.length > 12) return match;
+    if (allowedDigits && digits === allowedDigits) return match;
+    return maskKycIdLast4(digits);
   });
 }
 
