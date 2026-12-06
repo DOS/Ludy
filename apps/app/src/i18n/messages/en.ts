@@ -14509,6 +14509,7 @@ export const en = {
   journalVoucher: {
     moreDetails: 'Add a note to each line',
     title: 'General journal voucher',
+    copied: 'Copied from an earlier voucher, dated today. Check the date, the amounts and the customer or supplier before you send it.',
     intro:
       'Record an entry you prepare yourself (accruals, salaries, depreciation, adjustments): one account per line, debit or credit. Total debits must equal total credits. An owner or admin approves it in the Inbox; on approval {brand} gives it an NVK number and posts it.',
     date: 'Voucher date',
@@ -14553,6 +14554,7 @@ export const en = {
     exportGroup: 'Export the journal',
     exportMenu: 'Export',
     account: 'Account',
+    copy: 'Copy',
     linesOf: 'Lines of {name}',
     moreMenu: 'More',
     debit: 'Debit',
@@ -15784,6 +15786,13 @@ export const en = {
     accountsLink: 'Chart of accounts',
     subtitle: 'Cash receipts and payments through the cash box, and bank credit and debit notes through the bank. A voucher is posted when an owner or admin approves it.',
     new: 'New voucher',
+    copy: {
+      action: 'Copy',
+      title: 'Copy a voucher',
+      hint: 'Copied from an earlier voucher, dated today. Check the date, the amounts, the account and the customer or supplier before you send it.',
+      foreign: 'This voucher settles a foreign-currency invoice, so it cannot be copied: an invoice cannot be settled twice. Enter a new voucher instead.',
+      complex: 'This voucher cannot be copied as it is: its entry is not one cash or bank line against lines on the other side. Enter a new voucher instead.',
+    },
     exportMenu: 'Export',
     exportReceipts: 'Export cash receipts for MISA',
     exportReceiptsFile: '{brandSlug}-misa-cash-receipts-{org}.xlsx',
@@ -24939,7 +24948,7 @@ export const en = {
       ASSET_BOOKS_CHANGED: 'The books changed accounting regime since this asset was registered, and its account means different things in the two circulars, so the disposal voucher cannot be prepared yet; ask your accountant to confirm the account under the new regime.',
       DEPRECIATION_EMPTY: 'No asset needs depreciation or allocation in this month.',
       DEPRECIATION_DONE: "This month's depreciation and allocation are already posted.",
-      DEPRECIATION_REVERSED: "This month's depreciation entry was reversed, so the books carry no depreciation for it; Ludy cannot depreciate a reversed month again yet, so post the depreciation by hand or ask an administrator.",
+      DEPRECIATION_REVERSED: "This month's depreciation entry was reversed, but the asset has ended, so Ludy cannot depreciate that month again; if the asset has a disposal voucher the month is already in it, otherwise post the depreciation by hand or ask an administrator.",
       DEPRECIATION_UNSUPPORTED: "The month's depreciation entry cannot be made: too many accounts, or an amount with a fraction of a dong.",
       DEPRECIATION_STALE: 'The register changed after the depreciation was proposed; reject this proposal and propose it again.',
       REPLACEMENT_BEFORE_ORIGINAL: "The replacement invoice would post before its original's posting date; choose a posting date on or after the original's.",
