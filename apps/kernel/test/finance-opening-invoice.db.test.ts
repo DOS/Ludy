@@ -41,7 +41,7 @@ suite('the open invoices behind an opening balance (#6898)', () => {
   let branch = '';
   let openingId = '';
   const parties: Record<'a' | 'b' | 'c' | 's', string> = { a: '', b: '', c: '', s: '' };
-  // Line numbers of the opening entry: 1 A 131 debit 1,000,000; 2 B 131 debit 500,000; 3 C 131 CREDIT 200,000 (a customer's advance); 4 S 331 credit 800,000; 5 421 credit 600,000; 6 131 debit 100,000 with no party.
+  // Line numbers of the opening entry: 1 A 131 debit 1,000,000; 2 B 131 debit 500,000; 3 C 131 CREDIT 200,000 (a customer's advance); 4 S 331 credit 800,000; 5 421 credit 600,000 (with a party, so the account is what refuses it); 6 131 debit 100,000 with no party.
   const LINE = { a: 1, b: 2, c: 3, s: 4, equity: 5, partyless: 6 } as const;
   const asUser = (userId: string) => ({ type: 'user' as const, userId, aal: 'aal1' as const });
 
@@ -92,7 +92,7 @@ suite('the open invoices behind an opening balance (#6898)', () => {
     { account: '131', debit: '500000', party: parties.b },
     { account: '131', credit: '200000', party: parties.c },
     { account: '331', credit: '800000', party: parties.s },
-    { account: '421', credit: '600000' },
+    { account: '421', credit: '600000', party: parties.a },
     { account: '131', debit: '100000' },
   ];
 
@@ -375,7 +375,11 @@ suite('the open invoices behind an opening balance (#6898)', () => {
     const newer = await entry('finance.opening_balance', OPENING_DATE, openingLines());
     const view = await list();
     expect(view.openingEntry?.id).toBe(newer);
-    expect(view.lines.map((l) => l.invoices.length)).toEqual([0, 0, 0]);
+    expect(view.lines.map((l) => [l.lineNo, l.accountCode, l.partyId, l.invoices.length])).toEqual([
+      [LINE.a, '131', parties.a, 0],
+      [LINE.b, '131', parties.b, 0],
+      [LINE.s, '331', parties.s, 0],
+    ]);
     expect(view.inertInvoices).toBe(3);
     expect(await replace({ invoices: [invoice('NEW-1', '1000000')] })).toMatchObject({ entryId: newer, count: 1 });
     expect((await list()).lines[0]?.invoices.map((i) => i.invoiceNumber)).toEqual(['NEW-1']);
