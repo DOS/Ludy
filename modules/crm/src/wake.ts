@@ -68,7 +68,8 @@ export const crmWakeSignals = defineQuery({
     const now = new Date();
     const since = new Date(now.getTime() - ENGAGE_WAKE_LOOKBACK_DAYS * DAY_MS);
 
-    // The first opening of a sent quote of a deal that is still open: on the quote itself or on any of its links, the earlier of the two (the instant never moves, so the wake's key never changes).
+    // The first opening of a sent quote of a deal that is still open: on the quote itself or on any of its links, the earlier of the two (the instant never moves, so the wake's key never changes; LEAST ignores a NULL, so a
+    // quote opened only through a link counts). Only quotes opened in the last week are grouped; an older first opening is filtered again after the grouping.
     const viewed = await sql<{ quote_id: string; deal_id: string; viewed_at: Date }>`
       SELECT v.quote_id, v.deal_id, v.viewed_at
       FROM (
@@ -77,6 +78,8 @@ export const crmWakeSignals = defineQuery({
         JOIN ludy_crm.deal d ON d.org_id = q.org_id AND d.id = q.deal_id
         LEFT JOIN ludy_crm.quote_link ql ON ql.org_id = q.org_id AND ql.quote_id = q.id AND ql.first_viewed_at IS NOT NULL
         WHERE q.org_id = ${ctx.orgId}::uuid AND q.status = 'sent' AND q.number IS NOT NULL AND d.closed_at IS NULL
+          AND (q.first_viewed_at >= ${since}::timestamptz OR EXISTS (
+            SELECT 1 FROM ludy_crm.quote_link w WHERE w.org_id = q.org_id AND w.quote_id = q.id AND w.first_viewed_at >= ${since}::timestamptz))
         GROUP BY q.id, q.deal_id, q.first_viewed_at
       ) v
       WHERE v.viewed_at IS NOT NULL AND v.viewed_at >= ${since}::timestamptz

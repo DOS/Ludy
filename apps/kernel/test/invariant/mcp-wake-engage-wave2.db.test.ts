@@ -156,7 +156,8 @@ suite('who reaches the wake reads of wave 2, and what they give back (#6818)', (
     for (const other of [theirs.quoteId, theirs.staleDealId, theirs.queueId, theirs.broken, theirs.variantPost]) expect(text).not.toContain(other);
     const names = ['crm.wake.signals', 'social.wake.facts', 'kernel.wake.channels'] as const;
     for (const name of names) {
-      await expect(worker.query(name, {}, { actor: as, orgId: b.orgId })).rejects.toBeTruthy();
+      // A refusal (403 or 404), never a fault or an answer: the grant of org A names no standing in org B.
+      await expect(worker.query(name, {}, { actor: as, orgId: b.orgId })).rejects.toSatisfy((e: unknown) => [403, 404].includes((e as { status?: number }).status ?? 0));
       const bound = await a.grant(['ludy.read'], 'member');
       await expect(rt.query(name, {}, { actor: a.actor(bound, 'member'), orgId: a.orgId })).rejects.toMatchObject({ status: 403 });
       // A person's own session, the owner's included: the human screens show people these rules, so the wake reads are for a company grant alone.
@@ -185,5 +186,83 @@ suite('who reaches the wake reads of wave 2, and what they give back (#6818)', (
     for (const r of channels.channels) expect(Object.keys(r).sort()).toEqual(['connectionId', 'sinceAt', 'status']);
     const text = JSON.stringify([crm, social, channels]);
     for (const word of [CANARY, 'Canary', 'BG-2026', 'Hợp đồng', 'Thương vụ', 'canary_error', 'Kênh', 'Trang', 'Bài']) expect(text).not.toContain(word);
+  });
+
+  // What the reads leave out (#6818): the connections of other modules, a queue with no `low_days` or paused, a failed post that is archived or older than a week, a closed deal's quote and step, and a quote opened
+  // before the week. Each has a control that is in, so an empty answer cannot pass for the right one.
+  it('leaves out what is not the rule\'s: other modules\' connections, unset or paused queues, archived or old failed posts, closed deals, old openings; and counts a quote opened only through a link', async () => {
+    const o = await org('D');
+    const exec = <T>(name: string, input: unknown) => rt.execute<T>(name, input, { actor: asUser(o.owner), orgId: o.orgId });
+    const channel = async (provider: string, status = 'active') => {
+      const id = randomUUID();
+      await rows('INSERT INTO ludy_kernel.channel_connection (org_id, id, provider, external_account_id, display_name, connected_by, status) VALUES ($1, $2, $3, $4, $5, $6, $7)', [o.orgId, id, provider, `acct-${id.slice(0, 8)}`, `Kênh ${CANARY}`, o.owner, status]);
+      return id;
+    };
+    // Channels: the Social one is in; a bank feed, an ad account and a GitHub connection that expired are not; an active one is not.
+    const control = await channel('facebook_page', 'expired');
+    for (const provider of ['bank_testbank', 'sandbox_ads', 'github_app']) await channel(provider, 'expired');
+    await channel('facebook_page', 'active');
+    // Queues: one set low is in; one with no `low_days`, one paused and one whose dip is older than a week are not.
+    const minute = (new Date().getUTCHours() * 60 + new Date().getUTCMinutes() + 7 * 60 + 120) % 1440;
+    const slots = [1, 2, 3, 4, 5, 6, 7].map((weekday) => ({ weekday, minute }));
+    const queueOn = async (extra: Record<string, unknown>, set: string) => {
+      const c = await channel('sandbox');
+      const q = await exec<{ queueId: string }>('social.queue.set', { connectionId: c, timeZone: HCM, slots, ...extra });
+      await rows(`UPDATE ludy_social.queue SET ${set} WHERE org_id = $1 AND id = $2`, [o.orgId, q.queueId]);
+      return { queueId: q.queueId, connectionId: c };
+    };
+    const lowQueue = await queueOn({ lowDays: 2 }, 'low_alerted_at = now()');
+    await queueOn({}, 'low_days = NULL, low_alerted_at = now()');
+    await queueOn({ lowDays: 2 }, 'paused = true, low_alerted_at = now()');
+    await queueOn({ lowDays: 2 }, "low_alerted_at = now() - interval '8 days'");
+    // Failed posts: one is in; an archived post's, and one that failed eight days ago, are not.
+    const failedPost = async (set: string) => {
+      const post = await exec<{ postId: string }>('social.post.create', { body: `Bài ${CANARY}`, channels: [{ connectionId: lowQueue.connectionId }] });
+      await rows(`UPDATE ludy_social.post_variant SET status = 'failed', error_code = 'canary_error', ${set} WHERE org_id = $1 AND post_id = $2`, [o.orgId, post.postId]);
+      return post.postId;
+    };
+    const inPost = await failedPost('updated_at = now()');
+    const archived = await failedPost('updated_at = now()');
+    await rows('UPDATE ludy_social.post SET archived_at = now(), archived_by = $3 WHERE org_id = $1 AND id = $2', [o.orgId, archived, o.owner]);
+    const old = await failedPost("updated_at = now() - interval '8 days'");
+    // Quotes: opened yesterday (in), opened only through a link yesterday (in: LEAST ignores a NULL), opened nine days ago (out), opened on a closed deal (out).
+    await exec('crm.pipeline.setup', {});
+    const party = (await rows<{ id: string }>("INSERT INTO ludy_kernel.party (org_id, name, kind) VALUES ($1, $2, 'organization') RETURNING id", [o.orgId, CANARY]))[0]?.id;
+    let n = 0;
+    const sentQuote = async (opened: { quote?: string; link?: string }, closed = false) => {
+      n += 1;
+      const deal = await exec<Deal>('crm.deal.create', { partyId: party, title: `Hợp đồng ${n}`, amount: '1000000', expectedClose: null });
+      const draft = await exec<{ id: string }>('crm.quote.save', { dealId: deal.id, lines: [{ kind: 'item', description: 'Dòng', unit: 'cái', quantity: '1', unitPrice: '1000', vatRate: '10%' }] });
+      await rows("UPDATE ludy_crm.quote SET status = 'sent', number = $3, sent_at = now() - interval '10 days', sent_via = 'link', valid_until = (now() AT TIME ZONE 'Asia/Ho_Chi_Minh')::date + 30, first_viewed_at = $4::timestamptz WHERE org_id = $1 AND id = $2", [o.orgId, draft.id, `BG-2026-D${n}`, opened.quote ?? null]);
+      if (opened.link) {
+        const token = `${randomUUID().replaceAll('-', '')}${randomUUID().replaceAll('-', '')}`;
+        await rows("INSERT INTO ludy_crm.quote_link (org_id, quote_id, token_sha256, expires_at, created_by, first_viewed_at) VALUES ($1, $2, $3, now() + interval '10 days', $4, $5::timestamptz)", [o.orgId, draft.id, token, o.owner, opened.link]);
+      }
+      if (closed) await rows('UPDATE ludy_crm.deal SET closed_at = now() WHERE org_id = $1 AND id = $2', [o.orgId, deal.id]);
+      return draft.id;
+    };
+    const day = (days: number) => new Date(Date.now() - days * 86_400_000).toISOString();
+    const viewed = await sentQuote({ quote: day(1) });
+    const linkOnly = await sentQuote({ link: day(1) });
+    await sentQuote({ quote: day(9) });
+    await sentQuote({ quote: day(1) }, true);
+    // A deal gone quiet is in; the same on a closed deal is not (the daily rule closes its step, and a step left open on a closed deal is not read).
+    const quiet = await exec<Deal>('crm.deal.create', { partyId: party, title: 'Thương vụ yên', amount: '1000', expectedClose: null });
+    const quietClosed = await exec<Deal>('crm.deal.create', { partyId: party, title: 'Thương vụ đóng', amount: '1000', expectedClose: null });
+    await rows("UPDATE ludy_crm.deal SET updated_at = now() - interval '40 days' WHERE org_id = $1 AND id IN ($2, $3)", [o.orgId, quiet.id, quietClosed.id]);
+    await worker.execute('crm.next_step.raise', {}, { actor: SYSTEM, orgId: o.orgId });
+    await rows('UPDATE ludy_crm.deal SET closed_at = now() WHERE org_id = $1 AND id = $2', [o.orgId, quietClosed.id]);
+
+    const as = o.actor(await o.grant(SCOPES));
+    const crm = await worker.query<EngageWakeCrmSignals>('crm.wake.signals', {}, { actor: as, orgId: o.orgId });
+    const social = await worker.query<EngageWakeSocial>('social.wake.facts', {}, { actor: as, orgId: o.orgId });
+    const channels = await worker.query<EngageWakeChannels>('kernel.wake.channels', {}, { actor: as, orgId: o.orgId });
+    expect(channels.channels.map((r) => r.connectionId)).toEqual([control]);
+    expect(social.queuesLow.map((r) => r.queueId)).toEqual([lowQueue.queueId]);
+    expect(social.postsFailed.map((r) => r.postId)).toEqual([inPost]);
+    expect(social.postsFailed.map((r) => r.postId)).not.toContain(archived);
+    expect(social.postsFailed.map((r) => r.postId)).not.toContain(old);
+    expect(crm.quotesViewed.map((r) => r.quoteId).sort()).toEqual([viewed, linkOnly].sort());
+    expect(crm.dealsStale.map((r) => r.dealId)).toEqual([quiet.id]);
   });
 });

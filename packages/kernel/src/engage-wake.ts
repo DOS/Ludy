@@ -223,6 +223,8 @@ export const wakeChannels = defineQuery({
   mcp: { scope: 'ludy.read' },
   handler: async (ctx, input): Promise<EngageWakeChannels> => {
     if (ctx.actor.type !== 'user' || ctx.actor.mcp === undefined || ctx.actor.mcp.kind === 'member') throw new DomainError('FORBIDDEN', 403, 'Chỉ khách MCP của công ty mới dùng được truy vấn này');
+    // `updated_at` stands for "the status changed": the channel layer writes it on a status change only, so a broken row keeps its day. A later write to the row would give a new day and wake once more (a `status_changed_at`
+    // column would end that; filed as a follow-up).
     // Within the lookback like every rule: a channel broken for more than a week is a person's to clear, not news (so connecting a wake-up late does not wake the coworker about old sign-ins).
     const since = new Date(Date.now() - ENGAGE_WAKE_LOOKBACK_DAYS * DAY_MS);
     const rows = await ctx.trx

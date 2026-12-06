@@ -21,7 +21,8 @@ export const socialWakeFacts = defineQuery({
   handler: async (ctx, input): Promise<EngageWakeSocial> => {
     // A company grant's alone: the wake is the org's, and the member screens already show people what failed.
     if (ctx.actor.type !== 'user' || ctx.actor.mcp === undefined || ctx.actor.mcp.kind === 'member') throw new DomainError('FORBIDDEN', 403, 'Chỉ khách MCP của công ty mới dùng được truy vấn này');
-    const since = new Date(ctx.now.getTime() - ENGAGE_WAKE_LOOKBACK_DAYS * DAY_MS);
+    // A query has no `ctx.now` (a command does): the clock is read here, as the CRM's wake read does.
+    const since = new Date(Date.now() - ENGAGE_WAKE_LOOKBACK_DAYS * DAY_MS);
     // Not an archived post's (#1299): its failed channel waits for the restore, as in the attention list.
     const failed = await ctx.trx
       .selectFrom('ludy_social.post_variant as v')
