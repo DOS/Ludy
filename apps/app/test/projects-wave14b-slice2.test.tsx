@@ -17,6 +17,10 @@ import {
   type ProjectDisplayPrefs,
 } from '../src/lib/project-display-prefs.ts';
 
+vi.mock('../src/lib/api-base.ts', () => ({
+  serverOrigin: () => 'https://app.ludy.vn',
+}));
+
 vi.mock('@tanstack/react-router', async (importOriginal) => {
   const { createElement } = await import('react');
   return {
@@ -46,7 +50,8 @@ const SEAT: ProjectSeat = {
   id: '00000000-0000-4000-8000-000000000010',
   title: 'Kỹ sư Frontend',
   status: 'active',
-  holder: { type: 'user', id: 'u1', displayName: 'Minh', email: 'minh@example.com' },
+  onProject: true,
+  holder: { type: 'user', userId: 'u1', displayName: 'Minh', email: 'minh@example.com' },
 };
 
 function sampleTask(overrides: Partial<ProjectTaskCard> = {}): ProjectTaskCard {
@@ -63,12 +68,12 @@ function sampleTask(overrides: Partial<ProjectTaskCard> = {}): ProjectTaskCard {
     tainted: false,
     checkedOut: false,
     commentCount: 0,
-    checklist: [{ id: 'step-1', title: 'Bước 1', done: false }],
+    checklist: [{ text: 'Bước 1', done: false }],
     priority: 'high',
     issueType: 'feature',
     milestoneId: '00000000-0000-4000-8000-000000000201',
     milestoneName: 'M3 Pilot',
-    labels: [{ id: '00000000-0000-4000-8000-000000000301', name: 'UI', colorToken: 'blue' }],
+    labels: [{ id: '00000000-0000-4000-8000-000000000301', name: 'UI', colorToken: 'label-blue' }],
     cycleId: null,
     storyPoints: null,
     taskKey: 'LUD-42',

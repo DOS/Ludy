@@ -46,17 +46,17 @@ let prefsStorageWriteFailed = false;
 const collapsedColsCache = new Map<string, { raw: string | null; value: readonly string[]; writeFailed?: boolean }>();
 
 function emitDisplayPrefsChange(): void {
-  if (typeof window === 'undefined') return;
+  if (typeof window === 'undefined' || typeof window.dispatchEvent !== 'function') return;
   window.dispatchEvent(new Event(DISPLAY_PREFS_EVENT));
 }
 
 function emitCollapsedColsChange(): void {
-  if (typeof window === 'undefined') return;
+  if (typeof window === 'undefined' || typeof window.dispatchEvent !== 'function') return;
   window.dispatchEvent(new Event(COLLAPSED_COLS_EVENT));
 }
 
 function subscribeDisplayPrefs(onStoreChange: () => void): () => void {
-  if (typeof window === 'undefined') return () => {};
+  if (typeof window === 'undefined' || typeof window.addEventListener !== 'function') return () => {};
   const onStorage = (event: StorageEvent) => {
     if (event.key === null || event.key === PROJECT_DISPLAY_PREFS_STORAGE_KEY) {
       onStoreChange();
@@ -65,6 +65,7 @@ function subscribeDisplayPrefs(onStoreChange: () => void): () => void {
   window.addEventListener(DISPLAY_PREFS_EVENT, onStoreChange);
   window.addEventListener('storage', onStorage);
   return () => {
+    if (typeof window.removeEventListener !== 'function') return;
     window.removeEventListener(DISPLAY_PREFS_EVENT, onStoreChange);
     window.removeEventListener('storage', onStorage);
   };
@@ -263,7 +264,9 @@ export function useCollapsedBoardColumns(
 ): readonly [readonly string[], (columnKey: string) => void] {
   const subscribe = useCallback(
     (onStoreChange: () => void) => {
-      if (typeof window === 'undefined' || !projectId) return () => {};
+      if (typeof window === 'undefined' || typeof window.addEventListener !== 'function' || !projectId) {
+        return () => {};
+      }
       const key = collapsedColsKey(projectId);
       const onStorage = (event: StorageEvent) => {
         if (event.key === null || event.key === key) {
@@ -273,6 +276,7 @@ export function useCollapsedBoardColumns(
       window.addEventListener(COLLAPSED_COLS_EVENT, onStoreChange);
       window.addEventListener('storage', onStorage);
       return () => {
+        if (typeof window.removeEventListener !== 'function') return;
         window.removeEventListener(COLLAPSED_COLS_EVENT, onStoreChange);
         window.removeEventListener('storage', onStorage);
       };
