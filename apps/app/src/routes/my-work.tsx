@@ -3264,7 +3264,7 @@ export function MyWorkPage() {
               setView('calendar');
             }}
             onOpenTodo={(todoId) => {
-              if (view !== 'trash') setEditing(todoId);
+              setEditing(todoId);
             }}
             onOpenTimeblock={(todo) => {
               timeblockMutation.reset();

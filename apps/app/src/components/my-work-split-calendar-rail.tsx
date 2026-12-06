@@ -169,7 +169,7 @@ export function MyWorkSplitCalendarRail({
                           {t('calendar.meetingLabel')}
                         </Badge>
                       )}
-                      {item.source === 'calendar' && item.kind === 'external' && (
+                      {item.source === 'calendar' && (item.kind === 'google' || item.kind === 'microsoft' || item.kind === 'caldav') && (
                         <Badge variant="outline" className="text-[11px]">
                           {t('splitRail.externalBadge')}
                         </Badge>

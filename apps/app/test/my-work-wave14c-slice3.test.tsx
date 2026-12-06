@@ -306,7 +306,7 @@ describe('Wave 14C Slice 3 (#6951): 2-column Task Detail Modal and Split-View Ca
       {
         id: 'ext:1',
         source: 'calendar',
-        kind: 'external',
+        kind: 'google',
         day: '2026-12-07',
         startTime: '14:00',
         endTime: '15:00',
@@ -374,7 +374,7 @@ describe('Wave 14C Slice 3 (#6951): 2-column Task Detail Modal and Split-View Ca
     expect(railEn).toContain('data-testid="split-rail-empty"');
     expect(railEn).toContain('No timeblocks scheduled for this day.');
     expect(railEn).toContain('Quick schedule');
-    expect(railEn).toContain('Have Vy plan today');
+    expect(railEn).toContain('Plan today with Vy');
   });
 
   it('wires the upgraded Split-View Calendar rail inside MyWorkPage when enabled', () => {
