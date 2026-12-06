@@ -77,7 +77,7 @@ export const QUEUES = {
   notesRemind: 'notes-reminders',
   // Created by the notes attachments migration (20270126190000): extracts text from PDF/DOCX/UTF-8 note attachments in crove-extract (#3561).
   notesAttachmentExtract: 'notes-attachment-extract',
-  // Created by the notes to-do ICS feed migration (20270506160000): immediately revokes a member's to-do ICS feed on removal or viewer downgrade (#6752).
+  // Created by the notes to-do ICS feed migration (20270506200000): immediately revokes a member's to-do ICS feed on removal or viewer downgrade (#6752).
   notesTodoFeedRevoke: 'notes-todo-feed-revoke',
   // Created by the member Vy sweeps migration (20261212100000): the daily expiry of results and purge of a former member's Vy data (#2822).
   memberVySweep: 'kernel-member-vy-sweep',
