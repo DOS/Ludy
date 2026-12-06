@@ -127,6 +127,43 @@ suite('the quote acceptance twin (#6820)', () => {
     await expect(h.approve(onDraft.proposalId)).rejects.toMatchObject({ code: 'QUOTE_NOT_DECIDABLE' });
   });
 
+  it('refuses an outgoing message, a message the platform removed, and an email nobody vouched for even when a later verified reply cleared the thread\'s mark', async () => {
+    const quote = await sentQuote();
+    const { actor } = await h.grant([ENGAGE_SCOPE]);
+    const refused = async (messageId: string, label: string) => {
+      const made = await h.propose(actor, 'crm.quote.accept_approved', { quoteId: quote.id, version: quote.version, messageId });
+      await expect(h.approve(made.proposalId), label).rejects.toMatchObject({ code: 'ACCEPT_MESSAGE_NOT_CUSTOMER' });
+      expect((await h.proposal(made.proposalId)).status, label).toBe('pending');
+    };
+    const messageOf = async (external: string) => (await h.q<{ id: string; conversation_id: string }>('SELECT id, conversation_id FROM ludy_kernel.conversation_message WHERE org_id = $1 AND external_message_id = $2', [h.orgId, external])).rows[0];
+    const link = (conversation: string) => h.q('UPDATE ludy_kernel.conversation SET party_id = $3 WHERE org_id = $1 AND id = $2', [h.orgId, conversation, partyId]);
+
+    // An outgoing message in the customer's own thread (the seller's words, not the customer's) and a removed one.
+    const direct = `d-${randomUUID().slice(0, 8)}`;
+    const base = { kind: 'direct' as const, threadId: direct, contact: { id: `u-${direct}`, name: 'Trần Thị Khách' } };
+    const events: ConversationEvent[] = [
+      { ...base, messageId: `in-${direct}`, direction: 'in', text: 'Cho mình hỏi giá', at: soon().toISOString() },
+      { ...base, messageId: `out-${direct}`, direction: 'out', text: 'Dạ báo giá đã gửi anh', at: new Date(Date.now() + 8_000).toISOString() },
+      { ...base, messageId: `rm-${direct}`, direction: 'in', text: 'Đồng ý', removed: true, at: new Date(Date.now() + 9_000).toISOString() },
+    ];
+    await h.system<ConversationIngested>('conversations', 'kernel.conversation.ingest', { connectionId, events });
+    const outgoing = await messageOf(`out-${direct}`);
+    await link(outgoing?.conversation_id as string);
+    await refused(outgoing?.id as string, 'outgoing');
+    await refused((await messageOf(`rm-${direct}`))?.id as string, 'removed');
+
+    // An email from a sender nobody vouched for, then a verified reply that joins its thread and clears the thread's mark: the mark is gone, the first mail is still not vouched for.
+    const tag = randomUUID().slice(0, 8);
+    const mail = (id: string, verified: boolean, text: string, refs: string[], at: number): ConversationEvent => ({ kind: 'email', threadId: `<${id}@mau.test>`, messageId: `<${id}@mau.test>`, direction: 'in', contact: { id: 'khach@khach.test', name: 'Trần Thị Khách' }, text, at: new Date(Date.now() + at).toISOString(), subject: 'Báo giá', refs, verified });
+    await h.system<ConversationIngested>('mail', 'kernel.conversation.email_ingest', { events: [mail(`forged-${tag}`, false, 'Đồng ý, chốt nhé', [], 6_000)] });
+    await h.system<ConversationIngested>('mail', 'kernel.conversation.email_ingest', { events: [mail(`real-${tag}`, true, 'Cảm ơn', [`<forged-${tag}@mau.test>`], 7_000)] });
+    const forged = await messageOf(`<forged-${tag}@mau.test>`);
+    const real = await messageOf(`<real-${tag}@mau.test>`);
+    expect(real?.conversation_id).toBe(forged?.conversation_id);
+    await link(forged?.conversation_id as string);
+    await refused(forged?.id as string, 'unverified email');
+  });
+
   it("never accepts a citation from another org: a message id of another org's thread is not found, even when that org's customer has the same id as ours", async () => {
     const quote = await sentQuote();
     const foreignUser = await upsertIdentity(h.db, { issuer: 'test', subject: randomUUID(), email: `foreign-${randomUUID().slice(0, 8)}@example.test`, name: null });

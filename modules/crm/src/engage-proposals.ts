@@ -28,7 +28,7 @@ export const quoteSendApproved = defineCommand({
 });
 
 // Recording a customer's acceptance of a sent quote (#6820, owner decision 2026-12-06). The coworker reads the customer's message and cites it; the card shows the message beside the quote. The
-// citation is checked here, at the approval, on what stands then: the message exists, the customer wrote it (not the seller), it was not removed on the platform, it was written by the thread's own contact (not a bystander or someone copied in) from a verified sender, it sits in a thread of the
+// citation is checked here, at the approval, on what stands then: the message exists, the customer wrote it (not the seller), it was not removed on the platform, it was written by the thread's own contact (not a bystander or someone copied in) from a verified sender (an email counts only when the receiving server vouched for that very message: the thread's flag can be cleared by a later verified reply), it sits in a thread of the
 // quote's own customer (a person linked the thread to that customer), and it is newer than the quote's last send. Then `crm.quote.accept` runs as the approver with the payload minus the citation,
 // so an expired, edited, replaced or already accepted quote is refused by the original exactly as for a person.
 export const quoteAcceptApproved = defineCommand({
@@ -46,7 +46,7 @@ export const quoteAcceptApproved = defineCommand({
     const { rows } = await sql<{ party_id: string | null; sent_at: Date | string | null; msg_party_id: string | null; direction: string | null; sent_msg_at: Date | string | null; removed: boolean | null; found: boolean | null; by_customer: boolean | null }>`
       SELECT q.party_id AS party_id, q.sent_at AS sent_at, c.party_id AS msg_party_id, m.direction AS direction, m.sent_at AS sent_msg_at,
              (m.platform_removed_at IS NOT NULL) AS removed, (m.id IS NOT NULL) AS found,
-             (m.author_identity_id IS NOT NULL AND m.author_identity_id = c.identity_id AND NOT c.sender_unverified) AS by_customer
+             (m.author_identity_id IS NOT NULL AND m.author_identity_id = c.identity_id AND NOT c.sender_unverified AND (m.kind <> 'email' OR m.sender_verified IS TRUE)) AS by_customer
       FROM ludy_crm.quote q
       LEFT JOIN ludy_kernel.conversation_message m ON m.org_id = q.org_id AND m.id = ${messageId}::uuid
       LEFT JOIN ludy_kernel.conversation c ON c.org_id = m.org_id AND c.id = m.conversation_id
