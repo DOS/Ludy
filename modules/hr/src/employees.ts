@@ -2035,16 +2035,33 @@ export function filterResolvedContractAlerts(
 export function matchesEmployeeTodayFocus(
   summary: Pick<HrEmployeeSummary, 'status' | 'current' | 'contractAlerts'>,
   focus: 'probation' | 'expiring',
+  today: string = vietnamDay(new Date()),
+  termsDesc?: readonly Pick<HrEmploymentView, 'effectiveFrom' | 'contractEndOn' | 'probationEndOn'>[],
 ): boolean {
   if (summary.status !== 'active' || summary.current === null) return false;
   if (focus === 'probation') {
-    return summary.contractAlerts.some(
-      (a) =>
-        a.code === 'probation_ending_soon' &&
-        a.daysRemaining !== null &&
-        a.daysRemaining >= 0 &&
-        a.daysRemaining <= 7,
-    );
+    if (
+      summary.contractAlerts.some(
+        (a) =>
+          a.code === 'probation_ending_soon' &&
+          a.daysRemaining !== null &&
+          a.daysRemaining >= 0 &&
+          a.daysRemaining <= 30,
+      )
+    ) {
+      return true;
+    }
+    if (summary.current.probationEndOn !== null && summary.current.probationEndOn < today) {
+      const probationConverted =
+        termsDesc?.some(
+          (t) =>
+            t.effectiveFrom > summary.current!.effectiveFrom &&
+            t.probationEndOn === null &&
+            t.effectiveFrom > summary.current!.probationEndOn!,
+        ) ?? false;
+      return !probationConverted;
+    }
+    return false;
   }
   if (summary.current.contractType !== 'fixed_term') return false;
   return summary.contractAlerts.some(
@@ -2085,20 +2102,19 @@ export const employeeList = defineQuery({
     const today = vietnamDay(new Date());
     let focusedEmployeeIds: string[] | null = null;
     if (input.focus !== undefined) {
-      const probCutoff = addCalendarDaysIso(today, 7) ?? today;
+      const probCutoff = addCalendarDaysIso(today, 30) ?? today;
       const expCutoff = addCalendarDaysIso(today, 30) ?? today;
       const focusFilterSql =
         input.focus === 'probation'
           ? sql<boolean>`
               pe.probation_end_on IS NOT NULL
-              AND pe.probation_end_on >= ${today}::date
               AND pe.probation_end_on <= ${probCutoff}::date
               AND NOT EXISTS (
                 SELECT 1
                   FROM ludy_hr.payroll_employment fut
                  WHERE fut.org_id = e.org_id
                    AND fut.employee_id = e.id
-                   AND fut.effective_from > COALESCE(pe.probation_end_on, pe.effective_from)
+                   AND fut.effective_from > GREATEST(${today}::date, pe.probation_end_on)
                    AND fut.probation_end_on IS NULL
               )
             `
@@ -2235,7 +2251,9 @@ export const employeeList = defineQuery({
     });
     if (input.focus !== undefined) {
       const focus = input.focus;
-      return mapped.filter((row) => matchesEmployeeTodayFocus(row, focus)).slice(0, input.limit);
+      return mapped
+        .filter((row) => matchesEmployeeTodayFocus(row, focus, today, byEmployee.get(row.id)))
+        .slice(0, input.limit);
     }
     return mapped;
   },

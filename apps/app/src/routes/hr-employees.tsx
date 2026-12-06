@@ -2910,13 +2910,16 @@ function matchesFocusFilter(row: HrEmployeeSummary, focus: HrEmployeesFocus): bo
   if (focus === '') return true;
   if (row.status !== 'active' || row.current === null) return false;
   if (focus === 'probation') {
-    return row.contractAlerts.some(
+    const today = vietnamToday();
+    const hasUpcoming = row.contractAlerts.some(
       (a) =>
         a.code === 'probation_ending_soon' &&
         a.daysRemaining !== null &&
         a.daysRemaining >= 0 &&
-        a.daysRemaining <= 7,
+        a.daysRemaining <= 30,
     );
+    const hasOverdue = row.current.probationEndOn !== null && row.current.probationEndOn < today;
+    return hasUpcoming || hasOverdue;
   }
   if (row.current.contractType !== 'fixed_term') return false;
   return row.contractAlerts.some(
