@@ -237,7 +237,7 @@ async function depreciationOpenFor(ctx: QueryContext, entity: string, b: MonthBo
   if (!monthOver(b, today)) return null;
   const assets = await ctx.trx
     .selectFrom('ludy_finance.fixed_asset')
-    .select(['id', 'cost', 'months', sql<string>`pg_catalog.to_char(start_month, 'YYYY-MM-DD')`.as('start_month'), sql<string | null>`pg_catalog.to_char(ended_month, 'YYYY-MM-DD')`.as('ended_month')])
+    .select(['id', 'cost', 'months', 'brought_forward_amount', 'brought_forward_months', sql<string>`pg_catalog.to_char(start_month, 'YYYY-MM-DD')`.as('start_month'), sql<string | null>`pg_catalog.to_char(ended_month, 'YYYY-MM-DD')`.as('ended_month')])
     .where('org_id', '=', ctx.orgId)
     .where('legal_entity_id', '=', entity)
     .where('start_month', '<=', b.from)
@@ -252,7 +252,7 @@ async function depreciationOpenFor(ctx: QueryContext, entity: string, b: MonthBo
     .execute();
   const posted = new Set(lines.map((l) => `${l.asset_id}|${b.from}`));
   return depreciationOpen(
-    assets.map((a) => ({ id: a.id, cost: a.cost, startMonth: a.start_month, months: a.months, endedMonth: a.ended_month })),
+    assets.map((a) => ({ id: a.id, cost: a.cost, startMonth: a.start_month, months: a.months, endedMonth: a.ended_month, broughtForwardAmount: a.brought_forward_amount, broughtForwardMonths: a.brought_forward_months })),
     posted,
     b.from,
   );

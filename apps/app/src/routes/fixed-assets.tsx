@@ -70,6 +70,8 @@ function AssetFormPanel({ onClose, line }: { onClose: () => void; line: Unregist
   const register = useQuery({ ...orpc.fixedAssets.list.queryOptions({ input: { legalEntityId: entity.legalEntityId } }), enabled: entity.ready });
   // The accounts (the usual ones for the kind are filled in) open on request: most entries never change them.
   const [details, setDetails] = useState(false);
+  // An asset carried in with the opening balances (#6763) opens on request too: most entries are bought after the books began.
+  const [carriedOpen, setCarriedOpen] = useState(false);
   const set = (patch: Partial<FixedAssetForm>) => setForm((f) => ({ ...f, ...patch }));
   // Each problem sits under its field, checked on leaving it and on submit (DESIGN.md §4.2, #2004); the accounts' sits
   // under the last account field and names all three. The kernel checks again.
@@ -223,6 +225,47 @@ function AssetFormPanel({ onClose, line }: { onClose: () => void; line: Unregist
           </FieldError>
         </div>
       </div>
+      {form.kind === 'fixed_asset' && !fromLine && (carriedOpen || fields.of('broughtForward') ? (
+        <div className="space-y-2 rounded-md border p-3">
+          <p className="text-xs text-subtle-foreground">{t('broughtForwardHint')}</p>
+          <div className="grid gap-4 sm:grid-cols-2">
+            <div className="text-xs">
+              <label className="block">
+                <span className="text-subtle-foreground">{t('broughtAmount')}</span>
+                <AmountInput
+                  {...control('broughtForward')}
+                  className="mt-1 text-right tabular-nums"
+                  value={form.broughtAmount ?? ''}
+                  onChange={(broughtAmount) => edited('broughtForward', { broughtAmount })}
+                  placeholder={groupAmount('48000000', locale)}
+                />
+              </label>
+            </div>
+            <div className="text-xs">
+              <label className="block">
+                <span className="text-subtle-foreground">{t('broughtMonths')}</span>
+                <Input
+                  {...control('broughtForward')}
+                  className="mt-1"
+                  inputMode="numeric"
+                  value={form.broughtMonths ?? ''}
+                  onChange={(e) => edited('broughtForward', { broughtMonths: e.target.value })}
+                  onBlur={(e) => fields.blur('broughtForward', e.target.value)}
+                />
+              </label>
+            </div>
+          </div>
+          <FieldError id={idOf('broughtForward')} className="mt-1">
+            {fields.of('broughtForward')}
+          </FieldError>
+        </div>
+      ) : (
+        <div>
+          <Button type="button" variant="ghost" size="sm" onClick={() => setCarriedOpen(true)}>
+            {t('broughtForward')}
+          </Button>
+        </div>
+      ))}
       {detailsOpen ? (
         <div className="space-y-4">
           <label className="block text-xs">
@@ -559,6 +602,7 @@ export function FixedAssetsPage() {
               </TableCell>
               <TableCell data-label={t('columns.schedule')} className="text-xs text-muted-foreground">
                 {t('schedule', { start: monthLabel(a.startMonth), last: monthLabel(a.lastMonth), months: String(a.months) })}
+                {a.broughtForward && <div>{t('carriedLine', { amount: f.money(a.broughtForward.amount), months: String(a.broughtForward.months) })}</div>}
                 <div>{a.lastPostedMonth ? t('postedThrough', { month: monthLabel(a.lastPostedMonth), count: String(a.postedMonths) }) : t('notPosted')}</div>
               </TableCell>
               <TableCell data-label={t('columns.cost')} className="text-right text-foreground tabular-nums">{f.money(a.cost)}</TableCell>
