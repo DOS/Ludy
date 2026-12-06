@@ -48,6 +48,15 @@ import {
   useProjectNavMode,
   useProjectsSidebarExpanded,
 } from '../lib/project-nav-prefs.ts';
+import {
+  buildMyWorkHref,
+  isMyWorkPath,
+  notifyMyWorkNavSelect,
+  setPendingMyWorkNav,
+  useActiveMyWorkNavSelection,
+  useMyWorkSidebarExpanded,
+  type MyWorkNavSelection,
+} from '../lib/my-work-prefs.ts';
 import type { ProjectViewMode } from '../lib/projects.ts';
 import { ProjectNavCustomizeDialog } from './project-nav-customize-dialog.tsx';
 import { StatusLink } from './status-link.tsx';
@@ -67,6 +76,27 @@ export interface SidebarProjectItem {
   name: string;
 }
 
+export interface SidebarTodoListItem {
+  id: string;
+  name: string;
+  color?: string | null | undefined;
+  openCount?: number | undefined;
+}
+
+export interface SidebarMyWorkData {
+  inboxCount?: number | undefined;
+  lists: readonly SidebarTodoListItem[];
+}
+
+const SIDEBAR_TODO_LIST_DOT: Record<string, string> = {
+  slate: 'bg-muted-foreground',
+  blue: 'bg-label-blue',
+  emerald: 'bg-label-green',
+  amber: 'bg-label-yellow',
+  rose: 'bg-label-red',
+  violet: 'bg-label-purple',
+};
+
 export interface ShellNavProps {
   slug: string;
   // The installed apps (#1528) and the one whose menu shows: the app of the screen. On the org's own screens (Overview,
@@ -82,6 +112,8 @@ export interface ShellNavProps {
   badges: Partial<Record<string, string | number | null | undefined>>;
   // Active projects nested directly under the Projects item in Ludy Cong tac (Wave 14B #6946, DESIGN.md §3.8).
   sidebarProjects?: readonly SidebarProjectItem[] | undefined;
+  // My Work smart buckets and personal lists nested directly under Viec in Ludy Cong tac (Wave 14C #6950, DESIGN.md §3.8).
+  sidebarMyWork?: SidebarMyWorkData | undefined;
   notesEnabled?: boolean | undefined;
   orgs: readonly { orgId: string; slug: string; name: string }[];
   email: string | undefined;
@@ -113,6 +145,7 @@ export function ShellNav({
   appDots,
   badges,
   sidebarProjects,
+  sidebarMyWork,
   notesEnabled = false,
   orgs,
   email,
@@ -142,9 +175,12 @@ export function ShellNav({
   const isDrawer = mode === 'drawer';
   const [projectNavMode] = useProjectNavMode();
   const [projectsExpanded, setProjectsExpanded] = useProjectsSidebarExpanded();
+  const [myWorkExpanded, setMyWorkExpanded] = useMyWorkSidebarExpanded();
   const [customizeNavOpen, setCustomizeNavOpen] = useState(false);
   const activeProjectId = activeProjectIdFromPath(pathname);
   const activeProjectView = useActiveProjectView(activeProjectId, searchStr);
+  const onMyWorkRoute = isMyWorkPath(pathname);
+  const activeMyWorkNav = useActiveMyWorkNavSelection(pathname, searchStr);
   const [expandedProjectIds, setExpandedProjectIds] = useState<Record<string, boolean>>({});
   const isProjectAccordionExpanded = (projectId: string) =>
     expandedProjectIds[projectId] ?? (activeProjectId === projectId);
@@ -170,6 +206,19 @@ export function ShellNav({
     { key: 'analytics', label: t('projectTabs.analytics'), icon: 'trendingUp', isActive: (v) => v === 'analytics' },
     { key: 'portal', label: t('projectTabs.portal'), icon: 'link', isActive: (v) => v === 'portal' },
   ];
+  const navigateMyWorkBucket = (selection: MyWorkNavSelection) => {
+    const href = buildMyWorkHref(slug, selection);
+    if (onMyWorkRoute) {
+      if (typeof window !== 'undefined' && typeof window.history?.pushState === 'function') {
+        window.history.pushState(window.history.state, '', href);
+      }
+      notifyMyWorkNavSelect(selection);
+    } else {
+      setPendingMyWorkNav(selection);
+      void navigate({ to: '/o/$slug/my-work', params: { slug } });
+    }
+    onNavigate?.();
+  };
   // The item rows of one group; the "Thêm" group draws the same rows (#4790).
   const itemRows = (items: readonly (NavItem | SettingsNavItem)[]) =>
     items.map((item) => {
@@ -178,6 +227,18 @@ export function ShellNav({
       const isProjectsRoot = item.to === '/o/$slug/projects' && current?.id === 'teamwork';
       const nestedProjects = isProjectsRoot && sidebarProjects && sidebarProjects.length > 0 ? sidebarProjects : null;
       const nestedListId = `${groupIdBase}-nested-projects`;
+      const isMyWorkRoot = item.to === '/o/$slug/tasks' && current?.id === 'teamwork' && notesEnabled;
+      const nestedMyWorkId = `${groupIdBase}-nested-my-work`;
+      const myWorkSmartBuckets: ReadonlyArray<{
+        key: 'inbox' | 'today' | 'upcoming';
+        label: string;
+        icon: 'list' | 'calendar' | 'clock';
+        count?: number | undefined;
+      }> = [
+        { key: 'inbox', label: t('myWorkSidebar.inbox'), icon: 'list', count: sidebarMyWork?.inboxCount },
+        { key: 'today', label: t('myWorkSidebar.today'), icon: 'calendar' },
+        { key: 'upcoming', label: t('myWorkSidebar.upcoming'), icon: 'clock' },
+      ];
       return (
         <li key={item.to}>
           <div className="flex items-center gap-0.5">
@@ -193,6 +254,25 @@ export function ShellNav({
               <span className="min-w-0 flex-1 truncate">{t(IN_MENU_LABEL[item.label as NavLabel] ?? item.label)}</span>
               {badge ? <span className="rounded-full bg-primary px-1.5 text-xs text-primary-foreground tabular-nums">{badge}</span> : null}
             </Link>
+            {isMyWorkRoot && (
+              <button
+                type="button"
+                aria-expanded={myWorkExpanded}
+                aria-controls={nestedMyWorkId}
+                aria-label={t('myWorkSidebar.toggleList')}
+                onClick={() => setMyWorkExpanded(!myWorkExpanded)}
+                data-testid="sidebar-my-work-toggle"
+                className="flex min-h-11 min-w-11 shrink-0 items-center justify-center rounded-md text-muted-foreground hover:bg-sidebar-accent hover:text-foreground focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:outline-none md:size-6 md:min-h-0 md:min-w-0"
+              >
+                <NavIcon
+                  name="expand"
+                  className={cn(
+                    'size-3.5 transition-transform motion-reduce:transition-none',
+                    !myWorkExpanded && '-rotate-90',
+                  )}
+                />
+              </button>
+            )}
             {nestedProjects && (
               <button
                 type="button"
@@ -213,6 +293,88 @@ export function ShellNav({
               </button>
             )}
           </div>
+          {isMyWorkRoot && myWorkExpanded && (
+            <ul
+              id={nestedMyWorkId}
+              data-testid="sidebar-my-work-list"
+              className="mt-0.5 ml-4 flex flex-col gap-0.5 border-l border-sidebar-border pl-2"
+            >
+              {myWorkSmartBuckets.map((bucket) => {
+                const isBucketActive = onMyWorkRoute && activeMyWorkNav?.bucket === bucket.key;
+                const selection: MyWorkNavSelection = { bucket: bucket.key };
+                const href = buildMyWorkHref(slug, selection);
+                return (
+                  <li key={bucket.key}>
+                    <a
+                      href={href}
+                      data-testid={`sidebar-my-work-${bucket.key}`}
+                      onClick={(event) => {
+                        if (event.defaultPrevented || event.button !== 0 || event.metaKey || event.altKey || event.ctrlKey || event.shiftKey) {
+                          return;
+                        }
+                        event.preventDefault();
+                        navigateMyWorkBucket(selection);
+                      }}
+                      className={cn(
+                        'flex min-h-11 min-w-0 items-center gap-2 rounded-md px-2 py-1 text-xs hover:bg-sidebar-accent hover:text-foreground focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:outline-none md:min-h-7 md:py-0.5',
+                        isBucketActive ? 'bg-primary/15 font-medium text-foreground' : 'text-muted-foreground',
+                      )}
+                      {...(isBucketActive ? { 'aria-current': 'page' as const } : {})}
+                    >
+                      <ProjectIcon name={bucket.icon} className="size-3.5 shrink-0" />
+                      <span className="min-w-0 flex-1 truncate">{bucket.label}</span>
+                      {typeof bucket.count === 'number' && bucket.count > 0 && (
+                        <span className="text-[11px] text-subtle-foreground tabular-nums">{bucket.count}</span>
+                      )}
+                    </a>
+                  </li>
+                );
+              })}
+              {sidebarMyWork && sidebarMyWork.lists.length > 0 && (
+                <>
+                  <li aria-hidden="true" className="px-2 pt-1.5 pb-0.5 text-[10px] font-medium tracking-wide text-subtle-foreground uppercase">
+                    {t('myWorkSidebar.listsHeading')}
+                  </li>
+                  {sidebarMyWork.lists.map((todoList) => {
+                    const isListActive = onMyWorkRoute && activeMyWorkNav?.bucket === 'list' && activeMyWorkNav.listId === todoList.id;
+                    const selection: MyWorkNavSelection = { bucket: 'list', listId: todoList.id };
+                    const href = buildMyWorkHref(slug, selection);
+                    return (
+                      <li key={todoList.id}>
+                        <a
+                          href={href}
+                          data-testid={`sidebar-my-work-list-${todoList.id}`}
+                          onClick={(event) => {
+                            if (event.defaultPrevented || event.button !== 0 || event.metaKey || event.altKey || event.ctrlKey || event.shiftKey) {
+                              return;
+                            }
+                            event.preventDefault();
+                            navigateMyWorkBucket(selection);
+                          }}
+                          className={cn(
+                            'flex min-h-11 min-w-0 items-center gap-2 rounded-md px-2 py-1 text-xs hover:bg-sidebar-accent hover:text-foreground focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:outline-none md:min-h-7 md:py-0.5',
+                            isListActive ? 'bg-primary/15 font-medium text-foreground' : 'text-muted-foreground',
+                          )}
+                          {...(isListActive ? { 'aria-current': 'page' as const } : {})}
+                        >
+                          <span
+                            aria-hidden="true"
+                            className={cn('size-2 shrink-0 rounded-full', SIDEBAR_TODO_LIST_DOT[todoList.color ?? 'slate'] ?? 'bg-muted-foreground')}
+                          />
+                          <span className="min-w-0 flex-1 truncate" title={todoList.name}>
+                            {todoList.name}
+                          </span>
+                          {typeof todoList.openCount === 'number' && todoList.openCount > 0 && (
+                            <span className="text-[11px] text-subtle-foreground tabular-nums">{todoList.openCount}</span>
+                          )}
+                        </a>
+                      </li>
+                    );
+                  })}
+                </>
+              )}
+            </ul>
+          )}
           {nestedProjects && projectsExpanded && (
             <ul
               id={nestedListId}
