@@ -5,7 +5,8 @@ import ExcelJS from 'exceljs';
 import { describe, expect, it } from 'vitest';
 import type { ReceivableReview } from '@ludy/kernel-contract';
 import { buildReceivableReview, type ReviewInvoice } from '../src/domain/receivable-review.ts';
-import { buildReceivableReviewWorkbook, RECEIVABLE_REVIEW_CAUTION } from '../src/index.ts';
+import { buildReceivableReviewWorkbook } from '../src/index.ts';
+import { RECEIVABLE_REVIEW_CAUTION } from '../src/receivable-review-export.ts';
 import { expectExcelSheetNames } from './sheet-names.ts';
 
 const invoice = (n: string, dueDate: string, amountDue: string, daysOverdue: number, partyName = 'Khách A'): ReviewInvoice => ({ documentId: `00000000-0000-0000-0000-${n.padStart(12, '0')}`, partyId: 'p', partyName, series: 'C26TAA', number: n, date: dueDate, dueDate, amountDue, daysOverdue });
