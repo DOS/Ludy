@@ -1252,7 +1252,7 @@ export const vi = {
         thisYear: 'Về năm {year}',
         priorYear: 'Về năm {year}, năm trước',
         foundedOn: 'Ngày thành lập, nếu thành lập trong năm {year}',
-        expected: 'Doanh thu bạn dự kiến năm {year} (đồng), cho doanh nghiệp mới thành lập năm nay',
+        expected: 'Doanh thu bạn dự kiến năm {year} (đồng), cho doanh nghiệp thành lập trong năm {year}',
         expectedHint: 'Chỉ dùng khi doanh nghiệp thành lập trong năm {year}: kỳ đầu chưa có năm trước, nên thuế suất dựa vào doanh thu dự kiến này.',
         filed: 'Doanh thu theo tờ khai quyết toán năm {year} (đồng)',
         filedHint: 'Được dùng thay cho số liệu sổ sách khi bạn nhập. Nếu doanh nghiệp thành lập trong năm {year}, hãy nhập cả ngày thành lập: năm chưa đủ 12 tháng được quy đổi thành 12 tháng.',

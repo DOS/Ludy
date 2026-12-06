@@ -1250,7 +1250,7 @@ export const en = {
         thisYear: 'About {year}',
         priorYear: 'About {year}, the year before',
         foundedOn: 'Date the company was set up, if in {year}',
-        expected: 'Revenue you expect in {year} (dong), for a company set up this year',
+        expected: 'Revenue you expect in {year} (dong), for a company set up in {year}',
         expectedHint: 'Only used when the company was set up in {year}: the first period has no earlier year, so the rate rests on this expected revenue.',
         filed: 'Revenue of the {year} return (dong)',
         filedHint: 'Used instead of the books when you enter it. If the company was set up in {year}, enter the date as well: a year of fewer than 12 months is scaled to 12.',

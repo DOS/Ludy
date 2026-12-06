@@ -11,7 +11,7 @@ import { citQuarterParts, citQuarters } from '../src/lib/cit-estimate.ts';
 
 vi.mock('../src/lib/api.ts', () => ({ orpc: {}, client: {}, queryClient: {}, apiFetch: () => undefined, getCurrentOrg: () => null, errorMessage: String }));
 
-const { CitEstimateTable, CitProposeForm, CitTrueUpForm, CitYearInputForm, citInputAmount, citInputDateValid, citTrueUpAmount } = await import('../src/routes/cit-estimate-card.tsx');
+const { CitEstimateTable, CitProposeForm, CitTrueUpForm, CitYearInputForm, citInputAmount, citInputDateValid, citTrueUpAmount, citYearInputRequest } = await import('../src/routes/cit-estimate-card.tsx');
 
 const DATA: FinanceCitEstimate = {
   quarter: '2026-Q3',
@@ -256,7 +256,8 @@ describe('the facts of a tax year a person enters (#6774)', () => {
   it('asks for the founding date, the expected revenue and the related-company flag for the year being estimated', () => {
     const vi = form('vi', 'thisYear');
     for (const text of ['Về năm 2026', 'Ngày thành lập, nếu thành lập trong năm 2026', 'Doanh thu bạn dự kiến năm 2026', 'công ty con hoặc công ty liên kết', 'min="2026-01-01"', 'max="2026-12-31"']) expect(vi, text).toContain(text);
-    expect(vi).not.toContain('{brand}');
+    expect(vi).toContain('for="cit-input-thisYear-related"');
+    expect(vi).toContain('aria-labelledby="cit-input-thisYear-title"');
     expect(form('en', 'thisYear')).toContain('related company of an enterprise that does not qualify');
   });
 
@@ -287,6 +288,36 @@ describe('the facts of a tax year a person enters (#6774)', () => {
     expect(citInputAmount('2.500.000.000,5')).toBeNull();
     expect(citInputAmount('12a')).toBeNull();
     expect(citInputAmount('1'.repeat(16))).toBeNull();
+    expect(citInputAmount('1'.repeat(15))).toBe('1'.repeat(15));
+    expect(citInputAmount('007')).toBeNull();
+  });
+
+  it('links an invalid amount and an invalid date to their error text for assistive technology', () => {
+    const bad = form('vi', 'thisYear', { amountValid: false, dateValid: false });
+    expect(bad).toContain('id="cit-input-thisYear-date-error"');
+    expect(bad).toContain('id="cit-input-thisYear-amount-error"');
+    expect(bad).toContain('aria-describedby="cit-input-thisYear-hint cit-input-thisYear-amount-error"');
+  });
+
+  it('sends the facts the form does not show as they are, and the ones it shows as typed', () => {
+    const view = { foundedOn: null, filedRevenue: '2000000000', expectedRevenue: '800000000', relatedCompany: true };
+    // The estimate year\'s form: founding date, expected revenue and the flag as typed; the filed revenue of that row kept.
+    expect(citYearInputRequest('thisYear', 2026, 'le-1', view, { foundedOn: '2026-03-01', whole: '900000000', related: false })).toEqual({
+      year: 2026,
+      legalEntityId: 'le-1',
+      foundedOn: '2026-03-01',
+      expectedRevenue: '900000000',
+      filedRevenue: '2000000000',
+      relatedCompany: false,
+    });
+    // The prior year\'s form: founding date and filed revenue as typed; the expected revenue and the flag of that row kept.
+    expect(citYearInputRequest('priorYear', 2025, undefined, view, { foundedOn: '', whole: '', related: false })).toEqual({
+      year: 2025,
+      foundedOn: null,
+      expectedRevenue: '800000000',
+      filedRevenue: null,
+      relatedCompany: true,
+    });
   });
 
   it('accepts no date or one in the year the form is for', () => {

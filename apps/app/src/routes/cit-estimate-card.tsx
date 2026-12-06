@@ -196,38 +196,49 @@ export function CitYearInputForm({
   const id = `cit-input-${kind}`;
   const first = kind === 'thisYear';
   const y = String(year);
+  // A founding date is never in the future: the form's year, but no later than today.
+  const today = vietnamToday();
+  const maxDate = today < `${year}-12-31` ? today : `${year}-12-31`;
   return (
     <form
       className="space-y-2 rounded-md border p-3"
-      aria-label={t(first ? 'thisYear' : 'priorYear', { year: y })}
+      aria-labelledby={`${id}-title`}
       data-testid={`cit-inputs-${kind}`}
       onSubmit={(event) => {
         event.preventDefault();
         onSubmit();
       }}
     >
-      <h4 className="text-sm font-medium">{t(first ? 'thisYear' : 'priorYear', { year: y })}</h4>
+      <h3 id={`${id}-title`} className="text-sm font-medium">
+        {t(first ? 'thisYear' : 'priorYear', { year: y })}
+      </h3>
       <div className="flex flex-wrap items-end gap-3">
         <div className="space-y-1">
-          <Label htmlFor={`${id}-founded`}>{t('foundedOn', { year: y })}</Label>
-          <Input id={`${id}-founded`} className="min-h-11 w-44 md:min-h-8" type="date" min={`${year}-01-01`} max={`${year}-12-31`} value={foundedOn} aria-invalid={!dateValid} onChange={(e) => onFoundedOn(e.target.value)} />
+          <Label htmlFor={`${id}-founded`} className="leading-snug">
+            {t('foundedOn', { year: y })}
+          </Label>
+          <Input id={`${id}-founded`} className="min-h-11 w-44 md:min-h-8" type="date" min={`${year}-01-01`} max={maxDate} value={foundedOn} aria-invalid={!dateValid} aria-describedby={dateValid ? undefined : `${id}-date-error`} onChange={(e) => onFoundedOn(e.target.value)} />
         </div>
         <div className="space-y-1">
-          <Label htmlFor={`${id}-amount`}>{t(first ? 'expected' : 'filed', { year: y })}</Label>
-          <Input id={`${id}-amount`} className="min-h-11 w-52 md:min-h-8" inputMode="numeric" autoComplete="off" value={amount} aria-invalid={!amountValid} aria-describedby={`${id}-hint`} onChange={(e) => onAmount(e.target.value)} />
+          <Label htmlFor={`${id}-amount`} className="leading-snug">
+            {t(first ? 'expected' : 'filed', { year: y })}
+          </Label>
+          <Input id={`${id}-amount`} className="min-h-11 w-52 md:min-h-8" inputMode="numeric" autoComplete="off" value={amount} aria-invalid={!amountValid} aria-describedby={amountValid ? `${id}-hint` : `${id}-hint ${id}-amount-error`} onChange={(e) => onAmount(e.target.value)} />
         </div>
       </div>
       <p id={`${id}-hint`} className="text-xs text-subtle-foreground">
         {t(first ? 'expectedHint' : 'filedHint', { year: y })}
       </p>
       {first && (
-        <Label className="flex min-h-11 items-center gap-2 text-sm md:min-h-8">
-          <Checkbox checked={related} onCheckedChange={(value) => onRelated(value === true)} />
-          <span>{t('related')}</span>
-        </Label>
+        <div className="flex min-h-11 items-start gap-2 text-sm md:min-h-8">
+          <Checkbox id={`${id}-related`} checked={related} onCheckedChange={(value) => onRelated(value === true)} />
+          <Label htmlFor={`${id}-related`} className="text-sm leading-snug">
+            {t('related')}
+          </Label>
+        </div>
       )}
-      {!dateValid && <ErrorText>{t('invalidDate', { year: y })}</ErrorText>}
-      {!amountValid && <ErrorText>{t('invalidAmount')}</ErrorText>}
+      {!dateValid && <ErrorText id={`${id}-date-error`}>{t('invalidDate', { year: y })}</ErrorText>}
+      {!amountValid && <ErrorText id={`${id}-amount-error`}>{t('invalidAmount')}</ErrorText>}
       {error !== null && <ErrorText>{error}</ErrorText>}
       {saved && error === null && (
         <p className="text-xs text-success" role="status" data-testid={`${id}-saved`}>
@@ -241,11 +252,38 @@ export function CitYearInputForm({
   );
 }
 
+// The request one form sends: the row of its year is written as sent, so the facts the form does not show are sent as they are (the estimate year's form keeps the filed revenue of that row, the prior year's form keeps the
+// expected revenue and the flag of its row). `whole` is the amount as parsed ('' for none).
+export function citYearInputRequest(kind: CitInputKind, year: number, legalEntityId: string | undefined, view: CitYearInputView, draft: { foundedOn: string; whole: string; related: boolean }) {
+  const first = kind === 'thisYear';
+  const amount = draft.whole === '' ? null : draft.whole;
+  return {
+    year,
+    ...(legalEntityId ? { legalEntityId } : {}),
+    foundedOn: draft.foundedOn === '' ? null : draft.foundedOn,
+    expectedRevenue: first ? amount : view.expectedRevenue,
+    filedRevenue: first ? view.filedRevenue : amount,
+    relatedCompany: first ? draft.related : view.relatedCompany,
+  };
+}
+
+// One form of the facts. The panel stays mounted while the estimate is read again after a save (the card keys it by entity and year only), so the saved line and the keyboard focus stay; the draft is set again from the
+// facts as they are read when they change.
 function CitYearInputPanel({ kind, year, legalEntityId, view }: { kind: CitInputKind; year: number; legalEntityId?: string | undefined; view: CitYearInputView }) {
   const first = kind === 'thisYear';
+  const draftOf = (v: CitYearInputView) => ({ foundedOn: v.foundedOn ?? '', amount: (first ? v.expectedRevenue : v.filedRevenue) ?? '', related: v.relatedCompany });
+  const viewKey = JSON.stringify(view);
+  const [seen, setSeen] = useState(viewKey);
   const [foundedOn, setFoundedOn] = useState(view.foundedOn ?? '');
-  const [amount, setAmount] = useState((first ? view.expectedRevenue : view.filedRevenue) ?? '');
+  const [amount, setAmount] = useState(draftOf(view).amount);
   const [related, setRelated] = useState(view.relatedCompany);
+  if (seen !== viewKey) {
+    setSeen(viewKey);
+    const next = draftOf(view);
+    setFoundedOn(next.foundedOn);
+    setAmount(next.amount);
+    setRelated(next.related);
+  }
   const save = useMutation(orpc.financeCitEstimate.setYearInput.mutationOptions({ onSettled: () => void queryClient.invalidateQueries() }));
   const whole = citInputAmount(amount);
   const dateOk = citInputDateValid(foundedOn, year);
@@ -275,15 +313,7 @@ function CitYearInputPanel({ kind, year, legalEntityId, view }: { kind: CitInput
       }}
       onSubmit={() => {
         if (whole === null || !dateOk) return;
-        // The row of one year is written as sent, so the facts this form does not show are sent as they are.
-        save.mutate({
-          year,
-          ...(legalEntityId ? { legalEntityId } : {}),
-          foundedOn: foundedOn === '' ? null : foundedOn,
-          expectedRevenue: first ? (whole === '' ? null : whole) : view.expectedRevenue,
-          filedRevenue: first ? view.filedRevenue : whole === '' ? null : whole,
-          relatedCompany: first ? related : view.relatedCompany,
-        });
+        save.mutate(citYearInputRequest(kind, year, legalEntityId, view, { foundedOn, whole, related }));
       }}
     />
   );
@@ -486,8 +516,8 @@ export function CitEstimateCard({ slug, legalEntityId, ready }: { slug: string; 
               <summary className="min-h-11 cursor-pointer text-sm font-medium md:min-h-8">{t('inputs.title')}</summary>
               <p className="mt-2 text-xs text-subtle-foreground">{t('inputs.intro')}</p>
               <div className="mt-3 grid gap-3 md:grid-cols-2">
-                <CitYearInputPanel key={`this:${legalEntityId ?? ''}:${JSON.stringify(data.inputs.thisYear)}`} kind="thisYear" year={data.year} legalEntityId={legalEntityId} view={data.inputs.thisYear} />
-                <CitYearInputPanel key={`prior:${legalEntityId ?? ''}:${JSON.stringify(data.inputs.priorYear)}`} kind="priorYear" year={data.year - 1} legalEntityId={legalEntityId} view={data.inputs.priorYear} />
+                <CitYearInputPanel key={`this:${legalEntityId ?? ''}:${data.year}`} kind="thisYear" year={data.year} legalEntityId={legalEntityId} view={data.inputs.thisYear} />
+                <CitYearInputPanel key={`prior:${legalEntityId ?? ''}:${data.year}`} kind="priorYear" year={data.year - 1} legalEntityId={legalEntityId} view={data.inputs.priorYear} />
               </div>
               <p className="mt-2 text-xs text-subtle-foreground">{t('inputs.ownerHint')}</p>
             </details>
