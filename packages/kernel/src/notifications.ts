@@ -127,6 +127,12 @@ export async function ownersAndAdmins(ctx: Pick<CommandContext, 'trx' | 'orgId'>
   return rows.map((r) => r.user_id);
 }
 
+// The org's owners only (#6816): for a notice about a change an admin could also have made, which only the owners are told of.
+export async function orgOwners(ctx: Pick<CommandContext, 'trx' | 'orgId'>): Promise<string[]> {
+  const rows = await ctx.trx.selectFrom('ludy_kernel.tenant_member').select('user_id').where('org_id', '=', ctx.orgId).where('role', '=', 'owner').execute();
+  return rows.map((r) => r.user_id);
+}
+
 // The members who keep the books of one legal entity (#6549): who holds an accountant role (FINANCE_ACCOUNTANT_ROLE_KEYS) that covers it, that is an org-wide assignment or one made for
 // exactly this entity. With `legalEntityId` null (a notice that belongs to no entity) only the org-wide ones. `finance.viewer` is not in the list. A member whose base role is `viewer` is
 // kept only where the system lets a viewer hold the role (role_assignment_check: every permission it grants is grantable_to_viewer, which is finance.accountant and external_accountant),

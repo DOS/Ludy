@@ -5,7 +5,7 @@
 // name), so a figure it states can never be wrong: the note is refused when it holds a digit, a date, a link, a promise or a claim that something was done.
 // The checklist works with AI off, and a refused or missing note changes nothing in it. Read only.
 import { z } from 'zod';
-import { zId, zVatPeriod } from './schemas.ts';
+import { zId, zMoney, zVatPeriod } from './schemas.ts';
 
 // The items, in the fixed order the screen shows them when there is no ordering from the coworker (what the later steps read comes first, the lock last).
 export const MONTH_CLOSE_ITEMS = ['proposals', 'invoices', 'bank', 'cash', 'marketplace', 'stock', 'vat', 'depreciation', 'lock'] as const;
@@ -26,6 +26,14 @@ export const zMonthCloseItem = z.object({
   period: zVatPeriod.nullable(),
   // 'sale' on the portal-invoices item when only the sales list has invoices that match no voucher, so the link opens the sales tab; absent otherwise (the purchase tab is the default).
   direction: z.literal('sale').optional(),
+  // On the 'bank' item when at least one bank account's ledger balance differs from its statement's running balance at month end (#6771); absent when all match or no statement has a balance column.
+  bankBalanceMismatch: z
+    .object({
+      count: z.number().int().positive(),
+      // Sum of absolute differences across mismatched bank accounts, as a decimal string.
+      difference: zMoney,
+    })
+    .optional(),
 });
 export type MonthCloseItem = z.infer<typeof zMonthCloseItem>;
 
