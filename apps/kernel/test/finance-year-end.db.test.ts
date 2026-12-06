@@ -338,4 +338,34 @@ suite('the year-end checklist', () => {
     expect(item(view, 'cit')).toEqual({ key: 'cit', state: 'open', waiting: false, count: 1, due: '2026-06-30' });
     expect(item(view, 'pit')).toMatchObject({ key: 'pit', state: 'open', due: '2027-03-31' });
   });
+
+  it('counts non-zero partyless 131/331 balances without double-counting, drops to 0 when settled, and isolates by org and entity (#6883)', async () => {
+    const cleanEntity = String(
+      (await admin((c) => c.query<{ id: string }>(`INSERT INTO ludy_kernel.legal_entity (org_id, name, kind, created_by) VALUES ($1, 'Chi nhánh 6883', 'branch', $2) RETURNING id`, [o.orgId, o.owner]))).rows[0]?.id,
+    );
+    const namedCustomer = await party('Khách đã gắn đối tượng');
+    const namedSupplier = await party('Nhà cung cấp đã gắn đối tượng');
+    // Normal-side balances on 131 and 331 with party_id IS NULL (for example from opening balances or manual journal entries): both flagged.
+    await entry('2024-01-01', [{ account: '131', debit: '500000', party: null }, { account: '411', credit: '500000' }], cleanEntity);
+    await entry('2024-01-01', [{ account: '156', debit: '250000' }, { account: '331', credit: '250000', party: null }], cleanEntity);
+    expect(item(await yearEnd(2024, o.owner, o.orgId, cleanEntity), 'balances')).toEqual({ key: 'balances', state: 'open', waiting: false, count: 2, partyless: 2, due: null });
+
+    // Tenant, entity, and role checks: another org and the default entity do not see cleanEntity's partyless rows, while a viewer sees the same count.
+    expect(item(await yearEnd(2024, other.owner, other.orgId), 'balances')).toEqual({ key: 'balances', state: 'done', waiting: false, count: 0, due: null });
+    expect(item(await yearEnd(2024), 'balances')).not.toHaveProperty('partyless');
+    expect(item(await yearEnd(2024, o.viewer, o.orgId, cleanEntity), 'balances')).toEqual({ key: 'balances', state: 'open', waiting: false, count: 2, partyless: 2, due: null });
+
+    // Flipping the partyless 131 balance to credit (-200000) makes it both credit-side and partyless: still counted once, not twice.
+    await entry('2024-06-15', [{ account: '112', debit: '700000' }, { account: '131', credit: '700000', party: null }], cleanEntity);
+    expect(item(await yearEnd(2024, o.owner, o.orgId, cleanEntity), 'balances')).toEqual({ key: 'balances', state: 'open', waiting: false, count: 2, partyless: 2, due: null });
+
+    // Once both partyless balances are zeroed out (and normal-side balances are posted with named parties), the count drops back to 0 and `partyless` disappears.
+    await entry('2024-12-28', [{ account: '131', debit: '200000', party: null }, { account: '112', credit: '200000' }], cleanEntity);
+    await entry('2024-12-28', [{ account: '331', debit: '250000', party: null }, { account: '112', credit: '250000' }], cleanEntity);
+    await entry('2024-12-29', [{ account: '131', debit: '400000', party: namedCustomer }, { account: '511', credit: '400000' }], cleanEntity);
+    await entry('2024-12-29', [{ account: '156', debit: '150000' }, { account: '331', credit: '150000', party: namedSupplier }], cleanEntity);
+    const settled = item(await yearEnd(2024, o.owner, o.orgId, cleanEntity), 'balances');
+    expect(settled).toEqual({ key: 'balances', state: 'done', waiting: false, count: 0, due: null });
+    expect(settled).not.toHaveProperty('partyless');
+  });
 });

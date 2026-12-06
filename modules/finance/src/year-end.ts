@@ -21,12 +21,18 @@ import { closingIsStale, isClosed } from './year-closing.ts';
 const ALL: readonly MemberRole[] = ['owner', 'admin', 'member', 'viewer'];
 
 // The parties and accounts to look at at the fiscal year's last day: a 131 party with a credit balance (the customer paid more than was invoiced), a 331 party with a debit balance (an advance to a
-// supplier), and a 3387 or 141 account with any balance (revenue received in advance, an advance to staff). Each is a legitimate state that a person decides on, so the item says "to look at"
-// and never "wrong". Every entry and reversal through the day is summed, so a reversed one nets out, as the closing entry reads the result accounts. A party marked as a duplicate (#887) counts under the party
-// kept (#6878), as the trial balance reads it, so a customer's invoices on the duplicate and receipts on the kept party do not read as a credit to look at.
-async function balancesToReview(ctx: QueryContext, entity: string, year: number, fiscalYearEndMonth: number): Promise<number> {
-  const { rows } = await sql<{ n: string }>`
-    SELECT pg_catalog.count(*)::text AS n FROM (
+// supplier), any non-zero 131 or 331 balance whose journal lines name no party (#6883, which no balance confirmation letter can cover), and a 3387 or 141 account with any balance (revenue received in
+// advance, an advance to staff). Each is a legitimate state that a person decides on, so the item says "to look at" and never "wrong". Every entry and reversal through the day is summed, so a
+// reversed one nets out, as the closing entry reads the result accounts. A party marked as a duplicate (#887) counts under the party kept (#6878), as the trial balance reads it, so a customer's
+// invoices on the duplicate and receipts on the kept party do not read as a credit to look at.
+async function balancesToReview(ctx: QueryContext, entity: string, year: number, fiscalYearEndMonth: number): Promise<{ total: number; partyless: number }> {
+  const { rows } = await sql<{ n: string; partyless: string }>`
+    SELECT
+      pg_catalog.count(*)::text AS n,
+      pg_catalog.count(*) FILTER (
+        WHERE (x.account_code LIKE '131%' OR x.account_code LIKE '331%') AND x.party_id IS NULL
+      )::text AS partyless
+    FROM (
       SELECT l.account_code, COALESCE(dp.duplicate_of, l.party_id) AS party_id, pg_catalog.sum(l.debit) - pg_catalog.sum(l.credit) AS balance
       FROM ludy_finance.journal_line l
       JOIN ludy_finance.journal_entry j ON j.org_id = l.org_id AND j.id = l.entry_id
@@ -35,8 +41,11 @@ async function balancesToReview(ctx: QueryContext, entity: string, year: number,
         AND (l.account_code LIKE '131%' OR l.account_code LIKE '331%' OR l.account_code LIKE '3387%' OR l.account_code LIKE '141%')
       GROUP BY l.account_code, COALESCE(dp.duplicate_of, l.party_id)
     ) x
-    WHERE (x.account_code LIKE '131%' AND x.balance < 0) OR (x.account_code LIKE '331%' AND x.balance > 0) OR (x.account_code LIKE '3387%' AND x.balance <> 0) OR (x.account_code LIKE '141%' AND x.balance <> 0)`.execute(ctx.trx);
-  return Number(rows[0]?.n ?? 0);
+    WHERE (x.account_code LIKE '131%' AND (x.balance < 0 OR (x.party_id IS NULL AND x.balance <> 0)))
+       OR (x.account_code LIKE '331%' AND (x.balance > 0 OR (x.party_id IS NULL AND x.balance <> 0)))
+       OR (x.account_code LIKE '3387%' AND x.balance <> 0)
+       OR (x.account_code LIKE '141%' AND x.balance <> 0)`.execute(ctx.trx);
+  return { total: Number(rows[0]?.n ?? 0), partyless: Number(rows[0]?.partyless ?? 0) };
 }
 
 // The asset months of the fiscal year not depreciated, through the last month that has ended; null when the entity has no fixed asset or prepaid cost that starts by the year's end.
@@ -150,9 +159,11 @@ export async function financeYearEnd(ctx: QueryContext, input: FinanceYearEndInp
     household || resultCarried || !closed
       ? true
       : carryResultLines(await retainedEarningsBalance(ctx, entity, yearLast(input.year, fyEndMonth))).length > 0;
+  const balances = await balancesToReview(ctx, entity, input.year, fyEndMonth);
   return buildYearEnd(entity, input.year, today, {
     household,
-    balances: await balancesToReview(ctx, entity, input.year, fyEndMonth),
+    balances: balances.total,
+    partylessBalances: balances.partyless,
     assetMonthsOpen: await assetMonthsOpen(ctx, entity, input.year, today, fyEndMonth),
     unregisteredAssets: await countUnregisteredAssetLines(ctx, entity, yearLast(input.year, fyEndMonth)),
     stockKept: stock.kept,

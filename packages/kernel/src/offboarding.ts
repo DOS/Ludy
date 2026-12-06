@@ -67,9 +67,9 @@ export const EXPORT_TABLES = {
   'kernel.agent': { from: 'ludy_kernel.agent', omit: [] },
   'kernel.task': { from: 'ludy_kernel.task', omit: [] },
   'kernel.task_comment': { from: 'ludy_kernel.task_comment', omit: [] },
-  // Members' calendars (#1313): working hours and events, bookings included.
+  // Members' calendars (#1313): working hours and events, bookings included. Personal to-do timeblocks (kind = 'todo', ADR-0037 / ADR-0067) stay out of org exports.
   'kernel.availability_rule': { from: 'ludy_kernel.availability_rule', omit: [] },
-  'kernel.calendar_event': { from: 'ludy_kernel.calendar_event', omit: [] },
+  'kernel.calendar_event': { from: "(SELECT e.* FROM ludy_kernel.calendar_event e WHERE e.kind <> 'todo')", omit: [] },
   // Connected channel accounts (ADR-0025). Their sealed tokens (ludy_kernel.credential) are secrets and stay out.
   // The keyed hash of the Meta user who granted a connection (Meta's data deletion callback) is the deployment's, not the org's.
   'kernel.channel_connection': { from: 'ludy_kernel.channel_connection', omit: ['granted_by_hash', 'chat_hook', 'chat_hook_next', 'chat_hook_key_id', 'chat_displace_pending', 'chat_hook_rekey_after', 'chat_business_order', 'hide_uncertain_cursor', 'hide_uncertain_pages'] },
@@ -197,6 +197,8 @@ export const EXPORT_TABLES = {
   'finance.cit_year_input': { from: 'ludy_finance.cit_year_input', omit: [] },
   // Per-line human confirm/override decisions on flagged non-deductible expenses in 02/CNKD-TNCN-QTT (#6782).
   'finance.household_qtt_expense_override': { from: 'ludy_finance.household_qtt_expense_override', omit: [] },
+  // The open invoices behind an opening balance line of a customer or supplier (#6898): number, dates and amount, no names.
+  'finance.opening_invoice': { from: 'ludy_finance.opening_invoice', omit: [] },
   // How long a customer has to pay, and the weekly reminder item.
   'finance.collection_setting': { from: 'ludy_finance.collection_setting', omit: [] },
   'finance.customer_collection': { from: 'ludy_finance.customer_collection', omit: [] },

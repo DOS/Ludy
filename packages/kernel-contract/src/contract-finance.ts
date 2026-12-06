@@ -309,6 +309,7 @@ import {
   zStockMoveFromOrderLineResult,
 } from './finance-orders.ts';
 import { zOpeningBalanceImport, zOpeningBalancePreview } from './opening-balance.ts';
+import { zOpeningInvoiceList, zOpeningInvoiceListResult, zOpeningInvoiceReplace, zOpeningInvoiceReplaceResult } from './opening-invoice.ts';
 import {
   MISSING_INVOICE_REMINDER_DAY_MAX,
   PORTAL_LIST_DIRECTIONS,
@@ -440,6 +441,13 @@ export const financeContractParts = {
     post: oc
       .input(zOpeningBalanceImport.extend({ idempotencyKey: zId }))
       .output(z.object({ journalEntryId: zId, lines: z.number().int().positive() })),
+  },
+  // The open invoices behind the opening balance of a customer (131) or supplier (331) (#6898), so they age like any other open invoice. list: every member who reads the books; replace (R2, owners and
+  // admins, humans only, audited) swaps the whole breakdown of one party's opening line, an empty list clears it. Errors: OPENING_INVOICE_NO_OPENING_ENTRY (409), OPENING_INVOICE_NO_OPENING_LINE (404),
+  // OPENING_INVOICE_EXCEEDS_LINE, OPENING_INVOICE_ISSUE_AFTER_OPENING, OPENING_INVOICE_DUPLICATE_NUMBER, OPENING_INVOICE_DUE_BEFORE_ISSUE, OPENING_INVOICE_AMOUNT_INVALID (422).
+  openingInvoice: {
+    list: oc.input(zOpeningInvoiceList).output(zOpeningInvoiceListResult),
+    replace: oc.input(zOpeningInvoiceReplace).output(zOpeningInvoiceReplaceResult),
   },
   // The org's chart: the TT133 accounts and its own sub-accounts (#319), inactive ones included (pickers hide them).
   accounts: {

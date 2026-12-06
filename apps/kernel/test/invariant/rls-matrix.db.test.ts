@@ -155,8 +155,6 @@ const PENDING_TABLES = new Set<string>([
   'ludy_email.topic',
   // #6715 (step 0): the disposal voucher proposal of a fixed asset's end, one row per end or re-proposal, the latest row of an asset is the live link (org_id, le_scope, SELECT and INSERT only). Lands before its table.
   'ludy_finance.fixed_asset_end_proposal',
-  // #6898 (step 1 of 2): the open invoices behind an opening balance line of a customer or supplier (org_id, le_scope, apply_tenant_rls; written by owners and admins). Lands before its table.
-  'ludy_finance.opening_invoice',
   // Stage 13 HR (#6740, #6742, Step 0): annual PIT finalization checklist & 08/UQ-QTT-TNCN, and 3-step SME performance appraisal cycles/participants (org_id, le_scope, apply_tenant_rls, mcp_sealed_closed, member_vy_sealed_closed); #6741 (bhxh_c12_reconcile) graduated to active RLS checks.
   'ludy_hr.pit_finalization_item',
   'ludy_hr.review_cycle',
