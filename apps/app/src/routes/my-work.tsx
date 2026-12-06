@@ -509,7 +509,6 @@ function HandOverDialog({ todo, disabled, onDone }: { todo: Todo; disabled: bool
   const t = useTranslations('myWork');
   const common = useTranslations('common');
   const f = useFormat();
-  useScreenTitle(t('title'));
   const hasProjects = projectsInstalled();
   const chart = useQuery(orpc.chart.get.queryOptions());
   const positions = (chart.data?.positions ?? []).filter((p) => p.status !== 'archived');
@@ -749,7 +748,6 @@ function TodoEditor({ todo, lists, onClose }: { todo: Todo; lists: readonly Todo
   const t = useTranslations('myWork');
   const common = useTranslations('common');
   const f = useFormat();
-  useScreenTitle(t('title'));
   const [title, setTitle] = useState(todo.title);
   const [details, setDetails] = useState(todo.details);
   const [steps, setSteps] = useState<TodoStep[]>(todo.checklist);
