@@ -657,6 +657,7 @@ export const KERNEL_ERROR_CODES = [
   // The 01/CNKD quarterly return worksheet (#2518).
   'HOUSEHOLD_RETURN_NOT_REQUIRED',
   'HOUSEHOLD_RETURN_METHOD',
+  'HOUSEHOLD_RETURN_PIT_HELD',
   'HOUSEHOLD_RETURN_PROFILE_CHANGED',
   'HOUSEHOLD_CNKD_QUARTER_OPEN',
   // The year-end revaluation worksheet of foreign-currency balances (#6896).
