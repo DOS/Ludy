@@ -113,7 +113,7 @@ describe('the worksheet', () => {
     };
     const html = render('vi', parts);
     expect(html).toContain('data-testid="cit-revenue-base"');
-    for (const text of ['8.500.000.000', '400.000.000', 'tổng cộng', '8.250.000.000']) expect(html, text).toContain(text);
+    for (const text of ['₫8,500,000,000', '₫400,000,000', '₫100,000,000', '₫50,000,000', 'tổng cộng ₫8,250,000,000']) expect(html, text).toContain(text);
     expect(html).toContain('data-testid="cit-true-ups"');
     expect(html).toContain('Nghị định 252/2026/NĐ-CP Điều 24 khoản 3');
     expect(html).toContain('[cit-prior:NĂM]');
