@@ -27,11 +27,26 @@ export function ProjectNavCustomizeDialog({ open, onOpenChange }: ProjectNavCust
   const [mode, setMode] = useProjectNavMode();
 
   const handleKeyDown = (event: React.KeyboardEvent<HTMLDivElement>) => {
-    if (event.key !== 'ArrowDown' && event.key !== 'ArrowRight' && event.key !== 'ArrowUp' && event.key !== 'ArrowLeft') {
+    if (
+      event.key !== 'ArrowDown' &&
+      event.key !== 'ArrowRight' &&
+      event.key !== 'ArrowUp' &&
+      event.key !== 'ArrowLeft' &&
+      event.key !== 'Home' &&
+      event.key !== 'End'
+    ) {
       return;
     }
     event.preventDefault();
-    const nextIndex = (NAV_MODES.indexOf(mode) + 1) % NAV_MODES.length;
+    const currentIndex = NAV_MODES.indexOf(mode);
+    const nextIndex =
+      event.key === 'Home'
+        ? 0
+        : event.key === 'End'
+          ? NAV_MODES.length - 1
+          : event.key === 'ArrowUp' || event.key === 'ArrowLeft'
+            ? (currentIndex - 1 + NAV_MODES.length) % NAV_MODES.length
+            : (currentIndex + 1) % NAV_MODES.length;
     const next = NAV_MODES[nextIndex];
     if (next) {
       setMode(next);
