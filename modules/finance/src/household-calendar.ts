@@ -7,7 +7,7 @@ import { vietnamToday, zHouseholdTaxCalendar, zHouseholdTaxCalendarGet } from '@
 import type { MemberRole } from '@ludy/db';
 import { DomainError, defineQuery } from '@ludy/kernel-runtime';
 import { money, toMoney } from '@ludy/l10n-vn';
-import { HOUSEHOLD_DUE_BASIS, HOUSEHOLD_MONTHLY_ABOVE, householdCalendar, type Calendar } from './domain/household-calendar.ts';
+import { HOUSEHOLD_ALERT_BASIS, HOUSEHOLD_DUE_BASIS, HOUSEHOLD_MONTHLY_ABOVE, householdCalendar, incomeRunStart, type Calendar } from './domain/household-calendar.ts';
 import { pickInForce } from './domain/household-rules.ts';
 import { THRESHOLD_CODE } from './household-annual.ts';
 import { householdProfileView } from './household.ts';
@@ -53,11 +53,20 @@ export const householdTaxCalendar = defineQuery({
     const incomeRow = inForce.get(INCOME_METHOD_THRESHOLD_CODE);
     const noTax = noTaxRow ? toMoney(money(noTaxRow.amount)) : null;
     const incomeMethod = incomeRow ? toMoney(money(incomeRow.amount)) : null;
+    // The profiles in force by the reference day: the run of income-method rows that ends at the latest one starts the lock-in of two years (Decree 68 Art. 4.5.đ).
+    const profileRows = await ctx.trx
+      .selectFrom('ludy_finance.household_profile')
+      .select(['effective_from', 'pit_method'])
+      .where('org_id', '=', ctx.orgId)
+      .where('legal_entity_id', '=', entity)
+      .where('effective_from', '<=', today < yearEnd ? today : yearEnd)
+      .execute();
+    const incomeSince = incomeRunStart(profileRows);
     const monthRevenue = await salesByMonthOf(ctx, entity, input.year);
     const hasProfile = opened !== undefined && view.profile !== null;
     const calendar: Calendar = hasProfile
-      ? householdCalendar({ year: input.year, today, method, openedOn: opened.effective_from, monthRevenue, noTax, incomeMethod })
-      : { ...householdCalendar({ year: input.year, today, method: null, openedOn: yearEnd, monthRevenue, noTax: null, incomeMethod: null }), mode: 'notice_only' as const, dues: [] };
+      ? householdCalendar({ year: input.year, today, method, openedOn: opened.effective_from, monthRevenue, noTax, incomeMethod, incomeSince })
+      : { ...householdCalendar({ year: input.year, today, method: null, openedOn: yearEnd, monthRevenue, noTax: null, incomeMethod: null, incomeSince: null }), mode: 'notice_only' as const, dues: [], alerts: [] };
     return zHouseholdTaxCalendar.parse({
       year: input.year,
       today,
@@ -67,6 +76,7 @@ export const householdTaxCalendar = defineQuery({
       yearEnded: calendar.yearEnded,
       mode: calendar.mode,
       thresholds: { noTax, incomeMethod, monthlyAbove: HOUSEHOLD_MONTHLY_ABOVE },
+      alerts: calendar.alerts.map((a) => ({ ...a, legalBasis: HOUSEHOLD_ALERT_BASIS[a.kind] })),
       dues: calendar.dues.map((d) => ({ ...d, daysLeft: daysBetween(today, d.dueDate), legalBasis: HOUSEHOLD_DUE_BASIS[d.kind], confirmed: false })),
       // The table of rules waits for the accountant (#61), so the calendar is a working answer and every row says so.
       commentary: true,
