@@ -12,6 +12,7 @@ import { Input } from '@ludy/ui/components/input';
 import { TableCell, TableRow } from '@ludy/ui/components/table';
 import { RecordNotesPanel, notesInstalled } from '../components/notes-panel.tsx';
 import { useChosenEntity } from '../components/entity-switcher.tsx';
+import { PartyBalanceConfirmationDialog } from '../components/party-balance-confirmation-dialog.tsx';
 import { EditParty, MergeParty, PartyDuplicates } from '../components/party-edit.tsx';
 import { DataTable, Empty, LoadError, PageHeader, TableSkeleton } from '../components/ui.tsx';
 import { useFormat } from '../i18n/provider.tsx';
@@ -26,19 +27,23 @@ function CustomerRow({
   columns,
   canManage,
   canEdit,
+  legalEntityId,
 }: {
   customer: Customer;
   others: readonly Customer[];
   columns: number;
   canManage: boolean;
   canEdit: boolean;
+  legalEntityId?: string | undefined;
 }) {
   const t = useTranslations('customers');
+  const tc = useTranslations('balanceConfirmation');
   const tn = useTranslations('notes');
   const f = useFormat();
   const { slug } = useParams({ strict: false }) as { slug: string };
   const [editing, setEditing] = useState(false);
   const [notesOpen, setNotesOpen] = useState(false);
+  const [confirmOpen, setConfirmOpen] = useState(false);
   const contact = [customer.phone, customer.email].filter(Boolean).join(' · ');
   return (
     <>
@@ -55,6 +60,16 @@ function CustomerRow({
         <TableCell data-label={t('columns.receivable')} className={`${NUM} font-medium text-foreground`}>{f.money(customer.receivable)}</TableCell>
         {canEdit && (
           <TableCell className="text-right">
+            <Button
+              type="button"
+              variant="ghost"
+              size="sm"
+              className="min-h-11"
+              onClick={() => setConfirmOpen(true)}
+              aria-label={tc('actionOf', { name: customer.name })}
+            >
+              {tc('action')}
+            </Button>
             {!editing && (
               <Button variant="ghost" size="sm" onClick={() => setEditing(true)} aria-label={t('editOf', { name: customer.name })}>
                 {t('edit')}
@@ -69,6 +84,16 @@ function CustomerRow({
           </TableCell>
         )}
       </TableRow>
+      {confirmOpen && (
+        <PartyBalanceConfirmationDialog
+          open={confirmOpen}
+          onOpenChange={setConfirmOpen}
+          partyId={customer.id}
+          partyName={customer.name}
+          legalEntityId={legalEntityId}
+          defaultAccountCode="131"
+        />
+      )}
       {editing && (
         <TableRow>
           <TableCell colSpan={columns} className="py-3">
@@ -136,7 +161,7 @@ export function CustomersPage() {
         <>
           <DataTable head={head} numeric={[2, 4]} stacked>
             {rows.map((c) => (
-              <CustomerRow key={c.id} customer={c} others={rows} columns={head.length} canManage={canManage} canEdit={canEdit} />
+              <CustomerRow key={c.id} customer={c} others={rows} columns={head.length} canManage={canManage} canEdit={canEdit} legalEntityId={entity.legalEntityId} />
             ))}
           </DataTable>
           {customers.error && (

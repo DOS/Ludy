@@ -1,0 +1,326 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Meta Click-to-Message ad attribution report (#6825, owner decision 2026-12-06): joins the org's Meta ad spend
+// and campaign objects (`ludy_ads.ad_account`, `ad_object`, `ad_spend_day`) with inbound Click-to-Message
+// conversations (`ludy_kernel.conversation.referral_ad_id`) and won deals read through `ctx.query('crm.signals.won_deals')`
+// (never cross-module SQL). Inbound only: zero conversion events or data are sent back to Meta.
+//
+// Money and costs: every sum and division goes through `decimal.js` (`spendText` / `costPerResult`); costs are
+// decimal strings in the account's own currency, `null` when the denominator is zero. Account and campaign names
+// come from external platforms: every name is scrubbed to one plain line and fallback account numbers are stripped;
+// the report carries `tainted: true`. Works with AI off for owners and admins (`ads.attribution.report`).
+import { Decimal } from 'decimal.js';
+import { sql } from 'kysely';
+import type { MemberRole } from '@ludy/db';
+import {
+  ADS_ATTRIBUTION_MAX_DAYS,
+  ADS_ATTRIBUTION_UNLINKED_ADS_MAX,
+  plainLine,
+  zAdsAttributionInput,
+  type AdsAttributionCampaign,
+  type AdsAttributionInput,
+  type AdsAttributionReport,
+  type AdsAttributionUnlinkedAd,
+  type CrmWonDealSignal,
+} from '@ludy/kernel-contract';
+import { DomainError, defineQuery, type QueryContext } from '@ludy/kernel-runtime';
+import { addDays, costPerResult, spendText } from './domain.ts';
+
+const ADMINS: readonly MemberRole[] = ['owner', 'admin'];
+const META_PROVIDERS = ['meta_ads', 'sandbox_ads'] as const;
+const NAME_MAX = 200;
+const FALLBACK_NAME = /^(Meta ad account|Google Ads account|TikTok ad account)\s+\S+/i;
+const accountNameLine = (value: string): string => plainLine(plainLine(value, NAME_MAX).replace(FALLBACK_NAME, '$1'), NAME_MAX);
+
+interface CampaignBucket {
+  adAccountId: string;
+  adAccountName: string;
+  launchId: string | null;
+  campaignExternalId: string;
+  campaignName: string;
+  currency: string | null;
+  spend: Decimal;
+  conversations: number;
+  wonDeals: number;
+  wonAmount: Decimal;
+}
+
+interface UnlinkedBucket {
+  referralAdId: string;
+  conversations: number;
+  wonDeals: number;
+  wonAmount: Decimal;
+}
+
+async function readWonDeals(ctx: QueryContext): Promise<{ crmAvailable: boolean; deals: CrmWonDealSignal[] }> {
+  if (!ctx.installed('crm')) return { crmAvailable: false, deals: [] };
+  try {
+    const res = await ctx.query<CrmWonDealSignal[]>('crm.signals.won_deals', {});
+    if (res.status !== 'ok') return { crmAvailable: false, deals: [] };
+    return { crmAvailable: true, deals: res.value };
+  } catch (error) {
+    if (error instanceof DomainError && (error.code === 'MODULE_DISABLED' || error.code === 'APP_DISABLED')) {
+      return { crmAvailable: false, deals: [] };
+    }
+    throw error;
+  }
+}
+
+export async function loadMetaAttribution(ctx: QueryContext, input: AdsAttributionInput): Promise<AdsAttributionReport> {
+  const to = input.to ?? new Date().toISOString().slice(0, 10);
+  const from = input.from ?? addDays(to, -29);
+  if (from > to || (Date.parse(`${to}T00:00:00Z`) - Date.parse(`${from}T00:00:00Z`)) / 86_400_000 >= ADS_ATTRIBUTION_MAX_DAYS) {
+    throw new DomainError('ADS_RANGE_INVALID', 422, `Chỉ xem được tối đa ${ADS_ATTRIBUTION_MAX_DAYS} ngày một lần`);
+  }
+
+  if (input.adAccountId) {
+    const exists = await ctx.trx
+      .selectFrom('ludy_ads.ad_account')
+      .select('id')
+      .where('org_id', '=', ctx.orgId)
+      .where('id', '=', input.adAccountId)
+      .executeTakeFirst();
+    if (!exists) throw new DomainError('ADS_ACCOUNT_NOT_FOUND', 404, 'Không tìm thấy tài khoản quảng cáo này');
+  }
+
+  let accountsQuery = ctx.trx
+    .selectFrom('ludy_ads.ad_account')
+    .select(['id', 'name', 'currency', 'provider'])
+    .where('org_id', '=', ctx.orgId)
+    .where('provider', 'in', [...META_PROVIDERS]);
+  if (input.adAccountId) {
+    accountsQuery = accountsQuery.where('id', '=', input.adAccountId);
+  }
+  const accountRows = await accountsQuery.orderBy('name').orderBy('id').execute();
+  const accountById = new Map(accountRows.map((a) => [a.id, a]));
+  const accountIds = accountRows.map((a) => a.id);
+
+  // Map Meta ad external_id -> campaign via ad_object (joined by launch_id within the org).
+  const adToCampaign = new Map<string, { adAccountId: string; launchId: string; campaignExternalId: string; campaignName: string }>();
+  const campaignBuckets = new Map<string, CampaignBucket>();
+  const campaignKey = (adAccountId: string, campaignExternalId: string): string => `${adAccountId}:${campaignExternalId}`;
+
+  if (accountIds.length > 0) {
+    const objectRows = await ctx.trx
+      .selectFrom('ludy_ads.ad_object')
+      .select(['ad_account_id', 'launch_id', 'level', 'external_id', 'name'])
+      .where('org_id', '=', ctx.orgId)
+      .where('ad_account_id', 'in', accountIds)
+      .where('level', 'in', ['campaign', 'ad'])
+      .execute();
+
+    const campaignByLaunch = new Map<string, { adAccountId: string; launchId: string; externalId: string; name: string }>();
+    for (const row of objectRows) {
+      if (row.level === 'campaign') {
+        campaignByLaunch.set(row.launch_id, {
+          adAccountId: row.ad_account_id,
+          launchId: row.launch_id,
+          externalId: row.external_id,
+          name: row.name,
+        });
+      }
+    }
+    for (const row of objectRows) {
+      if (row.level !== 'ad') continue;
+      const camp = campaignByLaunch.get(row.launch_id);
+      if (!camp) continue;
+      adToCampaign.set(row.external_id, {
+        adAccountId: camp.adAccountId,
+        launchId: camp.launchId,
+        campaignExternalId: camp.externalId,
+        campaignName: camp.name,
+      });
+    }
+
+    const spendRows = await ctx.trx
+      .selectFrom('ludy_ads.ad_spend_day as d')
+      .select([
+        'd.ad_account_id',
+        'd.external_object_id',
+        sql<string>`(pg_catalog.array_agg(d.object_name ORDER BY d.day DESC))[1]`.as('name'),
+        sql<string>`(pg_catalog.array_agg(d.currency ORDER BY d.day DESC))[1]`.as('currency'),
+        sql<string>`pg_catalog.sum(d.spend)::text`.as('spend'),
+      ])
+      .where('d.org_id', '=', ctx.orgId)
+      .where('d.ad_account_id', 'in', accountIds)
+      .where('d.level', '=', 'campaign')
+      .where('d.day', '>=', from)
+      .where('d.day', '<=', to)
+      .groupBy(['d.ad_account_id', 'd.external_object_id'])
+      .execute();
+
+    // Map campaignExternalId -> launchId if a Ludy launch owns that campaign.
+    const launchByCampaign = new Map<string, string>();
+    for (const camp of campaignByLaunch.values()) {
+      launchByCampaign.set(campaignKey(camp.adAccountId, camp.externalId), camp.launchId);
+    }
+
+    for (const r of spendRows) {
+      const acc = accountById.get(r.ad_account_id);
+      if (!acc) continue;
+      const key = campaignKey(r.ad_account_id, r.external_object_id);
+      campaignBuckets.set(key, {
+        adAccountId: r.ad_account_id,
+        adAccountName: accountNameLine(acc.name),
+        launchId: launchByCampaign.get(key) ?? null,
+        campaignExternalId: plainLine(r.external_object_id, NAME_MAX),
+        campaignName: plainLine(r.name, NAME_MAX),
+        currency: r.currency ?? acc.currency,
+        spend: new Decimal(r.spend),
+        conversations: 0,
+        wonDeals: 0,
+        wonAmount: new Decimal(0),
+      });
+    }
+  }
+
+  // Read attributed conversations in the window (org-scoped under RLS; ids and dates only, never customer text).
+  const { rows: convRows } = await sql<{
+    id: string;
+    referral_ad_id: string;
+    party_id: string | null;
+    opened_on: string;
+    opened_at: Date;
+  }>`
+    SELECT c.id, c.referral_ad_id, c.party_id,
+           pg_catalog.to_char((c.opened_at AT TIME ZONE 'Asia/Ho_Chi_Minh')::date, 'YYYY-MM-DD') AS opened_on,
+           c.opened_at
+    FROM ludy_kernel.conversation c
+    WHERE c.org_id = ${ctx.orgId}::uuid
+      AND c.referral_ad_id IS NOT NULL
+      AND (c.opened_at AT TIME ZONE 'Asia/Ho_Chi_Minh')::date >= ${from}::date
+      AND (c.opened_at AT TIME ZONE 'Asia/Ho_Chi_Minh')::date <= ${to}::date
+    ORDER BY c.opened_at DESC, c.id DESC`.execute(ctx.trx);
+
+  const ensureCampaignBucket = (mapped: { adAccountId: string; launchId: string; campaignExternalId: string; campaignName: string }): CampaignBucket | null => {
+    const key = campaignKey(mapped.adAccountId, mapped.campaignExternalId);
+    let bucket = campaignBuckets.get(key);
+    if (!bucket) {
+      const acc = accountById.get(mapped.adAccountId);
+      if (!acc) return null;
+      bucket = {
+        adAccountId: mapped.adAccountId,
+        adAccountName: accountNameLine(acc.name),
+        launchId: mapped.launchId,
+        campaignExternalId: plainLine(mapped.campaignExternalId, NAME_MAX),
+        campaignName: plainLine(mapped.campaignName, NAME_MAX),
+        currency: acc.currency,
+        spend: new Decimal(0),
+        conversations: 0,
+        wonDeals: 0,
+        wonAmount: new Decimal(0),
+      };
+      campaignBuckets.set(key, bucket);
+    }
+    return bucket;
+  };
+
+  const unlinkedBuckets = new Map<string, UnlinkedBucket>();
+  const convsByParty = new Map<string, Array<{ referralAdId: string; openedOn: string }>>();
+
+  for (const c of convRows) {
+    const mapped = adToCampaign.get(c.referral_ad_id);
+    if (mapped) {
+      const bucket = ensureCampaignBucket(mapped);
+      if (bucket) bucket.conversations += 1;
+    } else if (!input.adAccountId) {
+      let unlinked = unlinkedBuckets.get(c.referral_ad_id);
+      if (!unlinked) {
+        unlinked = { referralAdId: c.referral_ad_id, conversations: 0, wonDeals: 0, wonAmount: new Decimal(0) };
+        unlinkedBuckets.set(c.referral_ad_id, unlinked);
+      }
+      unlinked.conversations += 1;
+    }
+
+    if (c.party_id !== null) {
+      // Only track conversations eligible under the active filter for deal attribution.
+      if (mapped || !input.adAccountId) {
+        const list = convsByParty.get(c.party_id) ?? [];
+        list.push({ referralAdId: c.referral_ad_id, openedOn: c.opened_on });
+        convsByParty.set(c.party_id, list);
+      }
+    }
+  }
+
+  // Attribute won deals via CRM signal query (last-touch attributed conversation on or before wonOn, at most one ad per deal).
+  const { crmAvailable, deals } = await readWonDeals(ctx);
+  for (const deal of deals) {
+    if (deal.wonOn < from || deal.wonOn > to) continue;
+    const partyConvs = convsByParty.get(deal.partyId);
+    if (!partyConvs) continue;
+    // convRows is ordered by opened_at DESC, id DESC, so the first entry with openedOn <= deal.wonOn is last-touch.
+    const match = partyConvs.find((c) => c.openedOn <= deal.wonOn);
+    if (!match) continue;
+    const mapped = adToCampaign.get(match.referralAdId);
+    if (mapped) {
+      const bucket = ensureCampaignBucket(mapped);
+      if (bucket) {
+        bucket.wonDeals += 1;
+        bucket.wonAmount = bucket.wonAmount.plus(deal.amount);
+      }
+    } else if (!input.adAccountId) {
+      const unlinked = unlinkedBuckets.get(match.referralAdId);
+      if (unlinked) {
+        unlinked.wonDeals += 1;
+        unlinked.wonAmount = unlinked.wonAmount.plus(deal.amount);
+      }
+    }
+  }
+
+  const allCampaigns = [...campaignBuckets.values()]
+    .sort(
+      (a, b) =>
+        b.wonDeals - a.wonDeals ||
+        b.conversations - a.conversations ||
+        b.spend.comparedTo(a.spend) ||
+        a.campaignExternalId.localeCompare(b.campaignExternalId),
+    )
+    .map(
+      (b): AdsAttributionCampaign => ({
+        adAccountId: b.adAccountId,
+        adAccountName: b.adAccountName,
+        launchId: b.launchId,
+        campaignExternalId: b.campaignExternalId,
+        campaignName: b.campaignName,
+        currency: b.currency,
+        spend: spendText(b.spend, b.currency),
+        conversations: b.conversations,
+        wonDeals: b.wonDeals,
+        wonAmount: spendText(b.wonAmount, 'VND'),
+        costPerConversation: costPerResult(b.spend, b.conversations > 0 ? b.conversations : null, b.currency),
+        costPerWonDeal: costPerResult(b.spend, b.wonDeals > 0 ? b.wonDeals : null, b.currency),
+      }),
+    );
+
+  const allUnlinked = [...unlinkedBuckets.values()]
+    .sort((a, b) => b.wonDeals - a.wonDeals || b.conversations - a.conversations || a.referralAdId.localeCompare(b.referralAdId))
+    .map(
+      (u): AdsAttributionUnlinkedAd => ({
+        referralAdId: u.referralAdId,
+        conversations: u.conversations,
+        wonDeals: u.wonDeals,
+        wonAmount: spendText(u.wonAmount, 'VND'),
+      }),
+    );
+
+  const limit = input.limit;
+  return {
+    from,
+    to,
+    crmAvailable,
+    campaigns: allCampaigns.slice(0, limit),
+    truncated: allCampaigns.length > limit,
+    unlinkedAds: allUnlinked.slice(0, ADS_ATTRIBUTION_UNLINKED_ADS_MAX),
+    unlinkedAdsTruncated: allUnlinked.length > ADS_ATTRIBUTION_UNLINKED_ADS_MAX,
+    tainted: true,
+  };
+}
+
+// Human-readable Meta ad attribution report (works with AI off, for owners and admins).
+export const adsAttributionReport = defineQuery({
+  name: 'ads.attribution.report',
+  input: zAdsAttributionInput,
+  access: ADMINS,
+  handler: async (ctx, input): Promise<AdsAttributionReport> => loadMetaAttribution(ctx, input),
+});
+
+export const attributionQueries = [adsAttributionReport];
