@@ -282,6 +282,8 @@ describe('a translation is never a source: the migrations (E1, #3184)', () => {
       'ludy_kernel_org_purge_stage13b.sql',
       // #6742 (HR Stage 13C S13-3): org_purge restates the full table list with ludy_hr.pit_finalization_item deleted inside the ludy.org_purge GUC window ahead of payroll_employee.
       'ludy_kernel_org_purge_stage13c.sql',
+      // #6740 (HR Stage 13A S13-1): org_purge restates the full table list adding review_participant and review_cycle ahead of payroll_employee, department, and tenant_member.
+      'ludy_kernel_org_purge_stage13a.sql',
     ]);
   });
 });

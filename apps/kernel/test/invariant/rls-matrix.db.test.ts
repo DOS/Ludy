@@ -155,9 +155,7 @@ const PENDING_TABLES = new Set<string>([
   'ludy_email.topic',
   // #6715 (step 0): the disposal voucher proposal of a fixed asset's end, one row per end or re-proposal, the latest row of an asset is the live link (org_id, le_scope, SELECT and INSERT only). Lands before its table.
   'ludy_finance.fixed_asset_end_proposal',
-  // Stage 13 HR (#6740, #6741, #6742): BHXH C12 reconcile (#6741) and PIT finalization (#6742) graduated to active RLS checks; 3-step SME performance appraisal cycles/participants remain pending Stage 13A.
-  'ludy_hr.review_cycle',
-  'ludy_hr.review_participant',
+  // Stage 13 HR (#6740, #6741, #6742): all three Stage 13 features (BHXH C12 reconcile #6741, PIT finalization #6742, and 3-step SME performance appraisal #6740) are graduated to active RLS checks.
   // Stage 12 HR (#6670, #6671, #6672, #6673 promoted): #6671 (approval_delegation) landed in 20270504110000 alongside 12A/12C/12D and is covered by active RLS checks.
   // #542 (Email E5, step 1): kernel contact points (kind email, value_norm not unique, source_trust, verified_at) backfilled from party.email.
   'ludy_kernel.contact_point',
@@ -4128,7 +4126,7 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
       };
     },
   },
-  // #6740 (Stage 13A, Step 0): SME 3-step performance appraisal cycle (owner/admin write and participant/linked-employee read in a user context; sealed-closed to mcp_* and member_vy; system and agent contexts read and write none). Lands in PENDING_TABLES before its migration.
+  // #6740 (Stage 13A, S13-1): SME 3-step performance appraisal cycle (owner/admin write and participant/linked-employee read in a user context; sealed-closed to mcp_* and member_vy; system and agent contexts read and write none).
   'ludy_hr.review_cycle': {
     update: { set: 'updated_at = updated_at' },
     make: (o) => ({
@@ -4139,7 +4137,7 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
       },
     }),
   },
-  // #6740 (Stage 13A, Step 0): SME 3-step performance appraisal participant record (owner/admin, L1 manager, and linked self-employee in a user context; sealed-closed to mcp_* and member_vy; system and agent contexts read and write none). Lands in PENDING_TABLES before its migration.
+  // #6740 (Stage 13A, S13-1): SME 3-step performance appraisal participant record (owner/admin, L1 manager, and linked self-employee in a user context; sealed-closed to mcp_* and member_vy; system and agent contexts read and write none).
   'ludy_hr.review_participant': {
     update: { set: 'updated_at = updated_at' },
     make: (o) => {

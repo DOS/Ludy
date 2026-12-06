@@ -986,6 +986,20 @@ export const employeeErase = defineCommand({
       'updated_at',
     ]),
     tableWrite(hrManifest.tables, 'ludy_hr', 'employment_letter_request', ['status', 'purpose', 'decision_note', 'updated_at']),
+    tableWrite(hrManifest.tables, 'ludy_hr', 'review_participant', [
+      'department_id',
+      'self_summary',
+      'self_highlights',
+      'self_challenges',
+      'manager_summary',
+      'manager_strengths',
+      'manager_growth',
+      'final_note',
+      'linked_okr_objective_ids',
+      'linked_recognition_ids',
+      'erased_at',
+      'updated_at',
+    ]),
     tableWrite(hrManifest.tables, 'ludy_hr', 'pit_finalization_item', ['authorization_status', 'certificate_03_ref', 'employee_note', 'hr_note', 'erased_at', 'updated_at']),
     // The person's key, deleted by ludy_kernel.subject_key_shred.
     tableWrite(kernelManifest.tables, 'ludy_kernel', 'subject_key', ['ref']),
@@ -1618,6 +1632,29 @@ export const employeeErase = defineCommand({
       .where((eb) => eb.or([eb('purpose', 'is not', null), eb('decision_note', 'is not', null)]))
       .returning('id')
       .execute();
+    const erasedReviewParticipants = await ctx.trx
+      .updateTable('ludy_hr.review_participant')
+      .set({
+        department_id: null,
+        self_summary: null,
+        self_highlights: null,
+        self_challenges: null,
+        manager_summary: null,
+        manager_strengths: null,
+        manager_growth: null,
+        final_note: null,
+        linked_okr_objective_ids: sql`'{}'::uuid[]`,
+        linked_recognition_ids: sql`'{}'::uuid[]`,
+        erased_at: sql`COALESCE(erased_at, ${ctx.now})`,
+        updated_at: ctx.now,
+      })
+      .where('org_id', '=', ctx.orgId)
+      .where('employee_id', '=', input.employeeId)
+      .where(
+        sql<boolean>`(erased_at IS NULL OR department_id IS NOT NULL OR self_summary IS NOT NULL OR self_highlights IS NOT NULL OR self_challenges IS NOT NULL OR manager_summary IS NOT NULL OR manager_strengths IS NOT NULL OR manager_growth IS NOT NULL OR final_note IS NOT NULL OR pg_catalog.cardinality(linked_okr_objective_ids) > 0 OR pg_catalog.cardinality(linked_recognition_ids) > 0)`,
+      )
+      .returning('id')
+      .execute();
     const erasedPitFinalizationPending = await ctx.trx
       .updateTable('ludy_hr.pit_finalization_item')
       .set({
@@ -1694,6 +1731,7 @@ export const employeeErase = defineCommand({
       erasedRecordMinutes: erasedRecordMinutes.length,
       erasedProfileChanges: erasedProfileChanges.length,
       erasedEmploymentLetters: erasedEmploymentLetters.length,
+      erasedReviewParticipants: erasedReviewParticipants.length,
       erasedPitFinalizationItems: erasedPitFinalizationPending.length + erasedPitFinalizationOther.length,
       retentionEnded: until,
     });
