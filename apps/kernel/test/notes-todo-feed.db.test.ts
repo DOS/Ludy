@@ -174,7 +174,7 @@ suite('notes personal to-do ICS feed on PostgreSQL (#6752)', () => {
       timeZone: VN,
     });
     await o.exec(o.a, 'notes.todo.timeblock', {
-      todoId: blockedTodo.id,
+      todoId: blockedTodo.todoId,
       dueOn: dayBlocked,
       dueTime: '09:30',
       durationMinutes: 60,
@@ -187,13 +187,13 @@ suite('notes personal to-do ICS feed on PostgreSQL (#6752)', () => {
       dueOn: dayAll,
       timeZone: VN,
     });
-    await o.exec(o.a, 'notes.todo.complete', { todoId: doneTodo.id });
+    await o.exec(o.a, 'notes.todo.complete', { todoId: doneTodo.todoId });
     const trashedTodo = await o.exec<TodoWritten>(o.a, 'notes.todo.create', {
       title: 'Việc đã xóa',
       dueOn: dayAll,
       timeZone: VN,
     });
-    await o.exec(o.a, 'notes.todo.delete', { todoId: trashedTodo.id });
+    await o.exec(o.a, 'notes.todo.delete', { todoId: trashedTodo.todoId });
     await o.exec(o.a, 'notes.todo.create', { title: 'Việc không hạn', timeZone: VN });
     await o.exec(o.a, 'notes.todo.create', { title: 'Việc ngoài khung 90 ngày', dueOn: dayFarFuture, timeZone: VN });
     await o.exec(o.b, 'notes.todo.create', { title: 'Việc riêng của B', dueOn: dayAll, timeZone: VN });
@@ -207,8 +207,8 @@ suite('notes personal to-do ICS feed on PostgreSQL (#6752)', () => {
     expect(feed.slug).toBe(o.slug);
     expect(feed.includeTitles).toBe(false);
     expect(feed.events.map((e) => [e.id, e.dueOn, e.durationMinutes, e.title])).toEqual([
-      [allDayTodo.id, dayAll, null, null],
-      [blockedTodo.id, dayBlocked, 60, null],
+      [allDayTodo.todoId, dayAll, null, null],
+      [blockedTodo.todoId, dayBlocked, 60, null],
     ]);
     const serialized = JSON.stringify(feed);
     expect(serialized).not.toContain('khách hàng X');
