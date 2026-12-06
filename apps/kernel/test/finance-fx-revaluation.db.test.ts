@@ -75,24 +75,40 @@ suite('the year-end revaluation worksheet of foreign-currency balances (#6896)',
     });
   }
 
-  // A foreign-currency invoice and its posting. Purchase: Dr 6422, Cr 331 (party). Sale: Dr 131 (party), Cr 511. The book value is foreign x rate.
+  // A foreign-currency invoice and its posting, in ONE transaction (the database refuses a purchase document that is not posted as a journal entry in the same transaction). Purchase: Dr 6422, Cr 331 (party).
+  // Sale: Dr 131 (party), Cr 511. The book value is foreign x rate.
   async function invoice(o: Org, p: { direction: 'purchase' | 'sale'; number: string; date: string; currency: string; rate: number; foreign: number }): Promise<{ documentId: string; entryId: string; party: string; book: number }> {
     const book = p.foreign * p.rate;
-    const { documentId, party } = await admin(async (a) => {
-      const partyId = (await a.query<{ id: string }>("INSERT INTO ludy_kernel.party (org_id, name) VALUES ($1, $2) RETURNING id", [o.orgId, `Đối tác ${p.number}`])).rows[0]?.id as string;
-      const id = (
-        await a.query<{ id: string }>(
-          `INSERT INTO ludy_finance.purchase_document
-             (org_id, party_id, invoice_series, invoice_number, invoice_date, currency, subtotal, vat_amount, total, direction, exchange_rate, exchange_rate_source, foreign_subtotal, foreign_vat_amount, foreign_total, legal_entity_id)
-           VALUES ($1, $2, 'C26TAA', $3, $4, $5, $6, 0, $6, $7, $8, 'entered', $9, 0, $9, $10) RETURNING id`,
-          [o.orgId, partyId, p.number, p.date, p.currency, book, p.direction, p.rate, p.foreign, o.entity],
-        )
-      ).rows[0]?.id as string;
-      return { documentId: id, party: partyId };
+    return admin(async (a) => {
+      await a.query('BEGIN');
+      try {
+        const party = (await a.query<{ id: string }>('INSERT INTO ludy_kernel.party (org_id, name) VALUES ($1, $2) RETURNING id', [o.orgId, `Đối tác ${p.number}`])).rows[0]?.id as string;
+        const documentId = (
+          await a.query<{ id: string }>(
+            `INSERT INTO ludy_finance.purchase_document
+               (org_id, party_id, invoice_series, invoice_number, invoice_date, currency, subtotal, vat_amount, total, direction, exchange_rate, exchange_rate_source, foreign_subtotal, foreign_vat_amount, foreign_total, legal_entity_id)
+             VALUES ($1, $2, 'C26TAA', $3, $4, $5, $6, 0, $6, $7, $8, 'entered', $9, 0, $9, $10) RETURNING id`,
+            [o.orgId, party, p.number, p.date, p.currency, book, p.direction, p.rate, p.foreign, o.entity],
+          )
+        ).rows[0]?.id as string;
+        const entryId = (
+          await a.query<{ id: string }>(
+            "INSERT INTO ludy_finance.journal_entry (org_id, entry_date, description, source_type, source_id, legal_entity_id) VALUES ($1, $2, 'Hóa đơn thử', 'finance.purchase_document', $3, $4) RETURNING id",
+            [o.orgId, p.date, documentId, o.entity],
+          )
+        ).rows[0]?.id as string;
+        const lines = p.direction === 'purchase' ? [['6422', book, 0, null], ['331', 0, book, party]] : [['131', book, 0, party], ['511', 0, book, null]];
+        let no = 1;
+        for (const [account, debit, credit, linked] of lines) {
+          await a.query('INSERT INTO ludy_finance.journal_line (org_id, entry_id, line_no, account_code, debit, credit, party_id) VALUES ($1, $2, $3, $4, $5, $6, $7)', [o.orgId, entryId, no++, account, debit, credit, linked]);
+        }
+        await a.query('COMMIT');
+        return { documentId, entryId, party, book };
+      } catch (error) {
+        await a.query('ROLLBACK');
+        throw error;
+      }
     });
-    const lines = p.direction === 'purchase' ? [{ account: '6422', debit: book }, { account: '331', credit: book, party }] : [{ account: '131', debit: book, party }, { account: '511', credit: book }];
-    const entryId = await entry(o, p.date, lines, { document: documentId });
-    return { documentId, entryId, party, book };
   }
 
   beforeAll(async () => {
