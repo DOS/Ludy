@@ -12,6 +12,7 @@ import {
   InboxReader,
   PayrollCoworker,
   CitEstimateCoworker,
+  OpeningInvoiceDraftCoworker,
   QuarterSummaryCoworker,
   SchedulingReader,
   SignAcceptanceReader,
@@ -942,6 +943,12 @@ function createStubRuntime() {
     })),
     citEstimate: new CitEstimateCoworker(STUB_CONFIG, async () => ({
       output: { note: 'Lợi nhuận trước thuế từ đầu năm đến nay là 500.000.000 đồng, nên với thuế suất 17% thuế TNDN ước tính là 85.000.000 đồng.' },
+      usage: zeroUsage,
+    })),
+    openingInvoiceDraft: new OpeningInvoiceDraftCoworker(STUB_CONFIG, async () => ({
+      text: JSON.stringify({
+        rows: [{ invoiceNumber: 'HD001', issueDate: '2025-11-15', dueDate: '2025-12-15', amount: '5000000' }],
+      }),
       usage: zeroUsage,
     })),
     askBooks: new AskBooksCoworker(STUB_CONFIG, async () => ({

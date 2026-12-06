@@ -12,6 +12,7 @@ import { TableCell, TableRow } from '@ludy/ui/components/table';
 import { DateInput } from '../components/date-input.tsx';
 import { useChosenEntity } from '../components/entity-switcher.tsx';
 import { OpeningInvoiceCarryOverBanner } from '../components/opening-invoice-carryover-banner.tsx';
+import { OpeningInvoiceDraftPanel } from '../components/opening-invoice-draft-panel.tsx';
 import { StepUpPrompt } from '../components/two-factor.tsx';
 import { DataTable, ErrorText, fieldErrorId, fieldHintId, Notice, PageHeader, PageSkeleton } from '../components/ui.tsx';
 import { useFormat } from '../i18n/provider.tsx';
@@ -272,6 +273,7 @@ function OpeningBalanceForm() {
             ) : null}
           </Card>
         )}
+        <OpeningInvoiceDraftPanel />
       </div>
     </>
   );

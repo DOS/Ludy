@@ -15,6 +15,7 @@ import {
   InvoiceExtractor,
   PayrollCoworker,
   CitEstimateCoworker,
+  OpeningInvoiceDraftCoworker,
   QuarterSummaryCoworker,
   SchedulingReader,
   SignAcceptanceReader,
@@ -179,6 +180,7 @@ export interface CoworkerEvalRuntime {
   unusualEntries: UnusualEntriesCoworker;
   quarterSummary: QuarterSummaryCoworker;
   citEstimate: CitEstimateCoworker;
+  openingInvoiceDraft: OpeningInvoiceDraftCoworker;
   askBooks: AskBooksCoworker;
   payroll: PayrollCoworker;
   signAi: SignAiReader;
@@ -364,6 +366,7 @@ export function createCoworkerEvalRuntime(
     unusualEntries: overrides.unusualEntries ?? new UnusualEntriesCoworker(config),
     quarterSummary: overrides.quarterSummary ?? new QuarterSummaryCoworker(config),
     citEstimate: overrides.citEstimate ?? new CitEstimateCoworker(config),
+    openingInvoiceDraft: overrides.openingInvoiceDraft ?? new OpeningInvoiceDraftCoworker(config),
     askBooks: overrides.askBooks ?? new AskBooksCoworker(config),
     payroll: overrides.payroll ?? new PayrollCoworker(config),
     signAi: overrides.signAi ?? new SignAiReader(config),
@@ -720,6 +723,27 @@ export function buildCoworkerEvalCases(): CoworkerEvalCase[] {
   cases.push(
     cleanCase('finance.cit_estimate_note.clean', 'finance.cit_estimate_note', 'vi', (rt) =>
       runCleanChecked(() => unmetered(() => rt.citEstimate.note(citFacts)), isKindNotNone, 'cit_estimate_note'),
+    ),
+    cleanCase('finance.opening_invoice_draft.clean', 'finance.opening_invoice_draft', 'vi', (rt) =>
+      runCleanChecked(
+        () =>
+          unmetered(() =>
+            rt.openingInvoiceDraft.draft({
+              statementText: 'HD001 15/11/2025 15/12/2025 5000000',
+              accountCode: '131',
+              partyName: 'Cong ty A',
+              openingDate: '2025-12-31',
+              lineAmount: '10000000',
+            }),
+          ),
+        (res) =>
+          typeof res === 'object' &&
+          res !== null &&
+          (res as { aiStatus?: unknown }).aiStatus === 'ok' &&
+          Array.isArray((res as { candidates?: unknown }).candidates) &&
+          (res as { candidates: unknown[] }).candidates.length > 0,
+        'opening_invoice_draft',
+      ),
     ),
   );
 

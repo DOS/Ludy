@@ -319,6 +319,7 @@ import {
   zOpeningInvoiceReplace,
   zOpeningInvoiceReplaceResult,
 } from './opening-invoice.ts';
+import { zOpeningInvoiceDraftFromStatement, zOpeningInvoiceDraftFromStatementResult } from './opening-invoice-draft.ts';
 import {
   MISSING_INVOICE_REMINDER_DAY_MAX,
   PORTAL_LIST_DIRECTIONS,
@@ -457,6 +458,7 @@ export const financeContractParts = {
   openingInvoice: {
     list: oc.input(zOpeningInvoiceList).output(zOpeningInvoiceListResult),
     replace: oc.input(zOpeningInvoiceReplace).output(zOpeningInvoiceReplaceResult),
+    draftFromStatement: oc.input(zOpeningInvoiceDraftFromStatement).output(zOpeningInvoiceDraftFromStatementResult),
     carryOverPreview: oc.input(zOpeningInvoiceCarryOverInput).output(zOpeningInvoiceCarryOverPreviewResult),
     carryOver: oc.input(zOpeningInvoiceCarryOverInput).output(zOpeningInvoiceCarryOverResult),
   },

@@ -2,6 +2,7 @@ export * from './schemas.ts';
 export * from './contract.ts';
 export * from './opening-balance.ts';
 export * from './opening-invoice.ts';
+export * from './opening-invoice-draft.ts';
 export * from './accounts.ts';
 export * from './misa-check.ts';
 export * from './misa-amis-item-lookup.ts';

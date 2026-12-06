@@ -289,6 +289,7 @@ import { ExpenseVarianceCoworker } from './expense-variance-coworker.ts';
 import { UnusualEntriesCoworker } from './unusual-entries-coworker.ts';
 import { QuarterSummaryCoworker } from './quarter-summary-coworker.ts';
 import { CitEstimateCoworker } from './cit-estimate-coworker.ts';
+import { OpeningInvoiceDraftCoworker, type OpeningInvoiceDraftRawResult, type OpeningInvoiceDraftRequest } from './opening-invoice-draft.ts';
 import type { CitEstimateFacts, CitEstimateNoteResult } from './cit-estimate.ts';
 import type { QuarterSummaryNoteFacts, QuarterSummaryNotesResult } from './quarter-summary.ts';
 import { AskBooksCoworker } from './ask-books-coworker.ts';
@@ -827,6 +828,7 @@ export class InboxReader {
   private readonly unusualEntries: UnusualEntriesCoworker;
   private readonly quarterSummary: QuarterSummaryCoworker;
   private readonly citEstimate: CitEstimateCoworker;
+  private readonly openingInvoiceDraftCoworker: OpeningInvoiceDraftCoworker;
   private readonly askBooks: AskBooksCoworker;
 
   // The generators replace the model calls in tests; by default both go to the deployment's OpenAI-compatible endpoint, through the AI meter.
@@ -836,6 +838,7 @@ export class InboxReader {
     this.unusualEntries = new UnusualEntriesCoworker(config);
     this.quarterSummary = new QuarterSummaryCoworker(config);
     this.citEstimate = new CitEstimateCoworker(config);
+    this.openingInvoiceDraftCoworker = new OpeningInvoiceDraftCoworker(config);
     this.askBooks = new AskBooksCoworker(config);
     this.generateLaborCheck = generators.laborCheck ?? createLaborComplianceGenerator(config);
     this.generateRecruitingBrief = generators.recruitingBrief ?? createRecruitingBriefGenerator(config);
@@ -1671,6 +1674,11 @@ export class InboxReader {
    * quarter, promises, advises, claims a step was done or does not call the figure an estimate is refused as a whole (cit-estimate.ts). onUsage gets the tokens the call used. */
   citEstimateNote(facts: CitEstimateFacts, onUsage?: (usage: AiUsage) => void): Promise<CitEstimateNoteResult> {
     return this.citEstimate.note(facts, onUsage);
+  }
+
+  /** The finance coworker's draft of open invoices behind an opening balance from a pasted debt statement (#6907, Refs #6898). */
+  openingInvoiceDraft(input: OpeningInvoiceDraftRequest, onUsage?: (usage: AiUsage) => void): Promise<OpeningInvoiceDraftRawResult> {
+    return this.openingInvoiceDraftCoworker.draft(input, onUsage);
   }
 
   /** The accounting coworker's choice of one catalogue report and period kind for a question about the books (#5181), from the redacted question only; a choice outside the closed lists is refused whole and a sentence that

@@ -17,6 +17,7 @@ import { prepareYearClosing, recordYearClosing } from './year-closing.ts';
 import { prepareReversal, reverseEntry } from './reversal.ts';
 import { openingBalancePost, openingBalancePreview } from './opening-balance.ts';
 import { openingInvoiceCommands, openingInvoiceQueries } from './opening-invoice.ts';
+import { openingInvoiceDraftQueries } from './opening-invoice-draft.ts';
 import { fileForExtraction, purchaseLookup } from './extract.ts';
 import { accountsList, documentGet, documentsList, journalExport, journalGet, journalList, purchaseVouchers, salesVouchers, vendorsList, voidedProposals } from './queries.ts';
 import { salesNumberGapsQuery, vatDeclarationQuery, vatExport, vatLedgerTieQuery, vatPaymentMark, vatPeriodQuery, vatReturnMark } from './vat.ts';
@@ -426,6 +427,7 @@ export const financeQueries = [
   customerBriefSummaryQuery,
   openingBalancePreview,
   ...openingInvoiceQueries,
+  ...openingInvoiceDraftQueries,
   vouchersList,
   voucherGet,
   openForeignInvoices,

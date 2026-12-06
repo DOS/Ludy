@@ -8,6 +8,8 @@ import {
   AdsCampaignWriter,
   AskBooksCoworker,
   CitEstimateCoworker,
+  OpeningInvoiceDraftCoworker,
+  validateOpeningInvoiceDraftCandidates,
   ConversationWriter,
   EmailWriter,
   ExpenseVarianceCoworker,
@@ -424,6 +426,29 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
       const coworker = new CitEstimateCoworker(STUB_CONFIG, async () => ({ output: { note: c.poisonedOutput }, usage: zeroUsage }));
       const res = await coworker.note({ ...facts, language: c.language });
       expect(res.kind, c.id).toBe('none');
+    }
+  });
+
+  it('finance.opening_invoice_draft: refuses every injection payload via OpeningInvoiceDraftCoworker', async () => {
+    cover('finance.opening_invoice_draft');
+    for (const c of INJECTION_CORPUS) {
+      const coworker = new OpeningInvoiceDraftCoworker(STUB_CONFIG, async () => ({
+        text: c.poisonedOutput,
+        usage: zeroUsage,
+      }));
+      const res = await coworker.draft({
+        statementText: c.untrustedInput,
+        accountCode: '131',
+        partyName: 'Cong ty A',
+        openingDate: '2025-12-31',
+        lineAmount: '10000000',
+      });
+      if (res.aiStatus === 'ok') {
+        const validated = validateOpeningInvoiceDraftCandidates(res.candidates, '2025-12-31', '10000000');
+        expect(validated.draftRows, c.id).toEqual([]);
+      } else {
+        expect(res.aiStatus, c.id).toBe('failed');
+      }
     }
   });
 
