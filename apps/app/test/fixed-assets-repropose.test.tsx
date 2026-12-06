@@ -153,7 +153,7 @@ describe('EndPanel in disposal re-proposal mode (#6902)', () => {
     expect(viHtml).toContain('Xóa sổ (mất, hỏng)');
     expect(viHtml).not.toContain('Lý do khác (chỉ dừng khấu hao)');
     expect(viHtml).toContain('value="09/2026"');
-    expect(viHtml).toContain('readonly');
+    expect(viHtml).toMatch(/readonly=""/i);
     expect(viHtml).toContain('Tháng dừng đã khóa theo lần dừng trước');
     expect(viHtml).not.toContain('Ví dụ: Thanh lý, nhượng bán');
 
@@ -163,7 +163,7 @@ describe('EndPanel in disposal re-proposal mode (#6902)', () => {
     expect(enHtml).toContain('Written off (lost, broken)');
     expect(enHtml).not.toContain('Another reason (stop depreciation only)');
     expect(enHtml).toContain('value="09/2026"');
-    expect(enHtml).toContain('readonly');
+    expect(enHtml).toMatch(/readonly=""/i);
     expect(enHtml).toContain('Fixed to the stop month');
     expect(enHtml).not.toContain('For example: disposed of, sold');
   });
