@@ -54,6 +54,7 @@ const cnkd = (over: Partial<HouseholdCnkd> = {}): HouseholdCnkd => ({
   vatCut: { answer: 'no', percent: '20.0000', applied: false, lines: [], total: null, ifEligible: null },
   yearToDate: { year: 2026, revenueToDate: '1500000', revenueBefore: '0', threshold: { amount: '1000000000', effectiveFrom: '2026-01-01', status: 'confirmed' }, crossed: false, deductionTrade: null, deductionNeeded: false, deductionShort: false, payable: { vatBefore: '0', vatCut: '0', vat: '0', pitBefore: '0', pitCut: '0', pit: '0' }, pitCut: null },
   withheld: { total: '4200', settlements: [{ id: '00000000-0000-4000-8000-0000000000a1', platform: 'shopee', periodStart: '2026-10-01', periodEnd: '2026-10-15', taxWithheld: '4200' }] },
+  exempt: '0',
   due: '19800',
   overpaid: '0',
   unconfirmed: [
@@ -282,15 +283,23 @@ describe('the yearly threshold on the 01/CNKD screen (#3710 slice 3)', () => {
     expect(text(html)).toContain('has not passed the threshold, so no tax is owed yet');
   });
 
-  it('shows the VAT and PIT payable and the PIT cut once the threshold is crossed', () => {
+  it('shows the VAT payable, PIT before the Decree 398 cut on 01/CNKD, and the PIT cut as a separate line once the threshold is crossed (#6781)', () => {
     const html = page('owner', {
       profile: percentage(),
       cnkd: cnkd({ yearToDate: { ...base, revenueToDate: '1200000000', revenueBefore: '0', crossed: true, payable: { vatBefore: '12000000', vatCut: '2400000', vat: '9600000', pitBefore: '1000000', pitCut: '300000', pit: '700000' }, pitCut: { percent: '30.0000', ceiling: '3000000000', applied: true } } }),
     });
     const t = text(html);
     expect(t).toContain('VAT to pay for the period ₫9,600,000');
-    expect(t).toContain('PIT to pay for the period ₫700,000');
-    expect(t).toContain('PIT cut 30.0000% ₫300,000');
+    expect(t).toContain('PIT to pay for the period on 01/CNKD (before cut) ₫1,000,000');
+    expect(t).toContain('PIT cut 30.0000% (claimed separately on the Decree 398/2026 form, not deducted on 01/CNKD) ₫300,000');
+  });
+
+  it('shows the 50,000 VND exemption row on 01/CNKD when exempt and omits it when payable (#6781)', () => {
+    const exemptHtml = page('owner', { profile: percentage(), cnkd: cnkd({ exempt: '50000', due: '0' }) });
+    expect(exemptHtml).toContain('data-testid="household-cnkd-exempt"');
+    expect(text(exemptHtml)).toContain('Tax exempt (50,000 VND or less) ₫50,000');
+    const payableHtml = page('owner', { profile: percentage(), cnkd: cnkd({ exempt: '0', due: '50001' }) });
+    expect(payableHtml).not.toContain('data-testid="household-cnkd-exempt"');
   });
 
   it('asks for the deduction trade and, from the second quarter, the revenue before the quarter by trade', () => {
@@ -308,7 +317,7 @@ describe('the yearly threshold on the 01/CNKD screen (#3710 slice 3)', () => {
   it('shows "Not worked out yet" and not a zero when the amount due is not known', () => {
     const html = page('owner', {
       profile: percentage(['goods', 'services']),
-      cnkd: cnkd({ due: null, overpaid: null, yearToDate: { ...base, revenueToDate: '1200000000', revenueBefore: '0', crossed: true, deductionNeeded: true, deductionShort: false, payable: null } }),
+      cnkd: cnkd({ exempt: null, due: null, overpaid: null, yearToDate: { ...base, revenueToDate: '1200000000', revenueBefore: '0', crossed: true, deductionNeeded: true, deductionShort: false, payable: null } }),
     });
     const t = text(html);
     expect(t).toContain('Left to pay Not worked out yet');
@@ -322,7 +331,7 @@ describe('the yearly threshold on the 01/CNKD screen (#3710 slice 3)', () => {
     });
     const t = text(html);
     expect(t).toContain('VAT cut deducted ₫2,600,000');
-    expect(t).toContain('PIT cut 30.0000% -₫150,000');
+    expect(t).toContain('PIT cut 30.0000% (claimed separately on the Decree 398/2026 form, not deducted on 01/CNKD) -₫150,000');
   });
 
   it('says the PIT is held back for the accountant when no trade reaches the threshold', () => {
