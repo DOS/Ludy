@@ -136,15 +136,9 @@ export async function prepareSignCaptureFile(file: File): Promise<File> {
       return file;
     }
 
-    // Fill with the theme image-surface background before drawing so transparent PNGs encode cleanly as JPEG.
-    const surfaceBg =
-      typeof getComputedStyle === 'function'
-        ? getComputedStyle(document.documentElement).getPropertyValue('--image-surface').trim()
-        : '';
-    if (surfaceBg) {
-      ctx.fillStyle = surfaceBg;
-      ctx.fillRect(0, 0, target.width, target.height);
-    }
+    // Fill with solid white before drawing so transparent PNGs never turn dark in dark mode for OCR/Vy Vision.
+    ctx.fillStyle = 'white';
+    ctx.fillRect(0, 0, target.width, target.height);
     ctx.drawImage(source, 0, 0, target.width, target.height);
 
     let blob = await canvasToJpegBlob(canvas, JPEG_QUALITY_PRIMARY);

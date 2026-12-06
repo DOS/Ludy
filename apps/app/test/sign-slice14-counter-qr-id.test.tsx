@@ -445,7 +445,7 @@ describe('Slice 14b i18n parity & English dash guard (#6956)', () => {
       en.sign.kyc.idQrOrTextPlaceholder,
       en.sign.kyc.extractedSignerNameLabel,
       en.sign.kyc.maskedIdLabel,
-      ...Object.values(enCounterQr).filter((v): v is string => typeof v === 'string'),
+      ...(Object.values(enCounterQr) as unknown[]).filter((v): v is string => typeof v === 'string'),
       ...Object.values(enCounterQr.stages),
     ];
     for (const s of enStrings) {

@@ -1016,25 +1016,34 @@ export function SignCeremonyPage() {
         setAttachmentErrors((prev) => ({ ...prev, [fieldId]: t('attachmentTooLargeError') }));
         return;
       }
+      const uploaded = await publicSignApi.uploadAttachment({ token, fieldId, file });
       const isImage = file.type === 'image/jpeg' || file.type === 'image/png';
       const prevPreview = attachmentPreviewsRef.current[fieldId];
-      if (prevPreview) {
+      if (isImage && typeof URL !== 'undefined' && typeof URL.createObjectURL === 'function') {
+        let nextPreview: string | null = null;
+        try {
+          nextPreview = URL.createObjectURL(file);
+        } catch {
+          nextPreview = null;
+        }
+        if (nextPreview) {
+          if (prevPreview) {
+            try {
+              URL.revokeObjectURL(prevPreview);
+            } catch {
+              // Ignore revoke errors.
+            }
+          }
+          attachmentPreviewsRef.current[fieldId] = nextPreview;
+          setAttachmentPreviews((prev) => ({ ...prev, [fieldId]: nextPreview }));
+        }
+      } else if (prevPreview) {
         try {
           URL.revokeObjectURL(prevPreview);
         } catch {
           // Ignore revoke errors.
         }
         delete attachmentPreviewsRef.current[fieldId];
-      }
-      if (isImage && typeof URL !== 'undefined' && typeof URL.createObjectURL === 'function') {
-        try {
-          const nextPreview = URL.createObjectURL(file);
-          attachmentPreviewsRef.current[fieldId] = nextPreview;
-          setAttachmentPreviews((prev) => ({ ...prev, [fieldId]: nextPreview }));
-        } catch {
-          // Ignore preview creation failure in non-browser environments.
-        }
-      } else {
         setAttachmentPreviews((prev) => {
           if (!(fieldId in prev)) return prev;
           const copy = { ...prev };
@@ -1042,7 +1051,6 @@ export function SignCeremonyPage() {
           return copy;
         });
       }
-      const uploaded = await publicSignApi.uploadAttachment({ token, fieldId, file });
       setAnswers((prev) => ({
         ...prev,
         [fieldId]: {

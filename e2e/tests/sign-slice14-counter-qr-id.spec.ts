@@ -170,7 +170,7 @@ test('eSign Slice 14b: 1-click counter QR kiosk, mobile 375px camera ID capture 
     await assertNoHorizontalOverflow(page);
 
     inPersonUrl = await page.getByTestId('counter-qr-url-input').inputValue();
-    expect(inPersonUrl).toContain('/-/sign#');
+    expect(inPersonUrl).toContain('/-/sign?in_person=1#');
   });
 
   await test.step('open in-person signing URL on fresh 375x812 unauthenticated mobile context, capture ID photo, and sign', async () => {
