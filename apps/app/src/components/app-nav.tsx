@@ -44,6 +44,7 @@ import {
   activeProjectIdFromPath,
   notifyProjectViewSelect,
   setPendingProjectView,
+  useActiveProjectView,
   useProjectNavMode,
   useProjectsSidebarExpanded,
 } from '../lib/project-nav-prefs.ts';
@@ -143,7 +144,7 @@ export function ShellNav({
   const [projectsExpanded, setProjectsExpanded] = useProjectsSidebarExpanded();
   const [customizeNavOpen, setCustomizeNavOpen] = useState(false);
   const activeProjectId = activeProjectIdFromPath(pathname);
-  const activeProjectView = typeof searchStr === 'string' ? new URLSearchParams(searchStr).get('view') : null;
+  const activeProjectView = useActiveProjectView(activeProjectId, searchStr);
   const [expandedProjectIds, setExpandedProjectIds] = useState<Record<string, boolean>>({});
   const isProjectAccordionExpanded = (projectId: string) =>
     expandedProjectIds[projectId] ?? (activeProjectId === projectId);
@@ -287,7 +288,7 @@ export function ShellNav({
                                   event.preventDefault();
                                   if (isProjActive) {
                                     if (typeof window !== 'undefined') {
-                                      window.history.pushState(null, '', tabHref);
+                                      window.history.pushState(window.history.state, '', tabHref);
                                     }
                                     notifyProjectViewSelect(proj.id, tab.key);
                                   } else {

@@ -136,7 +136,9 @@ import { EMPTY_PROJECT_TIME_FILTER, type ProjectTimeFilterState } from '../lib/p
 import { EMPTY_TASK_FILTER, astToTaskFilter, taskFilterToAst, type TaskFilterState } from '../lib/task-filter.ts';
 import {
   PROJECT_VIEW_SELECT_EVENT,
-  consumePendingProjectView,
+  clearPendingProjectView,
+  notifyProjectViewSelect,
+  peekPendingProjectView,
   useProjectNavMode,
   type ProjectViewSelectDetail,
 } from '../lib/project-nav-prefs.ts';
@@ -656,7 +658,7 @@ export function ProjectDetailView({
 
   const [initialRequestedView] = useState<ProjectViewMode | undefined>(() => {
     if (initialView !== undefined) return initialView;
-    const pending = parseProjectViewParam(consumePendingProjectView(id));
+    const pending = parseProjectViewParam(peekPendingProjectView(id));
     if (pending) return pending;
     if (typeof window !== 'undefined') {
       return parseProjectViewParam(new URLSearchParams(window.location.search).get('view'));
@@ -1048,6 +1050,18 @@ export function ProjectDetailView({
 
   useEffect(() => {
     if (typeof window === 'undefined') return;
+    const pending = parseProjectViewParam(peekPendingProjectView(id));
+    if (pending) {
+      clearPendingProjectView(id);
+      const url = new URL(window.location.href);
+      if (pending === 'board') {
+        url.searchParams.delete('view');
+      } else {
+        url.searchParams.set('view', pending);
+      }
+      window.history.replaceState(window.history.state, '', `${url.pathname}${url.search}${url.hash}`);
+      notifyProjectViewSelect(id, pending);
+    }
     const onSelect = (event: Event) => {
       const detail = (event as CustomEvent<ProjectViewSelectDetail>).detail;
       if (!detail || detail.projectId !== id) return;

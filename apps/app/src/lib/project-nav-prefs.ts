@@ -2,7 +2,7 @@
 // Per-user Projects navigation preferences (Wave 14B Slice 1, #6946, DESIGN.md §3.8):
 // Switches live between Tabbed Navigation (default 1-line project header with feature tabs)
 // and Accordion Sidebar Navigation (project feature links nested under each project in the sidebar).
-import { useCallback, useSyncExternalStore } from 'react';
+import { useCallback, useEffect, useState, useSyncExternalStore } from 'react';
 
 export type ProjectNavMode = 'tabbed' | 'accordion';
 
@@ -104,16 +104,20 @@ export interface ProjectViewSelectDetail {
   view: string;
 }
 
-const pendingProjectViews = new Map<string, string>();
+let pendingProjectView: { projectId: string; view: string } | null = null;
 
 export function setPendingProjectView(projectId: string, view: string): void {
-  pendingProjectViews.set(projectId, view);
+  pendingProjectView = { projectId, view };
 }
 
-export function consumePendingProjectView(projectId: string): string | undefined {
-  const view = pendingProjectViews.get(projectId);
-  if (view !== undefined) pendingProjectViews.delete(projectId);
-  return view;
+export function peekPendingProjectView(projectId: string): string | undefined {
+  return pendingProjectView?.projectId === projectId ? pendingProjectView.view : undefined;
+}
+
+export function clearPendingProjectView(projectId: string): void {
+  if (pendingProjectView?.projectId === projectId) {
+    pendingProjectView = null;
+  }
 }
 
 export function notifyProjectViewSelect(projectId: string, view: string): void {
@@ -123,6 +127,52 @@ export function notifyProjectViewSelect(projectId: string, view: string): void {
       detail: { projectId, view },
     }),
   );
+}
+
+function readViewParam(searchStr: string | undefined): string | null {
+  if (typeof searchStr === 'string' && searchStr.length > 0) {
+    return new URLSearchParams(searchStr).get('view');
+  }
+  if (typeof window !== 'undefined') {
+    return new URLSearchParams(window.location.search).get('view');
+  }
+  return null;
+}
+
+export function useActiveProjectView(
+  activeProjectId: string | null,
+  searchStr: string | undefined,
+): string | null {
+  const [liveView, setLiveView] = useState<string | null>(() => {
+    if (!activeProjectId) return null;
+    return peekPendingProjectView(activeProjectId) ?? readViewParam(searchStr);
+  });
+
+  useEffect(() => {
+    if (!activeProjectId) {
+      setLiveView(null);
+      return;
+    }
+    setLiveView(peekPendingProjectView(activeProjectId) ?? readViewParam(searchStr));
+    if (typeof window === 'undefined') return;
+    const onSelect = (event: Event) => {
+      const detail = (event as CustomEvent<ProjectViewSelectDetail>).detail;
+      if (detail?.projectId === activeProjectId) {
+        setLiveView(detail.view);
+      }
+    };
+    const onPopState = () => {
+      setLiveView(new URLSearchParams(window.location.search).get('view'));
+    };
+    window.addEventListener(PROJECT_VIEW_SELECT_EVENT, onSelect);
+    window.addEventListener('popstate', onPopState);
+    return () => {
+      window.removeEventListener(PROJECT_VIEW_SELECT_EVENT, onSelect);
+      window.removeEventListener('popstate', onPopState);
+    };
+  }, [activeProjectId, searchStr]);
+
+  return liveView;
 }
 
 // Extract the active project ID from `/o/<slug>/projects/<id>` paths.
