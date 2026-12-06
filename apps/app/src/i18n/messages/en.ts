@@ -1355,7 +1355,7 @@ export const en = {
           done: 'The year-closing entry is made',
           na: 'This entity keeps no year-closing entry',
           link: 'Open Ledgers',
-          stale: '{finance} sees an entry posted into this year after the closing, so the closing no longer matches the books and the profit in 4212 is off. Reverse the closing entry dated on the year's last day (not today), then close the year again.',
+          stale: '{finance} sees an entry posted into this year after the closing, so the closing no longer matches the books and the profit in 4212 is off. Reverse the closing entry dated on the last day of the year (not today), then close the year again.',
           staleLink: 'Open Journal to reverse and close again',
         },
         months_locked: {
