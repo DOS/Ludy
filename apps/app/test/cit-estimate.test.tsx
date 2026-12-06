@@ -11,7 +11,7 @@ import { citQuarterParts, citQuarters } from '../src/lib/cit-estimate.ts';
 
 vi.mock('../src/lib/api.ts', () => ({ orpc: {}, client: {}, queryClient: {}, apiFetch: () => undefined, getCurrentOrg: () => null, errorMessage: String }));
 
-const { CitEstimateTable, CitProposeForm } = await import('../src/routes/cit-estimate-card.tsx');
+const { CitEstimateTable, CitProposeForm, CitTrueUpForm, citTrueUpAmount } = await import('../src/routes/cit-estimate-card.tsx');
 
 const DATA: FinanceCitEstimate = {
   quarter: '2026-Q3',
@@ -116,7 +116,6 @@ describe('the worksheet', () => {
     for (const text of ['₫8,500,000,000', '₫400,000,000', '₫100,000,000', '₫50,000,000', 'tổng cộng ₫8,250,000,000']) expect(html, text).toContain(text);
     expect(html).toContain('data-testid="cit-true-ups"');
     expect(html).toContain('Nghị định 252/2026/NĐ-CP Điều 24 khoản 3');
-    expect(html).toContain('[cit-prior:NĂM]');
     expect(render('vi', DATA)).not.toContain('cit-true-ups');
     expect(render('vi', { ...DATA, rate: { ...DATA.rate, priorYearParts: null } })).not.toContain('cit-revenue-base');
   });
@@ -186,5 +185,44 @@ describe('the year-end entry form', () => {
   it('shows a refusal in words and no refusal otherwise', () => {
     expect(form('vi', { error: 'Năm này đã có bút toán thuế thu nhập doanh nghiệp chưa đảo.' })).toContain('chưa đảo');
     expect(form('vi')).not.toContain('chưa đảo');
+  });
+});
+
+describe('the correction of an earlier year\'s tax (#6774)', () => {
+  const form = (locale: 'vi' | 'en', props: Partial<Parameters<typeof CitTrueUpForm>[0]> = {}) =>
+    renderToString(
+      <IntlProvider locale={locale} messages={catalog(locale)} timeZone="Asia/Ho_Chi_Minh">
+        <CitTrueUpForm years={[2026, 2025]} year="2026" amount="" valid={false} pending={false} error={null} onYear={() => undefined} onAmount={() => undefined} onSubmit={() => undefined} {...props} />
+      </IntlProvider>,
+    );
+
+  it('offers the years and the amount in both languages, with no tag to type and no coworker name typed in the copy', () => {
+    const vi = form('vi');
+    for (const text of ['Điều chỉnh thuế của năm trước', 'Năm thuế cần điều chỉnh', 'Số thuế phải ghi thêm (đồng)', 'Tạo đề xuất', '2026', '2025']) expect(vi, text).toContain(text);
+    expect(vi).not.toContain('cit-prior');
+    expect(vi).not.toContain('{finance}');
+    expect(form('en')).toContain('Correct the tax of an earlier year');
+  });
+
+  it('disables the submit until the amount is a whole amount above zero, and says so for a typed one that is not', () => {
+    expect(form('vi')).toContain('disabled=""');
+    expect(form('vi', { amount: '5.000.000', valid: true })).not.toContain('disabled=""');
+    const bad = form('vi', { amount: '0', valid: false });
+    expect(bad).toContain('Hãy nhập số tiền đồng nguyên, lớn hơn không.');
+    expect(form('vi', { amount: '5.000.000', valid: true })).not.toContain('Hãy nhập số tiền');
+  });
+
+  it('reads the amount as whole dong, dots, commas and spaces being grouping only', () => {
+    expect(citTrueUpAmount('5.000.000')).toBe('5000000');
+    expect(citTrueUpAmount('12,500,000 ')).toBe('12500000');
+    expect(citTrueUpAmount('0')).toBeNull();
+    expect(citTrueUpAmount('')).toBeNull();
+    expect(citTrueUpAmount('12a')).toBeNull();
+    // A decimal part would be read as a hundred times the amount, so it is refused, as is a group that is not of three digits.
+    expect(citTrueUpAmount('7,000,000.50')).toBeNull();
+    expect(citTrueUpAmount('7.000.000,5')).toBeNull();
+    expect(citTrueUpAmount('7.00.000')).toBeNull();
+    expect(citTrueUpAmount('7000000')).toBe('7000000');
+    expect(citTrueUpAmount('1'.repeat(16))).toBeNull();
   });
 });
