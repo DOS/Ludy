@@ -12166,6 +12166,8 @@ export const vi = {
     cnkdUnassigned: 'Còn {amount} doanh thu chưa có ngành nghề nên chưa tính tổng. Hãy nhập doanh thu từng ngành ở trên.',
     cnkdTotalTax: 'Thuế GTGT và thuế TNCN theo tỷ lệ trên doanh thu của kỳ, chưa xét ngưỡng năm (để tham khảo)',
     cnkdWithheld: 'Thuế sàn đã khấu trừ',
+    cnkdPlatformRevenue: 'Doanh thu qua sàn đã khấu trừ thuế (dòng ghi chú)',
+    cnkdPlatformRevenueHint: 'Mẫu 01/CNKD chưa có dòng riêng cho doanh thu đã bị sàn khấu trừ thuế, nên bảng tính hiển thị riêng ở đây để đối chiếu thay vì bỏ qua.',
     cnkdExempt: 'Số thuế được miễn (từ 50.000 đồng trở xuống)',
     cnkdDuePending: 'Chưa tính được',
     cnkdDue: 'Còn phải nộp',

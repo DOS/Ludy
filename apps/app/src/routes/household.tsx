@@ -1480,6 +1480,15 @@ function CnkdReturn({ entityId, trades }: { entityId: string; trades: readonly s
             }}
             onResetDraft={() => setDeductionDraft(null)}
           />
+          {data.platformWithheldRevenue !== '0' && (
+            <div className="mt-3 rounded-md border border-border bg-muted/40 p-3 text-sm" data-testid="household-cnkd-platform-revenue">
+              <dl className="grid grid-cols-[auto_1fr] gap-x-4 gap-y-1">
+                <dt className="text-subtle-foreground">{t('cnkdPlatformRevenue')}</dt>
+                <dd className="tabular-nums font-medium">{f.money(data.platformWithheldRevenue)}</dd>
+              </dl>
+              <p className="mt-1 text-xs text-muted-foreground">{t('cnkdPlatformRevenueHint')}</p>
+            </div>
+          )}
           <p className="mt-3 text-xs text-muted-foreground">{t('cnkdWithheldHint')}</p>
           {data.withheld.settlements.length > 0 && (
             <ul className="mt-1 list-disc pl-5 text-sm">
