@@ -23185,6 +23185,7 @@ export const en = {
     duplicate: { found: 'This invoice is already in the Inbox or in the books' },
     // Anomaly flags against the vendor's own history (#2380): Ly's warnings, which never block and are approved one by one.
     anomaly_bank: { changed: "Warning: the receiving bank account differs from last time (before {previous}, now {current}). Confirm it with the vendor before paying." },
+    anomaly_new_seller: { unverified_bank: 'Warning: first invoice from a seller not yet in the books, without a verified digital signature, naming a receiving bank account ({current}). Confirm the seller and bank account before paying.' },
     anomaly_cash: {
       payrollLimit: 'Warning: {count} people have a net pay of 5,000,000 dong or more but the payment is in cash; a payment of 5 million in one go must be non-cash for the pay to be deductible. Pay by transfer or ask the accountant.',
       supplierLimit: 'Warning: a cash payment voucher for a supplier or expense of {threshold} or more risks losing input VAT deduction and deductible expense unless paid non-cash; pay by bank transfer or ask the accountant.',
