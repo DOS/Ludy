@@ -20,9 +20,9 @@ export function MfaPage() {
         <h1 className="mt-6 text-lg font-semibold text-foreground">{t('title')}</h1>
         {!oauth && <p className="mt-1 text-sm text-muted-foreground">{t('signInIntro')}</p>}
         <div className="mt-6">
-          <MfaChallengeForm onVerified={() => navigate({ to: '/' })} returnPath="/" />
+          <MfaChallengeForm onVerified={() => navigate({ to: '/' })} returnPath="/" autoRedirect />
         </div>
-        <button className="mt-4 text-sm text-subtle-foreground hover:text-muted-foreground" onClick={() => void signOut()}>
+        <button className="mt-4 min-h-11 text-sm text-subtle-foreground hover:text-muted-foreground" onClick={() => void signOut()}>
           {root('common.signOut')}
         </button>
       </Card>
