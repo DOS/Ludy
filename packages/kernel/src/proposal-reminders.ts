@@ -19,6 +19,7 @@ import type { Db, MemberRole } from '@ludy/db';
 import { DomainError, defineCommand, defineQuery, type CommandContext, type Runtime, type SystemActor } from '@ludy/kernel-runtime';
 import { decideApproval } from './approval.ts';
 import { createMailMessage } from './mail.ts';
+import { emitProposalDecided } from './proposal-decided.ts';
 
 const ACTOR: SystemActor = { type: 'system', component: 'kernel.proposal_reminders' };
 // How often the worker looks for reminders due, and how many proposals it takes per pass.
@@ -220,7 +221,7 @@ export interface ExpireResult {
 // Moves a pending proposal past its org's expiry to 'expired' (#876). System only, like the reminders: no person
 // expires a proposal, and RPC never reaches it. Under the proposal's lock, so a decision in flight is either seen (the
 // proposal is no longer pending) or comes after and finds it expired (PROPOSAL_EXPIRED). It writes the proposal's state
-// and decision time, its audit row and an activity entry, and nothing else: no mail, no event.
+// and decision time, its audit row and an activity entry, and, for a proposal that a connected AI app made, the event `kernel.proposal.decided` (#6817); no mail.
 export const proposalExpire = defineCommand({
   name: 'kernel.proposal.expire',
   input: z.strictObject({ proposalId: zId }),
@@ -231,7 +232,7 @@ export const proposalExpire = defineCommand({
   handler: async (ctx, input): Promise<ExpireResult> => {
     const proposal = await ctx.trx
       .selectFrom('ludy_kernel.proposal')
-      .select(['id', 'status', 'title', 'revision', 'created_at', 'escalated_at'])
+      .select(['id', 'status', 'title', 'revision', 'created_at', 'escalated_at', 'requested_by_grant'])
       .where('org_id', '=', ctx.orgId)
       .where('id', '=', input.proposalId)
       .forUpdate()
@@ -248,6 +249,7 @@ export const proposalExpire = defineCommand({
       .execute();
     ctx.audit({ revision: proposal.revision, days, expire_after_days: policy.expireAfterDays });
     await ctx.activity('kernel.proposal', proposal.id, 'proposal.expired', `Hết hạn sau ${days} ngày chờ duyệt`);
+    await emitProposalDecided(ctx, proposal, 'expired');
     return { expired: true };
   },
 });

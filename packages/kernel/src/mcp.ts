@@ -28,6 +28,7 @@ import { PROPOSAL_PREPARERS } from './proposal-resubmit.ts';
 import { mcpConversationQueries } from './mcp-conversations.ts';
 import { mcpPartyTimelineQueries } from './mcp-party-timeline.ts';
 import { mcpSavedReplyQueries } from './mcp-saved-replies.ts';
+import { mcpMyProposalQueries } from './mcp-my-proposals.ts';
 import { mcpSeatQueries } from './mcp-seats.ts';
 import { mcpSignals } from './mcp-signals.ts';
 import { mcpWakeCommands, mcpWakeQueries } from './mcp-wake.ts';
@@ -482,4 +483,4 @@ export const mcpEngageReadsNotify = defineCommand({
 });
 
 export const mcpCommands = [mcpGrantApprove, mcpGrantRevoke, mcpPairingIssue, mcpMemberGrantsSet, mcpPropose, mcpProposalNotify, mcpEngageReadsNotify, ...mcpWakeCommands];
-export const mcpQueries = [mcpGrantList, mcpMemberGrantsGet, mcpAbout, mcpParties, mcpSignals, ...mcpSeatQueries, ...mcpSavedReplyQueries, ...mcpConversationQueries, ...mcpPartyTimelineQueries, ...mcpWakeQueries];
+export const mcpQueries = [mcpGrantList, mcpMemberGrantsGet, mcpAbout, mcpParties, mcpSignals, ...mcpSeatQueries, ...mcpSavedReplyQueries, ...mcpMyProposalQueries, ...mcpConversationQueries, ...mcpPartyTimelineQueries, ...mcpWakeQueries];
