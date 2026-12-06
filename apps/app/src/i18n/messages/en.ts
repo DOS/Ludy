@@ -12163,7 +12163,7 @@ export const en = {
     changeBank: 'Change',
     changeBankOf: 'Change the bank of account number {number}',
     changeBankTitle: 'Bank of this account',
-    changeBankHint: 'The bank this account is at. A payment reminder draws a transfer QR code from it when the bank has a verified code; otherwise the mail has no QR and still shows the account and the transfer note.',
+    changeBankHint: 'The bank this account is at. A payment reminder draws a transfer QR code from it when the bank has a verified code; otherwise the mail has no QR and still shows the account and the transfer note. Choose "No bank chosen" to remove the bank on record.',
     saveBank: 'Save bank',
     // The action the second-factor dialog names (it reads "Waiting to record a receiving account number."): recording a number, or changing its bank, is refused without a fresh second factor (#6816).
     stepUp: 'record a receiving account number',
