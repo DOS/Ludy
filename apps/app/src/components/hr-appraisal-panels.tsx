@@ -11,12 +11,12 @@ import {
   vietnamToday,
   type HrAppraisalCycleView,
   type HrAppraisalParticipantView,
-  type HrLegalEntitySummary,
   type HrReviewCycleStatus,
   type HrReviewDraftAiState,
   type HrReviewFinalOutcome,
   type HrReviewRatingBand,
   type HrReviewStepStatus,
+  type LegalEntity,
 } from '@ludy/kernel-contract';
 import { Badge } from '@ludy/ui/components/badge';
 import { Button } from '@ludy/ui/components/button';
@@ -256,7 +256,7 @@ function ManagerAndFinalizeForms({
               <span>{t('lyDraftDisclaimer')}</span>
             </div>
           )}
-          <ErrorText error={draftAi.error ? errorMessage(draftAi.error) : null} />
+          {draftAi.error && <ErrorText>{errorMessage(draftAi.error)}</ErrorText>}
 
           <div className="space-y-1">
             <Label htmlFor={`mgr-band-${p.id}`}>{t('ratingBandLabel')}</Label>
@@ -353,7 +353,7 @@ function ManagerAndFinalizeForms({
             </div>
           )}
 
-          <ErrorText error={managerSubmit.error ? errorMessage(managerSubmit.error) : null} />
+          {managerSubmit.error && <ErrorText>{errorMessage(managerSubmit.error)}</ErrorText>}
           <div className="flex justify-end">
             <Button
               type="submit"
@@ -424,7 +424,7 @@ function ManagerAndFinalizeForms({
             />
           </div>
 
-          <ErrorText error={finalize.error ? errorMessage(finalize.error) : null} />
+          {finalize.error && <ErrorText>{errorMessage(finalize.error)}</ErrorText>}
           <div className="flex justify-end">
             <Button
               type="submit"
@@ -546,7 +546,7 @@ function ParticipantDetailCard({
 export function HrAppraisalCyclesPanel({
   entities,
 }: {
-  entities?: readonly HrLegalEntitySummary[];
+  entities?: readonly LegalEntity[];
 }) {
   const t = useTranslations('hrEmployees.appraisal');
   const f = useFormat();
@@ -752,7 +752,7 @@ export function HrAppraisalCyclesPanel({
             <span>{t('openImmediatelyLabel')}</span>
           </label>
 
-          <ErrorText error={createCycle.error ? errorMessage(createCycle.error) : null} />
+          {createCycle.error && <ErrorText>{errorMessage(createCycle.error)}</ErrorText>}
           <div className="flex justify-end">
             <Button
               type="submit"
@@ -770,7 +770,7 @@ export function HrAppraisalCyclesPanel({
       {cyclesQ.isPending ? (
         <TableSkeleton rows={2} />
       ) : cycles.length === 0 ? (
-        <Empty>{t('cyclesEmpty')}</Empty>
+        <Empty title={t('cyclesEmpty')} compact />
       ) : (
         <div className="space-y-4">
           <div className="flex flex-wrap items-end justify-between gap-3">
@@ -830,12 +830,12 @@ export function HrAppraisalCyclesPanel({
             )}
           </div>
 
-          <ErrorText error={setStatus.error ? errorMessage(setStatus.error) : null} />
+          {setStatus.error && <ErrorText>{errorMessage(setStatus.error)}</ErrorText>}
 
           {participantsQ.isPending ? (
             <TableSkeleton rows={3} />
           ) : participants.length === 0 ? (
-            <Empty>{t('participantsEmpty')}</Empty>
+            <Empty title={t('participantsEmpty')} compact />
           ) : (
             <div className="space-y-3">
               {participants.map((p) => (
@@ -880,9 +880,9 @@ export function HrEmployeeAppraisalPanel({
       {listQ.isPending ? (
         <TableSkeleton rows={2} />
       ) : listQ.error ? (
-        <ErrorText error={errorMessage(listQ.error)} />
+        <ErrorText>{errorMessage(listQ.error)}</ErrorText>
       ) : (listQ.data?.participants.length ?? 0) === 0 ? (
-        <Empty>{t('participantsEmpty')}</Empty>
+        <Empty title={t('participantsEmpty')} compact />
       ) : (
         <div className="space-y-3">
           {listQ.data?.participants.map((p) => (
@@ -984,7 +984,7 @@ function SelfSubmitForm({
           />
         </div>
       </div>
-      <ErrorText error={submit.error ? errorMessage(submit.error) : null} />
+      {submit.error && <ErrorText>{errorMessage(submit.error)}</ErrorText>}
       <div className="flex justify-end">
         <Button
           type="submit"
@@ -1043,7 +1043,7 @@ export function HrSelfAppraisalCard({
           {selfQ.isPending ? (
             <TableSkeleton rows={2} />
           ) : selfItems.length === 0 ? (
-            <Empty>{t('myReviewsEmpty')}</Empty>
+            <Empty title={t('myReviewsEmpty')} compact />
           ) : (
             <div className="space-y-3">
               {selfItems.map((p) => (
@@ -1107,7 +1107,7 @@ export function HrSelfAppraisalCard({
           {teamQ.isPending ? (
             <TableSkeleton rows={2} />
           ) : teamItems.length === 0 ? (
-            <Empty>{t('teamQueueEmpty')}</Empty>
+            <Empty title={t('teamQueueEmpty')} compact />
           ) : (
             <div className="space-y-3">
               {teamItems.map((p) => (
