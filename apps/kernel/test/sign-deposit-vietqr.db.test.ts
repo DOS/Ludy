@@ -19,6 +19,7 @@ import { normalizeStatementAmount, SIGN_DEPOSIT_PROOF_MAX_BYTES, type BankSignDe
 import {
   Runtime,
   fileKey,
+  mintContextToken,
   sha256Hex,
   type BlobStore,
 } from '@ludy/kernel-runtime';
@@ -1472,12 +1473,19 @@ suite('eSign Slice 6d post-sign VietQR deposit & accounting bridge (#4723)', () 
     const appClient = new pg.Client({ connectionString: appUrl });
     await appClient.connect();
     try {
+      const ctxToken = mintContextToken(
+        process.env.LUDY_CONTEXT_TOKEN_KEY ?? process.env.CROVE_CONTEXT_TOKEN_KEY ?? '',
+        {
+          userId: member.userId,
+          orgId: org.orgId,
+          sessionId: member.session,
+          aal: 'aal1',
+          mfaAt: null,
+        },
+      );
       for (const badPayload of [tamperedBin, tamperedAmount, tamperedCrc]) {
         await appClient.query('BEGIN');
-        await appClient.query(`SET LOCAL ROLE ludy_tenant`);
-        await appClient.query(`SELECT pg_catalog.set_config('ludy.actor_type', 'user', true)`);
-        await appClient.query(`SELECT pg_catalog.set_config('ludy.user_id', $1, true)`, [member.userId]);
-        await appClient.query(`SELECT pg_catalog.set_config('ludy.org_id', $1, true)`, [org.orgId]);
+        await appClient.query(`SELECT ludy_kernel.enter_user_context($1::uuid, $2::text)`, [org.orgId, ctxToken]);
         const res = await appClient.query<{ res: { frozen?: boolean; error?: string } }>(
           `SELECT ludy_sign.freeze_envelope_deposit_snapshot($1::uuid, $2::uuid, $3, $4::uuid, now()) AS res`,
           [org.orgId, probeEnvId, badPayload, member.userId],
