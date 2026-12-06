@@ -132,6 +132,12 @@ suite('re-depreciation of a reversed month (#6715)', () => {
 
   const voucher = (org: Org, proposalId: string) =>
     rt.query<{ journalVoucher: { lines: Array<{ account: string; debit: string; credit: string }> } }>('kernel.inbox.get', { id: proposalId }, { actor: asUser(org.owner), orgId: org.orgId });
+  // The entry of the i-th line of a month (the tests name lines they know exist).
+  const entryAt = (rows: Array<{ entry_id: string }>, i: number): string => {
+    const row = rows[i];
+    if (!row) throw new Error(`no line at ${i}`);
+    return row.entry_id;
+  };
   // An insert as the table's owner (the trigger fires for every writer): a line for the month with a given generation, naming any entry.
   const insertLine = (org: Org, assetId: string, month: string, generation: number, entryId: string) =>
     admin((c) =>
@@ -148,26 +154,28 @@ suite('re-depreciation of a reversed month (#6715)', () => {
     expect(first.map((l) => l.generation)).toEqual([1]);
     // The month stands: it is done, and the database refuses a second generation while the first is live.
     await expect(A.request('2026-01')).rejects.toMatchObject({ code: 'DEPRECIATION_DONE' });
-    await expect(insertLine(o, press, '2026-01', 2, first[0].entry_id)).rejects.toMatchObject({ code: '23514' });
+    await expect(insertLine(o, press, '2026-01', 2, entryAt(first, 0))).rejects.toMatchObject({ code: '23514' });
     // Reversed: posting it again is allowed, and the register counts the new line only.
     await A.reverseMonth(press, '2026-01');
     expect((await A.list()).find((a) => a.id === press)).toMatchObject({ posted: '0', postedMonths: 0, lastPostedMonth: null });
     await A.postMonth('2026-01');
     const second = await A.lines(press, '2026-01');
     expect(second.map((l) => l.generation)).toEqual([1, 2]);
-    expect(second[1].entry_id).not.toBe(second[0].entry_id);
+    expect(entryAt(second, 1)).not.toBe(entryAt(second, 0));
     expect((await A.list()).find((a) => a.id === press)).toMatchObject({ posted: '1000000', postedMonths: 1, lastPostedMonth: '2026-01', remaining: '11000000' });
     await expect(A.request('2026-01')).rejects.toMatchObject({ code: 'DEPRECIATION_DONE' });
   });
 
   it('lets generation 3 in after generation 2 is reversed, and refuses a generation that skips or repeats one', async () => {
     const A = kit(o);
-    const [one, two] = await A.lines(press, '2026-01');
+    const rows = await A.lines(press, '2026-01');
+    const one = entryAt(rows, 0);
+    const two = entryAt(rows, 1);
     // Generation 2 is live: generation 3 is refused. Generation 4 has no generation 3 to follow.
-    await expect(insertLine(o, press, '2026-01', 3, two.entry_id)).rejects.toMatchObject({ code: '23514' });
-    await expect(insertLine(o, press, '2026-01', 4, one.entry_id)).rejects.toMatchObject({ code: '23514' });
+    await expect(insertLine(o, press, '2026-01', 3, two)).rejects.toMatchObject({ code: '23514' });
+    await expect(insertLine(o, press, '2026-01', 4, one)).rejects.toMatchObject({ code: '23514' });
     // A generation is written once.
-    await expect(insertLine(o, press, '2026-01', 2, one.entry_id)).rejects.toMatchObject({ code: '23505' });
+    await expect(insertLine(o, press, '2026-01', 2, one)).rejects.toMatchObject({ code: '23505' });
     await A.reverseMonth(press, '2026-01');
     await A.postMonth('2026-01');
     expect((await A.lines(press, '2026-01')).map((l) => l.generation)).toEqual([1, 2, 3]);
@@ -177,8 +185,8 @@ suite('re-depreciation of a reversed month (#6715)', () => {
   it('lets one of two concurrent re-posts of a reversed month in', async () => {
     const A = kit(o);
     await A.reverseMonth(press, '2026-01');
-    const [, , three] = await A.lines(press, '2026-01');
-    const results = await Promise.allSettled([insertLine(o, press, '2026-01', 4, three.entry_id), insertLine(o, press, '2026-01', 4, three.entry_id)]);
+    const three = entryAt(await A.lines(press, '2026-01'), 2);
+    const results = await Promise.allSettled([insertLine(o, press, '2026-01', 4, three), insertLine(o, press, '2026-01', 4, three)]);
     expect(results.filter((r) => r.status === 'fulfilled')).toHaveLength(1);
     const lost = results.find((r) => r.status === 'rejected') as PromiseRejectedResult;
     expect(lost.reason).toMatchObject({ code: '23505' });
@@ -189,9 +197,9 @@ suite('re-depreciation of a reversed month (#6715)', () => {
     const B = kit(b);
     const mine = (await B.create(machine({ name: 'Máy ép B', cost: '12000000', months: 2 }))).assetId;
     await B.postMonth('2026-01');
-    const [live] = await B.lines(mine, '2026-01');
+    const live = entryAt(await B.lines(mine, '2026-01'), 0);
     // Org A has a reversed month 2026-01 for its own asset; org B's line is live, so its second generation is refused all the same.
-    await expect(insertLine(b, mine, '2026-01', 2, live.entry_id)).rejects.toMatchObject({ code: '23514' });
+    await expect(insertLine(b, mine, '2026-01', 2, live)).rejects.toMatchObject({ code: '23514' });
     expect(await B.lines(mine, '2026-01')).toHaveLength(1);
   });
 
