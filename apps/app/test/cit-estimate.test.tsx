@@ -255,7 +255,9 @@ describe('the facts of a tax year a person enters (#6774)', () => {
 
   it('asks for the founding date, the expected revenue and the related-company flag for the year being estimated', () => {
     const vi = form('vi', 'thisYear');
-    for (const text of ['Về năm 2026', 'Ngày thành lập, nếu thành lập trong năm 2026', 'Doanh thu bạn dự kiến năm 2026', 'công ty con hoặc công ty liên kết', 'min="2026-01-01"', 'max="2026-12-31"']) expect(vi, text).toContain(text);
+    for (const text of ['Về năm 2026', 'Ngày thành lập, nếu thành lập trong năm 2026', 'Doanh thu bạn dự kiến năm 2026', 'công ty con hoặc công ty liên kết', 'min="2026-01-01"']) expect(vi, text).toContain(text);
+    // The latest day is the end of the year or today, whichever is earlier, so it depends on the clock: it is in the year either way.
+    expect(vi).toMatch(/max="2026-\d{2}-\d{2}"/);
     expect(vi).toContain('for="cit-input-thisYear-related"');
     expect(vi).toContain('aria-labelledby="cit-input-thisYear-title"');
     expect(form('en', 'thisYear')).toContain('related company of an enterprise that does not qualify');
@@ -263,7 +265,7 @@ describe('the facts of a tax year a person enters (#6774)', () => {
 
   it('asks for the founding date and the revenue of the filed return, and no related flag, for the year before', () => {
     const vi = form('vi', 'priorYear');
-    for (const text of ['Về năm 2025, năm trước', 'Doanh thu theo tờ khai quyết toán năm 2025', 'min="2025-01-01"']) expect(vi, text).toContain(text);
+    for (const text of ['Về năm 2025, năm trước', 'Doanh thu theo tờ khai quyết toán năm 2025', 'min="2025-01-01"', 'max="2025-12-31"']) expect(vi, text).toContain(text);
     expect(vi).not.toContain('công ty liên kết');
     expect(form('en', 'priorYear')).toContain('Revenue of the 2025 return');
   });
