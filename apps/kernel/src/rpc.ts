@@ -167,6 +167,11 @@ import {
   type HrApprovalTriagePorts,
 } from './hr-approval-triage-ai.ts';
 import {
+  draftHrReviewWithLy,
+  hrReviewDraftAi,
+  type HrReviewDraftPorts,
+} from './hr-review-draft-ai.ts';
+import {
   generateShiftCoverageBrief,
   type ShiftCoverageAi,
   type ShiftCoveragePorts,
@@ -219,6 +224,7 @@ import type {
   HrRaiseImpactSource,
   HrRecognitionDisciplineAiSource,
   HrApprovalTriageAiSource,
+  HrAppraisalReviewDraftSource,
   HrRecruitingBriefSnapshot,
   HrSalaryAdvanceAiSource,
   HrScorecardSummarySnapshot,
@@ -1049,6 +1055,14 @@ export function createRpcHandler(
       : null,
     suggestionBudget(),
   );
+  const reviewDraftAi = hrReviewDraftAi(
+    conversationReader?.hrReviewDraft
+      ? {
+          hrReviewDraft: conversationReader.hrReviewDraft.bind(conversationReader),
+        }
+      : null,
+    suggestionBudget(),
+  );
   // The finance coworker's wording of a payment reminder (#2488): the same reader and model, a budget of its own. It reads no customer text (the model is told the
   // notice level, the language and the sender's name), so the org's switch for AI on its customers' messages does not apply.
   const reminderAi: ReminderAi = { reader: conversationReader?.reminderWords ? { reminderWords: conversationReader.reminderWords.bind(conversationReader) } : null, budget: suggestionBudget() };
@@ -1513,6 +1527,11 @@ export function createRpcHandler(
   const hrApprovalTriagePorts = (orgId: string, actor: UserActor): HrApprovalTriagePorts => ({
     readSource: (input) => runtime.query<HrApprovalTriageAiSource>('hr.approvals.triage_source', input, { actor, orgId }),
     recordAudit: (input) => runtime.execute('hr.approvals.triage_audit', input, { actor, orgId }),
+    isAiStopped: async () => (await runtime.query<{ aiStopped: boolean }>('hr.stage8d.ai_status', {}, { actor, orgId })).aiStopped,
+  });
+  const hrReviewDraftPorts = (orgId: string, actor: UserActor): HrReviewDraftPorts => ({
+    readSource: (input) => runtime.query<HrAppraisalReviewDraftSource>('hr.appraisal.draft_source', input, { actor, orgId }),
+    recordAudit: (input) => runtime.execute('hr.appraisal.draft_audit', input, { actor, orgId }),
     isAiStopped: async () => (await runtime.query<{ aiStopped: boolean }>('hr.stage8d.ai_status', {}, { actor, orgId })).aiStopped,
   });
   const hrQuery =
@@ -2848,6 +2867,28 @@ export function createRpcHandler(
           create: os.hr.approvals.delegation.create.handler(hrCommand('hr.approvals.delegation.create')),
           revoke: os.hr.approvals.delegation.revoke.handler(hrCommand('hr.approvals.delegation.revoke')),
         },
+      },
+      appraisal: {
+        cyclesList: os.hr.appraisal.cyclesList.handler(hrQuery('hr.appraisal.cycles.list')),
+        cycleCreate: os.hr.appraisal.cycleCreate.handler(hrCommand('hr.appraisal.cycle.create')),
+        cycleSetStatus: os.hr.appraisal.cycleSetStatus.handler(hrCommand('hr.appraisal.cycle.set_status')),
+        list: os.hr.appraisal.list.handler(hrQuery('hr.appraisal.list')),
+        selfSubmit: os.hr.appraisal.selfSubmit.handler(hrCommand('hr.appraisal.self.submit')),
+        managerSubmit: os.hr.appraisal.managerSubmit.handler(hrCommand('hr.appraisal.manager.submit')),
+        finalize: os.hr.appraisal.finalize.handler(hrCommand('hr.appraisal.finalize')),
+        reviewDraft: os.hr.appraisal.reviewDraft.handler(({ context, input }) =>
+          inHr(context, (orgId, actor) =>
+            draftHrReviewWithLy(
+              reviewDraftAi,
+              hrReviewDraftPorts(orgId, actor),
+              runtime,
+              orgId,
+              actor,
+              input,
+              aiMeter ? aiMeter(actor) : 'runtime',
+            ),
+          ),
+        ),
       },
     },
     notes: {

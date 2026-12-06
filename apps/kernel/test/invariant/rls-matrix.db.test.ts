@@ -261,6 +261,8 @@ const MEMBER_VY_READS = new Map<string, (member: string) => string>([
   ['ludy_hr.pulse_survey', () => 'false'], // HR, as above.
   ['ludy_hr.record_minutes', () => 'false'], // HR, as above (#5914, ADR-0063).
   ['ludy_hr.recurring_allowance', () => 'false'], // HR, as above.
+  ['ludy_hr.review_cycle', () => 'false'], // HR (#6740): closed to agent and sealed contexts; owner/admin management and scoped member reads run only in a user context.
+  ['ludy_hr.review_participant', () => 'false'], // HR (#6740): closed to agent and sealed contexts; owner/admin, linked self-employee, and active L1 manager reads run only in a user context.
   ['ludy_hr.salary_advance_installment', () => 'false'], // HR, as above.
   ['ludy_hr.salary_advance_request', () => 'false'], // HR, as above.
   ['ludy_hr.shift_assignment', () => 'false'], // HR, as above.
@@ -473,6 +475,8 @@ const AUTHOR_ONLY = new Map<string, string>([
   ['ludy_hr.pulse_survey', 'false'],
   ['ludy_hr.record_minutes', 'false'],
   ['ludy_hr.recurring_allowance', 'false'],
+  ['ludy_hr.review_cycle', 'false'],
+  ['ludy_hr.review_participant', 'false'],
   ['ludy_hr.salary_advance_installment', 'false'],
   ['ludy_hr.salary_advance_request', 'false'],
   ['ludy_hr.shift_assignment', 'false'],
@@ -4018,6 +4022,28 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
       return {
         setup: [{ table: 'ludy_hr.payroll_employee', values: { org_id: o.id, id: employee, display_name: 'RLS matrix' } }],
         row: { org_id: o.id, id: randomUUID(), employee_id: employee, code: 'lunch', label: 'RLS matrix lunch', amount: '730000', tax_exempt_amount: '730000', active: 'false' },
+      };
+    },
+  },
+  // #6740 (Stage 13A, S13-1): lightweight 3-step SME performance appraisal cycle (owner/admin manage, linked self & active L1 dept manager read open/closed in user context; sealed-closed to mcp_* and member_vy; system and agent contexts read and write none).
+  'ludy_hr.review_cycle': {
+    update: { set: 'updated_at = updated_at' },
+    make: (o) => ({
+      row: { org_id: o.id, id: randomUUID(), title: 'RLS matrix appraisal cycle' },
+    }),
+  },
+  // #6740 (Stage 13A, S13-1): lightweight 3-step SME performance appraisal participant review.
+  'ludy_hr.review_participant': {
+    update: { set: 'updated_at = updated_at' },
+    make: (o) => {
+      const employee = randomUUID();
+      const cycle = randomUUID();
+      return {
+        setup: [
+          { table: 'ludy_hr.payroll_employee', values: { org_id: o.id, id: employee, display_name: 'RLS matrix' } },
+          { table: 'ludy_hr.review_cycle', values: { org_id: o.id, id: cycle, title: 'RLS matrix cycle' } },
+        ],
+        row: { org_id: o.id, id: randomUUID(), cycle_id: cycle, employee_id: employee },
       };
     },
   },

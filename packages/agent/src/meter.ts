@@ -271,6 +271,8 @@ export const AI_FEATURES = {
   'hr.approval_triage': 'hr',
   // Ly's placeholder-only candidate recruiting email draft (#6672 Stage 12C S12-3): generates VI/EN subject and body templates using {{candidate_name}}, {{role_title}}, {{company_name}}, and {{booking_link}} only (0 real candidate PII sent to LLM); human reviews and clicks Send.
   'hr.candidate_email_draft': 'hr',
+  // Ly's qualitative performance appraisal draft assistant (#6740 Stage 13A S13-1): reads anonymized E1 + P1..Pn labels only (OKR %, recognition counts, completed task titles, scrubbed self-review); outputs qualitative summary/strengths/growth only with zero rating band, score, raise, or promotion directive.
+  'hr.review_draft': 'hr',
   // Vy (the general manager) proposing signing field placements on a draft eSign PDF (#3351): one call over page sizes, declared signer role keys and bounded page text per ask, the member waiting for it. A key of its own, so field proposals never cut off risky clause summaries or other AI features.
   'sign.field_propose': 'sign',
   // Vy (the general manager) summarizing risky clauses with exact verbatim quotes from a draft eSign PDF (#3351): one call over bounded page text per ask, the member waiting for it.
