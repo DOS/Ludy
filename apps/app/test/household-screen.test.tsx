@@ -55,6 +55,7 @@ const cnkd = (over: Partial<HouseholdCnkd> = {}): HouseholdCnkd => ({
   vatCut: { answer: 'no', percent: '20.0000', applied: false, lines: [], total: null, ifEligible: null },
   yearToDate: { year: 2026, revenueToDate: '1500000', revenueBefore: '0', threshold: { amount: '1000000000', effectiveFrom: '2026-01-01', status: 'confirmed' }, crossed: false, deductionTrade: null, deductionAllocation: [], deductionMode: null, deductionNeeded: false, deductionShort: false, payable: { vatBefore: '0', vatCut: '0', vat: '0', pitBefore: '0', pitCut: '0', pit: '0' }, pitCut: null },
   withheld: { total: '4200', settlements: [{ id: '00000000-0000-4000-8000-0000000000a1', platform: 'shopee', periodStart: '2026-07-01', periodEnd: '2026-07-15', taxWithheld: '4200' }] },
+  platformWithheldRevenue: '0',
   exempt: '0',
   due: '19800',
   overpaid: '0',
@@ -186,6 +187,24 @@ describe('the household books screen (#2517)', () => {
       }, 'en');
       expect(labels(more)).toBe(7);
       expect(more).toContain('Provisional figures: the accountant has not confirmed the percentages yet');
+    });
+
+    it('opens on the last quarter that has ended, so the file of a quarter still running is not the first thing asked for (#6872)', () => {
+      vi.useFakeTimers({ toFake: ['Date'] });
+      try {
+        // 15 November 2026 (Vietnam): Q4 is running, Q3 is the last that has ended.
+        vi.setSystemTime(new Date('2026-11-15T05:00:00Z'));
+        const mid = page('owner', { profile: percentage() });
+        expect(mid).toMatch(/id="cnkd-year"[^>]*value="2026"/);
+        expect(mid).toMatch(/<option[^>]*value="3"[^>]*selected/);
+        // 10 January 2027: the last that has ended is Q4 of the year before.
+        vi.setSystemTime(new Date('2027-01-10T05:00:00Z'));
+        const next = page('owner', { profile: percentage() });
+        expect(next).toMatch(/id="cnkd-year"[^>]*value="2026"/);
+        expect(next).toMatch(/<option[^>]*value="4"[^>]*selected/);
+      } finally {
+        vi.useRealTimers();
+      }
     });
 
     it('offers the download once every row is confirmed and shows no draft banner or label', () => {
@@ -322,6 +341,14 @@ describe('the yearly threshold on the 01/CNKD screen (#3710 slice 3)', () => {
     expect(text(exemptHtml)).toContain('Tax exempt (50,000 VND or less) ₫50,000');
     const payableHtml = page('owner', { profile: percentage(), cnkd: cnkd({ exempt: '0', due: '50001' }) });
     expect(payableHtml).not.toContain('data-testid="household-cnkd-exempt"');
+  });
+
+  it('shows platform-withheld revenue as a separate memo line on 01/CNKD when non-zero (#6785)', () => {
+    const withPlatform = page('owner', { profile: percentage(), cnkd: cnkd({ platformWithheldRevenue: '280000' }) });
+    expect(withPlatform).toContain('data-testid="household-cnkd-platform-revenue"');
+    expect(text(withPlatform)).toContain('Platform-withheld revenue (memo line) ₫280,000');
+    const withoutPlatform = page('owner', { profile: percentage(), cnkd: cnkd({ platformWithheldRevenue: '0' }) });
+    expect(withoutPlatform).not.toContain('data-testid="household-cnkd-platform-revenue"');
   });
 
   it('shows per-trade deduction allocation with optimal default pre-selected, Ly note, and revenue before the quarter (#6783)', () => {

@@ -12,8 +12,8 @@
 // - finance.depreciation.record: runs only through kernel.proposal.approve (R3, P10 four-eyes, P11 fresh MFA, P12). It
 //   builds the month again from the register and refuses a proposal that no longer matches, then posts the voucher
 //   like any NVK (journal-voucher.ts) and writes one depreciation line per asset.
-// A month posted by mistake is undone by reversing its entry; its depreciation lines stay, so the month is not posted
-// twice by accident: posting it again is a general journal voucher by hand.
+// A month posted by mistake is undone by reversing its entry; its depreciation line stays (append-only) and no longer counts (#6860), and the month can be posted again as the next generation of the line
+// (#6715), except for an asset that has ended: its disposal voucher takes those months into 811.
 import { sql } from 'kysely';
 import { z } from 'zod';
 import {
@@ -570,18 +570,21 @@ async function buildDepreciation(ctx: QueryContext, month: string, legalEntityId
     .where('legal_entity_id', '=', legalEntityId)
     .where('month', '=', firstDay(month))
     .execute();
-  // Every line holds its month, a reversed one too: the table keeps one line per asset and month, so a month whose entry was reversed cannot be posted again here (#6715). It is told apart from a month that stands.
-  const posted = new Set(done.map((d) => d.asset_id));
-  const reversed = new Set(done.filter((d) => !d.live).map((d) => d.asset_id));
-  const open = due.filter((d) => !posted.has(d.asset.id));
+  // A month stands while a line of it has its entry (liveDepreciationLine); when every line of it was reversed (#6715) the month is open again and is posted as the next generation of the line (the table keeps
+  // one live line per asset and month). Except for an asset that has ended: its disposal voucher (when it has one) takes the depreciation of the months it still counts into 811, and nothing here tells whether
+  // it has one, so a reversed month of an ended asset is not depreciated again.
+  const standing = new Set(done.filter((d) => d.live).map((d) => d.asset_id));
+  const reversedOf = new Set(done.filter((d) => !standing.has(d.asset_id)).map((d) => d.asset_id));
+  const heldBackRows = due.filter((d) => reversedOf.has(d.asset.id) && d.asset.ended_month !== null);
+  const heldBackIds = new Set(heldBackRows.map((d) => d.asset.id));
+  const open = due.filter((d) => !standing.has(d.asset.id) && !heldBackIds.has(d.asset.id));
   if (open.length === 0) {
-    const gone = due.filter((d) => reversed.has(d.asset.id));
-    if (gone.length > 0) {
+    if (heldBackRows.length > 0) {
       throw new DomainError(
         'DEPRECIATION_REVERSED',
         409,
-        `Bút toán khấu hao tháng ${monthLabel(month)} của ${gone.length} tài sản đã bị đảo, nên tháng này chưa có khấu hao trong sổ; Ludy chưa cho khấu hao lại một tháng đã đảo, hãy ghi bút toán khấu hao tay hoặc nhờ người quản trị`,
-        { month, assets: gone.map((d) => ({ id: d.asset.id, name: d.asset.name })) },
+        `Bút toán khấu hao tháng ${monthLabel(month)} của ${heldBackRows.length} tài sản đã bị đảo, nhưng tài sản đã dừng nên chưa khấu hao lại được tháng này; nếu tài sản đã có chứng từ thanh lý thì tháng này đã nằm trong đó, nếu không hãy ghi bút toán khấu hao tay hoặc nhờ người quản trị`,
+        { month, assets: heldBackRows.map((d) => ({ id: d.asset.id, name: d.asset.name })) },
       );
     }
     throw new DomainError('DEPRECIATION_DONE', 409, `Tháng ${monthLabel(month)} đã khấu hao và phân bổ rồi`);
@@ -616,6 +619,7 @@ async function buildDepreciation(ctx: QueryContext, month: string, legalEntityId
     ...sorted(debit).map(([account, v]) => ({ account, party: null, debit: canonical(v), credit: '0' })),
     ...sorted(credit).map(([account, v]) => ({ account, party: null, debit: '0', credit: canonical(v) })),
   ];
+  const heldBack = heldBackRows.map((d) => ({ assetId: d.asset.id, name: d.asset.name, month }));
   const built = {
     date,
     description: `Khấu hao TSCĐ và phân bổ chi phí trả trước tháng ${monthLabel(month)}`,
@@ -623,6 +627,7 @@ async function buildDepreciation(ctx: QueryContext, month: string, legalEntityId
     total: journalVoucherTotal(lines),
     depreciationMonth: month,
     assets: open.map((d) => ({ assetId: d.asset.id, amount: d.amount })),
+    ...(heldBack.length > 0 ? { heldBack } : {}),
     legalEntityId,
   };
   const parsed = zDepreciationProposal.safeParse(built);
@@ -673,9 +678,28 @@ export const recordDepreciation = defineCommand({
       throw new DomainError('DEPRECIATION_STALE', 409, `Sổ tài sản đã thay đổi từ khi lập đề xuất khấu hao tháng ${monthLabel(month)}; hãy từ chối đề xuất này và lập lại`);
     }
     const result = await postJournalVoucher(ctx, { ...payload, legalEntityId });
+    // The next generation of each asset's line for the month: 1 for a month never posted, one more for a month whose earlier entry was reversed (the database lets it in only then).
+    const earlier = await ctx.trx
+      .selectFrom('ludy_finance.depreciation_line')
+      .select(['asset_id', (eb) => eb.fn.max('generation').as('generation')])
+      .where('org_id', '=', ctx.orgId)
+      .where('month', '=', firstDay(month))
+      .where('asset_id', 'in', payload.assets.map((a) => a.assetId))
+      .groupBy('asset_id')
+      .execute();
+    const generations = new Map(earlier.map((e) => [e.asset_id, Number(e.generation)]));
     await ctx.trx
       .insertInto('ludy_finance.depreciation_line')
-      .values(payload.assets.map((a) => ({ org_id: ctx.orgId, asset_id: a.assetId, month: firstDay(month), amount: a.amount, entry_id: result.journalEntryId })))
+      .values(
+        payload.assets.map((a) => ({
+          org_id: ctx.orgId,
+          asset_id: a.assetId,
+          month: firstDay(month),
+          amount: a.amount,
+          entry_id: result.journalEntryId,
+          generation: (generations.get(a.assetId) ?? 0) + 1,
+        })),
+      )
       .execute();
     return result;
   },

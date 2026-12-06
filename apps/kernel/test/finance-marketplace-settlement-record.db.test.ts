@@ -351,19 +351,19 @@ suite('the posting of a marketplace settlement on PostgreSQL (#2516)', () => {
   });
 
   // A household seller: the default entity of the org is made a household with the given trades, and the rates of its trade are confirmed for the test (the shipped rows are commentary).
-  async function household(o: Org, trades: string[], rateStatus: 'confirmed' | 'commentary' = 'confirmed') {
+  async function household(o: Org, trades: string[], rateStatus: 'confirmed' | 'commentary' = 'confirmed', vatCutEligible: 'yes' | 'no' | null = null) {
     await withAdmin(async (c) => {
       await c.query("UPDATE ludy_kernel.legal_entity SET kind = 'household' WHERE org_id = $1 AND id = $2", [o.orgId, o.entity]);
-      await c.query("INSERT INTO ludy_finance.household_profile (org_id, legal_entity_id, effective_from, tax_group, pit_method, trades) VALUES ($1, $2, '2026-01-01', 2, 'percentage', $3::text[])", [o.orgId, o.entity, trades]);
-      await c.query("UPDATE ludy_finance.household_trade_rate SET status = $1 WHERE trade = 'goods'", [rateStatus]);
+      await c.query("INSERT INTO ludy_finance.household_profile (org_id, legal_entity_id, effective_from, tax_group, pit_method, trades, vat_cut_eligible) VALUES ($1, $2, '2026-01-01', 2, 'percentage', $3::text[], $4)", [o.orgId, o.entity, trades, vatCutEligible]);
+      await c.query('UPDATE ludy_finance.household_trade_rate SET status = $1 WHERE trade = ANY($2::text[])', [rateStatus, trades]);
     });
     const rate = (await rows<{ vat_percent: string; pit_percent: string }>("SELECT vat_percent, pit_percent FROM ludy_finance.household_trade_rate WHERE trade = 'goods' AND effective_from <= '2026-10-15' ORDER BY effective_from DESC LIMIT 1", []))[0];
     return { vat: Number(rate?.vat_percent), pit: Number(rate?.pit_percent) };
   }
-  type Stored = { total: string; taxWithheld?: string; taxEstimate?: { withheld: string; expected: string; difference: string }; lines: { account: string; debit: string; credit: string }[] };
+  type Stored = { total: string; taxWithheld?: string; taxEstimate?: { withheld: string; expected: string; difference: string; mixedTradeHighestRate?: boolean }; lines: { account: string; debit: string; credit: string; memo?: string }[] };
   const proposalOf = async (id: string) => (await rows<{ payload: Stored }>('SELECT payload FROM ludy_kernel.proposal WHERE id = $1', [id]))[0]?.payload as Stored;
 
-  it('credits the tax a platform withheld from a household to 3331 and 3335 in the month of the sale, split by the rate pair of its one trade, and nets to zero', async () => {
+  it('credits the tax a platform withheld from a household to 3331 and 3335 in the month of the sale, applying active tax cuts, and nets to zero', async () => {
     const o = await org();
     const r = await household(o, ['goods']);
     const settlement = await seed(o, 'shopee', '2026-10-01', '2026-10-15', [
@@ -374,16 +374,20 @@ suite('the posting of a marketplace settlement on PostgreSQL (#2516)', () => {
     const stored = await proposalOf(proposalId);
     const credit = (a: string) => stored.lines.filter((l) => l.account === a).reduce((n, l) => n + Number(l.credit), 0);
     const debit = (a: string) => stored.lines.filter((l) => l.account === a).reduce((n, l) => n + Number(l.debit), 0);
-    const vat = Math.round((45000 * r.vat) / (r.vat + r.pit));
+    // On 2026-10-15, Decree 398 30% PIT cut is active (effective PIT = 0.5% * 0.7 = 0.35%); VAT cut is off (vat_cut_eligible is null).
+    const pitEff = r.pit * 0.7;
+    const vatSep = Math.round((15000 * r.vat) / (r.vat + pitEff));
+    const vatOct = Math.round((30000 * r.vat) / (r.vat + pitEff));
+    const vat = vatSep + vatOct;
     // Both months carry their own tax lines; the two parts add up to what was withheld.
     expect(credit('3331')).toBe(vat);
     expect(credit('3335')).toBe(45000 - vat);
     expect(debit('4212')).toBe(45000 - vat);
     expect(debit('5111')).toBe(vat);
-    // The split is an estimate: the tax lines say so, and the proposal carries what the household's rate pair would take from the 3000000 of revenue beside what the platform withheld.
-    const expected = Math.round((3000000 * (r.vat + r.pit)) / 100);
+    // Expected on 3,000,000: VAT 30,000 (1%) + PIT 15,000 - 30% (4,500) = 10,500 -> 40,500.
+    const expected = Math.round((3000000 * r.vat) / 100) + Math.round((3000000 * pitEff) / 100);
     expect(stored.taxEstimate).toEqual({ withheld: '45000', expected: String(expected), difference: String(45000 - expected) });
-    expect(stored.lines.filter((l) => ['3331', '3335', '4212'].includes(l.account)).every((l) => (l as { memo?: string }).memo?.includes('ước tính'))).toBe(true);
+    expect(stored.lines.filter((l) => ['3331', '3335', '4212'].includes(l.account)).every((l) => l.memo?.includes('ước tính'))).toBe(true);
     await approve(o, proposalId);
     // Posted: the org holds only this settlement's entries, so the ledger totals by account are exactly the proposal's, and the tax accounts net to what the payout will debit.
     const posted = Object.fromEntries(
@@ -392,16 +396,35 @@ suite('the posting of a marketplace settlement on PostgreSQL (#2516)', () => {
     expect(posted).toEqual({ '131': [3000000, 0], '5111': [vat, 3000000], '3331': [0, vat], '4212': [45000 - vat, 0], '3335': [0, 45000 - vat] });
   });
 
-  it('refuses a household whose rate row is not confirmed, or whose profile has no single trade, and posts nothing', async () => {
+  it('applies both the 20% VAT cut (when eligible) and 30% PIT cut to the withheld split and expected tax (#6785)', async () => {
+    const o = await org();
+    await household(o, ['goods'], 'confirmed', 'yes');
+    const settlement = await seed(o, 'shopee', '2026-10-01', '2026-10-15', [{ sales: '10000000', delivered: '2026-10-02', tax: '115000' }]);
+    const { proposalId } = await ask(o, settlement);
+    const stored = await proposalOf(proposalId);
+    // Goods (1% VAT with 20% cut = 0.8%, 0.5% PIT with 30% cut = 0.35%): expected = 80,000 + 35,000 = 115,000.
+    expect(stored.taxEstimate).toEqual({ withheld: '115000', expected: '115000', difference: '0' });
+    expect(stored.lines.filter((l) => l.account === '3331').map((l) => l.credit)).toEqual(['80000']);
+    expect(stored.lines.filter((l) => l.account === '3335').map((l) => l.credit)).toEqual(['35000']);
+  });
+
+  it('applies the highest combined trade rate for a mixed-trade household seller (Decree 252 Art. 44.2.b) and refuses unconfirmed rates (#6785)', async () => {
     const o = await org();
     await household(o, ['goods'], 'commentary');
     const settlement = await seed(o, 'shopee', '2026-10-01', '2026-10-15', [{ sales: '1000000', delivered: '2026-10-02', tax: '15000' }]);
     await expect(ask(o, settlement)).rejects.toMatchObject({ code: 'MARKETPLACE_TAX_RATE_UNCONFIRMED', status: 409 });
+    expect(await rows('SELECT 1 FROM ludy_finance.journal_voucher WHERE org_id = $1', [o.orgId])).toHaveLength(0);
+
+    // Mixed seller with goods (1%/0.5%) and services (5%/2%): uses services (highest combined rate 7%) with 30% PIT cut -> 5% VAT + 1.4% PIT = 6.4%.
     const o2 = await org();
-    await household(o2, ['goods', 'services']);
-    const s2 = await seed(o2, 'shopee', '2026-10-01', '2026-10-15', [{ sales: '1000000', delivered: '2026-10-02', tax: '15000' }]);
-    await expect(ask(o2, s2)).rejects.toMatchObject({ code: 'MARKETPLACE_SETTLEMENT_NOT_POSTABLE', status: 422 });
-    expect(await rows('SELECT 1 FROM ludy_finance.journal_voucher WHERE org_id = ANY($1)', [[o.orgId, o2.orgId]])).toHaveLength(0);
+    await household(o2, ['goods', 'services'], 'confirmed', 'no');
+    const s2 = await seed(o2, 'shopee', '2026-10-01', '2026-10-15', [{ sales: '1000000', delivered: '2026-10-02', tax: '64000' }]);
+    const { proposalId } = await ask(o2, s2);
+    const stored = await proposalOf(proposalId);
+    expect(stored.taxEstimate).toEqual({ withheld: '64000', expected: '64000', difference: '0', mixedTradeHighestRate: true });
+    expect(stored.lines.filter((l) => l.account === '3331').map((l) => l.credit)).toEqual(['50000']);
+    expect(stored.lines.filter((l) => l.account === '3335').map((l) => l.credit)).toEqual(['14000']);
+    expect(stored.lines.filter((l) => ['3331', '3335', '4212'].includes(l.account)).every((l) => l.memo?.includes('Nghị định 252/2026 Điều 44.2.b'))).toBe(true);
   });
 
   it('refuses a household settlement whose withheld total is not whole dong, and posts nothing', async () => {

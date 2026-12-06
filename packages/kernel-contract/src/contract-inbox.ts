@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { oc } from '@orpc/contract';
 import { z } from 'zod';
+import { zPartyBalanceConfirmation, zPartyBalanceConfirmationInput } from './party-balance-confirmation.ts';
 import {
   zPartyTaxLookupInput,
   zPartyTaxLookupResult,
@@ -330,6 +331,10 @@ export const inboxContractParts = {
     // follow), each with its receivable on 131 and its last invoice date. q searches the name and the tax code.
     // The customers of one legal entity (#1534): legalEntityId as in zLegalEntityChoice.
     customers: oc.input(z.object({ q: z.string().max(100).optional(), after: zCustomerCursor.optional(), legalEntityId: zId.optional() })).output(zCustomerPage),
+    // Owners, admins and members (R1, audited, #6815): balance confirmation letter (bien ban doi chieu cong no)
+    // for one customer (131) or supplier (331) over a date range, returning opening/turnover/closing balances,
+    // open invoices as of the confirmation date, signature blocks, and practice wording.
+    balanceConfirmation: oc.input(zPartyBalanceConfirmationInput).output(zPartyBalanceConfirmation),
     // Owners, admins and members (R1, CRM K4 #2228): a person or a company by hand, validated as an edit is; a tax code
     // another party uses refuses (409) and names it.
     create: oc.input(zPartyCreate).output(z.object({ partyId: zId, version: z.number().int() })),

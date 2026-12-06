@@ -1,6 +1,7 @@
 export * from './schemas.ts';
 export * from './contract.ts';
 export * from './opening-balance.ts';
+export * from './opening-invoice.ts';
 export * from './accounts.ts';
 export * from './misa-check.ts';
 export * from './misa-amis-item-lookup.ts';
@@ -65,6 +66,7 @@ export * from './crm-meeting-facts.ts';
 export * from './crm-quotes.ts';
 export * from './crm-sales-orders.ts';
 export * from './finance-orders.ts';
+export * from './party-balance-confirmation.ts';
 export * from './contact-company.ts';
 export * from './contact-import.ts';
 export * from './contact-profile.ts';

@@ -138,6 +138,11 @@ import {
   type HrPayslipDeliveryPorts,
 } from './hr-payslip-delivery-ai.ts';
 import {
+  hrC12Ai,
+  summarizeBhxhC12Reconciliation,
+  type HrC12Ports,
+} from './hr-c12-ai.ts';
+import {
   generateCandidateEmailDraft,
   hrCandidateEmailAi,
   type HrCandidateEmailDraftPorts,
@@ -220,6 +225,7 @@ import type {
   HrRaiseImpactSource,
   HrRecognitionDisciplineAiSource,
   HrApprovalTriageAiSource,
+  HrC12AiSource,
   HrRecruitingBriefSnapshot,
   HrSalaryAdvanceAiSource,
   HrScorecardSummarySnapshot,
@@ -997,6 +1003,12 @@ export function createRpcHandler(
       : null,
     suggestionBudget(),
   );
+  const c12Ai = hrC12Ai(
+    conversationReader?.hrC12ReconcileSummary
+      ? { hrC12ReconcileSummary: conversationReader.hrC12ReconcileSummary.bind(conversationReader) }
+      : null,
+    suggestionBudget(),
+  );
   const salaryAdvanceAi = hrSalaryAdvanceAi(
     conversationReader?.hrSalaryAdvanceSummary
       ? { hrSalaryAdvanceSummary: conversationReader.hrSalaryAdvanceSummary.bind(conversationReader) }
@@ -1452,6 +1464,11 @@ export function createRpcHandler(
     read: (input) => runtime.query<HrPayslipDeliveryAiSource>('hr.payslip.email.ai_source', input, { actor, orgId }),
     isAiStopped: async () => (await runtime.query<{ aiStopped: boolean }>('hr.addendum.ai_status', {}, { actor, orgId })).aiStopped,
     record: (input) => runtime.execute('hr.payslip.email.ai_audit', input, { actor, orgId }),
+  });
+  const hrC12Ports = (orgId: string, actor: UserActor): HrC12Ports => ({
+    read: (input) => runtime.query<HrC12AiSource>('hr.declaration.c12.ai_source', input, { actor, orgId }),
+    isAiStopped: async () => (await runtime.query<{ aiStopped: boolean }>('hr.addendum.ai_status', {}, { actor, orgId })).aiStopped,
+    record: (input) => runtime.execute('hr.declaration.c12.ai_audit', input, { actor, orgId }),
   });
   const hrContractRenewalPorts = (orgId: string, actor: UserActor): HrContractRenewalPorts => ({
     read: (input) => runtime.query<HrContractRenewalCheckSource>('hr.contract.renewal_check.read', input, { actor, orgId }),
@@ -2527,6 +2544,27 @@ export function createRpcHandler(
         laborCheck: os.hr.payroll.laborCheck.handler(({ context, input }) =>
           inHr(context, (orgId, actor) => checkLaborReadiness(laborCheckAi, laborCheckPorts(orgId, actor), orgId, actor.userId, input)),
         ),
+        c12: {
+          preview: os.hr.payroll.c12.preview.handler(hrQuery('hr.declaration.c12.preview')),
+          save: os.hr.payroll.c12.save.handler(hrCommand('hr.declaration.c12.save')),
+          confirm: os.hr.payroll.c12.confirm.handler(hrCommand('hr.declaration.c12.confirm')),
+          archive: os.hr.payroll.c12.archive.handler(hrCommand('hr.declaration.c12.archive')),
+          list: os.hr.payroll.c12.list.handler(hrQuery('hr.declaration.c12.list')),
+          summary: os.hr.payroll.c12.summary.handler(({ context, input }) =>
+            inHr(context, (orgId, actor) =>
+              summarizeBhxhC12Reconciliation(
+                c12Ai,
+                hrC12Ports(orgId, actor),
+                runtime,
+                orgId,
+                actor,
+                input,
+                aiMeter ? aiMeter(actor) : 'runtime',
+                aiPrice ? { price: aiPrice } : undefined,
+              ),
+            ),
+          ),
+        },
         employments: { add: os.hr.payroll.employments.add.handler(hrCommand('hr.payroll.employment.add')) },
         dependents: {
           add: os.hr.payroll.dependents.add.handler(hrCommand('hr.payroll.dependent.add')),
@@ -2934,6 +2972,8 @@ export function createRpcHandler(
         reopen: os.notes.todos.reopen.handler(notesCommand('notes.todo.reopen')),
         reorder: os.notes.todos.reorder.handler(notesCommand('notes.todo.reorder')),
         reschedule: os.notes.todos.reschedule.handler(notesCommand('notes.todo.reschedule')),
+        timeblock: os.notes.todos.timeblock.handler(notesCommand('notes.todo.timeblock')),
+        untimeblock: os.notes.todos.untimeblock.handler(notesCommand('notes.todo.untimeblock')),
         delete: os.notes.todos.delete.handler(notesCommand('notes.todo.delete')),
         restore: os.notes.todos.restore.handler(notesCommand('notes.todo.restore')),
         linkAdd: os.notes.todos.linkAdd.handler(notesCommand('notes.todo.link_add')),
@@ -5082,6 +5122,9 @@ export function createRpcHandler(
       customers: os.parties.customers.handler(({ context, input }) =>
         inFinance(context, (orgId, actor) => runtime.query('finance.customers.list', input, { actor, orgId })),
       ),
+      balanceConfirmation: os.parties.balanceConfirmation.handler(({ context, input }) =>
+        inFinance(context, (orgId, actor) => runtime.execute('finance.party.balance_confirmation', input, { actor, orgId })),
+      ),
       timeline: os.parties.timeline.handler(({ context, input }) => inOrg(context, (orgId, actor) => runtime.query('kernel.party.timeline', input, { actor, orgId }))),
       create: os.parties.create.handler(({ context, input }) => inOrg(context, (orgId, actor) => runtime.execute('kernel.party.create', input, { actor, orgId }))),
       update: os.parties.update.handler(({ context, input }) => inOrg(context, (orgId, actor) => runtime.execute('kernel.party.update', input, { actor, orgId }))),
@@ -5454,6 +5497,10 @@ export function createRpcHandler(
           return runtime.execute('finance.opening_balance.post', rest, { actor, orgId, idempotencyKey });
         }),
       ),
+    },
+    openingInvoice: {
+      list: os.openingInvoice.list.handler(({ context, input }) => inFinance(context, (orgId, actor) => runtime.query('finance.opening_invoice.list', input, { actor, orgId }))),
+      replace: os.openingInvoice.replace.handler(({ context, input }) => inFinance(context, (orgId, actor) => runtime.execute('finance.opening_invoice.replace', input, { actor, orgId }))),
     },
     accounts: {
       list: os.accounts.list.handler(({ context }) =>

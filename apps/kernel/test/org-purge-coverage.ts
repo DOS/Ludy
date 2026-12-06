@@ -41,6 +41,7 @@ export const KEPT: Readonly<Record<string, string>> = {
   'ludy_finance.fixed_asset_end_proposal': 'the rest of the books (#6715): the disposal voucher proposal of a fixed asset\'s end, kept with the asset',
   'ludy_finance.depreciation_line': 'the rest of the books',
   'ludy_finance.input_vat_check': 'the rest of the books',
+  'ludy_finance.opening_invoice': 'supporting detail of the opening entry, kept with the books (#6898)',
   'ludy_finance.entry_review_mark': 'the rest of the books (#5182): a person\'s mark on a ledger entry, kept with it',
   'ludy_finance.period_lock': 'the rest of the books',
   'ludy_finance.period_balance_delta': 'the rest of the books',

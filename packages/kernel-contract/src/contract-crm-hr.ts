@@ -684,7 +684,20 @@ import {
   zHrTeamOrgChartAsk,
   zHrTeamOrgChartResult,
 } from './hr-team.ts';
-import { zHrLaborCheckAsk, zHrLaborCheckResult } from './hr-declarations.ts';
+import {
+  zHrC12ListAsk,
+  zHrC12ListResult,
+  zHrC12PreviewInput,
+  zHrC12PreviewResult,
+  zHrC12ReconcileView,
+  zHrC12Ref,
+  zHrC12SaveInput,
+  zHrC12SaveResult,
+  zHrC12SummaryAsk,
+  zHrC12SummaryResult,
+  zHrLaborCheckAsk,
+  zHrLaborCheckResult,
+} from './hr-declarations.ts';
 import {
   zHrDependentRequestActionResult,
   zHrDependentRequestApproveResult,
@@ -1252,6 +1265,15 @@ export const hrContract = {
     },
     // Pre-export readiness and Labor Code contract compliance review for labor_register and 01/PLI (#3372).
     laborCheck: oc.input(zHrLaborCheckAsk).output(zHrLaborCheckResult),
+    // Stage 13B (S13-2, #6741): Monthly BHXH C12 Excel/CSV reconciliation against Ludy payroll & Ly summary.
+    c12: {
+      preview: oc.input(zHrC12PreviewInput).output(zHrC12PreviewResult),
+      save: oc.input(zHrC12SaveInput).output(zHrC12SaveResult),
+      confirm: oc.input(zHrC12Ref).output(zHrC12ReconcileView),
+      archive: oc.input(zHrC12Ref).output(zHrC12ReconcileView),
+      list: oc.input(zHrC12ListAsk).output(zHrC12ListResult),
+      summary: oc.input(zHrC12SummaryAsk).output(zHrC12SummaryResult),
+    },
     employments: { add: oc.input(zHrEmploymentAdd).output(zHrWritten) },
     dependents: { add: oc.input(zHrDependentAdd).output(zHrWritten), end: oc.input(zHrDependentEnd).output(zHrWritten) },
     // The monthly pay run (#2531): open a month, type its inputs, read the sheet, approve it (R3, a fresh second factor), and correct an approved month by an adjustment line in a later run.

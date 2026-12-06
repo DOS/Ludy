@@ -9,6 +9,7 @@ import { Link, useParams } from '@tanstack/react-router';
 import { useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
 import { useLocale, useTranslations } from 'use-intl';
 import {
+  TODO_DURATION_PRESETS,
   TODO_LIST_COLORS,
   TODO_LIST_NAME_MAX,
   TODO_LIST_SECTION_NAME_MAX,
@@ -52,6 +53,7 @@ import { Tabs, TabsList, TabsTrigger } from '@ludy/ui/components/tabs';
 import { Textarea } from '@ludy/ui/components/textarea';
 import { cn } from '@ludy/ui/lib/utils';
 import { DateInput } from '../components/date-input.tsx';
+import { meetingsInstalled } from '../components/linked-meetings.tsx';
 import { MyWorkVyPlannerPanel, MyWorkVyPlannerTrigger } from '../components/my-work-vy-planner.tsx';
 import { NoteImportDialog } from '../components/note-import-dialog.tsx';
 import { NoteLinks, RecordLinkAdder } from '../components/note-links.tsx';
@@ -67,6 +69,7 @@ import { SAFETY_POLL_MS, pollEvery, useStreamLive } from '../lib/stream-hook.ts'
 import { toast } from '../lib/toast.ts';
 import {
   browserTimeZone,
+  calendarDayRange,
   chunkTodoIds,
   filterMyWork,
   formatDayBucketShort,
@@ -75,6 +78,7 @@ import {
   groupTodosBySection,
   groupUpcomingAgenda,
   handOverDescription,
+  mergeMyWorkCalendarItems,
   moveTarget,
   myWorkProjects,
   myWorkShortcut,
@@ -82,6 +86,8 @@ import {
   todoRecurrenceEqual,
   todoRecurrencePreset,
   type MyWorkAction,
+  type MyWorkCalendarItem,
+  type MyWorkCalendarMode,
   type TodoRecurrencePreset,
   type UpcomingHorizon,
 } from '../lib/my-work.ts';
@@ -119,7 +125,10 @@ function PriorityBadge({ priority }: { priority: TodoPriority }) {
   );
 }
 
-const refresh = () => void queryClient.invalidateQueries({ queryKey: orpc.notes.todos.key() });
+const refresh = () => {
+  void queryClient.invalidateQueries({ queryKey: orpc.notes.todos.key() });
+  void queryClient.invalidateQueries({ queryKey: orpc.calendar.get.key() });
+};
 
 // A result toast in the action's verb with an undo (DESIGN.md §4.5, #2003): the undo runs the inverse command, says it
 // did, or why it could not, and reads the lists again. The inverse goes to the org the action ran in (clientForOrg),
@@ -147,10 +156,17 @@ function DueChip({ todo }: { todo: TodoSummary }) {
   if (todo.dueOn === null) return null;
   const label = todo.dueTime ? t('dueAt', { day: f.date(todo.dueOn), time: todo.dueTime }) : f.date(todo.dueOn);
   return (
-    <Badge variant={todo.overdue ? 'destructive' : 'outline'} data-testid="todo-due">
-      {todo.overdue && <span className="sr-only">{t('overdue')}: </span>}
-      {label}
-    </Badge>
+    <span className="inline-flex flex-wrap items-center gap-1">
+      <Badge variant={todo.overdue ? 'destructive' : 'outline'} data-testid="todo-due">
+        {todo.overdue && <span className="sr-only">{t('overdue')}: </span>}
+        {label}
+      </Badge>
+      {todo.dueTime && todo.durationMinutes !== null && (
+        <Badge variant="secondary" data-testid="todo-timeblock-badge">
+          {t('timeblock.badge', { time: todo.dueTime, minutes: todo.durationMinutes })}
+        </Badge>
+      )}
+    </span>
   );
 }
 
@@ -1244,7 +1260,124 @@ function ListEditDialog({
   );
 }
 
-type MyWorkTab = TodoListView | 'upcoming';
+interface TimeblockPromptState {
+  todo: TodoSummary;
+  dueOn: string;
+  dueTime: string;
+  durationMinutes: number;
+}
+
+function TimeblockDialog({
+  state,
+  pending,
+  error,
+  onChange,
+  onClose,
+  onSave,
+  onClear,
+}: {
+  state: TimeblockPromptState | null;
+  pending: boolean;
+  error: unknown;
+  onChange: (patch: Partial<Pick<TimeblockPromptState, 'dueOn' | 'dueTime' | 'durationMinutes'>>) => void;
+  onClose: () => void;
+  onSave: (v: { todoId: string; revision: number; dueOn: string; dueTime: string; durationMinutes: number }) => void;
+  onClear: (v: { todoId: string; revision: number; title: string }) => void;
+}) {
+  const t = useTranslations('myWork');
+  const common = useTranslations('common');
+  if (!state) return null;
+  const canSave = state.dueOn !== '' && /^([01]\d|2[0-3]):[0-5]\d$/.test(state.dueTime) && !pending;
+  const isTimeblocked = state.todo.dueTime !== null && state.todo.durationMinutes !== null;
+  return (
+    <Dialog open onOpenChange={(open) => !open && onClose()}>
+      <DialogContent closeLabel={common('close')} className="max-w-md" data-testid="timeblock-dialog">
+        <DialogHeader>
+          <DialogTitle>{t('timeblock.title')}</DialogTitle>
+          <DialogDescription className="truncate">{state.todo.title}</DialogDescription>
+        </DialogHeader>
+        <form
+          onSubmit={(e) => {
+            e.preventDefault();
+            if (!canSave) return;
+            onSave({
+              todoId: state.todo.id,
+              revision: state.todo.revision,
+              dueOn: state.dueOn,
+              dueTime: state.dueTime,
+              durationMinutes: state.durationMinutes,
+            });
+          }}
+          className="space-y-4"
+        >
+          <div className="grid gap-3 sm:grid-cols-2">
+            <label className="block text-xs">
+              <span className="text-subtle-foreground">{t('timeblock.dateLabel')}</span>
+              <DateInput
+                value={state.dueOn}
+                onChange={(dueOn) => onChange({ dueOn })}
+                className="mt-1"
+                inputClassName="max-md:min-h-11"
+                aria-label={t('timeblock.dateLabel')}
+              />
+            </label>
+            <label className="block text-xs">
+              <span className="text-subtle-foreground">{t('timeblock.startTimeLabel')}</span>
+              <TimeInput
+                value={state.dueTime}
+                onChange={(dueTime) => onChange({ dueTime })}
+                className="mt-1"
+                inputClassName="max-md:min-h-11"
+                aria-label={t('timeblock.startTimeLabel')}
+              />
+            </label>
+          </div>
+          <div className="space-y-1.5 text-xs">
+            <span className="block text-subtle-foreground">{t('timeblock.durationLabel')}</span>
+            <div className="flex flex-wrap gap-2" role="group" aria-label={t('timeblock.durationLabel')}>
+              {TODO_DURATION_PRESETS.map((minutes) => (
+                <Button
+                  key={minutes}
+                  type="button"
+                  size="sm"
+                  variant={state.durationMinutes === minutes ? 'default' : 'outline'}
+                  aria-pressed={state.durationMinutes === minutes}
+                  disabled={pending}
+                  onClick={() => onChange({ durationMinutes: minutes })}
+                  data-testid={`timeblock-preset-${minutes}`}
+                  className="max-md:min-h-11"
+                >
+                  {t('timeblock.presetMinutes', { minutes })}
+                </Button>
+              ))}
+            </div>
+          </div>
+          {error ? <ErrorText>{errorMessage(error)}</ErrorText> : null}
+          <DialogFooter className="flex-wrap gap-2">
+            {isTimeblocked && (
+              <Button
+                type="button"
+                variant="outline"
+                disabled={pending}
+                className="mr-auto max-md:min-h-11"
+                data-testid="timeblock-clear-btn"
+                onClick={() => onClear({ todoId: state.todo.id, revision: state.todo.revision, title: state.todo.title })}
+              >
+                {t('timeblock.clear')}
+              </Button>
+            )}
+            <DialogClose render={<Button type="button" variant="outline" className="max-md:min-h-11" disabled={pending}>{common('cancel')}</Button>} />
+            <Button type="submit" loading={pending} disabled={!canSave} className="max-md:min-h-11" data-testid="timeblock-save-btn">
+              {t('timeblock.save')}
+            </Button>
+          </DialogFooter>
+        </form>
+      </DialogContent>
+    </Dialog>
+  );
+}
+
+type MyWorkTab = TodoListView | 'upcoming' | 'calendar';
 export function collectTodosForImportPreview(
   openTodos: ReadonlyArray<Pick<TodoSummary, 'id' | 'title' | 'listId'>>,
   doneTodos: ReadonlyArray<Pick<TodoSummary, 'id' | 'title' | 'listId'>>,
@@ -1294,6 +1427,9 @@ export function MyWorkPage() {
   const draggedTodoIdRef = useRef<string | null>(null);
   const [dropDay, setDropDay] = useState<string | null>(null);
   const [reschedulePrompt, setReschedulePrompt] = useState<ReschedulePromptState | null>(null);
+  const [timeblockPrompt, setTimeblockPrompt] = useState<TimeblockPromptState | null>(null);
+  const [calendarMode, setCalendarMode] = useState<MyWorkCalendarMode>('day');
+  const [calendarAnchor, setCalendarAnchor] = useState<string>(() => today);
   const [vyOpen, setVyOpen] = useState(false);
   const vyTriggerRef = useRef<HTMLButtonElement>(null);
   const quickAdd = useRef<HTMLInputElement>(null);
@@ -1307,7 +1443,7 @@ export function MyWorkPage() {
   const effectiveListFilter = listFilter === 'all' || listFilter === 'inbox' || activeList ? listFilter : 'all';
   const listById = useMemo(() => new Map(personalLists.map((l) => [l.id, l])), [personalLists]);
 
-  const needsWork = view === 'open' || view === 'upcoming';
+  const needsWork = view === 'open' || view === 'upcoming' || view === 'calendar';
   const myWorkInput = useMemo(
     () => ({
       timeZone: viewerTz,
@@ -1367,6 +1503,51 @@ export function MyWorkPage() {
     () => (view === 'upcoming' ? groupUpcomingAgenda(filtered.todos, filtered.tasks, today, horizon, viewerTz) : null),
     [view, filtered.todos, filtered.tasks, today, horizon, viewerTz],
   );
+  const calendarRange = useMemo(
+    () => calendarDayRange(calendarAnchor, calendarMode, viewerTz),
+    [calendarAnchor, calendarMode, viewerTz],
+  );
+  const calendarQuery = useQuery({
+    ...orpc.calendar.get.queryOptions({ input: { from: calendarRange.from, to: calendarRange.to } }),
+    enabled: view === 'calendar',
+    refetchInterval,
+  });
+  const meetingsOn = meetingsInstalled();
+  const agendaQuery = useQuery({
+    ...orpc.meetings.agenda.list.queryOptions({ input: { range: 'upcoming' } }),
+    enabled: view === 'calendar' && meetingsOn,
+    retry: (count, error) => !isModuleOff(error) && count < 1,
+    staleTime: 60_000,
+  });
+  const agendaEvents = useMemo(
+    () => (agendaQuery.data && !isModuleOff(agendaQuery.error) ? agendaQuery.data.events : []),
+    [agendaQuery.data, agendaQuery.error],
+  );
+  const calendarItemsByDay = useMemo(
+    () =>
+      view === 'calendar'
+        ? mergeMyWorkCalendarItems({
+            days: calendarRange.days,
+            timeZone: viewerTz,
+            todos: filtered.todos,
+            events: calendarQuery.data?.events ?? [],
+            agendaEvents,
+          })
+        : ({} as Record<string, MyWorkCalendarItem[]>),
+    [view, calendarRange.days, viewerTz, filtered.todos, calendarQuery.data?.events, agendaEvents],
+  );
+  const unscheduledTodos = useMemo(
+    () =>
+      view === 'calendar'
+        ? filtered.todos.filter(
+            (item) =>
+              item.status === 'open'
+              && item.deletedAt === null
+              && (item.dueTime === null || item.durationMinutes === null || item.calendarEventId === null),
+          )
+        : [],
+    [view, filtered.todos],
+  );
   const overduePersonalTodos = useMemo(() => (needsWork ? filtered.todos.filter((item) => item.overdue) : []), [needsWork, filtered.todos]);
   const quickMoveDays = useMemo(() => {
     if (!upcoming) return [];
@@ -1387,8 +1568,14 @@ export function MyWorkPage() {
       return activeList ? sectionGroups.flatMap((s) => s.items.map((i) => i.id)) : groups.flatMap((g) => g.items.map((i) => i.id));
     }
     if (view === 'upcoming' && upcoming) return [...upcoming.overdueTodos, ...upcoming.days.flatMap((d) => d.todos)].map((i) => i.id);
+    if (view === 'calendar') {
+      const scheduledIds = calendarRange.days.flatMap((d) =>
+        (calendarItemsByDay[d] ?? []).map((item) => item.todo?.id).filter((id): id is string => Boolean(id)),
+      );
+      return [...new Set([...scheduledIds, ...unscheduledTodos.map((i) => i.id)])];
+    }
     return todos.map((i) => i.id);
-  }, [view, activeList, sectionGroups, groups, upcoming, todos]);
+  }, [view, activeList, sectionGroups, groups, upcoming, calendarRange.days, calendarItemsByDay, unscheduledTodos, todos]);
   const visibleSelected = selected && order.includes(selected) ? selected : null;
 
   const act = useMutation({
@@ -1447,6 +1634,33 @@ export function MyWorkPage() {
       setReschedulePrompt(null);
       const due = f.date(v.dueOn);
       toast(v.bulk ? t('reschedule.bulkMovedToast', { count: updatedIds.length, due }) : t('reschedule.movedToast', { due }), 'success');
+    },
+    onSettled: refresh,
+  });
+
+  const timeblockMutation = useMutation({
+    mutationFn: (v: { todoId: string; revision: number; dueOn: string; dueTime: string; durationMinutes: number }) =>
+      client.notes.todos.timeblock({
+        todoId: v.todoId,
+        revision: v.revision,
+        dueOn: v.dueOn,
+        dueTime: v.dueTime,
+        durationMinutes: v.durationMinutes,
+        timeZone: viewerTz,
+      }),
+    onSuccess: (_res, v) => {
+      setTimeblockPrompt(null);
+      toast(t('timeblock.savedToast', { time: v.dueTime, minutes: v.durationMinutes }), 'success');
+    },
+    onSettled: refresh,
+  });
+
+  const untimeblockMutation = useMutation({
+    mutationFn: (v: { todoId: string; revision: number; title: string }) =>
+      client.notes.todos.untimeblock({ todoId: v.todoId, revision: v.revision, clearDueTime: true }),
+    onSuccess: (_res, v) => {
+      setTimeblockPrompt(null);
+      toast(t('timeblock.clearedToast', { title: v.title }), 'success');
     },
     onSettled: refresh,
   });
@@ -1613,6 +1827,43 @@ export function MyWorkPage() {
         )}
         <TodoRecurrenceBadge recurrence={todo.recurrence} />
         <DueChip todo={todo} />
+        {needsWork && todo.status === 'open' && writer && (
+          <div className="flex flex-wrap items-center gap-1">
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              className="max-md:min-h-11"
+              onClick={() => {
+                timeblockMutation.reset();
+                untimeblockMutation.reset();
+                setTimeblockPrompt({
+                  todo,
+                  dueOn: todo.dueOn ?? today,
+                  dueTime: todo.dueTime ?? '09:00',
+                  durationMinutes: todo.durationMinutes ?? 30,
+                });
+              }}
+              data-testid="todo-timeblock-trigger"
+            >
+              {t('timeblock.button')}
+              <span className="sr-only"> ({todo.title})</span>
+            </Button>
+            {todo.dueTime !== null && todo.durationMinutes !== null && (
+              <Button
+                type="button"
+                variant="ghost"
+                size="sm"
+                className="max-md:min-h-11"
+                disabled={untimeblockMutation.isPending}
+                onClick={() => untimeblockMutation.mutate({ todoId: todo.id, revision: todo.revision, title: todo.title })}
+                data-testid="todo-untimeblock-btn"
+              >
+                {t('timeblock.clear')}
+              </Button>
+            )}
+          </div>
+        )}
         {needsWork && todo.status === 'open' && todo.overdue && (
           <div className="flex flex-wrap items-center gap-1" data-testid="todo-overdue-actions">
             <Button
@@ -1948,21 +2199,84 @@ export function MyWorkPage() {
               }}
             >
               <TabsList className="h-auto max-w-full flex-wrap justify-start">
-                <TabsTrigger value="open" data-testid="my-work-tab-open">
+                <TabsTrigger value="open" data-testid="my-work-tab-open" className="max-md:min-h-11">
                   {t('viewOpen')}
                 </TabsTrigger>
-                <TabsTrigger value="upcoming" data-testid="my-work-tab-upcoming">
+                <TabsTrigger value="upcoming" data-testid="my-work-tab-upcoming" className="max-md:min-h-11">
                   {t('viewUpcoming')}
                 </TabsTrigger>
-                <TabsTrigger value="done" data-testid="my-work-tab-done">
+                <TabsTrigger value="calendar" data-testid="my-work-tab-calendar" className="max-md:min-h-11">
+                  {t('viewCalendar')}
+                </TabsTrigger>
+                <TabsTrigger value="done" data-testid="my-work-tab-done" className="max-md:min-h-11">
                   {t('viewDone')}
                 </TabsTrigger>
-                <TabsTrigger value="trash" data-testid="my-work-tab-trash">
+                <TabsTrigger value="trash" data-testid="my-work-tab-trash" className="max-md:min-h-11">
                   {t('viewTrash')}
                 </TabsTrigger>
               </TabsList>
             </Tabs>
             <div className="flex flex-wrap items-center gap-2">
+              {view === 'calendar' && (
+                <div className="flex flex-wrap items-center gap-2" data-testid="calendar-controls">
+                  <div role="group" aria-label={t('viewCalendar')} className="inline-flex items-center gap-1">
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant={calendarMode === 'day' ? 'secondary' : 'outline'}
+                      aria-pressed={calendarMode === 'day'}
+                      onClick={() => setCalendarMode('day')}
+                      data-testid="calendar-mode-day"
+                      className="max-md:min-h-11"
+                    >
+                      {t('calendar.dayMode')}
+                    </Button>
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant={calendarMode === 'week' ? 'secondary' : 'outline'}
+                      aria-pressed={calendarMode === 'week'}
+                      onClick={() => setCalendarMode('week')}
+                      data-testid="calendar-mode-week"
+                      className="max-md:min-h-11"
+                    >
+                      {t('calendar.weekMode')}
+                    </Button>
+                  </div>
+                  <div className="inline-flex items-center gap-1">
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="outline"
+                      onClick={() => setCalendarAnchor((cur) => addTodoLocalDays(cur, calendarMode === 'day' ? -1 : -7))}
+                      data-testid="calendar-prev"
+                      className="max-md:min-h-11"
+                    >
+                      {t('calendar.prev')}
+                    </Button>
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="outline"
+                      onClick={() => setCalendarAnchor(today)}
+                      data-testid="calendar-today"
+                      className="max-md:min-h-11"
+                    >
+                      {t('calendar.today')}
+                    </Button>
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="outline"
+                      onClick={() => setCalendarAnchor((cur) => addTodoLocalDays(cur, calendarMode === 'day' ? 1 : 7))}
+                      data-testid="calendar-next"
+                      className="max-md:min-h-11"
+                    >
+                      {t('calendar.next')}
+                    </Button>
+                  </div>
+                </div>
+              )}
               {view === 'upcoming' && (
                 <div role="group" aria-label={t('upcoming.rangeLabel')} className="inline-flex items-center gap-1" data-testid="upcoming-range-toggle">
                   <Button
@@ -2090,10 +2404,206 @@ export function MyWorkPage() {
             </div>
           )}
           {overdueBulkBar}
-          {list.isPending ? (
+          {list.isPending || (view === 'calendar' && calendarQuery.isPending) ? (
             <ListSkeleton />
-          ) : list.error ? (
-            <ErrorText>{errorMessage(list.error)}</ErrorText>
+          ) : list.error || (view === 'calendar' && calendarQuery.error) ? (
+            <ErrorText>{errorMessage(list.error ?? calendarQuery.error)}</ErrorText>
+          ) : view === 'calendar' ? (
+            <div className="space-y-4" data-testid="my-work-calendar-view">
+              <p className="text-sm font-medium text-foreground" data-testid="calendar-range-label">
+                {calendarMode === 'day'
+                  ? t('calendar.rangeDayLabel', { day: f.date(calendarAnchor) })
+                  : t('calendar.rangeWeekLabel', {
+                      from: f.date(calendarRange.days[0] ?? calendarAnchor),
+                      to: f.date(calendarRange.days[calendarRange.days.length - 1] ?? calendarAnchor),
+                    })}
+              </p>
+              <div className={cn('grid gap-3', calendarMode === 'week' && 'md:grid-cols-2 lg:grid-cols-7')}>
+                {calendarRange.days.map((day) => {
+                  const items = calendarItemsByDay[day] ?? [];
+                  const isToday = day === today;
+                  return (
+                    <Card
+                      key={day}
+                      data-testid={`calendar-day-${day}`}
+                      className={cn('flex flex-col gap-2 p-3', isToday && 'border-primary/50')}
+                    >
+                      <div className="flex items-center justify-between gap-2 border-b pb-2">
+                        <h2 className="text-xs font-semibold text-foreground">
+                          {formatDayBucketWeekday(day, locale)} · {formatDayBucketShort(day, locale)}
+                        </h2>
+                        {isToday && <Badge variant="brand">{t('calendar.today')}</Badge>}
+                      </div>
+                      {items.length === 0 ? (
+                        <p className="py-2 text-xs text-subtle-foreground">{t('calendar.emptyDay')}</p>
+                      ) : (
+                        <ul className="space-y-2">
+                          {items.map((item) => {
+                            const kindLabel =
+                              item.source === 'todo'
+                                ? t('calendar.todoLabel')
+                                : item.source === 'meeting'
+                                  ? t('calendar.meetingLabel')
+                                  : item.kind === 'time_off'
+                                    ? t('calendar.timeOffLabel')
+                                    : item.kind === 'booking'
+                                      ? t('calendar.bookingLabel')
+                                      : item.title === null
+                                        ? t('calendar.externalBusy')
+                                        : t('calendar.busyBlock');
+                            return (
+                              <li
+                                key={item.id}
+                                data-testid={`calendar-item-${item.source}`}
+                                className={cn(
+                                  'space-y-1.5 rounded-md border p-2 text-xs',
+                                  item.source === 'todo'
+                                    ? 'border-primary/40 bg-primary/5'
+                                    : item.source === 'meeting'
+                                      ? 'border-border bg-secondary/40'
+                                      : 'border-border bg-muted/40',
+                                )}
+                              >
+                                <div className="flex flex-wrap items-center justify-between gap-1">
+                                  <span className="font-medium tabular-nums text-foreground">
+                                    {item.startTime}-{item.endTime}
+                                  </span>
+                                  <Badge variant={item.source === 'todo' ? 'brand' : 'outline'}>
+                                    {kindLabel}
+                                  </Badge>
+                                </div>
+                                <p className="font-medium text-foreground">
+                                  {item.title ?? t('calendar.externalBusy')}
+                                </p>
+                                {item.todo && writer && (
+                                  <div className="flex flex-wrap items-center gap-1 pt-0.5">
+                                    <Button
+                                      type="button"
+                                      size="sm"
+                                      variant="outline"
+                                      className="max-md:min-h-11"
+                                      data-testid={`calendar-edit-timeblock-${item.todo.id}`}
+                                      onClick={() => {
+                                        timeblockMutation.reset();
+                                        untimeblockMutation.reset();
+                                        setTimeblockPrompt({
+                                          todo: item.todo!,
+                                          dueOn: item.todo!.dueOn ?? day,
+                                          dueTime: item.todo!.dueTime ?? item.startTime,
+                                          durationMinutes: item.todo!.durationMinutes ?? 30,
+                                        });
+                                      }}
+                                    >
+                                      {t('timeblock.button')}
+                                    </Button>
+                                    <Button
+                                      type="button"
+                                      size="sm"
+                                      variant="ghost"
+                                      className="max-md:min-h-11"
+                                      disabled={untimeblockMutation.isPending}
+                                      data-testid={`calendar-untimeblock-${item.todo.id}`}
+                                      onClick={() =>
+                                        untimeblockMutation.mutate({
+                                          todoId: item.todo!.id,
+                                          revision: item.todo!.revision,
+                                          title: item.todo!.title,
+                                        })
+                                      }
+                                    >
+                                      {t('timeblock.clear')}
+                                    </Button>
+                                  </div>
+                                )}
+                              </li>
+                            );
+                          })}
+                        </ul>
+                      )}
+                    </Card>
+                  );
+                })}
+              </div>
+
+              <section aria-labelledby="calendar-unscheduled-heading" data-testid="calendar-unscheduled-queue" className="space-y-2">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <h2 id="calendar-unscheduled-heading" className="text-sm font-medium text-foreground">
+                    {t('calendar.unscheduledTitle')} <span className="text-subtle-foreground tabular-nums">({unscheduledTodos.length})</span>
+                  </h2>
+                  {unscheduledTodos.length > 0 && writer && (
+                    <span className="text-xs text-subtle-foreground">{t('calendar.pickSlotHint')}</span>
+                  )}
+                </div>
+                <Card className="block p-0">
+                  {unscheduledTodos.length === 0 ? (
+                    <p className="px-4 py-3 text-xs text-subtle-foreground">{t('calendar.unscheduledEmpty')}</p>
+                  ) : (
+                    <ul className="divide-y">
+                      {unscheduledTodos.map((todo) => (
+                        <li
+                          key={todo.id}
+                          data-testid={`calendar-unscheduled-${todo.id}`}
+                          className="flex flex-wrap items-center justify-between gap-2 px-4 py-2.5"
+                        >
+                          <div className="min-w-0 flex-1 space-y-1">
+                            <p className="truncate text-sm font-medium text-foreground">{todo.title}</p>
+                            <div className="flex flex-wrap items-center gap-1.5">
+                              <PriorityBadge priority={todo.priority} />
+                              <DueChip todo={todo} />
+                            </div>
+                          </div>
+                          {writer && (
+                            <div className="flex flex-wrap items-center gap-1">
+                              {TODO_DURATION_PRESETS.map((minutes) => (
+                                <Button
+                                  key={minutes}
+                                  type="button"
+                                  size="sm"
+                                  variant="outline"
+                                  className="max-md:min-h-11"
+                                  disabled={timeblockMutation.isPending}
+                                  data-testid={`calendar-quick-preset-${todo.id}-${minutes}`}
+                                  onClick={() =>
+                                    timeblockMutation.mutate({
+                                      todoId: todo.id,
+                                      revision: todo.revision,
+                                      dueOn: todo.dueOn ?? calendarAnchor,
+                                      dueTime: todo.dueTime ?? '09:00',
+                                      durationMinutes: minutes,
+                                    })
+                                  }
+                                >
+                                  {t('calendar.minutesShort', { minutes })}
+                                </Button>
+                              ))}
+                              <Button
+                                type="button"
+                                size="sm"
+                                variant="secondary"
+                                className="max-md:min-h-11"
+                                data-testid={`calendar-open-timeblock-${todo.id}`}
+                                onClick={() => {
+                                  timeblockMutation.reset();
+                                  untimeblockMutation.reset();
+                                  setTimeblockPrompt({
+                                    todo,
+                                    dueOn: todo.dueOn ?? calendarAnchor,
+                                    dueTime: todo.dueTime ?? '09:00',
+                                    durationMinutes: todo.durationMinutes ?? 30,
+                                  });
+                                }}
+                              >
+                                {t('timeblock.button')}
+                              </Button>
+                            </div>
+                          )}
+                        </li>
+                      ))}
+                    </ul>
+                  )}
+                </Card>
+              </section>
+            </div>
           ) : view === 'upcoming' && upcoming ? (
             !upcomingHasAnyItems ? (
               <Empty
@@ -2295,6 +2805,9 @@ export function MyWorkPage() {
           )}
           {act.error && <ErrorText>{errorMessage(act.error)}</ErrorText>}
           {reschedule.error && <ErrorText>{errorMessage(reschedule.error)}</ErrorText>}
+          {!timeblockPrompt && (timeblockMutation.error || untimeblockMutation.error) && (
+            <ErrorText>{errorMessage(timeblockMutation.error ?? untimeblockMutation.error)}</ErrorText>
+          )}
           <p className="text-xs text-subtle-foreground">{t('shortcuts')}</p>
         </div>
       </div>
@@ -2332,6 +2845,19 @@ export function MyWorkPage() {
           if (!reschedulePrompt) return;
           reschedule.mutate({ todoIds: reschedulePrompt.todoIds, dueOn, bulk: reschedulePrompt.bulk });
         }}
+      />
+      <TimeblockDialog
+        state={timeblockPrompt}
+        pending={timeblockMutation.isPending || untimeblockMutation.isPending}
+        error={timeblockMutation.error ?? untimeblockMutation.error}
+        onChange={(patch) => setTimeblockPrompt((cur) => (cur ? { ...cur, ...patch } : cur))}
+        onClose={() => {
+          setTimeblockPrompt(null);
+          timeblockMutation.reset();
+          untimeblockMutation.reset();
+        }}
+        onSave={(v) => timeblockMutation.mutate(v)}
+        onClear={(v) => untimeblockMutation.mutate(v)}
       />
       {writer && (
         <NoteImportDialog

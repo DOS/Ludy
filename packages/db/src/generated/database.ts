@@ -120,6 +120,7 @@ export interface LudyFinanceSchema {
   'ludy_finance.misa_amis_match_check': FinanceMisaAmisMatchCheckTable;
   'ludy_finance.misa_amis_push': FinanceMisaAmisPushTable;
   'ludy_finance.misa_goods_code': FinanceMisaGoodsCodeTable;
+  'ludy_finance.opening_invoice': FinanceOpeningInvoiceTable;
   'ludy_finance.org_account': FinanceOrgAccountTable;
   'ludy_finance.period_balance_delta': FinancePeriodBalanceDeltaTable;
   'ludy_finance.period_lock': FinancePeriodLockTable;
@@ -149,6 +150,7 @@ export interface LudyHrSchema {
   'ludy_hr.attendance_import_batch': HrAttendanceImportBatchTable;
   'ludy_hr.attendance_log': HrAttendanceLogTable;
   'ludy_hr.attendance_qr_config': HrAttendanceQrConfigTable;
+  'ludy_hr.bhxh_c12_reconcile': HrBhxhC12ReconcileTable;
   'ludy_hr.business_trip_expense': HrBusinessTripExpenseTable;
   'ludy_hr.business_trip_request': HrBusinessTripRequestTable;
   'ludy_hr.candidate': HrCandidateTable;
@@ -1639,6 +1641,7 @@ export interface FinanceDepreciationLineTable {
   entry_id: ColumnType<string, string, NotGranted>;
   created_at: ColumnType<Date, Date | string | undefined, NotGranted>;
   legal_entity_id: ColumnType<string, string, NotGranted>;
+  generation: ColumnType<number, number | undefined, NotGranted>;
 }
 
 /** ludy_finance.einvoice_connection */
@@ -2169,6 +2172,21 @@ export interface FinanceMisaGoodsCodeTable {
   updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
 }
 
+/** ludy_finance.opening_invoice */
+export interface FinanceOpeningInvoiceTable {
+  org_id: ColumnType<string, string, NotGranted>;
+  id: ColumnType<string, string | undefined, NotGranted>;
+  legal_entity_id: ColumnType<string, string, NotGranted>;
+  entry_id: ColumnType<string, string, NotGranted>;
+  line_no: ColumnType<number, number, NotGranted>;
+  invoice_number: string;
+  issue_date: string;
+  due_date: string | null;
+  amount: string;
+  created_by: ColumnType<string | null, string | null, NotGranted>;
+  created_at: ColumnType<Date, Date | string | undefined, NotGranted>;
+}
+
 /** ludy_finance.org_account */
 export interface FinanceOrgAccountTable {
   org_id: ColumnType<string, string, NotGranted>;
@@ -2638,6 +2656,34 @@ export interface HrAttendanceQrConfigTable {
   qr_secret_hash: ColumnType<string, string, NotGranted>;
   active: Generated<boolean>;
   created_by: ColumnType<string | null, string | null, NotGranted>;
+  created_at: ColumnType<Date, Date | string | undefined, NotGranted>;
+  updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
+}
+
+/** ludy_hr.bhxh_c12_reconcile */
+export interface HrBhxhC12ReconcileTable {
+  org_id: ColumnType<string, string, NotGranted>;
+  id: ColumnType<string, string | undefined, NotGranted>;
+  legal_entity_id: ColumnType<string, string, NotGranted>;
+  period_month: ColumnType<string, string, NotGranted>;
+  payroll_run_id: string | null;
+  source_filename: ColumnType<string, string | undefined, NotGranted>;
+  file_sha256: ColumnType<string, string, NotGranted>;
+  total_c12_rows: Generated<number>;
+  matched_count: Generated<number>;
+  base_mismatch_count: Generated<number>;
+  missing_on_ludy_count: Generated<number>;
+  missing_on_c12_count: Generated<number>;
+  c12_total_wage: Generated<string>;
+  c12_total_employee_contrib: Generated<string>;
+  c12_total_employer_contrib: Generated<string>;
+  ludy_total_wage: Generated<string>;
+  ludy_total_employee_contrib: Generated<string>;
+  ludy_total_employer_contrib: Generated<string>;
+  discrepancies_json: ColumnType<unknown, string | undefined, string>;
+  status: Generated<string>;
+  reconciled_by: ColumnType<string | null, string | null, NotGranted>;
+  confirmed_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
   created_at: ColumnType<Date, Date | string | undefined, NotGranted>;
   updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
 }
@@ -4189,6 +4235,7 @@ export interface KernelConversationTable {
   intent_set_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
   subject: ColumnType<string | null, string | null, NotGranted>;
   sender_unverified: Generated<boolean>;
+  referral_ad_id: string | null;
 }
 
 /** ludy_kernel.currency */
@@ -5632,6 +5679,8 @@ export interface NotesTodoTable {
   section_id: string | null;
   source_meeting_id: ColumnType<string | null, string | null, NotGranted>;
   source_action_item_id: ColumnType<string | null, string | null, NotGranted>;
+  duration_minutes: number | null;
+  calendar_event_id: string | null;
 }
 
 /** ludy_projects.github_project_binding */
