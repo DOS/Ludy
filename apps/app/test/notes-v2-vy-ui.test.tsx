@@ -1250,18 +1250,19 @@ describe('Notes v2 Vy polish & validation (#4322)', () => {
     expect(drafts[focusId]?.proposedTime).toBe('08:30');
     expect(drafts[focusId]?.proposedDurationMinutes).toBe(60);
 
-    queryClientState.current.setQueryData(orpc.me.get.queryOptions().queryKey, {
-      user: { id: 'u1', email: 'a@test', name: 'A' },
-      orgs: [{ id: 'org-1', slug: 'acme', name: 'Acme', role: 'member' }],
+    const qc = queryClientState.current;
+    qc.setQueryData(orpc.me.get.queryOptions().queryKey, {
+      userId: 'u1',
+      email: 'u1@example.com',
+      displayName: null,
+      orgs: [{ orgId: 'o1', slug: 'demo-org', name: 'Demo', role: 'member' }],
     });
-    queryClientState.current.setQueryData(orpc.notes.vyStatus.queryOptions({ input: {} }).queryKey, {
-      enabled: true,
-      paused: false,
-      monthlyLimitTokens: 100000,
-      usedTokens: 0,
-      remainingTokens: 100000,
+    qc.setQueryData(orpc.notes.vyStatus.queryOptions({ input: {} }).queryKey, {
+      available: true,
+      reason: null,
+      resetOn: null,
     });
-    queryClientState.current.setQueryData(['ai', 'availability', 'notes'], { available: true });
+    qc.setQueryData(orpc.ai.meter.queryOptions({ input: { module: 'notes' } }).queryKey, OK_METER);
 
     const ref = createRef<HTMLButtonElement>();
     let capturedTree: ReactNode = null;
@@ -1283,7 +1284,7 @@ describe('Notes v2 Vy polish & validation (#4322)', () => {
         wrap(
           'vi',
           <Probe
-            slug="acme"
+            slug="demo-org"
             open
             viewerTz="Asia/Ho_Chi_Minh"
             triggerRef={ref}
