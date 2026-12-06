@@ -49,7 +49,7 @@ export const VN_BANK_BINS_SOURCE = {
  *
  * Banks WITHOUT a BIN, and why (docs/research/vietqr-bin-2026-12-06.md):
  * - CIMB: conflict between the sources (SBV 970459, VietQR list 422589).
- * - VBSP, CAKE, TIMO, HSBC: only the VietQR list names them, not the SBV list. UBANK: in neither.
+ * - VBSP, CAKE, UBANK, TIMO, HSBC: only the VietQR list names them, not the SBV list.
  * - ANZVL: in no source, so the row may be obsolete.
  * - DAB (Vikki, 970406), GPB (970408), HLBVN (970442), PBVN (970439), SCVN (970410), UOB (970458), VRB (970421): both sources agree on the BIN, but the VietQR list marks them not transfer-supported.
  *

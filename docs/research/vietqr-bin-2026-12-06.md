@@ -67,7 +67,7 @@ The SBV list holds card-issuer BINs. No reachable first-party page states that t
 | CIMB | Conflict: FP lists 970459, VQRIO lists 422589. No agreement, so none is used. |
 | VBSP (NHCSXH) | Secondary source only: VQRIO lists it (999888, transferSupported 0); the SBV list has no row. |
 | CAKE | Secondary source only (546034 in VQRIO, a digital brand of VPBank); the SBV list has no row. |
-| UBANK | In neither source: no row in the SBV list and none in VQRIO. |
+| UBANK | Secondary source only (546035 in VQRIO under the code `Ubank`, a digital brand of VPBank); the SBV list has no row. |
 | TIMO | Secondary source only (963388 in VQRIO); the SBV list has no row. |
 | HSBC | Secondary source only (458761 in VQRIO, transferSupported 0); the SBV list has no row. |
 | ANZVL | In no source: neither list has it, so the row may be obsolete. |
