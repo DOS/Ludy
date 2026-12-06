@@ -58,6 +58,8 @@ export interface MonthCloseCounts {
   vat: { period: string; open: boolean } | null;
   // The depreciation of the month is open: the month is over, the entity has a fixed asset or prepaid cost that starts by it, and one of them has an amount for the month and no depreciation line.
   depreciation: boolean | null;
+  // The days of the month on which cash on hand (111) ended below zero (#6769); 0 or absent when it never did, and then the checklist has no cash row.
+  cash?: number;
   // The entity's lock does not cover the whole month.
   lock: boolean;
 }
@@ -70,6 +72,7 @@ export function buildMonthClose(legalEntityId: string, bounds: MonthBounds, coun
     proposals: { key: 'proposals', count: counts.proposals, period: null },
     invoices: counts.invoices === null ? null : { key: 'invoices', count: counts.invoices.count, period: counts.invoices.period, ...(counts.invoices.direction ? { direction: counts.invoices.direction } : {}) },
     bank: { key: 'bank', count: counts.bank, period: null },
+    cash: counts.cash !== undefined && counts.cash > 0 ? { key: 'cash', count: counts.cash, period: null } : null,
     marketplace: { key: 'marketplace', count: counts.marketplace, period: null },
     stock: counts.stock === null ? null : { key: 'stock', count: counts.stock ? 1 : 0, period: null },
     vat: counts.vat === null ? null : { key: 'vat', count: counts.vat.open ? 1 : 0, period: counts.vat.period },

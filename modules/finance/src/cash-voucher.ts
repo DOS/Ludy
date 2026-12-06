@@ -61,6 +61,8 @@ import {
 } from './domain/cash-voucher.ts';
 import { loadOpenForeignInvoices, lockFxDocument, lockFxPartyBalance, resolveFxSettlements } from './fx-settlement.ts';
 import { canonical } from './domain/money.ts';
+import { dailyCashNets } from './cash-balance.ts';
+import { firstNegativeAfter, negativeCashCheck } from './domain/cash-balance.ts';
 import { HISTORY_WINDOW, amountCheck, isSupplierCashAccount, payrollLiabilityCheck, supplierCashCheck } from './domain/anomaly.ts';
 import { nonCashThreshold } from './domain/non-cash-payment.ts';
 import { learnFromVoucher } from './bank-rules.ts';
@@ -249,13 +251,14 @@ async function isSupplierParty(ctx: QueryContext, partyGroupId: string, legalEnt
   return rows[0]?.found === true;
 }
 
-// The warnings of a voucher when it is asked for (#2419, #2793, #6644): a payment far from what the party is usually
-// paid, on a plain voucher a debit to a payroll payable that already has a pending or recorded pay-run payment, and a
+// The warnings of a voucher when it is asked for (#2419, #2793, #6644, #6769): a payment far from what the party is usually
+// paid, a cash payment that takes the cash account below zero, on a plain voucher a debit to a payroll payable that already has a pending or recorded pay-run payment, and a
 // cash payment to a supplier (or on 331/15x/6xx) at or above the dated non-cash threshold. Judged once, when the
 // voucher is asked for.
 async function voucherChecks(
   ctx: QueryContext,
   type: VoucherType,
+  cashAccount: string,
   date: string,
   partyId: string | null,
   partyGroupId: string | null,
@@ -269,6 +272,14 @@ async function voucherChecks(
   if (partyId !== null) {
     const flag = amountCheck(total, await paymentHistory(ctx, partyId, legalEntityId), 'payment');
     if (flag) checks.push(flag);
+  }
+  // A cash payment that would take the cash account below zero on its date or on any later day (#6769): a warning, never a block.
+  if (type === 'cash_payment') {
+    // Asked only of a cash book that has had money paid in: an entity that has recorded no receipt on this account has not started keeping its cash book, and every payment would be told the same (the month close
+    // still counts the days once such payments are posted).
+    const daily = await dailyCashNets(ctx, legalEntityId, { account: cashAccount });
+    const short = daily.some((r) => money(r.net).greaterThan(0)) ? firstNegativeAfter(daily, date, total) : null;
+    if (short) checks.push(negativeCashCheck({ account: cashAccount, day: short.day, balance: short.balance }));
   }
   if (plainVoucher) {
     const payrollFlag = await payrollPayableVoucherCheck(ctx, type, date, lines, legalEntityId);
@@ -340,7 +351,7 @@ export async function buildVoucherProposal(
   // Asked for, not posted: the books are not locked here (the pay run's payment is asked for by a command that declares it writes nothing), and every check runs again, under the entity's lock, when it is approved.
   await checkVoucherAccounts(ctx, { cashAccount: input.cashAccount, lines: proposalLines }, { legalEntityId, date: input.date });
   const total = voucherTotal(input.lines);
-  const checks = [...(await voucherChecks(ctx, input.type, input.date, partyId, partyGroupId, input.lines, total, legalEntityId, options.plainVoucher === true)), ...extraChecks];
+  const checks = [...(await voucherChecks(ctx, input.type, input.cashAccount, input.date, partyId, partyGroupId, input.lines, total, legalEntityId, options.plainVoucher === true)), ...extraChecks];
   const built: CashVoucherProposal = {
     type: input.type,
     date: input.date,

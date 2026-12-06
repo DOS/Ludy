@@ -8,6 +8,7 @@ import { checkInvoice, classificationCheck, enterpriseCheckDigit, SIGNATURE_REAS
 import { buyerTaxCodeCheck, relatedCheck } from '../src/extract.ts';
 import { enteredRateCheck } from '../src/record.ts';
 import { anomalyChecks, payrollCashCheck, payrollLiabilityCheck, supplierCashCheck } from '../src/domain/anomaly.ts';
+import { negativeCashCheck } from '../src/domain/cash-balance.ts';
 
 const parsed = JSON.parse(readFileSync(new URL('../../../packages/l10n-vn/test/fixtures/einvoice-basic.parsed.json', import.meta.url), 'utf8')) as ParsedInvoice;
 // A checksum-valid code for the "valid" outcome, computed here rather than written out, so no valid code sits in a
@@ -106,6 +107,8 @@ describe('invoice check codes', () => {
     payrollCashCheck(3)!,
     supplierCashCheck({ type: 'cash_payment', date: '2026-09-20', amount: '5000000', isSupplier: true, lines: [{ account: '331' }] })!,
     payrollLiabilityCheck(['334'])!,
+    // And the cash book going below zero on a cash payment (#6769).
+    negativeCashCheck({ account: '1111', day: '2026-10-05', balance: '-1000000' }),
     ...anomalyChecks(
       { sellerBankAccount: '0987654321', total: '5000000', lines: [{ description: 'Giấy A4', unitPrice: '90000' }] },
       { totals: ['1000000', '1000000', '1000000', '1000000', '1000000'], prices: [{ description: 'Giấy A4', unitPrice: '60000' }], bankAccounts: ['0011000000000'] },
