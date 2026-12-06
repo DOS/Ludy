@@ -5586,6 +5586,8 @@ export interface NotesTodoTable {
   tags: Generated<string[]>;
   list_id: string | null;
   section_id: string | null;
+  source_meeting_id: ColumnType<string | null, string | null, NotGranted>;
+  source_action_item_id: ColumnType<string | null, string | null, NotGranted>;
 }
 
 /** ludy_projects.github_project_binding */
