@@ -68,7 +68,7 @@ const book = (over: Partial<HouseholdS2a> = {}): HouseholdS2a => ({
   unassignedGross: '0',
   totals: { revenue: '900000', vat: '25000', pit: '10500', tax: '35500' },
   vatCut: { answer: 'no', percent: '20.0000', applied: false, lines: [], total: null, ifEligible: null },
-  yearToDate: { year: 2026, revenueToDate: '1500000', revenueBefore: '0', threshold: { amount: '1000000000', effectiveFrom: '2026-01-01', status: 'confirmed' }, crossed: false, deductionTrade: null, deductionNeeded: false, deductionShort: false, payable: { vatBefore: '0', vatCut: '0', vat: '0', pitBefore: '0', pitCut: '0', pit: '0' }, pitCut: null },
+  yearToDate: { year: 2026, revenueToDate: '1500000', revenueBefore: '0', threshold: { amount: '1000000000', effectiveFrom: '2026-01-01', status: 'confirmed' }, crossed: false, deductionTrade: null, deductionAllocation: [], deductionMode: null, deductionNeeded: false, deductionShort: false, payable: { vatBefore: '0', vatCut: '0', vat: '0', pitBefore: '0', pitCut: '0', pit: '0' }, pitCut: null },
   unconfirmed: [
     { kind: 'form', key: 'S2a 2026.1', effectiveFrom: '2026-01-01' },
     { kind: 'rate', key: 'goods', effectiveFrom: '2026-01-01' },
@@ -236,6 +236,8 @@ describe('the yearly threshold on the S2a screen (#3710 slice 3)', () => {
     revenueBefore: '1100000000',
     crossed: true,
     deductionTrade: 'goods',
+    deductionAllocation: [{ trade: 'goods', amount: '1000000000' }],
+    deductionMode: 'default',
     payable: { vatBefore: '12000000', vatCut: '2400000', vat: '9600000', pitBefore: '1000000', pitCut: '300000', pit: '700000' },
     pitCut: { percent: '30.0000', ceiling: '3000000000', applied: true },
     ...over,
@@ -257,19 +259,30 @@ describe('the yearly threshold on the S2a screen (#3710 slice 3)', () => {
     expect(t).toContain('VAT to pay for the period ₫9,600,000');
     expect(t).toContain('PIT to pay for the period ₫700,000');
     expect(t).toContain('PIT cut 30.0000% ₫300,000');
-    expect(html).not.toContain('household-s2a-ytd-deduction');
+    expect(html).toContain('data-testid="household-s2a-ytd-deduction"');
+    expect(html).toContain('data-testid="household-s2a-ytd-ly-note"');
     const block = html.slice(html.indexOf('data-testid="household-s2a-ytd-payable"'));
     expect(block).toContain('data-testid="household-s2a-provisional"');
   });
 
-  it('asks which trade takes the deduction and shows no PIT figure while it is held back', () => {
-    const html = page({ s2a: book({ yearToDate: crossed({ deductionTrade: null, deductionNeeded: true, deductionShort: false, payable: null, pitCut: null }) }) });
+  it('shows per-trade shared deduction allocation with custom reset button when custom mode is active (#6783)', () => {
+    const html = page({
+      s2a: book({
+        yearToDate: crossed({
+          deductionTrade: null,
+          deductionAllocation: [
+            { trade: 'services', amount: '700000000' },
+            { trade: 'goods', amount: '300000000' },
+          ],
+          deductionMode: 'custom',
+        }),
+      }),
+    });
     expect(html).toContain('data-testid="household-s2a-ytd-deduction"');
-    expect(text(html)).toContain('Which trade takes the ₫1,000,000,000 deduction for PIT?');
-    expect(html).toContain('value="goods"');
-    expect(html).toContain('value="services"');
-    expect(html).not.toContain('household-s2a-ytd-pit"');
-    expect(html).not.toContain('household-s2a-ytd-payable');
+    expect(html).toContain('data-testid="household-s2a-ytd-deduction-reset"');
+    expect(html).toContain('data-testid="household-s2a-ytd-deduction-item-services"');
+    expect(html).toContain('data-testid="household-s2a-ytd-deduction-item-goods"');
+    expect(text(html)).toContain('Custom allocation');
   });
 
   it('says the PIT is held back for the accountant when no trade reaches the threshold', () => {
