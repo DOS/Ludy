@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// English copy of the Ludy eSign page (/en/esign), in the shape of esign-vi.ts. Covers v0.3.21 (Slices 1-13 live
-// on pilot) and #6757 36-bank automatic EMVCo NAPAS 247 deposit VietQR (promoted to main via Batch 11 #6841, ready
-// for v0.3.22). The example company and vendors stay Vietnamese only where they are already allowed proper names in
-// test/vietnamese.ts.
+// English copy of the Ludy eSign page (/en/esign), in the shape of esign-vi.ts. Covers v0.3.22 (5f91262544, live
+// on pilot and app.ludy.vn: Slices 1-13 plus #6757 36-bank automatic EMVCo NAPAS 247 deposit VietQR) and Slice 14
+// (#6955/#6956 merged on dev, queued for Batch 14 dev -> main and next pilot: 1-click counter QR kiosk, mobile camera
+// CCCD capture with EXIF/GPS strip, Vy Vision ID photo KYC + deterministic idQrOrText fallback). The example company
+// and vendors stay Vietnamese only where they are already allowed proper names in test/vietnamese.ts.
 import type { EsignCopy } from './esign-vi';
 import { N } from './roster';
 
@@ -91,9 +92,9 @@ export const esignEn: EsignCopy = {
         points: [
           `Custom Org Branding & ${N.gm} Invite Composer: configure org logo, high-contrast accent color, custom greeting and email footer with a side-by-side live preview across branded public signing ceremonies (/-/sign, /-/sign/d, /-/sign/p/<orgSlug>) and transactional emails, paired with optional ${N.gm} invite copy drafting (sign.invite_draft) applied only on human click`,
           'Each 32-byte token sits only in the URL fragment (/-/sign#<token>): the eSign token ledger stores only its SHA-256 hash (while optional Zalo OA messages sent through Engage Inbox are stored in conversation history), the page clears the fragment on load, responses enforce Referrer-Policy: no-referrer, CAPTCHAs are never required, and sequential signers cannot fetch PDF bytes early',
-          'QR scan-to-sign for desktop-to-phone and counter handoff: renders an offline dependency-free SVG QR strictly in browser memory (zero external requests); desktop signers scan to draw finger signatures on their phone with 4-second auto-sync, while counter staff show an isolated customer QR (/-/sign?in_person=1#<token>) for the customer’s own phone with zero shared staff cookies',
+          'QR scan-to-sign for desktop-to-phone and 1-click counter QR kiosk (SignCounterQrDialog): renders an offline dependency-free SVG QR strictly in browser memory (zero external requests); desktop signers scan to draw finger signatures on their phone with 4-second auto-sync; counter staff mint a 15-minute customer QR on screen (/-/sign?in_person=1#<token>), track live 3s status polling across 4 stages, review uploaded ID attachment summaries and hand off to the next signer in 1 click with zero shared staff cookies (Slice 14 on dev, queued for pilot)',
           'Supports Zalo links, email invitations with optional 6-digit OTP (10-minute TTL, max 5 guesses, max 3 sends/hour), permanent direct links (/-/sign/d#<token>) and an opt-in Public Form Hub (/-/sign/p/<orgSlug>) supporting 2-way .docx variable intake routed sequentially to up to one pre-assigned internal countersigner who clicks Countersign now on Today',
-          'Mobile 375px ceremony features a sticky bottom progress/CTA dock (Next field -> Finish signing) and a full-width bottom-sheet finger signature pad for drawn or typed PNG signatures (SVG/XML blocked) and saved signatures, red company or title stamps, dropdown and radio choices, live conditional field display and auto-calculated VAT/pricing previews (server recomputes every formula via decimal.js with dependencyHash checks and pre-OTP dependency protection); on non-confidential remote envelopes where email OTP is enabled and verified, signers can open inline Clause Q&A threads for internal replies (with sign.negotiation_assist grounded in the SME playbook and 1-click tracked revisions on in-flight envelopes), upload verified attachments (CCCD, ERC business registration, Power of Attorney up to 10 MB PDF/PNG/JPEG), view sender-approved reference summaries without public LLM calls or use a lightweight Approver view',
+          'Mobile 375px ceremony features a sticky bottom progress/CTA dock (Next field -> Finish signing) and a full-width bottom-sheet finger signature pad for drawn or typed PNG signatures (SVG/XML blocked) and saved signatures, red company or title stamps, dropdown and radio choices, live conditional field display and auto-calculated VAT/pricing previews (server recomputes every formula via decimal.js with dependencyHash checks and pre-OTP dependency protection); on non-confidential remote envelopes where email OTP is enabled and verified, signers can open inline Clause Q&A threads for internal replies (with sign.negotiation_assist grounded in the SME playbook and 1-click tracked revisions on in-flight envelopes), capture CCCD/ID photos directly via mobile rear camera (capture="environment", prepareSignCaptureFile resizes <= 2000px, flattens on solid white canvas stripping EXIF/GPS metadata and compresses JPEG 0.85 before upload within the 10 MB PDF/PNG/JPEG limit), view sender-approved reference summaries without public LLM calls or use a lightweight Approver view',
           'Supports in-flight correction of unsigned recipients without voiding completed signatures (revoking prior tokens atomically), 1-click Extend Deadline on active envelopes without voiding, opt-in audited signer delegation (max 2 times) and isolated 30-minute in-person counter signing on /-/sign recording the host member in the audit trail',
         ],
       },
@@ -105,7 +106,7 @@ export const esignEn: EsignCopy = {
           'Sandbox flattens PNG signatures, stamps, choices and Vietnamese text (Be Vietnam Pro) and strips scripts; single-PDF envelopes seal with an Audit Certificate page, while 2-5 PDF packets merge with per-document outline bookmarks and a unified Audit Certificate listing per-document page ranges and source SHA-256 hashes before emailing the sealed PDF + certificate.json (attaching up to 18 MB)',
           'Per-envelope (/api/sign/envelopes/:id/dossier.zip) and quarterly accountant/tax Audit Dossier ZIP export (/api/sign/audit-dossier.zip): bundles sealed PDFs, audit certificates, source PDFs, KYC attachments, CA/PAdES artifacts, VietQR payment proofs and a formula-safe CSV manifest with sign.dossier.export audit logging, deterministic pre-export readiness checks and optional metered AI readiness review (sign.audit_readiness)',
           'Append-only SHA-256 hash-chained event ledger (protected from updates and deletes at the database level) records signing, packet reordering, Clause Q&A threads, tracked revisions, delegation, corrections, in-person hosting, deposit notices and attachment hashes alongside a CS-XXXX-XXXX-XXXX certificate code',
-          'Sender-side KYC attachment check (workspace members only, never public): verifies SHA-256, file type and extracts Vietnamese Tax IDs (10 or 13 digits), 12-digit CCCD numbers and entity names inside the sandbox, with optional AI comparison before human Match or Needs Review confirmation; Verify PDF (/sign/verify) hashes locally via Web Crypto against certificate.json alongside offline Sandbox PAdES and settings cards for VNPT SmartCA, Viettel MySign and MISA WeSign',
+          'Sender-side KYC attachment check (EnvelopeKycCard, workspace members only, never public): verifies SHA-256, file type and extracts Vietnamese Tax IDs (10 or 13 digits), 12-digit CCCD numbers and deterministic CCCD QR/text cross-checks (idQrOrText) even with AI off, plus metered Vy Vision ID photo extraction for JPEG/PNG uploads (extractVietnameseIdDocumentFields, masking raw ID numbers as ********XXXX and always requiring human Match or Needs Review confirmation); Verify PDF (/sign/verify) hashes locally via Web Crypto against certificate.json alongside offline Sandbox PAdES and settings cards for VNPT SmartCA, Viettel MySign and MISA WeSign',
         ],
       },
       {
@@ -135,7 +136,7 @@ export const esignEn: EsignCopy = {
   },
   soon: {
     title: 'Coming soon',
-    lead: 'These items rely on external partner credentials, direct NAPAS/VNeID verification or legal counsel sign-off before general rollout. For release tracking: v0.3.21 (Slices 1-13) is live on pilot, while 36-bank automatic deposit VietQR (#6757, promoted to main via Batch 11 #6841) is ready for the v0.3.22 pilot release.',
+    lead: 'These items rely on external partner credentials, direct NAPAS/VNeID verification or legal counsel sign-off before general rollout. For release tracking: v0.3.22 (5f91262544: Slices 1-13 plus 36-bank automatic deposit VietQR #6757) is live on pilot and app.ludy.vn; Slice 14 (#6955/#6956: 1-click counter QR kiosk, mobile camera CCCD capture with EXIF/GPS strip and Vy Vision KYC + deterministic idQrOrText fallback) is merged on dev and queued for Batch 14 dev -> main and the next pilot release.',
     label: 'Coming soon',
     items: [
       {
@@ -159,7 +160,7 @@ export const esignEn: EsignCopy = {
       'Summarizes key terms, flags risk clauses, compares commercial risk deltas between revisions v1 and v2, drafts starter contract clauses, proposes grounded Clause Q&A replies against the SME playbook (sign.negotiation_assist) and proposes follow-up renewal, addendum or termination clauses (sign.addendum_draft)',
       'On 2-5 PDF packets (sign.packet_consistency), proposes flags for mismatched totals, effective dates or party names with document, page and verbatim quotes (paired with deterministic checks for annexes missing signature fields)',
       'Evaluates contracts against your SME playbook with page-verified quotes and copyable redlines, summarizes completed project tasks for acceptance minutes and proposes post-seal Finance/CRM cash bridge notes (sign.post_seal_draft)',
-      'Extracts candidate post-signature obligations, deposit suggestions and renewal dates, compares signer KYC attachments against party details, summarizes pre-export dossier readiness (sign.audit_readiness) and answers Contract Vault questions grounded in indexed pages inside your permissions (sign.vault_qa)',
+      'Extracts candidate post-signature obligations, deposit suggestions and renewal dates, reads JPEG/PNG ID photos via Vy Vision (extractVietnameseIdDocumentFields) masking raw IDs as ********XXXX for KYC comparison (paired with deterministic idQrOrText checks when AI is off and mandatory human confirmation), summarizes pre-export dossier readiness (sign.audit_readiness) and answers Contract Vault questions grounded in indexed pages inside your permissions (sign.vault_qa)',
       'Obeys monthly AI budgets, per-feature kill switches and the Stop AI switch in Ludy AI, falling back to deterministic CRM field mapping, SME condition/formula presets, offline follow-up PDF drafting, decimal.js portfolio rollups, ZIP readiness checks and manual workflows whenever AI is off',
     ],
     doesNotTitle: `${N.gm} does not`,
@@ -434,8 +435,8 @@ export const esignEn: EsignCopy = {
   },
   comparison: {
     title: 'How Ludy eSign compares with Documenso, DocuSign and MISA',
-    lead: 'Side-by-side v12 comparison for one-person companies and Vietnamese SMEs: self-hosted AGPL with zero per-seat fees, CSV/XLSX & CRM Bulk Send (<= 200/batch), pre-send internal approvals, custom org branding, auto-reminder cadence and 3-mode Zalo OA, 6 ready-to-use SME starters with a 375px mobile ceremony dock, repeating items.* .docx quote tables, word-level redline diffs, 36-bank automatic deposit VietQR (14 excluded banks manual transfer fallback), full-page Vault FTS, quarterly Audit Dossier ZIPs and transparent boundaries on live CAs awaiting legal review (#62).',
-    caption: 'v12 feature comparison between Ludy eSign, Documenso, DocuSign, and MISA AMIS WeSign + MISA eSign across 11 Vietnamese SME e-signature capabilities.',
+    lead: 'Side-by-side v13 comparison for one-person companies and Vietnamese SMEs: v0.3.22 (Slices 1-13 plus 36-bank automatic deposit VietQR #6757, 14 excluded banks manual transfer fallback) is live on pilot and app.ludy.vn; Slice 14 on dev adds the 1-click counter QR kiosk (SignCounterQrDialog), mobile rear-camera CCCD capture with EXIF/GPS stripping (prepareSignCaptureFile) and Vy Vision KYC with deterministic idQrOrText fallback; live public CAs stay clearly gated on legal review (#62).',
+    caption: 'v13 feature comparison between Ludy eSign, Documenso, DocuSign, and MISA AMIS WeSign + MISA eSign across 11 Vietnamese SME e-signature capabilities.',
     capabilityLabel: 'Capability',
     vendors: [
       { key: 'ludy', name: 'Ludy eSign', tag: 'AGPL self-host' },
@@ -458,7 +459,7 @@ export const esignEn: EsignCopy = {
         id: 'zalo-qr-handoff',
         label: '3-mode Zalo OA, reminders, QR & 375px mobile',
         values: [
-          'Fragment-only # links without CAPTCHAs, mobile 375px sticky bottom dock and bottom-sheet signature pad, desktop-to-phone and counter QR scan, custom auto-reminder cadence + 1-click Extend Deadline without voiding and 3-mode Zalo OA (invite, remind, completed with zero private PDF URLs).',
+          'Fragment-only # links without CAPTCHAs, mobile 375px sticky bottom dock and bottom-sheet signature pad, desktop-to-phone QR and 1-click counter QR kiosk (15-min TTL, live 3s polling, 4 stages, 1-click next-signer handoff - Slice 14 on dev), custom auto-reminder cadence + 1-click Extend Deadline without voiding and 3-mode Zalo OA (invite, remind, completed with zero private PDF URLs).',
           'Email invitations plus direct or public profile links, without 3-mode Zalo OA or counter QR workflows.',
           'Email-first delivery with optional SMS or portal passcodes, without Zalo OA integration.',
           'Email, SMS and paid Zalo ZNS template notifications.',
@@ -488,7 +489,7 @@ export const esignEn: EsignCopy = {
         id: 'vn-signatures-kyc',
         label: 'Vietnam SME signatures, approvals & KYC',
         values: [
-          '1-click all-page initials, red company or title stamp, sequential/parallel pre-send internal approvals (Approvals tab) and integrity-checked CCCD, business license or proxy upload with sandbox Tax ID/CCCD extraction.',
+          '1-click all-page initials, red company or title stamp, sequential/parallel pre-send internal approvals (Approvals tab), mobile rear-camera CCCD capture stripping EXIF/GPS (prepareSignCaptureFile) and Vy Vision ID photo KYC (masking ********XXXX) paired with deterministic idQrOrText checks when AI is off (Slice 14 on dev).',
           'Manual initial placement per page, with no pre-send internal approval gate, built-in company stamp or Vietnam KYC extraction.',
           'Supports attachments, stamps and approvals on upper tiers, with manual initial placement and no Vietnam Tax ID/CCCD extraction.',
           'First-class initials, corporate seal stamping, multi-tier approval routing and CCCD/face eKYC verification.',
@@ -555,6 +556,6 @@ export const esignEn: EsignCopy = {
         ],
       },
     ],
-    note: 'Comparison note v12 (2026-12-06): v0.3.21 (Slices 1-13: 6 Vietnamese SME starters incl. Office/House Lease, word-level redline diff, dynamic .docx items.* quote tables, 19 metered AI features) is live on pilot; 36-bank automatic deposit VietQR (#6757, 14 excluded banks manual fallback, CRC-16/CCITT-FALSE and jsQR verified) was promoted to main via Batch 11 (#6841) and is ready for v0.3.22. Capabilities for Documenso, DocuSign and MISA AMIS WeSign + MISA eSign reflect publicly documented product scopes as of December 2026; live public CA credentials (#62), Decree 337/2025 VNeID sync (Slice 6e) and direct NAPAS/VNeID verification (#2535) remain under Coming soon.',
+    note: 'Comparison note v13 (2026-12-06): v0.3.22 (5f91262544: Slices 1-13 plus 36-bank automatic deposit VietQR #6757, 14 excluded banks manual fallback, CRC-16/CCITT-FALSE and jsQR verified, 19 metered AI features) is live on pilot and app.ludy.vn; Slice 14 (#6955/#6956: 1-click counter QR kiosk SignCounterQrDialog, mobile rear-camera CCCD capture stripping EXIF/GPS prepareSignCaptureFile, Vy Vision KYC extractVietnameseIdDocumentFields masking ********XXXX + deterministic idQrOrText fallback) is merged on dev and queued for Batch 14 dev -> main and the next pilot release. Capabilities for Documenso, DocuSign and MISA AMIS WeSign + MISA eSign reflect publicly documented product scopes as of December 2026; live public CA credentials (#62), Decree 337/2025 VNeID sync (Slice 6e) and direct NAPAS/VNeID verification (#2535) remain under Coming soon.',
   },
 };

@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Vietnamese copy of the Ludy eSign page (/esign). esign-en.ts mirrors this shape. Covers v0.3.21 (Slices 1-13 live
-// on pilot) and #6757 36-bank automatic EMVCo NAPAS 247 deposit VietQR (promoted to main via Batch 11 #6841, ready
-// for v0.3.22); live public CA credentials (#62), Decree 337/2025 VNeID/C06 (Slice 6e) and direct NAPAS/VNeID
-// verification (#2535) stay under "soon".
+// Vietnamese copy of the Ludy eSign page (/esign). esign-en.ts mirrors this shape. Covers v0.3.22 (5f91262544, live
+// on pilot and app.ludy.vn: Slices 1-13 plus #6757 36-bank automatic EMVCo NAPAS 247 deposit VietQR) and Slice 14
+// (#6955/#6956 merged on dev, queued for Batch 14 dev -> main and next pilot: 1-click counter QR kiosk, mobile camera
+// CCCD capture with EXIF/GPS strip, Vy Vision ID photo KYC + deterministic idQrOrText fallback); live public CA
+// credentials (#62), Decree 337/2025 VNeID/C06 (Slice 6e) and direct NAPAS/VNeID verification (#2535) stay under "soon".
 // Company names, amounts and document numbers are example data and stay the same in both languages where they are names.
 import type { EsignComparisonCopy } from '../components/apps/esign-comparison';
 import type { AppPageCopy } from './app-page';
@@ -95,9 +96,9 @@ export const esignVi = {
         points: [
           `Thương hiệu tổ chức riêng & soạn lời mời ký: cấu hình logo tổ chức, màu nhấn đạt chuẩn tương phản, lời chào và chân trang email riêng kèm khung xem trước trực tiếp cho toàn bộ trang ký công khai (/-/sign, /-/sign/d, /-/sign/p/<orgSlug>) và email giao dịch, kết hợp ${N.gm} gợi ý nội dung lời mời (sign.invite_draft) chờ người gửi bấm Áp dụng`,
           'Mã mở liên kết ký 32 byte đặt sau dấu # (/-/sign#<token>): bảng mã ký eSign chỉ lưu mã băm SHA-256 (riêng tin nhắn đã gửi qua Hộp thư Zalo OA được lưu trong lịch sử hội thoại Engage), trình duyệt xoá dấu # khỏi thanh địa chỉ khi tải xong, luôn gắn header Referrer-Policy: no-referrer, không gắn CAPTCHA và giữ kín tệp PDF với lượt sau trong chế độ ký tuần tự',
-          'Quét mã QR chuyển sang điện thoại hoặc ký tại quầy: tạo mã QR SVG trực tiếp trong bộ nhớ trình duyệt (không gửi liên kết ra máy chủ ngoài); người ký trên máy tính bấm lấy mã QR để ký bằng ngón tay trên điện thoại và trang máy tính tự đồng bộ mỗi 4 giây; nhân viên tại quầy đưa khách quét QR phiên tách biệt (/-/sign?in_person=1#<token>) ngay trên điện thoại riêng của khách mà không chạm thiết bị nội bộ',
+          'Quét mã QR chuyển sang điện thoại hoặc kiosk ký tại quầy 1 chạm (SignCounterQrDialog): tạo mã QR SVG trực tiếp trong bộ nhớ trình duyệt (không gửi liên kết ra máy chủ ngoài); người ký trên máy tính bấm lấy mã QR để ký bằng ngón tay trên điện thoại (tự đồng bộ mỗi 4 giây); nhân viên tại quầy mở mã QR 15 phút ngay trên màn hình (/-/sign?in_person=1#<token>), theo dõi trực tiếp mỗi 3 giây qua 4 trạng thái, xem tóm tắt ảnh CCCD đã tải lên và bàn giao sang người ký kế tiếp chỉ với 1 chạm (Slice 14 trên dev, chờ lên pilot)',
           'Hỗ trợ cả link Zalo và email kèm OTP 6 chữ số tuỳ chọn (hiệu lực 10 phút, tối đa 5 lần nhập sai và 3 lần gửi mỗi giờ), liên kết ký trực tiếp cố định (/-/sign/d#<token>) và cổng biểu mẫu công khai theo tổ chức (/-/sign/p/<orgSlug>) cho phép đối tác tự điền biến .docx 2 chiều rồi chuyển lượt tuần tự cho tối đa 1 người ký đối ứng nội bộ cố định bấm Ký đối ứng ngay trên Hôm nay',
-          'Trên màn hình ký di động 375px với thanh tiến độ dính đáy (Trường tiếp theo -> Hoàn tất ký) và khung vẽ chữ ký ngón tay dạng bottom-sheet, người ký vẽ tay, gõ tên hoặc dùng chữ ký đã lưu (chỉ nhận PNG, chặn SVG/XML), đóng dấu đỏ công ty hoặc chức danh, chọn danh sách hoặc lựa chọn đơn, nhập số tiền/số lượng xem trước ngay các ô ẩn hiện theo điều kiện và công thức VAT tự tính (máy chủ luôn tính lại theo decimal.js với kiểm tra dependencyHash và bảo vệ thông tin phụ thuộc trước khi xác thực OTP); riêng với hồ sơ từ xa không phải nhân sự hay biên bản họp đã bật và xác thực OTP email, người ký có thể mở ngăn kéo Hỏi & Đáp trực tiếp theo điều khoản để đội ngũ nội bộ trả lời (có gợi ý sign.negotiation_assist bám sổ tay SME và mở hồ sơ phiên bản sửa đổi 1 chạm từ hồ sơ đang chạy nếu cần sửa nội dung trước khi ký), tải tệp đính kèm xác minh (CCCD, Giấy ĐKKD, Giấy uỷ quyền tối đa 10 MB PDF/PNG/JPEG) và xem bản tóm tắt điều khoản chính do người gửi tự duyệt mà không gọi AI công khai; người duyệt có giao diện phê duyệt riêng gọn nhẹ',
+          'Trên màn hình ký di động 375px với thanh tiến độ dính đáy (Trường tiếp theo -> Hoàn tất ký) và khung vẽ chữ ký ngón tay dạng bottom-sheet, người ký vẽ tay, gõ tên hoặc dùng chữ ký đã lưu (chỉ nhận PNG, chặn SVG/XML), đóng dấu đỏ công ty hoặc chức danh, chọn danh sách hoặc lựa chọn đơn, nhập số tiền/số lượng xem trước ngay các ô ẩn hiện theo điều kiện và công thức VAT tự tính (máy chủ luôn tính lại theo decimal.js với kiểm tra dependencyHash và bảo vệ thông tin phụ thuộc trước khi xác thực OTP); riêng với hồ sơ từ xa không phải nhân sự hay biên bản họp đã bật và xác thực OTP email, người ký có thể mở ngăn kéo Hỏi & Đáp trực tiếp theo điều khoản để đội ngũ nội bộ trả lời (có gợi ý sign.negotiation_assist bám sổ tay SME và mở hồ sơ phiên bản sửa đổi 1 chạm từ hồ sơ đang chạy nếu cần sửa nội dung trước khi ký), chụp ảnh CCCD/giấy tờ trực tiếp bằng camera sau điện thoại (capture="environment", prepareSignCaptureFile tự thu gọn <= 2000px, làm phẳng nền trắng xoá dữ liệu EXIF/GPS và nén JPEG 0.85 trước khi tải lên trong giới hạn 10 MB PDF/PNG/JPEG) và xem bản tóm tắt điều khoản chính do người gửi tự duyệt mà không gọi AI công khai; người duyệt có giao diện phê duyệt riêng gọn nhẹ',
           'Hỗ trợ sửa thông tin người nhận chưa ký ngay khi hồ sơ đang chạy mà không huỷ chữ ký của người đã ký xong (tự thu hồi mã cũ), gia hạn thời hạn ký (Extend Deadline) 1 chạm trên hồ sơ đang chờ mà không cần hủy tạo lại, cho phép bật uỷ quyền ký có ghi nhật ký kiểm toán (tối đa 2 lần) và chế độ Ký trực tiếp tại quầy độc lập 30 phút ghi rõ nhân viên phụ trách',
         ],
       },
@@ -109,7 +110,7 @@ export const esignVi = {
           'Hộp cát làm phẳng chữ ký PNG, con dấu đỏ, lựa chọn và chữ tiếng Việt chuẩn dấu (Be Vietnam Pro), loại bỏ script tương tác; hồ sơ 1 PDF niêm phong kèm trang chứng nhận riêng, còn bộ 2-5 PDF gộp mục lục từng tài liệu và nối trang Chứng nhận liệt kê phạm vi trang cùng mã băm SHA-256 gốc của từng tệp rồi gửi email kèm bản niêm phong và certificate.json cho các bên và CC (đính kèm trực tiếp dưới 18 MB)',
           'Xuất gói ZIP hồ sơ kiểm toán theo từng hồ sơ (/api/sign/envelopes/:id/dossier.zip) và theo quý cho kế toán/thuế (/api/sign/audit-dossier.zip): đóng gói PDF niêm phong, Chứng nhận kiểm toán, PDF gốc, chứng từ đính kèm KYC, chữ ký CA/PAdES, minh chứng VietQR và bảng kê CSV chống công thức độc hại kèm nhật ký sign.dossier.export, kiểm tra sẵn sàng tất định và đánh giá tuỳ chọn từ đồng nghiệp AI (sign.audit_readiness)',
           'Chuỗi sự kiện nối đuôi bằng mã băm SHA-256 (chỉ cho thêm mới, bị cơ sở dữ liệu chặn sửa hoặc xoá) lưu đủ dấu vết ký, sắp xếp bộ tài liệu, Hỏi & Đáp điều khoản, phiên bản sửa đổi, uỷ quyền, sửa người nhận, ký tại quầy, bản chụp thông báo đặt cọc và mã băm tệp đính kèm cùng mã chứng chỉ dạng CS-XXXX-XXXX-XXXX',
-          'Đối chiếu chứng từ KYC đính kèm ngay trong màn hình hồ sơ (không mở ra trang ký công khai): tự động kiểm tra SHA-256, loại tệp và tách mã số thuế MST (10 hoặc 13 số), số CCCD (12 số) và tên pháp nhân từ PDF trong hộp cát, tuỳ chọn nhờ đồng nghiệp AI so sánh ở dạng Đề xuất trước khi con người bấm Đánh dấu đã khớp hoặc Cần kiểm tra lại; màn hình Xác minh tệp (/sign/verify) tính mã băm SHA-256 bằng Web Crypto ngay tại máy đối chiếu certificate.json, kèm Sandbox PAdES ngoại tuyến và giao diện VNPT SmartCA, Viettel MySign, MISA WeSign',
+          'Đối chiếu chứng từ KYC đính kèm ngay trong màn hình hồ sơ (EnvelopeKycCard, không mở ra trang ký công khai): tự động kiểm tra SHA-256, loại tệp, tách mã số thuế MST (10 hoặc 13 số), số CCCD (12 số) và đối chiếu tất định theo QR/chữ CCCD (idQrOrText) chạy ngay cả khi tắt AI, đồng thời hỗ trợ Vy Vision đọc ảnh CCCD JPEG/PNG (extractVietnameseIdDocumentFields) qua đồng hồ ngân sách AI (che số định danh gốc thành ********XXXX và luôn bắt buộc con người bấm xác nhận Đánh dấu đã khớp hoặc Cần kiểm tra lại); màn hình Xác minh tệp (/sign/verify) tính mã băm SHA-256 bằng Web Crypto ngay tại máy đối chiếu certificate.json, kèm Sandbox PAdES ngoại tuyến và giao diện VNPT SmartCA, Viettel MySign, MISA WeSign',
         ],
       },
       {
@@ -139,7 +140,7 @@ export const esignVi = {
   },
   soon: {
     title: 'Sắp ra mắt',
-    lead: 'Các hạng mục dưới đây còn phụ thuộc thông số đối tác thực tế, xác thực NAPAS/VNeID trực tiếp hoặc thẩm định pháp lý trước khi bật cho doanh nghiệp dùng rộng rãi; đồng thời về tiến độ phát hành, bản v0.3.21 (Slices 1-13) đang chạy trên pilot, còn bản nâng cấp đặt cọc VietQR tự động 36 ngân hàng (#6757, hợp nhất lên main qua Batch 11 #6841) đã sẵn sàng cho đợt gắn thẻ v0.3.22 lên pilot.',
+    lead: 'Các hạng mục dưới đây còn phụ thuộc thông số đối tác thực tế, xác thực NAPAS/VNeID trực tiếp hoặc thẩm định pháp lý trước khi bật cho doanh nghiệp dùng rộng rãi. Về tiến độ phát hành: bản v0.3.22 (5f91262544: Slices 1-13 cộng đặt cọc VietQR tự động 36 ngân hàng #6757) đang chạy thực tế trên pilot và app.ludy.vn; Slice 14 (#6955/#6956: kiosk QR tại quầy 1 chạm, chụp ảnh CCCD camera sau xoá EXIF/GPS và Vy Vision KYC + đối chiếu tất định idQrOrText) đã hợp nhất trên dev và chờ đợt nâng Batch 14 lên main cùng bản pilot kế tiếp.',
     label: 'Sắp ra mắt',
     items: [
       {
@@ -163,7 +164,7 @@ export const esignVi = {
       'Tóm tắt điều khoản chính, gắn cờ điều khoản rủi ro, so sánh biến động rủi ro giữa bản v1 và v2, gợi ý điều khoản khi soạn hợp đồng mẫu, gợi ý trả lời Hỏi & Đáp điều khoản bám sổ tay SME (sign.negotiation_assist) và gợi ý điều khoản nối tiếp khi lập gia hạn, phụ lục hay thanh lý (sign.addendum_draft)',
       'Với bộ 2-5 PDF (sign.packet_consistency), đề xuất cảnh báo lệch tổng tiền, ngày hiệu lực hay tên pháp nhân kèm tài liệu, số trang và trích dẫn nguyên văn (cùng kiểm tra hệ thống phát hiện phụ lục thiếu ô ký)',
       'Chấm đối chiếu theo Sổ tay quy tắc SME kèm câu trích nguyên văn theo trang và gợi ý sửa đổi chép một chạm; tóm tắt đầu việc hoàn thành cho biên bản nghiệm thu dự án và gợi ý ghi chú cầu nối sau niêm phong sang Tài chính/CRM (sign.post_seal_draft)',
-      'Trích xuất đề xuất ngày hiệu lực, gia hạn, giá trị, khoản cọc và nghĩa vụ sau ký; so sánh chứng từ KYC đính kèm với thông tin pháp nhân; đánh giá mức sẵn sàng trước khi xuất ZIP kiểm toán (sign.audit_readiness); và trả lời Hỏi đáp kho hợp đồng bám sát từng trang đã lập chỉ mục trong phạm vi quyền đọc của bạn (sign.vault_qa)',
+      'Trích xuất đề xuất ngày hiệu lực, gia hạn, giá trị, khoản cọc và nghĩa vụ sau ký; đọc ảnh CCCD JPEG/PNG qua Vy Vision (extractVietnameseIdDocumentFields) che số thành ********XXXX để so sánh chứng từ KYC (bên cạnh đối chiếu tất định idQrOrText khi tắt AI, luôn chờ người bấm xác nhận); đánh giá mức sẵn sàng trước khi xuất ZIP kiểm toán (sign.audit_readiness); và trả lời Hỏi đáp kho hợp đồng bám sát từng trang đã lập chỉ mục trong phạm vi quyền đọc của bạn (sign.vault_qa)',
       'Tuân thủ ngân sách tháng, công tắc từng tính năng và nút Dừng AI trong Ludy AI; tự động chuyển về ánh xạ CRM tất định, mẫu nhanh điều kiện/công thức SME, tạo PDF gia hạn/phụ lục ngoại tuyến, tổng hợp danh mục decimal.js, kiểm tra sẵn sàng gói ZIP và thao tác thủ công khi AI tắt',
     ],
     doesNotTitle: `${N.gm} không làm`,
@@ -439,8 +440,8 @@ export const esignVi = {
   },
   comparison: {
     title: 'So sánh Ludy eSign với Documenso, DocuSign và MISA',
-    lead: 'Đối chiếu thực tế v12 cho hộ kinh doanh và SME Việt Nam: tự cài đặt AGPL không thu phí theo người dùng, gửi hàng loạt CSV/XLSX & CRM (<= 200/lô), duyệt nội bộ trước khi gửi, thương hiệu riêng, lịch nhắc tự động và Zalo OA 3 chế độ, 6 mẫu SME cài 1 chạm kèm ký di động 375px, bảng báo giá .docx đa dòng items.*, so sánh redline từng từ, đặt cọc VietQR tự động 36 ngân hàng (dự phòng chuyển khoản thủ công 14 ngân hàng), kho toàn văn, ZIP kiểm toán theo quý và tách rõ phần chứng thực CA chờ rà soát pháp lý (#62).',
-    caption: 'Bảng so sánh năng lực ký tài liệu điện tử v12 giữa Ludy eSign, Documenso, DocuSign và MISA AMIS WeSign + MISA eSign trên 11 tiêu chí cho doanh nghiệp nhỏ Việt Nam.',
+    lead: 'Đối chiếu thực tế v13 cho hộ kinh doanh và SME Việt Nam: bản v0.3.22 (Slices 1-13 + đặt cọc VietQR tự động 36 ngân hàng #6757, dự phòng chuyển khoản thủ công 14 ngân hàng) đang chạy trên pilot và app.ludy.vn; Slice 14 trên dev bổ sung kiosk QR tại quầy 1 chạm (SignCounterQrDialog), chụp ảnh CCCD camera sau xoá EXIF/GPS (prepareSignCaptureFile) và Vy Vision KYC kèm đối chiếu tất định idQrOrText; tách rõ phần chứng thực CA chờ rà soát pháp lý (#62).',
+    caption: 'Bảng so sánh năng lực ký tài liệu điện tử v13 giữa Ludy eSign, Documenso, DocuSign và MISA AMIS WeSign + MISA eSign trên 11 tiêu chí cho doanh nghiệp nhỏ Việt Nam.',
     capabilityLabel: 'Tiêu chí',
     vendors: [
       { key: 'ludy', name: 'Ludy eSign', tag: 'AGPL tự cài đặt' },
@@ -463,7 +464,7 @@ export const esignVi = {
         id: 'zalo-qr-handoff',
         label: 'Zalo OA 3 chế độ, nhắc tự động, QR & di động 375px',
         values: [
-          'Link ký sau dấu # không CAPTCHA, thanh tiến độ dính đáy và khung ký ngón tay bottom-sheet cho điện thoại 375px, quét QR chuyển máy/tại quầy, lịch tự động nhắc ký + gia hạn thời hạn 1 chạm không cần hủy và Hộp thư Zalo OA 3 chế độ (mời ký, nhắc ký, báo hoàn tất không lộ link PDF).',
+          'Link ký sau dấu # không CAPTCHA, thanh tiến độ dính đáy và khung ký ngón tay bottom-sheet cho điện thoại 375px, quét QR chuyển máy và kiosk QR tại quầy 1 chạm (15 phút, đồng bộ 3s, 4 trạng thái, chuyển người ký kế tiếp 1 chạm - Slice 14 trên dev), lịch tự động nhắc ký + gia hạn thời hạn 1 chạm không cần hủy và Hộp thư Zalo OA 3 chế độ (mời ký, nhắc ký, báo hoàn tất không lộ link PDF).',
           'Gửi qua email kèm liên kết ký trực tiếp hoặc trang hồ sơ công khai, không có luồng Zalo OA 3 chế độ hay QR quầy.',
           'Ưu tiên email, tuỳ chọn SMS hoặc mã xác thực cổng ký, không có luồng Zalo OA tích hợp.',
           'Gửi qua email, SMS và thông báo Zalo ZNS trả phí theo tin mẫu.',
@@ -493,7 +494,7 @@ export const esignVi = {
         id: 'vn-signatures-kyc',
         label: 'Ký nháy, con dấu đỏ, duyệt nội bộ & KYC Việt Nam',
         values: [
-          'Ký nháy tất cả các trang một chạm, con dấu đỏ công ty/chức danh, quy trình duyệt nội bộ tuần tự/song song trước khi gửi (thẻ Phê duyệt) và tải CCCD, ĐKKD hoặc giấy uỷ quyền kèm tách MST/CCCD đối chiếu KYC.',
+          'Ký nháy tất cả các trang một chạm, con dấu đỏ công ty/chức danh, quy trình duyệt nội bộ tuần tự/song song trước khi gửi (thẻ Phê duyệt), chụp ảnh CCCD camera sau điện thoại xoá EXIF/GPS (prepareSignCaptureFile) và đối chiếu KYC kết hợp Vy Vision (che số ********XXXX) cùng kiểm tra tất định idQrOrText khi tắt AI (Slice 14 trên dev).',
           'Đặt ô ký tắt thủ công từng trang, chưa có cổng duyệt nội bộ trước khi gửi, con dấu đỏ hay kiểm tra KYC Việt Nam.',
           'Hỗ trợ đính kèm, con dấu và duyệt nội bộ ở gói cao, nhưng đặt ô ký tắt thủ công và không tách MST/CCCD Việt Nam.',
           'Hỗ trợ đầy đủ ký nháy, con dấu doanh nghiệp, trình ký nhiều cấp và eKYC qua CCCD hoặc khuôn mặt.',
@@ -560,7 +561,7 @@ export const esignVi = {
         ],
       },
     ],
-    note: 'Ghi chú đối chiếu v12 (06/12/2026): bản v0.3.21 (Slices 1-13: 6 mẫu SME Việt Nam gồm Hợp đồng thuê văn phòng - nhà ở, so sánh redline từng từ, bảng báo giá .docx lặp dòng items.*, 19 tính năng AI đo ngân sách) đang chạy thực tế trên pilot; đặt cọc VietQR tự động 36 ngân hàng (#6757, dự phòng thủ công 14 ngân hàng, kiểm tra CRC-16/CCITT-FALSE và jsQR) đã hợp nhất lên main qua Batch 11 (#6841) và sẵn sàng cho bản v0.3.22. Phạm vi của Documenso, DocuSign và MISA AMIS WeSign + MISA eSign được tổng hợp theo tài liệu công khai tại thời điểm tháng 12/2026; bật CA công cộng (#62), VNeID/Bộ Nội vụ (Slice 6e) và xác thực NAPAS/VNeID trực tiếp (#2535) vẫn giữ ở mục Sắp ra mắt.',
+    note: 'Ghi chú đối chiếu v13 (06/12/2026): bản v0.3.22 (5f91262544: Slices 1-13 cộng đặt cọc VietQR tự động 36 ngân hàng #6757, dự phòng thủ công 14 ngân hàng, kiểm tra CRC-16/CCITT-FALSE và jsQR, 19 tính năng AI đo ngân sách) đang chạy thực tế trên pilot và app.ludy.vn; Slice 14 (#6955/#6956: kiosk QR tại quầy 1 chạm SignCounterQrDialog, chụp ảnh CCCD camera sau xoá EXIF/GPS prepareSignCaptureFile, Vy Vision KYC extractVietnameseIdDocumentFields che số ********XXXX + đối chiếu tất định idQrOrText) đã hợp nhất trên dev và chờ đợt nâng Batch 14 lên main cùng bản pilot kế tiếp. Phạm vi của Documenso, DocuSign và MISA AMIS WeSign + MISA eSign được tổng hợp theo tài liệu công khai tại thời điểm tháng 12/2026; bật CA công cộng (#62), VNeID/Bộ Nội vụ (Slice 6e) và xác thực NAPAS/VNeID trực tiếp (#2535) vẫn giữ ở mục Sắp ra mắt.',
   },
 } satisfies AppPageCopy & { fragments: object; comparison: EsignComparisonCopy };
 
