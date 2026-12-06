@@ -51,6 +51,8 @@ export const zFxRevaluationRow = z.object({
   side: z.enum(['asset', 'liability']),
   account: z.string(),
   documentId: zId.nullable(),
+  // The party of an invoice row, for the 131 or 331 line of an entry posted from the worksheet (#6934); null for a typed row.
+  partyId: zId.nullable(),
   label: z.string(),
   currency: z.string(),
   foreignBalance: zMoney,

@@ -49,6 +49,7 @@ const invoice = (over: Partial<InvoiceItem> = {}): InvoiceItem => ({
   documentId: '0190a000-0000-7000-8000-0000000000a1',
   series: 'C26TAA',
   number: '42',
+  partyId: '0190a000-0000-7000-8000-0000000000b1',
   partyName: 'Acme Inc',
   currency: 'USD',
   remainingForeign: '1000',
@@ -89,6 +90,8 @@ describe('the worksheet (#6896)', () => {
     expect(view.provisional).toBe(true);
     expect(view.needsRate).toBe(0);
     expect(view.rows[0]?.label).toBe('Acme Inc · C26TAA 42');
+    // The party of an invoice row is carried for the 131 or 331 line of an entry (#6934); a typed row has none.
+    expect(view.rows.map((r) => r.partyId)).toEqual(['0190a000-0000-7000-8000-0000000000b1', '0190a000-0000-7000-8000-0000000000b1', null]);
   });
 
   it('shows a currency with no rate as needing one and leaves it out of every total', () => {
