@@ -377,24 +377,27 @@ export const dealUpdateByGrant = async (ctx: CommandContext, input: z.infer<type
   if (ctx.actor.type !== 'user' || !ctx.actor.mcp) throw new DomainError('FORBIDDEN', 403, 'Chỉ khách MCP mới dùng được lệnh này');
   const row = await ctx.trx
     .selectFrom('ludy_crm.deal')
-    .select(['party_id', 'title', 'amount', 'expected_close', 'owner_user_id', 'closed_at', 'actor_origin', 'ai_grant_id'])
+    .select(['party_id', 'title', 'amount', 'expected_close', 'owner_user_id', 'closed_at', 'actor_origin', 'ai_grant_id', 'version'])
     .where('org_id', '=', ctx.orgId)
     .where('id', '=', input.dealId)
+    // Locked like `crm.deal.update` locks it, so a concurrent change of the deal waits here and the answer below is about the row as it will be written.
+    .forUpdate()
     .executeTakeFirst();
   if (!row) throw notFound();
   if (row.actor_origin !== 'mcp' || row.ai_grant_id !== ctx.actor.mcp.grantId) {
     throw new DomainError('DEAL_NOT_EDITABLE', 403, 'Chỉ sửa được cơ hội do chính kết nối này tạo', { dealId: input.dealId });
   }
   if (row.closed_at !== null) throw new DomainError('DEAL_CLOSED', 409, 'Cơ hội đã đóng nên không sửa được', { dealId: input.dealId });
-  return dealUpdate.handler(ctx, {
-    dealId: input.dealId,
-    version: input.version,
-    partyId: row.party_id,
-    title: input.title ?? row.title,
-    amount: input.amount ?? money2(row.amount),
-    expectedClose: input.expectedClose === undefined ? day(row.expected_close) : input.expectedClose,
-    ownerUserId: row.owner_user_id,
-  });
+  const title = input.title ?? row.title;
+  const amount = input.amount ?? money2(row.amount);
+  const expectedClose = input.expectedClose === undefined ? day(row.expected_close) : input.expectedClose;
+  // An edit that names the stored values changes nothing: answer with the deal as it is (after the same version check) and write nothing, so the database never sees an update with no guarded column changed and
+  // answers it as a forbidden one. The title is compared as `crm.deal.update` will store it.
+  if (oneLine(title) === row.title && money2(amount) === money2(row.amount) && expectedClose === day(row.expected_close)) {
+    if (row.version !== input.version) throw stale();
+    return loadView(ctx, input.dealId);
+  }
+  return dealUpdate.handler(ctx, { dealId: input.dealId, version: input.version, partyId: row.party_id, title, amount, expectedClose, ownerUserId: row.owner_user_id });
 };
 
 export const dealMove = defineCommand({

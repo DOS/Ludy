@@ -234,6 +234,12 @@ suite('the Engage R1 write tools (#3861)', () => {
     expect(audit).toMatchObject({ outcome: 'ok', detail: { mcpCall: true, mcpGrant: g.grantId } });
     // A stale version is refused; the other fields stay.
     expect((await refusal(run('crm.mcp.deal_update', { dealId: deal.id, version: deal.version, title: 'Muộn' }, g))).code).toBe('STALE_VERSION');
+    // An edit that names the stored values changes nothing (#6556): the deal comes back as it is, with no new version, and it is neither forbidden nor written. A title that differs only by white space is the
+    // same title once stored. The version is still checked.
+    const same = await run<Deal>('crm.mcp.deal_update', { dealId: deal.id, version: edited.version, title: '  Gói   mới ', amount: '2500000.25' }, g);
+    expect(same).toMatchObject({ title: 'Gói mới', amount: '2500000.25', version: edited.version });
+    expect(await one(`SELECT version, updated_at FROM ludy_crm.deal WHERE id = $1`, [deal.id])).toMatchObject({ version: edited.version });
+    expect((await refusal(run('crm.mcp.deal_update', { dealId: deal.id, version: deal.version, title: 'Gói mới' }, g))).code).toBe('STALE_VERSION');
     // Another grant, even of the same person, does not own it.
     const g2 = await dy();
     expect((await refusal(run('crm.mcp.deal_update', { dealId: deal.id, version: edited.version, title: 'Của grant khác' }, g2))).code).toBe('DEAL_NOT_EDITABLE');
