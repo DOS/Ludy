@@ -334,6 +334,23 @@ suite('HR Stage 14B candidate screen & channel ROI (#6972)', () => {
       aiReason: 'off',
     });
 
+    // Clearing sourceChannel to null when source was derived from it resets derived source to 'direct'
+    const clearChannelCand = await o.exec<HrCandidateWritten>(o.admin, 'hr.recruiting.candidate.add', {
+      openingId: opening.openingId,
+      sourceChannel: 'vietnamworks',
+      displayName: 'Phạm Thị ClearChannel',
+      email: 'clear@hr.test',
+    });
+    await o.exec(o.admin, 'hr.recruiting.candidate.edit', {
+      candidateId: clearChannelCand.candidateId,
+      sourceChannel: null,
+    });
+    const clearedRow = await adminPool.query<{ source: string; source_channel: string | null }>(
+      `SELECT source, source_channel FROM ludy_hr.candidate WHERE org_id = $1 AND id = $2`,
+      [o.orgId, clearChannelCand.candidateId],
+    );
+    expect(clearedRow.rows[0]).toEqual({ source: 'direct', source_channel: null });
+
     await expect(
       o.query(o.admin, 'hr.recruiting.screen_read', { candidateId: erasedCand.candidateId, lang: 'vi' }),
     ).rejects.toMatchObject({ status: 422 });
