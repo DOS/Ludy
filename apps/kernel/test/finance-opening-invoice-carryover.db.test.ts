@@ -317,7 +317,7 @@ suite('opening invoice carry-over after opening entry reversal (#6906)', () => {
     await expect(preview(branch, o.scoped)).rejects.toMatchObject({ code: 'FORBIDDEN', status: 403 });
 
     await expect(
-      rt.execute('finance.opening_invoice.carry_over', { legalEntityId: branch }, { actor: { type: 'system' }, orgId: o.orgId, idempotencyKey: randomUUID() }),
+      rt.execute('finance.opening_invoice.carry_over', { legalEntityId: branch }, { actor: { type: 'system', component: 'finance' }, orgId: o.orgId, idempotencyKey: randomUUID() }),
     ).rejects.toMatchObject({ code: 'FORBIDDEN', status: 403 });
 
     await expect(
