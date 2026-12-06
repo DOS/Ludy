@@ -61,6 +61,10 @@ describe('the key and the check', () => {
     expect(parseVatOffsetKey(vatOffsetDescription('2026-09'))).toBe('2026-09');
     expect(parseVatOffsetKey(vatOffsetDescription('2026-Q3'))).toBe('2026-Q3');
     expect(parseVatOffsetKey('Bù trừ [vat-offset:2026-13x]')).toBeNull();
+    // A key that names no VAT period is no key: a month 13, a year before 2000, a quarter 5.
+    expect(parseVatOffsetKey('Bù trừ [vat-offset:2026-13]')).toBeNull();
+    expect(parseVatOffsetKey('Bù trừ [vat-offset:1999-01]')).toBeNull();
+    expect(parseVatOffsetKey('Bù trừ [vat-offset:2026-Q5]')).toBeNull();
     expect(parseVatOffsetKey('Phiếu kế toán thường')).toBeNull();
   });
 

@@ -24562,6 +24562,7 @@ export const en = {
       VAT_OFFSET_NOT_FILED: 'The VAT return of this period is not marked as filed; mark it as filed first, then offset.',
       VAT_OFFSET_ZERO: 'At the end of this period account 133 or 3331 has no balance to offset.',
       VAT_OFFSET_EXISTS: 'An offset entry for the VAT of this period already stands and has not been reversed. Reverse it before proposing again.',
+      VAT_OFFSET_LATER_EXISTS: 'An offset entry for the VAT of a later period already stands and has not been reversed. Reverse it before offsetting this period.',
       VAT_OFFSET_PENDING: 'A proposal to offset the VAT of this period is waiting for approval. Approve or reject it first.',
       VAT_OFFSET_STALE: 'The balances of 133 and 3331 at the end of the period changed after the proposal was created; reject this proposal and propose it again.',
       ASSET_ACCOUNTS: 'The accounts do not fit: a fixed asset uses 211 or 213 with accumulated depreciation on 214, a prepaid cost uses 242; the expense is 154, class 6 or class 8.',

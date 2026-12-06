@@ -29,9 +29,11 @@ export interface VatOffsetExpected {
   total: Money;
 }
 
-const VAT_OFFSET_KEY = /\[vat-offset:(\d{4}-(?:\d{2}|Q[1-4]))\]/;
+// A period as finance.vat.period names it: a month or a quarter of 2000 to 2100 (VAT_PERIOD_PATTERN), so a key with a month 13 or a year 1999 is no key.
+const VAT_OFFSET_KEY = /\[vat-offset:((?:20\d{2}|2100)-(?:0[1-9]|1[0-2]|Q[1-4]))\]/;
 
-export const vatOffsetKey = (period: string): string => `[vat-offset:${period}]`;
+export const VAT_OFFSET_KEY_PREFIX = '[vat-offset:';
+export const vatOffsetKey = (period: string): string => `${VAT_OFFSET_KEY_PREFIX}${period}]`;
 
 export function parseVatOffsetKey(description: string): string | null {
   return VAT_OFFSET_KEY.exec(description)?.[1] ?? null;

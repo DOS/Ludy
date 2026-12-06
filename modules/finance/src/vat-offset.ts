@@ -4,7 +4,10 @@
 // four-eyes, fresh MFA, period lock, balanced journal) with no database migration, and nothing posts on its own: a person approves the proposal. The same pattern as the 4212 carry (carry-result.ts, #6765).
 // The entry is keyed by `[vat-offset:<period>]` in its description:
 // - vatOffsetVoucherRequest: refuses a period that has not ended, a return not marked filed, balances that leave nothing to offset, and a standing offset voucher or a pending proposal for that period.
-// - refuseSecondVatOffset: one non-reversed offset voucher (or pending proposal) per org, legal entity and period at a time; allowed again after reversing the previous offset voucher.
+// - refuseSecondVatOffset: one non-reversed offset voucher (or pending proposal) per org, legal entity and period at a time; allowed again after reversing the previous offset voucher (the reversal dated on or before
+//   the period's last day, so the balances through that day see it).
+// - An offset is refused while an offset of a LATER period of the entity stands (VAT_OFFSET_LATER_EXISTS): balances are cumulative, so offsetting an earlier period after a later one would take 133 below zero. The
+//   opposite order is safe. The advisory lock is per entity so that this check cannot race.
 // - checkVatOffsetVoucher: at approval, recomputes the expected voucher from the ledger so a stale or hand-made voucher carrying the key is refused.
 import { sql } from 'kysely';
 import { JOURNAL_VOUCHER_KIND, type JournalVoucherProposal, type JournalVoucherRequest, type VatOffsetProposalRequest } from '@ludy/kernel-contract';
@@ -13,6 +16,7 @@ import { JOURNAL_VOUCHER_SOURCE, journalVoucherTotal } from './domain/journal-vo
 import {
   VAT_OFFSET_ACCOUNTS,
   VAT_OFFSET_INPUT_ACCOUNTS,
+  VAT_OFFSET_KEY_PREFIX,
   VAT_OFFSET_OUTPUT_ACCOUNTS,
   isVatOffsetVoucher,
   parseVatOffsetKey,
@@ -63,6 +67,24 @@ export async function isVatReturnFiled(ctx: Ctx, legalEntityId: string, period: 
   return row?.status === 'filed' && (row.source === 'entered' || row.source === 'computed');
 }
 
+// Non-reversed offset entries of one entity dated after `through`, whatever their period: an offset of a later period that stands.
+async function laterVatOffsetEntry(ctx: Ctx, legalEntityId: string, through: string): Promise<StandingVatOffsetEntry | null> {
+  const row = await ctx.trx
+    .selectFrom('ludy_finance.journal_entry as e')
+    .select(['e.id', 'e.entry_date'])
+    .where('e.org_id', '=', ctx.orgId)
+    .where('e.legal_entity_id', '=', legalEntityId)
+    .where('e.source_type', '=', JOURNAL_VOUCHER_SOURCE)
+    .where('e.reverses_entry_id', 'is', null)
+    .where('e.entry_date', '>', through)
+    .where(sql<boolean>`pg_catalog.strpos(e.description, ${VAT_OFFSET_KEY_PREFIX}) > 0`)
+    .where(sql<boolean>`NOT EXISTS (SELECT 1 FROM ludy_finance.journal_entry r WHERE r.org_id = e.org_id AND r.reverses_entry_id = e.id)`)
+    .orderBy('e.entry_date')
+    .orderBy('e.id')
+    .executeTakeFirst();
+  return row ? { entryId: row.id, entryDate: String(row.entry_date).slice(0, 10) } : null;
+}
+
 // Non-reversed offset entries of one entity and period: original voucher entries carrying the key and touching both an output and an input VAT account.
 export async function standingVatOffsetEntries(ctx: Ctx, legalEntityId: string, period: string): Promise<StandingVatOffsetEntry[]> {
   const touches = (alias: string, accounts: readonly string[]) =>
@@ -99,8 +121,9 @@ export async function pendingVatOffsetProposal(ctx: Ctx, legalEntityId: string, 
   return (await query.executeTakeFirst())?.id ?? null;
 }
 
-async function lockVatOffset(ctx: Ctx, legalEntityId: string, period: string): Promise<void> {
-  await sql`SELECT pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtextextended(${`vat_offset:${ctx.orgId}:${legalEntityId}:${period}`}, 0))`.execute(ctx.trx);
+// One lock per entity, not per period: the check against a later period's offset reads every offset of the entity.
+async function lockVatOffset(ctx: Ctx, legalEntityId: string): Promise<void> {
+  await sql`SELECT pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtextextended(${`vat_offset:${ctx.orgId}:${legalEntityId}`}, 0))`.execute(ctx.trx);
 }
 
 async function assertNoStandingVatOffset(ctx: Ctx, legalEntityId: string, period: string): Promise<void> {
@@ -118,7 +141,7 @@ async function assertNoStandingVatOffset(ctx: Ctx, legalEntityId: string, period
 export async function refuseSecondVatOffset(ctx: Ctx, legalEntityId: string, description: string, ownProposalId?: string): Promise<void> {
   const period = parseVatOffsetKey(description);
   if (period === null) return;
-  await lockVatOffset(ctx, legalEntityId, period);
+  await lockVatOffset(ctx, legalEntityId);
   await assertNoStandingVatOffset(ctx, legalEntityId, period);
   if (await pendingVatOffsetProposal(ctx, legalEntityId, period, ownProposalId)) {
     throw new DomainError(
@@ -134,6 +157,15 @@ async function vatOffsetExpected(ctx: Ctx, legalEntityId: string, period: string
   const today = await databaseToday(ctx.trx);
   if (bounds.to >= today) {
     throw new DomainError('VAT_OFFSET_PERIOD_OPEN', 422, `Kỳ ${period} chưa kết thúc nên chưa bù trừ thuế GTGT được`);
+  }
+  const later = await laterVatOffsetEntry(ctx, legalEntityId, bounds.to);
+  if (later) {
+    throw new DomainError(
+      'VAT_OFFSET_LATER_EXISTS',
+      409,
+      `Đã có bút toán bù trừ thuế GTGT của kỳ sau, ngày ${later.entryDate}, chưa đảo; hãy đảo bút toán đó trước khi bù trừ kỳ ${period}`,
+      { entryId: later.entryId },
+    );
   }
   if (!(await isVatReturnFiled(ctx, legalEntityId, period))) {
     throw new DomainError('VAT_OFFSET_NOT_FILED', 409, `Tờ khai thuế GTGT kỳ ${period} chưa đánh dấu đã nộp; hãy đánh dấu đã nộp rồi mới bù trừ`);
@@ -163,7 +195,7 @@ export async function checkVatOffsetVoucher(ctx: QueryContext, payload: JournalV
   if (period === null) return;
   const stale = () => new DomainError('VAT_OFFSET_STALE', 409, `Số dư 133 và 3331 cuối kỳ ${period} đã thay đổi từ khi lập đề xuất; hãy từ chối đề xuất này và lập lại`);
   if (!payload.legalEntityId) throw stale();
-  await lockVatOffset(ctx, payload.legalEntityId, period);
+  await lockVatOffset(ctx, payload.legalEntityId);
   await assertNoStandingVatOffset(ctx, payload.legalEntityId, period);
   const expected = await vatOffsetExpected(ctx, payload.legalEntityId, period);
   if (!isVatOffsetVoucher(payload, expected)) throw stale();

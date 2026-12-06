@@ -33,7 +33,7 @@ suite('period-end VAT offset (#6766)', () => {
   let member = '';
   let otherOwner = '';
   let entityA = '';
-  const entities: Record<'zero' | 'inputOnly' | 'stale' | 'handMade' | 'quarter' | 'withdrawn', string> = { zero: '', inputOnly: '', stale: '', handMade: '', quarter: '', withdrawn: '' };
+  const entities: Record<'zero' | 'inputOnly' | 'stale' | 'handMade' | 'quarter' | 'withdrawn' | 'order', string> = { zero: '', inputOnly: '', stale: '', handMade: '', quarter: '', withdrawn: '', order: '' };
   const asUser = (userId: string) => ({ type: 'user' as const, userId, aal: 'aal1' as const });
   const asMfa = (userId: string) => ({ type: 'user' as const, userId, aal: 'aal2' as const, sessionId: randomUUID(), mfaAt: Math.floor(Date.now() / 1000) });
 
@@ -158,6 +158,7 @@ suite('period-end VAT offset (#6766)', () => {
     entities.handMade = await makeBranch('Chi nhánh phiếu tay');
     entities.quarter = await makeBranch('Chi nhánh khai theo quý');
     entities.withdrawn = await makeBranch('Chi nhánh rút đánh dấu');
+    entities.order = await makeBranch('Chi nhánh bù trừ sai thứ tự');
   }, 120_000);
 
   afterAll(async () => {
@@ -262,6 +263,33 @@ suite('period-end VAT offset (#6766)', () => {
       { actor: asUser(member), orgId, idempotencyKey: randomUUID() },
     );
     await expect(approve(typed.proposalId)).rejects.toMatchObject({ code: 'VAT_OFFSET_STALE' });
+  });
+
+  it('refuses to offset an earlier period while the offset of a later one stands, because balances are cumulative', async () => {
+    // At the end of August 133 holds 100000 against 50000 of 3331; by the end of September 3331 holds 130000.
+    await vatEntry(entities.order, '2025-08-05', '1331', 'debit', 100000);
+    await vatEntry(entities.order, '2025-08-10', '3331', 'credit', 50000);
+    await vatEntry(entities.order, '2025-09-10', '3331', 'credit', 80000);
+    await markFiled(entities.order, '2025-08');
+    await markFiled(entities.order, '2025-09');
+    const september = await askOffset(entities.order, '2025-09');
+    expect((await detail(september.proposalId)).journalVoucher.total).toBe('100000');
+    const posted = await approve(september.proposalId);
+    expect(await netDebit(entities.order, '1331')).toBe(0);
+    // Offsetting August now would take 1331 to -50000: refused until September's offset is reversed.
+    await expect(askOffset(entities.order, '2025-08')).rejects.toMatchObject({ code: 'VAT_OFFSET_LATER_EXISTS' });
+    const revReq = await rt.execute<{ proposalId: string }>(
+      'kernel.proposal.request',
+      { command: REVERSE, input: { entryId: posted.journalEntryId, reason: 'Đảo bút toán bù trừ tháng 9', entryDate: '2025-09-30' } },
+      { actor: asUser(member), orgId, idempotencyKey: randomUUID() },
+    );
+    await approve(revReq.proposalId);
+    // In order: August first (50000), then September takes what is left: 50000 of 133 against 80000 of 3331.
+    const august = await askOffset(entities.order, '2025-08');
+    expect((await detail(august.proposalId)).journalVoucher.total).toBe('50000');
+    await approve(august.proposalId);
+    const again = await askOffset(entities.order, '2025-09');
+    expect((await detail(again.proposalId)).journalVoucher.total).toBe('50000');
   });
 
   it('offsets a filed quarter at the quarter end, and another org cannot ask', async () => {
