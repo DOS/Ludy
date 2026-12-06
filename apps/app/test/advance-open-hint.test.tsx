@@ -72,24 +72,22 @@ describe('staff advance detection helpers (#6926)', () => {
     expect(isAdvanceAccount('14')).toBe(false);
   });
 
-  it('folds duplicate party IDs to the kept party ID and guards against cycles', () => {
+  it('folds duplicate party IDs via Party.duplicates or duplicateOf to the kept party ID and guards against cycles', () => {
     const parties = [
-      { id: 'p-kept', duplicateOf: null },
-      { id: 'p-dup', duplicateOf: 'p-kept' },
+      { id: 'p-kept', duplicates: [{ id: 'p-dup' }] },
+      { id: 'p-legacy-dup', duplicateOf: 'p-kept' },
       { id: 'p-a', duplicateOf: 'p-b' },
       { id: 'p-b', duplicateOf: 'p-a' },
     ];
     expect(resolveKeptPartyId('p-dup', parties)).toBe('p-kept');
+    expect(resolveKeptPartyId('p-legacy-dup', parties)).toBe('p-kept');
     expect(resolveKeptPartyId('p-kept', parties)).toBe('p-kept');
     expect(resolveKeptPartyId('p-unknown', parties)).toBe('p-unknown');
     expect(resolveKeptPartyId('p-a', parties)).toBe('p-b');
   });
 
   it('detects 141* advance party only on outflow vouchers with a named party', () => {
-    const parties = [
-      { id: 'p-1', duplicateOf: null },
-      { id: 'p-1-dup', duplicateOf: 'p-1' },
-    ];
+    const parties = [{ id: 'p-1', duplicates: [{ id: 'p-1-dup' }] }];
     // Cash payment and bank debit with 141 or 1411 trigger the check.
     expect(voucherAdvancePartyIds({ type: 'cash_payment', partyId: 'p-1', lines: [{ account: '141' }] }, parties)).toEqual(['p-1']);
     expect(voucherAdvancePartyIds({ type: 'bank_debit', partyId: 'p-1-dup', lines: [{ account: '642' }, { account: '1411' }] }, parties)).toEqual(['p-1']);
@@ -103,9 +101,8 @@ describe('staff advance detection helpers (#6926)', () => {
 
   it('detects and deduplicates 141* debit lines in a general journal voucher', () => {
     const parties = [
-      { id: 'p-1', duplicateOf: null },
-      { id: 'p-1-dup', duplicateOf: 'p-1' },
-      { id: 'p-2', duplicateOf: null },
+      { id: 'p-1', duplicates: [{ id: 'p-1-dup' }] },
+      { id: 'p-2', duplicates: [] },
     ];
     const lines = [
       { account: '141', partyId: 'p-1', debit: '500.000' },

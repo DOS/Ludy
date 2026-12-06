@@ -10,6 +10,7 @@ export const ADVANCE_ACCOUNT = '141';
 
 export interface PartyDuplicateRef {
   id: string;
+  duplicates?: ReadonlyArray<{ id: string }> | undefined;
   duplicateOf?: string | null | undefined;
 }
 
@@ -19,14 +20,22 @@ export function isAdvanceAccount(account: string): boolean {
 }
 
 // Follow duplicate-party folding (#887) to the kept party ID that finance.advance.list keys its open balances by.
+// `orpc.parties.list` returns kept parties with their folded `duplicates` list; `duplicateOf` is also honored if present.
 export function resolveKeptPartyId(partyId: string, parties?: ReadonlyArray<PartyDuplicateRef>): string {
   const trimmed = partyId.trim();
   if (!trimmed || !parties || parties.length === 0) return trimmed;
-  const byId = new Map(parties.map((p) => [p.id, p]));
+  const parentById = new Map<string, string>();
+  for (const p of parties) {
+    if (p.duplicateOf?.trim()) parentById.set(p.id, p.duplicateOf.trim());
+    for (const dup of p.duplicates ?? []) {
+      const dupId = dup.id.trim();
+      if (dupId && dupId !== p.id) parentById.set(dupId, p.id);
+    }
+  }
   let current = trimmed;
   const seen = new Set<string>([current]);
   while (true) {
-    const next = byId.get(current)?.duplicateOf?.trim();
+    const next = parentById.get(current);
     if (!next || seen.has(next)) return current;
     seen.add(next);
     current = next;
