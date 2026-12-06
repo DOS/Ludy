@@ -86,7 +86,7 @@ import { signEnvelopePollMs, useSignAppEnabled } from '../components/quote-sign-
 import { StepUpPrompt } from '../components/two-factor.tsx';
 import { DataTable, Empty, ErrorText, fieldControl, FieldError, focusFirstInvalid, LoadError, PageHeader, TableSkeleton, useFieldErrors } from '../components/ui.tsx';
 import { useFormat } from '../i18n/provider.tsx';
-import { client, errorMessage, getCurrentOrg, isStepUpRequired, orpc, queryClient } from '../lib/api.ts';
+import { client, errorMessage, isStepUpRequired, orpc, queryClient } from '../lib/api.ts';
 import { useListPeekNav } from '../lib/list-peek-nav.ts';
 
 const refresh = () => queryClient.invalidateQueries({ queryKey: orpc.hr.key() });
@@ -3000,7 +3000,6 @@ export function HrEmployeesPage() {
       {manager && (
         <HrActionFeedPanel
           entities={entities}
-          orgSlug={typeof getCurrentOrg === 'function' ? (getCurrentOrg() ?? undefined) : undefined}
           onFocusSelect={(focus) => setFocusFilter(focus)}
         />
       )}

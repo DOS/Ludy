@@ -351,6 +351,7 @@ suite('HR Weekly Unified Action Feed (#6971, Stage 14A)', () => {
     await o.exec(o.owner, 'hr.payroll.employee.end', {
       employeeId: offboardingEmp.employeeId,
       endedOn: '2026-11-15',
+      assetOverrideNote: 'Giữ laptop chờ bàn giao',
     });
 
     // 7. Pending approvals: 1 pending_l1 in Engineering + 1 pending_l1 in Sales

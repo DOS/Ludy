@@ -20,7 +20,8 @@ import { Label } from '@ludy/ui/components/label';
 import { NativeSelect, NativeSelectOption } from '@ludy/ui/components/native-select';
 import { cn } from '@ludy/ui/lib/utils';
 import { useFormat } from '../i18n/provider.tsx';
-import { errorMessage, getCurrentOrg, orpc } from '../lib/api.ts';
+import { errorMessage, orpc } from '../lib/api.ts';
+import { getCurrentOrg } from '../lib/http-fetch.ts';
 import { todayPath } from '../lib/today.ts';
 import { Empty, ErrorText, RowsSkeleton } from './ui.tsx';
 
@@ -70,9 +71,9 @@ function formatDaysHint(
   t: ReturnType<typeof useTranslations<'hrEmployees.actionFeed'>>,
 ): string | null {
   if (daysRemaining === null) return null;
-  if (daysRemaining < 0) return t('overdueDaysLabel', { days: String(Math.abs(daysRemaining)) });
+  if (daysRemaining < 0) return t('overdueDaysLabel', { days: Math.abs(daysRemaining) });
   if (daysRemaining === 0) return t('dueTodayLabel');
-  return t('daysRemainingLabel', { days: String(daysRemaining) });
+  return t('daysRemainingLabel', { days: daysRemaining });
 }
 
 export function HrActionFeedPanel({
@@ -84,15 +85,18 @@ export function HrActionFeedPanel({
 }: {
   entities?: readonly LegalEntity[];
   initialData?: HrActionFeedResult;
-  orgSlug?: string;
+  orgSlug?: string | undefined;
   initialBucket?: HrActionFeedFilterBucket;
   onFocusSelect?: (focus: 'probation' | 'expiring') => void;
 }) {
   const t = useTranslations('hrEmployees.actionFeed');
   const f = useFormat();
   const router = useRouter({ warn: false }) as { history?: { push: (path: string) => void } } | undefined;
-  const activeSlug =
-    orgSlug || (typeof getCurrentOrg === 'function' ? getCurrentOrg() : null) || '';
+  const pathOrgSlug =
+    typeof globalThis.location?.pathname === 'string'
+      ? (globalThis.location.pathname.match(/^\/o\/([^/]+)/)?.[1] ?? '')
+      : '';
+  const activeSlug = orgSlug || getCurrentOrg() || pathOrgSlug;
 
   const [legalEntityId, setLegalEntityId] = useState('');
   const [bucketFilter, setBucketFilter] = useState<HrActionFeedFilterBucket>(initialBucket);
@@ -122,11 +126,47 @@ export function HrActionFeedPanel({
     : [];
 
   const renderBriefBullet = (bullet: HrActionFeedBriefBullet): string => {
-    const formattedParams: Record<string, string | number> = { ...bullet.params };
-    if (typeof formattedParams.date === 'string') {
-      formattedParams.date = f.date(formattedParams.date);
+    const count = Number(bullet.params.count ?? 0);
+    const date = typeof bullet.params.date === 'string' ? f.date(bullet.params.date) : '';
+    const period = typeof bullet.params.period === 'string' ? bullet.params.period : '';
+    switch (bullet.key) {
+      case 'probationOverdue':
+        return t('brief.probationOverdue', { count, date });
+      case 'probationUpcoming':
+        return t('brief.probationUpcoming', { count, date });
+      case 'contractRenewalOverdue':
+        return t('brief.contractRenewalOverdue', { count, date });
+      case 'contractRenewalUpcoming':
+        return t('brief.contractRenewalUpcoming', { count, date });
+      case 'certificatesOverdue':
+        return t('brief.certificatesOverdue', { count, date });
+      case 'certificatesUpcoming':
+        return t('brief.certificatesUpcoming', { count, date });
+      case 'workPermitsOverdue':
+        return t('brief.workPermitsOverdue', { count, date });
+      case 'workPermitsUpcoming':
+        return t('brief.workPermitsUpcoming', { count, date });
+      case 'leaveCarryoverOverdue':
+        return t('brief.leaveCarryoverOverdue', { count, date });
+      case 'leaveCarryoverUpcoming':
+        return t('brief.leaveCarryoverUpcoming', { count, date });
+      case 'pendingApprovals':
+        return t('brief.pendingApprovals', { count });
+      case 'pendingApprovalsL1':
+        return t('brief.pendingApprovalsL1', { count });
+      case 'draftPayrollRuns':
+        return t('brief.draftPayrollRuns', { count });
+      case 'openAppraisalCycles':
+        return t('brief.openAppraisalCycles', { count, date });
+      case 'missingOnboardingDocs':
+        return t('brief.missingOnboardingDocs', { count });
+      case 'unreturnedOffboardingAssets':
+        return t('brief.unreturnedOffboardingAssets', { count, date });
+      case 'pendingPitForms':
+        return t('brief.pendingPitForms', { count, date });
+      case 'pli01Window':
+        return t('brief.pli01Window', { period, date });
     }
-    return t(`brief.${bullet.key}`, formattedParams);
   };
 
   const handleLinkClick =
