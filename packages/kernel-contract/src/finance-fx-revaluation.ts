@@ -51,6 +51,8 @@ export const zFxRevaluationRow = z.object({
   side: z.enum(['asset', 'liability']),
   account: z.string(),
   documentId: zId.nullable(),
+  // The party of an invoice row, for the 131 or 331 line of an entry posted from the worksheet (#6934); null for a typed row.
+  partyId: zId.nullable(),
   label: z.string(),
   currency: z.string(),
   foreignBalance: zMoney,
@@ -97,3 +99,17 @@ export const zFxRevaluation = z.object({
   provisional: z.literal(true),
 });
 export type FxRevaluation = z.infer<typeof zFxRevaluation>;
+
+// The key of the entry made from the worksheet (#6934): a tag in the voucher's description, as the CIT entry's and the VAT offset's are. The server refuses a second entry, or a second proposal, for the same legal entity and
+// reporting date while one stands or waits (finance.journal_voucher.prepare and the approval), and the card reads it to show the entry instead of the button. The date is the reporting date, not the voucher's date.
+export const fxRevalKey = (asOf: string): string => `[fx-reval:${asOf}]`;
+
+const FX_REVAL_KEY = /\[fx-reval:(\d{4}-\d{2}-\d{2})\]/;
+
+// The reporting date a description's key names, or null for a description with none (or a date that is not one).
+export function parseFxRevalKey(description: string): string | null {
+  const date = FX_REVAL_KEY.exec(description)?.[1];
+  if (!date) return null;
+  const parsed = new Date(`${date}T00:00:00Z`);
+  return Number.isNaN(parsed.getTime()) || parsed.toISOString().slice(0, 10) !== date ? null : date;
+}

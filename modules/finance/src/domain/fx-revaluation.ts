@@ -44,6 +44,7 @@ export interface InvoiceItem {
   documentId: string;
   series: string;
   number: string;
+  partyId: string;
   partyName: string;
   currency: string;
   remainingForeign: string;
@@ -83,6 +84,7 @@ export function buildFxRevaluation(input: FxInputs): FxRevaluation {
         side,
         account: i.direction === 'sale' ? '131' : '331',
         documentId: i.documentId,
+        partyId: i.partyId,
         label: `${i.partyName} · ${i.series} ${i.number}`.trim(),
         currency: i.currency,
         foreignBalance: i.remainingForeign,
@@ -99,6 +101,7 @@ export function buildFxRevaluation(input: FxInputs): FxRevaluation {
         side,
         account: t.account,
         documentId: null,
+        partyId: null,
         label: t.label ?? '',
         currency: t.currency,
         foreignBalance: t.foreignBalance,
