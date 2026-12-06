@@ -1,7 +1,7 @@
 -- SPDX-License-Identifier: AGPL-3.0-only
 -- Include ludy_finance.household_qtt_expense_override in ludy_kernel.org_purge (#6782): per-line human confirm/override decisions on flagged QTT expenses go with the org.
 -- Restates ludy_kernel.org_purge verbatim from 20270505190100_ludy_kernel_org_purge_cit_year_input.sql with ludy_finance.household_qtt_expense_override added in v_kernel_first after
--- ludy_finance.cit_year_input (nothing else changes). The table is made by 20270505220000_ludy_finance_household_qtt_expense_override.sql.
+-- ludy_finance.cit_year_input (nothing else changes). The table is made by 20270505230000_ludy_finance_household_qtt_expense_override.sql.
 -- Idempotent; applied migrations stay untouched.
 SET LOCAL lock_timeout = '2s';
 
