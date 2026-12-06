@@ -1262,6 +1262,9 @@ export const KERNEL_ERROR_CODES = [
   'CIT_ENTRY_STANDS',
   'CIT_PROPOSAL_PENDING',
   'CIT_STALE',
+  // The correction of a prior year's CIT (#6774): it is dated after that year, and its tag belongs to the form.
+  'CIT_TRUE_UP_YEAR',
+  'CIT_PRIOR_TAG_RESERVED',
   // The year-end filing file (HTKK) exists only for TT133 books (#5187) ending on a calendar quarter (#1404).
   'STATEMENTS_HTKK_REGIME',
   'STATEMENTS_HTKK_FISCAL_YEAR',
@@ -1592,6 +1595,16 @@ export const KERNEL_ERROR_CODES = [
   'STOCK_SURPLUS_RESOLVED',
   'STOCK_SURPLUS_PENDING',
   'STOCK_SURPLUS_STALE',
+  // Opening stock on hand when the books begin (#6762).
+  'STOCK_OPENING_ALREADY_RECORDED',
+  'STOCK_OPENING_ITEM_HAS_MOVES',
+  'STOCK_OPENING_DUPLICATE_ITEM',
+  'STOCK_OPENING_ITEM_ENTITY',
+  'STOCK_OPENING_ITEM_INACTIVE',
+  'STOCK_OPENING_FUTURE',
+  'STOCK_OPENING_CLOSED',
+  'STOCK_OPENING_VALUE_ZERO',
+  'STOCK_MOVE_OPENING',
   // The books of the entity changed since a sale was proposed (#3712 slice 4).
   'BOOKS_REGIME_CHANGED',
   // A month of depreciation is not built across a change of the books' chart for an asset on an account the two circulars use differently (#1403).
@@ -1728,6 +1741,10 @@ export const KERNEL_ERROR_CODES = [
   'ASSET_END_BEFORE_POSTED',
   // The disposal voucher of an ended fixed asset (#6711).
   'ASSET_DEPRECIATION_OPEN',
+  'ASSET_BROUGHT_FORWARD',
+  'ASSET_NO_OPENING',
+  'ASSET_BROUGHT_FORWARD_MONTHS',
+  'ASSET_END_BEFORE_BOOKS',
   'ASSET_NOT_DISPOSABLE',
   'ASSET_BOOKS_CHANGED',
   'DEPRECIATION_EMPTY',

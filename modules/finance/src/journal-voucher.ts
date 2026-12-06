@@ -16,6 +16,7 @@ import {
   zJournalVoucherProposal,
   zCarryResultProposalRequest,
   zCitProposalRequest,
+  zCitTrueUpRequest,
   zJournalVoucherRequest,
   zSurplusResolutionRequest,
   type JournalVoucherProposal,
@@ -27,7 +28,7 @@ import { journalIsBalanced } from '@ludy/l10n-vn';
 import { refuseChangedBooks, refuseChangedBooksFirst, stampBooks } from './books-stamp.ts';
 import { assertUsableAccounts } from './accounts.ts';
 import { lockBooks } from './books.ts';
-import { checkCitVoucher, citVoucherRequest, refuseSecondCitEntry } from './cit-proposal.ts';
+import { checkCitPriorVoucher, checkCitVoucher, citTrueUpVoucherRequest, citVoucherRequest, refuseSecondCitEntry } from './cit-proposal.ts';
 import { carryResultVoucherRequest, checkCarryResultVoucher, lockCarryResultTaxProfile, refuseSecondCarryResult } from './carry-result.ts';
 import {
   JOURNAL_VOUCHER_LABEL,
@@ -83,8 +84,8 @@ export async function checkJournalVoucherLines(
 export const prepareJournalVoucher = defineCommand({
   name: 'finance.journal_voucher.prepare',
   // A voucher as entered, or the resolution of the surplus of a count (#3712 slice 2a): that one names a count and an account, and the lines come from the books (stock-surplus.ts); or the year-end CIT entry (#6710 slice 2):
-  // that one names a year, and the lines and the amount come from the books (cit-proposal.ts); or carrying last year's retained earnings from 4212 to 4211 (#6765): that one names the closed year (carry-result.ts).
-  input: z.union([zJournalVoucherRequest, zSurplusResolutionRequest, zCitProposalRequest, zCarryResultProposalRequest]),
+  // that one names a year, and the lines and the amount come from the books (cit-proposal.ts); or a prior-year CIT true-up (#6774); or carrying last year's retained earnings from 4212 to 4211 (#6765): that one names the closed year (carry-result.ts).
+  input: z.union([zJournalVoucherRequest, zSurplusResolutionRequest, zCitProposalRequest, zCitTrueUpRequest, zCarryResultProposalRequest]),
   risk: 'R1',
   sideEffect: 'internal',
   access: REQUESTERS,
@@ -97,6 +98,8 @@ export const prepareJournalVoucher = defineCommand({
       surplusCountId = asked.surplusCountId;
     } else if ('cit' in raw) {
       input = await citVoucherRequest(ctx, raw);
+    } else if ('citTrueUp' in raw) {
+      input = await citTrueUpVoucherRequest(ctx, raw);
     } else if ('carryResult' in raw) {
       input = await carryResultVoucherRequest(ctx, raw);
     } else {
@@ -149,6 +152,8 @@ export const prepareJournalVoucher = defineCommand({
       });
     }
     const payload = parsed.data;
+    // The prior-year true-up tag is the form's alone: a voucher typed with it is refused now and again at the approval.
+    await checkCitPriorVoucher(ctx, payload);
     return { kind: JOURNAL_VOUCHER_KIND, command: JOURNAL_VOUCHER_COMMAND, title: journalVoucherTitle(payload), payload: await stampBooks(ctx, payload) };
   },
 });
@@ -251,6 +256,7 @@ export const recordJournalVoucher = defineCommand({
     // The same for the year-end CIT entry, which must also be exactly what the books say now (cit-proposal.ts): a stale amount or a hand-made voucher with the key is refused.
     if (payload.legalEntityId) await refuseSecondCitEntry(ctx, payload.legalEntityId, payload.description, ctx.proposalId);
     await checkCitVoucher(ctx, payload);
+    await checkCitPriorVoucher(ctx, payload);
     // The same for carrying 4212 to 4211 (#6765): one standing per entity and year, and must match the closing 4212 balance now.
     if (payload.legalEntityId) await refuseSecondCarryResult(ctx, payload.legalEntityId, payload.description, ctx.proposalId);
     await checkCarryResultVoucher(ctx, payload);

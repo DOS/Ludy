@@ -46,7 +46,7 @@ export const zSurplusResolutionRequest = z.strictObject({
 export type SurplusResolutionRequest = z.infer<typeof zSurplusResolutionRequest>;
 
 // The year-end CIT entry (#6710, slice 2): asked for through the same proposal command (finance.journal_voucher.record) with this input instead of lines. The server builds the voucher from the books: Dr the CIT expense
-// account of the year's books (821 under Circular 133, 8211 under Circular 99) / Cr 3334, dated 31 December, for the year's estimated CIT (finance.cit.estimate, the fourth quarter) less what 3334 already holds as credits
+// account of the year's books (821 under Circular 133, 82111 under Circular 99) / Cr 3334, dated 31 December, for the year's estimated CIT (finance.cit.estimate, the fourth quarter) less what 3334 already holds as credits
 // dated in the year. The amount is never sent. Nothing is proposed when that is 0 or less; a year not ended, a locked period, a year already closed to 911 and a second entry for the entity and year are refused.
 export const zCitProposalRequest = z.strictObject({
   cit: z.strictObject({ year: z.number().int().min(CIT_RATE_FIRST_YEAR).max(2100), legalEntityId: zId.optional() }),
@@ -60,6 +60,20 @@ export const zCarryResultProposalRequest = z.strictObject({
   carryResult: z.strictObject({ year: z.number().int().min(2000).max(2100), legalEntityId: zId.optional() }),
 });
 export type CarryResultProposalRequest = z.infer<typeof zCarryResultProposalRequest>;
+
+// A correction of the CIT of a PRIOR year (#6774), asked for through the same proposal command with this input instead of lines: the tax found when the year's return is filed, above what was accrued. The server builds
+// the voucher, Dr the CIT expense account of the books on its date / Cr 3334, for the amount (a whole amount above 0, in dong), described with the tag `[cit-prior:<year>]` that makes the year's estimate leave it out of what
+// the current year has accrued. The tag is reserved for this request: a voucher typed by hand with it is refused. The date is today unless given; it must fall in a year after `year`. A refund is an ordinary voucher.
+export const CIT_TRUE_UP_FIRST_YEAR = 2020;
+export const zCitTrueUpRequest = z.strictObject({
+  citTrueUp: z.strictObject({
+    year: z.number().int().min(CIT_TRUE_UP_FIRST_YEAR).max(2100),
+    amount: z.string().regex(/^[1-9]\d{0,14}$/, 'whole amount in dong above 0'),
+    date: zLocalDate.optional(),
+    legalEntityId: zId.optional(),
+  }),
+});
+export type CitTrueUpRequest = z.infer<typeof zCitTrueUpRequest>;
 
 // NVK00001 and the like.
 export function journalVoucherCode(number: number): string {

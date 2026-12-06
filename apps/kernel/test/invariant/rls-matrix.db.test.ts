@@ -153,6 +153,8 @@ const PENDING_TABLES = new Set<string>([
   'ludy_email.template_version',
   // #542 (Email E5, step 1): subscription topics.
   'ludy_email.topic',
+  // #6774 (step 1 of 2): the CIT inputs of an entity and tax year. Lands before its table.
+  'ludy_finance.cit_year_input',
   // Stage 13 HR (#6740, #6741, #6742, Step 0): monthly BHXH C12 reconcile, annual PIT finalization checklist & 08/UQ-QTT-TNCN, and 3-step SME performance appraisal cycles/participants (org_id, le_scope, apply_tenant_rls, mcp_sealed_closed, member_vy_sealed_closed).
   'ludy_hr.bhxh_c12_reconcile',
   'ludy_hr.pit_finalization_item',
@@ -163,6 +165,8 @@ const PENDING_TABLES = new Set<string>([
   'ludy_kernel.contact_point',
   // #5073 / #5080 (ADR-0049 #5108): short-lived 36h prep lines for opted-in members, strict user + member_briefing RLS.
   'ludy_meetings.morning_brief_lines',
+  // #6748 / #6749 Step 0 / #6752 (Wave 14A Slice 3, ADR-0067): per-member private to-do ICS feed (token_sha256 only, owner-only RLS). Lands before its migration.
+  'ludy_notes.todo_feed',
   // #6617 / #6618 Step 0 (Projects Pro Wave 13, ADR-0066): Slice 1 (#6619) landed project_goal and project_goal_link;
   // Slice 2 (#6620) landed project_custom_field and project_task_field_value;
   // Slice 3 (#6621) graduated project_automation_proposal, project_automation_rule, and project_automation_run.
@@ -348,6 +352,7 @@ const MEMBER_VY_READS = new Map<string, (member: string) => string>([
   ['ludy_notes.note_version', () => 'false'], // Not in member_vy_table; reads through parent note with ctx_agent_id() IS NULL.
   ['ludy_notes.notebook', () => 'false'], // Not in member_vy_table; keyed to ctx_user_id() per ADR-0037.
   ['ludy_notes.todo', () => 'false'], // A to-do is its owner's alone.
+  ['ludy_notes.todo_feed', () => 'false'], // Per-member to-do ICS feed (#6748 / #6752, ADR-0067); owner-only in user context, agent contexts read none.
   ['ludy_notes.todo_list', () => 'false'], // A personal to-do list is its owner's alone (ADR-0037).
   ['ludy_projects.member_capacity', () => 'false'], // Per-member weekly capacity overrides (#5460 / #5461, ADR-0061); read in user and system (export) contexts only, agent contexts read none.
   ['ludy_projects.portal_feedback', () => 'false'], // Projects Client Portals (#5892 / #5894, ADR-0062); read in user and system contexts only, agent contexts read none.
@@ -582,6 +587,8 @@ const AUTHOR_ONLY = new Map<string, string>([
   ['ludy_notes.notebook', "t.visibility OPERATOR(pg_catalog.=) 'org'::text"],
   // A to-do is its owner's alone, the system context's included.
   ['ludy_notes.todo', 'false'],
+  // A member's personal to-do ICS feed (#6748 / #6752, ADR-0067): owner-only, the system context's included.
+  ['ludy_notes.todo_feed', 'false'],
   // A personal to-do list is its owner's alone, the system context's included (ADR-0037).
   ['ludy_notes.todo_list', 'false'],
   // A member's saved signature and initials (#3817): read and written by that member alone in a user context; the system context sees and changes none of it.
@@ -936,6 +943,8 @@ let taxObligationYear = 2000;
 let taxLookupCodeSeq = 1;
 // A legal entity's books take a regime from the first day of a fiscal year (#1403): each row its own year.
 let legalEntityBooksYear = 2000;
+// The CIT inputs of an entity are unique per tax year (#6774): each factory row takes the next year from 2000.
+let citYearInputYear = 2000;
 // Active bookings of one member never overlap (#1313): each calendar event row its own hour.
 let calendarHour = 0;
 // A bank account number is unique per org (#2183): every factory row takes the next one.
@@ -2529,6 +2538,14 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
         row: { org_id: o.id, id: randomUUID(), settlement_id: settlement, order_id: order, line_key: 'RLS-matrix', sales: '100000', commission: '5000', net: '95000' },
       };
     },
+  },
+  // #6774 (step 1 of 2): what a person tells Ludy about one entity and tax year for the CIT estimate: the founding date (only in the year it was founded), the revenue on the filed return, the revenue expected in a first period and
+  // whether the company is related to one that does not qualify for the small-business rates. One row per (org, entity, tax_year), so each factory row takes a year of its own. Tenant roles read, insert and update the editable
+  // columns (a column grant: never org_id, id, the entity or the year); nothing deletes a row. The owner's and an admin's write is the command's own access (finance.cit.year_input.set), as for the other finance settings. The
+  // entity is the org's default, by its trigger (b_legal_entity); the columns with a default or that may be empty are left out. Its factory lands before its table.
+  'ludy_finance.cit_year_input': {
+    update: { set: 'related_company = related_company' },
+    make: (o) => ({ row: { org_id: o.id, id: randomUUID(), tax_year: citYearInputYear++ } }),
   },
   // #2488: the org's one row of payment reminder settings: the days after an invoice date a sale falls due, and the switch of the weekly "Hôm nay cần bạn"
   // item. Org-wide, so no entity. Tenant roles update the two values and who set them (a column grant), so the update probes assign a value to itself.
@@ -5671,6 +5688,11 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
   // Private by nature: the system context reads none.
   'ludy_notes.todo': {
     make: (o) => ({ row: { org_id: o.id, id: randomUUID(), owner_user_id: o.owner, title: 'RLS matrix to-do', time_zone: 'Asia/Ho_Chi_Minh', sort_key: 'a0' } }),
+  },
+  // Wave 14A Slice 3 (#6748 / #6749 Step 0 / #6752, ADR-0067): a member's revocable personal to-do ICS feed (SHA-256 token hash only); tenant roles update only revoked_at.
+  'ludy_notes.todo_feed': {
+    update: { set: 'revoked_at = revoked_at' },
+    make: (o) => ({ row: { org_id: o.id, id: randomUUID(), owner_user_id: o.owner, token_sha256: hex64() } }),
   },
   // Private by nature: the system context reads none.
   'ludy_notes.todo_list': {
