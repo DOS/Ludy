@@ -104,7 +104,7 @@ async function unbookedBankLines(ctx: QueryContext, entity: string, b: MonthBoun
             )
             .select('v.id')
             .whereRef('v.org_id', '=', 'l.org_id')
-            .whereRef('v.bank_line_id', '=', 'l.id')
+            .where((eb) => eb.or([eb('v.bank_line_id', '=', eb.ref('l.id')), eb('v.counter_bank_line_id', '=', eb.ref('l.id'))]))
             .where(({ not, exists, selectFrom }) =>
               not(exists(selectFrom('ludy_finance.journal_entry as r').select('r.id').whereRef('r.org_id', '=', 'e.org_id').whereRef('r.reverses_entry_id', '=', 'e.id'))),
             ),
@@ -121,7 +121,9 @@ async function unbookedBankLines(ctx: QueryContext, entity: string, b: MonthBoun
             .where('p.command', 'in', BANK_LINE_PENDING_COMMANDS)
             .where('p.status', '=', 'pending')
             // Stored payloads keep the UUID case sent by the caller (zId is z.uuid()), so match case-insensitively.
-            .where(sql`pg_catalog.lower(p.payload->>'bankLineId')`, '=', sql`pg_catalog.lower(l.id::text)`),
+            .where(
+              sql<boolean>`(pg_catalog.lower(p.payload->>'bankLineId') = pg_catalog.lower(l.id::text) OR pg_catalog.lower(p.payload->>'counterBankLineId') = pg_catalog.lower(l.id::text))`,
+            ),
         ),
       ),
     )
