@@ -65,7 +65,7 @@ function subscribeDisplayPrefs(onStoreChange: () => void): () => void {
   window.addEventListener(DISPLAY_PREFS_EVENT, onStoreChange);
   window.addEventListener('storage', onStorage);
   return () => {
-    if (typeof window.removeEventListener !== 'function') return;
+    if (typeof window === 'undefined' || typeof window.removeEventListener !== 'function') return;
     window.removeEventListener(DISPLAY_PREFS_EVENT, onStoreChange);
     window.removeEventListener('storage', onStorage);
   };
@@ -276,7 +276,7 @@ export function useCollapsedBoardColumns(
       window.addEventListener(COLLAPSED_COLS_EVENT, onStoreChange);
       window.addEventListener('storage', onStorage);
       return () => {
-        if (typeof window.removeEventListener !== 'function') return;
+        if (typeof window === 'undefined' || typeof window.removeEventListener !== 'function') return;
         window.removeEventListener(COLLAPSED_COLS_EVENT, onStoreChange);
         window.removeEventListener('storage', onStorage);
       };

@@ -61,7 +61,6 @@ function sampleTask(overrides: Partial<ProjectTaskCard> = {}): ProjectTaskCard {
     description: null,
     status: 'todo',
     columnId: null,
-    sortKey: 'a0',
     assigneePositionId: SEAT.id,
     due: '2026-12-20T10:00:00.000Z',
     startOn: null,
@@ -86,7 +85,7 @@ function sampleTask(overrides: Partial<ProjectTaskCard> = {}): ProjectTaskCard {
     recurrence: null,
     customFields: [],
     createdAt: '2026-12-01T00:00:00.000Z',
-    updatedAt: '2026-12-01T00:00:00.000Z',
+    addedAt: '2026-12-01T00:00:00.000Z',
     ...overrides,
   };
 }
