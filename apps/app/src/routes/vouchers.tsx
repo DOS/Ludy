@@ -88,7 +88,17 @@ type FormField = 'date' | 'cashAccount' | 'description' | 'party' | `line:${stri
 // four-eyes, fresh MFA), which numbers it and posts its entry. From a bank statement line (#326, fromLine: what
 // finance.bank.line_voucher answered), the form is a báo Có or báo Nợ whose type, date, bank account and total follow the
 // line, with the suggested party chosen; the proposal names the line.
-export function VoucherFormPanel({ slug, onClose, fromLine }: { slug: string; onClose: () => void; fromLine?: BankLineVoucher }) {
+export function VoucherFormPanel({
+  slug,
+  onClose,
+  fromLine,
+  initialCounterBankLine,
+}: {
+  slug: string;
+  onClose: () => void;
+  fromLine?: BankLineVoucher | undefined;
+  initialCounterBankLine?: { id: string; bankAccount: string; date: string } | undefined;
+}) {
   const root = useTranslations();
   const t = useTranslations('vouchers');
   const f = useFormat();
@@ -103,6 +113,9 @@ export function VoucherFormPanel({ slug, onClose, fromLine }: { slug: string; on
   const [description, setDescription] = useState(prefill?.description ?? '');
   const [lines, setLines] = useState<Line[]>(() =>
     prefill ? [{ ...newLine(prefill.counterAccount), amount: prefill.amount }] : [newLine(defaultCounterAccount('cash_payment'))],
+  );
+  const [counterBankLine, setCounterBankLine] = useState<{ id: string; bankAccount: string; date: string } | null>(
+    () => initialCounterBankLine ?? null,
   );
   const [touched, setTouched] = useState(false);
   // One key per form: a retry of the same request returns the same proposal.
@@ -338,6 +351,7 @@ export function VoucherFormPanel({ slug, onClose, fromLine }: { slug: string; on
               };
             }),
             ...(fromLine ? { bankLineId: fromLine.line.id } : {}),
+            ...(fromLine && counterBankLine ? { counterBankLineId: counterBankLine.id } : {}),
             legalEntityId: entity.legalEntityId,
           },
         });
@@ -355,6 +369,81 @@ export function VoucherFormPanel({ slug, onClose, fromLine }: { slug: string; on
     >
       {fromLine && prefill && (
         <p className="text-sm text-foreground">{t('form.fromLine', { date: f.date(prefill.date), amount: f.money(fromLine.line.amount.replace(/^-/, '')) })}</p>
+      )}
+      {fromLine && counterBankLine && (
+        <div role="note" className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-border p-2.5 text-xs text-foreground" data-testid="voucher-counter-bank-line">
+          <span>
+            {t('form.counterBankLineNotice', {
+              account: counterBankLine.bankAccount,
+              date: f.date(counterBankLine.date),
+            })}
+          </span>
+          <Button
+            type="button"
+            variant="ghost"
+            size="sm"
+            className="pointer-coarse:min-h-11"
+            onClick={() => setCounterBankLine(null)}
+          >
+            {t('form.unlinkCounterBankLine')}
+          </Button>
+        </div>
+      )}
+      {fromLine && prefill && !counterBankLine && fromLine.internalTransfer && (fromLine.internalTransfer.pairs.length > 0 || fromLine.internalTransfer.cashTransfer) && (
+        <div role="note" className="space-y-1.5 rounded-md border border-border p-2.5 text-xs text-foreground" data-testid="voucher-internal-transfer-suggestions">
+          {fromLine.internalTransfer.pairs.map((pair) => (
+            <div key={pair.counterBankLineId} className="flex flex-wrap items-center justify-between gap-2">
+              <span>
+                {t('form.internalTransferPairHint', {
+                  account: pair.counterBankAccount,
+                  name: pair.counterBankAccountName,
+                  date: f.date(pair.counterDate),
+                })}
+              </span>
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                className="pointer-coarse:min-h-11"
+                onClick={() => {
+                  setPartyId('');
+                  setCounterBankLine({ id: pair.counterBankLineId, bankAccount: pair.counterBankAccount, date: pair.counterDate });
+                  setLines([{ ...newLine(pair.counterBankAccount), amount: pair.amount }]);
+                  if (!description.trim()) setDescription(t('form.internalTransferDefaultDescription'));
+                  fields.edit('party');
+                }}
+              >
+                {t('form.internalTransferUsePair')}
+              </Button>
+            </div>
+          ))}
+          {fromLine.internalTransfer.cashTransfer && (
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <span>
+                {t('form.cashTransferHint', {
+                  account: fromLine.internalTransfer.cashTransfer.counterAccount,
+                  name: fromLine.internalTransfer.cashTransfer.counterAccountName,
+                })}
+              </span>
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                className="pointer-coarse:min-h-11"
+                onClick={() => {
+                  const cash = fromLine.internalTransfer?.cashTransfer;
+                  if (!cash) return;
+                  setPartyId('');
+                  setCounterBankLine(null);
+                  setLines([{ ...newLine(cash.counterAccount), amount: cash.amount }]);
+                  fields.edit('party');
+                }}
+              >
+                {t('form.accountSuggestUse', { code: fromLine.internalTransfer.cashTransfer.counterAccount })}
+              </Button>
+            </div>
+          )}
+        </div>
       )}
       <div className="grid gap-4 sm:grid-cols-2">
         <div className="text-xs sm:col-span-2">
@@ -508,6 +597,9 @@ export function VoucherFormPanel({ slug, onClose, fromLine }: { slug: string; on
                     onChange={(e) => {
                       const nextAcc = e.target.value;
                       const clearFx = levelOneAccount(nextAcc) !== expectedFxRoot;
+                      if (counterBankLine && nextAcc !== counterBankLine.bankAccount) {
+                        setCounterBankLine(null);
+                      }
                       setLine(l.key, {
                         account: nextAcc,
                         ...(clearFx ? { fxDocumentId: '', fxForeignAmount: '', fxRateText: '' } : {}),
@@ -672,7 +764,10 @@ export function VoucherFormPanel({ slug, onClose, fromLine }: { slug: string; on
             type="button"
             variant="outline"
             disabled={lines.length >= VOUCHER_MAX_LINES}
-            onClick={() => setLines((current) => [...current, newLine(defaultCounterAccount(type))])}
+            onClick={() => {
+              setCounterBankLine(null);
+              setLines((current) => [...current, newLine(defaultCounterAccount(type))]);
+            }}
           >
             {t('form.addLine')}
           </Button>
