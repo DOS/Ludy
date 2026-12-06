@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // finance.month_close: the month-close checklist of the Kế toán screen, read only. For one legal entity and one calendar month it counts, by a read of the books each, what a
 // person still has to do before the month can be locked: pending proposals dated in the month, tax-portal invoices that match no voucher, bank statement lines not booked, marketplace
-// settlements and payouts not recorded, the stock close not run, the VAT return not marked as filed, the month's depreciation and prepaid-cost allocation not posted, the period lock not covering the month. Every read is scoped by org_id and by the
+// settlements and payouts not recorded, days on which cash on hand (111) ended below zero (#6769), the stock close not run, the VAT return not marked as filed, the month's depreciation and prepaid-cost allocation not posted, the period lock not covering the month. Every read is scoped by org_id and by the
 // entity (and the restrictive le_scope policy of each table applies on top), is a count and never a list, and reads no amount. The coworker's note over the open items is asked of the
 // model elsewhere (apps/kernel finance-month-close-ai.ts); nothing here writes or posts.
 import { sql } from 'kysely';
@@ -10,6 +10,8 @@ import type { MemberRole } from '@ludy/db';
 import { defineQuery, type QueryContext } from '@ludy/kernel-runtime';
 import { MARKETPLACE_PAYOUT_ADJUSTMENTS_MAX, MARKETPLACE_PAYOUT_COMMAND, MARKETPLACE_SETTLEMENT_COMMAND } from '@ludy/kernel-contract';
 import { BANK_LINE_PENDING_COMMANDS } from './bank-match.ts';
+import { dailyCashNets } from './cash-balance.ts';
+import { negativeCashDays } from './domain/cash-balance.ts';
 import { VOUCHER_SOURCE } from './domain/cash-voucher.ts';
 import { JOURNAL_VOUCHER_SOURCE } from './domain/journal-voucher.ts';
 import { declaringPeriods, vatPeriod } from './domain/vat-return.ts';
@@ -268,6 +270,8 @@ export async function financeMonthClose(ctx: QueryContext, input: FinanceMonthCl
     proposals: await pendingProposals(ctx, entity, b),
     invoices: await unmatchedInvoices(ctx, entity, b.month, kind),
     bank: await unbookedBankLines(ctx, entity, b),
+    // Only the days that have happened: a balance that is negative today is not also negative on the days still to come.
+    cash: negativeCashDays(await dailyCashNets(ctx, entity, { upTo: b.last < today ? b.last : today }), b.from, b.last < today ? b.last : today).length,
     marketplace: await openMarketplace(ctx, entity, b),
     stock: await stockCloseOpen(ctx, entity, b, today),
     vat: markPeriod === null ? null : { period: markPeriod, open: await vatMarkOpen(ctx, entity, markPeriod) },

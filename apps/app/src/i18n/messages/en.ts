@@ -1295,6 +1295,11 @@ export const en = {
           done: 'Every bank statement line of this month is booked',
           link: 'Open bank statements',
         },
+        cash: {
+          open: '{finance} sees cash on hand (111) below zero on {count, plural, one {# day} other {# days}} of this month, usually because a receipt is recorded after the payment it funded, or money from the owner is not recorded',
+          done: 'Cash on hand was not below zero on any day of this month',
+          link: 'Open Vouchers',
+        },
         marketplace: {
           open: '{count, plural, one {# marketplace settlement or payout is not recorded yet} other {# marketplace settlements or payouts are not recorded yet}}',
           done: 'Every marketplace settlement and payout of this month is recorded',
@@ -23150,6 +23155,9 @@ export const en = {
     anomaly_cash: {
       payrollLimit: 'Warning: {count} people have a net pay of 5,000,000 dong or more but the payment is in cash; a payment of 5 million in one go must be non-cash for the pay to be deductible. Pay by transfer or ask the accountant.',
       supplierLimit: 'Warning: a cash payment voucher for a supplier or expense of {threshold} or more risks losing input VAT deduction and deductible expense unless paid non-cash; pay by bank transfer or ask the accountant.',
+    },
+    cash_balance: {
+      negative: 'Warning: this payment takes cash account {account} below zero, to {amount}, from {date}; usually a receipt is recorded after the payment it funded, or money from the owner is not recorded. Check it before approving.',
     },
     anomaly_payroll: { activePayment: 'Warning: this voucher debits payroll payable account {accounts} while this legal entity has a pending or recorded pay-run payment voucher; check that it does not pay the same payroll obligation twice.' },
     anomaly_amount: {
