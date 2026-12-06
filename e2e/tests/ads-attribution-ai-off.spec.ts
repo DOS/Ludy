@@ -42,7 +42,9 @@ async function problemsOf(page: Page, label: string): Promise<string[]> {
   return problems;
 }
 
-test('with the AI off the Campaigns screen names no coworker, keeps the suggested posts under a plain heading, and passes axe in both themes at 375px and desktop width', async ({ page }) => {
+test('with the AI off the Campaigns screen names no coworker, keeps the suggested posts under a plain heading, and passes axe in both themes at 375px and desktop width', async ({ page, request }) => {
+  const config = (await (await request.get('/api/config')).json()) as { aiEnabled?: boolean };
+  test.skip(config.aiEnabled === true, 'this stack has an AI model configured; the AI-off screen is not testable on it');
   test.setTimeout(420_000);
   await signInNewUser(page, newEmail('ads-attribution'));
   const slug = await createOrg(page, 'Công ty Gắn tên');

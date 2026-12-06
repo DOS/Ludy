@@ -162,7 +162,7 @@ export function BoostSuggestions({ slug }: { slug: string }) {
           ))}
         </ul>
       )}
-      {picked !== null && options.data && <BoostPanel slug={slug} post={picked} options={options.data as AdsBoostOptions} canManage={canManage} suggestedBy onClose={() => setPicked(null)} />}
+      {picked !== null && options.data && <BoostPanel slug={slug} post={picked} options={options.data as AdsBoostOptions} canManage={canManage} suggestedBy={aiOn} onClose={() => setPicked(null)} />}
     </section>
   );
 }
