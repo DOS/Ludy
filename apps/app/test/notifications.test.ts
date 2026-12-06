@@ -6,6 +6,7 @@ import {
   EINVOICE_CONNECTION_REASONS,
   EMAIL_DOMAIN_FAILING_REASONS,
   GROUPABLE_KINDS,
+  bankNumberChange,
   connectionAttentionReason,
   einvoiceConnectionReason,
   emailDomainFailingReason,
@@ -20,6 +21,7 @@ import {
   misaConnectionReason,
   isKnownKind,
   kindKey,
+  memberNameOf,
   notificationApp,
   notificationAppsIn,
   notificationFeedStepFromKey,
@@ -39,7 +41,7 @@ import { vi } from '../src/i18n/messages/vi.ts';
 
 describe('notificationKinds', () => {
   it("lists the kernel's kinds, and finance's where finance runs", () => {
-    expect(notificationKinds(['finance'])).toEqual(['kernel.approval_waiting', 'kernel.file_unreadable', 'kernel.task_assigned', 'kernel.task_rerouted', 'kernel.original_flagged', 'kernel.ai_budget', 'kernel.conversation_new', 'finance.bank_attention', 'finance.portal_attention', 'finance.period_closing', 'finance.connection_attention']);
+    expect(notificationKinds(['finance'])).toEqual(['kernel.approval_waiting', 'kernel.file_unreadable', 'kernel.task_assigned', 'kernel.task_rerouted', 'kernel.original_flagged', 'kernel.ai_budget', 'kernel.conversation_new', 'finance.bank_attention', 'finance.portal_attention', 'finance.period_closing', 'finance.tax_deadline', 'finance.household_tax', 'finance.connection_attention']);
     expect(notificationKinds(['social'])).toEqual(['kernel.approval_waiting', 'kernel.file_unreadable', 'kernel.task_assigned', 'kernel.task_rerouted', 'kernel.original_flagged', 'kernel.ai_budget', 'kernel.conversation_new']);
     expect(notificationKinds(['notes'])).toEqual(['kernel.approval_waiting', 'kernel.file_unreadable', 'kernel.task_assigned', 'kernel.task_rerouted', 'kernel.original_flagged', 'kernel.ai_budget', 'kernel.conversation_new', 'notes.todo_due']);
     expect(notificationKinds(['projects'])).toEqual(['kernel.approval_waiting', 'kernel.file_unreadable', 'kernel.task_assigned', 'kernel.task_rerouted', 'kernel.original_flagged', 'kernel.ai_budget', 'kernel.conversation_new', 'projects.weekly_status']);
@@ -61,6 +63,9 @@ describe('notificationKinds', () => {
     expect(isKnownKind('sign.approval_approved')).toBe(true);
     expect(isKnownKind('sign.approval_changes_requested')).toBe(true);
     expect(isKnownKind('finance.period_closing')).toBe(true);
+    // A tax obligation coming due (#6768) is a kind of Finance too, and can be turned off like the other finance notices.
+    expect(isKnownKind('finance.tax_deadline')).toBe(true);
+    expect(isKnownKind('finance.household_tax')).toBe(true);
     // A bank feed connection that expired (#6549) is a kind of Finance: it can be turned off like the other finance notices.
     expect(isKnownKind('finance.connection_attention')).toBe(true);
     expect(isKnownKind('social.comment')).toBe(false);
@@ -69,6 +74,16 @@ describe('notificationKinds', () => {
     expect(isKnownKind('kernel.telegram_chat_displaced')).toBe(true);
     expect(notificationKinds(['finance', 'notes', 'ads', 'projects', 'meetings'])).not.toContain('kernel.mcp_engage_reads');
     expect(notificationKinds(['finance', 'notes', 'ads', 'projects', 'meetings'])).not.toContain('kernel.telegram_chat_displaced');
+    // A receiving account number recorded or changed (#6816) is a security notice to the owners: shown, named in both languages, and never muted.
+    expect(isKnownKind('finance.bank_number_changed')).toBe(true);
+    expect(notificationKinds(['finance', 'notes', 'ads', 'projects', 'meetings'])).not.toContain('finance.bank_number_changed');
+    expect(vi.notifications.kinds.finance_bank_number_changed).toBeTruthy();
+    expect(en.notifications.kinds.finance_bank_number_changed).toBeTruthy();
+    expect(vi.notifications.detail.titles.finance_bank_number_changed).toBeTruthy();
+    // The button of the detail pane is named after the target the notice opens.
+    expect(vi.notifications.detail.actions.bankNumbers).toBeTruthy();
+    expect(en.notifications.detail.actions.bankNumbers).toBeTruthy();
+    expect(en.notifications.detail.titles.finance_bank_number_changed).toBeTruthy();
   });
 });
 
@@ -100,6 +115,13 @@ describe('notificationTarget', () => {
     expect(notificationTarget({ kind: 'finance.portal_attention', subjectId: id, detail: { direction: 'sale', period: '2026-09' }, legalEntityId: entityB })).toEqual({ to: 'portal', sale: true, legalEntityId: entityB });
     expect(notificationTarget({ kind: 'finance.portal_attention', subjectId: id, detail: { legalEntityId: entityB } })).toEqual({ to: 'portal', legalEntityId: entityB });
     expect(notificationTarget({ kind: 'finance.period_closing', subjectId: null, detail: {} })).toEqual({ to: 'ledger' });
+    // A receiving number recorded or changed (#6816) opens the card of the numbers (Settings > Connections), where the owner reads it and removes it if it is not theirs.
+    expect(notificationTarget({ kind: 'finance.bank_number_changed', subjectId: null, detail: { bankAccount: '1121', last4: '1234', change: 'new' } })).toEqual({ to: 'bankNumbers' });
+    // A tax deadline opens the overview, where the tax calendar lists it with its Done mark (#6768).
+    expect(notificationTarget({ kind: 'finance.tax_deadline', subjectId: null, detail: { obligation: 'cit_finalization', period: '2026' } })).toEqual({ to: 'overview' });
+    // A household tax calendar notice (#6784) opens the Household screen on the household it is about, else on the first.
+    expect(notificationTarget({ kind: 'finance.household_tax', subjectId: null, detail: { topic: 'due' }, legalEntityId: id })).toEqual({ to: 'household', legalEntityId: id });
+    expect(notificationTarget({ kind: 'finance.household_tax', subjectId: null, detail: { topic: 'alert' } })).toEqual({ to: 'household' });
     // The notice of a bank feed connection that needs a person opens Settings > Connections, where it is connected again (#6549; slice 1a wrongly opened the bank screen).
     expect(notificationTarget({ kind: 'finance.connection_attention', subjectId: id, detail: { provider: 'bank_sepay', reason: 'expired' } })).toEqual({ to: 'connections' });
     // An e-invoice provider connection that expired opens the same page (#6557), for each of its closed reasons.
@@ -114,6 +136,30 @@ describe('notificationTarget', () => {
     expect(notificationTarget({ kind: 'sign.approval_approved', subjectId: id, detail: { round: '2' } })).toEqual({ to: 'signEnvelope', id });
     expect(notificationTarget({ kind: 'sign.approval_changes_requested', subjectId: null, detail: { round: '1' } })).toEqual({ to: 'signEnvelopes' });
     expect(notificationTarget({ kind: 'later.kind', subjectId: null, detail: {} })).toBeNull();
+  });
+});
+
+describe('the receiving account number notice (#6816)', () => {
+  it('reads the last four digits, the chart account, the change and who did it, and nothing else', () => {
+    expect(bankNumberChange({ bankAccount: '1121', last4: '1234', change: 'new', by: 'u1' })).toEqual({ last4: '1234', account: '1121', change: 'new', by: 'u1' });
+    expect(bankNumberChange({ bankAccount: '1121.VCB', last4: '0042', change: 'bank' })).toEqual({ last4: '0042', account: '1121.VCB', change: 'bank', by: null });
+    // Anything but four digits reads as no digits, an unknown change as a new number, an empty id as nobody.
+    for (const last4 of ['', '123', '12345', 'abcd', '0123456789', '12 4']) expect(bankNumberChange({ bankAccount: '1121', last4 }).last4, last4).toBe('');
+    expect(bankNumberChange({ bankAccount: '1121', change: 'whatever', by: '' })).toMatchObject({ change: 'new', by: null });
+    expect(bankNumberChange({})).toEqual({ last4: '', account: '', change: 'new', by: null });
+  });
+
+  it('names a member by display name, else by email, and says nothing for an unknown or missing id', () => {
+    const members = [
+      { userId: 'u1', displayName: ' Nguyễn Văn An ', email: 'an@example.test' },
+      { userId: 'u2', displayName: null, email: 'binh@example.test' },
+      { userId: 'u3', displayName: '  ', email: '' },
+    ];
+    expect(memberNameOf(members, 'u1')).toBe('Nguyễn Văn An');
+    expect(memberNameOf(members, 'u2')).toBe('binh@example.test');
+    expect(memberNameOf(members, 'u3')).toBeNull();
+    expect(memberNameOf(members, 'gone')).toBeNull();
+    expect(memberNameOf(members, null)).toBeNull();
   });
 });
 
@@ -494,5 +540,59 @@ describe('sender domain failing notification (#6612)', () => {
     expect(emailDomainFailingReason('dns_mismatch')).toBe('dns_mismatch');
     expect(emailDomainFailingReason('raw_servfail_text')).toBe('other');
     expect(emailDomainFailingReason(undefined)).toBe('other');
+  });
+});
+
+// A tax obligation coming due (#6768): the notice names the obligation, the period, the date and the days left, from the tax calendar's own words.
+describe('the tax deadline notice', () => {
+  it('has its title, its preference label and its line in both languages, with every part the line fills in', () => {
+    for (const messages of [vi, en]) {
+      expect(messages.notifications.detail.titles.finance_tax_deadline).toBeTruthy();
+      expect(messages.notifications.kinds.finance_tax_deadline).toBeTruthy();
+      for (const part of ['{obligation}', '{period}', '{due}', '{left}']) {
+        expect(messages.notifications.text.tax_deadline, part).toContain(part);
+        expect(messages.notifications.text.tax_deadline_unconfirmed, part).toContain(part);
+      }
+      // The line says the calendar is not confirmed while its rules are not (the overview says so too); the confirmed line does not.
+      expect(messages.notifications.text.tax_deadline_unconfirmed).not.toBe(messages.notifications.text.tax_deadline);
+      // The main button of the notice's page: its target is the overview.
+      expect(messages.notifications.detail.actions.overview).toBeTruthy();
+    }
+    // The words the line borrows exist for every obligation of the calendar and for the days left.
+    for (const messages of [vi, en]) {
+      for (const obligation of ['vat_return', 'pit_withholding', 'cit_provisional', 'cit_finalization', 'pit_finalization', 'financial_statements', 'license_fee'] as const) {
+        expect(messages.taxCalendar.obligations[obligation], obligation).toBeTruthy();
+      }
+      expect(messages.taxCalendar.daysLeft).toContain('=0');
+    }
+  });
+
+  it('belongs to Finance, so it can be turned off with the other finance notices', () => {
+    expect(notificationApp('finance.tax_deadline')).toBe('finance');
+  });
+});
+
+// A household business's tax calendar (#6784 slice 2b): a reminder of a declaration coming due and a notice that the year's revenue passed a threshold.
+describe('the household tax notice', () => {
+  it('has its title, its preference label, its lines and its button in both languages, with every part a line fills in', () => {
+    for (const messages of [vi, en]) {
+      expect(messages.notifications.detail.titles.finance_household_tax).toBeTruthy();
+      expect(messages.notifications.kinds.finance_household_tax).toBeTruthy();
+      expect(messages.notifications.detail.actions.household).toBeTruthy();
+      for (const part of ['{declaration}', '{period}', '{due}', '{left}']) {
+        expect(messages.notifications.text.household_due, part).toContain(part);
+        expect(messages.notifications.text.household_due_unconfirmed, part).toContain(part);
+      }
+      expect(messages.notifications.text.household_due_unconfirmed).not.toBe(messages.notifications.text.household_due);
+      expect(messages.notifications.text.household_alert_passed_no_tax).toContain('{quarter}');
+      expect(messages.notifications.text.household_alert_passed_income_method).toBeTruthy();
+      for (const kind of ['periodic_month', 'periodic_quarter', 'notice_year', 'notice_half_year', 'finalization'] as const) {
+        expect(messages.notifications.text.householdKinds[kind], kind).toBeTruthy();
+      }
+    }
+  });
+
+  it('belongs to Finance, so it can be turned off with the other finance notices', () => {
+    expect(notificationApp('finance.household_tax')).toBe('finance');
   });
 });

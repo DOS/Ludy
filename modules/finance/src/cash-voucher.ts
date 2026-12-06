@@ -12,6 +12,7 @@
 //   more than it checks; applied migrations are never edited). The entry is this transaction's because this command
 //   writes it right after the insert, for a voucher id the database has just generated.
 // - finance.vouchers.list: the posted vouchers, page by page, with their reversal when their entry was reversed.
+// - finance.voucher.get: one posted voucher by its id, for its print view (#6814); null for a voucher that is not there or not readable.
 // - finance.vouchers.cash: the posted phiếu thu, phiếu chi, giấy báo Có or giấy báo Nợ of a date range, with their
 //   lines, for the MISA SME export (#657).
 // A voucher is corrected by reversing its entry (finance.journal.reverse); it keeps its number and shows as reversed.
@@ -34,6 +35,8 @@ import {
   zVoucherType,
   type BankMatchedBy,
   type CashVoucherPage,
+  type CashVoucherPrintView,
+  type CashVoucherView,
   type CashVoucherProposal,
   type Check,
   type OpenForeignInvoice,
@@ -48,7 +51,7 @@ import { refuseChangedBooks, stampBooks } from './books-stamp.ts';
 import { assertUsableAccounts } from './accounts.ts';
 import { accountNumberIsOwn, maskAccountNumber } from './account-number.ts';
 import { learnAccountFromVoucher } from './bank-account-rules.ts';
-import { checkBankLineVoucher, lineMatchFor, lockBankLine, OPEN_READ_REASONS, readParties, type StoredBankLine } from './bank-match.ts';
+import { checkBankLineVoucher, checkCounterBankLineVoucher, lineMatchFor, lockBankLines, OPEN_READ_REASONS, readParties, type StoredBankLine } from './bank-match.ts';
 import {
   VOUCHER_LABELS,
   VOUCHER_SOURCE,
@@ -61,6 +64,8 @@ import {
 } from './domain/cash-voucher.ts';
 import { loadOpenForeignInvoices, lockFxDocument, lockFxPartyBalance, resolveFxSettlements } from './fx-settlement.ts';
 import { canonical } from './domain/money.ts';
+import { dailyCashNets } from './cash-balance.ts';
+import { firstNegativeAfter, negativeCashCheck } from './domain/cash-balance.ts';
 import { HISTORY_WINDOW, amountCheck, isSupplierCashAccount, payrollLiabilityCheck, supplierCashCheck } from './domain/anomaly.ts';
 import { nonCashThreshold } from './domain/non-cash-payment.ts';
 import { learnFromVoucher } from './bank-rules.ts';
@@ -249,13 +254,14 @@ async function isSupplierParty(ctx: QueryContext, partyGroupId: string, legalEnt
   return rows[0]?.found === true;
 }
 
-// The warnings of a voucher when it is asked for (#2419, #2793, #6644): a payment far from what the party is usually
-// paid, on a plain voucher a debit to a payroll payable that already has a pending or recorded pay-run payment, and a
+// The warnings of a voucher when it is asked for (#2419, #2793, #6644, #6769): a payment far from what the party is usually
+// paid, a cash payment that takes the cash account below zero, on a plain voucher a debit to a payroll payable that already has a pending or recorded pay-run payment, and a
 // cash payment to a supplier (or on 331/15x/6xx) at or above the dated non-cash threshold. Judged once, when the
 // voucher is asked for.
 async function voucherChecks(
   ctx: QueryContext,
   type: VoucherType,
+  cashAccount: string,
   date: string,
   partyId: string | null,
   partyGroupId: string | null,
@@ -269,6 +275,14 @@ async function voucherChecks(
   if (partyId !== null) {
     const flag = amountCheck(total, await paymentHistory(ctx, partyId, legalEntityId), 'payment');
     if (flag) checks.push(flag);
+  }
+  // A cash payment that would take the cash account below zero on its date or on any later day (#6769): a warning, never a block.
+  if (type === 'cash_payment') {
+    // Asked only of a cash book that has had money paid in: an entity that has recorded no receipt on this account has not started keeping its cash book, and every payment would be told the same (the month close
+    // still counts the days once such payments are posted).
+    const daily = await dailyCashNets(ctx, legalEntityId, { account: cashAccount });
+    const short = daily.some((r) => money(r.net).greaterThan(0)) ? firstNegativeAfter(daily, date, total) : null;
+    if (short) checks.push(negativeCashCheck({ account: cashAccount, day: short.day, balance: short.balance }));
   }
   if (plainVoucher) {
     const payrollFlag = await payrollPayableVoucherCheck(ctx, type, date, lines, legalEntityId);
@@ -301,12 +315,18 @@ export async function buildVoucherProposal(
   let matchedBy: BankMatchedBy | undefined;
   // Masked counterparty account tail shown on the proposal when approving teaches an `account` rule (#6432).
   let counterpartyAccountMask: string | undefined;
+  if (input.counterBankLineId && !input.bankLineId) {
+    throw new DomainError('VOUCHER_INVALID', 422, 'Dòng sao kê đối ứng chỉ dùng kèm dòng sao kê chính của chứng từ', { problems: ['COUNTER_WITHOUT_PRIMARY'] });
+  }
   if (input.bankLineId) {
-    // One voucher proposal per line at a time: a second request for the line waits here for the first to commit,
-    // then sees its proposal.
-    await lockBankLine(ctx, input.bankLineId);
+    // One voucher proposal per line at a time (locked in deterministic order for paired internal transfers):
+    // a second request for either line waits here for the first to commit, then sees its proposal.
+    await lockBankLines(ctx, [input.bankLineId, input.counterBankLineId]);
     const voucher = { type: input.type, date: input.date, cashAccount: input.cashAccount, total: voucherTotal(input.lines) };
     const line = await checkBankLineVoucher(ctx, input.bankLineId, voucher, { pendingToo: true, legalEntityId: input.legalEntityId });
+    if (input.counterBankLineId) {
+      await checkCounterBankLineVoucher(ctx, input.counterBankLineId, line, input.lines, { pendingToo: true });
+    }
     // The line's entity, checked against the caller's scope like a named one (the line's own policy already hides
     // another entity's lines).
     legalEntityId = await resolveLegalEntity(ctx, line.legalEntityId);
@@ -340,7 +360,7 @@ export async function buildVoucherProposal(
   // Asked for, not posted: the books are not locked here (the pay run's payment is asked for by a command that declares it writes nothing), and every check runs again, under the entity's lock, when it is approved.
   await checkVoucherAccounts(ctx, { cashAccount: input.cashAccount, lines: proposalLines }, { legalEntityId, date: input.date });
   const total = voucherTotal(input.lines);
-  const checks = [...(await voucherChecks(ctx, input.type, input.date, partyId, partyGroupId, input.lines, total, legalEntityId, options.plainVoucher === true)), ...extraChecks];
+  const checks = [...(await voucherChecks(ctx, input.type, input.cashAccount, input.date, partyId, partyGroupId, input.lines, total, legalEntityId, options.plainVoucher === true)), ...extraChecks];
   const built: CashVoucherProposal = {
     type: input.type,
     date: input.date,
@@ -352,6 +372,7 @@ export async function buildVoucherProposal(
     total: voucherTotal(input.lines),
     ...(checks.length > 0 ? { checks } : {}),
     ...(input.bankLineId ? { bankLineId: input.bankLineId } : {}),
+    ...(input.counterBankLineId ? { counterBankLineId: input.counterBankLineId } : {}),
     ...(matchedBy ? { matchedBy } : {}),
     ...(counterpartyAccountMask ? { counterpartyAccountMask } : {}),
     legalEntityId,
@@ -403,15 +424,21 @@ export async function recordVoucherPayload(
   let taughtBy: { description: string; counterpartyAccount: string | null } | null = null;
   // Original bank statement description when settling an open bank line (#5427), used to learn no-party account rules.
   let bankLineDescription: string | null = null;
+  if (payload.counterBankLineId && !payload.bankLineId) {
+    throw new DomainError('VOUCHER_INVALID', 422, 'Dòng sao kê đối ứng chỉ dùng kèm dòng sao kê chính của chứng từ', { problems: ['COUNTER_WITHOUT_PRIMARY'] });
+  }
   if (payload.bankLineId) {
-    // Under the line's lock, like the payout's record (#2516): a payout that holds the line commits first, and the check below then sees it; the database's own check sees only bank vouchers.
-    await lockBankLine(ctx, payload.bankLineId);
+    // Under deterministic locks for both lines, like the payout's record (#2516, #6764).
+    await lockBankLines(ctx, [payload.bankLineId, payload.counterBankLineId]);
     const line = await checkBankLineVoucher(
       ctx,
       payload.bankLineId,
       { type: payload.type, date: payload.date, cashAccount: payload.cashAccount, total },
       { pendingToo: false, legalEntityId: payload.legalEntityId },
     );
+    if (payload.counterBankLineId) {
+      await checkCounterBankLineVoucher(ctx, payload.counterBankLineId, line, payload.lines, { pendingToo: false });
+    }
     // The line's entity, checked against the caller's scope like a named one (the line's own policy already hides
     // another entity's lines).
     legalEntityId = await resolveLegalEntity(ctx, line.legalEntityId);
@@ -508,6 +535,7 @@ export async function recordVoucherPayload(
       amount: total,
       proposal_id: ctx.proposalId,
       bank_line_id: payload.bankLineId ?? null,
+      counter_bank_line_id: payload.counterBankLineId ?? null,
       ...(storedFxRows.length > 0 ? { fx_settlements: sql`${JSON.stringify(storedFxRows)}::jsonb` as unknown as typeof storedFxRows } : {}),
       ...(payroll ? { payroll_run_id: payroll.runId, payroll_payment_kind: payroll.kind } : {}),
       ...(supplierPaymentId ? { supplier_payment_id: supplierPaymentId } : {}),
@@ -554,7 +582,7 @@ export async function recordVoucherPayload(
   // A user approved a single-line bank voucher with no party: teach bank_account_rule for that chart account (#5427).
   const onlyLine = payload.lines.length === 1 ? payload.lines[0] : undefined;
   const learnedAccount =
-    bankLineDescription !== null && !party && !payroll && !supplierPaymentId && onlyLine
+    bankLineDescription !== null && !party && !payroll && !supplierPaymentId && !payload.counterBankLineId && onlyLine
       ? await learnAccountFromVoucher(ctx, {
           voucherId: voucher.id,
           voucherType: payload.type,
@@ -590,6 +618,94 @@ export const recordVoucher = defineCommand({
   handler: (ctx, { payload }) => recordVoucherPayload(ctx, payload),
 });
 
+// The rows of the vouchers screen and of one voucher (#6814): the voucher with its party, the entry that posted it and the reversal of that entry. A voucher has at most one entry and that entry at most one reversal, so each
+// voucher is one row. Row security keeps a member to the legal entities they may read, here as in every read of the books.
+function voucherSelect(ctx: QueryContext) {
+  return ctx.trx
+    .selectFrom('ludy_finance.cash_voucher as v')
+    .leftJoin('ludy_kernel.party as p', (join) => join.onRef('p.org_id', '=', 'v.org_id').onRef('p.id', '=', 'v.party_id'))
+    .leftJoin('ludy_finance.journal_entry as j', (join) =>
+      join.onRef('j.org_id', '=', 'v.org_id').onRef('j.source_id', '=', 'v.id').on('j.source_type', '=', VOUCHER_SOURCE).on('j.reverses_entry_id', 'is', null).on(latestRevision('j')),
+    )
+    .leftJoin('ludy_finance.journal_entry as r', (join) => join.onRef('r.org_id', '=', 'j.org_id').onRef('r.reverses_entry_id', '=', 'j.id'))
+    .select([
+      'v.id',
+      'v.legal_entity_id',
+      'v.voucher_type',
+      'v.number',
+      'v.voucher_date',
+      'v.cash_account',
+      'v.party_id',
+      'p.name as party_name',
+      'p.tax_code as party_tax_code',
+      'v.person_name',
+      'v.description',
+      'v.amount',
+      'v.proposal_id',
+      'v.fx_settlements',
+      'j.id as entry_id',
+      'r.id as reversal_id',
+      'r.entry_date as reversal_date',
+    ])
+    .where('v.org_id', '=', ctx.orgId);
+}
+type VoucherRow = Awaited<ReturnType<ReturnType<typeof voucherSelect>['execute']>>[number];
+
+// The views of voucher rows, with the series and number of each invoice a foreign-currency settlement names.
+async function voucherViews(ctx: QueryContext, rows: readonly VoucherRow[]): Promise<CashVoucherView[]> {
+  const missingSeriesDocs = [
+    ...new Set(
+      rows.flatMap((r) =>
+        (r.fx_settlements ?? []).flatMap((fx) => (fx.invoiceNumber === undefined ? [fx.documentId] : [])),
+      ),
+    ),
+  ];
+  const docMeta = new Map<string, { series: string; number: string }>();
+  if (missingSeriesDocs.length > 0) {
+    const docs = await ctx.trx
+      .selectFrom('ludy_finance.purchase_document')
+      .select(['id', 'invoice_series', 'invoice_number'])
+      .where('org_id', '=', ctx.orgId)
+      .where('id', 'in', missingSeriesDocs)
+      .execute();
+    for (const d of docs) docMeta.set(d.id, { series: d.invoice_series, number: d.invoice_number });
+  }
+  return rows.map((r) => {
+    const fxSettlements: VoucherFxSettlement[] = (r.fx_settlements ?? []).map((fx) => {
+      const meta = docMeta.get(fx.documentId);
+      return {
+        documentId: fx.documentId,
+        invoiceSeries: fx.invoiceSeries ?? meta?.series ?? '',
+        invoiceNumber: fx.invoiceNumber ?? meta?.number ?? '',
+        currency: fx.currency,
+        foreignAmount: canonical(money(fx.foreignAmount)),
+        bookRate: canonical(money(fx.bookRate)),
+        settlementRate: canonical(money(fx.settlementRate)),
+        bookVnd: canonical(money(fx.bookVnd)),
+        paidVnd: canonical(money(fx.paidVnd)),
+        fxDiffAccount: fx.fxDiffAccount,
+        fxDiffVnd: canonical(money(fx.fxDiffVnd)),
+      };
+    });
+    return {
+      id: r.id,
+      type: r.voucher_type,
+      number: r.number,
+      code: voucherCode(r.voucher_type, r.number),
+      date: r.voucher_date,
+      cashAccount: r.cash_account,
+      party: r.party_id && r.party_name !== null ? { id: r.party_id, name: r.party_name, taxCode: r.party_tax_code } : null,
+      personName: r.person_name,
+      description: r.description,
+      amount: r.amount,
+      journalEntryId: r.entry_id,
+      reversal: r.reversal_id && r.reversal_date ? { id: r.reversal_id, entryDate: r.reversal_date } : null,
+      proposalId: r.proposal_id,
+      ...(fxSettlements.length > 0 ? { fxSettlements } : {}),
+    };
+  });
+}
+
 // The posted vouchers of a date range, newest first (by date, then by id: ids are time-ordered, so the newest voucher of
 // a day comes first), with the entry that posted each and its reversal, if any. One page holds at most
 // VOUCHER_PAGE_SIZE vouchers; before names the last voucher of the previous page, and more says whether older ones
@@ -608,32 +724,7 @@ export const vouchersList = defineQuery({
   handler: async (ctx, input): Promise<CashVoucherPage> => {
     // The vouchers of one legal entity (#1280).
     const legalEntityId = await resolveLegalEntity(ctx, input.legalEntityId);
-    let query = ctx.trx
-      .selectFrom('ludy_finance.cash_voucher as v')
-      .leftJoin('ludy_kernel.party as p', (join) => join.onRef('p.org_id', '=', 'v.org_id').onRef('p.id', '=', 'v.party_id'))
-      .leftJoin('ludy_finance.journal_entry as j', (join) =>
-        join.onRef('j.org_id', '=', 'v.org_id').onRef('j.source_id', '=', 'v.id').on('j.source_type', '=', VOUCHER_SOURCE).on('j.reverses_entry_id', 'is', null).on(latestRevision('j')),
-      )
-      .leftJoin('ludy_finance.journal_entry as r', (join) => join.onRef('r.org_id', '=', 'j.org_id').onRef('r.reverses_entry_id', '=', 'j.id'))
-      .select([
-        'v.id',
-        'v.voucher_type',
-        'v.number',
-        'v.voucher_date',
-        'v.cash_account',
-        'v.party_id',
-        'p.name as party_name',
-        'p.tax_code as party_tax_code',
-        'v.person_name',
-        'v.description',
-        'v.amount',
-        'v.proposal_id',
-        'v.fx_settlements',
-        'j.id as entry_id',
-        'r.id as reversal_id',
-        'r.entry_date as reversal_date',
-      ])
-      .where('v.org_id', '=', ctx.orgId)
+    let query = voucherSelect(ctx)
       .where('v.legal_entity_id', '=', legalEntityId)
       .orderBy('v.voucher_date', 'desc')
       .orderBy('v.id', 'desc')
@@ -646,58 +737,21 @@ export const vouchersList = defineQuery({
     if (input.before) query = query.where(sql<boolean>`(v.voucher_date, v.id) < (${input.before.date}::date, ${input.before.id}::uuid)`);
     const rows = await query.execute();
     const page = rows.slice(0, VOUCHER_PAGE_SIZE);
-    const missingSeriesDocs = [
-      ...new Set(
-        page.flatMap((r) =>
-          (r.fx_settlements ?? []).flatMap((fx) => (fx.invoiceNumber === undefined ? [fx.documentId] : [])),
-        ),
-      ),
-    ];
-    const docMeta = new Map<string, { series: string; number: string }>();
-    if (missingSeriesDocs.length > 0) {
-      const docs = await ctx.trx
-        .selectFrom('ludy_finance.purchase_document')
-        .select(['id', 'invoice_series', 'invoice_number'])
-        .where('org_id', '=', ctx.orgId)
-        .where('id', 'in', missingSeriesDocs)
-        .execute();
-      for (const d of docs) docMeta.set(d.id, { series: d.invoice_series, number: d.invoice_number });
-    }
-    const items = page.map((r) => {
-      const fxSettlements: VoucherFxSettlement[] = (r.fx_settlements ?? []).map((fx) => {
-        const meta = docMeta.get(fx.documentId);
-        return {
-          documentId: fx.documentId,
-          invoiceSeries: fx.invoiceSeries ?? meta?.series ?? '',
-          invoiceNumber: fx.invoiceNumber ?? meta?.number ?? '',
-          currency: fx.currency,
-          foreignAmount: canonical(money(fx.foreignAmount)),
-          bookRate: canonical(money(fx.bookRate)),
-          settlementRate: canonical(money(fx.settlementRate)),
-          bookVnd: canonical(money(fx.bookVnd)),
-          paidVnd: canonical(money(fx.paidVnd)),
-          fxDiffAccount: fx.fxDiffAccount,
-          fxDiffVnd: canonical(money(fx.fxDiffVnd)),
-        };
-      });
-      return {
-        id: r.id,
-        type: r.voucher_type,
-        number: r.number,
-        code: voucherCode(r.voucher_type, r.number),
-        date: r.voucher_date,
-        cashAccount: r.cash_account,
-        party: r.party_id && r.party_name !== null ? { id: r.party_id, name: r.party_name, taxCode: r.party_tax_code } : null,
-        personName: r.person_name,
-        description: r.description,
-        amount: r.amount,
-        journalEntryId: r.entry_id,
-        reversal: r.reversal_id && r.reversal_date ? { id: r.reversal_id, entryDate: r.reversal_date } : null,
-        proposalId: r.proposal_id,
-        ...(fxSettlements.length > 0 ? { fxSettlements } : {}),
-      };
-    });
-    return { items, more: rows.length > VOUCHER_PAGE_SIZE };
+    return { items: await voucherViews(ctx, page), more: rows.length > VOUCHER_PAGE_SIZE };
+  },
+});
+
+// One posted voucher by its id, for its print view (#6814): the same row as the vouchers screen shows, with its reversal when its entry was reversed, and its legal entity. `null` when there is no such voucher or the caller may not read its legal entity
+// (row security hides the row), the same answer for both so it tells nothing about a voucher the caller cannot see. The entry's lines come from finance.journal.get with the voucher's journalEntryId.
+export const voucherGet = defineQuery({
+  name: 'finance.voucher.get',
+  input: z.object({ id: zId }),
+  access: ALL,
+  handler: async (ctx, input): Promise<CashVoucherPrintView | null> => {
+    const row = await voucherSelect(ctx).where('v.id', '=', input.id).executeTakeFirst();
+    if (!row) return null;
+    const [view] = await voucherViews(ctx, [row]);
+    return view ? { ...view, legalEntityId: row.legal_entity_id } : null;
   },
 });
 

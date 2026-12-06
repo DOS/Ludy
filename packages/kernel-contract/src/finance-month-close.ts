@@ -5,10 +5,10 @@
 // name), so a figure it states can never be wrong: the note is refused when it holds a digit, a date, a link, a promise or a claim that something was done.
 // The checklist works with AI off, and a refused or missing note changes nothing in it. Read only.
 import { z } from 'zod';
-import { zId, zVatPeriod } from './schemas.ts';
+import { zId, zMoney, zVatPeriod } from './schemas.ts';
 
 // The items, in the fixed order the screen shows them when there is no ordering from the coworker (what the later steps read comes first, the lock last).
-export const MONTH_CLOSE_ITEMS = ['proposals', 'invoices', 'bank', 'marketplace', 'stock', 'vat', 'depreciation', 'lock'] as const;
+export const MONTH_CLOSE_ITEMS = ['proposals', 'invoices', 'bank', 'cash', 'marketplace', 'stock', 'vat', 'depreciation', 'lock'] as const;
 export const zMonthCloseKey = z.enum(MONTH_CLOSE_ITEMS);
 export type MonthCloseKey = z.infer<typeof zMonthCloseKey>;
 
@@ -18,7 +18,7 @@ export const zCloseMonth = z.string().regex(/^(20\d\d|2100)-(0[1-9]|1[0-2])$/);
 export const zFinanceMonthCloseInput = z.object({ month: zCloseMonth, legalEntityId: zId.optional() });
 export type FinanceMonthCloseInput = z.infer<typeof zFinanceMonthCloseInput>;
 
-// One item: how many things are open (0 means done; the stock close, the VAT mark, the depreciation of the month and the lock are 1 while open), and for the two items that read a VAT period the period
+// One item: how many things are open (0 means done; for `cash` it is the number of days of the month on which cash on hand was below zero, #6769; the stock close, the VAT mark, the depreciation of the month and the lock are 1 while open), and for the two items that read a VAT period the period
 // the link opens (the tax-portal reconciliation's and the VAT working's), else null.
 export const zMonthCloseItem = z.object({
   key: zMonthCloseKey,
@@ -26,10 +26,18 @@ export const zMonthCloseItem = z.object({
   period: zVatPeriod.nullable(),
   // 'sale' on the portal-invoices item when only the sales list has invoices that match no voucher, so the link opens the sales tab; absent otherwise (the purchase tab is the default).
   direction: z.literal('sale').optional(),
+  // On the 'bank' item when at least one bank account's ledger balance differs from its statement's running balance at month end (#6771); absent when all match or no statement has a balance column.
+  bankBalanceMismatch: z
+    .object({
+      count: z.number().int().positive(),
+      // Sum of absolute differences across mismatched bank accounts, as a decimal string.
+      difference: zMoney,
+    })
+    .optional(),
 });
 export type MonthCloseItem = z.infer<typeof zMonthCloseItem>;
 
-// The items that apply to this entity and month: the portal reconciliation only when a list was imported for it, the stock close only when the entity has stock moves
+// The items that apply to this entity and month: the cash item only when cash on hand (111) ended some day of the month below zero (a warning that shows up only when there is something to look at, so a business whose cash never goes negative sees no extra row), the portal reconciliation only when a list was imported for it, the stock close only when the entity has stock moves
 // up to the month and the month is over, the VAT mark only for the last month of the entity's filing period, the depreciation only when the entity has a fixed asset or prepaid cost that starts by the month and the month is over. At most one row per key.
 export const zMonthClose = z.object({
   month: zCloseMonth,

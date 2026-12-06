@@ -482,6 +482,7 @@ export const projectTaskSetMetadata = defineCommand({
       projectId: project.id,
       taskId: input.taskId,
       priority: nextPriority,
+      priorityChanged: nextPriority !== pt.priority,
       issueType: nextIssueType,
       milestoneId: nextMilestoneId,
     });

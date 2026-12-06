@@ -40,7 +40,7 @@ describe('citEstimateFactsText and prompt', () => {
     expect(text).toContain('Ludy files nothing');
     expect(text).not.toMatch(/@|https?:/u);
     const standard = citEstimateFactsText(STANDARD);
-    expect(standard).toContain('Sales revenue of the prior year: not known');
+    expect(standard).toContain('that decides the rate (sales less deductions, plus financial and other income): not known');
     expect(standard).toContain('the standard rate, because Ludy does not know');
     expect(standard).toContain('âm 50.000.000 đồng');
     expect(citEstimateFactsText({ ...FACTS, quarterEnded: false })).toContain('quarter ended: no');
@@ -48,6 +48,43 @@ describe('citEstimateFactsText and prompt', () => {
     expect(citEstimatePrompt(FACTS)).toContain('at most two sentences');
     expect(citEstimateInstructions('vi')).toContain('Write in Vietnamese');
     expect(citEstimateInstructions('en')).toContain('Write in English');
+  });
+});
+
+describe('the revenue source, a short prior year and the related-company basis (#6774)', () => {
+  it('names where the revenue came from, and the months when the prior year was scaled', () => {
+    expect(citEstimateFactsText({ ...FACTS, revenueSource: 'filed_return' })).toContain('That revenue comes from: the filed return of the prior year, entered by a person');
+    expect(citEstimateFactsText({ ...FACTS, revenueSource: 'books', scaledMonths: 7 })).toContain('the prior year had only 7 months of activity, so its revenue was scaled to 12 months');
+    expect(citEstimateFactsText({ ...FACTS, revenueSource: 'expected' })).toContain('the revenue a person expects in the first period of a new company');
+    expect(citEstimateFactsText(FACTS)).not.toContain('That revenue comes from');
+  });
+
+  it('tells the model a related company pays the standard rate with no exemption, and refuses a note that calls it a reduction', () => {
+    const related: CitEstimateFacts = { ...FACTS, percent: '20', basis: 'standard_related_company', priorYearRevenue: null, estimateYtd: '100000000', estimateQuarter: '24000000' };
+    expect(citEstimateFactsText(related)).toContain('the company was declared a related company of an enterprise that does not qualify for the reduced rates');
+    refused('Doanh nghiệp được hưởng thuế suất ưu đãi, thuế TNDN ước tính là 100.000.000 đồng.', related);
+  });
+});
+
+describe('the exempt basis (from the 2026 period)', () => {
+  const EXEMPT: CitEstimateFacts = { ...FACTS, percent: '0', basis: 'exempt', priorYearRevenue: '900000000', estimateYtd: '0', estimateQuarter: '0' };
+
+  it('tells the model that no tax is estimated because of the exempt band, without a figure the note could not ground', () => {
+    const text = citEstimateFactsText(EXEMPT);
+    expect(text).toContain('Rate used: 0%, no tax at all (an exemption for small revenue)');
+    expect(text).toContain('900.000.000 đồng');
+  });
+
+  it('accepts a grounded sentence about the exemption and still refuses another rate', () => {
+    const ok = 'Doanh thu năm trước thuộc mức miễn thuế với thuế suất 0%, nên thuế TNDN ước tính là 0 đồng.';
+    expect(check(ok, EXEMPT)).toEqual({ kind: 'note', text: ok });
+    refused('Thuế TNDN ước tính là 0 đồng với thuế suất 15%.', EXEMPT);
+  });
+
+  it('refuses a claim of exemption when the worksheet found none, in either language', () => {
+    refused('Doanh nghiệp được miễn thuế, thuế TNDN ước tính là 85.000.000 đồng.');
+    refused('The company is exempt, so the estimated CIT is 85,000,000 dong.', { ...FACTS, language: 'en' });
+    refused('Thuế TNDN ước tính là 100.000.000 đồng, không phải nộp thuế.', STANDARD);
   });
 });
 

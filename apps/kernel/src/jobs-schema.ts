@@ -163,6 +163,10 @@ export const QUEUES = {
   projectsGithubHydrate: 'projects-github-hydrate',
   projectsGithubSweep: 'projects-github-sweep',
   projectsGithubOutbound: 'projects-github-outbound',
+  // Projects Automation Engine (#6621, ADR-0066 D-3): dispatch & overdue sweep ('none'), outbound webhook delivery (['tenant_url']).
+  projectsAutomationDispatch: 'projects-automation-dispatch',
+  projectsAutomationOverdue: 'projects-automation-overdue',
+  projectsAutomationWebhook: 'projects-automation-webhook',
   // Created by the dead letter migration (20261103150000): every other queue's dead letters (#1720, dead-letter.ts).
   deadLetter: 'kernel-job.dlq',
 } as const;
@@ -179,10 +183,6 @@ export const SOCIAL_PUBLISH_QUEUES: readonly string[] = CHANNEL_PROVIDERS.map(so
 // singleton key <org>:<queue>:<mail> (job-keys.ts), so a sweep never queues a mail twice. Created by the mail queue
 // migration (20261022050000).
 export const MAIL_QUEUES: readonly string[] = ['kernel-mail-send', 'kernel-mail-bulk'];
-
-// Legacy queues kept in the database during an expand-then-contract rollout for rollback safety (docs/runbooks/deploy.md);
-// unscheduled by the worker on startup and dropped once the release ships live (#5822 -> #5930).
-export const LEGACY_ROLLBACK_QUEUES: readonly string[] = ['meetings-summary-sweep'];
 
 // What a queue's jobs reach over the network (plan §4.6 `defineJob`, §7.7, #1653):
 // - 'none': only services of the stack itself, which `docker compose up` runs beside the worker: the database, the blob
@@ -336,6 +336,10 @@ const QUEUE_EGRESS: { readonly [Q in QueueName]: JobEgress } = {
   [QUEUES.projectsGithubHydrate]: ['provider:github'],
   [QUEUES.projectsGithubSweep]: 'none',
   [QUEUES.projectsGithubOutbound]: ['provider:github'],
+  // Projects Automation (#6621): dispatch & overdue cron read/write Postgres only ('none'); webhook posts HTTPS via egressFetch (['tenant_url']).
+  [QUEUES.projectsAutomationDispatch]: 'none',
+  [QUEUES.projectsAutomationOverdue]: 'none',
+  [QUEUES.projectsAutomationWebhook]: ['tenant_url'],
   [QUEUES.deadLetter]: 'none',
 };
 

@@ -38,6 +38,9 @@ export const zCashVoucherRequest = z.object({
   // The bank statement line a báo Có or báo Nợ settles (#326), when it is made from one: the voucher then has the
   // line's bank account, date, direction and amount.
   bankLineId: zId.optional(),
+  // Optional paired statement line on another bank account of the same legal entity for an internal transfer (#6764):
+  // one voucher settles both bank lines, and reversing the voucher reopens both.
+  counterBankLineId: zId.optional(),
   // How the party of a voucher made from a bank line was found (#2385). The server checks a claimed `vy` against the
   // matcher and keeps `manual` otherwise.
   matchedBy: zBankMatchedBy.optional(),
@@ -106,6 +109,10 @@ export const zCashVoucherView = z.object({
   fxSettlements: z.array(zVoucherFxSettlement).optional(),
 });
 export type CashVoucherView = z.infer<typeof zCashVoucherView>;
+
+// One voucher for its print view (#6814): the row the list shows and the legal entity it belongs to, whose name and tax code head the paper.
+export const zCashVoucherPrintView = zCashVoucherView.extend({ legalEntityId: zId });
+export type CashVoucherPrintView = z.infer<typeof zCashVoucherPrintView>;
 
 // An open foreign-currency invoice available to settle with a cash/bank voucher (#963).
 export const zOpenForeignInvoice = z.object({

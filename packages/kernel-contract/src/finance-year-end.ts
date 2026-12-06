@@ -10,7 +10,7 @@ import { zId } from './schemas.ts';
 
 // The items, in the fixed order the screen shows them when there is no ordering from the coworker: what a later step reads comes first, the lock after the closing entry (a locked
 // December refuses it), then the returns, then the e-invoice series of the new year.
-export const YEAR_END_ITEMS = ['balances', 'depreciation', 'stock_count', 'closing_entry', 'months_locked', 'statements', 'cit', 'pit', 'household_return', 'einvoice_series'] as const;
+export const YEAR_END_ITEMS = ['balances', 'depreciation', 'stock_count', 'closing_entry', 'result_carried', 'months_locked', 'statements', 'cit', 'pit', 'household_return', 'einvoice_series'] as const;
 export const zYearEndKey = z.enum(YEAR_END_ITEMS);
 export type YearEndKey = z.infer<typeof zYearEndKey>;
 
@@ -35,6 +35,9 @@ export const zYearEndItem = z.object({
   // Only on `depreciation`, and only when above zero (#6641): the purchase lines booked to an asset account (211, 213, 242) that no register entry names, which the register has to be told of before anything is
   // depreciated. Absent on every other item and when there is none.
   unregistered: z.number().int().positive().optional(),
+  // Only on `closing_entry`, and only true (#6761): a closing is in force but an entry dated in the year was posted after it, so classes 5 to 8 or 911 are not zero at the year's last day and the closing no
+  // longer covers the books. The item is open (the closing is to be reversed and made again); absent on every other item and when the closing is current.
+  stale: z.literal(true).optional(),
   due: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).nullable(),
 });
 export type YearEndItem = z.infer<typeof zYearEndItem>;

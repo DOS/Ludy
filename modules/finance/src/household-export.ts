@@ -67,8 +67,10 @@ export async function buildS1aWorkbook(book: HouseholdS1a, brand = 'Ludy'): Prom
 const TRADE_LABEL: Readonly<Record<string, string>> = {
   goods: 'Phân phối, cung cấp hàng hóa',
   services: 'Dịch vụ',
-  catering: 'Ăn uống, sản xuất, xây dựng có bao thầu nguyên vật liệu',
+  catering: 'Sản xuất, vận tải, dịch vụ gắn với hàng hóa, xây dựng có bao thầu nguyên vật liệu',
   digital_content: 'Nội dung số (trò chơi, phim, ảnh, nhạc, quảng cáo số)',
+  asset_rental_agents: 'Cho thuê tài sản, đại lý bảo hiểm, xổ số, bán hàng đa cấp',
+  property_rental: 'Cho thuê bất động sản (trừ hoạt động lưu trú)',
   other: 'Hoạt động kinh doanh khác',
 };
 
@@ -90,6 +92,7 @@ function writeYearToDate(
   ytd: HouseholdYearToDate,
   pit: boolean,
   put: { text: (label: string, bold?: boolean) => void; money: (label: string, value: string) => void },
+  separatePitCut = false,
 ): void {
   put.text(`THUẾ THEO DOANH THU CẢ NĂM ${ytd.year}`, true);
   put.money('Doanh thu lũy kế từ đầu năm', ytd.revenueToDate);
@@ -110,13 +113,30 @@ function writeYearToDate(
     put.text('Doanh thu của năm chưa được gán hết cho ngành nghề nên chưa tính thuế phải nộp theo doanh thu cả năm; gán ngành cho mặt hàng đã bán rồi lập lại sổ.');
     return;
   }
+  if (pit && ytd.crossed && ytd.deductionAllocation.length > 0) {
+    put.text(
+      ytd.deductionMode === 'custom'
+        ? 'Phân bổ mức trừ doanh thu miễn thuế TNCN (hộ tự chọn):'
+        : 'Phân bổ mức trừ doanh thu miễn thuế TNCN (mặc định tối ưu theo tỷ lệ TNCN cao nhất trước):',
+    );
+    for (const part of ytd.deductionAllocation) {
+      put.money(`  Mức trừ ngành ${TRADE_LABEL[part.trade] ?? part.trade}`, part.amount);
+    }
+  }
   put.money('Thuế GTGT của kỳ theo doanh thu cả năm (trước giảm)', pay.vatBefore);
   if (decimal(pay.vatCut).gt(0)) put.money('Giảm thuế GTGT theo Nghị định 174', pay.vatCut);
   put.money('Thuế GTGT phải nộp của kỳ', pay.vat);
   if (pit) {
-    put.money('Thuế TNCN của kỳ theo doanh thu cả năm (trước giảm)', pay.pitBefore);
-    if (ytd.pitCut?.applied) put.money(`Giảm thuế TNCN ${ytd.pitCut.percent}% theo Nghị định 398`, pay.pitCut);
-    put.money('Thuế TNCN phải nộp của kỳ', pay.pit);
+    if (separatePitCut) {
+      put.money('Thuế TNCN phải nộp của kỳ trên 01/CNKD (trước giảm Nghị định 398)', pay.pitBefore);
+      if (ytd.pitCut && (ytd.pitCut.applied || !decimal(pay.pitCut).isZero())) {
+        put.money(`Giảm thuế TNCN ${ytd.pitCut.percent}% khai riêng theo mẫu Nghị định 398/2026 (không trừ vào 01/CNKD)`, pay.pitCut);
+      }
+    } else {
+      put.money('Thuế TNCN của kỳ theo doanh thu cả năm (trước giảm)', pay.pitBefore);
+      if (ytd.pitCut?.applied) put.money(`Giảm thuế TNCN ${ytd.pitCut.percent}% theo Nghị định 398`, pay.pitCut);
+      put.money('Thuế TNCN phải nộp của kỳ', pay.pit);
+    }
   }
 }
 
@@ -206,14 +226,20 @@ export async function buildCnkdWorkbook(sheetData: HouseholdCnkd, brand = 'Ludy'
   }
   if (cut.ifEligible) line(`Chưa trả lời câu hỏi giảm thuế GTGT (Nghị định 174) trong hồ sơ: nếu thuộc diện được giảm, thuế GTGT sẽ là ${cut.ifEligible.vatPayable} đồng (giảm ${cut.ifEligible.cut} đồng), tính theo tỷ lệ của kỳ để tham khảo; thuế phải nộp theo quy tắc doanh thu cả năm.`);
   sheet.addRow([]);
-  writeYearToDate(sheetData.yearToDate, true, {
-    text: (label, bold) => void line(label, bold),
-    money: (label, value) => money(label, value, false, true),
-  });
+  writeYearToDate(
+    sheetData.yearToDate,
+    true,
+    {
+      text: (label, bold) => void line(label, bold),
+      money: (label, value) => money(label, value, false, true),
+    },
+    true,
+  );
   sheet.addRow([]);
   line('Thuế sàn thương mại điện tử đã khấu trừ và nộp thay (theo từng kỳ đối soát):', true);
   for (const w of sheetData.withheld.settlements) money(`  ${w.platform}, ${dateLabel(w.periodStart)} - ${dateLabel(w.periodEnd)}`, w.taxWithheld);
   money('Cộng thuế đã khấu trừ', sheetData.withheld.total);
+  if (sheetData.exempt && sheetData.exempt !== '0') money('Số thuế được miễn (từ 50.000 đồng trở xuống theo Nghị định 252)', sheetData.exempt, false, true);
   money('Số thuế còn phải nộp', sheetData.due ?? '0', true, true);
   if (sheetData.overpaid && sheetData.overpaid !== '0') money('Số thuế đã khấu trừ vượt số phải nộp', sheetData.overpaid, false, true);
   sheet.addRow([]);

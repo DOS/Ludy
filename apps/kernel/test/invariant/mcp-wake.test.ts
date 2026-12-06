@@ -270,7 +270,7 @@ const KEY_RE = /^[a-z]+(_[a-z]+)*(:[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{
 const TYPES = ['signal.fired', 'schedule.due', 'ping'];
 // The type that may join the set (#3803, owner approval 2026-11-18, Meetings PO design review): sent to a company grant when the minutes of an org-visible meeting are published. Optional here so each
 // side can land on its own: a follow-up makes it required. Its body carries exactly two data keys, an id and an instant, and nothing a person typed (no title, no text, no name).
-const OPTIONAL_TYPES = ['meetings.minutes_published'];
+const OPTIONAL_TYPES = ['meetings.minutes_published', 'projects.automation_wake'];
 const SEVERITIES = ['info', 'warn', 'block'];
 const TOP_KEYS = ['id', 'type', 'created_at', 'org', 'grant', 'data'];
 const ITEM_KEYS = ['rule', 'key', 'severity', 'party_id', 'deal_id', 'invoice_id', 'amount', 'currency', 'due_on', 'days'];
@@ -289,6 +289,40 @@ function bodyProblems(body: unknown): string[] {
   if (!isObject(data)) return [...out, 'data is not an object'];
   if (body.type === 'ping') {
     if (Object.keys(data).length > 0) out.push('a ping carries no data');
+  } else if (body.type === 'projects.automation_wake') {
+    for (const k of Object.keys(data)) {
+      if (!['project_id', 'task_id', 'rule_id', 'trigger_event', 'priority', 'status', 'triggered_at'].includes(k)) {
+        out.push(`unknown data key ${k}`);
+      }
+    }
+    if (typeof data.project_id !== 'string' || !UUID_RE.test(data.project_id)) out.push('project_id is not an id');
+    if (typeof data.rule_id !== 'string' || !UUID_RE.test(data.rule_id)) out.push('rule_id is not an id');
+    if (
+      typeof data.trigger_event !== 'string' ||
+      ![
+        'task.created',
+        'task.status_changed',
+        'task.priority_changed',
+        'task.subtasks_all_done',
+        'github.pr_merged',
+        'triage.received',
+        'cycle.completed',
+        'task.overdue',
+      ].includes(data.trigger_event)
+    ) {
+      out.push('trigger_event is not a valid automation trigger');
+    }
+    if (typeof data.triggered_at !== 'string' || !INSTANT_RE.test(data.triggered_at)) out.push('triggered_at is not an instant');
+    if ('task_id' in data && (typeof data.task_id !== 'string' || !UUID_RE.test(data.task_id))) out.push('task_id is not an id');
+    if ('priority' in data && (typeof data.priority !== 'string' || !['none', 'low', 'medium', 'high', 'urgent'].includes(data.priority))) {
+      out.push('priority is invalid');
+    }
+    if (
+      'status' in data &&
+      (typeof data.status !== 'string' || !['todo', 'in_progress', 'waiting', 'in_review', 'done', 'cancelled'].includes(data.status))
+    ) {
+      out.push('status is invalid');
+    }
   } else if (body.type === 'meetings.minutes_published') {
     for (const k of Object.keys(data)) if (k !== 'meeting_id' && k !== 'published_at') out.push(`unknown data key ${k}`);
     if (typeof data.meeting_id !== 'string' || !UUID_RE.test(data.meeting_id)) out.push('meeting_id is not an id');
@@ -331,7 +365,22 @@ const VALID = [
   { ...base, type: 'ping', data: {} },
 ];
 // The optional type's body, which the builder may or may not make yet: if it makes one, it is exactly this.
-const OPTIONAL_VALID = [{ ...base, type: 'meetings.minutes_published', data: { meeting_id: UUID, published_at: '2026-11-12T02:59:58.123Z' } }];
+const OPTIONAL_VALID = [
+  { ...base, type: 'meetings.minutes_published', data: { meeting_id: UUID, published_at: '2026-11-12T02:59:58.123Z' } },
+  {
+    ...base,
+    type: 'projects.automation_wake',
+    data: {
+      project_id: UUID,
+      task_id: UUID,
+      rule_id: UUID,
+      trigger_event: 'task.status_changed',
+      priority: 'urgent',
+      status: 'done',
+      triggered_at: '2026-11-12T02:59:58.123Z',
+    },
+  },
+];
 // What a body must refuse, each with the thing that must not cross.
 const HOSTILE: Array<[string, unknown]> = [
   ['a name beside the ids', { ...VALID[0], data: { items: [{ ...item, party_name: 'Công ty TNHH Nguyễn Văn A' }] } }],
@@ -360,6 +409,10 @@ const HOSTILE: Array<[string, unknown]> = [
   ['no meeting id', { ...OPTIONAL_VALID[0], data: { published_at: '2026-11-12T02:59:58.123Z' } }],
   ['items in the minutes event', { ...OPTIONAL_VALID[0], data: { items: [] } }],
   ['a minutes event with a note at the top', { ...OPTIONAL_VALID[0], note: 'gọi lại khách' }],
+  ['a title inside projects.automation_wake', { ...OPTIONAL_VALID[1], data: { ...OPTIONAL_VALID[1]!.data, title: 'Fix billing leak' } }],
+  ['a description inside projects.automation_wake', { ...OPTIONAL_VALID[1], data: { ...OPTIONAL_VALID[1]!.data, description: 'Nguyen Van A comment' } }],
+  ['uppercase UUID inside projects.automation_wake', { ...OPTIONAL_VALID[1], data: { ...OPTIONAL_VALID[1]!.data, project_id: UUID.toUpperCase() } }],
+  ['invalid trigger_event inside projects.automation_wake', { ...OPTIONAL_VALID[1], data: { ...OPTIONAL_VALID[1]!.data, trigger_event: 'task.free_text' } }],
 ];
 
 describe('what a wake-up body may carry (#3024)', () => {

@@ -10,8 +10,9 @@
 //   reviews, #2520). It is still given, with `commentary` and the list of unconfirmed rows, so the screen and the Excel file label every figure "Số liệu tạm, kế toán chưa xác nhận tỷ lệ"; the label goes
 //   when the rows are confirmed, with no code change. `forExport` still refuses while revenue is unassigned. Refused too for an entity with no profile in the quarter, a household that files no
 //   return (group 1), the income method (a later slice), and a profile that changes inside the quarter (the quarter cannot be asked for in parts).
-// - The Decree 174 VAT cut is not applied to all revenue (#3710): the profile's answer decides. `vatCut` carries the cut by line, `totals.vat` stays the VAT before the cut, and `due` and `overpaid` follow the VAT
-//   payable (VAT less the cut) plus the PIT.
+// - The Decree 174 VAT cut is not applied to all revenue (#3710): the profile's answer decides. `vatCut` carries the cut by line, `totals.vat` stays the VAT before the cut.
+// - On 01/CNKD (#6781): PIT on the return lines stays BEFORE the Decree 398 30% PIT cut (the cut is claimed on its own Decree 398 form, so netting it here would double-claim it); and tax payable
+//   of 50,000 VND or less after deducting platform withholding is exempt (Decree 252/2026 Art. 32.2.b), with `exempt` holding the exempted amount and `due` set to 0.
 // Amounts are decimal strings through decimal.js, never JS numbers.
 import type { HouseholdCnkd, HouseholdCnkdLine } from '@ludy/kernel-contract';
 import { HOUSEHOLD_TRADES, zHouseholdCnkd, zHouseholdCnkdGet } from '@ludy/kernel-contract';
@@ -19,6 +20,7 @@ import type { MemberRole } from '@ludy/db';
 import { DomainError, defineQuery } from '@ludy/kernel-runtime';
 import { money, sum, toMoney } from '@ludy/l10n-vn';
 import { ledgerPeriod } from './domain/ledger-reports.ts';
+import { settle } from './domain/household-qtt.ts';
 import { pickInForce } from './domain/household-rules.ts';
 import { taxOn } from './domain/household-tax.ts';
 import { householdProfileView } from './household.ts';
@@ -31,8 +33,6 @@ const ALL: readonly MemberRole[] = ['owner', 'admin', 'member', 'viewer'];
 const FORM = '01/CNKD';
 
 const notRequired = () => new DomainError('HOUSEHOLD_RETURN_NOT_REQUIRED', 422, 'Hộ kinh doanh này không phải kê khai tờ khai 01/CNKD theo quý trong kỳ đã chọn');
-
-const nonNegative = (value: ReturnType<typeof money>) => (value.lt(0) ? money(0) : value);
 
 export const householdCnkd = defineQuery({
   name: 'finance.household.cnkd',
@@ -181,6 +181,7 @@ export const householdCnkd = defineQuery({
       answer: profile.vatCutEligible,
       pitApplies: true,
       deductionTrade: input.deductionTrade,
+      ...(input.deductionAllocation !== undefined ? { deductionAllocation: input.deductionAllocation } : {}),
       revenue: {
         toDate,
         before: beforeGiven,
@@ -188,7 +189,10 @@ export const householdCnkd = defineQuery({
         unassignedHeld: !complete || !quarterUnassigned.isZero() || !beforeUnassigned.isZero() || ambiguousBefore,
       },
     });
-    const owed = year.block.payable ? money(year.block.payable.vat).plus(year.block.payable.pit) : null;
+    // PIT on 01/CNKD stays before the Decree 398 30% cut (#6781): that cut is claimed on the separate Decree 398 form, so netting it here would double-claim it.
+    // Tax payable of 50,000 VND or less after platform withholding is exempt (Decree 252/2026 Art. 32.2.b).
+    const owed = year.block.payable ? money(year.block.payable.vat).plus(year.block.payable.pitBefore) : null;
+    const settled = owed ? settle(toMoney(owed), toMoney(withheldTotal), '0') : null;
 
     const unconfirmed: HouseholdCnkd['unconfirmed'] = [];
     if (form.status !== 'confirmed') unconfirmed.push({ kind: 'form', key: `${FORM} ${form.version}`, effectiveFrom: form.effective_from });
@@ -226,8 +230,9 @@ export const householdCnkd = defineQuery({
       vatCut,
       yearToDate: year.block,
       withheld: { total: toMoney(withheldTotal), settlements: withheldRows },
-      due: owed ? toMoney(nonNegative(owed.minus(withheldTotal))) : null,
-      overpaid: owed ? toMoney(nonNegative(withheldTotal.minus(owed))) : null,
+      exempt: settled ? settled.exempt : null,
+      due: settled ? settled.due : null,
+      overpaid: settled ? settled.overpaid : null,
       unconfirmed,
       commentary,
     });

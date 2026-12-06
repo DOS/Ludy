@@ -12,7 +12,7 @@ export const NOTIFICATION_KINDS = {
   // A conversation that is New and needs an answer (CV3, #2306): told to the assignee, else the available members who read it, else owners and admins.
   kernel: ['kernel.approval_waiting', 'kernel.file_unreadable', 'kernel.task_assigned', 'kernel.task_rerouted', 'kernel.original_flagged', 'kernel.ai_budget', 'kernel.conversation_new'],
   // A connection of the books that needs a person (#6549): a bank feed connection that expired.
-  finance: ['finance.bank_attention', 'finance.portal_attention', 'finance.period_closing', 'finance.connection_attention'],
+  finance: ['finance.bank_attention', 'finance.portal_attention', 'finance.period_closing', 'finance.tax_deadline', 'finance.household_tax', 'finance.connection_attention'],
   // A to-do's reminder (#1675): it holds no text, the to-do shows in My work.
   notes: ['notes.todo_due'],
   // An ad account whose connection stopped, so its updates are paused until an owner or admin connects it again (#2219).
@@ -45,11 +45,31 @@ export const REQUIRED_NOTIFICATION_KINDS = [
   'kernel.telegram_chat_displaced',
   'email.guard_paused',
   'email.domain_failing',
+  // A receiving bank account number was recorded or its bank replaced (#6816): a security notice to the owners, never muted.
+  'finance.bank_number_changed',
 ] as const;
 type ShownNotificationKind = KnownNotificationKind | (typeof REQUIRED_NOTIFICATION_KINDS)[number];
 
 export const isKnownKind = (kind: string): kind is ShownNotificationKind =>
   (REQUIRED_NOTIFICATION_KINDS as readonly string[]).includes(kind) || Object.values(NOTIFICATION_KINDS).some((kinds) => (kinds as readonly string[]).includes(kind));
+
+// What a finance.bank_number_changed notice says (#6816): the last four digits (never more), the chart account, whether a number was added or only its bank replaced, and who did it. `by` is a user id the notice
+// keeps; the name is read from the org's members when the notice is shown, so a member who left or was renamed is never copied here. Anything that is not four digits reads as no digits.
+export function bankNumberChange(detail: Readonly<Record<string, string | undefined>>): { last4: string; account: string; change: 'new' | 'bank'; by: string | null } {
+  return {
+    last4: /^\d{4}$/.test(detail.last4 ?? '') ? (detail.last4 as string) : '',
+    account: detail.bankAccount ?? '',
+    change: detail.change === 'bank' ? 'bank' : 'new',
+    by: detail.by ? detail.by : null,
+  };
+}
+
+// The name of a member by id, from the org's members: the display name, else the email, else nothing (the caller says "a member").
+export function memberNameOf(members: ReadonlyArray<{ userId: string; displayName: string | null; email: string }>, userId: string | null): string | null {
+  if (!userId) return null;
+  const m = members.find((x) => x.userId === userId);
+  return m ? m.displayName?.trim() || m.email || null : null;
+}
 
 // The reasons a finance.connection_attention notice carries (#6549): an expired connection and the closed kinds a bank feed's last pull ended in. The text of each is its own message
 // (text.connection_attention_<reason>); anything else (a reason a later version adds) reads as the general one.
@@ -90,8 +110,11 @@ export type NotificationTarget =
   | { to: 'inbox' }
   | { to: 'bank'; account?: string }
   | { to: 'connections' }
+  | { to: 'bankNumbers' }
   | { to: 'portal'; sale?: true; legalEntityId?: string }
   | { to: 'ledger' }
+  | { to: 'overview' }
+  | { to: 'household'; legalEntityId?: string }
   | { to: 'myWork' }
   | { to: 'task'; id: string }
   | { to: 'conversation'; id: string }
@@ -143,10 +166,19 @@ export function notificationTarget(item: {
     }
     case 'finance.period_closing':
       return { to: 'ledger' };
+    // A tax obligation coming due (#6768) opens the overview, where the tax calendar lists it with its "Done" mark.
+    case 'finance.tax_deadline':
+      return { to: 'overview' };
+    // A reminder or an alert of a household business's tax calendar (#6784) opens the Household screen, where the calendar and the alerts are shown.
+    case 'finance.household_tax':
+      return { to: 'household', ...(item.legalEntityId ? { legalEntityId: item.legalEntityId } : {}) };
     // A bank feed or e-invoice provider connection that expired or keeps failing opens Settings > Connections, where its status is shown and it is connected again (#6549, #6557).
     // (Slice 1a sent it to the bank screen, which is the statement import and has no connection status: fixed with slice 1b.)
     case 'finance.connection_attention':
       return { to: 'connections' };
+    // A receiving number that was recorded or whose bank was replaced (#6816) opens the card of the numbers (Settings > Connections), where the owner reads it and removes it if it is not theirs.
+    case 'finance.bank_number_changed':
+      return { to: 'bankNumbers' };
     case 'notes.todo_due':
       return { to: 'myWork' };
     case 'projects.weekly_status':

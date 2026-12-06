@@ -566,6 +566,9 @@ suite('invariant (#2604, ADR-0056): private projects visibility and cross-module
           'portal_task',
           'portal_update',
           'project',
+          'project_automation_proposal',
+          'project_automation_rule',
+          'project_automation_run',
           'project_column',
           'project_custom_field',
           'project_cycle',
@@ -906,6 +909,25 @@ suite('invariant (#2604, ADR-0056): private projects visibility and cross-module
           [orgId, privateProjectId],
         ),
       ).toEqual({ ok: true, rowCount: 0 });
+      const insAutomationRule = await attemptSql(
+        actor,
+        `INSERT INTO ludy_projects.project_automation_rule (org_id, project_id, name, trigger_event, conditions, actions) VALUES ($1, $2, 'Hijack rule', 'task.created', '[]'::jsonb, '[]'::jsonb)`,
+        [orgId, privateProjectId],
+      );
+      expect(insAutomationRule).toMatchObject({ ok: false, code: '42501' });
+      expect(
+        await attemptSql(
+          actor,
+          `UPDATE ludy_projects.project_automation_rule SET enabled = false WHERE org_id = $1 AND project_id = $2`,
+          [orgId, privateProjectId],
+        ),
+      ).toEqual({ ok: true, rowCount: 0 });
+      const insAutomationProposal = await attemptSql(
+        actor,
+        `INSERT INTO ludy_projects.project_automation_proposal (org_id, project_id, action_type, payload, tainted) VALUES ($1, $2, 'bulk_edit', '{}'::jsonb, true)`,
+        [orgId, privateProjectId],
+      );
+      expect(insAutomationProposal).toMatchObject({ ok: false, code: '42501' });
       expect(
         await attemptSql(
           actor,

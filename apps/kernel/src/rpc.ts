@@ -24,7 +24,7 @@ import {
   validateSignaturePngBase64,
 } from '@ludy/mod-sign';
 import { SANDBOX_CA_SECRET, createSandboxCaAdapter } from '@ludy/sign';
-import type { EmailBlock, EmailLintResult, EmailTemplateLocale, ProjectPortalLinkMutateResult, SignApiKeyListResult, SignApiKeyRecord, SignCaConnectionRecord, SignCaSettingsResult, SignDepositProfileContract, SignWebhookDeleteResult, SignWebhookDeliveriesResult, SignWebhookListResult, SignWebhookPingResult, SignWebhookRecord } from '@ludy/kernel-contract';
+import type { EmailBlock, EmailLintResult, EmailTemplateLocale, ProjectAutomationProposalView, ProjectPortalLinkMutateResult, SignApiKeyListResult, SignApiKeyRecord, SignCaConnectionRecord, SignCaSettingsResult, SignDepositProfileContract, SignWebhookDeleteResult, SignWebhookDeliveriesResult, SignWebhookListResult, SignWebhookPingResult, SignWebhookRecord } from '@ludy/kernel-contract';
 import type { ContactProfileExtractSourceOutput, McpWakeView, MeetingHookView, MeetingResearchSourceOutput } from '@ludy/kernel-contract';
 import { makePairingCode } from './mcp-endpoint.ts';
 import { assertWakeHostPublic, makeWakeSecret, type WakeResolve } from './mcp-wake-setup.ts';
@@ -94,7 +94,7 @@ import type { z } from 'zod';
 import type { CompanyCandidates, ConversationAutoDraft, ConversationTaskTitleSourceOutput, zAgentBudget, zAgentTemplate, zAiMeter, zAiUsageReport, zSignEnvelopeDetail, zSignTemplateDetail, zTask } from '@ludy/kernel-contract';
 import type { FollowupSource, MeetingBriefSource, SuggestedSlots } from '@ludy/mod-crm';
 import type { MeetingResults, MeetingPortalUpdateSource, Notes, Transcript } from '@ludy/kernel-contract';
-import type { ProjectCycleSummarySource, ProjectDeliveryInsightsSource, ProjectGithubIssueMatchSource, ProjectGithubPrSummarySource, ProjectIssueTriageSuggestSource, ProjectPortalStatusDraftSource, ProjectTriageAssistSource, ProjectWeeklyStatusSource, ProjectWorkloadRebalanceAssistSource, RoadmapAiChangelogSource, RoadmapAiDedupeSource, RoadmapAiSignalMatchSource } from '@ludy/mod-projects';
+import type { ProjectAutomationDraftSource, ProjectAutomationVySuggestSource, ProjectCycleSummarySource, ProjectDeliveryInsightsSource, ProjectGithubIssueMatchSource, ProjectGithubPrSummarySource, ProjectIssueTriageSuggestSource, ProjectPortalStatusDraftSource, ProjectTriageAssistSource, ProjectWeeklyStatusSource, ProjectWorkloadRebalanceAssistSource, RoadmapAiChangelogSource, RoadmapAiDedupeSource, RoadmapAiSignalMatchSource } from '@ludy/mod-projects';
 import { enrichMeetingSignalMatchSource } from '@ludy/mod-projects';
 import { sql } from 'kysely';
 import { AiBudgetExhaustedError, GITHUB_ISSUE_MATCH_CANDIDATES_MAX, withAiScope, type AiMeter, type BriefFacts, type BriefResult, type ProjectGithubIssueMatchCandidateInput, type WeeklyFacts, type WeeklyResult } from '@ludy/agent';
@@ -111,6 +111,7 @@ import {
 } from './meeting-portal-update-ai.ts';
 import { minutesLink, postMinutesFromClick, saveMinutesChannel, type MinutesChatDeps } from './meeting-chat.ts';
 import { saveMeetingSummaryAsNote } from './notes-meeting-summary.ts';
+import { saveMeetingActionItemsAsTodos } from './notes-meeting-todos.ts';
 import { explainPayrollDiff, explainPayslip, explainSelfPayslip, flagMonth, prepareMonth, type PayrollAi, type PayrollExplainAi, type PayrollReads, type SelfPayrollExplainReads } from './payroll-coworker-ai.ts';
 import { checkLaborReadiness, type LaborCheckAi, type LaborCheckPorts } from './labor-coworker-ai.ts';
 import { generateRecruitingBrief, type RecruitingBriefAi, type RecruitingBriefPorts } from './recruiting-coworker-ai.ts';
@@ -240,6 +241,7 @@ import { preparePortalStatusDraft, projectPortalAi } from './project-portal-ai.t
 import { prepareRoadmapChangelogDraft, prepareRoadmapDedupe, prepareRoadmapSignalMatch, projectRoadmapAi } from './project-roadmap-ai.ts';
 import { prepareProjectTriageAssist, projectTriageAi } from './project-triage-ai.ts';
 import { prepareProjectIssueTriageSuggest, projectIssueTriageAi } from './project-issue-triage-ai.ts';
+import { prepareProjectAutomationRuleDraft, prepareProjectAutomationVySuggest, projectAutomationAi } from './project-automation-ai.ts';
 import { prepareProjectGithubIssueMatch, prepareProjectGithubPrSummary, projectGithubAi } from './project-github-ai.ts';
 import { prepareProjectWorkloadRebalanceAssist, projectWorkloadAi } from './project-workload-ai.ts';
 import { prepareProjectDeliveryInsights, projectDeliveryInsightsAi } from './project-delivery-insights-ai.ts';
@@ -1144,6 +1146,19 @@ export function createRpcHandler(
   const projectIssueTriageCoworker = projectIssueTriageAi(
     conversationReader?.projectIssueTriageSuggest
       ? { projectIssueTriageSuggest: conversationReader.projectIssueTriageSuggest.bind(conversationReader) }
+      : null,
+    suggestionBudget(),
+  );
+  const projectAutomationCoworker = projectAutomationAi(
+    conversationReader
+      ? {
+          ...(conversationReader.projectAutomationRuleDraft
+            ? { projectAutomationRuleDraft: conversationReader.projectAutomationRuleDraft.bind(conversationReader) }
+            : {}),
+          ...(conversationReader.projectAutomationVySuggest
+            ? { projectAutomationVySuggest: conversationReader.projectAutomationVySuggest.bind(conversationReader) }
+            : {}),
+        }
       : null,
     suggestionBudget(),
   );
@@ -2847,6 +2862,7 @@ export function createRpcHandler(
       fromMeetingSummary: os.notes.fromMeetingSummary.handler(({ context, input }) =>
         inNotes(context, (orgId, actor) => saveMeetingSummaryAsNote(runtime, orgId, actor, input)),
       ),
+      meetingHandoffState: os.notes.meetingHandoffState.handler(notesQuery('notes.meeting_handoff.state')),
       update: os.notes.update.handler(notesCommand('notes.note.update')),
       versions: os.notes.versions.handler(notesQuery('notes.note.versions')),
       restoreVersion: os.notes.restoreVersion.handler(notesCommand('notes.note.restore_version')),
@@ -2910,6 +2926,9 @@ export function createRpcHandler(
         create: os.notes.todos.create.handler(notesCommand('notes.todo.create')),
         quickCapture: os.notes.todos.quickCapture.handler(notesCommand('notes.todo.quick_capture')),
         acceptSuggestions: os.notes.todos.acceptSuggestions.handler(notesCommand('notes.todo.accept_suggestions')),
+        fromMeetingActionItem: os.notes.todos.fromMeetingActionItem.handler(({ context, input }) =>
+          inNotes(context, (orgId, actor) => saveMeetingActionItemsAsTodos(runtime, orgId, actor, input)),
+        ),
         update: os.notes.todos.update.handler(notesCommand('notes.todo.update')),
         complete: os.notes.todos.complete.handler(notesCommand('notes.todo.complete')),
         reopen: os.notes.todos.reopen.handler(notesCommand('notes.todo.reopen')),
@@ -5367,6 +5386,10 @@ export function createRpcHandler(
       list: os.vouchers.list.handler(({ context, input }) =>
         inFinance(context, (orgId, actor) => runtime.query('finance.vouchers.list', input, { actor, orgId })),
       ),
+      // One posted voucher for its print view (#6814).
+      get: os.vouchers.get.handler(({ context, input }) =>
+        inFinance(context, (orgId, actor) => runtime.query('finance.voucher.get', input, { actor, orgId })),
+      ),
       openForeignInvoices: os.vouchers.openForeignInvoices.handler(({ context, input }) =>
         inFinance(context, (orgId, actor) => runtime.query('finance.vouchers.open_foreign_invoices', input, { actor, orgId })),
       ),
@@ -5582,6 +5605,7 @@ export function createRpcHandler(
     financeCitEstimate: {
       get: os.financeCitEstimate.get.handler(({ context, input }) => inFinance(context, (orgId, actor) => runtime.query<FinanceCitEstimate>('finance.cit.estimate', input, { actor, orgId }))),
       // The text is asked of the model outside any transaction, from the figures the worksheet read in the member's own one (their legal entities only); the model is told the worksheet's own result and nothing else.
+      setYearInput: os.financeCitEstimate.setYearInput.handler(({ context, input }) => inFinance(context, (orgId, actor) => runtime.execute('finance.cit.year_input.set', input, { actor, orgId }))),
       explain: os.financeCitEstimate.explain.handler(({ context, input }) =>
         inFinance(context, async (orgId, actor) => {
           const { lang, ...ask } = input;
@@ -5644,6 +5668,7 @@ export function createRpcHandler(
       rules: os.household.rules.handler(({ context, input }) => inFinance(context, (orgId, actor) => runtime.query('finance.household.rules', input ?? {}, { actor, orgId }))),
       s1a: os.household.s1a.handler(({ context, input }) => inFinance(context, (orgId, actor) => runtime.query('finance.household.s1a', input, { actor, orgId }))),
       cnkd: os.household.cnkd.handler(({ context, input }) => inFinance(context, (orgId, actor) => runtime.query('finance.household.cnkd', input, { actor, orgId }))),
+      taxCalendar: os.household.taxCalendar.handler(({ context, input }) => inFinance(context, (orgId, actor) => runtime.query('finance.household.tax_calendar', input, { actor, orgId }))),
       qtt: os.household.qtt.handler(({ context, input }) => inFinance(context, (orgId, actor) => runtime.query('finance.household.qtt', input, { actor, orgId }))),
       // The plain-words explanation is asked of the model outside any transaction, from the worksheet result read in the member's own transaction (zero PII).
       qttExplain: os.household.qttExplain.handler(({ context, input }) =>
@@ -6335,6 +6360,15 @@ export function createRpcHandler(
         cancel: os.stock.counts.cancel.handler(({ context, input }) => inFinance(context, (orgId, actor) => runtime.execute('finance.stock_count.cancel', input, { actor, orgId }))),
         confirmEmpty: os.stock.counts.confirmEmpty.handler(({ context, input }) => inFinance(context, (orgId, actor) => runtime.execute('finance.stock_count.confirm_empty', input, { actor, orgId }))),
       },
+      opening: {
+        check: os.stock.opening.check.handler(({ context, input }) => inFinance(context, (orgId, actor) => runtime.query('finance.stock.opening.check', input ?? {}, { actor, orgId }))),
+        record: os.stock.opening.record.handler(({ context, input }) =>
+          inFinance(context, (orgId, actor) => {
+            const { idempotencyKey, ...rest } = input;
+            return runtime.execute('finance.stock.opening.record', rest, { actor, orgId, idempotencyKey });
+          }),
+        ),
+      },
     },
     accountRules: {
       list: os.accountRules.list.handler(({ context, input }) =>
@@ -6350,6 +6384,12 @@ export function createRpcHandler(
     vat: {
       period: os.vat.period.handler(({ context, input }) =>
         inFinance(context, (orgId, actor) => runtime.query('finance.vat.period', input, { actor, orgId })),
+      ),
+      ledgerTie: os.vat.ledgerTie.handler(({ context, input }) =>
+        inFinance(context, (orgId, actor) => runtime.query('finance.vat.ledger_tie', input, { actor, orgId })),
+      ),
+      offsetCheck: os.vat.offsetCheck.handler(({ context, input }) =>
+        inFinance(context, (orgId, actor) => runtime.query('finance.vat.offset_check', input, { actor, orgId })),
       ),
       // The sentence is asked of the model outside any transaction, from the lists the working read in the member's own one (their legal entities only).
       explain: os.vat.explain.handler(({ context, input }) =>
@@ -6551,6 +6591,12 @@ export function createRpcHandler(
       ),
       signDepositMatches: os.bank.signDepositMatches.handler(({ context, input }) =>
         inFinance(context, (orgId, actor) => runtime.query('finance.bank.sign_deposit_matches', input, { actor, orgId })),
+      ),
+      internalTransferMatches: os.bank.internalTransferMatches.handler(({ context, input }) =>
+        inFinance(context, (orgId, actor) => runtime.query('finance.bank.internal_transfer_matches', input, { actor, orgId })),
+      ),
+      balanceCheck: os.bank.balanceCheck.handler(({ context, input }) =>
+        inFinance(context, (orgId, actor) => runtime.query('finance.bank.balance_check', input, { actor, orgId })),
       ),
       // The candidates are read again here in the owner's or admin's own transaction, so the facts the model is told come from the books and the line, never from the caller.
       payrollExplain: os.bank.payrollExplain.handler(({ context, input }) =>
@@ -8315,6 +8361,107 @@ export function createRpcHandler(
               source,
               input.language ?? 'vi',
             );
+          }),
+        ),
+      },
+      automations: {
+        rulesList: os.projects.automations.rulesList.handler(projectsQuery('projects.automation.rule.list')),
+        ruleCreate: os.projects.automations.ruleCreate.handler(projectsCommand('projects.automation.rule.create')),
+        ruleUpdate: os.projects.automations.ruleUpdate.handler(projectsCommand('projects.automation.rule.update')),
+        ruleDelete: os.projects.automations.ruleDelete.handler(projectsCommand('projects.automation.rule.delete')),
+        runsList: os.projects.automations.runsList.handler(projectsQuery('projects.automation.runs.list')),
+        proposalsList: os.projects.automations.proposalsList.handler(projectsQuery('projects.automation.proposal.list')),
+        proposalCreate: os.projects.automations.proposalCreate.handler(projectsCommand('projects.automation.proposal.create')),
+        proposalApprove: os.projects.automations.proposalApprove.handler(projectsCommand('projects.automation.proposal.approve')),
+        proposalReject: os.projects.automations.proposalReject.handler(projectsCommand('projects.automation.proposal.reject')),
+        draftRule: os.projects.automations.draftRule.handler(({ context, input }) =>
+          inProjects(context, async (orgId, actor) => {
+            const source = await runtime.query<ProjectAutomationDraftSource>(
+              'projects.automation.draft_source',
+              { projectId: input.projectId },
+              { actor, orgId },
+            );
+            return prepareProjectAutomationRuleDraft(
+              projectAutomationCoworker,
+              orgId,
+              actor.userId,
+              source,
+              input.prompt,
+              input.language ?? 'vi',
+            );
+          }),
+        ),
+        vySuggest: os.projects.automations.vySuggest.handler(({ context, input }) =>
+          inProjects(context, async (orgId, actor) => {
+            const source = await runtime.query<ProjectAutomationVySuggestSource>(
+              'projects.automation.vy_suggest_source',
+              {
+                projectId: input.projectId,
+                ...(input.taskId === undefined ? {} : { taskId: input.taskId }),
+                ...(input.feedbackId === undefined ? {} : { feedbackId: input.feedbackId }),
+                ...(input.cycleId === undefined ? {} : { cycleId: input.cycleId }),
+                actionType: input.actionType,
+              },
+              { actor, orgId },
+            );
+            const result = await prepareProjectAutomationVySuggest(
+              projectAutomationCoworker,
+              orgId,
+              actor.userId,
+              source,
+              input.language ?? 'vi',
+            );
+            if (result.ai !== 'used' || !result.suggestion || !input.saveProposal) {
+              return result;
+            }
+            const s = result.suggestion;
+            let payload: Record<string, unknown> = {};
+            if (input.actionType === 'triage_suggest') {
+              payload = {
+                ...(input.taskId ? { taskId: input.taskId } : {}),
+                priority: s.triage?.priority ?? null,
+                issueType: s.triage?.issueType ?? null,
+                labelIds: s.triage?.labelIds ?? [],
+              };
+            } else if (input.actionType === 'summarize_thread') {
+              payload = {
+                ...(input.taskId ? { taskId: input.taskId } : {}),
+                summaryText: s.summaryText ?? '',
+              };
+            } else if (input.actionType === 'draft_subtasks') {
+              payload = {
+                ...(input.taskId ? { taskId: input.taskId } : {}),
+                subtaskTitles: s.subtaskTitles ?? [],
+              };
+            } else if (input.actionType === 'draft_release_notes') {
+              payload = {
+                ...(source.portalLinkId ? { portalLinkId: source.portalLinkId } : {}),
+                title: s.title && s.title.trim().length > 0 ? s.title : source.projectName,
+                bodyMd: s.releaseNotesMd ?? '',
+              };
+            } else if (input.actionType === 'draft_portal_reply') {
+              payload = {
+                ...(input.feedbackId ? { feedbackId: input.feedbackId } : {}),
+                replyBody: s.portalReplyBody ?? '',
+              };
+            }
+            const created = await runtime.execute<{ proposal: ProjectAutomationProposalView }>(
+              'projects.automation.proposal.create',
+              {
+                ...(input.taskId ? { taskId: input.taskId } : {}),
+                projectId: input.projectId,
+                actionType: input.actionType,
+                title: s.title,
+                reason: s.reason,
+                payload,
+              },
+              { actor, orgId, idempotencyKey: input.idempotencyKey ?? randomUUID() },
+            );
+            return {
+              ai: 'used' as const,
+              suggestion: result.suggestion,
+              savedProposal: created.proposal,
+            };
           }),
         ),
       },

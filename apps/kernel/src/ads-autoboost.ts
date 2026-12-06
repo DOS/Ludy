@@ -1,0 +1,106 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// The automatic Boost sweep (ads W6 slice 2, issue #6539; the rule is #6511, plan docs/plan/ads-write.md W6). It runs inside the hourly ads sweep, per org, as the system, and decides WHICH
+// posts to offer to a rule; whether money moves is decided by `ads.autoboost.run_one` alone, in one transaction under the org's lock, and by the database behind it. Per rule that is on:
+//   1. `ads.autoboost.due` gives the rules whose approval still stands, with the values the approval froze (the Page, the threshold, the window) and the posts already dealt with;
+//   2. `social.autoboost.candidates` gives, from what Social already stores, the posts of THAT Page that did at least the rule's threshold times better than the Page's usual within the rule's
+//      window, with the words they were published with: nothing the caller or a person typed reaches the boost, and Ads reads no Social table;
+//   3. `ads.autoboost.run_one` runs each one. The posts' own words launch as they are: this sweep never rewords (`aiWorded` stays false); a creative the AI coworker rewords is a later step and
+//      is always a draft a person approves (the command refuses to launch it). The rule works on the threshold alone, with AI off.
+// A rule's refusals stop its run (the rule is off, the switches are off, the account is not ready, an account or org cap is reached): offering more posts could not change the answer.
+// Ids and codes only are logged; no post's words are.
+import { DomainError, type Runtime } from '@ludy/kernel-runtime';
+import type { AdsAutoboostDueRule, AdsAutoboostRun } from '@ludy/kernel-contract';
+
+const SYSTEM = { type: 'system' as const, component: 'ads' };
+
+// Posts one run of a rule looks at; the rest wait for the next sweep (the best come first).
+export const AUTOBOOST_PER_RULE = 10;
+
+// A refusal after which more posts cannot be launched in this run.
+const STOPS: ReadonlySet<string> = new Set(['rule_off', 'switches_off', 'account_not_ready', 'account_cap']);
+
+export interface AdsAutoboostTally {
+  rules: number;
+  offered: number;
+  launched: number;
+  waiting: number;
+  skipped: number;
+  failed: number;
+}
+
+interface Candidate {
+  postId: string;
+  headline: string;
+  primaryText: string;
+  linkUrl: string | null;
+}
+
+// The database failed in a way that passes: left to the next sweep, which asks again (nothing was written by the call that failed).
+const passing = (error: unknown): boolean => error instanceof DomainError && (error.code === 'RETRY' || error.code === 'OVERLOADED' || error.code === 'INTERNAL');
+
+export async function runAdsAutoboostForOrg(deps: { runtime: Runtime }, orgId: string): Promise<AdsAutoboostTally> {
+  const options = { actor: SYSTEM, orgId };
+  const tally: AdsAutoboostTally = { rules: 0, offered: 0, launched: 0, waiting: 0, skipped: 0, failed: 0 };
+  let rules: AdsAutoboostDueRule[];
+  try {
+    rules = await deps.runtime.query<AdsAutoboostDueRule[]>('ads.autoboost.due', {}, options);
+  } catch (error) {
+    // Ads is off for the org (the app gate) or the read failed: no rule runs now.
+    if (error instanceof DomainError && !passing(error)) return tally;
+    throw error;
+  }
+  // A failure that passes ends only the rule it hit; the other rules still run, and the first such failure is raised at the end so the sweep logs it and the next sweep asks again.
+  let deferred: unknown = null;
+  for (const rule of rules) {
+    tally.rules++;
+    let candidates: Candidate[];
+    try {
+      candidates = await deps.runtime.query<Candidate[]>(
+        'social.autoboost.candidates',
+        {
+          pageConnectionId: rule.pageConnectionId,
+          threshold: rule.threshold,
+          withinDays: rule.withinDays,
+          excludePostIds: rule.handledPostIds,
+          // A goal other than messages needs the post's own https link: a post without one is refused by the plan every sweep and would hold a slot the others could use.
+          requireLink: rule.goal !== 'messages',
+          limit: AUTOBOOST_PER_RULE,
+        },
+        options,
+      );
+    } catch (error) {
+      // Social is off for the org, or the Page is gone: nothing to offer this rule now.
+      if (error instanceof DomainError && !passing(error)) continue;
+      deferred ??= error;
+      continue;
+    }
+    ruleRun: for (const post of candidates) {
+      tally.offered++;
+      let done: AdsAutoboostRun;
+      try {
+        done = await deps.runtime.execute<AdsAutoboostRun>(
+          'ads.autoboost.run_one',
+          { ruleId: rule.ruleId, postId: post.postId, creative: { headline: post.headline, primaryText: post.primaryText }, linkUrl: post.linkUrl, aiWorded: false },
+          options,
+        );
+      } catch (error) {
+        if (error instanceof DomainError && !passing(error)) {
+          // The run refused this post (a rule that changed meanwhile, a plan the rules refuse): the next post may still go.
+          tally.failed++;
+          console.warn(`[ads-autoboost] ${orgId}: rule ${rule.ruleId} refused post ${post.postId}: ${error.code}`);
+          continue;
+        }
+        deferred ??= error;
+        break ruleRun;
+      }
+      if (done.outcome === 'launched') tally.launched++;
+      else if (done.outcome === 'needs_approval') tally.waiting++;
+      else {
+        tally.skipped++;
+        if (STOPS.has(done.reason)) break;
+      }
+    }
+  }
+  if (deferred !== null) throw deferred;
+  return tally;
+}

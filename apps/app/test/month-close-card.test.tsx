@@ -65,6 +65,19 @@ const hrefs = (html: string) => [...html.matchAll(/<a [^>]*href="([^"]*)"/g)].ma
 beforeEach(() => cache.current?.clear());
 
 describe('the month-close checklist card', () => {
+  it('shows the cash row with the number of days and the finance coworker\'s sentence, and links to the vouchers (#6769)', async () => {
+    const withCash: MonthClose = { ...CHECKLIST, items: [item('bank', 17), item('cash', 3), item('lock', 1)] };
+    const en = await render(withCash, NONE('off'), 'en');
+    expect(en).toContain(`${COWORKERS.finance} sees cash on hand (111) below zero on 3 days of this month`);
+    expect(en).toMatch(/data-testid="month-close-count-cash"[^>]*>3</);
+    expect(en).toContain('href="/o/demo/vouchers"');
+    expect(en).toContain('Open Vouchers');
+    const vi = await render(withCash, NONE('off'), 'vi');
+    expect(vi).toContain(`${COWORKERS.finance} thấy tiền mặt (111) âm ở 3 ngày trong tháng này`);
+    // No cash row, no mention: most businesses never see it.
+    expect(await render(CHECKLIST, NONE('off'), 'en')).not.toContain('cash on hand (111)');
+  });
+
   it('shows every item with its fixed text and count, open ones first in the fixed order, and the done one last', async () => {
     const html = await render(CHECKLIST, NONE('off'), 'en');
     expect(rowKeys(html)).toEqual(['proposals', 'invoices', 'bank', 'stock', 'vat', 'lock', 'marketplace']);
@@ -204,5 +217,22 @@ describe('the month-close checklist card', () => {
     const loading = await render(null, null, 'en');
     expect(loading).toContain('aria-busy="true"');
     expect(rowKeys(loading)).toEqual([]);
+  });
+
+  it('shows the bank balance mismatch sub-line under bank even when unbooked lines are zero (#6771)', async () => {
+    const withMismatch: MonthClose = {
+      ...CHECKLIST,
+      items: [
+        { key: 'bank', count: 0, period: null, bankBalanceMismatch: { count: 1, difference: '2500000' } },
+        item('lock', 1),
+      ],
+    };
+    const vi = await render(withMismatch, NONE('off'), 'vi');
+    expect(vi).toContain('data-testid="month-close-bank-balance-mismatch"');
+    expect(vi).toContain('Số dư sổ khác sao kê: 1 tài khoản lệch');
+    expect(vi).toContain('href="/o/demo/bank?month=2026-10"');
+    const en = await render(withMismatch, NONE('off'), 'en');
+    expect(en).toContain('Ledger balance differs from statement: 1 account, difference');
+    expect(en).toContain('href="/o/demo/bank?month=2026-10"');
   });
 });

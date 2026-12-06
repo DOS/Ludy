@@ -98,10 +98,14 @@ export const INVOICE_CHECK_CODES = [
   'anomaly_bank.changed',
   'anomaly_amount.unusual',
   'anomaly_price.jump',
+  // First invoice from a seller with no earlier in-force purchase document, without a verified signature, naming a bank account (#6772).
+  'anomaly_new_seller.unverified_bank',
   // The payment of a pay run in cash while a net pay is 5 million or more (#2532): a warning, approved one by one like the other anomaly flags.
   'anomaly_cash.payroll_limit',
   // A cash payment voucher to a supplier or on 331/15x/6xx at or above the dated non-cash threshold (#6644).
   'anomaly_cash.supplier_limit',
+  // A cash payment voucher that takes a cash account (111) below zero on its date or on a later day (#6769): a warning that never blocks and is not an anomaly flag (bulk approval stays), asked of a cash book that has had money paid in.
+  'cash_balance.negative',
   // An ordinary payment voucher debiting a payroll payable while a pay-run payment of that liability is pending or recorded (#2793).
   'anomaly_payroll.active_payment',
 ] as const;
@@ -813,6 +817,8 @@ export const zCashVoucherProposal = z.object({
   total: zVoucherAmount,
   // The bank statement line the voucher settles (#326); absent on vouchers entered by hand.
   bankLineId: zId.optional(),
+  // Optional paired statement line on another bank account of the same legal entity for an internal transfer (#6764).
+  counterBankLineId: zId.optional(),
   // How the voucher's party was found when it was made from a bank line (#2385): the matcher's suggestion or the person's
   // own choice, as the server checked it when the voucher was asked for.
   matchedBy: zBankMatchedBy.optional(),
@@ -1525,6 +1531,18 @@ export const zVatLateSale = z.object({
   vatAmount: zMoney,
   supplementary: z.boolean(),
 });
+// The tie-out of the VAT working to the ledger (#6766): per side, what the working says (the VAT of the period's invoices), what the ledger holds for the period and the difference (ledger less working), whole
+// dong. Input: 133 (1331, 1332); output: 3331 (not 33312, the VAT on imports). The entries in force of the period count, an invoice's entry net (a credit note posts on the other side of the account, as the working
+// nets it) and every other entry on one side only (the debit side of 133, the credit side of 3331). A difference is a manual journal on the account, an invoice posted to a wrong VAT account, a marketplace settlement
+// (posted through a journal voucher, not in the working), an opening balance, or a date that differs between the invoice and its entry; the screen links to the entries of the period. The period-end offset
+// (Dr 3331 / Cr 133) is on the other side of each account and is in neither figure. Read only; answered by finance.vat.ledger_tie, a read of its own beside the working.
+export const zVatLedgerTieLine = z.object({ working: zMoney, ledger: zMoney, difference: zMoney });
+export const zVatLedgerTie = z.object({ input: zVatLedgerTieLine, output: zVatLedgerTieLine });
+export type VatLedgerTie = z.infer<typeof zVatLedgerTie>;
+// What the period-end offset leaves on 133 beside what the filed return carries out ([43]) (#6838): read only, `differs` is a warning for the accountant and changes nothing. `offset` is what the proposal would offset
+// (or, once it is posted, 0: the balances already hold it), `inputAfter` what 133 holds after it, `carriedOut` the filed return's [43] (null while the return is not marked filed).
+export const zVatOffsetCheck = z.object({ period: zVatPeriod, filed: z.boolean(), offset: zMoney, inputAfter: zMoney, carriedOut: zMoney.nullable(), differs: z.boolean() });
+export type VatOffsetCheck = z.infer<typeof zVatOffsetCheck>;
 export const zVatReport = z.object({
   period: z.object({ period: zVatPeriod, kind: z.enum(['month', 'quarter']), from: zLocalDate, to: zLocalDate }),
   input: zVatSide,

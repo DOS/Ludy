@@ -506,7 +506,10 @@ const ask = (requests: AdsCampaignRequestView[], locale: 'en' | 'vi' = 'en') =>
 describe('asking the AI coworker for a draft', () => {
   it('names the coworker by the roster and says what it writes and what it does not', () => {
     const html = ask([]);
-    expect(html).toContain(`Ask ${uy} for a draft`);
+    expect(html).toContain('Ask for a draft');
+    // The header names the coworker through the shared attribution (DESIGN.md 5.6, #6747).
+    expect(html).toContain('data-testid="coworker-attribution"');
+    expect(html).toMatch(new RegExp(`text-xs font-medium text-foreground[^>]*>${uy}<`));
     expect(html).toContain('the dates and the budget follow your spend caps');
     expect(html).not.toContain('{marketing}');
     expect(buttonState(html, `Ask ${uy}`)).toBe('enabled');

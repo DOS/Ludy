@@ -4,7 +4,7 @@ import { CompiledQuery, sql, type Transaction } from 'kysely';
 import pg from 'pg';
 import { PgBoss, type Db as BossDb, type SendOptions } from 'pg-boss';
 import type { Database, Db } from '@ludy/db';
-import { isBankFeedProviderId, MINUTES_PUBLISHED_EVENT, SUMMARY_READY_EVENT, TRACKER_ALERT_EVENT, vietnamToday } from '@ludy/kernel-contract';
+import { isBankFeedProviderId, MINUTES_PUBLISHED_EVENT, PROJECT_AUTOMATION_WAKE_EVENT, SUMMARY_READY_EVENT, TRACKER_ALERT_EVENT, vietnamToday } from '@ludy/kernel-contract';
 import { DomainError, inboundKey, moduleOffOf, type AgentProgram, type BlobStore, type CredentialBroker, type Runtime } from '@ludy/kernel-runtime';
 import { KERNEL_NOTIFYING_EVENTS, PUSH_EVENTS, MCP_ENGAGE_READS_NOTICE_SWEEP_MS, MCP_PROPOSAL_NOTICE_SWEEP_MS, PROPOSAL_NUDGE_SWEEP_MS, TODAY_MAIL_SWEEP_MS, runAgentWake, sweepMcpEngageReadsNotices, sweepMcpProposalNotices, sweepProposalNudges, sweepTodayMail, type UsageLimits } from '@ludy/kernel';
 import { aiDocumentFailure, type AdsCampaignWriter, type ConversationWriter, type InboxReader, type InvoiceReader } from '@ludy/agent';
@@ -28,6 +28,16 @@ import { EVIDENCE_HOLD_SWEEP_MS, runEvidenceHolds } from './evidence-hold.ts';
 import { PROJECTS_RECURRING_SWEEP_MS, sweepProjectsRecurring } from './projects-recurring-worker.ts';
 import { ROADMAP_ANNOUNCEMENT_NOTIFY_EVENT, dispatchRoadmapAnnouncementNotifications, sweepRoadmapOtpCleanup } from './projects-roadmap-worker.ts';
 import { sweepPortalOtpCleanup } from './projects-portal-worker.ts';
+import { wakeProjectsAutomation } from './mcp-wake-projects.ts';
+import {
+  PROJECTS_AUTOMATION_OVERDUE_CRON,
+  PROJECTS_AUTOMATION_OVERDUE_EXPIRE_SECONDS,
+  runProjectsAutomationDispatchJob,
+  runProjectsAutomationWebhookJob,
+  sweepProjectsAutomationOverdue,
+  type ProjectsAutomationDispatchJob,
+  type ProjectsAutomationWebhookJob,
+} from './projects-automations-worker.ts';
 import {
   PROJECTS_GITHUB_OUTBOUND_RETRY_LIMIT,
   PROJECTS_GITHUB_OUTBOUND_SWEEP_CRON,
@@ -186,6 +196,7 @@ import { pruneAdsStateReads } from './ads-state-prune.ts';
 import { runAdsPause, type AdsPauseJob } from './ads-pause.ts';
 import { runAdsRevoke } from './ads-revoke.ts';
 import { ADS_DUE_PAGE, adsDue, pruneAdsRuns, runAdsSync, type AdsSyncJob } from './ads-sync.ts';
+import { runAdsAutoboostForOrg } from './ads-autoboost.ts';
 import { runEmailDomainChecks } from './email-domain-check.ts';
 import { HELD_SWEEP_MS, holdEvents, planHolds, releaseHeld, releaseHeldOfOrg, type SweepCursor } from './outbox-hold.ts';
 import { failUnaskable, runAdsCampaignDraft, sweepAdsCampaignRequests, type AdsCampaignDraftJob } from './ads-worker.ts';
@@ -2130,8 +2141,6 @@ export async function startWorker(deps: WorkerDeps): Promise<() => Promise<void>
     if (done.closed + done.failures > 0) console.log(`[member-vy-runs-sweep] closed ${done.closed}, failures ${done.failures}`);
   });
   await boss.schedule(QUEUES.memberVyRunsSweep, MEMBER_VY_RUNS_SWEEP_CRON, null, { tz: MEMBER_VY_SWEEP_TZ });
-  // Unschedule the legacy Meetings-named sweep queue on rollout while keeping the queue/definer in DB for rollback safety (#5822).
-  await dropCron('meetings-summary-sweep');
 
   // The wake-up webhook of an MCP grant (ADR-0051 decision 4, #3024): a sweep every minute stores and hands over what is due (mcp-wake-sweep.ts), and one job per delivery posts
   // it to the receiver the org set (mcp-wake.ts). Without a credential key no secret can be opened, so neither runs and nothing is sent; the queue's retries are bounded.
@@ -2363,6 +2372,44 @@ export async function startWorker(deps: WorkerDeps): Promise<() => Promise<void>
   } else {
     await dropCron(QUEUES.projectsGithubWebhook);
     await dropCron(QUEUES.projectsGithubSweep);
+  }
+
+  // Projects 2-Tier Automation Engine (#6621, ADR-0066 D-3):
+  // - projects-automation-dispatch (egress: 'none'): executes deterministic Tier 1 rules via Runtime.
+  // - projects-automation-overdue (egress: 'none'): 15m sweep of overdue project tasks (<= 200/pass).
+  // - projects-automation-webhook (egress: ['tenant_url']): delivers HTTPS webhooks via egressFetch.
+  if (projects) {
+    await boss.work<ProjectsAutomationDispatchJob>(
+      QUEUES.projectsAutomationDispatch,
+      { batchSize: 1 },
+      async ([job]) => {
+        if (!job) return;
+        await runProjectsAutomationDispatchJob({ runtime: deps.runtime }, job.data);
+      },
+    );
+    await boss.work(QUEUES.projectsAutomationOverdue, { batchSize: 1 }, async () => {
+      const done = await sweepProjectsAutomationOverdue({ runtime: deps.runtime, workerDb: deps.workerDb });
+      if (done.applied + done.deferredLocked > 0) {
+        console.log(
+          `[projects-automation-overdue] checked=${done.checked} applied=${done.applied} deferredLocked=${done.deferredLocked}`,
+        );
+      }
+    });
+    await boss.schedule(QUEUES.projectsAutomationOverdue, PROJECTS_AUTOMATION_OVERDUE_CRON, null, {
+      tz: RETENTION_TZ,
+      missed: 'once',
+      expireInSeconds: PROJECTS_AUTOMATION_OVERDUE_EXPIRE_SECONDS,
+    });
+    await boss.work<ProjectsAutomationWebhookJob>(
+      QUEUES.projectsAutomationWebhook,
+      { batchSize: 1 },
+      async ([job]) => {
+        if (!job) return;
+        await runProjectsAutomationWebhookJob({}, job.data);
+      },
+    );
+  } else {
+    await dropCron(QUEUES.projectsAutomationOverdue);
   }
 
   // Meeting platform recordings (meetings integrations C1, #3173): a sweep every minute hands over the recordings a member chose to import, lists each due connection's finished recordings as suggestions and
@@ -2629,9 +2676,12 @@ export async function startWorker(deps: WorkerDeps): Promise<() => Promise<void>
       if ('sweep' in job.data) {
         // Every active ad account, a page of connections at a time by key.
         let after: { orgId: string; connectionId: string } | null = null;
+        // The orgs with an ad account, once each, for the automatic Boost rules below.
+        const boostOrgs = new Set<string>();
         for (;;) {
           const page = await adsDue(deps.workerDb, after);
           for (const row of page.filter((r) => Object.hasOwn(adPlatforms, r.provider))) {
+            boostOrgs.add(row.orgId);
             await boss.send(QUEUES.adsSync, { orgId: row.orgId, connectionId: row.connectionId } satisfies AdsSyncJob, {
               singletonKey: jobKey(row.orgId, QUEUES.adsSync, row.connectionId),
               retryLimit: ADS_SYNC_RETRY_LIMIT,
@@ -2642,6 +2692,16 @@ export async function startWorker(deps: WorkerDeps): Promise<() => Promise<void>
           const last = page.at(-1);
           if (!last || page.length < ADS_DUE_PAGE) break;
           after = { orgId: last.orgId, connectionId: last.connectionId };
+        }
+        // The automatic Boost rules (#6539): per org, the posts that did better than their Page's usual are offered to each rule that is on; every run is judged again by ads.autoboost.run_one
+        // under the org's lock. One org's failure never stops the others.
+        for (const orgId of boostOrgs) {
+          try {
+            const boosted = await runAdsAutoboostForOrg({ runtime: deps.runtime }, orgId);
+            if (boosted.rules > 0) console.log(`[ads-autoboost] ${orgId}: ${boosted.rules} rule(s), ${boosted.offered} post(s) offered, ${boosted.launched} launched, ${boosted.waiting} waiting for a person, ${boosted.skipped} skipped, ${boosted.failed} refused`);
+          } catch (error) {
+            console.warn(`[ads-autoboost] ${orgId}: the run failed (${error instanceof Error ? error.name : 'error'}); the next sweep asks again`);
+          }
         }
         // The runs older than 90 days.
         const pruned = await pruneAdsRuns(deps.workerDb, new Date());
@@ -2931,6 +2991,14 @@ export async function startWorker(deps: WorkerDeps): Promise<() => Promise<void>
       if (!deps.runtime.installed('meetings') || !wakeBroker || wakeBroker.id === 'none') return;
       const done = await wakeMinutesPublished({ runtime: deps.runtime, send: sendWake }, { orgId: job.data.orgId, eventId: job.data.eventId });
       if (done.stored > 0 || done.dropped) console.log(`[mcp-wake-minutes] ${job.data.eventId.slice(0, 8)} stored ${done.stored}, handed over ${done.handedOver}${done.dropped ? ', dropped (older than 24 hours, or its meeting is no longer open to the org)' : ''}`);
+      return;
+    }
+    if (job.data.type === PROJECT_AUTOMATION_WAKE_EVENT) {
+      if (!deps.runtime.installed('projects') || !wakeBroker || wakeBroker.id === 'none') return;
+      const done = await wakeProjectsAutomation({ runtime: deps.runtime, send: sendWake }, { orgId: job.data.orgId, eventId: job.data.eventId });
+      if (done.stored > 0 || done.dropped) {
+        console.log(`[mcp-wake-projects] ${job.data.eventId.slice(0, 8)} stored ${done.stored}, handed over ${done.handedOver}${done.dropped ? ', dropped (older than 24 hours)' : ''}`);
+      }
       return;
     }
     if (job.data.type === ROADMAP_ANNOUNCEMENT_NOTIFY_EVENT) {
@@ -4570,6 +4638,42 @@ export async function startWorker(deps: WorkerDeps): Promise<() => Promise<void>
                   retryBackoff: true,
                 });
               }
+              if (row.type === 'projects.automation.wake_requested' && deps.runtime.installed('projects') && wakeBroker && wakeBroker.id !== 'none') {
+                return boss.send(QUEUES.notify, { orgId: row.org_id, eventId: row.event_id, type: row.type } satisfies AgentDispatchJob & { type: string }, {
+                  singletonKey: jobKey(row.org_id, QUEUES.notify, row.event_id),
+                  retryLimit: NOTIFY_RETRY_LIMIT,
+                  retryDelay: 20,
+                  retryBackoff: true,
+                });
+              }
+              if (
+                projects &&
+                row.type === 'projects.automation.webhook_requested' &&
+                typeof row.payload.runId === 'string' &&
+                typeof row.payload.projectId === 'string' &&
+                typeof row.payload.ruleId === 'string' &&
+                typeof row.payload.url === 'string' &&
+                typeof row.payload.triggerEvent === 'string' &&
+                typeof row.payload.triggeredAt === 'string'
+              ) {
+                const webhookJob: ProjectsAutomationWebhookJob = {
+                  orgId: row.org_id,
+                  eventId: row.event_id,
+                  runId: row.payload.runId,
+                  projectId: row.payload.projectId,
+                  ruleId: row.payload.ruleId,
+                  taskId: typeof row.payload.taskId === 'string' ? row.payload.taskId : null,
+                  url: row.payload.url,
+                  triggerEvent: row.payload.triggerEvent as ProjectsAutomationWebhookJob['triggerEvent'],
+                  triggeredAt: row.payload.triggeredAt,
+                };
+                return boss.send(QUEUES.projectsAutomationWebhook, webhookJob, {
+                  singletonKey: jobKey(row.org_id, QUEUES.projectsAutomationWebhook, row.event_id),
+                  retryLimit: WAKE_RETRY_LIMIT,
+                  retryDelay: 20,
+                  retryBackoff: true,
+                });
+              }
               if (social && NOTIFYING.has(row.type)) {
                 return boss.send(QUEUES.socialNotify, { orgId: row.org_id, eventId: row.event_id, type: row.type } satisfies AgentDispatchJob & { type: string }, {
                   singletonKey: jobKey(row.org_id, QUEUES.socialNotify, row.event_id),
@@ -4683,6 +4787,130 @@ export async function startWorker(deps: WorkerDeps): Promise<() => Promise<void>
                   retryDelay: 10,
                   retryBackoff: true,
                 });
+              }
+              if (projects) {
+                let dispatchJob: ProjectsAutomationDispatchJob | null = null;
+                if (
+                  (row.type === 'projects.task.created' || row.type === 'projects.task.added' || row.type === 'projects.task.sub_issue.created') &&
+                  typeof row.payload.projectId === 'string' &&
+                  typeof row.payload.taskId === 'string'
+                ) {
+                  dispatchJob = {
+                    orgId: row.org_id,
+                    eventId: row.event_id,
+                    triggerEvent: 'task.created',
+                    projectId: row.payload.projectId,
+                    taskId: row.payload.taskId,
+                  };
+                } else if (
+                  row.type === 'kernel.task.status_changed' &&
+                  typeof row.payload.taskId === 'string' &&
+                  row.payload.sourceAutomation !== true
+                ) {
+                  dispatchJob = {
+                    orgId: row.org_id,
+                    eventId: row.event_id,
+                    triggerEvent: 'task.status_changed',
+                    taskId: row.payload.taskId,
+                  };
+                } else if (
+                  row.type === 'projects.task.column_moved' &&
+                  row.payload.statusChanged === false &&
+                  typeof row.payload.projectId === 'string' &&
+                  typeof row.payload.taskId === 'string'
+                ) {
+                  dispatchJob = {
+                    orgId: row.org_id,
+                    eventId: row.event_id,
+                    triggerEvent: 'task.status_changed',
+                    projectId: row.payload.projectId,
+                    taskId: row.payload.taskId,
+                  };
+                } else if (
+                  row.type === 'projects.github.task_synced' &&
+                  typeof row.payload.projectId === 'string' &&
+                  typeof row.payload.taskId === 'string'
+                ) {
+                  dispatchJob = {
+                    orgId: row.org_id,
+                    eventId: row.event_id,
+                    triggerEvent: 'task.status_changed',
+                    projectId: row.payload.projectId,
+                    taskId: row.payload.taskId,
+                  };
+                } else if (
+                  row.type === 'projects.github.pr_merged' &&
+                  typeof row.payload.projectId === 'string' &&
+                  typeof row.payload.taskId === 'string'
+                ) {
+                  dispatchJob = {
+                    orgId: row.org_id,
+                    eventId: row.event_id,
+                    triggerEvent: 'github.pr_merged',
+                    projectId: row.payload.projectId,
+                    taskId: row.payload.taskId,
+                  };
+                } else if (
+                  row.type === 'projects.task.metadata_updated' &&
+                  row.payload.priorityChanged === true &&
+                  typeof row.payload.projectId === 'string' &&
+                  typeof row.payload.taskId === 'string'
+                ) {
+                  dispatchJob = {
+                    orgId: row.org_id,
+                    eventId: row.event_id,
+                    triggerEvent: 'task.priority_changed',
+                    projectId: row.payload.projectId,
+                    taskId: row.payload.taskId,
+                  };
+                } else if (
+                  row.type === 'projects.task.bulk_updated' &&
+                  typeof row.payload.projectId === 'string' &&
+                  Array.isArray(row.payload.taskIds) &&
+                  Array.isArray(row.payload.changedFields) &&
+                  row.payload.changedFields.includes('priority')
+                ) {
+                  dispatchJob = {
+                    orgId: row.org_id,
+                    eventId: row.event_id,
+                    triggerEvent: 'task.priority_changed',
+                    projectId: row.payload.projectId,
+                    taskIds: row.payload.taskIds.filter((id): id is string => typeof id === 'string'),
+                    changedFields: row.payload.changedFields.filter((f): f is string => typeof f === 'string'),
+                  };
+                } else if (
+                  row.type === 'projects.triage.created' &&
+                  typeof row.payload.projectId === 'string' &&
+                  typeof row.payload.triageItemId === 'string'
+                ) {
+                  dispatchJob = {
+                    orgId: row.org_id,
+                    eventId: row.event_id,
+                    triggerEvent: 'triage.received',
+                    projectId: row.payload.projectId,
+                    triageItemId: row.payload.triageItemId,
+                  };
+                } else if (
+                  row.type === 'projects.cycle.completed' &&
+                  typeof row.payload.projectId === 'string' &&
+                  typeof row.payload.cycleId === 'string'
+                ) {
+                  dispatchJob = {
+                    orgId: row.org_id,
+                    eventId: row.event_id,
+                    triggerEvent: 'cycle.completed',
+                    projectId: row.payload.projectId,
+                    cycleId: row.payload.cycleId,
+                  };
+                }
+                if (dispatchJob) {
+                  return boss.send(QUEUES.projectsAutomationDispatch, dispatchJob, {
+                    singletonKey: jobKey(row.org_id, QUEUES.projectsAutomationDispatch, row.event_id),
+                    retryLimit: AGENT_RETRY_LIMIT,
+                    retryDelay: 10,
+                    retryBackoff: true,
+                  });
+                }
               }
               return null;
             }),

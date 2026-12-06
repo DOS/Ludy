@@ -6,7 +6,19 @@ import { useMutation, useQuery } from '@tanstack/react-query';
 import { Link, useParams, useSearch } from '@tanstack/react-router';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslations } from 'use-intl';
-import type { BankImportPreview, BankImportResult, BankLine, BankLineStatus, BankLineVoucher, BankRowError, BankSignDepositCandidate, SkippedStatementRow } from '@ludy/kernel-contract';
+import type {
+  BankAccountBalanceCheck,
+  BankCashTransferCandidate,
+  BankImportPreview,
+  BankImportResult,
+  BankInternalTransferCandidate,
+  BankLine,
+  BankLineStatus,
+  BankLineVoucher,
+  BankRowError,
+  BankSignDepositCandidate,
+  SkippedStatementRow,
+} from '@ludy/kernel-contract';
 import { Alert, AlertDescription } from '@ludy/ui/components/alert';
 import { Badge } from '@ludy/ui/components/badge';
 import { Button, buttonVariants } from '@ludy/ui/components/button';
@@ -14,6 +26,7 @@ import { Card } from '@ludy/ui/components/card';
 import { NativeSelect, NativeSelectOption } from '@ludy/ui/components/native-select';
 import { TableCell, TableRow } from '@ludy/ui/components/table';
 import { cn } from '@ludy/ui/lib/utils';
+import { BankInternalTransferLine } from '../components/bank-internal-transfer-line.tsx';
 import { BankMatchGroups } from '../components/bank-match-groups.tsx';
 import { BankPayrollLine } from '../components/bank-payroll-line.tsx';
 import { BankSignDepositLine } from '../components/bank-sign-deposit-line.tsx';
@@ -47,6 +60,8 @@ const PREVIEW_ROWS = 300;
 const PAYROLL_LINES_MAX = 50;
 // Members see eSign VietQR deposit matches on the first open money-in lines of the month (#4723).
 const SIGN_DEPOSIT_LINES_MAX = 50;
+// Members see internal transfer pair matches and cash deposit/withdrawal hints on the first open lines (#6764).
+const INTERNAL_TRANSFER_LINES_MAX = 50;
 
 type FileState =
   | { status: 'none' }
@@ -370,6 +385,65 @@ function LineState({ slug, line, canEnter, onEnter }: { slug: string; line: Bank
   );
 }
 
+function BalanceCheckCard({ check }: { check: BankAccountBalanceCheck }) {
+  const t = useTranslations('bank');
+  const f = useFormat();
+  const causeHint = (() => {
+    if (check.matched || !check.likelyCause) return null;
+    switch (check.likelyCause) {
+      case 'manual_voucher':
+        return t('balanceCheck.causes.manual_voucher', { count: check.manualVoucherCount, account: check.bankAccount });
+      case 'duplicate_import':
+        return t('balanceCheck.causes.duplicate_import', { count: check.duplicateLineCount });
+      case 'missing_statement_page':
+        return t('balanceCheck.causes.missing_statement_page', { count: check.balanceBreakCount });
+      case 'unknown':
+        return t('balanceCheck.causes.unknown', { account: check.bankAccount });
+    }
+  })();
+  return (
+    <Card className="mb-4 p-4" data-testid="bank-balance-check" data-matched={check.matched ? 'true' : 'false'}>
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div>
+          <h2 className="text-sm font-semibold text-foreground">{t('balanceCheck.title')}</h2>
+          <p className="text-xs text-subtle-foreground">{t('balanceCheck.asOf', { date: f.date(check.asOfDate) })}</p>
+        </div>
+        <Badge variant={check.matched ? 'success' : 'warning'} data-testid="bank-balance-check-status">
+          {check.matched ? t('balanceCheck.matched') : t('balanceCheck.mismatched')}
+        </Badge>
+      </div>
+      <dl className="mt-3 grid grid-cols-1 gap-3 sm:grid-cols-3">
+        <div>
+          <dt className="text-xs text-subtle-foreground">{t('balanceCheck.statementBalance')}</dt>
+          <dd className="mt-0.5 font-mono text-sm font-medium tabular-nums text-foreground" data-testid="bank-balance-statement">
+            {f.money(check.statementBalance)}
+          </dd>
+        </div>
+        <div>
+          <dt className="text-xs text-subtle-foreground">{t('balanceCheck.ledgerBalance', { account: check.bankAccount })}</dt>
+          <dd className="mt-0.5 font-mono text-sm font-medium tabular-nums text-foreground" data-testid="bank-balance-ledger">
+            {f.money(check.ledgerBalance)}
+          </dd>
+        </div>
+        <div>
+          <dt className="text-xs text-subtle-foreground">{t('balanceCheck.difference')}</dt>
+          <dd
+            className={cn('mt-0.5 font-mono text-sm font-medium tabular-nums', check.matched ? 'text-success' : 'text-warning')}
+            data-testid="bank-balance-difference"
+          >
+            {f.money(check.difference)}
+          </dd>
+        </div>
+      </dl>
+      {causeHint && (
+        <Alert className="mt-3 border-warning/30 bg-warning/10 text-warning" role="note" data-testid="bank-balance-cause">
+          <AlertDescription className="text-warning">{causeHint}</AlertDescription>
+        </Alert>
+      )}
+    </Card>
+  );
+}
+
 export function BankPage() {
   const t = useTranslations('bank');
   const f = useFormat();
@@ -400,6 +474,17 @@ export function BankPage() {
     ...orpc.bank.lines.queryOptions({ input: { bankAccount: account ?? '1121', period: month, legalEntityId: entity.legalEntityId } }),
     enabled: entity.ready && account !== null && /^\d{4}-\d{2}$/.test(month),
   });
+  const balanceCheck = useQuery({
+    ...orpc.bank.balanceCheck.queryOptions({
+      input: {
+        month,
+        bankAccount: account ?? '1121',
+        ...(entity.legalEntityId ? { legalEntityId: entity.legalEntityId } : {}),
+      },
+    }),
+    enabled: entity.ready && account !== null && /^\d{4}-\d{2}$/.test(month),
+  });
+  const accountBalanceCheck = balanceCheck.data?.accounts[0] ?? null;
   // The first open money-out lines of the month, for owners and admins: the ones that are asked what payroll payment they may be.
   const openOutflowLines = new Set(
     canManageAccounts
@@ -423,9 +508,27 @@ export function BankPage() {
   const signDepositCandidatesByLine = new Map(
     (signDepositMatches.data?.matches ?? []).map((m) => [m.bankLineId, m.candidates]),
   );
+  const openLineIds = canImport
+    ? (lines.data?.lines ?? [])
+        .filter((l) => !isZeroAmount(l.amount) && l.state.status === 'open')
+        .slice(0, INTERNAL_TRANSFER_LINES_MAX)
+        .map((l) => l.id)
+    : [];
+  const openLineSet = new Set(openLineIds);
+  const internalTransferMatches = useQuery({
+    ...orpc.bank.internalTransferMatches.queryOptions({ input: { bankLineIds: openLineIds } }),
+    enabled: openLineIds.length > 0,
+  });
+  const internalTransferByLine = new Map(
+    (internalTransferMatches.data?.matches ?? []).map((m) => [m.bankLineId, m]),
+  );
   // The line whose voucher is being entered.
   const [entering, setEntering] = useState<BankLine | null>(null);
   const [enteringDeposit, setEnteringDeposit] = useState<BankLineVoucher | null>(null);
+  const [enteringTransfer, setEnteringTransfer] = useState<{
+    fromLine: BankLineVoucher;
+    counterBankLine?: { id: string; bankAccount: string; date: string };
+  } | null>(null);
 
   return (
     <>
@@ -483,11 +586,21 @@ export function BankPage() {
           {canImport && current?.active && (
             <StatementImport key={`${account}:${entity.legalEntityId ?? ''}`} bankAccount={account} onImported={(_result, to) => to && setMonth(to.slice(0, 7))} />
           )}
+          {accountBalanceCheck && <BalanceCheckCard check={accountBalanceCheck} />}
           {canImport && /^\d{4}-\d{2}$/.test(month) && (
             <BankMatchGroups key={`${account}:${month}`} slug={slug} bankAccount={account} month={month} canApprove={canApproveProposals(org.data?.role, org.data?.permissions)} />
           )}
           {entering && <LineVoucher key={entering.id} slug={slug} line={entering} onClose={() => setEntering(null)} />}
           {enteringDeposit && <VoucherFormPanel key={`deposit:${enteringDeposit.line.id}`} slug={slug} onClose={() => setEnteringDeposit(null)} fromLine={enteringDeposit} />}
+          {enteringTransfer && (
+            <VoucherFormPanel
+              key={`transfer:${enteringTransfer.fromLine.line.id}:${enteringTransfer.counterBankLine?.id ?? 'cash'}`}
+              slug={slug}
+              onClose={() => setEnteringTransfer(null)}
+              fromLine={enteringTransfer.fromLine}
+              {...(enteringTransfer.counterBankLine ? { initialCounterBankLine: enteringTransfer.counterBankLine } : {})}
+            />
+          )}
           {lines.isLoading ? (
             <TableSkeleton columns={5} />
           ) : lines.error ? (
@@ -530,6 +643,7 @@ export function BankPage() {
                         candidates={signDepositCandidatesByLine.get(line.id) ?? []}
                         onPrepareProposal={(pickedLine: BankLine, candidate: BankSignDepositCandidate) => {
                           setEntering(null);
+                          setEnteringTransfer(null);
                           setEnteringDeposit({
                             bankAccount: account,
                             line: pickedLine,
@@ -546,6 +660,60 @@ export function BankPage() {
                         }}
                       />
                     )}
+                    {openLineSet.has(line.id) && (
+                      <BankInternalTransferLine
+                        line={line}
+                        match={internalTransferByLine.get(line.id)}
+                        onPreparePair={(pickedLine: BankLine, pair: BankInternalTransferCandidate) => {
+                          setEntering(null);
+                          setEnteringDeposit(null);
+                          const isOutflow = pickedLine.amount.startsWith('-');
+                          setEnteringTransfer({
+                            fromLine: {
+                              bankAccount: account,
+                              line: pickedLine,
+                              voucher: {
+                                type: isOutflow ? 'bank_debit' : 'bank_credit',
+                                date: pickedLine.date,
+                                amount: pair.amount,
+                                description: t('internalTransfer.defaultDescription'),
+                                counterAccount: pair.counterBankAccount,
+                              },
+                              suggested: null,
+                              candidates: [],
+                            },
+                            counterBankLine: {
+                              id: pair.counterBankLineId,
+                              bankAccount: pair.counterBankAccount,
+                              date: pair.counterDate,
+                            },
+                          });
+                        }}
+                        onPrepareCash={(pickedLine: BankLine, cash: BankCashTransferCandidate) => {
+                          setEntering(null);
+                          setEnteringDeposit(null);
+                          const isOutflow = pickedLine.amount.startsWith('-');
+                          setEnteringTransfer({
+                            fromLine: {
+                              bankAccount: account,
+                              line: pickedLine,
+                              voucher: {
+                                type: isOutflow ? 'bank_debit' : 'bank_credit',
+                                date: pickedLine.date,
+                                amount: cash.amount,
+                                description:
+                                  cash.kind === 'cash_deposit'
+                                    ? t('internalTransfer.cashDepositDescription')
+                                    : t('internalTransfer.cashWithdrawalDescription'),
+                                counterAccount: cash.counterAccount,
+                              },
+                              suggested: null,
+                              candidates: [],
+                            },
+                          });
+                        }}
+                      />
+                    )}
                   </TableCell>
                   <TableCell data-label={t('columns.moneyIn')} className={NUM}>{line.amount.startsWith('-') ? '' : f.money(line.amount)}</TableCell>
                   <TableCell data-label={t('columns.moneyOut')} className={NUM}>{line.amount.startsWith('-') ? f.money(line.amount.slice(1)) : ''}</TableCell>
@@ -557,6 +725,7 @@ export function BankPage() {
                       canEnter={canImport}
                       onEnter={() => {
                         setEnteringDeposit(null);
+                        setEnteringTransfer(null);
                         setEntering(line);
                       }}
                     />
