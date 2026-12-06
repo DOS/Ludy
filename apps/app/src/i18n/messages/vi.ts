@@ -1364,6 +1364,8 @@ export const vi = {
           done: 'Đã lập bút toán kết chuyển cuối năm',
           na: 'Pháp nhân này không có bút toán kết chuyển cuối năm',
           link: 'Mở Sổ sách',
+          stale: '{finance} thấy có bút toán ghi vào năm này sau khi đã kết chuyển, nên kết chuyển không còn khớp sổ và lợi nhuận ở 4212 chưa đúng. Hãy đảo bút toán kết chuyển với ngày cuối năm (không phải ngày hôm nay), rồi kết chuyển lại.',
+          staleLink: 'Mở Bút toán để đảo và kết chuyển lại',
         },
         months_locked: {
           open: 'Khóa sổ chưa phủ hết năm',
@@ -15006,6 +15008,7 @@ export const vi = {
     htkkB03Draft: 'Bản nháp B03-DNN (phương pháp trực tiếp): cách phân loại dòng tiền theo tài khoản đối ứng chưa được kế toán xác nhận tại #61; không dùng để nộp khi chưa kiểm tra lại trong HTKK.',
     htkkWarnings: {
       YEAR_NOT_CLOSED: 'Năm này chưa có bút toán kết chuyển cuối năm: lợi nhuận chưa chuyển sang 4212. Hãy kết chuyển (Bút toán, Kết chuyển cuối năm) trước khi nộp.',
+      YEAR_CLOSING_STALE: 'Có bút toán ghi vào năm này sau khi đã kết chuyển, nên kết chuyển không còn khớp sổ và lợi nhuận ở 4212 chưa đúng. Hãy đảo bút toán kết chuyển với ngày cuối năm rồi kết chuyển lại (Bút toán) trước khi nộp.',
       B01_UNBALANCED: 'Tổng tài sản và tổng nguồn vốn không bằng nhau ở năm này hoặc năm trước: hãy kiểm tra số dư các tài khoản.',
       UNMAPPED_BALANCES: 'Có số dư chưa được chỉ tiêu nào của B01 hoặc B02 đọc, nên báo cáo chưa đầy đủ.',
       F01_UNCOVERED: 'Các tài khoản sau không có trong danh mục của HTKK nên không có trên F01: {accounts}.',
