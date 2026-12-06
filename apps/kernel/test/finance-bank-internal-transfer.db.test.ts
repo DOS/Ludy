@@ -95,7 +95,7 @@ suite('internal bank transfers and cash 111 <-> 112 (#6764)', () => {
   }
 
   async function approveProposal(proposalId: string): Promise<void> {
-    const detail = await rt.query<{ revision: number }>('kernel.proposal.get', { id: proposalId }, { actor: asUser(o.owner), orgId: o.orgId });
+    const detail = await rt.query<{ revision: number }>('kernel.inbox.get', { id: proposalId }, { actor: asUser(o.owner), orgId: o.orgId });
     await rt.execute(
       'kernel.proposal.approve',
       { id: proposalId, revision: detail.revision },
@@ -125,16 +125,16 @@ suite('internal bank transfers and cash 111 <-> 112 (#6764)', () => {
 
     const owner = await person('owner');
     const member = await person('member');
-    const created = await createOrg(db, { name: 'Internal Transfer Test Co', slug: `int-tx-${randomUUID().slice(0, 8)}`, ownerUserId: owner });
+    const created = await createOrg(rt, asUser(owner), 'Internal Transfer Test Co', randomUUID());
     o = { orgId: created.orgId, owner, member };
 
     await admin(async (c) => {
-      await c.query(`INSERT INTO ludy_kernel.membership (org_id, user_id, role) VALUES ($1, $2, 'member')`, [o.orgId, member]);
+      await c.query(`INSERT INTO ludy_kernel.tenant_member (org_id, user_id, role) VALUES ($1, $2, 'member')`, [o.orgId, member]);
       entityA = (await c.query<{ id: string }>(`SELECT id FROM ludy_kernel.legal_entity WHERE org_id = $1 AND is_default`, [o.orgId])).rows[0]?.id as string;
       entityB = (
         await c.query<{ id: string }>(
-          `INSERT INTO ludy_kernel.legal_entity (org_id, name, is_default) VALUES ($1, 'Chi nhánh B', false) RETURNING id`,
-          [o.orgId],
+          `INSERT INTO ludy_kernel.legal_entity (org_id, name, kind, created_by) VALUES ($1, 'Chi nhánh B', 'branch', $2) RETURNING id`,
+          [o.orgId, owner],
         )
       ).rows[0]?.id as string;
     });
