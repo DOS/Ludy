@@ -18,7 +18,22 @@ body,
   size: landscape;
   margin: 10mm;
 }
+/* Balance confirmation letter (bien ban doi chieu cong no, #6815): portrait A4, hide app chrome when printing the dialog sheet. */
+@page balance-confirmation {
+  size: A4 portrait;
+  margin: 15mm;
+}
 @media print {
+  body:has(.balance-confirmation-sheet) #root {
+    display: none;
+  }
+  body:has(.balance-confirmation-sheet) [data-slot='dialog-overlay'],
+  body:has(.balance-confirmation-sheet) [data-slot='dialog-close'] {
+    display: none;
+  }
+  .balance-confirmation-sheet {
+    page: balance-confirmation;
+  }
   .minutes-sheet {
     page: minutes;
   }

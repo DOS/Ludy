@@ -37,6 +37,8 @@ export interface InboundConversationEvent {
   // How long the platform lets this thread be answered after the customer's last message, when that differs from the provider's own rule
   // (Telegram Business: 24 hours for a business chat, none for a bot chat; #3191). Whole hours, 1 to 720.
   replyWindowHours?: number | undefined;
+  // Meta Click-to-Message ad id from an inbound messaging referral (#6825): opaque validated id, inbound-only, never sent back to Meta.
+  referralAdId?: string | undefined;
 }
 
 // A change in a business account's connection to a bot (Telegram Business, #3191), as the platform told it. The id is the platform's

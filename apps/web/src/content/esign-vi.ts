@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Vietnamese copy of the Ludy eSign page (/esign). esign-en.ts mirrors this shape. Covers v0.3.20 (Slices 1-12a live
-// on pilot) and Slices 12b-13 on dev / Batch 10 (awaiting promotion and v* tag deploy to pilot); live public CA
-// credentials (#62), Decree 337/2025 VNeID/C06 (Slice 6e) and dynamic NAPAS bank registry (#2535) stay under "soon".
+// Vietnamese copy of the Ludy eSign page (/esign). esign-en.ts mirrors this shape. Covers v0.3.21 (Slices 1-13 live
+// on pilot) and #6757 36-bank automatic EMVCo NAPAS 247 deposit VietQR (promoted to main via Batch 11 #6841, ready
+// for v0.3.22); live public CA credentials (#62), Decree 337/2025 VNeID/C06 (Slice 6e) and direct NAPAS/VNeID
+// verification (#2535) stay under "soon".
 // Company names, amounts and document numbers are example data and stay the same in both languages where they are names.
 import type { EsignComparisonCopy } from '../components/apps/esign-comparison';
 import type { AppPageCopy } from './app-page';
@@ -81,7 +82,7 @@ export const esignVi = {
         points: [
           'Chuyển một chạm từ báo giá hoặc đơn bán hàng Ludy Engage (bản nháp, đã gửi hoặc đã chấp nhận còn hạn): xuất PDF kèm biến, điền sẵn người mua, hiện trạng thái đã ký tại báo giá/đơn hàng và mở thẻ Cầu nối Sau niêm phong (PostSealBridgeCard, sign.post_seal_draft) cho người dùng tự bấm xác nhận sang nháp hoá đơn Ludy Tài chính (trừ hồ sơ nhân sự và biên bản họp) hoặc cập nhật báo giá/đơn hàng Ludy CRM',
           `Hộp thư Zalo OA 3 chế độ trong Ludy Engage (invite, remind, completed): với hồ sơ không mật, chọn người nhận và hội thoại Zalo OA trực tiếp trong cửa sổ 48 giờ để soạn sẵn lời mời ký (invite), lời nhắc ký có gợi ý ${N.gm} Smart Remind (remind) hoặc thông báo hoàn tất đã niêm phong (completed, không kèm đường dẫn tải PDF riêng tư và tự động ẩn trên hợp đồng lao động cũng như biên bản họp); nhân viên đọc lại và tự bấm Gửi mà không bắt buộc trả phí tin mẫu ZNS`,
-          'Đặt cọc VietQR cố định hoặc theo công thức động sau ký và khớp sao kê Ludy Tài chính: cấu hình tài khoản ngân hàng nhận tiền mặc định (có thể tải ảnh VietQR PNG <= 256 KB, hoặc chọn riêng 1 ô công thức decimal.js cùng tỷ lệ % đặt cọc từ 1 đến 100 trước khi gửi để máy chủ tự tính số tiền cọc = giá trị ô x tỷ lệ / 100 đúng lúc người ký cuối hoàn tất; nếu không tải ảnh và ngân hàng chưa có mã NAPAS BIN xác thực trong danh mục, khách thấy thẻ sao chép số tài khoản, số tiền và mã nội dung CK-... để chuyển khoản thủ công), đóng băng bất biến tài khoản thụ hưởng ngay lúc gửi; sau khi ký từ xa xong (không hiện khi ký tại quầy hay ?in_person=1), thẻ đặt cọc hiển thị không chặn việc ký (không giữ hộ hay trung gian thanh toán, zero escrow) và Ludy Tài chính gợi ý dòng khớp trên sao kê để kế toán xác nhận',
+          'Đặt cọc VietQR tự động cho 36 ngân hàng hoặc theo công thức động sau ký và khớp sao kê Ludy Tài chính: cấu hình tài khoản ngân hàng nhận tiền mặc định (sinh tự động mã EMVCo NAPAS 247 QRIBFTTA cho 36 ngân hàng Việt Nam đã đối chiếu mã NAPAS BIN trong VN_BANK_BINS theo Văn bản 1589/NHNN-TT và api.vietqr.io, kiểm tra CRC-16/CCITT-FALSE trực tiếp tại SQL qua freeze_envelope_deposit_snapshot và kiểm thử giải mã vòng khép kín jsQR; có thể tải ảnh VietQR PNG <= 256 KB, hoặc chọn riêng 1 ô công thức decimal.js cùng tỷ lệ % đặt cọc từ 1 đến 100 trước khi gửi để máy chủ tự tính số tiền cọc = giá trị ô x tỷ lệ / 100 đúng lúc người ký cuối hoàn tất; với 14 ngân hàng ngoài danh mục và không tải ảnh tĩnh, khách thấy thẻ sao chép số tài khoản, số tiền và mã nội dung CK-... để chuyển khoản thủ công), đóng băng bất biến tài khoản thụ hưởng ngay lúc gửi; sau khi ký từ xa xong (không hiện khi ký tại quầy hay ?in_person=1), thẻ đặt cọc hiển thị không chặn việc ký (không giữ hộ hay trung gian thanh toán, zero escrow) và Ludy Tài chính gợi ý dòng khớp trên sao kê để kế toán xác nhận',
           'Chuyển từ biên bản cuộc họp đã chia sẻ trong Ludy Cộng tác (Ký xác nhận qua eSign): dựng PDF biên bản A4, điền sẵn người dự họp và giữ chặt quyền đọc riêng của cuộc họp (người không được chia sẻ luôn nhận mã 404, kể cả chủ sở hữu hay quản trị viên nếu cuộc họp chỉ chia sẻ cho người dự)',
           'Chuyển từ dự án không riêng tư trong Ludy Dự án (Lập biên bản nghiệm thu): điền bảng đầu việc đã xong ngay cả khi tắt AI hoặc nhờ đồng nghiệp AI tóm tắt bàn giao; khi nghiệm thu đã niêm phong, bấm một chạm để mở sẵn bản nháp hoá đơn bán ra bên Ludy Tài chính cho người duyệt số tiền',
           'Chuyển từ hợp đồng lao động trong Ludy Nhân sự với quyền truy cập giới hạn cho chủ sở hữu, quản trị viên và người tạo hồ sơ (bị khoá hoàn toàn khỏi Zalo OA, đặt cọc VietQR công khai, Webhook và MCP), kèm thông báo tuân thủ Nghị định 337/2025/NĐ-CP',
@@ -138,7 +139,7 @@ export const esignVi = {
   },
   soon: {
     title: 'Sắp ra mắt',
-    lead: 'Các hạng mục dưới đây còn phụ thuộc thông số đối tác thực tế, danh mục ngân hàng mở rộng hoặc thẩm định pháp lý trước khi bật cho doanh nghiệp dùng rộng rãi; đồng thời về tiến độ phát hành, bản v0.3.20 (Slices 1-12a) đang chạy trên pilot, còn các lát cắt 12b-13 (Batch 10) đã hoàn thiện trên dev chờ đợt nâng lên main và gắn thẻ v* lên pilot.',
+    lead: 'Các hạng mục dưới đây còn phụ thuộc thông số đối tác thực tế, xác thực NAPAS/VNeID trực tiếp hoặc thẩm định pháp lý trước khi bật cho doanh nghiệp dùng rộng rãi; đồng thời về tiến độ phát hành, bản v0.3.21 (Slices 1-13) đang chạy trên pilot, còn bản nâng cấp đặt cọc VietQR tự động 36 ngân hàng (#6757, hợp nhất lên main qua Batch 11 #6841) đã sẵn sàng cho đợt gắn thẻ v0.3.22 lên pilot.',
     label: 'Sắp ra mắt',
     items: [
       {
@@ -146,8 +147,8 @@ export const esignVi = {
         body: 'Giao diện cấu hình theo từng tổ chức, khối kết nối chuẩn PAdES-LTV và chế độ Sandbox PAdES ngoại tuyến đã sẵn sàng trong Ludy eSign. Việc bật nhà cung cấp chữ ký số công cộng thực tế đang chờ hoàn tất thẩm định pháp lý (#62) theo Luật Giao dịch điện tử 20/2023/QH15, Nghị định 23/2025/NĐ-CP cùng thông số tài khoản đối tác của từng doanh nghiệp.',
       },
       {
-        title: 'Chứng thực hợp đồng lao động điện tử (Slice 6e: VNeID/C06, Nghị định 337/2025/NĐ-CP) & danh mục ngân hàng NAPAS (#2535)',
-        body: 'Hợp đồng lao động chuyển từ Ludy Nhân sự hiện hiển thị rõ thông báo tuân thủ Nghị định 337/2025/NĐ-CP và khoá quyền xem chặt. Kết nối đơn vị eContract được cấp phép để gắn dấu thời gian, xác thực VNeID/C06 và cấp mã định danh Bộ Nội vụ trong 24 giờ (Slice 6e) đang chờ rà soát pháp lý (#62), song song kế hoạch đồng bộ danh mục ngân hàng NAPAS tự động (#2535).',
+        title: 'Chứng thực hợp đồng lao động điện tử (Slice 6e: VNeID/C06, Nghị định 337/2025/NĐ-CP) & xác thực NAPAS/VNeID trực tiếp (#2535)',
+        body: 'Hợp đồng lao động chuyển từ Ludy Nhân sự hiện hiển thị rõ thông báo tuân thủ Nghị định 337/2025/NĐ-CP và khoá quyền xem chặt. Kết nối đơn vị eContract được cấp phép để gắn dấu thời gian, xác thực VNeID/C06 và cấp mã định danh Bộ Nội vụ trong 24 giờ (Slice 6e) đang chờ rà soát pháp lý (#62), song song kế hoạch xác thực NAPAS/VNeID trực tiếp và mở rộng 14 ngân hàng còn lại (#2535).',
       },
     ],
   },
@@ -212,7 +213,7 @@ export const esignVi = {
       },
       {
         q: 'Đặt cọc VietQR sau ký có giữ tiền hộ hay chặn việc ký hợp đồng không?',
-        a: 'Không. Thẻ VietQR (số tiền cố định hoặc tính bằng giá trị ô công thức decimal.js nhân tỷ lệ % đặt cọc từ 1 đến 100 đã cấu hình trước rồi chia 100 khi người ký cuối hoàn tất) chỉ hiện sau khi khách hoàn tất ký từ xa (không hiển thị ở chế độ ký tại quầy hay ?in_person=1) nên không bao giờ chặn việc ký. Tiền chuyển trực tiếp vào tài khoản ngân hàng của tổ chức theo bản chụp thụ hưởng đã chốt bất biến lúc gửi (không lưu giữ hộ hay qua cổng trung gian, zero escrow); mã CK-... giúp Ludy Tài chính gợi ý khớp sao kê để kế toán xác nhận.',
+        a: 'Không. Thẻ VietQR (sinh mã EMVCo NAPAS 247 QRIBFTTA tự động kiểm tra CRC-16/CCITT-FALSE cho 36 ngân hàng đã đối chiếu trong VN_BANK_BINS theo số tiền cố định hoặc giá trị ô công thức decimal.js nhân tỷ lệ % đặt cọc từ 1 đến 100 chia 100 khi người ký cuối hoàn tất; 14 ngân hàng ngoài danh mục giữ thẻ sao chép chuyển khoản thủ công) chỉ hiện sau khi khách hoàn tất ký từ xa (không hiển thị ở chế độ ký tại quầy hay ?in_person=1) nên không bao giờ chặn việc ký. Tiền chuyển trực tiếp vào tài khoản ngân hàng của tổ chức theo bản chụp thụ hưởng đã chốt bất biến lúc gửi (không lưu giữ hộ hay qua cổng trung gian, zero escrow); mã CK-... giúp Ludy Tài chính gợi ý khớp sao kê để kế toán xác nhận.',
       },
       {
         q: 'Làm sao xác minh tệp PDF đã niêm phong hoặc xuất hồ sơ cho kiểm toán thuế mà không phụ thuộc bên ngoài?',
@@ -438,8 +439,8 @@ export const esignVi = {
   },
   comparison: {
     title: 'So sánh Ludy eSign với Documenso, DocuSign và MISA',
-    lead: 'Đối chiếu thực tế v11 cho hộ kinh doanh và SME Việt Nam: tự cài đặt AGPL không thu phí theo người dùng, gửi hàng loạt CSV/XLSX & CRM (<= 200/lô), duyệt nội bộ trước khi gửi, thương hiệu riêng, lịch nhắc tự động và Zalo OA 3 chế độ, 6 mẫu SME cài 1 chạm kèm ký di động 375px, bảng báo giá .docx đa dòng items.*, so sánh redline từng từ, VietQR động, kho toàn văn, ZIP kiểm toán theo quý và tách rõ phần chứng thực CA chờ rà soát pháp lý (#62).',
-    caption: 'Bảng so sánh năng lực ký tài liệu điện tử v11 giữa Ludy eSign, Documenso, DocuSign và MISA AMIS WeSign + MISA eSign trên 11 tiêu chí cho doanh nghiệp nhỏ Việt Nam.',
+    lead: 'Đối chiếu thực tế v12 cho hộ kinh doanh và SME Việt Nam: tự cài đặt AGPL không thu phí theo người dùng, gửi hàng loạt CSV/XLSX & CRM (<= 200/lô), duyệt nội bộ trước khi gửi, thương hiệu riêng, lịch nhắc tự động và Zalo OA 3 chế độ, 6 mẫu SME cài 1 chạm kèm ký di động 375px, bảng báo giá .docx đa dòng items.*, so sánh redline từng từ, đặt cọc VietQR tự động 36 ngân hàng (dự phòng chuyển khoản thủ công 14 ngân hàng), kho toàn văn, ZIP kiểm toán theo quý và tách rõ phần chứng thực CA chờ rà soát pháp lý (#62).',
+    caption: 'Bảng so sánh năng lực ký tài liệu điện tử v12 giữa Ludy eSign, Documenso, DocuSign và MISA AMIS WeSign + MISA eSign trên 11 tiêu chí cho doanh nghiệp nhỏ Việt Nam.',
     capabilityLabel: 'Tiêu chí',
     vendors: [
       { key: 'ludy', name: 'Ludy eSign', tag: 'AGPL tự cài đặt' },
@@ -482,7 +483,7 @@ export const esignVi = {
         id: 'post-sign-vietqr',
         label: 'Đặt cọc VietQR công thức động & cầu nối tiền về',
         values: [
-          'Đặt cọc NAPAS VietQR cố định hoặc tính từ ô công thức decimal.js nhân tỷ lệ % (1-100) sau ký từ xa (zero escrow), gợi ý khớp sao kê và mở nháp hoá đơn Ludy Tài chính hay cập nhật báo giá/đơn hàng CRM (trừ hồ sơ mật).',
+          'Đặt cọc EMVCo NAPAS 247 (QRIBFTTA) tự động cho 36 ngân hàng đã đối chiếu (SBV 1589/NHNN-TT + api.vietqr.io, kiểm tra CRC-16/CCITT-FALSE tại SQL) cùng dự phòng sao chép chuyển khoản thủ công cho 14 ngân hàng ngoài danh mục, cố định hoặc tính từ ô công thức decimal.js nhân tỷ lệ % (1-100) sau ký từ xa (zero escrow), gợi ý khớp sao kê và mở nháp hoá đơn Ludy Tài chính hay cập nhật báo giá/đơn hàng CRM (trừ hồ sơ mật).',
           'Không tích hợp thu tiền, VietQR hay cầu nối sang sổ kế toán.',
           'Thu tiền thẻ hoặc ACH trên các mức Business Pro cao hơn, không có VietQR nội địa.',
           'Thu tiền tách riêng qua phân hệ AMIS Kế toán và meInvoice ngoài luồng ký.',
@@ -502,7 +503,7 @@ export const esignVi = {
         id: 'public-ca-decree-337',
         label: 'CA công cộng (Luật 20/2023) & NĐ 337/2025',
         values: [
-          'Đã có Sandbox PAdES ngoại tuyến và giao diện VNPT SmartCA, Viettel MySign, MISA WeSign; bật CA thật (#62), đồng bộ VNeID/Bộ Nội vụ (Slice 6e) và mở rộng danh mục NAPAS (#2535) đang chờ hoàn tất.',
+          'Đã có Sandbox PAdES ngoại tuyến và giao diện VNPT SmartCA, Viettel MySign, MISA WeSign; bật CA thật (#62), đồng bộ VNeID/Bộ Nội vụ (Slice 6e) và xác thực NAPAS/VNeID trực tiếp (#2535) đang chờ hoàn tất.',
           'Dùng chứng thư X.509 hoặc CSC tổng quát, chưa tích hợp sẵn CA công cộng Việt Nam.',
           'Hỗ trợ các CA đối tác quốc tế, chưa nối nền tảng hợp đồng lao động Bộ Nội vụ.',
           'Tích hợp sẵn chữ ký số từ xa MISA eSign CA, USB Token và đồng bộ cổng Bộ Nội vụ hoặc VNeID.',
@@ -559,7 +560,7 @@ export const esignVi = {
         ],
       },
     ],
-    note: 'Ghi chú đối chiếu v11 (06/12/2026): bản v0.3.20 (Slices 1-12a) đang chạy thực tế trên pilot; các lát cắt 12b-13 (Batch 10: #6668, #6721, #6722) đã hoàn thiện trên nhánh dev chờ đợt nâng lên main và gắn thẻ v* lên pilot. Phạm vi của Documenso, DocuSign và MISA AMIS WeSign + MISA eSign được tổng hợp theo tài liệu công khai tại thời điểm tháng 12/2026; bật CA công cộng (#62), VNeID/Bộ Nội vụ (Slice 6e) và đồng bộ ngân hàng NAPAS (#2535) vẫn giữ ở mục Sắp ra mắt.',
+    note: 'Ghi chú đối chiếu v12 (06/12/2026): bản v0.3.21 (Slices 1-13: 6 mẫu SME Việt Nam gồm Hợp đồng thuê văn phòng - nhà ở, so sánh redline từng từ, bảng báo giá .docx lặp dòng items.*, 19 tính năng AI đo ngân sách) đang chạy thực tế trên pilot; đặt cọc VietQR tự động 36 ngân hàng (#6757, dự phòng thủ công 14 ngân hàng, kiểm tra CRC-16/CCITT-FALSE và jsQR) đã hợp nhất lên main qua Batch 11 (#6841) và sẵn sàng cho bản v0.3.22. Phạm vi của Documenso, DocuSign và MISA AMIS WeSign + MISA eSign được tổng hợp theo tài liệu công khai tại thời điểm tháng 12/2026; bật CA công cộng (#62), VNeID/Bộ Nội vụ (Slice 6e) và xác thực NAPAS/VNeID trực tiếp (#2535) vẫn giữ ở mục Sắp ra mắt.',
   },
 } satisfies AppPageCopy & { fragments: object; comparison: EsignComparisonCopy };
 

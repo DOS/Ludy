@@ -14,6 +14,13 @@
 // `csvSafeText` (OWASP "CSV Injection") and use `moneyCell` (or the same rules).
 import ExcelJS from 'exceljs';
 import { Decimal, money, toMoney } from '@ludy/l10n-vn';
+import {
+  bookHeaderRowCount,
+  resolveBookUnit,
+  writeBookHeader,
+  writeBookSignatureFooter,
+  type BookExportUnit,
+} from './book-export-chrome.ts';
 import type { JournalEntryView } from './queries.ts';
 import { pace, streamWorkbook, type StreamedWorkbook } from './xlsx-stream.ts';
 
@@ -86,30 +93,84 @@ export function setTextCell(cell: ExcelJS.Cell, value: string | null | undefined
   cell.numFmt = TEXT_FORMAT;
 }
 
-// brand: the product name users see (BRAND_NAME, #1045), as the file's creator.
-// Written as a stream (#2121): up to 50,000 entries, so the workbook is never held as cell objects.
-export function buildJournalWorkbook(entries: JournalEntryView[], orgName: string, brand = 'Ludy'): Promise<Uint8Array> {
-  return streamWorkbook((workbook) => writeJournal(workbook, entries, orgName, brand));
+export interface JournalExportOptions {
+  unit?: BookExportUnit | undefined;
+  period?: string | null | undefined;
+  from?: string | null | undefined;
+  to?: string | null | undefined;
 }
 
-async function writeJournal(workbook: StreamedWorkbook, entries: JournalEntryView[], orgName: string, brand: string): Promise<void> {
+function journalPeriodLabel(entries: JournalEntryView[], options: JournalExportOptions): string | undefined {
+  if (options.period?.trim()) return options.period.trim();
+  const from = options.from?.trim();
+  const to = options.to?.trim();
+  if (from && to) return `Từ ngày ${from} đến ngày ${to}`;
+  if (from) return `Từ ngày ${from}`;
+  if (to) return `Đến ngày ${to}`;
+  if (entries.length === 0) return undefined;
+  let min = entries[0]?.entryDate ?? '';
+  let max = min;
+  for (const entry of entries) {
+    if (entry.entryDate < min) min = entry.entryDate;
+    if (entry.entryDate > max) max = entry.entryDate;
+  }
+  return min && max ? `Từ ngày ${min} đến ngày ${max}` : undefined;
+}
+
+// brand: the product name users see (BRAND_NAME, #1045), as the file's creator.
+// Written as a stream (#2121): up to 50,000 entries, so the workbook is never held as cell objects.
+export function buildJournalWorkbook(
+  entries: JournalEntryView[],
+  orgName: string,
+  brand = 'Ludy',
+  options: JournalExportOptions = {},
+): Promise<Uint8Array> {
+  return streamWorkbook((workbook) => writeJournal(workbook, entries, orgName, brand, options));
+}
+
+async function writeJournal(
+  workbook: StreamedWorkbook,
+  entries: JournalEntryView[],
+  orgName: string,
+  brand: string,
+  options: JournalExportOptions,
+): Promise<void> {
   workbook.creator = brand;
   workbook.lastModifiedBy = brand;
-  const sheet = workbook.addWorksheet('Bút toán', { views: [{ state: 'frozen', ySplit: 1 }] });
+  const resolvedUnit = resolveBookUnit(options.unit, orgName);
+  const period = journalPeriodLabel(entries, options);
+  const header = { unit: resolvedUnit, title: 'Sổ nhật ký chung', period, commit: true };
+  const sheet = workbook.addWorksheet('Bút toán', { views: [{ state: 'frozen', ySplit: bookHeaderRowCount(header) + 1 }] });
   sheet.columns = [
-    { header: 'Ngày hạch toán', key: 'entryDate', width: 14 },
-    { header: 'Ngày hóa đơn', key: 'invoiceDate', width: 14 },
-    { header: 'Ký hiệu HĐ', key: 'series', width: 12 },
-    { header: 'Số HĐ', key: 'number', width: 12 },
-    { header: 'MST đối tượng', key: 'taxCode', width: 16 },
-    { header: 'Tên đối tượng', key: 'partyName', width: 36 },
-    { header: 'Diễn giải', key: 'memo', width: 40 },
-    { header: 'TK Nợ', key: 'debitAccount', width: 8 },
-    { header: 'TK Có', key: 'creditAccount', width: 8 },
-    { header: 'Số tiền', key: 'amount', width: 22 },
+    { key: 'entryDate', width: 14 },
+    { key: 'invoiceDate', width: 14 },
+    { key: 'series', width: 12 },
+    { key: 'number', width: 12 },
+    { key: 'taxCode', width: 16 },
+    { key: 'partyName', width: 36 },
+    { key: 'memo', width: 40 },
+    { key: 'debitAccount', width: 8 },
+    { key: 'creditAccount', width: 8 },
+    { key: 'amount', width: 22 },
   ];
+  writeBookHeader(sheet, header);
+  const head = sheet.addRow([]);
+  const columnLabels: Array<[string, string]> = [
+    ['entryDate', 'Ngày hạch toán'],
+    ['invoiceDate', 'Ngày hóa đơn'],
+    ['series', 'Ký hiệu HĐ'],
+    ['number', 'Số HĐ'],
+    ['taxCode', 'MST đối tượng'],
+    ['partyName', 'Tên đối tượng'],
+    ['memo', 'Diễn giải'],
+    ['debitAccount', 'TK Nợ'],
+    ['creditAccount', 'TK Có'],
+    ['amount', 'Số tiền'],
+  ];
+  for (const [key, label] of columnLabels) setTextCell(head.getCell(key), label);
+  head.font = { bold: true };
+  head.commit();
   const textKeys = ['entryDate', 'invoiceDate', 'series', 'number', 'taxCode', 'partyName', 'memo', 'debitAccount', 'creditAccount'];
-  sheet.getRow(1).font = { bold: true };
 
   let written = 0;
   for (const entry of entries) {
@@ -151,6 +212,7 @@ async function writeJournal(workbook: StreamedWorkbook, entries: JournalEntryVie
       await pace(++written);
     }
   }
+  writeBookSignatureFooter(sheet, { columnCount: 10, commit: true });
   workbook.title = `Bút toán ${orgName}`;
   sheet.commit();
 }

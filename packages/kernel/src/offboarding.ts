@@ -667,6 +667,7 @@ export const OWNER_RUN_EXPORT_TABLES = {
   'hr.leave_request': { from: 'ludy_hr.leave_request', omit: [] },
   'hr.attendance_log': { from: 'ludy_hr.attendance_log', omit: [] },
   'hr.attendance_import_batch': { from: 'ludy_hr.attendance_import_batch', omit: [] },
+  'hr.bhxh_c12_reconcile': { from: 'ludy_hr.bhxh_c12_reconcile', omit: [] },
   'hr.attendance_correction_request': { from: 'ludy_hr.attendance_correction_request', omit: [] },
   'hr.comp_off_entry': { from: 'ludy_hr.comp_off_entry', omit: [] },
   'hr.onboarding_submission': {

@@ -3,6 +3,7 @@ import { useEffect, useId, useRef, useState, type FormEvent } from 'react';
 import { useTranslations } from 'use-intl';
 import { brandName } from '../i18n/brand.ts';
 import { auth, authErrorText, authFailure, oauthSignInConfig, redirectOauthMfa, type AuthFailure, verifySecondFactor } from '../lib/auth.ts';
+import { clearOauthMfaAttempt, hasRecentOauthMfaAttempt, markOauthMfaAttempt } from '../lib/oauth-login.ts';
 import { Badge } from '@ludy/ui/components/badge';
 import { Button } from '@ludy/ui/components/button';
 import { Card } from '@ludy/ui/components/card';
@@ -37,42 +38,96 @@ export function useFactors() {
   });
 }
 
-// Redirect button shared by OAuth MFA challenge and step-up flows (#6650).
+// Redirect action shared by OAuth MFA challenge and step-up flows (#6650, #6874).
+// When `autoRedirect` is true (on /mfa), redirects immediately once and guards against an aal1 redirect loop via
+// tab-scoped sessionStorage; step-up dialogs leave `autoRedirect` false so the user explicitly initiates navigation.
 function OauthMfaAction({
   label,
+  retryLabel,
+  provider,
   returnPath,
+  autoRedirect = false,
 }: {
   label: string;
+  retryLabel?: string;
+  provider?: string;
   returnPath?: string;
+  autoRedirect?: boolean;
 }) {
   const t = useTranslations('twoFactor');
-  const [busy, setBusy] = useState(false);
+  const [loopBlocked, setLoopBlocked] = useState(() => autoRedirect && hasRecentOauthMfaAttempt());
+  const [busy, setBusy] = useState(() => autoRedirect && !loopBlocked);
   const [failed, setFailed] = useState(false);
+  const startedRef = useRef(false);
+
+  useEffect(() => {
+    if (!autoRedirect || loopBlocked || startedRef.current) return;
+    startedRef.current = true;
+    markOauthMfaAttempt();
+    void redirectOauthMfa(returnPath).catch(() => {
+      clearOauthMfaAttempt();
+      setFailed(true);
+      setBusy(false);
+    });
+  }, [autoRedirect, loopBlocked, returnPath]);
+
+  useEffect(() => {
+    if (!autoRedirect || typeof window === 'undefined' || typeof window.addEventListener !== 'function') return;
+    const restored = (event: PageTransitionEvent) => {
+      if (!event.persisted) return;
+      setBusy(false);
+      setLoopBlocked(hasRecentOauthMfaAttempt());
+    };
+    window.addEventListener('pageshow', restored);
+    return () => window.removeEventListener('pageshow', restored);
+  }, [autoRedirect]);
 
   async function start() {
     setBusy(true);
     setFailed(false);
+    if (autoRedirect) {
+      clearOauthMfaAttempt();
+      markOauthMfaAttempt();
+    }
     try {
       await redirectOauthMfa(returnPath);
     } catch {
+      if (autoRedirect) clearOauthMfaAttempt();
       setFailed(true);
       setBusy(false);
     }
   }
 
+  if (autoRedirect && !loopBlocked && !failed) {
+    return (
+      <p className="text-sm text-muted-foreground" role="status" aria-live="polite">
+        {t('oauthRedirecting', { provider: provider ?? t('oauthProviderFallback') })}
+      </p>
+    );
+  }
+
   return (
     <div className="space-y-3">
+      {loopBlocked && <ErrorText>{t('oauthIncompleteLoop', { provider: provider ?? t('oauthProviderFallback') })}</ErrorText>}
       {failed && <ErrorText>{t('oauthRedirectFailed')}</ErrorText>}
       <Button type="button" size="lg" className="min-h-11 w-full" disabled={busy} onClick={() => void start()}>
-        {busy ? t('checking') : label}
+        {busy ? t('checking') : loopBlocked ? (retryLabel ?? label) : label}
       </Button>
     </div>
   );
 }
 
 // Verifies a code from the user's authenticator app, which raises the session to aal2.
-// Under OAuth App sign-in (#6650), redirects to the identity provider instead of calling `/factors/*`.
-export function MfaChallengeForm({ onVerified, returnPath }: { onVerified: () => Promise<void> | void; returnPath?: string }) {
+// Under OAuth App sign-in (#6650, #6874), redirects to the identity provider instead of calling `/factors/*`.
+export function MfaChallengeForm({
+  onVerified,
+  returnPath,
+  autoRedirect = false,
+}: {
+  onVerified: () => Promise<void> | void;
+  returnPath?: string;
+  autoRedirect?: boolean;
+}) {
   const root = useTranslations();
   const t = useTranslations('twoFactor');
   const oauth = oauthSignInConfig();
@@ -88,8 +143,14 @@ export function MfaChallengeForm({ onVerified, returnPath }: { onVerified: () =>
     const provider = oauth.name ?? t('oauthProviderFallback');
     return (
       <div className="space-y-3">
-        <p className="text-sm text-muted-foreground">{t('oauthSignInIntro', { provider })}</p>
-        <OauthMfaAction label={t('oauthSignInButton', { provider })} returnPath={returnPath ?? '/'} />
+        {!autoRedirect && <p className="text-sm text-muted-foreground">{t('oauthSignInIntro', { provider })}</p>}
+        <OauthMfaAction
+          label={t('oauthSignInButton', { provider })}
+          retryLabel={t('oauthRetryButton', { provider })}
+          provider={provider}
+          returnPath={returnPath ?? '/'}
+          autoRedirect={autoRedirect}
+        />
       </div>
     );
   }

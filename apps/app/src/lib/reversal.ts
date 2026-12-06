@@ -1,7 +1,7 @@
 // Asking for a journal entry reversal from the journal screen, and showing reversal proposals (#165). The server
 // checks every rule again (kernel.proposal.request, finance.journal.prepare_reversal, then the approval); these
 // helpers only keep the screens from offering what the server will refuse and explain its refusals.
-import { isCalendarDate } from '@ludy/kernel-contract';
+import { isCalendarDate, vietnamToday } from '@ludy/kernel-contract';
 import type { Locale } from '../i18n/locale.ts';
 import type { Translate } from '../i18n/runtime.ts';
 import { describeError } from './errors.ts';
@@ -27,14 +27,13 @@ export function canAskReversal(entry: EntryLinks, role: string | null | undefine
   );
 }
 
-// Today as YYYY-MM-DD in the user's time zone, the default date of a reversal.
+// Today as YYYY-MM-DD in Vietnam time (UTC+7), the default date of a reversal (#6879).
 export function localToday(now: Date = new Date()): string {
-  const pad = (n: number) => String(n).padStart(2, '0');
-  return `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())}`;
+  return vietnamToday(now);
 }
 
-// The default reversal date: today, or the original's date when that is later (a reversal is never dated before it).
-export function defaultReversalDate(originalDate: string, today: string = localToday()): string {
+// The default reversal date: today in Vietnam time, or the original's date when that is later (a reversal is never dated before it).
+export function defaultReversalDate(originalDate: string, today: string = vietnamToday()): string {
   return today < originalDate ? originalDate : today;
 }
 
