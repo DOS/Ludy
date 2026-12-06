@@ -382,6 +382,51 @@ export const adsCampaignDraftDiscard = defineCommand({
 // Asking for approval and the command an approval runs
 // ---------------------------------------------------------------------------------------------------------------
 
+// The request for approval of one draft, built from the database as it is now (shared by the person's request and by the system's, for an automatic Boost's waiting draft, #6539).
+export async function prepareLaunchOf(ctx: CommandContext, id: string) {
+  const draftId = id.toLowerCase();
+  // The org's lock first (refuseOpenRequest takes it), so the caps and the switches read next are the ones this request commits to.
+  await refuseOpenRequest(ctx, ADS_CAMPAIGN_LAUNCH_COMMAND, { draftId });
+  const [row] = await rows(ctx, { id: draftId }, true).execute();
+  if (!row) throw draftMissing();
+  if (row.status !== 'draft') throw draftClosed();
+  // The account row is held while this reads it, so a switch-off of the account at the same moment is seen or waits (it changes the row under its lock).
+  const account = await accountOf(ctx, row.ad_account_id, true);
+  const draft = planOf(row);
+  const base = await contextBase(ctx, account.id);
+  const checked = validatePlan(draft, await planContext(ctx, account, row.page_connection_id, ctx.now, base));
+  const plan = completePlan(draft);
+  if (!plan) throw new DomainError('ADS_DRAFT_INCOMPLETE', 422, 'Bản nháp chưa đủ thông tin để gửi duyệt', { issues: checked.issues.filter((i) => i.severity === 'error') });
+  const errors = checked.issues.filter((i) => i.severity === 'error');
+  if (errors.length > 0 || checked.maxSpend === null || checked.days === null || account.currency === null) {
+    throw new DomainError('ADS_DRAFT_INVALID', 422, `Bản nháp chưa hợp lệ: ${errors.map((e) => e.code).join(', ')}`, { issues: errors });
+  }
+  // An early warning (W2-2): the plan with every launch that still commits against the caps, under the org's lock this request holds. The approval runs the
+  // same check again, and that one is the authoritative one.
+  await refuseOverCaps(ctx, { adAccountId: account.id, currency: account.currency, dailyBudget: plan.dailyBudget, startOn: plan.startOn, endOn: plan.endOn }, base.caps);
+  return {
+    kind: ADS_CAMPAIGN_LAUNCH_KIND,
+    command: ADS_CAMPAIGN_LAUNCH_COMMAND,
+    title: `Chạy chiến dịch ${plan.name}: tối đa ${checked.maxSpend} ${account.currency}`.slice(0, 300),
+    // Parsed here as well as at the approval: a request the card or the approval could not read would sit in the Inbox stuck.
+    payload: zAdsCampaignLaunchPayload.parse({
+      draftId: row.id,
+      revision: row.revision,
+      adAccountId: account.id,
+      adAccountName: account.name.slice(0, 200),
+      amount: checked.maxSpend,
+      currency: account.currency,
+      days: checked.days,
+      planHash: planHash(plan, account.id, account.currency),
+      origin: row.origin as 'human' | 'ai',
+      aiFields: row.ai_fields,
+      plan,
+    }),
+    // The proposal belongs to the account's legal entity (#1538).
+    legalEntityId: account.legalEntityId,
+  };
+}
+
 // What a request for approval of a draft is made of: the plan as it is now, checked, with its hash and the largest amount it can spend. It writes
 // nothing (a preparer): kernel.proposal.request stores the proposal. One request of a draft at a time.
 export const adsCampaignPrepareLaunch = defineCommand({
@@ -392,49 +437,7 @@ export const adsCampaignPrepareLaunch = defineCommand({
   // An owner or an admin asks (an agent never submits: it is listed nowhere here); an owner or an admin approves, never the one who asked unless
   // they are the only person who can (P10, the one-person path).
   access: MANAGERS,
-  handler: async (ctx, input) => {
-    const draftId = input.draftId.toLowerCase();
-    // The org's lock first (refuseOpenRequest takes it), so the caps and the switches read next are the ones this request commits to.
-    await refuseOpenRequest(ctx, ADS_CAMPAIGN_LAUNCH_COMMAND, { draftId });
-    const [row] = await rows(ctx, { id: draftId }, true).execute();
-    if (!row) throw draftMissing();
-    if (row.status !== 'draft') throw draftClosed();
-    // The account row is held while this reads it, so a switch-off of the account at the same moment is seen or waits (it changes the row under its lock).
-    const account = await accountOf(ctx, row.ad_account_id, true);
-    const draft = planOf(row);
-    const base = await contextBase(ctx, account.id);
-    const checked = validatePlan(draft, await planContext(ctx, account, row.page_connection_id, ctx.now, base));
-    const plan = completePlan(draft);
-    if (!plan) throw new DomainError('ADS_DRAFT_INCOMPLETE', 422, 'Bản nháp chưa đủ thông tin để gửi duyệt', { issues: checked.issues.filter((i) => i.severity === 'error') });
-    const errors = checked.issues.filter((i) => i.severity === 'error');
-    if (errors.length > 0 || checked.maxSpend === null || checked.days === null || account.currency === null) {
-      throw new DomainError('ADS_DRAFT_INVALID', 422, `Bản nháp chưa hợp lệ: ${errors.map((e) => e.code).join(', ')}`, { issues: errors });
-    }
-    // An early warning (W2-2): the plan with every launch that still commits against the caps, under the org's lock this request holds. The approval runs the
-    // same check again, and that one is the authoritative one.
-    await refuseOverCaps(ctx, { adAccountId: account.id, currency: account.currency, dailyBudget: plan.dailyBudget, startOn: plan.startOn, endOn: plan.endOn }, base.caps);
-    return {
-      kind: ADS_CAMPAIGN_LAUNCH_KIND,
-      command: ADS_CAMPAIGN_LAUNCH_COMMAND,
-      title: `Chạy chiến dịch ${plan.name}: tối đa ${checked.maxSpend} ${account.currency}`.slice(0, 300),
-      // Parsed here as well as at the approval: a request the card or the approval could not read would sit in the Inbox stuck.
-      payload: zAdsCampaignLaunchPayload.parse({
-        draftId: row.id,
-        revision: row.revision,
-        adAccountId: account.id,
-        adAccountName: account.name.slice(0, 200),
-        amount: checked.maxSpend,
-        currency: account.currency,
-        days: checked.days,
-        planHash: planHash(plan, account.id, account.currency),
-        origin: row.origin as 'human' | 'ai',
-        aiFields: row.ai_fields,
-        plan,
-      }),
-      // The proposal belongs to the account's legal entity (#1538).
-      legalEntityId: account.legalEntityId,
-    };
-  },
+  handler: async (ctx, input) => prepareLaunchOf(ctx, input.draftId),
 });
 
 // What an approval runs (access 'proposal': only through kernel.proposal.approve, as the approver, in the approving transaction). It marks the plan

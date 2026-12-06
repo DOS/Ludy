@@ -31,6 +31,8 @@ const NOT_SHOWN: Record<string, string> = {
   ADS_AUTOBOOST_CURRENCY: 'ads autoboost',
   ADS_AUTOBOOST_DAILY_DECIMALS: 'ads autoboost',
   ADS_AUTOBOOST_NOT_FOUND: 'ads autoboost',
+  // Only the sweep (the system) sends ads.autoboost.prepare_approval, so no screen words this refusal.
+  ADS_AUTOBOOST_NOT_WAITING: 'ads autoboost',
   ADS_AUTOBOOST_OFF: 'ads autoboost',
   ADS_AUTOBOOST_PAGE_NEEDED: 'ads autoboost',
   ADS_AUTOBOOST_UNCHANGED: 'ads autoboost',
