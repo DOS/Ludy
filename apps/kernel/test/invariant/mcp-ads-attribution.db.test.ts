@@ -246,8 +246,8 @@ suite('the Meta ad attribution MCP read and human report: projection, decimal co
       commands: [...kernelCommands, ...adsCommands, ...crmCommands],
       queries: [...kernelQueries({ inboundDomain: null }), ...adsQueries, ...crmQueries],
     };
-    runtime = new Runtime(appDb, { manifests, modules: ['ads', 'crm'] }).register(defs);
-    workerRuntime = new Runtime(workerDb, { manifests, modules: ['ads', 'crm'] }).register(defs);
+    runtime = new Runtime(appDb, { manifests }).register(defs);
+    workerRuntime = new Runtime(workerDb, { manifests }).register(defs);
 
     for (const key of ['owner', 'admin', 'member', 'viewer', 'foreign'] as const) {
       users[key] = await upsertIdentity(appDb, {
