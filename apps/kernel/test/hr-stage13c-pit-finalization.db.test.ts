@@ -318,10 +318,10 @@ suite('HR Stage 13C PIT finalization checklist & 08/UQ-QTT-TNCN (#6742 S13-3)', 
     });
     expect(afterAttestList.items.find((i) => i.id === itemA.id)?.eligibilityStatus).toBe('eligible');
 
-    // 4. Deterministic 08/UQ-QTT-TNCN PDF (%PDF-1.7) + cross-employee read blocked.
+    // 4. Deterministic 08/UQ-QTT-TNCN PDF (%PDF-1.7) + cross-employee read hidden by RLS (404 fail-closed).
     await expect(
       o.query(o.staffB, 'hr.declarations.pit_authorization.pdf', { itemId: itemA.id }),
-    ).rejects.toMatchObject({ status: 403 });
+    ).rejects.toMatchObject({ status: 404 });
 
     const selfPdf = await o.query<HrPitAuthorizationPdfResult>(o.staffA, 'hr.declarations.pit_authorization.pdf', {
       itemId: itemA.id,
