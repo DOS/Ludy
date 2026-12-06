@@ -119,7 +119,24 @@ function VoucherCopyPanel({ slug, voucher, onClose }: { slug: string; voucher: C
   );
   if (!voucher.journalEntryId) return refuse(t('copy.complex'));
   if (entry.isError) return refuse(errorMessage(entry.error));
-  if (!entry.data) return refuse(root('common.loading'));
+  if (entry.isPending) {
+    return (
+      <FormPanel
+        title={t('copy.title')}
+        onClose={onClose}
+        footer={
+          <Button type="button" variant="ghost" onClick={onClose}>
+            {t('form.close')}
+          </Button>
+        }
+      >
+        <p className="text-sm text-foreground" role="status" aria-busy="true">
+          {root('common.loading')}
+        </p>
+      </FormPanel>
+    );
+  }
+  if (!entry.data) return refuse(t('copy.complex'));
   const result = voucherCopyOf(voucher, entry.data);
   if (!result.ok) return refuse(t(result.reason === 'foreign' ? 'copy.foreign' : 'copy.complex'));
   return (
