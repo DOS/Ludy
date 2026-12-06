@@ -4017,6 +4017,8 @@ export interface KernelCalendarConnectionTable {
   updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
   read_events: Generated<boolean>;
   url_hash: string | null;
+  write_back_todos: Generated<boolean>;
+  todo_write_back_titles: Generated<boolean>;
 }
 
 /** ludy_kernel.calendar_event_link */

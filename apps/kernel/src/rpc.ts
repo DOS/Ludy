@@ -303,7 +303,7 @@ import { explainUnusualEntries, unusualEntriesAi } from './finance-unusual-entri
 import { explainQuarterSummary, quarterSummaryAi } from './finance-quarter-summary-ai.ts';
 import { citEstimateAi, explainCitEstimate } from './finance-cit-estimate-ai.ts';
 import { draftOpeningInvoices, openingInvoiceDraftAi } from './finance-opening-invoice-draft-ai.ts';
-import type { FinanceCitEstimate, FinanceQuarterSummary, OpeningInvoiceDraftSource } from '@ludy/kernel-contract';
+import type { FinanceCitEstimate, FinanceQuarterSummary, OpeningInvoiceDraftSource, SignInPersonStatusOutput } from '@ludy/kernel-contract';
 import { explainVatLate, vatLateAi } from './finance-vat-ai.ts';
 import { explainVatWorking, vatWorkingAi } from './finance-vat-working-ai.ts';
 import { marketplaceColumnsAi, proposeMarketplaceColumns } from './finance-marketplace-columns-ai.ts';
@@ -4940,6 +4940,7 @@ export function createRpcHandler(
         }),
       ),
       setWriteBack: os.calendar.setWriteBack.handler(({ context, input }) => inOrg(context, (orgId, actor) => runtime.execute('kernel.calendar.write_back.set', input, { actor, orgId }))),
+      setWriteBackTodos: os.calendar.setWriteBackTodos.handler(({ context, input }) => inOrg(context, (orgId, actor) => runtime.execute('kernel.calendar.write_back_todos.set', input, { actor, orgId }))),
       // The cached meetings of the connection go at once, not when the worker finishes the revoke (the list hides them meanwhile, as the connection is no longer active).
       disconnect: os.calendar.disconnect.handler(({ context, input }) =>
         inOrg(context, async (orgId, actor) => {
@@ -8733,6 +8734,14 @@ export function createRpcHandler(
         create_link: os.sign.signer.create_link.handler(signNoIdempotencyCommand('sign.signer.create_link')),
         correct_recipient: os.sign.signer.correct_recipient.handler(signNoIdempotencyCommand('sign.signer.correct_recipient')),
         start_in_person: os.sign.signer.start_in_person.handler(signNoIdempotencyCommand('sign.signer.start_in_person')),
+        in_person_status: os.sign.signer.in_person_status.handler(({ context, input }) =>
+          inSign(context, async (orgId, actor) => {
+            if (!(await runtime.appOn(orgId, 'sign', { fresh: true }))) {
+              throw new DomainError('MODULE_OFF', 404, 'Mô-đun Ký kết đang tắt cho tổ chức này');
+            }
+            return runtime.query<SignInPersonStatusOutput>('sign.signer.in_person_status', input, { actor, orgId });
+          }),
+        ),
         start_self_sign: os.sign.signer.start_self_sign.handler(signNoIdempotencyCommand('sign.signer.start_self_sign')),
       },
       field: {
@@ -9463,6 +9472,7 @@ export function createRpcHandler(
                 source.storedTextPreview && source.storedTextPreview.trim().length > 0
                   ? [{ page: 1, text: source.storedTextPreview }]
                   : [],
+              ...(store ? { store } : {}),
               meter: aiMeter ? aiMeter(actor) : 'runtime',
               ...(aiPrice ? { meterOptions: { price: aiPrice } } : {}),
             });

@@ -8,10 +8,12 @@ import {
   SIGN_IN_PERSON_DEFAULT_TTL_MINUTES,
   SIGN_IN_PERSON_MAX_TTL_MINUTES,
   SIGN_PAGE_PATH,
+  zSignInPersonStatusInput,
   zSignSignerStartInPersonInput,
+  type SignInPersonStatusOutput,
 } from '@ludy/kernel-contract';
-import { DomainError, defineCommand } from '@ludy/kernel-runtime';
-import { appendSigningEvent } from './events.ts';
+import { DomainError, defineCommand, defineQuery } from '@ludy/kernel-runtime';
+import { appendSigningEvent, parseEventPayload } from './events.ts';
 import { assertCanAccessEnvelopeRow } from './hr-visibility.ts';
 import { assertCanAccessMeetingMinutesEnvelopeRow, assertCanActOnMeetingMinutesEnvelope } from './meeting-visibility.ts';
 import { generateRawSigningToken, hashSigningToken } from './sealing.ts';
@@ -19,6 +21,7 @@ import {
   SIGNING_EVENT_WRITE,
   SIGNING_OTP_INVALIDATE_WRITE,
   SIGNING_TOKEN_WRITE,
+  SIGN_READERS,
   SIGN_WRITERS,
   actorLabelOfCtx,
   isDirectLinkEnvelopeInTrx,
@@ -158,4 +161,155 @@ export const signerStartInPerson = defineCommand({
   },
 });
 
+export const signSignerInPersonStatusQuery = defineQuery({
+  name: 'sign.signer.in_person_status',
+  input: zSignInPersonStatusInput,
+  access: SIGN_READERS,
+  handler: async (ctx, input): Promise<SignInPersonStatusOutput> => {
+    const env = await ctx.trx
+      .selectFrom('ludy_sign.envelope')
+      .select([
+        'id',
+        'status',
+        'source_kind',
+        'source_id',
+        'created_by',
+        'retained_org_visible',
+        'retained_reader_ids',
+      ])
+      .where('org_id', '=', ctx.orgId)
+      .where('id', '=', input.envelopeId)
+      .executeTakeFirst();
+    if (!env) {
+      throw new DomainError('SIGN_ENVELOPE_NOT_FOUND', 404, 'Envelope not found');
+    }
+    assertCanAccessEnvelopeRow(ctx, env);
+    await assertCanAccessMeetingMinutesEnvelopeRow(ctx, env);
+
+    const signer = await ctx.trx
+      .selectFrom('ludy_sign.signer')
+      .select(['id', 'name', 'status', 'routing_order', 'viewed_at', 'signed_at'])
+      .where('org_id', '=', ctx.orgId)
+      .where('envelope_id', '=', env.id)
+      .where('id', '=', input.signerId)
+      .executeTakeFirst();
+    if (!signer) {
+      throw new DomainError('SIGN_SIGNER_NOT_FOUND', 404, 'Signer not found on envelope');
+    }
+
+    let activeInPersonExpiresAt: string | null = null;
+    if (
+      (env.status === 'sent' || env.status === 'in_progress') &&
+      (signer.status === 'pending' || signer.status === 'viewed')
+    ) {
+      const latestInPersonEvent = await ctx.trx
+        .selectFrom('ludy_sign.signing_event')
+        .select(['payload_json'])
+        .where('org_id', '=', ctx.orgId)
+        .where('envelope_id', '=', env.id)
+        .where('signer_id', '=', signer.id)
+        .where('event_type', '=', 'in_person_session_started')
+        .orderBy('seq', 'desc')
+        .limit(1)
+        .executeTakeFirst();
+      if (latestInPersonEvent) {
+        const payload = parseEventPayload(latestInPersonEvent.payload_json);
+        const rawExpiresAt =
+          payload &&
+          typeof payload === 'object' &&
+          !Array.isArray(payload) &&
+          typeof (payload as Record<string, unknown>).expiresAt === 'string'
+            ? ((payload as Record<string, unknown>).expiresAt as string)
+            : null;
+        if (rawExpiresAt) {
+          const parsed = new Date(rawExpiresAt);
+          if (Number.isFinite(parsed.getTime()) && parsed.getTime() > Date.now()) {
+            activeInPersonExpiresAt = parsed.toISOString();
+          }
+        }
+      }
+    }
+
+    const attachmentFields = await ctx.trx
+      .selectFrom('ludy_sign.field')
+      .select([
+        'id',
+        'label',
+        'attachment_file_id',
+        'attachment_filename',
+        'attachment_content_type',
+        'attachment_sha256',
+      ])
+      .where('org_id', '=', ctx.orgId)
+      .where('envelope_id', '=', env.id)
+      .where('signer_id', '=', signer.id)
+      .where('field_type', '=', 'attachment')
+      .where('attachment_file_id', 'is not', null)
+      .where('attachment_sha256', 'is not', null)
+      .orderBy('page_number', 'asc')
+      .orderBy('created_at', 'asc')
+      .execute();
+
+    const fieldIds = attachmentFields.map((f) => f.id);
+    const kycRows =
+      fieldIds.length > 0
+        ? await ctx.trx
+            .selectFrom('ludy_sign.kyc_check')
+            .select(['field_id', 'file_id', 'status'])
+            .where('org_id', '=', ctx.orgId)
+            .where('envelope_id', '=', env.id)
+            .where('field_id', 'in', fieldIds)
+            .execute()
+        : [];
+    const kycByFieldId = new Map(kycRows.map((k) => [k.field_id, k]));
+
+    const uploadedAttachments = attachmentFields.map((f) => {
+      const check = kycByFieldId.get(f.id);
+      const kycStatus = check && check.file_id === f.attachment_file_id ? check.status : null;
+      return {
+        fieldId: f.id,
+        label: f.label,
+        filename: f.attachment_filename ?? 'attachment',
+        contentType: f.attachment_content_type ?? 'application/octet-stream',
+        sha256: f.attachment_sha256!,
+        kycStatus,
+      };
+    });
+
+    const otherUnsignedSigners = await ctx.trx
+      .selectFrom('ludy_sign.signer')
+      .select(['id', 'name', 'role_label', 'routing_order'])
+      .where('org_id', '=', ctx.orgId)
+      .where('envelope_id', '=', env.id)
+      .where('id', '!=', signer.id)
+      .where('signer_role', '!=', 'cc')
+      .where('status', 'in', ['pending', 'viewed', 'waiting'])
+      .orderBy('routing_order', 'asc')
+      .orderBy('created_at', 'asc')
+      .execute();
+
+    const nextSignerRow = otherUnsignedSigners[0] ?? null;
+
+    return {
+      envelopeId: env.id,
+      envelopeStatus: env.status,
+      signerId: signer.id,
+      signerName: signer.name,
+      signerStatus: signer.status,
+      viewedAt: signer.viewed_at ? new Date(signer.viewed_at).toISOString() : null,
+      signedAt: signer.signed_at ? new Date(signer.signed_at).toISOString() : null,
+      activeInPersonExpiresAt,
+      uploadedAttachments,
+      nextDueSigner: nextSignerRow
+        ? {
+            id: nextSignerRow.id,
+            name: nextSignerRow.name,
+            roleLabel: nextSignerRow.role_label,
+          }
+        : null,
+    };
+  },
+});
+
 export const signInPersonCommands = [signerStartInPerson];
+export const signInPersonQueries = [signSignerInPersonStatusQuery];
