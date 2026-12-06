@@ -2106,15 +2106,21 @@ async function hrActionFeedForManager(
     let minAssetDays: number | null = null;
     for (const row of assetRows) {
       const candidateDate =
-        row.return_due_on !== null
-          ? isoDate(row.return_due_on)
-          : row.ended_on !== null
+        row.employee_status === 'ended'
+          ? row.ended_on !== null
             ? isoDate(row.ended_on)
-            : todayVn;
+            : row.return_due_on !== null
+              ? isoDate(row.return_due_on)
+              : todayVn
+          : row.return_due_on !== null
+            ? isoDate(row.return_due_on)
+            : row.ended_on !== null
+              ? isoDate(row.ended_on)
+              : todayVn;
       earliestAssetDue = minDate(earliestAssetDue, candidateDate);
       const rawDays = daysRemainingFromToday(todayVn, candidateDate);
       const effectiveDays =
-        row.employee_status === 'ended' && row.return_due_on === null && rawDays !== null
+        row.employee_status === 'ended' && rawDays !== null
           ? Math.min(-1, rawDays)
           : rawDays;
       if (effectiveDays !== null && (minAssetDays === null || effectiveDays < minAssetDays)) {
