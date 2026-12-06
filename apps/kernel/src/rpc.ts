@@ -5664,6 +5664,7 @@ export function createRpcHandler(
       rules: os.household.rules.handler(({ context, input }) => inFinance(context, (orgId, actor) => runtime.query('finance.household.rules', input ?? {}, { actor, orgId }))),
       s1a: os.household.s1a.handler(({ context, input }) => inFinance(context, (orgId, actor) => runtime.query('finance.household.s1a', input, { actor, orgId }))),
       cnkd: os.household.cnkd.handler(({ context, input }) => inFinance(context, (orgId, actor) => runtime.query('finance.household.cnkd', input, { actor, orgId }))),
+      taxCalendar: os.household.taxCalendar.handler(({ context, input }) => inFinance(context, (orgId, actor) => runtime.query('finance.household.tax_calendar', input, { actor, orgId }))),
       qtt: os.household.qtt.handler(({ context, input }) => inFinance(context, (orgId, actor) => runtime.query('finance.household.qtt', input, { actor, orgId }))),
       // The plain-words explanation is asked of the model outside any transaction, from the worksheet result read in the member's own transaction (zero PII).
       qttExplain: os.household.qttExplain.handler(({ context, input }) =>

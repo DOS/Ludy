@@ -345,6 +345,7 @@ import {
   zHouseholdRules,
   zHouseholdRulesGet,
 } from './household.ts';
+import { zHouseholdTaxCalendar, zHouseholdTaxCalendarGet } from './household-calendar.ts';
 import {
   zBankAccountSuggestion,
   zBankAccountSuggestionAsk,
@@ -489,6 +490,8 @@ export const financeContractParts = {
     s1a: oc.input(zHouseholdS1aGet).output(zHouseholdS1a),
     // The 01/CNKD return worksheet of a household that pays by a percentage of revenue, one quarter (#2518); a worksheet, never filed by Ludy.
     cnkd: oc.input(zHouseholdCnkdGet).output(zHouseholdCnkd),
+    // The declarations a household owes for a year and their due dates, from its profile and the year's revenue (#6784); a calendar, never a filing.
+    taxCalendar: oc.input(zHouseholdTaxCalendarGet).output(zHouseholdTaxCalendar),
     qtt: oc.input(zHouseholdQttGet).output(zHouseholdQtt),
     qttExplain: oc.input(zHouseholdQttExplainAsk).output(zHouseholdQttExplanation),
     // S2a-HKD, the revenue book of a household that pays a percentage of revenue: S1a split by business line, with VAT and PIT per line (#2517 slice 2a); labelled provisional while its rows are unconfirmed.

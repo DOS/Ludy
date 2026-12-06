@@ -116,6 +116,7 @@ import { stockExportCommands } from './stock-export.ts';
 import { householdCommands, householdQueries } from './household.ts';
 import { householdBookCommands, householdBookQueries } from './household-books.ts';
 import { householdReturnQueries } from './household-return.ts';
+import { householdCalendarQueries } from './household-calendar.ts';
 import { householdQttQueries } from './household-qtt.ts';
 import { householdS2aQueries } from './household-s2a.ts';
 import { householdS2bQueries } from './household-s2b.ts';
@@ -356,6 +357,7 @@ export const financeQueries = [
   ...householdBookQueries,
   ...householdReturnQueries,
   ...householdQttQueries,
+  ...householdCalendarQueries,
   ...householdS2aQueries,
   ...householdS2bQueries,
   ...householdS2cQueries,
