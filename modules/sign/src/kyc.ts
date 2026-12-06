@@ -9,6 +9,7 @@
 // - Optional metered Vy proposals ('sign.kyc_check') remain tainted ('needs_review', proposedByAi: true) with zero auto-reject.
 import { sql } from 'kysely';
 import { z } from 'zod';
+import { extractVietnameseIdDocumentFields } from '@ludy/l10n-vn';
 import {
   SIGN_ATTACHMENT_CONTENT_TYPES,
   type MemberRole,
@@ -140,6 +141,7 @@ export interface DeterministicKycEvalInput {
   expectedSignerName?: string | null | undefined;
   expectedEntityName?: string | null | undefined;
   expectedTaxCode?: string | null | undefined;
+  idQrOrText?: string | null | undefined;
   pages?: readonly SignAiExtractedPage[] | null | undefined;
   inspectState: 'pending' | 'inspected' | 'image_metadata_only' | 'failed';
   inspectError?: string | null | undefined;
@@ -172,6 +174,18 @@ export function normalizeFoldedVi(value: string): string {
     .replace(/[^\p{L}\p{N}\s-]+/gu, ' ')
     .replace(/\s+/g, ' ')
     .trim();
+}
+
+export function maskIdNumberLast4(raw: string): string {
+  const digits = stripFormatControl(raw).replace(/\D+/g, '');
+  if (digits.length === 0) {
+    const trimmed = stripFormatControl(raw).trim();
+    if (trimmed.length === 0) return '';
+    if (trimmed.length < 4) return '*'.repeat(trimmed.length);
+    return `********${trimmed.slice(-4)}`;
+  }
+  if (digits.length < 4) return '*'.repeat(digits.length);
+  return `********${digits.slice(-4)}`;
 }
 
 function normalizeTaxCodeInput(raw: string | null | undefined): string | null {
@@ -264,9 +278,25 @@ export function evaluateDeterministicKycAttachment(input: DeterministicKycEvalIn
       : cleanLine(input.obligationCounterpartyName ?? '', 300) || null;
   const expectedTaxCode = normalizeTaxCodeInput(input.expectedTaxCode);
 
-  const documentKind = detectKycDocumentKind(input.fieldLabel, input.filename, combinedText);
+  let documentKind = detectKycDocumentKind(input.fieldLabel, input.filename, combinedText);
   const extractedTaxCodes = combinedText ? extractVietnamTaxCodes(combinedText) : [];
   const extractedNationalIds = combinedText ? extractVietnamNationalIds(combinedText) : [];
+
+  const rawIdQr = input.idQrOrText ? stripFormatControl(input.idQrOrText).trim() : '';
+  let parsedIdDoc: ReturnType<typeof extractVietnameseIdDocumentFields> | null = null;
+  if (rawIdQr.length > 0) {
+    try {
+      parsedIdDoc = extractVietnameseIdDocumentFields(rawIdQr);
+    } catch {
+      parsedIdDoc = null;
+    }
+  }
+  const extractedSignerName = parsedIdDoc?.displayName ? cleanLine(parsedIdDoc.displayName, 200) : null;
+  const maskedIdNumber = parsedIdDoc?.idNumber ? maskIdNumberLast4(parsedIdDoc.idNumber) : null;
+  const hasIdQrData = Boolean(parsedIdDoc && (extractedSignerName !== null || maskedIdNumber !== null));
+  if (parsedIdDoc && (parsedIdDoc.documentKind === 'cccd' || hasIdQrData)) {
+    documentKind = 'cccd';
+  }
 
   const deterministicChecks: SignKycDeterministicItemContract[] = [
     {
@@ -415,24 +445,67 @@ export function evaluateDeterministicKycAttachment(input: DeterministicKycEvalIn
       });
     }
   } else if (input.inspectState === 'image_metadata_only') {
-    deterministicChecks.push({
-      category: 'authorized_signer',
-      status: 'needs_review',
-      extractedValue: null,
-      expectedValue: expectedSignerName,
-      detail: 'Image attachment verified by MIME/size/SHA-256; inspect side-by-side preview and confirm manually.',
-    });
+    if (!hasIdQrData) {
+      deterministicChecks.push({
+        category: 'authorized_signer',
+        status: 'needs_review',
+        extractedValue: null,
+        expectedValue: expectedSignerName,
+        detail: 'Image attachment verified by MIME/size/SHA-256; inspect side-by-side preview and confirm manually.',
+      });
+    }
   } else {
-    deterministicChecks.push({
-      category: 'authorized_signer',
-      status: 'needs_review',
-      extractedValue: null,
-      expectedValue: expectedSignerName,
-      detail:
-        input.inspectState === 'failed'
-          ? 'PDF text inspection reported an error; download or preview attachment and confirm manually.'
-          : 'PDF contains no extractable text layer (scanned image); preview side-by-side and confirm manually.',
-    });
+    if (!hasIdQrData) {
+      deterministicChecks.push({
+        category: 'authorized_signer',
+        status: 'needs_review',
+        extractedValue: null,
+        expectedValue: expectedSignerName,
+        detail:
+          input.inspectState === 'failed'
+            ? 'PDF text inspection reported an error; download or preview attachment and confirm manually.'
+            : 'PDF contains no extractable text layer (scanned image); preview side-by-side and confirm manually.',
+      });
+    }
+  }
+
+  if (hasIdQrData) {
+    if (extractedSignerName && expectedSignerName) {
+      const foldedExtracted = normalizeFoldedVi(extractedSignerName);
+      const foldedExpected = normalizeFoldedVi(expectedSignerName);
+      const nameMatches =
+        foldedExtracted.length >= 2 &&
+        foldedExpected.length >= 2 &&
+        (foldedExtracted === foldedExpected ||
+          foldedExtracted.includes(foldedExpected) ||
+          foldedExpected.includes(foldedExtracted));
+      deterministicChecks.push({
+        category: 'authorized_signer',
+        status: nameMatches ? 'matched' : 'mismatch',
+        extractedValue: extractedSignerName,
+        expectedValue: expectedSignerName,
+        detail: nameMatches
+          ? 'CCCD holder name matches contract signer name.'
+          : 'CCCD holder name does not match contract signer name.',
+      });
+    } else if (extractedSignerName) {
+      deterministicChecks.push({
+        category: 'authorized_signer',
+        status: 'needs_review',
+        extractedValue: extractedSignerName,
+        expectedValue: null,
+        detail: 'Extracted CCCD holder name from ID QR/text; confirm against signatory identity.',
+      });
+    }
+    if (maskedIdNumber) {
+      deterministicChecks.push({
+        category: 'national_id',
+        status: 'needs_review',
+        extractedValue: maskedIdNumber,
+        expectedValue: null,
+        detail: 'Detected masked CCCD/CMND number from ID QR/text; confirm against signatory identity.',
+      });
+    }
   }
 
   let status: SignKycCheckStatus = 'needs_review';
@@ -466,6 +539,7 @@ export function evaluateDeterministicKycAttachment(input: DeterministicKycEvalIn
       extractedTaxCodes,
       extractedNationalIds,
       extractedTextPreview: previewText,
+      ...(hasIdQrData ? { extractedSignerName, maskedIdNumber } : {}),
       deterministicChecks,
       aiProposal: input.existingAiProposal ?? null,
       manualNote: input.existingManualNote ?? null,
@@ -606,9 +680,28 @@ function parseStoredFindings(
       }
     }
     if (findings.length > 0 || typeof rawProp.summaryNote === 'string') {
+      const propDocKind =
+        typeof rawProp.documentKind === 'string' && DOC_KIND_SET.has(rawProp.documentKind)
+          ? (rawProp.documentKind as SignKycDocKindContract)
+          : undefined;
+      const propExtractedName =
+        typeof rawProp.extractedSignerName === 'string' && rawProp.extractedSignerName
+          ? cleanLine(rawProp.extractedSignerName, 200)
+          : rawProp.extractedSignerName === null
+            ? null
+            : undefined;
+      const propMaskedId =
+        typeof rawProp.maskedIdNumber === 'string' && rawProp.maskedIdNumber
+          ? maskIdNumberLast4(rawProp.maskedIdNumber)
+          : rawProp.maskedIdNumber === null
+            ? null
+            : undefined;
       aiProposal = {
         suggestedStatus,
         summaryNote: typeof rawProp.summaryNote === 'string' ? cleanLine(rawProp.summaryNote, 500) : null,
+        ...(propDocKind !== undefined ? { documentKind: propDocKind } : {}),
+        ...(propExtractedName !== undefined ? { extractedSignerName: propExtractedName } : {}),
+        ...(propMaskedId !== undefined ? { maskedIdNumber: propMaskedId } : {}),
         findings,
         promptVersion: typeof rawProp.promptVersion === 'string' ? cleanLine(rawProp.promptVersion, 32) : 'v1',
         proposedByAi: true,
@@ -617,6 +710,18 @@ function parseStoredFindings(
   }
 
   const manualNote = typeof rec.manualNote === 'string' && rec.manualNote ? cleanLine(rec.manualNote, 1000) : null;
+  const storedExtractedSignerName =
+    typeof rec.extractedSignerName === 'string' && rec.extractedSignerName
+      ? cleanLine(rec.extractedSignerName, 200)
+      : rec.extractedSignerName === null
+        ? null
+        : undefined;
+  const storedMaskedIdNumber =
+    typeof rec.maskedIdNumber === 'string' && rec.maskedIdNumber
+      ? maskIdNumberLast4(rec.maskedIdNumber)
+      : rec.maskedIdNumber === null
+        ? null
+        : undefined;
 
   return {
     documentKind,
@@ -632,6 +737,8 @@ function parseStoredFindings(
     extractedTaxCodes,
     extractedNationalIds,
     extractedTextPreview,
+    ...(storedExtractedSignerName !== undefined ? { extractedSignerName: storedExtractedSignerName } : {}),
+    ...(storedMaskedIdNumber !== undefined ? { maskedIdNumber: storedMaskedIdNumber } : {}),
     deterministicChecks,
     aiProposal,
     manualNote,
@@ -1096,6 +1203,7 @@ export const signKycRunDeterministic = defineCommand({
       expectedEntityName:
         input.expectedEntityName !== undefined ? input.expectedEntityName : priorFindings?.expectedEntityName,
       expectedTaxCode: input.expectedTaxCode !== undefined ? input.expectedTaxCode : priorFindings?.expectedTaxCode,
+      ...(input.idQrOrText !== undefined ? { idQrOrText: input.idQrOrText } : {}),
       pages: input.attachmentPages ?? null,
       inspectState,
       existingAiProposal: priorFindings?.aiProposal ?? null,
@@ -1289,6 +1397,9 @@ const zSignKycProposeAiInput = z.strictObject({
   proposal: z.strictObject({
     suggestedStatus: z.enum(['matched', 'mismatch', 'needs_review']),
     summaryNote: z.string().max(500).nullable(),
+    documentKind: z.enum(SIGN_KYC_DOC_KINDS).optional(),
+    extractedSignerName: z.string().max(200).nullable().optional(),
+    maskedIdNumber: z.string().max(40).nullable().optional(),
     findings: z
       .array(
         z.strictObject({
@@ -1335,6 +1446,21 @@ export const signKycProposeAi = defineCommand({
     const aiProposal: SignKycAiProposalContract = {
       suggestedStatus: input.proposal.suggestedStatus,
       summaryNote: input.proposal.summaryNote ? cleanLine(input.proposal.summaryNote, 500) : null,
+      ...(input.proposal.documentKind !== undefined ? { documentKind: input.proposal.documentKind } : {}),
+      ...(input.proposal.extractedSignerName !== undefined
+        ? {
+            extractedSignerName: input.proposal.extractedSignerName
+              ? cleanLine(input.proposal.extractedSignerName, 200)
+              : null,
+          }
+        : {}),
+      ...(input.proposal.maskedIdNumber !== undefined
+        ? {
+            maskedIdNumber: input.proposal.maskedIdNumber
+              ? maskIdNumberLast4(input.proposal.maskedIdNumber)
+              : null,
+          }
+        : {}),
       findings: input.proposal.findings.map((f) => ({
         category: f.category,
         assessment: f.assessment,
@@ -1349,6 +1475,7 @@ export const signKycProposeAi = defineCommand({
       proposedByAi: true,
     };
 
+    const isImage = loaded.field.contentType === 'image/png' || loaded.field.contentType === 'image/jpeg';
     const evaluated = evaluateDeterministicKycAttachment({
       fieldLabel: loaded.field.label,
       filename: loaded.field.filename,
@@ -1364,10 +1491,23 @@ export const signKycProposeAi = defineCommand({
         input.expectedEntityName !== undefined ? input.expectedEntityName : priorFindings?.expectedEntityName,
       expectedTaxCode: input.expectedTaxCode !== undefined ? input.expectedTaxCode : priorFindings?.expectedTaxCode,
       pages: input.extractedPages,
-      inspectState: 'inspected',
+      inspectState: isImage && input.extractedPages.length === 0 ? 'image_metadata_only' : 'inspected',
       existingAiProposal: aiProposal,
       existingManualNote: priorFindings?.manualNote ?? null,
     });
+
+    const mergedFindings: SignKycFindingsContract = {
+      ...evaluated.findings,
+      ...(evaluated.findings.documentKind === 'other' && aiProposal.documentKind
+        ? { documentKind: aiProposal.documentKind }
+        : {}),
+      ...(evaluated.findings.extractedSignerName === undefined && aiProposal.extractedSignerName !== undefined
+        ? { extractedSignerName: aiProposal.extractedSignerName }
+        : {}),
+      ...(evaluated.findings.maskedIdNumber === undefined && aiProposal.maskedIdNumber !== undefined
+        ? { maskedIdNumber: aiProposal.maskedIdNumber }
+        : {}),
+    };
 
     // Tainted AI proposals NEVER auto-approve or auto-reject: status remains 'needs_review' until a human confirms.
     const saved = await upsertKycCheckRow(ctx, {
@@ -1377,7 +1517,7 @@ export const signKycProposeAi = defineCommand({
       fileSha256: loaded.field.attachment_sha256,
       status: 'needs_review',
       mode: 'ai',
-      findings: evaluated.findings,
+      findings: mergedFindings,
       checkedBy: null,
       checkedAt: null,
       fallback,

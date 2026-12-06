@@ -29746,6 +29746,7 @@ export const en = {
         remove: 'Remove a recipient from a draft signing envelope',
         reorder: 'Update the signing order on a draft envelope',
         start_in_person: 'Start a short-lived in-person host signing session for a due signer',
+        in_person_status: 'Check live in-person counter signing status for a signer',
         start_self_sign: 'Start an authenticated internal self-signing session for a due countersigner',
       },
       signals: {

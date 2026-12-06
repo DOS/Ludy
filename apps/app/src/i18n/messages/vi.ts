@@ -29750,6 +29750,7 @@ export const vi = {
         remove: 'Gỡ người nhận khỏi bản nháp hồ sơ ký',
         reorder: 'Đổi thứ tự ký trên bản nháp hồ sơ',
         start_in_person: 'Bắt đầu phiên ký trực tiếp tại quầy cho người đang tới lượt ký',
+        in_person_status: 'Xem trạng thái trực tiếp của phiên ký tại quầy cho người ký',
         start_self_sign: 'Bắt đầu phiên tự ký nội bộ đã xác thực cho người đối ký đang tới lượt',
       },
       signals: {
