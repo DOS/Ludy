@@ -1064,6 +1064,9 @@ export const en = {
       unnamed: 'The balance of {amount} on account 141 names no person, so there is nobody to settle it against.',
       overSettled: '{count, plural, one {# person has} other {# persons have}} settled or returned more than was advanced: the company owes {amount} back.',
       truncated: 'The list shows only the persons with the largest balances.',
+      openHintPerson: '{name} still holds {amount} in unsettled advances (since {date}).',
+      openHintPersonUnknownDate: '{name} still holds {amount} in unsettled advances (oldest unsettled date not known).',
+      openHintRule: 'For reference: under Circular 133/2016/TT-BTC Art. 21(1)(d), a previous advance should normally be settled before a new one is given. This is a hint only: nothing is blocked and it is not a legal verdict.',
     },
     receivableReview: {
       title: 'Overdue receivables by invoice',

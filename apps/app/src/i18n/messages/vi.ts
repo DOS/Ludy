@@ -1066,6 +1066,9 @@ export const vi = {
       unnamed: 'Số dư {amount} trên tài khoản 141 không ghi tên người nào, nên không có ai để hoàn ứng.',
       overSettled: '{count, plural, other {# người}} đã hoàn hoặc nộp lại nhiều hơn số đã tạm ứng: công ty còn nợ lại {amount}.',
       truncated: 'Danh sách chỉ hiện những người có số dư lớn nhất.',
+      openHintPerson: '{name} hiện còn giữ {amount} tạm ứng chưa hoàn (từ {date}).',
+      openHintPersonUnknownDate: '{name} hiện còn giữ {amount} tạm ứng chưa hoàn (ngày tạm ứng cũ nhất chưa xác định).',
+      openHintRule: 'Gợi ý tham khảo: theo Thông tư 133/2016/TT-BTC Điều 21 khoản 1(d), khoản tạm ứng trước thường cần được hoàn ứng trước khi chi tạm ứng mới. Đây chỉ là thông tin nhắc, không chặn việc lập chứng từ và không phải kết luận pháp lý.',
     },
     receivableReview: {
       title: 'Công nợ phải thu quá hạn theo từng hóa đơn',
