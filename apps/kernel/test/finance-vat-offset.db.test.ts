@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // The period-end offset of the input VAT against the output VAT on PostgreSQL 17 (#6766 step 2): Dr 3331 / Cr 133 for the smaller of the two balances at the period's last day, asked for through the journal
 // voucher proposal with {vatOffset: {period}}. A month or a quarter; refused before the period ends, before its return is filed (and after the mark is withdrawn), and when a side has nothing; 33312 and entries
-// after the period are left out; one standing or pending offset per entity and period, allowed again after a reversal; a balance that moved since the request, or a hand-made voucher carrying the key, is refused
-// at approval; another org cannot ask. Nothing posts until a person approves.
+// after the period are left out; one standing or pending offset per entity and period, allowed again after a reversal (whatever its date); a balance that moved since the request is refused at approval, and a
+// hand-made voucher carrying the tag is refused when asked for; sub-accounts are read with their parents; another org cannot ask. Nothing posts until a person approves.
 // Set LUDY_TEST_ADMIN_URL (or CROVE_TEST_ADMIN_URL) to a superuser URL; each run makes its own database.
 import { randomUUID } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
@@ -33,7 +33,7 @@ suite('period-end VAT offset (#6766)', () => {
   let member = '';
   let otherOwner = '';
   let entityA = '';
-  const entities: Record<'zero' | 'inputOnly' | 'stale' | 'handMade' | 'quarter' | 'withdrawn' | 'order' | 'laterReversal' | 'sub', string> = {
+  const entities: Record<'zero' | 'inputOnly' | 'stale' | 'handMade' | 'quarter' | 'withdrawn' | 'order' | 'laterReversal' | 'earlier' | 'sub', string> = {
     zero: '',
     inputOnly: '',
     stale: '',
@@ -42,6 +42,7 @@ suite('period-end VAT offset (#6766)', () => {
     withdrawn: '',
     order: '',
     laterReversal: '',
+    earlier: '',
     sub: '',
   };
   const asUser = (userId: string) => ({ type: 'user' as const, userId, aal: 'aal1' as const });
@@ -177,6 +178,7 @@ suite('period-end VAT offset (#6766)', () => {
     entities.withdrawn = await makeBranch('Chi nhánh rút đánh dấu');
     entities.order = await makeBranch('Chi nhánh bù trừ sai thứ tự');
     entities.laterReversal = await makeBranch('Chi nhánh đảo bút toán muộn');
+    entities.earlier = await makeBranch('Chi nhánh đảo bút toán kỳ trước');
     entities.sub = await makeBranch('Chi nhánh tài khoản con');
   }, 120_000);
 
@@ -342,6 +344,26 @@ suite('period-end VAT offset (#6766)', () => {
       { account: '3331', party: null, debit: '100000', credit: '0' },
       { account: '1331', party: null, debit: '0', credit: '100000' },
     ]);
+  });
+
+  it("does not let a late reversal of an earlier period's offset change the balances of a later period", async () => {
+    await vatEntry(entities.earlier, '2025-08-05', '1331', 'debit', 100000);
+    await vatEntry(entities.earlier, '2025-08-10', '3331', 'credit', 100000);
+    await vatEntry(entities.earlier, '2025-09-05', '1331', 'debit', 40000);
+    await vatEntry(entities.earlier, '2025-09-10', '3331', 'credit', 30000);
+    await markFiled(entities.earlier, '2025-08');
+    await markFiled(entities.earlier, '2025-09');
+    const august = await askOffset(entities.earlier, '2025-08');
+    const posted = await approve(august.proposalId);
+    const revReq = await rt.execute<{ proposalId: string }>(
+      'kernel.proposal.request',
+      { command: REVERSE, input: { entryId: posted.journalEntryId, reason: 'Đảo bút toán bù trừ tháng 8 vào tháng 10', entryDate: '2025-10-15' } },
+      { actor: asUser(member), orgId, idempotencyKey: randomUUID() },
+    );
+    await approve(revReq.proposalId);
+    // The August offset stands in the books until 15 October: September's balances still hold it, so September offsets only its own 30000, not August's 100000 as well.
+    const september = await askOffset(entities.earlier, '2025-09');
+    expect((await detail(september.proposalId)).journalVoucher.total).toBe('30000');
   });
 
   it("reads an organisation's sub-accounts of 133 and 3331 with their parents and takes from them in code order", async () => {

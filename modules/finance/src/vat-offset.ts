@@ -4,8 +4,8 @@
 // four-eyes, fresh MFA, period lock, balanced journal) with no database migration, and nothing posts on its own: a person approves the proposal. The same pattern as the 4212 carry (carry-result.ts, #6765).
 // The entry is keyed by `[vat-offset:<period>]` in its description:
 // - vatOffsetVoucherRequest: refuses a period that has not ended, a return not marked filed, balances that leave nothing to offset, and a standing offset voucher or a pending proposal for that period.
-// - refuseSecondVatOffset: one non-reversed offset voucher (or pending proposal) per org, legal entity and period at a time; allowed again after reversing the previous offset voucher (the reversal dated on or before
-//   the period's last day, so the balances through that day see it).
+// - refuseSecondVatOffset: one non-reversed offset voucher (or pending proposal) per org, legal entity and period at a time; allowed again after reversing the previous offset voucher, whatever the date of the
+//   reversal (vatOffsetBalances counts it with the offset of that period it undoes; see the note there on what the ledger shows until the reversal's own date).
 // - An offset is refused while an offset of a LATER period of the entity stands (VAT_OFFSET_LATER_EXISTS): balances are cumulative, so offsetting an earlier period after a later one would take 133 below zero. The
 //   opposite order is safe. The advisory lock is per entity so that this check cannot race.
 // - checkVatOffsetVoucher: at approval, recomputes the expected voucher from the ledger so a stale or hand-made voucher carrying the key is refused.
@@ -42,15 +42,16 @@ export interface StandingVatOffsetEntry {
 
 // The balances of the input accounts (133 and everything under it) and the output accounts (3331 and everything under it, never 33312) of one legal entity through a date, as the trial balance reads them (every
 // entry and reversal). A reversal of an offset entry counts with the offset it undoes whatever its own date: an offset is a period-end entry, so once it is reversed the books through that day are as if it had never been
-// made, even when the reversal is dated in a later month.
-export async function vatOffsetBalances(ctx: Ctx, legalEntityId: string, through: string): Promise<VatOffsetBalance[]> {
+// made, even when the reversal is dated in a later month. Only a reversal of THIS period's offset counts that way (the key of `period`): a late reversal of an earlier period's offset is a real entry of its own date and
+// the books through `through` still hold that offset. Until the reversal's own date the dated reports (trial balance, B01) show the first offset and the new one together; the offset itself is built from this read.
+export async function vatOffsetBalances(ctx: Ctx, legalEntityId: string, through: string, period: string): Promise<VatOffsetBalance[]> {
   const vatAccount = sql<boolean>`(l.account_code LIKE ${`${VAT_OFFSET_INPUT_PREFIX}%`} OR (l.account_code LIKE ${`${VAT_OFFSET_OUTPUT_PREFIX}%`} AND l.account_code NOT LIKE ${`${VAT_OFFSET_IMPORT_PREFIX}%`}))`;
   const inPeriod = sql<boolean>`(
     j.entry_date <= ${through}::date
     OR (j.reverses_entry_id IS NOT NULL AND j.entry_date > ${through}::date AND EXISTS (
       SELECT 1 FROM ludy_finance.journal_entry o
        WHERE o.org_id = j.org_id AND o.id = j.reverses_entry_id AND o.entry_date <= ${through}::date
-         AND o.source_type = ${JOURNAL_VOUCHER_SOURCE} AND pg_catalog.strpos(o.description, ${VAT_OFFSET_KEY_PREFIX}) > 0)))`;
+         AND o.source_type = ${JOURNAL_VOUCHER_SOURCE} AND pg_catalog.strpos(o.description, ${vatOffsetKey(period)}) > 0)))`;
   const rows = await ctx.trx
     .selectFrom('ludy_finance.journal_line as l')
     .innerJoin('ludy_finance.journal_entry as j', (join) => join.onRef('j.org_id', '=', 'l.org_id').onRef('j.id', '=', 'l.entry_id'))
@@ -185,7 +186,7 @@ async function vatOffsetExpected(ctx: Ctx, legalEntityId: string, period: string
   if (!(await filedReturn(ctx, legalEntityId, period))) {
     throw new DomainError('VAT_OFFSET_NOT_FILED', 409, `Tờ khai thuế GTGT kỳ ${period} chưa đánh dấu đã nộp; hãy đánh dấu đã nộp rồi mới bù trừ`);
   }
-  const { lines } = vatOffsetPlan(await vatOffsetBalances(ctx, legalEntityId, bounds.to));
+  const { lines } = vatOffsetPlan(await vatOffsetBalances(ctx, legalEntityId, bounds.to, period));
   if (lines.length === 0) {
     throw new DomainError('VAT_OFFSET_ZERO', 422, `Tại cuối kỳ ${period}, tài khoản 133 hoặc 3331 không có số dư để bù trừ`);
   }
@@ -231,9 +232,9 @@ export const vatOffsetKeyReserved = () =>
 export async function vatOffsetCheck(ctx: QueryContext, legalEntityId: string, period: string): Promise<VatOffsetCheck> {
   const bounds = vatPeriod(period);
   const filed = await filedReturn(ctx, legalEntityId, period);
-  const plan = vatOffsetPlan(await vatOffsetBalances(ctx, legalEntityId, bounds.to));
+  const plan = vatOffsetPlan(await vatOffsetBalances(ctx, legalEntityId, bounds.to, period));
   const carriedOut = filed?.carriedOut ?? null;
-  return { period, filed: filed !== null, offset: plan.amount, inputAfter: plan.inputAfter, carriedOut, differs: carriedOut !== null && !money(plan.inputAfter).equals(money(carriedOut)) };
+  return { period, filed: filed !== null, offset: plan.amount, inputAfter: plan.inputAfter, carriedOut, differs: carriedOut !== null && money(plan.inputAfter).toFixed(0) !== carriedOut };
 }
 
 export const vatOffsetCheckQuery = defineQuery({
