@@ -214,7 +214,13 @@ export const signSignerInPersonStatusQuery = defineQuery({
         .executeTakeFirst();
       if (latestInPersonEvent) {
         const payload = parseEventPayload(latestInPersonEvent.payload_json);
-        const rawExpiresAt = typeof payload.expiresAt === 'string' ? payload.expiresAt : null;
+        const rawExpiresAt =
+          payload &&
+          typeof payload === 'object' &&
+          !Array.isArray(payload) &&
+          typeof (payload as Record<string, unknown>).expiresAt === 'string'
+            ? ((payload as Record<string, unknown>).expiresAt as string)
+            : null;
         if (rawExpiresAt) {
           const parsed = new Date(rawExpiresAt);
           if (Number.isFinite(parsed.getTime()) && parsed.getTime() > Date.now()) {

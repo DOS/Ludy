@@ -548,7 +548,7 @@ export type SignKycAiCategory = (typeof SIGN_KYC_AI_CATEGORIES)[number];
 export const SIGN_KYC_AI_ASSESSMENTS = ['match', 'mismatch', 'unclear'] as const;
 export type SignKycAiAssessment = (typeof SIGN_KYC_AI_ASSESSMENTS)[number];
 
-export interface SignKycCheckImageInput {
+interface SignKycCheckImageInput {
   bytes: Uint8Array;
   mediaType: 'image/jpeg' | 'image/png';
 }

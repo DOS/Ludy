@@ -1723,7 +1723,8 @@ export async function proposeEnvelopeKycCheck(
     return kycOutcome('not_ready', await safeExisting());
   }
 
-  const isVisionImageType = source.contentType === 'image/jpeg' || source.contentType === 'image/png';
+  const visionMediaType: 'image/jpeg' | 'image/png' | null =
+    source.contentType === 'image/jpeg' || source.contentType === 'image/png' ? source.contentType : null;
   const fallbackStoredPages = normalizeKycAttachmentPages(
     source.storedTextPreview && source.storedTextPreview.trim().length > 0
       ? [{ page: 1, text: source.storedTextPreview }]
@@ -1733,7 +1734,7 @@ export async function proposeEnvelopeKycCheck(
   const explicitPages = params.attachmentPages !== undefined ? normalizeKycAttachmentPages(params.attachmentPages) : null;
   if (
     source.contentType !== 'application/pdf' &&
-    !(isVisionImageType && params.store) &&
+    !(visionMediaType !== null && params.store) &&
     (!explicitPages || explicitPages.length === 0) &&
     !params.inspectAttachmentPages &&
     fallbackStoredPages.length === 0
@@ -1759,15 +1760,15 @@ export async function proposeEnvelopeKycCheck(
 
   let visionImage: { bytes: Uint8Array; mediaType: 'image/jpeg' | 'image/png' } | undefined;
   if (preResolvedPages.length === 0) {
-    if (isVisionImageType && params.store && source.sizeBytes > 0 && source.sizeBytes <= SIGN_ATTACHMENT_MAX_BYTES) {
+    if (visionMediaType !== null && params.store && source.sizeBytes > 0 && source.sizeBytes <= SIGN_ATTACHMENT_MAX_BYTES) {
       try {
         const bytes = await readVerified(
           params.store,
           { key: source.storageKey, generation: source.generation, sha256: source.fileSha256 },
           SIGN_ATTACHMENT_MAX_BYTES,
         );
-        if (hasValidKycImageMagicBytes(bytes, source.contentType)) {
-          visionImage = { bytes, mediaType: source.contentType };
+        if (hasValidKycImageMagicBytes(bytes, visionMediaType)) {
+          visionImage = { bytes, mediaType: visionMediaType };
         }
       } catch (error: unknown) {
         console.warn('[sign-ai] kyc image read failed', error instanceof Error ? error.name : typeof error);
