@@ -52,14 +52,14 @@ suite('the year-end revaluation worksheet of foreign-currency balances (#6896)',
     rt.query<FxRevaluation>('finance.fx.revaluation', { asOf: '2026-12-31', ...over }, { actor: asUser(o.owner), orgId: o.orgId });
 
   // A balanced entry written by the database owner (the triggers fire as for any writer), with its lines; a line may name a party (131 and 331 lines do).
-  async function entry(o: Org, date: string, lines: Array<{ account: string; debit?: number; credit?: number; party?: string }>, over: { document?: string; reverses?: string } = {}): Promise<string> {
+  async function entry(o: Org, date: string, lines: Array<{ account: string; debit?: number; credit?: number; party?: string }>, over: { document?: string; reverses?: string; revision?: number } = {}): Promise<string> {
     return admin(async (a) => {
       await a.query('BEGIN');
       try {
         const id = (
           await a.query<{ id: string }>(
-            'INSERT INTO ludy_finance.journal_entry (org_id, entry_date, description, source_type, source_id, legal_entity_id, reverses_entry_id) VALUES ($1, $2, $3, $4, $5, $6, $7) RETURNING id',
-            [o.orgId, date, 'Bút toán thử', over.document ? 'finance.purchase_document' : over.reverses ? 'kernel.proposal' : 'finance.journal_voucher', over.document ?? randomUUID(), o.entity, over.reverses ?? null],
+            'INSERT INTO ludy_finance.journal_entry (org_id, entry_date, description, source_type, source_id, legal_entity_id, reverses_entry_id, source_revision) VALUES ($1, $2, $3, $4, $5, $6, $7, $8) RETURNING id',
+            [o.orgId, date, 'Bút toán thử', over.document ? 'finance.purchase_document' : over.reverses ? 'kernel.proposal' : 'finance.journal_voucher', over.document ?? randomUUID(), o.entity, over.reverses ?? null, over.revision ?? 1],
           )
         ).rows[0]?.id as string;
         let no = 1;
@@ -173,6 +173,16 @@ suite('the year-end revaluation worksheet of foreign-currency balances (#6896)',
       expect((await worksheet(o)).rows.map((r) => r.documentId)).toContain(purchase.documentId);
       expect((await worksheet(o, { asOf: '2027-01-31' })).rows.map((r) => r.documentId)).toEqual([sale.documentId, late.documentId]);
     });
+  });
+
+  it('keeps an invoice that was revised after the date: the revision posted in January does not take it out of the year end', async () => {
+    const o = await newOrg();
+    const inv = await invoice(o, { direction: 'purchase', number: '301', date: '2026-11-10', currency: 'USD', rate: 24000, foreign: 100 });
+    // Revision 1 is reversed on 2027-01-15 and revision 2 is posted the same day (the posting path posts revision n + 1 once revision n is reversed).
+    await entry(o, '2027-01-15', [{ account: '6422', credit: inv.book }, { account: '331', debit: inv.book, party: inv.party }], { reverses: inv.entryId });
+    await entry(o, '2027-01-15', [{ account: '6422', debit: inv.book }, { account: '331', credit: inv.book, party: inv.party }], { document: inv.documentId, revision: 2 });
+    expect((await worksheet(o)).rows.map((r) => r.documentId)).toEqual([inv.documentId]);
+    expect((await worksheet(o, { asOf: '2027-01-31' })).rows.map((r) => r.documentId)).toEqual([inv.documentId]);
   });
 
   describe('the balances the user types', () => {

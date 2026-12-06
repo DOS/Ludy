@@ -4,13 +4,31 @@
 // depends on the other is untouched: an invoice counts when it was posted on or before the date and not reversed (voided) by then, the foreign-currency vouchers that settle it count only when posted on or before the
 // date and not reversed by then (settledFxAmountsByDocument's rule), the party's 131 (sales) or 331 (purchases) balance up to the date is still positive, no supplier payment of it was paid by then, and no exactly-matching
 // VND voucher posted by then settles it. Whole remaining foreign and VND amounts only, as for a settlement.
-import { sql } from 'kysely';
+import { sql, type RawBuilder, type SqlBool } from 'kysely';
 import type { QueryContext } from '@ludy/kernel-runtime';
 import { money } from '@ludy/l10n-vn';
 import { VOUCHER_SOURCE } from './domain/cash-voucher.ts';
 import { canonical } from './domain/money.ts';
-import { voucherActiveAsOfSql } from './fx-settlement.ts';
-import { latestRevision } from './source-entry.ts';
+
+// True for the entry `alias` when its source has no LATER revision dated on or before the date: a revision posted after the reporting date does not take the earlier one out of the books as they stood then
+// (source-entry.ts latestRevision looks at every revision, so an invoice or voucher revised in January would vanish from the year end).
+function latestRevisionAsAt(alias: string, asOf: string): RawBuilder<SqlBool> {
+  const column = (name: string) => sql.ref(`${alias}.${name}`);
+  return sql<SqlBool>`NOT EXISTS (
+    SELECT 1 FROM ludy_finance.journal_entry AS later
+     WHERE later.org_id = ${column('org_id')} AND later.source_type = ${column('source_type')}
+       AND later.source_id = ${column('source_id')} AND later.source_revision > ${column('source_revision')}
+       AND later.entry_date <= ${asOf}::date)`;
+}
+
+// True for the voucher `cv` when an entry of it stands on the date: posted on or before it, its latest revision by then, and not reversed on or before it (the rule of voucherActiveAsOfSql, with the revision read as of the date).
+const voucherActiveAsAt = (asOf: string): RawBuilder<SqlBool> =>
+  sql<SqlBool>`EXISTS (
+    SELECT 1 FROM ludy_finance.journal_entry e
+     WHERE e.org_id = cv.org_id AND e.source_type = ${VOUCHER_SOURCE} AND e.source_id = cv.id AND e.reverses_entry_id IS NULL
+       AND ${latestRevisionAsAt('e', asOf)}
+       AND e.entry_date <= ${asOf}::date
+       AND NOT EXISTS (SELECT 1 FROM ludy_finance.journal_entry r WHERE r.org_id = e.org_id AND r.reverses_entry_id = e.id AND r.entry_date <= ${asOf}::date))`;
 
 export interface OpenAsAt {
   documentId: string;
@@ -52,7 +70,7 @@ export async function loadOpenForeignInvoicesAsAt(
         CROSS JOIN LATERAL pg_catalog.jsonb_array_elements(cv.fx_settlements) AS elem
        WHERE cv.org_id = ${ctx.orgId}::uuid
          AND cv.fx_settlements IS NOT NULL
-         AND ${voucherActiveAsOfSql('cv', asOf)}
+         AND ${voucherActiveAsAt(asOf)}
        GROUP BY pg_catalog.lower(elem ->> 'documentId')::uuid
     ),
     party_balance AS (
@@ -100,7 +118,7 @@ export async function loadOpenForeignInvoicesAsAt(
             AND je.source_type = 'finance.purchase_document'
             AND je.source_id = d.id
             AND je.reverses_entry_id IS NULL
-            AND ${latestRevision('je')}
+            AND ${latestRevisionAsAt('je', asOf)}
             AND je.entry_date <= ${asOf}::date
             AND NOT EXISTS (SELECT 1 FROM ludy_finance.journal_entry r WHERE r.org_id = je.org_id AND r.reverses_entry_id = je.id AND r.entry_date <= ${asOf}::date)
        )
@@ -113,7 +131,7 @@ export async function loadOpenForeignInvoicesAsAt(
          SELECT 1
            FROM ludy_finance.cash_voucher cv
            JOIN ludy_finance.journal_entry e
-             ON e.org_id = cv.org_id AND e.source_type = ${VOUCHER_SOURCE} AND e.source_id = cv.id AND e.reverses_entry_id IS NULL AND ${latestRevision('e')} AND e.entry_date <= ${asOf}::date
+             ON e.org_id = cv.org_id AND e.source_type = ${VOUCHER_SOURCE} AND e.source_id = cv.id AND e.reverses_entry_id IS NULL AND ${latestRevisionAsAt('e', asOf)} AND e.entry_date <= ${asOf}::date
           WHERE cv.org_id = d.org_id
             AND cv.legal_entity_id = d.legal_entity_id
             AND cv.voucher_type = ANY(${sql.val(expectedVoucherTypes)}::text[])
