@@ -447,8 +447,12 @@ export const adsAutoboostWaiting = defineQuery({
       FROM ludy_ads.ad_autoboost_post b
       JOIN ludy_ads.ad_campaign_draft d ON d.org_id = b.org_id AND d.id = b.draft_id
       JOIN ludy_ads.ad_autoboost_rule r ON r.org_id = b.org_id AND r.id = b.rule_id
+      JOIN ludy_ads.ad_account a ON a.org_id = d.org_id AND a.id = d.ad_account_id
       WHERE b.org_id = ${ctx.orgId}::uuid AND b.outcome = 'needs_approval' AND d.status = 'draft' AND r.enabled
-        AND d.start_on >= (pg_catalog.now() AT TIME ZONE 'UTC')::date
+        -- Revision 1 is the draft as the run saved it: a person who changed it since (revision 2 and up) is the one to submit it, so the system never files a person's edit as its own.
+        AND d.revision = 1
+        -- The flight has not started, by the ad account's own calendar.
+        AND d.start_on >= (pg_catalog.now() AT TIME ZONE a.time_zone)::date
         AND NOT EXISTS (
           SELECT 1 FROM ludy_kernel.proposal p
           WHERE p.org_id = b.org_id AND p.command = 'ads.campaign.launch' AND p.payload @> pg_catalog.jsonb_build_object('draftId', b.draft_id::text)
@@ -474,6 +478,9 @@ export const adsAutoboostPrepareApproval = defineCommand({
     await refuseOpenRequest(ctx, 'ads.campaign.launch', { draftId });
     const waiting = await ctx.trx.selectFrom('ludy_ads.ad_autoboost_post').select('id').where('org_id', '=', ctx.orgId).where('draft_id', '=', draftId).where('outcome', '=', 'needs_approval').executeTakeFirst();
     if (!waiting) throw new DomainError('ADS_AUTOBOOST_NOT_WAITING', 409, 'Bản nháp này không phải của một bài đang chờ duyệt vì vượt trần');
+    // Only the draft as the run saved it (revision 1): once a person has changed it, it is theirs to submit, and the system never files their edit as its own.
+    const saved = await ctx.trx.selectFrom('ludy_ads.ad_campaign_draft').select('id').where('org_id', '=', ctx.orgId).where('id', '=', draftId).where('revision', '=', 1).where('status', '=', 'draft').executeTakeFirst();
+    if (!saved) throw new DomainError('ADS_AUTOBOOST_NOT_WAITING', 409, 'Bản nháp này đã được sửa nên người dùng tự gửi duyệt');
     const asked = await sql`SELECT 1 FROM ludy_kernel.proposal WHERE org_id = ${ctx.orgId}::uuid AND command = 'ads.campaign.launch' AND payload @> ${JSON.stringify({ draftId })}::jsonb LIMIT 1`.execute(ctx.trx);
     if (asked.rows.length > 0) throw new DomainError('ADS_REQUEST_OPEN', 409, 'Bản nháp này đã được gửi duyệt');
     return prepareLaunchOf(ctx, draftId);

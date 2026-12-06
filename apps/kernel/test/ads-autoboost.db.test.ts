@@ -288,11 +288,11 @@ suite('the automated Boost within a monthly cap on PostgreSQL (ads W6, #6511)', 
     // A person submitted it by hand first: the system does not ask again.
     await rt.execute('kernel.proposal.request', { command: 'ads.campaign.launch', input: { draftId } }, { actor: asUser(o.owner), orgId: o.orgId });
     expect(await waitingOf(o)).toEqual([]);
-    await expect(askAbout(o, draftId)).rejects.toBeDefined();
-    // A draft of another kind, another org's id and a made-up one are never asked about.
-    await expect(askAbout(o, randomUUID())).rejects.toBeDefined();
+    await expect(askAbout(o, draftId)).rejects.toMatchObject({ code: expect.stringMatching(/ADS_REQUEST_OPEN|ADS_AUTOBOOST_NOT_WAITING/) });
+    // A made-up draft id and another org's draft are never asked about.
+    await expect(askAbout(o, randomUUID())).rejects.toMatchObject({ code: 'ADS_AUTOBOOST_NOT_WAITING' });
     const other = await org();
-    await expect(askAbout(other, draftId)).rejects.toBeDefined();
+    await expect(askAbout(other, draftId)).rejects.toMatchObject({ code: 'ADS_AUTOBOOST_NOT_WAITING' });
     // A rule switched off lists nothing.
     const p = await org();
     const ruleP = await enable(p, { days: 1, monthlyCap: '100000' });
@@ -301,6 +301,26 @@ suite('the automated Boost within a monthly cap on PostgreSQL (ads W6, #6511)', 
     expect(await waitingOf(p)).toHaveLength(1);
     await disable(p, p.owner);
     expect(await waitingOf(p)).toEqual([]);
+  });
+
+  it('leaves a draft a person changed to that person: it is not listed and the system does not ask about it', async () => {
+    const o = await org();
+    const ruleId = await enable(o, { days: 1, monthlyCap: '100000' });
+    await runOne(o, ruleId, randomUUID());
+    const over = randomUUID();
+    expect(await runOne(o, ruleId, over)).toMatchObject({ outcome: 'needs_approval' });
+    const [draft] = await rows<{ id: string }>('SELECT id FROM ludy_ads.ad_campaign_draft WHERE org_id = $1 AND source_post_id = $2', [o.orgId, over]);
+    const draftId = draft?.id as string;
+    expect(await waitingOf(o)).toHaveLength(1);
+    // A person's change to the plan raises the draft's revision; the counter is set here as the admin with triggers off, standing in for the whole draft command.
+    await admin(async (c) => {
+      await c.query('BEGIN');
+      await c.query("SET LOCAL session_replication_role = 'replica'");
+      await c.query('UPDATE ludy_ads.ad_campaign_draft SET revision = 2 WHERE org_id = $1 AND id = $2', [o.orgId, draftId]);
+      await c.query('COMMIT');
+    });
+    expect(await waitingOf(o)).toEqual([]);
+    await expect(askAbout(o, draftId)).rejects.toMatchObject({ code: 'ADS_AUTOBOOST_NOT_WAITING' });
   });
 
   it('serialises two runs racing for the last of the cap: one launches, the other waits for a person; the same post twice launches once', async () => {
