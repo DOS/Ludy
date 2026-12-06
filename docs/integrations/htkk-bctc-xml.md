@@ -79,6 +79,7 @@ Values:
 | Code | When |
 |---|---|
 | `YEAR_NOT_CLOSED` | The year has no closing in force (#889): the result is still on classes 5 to 9 instead of 4212, and F01 shows them with balances |
+| `YEAR_CLOSING_STALE` | A closing is in force, but an entry dated in the year was posted after it (#6761): classes 5 to 8 or 911 are not zero at the year's last day, so the result in 4212 is not the year's. Reverse the closing and close again; late entries are not refused |
 | `B01_UNBALANCED` | B01 of the year or of the previous year does not balance (code 200 differs from 500) |
 | `UNMAPPED_BALANCES` | Some balances are read by no line of B01 or B02 |
 | `F01_UNCOVERED` | A top-level account with amounts is not in HTKK's list (an account outside TT133's chart), so F01 leaves it out; the accounts are named |

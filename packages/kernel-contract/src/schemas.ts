@@ -102,6 +102,8 @@ export const INVOICE_CHECK_CODES = [
   'anomaly_cash.payroll_limit',
   // A cash payment voucher to a supplier or on 331/15x/6xx at or above the dated non-cash threshold (#6644).
   'anomaly_cash.supplier_limit',
+  // A cash payment voucher that takes a cash account (111) below zero on its date or on a later day (#6769): a warning that never blocks and is not an anomaly flag (bulk approval stays), asked of a cash book that has had money paid in.
+  'cash_balance.negative',
   // An ordinary payment voucher debiting a payroll payable while a pay-run payment of that liability is pending or recorded (#2793).
   'anomaly_payroll.active_payment',
 ] as const;

@@ -177,6 +177,8 @@ export const zHouseholdCnkd = z.strictObject({
     total: zMoney,
     settlements: z.array(z.strictObject({ id: zId, platform: z.string(), periodStart: zLocalDate, periodEnd: zLocalDate, taxWithheld: zMoney })),
   }),
+  // Tax payable of 50,000 VND or less on a household return is exempt (Decree 252/2026 Art. 32.2.b, #6781).
+  exempt: zMoney.nullable(),
   due: zMoney.nullable(),
   overpaid: zMoney.nullable(),
   unconfirmed: z.array(z.strictObject({ kind: z.enum(['form', 'rate', 'reduction', 'threshold']), key: z.string(), effectiveFrom: zLocalDate })),

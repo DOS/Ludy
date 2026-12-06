@@ -611,7 +611,7 @@ export type EInvoiceDraftTable = Refine<
 // Stock (#2512, ADR-0045 point 1): the kind of an item, the trade it is sold in, and where a move of stock comes from.
 export const STOCK_ITEM_KINDS = ['goods'] as const;
 export type StockItemKind = (typeof STOCK_ITEM_KINDS)[number];
-export const STOCK_TRADES = ['goods', 'services', 'catering', 'digital_content', 'other'] as const;
+export const STOCK_TRADES = ['goods', 'services', 'catering', 'digital_content', 'asset_rental_agents', 'property_rental', 'other'] as const;
 export type StockTrade = (typeof STOCK_TRADES)[number];
 // The household business kind (#2517): the fixed sets its CHECK constraints keep.
 export const HOUSEHOLD_PIT_METHODS = ['percentage', 'income'] as const;

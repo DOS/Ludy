@@ -51,6 +51,13 @@ async function resultBalances(ctx: QueryContext, yearEndDate: string, legalEntit
   return rows.map((r) => ({ accountCode: r.account_code, debit: r.debit ?? '0', credit: r.credit ?? '0' }));
 }
 
+// Whether a closing that is in force no longer covers the books (#6761): classes 5 to 8 or 911 have a balance at the year's last day, which is what an entry dated in the year and posted after the closing leaves.
+// The same ledger read and the same rule as the closing itself (closingLines is empty exactly when every such balance is zero), so a closing made again from this ledger is never empty here. Call it only for a
+// year that isClosed says is closed; for a year with no closing the answer is a plain "not closed" and this says nothing. A late entry is legitimate and is not refused: this only tells the person.
+export async function closingIsStale(ctx: QueryContext, year: number, legalEntityId: string, fiscalYearEndMonth: number): Promise<boolean> {
+  return closingLines(await resultBalances(ctx, yearEnd(year, fiscalYearEndMonth), legalEntityId)).length > 0;
+}
+
 // The closing of the fiscal year as a proposal payload, from the ledger as it reads now. Refuses a year with nothing to
 // close, and lines a voucher cannot hold (more than its line limit, or a fraction of a dong). Unlike a voucher entered
 // by hand, an inactive sub-account is not refused: its balance must be closed too.

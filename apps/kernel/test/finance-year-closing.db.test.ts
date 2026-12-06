@@ -10,7 +10,7 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { createDb, createPool, type Db } from '@ludy/db';
 import { migrate, setRolePasswords } from '@ludy/db/migrate';
 import { createOrg, kernelCommands, kernelQueries, upsertIdentity } from '@ludy/kernel';
-import type { JournalVoucherRequest } from '@ludy/kernel-contract';
+import type { JournalVoucherRequest, YearEnd } from '@ludy/kernel-contract';
 import { Decimal } from '@ludy/l10n-vn';
 import { Runtime } from '@ludy/kernel-runtime';
 import { financeCommands, financeQueries, type FinancialStatements } from '@ludy/mod-finance';
@@ -370,5 +370,65 @@ suite('year-end closing (#889)', () => {
       ),
     );
     expect(new Decimal(profitRows[0]?.net ?? '0').toFixed()).toBe('-3000000');
+  });
+  it('tells when a closing no longer covers the books: an entry posted into the year after it is not refused, and the checklist and the HTKK check say so until the year is closed again (#6761)', async () => {
+    const { orgId } = await createOrg(rt, asUser(o.owner), `Org Stale ${randomUUID().slice(0, 6)}`);
+    await admin((c) => c.query('INSERT INTO ludy_kernel.tenant_member (org_id, user_id, role) VALUES ($1, $2, $3)', [orgId, o.member, 'member']));
+    const { rows: partyRows } = await admin((c) =>
+      c.query<{ id: string }>(`INSERT INTO ludy_kernel.party (org_id, name, tax_code) VALUES ($1, 'Khách Kết Chuyển Muộn', '0309876546') RETURNING id`, [orgId]),
+    );
+    const staleCustomer = String(partyRows[0]?.id);
+    const sAsk = (command: string, input: unknown) =>
+      rt.execute<{ proposalId: string }>('kernel.proposal.request', { command, input }, { actor: asUser(o.member), orgId, idempotencyKey: randomUUID() });
+    const sApprove = async (proposalId: string) => {
+      const detail = await rt.query<{ revision: number }>('kernel.inbox.get', { id: proposalId }, { actor: asUser(o.owner), orgId });
+      return rt.execute<{ journalEntryId: string; voucherId: string; code: string }>('kernel.proposal.approve', { id: proposalId, revision: detail.revision }, { actor: asMfa(o.owner), orgId });
+    };
+    const sPost = async (date: string, description: string, lines: JournalVoucherRequest['lines']) => sApprove((await sAsk('finance.journal_voucher.record', { date, description, lines })).proposalId);
+    const closingItem = async () => (await rt.query<YearEnd>('finance.year_end', { year: 2025 }, { actor: asUser(o.owner), orgId })).items.find((i) => i.key === 'closing_entry');
+    const warnings = async () => (await rt.query<{ warnings: string[] }>('finance.statements.htkk_check', { year: 2025 }, { actor: asUser(o.owner), orgId })).warnings;
+
+    await sPost('2025-03-31', 'Doanh thu quý 1', [
+      { account: '131', partyId: staleCustomer, debit: '10000000', credit: '0' },
+      { account: '511', debit: '0', credit: '10000000' },
+    ]);
+    await sPost('2025-06-30', 'Lương tháng 6', [
+      { account: '6422', debit: '3000000', credit: '0' },
+      { account: '334', debit: '0', credit: '3000000' },
+    ]);
+    // No closing yet: open, no reason, and the file warns that the year is not closed.
+    expect(await closingItem()).toEqual({ key: 'closing_entry', state: 'open', waiting: false, count: 1, due: null });
+    expect(await warnings()).toContain('YEAR_NOT_CLOSED');
+
+    // Closed and nothing posted since: done, and neither warning.
+    const closed = await sApprove((await sAsk('finance.closing.record', { year: 2025 })).proposalId);
+    expect(await closingItem()).toEqual({ key: 'closing_entry', state: 'done', waiting: false, count: 0, due: null });
+    const fresh = await warnings();
+    expect(fresh).not.toContain('YEAR_NOT_CLOSED');
+    expect(fresh).not.toContain('YEAR_CLOSING_STALE');
+
+    // A supplier's December invoice arrives after the closing: it is posted (a late entry is legitimate, nothing is refused), and the closing no longer covers the books.
+    await sPost('2025-12-28', 'Chi phí tháng 12 đến muộn', [
+      { account: '6422', debit: '400000', credit: '0' },
+      { account: '334', debit: '0', credit: '400000' },
+    ]);
+    expect(await closingItem()).toEqual({ key: 'closing_entry', state: 'open', waiting: false, count: 1, stale: true, due: null });
+    const late = await warnings();
+    expect(late).toContain('YEAR_CLOSING_STALE');
+    expect(late).not.toContain('YEAR_NOT_CLOSED');
+    // The year is still closed, so a second closing is refused until the first is reversed.
+    await expect(sAsk('finance.closing.record', { year: 2025 })).rejects.toMatchObject({ code: 'YEAR_CLOSED', status: 409 });
+
+    // The two steps: reverse the closing on the year's last day (the year reads as not closed, not stale), then close again from the ledger as it is now.
+    await sApprove((await sAsk('finance.journal.reverse', { entryId: closed.journalEntryId, entryDate: '2025-12-31', reason: 'Kết chuyển lại sau bút toán muộn' })).proposalId);
+    expect(await closingItem()).toEqual({ key: 'closing_entry', state: 'open', waiting: false, count: 1, due: null });
+    const reopened = await warnings();
+    expect(reopened).toContain('YEAR_NOT_CLOSED');
+    expect(reopened).not.toContain('YEAR_CLOSING_STALE');
+    await sApprove((await sAsk('finance.closing.record', { year: 2025 })).proposalId);
+    expect(await closingItem()).toEqual({ key: 'closing_entry', state: 'done', waiting: false, count: 0, due: null });
+    const current = await warnings();
+    expect(current).not.toContain('YEAR_NOT_CLOSED');
+    expect(current).not.toContain('YEAR_CLOSING_STALE');
   });
 });

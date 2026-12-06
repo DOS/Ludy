@@ -25,7 +25,6 @@ import {
   type HrDepartmentWritten,
   type HrOkrKeyResultMutationResult,
   type HrOkrObjectiveMutationResult,
-  type HrRecognitionDisciplineView,
   type HrReviewDraftResult,
   type HrWritten,
 } from '@ludy/kernel-contract';
@@ -274,7 +273,7 @@ suite('HR Stage 13A Performance Appraisal Cycle & Ly Review Draft (#6740 S13-1)'
       note: 'Da toi uu 9/10 truy van',
     });
 
-    const recogRes = await o.exec<HrRecognitionDisciplineView>(o.owner, 'hr.recognition_discipline.create', {
+    const recogRes = await o.exec<{ recordId: string }>(o.owner, 'hr.recognition_discipline.create', {
       employeeId: empA,
       entryKind: 'recognition',
       title: 'Ho tro release dung han',
@@ -451,11 +450,11 @@ suite('HR Stage 13A Performance Appraisal Cycle & Ly Review Draft (#6740 S13-1)'
       managerGrowth: 'Mo rong do bao phu test tich hop.',
       managerRatingBand: 'exceeds',
       linkedOkrObjectiveIds: [objRes.objectiveId],
-      linkedRecognitionIds: [recogRes.id],
+      linkedRecognitionIds: [recogRes.recordId],
     });
     expect(afterMgr.stepStatus).toBe('pending_final');
     expect(afterMgr.linkedOkrObjectiveIds).toEqual([objRes.objectiveId]);
-    expect(afterMgr.linkedRecognitionIds).toEqual([recogRes.id]);
+    expect(afterMgr.linkedRecognitionIds).toEqual([recogRes.recordId]);
 
     // 4. Step 3: Non-admin finalize blocked; self-finalization blocked; owner finalize succeeds; wage untouched.
     await expect(
