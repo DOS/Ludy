@@ -153,8 +153,6 @@ const PENDING_TABLES = new Set<string>([
   'ludy_email.template_version',
   // #542 (Email E5, step 1): subscription topics.
   'ludy_email.topic',
-  // #6782 (step 1 of 2): per-line human confirm/override on flagged non-deductible expenses in 02/CNKD-TNCN-QTT. Lands before its table.
-  'ludy_finance.household_qtt_expense_override',
   // Stage 13 HR (#6740, #6741, #6742, Step 0): monthly BHXH C12 reconcile, annual PIT finalization checklist & 08/UQ-QTT-TNCN, and 3-step SME performance appraisal cycles/participants (org_id, le_scope, apply_tenant_rls, mcp_sealed_closed, member_vy_sealed_closed).
   'ludy_hr.bhxh_c12_reconcile',
   'ludy_hr.pit_finalization_item',
