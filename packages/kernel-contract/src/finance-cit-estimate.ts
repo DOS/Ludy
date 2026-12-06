@@ -51,7 +51,8 @@ export type CitYearInputView = z.infer<typeof zCitYearInputView>;
 export const zCitYearInputRevenue = z.string().regex(/^\d{1,15}$/, 'whole amount in dong');
 export const zCitYearInputSet = z
   .object({
-    year: z.number().int().min(CIT_RATE_FIRST_YEAR).max(2100),
+    // From the year before the first estimate year: the 2025 estimate reads the facts of 2024 (the filed return, a founding date).
+    year: z.number().int().min(CIT_RATE_FIRST_YEAR - 1).max(2100),
     legalEntityId: zId.optional(),
     foundedOn: zLocalDate.nullable(),
     filedRevenue: zCitYearInputRevenue.nullable(),
@@ -111,7 +112,7 @@ export const zFinanceCitEstimate = z.object({
   // entries that still stand: an entry a reversal undid (whatever the reversal's date) is not an accrual. The card offers that entry for the fourth quarter of a year that has ended, when this is above 0; for any other quarter it is only this arithmetic.
   toBook: zMoney,
   notCounted: z.array(zCitNotCounted),
-  // What a person entered for this year and for the year before (nothing known when there is no row): the card edits them.
+  // What a person entered for this year and for the year before (nothing known when there is no row): the card's form shows and edits them (slice 3 of #6774).
   inputs: z.object({ thisYear: zCitYearInputView, priorYear: zCitYearInputView }),
 });
 export type FinanceCitEstimate = z.infer<typeof zFinanceCitEstimate>;

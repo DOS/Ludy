@@ -66,7 +66,7 @@ export function citEstimateFactsText(facts: CitEstimateFacts): string {
     `Profit before tax, year to date: ${money(facts.profitYtd)} (a loss when below zero)`,
     `Profit before tax, this period alone: ${money(facts.profitQuarter)}`,
     `Rate used: ${facts.percent}%, ${BASIS_FACT[facts.basis]}`,
-    `Revenue of the prior year that decides the rate (sales less deductions, plus financial and other income): ${facts.priorYearRevenue === null ? 'not known' : money(facts.priorYearRevenue)}`,
+    `${facts.revenueSource === 'expected' ? 'Revenue a person expects in the first period of a new company, which decides the rate' : 'Revenue of the prior year that decides the rate (sales less deductions, plus financial and other income)'}: ${facts.priorYearRevenue === null ? 'not known' : money(facts.priorYearRevenue)}`,
     ...(facts.revenueSource ? [`That revenue comes from: ${REVENUE_SOURCE_FACT[facts.revenueSource]}${facts.scaledMonths ? `; the prior year had only ${facts.scaledMonths} months of activity, so its revenue was scaled to 12 months` : ''}`] : []),
     `Estimated CIT on the profit of the year to date: ${money(facts.estimateYtd)} (${facts.basis === 'exempt' ? 'no tax at all, whatever the profit, because of the exemption' : 'none when there is no profit'})`,
     `Part of that estimate this period adds: ${money(facts.estimateQuarter)} (below zero when this period lowers the estimate)`,

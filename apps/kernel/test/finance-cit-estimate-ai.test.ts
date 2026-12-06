@@ -65,6 +65,8 @@ describe('citEstimateFacts', () => {
       percent: '17',
       basis: 'reduced_17',
       priorYearRevenue: '8000000000',
+      revenueSource: 'books',
+      scaledMonths: null,
       estimateYtd: '85000000',
       estimateQuarter: '20400000',
       bookedDebit: '10000000',

@@ -88,7 +88,8 @@ export function CitEstimateTable({ data, note }: { data: FinanceCitEstimate; not
             deductions: f.money(rate.priorYearParts.deductions),
             financial: f.money(rate.priorYearParts.financial),
             other: f.money(rate.priorYearParts.other),
-            total: f.money(rate.priorYearRevenue),
+            // The parts are the books' own figures: they add up to the revenue before any scaling.
+            total: f.money(rate.unscaledRevenue ?? rate.priorYearRevenue),
           })}
         </p>
       )}

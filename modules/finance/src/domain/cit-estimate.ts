@@ -7,12 +7,12 @@
 // - khoản 2: "Thuế suất 15% áp dụng đối với doanh nghiệp có tổng doanh thu năm không quá 03 tỷ đồng";
 // - khoản 3: "Thuế suất 17% áp dụng đối với doanh nghiệp có tổng doanh thu năm từ trên 03 tỷ đồng đến không quá 50 tỷ đồng", and its last paragraph: the revenue that decides it "là tổng doanh thu của kỳ tính thuế
 //   thu nhập doanh nghiệp trước liền kề", determined as the Government provides (Nghị định 320/2025/NĐ-CP Điều 11 khoản 4: the revenue from selling goods and providing services, "không bao gồm các khoản giảm
-//   trừ doanh thu", on the business-results appendix of the prior year's return; a prior period under 12 months is scaled to 12 months by its actual months, which slice 2 of #6774 does not read yet).
+//   trừ doanh thu", on the business-results appendix of the prior year's return; a prior period under 12 months is scaled to 12 months by its actual months, which decideCitRate does from the founding date a person gives).
 // The row from the 2026 period adds the exempt band: Nghị định 320/2025/NĐ-CP Điều 4 khoản 15.3 (added by Nghị định 141/2026/NĐ-CP Điều 2, in force from 1 January 2026; law basis Luật 67/2025/QH15 Điều 4 khoản 14a added by
 // Luật 09/2026/QH16): an enterprise whose revenue is up to 1 billion dong pays no CIT, on the same prior-year revenue as the 15% and 17% rates. The 2025 row is unchanged.
 // khoản 4 (oil and gas 25 to 50%, rare resources 50% or 40%) is not for a small business and is not in the table. Where Ludy does not know the prior year's revenue (its books do not cover the whole prior year)
-// the standard rate is used and the worksheet says so. Not read at all, so named in CIT_NOT_COUNTED: non-deductible expenses, incentives (Điều 13), loss carry-forward, the condition of Nghị định 320/2025/NĐ-CP
-// Điều 11 khoản 4 điểm c that a subsidiary or related company of an enterprise that does not qualify gets no reduced rate, and the income Điều 23 khoản 9 leaves out of the 15%, 17% and exempt rates (capital and real estate
+// the standard rate is used and the worksheet says so. Not read at all, so named in CIT_NOT_COUNTED: non-deductible expenses, incentives (Điều 13), loss carry-forward, the related-company condition of Nghị định 320/2025/NĐ-CP
+// Điều 11 khoản 4 điểm c (read only as a flag a person sets, which the worksheet cannot check: decideCitRate), and the income Điều 23 khoản 9 leaves out of the 15%, 17% and exempt rates (capital and real estate
 // transfers, work abroad, oil and gas and the like). Amounts are decimal strings through decimal.js; the estimate is rounded to the dong, half up
 // (the same rule as the reduced-rate appendix of #6647; the form fixes none, and the rounding is on the accountant's list on #61).
 import type { CitRateBasis, CitRevenueSource } from '@ludy/kernel-contract';

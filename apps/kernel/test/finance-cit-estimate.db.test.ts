@@ -364,12 +364,12 @@ suite('the quarterly CIT estimate worksheet (#6710)', () => {
     expect(back).toBeDefined();
   });
 
-  it('refuses a household, a founding date in the future or in another year, an amount that is not whole, a member and an agent', async () => {
+  it('refuses a household, a founding date in the future or in another year, an amount that is not whole, a year too early, a member and a system actor', async () => {
     expect(await refusal(setInput(home, 2026))).toMatchObject({ code: 'CIT_NOT_FOR_COMPANY', status: 422 });
     expect(await refusal(setInput(main, 2099, { foundedOn: '2099-01-01' }))).toMatchObject({ code: 'CIT_FOUNDED_FUTURE', status: 422 });
     expect(await refusal(setInput(main, 2026, { foundedOn: '2025-06-01' }))).toMatchObject({ status: 422 });
     expect(await refusal(setInput(main, 2026, { expectedRevenue: '10.5' }))).toMatchObject({ status: 422 });
-    expect(await refusal(setInput(main, 2024))).toMatchObject({ status: 422 });
+    expect(await refusal(setInput(main, 2023))).toMatchObject({ status: 422 });
     expect(await refusal(setInput(fresh, 2026, {}, member))).toMatchObject({ status: 403 });
     expect(await refusal(rt.execute('finance.cit.year_input.set', { year: 2026, foundedOn: null, filedRevenue: null, expectedRevenue: null, relatedCompany: false }, { actor: { type: 'system' as const, component: 'finance.cit_year_input.test' }, orgId, idempotencyKey: randomUUID() }))).toMatchObject({ status: 403 });
   });
