@@ -183,6 +183,8 @@ export function decideCitRate(facts: CitRateFacts): CitRateDecision | null {
       revenue = facts.booksRevenue;
       revenueSource = 'books';
     }
+    // A company set up in the prior year has no revenue before it was set up, whenever its books begin: whatever revenue the prior year holds was earned in the months since the founding date, so it is scaled
+    // (Nghị định 320/2025/NĐ-CP Điều 11 khoản 4 điểm a: the actual revenue of the period divided by the months actually operated, times 12), also when the books begin earlier than the founding date.
     const months = facts.priorFoundedOn === null ? 12 : monthsOperating(facts.priorFoundedOn);
     if (revenue !== null && months < 12) {
       unscaledRevenue = toMoney(money(revenue));

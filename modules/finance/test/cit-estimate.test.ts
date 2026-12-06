@@ -246,6 +246,8 @@ describe('decideCitRate: what is known decides the rate', () => {
     expect(decideCitRate({ ...young, booksRevenue: '600000000' })).toMatchObject({ percent: '15', revenue: '1028571429', revenueSource: 'books', scaledMonths: 7, unscaledRevenue: '600000000' });
     expect(decideCitRate({ ...young, booksRevenue: '580000000' })).toMatchObject({ percent: '0', basis: 'exempt', revenue: '994285714', scaledMonths: 7 });
     expect(decideCitRate({ ...young, filedRevenue: '400000000' })).toMatchObject({ basis: 'exempt', revenue: '685714286', revenueSource: 'filed_return', unscaledRevenue: '400000000' });
+    // The books beginning before the founding date change nothing: revenue cannot precede the company, so what the prior year holds was earned in its 7 months and is scaled (900,000,000 is 1,542,857,143 a year).
+    expect(decideCitRate({ ...young, booksRevenue: '900000000' })).toMatchObject({ percent: '15', revenue: '1542857143', scaledMonths: 7, unscaledRevenue: '900000000' });
     // Set up in January: a whole year, nothing to scale. Nothing known: no scaling either.
     expect(decideCitRate({ ...base, priorFoundedOn: '2025-01-10', booksRevenue: '600000000' })).toMatchObject({ revenue: '600000000', scaledMonths: null, unscaledRevenue: null });
     expect(decideCitRate({ ...young })).toMatchObject({ basis: 'standard_unknown_revenue', scaledMonths: null });
