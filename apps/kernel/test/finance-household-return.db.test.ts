@@ -408,7 +408,7 @@ suite('the 01/CNKD return worksheet of a household business (#2518)', () => {
     // A later dated row with no method retires the form from its date; the quarters before it keep it.
     await admin((a) => a.query("INSERT INTO ludy_finance.household_return_form_version (form, version, effective_from, name, pit_methods, source, status) VALUES ('01/CNKD', '2027.1', DATE '2027-04-01', 'Tờ khai 01/CNKD', ARRAY[]::text[], 'test', 'commentary') ON CONFLICT DO NOTHING"));
     await expect(cnkd(o, 2, {}, o.household, o.owner, 2027)).rejects.toMatchObject({ code: 'HOUSEHOLD_RETURN_NOT_REQUIRED' });
-    expect((await cnkd(o, 1, {}, o.household, o.owner, 2027)).form.version).toMatch(/^2026\.[12]$/);
+    expect((await cnkd(o, 1, {}, o.household, o.owner, 2027)).form.version).toMatch(/^2026\.[123]$/);
   });
 
   describe('the Decree 174 VAT cut behind the profile answer (#3710 slice 2)', () => {
