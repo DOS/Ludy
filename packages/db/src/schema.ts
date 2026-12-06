@@ -640,6 +640,14 @@ export type HouseholdProfileTable = Refine<
   { pit_method: HouseholdPitMethod | null; trades: StockTrade[]; vat_cut_eligible: ColumnType<HouseholdVatCutAnswer | null, HouseholdVatCutAnswer | null, G.NotGranted>; legal_entity_id: LegalEntityColumn },
   'legal_entity_id'
 >;
+// Per-line human confirm/override decisions on flagged non-deductible expenses in 02/CNKD-TNCN-QTT (#6782).
+export const HOUSEHOLD_QTT_EXPENSE_DECISIONS = ['confirm_exclude', 'override_deductible'] as const;
+export type HouseholdQttExpenseDecision = (typeof HOUSEHOLD_QTT_EXPENSE_DECISIONS)[number];
+export type HouseholdQttExpenseOverrideTable = Refine<
+  G.FinanceHouseholdQttExpenseOverrideTable,
+  { decision: HouseholdQttExpenseDecision; legal_entity_id: LegalEntityColumn },
+  'legal_entity_id'
+>;
 // The VAT method of an entity's marketplace sales (#4303 S3a): `deduction` carries a rate, `none` carries no output VAT line.
 export const MARKETPLACE_VAT_METHODS = ['deduction', 'none'] as const;
 export type MarketplaceVatMethod = (typeof MARKETPLACE_VAT_METHODS)[number];
@@ -3061,6 +3069,7 @@ type Refined = Tables<{
   'ludy_finance.stock_alias': StockAliasTable;
   'ludy_finance.cash_forecast_item': CashForecastItemTable;
   'ludy_finance.household_profile': HouseholdProfileTable;
+  'ludy_finance.household_qtt_expense_override': HouseholdQttExpenseOverrideTable;
   'ludy_finance.marketplace_vat_rate': MarketplaceVatRateTable;
   'ludy_finance.household_threshold': HouseholdThresholdTable;
   'ludy_finance.household_trade_rate': HouseholdTradeRateTable;

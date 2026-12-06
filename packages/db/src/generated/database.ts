@@ -98,6 +98,7 @@ export interface LudyFinanceSchema {
   'ludy_finance.household_form_version': FinanceHouseholdFormVersionTable;
   'ludy_finance.household_income_rate': FinanceHouseholdIncomeRateTable;
   'ludy_finance.household_profile': FinanceHouseholdProfileTable;
+  'ludy_finance.household_qtt_expense_override': FinanceHouseholdQttExpenseOverrideTable;
   'ludy_finance.household_return_form_version': FinanceHouseholdReturnFormVersionTable;
   'ludy_finance.household_tax_reduction': FinanceHouseholdTaxReductionTable;
   'ludy_finance.household_threshold': FinanceHouseholdThresholdTable;
@@ -1832,6 +1833,21 @@ export interface FinanceHouseholdProfileTable {
   created_by: ColumnType<string | null, string | null, NotGranted>;
   created_at: ColumnType<Date, Date | string | undefined, NotGranted>;
   vat_cut_eligible: ColumnType<string | null, string | null, NotGranted>;
+}
+
+/** ludy_finance.household_qtt_expense_override */
+export interface FinanceHouseholdQttExpenseOverrideTable {
+  org_id: ColumnType<string, string, NotGranted>;
+  id: ColumnType<string, string | undefined, NotGranted>;
+  legal_entity_id: ColumnType<string, string, NotGranted>;
+  tax_year: ColumnType<number, number, NotGranted>;
+  entry_id: ColumnType<string, string, NotGranted>;
+  line_no: ColumnType<number, number, NotGranted>;
+  decision: string;
+  note: string | null;
+  decided_by: string | null;
+  decided_at: ColumnType<Date, Date | string | undefined, Date | string>;
+  created_at: ColumnType<Date, Date | string | undefined, NotGranted>;
 }
 
 /** ludy_finance.household_return_form_version */

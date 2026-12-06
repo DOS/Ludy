@@ -51,6 +51,8 @@ export const financeManifest = defineModule({
       household_form_version: columns(['book', 'version', 'effective_from', 'name', 'pit_methods', 'source', 'status']),
       household_income_rate: columns(['revenue_over', 'effective_from', 'percent', 'source', 'status']),
       household_profile: columns(['org_id', 'id', 'legal_entity_id', 'effective_from', 'tax_group', 'pit_method', 'trades', 'einvoice_registered', 'vat_cut_eligible', 'created_by', 'created_at'], { representative_name: 'pii' }),
+      // Per-line human confirm/override decisions on flagged non-deductible expenses in 02/CNKD-TNCN-QTT (#6782).
+      household_qtt_expense_override: columns(['org_id', 'id', 'legal_entity_id', 'tax_year', 'entry_id', 'line_no', 'decision', 'decided_by', 'decided_at', 'created_at'], { note: 'pii' }),
       household_return_form_version: columns(['form', 'version', 'effective_from', 'name', 'pit_methods', 'source', 'status']),
       household_tax_reduction: columns(['kind', 'effective_from', 'cut_percent', 'revenue_ceiling', 'source', 'status']),
       household_threshold: columns(['code', 'effective_from', 'amount', 'source', 'status']),

@@ -23,9 +23,23 @@
 import { sql } from 'kysely';
 import { z } from 'zod';
 import type { MemberRole } from '@ludy/db';
-import { EMAIL_CAMPAIGN_STATUSES, plainLine, plainText, zId, type EmailCampaignStatus, type EmailSegmentFilter } from '@ludy/kernel-contract';
+import {
+  EMAIL_BEHAVIOUR_DEFAULT_DAYS,
+  EMAIL_BEHAVIOUR_MAX_DAYS,
+  EMAIL_BEHAVIOUR_MIN_DAYS,
+  EMAIL_BEHAVIOUR_MIN_SEGMENT_SIZE,
+  EMAIL_BEHAVIOUR_PRESETS,
+  EMAIL_CAMPAIGN_STATUSES,
+  plainLine,
+  plainText,
+  zId,
+  type EmailBehaviourFilter,
+  type EmailBehaviourPreset,
+  type EmailCampaignStatus,
+  type EmailSegmentFilter,
+} from '@ludy/kernel-contract';
 import { DomainError, defineQuery, type QueryContext } from '@ludy/kernel-runtime';
-import { AUDIENCE_COLS, computeAudienceCounts, parseSegmentFilter, type AudienceRow } from './audiences.ts';
+import { AUDIENCE_COLS, computeAudienceCounts, countBehaviourPresetContacts, parseSegmentFilter, type AudienceRow } from './audiences.ts';
 import { mcpLatestDecisions } from './mcp-decisions.ts';
 
 const GRANTORS: readonly MemberRole[] = ['owner', 'admin'];
@@ -44,6 +58,16 @@ export const zMcpEmailSendersInput = z.strictObject({});
 export const zMcpEmailTemplatesInput = z.strictObject({});
 export const zMcpEmailTopicsInput = z.strictObject({});
 export const zMcpEmailAudiencesInput = z.strictObject({});
+export const zMcpEmailSegmentPresetsInput = z.strictObject({
+  withinDays: z
+    .number()
+    .int()
+    .min(EMAIL_BEHAVIOUR_MIN_DAYS)
+    .max(EMAIL_BEHAVIOUR_MAX_DAYS)
+    .default(EMAIL_BEHAVIOUR_DEFAULT_DAYS)
+    .describe(`How many recent days to look back (${EMAIL_BEHAVIOUR_MIN_DAYS} to ${EMAIL_BEHAVIOUR_MAX_DAYS}, default ${EMAIL_BEHAVIOUR_DEFAULT_DAYS}).`),
+  topicId: zId.optional().describe('Optional marketing topic id from ludy_email_topics to count only contacts subscribed to that topic.'),
+});
 export const zMcpEmailCampaignsInput = z.strictObject({
   status: z.enum(EMAIL_CAMPAIGN_STATUSES).optional().describe('Only campaigns in this state: draft, in_review, approved, scheduled, sending, sent, paused or cancelled. Leave out for all.'),
   limit: z.number().int().min(1).max(MCP_EMAIL_CAMPAIGNS_MAX).default(MCP_EMAIL_CAMPAIGNS_DEFAULT).describe(`How many campaigns to return, the latest changed first (1 to ${MCP_EMAIL_CAMPAIGNS_MAX}, default ${MCP_EMAIL_CAMPAIGNS_DEFAULT}).`),
@@ -201,7 +225,7 @@ export interface McpEmailAudience {
   description: string | null;
   memberCount: number;
   // A segment's structured filter, without its free-text search (empty for a list).
-  filter: { topicId?: string; sourceTrust?: string; verifiedOnly?: boolean; partyKind?: string };
+  filter: { topicId?: string; sourceTrust?: string; verifiedOnly?: boolean; partyKind?: string; behaviour?: EmailBehaviourFilter };
   createdAt: string;
   updatedAt: string;
 }
@@ -227,24 +251,80 @@ export const mcpEmailAudiences = defineQuery({
     const counts = await computeAudienceCounts(ctx, kept);
     const audiences = kept.map((a): McpEmailAudience => {
       const parsed: EmailSegmentFilter = a.kind === 'segment' ? parseSegmentFilter(a.filter) : {};
+      const rawCount = counts.get(a.id) ?? 0;
+      const maskedCount = parsed.behaviour !== undefined && rawCount < EMAIL_BEHAVIOUR_MIN_SEGMENT_SIZE ? 0 : rawCount;
       return {
         id: a.id,
         kind: a.kind,
         name: plainLine(a.name, NAME_MAX),
         description: optionalLine(a.description, DESCRIPTION_MAX),
-        memberCount: counts.get(a.id) ?? 0,
+        memberCount: maskedCount,
         // Listed key by key, so a field added to the filter later does not leave until it is reviewed here; `query` (typed words) is never one of them.
         filter: {
           ...(parsed.topicId !== undefined ? { topicId: parsed.topicId } : {}),
           ...(parsed.sourceTrust !== undefined ? { sourceTrust: parsed.sourceTrust } : {}),
           ...(parsed.verifiedOnly !== undefined ? { verifiedOnly: parsed.verifiedOnly } : {}),
           ...(parsed.partyKind !== undefined ? { partyKind: parsed.partyKind } : {}),
+          ...(parsed.behaviour !== undefined ? { behaviour: parsed.behaviour } : {}),
         },
         createdAt: a.created_at.toISOString(),
         updatedAt: a.updated_at.toISOString(),
       };
     });
     return { audiences, truncated: rows.length > audiences.length };
+  },
+});
+
+export interface McpEmailSegmentPresetCount {
+  preset: EmailBehaviourPreset;
+  eligible: boolean;
+  belowMinimum: boolean;
+  count: number | null;
+}
+
+export interface McpEmailSegmentPresets {
+  withinDays: number;
+  minimumSize: number;
+  presets: McpEmailSegmentPresetCount[];
+}
+
+// `ludy_email_segment_presets`: counts only for the three built-in CRM behaviour presets (bought, quoted, booked) over the last N days (#6824).
+// Any preset below EMAIL_BEHAVIOUR_MIN_SEGMENT_SIZE is masked (eligible: false, belowMinimum: true, count: null) so a tiny segment cannot identify a person.
+export const mcpEmailSegmentPresets = defineQuery({
+  name: 'email.mcp.segment_presets',
+  input: zMcpEmailSegmentPresetsInput,
+  access: GRANTORS,
+  mcp: { scope: 'ludy.read' },
+  handler: async (ctx, input): Promise<McpEmailSegmentPresets> => {
+    requireGrant(ctx);
+    if (input.topicId) {
+      const topic = await ctx.trx
+        .selectFrom('ludy_email.topic')
+        .select('id')
+        .where('org_id', '=', ctx.orgId)
+        .where('id', '=', input.topicId)
+        .where('archived_at', 'is', null)
+        .executeTakeFirst();
+      if (!topic) {
+        throw new DomainError('TOPIC_NOT_FOUND', 404, 'Không tìm thấy chủ đề tiếp thị đang hoạt động này');
+      }
+    }
+    const presets: McpEmailSegmentPresetCount[] = [];
+    for (const preset of EMAIL_BEHAVIOUR_PRESETS) {
+      const rawCount = await countBehaviourPresetContacts(ctx, { preset, withinDays: input.withinDays }, input.topicId);
+      const eligible = rawCount >= EMAIL_BEHAVIOUR_MIN_SEGMENT_SIZE;
+      presets.push({
+        preset,
+        eligible,
+        belowMinimum: !eligible,
+        count: eligible ? rawCount : null,
+      });
+    }
+    return {
+      withinDays: input.withinDays,
+      minimumSize: EMAIL_BEHAVIOUR_MIN_SEGMENT_SIZE,
+      presets,
+    };
   },
 });
 
@@ -544,4 +624,4 @@ export const mcpEmailCampaignResults = defineQuery({
   },
 });
 
-export const emailMcpQueries = [mcpEmailSenders, mcpEmailTemplates, mcpEmailTopics, mcpEmailAudiences, mcpEmailCampaigns, mcpEmailCampaignResults, mcpEmailChangeRequests];
+export const emailMcpQueries = [mcpEmailSenders, mcpEmailTemplates, mcpEmailTopics, mcpEmailAudiences, mcpEmailSegmentPresets, mcpEmailCampaigns, mcpEmailCampaignResults, mcpEmailChangeRequests];
