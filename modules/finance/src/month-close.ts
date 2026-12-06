@@ -274,7 +274,7 @@ export async function financeMonthClose(ctx: QueryContext, input: FinanceMonthCl
     proposals: await pendingProposals(ctx, entity, b),
     invoices: await unmatchedInvoices(ctx, entity, b.month, kind),
     bank: await unbookedBankLines(ctx, entity, b),
-    bankBalanceMismatch: summarizeMonthBankBalanceMismatches(await bankBalanceChecks(ctx, entity, b.month)),
+    bankBalanceMismatch: summarizeMonthBankBalanceMismatches(await bankBalanceChecks(ctx, entity, b.month, { diagnose: false })),
     // Only the days that have happened: a balance that is negative today is not also negative on the days still to come.
     cash: negativeCashDays(await dailyCashNets(ctx, entity, { upTo: b.last < today ? b.last : today }), b.from, b.last < today ? b.last : today).length,
     marketplace: await openMarketplace(ctx, entity, b),

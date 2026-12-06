@@ -21,105 +21,125 @@ import { latestRevision } from './source-entry.ts';
 
 const ALL: readonly MemberRole[] = ['owner', 'admin', 'member', 'viewer'];
 
-async function countManualVouchers(
+async function countManualVouchersBatch(
   ctx: QueryContext,
   legalEntityId: string,
-  accountCode: string,
-  asOfDate: string,
-): Promise<number> {
-  const { rows } = await sql<{ n: string }>`
-    SELECT pg_catalog.count(DISTINCT j.id)::text AS n
-    FROM ludy_finance.journal_entry j
-    INNER JOIN ludy_finance.journal_line l
-      ON l.org_id = j.org_id AND l.entry_id = j.id
-    WHERE j.org_id = ${ctx.orgId}::uuid
-      AND j.legal_entity_id = ${legalEntityId}::uuid
-      AND l.legal_entity_id = ${legalEntityId}::uuid
-      AND l.account_code = ${accountCode}
-      AND j.entry_date <= ${asOfDate}::date
-      AND j.source_type <> 'finance.opening_balance'
-      AND j.reverses_entry_id IS NULL
-      AND ${latestRevision('j')}
-      AND NOT EXISTS (
-        SELECT 1 FROM ludy_finance.journal_entry r
-        WHERE r.org_id = j.org_id AND r.reverses_entry_id = j.id
-      )
-      AND NOT (
-        j.source_type = ${VOUCHER_SOURCE}
-        AND EXISTS (
-          SELECT 1 FROM ludy_finance.cash_voucher v
-          WHERE v.org_id = j.org_id AND v.id = j.source_id
-            AND (v.bank_line_id IS NOT NULL OR v.counter_bank_line_id IS NOT NULL)
-        )
-      )
-      AND NOT (
-        j.source_type = ${JOURNAL_VOUCHER_SOURCE}
-        AND EXISTS (
-          SELECT 1 FROM ludy_finance.journal_voucher jv
-          WHERE jv.org_id = j.org_id AND jv.id = j.source_id
-            AND jv.payout_bank_line_id IS NOT NULL
-        )
-      )`.execute(ctx.trx);
-  return Number(rows[0]?.n ?? 0);
+  accountCodes: readonly string[],
+  asOfDates: readonly string[],
+): Promise<Map<string, number>> {
+  const { rows } = await sql<{ bank_account: string; n: string }>`
+    SELECT
+      req.bank_account,
+      (
+        SELECT pg_catalog.count(DISTINCT j.id)
+        FROM ludy_finance.journal_entry j
+        INNER JOIN ludy_finance.journal_line l
+          ON l.org_id = j.org_id AND l.entry_id = j.id
+        WHERE j.org_id = ${ctx.orgId}::uuid
+          AND j.legal_entity_id = ${legalEntityId}::uuid
+          AND l.legal_entity_id = ${legalEntityId}::uuid
+          AND l.account_code = req.bank_account
+          AND j.entry_date <= req.as_of_date
+          AND j.source_type <> 'finance.opening_balance'
+          AND j.reverses_entry_id IS NULL
+          AND ${latestRevision('j')}
+          AND NOT EXISTS (
+            SELECT 1 FROM ludy_finance.journal_entry r
+            WHERE r.org_id = j.org_id AND r.reverses_entry_id = j.id
+          )
+          AND NOT (
+            j.source_type = ${VOUCHER_SOURCE}
+            AND EXISTS (
+              SELECT 1 FROM ludy_finance.cash_voucher v
+              WHERE v.org_id = j.org_id AND v.id = j.source_id
+                AND (v.bank_line_id IS NOT NULL OR v.counter_bank_line_id IS NOT NULL)
+            )
+          )
+          AND NOT (
+            j.source_type = ${JOURNAL_VOUCHER_SOURCE}
+            AND EXISTS (
+              SELECT 1 FROM ludy_finance.journal_voucher jv
+              WHERE jv.org_id = j.org_id AND jv.id = j.source_id
+                AND jv.payout_bank_line_id IS NOT NULL
+            )
+          )
+      )::text AS n
+    FROM pg_catalog.unnest(${accountCodes}::text[], ${asOfDates}::date[]) AS req(bank_account, as_of_date)`.execute(ctx.trx);
+  return new Map(rows.map((r) => [r.bank_account, Number(r.n)]));
 }
 
-async function countDuplicateLines(
+async function countDuplicateLinesBatch(
   ctx: QueryContext,
   legalEntityId: string,
-  accountCode: string,
-  asOfDate: string,
-): Promise<number> {
-  const { rows } = await sql<{ n: string }>`
-    SELECT COALESCE(pg_catalog.sum(g.extra), 0)::text AS n
+  accountCodes: readonly string[],
+  asOfDates: readonly string[],
+): Promise<Map<string, number>> {
+  const { rows } = await sql<{ bank_account: string; n: string }>`
+    SELECT
+      g.bank_account,
+      COALESCE(pg_catalog.sum(g.extra), 0)::text AS n
     FROM (
-      SELECT (pg_catalog.count(*) - 1) AS extra
-      FROM ludy_finance.bank_line l
-      WHERE l.org_id = ${ctx.orgId}::uuid
-        AND l.legal_entity_id = ${legalEntityId}::uuid
-        AND l.bank_account = ${accountCode}
-        AND l.value_date <= ${asOfDate}::date
-      GROUP BY l.value_date, l.amount
+      SELECT
+        l.bank_account,
+        (pg_catalog.count(*) - 1) AS extra
+      FROM pg_catalog.unnest(${accountCodes}::text[], ${asOfDates}::date[]) AS req(bank_account, as_of_date)
+      INNER JOIN ludy_finance.bank_line l
+        ON l.org_id = ${ctx.orgId}::uuid
+       AND l.legal_entity_id = ${legalEntityId}::uuid
+       AND l.bank_account = req.bank_account
+       AND l.value_date <= req.as_of_date
+      GROUP BY l.bank_account, l.value_date, l.amount
       HAVING pg_catalog.count(*) > 1
         AND (
           pg_catalog.bool_or(l.ambiguous)
           OR pg_catalog.count(DISTINCT COALESCE(l.bank_ref, '')) > 1
         )
-    ) g`.execute(ctx.trx);
-  return Number(rows[0]?.n ?? 0);
+    ) g
+    GROUP BY g.bank_account`.execute(ctx.trx);
+  return new Map(rows.map((r) => [r.bank_account, Number(r.n)]));
 }
 
-async function countBalanceBreaks(
+async function countBalanceBreaksBatch(
   ctx: QueryContext,
   legalEntityId: string,
-  accountCode: string,
-  asOfDate: string,
-): Promise<number> {
-  const { rows } = await sql<{ n: string }>`
-    SELECT pg_catalog.count(*)::text AS n
+  accountCodes: readonly string[],
+  asOfDates: readonly string[],
+): Promise<Map<string, number>> {
+  const { rows } = await sql<{ bank_account: string; n: string }>`
+    SELECT
+      s.bank_account,
+      pg_catalog.count(*)::text AS n
     FROM (
       SELECT
+        l.bank_account,
         l.amount,
         l.running_balance,
-        pg_catalog.lag(l.running_balance) OVER (ORDER BY l.value_date, l.import_id, l.position, l.id) AS prev_balance
-      FROM ludy_finance.bank_line l
-      WHERE l.org_id = ${ctx.orgId}::uuid
-        AND l.legal_entity_id = ${legalEntityId}::uuid
-        AND l.bank_account = ${accountCode}
-        AND l.value_date <= ${asOfDate}::date
+        pg_catalog.lag(l.running_balance) OVER (
+          PARTITION BY l.bank_account
+          ORDER BY l.value_date, l.import_id, l.position, l.id
+        ) AS prev_balance
+      FROM pg_catalog.unnest(${accountCodes}::text[], ${asOfDates}::date[]) AS req(bank_account, as_of_date)
+      INNER JOIN ludy_finance.bank_line l
+        ON l.org_id = ${ctx.orgId}::uuid
+       AND l.legal_entity_id = ${legalEntityId}::uuid
+       AND l.bank_account = req.bank_account
+       AND l.value_date <= req.as_of_date
     ) s
     WHERE s.prev_balance IS NOT NULL
       AND s.running_balance IS NOT NULL
-      AND (s.prev_balance + s.amount) <> s.running_balance`.execute(ctx.trx);
-  return Number(rows[0]?.n ?? 0);
+      AND (s.prev_balance + s.amount) <> s.running_balance
+    GROUP BY s.bank_account`.execute(ctx.trx);
+  return new Map(rows.map((r) => [r.bank_account, Number(r.n)]));
 }
 
 export async function bankBalanceChecks(
   ctx: QueryContext,
   legalEntityId: string,
   month: string,
-  bankAccountCode?: string,
+  options: { bankAccount?: string; diagnose?: boolean } = {},
 ): Promise<BankAccountBalanceCheck[]> {
   const bounds = monthBounds(month);
+  const { bankAccount: bankAccountCode, diagnose = true } = options;
   const { rows: lastLines } = await sql<{
     bank_account: string;
     as_of_date: string;
@@ -161,34 +181,42 @@ export async function bankBalanceChecks(
 
   const ledgerByAccount = new Map(ledgerRows.map((r) => [r.bank_account, r.ledger_balance]));
 
-  const results: BankAccountBalanceCheck[] = [];
-  for (const row of lastLines) {
+  const normalized = lastLines.map((row) => {
     const statementBalance = new Decimal(row.statement_balance).toFixed();
     const ledgerBalance = new Decimal(ledgerByAccount.get(row.bank_account) ?? '0').toFixed();
     const matched = new Decimal(ledgerBalance).equals(statementBalance);
-    let manualVoucherCount = 0;
-    let duplicateLineCount = 0;
-    let balanceBreakCount = 0;
-    if (!matched) {
-      [manualVoucherCount, duplicateLineCount, balanceBreakCount] = await Promise.all([
-        countManualVouchers(ctx, legalEntityId, row.bank_account, row.as_of_date),
-        countDuplicateLines(ctx, legalEntityId, row.bank_account, row.as_of_date),
-        countBalanceBreaks(ctx, legalEntityId, row.bank_account, row.as_of_date),
-      ]);
-    }
-    results.push(
-      compareBankAccountBalance({
-        bankAccount: row.bank_account,
-        asOfDate: row.as_of_date,
-        statementBalance,
-        ledgerBalance,
-        manualVoucherCount,
-        duplicateLineCount,
-        balanceBreakCount,
-      }),
-    );
+    return {
+      bankAccount: row.bank_account,
+      asOfDate: row.as_of_date,
+      statementBalance,
+      ledgerBalance,
+      matched,
+    };
+  });
+
+  const mismatched = diagnose ? normalized.filter((r) => !r.matched) : [];
+  let manualByAccount = new Map<string, number>();
+  let duplicateByAccount = new Map<string, number>();
+  let breakByAccount = new Map<string, number>();
+  if (mismatched.length > 0) {
+    const mismatchedCodes = mismatched.map((r) => r.bankAccount);
+    const mismatchedDates = mismatched.map((r) => r.asOfDate);
+    manualByAccount = await countManualVouchersBatch(ctx, legalEntityId, mismatchedCodes, mismatchedDates);
+    duplicateByAccount = await countDuplicateLinesBatch(ctx, legalEntityId, mismatchedCodes, mismatchedDates);
+    breakByAccount = await countBalanceBreaksBatch(ctx, legalEntityId, mismatchedCodes, mismatchedDates);
   }
-  return results;
+
+  return normalized.map((row) =>
+    compareBankAccountBalance({
+      bankAccount: row.bankAccount,
+      asOfDate: row.asOfDate,
+      statementBalance: row.statementBalance,
+      ledgerBalance: row.ledgerBalance,
+      manualVoucherCount: manualByAccount.get(row.bankAccount) ?? 0,
+      duplicateLineCount: duplicateByAccount.get(row.bankAccount) ?? 0,
+      balanceBreakCount: breakByAccount.get(row.bankAccount) ?? 0,
+    }),
+  );
 }
 
 export const bankBalanceCheck = defineQuery({
@@ -198,7 +226,10 @@ export const bankBalanceCheck = defineQuery({
   handler: async (ctx, input): Promise<BankBalanceCheck> => {
     if (input.bankAccount !== undefined) await bankAccount(ctx, input.bankAccount, false);
     const legalEntityId = await resolveLegalEntity(ctx, input.legalEntityId);
-    const accounts = await bankBalanceChecks(ctx, legalEntityId, input.month, input.bankAccount);
+    const accounts = await bankBalanceChecks(ctx, legalEntityId, input.month, {
+      ...(input.bankAccount !== undefined ? { bankAccount: input.bankAccount } : {}),
+      diagnose: true,
+    });
     return { month: input.month, legalEntityId, accounts };
   },
 });
