@@ -10,7 +10,7 @@
 SET LOCAL lock_timeout = '2s';
 
 UPDATE ludy_finance.household_return_form_version
-SET pit_methods = ARRAY['percentage', 'income']::text[]
+SET pit_methods = array_append(pit_methods, 'income')
 WHERE form = '01/CNKD'
   AND cardinality(pit_methods) > 0
   AND NOT ('income' = ANY (pit_methods));

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // The household books screen (#2517), rendered on the server with the API's answers seeded in the cache: the profile with its books and the notice that the rules wait for the accountant, the
 // S1a table with its total only for a method that keeps S1a, the profile button for owners and admins only, the empty state with no household entity, and the quarterly worksheet 01/CNKD (#2518)
-// only for the percentage method: its provisional label while a rule is unconfirmed (on every figure that depends on a rule, the Excel still offered), the totals held back while revenue has no trade, the split inputs of a household with several trades.
+// for the percentage method and, with its provisional PIT held, the income method (#6784): its provisional label while a rule is unconfirmed (on every figure that depends on a rule, the Excel still offered), the totals held back while revenue has no trade, the split inputs of a household with several trades.
 import { QueryClientProvider } from '@tanstack/react-query';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
@@ -264,6 +264,20 @@ describe('the household books screen (#2517)', () => {
         expect(percentageHtml).toContain('Personal income tax %');
         expect(percentageHtml).not.toContain('data-testid="household-cnkd-pit-held"');
         expect(percentageHtml).not.toMatch(DOWNLOAD_DISABLED);
+      });
+
+      it('follows the sheet of the quarter, not the method of today: a quarter before a change of method keeps its own columns and its own Excel button', () => {
+        // Income today, a percentage sheet for a past quarter: the PIT columns and the file stay.
+        const past = page('owner', { profile: income(), cnkd: cnkd() });
+        expect(past).toContain('Personal income tax %');
+        expect(past).not.toMatch(DOWNLOAD_DISABLED);
+        expect(past).not.toContain('data-testid="household-cnkd-pit-held"');
+        // Percentage today, an income sheet for a past quarter: no PIT columns, the held notice, no file.
+        cache.current.clear();
+        const other = page('owner', { profile: percentage(), cnkd: sheet() });
+        expect(other).not.toContain('Personal income tax %');
+        expect(other).toContain('data-testid="household-cnkd-pit-held"');
+        expect(other).toMatch(DOWNLOAD_DISABLED);
       });
 
       it('is in Vietnamese too', () => {

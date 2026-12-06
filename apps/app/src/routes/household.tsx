@@ -1152,6 +1152,8 @@ function CnkdReturn({ entityId, trades, income = false }: { entityId: string; tr
     if (liveData !== undefined) setLastSheet({ key: periodKey, data: liveData });
   }, [liveData, periodKey]);
   const data = liveData ?? (deductionDraft !== null && lastSheet?.key === periodKey ? lastSheet.data : undefined);
+  // The sheet decides, not today's profile: a quarter before a change of method is the other method's sheet. Until it arrives, the profile's method.
+  const held = data ? data.pitHeld === true : income;
   const dataBefore = data?.yearToDate.revenueBefore;
   useEffect(() => {
     if (dataBefore !== undefined) setSeenBefore({ key: periodKey, amount: dataBefore });
@@ -1182,7 +1184,7 @@ function CnkdReturn({ entityId, trades, income = false }: { entityId: string; tr
             ))}
           </NativeSelect>
         </div>
-        <Button variant="outline" loading={download.isPending} disabled={income || !liveData || liveData.totals === null || badDeduction} onClick={() => download.mutate()} data-testid="household-cnkd-download">
+        <Button variant="outline" loading={download.isPending} disabled={held || !liveData || liveData.totals === null || badDeduction} onClick={() => download.mutate()} data-testid="household-cnkd-download">
           {t('download')}
         </Button>
       </div>
@@ -1252,8 +1254,8 @@ function CnkdReturn({ entityId, trades, income = false }: { entityId: string; tr
           <p className="mb-2 text-sm text-muted-foreground">{t('cnkdPeriod', { from: f.date(data.period.from), to: f.date(data.period.to), revenue: f.money(data.revenue) })}</p>
           <DataTable
             stickyFirstCol
-            numeric={income ? [1, 2, 3] : [1, 2, 3, 4, 5]}
-            head={[t('cnkdColumns.trade'), t('cnkdColumns.revenue'), t('cnkdColumns.vatPercent'), t('cnkdColumns.vat'), ...(income ? [] : [t('cnkdColumns.pitPercent'), t('cnkdColumns.pit')])]}
+            numeric={held ? [1, 2, 3] : [1, 2, 3, 4, 5]}
+            head={[t('cnkdColumns.trade'), t('cnkdColumns.revenue'), t('cnkdColumns.vatPercent'), t('cnkdColumns.vat'), ...(held ? [] : [t('cnkdColumns.pitPercent'), t('cnkdColumns.pit')])]}
           >
             {data.lines.map((l) => (
               <TableRow key={l.trade}>
@@ -1267,8 +1269,8 @@ function CnkdReturn({ entityId, trades, income = false }: { entityId: string; tr
                   {f.money(l.vat)}
                   {provisionalForReader}
                 </TableCell>
-                {!income && <TableCell className="text-right tabular-nums">{l.pitPercent}</TableCell>}
-                {!income && (
+                {!held && <TableCell className="text-right tabular-nums">{l.pitPercent}</TableCell>}
+                {!held && (
                   <TableCell className="text-right tabular-nums">
                     {f.money(l.pit)}
                     {provisionalForReader}
@@ -1283,7 +1285,7 @@ function CnkdReturn({ entityId, trades, income = false }: { entityId: string; tr
             </Alert>
           ) : (
             <dl className="mt-3 grid grid-cols-[auto_1fr] gap-x-4 gap-y-1 text-sm" data-testid="household-cnkd-totals">
-              <dt className="text-subtle-foreground">{t(income ? 'cnkdTotalVat' : 'cnkdTotalTax')}</dt>
+              <dt className="text-subtle-foreground">{t(held ? 'cnkdTotalVat' : 'cnkdTotalTax')}</dt>
               <dd className="tabular-nums" data-testid="household-cnkd-tax">
                 {f.money(data.totals.tax)}
                 {provisional}
@@ -1322,8 +1324,8 @@ function CnkdReturn({ entityId, trades, income = false }: { entityId: string; tr
             ytd={data.yearToDate}
             prefix="household-cnkd-ytd"
             mark={provisional}
-            withPit={!income}
-            separatePitCut={!income}
+            withPit={!held}
+            separatePitCut={!held}
             trades={trades}
             draft={deductionDraft}
             badDraft={badDeduction}
@@ -1345,7 +1347,7 @@ function CnkdReturn({ entityId, trades, income = false }: { entityId: string; tr
               ))}
             </ul>
           )}
-          {!income && <p className="mt-3 text-xs text-muted-foreground">{t('cnkdExemptNote')}</p>}
+          {!held && <p className="mt-3 text-xs text-muted-foreground">{t('cnkdExemptNote')}</p>}
         </>
       )}
     </Card>

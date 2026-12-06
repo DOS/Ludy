@@ -11992,7 +11992,7 @@ export const vi = {
     cnkdTotalTax: 'Thuế GTGT và thuế TNCN theo tỷ lệ trên doanh thu của kỳ, chưa xét ngưỡng năm (để tham khảo)',
     cnkdWithheld: 'Thuế sàn đã khấu trừ',
     cnkdExempt: 'Số thuế được miễn (từ 50.000 đồng trở xuống)',
-    cnkdIncomeHint: 'Doanh thu theo ngành nghề từ sổ cái và thuế GTGT theo tỷ lệ đang áp dụng, trừ thuế các sàn đã khấu trừ. Thuế thu nhập cá nhân tạm nộp của phương pháp thu nhập chưa được tính ở đây: đang chờ kế toán xác nhận công thức.',
+    cnkdIncomeHint: 'Doanh thu theo ngành nghề từ sổ cái và thuế GTGT theo tỷ lệ đang áp dụng, kèm thuế các sàn đã khấu trừ. Thuế thu nhập cá nhân tạm nộp của phương pháp thu nhập chưa được tính ở đây: đang chờ kế toán xác nhận công thức.',
     cnkdPitHeld: 'Thuế thu nhập cá nhân tạm nộp của quý này đang được giữ lại: các nguồn không nói rõ áp dụng tỷ lệ nào trên cơ sở nào (Nghị định 68/2026/NĐ-CP, Điều 10 khoản 2 điểm b) và kế toán chưa xác nhận công thức. Thuế GTGT bên dưới đã tính xong; hãy hỏi kế toán về thuế thu nhập cá nhân của quý.',
     cnkdUnconfirmedRule: 'Công thức thuế thu nhập cá nhân tạm nộp của phương pháp thu nhập (Nghị định 68/2026/NĐ-CP, Điều 10 khoản 2 điểm b)',
     cnkdTotalVat: 'Thuế GTGT theo tỷ lệ trên doanh thu của kỳ, trước ngưỡng cả năm (để tham khảo)',

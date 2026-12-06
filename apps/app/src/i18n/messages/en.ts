@@ -11991,7 +11991,7 @@ export const en = {
     cnkdTotalTax: 'VAT and personal income tax by percentage on the revenue of the period, before the yearly threshold (for reference)',
     cnkdWithheld: 'Tax the platforms already withheld',
     cnkdExempt: 'Tax exempt (50,000 VND or less)',
-    cnkdIncomeHint: 'Revenue by trade from the ledger and the VAT by the percentage in force, less the tax the platforms already withheld. The provisional personal income tax of the income method is not worked out here yet: it waits for the accountant to confirm the formula.',
+    cnkdIncomeHint: 'Revenue by trade from the ledger and the VAT by the percentage in force, with the tax the platforms already withheld listed. The provisional personal income tax of the income method is not worked out here yet: it waits for the accountant to confirm the formula.',
     cnkdPitHeld: 'The provisional personal income tax of this quarter is held: the sources do not say which rate and which base apply to it (Decree 68/2026 Art. 10.2.b), and the accountant has not confirmed the formula. The VAT below is worked out; ask your accountant for the personal income tax of the quarter.',
     cnkdUnconfirmedRule: 'The formula of the provisional personal income tax of the income method (Decree 68/2026 Art. 10.2.b)',
     cnkdTotalVat: 'VAT by percentage on the revenue of the period, before the yearly threshold (for reference)',
