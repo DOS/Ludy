@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { z } from 'zod';
+import { zTimeZone } from './calendar.ts';
 import { zMeetingPlatform } from './meeting-agenda.ts';
 import { zCaptureStart } from './meeting-capture.ts';
 import { zMinutesTemplateCopy } from './meeting-minutes-templates.ts';
@@ -921,10 +922,29 @@ export const zActionItemCreated = z.strictObject({ itemId: zId });
 export const zActionItemDeleted = z.strictObject({ itemId: zId, deleted: z.literal(true) });
 
 // The one click that shows the drafts to the meeting's readers: `confirmed: true` is the person's own click, never defaulted.
-export const zResultPublish = z.strictObject({ meetingId: zId, confirmed: z.literal(true) });
+// Optional handoff flags (#6750, ADR-0067) create a meeting summary note and/or personal to-dos for the recorder in the same transaction.
+export const zResultPublish = z.strictObject({
+  meetingId: zId,
+  confirmed: z.literal(true),
+  createNote: z.boolean().optional(),
+  createPersonalTodos: z.boolean().optional(),
+  timeZone: zTimeZone.optional(),
+});
 // `chapters` (#3844): how many chapters of the meeting's table of contents were published with them.
 // `lines` (#4899): how many lines of the draft transcript were shared with them, the lines the meeting's readers read from now on.
-export const zResultPublished = z.strictObject({ meetingId: zId, results: z.number().int().min(0), items: z.number().int().min(0), chapters: z.number().int().min(0), lines: z.number().int().min(0) });
+export const zResultPublished = z.strictObject({
+  meetingId: zId,
+  results: z.number().int().min(0),
+  items: z.number().int().min(0),
+  chapters: z.number().int().min(0),
+  lines: z.number().int().min(0),
+  handoff: z
+    .strictObject({
+      noteId: zId.nullable(),
+      todoIds: z.array(zId),
+    })
+    .optional(),
+});
 
 // Accepting an item makes a team task from it. The person confirms the title, picks the date and the seat (never picked for them when the attendee holds
 // none or several); a task is read by every member, and the transcript is never copied into it.
@@ -967,6 +987,7 @@ export const zActionItemView = z.strictObject({
   transcriptSeconds: z.number().int().nullable(),
   flags: z.array(z.enum(ITEM_FLAGS)),
   tainted: z.boolean(),
+  fromAi: z.boolean().optional(),
   taskId: zId.nullable(),
   // The seats the attendee holds now (a person picks one at accept); clean only with exactly one, a parsed date and no flag.
   positions: z.array(z.strictObject({ id: zId, title: z.string() })),

@@ -9,6 +9,8 @@ import { zFinanceYearEndInput, type FinanceYearEndInput, type TaxObligation, typ
 import type { MemberRole } from '@ludy/db';
 import { defineQuery, type QueryContext } from '@ludy/kernel-runtime';
 import { RETURN_OBLIGATION, buildYearEnd, openAssetMonths, yearLast, yearStart, type YearEndReads } from './domain/year-end.ts';
+import { carryResultLines } from './domain/year-closing.ts';
+import { isResultCarried, retainedEarningsBalance } from './carry-result.ts';
 import { countUnregisteredAssetLines } from './fixed-assets.ts';
 import { householdProfileView } from './household.ts';
 import { resolveLegalEntity } from './legal-entity.ts';
@@ -139,6 +141,11 @@ export async function financeYearEnd(ctx: QueryContext, input: FinanceYearEndInp
   const fyEndMonth = tax.fiscalYearEndMonth;
   const stock = await stockCount(ctx, entity, input.year, fyEndMonth);
   const closed = household ? false : await isClosed(ctx, input.year, entity, fyEndMonth);
+  const resultCarried = household ? false : await isResultCarried(ctx, input.year, entity);
+  const hasResultToCarry =
+    household || resultCarried || !closed
+      ? true
+      : carryResultLines(await retainedEarningsBalance(ctx, entity, yearLast(input.year, fyEndMonth))).length > 0;
   return buildYearEnd(entity, input.year, today, {
     household,
     balances: await balancesToReview(ctx, entity, input.year, fyEndMonth),
@@ -147,6 +154,8 @@ export async function financeYearEnd(ctx: QueryContext, input: FinanceYearEndInp
     stockKept: stock.kept,
     stockCounted: stock.counted,
     closed,
+    resultCarried,
+    hasResultToCarry,
     // Only a year with a closing in force can be stale: one ledger read, skipped for every other year.
     closingStale: closed ? await closingIsStale(ctx, input.year, entity, fyEndMonth) : false,
     lockedThrough: await periodLockedThrough(ctx, entity),
