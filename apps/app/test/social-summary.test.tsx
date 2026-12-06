@@ -75,6 +75,12 @@ describe('AI summary controls (#1237)', () => {
     expect(vi_).toContain('Bản nháp không được lưu');
     expect(vi_).toContain('Sao chép');
     expect(vi_).toContain('Viết lại');
+    // The draft names its coworker through the shared header and is a proposal surface (DESIGN.md 5.6, #6747).
+    const html = wrap('vi', <MetricsSummary summary={summary} />);
+    expect(html).toContain('data-testid="coworker-attribution"');
+    expect(html).toMatch(/text-xs font-medium text-foreground[^>]*>Uy</);
+    expect(html).toContain('data-source-tag="ai"');
+    expect(html).toContain('border-dashed');
     const en = text(wrap('en', <MetricsSummary summary={summary} />));
     expect(en).toContain('Summary of the last 30 days');
     expect(en).toContain('The draft is not saved');

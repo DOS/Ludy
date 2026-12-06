@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // An ad flight chip on the Social calendar (ads W5, #6491) as a person reads it: the state in words, a plan dashed and a launch solid, the AI coworker's draft said to be
 // the coworker's, the budget with its currency, a link to the Campaigns screen with the draft open. Rendered on the server.
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import type { ReactNode } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it, vi } from 'vitest';
@@ -15,6 +16,19 @@ vi.mock('@tanstack/react-router', () => ({
     </a>
   ),
 }));
+
+// The attribution header reads the coworkers' names through the API's queries, which stay unanswered here: the roster's names stand.
+vi.mock('../src/lib/api.ts', () => {
+  const node = (path: string[]): unknown =>
+    new Proxy(() => undefined, {
+      get: (_t, prop: string) => {
+        if (prop === 'queryOptions') return () => ({ queryKey: path, queryFn: () => Promise.reject(new Error('not fetched')) });
+        if (prop === 'key') return () => path;
+        return node([...path, prop]);
+      },
+    });
+  return { orpc: node([]), client: {}, errorMessage: (e: unknown) => String(e) };
+});
 
 const { FlightChip, FlightDaySection } = await import('../src/components/social-calendar-flights.tsx');
 
@@ -78,9 +92,11 @@ describe('FlightChip', () => {
 const section = (flights: Flight[], over: { past?: boolean; aiOn?: boolean } = {}) => {
   setActiveLocale('vi');
   return renderToStaticMarkup(
-    <I18nProvider>
-      <FlightDaySection slug="acme" day="2027-03-11" flights={flights} past={over.past ?? false} aiOn={over.aiOn ?? true} />
-    </I18nProvider>,
+    <QueryClientProvider client={new QueryClient()}>
+      <I18nProvider>
+        <FlightDaySection slug="acme" day="2027-03-11" flights={flights} past={over.past ?? false} aiOn={over.aiOn ?? true} />
+      </I18nProvider>
+    </QueryClientProvider>,
   );
 };
 
@@ -97,6 +113,19 @@ describe('FlightDaySection', () => {
 
   it('says the AI coworker\'s draft is the coworker\'s, for the person to review', () => {
     expect(text(section([flight({ origin: 'ai' })]))).toContain('chờ bạn xem');
+  });
+
+  it('names the coworker on a draft it made, as a proposal with the AI tag, and leaves a person\'s plan a solid card (DESIGN.md 5.6, #6747)', () => {
+    const mine = section([flight({ origin: 'ai' })]);
+    expect(mine).toContain('data-testid="coworker-attribution"');
+    expect(mine).toMatch(/text-xs font-medium text-foreground[^>]*>Uy</);
+    expect(mine).toContain('data-source-tag="ai"');
+    expect(mine).toContain('border-dashed');
+    const theirs = section([flight()]);
+    expect(theirs).not.toContain('data-testid="coworker-attribution"');
+    expect(theirs).not.toContain('border-dashed');
+    // An AI draft already sent for approval is no longer the coworker's to review: it keeps its state in words and no header.
+    expect(section([flight({ origin: 'ai', state: 'waiting' })])).not.toContain('data-testid="coworker-attribution"');
   });
 
   it('says plainly when no ad covers the day', () => {
