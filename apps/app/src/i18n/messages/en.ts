@@ -1474,6 +1474,11 @@ export const en = {
           done: 'Cash on hand was not below zero on any day of this month',
           link: 'Open Vouchers',
         },
+        advances: {
+          open: '{count, plural, one {# person still has an open staff advance (141) at the end of this month} other {# people still have open staff advances (141) at the end of this month}}',
+          done: 'No person has an open staff advance at the end of this month',
+          link: 'View Staff advances',
+        },
         marketplace: {
           open: '{count, plural, one {# marketplace settlement or payout is not recorded yet} other {# marketplace settlements or payouts are not recorded yet}}',
           done: 'Every marketplace settlement and payout of this month is recorded',

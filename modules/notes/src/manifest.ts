@@ -38,7 +38,7 @@ export const notesManifest = defineModule({
       // A member's own to-do (#1673), always private: its title, details and checklist steps are free text, so pii.
       todo: columns(
         [
-          'org_id', 'id', 'owner_user_id', 'status', 'priority', 'due_on', 'due_at', 'time_zone', 'remind_at', 'reminded_at', 'list_id', 'section_id', 'duration_minutes', 'calendar_event_id', 'sort_key', 'source_note_id', 'source_meeting_id', 'source_action_item_id', 'source_run_id', 'source_run_seq', 'task_id', 'tainted',
+          'org_id', 'id', 'owner_user_id', 'status', 'priority', 'due_on', 'due_at', 'deadline_date', 'time_zone', 'remind_at', 'reminded_at', 'list_id', 'section_id', 'duration_minutes', 'calendar_event_id', 'sort_key', 'source_note_id', 'source_meeting_id', 'source_action_item_id', 'source_run_id', 'source_run_seq', 'task_id', 'tainted',
           'recurrence', 'series_id', 'revision', 'created_at', 'updated_at', 'done_at', 'deleted_at',
         ],
         { title: 'pii', details: 'pii', checklist: 'pii', tags: 'pii', search: 'pii' },

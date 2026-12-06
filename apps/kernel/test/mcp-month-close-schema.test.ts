@@ -28,5 +28,6 @@ describe('the month-close MCP tool output schema (#6856)', () => {
     expect(keys).toEqual([...zMonthCloseKey.options]);
     // The key a hand list had left out (#6769): the days of the month with cash on hand below zero.
     expect(keys).toContain('cash');
+    expect(keys).toContain('advances');
   });
 });

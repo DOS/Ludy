@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // finance.month_close: the month-close checklist of the Kế toán screen, read only. For one legal entity and one calendar month it counts, by a read of the books each, what a
 // person still has to do before the month can be locked: pending proposals dated in the month, tax-portal invoices that match no voucher, bank statement lines not booked, marketplace
-// settlements and payouts not recorded, days on which cash on hand (111) ended below zero (#6769), the stock close not run, the VAT return not marked as filed, the month's depreciation and prepaid-cost allocation not posted, brought-forward depreciation that does not match account 214 of the opening entry (#6792, a warning), the period lock not covering the month. Every read is scoped by org_id and by the
+// settlements and payouts not recorded, days on which cash on hand (111) ended below zero (#6769), persons with an open staff advance on account 141 at month end (#6925), the stock close not run, the VAT return not marked as filed, the month's depreciation and prepaid-cost allocation not posted, brought-forward depreciation that does not match account 214 of the opening entry (#6792, a warning), the period lock not covering the month. Every read is scoped by org_id and by the
 // entity (and the restrictive le_scope policy of each table applies on top), is a count and never a list, and reads no amount. The coworker's note over the open items is asked of the
 // model elsewhere (apps/kernel finance-month-close-ai.ts); nothing here writes or posts.
 import { sql } from 'kysely';
@@ -267,6 +267,29 @@ async function depreciationOpenFor(ctx: QueryContext, entity: string, b: MonthBo
   );
 }
 
+// Persons with an open staff advance (account 141 and its sub-accounts, debit minus credit > 0) through the month's last day (#6925), read from the entity's own ledger only (no ludy_hr
+// read, no day threshold: Circular 133/2016/TT-BTC Art. 21 sets none). Folds duplicate parties (#887) like finance.advance.list; reversal entries carry mirror lines so reversals dated
+// through the month's last day net out. Unnamed 141 lines (party_id IS NULL) and over-settled credit balances (balance <= 0) are not counted. Returns a count only: no names, no amounts.
+async function openStaffAdvances(ctx: QueryContext, entity: string, b: MonthBounds): Promise<number> {
+  const kept = sql`coalesce(dp.duplicate_of, l.party_id)`;
+  const { rows } = await sql<{ n: string }>`
+    SELECT pg_catalog.count(*)::text AS n
+    FROM (
+      SELECT ${kept} AS party_id, pg_catalog.sum(l.debit) - pg_catalog.sum(l.credit) AS balance
+      FROM ludy_finance.journal_line l
+      JOIN ludy_finance.journal_entry j ON j.org_id = l.org_id AND j.id = l.entry_id
+      LEFT JOIN ludy_kernel.party dp ON dp.org_id = l.org_id AND dp.id = l.party_id
+      WHERE l.org_id = ${ctx.orgId}::uuid
+        AND l.legal_entity_id = ${entity}::uuid
+        AND l.account_code LIKE '141%'
+        AND j.entry_date <= ${b.last}::date
+      GROUP BY ${kept}
+    ) g
+    JOIN ludy_kernel.party p ON p.org_id = ${ctx.orgId}::uuid AND p.id = g.party_id
+    WHERE g.party_id IS NOT NULL AND g.balance > 0`.execute(ctx.trx);
+  return Number(rows[0]?.n ?? 0);
+}
+
 export async function financeMonthClose(ctx: QueryContext, input: FinanceMonthCloseInput): Promise<MonthClose> {
   const entity = await resolveLegalEntity(ctx, input.legalEntityId);
   const b = monthBounds(input.month);
@@ -280,6 +303,7 @@ export async function financeMonthClose(ctx: QueryContext, input: FinanceMonthCl
     bankBalanceMismatch: summarizeMonthBankBalanceMismatches(await bankBalanceChecks(ctx, entity, b.month, { diagnose: false })),
     // Only the days that have happened: a balance that is negative today is not also negative on the days still to come.
     cash: negativeCashDays(await dailyCashNets(ctx, entity, { upTo: b.last < today ? b.last : today }), b.from, b.last < today ? b.last : today).length,
+    advances: await openStaffAdvances(ctx, entity, b),
     marketplace: await openMarketplace(ctx, entity, b),
     stock: await stockCloseOpen(ctx, entity, b, today),
     vat: markPeriod === null ? null : { period: markPeriod, open: await vatMarkOpen(ctx, entity, markPeriod) },
