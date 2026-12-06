@@ -54,6 +54,15 @@ describe('Engage wake feed helpers', () => {
     ]);
     expect(items[2]?.type).toBe('engage.customer_quiet');
     expect(items[2]?.key).toBe(`engage_customer_quiet:${party}:2026-09-10`);
+    const withoutQuiet = crmItems(
+      {
+        quoteSteps: [],
+        bookingsTomorrow: [{ bookingId: booking, on: '2026-11-20' }],
+        quietCustomers: [{ partyId: party, dealId: quietDeal, conversationId: conv, channel: 'email', lastContactOn: '2026-09-10' }],
+      },
+      { includeQuietCustomers: false },
+    );
+    expect(withoutQuiet.map((i) => i.type)).toEqual(['engage.booking_tomorrow']);
     for (const i of items) {
       expect(i.key).toMatch(KEY);
       expect(() => wakeBody({ ...head(i.type), data: i.data })).not.toThrow();

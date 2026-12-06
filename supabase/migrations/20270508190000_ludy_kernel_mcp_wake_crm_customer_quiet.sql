@@ -1,7 +1,7 @@
 -- SPDX-License-Identifier: AGPL-3.0-only
 -- Quiet past customer check-in wake rule for Dy (#6831; epic #3857, #3862; ADR-0051 decision 13):
 -- one line event type in the catalog of 20270119160000, in Engage's namespace under `ludy.engage.write`,
--- the scope of the conversation reply proposal (`ludy_propose_conversation_reply`).
+-- the scope of the conversation reply proposal (`ludy_conversation_reply`).
 -- Ids, channel enum and the day of last contact only: never a customer's name, email, deal title or message
 -- (the coworker reads the deal and thread back via MCP tools as tainted data and proposes a one-to-one reply
 -- that a person approves before it is sent).

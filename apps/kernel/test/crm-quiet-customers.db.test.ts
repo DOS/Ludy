@@ -1,11 +1,13 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Quiet past customer check-in rule (`crm.customer_quiet` / `engage.customer_quiet`, #6831; epic #3857; ADR-0051):
-// - deterministic rule: won deal, last contact > 60 days across all channels, active Email or Telegram thread, no opt-out;
+// - deterministic rule: won deal, last contact >= 60 days across all channels (59d excluded), active verified Email
+//   or active Telegram chat (`chat_state = 'on'`, non-business thread) with non-erased identity, no opt-out;
 // - one entry per canonical customer (never bulk, deduplicated across multiple won deals and merged duplicate parties);
-// - excludes Facebook/Zalo-only threads (chat windows < 60 days), recent contacts (< 60 days), open/lost deals, and opted-out customers
-//   (both `ludy_kernel.mail_suppression` and `ludy_email.subscription` unsubscribed);
+// - excludes PDPL-erased parties, `sender_unverified = true`, Telegram `chat_state = 'off'`, Telegram Business `b:*`
+//   threads, Facebook-only threads, recent contacts (< 60 days), open/lost deals, and opted-out customers
+//   (both `ludy_kernel.mail_suppression` across all email identities and `ludy_email.subscription` unsubscribed);
 // - wakes Dy once per 60-day quiet window per customer via `runWakeSweep` + `engageWakeFeed`, and never re-wakes on a second sweep;
-// - AI off: `crm.quiet_customers.list` lists quiet customers on the CRM screen;
+// - AI off: `crm.quiet_customers.list` lists quiet customers for owners/admins and refuses plain members (403);
 // - tenancy: org B never sees org A's quiet customers.
 import { randomBytes, randomUUID } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
@@ -17,6 +19,7 @@ import { createOrg, kernelCommands, kernelQueries, upsertIdentity } from '@ludy/
 import type { Deal, EngageWakeCrm, QuietCustomersList } from '@ludy/kernel-contract';
 import { CredentialVault, Runtime, parseVaultKey, type UserActor } from '@ludy/kernel-runtime';
 import { crmCommands, crmQueries } from '@ludy/mod-crm';
+import { emailQueries } from '@ludy/mod-email';
 import { makeWakeSecret } from '../src/mcp-wake-setup.ts';
 import { engageWakeFeed } from '../src/mcp-wake-engage.ts';
 import { runWakeSweep } from '../src/mcp-wake-sweep.ts';
@@ -49,27 +52,31 @@ suite('quiet past customer check-in rule (#6831)', () => {
 
   async function makeOrg(label: string) {
     const owner = (await upsertIdentity(createDb(pools[0] as pg.Pool), { issuer: 'test', subject: randomUUID(), email: `${label}-${randomUUID().slice(0, 8)}@quiet.test`, name: null })) as string;
+    const member = (await upsertIdentity(createDb(pools[0] as pg.Pool), { issuer: 'test', subject: randomUUID(), email: `m-${label}-${randomUUID().slice(0, 8)}@quiet.test`, name: null })) as string;
     const { orgId } = await createOrg(rt, asUser(owner), `Org ${label}`);
+    await rows("INSERT INTO ludy_kernel.tenant_member (org_id, user_id, role) VALUES ($1, $2, 'member')", [orgId, member]);
     await rt.execute('crm.pipeline.setup', {}, { actor: asUser(owner), orgId });
     const wonStage = (await rows<{ id: string }>("SELECT id FROM ludy_crm.pipeline_stage WHERE org_id = $1 AND kind = 'won' LIMIT 1", [orgId]))[0]!.id;
-    const lostStage = (await rows<{ id: string }>("SELECT id FROM ludy_crm.pipeline_stage WHERE org_id = $1 AND kind = 'lost' LIMIT 1", [orgId]))[0]!.id;
 
     const emailChan = randomUUID();
     const tgChan = randomUUID();
+    const tgOffChan = randomUUID();
     const fbChan = randomUUID();
     await rows(
-      `INSERT INTO ludy_kernel.channel_connection (org_id, id, provider, external_account_id, display_name, status, connected_by) VALUES
-        ($1, $2, 'email', 'inbox', 'Email', 'active', $5),
-        ($1, $3, 'telegram', 'tg-bot-1', 'Telegram', 'active', $5),
-        ($1, $4, 'facebook_page', 'fb-page-1', 'Facebook', 'active', $5)`,
-      [orgId, emailChan, tgChan, fbChan, owner],
+      `INSERT INTO ludy_kernel.channel_connection (org_id, id, provider, external_account_id, display_name, status, chat_state, connected_by) VALUES
+        ($1, $2, 'email', 'inbox', 'Email', 'active', 'on', $6),
+        ($1, $3, 'telegram', 'tg-bot-1', 'Telegram', 'active', 'on', $6),
+        ($1, $4, 'telegram', 'tg-bot-off', 'Telegram Off', 'active', 'off', $6),
+        ($1, $5, 'facebook_page', 'fb-page-1', 'Facebook', 'active', 'on', $6)`,
+      [orgId, emailChan, tgChan, tgOffChan, fbChan, owner],
     );
 
-    const createParty = async (name: string, email: string | null, duplicateOf: string | null = null) => {
+    const createParty = async (name: string, email: string | null, opts: { duplicateOf?: string | null; erased?: boolean } = {}) => {
       const id = (
         await rows<{ id: string }>(
-          `INSERT INTO ludy_kernel.party (org_id, name, kind, email, duplicate_of) VALUES ($1, $2, 'organization', $3, $4) RETURNING id`,
-          [orgId, name, email, duplicateOf],
+          `INSERT INTO ludy_kernel.party (org_id, name, kind, email, duplicate_of, erased_at)
+           VALUES ($1, $2, 'organization', $3, $4, $5) RETURNING id`,
+          [orgId, name, email, opts.duplicateOf ?? null, opts.erased ? new Date() : null],
         )
       )[0]!.id;
       return id;
@@ -83,23 +90,26 @@ suite('quiet past customer check-in rule (#6831)', () => {
 
     const createThread = async (
       partyId: string,
-      channel: 'email' | 'telegram' | 'facebook',
+      channel: 'email' | 'telegram' | 'telegram_off' | 'facebook',
       daysAgo: number,
       externalUserId: string,
+      opts: { senderUnverified?: boolean; externalThreadId?: string; omitIdentity?: boolean } = {},
     ) => {
       const convId = randomUUID();
-      const identityId = randomUUID();
-      const channelId = channel === 'email' ? emailChan : channel === 'telegram' ? tgChan : fbChan;
-      const provider = channel === 'email' ? 'email' : channel === 'telegram' ? 'telegram' : 'facebook';
+      const identityId = opts.omitIdentity ? null : randomUUID();
+      const channelId = channel === 'email' ? emailChan : channel === 'telegram' ? tgChan : channel === 'telegram_off' ? tgOffChan : fbChan;
+      const provider = channel === 'email' ? 'email' : channel === 'facebook' ? 'facebook' : 'telegram';
       const kind = channel === 'email' ? 'email' : 'direct';
+      if (identityId) {
+        await rows(
+          `INSERT INTO ludy_kernel.conversation_identity (org_id, id, provider, external_user_id, display_name, party_id) VALUES ($1, $2, $3, $4, 'Customer', $5)`,
+          [orgId, identityId, provider, externalUserId, partyId],
+        );
+      }
       await rows(
-        `INSERT INTO ludy_kernel.conversation_identity (org_id, id, provider, external_user_id, display_name, party_id) VALUES ($1, $2, $3, $4, 'Customer', $5)`,
-        [orgId, identityId, provider, externalUserId, partyId],
-      );
-      await rows(
-        `INSERT INTO ludy_kernel.conversation (org_id, id, channel_connection_id, kind, external_thread_id, identity_id, party_id, status, last_seq, last_inbound_at, last_message_at, opened_at)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, 'resolved', 1, now() - ($8::int * interval '1 day'), now() - ($8::int * interval '1 day'), now() - ($8::int * interval '1 day'))`,
-        [orgId, convId, channelId, kind, `th-${convId}`, identityId, partyId, daysAgo],
+        `INSERT INTO ludy_kernel.conversation (org_id, id, channel_connection_id, kind, external_thread_id, identity_id, party_id, sender_unverified, status, last_seq, last_inbound_at, last_message_at, opened_at)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, 'resolved', 1, now() - ($9::int * interval '1 day'), now() - ($9::int * interval '1 day'), now() - ($9::int * interval '1 day'))`,
+        [orgId, convId, channelId, kind, opts.externalThreadId ?? `th-${convId}`, identityId, partyId, opts.senderUnverified === true, daysAgo],
       );
       return convId;
     };
@@ -123,7 +133,7 @@ suite('quiet past customer check-in rule (#6831)', () => {
       mcp: { grantId, clientId: 'wake-up', clientName: 'Wake-up', scopes: SCOPES },
     });
 
-    return { orgId, owner, wonStage, lostStage, createParty, createWonDeal, createThread, grant, grantActor };
+    return { orgId, owner, member, wonStage, createParty, createWonDeal, createThread, grant, grantActor };
   }
 
   beforeAll(async () => {
@@ -146,7 +156,10 @@ suite('quiet past customer check-in rule (#6831)', () => {
     const workerPool = createPool({ connectionString: login('ludy_worker', 'test-worker-pw'), max: 4 });
     pools.push(appPool, workerPool);
     workerDb = createDb(workerPool);
-    const registered = { commands: [...kernelCommands, ...crmCommands], queries: [...kernelQueries({ inboundDomain: null }), ...crmQueries] };
+    const registered = {
+      commands: [...kernelCommands, ...crmCommands],
+      queries: [...kernelQueries({ inboundDomain: null }), ...crmQueries, ...emailQueries],
+    };
     rt = new Runtime(createDb(appPool), { manifests: TEST_MANIFESTS }).register(registered);
     worker = new Runtime(workerDb, { manifests: TEST_MANIFESTS, mcpEntry: 'worker' }).register(registered);
   }, 120_000);
@@ -160,49 +173,80 @@ suite('quiet past customer check-in rule (#6831)', () => {
     await root.end();
   }, 60_000);
 
-  it('matches won customers quiet >60d with email or Telegram threads, deduplicates per customer, respects opt-out and tenancy, and wakes once per window', async () => {
+  it('enforces all deterministic quiet-customer, opt-out, PDPL, channel, role, tenancy, and wake deduplication rules', async () => {
     const a = await makeOrg('A');
     const b = await makeOrg('B');
 
     // 1. Eligible email customer (2 won deals + merged duplicate -> must produce ONE row)
     const pEmail = await a.createParty('Cong ty Alpha', 'alpha@quiet.test');
-    const pEmailDup = await a.createParty('Alpha duplicate', 'alpha-dup@quiet.test', pEmail);
+    const pEmailDup = await a.createParty('Alpha duplicate', 'alpha-dup@quiet.test', { duplicateOf: pEmail });
     await a.createWonDeal(pEmail, 'Old won deal', 120);
     const latestAlphaDeal = await a.createWonDeal(pEmailDup, 'Newer won deal', 80);
     const alphaConv = await a.createThread(pEmail, 'email', 65, 'alpha@quiet.test');
 
-    // 2. Eligible Telegram customer (no email thread, active Telegram thread >60d)
+    // 2. Eligible Telegram customer (active chat_state = 'on', non-business thread, 61d quiet)
     const pTg = await a.createParty('Khach Telegram', null);
     const tgDeal = await a.createWonDeal(pTg, 'Telegram won deal', 90);
-    const tgConv = await a.createThread(pTg, 'telegram', 70, 'tg-user-123');
+    const tgConv = await a.createThread(pTg, 'telegram', 61, 'tg-user-123');
 
-    // 3. Excluded: Facebook-only thread (chat window < 60 days)
+    // 3. Excluded: 59 days boundary (not yet 60 days quiet)
+    const p59 = await a.createParty('Khach 59 ngay', 'day59@quiet.test');
+    await a.createWonDeal(p59, '59d won deal', 90);
+    await a.createThread(p59, 'email', 59, 'day59@quiet.test');
+
+    // 4. Excluded: PDPL-erased party
+    const pErased = await a.createParty('Da xoa theo yeu cau', null, { erased: true });
+    await a.createWonDeal(pErased, 'Erased won deal', 90);
+    await a.createThread(pErased, 'telegram', 70, 'tg-erased');
+
+    // 5. Excluded: sender_unverified = true email thread
+    const pUnverified = await a.createParty('Khach chua xac thuc', 'unverified@quiet.test');
+    await a.createWonDeal(pUnverified, 'Unverified won deal', 90);
+    await a.createThread(pUnverified, 'email', 70, 'unverified@quiet.test', { senderUnverified: true });
+
+    // 6. Excluded: thread with identity_id IS NULL (unrepliable NO_RECIPIENT)
+    const pNoIdentity = await a.createParty('Khach khong co identity', 'noid@quiet.test');
+    await a.createWonDeal(pNoIdentity, 'No identity won deal', 90);
+    await a.createThread(pNoIdentity, 'email', 70, 'noid@quiet.test', { omitIdentity: true });
+
+    // 7. Excluded: Telegram channel with chat_state = 'off'
+    const pTgOff = await a.createParty('Khach Telegram Off', null);
+    await a.createWonDeal(pTgOff, 'TG off won deal', 90);
+    await a.createThread(pTgOff, 'telegram_off', 70, 'tg-off-user');
+
+    // 8. Excluded: Telegram Business thread (`b:*`, 24h reply window < 60d)
+    const pTgBiz = await a.createParty('Khach Telegram Business', null);
+    await a.createWonDeal(pTgBiz, 'TG business won deal', 90);
+    await a.createThread(pTgBiz, 'telegram', 70, 'tg-biz-user', { externalThreadId: 'b:conn1:999' });
+
+    // 9. Excluded: Facebook-only thread (chat window < 60 days)
     const pFb = await a.createParty('Khach Facebook', 'fb@quiet.test');
     await a.createWonDeal(pFb, 'FB won deal', 90);
     await a.createThread(pFb, 'facebook', 75, 'fb-user-1');
 
-    // 4. Excluded: won >60d ago with email thread >60d, BUT had recent Facebook contact 10 days ago
+    // 10. Excluded: won >60d ago with email thread >60d, BUT had recent Facebook contact 10 days ago
     const pRecentOther = await a.createParty('Khach moi nhan FB', 'recent@quiet.test');
     await a.createWonDeal(pRecentOther, 'Recent contact deal', 95);
     await a.createThread(pRecentOther, 'email', 80, 'recent@quiet.test');
     await a.createThread(pRecentOther, 'facebook', 10, 'fb-recent');
 
-    // 5. Excluded: open deal only (not won)
+    // 11. Excluded: open deal only (not won)
     const pOpen = await a.createParty('Khach dang mo', 'open@quiet.test');
     await rt.execute<Deal>('crm.deal.create', { partyId: pOpen, title: 'Open deal', amount: '5000000', expectedClose: null }, { actor: asUser(a.owner), orgId: a.orgId });
     await a.createThread(pOpen, 'email', 80, 'open@quiet.test');
 
-    // 6. Excluded: opted out via mail_suppression (scope = 'marketing')
-    const pSuppressed = await a.createParty('Khach tu choi mail', 'optedout@quiet.test');
+    // 12. Excluded: opted out via mail_suppression on an email identity EVEN WHEN an active Telegram thread also exists
+    const pSuppressed = await a.createParty('Khach tu choi mail', null);
     await a.createWonDeal(pSuppressed, 'Suppressed won deal', 90);
-    await a.createThread(pSuppressed, 'email', 70, 'optedout@quiet.test');
+    await a.createThread(pSuppressed, 'email', 75, 'optedout@quiet.test');
+    await a.createThread(pSuppressed, 'telegram', 70, 'tg-optedout');
     await rows(
       `INSERT INTO ludy_kernel.mail_suppression (org_id, to_hash, scope, reason)
        VALUES ($1, ludy_kernel.mail_address_hash('optedout@quiet.test'), 'marketing', 'unsubscribe_all')`,
       [a.orgId],
     );
 
-    // 7. Excluded: opted out via ludy_email.subscription (status = 'unsubscribed')
+    // 13. Excluded: opted out via Email subscription (`unsubscribedEmailPartyIds` via @ludy/kernel when Email is installed)
     const pUnsub = await a.createParty('Khach huy dang ky', 'unsub@quiet.test');
     await a.createWonDeal(pUnsub, 'Unsub won deal', 90);
     await a.createThread(pUnsub, 'email', 70, 'unsub@quiet.test');
@@ -230,29 +274,33 @@ suite('quiet past customer check-in rule (#6831)', () => {
       [a.orgId, cpId, topicId, eventId],
     );
 
-    // 8. Org B quiet customer (must never appear in Org A)
+    // 14. Org B quiet customer (must never appear in Org A)
     const pB = await b.createParty('Khach Org B', 'orgb@quiet.test');
     await b.createWonDeal(pB, 'Org B won deal', 90);
     await b.createThread(pB, 'email', 70, 'orgb@quiet.test');
 
-    // Check AI-off CRM screen query (`crm.quiet_customers.list`)
+    // AI-off CRM screen query (`crm.quiet_customers.list`) for owner
     const uiListA = await rt.query<QuietCustomersList>('crm.quiet_customers.list', {}, { actor: asUser(a.owner), orgId: a.orgId });
     expect(uiListA.thresholdDays).toBe(60);
     expect(uiListA.items.map((x) => ({ partyId: x.partyId, dealId: x.dealId, conversationId: x.conversationId, channel: x.channel }))).toEqual([
-      { partyId: pEmail, dealId: latestAlphaDeal, conversationId: alphaConv, channel: 'email' },
       { partyId: pTg, dealId: tgDeal, conversationId: tgConv, channel: 'telegram' },
+      { partyId: pEmail, dealId: latestAlphaDeal, conversationId: alphaConv, channel: 'email' },
     ]);
+
+    // Plain member is refused (403) so restricted channel_access can never cause false-positive quiet customers
+    await expect(rt.query('crm.quiet_customers.list', {}, { actor: asUser(a.member), orgId: a.orgId })).rejects.toMatchObject({ status: 403 });
+
     // Tenancy: Org B only sees its own quiet customer
     const uiListB = await rt.query<QuietCustomersList>('crm.quiet_customers.list', {}, { actor: asUser(b.owner), orgId: b.orgId });
     expect(uiListB.items.map((x) => x.partyId)).toEqual([pB]);
 
-    // Check MCP wake facts (`crm.wake.facts`)
+    // MCP wake facts (`crm.wake.facts`)
     const grantId = await a.grant();
     const facts = await worker.query<EngageWakeCrm>('crm.wake.facts', {}, { actor: a.grantActor(grantId), orgId: a.orgId });
     expect(facts.quietCustomers).toHaveLength(2);
-    expect(facts.quietCustomers.map((q) => q.partyId)).toEqual([pEmail, pTg]);
+    expect(facts.quietCustomers.map((q) => q.partyId)).toEqual([pTg, pEmail]);
 
-    // Check wake sweep deduplication: wakes once per window per customer, second sweep adds zero new deliveries
+    // Wake sweep deduplication: wakes once per window per customer, second sweep adds zero new deliveries
     const feeds = [engageWakeFeed(worker)];
     await runWakeSweep({ runtime: worker, workerDb, send: async () => undefined, evaluate: async () => ({ items: [], complete: [] }), feeds });
     const firstDeliveries = await rows<{ type: string; body: { data: Record<string, string> } }>(

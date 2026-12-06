@@ -57,8 +57,8 @@ export function conversationItems(read: EngageWakeConversations): LineWakeItem[]
   return out;
 }
 
-// The CRM's rules (a sent quote with no answer, a booking tomorrow) as events.
-export function crmItems(read: EngageWakeCrm): LineWakeItem[] {
+// The CRM's rules (a sent quote with no answer, a booking tomorrow, a quiet past customer) as events.
+export function crmItems(read: EngageWakeCrm, opts: { includeQuietCustomers?: boolean } = {}): LineWakeItem[] {
   const out: LineWakeItem[] = [];
   for (const s of read.quoteSteps) {
     // The deal's amount in the deal's own currency (the quote's total is the quote's, and Ludy's deals are VND today): the field says so.
@@ -66,17 +66,19 @@ export function crmItems(read: EngageWakeCrm): LineWakeItem[] {
     if (dealAmount !== null) out.push(item('engage.quote_unanswered', s.stepId, s.sinceOn, { deal_id: s.dealId, next_step_id: s.stepId, since: s.sinceOn, deal_amount: dealAmount, currency: currencyWord(s.currency) }));
   }
   for (const b of read.bookingsTomorrow) out.push(item('engage.booking_tomorrow', b.bookingId, b.on, { booking_id: b.bookingId, on: b.on }));
-  for (const q of read.quietCustomers) {
-    // Keyed by (partyId, lastContactOn) so each quiet customer wakes Dy at most once per 60-day quiet window (#6831).
-    out.push(
-      item('engage.customer_quiet', q.partyId, q.lastContactOn, {
-        party_id: q.partyId,
-        deal_id: q.dealId,
-        conversation_id: q.conversationId,
-        channel: q.channel,
-        last_contact_on: q.lastContactOn,
-      }),
-    );
+  if (opts.includeQuietCustomers !== false) {
+    for (const q of read.quietCustomers) {
+      // Keyed by (partyId, lastContactOn) so each quiet customer wakes Dy at most once per 60-day quiet window (#6831).
+      out.push(
+        item('engage.customer_quiet', q.partyId, q.lastContactOn, {
+          party_id: q.partyId,
+          deal_id: q.dealId,
+          conversation_id: q.conversationId,
+          channel: q.channel,
+          last_contact_on: q.lastContactOn,
+        }),
+      );
+    }
   }
   return out;
 }
@@ -206,7 +208,7 @@ export function engageWakeFeed(runtime: Runtime): LineWakeFeed {
             p.bookingsTomorrow.length >= ENGAGE_WAKE_ROWS_MAX ||
             p.quietCustomers.length >= ENGAGE_WAKE_ROWS_MAX,
         );
-        if (crm) out.push(...crmItems(crm));
+        if (crm) out.push(...crmItems(crm, { includeQuietCustomers: inboxOn }));
       }
       // Email: the sent campaigns of the week and the guard's state, from the read the Email tools use (an owner's or an admin's company grant; with the Email module off the read is not there and nothing is sent).
       if (engage && !plan.appsOff.includes('email')) {

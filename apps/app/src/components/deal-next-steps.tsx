@@ -70,7 +70,7 @@ function Row({ step, canEdit, picked, busy, onPick, onDone, onSnooze }: { step: 
   );
 }
 
-export function DealNextSteps({ canEdit, slug }: { canEdit: boolean; slug: string }) {
+export function DealNextSteps({ canEdit, canManage, slug }: { canEdit: boolean; canManage: boolean; slug: string }) {
   const t = useTranslations('deals.nextSteps');
   const [scope, setScope] = useState<Scope>('mine');
   const [picked, setPicked] = useState<ReadonlySet<string>>(new Set());
@@ -216,7 +216,7 @@ export function DealNextSteps({ canEdit, slug }: { canEdit: boolean; slug: strin
           )}
         </>
       )}
-      <QuietCustomersSection slug={slug} />
+      {canManage && <QuietCustomersSection slug={slug} />}
     </section>
   );
 }

@@ -18,7 +18,7 @@ import { sql } from 'kysely';
 import { z } from 'zod';
 import type { MemberRole } from '@ludy/db';
 import { ROADMAP_SHIPPED_MAIL_SOURCE, ROADMAP_SHIPPED_MAIL_TEMPLATE, isMailAddress, zId } from '@ludy/kernel-contract';
-import { DomainError, defineCommand, defineQuery, type CommandContext } from '@ludy/kernel-runtime';
+import { DomainError, defineCommand, defineQuery, type CommandContext, type QueryContext } from '@ludy/kernel-runtime';
 
 const ADMINS: readonly MemberRole[] = ['owner', 'admin'];
 const ALL: readonly MemberRole[] = ['owner', 'admin', 'member', 'viewer'];
@@ -99,6 +99,33 @@ export async function isSuppressed(ctx: Pick<CommandContext, 'trx' | 'orgId'>, h
     .executeTakeFirst();
   if (row) return true;
   return stream === 'marketing' && softBouncePaused(ctx, hash, now);
+}
+
+// Returns the subset of canonical party IDs that have at least one unsubscribed Email subscription
+// (checked only when the Email module is installed, under the caller's tenant RLS; #6831).
+export async function unsubscribedEmailPartyIds(
+  ctx: Pick<QueryContext, 'trx' | 'orgId' | 'installed'>,
+  partyIds: readonly string[],
+): Promise<Set<string>> {
+  if (!ctx.installed('email') || partyIds.length === 0) return new Set();
+  const unique = [...new Set(partyIds)];
+  const { rows } = await sql<{ canonical_party_id: string }>`
+    SELECT DISTINCT u.canonical_party_id
+    FROM pg_catalog.unnest(${unique}::uuid[]) AS u(canonical_party_id)
+    JOIN ludy_kernel.party p
+      ON p.org_id = ${ctx.orgId}::uuid
+     AND p.erased_at IS NULL
+     AND (COALESCE(p.duplicate_of, p.id) = u.canonical_party_id OR p.company_id = u.canonical_party_id)
+    JOIN ludy_kernel.contact_point cp
+      ON cp.org_id = p.org_id
+     AND cp.party_id = p.id
+     AND cp.kind = 'email'
+     AND cp.erased_at IS NULL
+    JOIN ludy_email.subscription sub
+      ON sub.org_id = cp.org_id
+     AND sub.contact_point_id = cp.id
+     AND sub.status = 'unsubscribed'`.execute(ctx.trx);
+  return new Set(rows.map((r) => r.canonical_party_id));
 }
 
 export interface MailToSend {
