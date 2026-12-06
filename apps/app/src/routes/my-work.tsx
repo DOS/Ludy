@@ -47,6 +47,7 @@ import { Dialog, DialogClose, DialogContent, DialogDescription, DialogFooter, Di
 import { Input } from '@ludy/ui/components/input';
 import { Label } from '@ludy/ui/components/label';
 import { NativeSelect, NativeSelectOption } from '@ludy/ui/components/native-select';
+import { Popover, PopoverContent, PopoverTrigger } from '@ludy/ui/components/popover';
 import { ProjectIcon } from '@ludy/ui/components/project-icon';
 import { RepeatIcon } from '@ludy/ui/components/repeat-icon';
 import { Tabs, TabsList, TabsTrigger } from '@ludy/ui/components/tabs';
@@ -674,7 +675,7 @@ function TaskRow({ task, slug, chart, projectsActive }: { task: MyWorkTask; slug
 }
 
 const MY_WORK_TABLE_GRID =
-  'grid grid-cols-[minmax(0,1fr)_auto] items-center sm:grid-cols-[minmax(0,1fr)_7.5rem_6.5rem] md:grid-cols-[minmax(0,1fr)_7.5rem_6.5rem_10rem]';
+  'grid grid-cols-[minmax(0,1fr)_auto] items-center sm:grid-cols-[minmax(0,1fr)_9.5rem_8.5rem] md:grid-cols-[minmax(0,1fr)_9rem_8rem_10.5rem]';
 
 function TaskTableRow({ task, slug, chart, projectsActive }: { task: MyWorkTask; slug: string; chart: Chart | undefined; projectsActive: boolean }) {
   const t = useTranslations('myWork');
@@ -2308,7 +2309,7 @@ export function MyWorkPage() {
         )}
       >
         <div role="cell" className="min-w-0 px-3 py-1.5">
-          <div className="flex min-w-0 items-center gap-2">
+          <div className={cn('flex min-w-0 flex-wrap items-center gap-2 md:flex-nowrap', !todo.overdue && 'md:overflow-hidden')}>
             {(needsWork || view === 'done') && (todo.status === 'open' || todo.status === 'done') ? (
               <TodoPriorityCheckbox
                 priority={todo.priority}
@@ -2330,7 +2331,7 @@ export function MyWorkPage() {
               type="button"
               data-testid="todo-title"
               className={cn(
-                'min-h-6 min-w-0 flex-1 truncate text-left text-sm text-foreground hover:underline focus-visible:underline focus-visible:outline-none',
+                'min-h-6 min-w-32 flex-1 truncate text-left text-sm text-foreground hover:underline focus-visible:underline focus-visible:outline-none md:min-w-0',
                 todo.status === 'done' && 'text-subtle-foreground line-through',
               )}
               onClick={() => {
@@ -2464,50 +2465,58 @@ export function MyWorkPage() {
             )}
           </div>
         </div>
-        <div role="cell" className="relative px-3 py-1.5 whitespace-nowrap">
+        <div role="cell" className="px-2 py-1.5 whitespace-nowrap">
           <div className="flex items-center gap-1">
             {todo.dueOn ? <DueChip todo={todo} /> : <span className="text-xs text-subtle-foreground">{t('table.noDate')}</span>}
             {writer && todo.status === 'open' && (
-              <Button
-                type="button"
-                variant="ghost"
-                size="icon-xs"
-                aria-label={t('dueOnFor', { title: todo.title })}
-                data-testid="todo-inline-due-trigger"
-                onClick={() => {
-                  setInlineDeadlineId(null);
-                  setInlineDueId(todo.id);
+              <Popover
+                open={isEditingDue}
+                onOpenChange={(open) => {
+                  if (open) setInlineDeadlineId(null);
+                  setInlineDueId(open ? todo.id : null);
                 }}
-                className="text-muted-foreground opacity-70 hover:opacity-100 max-md:min-h-11 max-md:min-w-11"
               >
-                <ProjectIcon name="calendar" className="size-3.5" />
-              </Button>
+                <PopoverTrigger
+                  render={
+                    <Button
+                      type="button"
+                      variant="ghost"
+                      size="icon-xs"
+                      aria-label={t('dueOnFor', { title: todo.title })}
+                      data-testid="todo-inline-due-trigger"
+                      className="text-muted-foreground opacity-70 hover:opacity-100 max-md:min-h-11 max-md:min-w-11"
+                    />
+                  }
+                >
+                  <ProjectIcon name="calendar" className="size-3.5" />
+                </PopoverTrigger>
+                <PopoverContent className="w-auto p-2" align="end">
+                  <div className="flex items-center gap-1">
+                    <DateInput
+                      value={todo.dueOn ?? ''}
+                      onChange={(next) => {
+                        quickUpdate.mutate({ todoId: todo.id, dueOn: next || null });
+                      }}
+                      aria-label={t('dueOnFor', { title: todo.title })}
+                      className="w-36"
+                    />
+                    <Button
+                      type="button"
+                      variant="ghost"
+                      size="icon-xs"
+                      aria-label={common('close')}
+                      onClick={() => setInlineDueId(null)}
+                      className="max-md:min-h-11 max-md:min-w-11"
+                    >
+                      <ProjectIcon name="remove" className="size-3" />
+                    </Button>
+                  </div>
+                </PopoverContent>
+              </Popover>
             )}
           </div>
-          {isEditingDue && writer && todo.status === 'open' && (
-            <div className="absolute top-1/2 right-2 z-20 flex -translate-y-1/2 items-center gap-1 rounded-md border border-border bg-popover p-1 shadow-md">
-              <DateInput
-                value={todo.dueOn ?? ''}
-                onChange={(next) => {
-                  quickUpdate.mutate({ todoId: todo.id, dueOn: next || null });
-                }}
-                aria-label={t('dueOnFor', { title: todo.title })}
-                className="w-32"
-              />
-              <Button
-                type="button"
-                variant="ghost"
-                size="icon-xs"
-                aria-label={common('close')}
-                onClick={() => setInlineDueId(null)}
-                className="max-md:min-h-11 max-md:min-w-11"
-              >
-                <ProjectIcon name="remove" className="size-3" />
-              </Button>
-            </div>
-          )}
         </div>
-        <div role="cell" className="relative hidden px-3 py-1.5 whitespace-nowrap sm:block">
+        <div role="cell" className="hidden px-2 py-1.5 whitespace-nowrap sm:block">
           <div className="flex items-center gap-1">
             {todo.deadlineDate ? (
               <DeadlineChip deadlineDate={todo.deadlineDate} today={today} />
@@ -2515,58 +2524,66 @@ export function MyWorkPage() {
               <span className="text-xs text-subtle-foreground">{t('table.noDate')}</span>
             )}
             {writer && todo.status === 'open' && (
-              <Button
-                type="button"
-                variant="ghost"
-                size="icon-xs"
-                aria-label={t('deadlineFor', { title: todo.title })}
-                data-testid="todo-inline-deadline-trigger"
-                onClick={() => {
-                  setInlineDueId(null);
-                  setInlineDeadlineId(todo.id);
+              <Popover
+                open={isEditingDeadline}
+                onOpenChange={(open) => {
+                  if (open) setInlineDueId(null);
+                  setInlineDeadlineId(open ? todo.id : null);
                 }}
-                className="text-muted-foreground opacity-70 hover:opacity-100 max-md:min-h-11 max-md:min-w-11"
               >
-                <ProjectIcon name="flag" className="size-3.5" />
-              </Button>
+                <PopoverTrigger
+                  render={
+                    <Button
+                      type="button"
+                      variant="ghost"
+                      size="icon-xs"
+                      aria-label={t('deadlineFor', { title: todo.title })}
+                      data-testid="todo-inline-deadline-trigger"
+                      className="text-muted-foreground opacity-70 hover:opacity-100 max-md:min-h-11 max-md:min-w-11"
+                    />
+                  }
+                >
+                  <ProjectIcon name="flag" className="size-3.5" />
+                </PopoverTrigger>
+                <PopoverContent className="w-auto p-2" align="end">
+                  <div className="flex items-center gap-1">
+                    <DateInput
+                      value={todo.deadlineDate ?? ''}
+                      onChange={(next) => {
+                        quickUpdate.mutate({ todoId: todo.id, deadlineDate: next || null });
+                      }}
+                      aria-label={t('deadlineFor', { title: todo.title })}
+                      className="w-36"
+                    />
+                    {todo.deadlineDate && (
+                      <Button
+                        type="button"
+                        variant="ghost"
+                        size="icon-xs"
+                        aria-label={t('deadlineClear')}
+                        onClick={() => quickUpdate.mutate({ todoId: todo.id, deadlineDate: null })}
+                        className="max-md:min-h-11 max-md:min-w-11"
+                      >
+                        <ProjectIcon name="trash" className="size-3" />
+                      </Button>
+                    )}
+                    <Button
+                      type="button"
+                      variant="ghost"
+                      size="icon-xs"
+                      aria-label={common('close')}
+                      onClick={() => setInlineDeadlineId(null)}
+                      className="max-md:min-h-11 max-md:min-w-11"
+                    >
+                      <ProjectIcon name="remove" className="size-3" />
+                    </Button>
+                  </div>
+                </PopoverContent>
+              </Popover>
             )}
           </div>
-          {isEditingDeadline && writer && todo.status === 'open' && (
-            <div className="absolute top-1/2 right-2 z-20 flex -translate-y-1/2 items-center gap-1 rounded-md border border-border bg-popover p-1 shadow-md">
-              <DateInput
-                value={todo.deadlineDate ?? ''}
-                onChange={(next) => {
-                  quickUpdate.mutate({ todoId: todo.id, deadlineDate: next || null });
-                }}
-                aria-label={t('deadlineFor', { title: todo.title })}
-                className="w-32"
-              />
-              {todo.deadlineDate && (
-                <Button
-                  type="button"
-                  variant="ghost"
-                  size="icon-xs"
-                  aria-label={t('deadlineClear')}
-                  onClick={() => quickUpdate.mutate({ todoId: todo.id, deadlineDate: null })}
-                  className="max-md:min-h-11 max-md:min-w-11"
-                >
-                  <ProjectIcon name="trash" className="size-3" />
-                </Button>
-              )}
-              <Button
-                type="button"
-                variant="ghost"
-                size="icon-xs"
-                aria-label={common('close')}
-                onClick={() => setInlineDeadlineId(null)}
-                className="max-md:min-h-11 max-md:min-w-11"
-              >
-                <ProjectIcon name="remove" className="size-3" />
-              </Button>
-            </div>
-          )}
         </div>
-        <div role="cell" className="hidden px-3 py-1.5 whitespace-nowrap md:block">
+        <div role="cell" className="hidden px-2 py-1.5 whitespace-nowrap md:block">
           {view === 'upcoming' && todo.status === 'open' ? (
             <div className="flex items-center gap-1" data-testid="todo-upcoming-move">
               {todo.dueOn && (
