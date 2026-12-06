@@ -25674,6 +25674,7 @@ export const en = {
       },
       autoboost: {
         disable: 'Switch the automated Boost off for an ad account',
+        due: 'List the automated Boost rules that are due to run',
         enable: 'Turn on the automated Boost within a monthly spending cap (an approved request)',
         prepare_enable: 'Prepare the request to turn on the automated Boost',
         run_one: 'Boost one qualifying post within the monthly cap',
@@ -28916,6 +28917,9 @@ export const en = {
       auto_reply: {
         begin: 'Start an auto reply',
         record: 'Record an auto reply',
+      },
+      autoboost: {
+        candidates: "List a Page's posts that did much better than usual, for the automated Boost",
       },
       banned_word: {
         add: 'Add a banned word',
