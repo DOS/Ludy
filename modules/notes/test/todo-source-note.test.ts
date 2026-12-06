@@ -44,6 +44,8 @@ const baseSummaryRow = (id: string, sourceNoteId: string | null = null) => ({
   remind_at: null,
   sort_key: 'V',
   source_note_id: sourceNoteId,
+  source_meeting_id: null,
+  source_action_item_id: null,
   task_id: null,
   recurrence: null,
   series_id: null,

@@ -321,10 +321,29 @@ suite('Notes N10: link notes to meetings and summary-to-note product flows (#167
       .setExpirationTime('15m')
       .sign(new TextEncoder().encode(SIGNING_PHRASE));
 
-    const okRes = await httpApp.request('/api/rpc/notes/fromMeetingSummary', {
+    // Idempotent re-save on the same meeting returns the existing edited note rather than duplicating it (#6750).
+    const repeatRes = await httpApp.request('/api/rpc/notes/fromMeetingSummary', {
       method: 'POST',
       headers: { authorization: `Bearer ${jwt}`, 'content-type': 'application/json', 'x-ludy-org': orgSlug },
       body: JSON.stringify({ json: { meetingId } }),
+    });
+    expect(repeatRes.status).toBe(200);
+    const repeatPayload = (await repeatRes.json()) as { json: NoteWritten };
+    expect(repeatPayload.json.noteId).toBe(noteId);
+
+    // HTTP RPC conversion on a fresh meeting creates a new tainted private note (#6108).
+    const freshMeetingId = await seedMeeting('recorder', ['attendee'], { title: 'Họp HTTP RPC mới' });
+    await exec('recorder', 'meetings.summary.save', {
+      meetingId: freshMeetingId,
+      summary: 'Nội dung gốc từ cuộc họp',
+      decisions: [],
+    });
+    await exec('recorder', 'meetings.result.publish', { meetingId: freshMeetingId, confirmed: true });
+
+    const okRes = await httpApp.request('/api/rpc/notes/fromMeetingSummary', {
+      method: 'POST',
+      headers: { authorization: `Bearer ${jwt}`, 'content-type': 'application/json', 'x-ludy-org': orgSlug },
+      body: JSON.stringify({ json: { meetingId: freshMeetingId } }),
     });
     expect(okRes.status).toBe(200);
     const okPayload = (await okRes.json()) as { json: NoteWritten };

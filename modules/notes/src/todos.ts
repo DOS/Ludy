@@ -31,8 +31,11 @@ import {
   todoLocalTime,
   todoStanding,
   zMyWorkInput,
+  zNoteMeetingHandoffState,
+  zNoteMeetingHandoffStateInput,
   zTodoComplete,
   zTodoCreate,
+  zTodoFromMeetingActionItemCommand,
   zTodoQuickCapture,
   zTodoHandOver,
   zTodoLinkAdd,
@@ -49,13 +52,16 @@ import {
   zTodoUntimeblock,
   zTodoUpdate,
   zonedDate,
+  type MeetingDetail,
   type MyWork,
   type MyWorkTask,
+  type NoteMeetingHandoffState,
   type ProjectTaskProjectEntry,
   type TaskChecklistStep,
   type Todo,
   type TodoCompleteResult,
   type TodoCount,
+  type TodoFromMeetingActionItemsResult,
   type TodoHandedOver,
   type TodoListColor,
   type TodoListSection,
@@ -107,6 +113,8 @@ export const TODO_SUMMARY_COLUMNS = [
   'remind_at',
   'sort_key',
   'source_note_id',
+  'source_meeting_id',
+  'source_action_item_id',
   'task_id',
   'recurrence',
   'series_id',
@@ -136,6 +144,8 @@ interface SummaryRow {
   remind_at: Date | string | null;
   sort_key: string;
   source_note_id: string | null;
+  source_meeting_id: string | null;
+  source_action_item_id: string | null;
   task_id: string | null;
   recurrence: unknown;
   series_id: string | null;
@@ -199,6 +209,8 @@ export function todoSummaryRow(r: SummaryRow, now: Date, sourceNotes?: ReadonlyM
     steps: { done: list.filter((s) => s.done).length, total: list.length },
     sourceNoteId: r.source_note_id,
     sourceNote: r.source_note_id === null ? null : (sourceNotes?.get(r.source_note_id) ?? { id: r.source_note_id, title: null, available: false }),
+    sourceMeetingId: r.source_meeting_id ?? null,
+    sourceActionItemId: r.source_action_item_id ?? null,
     taskId: r.task_id,
     recurrence: parseTodoRecurrence(r.recurrence),
     seriesId: r.series_id,
@@ -1266,6 +1278,7 @@ export const todoComplete = defineCommand({
               reminded_at: passedAt(shifted.remindAt, ctx.now),
               sort_key: sortKey,
               source_note_id: readableSourceNoteId,
+              source_meeting_id: before.source_meeting_id ?? null,
               recurrence: JSON.stringify(spawnedRule),
               series_id: seriesId,
               tainted: before.tainted,
@@ -1700,28 +1713,67 @@ function trashCommand(name: string, toTrash: boolean) {
       const userId = userOf(ctx.actor);
       const meta = await ctx.trx
         .selectFrom('ludy_notes.todo')
-        .select(['id', 'series_id', 'recurrence'])
+        .select(['id', 'owner_user_id', 'series_id', 'recurrence', 'source_action_item_id', 'deleted_at'])
         .where('org_id', '=', ctx.orgId)
         .where('id', '=', input.todoId)
         .executeTakeFirst();
       if (meta && (meta.series_id !== null || meta.recurrence !== null)) {
         await lockTodoSeries(ctx, meta.series_id ?? meta.id);
       }
+      if (!toTrash && meta && meta.deleted_at !== null && meta.source_action_item_id !== null) {
+        await lockTodoSortOrder(ctx, meta.owner_user_id);
+      }
       const before = await load(ctx, input.todoId, true);
       if ((before.deleted_at !== null) === toTrash) return written(before);
       if (toTrash && before.calendar_event_id !== null) {
         await cancelTodoCalendarEvent(ctx, userId, before.calendar_event_id);
       }
-      await ctx.trx
-        .updateTable('ludy_notes.todo')
-        .set({
-          deleted_at: toTrash ? ctx.now : null,
-          ...(toTrash ? { calendar_event_id: null, duration_minutes: null } : { reminded_at: reminderPassed(ctx.now) }),
-          updated_at: ctx.now,
-        })
-        .where('org_id', '=', ctx.orgId)
-        .where('id', '=', input.todoId)
-        .execute();
+      const ownerUserId = meta?.owner_user_id;
+      const sourceActionItemId = before.source_action_item_id;
+      if (!toTrash && sourceActionItemId !== null && ownerUserId) {
+        const activeReplacement = await ctx.trx
+          .selectFrom('ludy_notes.todo')
+          .select('id')
+          .where('org_id', '=', ctx.orgId)
+          .where('owner_user_id', '=', ownerUserId)
+          .where('source_action_item_id', '=', sourceActionItemId)
+          .where('deleted_at', 'is', null)
+          .where('id', '<>', input.todoId)
+          .executeTakeFirst();
+        if (activeReplacement) {
+          throw new DomainError(
+            'ACTION_ITEM_TODO_ALREADY_EXISTS',
+            409,
+            'Bạn đã có việc cá nhân đang hoạt động cho mục cuộc họp này; hãy xóa việc đó trước khi khôi phục',
+          );
+        }
+      }
+      await sql`SAVEPOINT todo_restore_uq`.execute(ctx.trx);
+      try {
+        await ctx.trx
+          .updateTable('ludy_notes.todo')
+          .set({
+            deleted_at: toTrash ? ctx.now : null,
+            ...(toTrash ? { calendar_event_id: null, duration_minutes: null } : { reminded_at: reminderPassed(ctx.now) }),
+            updated_at: ctx.now,
+          })
+          .where('org_id', '=', ctx.orgId)
+          .where('id', '=', input.todoId)
+          .execute();
+        await sql`RELEASE SAVEPOINT todo_restore_uq`.execute(ctx.trx);
+      } catch (error: unknown) {
+        await sql`ROLLBACK TO SAVEPOINT todo_restore_uq`.execute(ctx.trx);
+        await sql`RELEASE SAVEPOINT todo_restore_uq`.execute(ctx.trx);
+        const pgErr = error as { code?: string; constraint?: string } | null | undefined;
+        if (pgErr?.code === '23505' && pgErr.constraint === 'todo_source_action_item_uq') {
+          throw new DomainError(
+            'ACTION_ITEM_TODO_ALREADY_EXISTS',
+            409,
+            'Bạn đã có việc cá nhân đang hoạt động cho mục cuộc họp này; hãy xóa việc đó trước khi khôi phục',
+          );
+        }
+        throw error;
+      }
       ctx.audit({ todoId: input.todoId, changed: ['deletedAt'] });
       return written(before);
     },
@@ -1804,6 +1856,193 @@ export const todoHandOver = defineCommand({
     });
     await ctx.emit('notes.todo.handed_over', { todoId: row.id, taskId });
     return { ...written(row), taskId };
+  },
+});
+
+// Creates owner-only personal to-dos from reviewed or published meeting action items (#6750, ADR-0067),
+// idempotent per (org_id, owner_user_id, source_action_item_id). Audit records counts/ids only, never text or meetingId.
+export const todoFromMeetingActionItem = defineCommand({
+  name: 'notes.todo.from_meeting_action_item',
+  input: zTodoFromMeetingActionItemCommand,
+  risk: 'R1',
+  sideEffect: 'internal',
+  access: WRITERS,
+  handler: async (ctx, input): Promise<TodoFromMeetingActionItemsResult> => {
+    const userId = userOf(ctx.actor);
+    let meetingRes;
+    try {
+      meetingRes = await ctx.query<MeetingDetail>('meetings.meeting.get', { meetingId: input.meetingId });
+    } catch (error: unknown) {
+      if (error instanceof DomainError && error.code === 'MODULE_OFF') {
+        throw new DomainError('NOTES_MEETING_UNAVAILABLE', 400, 'Tính năng Biên bản cuộc họp đang tắt');
+      }
+      throw error;
+    }
+    if (meetingRes.status !== 'ok') {
+      throw new DomainError('NOTES_MEETING_UNAVAILABLE', 400, 'Tính năng Biên bản cuộc họp đang tắt');
+    }
+
+    const deduped: Array<z.infer<typeof zTodoFromMeetingActionItemCommand>['items'][number]> = [];
+    const seen = new Set<string>();
+    for (const entry of input.items) {
+      const key = entry.actionItemId.toLowerCase();
+      if (seen.has(key)) continue;
+      seen.add(key);
+      deduped.push({ ...entry, actionItemId: key });
+    }
+
+    await lockNotesEraseShared(ctx);
+    await lockTodoSortOrder(ctx, userId);
+
+    const actionItemIds = deduped.map((d) => d.actionItemId);
+    const existingRows = await ctx.trx
+      .selectFrom('ludy_notes.todo')
+      .select(['id', 'revision', 'source_meeting_id', 'source_action_item_id'])
+      .where('org_id', '=', ctx.orgId)
+      .where('owner_user_id', '=', userId)
+      .where('source_action_item_id', 'in', actionItemIds)
+      .where('deleted_at', 'is', null)
+      .execute();
+    const existingByItem = new Map<string, { todoId: string; revision: number }>();
+    for (const r of existingRows) {
+      if (r.source_action_item_id === null) continue;
+      if (r.source_meeting_id?.toLowerCase() !== input.meetingId.toLowerCase()) {
+        throw new DomainError('ACTION_ITEM_NOT_FOUND', 404, 'Không tìm thấy việc cần làm trong cuộc họp này');
+      }
+      existingByItem.set(r.source_action_item_id.toLowerCase(), { todoId: r.id, revision: r.revision });
+    }
+
+    const toCreate = deduped.filter((d) => !existingByItem.has(d.actionItemId));
+    const canonicalMeetingIdByItem = new Map<string, string>();
+    for (const entry of toCreate) {
+      let src;
+      try {
+        src = await ctx.query<{ meetingId: string }>('meetings.action_item.source', { itemId: entry.actionItemId });
+      } catch (error: unknown) {
+        if (error instanceof DomainError && error.code === 'MODULE_OFF') {
+          throw new DomainError('NOTES_MEETING_UNAVAILABLE', 400, 'Tính năng Biên bản cuộc họp đang tắt');
+        }
+        if (error instanceof DomainError && error.code === 'MEETING_NOT_FOUND') {
+          throw new DomainError('ACTION_ITEM_NOT_FOUND', 404, 'Không tìm thấy việc cần làm trong cuộc họp này');
+        }
+        throw error;
+      }
+      if (src.status !== 'ok') {
+        throw new DomainError('NOTES_MEETING_UNAVAILABLE', 400, 'Tính năng Biên bản cuộc họp đang tắt');
+      }
+      if (src.value.meetingId.toLowerCase() !== input.meetingId.toLowerCase()) {
+        throw new DomainError('ACTION_ITEM_NOT_FOUND', 404, 'Không tìm thấy việc cần làm trong cuộc họp này');
+      }
+      canonicalMeetingIdByItem.set(entry.actionItemId, src.value.meetingId);
+    }
+    const sortKeys = await placeFrontBatch(ctx, toCreate.length);
+    const createdByItem = new Map<string, { todoId: string; revision: number }>();
+
+    for (let i = 0; i < toCreate.length; i += 1) {
+      const entry = toCreate[i]!;
+      const canonicalMeetingId = canonicalMeetingIdByItem.get(entry.actionItemId)!;
+      const when = due({ dueOn: entry.dueOn, dueTime: null, timeZone: input.timeZone });
+      const remind = remindAt('auto', when, ctx.now);
+      const row = await ctx.trx
+        .insertInto('ludy_notes.todo')
+        .values({
+          org_id: ctx.orgId,
+          owner_user_id: userId,
+          title: entry.title,
+          details: null,
+          checklist: checklistOf([]),
+          priority: 4,
+          tags: [],
+          list_id: null,
+          section_id: null,
+          ...when,
+          remind_at: remind.at,
+          reminded_at: remind.passed ? ctx.now : null,
+          sort_key: sortKeys[i]!,
+          source_note_id: null,
+          source_meeting_id: canonicalMeetingId,
+          source_action_item_id: entry.actionItemId,
+          recurrence: null,
+          tainted: entry.tainted,
+          created_at: ctx.now,
+          updated_at: ctx.now,
+        })
+        .returning(['id', 'revision'])
+        .executeTakeFirstOrThrow();
+
+      await ctx.trx
+        .insertInto('ludy_notes.link')
+        .values({
+          org_id: ctx.orgId,
+          note_id: null,
+          todo_id: row.id,
+          target_type: 'meetings.meeting',
+          target_id: canonicalMeetingId,
+          party_id: null,
+          file_id: null,
+          task_id: null,
+          created_by: userId,
+          created_at: ctx.now,
+        })
+        .execute();
+
+      createdByItem.set(entry.actionItemId, { todoId: row.id, revision: row.revision });
+    }
+
+    const todos = deduped.map((entry) => {
+      const found = existingByItem.get(entry.actionItemId);
+      if (found) {
+        return { actionItemId: entry.actionItemId, todoId: found.todoId, revision: found.revision, created: false };
+      }
+      const created = createdByItem.get(entry.actionItemId)!;
+      return { actionItemId: entry.actionItemId, todoId: created.todoId, revision: created.revision, created: true };
+    });
+
+    // ADR-0037 section 3: a private to-do's audit row never carries text or names which record it links to.
+    ctx.audit({
+      createdCount: toCreate.length,
+      existingCount: deduped.length - toCreate.length,
+      todoIds: todos.map((t) => t.todoId),
+      target: 'private' as const,
+    });
+    return { todos };
+  },
+});
+
+// Returns the caller's own saved meeting summary note id and personal to-do ids for a meeting (#6750).
+// Non-sensitive: returns UUIDs only, scoped strictly to the caller's own notes/to-dos under RLS.
+export const meetingHandoffState = defineQuery({
+  name: 'notes.meeting_handoff.state',
+  input: zNoteMeetingHandoffStateInput,
+  access: READERS,
+  handler: async (ctx, input): Promise<NoteMeetingHandoffState> => {
+    const userId = userOf(ctx.actor);
+    const [noteRow, todoRows] = await Promise.all([
+      ctx.trx
+        .selectFrom('ludy_notes.note')
+        .select('id')
+        .where('org_id', '=', ctx.orgId)
+        .where('author_user_id', '=', userId)
+        .where('source_meeting_id', '=', input.meetingId)
+        .where('source_kind', '=', 'summary')
+        .where('deleted_at', 'is', null)
+        .executeTakeFirst(),
+      ctx.trx
+        .selectFrom('ludy_notes.todo')
+        .select(['id', 'source_action_item_id'])
+        .where('org_id', '=', ctx.orgId)
+        .where('owner_user_id', '=', userId)
+        .where('source_meeting_id', '=', input.meetingId)
+        .where('source_action_item_id', 'is not', null)
+        .where('deleted_at', 'is', null)
+        .execute(),
+    ]);
+    return zNoteMeetingHandoffState.parse({
+      summaryNoteId: noteRow?.id ?? null,
+      actionItemTodos: todoRows
+        .filter((r): r is { id: string; source_action_item_id: string } => r.source_action_item_id !== null)
+        .map((r) => ({ actionItemId: r.source_action_item_id, todoId: r.id })),
+    });
   },
 });
 
@@ -2409,6 +2648,7 @@ export const todoUntimeblock = defineCommand({
 export const todoCommands = [
   todoCreate,
   todoQuickCapture,
+  todoFromMeetingActionItem,
   todoUpdate,
   todoComplete,
   todoReopen,
@@ -2423,6 +2663,7 @@ export const todoCommands = [
   todoLinkRemove,
 ];
 export const todoQueries = [todoList, todoGet, todoCounts];
+export const meetingHandoffQueries = [meetingHandoffState];
 export const todoListCommands = [todoListCreate, todoListUpdate, todoListDelete];
 export const todoListQueries = [todoListList];
 // My work reads to-dos and the kernel's tasks, so it is the module's, not the to-do list's.

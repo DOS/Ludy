@@ -14,6 +14,7 @@ import {
   JOURNAL_VOUCHER_KIND,
   journalVoucherCode,
   zJournalVoucherProposal,
+  zCarryResultProposalRequest,
   zCitProposalRequest,
   zCitTrueUpRequest,
   zJournalVoucherRequest,
@@ -28,6 +29,7 @@ import { refuseChangedBooks, refuseChangedBooksFirst, stampBooks } from './books
 import { assertUsableAccounts } from './accounts.ts';
 import { lockBooks } from './books.ts';
 import { checkCitPriorVoucher, checkCitVoucher, citTrueUpVoucherRequest, citVoucherRequest, refuseSecondCitEntry } from './cit-proposal.ts';
+import { carryResultVoucherRequest, checkCarryResultVoucher, lockCarryResultTaxProfile, refuseSecondCarryResult } from './carry-result.ts';
 import {
   JOURNAL_VOUCHER_LABEL,
   JOURNAL_VOUCHER_SOURCE,
@@ -82,8 +84,8 @@ export async function checkJournalVoucherLines(
 export const prepareJournalVoucher = defineCommand({
   name: 'finance.journal_voucher.prepare',
   // A voucher as entered, or the resolution of the surplus of a count (#3712 slice 2a): that one names a count and an account, and the lines come from the books (stock-surplus.ts); or the year-end CIT entry (#6710 slice 2):
-  // that one names a year, and the lines and the amount come from the books (cit-proposal.ts).
-  input: z.union([zJournalVoucherRequest, zSurplusResolutionRequest, zCitProposalRequest, zCitTrueUpRequest]),
+  // that one names a year, and the lines and the amount come from the books (cit-proposal.ts); or a prior-year CIT true-up (#6774); or carrying last year's retained earnings from 4212 to 4211 (#6765): that one names the closed year (carry-result.ts).
+  input: z.union([zJournalVoucherRequest, zSurplusResolutionRequest, zCitProposalRequest, zCitTrueUpRequest, zCarryResultProposalRequest]),
   risk: 'R1',
   sideEffect: 'internal',
   access: REQUESTERS,
@@ -98,6 +100,8 @@ export const prepareJournalVoucher = defineCommand({
       input = await citVoucherRequest(ctx, raw);
     } else if ('citTrueUp' in raw) {
       input = await citTrueUpVoucherRequest(ctx, raw);
+    } else if ('carryResult' in raw) {
+      input = await carryResultVoucherRequest(ctx, raw);
     } else {
       input = raw;
     }
@@ -109,6 +113,8 @@ export const prepareJournalVoucher = defineCommand({
     await refuseSecondFeeAccrual(ctx, legalEntityId, input.description);
     // The year-end CIT entry (a key in the description, #6710): one standing at a time, one waiting per entity and year.
     await refuseSecondCitEntry(ctx, legalEntityId, input.description);
+    // Carrying 4212 to 4211 at the start of the new fiscal year (#6765): one standing at a time, one waiting per entity and year.
+    await refuseSecondCarryResult(ctx, legalEntityId, input.description);
     // A month already locked (in that entity) is refused now, while the user is still on the form; the posting guard
     // refuses it again when the proposal is approved, with a lock made since.
     const lockedThrough = await periodLockedThrough(ctx, legalEntityId);
@@ -238,6 +244,8 @@ export const recordJournalVoucher = defineCommand({
   handler: async (ctx, { payload }) => {
     if (!ctx.proposalId) throw new DomainError('FORBIDDEN', 403, 'Lệnh này chỉ chạy qua đề xuất đã duyệt');
     const lines = payload.lines.map((l) => ({ account: l.account, partyId: l.party?.id ?? null, debit: l.debit, credit: l.credit }));
+    // Global lock order for carry-result approvals (#6765): tax_profile -> period_lock -> carry_result, matching set_books_regime / revert_books_regime and recordYearClosing to prevent AB-BA deadlocks.
+    await lockCarryResultTaxProfile(ctx, payload.description);
     // Books switched since the voucher was prepared: refused as such before its accounts are read in the new chart (#5320).
     await refuseChangedBooksFirst(ctx, payload, payload.lines.map((l) => l.account));
     // The stored payload is checked as if new: a sub-account deactivated or a party gone since it was asked for is
@@ -249,6 +257,9 @@ export const recordJournalVoucher = defineCommand({
     if (payload.legalEntityId) await refuseSecondCitEntry(ctx, payload.legalEntityId, payload.description, ctx.proposalId);
     await checkCitVoucher(ctx, payload);
     await checkCitPriorVoucher(ctx, payload);
+    // The same for carrying 4212 to 4211 (#6765): one standing per entity and year, and must match the closing 4212 balance now.
+    if (payload.legalEntityId) await refuseSecondCarryResult(ctx, payload.legalEntityId, payload.description, ctx.proposalId);
+    await checkCarryResultVoucher(ctx, payload);
     if (journalVoucherTotal(lines) !== payload.total) {
       throw new DomainError('JOURNAL_VOUCHER_INVALID', 422, 'Tổng số tiền không khớp các dòng của phiếu', { problems: ['TOTAL_MISMATCH'] });
     }
