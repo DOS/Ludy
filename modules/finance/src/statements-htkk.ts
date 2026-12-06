@@ -47,12 +47,12 @@ async function loadFiling(ctx: QueryContext, year: number, legalEntityId: string
   const statementOpts = { includeCashFlow: cashFlowMethod === 'direct' };
   const current = await financialStatements(ctx, String(year), legalEntityId, fiscalYearEndMonth, statementOpts);
   const previous = await financialStatements(ctx, String(year - 1), legalEntityId, fiscalYearEndMonth, statementOpts);
-  // The file is HTKK's TT133 set (form 683, B01a-DNN, B02-DNN, F01-DNN). No HTKK form for TT99 is known (#5187): a year booked under TT99, or straddling the change, is refused rather than written as a TT133 file with wrong lines.
+  // The file is HTKK's TT133 set (form 683, B01a-DNN, B02-DNN, F01-DNN). No HTKK form for TT99 is known (#5187, #6767: no public release note or schema found on 2026-12-06, docs/research/htkk-tt99-statements-2026-12.md): a year booked under TT99, or straddling the change, is refused rather than written as a TT133 file with wrong lines, and the refusal says what to do instead.
   if (current.regime === 'tt99' || previous.regime === 'tt99' || current.mixedCharts === true) {
     throw new DomainError(
       'STATEMENTS_HTKK_REGIME',
       422,
-      'Tệp báo cáo tài chính cho HTKK hiện chỉ có cho sổ theo Thông tư 133. Pháp nhân này ghi sổ theo Thông tư 99 trong năm này hoặc năm trước, nên chưa xuất được tệp để nộp.',
+      'Chưa có tệp HTKK cho báo cáo tài chính theo Thông tư 99: tệp hiện chỉ có cho sổ theo Thông tư 133, còn pháp nhân này ghi sổ theo Thông tư 99 trong năm này hoặc năm trước. Báo cáo tài chính năm phải nộp trong 90 ngày sau ngày kết thúc kỳ kế toán năm (31/3 với năm dương lịch). Hãy xuất báo cáo ra Excel để lấy số liệu nhập vào các mẫu của Thông tư 99, và hỏi kế toán về kênh nộp.',
     );
   }
   const tb = await yearTrialBalance(ctx, year, legalEntityId, fiscalYearEndMonth);
