@@ -18,6 +18,7 @@ import { useFormat } from '../i18n/provider.tsx';
 import { taskDueFromDay } from '../lib/agents.ts';
 import { errorMessage, orpc, queryClient } from '../lib/api.ts';
 import { browserTimeZone } from '../lib/my-work.ts';
+import { useRootAssigneeLabel } from '../lib/root-assignee.ts';
 import { handleInlineEscape, useInlineDisclosureFocus } from '../lib/conversation-focus.ts';
 import { TOUCH_BUTTON } from '../lib/conversation-touch.ts';
 import { taskTitleText } from '../lib/task-title.ts';
@@ -43,6 +44,7 @@ function NewTask({
 }) {
   const t = useTranslations('conversations.contact.tasks');
   const tt = useTranslations('tasks');
+  const rootAssignee = useRootAssigneeLabel();
   const chart = useQuery({
     ...orpc.chart.get.queryOptions(),
     enabled: !paused,
@@ -138,7 +140,7 @@ function NewTask({
       <label className="block text-xs font-medium text-muted-foreground">
         {tt('assignTo')}
         <NativeSelect className="mt-1 w-full" value={assignee} onChange={(e) => edited(setAssignee)(e.target.value)}>
-          <NativeSelectOption value="">{tt('rootAssignee')}</NativeSelectOption>
+          <NativeSelectOption value="">{rootAssignee}</NativeSelectOption>
           {positions.map((p) => (
             <NativeSelectOption key={p.id} value={p.id}>
               {p.title}

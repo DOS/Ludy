@@ -1982,6 +1982,49 @@ export type HrRecurringAllowanceTable = Refine<
   },
   'legal_entity_id'
 >;
+export const HR_REVIEW_CYCLE_STATUSES = ['draft', 'open', 'closed'] as const;
+export type HrReviewCycleStatus = (typeof HR_REVIEW_CYCLE_STATUSES)[number];
+export type HrReviewCycleTable = Refine<
+  G.HrReviewCycleTable,
+  {
+    legal_entity_id: LegalEntityColumn;
+    status: Generated<HrReviewCycleStatus>;
+  },
+  'legal_entity_id'
+>;
+export const HR_REVIEW_STEP_STATUSES = [
+  'pending_self',
+  'pending_manager',
+  'pending_final',
+  'finalized',
+] as const;
+export type HrReviewStepStatus = (typeof HR_REVIEW_STEP_STATUSES)[number];
+export const HR_REVIEW_RATING_BANDS = [
+  'exceeds',
+  'meets',
+  'developing',
+  'needs_attention',
+] as const;
+export type HrReviewRatingBand = (typeof HR_REVIEW_RATING_BANDS)[number];
+export const HR_REVIEW_FINAL_OUTCOMES = [
+  'keep',
+  'commend',
+  'coaching',
+  'followup_later',
+] as const;
+export type HrReviewFinalOutcome = (typeof HR_REVIEW_FINAL_OUTCOMES)[number];
+export type HrReviewParticipantTable = Refine<
+  G.HrReviewParticipantTable,
+  {
+    legal_entity_id: LegalEntityColumn;
+    step_status: Generated<HrReviewStepStatus>;
+    self_rating_band: HrReviewRatingBand | null;
+    manager_rating_band: HrReviewRatingBand | null;
+    final_rating_band: HrReviewRatingBand | null;
+    final_outcome: HrReviewFinalOutcome | null;
+  },
+  'legal_entity_id'
+>;
 export const HR_KPI_COMMISSION_KINDS = ['kpi_bonus', 'commission'] as const;
 export type HrKpiCommissionKind = (typeof HR_KPI_COMMISSION_KINDS)[number];
 export const HR_KPI_COMMISSION_STATUSES = ['draft', 'approved', 'rejected', 'cancelled'] as const;
@@ -2935,6 +2978,8 @@ type Refined = Tables<{
   'ludy_hr.pulse_survey': HrPulseSurveyTable;
   'ludy_hr.record_minutes': HrRecordMinutesTable;
   'ludy_hr.recurring_allowance': HrRecurringAllowanceTable;
+  'ludy_hr.review_cycle': HrReviewCycleTable;
+  'ludy_hr.review_participant': HrReviewParticipantTable;
   'ludy_hr.salary_advance_installment': HrSalaryAdvanceInstallmentTable;
   'ludy_hr.salary_advance_request': HrSalaryAdvanceRequestTable;
   'ludy_hr.shift_assignment': HrShiftAssignmentTable;
