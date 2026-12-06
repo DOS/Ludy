@@ -1355,7 +1355,7 @@ export const en = {
           done: 'The year-closing entry is made',
           na: 'This entity keeps no year-closing entry',
           link: 'Open Ledgers',
-          stale: '{finance} sees an entry posted into this year after the closing, so the closing no longer matches the books and the profit in 4212 is off. Reverse the closing entry, then close the year again.',
+          stale: '{finance} sees an entry posted into this year after the closing, so the closing no longer matches the books and the profit in 4212 is off. Reverse the closing entry dated on the year's last day (not today), then close the year again.',
           staleLink: 'Open Journal to reverse and close again',
         },
         months_locked: {
@@ -15001,7 +15001,7 @@ export const en = {
     htkkB03Draft: 'Draft B03-DNN (Direct method): counter-account cash flow classification is pending accountant confirmation in #61; verify in HTKK before filing.',
     htkkWarnings: {
       YEAR_NOT_CLOSED: "This year has no year-end closing entries: the result is not in 4212 yet. Close the year (Journal, Year-end closing) before filing.",
-      YEAR_CLOSING_STALE: "An entry was posted into this year after the closing, so the closing no longer matches the books and the profit in 4212 is off. Reverse the closing entry and close the year again (Journal) before filing.",
+      YEAR_CLOSING_STALE: "An entry was posted into this year after the closing, so the closing no longer matches the books and the profit in 4212 is off. Reverse the closing entry dated on the year's last day, then close the year again (Journal), before filing.",
       B01_UNBALANCED: 'Total assets and total sources differ for this year or the previous one: check the account balances.',
       UNMAPPED_BALANCES: 'Some balances are read by no line of B01 or B02, so the statements are incomplete.',
       F01_UNCOVERED: "These accounts are not in HTKK's list, so they are missing from F01: {accounts}.",

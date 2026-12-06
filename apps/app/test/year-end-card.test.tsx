@@ -124,14 +124,14 @@ describe('the year-end checklist card', () => {
   it('says in one sentence that a closing no longer covers the books and sends the person to the Journal to reverse and close again (#6761)', async () => {
     const stale = (over: Partial<YearEndItem>): YearEnd => ({ ...CHECKLIST, items: CHECKLIST.items.map((i) => (i.key === 'closing_entry' ? item('closing_entry', 'open', over) : i)) });
     const en = await render(stale({ stale: true }), NONE('off'), 'en');
-    expect(en).toContain(`${COWORKERS.finance} sees an entry posted into this year after the closing, so the closing no longer matches the books and the profit in 4212 is off. Reverse the closing entry, then close the year again.`);
+    expect(en).toContain(`${COWORKERS.finance} sees an entry posted into this year after the closing, so the closing no longer matches the books and the profit in 4212 is off. Reverse the closing entry dated on the year's last day (not today), then close the year again.`);
     expect(en).toMatch(/data-testid="year-end-item-closing_entry" data-state="open"/);
     expect(en).toContain('Open Journal to reverse and close again');
     expect(en).not.toContain('The year-closing entry is not made');
     expect(hrefs(en)).toContain('/o/demo/journal');
     const vi = await render(stale({ stale: true }), NONE('off'), 'vi');
     expect(vi).toContain(`${COWORKERS.finance} thấy có bút toán ghi vào năm này sau khi đã kết chuyển`);
-    expect(vi).toContain('Hãy đảo bút toán kết chuyển, rồi kết chuyển lại.');
+    expect(vi).toContain('Hãy đảo bút toán kết chuyển với ngày cuối năm (không phải ngày hôm nay), rồi kết chuyển lại.');
     // Without the flag the item reads as before and goes to the Ledger.
     const plain = await render(CHECKLIST, NONE('off'), 'en');
     expect(plain).toContain('The year-closing entry is not made');
