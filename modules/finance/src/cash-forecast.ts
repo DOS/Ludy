@@ -15,24 +15,39 @@ import {
   CASH_FORECAST_ITEMS_MAX,
   CASH_FORECAST_PARTIES_MAX,
   CASH_FORECAST_PAYMENTS_MAX,
+  CIT_RATE_FIRST_YEAR,
   VIETNAM_TIME_ZONE,
   zFinanceCashForecastInput,
   type CashForecast,
+  type CashForecastTaxEstimate,
   type CashForecastTaxMarker,
   type FinanceCashForecastInput,
 } from '@ludy/kernel-contract';
 import type { VatFilingPeriod } from '@ludy/kernel-contract';
 import { taxDuesOf } from '@ludy/kernel';
-import { defineQuery, type QueryContext } from '@ludy/kernel-runtime';
+import { DomainError, defineQuery, type QueryContext } from '@ludy/kernel-runtime';
 import { Decimal, type DecimalValue } from '@ludy/l10n-vn';
-import { buildCashForecast, allocatePayable, type ApprovedPayment, type EnteredForecastItem } from './domain/cash-forecast.ts';
+import { financeCitEstimate } from './cit-estimate.ts';
+import {
+  allocatePayable,
+  buildCashForecast,
+  citProvisionalDueDate,
+  lastEndedQuarter,
+  lastEndedVatPeriod,
+  vatDueDate,
+  type ApprovedPayment,
+  type EnteredForecastItem,
+} from './domain/cash-forecast.ts';
 import { addDays } from './domain/payment-reminder.ts';
 import { canonical } from './domain/money.ts';
+import { HtkkAmountError, form01XmlValues } from './domain/vat-01gtgt-xml.ts';
+import { readFiscalYearEndMonth } from './fiscal-year.ts';
 import { resolveLegalEntity } from './legal-entity.ts';
 import { databaseToday } from './period-lock.ts';
 import { partylessPayables, payableParties, purchaseDocuments } from './open-payables.ts';
 import { bookCurrency, loadCustomers } from './payment-reminders.ts';
 import { balances } from './statements.ts';
+import { loadVatReport } from './vat.ts';
 
 const ALL: readonly MemberRole[] = ['owner', 'admin', 'member', 'viewer'];
 const CASH_PREFIXES = ['111', '112'];
@@ -84,15 +99,106 @@ async function enteredItems(ctx: QueryContext, entity: string): Promise<EnteredF
 }
 
 // The tax due dates of the horizon as markers with no amount: the tax calendar's own window (the next 30 days, so fewer than the 90 days), of this entity; none when the org has not set its VAT filing period.
-async function taxMarkers(ctx: QueryContext, entity: string, today: string): Promise<CashForecastTaxMarker[]> {
-  const org = await ctx.trx.selectFrom('ludy_kernel.tenant').select('vat_filing_period').where('org_id', '=', ctx.orgId).executeTakeFirst();
-  const kind = (org?.vat_filing_period as VatFilingPeriod | null | undefined) ?? null;
+async function taxMarkers(ctx: QueryContext, entity: string, today: string, kind: VatFilingPeriod | null): Promise<CashForecastTaxMarker[]> {
   if (kind === null) return [];
   const last = addDays(today, CASH_FORECAST_DAYS);
   return (await taxDuesOf(ctx, kind, today))
     // Of this entity (an obligation every other entity has marked done is not its marker), within the horizon.
     .filter((d) => d.dueDate >= today && d.dueDate <= last && d.openEntities.some((e) => e.id === entity))
     .map((d) => ({ obligation: d.obligation, period: String(d.period), dueDate: d.dueDate }));
+}
+
+async function obligationDone(ctx: QueryContext, entity: string, obligation: 'vat_return' | 'cit_provisional', period: string): Promise<boolean> {
+  const row = await ctx.trx
+    .selectFrom('ludy_kernel.tax_obligation_done')
+    .select('id')
+    .where('org_id', '=', ctx.orgId)
+    .where('legal_entity_id', '=', entity)
+    .where('obligation', '=', obligation)
+    .where('period', '=', period)
+    .limit(1)
+    .executeTakeFirst();
+  return row !== undefined;
+}
+
+// Up to two derived read-only tax estimate rows from the books (#6773):
+// 1. Net VAT payable (> 0) of the last ended VAT period on its statutory due date, when not marked filed/done.
+// 2. Provisional CIT estimate (> 0) of the last ended quarter on its statutory due date, for non-household calendar-year entities when not marked done.
+async function derivedTaxEstimates(
+  ctx: QueryContext,
+  entity: string,
+  today: string,
+  vatKind: VatFilingPeriod | null,
+): Promise<{ estimates: CashForecastTaxEstimate[]; truncated: boolean }> {
+  const last = addDays(today, CASH_FORECAST_DAYS);
+  const estimates: CashForecastTaxEstimate[] = [];
+  let truncated = false;
+
+  if (vatKind !== null) {
+    const vatPeriodKey = lastEndedVatPeriod(today, vatKind);
+    const dueDate = vatDueDate(vatPeriodKey, vatKind);
+    if (dueDate !== null && dueDate >= today && dueDate <= last && !(await obligationDone(ctx, entity, 'vat_return', vatPeriodKey))) {
+      try {
+        const report = await loadVatReport(ctx, vatPeriodKey, entity);
+        if (report.filed === null) {
+          const values = form01XmlValues(report.indicators, {
+            carriedForward: report.carryForward.amount,
+            deductible: report.paymentChecks.suggested25,
+          });
+          const payable = new Decimal(values['40']);
+          if (payable.greaterThan(0)) {
+            estimates.push({
+              kind: 'vat_payable',
+              obligation: 'vat_return',
+              period: vatPeriodKey,
+              dueDate,
+              amount: canonical(payable),
+              source: 'derived_tax',
+            });
+          }
+        }
+      } catch (error: unknown) {
+        if ((error instanceof DomainError && error.code === 'VAT_PERIOD_LIMIT') || error instanceof HtkkAmountError) {
+          truncated = true;
+        } else {
+          throw error;
+        }
+      }
+    }
+  }
+
+  const entityRow = await ctx.trx
+    .selectFrom('ludy_kernel.legal_entity')
+    .select('kind')
+    .where('org_id', '=', ctx.orgId)
+    .where('id', '=', entity)
+    .executeTakeFirst();
+  if (entityRow && entityRow.kind !== 'household') {
+    const fiscalEnd = await readFiscalYearEndMonth(ctx, entity);
+    if (fiscalEnd === 12) {
+      const quarterKey = lastEndedQuarter(today);
+      const quarterYear = Number(quarterKey.slice(0, 4));
+      if (quarterYear >= CIT_RATE_FIRST_YEAR) {
+        const dueDate = citProvisionalDueDate(quarterKey);
+        if (dueDate !== null && dueDate >= today && dueDate <= last && !(await obligationDone(ctx, entity, 'cit_provisional', quarterKey))) {
+          const cit = await financeCitEstimate(ctx, { quarter: quarterKey, legalEntityId: entity }, today);
+          const amount = new Decimal(cit.estimateQuarter);
+          if (amount.greaterThan(0)) {
+            estimates.push({
+              kind: 'cit_provisional',
+              obligation: 'cit_provisional',
+              period: quarterKey,
+              dueDate,
+              amount: canonical(amount),
+              source: 'derived_tax',
+            });
+          }
+        }
+      }
+    }
+  }
+
+  return { estimates, truncated };
 }
 
 export async function financeCashForecast(ctx: QueryContext, input: FinanceCashForecastInput): Promise<CashForecast> {
@@ -140,6 +246,12 @@ export async function financeCashForecast(ctx: QueryContext, input: FinanceCashF
     counted.push(...pool.approved);
   }
 
+  const includeTaxEstimates = input.includeTaxEstimates ?? true;
+  const org = await ctx.trx.selectFrom('ludy_kernel.tenant').select('vat_filing_period').where('org_id', '=', ctx.orgId).executeTakeFirst();
+  const vatKind = (org?.vat_filing_period as VatFilingPeriod | null | undefined) ?? null;
+  const derivedTax = includeTaxEstimates ? await derivedTaxEstimates(ctx, entity, today, vatKind) : { estimates: [], truncated: false };
+  if (derivedTax.truncated) truncated = true;
+
   return buildCashForecast({
     legalEntityId: entity,
     today,
@@ -150,7 +262,9 @@ export async function financeCashForecast(ctx: QueryContext, input: FinanceCashF
     payables,
     unlinkedPayables: unlinkedPayables.toFixed(),
     approvedPayments: counted,
-    taxMarkers: await taxMarkers(ctx, entity, today),
+    taxMarkers: await taxMarkers(ctx, entity, today, vatKind),
+    taxEstimates: derivedTax.estimates,
+    includeTaxEstimates,
     entered: await enteredItems(ctx, entity),
     truncated,
   });
