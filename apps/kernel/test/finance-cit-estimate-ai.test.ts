@@ -22,12 +22,13 @@ const ESTIMATE: FinanceCitEstimate = {
   empty: false,
   profitYtd: '500000000',
   profitQuarter: '120000000',
-  rate: { percent: '17', basis: 'reduced_17', priorYearRevenue: '8000000000', priorYearParts: { sales: '8000000000', deductions: '0', financial: '0', other: '0' }, source: 'Luật 67/2025/QH15 Điều 10 khoản 3' },
+  rate: { percent: '17', basis: 'reduced_17', priorYearRevenue: '8000000000', revenueSource: 'books', scaledMonths: null, unscaledRevenue: null, priorYearParts: { sales: '8000000000', deductions: '0', financial: '0', other: '0' }, source: 'Luật 67/2025/QH15 Điều 10 khoản 3' },
   estimateYtd: '85000000',
   estimateQuarter: '20400000',
   booked: { debit: '10000000', credit: '60000000', balance: '50000000', priorYearTrueUps: '0' },
   toBook: '25000000',
   notCounted: ['non_deductible', 'incentives', 'loss_carry_forward', 'related_party', 'excluded_income'],
+  inputs: { thisYear: { foundedOn: null, filedRevenue: null, expectedRevenue: null, relatedCompany: false }, priorYear: { foundedOn: null, filedRevenue: null, expectedRevenue: null, relatedCompany: false } },
 };
 
 function setup(answer: ((facts: CitEstimateFacts) => Promise<CitEstimateNoteResult>) | null, budget = new DraftBudget()) {
@@ -64,6 +65,8 @@ describe('citEstimateFacts', () => {
       percent: '17',
       basis: 'reduced_17',
       priorYearRevenue: '8000000000',
+      revenueSource: 'books',
+      scaledMonths: null,
       estimateYtd: '85000000',
       estimateQuarter: '20400000',
       bookedDebit: '10000000',

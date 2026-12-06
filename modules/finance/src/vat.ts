@@ -34,6 +34,7 @@ import {
   zVatPeriod,
   zVatReturnMark,
   type DocumentDirection,
+  type VatLedgerTie,
   type VatSuggestedVoucher,
   type VoucherType,
 } from '@ludy/kernel-contract';
@@ -56,6 +57,7 @@ import {
   type VatPeriod,
 } from './domain/vat-return.ts';
 import { legalEntityNotAllowed, resolveLegalEntity } from './legal-entity.ts';
+import { vatLedgerTie } from './vat-ledger-tie.ts';
 import { findPaymentChecks, needsPaymentCheck, nonCashThreshold, paymentMethodKind, type PaymentCheckReason, type PaymentMethodKind } from './domain/non-cash-payment.ts';
 import { HtkkAmountError, form01XmlValues } from './domain/vat-01gtgt-xml.ts';
 import { salesNumberGaps, type SalesNumberGaps } from './domain/number-gaps.ts';
@@ -1160,6 +1162,19 @@ export const vatPeriodQuery = defineQuery({
   handler: async (ctx, input): Promise<VatReport> => {
     const legalEntityId = await resolveLegalEntity(ctx, input.legalEntityId);
     return { ...(await loadVatReport(ctx, input.period, legalEntityId)), filable: await mayFileVat(ctx, legalEntityId) };
+  },
+});
+
+// The working against the ledger's 133 and 3331 (#6766). A read of its own, not a field of finance.vat.period: the working is read in one statement (#613) and the ledger in the next, so the tie-out must not
+// ride on the report that the declaration, the exports and the snapshot guarantee compare as one. The working's two VAT totals are the report's own, the ledger's turnover is summed from the entries in force.
+export const vatLedgerTieQuery = defineQuery({
+  name: 'finance.vat.ledger_tie',
+  input: zVatPeriodInput,
+  access: ALL,
+  handler: async (ctx, input): Promise<VatLedgerTie> => {
+    const legalEntityId = await resolveLegalEntity(ctx, input.legalEntityId);
+    const report = await loadVatReport(ctx, input.period, legalEntityId);
+    return vatLedgerTie(ctx, legalEntityId, report.period, { input: report.input.totals.vat, output: report.output.totals.vat });
   },
 });
 

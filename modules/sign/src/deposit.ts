@@ -27,7 +27,7 @@ import {
   defineQuery,
   type CommandContext,
 } from '@ludy/kernel-runtime';
-import { Decimal, bankByCode } from '@ludy/l10n-vn';
+import { Decimal, bankByCode, vietQrBinOf } from '@ludy/l10n-vn';
 import { SIGN_DEPOSIT_PROFILE_TABLE, SIGN_ENVELOPE_DEPOSIT_TABLE, signManifest } from './manifest.ts';
 import { validateSignaturePngBase64 } from './png.ts';
 import { parseFieldFormula } from './shared.ts';
@@ -143,7 +143,7 @@ function formatTlv(tag: string, value: string): string {
 
 /**
  * Generates an offline EMVCo NAPAS 247 (QRIBFTTA) payload when and only when the bank entry
- * provides a verified 6-digit NAPAS BIN. Never fabricates unverified BINs (#2535).
+ * or the sourced `VN_BANK_BINS` map provides a verified 6-digit NAPAS BIN. Never fabricates unverified BINs (#2535, #6757).
  */
 export function buildVietQrEmvcoPayload(params: {
   bankCode: string;
@@ -152,8 +152,9 @@ export function buildVietQrEmvcoPayload(params: {
   memoToken: string;
   napasBin?: string | null;
 }): string | null {
-  const bank = bankByCode(params.bankCode.trim().toUpperCase());
-  const bin = (params.napasBin ?? bank?.napasBin ?? '').trim();
+  const normalizedCode = params.bankCode.trim().toUpperCase();
+  const bank = bankByCode(normalizedCode);
+  const bin = (params.napasBin ?? bank?.napasBin ?? vietQrBinOf(normalizedCode) ?? '').trim();
   if (!EMVCO_BIN_PATTERN.test(bin)) {
     return null;
   }
@@ -1200,7 +1201,8 @@ export async function freezeEnvelopeDepositSnapshot(
     );
   }
 
-  const bank = bankByCode(profile.bank_code);
+  const normalizedBankCode = profile.bank_code.trim().toUpperCase();
+  const bank = bankByCode(normalizedBankCode);
   const emvcoPayload = isFormula
     ? null
     : buildVietQrEmvcoPayload({
@@ -1208,7 +1210,7 @@ export async function freezeEnvelopeDepositSnapshot(
         accountNumber: profile.account_number,
         amount: trimDepositDecimalString(deposit.amount ?? '0'),
         memoToken: deposit.memo_token,
-        napasBin: bank?.napasBin ?? null,
+        napasBin: bank?.napasBin ?? vietQrBinOf(normalizedBankCode) ?? null,
       });
 
   type SqlFreezeRow = {

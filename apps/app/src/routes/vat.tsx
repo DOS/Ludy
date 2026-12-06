@@ -1,5 +1,5 @@
 import { useInfiniteQuery, useMutation, useQuery } from '@tanstack/react-query';
-import { useNavigate, useParams, useSearch } from '@tanstack/react-router';
+import { Link, useNavigate, useParams, useSearch } from '@tanstack/react-router';
 import { useState, type ReactNode } from 'react';
 import { useLocale, useTranslations } from 'use-intl';
 import { vatDueDate, vatLateFacts, vatLateKey, vatLateTemplate, type VAT_RATES, type VAT_WARNINGS, type VoucherCursor } from '@ludy/kernel-contract';
@@ -117,6 +117,7 @@ export function InvoiceTable({ invoices, partyLabel }: { invoices: Invoice[]; pa
 }
 
 type VatReport = Awaited<ReturnType<typeof client.vat.period>>;
+type VatLedgerTie = Awaited<ReturnType<typeof client.vat.ledgerTie>>;
 type PaymentCheck = VatReport['paymentChecks']['items'][number];
 
 // The coworker's sentence on the late sales of the working (#3540): each late invoice and the period of its sale. The template is built from the lists below with no model, so it shows
@@ -632,6 +633,51 @@ function FiledReturn({
   );
 }
 
+// The working against the ledger (#6766): per side, the VAT the working holds, the turnover the ledger holds for the period on 133 (input) or 3331 (output), and the difference, with a link to the entries of the
+// period when they differ. Code decides every figure from the books; nothing here is a model's. A difference is not an error to fix here: a manual journal on the account, an invoice posted to another VAT account or
+// a date that differs between an invoice and its entry all show up, and the accountant looks at the entries.
+export function LedgerTie({ period, tie, slug }: { period: VatReport['period']; tie: VatLedgerTie | undefined; slug: string }) {
+  const t = useTranslations('vat.ledgerTie');
+  const f = useFormat();
+  if (!tie) return null;
+  const rows = [
+    { key: 'input', account: '133', line: tie.input },
+    { key: 'output', account: '3331', line: tie.output },
+  ] as const;
+  const off = rows.some((row) => !isZeroAmount(row.line.difference));
+  return (
+    <section aria-labelledby="vat-ledger-tie" data-testid="vat-ledger-tie" data-off={off ? 'true' : 'false'}>
+      <h2 id="vat-ledger-tie" className="mb-1 text-base font-semibold text-foreground">
+        {t('title')}
+      </h2>
+      <p className="mb-2 text-xs text-subtle-foreground" role="status">
+        {off ? t('off') : t('ok')}
+      </p>
+      <DataTable numeric={[1, 2, 3]} stacked head={[t('columns.side'), t('columns.working'), t('columns.ledger'), t('columns.difference')]}>
+        {rows.map(({ key, account, line }) => (
+          <TableRow key={key} data-testid={`vat-ledger-tie-${key}`}>
+            <TableCell className="text-foreground">{t(`rows.${key}`, { account })}</TableCell>
+            <TableCell data-label={t('columns.working')} className={`${NUM} text-muted-foreground`}>
+              {f.money(line.working)}
+            </TableCell>
+            <TableCell data-label={t('columns.ledger')} className={`${NUM} text-muted-foreground`}>
+              {f.money(line.ledger)}
+            </TableCell>
+            <TableCell data-label={t('columns.difference')} className={`${NUM} font-medium ${isZeroAmount(line.difference) ? 'text-foreground' : 'text-warning'}`}>
+              {isZeroAmount(line.difference) ? t('match') : f.money(line.difference)}
+            </TableCell>
+          </TableRow>
+        ))}
+      </DataTable>
+      {off && (
+        <Link to="/o/$slug/journal" params={{ slug }} search={{ from: period.from, to: period.to }} className="mt-1 inline-flex min-h-11 items-center text-sm text-link hover:underline">
+          {t('link')}
+        </Link>
+      )}
+    </section>
+  );
+}
+
 // The answer an owner opens this screen for (#3600), above the table: the period, the input and output VAT, what Ludy works out from them, the day the return is due, whether it is
 // filed, and the one action. Every figure is a decimal string from the report; the result is the form's own [35] - [25] - [22] and says it leaves [36] to [43] to the accountant.
 export function ResultStrip({
@@ -720,6 +766,8 @@ export function VatPage() {
   // The VAT working of the entity chosen in the shell (#1280); the downloads and the filed mark follow it.
   const entity = useChosenEntity();
   const report = useQuery({ ...orpc.vat.period.queryOptions({ input: { period, legalEntityId: entity.legalEntityId } }), enabled: entity.ready });
+  // The tie-out to the ledger is a read of its own (#6766): a failure of it leaves the working as it is, with no tie-out section.
+  const ledgerTie = useQuery({ ...orpc.vat.ledgerTie.queryOptions({ input: { period, legalEntityId: entity.legalEntityId } }), enabled: entity.ready, retry: false });
   const data = report.data;
   // The XML is a filing, so the server refuses the other kind (PERIOD_KIND_MISMATCH); the button says why first.
   const wrongKind = filing !== null && filing !== choice.kind;
@@ -831,6 +879,7 @@ export function VatPage() {
             action={xmlButton}
           />
           <WorkingNote period={period} legalEntityId={entity.legalEntityId} ready={entity.ready} version={report.dataUpdatedAt} deduct={deduct} carryEdited={carried !== null && carried !== data.carryForward.amount} />
+          <LedgerTie period={data.period} tie={ledgerTie.data} slug={slug} />
           <CarryForward data={data} text={carriedText} onChange={(text) => setCarriedEdit(text === null ? null : { period, text })} />
           <section>
             <h2 className="mb-2 text-base font-semibold text-foreground">{t('indicatorsTitle')}</h2>

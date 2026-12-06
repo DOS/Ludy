@@ -70,6 +70,7 @@ How periods are named:
   - The obligations of household businesses.
 - **Law 108/2025/QH15 (from 2026-07-01):** it replaces Law 38/2019/QH14 (see htkk-01gtgt-xml.md); the table cites Decree 252/2026/NĐ-CP for the periods from that date (see above). Whether the accountant reads the transition the same way is **unconfirmed**; that is question 1 below.
 - **Every line is `confirmed: false`,** and the screen says the table is not confirmed yet.
+- **Reminders (#6768):** `finance.tax_deadline.remind` (modules/finance/src/notifications.ts) tells the owners and admins 7 days before and on the day of each obligation that `taxDuesOf` still lists as not done, except the VAT return (its own notice is `finance.period_closing`, which also asks for the lock). One notice per obligation, period and day, from the hourly period-closing sweep that runs the pass once a day. The notice says the table is not confirmed while the rule's `confirmed` is false. A new obligation needs only its row in `TAX_RULES`.
 
 ## Questions for the partner's accountant
 

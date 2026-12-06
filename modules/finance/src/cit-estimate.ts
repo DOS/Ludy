@@ -8,10 +8,10 @@
 // that has not begun has nothing to read (CIT_QUARTER_NOT_STARTED). A quarter still running is read up to today and says so (`quarterEnded`). It writes nothing.
 import { sql } from 'kysely';
 import type { MemberRole } from '@ludy/db';
-import { CIT_NOT_COUNTED, CIT_RATE_FIRST_YEAR, zFinanceCitEstimate, zFinanceCitEstimateInput, type FinanceCitEstimate } from '@ludy/kernel-contract';
+import { CIT_NOT_COUNTED, CIT_RATE_FIRST_YEAR, zFinanceCitEstimate, zFinanceCitEstimateInput, type CitYearInputView, type FinanceCitEstimate } from '@ludy/kernel-contract';
 import { money, toMoney } from '@ludy/l10n-vn';
 import { DomainError, defineQuery, type QueryContext } from '@ludy/kernel-runtime';
-import { bookedOn3334, citFigures, citRateFor, priorYearKnown, profitBeforeTax, revenueBase, type AccountBalance } from './domain/cit-estimate.ts';
+import { bookedOn3334, booksCoverPriorYear, citFigures, decideCitRate, profitBeforeTax, revenueBase, type AccountBalance } from './domain/cit-estimate.ts';
 import { CIT_PRIOR_PATTERN, citAmount } from './domain/cit-proposal.ts';
 import { ledgerPeriod } from './domain/ledger-reports.ts';
 import { resolveLegalEntity } from './legal-entity.ts';
@@ -79,14 +79,40 @@ async function standingCredits3334(ctx: QueryContext, entity: string, year: numb
   return { credit: row?.credit ?? '0', priorYear: row?.prior ?? '0' };
 }
 
-export async function financeCitEstimate(ctx: QueryContext, input: { quarter: string; legalEntityId?: string | undefined }): Promise<FinanceCitEstimate> {
+// A date column as YYYY-MM-DD, whatever the driver returns.
+const day = (value: string | Date): string => (value instanceof Date ? value.toISOString() : String(value)).slice(0, 10);
+const NONE: CitYearInputView = { foundedOn: null, filedRevenue: null, expectedRevenue: null, relatedCompany: false };
+
+// What a person entered for a tax year and the year before it (ludy_finance.cit_year_input), nothing known where there is no row. The caller reads through le_scope, so an entity it may not see reads as none.
+export async function readYearInputs(ctx: Pick<QueryContext, 'trx' | 'orgId'>, entity: string, year: number): Promise<{ thisYear: CitYearInputView; priorYear: CitYearInputView }> {
+  const rows = await ctx.trx
+    .selectFrom('ludy_finance.cit_year_input')
+    .select(['tax_year', 'founded_on', 'filed_revenue', 'expected_revenue', 'related_company'])
+    .where('org_id', '=', ctx.orgId)
+    .where('legal_entity_id', '=', entity)
+    .where('tax_year', 'in', [year, year - 1])
+    .execute();
+  const view = (taxYear: number): CitYearInputView => {
+    const row = rows.find((r) => Number(r.tax_year) === taxYear);
+    if (!row) return { ...NONE };
+    return {
+      foundedOn: row.founded_on === null ? null : day(row.founded_on),
+      filedRevenue: row.filed_revenue === null ? null : toMoney(money(row.filed_revenue)),
+      expectedRevenue: row.expected_revenue === null ? null : toMoney(money(row.expected_revenue)),
+      relatedCompany: row.related_company,
+    };
+  };
+  return { thisYear: view(year), priorYear: view(year - 1) };
+}
+
+export async function financeCitEstimate(ctx: QueryContext, input: { quarter: string; legalEntityId?: string | undefined }, asOf?: string): Promise<FinanceCitEstimate> {
   const entity = await resolveLegalEntity(ctx, input.legalEntityId);
   const entityRow = await ctx.trx.selectFrom('ludy_kernel.legal_entity').select('kind').where('org_id', '=', ctx.orgId).where('id', '=', entity).executeTakeFirstOrThrow();
   if (entityRow.kind === 'household') throw citNotForCompany();
   const period = ledgerPeriod(input.quarter);
   const year = Number(period.from.slice(0, 4));
   if (year < CIT_RATE_FIRST_YEAR) throw citYearUnsupported();
-  const today = await databaseToday(ctx.trx);
+  const today = asOf ?? (await databaseToday(ctx.trx));
   if (today < period.from) throw citQuarterNotStarted();
   const quarterEnded = period.to < today;
   const to = quarterEnded ? period.to : today;
@@ -101,7 +127,11 @@ export async function financeCitEstimate(ctx: QueryContext, input: { quarter: st
     .where('legal_entity_id', '=', entity)
     .executeTakeFirst();
   const booksStart = first?.first ? String(first.first).slice(0, 10) : null;
-  const knowsPriorYear = priorYearKnown(booksStart, year);
+  // What a person entered for this year and the one before (the founding date, the filed return's revenue, an expected revenue, the related-company flag).
+  const inputs = await readYearInputs(ctx, entity, year);
+  const firstPeriod = inputs.thisYear.foundedOn !== null;
+  // A first period has no prior year to read; otherwise the books are read when they hold the whole prior year (or the part of it since the founding date a person gave).
+  const knowsPriorYear = !firstPeriod && booksCoverPriorYear(booksStart, year, inputs.priorYear.foundedOn);
 
   const parts: { name: string; from: string | null; to: string; accounts: string }[] = [
     { name: 'ytd', from: yearStart, to, accounts: '^[5-8]' },
@@ -113,9 +143,16 @@ export async function financeCitEstimate(ctx: QueryContext, input: { quarter: st
   const rows = await readParts(ctx, entity, parts);
 
   const priorYearBase = knowsPriorYear ? revenueBase(rows.prior_year ?? []) : null;
-  const priorYearRevenue = priorYearBase?.total ?? null;
   // The table has a row for every year from CIT_RATE_FIRST_YEAR, which was checked above.
-  const rate = citRateFor(year, priorYearRevenue);
+  const rate = decideCitRate({
+    year,
+    relatedCompany: inputs.thisYear.relatedCompany,
+    firstPeriod,
+    expectedRevenue: inputs.thisYear.expectedRevenue,
+    priorFoundedOn: inputs.priorYear.foundedOn,
+    filedRevenue: inputs.priorYear.filedRevenue,
+    booksRevenue: priorYearBase?.total ?? null,
+  });
   if (rate === null) throw citYearUnsupported();
   const profitYtd = profitBeforeTax(rows.ytd ?? []);
   const figures = citFigures(profitYtd, previousEnd === null ? null : profitBeforeTax(rows.before ?? []), rate.percent);
@@ -134,12 +171,23 @@ export async function financeCitEstimate(ctx: QueryContext, input: { quarter: st
     empty: booksStart === null || booksStart > to,
     profitYtd,
     profitQuarter: figures.profitQuarter,
-    rate: { percent: rate.percent, basis: rate.basis, priorYearRevenue, priorYearParts: priorYearBase === null ? null : { sales: priorYearBase.sales, deductions: priorYearBase.deductions, financial: priorYearBase.financial, other: priorYearBase.other }, source: rate.source },
+    rate: {
+      percent: rate.percent,
+      basis: rate.basis,
+      priorYearRevenue: rate.revenue,
+      revenueSource: rate.revenueSource,
+      scaledMonths: rate.scaledMonths,
+      unscaledRevenue: rate.unscaledRevenue,
+      priorYearParts:
+        priorYearBase === null || rate.revenueSource !== 'books' ? null : { sales: priorYearBase.sales, deductions: priorYearBase.deductions, financial: priorYearBase.financial, other: priorYearBase.other },
+      source: rate.source,
+    },
     estimateYtd: figures.estimateYtd,
     estimateQuarter: figures.estimateQuarter,
     booked,
     toBook: citAmount(figures.estimateYtd, standing.credit),
     notCounted: [...CIT_NOT_COUNTED],
+    inputs,
   } satisfies FinanceCitEstimate);
 }
 
