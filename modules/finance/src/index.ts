@@ -23,6 +23,7 @@ import { ledgerAccountQuery, ledgerBookQuery, ledgerExport, ledgerPeriodQuery } 
 import { portalListImport, portalListReconcile, portalListRecord, portalListRemove, portalListSource } from './portal-list.ts';
 import { portalSyncCommands, portalSyncQueries } from './portal-sync.ts';
 import { bankImport, bankIngest, bankLines, bankPlatformLines, bankPreview } from './bank.ts';
+import { bankBalanceCheck } from './bank-balance-check.ts';
 import { bankAccountNumberCommands, bankAccountNumberQueries } from './bank-account-number.ts';
 import { bankFeedCommands, bankFeedQueries } from './bank-feed.ts';
 import { bankStatementConfirm, bankStatementLines, bankStatementReject, bankStatementStage } from './bank-statement-file.ts';
@@ -427,6 +428,7 @@ export const financeQueries = [
   bankSignDepositMatch,
   bankSignDepositMatches,
   bankInternalTransferMatches,
+  bankBalanceCheck,
   bankOpenLines,
   ...bankGroupQueries,
   ...bankAccountRuleQueries,
