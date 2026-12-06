@@ -100,7 +100,7 @@ describe('hr.c12_reconcile_summary (#6741 Stage 13B)', () => {
     await expect(
       summarizeC12Reconciliation({
         ...BASE_INPUT,
-        payrollRunStatus: '7912345678',
+        payrollRunStatus: '7912345670',
       }),
     ).rejects.toBeInstanceOf(PayrollPromptLeakError);
   });
@@ -192,7 +192,7 @@ describe('hr.c12_reconcile_summary (#6741 Stage 13B)', () => {
         expect(prompt).toContain('E2: status=base_mismatch');
         expect(prompt).toContain('E3: status=missing_on_ludy');
         expect(prompt).not.toContain('Nguyễn Văn An');
-        expect(prompt).not.toContain('7912345678');
+        expect(prompt).not.toContain('7912345670');
         return {
           output: {
             summary:
@@ -204,7 +204,7 @@ describe('hr.c12_reconcile_summary (#6741 Stage 13B)', () => {
     });
 
     const out = await withAiScope({ orgId: 'org-c12', meter }, () =>
-      reader.hrC12ReconcileSummary(BASE_INPUT, { forbidden: ['Nguyễn Văn An', '7912345678'] }),
+      reader.hrC12ReconcileSummary(BASE_INPUT, { forbidden: ['Nguyễn Văn An', '7912345670'] }),
     );
 
     expect(out.aiState).toBe('used');

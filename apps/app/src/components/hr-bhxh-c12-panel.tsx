@@ -483,24 +483,24 @@ export function HrBhxhC12ReconcilePanel({ orgSlug }: { orgSlug: string }) {
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div className="flex flex-wrap items-center gap-2">
               <Badge variant="secondary">
-                {t('counts.total', { count: activeCounts.totalC12Rows })}
+                {t('counts.total', { count: f.number(activeCounts.totalC12Rows) })}
               </Badge>
               <Badge variant="success">
-                {t('counts.matched', { count: activeCounts.matchedCount })}
+                {t('counts.matched', { count: f.number(activeCounts.matchedCount) })}
               </Badge>
               {activeCounts.baseMismatchCount > 0 && (
                 <Badge variant="warning">
-                  {t('counts.mismatch', { count: activeCounts.baseMismatchCount })}
+                  {t('counts.mismatch', { count: f.number(activeCounts.baseMismatchCount) })}
                 </Badge>
               )}
               {activeCounts.missingOnLudyCount > 0 && (
                 <Badge variant="destructive">
-                  {t('counts.missingOnLudy', { count: activeCounts.missingOnLudyCount })}
+                  {t('counts.missingOnLudy', { count: f.number(activeCounts.missingOnLudyCount) })}
                 </Badge>
               )}
               {activeCounts.missingOnC12Count > 0 && (
                 <Badge variant="outline">
-                  {t('counts.missingOnC12', { count: activeCounts.missingOnC12Count })}
+                  {t('counts.missingOnC12', { count: f.number(activeCounts.missingOnC12Count) })}
                 </Badge>
               )}
             </div>
@@ -656,7 +656,7 @@ export function HrBhxhC12ReconcilePanel({ orgSlug }: { orgSlug: string }) {
 
       <div className="space-y-2" data-testid="hr-c12-history">
         <h3 className="text-sm font-semibold text-foreground">
-          {t('historyTitle', { count: records.length })}
+          {t('historyTitle', { count: f.number(records.length) })}
         </h3>
         {records.length === 0 ? (
           <p className="text-xs text-muted-foreground">{t('historyEmpty')}</p>

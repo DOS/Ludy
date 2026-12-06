@@ -22,7 +22,8 @@ import { findForbiddenLeaks, hasRecruitingAddress } from './recruiting-coworker.
 
 export const C12_RECONCILE_SUMMARY_MAX_CHARS = 700;
 const E_ALIAS_RE = /^E\d+$/;
-const ANY_OTHER_ALIAS_RE = /(?<![\p{L}\p{N}])(?:C\d{1,6}|P\d{1,6})(?![\p{L}\p{N}])/iu;
+// Exclude C12 (the BHXH C12 form code itself) while blocking unintended C<n>/P<n> aliases.
+const ANY_OTHER_ALIAS_RE = /(?<![\p{L}\p{N}])(?:(?!C12(?![\p{L}\p{N}]))C\d{1,6}|P\d{1,6})(?![\p{L}\p{N}])/iu;
 const TEN_DIGIT_BHXH_RE = /(?<!\d)\d{10}(?!\d)/g;
 const LANGUAGE = { vi: 'Vietnamese', en: 'English' } as const;
 
@@ -339,7 +340,7 @@ export async function summarizeC12Reconciliation(
     if (statedAliases.some((a) => !allowedAliases.has(a.toUpperCase()))) {
       return { aiState: 'failed', summary: deterministicSummary, deterministicSummary, usage: usage ?? null };
     }
-    const withoutAliases = raw.replace(/(?<![\p{L}\p{N}])E\d+(?![\p{L}\p{N}])/giu, ' ');
+    const withoutAliases = raw.replace(/(?<![\p{L}\p{N}])(?:E\d+|C12)(?![\p{L}\p{N}])/giu, ' ');
     if (
       (forbidden.length > 0 && findForbiddenLeaks(raw, forbidden).length > 0) ||
       ANY_OTHER_ALIAS_RE.test(raw) ||

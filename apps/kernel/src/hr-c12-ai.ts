@@ -161,6 +161,7 @@ export async function summarizeBhxhC12Reconciliation(
     }
     return finish('failed');
   } finally {
+    // refund() only refunds rate-limiter buckets while release() clears the in-flight concurrency slot (both are idempotent).
     ticket.release?.();
   }
 }

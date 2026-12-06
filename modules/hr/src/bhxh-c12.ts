@@ -472,8 +472,11 @@ function normalizeC12Table(
   return { candidates, hasWageCol, hasEmployeeContribCol, hasEmployerContribCol };
 }
 
-function readLudyInsuranceWageFromBreakdown(rawBreakdown: unknown): DecimalValue {
-  if (!rawBreakdown) return money(0);
+function readLudyInsuranceInfo(rawBreakdown: unknown): {
+  wage: DecimalValue;
+  suspended: string | null;
+} {
+  if (!rawBreakdown) return { wage: money(0), suspended: null };
   const parsed =
     typeof rawBreakdown === 'string'
       ? (JSON.parse(rawBreakdown) as {
@@ -483,16 +486,19 @@ function readLudyInsuranceWageFromBreakdown(rawBreakdown: unknown): DecimalValue
           insurance?: { suspended?: string | null; funds?: Array<{ fund?: string; wage?: string }> };
         });
   const ins = parsed.insurance;
-  if (!ins || (ins.suspended !== null && ins.suspended !== undefined)) return money(0);
+  if (!ins) return { wage: money(0), suspended: null };
+  if (ins.suspended !== null && ins.suspended !== undefined) {
+    return { wage: money(0), suspended: String(ins.suspended) };
+  }
   const funds = ins.funds ?? [];
   const retirement = funds.find((f) => f.fund === 'retirement_death');
-  if (retirement?.wage !== undefined) return money(retirement.wage);
+  if (retirement?.wage !== undefined) return { wage: money(retirement.wage), suspended: null };
   for (const f of funds) {
     if (f.wage !== undefined && money(f.wage).gt(0)) {
-      return money(f.wage);
+      return { wage: money(f.wage), suspended: null };
     }
   }
-  return money(0);
+  return { wage: money(0), suspended: null };
 }
 
 async function assertC12Admin(ctx: QueryContext): Promise<string> {
@@ -604,6 +610,8 @@ async function computeC12Reconciliation(
           .where('org_id', '=', ctx.orgId)
           .where('run_id', '=', payrollRun.id)
           .where('status', '=', 'calculated')
+          .orderBy('created_at', 'asc')
+          .orderBy('id', 'asc')
           .execute()
       : Promise.resolve([]),
   ]);
@@ -653,20 +661,34 @@ async function computeC12Reconciliation(
   }
 
   // Aggregate Ludy payroll_line figures per employee using decimal.js only.
+  // Use the primary 'pay' line's insured wage base (matching firstPayByEmployee in declarations.ts)
+  // rather than taking max across multiple pay/adjustment lines, while summing contributions across lines.
   const ludyByEmployee = new Map<
     string,
-    { wage: DecimalValue; employeeContrib: DecimalValue; employerContrib: DecimalValue }
+    {
+      wage: DecimalValue;
+      employeeContrib: DecimalValue;
+      employerContrib: DecimalValue;
+      hasPayLine: boolean;
+      suspendedReason: string | null;
+    }
   >();
   for (const line of payrollLines) {
     const existing = ludyByEmployee.get(line.employee_id) ?? {
       wage: money(0),
       employeeContrib: money(0),
       employerContrib: money(0),
+      hasPayLine: false,
+      suspendedReason: null,
     };
     if (line.kind === 'pay') {
-      const lineWage = readLudyInsuranceWageFromBreakdown(line.breakdown);
-      if (lineWage.gt(existing.wage)) {
-        existing.wage = lineWage;
+      const info = readLudyInsuranceInfo(line.breakdown);
+      if (!existing.hasPayLine) {
+        existing.wage = info.wage;
+        existing.suspendedReason = info.suspended;
+        existing.hasPayLine = true;
+      } else if (existing.wage.isZero() && existing.suspendedReason === null && info.suspended === null && info.wage.gt(0)) {
+        existing.wage = info.wage;
       }
     }
     if (line.employee_insurance !== null) {
@@ -705,10 +727,6 @@ async function computeC12Reconciliation(
     aliasSeq += 1;
     const alias = `E${aliasSeq}`;
 
-    c12TotalWage = c12TotalWage.plus(cand.c12Wage);
-    c12TotalEmployeeContrib = c12TotalEmployeeContrib.plus(cand.c12EmployeeContrib);
-    c12TotalEmployerContrib = c12TotalEmployerContrib.plus(cand.c12EmployerContrib);
-
     let matchedEmp: (typeof employees)[number] | undefined;
     let matchedBy: HrC12MatchedBy = 'unmatched';
     let note: string | null = null;
@@ -743,51 +761,90 @@ async function computeC12Reconciliation(
     let ludyWage = money(0);
     let ludyEmployeeContrib = money(0);
     let ludyEmployerContrib = money(0);
+    let wageDiff = money(0);
+    let employeeContribDiff = money(0);
+    let employerContribDiff = money(0);
 
-    if (!matchedEmp) {
-      status = 'missing_on_ludy';
-      missingOnLudyCount += 1;
-      if (!note) note = 'Chưa khớp nhân viên trên hệ thống Ludy';
-    } else if (matchedLudyIds.has(matchedEmp.id)) {
+    if (matchedEmp && matchedLudyIds.has(matchedEmp.id)) {
+      // Duplicate row for the same employee in C12: surface as duplicate warning without double-counting into C12 totals.
       status = 'base_mismatch';
       baseMismatchCount += 1;
-      note = 'Nhân viên xuất hiện nhiều lần trong tệp C12';
+      note = 'Nhân viên xuất hiện nhiều lần trong tệp C12 (dòng trùng lặp không được cộng vào tổng C12)';
     } else {
-      matchedLudyIds.add(matchedEmp.id);
-      const ludyFig = ludyByEmployee.get(matchedEmp.id);
-      if (!ludyFig) {
+      c12TotalWage = c12TotalWage.plus(cand.c12Wage);
+      c12TotalEmployeeContrib = c12TotalEmployeeContrib.plus(cand.c12EmployeeContrib);
+      c12TotalEmployerContrib = c12TotalEmployerContrib.plus(cand.c12EmployerContrib);
+
+      if (!matchedEmp) {
         status = 'missing_on_ludy';
         missingOnLudyCount += 1;
-        note = payrollRun
-          ? 'Nhân viên chưa có dòng tính bảo hiểm trong kỳ lương Ludy'
-          : 'Chưa có kỳ lương trên Ludy cho tháng này';
+        if (!note) note = 'Chưa khớp nhân viên trên hệ thống Ludy';
       } else {
-        ludyWage = ludyFig.wage;
-        ludyEmployeeContrib = ludyFig.employeeContrib;
-        ludyEmployerContrib = ludyFig.employerContrib;
-
-        const wageOk = !hasWageCol || cand.c12Wage.eq(ludyWage);
-        const empContribOk = !hasEmployeeContribCol || cand.c12EmployeeContrib.eq(ludyEmployeeContrib);
-        const erContribOk = !hasEmployerContribCol || cand.c12EmployerContrib.eq(ludyEmployerContrib);
-
-        if (wageOk && empContribOk && erContribOk) {
-          status = 'matched';
-          matchedCount += 1;
+        matchedLudyIds.add(matchedEmp.id);
+        const ludyFig = ludyByEmployee.get(matchedEmp.id);
+        if (!ludyFig) {
+          status = 'missing_on_ludy';
+          missingOnLudyCount += 1;
+          note = payrollRun
+            ? 'Nhân viên chưa có dòng tính bảo hiểm trong kỳ lương Ludy'
+            : 'Chưa có kỳ lương trên Ludy cho tháng này';
         } else {
-          status = 'base_mismatch';
-          baseMismatchCount += 1;
-          const mismatchParts: string[] = [];
-          if (!wageOk) mismatchParts.push('lệch mức lương đóng');
-          if (!empContribOk) mismatchParts.push('lệch phần NLĐ đóng');
-          if (!erContribOk) mismatchParts.push('lệch phần đơn vị đóng');
-          note = mismatchParts.join(', ');
+          ludyWage = ludyFig.wage;
+          ludyEmployeeContrib = ludyFig.employeeContrib;
+          ludyEmployerContrib = ludyFig.employerContrib;
+
+          const empContribOk = !hasEmployeeContribCol || cand.c12EmployeeContrib.eq(ludyEmployeeContrib);
+          const erContribOk = !hasEmployerContribCol || cand.c12EmployerContrib.eq(ludyEmployerContrib);
+
+          if (ludyFig.suspendedReason !== null) {
+            if (
+              ludyFig.suspendedReason !== 'not_insured' &&
+              empContribOk &&
+              erContribOk &&
+              (hasEmployeeContribCol || hasEmployerContribCol || !hasWageCol || cand.c12Wage.isZero())
+            ) {
+              status = 'matched';
+              matchedCount += 1;
+              note = 'Tạm dừng đóng BHXH trên Ludy (nghỉ không lương/ốm đau/thai sản), số đóng bằng 0 khớp C12';
+            } else if (
+              ludyFig.suspendedReason === 'not_insured' &&
+              (!hasWageCol || cand.c12Wage.isZero()) &&
+              empContribOk &&
+              erContribOk
+            ) {
+              status = 'matched';
+              matchedCount += 1;
+              note = 'Nhân viên không đóng BHXH trên Ludy và C12 đều bằng 0';
+            } else {
+              status = 'base_mismatch';
+              baseMismatchCount += 1;
+              note =
+                ludyFig.suspendedReason === 'not_insured'
+                  ? 'Nhân viên không thuộc diện đóng BHXH trên Ludy nhưng có phát sinh trên C12'
+                  : 'Ludy đang tạm dừng đóng BHXH nhưng C12 vẫn phát sinh số liệu, cần kiểm tra báo giảm D02-LT';
+            }
+          } else {
+            const wageOk = !hasWageCol || cand.c12Wage.eq(ludyWage);
+            if (wageOk && empContribOk && erContribOk) {
+              status = 'matched';
+              matchedCount += 1;
+            } else {
+              status = 'base_mismatch';
+              baseMismatchCount += 1;
+              const mismatchParts: string[] = [];
+              if (!wageOk) mismatchParts.push('lệch mức lương đóng');
+              if (!empContribOk) mismatchParts.push('lệch phần NLĐ đóng');
+              if (!erContribOk) mismatchParts.push('lệch phần đơn vị đóng');
+              note = mismatchParts.join(', ');
+            }
+          }
         }
       }
-    }
 
-    const wageDiff = cand.c12Wage.minus(ludyWage);
-    const employeeContribDiff = cand.c12EmployeeContrib.minus(ludyEmployeeContrib);
-    const employerContribDiff = cand.c12EmployerContrib.minus(ludyEmployerContrib);
+      wageDiff = cand.c12Wage.minus(ludyWage);
+      employeeContribDiff = cand.c12EmployeeContrib.minus(ludyEmployeeContrib);
+      employerContribDiff = cand.c12EmployerContrib.minus(ludyEmployerContrib);
+    }
 
     const cleanNote = note ? neutralizeSpreadsheetCell(note).slice(0, 300) : null;
     const storedRow: StoredDiscrepancy = {
@@ -1410,6 +1467,7 @@ export const bhxhC12AiSource = defineQuery({
                  AND (k.scope = 'org' OR (k.scope = 'module' AND k.target = 'hr'))
             )
           ) AS ai_stopped,
+          -- Third parameter of ludy_kernel.ai_budget_exhausted(p_org, p_module, p_agent) is agent_id (NULL for module-wide HR budget).
           ludy_kernel.ai_budget_exhausted(${ctx.orgId}::uuid, 'hr', NULL::uuid) AS budget_spent
       `.execute(ctx.trx),
       ctx.trx.selectFrom('ludy_kernel.tenant').select('name').where('org_id', '=', ctx.orgId).executeTakeFirst(),

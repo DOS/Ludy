@@ -294,6 +294,53 @@ suite('HR Stage 13B monthly BHXH C12 Excel/CSV reconciliation & Ly summary (#674
     expect(preview.totals.ludyTotalWage).toBe('47000000.00');
     expect(preview.totals.wageDiff).toBe('-1000000.00');
 
+    // 2b. Duplicate C12 rows for the same employee must NOT double-count into C12 totals
+    const dupCsv = [
+      'Mã NV,Họ và tên,Tiền lương đóng BHXH,NLĐ đóng,Đơn vị đóng',
+      `${o.staffAEmail},Nguyễn Văn An,20000000,${lineA.figures!.employeeInsurance},${lineA.figures!.employerInsurance}`,
+      `${o.staffAEmail},Nguyễn Văn An,20000000,${lineA.figures!.employeeInsurance},${lineA.figures!.employerInsurance}`,
+    ].join('\n');
+    const dupPreview = await o.query<HrC12PreviewResult>(o.admin, 'hr.declaration.c12.preview', {
+      periodMonth: '2026-11',
+      fileType: 'csv',
+      fileName: 'c12-dup.csv',
+      csvText: dupCsv,
+    });
+    expect(dupPreview.counts.totalC12Rows).toBe(2);
+    expect(dupPreview.counts.matchedCount).toBe(1);
+    expect(dupPreview.counts.baseMismatchCount).toBe(1);
+    expect(dupPreview.totals.c12TotalWage).toBe('20000000.00');
+    expect(dupPreview.totals.c12TotalEmployeeContrib).toBe(
+      preview.rows.find((r) => r.employeeId === empA)!.c12EmployeeContrib,
+    );
+
+    // 2c. Suspended-insurance employee on Ludy with 0 C12 contributions reconciles as matched (no false base_mismatch)
+    const suspRun = await o.exec<HrRunWritten>(o.owner, 'hr.payroll.run.open', {
+      legalEntityId: o.defaultLeId,
+      month: '2026-12',
+      workingDays: '26',
+    });
+    await adminPool.query(
+      `UPDATE ludy_hr.payroll_line
+         SET employee_insurance = 0,
+             employer_insurance = 0,
+             breakdown = jsonb_set(
+               COALESCE(breakdown, '{}'::jsonb),
+               '{insurance,suspended}',
+               '"maternity_leave"'::jsonb,
+               true
+             )
+       WHERE org_id = $1 AND run_id = $2 AND employee_id = $3`,
+      [o.orgId, suspRun.runId, empA],
+    );
+    const suspPreview = await o.query<HrC12PreviewResult>(o.admin, 'hr.declaration.c12.preview', {
+      periodMonth: '2026-12',
+      fileType: 'csv',
+      fileName: 'c12-suspended.csv',
+      csvText: `Mã NV,Họ và tên,Tiền lương đóng BHXH,NLĐ đóng,Đơn vị đóng\n${o.staffAEmail},Nguyễn Văn An,20000000,0,0`,
+    });
+    expect(suspPreview.rows.find((r) => r.employeeId === empA)?.status).toBe('matched');
+
     // 3. Opt-in matchByInsuranceNumber requires fresh MFA; without MFA -> STEP_UP_REQUIRED (403)
     const xlsxRows = [
       { rowNumber: 2, cells: ['7911111111', 'Nguyễn Văn An', '20000000', lineA.figures!.employeeInsurance, lineA.figures!.employerInsurance] },
