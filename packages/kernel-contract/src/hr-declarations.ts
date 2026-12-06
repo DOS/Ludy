@@ -179,7 +179,6 @@ const zHrC12FileInputBase = z.strictObject({
   periodMonth: zHrC12Month,
   fileType: z.enum(['csv', 'xlsx']),
   fileName: z.string().trim().min(1).max(255),
-  fileSha256: z.string().regex(/^[0-9a-f]{64}$/).optional(),
   csvText: z.string().max(HR_C12_IMPORT_MAX_CSV_CHARS).optional(),
   headers: z.array(z.string().max(200)).max(60).optional(),
   rows: z.array(zHrC12SheetRow).max(HR_C12_IMPORT_MAX_ROWS).optional(),
@@ -316,15 +315,6 @@ export const zHrC12ListResult = z.object({
 });
 export type HrC12ListResult = z.infer<typeof zHrC12ListResult>;
 
-export const zHrC12SummaryRowInput = z.strictObject({
-  alias: z.string().regex(/^E\d+$/),
-  status: z.enum(HR_C12_DISCREPANCY_STATUSES),
-  wageDiff: zMoney,
-  employeeContribDiff: zMoney,
-  employerContribDiff: zMoney,
-});
-export type HrC12SummaryRowInput = z.infer<typeof zHrC12SummaryRowInput>;
-
 export const zHrC12SummaryAsk = z
   .strictObject({
     reconcileId: zId.optional(),
@@ -332,21 +322,14 @@ export const zHrC12SummaryAsk = z
     periodMonth: zHrC12Month.optional(),
     lang: z.enum(['vi', 'en']).default('vi'),
     withAi: z.boolean().default(true),
-    preview: z
-      .strictObject({
-        payrollRunStatus: z.string().max(32).nullable(),
-        counts: zHrC12Counts,
-        totals: zHrC12Totals,
-        rows: z.array(zHrC12SummaryRowInput).max(200),
-      })
-      .optional(),
+    source: zHrC12PreviewInput.optional(),
   })
   .superRefine((value, ctx) => {
-    if (!value.reconcileId && (!value.periodMonth || !value.preview)) {
+    if (!value.reconcileId && !value.source) {
       ctx.addIssue({
         code: 'custom',
         path: ['reconcileId'],
-        message: 'Either reconcileId or periodMonth + preview must be supplied',
+        message: 'Either reconcileId or source must be supplied',
       });
     }
   });
@@ -366,6 +349,7 @@ export type HrC12SummaryResult = z.infer<typeof zHrC12SummaryResult>;
 export const zHrC12AiSourceAsk = z.strictObject({
   reconcileId: zId.optional(),
   legalEntityId: zId.optional(),
+  source: zHrC12PreviewInput.optional(),
 });
 export type HrC12AiSourceAsk = z.input<typeof zHrC12AiSourceAsk>;
 

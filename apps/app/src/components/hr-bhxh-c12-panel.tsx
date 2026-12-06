@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Stage 13B (#6741, S13-2): Monthly BHXH C12 Excel/CSV Reconciliation panel inside /hr/declarations.
 // Client parses .xlsx via browser readFirstSheet(..., { refuseMacros: true, refuseFormulas: true })
-// and computes SHA-256 before calling hr.payroll.c12.preview + hr.payroll.c12.save.
+// before calling hr.payroll.c12.preview + hr.payroll.c12.save; server computes SHA-256 & all figures.
 // Never mutates payroll runs or posts accounting vouchers.
 import { useMutation, useQuery } from '@tanstack/react-query';
 import { useState, type ChangeEvent } from 'react';
@@ -40,24 +40,15 @@ const NUM = 'text-right tabular-nums';
 type PendingC12File =
   | {
       fileName: string;
-      fileSha256: string;
       fileType: 'csv';
       csvText: string;
     }
   | {
       fileName: string;
-      fileSha256: string;
       fileType: 'xlsx';
       headers: string[];
       rows: HrC12SheetRow[];
     };
-
-async function sha256HexBytes(bytes: Uint8Array): Promise<string> {
-  const copy = new Uint8Array(bytes.byteLength);
-  copy.set(bytes);
-  const digest = await globalThis.crypto.subtle.digest('SHA-256', copy.buffer);
-  return [...new Uint8Array(digest)].map((b) => b.toString(16).padStart(2, '0')).join('');
-}
 
 function foldHeaderClient(input: string): string {
   return input
@@ -216,7 +207,6 @@ export function HrBhxhC12ReconcilePanel({ orgSlug }: { orgSlug: string }) {
         periodMonth,
         fileType: filePayload.fileType,
         fileName: filePayload.fileName,
-        fileSha256: filePayload.fileSha256,
         ...(filePayload.fileType === 'csv'
           ? { csvText: filePayload.csvText }
           : { headers: filePayload.headers, rows: filePayload.rows }),
@@ -244,7 +234,6 @@ export function HrBhxhC12ReconcilePanel({ orgSlug }: { orgSlug: string }) {
         periodMonth,
         fileType: filePayload.fileType,
         fileName: filePayload.fileName,
-        fileSha256: filePayload.fileSha256,
         ...(filePayload.fileType === 'csv'
           ? { csvText: filePayload.csvText }
           : { headers: filePayload.headers, rows: filePayload.rows }),
@@ -274,7 +263,11 @@ export function HrBhxhC12ReconcilePanel({ orgSlug }: { orgSlug: string }) {
   });
 
   const lyMut = useMutation({
-    mutationFn: async (args: { reconcileId?: string; currentPreview?: HrC12PreviewResult }) => {
+    mutationFn: async (args: {
+      reconcileId?: string;
+      sourceFile?: PendingC12File;
+      currentPreview?: HrC12PreviewResult;
+    }) => {
       if (args.reconcileId) {
         return api.hr.payroll.c12.summary({
           reconcileId: args.reconcileId,
@@ -283,22 +276,21 @@ export function HrBhxhC12ReconcilePanel({ orgSlug }: { orgSlug: string }) {
         });
       }
       const p = args.currentPreview!;
+      const sf = args.sourceFile!;
       return api.hr.payroll.c12.summary({
         legalEntityId: p.legalEntityId,
         periodMonth: p.periodMonth,
         lang: locale,
         withAi: true,
-        preview: {
-          payrollRunStatus: p.payrollRunStatus,
-          counts: p.counts,
-          totals: p.totals,
-          rows: p.rows.slice(0, 200).map((r) => ({
-            alias: r.alias,
-            status: r.status,
-            wageDiff: r.wageDiff,
-            employeeContribDiff: r.employeeContribDiff,
-            employerContribDiff: r.employerContribDiff,
-          })),
+        source: {
+          legalEntityId: p.legalEntityId,
+          periodMonth: p.periodMonth,
+          fileType: sf.fileType,
+          fileName: sf.fileName,
+          ...(sf.fileType === 'csv'
+            ? { csvText: sf.csvText }
+            : { headers: sf.headers, rows: sf.rows }),
+          matchByInsuranceNumber: p.usedInsuranceNumberMatch,
         },
       });
     },
@@ -319,13 +311,11 @@ export function HrBhxhC12ReconcilePanel({ orgSlug }: { orgSlug: string }) {
     try {
       const lower = file.name.toLowerCase();
       const rawBytes = new Uint8Array(await file.arrayBuffer());
-      const fileSha256 = await sha256HexBytes(rawBytes);
 
       if (lower.endsWith('.xlsx')) {
         const { headers, rows } = await parseC12XlsxToSheet(rawBytes);
         const payload: PendingC12File = {
           fileName: file.name,
-          fileSha256,
           fileType: 'xlsx',
           headers,
           rows,
@@ -338,7 +328,6 @@ export function HrBhxhC12ReconcilePanel({ orgSlug }: { orgSlug: string }) {
         const csvText = new TextDecoder('utf-8').decode(rawBytes);
         const payload: PendingC12File = {
           fileName: file.name,
-          fileSha256,
           fileType: 'csv',
           csvText,
         };
@@ -516,7 +505,7 @@ export function HrBhxhC12ReconcilePanel({ orgSlug }: { orgSlug: string }) {
                   lyMut.mutate(
                     selectedSaved
                       ? { reconcileId: selectedSaved.id }
-                      : { currentPreview: preview! },
+                      : { sourceFile: pendingFile!, currentPreview: preview! },
                   )
                 }
                 data-testid="hr-c12-ask-ly"

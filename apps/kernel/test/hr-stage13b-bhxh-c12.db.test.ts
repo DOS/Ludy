@@ -16,6 +16,7 @@ import { createDb, createPool } from '@ludy/db';
 import { migrate, setRolePasswords } from '@ludy/db/migrate';
 import { createOrg, kernelCommands, kernelQueries, upsertIdentity } from '@ludy/kernel';
 import type {
+  HrC12AiSourceAsk,
   HrC12ListResult,
   HrC12PreviewResult,
   HrC12ReconcileView,
@@ -381,23 +382,22 @@ suite('HR Stage 13B monthly BHXH C12 Excel/CSV reconciliation & Ly summary (#674
     });
     expect(mfaXlsxPreview.rows.every((r) => r.matchedBy === 'insurance_number')).toBe(true);
 
-    // 4. SHA-256 idempotent save, zero money/BHXH in audit_event, zero employeeName/BHXH in discrepancies_json
+    // 4. Server-computed SHA-256 idempotent save, zero money/BHXH in audit_event, zero employeeName/BHXH in discrepancies_json
     const csvSha = createHash('sha256').update(Buffer.from(csvText, 'utf8')).digest('hex');
     const saved1 = await o.exec<HrC12SaveResult>(o.admin, 'hr.declaration.c12.save', {
       periodMonth: '2026-11',
       fileType: 'csv',
       fileName: 'c12-2026-11.csv',
-      fileSha256: csvSha,
       csvText,
     });
     expect(saved1.idempotent).toBe(false);
     expect(saved1.reconcile.status).toBe('previewed');
+    expect(saved1.reconcile.fileSha256).toBe(csvSha);
 
     const saved2 = await o.exec<HrC12SaveResult>(o.admin, 'hr.declaration.c12.save', {
       periodMonth: '2026-11',
       fileType: 'csv',
       fileName: 'c12-2026-11.csv',
-      fileSha256: csvSha,
       csvText,
     });
     expect(saved2.idempotent).toBe(true);
@@ -433,14 +433,36 @@ suite('HR Stage 13B monthly BHXH C12 Excel/CSV reconciliation & Ly summary (#674
     expect(runAfter.status).toBe('draft');
     expect(runAfter.lines).toHaveLength(3);
 
-    // 5. Ly AI summary (AI off deterministic fallback & AI on with meter + PayrollPromptLeakError protection)
+    // 5. Ly AI summary (saved reconcileId & server-recomputed preview source, AI off fallback & metered AI on)
     const ports = {
-      read: (inp: { reconcileId?: string; legalEntityId?: string }) =>
+      read: (inp: HrC12AiSourceAsk) =>
         o.query<HrC12AiSource>(o.admin, 'hr.declaration.c12.ai_source', inp),
       isAiStopped: async () => false,
       record: (inp: { reconcileId: string | null; periodMonth: string; aiState: string }) =>
         o.exec<{ ok: true }>(o.admin, 'hr.declaration.c12.ai_audit', inp),
     };
+    const lyPreviewOff = await summarizeBhxhC12Reconciliation(
+      hrC12Ai(null, new DraftBudget()),
+      ports,
+      rt,
+      o.orgId,
+      asUser(o.admin),
+      {
+        lang: 'vi',
+        withAi: false,
+        source: {
+          periodMonth: '2026-11',
+          fileType: 'csv',
+          fileName: 'c12-2026-11.csv',
+          csvText,
+        },
+      },
+    );
+    expect(lyPreviewOff.reconcileId).toBeNull();
+    expect(lyPreviewOff.aiState).toBe('off');
+    expect(lyPreviewOff.counts.totalC12Rows).toBe(3);
+    expect(lyPreviewOff.totals.c12TotalWage).toBe('46000000.00');
+
     const lyOff = await summarizeBhxhC12Reconciliation(
       hrC12Ai(null, new DraftBudget()),
       ports,

@@ -10,6 +10,7 @@ import {
   type InboxReader,
 } from '@ludy/agent';
 import type {
+  HrC12AiSourceAsk,
   HrC12AiState,
   HrC12SummaryAsk,
   HrC12SummaryResult,
@@ -25,7 +26,7 @@ export interface HrC12Ai {
 }
 
 export interface HrC12Ports {
-  read: (input: { reconcileId?: string; legalEntityId?: string }) => Promise<HrC12AiSource>;
+  read: (input: HrC12AiSourceAsk) => Promise<HrC12AiSource>;
   isAiStopped: () => Promise<boolean>;
   record: (input: {
     reconcileId: string | null;
@@ -60,15 +61,15 @@ export async function summarizeBhxhC12Reconciliation(
   const source = await ports.read({
     ...(input.reconcileId ? { reconcileId: input.reconcileId } : {}),
     ...(input.legalEntityId ? { legalEntityId: input.legalEntityId } : {}),
+    ...(input.source ? { source: input.source } : {}),
   });
 
-  const periodMonth = source.periodMonth ?? input.periodMonth;
-  const counts = source.counts ?? input.preview?.counts;
-  const totals = source.totals ?? input.preview?.totals;
-  const payrollRunStatus = source.reconcileId
-    ? source.payrollRunStatus
-    : (input.preview?.payrollRunStatus ?? null);
-  const rows = source.reconcileId ? source.rows : (input.preview?.rows ?? []);
+  // Always use server-computed reconciliation figures (never trust client-supplied preview numbers).
+  const periodMonth = source.periodMonth;
+  const counts = source.counts;
+  const totals = source.totals;
+  const payrollRunStatus = source.payrollRunStatus;
+  const rows = source.rows;
 
   if (!periodMonth || !counts || !totals) {
     throw new DomainError('HR_C12_SUMMARY_MISSING_SOURCE', 422, 'Thiếu dữ liệu đối chiếu BHXH C12 để tóm tắt');

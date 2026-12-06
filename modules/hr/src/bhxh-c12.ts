@@ -569,11 +569,11 @@ async function computeC12Reconciliation(
     table.rows,
   );
 
+  // Always compute SHA-256 on the server from actual uploaded content (never trust a client-supplied digest).
   const fileSha256 =
-    parsed.fileSha256 ??
-    (parsed.fileType === 'csv'
+    parsed.fileType === 'csv'
       ? sha256Hex(Buffer.from(parsed.csvText!, 'utf8'))
-      : sha256Hex(Buffer.from(JSON.stringify({ headers: table.headers, rows: table.rows }), 'utf8')));
+      : sha256Hex(Buffer.from(JSON.stringify({ headers: table.headers, rows: table.rows }), 'utf8'));
 
   const [employees, payrollRun] = await Promise.all([
     parsed.matchByInsuranceNumber
@@ -1453,7 +1453,7 @@ export const bhxhC12AiSource = defineQuery({
 
     const legalEntityId = reconcileRow
       ? reconcileRow.legal_entity_id
-      : await resolveEntity(ctx, parsed.legalEntityId);
+      : await resolveEntity(ctx, parsed.legalEntityId ?? parsed.source?.legalEntityId);
 
     const [aiStatusRows, tenantRow, leRow, employeeRows, payrollRunRow] = await Promise.all([
       sql<{ ai_stopped: boolean; budget_spent: boolean }>`
@@ -1512,14 +1512,39 @@ export const bhxhC12AiSource = defineQuery({
     }
 
     if (!reconcileRow) {
+      if (!parsed.source) {
+        return {
+          reconcileId: null,
+          legalEntityId,
+          periodMonth: null,
+          payrollRunStatus: null,
+          counts: null,
+          totals: null,
+          rows: [],
+          forbiddenNames: [...forbiddenSet],
+          aiStopped: aiStatusRows.rows[0]?.ai_stopped === true,
+          aiBudgetSpent: aiStatusRows.rows[0]?.budget_spent === true,
+        };
+      }
+      const recomputed = await computeC12Reconciliation(ctx, parsed.source, legalEntityId);
+      const prioritizedPreview = [
+        ...recomputed.viewDiscrepancies.filter((d) => d.status !== 'matched'),
+        ...recomputed.viewDiscrepancies.filter((d) => d.status === 'matched'),
+      ];
       return {
         reconcileId: null,
         legalEntityId,
-        periodMonth: null,
-        payrollRunStatus: null,
-        counts: null,
-        totals: null,
-        rows: [],
+        periodMonth: parsed.source.periodMonth,
+        payrollRunStatus: recomputed.payrollRunStatus,
+        counts: recomputed.counts,
+        totals: recomputed.totals,
+        rows: prioritizedPreview.slice(0, 200).map((d) => ({
+          alias: d.alias,
+          status: d.status,
+          wageDiff: d.wageDiff,
+          employeeContribDiff: d.employeeContribDiff,
+          employerContribDiff: d.employerContribDiff,
+        })),
         forbiddenNames: [...forbiddenSet],
         aiStopped: aiStatusRows.rows[0]?.ai_stopped === true,
         aiBudgetSpent: aiStatusRows.rows[0]?.budget_spent === true,
