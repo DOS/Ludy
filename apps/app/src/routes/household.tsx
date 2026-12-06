@@ -1232,7 +1232,7 @@ function CnkdReturn({ entityId, trades }: { entityId: string; trades: readonly s
       {data && (
         <>
           {quarterOpen && (
-            <Alert className="mb-3" id="household-cnkd-open-note" data-testid="household-cnkd-open">
+            <Alert role="note" className="mb-3" id="household-cnkd-open-note" data-testid="household-cnkd-open">
               <AlertDescription>{t('cnkdQuarterOpen', { date: f.date(cnkdAvailableFrom(data.period.to)) })}</AlertDescription>
             </Alert>
           )}
