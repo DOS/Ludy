@@ -10,7 +10,7 @@ import { zId } from './schemas.ts';
 
 // The items, in the fixed order the screen shows them when there is no ordering from the coworker: what a later step reads comes first, the lock after the closing entry (a locked
 // December refuses it), then the returns, then the e-invoice series of the new year.
-export const YEAR_END_ITEMS = ['balances', 'depreciation', 'stock_count', 'closing_entry', 'months_locked', 'statements', 'cit', 'pit', 'household_return', 'einvoice_series'] as const;
+export const YEAR_END_ITEMS = ['balances', 'depreciation', 'stock_count', 'closing_entry', 'result_carried', 'months_locked', 'statements', 'cit', 'pit', 'household_return', 'einvoice_series'] as const;
 export const zYearEndKey = z.enum(YEAR_END_ITEMS);
 export type YearEndKey = z.infer<typeof zYearEndKey>;
 

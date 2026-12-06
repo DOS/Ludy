@@ -577,7 +577,7 @@ suite('HR Stage 13A Performance Appraisal Cycle & Ly Review Draft (#6740 S13-1)'
     });
     expect(closedCycle.status).toBe('closed');
     await expect(
-      o.exec(o.owner, 'hr.appraisal.finalize', {
+      o.exec(o.admin, 'hr.appraisal.finalize', {
         participantId: ownerPart.id,
         finalRatingBand: 'meets',
         finalOutcome: 'keep',

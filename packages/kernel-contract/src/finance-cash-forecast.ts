@@ -28,7 +28,8 @@ export type CashForecastNotIncluded = z.infer<typeof zCashForecastNotIncluded>;
 
 // receipt: an open sales invoice on its due date. payable: an open purchase invoice on its estimated date (an overdue one on day 0). approved_payment: an approved supplier payment on the first
 // day its bank file may go. unlinked_payable: the part of 331 no purchase invoice covers, on day 0. entered_in and entered_out: an occurrence of an item the owner entered (#5326), money coming in or going out.
-export const CASH_FORECAST_ITEM_KINDS = ['receipt', 'payable', 'approved_payment', 'unlinked_payable', 'entered_in', 'entered_out'] as const;
+// derived_tax: an estimated tax outflow derived from the books (VAT payable or provisional CIT) on its statutory due date (#6773).
+export const CASH_FORECAST_ITEM_KINDS = ['receipt', 'payable', 'approved_payment', 'unlinked_payable', 'entered_in', 'entered_out', 'derived_tax'] as const;
 export const zCashForecastItemKind = z.enum(CASH_FORECAST_ITEM_KINDS);
 export type CashForecastItemKind = z.infer<typeof zCashForecastItemKind>;
 
@@ -53,12 +54,32 @@ export type CashForecastCheckpoint = z.infer<typeof zCashForecastCheckpoint>;
 export const zCashForecastTaxMarker = z.object({ obligation: z.string().min(1).max(64), period: z.string().min(1).max(32), dueDate: zLocalDate });
 export type CashForecastTaxMarker = z.infer<typeof zCashForecastTaxMarker>;
 
+// Derived read-only tax estimate rows (#6773): net VAT payable of the last ended VAT period and provisional CIT of the last ended quarter, placed on their statutory due dates when not marked done/paid.
+export const CASH_FORECAST_TAX_ESTIMATE_KINDS = ['vat_payable', 'cit_provisional'] as const;
+export const zCashForecastTaxEstimateKind = z.enum(CASH_FORECAST_TAX_ESTIMATE_KINDS);
+export type CashForecastTaxEstimateKind = z.infer<typeof zCashForecastTaxEstimateKind>;
+
+export const zCashForecastTaxEstimate = z.object({
+  kind: zCashForecastTaxEstimateKind,
+  obligation: z.enum(['vat_return', 'cit_provisional']),
+  period: z.string().min(1).max(32),
+  dueDate: zLocalDate,
+  amount: zMoney,
+  // Always 'derived_tax': read-only estimate derived from the books, never mixed with the owner's manual items.
+  source: z.literal('derived_tax'),
+});
+export type CashForecastTaxEstimate = z.infer<typeof zCashForecastTaxEstimate>;
+
 // asOf is day 0 (the database's today, in Vietnam, when left out); the screen leaves it out. It lies between these days: past the year 9999 a date has no four-digit text and the forecast's own day series (addDays)
 // would answer odd dates, and no books reach so far (the same bounds as the dates of an entered item below).
 const CASH_FORECAST_AS_OF_FIRST_DAY = '2000-01-01';
 const CASH_FORECAST_AS_OF_LAST_DAY = '2100-12-31';
 const zForecastAsOf = zLocalDate.refine((d) => d >= CASH_FORECAST_AS_OF_FIRST_DAY && d <= CASH_FORECAST_AS_OF_LAST_DAY, 'between 2000-01-01 and 2100-12-31');
-export const zFinanceCashForecastInput = z.object({ asOf: zForecastAsOf.optional(), legalEntityId: zId.optional() });
+export const zFinanceCashForecastInput = z.object({
+  asOf: zForecastAsOf.optional(),
+  legalEntityId: zId.optional(),
+  includeTaxEstimates: z.boolean().optional(),
+});
 export type FinanceCashForecastInput = z.infer<typeof zFinanceCashForecastInput>;
 
 export const zCashForecast = z.object({
@@ -83,6 +104,10 @@ export const zCashForecast = z.object({
   estimatedPayables: z.boolean().optional(),
   notIncluded: z.array(zCashForecastNotIncluded),
   taxMarkers: z.array(zCashForecastTaxMarker),
+  // Up to two derived read-only tax estimate rows from the books (net VAT payable of the last ended period, provisional CIT of the last ended quarter) on their statutory due dates (#6773).
+  taxEstimates: z.array(zCashForecastTaxEstimate).max(2),
+  // Whether derived tax estimates were included in the forecast projection (true by default).
+  includeTaxEstimates: z.boolean(),
   // True when the entity has more customers, suppliers, invoices or approved payments than one forecast reads: the figures are then partial.
   truncated: z.boolean(),
 });

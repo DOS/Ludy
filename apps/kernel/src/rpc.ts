@@ -111,6 +111,7 @@ import {
 } from './meeting-portal-update-ai.ts';
 import { minutesLink, postMinutesFromClick, saveMinutesChannel, type MinutesChatDeps } from './meeting-chat.ts';
 import { saveMeetingSummaryAsNote } from './notes-meeting-summary.ts';
+import { saveMeetingActionItemsAsTodos } from './notes-meeting-todos.ts';
 import { explainPayrollDiff, explainPayslip, explainSelfPayslip, flagMonth, prepareMonth, type PayrollAi, type PayrollExplainAi, type PayrollReads, type SelfPayrollExplainReads } from './payroll-coworker-ai.ts';
 import { checkLaborReadiness, type LaborCheckAi, type LaborCheckPorts } from './labor-coworker-ai.ts';
 import { generateRecruitingBrief, type RecruitingBriefAi, type RecruitingBriefPorts } from './recruiting-coworker-ai.ts';
@@ -2902,6 +2903,7 @@ export function createRpcHandler(
       fromMeetingSummary: os.notes.fromMeetingSummary.handler(({ context, input }) =>
         inNotes(context, (orgId, actor) => saveMeetingSummaryAsNote(runtime, orgId, actor, input)),
       ),
+      meetingHandoffState: os.notes.meetingHandoffState.handler(notesQuery('notes.meeting_handoff.state')),
       update: os.notes.update.handler(notesCommand('notes.note.update')),
       versions: os.notes.versions.handler(notesQuery('notes.note.versions')),
       restoreVersion: os.notes.restoreVersion.handler(notesCommand('notes.note.restore_version')),
@@ -2965,6 +2967,9 @@ export function createRpcHandler(
         create: os.notes.todos.create.handler(notesCommand('notes.todo.create')),
         quickCapture: os.notes.todos.quickCapture.handler(notesCommand('notes.todo.quick_capture')),
         acceptSuggestions: os.notes.todos.acceptSuggestions.handler(notesCommand('notes.todo.accept_suggestions')),
+        fromMeetingActionItem: os.notes.todos.fromMeetingActionItem.handler(({ context, input }) =>
+          inNotes(context, (orgId, actor) => saveMeetingActionItemsAsTodos(runtime, orgId, actor, input)),
+        ),
         update: os.notes.todos.update.handler(notesCommand('notes.todo.update')),
         complete: os.notes.todos.complete.handler(notesCommand('notes.todo.complete')),
         reopen: os.notes.todos.reopen.handler(notesCommand('notes.todo.reopen')),
@@ -6414,6 +6419,9 @@ export function createRpcHandler(
     vat: {
       period: os.vat.period.handler(({ context, input }) =>
         inFinance(context, (orgId, actor) => runtime.query('finance.vat.period', input, { actor, orgId })),
+      ),
+      ledgerTie: os.vat.ledgerTie.handler(({ context, input }) =>
+        inFinance(context, (orgId, actor) => runtime.query('finance.vat.ledger_tie', input, { actor, orgId })),
       ),
       // The sentence is asked of the model outside any transaction, from the lists the working read in the member's own one (their legal entities only).
       explain: os.vat.explain.handler(({ context, input }) =>

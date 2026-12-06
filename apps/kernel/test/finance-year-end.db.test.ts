@@ -118,7 +118,7 @@ suite('the year-end checklist', () => {
   it('reads an org with nothing in it: done on the balances, not applicable where nothing is kept, and open on the closing entry and the lock', async () => {
     const view = await yearEnd(2024);
     expect(view).toMatchObject({ year: 2024, legalEntityId: defaultEntity, over: true });
-    expect(view.items.map((i) => i.key)).toEqual(['balances', 'depreciation', 'stock_count', 'closing_entry', 'months_locked', 'statements', 'cit', 'pit', 'household_return', 'einvoice_series']);
+    expect(view.items.map((i) => i.key)).toEqual(['balances', 'depreciation', 'stock_count', 'closing_entry', 'result_carried', 'months_locked', 'statements', 'cit', 'pit', 'household_return', 'einvoice_series']);
     expect(item(view, 'balances')).toEqual({ key: 'balances', state: 'done', waiting: false, count: 0, due: null });
     for (const key of ['depreciation', 'stock_count', 'statements', 'cit', 'pit', 'household_return', 'einvoice_series'] as const) expect(item(view, key)?.state, key).toBe('na');
     expect(item(view, 'closing_entry')).toEqual({ key: 'closing_entry', state: 'open', waiting: false, count: 1, due: null });
@@ -226,7 +226,7 @@ suite('the year-end checklist', () => {
     const open = await yearEnd(2024, o.owner, o.orgId, household);
     // 31 January 2025 is a Friday.
     expect(item(open, 'household_return')).toEqual({ key: 'household_return', state: 'open', waiting: false, count: 1, due: '2025-01-31' });
-    for (const key of ['closing_entry', 'statements', 'cit', 'pit'] as const) expect(item(open, key)?.state, key).toBe('na');
+    for (const key of ['closing_entry', 'result_carried', 'statements', 'cit', 'pit'] as const) expect(item(open, key)?.state, key).toBe('na');
     // An export of another quarter or another book is not it.
     await rt.execute('finance.household.export', { legalEntityId: household, book: '01/CNKD', period: '2024-Q3', rows: 3 }, { actor: asUser(o.owner), orgId: o.orgId });
     expect(item(await yearEnd(2024, o.owner, o.orgId, household), 'household_return')?.state).toBe('open');
