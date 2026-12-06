@@ -2,7 +2,7 @@
 // Vietnamese copy of the Ludy eSign page (/esign). esign-en.ts mirrors this shape. Covers v0.3.22 (5f91262544, live
 // on pilot and app.ludy.vn: Slices 1-13 plus #6757 36-bank automatic EMVCo NAPAS 247 deposit VietQR) and Slice 14
 // (#6955/#6956 merged on dev, queued for Batch 14 dev -> main and next pilot: 1-click counter QR kiosk, mobile camera
-// CCCD capture with EXIF/GPS strip, Vy Vision ID photo KYC + deterministic idQrOrText fallback); live public CA
+// CCCD capture with EXIF/GPS strip, AI Vision ID photo KYC + deterministic idQrOrText fallback); live public CA
 // credentials (#62), Decree 337/2025 VNeID/C06 (Slice 6e) and direct NAPAS/VNeID verification (#2535) stay under "soon".
 // Company names, amounts and document numbers are example data and stay the same in both languages where they are names.
 import type { EsignComparisonCopy } from '../components/apps/esign-comparison';
@@ -110,7 +110,7 @@ export const esignVi = {
           'Hộp cát làm phẳng chữ ký PNG, con dấu đỏ, lựa chọn và chữ tiếng Việt chuẩn dấu (Be Vietnam Pro), loại bỏ script tương tác; hồ sơ 1 PDF niêm phong kèm trang chứng nhận riêng, còn bộ 2-5 PDF gộp mục lục từng tài liệu và nối trang Chứng nhận liệt kê phạm vi trang cùng mã băm SHA-256 gốc của từng tệp rồi gửi email kèm bản niêm phong và certificate.json cho các bên và CC (đính kèm trực tiếp dưới 18 MB)',
           'Xuất gói ZIP hồ sơ kiểm toán theo từng hồ sơ (/api/sign/envelopes/:id/dossier.zip) và theo quý cho kế toán/thuế (/api/sign/audit-dossier.zip): đóng gói PDF niêm phong, Chứng nhận kiểm toán, PDF gốc, chứng từ đính kèm KYC, chữ ký CA/PAdES, minh chứng VietQR và bảng kê CSV chống công thức độc hại kèm nhật ký sign.dossier.export, kiểm tra sẵn sàng tất định và đánh giá tuỳ chọn từ đồng nghiệp AI (sign.audit_readiness)',
           'Chuỗi sự kiện nối đuôi bằng mã băm SHA-256 (chỉ cho thêm mới, bị cơ sở dữ liệu chặn sửa hoặc xoá) lưu đủ dấu vết ký, sắp xếp bộ tài liệu, Hỏi & Đáp điều khoản, phiên bản sửa đổi, uỷ quyền, sửa người nhận, ký tại quầy, bản chụp thông báo đặt cọc và mã băm tệp đính kèm cùng mã chứng chỉ dạng CS-XXXX-XXXX-XXXX',
-          'Đối chiếu chứng từ KYC đính kèm ngay trong màn hình hồ sơ (EnvelopeKycCard, không mở ra trang ký công khai): tự động kiểm tra SHA-256, loại tệp, tách mã số thuế MST (10 hoặc 13 số), số CCCD (12 số) và đối chiếu tất định theo QR/chữ CCCD (idQrOrText) chạy ngay cả khi tắt AI, đồng thời hỗ trợ Vy Vision đọc ảnh CCCD JPEG/PNG (extractVietnameseIdDocumentFields) qua đồng hồ ngân sách AI (che số định danh gốc thành ********XXXX và luôn bắt buộc con người bấm xác nhận Đánh dấu đã khớp hoặc Cần kiểm tra lại); màn hình Xác minh tệp (/sign/verify) tính mã băm SHA-256 bằng Web Crypto ngay tại máy đối chiếu certificate.json, kèm Sandbox PAdES ngoại tuyến và giao diện VNPT SmartCA, Viettel MySign, MISA WeSign',
+          `Đối chiếu chứng từ KYC đính kèm ngay trong màn hình hồ sơ (EnvelopeKycCard, không mở ra trang ký công khai): tự động kiểm tra SHA-256, loại tệp, tách mã số thuế MST (10 hoặc 13 số), số CCCD (12 số) và đối chiếu tất định theo QR/chữ CCCD (idQrOrText) chạy ngay cả khi tắt AI, đồng thời hỗ trợ ${N.gm} Vision đọc ảnh CCCD JPEG/PNG (extractVietnameseIdDocumentFields) qua đồng hồ ngân sách AI (che số định danh gốc thành ********XXXX và luôn bắt buộc con người bấm xác nhận Đánh dấu đã khớp hoặc Cần kiểm tra lại); màn hình Xác minh tệp (/sign/verify) tính mã băm SHA-256 bằng Web Crypto ngay tại máy đối chiếu certificate.json, kèm Sandbox PAdES ngoại tuyến và giao diện VNPT SmartCA, Viettel MySign, MISA WeSign`,
         ],
       },
       {
@@ -140,7 +140,7 @@ export const esignVi = {
   },
   soon: {
     title: 'Sắp ra mắt',
-    lead: 'Các hạng mục dưới đây còn phụ thuộc thông số đối tác thực tế, xác thực NAPAS/VNeID trực tiếp hoặc thẩm định pháp lý trước khi bật cho doanh nghiệp dùng rộng rãi. Về tiến độ phát hành: bản v0.3.22 (5f91262544: Slices 1-13 cộng đặt cọc VietQR tự động 36 ngân hàng #6757) đang chạy thực tế trên pilot và app.ludy.vn; Slice 14 (#6955/#6956: kiosk QR tại quầy 1 chạm, chụp ảnh CCCD camera sau xoá EXIF/GPS và Vy Vision KYC + đối chiếu tất định idQrOrText) đã hợp nhất trên dev và chờ đợt nâng Batch 14 lên main cùng bản pilot kế tiếp.',
+    lead: `Các hạng mục dưới đây còn phụ thuộc thông số đối tác thực tế, xác thực NAPAS/VNeID trực tiếp hoặc thẩm định pháp lý trước khi bật cho doanh nghiệp dùng rộng rãi. Về tiến độ phát hành: bản v0.3.22 (5f91262544: Slices 1-13 cộng đặt cọc VietQR tự động 36 ngân hàng #6757) đang chạy thực tế trên pilot và app.ludy.vn; Slice 14 (#6955/#6956: kiosk QR tại quầy 1 chạm, chụp ảnh CCCD camera sau xoá EXIF/GPS và ${N.gm} Vision KYC + đối chiếu tất định idQrOrText) đã hợp nhất trên dev và chờ đợt nâng Batch 14 lên main cùng bản pilot kế tiếp.`,
     label: 'Sắp ra mắt',
     items: [
       {
@@ -164,7 +164,7 @@ export const esignVi = {
       'Tóm tắt điều khoản chính, gắn cờ điều khoản rủi ro, so sánh biến động rủi ro giữa bản v1 và v2, gợi ý điều khoản khi soạn hợp đồng mẫu, gợi ý trả lời Hỏi & Đáp điều khoản bám sổ tay SME (sign.negotiation_assist) và gợi ý điều khoản nối tiếp khi lập gia hạn, phụ lục hay thanh lý (sign.addendum_draft)',
       'Với bộ 2-5 PDF (sign.packet_consistency), đề xuất cảnh báo lệch tổng tiền, ngày hiệu lực hay tên pháp nhân kèm tài liệu, số trang và trích dẫn nguyên văn (cùng kiểm tra hệ thống phát hiện phụ lục thiếu ô ký)',
       'Chấm đối chiếu theo Sổ tay quy tắc SME kèm câu trích nguyên văn theo trang và gợi ý sửa đổi chép một chạm; tóm tắt đầu việc hoàn thành cho biên bản nghiệm thu dự án và gợi ý ghi chú cầu nối sau niêm phong sang Tài chính/CRM (sign.post_seal_draft)',
-      'Trích xuất đề xuất ngày hiệu lực, gia hạn, giá trị, khoản cọc và nghĩa vụ sau ký; đọc ảnh CCCD JPEG/PNG qua Vy Vision (extractVietnameseIdDocumentFields) che số thành ********XXXX để so sánh chứng từ KYC (bên cạnh đối chiếu tất định idQrOrText khi tắt AI, luôn chờ người bấm xác nhận); đánh giá mức sẵn sàng trước khi xuất ZIP kiểm toán (sign.audit_readiness); và trả lời Hỏi đáp kho hợp đồng bám sát từng trang đã lập chỉ mục trong phạm vi quyền đọc của bạn (sign.vault_qa)',
+      `Trích xuất đề xuất ngày hiệu lực, gia hạn, giá trị, khoản cọc và nghĩa vụ sau ký; đọc ảnh CCCD JPEG/PNG qua ${N.gm} Vision (extractVietnameseIdDocumentFields) che số thành ********XXXX để so sánh chứng từ KYC (bên cạnh đối chiếu tất định idQrOrText khi tắt AI, luôn chờ người bấm xác nhận); đánh giá mức sẵn sàng trước khi xuất ZIP kiểm toán (sign.audit_readiness); và trả lời Hỏi đáp kho hợp đồng bám sát từng trang đã lập chỉ mục trong phạm vi quyền đọc của bạn (sign.vault_qa)`,
       'Tuân thủ ngân sách tháng, công tắc từng tính năng và nút Dừng AI trong Ludy AI; tự động chuyển về ánh xạ CRM tất định, mẫu nhanh điều kiện/công thức SME, tạo PDF gia hạn/phụ lục ngoại tuyến, tổng hợp danh mục decimal.js, kiểm tra sẵn sàng gói ZIP và thao tác thủ công khi AI tắt',
     ],
     doesNotTitle: `${N.gm} không làm`,
@@ -440,7 +440,7 @@ export const esignVi = {
   },
   comparison: {
     title: 'So sánh Ludy eSign với Documenso, DocuSign và MISA',
-    lead: 'Đối chiếu thực tế v13 cho hộ kinh doanh và SME Việt Nam: bản v0.3.22 (Slices 1-13 + đặt cọc VietQR tự động 36 ngân hàng #6757, dự phòng chuyển khoản thủ công 14 ngân hàng) đang chạy trên pilot và app.ludy.vn; Slice 14 trên dev bổ sung kiosk QR tại quầy 1 chạm (SignCounterQrDialog), chụp ảnh CCCD camera sau xoá EXIF/GPS (prepareSignCaptureFile) và Vy Vision KYC kèm đối chiếu tất định idQrOrText; tách rõ phần chứng thực CA chờ rà soát pháp lý (#62).',
+    lead: `Đối chiếu thực tế v13 cho hộ kinh doanh và SME Việt Nam: bản v0.3.22 (Slices 1-13 + đặt cọc VietQR tự động 36 ngân hàng #6757, dự phòng chuyển khoản thủ công 14 ngân hàng) đang chạy trên pilot và app.ludy.vn; Slice 14 trên dev bổ sung kiosk QR tại quầy 1 chạm (SignCounterQrDialog), chụp ảnh CCCD camera sau xoá EXIF/GPS (prepareSignCaptureFile) và ${N.gm} Vision KYC kèm đối chiếu tất định idQrOrText; tách rõ phần chứng thực CA chờ rà soát pháp lý (#62).`,
     caption: 'Bảng so sánh năng lực ký tài liệu điện tử v13 giữa Ludy eSign, Documenso, DocuSign và MISA AMIS WeSign + MISA eSign trên 11 tiêu chí cho doanh nghiệp nhỏ Việt Nam.',
     capabilityLabel: 'Tiêu chí',
     vendors: [
@@ -494,7 +494,7 @@ export const esignVi = {
         id: 'vn-signatures-kyc',
         label: 'Ký nháy, con dấu đỏ, duyệt nội bộ & KYC Việt Nam',
         values: [
-          'Ký nháy tất cả các trang một chạm, con dấu đỏ công ty/chức danh, quy trình duyệt nội bộ tuần tự/song song trước khi gửi (thẻ Phê duyệt), chụp ảnh CCCD camera sau điện thoại xoá EXIF/GPS (prepareSignCaptureFile) và đối chiếu KYC kết hợp Vy Vision (che số ********XXXX) cùng kiểm tra tất định idQrOrText khi tắt AI (Slice 14 trên dev).',
+          `Ký nháy tất cả các trang một chạm, con dấu đỏ công ty/chức danh, quy trình duyệt nội bộ tuần tự/song song trước khi gửi (thẻ Phê duyệt), chụp ảnh CCCD camera sau điện thoại xoá EXIF/GPS (prepareSignCaptureFile) và đối chiếu KYC kết hợp ${N.gm} Vision (che số ********XXXX) cùng kiểm tra tất định idQrOrText khi tắt AI (Slice 14 trên dev).`,
           'Đặt ô ký tắt thủ công từng trang, chưa có cổng duyệt nội bộ trước khi gửi, con dấu đỏ hay kiểm tra KYC Việt Nam.',
           'Hỗ trợ đính kèm, con dấu và duyệt nội bộ ở gói cao, nhưng đặt ô ký tắt thủ công và không tách MST/CCCD Việt Nam.',
           'Hỗ trợ đầy đủ ký nháy, con dấu doanh nghiệp, trình ký nhiều cấp và eKYC qua CCCD hoặc khuôn mặt.',
@@ -561,7 +561,7 @@ export const esignVi = {
         ],
       },
     ],
-    note: 'Ghi chú đối chiếu v13 (06/12/2026): bản v0.3.22 (5f91262544: Slices 1-13 cộng đặt cọc VietQR tự động 36 ngân hàng #6757, dự phòng thủ công 14 ngân hàng, kiểm tra CRC-16/CCITT-FALSE và jsQR, 19 tính năng AI đo ngân sách) đang chạy thực tế trên pilot và app.ludy.vn; Slice 14 (#6955/#6956: kiosk QR tại quầy 1 chạm SignCounterQrDialog, chụp ảnh CCCD camera sau xoá EXIF/GPS prepareSignCaptureFile, Vy Vision KYC extractVietnameseIdDocumentFields che số ********XXXX + đối chiếu tất định idQrOrText) đã hợp nhất trên dev và chờ đợt nâng Batch 14 lên main cùng bản pilot kế tiếp. Phạm vi của Documenso, DocuSign và MISA AMIS WeSign + MISA eSign được tổng hợp theo tài liệu công khai tại thời điểm tháng 12/2026; bật CA công cộng (#62), VNeID/Bộ Nội vụ (Slice 6e) và xác thực NAPAS/VNeID trực tiếp (#2535) vẫn giữ ở mục Sắp ra mắt.',
+    note: `Ghi chú đối chiếu v13 (06/12/2026): bản v0.3.22 (5f91262544: Slices 1-13 cộng đặt cọc VietQR tự động 36 ngân hàng #6757, dự phòng thủ công 14 ngân hàng, kiểm tra CRC-16/CCITT-FALSE và jsQR, 19 tính năng AI đo ngân sách) đang chạy thực tế trên pilot và app.ludy.vn; Slice 14 (#6955/#6956: kiosk QR tại quầy 1 chạm SignCounterQrDialog, chụp ảnh CCCD camera sau xoá EXIF/GPS prepareSignCaptureFile, ${N.gm} Vision KYC extractVietnameseIdDocumentFields che số ********XXXX + đối chiếu tất định idQrOrText) đã hợp nhất trên dev và chờ đợt nâng Batch 14 lên main cùng bản pilot kế tiếp. Phạm vi của Documenso, DocuSign và MISA AMIS WeSign + MISA eSign được tổng hợp theo tài liệu công khai tại thời điểm tháng 12/2026; bật CA công cộng (#62), VNeID/Bộ Nội vụ (Slice 6e) và xác thực NAPAS/VNeID trực tiếp (#2535) vẫn giữ ở mục Sắp ra mắt.`,
   },
 } satisfies AppPageCopy & { fragments: object; comparison: EsignComparisonCopy };
 
