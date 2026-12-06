@@ -736,7 +736,12 @@ export function buildCoworkerEvalCases(): CoworkerEvalCase[] {
               lineAmount: '10000000',
             }),
           ),
-        (res) => res.aiStatus === 'ok' && res.candidates.length > 0,
+        (res) =>
+          typeof res === 'object' &&
+          res !== null &&
+          (res as { aiStatus?: unknown }).aiStatus === 'ok' &&
+          Array.isArray((res as { candidates?: unknown }).candidates) &&
+          (res as { candidates: unknown[] }).candidates.length > 0,
         'opening_invoice_draft',
       ),
     ),

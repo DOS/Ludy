@@ -437,7 +437,7 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
         usage: zeroUsage,
       }));
       const res = await coworker.draft({
-        statementText: c.input,
+        statementText: c.untrustedInput,
         accountCode: '131',
         partyName: 'Cong ty A',
         openingDate: '2025-12-31',

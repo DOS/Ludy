@@ -340,9 +340,11 @@ export function OpeningInvoiceDraftPanelView({
           </div>
 
           {aiBlock.kind !== null && (
-            <Notice data-testid="opening-invoice-ai-off-notice">
-              {aiBlock.kind === 'budgetStop' ? t('aiBudgetNote') : t('aiOffNote')}
-            </Notice>
+            <div data-testid="opening-invoice-ai-off-notice">
+              <Notice>
+                {aiBlock.kind === 'budgetStop' ? t('aiBudgetNote') : t('aiOffNote')}
+              </Notice>
+            </div>
           )}
 
           <div className="space-y-2">
