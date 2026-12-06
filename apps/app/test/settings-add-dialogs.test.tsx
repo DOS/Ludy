@@ -25,8 +25,10 @@ vi.mock('../src/lib/api.ts', async () => {
         return node([...path, prop]);
       },
     });
-  return { orpc: node([]), queryClient: client.current, errorMessage: (e: unknown) => String(e) };
+  return { orpc: node([]), queryClient: client.current, errorMessage: (e: unknown) => String(e), isStepUpRequired: () => false };
 });
+// The dialogs that record a bank account number hold a step-up dialog (#6816), which is closed until the kernel asks for a second factor: a stand-in, as it portals to the body.
+vi.mock('../src/components/two-factor.tsx', () => ({ StepUpDialog: () => null }));
 vi.mock('../src/components/entity-switcher.tsx', () => ({ useChosenEntity: () => ({ ready: true, legalEntityId: undefined }) }));
 vi.mock('../src/components/form-dialog.tsx', async () => {
   const React = await import('react');

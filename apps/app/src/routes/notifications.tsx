@@ -85,7 +85,10 @@ export function NotificationsPage() {
   const navigate = useNavigate();
   const isDesktop = useMediaQuery(LG_UP);
   const list = useWorkNotifications();
-  const line = useNotificationLine((list.data?.items ?? []).some((n) => n.kind === 'meetings.tracker_alert'));
+  const line = useNotificationLine(
+    (list.data?.items ?? []).some((n) => n.kind === 'meetings.tracker_alert'),
+    (list.data?.items ?? []).some((n) => n.kind === 'finance.bank_number_changed'),
+  );
   const appLabel = useNotificationAppLabel();
   const titleOf = useNotificationTitle();
 
