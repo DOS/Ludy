@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // finance.month_close: the month-close checklist of the Kế toán screen, read only. For one legal entity and one calendar month it counts, by a read of the books each, what a
 // person still has to do before the month can be locked: pending proposals dated in the month, tax-portal invoices that match no voucher, bank statement lines not booked, marketplace
-// settlements and payouts not recorded, days on which cash on hand (111) ended below zero (#6769), the stock close not run, the VAT return not marked as filed, the month's depreciation and prepaid-cost allocation not posted, the period lock not covering the month. Every read is scoped by org_id and by the
+// settlements and payouts not recorded, days on which cash on hand (111) ended below zero (#6769), the stock close not run, the VAT return not marked as filed, the month's depreciation and prepaid-cost allocation not posted, brought-forward depreciation that does not match account 214 of the opening entry (#6792, a warning), the period lock not covering the month. Every read is scoped by org_id and by the
 // entity (and the restrictive le_scope policy of each table applies on top), is a count and never a list, and reads no amount. The coworker's note over the open items is asked of the
 // model elsewhere (apps/kernel finance-month-close-ai.ts); nothing here writes or posts.
 import { sql } from 'kysely';
@@ -18,6 +18,7 @@ import { VOUCHER_SOURCE } from './domain/cash-voucher.ts';
 import { JOURNAL_VOUCHER_SOURCE } from './domain/journal-voucher.ts';
 import { declaringPeriods, vatPeriod } from './domain/vat-return.ts';
 import { buildMonthClose, depreciationOpen, lockCovers, monthBounds, monthOver, portalPeriods, vatMarkPeriod, type MonthBounds } from './domain/month-close.ts';
+import { openingDepreciationFor } from './fixed-asset-opening-check.ts';
 import { resolveLegalEntity } from './legal-entity.ts';
 import { unreversedPayoutForLine } from './marketplace-payout-line.ts';
 import { settlementMonthsFor } from './marketplace-settlement-months.ts';
@@ -281,6 +282,7 @@ export async function financeMonthClose(ctx: QueryContext, input: FinanceMonthCl
     stock: await stockCloseOpen(ctx, entity, b, today),
     vat: markPeriod === null ? null : { period: markPeriod, open: await vatMarkOpen(ctx, entity, markPeriod) },
     depreciation: await depreciationOpenFor(ctx, entity, b, today),
+    openingDepreciation: (await openingDepreciationFor(ctx, entity))?.open ?? null,
     lock: !lockCovers(await periodLockedThrough(ctx, entity), b),
   });
 }
