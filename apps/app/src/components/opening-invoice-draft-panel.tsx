@@ -8,7 +8,7 @@
 //   to persist through the audited finance.opening_invoice.replace (R2) command.
 // - Works cleanly when AI is off or over budget: shows an inline notice and keeps manual row entry and saving fully available.
 import { useMutation, useQuery } from '@tanstack/react-query';
-import { useId, useState } from 'react';
+import { useEffect, useId, useRef, useState } from 'react';
 import { useTranslations } from 'use-intl';
 import {
   OPENING_INVOICES_MAX_PER_LINE,
@@ -79,14 +79,36 @@ function lineKey(line: Pick<OpeningInvoiceLine, 'accountCode' | 'partyId'>): str
   return `${line.accountCode}::${line.partyId}`;
 }
 
-function toEditableRows(rows: readonly OpeningInvoiceRow[]): EditableOpeningInvoiceRow[] {
-  return rows.map((row, idx) => ({
-    key: `${idx}-${row.invoiceNumber}-${row.issueDate}`,
+function toEditableRows(rows: readonly OpeningInvoiceRow[], nextKey: () => string): EditableOpeningInvoiceRow[] {
+  return rows.map((row) => ({
+    key: nextKey(),
     invoiceNumber: row.invoiceNumber,
     issueDate: row.issueDate,
     dueDate: row.dueDate ?? '',
     amount: row.amount,
   }));
+}
+
+function hasInvalidManualRow(rows: readonly EditableOpeningInvoiceRow[], openingDate: string): boolean {
+  const seen = new Set<string>();
+  for (const r of rows) {
+    const inv = r.invoiceNumber.trim();
+    if (inv === '' || inv.length > 50) return true;
+    const key = inv.toLocaleLowerCase('vi');
+    if (seen.has(key)) return true;
+    seen.add(key);
+
+    const issue = r.issueDate.trim();
+    if (issue === '' || issue > openingDate) return true;
+
+    const due = r.dueDate.trim();
+    if (due !== '' && due < issue) return true;
+
+    const amt = r.amount.trim();
+    if (!WHOLE_AMOUNT_RE.test(amt)) return true;
+    if (new Decimal(amt).lte(0)) return true;
+  }
+  return false;
 }
 
 function computeDraftSum(rows: readonly EditableOpeningInvoiceRow[]): { sum: InstanceType<typeof Decimal>; invalidAmountCount: number } {
@@ -144,19 +166,26 @@ export function OpeningInvoiceDraftPanelView({
   const [selectedKey, setSelectedKey] = useState<string>(() => (firstLine ? lineKey(firstLine) : ''));
   const selectedLine = lines.find((l) => lineKey(l) === selectedKey) ?? firstLine ?? null;
 
+  const nextKeyRef = useRef(0);
+  const nextRowKey = () => `opening-inv-row-${++nextKeyRef.current}`;
+
   const [statementText, setStatementText] = useState('');
   const [fileError, setFileError] = useState<string | null>(null);
-  const [rows, setRows] = useState<EditableOpeningInvoiceRow[]>(() => (selectedLine ? toEditableRows(selectedLine.invoices) : []));
-  const [appliedDraftId, setAppliedDraftId] = useState<OpeningInvoiceDraftFromStatementResult | null>(null);
-  const [rowCounter, setRowCounter] = useState(1);
+  const [rows, setRows] = useState<EditableOpeningInvoiceRow[]>(() => {
+    if (draftResult?.aiStatus === 'ok') return toEditableRows(draftResult.draftRows, nextRowKey);
+    return selectedLine ? toEditableRows(selectedLine.invoices, nextRowKey) : [];
+  });
+  const lastDraftRef = useRef<OpeningInvoiceDraftFromStatementResult | null>(draftResult);
 
-  // Sync newly returned AI draft rows into the editable table once per draftResult identity.
-  if (draftResult !== null && draftResult !== appliedDraftId) {
-    setAppliedDraftId(draftResult);
-    if (draftResult.aiStatus === 'ok') {
-      setRows(toEditableRows(draftResult.draftRows));
+  // Sync newly returned AI draft rows into the editable table via effect (never setState during render).
+  useEffect(() => {
+    if (draftResult !== null && draftResult !== lastDraftRef.current) {
+      lastDraftRef.current = draftResult;
+      if (draftResult.aiStatus === 'ok') {
+        setRows(toEditableRows(draftResult.draftRows, nextRowKey));
+      }
     }
-  }
+  }, [draftResult]);
 
   if (!list.openingEntry) return null;
 
@@ -165,7 +194,7 @@ export function OpeningInvoiceDraftPanelView({
     onResetFeedback();
     setFileError(null);
     const nextLine = lines.find((l) => lineKey(l) === nextKey);
-    setRows(nextLine ? toEditableRows(nextLine.invoices) : []);
+    setRows(nextLine ? toEditableRows(nextLine.invoices, nextRowKey) : []);
   };
 
   const handleFilePick = async (picked: File | undefined) => {
@@ -208,14 +237,13 @@ export function OpeningInvoiceDraftPanelView({
     setRows((prev) => [
       ...prev,
       {
-        key: `manual-${rowCounter}`,
+        key: nextRowKey(),
         invoiceNumber: '',
         issueDate: list.openingEntry?.entryDate ?? '',
         dueDate: '',
         amount: '',
       },
     ]);
-    setRowCounter((c) => c + 1);
   };
 
   const handleUpdateRow = (key: string, field: keyof Omit<EditableOpeningInvoiceRow, 'key'>, value: string) => {
@@ -232,7 +260,7 @@ export function OpeningInvoiceDraftPanelView({
   const lineCap = selectedLine ? new Decimal(selectedLine.amount) : new Decimal(0);
   const remaining = lineCap.minus(sum);
   const exceedsLine = sum.greaterThan(lineCap);
-  const hasIncompleteRow = rows.some((r) => r.invoiceNumber.trim() === '' || r.issueDate.trim() === '' || !WHOLE_AMOUNT_RE.test(r.amount.trim()) || new Decimal(r.amount.trim()).lte(0));
+  const hasIncompleteRow = hasInvalidManualRow(rows, list.openingEntry.entryDate);
 
   const handleSave = () => {
     if (!selectedLine || exceedsLine || hasIncompleteRow || invalidAmountCount > 0) return;

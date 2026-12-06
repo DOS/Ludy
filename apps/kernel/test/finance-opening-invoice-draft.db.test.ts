@@ -119,7 +119,7 @@ suite('finance.opening_invoice.draft_source and draftOpeningInvoices (#6907)', (
     await admin(async (c) => {
       await c.query('BEGIN');
       await c.query(
-        `INSERT INTO ludy_finance.journal_entry (org_id, id, entry_date, description, source_type, source_id, legal_entity_id) VALUES ($1, $2, $3, 'opening', 'opening_balance', $4, $5)`,
+        `INSERT INTO ludy_finance.journal_entry (org_id, id, entry_date, description, source_type, source_id, legal_entity_id) VALUES ($1, $2, $3, 'opening', 'finance.opening_balance', $4, $5)`,
         [o.orgId, openingId, OPENING_DATE, randomUUID(), entityId],
       );
       await c.query(

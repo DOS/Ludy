@@ -2,7 +2,7 @@
 // API-side orchestration for AI-drafted opening invoice breakdown (#6907, Refs #6898).
 // finance.opening_invoice.draft_source runs in a short read-only transaction to load the opening line facts;
 // the metered LLM call and deterministic decimal.js validation then run here strictly OUTSIDE any DB transaction,
-// rate-limited by DraftBudget and scoped by inFinance's withAiScope. Never writes to ludy_finance.opening_invoice.
+// rate-limited by DraftBudget and scoped by inFinance's withAiScope. Never writes to the opening invoice table.
 import { validateOpeningInvoiceDraftCandidates, type InboxReader } from '@ludy/agent';
 import {
   zOpeningInvoiceDraftFromStatementResult,

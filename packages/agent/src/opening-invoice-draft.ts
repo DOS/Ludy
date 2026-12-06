@@ -8,10 +8,9 @@
 // amount, unique invoiceNumber, total sum <= lineAmount) before returning to the caller for human review and editing.
 import { generateText } from 'ai';
 import { Decimal } from '@ludy/l10n-vn';
-import { AiBudgetExhaustedError } from './errors.ts';
 import { chatModel, type AiConfig, type AiUsage } from './index.ts';
 import { escapePromptFences, plainLine } from './injection-guards.ts';
-import { metered } from './meter.ts';
+import { AiBudgetExhaustedError, metered } from './meter.ts';
 
 export const OPENING_INVOICE_STATEMENT_MAX = 50_000;
 export const OPENING_INVOICE_DRAFT_MAX_ROWS = 200;
@@ -247,7 +246,7 @@ export function normalizeWholeVndAmount(raw: string): string | null {
     text = text.replace(',', '.');
   }
 
-  let dec: Decimal;
+  let dec: InstanceType<typeof Decimal>;
   try {
     dec = new Decimal(text);
   } catch {
@@ -258,7 +257,7 @@ export function normalizeWholeVndAmount(raw: string): string | null {
   return WHOLE_VND_RE.test(fixed) ? fixed : null;
 }
 
-function canonicalWhole(d: Decimal): string {
+function canonicalWhole(d: InstanceType<typeof Decimal>): string {
   const fixed = d.toFixed(0);
   return fixed === '-0' ? '0' : fixed;
 }

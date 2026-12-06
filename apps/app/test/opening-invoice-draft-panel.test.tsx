@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // UI tests for OpeningInvoiceDraftPanel (#6907, Refs #6898):
 // renders cleanly with AI off, shows editable draft rows and warnings, enforces 44px (min-h-11) buttons, and converts sheet rows to TSV.
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { renderToString } from 'react-dom/server';
 import { IntlProvider } from 'use-intl';
 import { describe, expect, it, vi } from 'vitest';
@@ -8,14 +9,36 @@ import type { OpeningInvoiceDraftFromStatementResult, OpeningInvoiceListResult }
 import { catalog } from '../src/i18n/runtime.ts';
 import type { SheetRows } from '../src/lib/xlsx.ts';
 
-vi.mock('../src/lib/api.ts', () => ({
-  orpc: {},
-  client: {},
-  queryClient: { invalidateQueries: () => Promise.resolve() },
-  apiFetch: () => undefined,
-  getCurrentOrg: () => null,
-  errorMessage: String,
-}));
+const apiState = vi.hoisted(() => ({ current: null as unknown as QueryClient }));
+
+vi.mock('../src/lib/api.ts', async () => {
+  const { QueryClient: QC } = await import('@tanstack/react-query');
+  apiState.current = new QC({ defaultOptions: { queries: { retry: false } } });
+  const node = (path: string[]): unknown =>
+    new Proxy(() => undefined, {
+      get: (_t, prop: string) => {
+        if (prop === 'queryOptions') {
+          return (opts?: { input?: unknown }) => ({
+            queryKey: opts && 'input' in opts ? [...path, opts.input] : path,
+            queryFn: () => Promise.reject(new Error('not fetched in SSR test')),
+          });
+        }
+        if (prop === 'mutationOptions') {
+          return (opts?: object) => ({ mutationFn: () => Promise.reject(new Error('not mutated in SSR test')), ...opts });
+        }
+        if (prop === 'key') return () => path;
+        return node([...path, prop]);
+      },
+    });
+  return {
+    orpc: node([]),
+    client: {},
+    queryClient: apiState.current,
+    apiFetch: () => undefined,
+    getCurrentOrg: () => null,
+    errorMessage: String,
+  };
+});
 
 const { OpeningInvoiceDraftPanelView, sheetRowsToTsv } = await import('../src/components/opening-invoice-draft-panel.tsx');
 
@@ -76,22 +99,26 @@ function renderPanel(
     draftResult?: OpeningInvoiceDraftFromStatementResult | null;
   } = {},
 ) {
+  const qc = apiState.current;
+  qc.clear();
   return renderToString(
-    <IntlProvider locale={locale} messages={catalog(locale)} timeZone="Asia/Ho_Chi_Minh">
-      <OpeningInvoiceDraftPanelView
-        list={LIST_DATA}
-        aiBlock={opts.aiBlock ?? { kind: null, reason: null }}
-        onDraft={() => {}}
-        draftPending={false}
-        draftResult={opts.draftResult ?? null}
-        draftError={null}
-        onSave={() => {}}
-        savePending={false}
-        saveSuccessCount={null}
-        saveError={null}
-        onResetFeedback={() => {}}
-      />
-    </IntlProvider>,
+    <QueryClientProvider client={qc}>
+      <IntlProvider locale={locale} messages={catalog(locale)} timeZone="Asia/Ho_Chi_Minh">
+        <OpeningInvoiceDraftPanelView
+          list={LIST_DATA}
+          aiBlock={opts.aiBlock ?? { kind: null, reason: null }}
+          onDraft={() => {}}
+          draftPending={false}
+          draftResult={opts.draftResult ?? null}
+          draftError={null}
+          onSave={() => {}}
+          savePending={false}
+          saveSuccessCount={null}
+          saveError={null}
+          onResetFeedback={() => {}}
+        />
+      </IntlProvider>
+    </QueryClientProvider>,
   );
 }
 
