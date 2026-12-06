@@ -63,6 +63,11 @@ describe('the decided-proposal wake handler (#6817)', () => {
       throw new DomainError('MCP_WAKE_GRANT_NOT_FOUND', 404, 'gone');
     });
     expect(await wakeProposalDecided(gone.deps, { orgId: ORG, eventId: EVENT })).toEqual({ dropped: false, stored: 0, handedOver: 0 });
+    // A grant that does not hold the Engage write scope (an ads or social proposal's grant) is refused for good by the database: skipped, never retried.
+    const wrongScope = harness(decided, async () => {
+      throw new DomainError('MCP_WAKE_SCOPE', 403, 'scope');
+    });
+    expect(await wakeProposalDecided(wrongScope.deps, { orgId: ORG, eventId: EVENT })).toEqual({ dropped: false, stored: 0, handedOver: 0 });
     const broken = harness(decided, async () => {
       throw new Error('deadlock');
     });

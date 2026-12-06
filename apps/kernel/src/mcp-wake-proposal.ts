@@ -72,9 +72,10 @@ export async function wakeProposalDecided(deps: ProposalWakeDeps, job: { orgId: 
         (error: unknown) => console.warn(`[mcp-wake-proposal] ${id.slice(0, 8)} not handed over, will be again`, codeOf(error)),
       );
     } catch (error) {
-      // A grant that stopped standing between the list and the store is skipped for good; any other failure is kept and thrown once the loop is done, so the job retries.
+      // A grant that stopped standing between the list and the store is skipped for good, and so is one that does not hold `ludy.engage.write` (a proposal under the ads or social scope has a grant too; a retry could
+      // never succeed): any other failure is kept and thrown once the loop is done, so the job retries.
       console.warn(`[mcp-wake-proposal] grant ${grantId.slice(0, 8)}`, codeOf(error));
-      if (!(error instanceof DomainError && error.code === 'MCP_WAKE_GRANT_NOT_FOUND')) failure ??= error;
+      if (!(error instanceof DomainError && (error.code === 'MCP_WAKE_GRANT_NOT_FOUND' || error.code === 'MCP_WAKE_SCOPE'))) failure ??= error;
     }
   }
   if (failure !== null) throw failure;

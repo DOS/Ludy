@@ -770,14 +770,17 @@ suite('the results MCP reads: Social metrics and Ads spend, flags and today (#38
       const expired = await proposal(orgs.a, grantId, { status: 'expired', ageHours: 4 });
       const othersOwn = await proposal(orgs.a, (other.actor.mcp as { grantId: string }).grantId, { status: 'rejected', note: 'của app khác', ageHours: 1 });
       const people = await proposal(orgs.a, null, { status: 'rejected', note: 'đề xuất của người', ageHours: 1 });
-      const foreign = await proposal(orgs.b, grantId, { status: 'rejected', note: 'tổ chức khác', ageHours: 1 });
+      // Another org's own grant and its proposal (a grant stands in one org only): org A's grant must never see it.
+      const foreign = await proposal(orgs.b, ((await asEngage('foreign', 'company', orgs.b)).actor.mcp as { grantId: string }).grantId, { status: 'rejected', note: 'tổ chức khác', ageHours: 1 });
       const got = await mine(ctx);
       expect(Object.keys(got).sort()).toEqual(['proposals', 'tainted']);
       expect(got.tainted).toBe(true);
       expect(got.proposals.map((p) => [p.id, p.state])).toEqual([[pending, 'pending'], [approved, 'approved'], [rejected, 'rejected'], [expired, 'expired']]);
       for (const p of got.proposals) expect(Object.keys(p).sort()).toEqual(['command', 'createdOn', 'decidedOn', 'id', 'note', 'state', 'title']);
       const byId = new Map(got.proposals.map((p) => [p.id, p]));
-      expect(byId.get(pending)).toMatchObject({ decidedOn: null, note: null, title: 'Trả lời khách', command: 'kernel.conversation.reply' });
+      expect(byId.get(pending)).toMatchObject({ decidedOn: null, note: null, command: 'kernel.conversation.reply' });
+      // The title is the database's own (built from the grant's client name and the kind), never what the caller passed.
+      expect(byId.get(pending)?.title).toBe('Ứng dụng AI “Test client” đề xuất: engage.twin');
       expect(byId.get(approved)?.note).toBe('Gửi đi nhé');
       // Cut at 500 characters, and no invisible or control character survives.
       const note = byId.get(rejected)?.note as string;
