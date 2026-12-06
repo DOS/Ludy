@@ -45,6 +45,7 @@ export async function movesUpTo(
                SELECT l.amount::text FROM ludy_finance.purchase_line l JOIN ludy_finance.purchase_document d ON d.org_id = l.org_id AND d.id = l.document_id
                WHERE l.org_id = m.org_id AND l.document_id = m.document_id AND l.line_no = m.line_no AND d.direction = 'purchase')
              WHEN m.source_type = 'count' THEN m.amount::text
+             WHEN m.source_type = 'manual' AND m.amount IS NOT NULL THEN m.amount::text
              WHEN m.source_type = 'reversal' THEN (
                SELECT (-l.amount)::text FROM ludy_finance.stock_move o
                JOIN ludy_finance.purchase_line l ON l.org_id = o.org_id AND l.document_id = o.document_id AND l.line_no = o.line_no

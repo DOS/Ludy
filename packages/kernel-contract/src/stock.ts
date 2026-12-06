@@ -76,6 +76,8 @@ export const zStockMove = z.object({
   returnOfMoveId: zId.nullable(),
   // For a stock-out of a sale: how much of it can still be returned (what was sold less the returns not undone); '0' when it is not a sale move, is reversed, or is returned in full.
   returnable: z.string(),
+  // True for an opening stock move recorded when the books begin (#6762).
+  isOpening: z.boolean(),
 });
 export type StockMove = z.infer<typeof zStockMove>;
 
@@ -377,3 +379,54 @@ export const zStockCountProposal = zJournalVoucherProposal.extend({
   figuresHash: z.string().regex(/^[0-9a-f]{64}$/),
 });
 export type StockCountProposal = z.infer<typeof zStockCountProposal>;
+
+// Opening stock on hand when the books begin (#6762): entered once per legal entity before any other stock move exists for those items.
+// Writes manual opening stock moves with their opening value and NO ledger entry (the opening balance entry already holds account 15x).
+export const STOCK_OPENING_MAX_LINES = 2000;
+export const zStockOpeningQuantity = zStockQuantity.refine((v) => !v.startsWith('-'), 'above zero');
+export const zStockOpeningLineInput = z.strictObject({
+  itemId: zId,
+  quantity: zStockOpeningQuantity,
+  unitCost: zStockUnitCost,
+});
+export type StockOpeningLineInput = z.infer<typeof zStockOpeningLineInput>;
+
+export const zStockOpeningRecordInput = z.strictObject({
+  legalEntityId: zId.optional(),
+  openingDate: zLocalDate,
+  lines: z.array(zStockOpeningLineInput).min(1).max(STOCK_OPENING_MAX_LINES),
+});
+export type StockOpeningRecordInput = z.infer<typeof zStockOpeningRecordInput>;
+
+export const zStockOpeningRecordResult = z.object({
+  legalEntityId: zId,
+  openingDate: zLocalDate,
+  items: z.number().int().min(1),
+  totalValue: z.string(),
+});
+export type StockOpeningRecordResult = z.infer<typeof zStockOpeningRecordResult>;
+
+export const zStockOpeningCheckInput = z.strictObject({
+  legalEntityId: zId.optional(),
+});
+export type StockOpeningCheckInput = z.infer<typeof zStockOpeningCheckInput>;
+
+export const zStockOpeningAccountCheck = z.object({
+  accountCode: z.string(),
+  stockValue: z.string(),
+  openingBalance: z.string(),
+  difference: z.string(),
+});
+export type StockOpeningAccountCheck = z.infer<typeof zStockOpeningAccountCheck>;
+
+export const zStockOpeningCheck = z.object({
+  legalEntityId: zId,
+  recorded: z.boolean(),
+  openingDate: zLocalDate.nullable(),
+  itemCount: z.number().int().min(0),
+  totalStockValue: z.string(),
+  openingBalanceDate: zLocalDate.nullable(),
+  hasOpeningBalance: z.boolean(),
+  accounts: z.array(zStockOpeningAccountCheck),
+});
+export type StockOpeningCheck = z.infer<typeof zStockOpeningCheck>;
