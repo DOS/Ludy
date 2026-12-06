@@ -26430,6 +26430,7 @@ export const en = {
       voucher: {
         prepare: 'Prepare a cash or bank voucher proposal',
         record: 'Post a cash or bank voucher',
+        get: 'Read one cash or bank voucher for its print view',
       },
       vouchers: {
         cash: 'Read the cash book',

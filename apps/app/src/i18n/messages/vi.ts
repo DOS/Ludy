@@ -26434,6 +26434,7 @@ export const vi = {
       voucher: {
         prepare: 'Chuẩn bị đề xuất phiếu thu, phiếu chi',
         record: 'Ghi sổ phiếu thu, phiếu chi',
+        get: 'Xem một phiếu thu, phiếu chi để in',
       },
       vouchers: {
         cash: 'Xem sổ quỹ',

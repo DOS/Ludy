@@ -2,7 +2,7 @@
 // The print view of one posted cash voucher, a phiếu thu or a phiếu chi (#6814): Ludy's own layout, printed by the browser (the Print button opens its print dialog; "save as PDF" is the browser's own). No PDF service, no third-party
 // host, no external font or image. It lists the business and its tax code, the voucher's number and date, who paid or was paid, the reason, the amount in figures and in words, the lines of the entry that posted it and the signature lines.
 // The signature lines are in ONE list (lib/voucher-print.ts). A reversed voucher is marked with a diagonal watermark and a line saying when. There is no form number: the text of forms 01-TT and 02-TT is a question on #61.
-// The screen's own controls (the link back and the Print button) are `print:hidden`, as is the shell around it.
+// The screen's own controls (the link back and the Print button) are `print:hidden`, as is the shell around it. The title is not set in capitals (the app never sets Vietnamese labels in capitals).
 import { useQuery } from '@tanstack/react-query';
 import { Link, useParams } from '@tanstack/react-router';
 import type { ReactNode } from 'react';
@@ -12,6 +12,7 @@ import { Button } from '@ludy/ui/components/button';
 import { ErrorText, RowsSkeleton } from '../components/ui.tsx';
 import { useFormat } from '../i18n/provider.tsx';
 import { errorMessage, orpc } from '../lib/api.ts';
+import { useScreenTitle } from '../lib/screen-title.ts';
 import { VOUCHER_SIGNATURES, isPrintableVoucherType, printedLines, voucherPrintState } from '../lib/voucher-print.ts';
 
 // One labelled value of the paper. An empty value leaves a dotted line to write on.
@@ -30,6 +31,9 @@ export function VoucherPrintPage() {
   const f = useFormat();
   const voucher = useQuery({ ...orpc.vouchers.get.queryOptions({ input: { id: id ?? '' } }), enabled: Boolean(id) });
   const state = voucherPrintState(voucher.data);
+  // The tab names the paper ("Phiếu thu PT00001"), which is also the file name the browser offers when the paper is saved as PDF; the vouchers' screen name stands while there is no paper to name.
+  const named = voucher.data;
+  useScreenTitle(named && isPrintableVoucherType(named.type) ? `${t(`types.${named.type}`)} ${named.code}` : t('title'));
   const entry = useQuery({ ...orpc.journal.get.queryOptions({ input: { id: voucher.data?.journalEntryId ?? '' } }), enabled: state === 'ready' });
   const entities = useQuery(orpc.legalEntities.list.queryOptions());
 
@@ -98,7 +102,7 @@ export function VoucherPrintPage() {
             <p>{t('print.date', { date: f.date(v.date) })}</p>
           </div>
         </header>
-        <h1 id="voucher-print-title" className="relative my-6 text-center text-2xl font-bold uppercase">
+        <h1 id="voucher-print-title" className="relative my-6 text-center text-2xl font-bold">
           {t(`types.${v.type}`)}
         </h1>
         {v.reversal && <p className="relative mb-4 text-center text-sm font-medium text-destructive">{t('print.reversedOn', { date: f.date(v.reversal.entryDate) })}</p>}
