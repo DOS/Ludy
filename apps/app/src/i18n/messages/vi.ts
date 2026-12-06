@@ -26838,7 +26838,7 @@ export const vi = {
       opening_invoice: {
         list: 'Xem các hóa đơn còn mở nằm trong số dư đầu kỳ của khách hàng và nhà cung cấp',
         replace: 'Chia số dư đầu kỳ của một khách hàng hoặc nhà cung cấp theo từng hóa đơn còn mở',
-        draft_from_statement: 'Nhờ AI gợi ý danh sách hóa đơn đầu kỳ từ bảng kê công nợ dán vào (chỉ tạo bản nháp, chưa lưu)',
+        draft_source: 'Đọc dòng công nợ đầu kỳ để nhờ AI gợi ý danh sách hóa đơn từ bảng kê (chỉ đọc, chưa lưu)',
       },
       overview: 'Xem tổng quan kế toán: tiền, lợi nhuận, phải thu, phải trả',
       cash_flows: 'Xem tổng thu và tổng chi tiền mặt, ngân hàng (111, 112) theo khoảng ngày',

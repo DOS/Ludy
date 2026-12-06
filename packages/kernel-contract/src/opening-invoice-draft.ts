@@ -33,6 +33,25 @@ export const zOpeningInvoiceDraftWarning = z.object({
 });
 export type OpeningInvoiceDraftWarning = z.infer<typeof zOpeningInvoiceDraftWarning>;
 
+export const zOpeningInvoiceDraftSourceInput = z.object({
+  legalEntityId: zId.optional(),
+  partyId: zId,
+  accountCode: z.string().trim().min(1).max(50),
+});
+export type OpeningInvoiceDraftSourceInput = z.infer<typeof zOpeningInvoiceDraftSourceInput>;
+
+export const zOpeningInvoiceDraftSource = z.object({
+  legalEntityId: zId,
+  entryId: zId,
+  lineNo: z.number().int().positive(),
+  partyId: zId,
+  partyName: z.string(),
+  accountCode: z.string(),
+  openingDate: zLocalDate,
+  lineAmount: zMoney,
+});
+export type OpeningInvoiceDraftSource = z.infer<typeof zOpeningInvoiceDraftSource>;
+
 export const zOpeningInvoiceDraftFromStatement = z.object({
   legalEntityId: zId.optional(),
   partyId: zId,

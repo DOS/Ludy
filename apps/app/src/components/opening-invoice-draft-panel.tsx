@@ -34,7 +34,7 @@ import { useChosenEntity } from './entity-switcher.tsx';
 import { DataTable, ErrorText, Notice, RowsSkeleton } from './ui.tsx';
 import { useFormat } from '../i18n/provider.tsx';
 import { errorMessage, orpc, queryClient } from '../lib/api.ts';
-import { readFirstSheet, XlsxError, type SheetRows } from '../lib/xlsx.ts';
+import { MAX_XLSX_BYTES, readFirstSheet, XlsxError, type SheetRows } from '../lib/xlsx.ts';
 
 export interface EditableOpeningInvoiceRow {
   key: string;
@@ -182,6 +182,10 @@ export function OpeningInvoiceDraftPanelView({
         }
         setStatementText(text);
       } else {
+        if (picked.size > MAX_XLSX_BYTES) {
+          setFileError(t('fileTooLarge'));
+          return;
+        }
         const text = (await picked.text()).slice(0, OPENING_INVOICE_STATEMENT_TEXT_MAX).trim();
         if (text === '') {
           setFileError(t('fileEmpty'));

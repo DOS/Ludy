@@ -1,22 +1,18 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// AI-drafted opening invoice breakdown from a pasted debt statement (#6907, Refs #6898).
-// finance.opening_invoice.draft_from_statement (R1, owners and admins, human actor only):
+// Read-only source query for AI-drafted opening invoice breakdown (#6907, Refs #6898).
+// finance.opening_invoice.draft_source (owners and admins, human actor only):
 // - Resolves (org_id, legal_entity_id) and loads the target party's in-force opening line (131 debit or 331 credit).
-// - Calls @ludy/agent's draftOpeningInvoicesFromStatement(...) through the AI budget meter.
-// - When AI is off, over budget, or fails, returns cleanly with aiStatus ('off' | 'budget_exceeded' | 'failed') and
-//   empty draftRows instead of throwing an unhandled 500.
-// - Treats every model row as tainted and runs deterministic validation via decimal.js + opening-invoice rules.
-// - NEVER writes to ludy_finance.opening_invoice: the human reviews, edits, and saves via finance.opening_invoice.replace.
+// - Closes its DB transaction immediately so the subsequent metered LLM call in apps/kernel/src/finance-opening-invoice-draft-ai.ts
+//   never holds a PostgreSQL transaction or pool connection open.
 import { sql } from 'kysely';
-import { draftOpeningInvoicesFromStatement, validateOpeningInvoiceDraftCandidates } from '@ludy/agent';
 import type { MemberRole } from '@ludy/db';
 import {
-  zOpeningInvoiceDraftFromStatement,
-  zOpeningInvoiceDraftFromStatementResult,
-  type OpeningInvoiceDraftFromStatement,
-  type OpeningInvoiceDraftFromStatementResult,
+  zOpeningInvoiceDraftSource,
+  zOpeningInvoiceDraftSourceInput,
+  type OpeningInvoiceDraftSource,
+  type OpeningInvoiceDraftSourceInput,
 } from '@ludy/kernel-contract';
-import { DomainError, defineCommand } from '@ludy/kernel-runtime';
+import { DomainError, defineQuery } from '@ludy/kernel-runtime';
 import { Decimal } from '@ludy/l10n-vn';
 import { canonical } from './domain/money.ts';
 import { resolveLegalEntity } from './legal-entity.ts';
@@ -39,13 +35,11 @@ const usersOnly = () => new DomainError('FORBIDDEN', 403, 'Chỉ người dùng 
 const sideOfAccount = (accountCode: string): 'receivable' | 'payable' | null =>
   accountCode.startsWith('131') ? 'receivable' : accountCode.startsWith('331') ? 'payable' : null;
 
-export const openingInvoiceDraftFromStatement = defineCommand({
-  name: 'finance.opening_invoice.draft_from_statement',
-  input: zOpeningInvoiceDraftFromStatement,
-  risk: 'R1',
-  sideEffect: 'internal',
+export const openingInvoiceDraftSource = defineQuery({
+  name: 'finance.opening_invoice.draft_source',
+  input: zOpeningInvoiceDraftSourceInput,
   access: MANAGERS,
-  handler: async (ctx, input: OpeningInvoiceDraftFromStatement): Promise<OpeningInvoiceDraftFromStatementResult> => {
+  handler: async (ctx, input: OpeningInvoiceDraftSourceInput): Promise<OpeningInvoiceDraftSource> => {
     if (ctx.actor.type !== 'user') throw usersOnly();
     const entity = await resolveLegalEntity(ctx, input.legalEntityId);
     const opening = await openingEntryInForce(ctx, entity);
@@ -66,7 +60,7 @@ export const openingInvoiceDraftFromStatement = defineCommand({
     if (!line) throw noOpeningLine();
 
     const lineAmount = canonical(new Decimal(side === 'receivable' ? line.debit : line.credit));
-    const base = {
+    return zOpeningInvoiceDraftSource.parse({
       legalEntityId: entity,
       entryId: opening.id,
       lineNo: line.line_no,
@@ -75,55 +69,8 @@ export const openingInvoiceDraftFromStatement = defineCommand({
       accountCode: input.accountCode,
       openingDate: opening.entryDate,
       lineAmount,
-    };
-
-    const raw = await draftOpeningInvoicesFromStatement({
-      statementText: input.statementText,
-      accountCode: input.accountCode,
-      partyName: line.party_name,
-      openingDate: opening.entryDate,
-      lineAmount,
-    });
-
-    if (raw.aiStatus === 'off') {
-      return zOpeningInvoiceDraftFromStatementResult.parse({
-        ...base,
-        aiStatus: 'off',
-        draftRows: [],
-        draftTotal: '0',
-        warnings: [{ code: 'ai_off' }],
-      });
-    }
-
-    if (raw.aiStatus === 'budget_exceeded') {
-      return zOpeningInvoiceDraftFromStatementResult.parse({
-        ...base,
-        aiStatus: 'budget_exceeded',
-        draftRows: [],
-        draftTotal: '0',
-        warnings: [{ code: 'budget_exceeded' }],
-      });
-    }
-
-    if (raw.aiStatus === 'failed') {
-      return zOpeningInvoiceDraftFromStatementResult.parse({
-        ...base,
-        aiStatus: 'failed',
-        draftRows: [],
-        draftTotal: '0',
-        warnings: [{ code: raw.parseError ? 'parse_failed' : 'ai_failed' }],
-      });
-    }
-
-    const validated = validateOpeningInvoiceDraftCandidates(raw.candidates, opening.entryDate, lineAmount);
-    return zOpeningInvoiceDraftFromStatementResult.parse({
-      ...base,
-      aiStatus: 'ok',
-      draftRows: validated.draftRows,
-      draftTotal: validated.draftTotal,
-      warnings: validated.warnings,
     });
   },
 });
 
-export const openingInvoiceDraftCommands = [openingInvoiceDraftFromStatement];
+export const openingInvoiceDraftQueries = [openingInvoiceDraftSource];

@@ -83,20 +83,23 @@ export interface OpeningInvoiceDraftOptions {
   onUsage?: (usage: AiUsage) => void;
 }
 
-/** Read OpenAI-compatible AI configuration from environment variables, or null when AI is off. */
-export function openingInvoiceAiConfigFromEnv(): AiConfig | null {
-  const baseURL = process.env.AI_BASE_URL?.trim();
-  const model = process.env.AI_MODEL?.trim();
-  if (!baseURL || !model) return null;
-  const maxRetriesRaw = process.env.AI_MAX_RETRIES?.trim();
-  const maxRetries = maxRetriesRaw && /^\d+$/.test(maxRetriesRaw) ? Number(maxRetriesRaw) : undefined;
-  return {
-    baseURL,
-    apiKey: process.env.AI_API_KEY?.trim() || null,
-    model,
-    supportsStructuredOutputs: process.env.AI_STRUCTURED_OUTPUTS === 'true',
-    ...(maxRetries !== undefined ? { maxRetries } : {}),
-  };
+/** Coworker wrapper holding the deployment's AiConfig for InboxReader integration (#6907). */
+export class OpeningInvoiceDraftCoworker {
+  private readonly config: AiConfig;
+  private readonly generator: OpeningInvoiceDraftGenerator | undefined;
+
+  constructor(config: AiConfig, generator?: OpeningInvoiceDraftGenerator) {
+    this.config = config;
+    this.generator = generator;
+  }
+
+  draft(input: OpeningInvoiceDraftRequest, onUsage?: (usage: AiUsage) => void): Promise<OpeningInvoiceDraftRawResult> {
+    return draftOpeningInvoicesFromStatement(input, {
+      config: this.config,
+      ...(this.generator !== undefined ? { generator: this.generator } : {}),
+      ...(onUsage !== undefined ? { onUsage } : {}),
+    });
+  }
 }
 
 export function openingInvoiceDraftInstructions(): string {
@@ -344,7 +347,7 @@ export async function draftOpeningInvoicesFromStatement(
   input: OpeningInvoiceDraftRequest,
   options: OpeningInvoiceDraftOptions = {},
 ): Promise<OpeningInvoiceDraftRawResult> {
-  const config = options.config !== undefined ? options.config : openingInvoiceAiConfigFromEnv();
+  const config = options.config ?? null;
   if (!options.generator && !config) {
     return { aiStatus: 'off', candidates: [] };
   }

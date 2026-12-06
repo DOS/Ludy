@@ -26834,7 +26834,7 @@ export const en = {
       opening_invoice: {
         list: 'View the open invoices behind the opening balances of customers and suppliers',
         replace: 'Break the opening balance of one customer or supplier down into its open invoices',
-        draft_from_statement: 'Ask AI to draft opening invoice rows from a pasted debt statement (draft only, no writes)',
+        draft_source: 'Read an opening debt line to draft open invoices from a statement (read only, no writes)',
       },
       overview: 'View the accounting overview: cash, profit, receivables, payables',
       cash_flows: 'Read cash and bank inflows and outflows (111, 112) in a date window',

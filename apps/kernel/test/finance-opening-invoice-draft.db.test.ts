@@ -1,8 +1,10 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Database integration tests for finance.opening_invoice.draft_from_statement (#6907, Refs #6898):
+// Database integration tests for finance.opening_invoice.draft_source and out-of-transaction draftOpeningInvoices (#6907, Refs #6898):
+// - Short read-only source query loads the opening line and closes its transaction before any AI call runs.
 // - AI-off graceful response returning aiStatus: 'off' and zero DB writes.
+// - Valid AI response + deterministic decimal.js validation outside any DB transaction.
 // - Owner and admin access allowed; member and viewer refused (403 FORBIDDEN).
-// - Tenant isolation: another org's owner cannot draft against this org's party/line.
+// - Tenant isolation: another org's owner cannot read or draft against this org's party/line.
 // - Refuses accounts/lines that do not take opening invoices (404 OPENING_INVOICE_NO_OPENING_LINE).
 // Set LUDY_TEST_ADMIN_URL (or CROVE_TEST_ADMIN_URL) to a superuser URL; each run makes its own database.
 import { randomUUID } from 'node:crypto';
@@ -12,9 +14,11 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { createDb, createPool, type Db } from '@ludy/db';
 import { migrate, setRolePasswords } from '@ludy/db/migrate';
 import { createOrg, kernelCommands, kernelQueries, upsertIdentity } from '@ludy/kernel';
-import type { OpeningInvoiceDraftFromStatementResult } from '@ludy/kernel-contract';
+import type { OpeningInvoiceDraftSource } from '@ludy/kernel-contract';
 import { DomainError, Runtime } from '@ludy/kernel-runtime';
 import { financeCommands, financeQueries } from '@ludy/mod-finance';
+import { DraftBudget } from '../src/ai-draft-limit.ts';
+import { draftOpeningInvoices, openingInvoiceDraftAi } from '../src/finance-opening-invoice-draft-ai.ts';
 import { TEST_MANIFESTS } from './manifests.ts';
 
 const ADMIN = process.env.LUDY_TEST_ADMIN_URL ?? process.env.CROVE_TEST_ADMIN_URL;
@@ -22,7 +26,7 @@ const MIGRATIONS = fileURLToPath(new URL('../../../supabase/migrations', import.
 const suite = ADMIN ? describe : describe.skip;
 const OPENING_DATE = '2022-12-31';
 
-suite('finance.opening_invoice.draft_from_statement (#6907)', () => {
+suite('finance.opening_invoice.draft_source and draftOpeningInvoices (#6907)', () => {
   const dbName = `ludy_test_opening_invoice_draft_${Date.now()}_${Math.floor(Math.random() * 1e6)}`;
   let adminUrl = '';
   let pool: pg.Pool;
@@ -32,8 +36,6 @@ suite('finance.opening_invoice.draft_from_statement (#6907)', () => {
   let other: { orgId: string; owner: string };
   let entityId = '';
   let partyA = '';
-  let savedAiBaseUrl: string | undefined;
-  let savedAiModel: string | undefined;
 
   const asUser = (userId: string) => ({ type: 'user' as const, userId, aal: 'aal1' as const });
 
@@ -56,11 +58,6 @@ suite('finance.opening_invoice.draft_from_statement (#6907)', () => {
     });
 
   beforeAll(async () => {
-    savedAiBaseUrl = process.env.AI_BASE_URL;
-    savedAiModel = process.env.AI_MODEL;
-    delete process.env.AI_BASE_URL;
-    delete process.env.AI_MODEL;
-
     const root = new pg.Client({ connectionString: ADMIN });
     await root.connect();
     await root.query(`CREATE DATABASE ${dbName}`);
@@ -138,8 +135,6 @@ suite('finance.opening_invoice.draft_from_statement (#6907)', () => {
   }, 60_000);
 
   afterAll(async () => {
-    if (savedAiBaseUrl !== undefined) process.env.AI_BASE_URL = savedAiBaseUrl;
-    if (savedAiModel !== undefined) process.env.AI_MODEL = savedAiModel;
     await pool?.end();
     if (ADMIN) {
       const root = new pg.Client({ connectionString: ADMIN });
@@ -149,26 +144,27 @@ suite('finance.opening_invoice.draft_from_statement (#6907)', () => {
     }
   });
 
-  const draft = (
+  const readSource = (
     actor: string,
     orgId = o.orgId,
-    overrides: { legalEntityId?: string | null; partyId?: string; accountCode?: string; statementText?: string } = {},
+    overrides: { legalEntityId?: string | null; partyId?: string; accountCode?: string } = {},
   ) => {
     const resolvedEntity = overrides.legalEntityId === undefined ? entityId : overrides.legalEntityId;
-    return rt.execute<OpeningInvoiceDraftFromStatementResult>(
-      'finance.opening_invoice.draft_from_statement',
+    return rt.query<OpeningInvoiceDraftSource>(
+      'finance.opening_invoice.draft_source',
       {
         ...(resolvedEntity !== null ? { legalEntityId: resolvedEntity } : {}),
         partyId: overrides.partyId ?? partyA,
         accountCode: overrides.accountCode ?? '131',
-        statementText: overrides.statementText ?? 'HD001 15/11/2022 15/12/2022 600000\nHD002 01/12/2022 31/12/2022 400000',
       },
-      { actor: asUser(actor), orgId, idempotencyKey: randomUUID() },
+      { actor: asUser(actor), orgId },
     );
   };
 
   it('returns aiStatus off cleanly for owner and admin and performs zero DB writes', async () => {
-    const ownerRes = await draft(o.owner);
+    const aiOff = openingInvoiceDraftAi(null, new DraftBudget());
+    const ownerSource = await readSource(o.owner);
+    const ownerRes = await draftOpeningInvoices(aiOff, o.orgId, o.owner, ownerSource, 'HD001 15/11/2022 15/12/2022 600000');
     expect(ownerRes.aiStatus).toBe('off');
     expect(ownerRes.draftRows).toEqual([]);
     expect(ownerRes.draftTotal).toBe('0');
@@ -177,7 +173,8 @@ suite('finance.opening_invoice.draft_from_statement (#6907)', () => {
     expect(ownerRes.openingDate).toBe(OPENING_DATE);
     expect(ownerRes.lineAmount).toBe('1000000');
 
-    const adminRes = await draft(o.admin);
+    const adminSource = await readSource(o.admin);
+    const adminRes = await draftOpeningInvoices(aiOff, o.orgId, o.admin, adminSource, 'HD001 15/11/2022 15/12/2022 600000');
     expect(adminRes.aiStatus).toBe('off');
     expect(adminRes.draftRows).toEqual([]);
 
@@ -185,19 +182,43 @@ suite('finance.opening_invoice.draft_from_statement (#6907)', () => {
     expect(Number(countRow.rows[0]?.n ?? '0')).toBe(0);
   });
 
+  it('validates tainted AI candidates outside the DB transaction and still performs zero DB writes', async () => {
+    const fakeAi = openingInvoiceDraftAi(
+      {
+        openingInvoiceDraft: async () => ({
+          aiStatus: 'ok',
+          candidates: [
+            { invoiceNumber: 'HD001', issueDate: '15/11/2022', dueDate: '15/12/2022', amount: '600,000' },
+            { invoiceNumber: 'HD002', issueDate: '2023-01-10', dueDate: null, amount: '400000' },
+          ],
+        }),
+      },
+      new DraftBudget(),
+    );
+    const source = await readSource(o.owner);
+    const res = await draftOpeningInvoices(fakeAi, o.orgId, o.owner, source, 'HD001 ...');
+    expect(res.aiStatus).toBe('ok');
+    expect(res.draftRows).toEqual([{ invoiceNumber: 'HD001', issueDate: '2022-11-15', dueDate: '2022-12-15', amount: '600000' }]);
+    expect(res.draftTotal).toBe('600000');
+    expect(res.warnings.map((w) => w.code)).toEqual(['issue_date_after_opening']);
+
+    const countRow = await admin((c) => c.query<{ n: string }>('SELECT count(*)::text AS n FROM ludy_finance.opening_invoice WHERE org_id = $1', [o.orgId]));
+    expect(Number(countRow.rows[0]?.n ?? '0')).toBe(0);
+  });
+
   it('refuses member and viewer roles with FORBIDDEN', async () => {
     for (const actor of [o.member, o.viewer]) {
-      await expect(draft(actor)).rejects.toMatchObject({ status: 403 });
+      await expect(readSource(actor)).rejects.toMatchObject({ status: 403 });
     }
   });
 
   it('enforces tenant isolation against another org owner', async () => {
-    await expect(draft(other.owner, other.orgId, { legalEntityId: null })).rejects.toBeInstanceOf(DomainError);
-    await expect(draft(other.owner, o.orgId)).rejects.toMatchObject({ status: 403 });
+    await expect(readSource(other.owner, other.orgId, { legalEntityId: null })).rejects.toBeInstanceOf(DomainError);
+    await expect(readSource(other.owner, o.orgId)).rejects.toMatchObject({ status: 403 });
   });
 
   it('refuses an account without an eligible opening line', async () => {
-    await expect(draft(o.owner, o.orgId, { accountCode: '421' })).rejects.toMatchObject({
+    await expect(readSource(o.owner, o.orgId, { accountCode: '421' })).rejects.toMatchObject({
       code: 'OPENING_INVOICE_NO_OPENING_LINE',
       status: 404,
     });
