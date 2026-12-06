@@ -840,6 +840,12 @@ export function MeetingResults({
   });
   const review = useMutation({ mutationFn: (read: { ids: string[]; transcript: string | undefined }) => orpc.meetings.results.review.call({ meetingId, confirmed: true, ids: read.ids, transcript: read.transcript }), onSuccess: refresh, onError: refresh });
   const acceptClean = useMutation({ mutationFn: () => orpc.meetings.actionItems.acceptClean.call({ meetingId, confirmed: true }), onSuccess: refresh });
+  const effectiveRedactedEpoch = redaction ? redaction.redactedEpoch : localRedactedEpoch;
+  useEffect(() => {
+    if (notesOn && effectiveRedactedEpoch > 0) {
+      void queryClient.invalidateQueries({ queryKey: orpc.notes.meetingHandoffState.key() });
+    }
+  }, [notesOn, effectiveRedactedEpoch]);
   if (query.isPending) return null;
   if (query.error) return <ErrorText>{errorMessage(query.error)}</ErrorText>;
   const data = query.data;
@@ -873,12 +879,6 @@ export function MeetingResults({
   const cleanCount = items.filter((i) => i.clean).length;
   // The shared text as the translation reads it (the summary, the decisions and the titles of the shared items).
   const publishedOriginal = { summary: published?.summary ?? '', decisions: published?.decisions ?? [], items: items.filter((i) => i.stage === 'published') };
-  const effectiveRedactedEpoch = redaction ? redaction.redactedEpoch : localRedactedEpoch;
-  useEffect(() => {
-    if (notesOn && effectiveRedactedEpoch > 0) {
-      void queryClient.invalidateQueries({ queryKey: orpc.notes.meetingHandoffState.key() });
-    }
-  }, [notesOn, effectiveRedactedEpoch]);
   return (
     <Card data-testid="meeting-results">
       <CardHeader>
