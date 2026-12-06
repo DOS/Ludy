@@ -9,13 +9,15 @@ export type CrmPublicPageKind = 'booking_page' | 'booking_manage' | 'booking_fee
 export type MeetingsPublicPageKind = 'minutes_link';
 export type ProjectsPublicPageKind = 'portal_link';
 export type EmailPublicPageKind = 'signup_form' | 'signup_confirm' | 'unsubscribe' | 'campaign_click';
+export type NotesPublicPageKind = 'todo_feed';
 
 type PublicPageSpec =
   | { module: 'social'; kind: SocialPublicPageKind }
   | { module: 'crm'; kind: CrmPublicPageKind }
   | { module: 'meetings'; kind: MeetingsPublicPageKind }
   | { module: 'projects'; kind: ProjectsPublicPageKind }
-  | { module: 'email'; kind: EmailPublicPageKind };
+  | { module: 'email'; kind: EmailPublicPageKind }
+  | { module: 'notes'; kind: NotesPublicPageKind };
 
 export async function publicPageAllowed(runtime: Runtime, spec: PublicPageSpec, key: string): Promise<boolean> {
   const orgId = await runtime.orgless(async (db) => {
@@ -33,6 +35,10 @@ export async function publicPageAllowed(runtime: Runtime, spec: PublicPageSpec, 
     }
     if (spec.module === 'email') {
       const { rows } = await sql<{ org_id: string | null }>`SELECT ludy_email.public_page_org(${spec.kind}, ${key}) AS org_id`.execute(db);
+      return rows[0]?.org_id ?? null;
+    }
+    if (spec.module === 'notes') {
+      const { rows } = await sql<{ org_id: string | null }>`SELECT ludy_notes.public_page_org(${spec.kind}, ${key}) AS org_id`.execute(db);
       return rows[0]?.org_id ?? null;
     }
     const { rows } = await sql<{ org_id: string | null }>`SELECT ludy_meetings.public_page_org(${spec.kind}, ${key}) AS org_id`.execute(db);
