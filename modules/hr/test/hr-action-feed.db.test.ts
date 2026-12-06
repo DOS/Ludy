@@ -21,6 +21,7 @@ import {
   type HrCertificateWriteResult,
   type HrEmployeeDocumentWriteResult,
   type HrLeaveCarryoverCommitResult,
+  type HrPitFinalizationListResult,
   type HrPitFinalizationSyncResult,
   type HrRunWritten,
   type HrSelfLeaveSubmitResult,
@@ -392,6 +393,16 @@ suite('HR Weekly Unified Action Feed (#6971, Stage 14A)', () => {
     await o.exec<HrPitFinalizationSyncResult>(o.owner, 'hr.declarations.pit_finalization.sync', {
       legalEntityId: o.defaultEntityId,
       taxYear: 2026,
+    });
+    const pitList = await o.query<HrPitFinalizationListResult>(o.owner, 'hr.declarations.pit_finalization.list', {
+      legalEntityId: o.defaultEntityId,
+      taxYear: 2026,
+    });
+    expect(pitList.items.length).toBeGreaterThanOrEqual(1);
+    await o.exec(o.owner, 'hr.declarations.pit_finalization.update', {
+      itemId: pitList.items[0]!.id,
+      eligibilityStatus: 'eligible',
+      authorizationStatus: 'pending_employee',
     });
 
     // 11. Q1 leave carryover expiry (preview + commit 2026 -> 2027, expires 2027-03-31; tested on 2027-03-20 below)
