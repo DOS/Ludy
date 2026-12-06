@@ -25,6 +25,7 @@ export interface StockCostMoveRow {
   source_type: 'document_line' | 'manual' | 'reversal' | 'order_line' | 'count';
   document_id: string | null;
   line_no: number | null;
+  is_opening: boolean;
   // The value a purchase line brought in, negative for the reversal of such a move; null for any other move.
   value: string | null;
 }
@@ -39,12 +40,13 @@ export async function movesUpTo(
   if (filter.itemIds && filter.itemIds.length === 0) return [];
   const before = `${nextMonth(month)}-01`;
   const { rows } = await sql<StockCostMoveRow>`
-    SELECT m.id::text AS id, m.item_id::text AS item_id, m.move_date::text AS move_date, m.quantity::text AS quantity, m.source_type, m.document_id::text AS document_id, m.line_no,
+    SELECT m.id::text AS id, m.item_id::text AS item_id, m.move_date::text AS move_date, m.quantity::text AS quantity, m.source_type, m.document_id::text AS document_id, m.line_no, m.is_opening,
            CASE
              WHEN m.source_type = 'document_line' THEN (
                SELECT l.amount::text FROM ludy_finance.purchase_line l JOIN ludy_finance.purchase_document d ON d.org_id = l.org_id AND d.id = l.document_id
                WHERE l.org_id = m.org_id AND l.document_id = m.document_id AND l.line_no = m.line_no AND d.direction = 'purchase')
              WHEN m.source_type = 'count' THEN m.amount::text
+             WHEN m.source_type = 'manual' AND m.amount IS NOT NULL THEN m.amount::text
              WHEN m.source_type = 'reversal' THEN (
                SELECT (-l.amount)::text FROM ludy_finance.stock_move o
                JOIN ludy_finance.purchase_line l ON l.org_id = o.org_id AND l.document_id = o.document_id AND l.line_no = o.line_no
@@ -232,6 +234,7 @@ export const stockCard = defineQuery({
         balance: plainQuantity(balance.toFixed()),
         documentId: m.document_id,
         lineNo: m.line_no,
+        isOpening: m.is_opening,
       };
     });
     return {

@@ -334,8 +334,9 @@ suite('the yearly rule of the household tax (#3710 slice 3)', () => {
       await revenue(o, '2026-08-12', 1.2 * BILLION);
       const w = await cnkd(o, 3);
       expect(w.yearToDate).toMatchObject({ crossed: true, payable: EXAMPLE, deductionTrade: 'goods' });
-      // VAT payable 9 600 000 plus PIT payable 700 000.
-      expect(w.due).toBe('10300000');
+      // On 01/CNKD (#6781): VAT payable 9 600 000 plus PIT BEFORE the Decree 398 cut 1 000 000 = 10 600 000 (the 300 000 cut is shown separately and not netted).
+      expect(w.exempt).toBe('0');
+      expect(w.due).toBe('10600000');
       expect(w.overpaid).toBe('0');
     });
 
@@ -360,7 +361,8 @@ suite('the yearly rule of the household tax (#3710 slice 3)', () => {
       expect(q1.due).toBe('0');
       const q3 = await cnkd(o, 3);
       expect(q3.yearToDate).toMatchObject({ revenueToDate: '1200000000', revenueBefore: '900000000', crossed: true, payable: EXAMPLE });
-      expect(q3.due).toBe('10300000');
+      expect(q3.exempt).toBe('0');
+      expect(q3.due).toBe('10600000');
     });
 
     it('asks a household of several trades for the split of the year before the quarter and for the deduction trade, and holds the tax back until they are given', async () => {
@@ -373,7 +375,9 @@ suite('the yearly rule of the household tax (#3710 slice 3)', () => {
       // Everything given: goods 600m and services 1.4bn. VAT goods 6 000 000 and services 70 000 000, less the cut (1 200 000 and 14 000 000); PIT goods 3 000 000 and services (1.4bn - 1bn) x 2% = 8 000 000, less 30%.
       const full = await cnkd(o, 3, { split: quarter, splitBefore: before, deductionTrade: 'services' });
       expect(full.yearToDate.payable).toEqual({ vatBefore: '76000000', vatCut: '15200000', vat: '60800000', pitBefore: '11000000', pitCut: '3300000', pit: '7700000' });
-      expect(full.due).toBe('68500000');
+      // VAT 60 800 000 plus PIT before Decree 398 cut 11 000 000 = 71 800 000 (the 3 300 000 cut is not netted into 01/CNKD due).
+      expect(full.exempt).toBe('0');
+      expect(full.due).toBe('71800000');
       // No pick: the PIT is held back, and so is the amount due; the Excel ask is refused.
       const asked = await cnkd(o, 3, { split: quarter, splitBefore: before });
       expect(asked.yearToDate).toMatchObject({ deductionNeeded: true, payable: null });
@@ -435,6 +439,37 @@ suite('the yearly rule of the household tax (#3710 slice 3)', () => {
       const quarter = [{ trade: 'goods', revenue: String(0.1 * BILLION) }];
       await expect(cnkd(many, 3, { split: quarter, splitBefore: [{ trade: 'goods', revenue: String(0.7 * BILLION) }] })).rejects.toMatchObject({ code: 'HOUSEHOLD_SPLIT_INVALID' });
       await expect(cnkd(many, 3, { split: quarter, splitBefore: [{ trade: 'goods', revenue: '1' }, { trade: 'goods', revenue: '2' }] })).rejects.toMatchObject({ code: 'HOUSEHOLD_SPLIT_INVALID' });
+    });
+
+    it('computes the two new 2026 rate groups on 01/CNKD with Decree 398 cut shown once and not netted (#6781)', async () => {
+      // Asset rental, insurance, lottery and multi-level sales agents: VAT 5%, PIT 5%.
+      const agent = await org();
+      await setProfile(agent, { trades: ['asset_rental_agents'], vatCutEligible: 'no' });
+      await revenue(agent, '2026-08-12', 1.2 * BILLION);
+      const wa = await cnkd(agent, 3);
+      expect(wa.lines[0]).toMatchObject({ trade: 'asset_rental_agents', vatPercent: '5', pitPercent: '5' });
+      // VAT 1.2bn x 5% = 60,000,000; PIT before cut (0.2bn x 5%) = 10,000,000; Decree 398 cut 3,000,000 shown separately, not netted into due.
+      expect(wa.yearToDate.payable).toEqual({ vatBefore: '60000000', vatCut: '0', vat: '60000000', pitBefore: '10000000', pitCut: '3000000', pit: '7000000' });
+      expect(wa.exempt).toBe('0');
+      expect(wa.due).toBe('70000000');
+
+      // Property rental except lodging: VAT 5%, PIT 5% x (revenue - 1 billion).
+      const rental = await org();
+      await setProfile(rental, { trades: ['property_rental'], vatCutEligible: 'no' });
+      await revenue(rental, '2026-08-12', 1.2 * BILLION);
+      const wr = await cnkd(rental, 3);
+      expect(wr.lines[0]).toMatchObject({ trade: 'property_rental', vatPercent: '5', pitPercent: '5' });
+      expect(wr.yearToDate.payable).toEqual({ vatBefore: '60000000', vatCut: '0', vat: '60000000', pitBefore: '10000000', pitCut: '3000000', pit: '7000000' });
+      expect(wr.exempt).toBe('0');
+      expect(wr.due).toBe('70000000');
+
+      // Property rental at exactly 1 billion VND owes nothing.
+      const atThreshold = await org();
+      await setProfile(atThreshold, { trades: ['property_rental'], vatCutEligible: 'no' });
+      await revenue(atThreshold, '2026-08-12', BILLION);
+      const wt = await cnkd(atThreshold, 3);
+      expect(wt.yearToDate).toMatchObject({ crossed: false, payable: { vat: '0', pitBefore: '0', pitCut: '0', pit: '0' } });
+      expect(wt.due).toBe('0');
     });
   });
 });

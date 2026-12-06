@@ -2,8 +2,9 @@
 // The rules of customer payment reminders (#2488), as pure functions: which sales invoices are overdue and for how much, the
 // notice level a customer is at, and the fixed words of a reminder. Nothing here reads the database or calls a model.
 //
-// The books keep no due date on a sale and no link between an invoice and the receipt that paid it; a receipt posts to 131 for the
-// customer. So both are derived, the same way every time:
+// The books keep no due date on a sale and, in general, no link between an invoice and the receipt that paid it; a receipt posts to 131
+// for the customer. The one link there is is a bank line's voucher naming the invoice its text carried (named-receipts.ts, #6770): that
+// invoice is taken as paid by it first (`settledBookVnd`), and what follows is derived on what is left. So both are derived, the same way every time:
 // - the due date is the invoice date plus the payment terms (30 days until the org can set its own);
 // - what is still owed is the customer's balance on 131 (reversals counted, as the customers list does), laid over the customer's
 //   invoices newest first: the oldest invoices are taken as paid first. Whatever balance no invoice covers (an opening balance, a
