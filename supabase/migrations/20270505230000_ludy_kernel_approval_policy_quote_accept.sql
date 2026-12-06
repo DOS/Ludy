@@ -1,7 +1,7 @@
 -- SPDX-License-Identifier: AGPL-3.0-only
 -- Approval policy of crm.quote.accept_approved (#6820, owner decision 2026-12-06): the proposal-only twin that records a customer's acceptance of a sent quote, citing the customer's message, is approved
 -- like the other Engage twins, by an owner or an admin, four-eyes with the one-person path (P10), a fresh second factor (P11), and it is live (it runs the original `crm.quote.accept` as the approver).
--- Kept equal to approval.ts (POLICIES, APPROVAL_POLICY_VERSION 24) by apps/kernel/test/invariant/proposal-approve-gate.db.test.ts. Idempotent; applied files stay untouched.
+-- Kept equal to approval.ts (POLICIES, APPROVAL_POLICY_VERSION 24) by apps/kernel/test/invariant/proposal-approve-gate.db.test.ts. Idempotent; applied files stay untouched. It also adds the twin's row to the proposal catalog (ludy_kernel.mcp_proposal_command), without which no proposal can be made.
 -- ludy_kernel.approval_command_policy and approval_command_live: the body of 20270502210100 (the newest restatement, with ads.autoboost.enable) plus crm.quote.accept_approved in the Engage group.
 SET LOCAL lock_timeout = '2s';
 
@@ -45,3 +45,8 @@ LANGUAGE sql IMMUTABLE SET search_path = pg_catalog, pg_temp AS $$
                        'ads.budget.lower_approved', 'ads.schedule.shorten_approved', 'ads.manage.cancel_approved')
 $$;
 REVOKE ALL ON FUNCTION ludy_kernel.approval_command_live(text) FROM PUBLIC, ludy_tenant, ludy_app, ludy_worker, ludy_definer_tenant;
+
+-- The catalog of the commands an MCP proposal may name (20270119150000): one row for the twin, with the scope a grant needs and the kind of its proposals.
+INSERT INTO ludy_kernel.mcp_proposal_command (command, scope, kind, adr) VALUES
+  ('crm.quote.accept_approved', 'ludy.engage.write', 'crm.quote_accept', 'ADR-0051')
+ON CONFLICT (command) DO UPDATE SET scope = EXCLUDED.scope, kind = EXCLUDED.kind, adr = EXCLUDED.adr;

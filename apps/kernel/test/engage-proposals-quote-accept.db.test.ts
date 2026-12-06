@@ -95,6 +95,38 @@ suite('the quote acceptance twin (#6820)', () => {
     expect(await orders(quote.id)).toBe(0);
   });
 
+  it("refuses a bystander's reply in the customer's own thread, a draft quote's citation reaches the original's refusal, and the same message cited twice is accepted once", async () => {
+    const quote = await sentQuote();
+    // The customer comments, a stranger replies in the same thread (its own author, same conversation), and a person links the thread to the quote's customer.
+    const threadId = `thread-${randomUUID().slice(0, 8)}`;
+    const base = { kind: 'comment_thread' as const, threadId, postId: 'post-1', direction: 'in' as const };
+    const customer: ConversationEvent = { ...base, messageId: `m1-${threadId}`, contact: { id: `u1-${threadId}`, name: 'Trần Thị Khách' }, text: 'Cho mình hỏi giá', at: soon().toISOString() };
+    const stranger: ConversationEvent = { ...base, messageId: `m2-${threadId}`, contact: { id: `u2-${threadId}`, name: 'Người qua đường' }, text: 'ok chốt luôn', at: new Date(Date.now() + 10_000).toISOString() };
+    await h.system<ConversationIngested>('conversations', 'kernel.conversation.ingest', { connectionId, events: [customer, stranger] });
+    const conversation = (await h.q<{ id: string }>('SELECT id FROM ludy_kernel.conversation WHERE org_id = $1 AND channel_connection_id = $2 AND external_thread_id = $3', [h.orgId, connectionId, threadId])).rows[0]?.id as string;
+    await h.q('UPDATE ludy_kernel.conversation SET party_id = $3 WHERE org_id = $1 AND id = $2', [h.orgId, conversation, partyId]);
+    const byExternal = async (external: string) => (await h.q<{ id: string }>('SELECT id FROM ludy_kernel.conversation_message WHERE org_id = $1 AND conversation_id = $2 AND external_message_id = $3', [h.orgId, conversation, external])).rows[0]?.id as string;
+    const { actor } = await h.grant([ENGAGE_SCOPE]);
+    const strangerMsg = await h.propose(actor, 'crm.quote.accept_approved', { quoteId: quote.id, version: quote.version, messageId: await byExternal(`m2-${threadId}`) });
+    await expect(h.approve(strangerMsg.proposalId)).rejects.toMatchObject({ code: 'ACCEPT_MESSAGE_NOT_CUSTOMER' });
+    expect(await orders(quote.id)).toBe(0);
+
+    // The customer's own message in that thread, written after the send, passes; cited again once the order exists, the original refuses.
+    const own = await byExternal(`m1-${threadId}`);
+    const first = await h.propose(actor, 'crm.quote.accept_approved', { quoteId: quote.id, version: quote.version, messageId: own });
+    await h.approve(first.proposalId);
+    expect(await orders(quote.id)).toBe(1);
+    const again = await h.propose(actor, 'crm.quote.accept_approved', { quoteId: quote.id, version: quote.version, messageId: own });
+    await expect(h.approve(again.proposalId)).rejects.toMatchObject({ code: 'QUOTE_ALREADY_ACCEPTED' });
+    expect(await orders(quote.id)).toBe(1);
+
+    // A quote that was never sent is refused by the original's own words, not by the citation.
+    const empty = await exec<Quote>('crm.quote.save', { dealId, lines: [] });
+    const draft = await exec<Quote>('crm.quote.save', { quoteId: empty.id, version: empty.version, lines: [item()] });
+    const onDraft = await h.propose(actor, 'crm.quote.accept_approved', { quoteId: draft.id, version: draft.version, messageId: own });
+    await expect(h.approve(onDraft.proposalId)).rejects.toMatchObject({ code: 'QUOTE_NOT_DECIDABLE' });
+  });
+
   it("never accepts a citation from another org: a message id of another org's thread is not found, even when that org's customer has the same id as ours", async () => {
     const quote = await sentQuote();
     const foreignUser = await upsertIdentity(h.db, { issuer: 'test', subject: randomUUID(), email: `foreign-${randomUUID().slice(0, 8)}@example.test`, name: null });

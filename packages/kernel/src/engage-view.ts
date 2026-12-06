@@ -193,15 +193,16 @@ async function quoteAcceptAbout(trx: Transaction<Database>, orgId: string, p: Re
   const quoteId = idOf(p.quoteId);
   const messageId = idOf(p.messageId);
   if (!quoteId || !messageId) return out;
-  const { rows } = await sql<{ channel: string | null; provider: string | null; contact: string | null; said: string | null; direction: string | null; removed: boolean | null; same_party: boolean | null; after_send: boolean | null; found: boolean | null }>`
-    SELECT cc.display_name AS channel, cc.provider AS provider, i.display_name AS contact, m.body AS said, m.direction AS direction,
-           (m.platform_removed_at IS NOT NULL) AS removed, (q.party_id IS NOT NULL AND q.party_id = COALESCE(c.party_id, i.party_id)) AS same_party,
-           (q.sent_at IS NOT NULL AND m.sent_at > q.sent_at) AS after_send, (m.id IS NOT NULL) AS found
+  const { rows } = await sql<{ channel: string | null; provider: string | null; contact: string | null; said: string | null; direction: string | null; removed: boolean | null; same_party: boolean | null; by_customer: boolean | null; after_send: boolean | null; found: boolean | null; sent: boolean | null }>`
+    SELECT cc.display_name AS channel, cc.provider AS provider, a.display_name AS contact, m.body AS said, m.direction AS direction,
+           (m.platform_removed_at IS NOT NULL) AS removed, (q.party_id IS NOT NULL AND q.party_id = c.party_id) AS same_party,
+           (m.author_identity_id IS NOT NULL AND m.author_identity_id = c.identity_id AND NOT c.sender_unverified) AS by_customer,
+           (q.sent_at IS NOT NULL AND m.sent_at > q.sent_at) AS after_send, (m.id IS NOT NULL) AS found, (q.sent_at IS NOT NULL) AS sent
     FROM ludy_crm.quote q
     LEFT JOIN ludy_kernel.conversation_message m ON m.org_id = q.org_id AND m.id = ${messageId}::uuid
     LEFT JOIN ludy_kernel.conversation c ON c.org_id = m.org_id AND c.id = m.conversation_id
     LEFT JOIN ludy_kernel.channel_connection cc ON cc.org_id = c.org_id AND cc.id = c.channel_connection_id
-    LEFT JOIN ludy_kernel.conversation_identity i ON i.org_id = c.org_id AND i.id = c.identity_id
+    LEFT JOIN ludy_kernel.conversation_identity a ON a.org_id = m.org_id AND a.id = m.author_identity_id
     WHERE q.org_id = ${orgId}::uuid AND q.id = ${quoteId}::uuid
     LIMIT 1`.execute(trx);
   const row = rows[0];
@@ -213,7 +214,7 @@ async function quoteAcceptAbout(trx: Transaction<Database>, orgId: string, p: Re
   if (row.channel || row.provider) push(out, 'channel', [row.provider, row.channel].filter(Boolean).join(': '));
   push(out, 'contact', row.contact);
   push(out, 'customerMessage', row.said, 600);
-  push(out, 'citationState', row.direction !== 'in' || row.removed ? 'not_customer' : !row.same_party ? 'wrong_thread' : !row.after_send ? 'before_send' : 'ok');
+  push(out, 'citationState', row.direction !== 'in' || row.removed || !row.by_customer ? 'not_customer' : !row.same_party ? 'wrong_thread' : !row.after_send ? 'before_send' : 'ok');
   return out;
 }
 
