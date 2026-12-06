@@ -2581,7 +2581,7 @@ suite('bank statement import (#326)', () => {
         expect((await setBank('6660002222', 'BIDV', '1121', member)).status).toBe(403);
         // The audit names the bank code and the previous one, never the digits.
         const audit = await admin((c) =>
-          c.query<{ detail: Record<string, unknown> }>(`SELECT detail FROM ludy_kernel.audit_event WHERE org_id = $1 AND command = 'finance.bank_account_number.set' AND outcome = 'ok' AND detail ->> 'bankCode' = 'BIDV' ORDER BY occurred_at DESC LIMIT 1`, [orgId]),
+          c.query<{ detail: Record<string, unknown> }>(`SELECT detail FROM ludy_kernel.audit_event WHERE org_id = $1 AND command = 'finance.bank_account_number.set' AND outcome = 'ok' AND detail ->> 'numberId' = $2 AND detail ->> 'bankCode' = 'BIDV' ORDER BY occurred_at DESC LIMIT 1`, [orgId, first.body.id]),
         );
         expect(audit.rows[0]?.detail).toMatchObject({ bankCode: 'BIDV', previousBankCode: 'VCB' });
         expect(JSON.stringify(audit.rows[0]?.detail)).not.toContain('6660001111');

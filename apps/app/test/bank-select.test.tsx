@@ -24,7 +24,7 @@ describe('BankSelect empty choice', () => {
   });
 
   it('keeps the chosen bank selected next to the empty choice', () => {
-    expect(render({ value: 'VCB', emptyLabel: en.bankAccountNumbers.noBank })).toMatch(/<option value="VCB"[^>]*selected/);
+    expect(render({ value: 'VCB', emptyLabel: en.bankAccountNumbers.noBank })).toMatch(/<option[^>]*value="VCB"[^>]*selected=""/);
   });
 
   it('is named in the hint of the change dialog, in both languages', () => {
