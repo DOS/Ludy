@@ -1046,6 +1046,8 @@ export const vi = {
       overdueFor: '{days} ngày ({months} tháng)',
       empty: 'Không có hóa đơn nào quá hạn thanh toán.',
       truncated: 'Danh sách chỉ hiện các hóa đơn lớn nhất, hoặc chưa đọc hết sổ. Các nhóm đếm theo phần đã đọc.',
+      export: 'Xuất Excel',
+      exportFile: '{brandSlug}-no-phai-thu-qua-han-{org}.xlsx',
     },
     variance: {
       title: 'Biến động chi phí',
@@ -26318,6 +26320,7 @@ export const vi = {
       quarter_summary: 'Xem số liệu của một quý đã qua: doanh thu, chi phí, lợi nhuận, tiền, công nợ, thuế và kho',
       receivable: {
         review: 'Xem công nợ phải thu quá hạn của một công ty theo từng hóa đơn, chia nhóm để rà soát nợ khó đòi cuối năm',
+        export: 'Xuất công nợ phải thu quá hạn của một công ty theo từng hóa đơn ra Excel, kèm lưu ý chỉ để tham khảo',
       },
       cit: {
         estimate: 'Xem ước tính thuế thu nhập doanh nghiệp của một quý: lợi nhuận trước thuế, thuế suất đã dùng và số đã ghi trên tài khoản 3334',

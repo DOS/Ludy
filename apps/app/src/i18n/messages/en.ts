@@ -1044,6 +1044,8 @@ export const en = {
       overdueFor: '{days} days ({months} months)',
       empty: 'No invoice is past its due date.',
       truncated: 'The list shows only the largest invoices, or part of the books was not read. The bands count what was read.',
+      export: 'Export to Excel',
+      exportFile: '{brandSlug}-no-phai-thu-qua-han-{org}.xlsx',
     },
     variance: {
       title: 'Cost changes',
@@ -26314,6 +26316,7 @@ export const en = {
       quarter_summary: 'View the figures of a quarter that has ended: revenue, costs, profit, cash, receivables, payables, tax and stock',
       receivable: {
         review: 'View the overdue receivables of a company by invoice, in the bands of the year-end review of doubtful debts',
+        export: 'Export the overdue receivables of a company by invoice to Excel, with the reference-only caution',
       },
       cit: {
         estimate: 'View the estimated corporate income tax of a quarter: profit before tax, the rate used and what account 3334 holds',
