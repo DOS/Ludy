@@ -43,6 +43,7 @@ export * from './finance-unusual-entries.ts';
 export * from './finance-quarter-summary.ts';
 export * from './finance-cit-estimate.ts';
 export * from './receivable-review.ts';
+export * from './staff-advances.ts';
 export * from './einvoice.ts';
 export * from './einvoice-agreement.ts';
 export * from './einvoice-notice.ts';

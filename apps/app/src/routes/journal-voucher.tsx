@@ -41,7 +41,7 @@ export function JournalVoucherFormPanel({ slug, onClose, copyFrom }: { slug: str
   const parties = useQuery(orpc.parties.list.queryOptions({ input: { all: true } }));
   const [date, setDate] = useState(() => vietnamToday());
   const [description, setDescription] = useState(copyFrom?.description ?? '');
-  const [lines, setLines] = useState<Line[]>(() => (copyFrom ? copyFrom.lines.map((l) => ({ ...newLine(l.account), debit: l.debit, credit: l.credit })) : [newLine(), newLine()]));
+  const [lines, setLines] = useState<Line[]>(() => (copyFrom ? copyFrom.lines.map((l) => ({ ...newLine(l.account), debit: l.debit, credit: l.credit, partyId: l.partyId ?? '' })) : [newLine(), newLine()]));
   const [touched, setTouched] = useState(false);
   // A note on each line opens on request: most entries are explained once, by the reason above.
   const [details, setDetails] = useState(false);
@@ -117,7 +117,7 @@ export function JournalVoucherFormPanel({ slug, onClose, copyFrom }: { slug: str
   return (
     <FormPanel
       title={t('title')}
-      description={copyFrom ? `${t('copied')} ${t('intro')}` : t('intro')}
+      description={copyFrom ? `${copyFrom.note ?? t('copied')} ${t('intro')}` : t('intro')}
       wide
       busy={request.isPending}
       onClose={onClose}

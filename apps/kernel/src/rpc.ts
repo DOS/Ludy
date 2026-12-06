@@ -5764,6 +5764,9 @@ export function createRpcHandler(
         }),
       ),
     },
+    financeStaffAdvances: {
+      get: os.financeStaffAdvances.get.handler(({ context, input }) => inFinance(context, (orgId, actor) => runtime.query('finance.advance.list', input, { actor, orgId }))),
+    },
     financeReceivableReview: {
       get: os.financeReceivableReview.get.handler(({ context, input }) => inFinance(context, (orgId, actor) => runtime.query('finance.receivable.review', input, { actor, orgId }))),
     },

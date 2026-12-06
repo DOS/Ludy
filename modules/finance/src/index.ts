@@ -66,6 +66,7 @@ import { financeUnusualEntriesQuery, unusualEntriesReview } from './unusual-entr
 import { financeQuarterSummaryQuery } from './quarter-summary.ts';
 import { financeCitEstimateQuery } from './cit-estimate.ts';
 import { exportReceivableReview, financeReceivableReviewQuery } from './receivable-review.ts';
+import { financeAdvanceListQuery } from './advance-list.ts';
 import { citYearInputCommands } from './cit-year-input.ts';
 import { partyInvoiceSummaryQuery } from './invoice-summary.ts';
 import { supplierBriefSummaryQuery } from './supplier-brief-summary.ts';
@@ -422,6 +423,7 @@ export const financeQueries = [
   financeQuarterSummaryQuery,
   financeCitEstimateQuery,
   financeReceivableReviewQuery,
+  financeAdvanceListQuery,
   partyInvoiceSummaryQuery,
   supplierBriefSummaryQuery,
   customerBriefSummaryQuery,
