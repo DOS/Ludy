@@ -316,7 +316,7 @@ async function computeCarryOver(ctx: QueryContext, entity: string): Promise<Open
     .limit(LINES_MAX)
     .execute();
 
-  const targetByKey = new Map<string, { lineNo: number; side: 'receivable' | 'payable'; cap: Decimal }>();
+  const targetByKey = new Map<string, { lineNo: number; side: 'receivable' | 'payable'; cap: InstanceType<typeof Decimal> }>();
   for (const l of targetLines) {
     if (!l.party_id) continue;
     const side = sideOfAccount(l.account_code);
