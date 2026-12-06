@@ -513,7 +513,8 @@ export function evaluateDeterministicKycAttachment(input: DeterministicKycEvalIn
     status = 'mismatch';
   } else if (
     integrityOk &&
-    ((input.inspectState === 'inspected' && combinedText.length > 0) || hasIdQrData) &&
+    input.inspectState === 'inspected' &&
+    combinedText.length > 0 &&
     deterministicChecks.some((c) => c.category === 'authorized_signer' && c.status === 'matched') &&
     deterministicChecks.every((c) => c.category === 'national_id' || c.status === 'matched')
   ) {

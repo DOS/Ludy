@@ -408,7 +408,7 @@ suite('eSign Slice 14a: live counter QR status, CCCD QR match, and Vy Vision KYC
       },
     ]);
 
-    // 4. Deterministic AI-off CCCD QR match updates kycStatus -> 'matched' with masked ID.
+    // 4. Deterministic AI-off CCCD QR match records authorized_signer=matched and masked ID while staying needs_review for human confirmation.
     const detCheck = await runtime.execute<SignKycCheckRecordContract>(
       'sign.kyc.run_deterministic',
       {
@@ -418,7 +418,8 @@ suite('eSign Slice 14a: live counter QR status, CCCD QR match, and Vy Vision KYC
       },
       { actor: asOwnerA(), orgId: orgAId },
     );
-    expect(detCheck.status).toBe('matched');
+    expect(detCheck.status).toBe('needs_review');
+    expect(detCheck.findings.deterministicChecks.find((c) => c.category === 'authorized_signer')?.status).toBe('matched');
     expect(detCheck.findings.maskedIdNumber).toBe('********2345');
     expect(JSON.stringify(detCheck.findings)).not.toContain('001090012345');
 

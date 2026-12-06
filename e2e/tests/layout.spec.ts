@@ -10,6 +10,7 @@ import { expect, test, type Locator, type Page } from '@playwright/test';
 import { collectCspViolations } from '../lib/csp.ts';
 import { confirmUnverifiedSignature } from '../lib/inbox.ts';
 import { createOrg, newEmail, signInNewUser, signUp } from '../lib/session.ts';
+import { connectSandboxChannel } from '../lib/social-channels.ts';
 import { nextTotp } from '../lib/totp.ts';
 
 test.use({ viewport: { width: 1280, height: 600 } });
@@ -257,9 +258,7 @@ test('every sidebar screen and the detail pages pass the 360px and axe walk on a
   await test.step('connect the sandbox channel and submit a post for review', async () => {
     await page.goto(`/o/${slug}/social`);
     await page.getByRole('link', { name: 'Kết nối kênh' }).first().click();
-    await page.getByLabel('Tên kênh thử').fill('Fanpage Kiểm tra');
-    await page.getByRole('button', { name: 'Kết nối kênh thử' }).click();
-    await expect(page.getByText('Fanpage Kiểm tra').first()).toBeVisible();
+    await connectSandboxChannel(page, 'Fanpage Kiểm tra');
     await page.getByRole('link', { name: 'Về Bài đăng' }).click();
     await page.getByRole('link', { name: 'Soạn bài' }).first().click();
     await page.getByLabel('Nội dung chung').fill('Khai trương chi nhánh mới, giảm 10% tuần đầu.');
@@ -318,6 +317,8 @@ test.describe('at phone width', () => {
   test('the Social home fits its tab row at 360px with no horizontal scroll (#1043)', async ({ page }) => {
     await signInNewUser(page, newEmail('layout-social'));
     const slug = await createOrg(page, 'Công ty Màn hình hẹp');
+    await page.goto(`/o/${slug}/social/channels`);
+    await connectSandboxChannel(page, 'Trang Màn Hình Hẹp');
     await page.goto(`/o/${slug}/social`);
     // Six status tabs and three views, not ten tabs (#3655); the photo library and the figures are in the tools menu.
     const tabs = page.getByRole('tab');
@@ -325,7 +326,7 @@ test.describe('at phone width', () => {
     await expect(page.getByRole('button', { name: 'Công cụ' })).toBeVisible();
     await expect(page.getByRole('group', { name: 'Cách xem bài' }).getByRole('button')).toHaveCount(3);
     // The header is the tools menu and "Soạn bài", on one row at this width (#3655: no more than two rows on a phone).
-    const header = await Promise.all([page.getByRole('button', { name: 'Công cụ' }), page.getByRole('button', { name: 'Soạn bài' })].map((b) => b.evaluate((el) => el.getBoundingClientRect().top)));
+    const header = await Promise.all([page.getByRole('button', { name: 'Công cụ' }), page.getByRole('link', { name: 'Soạn bài' }).first()].map((b) => b.evaluate((el) => el.getBoundingClientRect().top)));
     expect(Math.abs((header[0] ?? 0) - (header[1] ?? 0))).toBeLessThan(8);
     // Every tab lies inside the screen, without scrolling the page or the tab row.
     for (const box of await tabs.evaluateAll((els) => els.map((el) => el.getBoundingClientRect().toJSON() as { left: number; right: number }))) {

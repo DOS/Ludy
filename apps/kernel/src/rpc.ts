@@ -173,6 +173,11 @@ import {
   type HrApprovalTriagePorts,
 } from './hr-approval-triage-ai.ts';
 import {
+  draftHrReviewWithLy,
+  hrReviewDraftAi,
+  type HrReviewDraftPorts,
+} from './hr-review-draft-ai.ts';
+import {
   hrPitFinalizationAi,
   summarizeHrPitFinalizationWithLy,
   type HrPitFinalizationPorts,
@@ -230,6 +235,7 @@ import type {
   HrRaiseImpactSource,
   HrRecognitionDisciplineAiSource,
   HrApprovalTriageAiSource,
+  HrAppraisalReviewDraftSource,
   HrC12AiSource,
   HrPitFinalizationAiSource,
   HrRecruitingBriefSnapshot,
@@ -296,7 +302,8 @@ import { explainExpenseVariance, expenseVarianceAi } from './finance-expense-var
 import { explainUnusualEntries, unusualEntriesAi } from './finance-unusual-entries-ai.ts';
 import { explainQuarterSummary, quarterSummaryAi } from './finance-quarter-summary-ai.ts';
 import { citEstimateAi, explainCitEstimate } from './finance-cit-estimate-ai.ts';
-import type { FinanceCitEstimate, FinanceQuarterSummary, SignInPersonStatusOutput } from '@ludy/kernel-contract';
+import { draftOpeningInvoices, openingInvoiceDraftAi } from './finance-opening-invoice-draft-ai.ts';
+import type { FinanceCitEstimate, FinanceQuarterSummary, OpeningInvoiceDraftSource, SignInPersonStatusOutput } from '@ludy/kernel-contract';
 import { explainVatLate, vatLateAi } from './finance-vat-ai.ts';
 import { explainVatWorking, vatWorkingAi } from './finance-vat-working-ai.ts';
 import { marketplaceColumnsAi, proposeMarketplaceColumns } from './finance-marketplace-columns-ai.ts';
@@ -866,6 +873,10 @@ export function createRpcHandler(
   const financeQuarterSummaryAi = quarterSummaryAi(conversationReader?.quarterSummaryNotes ? { quarterSummaryNotes: conversationReader.quarterSummaryNotes.bind(conversationReader) } : null, suggestionBudget());
   // The finance coworker's explanation of the quarterly CIT estimate worksheet (#6710): the same reader and model, a budget of its own; told the worksheet's figures, its one rate and its two dates only.
   const financeCitEstimateAi = citEstimateAi(conversationReader?.citEstimateNote ? { citEstimateNote: conversationReader.citEstimateNote.bind(conversationReader) } : null, suggestionBudget());
+  const financeOpeningInvoiceDraftAi = openingInvoiceDraftAi(
+    conversationReader?.openingInvoiceDraft ? { openingInvoiceDraft: conversationReader.openingInvoiceDraft.bind(conversationReader) } : null,
+    draftBucket(6, 30),
+  );
   // The finance coworker's one line on why a bank line may be a payroll payment (#2532): the same reader and model, a budget of its own; told the kind, month, amount and date only.
   const financePayrollMatchAi = payrollMatchAi(conversationReader?.payrollMatchSentence ? { payrollMatchSentence: conversationReader.payrollMatchSentence.bind(conversationReader) } : null, suggestionBudget());
   // The accounting coworker's one sentence on why a money-in bank line may match a completed eSign deposit request (#4723): non-PII facts only.
@@ -1064,6 +1075,14 @@ export function createRpcHandler(
     conversationReader?.hrCandidateEmailDraft
       ? {
           hrCandidateEmailDraft: conversationReader.hrCandidateEmailDraft.bind(conversationReader),
+        }
+      : null,
+    suggestionBudget(),
+  );
+  const reviewDraftAi = hrReviewDraftAi(
+    conversationReader?.hrReviewDraft
+      ? {
+          hrReviewDraft: conversationReader.hrReviewDraft.bind(conversationReader),
         }
       : null,
     suggestionBudget(),
@@ -1545,6 +1564,11 @@ export function createRpcHandler(
   const hrApprovalTriagePorts = (orgId: string, actor: UserActor): HrApprovalTriagePorts => ({
     readSource: (input) => runtime.query<HrApprovalTriageAiSource>('hr.approvals.triage_source', input, { actor, orgId }),
     recordAudit: (input) => runtime.execute('hr.approvals.triage_audit', input, { actor, orgId }),
+    isAiStopped: async () => (await runtime.query<{ aiStopped: boolean }>('hr.stage8d.ai_status', {}, { actor, orgId })).aiStopped,
+  });
+  const hrReviewDraftPorts = (orgId: string, actor: UserActor): HrReviewDraftPorts => ({
+    readSource: (input) => runtime.query<HrAppraisalReviewDraftSource>('hr.appraisal.draft_source', input, { actor, orgId }),
+    recordAudit: (input) => runtime.execute('hr.appraisal.draft_audit', input, { actor, orgId }),
     isAiStopped: async () => (await runtime.query<{ aiStopped: boolean }>('hr.stage8d.ai_status', {}, { actor, orgId })).aiStopped,
   });
   const hrPitFinalizationPorts = (orgId: string, actor: UserActor): HrPitFinalizationPorts => ({
@@ -2911,6 +2935,28 @@ export function createRpcHandler(
           create: os.hr.approvals.delegation.create.handler(hrCommand('hr.approvals.delegation.create')),
           revoke: os.hr.approvals.delegation.revoke.handler(hrCommand('hr.approvals.delegation.revoke')),
         },
+      },
+      appraisal: {
+        cyclesList: os.hr.appraisal.cyclesList.handler(hrQuery('hr.appraisal.cycles.list')),
+        cycleCreate: os.hr.appraisal.cycleCreate.handler(hrCommand('hr.appraisal.cycle.create')),
+        cycleSetStatus: os.hr.appraisal.cycleSetStatus.handler(hrCommand('hr.appraisal.cycle.set_status')),
+        list: os.hr.appraisal.list.handler(hrQuery('hr.appraisal.list')),
+        selfSubmit: os.hr.appraisal.selfSubmit.handler(hrCommand('hr.appraisal.self.submit')),
+        managerSubmit: os.hr.appraisal.managerSubmit.handler(hrCommand('hr.appraisal.manager.submit')),
+        finalize: os.hr.appraisal.finalize.handler(hrCommand('hr.appraisal.finalize')),
+        reviewDraft: os.hr.appraisal.reviewDraft.handler(({ context, input }) =>
+          inHr(context, (orgId, actor) =>
+            draftHrReviewWithLy(
+              reviewDraftAi,
+              hrReviewDraftPorts(orgId, actor),
+              runtime,
+              orgId,
+              actor,
+              input,
+              aiMeter ? aiMeter(actor) : 'runtime',
+            ),
+          ),
+        ),
       },
       declarations: {
         pitFinalization: {
@@ -5550,6 +5596,23 @@ export function createRpcHandler(
     openingInvoice: {
       list: os.openingInvoice.list.handler(({ context, input }) => inFinance(context, (orgId, actor) => runtime.query('finance.opening_invoice.list', input, { actor, orgId }))),
       replace: os.openingInvoice.replace.handler(({ context, input }) => inFinance(context, (orgId, actor) => runtime.execute('finance.opening_invoice.replace', input, { actor, orgId }))),
+      // Runs the read-only source query first so the DB transaction closes before the metered LLM call starts.
+      draftFromStatement: os.openingInvoice.draftFromStatement.handler(({ context, input }) =>
+        inFinance(context, async (orgId, actor) => {
+          const source = await runtime.query<OpeningInvoiceDraftSource>(
+            'finance.opening_invoice.draft_source',
+            { ...(input.legalEntityId !== undefined ? { legalEntityId: input.legalEntityId } : {}), partyId: input.partyId, accountCode: input.accountCode },
+            { actor, orgId },
+          );
+          return draftOpeningInvoices(financeOpeningInvoiceDraftAi, orgId, actor.userId, source, input.statementText);
+        }),
+      ),
+      carryOverPreview: os.openingInvoice.carryOverPreview.handler(({ context, input }) =>
+        inFinance(context, (orgId, actor) => runtime.query('finance.opening_invoice.carry_over_preview', input, { actor, orgId })),
+      ),
+      carryOver: os.openingInvoice.carryOver.handler(({ context, input }) =>
+        inFinance(context, (orgId, actor) => runtime.execute('finance.opening_invoice.carry_over', input, { actor, orgId })),
+      ),
     },
     accounts: {
       list: os.accounts.list.handler(({ context }) =>
@@ -5700,6 +5763,9 @@ export function createRpcHandler(
           return explainQuarterSummary(financeQuarterSummaryAi, orgId, actor.userId, summary, lang ?? 'vi');
         }),
       ),
+    },
+    financeStaffAdvances: {
+      get: os.financeStaffAdvances.get.handler(({ context, input }) => inFinance(context, (orgId, actor) => runtime.query('finance.advance.list', input, { actor, orgId }))),
     },
     financeReceivableReview: {
       get: os.financeReceivableReview.get.handler(({ context, input }) => inFinance(context, (orgId, actor) => runtime.query('finance.receivable.review', input, { actor, orgId }))),

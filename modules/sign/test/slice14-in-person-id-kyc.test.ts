@@ -44,7 +44,8 @@ describe('evaluateDeterministicKycAttachment CCCD QR/text matching (Slice 14a, #
       inspectState: 'image_metadata_only',
     });
 
-    expect(result.status).toBe('matched');
+    // Caller-supplied idQrOrText on image_metadata_only stays needs_review until human confirmation.
+    expect(result.status).toBe('needs_review');
     expect(result.findings.documentKind).toBe('cccd');
     expect(result.findings.extractedSignerName).toBe('NGUYEN VAN A');
     expect(result.findings.maskedIdNumber).toBe('********2345');

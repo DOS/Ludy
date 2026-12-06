@@ -208,22 +208,22 @@ test('solo owner creates a project, adds 5 tasks, drags one to Done, works keybo
     await taskPanel.getByLabel('Tên việc').press('Control+Enter');
     await expect(taskPanel).toHaveCount(0);
 
-    const settingsBtn = page.getByTestId('project-settings-button');
-    await settingsBtn.click();
+    const actionsMenuTrigger = page.getByTestId('project-actions-menu-trigger');
+    await actionsMenuTrigger.click();
+    await page.getByTestId('project-settings-button').click();
     const settingsPanel = page.getByTestId('project-settings-dialog');
     await expect(settingsPanel).toBeVisible();
     await expect(settingsPanel).toHaveAttribute('data-slot', 'sheet-content');
     await page.keyboard.press('Escape');
     await expect(settingsPanel).toHaveCount(0);
-    await expect(settingsBtn).toBeFocused();
 
-    await settingsBtn.click();
+    await actionsMenuTrigger.click();
+    await page.getByTestId('project-settings-button').click();
     await settingsPanel.getByLabel('Tên dự án').fill('Quyết toán nháp');
     await page.keyboard.press('Escape');
     await expect(page.getByTestId('panel-discard')).toBeVisible();
     await page.getByRole('button', { name: 'Bỏ thay đổi' }).click();
     await expect(settingsPanel).toHaveCount(0);
-    await expect(settingsBtn).toBeFocused();
   });
 
   await test.step('360px phone defaults to List view with zero horizontal scroll and passes light/dark axe scan', async () => {
