@@ -23,7 +23,7 @@ import { bodyLimit } from 'hono/body-limit';
 import { z } from 'zod';
 import { DomainError, toDomainError, type Runtime, type UserActor } from '@ludy/kernel-runtime';
 import { zMcpPartiesInput, zMcpConversationsInput, zMcpConversationInput, zMcpPartyTimelineInput, zMcpSeatsInput, zMcpSavedRepliesInput, myOrgs } from '@ludy/kernel';
-import { MCP_WRITE_SCOPE_IDS, SIGNAL_PARTIAL_VIEW_CODE, type McpWriteScopeId, zMcpDecisionsInput, zMcpMeetingsInput, zMcpOpenActionsInput, zMcpSearchInput, zMcpSeriesOpenItemsInput, zMcpMinutesInput, zMcpSignEnvelopeGetInput, zMcpSignEnvelopesInput, zMcpSignRenewalsInput, zMcpSignTemplatesInput } from '@ludy/kernel-contract';
+import { MCP_WRITE_SCOPE_IDS, MONTH_CLOSE_ITEMS, SIGNAL_PARTIAL_VIEW_CODE, type McpWriteScopeId, zMcpDecisionsInput, zMcpMeetingsInput, zMcpOpenActionsInput, zMcpSearchInput, zMcpSeriesOpenItemsInput, zMcpMinutesInput, zMcpSignEnvelopeGetInput, zMcpSignEnvelopesInput, zMcpSignRenewalsInput, zMcpSignTemplatesInput } from '@ludy/kernel-contract';
 import { zMcpEmailAudiencesInput, zMcpEmailCampaignResultsInput, zMcpEmailCampaignsInput, zMcpEmailChangeRequestsInput, zMcpEmailSendersInput, zMcpEmailTemplatesInput, zMcpEmailTopicsInput } from '@ludy/mod-email';
 import { zMcpAdsDraftsInput, zMcpAdsFlagsInput, zMcpAdsLaunchesInput, zMcpAdsPagesInput, zMcpAdsSpendInput, zMcpAdsTodayInput } from '@ludy/mod-ads';
 import { zMcpBookingSlotsInput, zMcpBookingsInput, zMcpDealInput, zMcpDealsInput, zMcpQuoteInput, zMcpQuotesInput, zMcpSalesOrderInput, zMcpSalesOrdersInput } from '@ludy/mod-crm';
@@ -1106,7 +1106,7 @@ export function toolsFor(runtime: Runtime, actor: UserActor, orgId: string, draf
             type: 'array',
             items: {
               type: 'object',
-              properties: { key: { enum: ['proposals', 'invoices', 'bank', 'marketplace', 'stock', 'vat', 'depreciation', 'lock'] }, count: { type: 'integer' }, period: { type: ['string', 'null'] } },
+              properties: { key: { enum: [...MONTH_CLOSE_ITEMS] }, count: { type: 'integer' }, period: { type: ['string', 'null'] } },
               required: ['key', 'count', 'period'],
             },
           },
