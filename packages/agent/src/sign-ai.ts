@@ -556,8 +556,8 @@ export interface SignKycCheckImageInput {
 export interface SignKycCheckRequest {
   envelopeTitle: string;
   fieldLabel: string | null;
-  signerName: string;
-  signerRoleLabel: string;
+  signerName?: string | null | undefined;
+  signerRoleLabel?: string | null | undefined;
   expectedEntityName: string | null;
   expectedTaxCode: string | null;
   pageCount: number;
@@ -5129,8 +5129,8 @@ function signKycVisionCheckPrompt(request: SignKycCheckRequest): string {
   return [
     `Envelope title: <<<${fenced(oneLine(request.envelopeTitle, 200), 200)}>>>`,
     `Attachment field label: <<<${fenced(oneLine(request.fieldLabel ?? 'Supporting ID photo', 120), 120)}>>>`,
-    `Contract signer name: <<<${fenced(oneLine(request.signerName, 200), 200)}>>>`,
-    `Contract signer role: <<<${fenced(oneLine(request.signerRoleLabel, 120), 120)}>>>`,
+    `Contract signer name: <<<${fenced(oneLine(request.signerName ?? '(not specified)', 200), 200)}>>>`,
+    `Contract signer role: <<<${fenced(oneLine(request.signerRoleLabel ?? '(not specified)', 120), 120)}>>>`,
     `Expected legal entity name: <<<${fenced(oneLine(request.expectedEntityName ?? '(not specified)', 300), 300)}>>>`,
     `Expected tax code (MST): <<<${fenced(oneLine(request.expectedTaxCode ?? '(not specified)', 40), 40)}>>>`,
     '',
@@ -5152,8 +5152,8 @@ function checkSignKycVisionOutput(
   const combinedMetadata = [
     request.envelopeTitle,
     request.fieldLabel ?? '',
-    request.signerName,
-    request.signerRoleLabel,
+    request.signerName ?? '',
+    request.signerRoleLabel ?? '',
     request.expectedEntityName ?? '',
     request.expectedTaxCode ?? '',
   ].join('\n');
@@ -5351,8 +5351,8 @@ export function signKycCheckPrompt(request: SignKycCheckRequest): string {
   return [
     `Envelope title: <<<${fenced(oneLine(request.envelopeTitle, 200), 200)}>>>`,
     `Attachment field label: <<<${fenced(oneLine(request.fieldLabel ?? 'Supporting attachment', 120), 120)}>>>`,
-    `Contract signer name: <<<${fenced(oneLine(request.signerName, 200), 200)}>>>`,
-    `Contract signer role: <<<${fenced(oneLine(request.signerRoleLabel, 120), 120)}>>>`,
+    `Contract signer name: <<<${fenced(oneLine(request.signerName ?? '(not specified)', 200), 200)}>>>`,
+    `Contract signer role: <<<${fenced(oneLine(request.signerRoleLabel ?? '(not specified)', 120), 120)}>>>`,
     `Expected legal entity name: <<<${fenced(oneLine(request.expectedEntityName ?? '(not specified)', 300), 300)}>>>`,
     `Expected tax code (MST): <<<${fenced(oneLine(request.expectedTaxCode ?? '(not specified)', 40), 40)}>>>`,
     `Attachment total pages: ${request.pageCount}`,
@@ -5396,8 +5396,8 @@ export function checkSignKycOutput(
     ...boundedPages.map((p) => p.text),
     request.envelopeTitle,
     request.fieldLabel ?? '',
-    request.signerName,
-    request.signerRoleLabel,
+    request.signerName ?? '',
+    request.signerRoleLabel ?? '',
     request.expectedEntityName ?? '',
     request.expectedTaxCode ?? '',
   ].join('\n');

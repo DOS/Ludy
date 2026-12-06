@@ -283,7 +283,14 @@ export function evaluateDeterministicKycAttachment(input: DeterministicKycEvalIn
   const extractedNationalIds = combinedText ? extractVietnamNationalIds(combinedText) : [];
 
   const rawIdQr = input.idQrOrText ? stripFormatControl(input.idQrOrText).trim() : '';
-  const parsedIdDoc = rawIdQr.length > 0 ? extractVietnameseIdDocumentFields(rawIdQr) : null;
+  let parsedIdDoc: ReturnType<typeof extractVietnameseIdDocumentFields> | null = null;
+  if (rawIdQr.length > 0) {
+    try {
+      parsedIdDoc = extractVietnameseIdDocumentFields(rawIdQr);
+    } catch {
+      parsedIdDoc = null;
+    }
+  }
   const extractedSignerName = parsedIdDoc?.displayName ? cleanLine(parsedIdDoc.displayName, 200) : null;
   const maskedIdNumber = parsedIdDoc?.idNumber ? maskIdNumberLast4(parsedIdDoc.idNumber) : null;
   const hasIdQrData = Boolean(parsedIdDoc && (extractedSignerName !== null || maskedIdNumber !== null));

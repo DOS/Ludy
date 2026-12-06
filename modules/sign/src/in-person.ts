@@ -13,7 +13,7 @@ import {
   type SignInPersonStatusOutput,
 } from '@ludy/kernel-contract';
 import { DomainError, defineCommand, defineQuery } from '@ludy/kernel-runtime';
-import { appendSigningEvent } from './events.ts';
+import { appendSigningEvent, parseEventPayload } from './events.ts';
 import { assertCanAccessEnvelopeRow } from './hr-visibility.ts';
 import { assertCanAccessMeetingMinutesEnvelopeRow, assertCanActOnMeetingMinutesEnvelope } from './meeting-visibility.ts';
 import { generateRawSigningToken, hashSigningToken } from './sealing.ts';
@@ -197,19 +197,32 @@ export const signSignerInPersonStatusQuery = defineQuery({
       throw new DomainError('SIGN_SIGNER_NOT_FOUND', 404, 'Signer not found on envelope');
     }
 
-    const activeToken = await ctx.trx
-      .selectFrom('ludy_sign.signing_token')
-      .select(['expires_at'])
-      .where('org_id', '=', ctx.orgId)
-      .where('envelope_id', '=', env.id)
-      .where('signer_id', '=', signer.id)
-      .where('in_person_host_user_id', 'is not', null)
-      .where('revoked_at', 'is', null)
-      .where('used_at', 'is', null)
-      .where('expires_at', '>', sql<Date>`pg_catalog.now()`)
-      .orderBy('expires_at', 'desc')
-      .limit(1)
-      .executeTakeFirst();
+    let activeInPersonExpiresAt: string | null = null;
+    if (
+      (env.status === 'sent' || env.status === 'in_progress') &&
+      (signer.status === 'pending' || signer.status === 'viewed')
+    ) {
+      const latestInPersonEvent = await ctx.trx
+        .selectFrom('ludy_sign.signing_event')
+        .select(['payload_json'])
+        .where('org_id', '=', ctx.orgId)
+        .where('envelope_id', '=', env.id)
+        .where('signer_id', '=', signer.id)
+        .where('event_type', '=', 'in_person_session_started')
+        .orderBy('seq', 'desc')
+        .limit(1)
+        .executeTakeFirst();
+      if (latestInPersonEvent) {
+        const payload = parseEventPayload(latestInPersonEvent.payload_json);
+        const rawExpiresAt = typeof payload.expiresAt === 'string' ? payload.expiresAt : null;
+        if (rawExpiresAt) {
+          const parsed = new Date(rawExpiresAt);
+          if (Number.isFinite(parsed.getTime()) && parsed.getTime() > Date.now()) {
+            activeInPersonExpiresAt = parsed.toISOString();
+          }
+        }
+      }
+    }
 
     const attachmentFields = await ctx.trx
       .selectFrom('ludy_sign.field')
@@ -280,7 +293,7 @@ export const signSignerInPersonStatusQuery = defineQuery({
       signerStatus: signer.status,
       viewedAt: signer.viewed_at ? new Date(signer.viewed_at).toISOString() : null,
       signedAt: signer.signed_at ? new Date(signer.signed_at).toISOString() : null,
-      activeInPersonExpiresAt: activeToken ? new Date(activeToken.expires_at).toISOString() : null,
+      activeInPersonExpiresAt,
       uploadedAttachments,
       nextDueSigner: nextSignerRow
         ? {
