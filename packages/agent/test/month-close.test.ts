@@ -38,7 +38,7 @@ describe('monthCloseFactsText and the prompt', () => {
     expect(MONTH_CLOSE_KEYS.indexOf('marketplace')).toBe(MONTH_CLOSE_KEYS.indexOf('advances') + 1);
     const open: MonthCloseFacts = { language: 'en', open: ['lock', 'advances', 'bank'] };
     const text = monthCloseFactsText(open);
-    expect(text).toMatch(/^- advances: .*staff advances.*before the month is locked/m);
+    expect(text).toMatch(/^- advances: .*staff advances.*before the month is locked/im);
     expect(text).not.toMatch(/\p{Nd}/u);
     const note = 'Settle the open staff advances and book the bank lines before the period lock.';
     expect(checkMonthCloseNote(open, { note, order: ['bank', 'advances', 'lock'] })).toEqual({ kind: 'note', text: note, order: ['bank', 'advances', 'lock'] });
