@@ -586,7 +586,7 @@ export function OrgLayout() {
           data-collapsed={sidebarCollapsed ? 'true' : 'false'}
           className={cn(
             'sticky top-12 hidden h-[calc(100dvh-3rem)] shrink-0 border-r bg-sidebar md:flex print:hidden',
-            sidebarCollapsed ? 'w-16' : 'w-72',
+            sidebarCollapsed ? 'w-20' : 'w-72',
           )}
         >
           {shellNav({ mode: 'sidebar' })}

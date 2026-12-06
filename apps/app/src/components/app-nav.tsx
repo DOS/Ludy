@@ -73,7 +73,7 @@ export interface ShellNavProps {
   onOpenQuickCapture?: (() => void) | undefined;
   // Called after a link or the org switch navigates: the phone drawer closes then.
   onNavigate?: () => void;
-  // Desktop sidebar mode renders strictly navigation destinations on the 64px rail and contextual 224px submenus (#4926).
+  // Desktop sidebar mode renders strictly navigation destinations on the 80px rail and contextual 208px submenus (#4926, #6924).
   // Mobile drawer mode always stays expanded with full labels, Bell, Settings, Search, `+`, AccountPopover, and 44px targets.
   mode?: 'sidebar' | 'drawer';
   secondaryCollapsed?: boolean;
@@ -81,7 +81,7 @@ export interface ShellNavProps {
 }
 
 const railItemClass = (selected: boolean) =>
-  `relative flex min-h-14 w-14 flex-col items-center justify-center gap-0.5 rounded-lg px-1 py-1.5 text-center text-[11px] leading-tight hover:bg-sidebar-accent hover:text-foreground focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:outline-none md:min-h-10 md:py-0.5 md:text-[10.5px] md:leading-[1.15] ${selected ? 'bg-primary/15 text-foreground' : 'text-muted-foreground'}`;
+  `relative flex min-h-14 w-[72px] flex-col items-center justify-center gap-0.5 rounded-lg px-1 py-1.5 text-center text-[11px] leading-tight hover:bg-sidebar-accent focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:outline-none md:min-h-10 md:py-0.5 md:text-[10.5px] md:leading-[1.15] ${selected ? 'bg-primary/15 font-medium text-primary hover:text-primary' : 'text-muted-foreground hover:text-foreground'}`;
 
 // What the desktop sidebar and mobile phone drawer hold (#1245, #1528, #4926):
 // Desktop (>= md) rail holds strictly navigation destinations (`Tổng quan` + active org Apps) with constant md:py-3 padding,
@@ -167,7 +167,7 @@ export function ShellNav({
         {...(item.to === currentTo ? { 'aria-current': 'page' as const } : {})}
       >
         <NavIcon name={menuIcon(item.label)} className="size-5 md:size-4" />
-        <span>{name}</span>
+        <span className="whitespace-nowrap">{name}</span>
         {badge ? <span className="absolute top-1.5 right-2.5 size-2 rounded-full bg-primary md:top-1" aria-hidden="true" /> : null}
       </Link>
     </li>
@@ -179,7 +179,7 @@ export function ShellNav({
     // up the row vanishes (`contents`) and the sidebar keeps constant md:py-3 vertical padding across all routes (#4926).
     <nav aria-label={t('menu')} className="flex min-h-0 min-w-0 flex-1 max-md:items-start max-md:overflow-y-auto">
       <div className="flex min-w-0 flex-1 max-md:min-h-full md:contents">
-        <div className={cn('flex shrink-0 flex-col py-3 md:py-3', railOnly ? 'w-full' : 'w-16 border-r')}>
+        <div className={cn('flex shrink-0 flex-col py-3 md:py-3', railOnly ? 'w-full' : 'w-20 border-r')}>
           <ul aria-label={t('appsLabel')} className="flex flex-col items-center gap-1 md:gap-0.5">
             {TOP_ITEMS.map((item) => railLink(item, t(item.label)))}
             {apps.map((a) => {
@@ -194,7 +194,7 @@ export function ShellNav({
                     className={railItemClass(selected)}
                   >
                     <NavIcon name={APP_ICON[a.id]} className="size-5 md:size-4" />
-                    <span>{t(`apps.${a.id}`)}</span>
+                    <span className="whitespace-nowrap">{t(`apps.${a.id}`)}</span>
                     {(hasBadge(a.groups.flatMap((g) => g.items)) || appDots?.[a.id] === true) && <span className="absolute top-1.5 right-2.5 size-2 rounded-full bg-primary md:top-1" aria-hidden="true" />}
                   </Link>
                 </li>
@@ -222,7 +222,7 @@ export function ShellNav({
                         className={railItemClass(settingsSelected)}
                       >
                         <NavIcon name={menuIcon(item.label)} className="size-5 md:size-4" />
-                        <span>{t(item.label)}</span>
+                        <span className="whitespace-nowrap">{t(item.label)}</span>
                       </a>
                     </li>
                   );
@@ -272,8 +272,8 @@ export function ShellNav({
             )}
             {/* The legal entity of the finance books (#1486), when the caller sees more than one. */}
             <EntitySwitcher slug={slug} />
-            {/* On desktop Overview, Notifications, Audit and Personal Data there is no secondary menu, only the 64px rail (#3588, #4926);
-                Apps and Settings show their contextual 224px menu. On a phone the nav drawer scrolls as one column. */}
+            {/* On desktop Overview, Notifications, Audit and Personal Data there is no secondary menu, only the 80px rail (#3588, #4926, #6924);
+                Apps and Settings show their contextual 208px menu. On a phone the nav drawer scrolls as one column. */}
             <div className="flex min-h-0 flex-1 flex-col overflow-y-auto max-md:overflow-y-visible">
               {menuTitle && (
                 <p className="px-3 pb-1.5 text-sm font-semibold text-foreground">{menuTitle}</p>
