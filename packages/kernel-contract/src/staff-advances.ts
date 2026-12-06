@@ -5,9 +5,8 @@
 import { z } from 'zod';
 import { zId, zLocalDate, zMoney } from './schemas.ts';
 
-// The most persons one answer lists, and the most ledger lines read to find the oldest unsettled advance of each; one more than a bound tells it was hit (`truncated`).
+// The most persons one answer lists; one more than the bound tells it was hit (`truncated`).
 export const STAFF_ADVANCES_PERSONS_MAX = 500;
-export const STAFF_ADVANCES_LINES_MAX = 10_000;
 
 export const zStaffAdvancesInput = z.strictObject({
   // The day the read is as of; never after today (a later day is today). Left out: today.
@@ -21,8 +20,8 @@ const zStaffAdvance = z.strictObject({
   name: z.string().max(300),
   // What the person still holds: debit minus credit of their 141 lines, a decimal string above zero.
   balance: zMoney,
-  // The date of the oldest advance not yet settled (the person's credits settle the oldest advances first) and the whole days from it to the day read. Both null when none of the person's lines was read (the read was cut,
-  // `truncated`): the date is then unknown, never guessed.
+  // The date of the oldest advance not yet settled (the person's credits settle the oldest advances first, worked out in the database over all of the person's lines) and the whole days from it to the day read. Both null
+  // only when no advance of the person is left unsettled by that rule while the balance says one is (never guessed).
   oldestDate: zLocalDate.nullable(),
   daysOpen: z.number().int().min(0).nullable(),
 });
@@ -37,7 +36,7 @@ export const zStaffAdvances = z.strictObject({
   unnamed: zMoney,
   // Persons whose 141 balance is a credit (settled or returned more than was advanced: the company owes them): how many and the sum of their credits.
   overSettled: z.strictObject({ count: z.number().int().min(0), total: zMoney }),
-  // A bound was hit: the answer is of the largest balances and the newest lines.
+  // The persons bound was hit: the list is of the largest balances.
   truncated: z.boolean(),
 });
 export type StaffAdvances = z.infer<typeof zStaffAdvances>;

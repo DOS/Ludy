@@ -1026,7 +1026,7 @@ export const vi = {
       colSince: 'Tạm ứng cũ nhất chưa hoàn',
       colSettle: 'Hoàn ứng',
       since: 'Từ {date} ({days} ngày)',
-      sinceUnknown: 'Chưa biết: danh sách các dòng bị cắt',
+      sinceUnknown: 'Chưa xác định',
       settleJournal: 'Quyết toán bằng chứng từ',
       settleCash: 'Nộp lại tiền',
       settleJournalFor: 'Quyết toán tạm ứng của {name} bằng chứng từ',
@@ -1038,7 +1038,7 @@ export const vi = {
       total: 'Tổng còn giữ: {amount}.',
       unnamed: 'Số dư {amount} trên tài khoản 141 không ghi tên người nào, nên không có ai để hoàn ứng.',
       overSettled: '{count, plural, other {# người}} đã hoàn hoặc nộp lại nhiều hơn số đã tạm ứng: công ty còn nợ lại {amount}.',
-      truncated: 'Danh sách chỉ hiện các số dư lớn nhất, hoặc chưa đọc hết sổ.',
+      truncated: 'Danh sách chỉ hiện những người có số dư lớn nhất.',
     },
     receivableReview: {
       title: 'Công nợ phải thu quá hạn theo từng hóa đơn',

@@ -1024,7 +1024,7 @@ export const en = {
       colSince: 'Oldest advance not settled',
       colSettle: 'Settle',
       since: 'Since {date} ({days} days)',
-      sinceUnknown: 'Not known: the list of lines was cut',
+      sinceUnknown: 'Not known',
       settleJournal: 'Settle with a voucher',
       settleCash: 'Money handed back',
       settleJournalFor: 'Settle the advance of {name} with a voucher',
@@ -1036,7 +1036,7 @@ export const en = {
       total: 'Held in total: {amount}.',
       unnamed: 'The balance of {amount} on account 141 names no person, so there is nobody to settle it against.',
       overSettled: '{count, plural, one {# person has} other {# persons have}} settled or returned more than was advanced: the company owes {amount} back.',
-      truncated: 'The list shows only the largest balances, or part of the books was not read.',
+      truncated: 'The list shows only the persons with the largest balances.',
     },
     receivableReview: {
       title: 'Overdue receivables by invoice',

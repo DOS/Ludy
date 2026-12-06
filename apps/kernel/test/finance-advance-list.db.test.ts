@@ -142,6 +142,25 @@ suite('finance.advance.list (#6916)', () => {
     expect(summary(await advances(o, { asOf: day(-95) }))).toEqual([['An', '500', day(-100), 5]]);
   });
 
+  it('finds the oldest advance a person credits do not cover whole, over all of their lines, however many persons and lines', async () => {
+    const o = await org();
+    const hoa = await person(o, 'Hoa');
+    const khoa = await person(o, 'Khoa');
+    // One credit spans two advances: 500 and 300 are covered by 900, so the third (200, left 100) is the oldest open.
+    await advance(o, hoa, day(-80), '500');
+    await advance(o, hoa, day(-70), '300');
+    await advance(o, hoa, day(-60), '200');
+    await settle(o, hoa, day(-50), '900');
+    // Settled exactly: nothing open, not listed. Then one more advance, the only open one.
+    await advance(o, khoa, day(-40), '100');
+    await settle(o, khoa, day(-35), '100');
+    await advance(o, khoa, day(-20), '60');
+    expect(summary(await advances(o))).toEqual([
+      ['Hoa', '100', day(-60), 60],
+      ['Khoa', '60', day(-20), 20],
+    ]);
+  });
+
   it('nets out a reversed advance and never lets it read as the settlement of an older one', async () => {
     const o = await org();
     const cao = await person(o, 'Cao');

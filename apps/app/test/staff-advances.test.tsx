@@ -71,9 +71,9 @@ describe('the staff advances card', () => {
     expect(html).toContain('data-testid="staff-advances-truncated"');
   });
 
-  it('says the date is not known, not today, for a person none of whose lines was read', () => {
-    const html = render('en', { ...DATA, persons: [{ partyId: 'p-3', name: 'Lê Cúc', balance: '9000', oldestDate: null, daysOpen: null }], total: '9000', truncated: true });
-    expect(html).toContain('Not known: the list of lines was cut');
+  it('says the date is not known, not today, for a person with no oldest unsettled advance', () => {
+    const html = render('en', { ...DATA, persons: [{ partyId: 'p-3', name: 'Lê Cúc', balance: '9000', oldestDate: null, daysOpen: null }], total: '9000' });
+    expect(html).toContain('Not known');
     expect(html).not.toContain('0 days');
   });
 
