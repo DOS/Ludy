@@ -237,7 +237,7 @@ test('sign up, upload an e-invoice, approve it, then find it in the lists, the e
     // Payables per vendor.
     await page.getByRole('tab', { name: 'Công nợ' }).click();
     const vendor = page.getByRole('row').filter({ hasText: SELLER });
-    await expect(vendor.getByRole('cell')).toHaveText([SELLER_TAX_CODE, SELLER, /^0/, /^1\.980\.000/, /^0/, /^1\.980\.000/]);
+    await expect(vendor.getByRole('cell')).toHaveText([SELLER_TAX_CODE, SELLER, /^0/, /^1\.980\.000/, /^0/, /^1\.980\.000/, 'Đối chiếu công nợ']);
 
     const download = page.waitForEvent('download');
     await page.getByRole('button', { name: 'Xuất Excel' }).click();
