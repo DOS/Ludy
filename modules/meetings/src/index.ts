@@ -14,7 +14,7 @@ export { itemFlags, itemIsClean } from './results.ts';
 export { matchAttendee, parseWhen, plainName } from './summary.ts';
 export { ASSIGNEE_CONNECTORS, ASSIGNEE_HONORIFICS } from './assignee-match.ts';
 export { setSummaryEnabled } from './summary-run.ts';
-export { setBotEnabled } from './bot.ts';
+export { setBotEnabled, setBotRtmsEnabled } from './bot.ts';
 // The key of the text a private summary or chapters result was made from (#5922), as the copy computes it (the route that stores the result hashes the same `transcriptSourceText` of kernel-contract itself).
 export { transcriptSourceKey } from './transcript.ts';
 export { setMeetingVideoImport } from './import.ts';

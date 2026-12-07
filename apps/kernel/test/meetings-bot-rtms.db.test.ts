@@ -12,8 +12,9 @@ import { migrate, setRolePasswords } from '@ludy/db/migrate';
 import { createOrg, kernelCommands, kernelQueries, upsertIdentity } from '@ludy/kernel';
 import type { BotStarted } from '@ludy/kernel-contract';
 import { Runtime, type UserActor } from '@ludy/kernel-runtime';
-import { meetingsCommands, meetingsQueries, setBotEnabled } from '@ludy/mod-meetings';
+import { meetingsCommands, meetingsQueries, setBotEnabled, setBotRtmsEnabled } from '@ludy/mod-meetings';
 import { exchangeBotGrant, hashBotSecret, type BotBilling } from '../src/auth-bot.ts';
+import { endBotSession, ringBotSession } from '../src/zoom-rtms-bot.ts';
 import { TEST_MANIFESTS } from './invariant/fixtures/manifests.ts';
 
 const FULL_BILLING: BotBilling = { entitlements: async () => ['full'] };
@@ -104,12 +105,14 @@ suite('the doorbell-to-bot-session definers (#7112 slice 2)', () => {
 
   afterEach(async () => {
     setBotEnabled(true);
+    setBotRtmsEnabled(false);
     await sqlAdmin("UPDATE ludy_meetings.capture_session SET ended_at = now(), ended_reason = 'stopped' WHERE ended_at IS NULL");
     await sqlAdmin("UPDATE ludy_meetings.bot_session SET status = 'ended', ended_at = now() WHERE status IN ('waiting', 'claimed')");
   });
 
   afterAll(async () => {
     setBotEnabled(false);
+    setBotRtmsEnabled(false);
     await Promise.all(pools.map((p) => p.end()));
     if (!ADMIN) return;
     const root = new pg.Client({ connectionString: ADMIN });
@@ -250,6 +253,46 @@ suite('the doorbell-to-bot-session definers (#7112 slice 2)', () => {
     expect(await ring('OpEnd0004', s4.uuid, s4.stream)).toBe(1);
     expect(await end(s4.uuid, s4.stream, 'whatever')).toBe(0);
     expect((await row(other.started.sessionId))?.status).toBe('waiting');
+  });
+
+  it('the kernel helpers of the doorbell ring and end through the definers: a count each time, none for what binds nothing', async () => {
+    const { started } = await requested('recorder', 'OpHelper01');
+    const { uuid, stream } = ids();
+    const notice = { operatorId: 'OpHelper01', meetingUuid: uuid, streamId: stream, serverUrls: URLS, eventTs: String(Date.now()) };
+    expect(await ringBotSession(appDb, { ...notice, operatorId: 'someone-else' })).toBe(0);
+    expect(await ringBotSession(appDb, notice)).toBe(1);
+    // The same notice again (a restart, a second kernel) binds nothing more.
+    expect(await ringBotSession(appDb, notice)).toBe(0);
+    // An event that is no end ends nothing; the three that are, end once.
+    expect(await endBotSession(appDb, { event: 'meeting.ended', meetingUuid: uuid, streamId: stream })).toBe(0);
+    expect((await row(started.sessionId))?.status).toBe('waiting');
+    expect(await endBotSession(appDb, { event: 'meeting.rtms_stopped', meetingUuid: uuid, streamId: stream })).toBe(1);
+    expect(await endBotSession(appDb, { event: 'meeting.rtms_stopped', meetingUuid: uuid, streamId: stream })).toBe(0);
+    expect((await row(started.sessionId))?.status).toBe('ended');
+    const limited = await requested('recorder', 'OpHelper02');
+    const s2 = ids();
+    expect(await ringBotSession(appDb, { ...notice, operatorId: 'OpHelper02', meetingUuid: s2.uuid, streamId: s2.stream })).toBe(1);
+    expect(await endBotSession(appDb, { event: 'rtms.concurrency_limited', meetingUuid: s2.uuid, streamId: '' })).toBe(1);
+    expect((await row(limited.started.sessionId))?.status).toBe('ended');
+  });
+
+  it('starts a session without showing any grant when the Zoom RTMS switch is on: the answer carries none, and no value opens the waiting session until the launch makes one', async () => {
+    setBotRtmsEnabled(true);
+    const meetingId = (await runtime.execute<{ meetingId: string }>('meetings.meeting.create', CREATE, { actor: asUser('recorder'), orgId })).meetingId;
+    const answer = await runtime.execute<Record<string, unknown>>('meetings.bot.start', { meetingId, joinUrl: zoom(), confirmed: true }, { actor: asUser('recorder'), orgId });
+    expect(Object.keys(answer).sort()).toEqual(['expiresAt', 'meetingId', 'sessionId']);
+    const stored = await row(answer.sessionId as string);
+    expect(stored?.status).toBe('waiting');
+    // The hash in the row is of a value nobody was shown: neither a guess nor the session id opens it.
+    expect(await exchangeBotGrant(appDb, randomBytes(32).toString('base64url'), meetingId, FULL_BILLING)).toBeNull();
+    expect(await exchangeBotGrant(appDb, answer.sessionId as string, meetingId, FULL_BILLING)).toBeNull();
+    // With the switch off the same command shows the grant once, as before.
+    setBotRtmsEnabled(false);
+    await sqlAdmin("UPDATE ludy_meetings.capture_session SET ended_at = now(), ended_reason = 'stopped' WHERE ended_at IS NULL");
+    await sqlAdmin("UPDATE ludy_meetings.bot_session SET status = 'ended', ended_at = now() WHERE status IN ('waiting', 'claimed')");
+    const meetingId2 = (await runtime.execute<{ meetingId: string }>('meetings.meeting.create', CREATE, { actor: asUser('recorder'), orgId })).meetingId;
+    const old = await runtime.execute<BotStarted>('meetings.bot.start', { meetingId: meetingId2, joinUrl: zoom(), confirmed: true }, { actor: asUser('recorder'), orgId });
+    expect(old.grant).toMatch(/^[A-Za-z0-9_-]{43}$/);
   });
 
   it('is executable by the API login only (no worker, no tenant login)', async () => {
