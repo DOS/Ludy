@@ -16,12 +16,14 @@
 --     admin or member and not disabled, the capture still open. Exactly one such session binds; none, or more than one, binds nothing (failing closed). The org, the meeting and the recorder come only from the
 --     matched row. A stream already bound, an address that is not wss on a zoom.us host, an event time more than 30 minutes from now, or any malformed argument binds nothing. Returns 1 for a new bind, else 0.
 --   * bot_rtms_end(meeting uuid, stream id, event): ends the session bound to that stream, or (an end notice that names a meeting and no stream: an empty stream id) bound to that meeting uuid, and its capture,
---     as meetings.bot.stream_ended does ('stopped' for a stop, 'lost' for an interruption or Zoom's concurrency limit), and kills its token. Not gated on org_app_on, on purpose: a stream that ended must end its
+--     as meetings.bot.stream_ended does ('stopped' for a stop, 'lost' for an interruption or Zoom's concurrency limit), kills its token and clears its addresses. Only a BOUND session can be ended by Zoom's notices (a
+--     concurrency-limit notice arrives instead of rtms_started, so it usually finds no bound session: the start job of a later slice owns that path, and the session otherwise lapses at its expiry). Not gated on org_app_on, on purpose: a stream that ended must end its
 --     capture even if the app was switched off meanwhile (a keeping duty). Returns the number of sessions ended.
 --   * bot_rtms_launch_claim(new grant hash): the API login, called by the launch route (a later slice, behind a deployment secret). Claims the oldest bound, unlaunched, still waiting and unexpired session in one
 --     statement (FOR UPDATE SKIP LOCKED, so two agents cannot get one), replaces its grant hash with the hash of the fresh grant the kernel just made (the raw grant is never stored), stamps rtms_launched_at, gives
 --     the container at least two minutes to exchange, clears the addresses, and returns what the grant needs (org, session, meeting, Zoom uuid and stream id, addresses). The same org, tenant, recorder and
 --     capture checks as the ring.
+-- At most once on purpose: if the API dies after a claim commits and before it hands the grant to the agent, the session stays launched with a grant nobody holds and lapses at its expiry (the recorder starts again).
 -- All three are SECURITY DEFINER with search_path = pg_catalog, pg_temp; each refuses a caller that is not the API login or that has an org in its context (BOT_API_ONLY, 42501).
 SET LOCAL lock_timeout = '2s';
 
@@ -50,6 +52,8 @@ BEGIN
   END IF;
 END $$;
 CREATE UNIQUE INDEX IF NOT EXISTS bot_session_rtms_stream_uq ON ludy_meetings.bot_session (rtms_stream_key) WHERE rtms_stream_key IS NOT NULL;
+-- The end notice that names a meeting and no stream (Zoom's concurrency limit) looks a session up by Zoom's meeting uuid. Not a hot table: a plain build is allowed.
+CREATE INDEX IF NOT EXISTS bot_session_rtms_uuid_idx ON ludy_meetings.bot_session (rtms_meeting_uuid) WHERE rtms_meeting_uuid IS NOT NULL;
 
 -- ---------------------------------------------------------------------------
 -- bot_rtms_ring
@@ -71,7 +75,7 @@ BEGIN
   IF p_operator IS NULL OR p_operator !~ '^[A-Za-z0-9_-]{1,200}$'
      OR p_uuid IS NULL OR p_uuid !~ '^[A-Za-z0-9_=+/.-]{1,200}$'
      OR p_stream IS NULL OR p_stream !~ '^[A-Za-z0-9_=+/.-]{1,200}$'
-     OR p_urls IS NULL OR pg_catalog.cardinality(p_urls) NOT BETWEEN 1 AND 8
+     OR p_urls IS NULL OR pg_catalog.array_ndims(p_urls) IS DISTINCT FROM 1 OR pg_catalog.cardinality(p_urls) NOT BETWEEN 1 AND 8
      OR p_event_ts IS NULL OR p_event_ts !~ '^[0-9]{10,16}$' THEN
     RETURN 0;
   END IF;
@@ -82,7 +86,7 @@ BEGIN
   END IF;
   -- The kernel checks the addresses against its fixed Zoom list and the container checks them again; this is the third, coarse check: wss, a host under zoom.us, port 443 or none, no credentials.
   FOREACH v_url IN ARRAY p_urls LOOP
-    IF v_url IS NULL OR pg_catalog.length(v_url) > 2048 OR v_url !~* '^wss://([a-z0-9-]+\.)+zoom\.us(:443)?([/?#][^[:space:]@]*)?$' THEN
+    IF v_url IS NULL OR pg_catalog.length(v_url) > 2048 OR v_url !~* '^wss://([a-z0-9-]+\.)+zoom\.us(:443)?([/?#][!-?A-~]*)?$' THEN
       RETURN 0;
     END IF;
   END LOOP;
@@ -112,6 +116,8 @@ BEGIN
          AND EXISTS (
            SELECT 1 FROM ludy_meetings.capture_session cs
             WHERE cs.org_id = s.org_id AND cs.meeting_id = s.meeting_id AND cs.kind = 'bot' AND cs.ended_at IS NULL)
+       -- A fixed order, so two rings that both match the same sessions lock them in the same order and one waits instead of deadlocking.
+       ORDER BY s.org_id, s.id
        FOR UPDATE OF s
     ) c;
   IF v_ids IS NULL OR pg_catalog.cardinality(v_ids) <> 1 THEN
@@ -163,7 +169,7 @@ BEGIN
   v_key := CASE WHEN p_stream = '' THEN NULL ELSE pg_catalog.encode(pg_catalog.sha256(pg_catalog.convert_to(p_uuid || '|' || p_stream, 'UTF8')), 'hex') END;
   FOR r IN
     UPDATE ludy_meetings.bot_session s
-       SET status = 'ended', ended_at = COALESCE(s.ended_at, pg_catalog.now()), token_hash = NULL, token_expires_at = NULL
+       SET status = 'ended', ended_at = COALESCE(s.ended_at, pg_catalog.now()), token_hash = NULL, token_expires_at = NULL, rtms_server_urls = NULL
      WHERE s.status IN ('waiting', 'claimed')
        AND s.rtms_stream_key IS NOT NULL
        AND ((v_key IS NOT NULL AND s.rtms_stream_key = v_key) OR (v_key IS NULL AND s.rtms_meeting_uuid = p_uuid))
@@ -227,7 +233,7 @@ BEGIN
              rtms_server_urls = NULL,
              expires_at = GREATEST(u.expires_at, pg_catalog.clock_timestamp() + interval '120 seconds')
         FROM picked
-       WHERE u.org_id = picked.org_id AND u.id = picked.id
+       WHERE u.org_id = picked.org_id AND u.id = picked.id AND u.status = 'waiting' AND u.rtms_launched_at IS NULL
       RETURNING u.org_id, u.id, u.meeting_id, picked.rtms_meeting_uuid, picked.rtms_stream_id, picked.rtms_server_urls
     )
     SELECT l.org_id, l.id, l.meeting_id, l.rtms_meeting_uuid, l.rtms_stream_id, l.rtms_server_urls FROM launched l;

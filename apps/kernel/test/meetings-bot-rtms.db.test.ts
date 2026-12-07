@@ -163,6 +163,23 @@ suite('the doorbell-to-bot-session definers (#7112 slice 2)', () => {
     expect((await row(b.started.sessionId))?.rtms_stream_key).toBeNull();
   });
 
+  it('binds a stream once when two rings of it arrive at the same time, and not a session whose life is over', async () => {
+    const { started } = await requested('recorder', 'OpRace001');
+    const { uuid, stream } = ids();
+    const both = await Promise.all([ring('OpRace001', uuid, stream), ring('OpRace001', uuid, stream)]);
+    expect([...both].sort()).toEqual([0, 1]);
+    expect((await row(started.sessionId))?.rtms_stream_key).toBe(sha(`${uuid}|${stream}`));
+    await sqlAdmin("UPDATE ludy_meetings.capture_session SET ended_at = now(), ended_reason = 'stopped' WHERE ended_at IS NULL");
+
+    // A session past its expiry is not bound, and one whose capture ended is not either.
+    const lapsed = await requested('recorder', 'OpLapsed1');
+    await sqlAdmin("UPDATE ludy_meetings.bot_session SET expires_at = now() - interval '1 second', created_at = now() - interval '1 hour' WHERE id = $1", [lapsed.started.sessionId]);
+    expect(await ring('OpLapsed1', ids().uuid, ids().stream)).toBe(0);
+    const closed = await requested('recorder', 'OpClosed1');
+    await sqlAdmin("UPDATE ludy_meetings.capture_session SET ended_at = now(), ended_reason = 'stopped' WHERE meeting_id = $1", [closed.meetingId]);
+    expect(await ring('OpClosed1', ids().uuid, ids().stream)).toBe(0);
+  });
+
   it('refuses addresses that are not wss on a zoom.us host, a stale or malformed event time and malformed ids, and binds nothing', async () => {
     const { started } = await requested('recorder', 'OpBad0001');
     const { uuid, stream } = ids();
@@ -211,6 +228,8 @@ suite('the doorbell-to-bot-session definers (#7112 slice 2)', () => {
     expect(await end(s1.uuid, s1.stream, 'stopped')).toBe(1);
     expect(await end(s1.uuid, s1.stream, 'stopped')).toBe(0);
     expect((await row(stop.started.sessionId))?.status).toBe('ended');
+    // Ended before any launch: the addresses do not stay behind.
+    expect((await row(stop.started.sessionId))?.rtms_server_urls).toBeNull();
     expect((await sqlAdmin('SELECT ended_reason FROM ludy_meetings.capture_session WHERE meeting_id = $1', [stop.meetingId])).rows[0]).toMatchObject({ ended_reason: 'stopped' });
 
     const lost = await requested('recorder', 'OpEnd0002');
