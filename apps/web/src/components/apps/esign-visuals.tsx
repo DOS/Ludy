@@ -86,7 +86,9 @@ export function IntakeAndTemplatesVisual({ copy }: Props) {
           <div className="flex items-center justify-center" aria-hidden="true">
             <div className="relative flex h-8 w-12 items-center justify-center">
               <div className="h-0.5 w-full rounded-full bg-line" />
-              <span className="esign-packet-flow absolute left-0 size-2 rounded-full bg-accent" />
+              <div className="esign-packet-flow absolute inset-0 flex items-center">
+                <span className="size-2 rounded-full bg-accent" />
+              </div>
               <ArrowRight className="absolute right-0 size-4 text-accent-ink" />
             </div>
           </div>
@@ -209,8 +211,10 @@ export function CeremonyVisual({ copy }: Props) {
           </Chip>
           <div className="relative mt-3 flex size-24 items-center justify-center overflow-hidden rounded-lg border border-accent/50 bg-bg p-2.5 text-fg">
             <QrMatrixSvg className="size-full" />
-            <div className="pointer-events-none absolute inset-x-1.5 top-1.5 bottom-1.5 overflow-hidden" aria-hidden="true">
-              <div className="esign-scan-beam h-0.5 w-full rounded-full bg-accent opacity-80" />
+            <div className="pointer-events-none absolute inset-1.5 overflow-hidden" aria-hidden="true">
+              <div className="esign-scan-beam absolute inset-0">
+                <div className="h-0.5 w-full rounded-full bg-accent opacity-85" />
+              </div>
             </div>
           </div>
           <code className="mt-2.5 font-mono text-[11px] text-muted">{f.qrUrl}</code>
@@ -385,11 +389,14 @@ export function IntegrationsVisual({ copy }: Props) {
             const Icon = icons[i] ?? Webhook;
             return (
               <li key={node.code} className="flex items-center gap-2.5">
-                <div className="relative hidden h-0.5 w-10 shrink-0 overflow-hidden rounded-full bg-line sm:block" aria-hidden="true">
-                  <span
-                    className="esign-packet-flow absolute top-1/2 left-0 size-2 -translate-y-1/2 rounded-full bg-accent"
+                <div className="relative hidden h-4 w-10 shrink-0 items-center overflow-hidden sm:flex" aria-hidden="true">
+                  <div className="h-0.5 w-full rounded-full bg-line" />
+                  <div
+                    className="esign-packet-flow absolute inset-0 flex items-center"
                     style={{ animationDelay: `${i * 0.6}s` }}
-                  />
+                  >
+                    <span className="size-2 rounded-full bg-accent" />
+                  </div>
                 </div>
                 <div className="flex min-w-0 flex-1 items-center justify-between gap-2 rounded-lg border border-line bg-surface px-3 py-2.5">
                   <span className="flex items-center gap-2 text-xs font-semibold text-fg">

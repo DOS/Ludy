@@ -11,7 +11,7 @@ import {
   Sparkles,
   UserRound,
 } from 'lucide-react';
-import { useState } from 'react';
+import { type KeyboardEvent, useRef, useState } from 'react';
 import type { EsignCopy } from '../../content/esign-vi';
 import type { Dictionary } from '../../content/vi';
 import { Chip } from '../landing/ui';
@@ -49,31 +49,42 @@ function MiniQrSvg({ className = 'size-16' }: { className?: string }) {
   );
 }
 
-function RedStampSvg({ topText, midText }: { topText: string; midText: string }) {
+function RedStampSvg({ line1, line2, midText }: { line1: string; line2: string; midText: string }) {
   return (
-    <svg viewBox="0 0 84 84" className="esign-stamp-drop size-16 text-bad sm:size-[72px]" fill="none" aria-hidden="true">
+    <svg viewBox="0 0 84 84" className="esign-stamp-drop size-14 shrink-0 text-bad sm:size-16" fill="none" aria-hidden="true">
       <circle cx="42" cy="42" r="38" stroke="currentColor" strokeWidth="2.5" />
       <circle cx="42" cy="42" r="32" stroke="currentColor" strokeWidth="1.2" strokeDasharray="3 2" />
-      <path d="M18 42h48" stroke="currentColor" strokeWidth="1" opacity="0.55" />
+      <path d="M18 41h48" stroke="currentColor" strokeWidth="1" opacity="0.55" />
       <text
         x="42"
-        y="34"
+        y="27"
         textAnchor="middle"
         fill="currentColor"
-        fontSize="6.5"
-        fontWeight="700"
-        letterSpacing="0.8"
+        fontSize="5.5"
+        fontWeight="600"
+        letterSpacing="0.5"
       >
-        {topText}
+        {line1}
       </text>
       <text
         x="42"
-        y="52"
+        y="35"
         textAnchor="middle"
         fill="currentColor"
-        fontSize="10"
-        fontWeight="800"
-        letterSpacing="1.2"
+        fontSize="5.5"
+        fontWeight="600"
+        letterSpacing="0.5"
+      >
+        {line2}
+      </text>
+      <text
+        x="42"
+        y="53"
+        textAnchor="middle"
+        fill="currentColor"
+        fontSize="8.5"
+        fontWeight="600"
+        letterSpacing="0.9"
       >
         {midText}
       </text>
@@ -85,6 +96,23 @@ export function EsignInteractiveHero({ dict, copy }: Props) {
   const f = copy.fragments.hero;
   const [activeTab, setActiveTab] = useState<TabId>('sign');
   const [signed, setSigned] = useState(false);
+  const [vyApplied, setVyApplied] = useState(false);
+  const tabRefs = useRef<Array<HTMLButtonElement | null>>([]);
+
+  function handleTabKeyDown(event: KeyboardEvent<HTMLButtonElement>, index: number) {
+    const count = f.tabs.length;
+    let nextIndex: number | null = null;
+    if (event.key === 'ArrowRight') nextIndex = (index + 1) % count;
+    else if (event.key === 'ArrowLeft') nextIndex = (index - 1 + count) % count;
+    else if (event.key === 'Home') nextIndex = 0;
+    else if (event.key === 'End') nextIndex = count - 1;
+    if (nextIndex === null) return;
+    event.preventDefault();
+    const target = f.tabs[nextIndex];
+    if (!target) return;
+    setActiveTab(target.id);
+    tabRefs.current[nextIndex]?.focus();
+  }
 
   return (
     <figure aria-label={f.label} className="rounded-xl border border-line bg-surface p-4 sm:p-6">
@@ -99,21 +127,26 @@ export function EsignInteractiveHero({ dict, copy }: Props) {
           aria-label={f.tablistLabel}
           className="inline-flex flex-wrap gap-1.5 rounded-lg bg-surface-2 p-1"
         >
-          {f.tabs.map((tab) => {
+          {f.tabs.map((tab, index) => {
             const isSelected = activeTab === tab.id;
             return (
               <button
                 key={tab.id}
+                ref={(el) => {
+                  tabRefs.current[index] = el;
+                }}
                 type="button"
                 role="tab"
                 id={`esign-tab-${tab.id}`}
+                tabIndex={isSelected ? 0 : -1}
                 aria-selected={isSelected}
                 aria-controls={`esign-panel-${tab.id}`}
                 onClick={() => setActiveTab(tab.id)}
+                onKeyDown={(e) => handleTabKeyDown(e, index)}
                 className={`inline-flex min-h-11 items-center justify-center rounded-md px-3.5 text-xs font-medium transition-colors sm:text-sm ${
                   isSelected
-                    ? 'bg-surface text-fg border border-line-strong/50'
-                    : 'text-muted hover:text-fg border border-transparent'
+                    ? 'border border-line-strong/50 bg-surface text-fg'
+                    : 'border border-transparent text-muted hover:text-fg'
                 }`}
               >
                 {tab.label}
@@ -160,7 +193,8 @@ export function EsignInteractiveHero({ dict, copy }: Props) {
                 type="button"
                 onClick={() => setSigned((v) => !v)}
                 aria-pressed={signed}
-                className={`mt-5 flex min-h-[96px] w-full items-center justify-between gap-3 rounded-lg border-2 border-dashed px-4 py-3 text-left transition-colors ${
+                aria-label={signed ? `${f.sign.statusSealed} - ${f.sign.signerName} (${f.sign.ctaReset})` : f.sign.sigZoneHint}
+                className={`mt-5 flex min-h-[96px] w-full items-center justify-between gap-3 rounded-lg border-2 border-dashed px-3.5 py-3 text-left transition-colors sm:px-4 ${
                   signed
                     ? 'border-ok/60 bg-surface'
                     : 'border-accent/60 bg-accent-soft/40 hover:bg-accent-soft/70'
@@ -171,7 +205,7 @@ export function EsignInteractiveHero({ dict, copy }: Props) {
                     <>
                       <svg
                         viewBox="0 0 210 52"
-                        className="h-11 w-44 text-accent-ink"
+                        className="h-11 w-full max-w-44 min-w-0 text-accent-ink"
                         fill="none"
                         aria-hidden="true"
                       >
@@ -184,7 +218,7 @@ export function EsignInteractiveHero({ dict, copy }: Props) {
                           strokeLinejoin="round"
                         />
                       </svg>
-                      <span className="mt-0.5 text-xs font-medium text-muted">{f.sign.signerName}</span>
+                      <span className="mt-0.5 truncate text-xs font-medium text-muted">{f.sign.signerName}</span>
                     </>
                   ) : (
                     <span className="flex items-center gap-2 text-sm font-medium text-accent-ink">
@@ -194,16 +228,14 @@ export function EsignInteractiveHero({ dict, copy }: Props) {
                   )}
                 </div>
                 {signed ? (
-                  <div className="shrink-0">
-                    <RedStampSvg topText={f.sign.stampTop} midText={f.sign.stampMid} />
-                  </div>
+                  <RedStampSvg line1={f.sign.stampTop1} line2={f.sign.stampTop2} midText={f.sign.stampMid} />
                 ) : (
-                  <span className="size-12 shrink-0 rounded-full border-2 border-dashed border-line-strong/60" aria-hidden="true" />
+                  <span className="size-12 shrink-0 rounded-full border-2 border-dashed border-line-strong/60 sm:size-14" aria-hidden="true" />
                 )}
               </button>
             </div>
 
-            {/* Right control & VietQR deposit reveal */}
+            {/* Right control & VietQR deposit card (fixed height across signed states for CLS = 0) */}
             <div className="flex flex-col gap-4">
               <div className="rounded-lg border border-line bg-bg p-4">
                 <div className="flex items-center justify-between gap-2">
@@ -226,14 +258,6 @@ export function EsignInteractiveHero({ dict, copy }: Props) {
                     <code className="inline-block rounded-sm border border-line bg-surface px-2 py-0.5 font-mono text-xs text-muted">
                       {f.sign.vietqrCode}
                     </code>
-                    {signed ? (
-                      <div className="esign-float pt-1">
-                        <Chip tone="ok">
-                          <Check className="size-3" strokeWidth={3} aria-hidden="true" />
-                          {f.sign.statusSealed}
-                        </Chip>
-                      </div>
-                    ) : null}
                   </div>
                 </div>
               </div>
@@ -270,7 +294,7 @@ export function EsignInteractiveHero({ dict, copy }: Props) {
             aria-labelledby="esign-tab-qr"
             className="grid items-center gap-6 md:grid-cols-[minmax(0,1fr)_auto_minmax(0,1.1fr)]"
           >
-            {/* Left: Counter QR Kiosk with animated scan beam */}
+            {/* Left: Counter QR Kiosk with full-height animated scan beam */}
             <div className="flex flex-col items-center rounded-lg border border-line bg-bg p-5 text-center">
               <div className="flex w-full items-center justify-between gap-2">
                 <span className="flex items-center gap-1.5 text-sm font-semibold text-fg">
@@ -281,8 +305,10 @@ export function EsignInteractiveHero({ dict, copy }: Props) {
               </div>
               <div className="relative mt-5 flex size-36 items-center justify-center overflow-hidden rounded-xl border-2 border-accent/50 bg-surface p-4 text-fg">
                 <MiniQrSvg className="size-full" />
-                <div className="pointer-events-none absolute inset-x-2 top-2 bottom-2 overflow-hidden" aria-hidden="true">
-                  <div className="esign-scan-beam h-1 w-full rounded-full bg-accent opacity-80" />
+                <div className="pointer-events-none absolute inset-2 overflow-hidden" aria-hidden="true">
+                  <div className="esign-scan-beam absolute inset-0">
+                    <div className="h-1 w-full rounded-full bg-accent opacity-85" />
+                  </div>
                 </div>
               </div>
               <code className="mt-4 rounded-sm border border-line bg-surface px-2.5 py-0.5 font-mono text-xs text-muted">
@@ -290,10 +316,13 @@ export function EsignInteractiveHero({ dict, copy }: Props) {
               </code>
             </div>
 
-            {/* Center: Animated connector */}
+            {/* Center: Full-width animated packet connector */}
             <div className="hidden w-14 flex-col items-center justify-center md:flex" aria-hidden="true">
-              <div className="relative h-0.5 w-full overflow-hidden rounded-full bg-line">
-                <span className="esign-packet-flow absolute top-1/2 left-0 size-2 -translate-y-1/2 rounded-full bg-accent" />
+              <div className="relative flex h-4 w-full items-center overflow-hidden">
+                <div className="h-0.5 w-full rounded-full bg-line" />
+                <div className="esign-packet-flow absolute inset-0 flex items-center">
+                  <span className="size-2 rounded-full bg-accent" />
+                </div>
               </div>
             </div>
 
@@ -314,7 +343,6 @@ export function EsignInteractiveHero({ dict, copy }: Props) {
                     </div>
                     <div className="min-w-0 flex-1 space-y-1.5">
                       <div className="flex items-center justify-between gap-2">
-                        {/* Gold chip icon */}
                         <svg viewBox="0 0 24 18" className="h-4 w-5 text-warn" fill="none" aria-hidden="true">
                           <rect x="1" y="1" width="22" height="16" rx="3" stroke="currentColor" strokeWidth="1.6" />
                           <path d="M8 1v16M16 1v16M1 9h22" stroke="currentColor" strokeWidth="1.2" />
@@ -348,13 +376,13 @@ export function EsignInteractiveHero({ dict, copy }: Props) {
             aria-labelledby="esign-tab-vy"
             className="grid items-center gap-6 lg:grid-cols-[minmax(0,1.15fr)_minmax(0,0.95fr)]"
           >
-            {/* Left: Visual A4 canvas with risky penalty bar highlight */}
+            {/* Left: Visual A4 canvas with animated scanner sweep & interactive clause state */}
             <div className="rounded-lg border border-line bg-bg p-4 sm:p-5">
               <div className="flex flex-wrap items-center justify-between gap-2 border-b border-line pb-3">
                 <span className="text-xs font-semibold text-fg sm:text-sm">{f.docTitle}</span>
-                <Chip tone="ok">
-                  <Check className="size-3" strokeWidth={3} aria-hidden="true" />
-                  {f.vy.passBadge}
+                <Chip tone={vyApplied ? 'ok' : 'warn'}>
+                  {vyApplied ? <Check className="size-3" strokeWidth={3} aria-hidden="true" /> : <Sparkles className="size-3" aria-hidden="true" />}
+                  {vyApplied ? f.vy.passBadge : f.vy.reviewBadge}
                 </Chip>
               </div>
               <div className="mt-4 space-y-2.5">
@@ -362,13 +390,28 @@ export function EsignInteractiveHero({ dict, copy }: Props) {
                 <div className="h-2 w-full rounded-full bg-line" aria-hidden="true" />
                 <div className="h-2 w-5/6 rounded-full bg-line" aria-hidden="true" />
 
-                {/* Highlighted risky clause bar */}
-                <div className="rounded-md border border-warn/50 bg-warn-soft p-3">
-                  <div className="flex flex-wrap items-center justify-between gap-2">
-                    <span className="text-xs font-semibold text-warn">{f.vy.riskBadge}</span>
+                {/* Highlighted clause bar with animated scanner sweep */}
+                <div
+                  className={`relative overflow-hidden rounded-md border p-3 transition-colors ${
+                    vyApplied ? 'border-ok/50 bg-ok-soft' : 'border-warn/50 bg-warn-soft'
+                  }`}
+                >
+                  {!vyApplied ? (
+                    <div
+                      className="esign-clause-sweep pointer-events-none absolute inset-0 bg-accent-soft/60"
+                      aria-hidden="true"
+                    />
+                  ) : null}
+                  <div className="relative flex flex-wrap items-center justify-between gap-2">
+                    <span className={`text-xs font-semibold ${vyApplied ? 'text-ok' : 'text-warn'}`}>
+                      {vyApplied ? f.vy.appliedBadge : f.vy.riskBadge}
+                    </span>
                     <span className="text-xs font-medium text-fg">{f.vy.riskRule}</span>
                   </div>
-                  <div className="mt-2 h-2 w-3/4 rounded-full bg-warn/30" aria-hidden="true" />
+                  <div
+                    className={`relative mt-2 h-2 w-3/4 rounded-full ${vyApplied ? 'bg-ok/35' : 'bg-warn/30'}`}
+                    aria-hidden="true"
+                  />
                 </div>
 
                 <div className="h-2 w-11/12 rounded-full bg-line" aria-hidden="true" />
@@ -376,22 +419,38 @@ export function EsignInteractiveHero({ dict, copy }: Props) {
               </div>
             </div>
 
-            {/* Right: Vy suggestion card + VietQR Finance handoff */}
+            {/* Right: Interactive Vy suggestion toggle + VietQR Finance handoff */}
             <div className="flex flex-col gap-4">
               <div className="rounded-lg border border-dashed border-accent/60 bg-accent-soft/40 p-4">
                 <div className="flex items-center justify-between gap-2">
                   <span className="flex items-center gap-1.5 text-sm font-semibold text-accent-ink">
                     <Sparkles className="size-4" aria-hidden="true" />
-                    {f.vy.badge}
+                    {vyApplied ? f.vy.badgePass : f.vy.badgeReview}
                   </span>
-                  <Chip tone="warn">{f.vy.riskRule}</Chip>
+                  <Chip tone={vyApplied ? 'ok' : 'warn'}>{f.vy.riskRule}</Chip>
                 </div>
-                <div className="mt-3 flex items-center gap-2 rounded-md border border-line bg-surface p-2.5">
-                  <span className="inline-flex size-6 shrink-0 items-center justify-center rounded-full bg-ok-soft text-ok" aria-hidden="true">
-                    <Check className="size-3.5" strokeWidth={2.5} />
-                  </span>
-                  <span className="text-xs font-medium text-fg">{f.vy.riskBadge}</span>
-                </div>
+                <button
+                  type="button"
+                  onClick={() => setVyApplied((v) => !v)}
+                  aria-pressed={vyApplied}
+                  className={`mt-3 inline-flex min-h-11 w-full items-center justify-center gap-2 rounded-md px-3.5 text-xs font-medium transition-colors sm:text-sm ${
+                    vyApplied
+                      ? 'border border-line-strong/70 bg-surface text-fg hover:bg-surface-2'
+                      : 'bg-accent text-accent-fg hover:bg-accent/90'
+                  }`}
+                >
+                  {vyApplied ? (
+                    <>
+                      <RotateCcw className="size-3.5" aria-hidden="true" />
+                      {f.vy.undoBtn}
+                    </>
+                  ) : (
+                    <>
+                      <Check className="size-4" strokeWidth={2.5} aria-hidden="true" />
+                      {f.vy.applyBtn}
+                    </>
+                  )}
+                </button>
               </div>
 
               <div className="flex items-center gap-3.5 rounded-lg border border-line bg-bg p-4">

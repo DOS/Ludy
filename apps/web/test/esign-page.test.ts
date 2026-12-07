@@ -143,6 +143,7 @@ describe('Ludy eSign landing page (#4605, #5109, #5583, #5677, #5731, #6278, #67
     expect(heroSource).toContain("'use client';");
     expect(heroSource).toContain('role="tablist"');
     expect(heroSource).toContain('role="tab"');
+    expect(heroSource).toContain('ArrowRight');
     expect(heroSource).toContain('min-h-[370px]');
     expect(heroSource).toContain('min-h-11');
 
@@ -160,6 +161,7 @@ describe('Ludy eSign landing page (#4605, #5109, #5583, #5677, #5731, #6278, #67
       'esign-draw-sig',
       'esign-stamp-drop',
       'esign-scan-beam',
+      'esign-clause-sweep',
       'esign-float',
       'esign-pulse-ring',
       'esign-packet-flow',
