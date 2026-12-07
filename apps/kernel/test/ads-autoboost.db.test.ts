@@ -293,14 +293,17 @@ suite('the automated Boost within a monthly cap on PostgreSQL (ads W6, #6511)', 
     await expect(askAbout(o, randomUUID())).rejects.toMatchObject({ code: 'ADS_AUTOBOOST_NOT_WAITING' });
     const other = await org();
     await expect(askAbout(other, draftId)).rejects.toMatchObject({ code: 'ADS_AUTOBOOST_NOT_WAITING' });
-    // A rule switched off lists nothing.
+    // A rule switched off lists nothing and refuses a late ask.
     const p = await org();
     const ruleP = await enable(p, { days: 1, monthlyCap: '100000' });
     await runOne(p, ruleP, randomUUID());
-    expect(await runOne(p, ruleP, randomUUID())).toMatchObject({ outcome: 'needs_approval' });
+    const overP = randomUUID();
+    expect(await runOne(p, ruleP, overP)).toMatchObject({ outcome: 'needs_approval' });
+    const [draftP] = await rows<{ id: string }>('SELECT id FROM ludy_ads.ad_campaign_draft WHERE org_id = $1 AND source_post_id = $2', [p.orgId, overP]);
     expect(await waitingOf(p)).toHaveLength(1);
     await disable(p, p.owner);
     expect(await waitingOf(p)).toEqual([]);
+    await expect(askAbout(p, draftP?.id as string)).rejects.toMatchObject({ code: 'ADS_AUTOBOOST_NOT_WAITING' });
   });
 
   it('leaves a draft a person changed to that person: it is not listed and the system does not ask about it', async () => {

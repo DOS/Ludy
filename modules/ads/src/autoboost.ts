@@ -451,8 +451,8 @@ export const adsAutoboostWaiting = defineQuery({
       WHERE b.org_id = ${ctx.orgId}::uuid AND b.outcome = 'needs_approval' AND d.status = 'draft' AND r.enabled
         -- Revision 1 is the draft as the run saved it: a person who changed it since (revision 2 and up) is the one to submit it, so the system never files a person's edit as its own.
         AND d.revision = 1
-        -- The flight has not started, by the ad account's own calendar.
-        AND d.start_on >= (pg_catalog.now() AT TIME ZONE a.time_zone)::date
+        -- The flight has not started, by the ad account's own calendar (launch_today safely handles NULL or unknown zones).
+        AND d.start_on >= ludy_ads.launch_today(a.time_zone)
         AND NOT EXISTS (
           SELECT 1 FROM ludy_kernel.proposal p
           WHERE p.org_id = b.org_id AND p.command = 'ads.campaign.launch' AND p.payload @> pg_catalog.jsonb_build_object('draftId', b.draft_id::text)
@@ -476,7 +476,15 @@ export const adsAutoboostPrepareApproval = defineCommand({
     const draftId = input.draftId.toLowerCase();
     // The org's lock first (and a refusal while a request of the draft waits), so two sweeps racing for the same draft queue and the second sees the first's proposal.
     await refuseOpenRequest(ctx, 'ads.campaign.launch', { draftId });
-    const waiting = await ctx.trx.selectFrom('ludy_ads.ad_autoboost_post').select('id').where('org_id', '=', ctx.orgId).where('draft_id', '=', draftId).where('outcome', '=', 'needs_approval').executeTakeFirst();
+    const waiting = await ctx.trx
+      .selectFrom('ludy_ads.ad_autoboost_post as b')
+      .innerJoin('ludy_ads.ad_autoboost_rule as r', (join) => join.onRef('r.org_id', '=', 'b.org_id').onRef('r.id', '=', 'b.rule_id'))
+      .select('b.id')
+      .where('b.org_id', '=', ctx.orgId)
+      .where('b.draft_id', '=', draftId)
+      .where('b.outcome', '=', 'needs_approval')
+      .where('r.enabled', '=', true)
+      .executeTakeFirst();
     if (!waiting) throw new DomainError('ADS_AUTOBOOST_NOT_WAITING', 409, 'Bản nháp này không phải của một bài đang chờ duyệt vì vượt trần');
     // Only the draft as the run saved it (revision 1): once a person has changed it, it is theirs to submit, and the system never files their edit as its own.
     const saved = await ctx.trx.selectFrom('ludy_ads.ad_campaign_draft').select('id').where('org_id', '=', ctx.orgId).where('id', '=', draftId).where('revision', '=', 1).where('status', '=', 'draft').executeTakeFirst();
