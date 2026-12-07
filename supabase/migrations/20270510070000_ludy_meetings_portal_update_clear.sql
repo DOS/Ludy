@@ -5,7 +5,7 @@
 -- source_meeting_id (nullable, no foreign key: the meeting lives in another module and a delete must reach the draft through the definer, not be blocked or cascaded) is set by projects.portal.update.save_draft when the meeting card
 -- passes the meeting; a draft made by hand has none and is not touched. Restates ludy_meetings.meeting_copies_clear(uuid) from 20270421110000_ludy_meetings_deal_update_note_clear.sql with one more clear: a draft of this meeting (status
 -- 'draft', same org) gets the mark '[đã xóa]' as its title and its body (the checks want both non-empty); the draft row, its link and its author stay. A published update is the team's own statement to its customer and is not touched here (a person
--- deletes it from the portal panel); projects.portal.update.publish refuses a draft that still holds the mark. A person who rewrites the text can publish it: the text is then theirs.
+-- deletes it from the portal panel); projects.portal.update.publish refuses a draft that still holds the mark. A person who rewrites the text can publish it: the text is then theirs and the draft is unlinked from the meeting.
 -- ludy_meetings.meeting_discard_transcribe() already calls ludy_meetings.meeting_copies_clear(OLD.id) (skipping org_purge), and meetings.transcript.redact and meetings.retention.shred kind draft call it themselves, so every path that
 -- deletes, redacts or shreds a meeting reaches this clear without restating the trigger. No backfill: a draft made before this step has no link to its meeting and cannot be told apart.
 SET LOCAL lock_timeout = '2s';

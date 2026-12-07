@@ -479,5 +479,7 @@ suite('Client Portal status update draft from linked published meetings (#6674)'
     });
     const republished = await exec<ProjectPortalUpdateMutateResult>('member', 'projects.portal.update.publish', { updateId: fromMeeting.update.id });
     expect(republished.update.status).toBe('published');
+    // The rewritten text is the person's own: it is no longer linked to the deleted meeting.
+    expect(byId(await rows(), fromMeeting.update.id).source_meeting_id).toBeNull();
   });
 });
