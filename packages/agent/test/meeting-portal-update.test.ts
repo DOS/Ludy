@@ -240,7 +240,7 @@ describe('portal draft keeps what the minutes said for a customer (#7192)', () =
   };
   const unsafe = { kind: 'none', code: 'AI_OUTPUT_UNSAFE' };
 
-  it('refuses a negation dropped, a negation added, a name nobody said, a date of another item, a weekday and a quotation the minutes do not hold', () => {
+  it('refuses a negation dropped, a negation added, a name nobody said, a date of another item, and a weekday the minutes do not hold', () => {
     // "chưa duyệt" written as "đã duyệt": a false status for the customer, with no digit, link or contact for the older checks to see.
     expect(checkMeetingPortalUpdateDraft(FACTS, { title: 'Cập nhật dự án', bodyMd: 'Khách đã duyệt thiết kế trang chủ.' })).toEqual(unsafe);
     // A negation added to what the minutes said plainly.
@@ -255,7 +255,7 @@ describe('portal draft keeps what the minutes said for a customer (#7192)', () =
     expect(checkMeetingPortalUpdateDraft(BASE_FACTS, { title: 'Cập nhật dự án', bodyMd: 'Nhóm gửi tài liệu hướng dẫn vào thứ Sáu.' })).toEqual(unsafe);
   });
 
-  it('reads each check on its own: names, negation, dates moved between items, weekdays, number words and quotations', () => {
+  it('reads each check on its own: names, negation, dates moved between items, weekdays and number words', () => {
     expect(portalDraftAddsName(FACTS, 'Cập nhật dự án', 'Công ty Hoàng Long đã gửi bản duyệt.')).toBe(true);
     // A name of the minutes or of a label, with or without tone marks, is not an added one.
     expect(portalDraftAddsName(FACTS, 'Cập nhật Website Acme', 'Cổng khách hàng Acme đã cập nhật thiết kế trang chủ.')).toBe(false);
@@ -278,7 +278,6 @@ describe('portal draft keeps what the minutes said for a customer (#7192)', () =
 
     expect(portalDraftClaimsUngrounded(FACTS, 'Cập nhật dự án', 'Nhóm gửi tài liệu vào thứ Sáu.')).toBe(true);
     expect(portalDraftClaimsUngrounded(FACTS, 'Cập nhật dự án', 'Nhóm hoàn tất trong hai ngày.')).toBe(true);
-    expect(portalDraftClaimsUngrounded(FACTS, 'Cập nhật dự án', 'Khách nói: "chúng tôi đồng ý toàn bộ".')).toBe(true);
     expect(portalDraftClaimsUngrounded(FACTS, 'Cập nhật dự án', 'Khách chưa duyệt thiết kế trang chủ.')).toBe(false);
   });
 

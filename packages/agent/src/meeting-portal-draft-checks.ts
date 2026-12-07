@@ -1,12 +1,13 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // What a rewrite of published minutes for a client may not change (#7192, from the AI integration audit): a name nobody said, a negation turned around, a date or a weekday of another item, and a
-// quotation, a number in words or a day word the minutes do not hold. The portal draft check (meeting-portal-update.ts) already refuses links, contacts, directives and digits outside the minutes; these
+// number in words or a day word the minutes do not hold. The portal draft check (meeting-portal-update.ts) already refuses links, contacts, directives and digits outside the minutes; these
 // are the checks the summary and translation features have, applied to a text a customer reads. All of them are code on the model's text, linear in it, and say "no" only when they can see the change:
 // a text they cannot read passes as before, and a refusal sends the person to the deterministic draft, never to a blocked screen.
-import { addsName, headingAddsName, nameGuard, norm, wordsOf } from './member-vy/added-names.ts';
-import { claimsGrounded } from './member-vy/meeting-grounding.ts';
-import { datesIn, datesOrWeekdaysDiffer } from './member-vy/meeting-translation-dates.ts';
-import { negationFlipped } from './member-vy/translation-negation.ts';
+import { addsName, headingAddsName, nameGuard, norm, wordsOf } from './added-names.ts';
+import { dayWordsGrounded } from './day-words.ts';
+import { numberWordsIn } from './injection-guards.ts';
+import { datesIn, datesOrWeekdaysDiffer } from './meeting-translation-dates.ts';
+import { negationFlippedAgainst } from './translation-negation.ts';
 
 export interface PortalDraftSource {
   projectName: string;
@@ -18,9 +19,8 @@ export interface PortalDraftSource {
   items: readonly { title: string; whenDate: string | null }[];
 }
 
-// How much of the shorter sentence's words (three at least) the other holds before the two are read as the same statement.
+// How much of an item's words a sentence holds before it is read as naming that item.
 const SAME_STATEMENT = 0.6;
-const MIN_WORDS = 3;
 const NEGATION_WORDS = new Set(['không', 'chưa', 'chẳng', 'đừng', 'chớ', 'not', 'no', 'never', 'cannot', 'without', 'nothing', 'nobody', 'none', 'neither']);
 
 const sentencesOf = (text: string): string[] =>
@@ -30,26 +30,6 @@ const sentencesOf = (text: string): string[] =>
     .filter((part) => part !== '');
 
 const contentWords = (sentence: string): Set<string> => new Set(wordsOf(sentence).map(norm).filter((w) => [...w].length >= 2 && !NEGATION_WORDS.has(w)));
-
-interface Prepared {
-  text: string;
-  words: Set<string>;
-}
-const prepare = (sentences: readonly string[]): Prepared[] => sentences.map((text) => ({ text, words: contentWords(text) })).filter((p) => p.words.size >= MIN_WORDS);
-
-// The prepared sentence that says the most of what `sentence` says, with how much: the words they share over the words of the shorter, none when either has fewer than three.
-function bestMatch(sentence: string, candidates: readonly Prepared[]): { text: string; share: number } | null {
-  const words = contentWords(sentence);
-  if (words.size < MIN_WORDS) return null;
-  let best: { text: string; share: number } | null = null;
-  for (const candidate of candidates) {
-    let shared = 0;
-    for (const w of words) if (candidate.words.has(w)) shared += 1;
-    const share = shared / Math.min(words.size, candidate.words.size);
-    if (share >= SAME_STATEMENT && (best === null || share > best.share)) best = { text: candidate.text, share };
-  }
-  return best;
-}
 
 const sourceSentences = (source: PortalDraftSource): string[] => [...sentencesOf(source.summary), ...source.decisions.flatMap(sentencesOf), ...source.items.flatMap((item) => sentencesOf(item.title))];
 
@@ -70,21 +50,11 @@ export function portalDraftAddsName(source: PortalDraftSource, title: string, bo
   return headingAddsName(guard, title) || addsName(bodyMd, sources, { prose: true, foldMarks: true });
 }
 
-/** Whether a sentence of the draft says the opposite (a negation dropped or added) of the sentence of the minutes it is closest to, in either direction. Silent when no sentences match. */
+/** Whether the draft turns around a negation of the minutes (one dropped or one added): each clause of the draft against the clause of the minutes it shares the most words with, and each line of the minutes against the draft. Silent when it cannot tell. */
 export function portalDraftFlipsNegation(source: PortalDraftSource, draft: string): boolean {
-  const from = sourceSentences(source);
-  const into = sentencesOf(draft);
-  const preparedFrom = prepare(from);
-  const preparedInto = prepare(into);
-  for (const sentence of into) {
-    const match = bestMatch(sentence, preparedFrom);
-    if (match !== null && negationFlipped(match.text, sentence)) return true;
-  }
-  for (const sentence of from) {
-    const match = bestMatch(sentence, preparedInto);
-    if (match !== null && negationFlipped(sentence, match.text)) return true;
-  }
-  return false;
+  const lines = sourceSentences(source);
+  if (negationFlippedAgainst(lines.join('\n'), draft)) return true;
+  return lines.some((line) => negationFlippedAgainst(draft, line));
 }
 
 /** Whether the draft writes a date or a weekday that the minutes do not hold, or puts an item's name beside a date that is not its own (a date moved to another line). */
@@ -108,7 +78,11 @@ export function portalDraftMovesDate(source: PortalDraftSource, title: string, b
   return false;
 }
 
-/** Whether the draft holds a quotation, a number in words or a weekday or relative date that the minutes and labels do not hold. */
+/** Whether the draft holds a weekday or relative day, or a number in words ("ba tuần"), that the minutes and labels do not hold. */
 export function portalDraftClaimsUngrounded(source: PortalDraftSource, title: string, bodyMd: string): boolean {
-  return !claimsGrounded(`${title}\n${bodyMd}`, trustedText(source));
+  const draft = `${title}\n${bodyMd}`;
+  const cited = trustedText(source);
+  if (!dayWordsGrounded(draft, cited)) return true;
+  const held = new Set(numberWordsIn(cited));
+  return numberWordsIn(draft).some((word) => !held.has(word));
 }

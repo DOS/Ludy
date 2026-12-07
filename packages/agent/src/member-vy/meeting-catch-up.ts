@@ -17,8 +17,8 @@ import { privateText, revealPrivateText } from '../private-text.ts';
 import { foldTitleText } from './meeting-chapters.ts';
 import { claimsGrounded, hasShownContact } from './meeting-grounding.ts';
 import { numbersIn } from './meeting-summary.ts';
-import { datesOrWeekdaysDiffer } from './meeting-translation-dates.ts';
-import { negationFlippedAgainst } from './translation-negation.ts';
+import { datesOrWeekdaysDiffer } from '../meeting-translation-dates.ts';
+import { negationFlippedAgainst } from '../translation-negation.ts';
 import type { BoundPorts } from './ports.ts';
 import { runFeature } from './run-feature.ts';
 
