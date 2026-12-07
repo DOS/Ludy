@@ -16,7 +16,7 @@ import { Card } from '@ludy/ui/components/card';
 import { Input } from '@ludy/ui/components/input';
 import { Label } from '@ludy/ui/components/label';
 import { TableCell, TableRow } from '@ludy/ui/components/table';
-import { DataTable, ErrorText, TableSkeleton } from './ui.tsx';
+import { DataTable, ErrorText, LoadError, TableSkeleton } from './ui.tsx';
 import { errorMessage, orpc, queryClient } from '../lib/api.ts';
 import { PHONE_TARGET } from '../lib/touch-target.ts';
 
@@ -365,7 +365,7 @@ export function HrAttendanceCheckinCard({
       </div>
 
       {listQ.isLoading && <TableSkeleton columns={4} rows={3} />}
-      {listQ.error && <ErrorText>{errorMessage(listQ.error)}</ErrorText>}
+      {listQ.error && <LoadError error={listQ.error} refetch={listQ.refetch} isFetching={listQ.isFetching} />}
 
       {data && (
         <div className="rounded-lg border border-border bg-muted/30 p-4 space-y-3" data-testid="hr-my-attendance-today">
@@ -662,6 +662,7 @@ export function HrAttendanceCheckinCard({
           </p>
         ) : logs.length > 0 ? (
           <DataTable
+            stacked
             head={[
               t('colDate'),
               t('colIn'),
@@ -677,12 +678,12 @@ export function HrAttendanceCheckinCard({
               const statusKey = effectiveStatusKey(row, today);
               return (
                 <TableRow key={row.id} data-testid={`hr-my-attendance-row-${row.workDate}`}>
-                  <TableCell className="font-medium tabular-nums">{row.workDate}</TableCell>
-                  <TableCell className="tabular-nums">{formatVietnamTime(row.checkedInAt)}</TableCell>
-                  <TableCell className="tabular-nums">{formatVietnamTime(row.checkedOutAt)}</TableCell>
-                  <TableCell className="tabular-nums">{formatMinutesLabel(row.workedMinutes)}</TableCell>
-                  <TableCell>{t(`methods.${row.checkInMethod}`)}</TableCell>
-                  <TableCell>
+                  <TableCell data-label={t('colDate')} className="font-medium tabular-nums">{row.workDate}</TableCell>
+                  <TableCell data-label={t('colIn')} className="tabular-nums">{formatVietnamTime(row.checkedInAt)}</TableCell>
+                  <TableCell data-label={t('colOut')} className="tabular-nums">{formatVietnamTime(row.checkedOutAt)}</TableCell>
+                  <TableCell data-label={t('colDuration')} className="tabular-nums">{formatMinutesLabel(row.workedMinutes)}</TableCell>
+                  <TableCell data-label={t('colMethod')}>{t(`methods.${row.checkInMethod}`)}</TableCell>
+                  <TableCell data-label={t('colStatus')}>
                     <div className="flex flex-wrap gap-1">
                       <Badge variant={statusKey === 'missing_checkout' ? 'destructive' : statusKey === 'present' ? 'brand' : 'secondary'}>
                         {t(`statuses.${statusKey}`)}
@@ -707,7 +708,7 @@ export function HrAttendanceCheckinCard({
                       )}
                     </div>
                   </TableCell>
-                  <TableCell className="text-sm text-muted-foreground">{row.note ?? ''}</TableCell>
+                  <TableCell data-label={t('colNote')} className="text-sm text-muted-foreground">{row.note ?? ''}</TableCell>
                   {onPrefillCorrection && (
                     <TableCell className="text-right">
                       <Button

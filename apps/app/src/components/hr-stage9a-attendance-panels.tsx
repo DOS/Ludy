@@ -17,7 +17,7 @@ import { Input } from '@ludy/ui/components/input';
 import { Label } from '@ludy/ui/components/label';
 import { NativeSelect, NativeSelectOption } from '@ludy/ui/components/native-select';
 import { TableCell, TableRow } from '@ludy/ui/components/table';
-import { DataTable, ErrorText, TableSkeleton } from './ui.tsx';
+import { DataTable, ErrorText, LoadError, TableSkeleton } from './ui.tsx';
 import { formatVietnamTime } from './hr-attendance-checkin-card.tsx';
 import { useFormat } from '../i18n/provider.tsx';
 import { client, errorMessage, orpc, queryClient } from '../lib/api.ts';
@@ -347,7 +347,7 @@ export function HrCompOffLedgerPanel({
         </form>
       )}
 
-      {listQ.error && <ErrorText>{errorMessage(listQ.error)}</ErrorText>}
+      {listQ.error && <LoadError error={listQ.error} refetch={listQ.refetch} isFetching={listQ.isFetching} />}
       {listQ.isLoading ? (
         <TableSkeleton rows={2} columns={4} />
       ) : balances.length === 0 ? (
@@ -355,15 +355,15 @@ export function HrCompOffLedgerPanel({
           {t('empty')}
         </p>
       ) : (
-        <DataTable head={[t('colEmployee'), t('colBalance'), t('colEarned'), t('colUsed')]} numeric={[1, 2, 3]}>
+        <DataTable stacked head={[t('colEmployee'), t('colBalance'), t('colEarned'), t('colUsed')]} numeric={[1, 2, 3]}>
           {balances.map((b) => (
             <TableRow key={b.employeeId} data-testid="hr-attendance-compoff-balance-row">
-              <TableCell className="font-medium">{b.employeeName}</TableCell>
-              <TableCell className="tabular-nums font-semibold">
+              <TableCell data-label={t('colEmployee')} className="font-medium">{b.employeeName}</TableCell>
+              <TableCell data-label={t('colBalance')} className="tabular-nums font-semibold">
                 {b.balanceHours} h ({b.availableLeaveDays} d)
               </TableCell>
-              <TableCell className="tabular-nums">{b.totalCreditedHours} h</TableCell>
-              <TableCell className="tabular-nums">{b.totalDebitedHours} h</TableCell>
+              <TableCell data-label={t('colEarned')} className="tabular-nums">{b.totalCreditedHours} h</TableCell>
+              <TableCell data-label={t('colUsed')} className="tabular-nums">{b.totalDebitedHours} h</TableCell>
             </TableRow>
           ))}
         </DataTable>

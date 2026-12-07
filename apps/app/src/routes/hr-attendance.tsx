@@ -39,7 +39,7 @@ import {
   HrAnnualOvertimeCapPanel,
   HrHolidayCalendarPanel,
 } from '../components/hr-stage11a-holiday-ot-panels.tsx';
-import { DataTable, ErrorText, PageHeader, TableSkeleton } from '../components/ui.tsx';
+import { DataTable, ErrorText, LoadError, PageHeader, TableSkeleton } from '../components/ui.tsx';
 import { useFormat, useLocaleSetting } from '../i18n/provider.tsx';
 import { errorMessage, orpc, queryClient } from '../lib/api.ts';
 import { encodeQrMatrix, qrSvgPath } from '../lib/qr-svg.ts';
@@ -404,6 +404,15 @@ export function HrAttendancePage() {
     );
   }
 
+  if (meQ.isError) {
+    return (
+      <div className="space-y-6">
+        <PageHeader title={t('title')} subtitle={t('subtitle')} />
+        <LoadError error={meQ.error} refetch={meQ.refetch} isFetching={meQ.isFetching} />
+      </div>
+    );
+  }
+
   if (!canManage) {
     const hasL1Approvals = Boolean(
       l1ApprovalsQ.data &&
@@ -487,7 +496,7 @@ export function HrAttendancePage() {
     return (
       <div className="space-y-6">
         <PageHeader title={t('title')} subtitle={t('subtitle')} />
-        <ErrorText>{errorMessage(listQ.error)}</ErrorText>
+        <LoadError error={listQ.error} refetch={listQ.refetch} isFetching={listQ.isFetching} />
       </div>
     );
   }
@@ -609,6 +618,8 @@ export function HrAttendancePage() {
         />
       </div>
 
+      {entitiesQ.isError && <LoadError error={entitiesQ.error} refetch={entitiesQ.refetch} isFetching={entitiesQ.isFetching} />}
+
       <div className="flex flex-wrap gap-2 print:hidden" role="tablist" aria-label={t('title')}>
         <Button
           ref={attendanceTabRef}
@@ -691,7 +702,7 @@ export function HrAttendancePage() {
           className="space-y-6"
         >
           {listQ.isLoading && <TableSkeleton rows={5} columns={6} />}
-          {listQ.error && <ErrorText>{errorMessage(listQ.error)}</ErrorText>}
+          {listQ.isError && <LoadError error={listQ.error} refetch={listQ.refetch} isFetching={listQ.isFetching} />}
 
           {/* Office QR Management */}
       <Card className="block space-y-4 p-4 print:border-0 print:p-0" data-testid="hr-attendance-qr-card">
@@ -931,7 +942,9 @@ export function HrAttendancePage() {
           )}
         </div>
 
-        {draftRunsForMonth.length === 0 ? (
+        {runsQ.isError ? (
+          <LoadError error={runsQ.error} refetch={runsQ.refetch} isFetching={runsQ.isFetching} />
+        ) : draftRunsForMonth.length === 0 ? (
           <p className="text-sm text-muted-foreground" data-testid="hr-attendance-no-draft-run">
             {t('rollupNoDraftRun', { month })}
           </p>
@@ -989,6 +1002,7 @@ export function HrAttendancePage() {
             </p>
             {rollupResult.rows.length > 0 && (
               <DataTable
+                stacked
                 head={[
                   t('rollupTableEmployee'),
                   t('rollupTableWorkedDays'),
@@ -1002,13 +1016,13 @@ export function HrAttendancePage() {
               >
                 {rollupResult.rows.map((r) => (
                   <TableRow key={r.lineId}>
-                    <TableCell className="font-medium">{r.employeeName}</TableCell>
-                    <TableCell className="text-right tabular-nums">{r.workedDays}</TableCell>
-                    <TableCell className="text-right tabular-nums">{r.paidLeaveDays}</TableCell>
-                    <TableCell className="text-right tabular-nums">{r.unpaidLeaveDays}</TableCell>
-                    <TableCell className="text-right tabular-nums">{r.workedHours ?? '-'}</TableCell>
-                    <TableCell className="text-right tabular-nums">{r.overtimeHours}</TableCell>
-                    <TableCell className="text-right tabular-nums">{r.nightHours}</TableCell>
+                    <TableCell data-label={t('rollupTableEmployee')} className="font-medium">{r.employeeName}</TableCell>
+                    <TableCell data-label={t('rollupTableWorkedDays')} className="text-right tabular-nums">{r.workedDays}</TableCell>
+                    <TableCell data-label={t('rollupTablePaidLeave')} className="text-right tabular-nums">{r.paidLeaveDays}</TableCell>
+                    <TableCell data-label={t('rollupTableUnpaidLeave')} className="text-right tabular-nums">{r.unpaidLeaveDays}</TableCell>
+                    <TableCell data-label={t('rollupTableWorkedHours')} className="text-right tabular-nums">{r.workedHours ?? '-'}</TableCell>
+                    <TableCell data-label={t('rollupTableOtHours')} className="text-right tabular-nums">{r.overtimeHours}</TableCell>
+                    <TableCell data-label={t('rollupTableNightHours')} className="text-right tabular-nums">{r.nightHours}</TableCell>
                   </TableRow>
                 ))}
               </DataTable>
@@ -1055,6 +1069,8 @@ export function HrAttendancePage() {
             </Button>
           </div>
         </div>
+
+        {employeesQ.isError && <LoadError error={employeesQ.error} refetch={employeesQ.refetch} isFetching={employeesQ.isFetching} />}
 
         {adjustOpen && (
           <form
@@ -1215,6 +1231,7 @@ export function HrAttendancePage() {
           <p className="text-sm text-muted-foreground">{t('empty')}</p>
         ) : (
           <DataTable
+            stacked
             head={[
               t('colEmployee'),
               t('colDate'),
@@ -1229,13 +1246,13 @@ export function HrAttendancePage() {
           >
             {logs.map((row) => (
               <TableRow key={row.id} data-testid={`hr-attendance-row-${row.id}`}>
-                <TableCell className="font-medium">{row.employeeName}</TableCell>
-                <TableCell className="tabular-nums">{row.workDate}</TableCell>
-                <TableCell className="tabular-nums">{formatVietnamTime(row.checkedInAt)}</TableCell>
-                <TableCell className="tabular-nums">{formatVietnamTime(row.checkedOutAt)}</TableCell>
-                <TableCell className="tabular-nums">{formatMinutesLabel(row.workedMinutes)}</TableCell>
-                <TableCell>{ta(`methods.${row.checkInMethod}`)}</TableCell>
-                <TableCell>
+                <TableCell data-label={t('colEmployee')} className="font-medium">{row.employeeName}</TableCell>
+                <TableCell data-label={t('colDate')} className="tabular-nums">{row.workDate}</TableCell>
+                <TableCell data-label={t('colIn')} className="tabular-nums">{formatVietnamTime(row.checkedInAt)}</TableCell>
+                <TableCell data-label={t('colOut')} className="tabular-nums">{formatVietnamTime(row.checkedOutAt)}</TableCell>
+                <TableCell data-label={t('colDuration')} className="tabular-nums">{formatMinutesLabel(row.workedMinutes)}</TableCell>
+                <TableCell data-label={t('colMethod')}>{ta(`methods.${row.checkInMethod}`)}</TableCell>
+                <TableCell data-label={t('colStatus')}>
                   <div className="flex flex-wrap gap-1">
                     <Badge
                       variant={
@@ -1318,8 +1335,8 @@ export function HrAttendancePage() {
                     )}
                   </div>
                 </TableCell>
-                <TableCell className="text-sm text-muted-foreground">{row.note ?? ''}</TableCell>
-                <TableCell>
+                <TableCell data-label={t('colNote')} className="text-sm text-muted-foreground">{row.note ?? ''}</TableCell>
+                <TableCell data-label={t('colActions')}>
                   <div className="flex flex-wrap items-center gap-1">
                     {row.exceptionStatus === 'pending' && (
                       <>

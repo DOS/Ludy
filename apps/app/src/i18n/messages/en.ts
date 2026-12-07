@@ -4056,6 +4056,7 @@ export const en = {
       fileTooLarge: 'File exceeds the 5 MB limit.',
       unsupportedFile: 'Only .xlsx or .csv files are supported.',
       emptyRows: 'No employee rows found in the selected file.',
+      maxRowsExceeded: 'Exceeded maximum {max, number} rows.',
       columns: {
         displayName: 'Full name',
         status: 'Status',
@@ -4651,6 +4652,8 @@ export const en = {
       submitPdfFallback: 'Confirm & Download Contract PDF',
       submitEsign: 'Confirm & Create Draft eSign (Ludy Sign)',
       retryEsign: 'Retry Draft eSign (Ludy Sign)',
+      missingFormState: 'Renewal form state is missing.',
+      createTermsFailed: 'Failed to create new employment terms.',
     },
     stage6bQueues: {
       advanceTitle: 'Salary advance approvals',
@@ -5872,6 +5875,7 @@ export const en = {
       explainReimbursement: ', plus non-taxable business trip reimbursement {amount}',
       lyAsking: 'Ly is explaining...',
       lyAnswerTitle: 'Ly explanation (AI Draft · grounded on stored figures)',
+      aiDraftBadge: 'AI Draft',
       lyDisclaimer: 'Informational explanation only; you review and decide whether to confirm or raise a dispute.',
       lyState: {
         off: 'AI is turned off; showing deterministic summary above.',
@@ -6662,6 +6666,16 @@ export const en = {
         incomeSalaryExcluded: 'Includes salary (single review)',
         correctionUnmatched: 'No matching shift/trip',
       },
+      status: {
+        pending: 'Pending',
+        pending_l1: 'Pending L1 review',
+        pending_final: 'Pending final approval',
+        submitted: 'Submitted',
+        approved: 'Approved',
+        rejected: 'Rejected',
+        cancelled: 'Cancelled',
+        issued: 'Issued',
+      },
     },
     corrections: {
       title: 'Attendance correction requests queue',
@@ -6824,6 +6838,8 @@ export const en = {
       fileTooLarge: 'File is empty or exceeds the 5 MB limit.',
       unsupportedFile: 'Only .xlsx or .csv files are supported.',
       noCommitRows: 'No valid rows are ready to commit.',
+      emptySheet: 'The spreadsheet is empty or contains no data rows.',
+      maxRowsExceeded: 'Exceeded maximum {max, number} rows.',
       askLyBtn: 'Summarize anomalies with Ly',
       commitBtn: 'Confirm import ({count, number} logs)',
       commitSuccess: 'Imported {imported, number} attendance logs ({skipped, number} duplicates skipped).',

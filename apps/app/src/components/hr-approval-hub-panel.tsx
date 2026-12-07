@@ -18,7 +18,7 @@ import { Input } from '@ludy/ui/components/input';
 import { Label } from '@ludy/ui/components/label';
 import { NativeSelect, NativeSelectOption } from '@ludy/ui/components/native-select';
 import { TableCell, TableRow } from '@ludy/ui/components/table';
-import { DataTable, ErrorText, TableSkeleton } from './ui.tsx';
+import { DataTable, ErrorText, LoadError, TableSkeleton } from './ui.tsx';
 import { useFormat, useLocaleSetting } from '../i18n/provider.tsx';
 import { client, errorMessage, orpc, queryClient } from '../lib/api.ts';
 import { PHONE_TARGET } from '../lib/touch-target.ts';
@@ -27,6 +27,17 @@ const ONCE = { refetchOnWindowFocus: false, refetchOnReconnect: false, retry: fa
 const PHONE_SELECT_TARGET = 'max-md:min-h-11 [&_select]:max-md:min-h-11';
 const PHONE_INPUT_TARGET = 'max-md:min-h-11';
 const PHONE_CHECKBOX_TARGET = 'h-5 w-5 max-md:h-6 max-md:w-6 cursor-pointer';
+
+const KNOWN_ITEM_STATUSES = new Set([
+  'pending',
+  'pending_l1',
+  'pending_final',
+  'submitted',
+  'approved',
+  'rejected',
+  'cancelled',
+  'issued',
+]);
 
 function itemKey(item: Pick<HrApprovalInboxItem, 'kind' | 'id'>): string {
   return `${item.kind}:${item.id}`;
@@ -205,6 +216,8 @@ export function HrApprovalHubPanel({
   };
 
   const kindLabel = (kind: HrApprovalHubKind): string => t(`kinds.${kind}`);
+  const itemStatusLabel = (status: string): string =>
+    KNOWN_ITEM_STATUSES.has(status) ? t(`status.${status}`) : status;
 
   return (
     <div className="space-y-6" data-testid="hr-approval-hub-panel">
@@ -274,7 +287,12 @@ export function HrApprovalHubPanel({
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
+            <Label htmlFor="hr-hub-batch-note" className="sr-only">
+              {t('batchNotePlaceholder')}
+            </Label>
             <Input
+              id="hr-hub-batch-note"
+              aria-label={t('batchNotePlaceholder')}
               value={batchNote}
               onChange={(e) => setBatchNote(e.target.value)}
               placeholder={t('batchNotePlaceholder')}
@@ -314,16 +332,17 @@ export function HrApprovalHubPanel({
           </p>
         )}
         {batchMut.error && <ErrorText>{errorMessage(batchMut.error)}</ErrorText>}
-        {inboxQ.error && <ErrorText>{errorMessage(inboxQ.error)}</ErrorText>}
+        {inboxQ.isError && <LoadError error={inboxQ.error} refetch={inboxQ.refetch} isFetching={inboxQ.isFetching} />}
 
         {inboxQ.isLoading ? (
           <TableSkeleton rows={4} columns={6} />
-        ) : items.length === 0 ? (
+        ) : inboxQ.isError ? null : items.length === 0 ? (
           <p className="text-sm text-muted-foreground" data-testid="hr-hub-empty">
             {t('emptyInbox')}
           </p>
         ) : (
           <DataTable
+            stacked
             head={[
               t('colSelect'),
               t('colEmployee'),
@@ -339,7 +358,7 @@ export function HrApprovalHubPanel({
               const isMfaBank = item.attentionFlags.includes('mfa_bank_excluded');
               return (
                 <TableRow key={key} data-testid={`hr-hub-row-${item.kind}-${item.id}`}>
-                  <TableCell>
+                  <TableCell data-label={t('colSelect')}>
                     <label className={`inline-flex items-center justify-center max-md:min-w-11 ${PHONE_TARGET}`}>
                       <input
                         type="checkbox"
@@ -352,7 +371,7 @@ export function HrApprovalHubPanel({
                       />
                     </label>
                   </TableCell>
-                  <TableCell className="font-medium">
+                  <TableCell data-label={t('colEmployee')} className="font-medium">
                     <div>{item.employeeName}</div>
                     {item.departmentName && (
                       <div className="text-xs text-muted-foreground">{item.departmentName}</div>
@@ -363,15 +382,15 @@ export function HrApprovalHubPanel({
                       </Badge>
                     )}
                   </TableCell>
-                  <TableCell>
+                  <TableCell data-label={t('colKind')}>
                     <Badge variant="outline">{kindLabel(item.kind)}</Badge>
-                    <div className="mt-1 text-xs text-muted-foreground">{item.status}</div>
+                    <div className="mt-1 text-xs text-muted-foreground">{itemStatusLabel(item.status)}</div>
                   </TableCell>
-                  <TableCell className="text-sm">
+                  <TableCell data-label={t('colSummary')} className="text-sm">
                     <div>{item.summary}</div>
                     <div className="text-xs text-muted-foreground">{f.dateTime(item.createdAt)}</div>
                   </TableCell>
-                  <TableCell>
+                  <TableCell data-label={t('colFlags')}>
                     <div className="flex flex-wrap gap-1">
                       {item.isBatchEligible ? (
                         <Badge variant="brand">{t('cleanBadge')}</Badge>
@@ -387,7 +406,7 @@ export function HrApprovalHubPanel({
                       )}
                     </div>
                   </TableCell>
-                  <TableCell>
+                  <TableCell data-label={t('colActions')}>
                     {isMfaBank ? (
                       <span className="text-xs text-muted-foreground">{t('mfaSingleHint')}</span>
                     ) : item.canCallerApprove ? (
@@ -601,16 +620,17 @@ export function HrApprovalHubPanel({
 
         {createDelegationMut.error && <ErrorText>{errorMessage(createDelegationMut.error)}</ErrorText>}
         {revokeDelegationMut.error && <ErrorText>{errorMessage(revokeDelegationMut.error)}</ErrorText>}
-        {delegationQ.error && <ErrorText>{errorMessage(delegationQ.error)}</ErrorText>}
+        {delegationQ.isError && <LoadError error={delegationQ.error} refetch={delegationQ.refetch} isFetching={delegationQ.isFetching} />}
 
         {delegationQ.isLoading ? (
           <TableSkeleton rows={3} columns={5} />
-        ) : delegations.length === 0 ? (
+        ) : delegationQ.isError ? null : delegations.length === 0 ? (
           <p className="text-sm text-muted-foreground" data-testid="hr-del-empty">
             {t('emptyDelegations')}
           </p>
         ) : (
           <DataTable
+            stacked
             head={[
               t('colDelegator'),
               t('colDelegate'),
@@ -621,15 +641,15 @@ export function HrApprovalHubPanel({
           >
             {delegations.map((del) => (
               <TableRow key={del.id} data-testid={`hr-del-row-${del.id}`}>
-                <TableCell className="font-medium">{del.delegatorName}</TableCell>
-                <TableCell>{del.delegateName}</TableCell>
-                <TableCell className="text-sm">
+                <TableCell data-label={t('colDelegator')} className="font-medium">{del.delegatorName}</TableCell>
+                <TableCell data-label={t('colDelegate')}>{del.delegateName}</TableCell>
+                <TableCell data-label={t('colWindow')} className="text-sm">
                   <div>
                     {del.startsOn} - {del.endsOn}
                   </div>
                   {del.note && <div className="text-xs text-muted-foreground">{del.note}</div>}
                 </TableCell>
-                <TableCell>
+                <TableCell data-label={t('colStatus')}>
                   {del.status === 'revoked' ? (
                     <Badge variant="outline">{t('statusRevoked')}</Badge>
                   ) : del.isActiveToday ? (
@@ -638,7 +658,7 @@ export function HrApprovalHubPanel({
                     <Badge variant="secondary">{t('statusScheduled')}</Badge>
                   )}
                 </TableCell>
-                <TableCell>
+                <TableCell data-label={t('colActions')}>
                   {del.status === 'active' ? (
                     <Button
                       type="button"
