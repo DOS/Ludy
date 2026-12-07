@@ -48,24 +48,25 @@ interface PendingEntry {
 // Every entry must cite an issue (#NNN) in `reason` and carry a YYYY-MM-DD `expires` date (expired entries fail CI).
 const PENDING_CHECKED: ReadonlyArray<CheckedDefiner & PendingEntry> = [];
 // Meeting bot RTMS wiring, step 0 (#7112, design note docs/plan/meetings-bot-rtms-wiring.md): the three definers of the doorbell-to-bot-session path, registered before the migration that creates them. All are orgless
-// intake or claim definers for the API login: the org, meeting and recorder come only from the matched bot_session row (never from the webhook body), each checks org_app_on, an active tenant and an active recorder
-// itself, they store no content, and the billing entitlement is enforced where the grant is redeemed (exchangeBotGrant calls entitledTo before a session token is issued). Promote to EXEMPT (or CHECKED) when
-// their callers land; the date is the longest this may stay pending.
+// intake or claim definers for the API login: the org, meeting and recorder come only from the matched bot_session row (never from the webhook body), they store no meeting content, and the billing entitlement is
+// enforced where the grant is redeemed (exchangeBotGrant calls entitledTo before a session token is issued). Ring and launch claim check org_app_on, an active tenant and an active recorder in SQL; the end does
+// not gate on org_app_on on purpose (a stream that ended must end its capture even when the app was switched off meanwhile, a keeping duty). They write org rows, so the promotion target is CHECKED (which
+// verifies the org_app_on claim in the SQL body) for ring and launch claim; the date is the longest this may stay pending.
 const BOT_RTMS_PENDING: PendingEntry = { reason: '#7112 (meeting bot RTMS wiring, slice 2 migration)', expires: '2027-01-31' };
 const PENDING_EXEMPT: ReadonlyArray<readonly [fn: string, exemption: string, pending: PendingEntry]> = [
   [
     'ludy_meetings.bot_rtms_ring(text,text,text,text[],text)',
-    'orgless webhook doorbell for a Zoom RTMS stream (binds the one waiting, stamped bot session of the recorder whose Zoom account is the notice operator, or none; org_app_on, active tenant and recorder checked in SQL; stores the stream key and addresses on the session, no content; returns a count)',
+    'orgless webhook doorbell for a Zoom RTMS stream (binds the one waiting, stamped bot session of the recorder whose Zoom account is the notice operator, or none; org_app_on, active tenant and recorder checked in SQL; stores the stream key, the Zoom meeting uuid and stream id and the addresses on the session, no meeting content; returns a count)',
     BOT_RTMS_PENDING,
   ],
   [
     'ludy_meetings.bot_rtms_end(text,text,text)',
-    'orgless webhook doorbell for the end of a Zoom RTMS stream (ends the bot session and capture bound to that stream key; org_app_on checked in SQL; stores nothing; returns a count)',
+    'orgless webhook doorbell for the end of a Zoom RTMS stream (ends the bot session and capture bound to that stream key; no org_app_on gate, so an ended stream always ends its capture; writes only the end state; returns a count)',
     BOT_RTMS_PENDING,
   ],
   [
     'ludy_meetings.bot_rtms_launch_claim(text)',
-    'orgless launch claim for the bot agent (claims one bound, unlaunched session and replaces its grant hash in one statement; org_app_on, active tenant and recorder checked in SQL; reachable only through the launch route behind the deployment secret, which waits for the owner decision on ADR-0052)',
+    'orgless launch claim for the bot agent (claims one bound, unlaunched session and replaces its grant hash in one statement; only a waiting, unexpired session; org_app_on, active tenant and recorder checked in SQL; reached only through the launch route behind the deployment secret, which waits for the owner decision on ADR-0052)',
     BOT_RTMS_PENDING,
   ],
 ];
