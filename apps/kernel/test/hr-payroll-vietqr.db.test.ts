@@ -400,13 +400,27 @@ suite('HR Stage 11E per-employee payroll VietQR (#7023)', () => {
       rt.query('hr.payroll.vietqr.list', { runId: negRun.runId }, { actor: asMfa(ownerId), orgId }),
     ).rejects.toMatchObject({ code: 'HR_BANK_FILE_NEGATIVE', status: 422 });
 
-    // 6. Narrow le_scope excluding run.legal_entity_id -> FORBIDDEN
+    // 6a. Narrow le_scope excluding run.legal_entity_id under ludy_tenant RLS -> HR_RUN_NOT_FOUND (no existence leak)
     const [branch] = await rows<{ id: string }>(
       `INSERT INTO ludy_kernel.legal_entity (org_id, name, kind, created_by) VALUES ($1, 'Chi nhánh 2', 'branch', $2) RETURNING id`,
       [orgId, ownerId],
     );
     expect(branch?.id).not.toBe(defaultEntityId);
     const adminDb = createDb(adminPool);
+    const makeCtx = (trx: Parameters<typeof payrollVietQrList.handler>[0]['trx']) => ({
+      trx,
+      orgId,
+      actor: asMfa(adminUserId),
+      role: 'admin' as const,
+      query: async () => ({ status: 'not_installed' as const, module: 'hr' }),
+      reviserOf: () => null,
+      agent: null,
+      memberVy: null,
+      installed: () => true,
+      command: () => null,
+      open: async () => ({ erased: true as const }),
+      openMany: async () => [],
+    });
     await adminDb.transaction().execute(async (trx) => {
       await sql`SELECT ludy_kernel.ctx_write(jsonb_build_object(
         'v', 1,
@@ -419,25 +433,28 @@ suite('HR Stage 11E per-employee payroll VietQR (#7023)', () => {
       ))`.execute(trx);
       await sql`SET LOCAL ROLE ludy_tenant`.execute(trx);
 
-      await expect(
-        payrollVietQrList.handler(
-          {
-            trx,
-            orgId,
-            actor: asMfa(adminUserId),
-            role: 'admin',
-            query: async () => ({ status: 'not_installed', module: 'hr' }),
-            reviserOf: () => null,
-            agent: null,
-            memberVy: null,
-            installed: () => true,
-            command: () => null,
-            open: async () => ({ erased: true }),
-            openMany: async () => [],
-          },
-          { runId },
-        ),
-      ).rejects.toMatchObject({ code: 'FORBIDDEN', status: 403 });
+      await expect(payrollVietQrList.handler(makeCtx(trx), { runId })).rejects.toMatchObject({
+        code: 'HR_RUN_NOT_FOUND',
+        status: 404,
+      });
+    });
+
+    // 6b. Defense-in-depth ctx_le_scope() guard still refuses FORBIDDEN even if RLS does not filter the row
+    await adminDb.transaction().execute(async (trx) => {
+      await sql`SELECT ludy_kernel.ctx_write(jsonb_build_object(
+        'v', 1,
+        'org', ${orgId}::uuid,
+        'actor', 'user',
+        'user', ${adminUserId}::uuid,
+        'role', 'admin',
+        'le_scope', jsonb_build_array(${branch!.id}::text),
+        'flags', '[]'::jsonb
+      ))`.execute(trx);
+
+      await expect(payrollVietQrList.handler(makeCtx(trx), { runId })).rejects.toMatchObject({
+        code: 'FORBIDDEN',
+        status: 403,
+      });
     });
 
     expect(HR_PAYROLL_VIETQR_MAX_PEOPLE).toBe(100);
