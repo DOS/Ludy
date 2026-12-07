@@ -16,6 +16,7 @@ import {
 import type { HrmCopy } from '../../content/hrm-vi';
 import type { Dictionary } from '../../content/vi';
 import { Chip } from '../landing/ui';
+import { DonutChart, VerticalBarChart, WindowChrome } from './product-charts';
 
 type Props = { dict: Dictionary; copy: HrmCopy };
 
@@ -28,20 +29,37 @@ function PanelTitle({ title, sub }: { title: string; sub?: string }) {
   );
 }
 
-// Hero: draft monthly pay run (owners & admins only), pseudonymized AI anomaly review, and four-eyes aggregate handoff.
+// Hero: polished window with Payroll & BHXH cost donut chart, draft monthly pay run, pseudonymized AI anomaly review, and four-eyes aggregate handoff.
 export function HrmHero({ dict, copy }: Props) {
   const f = copy.fragments.hero;
+  const isVi = dict.lang === 'vi';
   return (
-    <figure aria-label={f.label} className="rounded-lg border border-line bg-surface p-4 sm:p-5">
-      <div className="flex flex-wrap items-center justify-between gap-2 pb-4 text-xs text-subtle">
-        <span>{dict.shell.org}</span>
-        <div className="flex flex-wrap items-center gap-1.5">
-          <Chip tone="accent" wrap>
-            <Lock className="size-3 shrink-0" aria-hidden="true" />
-            {f.roleBadge}
-          </Chip>
-          <Chip tone="neutral">{copy.fragments.sample}</Chip>
-        </div>
+    <WindowChrome
+      title={`${dict.shell.org} · ${copy.appName}`}
+      subtitle={f.roleBadge}
+      badge={copy.fragments.sample}
+      ariaLabel={f.label}
+    >
+      <div className="mb-4">
+        <DonutChart
+          title={isVi ? 'Cơ cấu chi phí lương & BHXH tháng 10/2026' : 'October 2026 Payroll & Insurance breakdown'}
+          ariaLabel={isVi ? 'Biểu đồ tròn cơ cấu chi phí lương thực nhận, BHXH nhân viên, thuế TNCN và phần doanh nghiệp đóng' : 'Donut chart of net payroll, employee deductions and employer insurance share'}
+          centerValue={isVi ? '222,7 tr' : '₫222.7M'}
+          centerSub={isVi ? 'Tổng quỹ lương' : 'Total cost'}
+          segments={
+            isVi
+              ? [
+                  { label: 'Lương thực nhận (12 NV)', value: 167.1, display: '167,1 tr (75%)', color: 'ok' },
+                  { label: 'BHXH doanh nghiệp đóng', value: 36.3, display: '36,3 tr (16%)', color: 'accent' },
+                  { label: 'BHXH & thuế TNCN khấu trừ', value: 19.3, display: '19,3 tr (9%)', color: 'warn' },
+                ]
+              : [
+                  { label: 'Net pay (12 staff)', value: 167.1, display: '₫167.1M (75%)', color: 'ok' },
+                  { label: 'Employer BHXH & funds', value: 36.3, display: '₫36.3M (16%)', color: 'accent' },
+                  { label: 'Employee BHXH & PIT', value: 19.3, display: '₫19.3M (9%)', color: 'warn' },
+                ]
+          }
+        />
       </div>
 
       <div className="grid gap-4 lg:grid-cols-[minmax(0,1.35fr)_minmax(0,0.95fr)]">
@@ -119,7 +137,7 @@ export function HrmHero({ dict, copy }: Props) {
           </div>
         </div>
       </div>
-    </figure>
+    </WindowChrome>
   );
 }
 
@@ -174,11 +192,38 @@ export function RecordsAndContractsVisual({ copy }: Props) {
   );
 }
 
-// Group 2: Batch timekeeping import, 40h monthly OT cap check, and annual leave accrual with 5-year seniority.
-export function TimekeepingAndLeaveVisual({ copy }: Props) {
+// Group 2: Batch timekeeping import, weekly attendance & OT SVG bar chart, 40h monthly OT cap check, and annual leave accrual.
+export function TimekeepingAndLeaveVisual({ dict, copy }: Props) {
   const f = copy.fragments.timekeeping;
+  const isVi = dict.lang === 'vi';
   return (
-    <figure className="rounded-md border border-line bg-bg">
+    <div className="flex min-w-0 flex-col gap-4">
+      <VerticalBarChart
+        title={isVi ? 'Giờ làm thêm trong tháng theo tuần (giờ)' : 'Monthly overtime hours by staff (hours)'}
+        subtitle={isVi ? 'Trần luật 40h/tháng' : 'Statutory cap 40h/mo'}
+        ariaLabel={isVi ? 'Biểu đồ cột giờ làm thêm tháng so với ngưỡng trần 40 giờ theo Bộ luật Lao động' : 'Bar chart of monthly overtime hours against the 40-hour statutory cap'}
+        capValue={40}
+        capLabel={isVi ? 'Trần 40h' : '40h cap'}
+        unit="h"
+        data={
+          isVi
+            ? [
+                { label: 'Đức', value: 18, highlight: 'ok' },
+                { label: 'Mai', value: 12, highlight: 'ok' },
+                { label: 'Nam', value: 8, highlight: 'ok' },
+                { label: 'Hà', value: 42, highlight: 'warn' },
+                { label: 'Tùng', value: 24, highlight: 'accent' },
+              ]
+            : [
+                { label: 'Duc', value: 18, highlight: 'ok' },
+                { label: 'Mai', value: 12, highlight: 'ok' },
+                { label: 'Nam', value: 8, highlight: 'ok' },
+                { label: 'Ha', value: 42, highlight: 'warn' },
+                { label: 'Tung', value: 24, highlight: 'accent' },
+              ]
+        }
+      />
+      <figure className="rounded-md border border-line bg-bg">
       <figcaption className="border-b border-line px-4 py-3">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <PanelTitle title={f.title} sub={f.sub} />
@@ -225,6 +270,7 @@ export function TimekeepingAndLeaveVisual({ copy }: Props) {
         </dl>
       </div>
     </figure>
+    </div>
   );
 }
 
