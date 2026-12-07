@@ -251,7 +251,26 @@ export function EmailAudiencesPanel({ topics }: { topics: readonly EmailTopic[] 
         </div>
       )}
 
-      <Sheet open={createOpen} onOpenChange={setCreateOpen}>
+      <Sheet
+        open={createOpen}
+        onOpenChange={(open) => {
+          setCreateOpen(open);
+          if (!open) {
+            setKind('list');
+            setName('');
+            setDescription('');
+            setFilterTopicId('');
+            setFilterVerifiedOnly(false);
+            setFilterPartyKind('');
+            setFilterQuery('');
+            setFilterBehaviourPreset('');
+            setFilterBehaviourDays(String(EMAIL_BEHAVIOUR_DEFAULT_DAYS));
+            setLocalError(null);
+            setBehaviourDaysError(null);
+            createMutation.reset();
+          }
+        }}
+      >
         <SheetContent closeLabel={tCommon('close')} className="sm:max-w-lg" data-testid="email-audience-create-sheet">
           <SheetHeader>
             <SheetTitle>{t('createTitle')}</SheetTitle>

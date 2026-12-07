@@ -613,7 +613,20 @@ function ContactsTab({ topics }: { topics: EmailTopic[] }) {
       )}
       {changeSub.error && <ErrorText>{errorMessage(changeSub.error)}</ErrorText>}
 
-      <Sheet open={addOpen} onOpenChange={setAddOpen}>
+      <Sheet
+        open={addOpen}
+        onOpenChange={(open) => {
+          setAddOpen(open);
+          if (!open) {
+            setName('');
+            setEmail('');
+            setBasis('in_person');
+            setSource('');
+            setSelectedTopics([]);
+            createContact.reset();
+          }
+        }}
+      >
         <SheetContent closeLabel={tCommon('close')} className="sm:max-w-lg" data-testid="email-contact-add-sheet">
           <SheetHeader>
             <SheetTitle>{t('addTitle')}</SheetTitle>
