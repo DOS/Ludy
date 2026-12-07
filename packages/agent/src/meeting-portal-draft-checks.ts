@@ -31,18 +31,22 @@ const sentencesOf = (text: string): string[] =>
 
 const contentWords = (sentence: string): Set<string> => new Set(wordsOf(sentence).map(norm).filter((w) => [...w].length >= 2 && !NEGATION_WORDS.has(w)));
 
-// The sentence of `candidates` that says the most of what `sentence` says, with how much: the words they share over the words of the shorter, none when either has fewer than three.
-function bestMatch(sentence: string, candidates: readonly string[]): { text: string; share: number } | null {
+interface Prepared {
+  text: string;
+  words: Set<string>;
+}
+const prepare = (sentences: readonly string[]): Prepared[] => sentences.map((text) => ({ text, words: contentWords(text) })).filter((p) => p.words.size >= MIN_WORDS);
+
+// The prepared sentence that says the most of what `sentence` says, with how much: the words they share over the words of the shorter, none when either has fewer than three.
+function bestMatch(sentence: string, candidates: readonly Prepared[]): { text: string; share: number } | null {
   const words = contentWords(sentence);
   if (words.size < MIN_WORDS) return null;
   let best: { text: string; share: number } | null = null;
   for (const candidate of candidates) {
-    const other = contentWords(candidate);
-    if (other.size < MIN_WORDS) continue;
     let shared = 0;
-    for (const w of words) if (other.has(w)) shared += 1;
-    const share = shared / Math.min(words.size, other.size);
-    if (share >= SAME_STATEMENT && (best === null || share > best.share)) best = { text: candidate, share };
+    for (const w of words) if (candidate.words.has(w)) shared += 1;
+    const share = shared / Math.min(words.size, candidate.words.size);
+    if (share >= SAME_STATEMENT && (best === null || share > best.share)) best = { text: candidate.text, share };
   }
   return best;
 }
@@ -56,22 +60,28 @@ function trustedText(source: PortalDraftSource): string {
     .join('\n');
 }
 
+// The words a polite client note capitalises without naming anyone ("Kính gửi Quý khách", "Dear Valued Customer", "Trân trọng", "The Team"): a source of words for the name check, never of names.
+const POLITE_WORDS = 'Kính gửi Quý khách Quý vị Công ty Trân trọng Cảm ơn Dear Valued Customer Customers Client Clients Team Thanks Thank Regards Best Hello Hi The';
+
 /** Whether the draft's title or body holds a capitalised name that neither the minutes nor the labels hold (a person or a company the model added). */
 export function portalDraftAddsName(source: PortalDraftSource, title: string, bodyMd: string): boolean {
-  const guard = nameGuard([trustedText(source)], { prose: true, foldMarks: true, headingSeparators: true });
-  return headingAddsName(guard, title) || addsName(bodyMd, [trustedText(source)], { prose: true, foldMarks: true });
+  const sources = [trustedText(source), POLITE_WORDS];
+  const guard = nameGuard(sources, { prose: true, foldMarks: true, headingSeparators: true });
+  return headingAddsName(guard, title) || addsName(bodyMd, sources, { prose: true, foldMarks: true });
 }
 
 /** Whether a sentence of the draft says the opposite (a negation dropped or added) of the sentence of the minutes it is closest to, in either direction. Silent when no sentences match. */
 export function portalDraftFlipsNegation(source: PortalDraftSource, draft: string): boolean {
   const from = sourceSentences(source);
   const into = sentencesOf(draft);
+  const preparedFrom = prepare(from);
+  const preparedInto = prepare(into);
   for (const sentence of into) {
-    const match = bestMatch(sentence, from);
+    const match = bestMatch(sentence, preparedFrom);
     if (match !== null && negationFlipped(match.text, sentence)) return true;
   }
   for (const sentence of from) {
-    const match = bestMatch(sentence, into);
+    const match = bestMatch(sentence, preparedInto);
     if (match !== null && negationFlipped(sentence, match.text)) return true;
   }
   return false;
@@ -81,17 +91,18 @@ export function portalDraftFlipsNegation(source: PortalDraftSource, draft: strin
 export function portalDraftMovesDate(source: PortalDraftSource, title: string, bodyMd: string): boolean {
   const combined = `${title}\n${bodyMd}`;
   if (datesOrWeekdaysDiffer(trustedText(source), combined)) return true;
+  const dated = source.items.flatMap((item) => {
+    const words = contentWords(item.title);
+    return item.whenDate === null || words.size < 2 ? [] : [{ words, whenDate: item.whenDate }];
+  });
   for (const sentence of sentencesOf(bodyMd)) {
     if (datesIn(sentence).length === 0) continue;
     const words = contentWords(sentence);
-    for (const item of source.items) {
-      if (item.whenDate === null) continue;
-      const itemWords = contentWords(item.title);
-      if (itemWords.size < 2) continue;
+    for (const item of dated) {
       let shared = 0;
-      for (const w of itemWords) if (words.has(w)) shared += 1;
-      // The sentence names this item (most of its words) and writes a date: it has to be the item's own date.
-      if (shared / itemWords.size >= SAME_STATEMENT && datesOrWeekdaysDiffer(item.whenDate, sentence)) return true;
+      for (const w of item.words) if (words.has(w)) shared += 1;
+      // The sentence names this item (most of its words) and writes a date: each date has to be the item's own or the meeting's ("Sau cuộc họp ngày 10/12, ... vào ngày 20/12"), never another item's.
+      if (shared / item.words.size >= SAME_STATEMENT && datesOrWeekdaysDiffer(`${item.whenDate}\n${source.meetingDate}`, sentence)) return true;
     }
   }
   return false;

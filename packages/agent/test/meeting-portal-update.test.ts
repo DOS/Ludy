@@ -260,6 +260,8 @@ describe('portal draft keeps what the minutes said for a customer (#7192)', () =
     // A name of the minutes or of a label, with or without tone marks, is not an added one.
     expect(portalDraftAddsName(FACTS, 'Cập nhật Website Acme', 'Cổng khách hàng Acme đã cập nhật thiết kế trang chủ.')).toBe(false);
     expect(portalDraftAddsName(FACTS, 'Cap nhat Website Acme', 'Khách chưa duyệt thiết kế trang chủ.')).toBe(false);
+    // A polite opening capitalises words but names no one.
+    expect(portalDraftAddsName(FACTS, 'Cập nhật dự án', 'Kính gửi Quý khách, nhóm xin gửi tóm tắt cuộc họp. Trân trọng, Team Website Acme.')).toBe(false);
 
     expect(portalDraftFlipsNegation(FACTS, 'Khách đã duyệt thiết kế trang chủ.')).toBe(true);
     expect(portalDraftFlipsNegation(FACTS, 'Khách chưa duyệt thiết kế trang chủ, nhóm sẽ gửi bản sửa.')).toBe(false);
@@ -270,6 +272,9 @@ describe('portal draft keeps what the minutes said for a customer (#7192)', () =
     expect(portalDraftMovesDate(FACTS, 'Cập nhật dự án', '- Hoàn thiện màn hình thanh toán QR (dự kiến 5/1/2027).')).toBe(true);
     expect(portalDraftMovesDate(FACTS, 'Cập nhật dự án', '- Hoàn thiện màn hình thanh toán QR (dự kiến 20/12/2026).')).toBe(false);
     expect(portalDraftMovesDate(FACTS, 'Cập nhật dự án', '- Ký hợp đồng bảo trì website (dự kiến 5/1/2027).')).toBe(false);
+    // The meeting's own date beside the item's date in one sentence is faithful; another item's date there is not.
+    expect(portalDraftMovesDate(FACTS, 'Cập nhật dự án', 'Sau cuộc họp ngày 10/12/2026, nhóm hoàn thiện màn hình thanh toán QR vào ngày 20/12/2026.')).toBe(false);
+    expect(portalDraftMovesDate(FACTS, 'Cập nhật dự án', 'Sau cuộc họp ngày 10/12/2026, nhóm hoàn thiện màn hình thanh toán QR vào ngày 5/1/2027.')).toBe(true);
 
     expect(portalDraftClaimsUngrounded(FACTS, 'Cập nhật dự án', 'Nhóm gửi tài liệu vào thứ Sáu.')).toBe(true);
     expect(portalDraftClaimsUngrounded(FACTS, 'Cập nhật dự án', 'Nhóm hoàn tất trong hai ngày.')).toBe(true);
