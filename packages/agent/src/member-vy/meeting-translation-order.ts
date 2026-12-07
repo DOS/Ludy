@@ -40,8 +40,8 @@ const CLOSER = /^[\p{Pe}\p{Pf}"'*_\s]$/u;
 function ending(text: string): '?' | '!' | '.' {
   const plain = text.normalize('NFKC');
   let at = plain.length - 1;
-  while (at >= 0 && CLOSER.test(plain[at] as string)) at -= 1;
-  const last = at >= 0 ? plain[at] : '';
+  while (at >= 0 && CLOSER.test(plain.charAt(at))) at -= 1;
+  const last = plain.charAt(at);
   return last === '?' ? '?' : last === '!' ? '!' : '.';
 }
 
