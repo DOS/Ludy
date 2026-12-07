@@ -3,8 +3,9 @@
 // reads as the opposite of what was said. This is a heuristic, run by code and never by the model, in the same family as the digit and amount checks: it counts the explicit
 // negation words of the two languages the product serves (Vietnamese and English) in the source and in the translation, and says "flipped" only when the parity of the counts
 // differs (one negation against none, two against one) and the side that reads as not negated has no word that negates by itself (declined, unable, từ chối, thiếu), because
-// "không đồng ý" is fairly translated as "disagreed". Whenever it cannot tell it says "not flipped": a text it does not understand shows as it did before this check. The
-// parts of speech that are not a negation of the meaning are blanked first ("không chỉ ... mà còn", "not only", "whether or not", a question tag, "no later than", "không gian").
+// "không đồng ý" is fairly translated as "disagreed". Whenever it cannot tell it says "not flipped": a text it does not understand shows as it did before this check. It does
+// not speak on a sentence with a coordinated negation ("neither ... nor", "không A, không B"), on a bound or a price ("no later than", "không quá", "no fee") or on a question tag.
+// The figures of speech that are not a negation of the meaning are blanked first ("không chỉ ... mà còn", "not only", "whether or not", "không gian").
 // A longer text is compared sentence by sentence when both sides hold the same number of sentences, so one paraphrase does not hide behind a flip somewhere else.
 
 const NO_LETTER_BEFORE = '(?<![\\p{L}\\p{N}_])';
@@ -13,54 +14,65 @@ const wordsRe = (alternatives: string, flags = 'giu'): RegExp => new RegExp(`${N
 
 // Phrases that carry a negation word without negating the meaning. Each is blanked (replaced by a space) before the words are counted.
 const NOT_A_NEGATION: readonly RegExp[] = [
-  // Vietnamese: "not only ... but also", "whether or not", space, air, air force, aviation, for example, ceaselessly, and "không" as the number zero.
+  // Vietnamese: "not only ... but also", "whether or not", space, air, air force, aviation, for example, ceaselessly, "no problem", and "không" as the number zero.
   wordsRe('không\\s+(?:chỉ|những|riêng|phải\\s+chỉ)'),
   wordsRe('(?:hay|hoặc)\\s+không'),
-  wordsRe('không\\s+(?:gian|khí|trung|quân|ngừng|ngớt)'),
+  wordsRe('không\\s+(?:gian|khí|trung|quân|ngừng|ngớt|sao)'),
   wordsRe('hàng\\s+không'),
   wordsRe('chẳng\\s+hạn'),
   wordsRe('không\\s+(?:trăm|nghìn|ngàn|chục|phẩy|giờ|độ|tuổi)'),
   wordsRe('số\\s+không'),
-  wordsRe('không\\s+sao'),
-  // English: the same figures of speech, and "no" as an abbreviation of "number", "no later than" and the like, and "no-show".
+  // English: the same figures of speech, "yes or no", "with or without", and "no" as an abbreviation of "number".
   wordsRe('not\\s+(?:only|just|merely|simply|to\\s+mention)'),
-  wordsRe('(?:whether\\s+)?or\\s+not'),
-  wordsRe('no\\s+(?:later|more|less|fewer|earlier|sooner|greater|higher|lower)\\s+than'),
-  wordsRe('no[-\\s](?:show|shows|cost|charge|fee)'),
+  wordsRe('(?:whether\\s+)?or\\s+not?'),
+  wordsRe('with\\s+or\\s+without'),
   new RegExp(`${NO_LETTER_BEFORE}no\\.?\\s*\\d`, 'giu'),
 ];
+
+// A bound or a price, said in the two languages with a negation word that the other language says without one ("no later than Friday" as "trước thứ Sáu", "không mất phí" as
+// "free"): the check does not speak on a sentence that holds one.
+const SOFT: RegExp = wordsRe(
+  [
+    'no\\s+(?:later|more|less|fewer|earlier|sooner|greater|higher|lower)\\s+than|not\\s+(?:later|more|less)\\s+than|no[-\\s](?:show|shows|cost|charge|fee)',
+    'không\\s+(?:quá|dưới|trên|ít\\s+hơn|nhiều\\s+hơn|muộn|chậm|sớm|tốn|mất|tính|thu)',
+  ].join('|'),
+  'iu',
+);
 
 const VI_NEGATION = wordsRe('không|chưa|chẳng|đừng|chớ|đâu\\s+có');
 // "nor" is not counted: "neither A nor B" and "not A, nor B" are one negation each. "no" is skipped in a text that is Vietnamese, where it is a plain word ("ăn no").
 const EN_NEGATION = wordsRe('not|no|never|cannot|without|nothing|nobody|nowhere|none|neither|[a-z]+n\'t');
 const EN_NEGATION_NO_NO = wordsRe('not|never|cannot|without|nothing|nobody|nowhere|none|neither|[a-z]+n\'t');
 
-// A word that negates by itself: the side without an explicit negation word may be a fair translation when it holds one of these ("không đồng ý" as "disagreed", "unable" as
-// "không thể"). Broad on purpose: a miss here only means the check does not speak.
+// A word that negates by itself: the side without an explicit negation word may be a fair translation when it holds one of these ("không đồng ý" as "disagreed", "chưa duyệt"
+// as "awaiting approval", "không bắt buộc" as "optional"). A word that turns up in any sentence for another reason ("still", "later", "yet", "hold") is left out on purpose, so
+// it cannot hide a flip.
 const EN_IMPLICIT = wordsRe(
   [
     'unable|unwilling|unlikely|impossible|unavailable|incomplete|unpaid|unsigned|unapproved|unconfirmed|unchanged|unresolved|unclear|uncertain|unsettled|unacceptable',
-    'unfulfilled|unanswered|unfinished|undone|unsure|unagreed|undecided|uncommitted|invalid|inactive|incorrect|inaccurate|insufficient|inability',
+    'unfulfilled|unanswered|unfinished|undone|unsure|undecided|uncommitted|unneeded|unnecessary|invalid|inactive|incorrect|inaccurate|insufficient|inability',
     'non-?[a-z]+|disagree[a-z]*|disapprov[a-z]*|dislik[a-z]*|disallow[a-z]*|disabl[a-z]*|discontinu[a-z]*|disqualif[a-z]*|dismiss[a-z]*|disput[a-z]*|disclaim[a-z]*',
     'fail[a-z]*|declin[a-z]*|refus[a-z]*|reject[a-z]*|den(?:y|ies|ied|ial)|lack[a-z]*|absen[a-z]*|miss(?:ing|ed|es)?|cancel[a-z]*|hardly|barely|rarely|seldom|zero|nil',
-    'lost|lose|loses|losing|stopp?[a-z]*|halt[a-z]*|drop[a-z]*|delay[a-z]*|postpon[a-z]*|withdr[a-z]*|exclud[a-z]*|unless|except[a-z]*|against|oppos[a-z]*|doubt[a-z]*',
-    'avoid[a-z]*|prevent[a-z]*|prohibit[a-z]*|forbid[a-z]*|forbad[a-z]*|ban|bans|banned|block[a-z]*|waiv[a-z]*|exempt[a-z]*|expir[a-z]*|overdue|late|short|empty|free',
-    'object[a-z]*|turn(?:ed|s)?\\s+down|pending|outstanding|yet|still|remain[a-z]*|skip[a-z]*|ignor[a-z]*|hold|held|paus[a-z]*|wait[a-z]*|defer[a-z]*|later',
+    'lost|lose|loses|losing|stopp?[a-z]*|halt[a-z]*|postpon[a-z]*|withdr[a-z]*|exclud[a-z]*|unless|oppos[a-z]*|doubt[a-z]*|object[a-z]*|turn(?:ed|s)?\\s+down',
+    'avoid[a-z]*|prevent[a-z]*|prohibit[a-z]*|forbid[a-z]*|forbad[a-z]*|waiv[a-z]*|exempt[a-z]*|expir[a-z]*|overdue|empty|free|optional|same|draft|to[-\\s]?do|stable|constant',
+    'pending|outstanding|awaiting|waiting|remain[a-z]*|skip[a-z]*|ignor[a-z]*|paus[a-z]*|defer[a-z]*|out\\s+of|paid\\s+in\\s+full|at\\s+most|rather\\s+than|instead|other\\s+than|welcome',
   ].join('|'),
   'iu',
 );
 const VI_IMPLICIT = wordsRe(
   [
     'từ\\s+chối|chối|bác\\s+bỏ|bác|hủy|huỷ|hoãn|dừng|ngừng|thiếu|vắng|hết|thất\\s+bại|trượt|bỏ|tránh|cấm|ngăn|phản\\s+đối|phủ\\s+nhận|nghi\\s+ngờ',
-    'bất\\s*\\p{L}+|vô\\s+\\p{L}+|phi\\s+\\p{L}+|mất|trừ|ngoại\\s+trừ|miễn|thay\\s+vì|khó|chậm|trễ|quá\\s+hạn|rỗng|trống|thôi|khỏi|loại\\s+trừ|từ\\s+bỏ',
-    'tạm|đợi|chờ|vẫn|để\\s+sau',
+    'bất\\s+(?:khả|hợp|đồng|lợi|thành)|vô\\s+(?:hiệu|giá\\s+trị|nghĩa)|phi\\s+\\p{L}+|ngoại\\s+trừ|miễn|thay\\s+vì|quá\\s+hạn|rỗng|trống|loại\\s+trừ|từ\\s+bỏ|đợi|chờ|để\\s+sau|như\\s+cũ|giữ\\s+nguyên',
   ].join('|'),
   'iu',
 );
 
-// A tag that asks ("Anh đã gửi chưa?", "Có đúng không?"): the last "không" or "chưa" before the question mark is the question, not a negation.
-const QUESTION_LEAD = wordsRe('có|đã|được|phải|là|đúng|ổn|xong|rồi', 'iu');
-const QUESTION_TAIL = /(không|chưa)\s*\?+\s*$/iu;
+// A tag that asks ("Anh đã gửi chưa?", "Khách đồng ý không?", "hỏi có giảm giá không"): the last "không" or "chưa" of the sentence is the question, not a negation.
+const QUESTION_LEAD = wordsRe('có|đã|được|phải|đúng|ổn|xong|cần|muốn', 'iu');
+const WHY = wordsRe('sao|tại\\s+sao|vì\\s+sao', 'iu');
+const QUESTION_TAIL = /(?<![\p{L}\p{N}_])(không|chưa)(?:\s+(?:anh|chị|em|ạ|nhé|nhỉ|vậy|à|hả|ông|bà|bạn))?\s*\?*$/iu;
+// Two or more negation words in one sentence that are joined, not stacked: "không A, không B", "không A cũng không B", "neither A nor B".
+const JOINED = /[,;]|(?<![\p{L}\p{N}_])(?:nor|or|and|but|cũng|và|hay|hoặc|nhưng)(?![\p{L}\p{N}_])/iu;
 
 const normalize = (text: string): string => text.normalize('NFC').replace(/[‘’ʼ]/g, "'").toLowerCase();
 
@@ -79,26 +91,45 @@ function mostlyVietnamese(text: string): boolean {
   return marked / words.length >= 0.25;
 }
 
-function countExplicit(sentence: string): number {
-  let text = blank(sentence).trim();
-  const vi = mostlyVietnamese(text);
-  let dropTag = false;
-  if (QUESTION_TAIL.test(text) && QUESTION_LEAD.test(text.replace(QUESTION_TAIL, ''))) dropTag = true;
-  if (dropTag) text = text.replace(QUESTION_TAIL, '?');
+// The sentence without the tag of a question, when it ends with one.
+function withoutQuestionTag(text: string): string {
+  const tail = QUESTION_TAIL.exec(text);
+  if (tail === null) return text;
+  const before = text.slice(0, tail.index);
+  if (!/\p{L}/u.test(before)) return text;
+  const asks = text.trimEnd().endsWith('?');
+  if ((asks && !WHY.test(before)) || QUESTION_LEAD.test(before)) return `${before.trimEnd()}?`;
+  return text;
+}
+
+interface Side {
+  count: number;
+  joined: boolean;
+}
+
+function readSide(sentence: string): Side {
+  const trimmed = blank(sentence).trim();
+  const vi = mostlyVietnamese(trimmed);
+  const text = withoutQuestionTag(trimmed);
   const viCount = (text.match(VI_NEGATION) ?? []).length;
   const enCount = (text.match(vi ? EN_NEGATION_NO_NO : EN_NEGATION) ?? []).length;
-  return viCount + enCount;
+  const count = viCount + enCount;
+  return { count, joined: count >= 2 && JOINED.test(text) };
 }
 
 const negatesByItself = (sentence: string): boolean => EN_IMPLICIT.test(sentence) || VI_IMPLICIT.test(sentence);
 
-// One pair of sentences: true only when the parities differ and the side that reads as not negated holds no word that negates by itself.
+// One pair of sentences: true only when the parities differ, neither side is a bound, a price or a joined list of negations, and the side that reads as not negated holds no word
+// that negates by itself.
 function pairFlipped(source: string, target: string): boolean {
-  const from = countExplicit(normalize(source));
-  const into = countExplicit(normalize(target));
-  if (from % 2 === into % 2) return false;
-  const plain = from % 2 === 0 ? normalize(source) : normalize(target);
-  return !negatesByItself(plain);
+  const written = normalize(source);
+  const translated = normalize(target);
+  const from = readSide(written);
+  const into = readSide(translated);
+  if (from.count % 2 === into.count % 2) return false;
+  if (from.joined || into.joined) return false;
+  if (SOFT.test(written) || SOFT.test(translated)) return false;
+  return !negatesByItself(from.count % 2 === 0 ? written : translated);
 }
 
 const sentencesOf = (text: string): string[] =>

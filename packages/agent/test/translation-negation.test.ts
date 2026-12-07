@@ -92,6 +92,47 @@ describe('keeps a fair translation', () => {
   });
 });
 
+describe('review fixtures (#7154): coordinated negation, bounds, questions and implicit negators', () => {
+  it('does not speak on a coordinated negation, which the two languages count differently', () => {
+    expect(kept('Khách không đến cũng không báo trước', 'The customer neither came nor gave notice')).toBe(true);
+    expect(kept('Không có hợp đồng, không có báo giá', 'There is no contract or quote')).toBe(true);
+    expect(kept('Họ không trả lời email cũng không nghe máy', 'They did not answer emails or calls')).toBe(true);
+    expect(kept('The customer has neither signed nor paid', 'Khách chưa ký cũng chưa thanh toán')).toBe(true);
+  });
+
+  it('does not speak on a bound or a price', () => {
+    expect(kept('Không mất phí', 'No fee')).toBe(true);
+    expect(kept('Không tính phí', 'It is free of charge')).toBe(true);
+    expect(kept('Không quá 5 ngày', 'No more than 5 days')).toBe(true);
+    expect(kept('Không quá 5 ngày', 'At most 5 days')).toBe(true);
+  });
+
+  it('reads a question tag with or without a question mark', () => {
+    expect(kept('Khách đồng ý không?', 'Does the customer agree?')).toBe(true);
+    expect(kept('Chúng ta cần họp không?', 'Do we need a meeting?')).toBe(true);
+    expect(kept('Báo giá đã duyệt chưa anh?', 'Has the quote been approved?')).toBe(true);
+    expect(kept('Khách hỏi có giảm giá không', 'The customer asked if there is a discount')).toBe(true);
+    expect(kept('Không biết khách có đồng ý không', 'We do not know if the customer agrees')).toBe(true);
+    expect(kept('Có hoặc không', 'Yes or no')).toBe(true);
+    expect(kept('Có hay không có hợp đồng', 'With or without a contract')).toBe(true);
+  });
+
+  it('keeps a fair translation that says a negation with a word that negates by itself', () => {
+    expect(kept('Không còn hàng', 'Out of stock')).toBe(true);
+    expect(kept('Chưa duyệt', 'Awaiting approval')).toBe(true);
+    expect(kept('Chưa bắt đầu', 'To do')).toBe(true);
+    expect(kept('Không bắt buộc', 'Optional')).toBe(true);
+    expect(kept('Không cần thiết', 'Unnecessary')).toBe(true);
+    expect(kept('Không có gì', 'You are welcome')).toBe(true);
+  });
+
+  it('is not hidden by a stray word of time or waiting on the side that lost the negation', () => {
+    expect(refusedForNegation('Khách chưa đồng ý giá, sẽ họp lại sau', 'The customer agreed to the price; we will meet again later')).toBe(true);
+    expect(refusedForNegation('Đừng gửi báo giá', 'Send the quote later')).toBe(true);
+    expect(refusedForNegation('Chúng tôi chưa gửi báo giá', 'We have sent the quote and it is still open')).toBe(true);
+  });
+});
+
 describe('a long text of negation words', () => {
   it('is read in linear time', () => {
     const source = 'chưa không đâu có '.repeat(20_000);
