@@ -57,6 +57,34 @@ const tasksTitled = (slug: string, title: string) =>
 const finishedDispatches = (meetingId: string): number =>
   sql<{ n: number }>(`SELECT count(*)::int AS n FROM ludy_jobs.job WHERE name = :'queue' AND state = 'completed' AND data ->> 'meetingId' = :'meeting'`, { queue: DISPATCH_QUEUE, meeting: meetingId })[0]?.n ?? 0;
 
+// What the pipeline left, for a poll that timed out: the event of the publish (and whether it still waits in the outbox), the dispatch jobs, the rules the worker's database check finds for the meeting, and the runs. No
+// minutes text is read. A step that cannot be read says so instead of hiding the rest.
+function pipelineState(slug: string, meetingId: string): string {
+  const read = (label: string, query: string): string => {
+    try {
+      return `${label}: ${sql<Record<string, unknown>>(query, { slug, meeting: meetingId, queue: DISPATCH_QUEUE }).map((r) => JSON.stringify(r)).join(' | ') || '(none)'}`;
+    } catch (error: unknown) {
+      return `${label}: unreadable (${error instanceof Error ? error.message.split('\n')[0] : String(error)})`;
+    }
+  };
+  return [
+    read('outbox', `SELECT to_jsonb(e) - 'payload' AS event, (p.event_id IS NOT NULL) AS still_pending FROM ludy_kernel.outbox_event e JOIN ludy_kernel.tenant t ON t.org_id = e.org_id LEFT JOIN ludy_kernel.outbox_pending p ON p.org_id = e.org_id AND p.event_id = e.id WHERE t.slug = :'slug' AND e.type = 'meetings.minutes.published'`),
+    read('jobs', `SELECT j.state, j.retry_count, left(j.output::text, 300) AS output FROM ludy_jobs.job j WHERE j.name = :'queue' AND j.data ->> 'meetingId' = :'meeting'`),
+    read('rules found', `SELECT f.project_id, f.rule_id FROM ludy_projects.automation_meeting_rules((SELECT org_id FROM ludy_kernel.tenant WHERE slug = :'slug'), 'meeting.minutes_published', :'meeting'::uuid) f`),
+    read('rules', `SELECT r.name, r.enabled, r.trigger_event, r.created_by FROM ludy_projects.project_automation_rule r JOIN ludy_kernel.tenant t ON t.org_id = r.org_id WHERE t.slug = :'slug'`),
+    read('runs', `SELECT r.status, r.error_code, r.trigger_event FROM ludy_projects.project_automation_run r JOIN ludy_kernel.tenant t ON t.org_id = r.org_id WHERE t.slug = :'slug'`),
+  ].join('\n');
+}
+
+// expect.poll that, when it times out, says what the pipeline left (pipelineState) next to the assertion.
+async function pollWithState(slug: string, meetingId: string, message: string, read: () => number, expected: number): Promise<void> {
+  try {
+    await expect.poll(read, { message, timeout: 90_000 }).toBe(expected);
+  } catch (error: unknown) {
+    throw new Error(`${error instanceof Error ? error.message : String(error)}\n${pipelineState(slug, meetingId)}`);
+  }
+}
+
 test('a rule that starts from published minutes creates one task per meeting, and none for a member who cannot read it', async ({ browser, page }) => {
   test.setTimeout(300_000);
   const ownerEmail = newEmail('mp-auto-owner');
@@ -117,7 +145,7 @@ test('a rule that starts from published minutes creates one task per meeting, an
   });
 
   await test.step('the worker makes the owner\'s task in the project, and nothing for the member who cannot read the meeting', async () => {
-    await expect.poll(() => tasksTitled(slug, ownerTask).length, { message: 'the task of the owner\'s rule', timeout: 90_000 }).toBe(1);
+    await pollWithState(slug, meetingId, 'the task of the owner\'s rule', () => tasksTitled(slug, ownerTask).length, 1);
     // The same job found the rules of the meeting: the owner's made its task, so the other rule has been looked at and refused, with no task and no run.
     expect(await finishedDispatches(meetingId)).toBeGreaterThanOrEqual(1);
     expect(tasksTitled(slug, limitedTask)).toHaveLength(0);
@@ -147,7 +175,7 @@ test('a rule that starts from published minutes creates one task per meeting, an
     await page.getByRole('button', { name: 'Chia sẻ cho người dự họp' }).click();
     await expect(page.getByText('Đã chia sẻ cho người dự họp')).toBeVisible();
     // Waited for by what the worker leaves: the dispatch job of the second publish finishes. Only then is "no second task" asserted.
-    await expect.poll(() => finishedDispatches(meetingId), { message: 'the dispatch job of the second publish', timeout: 90_000 }).toBe(before + 1);
+    await pollWithState(slug, meetingId, 'the dispatch job of the second publish', () => finishedDispatches(meetingId), before + 1);
     expect(tasksTitled(slug, ownerTask)).toHaveLength(1);
     expect(tasksTitled(slug, limitedTask)).toHaveLength(0);
   });
