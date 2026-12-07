@@ -58,7 +58,7 @@ import {
   type ProjectsGithubOutboundJob,
   type ProjectsGithubSweepJob,
 } from './projects-github-worker.ts';
-import type { GithubClient } from '@ludy/github';
+import type { BitbucketClient, GithubClient, GitlabClient } from '@ludy/github';
 import { processInboundEmail, type InboundJob } from './inbound.ts';
 import { mailEventJob, processMailEvent, type MailEventJob, type MailEventRow } from './mail-events.ts';
 import { EMAIL_CAMPAIGN_SWEEP_MS, sweepEmailCampaigns } from './email-campaigns.ts';
@@ -996,8 +996,10 @@ export interface WorkerDeps {
     meetingPlatforms?: Readonly<Partial<Record<string, MeetingPlatformAdapter>>>;
     // The shipping carrier adapters for CRM sales orders (#6823, GHN first): host-allowlisted to online-gateway.ghn.vn.
     shippingCarriers?: Readonly<Partial<Record<'ghn', ShippingCarrierAdapter>>>;
-    // GitHub REST client for Projects GitHub Integration hydration (#5158, ADR-0060).
+    // GitHub, GitLab, and Bitbucket REST clients for Projects Git Integration hydration and outbound sync (#5158, #7031, ADR-0060).
     github?: GithubClient;
+    gitlab?: GitlabClient;
+    bitbucket?: BitbucketClient;
   };
   // PUBLIC_URL, where Social short links (#706) point.
   publicUrl?: string;
@@ -2545,12 +2547,21 @@ export async function startWorker(deps: WorkerDeps): Promise<() => Promise<void>
       expireInSeconds: PROJECTS_GITHUB_OUTBOUND_SWEEP_EXPIRE_SECONDS,
     });
     const hydrateGithub = deps.channels?.github;
+    const hydrateGitlab = deps.channels?.gitlab;
+    const hydrateBitbucket = deps.channels?.bitbucket;
     const hydrateBroker = deps.channels?.broker;
     if (hydrateGithub && hydrateBroker && hydrateBroker.id !== 'none') {
       await boss.work<ProjectsGithubHydrateJob>(QUEUES.projectsGithubHydrate, { batchSize: 1 }, async ([job]) => {
         if (!job) return;
         const outcome = await runGithubHydrateJob(
-          { runtime: deps.runtime, workerDb: deps.workerDb, broker: hydrateBroker, github: hydrateGithub },
+          {
+            runtime: deps.runtime,
+            workerDb: deps.workerDb,
+            broker: hydrateBroker,
+            github: hydrateGithub,
+            gitlab: hydrateGitlab,
+            bitbucket: hydrateBitbucket,
+          },
           job.data,
         );
         console.log(`[projects-github-hydrate] ${job.data.mode} ${job.data.projectId.slice(0, 8)}: ${outcome}`);
@@ -2558,7 +2569,14 @@ export async function startWorker(deps: WorkerDeps): Promise<() => Promise<void>
       await boss.work<ProjectsGithubOutboundJob>(QUEUES.projectsGithubOutbound, { batchSize: 1, includeMetadata: true }, async ([job]) => {
         if (!job) return;
         const outcome = await runGithubOutboundJob(
-          { runtime: deps.runtime, workerDb: deps.workerDb, broker: hydrateBroker, github: hydrateGithub },
+          {
+            runtime: deps.runtime,
+            workerDb: deps.workerDb,
+            broker: hydrateBroker,
+            github: hydrateGithub,
+            gitlab: hydrateGitlab,
+            bitbucket: hydrateBitbucket,
+          },
           job.data,
           { retryCount: job.retryCount, retryLimit: PROJECTS_GITHUB_OUTBOUND_RETRY_LIMIT },
         );

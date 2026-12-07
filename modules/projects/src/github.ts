@@ -6,6 +6,8 @@ import {
   GITHUB_REPOS_PER_PROJECT_MAX,
   auditValue,
   formatProjectTaskKey,
+  gitProviderFromConnectionProvider,
+  isGithubProviderId,
   isValidGithubDetailsUrl,
   tableWrite,
   zGithubApplyInboundEventInput,
@@ -29,6 +31,7 @@ import {
   zGithubTaskLinkAddInput,
   zGithubTaskLinkRemoveInput,
   zGithubTaskLinksQueryInput,
+  type GitProvider,
   type GithubApplyInboundEventInput,
   type GithubApplyInboundEventResult,
   type GithubBindingGetResult,
@@ -44,6 +47,7 @@ import {
   type GithubOutboundContextResult,
   type GithubProjectBindingView,
   type GithubProjectRepoView,
+  type GithubProviderId,
   type GithubRecordCreatedIssueResult,
   type GithubRecordOutboundResult,
   type GithubReviewState,
@@ -83,16 +87,21 @@ function pgErrorOf(error: unknown): { code?: string; constraint?: string } | nul
 
 function toRepoView(row: {
   id: string;
-  github_repo_id: string;
+  provider: GitProvider;
+  github_repo_id: string | null;
+  external_repo_id: string | null;
   repo_full_name: string;
   default_branch: string;
   webhook_configured: boolean;
   last_event_at: Date | string | null;
   created_at: Date | string;
 }): GithubProjectRepoView {
+  const externalRepoId = row.external_repo_id ?? row.github_repo_id ?? '';
   return {
     id: row.id,
-    githubRepoId: row.github_repo_id,
+    provider: row.provider,
+    githubRepoId: row.github_repo_id ?? externalRepoId,
+    externalRepoId,
     repoFullName: row.repo_full_name,
     defaultBranch: row.default_branch,
     webhookConfigured: row.webhook_configured,
@@ -105,6 +114,7 @@ function toLinkView(row: {
   id: string;
   project_id: string;
   task_id: string;
+  provider: GitProvider;
   repo_full_name: string;
   kind: 'issue' | 'pull_request';
   external_number: number;
@@ -122,6 +132,8 @@ function toLinkView(row: {
   ci_state: GithubCiState | null;
   ci_details_url: string | null;
   last_check_at: Date | string | null;
+  latest_commit_sha: string | null;
+  latest_commit_message: string | null;
   last_synced_at: Date | string;
   created_at: Date | string;
 }): GithubTaskLinkView {
@@ -129,6 +141,7 @@ function toLinkView(row: {
     id: row.id,
     projectId: row.project_id,
     taskId: row.task_id,
+    provider: row.provider,
     repoFullName: row.repo_full_name,
     kind: row.kind,
     externalNumber: row.external_number,
@@ -147,6 +160,8 @@ function toLinkView(row: {
     ciState: row.ci_state ?? null,
     ciDetailsUrl: row.ci_details_url ?? null,
     lastCheckAt: row.last_check_at ? new Date(row.last_check_at).toISOString() : null,
+    latestCommitSha: row.latest_commit_sha ?? null,
+    latestCommitMessage: row.latest_commit_message ?? null,
     lastSyncedAt: new Date(row.last_synced_at).toISOString(),
     createdAt: new Date(row.created_at).toISOString(),
   };
@@ -167,6 +182,7 @@ async function loadBindingView(
       'b.id',
       'b.project_id',
       'b.channel_connection_id',
+      'b.provider as git_provider',
       'c.provider',
       'c.display_name',
       'c.status as connection_status',
@@ -196,7 +212,7 @@ async function loadBindingView(
 
   const repoRows = await trx
     .selectFrom('ludy_projects.github_project_repo')
-    .select(['id', 'github_repo_id', 'repo_full_name', 'default_branch', 'webhook_configured', 'last_event_at', 'created_at'])
+    .select(['id', 'provider', 'github_repo_id', 'external_repo_id', 'repo_full_name', 'default_branch', 'webhook_configured', 'last_event_at', 'created_at'])
     .where('org_id', '=', orgId)
     .where('binding_id', '=', row.id)
     .orderBy('created_at', 'asc')
@@ -205,7 +221,7 @@ async function loadBindingView(
 
   let hookStanding: GithubHookStanding = 'none';
   let hookLastSeenAt: string | null = null;
-  if (row.provider === 'github_pat') {
+  if (row.provider === 'github_pat' || row.provider === 'gitlab_pat' || row.provider === 'bitbucket_token') {
     const { rows: hookRows } = await sql<{
       standing: GithubHookStanding;
       last_seen_at: Date | string | null;
@@ -223,7 +239,8 @@ async function loadBindingView(
     id: row.id,
     projectId: row.project_id,
     channelConnectionId: row.channel_connection_id,
-    provider: row.provider === 'github_app' ? 'github_app' : 'github_pat',
+    provider: isGithubProviderId(row.provider) ? row.provider : 'github_pat',
+    gitProvider: row.git_provider,
     connectionDisplayName: row.display_name,
     connectionStatus: row.connection_status,
     externalAccountId: revealExternalAccountId ? row.external_account_id : null,
@@ -336,6 +353,7 @@ export const projectGithubBindingSave = defineCommand({
       'org_id',
       'project_id',
       'channel_connection_id',
+      'provider',
       'github_enabled',
       'task_key_prefix',
       'next_task_number',
@@ -367,9 +385,10 @@ export const projectGithubBindingSave = defineCommand({
       .where('org_id', '=', ctx.orgId)
       .where('id', '=', input.channelConnectionId)
       .executeTakeFirst();
-    if (!conn || conn.status !== 'active' || (conn.provider !== 'github_app' && conn.provider !== 'github_pat')) {
-      throw new DomainError('GITHUB_CONNECTION_NOT_FOUND', 404, 'Không tìm thấy kết nối GitHub đang hoạt động');
+    if (!conn || conn.status !== 'active' || !isGithubProviderId(conn.provider)) {
+      throw new DomainError('GITHUB_CONNECTION_NOT_FOUND', 404, 'Không tìm thấy kết nối Git đang hoạt động');
     }
+    const gitProvider = gitProviderFromConnectionProvider(conn.provider);
 
     const colCheck = async (columnId: string | null | undefined, expected: BoardTaskStatus) => {
       if (columnId === undefined || columnId === null) return;
@@ -408,6 +427,7 @@ export const projectGithubBindingSave = defineCommand({
             org_id: ctx.orgId,
             project_id: project.id,
             channel_connection_id: conn.id,
+            provider: gitProvider,
             github_enabled: input.githubEnabled,
             task_key_prefix: nextPrefix,
             next_task_number: nextTaskNumber,
@@ -431,6 +451,7 @@ export const projectGithubBindingSave = defineCommand({
           .updateTable('ludy_projects.github_project_binding')
           .set({
             channel_connection_id: conn.id,
+            provider: gitProvider,
             github_enabled: input.githubEnabled,
             task_key_prefix: nextPrefix,
             auto_sync_inbound: input.autoSyncInbound ?? existing.auto_sync_inbound,
@@ -519,7 +540,9 @@ export const projectGithubRepoBind = defineCommand({
       'org_id',
       'project_id',
       'binding_id',
+      'provider',
       'github_repo_id',
+      'external_repo_id',
       'repo_full_name',
       'default_branch',
       'webhook_configured',
@@ -535,13 +558,22 @@ export const projectGithubRepoBind = defineCommand({
 
     const bindingRow = await ctx.trx
       .selectFrom('ludy_projects.github_project_binding')
-      .select(['id'])
+      .select(['id', 'provider'])
       .where('org_id', '=', ctx.orgId)
       .where('project_id', '=', project.id)
       .forUpdate()
       .executeTakeFirst();
     if (!bindingRow) {
-      throw new DomainError('GITHUB_BINDING_NOT_FOUND', 404, 'Hãy kết nối GitHub trước khi gắn kho mã nguồn');
+      throw new DomainError('GITHUB_BINDING_NOT_FOUND', 404, 'Hãy kết nối Git trước khi gắn kho mã nguồn');
+    }
+
+    const resolvedExternalId = (input.externalRepoId ?? input.githubRepoId ?? '').trim();
+    if (!resolvedExternalId) {
+      throw new DomainError('GITHUB_REPO_ID_REQUIRED', 400, 'Thiếu mã kho mã nguồn');
+    }
+    const isGithub = bindingRow.provider === 'github';
+    if (isGithub && !/^[1-9][0-9]{0,19}$/.test(resolvedExternalId)) {
+      throw new DomainError('GITHUB_REPO_ID_INVALID', 400, 'Mã kho GitHub phải là số nguyên dương');
     }
 
     const existing = await ctx.trx
@@ -549,7 +581,8 @@ export const projectGithubRepoBind = defineCommand({
       .select(['id'])
       .where('org_id', '=', ctx.orgId)
       .where('project_id', '=', project.id)
-      .where('github_repo_id', '=', input.githubRepoId)
+      .where('provider', '=', bindingRow.provider)
+      .where('external_repo_id', '=', resolvedExternalId)
       .executeTakeFirst();
 
     if (existing) {
@@ -574,7 +607,7 @@ export const projectGithubRepoBind = defineCommand({
         throw new DomainError(
           'GITHUB_REPO_LIMIT_REACHED',
           409,
-          `Mỗi dự án chỉ gắn tối đa ${GITHUB_REPOS_PER_PROJECT_MAX} kho mã nguồn GitHub`,
+          `Mỗi dự án chỉ gắn tối đa ${GITHUB_REPOS_PER_PROJECT_MAX} kho mã nguồn`,
         );
       }
       await ctx.trx
@@ -583,7 +616,9 @@ export const projectGithubRepoBind = defineCommand({
           org_id: ctx.orgId,
           project_id: project.id,
           binding_id: bindingRow.id,
-          github_repo_id: input.githubRepoId,
+          provider: bindingRow.provider,
+          github_repo_id: isGithub ? resolvedExternalId : null,
+          external_repo_id: resolvedExternalId,
           repo_full_name: input.repoFullName,
           default_branch: input.defaultBranch ?? 'main',
           webhook_configured: input.webhookConfigured ?? false,
@@ -594,8 +629,8 @@ export const projectGithubRepoBind = defineCommand({
     }
 
     const view = await loadBindingView(ctx.trx, ctx.orgId, project.id, true);
-    if (!view) throw new DomainError('GITHUB_BINDING_NOT_FOUND', 404, 'Không tìm thấy cấu hình GitHub');
-    ctx.audit({ projectId: project.id, githubRepoId: input.githubRepoId });
+    if (!view) throw new DomainError('GITHUB_BINDING_NOT_FOUND', 404, 'Không tìm thấy cấu hình Git');
+    ctx.audit({ projectId: project.id, provider: bindingRow.provider, externalRepoId: resolvedExternalId });
     await ctx.emit('projects.github.repo_bound', { projectId: project.id });
     return { binding: view };
   },
@@ -743,7 +778,8 @@ async function resolveTaskLinkTarget(
   lockTask: boolean,
 ): Promise<{
   projectId: string;
-  provider: 'github_app' | 'github_pat';
+  provider: GithubProviderId;
+  gitProvider: GitProvider;
   externalAccountId: string;
   repoFullName: string;
 }> {
@@ -765,12 +801,12 @@ async function resolveTaskLinkTarget(
     .innerJoin('ludy_kernel.channel_connection as c', (join) =>
       join.onRef('c.org_id', '=', 'b.org_id').onRef('c.id', '=', 'b.channel_connection_id'),
     )
-    .select(['b.id', 'b.github_enabled', 'c.provider', 'c.external_account_id'])
+    .select(['b.id', 'b.github_enabled', 'b.provider as git_provider', 'c.provider', 'c.external_account_id'])
     .where('b.org_id', '=', orgId)
     .where('b.project_id', '=', project.id)
     .executeTakeFirst();
   if (!binding || !binding.github_enabled) {
-    throw new DomainError('GITHUB_DISABLED', 409, 'Dự án này chưa bật tích hợp GitHub');
+    throw new DomainError('GITHUB_DISABLED', 409, 'Dự án này chưa bật tích hợp Git');
   }
 
   const boundRepo = await trx
@@ -781,12 +817,13 @@ async function resolveTaskLinkTarget(
     .where(sql<boolean>`pg_catalog.lower(repo_full_name) = pg_catalog.lower(${repoFullName})`)
     .executeTakeFirst();
   if (!boundRepo) {
-    throw new DomainError('GITHUB_REPO_NOT_BOUND', 403, 'Kho mã nguồn GitHub này chưa được gắn với dự án');
+    throw new DomainError('GITHUB_REPO_NOT_BOUND', 403, 'Kho mã nguồn này chưa được gắn với dự án');
   }
 
   return {
     projectId: project.id,
-    provider: binding.provider === 'github_app' ? 'github_app' : 'github_pat',
+    provider: isGithubProviderId(binding.provider) ? binding.provider : 'github_pat',
+    gitProvider: binding.git_provider,
     externalAccountId: binding.external_account_id,
     repoFullName: boundRepo.repo_full_name,
   };
@@ -801,6 +838,7 @@ export const projectGithubLinkPrepare = defineQuery({
     const target = await resolveTaskLinkTarget(ctx.trx, ctx.orgId, input.projectId, input.taskId, input.repoFullName, false);
     return {
       provider: target.provider,
+      gitProvider: target.gitProvider,
       externalAccountId: target.externalAccountId,
       repoFullName: target.repoFullName,
     };
@@ -818,6 +856,7 @@ export const projectGithubTaskLinkAdd = defineCommand({
       'org_id',
       'project_id',
       'task_id',
+      'provider',
       'repo_full_name',
       'kind',
       'external_number',
@@ -840,6 +879,10 @@ export const projectGithubTaskLinkAdd = defineCommand({
   handler: async (ctx, input): Promise<{ link: GithubTaskLinkView }> => {
     const userId = userOf(ctx.actor);
     const target = await resolveTaskLinkTarget(ctx.trx, ctx.orgId, input.projectId, input.taskId, input.repoFullName, true);
+    const linkProvider = input.provider ?? target.gitProvider;
+    if (linkProvider !== target.gitProvider) {
+      throw new DomainError('GITHUB_PROVIDER_MISMATCH', 400, 'Liên kết không khớp với nhà cung cấp Git đã kết nối của dự án');
+    }
 
     const existing = await ctx.trx
       .selectFrom('ludy_projects.github_task_link')
@@ -878,6 +921,7 @@ export const projectGithubTaskLinkAdd = defineCommand({
           org_id: ctx.orgId,
           project_id: target.projectId,
           task_id: input.taskId,
+          provider: linkProvider,
           repo_full_name: target.repoFullName,
           kind: input.kind,
           external_number: input.externalNumber,
@@ -896,6 +940,8 @@ export const projectGithubTaskLinkAdd = defineCommand({
           ci_state: null,
           ci_details_url: null,
           last_check_at: null,
+          latest_commit_sha: null,
+          latest_commit_message: null,
           last_synced_at: ctx.now,
           created_by: userId,
           created_at: ctx.now,
@@ -1009,6 +1055,7 @@ async function touchRepoLastEventAt(
   orgId: string,
   projectId: string,
   githubRepoId: string | null | undefined,
+  externalRepoId: string | null | undefined,
   repoFullName: string,
   now: Date,
 ): Promise<void> {
@@ -1017,6 +1064,11 @@ async function touchRepoLastEventAt(
     .set({ last_event_at: now })
     .where('org_id', '=', orgId)
     .where('project_id', '=', projectId);
+
+  if (externalRepoId) {
+    await query.where('external_repo_id', '=', externalRepoId).execute();
+    return;
+  }
 
   if (githubRepoId) {
     await query.where('github_repo_id', '=', githubRepoId).execute();
@@ -1157,7 +1209,7 @@ export const projectGithubApplyInboundEvent = defineCommand({
       }
 
       if (updatedTaskIds.length > 0 && !isManualRefresh) {
-        await touchRepoLastEventAt(ctx.trx, ctx.orgId, project.id, input.githubRepoId, input.repoFullName, ctx.now);
+        await touchRepoLastEventAt(ctx.trx, ctx.orgId, project.id, input.githubRepoId, input.externalRepoId, input.repoFullName, ctx.now);
       }
       ctx.audit({
         projectId: project.id,
@@ -1221,7 +1273,7 @@ export const projectGithubApplyInboundEvent = defineCommand({
       }
 
       if (updatedTaskIds.length > 0 && !isManualRefresh) {
-        await touchRepoLastEventAt(ctx.trx, ctx.orgId, project.id, input.githubRepoId, input.repoFullName, ctx.now);
+        await touchRepoLastEventAt(ctx.trx, ctx.orgId, project.id, input.githubRepoId, input.externalRepoId, input.repoFullName, ctx.now);
       }
       ctx.audit({
         projectId: project.id,
@@ -1285,6 +1337,8 @@ export const projectGithubApplyInboundEvent = defineCommand({
                 external_state: input.externalState,
                 branch_name: input.branchName !== undefined ? input.branchName : placeholder.branch_name,
                 author_login: input.authorLogin !== undefined ? input.authorLogin : placeholder.author_login,
+                ...(input.latestCommitSha !== undefined ? { latest_commit_sha: input.latestCommitSha } : {}),
+                ...(input.latestCommitMessage !== undefined ? { latest_commit_message: input.latestCommitMessage } : {}),
                 closes_task: mergedCloses,
                 hydrating: false,
                 last_remote_event_at: remoteTs ?? placeholder.last_remote_event_at,
@@ -1321,6 +1375,8 @@ export const projectGithubApplyInboundEvent = defineCommand({
             external_state: input.externalState,
             branch_name: input.branchName !== undefined ? input.branchName : link.branch_name,
             author_login: input.authorLogin !== undefined ? input.authorLogin : link.author_login,
+            ...(input.latestCommitSha !== undefined ? { latest_commit_sha: input.latestCommitSha } : {}),
+            ...(input.latestCommitMessage !== undefined ? { latest_commit_message: input.latestCommitMessage } : {}),
             closes_task: mergedCloses,
             hydrating: false,
             last_remote_event_at: remoteTs ?? link.last_remote_event_at,
@@ -1334,6 +1390,7 @@ export const projectGithubApplyInboundEvent = defineCommand({
         taskClosingEligibility.set(link.task_id, mergedCloses);
       }
 
+      const eventProvider = input.provider ?? binding.provider;
       for (const [taskId, spec] of matchedTasks.entries()) {
         if (existingTaskSet.has(taskId) || upgradedTaskIds.has(taskId)) continue;
         await ctx.trx
@@ -1342,6 +1399,7 @@ export const projectGithubApplyInboundEvent = defineCommand({
             org_id: ctx.orgId,
             project_id: project.id,
             task_id: taskId,
+            provider: eventProvider,
             repo_full_name: input.repoFullName,
             kind: linkKind,
             external_number: input.externalNumber,
@@ -1361,6 +1419,8 @@ export const projectGithubApplyInboundEvent = defineCommand({
             ci_state: null,
             ci_details_url: null,
             last_check_at: null,
+            latest_commit_sha: input.latestCommitSha ?? null,
+            latest_commit_message: input.latestCommitMessage ?? null,
             last_synced_at: ctx.now,
             created_by: null,
             created_at: ctx.now,
@@ -1374,10 +1434,10 @@ export const projectGithubApplyInboundEvent = defineCommand({
 
       // Layer 3 zero-write invariant: if an echoed issue webhook matched existing link(s) and updated nothing, skip even repo last_event_at.
       if (!isManualRefresh && (linkedTaskIds.length > 0 || echoSkippedExistingCount === 0)) {
-        await touchRepoLastEventAt(ctx.trx, ctx.orgId, project.id, input.githubRepoId, input.repoFullName, ctx.now);
+        await touchRepoLastEventAt(ctx.trx, ctx.orgId, project.id, input.githubRepoId, input.externalRepoId, input.repoFullName, ctx.now);
       }
     } else if (!isManualRefresh) {
-      await touchRepoLastEventAt(ctx.trx, ctx.orgId, project.id, input.githubRepoId, input.repoFullName, ctx.now);
+      await touchRepoLastEventAt(ctx.trx, ctx.orgId, project.id, input.githubRepoId, input.externalRepoId, input.repoFullName, ctx.now);
     }
 
     if (linkedTaskIds.length === 0) {
@@ -1679,7 +1739,8 @@ export interface ProjectGithubIssueMatchSource {
   taskDescription: string | null;
   taskTainted: boolean;
   githubEnabled: boolean;
-  provider: 'github_app' | 'github_pat' | null;
+  provider: GithubProviderId | null;
+  gitProvider: GitProvider | null;
   externalAccountId: string | null;
   repos: ReadonlyArray<{ repoFullName: string }>;
   existingLinkKeys: readonly string[];
@@ -1991,6 +2052,7 @@ export const projectGithubAiIssueMatchSource = defineQuery({
         taskTainted: Boolean(visibleTask.tainted),
         githubEnabled: false,
         provider: null,
+        gitProvider: null,
         externalAccountId: null,
         repos: [],
         existingLinkKeys: [],
@@ -2052,6 +2114,7 @@ export const projectGithubAiIssueMatchSource = defineQuery({
       taskTainted: Boolean(visibleTask.tainted),
       githubEnabled: true,
       provider: binding.provider,
+      gitProvider: binding.gitProvider,
       externalAccountId: binding.externalAccountId,
       repos: binding.repos.map((r) => ({ repoFullName: r.repoFullName })),
       existingLinkKeys: existingKeys,
@@ -2229,6 +2292,7 @@ export const projectGithubRecordCreatedIssue = defineCommand({
       'org_id',
       'project_id',
       'task_id',
+      'provider',
       'repo_full_name',
       'kind',
       'external_number',
@@ -2294,6 +2358,7 @@ export const projectGithubRecordCreatedIssue = defineCommand({
         org_id: ctx.orgId,
         project_id: project.id,
         task_id: input.taskId,
+        provider: input.provider ?? 'github',
         repo_full_name: input.repoFullName,
         kind: 'issue',
         external_number: input.externalNumber,
@@ -2313,6 +2378,8 @@ export const projectGithubRecordCreatedIssue = defineCommand({
         ci_state: null,
         ci_details_url: null,
         last_check_at: null,
+        latest_commit_sha: null,
+        latest_commit_message: null,
         last_synced_at: ctx.now,
         created_by: null,
         created_at: ctx.now,

@@ -5886,6 +5886,7 @@ export interface ProjectsGithubProjectBindingTable {
   id: Generated<string>;
   project_id: string;
   channel_connection_id: string;
+  provider: Generated<string>;
   github_enabled: Generated<boolean>;
   task_key_prefix: string | null;
   next_task_number: Generated<number>;
@@ -5912,7 +5913,9 @@ export interface ProjectsGithubProjectRepoTable {
   id: Generated<string>;
   project_id: string;
   binding_id: string;
-  github_repo_id: string;
+  provider: Generated<string>;
+  github_repo_id: string | null;
+  external_repo_id: string | null;
   repo_full_name: string;
   default_branch: Generated<string>;
   webhook_configured: Generated<boolean>;
@@ -5927,6 +5930,7 @@ export interface ProjectsGithubTaskLinkTable {
   id: Generated<string>;
   project_id: string;
   task_id: string;
+  provider: Generated<string>;
   repo_full_name: string;
   kind: string;
   external_number: number;
@@ -5950,6 +5954,8 @@ export interface ProjectsGithubTaskLinkTable {
   ci_state: string | null;
   ci_details_url: string | null;
   last_check_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
+  latest_commit_sha: string | null;
+  latest_commit_message: string | null;
 }
 
 /** ludy_projects.member_capacity */
