@@ -55,21 +55,20 @@ export function HrPayrollVietQrPanel({
   const t = useTranslations('hrPayroll.vietqr');
   const f = useFormat();
 
+  const [trackedRunId, setTrackedRunId] = useState(runId);
   const [loadedData, setLoadedData] = useState<HrPayrollVietQrList | null>(null);
   const [statusFilter, setStatusFilter] = useState<StatusFilter>('all');
   const [bankFilter, setBankFilter] = useState('');
   const [revealedIds, setRevealedIds] = useState<ReadonlySet<string>>(() => new Set());
   const [paidIds, setPaidIds] = useState<ReadonlySet<string>>(() => new Set());
 
-  const activeRunIdRef = useRef(runId);
-  activeRunIdRef.current = runId;
   const loadReqRef = useRef(0);
 
   const load = useMutation({
     mutationFn: (vars: { targetRunId: string; requestId: number }) =>
       client.hr.payroll.vietqrList({ runId: vars.targetRunId }),
     onSuccess: (result, vars) => {
-      if (vars.targetRunId !== activeRunIdRef.current || vars.requestId !== loadReqRef.current) return;
+      if (vars.targetRunId !== runId || vars.requestId !== loadReqRef.current) return;
       setLoadedData(result);
       setRevealedIds(new Set());
       setStatusFilter('all');
@@ -77,19 +76,23 @@ export function HrPayrollVietQrPanel({
     },
   });
 
-  useEffect(() => {
-    loadReqRef.current += 1;
+  if (trackedRunId !== runId) {
+    setTrackedRunId(runId);
     setLoadedData(null);
     setRevealedIds(new Set());
     setPaidIds(new Set());
     setStatusFilter('all');
     setBankFilter('');
-    load.reset();
-    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }
+
+  useEffect(() => {
+    loadReqRef.current += 1;
   }, [runId]);
 
   const data = dataOverride ?? loadedData;
-  const stepUp = isStepUpRequired(load.error);
+  const loadPending = load.isPending && load.variables?.targetRunId === runId;
+  const loadError = load.error && load.variables?.targetRunId === runId ? load.error : null;
+  const stepUp = isStepUpRequired(loadError);
 
   const bankChoices = useMemo(() => {
     if (!data) return [];
@@ -160,11 +163,11 @@ export function HrPayrollVietQrPanel({
               type="button"
               variant="outline"
               className={PHONE_TARGET}
-              loading={load.isPending}
+              loading={loadPending}
               onClick={triggerLoad}
               data-testid="hr-vietqr-generate"
             >
-              {load.isPending ? t('generating') : t('generate')}
+              {loadPending ? t('generating') : t('generate')}
             </Button>
           )}
           {data && !dataOverride && (
@@ -191,9 +194,9 @@ export function HrPayrollVietQrPanel({
         </div>
       )}
 
-      {load.error && !stepUp && (
+      {loadError && !stepUp && (
         <div className="mt-3">
-          <ErrorText>{errorMessage(load.error)}</ErrorText>
+          <ErrorText>{errorMessage(loadError)}</ErrorText>
         </div>
       )}
 

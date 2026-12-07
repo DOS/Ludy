@@ -38,9 +38,7 @@ export function CandidateScreenPanel({
 
   const currentKey = `${candidateId}:${candidateVersion}`;
   const promptKey = `${currentKey}:${locale}:${includeNotes ? 'notes' : 'no-notes'}`;
-  const currentPromptKeyRef = useRef(promptKey);
-  currentPromptKeyRef.current = promptKey;
-  const requestedKeyRef = useRef<string | null>(null);
+  const requestSeqRef = useRef(0);
 
   useEffect(() => {
     if (lastKey !== currentKey) {
@@ -50,16 +48,14 @@ export function CandidateScreenPanel({
   }, [currentKey, lastKey, initialResult]);
 
   const run = useMutation({
-    mutationFn: (vars: { requestedKey: string; sendNotes: boolean }) => {
-      requestedKeyRef.current = vars.requestedKey;
-      return client.hr.recruiting.screenDraft({
+    mutationFn: (vars: { requestedKey: string; requestId: number; sendNotes: boolean }) =>
+      client.hr.recruiting.screenDraft({
         candidateId,
         lang: locale,
         includeNotes: vars.sendNotes,
-      });
-    },
+      }),
     onSuccess: (data, vars) => {
-      if (vars.requestedKey !== currentPromptKeyRef.current || vars.requestedKey !== requestedKeyRef.current) {
+      if (vars.requestedKey !== promptKey || vars.requestId !== requestSeqRef.current) {
         return;
       }
       setResult(data);
@@ -84,7 +80,13 @@ export function CandidateScreenPanel({
           variant="secondary"
           className="min-h-11"
           loading={run.isPending}
-          onClick={() => run.mutate({ requestedKey: promptKey, sendNotes: includeNotes })}
+          onClick={() =>
+            run.mutate({
+              requestedKey: promptKey,
+              requestId: (requestSeqRef.current += 1),
+              sendNotes: includeNotes,
+            })
+          }
           data-testid="hr-candidate-screen-run"
         >
           {run.isPending ? t('running') : t('run')}

@@ -181,8 +181,6 @@ export function HrBhxhC12ReconcilePanel({ orgSlug }: { orgSlug: string }) {
   const [fileError, setFileError] = useState<string | null>(null);
   const [stalePreviewNotice, setStalePreviewNotice] = useState(false);
 
-  const currentParamsRef = useRef({ legalEntityId, periodMonth, matchByInsuranceNumber });
-  currentParamsRef.current = { legalEntityId, periodMonth, matchByInsuranceNumber };
   const previewReqRef = useRef(0);
 
   const onParamChange = () => {
@@ -243,13 +241,7 @@ export function HrBhxhC12ReconcilePanel({ orgSlug }: { orgSlug: string }) {
         matchByInsuranceNumber: vars.matchByInsuranceNumber,
       }),
     onSuccess: (res, vars) => {
-      const cur = currentParamsRef.current;
-      if (
-        vars.requestId !== previewReqRef.current ||
-        vars.legalEntityId !== cur.legalEntityId ||
-        vars.periodMonth !== cur.periodMonth ||
-        vars.matchByInsuranceNumber !== cur.matchByInsuranceNumber
-      ) {
+      if (vars.requestId !== previewReqRef.current) {
         return;
       }
       setFileError(null);
@@ -259,13 +251,7 @@ export function HrBhxhC12ReconcilePanel({ orgSlug }: { orgSlug: string }) {
       setPreview(res);
     },
     onError: (err, vars) => {
-      const cur = currentParamsRef.current;
-      if (
-        vars.requestId !== previewReqRef.current ||
-        vars.legalEntityId !== cur.legalEntityId ||
-        vars.periodMonth !== cur.periodMonth ||
-        vars.matchByInsuranceNumber !== cur.matchByInsuranceNumber
-      ) {
+      if (vars.requestId !== previewReqRef.current) {
         return;
       }
       if (!isStepUpRequired(err)) {

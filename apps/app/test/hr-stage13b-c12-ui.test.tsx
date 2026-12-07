@@ -222,7 +222,7 @@ const sampleLySummary: HrC12SummaryResult = {
     ludyTotalEmployeeContrib: '1050000',
     employeeContribDiff: '0',
     c12TotalEmployerContrib: '2150000',
-    ludyEmployerContrib: '2150000',
+    ludyTotalEmployerContrib: '2150000',
     employerContribDiff: '0',
   },
 };
