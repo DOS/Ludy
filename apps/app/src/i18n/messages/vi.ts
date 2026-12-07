@@ -21104,6 +21104,8 @@ export const vi = {
         triage_received: 'Khi có mục phân loại mới',
         cycle_completed: 'Khi hoàn thành chu kỳ',
         task_overdue: 'Khi công việc quá hạn',
+        meeting_minutes_published: 'Khi biên bản cuộc họp được công bố',
+        meeting_action_item_overdue: 'Khi việc từ cuộc họp quá hạn',
       },
       conditionFields: {
         status: 'Trạng thái',
