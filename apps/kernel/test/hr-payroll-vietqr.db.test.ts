@@ -42,7 +42,7 @@ const TEAM = [
   { key: 'cake', name: 'Trần Thị Bình', wage: '12000000', account: '0901234567', bank: 'CAKE' },
   { key: 'nobank', name: 'Lê Văn Cường', wage: '10000000', account: '8888999900', bank: null },
   { key: 'noacct', name: 'Phạm Thị Dung', wage: '11000000', account: null, bank: 'TCB' },
-  { key: 'badacct', name: 'Hoàng Văn Em', wage: '9000000', account: '12', bank: 'ACB' },
+  { key: 'badacct', name: 'Hoàng Văn Em', wage: '9000000', account: '1020-3040.50', bank: 'ACB' },
   { key: 'erased', name: 'Vũ Thị Phương', wage: '9500000', account: '7777666655', bank: 'MBB' },
 ] as const;
 
