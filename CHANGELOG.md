@@ -2,6 +2,13 @@
 
 What changed in each release that reaches the pilot. A release is a `v*` tag of `main`, deployed by `.github/workflows/deploy.yml`; how to cut one is in [docs/product-owner-config.md](docs/product-owner-config.md) ("Branches, environments and gates"). Pull request numbers link the detail. Releases `v0.3.5` through `v0.3.12` were published on GitHub Releases with per-PR Vietnamese release notes; the summary below covers the cumulative changes from `v0.3.12` through `v0.3.13` (227 non-merge commits, 92 migrations).
 
+## v0.3.26 (2026-12-07)
+
+Promotion from `dev` to `main` for Batch 16c (#7046; 8 non-merge commits since `v0.3.25`, 4 migrations `20270509030000` through `20270509060000`).
+
+- **Ludy Engage & CRM: GHN shipping and quote acceptance hardening** (#7022, #7028; Closes #6823, #6889, #6890, #6891): creates Giao Hang Nhanh (GHN) shipments from confirmed sales orders with owner/MFA channel setup, order shipping card, COD decimal handling, and rotation guards (#6823); hardens `crm.quote.accept_approved` audit ordering and erasure checks (#6889, #6890, #6891). Note: Zalo ZNS booking reminders (#6998; Closes #6829, promoted in Batch 16b #7025) and Meetings AI pilot deploy opt-in (#7038, #7045; Refs #7037) shipped on `v0.3.25`.
+- **HR, Projects & Finance** (#7029, #7034, #7035, #7027, #7033; Closes #7023, #7030): ships HR Stage 11-5 per-employee payroll VietQR payment codes (#7023), Projects Wave 15B Step 0 invariants and plan (#7027, #7034), Finance stock plan (#7033), and HR date-fixture stability (#7035).
+
 ## v0.3.24 (2026-12-07)
 
 Cumulative promotion from `dev` to `main` across Batches 14, 15a, 15, and 16a (#6987, #7013, #7000, #7017; 37 non-merge commits since `v0.3.23`, 14 migrations `20270507140000` through `20270508200000`).
