@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // The provisional cost of stock by month (#2513): the weighted average per item for the month, carried from month to month, in exact decimals.
 import { describe, expect, it } from 'vitest';
-import { monthFigures, nextMonth, type CostMove } from '../src/domain/stock-cost.ts';
+import { money } from '@ludy/l10n-vn';
+import { monthFigures, monthFiguresWithLayers, nextMonth, type CostMove } from '../src/domain/stock-cost.ts';
 
 const buy = (date: string, quantity: string, value: string): CostMove => ({ date, quantity, value });
 const sell = (date: string, quantity: string): CostMove => ({ date, quantity: `-${quantity}`, value: null });
@@ -85,5 +86,138 @@ describe('the month after', () => {
     expect(nextMonth('2026-11')).toBe('2026-12');
     expect(nextMonth('2026-12')).toBe('2027-01');
     expect(nextMonth('2026-09')).toBe('2026-10');
+  });
+});
+
+describe('moving average costing (#7039)', () => {
+  it('recalculates running average after each valued receipt and preserves accounting identity', () => {
+    const moves: CostMove[] = [
+      { id: 'm1', date: '2026-10-02', quantity: '10', value: '1000000' },
+      { id: 'm2', date: '2026-10-05', quantity: '-4', value: null },
+      { id: 'm3', date: '2026-10-12', quantity: '10', value: '2000000' },
+      { id: 'm4', date: '2026-10-20', quantity: '-6', value: null },
+    ];
+    // After m1: 10 @ 100,000. m2 sells 4 @ 100,000 = 400,000 -> 6 @ 600,000.
+    // After m3: 16 @ 2,600,000 (162,500 each). m4 sells 6 @ 162,500 = 975,000 -> 10 @ 1,625,000.
+    const m = monthFigures(moves, '2026-10', { method: 'moving_average', scale: 0 });
+    expect(m).toMatchObject({
+      inQuantity: '20',
+      inValue: '3000000',
+      outQuantity: '10',
+      outValue: '1375000',
+      closingQuantity: '10',
+      closingValue: '1625000',
+    });
+    expect(money(m!.openingValue).plus(m!.inValue).minus(m!.outValue).toFixed()).toBe(m!.closingValue);
+  });
+
+  it('orders same-day valued receipts before unvalued issues deterministically', () => {
+    const moves: CostMove[] = [
+      { id: 'a-sell', date: '2026-10-05', quantity: '-3', value: null },
+      { id: 'z-buy', date: '2026-10-05', quantity: '10', value: '1000000' },
+    ];
+    const m = monthFigures(moves, '2026-10', { method: 'moving_average', scale: 0 });
+    expect(m).toMatchObject({ outQuantity: '3', outValue: '300000', closingQuantity: '7', closingValue: '700000' });
+  });
+
+  it('prices sale_return at the original sale unit cost and ignores transfer moves', () => {
+    const moves: CostMove[] = [
+      { id: 'p1', date: '2026-10-01', quantity: '10', value: '1000000' },
+      { id: 's1', date: '2026-10-02', quantity: '-4', value: null },
+      { id: 'p2', date: '2026-10-05', quantity: '10', value: '2000000' },
+      { id: 't-out', date: '2026-10-06', quantity: '-5', value: null, sourceType: 'transfer' },
+      { id: 't-in', date: '2026-10-06', quantity: '5', value: null, sourceType: 'transfer' },
+      { id: 'r1', date: '2026-10-10', quantity: '1', value: null, sourceType: 'sale_return', returnOfMoveId: 's1' },
+    ];
+    // s1 sold 4 @ 100,000 = 400,000; r1 returns 1 @ 100,000 -> net outQuantity = 3, outValue = 300,000.
+    const m = monthFigures(moves, '2026-10', { method: 'moving_average', scale: 0 });
+    expect(m).toMatchObject({ outQuantity: '3', outValue: '300000', closingQuantity: '17', closingValue: '2700000' });
+  });
+
+  it('handles temporary mid-month negative balance resolved by month-end deterministically', () => {
+    const moves: CostMove[] = [
+      { id: 's1', date: '2026-10-02', quantity: '-4', value: null },
+      { id: 'p1', date: '2026-10-10', quantity: '10', value: '1000000' },
+    ];
+    const m = monthFigures(moves, '2026-10', { method: 'moving_average', scale: 0 });
+    expect(m).toMatchObject({ outQuantity: '4', outValue: '400000', closingQuantity: '6', closingValue: '600000' });
+  });
+});
+
+describe('FIFO costing and layer carry-over (#7039)', () => {
+  it('consumes oldest layers first across partial and multi-layer issues and carries remaining layers into month 2', () => {
+    const m1Moves: CostMove[] = [
+      { id: 'p1', date: '2026-10-01', quantity: '5', value: '500000' },
+      { id: 'p2', date: '2026-10-05', quantity: '5', value: '700000' },
+      { id: 's1', date: '2026-10-10', quantity: '-7', value: null },
+    ];
+    // 5 @ 100,000 (500,000) + 2 @ 140,000 (280,000) = 780,000 out; remaining 3 @ 140,000 (420,000).
+    const m1 = monthFiguresWithLayers(m1Moves, '2026-10', { method: 'fifo', scale: 0 });
+    expect(m1?.figures).toMatchObject({
+      outQuantity: '7',
+      outValue: '780000',
+      closingQuantity: '3',
+      closingValue: '420000',
+    });
+    expect(m1?.layers).toEqual([
+      { sourceDate: '2026-10-05', sourceMoveId: 'p2', remainingQuantity: '3', unitCost: '140000', remainingValue: '420000' },
+    ]);
+
+    // Month 2 opens directly from month 1 closing balance + persisted FIFO layers without replaying month 1.
+    const m2Moves: CostMove[] = [
+      { id: 'p3', date: '2026-11-03', quantity: '4', value: '800000' },
+      { id: 's2', date: '2026-11-12', quantity: '-5', value: null },
+    ];
+    // 3 @ 140,000 (420,000) + 2 @ 200,000 (400,000) = 820,000 out; remaining 2 @ 200,000 (400,000).
+    const m2 = monthFiguresWithLayers(m2Moves, '2026-11', {
+      method: 'fifo',
+      scale: 0,
+      opening: { quantity: m1!.figures.closingQuantity, value: m1!.figures.closingValue },
+      openingLayers: m1!.layers,
+    });
+    expect(m2?.figures).toMatchObject({
+      openingQuantity: '3',
+      openingValue: '420000',
+      inQuantity: '4',
+      inValue: '800000',
+      outQuantity: '5',
+      outValue: '820000',
+      closingQuantity: '2',
+      closingValue: '400000',
+    });
+    expect(m2?.layers).toEqual([
+      { sourceDate: '2026-11-03', sourceMoveId: 'p3', remainingQuantity: '2', unitCost: '200000', remainingValue: '400000' },
+    ]);
+  });
+
+  it('preserves whole-dong accounting identity on repeating decimals and handles purchase reversals', () => {
+    const moves: CostMove[] = [
+      { id: 'p1', date: '2026-10-01', quantity: '3', value: '100' },
+      { id: 'p2', date: '2026-10-02', quantity: '2', value: '400' },
+      { id: 'rev-p2', date: '2026-10-03', quantity: '-2', value: '-400', sourceType: 'reversal', reversesMoveId: 'p2' },
+      { id: 's1', date: '2026-10-04', quantity: '-1', value: null },
+      { id: 's2', date: '2026-10-05', quantity: '-1', value: null },
+    ];
+    const res = monthFiguresWithLayers(moves, '2026-10', { method: 'fifo', scale: 0 });
+    expect(res).not.toBeNull();
+    const f = res!.figures;
+    expect(money(f.openingValue).plus(f.inValue).minus(f.outValue).toFixed()).toBe(f.closingValue);
+    expect(f.closingQuantity).toBe('1');
+    const layerTotal = res!.layers.reduce((sum, l) => sum.plus(l.remainingValue), money(0)).toFixed();
+    expect(layerTotal).toBe(f.closingValue);
+  });
+
+  it('covers mid-month negative FIFO issue from later same-month receipt and excludes transfer moves', () => {
+    const moves: CostMove[] = [
+      { id: 's1', date: '2026-10-02', quantity: '-4', value: null },
+      { id: 't1', date: '2026-10-03', quantity: '-2', value: null, sourceType: 'transfer' },
+      { id: 't2', date: '2026-10-03', quantity: '2', value: null, sourceType: 'transfer' },
+      { id: 'p1', date: '2026-10-08', quantity: '10', value: '1000000' },
+    ];
+    const res = monthFiguresWithLayers(moves, '2026-10', { method: 'fifo', scale: 0 });
+    expect(res?.figures).toMatchObject({ outQuantity: '4', outValue: '400000', closingQuantity: '6', closingValue: '600000' });
+    expect(res?.layers).toEqual([
+      { sourceDate: '2026-10-08', sourceMoveId: 'p1', remainingQuantity: '6', unitCost: '100000', remainingValue: '600000' },
+    ]);
   });
 });

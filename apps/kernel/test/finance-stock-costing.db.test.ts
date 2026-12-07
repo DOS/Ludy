@@ -1,0 +1,222 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Per-entity fiscal-year stock costing methods (#7039, Refs #2525, #2499; Build 14a) on real PostgreSQL 17:
+// default monthly_weighted_average, role enforcement (owner/admin vs member/viewer), FIFO month-1 close persisting
+// stock_period.costing_method and stock_period_layer + GL 632/156, fiscal-year lock in both command and SQL trigger
+// (STOCK_COSTING_YEAR_LOCKED), next fiscal year unlocked, FIFO month-2 carry-over + report + Excel export, and cross-org isolation.
+// Set LUDY_TEST_ADMIN_URL (or CROVE_TEST_ADMIN_URL) to a superuser URL; each run creates and drops its own database.
+import { randomUUID } from 'node:crypto';
+import { fileURLToPath } from 'node:url';
+import ExcelJS from 'exceljs';
+import pg from 'pg';
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { createDb, createPool, type Db } from '@ludy/db';
+import { migrate, setRolePasswords } from '@ludy/db/migrate';
+import { createOrg, kernelCommands, kernelQueries, upsertIdentity } from '@ludy/kernel';
+import type { StockCostingView, StockPeriod, StockReportRow } from '@ludy/kernel-contract';
+import { Runtime } from '@ludy/kernel-runtime';
+import { buildStockWorkbook, financeCommands, financeQueries } from '@ludy/mod-finance';
+import { TEST_MANIFESTS } from './manifests.ts';
+
+const ADMIN = process.env.LUDY_TEST_ADMIN_URL ?? process.env.CROVE_TEST_ADMIN_URL;
+const MIGRATIONS = fileURLToPath(new URL('../../../supabase/migrations', import.meta.url));
+const suite = ADMIN ? describe : describe.skip;
+
+suite('stock costing methods (#7039)', () => {
+  const dbName = `ludy_test_stockcosting_${Date.now()}_${Math.floor(Math.random() * 1e6)}`;
+  let adminUrl = '';
+  let pool: pg.Pool;
+  let db: Db;
+  let rt: Runtime;
+  const asUser = (userId: string) => ({ type: 'user' as const, userId, aal: 'aal1' as const });
+  const asMfa = (userId: string) => ({ type: 'user' as const, userId, aal: 'aal2' as const, sessionId: randomUUID(), mfaAt: Math.floor(Date.now() / 1000) });
+
+  async function admin<T>(fn: (client: pg.Client) => Promise<T>): Promise<T> {
+    const client = new pg.Client({ connectionString: adminUrl });
+    await client.connect();
+    try {
+      return await fn(client);
+    } finally {
+      await client.end();
+    }
+  }
+  const rows = <T extends pg.QueryResultRow = Record<string, unknown>>(text: string, values: unknown[] = []) => admin(async (c) => (await c.query<T>(text, values)).rows);
+  const identity = (name: string) => upsertIdentity(db, { issuer: 'test', subject: randomUUID(), email: `${name}-${randomUUID().slice(0, 8)}@costing.test`, name: null });
+  type Org = { orgId: string; owner: string; admin: string; member: string; viewer: string; entityId: string };
+  async function org(): Promise<Org> {
+    const owner = await identity('owner');
+    const { orgId } = await createOrg(rt, asUser(owner), `Công ty Giá Vốn ${randomUUID().slice(0, 6)}`);
+    const [adminUser, member, viewer] = await Promise.all([identity('admin'), identity('member'), identity('viewer')]);
+    await admin((c) => c.query("INSERT INTO ludy_kernel.tenant_member (org_id, user_id, role) VALUES ($1, $2, 'admin'), ($1, $3, 'member'), ($1, $4, 'viewer')", [orgId, adminUser, member, viewer]));
+    const [le] = await rows<{ id: string }>('SELECT id::text AS id FROM ludy_kernel.legal_entity WHERE org_id = $1 AND is_default', [orgId]);
+    return { orgId, owner, admin: adminUser, member, viewer, entityId: le?.id ?? '' };
+  }
+  const execute = <T>(o: Org, name: string, input: unknown, user = o.owner) =>
+    rt.execute<T>(name, input, { actor: asMfa(user), orgId: o.orgId, idempotencyKey: randomUUID() });
+  const query = <T>(o: Org, name: string, input: unknown, user = o.owner) =>
+    rt.query<T>(name, input, { actor: asUser(user), orgId: o.orgId });
+  const makeItem = (o: Org, code: string) =>
+    execute<{ id: string }>(o, 'finance.stock_item.save', { itemId: null, legalEntityId: o.entityId, code, name: `Hàng ${code}`, unit: 'cái', stockAccount: '156', trade: 'goods' }).then((r) => r.id);
+  const valuedMove = (o: Org, itemId: string, date: string, quantity: string, amount: string) =>
+    rows<{ id: string }>(
+      "INSERT INTO ludy_finance.stock_move (org_id, item_id, move_date, quantity, amount, source_type) VALUES ($1, $2, $3, $4, $5, 'manual') RETURNING id::text AS id",
+      [o.orgId, itemId, date, quantity, amount],
+    ).then((r) => r[0]?.id as string);
+  const outMove = (o: Org, itemId: string, date: string, quantity: string) =>
+    rows<{ id: string }>(
+      "INSERT INTO ludy_finance.stock_move (org_id, item_id, move_date, quantity, source_type) VALUES ($1, $2, $3, $4, 'manual') RETURNING id::text AS id",
+      [o.orgId, itemId, date, `-${quantity}`],
+    ).then((r) => r[0]?.id as string);
+  const askClose = (o: Org, month: string, user = o.member) =>
+    rt.execute<{ proposalId: string }>('kernel.proposal.request', { command: 'finance.stock.close_period', input: { month, legalEntityId: o.entityId } }, { actor: asUser(user), orgId: o.orgId, idempotencyKey: randomUUID() });
+  async function approveClose(o: Org, proposalId: string, user = o.owner) {
+    const detail = await rt.query<{ revision: number }>('kernel.inbox.get', { id: proposalId }, { actor: asUser(user), orgId: o.orgId });
+    return rt.execute<{ journalEntryId: string; voucherId: string; periodId: string }>('kernel.proposal.approve', { id: proposalId, revision: detail.revision }, { actor: asMfa(user), orgId: o.orgId });
+  }
+
+  beforeAll(async () => {
+    const root = new pg.Client({ connectionString: ADMIN });
+    await root.connect();
+    await root.query(`CREATE DATABASE ${dbName}`);
+    await root.end();
+    const base = new URL(ADMIN as string);
+    base.pathname = `/${dbName}`;
+    adminUrl = base.toString();
+    await migrate({ adminUrl, dir: MIGRATIONS });
+    await setRolePasswords(adminUrl, { ludy_app: 'test-app-pw', ludy_worker: 'test-worker-pw' });
+    const url = new URL(adminUrl);
+    url.username = 'ludy_app';
+    url.password = 'test-app-pw';
+    pool = createPool({ connectionString: url.toString(), max: 4 });
+    db = createDb(pool);
+    rt = new Runtime(db, { manifests: TEST_MANIFESTS }).register({
+      commands: [...kernelCommands, ...financeCommands],
+      queries: [...kernelQueries({ inboundDomain: null }), ...financeQueries],
+    });
+  }, 120_000);
+
+  afterAll(async () => {
+    await pool?.end();
+    if (!ADMIN) return;
+    const root = new pg.Client({ connectionString: ADMIN });
+    await root.connect();
+    await root.query(`DROP DATABASE IF EXISTS ${dbName} WITH (FORCE)`);
+    await root.end();
+  });
+
+  it('defaults to monthly_weighted_average and enforces owner/admin write access', async () => {
+    const o = await org();
+    const initial = await query<StockCostingView>(o, 'finance.stock_costing.get', { fiscalYear: 2026 }, o.viewer);
+    expect(initial).toMatchObject({
+      legalEntityId: o.entityId,
+      fiscalYear: 2026,
+      method: 'monthly_weighted_average',
+      locked: false,
+      closedMonthsCount: 0,
+      firstClosedMonth: null,
+    });
+
+    // Member and viewer cannot change costing policy.
+    await expect(execute(o, 'finance.stock_costing.set', { fiscalYear: 2026, method: 'fifo' }, o.member)).rejects.toMatchObject({ code: 'FORBIDDEN' });
+    await expect(execute(o, 'finance.stock_costing.set', { fiscalYear: 2026, method: 'fifo' }, o.viewer)).rejects.toMatchObject({ code: 'FORBIDDEN' });
+
+    // Admin and owner can update while unlocked.
+    const byAdmin = await execute<StockCostingView>(o, 'finance.stock_costing.set', { fiscalYear: 2026, method: 'moving_average' }, o.admin);
+    expect(byAdmin.method).toBe('moving_average');
+    const byOwner = await execute<StockCostingView>(o, 'finance.stock_costing.set', { fiscalYear: 2026, method: 'fifo' }, o.owner);
+    expect(byOwner.method).toBe('fifo');
+  });
+
+  it('closes month 1 under FIFO, locks fiscal year in command and SQL trigger, carries layers to month 2, and exports workbook', async () => {
+    const o = await org();
+    await execute<StockCostingView>(o, 'finance.stock_costing.set', { fiscalYear: 2026, method: 'fifo' });
+    const item = await makeItem(o, 'FIFO1');
+
+    // Month 1 (2026-01): buy 5 @ 100,000 (500,000), buy 5 @ 140,000 (700,000), sell 7.
+    // FIFO COGS = 5*100,000 + 2*140,000 = 780,000; closing = 3 @ 140,000 = 420,000.
+    await valuedMove(o, item, '2026-01-02', '5', '500000');
+    const p2 = await valuedMove(o, item, '2026-01-05', '5', '700000');
+    await outMove(o, item, '2026-01-10', '7');
+
+    const { proposalId: prop1 } = await askClose(o, '2026-01');
+    const closed1 = await approveClose(o, prop1);
+
+    // Check GL 632 / 156 lines match FIFO COGS 780,000.
+    const gl1 = await rows<{ account_code: string; debit: string; credit: string }>(
+      'SELECT account_code, debit::bigint::text AS debit, credit::bigint::text AS credit FROM ludy_finance.journal_line WHERE org_id = $1 AND entry_id = $2 ORDER BY account_code',
+      [o.orgId, closed1.journalEntryId],
+    );
+    expect(gl1).toEqual([
+      { account_code: '156', debit: '0', credit: '780000' },
+      { account_code: '632', debit: '780000', credit: '0' },
+    ]);
+
+    // Check stock_period.costing_method and persisted stock_period_layer.
+    const [periodRow] = await rows<{ costing_method: string }>('SELECT costing_method FROM ludy_finance.stock_period WHERE org_id = $1 AND id = $2', [o.orgId, closed1.periodId]);
+    expect(periodRow?.costing_method).toBe('fifo');
+    const layerRows = await rows<{ layer_seq: number; source_move_id: string | null; remaining_quantity: string; remaining_value: string }>(
+      'SELECT layer_seq, source_move_id::text AS source_move_id, remaining_quantity::text AS remaining_quantity, remaining_value::text AS remaining_value FROM ludy_finance.stock_period_layer WHERE org_id = $1 AND period_id = $2 ORDER BY layer_seq',
+      [o.orgId, closed1.periodId],
+    );
+    expect(layerRows).toHaveLength(1);
+    expect(layerRows[0]).toMatchObject({ layer_seq: 1, source_move_id: p2 });
+    expect(Number(layerRows[0]?.remaining_quantity)).toBe(3);
+    expect(Number(layerRows[0]?.remaining_value)).toBe(420000);
+
+    // Fiscal year 2026 is now locked in both command and raw SQL trigger.
+    const lockedView = await query<StockCostingView>(o, 'finance.stock_costing.get', { fiscalYear: 2026 });
+    expect(lockedView).toMatchObject({ locked: true, closedMonthsCount: 1, firstClosedMonth: '2026-01', method: 'fifo' });
+    await expect(execute(o, 'finance.stock_costing.set', { fiscalYear: 2026, method: 'moving_average' })).rejects.toMatchObject({ code: 'STOCK_COSTING_YEAR_LOCKED', status: 409 });
+    await expect(
+      rows("UPDATE ludy_finance.stock_costing_policy SET method = 'moving_average' WHERE org_id = $1 AND legal_entity_id = $2 AND fiscal_year = 2026", [o.orgId, o.entityId]),
+    ).rejects.toThrow(/STOCK_COSTING_YEAR_LOCKED/);
+
+    // Next fiscal year (2027) remains unlocked and independently configurable.
+    const nextYear = await execute<StockCostingView>(o, 'finance.stock_costing.set', { fiscalYear: 2027, method: 'moving_average' });
+    expect(nextYear).toMatchObject({ fiscalYear: 2027, method: 'moving_average', locked: false });
+
+    // Month 2 (2026-02): buy 4 @ 200,000 (800,000), sell 5 -> consumes 3 @ 140,000 + 2 @ 200,000 = 820,000.
+    await valuedMove(o, item, '2026-02-03', '4', '800000');
+    await outMove(o, item, '2026-02-12', '5');
+
+    const report2 = await query<StockReportRow[]>(o, 'finance.stock.report', { month: '2026-02', legalEntityId: o.entityId });
+    expect(report2[0]).toMatchObject({
+      openingQuantity: '3',
+      openingValue: '420000',
+      inQuantity: '4',
+      inValue: '800000',
+      outQuantity: '5',
+      outValue: '820000',
+      closingQuantity: '2',
+      closingValue: '400000',
+      closed: false,
+      costingMethod: 'fifo',
+    });
+
+    const periods = await query<StockPeriod[]>(o, 'finance.stock.periods', { legalEntityId: o.entityId });
+    expect(periods[0]).toMatchObject({ month: '2026-01', costingMethod: 'fifo' });
+
+    // Excel export includes active costing method in header/column.
+    const bytes = await buildStockWorkbook('2026-02', report2, null, 'demo');
+    const wb = new ExcelJS.Workbook();
+    await wb.xlsx.load(bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength) as ArrayBuffer);
+    const sheet = wb.getWorksheet('Nhập xuất tồn');
+    expect(sheet).toBeDefined();
+    const headerRow = ((sheet as ExcelJS.Worksheet).getRow(1).values as unknown[]).slice(1);
+    expect(headerRow).toContain('Phương pháp tính giá');
+    const dataRow = ((sheet as ExcelJS.Worksheet).getRow(2).values as unknown[]).slice(1);
+    expect(dataRow).toContain('Nhập trước xuất trước (FIFO)');
+  });
+
+  it('enforces cross-org tenant isolation on legalEntityId', async () => {
+    const a = await org();
+    const b = await org();
+    await expect(query(b, 'finance.stock_costing.get', { legalEntityId: a.entityId, fiscalYear: 2026 })).rejects.toMatchObject({
+      code: 'LEGAL_ENTITY_NOT_ALLOWED',
+      status: 403,
+    });
+    await expect(execute(b, 'finance.stock_costing.set', { legalEntityId: a.entityId, fiscalYear: 2026, method: 'fifo' })).rejects.toMatchObject({
+      code: 'LEGAL_ENTITY_NOT_ALLOWED',
+      status: 403,
+    });
+  });
+});

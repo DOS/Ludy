@@ -254,6 +254,7 @@ import { buildEngageInviteDraftResult } from '@ludy/mod-hr';
 import { einvoiceAi, suggestEInvoiceDraft } from './einvoice-ai.ts';
 import { einvoiceRateAi, explainCorrectionRate } from './einvoice-rate-ai.ts';
 import { explainSurplus, stockSurplusAi } from './stock-surplus-ai.ts';
+import { explainStockCosting, stockCostingAi } from './stock-costing-ai.ts';
 import { einvoiceReasonAi, suggestCorrectionReason } from './einvoice-reason-ai.ts';
 import { crmFollowupAi, draftCrmFollowup } from './crm-followup-ai.ts';
 import { meetingBriefAi, prepareMeetingBrief } from './crm-meeting-brief-ai.ts';
@@ -1147,6 +1148,10 @@ export function createRpcHandler(
   // the manual-entry flag (the finance query); the model is told the date, the items, the total and a supplier's name only, and what it writes only explains. A person chooses the account. With AI off the
   // screen shows its own template.
   const stockSurplusCoworker = stockSurplusAi(conversationReader?.stockSurplusNote ? { stockSurplusNote: conversationReader.stockSurplusNote.bind(conversationReader) } : null, suggestionBudget());
+  const stockCostingCoworker = stockCostingAi(
+    conversationReader?.stockCostingExplain ? { stockCostingExplain: conversationReader.stockCostingExplain.bind(conversationReader) } : null,
+    suggestionBudget(),
+  );
 
   // The sales coworker on the lines of a quote (#2698): the same reader and model, a budget of its own. It is told the deal, the customer's latest words (only while the org's switch for AI on customers'
   // words is on) and the earlier quotes to them, and what it answers only fills the editor as proposals that a person applies or drops.
@@ -6647,6 +6652,20 @@ export function createRpcHandler(
       settings: {
         get: os.stock.settings.get.handler(({ context }) => inFinance(context, (orgId, actor) => runtime.query('finance.stock_setting.get', {}, { actor, orgId }))),
         set: os.stock.settings.set.handler(({ context, input }) => inFinance(context, (orgId, actor) => runtime.execute('finance.stock_setting.set', input, { actor, orgId }))),
+      },
+      costing: {
+        get: os.stock.costing.get.handler(({ context, input }) => inFinance(context, (orgId, actor) => runtime.query('finance.stock_costing.get', input ?? {}, { actor, orgId }))),
+        set: os.stock.costing.set.handler(({ context, input }) => inFinance(context, (orgId, actor) => runtime.execute('finance.stock_costing.set', input, { actor, orgId }))),
+        explain: os.stock.costing.explain.handler(({ context, input }) =>
+          inFinance(context, async (orgId, actor) => {
+            const view = await runtime.query<import('@ludy/kernel-contract').StockCostingView>(
+              'finance.stock_costing.get',
+              { ...(input?.legalEntityId ? { legalEntityId: input.legalEntityId } : {}), ...(input?.fiscalYear ? { fiscalYear: input.fiscalYear } : {}) },
+              { actor, orgId },
+            );
+            return explainStockCosting(stockCostingCoworker, orgId, actor.userId, view, input?.method, input?.lang ?? 'vi');
+          }),
+        ),
       },
       reorderDraft: os.stock.reorderDraft.handler(({ context, input }) =>
         inFinance(context, async (orgId, actor) => {
