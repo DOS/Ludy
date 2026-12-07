@@ -8,7 +8,8 @@
 // - marketplace_: a marketplace seller account's (ADR-0045 point 7): its external account id names the legal entity, which only the finance module's list shows.
 // - accounting_: an accounting software connection's (#3875): the finance module lists it; the entity it is for is in its external account id.
 // - github_: a Projects GitHub App or PAT connection (ADR-0060, #5158): configured under Project Settings -> GitHub, never Social or the Inbox.
-export const OTHER_MODULE_PROVIDER_PREFIXES = ['bank_', 'einvoice_', 'marketplace_', 'accounting_', 'github_'] as const;
+// - shipping_: a CRM shipping carrier connection (#6823, e.g. shipping_ghn): configured on sales orders, never Social or the Inbox.
+export const OTHER_MODULE_PROVIDER_PREFIXES = ['bank_', 'einvoice_', 'marketplace_', 'accounting_', 'github_', 'shipping_'] as const;
 
 // A prefix as a SQL LIKE pattern (`\_` is a literal underscore).
 export const likePattern = (prefix: string): string => `${prefix.replaceAll('_', '\\_')}%`;

@@ -1,6 +1,7 @@
 import { crmAgentQueries } from './agent.ts';
 import { bookingFeedCommands, bookingFeedQueries } from './booking-feed.ts';
 import { bookingZnsCommands, bookingZnsQueries } from './booking-zns.ts';
+import { shippingCommands, shippingQueries } from './shipping.ts';
 import { bookingCommands, bookingQueries } from './bookings.ts';
 import { companySuggestQueries } from './company-suggest.ts';
 export { companyCandidates, companySuggestQueries, domainLabelOf, emailDomainOf, taxCodesIn } from './company-suggest.ts';
@@ -23,7 +24,8 @@ import { dealMeetingUpdateCommands } from './deal-meeting-update.ts';
 import { dealCommands, dealQueries } from './deals.ts';
 import { boardQueries, stageCommands } from './stages.ts';
 import { crmEngageProposalCommands } from './engage-proposals.ts';
-export { crmEngageProposalCommands, bookingCancelApproved, bookingCreateApproved, bookingMoveApproved, bookingZnsRemindApproved, quoteAcceptApproved, quoteSendApproved } from './engage-proposals.ts';
+export { crmEngageProposalCommands, bookingCancelApproved, bookingCreateApproved, bookingMoveApproved, bookingZnsRemindApproved, orderShipmentCreateApproved, quoteAcceptApproved, quoteSendApproved } from './engage-proposals.ts';
+export { ORDER_SHIPMENT_QUEUED_EVENT, ORDER_SHIPMENT_QUOTE_REQUESTED_EVENT, type OrderShipmentWorkerPayload } from './shipping.ts';
 import { eventTypeCommands, eventTypeQueries } from './event-types.ts';
 import { importCommands, importQueries } from './import.ts';
 import { mcpCrmQueries } from './mcp.ts';
@@ -81,6 +83,6 @@ export { crmSegmentBehaviourParties, segmentBehaviourQueries } from './segment-b
 export { crmToday } from './today.ts';
 export { crmQuietCustomersList, queryQuietCustomers, quietCustomerQueries, type QuietCustomerRow } from './quiet-customers.ts';
 
-export const crmCommands = [...crmEngageProposalCommands, ...eventTypeCommands, ...bookingCommands, ...bookingZnsCommands, ...bookingFeedCommands, ...dealCommands, ...dealMeetingUpdateCommands, ...stageCommands, ...importCommands, ...nextStepCommands, ...attentionCommands, ...quoteCommands, ...quotePdfCommands, ...salesOrderCommands, ...mcpCrmWriteCommands, ...meetingFactsCommands, ...profileSuggestCommands, ...bookingPrepCommands];
-export const crmQueries = [...eventTypeQueries, ...bookingQueries, ...bookingZnsQueries, ...crmAgentQueries, ...bookingFeedQueries, ...dealQueries, ...boardQueries, ...contactQueries, ...companySuggestQueries, ...profileSuggestQueries, ...importQueries, ...nextStepQueries, ...attentionQueries, ...quoteQueries, quoteSuggestSource, ...followupQueries, ...meetingBriefQueries, ...meetingFactsQueries, quoteReport, ...quotePdfQueries, ...salesOrderQueries, ...segmentBehaviourQueries, crmToday, crmWonDealsSignals, crmOpenDealsSignals, ...mcpCrmQueries, ...crmWakeQueries, ...quietCustomerQueries, ...bookingPrepQueries];
+export const crmCommands = [...crmEngageProposalCommands, ...eventTypeCommands, ...bookingCommands, ...bookingZnsCommands, ...shippingCommands, ...bookingFeedCommands, ...dealCommands, ...dealMeetingUpdateCommands, ...stageCommands, ...importCommands, ...nextStepCommands, ...attentionCommands, ...quoteCommands, ...quotePdfCommands, ...salesOrderCommands, ...mcpCrmWriteCommands, ...meetingFactsCommands, ...profileSuggestCommands, ...bookingPrepCommands];
+export const crmQueries = [...eventTypeQueries, ...bookingQueries, ...bookingZnsQueries, ...shippingQueries, ...crmAgentQueries, ...bookingFeedQueries, ...dealQueries, ...boardQueries, ...contactQueries, ...companySuggestQueries, ...profileSuggestQueries, ...importQueries, ...nextStepQueries, ...attentionQueries, ...quoteQueries, quoteSuggestSource, ...followupQueries, ...meetingBriefQueries, ...meetingFactsQueries, quoteReport, ...quotePdfQueries, ...salesOrderQueries, ...segmentBehaviourQueries, crmToday, crmWonDealsSignals, crmOpenDealsSignals, ...mcpCrmQueries, ...crmWakeQueries, ...quietCustomerQueries, ...bookingPrepQueries];
 export { crmManifest } from './manifest.ts';

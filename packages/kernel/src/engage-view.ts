@@ -64,6 +64,8 @@ export async function engageAboutOf(trx: Transaction<Database>, orgId: string, c
       return quoteAbout(trx, orgId, p);
     case 'crm.quote.accept_approved':
       return quoteAcceptAbout(trx, orgId, p);
+    case 'crm.order.shipment_create_approved':
+      return orderShipmentAbout(trx, orgId, p);
     case 'social.post.submit_approved':
     case 'social.variant.schedule_approved':
       return postAbout(trx, orgId, p);
@@ -198,7 +200,7 @@ async function quoteAcceptAbout(trx: Transaction<Database>, orgId: string, p: Re
     SELECT cc.display_name AS channel, cc.provider AS provider, a.display_name AS contact, m.body AS said, m.direction AS direction,
            (m.platform_removed_at IS NOT NULL) AS removed, (q.party_id IS NOT NULL AND q.party_id = c.party_id) AS same_party,
            (m.author_identity_id IS NOT NULL AND m.author_identity_id = c.identity_id AND NOT c.sender_unverified AND (m.kind <> 'email' OR m.sender_verified IS TRUE)) AS by_customer,
-           (q.sent_at IS NOT NULL AND m.sent_at > q.sent_at) AS after_send, (m.id IS NOT NULL) AS found, (q.sent_at IS NOT NULL) AS sent
+           (q.sent_at IS NOT NULL AND m.sent_at > q.sent_at AND m.received_at > q.sent_at) AS after_send, (m.id IS NOT NULL) AS found, (q.sent_at IS NOT NULL) AS sent
     FROM ludy_crm.quote q
     LEFT JOIN ludy_kernel.conversation_message m ON m.org_id = q.org_id AND m.id = ${messageId}::uuid
     LEFT JOIN ludy_kernel.conversation c ON c.org_id = m.org_id AND c.id = m.conversation_id
@@ -216,6 +218,29 @@ async function quoteAcceptAbout(trx: Transaction<Database>, orgId: string, p: Re
   push(out, 'contact', row.contact);
   push(out, 'customerMessage', row.said, 600);
   push(out, 'citationState', row.direction !== 'in' || row.removed || !row.by_customer ? 'not_customer' : !row.same_party ? 'wrong_thread' : !row.after_send ? 'before_send' : 'ok');
+  return out;
+}
+
+// Creating a GHN shipment from a confirmed sales order (#6823): shows the order number, buyer/customer name, carrier (GHN), and quoted fee in VND.
+async function orderShipmentAbout(trx: Transaction<Database>, orgId: string, p: Record<string, unknown>): Promise<About> {
+  const orderId = idOf(p.orderId);
+  const out: About = [];
+  if (orderId) {
+    const { rows } = await sql<{ number: string | null; buyer: string | null }>`
+      SELECT o.number AS number, o.buyer_name AS buyer
+      FROM ludy_crm.sales_order o
+      WHERE o.org_id = ${orgId}::uuid AND o.id = ${orderId}::uuid
+      LIMIT 1`.execute(trx);
+    const row = rows[0];
+    if (row) {
+      push(out, 'order', row.number);
+      push(out, 'party', row.buyer);
+    }
+  }
+  push(out, 'carrier', 'GHN');
+  if (typeof p.quotedFeeVnd === 'string' && p.quotedFeeVnd.trim()) {
+    push(out, 'quotedFee', `${p.quotedFeeVnd.trim()} VND`);
+  }
   return out;
 }
 

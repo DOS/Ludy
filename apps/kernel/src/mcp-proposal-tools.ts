@@ -115,6 +115,15 @@ const SPECS: readonly ToolSpec[] = [
     module: 'crm',
   },
   {
+    command: 'crm.order.shipment_create_approved',
+    tool: 'ludy_order_shipment_create',
+    title: 'Propose creating a GHN shipment from a sales order',
+    description:
+      'Proposes creating a GHN (Giao Hang Nhanh) shipment for a confirmed sales order (orderId from ludy_sales_orders_list; quotedFeeVnd as a decimal string in VND from GHN fee quote; recipientName, recipientPhone, recipientAddress, toDistrictId, toWardCode, weightGrams, optional codAmountVnd and shipmentId). The quoted fee is shown on the approval card and a person approves before GHN is called. COD accounting posting is not done here. After approval, read ludy_order_shipments to get the trackingCode and propose the customer message via ludy_conversation_reply.' +
+      HOW,
+    module: 'crm',
+  },
+  {
     command: 'social.post.submit_approved',
     tool: 'ludy_post_submit',
     title: 'Propose sending a post to review',

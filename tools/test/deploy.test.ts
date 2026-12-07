@@ -4115,6 +4115,191 @@ describe.skipIf(!runHere)('deploy.sh', { timeout: 300_000 }, () => {
       expect(envFile()).toBe(COMBINED_BEFORE);
     });
   });
+
+  // #7037: opt-in meetings AI settings (--meetings-ai-settings and check-meetings-ai).
+  describe('meetings AI settings (#7037)', () => {
+    const BASE_BEFORE = [
+      'POSTGRES_PASSWORD=x',
+      'LUDY_CONTEXT_TOKEN_KEY=already-here',
+      '# meetings settings comment',
+      'TRANSCRIBE_API_KEY=existing-host-key',
+      'OTHER=1',
+      '',
+    ].join('\n');
+    const envFile = () => readFileSync(`${dir}/.env`, 'utf8');
+    const copies = () => readdirSync(dir).filter((f) => f.startsWith('.env.bak-'));
+    const meetingsPath = () => `${dir}/.deploy/incoming/run/meetings-ai-settings.env`;
+    const writeMeetings = (raw: string, path = meetingsPath()) => {
+      mkdirSync(`${dir}/.deploy/incoming/run`, { recursive: true });
+      writeFileSync(path, raw);
+      return path;
+    };
+    const writeMeetingsMap = (values: Record<string, string>, path = meetingsPath()) =>
+      writeMeetings(Object.entries(values).map(([k, v]) => `${k}=${v}\n`).join(''), path);
+    const deployMeetings = (release: string, c: string, values: Record<string, string>, extraArgs: string[] = [], env: Record<string, string> = {}) => {
+      writeMeetingsMap(values);
+      return run(
+        ['deploy', '--release', release, '--image', image(c), '--extract-image', extract(c), '--media-image', media(c), '--compose', compose, '--meetings-ai-settings', meetingsPath(), ...extraArgs],
+        env,
+      );
+    };
+
+    it('check-meetings-ai accepts valid summary-only and transcribe configs without logging secret values', () => {
+      const summaryOnly = writeMeetingsMap(
+        {
+          MEETINGS_SUMMARY: 'on',
+          MEETINGS_TRANSCRIBE: 'off',
+          TRANSCRIBE_BASE_URL: '',
+          TRANSCRIBE_MODEL: '',
+          TRANSCRIBE_API_MODE: 'audio_transcriptions',
+          AI_PRICE_AUDIO_PER_MIN: '0',
+        },
+        `${root}/summary-only.env`,
+      );
+      const resSummary = run(['check-meetings-ai', summaryOnly]);
+      expect(resSummary.status, resSummary.out).toBe(0);
+      expect(resSummary.out).toContain('MEETINGS_SUMMARY');
+      expect(resSummary.out).not.toContain('TRANSCRIBE_API_KEY');
+
+      const transcribeAudio = writeMeetingsMap(
+        {
+          MEETINGS_SUMMARY: 'on',
+          MEETINGS_TRANSCRIBE: 'on',
+          TRANSCRIBE_BASE_URL: 'https://ai.example.test/v1',
+          TRANSCRIBE_MODEL: 'whisper-1',
+          TRANSCRIBE_API_MODE: 'audio_transcriptions',
+          AI_PRICE_AUDIO_PER_MIN: '0.006',
+        },
+        `${root}/transcribe-audio.env`,
+      );
+      expect(run(['check-meetings-ai', transcribeAudio]).status).toBe(0);
+
+      const sampleKey = 'dummy-key-aaa';
+      const transcribeChat = writeMeetingsMap(
+        {
+          MEETINGS_SUMMARY: 'on',
+          MEETINGS_TRANSCRIBE: 'on',
+          TRANSCRIBE_BASE_URL: 'https://ai.example.test/v1beta/openai',
+          TRANSCRIBE_MODEL: 'gemini-3.5-transcribe',
+          TRANSCRIBE_API_MODE: 'chat_input_audio',
+          AI_PRICE_AUDIO_PER_MIN: '0.015',
+          TRANSCRIBE_API_KEY: sampleKey,
+        },
+        `${root}/transcribe-chat.env`,
+      );
+      const resChat = run(['check-meetings-ai', transcribeChat]);
+      expect(resChat.status, resChat.out).toBe(0);
+      expect(resChat.out).toContain('TRANSCRIBE_API_KEY');
+      expect(resChat.out).not.toContain(sampleKey);
+    });
+
+    it('check-meetings-ai rejects invalid URLs, zero price when transcribe is on, unknown keys, shell chars, newlines, and symlinks', () => {
+      const cases: [string, string][] = [
+        ['empty file', ''],
+        ['http url', 'MEETINGS_SUMMARY=on\nMEETINGS_TRANSCRIBE=on\nTRANSCRIBE_BASE_URL=http://ai.example.test/v1\nTRANSCRIBE_MODEL=m\nAI_PRICE_AUDIO_PER_MIN=0.01\n'],
+        ['localhost url', 'MEETINGS_SUMMARY=on\nMEETINGS_TRANSCRIBE=on\nTRANSCRIBE_BASE_URL=https://localhost/v1\nTRANSCRIBE_MODEL=m\nAI_PRICE_AUDIO_PER_MIN=0.01\n'],
+        ['ip url', 'MEETINGS_SUMMARY=on\nMEETINGS_TRANSCRIBE=on\nTRANSCRIBE_BASE_URL=https://127.0.0.1/v1\nTRANSCRIBE_MODEL=m\nAI_PRICE_AUDIO_PER_MIN=0.01\n'],
+        ['query url', 'MEETINGS_SUMMARY=on\nMEETINGS_TRANSCRIBE=on\nTRANSCRIBE_BASE_URL=https://ai.example.test/v1?x=1\nTRANSCRIBE_MODEL=m\nAI_PRICE_AUDIO_PER_MIN=0.01\n'],
+        ['zero price on transcribe', 'MEETINGS_SUMMARY=on\nMEETINGS_TRANSCRIBE=on\nTRANSCRIBE_BASE_URL=https://ai.example.test/v1\nTRANSCRIBE_MODEL=m\nAI_PRICE_AUDIO_PER_MIN=0\n'],
+        ['zero decimal price on transcribe', 'MEETINGS_SUMMARY=on\nMEETINGS_TRANSCRIBE=on\nTRANSCRIBE_BASE_URL=https://ai.example.test/v1\nTRANSCRIBE_MODEL=m\nAI_PRICE_AUDIO_PER_MIN=0.00\n'],
+        ['missing model on transcribe', 'MEETINGS_SUMMARY=on\nMEETINGS_TRANSCRIBE=on\nTRANSCRIBE_BASE_URL=https://ai.example.test/v1\nAI_PRICE_AUDIO_PER_MIN=0.01\n'],
+        ['unknown key', 'MEETINGS_SUMMARY=on\nPOSTGRES_PASSWORD=hacked\n'],
+        ['invalid mode', 'MEETINGS_SUMMARY=on\nTRANSCRIBE_API_MODE=bad_mode\n'],
+        ['shell chars in model', 'MEETINGS_SUMMARY=on\nTRANSCRIBE_MODEL=model$(id)\n'],
+        ['shell chars in key', 'MEETINGS_SUMMARY=on\nTRANSCRIBE_API_KEY=test-bad$var\n'],
+        ['hash in key', 'MEETINGS_SUMMARY=on\nTRANSCRIBE_API_KEY=test-bad#comment\n'],
+        ['quote in key', 'MEETINGS_SUMMARY=on\nTRANSCRIBE_API_KEY="test-quoted"\n'],
+        ['crlf value', 'MEETINGS_SUMMARY=on\r\n'],
+        ['newline injection', 'MEETINGS_SUMMARY=on\nEXTRA_LINE\n'],
+      ];
+      for (const [label, body] of cases) {
+        const p = writeMeetings(body, `${root}/bad-${label.replaceAll(/\W+/g, '-')}.env`);
+        const res = run(['check-meetings-ai', p]);
+        expect(res.status, `${label}: ${res.out}`).toBe(2);
+      }
+      if (process.platform !== 'win32') {
+        const target = writeMeetings('MEETINGS_SUMMARY=on\n', `${root}/real-meetings.env`);
+        const link = `${root}/link-meetings.env`;
+        symlinkSync(target, link);
+        expect(run(['check-meetings-ai', link]).status).toBe(2);
+      }
+    });
+
+    it('applies --meetings-ai-settings, removes incoming file, preserves existing key when omitted, is idempotent, and restores on rollback', () => {
+      writeFileSync(`${dir}/.env`, BASE_BEFORE);
+      chmodSync(`${dir}/.env`, 0o600);
+      const beforeStat = statSync(`${dir}/.env`);
+
+      // Invalid incoming file is removed and touches neither docker nor .env.
+      writeMeetings('MEETINGS_SUMMARY=on\nUNKNOWN_KEY=1\n');
+      const bad = run(['deploy', '--release', 'v1.0.0', '--image', image('a'), '--extract-image', extract('a'), '--media-image', media('a'), '--compose', compose, '--meetings-ai-settings', meetingsPath()]);
+      expect(bad.status, bad.out).toBe(2);
+      expect(existsSync(meetingsPath())).toBe(false);
+      expect(calls()).toEqual([]);
+      expect(envFile()).toBe(BASE_BEFORE);
+
+      // Refuses .env, compose file, and .. paths.
+      expect(run(['deploy', '--release', 'v1.0.0', '--image', image('a'), '--extract-image', extract('a'), '--media-image', media('a'), '--compose', compose, '--meetings-ai-settings', `${dir}/.env`]).status).toBe(2);
+      expect(run(['deploy', '--release', 'v1.0.0', '--image', image('a'), '--extract-image', extract('a'), '--media-image', media('a'), '--compose', compose, '--meetings-ai-settings', `${dir}/.deploy/incoming/../.env`]).status).toBe(2);
+
+      // Baseline deploy without --meetings-ai-settings leaves .env untouched.
+      expect(deploy('v1.0.0', 'a').status).toBe(0);
+      expect(envFile()).toBe(BASE_BEFORE);
+
+      // Deploy v1.1.0 with summary + transcribe (no TRANSCRIBE_API_KEY in uploaded file -> keeps existing-host-key).
+      const cfg = {
+        MEETINGS_SUMMARY: 'on',
+        MEETINGS_TRANSCRIBE: 'on',
+        TRANSCRIBE_BASE_URL: 'https://ai.example.test/v1',
+        TRANSCRIBE_MODEL: 'whisper-1',
+        TRANSCRIBE_API_MODE: 'audio_transcriptions',
+        AI_PRICE_AUDIO_PER_MIN: '0.006',
+      };
+      const first = deployMeetings('v1.1.0', 'b', cfg);
+      expect(first.status, first.out).toBe(0);
+      expect(existsSync(meetingsPath())).toBe(false);
+      expect(first.out).toContain('meetings AI settings written to');
+      expect(envFile()).toContain('# meetings settings comment');
+      expect(envFile()).toContain('TRANSCRIBE_API_KEY=existing-host-key');
+      expect(envFile()).toContain('MEETINGS_SUMMARY=on');
+      expect(envFile()).toContain('MEETINGS_TRANSCRIBE=on');
+      expect(envFile()).toContain('TRANSCRIBE_BASE_URL=https://ai.example.test/v1');
+      expect(envFile()).toContain('TRANSCRIBE_MODEL=whisper-1');
+      expect(envFile()).toContain('TRANSCRIBE_API_MODE=audio_transcriptions');
+      expect(envFile()).toContain('AI_PRICE_AUDIO_PER_MIN=0.006');
+      const afterStat = statSync(`${dir}/.env`);
+      expect(afterStat.ino).toBe(beforeStat.ino);
+      if (process.platform !== 'win32') {
+        expect(afterStat.mode & 0o777).toBe(0o600);
+        expect(statSync(`${dir}/${copies()[0]}`).mode & 0o777).toBe(0o600);
+      }
+      expect(copies()).toHaveLength(1);
+      expect(readFileSync(`${dir}/${copies()[0]}`, 'utf8')).toBe(BASE_BEFORE);
+
+      // Re-deploy with identical settings is idempotent (no second backup).
+      const afterFirst = envFile();
+      const second = deployMeetings('v1.1.0', 'b', cfg);
+      expect(second.status, second.out).toBe(0);
+      expect(second.out).toContain('meetings AI settings already in');
+      expect(envFile()).toBe(afterFirst);
+      expect(copies()).toHaveLength(1);
+
+      // Rollback restores pre-deploy .env.
+      const rb = run(['rollback']);
+      expect(rb.status, rb.out).toBe(0);
+      expect(envFile()).toBe(BASE_BEFORE);
+
+      // Composes with --modules into one backup and updates TRANSCRIBE_API_KEY when provided (without logging secret).
+      const rotatedKey = 'dummy-key-bbb';
+      const combined = deployMeetings('v1.2.0', 'c', { ...cfg, TRANSCRIBE_API_KEY: rotatedKey }, ['--modules', 'finance,meetings']);
+      expect(combined.status, combined.out).toBe(0);
+      expect(combined.out).not.toContain(rotatedKey);
+      expect(envFile()).toContain(`TRANSCRIBE_API_KEY=${rotatedKey}`);
+      expect(envFile()).toContain('LUDY_MODULES=finance,meetings');
+      expect(run(['rollback']).status).toBe(0);
+      expect(envFile()).toBe(BASE_BEFORE);
+    });
+  });
 });
 
 describe('deploy shellcheck coverage (#3286)', () => {

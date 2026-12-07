@@ -6,11 +6,11 @@ import { NOT_TOLD_BY_SOCIAL_PREFIXES } from '../src/other-module-providers.ts';
 
 describe('other modules\' provider prefixes (#6567)', () => {
   it('writes each prefix as a LIKE pattern with a literal underscore, as the channel lists always did', () => {
-    expect(OTHER_MODULE_PROVIDER_PREFIXES.map(likePattern)).toEqual(['bank\\_%', 'einvoice\\_%', 'marketplace\\_%', 'accounting\\_%', 'github\\_%']);
+    expect(OTHER_MODULE_PROVIDER_PREFIXES.map(likePattern)).toEqual(['bank\\_%', 'einvoice\\_%', 'marketplace\\_%', 'accounting\\_%', 'github\\_%', 'shipping\\_%']);
   });
 
   it('tells no Social notice for a bank feed, an e-invoice provider or an accounting (MISA AMIS) connection, and keeps marketplace_ on Social\'s path until finance tells it', () => {
-    expect([...NOT_TOLD_BY_SOCIAL_PREFIXES]).toEqual(['bank_', 'einvoice_', 'accounting_']);
+    expect([...NOT_TOLD_BY_SOCIAL_PREFIXES]).toEqual(['bank_', 'einvoice_', 'accounting_', 'shipping_']);
     expect(NOT_TOLD_BY_SOCIAL_PREFIXES).not.toContain('marketplace_');
   });
 
