@@ -76,6 +76,58 @@ describe('the handshakes', () => {
     expect(server.signaling()).toHaveLength(1);
   });
 
+  it('holds every stream address to the egress pre-check before its socket is opened, and ends as a bad address when it fails (#7100)', async () => {
+    const asked: string[] = [];
+    const blockedSignaling = await start({}, { checkAddress: async (address) => (asked.push(address), false) });
+    expect((await blockedSignaling.promise).reason).toBe('BAD_SERVER_URL');
+    expect(blockedSignaling.server.sockets).toHaveLength(0);
+    expect(asked).toEqual([SIGNALING_URL]);
+    // The signaling address passes, the media address Zoom answers with does not: no media socket, no reconnect loop.
+    const mediaAsked: string[] = [];
+    const blockedMedia = await start({}, { checkAddress: async (address) => (mediaAsked.push(address), address === SIGNALING_URL) });
+    expect((await blockedMedia.promise).reason).toBe('BAD_SERVER_URL');
+    expect(blockedMedia.server.media()).toHaveLength(0);
+    expect(blockedMedia.server.signaling()).toHaveLength(1);
+    expect(mediaAsked).toEqual([SIGNALING_URL, MEDIA_URL]);
+    const open = await start({}, { checkAddress: async () => true });
+    expect(open.server.addresses).toEqual([SIGNALING_URL, MEDIA_URL]);
+    endStream(open.server);
+    expect((await open.promise).reason).toBe('STREAM_ENDED');
+  });
+
+  it('treats a pre-check that fails (a lookup error) as a failed connection and tries again, and ignores a late answer of a dropped attempt (#7100)', async () => {
+    let calls = 0;
+    const late: Array<(isPublic: boolean) => void> = [];
+    const { server, clock, promise } = await start(
+      {},
+      {
+        checkAddress: (address) => {
+          calls += 1;
+          if (calls === 1) return Promise.reject(new Error('ENOTFOUND'));
+          if (calls === 2) return new Promise<boolean>((resolve) => late.push(resolve));
+          return Promise.resolve(address.length > 0);
+        },
+      },
+    );
+    expect(calls).toBe(1);
+    expect(server.sockets).toHaveLength(0);
+    // The first lookup failed: the stream is lost and comes back after the first backoff; the second lookup hangs until the handshake timer drops the attempt.
+    await clock.advance(3_000);
+    expect(calls).toBe(2);
+    await clock.advance(10_000);
+    // The second backoff is 6 s.
+    await clock.advance(6_000);
+    // The signaling address (call 3) passed and Zoom's media address (call 4) is checked the same way.
+    expect(calls).toBe(4);
+    expect(server.signaling()).toHaveLength(1);
+    // The hung attempt answers after it was dropped: it opens nothing.
+    late[0]?.(true);
+    await settle();
+    expect(server.signaling()).toHaveLength(1);
+    endStream(server);
+    expect((await promise).reason).toBe('STREAM_ENDED');
+  });
+
   it('ends on a handshake Zoom refuses for good (a bad signature), and tries again after one it may accept later', async () => {
     const refused = new FakeRtms();
     refused.script = { signalingStatus: 3 };
@@ -395,5 +447,97 @@ describe('the sink and the grant', () => {
     expect(await queued.promise).toMatchObject({ reason: 'GRANT_EXPIRED', piecesStored: 1 });
     expect(queued.sink.calls).toBe(1);
     expect(queued.clock.pending()).toBe(0);
+  });
+});
+
+// #7098 (ADR-0052: no audio is stored before the notice): audio the kernel refuses for want of the notice is dropped, never sent again, and the session goes on until the kernel keeps a piece.
+describe('the notice gate', () => {
+  it('drops the piece the kernel refuses for want of the notice, keeps polling with short pieces, and sends nothing recorded before the refusal once the notice is confirmed', async () => {
+    const { server, sink, promise } = await start();
+    sink.answers.push('notice');
+    // Seconds 0 to 14 are cut as the first piece, and the kernel says the notice is not confirmed: that audio is gone.
+    await feed(server, 0, 15);
+    expect(sink.pieces).toHaveLength(0);
+    expect(sink.calls).toBe(1);
+    // The recorder confirms. The next piece is a short one (10 seconds), is the first piece again (seq 0, which carries the container header), and holds audio from after the refusal only.
+    await feed(server, 15, 10);
+    expect(sink.pieces.map((p) => [p.seq, p.lengthSeconds])).toEqual([[0, 10]]);
+    expect(sink.pieces[0]?.bytes[44]).toBe(15);
+    // Pieces go back to their full length once one is kept.
+    await feed(server, 25, 15);
+    expect(sink.pieces.map((p) => [p.seq, p.lengthSeconds])).toEqual([
+      [0, 10],
+      [1, 15],
+    ]);
+    expect(sink.pieces[1]?.bytes[44]).toBe(25);
+    endStream(server);
+    expect(await promise).toMatchObject({ reason: 'STREAM_ENDED', piecesStored: 2 });
+  });
+
+  it('does not end the stream when the recorder takes longer than the retries of a piece (a slow notice): every refused piece is dropped, no audio is queued, and the session ends only by its own rules', async () => {
+    const { server, sink, promise } = await start();
+    sink.default = 'notice';
+    // Two minutes with no confirmation: 12 pieces of 10 seconds after the first, all refused and dropped.
+    await feed(server, 0, 15);
+    for (let at = 15; at < 135; at += 10) await feed(server, at, 10);
+    expect(sink.pieces).toHaveLength(0);
+    expect(sink.calls).toBe(13);
+    // Three more seconds, and the stream ends: the last short piece is refused too. Nothing was kept, and that is not a failure of the sink.
+    await feed(server, 135, 3);
+    endStream(server);
+    expect(await promise).toMatchObject({ reason: 'STREAM_ENDED', piecesStored: 0, bytesReceived: 138 * 32_000 });
+    expect(sink.calls).toBe(14);
+  });
+
+  it('closes the pieces queued behind a refused one up on its place, so the first piece kept is seq 0 and the next is seq 1', async () => {
+    const { server, sink, promise } = await start();
+    // The sink is busy: three pieces queue up behind the one in flight, which is then refused.
+    sink.defer = true;
+    await feed(server, 0, 46);
+    expect(sink.calls).toBe(1);
+    sink.release('notice');
+    await settle();
+    sink.release('stored');
+    await settle();
+    sink.release('stored');
+    await settle();
+    expect(sink.pieces.map((p) => [p.seq, p.lengthSeconds])).toEqual([
+      [0, 15],
+      [1, 15],
+    ]);
+    // Seconds 15 to 44 are the two pieces kept; seconds 0 to 14 are the one dropped.
+    expect(sink.pieces.map((p) => p.bytes[44])).toEqual([15, 30]);
+    sink.defer = false;
+    endStream(server);
+    expect((await promise).reason).toBe('STREAM_ENDED');
+  });
+
+  it('claims the start again at each try of a piece (a piece that waited for the sink began longer before the send), and drops it when a retry is then refused for want of the notice', async () => {
+    const { server, sink, clock, promise } = await start();
+    sink.answers.push('retry', 'notice');
+    await feed(server, 0, 15);
+    expect(sink.agos).toEqual([2000]);
+    // The retry comes after the first backoff (a second), and the audio began a second longer before it.
+    await clock.advance(1000);
+    expect(sink.agos).toEqual([2000, 3000]);
+    expect(sink.pieces).toHaveLength(0);
+    // Dropped: the next piece (10 seconds) is the first one again.
+    await feed(server, 15, 10);
+    expect(sink.pieces.map((p) => [p.seq, p.lengthSeconds])).toEqual([[0, 10]]);
+    endStream(server);
+    expect(await promise).toMatchObject({ reason: 'STREAM_ENDED', piecesStored: 1 });
+  });
+
+  it('says how long before each send the audio of the piece began, with a margin for a message that is a second old', async () => {
+    const { server, sink, clock, promise } = await start();
+    await feed(server, 0, 15);
+    // The messages arrived with the clock standing still, and the first holds the second before it: the piece began a second before the send, and the margin adds another.
+    expect(sink.agos).toEqual([2000]);
+    // A second piece, cut after the clock moved on, has its own start.
+    await clock.advance(20_000);
+    await feed(server, 15, 15);
+    expect(sink.agos).toEqual([2000, 2000]);
+    endStream(server);
+    await promise;
   });
 });

@@ -9,7 +9,7 @@ What the bot is, in one paragraph: a recorder (and only the recorder of a meetin
 
 1. **One Zoom app or two: OPEN.** The recording import ([meetings-zoom.md](meetings-zoom.md)) uses a **User-managed OAuth app**. RTMS needs a **General app** with RTMS enabled. Whether one General app can serve both (and share one webhook secret token) or the operator needs two apps is **not verified on Zoom's own pages**. Owner action: ask Zoom in writing (Zoom sales / developer support). Until answered, set the two apps up separately; do not point the recording import's `ZOOM_OAUTH_CLIENT_ID` at the RTMS app.
 2. **Q7, who pays: OPEN.** RTMS is billed through Zoom's Developer Pack credits per streamed minute (the ADR's figures are unverified), and which account is charged when an app streams a meeting of another account is **unknown until Zoom answers in writing**. Owner action: get the price and the payer in writing before any operator or customer turns the bot on. This is new spending and an owner decision.
-3. **In-call notice (Q8 and #6083): OPEN.** Ludy stores no audio before the notice has been confirmed. The notice mechanism and the lawyer's answer (#62) are not settled; the first live run needs a real call to see Zoom's own disclosure.
+3. **In-call notice (Q8 and #6083): OPEN.** Ludy stores no audio before the notice has been confirmed (#7098): the kernel refuses a piece (409 `BOT_NOTICE_PENDING`) until the recorder confirms, and after that refuses a piece whose audio began before the confirmation (409 `BOT_PIECE_BEFORE_NOTICE`; the bot says how long before the send its audio began, `startedAgoMs`, so no clock of the bot's is compared with the kernel's). The bot drops a refused piece and does not send it again, keeps going with 10 second pieces, and its first piece after the confirmation is one that began after it, so up to about 10 seconds just after the click are not kept. The notice mechanism and the lawyer's answer (#62) are not settled; the first live run needs a real call to see Zoom's own disclosure.
 
 ## What the operator does (once per deployment), when the questions above are answered
 
@@ -39,6 +39,12 @@ What the bot is, in one paragraph: a recorder (and only the recorder of a meetin
 - `BOT_KERNEL_URL` should be `https`. Plain `http` is accepted, but it fits only the internal bridge of the compose stack, never a network a stranger shares (the session token travels in the clear).
 - An allowlist entry that is a suffix (`.zoom.us`) never matches an IP address, and a stream address with a `#` fragment is refused, by the kernel when it signs the grant and again by the bot.
 - The bot stops with exit code 14 (`CHUNK_REJECTED`) when the kernel calls a piece malformed (HTTP 400), so it can be told apart from a refused grant. It follows a `retry-after` of up to 30 seconds from a busy kernel, stops at 1000 pieces (the kernel's limit), and gives up after 20 reconnects in one run.
+
+## The egress pre-check (#7100)
+
+Before the bot opens a stream socket (signaling or media) it resolves the host and refuses the connection when any answer is a private, loopback, link-local (the cloud metadata address included), CGNAT, unspecified, multicast, ULA, IPv4-mapped or IPv4-carrying IPv6 address. The run then ends as `BAD_SERVER_URL` (exit code 12), with no reconnect loop. A lookup that fails or takes more than 5 seconds counts as a failed connection and is retried like a dropped stream.
+
+It is a pre-check only: the connect resolves the name again, so a hostile DNS answer can differ between the check and the connect. The firewall rule above stays the fence. The check is not applied to `BOT_KERNEL_URL` (the kernel sits on the private bot network), and an operator-listed IP in `BOT_ALLOWED_HOSTS` gets no exception: a private address is refused even when listed.
 
 ## When something fails
 

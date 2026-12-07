@@ -6723,12 +6723,21 @@ export function createHttpApp(deps: HttpDeps) {
     },
   ): Promise<Response> {
     let release: (() => void) | null = null;
+    // When the request came in, on this process's monotonic clock: the notice gate of a bot's piece adds the time the kernel itself spends before it (body, sealing, store, locks) to what the bot said (#7098).
+    const arrivedAt = performance.now();
     try {
       const seqText = c.req.query('seq') ?? '';
       const lengthText = c.req.query('lengthSeconds') ?? '';
       if (!/^\d{1,3}$/.test(seqText) || !/^\d{1,3}$/.test(lengthText)) throw new DomainError('BAD_REQUEST', 400, 'seq and lengthSeconds must be whole numbers');
       const seq = Number(seqText);
       const lengthSeconds = Number(lengthText);
+      // The meeting bot also says how long before this call the audio of the piece began (the kernel's notice gate reads it; the extension's and the app's pieces carry no such claim).
+      let startedAgoMs: number | undefined;
+      if (command === 'meetings.bot.chunk') {
+        const startedText = c.req.query('startedAgoMs') ?? '';
+        if (!/^\d{1,9}$/.test(startedText)) throw new DomainError('BAD_REQUEST', 400, 'startedAgoMs must be a whole number');
+        startedAgoMs = Number(startedText);
+      }
       if (seq >= LIVE_CHUNK_MAX_COUNT || lengthSeconds < 1 || lengthSeconds > LIVE_CHUNK_MAX_SECONDS) throw new DomainError('BAD_REQUEST', 400, 'seq or lengthSeconds is out of range');
       if (!/^(?:audio\/|application\/octet-stream)/i.test(c.req.header('content-type') ?? '')) {
         throw new DomainError('BAD_REQUEST', 400, 'Content-Type must be audio/* or application/octet-stream');
@@ -6782,6 +6791,7 @@ export function createHttpApp(deps: HttpDeps) {
               sha256: sealed.sha256,
               contentType: sealed.contentType,
               lengthSeconds,
+              ...(startedAgoMs !== undefined ? { startedAgoMs, receivedAtMs: arrivedAt } : {}),
             },
             { actor, orgId },
           );
