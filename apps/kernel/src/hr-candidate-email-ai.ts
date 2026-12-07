@@ -14,6 +14,7 @@ import {
 } from '@ludy/agent';
 import type {
   HrCandidateEmailDraftAsk,
+  HrCandidateEmailDraftReadAsk,
   HrCandidateEmailDraftResult,
 } from '@ludy/kernel-contract';
 import { DomainError, type Actor, type Runtime } from '@ludy/kernel-runtime';
@@ -27,7 +28,7 @@ export interface HrCandidateEmailAi {
 }
 
 export interface HrCandidateEmailDraftPorts {
-  read(input: HrCandidateEmailDraftAsk): Promise<HrCandidateEmailDraftSource>;
+  read(input: HrCandidateEmailDraftReadAsk): Promise<HrCandidateEmailDraftSource>;
   isAiStopped(): Promise<boolean>;
   record(input: {
     candidateId: string;
@@ -86,7 +87,8 @@ export async function generateCandidateEmailDraft(
   meterOptions?: MeterOptions,
 ): Promise<HrCandidateEmailDraftResult> {
   // Always run owner/admin sensitive read FIRST so non-admin or cross-org callers receive 403/404 even when AI is off.
-  const source = await ports.read(input);
+  const { withAi: _withAi, ...readInput } = input;
+  const source = await ports.read(readInput);
   const lang = input.lang ?? 'vi';
   const withBooking = source.templateKind === 'interview_invite' && source.includeBookingLink;
   const promptInput = {

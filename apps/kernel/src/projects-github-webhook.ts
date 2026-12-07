@@ -1,11 +1,13 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Public GitHub webhook HTTP intake handlers (App global HMAC intake and PAT per-hook intake; #5158, ADR-0060).
-import { createHash, createHmac } from 'node:crypto';
+import { createHash, createHmac, randomUUID } from 'node:crypto';
 import { sql } from 'kysely';
 import {
   MAX_GITHUB_WEBHOOK_BYTES,
   extractUnverifiedInstallationId,
+  isAllowedBitbucketWebhookEvent,
   isAllowedGithubWebhookEvent,
+  isAllowedGitlabWebhookEvent,
   verifyGithubWebhookSignature,
 } from '@ludy/github';
 import { entitledTo, type Runtime } from '@ludy/kernel-runtime';
@@ -13,9 +15,17 @@ import type { SignBilling } from './sign-link.ts';
 
 export const GITHUB_WEBHOOK_PATH = '/api/projects/github/webhook';
 export const GITHUB_PAT_WEBHOOK_PATH = '/api/projects/github/webhook/:hookKey';
+export const GITLAB_WEBHOOK_PATH = '/api/projects/gitlab/webhook/:hookKey';
+export const BITBUCKET_WEBHOOK_PATH = '/api/projects/bitbucket/webhook/:hookKey';
 export const GITHUB_SIGNATURE_HEADER = 'x-hub-signature-256';
 export const GITHUB_EVENT_HEADER = 'x-github-event';
 export const GITHUB_DELIVERY_HEADER = 'x-github-delivery';
+export const GITLAB_TOKEN_HEADER = 'x-gitlab-token';
+export const GITLAB_EVENT_HEADER = 'x-gitlab-event';
+export const GITLAB_EVENT_UUID_HEADER = 'x-gitlab-event-uuid';
+export const BITBUCKET_SIGNATURE_HEADER = 'x-hub-signature';
+export const BITBUCKET_EVENT_HEADER = 'x-event-key';
+export const BITBUCKET_REQUEST_UUID_HEADER = 'x-request-uuid';
 export const GITHUB_HOOK_KEY_LENGTH = 32;
 export const GITHUB_WEBHOOK_ADDRESS_LIMIT_PER_MINUTE = 300;
 export const GITHUB_PAT_HOOK_BUDGET_PER_MINUTE = 60;
@@ -130,6 +140,7 @@ export async function acceptGithubAppWebhook(
 
 export interface GithubPatHookRequest {
   readonly hookKey: string;
+  readonly provider?: 'github_pat' | 'gitlab_pat' | 'bitbucket_token' | undefined;
   readonly signature256: string | undefined;
   readonly eventType: string | undefined;
   readonly deliveryId: string | undefined;
@@ -144,6 +155,24 @@ export type GithubPatHookOutcome =
   | { readonly status: 429; readonly retryAfterSeconds: number }
   | { readonly status: 503; readonly code: 'GITHUB_WEBHOOK_BUSY' };
 
+function isAllowedHookEventForProvider(
+  connProvider: 'github_pat' | 'gitlab_pat' | 'bitbucket_token',
+  eventType: string,
+): boolean {
+  if (connProvider === 'gitlab_pat') return isAllowedGitlabWebhookEvent(eventType);
+  if (connProvider === 'bitbucket_token') return isAllowedBitbucketWebhookEvent(eventType);
+  return isAllowedGithubWebhookEvent(eventType);
+}
+
+function storedHookEventType(
+  connProvider: 'github_pat' | 'gitlab_pat' | 'bitbucket_token',
+  eventType: string,
+): string {
+  if (connProvider === 'gitlab_pat') return `gitlab:${eventType}`;
+  if (connProvider === 'bitbucket_token') return `bitbucket:${eventType}`;
+  return eventType;
+}
+
 export async function acceptGithubPatHook(
   runtime: Runtime,
   request: GithubPatHookRequest,
@@ -152,6 +181,7 @@ export async function acceptGithubPatHook(
 ): Promise<GithubPatHookOutcome> {
   if (!isGithubHookKey(request.hookKey)) return { status: 404 };
   const keyHash = githubHookKeyHash(request.hookKey);
+  const connProvider = request.provider ?? 'github_pat';
 
   const found = await runtime.orgless(async (db) => {
     const { rows } = await sql<{ hook_id: string; org_id: string; generation: number; stopped: boolean }>`
@@ -172,7 +202,7 @@ export async function acceptGithubPatHook(
     return { status: 429, retryAfterSeconds: turn.retryAfterSeconds };
   }
   if (found.stopped) {
-    // An auto-stopped hook accepts and discards (stores nothing) once app/entitlement checks pass, so GitHub stops retrying
+    // An auto-stopped hook accepts and discards (stores nothing) once app/entitlement checks pass, so the provider stops retrying
     // without leaking hook existence when Projects is off or unentitled.
     return { status: 202, queued: false };
   }
@@ -181,17 +211,28 @@ export async function acceptGithubPatHook(
   if (!eventType || !isCleanHeader(eventType, 64)) {
     return { status: 400, code: 'WEBHOOK_MALFORMED' };
   }
-  if (!isAllowedGithubWebhookEvent(eventType)) {
+  if (!isAllowedHookEventForProvider(connProvider, eventType)) {
     return { status: 200, ignored: true };
   }
+
+  const rawDelivery = request.deliveryId?.trim();
+  const deliveryId =
+    connProvider === 'github_pat'
+      ? rawDelivery
+      : rawDelivery && rawDelivery.length > 0
+        ? rawDelivery
+        : randomUUID();
+
   if (
     request.body.byteLength === 0 ||
     request.body.byteLength > MAX_GITHUB_WEBHOOK_BYTES ||
-    !isCleanHeader(request.deliveryId, 128) ||
+    !isCleanHeader(deliveryId, 128) ||
     !isCleanHeader(request.signature256, 128)
   ) {
     return { status: 400, code: 'WEBHOOK_MALFORMED' };
   }
+
+  const storedEventType = storedHookEventType(connProvider, eventType);
 
   const put = await runtime.orgless(async (db) => {
     const { rows } = await sql<{ put: string }>`
@@ -199,8 +240,8 @@ export async function acceptGithubPatHook(
         ${found.hook_id}::uuid,
         ${keyHash},
         ${found.generation}::int,
-        ${request.deliveryId},
-        ${eventType},
+        ${deliveryId},
+        ${storedEventType},
         ${request.signature256},
         ${Buffer.from(request.body)}
       ) AS put`.execute(db);

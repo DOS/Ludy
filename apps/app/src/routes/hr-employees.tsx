@@ -781,7 +781,7 @@ export function DepartmentsSection({
           <p className="text-xs text-subtle-foreground">{t('departments.subtitle')}</p>
         </div>
         <div className="flex flex-wrap items-center gap-3">
-          <label className="flex items-center gap-1 text-xs text-subtle-foreground">
+          <label className="flex items-center gap-1 text-xs text-subtle-foreground max-md:min-h-11">
             <input
               type="checkbox"
               checked={showArchived}
@@ -1640,6 +1640,9 @@ export function AddForm({
   return (
     <Card className="mb-6 block p-4" aria-label={t('newTitle')} data-testid="hr-employee-form">
       <h2 className="text-base font-medium text-foreground">{t('newTitle')}</h2>
+      {entities === undefined && entitiesQuery.isError && (
+        <LoadError error={entitiesQuery.error} refetch={entitiesQuery.refetch} isFetching={entitiesQuery.isFetching} />
+      )}
       <form noValidate onSubmit={submit}>
         <div className="mt-3">
           <HrIdOcrAutofill
@@ -2500,6 +2503,7 @@ export function Detail({
 
       {active && (
         <div className="mt-5 space-y-3 border-t pt-4">
+          {assetsQ.isError && <LoadError error={assetsQ.error} refetch={assetsQ.refetch} isFetching={assetsQ.isFetching} />}
           {countUnreturnedAssets(assetsQ.data) > 0 && (
             <p className="text-xs font-medium text-warning" data-testid="hr-end-unreturned-warning">
               {t('endUnreturnedWarning', { count: f.number(countUnreturnedAssets(assetsQ.data)) })}
@@ -2951,7 +2955,7 @@ export function HrEmployeesPage() {
   });
   const departments: readonly HrDepartmentView[] = deptList.data ?? [];
   const activeDepartments = departments.filter((d) => d.archivedAt === null);
-  const entitiesQuery = useQuery({ ...orpc.legalEntities.list.queryOptions(), ...ONCE });
+  const entitiesQuery = useQuery({ ...orpc.legalEntities.list.queryOptions(), ...ONCE, enabled: manager });
   const entities: readonly LegalEntity[] = entitiesQuery.data ?? [];
   const visibleDepartmentFilter = resolveVisibleDepartmentFilter(departmentFilter, departments, deptList.data !== undefined);
   const list = useQuery({
@@ -2990,6 +2994,10 @@ export function HrEmployeesPage() {
           </div>
         }
       />
+      {org.isError && <LoadError error={org.error} refetch={org.refetch} isFetching={org.isFetching} />}
+      {manager && (entitiesQuery.isError || entitiesQuery.error) && (
+        <LoadError error={entitiesQuery.error} refetch={entitiesQuery.refetch} isFetching={entitiesQuery.isFetching} />
+      )}
       {bulkOpen && (
         <HrEmployeeBulkModal
           entities={entities}
@@ -3108,7 +3116,7 @@ export function HrEmployeesPage() {
       {list.isPending ? (
         <TableSkeleton columns={6} />
       ) : list.error ? (
-        <ErrorText>{errorMessage(list.error)}</ErrorText>
+        <LoadError error={list.error} refetch={list.refetch} isFetching={list.isFetching} />
       ) : rows.length === 0 ? (
         <Empty title={t('empty')} hint={t('emptyHint')} />
       ) : (

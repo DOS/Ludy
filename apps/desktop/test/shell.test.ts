@@ -167,6 +167,43 @@ describe('shell sign-in', () => {
     expect(t.shell.model().auth.kind).toBe('signed-out');
     expect(t.shell.model().notice).toContain('đã bị tắt');
   });
+
+  it('uses ludyUrl for browser connect/open and ludyApiUrl for all HTTP API calls in split-origin mode (#7061)', async () => {
+    const appOrigin = 'https://app.ludy.vn';
+    const apiOrigin = 'https://api.ludy.vn';
+    const t = setup({ config: { ludyUrl: appOrigin, ludyApiUrl: apiOrigin } });
+    await t.shell.start();
+    const pending = t.shell.signIn();
+    await flush();
+    expect(new URL(t.opened[0]!).origin).toBe(appOrigin);
+    t.answer({ code: CODE, org: 'acme' });
+    await pending;
+    await t.shell.checkSessionNow();
+    expect(t.shell.currentSession()).toMatchObject({ ludyUrl: appOrigin, apiUrl: apiOrigin });
+    await t.shell.openLudy();
+    expect(t.opened[1]).toBe(appOrigin);
+    await t.shell.signOut();
+    expect(t.requests.length).toBeGreaterThanOrEqual(4);
+    for (const req of t.requests) {
+      expect(new URL(req.url).origin).toBe(apiOrigin);
+    }
+    expect(t.requests.some((r) => r.url === `${apiOrigin}/api/config`)).toBe(true);
+    expect(t.requests.some((r) => r.url === `${apiOrigin}/api/extension/token`)).toBe(true);
+    expect(t.requests.some((r) => r.url === `${apiOrigin}/api/extension/me`)).toBe(true);
+    expect(t.requests.some((r) => r.url === `${apiOrigin}/api/extension/revoke`)).toBe(true);
+    t.shell.stop();
+  });
+
+  it('fails closed when ludyApiUrl is explicitly null', async () => {
+    const t = setup({ config: { ludyUrl: 'https://app.ludy.vn', ludyApiUrl: null } });
+    await t.shell.start();
+    expect(t.shell.model().configured).toBe(false);
+    await t.shell.signIn();
+    expect(t.opened).toEqual([]);
+    expect(t.requests).toEqual([]);
+    expect(t.shell.currentSession()).toBeNull();
+    t.shell.stop();
+  });
 });
 
 describe('shell token check', () => {

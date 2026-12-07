@@ -6,7 +6,7 @@ import type { ExtractClient } from '@ludy/extract-contract';
 import { CALENDAR_OAUTH_PROVIDERS, MARKETPLACE_PLATFORM_KEYS, MARKETPLACE_PUSH_ADAPTERS, PROJECT_PORTAL_PAGE_PREFIX, lintEmailCampaignContent, marketplaceHookAddress, marketplaceHookBaseUsable, MEETING_PLATFORM_CONNECT_PROVIDERS, canReadEventsWith, meetingPlatformBinding, COWORKER_ROSTER as COWORKERS, OAUTH_MAX_ACCOUNTS_PER_GRANT, calendarBinding, contract, isAdProviderId, isAdWriteProviderId, vietnamToday } from '@ludy/kernel-contract';
 import { SepayError, TingeeError, sandboxBankFeed, type BankFeedProvider } from '@ludy/bank-feed';
 import { sepayConnectionKey } from './bank-feed-sepay-key.ts';
-import { GithubError, type GithubClient } from '@ludy/github';
+import { GithubError, type BitbucketClient, type GithubClient, type GitlabClient } from '@ludy/github';
 import { githubHookKeyHash, githubOAuthStateDigest } from './projects-github-webhook.ts';
 import { runHrIdOcrAutofill } from './hr-id-ocr.ts';
 import { hrReceiptOcrAi, runHrReceiptOcrAutofill } from './hr-receipt-ocr.ts';
@@ -33,7 +33,7 @@ import { markableDetail, markableListed } from './conversation-sender-mark.ts';
 import { makeHookSecret } from './meeting-hook-setup.ts';
 import { makeSignWebhookSecret } from './sign-hook.ts';
 import {
-  parseGithubItemUrl,
+  parseGitItemUrl,
   type GithubBindingGetResult,
   type GithubBindingSaveResult,
   type GithubHookSetResult,
@@ -646,8 +646,10 @@ export interface RpcChannels {
   push?: { publicKey: string };
   // Mobile native push (#4883): true when the deployment configures a NativePushSender adapter; unset keeps native push disabled.
   nativePush?: boolean;
-  // Projects GitHub Integration client (#5158, ADR-0060): fixed host api.github.com through guardedRequest.
+  // Projects Git Integration clients (#5158, #7031, ADR-0060): fixed hosts through guardedRequest.
   github?: GithubClient;
+  gitlab?: GitlabClient;
+  bitbucket?: BitbucketClient;
   // Email E9 (#546) campaign AI writer; rides on channels so http.ts stays unchanged.
   emailWriter?: Pick<EmailWriter, 'draft' | 'rewrite'>;
 }
@@ -8172,7 +8174,13 @@ export function createRpcHandler(
               throw error;
             }
             const targetConnectionId = saved.binding.channelConnectionId;
-            if (previous.binding?.provider === 'github_pat' && previous.binding.channelConnectionId !== targetConnectionId) {
+            if (
+              previous.binding &&
+              (previous.binding.provider === 'github_pat' ||
+                previous.binding.provider === 'gitlab_pat' ||
+                previous.binding.provider === 'bitbucket_token') &&
+              previous.binding.channelConnectionId !== targetConnectionId
+            ) {
               await runtime
                 .execute('kernel.channel.disconnect', { connectionId: previous.binding.channelConnectionId }, { actor, orgId })
                 .catch(() => {});
@@ -8191,7 +8199,191 @@ export function createRpcHandler(
               binding: refreshed.binding ?? saved.binding,
               webhookUrl,
               availableRepos: summary.repos.map((r) => ({
+                provider: 'github' as const,
                 githubRepoId: r.githubRepoId,
+                externalRepoId: r.githubRepoId,
+                repoFullName: r.repoFullName,
+                defaultBranch: r.defaultBranch,
+                privateRepo: r.privateRepo,
+              })),
+              backfilledCount: saved.backfilledCount,
+            };
+          }),
+        ),
+        connectGitlab: os.projects.github.connectGitlab.handler(({ context, input }) =>
+          inProjects(context, async (orgId, actor) => {
+            await requireOwnerOrAdmin(context, 'Chỉ chủ sở hữu hoặc quản trị viên mới kết nối được GitLab cho dự án');
+            if (!channels || channels.broker.id === 'none') {
+              throw new DomainError('BROKER_NOT_CONFIGURED', 503, 'Chưa cấu hình khóa mã hóa thông tin kết nối trên máy chủ');
+            }
+            if (!channels.gitlab) {
+              throw new DomainError('GITLAB_UNAVAILABLE', 503, 'Kết nối GitLab chưa sẵn sàng trên máy chủ');
+            }
+            const previous = await runtime.query<GithubBindingGetResult>(
+              'projects.github.binding.get',
+              { projectId: input.projectId },
+              { actor, orgId },
+            );
+            const summary = await channels.gitlab.inspectPatAndListProjects(input.accessToken).catch((error: unknown) => {
+              throw githubFailure(error);
+            });
+            const externalAccountId = `${summary.accountId}:${input.projectId}`;
+            const sealed = channels.broker.seal(
+              JSON.stringify({ accessToken: input.accessToken, webhookSecret: input.webhookSecret }),
+              { orgId, provider: 'gitlab_pat', externalAccountId },
+            );
+            const conn = await runtime.execute<{ connectionId: string; reconnected: boolean }>(
+              'kernel.channel.connect',
+              {
+                provider: 'gitlab_pat',
+                externalAccountId,
+                displayName: input.displayName ?? `@${summary.accountLogin}`,
+                scopes: [],
+                expiresAt: null,
+                credential: { keyId: sealed.keyId, envelope: sealed.envelope.toString('base64') },
+              } satisfies ChannelConnectInput,
+              { actor, orgId, idempotencyKey: `gitlab-connect:${input.idempotencyKey}` },
+            );
+            let saved: GithubBindingSaveResult;
+            try {
+              saved = await runtime.execute<GithubBindingSaveResult>(
+                'projects.github.binding.save',
+                {
+                  projectId: input.projectId,
+                  channelConnectionId: conn.connectionId,
+                  githubEnabled: true,
+                  ...(input.taskKeyPrefix !== undefined ? { taskKeyPrefix: input.taskKeyPrefix } : {}),
+                  ...(input.backfillTaskNumbers !== undefined ? { backfillTaskNumbers: input.backfillTaskNumbers } : {}),
+                },
+                { actor, orgId, idempotencyKey: input.idempotencyKey },
+              );
+            } catch (error) {
+              if (!conn.reconnected) {
+                await runtime.execute('kernel.channel.disconnect', { connectionId: conn.connectionId }, { actor, orgId }).catch(() => {});
+              }
+              throw error;
+            }
+            const targetConnectionId = saved.binding.channelConnectionId;
+            if (
+              previous.binding &&
+              (previous.binding.provider === 'github_pat' ||
+                previous.binding.provider === 'gitlab_pat' ||
+                previous.binding.provider === 'bitbucket_token') &&
+              previous.binding.channelConnectionId !== targetConnectionId
+            ) {
+              await runtime
+                .execute('kernel.channel.disconnect', { connectionId: previous.binding.channelConnectionId }, { actor, orgId })
+                .catch(() => {});
+            }
+            const hookKey = randomBytes(24).toString('base64url');
+            await runtime.execute<GithubHookSetResult>(
+              'projects.github.hook_set',
+              { connectionId: targetConnectionId, hookKeySha256: githubHookKeyHash(hookKey) },
+              { actor, orgId },
+            );
+            const base = (channels.apiUrl ?? channels.publicUrl ?? '').replace(/\/+$/, '');
+            const webhookUrl = `${base}/api/projects/gitlab/webhook/${hookKey}`;
+            const refreshed = await runtime.query<GithubBindingGetResult>('projects.github.binding.get', { projectId: input.projectId }, { actor, orgId });
+            return {
+              connectionId: targetConnectionId,
+              binding: refreshed.binding ?? saved.binding,
+              webhookUrl,
+              availableRepos: summary.repos.map((r) => ({
+                provider: 'gitlab' as const,
+                githubRepoId: r.externalRepoId,
+                externalRepoId: r.externalRepoId,
+                repoFullName: r.repoFullName,
+                defaultBranch: r.defaultBranch,
+                privateRepo: r.privateRepo,
+              })),
+              backfilledCount: saved.backfilledCount,
+            };
+          }),
+        ),
+        connectBitbucket: os.projects.github.connectBitbucket.handler(({ context, input }) =>
+          inProjects(context, async (orgId, actor) => {
+            await requireOwnerOrAdmin(context, 'Chỉ chủ sở hữu hoặc quản trị viên mới kết nối được Bitbucket cho dự án');
+            if (!channels || channels.broker.id === 'none') {
+              throw new DomainError('BROKER_NOT_CONFIGURED', 503, 'Chưa cấu hình khóa mã hóa thông tin kết nối trên máy chủ');
+            }
+            if (!channels.bitbucket) {
+              throw new DomainError('BITBUCKET_UNAVAILABLE', 503, 'Kết nối Bitbucket chưa sẵn sàng trên máy chủ');
+            }
+            const previous = await runtime.query<GithubBindingGetResult>(
+              'projects.github.binding.get',
+              { projectId: input.projectId },
+              { actor, orgId },
+            );
+            const summary = await channels.bitbucket
+              .inspectTokenAndListRepos(input.accessToken, input.workspace)
+              .catch((error: unknown) => {
+                throw githubFailure(error);
+              });
+            const externalAccountId = `${summary.workspace}:${input.projectId}`;
+            const sealed = channels.broker.seal(
+              JSON.stringify({ accessToken: input.accessToken, webhookSecret: input.webhookSecret, workspace: summary.workspace }),
+              { orgId, provider: 'bitbucket_token', externalAccountId },
+            );
+            const conn = await runtime.execute<{ connectionId: string; reconnected: boolean }>(
+              'kernel.channel.connect',
+              {
+                provider: 'bitbucket_token',
+                externalAccountId,
+                displayName: input.displayName ?? summary.workspace,
+                scopes: [],
+                expiresAt: null,
+                credential: { keyId: sealed.keyId, envelope: sealed.envelope.toString('base64') },
+              } satisfies ChannelConnectInput,
+              { actor, orgId, idempotencyKey: `bitbucket-connect:${input.idempotencyKey}` },
+            );
+            let saved: GithubBindingSaveResult;
+            try {
+              saved = await runtime.execute<GithubBindingSaveResult>(
+                'projects.github.binding.save',
+                {
+                  projectId: input.projectId,
+                  channelConnectionId: conn.connectionId,
+                  githubEnabled: true,
+                  ...(input.taskKeyPrefix !== undefined ? { taskKeyPrefix: input.taskKeyPrefix } : {}),
+                  ...(input.backfillTaskNumbers !== undefined ? { backfillTaskNumbers: input.backfillTaskNumbers } : {}),
+                },
+                { actor, orgId, idempotencyKey: input.idempotencyKey },
+              );
+            } catch (error) {
+              if (!conn.reconnected) {
+                await runtime.execute('kernel.channel.disconnect', { connectionId: conn.connectionId }, { actor, orgId }).catch(() => {});
+              }
+              throw error;
+            }
+            const targetConnectionId = saved.binding.channelConnectionId;
+            if (
+              previous.binding &&
+              (previous.binding.provider === 'github_pat' ||
+                previous.binding.provider === 'gitlab_pat' ||
+                previous.binding.provider === 'bitbucket_token') &&
+              previous.binding.channelConnectionId !== targetConnectionId
+            ) {
+              await runtime
+                .execute('kernel.channel.disconnect', { connectionId: previous.binding.channelConnectionId }, { actor, orgId })
+                .catch(() => {});
+            }
+            const hookKey = randomBytes(24).toString('base64url');
+            await runtime.execute<GithubHookSetResult>(
+              'projects.github.hook_set',
+              { connectionId: targetConnectionId, hookKeySha256: githubHookKeyHash(hookKey) },
+              { actor, orgId },
+            );
+            const base = (channels.apiUrl ?? channels.publicUrl ?? '').replace(/\/+$/, '');
+            const webhookUrl = `${base}/api/projects/bitbucket/webhook/${hookKey}`;
+            const refreshed = await runtime.query<GithubBindingGetResult>('projects.github.binding.get', { projectId: input.projectId }, { actor, orgId });
+            return {
+              connectionId: targetConnectionId,
+              binding: refreshed.binding ?? saved.binding,
+              webhookUrl,
+              availableRepos: summary.repos.map((r) => ({
+                provider: 'bitbucket' as const,
+                githubRepoId: r.externalRepoId,
+                externalRepoId: r.externalRepoId,
                 repoFullName: r.repoFullName,
                 defaultBranch: r.defaultBranch,
                 privateRepo: r.privateRepo,
@@ -8365,11 +8557,15 @@ export function createRpcHandler(
             if (!current.binding) {
               throw new DomainError('GITHUB_NOT_CONNECTED', 404, 'Dự án chưa kết nối GitHub');
             }
-            if (current.binding.provider !== 'github_pat') {
-              throw new DomainError('GITHUB_PAT_ONLY', 409, 'Chỉ kết nối bằng PAT mới dùng đường dẫn webhook riêng');
+            if (
+              current.binding.provider !== 'github_pat' &&
+              current.binding.provider !== 'gitlab_pat' &&
+              current.binding.provider !== 'bitbucket_token'
+            ) {
+              throw new DomainError('GITHUB_PAT_ONLY', 409, 'Chỉ kết nối bằng token cá nhân mới dùng đường dẫn webhook riêng');
             }
             if (input.webhookSecret !== undefined) {
-              throw new DomainError('GITHUB_PAT_ROTATE_SECRET_RECONNECT', 422, 'Để thay đổi webhook secret, hãy kết nối lại PAT ở biểu mẫu trên');
+              throw new DomainError('GITHUB_PAT_ROTATE_SECRET_RECONNECT', 422, 'Để thay đổi webhook secret, hãy kết nối lại ở biểu mẫu trên');
             }
             const hookKey = randomBytes(24).toString('base64url');
             const setRes = await runtime.execute<GithubHookSetResult>(
@@ -8378,24 +8574,30 @@ export function createRpcHandler(
               { actor, orgId },
             );
             const base = (channels?.apiUrl ?? channels?.publicUrl ?? '').replace(/\/+$/, '');
+            const providerSegment =
+              current.binding.provider === 'gitlab_pat'
+                ? 'gitlab'
+                : current.binding.provider === 'bitbucket_token'
+                  ? 'bitbucket'
+                  : 'github';
             return {
               hookId: setRes.hookId,
-              webhookUrl: `${base}/api/projects/github/webhook/${hookKey}`,
+              webhookUrl: `${base}/api/projects/${providerSegment}/webhook/${hookKey}`,
               standing: 'active' as const,
             };
           }),
         ),
         listAvailableRepos: os.projects.github.listAvailableRepos.handler(({ context, input }) =>
           inProjects(context, async (orgId, actor) => {
-            await requireOwnerOrAdmin(context, 'Chỉ chủ sở hữu hoặc quản trị viên mới xem được danh sách kho GitHub');
-            if (!channels?.github) {
-              throw new DomainError('GITHUB_UNAVAILABLE', 503, 'Kết nối GitHub chưa sẵn sàng trên máy chủ');
-            }
+            await requireOwnerOrAdmin(context, 'Chỉ chủ sở hữu hoặc quản trị viên mới xem được danh sách kho mã nguồn');
             const current = await runtime.query<GithubBindingGetResult>('projects.github.binding.get', { projectId: input.projectId }, { actor, orgId });
             if (!current.binding) {
-              throw new DomainError('GITHUB_NOT_CONNECTED', 404, 'Dự án chưa kết nối GitHub');
+              throw new DomainError('GITHUB_NOT_CONNECTED', 404, 'Dự án chưa kết nối Git');
             }
             if (current.binding.provider === 'github_app') {
+              if (!channels?.github) {
+                throw new DomainError('GITHUB_UNAVAILABLE', 503, 'Kết nối GitHub chưa sẵn sàng trên máy chủ');
+              }
               if (!channels.github.hasAppCredentials) {
                 throw new DomainError('GITHUB_APP_NOT_CONFIGURED', 503, 'Máy chủ chưa cấu hình GitHub App');
               }
@@ -8405,18 +8607,78 @@ export function createRpcHandler(
               const repos = await channels.github.listInstallationRepos(current.binding.externalAccountId).catch((error: unknown) => {
                 throw githubFailure(error);
               });
-              return { repos: repos.map((r) => ({ ...r })) };
+              return {
+                repos: repos.map((r) => ({
+                  provider: 'github' as const,
+                  githubRepoId: r.githubRepoId,
+                  externalRepoId: r.githubRepoId,
+                  repoFullName: r.repoFullName,
+                  defaultBranch: r.defaultBranch,
+                  privateRepo: r.privateRepo,
+                })),
+              };
             }
             if (input.accessToken) {
+              if (current.binding.provider === 'gitlab_pat') {
+                if (!channels?.gitlab) {
+                  throw new DomainError('GITLAB_UNAVAILABLE', 503, 'Kết nối GitLab chưa sẵn sàng trên máy chủ');
+                }
+                const summary = await channels.gitlab.inspectPatAndListProjects(input.accessToken).catch((error: unknown) => {
+                  throw githubFailure(error);
+                });
+                return {
+                  repos: summary.repos.map((r) => ({
+                    provider: 'gitlab' as const,
+                    githubRepoId: r.externalRepoId,
+                    externalRepoId: r.externalRepoId,
+                    repoFullName: r.repoFullName,
+                    defaultBranch: r.defaultBranch,
+                    privateRepo: r.privateRepo,
+                  })),
+                };
+              }
+              if (current.binding.provider === 'bitbucket_token') {
+                if (!channels?.bitbucket) {
+                  throw new DomainError('BITBUCKET_UNAVAILABLE', 503, 'Kết nối Bitbucket chưa sẵn sàng trên máy chủ');
+                }
+                const workspace = (current.binding.externalAccountId ?? '').split(':')[0] ?? '';
+                const summary = await channels.bitbucket
+                  .inspectTokenAndListRepos(input.accessToken, workspace)
+                  .catch((error: unknown) => {
+                    throw githubFailure(error);
+                  });
+                return {
+                  repos: summary.repos.map((r) => ({
+                    provider: 'bitbucket' as const,
+                    githubRepoId: r.externalRepoId,
+                    externalRepoId: r.externalRepoId,
+                    repoFullName: r.repoFullName,
+                    defaultBranch: r.defaultBranch,
+                    privateRepo: r.privateRepo,
+                  })),
+                };
+              }
+              if (!channels?.github) {
+                throw new DomainError('GITHUB_UNAVAILABLE', 503, 'Kết nối GitHub chưa sẵn sàng trên máy chủ');
+              }
               const summary = await channels.github.inspectPatAndListRepos(input.accessToken).catch((error: unknown) => {
                 throw githubFailure(error);
               });
-              return { repos: summary.repos.map((r) => ({ ...r })) };
+              return {
+                repos: summary.repos.map((r) => ({
+                  provider: 'github' as const,
+                  githubRepoId: r.githubRepoId,
+                  externalRepoId: r.githubRepoId,
+                  repoFullName: r.repoFullName,
+                  defaultBranch: r.defaultBranch,
+                  privateRepo: r.privateRepo,
+                })),
+              };
             }
             throw new DomainError(
               'GITHUB_PAT_REPOS_NEED_TOKEN',
               422,
-              'Với kết nối PAT, hãy dán lại PAT để tải danh sách kho mới hoặc chọn từ danh sách đã nạp khi kết nối',
+              'Với kết nối token, hãy dán lại token để tải danh sách kho mới hoặc chọn từ danh sách đã nạp khi kết nối',
             );
           }),
         ),
@@ -8435,15 +8697,18 @@ export function createRpcHandler(
         taskLinks: os.projects.github.taskLinks.handler(projectsQuery('projects.github.task_links')),
         taskLinkAdd: os.projects.github.taskLinkAdd.handler(({ context, input }) =>
           inProjects(context, async (orgId, actor) => {
-            const parsed = parseGithubItemUrl(input.url);
+            const parsed = parseGitItemUrl(input.url);
             if (!parsed) {
-              throw new DomainError('GITHUB_URL_INVALID', 400, 'Liên kết phải trỏ tới issue hoặc pull request trên github.com');
+              throw new DomainError('GITHUB_URL_INVALID', 400, 'Liên kết phải trỏ tới issue hoặc pull/merge request trên GitHub, GitLab hoặc Bitbucket');
             }
             const prepared = await runtime.query<GithubLinkPrepareResult>(
               'projects.github.link.prepare',
               { projectId: input.projectId, taskId: input.taskId, repoFullName: parsed.repoFullName },
               { actor, orgId },
             );
+            if (parsed.provider !== prepared.gitProvider) {
+              throw new DomainError('GITHUB_PROVIDER_MISMATCH', 400, 'Liên kết không khớp với nhà cung cấp Git đã kết nối của dự án');
+            }
             let resolvedKind: 'issue' | 'pull_request' = parsed.kind;
             let resolvedUrl = parsed.canonicalUrl;
             let externalTitle = `${prepared.repoFullName}#${parsed.externalNumber}`;
@@ -8479,6 +8744,7 @@ export function createRpcHandler(
               {
                 projectId: input.projectId,
                 taskId: input.taskId,
+                provider: parsed.provider,
                 repoFullName: prepared.repoFullName,
                 kind: resolvedKind,
                 externalNumber: parsed.externalNumber,

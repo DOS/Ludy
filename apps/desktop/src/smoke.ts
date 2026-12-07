@@ -16,18 +16,28 @@ export const SMOKE_POLL_MS = 500;
 export const SMOKE_COMMANDS = ['sign-in', 'cancel-sign-in', 'sign-out', 'check-update', 'restart', 'quit'] as const;
 export type SmokeCommand = (typeof SMOKE_COMMANDS)[number];
 
-// The folder to use, or null (the normal case). Only a local non-UNC absolute folder, and only with a literal loopback Ludy address.
-export function smokeDirFor(env: Readonly<Record<string, string | undefined>>, ludyUrl: string | null): string | null {
+function isLiteralLoopbackUrl(raw: string): boolean {
+  try {
+    const parsed = new URL(raw);
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return false;
+    if (parsed.username !== '' || parsed.password !== '') return false;
+    return LOOPBACK_LITERALS.has(parsed.hostname.toLowerCase());
+  } catch {
+    return false;
+  }
+}
+
+// The folder to use, or null (the normal case). Only a local non-UNC absolute folder, and only with literal loopback Ludy app/API addresses.
+export function smokeDirFor(
+  env: Readonly<Record<string, string | undefined>>,
+  ludyUrl: string | null,
+  ludyApiUrl?: string | null,
+): string | null {
   const dir = env[SMOKE_DIR_ENV]?.trim();
   if (!dir || !isAbsolute(dir) || /^[\\/]{2}/.test(dir) || ludyUrl === null) return null;
-  try {
-    const parsed = new URL(ludyUrl);
-    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return null;
-    if (parsed.username !== '' || parsed.password !== '') return null;
-    return LOOPBACK_LITERALS.has(parsed.hostname.toLowerCase()) ? dir : null;
-  } catch {
-    return null;
-  }
+  if (!isLiteralLoopbackUrl(ludyUrl)) return null;
+  if (ludyApiUrl !== undefined && ludyApiUrl !== null && !isLiteralLoopbackUrl(ludyApiUrl)) return null;
+  return dir;
 }
 
 export function parseSmokeCommand(text: string): SmokeCommand | null {
