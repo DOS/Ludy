@@ -1,0 +1,103 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// What a rewrite of published minutes for a client may not change (#7192, from the AI integration audit): a name nobody said, a negation turned around, a date or a weekday of another item, and a
+// quotation, a number in words or a day word the minutes do not hold. The portal draft check (meeting-portal-update.ts) already refuses links, contacts, directives and digits outside the minutes; these
+// are the checks the summary and translation features have, applied to a text a customer reads. All of them are code on the model's text, linear in it, and say "no" only when they can see the change:
+// a text they cannot read passes as before, and a refusal sends the person to the deterministic draft, never to a blocked screen.
+import { addsName, headingAddsName, nameGuard, norm, wordsOf } from './member-vy/added-names.ts';
+import { claimsGrounded } from './member-vy/meeting-grounding.ts';
+import { datesIn, datesOrWeekdaysDiffer } from './member-vy/meeting-translation-dates.ts';
+import { negationFlipped } from './member-vy/translation-negation.ts';
+
+export interface PortalDraftSource {
+  projectName: string;
+  portalLabel: string;
+  meetingTitle: string;
+  meetingDate: string;
+  summary: string;
+  decisions: readonly string[];
+  items: readonly { title: string; whenDate: string | null }[];
+}
+
+// How much of the shorter sentence's words (three at least) the other holds before the two are read as the same statement.
+const SAME_STATEMENT = 0.6;
+const MIN_WORDS = 3;
+const NEGATION_WORDS = new Set(['không', 'chưa', 'chẳng', 'đừng', 'chớ', 'not', 'no', 'never', 'cannot', 'without', 'nothing', 'nobody', 'none', 'neither']);
+
+const sentencesOf = (text: string): string[] =>
+  text
+    .split(/(?<=[.!?。])\s+|\n+/u)
+    .map((part) => part.replace(/^[\s\-*•#>]+/u, '').trim())
+    .filter((part) => part !== '');
+
+const contentWords = (sentence: string): Set<string> => new Set(wordsOf(sentence).map(norm).filter((w) => [...w].length >= 2 && !NEGATION_WORDS.has(w)));
+
+// The sentence of `candidates` that says the most of what `sentence` says, with how much: the words they share over the words of the shorter, none when either has fewer than three.
+function bestMatch(sentence: string, candidates: readonly string[]): { text: string; share: number } | null {
+  const words = contentWords(sentence);
+  if (words.size < MIN_WORDS) return null;
+  let best: { text: string; share: number } | null = null;
+  for (const candidate of candidates) {
+    const other = contentWords(candidate);
+    if (other.size < MIN_WORDS) continue;
+    let shared = 0;
+    for (const w of words) if (other.has(w)) shared += 1;
+    const share = shared / Math.min(words.size, other.size);
+    if (share >= SAME_STATEMENT && (best === null || share > best.share)) best = { text: candidate, share };
+  }
+  return best;
+}
+
+const sourceSentences = (source: PortalDraftSource): string[] => [...sentencesOf(source.summary), ...source.decisions.flatMap(sentencesOf), ...source.items.flatMap((item) => sentencesOf(item.title))];
+
+// Every text the draft may draw a word from: the minutes, the item dates and the labels the person chose.
+function trustedText(source: PortalDraftSource): string {
+  return [source.projectName, source.portalLabel, source.meetingTitle, source.meetingDate, source.summary, ...source.decisions, ...source.items.flatMap((item) => [item.title, item.whenDate ?? ''])]
+    .filter((part) => part !== '')
+    .join('\n');
+}
+
+/** Whether the draft's title or body holds a capitalised name that neither the minutes nor the labels hold (a person or a company the model added). */
+export function portalDraftAddsName(source: PortalDraftSource, title: string, bodyMd: string): boolean {
+  const guard = nameGuard([trustedText(source)], { prose: true, foldMarks: true, headingSeparators: true });
+  return headingAddsName(guard, title) || addsName(bodyMd, [trustedText(source)], { prose: true, foldMarks: true });
+}
+
+/** Whether a sentence of the draft says the opposite (a negation dropped or added) of the sentence of the minutes it is closest to, in either direction. Silent when no sentences match. */
+export function portalDraftFlipsNegation(source: PortalDraftSource, draft: string): boolean {
+  const from = sourceSentences(source);
+  const into = sentencesOf(draft);
+  for (const sentence of into) {
+    const match = bestMatch(sentence, from);
+    if (match !== null && negationFlipped(match.text, sentence)) return true;
+  }
+  for (const sentence of from) {
+    const match = bestMatch(sentence, into);
+    if (match !== null && negationFlipped(sentence, match.text)) return true;
+  }
+  return false;
+}
+
+/** Whether the draft writes a date or a weekday that the minutes do not hold, or puts an item's name beside a date that is not its own (a date moved to another line). */
+export function portalDraftMovesDate(source: PortalDraftSource, title: string, bodyMd: string): boolean {
+  const combined = `${title}\n${bodyMd}`;
+  if (datesOrWeekdaysDiffer(trustedText(source), combined)) return true;
+  for (const sentence of sentencesOf(bodyMd)) {
+    if (datesIn(sentence).length === 0) continue;
+    const words = contentWords(sentence);
+    for (const item of source.items) {
+      if (item.whenDate === null) continue;
+      const itemWords = contentWords(item.title);
+      if (itemWords.size < 2) continue;
+      let shared = 0;
+      for (const w of itemWords) if (words.has(w)) shared += 1;
+      // The sentence names this item (most of its words) and writes a date: it has to be the item's own date.
+      if (shared / itemWords.size >= SAME_STATEMENT && datesOrWeekdaysDiffer(item.whenDate, sentence)) return true;
+    }
+  }
+  return false;
+}
+
+/** Whether the draft holds a quotation, a number in words or a weekday or relative date that the minutes and labels do not hold. */
+export function portalDraftClaimsUngrounded(source: PortalDraftSource, title: string, bodyMd: string): boolean {
+  return !claimsGrounded(`${title}\n${bodyMd}`, trustedText(source));
+}
