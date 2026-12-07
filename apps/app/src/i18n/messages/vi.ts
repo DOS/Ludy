@@ -18846,6 +18846,7 @@ export const vi = {
       finance_supplier_payable_line: 'Diễn đạt các hóa đơn mua đang chờ chi',
       meetings_transcribe: 'Ghi lời cuộc họp thành văn bản',
       meetings_summary: 'Tóm tắt cuộc họp, các quyết định và việc cần làm',
+      meetings_live_summary: 'Ghi chú nhanh liên tục của cuộc họp đang ghi âm, vài dòng mỗi nửa phút',
       meetings_translate: 'Dịch bản tóm tắt cuộc họp giữa tiếng Việt và tiếng Anh',
       meetings_ask: 'Trả lời câu hỏi về các cuộc họp bạn đọc được, mỗi câu kèm dòng bản ghi',
       meetings_adherence: 'So các mục định bàn của một cuộc họp với bản ghi, mỗi mục đã bàn kèm dòng bản ghi cho thấy điều đó',

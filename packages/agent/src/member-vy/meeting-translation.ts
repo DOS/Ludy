@@ -18,6 +18,7 @@ import { glossaryData, glossaryTerms, spellGlossary, termsInSource, writesTerm }
 import { KNOWN_WORDS, addsName, midSentenceCapitals, norm, trimEdges, wordsOf } from './added-names.ts';
 import { numbersIn } from './meeting-summary.ts';
 import { refuseMoved } from './meeting-translation-order.ts';
+import { amountsDisagree } from './translation-amounts.ts';
 import type { BoundPorts } from './ports.ts';
 import { runFeature } from './run-feature.ts';
 
@@ -282,6 +283,8 @@ export function checkSegment(source: TranslationSegmentInput, answered: string |
   const original = numberTokens(source.text);
   const translated = numberTokens(text);
   if (translated.some((token) => !held(token, original))) return refuse('INVENTED_NUMBER');
+  // The digits may match while the sum does not ("2 triệu" as "2 billion", "1,5 tỷ" as "15 billion", dong as dollars): the amounts are read as values and compared (#7153).
+  if (amountsDisagree(source.text, text)) return refuse('INVENTED_NUMBER');
   const known = contactsIn(source.text);
   for (const contact of contactsIn(text)) if (!known.has(contact)) return refuse('CONTACT_ADDED');
   if (hasObfuscatedContactOrLink(text, [source.text])) return refuse('CONTACT_ADDED');

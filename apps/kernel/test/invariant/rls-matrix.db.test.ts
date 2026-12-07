@@ -156,6 +156,9 @@ const PENDING_TABLES = new Set<string>([
   // #7039 (Stock costing methods, Build 14a, step 0; Refs #2525): per-entity fiscal-year costing policy and append-only FIFO closing layers. Lands before their tables.
   'ludy_finance.stock_costing_policy',
   'ludy_finance.stock_period_layer',
+  // #7041 (Inter-warehouse transfers, Build 14c, step 0; Refs #2525): transfer header and append-only transfer lines. Lands before their tables.
+  'ludy_finance.stock_transfer',
+  'ludy_finance.stock_transfer_line',
   // #7040 (Multiple warehouses, Build 14b; Refs #2525): ludy_finance.stock_warehouse graduated to active RLS checks in Step 1.
   // Stage 13 HR (#6740, #6741, #6742): all three Stage 13 features (BHXH C12 reconcile #6741, PIT finalization #6742, and 3-step SME performance appraisal #6740) are graduated to active RLS checks.
   // Stage 12 HR (#6670, #6671, #6672, #6673 promoted): #6671 (approval_delegation) landed in 20270504110000 alongside 12A/12C/12D and is covered by active RLS checks.
@@ -419,6 +422,7 @@ const MEMBER_VY_UNREACHED = new Map<string, ReadonlyArray<'update' | 'delete'>>(
   ['ludy_finance.stock_costing_policy', ['update']],
   ['ludy_finance.stock_count', ['update']],
   ['ludy_finance.stock_item', ['update']],
+  ['ludy_finance.stock_transfer', ['update']],
   ['ludy_finance.stock_warehouse', ['update']],
   ['ludy_finance.supplier_bank_account', ['update']],
   ['ludy_finance.supplier_payment', ['update']],
@@ -655,6 +659,8 @@ const APPEND_ONLY = new Set<string>([
   'ludy_finance.stock_count_line',
   // #7039 (Stock costing methods, Build 14a, step 0; Refs #2525): remaining open FIFO cost layers at the end of a closed month; append-only (SELECT and INSERT only) like stock_period and stock_period_item.
   'ludy_finance.stock_period_layer',
+  // #7041 (Inter-warehouse transfers, Build 14c, step 0; Refs #2525): transfer lines are entered once for a draft transfer; append-only (SELECT and INSERT only) like stock_count_line.
+  'ludy_finance.stock_transfer_line',
   // #3113 S1: a change of a supplier's bank account is a new row; the history is never edited or deleted.
   'ludy_finance.supplier_bank_account_change',
   // #4487 (Stage 5D): append-only candidate stage-entry history for funnel BI (SELECT and INSERT only; no runtime role holds UPDATE or DELETE).
@@ -791,6 +797,9 @@ const stockCostingYear = () => 2080 + (stockCostingYearSeq++ % 20);
 // A warehouse (#7040, Refs #2525) has a unique case-insensitive code per legal entity.
 let stockWarehouseSeq = 0;
 const stockWarehouseCode = () => `WH-${++stockWarehouseSeq}`;
+// A stock transfer (#7041, Refs #2525) has a unique transfer_no per legal entity.
+let stockTransferSeq = 0;
+const stockTransferNo = () => `CK-2026-${String(++stockTransferSeq).padStart(4, '0')}`;
 // A bank template (#2532) is unique per entity and name: each seeded one takes the next number.
 let bankTemplateSeq = 0;
 // A department (#3403) is unique per entity and name: each seeded one takes the next number.
@@ -3332,6 +3341,40 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
           unit_cost: '10000',
           remaining_value: '50000',
         },
+      };
+    },
+  },
+  // #7041 (Inter-warehouse transfers, Build 14c, step 0; Refs #2525): draft/confirmed/cancelled transfer between two warehouses of the same legal entity.
+  // Takes the org's default legal entity via b_legal_entity; owners, admins and members insert and advance status (column grant, no delete), viewers read only. Lands in PENDING_TABLES before its migration.
+  'ludy_finance.stock_transfer': {
+    update: { set: 'status = status' },
+    make: (o) => {
+      const fromWh = randomUUID();
+      const toWh = randomUUID();
+      return {
+        setup: [
+          { table: 'ludy_finance.stock_warehouse', values: { org_id: o.id, id: fromWh, code: stockWarehouseCode(), name: 'Kho nguon' } },
+          { table: 'ludy_finance.stock_warehouse', values: { org_id: o.id, id: toWh, code: stockWarehouseCode(), name: 'Kho dich' } },
+        ],
+        row: { org_id: o.id, id: randomUUID(), transfer_no: stockTransferNo(), transfer_date: '2026-11-03', from_warehouse_id: fromWh, to_warehouse_id: toWh },
+      };
+    },
+  },
+  // #7041 (Inter-warehouse transfers, Build 14c, step 0; Refs #2525): lines of a stock transfer, append-only (SELECT and INSERT only) like stock_count_line.
+  'ludy_finance.stock_transfer_line': {
+    make: (o) => {
+      const fromWh = randomUUID();
+      const toWh = randomUUID();
+      const item = randomUUID();
+      const transfer = randomUUID();
+      return {
+        setup: [
+          { table: 'ludy_finance.stock_warehouse', values: { org_id: o.id, id: fromWh, code: stockWarehouseCode(), name: 'Kho nguon' } },
+          { table: 'ludy_finance.stock_warehouse', values: { org_id: o.id, id: toWh, code: stockWarehouseCode(), name: 'Kho dich' } },
+          { table: 'ludy_finance.stock_item', values: { org_id: o.id, id: item, code: stockCode(), name: 'RLS matrix', unit: 'cái', stock_account: '156' } },
+          { table: 'ludy_finance.stock_transfer', values: { org_id: o.id, id: transfer, transfer_no: stockTransferNo(), transfer_date: '2026-11-03', from_warehouse_id: fromWh, to_warehouse_id: toWh } },
+        ],
+        row: { org_id: o.id, id: randomUUID(), transfer_id: transfer, line_no: 1, item_id: item, quantity: '5' },
       };
     },
   },
