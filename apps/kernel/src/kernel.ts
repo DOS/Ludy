@@ -328,6 +328,22 @@ export function transcribeEnabled(config: Pick<Config, 'MEETINGS_TRANSCRIBE' | '
   return config.MEETINGS_TRANSCRIBE === 'on' && Boolean(config.TRANSCRIBE_BASE_URL) && Boolean(config.TRANSCRIBE_MODEL);
 }
 
+// Reuse AI_API_KEY for transcription only when TRANSCRIBE_API_KEY is unset and both base URLs share the exact same origin (#7037).
+export function resolveTranscribeApiKey(
+  config: Pick<Config, 'TRANSCRIBE_API_KEY' | 'TRANSCRIBE_BASE_URL' | 'AI_API_KEY' | 'AI_BASE_URL'>,
+): string | null {
+  if (config.TRANSCRIBE_API_KEY) return config.TRANSCRIBE_API_KEY;
+  if (!config.AI_API_KEY || !config.TRANSCRIBE_BASE_URL || !config.AI_BASE_URL) return null;
+  try {
+    const transcribeUrl = new URL(config.TRANSCRIBE_BASE_URL);
+    const aiUrl = new URL(config.AI_BASE_URL);
+    if (transcribeUrl.origin === 'null' || transcribeUrl.origin !== aiUrl.origin) return null;
+    return config.AI_API_KEY;
+  } catch {
+    return null;
+  }
+}
+
 // The meeting bot may be started only with MEETINGS_BOT=on (ADR-0052 L4b, #6080); off by default.
 export function botEnabled(config: Pick<Config, 'MEETINGS_BOT'>): boolean {
   return config.MEETINGS_BOT === 'on';
@@ -1389,7 +1405,7 @@ export function createKernel(config: Config, adapters: KernelAdapters): Kernel {
             usageLimits: usageLimits(config),
             securityAlerts: alerts,
             aiPrice: { inputPerMTok: config.AI_PRICE_INPUT_PER_MTOK, outputPerMTok: config.AI_PRICE_OUTPUT_PER_MTOK, audioPerMinute: config.AI_PRICE_AUDIO_PER_MIN, defaultMonthlyBudget: config.AI_DEFAULT_MONTHLY_BUDGET ?? null },
-            ...(transcribeEnabled(config) ? { meetingsTranscribe: { provider: { baseURL: config.TRANSCRIBE_BASE_URL as string, apiKey: config.TRANSCRIBE_API_KEY ?? null, model: config.TRANSCRIBE_MODEL as string, mode: config.TRANSCRIBE_API_MODE }, measurer: mediaMeasurerFor(config.MEDIA_URL, config.MEDIA_CALL_TIMEOUT_MS) } } : {}),
+            ...(transcribeEnabled(config) ? { meetingsTranscribe: { provider: { baseURL: config.TRANSCRIBE_BASE_URL as string, apiKey: resolveTranscribeApiKey(config), model: config.TRANSCRIBE_MODEL as string, mode: config.TRANSCRIBE_API_MODE }, measurer: mediaMeasurerFor(config.MEDIA_URL, config.MEDIA_CALL_TIMEOUT_MS) } } : {}),
             outboxLagPauseSeconds: config.OUTBOX_LAG_PAUSE_SECONDS,
             ...(vapid ? { push: { sender: createPushSender(vapid), brand: config.BRAND_NAME } } : {}),
             ...(resolved.nativePush ? { nativePush: resolved.nativePush } : {}),

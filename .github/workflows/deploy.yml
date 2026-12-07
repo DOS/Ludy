@@ -22,6 +22,11 @@ name: deploy
 # Opt-in (#3531): when DEPLOY_MODULES_ENVIRONMENT names the environment being deployed, the deploy writes
 # LUDY_MODULES=<DEPLOY_LUDY_MODULES> into the host's env file and verifies /api/config reports those modules (plus kernel).
 # Define DEPLOY_MODULES_ENVIRONMENT and DEPLOY_LUDY_MODULES in the environment only.
+#
+# Opt-in (#7037): when DEPLOY_MEETINGS_AI_ENVIRONMENT names the environment being deployed, the deploy writes the allowlisted
+# meetings AI settings (DEPLOY_MEETINGS_SUMMARY, DEPLOY_MEETINGS_TRANSCRIBE, DEPLOY_TRANSCRIBE_BASE_URL,
+# DEPLOY_TRANSCRIBE_MODEL, DEPLOY_TRANSCRIBE_API_MODE, DEPLOY_AI_PRICE_AUDIO_PER_MIN, and optional secret
+# DEPLOY_TRANSCRIBE_API_KEY) into the host's env file. Define all of these in the environment only.
 
 on:
   push:
@@ -419,21 +424,93 @@ jobs:
             echo "modules=$MODULES"
           } >> "$GITHUB_OUTPUT"
 
+      # Opt-in (#7037): when DEPLOY_MEETINGS_AI_ENVIRONMENT names this environment, write the allowlisted meetings AI
+      # settings to a private file, check it with deploy.sh check-meetings-ai, upload it with the release, and pass
+      # --meetings-ai-settings to deploy.sh deploy. Define all of these in the environment only.
+      - name: Prepare the meetings AI settings
+        id: meetings_ai
+        if: steps.config.outputs.ready == 'true' && needs.target.outputs.action == 'deploy'
+        env:
+          ENVIRONMENT: ${{ needs.target.outputs.environment }}
+          OPT_IN: ${{ vars.DEPLOY_MEETINGS_AI_ENVIRONMENT }}
+          DEPLOY_MEETINGS_SUMMARY: ${{ vars.DEPLOY_MEETINGS_SUMMARY }}
+          DEPLOY_MEETINGS_TRANSCRIBE: ${{ vars.DEPLOY_MEETINGS_TRANSCRIBE }}
+          DEPLOY_TRANSCRIBE_BASE_URL: ${{ vars.DEPLOY_TRANSCRIBE_BASE_URL }}
+          DEPLOY_TRANSCRIBE_MODEL: ${{ vars.DEPLOY_TRANSCRIBE_MODEL }}
+          DEPLOY_TRANSCRIBE_API_MODE: ${{ vars.DEPLOY_TRANSCRIBE_API_MODE }}
+          DEPLOY_AI_PRICE_AUDIO_PER_MIN: ${{ vars.DEPLOY_AI_PRICE_AUDIO_PER_MIN }}
+          DEPLOY_TRANSCRIBE_API_KEY: ${{ secrets.DEPLOY_TRANSCRIBE_API_KEY }}
+        run: |
+          set -euo pipefail
+          any_set=0
+          for src in DEPLOY_MEETINGS_SUMMARY DEPLOY_MEETINGS_TRANSCRIBE DEPLOY_TRANSCRIBE_BASE_URL DEPLOY_TRANSCRIBE_MODEL DEPLOY_TRANSCRIBE_API_MODE DEPLOY_AI_PRICE_AUDIO_PER_MIN DEPLOY_TRANSCRIBE_API_KEY; do
+            if [ -n "${!src}" ]; then any_set=1; break; fi
+          done
+          if [ "$OPT_IN" != "$ENVIRONMENT" ]; then
+            echo 'enabled=false' >> "$GITHUB_OUTPUT"
+            if ((any_set)); then
+              echo "::notice title=Meetings AI settings ignored::DEPLOY_MEETINGS_*, DEPLOY_TRANSCRIBE_*, or DEPLOY_AI_PRICE_AUDIO_PER_MIN settings are defined but DEPLOY_MEETINGS_AI_ENVIRONMENT is not '$ENVIRONMENT': the host env file is left alone. Define them in the environment only."
+            else
+              echo 'No meetings AI settings opted in for this environment: the host env file is left alone.'
+            fi
+            exit 0
+          fi
+          summary="${DEPLOY_MEETINGS_SUMMARY:-off}"
+          transcribe="${DEPLOY_MEETINGS_TRANSCRIBE:-off}"
+          base_url="$DEPLOY_TRANSCRIBE_BASE_URL"
+          model="$DEPLOY_TRANSCRIBE_MODEL"
+          api_mode="${DEPLOY_TRANSCRIBE_API_MODE:-audio_transcriptions}"
+          price="$DEPLOY_AI_PRICE_AUDIO_PER_MIN"
+          if [ -z "$price" ] && [ "$transcribe" != on ]; then price='0'; fi
+          for check_val in "$summary" "$transcribe" "$base_url" "$model" "$api_mode" "$price" "$DEPLOY_TRANSCRIBE_API_KEY"; do
+            case "$check_val" in
+              *$'\n'* | *$'\r'*) echo '::error::meetings AI settings must be single-line values'; exit 1 ;;
+            esac
+          done
+          dir="$RUNNER_TEMP/meetings-ai-settings"
+          install -m 700 -d "$dir"
+          file="$dir/meetings-ai-settings.env"
+          (
+            umask 077
+            {
+              printf 'MEETINGS_SUMMARY=%s\n' "$summary"
+              printf 'MEETINGS_TRANSCRIBE=%s\n' "$transcribe"
+              printf 'TRANSCRIBE_BASE_URL=%s\n' "$base_url"
+              printf 'TRANSCRIBE_MODEL=%s\n' "$model"
+              printf 'TRANSCRIBE_API_MODE=%s\n' "$api_mode"
+              printf 'AI_PRICE_AUDIO_PER_MIN=%s\n' "$price"
+              if [ -n "$DEPLOY_TRANSCRIBE_API_KEY" ]; then
+                printf 'TRANSCRIBE_API_KEY=%s\n' "$DEPLOY_TRANSCRIBE_API_KEY"
+              fi
+            } > "$file"
+          )
+          # Names only: a failed check names the setting, never its value.
+          bash tools/deploy/deploy.sh check-meetings-ai "$file"
+          names='MEETINGS_SUMMARY MEETINGS_TRANSCRIBE TRANSCRIBE_BASE_URL TRANSCRIBE_MODEL TRANSCRIBE_API_MODE AI_PRICE_AUDIO_PER_MIN'
+          if [ -n "$DEPLOY_TRANSCRIBE_API_KEY" ]; then names+=' TRANSCRIBE_API_KEY'; fi
+          echo "Meetings AI settings given: $names" >> "$GITHUB_STEP_SUMMARY"
+          {
+            echo 'enabled=true'
+            echo "file=$file"
+          } >> "$GITHUB_OUTPUT"
+
       - name: Upload the deploy script and the compose file
         if: steps.config.outputs.ready == 'true'
         env:
           SSH_CONFIG: ${{ steps.config.outputs.ssh_config }}
           REMOTE: ${{ steps.config.outputs.remote }}
           IDP_FILE: ${{ steps.idp.outputs.file }}
+          MEETINGS_AI_FILE: ${{ steps.meetings_ai.outputs.file }}
         run: |
           set -euo pipefail
           # compose.pilot.yml travels with the release (#2133): deploy.sh stages it from the directory of the compose file.
           # A release from before the file existed has none to send.
           files=(deploy.sh)
           if [ -f tools/deploy/compose.pilot.yml ]; then files+=(compose.pilot.yml); fi
-          # The identity provider settings (private, #2704) travel in the same private directory.
+          # The identity provider (#2704) and meetings AI (#7037) settings files travel in the same private directory.
           extra=()
-          if [ -n "$IDP_FILE" ]; then extra=(-C "$(dirname "$IDP_FILE")" auth-settings.env); fi
+          if [ -n "$IDP_FILE" ]; then extra+=(-C "$(dirname "$IDP_FILE")" auth-settings.env); fi
+          if [ -n "$MEETINGS_AI_FILE" ]; then extra+=(-C "$(dirname "$MEETINGS_AI_FILE")" meetings-ai-settings.env); fi
           tar -cf - -C tools/deploy "${files[@]}" -C "$GITHUB_WORKSPACE" docker-compose.yml "${extra[@]}" \
             | ssh -F "$SSH_CONFIG" ludy-target "umask 077 && mkdir -p '$REMOTE' && tar -xf - -C '$REMOTE'"
 
@@ -450,6 +527,7 @@ jobs:
           IDP_ENABLED: ${{ steps.idp.outputs.enabled }}
           MODULES_ENABLED: ${{ steps.modules.outputs.enabled }}
           MODULES: ${{ steps.modules.outputs.modules }}
+          MEETINGS_AI_ENABLED: ${{ steps.meetings_ai.outputs.enabled }}
         run: |
           set -euo pipefail
           [[ "$ACTOR" =~ ^[A-Za-z0-9._-]+(\[bot\])?$ ]] || { echo '::error::unexpected actor name'; exit 1; }
@@ -467,6 +545,7 @@ jobs:
               [[ "$MODULES" =~ ^[a-z][a-z0-9_]{0,31}(,[a-z][a-z0-9_]{0,31}){0,10}$ ]] || { echo '::error::unexpected module list'; exit 1; }
               settings+=" --modules '$MODULES'"
             fi
+            if [ "$MEETINGS_AI_ENABLED" = true ]; then settings+=" --meetings-ai-settings '$REMOTE/meetings-ai-settings.env'"; fi
             printf '%s\n' "$GH_TOKEN" | ssh -F "$SSH_CONFIG" ludy-target \
               "bash '$REMOTE/deploy.sh' deploy $registry --release '$RELEASE' --image '$IMAGE' --extract-image '$EXTRACT' --media-image '$MEDIA' --build '$BUILD' --compose '$REMOTE/docker-compose.yml'$settings"
           fi
@@ -512,11 +591,13 @@ jobs:
           IDP_ENABLED: ${{ steps.idp.outputs.enabled }}
           MODULES_ENABLED: ${{ steps.modules.outputs.enabled }}
           MODULES: ${{ steps.modules.outputs.modules }}
+          MEETINGS_AI_ENABLED: ${{ steps.meetings_ai.outputs.enabled }}
         run: |
           {
             echo "- $ACTION on the host: $HOST_OUTCOME"
             if [ "$IDP_ENABLED" = true ]; then echo '- identity provider settings: given to the deploy (the host log names what changed)'; fi
             if [ "$MODULES_ENABLED" = true ]; then echo "- module settings: updated for LUDY_MODULES=$MODULES (when changed; see host log)"; fi
+            if [ "$MEETINGS_AI_ENABLED" = true ]; then echo '- meetings AI settings: given to the deploy (the host log names what changed)'; fi
             echo "- public smoke test: ${SMOKE_OUTCOME:-not run (no DEPLOY_PUBLIC_URL)}"
             if [ "$ACTION" = deploy ]; then echo "- release: $RELEASE"; fi
           } >> "$GITHUB_STEP_SUMMARY"
@@ -528,7 +609,7 @@ jobs:
           REMOTE: ${{ steps.config.outputs.remote }}
         run: |
           ssh -F "$SSH_CONFIG" ludy-target "rm -rf '$REMOTE'" < /dev/null || true
-          rm -rf "$(dirname "$SSH_CONFIG")" "$RUNNER_TEMP/idp"
+          rm -rf "$(dirname "$SSH_CONFIG")" "$RUNNER_TEMP/idp" "$RUNNER_TEMP/meetings-ai-settings"
 
   # The partner's release notes (#691; plan §7 rule 6): one line per PR, from the "Release note (vi):" line of its body
   # (tools/release-notes.mjs). Written to the summary on every v* tag; published as the tag's GitHub Release only once
