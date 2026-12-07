@@ -15,19 +15,17 @@ export function trimEdges(token: string, keepStart: (c: string) => boolean, keep
 }
 
 // Names that may be written differently in the other language (days, months, countries), so a capitalised word of this list is never a warning. Lower case, one word each (a
-// name of two words is checked word by word).
-export const KNOWN_WORDS = new Set<string>([
-  // Days.
-  'monday', 'tuesday', 'wednesday', 'thursday', 'friday', 'saturday', 'sunday', 'thứ', 'hai', 'ba', 'tư', 'năm', 'sáu', 'bảy', 'chủ', 'nhật',
-  // Months.
-  'january', 'february', 'march', 'april', 'may', 'june', 'july', 'august', 'september', 'october', 'november', 'december', 'tháng', 'giêng', 'chạp',
-  // Countries and regions, in both languages.
-  'vietnam', 'việt', 'nam', 'united', 'states', 'america', 'american', 'usa', 'mỹ', 'hoa', 'kỳ', 'japan', 'japanese', 'bản', 'korea', 'korean', 'hàn', 'quốc', 'china', 'chinese', 'trung', 'singapore', 'thailand', 'thái', 'lan',
+// name of two words is checked word by word). Four groups; KNOWN_WORDS is their union and every feature but the translation accepts all of it as before.
+const TIME_DAYS = ['monday', 'tuesday', 'wednesday', 'thursday', 'friday', 'saturday', 'sunday', 'thứ', 'hai', 'ba', 'tư', 'năm', 'sáu', 'bảy', 'chủ', 'nhật'];
+const TIME_MONTHS = ['january', 'february', 'march', 'april', 'may', 'june', 'july', 'august', 'september', 'october', 'november', 'december', 'tháng', 'giêng', 'chạp'];
+const PLACE_WORDS = [
+  'vietnam', 'việt', 'nam', 'united', 'states', 'america', 'american', 'usa', 'mỹ', 'hoa', 'kỳ', 'japan', 'japanese', 'nhật', 'bản', 'korea', 'korean', 'hàn', 'quốc', 'china', 'chinese', 'trung', 'singapore', 'thailand', 'thái', 'lan',
   'germany', 'german', 'đức', 'france', 'french', 'pháp', 'england', 'britain', 'british', 'kingdom', 'india', 'indian', 'ấn', 'độ', 'australia', 'úc', 'canada', 'laos', 'lào', 'cambodia', 'campuchia', 'indonesia', 'malaysia', 'philippines',
   'taiwan', 'đài', 'loan', 'europe', 'châu', 'âu', 'asia', 'á', 'hong', 'kong', 'hồng',
-  // Words a vi/en pair capitalises at a title or before a name.
-  'mr', 'ms', 'mrs', 'ông', 'bà', 'anh', 'chị', 'em',
-]);
+];
+// Words a vi/en pair capitalises at a title or before a name.
+const TITLE_WORDS = ['mr', 'ms', 'mrs', 'ông', 'bà', 'anh', 'chị', 'em'];
+export const KNOWN_WORDS = new Set<string>([...TIME_DAYS, ...TIME_MONTHS, ...PLACE_WORDS, ...TITLE_WORDS]);
 
 export const norm = (word: string): string => word.normalize('NFC').toLowerCase();
 export const wordsOf = (text: string): string[] => text.normalize('NFC').split(/[^\p{L}\p{N}]+/u).filter((w) => w !== '');
@@ -64,7 +62,14 @@ const SENTENCE_END = /[.!?…:;][\p{Pe}\p{Pf}"'*_]*$/u;
 const OPEN_QUOTE = /^["“«‘„]/u;
 const CLOSING_QUOTE_AT_END = /["”»’]\W*$/u;
 export function proseCapitals(text: string, startsSentence = true): string[] {
+  return proseWords(text, startsSentence).mid;
+}
+
+// The capitalised words of a prose text in two lists: the ones in the middle of a sentence (proseCapitals) and the first word of each sentence, which is always capital and so says nothing
+// unless it is a given name that cannot be an ordinary word (GIVEN_NAMES).
+export function proseWords(text: string, startsSentence = true): { mid: string[]; start: string[] } {
   const out: string[] = [];
+  const starts: string[] = [];
   text.normalize('NFC').split('\n').forEach((line, index) => {
     let atStart = index === 0 ? startsSentence : true;
     let leading = true;
@@ -79,17 +84,26 @@ export function proseCapitals(text: string, startsSentence = true): string[] {
       const bare = trimEdges(token, () => false, () => false);
       // A word right after an opening quote begins what is quoted, so it starts a sentence like the first word of a line does.
       const quotedStart = OPEN_QUOTE.test(token) && !CLOSING_QUOTE_AT_END.test(token);
-      if (bare !== '' && !atStart && !quotedStart) {
+      if (bare !== '') {
         const first = bare[0] as string;
         const upper = first !== first.toLowerCase() && first === first.toUpperCase();
         const allCaps = bare.length > 1 && bare === bare.toUpperCase() && bare !== bare.toLowerCase();
-        if (upper && !allCaps && bare.length >= 2 && !/\p{Nd}/u.test(bare)) for (const w of wordsOf(bare)) out.push(w);
+        if (upper && !allCaps && bare.length >= 2 && !/\p{Nd}/u.test(bare)) for (const w of wordsOf(bare)) (!atStart && !quotedStart ? out : starts).push(w);
       }
       atStart = SENTENCE_END.test(token);
     }
   });
-  return out;
+  return { mid: out, start: starts };
 }
+
+// Given names and surnames that are not an ordinary word in Vietnamese or English, so a sentence that opens with one has added a person. The first word of a sentence is skipped by the other
+// checks because it is always capital; this short list is the exception. A name that is also a word ("Mai", "Thu", "Trang", "Phong", "Minh", "Mark", "Will", "Grace", "Jack") is left out on purpose:
+// a miss costs nothing, a false mark on a sentence of ordinary words costs the reader's trust. The names of the places and days (Nam, Lan, Hoa, Trung, Đức) are covered in the middle of a sentence
+// by `gatedKnown`, not here, since "Nam giới" and "Lan truyền" open ordinary Vietnamese sentences.
+const GIVEN_NAMES = new Set<string>([
+  'hùng', 'dũng', 'tuấn', 'hằng', 'nguyễn', 'trần', 'phạm', 'huỳnh', 'đặng', 'bùi',
+  'john', 'david', 'michael', 'sarah', 'james', 'emma', 'anna', 'peter', 'thomas', 'daniel', 'linda', 'lisa', 'jessica', 'jennifer', 'robert', 'william', 'richard', 'kevin', 'brian', 'jason', 'laura', 'alice', 'maria', 'nguyen',
+]);
 
 // The product and assistant names of this app: written as the app writes them in any language, so never "a name nobody said".
 const PRODUCT_WORDS = new Set<string>(['ludy', 'vy']);
@@ -106,6 +120,9 @@ export interface NameGuardOptions {
   foldMarks?: boolean;
   // With `prose`: the text is a name or a phrase of its own, so its first word is as much a name as the rest (an item's "who"); otherwise the first word of a sentence is skipped, as it is always capital.
   firstWordCounts?: boolean;
+  // A word of the place, day and month lists passes only when a source holds a word of the same list ("Hoa" is not a country the source never spoke of), and a sentence that opens with a given name
+  // of GIVEN_NAMES that no source holds is an added name too (the translation, #7156). Titles always pass. Off, all of KNOWN_WORDS passes and a sentence start is never read, as before.
+  gatedKnown?: boolean;
 }
 
 /**
@@ -119,13 +136,21 @@ export function nameGuard(sources: readonly string[], options: NameGuardOptions 
   const seenUnmarked = options.foldMarks ? new Set(sources.filter((source) => unmarked(source)).flatMap((source) => wordsOf(source)).map(norm)) : null;
   const startsSentence = options.firstWordCounts !== true;
   const prose = options.prose === true;
+  const gated = options.gatedKnown === true;
+  // With `gatedKnown`: the groups of the fixed list that the sources speak of (a day word, a month word, a place word); the words of a group nobody spoke of are no longer let through.
+  const groups = gated ? [TIME_DAYS, TIME_MONTHS, PLACE_WORDS].filter((group) => group.some((w) => seen.has(w) || (seenFolded?.has(fold(w)) ?? false))).map((group) => new Set(group)) : [];
+  const listed = (w: string): boolean => (gated ? TITLE_WORDS.includes(w) || groups.some((group) => group.has(w)) : KNOWN_WORDS.has(w));
   const known = (word: string): boolean => {
     const w = norm(word);
-    if (seen.has(w) || KNOWN_WORDS.has(w) || (prose && PRODUCT_WORDS.has(w))) return true;
+    if (seen.has(w) || listed(w) || (prose && PRODUCT_WORDS.has(w))) return true;
     if (seenFolded === null || seenUnmarked === null) return false;
     return (unmarked(word) && seenFolded.has(fold(word))) || seenUnmarked.has(fold(word));
   };
-  return (text) => (prose ? proseCapitals(text, startsSentence) : midSentenceCapitals(text)).some((word) => !known(word));
+  return (text) => {
+    if (!prose) return midSentenceCapitals(text).some((word) => !known(word));
+    const { mid, start } = proseWords(text, startsSentence);
+    return mid.some((word) => !known(word)) || (gated && start.some((word) => GIVEN_NAMES.has(norm(word)) && !known(word)));
+  };
 }
 
 /** The same check once: whether `text` adds a name to `sources`. */

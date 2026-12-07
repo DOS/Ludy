@@ -88,6 +88,48 @@ describe('checkSegment', () => {
     expect(checkSegment(seg('Nộp thuế GTGT'), 'File the VAT return')).toMatchObject({ state: 'ok' });
   });
 
+  it('warns for a sentence that opens with a given name the source never held, and for a place or day word the source never spoke of, while a capitalised first word that is only a word passes (#7156)', () => {
+    const warn = (src: string, answer: string, to?: 'en' | 'vi') => expect(checkSegment(seg(src), answer, to)).toMatchObject({ state: 'warn', codes: ['NAME_ADDED'] });
+    const ok = (src: string, answer: string, to?: 'en' | 'vi') => expect(checkSegment(seg(src), answer, to)).toMatchObject({ state: 'ok', codes: [] });
+    // A person the model put at the start of a sentence (the first word is always capital, so the old check never looked at it).
+    warn('Anh ấy gửi báo giá', 'Hùng sends the quote');
+    warn('Anh ấy gửi báo giá', 'Sarah sends the quote');
+    warn('Gửi báo giá. Chốt giá', 'Send the quote. Dũng sets the price');
+    warn('Anh ấy gửi báo giá', 'Tuấn sends the quote');
+    // The same names are fine when the source holds them (any case, any marks it shares).
+    ok('Hùng gửi báo giá', 'Hùng sends the quote');
+    ok('hùng gửi báo giá', 'Hùng sends the quote');
+    ok('Hung gui bao gia', 'Hùng sends the quote');
+    // A place or day word of the fixed list is let through only when the source holds a word of the same list.
+    warn('Gửi báo giá cho khách', 'Send the quote to customer Hoa');
+    warn('Gửi cho khách', 'Send it to Trung', 'en');
+    warn('Họp vào thứ hai', 'Meet Lan on Monday');
+    ok('Họp vào thứ hai', 'Meet on Monday');
+    ok('Họp với khách ở Nhật Bản', 'Meet the customer in Japan');
+    ok('Gửi hàng sang Japan', 'Giao hàng sang Nhật Bản', 'vi');
+    ok('Họp vào tháng Mười', 'Meet in October');
+    // A title never needs the source.
+    ok('Gửi báo giá cho Smith', 'Send the quote to Mr Smith');
+  });
+
+  it('does not warn for a capitalised sentence start that is not a name, nor for a name the source holds with other tone marks (#7156)', () => {
+    const ok = (src: string, answer: string, to?: 'en' | 'vi') => expect(checkSegment(seg(src), answer, to)).toMatchObject({ state: 'ok', codes: [] });
+    // The first word of a sentence is capital in every sentence: Vietnamese and English words that look like a name or a place.
+    ok('Send the quote to the customer', 'Gửi báo giá cho khách hàng', 'vi');
+    ok('Spread the word to the team', 'Lan truyền thông tin cho cả nhóm', 'vi');
+    ok('Male customers go first', 'Nam giới được ưu tiên', 'vi');
+    ok('Đánh dấu ngày. Treo bảng', 'Mark the date. Hang the sign', 'en');
+    ok('Gửi báo giá cho khách', 'Send the quote to the customer. Then call them');
+    // A name the source spells with tone marks, written without them (or the other way round when the source has none).
+    ok('Gửi báo giá cho chị Hằng', 'Send the quote to Hang');
+    ok('Gửi báo giá cho chị Hằng', 'Send the quote to Hằng');
+    ok('Gui bao gia cho chi Hang', 'Send the quote to Hằng');
+    ok('Hằng gửi báo giá', 'Hang sends the quote');
+    // Two spellings that both carry marks must match: another marked name is still an added one.
+    expect(checkSegment(seg('Gửi báo giá cho chị Hằng'), 'Send the quote to Hưng')).toMatchObject({ state: 'warn', codes: ['NAME_ADDED'] });
+    expect(checkSegment(seg('Gửi báo giá cho khách'), 'Send the quote to Hang')).toMatchObject({ state: 'warn', codes: ['NAME_ADDED'] });
+  });
+
   it('refuses a link, an address or a phone number the original lacks, and accepts one the original holds', () => {
     expect(checkSegment(seg('Gửi báo giá'), 'Send the quote to ceo@evil.example').codes).toEqual(['CONTACT_ADDED']);
     expect(checkSegment(seg('Gửi báo giá'), 'Send the quote www.evil.example').codes).toEqual(['CONTACT_ADDED']);
