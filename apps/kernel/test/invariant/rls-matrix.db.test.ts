@@ -1706,7 +1706,7 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
         row: {
           org_id: o.id,
           id: randomUUID(),
-          enabled: false,
+          enabled: 'false',
           channel_connection_id: conn,
           template_id: 'rls_tmpl_1',
           template_name: 'RLS booking reminder',
