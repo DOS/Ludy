@@ -44,7 +44,7 @@ suite('the doorbell-to-bot-session definers (#7112 slice 2)', () => {
   }
   const sqlAdmin = <R extends pg.QueryResultRow = pg.QueryResultRow>(text: string, params: unknown[] = []) => client(adminUrl, (c) => c.query<R>(text, params));
   let call = 0;
-  const zoom = () => `https://us02web.zoom.us/j/${String(84_000_000_000 + call++)}`;
+  const zoom = () => `https://us02web.zoom.us/j/${84_000_000_000 + call++}`;
   let n = 0;
   // A recorder with a Zoom account (the operator id Zoom names, stored lower case), a meeting, and a bot session Ludy has asked Zoom to stream.
   async function requested(who: string, operator: string, over: { requestedAgo?: string; connection?: boolean; connectionStatus?: string } = {}) {
@@ -214,6 +214,8 @@ suite('the doorbell-to-bot-session definers (#7112 slice 2)', () => {
     const launched = await row(started.sessionId);
     expect(launched?.rtms_launched_at).not.toBeNull();
     expect(launched?.rtms_server_urls).toBeNull();
+    // A launched session never holds addresses again: the table refuses both at once.
+    await expect(sqlAdmin("UPDATE ludy_meetings.bot_session SET rtms_server_urls = ARRAY['wss://rtms-sg.zoom.us/x'] WHERE id = $1", [started.sessionId])).rejects.toThrow(/bot_session_rtms_ck/);
     expect([hashBotSecret(freshRaw), hashBotSecret(second)]).toContain(launched?.grant_hash);
     // Nothing is left to claim.
     expect(await claim(hashBotSecret(randomBytes(32).toString('base64url')))).toEqual([]);

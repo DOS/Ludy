@@ -44,6 +44,7 @@ BEGIN
         AND (rtms_stream_key IS NULL) = (rtms_meeting_uuid IS NULL)
         AND (rtms_stream_key IS NULL) = (rtms_stream_id IS NULL)
         AND (rtms_stream_key IS NOT NULL OR (rtms_server_urls IS NULL AND rtms_launched_at IS NULL))
+        AND (rtms_launched_at IS NULL OR rtms_server_urls IS NULL)
         AND (rtms_stream_key IS NULL OR rtms_stream_key ~ '^[0-9a-f]{64}$')
         AND (rtms_meeting_uuid IS NULL OR rtms_meeting_uuid ~ '^[A-Za-z0-9_=+/.-]{1,200}$')
         AND (rtms_stream_id IS NULL OR rtms_stream_id ~ '^[A-Za-z0-9_=+/.-]{1,200}$')
