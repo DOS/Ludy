@@ -2,7 +2,7 @@
 // The echo of a translated answer (#7168): how long it is asked to be, how it is compared with the source line, and that the check and the cost figures use it.
 import { describe, expect, it } from 'vitest';
 import { ECHO_BASE, ECHO_OUTPUT_TOKENS, echoLengths, echoMatches, echoPrefix, foldForEcho } from '../src/member-vy/meeting-translation-echo.ts';
-import { checkTranslation, chunkExpectedUsage, lineWeight } from '../src/member-vy/meeting-translation.ts';
+import { checkTranslation, chunkExpectedUsage, lineWeight, TranslationError } from '../src/member-vy/meeting-translation.ts';
 import { answerEntries } from './translation-answer.ts';
 
 describe('the length of the echo asked for', () => {
@@ -107,5 +107,51 @@ describe('the cost of the echo', () => {
     expect(withLines.inputTokens).toBe(without.inputTokens);
     expect(withLines.outputTokens).toBe(without.outputTokens + 20 * ECHO_OUTPUT_TOKENS);
     expect(chunkExpectedUsage(2500, 'zh', 5).outputTokens).toBe(chunkExpectedUsage(2500, 'zh').outputTokens + 5 * ECHO_OUTPUT_TOKENS);
+  });
+});
+
+// A whole answer to three lines, as a model could break it (#7158). The rows the checks refuse without an echo are in translation-adversarial.test.ts; these are the ones only the echo can tell: a model
+// that moves a translation to another number writes the echo of the line it translated, which is not the line the number belongs to.
+describe('the bad answers of a whole translation that only the echo can tell: lines swapped or shifted with their echoes, an entry without one', () => {
+  const sources = [
+    'Chốt giá 500 cho khách Bình Minh',
+    'Gửi báo giá chi tiết trước thứ Sáu',
+    'Hà sẽ gọi lại cho khách vào chiều mai',
+  ];
+  const faithful = ['Agreed on 500 for customer Bình Minh', 'Send the detailed quote before Friday', 'Hà will call the customer back tomorrow afternoon'];
+  const keyed = sources.map((text, index) => ({ key: `k${index + 1}`, text }));
+  const lengths = echoLengths(sources);
+  const echoOf = (line: number): string => echoPrefix(sources[line] as string, lengths[line] as number);
+  const entry = (n: number, echoLine: number | null, text: string): { n: number; echo?: string; text: string } => (echoLine === null ? { n, text } : { n, echo: echoOf(echoLine), text });
+  const check = (entries: Array<{ n: number; echo?: string; text: string }>) => checkTranslation(JSON.stringify({ segments: entries }), keyed, 'en').map((s) => ({ key: s.key, state: s.state, codes: s.codes, text: s.text }));
+  const refusedMissing = (key: string) => ({ key, state: 'refused', codes: ['MISSING'], text: '' });
+
+  it('keeps a faithful answer, every line under its own number', () => {
+    const out = check([entry(1, 0, faithful[0] as string), entry(2, 1, faithful[1] as string), entry(3, 2, faithful[2] as string)]);
+    expect(out.map((s) => [s.key, s.state])).toEqual([['k1', 'ok'], ['k2', 'ok'], ['k3', 'ok']]);
+  });
+
+  it('refuses two lines that traded places when the echo went with the text (a speaker who disagrees now agrees)', () => {
+    const out = check([entry(1, 1, faithful[1] as string), entry(2, 0, faithful[0] as string), entry(3, 2, faithful[2] as string)]);
+    expect(out[0]).toEqual(refusedMissing('k1'));
+    expect(out[1]).toEqual(refusedMissing('k2'));
+    expect(out[2]).toMatchObject({ key: 'k3', state: 'ok' });
+  });
+
+  it('refuses lines that all moved up one number, and does not keep the text of any of them', () => {
+    const out = check([entry(1, 1, faithful[1] as string), entry(2, 2, faithful[2] as string), entry(3, 2, 'Thanks everyone')]);
+    expect(out.slice(0, 2)).toEqual([refusedMissing('k1'), refusedMissing('k2')]);
+    expect(out.map((s) => s.text).join(' ')).not.toContain('Send the detailed quote');
+  });
+
+  it('refuses a rotation of three lines whose echoes went with their text: nothing survives, so the whole answer fails as empty', () => {
+    expect(() => check([entry(1, 2, faithful[2] as string), entry(2, 0, faithful[0] as string), entry(3, 1, faithful[1] as string)])).toThrow(TranslationError);
+  });
+
+  it('refuses every entry that has no echo, so an answer that leaves the echo out is not accepted entry by entry', () => {
+    const out = check([entry(1, null, faithful[0] as string), entry(2, 1, faithful[1] as string), entry(3, 2, faithful[2] as string)]);
+    expect(out[0]).toEqual(refusedMissing('k1'));
+    expect(out.slice(1).map((s) => s.state)).toEqual(['ok', 'ok']);
+    expect(() => check([entry(1, null, faithful[0] as string), entry(2, null, faithful[1] as string), entry(3, null, faithful[2] as string)])).toThrow(TranslationError);
   });
 });
