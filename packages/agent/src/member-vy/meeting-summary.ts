@@ -16,6 +16,7 @@ import {
   hasUngroundedMoneyOrScaleWords,
 } from '../injection-guards.ts';
 import { privateText, revealPrivateText, type PrivateText } from '../private-text.ts';
+import { nameGuard } from './added-names.ts';
 import { GLOSSARY_LINE, glossaryData, glossaryTerms, spellGlossary } from './glossary.ts';
 import type { BoundPorts } from './ports.ts';
 import { runFeature } from './run-feature.ts';
@@ -274,13 +275,19 @@ export function checkSummary(
   const known = new Set(segments.flatMap((s) => numbersIn(s.text)));
   const transcriptHasMoneyScaleWords = hasUngroundedMoneyOrScaleWords(transcriptText);
   const foreign = (text: string): boolean => numbersIn(text).some((n) => !known.has(n));
+  // A name nobody said (#7138): a capitalised word in the middle of a line that the transcript, a speaker label, the attendees or the glossary does not hold (the same marks-folded spelling counts).
+  // The line is removed like one with a foreign figure; the summary has no per-line mark to show instead.
+  const nameSources = [transcriptText, ...segments.map((s) => s.speakerLabel), ...attendees, ...glossary];
+  const addsName = nameGuard(nameSources, { prose: true, foldMarks: true });
+  const addsWho = nameGuard(nameSources, { prose: true, foldMarks: true, firstWordCounts: true });
   const bad = (text: string): boolean =>
     foreign(text) ||
     hasContact(text) ||
     hasStealthControls(text) ||
     hasPromptMarkupLeak(text) ||
     hasAutonomousActionDirective(text) ||
-    (!transcriptHasMoneyScaleWords && hasUngroundedMoneyOrScaleWords(text));
+    (!transcriptHasMoneyScaleWords && hasUngroundedMoneyOrScaleWords(text)) ||
+    addsName(text);
   const clean = (rawText: string, max: number): string => {
     const clipped = oneLine(rawText, max);
     return glossary.length === 0 ? clipped : oneLine(spellGlossary(clipped, glossary), max);
@@ -362,6 +369,7 @@ export function checkSummary(
       if (
         title === '' ||
         foreign(title) ||
+        addsName(title) ||
         hasStealthControls(entry.title) ||
         hasPromptMarkupLeak(entry.title) ||
         hasPromptMarkupLeak(title) ||
@@ -373,16 +381,16 @@ export function checkSummary(
         dropped += 1;
         continue;
       }
-      const field = (value: unknown): string => {
+      const field = (value: unknown, isName = false): string => {
         const text = typeof value === 'string' ? oneLine(value, SUMMARY_LIMITS.textChars) : '';
-        // A name or a time that carries a figure the transcript lacks, or a way to reach someone, is blanked: readers see these words beside the item.
-        if (text !== '' && bad(text)) {
+        // A name or a time that carries a figure the transcript lacks, or a way to reach someone, is blanked: readers see these words beside the item. A "who" is a name from its first word.
+        if (text !== '' && (bad(text) || (isName && addsWho(text)))) {
           dropped += 1;
           return '';
         }
         return text;
       };
-      const who = field(entry.who);
+      const who = field(entry.who, true);
       const when = field(entry.when);
       let seconds: number | null = null;
       const claimed = entry.seconds;
@@ -541,6 +549,8 @@ export function checkEnhanced(raw: string, segments: readonly SummarySegment[], 
   // A figure is fine when the transcript or the recorder's own notes hold it.
   const known = new Set([...segments.flatMap((s) => numbersIn(s.text)), ...notes.flatMap((n) => numbersIn(n))]);
   const foreign = (text: string): boolean => numbersIn(text).some((n) => !known.has(n));
+  // A name nobody said (#7138): the transcript, a speaker label or the recorder's own notes must hold every capitalised mid-sentence word of a line Vy adds, or the line is dropped like one with a foreign figure.
+  const addsName = nameGuard([...segments.map((s) => s.text), ...segments.map((s) => s.speakerLabel), ...notes], { prose: true, foldMarks: true });
   let dropped = 0;
   const keys: Array<string | null> = template.sections.length === 0 ? [null] : template.sections.map((d) => d.key);
   const groups = new Map<string | null, EnhancedLine[]>(keys.map((k) => [k, []]));
@@ -584,7 +594,7 @@ export function checkEnhanced(raw: string, segments: readonly SummarySegment[], 
         }
         // Every line Vy adds rests on a real moment of the transcript, has no figure nobody said and no way to reach someone off the page.
         const real = typeof seconds === 'number' && Number.isInteger(seconds) && segments.some((s) => seconds >= Math.floor(s.startSeconds) && seconds <= Math.ceil(s.endSeconds));
-        if (!real || foreign(text) || hasContact(text) || hasStealthControls(text) || hasPromptMarkupLeak(text) || hasAutonomousActionDirective(text) || (!hasUngroundedMoneyOrScaleWords(segments.map((s) => s.text).join('\n')) && hasUngroundedMoneyOrScaleWords(text)) || addedCount >= ENHANCE_LIMITS.addedLines || addedTotal + text.length + 1 > ENHANCE_LIMITS.totalChars - ownTotal) {
+        if (!real || foreign(text) || addsName(text) || hasContact(text) || hasStealthControls(text) || hasPromptMarkupLeak(text) || hasAutonomousActionDirective(text) || (!hasUngroundedMoneyOrScaleWords(segments.map((s) => s.text).join('\n')) && hasUngroundedMoneyOrScaleWords(text)) || addedCount >= ENHANCE_LIMITS.addedLines || addedTotal + text.length + 1 > ENHANCE_LIMITS.totalChars - ownTotal) {
           dropped += 1;
           continue;
         }
