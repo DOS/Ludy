@@ -5886,7 +5886,6 @@ export interface ProjectsGithubProjectBindingTable {
   id: Generated<string>;
   project_id: string;
   channel_connection_id: string;
-  provider: Generated<string>;
   github_enabled: Generated<boolean>;
   task_key_prefix: string | null;
   next_task_number: Generated<number>;
@@ -5905,6 +5904,7 @@ export interface ProjectsGithubProjectBindingTable {
   created_at: ColumnType<Date, Date | string | undefined, Date | string>;
   updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
   inbound_reopen_on_issue_reopened: Generated<boolean>;
+  provider: Generated<string>;
 }
 
 /** ludy_projects.github_project_repo */
@@ -5913,15 +5913,15 @@ export interface ProjectsGithubProjectRepoTable {
   id: Generated<string>;
   project_id: string;
   binding_id: string;
-  provider: Generated<string>;
   github_repo_id: string | null;
-  external_repo_id: string | null;
   repo_full_name: string;
   default_branch: Generated<string>;
   webhook_configured: Generated<boolean>;
   last_event_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
   created_by: string | null;
   created_at: ColumnType<Date, Date | string | undefined, Date | string>;
+  provider: Generated<string>;
+  external_repo_id: string | null;
 }
 
 /** ludy_projects.github_task_link */
@@ -5930,7 +5930,6 @@ export interface ProjectsGithubTaskLinkTable {
   id: Generated<string>;
   project_id: string;
   task_id: string;
-  provider: Generated<string>;
   repo_full_name: string;
   kind: string;
   external_number: number;
@@ -5954,6 +5953,7 @@ export interface ProjectsGithubTaskLinkTable {
   ci_state: string | null;
   ci_details_url: string | null;
   last_check_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
+  provider: Generated<string>;
   latest_commit_sha: string | null;
   latest_commit_message: string | null;
 }
