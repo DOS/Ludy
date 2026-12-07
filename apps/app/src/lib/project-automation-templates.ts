@@ -4,6 +4,7 @@
 import {
   PROJECT_AUTOMATION_SUBTASKS_MAX,
   PROJECT_AUTOMATION_VY_ACTION_TYPES,
+  isProjectAutomationMeetingTrigger,
   normalizeSafeHttpsAutomationUrl,
   type ProjectAutomationAction,
   type ProjectAutomationCondition,
@@ -372,6 +373,30 @@ export function createDefaultActionDraftRow(id: string, defaults: ActionDraftDef
     customFieldId: defaults.customFieldId ?? '',
     customFieldTextValue: '',
   };
+}
+
+// A rule that starts from a meeting runs only these actions (#7090). wake_mcp_agent is allowed by the contract but skipped at run time for a meeting event, so the builder does not offer it.
+export const MEETING_ACTION_TYPE_OPTIONS: readonly BuilderActionType[] = ['create_task', 'notify_member', 'emit_webhook'];
+
+// The first action row a rule of this trigger starts with: a meeting rule starts with a task (no priority until a person picks one), every other rule with the usual default.
+export function createDefaultActionDraftRowFor(
+  trigger: string,
+  id: string,
+  defaults: ActionDraftDefaults = {},
+): ActionDraftRow {
+  const base = createDefaultActionDraftRow(id, defaults);
+  return isProjectAutomationMeetingTrigger(trigger) ? { ...base, type: 'create_task', priority: 'none' } : base;
+}
+
+// Switching a rule's trigger keeps the rows the new trigger can run: a meeting trigger keeps only its own action types, any other trigger drops create_task (offered only for meetings). Never returns an empty list.
+export function actionRowsForTrigger(
+  trigger: string,
+  rows: readonly ActionDraftRow[],
+  makeDefault: () => ActionDraftRow,
+): ActionDraftRow[] {
+  const meeting = isProjectAutomationMeetingTrigger(trigger);
+  const kept = rows.filter((row) => (meeting ? MEETING_ACTION_TYPE_OPTIONS.includes(row.type) : row.type !== 'create_task'));
+  return kept.length > 0 ? kept : [makeDefault()];
 }
 
 export function actionToDraftRow(

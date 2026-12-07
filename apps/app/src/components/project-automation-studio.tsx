@@ -11,11 +11,13 @@ import {
   PROJECT_AUTOMATION_RULES_ENABLED_MAX,
   PROJECT_AUTOMATION_RULE_DESCRIPTION_MAX,
   PROJECT_AUTOMATION_RULE_NAME_MAX,
+  PROJECT_AUTOMATION_RULE_TASK_TITLE_MAX,
   PROJECT_AUTOMATION_SIMULATE_TASKS_MAX,
   PROJECT_AUTOMATION_TASK_STATUSES,
   PROJECT_AUTOMATION_TRIGGER_EVENTS,
   PROJECT_TASK_ISSUE_TYPES,
   PROJECT_TASK_PRIORITIES,
+  isProjectAutomationMeetingTrigger,
   type ProjectAutomationAction,
   type ProjectAutomationCondition,
   type ProjectAutomationConditionField,
@@ -44,13 +46,16 @@ import { Textarea } from '@ludy/ui/components/textarea';
 import { useFormat } from '../i18n/provider.tsx';
 import { errorMessage, orpc, queryClient } from '../lib/api.ts';
 import {
+  MEETING_ACTION_TYPE_OPTIONS,
   PROJECT_AUTOMATION_STARTER_TEMPLATES,
+  actionRowsForTrigger,
   actionTier,
   actionToDraftRow,
   buildStarterRuleInput,
   conditionOpsForField,
   conditionToDraftRow,
   createDefaultActionDraftRow,
+  createDefaultActionDraftRowFor,
   createEmptyConditionDraftRow,
   draftRowToAction,
   draftRowToCondition,
@@ -130,6 +135,10 @@ const ACTION_TYPE_OPTIONS: readonly BuilderActionType[] = [
   'vy_draft_portal_reply',
 ];
 
+function isKnownActionType(type: string): type is BuilderActionType {
+  return ACTION_TYPE_OPTIONS.includes(type as BuilderActionType) || MEETING_ACTION_TYPE_OPTIONS.includes(type as BuilderActionType);
+}
+
 function invalidateAutomationQueries(): Promise<void> {
   return queryClient.invalidateQueries({ queryKey: orpc.projects.key() });
 }
@@ -187,9 +196,9 @@ export function formatProposalPayloadPreview(proposal: ProjectAutomationProposal
   return lines;
 }
 
-// The two meeting events are in the contract and the database (#7090 step 1) but nothing emits them yet: the rule builder offers them from step 2, when the engine matches them. A rule that already holds one
-// (written through the API) still shows it in its own select, so the control never goes blank.
-const NOT_YET_EMITTED_TRIGGER_EVENTS: readonly ProjectAutomationTriggerEvent[] = ['meeting.minutes_published', 'meeting.action_item_overdue'];
+// The minutes event is emitted since #7090 step 2a. The overdue event still has no sweep (#7122), so the builder does not offer it yet; a rule that already holds it (written through the API) still shows it in its own select,
+// so the control never goes blank. Drop the entry here when that sweep lands.
+const NOT_YET_EMITTED_TRIGGER_EVENTS: readonly ProjectAutomationTriggerEvent[] = ['meeting.action_item_overdue'];
 const SELECTABLE_TRIGGER_EVENTS = PROJECT_AUTOMATION_TRIGGER_EVENTS.filter((ev) => !NOT_YET_EMITTED_TRIGGER_EVENTS.includes(ev));
 
 function triggerTranslation(
@@ -277,6 +286,7 @@ export function ProjectAutomationStudio({
   const [decisionNotes, setDecisionNotes] = useState<Record<string, string>>({});
   const [dryRunResult, setDryRunResult] = useState<ProjectAutomationSimulateResult | null>(initialDryRunResult);
   const [dryRunLabel, setDryRunLabel] = useState<string | null>(initialDryRunLabel);
+  const [dryRunFromMeeting, setDryRunFromMeeting] = useState(false);
 
   const rulesQuery = useQuery({
     ...orpc.projects.automations.rulesList.queryOptions({ input: { projectId } }),
@@ -298,6 +308,20 @@ export function ProjectAutomationStudio({
   const maxRules = rulesQuery.data?.maxRules ?? PROJECT_AUTOMATION_RULES_ENABLED_MAX;
   const pendingCount = proposals.filter((p) => p.status === 'pending').length;
   const atLimit = ruleEnabledLimitReached(rules);
+
+  const isMeetingRule = isProjectAutomationMeetingTrigger(triggerEvent);
+  const actionTypeOptions = isMeetingRule ? MEETING_ACTION_TYPE_OPTIONS : ACTION_TYPE_OPTIONS;
+
+  // Switching between a meeting event and any other drops what the new event cannot hold: conditions for a meeting rule, actions it does not run.
+  const handleTriggerChange = (next: ProjectAutomationTriggerEvent) => {
+    setTriggerEvent(next);
+    const toMeeting = isProjectAutomationMeetingTrigger(next);
+    if (toMeeting === isMeetingRule) return;
+    setConditionRows(toMeeting ? [] : [createEmptyConditionDraftRow(nextRowId('cond'), customFields[0]?.id ?? '')]);
+    setActionRows((prev) =>
+      actionRowsForTrigger(next, prev, () => createDefaultActionDraftRowFor(next, nextRowId('act'), actionDefaults)),
+    );
+  };
 
   const resetBuilder = () => {
     setEditingRuleId(null);
@@ -402,7 +426,8 @@ export function ProjectAutomationStudio({
 
   const simulateRule = useMutation({
     mutationFn: (input: ProjectAutomationSimulateInput) => orpc.projects.automations.simulate.call(input),
-    onSuccess: (res) => {
+    onSuccess: (res, variables) => {
+      setDryRunFromMeeting(isProjectAutomationMeetingTrigger(variables.triggerEvent));
       setDryRunResult(res);
     },
     onError: (err) => {
@@ -547,7 +572,7 @@ export function ProjectAutomationStudio({
     }
 
     const conditions: ProjectAutomationCondition[] = [];
-    for (const row of conditionRows.slice(0, PROJECT_AUTOMATION_CONDITIONS_MAX)) {
+    for (const row of isMeetingRule ? [] : conditionRows.slice(0, PROJECT_AUTOMATION_CONDITIONS_MAX)) {
       const built = draftRowToCondition(row);
       if (built) {
         conditions.push(built);
@@ -903,7 +928,7 @@ export function ProjectAutomationStudio({
                   <NativeSelect
                     id={`${formId}-trigger`}
                     value={triggerEvent}
-                    onChange={(e) => setTriggerEvent(e.target.value as ProjectAutomationTriggerEvent)}
+                    onChange={(e) => handleTriggerChange(e.target.value as ProjectAutomationTriggerEvent)}
                     data-testid="automations-rule-trigger-select"
                   >
                     {(SELECTABLE_TRIGGER_EVENTS.includes(triggerEvent) ? SELECTABLE_TRIGGER_EVENTS : [...SELECTABLE_TRIGGER_EVENTS, triggerEvent]).map((ev) => (
@@ -927,257 +952,266 @@ export function ProjectAutomationStudio({
               </div>
 
               {/* Multi-Condition Builder (0 to 10 AND-chained conditions) */}
-              <div className="space-y-2 rounded-md border border-border bg-muted/15 p-2.5">
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <span className="text-xs font-semibold text-foreground">
-                    {t('automations.form.conditionsHeading')} ({conditionRows.length}/{PROJECT_AUTOMATION_CONDITIONS_MAX})
-                  </span>
-                  <Button
-                    type="button"
-                    variant="outline"
-                    size="sm"
-                    className="min-h-11 sm:min-h-8"
-                    disabled={conditionRows.length >= PROJECT_AUTOMATION_CONDITIONS_MAX}
-                    onClick={() =>
-                      setConditionRows((prev) =>
-                        prev.length >= PROJECT_AUTOMATION_CONDITIONS_MAX
-                          ? prev
-                          : [...prev, createEmptyConditionDraftRow(nextRowId('cond'), customFields[0]?.id ?? '')],
-                      )
-                    }
-                    data-testid="automation-add-condition"
-                  >
-                    <ProjectIcon name="plus" className="size-3.5" />
-                    <span>{t('automations.form.addConditionBtn')}</span>
-                  </Button>
-                </div>
-
-                {conditionRows.map((row, idx) => {
-                  const needsNoValue = row.op === 'is_set' || row.op === 'is_empty';
-                  const isListOp = row.op === 'in' || row.op === 'not_in';
-                  return (
-                    <div
-                      key={row.id}
-                      className="space-y-1.5 rounded-md border border-border bg-card p-2"
-                      data-testid={`automation-condition-row-${idx}`}
+              {isMeetingRule ? (
+                <p
+                  className="rounded-md border border-border bg-muted/15 p-2.5 text-xs text-muted-foreground"
+                  data-testid="automation-meeting-no-conditions"
+                >
+                  {t('automations.form.meetingNoConditions')}
+                </p>
+              ) : (
+                <div className="space-y-2 rounded-md border border-border bg-muted/15 p-2.5">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <span className="text-xs font-semibold text-foreground">
+                      {t('automations.form.conditionsHeading')} ({conditionRows.length}/{PROJECT_AUTOMATION_CONDITIONS_MAX})
+                    </span>
+                    <Button
+                      type="button"
+                      variant="outline"
+                      size="sm"
+                      className="min-h-11 sm:min-h-8"
+                      disabled={conditionRows.length >= PROJECT_AUTOMATION_CONDITIONS_MAX}
+                      onClick={() =>
+                        setConditionRows((prev) =>
+                          prev.length >= PROJECT_AUTOMATION_CONDITIONS_MAX
+                            ? prev
+                            : [...prev, createEmptyConditionDraftRow(nextRowId('cond'), customFields[0]?.id ?? '')],
+                        )
+                      }
+                      data-testid="automation-add-condition"
                     >
-                      {idx > 0 && (
-                        <Badge variant="outline" className="text-xs">
-                          {t('automations.form.conditionAndBadge')}
-                        </Badge>
-                      )}
-                      <div className="grid gap-2 sm:grid-cols-[1fr_1fr_1fr_auto] sm:items-end">
-                        <div className="space-y-1">
-                          <Label htmlFor={`${formId}-cond-field-${idx}`}>{t('automations.form.conditionFieldLabel')}</Label>
-                          <NativeSelect
-                            id={`${formId}-cond-field-${idx}`}
-                            value={row.field}
-                            onChange={(e) => {
-                              const nextField = e.target.value as ProjectAutomationConditionField | '';
-                              const nextOp =
-                                nextField === 'overdue_days' && (row.op === 'in' || row.op === 'not_in')
-                                  ? 'gte'
-                                  : row.op;
-                              updateConditionRow(row.id, {
-                                field: nextField,
-                                op: nextOp,
-                                value: '',
-                              });
-                            }}
-                          >
-                            <NativeSelectOption value="">{t('automations.form.conditionNone')}</NativeSelectOption>
-                            {CONDITION_FIELD_OPTIONS.map((cfKey) => (
-                              <NativeSelectOption key={cfKey} value={cfKey}>
-                                {t(`automations.conditionFields.${cfKey}`)}
-                              </NativeSelectOption>
-                            ))}
-                          </NativeSelect>
-                        </div>
+                      <ProjectIcon name="plus" className="size-3.5" />
+                      <span>{t('automations.form.addConditionBtn')}</span>
+                    </Button>
+                  </div>
 
-                        {row.field && (
-                          <>
-                            <div className="space-y-1">
-                              <Label htmlFor={`${formId}-cond-op-${idx}`}>{t('automations.form.conditionOpLabel')}</Label>
-                              <NativeSelect
-                                id={`${formId}-cond-op-${idx}`}
-                                value={row.op}
-                                onChange={(e) =>
-                                  updateConditionRow(row.id, {
-                                    op: e.target.value as ProjectAutomationConditionOp,
-                                  })
-                                }
-                              >
-                                {conditionOpsForField(row.field).map((opKey) => (
-                                  <NativeSelectOption key={opKey} value={opKey}>
-                                    {t(`automations.conditionOps.${opKey}`)}
-                                  </NativeSelectOption>
-                                ))}
-                              </NativeSelect>
-                            </div>
+                  {conditionRows.map((row, idx) => {
+                    const needsNoValue = row.op === 'is_set' || row.op === 'is_empty';
+                    const isListOp = row.op === 'in' || row.op === 'not_in';
+                    return (
+                      <div
+                        key={row.id}
+                        className="space-y-1.5 rounded-md border border-border bg-card p-2"
+                        data-testid={`automation-condition-row-${idx}`}
+                      >
+                        {idx > 0 && (
+                          <Badge variant="outline" className="text-xs">
+                            {t('automations.form.conditionAndBadge')}
+                          </Badge>
+                        )}
+                        <div className="grid gap-2 sm:grid-cols-[1fr_1fr_1fr_auto] sm:items-end">
+                          <div className="space-y-1">
+                            <Label htmlFor={`${formId}-cond-field-${idx}`}>{t('automations.form.conditionFieldLabel')}</Label>
+                            <NativeSelect
+                              id={`${formId}-cond-field-${idx}`}
+                              value={row.field}
+                              onChange={(e) => {
+                                const nextField = e.target.value as ProjectAutomationConditionField | '';
+                                const nextOp =
+                                  nextField === 'overdue_days' && (row.op === 'in' || row.op === 'not_in')
+                                    ? 'gte'
+                                    : row.op;
+                                updateConditionRow(row.id, {
+                                  field: nextField,
+                                  op: nextOp,
+                                  value: '',
+                                });
+                              }}
+                            >
+                              <NativeSelectOption value="">{t('automations.form.conditionNone')}</NativeSelectOption>
+                              {CONDITION_FIELD_OPTIONS.map((cfKey) => (
+                                <NativeSelectOption key={cfKey} value={cfKey}>
+                                  {t(`automations.conditionFields.${cfKey}`)}
+                                </NativeSelectOption>
+                              ))}
+                            </NativeSelect>
+                          </div>
 
-                            <div className="space-y-1">
-                              <Label htmlFor={`${formId}-cond-val-${idx}`}>{t('automations.form.conditionValueLabel')}</Label>
-                              {row.field === 'custom_field' ? (
-                                <div className="flex gap-1">
+                          {row.field && (
+                            <>
+                              <div className="space-y-1">
+                                <Label htmlFor={`${formId}-cond-op-${idx}`}>{t('automations.form.conditionOpLabel')}</Label>
+                                <NativeSelect
+                                  id={`${formId}-cond-op-${idx}`}
+                                  value={row.op}
+                                  onChange={(e) =>
+                                    updateConditionRow(row.id, {
+                                      op: e.target.value as ProjectAutomationConditionOp,
+                                    })
+                                  }
+                                >
+                                  {conditionOpsForField(row.field).map((opKey) => (
+                                    <NativeSelectOption key={opKey} value={opKey}>
+                                      {t(`automations.conditionOps.${opKey}`)}
+                                    </NativeSelectOption>
+                                  ))}
+                                </NativeSelect>
+                              </div>
+
+                              <div className="space-y-1">
+                                <Label htmlFor={`${formId}-cond-val-${idx}`}>{t('automations.form.conditionValueLabel')}</Label>
+                                {row.field === 'custom_field' ? (
+                                  <div className="flex gap-1">
+                                    <NativeSelect
+                                      aria-label={t('automations.conditionFields.custom_field')}
+                                      value={row.customFieldId}
+                                      onChange={(e) => updateConditionRow(row.id, { customFieldId: e.target.value })}
+                                    >
+                                      {customFields.map((cf) => (
+                                        <NativeSelectOption key={cf.id} value={cf.id}>
+                                          {cf.name}
+                                        </NativeSelectOption>
+                                      ))}
+                                    </NativeSelect>
+                                    <Input
+                                      id={`${formId}-cond-val-${idx}`}
+                                      value={row.value}
+                                      onChange={(e) => updateConditionRow(row.id, { value: e.target.value })}
+                                      disabled={needsNoValue}
+                                    />
+                                  </div>
+                                ) : !needsNoValue && !isListOp && row.field === 'status' ? (
                                   <NativeSelect
-                                    aria-label={t('automations.conditionFields.custom_field')}
-                                    value={row.customFieldId}
-                                    onChange={(e) => updateConditionRow(row.id, { customFieldId: e.target.value })}
+                                    id={`${formId}-cond-val-${idx}`}
+                                    value={row.value}
+                                    onChange={(e) => updateConditionRow(row.id, { value: e.target.value })}
                                   >
-                                    {customFields.map((cf) => (
-                                      <NativeSelectOption key={cf.id} value={cf.id}>
-                                        {cf.name}
+                                    <NativeSelectOption value="">...</NativeSelectOption>
+                                    {PROJECT_AUTOMATION_TASK_STATUSES.map((st) => (
+                                      <NativeSelectOption key={st} value={st}>
+                                        {st}
                                       </NativeSelectOption>
                                     ))}
                                   </NativeSelect>
+                                ) : !needsNoValue && !isListOp && row.field === 'priority' ? (
+                                  <NativeSelect
+                                    id={`${formId}-cond-val-${idx}`}
+                                    value={row.value}
+                                    onChange={(e) => updateConditionRow(row.id, { value: e.target.value })}
+                                  >
+                                    <NativeSelectOption value="">...</NativeSelectOption>
+                                    {PROJECT_TASK_PRIORITIES.map((p) => (
+                                      <NativeSelectOption key={p} value={p}>
+                                        {p}
+                                      </NativeSelectOption>
+                                    ))}
+                                  </NativeSelect>
+                                ) : !needsNoValue && !isListOp && row.field === 'issue_type' ? (
+                                  <NativeSelect
+                                    id={`${formId}-cond-val-${idx}`}
+                                    value={row.value}
+                                    onChange={(e) => updateConditionRow(row.id, { value: e.target.value })}
+                                  >
+                                    <NativeSelectOption value="">...</NativeSelectOption>
+                                    {PROJECT_TASK_ISSUE_TYPES.map((it) => (
+                                      <NativeSelectOption key={it} value={it}>
+                                        {it}
+                                      </NativeSelectOption>
+                                    ))}
+                                  </NativeSelect>
+                                ) : !needsNoValue && !isListOp && row.field === 'column_id' ? (
+                                  <NativeSelect
+                                    id={`${formId}-cond-val-${idx}`}
+                                    value={row.value}
+                                    onChange={(e) => updateConditionRow(row.id, { value: e.target.value })}
+                                  >
+                                    <NativeSelectOption value="">...</NativeSelectOption>
+                                    {columns.map((c) => (
+                                      <NativeSelectOption key={c.id} value={c.id}>
+                                        {c.name}
+                                      </NativeSelectOption>
+                                    ))}
+                                  </NativeSelect>
+                                ) : !needsNoValue && !isListOp && row.field === 'label_id' ? (
+                                  <NativeSelect
+                                    id={`${formId}-cond-val-${idx}`}
+                                    value={row.value}
+                                    onChange={(e) => updateConditionRow(row.id, { value: e.target.value })}
+                                  >
+                                    <NativeSelectOption value="">...</NativeSelectOption>
+                                    {labels.map((l) => (
+                                      <NativeSelectOption key={l.id} value={l.id}>
+                                        {l.name}
+                                      </NativeSelectOption>
+                                    ))}
+                                  </NativeSelect>
+                                ) : !needsNoValue && !isListOp && row.field === 'assignee_user_id' ? (
+                                  <NativeSelect
+                                    id={`${formId}-cond-val-${idx}`}
+                                    value={row.value}
+                                    onChange={(e) => updateConditionRow(row.id, { value: e.target.value })}
+                                  >
+                                    <NativeSelectOption value="">...</NativeSelectOption>
+                                    {members.map((m) => (
+                                      <NativeSelectOption key={m.userId} value={m.userId}>
+                                        {m.displayName ?? m.email ?? m.userId}
+                                      </NativeSelectOption>
+                                    ))}
+                                  </NativeSelect>
+                                ) : !needsNoValue && !isListOp && row.field === 'cycle_id' ? (
+                                  <NativeSelect
+                                    id={`${formId}-cond-val-${idx}`}
+                                    value={row.value}
+                                    onChange={(e) => updateConditionRow(row.id, { value: e.target.value })}
+                                  >
+                                    <NativeSelectOption value="">...</NativeSelectOption>
+                                    {cycles.map((cy) => (
+                                      <NativeSelectOption key={cy.id} value={cy.id}>
+                                        {cy.name}
+                                      </NativeSelectOption>
+                                    ))}
+                                  </NativeSelect>
+                                ) : !needsNoValue && !isListOp && row.field === 'milestone_id' ? (
+                                  <NativeSelect
+                                    id={`${formId}-cond-val-${idx}`}
+                                    value={row.value}
+                                    onChange={(e) => updateConditionRow(row.id, { value: e.target.value })}
+                                  >
+                                    <NativeSelectOption value="">...</NativeSelectOption>
+                                    {milestones.map((m) => (
+                                      <NativeSelectOption key={m.id} value={m.id}>
+                                        {m.name}
+                                      </NativeSelectOption>
+                                    ))}
+                                  </NativeSelect>
+                                ) : row.field === 'overdue_days' ? (
+                                  <Input
+                                    id={`${formId}-cond-val-${idx}`}
+                                    type="number"
+                                    min={0}
+                                    value={row.value}
+                                    onChange={(e) => updateConditionRow(row.id, { value: e.target.value })}
+                                    disabled={needsNoValue}
+                                  />
+                                ) : (
                                   <Input
                                     id={`${formId}-cond-val-${idx}`}
                                     value={row.value}
                                     onChange={(e) => updateConditionRow(row.id, { value: e.target.value })}
                                     disabled={needsNoValue}
                                   />
-                                </div>
-                              ) : !needsNoValue && !isListOp && row.field === 'status' ? (
-                                <NativeSelect
-                                  id={`${formId}-cond-val-${idx}`}
-                                  value={row.value}
-                                  onChange={(e) => updateConditionRow(row.id, { value: e.target.value })}
-                                >
-                                  <NativeSelectOption value="">...</NativeSelectOption>
-                                  {PROJECT_AUTOMATION_TASK_STATUSES.map((st) => (
-                                    <NativeSelectOption key={st} value={st}>
-                                      {st}
-                                    </NativeSelectOption>
-                                  ))}
-                                </NativeSelect>
-                              ) : !needsNoValue && !isListOp && row.field === 'priority' ? (
-                                <NativeSelect
-                                  id={`${formId}-cond-val-${idx}`}
-                                  value={row.value}
-                                  onChange={(e) => updateConditionRow(row.id, { value: e.target.value })}
-                                >
-                                  <NativeSelectOption value="">...</NativeSelectOption>
-                                  {PROJECT_TASK_PRIORITIES.map((p) => (
-                                    <NativeSelectOption key={p} value={p}>
-                                      {p}
-                                    </NativeSelectOption>
-                                  ))}
-                                </NativeSelect>
-                              ) : !needsNoValue && !isListOp && row.field === 'issue_type' ? (
-                                <NativeSelect
-                                  id={`${formId}-cond-val-${idx}`}
-                                  value={row.value}
-                                  onChange={(e) => updateConditionRow(row.id, { value: e.target.value })}
-                                >
-                                  <NativeSelectOption value="">...</NativeSelectOption>
-                                  {PROJECT_TASK_ISSUE_TYPES.map((it) => (
-                                    <NativeSelectOption key={it} value={it}>
-                                      {it}
-                                    </NativeSelectOption>
-                                  ))}
-                                </NativeSelect>
-                              ) : !needsNoValue && !isListOp && row.field === 'column_id' ? (
-                                <NativeSelect
-                                  id={`${formId}-cond-val-${idx}`}
-                                  value={row.value}
-                                  onChange={(e) => updateConditionRow(row.id, { value: e.target.value })}
-                                >
-                                  <NativeSelectOption value="">...</NativeSelectOption>
-                                  {columns.map((c) => (
-                                    <NativeSelectOption key={c.id} value={c.id}>
-                                      {c.name}
-                                    </NativeSelectOption>
-                                  ))}
-                                </NativeSelect>
-                              ) : !needsNoValue && !isListOp && row.field === 'label_id' ? (
-                                <NativeSelect
-                                  id={`${formId}-cond-val-${idx}`}
-                                  value={row.value}
-                                  onChange={(e) => updateConditionRow(row.id, { value: e.target.value })}
-                                >
-                                  <NativeSelectOption value="">...</NativeSelectOption>
-                                  {labels.map((l) => (
-                                    <NativeSelectOption key={l.id} value={l.id}>
-                                      {l.name}
-                                    </NativeSelectOption>
-                                  ))}
-                                </NativeSelect>
-                              ) : !needsNoValue && !isListOp && row.field === 'assignee_user_id' ? (
-                                <NativeSelect
-                                  id={`${formId}-cond-val-${idx}`}
-                                  value={row.value}
-                                  onChange={(e) => updateConditionRow(row.id, { value: e.target.value })}
-                                >
-                                  <NativeSelectOption value="">...</NativeSelectOption>
-                                  {members.map((m) => (
-                                    <NativeSelectOption key={m.userId} value={m.userId}>
-                                      {m.displayName ?? m.email ?? m.userId}
-                                    </NativeSelectOption>
-                                  ))}
-                                </NativeSelect>
-                              ) : !needsNoValue && !isListOp && row.field === 'cycle_id' ? (
-                                <NativeSelect
-                                  id={`${formId}-cond-val-${idx}`}
-                                  value={row.value}
-                                  onChange={(e) => updateConditionRow(row.id, { value: e.target.value })}
-                                >
-                                  <NativeSelectOption value="">...</NativeSelectOption>
-                                  {cycles.map((cy) => (
-                                    <NativeSelectOption key={cy.id} value={cy.id}>
-                                      {cy.name}
-                                    </NativeSelectOption>
-                                  ))}
-                                </NativeSelect>
-                              ) : !needsNoValue && !isListOp && row.field === 'milestone_id' ? (
-                                <NativeSelect
-                                  id={`${formId}-cond-val-${idx}`}
-                                  value={row.value}
-                                  onChange={(e) => updateConditionRow(row.id, { value: e.target.value })}
-                                >
-                                  <NativeSelectOption value="">...</NativeSelectOption>
-                                  {milestones.map((m) => (
-                                    <NativeSelectOption key={m.id} value={m.id}>
-                                      {m.name}
-                                    </NativeSelectOption>
-                                  ))}
-                                </NativeSelect>
-                              ) : row.field === 'overdue_days' ? (
-                                <Input
-                                  id={`${formId}-cond-val-${idx}`}
-                                  type="number"
-                                  min={0}
-                                  value={row.value}
-                                  onChange={(e) => updateConditionRow(row.id, { value: e.target.value })}
-                                  disabled={needsNoValue}
-                                />
-                              ) : (
-                                <Input
-                                  id={`${formId}-cond-val-${idx}`}
-                                  value={row.value}
-                                  onChange={(e) => updateConditionRow(row.id, { value: e.target.value })}
-                                  disabled={needsNoValue}
-                                />
-                              )}
-                            </div>
-                          </>
-                        )}
+                                )}
+                              </div>
+                            </>
+                          )}
 
-                        <Button
-                          type="button"
-                          variant="ghost"
-                          size="sm"
-                          className="max-md:min-h-11 max-md:min-w-11 sm:min-h-9 sm:min-w-9"
-                          aria-label={t('automations.form.removeConditionAria', { index: String(idx + 1) })}
-                          onClick={() => setConditionRows((prev) => prev.filter((item) => item.id !== row.id))}
-                          data-testid={`automation-remove-condition-${idx}`}
-                        >
-                          <ProjectIcon name="remove" className="size-3.5" />
-                        </Button>
+                          <Button
+                            type="button"
+                            variant="ghost"
+                            size="sm"
+                            className="max-md:min-h-11 max-md:min-w-11 sm:min-h-9 sm:min-w-9"
+                            aria-label={t('automations.form.removeConditionAria', { index: String(idx + 1) })}
+                            onClick={() => setConditionRows((prev) => prev.filter((item) => item.id !== row.id))}
+                            data-testid={`automation-remove-condition-${idx}`}
+                          >
+                            <ProjectIcon name="remove" className="size-3.5" />
+                          </Button>
+                        </div>
                       </div>
-                    </div>
-                  );
-                })}
-              </div>
+                    );
+                  })}
+                </div>
+              )}
 
               {/* Multi-Action Visual Builder (1 to 5 chained actions) */}
               <div className="space-y-2 rounded-md border border-border bg-muted/15 p-2.5">
@@ -1270,10 +1304,13 @@ export function ProjectAutomationStudio({
                           <NativeSelect
                             id={`${formId}-action-${idx}`}
                             value={row.type}
-                            onChange={(e) => updateActionRow(row.id, { type: e.target.value as BuilderActionType })}
+                            onChange={(e) => {
+                              const nextType = e.target.value as BuilderActionType;
+                              updateActionRow(row.id, nextType === 'create_task' ? { type: nextType, priority: 'none' } : { type: nextType });
+                            }}
                             data-testid={idx === 0 ? 'automations-rule-action-select' : `automations-rule-action-select-${idx}`}
                           >
-                            {ACTION_TYPE_OPTIONS.map((actKey) => (
+                            {actionTypeOptions.map((actKey) => (
                               <NativeSelectOption key={actKey} value={actKey}>
                                 {t(`automations.actions.${actKey}`)}
                               </NativeSelectOption>
@@ -1295,6 +1332,67 @@ export function ProjectAutomationStudio({
                                 </NativeSelectOption>
                               ))}
                             </NativeSelect>
+                          </div>
+                        )}
+
+                        {row.type === 'create_task' && (
+                          <div className="space-y-1 sm:col-span-2">
+                            <Label htmlFor={`${formId}-act-task-title-${idx}`}>{t('automations.form.actionTaskTitleLabel')}</Label>
+                            <Input
+                              id={`${formId}-act-task-title-${idx}`}
+                              value={row.taskTitle}
+                              onChange={(e) => updateActionRow(row.id, { taskTitle: e.target.value })}
+                              placeholder={t('automations.form.actionTaskTitlePlaceholder')}
+                              maxLength={PROJECT_AUTOMATION_RULE_TASK_TITLE_MAX}
+                              required
+                              data-testid={`automation-create-task-title-${idx}`}
+                            />
+                            <div className="grid gap-2 sm:grid-cols-3">
+                              <div className="space-y-1">
+                                <Label htmlFor={`${formId}-act-task-priority-${idx}`}>{t('automations.form.actionPriorityLabel')}</Label>
+                                <NativeSelect
+                                  id={`${formId}-act-task-priority-${idx}`}
+                                  value={row.priority}
+                                  onChange={(e) => updateActionRow(row.id, { priority: e.target.value as ProjectTaskPriority })}
+                                >
+                                  {PROJECT_TASK_PRIORITIES.map((p) => (
+                                    <NativeSelectOption key={p} value={p}>
+                                      {p}
+                                    </NativeSelectOption>
+                                  ))}
+                                </NativeSelect>
+                              </div>
+                              <div className="space-y-1">
+                                <Label htmlFor={`${formId}-act-task-column-${idx}`}>{t('automations.form.actionColumnLabel')}</Label>
+                                <NativeSelect
+                                  id={`${formId}-act-task-column-${idx}`}
+                                  value={row.columnId}
+                                  onChange={(e) => updateActionRow(row.id, { columnId: e.target.value })}
+                                >
+                                  <NativeSelectOption value="">{t('automations.form.actionTaskColumnDefault')}</NativeSelectOption>
+                                  {columns.map((c) => (
+                                    <NativeSelectOption key={c.id} value={c.id}>
+                                      {c.name}
+                                    </NativeSelectOption>
+                                  ))}
+                                </NativeSelect>
+                              </div>
+                              <div className="space-y-1">
+                                <Label htmlFor={`${formId}-act-task-assignee-${idx}`}>{t('automations.form.actionAssigneeLabel')}</Label>
+                                <NativeSelect
+                                  id={`${formId}-act-task-assignee-${idx}`}
+                                  value={row.userId}
+                                  onChange={(e) => updateActionRow(row.id, { userId: e.target.value })}
+                                >
+                                  <NativeSelectOption value="">{t('automations.form.actionTaskAssigneeNone')}</NativeSelectOption>
+                                  {members.map((m) => (
+                                    <NativeSelectOption key={m.userId} value={m.userId}>
+                                      {m.displayName ?? m.email ?? m.userId}
+                                    </NativeSelectOption>
+                                  ))}
+                                </NativeSelect>
+                              </div>
+                            </div>
                           </div>
                         )}
 
@@ -1526,12 +1624,18 @@ export function ProjectAutomationStudio({
                     {dryRunLabel && <Badge variant="outline">{dryRunLabel}</Badge>}
                     <Badge variant="secondary">{t('automations.dryRun.noChangesNotice')}</Badge>
                   </div>
-                  <p className="text-xs text-muted-foreground tabular-nums">
-                    {t('automations.dryRun.summary', {
-                      matched: String(dryRunResult.matchedCount),
-                      evaluated: String(dryRunResult.evaluatedCount),
-                    })}
-                  </p>
+                  {dryRunFromMeeting ? (
+                    <p className="text-xs text-muted-foreground" data-testid="automation-dry-run-meeting-notice">
+                      {t('automations.dryRun.meetingNotice')}
+                    </p>
+                  ) : (
+                    <p className="text-xs text-muted-foreground tabular-nums">
+                      {t('automations.dryRun.summary', {
+                        matched: String(dryRunResult.matchedCount),
+                        evaluated: String(dryRunResult.evaluatedCount),
+                      })}
+                    </p>
+                  )}
                   {dryRunResult.truncated && (
                     <p className="text-xs text-muted-foreground">
                       {t('automations.dryRun.truncatedNotice', {
@@ -1562,9 +1666,7 @@ export function ProjectAutomationStudio({
                   <div className="flex flex-wrap gap-1.5">
                     {dryRunResult.plannedActions.map((act, idx) => (
                       <Badge key={`${act.type}-${String(idx)}`} variant={act.tier === 2 ? 'proposal' : 'secondary'}>
-                        {ACTION_TYPE_OPTIONS.includes(act.type as BuilderActionType)
-                          ? t(`automations.actions.${act.type as BuilderActionType}`)
-                          : act.type}
+                        {isKnownActionType(act.type) ? t(`automations.actions.${act.type}`) : act.type}
                         {' · '}
                         {act.tier === 2 ? t('automations.tiers.tier2') : t('automations.tiers.tier1')}
                       </Badge>
@@ -1573,34 +1675,36 @@ export function ProjectAutomationStudio({
                 </div>
               )}
 
-              <div className="space-y-1.5">
-                <p className="text-xs font-medium text-foreground">{t('automations.dryRun.matchedTasksHeading')}</p>
-                {dryRunResult.matches.length === 0 ? (
-                  <p className="text-xs text-muted-foreground">{t('automations.dryRun.noMatches')}</p>
-                ) : (
-                  <ul className="space-y-1.5">
-                    {dryRunResult.matches.map((item) => (
-                      <li
-                        key={item.taskId}
-                        className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-border bg-card px-2.5 py-2 text-xs"
-                      >
-                        <div className="flex min-w-0 items-center gap-1.5">
-                          {item.key && (
-                            <Badge variant="outline" className="font-mono text-[11px]">
-                              {item.key}
-                            </Badge>
-                          )}
-                          <span className="truncate font-medium text-foreground">{item.title}</span>
-                        </div>
-                        <div className="flex items-center gap-1.5">
-                          <Badge variant="outline">{item.status}</Badge>
-                          <Badge variant="secondary">{item.priority}</Badge>
-                        </div>
-                      </li>
-                    ))}
-                  </ul>
-                )}
-              </div>
+              {!dryRunFromMeeting && (
+                <div className="space-y-1.5">
+                  <p className="text-xs font-medium text-foreground">{t('automations.dryRun.matchedTasksHeading')}</p>
+                  {dryRunResult.matches.length === 0 ? (
+                    <p className="text-xs text-muted-foreground">{t('automations.dryRun.noMatches')}</p>
+                  ) : (
+                    <ul className="space-y-1.5">
+                      {dryRunResult.matches.map((item) => (
+                        <li
+                          key={item.taskId}
+                          className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-border bg-card px-2.5 py-2 text-xs"
+                        >
+                          <div className="flex min-w-0 items-center gap-1.5">
+                            {item.key && (
+                              <Badge variant="outline" className="font-mono text-[11px]">
+                                {item.key}
+                              </Badge>
+                            )}
+                            <span className="truncate font-medium text-foreground">{item.title}</span>
+                          </div>
+                          <div className="flex items-center gap-1.5">
+                            <Badge variant="outline">{item.status}</Badge>
+                            <Badge variant="secondary">{item.priority}</Badge>
+                          </div>
+                        </li>
+                      ))}
+                    </ul>
+                  )}
+                </div>
+              )}
             </section>
           )}
 
