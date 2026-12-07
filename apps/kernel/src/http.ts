@@ -7471,7 +7471,7 @@ export function createHttpApp(deps: HttpDeps) {
         const actor = actorOf(user);
         const input = await householdWorksheetBody(c);
         const sheetData = await runtime.query<HouseholdCnkd>('finance.household.cnkd', { ...input, forExport: true }, { actor, orgId });
-        const period = `${sheetData.period.year}-Q${sheetData.period.quarter}`;
+        const period = sheetData.period.month !== undefined ? `${sheetData.period.year}-${String(sheetData.period.month).padStart(2, '0')}` : `${sheetData.period.year}-Q${sheetData.period.quarter}`;
         const bytes = await buildCnkdWorkbook(sheetData, config.BRAND_NAME);
         // The file name is built before the audit row is written, as for the household books above.
         const disposition = attachmentDisposition(orgSlug, [brandSlug(config.BRAND_NAME), 'to-khai-01-cnkd', period, ORG_SLUG], 'xlsx');
