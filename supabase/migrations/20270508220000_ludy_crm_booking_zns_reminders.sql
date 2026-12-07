@@ -57,7 +57,7 @@ DECLARE
 BEGIN
   -- Delegates org_app_on and every booking check to booking_request_deal (which delegates to booking_request).
   v_id := ludy_crm.booking_request_deal(p_org, p_type, p_starts_at, p_name, p_email, p_phone, p_note, p_time_zone, p_token_sha256, p_deal_id);
-  v_ver := pg_catalog.nullif(pg_catalog.btrim(p_zns_consent_version), '');
+  v_ver := NULLIF(pg_catalog.btrim(p_zns_consent_version), '');
   IF v_id IS NOT NULL AND v_ver IS NOT NULL AND pg_catalog.char_length(v_ver) <= 64
      AND p_phone IS NOT NULL AND pg_catalog.btrim(p_phone) <> '' THEN
     UPDATE ludy_crm.booking bk

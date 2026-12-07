@@ -810,7 +810,7 @@ export interface CrmBookingTable {
   prep_state: string | null;
   prep_summary: string | null;
   prep_points: ColumnType<unknown, string | null | undefined, string | null>;
-  zns_consent_at: ColumnType<Date | null, Date | string | null | undefined, Date | string | null>;
+  zns_consent_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
   zns_consent_version: string | null;
   zns_consent_source: string | null;
 }
@@ -848,7 +848,7 @@ export interface CrmBookingZnsSendTable {
   proposal_id: string | null;
   requested_by: string | null;
   created_at: ColumnType<Date, Date | string | undefined, Date | string>;
-  settled_at: ColumnType<Date | null, Date | string | null | undefined, Date | string | null>;
+  settled_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
 }
 
 /** ludy_crm.deal_next_step */
