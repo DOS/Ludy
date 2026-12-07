@@ -55,6 +55,11 @@ const PENDING_CHECKED: ReadonlyArray<CheckedDefiner & PendingEntry> = [];
 const BOT_RTMS_PENDING: PendingEntry = { reason: '#7112 (meeting bot RTMS wiring, slice 2 migration)', expires: '2027-01-31' };
 const PENDING_EXEMPT: ReadonlyArray<readonly [fn: string, exemption: string, pending: PendingEntry]> = [
   [
+    'ludy_meetings.bot_rtms_request(uuid)',
+    'sealed-context definer (requires ctx_org_id, ctx_user_id and the recorder of the meeting); reachable only after the Runtime has run the recorder-only meetings.bot.start with the Zoom RTMS switch on, in the same transaction that opened the session; stamps rtms_requested_at of that waiting session once, so the doorbell can match a stream Ludy asked Zoom for (a session with no stamp is never matched); stores no meeting content, no number and no address, returns a boolean',
+    { reason: '#7112 slice 4 (stamp before the Zoom REST start, migration lands next)', expires: '2027-01-31' },
+  ],
+  [
     'ludy_meetings.bot_rtms_ring(text,text,text,text[],text)',
     'orgless webhook doorbell for a Zoom RTMS stream (binds the one waiting, stamped bot session of the recorder whose Zoom account is the notice operator, or none; org_app_on, active tenant and recorder checked in SQL; stores the stream key, the Zoom meeting uuid and stream id and the addresses on the session, no meeting content; returns a count)',
     BOT_RTMS_PENDING,
