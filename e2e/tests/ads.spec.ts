@@ -11,6 +11,7 @@ import { expect, test, type Locator, type Page } from '@playwright/test';
 import { exec, sql } from '../lib/db.ts';
 import { createOrg, newEmail, signInNewUser } from '../lib/session.ts';
 import { openMoreItem } from '../lib/finance-nav.ts';
+import { connectSandboxAdAccount, openSandboxConnectForm } from '../lib/ads-accounts.ts';
 
 // The rules of the layout walk (layout.spec.ts): WCAG 2.2 AA, then landmarks and heading order by id.
 const WCAG_TAGS = ['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa', 'wcag22aa'];
@@ -76,20 +77,21 @@ test('an owner connects a sandbox ad account and reads its spend, results and co
     await expect(page.getByRole('heading', { name: 'Quảng cáo', level: 1 })).toBeVisible();
   });
 
-  await test.step('with no account yet it says what Ads shows and offers a test account', async () => {
+  await test.step('with no account yet it says what Ads shows and offers a test account in the connect dialog', async () => {
     await expect(page.getByText('Chưa có tài khoản quảng cáo nào')).toBeVisible();
     await expect(page.getByText('chỉ đọc số liệu cho tới khi bạn tự bật chạy quảng cáo', { exact: false })).toBeVisible();
-    await expect(page.getByRole('form', { name: 'Kết nối tài khoản quảng cáo thử' })).toBeVisible();
+    const form = await openSandboxConnectForm(page);
     // Nothing is asked of a name left empty: the form says what is missing and nothing is connected.
-    await page.getByRole('button', { name: 'Kết nối tài khoản thử' }).click();
-    await expect(page.getByText('Nhập tên cho tài khoản quảng cáo này.')).toBeVisible();
+    await form.getByRole('button', { name: 'Kết nối tài khoản thử' }).click();
+    await expect(form.getByText('Nhập tên cho tài khoản quảng cáo này.')).toBeVisible();
   });
 
   await test.step('connect a test ad account in dong', async () => {
-    const form = page.getByRole('form', { name: 'Kết nối tài khoản quảng cáo thử' });
+    const form = page.getByTestId('ads-connect-dialog').getByRole('form', { name: 'Kết nối tài khoản quảng cáo thử' });
     await form.getByLabel('Tên tài khoản quảng cáo').fill('Quảng cáo cửa hàng E2E');
     await form.getByLabel('Đơn vị tiền').selectOption('VND');
     await form.getByRole('button', { name: 'Kết nối tài khoản thử' }).click();
+    await expect(page.getByTestId('ads-connect-dialog')).toBeHidden();
     await expect(page).toHaveURL(/\/ads\?account=[0-9a-f-]{36}/);
     // The sandbox says plainly that its figures are made up.
     await expect(page.getByText('Thử nghiệm (số liệu mẫu)')).toBeVisible();
@@ -106,12 +108,15 @@ test('an owner connects a sandbox ad account and reads its spend, results and co
     await expect(stat(totals, 'Chi phí quảng cáo')).toHaveText(/[1-9]/, { timeout: 60_000 });
     await expect(stat(totals, 'Lượt hiển thị')).toHaveText(/[1-9]/);
     await expect(stat(totals, 'Lượt nhấp')).toHaveText(/[1-9]/);
-    // By month, by campaign and by day, with a header row and at least one row each.
-    for (const name of ['Theo tháng', 'Theo chiến dịch', 'Theo ngày']) {
+    // By campaign, by day and by month inside tabbed breakdowns, with a header row and at least one row each.
+    for (const name of ['Theo chiến dịch', 'Theo ngày', 'Theo tháng']) {
+      await page.getByRole('tab', { name }).click();
       await expect.poll(() => page.getByRole('region', { name }).getByRole('row').count(), { message: `rows of ${name}` }).toBeGreaterThan(1);
     }
+    await page.getByRole('tab', { name: 'Theo chiến dịch' }).click();
     await expect(page.getByRole('region', { name: 'Theo chiến dịch' }).getByText('Khuyến mãi mùa hè')).toBeVisible();
     // The platform still revises its latest days: the screen says which are not final, in words.
+    await page.getByRole('tab', { name: 'Theo ngày' }).click();
     await expect(page.getByRole('region', { name: 'Theo ngày' }).getByText('chưa chốt', { exact: true }).first()).toBeVisible();
     const stored = sql<{ days: number }>(
       `SELECT count(*)::int AS days FROM ludy_ads.ad_spend_day d JOIN ludy_kernel.tenant t ON t.org_id = d.org_id WHERE t.slug = :'slug' AND d.level = 'account'`,
@@ -141,6 +146,7 @@ test('an owner connects a sandbox ad account and reads its spend, results and co
   });
 
   await test.step('without an expense account the books strip only says how to get it', async () => {
+    await page.getByRole('tab', { name: 'Đối chiếu sổ sách' }).click();
     await expect(books).toBeVisible();
     await expect(books.getByText('chọn tài khoản chi phí quảng cáo ở phần cài đặt', { exact: false })).toBeVisible();
     await expect(books.getByRole('table')).toHaveCount(0);
@@ -157,6 +163,7 @@ test('an owner connects a sandbox ad account and reads its spend, results and co
     await settings.getByLabel('Tài khoản chi phí quảng cáo trong sổ').fill('6421');
     await saveSettings();
     await toFigures();
+    await page.getByRole('tab', { name: 'Đối chiếu sổ sách' }).click();
     await expect(books.getByRole('columnheader', { name: 'Nền tảng báo' })).toBeVisible();
     await expect(books.getByRole('columnheader', { name: 'Đã ghi sổ' })).toBeVisible();
     await expect(books.getByRole('columnheader', { name: 'Chênh lệch' })).toBeVisible();
@@ -199,6 +206,7 @@ test('an owner connects a sandbox ad account and reads its spend, results and co
       { slug },
     );
     await page.reload();
+    await page.getByRole('tab', { name: 'Đối chiếu sổ sách' }).click();
     await expect(books.getByRole('cell', { name: '1 chứng từ' })).toHaveCount(1);
     // The other months still have none.
     await expect(books.getByRole('cell', { name: /Chưa có chứng từ/ }).first()).toBeVisible();
@@ -217,6 +225,7 @@ test('an owner connects a sandbox ad account and reads its spend, results and co
       { slug },
     );
     await page.reload();
+    await page.getByRole('tab', { name: 'Đối chiếu sổ sách' }).click();
     await expect(lines.getByText(/^1 dòng, đã trả/)).toHaveCount(1);
     await lines.getByText(/^1 dòng, đã trả/).click();
     // The router writes a digits-only account in quotes (account=%221121%22), which the bank screen reads back as the string.
@@ -249,15 +258,10 @@ test('an owner connects a sandbox ad account and reads its spend, results and co
     await toSettings();
     const firstAccountId = new URL(page.url()).searchParams.get('account');
     expect(firstAccountId).toMatch(/^[0-9a-f-]{36}$/);
-    await page.getByRole('button', { name: 'Kết nối tài khoản thử khác' }).click();
-    const form = page.getByRole('form', { name: 'Kết nối tài khoản quảng cáo thử' });
-    await form.getByLabel('Tên tài khoản quảng cáo').fill('Quảng cáo bằng đô la');
-    await form.getByLabel('Đơn vị tiền').selectOption('USD');
-    await form.getByRole('button', { name: 'Kết nối tài khoản thử' }).click();
-    // toSettings() already placed the first account's UUID in ?account=, so wait until the connect form closes,
+    await connectSandboxAdAccount(page, 'Quảng cáo bằng đô la', 'USD');
+    // toSettings() already placed the first account's UUID in ?account=, so wait until the connect dialog closes,
     // the refreshed account list includes both accounts, ?account= switches to the new account, and the back link
     // targets it before navigating back to figures.
-    await expect(form).toHaveCount(0);
     const picker = page.getByLabel('Tài khoản quảng cáo', { exact: true });
     await expect(picker.locator('option')).toHaveCount(2);
     await expect.poll(() => new URL(page.url()).searchParams.get('account')).not.toBe(firstAccountId);
@@ -277,10 +281,12 @@ test('an owner connects a sandbox ad account and reads its spend, results and co
     await settings.getByLabel('Tài khoản chi phí quảng cáo trong sổ').fill('6421');
     await saveSettings();
     await toFigures();
+    await page.getByRole('tab', { name: 'Đối chiếu sổ sách' }).click();
     await expect(books.getByText('Sổ sách ghi bằng đồng, còn tài khoản này tính bằng USD', { exact: false })).toBeVisible();
     await expect(books.getByRole('table')).toHaveCount(0);
     // Back to the account in dong: its comparison is there again.
     await picker.selectOption({ label: 'Quảng cáo cửa hàng E2E' });
+    await page.getByRole('tab', { name: 'Đối chiếu sổ sách' }).click();
     await expect(books.getByRole('columnheader', { name: 'Chênh lệch' })).toBeVisible();
   });
 
@@ -329,7 +335,9 @@ test('an owner connects a sandbox ad account and reads its spend, results and co
 
     // The stored figures are still there to read, with their tables and the books strip.
     await expect(stat(totals, 'Chi phí quảng cáo')).toHaveText(/[1-9]/);
+    await page.getByRole('tab', { name: 'Theo tháng' }).click();
     await expect.poll(() => page.getByRole('region', { name: 'Theo tháng' }).getByRole('row').count(), { message: 'the months still listed' }).toBeGreaterThan(1);
+    await page.getByRole('tab', { name: 'Đối chiếu sổ sách' }).click();
     await expect(books.getByRole('columnheader', { name: 'Chênh lệch' })).toBeVisible();
 
     // In the database only that connection is revoked, and no figure was dropped.
