@@ -8,6 +8,7 @@ import { DEFAULT_API_ADDRESS, DEFAULT_APP_ADDRESS } from './ludy-address.ts';
 export interface Account {
   orgId: string;
   orgSlug: string;
+  orgName?: string;
   token: string;
   expiresAt: string;
   tokenId?: string;
@@ -69,6 +70,7 @@ export function readState(raw: unknown): State {
         typeof a.orgSlug === 'string' &&
         typeof a.expiresAt === 'string' &&
         (a.tokenId === undefined || typeof a.tokenId === 'string') &&
+        (a.orgName === undefined || typeof a.orgName === 'string') &&
         a.orgId === orgId
       ) {
         accounts[orgId] = a as Account;

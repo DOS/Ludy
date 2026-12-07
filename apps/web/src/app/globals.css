@@ -227,12 +227,120 @@
     opacity: 0;
   }
 }
+/* Ludy eSign GPU-only micro-motion (transform, opacity, stroke-dashoffset). */
+@keyframes esign-draw-sig {
+  from {
+    stroke-dashoffset: 260;
+  }
+  to {
+    stroke-dashoffset: 0;
+  }
+}
+@keyframes esign-stamp-drop {
+  0% {
+    transform: scale(1.22) rotate(-14deg);
+    opacity: 0;
+  }
+  70% {
+    transform: scale(0.97) rotate(-7deg);
+    opacity: 1;
+  }
+  100% {
+    transform: scale(1) rotate(-8deg);
+    opacity: 1;
+  }
+}
+@keyframes esign-scan-beam {
+  0%,
+  100% {
+    transform: translateY(0);
+  }
+  50% {
+    transform: translateY(calc(100% - 4px));
+  }
+}
+@keyframes esign-clause-sweep {
+  0% {
+    transform: translateX(-100%);
+    opacity: 0;
+  }
+  20% {
+    opacity: 0.7;
+  }
+  80% {
+    opacity: 0.7;
+  }
+  100% {
+    transform: translateX(100%);
+    opacity: 0;
+  }
+}
+@keyframes esign-float {
+  0%,
+  100% {
+    transform: translateY(0);
+  }
+  50% {
+    transform: translateY(-5px);
+  }
+}
+@keyframes esign-pulse-ring {
+  0% {
+    transform: scale(0.92);
+    opacity: 0.6;
+  }
+  100% {
+    transform: scale(1.28);
+    opacity: 0;
+  }
+}
+@keyframes esign-packet-flow {
+  0% {
+    transform: translateX(0);
+    opacity: 0;
+  }
+  15% {
+    opacity: 1;
+  }
+  85% {
+    transform: translateX(calc(100% - 8px));
+    opacity: 1;
+  }
+  100% {
+    transform: translateX(calc(100% - 8px));
+    opacity: 0;
+  }
+}
 @layer components {
   .travel-up {
     animation: ludy-travel-up 3.6s ease-in-out infinite;
   }
   .hero-cursor {
     animation: ludy-cursor-blink 1s step-end infinite;
+  }
+  .esign-draw-sig {
+    stroke-dasharray: 260;
+    stroke-dashoffset: 0;
+    animation: esign-draw-sig 0.9s cubic-bezier(0.22, 1, 0.36, 1) forwards;
+  }
+  .esign-stamp-drop {
+    transform: scale(1) rotate(-8deg);
+    animation: esign-stamp-drop 0.48s cubic-bezier(0.22, 1, 0.36, 1) 0.25s both;
+  }
+  .esign-scan-beam {
+    animation: esign-scan-beam 2.8s ease-in-out infinite;
+  }
+  .esign-clause-sweep {
+    animation: esign-clause-sweep 2.6s ease-in-out infinite;
+  }
+  .esign-float {
+    animation: esign-float 4s ease-in-out infinite;
+  }
+  .esign-pulse-ring {
+    animation: esign-pulse-ring 2.6s cubic-bezier(0.22, 1, 0.36, 1) infinite;
+  }
+  .esign-packet-flow {
+    animation: esign-packet-flow 2.4s ease-in-out infinite;
   }
 }
 @media (prefers-reduced-motion: reduce) {
@@ -241,5 +349,25 @@
   }
   .hero-cursor {
     display: none;
+  }
+  .esign-draw-sig {
+    animation: none;
+    stroke-dashoffset: 0;
+  }
+  .esign-stamp-drop {
+    animation: none;
+    transform: scale(1) rotate(-8deg);
+    opacity: 1;
+  }
+  .esign-scan-beam,
+  .esign-clause-sweep,
+  .esign-pulse-ring,
+  .esign-packet-flow {
+    animation: none;
+    display: none;
+  }
+  .esign-float {
+    animation: none;
+    transform: none;
   }
 }

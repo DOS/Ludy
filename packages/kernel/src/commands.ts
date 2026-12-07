@@ -96,6 +96,7 @@ import { hrMinutesAttachCommands } from './hr-minutes-attach.ts';
 import { taxCalendarCommands } from './tax-calendar.ts';
 import { lockChartChanges, positionsHeldBy, rerouteStrandedTasks } from './task-reroute.ts';
 import { coworkerChatCommands } from './coworker-chat.ts';
+import { emitProposalDecided } from './proposal-decided.ts';
 
 const MEMBERS = ['owner', 'admin', 'member'] as const;
 // The command that records an invoice proposal (a purchase or a sale).
@@ -724,6 +725,51 @@ export const requestProposal = defineCommand({
   },
 });
 
+// The proposals the SYSTEM may file, and the module command that builds each one from the database (it writes nothing). Never a person's list: a person asks through
+// kernel.proposal.request and PROPOSAL_PREPARERS, and no command here is in it, so neither a person nor an MCP grant can name one of these. The only entry is the Inbox item of an
+// automatic Boost post that went over its rule's cap (ads W6, #6539): an ordinary ads.campaign.launch proposal for the draft the run saved, which an owner or an admin approves
+// exactly as they approve any launch (the approval runs the same command and the database's guards judge it as they judge any launch).
+const SYSTEM_PREPARERS = {
+  'ads.campaign.launch': 'ads.autoboost.prepare_approval',
+} as const;
+
+// The system files a proposal on a person's behalf (never in their name): the request is authored by the system, so with no person among its authors any eligible owner or admin approves
+// it (the approver is never the requester because there is none). Asking is R1 and writes nothing but the proposal; the approval is the person's, with its own step-up and the
+// database's gate. A draft is asked once: the preparer refuses a draft that already has a request.
+export const requestSystemProposal = defineCommand({
+  name: 'kernel.proposal.request_system',
+  input: z.strictObject({ command: z.enum(['ads.campaign.launch']), input: z.record(z.string(), z.unknown()) }),
+  risk: 'R1',
+  sideEffect: 'internal',
+  access: 'system',
+  handler: async (ctx, input) => {
+    if (ctx.actor.type !== 'system') throw new DomainError('FORBIDDEN', 403, 'Chỉ hệ thống mới tạo được đề xuất này');
+    const draft = zPreparedProposal.parse(await ctx.run(SYSTEM_PREPARERS[input.command], input.input));
+    if (draft.command !== input.command) throw new DomainError('INTERNAL', 500, 'Lỗi hệ thống');
+    const entity = preparedEntity(draft);
+    const proposal = await ctx.trx
+      .insertInto('ludy_kernel.proposal')
+      .values({
+        org_id: ctx.orgId,
+        kind: draft.kind,
+        command: draft.command,
+        title: draft.title,
+        payload: JSON.stringify(draft.payload),
+        // P12: who may approve this command right now; approval re-checks each one's role live.
+        eligible_approvers: await eligibleApprovers(ctx.trx, ctx.orgId, draft.command),
+        authors: JSON.stringify([actorRef(ctx.actor)]),
+        request_input: JSON.stringify(input.input),
+        ...(entity ? { legal_entity_id: entity } : {}),
+      })
+      .returning('id')
+      .executeTakeFirstOrThrow();
+    ctx.audit({ proposal_id: proposal.id, proposal_command: draft.command, requested_by: 'system' });
+    await ctx.activity('kernel.proposal', proposal.id, 'proposal.created', 'Hệ thống tạo đề xuất');
+    await ctx.emit('kernel.proposal.created', { proposalId: proposal.id, kind: draft.kind });
+    return { proposalId: proposal.id };
+  },
+});
+
 // The database's approval gate (#1793), its refusals as the approval's own (the checks above make them rare).
 // It returns the decision the database applied, which the approval's audit row records.
 interface GateDecision {
@@ -975,6 +1021,7 @@ export const approveProposal = defineCommand({
       .where('id', '=', proposal.id)
       .execute();
     await ctx.activity('kernel.proposal', proposal.id, 'proposal.approved', 'Đã duyệt');
+    await emitProposalDecided(ctx, proposal, 'approved');
     return result;
   },
 });
@@ -1201,6 +1248,7 @@ export const rejectProposal = defineCommand({
       .where('id', '=', proposal.id)
       .execute();
     await ctx.activity('kernel.proposal', proposal.id, 'proposal.rejected', 'Từ chối');
+    await emitProposalDecided(ctx, proposal, 'rejected');
     return { ok: true as const };
   },
 });
@@ -1317,6 +1365,7 @@ const otherKernelCommands = [
   ...savedViewCommands,
   ...todayMailCommands,
   requestProposal,
+  requestSystemProposal,
   editProposal,
   approveProposal,
   approveProposals,

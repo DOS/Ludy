@@ -226,8 +226,11 @@ describe('the risk of the commands of running ads (#2294)', () => {
     expect(byName().get('ads.autoboost.prepare_enable')).toMatchObject({ risk: 'R1', sideEffect: 'internal', access: ['owner'] });
     expect(byName().get('ads.autoboost.disable')).toMatchObject({ risk: 'R2', sideEffect: 'external', access: ['owner', 'admin'] });
     expect(byName().get('ads.autoboost.run_one')).toMatchObject({ risk: 'R3', sideEffect: 'financial', access: 'system' });
-    expect([...byName().keys()].filter((name) => name.startsWith('ads.autoboost.')).sort()).toEqual(['ads.autoboost.disable', 'ads.autoboost.enable', 'ads.autoboost.prepare_enable', 'ads.autoboost.run_one']);
-    for (const name of ['ads.autoboost.enable', 'ads.autoboost.prepare_enable', 'ads.autoboost.disable', 'ads.autoboost.run_one']) {
+    // The Inbox item of a post over its cap (part 2b, #6539): the system alone builds the request and files it, as R1 internal commands that write nothing but the proposal.
+    expect(byName().get('ads.autoboost.prepare_approval')).toMatchObject({ risk: 'R1', sideEffect: 'internal', access: 'system' });
+    expect(byName().get('kernel.proposal.request_system')).toMatchObject({ risk: 'R1', sideEffect: 'internal', access: 'system' });
+    expect([...byName().keys()].filter((name) => name.startsWith('ads.autoboost.')).sort()).toEqual(['ads.autoboost.disable', 'ads.autoboost.enable', 'ads.autoboost.prepare_approval', 'ads.autoboost.prepare_enable', 'ads.autoboost.run_one']);
+    for (const name of ['ads.autoboost.enable', 'ads.autoboost.prepare_enable', 'ads.autoboost.disable', 'ads.autoboost.run_one', 'ads.autoboost.prepare_approval', 'kernel.proposal.request_system']) {
       expect(byName().get(name)?.agent, name).toBeUndefined();
     }
   });

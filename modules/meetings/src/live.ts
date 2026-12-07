@@ -31,12 +31,13 @@ export interface LivePieceMeeting {
 
 // A piece of a live-notes recording: what every sender shares (the recorder, the opt-in, the consent record, the retention date, the window and the caps), the sealing rows and the audit.
 // `check` is the sender's own gate (an extension token reaches the meetings it created; a bot reaches its own), run once the meeting is read and its recorder is the user. `before` runs right after the
-// per-meeting lock and before anything is stored (the bot renews its capture's heartbeat there, in the same transaction as the piece).
+// per-meeting lock and before anything is stored (the bot renews its capture's heartbeat there, in the same transaction as the piece). `beforeStore` runs once the piece is known not to be kept already, and
+// before it is stored.
 export async function recordLivePiece(
   ctx: CommandContext,
   input: MeetingLiveChunk,
   userId: string,
-  gate: { check?: (meeting: LivePieceMeeting) => void; before?: () => Promise<void>; allowWithoutLiveNotes?: boolean },
+  gate: { check?: (meeting: LivePieceMeeting) => void; before?: () => Promise<void>; beforeStore?: () => Promise<void>; allowWithoutLiveNotes?: boolean },
 ): Promise<MeetingLiveChunkRecorded> {
   const meeting = await ctx.trx
     .selectFrom('ludy_meetings.meeting')
@@ -90,6 +91,8 @@ export async function recordLivePiece(
     .where('seq', '=', input.seq)
     .executeTakeFirst();
   if (existing) return zMeetingLiveChunkRecorded.parse({ meetingId: input.meetingId, seq: input.seq, duplicate: true });
+  // The sender's last gate, after a piece already kept has been answered as kept (the bot's notice gate: a retry never turns a kept piece into a refused one).
+  await gate.beforeStore?.();
 
   // The first piece carries the container header: without it the later ones cannot be read, so they are not kept.
   if (input.seq > 0) {
