@@ -197,7 +197,13 @@ suite('automation_meeting_reader against the app read path (#7134, of #7090)', (
     await row('member before the removal', 'removed', orgPub, true);
     await runtime.execute('kernel.member.remove', { userId: users.removed }, { actor: asMfa('owner'), orgId, idempotencyKey: randomUUID() });
     await row('removed member', 'removed', orgPub, false);
-    await sqlAdmin("UPDATE ludy_kernel.tenant SET status = 'offboarding' WHERE org_id = $1", [orgId]);
+    // Moved as staff, without the triggers: the move's own audit check belongs to kernel.org.offboard (the way the credential reseal tests set it).
+    await admin(async (c) => {
+      await c.query('BEGIN');
+      await c.query('SET LOCAL session_replication_role = replica');
+      await c.query("UPDATE ludy_kernel.tenant SET status = 'offboarding' WHERE org_id = $1", [orgId]);
+      await c.query('COMMIT');
+    });
     try {
       await row('plain member, offboarding org', 'member', orgPub, false);
       await row('admin, offboarding org', 'admin', orgPub, false);
