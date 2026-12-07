@@ -398,12 +398,28 @@ describe('the notice gate', () => {
     expect((await promise).reason).toBe('STREAM_ENDED');
   });
 
+  it('claims the start again at each try of a piece (a piece that waited for the sink began longer before the send), and drops it when a retry is then refused for want of the notice', async () => {
+    const { server, sink, clock, promise } = await start();
+    sink.answers.push('retry', 'notice');
+    await feed(server, 0, 15);
+    expect(sink.agos).toEqual([2000]);
+    // The retry comes after the first backoff (a second), and the audio began a second longer before it.
+    await clock.advance(1000);
+    expect(sink.agos).toEqual([2000, 3000]);
+    expect(sink.pieces).toHaveLength(0);
+    // Dropped: the next piece (10 seconds) is the first one again.
+    await feed(server, 15, 10);
+    expect(sink.pieces.map((p) => [p.seq, p.lengthSeconds])).toEqual([[0, 10]]);
+    endStream(server);
+    expect(await promise).toMatchObject({ reason: 'STREAM_ENDED', piecesStored: 1 });
+  });
+
   it('says how long before each send the audio of the piece began, with a margin for a message that is a second old', async () => {
     const { server, sink, clock, promise } = await start();
     await feed(server, 0, 15);
     // The messages arrived with the clock standing still, and the first holds the second before it: the piece began a second before the send, and the margin adds another.
     expect(sink.agos).toEqual([2000]);
-    // The audio of a piece that waited for the sink began that much longer before the send: the claim is made again, from the clock, at each try.
+    // A second piece, cut after the clock moved on, has its own start.
     await clock.advance(20_000);
     await feed(server, 15, 15);
     expect(sink.agos).toEqual([2000, 2000]);

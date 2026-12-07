@@ -6723,6 +6723,8 @@ export function createHttpApp(deps: HttpDeps) {
     },
   ): Promise<Response> {
     let release: (() => void) | null = null;
+    // When the request came in, on this process's monotonic clock: the notice gate of a bot's piece adds the time the kernel itself spends before it (body, sealing, store, locks) to what the bot said (#7098).
+    const arrivedAt = performance.now();
     try {
       const seqText = c.req.query('seq') ?? '';
       const lengthText = c.req.query('lengthSeconds') ?? '';
@@ -6789,7 +6791,7 @@ export function createHttpApp(deps: HttpDeps) {
               sha256: sealed.sha256,
               contentType: sealed.contentType,
               lengthSeconds,
-              ...(startedAgoMs !== undefined ? { startedAgoMs } : {}),
+              ...(startedAgoMs !== undefined ? { startedAgoMs, receivedAtMs: arrivedAt } : {}),
             },
             { actor, orgId },
           );

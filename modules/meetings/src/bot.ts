@@ -12,6 +12,7 @@ import { createHash, randomBytes } from 'node:crypto';
 import { sql } from 'kysely';
 import {
   BOT_GRANT_TTL_SECONDS,
+  LIVE_CHUNK_WINDOW_SECONDS,
   captureCallOf,
   zBotConfirmNotice,
   zBotNoticeConfirmed,
@@ -148,14 +149,21 @@ export const meetingBotChunk = defineCommand({
     const used = rows[0];
     if (!used) throw new DomainError('UNAUTHENTICATED', 401, 'Phiên bot không còn hiệu lực');
     if (!used.notice_confirmed) throw new DomainError('BOT_NOTICE_PENDING', 409, 'The bot has not told the participants it is recording yet');
-    // The notice was confirmed, but a piece whose audio began before that moment holds audio from before the participants were told (#7098, ADR-0052): it is refused whole, and the bot drops it. The start is the
-    // database's own now() less what the bot says (startedAgoMs, which the bot rounds against itself), so no clock of the bot's is compared with ours; a piece sent a moment later than it was timed only looks younger by
-    // the time on the wire, which the bot's margin covers. The same session row is held (FOR UPDATE) by bot_session_use above, so the moment read here is the one that gated the piece.
-    const gate = await sql<{ before_notice: boolean }>`
-      SELECT (pg_catalog.clock_timestamp() - (${input.startedAgoMs}::bigint * interval '1 millisecond')) < notice_confirmed_at AS before_notice
-        FROM ludy_meetings.bot_session_status(${input.meetingId}::uuid)`.execute(ctx.trx);
-    if (gate.rows[0]?.before_notice !== false) throw new DomainError('BOT_PIECE_BEFORE_NOTICE', 409, 'The piece holds audio from before the participants were told');
-    return recordLivePiece(ctx, input, actor.userId, { allowWithoutLiveNotes: true });
+    return recordLivePiece(ctx, input, actor.userId, {
+      allowWithoutLiveNotes: true,
+      // The notice was confirmed, but a piece whose audio began before that moment holds audio from before the participants were told (#7098, ADR-0052): it is refused whole, and the bot drops it. It runs after a
+      // piece already kept has been answered as kept (a retry of a kept piece is never refused). The start is the database's own clock now, less what the bot said (startedAgoMs, which the bot counts from its own
+      // clock and pads by a second) and less the time this kernel has had the request since it came in (receivedAtMs: the body, the sealing, the store, the locks), so no clock of the bot's is compared with ours
+      // and a slow kernel makes the gate stricter, never looser. The same session row is held (FOR UPDATE) by bot_session_use above, so the moment read is the one that gated the piece. No row, or no moment, refuses.
+      beforeStore: async () => {
+        const held = input.receivedAtMs === undefined ? 0 : Math.max(0, Math.round(performance.now() - input.receivedAtMs));
+        const ago = Math.min(input.startedAgoMs + held, LIVE_CHUNK_WINDOW_SECONDS * 1000);
+        const gate = await sql<{ before_notice: boolean | null }>`
+          SELECT (pg_catalog.clock_timestamp() - (${ago}::bigint * interval '1 millisecond')) < notice_confirmed_at AS before_notice
+            FROM ludy_meetings.bot_session_status(${input.meetingId}::uuid)`.execute(ctx.trx);
+        if (gate.rows[0]?.before_notice !== false) throw new DomainError('BOT_PIECE_BEFORE_NOTICE', 409, 'The piece holds audio from before the participants were told');
+      },
+    });
   },
 });
 

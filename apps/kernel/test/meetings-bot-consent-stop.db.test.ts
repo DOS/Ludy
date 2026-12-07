@@ -173,11 +173,26 @@ suite('meeting bot consent, one-click stop and delete, and dropped-stream end (L
     expect(stored.duplicate).toBe(false);
     expect(await rows()).toBe(1);
 
+    // A retry of the piece already kept is answered as kept, even where the gate would refuse the same claim now (a lost answer must not turn a kept piece into a dropped one that frees its seq).
+    const again = await runtime.execute<{ duplicate: boolean }>('meetings.bot.chunk', { ...piece(bot.meetingId, 0), startedAgoMs: 40_000 }, { actor: bot.actor, orgId });
+    expect(again.duplicate).toBe(true);
+    expect(await rows()).toBe(1);
+
+    // The time the kernel itself has had the request counts against the piece (a slow object store, a wait for a lock): a piece that claims to have begun twenty seconds ago, and that the kernel has held for
+    // twenty more, began forty seconds ago and is refused; the same claim held for five seconds is kept.
+    expect(
+      await refusal(runtime.execute('meetings.bot.chunk', { ...piece(bot.meetingId, 1), startedAgoMs: 20_000, receivedAtMs: performance.now() - 20_000 }, { actor: bot.actor, orgId })),
+    ).toMatchObject({ code: 'BOT_PIECE_BEFORE_NOTICE', status: 409 });
+    expect(await rows()).toBe(1);
+    const slow = await runtime.execute<{ duplicate: boolean }>('meetings.bot.chunk', { ...piece(bot.meetingId, 1), startedAgoMs: 20_000, receivedAtMs: performance.now() - 5_000 }, { actor: bot.actor, orgId });
+    expect(slow.duplicate).toBe(false);
+    expect(await rows()).toBe(2);
+
     // The claim is part of the input: a piece without it is no piece (a bot that never says when its audio began cannot be held to the notice).
-    const without: Record<string, unknown> = { ...piece(bot.meetingId, 1) };
+    const without: Record<string, unknown> = { ...piece(bot.meetingId, 2) };
     delete without.startedAgoMs;
     expect(await refusal(runtime.execute('meetings.bot.chunk', without, { actor: bot.actor, orgId }))).toMatchObject({ code: 'VALIDATION' });
-    expect(await rows()).toBe(1);
+    expect(await rows()).toBe(2);
   });
 
   it('enforces recorder-only access and BOT_OFF on confirm_notice, stop, and status', async () => {

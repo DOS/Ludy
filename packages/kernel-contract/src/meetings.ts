@@ -364,8 +364,11 @@ export type MeetingLiveChunk = z.infer<typeof zMeetingLiveChunk>;
 
 // A piece from the meeting bot says how long before it was sent its audio began, in milliseconds (the bot's own clock is never compared with the kernel's): the kernel keeps it only if that start is not
 // before the moment the recorder confirmed the notice in the call (#7098, ADR-0052: no audio is stored before the notice).
+// `receivedAtMs` is set by the kernel's own route, never by the bot: the kernel's monotonic clock (performance.now()) when the request came in, so the gate can add the time the kernel itself took (reading and
+// sealing the body, the locks) to what the bot said. A caller that leaves it out (a test) adds nothing.
 export const zMeetingBotChunk = zMeetingLiveChunk.extend({
   startedAgoMs: z.number().int().min(0).max(LIVE_CHUNK_WINDOW_SECONDS * 1000),
+  receivedAtMs: z.number().min(0).optional(),
 });
 export type MeetingBotChunk = z.infer<typeof zMeetingBotChunk>;
 
