@@ -40,6 +40,7 @@ const BANNED_DEV_JARGON = [
   'SSRF',
   'AST',
   'v0.3.',
+  'zalo_oa',
 ] as const;
 
 describe('Ludy eSign landing page (#4605, #5109, #5583, #5677, #5731, #6278, #6745, #6870, #6980, #7056)', () => {

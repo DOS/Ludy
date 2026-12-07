@@ -27,7 +27,7 @@ export const esignEn: EsignCopy = {
       { name: 'Pick a template or upload', body: 'Start from 6 ready-made SME templates, upload PDF or Word (.docx) files, or bundle 1-5 documents.', outcome: 'Packet ready', tone: 'neutral' },
       { name: 'Place fields and approve', body: 'Drop signatures, red stamps and auto-VAT formulas, check your playbook and run internal approval first.', outcome: 'Approved to send', tone: 'accent' },
       { name: 'Send via Zalo, email or QR', body: 'Send individually or in bulk with your branding, auto-reminders, mobile signing and counter QR.', outcome: 'Sent to signers', tone: 'ok' },
-      { name: 'Seal and collect deposit', body: 'Flatten signatures with a SHA-256 certificate, show a VietQR deposit card on finish and archive.', outcome: 'Sealed & archived', tone: 'ok' },
+      { name: 'Seal and collect deposit', body: 'Seal signatures with a SHA-256 certificate, show a VietQR deposit card on finish and archive.', outcome: 'Sealed & archived', tone: 'ok' },
     ],
   },
   groups: {
@@ -69,7 +69,7 @@ export const esignEn: EsignCopy = {
         title: 'SHA-256 sealing, ID checks and quarterly Audit ZIPs',
         lead: 'Every signed contract includes tamper-evident certificates, masked ID checks and accountant ZIPs.',
         points: [
-          'Flattens signatures, red stamps and a unified Audit Certificate with SHA-256 hashes and event ledger',
+          'Seals signatures, red stamps and a unified Audit Certificate with SHA-256 hashes and event ledger',
           'Checks CCCD photos and Tax IDs inside the workspace (masking ********XXXX) with human confirmation',
           'Exports per-envelope or quarterly Audit Dossier ZIPs with sealed PDFs, KYC files, VietQR and CSV',
         ],
@@ -217,7 +217,7 @@ export const esignEn: EsignCopy = {
       sub: 'Preserves department permissions',
       cards: [
         { from: 'Engage · Quote BG-2026-018', to: 'Opens draft with buyer pre-filled and syncs status back', badge: 'Quote -> eSign', code: '', tone: 'accent' },
-        { from: 'Engage · Zalo OA', to: 'Pre-fills invite, reminder and completion messages (48h)', badge: '3-mode Zalo OA', code: 'zalo_oa', tone: 'accent' },
+        { from: 'Engage · Zalo OA', to: 'Pre-fills invite, reminder and completion messages (48h)', badge: '3-mode Zalo OA', code: '', tone: 'accent' },
         { from: '36-bank VietQR -> Finance', to: 'Shows VietQR deposit, suggests bank matches and invoice drafts', badge: 'Cash bridge', code: 'CK-8K2M4P', tone: 'ok' },
         { from: 'Teamwork · Meeting minutes', to: 'Generates A4 PDF for attendees, hidden from non-readers', badge: 'Reader-scoped', code: '', tone: 'ok' },
         { from: 'Projects -> Finance', to: 'Builds acceptance minutes and opens invoice draft on seal', badge: 'Acceptance -> Invoice', code: '', tone: 'ok' },
