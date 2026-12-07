@@ -47,6 +47,7 @@ import {
 import { decideAgentApproval, eligibleApprovers, type ActorRef } from './approval.ts';
 import { refuseWhileReextracting } from './extraction.ts';
 import { kernelManifest } from './manifest.ts';
+import { emitProposalDecided } from './proposal-decided.ts';
 import { preparedEntity } from './proposal-resubmit.ts';
 import { releaseWaitingFiles } from './ai-budget.ts';
 import { cancelMemberVyRuns } from './member-vy.ts';
@@ -2592,6 +2593,8 @@ export const executeAgentApproval = defineCommand({
       .where('id', '=', proposal.id)
       .execute();
     await ctx.activity('kernel.proposal', proposal.id, 'proposal.approved', 'Tác tử AI đã duyệt');
+    // A proposal that a connected app made and an org-chart agent approved: the app learns the outcome as it does for a person's approval (#6817).
+    await emitProposalDecided(ctx, proposal, 'approved');
     return { approved: true, reason: null };
   },
 });

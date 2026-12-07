@@ -11,11 +11,13 @@ import { describe, expect, it } from 'vitest';
 import { catalog } from '../src/i18n/runtime.ts';
 import {
   MEETING_ACTION_TYPE_OPTIONS,
+  actionRowPatchForType,
   actionRowsForTrigger,
   actionToDraftRow,
   createDefaultActionDraftRow,
   createDefaultActionDraftRowFor,
   draftRowToAction,
+  taskAssigneeOptions,
   type ActionDraftRow,
 } from '../src/lib/project-automation-templates.ts';
 
@@ -98,6 +100,49 @@ describe('rows when the trigger changes', () => {
   });
 });
 
+describe('the assignee of a create_task row (#7090, found by the e2e)', () => {
+  const MEMBER = '70000000-0000-4000-8000-000000000001';
+  const defaults = { userId: MEMBER };
+
+  it('a create_task row never starts with the default member', () => {
+    expect(createDefaultActionDraftRowFor('meeting.minutes_published', 'a', defaults).userId).toBe('');
+    // The action built from it carries no assignee at all.
+    expect(draftRowToAction({ ...createDefaultActionDraftRowFor('meeting.minutes_published', 'a', defaults), taskTitle: 'x' })).toEqual({ type: 'create_task', title: 'x', priority: 'none' });
+  });
+
+  it('switching a row to create_task drops the member another type had defaulted to', () => {
+    const start = row('a', { type: 'set_priority', userId: MEMBER });
+    const patched = { ...start, ...actionRowPatchForType(start, 'create_task', defaults), taskTitle: 'x' };
+    expect(patched.userId).toBe('');
+    expect(patched.priority).toBe('none');
+    expect(draftRowToAction(patched)).toEqual({ type: 'create_task', title: 'x', priority: 'none' });
+  });
+
+  it('switching away from create_task gives a type that needs a member the default one, and keeps a chosen one', () => {
+    expect(actionRowPatchForType(row('a', { type: 'create_task', userId: '' }), 'assign_member', defaults)).toEqual({ type: 'assign_member', userId: MEMBER });
+    expect(actionRowPatchForType(row('a', { type: 'create_task', userId: 'someone' }), 'notify_member', defaults)).toEqual({ type: 'notify_member', userId: 'someone' });
+  });
+
+  it('a loaded rule keeps the assignee it was saved with', () => {
+    const action = { type: 'create_task' as const, title: 'x', assignUserId: MEMBER };
+    expect(actionToDraftRow(action, 'a', defaults).userId).toBe(MEMBER);
+    expect(draftRowToAction(actionToDraftRow(action, 'a'))).toEqual(action);
+  });
+
+  it('the assignee options list every member, and disable one known to hold no position', () => {
+    const options = taskAssigneeOptions([
+      { userId: 'u1', displayName: 'Lan', hasPosition: true },
+      { userId: 'u2', displayName: null, email: 'nam@example.com', hasPosition: false },
+      { userId: 'u3', displayName: 'Hằng' },
+    ]);
+    expect(options).toEqual([
+      { userId: 'u1', label: 'Lan', disabled: false },
+      { userId: 'u2', label: 'nam@example.com', disabled: true },
+      { userId: 'u3', label: 'Hằng', disabled: false },
+    ]);
+  });
+});
+
 describe('copy for the meeting builder', () => {
   const keys = [
     'automations.form.meetingNoConditions',
@@ -105,6 +150,7 @@ describe('copy for the meeting builder', () => {
     'automations.form.actionTaskTitlePlaceholder',
     'automations.form.actionTaskColumnDefault',
     'automations.form.actionTaskAssigneeNone',
+    'automations.form.actionTaskAssigneeNoPosition',
     'automations.dryRun.meetingNotice',
     'automations.actions.create_task',
     'automations.triggers.meeting_minutes_published',

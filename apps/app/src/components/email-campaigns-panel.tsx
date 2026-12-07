@@ -18,6 +18,7 @@ import { Button } from '@ludy/ui/components/button';
 import { Card } from '@ludy/ui/components/card';
 import { Input } from '@ludy/ui/components/input';
 import { NativeSelect, NativeSelectOption } from '@ludy/ui/components/native-select';
+import { Sheet, SheetBody, SheetContent, SheetDescription, SheetFooter, SheetHeader, SheetTitle } from '@ludy/ui/components/sheet';
 import { Textarea } from '@ludy/ui/components/textarea';
 import { AiActionButton } from './ai-action-button.tsx';
 import { ConfirmDialog } from './confirm-dialog.tsx';
@@ -135,10 +136,13 @@ export function EmailCampaignsPanel({
   role: 'owner' | 'admin' | 'member';
 }) {
   const t = useTranslations('email.campaigns');
+  const tCommon = useTranslations('common');
   const { dateTime } = useFormat();
   const canManage = role === 'owner' || role === 'admin';
   const isOwner = role === 'owner';
 
+  const [composerOpen, setComposerOpen] = useState(false);
+  const [aiOpen, setAiOpen] = useState(false);
   const [editingId, setEditingId] = useState<string | null>(null);
   const [editingRevision, setEditingRevision] = useState<number | null>(null);
   const [selectedId, setSelectedId] = useState<string | null>(null);
@@ -208,6 +212,7 @@ export function EmailCampaignsPanel({
   const createMutation = useMutation(
     orpc.email.createCampaign.mutationOptions({
       onSuccess: (created) => {
+        setComposerOpen(false);
         setSelectedId(created.id);
         setEditingId(created.id);
         setEditingRevision(created.revision);
@@ -220,6 +225,7 @@ export function EmailCampaignsPanel({
   const updateMutation = useMutation(
     orpc.email.updateCampaign.mutationOptions({
       onSuccess: (updated) => {
+        setComposerOpen(false);
         setSelectedId(updated.id);
         setEditingRevision(updated.revision);
         refreshCampaigns();
@@ -351,16 +357,39 @@ export function EmailCampaignsPanel({
     setPreheader('');
     setComposerBlocks([...DEFAULT_CAMPAIGN_BLOCKS]);
     setAiDrafted(false);
+    setAiOpen(false);
     setSubjectVariants([]);
     setAiInputError(null);
     setFormError(null);
+  };
+
+  const closeDetailSheet = () => {
+    setSelectedId(null);
+    setPreviewUrl(null);
+    setPreviewError(null);
+    setPreviewImagesBlocked(false);
+  };
+
+  const openDetailSheet = (id: string) => {
+    if (selectedId !== id) {
+      setPreviewUrl(null);
+      setPreviewError(null);
+      setPreviewImagesBlocked(false);
+    }
+    setSelectedId(id);
+  };
+
+  const openNewComposer = () => {
+    resetComposer();
+    closeDetailSheet();
+    setComposerOpen(true);
   };
 
   const loadIntoComposer = (c: EmailCampaign) => {
     composerEpochRef.current += 1;
     setEditingId(c.id);
     setEditingRevision(c.revision);
-    setSelectedId(c.id);
+    closeDetailSheet();
     setName(c.name);
     setTopicId(c.topicId);
     setAudienceId(c.audienceId);
@@ -371,9 +400,11 @@ export function EmailCampaignsPanel({
     setPreheader(c.preheader);
     applyBlocksToComposer(c.blocks);
     setAiDrafted(c.aiDrafted);
+    setAiOpen(false);
     setSubjectVariants([]);
     setAiInputError(null);
     setFormError(null);
+    setComposerOpen(true);
   };
 
   const status = statusQuery.data;
@@ -577,922 +608,1005 @@ export function EmailCampaignsPanel({
         </Card>
       )}
 
-      <Card className="space-y-4 p-4">
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <div>
+      <div className="space-y-3">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <h3 className="text-base font-medium text-foreground">{t('listTitle')}</h3>
+          <Button type="button" className={TOUCH_BUTTON} onClick={openNewComposer}>
+            {t('newButton')}
+          </Button>
+        </div>
+
+        {campaignsQuery.isLoading ? (
+          <CardSkeleton />
+        ) : campaignsQuery.isError ? (
+          <ErrorText>{t('loadError')}</ErrorText>
+        ) : campaigns.length === 0 ? (
+          <Empty title={t('emptyTitle')} hint={t('emptyHint')} />
+        ) : (
+          <div className="space-y-2">
+            {campaigns.map((camp) => (
+              <Card
+                key={camp.id}
+                className="flex flex-wrap items-center justify-between gap-3 p-3"
+                data-testid="email-campaign-card"
+              >
+                <div className="min-w-0 flex-1 space-y-1">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <button
+                      type="button"
+                      className={`${TOUCH_BUTTON} inline-flex items-center text-left font-medium text-foreground underline-offset-4 hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring`}
+                      onClick={() => openDetailSheet(camp.id)}
+                    >
+                      {camp.name}
+                    </button>
+                    <Badge variant={camp.status === 'paused' || camp.status === 'cancelled' ? 'destructive' : 'secondary'}>
+                      {t(`statuses.${camp.status}`)}
+                    </Badge>
+                    <Badge variant="outline">v{camp.revision}</Badge>
+                    {camp.aiDrafted && <Badge variant="outline">{t('aiDraftBadge')}</Badge>}
+                  </div>
+                  <p className="text-sm text-foreground">{camp.subject}</p>
+                  <p className="text-xs text-muted-foreground">
+                    {camp.topicName} / {camp.audienceName} ({camp.queuedCount}/{camp.totalRecipients})
+                  </p>
+                </div>
+                <div className="flex flex-wrap gap-2">
+                  <Button
+                    type="button"
+                    variant={selectedId === camp.id ? 'default' : 'outline'}
+                    className={TOUCH_BUTTON}
+                    onClick={() => openDetailSheet(camp.id)}
+                  >
+                    {t('inspectButton')}
+                  </Button>
+                  {(camp.status === 'draft' || camp.status === 'in_review' || camp.status === 'approved' || camp.status === 'scheduled') && (
+                    <Button
+                      type="button"
+                      variant="outline"
+                      className={TOUCH_BUTTON}
+                      onClick={() => loadIntoComposer(camp)}
+                    >
+                      {t('editButton')}
+                    </Button>
+                  )}
+                </div>
+              </Card>
+            ))}
+          </div>
+        )}
+      </div>
+
+      <Sheet open={composerOpen} onOpenChange={setComposerOpen}>
+        <SheetContent closeLabel={tCommon('close')} className="sm:max-w-2xl" data-testid="email-campaign-composer-sheet">
+          <SheetHeader>
             <div className="flex flex-wrap items-center gap-2">
-              <h2 className="text-lg font-medium text-foreground">{editingId ? t('editTitle') : t('createTitle')}</h2>
+              <SheetTitle>{editingId ? t('editTitle') : t('createTitle')}</SheetTitle>
               {aiDrafted && <Badge variant="outline">{t('aiDraftBadge')}</Badge>}
             </div>
-            <p className="text-sm text-muted-foreground">{t('subtitle')}</p>
-          </div>
-          {editingId && (
-            <Button type="button" variant="outline" className={TOUCH_BUTTON} onClick={resetComposer}>
-              {t('newDraftButton')}
-            </Button>
-          )}
-        </div>
+            <SheetDescription>{t('subtitle')}</SheetDescription>
+          </SheetHeader>
 
-        {canManage && domainsQuery.data && !verifiedDomain && (
-          <p className="rounded-md border border-border bg-muted px-3 py-2 text-xs text-muted-foreground" role="note">
-            {t('verifiedDomainMissingNotice')}
-          </p>
-        )}
-
-        {aiDrafted && (
-          <p
-            className="rounded-md border border-proposal bg-proposal/10 px-3 py-2 text-xs text-foreground"
-            role="note"
-            data-testid="email-campaign-ai-tainted-banner"
-          >
-            {t('aiTaintedBanner')}
-          </p>
-        )}
-
-        <div className="space-y-3 rounded-md border border-border bg-muted/40 p-3" data-testid="email-campaign-ai-coworker">
-          <div>
-            <h3 className="text-sm font-medium text-foreground">{t('aiSectionTitle')}</h3>
-            <p className="text-xs text-muted-foreground">{t('aiSectionHint')}</p>
-          </div>
-
-          {aiAvailability.status === 'off' && (
-            <p className="text-xs text-muted-foreground" data-testid="email-campaign-ai-off-notice">
-              {t('aiOffNotice')}
-            </p>
-          )}
-
-          <Field label={t('aiBriefLabel')} id="email-campaign-ai-brief">
-            {(control) => (
-              <Textarea
-                {...control}
-                rows={2}
-                value={aiBrief}
-                placeholder={t('aiBriefPlaceholder')}
-                onChange={(e) => setAiBrief(e.target.value)}
-              />
-            )}
-          </Field>
-
-          <div className="grid gap-3 sm:grid-cols-2">
-            <Field label={t('aiAudienceLabel')} id="email-campaign-ai-audience">
-              {(control) => (
-                <Input
-                  {...control}
-                  className="min-h-11"
-                  value={aiAudienceDesc}
-                  placeholder={t('aiAudiencePlaceholder')}
-                  onChange={(e) => setAiAudienceDesc(e.target.value)}
-                />
-              )}
-            </Field>
-            <Field label={t('aiVoiceLabel')} id="email-campaign-ai-voice">
-              {(control) => (
-                <Input
-                  {...control}
-                  className="min-h-11"
-                  value={aiVoice}
-                  placeholder={t('aiVoicePlaceholder')}
-                  onChange={(e) => setAiVoice(e.target.value)}
-                />
-              )}
-            </Field>
-          </div>
-
-          <div className="flex flex-wrap items-end gap-2">
-            <AiActionButton
-              aiModule="email"
-              type="button"
-              variant="outline"
-              className={TOUCH_BUTTON}
-              disabled={aiDraftMutation.isPending}
-              onClick={() => {
-                if (!aiBrief.trim()) {
-                  setAiInputError(t('aiBriefNeeded'));
-                  return;
-                }
-                setAiInputError(null);
-                const reqEditingId = editingIdRef.current;
-                const reqEpoch = composerEpochRef.current;
-                aiDraftMutation.mutate(
-                  {
-                    brief: aiBrief.trim(),
-                    ...(aiAudienceDesc.trim() ? { audienceDescription: aiAudienceDesc.trim() } : {}),
-                    ...(aiVoice.trim() ? { voice: aiVoice.trim() } : {}),
-                    language: locale,
-                  },
-                  {
-                    onSuccess: (res) => {
-                      if (reqEditingId !== editingIdRef.current || reqEpoch !== composerEpochRef.current) return;
-                      composerEpochRef.current += 1;
-                      setSubject(qcLabelEnabled ? stripQcPrefixUi(res.subject) : res.subject);
-                      setPreheader(res.preheader);
-                      applyBlocksToComposer(res.blocks);
-                      setAiDrafted(true);
-                      setSubjectVariants([]);
-                      setAiInputError(null);
-                      toast(t('aiDraftedToast'));
-                    },
-                  },
-                );
-              }}
-            >
-              {t('aiDraftButton')}
-            </AiActionButton>
-          </div>
-
-          <div className="grid gap-3 border-t border-border pt-3 sm:grid-cols-[200px_1fr_auto] sm:items-end">
-            <Field label={t('aiRewriteActionLabel')} id="email-campaign-ai-rewrite-action">
-              {(control) => (
-                <NativeSelect
-                  {...control}
-                  className="min-h-11 w-full"
-                  value={aiRewriteAction}
-                  onChange={(e) => setAiRewriteAction(e.target.value as EmailAiRewriteAction)}
-                >
-                  {EMAIL_AI_REWRITE_ACTIONS.map((action) => (
-                    <NativeSelectOption key={action} value={action}>
-                      {t(`aiRewriteActions.${action}`)}
-                    </NativeSelectOption>
-                  ))}
-                </NativeSelect>
-              )}
-            </Field>
-            <Field label={t('aiInstructionLabel')} id="email-campaign-ai-instruction">
-              {(control) => (
-                <Input
-                  {...control}
-                  className="min-h-11"
-                  value={aiInstruction}
-                  placeholder={t('aiInstructionPlaceholder')}
-                  onChange={(e) => setAiInstruction(e.target.value)}
-                />
-              )}
-            </Field>
-            <AiActionButton
-              aiModule="email"
-              type="button"
-              variant="outline"
-              className={TOUCH_BUTTON}
-              disabled={aiRewriteMutation.isPending}
-              onClick={() => {
-                const emptySubject = locale === 'vi' ? 'Bản nháp' : 'Draft';
-                const currentSubject = qcLabelEnabled
-                  ? `[QC] ${stripQcPrefixUi(subject) || emptySubject}`
-                  : subject.trim() || emptySubject;
-                if (aiRewriteAction === 'custom' && !aiInstruction.trim()) {
-                  setAiInputError(t('aiInstructionNeeded'));
-                  return;
-                }
-                setAiInputError(null);
-                const reqEditingId = editingIdRef.current;
-                const reqEpoch = composerEpochRef.current;
-                const action = aiRewriteAction;
-                aiRewriteMutation.mutate(
-                  {
-                    subject: currentSubject,
-                    preheader: preheader.trim(),
-                    blocks: buildBlocks(),
-                    action,
-                    ...(aiInstruction.trim() ? { instruction: aiInstruction.trim() } : {}),
-                    ...(aiVoice.trim() ? { voice: aiVoice.trim() } : {}),
-                    language: locale,
-                  },
-                  {
-                    onSuccess: (res) => {
-                      if (reqEditingId !== editingIdRef.current || reqEpoch !== composerEpochRef.current) return;
-                      composerEpochRef.current += 1;
-                      setSubjectVariants(
-                        res.subjectVariants.map((variant) => (qcLabelEnabled ? stripQcPrefixUi(variant) : variant)),
-                      );
-                      if (action !== 'subject_variants') {
-                        setSubject(qcLabelEnabled ? stripQcPrefixUi(res.subject) : res.subject);
-                        setPreheader(res.preheader);
-                        applyBlocksToComposer(res.blocks);
-                        setAiDrafted(true);
-                        if (action === 'translate_vi') setLocale('vi');
-                        if (action === 'translate_en') setLocale('en');
-                      }
-                      setAiInputError(null);
-                      toast(t('aiRewrittenToast'));
-                    },
-                  },
-                );
-              }}
-            >
-              {t('aiRewriteButton')}
-            </AiActionButton>
-          </div>
-
-          {subjectVariants.length > 0 && (
-            <div className="space-y-1.5">
-              <p className="text-xs font-medium text-foreground">{t('aiSubjectVariantsTitle')}</p>
-              <div className="flex flex-wrap gap-2">
-                {subjectVariants.map((variant, idx) => (
-                  <Button
-                    key={`${idx}-${variant}`}
-                    type="button"
-                    variant="outline"
-                    className={TOUCH_BUTTON}
-                    onClick={() => {
-                      composerEpochRef.current += 1;
-                      setSubject(variant);
-                      setAiDrafted(true);
-                    }}
-                  >
-                    {variant}
-                  </Button>
-                ))}
-              </div>
-            </div>
-          )}
-
-          {aiInputError && <ErrorText>{aiInputError}</ErrorText>}
-          {aiDraftMutation.error && <ErrorText>{errorMessage(aiDraftMutation.error)}</ErrorText>}
-          {aiRewriteMutation.error && <ErrorText>{errorMessage(aiRewriteMutation.error)}</ErrorText>}
-        </div>
-
-        <form className="space-y-4" onSubmit={handleSave} noValidate>
-          <div className="grid gap-4 sm:grid-cols-2">
-            <Field label={t('nameLabel')} id="email-campaign-name">
-              {(control) => (
-                <Input
-                  {...control}
-                  className="min-h-11"
-                  value={name}
-                  placeholder={t('namePlaceholder')}
-                  onChange={(e) => setName(e.target.value)}
-                />
-              )}
-            </Field>
-            <Field label={t('localeLabel')} id="email-campaign-locale">
-              {(control) => (
-                <NativeSelect
-                  {...control}
-                  className="min-h-11 w-full"
-                  value={locale}
-                  onChange={(e) => setLocale(e.target.value as EmailTemplateLocale)}
-                >
-                  {EMAIL_TEMPLATE_LOCALES.map((loc) => (
-                    <NativeSelectOption key={loc} value={loc}>
-                      {loc.toUpperCase()}
-                    </NativeSelectOption>
-                  ))}
-                </NativeSelect>
-              )}
-            </Field>
-          </div>
-
-          <div className="grid gap-4 sm:grid-cols-2">
-            <Field label={t('topicLabel')} id="email-campaign-topic">
-              {(control) => (
-                <NativeSelect
-                  {...control}
-                  className="min-h-11 w-full"
-                  value={topicId}
-                  onChange={(e) => setTopicId(e.target.value)}
-                >
-                  <NativeSelectOption value="">{t('selectTopic')}</NativeSelectOption>
-                  {activeTopics.map((tp) => (
-                    <NativeSelectOption key={tp.id} value={tp.id}>
-                      {tp.name}
-                    </NativeSelectOption>
-                  ))}
-                </NativeSelect>
-              )}
-            </Field>
-            <Field label={t('audienceLabel')} id="email-campaign-audience">
-              {(control) => (
-                <NativeSelect
-                  {...control}
-                  className="min-h-11 w-full"
-                  value={audienceId}
-                  onChange={(e) => setAudienceId(e.target.value)}
-                >
-                  <NativeSelectOption value="">{t('selectAudience')}</NativeSelectOption>
-                  {activeAudiences.map((au) => (
-                    <NativeSelectOption key={au.id} value={au.id}>
-                      {au.name} ({au.memberCount})
-                    </NativeSelectOption>
-                  ))}
-                </NativeSelect>
-              )}
-            </Field>
-          </div>
-
-          <div className="grid gap-4 sm:grid-cols-2">
-            <Field label={t('fromLocalPartLabel')} id="email-campaign-from">
-              {(control) => (
-                <div className="flex items-center gap-2">
-                  <Input
-                    {...control}
-                    className="min-h-11"
-                    value={fromLocalPart}
-                    placeholder="no-reply"
-                    onChange={(e) => setFromLocalPart(e.target.value)}
-                  />
-                  <span className="text-sm text-muted-foreground">
-                    @{verifiedDomain ? verifiedDomain.domain : 'domain'}
-                  </span>
-                </div>
-              )}
-            </Field>
-            <Field label={t('replyToLabel')} id="email-campaign-reply-to">
-              {(control) => (
-                <Input
-                  {...control}
-                  type="email"
-                  className="min-h-11"
-                  value={replyTo}
-                  placeholder="hello@example.com"
-                  onChange={(e) => setReplyTo(e.target.value)}
-                />
-              )}
-            </Field>
-          </div>
-
-          <Field
-            label={t('subjectLabel')}
-            id="email-campaign-subject"
-            hint={qcLabelEnabled ? t('qcPrefixHint') : t('qcDisabledHint')}
-          >
-            {(control) => (
-              <div className="flex items-center gap-2">
-                {qcLabelEnabled && (
-                  <Badge variant="secondary" data-testid="qc-locked-prefix">
-                    [QC]
-                  </Badge>
-                )}
-                <Input
-                  {...control}
-                  className="min-h-11 flex-1"
-                  value={subject}
-                  placeholder={t('subjectPlaceholder')}
-                  onChange={(e) => {
-                    composerEpochRef.current += 1;
-                    setSubject(e.target.value);
-                  }}
-                />
-              </div>
-            )}
-          </Field>
-
-          <Field label={t('preheaderLabel')} id="email-campaign-preheader">
-            {(control) => (
-              <Input
-                {...control}
-                className="min-h-11"
-                value={preheader}
-                placeholder={t('preheaderPlaceholder')}
-                onChange={(e) => {
-                  composerEpochRef.current += 1;
-                  setPreheader(e.target.value);
-                }}
-              />
-            )}
-          </Field>
-
-          <Field label={t('headingLabel')} id="email-campaign-heading">
-            {(control) => (
-              <Input
-                {...control}
-                className="min-h-11"
-                value={headingText}
-                onChange={(e) => {
-                  composerEpochRef.current += 1;
-                  setComposerBlocks((prev) => updateFirstHeading(prev, e.target.value));
-                }}
-              />
-            )}
-          </Field>
-
-          <Field label={t('bodyLabel')} id="email-campaign-body">
-            {(control) => (
-              <Textarea
-                {...control}
-                rows={4}
-                value={bodyText}
-                onChange={(e) => {
-                  composerEpochRef.current += 1;
-                  setComposerBlocks((prev) => updateFirstText(prev, e.target.value));
-                }}
-              />
-            )}
-          </Field>
-
-          <div className="grid gap-4 sm:grid-cols-2">
-            <Field label={t('ctaLabelField')} id="email-campaign-cta-label">
-              {(control) => (
-                <Input
-                  {...control}
-                  className="min-h-11"
-                  value={ctaLabel}
-                  onChange={(e) => {
-                    composerEpochRef.current += 1;
-                    setComposerBlocks((prev) => updateFirstButton(prev, e.target.value, readFirstButton(prev).url));
-                  }}
-                />
-              )}
-            </Field>
-            <Field label={t('ctaUrlField')} id="email-campaign-cta-url">
-              {(control) => (
-                <Input
-                  {...control}
-                  type="url"
-                  className="min-h-11"
-                  value={ctaUrl}
-                  onChange={(e) => {
-                    composerEpochRef.current += 1;
-                    setComposerBlocks((prev) => updateFirstButton(prev, readFirstButton(prev).label, e.target.value));
-                  }}
-                />
-              )}
-            </Field>
-          </div>
-
-          <EmailLintChecklist
-            issues={lintEmailCampaignContent({
-              subject: qcLabelEnabled ? `[QC] ${stripQcPrefixUi(subject)}`.trim() : subject.trim(),
-              preheader: preheader.trim(),
-              blocks: buildBlocks(),
-              qcLabelEnabled,
-            })}
-            testId="email-campaign-lint-checklist"
-          />
-
-          {formError && <ErrorText>{formError}</ErrorText>}
-          {createMutation.error && <ErrorText>{errorMessage(createMutation.error)}</ErrorText>}
-          {updateMutation.error && <ErrorText>{errorMessage(updateMutation.error)}</ErrorText>}
-
-          <div className="flex flex-wrap gap-2">
-            <Button
-              type="submit"
-              className={TOUCH_BUTTON}
-              disabled={createMutation.isPending || updateMutation.isPending}
-            >
-              {editingId ? t('saveChangesButton') : t('saveDraftButton')}
-            </Button>
-          </div>
-        </form>
-      </Card>
-
-      {campaignsQuery.isLoading ? (
-        <CardSkeleton />
-      ) : campaignsQuery.isError ? (
-        <ErrorText>{t('loadError')}</ErrorText>
-      ) : campaigns.length === 0 ? (
-        <Empty title={t('emptyTitle')} hint={t('emptyHint')} />
-      ) : (
-        <div className="space-y-3">
-          <h3 className="text-base font-medium text-foreground">{t('listTitle')}</h3>
-          {campaigns.map((camp) => (
-            <Card
-              key={camp.id}
-              className="flex flex-wrap items-center justify-between gap-3 p-3"
-              data-testid="email-campaign-card"
-            >
-              <div className="space-y-1">
-                <div className="flex flex-wrap items-center gap-2">
-                  <span className="font-medium text-foreground">{camp.name}</span>
-                  <Badge variant={camp.status === 'paused' || camp.status === 'cancelled' ? 'destructive' : 'secondary'}>
-                    {t(`statuses.${camp.status}`)}
-                  </Badge>
-                  <Badge variant="outline">v{camp.revision}</Badge>
-                  {camp.aiDrafted && <Badge variant="outline">{t('aiDraftBadge')}</Badge>}
-                </div>
-                <p className="text-sm text-foreground">{camp.subject}</p>
-                <p className="text-xs text-muted-foreground">
-                  {camp.topicName} / {camp.audienceName} ({camp.queuedCount}/{camp.totalRecipients})
+          <form className="flex min-h-0 flex-1 flex-col" onSubmit={handleSave} noValidate>
+            <SheetBody className="space-y-4">
+              {canManage && domainsQuery.data && !verifiedDomain && (
+                <p className="rounded-md border border-border bg-muted px-3 py-2 text-xs text-muted-foreground" role="note">
+                  {t('verifiedDomainMissingNotice')}
                 </p>
-              </div>
-              <div className="flex flex-wrap gap-2">
-                <Button
-                  type="button"
-                  variant={selectedId === camp.id ? 'default' : 'outline'}
-                  className={TOUCH_BUTTON}
-                  onClick={() => setSelectedId(camp.id)}
+              )}
+
+              {aiDrafted && (
+                <p
+                  className="rounded-md border border-proposal bg-proposal/10 px-3 py-2 text-xs text-foreground"
+                  role="note"
+                  data-testid="email-campaign-ai-tainted-banner"
                 >
-                  {t('inspectButton')}
-                </Button>
-                {(camp.status === 'draft' || camp.status === 'in_review' || camp.status === 'approved' || camp.status === 'scheduled') && (
+                  {t('aiTaintedBanner')}
+                </p>
+              )}
+
+              <div className="rounded-md border border-border bg-muted/40 p-3" data-testid="email-campaign-ai-coworker">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <h3 className="text-sm font-medium text-foreground">{t('aiSectionTitle')}</h3>
+                    <p className="text-xs text-muted-foreground">{t('aiSectionHint')}</p>
+                  </div>
                   <Button
                     type="button"
                     variant="outline"
+                    size="sm"
+                    aria-expanded={aiOpen}
                     className={TOUCH_BUTTON}
-                    onClick={() => loadIntoComposer(camp)}
+                    onClick={() => setAiOpen((prev) => !prev)}
                   >
-                    {t('editButton')}
+                    {aiOpen ? t('aiToggleClose') : t('aiToggleButton')}
                   </Button>
+                </div>
+
+                {aiOpen && (
+                  <div className="mt-3 space-y-3 border-t border-border pt-3">
+                    {aiAvailability.status === 'off' && (
+                      <p className="text-xs text-muted-foreground" data-testid="email-campaign-ai-off-notice">
+                        {t('aiOffNotice')}
+                      </p>
+                    )}
+
+                    <Field label={t('aiBriefLabel')} id="email-campaign-ai-brief">
+                      {(control) => (
+                        <Textarea
+                          {...control}
+                          rows={2}
+                          value={aiBrief}
+                          placeholder={t('aiBriefPlaceholder')}
+                          onChange={(e) => setAiBrief(e.target.value)}
+                        />
+                      )}
+                    </Field>
+
+                    <div className="grid gap-3 sm:grid-cols-2">
+                      <Field label={t('aiAudienceLabel')} id="email-campaign-ai-audience">
+                        {(control) => (
+                          <Input
+                            {...control}
+                            className="min-h-11"
+                            value={aiAudienceDesc}
+                            placeholder={t('aiAudiencePlaceholder')}
+                            onChange={(e) => setAiAudienceDesc(e.target.value)}
+                          />
+                        )}
+                      </Field>
+                      <Field label={t('aiVoiceLabel')} id="email-campaign-ai-voice">
+                        {(control) => (
+                          <Input
+                            {...control}
+                            className="min-h-11"
+                            value={aiVoice}
+                            placeholder={t('aiVoicePlaceholder')}
+                            onChange={(e) => setAiVoice(e.target.value)}
+                          />
+                        )}
+                      </Field>
+                    </div>
+
+                    <div className="flex flex-wrap items-end gap-2">
+                      <AiActionButton
+                        aiModule="email"
+                        type="button"
+                        variant="outline"
+                        className={TOUCH_BUTTON}
+                        disabled={aiDraftMutation.isPending}
+                        onClick={() => {
+                          if (!aiBrief.trim()) {
+                            setAiInputError(t('aiBriefNeeded'));
+                            return;
+                          }
+                          setAiInputError(null);
+                          const reqEditingId = editingIdRef.current;
+                          const reqEpoch = composerEpochRef.current;
+                          aiDraftMutation.mutate(
+                            {
+                              brief: aiBrief.trim(),
+                              ...(aiAudienceDesc.trim() ? { audienceDescription: aiAudienceDesc.trim() } : {}),
+                              ...(aiVoice.trim() ? { voice: aiVoice.trim() } : {}),
+                              language: locale,
+                            },
+                            {
+                              onSuccess: (res) => {
+                                if (reqEditingId !== editingIdRef.current || reqEpoch !== composerEpochRef.current) return;
+                                composerEpochRef.current += 1;
+                                setSubject(qcLabelEnabled ? stripQcPrefixUi(res.subject) : res.subject);
+                                setPreheader(res.preheader);
+                                applyBlocksToComposer(res.blocks);
+                                setAiDrafted(true);
+                                setSubjectVariants([]);
+                                setAiInputError(null);
+                                toast(t('aiDraftedToast'));
+                              },
+                            },
+                          );
+                        }}
+                      >
+                        {t('aiDraftButton')}
+                      </AiActionButton>
+                    </div>
+
+                    <div className="grid gap-3 border-t border-border pt-3 sm:grid-cols-[200px_1fr_auto] sm:items-end">
+                      <Field label={t('aiRewriteActionLabel')} id="email-campaign-ai-rewrite-action">
+                        {(control) => (
+                          <NativeSelect
+                            {...control}
+                            className="min-h-11 w-full"
+                            value={aiRewriteAction}
+                            onChange={(e) => setAiRewriteAction(e.target.value as EmailAiRewriteAction)}
+                          >
+                            {EMAIL_AI_REWRITE_ACTIONS.map((action) => (
+                              <NativeSelectOption key={action} value={action}>
+                                {t(`aiRewriteActions.${action}`)}
+                              </NativeSelectOption>
+                            ))}
+                          </NativeSelect>
+                        )}
+                      </Field>
+                      <Field label={t('aiInstructionLabel')} id="email-campaign-ai-instruction">
+                        {(control) => (
+                          <Input
+                            {...control}
+                            className="min-h-11"
+                            value={aiInstruction}
+                            placeholder={t('aiInstructionPlaceholder')}
+                            onChange={(e) => setAiInstruction(e.target.value)}
+                          />
+                        )}
+                      </Field>
+                      <AiActionButton
+                        aiModule="email"
+                        type="button"
+                        variant="outline"
+                        className={TOUCH_BUTTON}
+                        disabled={aiRewriteMutation.isPending}
+                        onClick={() => {
+                          const emptySubject = locale === 'vi' ? 'Bản nháp' : 'Draft';
+                          const currentSubject = qcLabelEnabled
+                            ? `[QC] ${stripQcPrefixUi(subject) || emptySubject}`
+                            : subject.trim() || emptySubject;
+                          if (aiRewriteAction === 'custom' && !aiInstruction.trim()) {
+                            setAiInputError(t('aiInstructionNeeded'));
+                            return;
+                          }
+                          setAiInputError(null);
+                          const reqEditingId = editingIdRef.current;
+                          const reqEpoch = composerEpochRef.current;
+                          const action = aiRewriteAction;
+                          aiRewriteMutation.mutate(
+                            {
+                              subject: currentSubject,
+                              preheader: preheader.trim(),
+                              blocks: buildBlocks(),
+                              action,
+                              ...(aiInstruction.trim() ? { instruction: aiInstruction.trim() } : {}),
+                              ...(aiVoice.trim() ? { voice: aiVoice.trim() } : {}),
+                              language: locale,
+                            },
+                            {
+                              onSuccess: (res) => {
+                                if (reqEditingId !== editingIdRef.current || reqEpoch !== composerEpochRef.current) return;
+                                composerEpochRef.current += 1;
+                                setSubjectVariants(
+                                  res.subjectVariants.map((variant) => (qcLabelEnabled ? stripQcPrefixUi(variant) : variant)),
+                                );
+                                if (action !== 'subject_variants') {
+                                  setSubject(qcLabelEnabled ? stripQcPrefixUi(res.subject) : res.subject);
+                                  setPreheader(res.preheader);
+                                  applyBlocksToComposer(res.blocks);
+                                  setAiDrafted(true);
+                                  if (action === 'translate_vi') setLocale('vi');
+                                  if (action === 'translate_en') setLocale('en');
+                                }
+                                setAiInputError(null);
+                                toast(t('aiRewrittenToast'));
+                              },
+                            },
+                          );
+                        }}
+                      >
+                        {t('aiRewriteButton')}
+                      </AiActionButton>
+                    </div>
+
+                    {subjectVariants.length > 0 && (
+                      <div className="space-y-1.5">
+                        <p className="text-xs font-medium text-foreground">{t('aiSubjectVariantsTitle')}</p>
+                        <div className="flex flex-wrap gap-2">
+                          {subjectVariants.map((variant, idx) => (
+                            <Button
+                              key={`${idx}-${variant}`}
+                              type="button"
+                              variant="outline"
+                              className={TOUCH_BUTTON}
+                              onClick={() => {
+                                composerEpochRef.current += 1;
+                                setSubject(variant);
+                                setAiDrafted(true);
+                              }}
+                            >
+                              {variant}
+                            </Button>
+                          ))}
+                        </div>
+                      </div>
+                    )}
+
+                    {aiInputError && <ErrorText>{aiInputError}</ErrorText>}
+                    {aiDraftMutation.error && <ErrorText>{errorMessage(aiDraftMutation.error)}</ErrorText>}
+                    {aiRewriteMutation.error && <ErrorText>{errorMessage(aiRewriteMutation.error)}</ErrorText>}
+                  </div>
                 )}
               </div>
-            </Card>
-          ))}
-        </div>
-      )}
 
-      {selectedId && detail && (
-        <Card className="space-y-4 p-4" data-testid="email-campaign-detail">
-          <div className="flex flex-wrap items-start justify-between gap-3">
-            <div>
-              <h3 className="text-base font-medium text-foreground">{detail.campaign.name}</h3>
-              <p className="text-sm text-muted-foreground">
-                {t('detailSummary', {
-                  eligible: String(detail.estimatedEligibleCount),
-                  revision: String(detail.campaign.revision),
-                  status: t(`statuses.${detail.campaign.status}`),
-                })}
-              </p>
-            </div>
-            <Button
-              type="button"
-              variant="outline"
-              className={TOUCH_BUTTON}
-              onClick={() => void openPreview({ source: 'campaign', campaignId: detail.campaign.id })}
-            >
-              {t('previewButton')}
-            </Button>
-          </div>
+              <div className="grid gap-4 sm:grid-cols-2">
+                <Field label={t('nameLabel')} id="email-campaign-name">
+                  {(control) => (
+                    <Input
+                      {...control}
+                      className="min-h-11"
+                      value={name}
+                      placeholder={t('namePlaceholder')}
+                      onChange={(e) => setName(e.target.value)}
+                    />
+                  )}
+                </Field>
+                <Field label={t('localeLabel')} id="email-campaign-locale">
+                  {(control) => (
+                    <NativeSelect
+                      {...control}
+                      className="min-h-11 w-full"
+                      value={locale}
+                      onChange={(e) => setLocale(e.target.value as EmailTemplateLocale)}
+                    >
+                      {EMAIL_TEMPLATE_LOCALES.map((loc) => (
+                        <NativeSelectOption key={loc} value={loc}>
+                          {loc.toUpperCase()}
+                        </NativeSelectOption>
+                      ))}
+                    </NativeSelect>
+                  )}
+                </Field>
+              </div>
 
-          <CampaignSenderSummary campaign={detail.campaign} />
+              <div className="grid gap-4 sm:grid-cols-2">
+                <Field label={t('topicLabel')} id="email-campaign-topic">
+                  {(control) => (
+                    <NativeSelect
+                      {...control}
+                      className="min-h-11 w-full"
+                      value={topicId}
+                      onChange={(e) => setTopicId(e.target.value)}
+                    >
+                      <NativeSelectOption value="">{t('selectTopic')}</NativeSelectOption>
+                      {activeTopics.map((tp) => (
+                        <NativeSelectOption key={tp.id} value={tp.id}>
+                          {tp.name}
+                        </NativeSelectOption>
+                      ))}
+                    </NativeSelect>
+                  )}
+                </Field>
+                <Field label={t('audienceLabel')} id="email-campaign-audience">
+                  {(control) => (
+                    <NativeSelect
+                      {...control}
+                      className="min-h-11 w-full"
+                      value={audienceId}
+                      onChange={(e) => setAudienceId(e.target.value)}
+                    >
+                      <NativeSelectOption value="">{t('selectAudience')}</NativeSelectOption>
+                      {activeAudiences.map((au) => (
+                        <NativeSelectOption key={au.id} value={au.id}>
+                          {au.name} ({au.memberCount})
+                        </NativeSelectOption>
+                      ))}
+                    </NativeSelect>
+                  )}
+                </Field>
+              </div>
 
-          {detail.fourEyesRequired && (
-            <p className="rounded-md border border-border bg-muted px-3 py-2 text-xs text-foreground" role="note">
-              {t('fourEyesNotice')}
-            </p>
-          )}
+              <div className="grid gap-4 sm:grid-cols-2">
+                <Field label={t('fromLocalPartLabel')} id="email-campaign-from">
+                  {(control) => (
+                    <div className="flex items-center gap-2">
+                      <Input
+                        {...control}
+                        className="min-h-11"
+                        value={fromLocalPart}
+                        placeholder="no-reply"
+                        onChange={(e) => setFromLocalPart(e.target.value)}
+                      />
+                      <span className="text-sm text-muted-foreground">
+                        @{verifiedDomain ? verifiedDomain.domain : 'domain'}
+                      </span>
+                    </div>
+                  )}
+                </Field>
+                <Field label={t('replyToLabel')} id="email-campaign-reply-to">
+                  {(control) => (
+                    <Input
+                      {...control}
+                      type="email"
+                      className="min-h-11"
+                      value={replyTo}
+                      placeholder="hello@example.com"
+                      onChange={(e) => setReplyTo(e.target.value)}
+                    />
+                  )}
+                </Field>
+              </div>
 
-          {detail.campaign.lintIssues.length > 0 && (
-            <EmailLintChecklist issues={detail.campaign.lintIssues} testId="email-campaign-detail-lint" />
-          )}
-
-          {detail.campaign.status === 'draft' && (
-            <div className="flex flex-wrap gap-2">
-              <Button
-                type="button"
-                className={TOUCH_BUTTON}
-                disabled={submitMutation.isPending}
-                onClick={() => submitMutation.mutate({ id: detail.campaign.id, idempotencyKey: crypto.randomUUID() })}
+              <Field
+                label={t('subjectLabel')}
+                id="email-campaign-subject"
+                hint={qcLabelEnabled ? t('qcPrefixHint') : t('qcDisabledHint')}
               >
-                {t('submitButton')}
-              </Button>
-              {canManage && (
-                <ConfirmDialog
-                  render={<Button type="button" variant="outline" className={TOUCH_BUTTON} />}
-                  title={t('cancelConfirmTitle')}
-                  description={detail.campaign.name}
-                  confirm={t('cancelCampaignButton')}
-                  cancel={t('cancelAction')}
-                  destructive
-                  onConfirm={() => cancelMutation.mutate({ id: detail.campaign.id, idempotencyKey: crypto.randomUUID() })}
-                >
-                  {t('cancelCampaignButton')}
-                </ConfirmDialog>
-              )}
-            </div>
-          )}
+                {(control) => (
+                  <div className="flex items-center gap-2">
+                    {qcLabelEnabled && (
+                      <Badge variant="secondary" data-testid="qc-locked-prefix">
+                        [QC]
+                      </Badge>
+                    )}
+                    <Input
+                      {...control}
+                      className="min-h-11 flex-1"
+                      value={subject}
+                      placeholder={t('subjectPlaceholder')}
+                      onChange={(e) => {
+                        composerEpochRef.current += 1;
+                        setSubject(e.target.value);
+                      }}
+                    />
+                  </div>
+                )}
+              </Field>
 
-          {canManage && detail.campaign.status === 'in_review' && (
-            <div className="space-y-3 rounded-md border border-border p-3">
-              <Field label={t('decisionReasonLabel')} id="email-campaign-decision-reason">
+              <Field label={t('preheaderLabel')} id="email-campaign-preheader">
                 {(control) => (
                   <Input
                     {...control}
                     className="min-h-11"
-                    value={decisionReason}
-                    placeholder={t('decisionReasonPlaceholder')}
-                    onChange={(e) => setDecisionReason(e.target.value)}
+                    value={preheader}
+                    placeholder={t('preheaderPlaceholder')}
+                    onChange={(e) => {
+                      composerEpochRef.current += 1;
+                      setPreheader(e.target.value);
+                    }}
                   />
                 )}
               </Field>
-              <div className="flex flex-wrap gap-2">
-                <ConfirmDialog
-                  render={<Button type="button" className={TOUCH_BUTTON} disabled={decideMutation.isPending} />}
-                  title={t('approveConfirmTitle')}
-                  description={t('approveConfirmBody', { count: String(detail.estimatedEligibleCount) })}
-                  confirm={t('approveButton')}
-                  cancel={t('cancelAction')}
-                  onConfirm={() =>
-                    decideMutation.mutate({
-                      id: detail.campaign.id,
-                      decision: 'approved',
-                      reason: decisionReason.trim() || null,
-                      revision: detail.campaign.revision,
-                      contentHash: detail.campaign.contentHash,
-                      idempotencyKey: crypto.randomUUID(),
-                    })
-                  }
-                >
-                  {t('approveButton')}
-                </ConfirmDialog>
-                <Button
-                  type="button"
-                  variant="outline"
-                  className={TOUCH_BUTTON}
-                  disabled={decideMutation.isPending}
-                  onClick={() =>
-                    decideMutation.mutate({
-                      id: detail.campaign.id,
-                      decision: 'rejected',
-                      reason: decisionReason.trim() || null,
-                      revision: detail.campaign.revision,
-                      contentHash: detail.campaign.contentHash,
-                      idempotencyKey: crypto.randomUUID(),
-                    })
-                  }
-                >
-                  {t('rejectButton')}
-                </Button>
-              </div>
-              {decideMutation.error && <ErrorText>{errorMessage(decideMutation.error)}</ErrorText>}
-            </div>
-          )}
 
-          {canManage && detail.campaign.status === 'approved' && (() => {
-            const trimmedScheduleAt = scheduleAt.trim();
-            const parsedScheduleAt = trimmedScheduleAt ? new Date(trimmedScheduleAt) : null;
-            const scheduleAtInvalid = Boolean(
-              trimmedScheduleAt && (!parsedScheduleAt || Number.isNaN(parsedScheduleAt.getTime())),
-            );
-            return (
-              <div className="space-y-3 rounded-md border border-border p-3">
-                <Field label={t('scheduleAtLabel')} id="email-campaign-schedule-at" hint={t('scheduleAtHint')}>
+              <Field label={t('headingLabel')} id="email-campaign-heading">
+                {(control) => (
+                  <Input
+                    {...control}
+                    className="min-h-11"
+                    value={headingText}
+                    onChange={(e) => {
+                      composerEpochRef.current += 1;
+                      setComposerBlocks((prev) => updateFirstHeading(prev, e.target.value));
+                    }}
+                  />
+                )}
+              </Field>
+
+              <Field label={t('bodyLabel')} id="email-campaign-body">
+                {(control) => (
+                  <Textarea
+                    {...control}
+                    rows={4}
+                    value={bodyText}
+                    onChange={(e) => {
+                      composerEpochRef.current += 1;
+                      setComposerBlocks((prev) => updateFirstText(prev, e.target.value));
+                    }}
+                  />
+                )}
+              </Field>
+
+              <div className="grid gap-4 sm:grid-cols-2">
+                <Field label={t('ctaLabelField')} id="email-campaign-cta-label">
                   {(control) => (
                     <Input
                       {...control}
-                      type="datetime-local"
                       className="min-h-11"
-                      value={scheduleAt}
-                      onChange={(e) => setScheduleAt(e.target.value)}
+                      value={ctaLabel}
+                      onChange={(e) => {
+                        composerEpochRef.current += 1;
+                        setComposerBlocks((prev) => updateFirstButton(prev, e.target.value, readFirstButton(prev).url));
+                      }}
                     />
                   )}
                 </Field>
-                {scheduleAtInvalid && <ErrorText>{t('invalidScheduleAt')}</ErrorText>}
-                <ConfirmDialog
-                  render={
+                <Field label={t('ctaUrlField')} id="email-campaign-cta-url">
+                  {(control) => (
+                    <Input
+                      {...control}
+                      type="url"
+                      className="min-h-11"
+                      value={ctaUrl}
+                      onChange={(e) => {
+                        composerEpochRef.current += 1;
+                        setComposerBlocks((prev) => updateFirstButton(prev, readFirstButton(prev).label, e.target.value));
+                      }}
+                    />
+                  )}
+                </Field>
+              </div>
+
+              <EmailLintChecklist
+                issues={lintEmailCampaignContent({
+                  subject: qcLabelEnabled ? `[QC] ${stripQcPrefixUi(subject)}`.trim() : subject.trim(),
+                  preheader: preheader.trim(),
+                  blocks: buildBlocks(),
+                  qcLabelEnabled,
+                })}
+                testId="email-campaign-lint-checklist"
+              />
+
+              {formError && <ErrorText>{formError}</ErrorText>}
+              {createMutation.error && <ErrorText>{errorMessage(createMutation.error)}</ErrorText>}
+              {updateMutation.error && <ErrorText>{errorMessage(updateMutation.error)}</ErrorText>}
+            </SheetBody>
+            <SheetFooter className="flex-wrap">
+              <Button type="button" variant="outline" className={TOUCH_BUTTON} onClick={() => setComposerOpen(false)}>
+                {tCommon('cancel')}
+              </Button>
+              {editingId && (
+                <Button type="button" variant="outline" className={TOUCH_BUTTON} onClick={resetComposer}>
+                  {t('newDraftButton')}
+                </Button>
+              )}
+              <Button
+                type="submit"
+                className={TOUCH_BUTTON}
+                disabled={createMutation.isPending || updateMutation.isPending}
+              >
+                {editingId ? t('saveChangesButton') : t('saveDraftButton')}
+              </Button>
+            </SheetFooter>
+          </form>
+        </SheetContent>
+      </Sheet>
+
+      <Sheet open={selectedId !== null} onOpenChange={(nextOpen) => { if (!nextOpen) closeDetailSheet(); }}>
+        <SheetContent closeLabel={tCommon('close')} className="sm:max-w-2xl" data-testid="email-campaign-detail">
+          {detailQuery.isLoading ? (
+            <>
+              <SheetHeader>
+                <SheetTitle>{t('listTitle')}</SheetTitle>
+              </SheetHeader>
+              <SheetBody>
+                <CardSkeleton />
+              </SheetBody>
+            </>
+          ) : detailQuery.isError ? (
+            <>
+              <SheetHeader>
+                <SheetTitle>{t('listTitle')}</SheetTitle>
+              </SheetHeader>
+              <SheetBody>
+                <ErrorText>{t('loadError')}</ErrorText>
+              </SheetBody>
+            </>
+          ) : detail ? (
+            <>
+              <SheetHeader>
+                <div className="flex flex-wrap items-start justify-between gap-2">
+                  <div className="space-y-1">
+                    <SheetTitle>{detail.campaign.name}</SheetTitle>
+                    <SheetDescription>
+                      {t('detailSummary', {
+                        eligible: String(detail.estimatedEligibleCount),
+                        revision: String(detail.campaign.revision),
+                        status: t(`statuses.${detail.campaign.status}`),
+                      })}
+                    </SheetDescription>
+                  </div>
+                  <div className="flex flex-wrap gap-2">
+                    <Button
+                      type="button"
+                      variant="outline"
+                      size="sm"
+                      className={TOUCH_BUTTON}
+                      onClick={() => void openPreview({ source: 'campaign', campaignId: detail.campaign.id })}
+                    >
+                      {t('previewButton')}
+                    </Button>
+                    {(detail.campaign.status === 'draft' || detail.campaign.status === 'in_review' || detail.campaign.status === 'approved' || detail.campaign.status === 'scheduled') && (
+                      <Button
+                        type="button"
+                        variant="outline"
+                        size="sm"
+                        className={TOUCH_BUTTON}
+                        onClick={() => loadIntoComposer(detail.campaign)}
+                      >
+                        {t('editButton')}
+                      </Button>
+                    )}
+                  </div>
+                </div>
+              </SheetHeader>
+
+              <SheetBody className="space-y-4">
+                {(previewLoading || previewError || trustedPreviewUrl) && (
+                  <Card className="space-y-3 p-4" data-testid="email-campaign-preview-card">
+                    <div className="flex items-center justify-between gap-2">
+                      <h3 className="text-base font-medium text-foreground">{t('previewTitle')}</h3>
+                      <Button
+                        type="button"
+                        variant="outline"
+                        size="sm"
+                        className={TOUCH_BUTTON}
+                        onClick={() => {
+                          setPreviewUrl(null);
+                          setPreviewError(null);
+                        }}
+                      >
+                        {t('previewClose')}
+                      </Button>
+                    </div>
+                    {previewLoading && <p className="text-sm text-muted-foreground">{t('previewLoading')}</p>}
+                    {previewImagesBlocked && (
+                      <p className="text-xs text-muted-foreground" role="note">
+                        {t('previewImagesBlocked')}
+                      </p>
+                    )}
+                    {previewError && <ErrorText>{previewError}</ErrorText>}
+                    {trustedPreviewUrl && (
+                      <iframe
+                        title={t('previewTitle')}
+                        sandbox=""
+                        src={trustedPreviewUrl}
+                        referrerPolicy="no-referrer"
+                        className="h-96 w-full rounded-md border border-border bg-background"
+                      />
+                    )}
+                  </Card>
+                )}
+
+                <CampaignSenderSummary campaign={detail.campaign} />
+
+                {detail.fourEyesRequired && (
+                  <p className="rounded-md border border-border bg-muted px-3 py-2 text-xs text-foreground" role="note">
+                    {t('fourEyesNotice')}
+                  </p>
+                )}
+
+                {detail.campaign.lintIssues.length > 0 && (
+                  <EmailLintChecklist issues={detail.campaign.lintIssues} testId="email-campaign-detail-lint" />
+                )}
+
+                {detail.campaign.status === 'draft' && (
+                  <div className="flex flex-wrap gap-2">
                     <Button
                       type="button"
                       className={TOUCH_BUTTON}
-                      disabled={scheduleMutation.isPending || scheduleAtInvalid}
-                    />
-                  }
-                  title={t('scheduleConfirmTitle')}
-                  description={t('scheduleConfirmBody', { count: String(detail.estimatedEligibleCount) })}
-                  confirm={trimmedScheduleAt ? t('scheduleButton') : t('sendNowButton')}
-                  cancel={t('cancelAction')}
-                  onConfirm={() => {
-                    if (scheduleAtInvalid) return;
-                    scheduleMutation.mutate({
-                      id: detail.campaign.id,
-                      ...(parsedScheduleAt ? { sendAt: parsedScheduleAt.toISOString() } : {}),
-                      idempotencyKey: crypto.randomUUID(),
-                    });
-                  }}
-                >
-                  {trimmedScheduleAt ? t('scheduleButton') : t('sendNowButton')}
-                </ConfirmDialog>
-                {scheduleMutation.error && <ErrorText>{errorMessage(scheduleMutation.error)}</ErrorText>}
-              </div>
-            );
-          })()}
-
-          {canManage && (detail.campaign.status === 'scheduled' || detail.campaign.status === 'sending') && (
-            <div className="flex flex-wrap gap-2">
-              <Button
-                type="button"
-                variant="outline"
-                className={TOUCH_BUTTON}
-                disabled={pauseMutation.isPending}
-                onClick={() => pauseMutation.mutate({ id: detail.campaign.id, idempotencyKey: crypto.randomUUID() })}
-              >
-                {t('pauseButton')}
-              </Button>
-              <ConfirmDialog
-                render={<Button type="button" variant="outline" className={TOUCH_BUTTON} />}
-                title={t('cancelConfirmTitle')}
-                description={detail.campaign.name}
-                confirm={t('cancelCampaignButton')}
-                cancel={t('cancelAction')}
-                destructive
-                onConfirm={() => cancelMutation.mutate({ id: detail.campaign.id, idempotencyKey: crypto.randomUUID() })}
-              >
-                {t('cancelCampaignButton')}
-              </ConfirmDialog>
-            </div>
-          )}
-
-          {canManage && detail.campaign.status === 'paused' && (
-            <div className="flex flex-wrap gap-2">
-              <ConfirmDialog
-                render={<Button type="button" className={TOUCH_BUTTON} disabled={resumeMutation.isPending} />}
-                title={t('resumeConfirmTitle')}
-                description={detail.campaign.name}
-                confirm={t('resumeCampaignButton')}
-                cancel={t('cancelAction')}
-                onConfirm={() => resumeMutation.mutate({ id: detail.campaign.id, idempotencyKey: crypto.randomUUID() })}
-              >
-                {t('resumeCampaignButton')}
-              </ConfirmDialog>
-              <ConfirmDialog
-                render={<Button type="button" variant="outline" className={TOUCH_BUTTON} />}
-                title={t('cancelConfirmTitle')}
-                description={detail.campaign.name}
-                confirm={t('cancelCampaignButton')}
-                cancel={t('cancelAction')}
-                destructive
-                onConfirm={() => cancelMutation.mutate({ id: detail.campaign.id, idempotencyKey: crypto.randomUUID() })}
-              >
-                {t('cancelCampaignButton')}
-              </ConfirmDialog>
-            </div>
-          )}
-
-          {canManage && orgMembers.length > 0 && (
-            <div className="space-y-2 rounded-md border border-border p-3">
-              <p className="text-sm font-medium text-foreground">{t('testSendTitle')}</p>
-              <p className="text-xs text-muted-foreground">{t('testSendHint')}</p>
-              <div className="flex flex-wrap gap-3">
-                {orgMembers.map((m) => (
-                  <label key={m.userId} className="flex min-h-[44px] items-center gap-2 text-sm text-foreground cursor-pointer">
-                    <input
-                      type="checkbox"
-                      checked={testMemberIds.includes(m.userId)}
-                      onChange={() =>
-                        setTestMemberIds((prev) =>
-                          prev.includes(m.userId) ? prev.filter((x) => x !== m.userId) : [...prev, m.userId],
-                        )
-                      }
-                    />
-                    <span>{m.displayName ? `${m.displayName} (${m.email})` : m.email}</span>
-                  </label>
-                ))}
-              </div>
-              <Button
-                type="button"
-                variant="outline"
-                className={TOUCH_BUTTON}
-                disabled={testMemberIds.length === 0 || testSendMutation.isPending}
-                onClick={() =>
-                  testSendMutation.mutate({
-                    id: detail.campaign.id,
-                    memberUserIds: testMemberIds,
-                    idempotencyKey: crypto.randomUUID(),
-                  })
-                }
-              >
-                {t('testSendButton')}
-              </Button>
-              {testSendMutation.error && <ErrorText>{errorMessage(testSendMutation.error)}</ErrorText>}
-            </div>
-          )}
-
-          {detail.approvals.length > 0 && (
-            <div className="space-y-2 border-t border-border pt-3">
-              <h4 className="text-sm font-medium text-foreground">{t('approvalsTitle')}</h4>
-              <ul className="space-y-1 text-xs text-muted-foreground">
-                {detail.approvals.map((ap) => (
-                  <li key={ap.id}>
-                    v{ap.revision} - {t(`approvalDecisions.${ap.decision}`)} - {ap.decidedByName ?? ap.decidedBy} - {dateTime(ap.createdAt)}
-                    {ap.reason ? ` (${ap.reason})` : ''}
-                  </li>
-                ))}
-              </ul>
-            </div>
-          )}
-
-          <div className="space-y-3 border-t border-border pt-3" data-testid="email-campaign-analytics">
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <h4 className="text-sm font-medium text-foreground">{t('analyticsTitle')}</h4>
-              {!detail.analytics.clickTrackingEnabled && detail.analytics.totalClicks === 0 && detail.analytics.links.length === 0 && (
-                <span className="text-xs text-muted-foreground">{t('analyticsClicksDisabledHint')}</span>
-              )}
-            </div>
-            <div className="grid grid-cols-2 gap-2 sm:grid-cols-5">
-              <div className="rounded-md border border-border bg-muted/40 p-2.5">
-                <p className="text-xs text-muted-foreground">{t('analyticsDelivered')}</p>
-                <p className="text-lg font-semibold text-foreground">{detail.analytics.deliveredCount}</p>
-              </div>
-              <div className="rounded-md border border-border bg-muted/40 p-2.5">
-                <p className="text-xs text-muted-foreground">{t('analyticsBounced')}</p>
-                <p className="text-lg font-semibold text-foreground">{detail.analytics.bouncedCount}</p>
-                {detail.analytics.bouncedCount > 0 && (
-                  <p className="text-[11px] text-muted-foreground">
-                    {t('analyticsBounceBreakdown', {
-                      hard: String(detail.analytics.hardBouncedCount),
-                      soft: String(detail.analytics.softBouncedCount),
-                    })}
-                  </p>
+                      disabled={submitMutation.isPending}
+                      onClick={() => submitMutation.mutate({ id: detail.campaign.id, idempotencyKey: crypto.randomUUID() })}
+                    >
+                      {t('submitButton')}
+                    </Button>
+                    {canManage && (
+                      <ConfirmDialog
+                        render={<Button type="button" variant="outline" className={TOUCH_BUTTON} />}
+                        title={t('cancelConfirmTitle')}
+                        description={detail.campaign.name}
+                        confirm={t('cancelCampaignButton')}
+                        cancel={t('cancelAction')}
+                        destructive
+                        onConfirm={() => cancelMutation.mutate({ id: detail.campaign.id, idempotencyKey: crypto.randomUUID() })}
+                      >
+                        {t('cancelCampaignButton')}
+                      </ConfirmDialog>
+                    )}
+                  </div>
                 )}
-              </div>
-              <div className="rounded-md border border-border bg-muted/40 p-2.5">
-                <p className="text-xs text-muted-foreground">{t('analyticsComplaints')}</p>
-                <p className="text-lg font-semibold text-foreground">{detail.analytics.complainedCount}</p>
-              </div>
-              <div className="rounded-md border border-border bg-muted/40 p-2.5">
-                <p className="text-xs text-muted-foreground">{t('analyticsUnsubscribes')}</p>
-                <p className="text-lg font-semibold text-foreground">{detail.analytics.unsubscribedCount}</p>
-              </div>
-              {(detail.analytics.clickTrackingEnabled || detail.analytics.totalClicks > 0 || detail.analytics.links.length > 0) && (
-                <div className="rounded-md border border-border bg-muted/40 p-2.5">
-                  <p className="text-xs text-muted-foreground">{t('analyticsClicks')}</p>
-                  <p className="text-lg font-semibold text-foreground">{detail.analytics.totalClicks}</p>
+
+                {canManage && detail.campaign.status === 'in_review' && (
+                  <div className="space-y-3 rounded-md border border-border p-3">
+                    <Field label={t('decisionReasonLabel')} id="email-campaign-decision-reason">
+                      {(control) => (
+                        <Input
+                          {...control}
+                          className="min-h-11"
+                          value={decisionReason}
+                          placeholder={t('decisionReasonPlaceholder')}
+                          onChange={(e) => setDecisionReason(e.target.value)}
+                        />
+                      )}
+                    </Field>
+                    <div className="flex flex-wrap gap-2">
+                      <ConfirmDialog
+                        render={<Button type="button" className={TOUCH_BUTTON} disabled={decideMutation.isPending} />}
+                        title={t('approveConfirmTitle')}
+                        description={t('approveConfirmBody', { count: String(detail.estimatedEligibleCount) })}
+                        confirm={t('approveButton')}
+                        cancel={t('cancelAction')}
+                        onConfirm={() =>
+                          decideMutation.mutate({
+                            id: detail.campaign.id,
+                            decision: 'approved',
+                            reason: decisionReason.trim() || null,
+                            revision: detail.campaign.revision,
+                            contentHash: detail.campaign.contentHash,
+                            idempotencyKey: crypto.randomUUID(),
+                          })
+                        }
+                      >
+                        {t('approveButton')}
+                      </ConfirmDialog>
+                      <Button
+                        type="button"
+                        variant="outline"
+                        className={TOUCH_BUTTON}
+                        disabled={decideMutation.isPending}
+                        onClick={() =>
+                          decideMutation.mutate({
+                            id: detail.campaign.id,
+                            decision: 'rejected',
+                            reason: decisionReason.trim() || null,
+                            revision: detail.campaign.revision,
+                            contentHash: detail.campaign.contentHash,
+                            idempotencyKey: crypto.randomUUID(),
+                          })
+                        }
+                      >
+                        {t('rejectButton')}
+                      </Button>
+                    </div>
+                    {decideMutation.error && <ErrorText>{errorMessage(decideMutation.error)}</ErrorText>}
+                  </div>
+                )}
+
+                {canManage && detail.campaign.status === 'approved' && (() => {
+                  const trimmedScheduleAt = scheduleAt.trim();
+                  const parsedScheduleAt = trimmedScheduleAt ? new Date(trimmedScheduleAt) : null;
+                  const scheduleAtInvalid = Boolean(
+                    trimmedScheduleAt && (!parsedScheduleAt || Number.isNaN(parsedScheduleAt.getTime())),
+                  );
+                  return (
+                    <div className="space-y-3 rounded-md border border-border p-3">
+                      <Field label={t('scheduleAtLabel')} id="email-campaign-schedule-at" hint={t('scheduleAtHint')}>
+                        {(control) => (
+                          <Input
+                            {...control}
+                            type="datetime-local"
+                            className="min-h-11"
+                            value={scheduleAt}
+                            onChange={(e) => setScheduleAt(e.target.value)}
+                          />
+                        )}
+                      </Field>
+                      {scheduleAtInvalid && <ErrorText>{t('invalidScheduleAt')}</ErrorText>}
+                      <ConfirmDialog
+                        render={
+                          <Button
+                            type="button"
+                            className={TOUCH_BUTTON}
+                            disabled={scheduleMutation.isPending || scheduleAtInvalid}
+                          />
+                        }
+                        title={t('scheduleConfirmTitle')}
+                        description={t('scheduleConfirmBody', { count: String(detail.estimatedEligibleCount) })}
+                        confirm={trimmedScheduleAt ? t('scheduleButton') : t('sendNowButton')}
+                        cancel={t('cancelAction')}
+                        onConfirm={() => {
+                          if (scheduleAtInvalid) return;
+                          scheduleMutation.mutate({
+                            id: detail.campaign.id,
+                            ...(parsedScheduleAt ? { sendAt: parsedScheduleAt.toISOString() } : {}),
+                            idempotencyKey: crypto.randomUUID(),
+                          });
+                        }}
+                      >
+                        {trimmedScheduleAt ? t('scheduleButton') : t('sendNowButton')}
+                      </ConfirmDialog>
+                      {scheduleMutation.error && <ErrorText>{errorMessage(scheduleMutation.error)}</ErrorText>}
+                    </div>
+                  );
+                })()}
+
+                {canManage && (detail.campaign.status === 'scheduled' || detail.campaign.status === 'sending') && (
+                  <div className="flex flex-wrap gap-2">
+                    <Button
+                      type="button"
+                      variant="outline"
+                      className={TOUCH_BUTTON}
+                      disabled={pauseMutation.isPending}
+                      onClick={() => pauseMutation.mutate({ id: detail.campaign.id, idempotencyKey: crypto.randomUUID() })}
+                    >
+                      {t('pauseButton')}
+                    </Button>
+                    <ConfirmDialog
+                      render={<Button type="button" variant="outline" className={TOUCH_BUTTON} />}
+                      title={t('cancelConfirmTitle')}
+                      description={detail.campaign.name}
+                      confirm={t('cancelCampaignButton')}
+                      cancel={t('cancelAction')}
+                      destructive
+                      onConfirm={() => cancelMutation.mutate({ id: detail.campaign.id, idempotencyKey: crypto.randomUUID() })}
+                    >
+                      {t('cancelCampaignButton')}
+                    </ConfirmDialog>
+                  </div>
+                )}
+
+                {canManage && detail.campaign.status === 'paused' && (
+                  <div className="flex flex-wrap gap-2">
+                    <ConfirmDialog
+                      render={<Button type="button" className={TOUCH_BUTTON} disabled={resumeMutation.isPending} />}
+                      title={t('resumeConfirmTitle')}
+                      description={detail.campaign.name}
+                      confirm={t('resumeCampaignButton')}
+                      cancel={t('cancelAction')}
+                      onConfirm={() => resumeMutation.mutate({ id: detail.campaign.id, idempotencyKey: crypto.randomUUID() })}
+                    >
+                      {t('resumeCampaignButton')}
+                    </ConfirmDialog>
+                    <ConfirmDialog
+                      render={<Button type="button" variant="outline" className={TOUCH_BUTTON} />}
+                      title={t('cancelConfirmTitle')}
+                      description={detail.campaign.name}
+                      confirm={t('cancelCampaignButton')}
+                      cancel={t('cancelAction')}
+                      destructive
+                      onConfirm={() => cancelMutation.mutate({ id: detail.campaign.id, idempotencyKey: crypto.randomUUID() })}
+                    >
+                      {t('cancelCampaignButton')}
+                    </ConfirmDialog>
+                  </div>
+                )}
+
+                {canManage && orgMembers.length > 0 && (
+                  <div className="space-y-2 rounded-md border border-border p-3">
+                    <p className="text-sm font-medium text-foreground">{t('testSendTitle')}</p>
+                    <p className="text-xs text-muted-foreground">{t('testSendHint')}</p>
+                    <div className="flex flex-wrap gap-3">
+                      {orgMembers.map((m) => (
+                        <label key={m.userId} className="flex min-h-[44px] items-center gap-2 text-sm text-foreground cursor-pointer">
+                          <input
+                            type="checkbox"
+                            checked={testMemberIds.includes(m.userId)}
+                            onChange={() =>
+                              setTestMemberIds((prev) =>
+                                prev.includes(m.userId) ? prev.filter((x) => x !== m.userId) : [...prev, m.userId],
+                              )
+                            }
+                          />
+                          <span>{m.displayName ? `${m.displayName} (${m.email})` : m.email}</span>
+                        </label>
+                      ))}
+                    </div>
+                    <Button
+                      type="button"
+                      variant="outline"
+                      className={TOUCH_BUTTON}
+                      disabled={testMemberIds.length === 0 || testSendMutation.isPending}
+                      onClick={() =>
+                        testSendMutation.mutate({
+                          id: detail.campaign.id,
+                          memberUserIds: testMemberIds,
+                          idempotencyKey: crypto.randomUUID(),
+                        })
+                      }
+                    >
+                      {t('testSendButton')}
+                    </Button>
+                    {testSendMutation.error && <ErrorText>{errorMessage(testSendMutation.error)}</ErrorText>}
+                  </div>
+                )}
+
+                {detail.approvals.length > 0 && (
+                  <div className="space-y-2 border-t border-border pt-3">
+                    <h4 className="text-sm font-medium text-foreground">{t('approvalsTitle')}</h4>
+                    <ul className="space-y-1 text-xs text-muted-foreground">
+                      {detail.approvals.map((ap) => (
+                        <li key={ap.id}>
+                          v{ap.revision} - {t(`approvalDecisions.${ap.decision}`)} - {ap.decidedByName ?? ap.decidedBy} - {dateTime(ap.createdAt)}
+                          {ap.reason ? ` (${ap.reason})` : ''}
+                        </li>
+                      ))}
+                    </ul>
+                  </div>
+                )}
+
+                <div className="space-y-3 border-t border-border pt-3" data-testid="email-campaign-analytics">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <h4 className="text-sm font-medium text-foreground">{t('analyticsTitle')}</h4>
+                    {!detail.analytics.clickTrackingEnabled && detail.analytics.totalClicks === 0 && detail.analytics.links.length === 0 && (
+                      <span className="text-xs text-muted-foreground">{t('analyticsClicksDisabledHint')}</span>
+                    )}
+                  </div>
+                  <div className="grid grid-cols-2 gap-2 sm:grid-cols-5">
+                    <div className="rounded-md border border-border bg-muted/40 p-2.5">
+                      <p className="text-xs text-muted-foreground">{t('analyticsDelivered')}</p>
+                      <p className="text-lg font-semibold text-foreground">{detail.analytics.deliveredCount}</p>
+                    </div>
+                    <div className="rounded-md border border-border bg-muted/40 p-2.5">
+                      <p className="text-xs text-muted-foreground">{t('analyticsBounced')}</p>
+                      <p className="text-lg font-semibold text-foreground">{detail.analytics.bouncedCount}</p>
+                      {detail.analytics.bouncedCount > 0 && (
+                        <p className="text-[11px] text-muted-foreground">
+                          {t('analyticsBounceBreakdown', {
+                            hard: String(detail.analytics.hardBouncedCount),
+                            soft: String(detail.analytics.softBouncedCount),
+                          })}
+                        </p>
+                      )}
+                    </div>
+                    <div className="rounded-md border border-border bg-muted/40 p-2.5">
+                      <p className="text-xs text-muted-foreground">{t('analyticsComplaints')}</p>
+                      <p className="text-lg font-semibold text-foreground">{detail.analytics.complainedCount}</p>
+                    </div>
+                    <div className="rounded-md border border-border bg-muted/40 p-2.5">
+                      <p className="text-xs text-muted-foreground">{t('analyticsUnsubscribes')}</p>
+                      <p className="text-lg font-semibold text-foreground">{detail.analytics.unsubscribedCount}</p>
+                    </div>
+                    {(detail.analytics.clickTrackingEnabled || detail.analytics.totalClicks > 0 || detail.analytics.links.length > 0) && (
+                      <div className="rounded-md border border-border bg-muted/40 p-2.5">
+                        <p className="text-xs text-muted-foreground">{t('analyticsClicks')}</p>
+                        <p className="text-lg font-semibold text-foreground">{detail.analytics.totalClicks}</p>
+                      </div>
+                    )}
+                  </div>
+
+                  {detail.analytics.links.length > 0 && (
+                    <div className="max-h-52 overflow-y-auto">
+                      <table className="w-full text-left text-xs">
+                        <caption className="sr-only">{t('analyticsLinksCaption')}</caption>
+                        <thead>
+                          <tr className="border-b border-border text-muted-foreground">
+                            <th scope="col" className="py-1.5 pe-2 font-medium">{t('colLinkUrl')}</th>
+                            <th scope="col" className="py-1.5 pe-2 font-medium">{t('colLinkRevision')}</th>
+                            <th scope="col" className="py-1.5 pe-2 font-medium">{t('colLinkClicks')}</th>
+                            <th scope="col" className="py-1.5 font-medium">{t('colLinkLastClicked')}</th>
+                          </tr>
+                        </thead>
+                        <tbody>
+                          {detail.analytics.links.map((link) => (
+                            <tr key={link.id} className="border-t border-border">
+                              <td className="max-w-xs truncate py-1.5 pe-2 font-mono">{link.targetUrl}</td>
+                              <td className="py-1.5 pe-2">v{link.revision}</td>
+                              <td className="py-1.5 pe-2 font-medium">{link.clickCount}</td>
+                              <td className="py-1.5 text-muted-foreground">
+                                {link.lastClickedAt ? dateTime(link.lastClickedAt) : '-'}
+                              </td>
+                            </tr>
+                          ))}
+                        </tbody>
+                      </table>
+                    </div>
+                  )}
                 </div>
-              )}
-            </div>
 
-            {detail.analytics.links.length > 0 && (
-              <div className="max-h-52 overflow-y-auto">
-                <table className="w-full text-left text-xs">
-                  <caption className="sr-only">{t('analyticsLinksCaption')}</caption>
-                  <thead>
-                    <tr className="border-b border-border text-muted-foreground">
-                      <th scope="col" className="py-1.5 pe-2 font-medium">{t('colLinkUrl')}</th>
-                      <th scope="col" className="py-1.5 pe-2 font-medium">{t('colLinkRevision')}</th>
-                      <th scope="col" className="py-1.5 pe-2 font-medium">{t('colLinkClicks')}</th>
-                      <th scope="col" className="py-1.5 font-medium">{t('colLinkLastClicked')}</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {detail.analytics.links.map((link) => (
-                      <tr key={link.id} className="border-t border-border">
-                        <td className="max-w-xs truncate py-1.5 pe-2 font-mono">{link.targetUrl}</td>
-                        <td className="py-1.5 pe-2">v{link.revision}</td>
-                        <td className="py-1.5 pe-2 font-medium">{link.clickCount}</td>
-                        <td className="py-1.5 text-muted-foreground">
-                          {link.lastClickedAt ? dateTime(link.lastClickedAt) : '-'}
-                        </td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
-              </div>
-            )}
-          </div>
-
-          {detail.counts.total > 0 && (
-            <div className="space-y-2 border-t border-border pt-3">
-              <h4 className="text-sm font-medium text-foreground">{t('recipientsTitle')}</h4>
-              <p className="text-xs text-muted-foreground">
-                {t('recipientCountsSummary', {
-                  total: String(detail.counts.total),
-                  queued: String(detail.counts.queued),
-                  sent: String(detail.counts.sent + detail.counts.delivered),
-                  bounced: String(detail.counts.bounced),
-                  complained: String(detail.counts.complained),
-                  skipped: String(detail.counts.skipped),
-                  ambiguous: String(detail.counts.ambiguous),
-                })}
-              </p>
-              <div className="max-h-60 overflow-y-auto">
-                <table className="w-full text-left text-xs">
-                  <caption className="sr-only">{t('recipientsTitle')}</caption>
-                  <thead>
-                    <tr className="border-b border-border text-muted-foreground">
-                      <th scope="col" className="py-1.5 pe-2 font-medium">{t('colRecipient')}</th>
-                      <th scope="col" className="py-1.5 pe-2 font-medium">{t('colStatus')}</th>
-                      <th scope="col" className="py-1.5 font-medium">{t('colSkipReason')}</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {detail.recipients.map((rec) => (
-                      <tr key={rec.id} className="border-t border-border">
-                        <td className="py-1.5 pe-2 font-mono">{rec.email ?? '-'}</td>
-                        <td className="py-1.5 pe-2">{t(`recipientStatuses.${rec.status}`)}</td>
-                        <td className="py-1.5">{rec.skipReason ? t(`skipReasons.${rec.skipReason}`) : '-'}</td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
-              </div>
-            </div>
-          )}
-        </Card>
-      )}
-
-      {(previewLoading || previewError || trustedPreviewUrl) && (
-        <Card className="space-y-3 p-4" data-testid="email-campaign-preview-card">
-          <div className="flex items-center justify-between gap-2">
-            <h3 className="text-base font-medium text-foreground">{t('previewTitle')}</h3>
-            <Button type="button" variant="outline" className={TOUCH_BUTTON} onClick={() => setPreviewUrl(null)}>
-              {t('previewClose')}
-            </Button>
-          </div>
-          {previewLoading && <p className="text-sm text-muted-foreground">{t('previewLoading')}</p>}
-          {previewImagesBlocked && (
-            <p className="text-xs text-muted-foreground" role="note">
-              {t('previewImagesBlocked')}
-            </p>
-          )}
-          {previewError && <ErrorText>{previewError}</ErrorText>}
-          {trustedPreviewUrl && (
-            <iframe
-              title={t('previewTitle')}
-              sandbox=""
-              src={trustedPreviewUrl}
-              referrerPolicy="no-referrer"
-              className="h-96 w-full rounded-md border border-border bg-background"
-            />
-          )}
-        </Card>
-      )}
+                {detail.counts.total > 0 && (
+                  <div className="space-y-2 border-t border-border pt-3">
+                    <h4 className="text-sm font-medium text-foreground">{t('recipientsTitle')}</h4>
+                    <p className="text-xs text-muted-foreground">
+                      {t('recipientCountsSummary', {
+                        total: String(detail.counts.total),
+                        queued: String(detail.counts.queued),
+                        sent: String(detail.counts.sent + detail.counts.delivered),
+                        bounced: String(detail.counts.bounced),
+                        complained: String(detail.counts.complained),
+                        skipped: String(detail.counts.skipped),
+                        ambiguous: String(detail.counts.ambiguous),
+                      })}
+                    </p>
+                    <div className="max-h-60 overflow-y-auto">
+                      <table className="w-full text-left text-xs">
+                        <caption className="sr-only">{t('recipientsTitle')}</caption>
+                        <thead>
+                          <tr className="border-b border-border text-muted-foreground">
+                            <th scope="col" className="py-1.5 pe-2 font-medium">{t('colRecipient')}</th>
+                            <th scope="col" className="py-1.5 pe-2 font-medium">{t('colStatus')}</th>
+                            <th scope="col" className="py-1.5 font-medium">{t('colSkipReason')}</th>
+                          </tr>
+                        </thead>
+                        <tbody>
+                          {detail.recipients.map((rec) => (
+                            <tr key={rec.id} className="border-t border-border">
+                              <td className="py-1.5 pe-2 font-mono">{rec.email ?? '-'}</td>
+                              <td className="py-1.5 pe-2">{t(`recipientStatuses.${rec.status}`)}</td>
+                              <td className="py-1.5">{rec.skipReason ? t(`skipReasons.${rec.skipReason}`) : '-'}</td>
+                            </tr>
+                          ))}
+                        </tbody>
+                      </table>
+                    </div>
+                  </div>
+                )}
+              </SheetBody>
+            </>
+          ) : null}
+        </SheetContent>
+      </Sheet>
     </div>
   );
 }
