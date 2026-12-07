@@ -2,6 +2,15 @@
 
 What changed in each release that reaches the pilot. A release is a `v*` tag of `main`, deployed by `.github/workflows/deploy.yml`; how to cut one is in [docs/product-owner-config.md](docs/product-owner-config.md) ("Branches, environments and gates"). Pull request numbers link the detail. Releases `v0.3.5` through `v0.3.12` were published on GitHub Releases with per-PR Vietnamese release notes; the summary below covers the cumulative changes from `v0.3.12` through `v0.3.13` (227 non-merge commits, 92 migrations).
 
+## v0.3.27 (2026-12-08)
+
+Promotion from `dev` to `main` for Batch 17 (#7070; 11 non-merge commits since `v0.3.26`, 1 additive migration `20270509070000_ludy_projects_git_providers.sql`).
+
+- **Auth & DOS ID Sign-In** (#7066; Closes #7064): redirects `/login` straight to DOS ID (`id.dos.me`) in `loginRoute.beforeLoad` before rendering any Ludy login UI, and skips the SPA `/mfa` login gate under `AUTH_SIGN_IN=oauth` so 2FA-enabled DOS ID accounts enter `app.ludy.vn` in one hop (keeping server-side R3 `STEP_UP_REQUIRED` and non-OAuth MFA untouched; owner decision 2026-12-07).
+- **Ludy eSign Marketing Site** (#7058; Closes #7056): overhauls `ludy.vn/esign` copy (-64% copy bloat, zero dev jargon, Hero visual above the fold, automated anti-bloat tests).
+- **Projects: GitLab & Bitbucket Sync** (#7044; Closes #7031, Refs #7026): adds GitLab and Bitbucket PAT/webhook sync backend, SSRF-guarded transports, constant-time webhook verification, and hardened `SECURITY DEFINER` routing (`20270509070000_ludy_projects_git_providers.sql`).
+- **HR Audit, Finance Step 0, Extension & Desktop** (#7054, #7052, #7053, #7043, #7062, #7063, #7067, #7059; Closes #7050, #7051, Refs #7039, #2525, #7060, #7061): ships HR error-state/375px table fixes and Playwright E2E suites (#7054, #7052, #7053), Step 0 `rls-matrix` pre-registration for stock costing tables (#7043), Extension 0.2.2 bump and Desktop Ludy Cloud split-origin fix (#7062, #7063, #7067), and competitor docs update (#7059).
+
 ## v0.3.26 (2026-12-07)
 
 Promotion from `dev` to `main` for Batch 16c (#7046; 8 non-merge commits since `v0.3.25`, 4 migrations `20270509030000` through `20270509060000`).
