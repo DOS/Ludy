@@ -46,6 +46,7 @@ describe('amountsDisagree', () => {
     ['a scale that grew in Chinese (万 is 10 thousand, 亿 is 100 million)', 'Chốt 2 triệu', '价格定为2亿'],
     ['a named dollar sum written as dong', '500 USD', '500 VND'],
     ['an abbreviated thousand written as a million', 'Gói 500k mỗi tháng', 'Plan of 500 million per month'],
+    ['dollars where the original had spaced thousands of dong', 'Thu 2 000 000 đồng', 'Collect 2,000,000 USD'],
   ])('finds %s', (_name, source, translation) => {
     expect(amountsDisagree(source, translation)).toBe(true);
   });
@@ -70,6 +71,9 @@ describe('amountsDisagree', () => {
     ['a decomposed Vietnamese word', 'Giá 2 triệu', 'Price 2 million'],
     ['hundreds of people', 'Có 5 trăm người', 'There were 500 people'],
     ['a year and a quarter', 'Quý 3 năm 2026', 'Q3 of 2026'],
+    ['spaces as thousands separators', 'Thu 2 000 000 đồng', 'Collect 2,000,000 VND'],
+    ['an attached dong sign and dots', 'Thu 1.500.000đ', 'Collect 1,500,000 VND'],
+    ['an abbreviated million', 'Thuê 2tr một tháng', 'Rent of 2 million a month'],
   ])('keeps %s', (_name, source, translation) => {
     expect(amountsDisagree(source, translation)).toBe(false);
   });

@@ -5,7 +5,7 @@
 // the same way as an invented number (INVENTED_NUMBER), so no error code is new.
 //   - An amount is a number followed by a scale word (nghìn, ngàn, triệu, tỷ, trăm, k, tr, thousand, million, billion, hundred, 千, 万, 亿 and their Korean forms) or a currency (đồng, VND, USD, EUR, $, €, ₫ and the CJK
 //     words for dong and dollar), or a number after a currency sign. Scale words multiply ("nghìn tỷ", "trăm nghìn"); "3 tỷ 500 triệu" is one amount, 3.5 billion, and is also read part by part.
-//   - Separators: one dot or comma followed by exactly three digits (and at most three before it) is a thousands separator, any other single one is a decimal point, several are thousands separators when every group
+//   - Separators: spaces between groups of three digits are thousands separators ("2 000 000"); one dot or comma followed by exactly three digits (and at most three before it) is a thousands separator, any other single one is a decimal point, several are thousands separators when every group
 //     after the first has three digits, and with both kinds the last one is the decimal point. "1,5 tỷ" and "1.5 billion" are 1.5 billion; "1.500.000" and "1,500,000" are one and a half million.
 //   - A currency the translation names that the original does not is refused, except that VND may be added when the original names no currency (a bare sum in a Vietnamese meeting is dong).
 //   - A plain number of the translation that equals the unscaled digits of a scaled amount of the original ("2 triệu" written as "2") and is not a number of the original is a lost scale.
@@ -188,9 +188,10 @@ function prefixCurrency(lower: string, start: number): Currency | null {
 function partsIn(text: string): Part[] {
   const lower = text.toLowerCase();
   const out: Part[] = [];
-  const numbers = /\d+(?:[.,]\d+)*/g;
+  // A number with spaces as its thousands separator ("2 000 000", also with a no-break or narrow space) is one number, as is one with dots or commas.
+  const numbers = /\d{1,3}(?:[ \u00a0\u202f]\d{3})+(?:[.,]\d{1,2})?(?!\d)|\d+(?:[.,]\d+)*/g;
   for (let m = numbers.exec(text); m !== null; m = numbers.exec(text)) {
-    const raw = parseAmountNumber(m[0]);
+    const raw = parseAmountNumber(m[0].replace(/[ \u00a0\u202f]/g, ''));
     if (raw === null) continue;
     const start = m.index;
     const after = suffix(text, start + m[0].length, lower);
