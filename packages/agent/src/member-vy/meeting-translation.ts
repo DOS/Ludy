@@ -334,7 +334,7 @@ export function checkTranslation(raw: string, source: readonly TranslationSegmen
     if (!byNumber.has(entry.n)) byNumber.set(entry.n, entry.text);
   }
   // Text that moved to another line (#7155): an answer that may hold another segment's text is refused like one the model skipped, so a transcript line is asked for again.
-  const checked = refuseMoved(source, source.map((segment, index) => checkSegment(segment, byNumber.get(index + 1) ?? null, to, glossary)), (s) => ({ key: s.key, text: '', state: 'refused', codes: ['MISSING'] }));
+  const checked = refuseMoved(source, source.map((segment, index) => checkSegment(segment, byNumber.get(index + 1) ?? null, to, glossary)), (s): TranslatedSegment => ({ key: s.key, text: '', state: 'refused', codes: ['MISSING'] }));
   if (checked.every((s) => s.state === 'refused')) throw new TranslationError('TRANSLATE_EMPTY');
   return checked;
 }
