@@ -18820,6 +18820,7 @@ export const en = {
       finance_supplier_payable_line: 'Wording the received invoices waiting to be paid',
       meetings_transcribe: 'Turning meeting audio into text',
       meetings_summary: 'Summarizing a meeting, its decisions and action items',
+      meetings_live_summary: 'Taking the running notes of a meeting being recorded, a few lines every half minute',
       meetings_translate: 'Translating a meeting summary between Vietnamese and English',
       meetings_ask: 'Answering a question about the meetings you can read, each sentence with a transcript line',
       meetings_adherence: 'Comparing the points a meeting was meant to cover with its transcript, each covered point with the transcript line that shows it',

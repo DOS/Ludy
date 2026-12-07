@@ -18822,6 +18822,7 @@ export const vi = {
       finance_misa_amis_blocker_notes: 'Diễn đạt từng điểm chặn khi gửi sang MISA AMIS',
       finance_supplier_payable_line: 'Diễn đạt các hóa đơn mua đang chờ chi',
       meetings_transcribe: 'Ghi lời cuộc họp thành văn bản',
+      meetings_live_summary: 'Ghi chú nhanh liên tục của cuộc họp đang ghi âm, vài dòng mỗi nửa phút',
       meetings_summary: 'Tóm tắt cuộc họp, các quyết định và việc cần làm',
       meetings_translate: 'Dịch bản tóm tắt cuộc họp giữa tiếng Việt và tiếng Anh',
       meetings_ask: 'Trả lời câu hỏi về các cuộc họp bạn đọc được, mỗi câu kèm dòng bản ghi',
