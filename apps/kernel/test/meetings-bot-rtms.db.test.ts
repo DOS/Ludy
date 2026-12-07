@@ -176,6 +176,8 @@ suite('the doorbell-to-bot-session definers (#7112 slice 2)', () => {
     const lapsed = await requested('recorder', 'OpLapsed1');
     await sqlAdmin("UPDATE ludy_meetings.bot_session SET expires_at = now() - interval '1 second', created_at = now() - interval '1 hour' WHERE id = $1", [lapsed.started.sessionId]);
     expect(await ring('OpLapsed1', ids().uuid, ids().stream)).toBe(0);
+    // The recorder holds one call at a time: the lapsed session's capture is still open, so it is closed before the next session starts.
+    await sqlAdmin("UPDATE ludy_meetings.capture_session SET ended_at = now(), ended_reason = 'stopped' WHERE ended_at IS NULL");
     const closed = await requested('recorder', 'OpClosed1');
     await sqlAdmin("UPDATE ludy_meetings.capture_session SET ended_at = now(), ended_reason = 'stopped' WHERE meeting_id = $1", [closed.meetingId]);
     expect(await ring('OpClosed1', ids().uuid, ids().stream)).toBe(0);
