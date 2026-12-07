@@ -1378,6 +1378,9 @@ export const projectBoard = defineQuery({
             latestCommitMessage: lr.latest_commit_message,
           });
         } else {
+          if (existingMeta.provider === null && lr.provider !== null) {
+            existingMeta.provider = lr.provider;
+          }
           if (existingMeta.branchName === null && lr.branch_name !== null) {
             existingMeta.branchName = lr.branch_name;
           }

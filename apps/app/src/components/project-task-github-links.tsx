@@ -46,10 +46,6 @@ export function safeGitItemUrl(rawUrl: string): string | null {
   }
 }
 
-export function safeGithubItemUrl(rawUrl: string): string | null {
-  return safeGitItemUrl(rawUrl);
-}
-
 export function gitProviderDisplayName(provider: GitProvider | null | undefined): string {
   switch (provider) {
     case 'gitlab':

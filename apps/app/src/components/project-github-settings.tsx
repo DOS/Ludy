@@ -69,7 +69,7 @@ export function webhookOnceAlertKey(
   }
 }
 
-function repoExternalKey(repo: { readonly externalRepoId?: string; readonly githubRepoId: string }): string {
+function repoExternalKey(repo: { readonly externalRepoId?: string | undefined; readonly githubRepoId: string }): string {
   return repo.externalRepoId ?? repo.githubRepoId;
 }
 
