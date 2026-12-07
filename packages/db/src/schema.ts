@@ -1747,9 +1747,11 @@ export type HrChatDeliveryTable = Refine<
   G.HrChatDeliveryTable,
   { status: Generated<HrChatDeliveryStatus> }
 >;
+export const HR_MEMBER_CHAT_LINK_KINDS = ['telegram'] as const;
+export type HrMemberChatLinkKind = (typeof HR_MEMBER_CHAT_LINK_KINDS)[number];
 export type HrMemberChatLinkTable = Refine<
   G.HrMemberChatLinkTable,
-  { kind: 'telegram' }
+  { kind: HrMemberChatLinkKind }
 >;
 export type HrWorkplaceGeofenceTable = Refine<
   G.HrWorkplaceGeofenceTable,

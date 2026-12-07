@@ -17,7 +17,6 @@ DECLARE
   v_key text;
   v_val jsonb;
   v_count integer := 0;
-  v_lower text;
   v_str text;
 BEGIN
   IF p_meta IS NULL OR pg_catalog.jsonb_typeof(p_meta) <> 'object' THEN
@@ -32,34 +31,30 @@ BEGIN
     IF v_count > 12 THEN
       RETURN false;
     END IF;
-    IF pg_catalog.char_length(v_key) NOT BETWEEN 1 AND 40 THEN
+    IF v_key NOT IN ('event', 'title', 'period', 'count', 'status', 'kind', 'channel_label', 'employee_name', 'date') THEN
       RETURN false;
     END IF;
-    v_lower := pg_catalog.lower(v_key);
-    IF v_lower IN (
-      'salary', 'gross', 'net', 'net_pay', 'gross_pay', 'base_salary',
-      'netpay', 'grosspay', 'basesalary', 'tax', 'pit', 'bhxh', 'bhyt', 'bhtn',
-      'bank_account', 'bankaccount', 'bank_number', 'banknumber', 'iban',
-      'cccd', 'id_number', 'idnumber', 'cmnd', 'passport', 'tax_code', 'taxcode', 'mst',
-      'payslip_pdf', 'payslippdf', 'amount', 'total_amount', 'pay_amount',
-      'allowance_amount', 'deduction_amount', 'bonus_amount',
-      'token', 'bot_token', 'bottoken', 'webhook', 'webhook_url', 'webhookurl',
-      'secret', 'password', 'envelope'
-    ) THEN
-      RETURN false;
-    END IF;
-    IF v_lower ~ '(salary|gross|net_pay|gross_pay|bank_account|bank_number|cccd|payslip_pdf|bot_token|webhook_url)' THEN
-      RETURN false;
-    END IF;
-    IF pg_catalog.jsonb_typeof(v_val) NOT IN ('string', 'number', 'boolean', 'null') THEN
-      RETURN false;
-    END IF;
-    IF pg_catalog.jsonb_typeof(v_val) = 'string' THEN
-      v_str := v_val #>> '{}';
-      IF pg_catalog.char_length(v_str) > 240 THEN
+    IF v_key = 'count' THEN
+      IF pg_catalog.jsonb_typeof(v_val) = 'null' THEN
+        CONTINUE;
+      END IF;
+      IF pg_catalog.jsonb_typeof(v_val) <> 'number'
+         OR v_val::text !~ '^[0-9]{1,5}$'
+         OR (v_val::text)::integer NOT BETWEEN 0 AND 10000 THEN
         RETURN false;
       END IF;
-      IF v_str ~* '(bot[0-9]{5,}:|hooks\.slack\.com/services/)' THEN
+    ELSE
+      IF pg_catalog.jsonb_typeof(v_val) = 'null' THEN
+        CONTINUE;
+      END IF;
+      IF pg_catalog.jsonb_typeof(v_val) <> 'string' THEN
+        RETURN false;
+      END IF;
+      v_str := v_val #>> '{}';
+      IF pg_catalog.char_length(v_str) > 200 THEN
+        RETURN false;
+      END IF;
+      IF v_str ~* '(bot[0-9]{5,}:|hooks\.slack\.com/services/|luong|salary|gross|net_?pay|thue|tncn|bhxh|bhyt|bhtn|cccd|cmnd|iban|so tai khoan|bank_?account|payslip\.pdf)' THEN
         RETURN false;
       END IF;
     END IF;
@@ -260,7 +255,11 @@ CREATE TABLE IF NOT EXISTS ludy_hr.chat_delivery (
   recipient_user_id uuid NULL,
   kind text NOT NULL CHECK (pg_catalog.length(pg_catalog.btrim(kind)) BETWEEN 1 AND 64),
   dedupe_key text NOT NULL CHECK (pg_catalog.length(pg_catalog.btrim(dedupe_key)) BETWEEN 1 AND 200),
-  deep_link_path text NOT NULL CHECK (pg_catalog.char_length(deep_link_path) <= 256 AND deep_link_path ~ '^(/o/[A-Za-z0-9._-]+)?/hr/[A-Za-z0-9._/?=&%-]*$'),
+  deep_link_path text NOT NULL CHECK (
+    pg_catalog.char_length(deep_link_path) <= 256
+    AND deep_link_path ~ '^(/o/[A-Za-z0-9._-]+)?/hr/[A-Za-z0-9._/?=&%-]*$'
+    AND deep_link_path !~ '(^|/)\.\.(/|$)'
+  ),
   summary_meta jsonb NOT NULL DEFAULT '{}'::jsonb CHECK (ludy_hr.chat_summary_meta_ok(summary_meta)),
   status text NOT NULL DEFAULT 'queued' CHECK (status IN ('queued', 'sending', 'sent', 'failed', 'skipped', 'ambiguous')),
   attempts integer NOT NULL DEFAULT 0 CHECK (attempts >= 0),
@@ -547,10 +546,18 @@ BEGIN
       ELSE 'send'
     END
   FROM ludy_hr.chat_delivery d
+  JOIN ludy_kernel.tenant t
+    ON t.org_id = d.org_id
+   AND t.status = 'active'
+   AND NOT ('hr' = ANY (COALESCE(t.apps_off, ARRAY[]::text[])))
   WHERE (d.status = 'sending' AND d.attempt_started_at <= pg_catalog.clock_timestamp() - interval '3 minutes')
-     OR ((d.status = 'queued' OR (d.status = 'failed' AND d.attempts < 4))
+     OR (d.status = 'queued'
          AND (d.created_at <= pg_catalog.clock_timestamp() - interval '24 hours'
               OR d.next_attempt_at IS NULL
+              OR d.next_attempt_at <= pg_catalog.clock_timestamp()))
+     OR (d.status = 'failed' AND d.attempts < 4
+         AND d.next_attempt_at IS NOT NULL
+         AND (d.created_at <= pg_catalog.clock_timestamp() - interval '24 hours'
               OR d.next_attempt_at <= pg_catalog.clock_timestamp()))
   ORDER BY d.created_at, d.id
   LIMIT GREATEST(1, LEAST(p_limit, 200));
@@ -589,7 +596,14 @@ BEGIN
     ludy_hr.chat_standing(d.org_id, d.channel_id),
     d.recipient_user_id,
     l.external_chat_id,
-    (l.id IS NOT NULL AND l.revoked_at IS NULL AND l.consent_given_at IS NOT NULL),
+    (l.id IS NOT NULL AND l.revoked_at IS NULL AND l.consent_given_at IS NOT NULL
+     AND EXISTS (
+       SELECT 1 FROM ludy_hr.payroll_employee pe
+       WHERE pe.org_id = d.org_id
+         AND pe.user_id = d.recipient_user_id
+         AND pe.erased_at IS NULL
+         AND pe.status = 'active'
+     )),
     d.kind,
     d.deep_link_path,
     d.summary_meta,
@@ -640,7 +654,11 @@ BEGIN
         next_attempt_at = NULL
     WHERE d.org_id = v_org
       AND d.id = p_id
-      AND (d.status = 'queued' OR (d.status = 'failed' AND d.attempts < 4))
+      AND (d.status = 'queued'
+           OR (d.status = 'failed'
+               AND d.attempts < 4
+               AND d.next_attempt_at IS NOT NULL
+               AND d.next_attempt_at <= pg_catalog.clock_timestamp()))
       AND d.attempt_started_at IS NULL
       AND d.created_at > pg_catalog.clock_timestamp() - interval '24 hours';
     RETURN FOUND;

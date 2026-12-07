@@ -5,14 +5,18 @@
 // cleanly (sent, failed with bounded backoff for retryable errors, ambiguous never retried, skipped).
 import {
   minutesHostAllowed,
+  parseMinutesUrl,
   sendTelegramText,
   slackEscape,
   TelegramError,
   type Fetch,
   type TelegramChatTarget,
 } from '@ludy/channel';
-import { formatHrChatNotificationText, type HrChatDeliveryContextRow } from '@ludy/hr';
-import { HR_CHAT_PROVIDER } from '@ludy/kernel-contract';
+import {
+  formatHrChatNotificationText,
+  HR_CHAT_PROVIDER,
+  type HrChatDeliveryContextRow,
+} from '@ludy/kernel-contract';
 import {
   DomainError,
   EgressError,
@@ -253,10 +257,10 @@ export async function runHrChatJob(
     }
   }
 
-  // Slack Incoming Webhook via egress guard (HTTPS hooks.slack.com only, no redirects)
+  // Slack Incoming Webhook via strict URL check + egress guard (HTTPS hooks.slack.com only, no redirects)
   try {
-    const parsedUrl = new URL(secret.webhookUrl);
-    if (!minutesHostAllowed('slack', parsedUrl.hostname)) {
+    const parsedSlack = parseMinutesUrl('slack', secret.webhookUrl);
+    if (!parsedSlack || !minutesHostAllowed('slack', parsedSlack.host)) {
       await recordOutcome(deps, job.orgId, {
         id: job.id,
         outcome: 'failed',
@@ -279,7 +283,7 @@ export async function runHrChatJob(
         ...deps.egress,
       });
 
-    const response = await fetchFn(secret.webhookUrl, {
+    const response = await fetchFn(parsedSlack.url, {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
       body: JSON.stringify({ text: slackEscape(text) }),

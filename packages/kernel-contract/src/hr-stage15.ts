@@ -17,6 +17,105 @@ export const zHrChatDeliveryStatus = z.enum(HR_CHAT_DELIVERY_STATUSES);
 export const HR_CHAT_CHANNELS_MAX = 10;
 export const HR_CHAT_LABEL_MAX = 80;
 
+export const HR_CHAT_SUMMARY_META_KEYS = [
+  'event',
+  'title',
+  'period',
+  'count',
+  'status',
+  'kind',
+  'channel_label',
+  'employee_name',
+  'date',
+] as const;
+
+const HR_CHAT_ALLOWED_META_SET = new Set<string>(HR_CHAT_SUMMARY_META_KEYS);
+const HR_CHAT_SENSITIVE_VALUE_RE =
+  /(bot[0-9]{5,}:|hooks\.slack\.com\/services\/|luong|salary|gross|net_?pay|thue|tncn|bhxh|bhyt|bhtn|cccd|cmnd|iban|so tai khoan|bank_?account|payslip\.pdf)/i;
+export const HR_CHAT_DEEP_LINK_PATTERN = /^(\/o\/[A-Za-z0-9._-]+)?\/hr\/[A-Za-z0-9._/?=&%-]*$/;
+const HR_CHAT_DOT_SEGMENT_RE = /(^|\/)\.\.(\/|$)|%2e%2e/i;
+
+export function isValidHrDeepLinkPath(path: string): boolean {
+  return (
+    path.length >= 4 &&
+    path.length <= 256 &&
+    HR_CHAT_DEEP_LINK_PATTERN.test(path) &&
+    !HR_CHAT_DOT_SEGMENT_RE.test(path)
+  );
+}
+
+export function buildHrDeepLinkPath(orgSlug: string | null | undefined, relativePath: string): string | null {
+  const cleanRel = relativePath.startsWith('/hr/') ? relativePath : `/hr/${relativePath.replace(/^\/+/, '')}`;
+  const path = orgSlug && /^[A-Za-z0-9._-]+$/.test(orgSlug) ? `/o/${orgSlug}${cleanRel}` : cleanRel;
+  return isValidHrDeepLinkPath(path) ? path : null;
+}
+
+export type HrSummaryMetaResult =
+  | { ok: true; value: Record<string, string | number | null> }
+  | { ok: false; code: string; message: string };
+
+export function validateHrChatSummaryMeta(
+  meta: Record<string, unknown> | undefined,
+): HrSummaryMetaResult {
+  if (!meta) return { ok: true, value: {} };
+  const entries = Object.entries(meta);
+  if (entries.length > 12) {
+    return { ok: false, code: 'HR_CHAT_SUMMARY_META_TOO_MANY', message: 'Thong tin tom tat thong bao vuot qua gioi han 12 truong' };
+  }
+  const clean: Record<string, string | number | null> = {};
+  for (const [key, value] of entries) {
+    if (!HR_CHAT_ALLOWED_META_SET.has(key)) {
+      return { ok: false, code: 'HR_CHAT_PDPL_FORBIDDEN_FIELD', message: `Truong '${key}' khong nam trong danh sach cho phep gui ra ngoai` };
+    }
+    if (value === null) {
+      clean[key] = null;
+      continue;
+    }
+    if (key === 'count') {
+      if (typeof value !== 'number' || !Number.isInteger(value) || value < 0 || value > 10_000) {
+        return { ok: false, code: 'HR_CHAT_SUMMARY_META_VALUE_INVALID', message: 'Truong count chi nhan so nguyen khong am tu 0 den 10000' };
+      }
+      clean[key] = value;
+      continue;
+    }
+    if (typeof value !== 'string') {
+      return { ok: false, code: 'HR_CHAT_PDPL_FORBIDDEN_FIELD', message: `Truong '${key}' chi cho phep gia tri chuoi an toan` };
+    }
+    if (value.length > 200 || HR_CHAT_SENSITIVE_VALUE_RE.test(value)) {
+      return { ok: false, code: 'HR_CHAT_PDPL_FORBIDDEN_FIELD', message: 'Noi dung tom tat khong hop le hoac chua tu khoa nhay cam (luong, thue, BHXH, CCCD)' };
+    }
+    clean[key] = value;
+  }
+  if (new TextEncoder().encode(JSON.stringify(clean)).length > 1024) {
+    return { ok: false, code: 'HR_CHAT_SUMMARY_META_TOO_LARGE', message: 'Tom tat thong bao vuot qua 1024 byte' };
+  }
+  return { ok: true, value: clean };
+}
+
+export function formatHrChatNotificationText(input: {
+  lang: 'vi' | 'en';
+  kind: string;
+  summaryMeta: Record<string, unknown>;
+  deepLinkUrl: string | null;
+}): string {
+  const title =
+    typeof input.summaryMeta.title === 'string' && input.summaryMeta.title.trim().length > 0
+      ? input.summaryMeta.title.trim()
+      : input.kind === 'test'
+        ? input.lang === 'vi'
+          ? 'Ludy HR: Thong bao thu nghiem ket noi kenh thanh cong'
+          : 'Ludy HR: Test chat notification delivered'
+        : input.lang === 'vi'
+          ? 'Ludy HR: Ban co mot cap nhat moi can xem'
+          : 'Ludy HR: You have a new HR update';
+  const note =
+    typeof input.summaryMeta.period === 'string' && input.summaryMeta.period.trim().length > 0
+      ? ` (${input.summaryMeta.period.trim()})`
+      : '';
+  const suffix = input.deepLinkUrl ? `\n${input.deepLinkUrl}` : '';
+  return `${title}${note}${suffix}`;
+}
+
 export const zHrChatChannel = z.strictObject({
   id: zId,
   kind: zHrChatChannelKind,
@@ -127,3 +226,64 @@ export const zHrSelfChatLinkRevoke = z.strictObject({
   channelId: zId.optional(),
 });
 export type HrSelfChatLinkRevoke = z.infer<typeof zHrSelfChatLinkRevoke>;
+
+export const zHrChatEmpty = z.strictObject({});
+
+export const zHrChatChannelSaveCommand = z.strictObject({
+  id: zId,
+  kind: zHrChatChannelKind,
+  label: z.string().trim().min(1).max(HR_CHAT_LABEL_MAX),
+  keyId: z.string().regex(/^[A-Za-z0-9_.-]{1,64}$/),
+  envelope: z.string().min(1).max(8192),
+});
+
+export const zHrChatEnqueueInput = z.strictObject({
+  channelId: zId,
+  recipientUserId: zId.nullable().optional(),
+  kind: z.string().trim().min(1).max(64),
+  dedupeKey: z.string().trim().min(1).max(200),
+  deepLinkPath: z.string().trim().refine(isValidHrDeepLinkPath, {
+    message: 'Duong dan thong bao HR khong hop le',
+  }),
+  summaryMeta: z.record(z.string(), z.unknown()).optional(),
+});
+
+export const zHrChatTargetQuery = z.strictObject({
+  channelId: zId,
+});
+
+export const zHrChatResealCommand = z.strictObject({
+  channelId: zId,
+  fromKeyId: z.string().min(1).max(64),
+  fromSha256: z.string().regex(/^[0-9a-f]{64}$/),
+  keyId: z.string().regex(/^[A-Za-z0-9_.-]{1,64}$/),
+  envelope: z.string().min(1).max(8192),
+});
+
+export const zHrChatDeliveryRef = z.strictObject({
+  id: zId,
+});
+
+export const zHrChatDeliveryRecordCommand = z.strictObject({
+  id: zId,
+  outcome: z.enum(['begin', 'sent', 'failed', 'ambiguous', 'skipped', 'expired']),
+  httpStatus: z.number().int().min(100).max(599).nullable(),
+  code: z.string().regex(/^[A-Z0-9_]{1,64}$/).nullable(),
+  nextAttemptAt: z.string().nullable().optional(),
+});
+
+export interface HrChatDeliveryContextRow {
+  id: string;
+  channelId: string;
+  channelKind: HrChatChannelKind;
+  channelEnabled: boolean;
+  channelStanding: boolean;
+  recipientUserId: string | null;
+  recipientChatId: string | null;
+  recipientConsented: boolean;
+  kind: string;
+  deepLinkPath: string;
+  summaryMeta: Record<string, unknown>;
+  status: HrChatDeliveryStatus;
+  attempts: number;
+}

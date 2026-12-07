@@ -1448,6 +1448,16 @@ export function createRpcHandler(
     if (!channels) throw new DomainError('BROKER_NOT_CONFIGURED', 503, 'Chưa cấu hình khóa mã hóa thông tin kết nối');
     return { runtime, broker: channels.broker, publicUrl: channels.publicUrl ?? '', saves: hrChatSaves, tests: hrChatTests };
   };
+  const hrChatScope = async <T>(
+    context: RpcContext,
+    fn: (scope: { orgId: string; orgSlug: string | null; actor: UserActor; role: MemberRole }) => Promise<T>,
+  ) => {
+    if (!hr) throw new ORPCError('NOT_FOUND', { status: 404, message: 'Mô-đun Nhân sự chưa được bật' });
+    return guard(async () => {
+      const { orgId, role } = await resolveMembership(runtime, context.user, context.orgSlug);
+      return fn({ orgId, orgSlug: context.orgSlug, actor: actorOf(context.user), role });
+    });
+  };
   const hrCommand =
     (name: string) =>
     <I, O>({ context, input }: { context: RpcContext; input: I }): Promise<O> =>
@@ -3049,16 +3059,12 @@ export function createRpcHandler(
       chat: {
         channels: os.hr.chat.channels.handler(hrQuery('hr.chat.channels')),
         save: os.hr.chat.save.handler(({ context, input }) =>
-          inHr(context, (orgId, actor) =>
-            saveHrChatChannel(hrChat(), { orgId, orgSlug: context.orgSlug, actor }, input),
-          ),
+          hrChatScope(context, (scope) => saveHrChatChannel(hrChat(), scope, input)),
         ),
         toggle: os.hr.chat.toggle.handler(hrCommand('hr.chat.channel_toggle')),
         remove: os.hr.chat.remove.handler(hrCommand('hr.chat.channel_remove')),
         test: os.hr.chat.test.handler(({ context, input }) =>
-          inHr(context, (orgId, actor) =>
-            testHrChatChannel(hrChat(), { orgId, orgSlug: context.orgSlug, actor }, input),
-          ),
+          hrChatScope(context, (scope) => testHrChatChannel(hrChat(), scope, input)),
         ),
       },
     },

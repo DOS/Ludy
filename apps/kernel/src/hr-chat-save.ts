@@ -1,18 +1,20 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Stage 15 (S15-1, #7126): HR chat channel setup & test trigger (API side).
-// Validates Telegram Bot token/chat ID or Slack Incoming Webhook URL, seals the target inside
+// Enforces owner/admin authorization before any outbound Telegram probe, seals targets inside
 // CredentialBroker under binding (orgId, 'hr-chat', channelId), and passes only the sealed envelope
 // to hr.chat.channel_save. Raw secrets never enter the database log or API responses.
 import { randomUUID } from 'node:crypto';
 import {
   checkTelegramChat,
+  ConnectorError,
   parseMinutesUrl,
   TelegramError,
   telegramChatLogin,
   type Fetch,
 } from '@ludy/channel';
-import { buildHrDeepLinkPath } from '@ludy/hr';
+import type { MemberRole } from '@ludy/db';
 import {
+  buildHrDeepLinkPath,
   HR_CHAT_PROVIDER,
   type HrChatChannel,
   type HrChatDeliveryStatus,
@@ -75,6 +77,7 @@ export interface HrChatScope {
   orgId: string;
   orgSlug: string | null;
   actor: UserActor;
+  role: MemberRole;
 }
 
 const NO_KEY = () =>
@@ -84,8 +87,39 @@ const NO_KEY = () =>
     'Chưa cấu hình khóa mã hóa thông tin kết nối',
   );
 
+function requireOrgAdmin(role: MemberRole): void {
+  if (role !== 'owner' && role !== 'admin') {
+    throw new DomainError(
+      'FORBIDDEN',
+      403,
+      'Chỉ chủ sở hữu hoặc quản trị viên mới cấu hình hoặc kiểm tra được kênh thông báo HR',
+    );
+  }
+}
+
 function mapTelegramSaveError(error: unknown): DomainError {
   if (error instanceof DomainError) return error;
+  if (error instanceof ConnectorError) {
+    if (error.kind === 'denied') {
+      if (error.code === 'TELEGRAM_TOKEN_INVALID' || error.code === 'TELEGRAM_TOKEN_REFUSED') {
+        return new DomainError(
+          'TELEGRAM_BOT_INVALID',
+          422,
+          'Mã Bot Telegram không hợp lệ hoặc đã bị thu hồi',
+        );
+      }
+      return new DomainError(
+        error.code ?? 'TELEGRAM_CHAT_UNREACHABLE',
+        422,
+        'Bot chưa truy cập được nhóm hoặc ID trò chuyện Telegram này; hãy thêm Bot vào nhóm hoặc gửi /start trước',
+      );
+    }
+    return new DomainError(
+      'TELEGRAM_CHECK_FAILED',
+      502,
+      'Không kiểm tra được kết nối Telegram lúc này; hãy thử lại sau',
+    );
+  }
   if (error instanceof TelegramError) {
     if (error.status === 401 || error.status === 404) {
       return new DomainError(
@@ -119,6 +153,7 @@ export async function saveHrChatChannel(
   scope: HrChatScope,
   input: HrChatSaveInput,
 ): Promise<HrChatChannel> {
+  requireOrgAdmin(scope.role);
   if (deps.broker.id === 'none') throw NO_KEY();
   (deps.saves ?? defaultSaves).take(`${scope.orgId}:${scope.actor.userId}`);
 
@@ -131,8 +166,8 @@ export async function saveHrChatChannel(
       );
       payloadSecret = JSON.stringify({
         kind: 'telegram',
-        botToken: checked.botToken,
-        chatId: checked.chatId,
+        botToken: checked.target.botToken,
+        chatId: checked.target.chatId,
       });
     } catch (error) {
       throw mapTelegramSaveError(error);
@@ -177,10 +212,14 @@ export async function testHrChatChannel(
   scope: HrChatScope,
   input: HrChatTestInput,
 ): Promise<HrChatTestResult> {
+  requireOrgAdmin(scope.role);
   if (deps.broker.id === 'none') throw NO_KEY();
-  (deps.tests ?? defaultTests).take(scope.orgId);
+  (deps.tests ?? defaultTests).take(`${scope.orgId}:${scope.actor.userId}`);
 
   const deepLinkPath = buildHrDeepLinkPath(scope.orgSlug, '/hr/my');
+  if (!deepLinkPath) {
+    throw new DomainError('HR_CHAT_DEEP_LINK_INVALID', 422, 'Đường dẫn thông báo HR không hợp lệ');
+  }
   const queued = await deps.runtime.execute<{
     deliveryId: string;
     status: HrChatDeliveryStatus;

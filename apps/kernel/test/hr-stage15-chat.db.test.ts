@@ -213,19 +213,45 @@ suite('HR Stage 15 chat notifications (Telegram & Slack, CredentialBroker, PDPL 
     await root.end();
   });
 
-  it('seals Telegram & Slack credentials with CredentialBroker, blocks non-admins and bad URLs, and never exposes secrets in API queries', async () => {
+  it('seals Telegram & Slack credentials with CredentialBroker, enforces role before Telegram probe, blocks bad URLs, and never exposes secrets in API queries', async () => {
+    // Non-admin member is refused BEFORE any outbound Telegram probe is made.
+    tgRequests.length = 0;
+    await expect(
+      saveHrChatChannel(
+        apiDeps(),
+        { orgId, orgSlug: 'cty-15', actor: asUser('member'), role: 'member' },
+        { kind: 'telegram', label: 'Forbidden Probe', botToken: TG_TOKEN, chatId: '-1001234567890' },
+      ),
+    ).rejects.toMatchObject({ code: 'FORBIDDEN' });
+    expect(tgRequests).toHaveLength(0);
+
     const tg = await saveHrChatChannel(
       apiDeps(),
-      { orgId, orgSlug: 'cty-15', actor: asUser('owner') },
+      { orgId, orgSlug: 'cty-15', actor: asUser('owner'), role: 'owner' },
       { kind: 'telegram', label: 'Nhom duyet HR', botToken: TG_TOKEN, chatId: '-1001234567890' },
     );
     const slack = await saveHrChatChannel(
       apiDeps(),
-      { orgId, orgSlug: 'cty-15', actor: asUser('admin') },
+      { orgId, orgSlug: 'cty-15', actor: asUser('admin'), role: 'admin' },
       { kind: 'slack', label: 'Slack HR', webhookUrl: SLACK_URL },
     );
     expect(tg.kind).toBe('telegram');
     expect(slack.kind).toBe('slack');
+
+    // Verify full botToken & chatId (checked.target.*) were sealed cleanly.
+    const tgTarget = await worker.query<{ keyId: string; envelope: string } | null>(
+      'hr.chat.target',
+      { channelId: tg.id },
+      { actor: { type: 'system', component: 'hr.chat.test' }, orgId },
+    );
+    expect(tgTarget).not.toBeNull();
+    const openedTg = JSON.parse(
+      vaultA.open(
+        { keyId: tgTarget!.keyId, envelope: Buffer.from(tgTarget!.envelope, 'base64') },
+        { orgId, provider: HR_CHAT_PROVIDER, externalAccountId: tg.id },
+      ),
+    ) as { kind: string; botToken: string; chatId: string };
+    expect(openedTg).toEqual({ kind: 'telegram', botToken: TG_TOKEN, chatId: '-1001234567890' });
 
     const listed = await query<HrChatChannelListResult>('owner', 'hr.chat.channels');
     expect(listed.channels).toHaveLength(2);
@@ -235,7 +261,7 @@ suite('HR Stage 15 chat notifications (Telegram & Slack, CredentialBroker, PDPL 
     await expect(
       saveHrChatChannel(
         apiDeps(),
-        { orgId, orgSlug: 'cty-15', actor: asUser('owner') },
+        { orgId, orgSlug: 'cty-15', actor: asUser('owner'), role: 'owner' },
         { kind: 'slack', label: 'Bad Slack', webhookUrl: 'https://evil.example/webhook' },
       ),
     ).rejects.toMatchObject({ code: 'HR_CHAT_URL_INVALID' });
@@ -244,21 +270,43 @@ suite('HR Stage 15 chat notifications (Telegram & Slack, CredentialBroker, PDPL 
     await expect(query('viewer', 'hr.chat.channels')).rejects.toMatchObject({ code: 'FORBIDDEN' });
   });
 
-  it('rejects PDPL-sensitive or secret keys in summary_meta at both app validation and SQL constraint levels', async () => {
+  it('enforces strict PDPL summary_meta allowlist, rejects sensitive terms/numbers and .. deep_link_path traversal in both app and SQL', async () => {
     const ch = await saveHrChatChannel(
       apiDeps(),
-      { orgId, orgSlug: 'cty-15', actor: asUser('owner') },
+      { orgId, orgSlug: 'cty-15', actor: asUser('owner'), role: 'owner' },
       { kind: 'telegram', label: 'PDPL Check', botToken: TG_TOKEN, chatId: '-1001234567890' },
     );
 
-    for (const forbidden of ['salary', 'net_pay', 'bhxh', 'bank_account', 'cccd', 'payslip_pdf']) {
+    // Allowed safe metadata passes cleanly
+    const safeOk = await exec<{ deliveryId: string }>('owner', 'hr.chat.enqueue', {
+      channelId: ch.id,
+      kind: 'approval_pending',
+      dedupeKey: 'pdpl-safe-ok',
+      deepLinkPath: '/o/cty-15/hr/attendance?tab=approvals',
+      summaryMeta: { event: 'leave_pending', title: 'Co don cho duyet', period: '2026-12', count: 2 },
+    });
+    expect(safeOk.deliveryId).toBeTruthy();
+
+    // Unlisted keys (including pit_amount, pdf_url, luong, pay number) fail both app and SQL checks
+    for (const [key, val] of [
+      ['salary', '10000000'],
+      ['net_pay', '10000000'],
+      ['pit_amount', '500000'],
+      ['pay', 15000000],
+      ['pdf_url', 'https://example.com/p.pdf'],
+      ['luong', '20000000'],
+      ['bhxh', '1000000'],
+      ['bank_account', '19001234'],
+      ['cccd', 'synthetic-id-123'],
+      ['payslip_pdf', 'x.pdf'],
+    ] as const) {
       await expect(
         exec('owner', 'hr.chat.enqueue', {
           channelId: ch.id,
           kind: 'payslip_ready',
-          dedupeKey: `pdpl-${forbidden}`,
+          dedupeKey: `pdpl-${key}`,
           deepLinkPath: '/o/cty-15/hr/my',
-          summaryMeta: { [forbidden]: '10000000' },
+          summaryMeta: { [key]: val },
         }),
       ).rejects.toMatchObject({ code: 'HR_CHAT_PDPL_FORBIDDEN_FIELD' });
 
@@ -266,27 +314,46 @@ suite('HR Stage 15 chat notifications (Telegram & Slack, CredentialBroker, PDPL 
         sqlAdmin(
           `INSERT INTO ludy_hr.chat_delivery (org_id, channel_id, kind, dedupe_key, deep_link_path, summary_meta)
            VALUES ($1, $2, 'test', $3, '/hr/my', $4::jsonb)`,
-          [orgId, ch.id, `sql-pdpl-${forbidden}`, JSON.stringify({ [forbidden]: '123' })],
+          [orgId, ch.id, `sql-pdpl-${key}`, JSON.stringify({ [key]: val })],
         ),
       ).rejects.toThrow();
     }
+
+    // Path traversal (..) rejected in both app and SQL
+    await expect(
+      exec('owner', 'hr.chat.enqueue', {
+        channelId: ch.id,
+        kind: 'test',
+        dedupeKey: 'bad-path-1',
+        deepLinkPath: '/o/cty-15/hr/../secrets',
+        summaryMeta: { title: 'Test' },
+      }),
+    ).rejects.toThrow();
+
+    await expect(
+      sqlAdmin(
+        `INSERT INTO ludy_hr.chat_delivery (org_id, channel_id, kind, dedupe_key, deep_link_path, summary_meta)
+         VALUES ($1, $2, 'test', 'sql-bad-path', '/hr/../secrets', '{}'::jsonb)`,
+        [orgId, ch.id],
+      ),
+    ).rejects.toThrow();
   });
 
-  it('delivers link-only Telegram (with URL button) and Slack messages via worker sweep, dedupes, and marks 5xx/timeout ambiguous without retry', async () => {
+  it('delivers link-only Telegram (with URL button) and Slack messages via worker sweep, dedupes, marks 5xx/timeout ambiguous, and never retries permanent 4xx failures', async () => {
     const tg = await saveHrChatChannel(
       apiDeps(),
-      { orgId, orgSlug: 'cty-15', actor: asUser('owner') },
+      { orgId, orgSlug: 'cty-15', actor: asUser('owner'), role: 'owner' },
       { kind: 'telegram', label: 'Telegram Ops', botToken: TG_TOKEN, chatId: '-1001234567890' },
     );
     const slack = await saveHrChatChannel(
       apiDeps(),
-      { orgId, orgSlug: 'cty-15', actor: asUser('owner') },
+      { orgId, orgSlug: 'cty-15', actor: asUser('owner'), role: 'owner' },
       { kind: 'slack', label: 'Slack Ops', webhookUrl: SLACK_URL },
     );
 
     const testRes = await testHrChatChannel(
       apiDeps(),
-      { orgId, orgSlug: 'cty-15', actor: asUser('owner') },
+      { orgId, orgSlug: 'cty-15', actor: asUser('owner'), role: 'owner' },
       { channelId: tg.id },
     );
     expect(testRes.ok).toBe(true);
@@ -329,6 +396,23 @@ suite('HR Stage 15 chat notifications (Telegram & Slack, CredentialBroker, PDPL 
     expect(slackRequests).toHaveLength(1);
     expect(slackRequests[0]!.body).toContain('https://app.ludy.test/o/cty-15/hr/attendance?tab=approvals');
 
+    // Permanent 400 failure sets nextAttemptAt = null and is NOT re-picked by chat_delivery_open
+    slackNextStatus = 400;
+    const permFail = await exec<{ deliveryId: string }>('owner', 'hr.chat.enqueue', {
+      channelId: slack.id,
+      kind: 'contract_due',
+      dedupeKey: 'perm-400-1',
+      deepLinkPath: '/o/cty-15/hr/employees',
+      summaryMeta: { title: 'Hop dong sap het han' },
+    });
+    const sweepPerm = await runHrChatSweep({ ...jobDeps(), workerDb });
+    expect(sweepPerm.failed).toBe(1);
+    const openAfterPerm = await sqlAdmin<{ id: string }>(
+      `SELECT id FROM ludy_hr.chat_delivery_open(50) WHERE org_id = $1 AND id = $2`,
+      [orgId, permFail.deliveryId],
+    );
+    expect(openAfterPerm.rows).toHaveLength(0);
+
     // Timeout / 5xx becomes ambiguous and is NOT retried by subsequent sweeps.
     slackNextStatus = 'timeout';
     const ambig = await exec<{ deliveryId: string }>('owner', 'hr.chat.enqueue', {
@@ -351,14 +435,14 @@ suite('HR Stage 15 chat notifications (Telegram & Slack, CredentialBroker, PDPL 
     expect(ambigRow.rows[0]).toEqual({ status: 'ambiguous', attempts: 1 });
   });
 
-  it('reseals sealed targets during key rotation even when HR app is off (runsWhenOff) and pauses sweep delivery when HR is off', async () => {
+  it('reseals sealed targets during key rotation even when HR app is off (runsWhenOff) and excludes HR-off orgs from chat_delivery_open', async () => {
     const ch = await saveHrChatChannel(
       apiDeps(),
-      { orgId, orgSlug: 'cty-15', actor: asUser('owner') },
+      { orgId, orgSlug: 'cty-15', actor: asUser('owner'), role: 'owner' },
       { kind: 'telegram', label: 'Reseal TG', botToken: TG_TOKEN, chatId: '-1001234567890' },
     );
 
-    await exec('owner', 'hr.chat.enqueue', {
+    const queued = await exec<{ deliveryId: string }>('owner', 'hr.chat.enqueue', {
       channelId: ch.id,
       kind: 'test',
       dedupeKey: 'app-off-queued',
@@ -372,12 +456,13 @@ suite('HR Stage 15 chat notifications (Telegram & Slack, CredentialBroker, PDPL 
       [orgId],
     );
 
-    // Sweep skips delivery when HR is off (ADR-0053)
-    const sweepOff = await runHrChatSweep({ ...jobDeps(), workerDb });
-    expect(sweepOff.skipped).toBe(1);
-    expect(sweepOff.sent).toBe(0);
-
-    // Reseal still succeeds while HR is off because hr.chat.target & hr.chat.reseal declare runsWhenOff
+    // chat_delivery_open excludes HR-off orgs so they do not starve active orgs, and direct job skips cleanly
+    const openRows = await sqlAdmin<{ id: string }>(
+      `SELECT id FROM ludy_hr.chat_delivery_open(50) WHERE org_id = $1`,
+      [orgId],
+    );
+    expect(openRows.rows).toHaveLength(0);
+    expect(await runHrChatJob(jobDeps(), { orgId, id: queued.deliveryId })).toBe('skipped');
     const resealRes = await resealCredentials({ runtime: worker, broker: vaultRotated, workerDb });
     expect(resealRes.resealed).toBeGreaterThanOrEqual(1);
 
@@ -404,7 +489,7 @@ suite('HR Stage 15 chat notifications (Telegram & Slack, CredentialBroker, PDPL 
   it('supports /hr/my employee Telegram opt-in with explicit PDPL consent, enforces consent on delivery, and stops after revoke', async () => {
     const ch = await saveHrChatChannel(
       apiDeps(),
-      { orgId, orgSlug: 'cty-15', actor: asUser('owner') },
+      { orgId, orgSlug: 'cty-15', actor: asUser('owner'), role: 'owner' },
       { kind: 'telegram', label: 'HR Bot Cong ty', botToken: TG_TOKEN, chatId: '-1001234567890' },
     );
 
@@ -443,7 +528,7 @@ suite('HR Stage 15 chat notifications (Telegram & Slack, CredentialBroker, PDPL 
       kind: 'payslip_published',
       dedupeKey: 'emp-personal-1',
       deepLinkPath: '/o/cty-15/hr/my',
-      summaryMeta: { title: 'Ban da co phieu luong thang moi', period: '2026-12' },
+      summaryMeta: { title: 'Ban co thong bao moi can xem', period: '2026-12' },
     });
     tgRequests.length = 0;
     const sweepPersonal = await runHrChatSweep({ ...jobDeps(), workerDb });
@@ -463,7 +548,7 @@ suite('HR Stage 15 chat notifications (Telegram & Slack, CredentialBroker, PDPL 
       kind: 'payslip_published',
       dedupeKey: 'emp-personal-2',
       deepLinkPath: '/o/cty-15/hr/my',
-      summaryMeta: { title: 'Phieu luong tiep theo' },
+      summaryMeta: { title: 'Thong bao tiep theo' },
     });
     tgRequests.length = 0;
     const jobRes = await runHrChatJob(jobDeps(), { orgId, id: d2.deliveryId });
@@ -475,12 +560,36 @@ suite('HR Stage 15 chat notifications (Telegram & Slack, CredentialBroker, PDPL 
     );
     expect(d2Row.rows[0]).toEqual({ status: 'skipped', last_error_code: 'HR_CHAT_CONSENT_REVOKED' });
     expect(d1.deliveryId).not.toBe(d2.deliveryId);
+
+    // Re-opt-in, then mark employee ended -> personal delivery skips even before link row is revoked
+    await exec<HrSelfChatLinkState>('member', 'hr.self.chat_link.save', {
+      channelId: ch.id,
+      externalChatId: '987654321',
+      consentAccepted: true,
+    });
+    const d3 = await exec<{ deliveryId: string }>('owner', 'hr.chat.enqueue', {
+      channelId: ch.id,
+      recipientUserId: users.member,
+      kind: 'approval_pending',
+      dedupeKey: 'emp-ended-3',
+      deepLinkPath: '/o/cty-15/hr/my',
+      summaryMeta: { title: 'Cap nhat moi' },
+    });
+    await sqlAdmin(
+      `UPDATE ludy_hr.payroll_employee SET status = 'ended', ended_on = current_date WHERE org_id = $1 AND user_id = $2`,
+      [orgId, users.member],
+    );
+    expect(await runHrChatJob(jobDeps(), { orgId, id: d3.deliveryId })).toBe('skipped');
+    await sqlAdmin(
+      `UPDATE ludy_hr.payroll_employee SET status = 'active', ended_on = NULL WHERE org_id = $1 AND user_id = $2`,
+      [orgId, users.member],
+    );
   });
 
   it('skips delivery when the admin who saved the channel is demoted (CHAT_ALERT_OWNER_LEFT)', async () => {
     const ch = await saveHrChatChannel(
       apiDeps(),
-      { orgId, orgSlug: 'cty-15', actor: asUser('admin') },
+      { orgId, orgSlug: 'cty-15', actor: asUser('admin'), role: 'admin' },
       { kind: 'slack', label: 'Admin Slack', webhookUrl: SLACK_URL },
     );
     const queued = await exec<{ deliveryId: string }>('owner', 'hr.chat.enqueue', {

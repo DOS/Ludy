@@ -3,23 +3,28 @@
 // Sealed target credentials stay inside ludy_hr.chat_channel_target (definer-only), employee self-service
 // Telegram links require explicit PDPL consent and active linked employment, and deliveries stay link-only.
 import { sql } from 'kysely';
-import { z } from 'zod';
 import type { MemberRole } from '@ludy/db';
 import {
   HR_CHAT_CHANNELS_MAX,
-  HR_CHAT_CHANNEL_KINDS,
-  HR_CHAT_DELIVERY_STATUSES,
-  HR_CHAT_LABEL_MAX,
+  isValidHrDeepLinkPath,
+  validateHrChatSummaryMeta,
   zHrChatChannel,
   zHrChatChannelListResult,
   zHrChatChannelRemove,
+  zHrChatChannelSaveCommand,
   zHrChatChannelToggle,
+  zHrChatDeliveryRecordCommand,
+  zHrChatDeliveryRef,
+  zHrChatEmpty,
+  zHrChatEnqueueInput,
+  zHrChatResealCommand,
+  zHrChatTargetQuery,
   zHrSelfChatLinkRevoke,
   zHrSelfChatLinkSave,
   zHrSelfChatLinkState,
-  zId,
   type HrChatChannel,
   type HrChatChannelListResult,
+  type HrChatDeliveryContextRow,
   type HrChatDeliveryStatus,
   type HrSelfChatLinkState,
 } from '@ludy/kernel-contract';
@@ -29,171 +34,13 @@ import { resolveSelfEmployee, STAFF_ROLES } from './self-helpers.ts';
 
 const ADMINS: readonly MemberRole[] = ['owner', 'admin'];
 
-const HR_CHAT_FORBIDDEN_META_KEYS = new Set([
-  'salary',
-  'gross',
-  'net',
-  'net_pay',
-  'gross_pay',
-  'base_salary',
-  'netpay',
-  'grosspay',
-  'basesalary',
-  'tax',
-  'pit',
-  'bhxh',
-  'bhyt',
-  'bhtn',
-  'bank_account',
-  'bankaccount',
-  'bank_number',
-  'banknumber',
-  'iban',
-  'cccd',
-  'id_number',
-  'idnumber',
-  'cmnd',
-  'passport',
-  'tax_code',
-  'taxcode',
-  'mst',
-  'payslip_pdf',
-  'payslippdf',
-  'amount',
-  'total_amount',
-  'pay_amount',
-  'allowance_amount',
-  'deduction_amount',
-  'bonus_amount',
-  'token',
-  'bot_token',
-  'bottoken',
-  'webhook',
-  'webhook_url',
-  'webhookurl',
-  'secret',
-  'password',
-  'envelope',
-]);
-
-const HR_CHAT_FORBIDDEN_META_PATTERN = /(salary|gross|net_pay|gross_pay|bank_account|bank_number|cccd|payslip_pdf|bot_token|webhook_url)/i;
-const HR_CHAT_SECRET_VALUE_PATTERN = /(bot[0-9]{5,}:|hooks\.slack\.com\/services\/)/i;
-const HR_CHAT_DEEP_LINK_PATTERN = /^(\/o\/[A-Za-z0-9._-]+)?\/hr\/[A-Za-z0-9._/?=&%-]*$/;
-
 const systemOnly = (ctx: { actor: { type: string } }, what: string) => {
   if (ctx.actor.type !== 'system') throw new DomainError('FORBIDDEN', 403, `Only a system actor may ${what}`);
 };
 
-export function buildHrDeepLinkPath(orgSlug: string | null | undefined, relativePath: string): string {
-  const cleanRel = relativePath.startsWith('/hr/') ? relativePath : `/hr/${relativePath.replace(/^\/+/, '')}`;
-  const path = orgSlug && /^[A-Za-z0-9._-]+$/.test(orgSlug) ? `/o/${orgSlug}${cleanRel}` : cleanRel;
-  if (path.length > 256 || !HR_CHAT_DEEP_LINK_PATTERN.test(path)) {
-    throw new DomainError('HR_CHAT_DEEP_LINK_INVALID', 422, 'Duong dan thong bao HR khong hop le');
-  }
-  return path;
-}
-
-export function sanitizeHrChatSummaryMeta(
-  meta: Record<string, string | number | boolean | null> | undefined,
-): Record<string, string | number | boolean | null> {
-  if (!meta) return {};
-  const entries = Object.entries(meta);
-  if (entries.length > 12) {
-    throw new DomainError('HR_CHAT_SUMMARY_META_TOO_MANY', 422, 'Thong tin tom tat thong bao vuot qua gioi han 12 truong');
-  }
-  const clean: Record<string, string | number | boolean | null> = {};
-  for (const [key, value] of entries) {
-    if (key.length < 1 || key.length > 40) {
-      throw new DomainError('HR_CHAT_SUMMARY_META_KEY_INVALID', 422, 'Ten truong tom tat thong bao khong hop le');
-    }
-    const lower = key.toLowerCase();
-    if (HR_CHAT_FORBIDDEN_META_KEYS.has(lower) || HR_CHAT_FORBIDDEN_META_PATTERN.test(lower)) {
-      throw new DomainError('HR_CHAT_PDPL_FORBIDDEN_FIELD', 422, `Truong '${key}' khong duoc phep gui qua kenh chat ngoai`);
-    }
-    if (value === null || typeof value === 'number' || typeof value === 'boolean') {
-      if (typeof value === 'number' && !Number.isFinite(value)) {
-        throw new DomainError('HR_CHAT_SUMMARY_META_VALUE_INVALID', 422, 'Gia tri so khong hop le');
-      }
-      clean[key] = value;
-      continue;
-    }
-    if (typeof value === 'string') {
-      if (value.length > 240 || HR_CHAT_SECRET_VALUE_PATTERN.test(value)) {
-        throw new DomainError('HR_CHAT_SUMMARY_META_VALUE_INVALID', 422, 'Noi dung tom tat khong hop le hoac chua thong tin nhay cam');
-      }
-      clean[key] = value;
-      continue;
-    }
-    throw new DomainError('HR_CHAT_SUMMARY_META_VALUE_INVALID', 422, 'Chi cho phep gia tri don gian trong tom tat thong bao');
-  }
-  if (Buffer.byteLength(JSON.stringify(clean), 'utf8') > 1024) {
-    throw new DomainError('HR_CHAT_SUMMARY_META_TOO_LARGE', 422, 'Tom tat thong bao vuot qua 1024 byte');
-  }
-  return clean;
-}
-
-export function formatHrChatNotificationText(input: {
-  lang: 'vi' | 'en';
-  kind: string;
-  summaryMeta: Record<string, unknown>;
-  deepLinkUrl: string | null;
-}): string {
-  const title = typeof input.summaryMeta.title === 'string' && input.summaryMeta.title.trim().length > 0
-    ? input.summaryMeta.title.trim()
-    : input.kind === 'test'
-      ? (input.lang === 'vi' ? 'Ludy HR: Thong bao thu nghiem ket noi kenh thanh cong' : 'Ludy HR: Test chat notification delivered')
-      : (input.lang === 'vi' ? 'Ludy HR: Ban co mot cap nhat moi can xem' : 'Ludy HR: You have a new HR update');
-  const note = typeof input.summaryMeta.period === 'string' && input.summaryMeta.period.trim().length > 0
-    ? ` (${input.summaryMeta.period.trim()})`
-    : '';
-  const suffix = input.deepLinkUrl ? `\n${input.deepLinkUrl}` : '';
-  return `${title}${note}${suffix}`;
-}
-
-export const zHrChatChannelSaveCommand = z.strictObject({
-  id: zId,
-  kind: z.enum(HR_CHAT_CHANNEL_KINDS),
-  label: z.string().trim().min(1).max(HR_CHAT_LABEL_MAX),
-  keyId: z.string().regex(/^[A-Za-z0-9_.-]{1,64}$/),
-  envelope: z.string().min(1).max(8192),
-});
-
-export const zHrChatEnqueueInput = z.strictObject({
-  channelId: zId,
-  recipientUserId: zId.nullable().optional(),
-  kind: z.string().trim().min(1).max(64),
-  dedupeKey: z.string().trim().min(1).max(200),
-  deepLinkPath: z.string().trim().min(4).max(256).regex(HR_CHAT_DEEP_LINK_PATTERN),
-  summaryMeta: z.record(z.string(), z.union([z.string(), z.number(), z.boolean(), z.null()])).optional(),
-});
-
-export const zHrChatTargetQuery = z.strictObject({
-  channelId: zId,
-});
-
-export const zHrChatResealCommand = z.strictObject({
-  channelId: zId,
-  fromKeyId: z.string().min(1).max(64),
-  fromSha256: z.string().regex(/^[0-9a-f]{64}$/),
-  keyId: z.string().regex(/^[A-Za-z0-9_.-]{1,64}$/),
-  envelope: z.string().min(1).max(8192),
-});
-
-export const zHrChatDeliveryRef = z.strictObject({
-  id: zId,
-});
-
-export const zHrChatDeliveryRecordCommand = z.strictObject({
-  id: zId,
-  outcome: z.enum(['begin', 'sent', 'failed', 'ambiguous', 'skipped', 'expired']),
-  httpStatus: z.number().int().min(100).max(599).nullable(),
-  code: z.string().regex(/^[A-Z0-9_]{1,64}$/).nullable(),
-  nextAttemptAt: z.string().nullable().optional(),
-});
-
 export const hrChatChannels = defineQuery({
   name: 'hr.chat.channels',
-  input: z.strictObject({}),
+  input: zHrChatEmpty,
   access: ADMINS,
   handler: async (ctx: QueryContext): Promise<HrChatChannelListResult> => {
     const [channels, deliveries] = await Promise.all([
@@ -387,6 +234,14 @@ export const hrChatEnqueue = defineCommand({
     input,
   ): Promise<{ deliveryId: string; status: HrChatDeliveryStatus; deduplicated: boolean }> => {
     userOf(ctx.actor);
+    if (!isValidHrDeepLinkPath(input.deepLinkPath)) {
+      throw new DomainError('HR_CHAT_DEEP_LINK_INVALID', 422, 'Đường dẫn thông báo HR không hợp lệ');
+    }
+    const metaResult = validateHrChatSummaryMeta(input.summaryMeta);
+    if (!metaResult.ok) {
+      throw new DomainError(metaResult.code, 422, metaResult.message);
+    }
+
     const channel = await ctx.trx
       .selectFrom('ludy_hr.chat_channel')
       .select(['id', 'kind', 'enabled', 'saved_by'])
@@ -413,7 +268,6 @@ export const hrChatEnqueue = defineCommand({
       );
     }
 
-    const summaryMeta = sanitizeHrChatSummaryMeta(input.summaryMeta);
     const inserted = await ctx.trx
       .insertInto('ludy_hr.chat_delivery')
       .values({
@@ -423,7 +277,7 @@ export const hrChatEnqueue = defineCommand({
         kind: input.kind,
         dedupe_key: input.dedupeKey,
         deep_link_path: input.deepLinkPath,
-        summary_meta: JSON.stringify(summaryMeta),
+        summary_meta: JSON.stringify(metaResult.value),
         status: 'queued',
       })
       .onConflict((oc) => oc.constraint('chat_delivery_dedupe_uq').doNothing())
@@ -494,22 +348,6 @@ export const hrChatReseal = defineCommand({
     return { channelId: input.channelId, resealed: rows[0]?.ok === true };
   },
 });
-
-export interface HrChatDeliveryContextRow {
-  id: string;
-  channelId: string;
-  channelKind: 'telegram' | 'slack';
-  channelEnabled: boolean;
-  channelStanding: boolean;
-  recipientUserId: string | null;
-  recipientChatId: string | null;
-  recipientConsented: boolean;
-  kind: string;
-  deepLinkPath: string;
-  summaryMeta: Record<string, unknown>;
-  status: HrChatDeliveryStatus;
-  attempts: number;
-}
 
 export const hrChatDeliveryContext = defineQuery({
   name: 'hr.chat.delivery.context',
@@ -645,7 +483,7 @@ async function readSelfChatLinkState(
 
 export const hrSelfChatLinkGet = defineQuery({
   name: 'hr.self.chat_link.get',
-  input: z.strictObject({}),
+  input: zHrChatEmpty,
   access: STAFF_ROLES,
   handler: async (ctx: QueryContext): Promise<HrSelfChatLinkState> => {
     const userId = userOf(ctx.actor);
@@ -761,5 +599,3 @@ export const hrChatCommands = [
   hrSelfChatLinkSave,
   hrSelfChatLinkRevoke,
 ];
-
-export { HR_CHAT_DELIVERY_STATUSES };
