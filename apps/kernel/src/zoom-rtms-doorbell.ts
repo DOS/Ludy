@@ -17,10 +17,19 @@ export interface ZoomRtmsStreamEndedEvent {
   streamId: string;
 }
 
+// What a stream is recorded into: the Ludy meeting and the one-time token of its bot session (#7099).
+export interface ZoomRtmsSink {
+  meetingId: string;
+  sinkToken: string;
+}
+
 export interface ZoomRtmsDoorbellOptions {
   clientId: string;
   clientSecret: string;
-  resolveSinkToken: (stream: ZoomRtmsStreamRef) => Promise<string | null> | string | null;
+  // Finds the bot session the stream belongs to, or null for a stream that is not one of ours. Whoever wires it (#6152) must take the meeting and the token from the sealed bot session that meetings.bot.start
+  // made, never from the webhook body (a Zoom account is not mapped to an org; a wrong mapping would put one org's audio into another org's meeting), must make the doorbell idempotent per (meetingUuid,
+  // streamId) across restarts and kernels (the replay cache of the webhook is per process), and must refuse an empty streamId (this doorbell does).
+  resolveSinkToken: (stream: ZoomRtmsStreamRef) => Promise<ZoomRtmsSink | null> | ZoomRtmsSink | null;
   onGrant: (grant: string) => Promise<void> | void;
   onStreamEnded?: ((ended: ZoomRtmsStreamEndedEvent) => Promise<void> | void) | undefined;
   now?: (() => number) | undefined;
@@ -44,15 +53,16 @@ export function createZoomRtmsDoorbell(options: ZoomRtmsDoorbellOptions): (notic
       }
       const wsUrls = selectRtmsWsUrls(notice.serverUrls);
       checkRtmsServerUrls(wsUrls);
-      const sinkToken = await options.resolveSinkToken({ meetingUuid: notice.uuid, streamId: notice.streamId });
-      if (sinkToken === null) return;
+      const sink = await options.resolveSinkToken({ meetingUuid: notice.uuid, streamId: notice.streamId });
+      if (sink === null) return;
       const grant = mintStreamGrant({
         serverUrls: wsUrls,
         meetingUuid: notice.uuid,
         streamId: notice.streamId,
         clientId: options.clientId,
         clientSecret: options.clientSecret,
-        sinkToken,
+        sinkToken: sink.sinkToken,
+        meetingId: sink.meetingId,
         nowMs: now(),
         maxSeconds,
       });
