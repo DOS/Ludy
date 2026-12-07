@@ -57,6 +57,8 @@ const MACHINERY = new Set([
   'ludy_email.opt_in_token',
   // #543 (Email E6): hashed unsubscribe token revocation markers (token_sha256 only): reached only by definers, RLS enabled, no login role grant. Lands before its table (PENDING_TABLES).
   'ludy_email.unsubscribe_revocation',
+  // #7123 / #7126 (Stage 15 HR, Step 0): sealed Telegram/Slack webhook target envelope for HR chat notifications: reached only by definers, RLS enabled, no login role grant. Lands before its table (PENDING_TABLES).
+  'ludy_hr.chat_channel_target',
   // #5425 (Stage 8D): per-survey HMAC participation marks, anonymous pulse eNPS responses, and per-survey HMAC secrets:
   // reached only by definers with RLS enabled and zero login role grants. Their tables landed in #5425, which removed them from PENDING_TABLES.
   'ludy_hr.pulse_participation',
@@ -157,6 +159,11 @@ const PENDING_TABLES = new Set<string>([
   'ludy_finance.stock_costing_policy',
   'ludy_finance.stock_period_layer',
   // #7040 (Multiple warehouses, Build 14b; Refs #2525): ludy_finance.stock_warehouse graduated to active RLS checks in Step 1.
+  // Stage 15 HR (#7123, #7126, Step 0): chat notification channel config, sealed target envelope, delivery log, and member opt-in / PDPL consent link.
+  'ludy_hr.chat_channel',
+  'ludy_hr.chat_channel_target',
+  'ludy_hr.chat_delivery',
+  'ludy_hr.member_chat_link',
   // Stage 13 HR (#6740, #6741, #6742): all three Stage 13 features (BHXH C12 reconcile #6741, PIT finalization #6742, and 3-step SME performance appraisal #6740) are graduated to active RLS checks.
   // Stage 12 HR (#6670, #6671, #6672, #6673 promoted): #6671 (approval_delegation) landed in 20270504110000 alongside 12A/12C/12D and is covered by active RLS checks.
   // #542 (Email E5, step 1): kernel contact points (kind email, value_norm not unique, source_trust, verified_at) backfilled from party.email.
@@ -229,6 +236,8 @@ const MEMBER_VY_READS = new Map<string, (member: string) => string>([
   ['ludy_hr.candidate', () => 'false'], // HR is for owners and admins in a user context (ADR-0046); an agent context reads none.
   ['ludy_hr.candidate_email_delivery', () => 'false'], // HR (#6672): closed to agent and sealed contexts (closed by member_vy_sealed_closed); owner/admin recruiting email delivery runs only in a user context.
   ['ludy_hr.candidate_stage_transition', () => 'false'], // HR, as above.
+  ['ludy_hr.chat_channel', () => 'false'], // HR Stage 15 (#7123, #7126): closed to agent and sealed contexts (closed by member_vy_sealed_closed); owner/admin channel setup runs only in a user context.
+  ['ludy_hr.chat_delivery', () => 'false'], // HR Stage 15 (#7123, #7126): closed to agent and sealed contexts (closed by member_vy_sealed_closed); owner/admin delivery log reads run only in a user context.
   ['ludy_hr.comp_off_entry', () => 'false'], // HR, as above.
   ['ludy_hr.contract_addendum', () => 'false'], // HR, as above.
   ['ludy_hr.department', () => 'false'], // HR, as above.
@@ -246,6 +255,7 @@ const MEMBER_VY_READS = new Map<string, (member: string) => string>([
   ['ludy_hr.kpi_commission_entry', () => 'false'], // HR, as above.
   ['ludy_hr.leave_carryover_entry', () => 'false'], // HR, as above.
   ['ludy_hr.leave_request', () => 'false'], // HR, as above.
+  ['ludy_hr.member_chat_link', () => 'false'], // HR Stage 15 (#7123, #7126): closed to agent and sealed contexts (closed by member_vy_sealed_closed); member opt-in and PDPL consent runs only in a user context.
   ['ludy_hr.offboarding_task', () => 'false'], // HR, as above.
   ['ludy_hr.okr_key_result', () => 'false'], // HR, as above.
   ['ludy_hr.okr_objective', () => 'false'], // HR, as above.
@@ -447,6 +457,8 @@ const AUTHOR_ONLY = new Map<string, string>([
   ['ludy_hr.candidate', 'false'],
   ['ludy_hr.candidate_email_delivery', 'false'],
   ['ludy_hr.candidate_stage_transition', 'false'],
+  ['ludy_hr.chat_channel', 'false'],
+  ['ludy_hr.chat_delivery', 'false'],
   ['ludy_hr.comp_off_entry', 'false'],
   ['ludy_hr.contract_addendum', 'false'],
   ['ludy_hr.department', 'false'],
@@ -464,6 +476,7 @@ const AUTHOR_ONLY = new Map<string, string>([
   ['ludy_hr.kpi_commission_entry', 'false'],
   ['ludy_hr.leave_carryover_entry', 'false'],
   ['ludy_hr.leave_request', 'false'],
+  ['ludy_hr.member_chat_link', 'false'],
   ['ludy_hr.offboarding_task', 'false'],
   ['ludy_hr.okr_key_result', 'false'],
   ['ludy_hr.okr_objective', 'false'],
@@ -870,6 +883,13 @@ const chatChannelRow = (o: { id: string; owner: string }) => ({
   label: 'RLS matrix channel',
   host: 'hooks.slack.com',
   created_by: o.owner,
+});
+const hrChatChannelRow = (o: { id: string; owner: string }) => ({
+  org_id: o.id,
+  id: randomUUID(),
+  kind: 'telegram',
+  label: `RLS matrix HR chat ${tag()}`,
+  saved_by: o.owner,
 });
 const chatAlertRow = (o: { id: string; owner: string }) => ({
   org_id: o.id,
@@ -3666,6 +3686,42 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
       };
     },
   },
+  // #7123 / #7126 (Stage 15, Step 0): org-level Telegram Bot or Slack webhook channel config (owners and admins in a user context; closed to system, mcp_*, member_vy, and agent contexts). Lands in PENDING_TABLES before its migration.
+  'ludy_hr.chat_channel': {
+    update: { set: 'updated_at = updated_at' },
+    make: (o) => ({ row: hrChatChannelRow(o) }),
+  },
+  // #7123 / #7126 (Stage 15, Step 0): definer-only sealed target credential envelope for an HR chat notification channel (MACHINERY, zero grants to login/tenant roles). Lands in PENDING_TABLES before its migration.
+  'ludy_hr.chat_channel_target': {
+    make: (o) => {
+      const channel = hrChatChannelRow(o);
+      return {
+        setup: [{ table: 'ludy_hr.chat_channel', values: channel }],
+        row: { org_id: o.id, channel_id: channel.id, key_id: 'rls-matrix', envelope: '\\x00' },
+      };
+    },
+  },
+  // #7123 / #7126 (Stage 15, Step 0): queued/sent HR chat notification log with zero-PII link-only summary_meta (owners and admins in a user context; worker updates via definer; closed to mcp_*, member_vy, and agent contexts). Lands in PENDING_TABLES before its migration.
+  'ludy_hr.chat_delivery': {
+    update: { set: 'status = status', blindSet: "status = 'queued'" },
+    make: (o) => {
+      const channel = hrChatChannelRow(o);
+      return {
+        setup: [{ table: 'ludy_hr.chat_channel', values: channel }],
+        row: {
+          org_id: o.id,
+          id: randomUUID(),
+          channel_id: channel.id,
+          recipient_user_id: o.owner,
+          kind: 'test',
+          dedupe_key: `rls-${tag()}`,
+          deep_link_path: '/hr/my',
+          summary_meta: JSON.stringify({}),
+          status: 'queued',
+        },
+      };
+    },
+  },
   // #6009 (Stage 9A): OT-to-comp-off credit/debit ledger entry per employee
   // (owner/admin management and linked self employee read in a user context; system and agent contexts read and write none).
   // Lands in PENDING_TABLES before its Stage 9A migration.
@@ -3947,6 +4003,25 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
       return {
         setup: [{ table: 'ludy_hr.payroll_employee', values: { org_id: o.id, id: employee, display_name: 'RLS matrix' } }],
         row: { org_id: o.id, id: randomUUID(), employee_id: employee, month, start_on: day, end_on: day, kind: 'annual_leave', days: '1' },
+      };
+    },
+  },
+  // #7123 / #7126 (Stage 15, Step 0): employee self-service Telegram opt-in and PDPL consent link (owners, admins, and own linked user_id in a user context; closed to system, mcp_*, member_vy, and agent contexts). Lands in PENDING_TABLES before its migration.
+  'ludy_hr.member_chat_link': {
+    update: { set: 'updated_at = updated_at' },
+    make: (o) => {
+      const channel = hrChatChannelRow(o);
+      return {
+        setup: [{ table: 'ludy_hr.chat_channel', values: channel }],
+        row: {
+          org_id: o.id,
+          id: randomUUID(),
+          user_id: o.owner,
+          channel_id: channel.id,
+          kind: 'telegram',
+          external_chat_id: `rls-${tag()}`,
+          consent_given_at: new Date().toISOString(),
+        },
       };
     },
   },

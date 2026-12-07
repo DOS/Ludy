@@ -45,8 +45,14 @@ const SEALED_STORES = [
   'ludy_social.chat_alert_target.envelope',
 ];
 // Stores that are allowed until a date, each with the issue and the reason. The test accepts the store being absent (the table lands in a later change) or
-// present, and fails on the day after `expires` (yyyy-mm-dd), so the allowance is replaced by pinned tests or removed before then. None is open.
-const SEALED_ALLOWANCES: Readonly<Record<string, { issue: string; expires: string; reason: string }>> = {};
+// present, and fails on the day after `expires` (yyyy-mm-dd), so the allowance is replaced by pinned tests or removed before then.
+const SEALED_ALLOWANCES: Readonly<Record<string, { issue: string; expires: string; reason: string }>> = {
+  'ludy_hr.chat_channel_target.envelope': {
+    issue: '#7123',
+    expires: '2027-01-31',
+    reason: 'Step 0 pre-registration for HR Stage 15 sealed Telegram/Slack chat notification target (#7123, #7126); S15-1 lands the table and graduates it to SEALED_STORES.',
+  },
+};
 
 suite('channel credentials on PostgreSQL (ADR-0025)', () => {
   const dbName = `ludy_test_channels_${Date.now()}_${Math.floor(Math.random() * 1e6)}`;
