@@ -2612,9 +2612,9 @@ export async function startWorker(deps: WorkerDeps): Promise<() => Promise<void>
       // The overdue action items of published minutes (#7090, step 2b-sweep) ride the same 15-minute job: no queue or schedule of their own. Only where Meetings is installed too.
       if (deps.runtime.installed('meetings')) {
         const meetingsDone = await sweepMeetingActionItemOverdue({ runtime: deps.runtime, workerDb: deps.workerDb });
-        if (meetingsDone.applied + meetingsDone.deferredLocked > 0) {
+        if (meetingsDone.applied + meetingsDone.deferredLocked + meetingsDone.failures > 0) {
           console.log(
-            `[meetings-action-item-overdue] orgs=${meetingsDone.orgs} checked=${meetingsDone.checked} applied=${meetingsDone.applied} deferredLocked=${meetingsDone.deferredLocked}`,
+            `[meetings-action-item-overdue] orgs=${meetingsDone.orgs} checked=${meetingsDone.checked} applied=${meetingsDone.applied} deferredLocked=${meetingsDone.deferredLocked} failures=${meetingsDone.failures}`,
           );
         }
       }

@@ -3,7 +3,7 @@
 --   ludy_meetings.automation_overdue_action_items(org, today, limit)  the open action items of published minutes of one org whose due date is before `today` (a date the worker computes in Asia/Ho_Chi_Minh), newest due
 --                                                                     date first, at most 200 and at most 14 days late (an older one has had its chance to fire; the run row of a rule makes a second pass a no-op).
 --                                                                     Ids and the due date only, never a title or any text. Worker login only (42501 for any other session), search_path pinned, no grant to the app or tenant logins.
---   ludy_meetings.automation_overdue_orgs(today, after, limit)        the active orgs that have at least one such item, after a cursor, so the sweep pages through orgs without a list of its own.
+--   ludy_meetings.automation_overdue_orgs(today, after, limit)        the active orgs that have at least one such item (the same predicate, written out so it can be planned), after a cursor, so the sweep pages through orgs without a list of its own.
 -- "Open" and "due" are the words of the morning briefing (morning_briefing_task_flags): an item with no task is open; one with a task is open while the task is not done or cancelled; the due date is the task's
 -- (a day in Asia/Ho_Chi_Minh) when there is a task and the item's parsed date otherwise. An item of an erased meeting (text retention passed) is never listed.
 -- Which rules such an item starts, and whether the rule's owner may read the meeting, is not asked here: ludy_projects.automation_meeting_rules answers that, per meeting, as the owner.
@@ -87,7 +87,27 @@ BEGIN
       FROM ludy_kernel.tenant tn
      WHERE tn.status = 'active'
        AND (p_after IS NULL OR tn.org_id > p_after)
-       AND EXISTS (SELECT 1 FROM ludy_meetings.automation_overdue_action_items(tn.org_id, p_today, 1))
+       -- The same predicate as automation_overdue_action_items, written out here so the planner can join it (a plpgsql call per tenant cannot be inlined): keep the two together.
+       AND EXISTS (
+         SELECT 1
+           FROM ludy_meetings.action_item i
+           JOIN ludy_meetings.meeting mt
+             ON mt.org_id = i.org_id
+            AND mt.id = i.meeting_id
+            AND (mt.text_retention_date IS NULL OR mt.text_retention_date > (pg_catalog.now() AT TIME ZONE 'Asia/Ho_Chi_Minh')::date)
+           LEFT JOIN ludy_kernel.task t
+             ON t.org_id = i.org_id
+            AND t.id = i.task_id
+          WHERE i.org_id = tn.org_id
+            AND i.stage = 'published'
+            AND EXISTS (
+              SELECT 1 FROM ludy_meetings.meeting_result r
+               WHERE r.org_id = mt.org_id AND r.meeting_id = mt.id AND r.stage = 'published'
+            )
+            AND (t.id IS NULL OR t.status IN ('todo', 'in_progress', 'waiting', 'in_review'))
+            AND COALESCE((t.due AT TIME ZONE 'Asia/Ho_Chi_Minh')::date, i.when_parsed) < p_today
+            AND COALESCE((t.due AT TIME ZONE 'Asia/Ho_Chi_Minh')::date, i.when_parsed) >= p_today - 14
+       )
      ORDER BY tn.org_id
      LIMIT GREATEST(1, LEAST(COALESCE(p_limit, 50), 200));
 END $$;

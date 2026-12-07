@@ -224,8 +224,9 @@ export const MEETING_OVERDUE_SWEEP_MAX_ORGS = 200;
 export const MEETING_OVERDUE_SWEEP_ITEMS_PER_ORG = 200;
 
 // Today's date in Asia/Ho_Chi_Minh as YYYY-MM-DD: the day an action item is late is a Vietnamese calendar day, as it is for a task and the morning briefing.
+// Asia/Ho_Chi_Minh is UTC+7 all year with no daylight saving, so adding seven hours is exact.
 export function vietnamToday(now: Date): string {
-  return new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Ho_Chi_Minh', year: 'numeric', month: '2-digit', day: '2-digit' }).format(now);
+  return new Date(now.getTime() + 7 * 60 * 60 * 1000).toISOString().slice(0, 10);
 }
 
 // The overdue sweep of meeting action items (#7090, step 2b-sweep). A worker-only definer lists, org by org, the open action items of published minutes whose due date is before today (ids and the date, no text); each
@@ -234,13 +235,14 @@ export function vietnamToday(now: Date): string {
 // or carried: the job and the run hold ids and the date.
 export async function sweepMeetingActionItemOverdue(
   deps: { runtime: Runtime; workerDb: Db; now?: () => Date },
-): Promise<{ orgs: number; checked: number; applied: number; deferredLocked: number }> {
+): Promise<{ orgs: number; checked: number; applied: number; deferredLocked: number; failures: number }> {
   const now = deps.now ? deps.now() : new Date();
   const today = vietnamToday(now);
   let orgs = 0;
   let checked = 0;
   let applied = 0;
   let deferredLocked = 0;
+  let failures = 0;
   let after: string | null = null;
   while (orgs < MEETING_OVERDUE_SWEEP_MAX_ORGS) {
     const { rows: orgRows } = await sql<{ org_id: string }>`
@@ -251,29 +253,35 @@ export async function sweepMeetingActionItemOverdue(
       after = orgId;
       if (orgs >= MEETING_OVERDUE_SWEEP_MAX_ORGS) break;
       orgs += 1;
-      if (!(await deps.runtime.appOn(orgId, 'meetings', { fresh: true }))) continue;
-      const { rows: items } = await sql<{ meeting_id: string; action_item_id: string; due_on: string }>`
-        SELECT meeting_id, action_item_id, due_on::text AS due_on
-          FROM ludy_meetings.automation_overdue_action_items(${orgId}::uuid, ${today}::date, ${MEETING_OVERDUE_SWEEP_ITEMS_PER_ORG}::int)`.execute(deps.workerDb);
-      checked += items.length;
-      for (const item of items) {
-        // The job handler asks whether Projects is on for the org and which rules the item may start.
-        const res = await runProjectsAutomationDispatchJob(deps, {
-          orgId,
-          eventId: derivedUuid(`meeting:action_item_overdue:${orgId}:${item.action_item_id}:${item.due_on}`),
-          triggerEvent: MEETING_OVERDUE_TRIGGER,
-          meetingId: item.meeting_id,
-          actionItemId: item.action_item_id,
-          dueOn: item.due_on,
-          triggeredAt: now.toISOString(),
-        });
-        applied += res.applied;
-        deferredLocked += res.deferredLocked;
+      try {
+        if (!(await deps.runtime.appOn(orgId, 'meetings', { fresh: true }))) continue;
+        const { rows: items } = await sql<{ meeting_id: string; action_item_id: string; due_on: string }>`
+          SELECT meeting_id, action_item_id, due_on::text AS due_on
+            FROM ludy_meetings.automation_overdue_action_items(${orgId}::uuid, ${today}::date, ${MEETING_OVERDUE_SWEEP_ITEMS_PER_ORG}::int)`.execute(deps.workerDb);
+        checked += items.length;
+        for (const item of items) {
+          // The job handler asks whether Projects is on for the org and which rules the item may start.
+          const res = await runProjectsAutomationDispatchJob(deps, {
+            orgId,
+            eventId: derivedUuid(`meeting:action_item_overdue:${orgId}:${item.action_item_id}:${item.due_on}`),
+            triggerEvent: MEETING_OVERDUE_TRIGGER,
+            meetingId: item.meeting_id,
+            actionItemId: item.action_item_id,
+            dueOn: item.due_on,
+            triggeredAt: now.toISOString(),
+          });
+          applied += res.applied;
+          deferredLocked += res.deferredLocked;
+        }
+      } catch (error) {
+        // One org's failure (a refused command, a transient database error) does not stop the others; the next pass tries it again.
+        failures += 1;
+        console.error(`[meetings-action-item-overdue] org ${orgId} failed: ${error instanceof Error ? error.message : 'unknown error'}`);
       }
     }
     if (orgRows.length < MEETING_OVERDUE_SWEEP_ORG_PAGE) break;
   }
-  return { orgs, checked, applied, deferredLocked };
+  return { orgs, checked, applied, deferredLocked, failures };
 }
 
 export async function sweepProjectsAutomationOverdue(
