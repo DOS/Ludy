@@ -4,7 +4,7 @@
 - Date: 2026-11-03
 - Deciders: owner (JOY), who widened the scope on 2026-11-03 in the Accounting PO chat (household businesses sell mostly on Shopee, TikTok Shop and Lazada and need stock; integrations live in the "Tích hợp" section with the seller's own sealed credentials); the engineering choices below by the Claude Code session that wrote the plan
 - Builds on: ADR-0044 (the "Tích hợp" section and its connection kinds), ADR-0025 (channel layer, credential broker), ADR-0021 (finance kernel support), ADR-0039 and the staged statement import (#2142), the bank matching of #2385, the learned account rules of #1399, `crove_finance.legal_entity_books` (the books regime of an entity), ADR-0018 (untrusted content)
-- Issue: [#2499](https://github.com/DOS/Ludy/issues/2499); the plan is [stock-and-marketplaces.md](../plan/stock-and-marketplaces.md)
+- Issue: [#2499](https://github.com/DOS/Ludy/issues/2499); the plan is [stock-and-marketplaces.md](../plan/stock-and-marketplaces.md); the follow-up design plan for several warehouses, transfers, lots, expiry, moving average and FIFO ([#2525](https://github.com/DOS/Ludy/issues/2525)) is [stock-warehouses-and-costing.md](../plan/stock-warehouses-and-costing.md)
 
 ## Context and problem statement
 
