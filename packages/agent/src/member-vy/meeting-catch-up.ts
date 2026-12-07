@@ -18,7 +18,7 @@ import { foldTitleText } from './meeting-chapters.ts';
 import { claimsGrounded, hasShownContact } from './meeting-grounding.ts';
 import { numbersIn } from './meeting-summary.ts';
 import { datesOrWeekdaysDiffer } from './meeting-translation-dates.ts';
-import { negationFlipped } from './translation-negation.ts';
+import { negationFlippedAgainst } from './translation-negation.ts';
 import type { BoundPorts } from './ports.ts';
 import { runFeature } from './run-feature.ts';
 
@@ -220,7 +220,7 @@ export function checkCatchUp(
       !numbersGrounded(text, citedText) ||
       !claimsGrounded(text, citedText) ||
       // A dropped or added negation and a numeric date written day and month swapped (#7181): the digit rule above compares figures as a set, so "5/3" passes against "3/5".
-      negationFlipped(citedText, text) ||
+      negationFlippedAgainst(citedText, text) ||
       datesOrWeekdaysDiffer(citedText, text)
     ) {
       dropped += 1;

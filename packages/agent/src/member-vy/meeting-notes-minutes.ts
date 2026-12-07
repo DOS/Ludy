@@ -21,7 +21,7 @@ import { foldTitleText } from './meeting-chapters.ts';
 import { claimsGrounded, hasShownContact as hasNotesContact, quotesGrounded } from './meeting-grounding.ts';
 import { numbersIn } from './meeting-summary.ts';
 import { datesOrWeekdaysDiffer } from './meeting-translation-dates.ts';
-import { negationFlipped } from './translation-negation.ts';
+import { negationFlippedAgainst } from './translation-negation.ts';
 import type { BoundPorts } from './ports.ts';
 import { runFeature } from './run-feature.ts';
 
@@ -194,7 +194,7 @@ function isGroundedText(cleanText: string, citedText: string, citedHasMoneyScale
   if (!citedHasMoneyScale && hasUngroundedMoneyOrScaleWords(cleanText)) return false;
   if (!claimsGrounded(cleanText, citedText)) return false;
   if (datesOrWeekdaysDiffer(citedText, cleanText)) return false;
-  if (polarity && negationFlipped(citedText, cleanText)) return false;
+  if (polarity && negationFlippedAgainst(citedText, cleanText)) return false;
   return numbersGrounded(cleanText, citedText);
 }
 

@@ -307,6 +307,17 @@ describe('checkNotesMinutes: a dropped negation and a swapped numeric date (#718
     expect(out.dropped).toBe(2);
   });
 
+  it('keeps a decision or title that rests on one clause of its cited note and not on the negated one', () => {
+    const notes = ['Lan gửi báo giá cho khách, chưa cần hợp đồng', 'Giá chưa chốt. Giao hàng thứ Sáu.'];
+    const out = checkNotesMinutes(
+      JSON.stringify({ summary: '', decisions: [{ text: 'Giao hàng thứ Sáu', noteLine: 2 }], items: [{ title: 'Gửi báo giá cho khách', who: 'Lan', when: '', noteLine: 1 }] }),
+      notes,
+    );
+    expect(out.decisions).toEqual([{ text: 'Giao hàng thứ Sáu', noteLine: 2 }]);
+    expect(out.items).toEqual([{ title: 'Gửi báo giá cho khách', who: 'Lan', when: '', noteLine: 1 }]);
+    expect(out.dropped).toBe(0);
+  });
+
   it('blanks a "when" that writes the cited numeric date with day and month swapped, and keeps the same date', () => {
     const swapped = run({ items: [{ title: 'Gửi báo giá', who: '', when: '5/3', noteLine: 2 }] });
     expect(swapped.items).toEqual([{ title: 'Gửi báo giá', who: '', when: '', noteLine: 2 }]);
