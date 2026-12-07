@@ -385,7 +385,27 @@ export function createDefaultActionDraftRowFor(
   defaults: ActionDraftDefaults = {},
 ): ActionDraftRow {
   const base = createDefaultActionDraftRow(id, defaults);
-  return isProjectAutomationMeetingTrigger(trigger) ? { ...base, type: 'create_task', priority: 'none' } : base;
+  // No assignee: a task made by a rule is assigned only when a person picks someone, and the person must hold a position (the engine refuses one without).
+  return isProjectAutomationMeetingTrigger(trigger) ? { ...base, type: 'create_task', priority: 'none', userId: '' } : base;
+}
+
+// What changes on a row when its action type changes. A create_task row starts with no priority and no assignee, so a member that another type defaulted to is never kept silently; a type that
+// needs a member takes the default one when the row has none.
+export function actionRowPatchForType(row: ActionDraftRow, nextType: BuilderActionType, defaults: ActionDraftDefaults = {}): Partial<ActionDraftRow> {
+  if (nextType === 'create_task') return { type: nextType, priority: 'none', userId: '' };
+  return { type: nextType, userId: row.userId || (defaults.userId ?? '') };
+}
+
+export interface TaskAssigneeOption {
+  userId: string;
+  label: string;
+  // A member who holds no position cannot be assigned by a rule (the engine refuses it): shown, but not selectable.
+  disabled: boolean;
+}
+
+// The members a create_task row may offer as its assignee. `hasPosition` unknown (undefined) counts as selectable; only a known false disables.
+export function taskAssigneeOptions(members: ReadonlyArray<{ userId: string; displayName?: string | null; email?: string | null; hasPosition?: boolean }>): TaskAssigneeOption[] {
+  return members.map((m) => ({ userId: m.userId, label: m.displayName ?? m.email ?? m.userId, disabled: m.hasPosition === false }));
 }
 
 // Switching a rule's trigger keeps the rows the new trigger can run: a meeting trigger keeps only its own action types, any other trigger drops create_task (offered only for meetings). Never returns an empty list.

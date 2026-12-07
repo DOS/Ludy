@@ -21159,6 +21159,7 @@ export const vi = {
         actionTaskTitlePlaceholder: 'Ví dụ: Theo dõi các việc sau biên bản',
         actionTaskColumnDefault: 'Cột đầu tiên',
         actionTaskAssigneeNone: 'Không giao cho ai',
+        actionTaskAssigneeNoPosition: 'chưa có vị trí',
         actionsHeading: 'Chuỗi hành động',
         addActionBtn: 'Thêm hành động',
         removeActionAria: 'Xóa hành động {index}',

@@ -48,12 +48,14 @@ import { errorMessage, orpc, queryClient } from '../lib/api.ts';
 import {
   MEETING_ACTION_TYPE_OPTIONS,
   PROJECT_AUTOMATION_STARTER_TEMPLATES,
+  actionRowPatchForType,
   actionRowsForTrigger,
   actionTier,
   actionToDraftRow,
   buildStarterRuleInput,
   conditionOpsForField,
   conditionToDraftRow,
+  taskAssigneeOptions,
   createDefaultActionDraftRow,
   createDefaultActionDraftRowFor,
   createEmptyConditionDraftRow,
@@ -76,6 +78,8 @@ export interface ProjectAutomationMemberOption {
   userId: string;
   displayName?: string | null;
   email?: string | null;
+  // Whether the member holds a position (a seat): a rule cannot assign a task to one who does not. Unknown when absent.
+  hasPosition?: boolean;
 }
 
 export interface ProjectAutomationCycleOption {
@@ -1305,8 +1309,7 @@ export function ProjectAutomationStudio({
                             id={`${formId}-action-${idx}`}
                             value={row.type}
                             onChange={(e) => {
-                              const nextType = e.target.value as BuilderActionType;
-                              updateActionRow(row.id, nextType === 'create_task' ? { type: nextType, priority: 'none' } : { type: nextType });
+                              updateActionRow(row.id, actionRowPatchForType(row, e.target.value as BuilderActionType, actionDefaults));
                             }}
                             data-testid={idx === 0 ? 'automations-rule-action-select' : `automations-rule-action-select-${idx}`}
                           >
@@ -1385,9 +1388,9 @@ export function ProjectAutomationStudio({
                                   onChange={(e) => updateActionRow(row.id, { userId: e.target.value })}
                                 >
                                   <NativeSelectOption value="">{t('automations.form.actionTaskAssigneeNone')}</NativeSelectOption>
-                                  {members.map((m) => (
-                                    <NativeSelectOption key={m.userId} value={m.userId}>
-                                      {m.displayName ?? m.email ?? m.userId}
+                                  {taskAssigneeOptions(members).map((m) => (
+                                    <NativeSelectOption key={m.userId} value={m.userId} disabled={m.disabled}>
+                                      {m.disabled ? `${m.label} (${t('automations.form.actionTaskAssigneeNoPosition')})` : m.label}
                                     </NativeSelectOption>
                                   ))}
                                 </NativeSelect>

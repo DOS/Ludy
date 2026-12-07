@@ -2796,7 +2796,7 @@ export function ProjectDetailView({
         canWrite={project.canWrite && project.status !== 'archived'}
         columns={board.columns ?? []}
         labels={board.labels ?? []}
-        members={members}
+        members={members.map((m) => ({ ...m, hasPosition: seats.some((seat) => seat.holder?.type === 'user' && seat.holder.userId === m.userId) }))}
         cycles={cyclesQuery.data?.cycles ?? []}
         customFields={board.customFields ?? []}
         milestones={board.milestones ?? []}

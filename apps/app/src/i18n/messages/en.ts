@@ -21156,6 +21156,7 @@ export const en = {
         actionTaskTitlePlaceholder: 'For example: Follow up on the minutes',
         actionTaskColumnDefault: 'First column',
         actionTaskAssigneeNone: 'Nobody',
+        actionTaskAssigneeNoPosition: 'no position yet',
         actionsHeading: 'Chained actions',
         addActionBtn: 'Add action',
         removeActionAria: 'Remove action {index}',
