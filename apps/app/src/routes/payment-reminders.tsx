@@ -22,6 +22,7 @@ import { DateInput } from '../components/date-input.tsx';
 import { useChosenEntity } from '../components/entity-switcher.tsx';
 import { DataTable, Empty, ErrorText, fieldControl, fieldErrorId, fieldHintId, LoadError, PageHeader, TableSkeleton } from '../components/ui.tsx';
 import { useFormat } from '../i18n/provider.tsx';
+import { oneLine } from '../lib/payment-reminders.ts';
 import { safeQrSvgPath } from '../lib/qr-svg.ts';
 import { client, errorMessage, orpc, queryClient } from '../lib/api.ts';
 
@@ -203,7 +204,11 @@ export function DraftCard({
             <DataTable head={[t('invoice'), t('invoiceDate'), t('dueDate'), t('overdue'), t('amountDue')]} numeric={[4]} foot={<FactsTotal draft={draft} />}>
               {draft.invoices.map((i) => (
                 <TableRow key={i.id}>
-                  <TableCell>{i.opening ? t('openingInvoiceName', { number: i.number }) : t('invoiceName', { number: i.number, series: i.series || '-' })}</TableCell>
+                  <TableCell>
+                    {i.opening
+                      ? t('openingInvoiceName', { number: oneLine(i.number, 50) })
+                      : t('invoiceName', { number: oneLine(i.number, 50), series: oneLine(i.series, 50) || '-' })}
+                  </TableCell>
                   <TableCell className="tabular-nums">{f.date(i.date)}</TableCell>
                   <TableCell className="tabular-nums">{f.date(i.dueDate)}</TableCell>
                   <TableCell className="tabular-nums">{t('days', { count: i.daysOverdue })}</TableCell>
