@@ -256,7 +256,8 @@ describe('the sink and the grant', () => {
     // 1000 pieces of 15 seconds; the run ends on the last one, whatever Zoom still sends.
     for (let i = 0; i < 1_000 * 15; i += 1) {
       server.last('media').deliver(audioMessage(second(i)));
-      if (i % 500 === 499) await settle();
+      // Let the pump send each piece as it is cut, so the buffer limit (two minutes of audio) is never reached.
+      if (i % 15 === 14) await settle();
     }
     await settle();
     const result = await promise;
