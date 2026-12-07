@@ -136,6 +136,13 @@ const REACHABLE = [
   // is refused by both, the CRM read for a plain member too. Pinned in test/invariant/mcp-wake-engage-reach.db.test.ts and mcp-wake-engage.test.ts.
   'kernel.wake.conversations:ludy.read',
   'crm.wake.facts:ludy.read',
+  // Wake wave 2 for Dy and Uy (#6818, ADR-0051 decision 13), graduated from step 0 (#6859): three more ids-only wake reads, run by the wake sweep as a company grant in its sealed context. `crm.wake.signals`: the ids of sent
+  // quotes a customer opened and of the deals whose follow-up the CRM raised because they went quiet or passed their close. `social.wake.facts`: the ids of posts that failed to publish and of queues that are low (only queues
+  // with `low_days` set). `kernel.wake.channels`: the ids of Social sign-ins that expired or broke. Each with an instant or a day, never a name, a title, a message, a quote's number, a link or a token; a company grant
+  // reads its own org's rows only, and a member-bound grant and a person's own session are refused. Pinned in test/invariant/mcp-wake-engage-wave2.db.test.ts.
+  'crm.wake.signals:ludy.read',
+  'social.wake.facts:ludy.read',
+  'kernel.wake.channels:ludy.read',
   // The four eSign read-only projections for a company grant (#4438 / #4441, Slice 5c): non-confidential envelopes, single envelope progress with confirmed obligations,
   // upcoming renewals, and reusable templates. Never returns hr_contract or meeting_minutes envelopes, signing tokens, OTPs, counterparty names, or signer emails/phones;
   // pinned in test/invariant/mcp-sign-company.db.test.ts.
@@ -212,13 +219,6 @@ const ADS_READS: readonly string[] = [];
 
 // Graduated into REACHABLE in #6817 step 1 (`kernel.mcp.my_proposals`, step 0 was #6848); the list stays, empty, as the other graduated lists do.
 const PROPOSAL_READS: readonly string[] = [];
-
-// Wake wave 2 for Dy and Uy (#6818, ADR-0051 decision 13, owner decision 2026-12-06), step 0 of the two-step landing: three more ids-only wake reads, run by the wake sweep as a company grant in its sealed context like
-// `kernel.wake.conversations` and `crm.wake.facts` above (whose shapes do not change). This list lets the names in before the queries exist, so the base copy of this test does not reject them in the next PR (it lets a
-// name in and does not require it); every check of the test on a query that carries `mcp` applies to them. `crm.wake.signals`: the ids of sent quotes a customer opened, and of open deals with no next step or movement,
-// each with a day. `social.wake.facts`: the ids of posts that failed to publish and of queues that are low (only queues with `low_days` set), each with a day. `kernel.wake.channels`: the ids of Social sign-ins that expired
-// or broke, with a day. Never a name, a title, a message, a quote's number, a link or a token. Their reach and projection pins land under test/invariant/ with Step 1, which graduates the names into REACHABLE.
-const WAKE_READS: readonly string[] = ['crm.wake.signals:ludy.read', 'social.wake.facts:ludy.read', 'kernel.wake.channels:ludy.read'];
 
 // #6823 (GHN shipment from a sales order, step 0): read-only projection of an order's shipments (carrier, status, quoted/actual fee as decimal strings, tracking code, timestamps; never tokens or recipient PII) so Dy can draft the "shipped, tracking code" message after approval. Optional here before Step 1 registers it; graduates into REACHABLE in a follow-up.
 const CRM_READS: readonly string[] = ['crm.mcp.order_shipments:ludy.read'];
@@ -334,7 +334,7 @@ describe('which definitions an MCP grant can reach (#2975)', () => {
   it('pins the queries that carry `mcp`, and none is sensitive, streamed, role-less or open to member mode or an extension token', () => {
     const carrying = queries.filter((q) => (q as { mcp?: unknown }).mcp !== undefined);
     const names = carrying.map((q) => `${q.name}:${(q as { mcp: { scope: string } }).mcp.scope}`).sort();
-    expect(names.filter((n) => !SIGNALS.includes(n) && !FINANCE_READS.includes(n) && !SIGN_READS.includes(n) && !SOCIAL_READS.includes(n) && !EMAIL_READS.includes(n) && !ADS_READS.includes(n) && !CRM_READS.includes(n) && !WAKE_READS.includes(n) && !PROPOSAL_READS.includes(n))).toStrictEqual([...REACHABLE].sort());
+    expect(names.filter((n) => !SIGNALS.includes(n) && !FINANCE_READS.includes(n) && !SIGN_READS.includes(n) && !SOCIAL_READS.includes(n) && !EMAIL_READS.includes(n) && !ADS_READS.includes(n) && !CRM_READS.includes(n) && !PROPOSAL_READS.includes(n))).toStrictEqual([...REACHABLE].sort());
     for (const q of carrying) {
       expect(Array.isArray(q.access), q.name).toBe(true);
       expect(q.sensitive === true, q.name).toBe(false);
