@@ -44,6 +44,7 @@ export const MICROSOFT_CALENDAR_READ_SCOPE = 'Calendars.ReadBasic';
 export const MICROSOFT_CALENDAR_WRITE_SCOPE = 'Calendars.ReadWrite';
 // The extended property that carries the kernel's event id on an event Ludy wrote (a private GUID of this app, a name that is ours alone): the way to find the event again.
 const EVENT_PROPERTY = 'String {5d1b9d0c-2f6e-4a52-9b53-6c1f4a7e3b10} Name ludyBookingEvent';
+const EVENT_EXPAND = `singleValueExtendedProperties($filter=id eq '${EVENT_PROPERTY}')`;
 // The kernel's ids are base32hex; this is the shape the filter below accepts, so nothing else reaches a query.
 const EVENT_ID = /^[A-Za-z0-9_-]{5,128}$/;
 const AUTH_SCOPES = ['openid', 'profile', 'email', 'offline_access'] as const;
@@ -220,6 +221,19 @@ export function agendaEventOfGraph(event: Record<string, unknown>): CalendarAgen
   const meeting = event.onlineMeeting as { joinUrl?: unknown } | null | undefined;
   const rawAttendees = Array.isArray(event.attendees) ? (event.attendees as Array<{ type?: unknown; emailAddress?: { address?: unknown } }>) : [];
   const attendees = rawAttendees.length;
+  const rawProps = Array.isArray(event.singleValueExtendedProperties)
+    ? (event.singleValueExtendedProperties as Array<{ id?: unknown; value?: unknown }>)
+    : [];
+  const matchedProp = rawProps.find(
+    (p) =>
+      p !== null &&
+      typeof p === 'object' &&
+      typeof p.id === 'string' &&
+      p.id.toLowerCase() === EVENT_PROPERTY.toLowerCase() &&
+      typeof p.value === 'string' &&
+      EVENT_ID.test(p.value),
+  );
+  const externalId = typeof matchedProp?.value === 'string' ? matchedProp.value : undefined;
   return {
     id: event.id,
     title: titleOf(event.subject),
@@ -235,6 +249,7 @@ export function agendaEventOfGraph(event: Record<string, unknown>): CalendarAgen
       return { email: entry.emailAddress?.address, resource: entry.type === 'resource' };
     }),
     series: seriesOf(event.seriesMasterId),
+    ...(externalId !== undefined ? { externalId } : {}),
   };
 }
 
@@ -342,7 +357,7 @@ export class MicrosoftCalendarAdapter implements CalendarAdapter {
   }
 
   // The pages of one calendarView read, following Graph's own next link (checked to be a Graph address) up to `pages`. True when the pages ran out while Graph still had more to give.
-  private async view(token: string, from: Date, to: Date, fields: string, pages: number, timeoutMs: number | undefined, each: (item: Record<string, unknown>) => boolean): Promise<boolean> {
+  private async view(token: string, from: Date, to: Date, fields: string, pages: number, timeoutMs: number | undefined, each: (item: Record<string, unknown>) => boolean, expand?: string): Promise<boolean> {
     let next: string | null = null;
     for (let page = 0; page < pages; page += 1) {
       let url: string;
@@ -353,6 +368,7 @@ export class MicrosoftCalendarAdapter implements CalendarAdapter {
         first.searchParams.set('startDateTime', from.toISOString());
         first.searchParams.set('endDateTime', to.toISOString());
         first.searchParams.set('$select', fields);
+        if (expand) first.searchParams.set('$expand', expand);
         first.searchParams.set('$top', String(PAGE));
         first.searchParams.set('$orderby', 'start/dateTime');
         url = first.toString();
@@ -376,22 +392,37 @@ export class MicrosoftCalendarAdapter implements CalendarAdapter {
     if (!s) return { refused: 'NO_ACCESS_TOKEN' };
     const events: CalendarAgendaEvent[] = [];
     const seen = new Set<string>();
+    let hitCap = false;
+    let more = false;
     try {
-      await this.view(s.accessToken, from, to, EVENT_FIELDS, EVENTS_PAGES, timeoutMs, (item) => {
-        const event = agendaEventOfGraph(item);
-        if (event && !seen.has(event.id)) {
-          seen.add(event.id);
-          events.push(event);
-        }
-        return events.length < EVENTS_MAX;
-      });
+      more = await this.view(
+        s.accessToken,
+        from,
+        to,
+        EVENT_FIELDS,
+        EVENTS_PAGES,
+        timeoutMs,
+        (item) => {
+          const event = agendaEventOfGraph(item);
+          if (event && !seen.has(event.id)) {
+            if (events.length >= EVENTS_MAX) {
+              hitCap = true;
+              return false;
+            }
+            seen.add(event.id);
+            events.push(event);
+          }
+          return true;
+        },
+        EVENT_EXPAND,
+      );
     } catch (error) {
       if (!(error instanceof MicrosoftCalendarError)) return { failed: 'NETWORK' };
       if (error.status === 401) return { refused: 'invalid_token' };
       if (error.status === 403 && (error.reason === 'ErrorAccessDenied' || error.reason === 'Forbidden' || error.reason === 'AccessDenied')) return { scope: true };
       return { failed: error.reason ?? String(error.status) };
     }
-    return { events: events.slice(0, EVENTS_MAX) };
+    return more || hitCap ? { events, truncated: true } : { events };
   }
 
   // Busy times: the member's events that are not free (busy, tentative, out of office), with their start and end and nothing else.

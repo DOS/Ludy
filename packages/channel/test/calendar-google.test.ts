@@ -439,6 +439,7 @@ describe('GoogleCalendarAdapter, the member\'s own meetings (B1, #3165)', () => 
     expect(calls).toHaveLength(2);
     expect('events' in answer && answer.events.length).toBe(300);
     expect('events' in answer && new Set(answer.events.map((e) => e.id)).size).toBe(300);
+    expect('events' in answer && answer.truncated).toBe(true);
   });
 
   it('says a refused token, a missing permission and any other failure in fixed words', async () => {

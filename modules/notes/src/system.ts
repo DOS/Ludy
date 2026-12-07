@@ -167,5 +167,103 @@ export const attachmentExtractRecord = defineCommand({
   },
 });
 
-export const systemCommands = [trashEmpty, memberItemsPurge, todoRemind, attachmentExtractRecord];
+interface TodoCalendarInboundReconcileResult {
+  reconciled: boolean;
+  todoId: string | null;
+  revision: number | null;
+  dueOn: string | null;
+  startsAt: string | null;
+  endsAt: string | null;
+  durationMinutes: number | null;
+  writeBackTitle: string | null;
+}
+
+// Reconciles an externally rescheduled or deleted Ludy-owned kind='todo' calendar event back to ludy_notes.todo and
+// ludy_kernel.calendar_event (keeping title = NULL per ADR-0037) through the narrow ludy_worker-only definer (#7086).
+const todoCalendarInboundReconcile = defineCommand({
+  name: 'notes.todo.calendar_inbound_reconcile',
+  input: z
+    .strictObject({
+      connectionId: zId,
+      eventId: zId,
+      action: z.enum(['reschedule', 'untimeblock']),
+      startsAt: z.iso.datetime({ offset: true }).optional(),
+      durationMinutes: z.number().int().min(1).max(1440).optional(),
+    })
+    .refine((v) => v.action === 'untimeblock' || (v.startsAt !== undefined && v.durationMinutes !== undefined), {
+      message: 'startsAt and durationMinutes are required for reschedule',
+    }),
+  risk: 'R1',
+  sideEffect: 'internal',
+  access: 'system',
+  target: (input) => ({ type: 'kernel.calendar_event', id: input.eventId }),
+  handler: async (ctx, input): Promise<TodoCalendarInboundReconcileResult> => {
+    assertSystem(ctx);
+    const { rows } = await sql<{
+      reconciled: boolean;
+      todo_id: string;
+      revision: number;
+      due_on: string | null;
+      starts_at: Date | string | null;
+      ends_at: Date | string | null;
+      duration_minutes: number | null;
+      write_back_title: string | null;
+    }>`
+      SELECT reconciled, todo_id, revision, due_on, starts_at, ends_at, duration_minutes, write_back_title
+        FROM ludy_notes.todo_calendar_inbound_reconcile(
+          ${ctx.orgId}::uuid,
+          ${input.connectionId}::uuid,
+          ${input.eventId}::uuid,
+          ${input.action}::text,
+          ${input.startsAt ?? null}::timestamptz,
+          ${input.durationMinutes ?? null}::integer,
+          ${ctx.now}::timestamptz
+        )
+    `.execute(ctx.trx);
+    const row = rows[0];
+    if (!row) {
+      ctx.audit({
+        connectionId: input.connectionId,
+        eventId: input.eventId,
+        action: input.action,
+        reconciled: false,
+      });
+      return {
+        reconciled: false,
+        todoId: null,
+        revision: null,
+        dueOn: null,
+        startsAt: null,
+        endsAt: null,
+        durationMinutes: null,
+        writeBackTitle: null,
+      };
+    }
+    const startsAt = row.starts_at === null ? null : new Date(row.starts_at).toISOString();
+    const endsAt = row.ends_at === null ? null : new Date(row.ends_at).toISOString();
+    // Never log or audit write_back_title (ADR-0037).
+    ctx.audit({
+      connectionId: input.connectionId,
+      eventId: input.eventId,
+      todoId: row.todo_id,
+      action: input.action,
+      reconciled: row.reconciled,
+      revision: row.revision,
+      ...(row.due_on !== null ? { dueOn: row.due_on } : {}),
+      ...(row.duration_minutes !== null ? { durationMinutes: row.duration_minutes } : {}),
+    });
+    return {
+      reconciled: row.reconciled,
+      todoId: row.todo_id,
+      revision: row.revision,
+      dueOn: row.due_on,
+      startsAt,
+      endsAt,
+      durationMinutes: row.duration_minutes,
+      writeBackTitle: row.write_back_title,
+    };
+  },
+});
+
+export const systemCommands = [trashEmpty, memberItemsPurge, todoRemind, attachmentExtractRecord, todoCalendarInboundReconcile];
 export const systemQueries = [attachmentExtractSource];
