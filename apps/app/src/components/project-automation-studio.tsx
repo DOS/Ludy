@@ -1,0 +1,1678 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Wave 15A Slice 1 (Refs #7007; Wave 13 Slice 3 #6621, ADR-0066 D-3):
+// Reusable ProjectAutomationStudio component powering both ProjectAutomationsDialog
+// and the dedicated Automations project tab (Slice 2).
+import { useId, useRef, useState, type FormEvent } from 'react';
+import { useMutation, useQuery } from '@tanstack/react-query';
+import { useLocale, useTranslations } from 'use-intl';
+import {
+  PROJECT_AUTOMATION_ACTIONS_MAX,
+  PROJECT_AUTOMATION_CONDITIONS_MAX,
+  PROJECT_AUTOMATION_RULES_ENABLED_MAX,
+  PROJECT_AUTOMATION_RULE_DESCRIPTION_MAX,
+  PROJECT_AUTOMATION_RULE_NAME_MAX,
+  PROJECT_AUTOMATION_TASK_STATUSES,
+  PROJECT_AUTOMATION_TRIGGER_EVENTS,
+  PROJECT_TASK_ISSUE_TYPES,
+  PROJECT_TASK_PRIORITIES,
+  type ProjectAutomationAction,
+  type ProjectAutomationCondition,
+  type ProjectAutomationConditionField,
+  type ProjectAutomationConditionOp,
+  type ProjectAutomationNotifyTarget,
+  type ProjectAutomationProposalView,
+  type ProjectAutomationRuleDraft,
+  type ProjectAutomationRuleView,
+  type ProjectAutomationRunView,
+  type ProjectAutomationTriggerEvent,
+  type ProjectColumn,
+  type ProjectCustomField,
+  type ProjectLabel,
+  type ProjectMilestone,
+  type ProjectTaskPriority,
+} from '@ludy/kernel-contract';
+import { Badge } from '@ludy/ui/components/badge';
+import { Button } from '@ludy/ui/components/button';
+import { Input } from '@ludy/ui/components/input';
+import { Label } from '@ludy/ui/components/label';
+import { NativeSelect, NativeSelectOption } from '@ludy/ui/components/native-select';
+import { ProjectIcon } from '@ludy/ui/components/project-icon';
+import { Textarea } from '@ludy/ui/components/textarea';
+import { useFormat } from '../i18n/provider.tsx';
+import { errorMessage, orpc, queryClient } from '../lib/api.ts';
+import {
+  PROJECT_AUTOMATION_STARTER_TEMPLATES,
+  actionTier,
+  actionToDraftRow,
+  buildStarterRuleInput,
+  conditionToDraftRow,
+  createDefaultActionDraftRow,
+  createEmptyConditionDraftRow,
+  draftRowToAction,
+  draftRowToCondition,
+  type ActionDraftDefaults,
+  type ActionDraftRow,
+  type BuilderActionType,
+  type ConditionDraftRow,
+  type StarterTemplateId,
+} from '../lib/project-automation-templates.ts';
+import { toast } from '../lib/toast.ts';
+import { AiActionButton } from './ai-action-button.tsx';
+import { AiWrittenBadge } from './ai-written-badge.tsx';
+import { Empty, ErrorText, ListSkeleton } from './ui.tsx';
+
+export type AutomationsTab = 'rules' | 'proposals' | 'runs';
+
+export interface ProjectAutomationMemberOption {
+  userId: string;
+  displayName?: string | null;
+  email?: string | null;
+}
+
+export interface ProjectAutomationCycleOption {
+  id: string;
+  name: string;
+  status: string;
+}
+
+export interface ProjectAutomationStudioProps {
+  projectId: string;
+  canManage: boolean;
+  canWrite: boolean;
+  columns: readonly ProjectColumn[];
+  labels: readonly ProjectLabel[];
+  members: readonly ProjectAutomationMemberOption[];
+  cycles: readonly ProjectAutomationCycleOption[];
+  customFields: readonly ProjectCustomField[];
+  milestones: readonly ProjectMilestone[];
+  initialTab?: AutomationsTab;
+  initialVyDraft?: ProjectAutomationRuleDraft | null;
+  enabled?: boolean;
+  showSummaryHeader?: boolean;
+}
+
+const CONDITION_FIELD_OPTIONS: readonly ProjectAutomationConditionField[] = [
+  'status',
+  'priority',
+  'column_id',
+  'assignee_user_id',
+  'label_id',
+  'cycle_id',
+  'milestone_id',
+  'issue_type',
+  'overdue_days',
+  'custom_field',
+];
+
+const CONDITION_OP_OPTIONS: readonly ProjectAutomationConditionOp[] = [
+  'eq',
+  'neq',
+  'in',
+  'not_in',
+  'gte',
+  'lte',
+  'is_set',
+  'is_empty',
+];
+
+const ACTION_TYPE_OPTIONS: readonly BuilderActionType[] = [
+  'set_priority',
+  'set_status',
+  'set_column',
+  'assign_member',
+  'add_label',
+  'remove_label',
+  'set_custom_field',
+  'move_to_next_cycle',
+  'create_subtasks_from_template',
+  'notify_member',
+  'emit_webhook',
+  'wake_mcp_agent',
+  'vy_triage_suggest',
+  'vy_summarize_thread',
+  'vy_draft_subtasks',
+  'vy_draft_release_notes',
+  'vy_draft_portal_reply',
+];
+
+function invalidateAutomationQueries(): Promise<void> {
+  return queryClient.invalidateQueries({ queryKey: orpc.projects.key() });
+}
+
+export function ruleEnabledLimitReached(rules: readonly ProjectAutomationRuleView[]): boolean {
+  return rules.filter((r) => r.enabled).length >= PROJECT_AUTOMATION_RULES_ENABLED_MAX;
+}
+
+export function canSubmitDraftedAutomationRule(draft: ProjectAutomationRuleDraft | null): boolean {
+  if (!draft) return false;
+  return draft.name.trim().length > 0 && draft.actions.length > 0 && draft.tainted === true;
+}
+
+function badgeVariantForRunStatus(status: ProjectAutomationRunView['status']): 'success' | 'warning' | 'secondary' | 'destructive' {
+  switch (status) {
+    case 'applied':
+      return 'success';
+    case 'deferred_locked':
+      return 'warning';
+    case 'failed':
+      return 'destructive';
+    case 'skipped':
+      return 'secondary';
+  }
+}
+
+function badgeVariantForProposalStatus(
+  status: ProjectAutomationProposalView['status'],
+): 'proposal' | 'success' | 'destructive' | 'secondary' {
+  switch (status) {
+    case 'pending':
+      return 'proposal';
+    case 'approved':
+      return 'success';
+    case 'rejected':
+      return 'destructive';
+    case 'expired':
+      return 'secondary';
+  }
+}
+
+export function formatProposalPayloadPreview(proposal: ProjectAutomationProposalView): string[] {
+  const p = proposal.payload;
+  const lines: string[] = [];
+  if (typeof p.summaryText === 'string' && p.summaryText.trim()) lines.push(p.summaryText);
+  if (typeof p.replyBody === 'string' && p.replyBody.trim()) lines.push(p.replyBody);
+  if (typeof p.bodyMd === 'string' && p.bodyMd.trim()) lines.push(p.bodyMd);
+  if (Array.isArray(p.subtaskTitles) && p.subtaskTitles.length > 0) {
+    lines.push(...p.subtaskTitles.filter((s): s is string => typeof s === 'string'));
+  }
+  if (typeof p.priority === 'string') lines.push(`Priority: ${p.priority}`);
+  if (typeof p.issueType === 'string') lines.push(`Type: ${p.issueType}`);
+  if (typeof p.due === 'string') lines.push(`Due: ${p.due}`);
+  if (Array.isArray(p.taskIds)) lines.push(`Tasks: ${String(p.taskIds.length)}`);
+  return lines;
+}
+
+function triggerTranslation(
+  t: ReturnType<typeof useTranslations<'projects'>>,
+  event: ProjectAutomationTriggerEvent,
+): string {
+  switch (event) {
+    case 'task.created':
+      return t('automations.triggers.task_created');
+    case 'task.status_changed':
+      return t('automations.triggers.task_status_changed');
+    case 'task.priority_changed':
+      return t('automations.triggers.task_priority_changed');
+    case 'task.subtasks_all_done':
+      return t('automations.triggers.task_subtasks_all_done');
+    case 'github.pr_merged':
+      return t('automations.triggers.github_pr_merged');
+    case 'triage.received':
+      return t('automations.triggers.triage_received');
+    case 'cycle.completed':
+      return t('automations.triggers.cycle_completed');
+    case 'task.overdue':
+      return t('automations.triggers.task_overdue');
+  }
+}
+
+export function ProjectAutomationStudio({
+  projectId,
+  canManage,
+  canWrite,
+  columns,
+  labels,
+  members,
+  cycles,
+  customFields,
+  milestones,
+  initialTab = 'rules',
+  initialVyDraft = null,
+  enabled = true,
+  showSummaryHeader = false,
+}: ProjectAutomationStudioProps) {
+  const t = useTranslations('projects');
+  const locale = useLocale() === 'en' ? 'en' : 'vi';
+  const f = useFormat();
+  const formId = useId();
+  const rowSeq = useRef(1);
+  const nextRowId = (prefix: string) => {
+    rowSeq.current += 1;
+    return `${prefix}-${String(rowSeq.current)}`;
+  };
+
+  const actionDefaults: ActionDraftDefaults = {
+    columnId: columns[0]?.id ?? '',
+    labelId: labels[0]?.id ?? '',
+    userId: members[0]?.userId ?? '',
+    customFieldId: customFields[0]?.id ?? '',
+  };
+
+  const [tab, setTab] = useState<AutomationsTab>(initialTab);
+  const [formError, setFormError] = useState<string | null>(null);
+
+  // Vy NL rule drafter state
+  const [vyPrompt, setVyPrompt] = useState('');
+  const [vyAiNotice, setVyAiNotice] = useState<string | null>(null);
+  const [vyDraft, setVyDraft] = useState<ProjectAutomationRuleDraft | null>(initialVyDraft);
+
+  // Visual multi-condition / multi-action builder & edit state
+  const [editingRuleId, setEditingRuleId] = useState<string | null>(null);
+  const [builderAiDrafted, setBuilderAiDrafted] = useState(false);
+  const [name, setName] = useState('');
+  const [description, setDescription] = useState('');
+  const [triggerEvent, setTriggerEvent] = useState<ProjectAutomationTriggerEvent>('task.created');
+  const [conditionRows, setConditionRows] = useState<ConditionDraftRow[]>(() => [
+    createEmptyConditionDraftRow('cond-0', customFields[0]?.id ?? ''),
+  ]);
+  const [actionRows, setActionRows] = useState<ActionDraftRow[]>(() => [
+    createDefaultActionDraftRow('act-0', actionDefaults),
+  ]);
+  const [decisionNotes, setDecisionNotes] = useState<Record<string, string>>({});
+
+  const rulesQuery = useQuery({
+    ...orpc.projects.automations.rulesList.queryOptions({ input: { projectId } }),
+    enabled,
+  });
+  const proposalsQuery = useQuery({
+    ...orpc.projects.automations.proposalsList.queryOptions({ input: { projectId, limit: 100 } }),
+    enabled,
+  });
+  const runsQuery = useQuery({
+    ...orpc.projects.automations.runsList.queryOptions({ input: { projectId, limit: 100 } }),
+    enabled,
+  });
+
+  const rules = rulesQuery.data?.rules ?? [];
+  const proposals = proposalsQuery.data?.proposals ?? [];
+  const runs = runsQuery.data?.runs ?? [];
+  const enabledCount = rulesQuery.data?.enabledCount ?? rules.filter((r) => r.enabled).length;
+  const maxRules = rulesQuery.data?.maxRules ?? PROJECT_AUTOMATION_RULES_ENABLED_MAX;
+  const pendingCount = proposals.filter((p) => p.status === 'pending').length;
+  const atLimit = ruleEnabledLimitReached(rules);
+
+  const resetBuilder = () => {
+    setEditingRuleId(null);
+    setBuilderAiDrafted(false);
+    setName('');
+    setDescription('');
+    setTriggerEvent('task.created');
+    setConditionRows([createEmptyConditionDraftRow(nextRowId('cond'), customFields[0]?.id ?? '')]);
+    setActionRows([createDefaultActionDraftRow(nextRowId('act'), actionDefaults)]);
+    setFormError(null);
+  };
+
+  const createRule = useMutation(
+    orpc.projects.automations.ruleCreate.mutationOptions({
+      onSuccess: () => {
+        resetBuilder();
+        setVyDraft(null);
+        setVyPrompt('');
+        void invalidateAutomationQueries();
+      },
+    }),
+  );
+
+  const updateRule = useMutation(
+    orpc.projects.automations.ruleUpdate.mutationOptions({
+      onSuccess: () => {
+        void invalidateAutomationQueries();
+      },
+    }),
+  );
+
+  const deleteRule = useMutation(
+    orpc.projects.automations.ruleDelete.mutationOptions({
+      onSuccess: (_data, variables) => {
+        if (editingRuleId && variables.ruleId === editingRuleId) {
+          resetBuilder();
+        }
+        void invalidateAutomationQueries();
+      },
+    }),
+  );
+
+  const draftWithVy = useMutation({
+    mutationFn: (prompt: string) =>
+      orpc.projects.automations.draftRule.call({
+        projectId,
+        prompt,
+        language: locale,
+      }),
+    onSuccess: (res) => {
+      if (res.ai === 'used' && res.draft) {
+        setVyDraft(res.draft);
+        setVyAiNotice(null);
+      } else {
+        setVyDraft(null);
+        if (res.ai !== 'used') {
+          setVyAiNotice(t(`automations.vyDraft.aiState.${res.ai}`));
+        }
+      }
+    },
+    onError: (err) => {
+      setVyAiNotice(errorMessage(err));
+    },
+  });
+
+  const approveProposal = useMutation(
+    orpc.projects.automations.proposalApprove.mutationOptions({
+      onSuccess: () => {
+        toast(t('automations.proposals.approvedToast'), 'success');
+        void invalidateAutomationQueries();
+      },
+    }),
+  );
+
+  const rejectProposal = useMutation(
+    orpc.projects.automations.proposalReject.mutationOptions({
+      onSuccess: () => {
+        toast(t('automations.proposals.rejectedToast'), 'success');
+        void invalidateAutomationQueries();
+      },
+    }),
+  );
+
+  const draftReleaseNotesMutation = useMutation({
+    mutationFn: () =>
+      orpc.projects.automations.vySuggest.call({
+        projectId,
+        actionType: 'draft_release_notes',
+        language: locale,
+        saveProposal: true,
+        idempotencyKey: crypto.randomUUID(),
+      }),
+    onSuccess: (res) => {
+      if (res.ai === 'used' && res.savedProposal) {
+        toast(t('automations.vyAssist.savedToast'), 'success');
+        void invalidateAutomationQueries();
+      } else if (res.ai !== 'used') {
+        toast(t(`automations.vyDraft.aiState.${res.ai}`), 'error');
+      }
+    },
+  });
+
+  const loadIntoBuilder = (payload: {
+    ruleId: string | null;
+    name: string;
+    description: string | null | undefined;
+    triggerEvent: ProjectAutomationTriggerEvent;
+    conditions: readonly ProjectAutomationCondition[];
+    actions: readonly ProjectAutomationAction[];
+    aiDrafted: boolean;
+  }) => {
+    setEditingRuleId(payload.ruleId);
+    setBuilderAiDrafted(payload.aiDrafted);
+    setName(payload.name.slice(0, PROJECT_AUTOMATION_RULE_NAME_MAX));
+    setDescription((payload.description ?? '').slice(0, PROJECT_AUTOMATION_RULE_DESCRIPTION_MAX));
+    setTriggerEvent(payload.triggerEvent);
+    setConditionRows(
+      payload.conditions.length > 0
+        ? payload.conditions.slice(0, PROJECT_AUTOMATION_CONDITIONS_MAX).map((c) => conditionToDraftRow(c, nextRowId('cond')))
+        : [createEmptyConditionDraftRow(nextRowId('cond'), customFields[0]?.id ?? '')],
+    );
+    setActionRows(
+      payload.actions.length > 0
+        ? payload.actions.slice(0, PROJECT_AUTOMATION_ACTIONS_MAX).map((a) => actionToDraftRow(a, nextRowId('act'), actionDefaults))
+        : [createDefaultActionDraftRow(nextRowId('act'), actionDefaults)],
+    );
+    setFormError(null);
+  };
+
+  const handleInstallTemplate = (templateId: StarterTemplateId) => {
+    if (atLimit || createRule.isPending) return;
+    const payload = buildStarterRuleInput(templateId, {
+      projectId,
+      locale,
+      enabled: !atLimit,
+      columns,
+      labels,
+    });
+    createRule.mutate(
+      {
+        ...payload,
+        idempotencyKey: crypto.randomUUID(),
+      },
+      {
+        onSuccess: () => {
+          toast(t('automations.templates.installedToast'), 'success');
+        },
+      },
+    );
+  };
+
+  const handleCustomizeTemplate = (templateId: StarterTemplateId) => {
+    const payload = buildStarterRuleInput(templateId, {
+      projectId,
+      locale,
+      enabled: !atLimit,
+      columns,
+      labels,
+    });
+    loadIntoBuilder({
+      ruleId: null,
+      name: payload.name,
+      description: payload.description,
+      triggerEvent: payload.triggerEvent,
+      conditions: payload.conditions ?? [],
+      actions: payload.actions,
+      aiDrafted: false,
+    });
+  };
+
+  const handleLoadVyDraftIntoBuilder = () => {
+    if (!vyDraft) return;
+    loadIntoBuilder({
+      ruleId: null,
+      name: vyDraft.name,
+      description: vyDraft.description,
+      triggerEvent: vyDraft.triggerEvent,
+      conditions: vyDraft.conditions,
+      actions: vyDraft.actions,
+      aiDrafted: true,
+    });
+    setVyDraft(null);
+  };
+
+  const handleEditRule = (rule: ProjectAutomationRuleView) => {
+    loadIntoBuilder({
+      ruleId: rule.id,
+      name: rule.name,
+      description: rule.description,
+      triggerEvent: rule.triggerEvent,
+      conditions: rule.conditions,
+      actions: rule.actions,
+      aiDrafted: rule.aiDrafted,
+    });
+  };
+
+  const updateConditionRow = (id: string, patch: Partial<ConditionDraftRow>) => {
+    setConditionRows((prev) => prev.map((row) => (row.id === id ? { ...row, ...patch } : row)));
+  };
+
+  const updateActionRow = (id: string, patch: Partial<ActionDraftRow>) => {
+    setActionRows((prev) => prev.map((row) => (row.id === id ? { ...row, ...patch } : row)));
+  };
+
+  const moveActionRow = (index: number, delta: -1 | 1) => {
+    setActionRows((prev) => {
+      const target = index + delta;
+      if (target < 0 || target >= prev.length) return prev;
+      const next = [...prev];
+      const current = next[index]!;
+      next[index] = next[target]!;
+      next[target] = current;
+      return next;
+    });
+  };
+
+  const handleSubmitRule = (event: FormEvent) => {
+    event.preventDefault();
+    setFormError(null);
+    const trimmedName = name.trim();
+    if (!trimmedName) return;
+
+    const builtActions: ProjectAutomationAction[] = [];
+    for (const row of actionRows.slice(0, PROJECT_AUTOMATION_ACTIONS_MAX)) {
+      const built = draftRowToAction(row);
+      if (!built) {
+        if (row.type === 'emit_webhook') {
+          setFormError(t('automations.form.webhookUrlPlaceholder'));
+        } else {
+          setFormError(t('automations.form.invalidActionError'));
+        }
+        return;
+      }
+      builtActions.push(built);
+    }
+    if (builtActions.length === 0) {
+      setFormError(t('automations.form.invalidActionError'));
+      return;
+    }
+
+    const conditions: ProjectAutomationCondition[] = [];
+    for (const row of conditionRows.slice(0, PROJECT_AUTOMATION_CONDITIONS_MAX)) {
+      const built = draftRowToCondition(row);
+      if (built) {
+        conditions.push(built);
+      }
+    }
+
+    if (editingRuleId) {
+      updateRule.mutate(
+        {
+          projectId,
+          ruleId: editingRuleId,
+          name: trimmedName,
+          description: description.trim() || null,
+          triggerEvent,
+          conditions,
+          actions: builtActions,
+          idempotencyKey: crypto.randomUUID(),
+        },
+        {
+          onSuccess: () => {
+            resetBuilder();
+            toast(t('automations.form.updatedToast'), 'success');
+          },
+        },
+      );
+      return;
+    }
+
+    createRule.mutate({
+      projectId,
+      name: trimmedName,
+      description: description.trim() || null,
+      triggerEvent,
+      conditions,
+      actions: builtActions,
+      enabled: !atLimit,
+      aiDrafted: builderAiDrafted,
+      idempotencyKey: crypto.randomUUID(),
+    });
+  };
+
+  const handleSaveVyDraft = () => {
+    if (!canSubmitDraftedAutomationRule(vyDraft) || !vyDraft) return;
+    createRule.mutate({
+      projectId,
+      name: vyDraft.name.slice(0, PROJECT_AUTOMATION_RULE_NAME_MAX),
+      description: vyDraft.description?.slice(0, PROJECT_AUTOMATION_RULE_DESCRIPTION_MAX) ?? null,
+      triggerEvent: vyDraft.triggerEvent,
+      conditions: vyDraft.conditions,
+      actions: vyDraft.actions,
+      enabled: !atLimit,
+      aiDrafted: true,
+      idempotencyKey: crypto.randomUUID(),
+    });
+  };
+
+  const busyError =
+    formError ||
+    ((createRule.error ?? updateRule.error ?? deleteRule.error ?? approveProposal.error ?? rejectProposal.error ?? rulesQuery.error)
+      ? errorMessage(
+          createRule.error ??
+            updateRule.error ??
+            deleteRule.error ??
+            approveProposal.error ??
+            rejectProposal.error ??
+            rulesQuery.error,
+        )
+      : null);
+
+  return (
+    <div className="space-y-4" data-testid="project-automation-studio">
+      {showSummaryHeader && (
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="min-w-0">
+            <h2 className="flex items-center gap-2 text-base font-semibold text-foreground">
+              <ProjectIcon name="repeat" className="size-4" />
+              <span>{t('automations.dialogTitle')}</span>
+            </h2>
+            <p className="text-xs text-muted-foreground">{t('automations.dialogDesc')}</p>
+          </div>
+          <div className="flex items-center gap-2">
+            <Badge variant="outline" className="tabular-nums" data-testid="automations-cap-badge">
+              {t('automations.capBadge', { count: String(enabledCount), max: String(maxRules) })}
+            </Badge>
+            {pendingCount > 0 && (
+              <Badge variant="proposal" className="tabular-nums" data-testid="automations-pending-badge">
+                {t('automations.toolbarPendingBadge', { count: String(pendingCount) })}
+              </Badge>
+            )}
+          </div>
+        </div>
+      )}
+
+      <div className="flex flex-wrap gap-1.5 border-b border-border pb-2" role="tablist">
+        {(
+          [
+            { key: 'rules', label: t('automations.tabs.rules', { count: String(rules.length) }) },
+            { key: 'proposals', label: t('automations.tabs.proposals', { count: String(pendingCount) }) },
+            { key: 'runs', label: t('automations.tabs.runs', { count: String(runs.length) }) },
+          ] as const
+        ).map((item) => (
+          <Button
+            key={item.key}
+            type="button"
+            role="tab"
+            aria-selected={tab === item.key}
+            variant={tab === item.key ? 'secondary' : 'ghost'}
+            size="sm"
+            className="min-h-11 sm:min-h-9"
+            onClick={() => setTab(item.key)}
+            data-testid={`automations-tab-${item.key}`}
+          >
+            {item.label}
+          </Button>
+        ))}
+      </div>
+
+      {busyError && <ErrorText>{busyError}</ErrorText>}
+
+      {tab === 'rules' && (
+        <div className="space-y-4">
+          {canManage && (
+            <section
+              className="space-y-2.5 rounded-lg border border-border bg-muted/20 p-3"
+              data-testid="automation-template-gallery"
+            >
+              <div className="flex items-center gap-1.5">
+                <ProjectIcon name="template" className="size-4 text-primary" />
+                <h3 className="text-sm font-semibold text-foreground">{t('automations.templates.heading')}</h3>
+              </div>
+              <p className="text-xs text-muted-foreground">{t('automations.templates.hint')}</p>
+              <div className="grid gap-2 sm:grid-cols-2">
+                {PROJECT_AUTOMATION_STARTER_TEMPLATES.map((tpl) => (
+                  <div
+                    key={tpl.id}
+                    className="flex min-w-0 flex-col justify-between gap-2 rounded-md border border-border bg-card p-2.5"
+                    data-testid={`automation-template-card-${tpl.id}`}
+                  >
+                    <div className="space-y-1">
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <span className="text-xs font-semibold text-foreground">{tpl.name[locale]}</span>
+                        <Badge variant={tpl.tier === 2 ? 'proposal' : 'outline'}>
+                          {tpl.tier === 2 ? t('automations.tiers.tier2') : t('automations.tiers.tier1')}
+                        </Badge>
+                      </div>
+                      <p className="text-xs text-muted-foreground">{tpl.description[locale]}</p>
+                      <div>
+                        <Badge variant="secondary">{triggerTranslation(t, tpl.triggerEvent)}</Badge>
+                      </div>
+                    </div>
+                    <div className="flex flex-wrap items-center gap-1.5 pt-1">
+                      <Button
+                        type="button"
+                        size="sm"
+                        className="min-h-11 sm:min-h-8"
+                        disabled={createRule.isPending || atLimit}
+                        onClick={() => handleInstallTemplate(tpl.id)}
+                        data-testid={`automation-template-install-${tpl.id}`}
+                      >
+                        <ProjectIcon name="play" className="size-3.5" />
+                        <span>{t('automations.templates.installBtn')}</span>
+                      </Button>
+                      <Button
+                        type="button"
+                        variant="outline"
+                        size="sm"
+                        className="min-h-11 sm:min-h-8"
+                        onClick={() => handleCustomizeTemplate(tpl.id)}
+                        data-testid={`automation-template-load-${tpl.id}`}
+                      >
+                        <ProjectIcon name="filters" className="size-3.5" />
+                        <span>{t('automations.templates.customizeBtn')}</span>
+                      </Button>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            </section>
+          )}
+
+          {canManage && (
+            <div className="space-y-2.5 rounded-lg border border-border bg-muted/20 p-3">
+              <div className="flex items-center gap-1.5">
+                <ProjectIcon name="sparkles" className="size-4 text-primary" />
+                <h3 className="text-sm font-semibold text-foreground">{t('automations.vyDraft.heading')}</h3>
+              </div>
+              <p className="text-xs text-muted-foreground">{t('automations.vyDraft.hint')}</p>
+              <div className="space-y-2">
+                <Label htmlFor={`${formId}-vy-prompt`}>{t('automations.vyDraft.promptLabel')}</Label>
+                <Textarea
+                  id={`${formId}-vy-prompt`}
+                  value={vyPrompt}
+                  onChange={(e) => setVyPrompt(e.target.value)}
+                  placeholder={t('automations.vyDraft.promptPlaceholder')}
+                  maxLength={1000}
+                  rows={2}
+                  data-testid="automations-vy-prompt-input"
+                />
+              </div>
+              <div className="flex flex-wrap items-center gap-2">
+                <AiActionButton
+                  aiModule="projects"
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  className="min-h-11 sm:min-h-9"
+                  disabled={draftWithVy.isPending || vyPrompt.trim().length === 0}
+                  onClick={() => {
+                    setVyAiNotice(null);
+                    draftWithVy.mutate(vyPrompt.trim());
+                  }}
+                  data-testid="automations-vy-draft-btn"
+                >
+                  <ProjectIcon name="sparkles" className="size-3.5" />
+                  <span>{draftWithVy.isPending ? t('automations.vyDraft.askingBtn') : t('automations.vyDraft.askBtn')}</span>
+                </AiActionButton>
+              </div>
+              {vyAiNotice && (
+                <p className="text-xs text-muted-foreground" data-testid="automations-vy-ai-notice">
+                  {vyAiNotice}
+                </p>
+              )}
+              {vyDraft && (
+                <div className="space-y-2 rounded-md border border-border bg-card p-3" data-testid="automations-vy-draft-preview">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <span className="text-xs font-semibold text-foreground">{t('automations.vyDraft.previewBanner')}</span>
+                    <AiWrittenBadge actorOrigin="mcp" tainted />
+                  </div>
+                  <p className="text-sm font-medium text-foreground">{vyDraft.name}</p>
+                  {vyDraft.reason && <p className="text-xs text-muted-foreground">{vyDraft.reason}</p>}
+                  <div className="flex flex-wrap gap-1.5 text-xs">
+                    <Badge variant="outline">{triggerTranslation(t, vyDraft.triggerEvent)}</Badge>
+                    {vyDraft.conditions.length > 0 && (
+                      <Badge variant="outline">
+                        {t('automations.form.conditionsBadge', { count: String(vyDraft.conditions.length) })}
+                      </Badge>
+                    )}
+                    {vyDraft.actions.map((act, idx) => (
+                      <Badge key={idx} variant={actionTier(act.type) === 2 ? 'proposal' : 'secondary'}>
+                        {t(`automations.actions.${act.type}`)}
+                      </Badge>
+                    ))}
+                  </div>
+                  <div className="flex flex-wrap gap-2 pt-1">
+                    <Button
+                      type="button"
+                      size="sm"
+                      className="min-h-11 sm:min-h-9"
+                      disabled={createRule.isPending}
+                      onClick={handleSaveVyDraft}
+                      data-testid="automations-vy-save-draft-btn"
+                    >
+                      {t('automations.vyDraft.saveRuleBtn')}
+                    </Button>
+                    <Button
+                      type="button"
+                      variant="outline"
+                      size="sm"
+                      className="min-h-11 sm:min-h-9"
+                      onClick={handleLoadVyDraftIntoBuilder}
+                      data-testid="automation-vy-load-builder"
+                    >
+                      <ProjectIcon name="filters" className="size-3.5" />
+                      <span>{t('automations.vyDraft.loadBuilderBtn')}</span>
+                    </Button>
+                    <Button
+                      type="button"
+                      variant="ghost"
+                      size="sm"
+                      className="min-h-11 sm:min-h-9"
+                      onClick={() => setVyDraft(null)}
+                    >
+                      {t('automations.vyDraft.discardBtn')}
+                    </Button>
+                  </div>
+                </div>
+              )}
+            </div>
+          )}
+
+          {canManage && (
+            <form id={formId} onSubmit={handleSubmitRule} className="space-y-3 rounded-lg border border-border bg-card p-3">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <h3 className="text-sm font-semibold text-foreground">
+                  {editingRuleId ? t('automations.form.editHeading') : t('automations.form.createHeading')}
+                </h3>
+                {editingRuleId && (
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="sm"
+                    className="min-h-11 sm:min-h-8"
+                    onClick={resetBuilder}
+                    data-testid="automations-rule-cancel-edit-btn"
+                  >
+                    {t('automations.form.cancelEditBtn')}
+                  </Button>
+                )}
+              </div>
+              {atLimit && !editingRuleId && <p className="text-xs text-muted-foreground">{t('automations.capHint')}</p>}
+
+              <div className="grid gap-3 sm:grid-cols-2">
+                <div className="space-y-1">
+                  <Label htmlFor={`${formId}-name`}>{t('automations.form.nameLabel')}</Label>
+                  <Input
+                    id={`${formId}-name`}
+                    value={name}
+                    onChange={(e) => setName(e.target.value)}
+                    placeholder={t('automations.form.namePlaceholder')}
+                    maxLength={PROJECT_AUTOMATION_RULE_NAME_MAX}
+                    required
+                    data-testid="automations-rule-name-input"
+                  />
+                </div>
+                <div className="space-y-1">
+                  <Label htmlFor={`${formId}-trigger`}>{t('automations.form.triggerLabel')}</Label>
+                  <NativeSelect
+                    id={`${formId}-trigger`}
+                    value={triggerEvent}
+                    onChange={(e) => setTriggerEvent(e.target.value as ProjectAutomationTriggerEvent)}
+                    data-testid="automations-rule-trigger-select"
+                  >
+                    {PROJECT_AUTOMATION_TRIGGER_EVENTS.map((ev) => (
+                      <NativeSelectOption key={ev} value={ev}>
+                        {triggerTranslation(t, ev)}
+                      </NativeSelectOption>
+                    ))}
+                  </NativeSelect>
+                </div>
+              </div>
+
+              <div className="space-y-1">
+                <Label htmlFor={`${formId}-desc`}>{t('automations.form.descriptionLabel')}</Label>
+                <Input
+                  id={`${formId}-desc`}
+                  value={description}
+                  onChange={(e) => setDescription(e.target.value)}
+                  placeholder={t('automations.form.descriptionPlaceholder')}
+                  maxLength={PROJECT_AUTOMATION_RULE_DESCRIPTION_MAX}
+                />
+              </div>
+
+              {/* Multi-Condition Builder (0 to 10 AND-chained conditions) */}
+              <div className="space-y-2 rounded-md border border-border bg-muted/15 p-2.5">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <span className="text-xs font-semibold text-foreground">
+                    {t('automations.form.conditionsHeading')} ({conditionRows.length}/{PROJECT_AUTOMATION_CONDITIONS_MAX})
+                  </span>
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="sm"
+                    className="min-h-11 sm:min-h-8"
+                    disabled={conditionRows.length >= PROJECT_AUTOMATION_CONDITIONS_MAX}
+                    onClick={() =>
+                      setConditionRows((prev) =>
+                        prev.length >= PROJECT_AUTOMATION_CONDITIONS_MAX
+                          ? prev
+                          : [...prev, createEmptyConditionDraftRow(nextRowId('cond'), customFields[0]?.id ?? '')],
+                      )
+                    }
+                    data-testid="automation-add-condition"
+                  >
+                    <ProjectIcon name="plus" className="size-3.5" />
+                    <span>{t('automations.form.addConditionBtn')}</span>
+                  </Button>
+                </div>
+
+                {conditionRows.map((row, idx) => {
+                  const needsNoValue = row.op === 'is_set' || row.op === 'is_empty';
+                  const isListOp = row.op === 'in' || row.op === 'not_in';
+                  return (
+                    <div
+                      key={row.id}
+                      className="space-y-1.5 rounded-md border border-border bg-card p-2"
+                      data-testid={`automation-condition-row-${idx}`}
+                    >
+                      {idx > 0 && (
+                        <Badge variant="outline" className="text-xs">
+                          {t('automations.form.conditionAndBadge')}
+                        </Badge>
+                      )}
+                      <div className="grid gap-2 sm:grid-cols-[1fr_1fr_1fr_auto] sm:items-end">
+                        <div className="space-y-1">
+                          <Label htmlFor={`${formId}-cond-field-${idx}`}>{t('automations.form.conditionFieldLabel')}</Label>
+                          <NativeSelect
+                            id={`${formId}-cond-field-${idx}`}
+                            value={row.field}
+                            onChange={(e) =>
+                              updateConditionRow(row.id, {
+                                field: e.target.value as ProjectAutomationConditionField | '',
+                                value: '',
+                              })
+                            }
+                          >
+                            <NativeSelectOption value="">{t('automations.form.conditionNone')}</NativeSelectOption>
+                            {CONDITION_FIELD_OPTIONS.map((cfKey) => (
+                              <NativeSelectOption key={cfKey} value={cfKey}>
+                                {t(`automations.conditionFields.${cfKey}`)}
+                              </NativeSelectOption>
+                            ))}
+                          </NativeSelect>
+                        </div>
+
+                        {row.field && (
+                          <>
+                            <div className="space-y-1">
+                              <Label htmlFor={`${formId}-cond-op-${idx}`}>{t('automations.form.conditionOpLabel')}</Label>
+                              <NativeSelect
+                                id={`${formId}-cond-op-${idx}`}
+                                value={row.op}
+                                onChange={(e) =>
+                                  updateConditionRow(row.id, {
+                                    op: e.target.value as ProjectAutomationConditionOp,
+                                  })
+                                }
+                              >
+                                {CONDITION_OP_OPTIONS.map((opKey) => (
+                                  <NativeSelectOption key={opKey} value={opKey}>
+                                    {t(`automations.conditionOps.${opKey}`)}
+                                  </NativeSelectOption>
+                                ))}
+                              </NativeSelect>
+                            </div>
+
+                            <div className="space-y-1">
+                              <Label htmlFor={`${formId}-cond-val-${idx}`}>{t('automations.form.conditionValueLabel')}</Label>
+                              {row.field === 'custom_field' ? (
+                                <div className="flex gap-1">
+                                  <NativeSelect
+                                    aria-label={t('automations.conditionFields.custom_field')}
+                                    value={row.customFieldId}
+                                    onChange={(e) => updateConditionRow(row.id, { customFieldId: e.target.value })}
+                                  >
+                                    {customFields.map((cf) => (
+                                      <NativeSelectOption key={cf.id} value={cf.id}>
+                                        {cf.name}
+                                      </NativeSelectOption>
+                                    ))}
+                                  </NativeSelect>
+                                  <Input
+                                    id={`${formId}-cond-val-${idx}`}
+                                    value={row.value}
+                                    onChange={(e) => updateConditionRow(row.id, { value: e.target.value })}
+                                    disabled={needsNoValue}
+                                  />
+                                </div>
+                              ) : !needsNoValue && !isListOp && row.field === 'status' ? (
+                                <NativeSelect
+                                  id={`${formId}-cond-val-${idx}`}
+                                  value={row.value}
+                                  onChange={(e) => updateConditionRow(row.id, { value: e.target.value })}
+                                >
+                                  <NativeSelectOption value="">...</NativeSelectOption>
+                                  {PROJECT_AUTOMATION_TASK_STATUSES.map((st) => (
+                                    <NativeSelectOption key={st} value={st}>
+                                      {st}
+                                    </NativeSelectOption>
+                                  ))}
+                                </NativeSelect>
+                              ) : !needsNoValue && !isListOp && row.field === 'priority' ? (
+                                <NativeSelect
+                                  id={`${formId}-cond-val-${idx}`}
+                                  value={row.value}
+                                  onChange={(e) => updateConditionRow(row.id, { value: e.target.value })}
+                                >
+                                  <NativeSelectOption value="">...</NativeSelectOption>
+                                  {PROJECT_TASK_PRIORITIES.map((p) => (
+                                    <NativeSelectOption key={p} value={p}>
+                                      {p}
+                                    </NativeSelectOption>
+                                  ))}
+                                </NativeSelect>
+                              ) : !needsNoValue && !isListOp && row.field === 'issue_type' ? (
+                                <NativeSelect
+                                  id={`${formId}-cond-val-${idx}`}
+                                  value={row.value}
+                                  onChange={(e) => updateConditionRow(row.id, { value: e.target.value })}
+                                >
+                                  <NativeSelectOption value="">...</NativeSelectOption>
+                                  {PROJECT_TASK_ISSUE_TYPES.map((it) => (
+                                    <NativeSelectOption key={it} value={it}>
+                                      {it}
+                                    </NativeSelectOption>
+                                  ))}
+                                </NativeSelect>
+                              ) : !needsNoValue && !isListOp && row.field === 'column_id' ? (
+                                <NativeSelect
+                                  id={`${formId}-cond-val-${idx}`}
+                                  value={row.value}
+                                  onChange={(e) => updateConditionRow(row.id, { value: e.target.value })}
+                                >
+                                  <NativeSelectOption value="">...</NativeSelectOption>
+                                  {columns.map((c) => (
+                                    <NativeSelectOption key={c.id} value={c.id}>
+                                      {c.name}
+                                    </NativeSelectOption>
+                                  ))}
+                                </NativeSelect>
+                              ) : !needsNoValue && !isListOp && row.field === 'label_id' ? (
+                                <NativeSelect
+                                  id={`${formId}-cond-val-${idx}`}
+                                  value={row.value}
+                                  onChange={(e) => updateConditionRow(row.id, { value: e.target.value })}
+                                >
+                                  <NativeSelectOption value="">...</NativeSelectOption>
+                                  {labels.map((l) => (
+                                    <NativeSelectOption key={l.id} value={l.id}>
+                                      {l.name}
+                                    </NativeSelectOption>
+                                  ))}
+                                </NativeSelect>
+                              ) : !needsNoValue && !isListOp && row.field === 'assignee_user_id' ? (
+                                <NativeSelect
+                                  id={`${formId}-cond-val-${idx}`}
+                                  value={row.value}
+                                  onChange={(e) => updateConditionRow(row.id, { value: e.target.value })}
+                                >
+                                  <NativeSelectOption value="">...</NativeSelectOption>
+                                  {members.map((m) => (
+                                    <NativeSelectOption key={m.userId} value={m.userId}>
+                                      {m.displayName ?? m.email ?? m.userId}
+                                    </NativeSelectOption>
+                                  ))}
+                                </NativeSelect>
+                              ) : !needsNoValue && !isListOp && row.field === 'cycle_id' ? (
+                                <NativeSelect
+                                  id={`${formId}-cond-val-${idx}`}
+                                  value={row.value}
+                                  onChange={(e) => updateConditionRow(row.id, { value: e.target.value })}
+                                >
+                                  <NativeSelectOption value="">...</NativeSelectOption>
+                                  {cycles.map((cy) => (
+                                    <NativeSelectOption key={cy.id} value={cy.id}>
+                                      {cy.name}
+                                    </NativeSelectOption>
+                                  ))}
+                                </NativeSelect>
+                              ) : !needsNoValue && !isListOp && row.field === 'milestone_id' ? (
+                                <NativeSelect
+                                  id={`${formId}-cond-val-${idx}`}
+                                  value={row.value}
+                                  onChange={(e) => updateConditionRow(row.id, { value: e.target.value })}
+                                >
+                                  <NativeSelectOption value="">...</NativeSelectOption>
+                                  {milestones.map((m) => (
+                                    <NativeSelectOption key={m.id} value={m.id}>
+                                      {m.name}
+                                    </NativeSelectOption>
+                                  ))}
+                                </NativeSelect>
+                              ) : (
+                                <Input
+                                  id={`${formId}-cond-val-${idx}`}
+                                  value={row.value}
+                                  onChange={(e) => updateConditionRow(row.id, { value: e.target.value })}
+                                  disabled={needsNoValue}
+                                />
+                              )}
+                            </div>
+                          </>
+                        )}
+
+                        <Button
+                          type="button"
+                          variant="ghost"
+                          size="sm"
+                          className="max-md:min-h-11 max-md:min-w-11 sm:min-h-9 sm:min-w-9"
+                          aria-label={t('automations.form.removeConditionAria', { index: String(idx + 1) })}
+                          onClick={() => setConditionRows((prev) => prev.filter((item) => item.id !== row.id))}
+                          data-testid={`automation-remove-condition-${idx}`}
+                        >
+                          <ProjectIcon name="remove" className="size-3.5" />
+                        </Button>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+
+              {/* Multi-Action Visual Builder (1 to 5 chained actions) */}
+              <div className="space-y-2 rounded-md border border-border bg-muted/15 p-2.5">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <span className="text-xs font-semibold text-foreground">
+                    {t('automations.form.actionsHeading')} ({actionRows.length}/{PROJECT_AUTOMATION_ACTIONS_MAX})
+                  </span>
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="sm"
+                    className="min-h-11 sm:min-h-8"
+                    disabled={actionRows.length >= PROJECT_AUTOMATION_ACTIONS_MAX}
+                    onClick={() =>
+                      setActionRows((prev) =>
+                        prev.length >= PROJECT_AUTOMATION_ACTIONS_MAX
+                          ? prev
+                          : [...prev, createDefaultActionDraftRow(nextRowId('act'), actionDefaults)],
+                      )
+                    }
+                    data-testid="automation-add-action"
+                  >
+                    <ProjectIcon name="plus" className="size-3.5" />
+                    <span>{t('automations.form.addActionBtn')}</span>
+                  </Button>
+                </div>
+
+                {actionRows.map((row, idx) => {
+                  const tier = actionTier(row.type);
+                  return (
+                    <div
+                      key={row.id}
+                      className="space-y-2 rounded-md border border-border bg-card p-2.5"
+                      data-testid={`automation-action-row-${idx}`}
+                    >
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <Badge variant="outline" className="tabular-nums">
+                            #{idx + 1}
+                          </Badge>
+                          <Badge variant={tier === 2 ? 'proposal' : 'secondary'}>
+                            {tier === 2 ? t('automations.tiers.tier2') : t('automations.tiers.tier1')}
+                          </Badge>
+                        </div>
+                        <div className="flex items-center gap-1">
+                          <Button
+                            type="button"
+                            variant="ghost"
+                            size="sm"
+                            className="max-md:min-h-11 max-md:min-w-11 sm:min-h-8 sm:min-w-8"
+                            disabled={idx === 0}
+                            aria-label={t('automations.form.moveActionUpAria', { index: String(idx + 1) })}
+                            onClick={() => moveActionRow(idx, -1)}
+                            data-testid={`automation-move-action-up-${idx}`}
+                          >
+                            <ProjectIcon name="arrowUp" className="size-3.5" />
+                          </Button>
+                          <Button
+                            type="button"
+                            variant="ghost"
+                            size="sm"
+                            className="max-md:min-h-11 max-md:min-w-11 sm:min-h-8 sm:min-w-8"
+                            disabled={idx === actionRows.length - 1}
+                            aria-label={t('automations.form.moveActionDownAria', { index: String(idx + 1) })}
+                            onClick={() => moveActionRow(idx, 1)}
+                            data-testid={`automation-move-action-down-${idx}`}
+                          >
+                            <ProjectIcon name="arrowDown" className="size-3.5" />
+                          </Button>
+                          <Button
+                            type="button"
+                            variant="ghost"
+                            size="sm"
+                            className="max-md:min-h-11 max-md:min-w-11 sm:min-h-8 sm:min-w-8"
+                            disabled={actionRows.length <= 1}
+                            aria-label={t('automations.form.removeActionAria', { index: String(idx + 1) })}
+                            onClick={() =>
+                              setActionRows((prev) => (prev.length <= 1 ? prev : prev.filter((item) => item.id !== row.id)))
+                            }
+                            data-testid={`automation-remove-action-${idx}`}
+                          >
+                            <ProjectIcon name="remove" className="size-3.5" />
+                          </Button>
+                        </div>
+                      </div>
+
+                      <div className="grid gap-3 sm:grid-cols-2">
+                        <div className="space-y-1">
+                          <Label htmlFor={`${formId}-action-${idx}`}>{t('automations.form.actionTypeLabel')}</Label>
+                          <NativeSelect
+                            id={`${formId}-action-${idx}`}
+                            value={row.type}
+                            onChange={(e) => updateActionRow(row.id, { type: e.target.value as BuilderActionType })}
+                            data-testid={idx === 0 ? 'automations-rule-action-select' : `automations-rule-action-select-${idx}`}
+                          >
+                            {ACTION_TYPE_OPTIONS.map((actKey) => (
+                              <NativeSelectOption key={actKey} value={actKey}>
+                                {t(`automations.actions.${actKey}`)}
+                              </NativeSelectOption>
+                            ))}
+                          </NativeSelect>
+                        </div>
+
+                        {row.type === 'set_priority' && (
+                          <div className="space-y-1">
+                            <Label htmlFor={`${formId}-act-priority-${idx}`}>{t('automations.form.actionPriorityLabel')}</Label>
+                            <NativeSelect
+                              id={`${formId}-act-priority-${idx}`}
+                              value={row.priority}
+                              onChange={(e) => updateActionRow(row.id, { priority: e.target.value as ProjectTaskPriority })}
+                            >
+                              {PROJECT_TASK_PRIORITIES.map((p) => (
+                                <NativeSelectOption key={p} value={p}>
+                                  {p}
+                                </NativeSelectOption>
+                              ))}
+                            </NativeSelect>
+                          </div>
+                        )}
+
+                        {row.type === 'set_status' && (
+                          <div className="space-y-1">
+                            <Label htmlFor={`${formId}-act-status-${idx}`}>{t('automations.form.actionStatusLabel')}</Label>
+                            <NativeSelect
+                              id={`${formId}-act-status-${idx}`}
+                              value={row.status}
+                              onChange={(e) =>
+                                updateActionRow(row.id, {
+                                  status: e.target.value as (typeof PROJECT_AUTOMATION_TASK_STATUSES)[number],
+                                })
+                              }
+                            >
+                              {PROJECT_AUTOMATION_TASK_STATUSES.map((st) => (
+                                <NativeSelectOption key={st} value={st}>
+                                  {st}
+                                </NativeSelectOption>
+                              ))}
+                            </NativeSelect>
+                          </div>
+                        )}
+
+                        {row.type === 'set_column' && (
+                          <div className="space-y-1">
+                            <Label htmlFor={`${formId}-act-column-${idx}`}>{t('automations.form.actionColumnLabel')}</Label>
+                            <NativeSelect
+                              id={`${formId}-act-column-${idx}`}
+                              value={row.columnId}
+                              onChange={(e) => updateActionRow(row.id, { columnId: e.target.value })}
+                            >
+                              {columns.map((c) => (
+                                <NativeSelectOption key={c.id} value={c.id}>
+                                  {c.name}
+                                </NativeSelectOption>
+                              ))}
+                            </NativeSelect>
+                          </div>
+                        )}
+
+                        {(row.type === 'add_label' || row.type === 'remove_label') && (
+                          <div className="space-y-1">
+                            <Label htmlFor={`${formId}-act-label-${idx}`}>{t('automations.form.actionLabelLabel')}</Label>
+                            <NativeSelect
+                              id={`${formId}-act-label-${idx}`}
+                              value={row.labelId}
+                              onChange={(e) => updateActionRow(row.id, { labelId: e.target.value })}
+                            >
+                              {labels.map((l) => (
+                                <NativeSelectOption key={l.id} value={l.id}>
+                                  {l.name}
+                                </NativeSelectOption>
+                              ))}
+                            </NativeSelect>
+                          </div>
+                        )}
+
+                        {row.type === 'assign_member' && (
+                          <div className="space-y-1">
+                            <Label htmlFor={`${formId}-act-assignee-${idx}`}>{t('automations.form.actionAssigneeLabel')}</Label>
+                            <NativeSelect
+                              id={`${formId}-act-assignee-${idx}`}
+                              value={row.userId}
+                              onChange={(e) => updateActionRow(row.id, { userId: e.target.value })}
+                            >
+                              {members.map((m) => (
+                                <NativeSelectOption key={m.userId} value={m.userId}>
+                                  {m.displayName ?? m.email ?? m.userId}
+                                </NativeSelectOption>
+                              ))}
+                            </NativeSelect>
+                          </div>
+                        )}
+
+                        {row.type === 'set_custom_field' && (
+                          <div className="space-y-1">
+                            <Label htmlFor={`${formId}-act-cf-${idx}`}>{t('automations.form.actionCustomFieldLabel')}</Label>
+                            <div className="flex gap-1">
+                              <NativeSelect
+                                id={`${formId}-act-cf-${idx}`}
+                                value={row.customFieldId}
+                                onChange={(e) => updateActionRow(row.id, { customFieldId: e.target.value })}
+                              >
+                                {customFields.map((cf) => (
+                                  <NativeSelectOption key={cf.id} value={cf.id}>
+                                    {cf.name}
+                                  </NativeSelectOption>
+                                ))}
+                              </NativeSelect>
+                              <Input
+                                aria-label={t('automations.form.actionCustomFieldValueLabel')}
+                                value={row.customFieldTextValue}
+                                onChange={(e) => updateActionRow(row.id, { customFieldTextValue: e.target.value })}
+                              />
+                            </div>
+                          </div>
+                        )}
+
+                        {row.type === 'notify_member' && (
+                          <div className="space-y-1">
+                            <Label htmlFor={`${formId}-act-notify-${idx}`}>{t('automations.form.actionNotifyTargetLabel')}</Label>
+                            <NativeSelect
+                              id={`${formId}-act-notify-${idx}`}
+                              value={row.notifyTarget}
+                              onChange={(e) =>
+                                updateActionRow(row.id, { notifyTarget: e.target.value as ProjectAutomationNotifyTarget })
+                              }
+                            >
+                              {(['assignee', 'creator', 'project_owner', 'specific_member'] as const).map((nt) => (
+                                <NativeSelectOption key={nt} value={nt}>
+                                  {t(`automations.notifyTargets.${nt}`)}
+                                </NativeSelectOption>
+                              ))}
+                            </NativeSelect>
+                            {row.notifyTarget === 'specific_member' && (
+                              <NativeSelect
+                                aria-label={t('automations.form.actionSpecificMemberLabel')}
+                                value={row.userId}
+                                onChange={(e) => updateActionRow(row.id, { userId: e.target.value })}
+                              >
+                                {members.map((m) => (
+                                  <NativeSelectOption key={m.userId} value={m.userId}>
+                                    {m.displayName ?? m.email ?? m.userId}
+                                  </NativeSelectOption>
+                                ))}
+                              </NativeSelect>
+                            )}
+                          </div>
+                        )}
+
+                        {row.type === 'emit_webhook' && (
+                          <div className="space-y-1">
+                            <Label htmlFor={`${formId}-act-webhook-${idx}`}>{t('automations.form.actionWebhookUrlLabel')}</Label>
+                            <Input
+                              id={`${formId}-act-webhook-${idx}`}
+                              value={row.webhookUrl}
+                              onChange={(e) => updateActionRow(row.id, { webhookUrl: e.target.value })}
+                              placeholder={t('automations.form.webhookUrlPlaceholder')}
+                            />
+                          </div>
+                        )}
+
+                        {row.type === 'wake_mcp_agent' && (
+                          <div className="space-y-1">
+                            <Label>{t('automations.form.actionGrantLabel')}</Label>
+                            <p className="text-xs text-muted-foreground">{t('automations.form.actionGrantAuto')}</p>
+                          </div>
+                        )}
+                      </div>
+
+                      {row.type === 'create_subtasks_from_template' && (
+                        <div className="space-y-1">
+                          <Label htmlFor={`${formId}-act-subtasks-${idx}`}>
+                            {t('automations.form.actionSubtaskTitlesLabel')}
+                          </Label>
+                          <Textarea
+                            id={`${formId}-act-subtasks-${idx}`}
+                            value={row.subtaskTitlesRaw}
+                            onChange={(e) => updateActionRow(row.id, { subtaskTitlesRaw: e.target.value })}
+                            rows={2}
+                          />
+                        </div>
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
+
+              <div className="flex flex-wrap justify-end gap-2">
+                {editingRuleId && (
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="sm"
+                    className="min-h-11 sm:min-h-9"
+                    onClick={resetBuilder}
+                  >
+                    {t('automations.form.cancelEditBtn')}
+                  </Button>
+                )}
+                <Button
+                  type="submit"
+                  size="sm"
+                  className="min-h-11 sm:min-h-9"
+                  disabled={(editingRuleId ? updateRule.isPending : createRule.isPending) || name.trim().length === 0}
+                  data-testid={editingRuleId ? 'automations-rule-update-btn' : 'automations-rule-create-btn'}
+                >
+                  <ProjectIcon name={editingRuleId ? 'check' : 'plus'} className="size-3.5" />
+                  <span>
+                    {editingRuleId
+                      ? updateRule.isPending
+                        ? t('automations.form.updatingBtn')
+                        : t('automations.form.updateBtn')
+                      : createRule.isPending
+                        ? t('automations.form.savingBtn')
+                        : t('automations.form.saveBtn')}
+                  </span>
+                </Button>
+              </div>
+            </form>
+          )}
+
+          {rulesQuery.isLoading ? (
+            <ListSkeleton rows={3} />
+          ) : rules.length === 0 ? (
+            <Empty title={t('automations.form.empty')} compact />
+          ) : (
+            <ul className="space-y-2" data-testid="automations-rules-list">
+              {rules.map((rule) => (
+                <li
+                  key={rule.id}
+                  className="flex flex-wrap items-start justify-between gap-2 rounded-lg border border-border bg-card p-3"
+                  data-testid={`automation-rule-item-${rule.id}`}
+                >
+                  <div className="min-w-0 flex-1 space-y-1">
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <span className="text-sm font-medium text-foreground">{rule.name}</span>
+                      <Badge variant={rule.enabled ? 'success' : 'secondary'}>
+                        {rule.enabled ? t('automations.form.enabledBadge') : t('automations.form.disabledBadge')}
+                      </Badge>
+                      {rule.aiDrafted && <Badge variant="proposal">{t('automations.form.aiDraftedBadge')}</Badge>}
+                    </div>
+                    {rule.description && <p className="text-xs text-muted-foreground">{rule.description}</p>}
+                    <div className="flex flex-wrap gap-1.5 text-xs">
+                      <Badge variant="outline">{triggerTranslation(t, rule.triggerEvent)}</Badge>
+                      {rule.conditions.length > 0 && (
+                        <Badge variant="outline">
+                          {t('automations.form.conditionsBadge', { count: String(rule.conditions.length) })}
+                        </Badge>
+                      )}
+                      {rule.actions.map((act, idx) => (
+                        <Badge key={idx} variant={actionTier(act.type) === 2 ? 'proposal' : 'secondary'}>
+                          {t(`automations.actions.${act.type}`)}
+                        </Badge>
+                      ))}
+                    </div>
+                  </div>
+                  {canManage && (
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <Button
+                        type="button"
+                        variant="outline"
+                        size="sm"
+                        className="min-h-11 sm:min-h-9"
+                        onClick={() => handleEditRule(rule)}
+                        data-testid={`automation-rule-edit-${rule.id}`}
+                      >
+                        <ProjectIcon name="edit" className="size-3.5" />
+                        <span>{t('automations.form.editBtn')}</span>
+                      </Button>
+                      <Button
+                        type="button"
+                        variant="outline"
+                        size="sm"
+                        className="min-h-11 sm:min-h-9"
+                        disabled={updateRule.isPending}
+                        onClick={() =>
+                          updateRule.mutate({
+                            projectId,
+                            ruleId: rule.id,
+                            enabled: !rule.enabled,
+                            idempotencyKey: crypto.randomUUID(),
+                          })
+                        }
+                        data-testid={`automation-rule-toggle-${rule.id}`}
+                      >
+                        {rule.enabled ? t('automations.form.toggleOff') : t('automations.form.toggleOn')}
+                      </Button>
+                      <Button
+                        type="button"
+                        variant="ghost"
+                        size="sm"
+                        className="min-h-11 sm:min-h-9"
+                        disabled={deleteRule.isPending}
+                        onClick={() =>
+                          deleteRule.mutate({
+                            projectId,
+                            ruleId: rule.id,
+                            idempotencyKey: crypto.randomUUID(),
+                          })
+                        }
+                        data-testid={`automation-rule-delete-${rule.id}`}
+                      >
+                        <ProjectIcon name="trash" className="size-3.5" />
+                        <span>{t('automations.form.deleteBtn')}</span>
+                      </Button>
+                    </div>
+                  )}
+                </li>
+              ))}
+            </ul>
+          )}
+        </div>
+      )}
+
+      {tab === 'proposals' && (
+        <div className="space-y-3">
+          {canWrite && (
+            <div className="flex justify-end">
+              <AiActionButton
+                aiModule="projects"
+                type="button"
+                variant="outline"
+                size="sm"
+                className="min-h-11 sm:min-h-9"
+                disabled={draftReleaseNotesMutation.isPending}
+                onClick={() => draftReleaseNotesMutation.mutate()}
+                data-testid="automations-vy-release-notes-btn"
+              >
+                <ProjectIcon name="sparkles" className="size-3.5" />
+                <span>{t('automations.proposals.releaseNotesBtn')}</span>
+              </AiActionButton>
+            </div>
+          )}
+
+          {proposalsQuery.isLoading ? (
+            <ListSkeleton rows={3} />
+          ) : proposals.length === 0 ? (
+            <Empty title={t('automations.proposals.empty')} compact />
+          ) : (
+            <ul className="space-y-2.5" data-testid="automations-proposals-list">
+              {proposals.map((prop) => {
+                const previewLines = formatProposalPayloadPreview(prop);
+                const needsVy = prop.payload.needsVyGeneration === true;
+                return (
+                  <li
+                    key={prop.id}
+                    className="space-y-2 rounded-lg border border-border bg-card p-3"
+                    data-testid={`automation-proposal-item-${prop.id}`}
+                  >
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <span className="text-sm font-medium text-foreground">
+                          {prop.title ?? t(`automations.proposals.actionType.${prop.actionType}`)}
+                        </span>
+                        <Badge variant={badgeVariantForProposalStatus(prop.status)}>
+                          {t(`automations.proposals.status.${prop.status}`)}
+                        </Badge>
+                        <AiWrittenBadge actorOrigin="mcp" tainted={prop.tainted} />
+                      </div>
+                      <span className="text-xs text-muted-foreground">{f.dateTime(prop.createdAt)}</span>
+                    </div>
+                    {prop.reason && <p className="text-xs text-muted-foreground">{prop.reason}</p>}
+                    {needsVy && previewLines.length === 0 && (
+                      <p className="text-xs text-muted-foreground">{t('automations.proposals.needsVyHint')}</p>
+                    )}
+                    {previewLines.length > 0 && (
+                      <div className="space-y-1 rounded border border-border bg-muted/25 p-2 text-xs text-foreground">
+                        {previewLines.map((line, i) => (
+                          <p key={i} className="whitespace-pre-wrap">
+                            {line}
+                          </p>
+                        ))}
+                      </div>
+                    )}
+                    {prop.decisionNote && <p className="text-xs text-muted-foreground">{prop.decisionNote}</p>}
+                    {prop.status === 'pending' && canWrite && (
+                      <div className="flex flex-wrap items-center gap-2 pt-1">
+                        <Input
+                          aria-label={t('automations.proposals.notePlaceholder')}
+                          value={decisionNotes[prop.id] ?? ''}
+                          onChange={(e) => setDecisionNotes((prev) => ({ ...prev, [prop.id]: e.target.value }))}
+                          placeholder={t('automations.proposals.notePlaceholder')}
+                          className="min-h-11 min-w-44 flex-1 sm:min-h-9"
+                          maxLength={500}
+                        />
+                        <Button
+                          type="button"
+                          size="sm"
+                          className="min-h-11 sm:min-h-9"
+                          disabled={approveProposal.isPending}
+                          onClick={() =>
+                            approveProposal.mutate({
+                              projectId,
+                              proposalId: prop.id,
+                              decisionNote: decisionNotes[prop.id]?.trim() || null,
+                              idempotencyKey: crypto.randomUUID(),
+                            })
+                          }
+                          data-testid={`automation-proposal-approve-${prop.id}`}
+                        >
+                          <ProjectIcon name="check" className="size-3.5" />
+                          <span>{t('automations.proposals.approveBtn')}</span>
+                        </Button>
+                        <Button
+                          type="button"
+                          variant="outline"
+                          size="sm"
+                          className="min-h-11 sm:min-h-9"
+                          disabled={rejectProposal.isPending}
+                          onClick={() =>
+                            rejectProposal.mutate({
+                              projectId,
+                              proposalId: prop.id,
+                              decisionNote: decisionNotes[prop.id]?.trim() || null,
+                              idempotencyKey: crypto.randomUUID(),
+                            })
+                          }
+                          data-testid={`automation-proposal-reject-${prop.id}`}
+                        >
+                          <ProjectIcon name="remove" className="size-3.5" />
+                          <span>{t('automations.proposals.rejectBtn')}</span>
+                        </Button>
+                      </div>
+                    )}
+                  </li>
+                );
+              })}
+            </ul>
+          )}
+        </div>
+      )}
+
+      {tab === 'runs' && (
+        <div className="space-y-2">
+          {runsQuery.isLoading ? (
+            <ListSkeleton rows={3} />
+          ) : runs.length === 0 ? (
+            <Empty title={t('automations.runs.empty')} compact />
+          ) : (
+            <ul className="space-y-2" data-testid="automations-runs-list">
+              {runs.map((run) => (
+                <li
+                  key={run.id}
+                  className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-border bg-card p-2.5 text-xs"
+                  data-testid={`automation-run-item-${run.id}`}
+                >
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <Badge variant={badgeVariantForRunStatus(run.status)}>
+                      {t(`automations.runs.status.${run.status}`)}
+                    </Badge>
+                    <Badge variant="outline">{triggerTranslation(t, run.triggerEvent)}</Badge>
+                    <Badge variant="secondary" className="tabular-nums">
+                      {t('automations.runs.depthBadge', { depth: String(run.depth) })}
+                    </Badge>
+                    {run.errorCode && <span className="font-mono text-muted-foreground">{run.errorCode}</span>}
+                  </div>
+                  <span className="text-muted-foreground">{f.dateTime(run.createdAt)}</span>
+                </li>
+              ))}
+            </ul>
+          )}
+        </div>
+      )}
+    </div>
+  );
+}
