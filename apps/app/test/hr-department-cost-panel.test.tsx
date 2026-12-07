@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // SSR & i18n tests for HR Stage 14C Department Personnel Cost Summary Panel (#6973).
+import { isValidElement, type ReactElement, type ReactNode } from 'react';
 import { QueryClientProvider } from '@tanstack/react-query';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
@@ -8,6 +9,80 @@ import { en } from '../src/i18n/messages/en.ts';
 import { vi as viMessages } from '../src/i18n/messages/vi.ts';
 
 const cache = vi.hoisted(() => ({ current: null as unknown as import('@tanstack/react-query').QueryClient }));
+const exportMock = vi.hoisted(() => vi.fn());
+const hookDriver = vi.hoisted(() => ({
+  inTargetComponent: false,
+  states: [] as unknown[],
+  stateCursor: 0,
+  mutations: [] as Array<{ isPending: boolean; error: unknown; variables: unknown; inFlight: Promise<void> | null }>,
+  mutationCursor: 0,
+}));
+
+vi.mock('react', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('react')>();
+  return {
+    ...actual,
+    useState: (<S,>(initialState?: S | (() => S)) => {
+      if (!hookDriver.inTargetComponent) return actual.useState(initialState as S);
+      const idx = hookDriver.stateCursor++;
+      if (idx >= hookDriver.states.length) {
+        hookDriver.states.push(typeof initialState === 'function' ? (initialState as () => S)() : initialState);
+      }
+      const setState = (action: S | ((prev: S) => S)) => {
+        const prev = hookDriver.states[idx] as S;
+        hookDriver.states[idx] = typeof action === 'function' ? (action as (p: S) => S)(prev) : action;
+      };
+      return [hookDriver.states[idx] as S, setState];
+    }) as typeof actual.useState,
+  };
+});
+
+vi.mock('@tanstack/react-query', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@tanstack/react-query')>();
+  return {
+    ...actual,
+    useMutation: ((options: {
+      onMutate?: (variables: unknown) => Promise<unknown> | unknown;
+      mutationFn?: (variables: unknown) => Promise<unknown>;
+      onSuccess?: (data: unknown, variables: unknown) => Promise<unknown> | unknown;
+    }) => {
+      if (!hookDriver.inTargetComponent) {
+        return actual.useMutation(options as Parameters<typeof actual.useMutation>[0]);
+      }
+      const idx = hookDriver.mutationCursor++;
+      if (idx >= hookDriver.mutations.length) {
+        hookDriver.mutations.push({ isPending: false, error: null, variables: undefined, inFlight: null });
+      }
+      const slot = hookDriver.mutations[idx]!;
+      return {
+        isPending: slot.isPending,
+        error: slot.error,
+        variables: slot.variables,
+        reset: () => {
+          slot.isPending = false;
+          slot.error = null;
+          slot.variables = undefined;
+        },
+        mutate: (variables?: unknown) => {
+          slot.isPending = true;
+          slot.error = null;
+          slot.variables = variables;
+          slot.inFlight = (async () => {
+            try {
+              await options.onMutate?.(variables);
+              const data = await options.mutationFn?.(variables);
+              await options.onSuccess?.(data, variables);
+              slot.isPending = false;
+            } catch (err) {
+              slot.error = err;
+              slot.isPending = false;
+            }
+          })();
+        },
+      };
+    }) as typeof actual.useMutation,
+  };
+});
 
 vi.mock('../src/lib/auth.ts', () => ({
   getConfig: () => ({ modules: ['hr'] }),
@@ -33,7 +108,7 @@ vi.mock('../src/lib/api.ts', async () => {
     client: {
       hr: {
         payroll: {
-          departmentCostExport: vi.fn(),
+          departmentCostExport: exportMock,
         },
       },
     },
@@ -141,7 +216,13 @@ function sampleSummary(over: Partial<HrDepartmentCostResult> = {}): HrDepartment
 
 describe('HR Stage 14C Department Cost Panel UI & i18n (#6973)', () => {
   beforeEach(() => {
+    hookDriver.inTargetComponent = false;
+    hookDriver.states = [];
+    hookDriver.stateCursor = 0;
+    hookDriver.mutations = [];
+    hookDriver.mutationCursor = 0;
     cache.current.clear();
+    exportMock.mockReset();
   });
 
   it('has complete vi and en translations without em/en dashes', () => {
@@ -153,8 +234,18 @@ describe('HR Stage 14C Department Cost Panel UI & i18n (#6973)', () => {
     expect(viMessages.commands.hr.payroll.department_cost.export).toBeTruthy();
     expect(en.commands.hr.payroll.department_cost.export).toBeTruthy();
 
-    const combined = `${JSON.stringify(viMessages.hrPayroll.departmentCost)} ${JSON.stringify(en.hrPayroll.departmentCost)}`;
+    const combined = `${JSON.stringify(viMessages.hrPayroll.departmentCost)} ${JSON.stringify(en.hrPayroll.departmentCost)} ${JSON.stringify(viMessages.hrPayroll.executive)} ${JSON.stringify(en.hrPayroll.executive)}`;
     expect(combined).not.toMatch(/[\u2013\u2014]/);
+    expect(Object.keys(viMessages.hrPayroll).sort()).toEqual(Object.keys(en.hrPayroll).sort());
+    expect(Object.keys(viMessages.hrPayroll.executive).sort()).toEqual(Object.keys(en.hrPayroll.executive).sort());
+    expect(viMessages.hrPayroll.departmentCost.exportDownloaded).toContain('{filename}');
+    expect(en.hrPayroll.departmentCost.exportDownloaded).toContain('{filename}');
+    expect(viMessages.hrPayroll.executive.exportDownloaded).toContain('{filename}');
+    expect(en.hrPayroll.executive.exportDownloaded).toContain('{filename}');
+    expect(viMessages.hrPayroll.bankFileDownloaded).toContain('{filename}');
+    expect(en.hrPayroll.bankFileDownloaded).toContain('{filename}');
+    expect(viMessages.hrPayroll.printPayslipNotice).toBeTruthy();
+    expect(en.hrPayroll.printPayslipNotice).toBeTruthy();
   });
 
   it('validates month range rules (order and 12-month max span)', () => {
@@ -245,5 +336,95 @@ describe('HR Stage 14C Department Cost Panel UI & i18n (#6973)', () => {
     );
     expect(multiHtml).toContain('data-testid="hr-dept-cost-entity-select"');
     expect(multiHtml).toContain('data-testid="hr-dept-cost-error"');
+  });
+
+  it('renders role="status" Notice confirmation after successful XLSX export', async () => {
+    exportMock.mockResolvedValueOnce({
+      filename: 'chi-phi-phong-ban-2026-09-2026-10.xlsx',
+      mimeType: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+      base64: 'QQ==',
+    });
+
+    const fakeLink = { href: '', download: '', rel: '', click: vi.fn() };
+    const prevDocument = globalThis.document;
+    const prevWindow = globalThis.window;
+    let createUrlSpy: ReturnType<typeof vi.spyOn> | undefined;
+
+    let capturedTree: ReactNode = null;
+    function Probe() {
+      hookDriver.inTargetComponent = true;
+      hookDriver.stateCursor = 0;
+      hookDriver.mutationCursor = 0;
+      try {
+        capturedTree = HrDepartmentCostPanel({ summaryOverride: sampleSummary(), entitiesOverride: [] });
+        return capturedTree;
+      } finally {
+        hookDriver.inTargetComponent = false;
+      }
+    }
+
+    const findExportBtn = (node: ReactNode): ReactElement<Record<string, unknown>> | null => {
+      if (!node || typeof node !== 'object') return null;
+      if (Array.isArray(node)) {
+        for (const item of node) {
+          const hit = findExportBtn(item);
+          if (hit) return hit;
+        }
+        return null;
+      }
+      if (isValidElement(node)) {
+        const el = node as ReactElement<Record<string, unknown>>;
+        if (el.props['data-testid'] === 'hr-dept-cost-export-btn') return el;
+        return findExportBtn(el.props.children as ReactNode);
+      }
+      return null;
+    };
+
+    try {
+      vi.stubGlobal('document', {
+        documentElement: { lang: 'vi' },
+        createElement: () => fakeLink,
+        body: { appendChild: vi.fn(), removeChild: vi.fn() },
+      });
+      vi.stubGlobal('window', { setTimeout: vi.fn() });
+      createUrlSpy = vi.spyOn(URL, 'createObjectURL').mockReturnValue('blob:test');
+
+      setActiveLocale('vi');
+      renderToStaticMarkup(
+        <QueryClientProvider client={cache.current}>
+          <I18nProvider>
+            <Probe />
+          </I18nProvider>
+        </QueryClientProvider>,
+      );
+
+      const exportBtn = findExportBtn(capturedTree)!;
+      (exportBtn.props.onClick as () => void)();
+      await hookDriver.mutations[0]?.inFlight;
+
+      const afterHtml = renderToStaticMarkup(
+        <QueryClientProvider client={cache.current}>
+          <I18nProvider>
+            <Probe />
+          </I18nProvider>
+        </QueryClientProvider>,
+      );
+      expect(afterHtml).toContain('data-testid="hr-dept-cost-export-notice"');
+      expect(afterHtml).toContain('role="status"');
+      expect(afterHtml).toContain('chi-phi-phong-ban-2026-09-2026-10.xlsx');
+    } finally {
+      createUrlSpy?.mockRestore();
+      vi.unstubAllGlobals();
+      if (prevDocument === undefined) {
+        Reflect.deleteProperty(globalThis, 'document');
+      } else {
+        vi.stubGlobal('document', prevDocument);
+      }
+      if (prevWindow === undefined) {
+        Reflect.deleteProperty(globalThis, 'window');
+      } else {
+        vi.stubGlobal('window', prevWindow);
+      }
+    }
   });
 });

@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // UI tests for Stage 14B (#6972, S14-2): JD-CV criteria screening panel, channel ROI analytics table,
 // granular candidate sourceChannel selector/filter, and command i18n keys in VI and EN.
+import { isValidElement, type ReactElement, type ReactNode } from 'react';
 import { QueryClientProvider } from '@tanstack/react-query';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
@@ -15,7 +16,123 @@ import {
 import { en } from '../src/i18n/messages/en.ts';
 import { vi as viMessages } from '../src/i18n/messages/vi.ts';
 
+interface DrivenMutationOptions {
+  mutationFn?: (variables: unknown) => Promise<unknown>;
+  onSuccess?: (data: unknown, variables: unknown) => Promise<unknown> | unknown;
+}
+
+interface DrivenMutationSlot {
+  isPending: boolean;
+  error: unknown;
+  variables: unknown;
+  inFlight: Promise<void> | null;
+  options?: DrivenMutationOptions;
+}
+
 const cache = vi.hoisted(() => ({ current: null as unknown as import('@tanstack/react-query').QueryClient }));
+const routerState = vi.hoisted(() => ({ slug: 'acme' }));
+const screenDraftMock = vi.hoisted(() => vi.fn());
+const hookDriver = vi.hoisted(() => ({
+  inTargetComponent: false,
+  states: [] as unknown[],
+  stateCursor: 0,
+  refs: [] as Array<{ current: unknown }>,
+  refCursor: 0,
+  mutations: [] as DrivenMutationSlot[],
+  mutationCursor: 0,
+  effects: [] as Array<{ deps: unknown[] | undefined; cleanup?: () => void }>,
+  effectCursor: 0,
+}));
+
+vi.mock('react', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('react')>();
+  return {
+    ...actual,
+    useState: (<S,>(initialState?: S | (() => S)) => {
+      if (!hookDriver.inTargetComponent) return actual.useState(initialState as S);
+      const idx = hookDriver.stateCursor++;
+      if (idx >= hookDriver.states.length) {
+        hookDriver.states.push(typeof initialState === 'function' ? (initialState as () => S)() : initialState);
+      }
+      const setState = (action: S | ((prev: S) => S)) => {
+        const prev = hookDriver.states[idx] as S;
+        hookDriver.states[idx] = typeof action === 'function' ? (action as (p: S) => S)(prev) : action;
+      };
+      return [hookDriver.states[idx] as S, setState];
+    }) as typeof actual.useState,
+    useRef: (<T,>(initialValue: T) => {
+      if (!hookDriver.inTargetComponent) return actual.useRef(initialValue);
+      const idx = hookDriver.refCursor++;
+      if (idx >= hookDriver.refs.length) {
+        hookDriver.refs.push({ current: initialValue });
+      }
+      return hookDriver.refs[idx] as { current: T };
+    }) as typeof actual.useRef,
+    useEffect: ((effect: () => void | (() => void), deps?: unknown[]) => {
+      if (!hookDriver.inTargetComponent) return actual.useEffect(effect, deps);
+      const idx = hookDriver.effectCursor++;
+      const prev = hookDriver.effects[idx];
+      const changed =
+        !prev ||
+        !deps ||
+        !prev.deps ||
+        deps.length !== prev.deps.length ||
+        deps.some((d, i) => !Object.is(d, prev.deps![i]));
+      if (changed) {
+        prev?.cleanup?.();
+        const cleanup = effect();
+        hookDriver.effects[idx] = { deps, ...(typeof cleanup === 'function' ? { cleanup } : {}) };
+      }
+    }) as typeof actual.useEffect,
+  };
+});
+
+vi.mock('@tanstack/react-query', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@tanstack/react-query')>();
+  return {
+    ...actual,
+    useMutation: ((options: DrivenMutationOptions) => {
+      if (!hookDriver.inTargetComponent) {
+        return actual.useMutation(options as Parameters<typeof actual.useMutation>[0]);
+      }
+      const idx = hookDriver.mutationCursor++;
+      if (idx >= hookDriver.mutations.length) {
+        hookDriver.mutations.push({ isPending: false, error: null, variables: undefined, inFlight: null, options });
+      }
+      const slot = hookDriver.mutations[idx]!;
+      slot.options = options;
+      return {
+        isPending: slot.isPending,
+        error: slot.error,
+        variables: slot.variables,
+        reset: () => {
+          slot.isPending = false;
+          slot.error = null;
+          slot.variables = undefined;
+        },
+        mutate: (variables?: unknown) => {
+          slot.isPending = true;
+          slot.error = null;
+          slot.variables = variables;
+          slot.inFlight = (async () => {
+            try {
+              const data = await slot.options?.mutationFn?.(variables);
+              await slot.options?.onSuccess?.(data, variables);
+              slot.isPending = false;
+            } catch (err) {
+              slot.error = err;
+              slot.isPending = false;
+            }
+          })();
+        },
+      };
+    }) as typeof actual.useMutation,
+  };
+});
+
+vi.mock('@tanstack/react-router', () => ({
+  useParams: () => ({ slug: routerState.slug }),
+}));
 
 vi.mock('../src/lib/api.ts', async () => {
   const { QueryClient } = await import('@tanstack/react-query');
@@ -53,7 +170,7 @@ vi.mock('../src/lib/api.ts', async () => {
           openings: { add: vi.fn(), edit: vi.fn(), close: vi.fn() },
           candidates: { add: vi.fn(), edit: vi.fn(), moveStage: vi.fn(), scheduleInterview: vi.fn(), cancelInterview: vi.fn(), hire: vi.fn(), erase: vi.fn() },
           brief: vi.fn(),
-          screenDraft: vi.fn(),
+          screenDraft: screenDraftMock,
           inviteDraft: vi.fn(),
         },
       },
@@ -173,7 +290,17 @@ function wrap(ui: React.ReactNode, locale: 'vi' | 'en') {
 
 describe('HR Stage 14B JD-CV screening & granular channel ROI UI (#6972)', () => {
   beforeEach(() => {
+    hookDriver.inTargetComponent = false;
+    hookDriver.states = [];
+    hookDriver.stateCursor = 0;
+    hookDriver.refs = [];
+    hookDriver.refCursor = 0;
+    hookDriver.mutations = [];
+    hookDriver.mutationCursor = 0;
+    hookDriver.effects = [];
+    hookDriver.effectCursor = 0;
     cache.current.clear();
+    screenDraftMock.mockReset();
   });
 
   it('registers Stage 14B command i18n keys and renders JD-CV criteria screening panel in VI and EN', () => {
@@ -254,5 +381,93 @@ describe('HR Stage 14B JD-CV screening & granular channel ROI UI (#6972)', () =>
     const pageEn = wrap(<HrRecruitingPage />, 'en');
     expect(pageEn).toContain('hr-filter-source-channel');
     expect(pageEn).toContain('CareerViet');
+  });
+
+  it('keys HrRecruitingPage content by orgSlug so org switches remount cleanly', () => {
+    routerState.slug = 'org-a';
+    const treeA = HrRecruitingPage();
+    expect(isValidElement(treeA) && treeA.key).toBe('org-a');
+
+    routerState.slug = 'org-b';
+    const treeB = HrRecruitingPage();
+    expect(isValidElement(treeB) && treeB.key).toBe('org-b');
+  });
+
+  it('guards screenDraft onSuccess when includeNotes or candidate changes while in flight', async () => {
+    let resolveDeferred!: (res: HrCandidateScreenResult) => void;
+    screenDraftMock.mockImplementationOnce(
+      () =>
+        new Promise<HrCandidateScreenResult>((resolve) => {
+          resolveDeferred = resolve;
+        }),
+    );
+
+    let capturedTree: ReactNode = null;
+    function Probe({ candidateId }: { candidateId: string }) {
+      hookDriver.inTargetComponent = true;
+      hookDriver.stateCursor = 0;
+      hookDriver.refCursor = 0;
+      hookDriver.mutationCursor = 0;
+      hookDriver.effectCursor = 0;
+      try {
+        capturedTree = CandidateScreenPanel({ candidateId, candidateVersion: 'v1' });
+        return capturedTree;
+      } finally {
+        hookDriver.inTargetComponent = false;
+      }
+    }
+
+    const findByTestId = (node: ReactNode, testId: string): ReactElement<Record<string, unknown>> | null => {
+      if (!node || typeof node !== 'object') return null;
+      if (Array.isArray(node)) {
+        for (const item of node) {
+          const hit = findByTestId(item, testId);
+          if (hit) return hit;
+        }
+        return null;
+      }
+      if (isValidElement(node)) {
+        const el = node as ReactElement<Record<string, unknown>>;
+        if (el.props['data-testid'] === testId) return el;
+        return findByTestId(el.props.children as ReactNode, testId);
+      }
+      return null;
+    };
+
+    setActiveLocale('vi');
+    renderToStaticMarkup(
+      <QueryClientProvider client={cache.current}>
+        <I18nProvider>
+          <Probe candidateId={CANDIDATE_ID} />
+        </I18nProvider>
+      </QueryClientProvider>,
+    );
+
+    const runBtn = findByTestId(capturedTree, 'hr-candidate-screen-run')!;
+    (runBtn.props.onClick as () => void)();
+    const inFlight = hookDriver.mutations[0]?.inFlight;
+
+    // Toggle includeNotes while screenDraft is still in flight.
+    const includeNotesBox = findByTestId(capturedTree, 'hr-candidate-screen-include-notes')!;
+    (includeNotesBox.props.onChange as (e: { target: { checked: boolean } }) => void)({ target: { checked: true } });
+    renderToStaticMarkup(
+      <QueryClientProvider client={cache.current}>
+        <I18nProvider>
+          <Probe candidateId={CANDIDATE_ID} />
+        </I18nProvider>
+      </QueryClientProvider>,
+    );
+
+    resolveDeferred(sampleScreenResult);
+    await inFlight;
+
+    const afterHtml = renderToStaticMarkup(
+      <QueryClientProvider client={cache.current}>
+        <I18nProvider>
+          <Probe candidateId={CANDIDATE_ID} />
+        </I18nProvider>
+      </QueryClientProvider>,
+    );
+    expect(afterHtml).not.toContain('data-testid="hr-candidate-screen-result"');
   });
 });

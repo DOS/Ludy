@@ -3,6 +3,7 @@
 // job openings, candidate pipeline, calendar interview scheduling without candidate PII in calendar titles,
 // 1-click hire to payroll employee + initial employment, R3 candidate erasure, and Ly pseudonymized screening brief.
 import { useInfiniteQuery, useMutation, useQuery } from '@tanstack/react-query';
+import { useParams } from '@tanstack/react-router';
 import { useEffect, useRef, useState } from 'react';
 import { useLocale, useTranslations } from 'use-intl';
 import {
@@ -846,7 +847,7 @@ export function RecruitingBriefPanel({
           {t('ly.run')}
         </Button>
       </div>
-      <label className="mt-2 flex items-center gap-2 text-xs text-subtle-foreground" data-testid="hr-recruiting-ly-include-notes-label">
+      <label className="mt-2 flex cursor-pointer items-center gap-2 text-xs text-subtle-foreground max-md:min-h-11" data-testid="hr-recruiting-ly-include-notes-label">
         <input
           type="checkbox"
           checked={includeNotes}
@@ -1416,7 +1417,7 @@ export function HireCandidatePanel({
         </p>
       )}
       {needsOverride && (
-        <label className="mt-3 flex items-center gap-2 text-xs text-subtle-foreground">
+        <label className="mt-3 flex cursor-pointer items-center gap-2 text-xs text-subtle-foreground max-md:min-h-11">
           <input type="checkbox" checked={draft.allowDirectHire} onChange={(e) => updateField('allowDirectHire', e.target.checked)} />
           {t('hire.allowDirect')}
         </label>
@@ -1664,7 +1665,7 @@ export function CandidateDetailPanel({
   );
 }
 
-export function HrRecruitingPage() {
+export function HrRecruitingContent() {
   const t = useTranslations('hrRecruiting');
   const f = useFormat();
   const org = useQuery(orpc.org.get.queryOptions());
@@ -1827,7 +1828,7 @@ export function HrRecruitingPage() {
       <section className="mb-6 min-w-0">
         <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
           <h2 className="text-base font-medium text-foreground">{t('openingsTitle')}</h2>
-          <label className="flex items-center gap-1 text-xs text-subtle-foreground">
+          <label className="flex cursor-pointer items-center gap-1.5 text-xs text-subtle-foreground max-md:min-h-11">
             <input type="checkbox" checked={showClosed} onChange={(e) => setShowClosed(e.target.checked)} />
             {t('showClosedOpenings')}
           </label>
@@ -1855,7 +1856,7 @@ export function HrRecruitingPage() {
                   <TableCell className="font-medium">
                     <button
                       type="button"
-                      className="text-left hover:underline"
+                      className="inline-flex items-center text-left hover:underline max-md:min-h-11"
                       onClick={() => setSelectedOpeningId((cur) => (cur === o.id ? '' : o.id))}
                     >
                       {o.title}
@@ -2014,4 +2015,9 @@ export function HrRecruitingPage() {
       </section>
     </>
   );
+}
+
+export function HrRecruitingPage() {
+  const { slug = '' } = (useParams({ strict: false }) as { slug?: string } | undefined) ?? {};
+  return <HrRecruitingContent key={slug} />;
 }

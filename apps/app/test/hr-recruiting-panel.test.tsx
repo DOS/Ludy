@@ -23,6 +23,10 @@ import { translatorFor } from '../src/i18n/runtime.ts';
 
 const cache = vi.hoisted(() => ({ current: null as unknown as import('@tanstack/react-query').QueryClient }));
 
+vi.mock('@tanstack/react-router', () => ({
+  useParams: () => ({ slug: 'acme' }),
+}));
+
 vi.mock('../src/lib/api.ts', async () => {
   const { QueryClient: QC } = await import('@tanstack/react-query');
   cache.current = new QC();

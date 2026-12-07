@@ -444,7 +444,7 @@ export function CandidateEmailPanel({
           </div>
 
           <div
-            className="space-y-1.5 rounded-md border border-border bg-muted/30 p-3 text-xs"
+            className="min-w-0 space-y-1.5 rounded-md border border-border bg-muted/30 p-3 text-xs"
             data-testid="hr-candidate-email-preview"
           >
             <div className="flex flex-wrap items-center justify-between gap-2">
@@ -453,8 +453,10 @@ export function CandidateEmailPanel({
                 {t('previewRecipient', { email: candidate.email ?? '-' })}
               </span>
             </div>
-            <p className="font-medium text-foreground">{subject.trim() || '-'}</p>
-            <p className="whitespace-pre-wrap text-muted-foreground">{livePreviewBody || '-'}</p>
+            <p className="font-medium break-words text-foreground">{subject.trim() || '-'}</p>
+            <p className="whitespace-pre-wrap break-words [overflow-wrap:anywhere] text-muted-foreground" data-testid="hr-candidate-email-preview-body">
+              {livePreviewBody || '-'}
+            </p>
           </div>
 
           {sendEmail.error && <ErrorText>{errorMessage(sendEmail.error)}</ErrorText>}

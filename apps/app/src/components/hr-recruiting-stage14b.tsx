@@ -3,7 +3,7 @@
 // with deterministic score %, matched/partial/missing criteria breakdown, transparent explanation,
 // and Vietnam Law on AI 134/2025/QH15 human-decision notice (`tainted: true`, `autoRejected: false`).
 import { useMutation } from '@tanstack/react-query';
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { useLocale, useTranslations } from 'use-intl';
 import type { HrCandidateScreenResult } from '@ludy/kernel-contract';
 import { Alert } from '@ludy/ui/components/alert';
@@ -37,21 +37,28 @@ export function CandidateScreenPanel({
   const [lastKey, setLastKey] = useState(`${candidateId}:${candidateVersion}`);
 
   const currentKey = `${candidateId}:${candidateVersion}`;
+  const promptKey = `${currentKey}:${locale}:${includeNotes ? 'notes' : 'no-notes'}`;
+  const requestSeqRef = useRef(0);
+
   useEffect(() => {
     if (lastKey !== currentKey) {
+      requestSeqRef.current += 1;
       setLastKey(currentKey);
       setResult(initialResult ?? null);
     }
   }, [currentKey, lastKey, initialResult]);
 
   const run = useMutation({
-    mutationFn: () =>
+    mutationFn: (vars: { requestedKey: string; requestId: number; sendNotes: boolean }) =>
       client.hr.recruiting.screenDraft({
         candidateId,
         lang: locale,
-        includeNotes,
+        includeNotes: vars.sendNotes,
       }),
-    onSuccess: (data) => {
+    onSuccess: (data, vars) => {
+      if (vars.requestedKey !== promptKey || vars.requestId !== requestSeqRef.current) {
+        return;
+      }
       setResult(data);
     },
   });
@@ -74,7 +81,13 @@ export function CandidateScreenPanel({
           variant="secondary"
           className="min-h-11"
           loading={run.isPending}
-          onClick={() => run.mutate()}
+          onClick={() =>
+            run.mutate({
+              requestedKey: promptKey,
+              requestId: (requestSeqRef.current += 1),
+              sendNotes: includeNotes,
+            })
+          }
           data-testid="hr-candidate-screen-run"
         >
           {run.isPending ? t('running') : t('run')}
@@ -86,7 +99,10 @@ export function CandidateScreenPanel({
           type="checkbox"
           className="h-4 w-4"
           checked={includeNotes}
-          onChange={(e) => setIncludeNotes(e.target.checked)}
+          onChange={(e) => {
+            requestSeqRef.current += 1;
+            setIncludeNotes(e.target.checked);
+          }}
           data-testid="hr-candidate-screen-include-notes"
         />
         <span>{t('includeNotes')}</span>

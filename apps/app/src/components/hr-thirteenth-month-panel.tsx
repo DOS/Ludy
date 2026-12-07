@@ -179,13 +179,15 @@ export function ThirteenthMonthPanel({
             {rows.map((r) => (
               <TableRow key={r.lineId} data-testid="hr-13th-month-row">
                 <TableCell>
-                  <input
-                    type="checkbox"
-                    aria-label={r.employeeName}
-                    checked={r.checked}
-                    onChange={(e) => setSelected((prev) => ({ ...prev, [r.lineId]: e.target.checked }))}
-                    data-testid="hr-13th-month-select"
-                  />
+                  <label className="inline-flex cursor-pointer items-center justify-center max-md:min-h-11 max-md:min-w-11">
+                    <input
+                      type="checkbox"
+                      aria-label={r.employeeName}
+                      checked={r.checked}
+                      onChange={(e) => setSelected((prev) => ({ ...prev, [r.lineId]: e.target.checked }))}
+                      data-testid="hr-13th-month-select"
+                    />
+                  </label>
                 </TableCell>
                 <TableCell className="font-medium">{r.employeeName}</TableCell>
                 <TableCell className="text-xs text-muted-foreground tabular-nums">
