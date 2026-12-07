@@ -73,7 +73,19 @@ function Clicks({ page }: { page: Page }) {
   );
 }
 
-function Editor({ page, orgName, canManage }: { page: Page | null; orgName: string; canManage: boolean }) {
+function Editor({
+  page,
+  orgName,
+  canManage,
+  tab,
+  onTabChange,
+}: {
+  page: Page | null;
+  orgName: string;
+  canManage: boolean;
+  tab: 'content' | 'settings';
+  onTabChange: (tab: 'content' | 'settings') => void;
+}) {
   const t = useTranslations('social.bio');
   const [d, setD] = useState<Draft>(() => draftOf(page, orgName));
   const save = useMutation({
@@ -95,7 +107,7 @@ function Editor({ page, orgName, canManage }: { page: Page | null; orgName: stri
   return (
     <div className="grid gap-4 lg:grid-cols-[1fr_20rem]">
       <Card className="block space-y-4 p-4">
-        <Tabs defaultValue="content" className="gap-4">
+        <Tabs value={tab} onValueChange={(v) => onTabChange(v as 'content' | 'settings')} className="gap-4">
           <TabsList variant="line" className="w-full justify-start border-b border-border">
             <TabsTrigger value="content" className="flex-none px-3 max-md:min-h-11">
               {t('tabContent')}
@@ -187,6 +199,7 @@ function Editor({ page, orgName, canManage }: { page: Page | null; orgName: stri
 export function SocialBioPage() {
   const { slug } = useParams({ strict: false }) as { slug: string };
   const t = useTranslations('social.bio');
+  const [tab, setTab] = useState<'content' | 'settings'>('content');
   const me = useQuery(orpc.me.get.queryOptions());
   const org = me.data?.orgs.find((o) => o.slug === slug);
   const canManage = org?.role === 'owner' || org?.role === 'admin';
@@ -197,7 +210,7 @@ export function SocialBioPage() {
         title={t('pageTitle')}
         subtitle={t('subtitle')}
         actions={
-          <Link to="/o/$slug/social" params={{ slug }} className="inline-flex h-9 items-center px-2.5 text-sm text-muted-foreground hover:text-foreground">
+          <Link to="/o/$slug/social" params={{ slug }} className="inline-flex h-9 items-center px-2.5 text-sm text-muted-foreground hover:text-foreground max-md:min-h-11">
             {t('back')}
           </Link>
         }
@@ -218,7 +231,7 @@ export function SocialBioPage() {
               )}
             </div>
           )}
-          <Editor key={`${slug}-${page.data?.updatedAt ?? 'new'}`} page={page.data ?? null} orgName={org?.name ?? ''} canManage={canManage} />
+          <Editor key={`${slug}-${page.data?.updatedAt ?? 'new'}`} page={page.data ?? null} orgName={org?.name ?? ''} canManage={canManage} tab={tab} onTabChange={setTab} />
         </>
       )}
     </div>

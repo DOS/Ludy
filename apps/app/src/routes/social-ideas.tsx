@@ -381,6 +381,10 @@ export function SocialIdeasPage() {
       refresh();
     },
   });
+  const closeAdd = () => {
+    setAdding(false);
+    create.reset();
+  };
   const ideas = list.data?.ideas ?? [];
   return (
     <div className="space-y-4">
@@ -417,19 +421,13 @@ export function SocialIdeasPage() {
         </Sheet>
       )}
       {canWrite && (
-        <Sheet
-          open={adding}
-          onOpenChange={(open) => {
-            setAdding(open);
-            if (!open) create.reset();
-          }}
-        >
+        <Sheet open={adding} onOpenChange={(open) => (open ? setAdding(true) : closeAdd())}>
           <SheetContent closeLabel={tCommon('close')} className="sm:max-w-lg" data-testid="idea-create-sheet">
             <SheetHeader>
               <SheetTitle>{t('new')}</SheetTitle>
             </SheetHeader>
             <SheetBody>
-              {adding && <IdeaForm id="idea-new" initial={EMPTY} labels={labels} onSave={(d) => create.mutate(d)} onCancel={() => setAdding(false)} pending={create.isPending} error={create.error} />}
+              {adding && <IdeaForm id="idea-new" initial={EMPTY} labels={labels} onSave={(d) => create.mutate(d)} onCancel={closeAdd} pending={create.isPending} error={create.error} />}
             </SheetBody>
           </SheetContent>
         </Sheet>

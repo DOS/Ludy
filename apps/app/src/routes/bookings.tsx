@@ -331,7 +331,7 @@ export function BookingsPage() {
                   </BookingSettingsLink>
                 </div>
               ) : null}
-              <div className="border-t border-border pt-4">{shareOpen && <BookingFeedCard />}</div>
+              <div className={cn(link.loaded && 'border-t border-border pt-4')}>{shareOpen && <BookingFeedCard />}</div>
             </SheetBody>
           </SheetContent>
         </Sheet>
