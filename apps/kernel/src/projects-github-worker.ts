@@ -116,6 +116,8 @@ export type ProjectsGithubHydrateJob =
       readonly deliveryId: string;
       readonly taskNumbers: readonly number[];
       readonly taskIds: readonly string[];
+      readonly latestCommitSha?: string | null | undefined;
+      readonly latestCommitMessage?: string | null | undefined;
     };
 
 export function projectsGithubHydrateJobOptions(job: ProjectsGithubHydrateJob) {
@@ -359,6 +361,10 @@ async function applyParsedEventToBinding(
           deliveryId,
           taskNumbers: matchedNumbers,
           taskIds: matchedTaskIds,
+          ...('latestCommitSha' in parsed && parsed.latestCommitSha ? { latestCommitSha: parsed.latestCommitSha } : {}),
+          ...('latestCommitMessage' in parsed && parsed.latestCommitMessage
+            ? { latestCommitMessage: parsed.latestCommitMessage }
+            : {}),
         });
       } catch (error) {
         await sql`
@@ -953,7 +959,10 @@ export async function runGithubHydrateJob(
         draft: pr.externalState === 'draft',
         merged: pr.externalState === 'merged',
         remoteUpdatedAt: pr.updatedAt,
-        ...('latestCommitSha' in pr && pr.latestCommitSha !== undefined ? { latestCommitSha: pr.latestCommitSha } : {}),
+        ...(('latestCommitSha' in pr && pr.latestCommitSha) || job.latestCommitSha
+          ? { latestCommitSha: ('latestCommitSha' in pr && pr.latestCommitSha) || job.latestCommitSha }
+          : {}),
+        ...(job.latestCommitMessage ? { latestCommitMessage: job.latestCommitMessage } : {}),
         matches,
       },
       { actor: SYSTEM, orgId: job.orgId },

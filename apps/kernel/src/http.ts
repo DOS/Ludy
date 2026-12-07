@@ -1816,7 +1816,7 @@ export function createHttpApp(deps: HttpDeps) {
         app.post(
           path,
           async (c, next) => {
-            if (!isGithubHookKey(c.req.param('hookKey'))) return c.json({ code: 'NOT_FOUND' }, 404);
+            if (!isGithubHookKey(c.req.param('hookKey') ?? '')) return c.json({ code: 'NOT_FOUND' }, 404);
             const decision = githubAddressLimit.take(clientBucket(clientIp(c, config.TRUSTED_PROXY_HOPS)));
             if (!decision.allowed) {
               warnIfUntrustedProxy(c, config.TRUSTED_PROXY_HOPS);
@@ -1831,7 +1831,7 @@ export function createHttpApp(deps: HttpDeps) {
               const outcome = await acceptGithubPatHook(
                 runtime,
                 {
-                  hookKey: c.req.param('hookKey'),
+                  hookKey: c.req.param('hookKey') ?? '',
                   provider,
                   signature256: c.req.header(headers.sig),
                   eventType: c.req.header(headers.event),

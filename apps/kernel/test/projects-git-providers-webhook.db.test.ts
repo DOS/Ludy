@@ -162,6 +162,8 @@ suite('Projects GitLab & Bitbucket integration on PostgreSQL (#7031)', () => {
     };
   }
 
+  const asUser = (userId: string) => ({ type: 'user' as const, userId, aal: 'aal1' as const, sessionId: randomUUID() });
+
   let orgASlug = '';
   let orgBSlug = '';
   let orgAId = '';
@@ -235,7 +237,6 @@ suite('Projects GitLab & Bitbucket integration on PostgreSQL (#7031)', () => {
     ownerA.userId = await upsertIdentity(appDb, { issuer: ISSUER, subject: ownerA.subject, email: ownerA.email, name: 'Git Owner A' });
     ownerB.userId = await upsertIdentity(appDb, { issuer: ISSUER, subject: ownerB.subject, email: ownerB.email, name: 'Git Owner B' });
 
-    const asUser = (userId: string) => ({ type: 'user' as const, userId, aal: 'aal1' as const, sessionId: randomUUID() });
     const orgA = await createOrg(runtime, asUser(ownerA.userId), 'Git Org A');
     const orgB = await createOrg(runtime, asUser(ownerB.userId), 'Git Org B');
     orgAId = orgA.orgId;
@@ -257,17 +258,13 @@ suite('Projects GitLab & Bitbucket integration on PostgreSQL (#7031)', () => {
   it('connects GitLab with subgroup repo, hides from channelList, enforces opaque 404, verifies token, syncs MR + commit SHA, and auto-stops on 10 refusals', async () => {
     const createdProj = await rpc(app, 'projects/create', ownerA, { name: 'GitLab Project', idempotencyKey: randomUUID() }, orgASlug);
     expect(createdProj.status).toBe(200);
-    const projectId = (createdProj.body as { project: { id: string } }).project.id;
+    const projectId = (createdProj.body as { projectId: string }).projectId;
 
-    const createdTask = await rpc(
-      app,
-      'projects/taskAdd',
-      ownerA,
-      { projectId, title: 'Implement GitLab webhook', idempotencyKey: randomUUID() },
-      orgASlug,
+    const { taskId } = await runtime.execute<{ taskId: string }>(
+      'projects.task.create',
+      { projectId, title: 'Implement GitLab webhook', assigneePositionId: null },
+      { actor: asUser(ownerA.userId), orgId: orgAId, idempotencyKey: randomUUID() },
     );
-    expect(createdTask.status).toBe(200);
-    const taskId = (createdTask.body as { taskId: string }).taskId;
 
     const connected = await rpc(
       app,
@@ -430,17 +427,13 @@ suite('Projects GitLab & Bitbucket integration on PostgreSQL (#7031)', () => {
   it('connects Bitbucket Cloud, hides from channelList, verifies HMAC-SHA256, and links merged PR with commit SHA', async () => {
     const createdProj = await rpc(app, 'projects/create', ownerA, { name: 'Bitbucket Project', idempotencyKey: randomUUID() }, orgASlug);
     expect(createdProj.status).toBe(200);
-    const projectId = (createdProj.body as { project: { id: string } }).project.id;
+    const projectId = (createdProj.body as { projectId: string }).projectId;
 
-    const createdTask = await rpc(
-      app,
-      'projects/taskAdd',
-      ownerA,
-      { projectId, title: 'Implement Bitbucket webhook', idempotencyKey: randomUUID() },
-      orgASlug,
+    const { taskId } = await runtime.execute<{ taskId: string }>(
+      'projects.task.create',
+      { projectId, title: 'Implement Bitbucket webhook', assigneePositionId: null },
+      { actor: asUser(ownerA.userId), orgId: orgAId, idempotencyKey: randomUUID() },
     );
-    expect(createdTask.status).toBe(200);
-    const taskId = (createdTask.body as { taskId: string }).taskId;
 
     const connected = await rpc(
       app,
