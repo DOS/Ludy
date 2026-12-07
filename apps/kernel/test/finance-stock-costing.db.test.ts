@@ -40,14 +40,19 @@ suite('stock costing methods (#7039)', () => {
   }
   const rows = <T extends pg.QueryResultRow = Record<string, unknown>>(text: string, values: unknown[] = []) => admin(async (c) => (await c.query<T>(text, values)).rows);
   const identity = (name: string) => upsertIdentity(db, { issuer: 'test', subject: randomUUID(), email: `${name}-${randomUUID().slice(0, 8)}@costing.test`, name: null });
-  type Org = { orgId: string; owner: string; admin: string; member: string; viewer: string; entityId: string };
+  type Org = { orgId: string; owner: string; admin: string; member: string; viewer: string; entityId: string; supplierId: string };
+  let invoiceSeq = 0;
   async function org(): Promise<Org> {
     const owner = await identity('owner');
     const { orgId } = await createOrg(rt, asUser(owner), `Công ty Giá Vốn ${randomUUID().slice(0, 6)}`);
     const [adminUser, member, viewer] = await Promise.all([identity('admin'), identity('member'), identity('viewer')]);
     await admin((c) => c.query("INSERT INTO ludy_kernel.tenant_member (org_id, user_id, role) VALUES ($1, $2, 'admin'), ($1, $3, 'member'), ($1, $4, 'viewer')", [orgId, adminUser, member, viewer]));
     const [le] = await rows<{ id: string }>('SELECT id::text AS id FROM ludy_kernel.legal_entity WHERE org_id = $1 AND is_default', [orgId]);
-    return { orgId, owner, admin: adminUser, member, viewer, entityId: le?.id ?? '' };
+    const [supplier] = await rows<{ id: string }>(
+      "INSERT INTO ludy_kernel.party (org_id, name, kind) VALUES ($1, 'NCC Giá Vốn', 'vendor') RETURNING id::text AS id",
+      [orgId],
+    );
+    return { orgId, owner, admin: adminUser, member, viewer, entityId: le?.id ?? '', supplierId: supplier?.id ?? '' };
   }
   const execute = <T>(o: Org, name: string, input: unknown, user = o.owner) =>
     rt.execute<T>(name, input, { actor: asMfa(user), orgId: o.orgId, idempotencyKey: randomUUID() });
@@ -56,10 +61,34 @@ suite('stock costing methods (#7039)', () => {
   const makeItem = (o: Org, code: string) =>
     execute<{ id: string }>(o, 'finance.stock_item.save', { itemId: null, legalEntityId: o.entityId, code, name: `Hàng ${code}`, unit: 'cái', stockAccount: '156', trade: 'goods' }).then((r) => r.id);
   const valuedMove = (o: Org, itemId: string, date: string, quantity: string, amount: string) =>
-    rows<{ id: string }>(
-      "INSERT INTO ludy_finance.stock_move (org_id, item_id, move_date, quantity, amount, source_type) VALUES ($1, $2, $3, $4, $5, 'manual') RETURNING id::text AS id",
-      [o.orgId, itemId, date, quantity, amount],
-    ).then((r) => r[0]?.id as string);
+    admin(async (c) => {
+      invoiceSeq += 1;
+      const invNo = String(invoiceSeq).padStart(6, '0');
+      await c.query('BEGIN');
+      try {
+        const { rows: docs } = await c.query<{ id: string }>(
+          `INSERT INTO ludy_finance.purchase_document (org_id, legal_entity_id, party_id, invoice_series, invoice_number, invoice_date, subtotal, vat_amount, total, direction)
+           VALUES ($1, $2, $3, 'AA', $4, $5, $6, 0, $6, 'purchase') RETURNING id::text AS id`,
+          [o.orgId, o.entityId, o.supplierId, invNo, date, amount],
+        );
+        const docId = docs[0]?.id as string;
+        await c.query(
+          `INSERT INTO ludy_finance.purchase_line (org_id, document_id, line_no, description, unit, quantity, amount, debit_account)
+           VALUES ($1, $2, 1, 'Hàng nhập kho', 'cái', $3, $4, '156')`,
+          [o.orgId, docId, quantity, amount],
+        );
+        const { rows: moves } = await c.query<{ id: string }>(
+          `INSERT INTO ludy_finance.stock_move (org_id, item_id, move_date, quantity, source_type, document_id, line_no, line_attempt)
+           VALUES ($1, $2, $3, $4, 'document_line', $5, 1, 1) RETURNING id::text AS id`,
+          [o.orgId, itemId, date, quantity, docId],
+        );
+        await c.query('COMMIT');
+        return moves[0]?.id as string;
+      } catch (err) {
+        await c.query('ROLLBACK');
+        throw err;
+      }
+    });
   const outMove = (o: Org, itemId: string, date: string, quantity: string) =>
     rows<{ id: string }>(
       "INSERT INTO ludy_finance.stock_move (org_id, item_id, move_date, quantity, source_type) VALUES ($1, $2, $3, $4, 'manual') RETURNING id::text AS id",

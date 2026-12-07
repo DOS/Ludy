@@ -51,10 +51,12 @@ export const KEPT: Readonly<Record<string, string>> = {
   'ludy_finance.channel_settlement': 'the income reports of the marketplaces a member confirmed, which the entry that posts them will name, kept with the books (#2516)',
   'ludy_finance.channel_settlement_line': 'what a platform paid for each order of a settlement, kept with the books (#2516)',
   'ludy_finance.stock_move': 'the stock book: goods in and out, kept with the ledger (Accounting Law 88/2015, Art. 41) (#2512)',
+  'ludy_finance.stock_costing_policy': 'the fiscal-year stock costing method per legal entity, locked once a month is closed: part of the books (#7039)',
   'ludy_finance.stock_count': 'the counts of the stock book (kiểm kê): the day, the norm and the voucher that posted the differences, part of the books (#2513)',
   'ludy_finance.stock_count_line': 'what each count found of each item, the figures the adjustment moves were made from (#2513)',
   'ludy_finance.stock_period': 'the months of the stock book that were closed, and the voucher that posted their cost: part of the books (#2513)',
   'ludy_finance.stock_period_item': 'what a closed month held of each item, the figures the cost of goods sold was posted from (#2513)',
+  'ludy_finance.stock_period_layer': 'the remaining FIFO cost layers carried out of a closed stock month, append-only: part of the books (#7039)',
   'ludy_finance.legal_entity_books': "each entity's accounting regime, which the kept entries were booked under (#1403)",
   'ludy_finance.household_profile': "a household business's tax group and PIT method, and the representative who signs its books: the books of Circular 152 are views over the kept ledger through this profile, so it stays with the accounting records (#2517)",
 };

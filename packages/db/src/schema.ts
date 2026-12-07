@@ -679,7 +679,8 @@ export type StockMoveTable = Refine<
   'legal_entity_id'
 >;
 // The close of a month of stock (#2513, #7039): a closed month, what it held of each item, its remaining FIFO layers, and per-entity fiscal-year costing policy.
-type StockCostingMethod = 'monthly_weighted_average' | 'moving_average' | 'fifo';
+export const STOCK_COSTING_METHODS = ['monthly_weighted_average', 'moving_average', 'fifo'] as const;
+type StockCostingMethod = (typeof STOCK_COSTING_METHODS)[number];
 export type StockCostingPolicyTable = Refine<
   G.FinanceStockCostingPolicyTable,
   { method: StockCostingMethod; legal_entity_id: LegalEntityColumn },

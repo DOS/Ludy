@@ -90,8 +90,7 @@ CREATE TABLE IF NOT EXISTS ludy_finance.stock_period_layer (
   PRIMARY KEY (org_id, id),
   CONSTRAINT stock_period_layer_seq_uq UNIQUE (org_id, period_id, item_id, layer_seq),
   CONSTRAINT stock_period_layer_period_fk FOREIGN KEY (org_id, legal_entity_id, period_id) REFERENCES ludy_finance.stock_period (org_id, legal_entity_id, id),
-  CONSTRAINT stock_period_layer_item_fk FOREIGN KEY (org_id, legal_entity_id, item_id) REFERENCES ludy_finance.stock_item (org_id, legal_entity_id, id),
-  CONSTRAINT stock_period_layer_move_fk FOREIGN KEY (org_id, source_move_id) REFERENCES ludy_finance.stock_move (org_id, id)
+  CONSTRAINT stock_period_layer_item_fk FOREIGN KEY (org_id, legal_entity_id, item_id) REFERENCES ludy_finance.stock_item (org_id, legal_entity_id, id)
 );
 CREATE INDEX IF NOT EXISTS stock_period_layer_period_idx ON ludy_finance.stock_period_layer (org_id, legal_entity_id, period_id);
 CREATE INDEX IF NOT EXISTS stock_period_layer_item_idx ON ludy_finance.stock_period_layer (org_id, legal_entity_id, item_id);
