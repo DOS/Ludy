@@ -251,4 +251,108 @@ suite('GHN shipping from a confirmed sales order (#6823)', () => {
     );
     expect(blocked).toBeNull();
   });
+
+  it('runs Dy proposal twin crm.order.shipment_create_approved through human MFA approval and rejects rotated channel_connection_id in worker read', async () => {
+    const a = await setupOrgAndOrder('prop');
+    const db = createDb(appPool);
+    const adminUser = await upsertIdentity(db, { issuer: 'test', subject: `admin-prop-${randomUUID()}`, email: `admin-prop@example.test`, name: 'Admin Prop' });
+    await admin((c) => c.query(`INSERT INTO ludy_kernel.tenant_member (org_id, user_id, role) VALUES ($1, $2, 'admin')`, [a.orgId, adminUser]));
+
+    await app.execute(
+      'crm.shipping.ghn_config_set',
+      { channelConnectionId: a.connectionId, shopId: '123456', enabled: true, fromDistrictId: 1442, fromWardCode: '20101' },
+      { actor: asUser(a.owner, true), orgId: a.orgId },
+    );
+
+    // Admin is refused by crm.shipping.ghn_config_set (owner-only).
+    await expect(
+      app.execute(
+        'crm.shipping.ghn_config_set',
+        { channelConnectionId: a.connectionId, shopId: '999999', enabled: true },
+        { actor: asUser(adminUser, true), orgId: a.orgId },
+      ),
+    ).rejects.toMatchObject({ code: 'FORBIDDEN' });
+
+    // Dy (MCP company grant with ludy.engage.write) proposes crm.order.shipment_create_approved.
+    const grantId = randomUUID();
+    await admin((c) =>
+      c.query(
+        `INSERT INTO ludy_kernel.agent_grant (org_id, id, user_id, client_id, client_name, client_host, scopes, oauth_grant_id, created_at, expires_at, created_by, kind)
+         VALUES ($1, $2, $3, 'dy-client', 'Dy', 'dy.example.test', ARRAY['ludy.read', 'ludy.engage.write']::text[], $4, now(), now() + interval '30 days', $3, 'company')`,
+        [a.orgId, grantId, a.owner, `oauth-${grantId}`],
+      ),
+    );
+    const dyActor: UserActor = {
+      type: 'user',
+      userId: a.owner,
+      aal: 'aal1',
+      mcp: { grantId, clientId: 'dy-client', clientName: 'Dy', scopes: ['ludy.read', 'ludy.engage.write'], kind: 'company' },
+    };
+
+    const proposed = await app.execute<{ proposalId: string; status: string }>(
+      'crm.order.shipment_create_approved',
+      {
+        payload: {
+          orderId: a.orderId,
+          quotedFeeVnd: '32500.00',
+          codAmountVnd: '100000.00',
+          weightGrams: 600,
+          recipientName: 'Khach B',
+          recipientPhone: '0901234567',
+          recipientAddress: '10 Nguyen Hue, Q1',
+          toDistrictId: 1450,
+          toWardCode: '20804',
+        },
+      },
+      { actor: dyActor, orgId: a.orgId },
+    );
+    expect(proposed.status).toBe('pending');
+
+    // Admin approves with fresh MFA -> executes crm.order.shipment_create and queues shipment.
+    const approved = await app.execute<{ shipmentId: string; status: string; quotedFeeVnd: string }>(
+      'kernel.proposal.approve',
+      { id: proposed.proposalId, revision: 1 },
+      { actor: asUser(adminUser, true), orgId: a.orgId },
+    );
+    expect(approved).toMatchObject({ status: 'queued', quotedFeeVnd: '32500.00' });
+
+    // Worker read returns full payload while cfg.channel_connection_id matches the shipment's connection.
+    const workerPayload = await worker.query<OrderShipmentWorkerPayload | null>(
+      'crm.order.shipment_send_read',
+      { shipmentId: approved.shipmentId, expectedStatus: 'queued' },
+      { actor: SYSTEM, orgId: a.orgId },
+    );
+    expect(workerPayload).toMatchObject({
+      shipmentId: approved.shipmentId,
+      orderNumber: 'DH-2026-0001',
+      shopId: '123456',
+      codAmountVnd: '100000.00',
+    });
+
+    // Rotating to a new GHN shop/channel_connection_id prevents old queued shipment from pairing old token with new shop_id.
+    const sealed2 = vault.seal('ghn-token-rotated', { orgId: a.orgId, provider: 'shipping_ghn', externalAccountId: '654321' });
+    const { connectionId: conn2 } = await app.execute<{ connectionId: string }>(
+      'kernel.channel.connect',
+      {
+        provider: 'shipping_ghn',
+        externalAccountId: '654321',
+        displayName: 'GHN Shop 654321',
+        scopes: ['shipping'],
+        expiresAt: null,
+        credential: { keyId: sealed2.keyId, envelope: sealed2.envelope.toString('base64') },
+      },
+      { actor: asUser(a.owner, true), orgId: a.orgId },
+    );
+    await app.execute(
+      'crm.shipping.ghn_config_set',
+      { channelConnectionId: conn2, shopId: '654321', enabled: true },
+      { actor: asUser(a.owner, true), orgId: a.orgId },
+    );
+    const mismatchBlocked = await worker.query<OrderShipmentWorkerPayload | null>(
+      'crm.order.shipment_send_read',
+      { shipmentId: approved.shipmentId, expectedStatus: 'queued' },
+      { actor: SYSTEM, orgId: a.orgId },
+    );
+    expect(mismatchBlocked).toBeNull();
+  });
 });

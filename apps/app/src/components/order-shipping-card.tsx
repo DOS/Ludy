@@ -13,15 +13,19 @@ import { useLocaleSetting } from '../i18n/locale.tsx';
 import { formatMoney } from '../i18n/format.ts';
 import { useOrgApi } from '../lib/api.ts';
 import { kernelErrorMessage } from '../lib/kernel-errors.ts';
+import { useOrgPermissions } from '../lib/permissions.ts';
 
 export function OrderShippingPanel({ orderId, orderNumber, canEdit }: { orderId: string; orderNumber: string; canEdit: boolean }) {
   const t = useTranslations('quotes.orders.shipping');
   const tErr = useTranslations();
   const { locale } = useLocaleSetting();
   const { orpc } = useOrgApi();
+  const { role } = useOrgPermissions();
+  const canManage = role === 'owner' || role === 'admin';
+  const isOwner = role === 'owner';
   const queryClient = useQueryClient();
 
-  const configQuery = useQuery({ ...orpc.crm.salesOrders.ghnConfig.queryOptions({ input: {} }), retry: false });
+  const configQuery = useQuery({ ...orpc.crm.salesOrders.ghnConfig.queryOptions({ input: {} }), enabled: canManage, retry: false });
   const shipmentsQuery = useQuery({ ...orpc.crm.salesOrders.shipments.queryOptions({ input: { orderId } }), refetchInterval: 5000 });
 
   const [showConfig, setShowConfig] = useState(false);
@@ -105,7 +109,7 @@ export function OrderShippingPanel({ orderId, orderNumber, canEdit }: { orderId:
     <div className="mt-2 w-full space-y-3 rounded-md border border-border bg-muted/30 p-3 text-sm" data-testid="order-shipping-panel">
       <div className="flex flex-wrap items-center justify-between gap-2">
         <p className="font-medium text-foreground">{t('title')}</p>
-        {canEdit && (
+        {isOwner && (
           <Button size="sm" variant="outline" className="min-h-11" onClick={() => setShowConfig((v) => !v)}>
             {cfg?.configured ? t('editConfig') : t('connectGhn')}
           </Button>
@@ -120,7 +124,7 @@ export function OrderShippingPanel({ orderId, orderNumber, canEdit }: { orderId:
         </p>
       )}
 
-      {showConfig && canEdit && (
+      {showConfig && isOwner && (
         <div className="space-y-2 rounded-md border border-border bg-background p-3">
           <div className="grid gap-2 sm:grid-cols-2">
             <label className="space-y-1 text-xs">
@@ -149,7 +153,7 @@ export function OrderShippingPanel({ orderId, orderNumber, canEdit }: { orderId:
         </div>
       )}
 
-      {cfg?.enabled && canEdit && (
+      {cfg?.enabled && canEdit && canManage && (
         <div className="space-y-2 rounded-md border border-border bg-background p-3">
           <div className="grid gap-2 sm:grid-cols-2">
             <label className="space-y-1 text-xs">

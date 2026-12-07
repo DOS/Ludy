@@ -351,7 +351,7 @@ export const orderShipmentQuoteRequest = defineCommand({
       })
       .returning('id')
       .executeTakeFirstOrThrow();
-    ctx.emit(ORDER_SHIPMENT_QUOTE_REQUESTED_EVENT, { shipmentId: inserted.id, orderId });
+    await ctx.emit(ORDER_SHIPMENT_QUOTE_REQUESTED_EVENT, { shipmentId: inserted.id, orderId });
     ctx.audit({ order_id: orderId, shipment_id: inserted.id, carrier: 'ghn', phase: 'quote' });
     return { shipmentId: inserted.id, status: 'quoting' };
   },
@@ -459,7 +459,7 @@ export const orderShipmentCreate = defineCommand({
       shipmentId = inserted.id;
     }
 
-    ctx.emit(ORDER_SHIPMENT_QUEUED_EVENT, { shipmentId, orderId });
+    await ctx.emit(ORDER_SHIPMENT_QUEUED_EVENT, { shipmentId, orderId });
     ctx.audit({ order_id: orderId, shipment_id: shipmentId, carrier: 'ghn', quoted_fee_vnd: quotedFeeStr });
     return { shipmentId, status: 'queued', quotedFeeVnd: quotedFeeStr };
   },
@@ -516,6 +516,7 @@ export const orderShipmentSendRead = defineQuery({
         'o.status as order_status',
         'o.total as order_total',
         'cfg.enabled as cfg_enabled',
+        'cfg.channel_connection_id as cfg_channel_connection_id',
         'cfg.shop_id',
         'cfg.from_name',
         'cfg.from_phone',
@@ -528,7 +529,13 @@ export const orderShipmentSendRead = defineQuery({
       .where('s.id', '=', input.shipmentId.toLowerCase())
       .executeTakeFirst();
     if (!row) return null;
-    if (row.status !== input.expectedStatus || !row.cfg_enabled || row.conn_status !== 'active' || row.order_status !== 'confirmed') {
+    if (
+      row.status !== input.expectedStatus ||
+      !row.cfg_enabled ||
+      row.conn_status !== 'active' ||
+      row.order_status !== 'confirmed' ||
+      row.channel_connection_id !== row.cfg_channel_connection_id
+    ) {
       return null;
     }
     const lines = await ctx.trx
