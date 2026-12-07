@@ -21136,6 +21136,7 @@ export const en = {
         set_custom_field: 'Set custom field',
         create_subtasks_from_template: 'Create subtasks',
         move_to_next_cycle: 'Move to next cycle',
+        create_task: 'Create a task',
         notify_member: 'Notify member',
         emit_webhook: 'Send HTTPS webhook',
         wake_mcp_agent: 'Wake MCP agent (IDs only)',
