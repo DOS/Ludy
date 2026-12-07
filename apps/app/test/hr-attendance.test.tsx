@@ -39,7 +39,7 @@ vi.mock('@tanstack/react-router', () => ({
 
 vi.mock('../src/lib/api.ts', async () => {
   const { QueryClient: QC } = await import('@tanstack/react-query');
-  cache.current = new QC();
+  cache.current = new QC({ defaultOptions: { queries: { retryOnMount: false } } });
   const node = (path: string[]): unknown =>
     new Proxy(() => undefined, {
       get: (_t, prop: string) => {
@@ -360,6 +360,7 @@ describe('HR Stage 5C Attendance UI (#4447)', () => {
       fetchStatus: 'idle',
       error: new Error('Session fetch failed'),
       errorUpdateCount: 1,
+      errorUpdatedAt: Date.now(),
     });
     const errorHtml = wrap(<HrAttendancePage />, 'vi');
     expect(errorHtml).toContain('data-testid="load-error"');

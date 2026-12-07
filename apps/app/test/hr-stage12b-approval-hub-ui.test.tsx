@@ -29,7 +29,7 @@ vi.mock('../src/lib/auth.ts', () => ({
 
 vi.mock('../src/lib/api.ts', async () => {
   const { QueryClient: QC } = await import('@tanstack/react-query');
-  cache.current = new QC();
+  cache.current = new QC({ defaultOptions: { queries: { retryOnMount: false } } });
   const node = (path: string[]): unknown =>
     new Proxy(() => undefined, {
       get: (_t, prop: string) => {
@@ -117,6 +117,7 @@ function setQueryError(queryKey: readonly unknown[], message: string): void {
     fetchStatus: 'idle',
     error: new Error(message),
     errorUpdateCount: 1,
+    errorUpdatedAt: Date.now(),
   });
 }
 
@@ -343,7 +344,7 @@ describe('HR Stage 12B Approval Hub UI (#6671, #7048)', () => {
       expect(html).toContain('data-testid="hr-hub-delegation-card"');
 
       // Accessible batchNote label (<label for="hr-hub-batch-note" class="sr-only"> + aria-label)
-      expect(html).toContain('<label for="hr-hub-batch-note"');
+      expect(html).toMatch(/<label[^>]*for="hr-hub-batch-note"/);
       expect(html).toContain('class="sr-only');
       expect(html).toMatch(/id="hr-hub-batch-note"[^>]*aria-label=/);
 

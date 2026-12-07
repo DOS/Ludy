@@ -395,20 +395,20 @@ export function HrAttendancePage() {
     }
   }, [scopedEmployees, adjEmpId]);
 
+  if (meQ.isError || meQ.error) {
+    return (
+      <div className="space-y-6">
+        <PageHeader title={t('title')} subtitle={t('subtitle')} />
+        <LoadError error={meQ.error} refetch={meQ.refetch} isFetching={meQ.isFetching} />
+      </div>
+    );
+  }
+
   if (meQ.isPending) {
     return (
       <div className="space-y-6">
         <PageHeader title={t('title')} subtitle={t('subtitle')} />
         <TableSkeleton rows={5} columns={6} />
-      </div>
-    );
-  }
-
-  if (meQ.isError) {
-    return (
-      <div className="space-y-6">
-        <PageHeader title={t('title')} subtitle={t('subtitle')} />
-        <LoadError error={meQ.error} refetch={meQ.refetch} isFetching={meQ.isFetching} />
       </div>
     );
   }

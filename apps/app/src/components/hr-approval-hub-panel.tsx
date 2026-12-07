@@ -151,6 +151,8 @@ export function HrApprovalHubPanel({
   });
 
   const items = inboxQ.data?.items ?? [];
+  const inboxHasError = Boolean(inboxQ.isError || inboxQ.error);
+  const delegationHasError = Boolean(delegationQ.isError || delegationQ.error);
   const counts = inboxQ.data?.counts ?? {
     total: 0,
     batchEligible: 0,
@@ -338,11 +340,11 @@ export function HrApprovalHubPanel({
           </p>
         )}
         {batchMut.error && <ErrorText>{errorMessage(batchMut.error)}</ErrorText>}
-        {inboxQ.isError && <LoadError error={inboxQ.error} refetch={inboxQ.refetch} isFetching={inboxQ.isFetching} />}
+        {inboxHasError && <LoadError error={inboxQ.error} refetch={inboxQ.refetch} isFetching={inboxQ.isFetching} />}
 
-        {inboxQ.isLoading ? (
+        {inboxHasError ? null : inboxQ.isLoading ? (
           <TableSkeleton rows={4} columns={6} />
-        ) : inboxQ.isError ? null : items.length === 0 ? (
+        ) : items.length === 0 ? (
           <p className="text-sm text-muted-foreground" data-testid="hr-hub-empty">
             {t('emptyInbox')}
           </p>
@@ -626,11 +628,11 @@ export function HrApprovalHubPanel({
 
         {createDelegationMut.error && <ErrorText>{errorMessage(createDelegationMut.error)}</ErrorText>}
         {revokeDelegationMut.error && <ErrorText>{errorMessage(revokeDelegationMut.error)}</ErrorText>}
-        {delegationQ.isError && <LoadError error={delegationQ.error} refetch={delegationQ.refetch} isFetching={delegationQ.isFetching} />}
+        {delegationHasError && <LoadError error={delegationQ.error} refetch={delegationQ.refetch} isFetching={delegationQ.isFetching} />}
 
-        {delegationQ.isLoading ? (
+        {delegationHasError ? null : delegationQ.isLoading ? (
           <TableSkeleton rows={3} columns={5} />
-        ) : delegationQ.isError ? null : delegations.length === 0 ? (
+        ) : delegations.length === 0 ? (
           <p className="text-sm text-muted-foreground" data-testid="hr-del-empty">
             {t('emptyDelegations')}
           </p>

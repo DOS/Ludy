@@ -2955,7 +2955,7 @@ export function HrEmployeesPage() {
   });
   const departments: readonly HrDepartmentView[] = deptList.data ?? [];
   const activeDepartments = departments.filter((d) => d.archivedAt === null);
-  const entitiesQuery = useQuery({ ...orpc.legalEntities.list.queryOptions(), ...ONCE });
+  const entitiesQuery = useQuery({ ...orpc.legalEntities.list.queryOptions(), ...ONCE, enabled: manager });
   const entities: readonly LegalEntity[] = entitiesQuery.data ?? [];
   const visibleDepartmentFilter = resolveVisibleDepartmentFilter(departmentFilter, departments, deptList.data !== undefined);
   const list = useQuery({
@@ -2995,7 +2995,9 @@ export function HrEmployeesPage() {
         }
       />
       {org.isError && <LoadError error={org.error} refetch={org.refetch} isFetching={org.isFetching} />}
-      {entitiesQuery.isError && <LoadError error={entitiesQuery.error} refetch={entitiesQuery.refetch} isFetching={entitiesQuery.isFetching} />}
+      {manager && (entitiesQuery.isError || entitiesQuery.error) && (
+        <LoadError error={entitiesQuery.error} refetch={entitiesQuery.refetch} isFetching={entitiesQuery.isFetching} />
+      )}
       {bulkOpen && (
         <HrEmployeeBulkModal
           entities={entities}
