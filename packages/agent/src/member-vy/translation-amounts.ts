@@ -11,14 +11,14 @@
 //   - A plain number of the translation that equals the unscaled digits of a scaled amount of the original ("2 triệu" written as "2") and is not a number of the original is a lost scale.
 // What it does not read: numbers written in words ("two million", "hai triệu"), "rưỡi" and other fractions of a scale word, and currencies other than dong, dollar and euro (yen, yuan, won are ignored, not refused).
 // Linear in the length of the text: one pass for the numbers, a bounded look at what follows each.
-import { Decimal } from '@ludy/l10n-vn';
+import { Decimal, type DecimalValue } from '@ludy/l10n-vn';
 
 type Currency = 'VND' | 'USD' | 'EUR';
 
 interface Token {
   readonly text: string;
   readonly kind: 'scale' | 'currency';
-  readonly scale?: Decimal;
+  readonly scale?: DecimalValue;
   readonly currency?: Currency;
   // A latin word must not run on into more letters ("tr" in "tram"); a CJK token needs no boundary.
   readonly word: boolean;
@@ -27,7 +27,7 @@ interface Token {
 }
 
 const D = (n: number | string) => new Decimal(n);
-const scale = (text: string, value: Decimal, word = true, attached = false): Token => ({ text, kind: 'scale', scale: value, word, attached });
+const scale = (text: string, value: DecimalValue, word = true, attached = false): Token => ({ text, kind: 'scale', scale: value, word, attached });
 const currency = (text: string, code: Currency, word = true, attached = false): Token => ({ text, kind: 'currency', currency: code, word, attached });
 
 // Longest first, so "đô la" wins over "đô" and "nghìn" over "n".
@@ -99,19 +99,19 @@ const LETTER = /\p{L}/u;
 
 interface Part {
   // The number as written, read with the separator rules.
-  readonly raw: Decimal;
+  readonly raw: DecimalValue;
   // The number with its scale words applied.
-  readonly value: Decimal;
+  readonly value: DecimalValue;
   readonly scaled: boolean;
   readonly currency: Currency | null;
   // The scale (the product of its scale words) when it has one; used to join "3 tỷ 500 triệu".
-  readonly mult: Decimal | null;
+  readonly mult: DecimalValue | null;
   readonly start: number;
   readonly end: number;
 }
 
 // A number with dots and commas as the separator rules above read it, or null when it is not one number (a version, an ip address).
-export function parseAmountNumber(raw: string): Decimal | null {
+export function parseAmountNumber(raw: string): DecimalValue | null {
   if (raw.length === 0 || raw.length > MAX_NUMBER_CHARS) return null;
   let whole = raw;
   let fraction = '';
@@ -140,9 +140,9 @@ export function parseAmountNumber(raw: string): Decimal | null {
 }
 
 // What follows the number at `from`: scale words (any number of them, multiplied) and then one currency, each after at most one space.
-function suffix(text: string, from: number, lower: string): { end: number; mult: Decimal | null; currency: Currency | null } {
+function suffix(text: string, from: number, lower: string): { end: number; mult: DecimalValue | null; currency: Currency | null } {
   let at = from;
-  let mult: Decimal | null = null;
+  let mult: DecimalValue | null = null;
   let code: Currency | null = null;
   for (let step = 0; step < 4; step += 1) {
     const spaced = at < text.length && text[at] === ' ';
@@ -161,7 +161,7 @@ function suffix(text: string, from: number, lower: string): { end: number; mult:
     if (!found) break;
     at = start + found.text.length;
     if (found.kind === 'scale') {
-      mult = (mult ?? D(1)).times(found.scale as Decimal);
+      mult = (mult ?? D(1)).times(found.scale as DecimalValue);
       continue;
     }
     code = found.currency as Currency;
@@ -210,7 +210,7 @@ function partsIn(text: string): Part[] {
 }
 
 interface Group {
-  readonly value: Decimal;
+  readonly value: DecimalValue;
   readonly parts: readonly Part[];
 }
 
