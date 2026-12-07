@@ -83,7 +83,7 @@ describe('the model port bills each feature under its own key (#7140)', () => {
           end += 1;
         }
         const call = text.slice(from, end);
-        if (/\bfeature\b/.test(call)) for (const m of call.matchAll(/feature(?::\s*|\s*\?\s*|\s*=\s*)'([a-z_.]+)'/g)) named.add(m[1] as string);
+        if (/\bfeature\b/.test(call)) for (const m of call.matchAll(/feature(?::\s*|\s*\?\s*|\s*=\s*)['"`]([a-z_.]+)['"`]/g)) named.add(m[1] as string);
         else if (!/^import /m.test(text.slice(Math.max(0, at - 40), at))) unnamed.push(name);
       }
     }
