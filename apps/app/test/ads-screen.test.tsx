@@ -54,7 +54,7 @@ vi.mock('../src/lib/api.ts', async () => {
 
 const { AdsBooksStrip } = await import('../src/components/ads-books-strip.tsx');
 const { AdsCommittedStrip } = await import('../src/components/ads-committed.tsx');
-const { AccountHeader, AdsEmpty, AdsSettingsCard, Breakdowns, ConnectGoogle, ConnectMeta, Totals } = await import('../src/routes/ads.tsx');
+const { AccountHeader, AdsEmpty, AdsSettingsCard, Breakdowns, ConnectGoogle, ConnectMeta, ConnectSandboxForm, Totals } = await import('../src/routes/ads.tsx');
 const { AdsWeeklyNoteCard } = await import('../src/components/ads-weekly-note.tsx');
 const { AdsWriteCard, CapForm, capAmountOf, isCapAmount } = await import('../src/components/ads-write.tsx');
 const { AdsProposalCard } = await import('../src/components/ads-proposal-card.tsx');
@@ -148,26 +148,31 @@ describe('the empty Ads screen', () => {
   const empty = (canManage: boolean, sandbox: boolean, entities: readonly LegalEntity[] = one) =>
     render(<AdsEmpty canManage={canManage} sandbox={sandbox} entities={entities} onConnected={() => undefined} />);
 
-  it.each(['owner', 'admin'])('as %s, with the test ad platform on: says what Ads shows and offers to connect a test account', () => {
+  it.each(['owner', 'admin'])('as %s, with the test ad platform on: says what Ads shows and offers a single primary connect button', () => {
     const html = empty(true, true);
     expect(html).toContain(en.ads.emptyTitle);
-    expect(html).toContain(`>${en.ads.connectTitle}<`);
-    expect(html).toContain(en.ads.testNote);
-    expect(html).toContain(`>${en.ads.connectName}<`);
-    expect(html).toContain(`>${en.ads.connectCurrency}<`);
-    expect(html).toContain(`>${en.ads.currencies.VND}<`);
-    expect(html).toContain(`>${en.ads.currencies.USD}<`);
-    expect(html).toContain(`>${en.ads.connect}<`);
+    expect(html).toContain(`>${en.ads.connectDialog.openButton}<`);
+    expect(html).toContain('data-testid="ads-connect-button"');
     expect(html).not.toContain(en.ads.noPlatform);
-    // One legal entity: only the currency to choose.
-    expect(html.match(/<select/g)).toHaveLength(1);
+    // The connect form itself opens inside AdsConnectDialog, not stacked inline on the page.
+    expect(html).not.toContain('<form');
   });
 
-  it('offers the legal entity to an org with several', () => {
-    const html = empty(true, true, two);
-    expect(html).toContain(`>${en.ads.connectEntity}<`);
-    expect(html).toContain('>Chi nhánh Hà Nội<');
-    expect(html.match(/<select/g)).toHaveLength(2);
+  it('ConnectSandboxForm offers currency and, for an org with several entities, the legal entity', () => {
+    const single = render(<ConnectSandboxForm entities={one} onConnected={() => undefined} />);
+    expect(single).toContain(`>${en.ads.connectTitle}<`);
+    expect(single).toContain(en.ads.testNote);
+    expect(single).toContain(`>${en.ads.connectName}<`);
+    expect(single).toContain(`>${en.ads.connectCurrency}<`);
+    expect(single).toContain(`>${en.ads.currencies.VND}<`);
+    expect(single).toContain(`>${en.ads.currencies.USD}<`);
+    expect(single).toContain(`>${en.ads.connect}<`);
+    expect(single.match(/<select/g)).toHaveLength(1);
+
+    const several = render(<ConnectSandboxForm entities={two} onConnected={() => undefined} />);
+    expect(several).toContain(`>${en.ads.connectEntity}<`);
+    expect(several).toContain('>Chi nhánh Hà Nội<');
+    expect(several.match(/<select/g)).toHaveLength(2);
   });
 
   it.each(['member', 'viewer'])('as %s, with the test ad platform on: reads the explanation and nothing else', () => {
@@ -195,8 +200,10 @@ describe('the empty Ads screen', () => {
   it('has words in Vietnamese too', () => {
     const html = render(<AdsEmpty canManage sandbox entities={one} onConnected={() => undefined} />, 'vi');
     expect(html).toContain(viMessages.ads.emptyTitle);
-    expect(html).toContain(`>${viMessages.ads.connectTitle}<`);
-    expect(html).toContain(`>${viMessages.ads.connect}<`);
+    expect(html).toContain(`>${viMessages.ads.connectDialog.openButton}<`);
+    const formHtml = render(<ConnectSandboxForm entities={one} onConnected={() => undefined} />, 'vi');
+    expect(formHtml).toContain(`>${viMessages.ads.connectTitle}<`);
+    expect(formHtml).toContain(`>${viMessages.ads.connect}<`);
   });
 });
 
@@ -205,55 +212,45 @@ describe('the empty Ads screen where Meta ads is offered', () => {
   const empty = (canManage: boolean, sandbox: boolean, offered: boolean, locale: 'en' | 'vi' = 'en') =>
     render(<AdsEmpty canManage={canManage} sandbox={sandbox} meta={offered ? meta : undefined} entities={one} onConnected={() => undefined} />, locale);
 
-  it.each(['owner', 'admin'])('as %s: offers to connect a Meta ad account, and says it only reads reports', () => {
+  it.each(['owner', 'admin'])('as %s: offers the connect button when Meta is enabled, and ConnectMeta says it only reads reports', () => {
     const html = empty(true, false, true);
-    expect(html).toContain(`>${en.ads.connectMeta.title}<`);
-    expect(buttonBefore(html, en.ads.connectMeta.action)).toBeDefined();
-    expect(buttonBefore(html, en.ads.connectMeta.action)).not.toContain('disabled=""');
-    expect(html).toContain('only asks for permission to read ad reports');
-    expect(html).toContain('creates or changes no campaign unless you turn on running ads');
-    expect(html).not.toContain('ads_read');
-    expect(html).toContain(en.ads.connectMeta.expiry);
-    // Meta alone is a platform: no "no platform" notice, and no test form without the sandbox.
+    expect(buttonBefore(html, en.ads.connectDialog.openButton)).toBeDefined();
     expect(html).not.toContain(en.ads.noPlatform);
-    expect(html).not.toContain(`>${en.ads.connectTitle}<`);
     expect(html).not.toContain('<form');
+
+    const metaHtml = render(<ConnectMeta slug="acme" />);
+    expect(metaHtml).toContain(`>${en.ads.connectMeta.title}<`);
+    expect(buttonBefore(metaHtml, en.ads.connectMeta.action)).toBeDefined();
+    expect(buttonBefore(metaHtml, en.ads.connectMeta.action)).not.toContain('disabled=""');
+    expect(metaHtml).toContain('only asks for permission to read ad reports');
+    expect(metaHtml).toContain('creates or changes no campaign unless you turn on running ads');
+    expect(metaHtml).not.toContain('ads_read');
+    expect(metaHtml).toContain(en.ads.connectMeta.expiry);
   });
 
-  it('keeps the test account form beside the Meta button where the sandbox is on too', () => {
-    const html = empty(true, true, true);
-    expect(buttonBefore(html, en.ads.connectMeta.action)).toBeDefined();
-    expect(html).toContain(`>${en.ads.connectTitle}<`);
-    expect(html).toContain(`>${en.ads.connect}<`);
-  });
-
-  it.each(['member', 'viewer'])('as %s: reads the explanation and has no Meta button', () => {
+  it.each(['member', 'viewer'])('as %s: reads the explanation and has no connect button', () => {
     const html = empty(false, false, true);
     expect(html).toContain(en.ads.emptyMembers);
-    expect(html).not.toContain(en.ads.connectMeta.action);
+    expect(html).not.toContain(en.ads.connectDialog.openButton);
     expect(html).not.toContain('<button');
     expect(html).not.toContain(en.ads.noPlatform);
   });
 
-  it.each([true, false])('offers no Meta button where the deployment has no Meta ads app (can manage: %s)', (canManage) => {
+  it.each([true, false])('offers no connect button where the deployment has no ad platform (can manage: %s)', (canManage) => {
     const html = empty(canManage, false, false);
     expect(html.includes(en.ads.noPlatform)).toBe(canManage);
-    expect(html).not.toContain(en.ads.connectMeta.action);
+    expect(html).not.toContain(en.ads.connectDialog.openButton);
     expect(html).not.toContain('<button');
-  });
-
-  it('draws no Meta button beside the test form where only the sandbox is on', () => {
-    const html = empty(true, true, false);
-    expect(html).not.toContain(en.ads.connectMeta.action);
-    expect(html).not.toContain(`>${en.ads.connectMeta.title}<`);
   });
 
   it('has words in Vietnamese too', () => {
     const html = empty(true, false, true, 'vi');
-    expect(buttonBefore(html, viMessages.ads.connectMeta.action)).toBeDefined();
-    expect(html).toContain('Kết nối tài khoản quảng cáo Meta');
-    expect(html).toContain('chỉ xin quyền đọc báo cáo quảng cáo');
-    expect(html).toContain(viMessages.ads.connectMeta.expiry);
+    expect(buttonBefore(html, viMessages.ads.connectDialog.openButton)).toBeDefined();
+    const metaHtml = render(<ConnectMeta slug="acme" />, 'vi');
+    expect(buttonBefore(metaHtml, viMessages.ads.connectMeta.action)).toBeDefined();
+    expect(metaHtml).toContain('Kết nối tài khoản quảng cáo Meta');
+    expect(metaHtml).toContain('chỉ xin quyền đọc báo cáo quảng cáo');
+    expect(metaHtml).toContain(viMessages.ads.connectMeta.expiry);
   });
 });
 
@@ -547,23 +544,18 @@ describe('running ads: the stops, the requests, the switches and the caps (#2294
     }
   });
 
-  it('offers the owner the form to ask for a cap and the choice to lower one at once, and the admin neither', () => {
+  it('offers the owner a dialog trigger to set or edit caps, and the admin neither', () => {
     const state = stateOf({ caps: [cap({})] });
     const owner = card(state, 'owner');
-    expect(owner).toContain(`aria-label="${en.ads.write.capForm}"`);
-    expect(owner).toContain('<input');
-    expect(buttonBefore(owner, en.ads.write.capRequest)).toBeDefined();
-    // The cap in force beside the form: the org's daily one is the form's first choice.
-    expect(owner).toMatch(new RegExp(`${en.ads.write.capInForce.replace('{amount}', '[^<]*5,000,000')}`));
-    expect(owner).not.toContain(`>${en.ads.write.capLower}<`);
-    expect(owner).toContain(`>${en.ads.write.capAction}<`);
-    expect(owner).toContain(`>${en.ads.write.capActions.raise}<`);
-    expect(owner).toContain(`>${en.ads.write.capActions.lower}<`);
-    // The admin reads the caps and approves a request in the Inbox; the form is the owner's.
+    expect(buttonBefore(owner, en.ads.write.capEditButton)).toContain('aria-haspopup="dialog"');
+    expect(owner).toContain('data-testid="ads-cap-dialog-trigger"');
+    // The cap form opens inside the dialog rather than inline on the card.
+    expect(owner).not.toContain(`aria-label="${en.ads.write.capForm}"`);
+    // The admin reads the caps and approves a request in the Inbox; editing caps is the owner's.
     const admin = card(state, 'admin');
-    expect(admin).not.toContain(`aria-label="${en.ads.write.capForm}"`);
+    expect(admin).not.toContain(`>${en.ads.write.capEditButton}<`);
+    expect(admin).not.toContain('data-testid="ads-cap-dialog-trigger"');
     expect(admin).not.toContain('<input');
-    expect(admin).not.toContain(en.ads.write.capActions.lower);
   });
 
   describe('the cap form on its own', () => {
@@ -1334,35 +1326,47 @@ describe('the totals of a period', () => {
 });
 
 describe('the tables of a period', () => {
-  const tables = (s: AdsSummary) => render(<Breakdowns summary={s} currency="VND" />);
+  const tables = (s: AdsSummary, defaultTab: 'campaigns' | 'days' | 'months' = 'campaigns') => render(<Breakdowns summary={s} currency="VND" defaultTab={defaultTab} />);
 
-  it('lists the months, the campaigns and the days, a day not final yet marked in words', () => {
-    const html = tables(summary());
-    expect(html).toContain('>11/2026<');
-    expect(html).toContain('Khuyến mãi tháng 11');
-    expect(html).toContain('01/11/2026');
-    expect(html).toContain('02/11/2026');
+  it('lists the months, the campaigns and the days across tabs, a day not final yet marked in words', () => {
+    const campaignsHtml = tables(summary(), 'campaigns');
+    expect(campaignsHtml).toContain('data-testid="ads-breakdowns-tabs"');
+    expect(campaignsHtml).toContain(`>${en.ads.campaignsTitle}<`);
+    expect(campaignsHtml).toContain(`>${en.ads.daysTitle}<`);
+    expect(campaignsHtml).toContain(`>${en.ads.monthsTitle}<`);
+    expect(campaignsHtml).toContain('Khuyến mãi tháng 11');
+
+    const monthsHtml = tables(summary(), 'months');
+    expect(monthsHtml).toContain('>11/2026<');
+
+    const daysHtml = tables(summary(), 'days');
+    expect(daysHtml).toContain('01/11/2026');
+    expect(daysHtml).toContain('02/11/2026');
     // Only 2 November is not final.
-    expect(html.match(new RegExp(`>${en.ads.notFinal}<`, 'g'))).toHaveLength(1);
+    expect(daysHtml.match(new RegExp(`>${en.ads.notFinal}<`, 'g'))).toHaveLength(1);
     // Reach is a column of the days only; one without it shows a dash.
-    expect(html.match(new RegExp(`>${en.ads.columns.reach}<`, 'g'))).toHaveLength(1);
-    expect(html).toContain('>-<');
+    expect(daysHtml.match(new RegExp(`>${en.ads.columns.reach}<`, 'g'))).toHaveLength(1);
+    expect(daysHtml).toContain('>-<');
   });
 
   it('has the results columns in each of the three tables when a result kind is chosen', () => {
-    const html = tables(summary());
-    expect(html.match(new RegExp(`>${en.ads.columns.results}<`, 'g'))).toHaveLength(3);
-    expect(html.match(new RegExp(`>${en.ads.columns.costPerResult}<`, 'g'))).toHaveLength(3);
+    for (const tab of ['months', 'campaigns', 'days'] as const) {
+      const html = tables(summary(), tab);
+      expect(html.match(new RegExp(`>${en.ads.columns.results}<`, 'g')), tab).toHaveLength(1);
+      expect(html.match(new RegExp(`>${en.ads.columns.costPerResult}<`, 'g')), tab).toHaveLength(1);
+    }
   });
 
   it('puts the results and their cost right after spend, so a phone that scrolls sideways does not hide them (AD-12)', () => {
-    const html = tables(summary());
-    const heads = [...html.matchAll(/<thead[^>]*>[\s\S]*?<\/thead>/g)].map((m) => [...m[0].matchAll(/<th[^>]*>([^<]*)<\/th>/g)].map((h) => h[1]));
-    expect(heads).toHaveLength(3);
+    const headOf = (tab: 'months' | 'campaigns' | 'days') => {
+      const html = tables(summary(), tab);
+      const match = /<thead[^>]*>[\s\S]*?<\/thead>/.exec(html);
+      return match ? [...match[0].matchAll(/<th[^>]*>([^<]*)<\/th>/g)].map((h) => h[1]) : [];
+    };
     const c = en.ads.columns;
-    expect(heads[0]).toEqual([c.month, c.spend, c.results, c.costPerResult, c.impressions, c.clicks]);
-    expect(heads[1]).toEqual([c.campaign, c.spend, c.results, c.costPerResult, c.impressions, c.clicks]);
-    expect(heads[2]).toEqual([c.day, c.spend, c.results, c.costPerResult, c.impressions, c.clicks, c.reach]);
+    expect(headOf('months')).toEqual([c.month, c.spend, c.results, c.costPerResult, c.impressions, c.clicks]);
+    expect(headOf('campaigns')).toEqual([c.campaign, c.spend, c.results, c.costPerResult, c.impressions, c.clicks]);
+    expect(headOf('days')).toEqual([c.day, c.spend, c.results, c.costPerResult, c.impressions, c.clicks, c.reach]);
   });
 
   it('leaves the results columns out when no result kind is chosen', () => {
@@ -1382,14 +1386,14 @@ describe('the tables of a period', () => {
   });
 
   it('says when the platform reported no campaign in the period', () => {
-    expect(tables(summary({ campaigns: [] }))).toContain(en.ads.campaignsEmpty);
+    expect(tables(summary({ campaigns: [] }), 'campaigns')).toContain(en.ads.campaignsEmpty);
   });
 
   it('writes no tax figure and offers no way to change a campaign', () => {
-    const html = tables(summary());
+    const html = tables(summary(), 'campaigns');
     expect(html).not.toMatch(/VAT|GTGT/);
-    expect(html).not.toContain('<button');
     expect(html).not.toContain('<input');
+    expect(html).not.toContain('<form');
   });
 });
 
@@ -1690,15 +1694,16 @@ describe('the books strip', () => {
 });
 
 describe('Google Ads connection, short refresh-token warning, and 7-day comparison note (#2220)', () => {
-  it('offers Google Ads on the empty screen only when configured, and states the single adwords scope and read-only calls', () => {
-    const withoutGoogle = render(<AdsEmpty canManage sandbox={false} meta={{ slug: 'acme' }} entities={one} onConnected={() => undefined} />);
-    expect(withoutGoogle).not.toContain(en.ads.connectGoogle.action);
-
+  it('offers Google Ads on the empty screen when configured, and ConnectGoogle states the single adwords scope and read-only calls', () => {
     const withGoogle = render(<AdsEmpty canManage sandbox={false} google={{ slug: 'acme' }} entities={one} onConnected={() => undefined} />);
-    expect(withGoogle).toContain(en.ads.connectGoogle.title);
-    expect(withGoogle).toContain(en.ads.connectGoogle.action);
-    expect(withGoogle).toContain('single permission that covers both reading and writing');
-    expect(withGoogle).not.toMatch(/googleapis|adwords|customers:|googleAds:/);
+    expect(withGoogle).toContain(en.ads.connectDialog.openButton);
+    expect(withGoogle).not.toContain(en.ads.noPlatform);
+
+    const googleCard = render(<ConnectGoogle slug="acme" />);
+    expect(googleCard).toContain(en.ads.connectGoogle.title);
+    expect(googleCard).toContain(en.ads.connectGoogle.action);
+    expect(googleCard).toContain('single permission that covers both reading and writing');
+    expect(googleCard).not.toMatch(/googleapis|adwords|customers:|googleAds:/);
 
     const reconnect = render(<ConnectGoogle slug="acme" another reconnect />, 'vi');
     expect(reconnect).toContain(viMessages.ads.connectGoogle.reconnect);
@@ -1874,11 +1879,9 @@ describe('the Ads settings apart from the working screen (#3640)', () => {
   // The buttons of a rendering that carry the primary fill: a button that is the one action to take.
   const primaryButtons = (html: string) => [...html.matchAll(/<button\b[^>]*>/g)].map((m) => m[0]).filter((b) => /\bbg-primary\b/.test(b));
 
-  it('shows one primary action on the empty screen when every platform is offered, the others are outline', () => {
+  it('shows one primary action on the empty screen when any platform is offered', () => {
     const html = render(<AdsEmpty canManage sandbox meta={{ slug: 'acme' }} google={{ slug: 'acme' }} entities={one} onConnected={() => undefined} />);
-    expect(html).toContain(en.ads.connectMeta.action);
-    expect(html).toContain(en.ads.connectGoogle.action);
-    expect(html).toContain(`>${en.ads.connect}<`);
+    expect(html).toContain(en.ads.connectDialog.openButton);
     expect(primaryButtons(html)).toHaveLength(1);
     // Google alone, or the test form alone, is the one action there.
     expect(primaryButtons(render(<AdsEmpty canManage sandbox={false} google={{ slug: 'acme' }} entities={one} onConnected={() => undefined} />))).toHaveLength(1);

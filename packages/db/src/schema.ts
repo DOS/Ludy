@@ -678,9 +678,21 @@ export type StockMoveTable = Refine<
   { source_type: ColumnType<StockMoveSource, StockMoveSource, G.NotGranted>; order_move: ColumnType<StockOrderMove | null, StockOrderMove | null | undefined, G.NotGranted>; legal_entity_id: LegalEntityColumn },
   'legal_entity_id'
 >;
-// The close of a month of stock (#2513): a closed month and what it held of each item, both append-only.
-export type StockPeriodTable = Refine<G.FinanceStockPeriodTable, { legal_entity_id: LegalEntityColumn }, 'legal_entity_id'>;
+// The close of a month of stock (#2513, #7039): a closed month, what it held of each item, its remaining FIFO layers, and per-entity fiscal-year costing policy.
+export const STOCK_COSTING_METHODS = ['monthly_weighted_average', 'moving_average', 'fifo'] as const;
+type StockCostingMethod = (typeof STOCK_COSTING_METHODS)[number];
+export type StockCostingPolicyTable = Refine<
+  G.FinanceStockCostingPolicyTable,
+  { method: StockCostingMethod; legal_entity_id: LegalEntityColumn },
+  'legal_entity_id'
+>;
+export type StockPeriodTable = Refine<
+  G.FinanceStockPeriodTable,
+  { costing_method: ColumnType<StockCostingMethod, StockCostingMethod | undefined, G.NotGranted>; legal_entity_id: LegalEntityColumn },
+  'legal_entity_id'
+>;
 export type StockPeriodItemTable = Refine<G.FinanceStockPeriodItemTable, { legal_entity_id: LegalEntityColumn }, 'legal_entity_id'>;
+export type StockPeriodLayerTable = Refine<G.FinanceStockPeriodLayerTable, { legal_entity_id: LegalEntityColumn }, 'legal_entity_id'>;
 // The count of stock (#2513 part b): a header that is a draft until it is confirmed or cancelled, and what was counted of each item.
 export const STOCK_COUNT_STATUSES = ['draft', 'confirmed', 'cancelled'] as const;
 export type StockCountStatus = (typeof STOCK_COUNT_STATUSES)[number];
@@ -3208,9 +3220,11 @@ type Refined = Tables<{
   'ludy_finance.household_expense_group_map': HouseholdExpenseGroupMapTable;
   'ludy_finance.household_form_version': HouseholdFormVersionTable;
   'ludy_finance.household_return_form_version': HouseholdReturnFormVersionTable;
+  'ludy_finance.stock_costing_policy': StockCostingPolicyTable;
   'ludy_finance.stock_move': StockMoveTable;
   'ludy_finance.stock_period': StockPeriodTable;
   'ludy_finance.stock_period_item': StockPeriodItemTable;
+  'ludy_finance.stock_period_layer': StockPeriodLayerTable;
   'ludy_finance.supplier_bank_account': SupplierBankAccountTable;
   'ludy_finance.supplier_bank_account_change': SupplierBankAccountChangeTable;
   'ludy_finance.supplier_payment': SupplierPaymentTable;

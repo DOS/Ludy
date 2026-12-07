@@ -13,14 +13,16 @@ import { useMutation, useQuery } from '@tanstack/react-query';
 import { Link, useNavigate, useParams, useSearch } from '@tanstack/react-router';
 import { useEffect, useId, useRef, useState, type FormEvent, type ReactNode } from 'react';
 import { useTranslations } from 'use-intl';
-import { ADS_SANDBOX_CURRENCIES, type AdAccountView, type AdsSummary, type LegalEntity } from '@ludy/kernel-contract';
+import { type AdAccountView, type AdsSummary, type LegalEntity } from '@ludy/kernel-contract';
 import { Badge } from '@ludy/ui/components/badge';
 import { Button, buttonVariants } from '@ludy/ui/components/button';
 import { Card } from '@ludy/ui/components/card';
 import { Input } from '@ludy/ui/components/input';
 import { NativeSelect, NativeSelectOption } from '@ludy/ui/components/native-select';
 import { TableCell, TableRow } from '@ludy/ui/components/table';
+import { Tabs, TabsContent, TabsList, TabsTrigger } from '@ludy/ui/components/tabs';
 import { AdsBooksStrip } from '../components/ads-books-strip.tsx';
+import { AdsConnectDialog, ConnectGoogle, ConnectMeta, ConnectSandboxForm } from '../components/ads-connect-dialog.tsx';
 import { useChosenEntity } from '../components/entity-switcher.tsx';
 import { AdsFlagSettingsCard } from '../components/ads-flag-settings.tsx';
 import { AdsRunStatus } from '../components/ads-run-status.tsx';
@@ -61,7 +63,6 @@ import {
   type AdsSearch,
   type KeyHolder,
 } from '../lib/ads.ts';
-import { useAdOAuthStart } from '../lib/ads-oauth.ts';
 import { disconnectConfirmText, hasOpenWriteConnection } from '../lib/ads-write.ts';
 import { getConfig } from '../lib/auth.ts';
 import { monthLabel } from '../lib/period-lock.ts';
@@ -69,7 +70,7 @@ import { toast } from '../lib/toast.ts';
 import { TOUCH_BUTTON } from '../lib/touch.ts';
 import { installedModules, useModulesVersion } from '../lib/org-modules.ts';
 
-type SandboxCurrency = (typeof ADS_SANDBOX_CURRENCIES)[number];
+export { ConnectGoogle, ConnectMeta, ConnectSandboxForm };
 
 // The id of the result kind select, so the prompt in the totals can send the focus to it.
 const RESULT_KIND_FIELD = 'ads-result-kind';
@@ -93,163 +94,8 @@ function useKindName(): (kind: string) => string {
 const H2 = 'text-base font-semibold text-foreground';
 
 // ---------------------------------------------------------------------------------------------------------------------
-// Connecting a test ad account
+// Empty state: single primary CTA opening AdsConnectDialog (#7073)
 
-// Owners and admins only; the caller draws it where the deployment offers the sandbox ad platform (/api/config ads).
-export function ConnectSandboxForm({ entities, onConnected, onCancel, quiet = false }: { entities: readonly LegalEntity[]; onConnected: (adAccountId: string) => void; onCancel?: () => void; quiet?: boolean }) {
-  const t = useTranslations('ads');
-  const common = useTranslations('common');
-  const headingId = useId();
-  const [name, setName] = useState('');
-  const [currency, setCurrency] = useState<SandboxCurrency>('VND');
-  const [entityId, setEntityId] = useState('');
-  const fields = useFieldErrors<'name'>(() => (name.trim() ? null : t('nameNeeded')));
-  const attempt = useRef<KeyHolder | null>(null);
-  const several = entities.length > 1;
-  const chosenEntity = entityId || (entities.find((e) => e.isDefault) ?? entities[0])?.id || '';
-  const connect = useMutation(
-    orpc.ads.connectSandbox.mutationOptions({
-      onSuccess: async (done) => {
-        attempt.current = null;
-        setName('');
-        fields.reset();
-        await refreshAccounts();
-        toast(t('connectedToast'));
-        onConnected(done.adAccountId);
-      },
-    }),
-  );
-  const submit = (event: FormEvent<HTMLFormElement>) => {
-    event.preventDefault();
-    if (!fields.checkAll(['name'])) {
-      focusFirstInvalid(event.currentTarget);
-      return;
-    }
-    const input = { displayName: name.trim(), currency, ...(several && chosenEntity ? { legalEntityId: chosenEntity } : {}) };
-    // A retry of the same form after a lost answer is the same request; a changed form is another.
-    attempt.current = keyFor(attempt.current, JSON.stringify(input));
-    connect.mutate({ ...input, idempotencyKey: attempt.current.key });
-  };
-  return (
-    <form className="space-y-3" onSubmit={submit} aria-labelledby={headingId} noValidate>
-      <h2 id={headingId} className={H2}>
-        {t('connectTitle')}
-      </h2>
-      <p className="text-sm text-muted-foreground">{t('testNote')}</p>
-      <div className="flex flex-wrap items-start gap-3">
-        <Field label={t('connectName')} error={fields.of('name')} className="min-w-56 flex-1">
-          {(control) => (
-            <Input
-              {...control}
-              maxLength={200}
-              placeholder={t('connectNamePlaceholder')}
-              value={name}
-              onChange={(e) => {
-                setName(e.target.value);
-                fields.edit('name');
-              }}
-              onBlur={(e) => fields.blur('name', e.target.value)}
-            />
-          )}
-        </Field>
-        <Field label={t('connectCurrency')} className="w-52">
-          {(control) => (
-            <NativeSelect {...control} className="w-full" value={currency} onChange={(e) => setCurrency(e.target.value as SandboxCurrency)}>
-              {ADS_SANDBOX_CURRENCIES.map((c) => (
-                <NativeSelectOption key={c} value={c}>
-                  {t(`currencies.${c}`)}
-                </NativeSelectOption>
-              ))}
-            </NativeSelect>
-          )}
-        </Field>
-        {several && (
-          <Field label={t('connectEntity')} className="w-52">
-            {(control) => (
-              <NativeSelect {...control} className="w-full" value={chosenEntity} onChange={(e) => setEntityId(e.target.value)}>
-                {entities.map((e) => (
-                  <NativeSelectOption key={e.id} value={e.id}>
-                    {e.name}
-                  </NativeSelectOption>
-                ))}
-              </NativeSelect>
-            )}
-          </Field>
-        )}
-      </div>
-      <div className="flex flex-wrap gap-2">
-        <Button loading={connect.isPending} type="submit" size="lg" variant={quiet ? 'outline' : 'default'}>
-          {t('connect')}
-        </Button>
-        {onCancel && (
-          <Button type="button" variant="ghost" size="lg" onClick={onCancel} disabled={connect.isPending}>
-            {common('cancel')}
-          </Button>
-        )}
-      </div>
-      {connect.error && <ErrorText>{errorMessage(connect.error)}</ErrorText>}
-    </form>
-  );
-}
-
-// Connecting a Meta ad account (#2218): Meta's own sign-in dialog runs in this tab and comes back to the callback screen,
-// which finishes the attempt for the org it was started in. Owners and admins only; the caller draws it where the
-// deployment has its Meta ads app (`meta_ads` among /api/config's channels.oauth). It says in plain words what Ludy asks
-// Meta for: only to read reports. `another` is the short form for an org that already has an ad account.
-export function ConnectMeta({ slug, another = false, reconnect = false, quiet = false }: { slug: string; another?: boolean; reconnect?: boolean; quiet?: boolean }) {
-  const t = useTranslations('ads');
-  const headingId = useId();
-  const start = useAdOAuthStart(slug, 'meta_ads');
-  return (
-    <div className="space-y-3" role="group" aria-labelledby={another ? undefined : headingId}>
-      {!another && (
-        <h2 id={headingId} className={H2}>
-          {t('connectMeta.title')}
-        </h2>
-      )}
-      <p className="text-sm text-muted-foreground">{t('connectMeta.note')}</p>
-      <p className="text-xs text-subtle-foreground">{t('connectMeta.expiry')}</p>
-      <div>
-        <Button loading={start.isPending} type="button" variant={another || quiet ? 'outline' : 'default'} size="lg" onClick={() => start.mutate()}>
-          {reconnect ? t('connectMeta.reconnect') : another ? t('connectMeta.another') : t('connectMeta.action')}
-        </Button>
-      </div>
-      {start.error && <ErrorText>{errorMessage(start.error)}</ErrorText>}
-    </div>
-  );
-}
-
-// Connecting a Google Ads account (#2220): Google's sign-in dialog runs in this tab and returns to the callback screen.
-// Drawn only when the deployment has CHANNEL_GOOGLE_ADS_CLIENT_ID and CHANNEL_GOOGLE_ADS_CLIENT_SECRET configured
-// (`google_ads` among /api/config's channels.oauth). States clearly that Google's single adwords scope grants read and
-// write on Google's side while Ludy calls only the read endpoints.
-export function ConnectGoogle({ slug, another = false, reconnect = false, quiet = false }: { slug: string; another?: boolean; reconnect?: boolean; quiet?: boolean }) {
-  const t = useTranslations('ads');
-  const headingId = useId();
-  const start = useAdOAuthStart(slug, 'google_ads');
-  return (
-    <div className="space-y-3" role="group" aria-labelledby={another ? undefined : headingId}>
-      {!another && (
-        <h2 id={headingId} className={H2}>
-          {t('connectGoogle.title')}
-        </h2>
-      )}
-      <p className="text-sm text-muted-foreground">{t('connectGoogle.note')}</p>
-      <p className="text-xs text-subtle-foreground">{t('connectGoogle.expiry')}</p>
-      <div>
-        <Button loading={start.isPending} type="button" variant={another || quiet ? 'outline' : 'default'} size="lg" onClick={() => start.mutate()}>
-          {reconnect ? t('connectGoogle.reconnect') : another ? t('connectGoogle.another') : t('connectGoogle.action')}
-        </Button>
-      </div>
-      {start.error && <ErrorText>{errorMessage(start.error)}</ErrorText>}
-    </div>
-  );
-}
-
-// No ad account yet: what Ads shows, and, for owners and admins, how to connect one: a test account where the sandbox
-// platform is on, a Meta ad account where the deployment has its Meta ads app (`meta` names the org the dialog is started
-// for), and a Google Ads account where the deployment has its Google Ads OAuth client (`google`). Members and viewers read
-// the explanation only; with no ad platform on the deployment, everyone is told so.
 export function AdsEmpty({
   canManage,
   sandbox,
@@ -266,37 +112,40 @@ export function AdsEmpty({
   onConnected: (adAccountId: string) => void;
 }) {
   const t = useTranslations('ads');
+  const [dialogOpen, setDialogOpen] = useState(false);
+  const hasPlatform = sandbox || Boolean(meta) || Boolean(google);
   return (
     <div className="space-y-6">
-      <Empty title={t('emptyTitle')} hint={t('emptyHint')} />
-      {!sandbox && !meta && !google ? (
+      <Empty
+        title={t('emptyTitle')}
+        hint={t('emptyHint')}
+        action={
+          canManage && hasPlatform ? (
+            <Button type="button" size="lg" className={TOUCH_BUTTON} data-testid="ads-connect-button" onClick={() => setDialogOpen(true)}>
+              {t('connectDialog.openButton')}
+            </Button>
+          ) : undefined
+        }
+      />
+      {!hasPlatform ? (
         // Only an owner or an admin can do anything about a deployment with no ad platform; a member is told nothing they cannot act on.
         canManage && (
           <p className="text-sm text-muted-foreground" role="status">
             {t('noPlatform')}
           </p>
         )
-      ) : canManage ? (
-        <div className="space-y-4">
-          {/* One primary action: the first platform the deployment offers; the others are outline buttons (#3640). */}
-          {meta && (
-            <Card className="block p-4">
-              <ConnectMeta slug={meta.slug} />
-            </Card>
-          )}
-          {google && (
-            <Card className="block p-4">
-              <ConnectGoogle slug={google.slug} quiet={Boolean(meta)} />
-            </Card>
-          )}
-          {sandbox && (
-            <Card className="block p-4">
-              <ConnectSandboxForm entities={entities} onConnected={onConnected} quiet={Boolean(meta || google)} />
-            </Card>
-          )}
-        </div>
-      ) : (
+      ) : !canManage ? (
         <p className="text-sm text-muted-foreground">{t('emptyMembers')}</p>
+      ) : (
+        <AdsConnectDialog
+          open={dialogOpen}
+          onOpenChange={setDialogOpen}
+          sandbox={sandbox}
+          meta={meta}
+          google={google}
+          entities={entities}
+          onConnected={onConnected}
+        />
       )}
     </div>
   );
@@ -582,7 +431,19 @@ function MetricRow({ cells, metric, currency, withResults }: { cells: ReactNode;
   );
 }
 
-export function Breakdowns({ summary, currency }: { summary: AdsSummary; currency: string }) {
+export type BreakdownTab = 'campaigns' | 'days' | 'months' | 'books';
+
+export function Breakdowns({
+  summary,
+  currency,
+  booksSlot,
+  defaultTab = 'campaigns',
+}: {
+  summary: AdsSummary;
+  currency: string;
+  booksSlot?: ReactNode | undefined;
+  defaultTab?: BreakdownTab | undefined;
+}) {
   const t = useTranslations('ads');
   const f = useFormat();
   const monthsId = useId();
@@ -593,62 +454,89 @@ export function Breakdowns({ summary, currency }: { summary: AdsSummary; currenc
   // After the name every column is a right-aligned number.
   const numeric = withResults ? [1, 2, 3, 4, 5] : [1, 2, 3];
   return (
-    <>
-      <section aria-labelledby={monthsId} className="space-y-3">
-        <h2 id={monthsId} className={H2}>
-          {t('monthsTitle')}
-        </h2>
-        <DataTable head={[t('columns.month'), t('columns.spend'), ...results, t('columns.impressions'), t('columns.clicks')]} numeric={numeric}>
-          {[...summary.months].reverse().map((m) => (
-            <TableRow key={m.month}>
-              <MetricRow cells={monthLabel(m.month)} metric={m} currency={currency} withResults={withResults} />
-            </TableRow>
-          ))}
-        </DataTable>
-      </section>
-      <section aria-labelledby={campaignsId} className="space-y-3">
-        <h2 id={campaignsId} className={H2}>
+    <Tabs defaultValue={defaultTab} className="space-y-4" data-testid="ads-breakdowns-tabs">
+      <TabsList className="flex h-auto max-w-full flex-wrap justify-start gap-1">
+        <TabsTrigger value="campaigns" className="flex-none px-3 py-1.5 max-md:min-h-11">
           {t('campaignsTitle')}
-        </h2>
-        {summary.campaigns.length === 0 ? (
-          <p className="text-sm text-muted-foreground">{t('campaignsEmpty')}</p>
-        ) : (
-          <DataTable head={[t('columns.campaign'), t('columns.spend'), ...results, t('columns.impressions'), t('columns.clicks')]} numeric={numeric}>
-            {summary.campaigns.map((c) => (
-              <TableRow key={c.externalObjectId}>
-                <MetricRow cells={c.name || c.externalObjectId} metric={c} currency={currency} withResults={withResults} />
+        </TabsTrigger>
+        <TabsTrigger value="days" className="flex-none px-3 py-1.5 max-md:min-h-11">
+          {t('daysTitle')}
+        </TabsTrigger>
+        <TabsTrigger value="months" className="flex-none px-3 py-1.5 max-md:min-h-11">
+          {t('monthsTitle')}
+        </TabsTrigger>
+        {booksSlot && (
+          <TabsTrigger value="books" className="flex-none px-3 py-1.5 max-md:min-h-11">
+            {t('books.tabTitle')}
+          </TabsTrigger>
+        )}
+      </TabsList>
+
+      <TabsContent value="campaigns">
+        <section aria-labelledby={campaignsId} className="space-y-3">
+          <h2 id={campaignsId} className="sr-only">
+            {t('campaignsTitle')}
+          </h2>
+          {summary.campaigns.length === 0 ? (
+            <p className="text-sm text-muted-foreground">{t('campaignsEmpty')}</p>
+          ) : (
+            <DataTable head={[t('columns.campaign'), t('columns.spend'), ...results, t('columns.impressions'), t('columns.clicks')]} numeric={numeric}>
+              {summary.campaigns.map((c) => (
+                <TableRow key={c.externalObjectId}>
+                  <MetricRow cells={c.name || c.externalObjectId} metric={c} currency={currency} withResults={withResults} />
+                </TableRow>
+              ))}
+            </DataTable>
+          )}
+        </section>
+      </TabsContent>
+
+      <TabsContent value="days">
+        <section aria-labelledby={daysId} className="space-y-3">
+          <h2 id={daysId} className="sr-only">
+            {t('daysTitle')}
+          </h2>
+          <DataTable
+            head={[t('columns.day'), t('columns.spend'), ...results, t('columns.impressions'), t('columns.clicks'), t('columns.reach')]}
+            numeric={[1, 2, 3, 4, ...(withResults ? [5, 6] : [])]}
+          >
+            {[...summary.days].reverse().map((d) => (
+              <TableRow key={d.day}>
+                <TableCell className="text-foreground tabular-nums">
+                  {f.date(d.day)}
+                  {!d.settled && <span className="ml-2 text-xs text-subtle-foreground">{t('notFinal')}</span>}
+                </TableCell>
+                <TableCell className="text-right text-foreground tabular-nums">{f.money(d.spend, currency)}</TableCell>
+                {withResults && <TableCell className="text-right text-foreground tabular-nums">{d.results === null ? '-' : f.number(d.results)}</TableCell>}
+                {withResults && <TableCell className="text-right text-foreground tabular-nums">{d.costPerResult === null ? '-' : f.money(d.costPerResult, currency)}</TableCell>}
+                <TableCell className="text-right text-muted-foreground tabular-nums">{f.number(d.impressions)}</TableCell>
+                <TableCell className="text-right text-muted-foreground tabular-nums">{f.number(d.clicks)}</TableCell>
+                <TableCell className="text-right text-muted-foreground tabular-nums">{d.reach === null ? '-' : f.number(d.reach)}</TableCell>
               </TableRow>
             ))}
           </DataTable>
-        )}
-      </section>
-      <section aria-labelledby={daysId} className="space-y-3">
-        <h2 id={daysId} className={H2}>
-          {t('daysTitle')}
-        </h2>
-        <DataTable
-          head={[t('columns.day'), t('columns.spend'), ...results, t('columns.impressions'), t('columns.clicks'), t('columns.reach')]}
-          numeric={[1, 2, 3, 4, ...(withResults ? [5, 6] : [])]}
-        >
-          {[...summary.days].reverse().map((d) => (
-            <TableRow key={d.day}>
-              <TableCell className="text-foreground tabular-nums">
-                {f.date(d.day)}
-                {!d.settled && <span className="ml-2 text-xs text-subtle-foreground">{t('notFinal')}</span>}
-              </TableCell>
-              <TableCell className="text-right text-foreground tabular-nums">{f.money(d.spend, currency)}</TableCell>
-              {withResults && <TableCell className="text-right text-foreground tabular-nums">{d.results === null ? '-' : f.number(d.results)}</TableCell>}
-              {withResults && <TableCell className="text-right text-foreground tabular-nums">{d.costPerResult === null ? '-' : f.money(d.costPerResult, currency)}</TableCell>}
-              <TableCell className="text-right text-muted-foreground tabular-nums">{f.number(d.impressions)}</TableCell>
-              <TableCell className="text-right text-muted-foreground tabular-nums">{f.number(d.clicks)}</TableCell>
-              <TableCell className="text-right text-muted-foreground tabular-nums">{d.reach === null ? '-' : f.number(d.reach)}</TableCell>
-            </TableRow>
-          ))}
-        </DataTable>
-        <p className="text-xs text-subtle-foreground">{t('notFinalHint')}</p>
-        <p className="text-xs text-subtle-foreground">{t('reachHint')}</p>
-      </section>
-    </>
+          <p className="text-xs text-subtle-foreground">{t('notFinalHint')}</p>
+          <p className="text-xs text-subtle-foreground">{t('reachHint')}</p>
+        </section>
+      </TabsContent>
+
+      <TabsContent value="months">
+        <section aria-labelledby={monthsId} className="space-y-3">
+          <h2 id={monthsId} className="sr-only">
+            {t('monthsTitle')}
+          </h2>
+          <DataTable head={[t('columns.month'), t('columns.spend'), ...results, t('columns.impressions'), t('columns.clicks')]} numeric={numeric}>
+            {[...summary.months].reverse().map((m) => (
+              <TableRow key={m.month}>
+                <MetricRow cells={monthLabel(m.month)} metric={m} currency={currency} withResults={withResults} />
+              </TableRow>
+            ))}
+          </DataTable>
+        </section>
+      </TabsContent>
+
+      {booksSlot && <TabsContent value="books">{booksSlot}</TabsContent>}
+    </Tabs>
   );
 }
 
@@ -824,7 +712,10 @@ export function AdsSettingsCard({ account, entities }: { account: AdAccountView;
         </Button>
         {save.error && <ErrorText>{errorMessage(save.error)}</ErrorText>}
       </form>
-      {/* Outside the form: opening the dialog is not part of saving the settings. */}
+      {/* Outside the form: sync history and destructive dialogs are not part of saving the settings. */}
+      <div className="border-t pt-4">
+        <SyncRuns account={account} />
+      </div>
       <DisconnectAction account={account} />
       <DeleteHistoryAction account={account} />
     </Card>
@@ -934,16 +825,20 @@ function AccountPanel({
               {summary.data.days.length === 0 ? (
                 <Empty title={t('noSpend')} hint={t('noSpendHint')} />
               ) : (
-                <>
-                  <Breakdowns summary={summary.data} currency={currency} />
-                  <AdsBooksStrip account={account} slug={slug} months={summary.data.months} todayMonth={todayIn(account.timeZone, now).slice(0, 7)} financeOn={financeOn} shellEntityId={shellEntityId} />
-                </>
+                <Breakdowns
+                  summary={summary.data}
+                  currency={currency}
+                  booksSlot={
+                    financeOn ? (
+                      <AdsBooksStrip account={account} slug={slug} months={summary.data.months} todayMonth={todayIn(account.timeZone, now).slice(0, 7)} financeOn={financeOn} shellEntityId={shellEntityId} />
+                    ) : undefined
+                  }
+                />
               )}
             </>
           )}
         </>
       )}
-      <SyncRuns account={account} />
     </div>
   );
 }
@@ -994,7 +889,7 @@ export function AdsPage() {
     setAdding(false);
     go({ account: adAccountId, ...(search.range ? { range: search.range } : {}) });
   };
-  const connectAnother = inSettings && sandbox && list.length > 0 && !adding;
+  const connectAnother = inSettings && (sandbox || metaOffered || googleOffered) && list.length > 0;
   return (
     <div>
       <PageHeader
@@ -1004,8 +899,8 @@ export function AdsPage() {
           inSettings ? (
             <div className="flex flex-wrap gap-2">
               {connectAnother && (
-                <Button variant="outline" size="lg" onClick={() => setAdding(true)}>
-                  {t('addAnother')}
+                <Button variant="default" size="lg" className={TOUCH_BUTTON} data-testid="ads-connect-button" onClick={() => setAdding(true)}>
+                  {t('connectDialog.addAnother')}
                 </Button>
               )}
               <Link to="/o/$slug/ads" params={{ slug }} search={keep} className={buttonVariants({ variant: 'outline', size: 'lg' })} data-testid="ads-settings-back">
@@ -1034,20 +929,75 @@ export function AdsPage() {
           {canManage && <AdsRevokeNotice />}
           <AdsEmpty canManage={canManage} sandbox={sandbox} meta={metaOffered ? { slug } : undefined} google={googleOffered ? { slug } : undefined} entities={entities.data ?? []} onConnected={connected} />
         </div>
+      ) : inSettings ? (
+        <div className="space-y-6">
+          <AdsConnectDialog
+            open={adding}
+            onOpenChange={setAdding}
+            sandbox={sandbox}
+            meta={metaOffered ? { slug } : undefined}
+            google={googleOffered ? { slug } : undefined}
+            entities={entities.data ?? []}
+            onConnected={connected}
+            another
+          />
+          <Tabs defaultValue="account" className="space-y-4" data-testid="ads-settings-tabs">
+            <TabsList className="flex h-auto max-w-full flex-wrap justify-start gap-1">
+              <TabsTrigger value="account" className="flex-none px-3 py-1.5 max-md:min-h-11">
+                {t('adsSettings.tabs.account')}
+              </TabsTrigger>
+              <TabsTrigger value="running" className="flex-none px-3 py-1.5 max-md:min-h-11">
+                {t('adsSettings.tabs.running')}
+              </TabsTrigger>
+              <TabsTrigger value="alerts" className="flex-none px-3 py-1.5 max-md:min-h-11">
+                {t('adsSettings.tabs.alerts')}
+              </TabsTrigger>
+            </TabsList>
+
+            <TabsContent value="account" className="space-y-6">
+              {list.length > 1 && (
+                <Field label={t('accountLabel')} className="max-w-sm">
+                  {(control) => (
+                    <NativeSelect {...control} className="w-full" value={account.id} onChange={(e) => go({ account: e.target.value, ...(search.range ? { range: search.range } : {}) })}>
+                      {list.map((a) => (
+                        <NativeSelectOption key={a.id} value={a.id}>
+                          {a.name}
+                        </NativeSelectOption>
+                      ))}
+                    </NativeSelect>
+                  )}
+                </Field>
+              )}
+              <AccountPanel
+                key={account.id}
+                account={account}
+                range={range}
+                onRange={(kind) => go({ ...(search.account ? { account: search.account } : {}), range: kind })}
+                role={role}
+                entities={entities.data ?? []}
+                financeOn={financeOn}
+                slug={slug}
+                reconnect={metaOffered ? { slug } : undefined}
+                googleReconnect={googleOffered ? { slug } : undefined}
+                onRequested={() => setWatchUntil(Date.now() + REFRESH_WATCH_MS)}
+                section="settings"
+                onOpenSettings={openSettings}
+              />
+            </TabsContent>
+
+            <TabsContent value="running">
+              <AdsWriteCard role={role} accounts={list} slug={slug} offer={writeOffer} />
+            </TabsContent>
+
+            <TabsContent value="alerts">
+              <AdsFlagSettingsCard />
+            </TabsContent>
+          </Tabs>
+        </div>
       ) : (
         <div className="space-y-8">
-          {inSettings && adding && (
-            <Card className="block p-4">
-              <ConnectSandboxForm entities={entities.data ?? []} onConnected={connected} onCancel={() => setAdding(false)} />
-            </Card>
-          )}
-          {inSettings && metaOffered && <ConnectMeta slug={slug} another />}
-          {inSettings && googleOffered && <ConnectGoogle slug={slug} another />}
-          {/* The working screen keeps the figures, the flags and the weekly note; the switches and forms are in the Ads settings (#3640). */}
-          {!inSettings && <AdsWeeklyNoteCard />}
-          {!inSettings && canManage && <AdsFlagsCard />}
-          {inSettings && <AdsFlagSettingsCard />}
-          {inSettings && <AdsWriteCard role={role} accounts={list} slug={slug} offer={writeOffer} />}
+          <AdsWeeklyNoteCard />
+          {canManage && <AdsFlagsCard />}
           {list.length > 1 && (
             <Field label={t('accountLabel')} className="max-w-sm">
               {(control) => (
@@ -1073,7 +1023,7 @@ export function AdsPage() {
             reconnect={metaOffered ? { slug } : undefined}
             googleReconnect={googleOffered ? { slug } : undefined}
             onRequested={() => setWatchUntil(Date.now() + REFRESH_WATCH_MS)}
-            section={inSettings ? 'settings' : 'figures'}
+            section="figures"
             onOpenSettings={openSettings}
           />
         </div>

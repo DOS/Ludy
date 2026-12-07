@@ -109,4 +109,34 @@ describe('the cost of a closed month', () => {
     expect(monthEnd('2026-12')).toBe('2026-12-31');
     expect(closeDescription('2026-10')).toBe('Giá vốn hàng bán tháng 10/2026 (đóng sổ kho)');
   });
+
+  it('closes a month under moving_average and fifo with distinct COGS entries and FIFO closing layers (#7039)', () => {
+    const moves = [
+      { id: 'p1', date: '2026-10-02', quantity: '10', value: '1000000' },
+      { id: 's1', date: '2026-10-05', quantity: '-4', value: null },
+      { id: 'p2', date: '2026-10-12', quantity: '10', value: '2000000' },
+      { id: 's2', date: '2026-10-20', quantity: '-6', value: null },
+    ];
+    const moving = closeMonth([item('A', moves)], '2026-10', 'moving_average');
+    expect(moving.costingMethod).toBe('moving_average');
+    expect(moving.total).toBe('1375000');
+    expect(moving.items[0]?.layers).toEqual([]);
+    expect(moving.lines).toEqual([
+      { account: '156', debit: '0', credit: '1375000' },
+      { account: '632', debit: '1375000', credit: '0' },
+    ]);
+
+    const fifo = closeMonth([item('A', moves)], '2026-10', 'fifo');
+    expect(fifo.costingMethod).toBe('fifo');
+    // FIFO consumes all 10 from p1 (1,000,000), leaving 10 from p2 (2,000,000).
+    expect(fifo.total).toBe('1000000');
+    expect(fifo.items[0]?.closingValue).toBe('2000000');
+    expect(fifo.items[0]?.layers).toEqual([
+      { sourceDate: '2026-10-12', sourceMoveId: 'p2', remainingQuantity: '10', unitCost: '200000', remainingValue: '2000000' },
+    ]);
+    expect(fifo.lines).toEqual([
+      { account: '156', debit: '0', credit: '1000000' },
+      { account: '632', debit: '1000000', credit: '0' },
+    ]);
+  });
 });
