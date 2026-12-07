@@ -50,9 +50,10 @@ describe('needsSecondFactorNow', () => {
     await expect(needsSecondFactorNow(fakeClient(new Error('no session'), []).client)).rejects.toThrow('no session');
   });
 
-  // Under OAuth App sign-in (#6650), Supabase Auth refuses `/factors` for OAuth client access tokens (403):
-  // needsSecondFactorNow must rely on the token's own aal claims and never call listFactors().
-  it('skips listFactors when oauthSignIn is configured (#6650)', async () => {
+  // Under OAuth App sign-in (AUTH_SIGN_IN=oauth, owner decision 2026-12-07, #7064), the identity provider owns sign-in
+  // and login-time 2FA: both needsSecondFactor() and needsSecondFactorNow() return false even on an aal1 -> aal2 token
+  // and never call listFactors().
+  it('skips SPA /mfa login gate when signIn is oauth with oauthSignIn (#7064)', async () => {
     vi.resetModules();
     const originalFetch = globalThis.fetch;
     globalThis.fetch = (async () =>
@@ -77,12 +78,15 @@ describe('needsSecondFactorNow', () => {
     try {
       const freshAuth = await import('../src/lib/auth.ts');
       await freshAuth.loadConfig();
+
+      expect(await freshAuth.needsSecondFactor()).toBe(false);
+
       const aal1Only = fakeClient({ currentLevel: 'aal1', nextLevel: 'aal1' }, null);
       expect(await freshAuth.needsSecondFactorNow(aal1Only.client)).toBe(false);
       expect(aal1Only.listed()).toBe(0);
 
-      const needsAal2 = fakeClient({ currentLevel: 'aal1', nextLevel: 'aal2' }, null);
-      expect(await freshAuth.needsSecondFactorNow(needsAal2.client)).toBe(true);
+      const needsAal2 = fakeClient({ currentLevel: 'aal1', nextLevel: 'aal2' }, [{ id: 'f1', status: 'verified' }]);
+      expect(await freshAuth.needsSecondFactorNow(needsAal2.client)).toBe(false);
       expect(needsAal2.listed()).toBe(0);
 
       const alreadyAal2 = fakeClient({ currentLevel: 'aal2', nextLevel: 'aal2' }, null);

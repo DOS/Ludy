@@ -2039,7 +2039,6 @@ export const vi = {
     or: 'hoặc',
     continueWith: 'Tiếp tục với {provider}',
     continueHosted: 'Tiếp tục với nhà cung cấp đăng nhập của bạn',
-    oauthRedirecting: 'Đang chuyển đến {provider} để đăng nhập...',
     emailRequired: 'Hãy nhập email.',
     emailInvalid: 'Email chưa đúng định dạng, ví dụ ten@congty.vn.',
     passwordRequired: 'Hãy nhập mật khẩu.',

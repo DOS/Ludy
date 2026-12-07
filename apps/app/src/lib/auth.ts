@@ -226,6 +226,10 @@ export async function accessToken(): Promise<string | null> {
 // True when the session is signed in with a password only but the user has a verified second factor.
 export async function needsSecondFactor(): Promise<boolean> {
   if (isCeremonyIsolated()) return false;
+  // Under OAuth App sign-in (AUTH_SIGN_IN=oauth, owner decision 2026-12-07), the identity provider owns sign-in
+  // and login-time 2FA: never gate app entry on /mfa or bounce back to the provider on an aal1 token.
+  // Server-side R3 step-up (STEP_UP_REQUIRED) stays enforced in the kernel.
+  if (config?.signIn === 'oauth' && config.oauthSignIn) return false;
   const { data } = await auth().mfa.getAuthenticatorAssuranceLevel();
   return data?.currentLevel === 'aal1' && data.nextLevel === 'aal2';
 }
@@ -237,6 +241,7 @@ export async function needsSecondFactor(): Promise<boolean> {
 // throws (the router shows its error page) instead of counting as "no factor".
 export async function needsSecondFactorNow(clientArg?: Pick<Client, 'mfa'>): Promise<boolean> {
   if (isCeremonyIsolated()) return false;
+  if (config?.signIn === 'oauth' && config.oauthSignIn) return false;
   const activeClient = clientArg ?? auth();
   const { data, error } = await activeClient.mfa.getAuthenticatorAssuranceLevel();
   if (error) throw error;
@@ -505,6 +510,10 @@ export async function redeemOauth(callback: OauthCallback): Promise<HostedFailur
 
 export function peekCallbackNotice(): CallbackNotice | null {
   return callbackNotice;
+}
+
+export function setCallbackNotice(notice: CallbackNotice | null): void {
+  callbackNotice = notice;
 }
 
 export function callbackNoticeText(notice: CallbackNotice, t: Translate): string {

@@ -5,8 +5,8 @@ import { useTranslations } from 'use-intl';
 import { Button } from '@ludy/ui/components/button';
 import { ScreenTitle } from './components/ui.tsx';
 import { errorMessage, getCurrentOrg, isUnauthenticated, orpc, queryClient, setCurrentOrg } from './lib/api.ts';
-import { auth, getConfig, needsSecondFactor, needsSecondFactorNow, passwordResetBlocked } from './lib/auth.ts';
-import { clearOauthLoginAttempt, clearOauthMfaAttempt, clearOauthSignedOut } from './lib/oauth-login.ts';
+import { accessToken, auth, getConfig, needsSecondFactor, needsSecondFactorNow, passwordResetBlocked, peekCallbackNotice, setCallbackNotice } from './lib/auth.ts';
+import { clearOauthLoginAttempt, clearOauthMfaAttempt, clearOauthSignedOut, maybeRedirectOauthLoginBeforeLoad } from './lib/oauth-login.ts';
 import { landingFor } from './lib/clients.ts';
 import { parseHouseholdSearch, type HouseholdSearch } from './lib/household-search.ts';
 import { effectiveModules, outsideInstalled, screenInstalled } from './lib/modules.ts';
@@ -282,7 +282,25 @@ const indexRoute = createRoute({
 // orgs, and linked from the sidebar then.
 const clientsRoute = createRoute({ getParentRoute: () => rootRoute, path: '/clients', beforeLoad: requireAuth, component: ClientsPage });
 
-const loginRoute = createRoute({ getParentRoute: () => rootRoute, path: '/login', component: AuthPage });
+const loginRoute = createRoute({
+  getParentRoute: () => rootRoute,
+  path: '/login',
+  beforeLoad: async () => {
+    const cfg = getConfig();
+    const oauth = cfg.signIn === 'oauth' ? (cfg.oauthSignIn ?? null) : null;
+    if (!oauth) return;
+    await maybeRedirectOauthLoginBeforeLoad({
+      oauth,
+      hasCallback: peekCallbackNotice() !== null,
+      hasSession: async () => Boolean(await accessToken()),
+      origin: window.location.origin,
+      returnPath: '/',
+      assign: (url) => window.location.assign(url),
+      onFailure: () => setCallbackNotice({ error: true, code: 'oauth_login_failed' }),
+    });
+  },
+  component: AuthPage,
+});
 
 // A client's review link (#589): /-/review#<token>, no account and no sign-in; the token is the only credential.
 const reviewRoute = createRoute({
