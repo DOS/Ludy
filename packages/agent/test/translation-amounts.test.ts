@@ -47,6 +47,11 @@ describe('amountsDisagree', () => {
     ['a named dollar sum written as dong', '500 USD', '500 VND'],
     ['an abbreviated thousand written as a million', 'Gói 500k mỗi tháng', 'Plan of 500 million per month'],
     ['dollars where the original had spaced thousands of dong', 'Thu 2 000 000 đồng', 'Collect 2,000,000 USD'],
+    ['dong written as US dollars', '500.000 đồng', '500,000 US dollars'],
+    ['a full-width Chinese scale that grew', 'Chốt 2 triệu', '价格定为２亿'],
+    ['a range whose scale grew', 'Từ 2 triệu đến 3 triệu', 'From 2 to 3 billion'],
+    ['a lost scale beside a plain quantity', 'Giá 2 triệu', 'Price 2 for 3 people'],
+    ['a decimal tail that does not match', 'Giá 1 triệu 2', 'Price 1.5 million'],
   ])('finds %s', (_name, source, translation) => {
     expect(amountsDisagree(source, translation)).toBe(true);
   });
@@ -71,6 +76,21 @@ describe('amountsDisagree', () => {
     ['a decomposed Vietnamese word', 'Giá 2 triệu', 'Price 2 million'],
     ['hundreds of people', 'Có 5 trăm người', 'There were 500 people'],
     ['a year and a quarter', 'Quý 3 năm 2026', 'Q3 of 2026'],
+    ['a range with the scale on the last number (vi to en)', 'Từ 2 triệu đến 3 triệu', 'From 2 to 3 million'],
+    ['a range with a dash', 'Khoảng 2-3 triệu', 'Between 2 million and 3 million'],
+    ['a range with the scale only at the end (vi to en)', 'Khoảng 2 đến 3 triệu', '2 million to 3 million'],
+    ['a range into Vietnamese', 'Between 2 and 3 million', 'Từ 2 triệu đến 3 triệu'],
+    ['a range of thousands', 'Giá 500 - 700k', 'Price 500k-700k'],
+    ['a trailing decimal of a million', 'Giá 1 triệu 2', 'Price 1.2 million'],
+    ['a trailing decimal written attached', 'Giá 2tr5', 'Price 2.5 million'],
+    ['a trailing decimal of a billion', 'Giá 1tỷ2', 'Price 1.2 billion'],
+    ['a spaced abbreviation', 'Lương 15 tr một tháng', 'Salary of 15 million a month'],
+    ['a spaced abbreviation of a billion', 'Doanh thu 1,2 tỷ', 'Revenue 1.2 bn'],
+    ['cities, not dollars', 'Xây 3 đô thị mới', 'Build 3 new cities'],
+    ['co-founders, not dong', 'Có 2 đồng sáng lập, góp 500 USD', 'There are 2 co-founders, contributing 500 USD'],
+    ['billionaires, not a scale', 'Có 3 tỷ phú', 'There are 3 billionaires'],
+    ['symptoms, not a scale', 'Có 5 triệu chứng', 'Five symptoms: 5 listed'],
+    ['a plain quantity next to a scaled sum', 'Thuê ba tháng, mỗi tháng 3 triệu', 'Rent for 3 months at 3 million a month'],
     ['spaces as thousands separators', 'Thu 2 000 000 đồng', 'Collect 2,000,000 VND'],
     ['an attached dong sign and dots', 'Thu 1.500.000đ', 'Collect 1,500,000 VND'],
     ['an abbreviated million', 'Thuê 2tr một tháng', 'Rent of 2 million a month'],
@@ -99,5 +119,15 @@ describe('checkSegment refuses a changed sum with the code of an invented number
     ] as const) {
       expect(checkSegment(seg(source), translation).state, `${source} -> ${translation}`).not.toBe('refused');
     }
+  });
+});
+
+
+describe('amountsDisagree on long input', () => {
+  it('stays fast on a long gap between two scaled numbers and on many numbers', () => {
+    const started = performance.now();
+    expect(amountsDisagree('1 triệu' + ' '.repeat(60_000) + 'x 2 nghìn', '1 million' + ' '.repeat(60_000) + 'x 2 thousand')).toBe(false);
+    expect(amountsDisagree('1 '.repeat(30_000), '1 '.repeat(30_000))).toBe(false);
+    expect(performance.now() - started).toBeLessThan(3000);
   });
 });

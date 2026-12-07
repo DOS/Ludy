@@ -22,7 +22,7 @@ interface Token {
   readonly currency?: Currency;
   // A latin word must not run on into more letters ("tr" in "tram"); a CJK token needs no boundary.
   readonly word: boolean;
-  // Only right after the number, with no space ("500k", "2tr", "10bn", "500đ").
+  // Only right after the number, with no space ("500đ"): one letter that is also a word start.
   readonly attached: boolean;
 }
 
@@ -45,9 +45,9 @@ const TOKENS: readonly Token[] = [
   scale('trăm', D(100)),
   scale('tỷ', D(1_000_000_000)),
   scale('tỉ', D(1_000_000_000)),
-  scale('k', D(1000), true, true),
-  scale('tr', D(1_000_000), true, true),
-  scale('bn', D(1_000_000_000), true, true),
+  scale('k', D(1000)),
+  scale('tr', D(1_000_000)),
+  scale('bn', D(1_000_000_000)),
   scale('千', D(1000), false),
   scale('百', D(100), false),
   scale('万', D(10_000), false),
@@ -67,6 +67,8 @@ const TOKENS: readonly Token[] = [
   currency('ドン', 'VND', false),
   currency('đô la', 'USD'),
   currency('đô', 'USD'),
+  currency('us dollars', 'USD'),
+  currency('us dollar', 'USD'),
   currency('dollars', 'USD'),
   currency('dollar', 'USD'),
   currency('usd', 'USD'),
@@ -94,6 +96,27 @@ const PREFIXES: ReadonlyArray<readonly [string, Currency]> = [
   ['₫', 'VND'],
 ];
 
+// Words that look like a scale or a currency after a number and are another word with the next one: "3 đô thị" (cities), "2 đồng sáng lập" (co-founders), "3 tỷ phú" (billionaires), "5 triệu chứng" (symptoms).
+const NOT_BEFORE: Readonly<Record<string, readonly string[]>> = {
+  đồng: ['ý', 'sáng', 'hồ', 'nghiệp', 'chí', 'đội', 'bào', 'loạt', 'thời', 'đều', 'bộ', 'minh', 'tình', 'hành', 'phục', 'thuận', 'cảm', 'ca'],
+  đô: ['thị', 'đốc'],
+  tỷ: ['phú', 'lệ', 'giá', 'trọng', 'suất'],
+  tỉ: ['phú', 'lệ', 'giá', 'trọng', 'suất'],
+  triệu: ['chứng', 'hồi', 'tập'],
+};
+// The letters of the word after one space at `at` (lower case), or ''.
+function nextWord(lower: string, at: number): string {
+  let from = at;
+  if (lower[from] === ' ') from += 1;
+  let end = from;
+  while (end < lower.length && end - from < 12 && LETTER.test(lower[end] as string)) end += 1;
+  return lower.slice(from, end);
+}
+// A gap between two numbers is read only when it is short.
+const MAX_GAP = 12;
+const RANGE_WORDS = new Set(['-', '–', '—', '~', 'đến', 'tới', 'to', 'and', 'và']);
+const JOIN_WORDS = new Set(['', ',', 'và', 'and']);
+
 const MAX_NUMBER_CHARS = 40;
 const LETTER = /\p{L}/u;
 
@@ -108,6 +131,10 @@ interface Part {
   readonly mult: DecimalValue | null;
   readonly start: number;
   readonly end: number;
+  // The number was a plain one that took the scale of the number after it ("2-3 triệu", "từ 2 đến 3 triệu").
+  readonly ranged: boolean;
+  // The number of digits when it was written as plain digits ("5", "250"), else 0.
+  readonly digits: number;
 }
 
 // A number with dots and commas as the separator rules above read it, or null when it is not one number (a version, an ip address).
@@ -154,6 +181,8 @@ function suffix(text: string, from: number, lower: string): { end: number; mult:
       if (token.word) {
         const next = text[start + token.text.length];
         if (next !== undefined && LETTER.test(next)) continue;
+        const banned = NOT_BEFORE[token.text];
+        if (banned !== undefined && banned.includes(nextWord(lower, start + token.text.length))) continue;
       }
       found = token;
       break;
@@ -186,12 +215,15 @@ function prefixCurrency(lower: string, start: number): Currency | null {
 }
 
 function partsIn(text: string): Part[] {
-  const lower = text.toLowerCase();
+  const lowered = text.toLowerCase();
+  // Lower casing can change the length of a text (a dotted capital I): then the original is read, whose tokens are the lower case ones as they stand.
+  const lower = lowered.length === text.length ? lowered : text;
   const out: Part[] = [];
   // A number with spaces as its thousands separator ("2 000 000", also with a no-break or narrow space) is one number, as is one with dots or commas.
   const numbers = /\d{1,3}(?:[ \u00a0\u202f]\d{3})+(?:[.,]\d{1,2})?(?!\d)|\d+(?:[.,]\d+)*/g;
   for (let m = numbers.exec(text); m !== null; m = numbers.exec(text)) {
-    const raw = parseAmountNumber(m[0].replace(/[ \u00a0\u202f]/g, ''));
+    const cleaned = m[0].replace(/[ \u00a0\u202f]/g, '');
+    const raw = parseAmountNumber(cleaned);
     if (raw === null) continue;
     const start = m.index;
     const after = suffix(text, start + m[0].length, lower);
@@ -204,7 +236,17 @@ function partsIn(text: string): Part[] {
       mult: after.mult,
       start,
       end: after.end,
+      ranged: false,
+      digits: /^\d+$/.test(cleaned) ? cleaned.length : 0,
     });
+  }
+  // "2-3 triệu", "từ 2 đến 3 triệu", "between 2 and 3 million": the first number of a range shares the scale of the last one (read from the end, so "2 - 3 - 4 triệu" works).
+  for (let i = out.length - 2; i >= 0; i -= 1) {
+    const a = out[i] as Part;
+    const b = out[i + 1] as Part;
+    if (a.mult !== null || a.currency !== null || b.mult === null || b.start - a.end > MAX_GAP) continue;
+    if (!RANGE_WORDS.has(text.slice(a.end, b.start).trim().toLowerCase())) continue;
+    out[i] = { ...a, value: a.raw.times(b.mult), mult: b.mult, scaled: true, ranged: true };
   }
   return out;
 }
@@ -229,7 +271,8 @@ function groupsOf(text: string, parts: readonly Part[]): Group[] {
       last.mult !== null &&
       part.mult !== null &&
       part.mult.lessThan(last.mult) &&
-      /^\s*(?:,|và|and)?\s*$/iu.test(text.slice(last.end, part.start));
+      part.start - last.end <= MAX_GAP &&
+      JOIN_WORDS.has(text.slice(last.end, part.start).trim().toLowerCase());
     if (!joins) flush();
     current.push(part);
   }
@@ -237,11 +280,21 @@ function groupsOf(text: string, parts: readonly Part[]): Group[] {
   return groups;
 }
 
+// "2 triệu 5" and "2tr5" (2.5 million), "1 triệu 250" (1.25 million): a scaled number of a thousand or more followed at once by a plain whole number of up to three digits, which is the next decimals of it.
+function trailingValue(text: string, parts: readonly Part[], i: number): DecimalValue | null {
+  const a = parts[i];
+  const b = parts[i + 1];
+  if (a === undefined || b === undefined) return null;
+  if (a.mult === null || a.currency !== null || a.mult.lessThan(1000) || b.mult !== null || b.currency !== null || b.digits < 1 || b.digits > 3) return null;
+  if (b.start - a.end > 1 || text.slice(a.end, b.start).trim() !== '') return null;
+  return a.raw.plus(b.raw.dividedBy(D(10).pow(b.digits))).times(a.mult);
+}
+
 // Whether the translation holds an amount the original does not: a value that is not one of its values, a currency it does not name, or a number that is the unscaled digits of one of its scaled amounts.
 export function amountsDisagree(rawSource: string, rawTranslation: string): boolean {
-  // Composed forms, so a decomposed "triệu" reads like a composed one and the positions below are those of the same strings.
-  const source = rawSource.normalize('NFC');
-  const translation = rawTranslation.normalize('NFC');
+  // Compatibility composed forms, so a decomposed "triệu" reads like a composed one, a full-width digit like an ASCII one, and the positions below are those of the same strings.
+  const source = rawSource.normalize('NFKC');
+  const translation = rawTranslation.normalize('NFKC');
   const from = partsIn(source);
   const to = partsIn(translation);
   if (to.length === 0) return false;
@@ -249,19 +302,35 @@ export function amountsDisagree(rawSource: string, rawTranslation: string): bool
   const unscaled = new Set<string>();
   for (const part of from) {
     known.add(part.value.toString());
+    // A plain number that took the scale of a range is also read as written.
+    if (part.ranged) known.add(part.raw.toString());
     if (part.scaled && part.mult !== null) unscaled.add(part.raw.toString());
+  }
+  for (let i = 0; i < from.length; i += 1) {
+    const trailing = trailingValue(source, from, i);
+    if (trailing !== null) known.add(trailing.toString());
   }
   for (const group of groupsOf(source, from)) known.add(group.value.toString());
   const named = new Set<Currency>();
   for (const part of from) if (part.currency !== null) named.add(part.currency);
+  // The parts of the translation that write a sum of the original with trailing decimals ("2 triệu 5" for 2.5 million).
+  const covered = new Set<Part>();
+  for (let i = 0; i < to.length; i += 1) {
+    const trailing = trailingValue(translation, to, i);
+    if (trailing !== null && known.has(trailing.toString())) {
+      covered.add(to[i] as Part);
+      covered.add(to[i + 1] as Part);
+    }
+  }
+  const holdsAmount = to.some((part) => part.scaled);
   for (const group of groupsOf(translation, to)) {
-    if (group.parts.length === 1 && !group.parts[0]?.scaled) {
-      // A plain number: its digits are checked by the digit-run check; only a lost scale is read here.
-      const plain = (group.parts[0] as Part).value.toString();
-      if (!known.has(plain) && unscaled.has(plain)) return true;
+    const only = group.parts[0] as Part;
+    if (group.parts.length === 1 && !only.scaled) {
+      // A plain number: its digits are checked by the digit-run check; only a lost scale is read here, and only when the translation writes no amount at all (otherwise the number is another quantity, "3 months at 3 million").
+      if (!holdsAmount && !covered.has(only) && !known.has(only.value.toString()) && unscaled.has(only.value.toString())) return true;
       continue;
     }
-    const ok = known.has(group.value.toString()) || group.parts.every((p) => known.has(p.value.toString()));
+    const ok = known.has(group.value.toString()) || group.parts.every((p) => covered.has(p) || known.has(p.value.toString()));
     if (!ok) return true;
   }
   for (const part of to) {
