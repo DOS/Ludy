@@ -29746,6 +29746,7 @@ export const en = {
         },
         queue_wake: 'Queue an ID-only MCP agent wake from an automation rule',
         queue_webhook: 'Queue an outbound HTTPS webhook delivery from an automation rule',
+        simulate: 'Simulate a project automation rule against open tasks (read-only dry run)',
         rule: {
           create: 'Create a project automation rule',
           delete: 'Delete a project automation rule',
