@@ -6,7 +6,7 @@ import { NOT_TOLD_BY_SOCIAL_PREFIXES } from '../src/other-module-providers.ts';
 
 describe('other modules\' provider prefixes (#6567)', () => {
   it('writes each prefix as a LIKE pattern with a literal underscore, as the channel lists always did', () => {
-    expect(OTHER_MODULE_PROVIDER_PREFIXES.map(likePattern)).toEqual(['bank\\_%', 'einvoice\\_%', 'marketplace\\_%', 'accounting\\_%', 'github\\_%', 'shipping\\_%']);
+    expect(OTHER_MODULE_PROVIDER_PREFIXES.map(likePattern)).toEqual(['bank\\_%', 'einvoice\\_%', 'marketplace\\_%', 'accounting\\_%', 'github\\_%', 'gitlab\\_%', 'bitbucket\\_%', 'shipping\\_%']);
   });
 
   it('tells no Social notice for a bank feed, an e-invoice provider or an accounting (MISA AMIS) connection, and keeps marketplace_ on Social\'s path until finance tells it', () => {
@@ -18,6 +18,6 @@ describe('other modules\' provider prefixes (#6567)', () => {
     const lists = new Set<string>(OTHER_MODULE_PROVIDER_PREFIXES);
     for (const prefix of NOT_TOLD_BY_SOCIAL_PREFIXES) expect(lists.has(prefix), prefix).toBe(true);
     // The one difference: marketplace_ is off the channel lists but still told by Social's dispatch.
-    expect(OTHER_MODULE_PROVIDER_PREFIXES.filter((p) => !(NOT_TOLD_BY_SOCIAL_PREFIXES as readonly string[]).includes(p))).toEqual(['marketplace_', 'github_']);
+    expect(OTHER_MODULE_PROVIDER_PREFIXES.filter((p) => !(NOT_TOLD_BY_SOCIAL_PREFIXES as readonly string[]).includes(p))).toEqual(['marketplace_', 'github_', 'gitlab_', 'bitbucket_']);
   });
 });

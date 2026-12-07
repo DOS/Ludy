@@ -346,9 +346,9 @@ const QUEUE_EGRESS: { readonly [Q in QueueName]: JobEgress } = {
   [QUEUES.signHookSweep]: 'none',
   // Projects GitHub integration (#5158/#5159, ADR-0060): webhook/sweep read/write Postgres only ('none'); hydrate and outbound PATCH call api.github.com via guarded transport ('provider:github').
   [QUEUES.projectsGithubWebhook]: 'none',
-  [QUEUES.projectsGithubHydrate]: ['provider:github'],
+  [QUEUES.projectsGithubHydrate]: ['provider:github', 'provider:gitlab', 'provider:bitbucket'],
   [QUEUES.projectsGithubSweep]: 'none',
-  [QUEUES.projectsGithubOutbound]: ['provider:github'],
+  [QUEUES.projectsGithubOutbound]: ['provider:github', 'provider:gitlab', 'provider:bitbucket'],
   // Projects Automation (#6621): dispatch & overdue cron read/write Postgres only ('none'); webhook posts HTTPS via egressFetch (['tenant_url']).
   [QUEUES.projectsAutomationDispatch]: 'none',
   [QUEUES.projectsAutomationOverdue]: 'none',

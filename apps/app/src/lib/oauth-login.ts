@@ -32,6 +32,7 @@ export const OAUTH_MFA_ATTEMPT_KEY = 'ludy-oauth-mfa-attempted';
 export const OAUTH_MFA_ATTEMPT_TTL_MS = 5 * 60_000;
 export const OAUTH_LOGIN_ATTEMPT_KEY = 'ludy-oauth-login-attempted';
 export const OAUTH_LOGIN_ATTEMPT_TTL_MS = 2 * 60_000;
+export const OAUTH_REDIRECT_SETTLE_MS = 8_000;
 export const OAUTH_SIGNED_OUT_KEY = 'ludy-oauth-signed-out';
 export const OAUTH_CALLBACK_PATH = '/oauth-login/callback';
 export const OAUTH_SCOPE = 'openid email profile';
@@ -182,6 +183,57 @@ export function shouldAutoRedirectOauthLogin(opts: {
       ...(opts.now !== undefined ? { now: opts.now } : {}),
     })
   );
+}
+
+// Redirects /login straight to the identity provider before AuthPage renders (#7064), pausing briefly so the browser
+// completes navigation without flashing the fallback login card.
+export async function maybeRedirectOauthLoginBeforeLoad(deps: {
+  oauth: OauthSignInConfig | null;
+  hasCallback: boolean;
+  hasSession: () => Promise<boolean>;
+  origin: string;
+  returnPath?: string;
+  storage?: HostedStorage | null;
+  now?: () => number;
+  assign: (url: string) => void;
+  waitForNavigation?: () => Promise<void>;
+  onFailure?: () => void;
+}): Promise<'redirected' | 'skipped' | 'failed'> {
+  if (!deps.oauth) return 'skipped';
+  if (await deps.hasSession()) return 'skipped';
+  if (
+    !shouldAutoRedirectOauthLogin({
+      hasOauth: true,
+      hasCallback: deps.hasCallback,
+      ...(deps.storage !== undefined ? { storage: deps.storage } : {}),
+      ...(deps.now ? { now: deps.now } : {}),
+    })
+  ) {
+    return 'skipped';
+  }
+  const storage = deps.storage !== undefined ? deps.storage : defaultSessionStorage();
+  if (!storage) {
+    deps.onFailure?.();
+    return 'failed';
+  }
+  markOauthLoginAttempt({ storage, ...(deps.now ? { now: deps.now } : {}) });
+  clearOauthMfaAttempt(storage);
+  clearOauthSignedOut(storage);
+  try {
+    const url = await startOauthLogin(deps.oauth, {
+      origin: deps.origin,
+      returnPath: deps.returnPath ?? '/',
+      storage,
+      ...(deps.now ? { now: deps.now } : {}),
+    });
+    deps.assign(url);
+    await (deps.waitForNavigation ? deps.waitForNavigation() : new Promise<void>((resolve) => setTimeout(resolve, OAUTH_REDIRECT_SETTLE_MS)));
+    return 'redirected';
+  } catch {
+    clearOauthLoginAttempt(storage);
+    deps.onFailure?.();
+    return 'failed';
+  }
 }
 // What a code may look like on the way back: a one-time token, never more than this and never anything but these characters.
 const CODE_PATTERN = /^[A-Za-z0-9._~-]{16,512}$/;

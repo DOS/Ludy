@@ -2,7 +2,7 @@
 // Unit tests for GitHub transport host/URL/method lock, egress hostAllowed & accept guards, and header forwarding (#5158 B1 + N4).
 import { EgressError, type guardedRequest } from '@ludy/kernel-runtime';
 import { describe, expect, it } from 'vitest';
-import { githubTransport } from '../src/github-transport.ts';
+import { createBitbucketTransport, createGitlabTransport, githubTransport } from '../src/github-transport.ts';
 
 type ReqCall = { url: string; options: Parameters<typeof guardedRequest>[2] };
 
@@ -157,6 +157,81 @@ describe('githubTransport', () => {
         transport({ method: 'PATCH', url: badUrl, headers: {}, body: '{"state":"closed"}' }),
         badUrl,
       ).rejects.toMatchObject({ name: 'GithubError', kind: 'bad_request' });
+    }
+    expect(seen).toHaveLength(1);
+  });
+});
+
+describe('createGitlabTransport and createBitbucketTransport', () => {
+  it('locks createGitlabTransport strictly to https://gitlab.com/api/v4/*', async () => {
+    const seen: ReqCall[] = [];
+    const transport = createGitlabTransport({
+      request: async (url, _req, options) => {
+        seen.push({ url, options });
+        return { url, status: 200, contentType: 'application/json', body: Buffer.from('{"id":1}'), truncated: false };
+      },
+    });
+
+    const res = await transport({
+      method: 'GET',
+      url: 'https://gitlab.com/api/v4/user',
+      headers: { 'private-token': 'glpat-test' },
+    });
+    expect(res.status).toBe(200);
+    expect(seen).toHaveLength(1);
+    expect(seen[0]!.options.httpsOnly).toBe(true);
+    expect(seen[0]!.options.maxRedirects).toBe(0);
+    expect(seen[0]!.options.maxBytes).toBe(512 * 1024);
+    expect(seen[0]!.options.hostAllowed?.('gitlab.com')).toBe(true);
+    expect(seen[0]!.options.hostAllowed?.('api.github.com')).toBe(false);
+
+    for (const badUrl of [
+      'https://gitlab.com/acme/repo',
+      'http://gitlab.com/api/v4/user',
+      'https://gitlab.com:8443/api/v4/user',
+      'https://evil.example/api/v4/user',
+      'https://127.0.0.1/api/v4/user',
+    ]) {
+      await expect(transport({ method: 'GET', url: badUrl, headers: {} }), badUrl).rejects.toMatchObject({
+        name: 'GithubError',
+        kind: 'bad_request',
+      });
+    }
+    expect(seen).toHaveLength(1);
+  });
+
+  it('locks createBitbucketTransport strictly to https://api.bitbucket.org/2.0/*', async () => {
+    const seen: ReqCall[] = [];
+    const transport = createBitbucketTransport({
+      request: async (url, _req, options) => {
+        seen.push({ url, options });
+        return { url, status: 200, contentType: 'application/json', body: Buffer.from('{"values":[]}'), truncated: false };
+      },
+    });
+
+    const res = await transport({
+      method: 'GET',
+      url: 'https://api.bitbucket.org/2.0/repositories/acme',
+      headers: { authorization: 'Bearer bb-test' },
+    });
+    expect(res.status).toBe(200);
+    expect(seen).toHaveLength(1);
+    expect(seen[0]!.options.httpsOnly).toBe(true);
+    expect(seen[0]!.options.maxRedirects).toBe(0);
+    expect(seen[0]!.options.maxBytes).toBe(512 * 1024);
+    expect(seen[0]!.options.hostAllowed?.('api.bitbucket.org')).toBe(true);
+    expect(seen[0]!.options.hostAllowed?.('bitbucket.org')).toBe(false);
+
+    for (const badUrl of [
+      'https://bitbucket.org/2.0/repositories/acme',
+      'https://api.bitbucket.org/1.0/repositories/acme',
+      'http://api.bitbucket.org/2.0/repositories/acme',
+      'https://evil.example/2.0/repositories/acme',
+    ]) {
+      await expect(transport({ method: 'GET', url: badUrl, headers: {} }), badUrl).rejects.toMatchObject({
+        name: 'GithubError',
+        kind: 'bad_request',
+      });
     }
     expect(seen).toHaveLength(1);
   });

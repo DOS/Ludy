@@ -3,16 +3,32 @@
 import { z } from 'zod';
 import { zId } from './schemas.ts';
 
-export const GITHUB_PROVIDERS = ['github_app', 'github_pat'] as const;
+export const GIT_PROVIDERS = ['github', 'gitlab', 'bitbucket'] as const;
+export type GitProvider = (typeof GIT_PROVIDERS)[number];
+export const zGitProvider = z.enum(GIT_PROVIDERS);
+
+export const GITHUB_PROVIDERS = ['github_app', 'github_pat', 'gitlab_pat', 'bitbucket_token'] as const;
 export type GithubProviderId = (typeof GITHUB_PROVIDERS)[number];
 export const isGithubProviderId = (provider: string): provider is GithubProviderId =>
   (GITHUB_PROVIDERS as readonly string[]).includes(provider);
 
+export function gitProviderFromConnectionProvider(provider: GithubProviderId): GitProvider {
+  if (provider === 'gitlab_pat') return 'gitlab';
+  if (provider === 'bitbucket_token') return 'bitbucket';
+  return 'github';
+}
+
 export const GITHUB_REPOS_PER_PROJECT_MAX = 5;
 export const GITHUB_TASK_PREFIX_PATTERN = /^[A-Z][A-Z0-9]{1,7}$/;
 export const GITHUB_REPO_FULL_NAME_PATTERN = /^[A-Za-z0-9_.-]{1,100}\/[A-Za-z0-9_.-]{1,100}$/;
+export const GIT_REPO_FULL_NAME_PATTERN = /^[A-Za-z0-9_.-]{1,100}(\/[A-Za-z0-9_.-]{1,100}){1,10}$/;
+export const GIT_COMMIT_SHA_PATTERN = /^[0-9a-f]{7,40}$/;
 export const GITHUB_ITEM_URL_PATTERN =
   /^https:\/\/github\.com\/([A-Za-z0-9_.-]{1,100})\/([A-Za-z0-9_.-]{1,100})\/(issues|pull)\/([1-9][0-9]{0,8})(?:[?#].*)?$/;
+export const GITLAB_ITEM_URL_PATTERN =
+  /^https:\/\/gitlab\.com\/([A-Za-z0-9_.-]{1,100}(?:\/[A-Za-z0-9_.-]{1,100}){1,10})\/-\/(issues|merge_requests)\/([1-9][0-9]{0,8})(?:[?#].*)?$/;
+export const BITBUCKET_ITEM_URL_PATTERN =
+  /^https:\/\/bitbucket\.org\/([A-Za-z0-9_.-]{1,100})\/([A-Za-z0-9_.-]{1,100})\/(issues|pull-requests)\/([1-9][0-9]{0,8})(?:[?#].*)?$/;
 
 export const GITHUB_LINK_KINDS = ['issue', 'pull_request'] as const;
 export type GithubLinkKind = (typeof GITHUB_LINK_KINDS)[number];
@@ -128,9 +144,65 @@ export function parseGithubItemUrl(rawUrl: string): ParsedGithubItemUrl | null {
   };
 }
 
+export interface ParsedGitItemUrl extends ParsedGithubItemUrl {
+  readonly provider: GitProvider;
+}
+
+export function parseGitItemUrl(rawUrl: string): ParsedGitItemUrl | null {
+  const trimmed = rawUrl.trim();
+  const gh = parseGithubItemUrl(trimmed);
+  if (gh) return { ...gh, provider: 'github' };
+
+  const gl = GITLAB_ITEM_URL_PATTERN.exec(trimmed);
+  if (gl) {
+    const repoFullName = gl[1] ?? '';
+    const segments = repoFullName.split('/');
+    if (repoFullName.length <= 255 && !segments.some((s) => s === '.' || s === '..')) {
+      const segment = gl[2] === 'issues' ? 'issues' : 'merge_requests';
+      const kind: GithubLinkKind = segment === 'issues' ? 'issue' : 'pull_request';
+      const externalNumber = Number(gl[3]);
+      if (Number.isInteger(externalNumber) && externalNumber >= 1) {
+        return {
+          provider: 'gitlab',
+          repoFullName,
+          kind,
+          externalNumber,
+          canonicalUrl: `https://gitlab.com/${repoFullName}/-/${segment}/${externalNumber}`,
+        };
+      }
+    }
+  }
+
+  const bb = BITBUCKET_ITEM_URL_PATTERN.exec(trimmed);
+  if (bb) {
+    const owner = bb[1] ?? '';
+    const repo = bb[2] ?? '';
+    if (owner !== '.' && owner !== '..' && repo !== '.' && repo !== '..') {
+      const segment = bb[3] === 'issues' ? 'issues' : 'pull-requests';
+      const kind: GithubLinkKind = segment === 'issues' ? 'issue' : 'pull_request';
+      const externalNumber = Number(bb[4]);
+      if (Number.isInteger(externalNumber) && externalNumber >= 1) {
+        const repoFullName = `${owner}/${repo}`;
+        return {
+          provider: 'bitbucket',
+          repoFullName,
+          kind,
+          externalNumber,
+          canonicalUrl: `https://bitbucket.org/${repoFullName}/${segment}/${externalNumber}`,
+        };
+      }
+    }
+  }
+  return null;
+}
+
+export const isValidGitItemUrl = (rawUrl: string): boolean => parseGitItemUrl(rawUrl) !== null;
+
 export const zGithubAvailableRepo = z.object({
-  githubRepoId: z.string().regex(/^[1-9][0-9]{0,19}$/),
-  repoFullName: z.string().regex(GITHUB_REPO_FULL_NAME_PATTERN),
+  provider: zGitProvider.optional(),
+  githubRepoId: z.string().min(1).max(128),
+  externalRepoId: z.string().min(1).max(128).optional(),
+  repoFullName: z.string().regex(GIT_REPO_FULL_NAME_PATTERN).max(255),
   defaultBranch: z.string().min(1).max(200),
   privateRepo: z.boolean(),
 });
@@ -138,8 +210,10 @@ export type GithubAvailableRepo = z.infer<typeof zGithubAvailableRepo>;
 
 export const zGithubProjectRepoView = z.object({
   id: zId,
-  githubRepoId: z.string().regex(/^[1-9][0-9]{0,19}$/),
-  repoFullName: z.string().regex(GITHUB_REPO_FULL_NAME_PATTERN),
+  provider: zGitProvider,
+  githubRepoId: z.string(),
+  externalRepoId: z.string(),
+  repoFullName: z.string().regex(GIT_REPO_FULL_NAME_PATTERN).max(255),
   defaultBranch: z.string(),
   webhookConfigured: z.boolean(),
   lastEventAt: z.string().nullable(),
@@ -152,6 +226,7 @@ export const zGithubProjectBindingView = z.object({
   projectId: zId,
   channelConnectionId: zId,
   provider: z.enum(GITHUB_PROVIDERS),
+  gitProvider: zGitProvider,
   connectionDisplayName: z.string(),
   connectionStatus: z.string(),
   externalAccountId: z.string().nullable(),
@@ -216,8 +291,9 @@ export type GithubBindingSaveResult = z.infer<typeof zGithubBindingSaveResult>;
 
 export const zGithubRepoBindInput = z.strictObject({
   projectId: zId,
-  githubRepoId: z.string().regex(/^[1-9][0-9]{0,19}$/),
-  repoFullName: z.string().regex(GITHUB_REPO_FULL_NAME_PATTERN),
+  githubRepoId: z.string().regex(/^[1-9][0-9]{0,19}$/).optional(),
+  externalRepoId: z.string().trim().min(1).max(128).optional(),
+  repoFullName: z.string().regex(GIT_REPO_FULL_NAME_PATTERN).max(255),
   defaultBranch: z.string().trim().min(1).max(200).optional(),
   webhookConfigured: z.boolean().optional(),
 });
@@ -260,6 +336,7 @@ export const zGithubTaskLinkView = z.object({
   id: zId,
   projectId: zId,
   taskId: zId,
+  provider: zGitProvider,
   repoFullName: z.string(),
   kind: zGithubLinkKind,
   externalNumber: z.number().int().positive(),
@@ -278,6 +355,8 @@ export const zGithubTaskLinkView = z.object({
   ciState: zGithubCiState.nullable(),
   ciDetailsUrl: z.string().nullable(),
   lastCheckAt: z.string().nullable(),
+  latestCommitSha: z.string().nullable(),
+  latestCommitMessage: z.string().nullable(),
   lastSyncedAt: z.string(),
   createdAt: z.string(),
 });
@@ -298,10 +377,11 @@ export type GithubTaskLinksQueryResult = z.infer<typeof zGithubTaskLinksQueryRes
 export const zGithubTaskLinkAddInput = z.strictObject({
   projectId: zId,
   taskId: zId,
-  repoFullName: z.string().regex(GITHUB_REPO_FULL_NAME_PATTERN),
+  provider: zGitProvider.optional(),
+  repoFullName: z.string().regex(GIT_REPO_FULL_NAME_PATTERN).max(255),
   kind: zGithubLinkKind,
   externalNumber: z.number().int().positive(),
-  externalUrl: z.string().regex(GITHUB_ITEM_URL_PATTERN).max(500),
+  externalUrl: z.string().max(500).refine(isValidGitItemUrl, 'Invalid git item URL'),
   externalTitle: z.string().trim().min(1).max(300),
   externalState: zGithubExternalState,
   branchName: z.string().trim().min(1).max(255).nullable().optional(),
@@ -353,13 +433,15 @@ export const zGithubMatchedTaskInput = z.strictObject({
 
 export const zGithubApplyInboundEventInput = z.strictObject({
   projectId: zId,
+  provider: zGitProvider.optional(),
   githubRepoId: z.string().regex(/^[1-9][0-9]{0,19}$/).nullable().optional(),
-  repoFullName: z.string().regex(GITHUB_REPO_FULL_NAME_PATTERN),
+  externalRepoId: z.string().trim().min(1).max(128).nullable().optional(),
+  repoFullName: z.string().regex(GIT_REPO_FULL_NAME_PATTERN).max(255),
   eventKind: z.enum(['issue', 'pull_request', 'pull_request_review', 'check_suite', 'push']),
   action: z.string().min(1).max(40),
   replaceLinkId: zId.optional(),
   externalNumber: z.number().int().positive().optional(),
-  externalUrl: z.string().regex(GITHUB_ITEM_URL_PATTERN).max(500).optional(),
+  externalUrl: z.string().max(500).refine(isValidGitItemUrl, 'Invalid git item URL').optional(),
   externalTitle: z.string().trim().min(1).max(300).optional(),
   externalState: zGithubExternalState.optional(),
   branchName: z.string().trim().min(1).max(255).nullable().optional(),
@@ -367,6 +449,8 @@ export const zGithubApplyInboundEventInput = z.strictObject({
   merged: z.boolean().optional(),
   draft: z.boolean().optional(),
   remoteUpdatedAt: z.string().max(64).nullable().optional(),
+  latestCommitSha: z.string().regex(GIT_COMMIT_SHA_PATTERN).nullable().optional(),
+  latestCommitMessage: z.string().trim().min(1).max(200).nullable().optional(),
   reviewState: zGithubReviewState.optional(),
   ciState: zGithubCiState.optional(),
   ciDetailsUrl: z
@@ -385,12 +469,13 @@ export type GithubApplyInboundEventInput = z.infer<typeof zGithubApplyInboundEve
 export const zGithubLinkPrepareInput = z.strictObject({
   projectId: zId,
   taskId: zId,
-  repoFullName: z.string().regex(GITHUB_REPO_FULL_NAME_PATTERN),
+  repoFullName: z.string().regex(GIT_REPO_FULL_NAME_PATTERN).max(255),
 });
 export type GithubLinkPrepareInput = z.infer<typeof zGithubLinkPrepareInput>;
 
 export interface GithubLinkPrepareResult {
-  provider: 'github_app' | 'github_pat';
+  provider: GithubProviderId;
+  gitProvider: GitProvider;
   externalAccountId: string;
   repoFullName: string;
 }
@@ -421,6 +506,29 @@ export const zGithubConnectPatRpcResult = z.object({
   availableRepos: z.array(zGithubAvailableRepo),
   backfilledCount: z.number().int().nonnegative(),
 });
+
+export const zGitlabConnectRpcInput = z.strictObject({
+  projectId: zId,
+  accessToken: z.string().trim().min(10).max(500),
+  webhookSecret: z.string().trim().min(8).max(500),
+  displayName: z.string().trim().min(1).max(200).optional(),
+  taskKeyPrefix: z.string().regex(GITHUB_TASK_PREFIX_PATTERN).nullable().optional(),
+  backfillTaskNumbers: z.boolean().optional(),
+  idempotencyKey: zId,
+});
+export type GitlabConnectRpcInput = z.infer<typeof zGitlabConnectRpcInput>;
+
+export const zBitbucketConnectRpcInput = z.strictObject({
+  projectId: zId,
+  workspace: z.string().trim().regex(/^[A-Za-z0-9_.-]{1,100}$/),
+  accessToken: z.string().trim().min(10).max(500),
+  webhookSecret: z.string().trim().min(8).max(500),
+  displayName: z.string().trim().min(1).max(200).optional(),
+  taskKeyPrefix: z.string().regex(GITHUB_TASK_PREFIX_PATTERN).nullable().optional(),
+  backfillTaskNumbers: z.boolean().optional(),
+  idempotencyKey: zId,
+});
+export type BitbucketConnectRpcInput = z.infer<typeof zBitbucketConnectRpcInput>;
 
 export const zGithubAppOAuthStartRpcInput = z.strictObject({
   projectId: zId,
@@ -589,7 +697,7 @@ export type GithubIssueMatchRpcResult = z.infer<typeof zGithubIssueMatchRpcResul
 export const zGithubCreateIssueInput = z.strictObject({
   projectId: zId,
   taskId: zId,
-  repoFullName: z.string().regex(GITHUB_REPO_FULL_NAME_PATTERN).optional(),
+  repoFullName: z.string().regex(GIT_REPO_FULL_NAME_PATTERN).max(255).optional(),
   includeDescription: z.boolean().optional(),
   confirmed: z.literal(true),
 });
@@ -630,9 +738,10 @@ export interface GithubCreateIssueContextResult {
 export const zGithubRecordCreatedIssueInput = z.strictObject({
   projectId: zId,
   taskId: zId,
-  repoFullName: z.string().regex(GITHUB_REPO_FULL_NAME_PATTERN),
+  provider: zGitProvider.optional(),
+  repoFullName: z.string().regex(GIT_REPO_FULL_NAME_PATTERN).max(255),
   externalNumber: z.number().int().positive(),
-  externalUrl: z.string().regex(GITHUB_ITEM_URL_PATTERN).max(500),
+  externalUrl: z.string().max(500).refine(isValidGitItemUrl, 'Invalid git item URL'),
   externalTitle: z.string().trim().min(1).max(300),
   authorLogin: z.string().trim().min(1).max(120).nullable().optional(),
   remoteUpdatedAt: z.string().trim().min(10).max(64).nullable().optional(),

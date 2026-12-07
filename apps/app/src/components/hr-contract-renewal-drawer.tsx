@@ -57,7 +57,7 @@ import {
   performHrContractSignHandoff,
   type HrContractSignHandoffAttempt,
 } from './hr-contract-sign-handoff.tsx';
-import { ErrorText, TableSkeleton } from './ui.tsx';
+import { ErrorText, LoadError, TableSkeleton } from './ui.tsx';
 import { useFormat, useLocaleSetting } from '../i18n/provider.tsx';
 import { client, errorMessage, orpc, queryClient } from '../lib/api.ts';
 
@@ -504,7 +504,7 @@ export function HrContractRenewalDrawer({
 
   const lyMutation = useMutation({
     mutationFn: async () => {
-      if (!employeeId || !form) throw new Error('missing form state');
+      if (!employeeId || !form) throw new Error(tr('missingFormState'));
       const submittedSignature = renewalDraftSignature(employeeId, form);
       const termMonthsNum =
         form.termMonths.trim() !== '' && /^\d+$/.test(form.termMonths.trim())
@@ -550,13 +550,13 @@ export function HrContractRenewalDrawer({
 
   const submitMutation = useMutation({
     mutationFn: async (target: 'esign' | 'pdf') => {
-      if (!employeeId || !preview || !form) throw new Error('missing renewal form');
+      if (!employeeId || !preview || !form) throw new Error(tr('missingFormState'));
       let employmentView = createdEmployment;
       if (!employmentView) {
         const renewPayload = buildRenewCommandInput(employeeId, form, preview.current?.id ?? null);
         const res = await client.hr.contract.renew(renewPayload);
         if (!res.employmentId) {
-          throw new Error('Failed to create employment terms');
+          throw new Error(tr('createTermsFailed'));
         }
         employmentView = toCreatedEmploymentView(res.employmentId, renewPayload);
         setCreatedEmployment(employmentView);
@@ -640,7 +640,7 @@ export function HrContractRenewalDrawer({
 
         <SheetBody className="space-y-4">
           {previewQ.isPending && <TableSkeleton columns={2} rows={3} />}
-          {previewQ.error && <ErrorText>{errorMessage(previewQ.error)}</ErrorText>}
+          {previewQ.error && <LoadError error={previewQ.error} refetch={previewQ.refetch} isFetching={previewQ.isFetching} />}
 
           {preview && form && validation && (
             <>

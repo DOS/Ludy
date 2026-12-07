@@ -196,7 +196,14 @@ function downloadBase64File(fileName: string, mimeType: string, contentBase64: s
   URL.revokeObjectURL(url);
 }
 
-export async function parseXlsxFileToBulkRows(bytes: Uint8Array): Promise<HrBulkImportSourceRow[]> {
+export interface ParseBulkRowsMessages {
+  maxRowsExceeded?: string;
+}
+
+export async function parseXlsxFileToBulkRows(
+  bytes: Uint8Array,
+  messages?: ParseBulkRowsMessages,
+): Promise<HrBulkImportSourceRow[]> {
   const sheetRows = await readFirstSheet(bytes, { refuseMacros: true, refuseFormulas: true });
   const rowNumbers = [...sheetRows.keys()].sort((a, b) => a - b);
   if (rowNumbers.length < 2) return [];
@@ -225,7 +232,7 @@ export async function parseXlsxFileToBulkRows(bytes: Uint8Array): Promise<HrBulk
     }
     if (hasValue) rows.push(item);
     if (rows.length > HR_BULK_IMPORT_MAX_ROWS) {
-      throw new Error(`Exceeded maximum ${HR_BULK_IMPORT_MAX_ROWS} rows`);
+      throw new Error(messages?.maxRowsExceeded ?? `Exceeded maximum ${HR_BULK_IMPORT_MAX_ROWS} rows`);
     }
   }
   return rows;
@@ -268,7 +275,9 @@ export function HrEmployeeBulkModal({
       const lower = file.name.toLowerCase();
       if (lower.endsWith('.xlsx')) {
         const bytes = new Uint8Array(await file.arrayBuffer());
-        const rows = await parseXlsxFileToBulkRows(bytes);
+        const rows = await parseXlsxFileToBulkRows(bytes, {
+          maxRowsExceeded: t('maxRowsExceeded', { max: HR_BULK_IMPORT_MAX_ROWS }),
+        });
         if (rows.length === 0) throw new Error(t('emptyRows'));
         return client.hr.payroll.employees.bulkPreview({
           fileType: 'xlsx',

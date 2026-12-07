@@ -39,7 +39,7 @@ vi.mock('@tanstack/react-router', () => ({
 
 vi.mock('../src/lib/api.ts', async () => {
   const { QueryClient: QC } = await import('@tanstack/react-query');
-  cache.current = new QC();
+  cache.current = new QC({ defaultOptions: { queries: { retryOnMount: false } } });
   const node = (path: string[]): unknown =>
     new Proxy(() => undefined, {
       get: (_t, prop: string) => {
@@ -337,7 +337,7 @@ describe('HR Stage 5C Attendance UI (#4447)', () => {
     expect(shiftsTabMatch?.[0]).not.toContain('aria-controls');
   });
 
-  it('blocks viewers and non-admin members from rendering the attendance admin screen', () => {
+  it('blocks viewers and non-admin members from rendering the attendance admin screen, and renders LoadError on meQ error', () => {
     for (const role of ['viewer', 'member'] as const) {
       cache.current.clear();
       cache.current.setQueryData(['me', 'get', {}], { orgs: [{ slug: 'demo-org', role }] });
@@ -347,6 +347,25 @@ describe('HR Stage 5C Attendance UI (#4447)', () => {
       expect(html).not.toContain('data-testid="hr-attendance-qr-rotate"');
       expect(html).not.toContain('data-testid="hr-attendance-rollup-btn"');
     }
+
+    // #7048: meQ failure must render retryable <LoadError>, never false forbidden
+    cache.current.clear();
+    const meQuery = cache.current.getQueryCache().build(cache.current, {
+      queryKey: ['me', 'get', {}],
+      queryFn: () => Promise.reject(new Error('Session fetch failed')),
+    });
+    meQuery.setState({
+      ...meQuery.state,
+      status: 'error',
+      fetchStatus: 'idle',
+      error: new Error('Session fetch failed'),
+      errorUpdateCount: 1,
+      errorUpdatedAt: Date.now(),
+    });
+    const errorHtml = wrap(<HrAttendancePage />, 'vi');
+    expect(errorHtml).toContain('data-testid="load-error"');
+    expect(errorHtml).toContain('data-testid="load-error-retry"');
+    expect(errorHtml).not.toContain('data-testid="hr-attendance-forbidden"');
   });
 
   it('guards stale async QR rotation across entity switches, resets open adjustment drafts on entity change, and respects explicit null openLog', () => {
