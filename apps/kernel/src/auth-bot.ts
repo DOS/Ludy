@@ -84,7 +84,8 @@ export async function verifyBotToken(db: Db, token: string, billing: BotBilling)
   if (!BOT_SECRET_FORMAT.test(token)) return null;
   try {
     const { rows } = await sql<{ org_id: string; session_id: string; meeting_id: string; recorder_user_id: string; notice_age_ms: string | number | null }>`
-      SELECT org_id, session_id, meeting_id, recorder_user_id, notice_age_ms FROM ludy_meetings.bot_session_verify(${hashBotSecret(token)}::text)`.execute(db);
+      SELECT v.org_id, v.session_id, v.meeting_id, v.recorder_user_id, ludy_meetings.bot_session_notice_age(${hashBotSecret(token)}::text) AS notice_age_ms
+        FROM ludy_meetings.bot_session_verify(${hashBotSecret(token)}::text) v`.execute(db);
     const row = rows[0];
     if (!row) return null;
     const entitlements = await billing.entitlements(row.org_id);
