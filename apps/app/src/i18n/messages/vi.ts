@@ -27318,6 +27318,20 @@ export const vi = {
         list: 'Xem danh sách đơn hàng',
         undeliver: 'Hoàn giao một dòng đơn hàng',
       },
+      order: {
+        shipment_create: 'Tạo vận đơn GHN từ đơn hàng đã xác nhận',
+        shipment_create_approved: 'Tạo vận đơn GHN từ đơn hàng đã xác nhận (do đồng nghiệp AI đề xuất, người duyệt)',
+        shipment_quote_request: 'Yêu cầu tính phí vận chuyển GHN cho đơn hàng',
+        shipment_quote_settle: 'Ghi nhận kết quả báo phí vận chuyển GHN từ hệ thống nền',
+        shipment_send_read: 'Đọc thông tin vận đơn GHN để hệ thống nền gửi sang hãng vận chuyển',
+        shipment_settle: 'Ghi nhận kết quả tạo vận đơn và mã vận đơn GHN từ hệ thống nền',
+        shipments: 'Xem danh sách vận đơn và báo phí của đơn hàng',
+      },
+      shipping: {
+        ghn_config: 'Xem cấu hình kết nối GHN của tổ chức',
+        ghn_config_disable: 'Tắt kết nối vận chuyển GHN của tổ chức',
+        ghn_config_set: 'Cấu hình mã shop và điểm lấy hàng GHN của tổ chức',
+      },
       quote: {
         accept: 'Ghi nhận khách chấp nhận báo giá và tạo đơn hàng',
         decline: 'Ghi nhận khách từ chối báo giá',
@@ -27378,6 +27392,7 @@ export const vi = {
         quotes: 'Cho ứng dụng AI xem danh sách báo giá',
         sales_order: 'Cho ứng dụng AI xem một đơn hàng cùng các dòng và trạng thái giao hàng',
         sales_orders: 'Cho ứng dụng AI xem danh sách đơn hàng và tiến độ giao hàng',
+        order_shipments: 'Cho ứng dụng AI xem trạng thái vận đơn, phí và mã vận đơn của một đơn hàng',
       },
     },
     finance: {

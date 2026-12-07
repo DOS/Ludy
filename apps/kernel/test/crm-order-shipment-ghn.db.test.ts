@@ -74,8 +74,8 @@ suite('GHN shipping from a confirmed sales order (#6823)', () => {
       u.password = password;
       return u.toString();
     };
-    appPool = createPool(roleUrl('ludy_app', 'test-app-pw'));
-    workerPool = createPool(roleUrl('ludy_worker', 'test-worker-pw'));
+    appPool = createPool({ connectionString: roleUrl('ludy_app', 'test-app-pw'), max: 4 });
+    workerPool = createPool({ connectionString: roleUrl('ludy_worker', 'test-worker-pw'), max: 4 });
     app = register(createDb(appPool));
     worker = register(createDb(workerPool));
   });

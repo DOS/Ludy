@@ -27314,6 +27314,20 @@ export const en = {
         list: 'List sales orders',
         undeliver: 'Take back the delivery of a sales order line',
       },
+      order: {
+        shipment_create: 'Create a GHN shipment from a confirmed sales order',
+        shipment_create_approved: 'Create a GHN shipment from a confirmed sales order (asked for by an AI coworker, approved by a person)',
+        shipment_quote_request: 'Request a GHN shipping fee quote for a sales order',
+        shipment_quote_settle: 'Record a GHN shipping fee quote result from the worker',
+        shipment_send_read: 'Read GHN shipment details for the worker to call the carrier',
+        shipment_settle: 'Record a GHN shipment creation result and tracking code from the worker',
+        shipments: 'List shipments and fee quotes of a sales order',
+      },
+      shipping: {
+        ghn_config: 'View the organization GHN shipping configuration',
+        ghn_config_disable: 'Disable the organization GHN shipping integration',
+        ghn_config_set: 'Configure the organization GHN ShopId and pickup defaults',
+      },
       quote: {
         accept: 'Record that the customer accepted a quote and make the sales order',
         decline: 'Record that the customer declined a quote',
@@ -27374,6 +27388,7 @@ export const en = {
         quotes: 'Let an AI app list the quotes',
         sales_order: 'Let an AI app read one sales order with its lines and delivery status',
         sales_orders: 'Let an AI app list the sales orders and delivery progress',
+        order_shipments: 'Let an AI app read shipment status, fees, and tracking codes of a sales order',
       },
     },
     finance: {
