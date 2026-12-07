@@ -5,11 +5,11 @@ import { likePattern, OTHER_MODULE_PROVIDER_PREFIXES } from '../src/index.ts';
 
 describe('the provider prefixes of other modules\' connections (#6687)', () => {
   it('are the five the kernel\'s channel list always left out by hand, in the order it listed them (bank feeds first)', () => {
-    expect([...OTHER_MODULE_PROVIDER_PREFIXES]).toEqual(['bank_', 'einvoice_', 'marketplace_', 'accounting_', 'github_']);
+    expect([...OTHER_MODULE_PROVIDER_PREFIXES]).toEqual(['bank_', 'einvoice_', 'marketplace_', 'accounting_', 'github_', 'shipping_']);
   });
 
   it('are written as LIKE patterns with a literal underscore: the pattern the kernel\'s five hand-written clauses used', () => {
-    expect(OTHER_MODULE_PROVIDER_PREFIXES.map(likePattern)).toEqual(['bank\\_%', 'einvoice\\_%', 'marketplace\\_%', 'accounting\\_%', 'github\\_%']);
+    expect(OTHER_MODULE_PROVIDER_PREFIXES.map(likePattern)).toEqual(['bank\\_%', 'einvoice\\_%', 'marketplace\\_%', 'accounting\\_%', 'github\\_%', 'shipping\\_%']);
     expect(likePattern('x_y_')).toBe('x\\_y\\_%');
   });
 

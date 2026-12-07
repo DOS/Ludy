@@ -20,11 +20,11 @@ const all = [...kernelCommands, ...financeCommands, ...meetingsCommands, ...soci
 const byName = new Map(all.map((c) => [c.name, c]));
 
 describe('the Engage twins in the registry (#3863)', () => {
-  it('has exactly the 20 twins of ENGAGE_PROPOSALS declare mode proposal: no prefix, no pattern, none more, none fewer', () => {
+  it('has exactly the 21 twins of ENGAGE_PROPOSALS declare mode proposal: no prefix, no pattern, none more, none fewer', () => {
     const declared = all.filter((c) => (c.mcp as { mode?: string } | undefined)?.mode === 'proposal').map((c) => c.name);
     expect([...declared].sort()).toEqual(ENGAGE_PROPOSALS.map((p) => p.command).sort());
-    expect(ENGAGE_PROPOSALS.length).toBe(20);
-    expect(new Set(ENGAGE_PROPOSALS.map((p) => p.command)).size).toBe(20);
+    expect(ENGAGE_PROPOSALS.length).toBe(21);
+    expect(new Set(ENGAGE_PROPOSALS.map((p) => p.command)).size).toBe(21);
   });
 
   it('has no preparer for any twin (a client\'s raw strict payload is what is stored), and none for what a twin runs', () => {

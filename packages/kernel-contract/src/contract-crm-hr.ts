@@ -170,6 +170,11 @@ import {
   zBookingSuggestInput,
   zBookingSuggestion,
   zBookingZnsConfigSet,
+  zGhnConfigConnect,
+  zGhnConfigView,
+  zOrderShipmentCreate,
+  zOrderShipmentQuoteRequest,
+  zOrderShipmentView,
   zBookingZnsConfigView,
   zBookingZnsRemind,
   zEventType,
@@ -233,6 +238,8 @@ import {
   zHrPayrollDiffExplained,
   zHrPayrollPreviewDiff,
   zHrPayrollPreviewDiffAsk,
+  zHrPayrollVietQrList,
+  zHrPayrollVietQrQuery,
   zHrPayslip,
   zHrPayslipRef,
   zHrRunApplyThirteenthMonth,
@@ -951,6 +958,13 @@ export const crmContract = {
     // A person marks a goods line delivered, or takes the mark back (#2697, ADR-0050 point 4); the stock move is Kế toán's own command, run by the screen.
     deliver: oc.input(zSalesOrderDeliver).output(zSalesOrderDeliveryChanged),
     undeliver: oc.input(zSalesOrderUndeliver).output(zSalesOrderDeliveryChanged),
+    // GHN shipping from a confirmed sales order (#6823, owner decision 2026-12-06).
+    ghnConfig: oc.input(z.strictObject({})).output(zGhnConfigView),
+    connectGhn: oc.input(zGhnConfigConnect).output(z.strictObject({ id: z.string(), enabled: z.boolean() })),
+    disableGhn: oc.input(z.strictObject({})).output(z.strictObject({ disabled: z.boolean() })),
+    shipments: oc.input(zSalesOrderRef).output(z.array(zOrderShipmentView)),
+    requestShipmentQuote: oc.input(zOrderShipmentQuoteRequest).output(z.strictObject({ shipmentId: z.string(), status: z.literal('quoting') })),
+    createShipment: oc.input(zOrderShipmentCreate).output(z.strictObject({ shipmentId: z.string(), status: z.literal('queued'), quotedFeeVnd: z.string() })),
   },
   // A member's bookings as a feed for Google Calendar or Outlook (#1382): each host makes, replaces and revokes their
   // own address; the token is in the create answer only.
@@ -1402,6 +1416,8 @@ export const hrContract = {
     // Stage 14C (S14-3, #6973): Department personnel cost summary & accounting Excel export from locked payroll runs and approved trip expenses.
     departmentCostSummary: oc.input(zHrDepartmentCostAsk).output(zHrDepartmentCostResult),
     departmentCostExport: oc.input(zHrDepartmentCostExportAsk).output(zHrDepartmentCostExportResult),
+    // Stage 11E (S11-5, #7023): Per-employee VietQR payloads for Micro-SME approved runs (sensitive, step-up).
+    vietqrList: oc.input(zHrPayrollVietQrQuery).output(zHrPayrollVietQrList),
     lines: {
       setInputs: oc.input(zHrLineInputsSet).output(zHrRunWritten),
       adjust: oc.input(zHrLineAdjust).output(zHrRunWritten),

@@ -331,10 +331,10 @@ A `marketplace` card in the "Tích hợp" section of [einvoice-issue.md](https:/
 
 ## 9. What waits, and why
 
-- **Several warehouses and transfers between them.** Needs a warehouse on every move, per-warehouse cost and the transfer note of rule 13 (unverified). A column with a default can be added without a rewrite.
-- **Lots, expiry, serial numbers.** Food and cosmetics sellers need them; a first-in-first-out issue and an expiry alert. After the first pilot.
+- **Several warehouses and transfers between them.** Needs a warehouse on every move, per-warehouse balances, and the internal transfer note of rule 13 (unverified). A nullable `warehouse_id` column defaulting to an auto-seeded main warehouse avoids rewriting history; see the detailed design plan in [stock-warehouses-and-costing.md](stock-warehouses-and-costing.md) (#2525, reopened 2026-12-07).
+- **Lots, expiry, serial numbers.** Food and cosmetics sellers need opt-in lot and expiry tracking with FEFO pick suggestions and expiry alerts; see [stock-warehouses-and-costing.md](stock-warehouses-and-costing.md) (#2525, Build 14d). Per-unit serial numbers remain deferred.
 - **Manufacturing** (bill of materials, work in progress, accounts 154 and 155): a different customer.
-- **Moving average and FIFO** per entity.
+- **Moving average and FIFO** per entity per fiscal year (locked once a month in that year is closed); see [stock-warehouses-and-costing.md](stock-warehouses-and-costing.md) (#2525, Build 14a).
 - **Stock write-back to the platforms**: a wrong number stops sales or oversells; it needs an owner decision and the platforms' write terms (Lazada's are silent on write-back; the rest unverified).
 - **Retail method, standard cost, the periodic count method** under TT99.
 - **TT99 posting templates** for stock: the entity's chart decides the accounts, and no entity can keep TT99 books before the accountant checks the templates (#1403).
@@ -387,6 +387,6 @@ Order: items and stock from invoices first (a seller with no marketplace needs i
 | 11 (#2522) | owner-action: a real household seller tries each platform's own-app registration and reports | none |
 | 12 (#2523) | owner-action, a decision: register Ludy as a marketplace partner, and the retention of uploaded exports | none |
 | 13 (#2524) | Icebox, P3: a real adapter per platform (Lazada, TikTok Shop, then Shopee), after builds 8, 11 and 12 | 8, 11, 12 |
-| 14 (#2525) | Icebox, P3: several warehouses and transfers; lots and expiry; stock write-back; moving average and FIFO | 2 |
+| 14 (#2525) | Reopened from Icebox (2026-12-07): moving average and FIFO (14a), several warehouses (14b), internal transfers (14c), and optional lots and expiry (14d); see [stock-warehouses-and-costing.md](stock-warehouses-and-costing.md). Stock write-back remains deferred | 2 |
 
 Each issue says in its acceptance what the finance coworker does on that screen, that the core works with AI off, and that a person approves every posting and every message.

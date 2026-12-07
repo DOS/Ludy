@@ -3,12 +3,13 @@
 // `ludy.engage.write` calls `crm.quote.send_approved` and the like; the call never runs, it leaves a pending proposal (tainted) that a person approves in Ludy, and the approval runs the
 // original command as the approver, so every check the original has runs then, on what stands then (a quote that was edited since is refused as stale, a booking that already started is not
 // changeable). The payload is the original's own strict input.
-import { zApprovedCall, zQuoteAcceptProposal } from '@ludy/kernel-contract';
+import { vietnamDate, zApprovedCall, zQuoteAcceptProposal } from '@ludy/kernel-contract';
 import { DomainError, defineCommand } from '@ludy/kernel-runtime';
 import { requireApprover } from '@ludy/kernel';
 import { sql } from 'kysely';
 import { bookingCancel, bookingCreate, bookingMove } from './bookings.ts';
 import { bookingZnsRemind } from './booking-zns.ts';
+import { orderShipmentCreate } from './shipping.ts';
 import { quoteSend } from './quotes.ts';
 
 export const quoteSendApproved = defineCommand({
@@ -28,9 +29,9 @@ export const quoteSendApproved = defineCommand({
   },
 });
 
-// Recording a customer's acceptance of a sent quote (#6820, owner decision 2026-12-06). The coworker reads the customer's message and cites it; the card shows the message beside the quote. The
+// Recording a customer's acceptance of a sent quote (#6820, owner decision 2026-12-06; hardened by #6889, #6890). The coworker reads the customer's message and cites it; the card shows the message beside the quote. The
 // citation is checked here, at the approval, on what stands then: the message exists, the customer wrote it (not the seller), it was not removed on the platform, it was written by the thread's own contact (not a bystander or someone copied in) from a verified sender (an email counts only when the receiving server vouched for that very message: the thread's flag can be cleared by a later verified reply), it sits in a thread of the
-// quote's own customer (a person linked the thread to that customer), and it is newer than the quote's last send. Then `crm.quote.accept` runs as the approver with the payload minus the citation,
+// quote's own customer (a person linked the thread to that customer), both its platform `sent_at` and Ludy's `received_at` are newer than the quote's last send, and any given `acceptedOn` is not earlier than the message's Vietnam calendar day. Then `crm.quote.accept` runs as the approver with the payload minus the citation,
 // so an expired, edited, replaced or already accepted quote is refused by the original exactly as for a person.
 export const quoteAcceptApproved = defineCommand({
   name: 'crm.quote.accept_approved',
@@ -44,8 +45,9 @@ export const quoteAcceptApproved = defineCommand({
   handler: async (ctx, input) => {
     requireApprover(ctx);
     const { messageId, ...accept } = input.payload;
-    const { rows } = await sql<{ party_id: string | null; sent_at: Date | string | null; msg_party_id: string | null; direction: string | null; sent_msg_at: Date | string | null; removed: boolean | null; found: boolean | null; by_customer: boolean | null }>`
-      SELECT q.party_id AS party_id, q.sent_at AS sent_at, c.party_id AS msg_party_id, m.direction AS direction, m.sent_at AS sent_msg_at,
+    const { rows } = await sql<{ party_id: string | null; sent_at: Date | string | null; msg_party_id: string | null; direction: string | null; sent_msg_at: Date | string | null; received_msg_at: Date | string | null; removed: boolean | null; found: boolean | null; by_customer: boolean | null }>`
+      SELECT q.party_id AS party_id, q.sent_at AS sent_at, c.party_id AS msg_party_id, m.direction AS direction,
+             m.sent_at AS sent_msg_at, m.received_at AS received_msg_at,
              (m.platform_removed_at IS NOT NULL) AS removed, (m.id IS NOT NULL) AS found,
              (m.author_identity_id IS NOT NULL AND m.author_identity_id = c.identity_id AND NOT c.sender_unverified AND (m.kind <> 'email' OR m.sender_verified IS TRUE)) AS by_customer
       FROM ludy_crm.quote q
@@ -61,7 +63,19 @@ export const quoteAcceptApproved = defineCommand({
       if (row.direction !== 'in' || row.removed || !row.by_customer) throw new DomainError('ACCEPT_MESSAGE_NOT_CUSTOMER', 422, 'Tin nhắn dẫn ra không phải do chính khách viết trong cuộc trò chuyện của họ, hoặc đã bị gỡ trên kênh');
       // The thread's customer is the one a person linked (conversation.party_id), never a guess; it must be the quote's own.
       if (!row.party_id || !row.msg_party_id || row.party_id !== row.msg_party_id) throw new DomainError('ACCEPT_MESSAGE_WRONG_THREAD', 422, 'Tin nhắn dẫn ra không thuộc cuộc trò chuyện của khách của báo giá này');
-      if (!row.sent_msg_at || new Date(row.sent_msg_at).getTime() <= new Date(row.sent_at).getTime()) throw new DomainError('ACCEPT_MESSAGE_BEFORE_SEND', 409, 'Tin nhắn dẫn ra có trước lần gửi báo giá gần nhất, nên chưa thể là lời đồng ý với báo giá này');
+      const quoteSentMs = new Date(row.sent_at).getTime();
+      const msgSentMs = row.sent_msg_at ? new Date(row.sent_msg_at).getTime() : Number.NaN;
+      const msgReceivedMs = row.received_msg_at ? new Date(row.received_msg_at).getTime() : Number.NaN;
+      // Compare both the platform's sent_at and Ludy's received_at so a skewed platform clock cannot make an old message look newer (#6889).
+      if (!Number.isFinite(msgSentMs) || !Number.isFinite(msgReceivedMs) || msgSentMs <= quoteSentMs || msgReceivedMs <= quoteSentMs) {
+        throw new DomainError('ACCEPT_MESSAGE_BEFORE_SEND', 409, 'Tin nhắn dẫn ra có trước lần gửi báo giá gần nhất, nên chưa thể là lời đồng ý với báo giá này');
+      }
+      // An explicit acceptedOn cannot predate the cited message's Vietnam calendar day (#6890).
+      if (accept.acceptedOn && row.sent_msg_at && row.received_msg_at) {
+        if (accept.acceptedOn < vietnamDate(row.sent_msg_at) || accept.acceptedOn < vietnamDate(row.received_msg_at)) {
+          throw new DomainError('ORDER_DATE_INVALID', 422, 'Ngày khách đồng ý không được trước ngày tin nhắn dẫn ra');
+        }
+      }
     }
     const decided = await ctx.run<Record<string, unknown>>('crm.quote.accept', accept);
     ctx.audit({ approved_command: 'crm.quote.accept', cited_message_id: messageId });
@@ -137,4 +151,29 @@ export const bookingZnsRemindApproved = defineCommand({
   },
 });
 
-export const crmEngageProposalCommands = [quoteSendApproved, quoteAcceptApproved, bookingCreateApproved, bookingMoveApproved, bookingCancelApproved, bookingZnsRemindApproved];
+export const orderShipmentCreateApproved = defineCommand({
+  name: 'crm.order.shipment_create_approved',
+  input: zApprovedCall(orderShipmentCreate.input),
+  risk: 'R2',
+  sideEffect: 'external',
+  access: 'proposal',
+  proposalKind: 'crm.order_shipment_create',
+  mcp: { scope: 'ludy.engage.write', mode: 'proposal' },
+  target: (input) => ({ type: 'crm.sales_order', id: input.payload.orderId }),
+  handler: async (ctx, input) => {
+    requireApprover(ctx);
+    const queued = await ctx.run<Record<string, unknown>>('crm.order.shipment_create', input.payload);
+    ctx.audit({ approved_command: 'crm.order.shipment_create' });
+    return queued;
+  },
+});
+
+export const crmEngageProposalCommands = [
+  quoteSendApproved,
+  quoteAcceptApproved,
+  bookingCreateApproved,
+  bookingMoveApproved,
+  bookingCancelApproved,
+  bookingZnsRemindApproved,
+  orderShipmentCreateApproved,
+];

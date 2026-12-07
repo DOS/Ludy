@@ -24,6 +24,7 @@ import { HR_BANK_FILE_COLUMNS, HR_BANK_FILE_HEADERS, HR_BANK_FILE_MAX_PEOPLE, zH
 import { DomainError, defineCommand, defineQuery, hasFreshMfa } from '@ludy/kernel-runtime';
 import { Decimal, bankByCode, money } from '@ludy/l10n-vn';
 import { ACCOUNT_PLACE, subjectOf } from './employees.ts';
+import { cleanPayrollText, foldPayrollRunNetLines, verifyApprovedNetTotal } from './payroll-payout-lines.ts';
 
 const MANAGERS: readonly MemberRole[] = ['owner', 'admin'];
 // Only an approved run: one that is paid or closed has had its money moved, so it must not give a second file to upload.
@@ -31,12 +32,7 @@ const APPROVED = ['approved'] as const;
 
 // "03/2026", as a bank's remark line writes the month.
 const monthText = (month: string): string => `${month.slice(5, 7)}/${month.slice(0, 4)}`;
-// Control characters (a tab, a line break) inside a name or an account would break the bank's file layout, so they become a space.
-const isControl = (ch: string): boolean => {
-  const code = ch.codePointAt(0) as number;
-  return code < 0x20 || code === 0x7f || code === 0x85 || code === 0x2028 || code === 0x2029;
-};
-const clean = (text: string): string => Array.from(text, (ch) => (isControl(ch) ? ' ' : ch)).join('').replace(/\s+/g, ' ').trim();
+const clean = cleanPayrollText;
 
 export const bankFileGet = defineQuery({
   name: 'hr.payroll.bank_file.get',
@@ -74,16 +70,7 @@ export const bankFileGet = defineQuery({
       .where('org_id', '=', ctx.orgId)
       .where('run_id', '=', run.id)
       .execute();
-    // A line not calculated has no net: such a run gets no file (the same refusal as the posting), never a file that pays the wrong amount.
-    if (lines.some((l) => l.status !== 'calculated')) throw new DomainError('HR_BANK_FILE_MISMATCH', 422, 'Bảng lương có dòng chưa tính; không xuất được file chuyển lương');
-    // A person is paid once by the run: the net of their pay line and of their corrections (signed differences of earlier months) together. A person whose total is below zero owes money back, which
-    // no transfer pays: the whole export is refused with a count (never a name), so the accountant settles that case by hand. A total of zero is not in the file.
-    const totalOf = new Map<string, InstanceType<typeof Decimal>>();
-    for (const l of lines) totalOf.set(l.employee_id, (totalOf.get(l.employee_id) ?? new Decimal(0)).plus(money(l.net as string)));
-    const negative = [...totalOf.values()].filter((n) => n.isNegative()).length;
-    if (negative > 0) throw new DomainError('HR_BANK_FILE_NEGATIVE', 422, `${negative} người có tổng thực nhận âm sau các điều chỉnh (phải hoàn lại); không xuất được file chuyển lương, kế toán xử lý riêng`, { negative });
-    const paid = [...totalOf.entries()].filter(([, n]) => n.greaterThan(0)).map(([employee_id, n]) => ({ employee_id, net: n.toFixed() }));
-    if (paid.length === 0) throw new DomainError('HR_BANK_FILE_EMPTY', 422, 'Bảng lương này không có khoản thực nhận nào để chuyển');
+    const { paid, runTotal } = foldPayrollRunNetLines(lines);
     const ids = paid.map((l) => l.employee_id);
     const employees = await ctx.trx
       .selectFrom('ludy_hr.payroll_employee')
@@ -106,9 +93,7 @@ export const bankFileGet = defineQuery({
     }).length;
     if (noBank > 0) throw new DomainError('HR_BANK_CODE_MISSING', 422, `${noBank} người trong bảng lương chưa có ngân hàng; hãy chọn ngân hàng cho họ rồi xuất lại`, { missing: noBank });
     // Nothing is lost across the files: every bank's amounts together are the net pay frozen with the run's approval, to the dong, or there is no file at all.
-    const runTotal = paid.reduce((acc, l) => acc.plus(money(l.net as string)), new Decimal(0));
-    const approvedNet = (run.approval as { totals?: { net?: string } } | null)?.totals?.net;
-    if (approvedNet === undefined || !money(approvedNet).equals(runTotal)) throw new DomainError('HR_BANK_FILE_MISMATCH', 422, 'Tổng tiền của file chuyển lương không khớp tổng thực nhận lúc duyệt bảng lương; không xuất được file');
+    verifyApprovedNetTotal(runTotal, run.approval);
     // The people of this bank: the file. The others are in the files of their banks.
     const mine = paid.filter((l) => byId.get(l.employee_id)?.bank_code === bank.code);
     if (mine.length === 0) throw new DomainError('HR_BANK_FILE_NO_PEOPLE', 422, 'Không có ai trong bảng lương này nhận lương qua ngân hàng này');

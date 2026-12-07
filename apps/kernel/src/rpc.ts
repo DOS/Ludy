@@ -327,7 +327,7 @@ import { bankCandidatesLineAi, explainBankCandidatesLine } from './finance-bank-
 import { bankLineAccountAi, suggestBankLineAccount } from './finance-bank-line-account-ai.ts';
 import { explainPayrollMatch, payrollMatchAi } from './finance-payroll-match-ai.ts';
 import { explainSignDepositMatch, signDepositMatchAi } from './finance-sign-deposit-match-ai.ts';
-import { DomainError, egressFetch, fileKey, moduleOffOf, putFile, readVerified, sha256Hex, type BlobStore, type CredentialBroker, type Runtime, type UserActor } from '@ludy/kernel-runtime';
+import { DomainError, egressFetch, fileKey, hasFreshMfa, moduleOffOf, putFile, readVerified, sha256Hex, type BlobStore, type CredentialBroker, type Runtime, type UserActor } from '@ludy/kernel-runtime';
 import { DraftBudget } from './ai-draft-limit.ts';
 import { BlueskyLoginBudget } from './bluesky-login-limit.ts';
 import { ChatAlertSaveBudget, ChatAlertTestBudget, requestChatAlertTest, saveChatAlert } from './chat-alert-save.ts';
@@ -2718,6 +2718,8 @@ export function createRpcHandler(
         // Stage 14C (S14-3, #6973): Department personnel cost summary & accounting Excel export.
         departmentCostSummary: os.hr.payroll.departmentCostSummary.handler(hrQuery('hr.payroll.department_cost.summary')),
         departmentCostExport: os.hr.payroll.departmentCostExport.handler(hrCommand('hr.payroll.department_cost.export')),
+        // Stage 11E (S11-5, #7023): Per-employee VietQR payloads for Micro-SME approved runs.
+        vietqrList: os.hr.payroll.vietqrList.handler(hrQuery('hr.payroll.vietqr.list')),
         lines: {
           setInputs: os.hr.payroll.lines.setInputs.handler(hrCommand('hr.payroll.line.inputs.set')),
           adjust: os.hr.payroll.lines.adjust.handler(hrCommand('hr.payroll.line.adjust')),
@@ -3784,6 +3786,63 @@ export function createRpcHandler(
         cancel: os.crm.salesOrders.cancel.handler(crmCommand('crm.sales_order.cancel')),
         deliver: os.crm.salesOrders.deliver.handler(crmCommand('crm.sales_order.deliver')),
         undeliver: os.crm.salesOrders.undeliver.handler(crmCommand('crm.sales_order.undeliver')),
+        ghnConfig: os.crm.salesOrders.ghnConfig.handler(({ context }) => inCrm(context, (orgId, actor) => runtime.query('crm.shipping.ghn_config', {}, { actor, orgId }))),
+        connectGhn: os.crm.salesOrders.connectGhn.handler(({ context, input }) =>
+          inCrm(context, async (orgId, actor) => {
+            const { role } = await resolveMembership(runtime, context.user, context.orgSlug);
+            if (role !== 'owner') {
+              throw new DomainError('FORBIDDEN', 403, 'Chỉ chủ sở hữu mới cấu hình được kết nối vận chuyển GHN');
+            }
+            if (!hasFreshMfa(actor)) {
+              throw new DomainError('STEP_UP_REQUIRED', 403, 'Cần xác thực hai lớp (MFA) trong 5 phút gần nhất để cấu hình đơn vị vận chuyển GHN');
+            }
+            if (!channels || channels.broker.id === 'none') {
+              throw new DomainError('BROKER_NOT_CONFIGURED', 503, 'Chưa cấu hình khóa mã hóa thông tin kết nối (CREDENTIAL_KEY)');
+            }
+            let channelConnectionId: string | null = null;
+            if (input.apiToken) {
+              const sealed = channels.broker.seal(input.apiToken, { orgId, provider: 'shipping_ghn', externalAccountId: input.shopId });
+              const connected = await runtime.execute<{ connectionId: string }>(
+                'kernel.channel.connect',
+                {
+                  provider: 'shipping_ghn',
+                  externalAccountId: input.shopId,
+                  displayName: `GHN Shop ${input.shopId}`,
+                  scopes: ['shipping'],
+                  expiresAt: null,
+                  credential: { keyId: sealed.keyId, envelope: sealed.envelope.toString('base64') },
+                },
+                { actor, orgId },
+              );
+              channelConnectionId = connected.connectionId;
+            } else {
+              const existing = await runtime.query<{ channelConnectionId: string | null }>('crm.shipping.ghn_config', {}, { actor, orgId });
+              channelConnectionId = existing.channelConnectionId;
+            }
+            if (!channelConnectionId) {
+              throw new DomainError('VALIDATION', 422, 'Cần nhập API Token của shop GHN trong lần kết nối đầu tiên');
+            }
+            return runtime.execute<{ id: string; enabled: boolean }>(
+              'crm.shipping.ghn_config_set',
+              {
+                channelConnectionId,
+                shopId: input.shopId,
+                enabled: input.enabled,
+                ...(input.fromName !== undefined ? { fromName: input.fromName } : {}),
+                ...(input.fromPhone !== undefined ? { fromPhone: input.fromPhone } : {}),
+                ...(input.fromAddress !== undefined ? { fromAddress: input.fromAddress } : {}),
+                ...(input.fromDistrictId !== undefined ? { fromDistrictId: input.fromDistrictId } : {}),
+                ...(input.fromWardCode !== undefined ? { fromWardCode: input.fromWardCode } : {}),
+                ...(input.defaultServiceTypeId !== undefined ? { defaultServiceTypeId: input.defaultServiceTypeId } : {}),
+              },
+              { actor, orgId },
+            );
+          }),
+        ),
+        disableGhn: os.crm.salesOrders.disableGhn.handler(crmCommand('crm.shipping.ghn_config_disable')),
+        shipments: os.crm.salesOrders.shipments.handler(({ context, input }) => inCrm(context, (orgId, actor) => runtime.query('crm.order.shipments', input, { actor, orgId }))),
+        requestShipmentQuote: os.crm.salesOrders.requestShipmentQuote.handler(crmCommand('crm.order.shipment_quote_request')),
+        createShipment: os.crm.salesOrders.createShipment.handler(crmCommand('crm.order.shipment_create')),
       },
       eventTypes: {
         list: os.crm.eventTypes.list.handler(({ context }) => inCrm(context, (orgId, actor) => runtime.query('crm.event_type.list', {}, { actor, orgId }))),

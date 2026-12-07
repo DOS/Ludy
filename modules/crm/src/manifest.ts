@@ -33,6 +33,9 @@ export const crmManifest = defineModule({
       // The delivery of a sales order line or its reversal (#2697, ADR-0050 point 4): ids, a line number, a kind and a day; no text.
       sales_order_delivery: columns(['org_id', 'id', 'order_id', 'line_no', 'kind', 'delivered_on', 'reverses_id', 'reverses_kind', 'created_by', 'created_at']),
       sales_order_line: columns(['org_id', 'id', 'order_id', 'line_no', 'kind', 'unit', 'quantity', 'unit_price', 'discount_percent', 'vat_rate', 'amount', 'vat_amount', 'stock_item_id'], { description: 'pii' }),
+      // GHN shipping carrier config and order shipments (#6823): carrier tokens live solely in ludy_kernel.credential; sender and recipient fields are classified as contact/pii.
+      sales_order_shipment: columns(['org_id', 'id', 'order_id', 'channel_connection_id', 'carrier', 'status', 'quoted_fee_vnd', 'actual_fee_vnd', 'cod_amount_vnd', 'weight_grams', 'service_type_id', 'to_district_id', 'to_ward_code', 'tracking_code', 'carrier_order_id', 'expected_delivery_at', 'error_code', 'proposal_id', 'created_by', 'created_at', 'settled_at'], { recipient_name: 'pii', recipient_phone: 'contact', recipient_address: 'contact' }),
+      shipping_carrier_config: columns(['org_id', 'id', 'carrier', 'channel_connection_id', 'shop_id', 'enabled', 'from_district_id', 'from_ward_code', 'default_service_type_id', 'updated_by', 'updated_at'], { from_name: 'pii', from_phone: 'contact', from_address: 'contact' }),
     },
   },
   // It owns no permission: no command of the module declares one and no role grants one.
