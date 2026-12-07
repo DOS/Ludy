@@ -23,6 +23,9 @@ import type {
   MyWork,
   Note,
   NoteMeetingHandoffState,
+  NoteSummary,
+  NoteVersion,
+  NotebookWritten,
   Todo,
   TodoFromMeetingActionItemsResult,
   TodoWritten,
@@ -33,7 +36,7 @@ import { notesCommands, notesQueries } from '@ludy/mod-notes';
 import { createAuthenticator } from '../src/auth.ts';
 import { loadConfig } from '../src/config.ts';
 import { createHttpApp } from '../src/http.ts';
-import { saveMeetingSummaryAsNote } from '../src/notes-meeting-summary.ts';
+import { refreshMeetingSummaryNote, saveMeetingSummaryAsNote } from '../src/notes-meeting-summary.ts';
 import { saveMeetingActionItemsAsTodos } from '../src/notes-meeting-todos.ts';
 import { createSessionStatusSource } from '../src/sessions.ts';
 import { TEST_MANIFESTS } from './invariant/fixtures/manifests.ts';
@@ -613,5 +616,154 @@ suite('Wave 14A Slice 1: AI Meeting Notes -> Note + Personal To-dos Handoff (#67
     } finally {
       await exec('owner', 'kernel.org.set_app', { module: 'notes', enabled: true });
     }
+  });
+
+  it('exposes sourceMeetingId/sourceKind on NoteSummary, places summary notes into optional notebookId, and safely refreshes with version snapshotting + #6108 guard (#7084)', async () => {
+    const sharedNb = await exec<NotebookWritten>('recorder', 'notes.notebook.create', {
+      name: 'Sổ tay cuộc họp chung',
+      visibility: 'org',
+    });
+    const privateNb = await exec<NotebookWritten>('recorder', 'notes.notebook.create', {
+      name: 'Sổ tay riêng của recorder',
+      visibility: 'private',
+    });
+    const otherPrivateNb = await exec<NotebookWritten>('attendee', 'notes.notebook.create', {
+      name: 'Sổ tay riêng của attendee',
+      visibility: 'private',
+    });
+
+    // 1. Org-visible meeting: rejects private notebook (#6108) and other user's private notebook (404), accepts shared notebook.
+    const orgMeetingId = await seedMeeting('recorder', ['attendee'], { title: 'Họp tổng kết Q4', visibility: 'org' });
+    await exec('recorder', 'meetings.summary.save', {
+      meetingId: orgMeetingId,
+      summary: 'Chốt doanh thu quý 4.',
+      decisions: ['Mở rộng kênh đại lý'],
+    });
+    await exec('recorder', 'meetings.action_item.create', {
+      meetingId: orgMeetingId,
+      title: 'Gửi kế hoạch đại lý',
+      who: 'Minh',
+      whoUserId: users.recorder,
+      when: '15/12',
+      whenDate: '2026-12-15',
+      transcriptSeconds: 20,
+    });
+    await exec('recorder', 'meetings.result.publish', { meetingId: orgMeetingId, confirmed: true });
+
+    await expect(
+      saveMeetingSummaryAsNote(runtime, orgId, asUser('recorder'), {
+        meetingId: orgMeetingId,
+        notebookId: privateNb.notebookId,
+      }),
+    ).rejects.toMatchObject({ code: 'NOTES_SHARED_NOTE_PRIVATE_NOTEBOOK', status: 422 });
+
+    await expect(
+      saveMeetingSummaryAsNote(runtime, orgId, asUser('recorder'), {
+        meetingId: orgMeetingId,
+        notebookId: otherPrivateNb.notebookId,
+      }),
+    ).rejects.toMatchObject({ code: 'NOTEBOOK_NOT_FOUND', status: 404 });
+
+    const saved = await saveMeetingSummaryAsNote(runtime, orgId, asUser('recorder'), {
+      meetingId: orgMeetingId,
+      notebookId: sharedNb.notebookId,
+    });
+
+    // NoteSummary from notes.note.list exposes sourceMeetingId and sourceKind = 'summary', while manual notes expose null.
+    const manualNote = await exec<{ noteId: string; revision: number }>('recorder', 'notes.note.create', {
+      title: 'Ghi chú tay',
+      body: 'Nội dung tay',
+      visibility: 'private',
+    });
+    const listed = await query<NoteSummary[]>('recorder', 'notes.note.list', { view: 'mine', limit: 50 });
+    const summaryItem = listed.find((n) => n.id === saved.noteId);
+    const manualItem = listed.find((n) => n.id === manualNote.noteId);
+    expect(summaryItem?.sourceMeetingId).toBe(orgMeetingId);
+    expect(summaryItem?.sourceKind).toBe('summary');
+    expect(summaryItem?.notebookId).toBe(sharedNb.notebookId);
+    expect(manualItem?.sourceMeetingId).toBeNull();
+    expect(manualItem?.sourceKind).toBeNull();
+
+    // Rich format includes held time, summary, decisions, and action items checklist.
+    const initialNote = await query<Note>('recorder', 'notes.note.get', { noteId: saved.noteId });
+    expect(initialNote.body).toContain('_Thời gian họp:');
+    expect(initialNote.body).toContain('Chốt doanh thu quý 4.');
+    expect(initialNote.body).toContain('## Quyết định');
+    expect(initialNote.body).toContain('## Công việc cần làm');
+    expect(initialNote.body).toContain('- [ ] Gửi kế hoạch đại lý (Minh, 2026-12-15)');
+    expect(initialNote.tainted).toBe(true);
+
+    // 2. Author edits note, then meeting minutes are updated and republished -> safe refresh snapshots author's edits first.
+    await exec('recorder', 'notes.note.update', {
+      noteId: saved.noteId,
+      revision: initialNote.revision,
+      body: 'Ghi chú riêng của tác giả cần giữ lại trong lịch sử.',
+    });
+    const editedNote = await query<Note>('recorder', 'notes.note.get', { noteId: saved.noteId });
+    expect(editedNote.tainted).toBe(false);
+
+    await exec('recorder', 'meetings.summary.save', {
+      meetingId: orgMeetingId,
+      summary: 'Bản cập nhật mới: doanh thu quý 4 vượt 12%.',
+      decisions: ['Mở rộng kênh đại lý', 'Tăng ngân sách hỗ trợ'],
+    });
+    await exec('recorder', 'meetings.result.publish', { meetingId: orgMeetingId, confirmed: true });
+
+    // Non-author cannot refresh another user's note.
+    await expect(
+      refreshMeetingSummaryNote(runtime, orgId, asUser('attendee'), { noteId: saved.noteId }),
+    ).rejects.toMatchObject({ code: 'NOTE_AUTHOR_ONLY', status: 403 });
+
+    // Manual note cannot be refreshed from meeting summary.
+    await expect(
+      refreshMeetingSummaryNote(runtime, orgId, asUser('recorder'), { noteId: manualNote.noteId }),
+    ).rejects.toMatchObject({ code: 'NOTE_NOT_MEETING_SUMMARY', status: 409 });
+
+    const refreshed = await refreshMeetingSummaryNote(runtime, orgId, asUser('recorder'), { noteId: saved.noteId });
+    expect(refreshed.revision).toBe(editedNote.revision + 1);
+
+    const afterRefresh = await query<Note>('recorder', 'notes.note.get', { noteId: saved.noteId });
+    expect(afterRefresh.body).toContain('Bản cập nhật mới: doanh thu quý 4 vượt 12%.');
+    expect(afterRefresh.body).toContain('- Tăng ngân sách hỗ trợ');
+    expect(afterRefresh.tainted).toBe(true);
+    expect(afterRefresh.sourceMeetingId).toBe(orgMeetingId);
+    expect(afterRefresh.sourceKind).toBe('summary');
+    expect(afterRefresh.notebookId).toBe(sharedNb.notebookId);
+
+    // Version history preserved the author's pre-refresh edit.
+    const versions = await query<NoteVersion[]>('recorder', 'notes.note.versions', { noteId: saved.noteId });
+    expect(versions.some((v) => v.body === 'Ghi chú riêng của tác giả cần giữ lại trong lịch sử.')).toBe(true);
+
+    // 3. #6108 visibility guard on refresh: attendees-only meeting cannot refresh into a note that was later shared with org.
+    const privMeetingId = await seedMeeting('recorder', ['attendee'], { title: 'Họp kín nhân sự', visibility: 'attendees' });
+    await exec('recorder', 'meetings.summary.save', {
+      meetingId: privMeetingId,
+      summary: 'Bản 1 họp kín.',
+      decisions: [],
+    });
+    const pubPriv = await exec<{ handoff?: { noteId: string | null } }>('recorder', 'meetings.result.publish', {
+      meetingId: privMeetingId,
+      confirmed: true,
+      createNote: true,
+      notebookId: privateNb.notebookId,
+    });
+    const privNoteId = pubPriv.handoff?.noteId as string;
+    expect(privNoteId).toBeTruthy();
+
+    // Move out of private notebook and share note with org, then update attendees-only minutes.
+    const privNote = await query<Note>('recorder', 'notes.note.get', { noteId: privNoteId });
+    expect(privNote.notebookId).toBe(privateNb.notebookId);
+    await exec('recorder', 'notes.note.update', { noteId: privNoteId, revision: privNote.revision, notebookId: null });
+    await exec('recorder', 'notes.note.set_visibility', { noteId: privNoteId, visibility: 'org' });
+    await exec('recorder', 'meetings.summary.save', {
+      meetingId: privMeetingId,
+      summary: 'Bản 2 họp kín mới.',
+      decisions: [],
+    });
+    await exec('recorder', 'meetings.result.publish', { meetingId: privMeetingId, confirmed: true });
+
+    await expect(
+      refreshMeetingSummaryNote(runtime, orgId, asUser('recorder'), { noteId: privNoteId }),
+    ).rejects.toMatchObject({ code: 'NOTES_MEETING_VISIBILITY_RESTRICTED', status: 409 });
   });
 });

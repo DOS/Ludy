@@ -61,13 +61,15 @@ const MANAGERS: readonly MemberRole[] = ['owner', 'admin'];
 const NOTE = notesManifest.tables.ludy_notes.note;
 const NOTE_TEMPLATE = notesManifest.tables.ludy_notes.note_template;
 
-const SUMMARY = ['id', 'author_user_id', 'notebook_id', 'visibility', 'title', 'tags', 'pinned', 'tainted', 'revision', 'created_at', 'updated_at', 'archived_at', 'deleted_at'] as const;
+const SUMMARY = ['id', 'author_user_id', 'notebook_id', 'source_meeting_id', 'source_kind', 'visibility', 'title', 'tags', 'pinned', 'tainted', 'revision', 'created_at', 'updated_at', 'archived_at', 'deleted_at'] as const;
 export const NOTE_SUMMARY_COLUMNS = SUMMARY;
 
 interface SummaryRow {
   id: string;
   author_user_id: string;
   notebook_id: string | null;
+  source_meeting_id: string | null;
+  source_kind: string;
   visibility: NoteVisibility;
   title: string;
   tags: string[];
@@ -88,6 +90,11 @@ function summary(r: SummaryRow, userId: string): NoteSummary {
     authorUserId: r.author_user_id,
     mine: r.author_user_id === userId,
     notebookId: r.notebook_id,
+    sourceMeetingId: r.source_meeting_id,
+    sourceKind:
+      r.source_meeting_id !== null && (r.source_kind === 'summary' || r.source_kind === 'procedure')
+        ? r.source_kind
+        : null,
     visibility: r.visibility,
     title: r.title,
     tags: r.tags,
@@ -443,6 +450,7 @@ const zNoteFromMeetingSummaryCommand = z.strictObject({
   meetingId: zNoteRef.shape.noteId,
   title: z.string().trim().min(1).max(NOTE_TITLE_MAX),
   body: z.string().max(NOTE_BODY_MAX),
+  notebookId: zId.nullable().optional(),
 });
 
 // Saves a meeting's summary as a note linked to the meeting (#1679, step N10). The note is shared with the org only when the meeting itself is open to the org; the summary of a meeting for its attendees
@@ -462,7 +470,14 @@ export const noteFromMeetingSummary = defineCommand({
     if (meetingRes.status !== 'ok') {
       throw new DomainError('NOTES_MEETING_UNAVAILABLE', 400, 'Tính năng Biên bản cuộc họp đang tắt');
     }
-    await lockNotesEraseShared(ctx);
+    // The audience is the meeting's own, read here from the meeting the caller may read; nothing the caller sends can widen it.
+    const visibility: NoteVisibility = meetingRes.value.visibility === 'org' ? 'org' : 'private';
+    const notebookId = input.notebookId ?? null;
+    if (notebookId !== null) {
+      await resolveNotebookForNote(ctx, notebookId, userId, visibility);
+    } else {
+      await lockNotesEraseShared(ctx);
+    }
     const summaryLockKey = `notes.summary_note:${ctx.orgId.toLowerCase()}:${userId.toLowerCase()}:${input.meetingId.toLowerCase()}`;
     await sql`SELECT pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtextextended(${summaryLockKey}, 0))`.execute(ctx.trx);
     const existing = await ctx.trx
@@ -485,25 +500,29 @@ export const noteFromMeetingSummary = defineCommand({
     }
     const title = input.title.trim().slice(0, NOTE_TITLE_MAX) || 'Tóm tắt cuộc họp';
     const body = input.body.slice(0, NOTE_BODY_MAX);
-    // The audience is the meeting's own, read here from the meeting the caller may read; nothing the caller sends can widen it.
-    const visibility: NoteVisibility = meetingRes.value.visibility === 'org' ? 'org' : 'private';
-    const row = await ctx.trx
-      .insertInto('ludy_notes.note')
-      .values({
-        org_id: ctx.orgId,
-        author_user_id: userId,
-        visibility,
-        title,
-        body,
-        tags: [],
-        tainted: true,
-        source_meeting_id: input.meetingId,
-        source_kind: 'summary',
-        created_at: ctx.now,
-        updated_at: ctx.now,
-      })
-      .returning(['id', 'visibility', 'revision'])
-      .executeTakeFirstOrThrow();
+    let row: { id: string; visibility: NoteVisibility; revision: number };
+    try {
+      row = await ctx.trx
+        .insertInto('ludy_notes.note')
+        .values({
+          org_id: ctx.orgId,
+          author_user_id: userId,
+          notebook_id: notebookId,
+          visibility,
+          title,
+          body,
+          tags: [],
+          tainted: true,
+          source_meeting_id: input.meetingId,
+          source_kind: 'summary',
+          created_at: ctx.now,
+          updated_at: ctx.now,
+        })
+        .returning(['id', 'visibility', 'revision'])
+        .executeTakeFirstOrThrow();
+    } catch (err) {
+      rethrowNotebookConstraintError(err);
+    }
     const linkId = await addLink(ctx, row, userId, 'meetings.meeting', input.meetingId);
     ctx.audit({
       noteId: row.id,
@@ -511,8 +530,87 @@ export const noteFromMeetingSummary = defineCommand({
       title: auditValue(NOTE, 'title', title),
       tainted: true,
       linkId,
+      ...(notebookId !== null ? notebookAuditFact(row.visibility, notebookId) : {}),
       // A private note's audit row never says which record the note is about (ADR-0037 section 3).
       ...linkTargetFact(row.visibility, 'meetings.meeting', input.meetingId),
+    });
+    return written(row);
+  },
+});
+
+const zNoteRefreshFromMeetingSummaryCommand = z.strictObject({
+  noteId: zId,
+  meetingId: zId,
+  title: z.string().trim().min(1).max(NOTE_TITLE_MAX),
+  body: z.string().max(NOTE_BODY_MAX),
+});
+
+// Refreshes an existing meeting-summary note from updated minutes (#7084): snapshots the current title/body into
+// ludy_notes.note_version first so user edits are never lost, preserves #6108 visibility, source_meeting_id,
+// source_kind, notebook placement, and tags, and re-marks the refreshed text tainted until a human reviews/edits it.
+export const noteRefreshFromMeetingSummary = defineCommand({
+  name: 'notes.note.refresh_from_meeting_summary',
+  input: zNoteRefreshFromMeetingSummaryCommand,
+  risk: 'R1',
+  sideEffect: 'internal',
+  access: WRITERS,
+  target,
+  handler: async (ctx, input): Promise<NoteWritten> => {
+    const userId = userOf(ctx.actor);
+    const meetingRes = await ctx.query<MeetingDetail>('meetings.meeting.get', { meetingId: input.meetingId });
+    if (meetingRes.status !== 'ok') {
+      throw new DomainError('NOTES_MEETING_UNAVAILABLE', 400, 'Tính năng Biên bản cuộc họp đang tắt');
+    }
+    await lockNotesEraseShared(ctx);
+    const before = await loadForChange(ctx, input.noteId, (row) => {
+      assertAuthor(row, userId);
+      assertNotInTrash(row);
+    });
+    if (
+      before.source_meeting_id === null ||
+      before.source_kind !== 'summary' ||
+      before.source_meeting_id.toLowerCase() !== input.meetingId.toLowerCase()
+    ) {
+      throw new DomainError('NOTE_NOT_MEETING_SUMMARY', 409, 'Ghi chú này không phải là ghi chú tóm tắt của cuộc họp này');
+    }
+    if (meetingRes.value.visibility !== 'org' && before.visibility === 'org') {
+      throw new DomainError(
+        'NOTES_MEETING_VISIBILITY_RESTRICTED',
+        409,
+        'Cuộc họp chỉ dành cho người tham dự nên không thể cập nhật trực tiếp vào ghi chú dùng chung; hãy chuyển ghi chú về riêng tư trước',
+      );
+    }
+    const nextTitle = input.title.trim().slice(0, NOTE_TITLE_MAX) || 'Tóm tắt cuộc họp';
+    const nextBody = input.body.slice(0, NOTE_BODY_MAX);
+    if (before.title === nextTitle && before.body === nextBody) {
+      return written(before);
+    }
+    await recordNoteVersionSnapshot(ctx, before);
+    const changed = [
+      ...(before.title !== nextTitle ? ['title'] : []),
+      ...(before.body !== nextBody ? ['body'] : []),
+      ...(!before.tainted ? ['tainted'] : []),
+    ];
+    const row = await ctx.trx
+      .updateTable('ludy_notes.note')
+      .set({
+        title: nextTitle,
+        body: nextBody,
+        tainted: true,
+        revision: before.revision + 1,
+        updated_at: sql<Date>`GREATEST(updated_at, ${ctx.now})`,
+      })
+      .where('org_id', '=', ctx.orgId)
+      .where('id', '=', input.noteId)
+      .returning(['id', 'revision'])
+      .executeTakeFirstOrThrow();
+    ctx.audit({
+      noteId: row.id,
+      revision: row.revision,
+      tainted: true,
+      refreshedFromMeeting: true,
+      changed,
+      ...linkTargetFact(before.visibility, 'meetings.meeting', input.meetingId),
     });
     return written(row);
   },
@@ -1266,6 +1364,7 @@ export const noteCommands = [
   noteClip,
   notesExtensionExchanged,
   noteFromMeetingSummary,
+  noteRefreshFromMeetingSummary,
   noteFromMeetingProcedure,
   noteUpdate,
   noteRestoreVersion,

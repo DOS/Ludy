@@ -5,7 +5,9 @@ import {
   formatMeetingSummaryNote,
   type MeetingDetail,
   type MeetingResults,
+  type Note,
   type NoteFromMeetingSummaryInput,
+  type NoteRefreshFromMeetingSummaryInput,
   type NoteWritten,
 } from '@ludy/kernel-contract';
 import { DomainError, type Runtime, type UserActor } from '@ludy/kernel-runtime';
@@ -28,21 +30,14 @@ async function queryMeetingOrUnavailable<T>(
   }
 }
 
-export async function saveMeetingSummaryAsNote(
+async function resolveFormattedMeetingSummary(
   runtime: Runtime,
-  orgId: string,
-  actor: UserActor,
-  input: NoteFromMeetingSummaryInput,
-): Promise<NoteWritten> {
-  const as = { actor, orgId };
-  // Fail before issuing any sensitive read when Notes is disabled for the org or Meetings is absent/disabled.
-  await runtime.query('notes.note.list', { view: 'mine', limit: 1 }, as);
-  if (!runtime.installed('meetings')) {
-    throw MEETINGS_OFF();
-  }
-
-  const meeting = await queryMeetingOrUnavailable<MeetingDetail>(runtime, 'meetings.meeting.get', { meetingId: input.meetingId }, as);
-  const results = await queryMeetingOrUnavailable<MeetingResults>(runtime, 'meetings.result.get', { meetingId: input.meetingId }, as);
+  as: { actor: UserActor; orgId: string },
+  meetingId: string,
+  overrideTitle?: string | undefined,
+): Promise<{ title: string; body: string }> {
+  const meeting = await queryMeetingOrUnavailable<MeetingDetail>(runtime, 'meetings.meeting.get', { meetingId }, as);
+  const results = await queryMeetingOrUnavailable<MeetingResults>(runtime, 'meetings.result.get', { meetingId }, as);
 
   const hasContent = (r: { summary: string; decisions: readonly string[] } | null) =>
     r !== null && (r.summary.trim() !== '' || r.decisions.some((d) => d.trim() !== ''));
@@ -59,19 +54,86 @@ export async function saveMeetingSummaryAsNote(
     throw new DomainError('MEETING_SUMMARY_EMPTY', 409, 'Cuộc họp chưa có tóm tắt để lưu thành ghi chú');
   }
 
+  const eligibleItems = results.items.filter((item) =>
+    published !== null ? item.stage === 'published' : item.stage === 'published' || (results.isRecorder && !item.tainted),
+  );
+
   const formatted = formatMeetingSummaryNote({
     meetingTitle: meeting.title,
     summary: source.summary,
     decisions: source.decisions,
-    overrideTitle: input.title,
+    overrideTitle,
+    heldAt: meeting.startedAt ?? meeting.createdAt,
+    actionItems: eligibleItems.map((item) => ({
+      title: item.title,
+      dueOn: item.whenDate,
+      ownerName: item.who.trim() || null,
+    })),
   });
   if (!formatted) {
     throw new DomainError('MEETING_SUMMARY_EMPTY', 409, 'Cuộc họp chưa có tóm tắt để lưu thành ghi chú');
   }
+  return formatted;
+}
+
+export async function saveMeetingSummaryAsNote(
+  runtime: Runtime,
+  orgId: string,
+  actor: UserActor,
+  input: NoteFromMeetingSummaryInput,
+): Promise<NoteWritten> {
+  const as = { actor, orgId };
+  // Fail before issuing any sensitive read when Notes is disabled for the org or Meetings is absent/disabled.
+  await runtime.query('notes.note.list', { view: 'mine', limit: 1 }, as);
+  if (!runtime.installed('meetings')) {
+    throw MEETINGS_OFF();
+  }
+
+  const formatted = await resolveFormattedMeetingSummary(runtime, as, input.meetingId, input.title);
 
   return runtime.execute<NoteWritten>(
     'notes.note.from_meeting_summary',
-    { meetingId: input.meetingId, title: formatted.title, body: formatted.body },
+    {
+      meetingId: input.meetingId,
+      title: formatted.title,
+      body: formatted.body,
+      ...(input.notebookId !== undefined ? { notebookId: input.notebookId } : {}),
+    },
+    as,
+  );
+}
+
+export async function refreshMeetingSummaryNote(
+  runtime: Runtime,
+  orgId: string,
+  actor: UserActor,
+  input: NoteRefreshFromMeetingSummaryInput,
+): Promise<NoteWritten> {
+  const as = { actor, orgId };
+  const note = await runtime.query<Note>('notes.note.get', { noteId: input.noteId }, as);
+  if (!note.mine) {
+    throw new DomainError('NOTE_AUTHOR_ONLY', 403, 'Chỉ người viết ghi chú mới làm được việc này');
+  }
+  if (note.deletedAt !== null) {
+    throw new DomainError('NOTE_IN_TRASH', 409, 'Ghi chú đang ở thùng rác; hãy khôi phục trước');
+  }
+  if (!note.sourceMeetingId || note.sourceKind !== 'summary') {
+    throw new DomainError('NOTE_NOT_MEETING_SUMMARY', 409, 'Ghi chú này không phải là ghi chú tóm tắt từ cuộc họp');
+  }
+  if (!runtime.installed('meetings')) {
+    throw MEETINGS_OFF();
+  }
+
+  const formatted = await resolveFormattedMeetingSummary(runtime, as, note.sourceMeetingId);
+
+  return runtime.execute<NoteWritten>(
+    'notes.note.refresh_from_meeting_summary',
+    {
+      noteId: input.noteId,
+      meetingId: note.sourceMeetingId,
+      title: formatted.title,
+      body: formatted.body,
+    },
     as,
   );
 }

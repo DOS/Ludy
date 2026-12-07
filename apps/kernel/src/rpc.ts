@@ -110,7 +110,7 @@ import {
   meetingPortalUpdateAi,
 } from './meeting-portal-update-ai.ts';
 import { minutesLink, postMinutesFromClick, saveMinutesChannel, type MinutesChatDeps } from './meeting-chat.ts';
-import { saveMeetingSummaryAsNote } from './notes-meeting-summary.ts';
+import { refreshMeetingSummaryNote, saveMeetingSummaryAsNote } from './notes-meeting-summary.ts';
 import { saveMeetingActionItemsAsTodos } from './notes-meeting-todos.ts';
 import { explainPayrollDiff, explainPayslip, explainSelfPayslip, flagMonth, prepareMonth, type PayrollAi, type PayrollExplainAi, type PayrollReads, type SelfPayrollExplainReads } from './payroll-coworker-ai.ts';
 import { checkLaborReadiness, type LaborCheckAi, type LaborCheckPorts } from './labor-coworker-ai.ts';
@@ -3040,6 +3040,9 @@ export function createRpcHandler(
       clip: os.notes.clip.handler(notesCommand('notes.note.clip')),
       fromMeetingSummary: os.notes.fromMeetingSummary.handler(({ context, input }) =>
         inNotes(context, (orgId, actor) => saveMeetingSummaryAsNote(runtime, orgId, actor, input)),
+      ),
+      refreshFromMeetingSummary: os.notes.refreshFromMeetingSummary.handler(({ context, input }) =>
+        inNotes(context, (orgId, actor) => refreshMeetingSummaryNote(runtime, orgId, actor, input)),
       ),
       meetingHandoffState: os.notes.meetingHandoffState.handler(notesQuery('notes.meeting_handoff.state')),
       update: os.notes.update.handler(notesCommand('notes.note.update')),

@@ -321,11 +321,14 @@ function foldVietnamese(value: string): string {
 const DAILY_TAG_SET = new Set(['daily', 'daily-note', 'nhat ky', 'nhat-ky', 'nhat ky ngay', 'journal']);
 const MEETING_TAG_SET = new Set(['meeting', 'meetings', 'hop', 'cuoc hop', 'cuoc-hop', 'bien ban', 'bien-ban', 'minutes']);
 
-/** Client-side matcher for the nested Notes sidebar smart buckets (Wave 14D Slice 1, #6953). */
+/** Client-side matcher for the nested Notes sidebar smart buckets (Wave 14D Slice 1 #6953, Wave 15C Slice 1 #7084). */
 export function matchesNotesBucket(
-  note: { title: string; tags: readonly string[] },
+  note: { title: string; tags: readonly string[]; sourceMeetingId?: string | null | undefined },
   bucket: NotesBucketFilter,
 ): boolean {
+  if (bucket === 'meetings' && typeof note.sourceMeetingId === 'string' && note.sourceMeetingId !== '') {
+    return true;
+  }
   const foldedTitle = foldVietnamese(note.title);
   const foldedTags = note.tags.map(foldVietnamese);
   if (bucket === 'daily') {
