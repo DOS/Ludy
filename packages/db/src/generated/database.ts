@@ -135,12 +135,14 @@ export interface LudyFinanceSchema {
   'ludy_finance.purchase_line': FinancePurchaseLineTable;
   'ludy_finance.purchase_tax_rate': FinancePurchaseTaxRateTable;
   'ludy_finance.stock_alias': FinanceStockAliasTable;
+  'ludy_finance.stock_costing_policy': FinanceStockCostingPolicyTable;
   'ludy_finance.stock_count': FinanceStockCountTable;
   'ludy_finance.stock_count_line': FinanceStockCountLineTable;
   'ludy_finance.stock_item': FinanceStockItemTable;
   'ludy_finance.stock_move': FinanceStockMoveTable;
   'ludy_finance.stock_period': FinanceStockPeriodTable;
   'ludy_finance.stock_period_item': FinanceStockPeriodItemTable;
+  'ludy_finance.stock_period_layer': FinanceStockPeriodLayerTable;
   'ludy_finance.supplier_bank_account': FinanceSupplierBankAccountTable;
   'ludy_finance.supplier_bank_account_change': FinanceSupplierBankAccountChangeTable;
   'ludy_finance.supplier_payment': FinanceSupplierPaymentTable;
@@ -2460,6 +2462,18 @@ export interface FinanceStockAliasTable {
   created_at: ColumnType<Date, Date | string | undefined, NotGranted>;
 }
 
+/** ludy_finance.stock_costing_policy */
+export interface FinanceStockCostingPolicyTable {
+  org_id: ColumnType<string, string, NotGranted>;
+  id: ColumnType<string, string | undefined, NotGranted>;
+  legal_entity_id: ColumnType<string, string, NotGranted>;
+  fiscal_year: ColumnType<number, number, NotGranted>;
+  method: string;
+  set_by: string | null;
+  created_at: ColumnType<Date, Date | string | undefined, NotGranted>;
+  updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
+}
+
 /** ludy_finance.stock_count_line */
 export interface FinanceStockCountLineTable {
   org_id: ColumnType<string, string, NotGranted>;
@@ -2548,6 +2562,21 @@ export interface FinanceStockPeriodItemTable {
   unit_cost: ColumnType<string | null, string | null, NotGranted>;
 }
 
+/** ludy_finance.stock_period_layer */
+export interface FinanceStockPeriodLayerTable {
+  org_id: ColumnType<string, string, NotGranted>;
+  id: ColumnType<string, string | undefined, NotGranted>;
+  legal_entity_id: ColumnType<string, string, NotGranted>;
+  period_id: ColumnType<string, string, NotGranted>;
+  item_id: ColumnType<string, string, NotGranted>;
+  layer_seq: ColumnType<number, number, NotGranted>;
+  source_date: ColumnType<string, string, NotGranted>;
+  source_move_id: ColumnType<string | null, string | null, NotGranted>;
+  remaining_quantity: ColumnType<string, string, NotGranted>;
+  unit_cost: ColumnType<string, string, NotGranted>;
+  remaining_value: ColumnType<string, string, NotGranted>;
+}
+
 /** ludy_finance.stock_period */
 export interface FinanceStockPeriodTable {
   org_id: ColumnType<string, string, NotGranted>;
@@ -2558,6 +2587,7 @@ export interface FinanceStockPeriodTable {
   total_cost: ColumnType<string, string | undefined, NotGranted>;
   closed_by: ColumnType<string | null, string | null, NotGranted>;
   closed_at: ColumnType<Date, Date | string | undefined, NotGranted>;
+  costing_method: ColumnType<string, string | undefined, NotGranted>;
 }
 
 /** ludy_finance.supplier_bank_account_change */

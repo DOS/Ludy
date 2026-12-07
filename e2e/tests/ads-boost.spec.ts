@@ -7,6 +7,7 @@ import AxeBuilder from '@axe-core/playwright';
 import { expect, test } from '@playwright/test';
 import { exec, sql } from '../lib/db.ts';
 import { createOrg, newEmail, signInNewUser } from '../lib/session.ts';
+import { connectSandboxAdAccount } from '../lib/ads-accounts.ts';
 import { connectSandboxChannel } from '../lib/social-channels.ts';
 
 const WCAG_TAGS = ['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa', 'wcag22aa'];
@@ -64,10 +65,7 @@ test('an owner boosts a published post: no action while running ads is off, then
 
   await test.step('a test ad account in dong, read once (the plan needs its currency)', async () => {
     await page.goto(`/o/${slug}/ads`);
-    const form = page.getByRole('form', { name: 'Kết nối tài khoản quảng cáo thử' });
-    await form.getByLabel('Tên tài khoản quảng cáo').fill('Quảng cáo đẩy bài E2E');
-    await form.getByLabel('Đơn vị tiền').selectOption('VND');
-    await form.getByRole('button', { name: 'Kết nối tài khoản thử' }).click();
+    await connectSandboxAdAccount(page, 'Quảng cáo đẩy bài E2E', 'VND');
     await expect(page.getByText('Tiền tệ VND, giờ Việt Nam (UTC+7)')).toBeVisible({ timeout: 90_000 });
   });
 

@@ -92,6 +92,8 @@ export const AI_FEATURES = {
   // The accounting coworker's plain-Vietnamese explanation of the surplus of a count of stock (#3712 slice 2b): code reads the items, the amount and the supplier the goods were last received
   // from, and its text is refused when it states a figure the facts do not hold, advises an account or claims a step was done.
   'finance.stock_surplus_explain': 'finance',
+  // The accounting coworker's plain-language explanation of per-entity stock costing methods (#7039, Refs #2525, Build 14a): told only fiscal year, method enum, lock state, and household flag (zero PII or figures); deterministic fallback when AI is off.
+  'finance.stock_costing_explain': 'finance',
   // The accounting coworker's proposal of the reason code of an adjusting or replacing e-invoice (#3690): the model answers a number into the list of Appendix XVII codes it is shown, so a code outside
   // the list cannot come out; its one-line why is refused when it states a figure the note, the lines or the labels do not hold. A person confirms by starting the correction.
   'finance.einvoice_reason_suggest': 'finance',
