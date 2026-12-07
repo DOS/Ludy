@@ -27,13 +27,15 @@ import { Button } from '@ludy/ui/components/button';
 import { Card } from '@ludy/ui/components/card';
 import { Input } from '@ludy/ui/components/input';
 import { NativeSelect, NativeSelectOption } from '@ludy/ui/components/native-select';
+import { Sheet, SheetBody, SheetContent, SheetFooter, SheetHeader, SheetTitle } from '@ludy/ui/components/sheet';
+import { TableCell, TableRow } from '@ludy/ui/components/table';
 import { Textarea } from '@ludy/ui/components/textarea';
 import { ConfirmDialog } from '../components/confirm-dialog.tsx';
 import { EmailAudiencesPanel } from '../components/email-audiences-panel.tsx';
 import { EmailCampaignsPanel } from '../components/email-campaigns-panel.tsx';
 import { EmailMessagesPanel } from '../components/email-messages-panel.tsx';
 import { EmailTemplatesPanel } from '../components/email-templates-panel.tsx';
-import { CardSkeleton, Empty, ErrorText, Field, PageHeader, focusFirstInvalid, useFieldErrors } from '../components/ui.tsx';
+import { CardSkeleton, DataTable, Empty, ErrorText, Field, PageHeader, focusFirstInvalid, useFieldErrors } from '../components/ui.tsx';
 import { useFormat } from '../i18n/provider.tsx';
 import { serverOrigin } from '../lib/api-base.ts';
 import { errorMessage, orpc, queryClient } from '../lib/api.ts';
@@ -374,47 +376,66 @@ function AddDomain() {
   );
 }
 
-function ConsentHistoryPanel({ contact, onClose }: { contact: EmailContact; onClose: () => void }) {
+function ConsentHistoryContent({ contact }: { contact: EmailContact }) {
   const t = useTranslations('email.contacts');
   const { dateTime } = useFormat();
   const history = useQuery(orpc.email.consentHistory.queryOptions({ input: { contactPointId: contact.id, limit: 100 } }));
+
+  if (history.isError) return <ErrorText>{errorMessage(history.error)}</ErrorText>;
+  if (!history.data) return <CardSkeleton />;
+  if (history.data.events.length === 0) {
+    return <p className="text-sm text-muted-foreground">{t('historyEmpty')}</p>;
+  }
+
   return (
-    <Card className="space-y-3 p-4" data-testid="email-consent-history">
-      <div className="flex flex-wrap items-center justify-between gap-2">
-        <h2 className="text-sm font-medium text-foreground">{t('historyTitle', { email: contact.valueNorm ?? contact.partyName })}</h2>
-        <Button type="button" variant="outline" className={TOUCH_BUTTON} onClick={onClose}>
-          {t('historyClose')}
-        </Button>
-      </div>
-      {history.isError ? (
-        <ErrorText>{errorMessage(history.error)}</ErrorText>
-      ) : !history.data ? (
-        <CardSkeleton />
-      ) : history.data.events.length === 0 ? (
-        <p className="text-sm text-muted-foreground">{t('historyEmpty')}</p>
-      ) : (
-        <ul className="divide-y divide-border text-sm">
-          {history.data.events.map((ev) => (
-            <li key={ev.id} className="flex flex-wrap items-center justify-between gap-2 py-2">
-              <div className="space-y-0.5">
-                <div className="flex flex-wrap items-center gap-2">
-                  <Badge variant={ev.action === 'opt_out' ? 'destructive' : ev.action === 'confirm' ? 'secondary' : 'outline'}>{t(`action.${ev.action}`)}</Badge>
-                  <span className="font-medium text-foreground">{ev.topicName}</span>
-                  <span className="text-xs text-muted-foreground">{t(`basis.${ev.basis}`)}</span>
-                </div>
-                <p className="text-xs text-muted-foreground font-mono">{ev.source}</p>
-              </div>
-              <span className="text-xs text-subtle-foreground">{dateTime(ev.occurredAt)}</span>
-            </li>
-          ))}
-        </ul>
-      )}
-    </Card>
+    <ul className="divide-y divide-border text-sm">
+      {history.data.events.map((ev) => (
+        <li key={ev.id} className="flex flex-wrap items-center justify-between gap-2 py-2.5">
+          <div className="space-y-0.5">
+            <div className="flex flex-wrap items-center gap-2">
+              <Badge variant={ev.action === 'opt_out' ? 'destructive' : ev.action === 'confirm' ? 'secondary' : 'outline'}>{t(`action.${ev.action}`)}</Badge>
+              <span className="font-medium text-foreground">{ev.topicName}</span>
+              <span className="text-xs text-muted-foreground">{t(`basis.${ev.basis}`)}</span>
+            </div>
+            <p className="text-xs text-muted-foreground font-mono">{ev.source}</p>
+          </div>
+          <span className="text-xs text-subtle-foreground">{dateTime(ev.occurredAt)}</span>
+        </li>
+      ))}
+    </ul>
+  );
+}
+
+function ConsentHistoryPanel({ contact, onClose }: { contact: EmailContact | null; onClose: () => void }) {
+  const t = useTranslations('email.contacts');
+  const tCommon = useTranslations('common');
+  return (
+    <Sheet open={contact !== null} onOpenChange={(nextOpen) => { if (!nextOpen) onClose(); }}>
+      <SheetContent closeLabel={tCommon('close')} className="sm:max-w-lg" data-testid="email-consent-history">
+        {contact && (
+          <>
+            <SheetHeader>
+              <SheetTitle>{t('historyTitle', { email: contact.valueNorm ?? contact.partyName })}</SheetTitle>
+            </SheetHeader>
+            <SheetBody>
+              <ConsentHistoryContent contact={contact} />
+            </SheetBody>
+            <SheetFooter>
+              <Button type="button" variant="outline" className={TOUCH_BUTTON} onClick={onClose}>
+                {t('historyClose')}
+              </Button>
+            </SheetFooter>
+          </>
+        )}
+      </SheetContent>
+    </Sheet>
   );
 }
 
 function ContactsTab({ topics }: { topics: EmailTopic[] }) {
   const t = useTranslations('email.contacts');
+  const tCommon = useTranslations('common');
+  const [addOpen, setAddOpen] = useState(false);
   const [search, setSearch] = useState('');
   const [topicFilter, setTopicFilter] = useState('');
   const [statusFilter, setStatusFilter] = useState<'' | EmailSubscriptionStatus>('');
@@ -448,6 +469,7 @@ function ContactsTab({ topics }: { topics: EmailTopic[] }) {
         setEmail('');
         setSource('');
         setSelectedTopics([]);
+        setAddOpen(false);
         toast(t('addedToast'));
         await refreshContacts();
         await refreshTopics();
@@ -482,72 +504,12 @@ function ContactsTab({ topics }: { topics: EmailTopic[] }) {
 
   return (
     <div className="space-y-4">
-      <Card className="p-4">
-        <form className="space-y-3" onSubmit={submitAdd}>
-          <h2 className="text-sm font-medium text-muted-foreground">{t('addTitle')}</h2>
-          <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
-            <Field label={t('emailLabel')}>
-              {(control) => (
-                <Input {...control} type="email" required maxLength={254} placeholder="lan@example.com" value={email} onChange={(e) => setEmail(e.target.value)} />
-              )}
-            </Field>
-            <Field label={t('nameLabel')}>
-              {(control) => <Input {...control} maxLength={200} value={name} onChange={(e) => setName(e.target.value)} />}
-            </Field>
-            <div className="space-y-1.5">
-              <label htmlFor={basisId} className="block text-sm font-medium text-foreground">
-                {t('basisLabel')}
-              </label>
-              <NativeSelect id={basisId} className="w-full" value={basis} onChange={(e) => setBasis(e.target.value as 'in_person' | 'form' | 'api')}>
-                <NativeSelectOption value="in_person">{t('basis.in_person')}</NativeSelectOption>
-                <NativeSelectOption value="form">{t('basis.form')}</NativeSelectOption>
-                <NativeSelectOption value="api">{t('basis.api')}</NativeSelectOption>
-              </NativeSelect>
-            </div>
-            <div className="space-y-1.5">
-              <label htmlFor={sourceSelectId} className="block text-sm font-medium text-foreground">
-                {t('sourceLabel')}
-              </label>
-              <NativeSelect id={sourceSelectId} className="w-full" value={source} onChange={(e) => setSource(e.target.value as '' | EmailConsentOrigin)}>
-                <NativeSelectOption value="">{t('originDefault')}</NativeSelectOption>
-                {EMAIL_CONSENT_ORIGINS.map((origin) => (
-                  <NativeSelectOption key={origin} value={origin}>
-                    {t(`origins.${origin}`)}
-                  </NativeSelectOption>
-                ))}
-              </NativeSelect>
-            </div>
-          </div>
-          {activeTopics.length > 0 && (
-            <fieldset className="space-y-1.5">
-              <legend className="text-sm font-medium text-foreground">{t('topicsSelectLabel')}</legend>
-              <div className="flex flex-wrap gap-3">
-                {activeTopics.map((tp) => {
-                  const checked = selectedTopics.includes(tp.id);
-                  return (
-                    <label key={tp.id} className="inline-flex min-h-[44px] items-center gap-2 text-sm text-foreground cursor-pointer">
-                      <input
-                        type="checkbox"
-                        checked={checked}
-                        onChange={(e) =>
-                          setSelectedTopics((prev) => (e.target.checked ? [...prev, tp.id] : prev.filter((id) => id !== tp.id)))
-                        }
-                      />
-                      <span>{tp.name}</span>
-                    </label>
-                  );
-                })}
-              </div>
-            </fieldset>
-          )}
-          <div className="flex flex-wrap items-center gap-3">
-            <Button type="submit" className={TOUCH_BUTTON} disabled={createContact.isPending || !email.trim()}>
-              {t('addButton')}
-            </Button>
-            {createContact.error && <ErrorText>{errorMessage(createContact.error)}</ErrorText>}
-          </div>
-        </form>
-      </Card>
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <h2 className="text-base font-medium text-foreground">{t('listTitle')}</h2>
+        <Button type="button" className={TOUCH_BUTTON} onClick={() => setAddOpen(true)}>
+          {t('newButton')}
+        </Button>
+      </div>
 
       <div className="flex flex-wrap items-end gap-3">
         <div className="min-w-48 flex-1 space-y-1.5">
@@ -582,8 +544,6 @@ function ContactsTab({ topics }: { topics: EmailTopic[] }) {
         </div>
       </div>
 
-      {historyContact && <ConsentHistoryPanel contact={historyContact} onClose={() => setHistoryContact(null)} />}
-
       {contactsQuery.isError ? (
         <ErrorText>{t('loadError')}</ErrorText>
       ) : !contactsQuery.data ? (
@@ -591,54 +551,143 @@ function ContactsTab({ topics }: { topics: EmailTopic[] }) {
       ) : contactsQuery.data.contacts.length === 0 ? (
         <Empty title={t('emptyTitle')} hint={t('emptyHint')} />
       ) : (
-        <div className="space-y-3">
+        <DataTable
+          head={[t('colContact'), t('colEmail'), t('colSubscriptions'), t('colActions')]}
+          stacked
+          fit
+        >
           {contactsQuery.data.contacts.map((contact) => (
-            <Card key={contact.id} className="space-y-2 p-4" data-testid="email-contact-row">
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <div className="flex flex-wrap items-center gap-2">
+            <TableRow key={contact.id} data-testid="email-contact-row">
+              <TableCell data-label={t('colContact')}>
+                <div className="flex flex-wrap items-center gap-1.5">
                   <span className="font-medium text-foreground">{contact.partyName}</span>
-                  <span className="text-sm text-muted-foreground font-mono">{contact.valueNorm ?? '-'}</span>
                   {contact.suppressed && <Badge variant="destructive">{t('suppressedBadge', { reason: contact.suppressionReason ?? '' })}</Badge>}
                   {contact.erasedAt && <Badge variant="outline">{t('erasedBadge')}</Badge>}
                 </div>
-                <Button type="button" variant="outline" className={TOUCH_BUTTON} onClick={() => setHistoryContact(contact)}>
+              </TableCell>
+              <TableCell data-label={t('colEmail')} className="font-mono text-xs text-muted-foreground">
+                {contact.valueNorm ?? '-'}
+              </TableCell>
+              <TableCell data-label={t('colSubscriptions')}>
+                {contact.subscriptions.length === 0 ? (
+                  <span className="text-xs text-muted-foreground">{t('noSubscriptions')}</span>
+                ) : (
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    {contact.subscriptions.map((sub) => (
+                      <div key={sub.id} className="inline-flex items-center gap-1.5 rounded-md border border-border px-2 py-0.5 text-xs">
+                        <span className="font-medium text-foreground">{sub.topicName}</span>
+                        <Badge variant={SUB_VARIANT[sub.status]}>{t(`subStatus.${sub.status}`)}</Badge>
+                        {!contact.erasedAt && (
+                          <Button
+                            type="button"
+                            variant="ghost"
+                            size="sm"
+                            className={`${TOUCH_BUTTON} px-2 text-xs`}
+                            disabled={changeSub.isPending}
+                            onClick={() =>
+                              changeSub.mutate({
+                                contactPointId: contact.id,
+                                topicId: sub.topicId,
+                                action: sub.status === 'subscribed' ? 'opt_out' : 'opt_in',
+                                basis: 'in_person',
+                                idempotencyKey: crypto.randomUUID(),
+                              })
+                            }
+                          >
+                            {sub.status === 'subscribed' ? t('optOutAction') : t('optInAction')}
+                          </Button>
+                        )}
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </TableCell>
+              <TableCell data-label={t('colActions')}>
+                <Button type="button" variant="outline" size="sm" className={TOUCH_BUTTON} onClick={() => setHistoryContact(contact)}>
                   {t('historyButton')}
                 </Button>
-              </div>
-              {contact.subscriptions.length > 0 && (
-                <div className="flex flex-wrap items-center gap-2 pt-1">
-                  {contact.subscriptions.map((sub) => (
-                    <div key={sub.id} className="inline-flex items-center gap-2 rounded-md border border-border px-2.5 py-1 text-xs">
-                      <span className="font-medium text-foreground">{sub.topicName}</span>
-                      <Badge variant={SUB_VARIANT[sub.status]}>{t(`subStatus.${sub.status}`)}</Badge>
-                      {!contact.erasedAt && (
-                        <Button
-                          type="button"
-                          variant="ghost"
-                          className={`${TOUCH_BUTTON} px-2 text-xs`}
-                          disabled={changeSub.isPending}
-                          onClick={() =>
-                            changeSub.mutate({
-                              contactPointId: contact.id,
-                              topicId: sub.topicId,
-                              action: sub.status === 'subscribed' ? 'opt_out' : 'opt_in',
-                              basis: 'in_person',
-                              idempotencyKey: crypto.randomUUID(),
-                            })
-                          }
-                        >
-                          {sub.status === 'subscribed' ? t('optOutAction') : t('optInAction')}
-                        </Button>
-                      )}
-                    </div>
-                  ))}
-                </div>
-              )}
-            </Card>
+              </TableCell>
+            </TableRow>
           ))}
-        </div>
+        </DataTable>
       )}
       {changeSub.error && <ErrorText>{errorMessage(changeSub.error)}</ErrorText>}
+
+      <Sheet open={addOpen} onOpenChange={setAddOpen}>
+        <SheetContent closeLabel={tCommon('close')} className="sm:max-w-lg" data-testid="email-contact-add-sheet">
+          <SheetHeader>
+            <SheetTitle>{t('addTitle')}</SheetTitle>
+          </SheetHeader>
+          <form className="flex min-h-0 flex-1 flex-col" onSubmit={submitAdd}>
+            <SheetBody className="space-y-4">
+              <Field label={t('emailLabel')}>
+                {(control) => (
+                  <Input {...control} type="email" required maxLength={254} placeholder="lan@example.com" value={email} onChange={(e) => setEmail(e.target.value)} />
+                )}
+              </Field>
+              <Field label={t('nameLabel')}>
+                {(control) => <Input {...control} maxLength={200} value={name} onChange={(e) => setName(e.target.value)} />}
+              </Field>
+              <div className="space-y-1.5">
+                <label htmlFor={basisId} className="block text-sm font-medium text-foreground">
+                  {t('basisLabel')}
+                </label>
+                <NativeSelect id={basisId} className="min-h-11 w-full" value={basis} onChange={(e) => setBasis(e.target.value as 'in_person' | 'form' | 'api')}>
+                  <NativeSelectOption value="in_person">{t('basis.in_person')}</NativeSelectOption>
+                  <NativeSelectOption value="form">{t('basis.form')}</NativeSelectOption>
+                  <NativeSelectOption value="api">{t('basis.api')}</NativeSelectOption>
+                </NativeSelect>
+              </div>
+              <div className="space-y-1.5">
+                <label htmlFor={sourceSelectId} className="block text-sm font-medium text-foreground">
+                  {t('sourceLabel')}
+                </label>
+                <NativeSelect id={sourceSelectId} className="min-h-11 w-full" value={source} onChange={(e) => setSource(e.target.value as '' | EmailConsentOrigin)}>
+                  <NativeSelectOption value="">{t('originDefault')}</NativeSelectOption>
+                  {EMAIL_CONSENT_ORIGINS.map((origin) => (
+                    <NativeSelectOption key={origin} value={origin}>
+                      {t(`origins.${origin}`)}
+                    </NativeSelectOption>
+                  ))}
+                </NativeSelect>
+              </div>
+              {activeTopics.length > 0 && (
+                <fieldset className="space-y-1.5">
+                  <legend className="text-sm font-medium text-foreground">{t('topicsSelectLabel')}</legend>
+                  <div className="flex flex-wrap gap-3">
+                    {activeTopics.map((tp) => {
+                      const checked = selectedTopics.includes(tp.id);
+                      return (
+                        <label key={tp.id} className="inline-flex min-h-[44px] items-center gap-2 text-sm text-foreground cursor-pointer">
+                          <input
+                            type="checkbox"
+                            checked={checked}
+                            onChange={(e) =>
+                              setSelectedTopics((prev) => (e.target.checked ? [...prev, tp.id] : prev.filter((id) => id !== tp.id)))
+                            }
+                          />
+                          <span>{tp.name}</span>
+                        </label>
+                      );
+                    })}
+                  </div>
+                </fieldset>
+              )}
+              {createContact.error && <ErrorText>{errorMessage(createContact.error)}</ErrorText>}
+            </SheetBody>
+            <SheetFooter>
+              <Button type="button" variant="outline" className={TOUCH_BUTTON} onClick={() => setAddOpen(false)}>
+                {tCommon('cancel')}
+              </Button>
+              <Button type="submit" className={TOUCH_BUTTON} disabled={createContact.isPending || !email.trim()}>
+                {t('addButton')}
+              </Button>
+            </SheetFooter>
+          </form>
+        </SheetContent>
+      </Sheet>
+
+      <ConsentHistoryPanel contact={historyContact} onClose={() => setHistoryContact(null)} />
     </div>
   );
 }
@@ -1203,7 +1252,7 @@ export function EmailPage() {
   return (
     <div className="mx-auto max-w-4xl space-y-6">
       <PageHeader title={t('title')} subtitle={t('subtitle')} />
-      <div role="tablist" aria-label={t('title')} className="flex flex-wrap gap-2 border-b border-border pb-2">
+      <div role="tablist" aria-label={t('title')} className="flex items-center gap-1.5 overflow-x-auto border-b border-border pb-2 sm:flex-wrap">
         {EMAIL_TAB_KEYS.map((key, index) => (
           <Button
             key={key}
@@ -1213,11 +1262,12 @@ export function EmailPage() {
             id={`email-tab-${key}`}
             type="button"
             role="tab"
+            size="sm"
             aria-selected={tab === key}
             aria-controls={`email-panel-${key}`}
             tabIndex={tab === key ? 0 : -1}
-            variant={tab === key ? 'default' : 'outline'}
-            className={TOUCH_BUTTON}
+            variant={tab === key ? 'default' : 'ghost'}
+            className={`${TOUCH_BUTTON} shrink-0`}
             onClick={() => setTab(key)}
             onKeyDown={(e) => onTabKeyDown(e, index)}
           >
