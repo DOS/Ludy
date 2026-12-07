@@ -11419,7 +11419,7 @@ export const vi = {
         stepUp: 'đổi địa chỉ email của Hộp thư',
       },
       pageTitle: 'Hộp thư',
-      pageSubtitle: 'Bình luận trên bài đăng và tin nhắn riêng của khách, ở mọi kênh, trong một nơi. Tin nhắn riêng chỉ người được phép đọc mới thấy.',
+      pageSubtitle: 'Bình luận và tin nhắn khách hàng từ mọi kênh trong một nơi.',
       settingsTrigger: 'Cài đặt Hộp thư',
       settingsDrawer: {
         title: 'Cài đặt Hộp thư',
@@ -11444,6 +11444,9 @@ export const vi = {
         intent: 'Ý định',
         intentAll: 'Mọi ý định',
         intentNone: 'Chưa gán ý định',
+        more: 'Lọc thêm',
+        moreCount: 'Lọc thêm ({count} đang bật)',
+        clearSecondary: 'Xóa lọc thêm',
       },
       // The member's own status (#3582): a switch, the state it is in, and one line saying what changes.
       availability: {
@@ -11456,7 +11459,7 @@ export const vi = {
       back: 'Về danh sách hội thoại',
       emptyNewHint: 'Bình luận và tin nhắn mới của khách ở các kênh đã kết nối sẽ hiện ở đây.',
       noChannels: 'Chưa kết nối kênh nào',
-      noChannelsHint: 'Kết nối Facebook, Zalo, WhatsApp hoặc kênh khác để nhận tin nhắn và bình luận của khách tại đây.',
+      noChannelsHint: 'Kết nối kênh mạng xã hội hoặc chuyển tiếp email về địa chỉ Hộp thư.',
       connectChannel: 'Kết nối kênh',
       orForward: 'hoặc chuyển tiếp email tới địa chỉ này:',
       retry: 'Thử lại',
@@ -11476,6 +11479,13 @@ export const vi = {
     },
     contact: {
       title: 'Khách hàng',
+      tabs: {
+        label: 'Chi tiết khách hàng',
+        info: 'Thông tin',
+        work: 'Ghi chú & Việc',
+        dealsCount: '{count} cơ hội',
+        tasksCount: '{count} việc',
+      },
       party: 'Liên hệ',
       noParty: 'Chưa gắn với liên hệ nào. Một bình luận hay tin nhắn không phải là sự đồng ý để đưa người đó vào danh bạ, nên chỉ người dùng mới gắn được.',
       identity: 'Tên trên nền tảng',

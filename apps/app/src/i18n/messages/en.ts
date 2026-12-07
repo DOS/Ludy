@@ -11418,7 +11418,7 @@ export const en = {
         stepUp: 'change the Inbox email address',
       },
       pageTitle: 'Inbox',
-      pageSubtitle: 'Comments on your posts and customers’ private messages, from every channel, in one place. A private message is seen only by those allowed to read it.',
+      pageSubtitle: 'Customer comments and messages from every channel in one place.',
       settingsTrigger: 'Inbox settings',
       settingsDrawer: {
         title: 'Inbox settings',
@@ -11443,6 +11443,9 @@ export const en = {
         intent: 'Intent',
         intentAll: 'Any intent',
         intentNone: 'No intent',
+        more: 'More filters',
+        moreCount: 'More filters ({count} active)',
+        clearSecondary: 'Clear filters',
       },
       // The member's own status (#3582): a switch, the state it is in, and one line saying what changes.
       availability: {
@@ -11455,7 +11458,7 @@ export const en = {
       back: 'Back to the list',
       emptyNewHint: 'New comments and messages from customers on your connected channels will show up here.',
       noChannels: 'No channel connected yet',
-      noChannelsHint: 'Connect Facebook, Zalo, WhatsApp or another channel to receive your customers’ messages and comments here.',
+      noChannelsHint: 'Connect a social channel or forward email to your Inbox address.',
       connectChannel: 'Connect a channel',
       orForward: 'or forward an email to this address:',
       retry: 'Try again',
@@ -11475,6 +11478,13 @@ export const en = {
     },
     contact: {
       title: 'Customer',
+      tabs: {
+        label: 'Customer details',
+        info: 'Info',
+        work: 'Notes & Tasks',
+        dealsCount: '{count} deals',
+        tasksCount: '{count} tasks',
+      },
       party: 'Contact',
       noParty: 'Not linked to a contact. A comment or a message is not consent to be in the address book, so only a person links it.',
       identity: 'Name on the platform',
