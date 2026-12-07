@@ -52,10 +52,21 @@ export interface BotBilling {
 // The grant is for an org whose billing no longer has the meetings entitlement: thrown inside the exchange's transaction so that the transaction rolls back (the grant stays unspent), and caught outside it as the one refusal.
 class BotNotEntitled extends Error {}
 
+// The billing read inside the exchange's transaction is bounded: the grant's row stays locked and a connection stays held until it answers, so a billing service that hangs must not hold them (#7094): after this long the read is
+// an error, the transaction rolls back and the grant is unspent. An entitlement read is a small lookup that answers in milliseconds.
+export const BOT_BILLING_TIMEOUT_MS = 3_000;
+function withTimeout<T>(work: Promise<T>, ms: number): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const limit = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => reject(new Error('the billing read timed out')), ms);
+  });
+  return Promise.race([work, limit]).finally(() => clearTimeout(timer));
+}
+
 // Trades a grant and the meeting it was issued for into a session token, once. null for every refusal alike. The grant and the token reach SQL only as SHA-256 hashes.
 // The exchange and the entitlement check are one transaction (#7092): the org of a grant is known only once the grant is found, and finding it spends it, so an org that is not entitled rolls the spend back and the grant
 // (and its waiting session) stay exactly as they were, to be exchanged once the entitlement returns. The statement that spends the grant is still one UPDATE under a row lock, so concurrent exchanges keep one winner.
-export async function exchangeBotGrant(db: Db, grant: unknown, meetingId: unknown, billing: BotBilling): Promise<BotExchanged | null> {
+export async function exchangeBotGrant(db: Db, grant: unknown, meetingId: unknown, billing: BotBilling, billingTimeoutMs: number = BOT_BILLING_TIMEOUT_MS): Promise<BotExchanged | null> {
   if (typeof grant !== 'string' || !BOT_SECRET_FORMAT.test(grant) || typeof meetingId !== 'string' || !UUID_FORMAT.test(meetingId)) return null;
   const token = newBotToken();
   try {
@@ -65,7 +76,7 @@ export async function exchangeBotGrant(db: Db, grant: unknown, meetingId: unknow
           FROM ludy_meetings.bot_grant_exchange(${hashBotSecret(grant)}::text, ${meetingId}::uuid, ${token.hash}::text)`.execute(trx);
       const row = rows[0];
       if (!row) return null;
-      const entitlements = await billing.entitlements(row.org_id);
+      const entitlements = await withTimeout(billing.entitlements(row.org_id), billingTimeoutMs);
       if (!entitledTo(entitlements, 'meetings')) throw new BotNotEntitled();
       return {
         token: token.value,

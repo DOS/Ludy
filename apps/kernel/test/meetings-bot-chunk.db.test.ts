@@ -347,6 +347,9 @@ suite('the meeting bot sends audio pieces (L4b-3, #6081)', () => {
       }),
     ).rejects.toBeTruthy();
     expect(await session()).toEqual({ status: 'waiting', token_hash: null, claimed_at: null });
+    // A billing service that never answers is bounded too: after the limit the exchange fails and rolls back, so the row lock and the connection are not held (#7094).
+    await expect(exchangeBotGrant(appDb, started.grant, meetingId, { entitlements: () => new Promise<never>(() => {}) }, 50)).rejects.toBeTruthy();
+    expect(await session()).toEqual({ status: 'waiting', token_hash: null, claimed_at: null });
     // The entitlement returns: the same grant exchanges once, and only once.
     const done = await exchangeBotGrant(appDb, started.grant, meetingId, FULL_BILLING);
     expect(done).not.toBeNull();
