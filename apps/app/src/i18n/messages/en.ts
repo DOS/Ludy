@@ -25992,6 +25992,7 @@ export const en = {
       PORTAL_FEEDBACK_LIMIT: 'This client portal link has reached the maximum number of client feedback items.',
       PORTAL_FEEDBACK_NOT_FOUND: 'This client feedback item was not found.',
       PORTAL_UPDATE_ALREADY_PUBLISHED: 'This status update has already been published.',
+      PORTAL_UPDATE_SOURCE_GONE: 'The meeting this draft was made from was deleted or edited, so its text was removed. Write the text again before publishing.',
       PORTAL_UPDATE_LIMIT_REACHED: 'This client portal link has reached the maximum number of status updates.',
       PORTAL_UPDATE_NOT_FOUND: 'This client portal status update was not found.',
       BOOKING_LINK_NOT_FOUND: 'This link no longer works.',

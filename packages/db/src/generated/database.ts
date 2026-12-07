@@ -6083,6 +6083,7 @@ export interface ProjectsPortalUpdateTable {
   created_by: string;
   created_at: ColumnType<Date, Date | string | undefined, Date | string>;
   updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
+  source_meeting_id: string | null;
 }
 
 /** ludy_projects.project_automation_proposal */

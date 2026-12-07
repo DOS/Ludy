@@ -164,6 +164,7 @@ function PortalUpdateCard({
         title: title.trim(),
         bodyMd: bodyMd.trim(),
         aiAssisted,
+        sourceMeetingId: meetingId,
         idempotencyKey: idempotencyKeyRef.current,
       }),
     onSuccess: (res) => {

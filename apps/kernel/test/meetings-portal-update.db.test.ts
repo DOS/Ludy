@@ -5,6 +5,7 @@
 //   - Private project RLS isolation, projects module off, revoked/expired link exclusion, viewer refusal, text_retention_date expiry
 //   - Optional Vy rewrite with DraftBudget ticket.refund() on model throw, abort, refusal, empty output, or meter exhaustion
 //   - Saving via projects.portal.update.save_draft creates status = 'draft' only and never auto-publishes
+//   - A draft made from a meeting (sourceMeetingId) loses its text when that meeting is deleted, a hand-made draft and a published update stay, and a cleared draft is not published until rewritten (#7196)
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import pg from 'pg';
@@ -419,5 +420,64 @@ suite('Client Portal status update draft from linked published meetings (#6674)'
         { portalLinkId: link.link.id },
       ),
     ).toEqual({ ai: 'busy', title: null, bodyMd: null, tainted: true });
+  });
+  it('a draft made from a meeting goes with the meeting: its text is replaced, a hand-made draft and a published update stay, and a cleared draft is refused until a person rewrites it (#7196)', async () => {
+    const MARK = '[đã xóa]';
+    const proj = await exec<{ projectId: string }>('member', 'projects.project.create', { name: 'Dự án Xóa Họp', visibility: 'org' });
+    const link = await createPortalLink('member', proj.projectId, 'Cổng xóa họp');
+    const meetingId = await seedMeeting({ title: 'Họp sẽ bị xóa' });
+    const otherMeetingId = await seedMeeting({ title: 'Họp giữ lại' });
+    const save = (extra: Record<string, unknown>) =>
+      exec<ProjectPortalUpdateMutateResult>('member', 'projects.portal.update.save_draft', {
+        portalLinkId: link.link.id,
+        title: 'Cập nhật CANARY-HOP-XOA',
+        bodyMd: 'Nội dung CANARY-HOP-XOA lấy từ cuộc họp.',
+        aiAssisted: true,
+        ...extra,
+      });
+
+    const fromMeeting = await save({ sourceMeetingId: meetingId });
+    const byHand = await save({ title: 'Bản nháp tự soạn', bodyMd: 'Tự soạn, không từ cuộc họp.', aiAssisted: false });
+    const fromOther = await save({ sourceMeetingId: otherMeetingId });
+    const published = await save({ sourceMeetingId: meetingId });
+    await exec('member', 'projects.portal.update.publish', { updateId: published.update.id });
+
+    const rows = async () =>
+      (
+        await sqlAdmin<{ id: string; title: string; body_md: string; status: string; source_meeting_id: string | null }>(
+          `SELECT id, title, body_md, status, source_meeting_id FROM ludy_projects.portal_update WHERE org_id = $1 ORDER BY created_at, id`,
+          [orgId],
+        )
+      ).rows.filter((r) => [fromMeeting, byHand, fromOther, published].some((u) => u.update.id === r.id));
+    const byId = (list: Awaited<ReturnType<typeof rows>>, id: string) => list.find((r) => r.id === id)!;
+
+    const before = await rows();
+    expect(byId(before, fromMeeting.update.id).source_meeting_id).toBe(meetingId);
+    expect(byId(before, byHand.update.id).source_meeting_id).toBeNull();
+
+    // The recorder deletes the meeting: only the draft made from it loses its text.
+    await exec('member', 'meetings.meeting.delete', { meetingId });
+    const after = await rows();
+    expect(byId(after, fromMeeting.update.id)).toMatchObject({ title: MARK, body_md: MARK, status: 'draft' });
+    expect(byId(after, byHand.update.id)).toMatchObject({ title: 'Bản nháp tự soạn', body_md: 'Tự soạn, không từ cuộc họp.', status: 'draft' });
+    expect(byId(after, fromOther.update.id).body_md).toContain('CANARY-HOP-XOA');
+    // A published update is the team's own statement to its customer: it stays as it was.
+    expect(byId(after, published.update.id)).toMatchObject({ status: 'published' });
+    expect(byId(after, published.update.id).body_md).toContain('CANARY-HOP-XOA');
+
+    // The cleared draft is not published; the others still can be.
+    expect(await refuses(exec('member', 'projects.portal.update.publish', { updateId: fromMeeting.update.id }))).toBe('PORTAL_UPDATE_SOURCE_GONE');
+    await exec('member', 'projects.portal.update.publish', { updateId: byHand.update.id });
+
+    // A person who writes the text again can publish it: the text is theirs.
+    await exec('member', 'projects.portal.update.save_draft', {
+      portalLinkId: link.link.id,
+      updateId: fromMeeting.update.id,
+      title: 'Cập nhật viết lại',
+      bodyMd: 'Nội dung viết lại bởi người dùng.',
+      aiAssisted: false,
+    });
+    const republished = await exec<ProjectPortalUpdateMutateResult>('member', 'projects.portal.update.publish', { updateId: fromMeeting.update.id });
+    expect(republished.update.status).toBe('published');
   });
 });
