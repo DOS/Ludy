@@ -11,6 +11,7 @@ import { Card } from '@ludy/ui/components/card';
 import { Checkbox } from '@ludy/ui/components/checkbox';
 import { Input } from '@ludy/ui/components/input';
 import { Label } from '@ludy/ui/components/label';
+import { Tabs, TabsContent, TabsList, TabsTrigger } from '@ludy/ui/components/tabs';
 import { Textarea } from '@ludy/ui/components/textarea';
 import { MediaField, Thumb, type MediaItem } from '../components/social-media.tsx';
 import { ErrorText, PageHeader, Spinner } from '../components/ui.tsx';
@@ -46,6 +47,32 @@ function Preview({ d }: { d: Draft }) {
   );
 }
 
+function Clicks({ page }: { page: Page }) {
+  const t = useTranslations('social.bio');
+  const f = useFormat();
+  const buttons = page.buttons.map((b, i) => ({ label: b.label, clicks: page.clicks[`button:${i}`] ?? 0 }));
+  const posts = Object.entries(page.clicks)
+    .filter(([k]) => k.startsWith('post:'))
+    .reduce((sum, [, n]) => sum + n, 0);
+  return (
+    <div className="space-y-2 border-t border-border pt-3" data-testid="bio-clicks">
+      <p className="text-sm font-medium text-foreground">{t('clicksTitle')}</p>
+      <ul className="space-y-1 text-sm">
+        {buttons.map((b, i) => (
+          <li key={i} className="flex justify-between gap-2">
+            <span className="truncate text-foreground">{b.label}</span>
+            <span className="text-subtle-foreground tabular-nums">{f.number(b.clicks)}</span>
+          </li>
+        ))}
+        <li className="flex justify-between gap-2">
+          <span className="text-foreground">{t('postClicks')}</span>
+          <span className="text-subtle-foreground tabular-nums">{f.number(posts)}</span>
+        </li>
+      </ul>
+    </div>
+  );
+}
+
 function Editor({ page, orgName, canManage }: { page: Page | null; orgName: string; canManage: boolean }) {
   const t = useTranslations('social.bio');
   const [d, setD] = useState<Draft>(() => draftOf(page, orgName));
@@ -67,97 +94,93 @@ function Editor({ page, orgName, canManage }: { page: Page | null; orgName: stri
   const off = !canManage || save.isPending;
   return (
     <div className="grid gap-4 lg:grid-cols-[1fr_20rem]">
-      <Card className="block space-y-3 p-4">
-        <div className="space-y-1.5">
-          <Label htmlFor="bio-slug">{t('slug')}</Label>
-          <div className="flex items-center gap-1 text-sm text-subtle-foreground">
-            <span className="shrink-0">{bioUrl('')}</span>
-            <Input id="bio-slug" value={d.slug} maxLength={40} disabled={off} onChange={(e) => setD({ ...d, slug: e.target.value.toLowerCase() })} />
-          </div>
-          <p className="text-xs text-subtle-foreground">{t('slugHint')}</p>
-        </div>
-        <div className="space-y-1.5">
-          <Label htmlFor="bio-title">{t('title')}</Label>
-          <Input id="bio-title" value={d.title} maxLength={100} disabled={off} placeholder={t('titlePlaceholder')} onChange={(e) => setD({ ...d, title: e.target.value })} />
-        </div>
-        <div className="space-y-1.5">
-          <Label htmlFor="bio-about">{t('about')}</Label>
-          <Textarea id="bio-about" value={d.about} maxLength={300} rows={2} disabled={off} onChange={(e) => setD({ ...d, about: e.target.value })} />
-        </div>
-        <div className="space-y-1.5">
-          <p className="text-sm font-medium text-foreground">{t('avatar')}</p>
-          <MediaField media={d.avatar} disabled={off} onChange={(media) => setD({ ...d, avatar: media.filter((m) => m.mime.startsWith('image/')).slice(-1) })} />
-        </div>
-        <div className="space-y-2">
-          <p className="text-sm font-medium text-foreground">{t('buttons')}</p>
-          {d.buttons.map((b, i) => (
-            <div key={i} className="flex flex-wrap gap-1.5">
-              <Input aria-label={t('buttonLabel', { n: String(i + 1) })} placeholder={t('buttonLabel', { n: String(i + 1) })} value={b.label} maxLength={60} disabled={off} className="w-40" onChange={(e) => setButton(i, { label: e.target.value })} />
-              <Input aria-label={t('buttonUrl', { n: String(i + 1) })} placeholder="https://" type="url" value={b.url} maxLength={2000} disabled={off} className="min-w-48 flex-1" onChange={(e) => setButton(i, { url: e.target.value })} />
-              <Button type="button" size="sm" variant="ghost" disabled={off} onClick={() => setD({ ...d, buttons: d.buttons.filter((_, j) => j !== i) })}>
-                {t('remove')}
-              </Button>
+      <Card className="block space-y-4 p-4">
+        <Tabs defaultValue="content" className="gap-4">
+          <TabsList variant="line" className="w-full justify-start border-b border-border">
+            <TabsTrigger value="content" className="flex-none px-3 max-md:min-h-11">
+              {t('tabContent')}
+            </TabsTrigger>
+            <TabsTrigger value="settings" className="flex-none px-3 max-md:min-h-11">
+              {t('tabSettings')}
+            </TabsTrigger>
+          </TabsList>
+
+          <TabsContent value="content" keepMounted className="space-y-3">
+            <div className="space-y-1.5">
+              <Label htmlFor="bio-title">{t('title')}</Label>
+              <Input id="bio-title" value={d.title} maxLength={100} disabled={off} placeholder={t('titlePlaceholder')} onChange={(e) => setD({ ...d, title: e.target.value })} />
             </div>
-          ))}
-          {d.buttons.length < 12 && (
-            <Button type="button" size="sm" variant="outline" disabled={off} onClick={() => setD({ ...d, buttons: [...d.buttons, { label: '', url: '' }] })}>
-              {t('addButton')}
+            <div className="space-y-1.5">
+              <Label htmlFor="bio-about">{t('about')}</Label>
+              <Textarea id="bio-about" value={d.about} maxLength={300} rows={2} disabled={off} onChange={(e) => setD({ ...d, about: e.target.value })} />
+            </div>
+            <div className="space-y-1.5">
+              <p className="text-sm font-medium text-foreground">{t('avatar')}</p>
+              <MediaField media={d.avatar} disabled={off} onChange={(media) => setD({ ...d, avatar: media.filter((m) => m.mime.startsWith('image/')).slice(-1) })} />
+            </div>
+            <div className="space-y-2">
+              <p className="text-sm font-medium text-foreground">{t('buttons')}</p>
+              {d.buttons.map((b, i) => (
+                <div key={i} className="flex flex-wrap gap-1.5">
+                  <Input aria-label={t('buttonLabel', { n: String(i + 1) })} placeholder={t('buttonLabel', { n: String(i + 1) })} value={b.label} maxLength={60} disabled={off} className="w-40" onChange={(e) => setButton(i, { label: e.target.value })} />
+                  <Input aria-label={t('buttonUrl', { n: String(i + 1) })} placeholder="https://" type="url" value={b.url} maxLength={2000} disabled={off} className="min-w-48 flex-1" onChange={(e) => setButton(i, { url: e.target.value })} />
+                  <Button type="button" size="sm" variant="ghost" className="max-md:min-h-11" disabled={off} onClick={() => setD({ ...d, buttons: d.buttons.filter((_, j) => j !== i) })}>
+                    {t('remove')}
+                  </Button>
+                </div>
+              ))}
+              {d.buttons.length < 12 && (
+                <Button type="button" size="sm" variant="outline" className="max-md:min-h-11" disabled={off} onClick={() => setD({ ...d, buttons: [...d.buttons, { label: '', url: '' }] })}>
+                  {t('addButton')}
+                </Button>
+              )}
+            </div>
+          </TabsContent>
+
+          <TabsContent value="settings" keepMounted className="space-y-3">
+            <div className="space-y-1.5">
+              <Label htmlFor="bio-slug">{t('slug')}</Label>
+              <div className="flex items-center gap-1 text-sm text-subtle-foreground">
+                <span className="shrink-0">{bioUrl('')}</span>
+                <Input id="bio-slug" value={d.slug} maxLength={40} disabled={off} onChange={(e) => setD({ ...d, slug: e.target.value.toLowerCase() })} />
+              </div>
+              <p className="text-xs text-subtle-foreground">{t('slugHint')}</p>
+            </div>
+            <label className="flex min-h-11 items-center gap-2 text-sm text-muted-foreground">
+              <Checkbox checked={d.showPosts} disabled={off} onCheckedChange={(checked) => setD({ ...d, showPosts: checked === true })} />
+              {t('showPosts')}
+            </label>
+            <div className="space-y-1">
+              <label className="flex min-h-11 items-center gap-2 text-sm text-muted-foreground">
+                <Checkbox checked={d.inquiryEnabled} disabled={off} onCheckedChange={(checked) => setD({ ...d, inquiryEnabled: checked === true })} />
+                {t('inquiryEnabled')}
+              </label>
+              <p className="text-xs text-subtle-foreground">{t('inquiryHint')}</p>
+            </div>
+            <label className="flex min-h-11 items-center gap-2 text-sm text-muted-foreground">
+              <Checkbox checked={d.published} disabled={off} onCheckedChange={(checked) => setD({ ...d, published: checked === true })} />
+              {t('published')}
+            </label>
+            {page && <Clicks page={page} />}
+          </TabsContent>
+        </Tabs>
+
+        <div className="space-y-2 border-t border-border pt-3">
+          {save.error && <ErrorText>{errorMessage(save.error)}</ErrorText>}
+          {canManage ? (
+            <Button className="max-md:min-h-11" disabled={off || !d.title.trim() || d.slug.length < 3} onClick={() => save.mutate()}>
+              {save.isPending ? <Spinner className="text-current" /> : null}
+              {t('save')}
             </Button>
+          ) : (
+            <p className="text-xs text-subtle-foreground">{t('adminsOnly')}</p>
           )}
         </div>
-        <label className="flex min-h-11 items-center gap-2 text-sm text-muted-foreground">
-          <Checkbox checked={d.showPosts} disabled={off} onCheckedChange={(checked) => setD({ ...d, showPosts: checked === true })} />
-          {t('showPosts')}
-        </label>
-        <div className="space-y-1">
-          <label className="flex min-h-11 items-center gap-2 text-sm text-muted-foreground">
-            <Checkbox checked={d.inquiryEnabled} disabled={off} onCheckedChange={(checked) => setD({ ...d, inquiryEnabled: checked === true })} />
-            {t('inquiryEnabled')}
-          </label>
-          <p className="text-xs text-subtle-foreground">{t('inquiryHint')}</p>
-        </div>
-        <label className="flex min-h-11 items-center gap-2 text-sm text-muted-foreground">
-          <Checkbox checked={d.published} disabled={off} onCheckedChange={(checked) => setD({ ...d, published: checked === true })} />
-          {t('published')}
-        </label>
-        {save.error && <ErrorText>{errorMessage(save.error)}</ErrorText>}
-        {canManage ? (
-          <Button disabled={off || !d.title.trim() || d.slug.length < 3} onClick={() => save.mutate()}>
-            {save.isPending ? <Spinner className="text-current" /> : null}
-            {t('save')}
-          </Button>
-        ) : (
-          <p className="text-xs text-subtle-foreground">{t('adminsOnly')}</p>
-        )}
       </Card>
-      <Preview d={d} />
+      <div className="lg:sticky lg:top-4 lg:self-start">
+        <Preview d={d} />
+      </div>
     </div>
-  );
-}
-
-function Clicks({ page }: { page: Page }) {
-  const t = useTranslations('social.bio');
-  const f = useFormat();
-  const buttons = page.buttons.map((b, i) => ({ label: b.label, clicks: page.clicks[`button:${i}`] ?? 0 }));
-  const posts = Object.entries(page.clicks)
-    .filter(([k]) => k.startsWith('post:'))
-    .reduce((sum, [, n]) => sum + n, 0);
-  return (
-    <Card className="block space-y-2 p-4">
-      <p className="text-sm font-medium text-foreground">{t('clicksTitle')}</p>
-      <ul className="space-y-1 text-sm">
-        {buttons.map((b, i) => (
-          <li key={i} className="flex justify-between gap-2">
-            <span className="truncate text-foreground">{b.label}</span>
-            <span className="text-subtle-foreground tabular-nums">{f.number(b.clicks)}</span>
-          </li>
-        ))}
-        <li className="flex justify-between gap-2">
-          <span className="text-foreground">{t('postClicks')}</span>
-          <span className="text-subtle-foreground tabular-nums">{f.number(posts)}</span>
-        </li>
-      </ul>
-    </Card>
   );
 }
 
@@ -196,7 +219,6 @@ export function SocialBioPage() {
             </div>
           )}
           <Editor key={`${slug}-${page.data?.updatedAt ?? 'new'}`} page={page.data ?? null} orgName={org?.name ?? ''} canManage={canManage} />
-          {page.data && <Clicks page={page.data} />}
         </>
       )}
     </div>
