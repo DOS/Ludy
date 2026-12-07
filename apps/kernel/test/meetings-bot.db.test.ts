@@ -206,11 +206,15 @@ suite('the meeting bot session and its capture grant (L4b-2, #6080)', () => {
     // Spent: no longer shown.
     expect((await exchange(hash, meetingId)).rows).toHaveLength(1);
     expect((await peek(hash, meetingId)).rows).toEqual([]);
+    // A recorder holds one call at a time: end this capture before the next start.
+    const endCapture = (id: string) => sqlAdmin("UPDATE ludy_meetings.capture_session SET ended_at = now(), ended_reason = 'stopped' WHERE meeting_id = $1", [id]);
+    await endCapture(meetingId);
     // Expired, a recorder who left, a capture that is over: nothing either.
     const old = await create('recorder');
     const expired = await start('recorder', old, zoom());
     await sqlAdmin("UPDATE ludy_meetings.bot_session SET created_at = now() - interval '20 minutes', expires_at = now() - interval '10 minutes' WHERE id = $1", [expired.sessionId]);
     expect((await peek(sha256(expired.grant), old)).rows).toEqual([]);
+    await endCapture(old);
     const left = await create('other');
     const gone = await start('other', left, zoom());
     await sqlAdmin("UPDATE ludy_kernel.tenant_member SET role = 'viewer' WHERE org_id = $1 AND user_id = $2", [orgId, users.other]);
