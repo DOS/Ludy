@@ -6,7 +6,7 @@ import { useMutation, useQuery } from '@tanstack/react-query';
 import { Link } from '@tanstack/react-router';
 import { useEffect, useId, useRef, useState, type ReactNode, type RefObject } from 'react';
 import { useTranslations } from 'use-intl';
-import { MEETING_SUMMARY_TEMPLATES, templateSections, textToSections, type ActionItemView, type AssigneeAnswer, type MeetingLanguage, type MeetingSummaryTemplate, type MeetingVisibility, type MinutesTemplateCopy, type TranscriptRedacted } from '@ludy/kernel-contract';
+import { MEETING_SUMMARY_TEMPLATES, templateSections, textToSections, type ActionItemView, type AssigneeAnswer, type MeetingLanguage, type MeetingSummaryTemplate, type MeetingVisibility, type MinutesTemplateCopy, type NotebookSummary, type TranscriptRedacted } from '@ludy/kernel-contract';
 import { Badge } from '@ludy/ui/components/badge';
 import { Button } from '@ludy/ui/components/button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@ludy/ui/components/card';
@@ -42,6 +42,7 @@ import { TalkTimeLine } from './meeting-talk-time.tsx';
 import { notesInstalled } from './notes-panel.tsx';
 import { browserTimeZone } from '../lib/my-work.ts';
 import { errorMessage, orpc, queryClient } from '../lib/api.ts';
+import { toast } from '../lib/toast.ts';
 
 // A member as people read them: the name, else the email, else a plain fallback; never an id.
 export function memberLabel(members: ReadonlyArray<{ userId: string; displayName: string | null; email: string }>, userId: string, fallback: string): string {
@@ -631,6 +632,16 @@ function hasNotesModule(): boolean {
   }
 }
 
+export function filterNotebooksForMeetingVisibility(
+  notebooks: readonly NotebookSummary[],
+  visibility: MeetingVisibility | undefined,
+): NotebookSummary[] {
+  if (visibility === 'org') {
+    return notebooks.filter((nb) => nb.visibility === 'org');
+  }
+  return notebooks.filter((nb) => nb.visibility === 'org' || nb.mine);
+}
+
 export function SaveSummaryAsNote({
   meetingId,
   visibility,
@@ -639,6 +650,9 @@ export function SaveSummaryAsNote({
   initialSavedNoteId = null,
   eligibleItemIds = [],
   savedTodoCount = 0,
+  notebooks = [],
+  selectedNotebookId,
+  onSelectNotebookId,
 }: {
   meetingId: string;
   visibility: MeetingVisibility | undefined;
@@ -647,13 +661,28 @@ export function SaveSummaryAsNote({
   initialSavedNoteId?: string | null | undefined;
   eligibleItemIds?: readonly string[] | undefined;
   savedTodoCount?: number | undefined;
+  notebooks?: readonly NotebookSummary[] | undefined;
+  selectedNotebookId?: string | undefined;
+  onSelectNotebookId?: ((notebookId: string) => void) | undefined;
 }) {
   const t = useTranslations('meetings.results');
   const hintId = useId();
+  const notebookSelectId = useId();
   const [savedNoteId, setSavedNoteId] = useState<string | null>(null);
   const [savedTodosBatch, setSavedTodosBatch] = useState(false);
+  const [localNotebookId, setLocalNotebookId] = useState('');
+  const activeNotebookId = selectedNotebookId ?? localNotebookId;
+  const setActiveNotebookId = onSelectNotebookId ?? setLocalNotebookId;
+  const selectableNotebooks = filterNotebooksForMeetingVisibility(notebooks, visibility);
+  const effectiveNotebookId = selectableNotebooks.some((nb) => nb.id === activeNotebookId) ? activeNotebookId : '';
+
   const save = useMutation({
-    mutationFn: () => orpc.notes.fromMeetingSummary.call({ meetingId }),
+    mutationFn: () =>
+      orpc.notes.fromMeetingSummary.call({
+        meetingId,
+        includeHeldAt: true,
+        ...(effectiveNotebookId ? { notebookId: effectiveNotebookId } : {}),
+      }),
     onSuccess: (done) => {
       setSavedNoteId(done.noteId);
       void queryClient.invalidateQueries({ queryKey: orpc.notes.key() });
@@ -661,7 +690,11 @@ export function SaveSummaryAsNote({
   });
   const saveAll = useMutation({
     mutationFn: async () => {
-      const note = await orpc.notes.fromMeetingSummary.call({ meetingId });
+      const note = await orpc.notes.fromMeetingSummary.call({
+        meetingId,
+        includeHeldAt: true,
+        ...(effectiveNotebookId ? { notebookId: effectiveNotebookId } : {}),
+      });
       if (eligibleItemIds.length > 0) {
         await orpc.notes.todos.fromMeetingActionItem.call({
           meetingId,
@@ -677,13 +710,48 @@ export function SaveSummaryAsNote({
       void queryClient.invalidateQueries({ queryKey: orpc.notes.key() });
     },
   });
-  const disabled = save.isPending || saveAll.isPending || unsavedDraft;
   const effectiveSavedNoteId = savedNoteId ?? initialSavedNoteId ?? null;
+  const refreshNote = useMutation({
+    mutationFn: () => {
+      if (!effectiveSavedNoteId) {
+        return Promise.reject(new Error('Missing saved note id'));
+      }
+      return orpc.notes.refreshFromMeetingSummary.call({ noteId: effectiveSavedNoteId });
+    },
+    onSuccess: () => {
+      void queryClient.invalidateQueries({ queryKey: orpc.notes.key() });
+      toast(t('refreshedSummaryNoteToast'));
+    },
+  });
+  const disabled = save.isPending || saveAll.isPending || refreshNote.isPending || unsavedDraft;
   const hasSavedTodos = savedTodosBatch || savedTodoCount > 0;
   // The server decides: the note is shared with the org only when the meeting is open to the org, and is the author's private note otherwise (#6108). The label says which.
   const shared = visibility === 'org';
   return (
     <div className="space-y-2 border-t pt-3" data-testid="save-summary-as-note-box">
+      {selectableNotebooks.length > 0 && effectiveSavedNoteId === null && (
+        <div className="flex flex-wrap items-center gap-2">
+          <label htmlFor={notebookSelectId} className="text-xs text-muted-foreground">
+            {t('saveAsNoteNotebookLabel')}
+          </label>
+          <NativeSelect
+            id={notebookSelectId}
+            value={effectiveNotebookId}
+            disabled={disabled}
+            aria-label={t('saveAsNoteNotebookLabel')}
+            onChange={(e) => setActiveNotebookId(e.target.value)}
+            className="max-w-xs text-xs max-md:min-h-11"
+            data-testid="save-summary-notebook-select"
+          >
+            <NativeSelectOption value="">{t('saveAsNoteNoNotebook')}</NativeSelectOption>
+            {selectableNotebooks.map((nb) => (
+              <NativeSelectOption key={nb.id} value={nb.id}>
+                {nb.stackName ? `${nb.stackName} / ${nb.name}` : nb.name}
+              </NativeSelectOption>
+            ))}
+          </NativeSelect>
+        </div>
+      )}
       <div className="flex flex-wrap items-center gap-2">
         <Button
           type="button"
@@ -693,10 +761,26 @@ export function SaveSummaryAsNote({
           disabled={disabled}
           {...(unsavedDraft ? { 'aria-describedby': hintId } : {})}
           onClick={() => save.mutate()}
+          className="max-md:min-h-11"
           data-testid="save-summary-as-note"
         >
           {t(shared ? 'saveAsNote' : 'saveAsPrivateNote')}
         </Button>
+        {effectiveSavedNoteId !== null && (
+          <Button
+            type="button"
+            size="sm"
+            variant="outline"
+            loading={refreshNote.isPending}
+            disabled={disabled}
+            {...(unsavedDraft ? { 'aria-describedby': hintId } : {})}
+            onClick={() => refreshNote.mutate()}
+            className="max-md:min-h-11"
+            data-testid="refresh-summary-note-btn"
+          >
+            {t('refreshSummaryNote')}
+          </Button>
+        )}
         {eligibleItemIds.length > 0 && (
           <Button
             type="button"
@@ -706,6 +790,7 @@ export function SaveSummaryAsNote({
             disabled={disabled}
             {...(unsavedDraft ? { 'aria-describedby': hintId } : {})}
             onClick={() => saveAll.mutate()}
+            className="max-md:min-h-11"
             data-testid="save-summary-and-todos"
           >
             {t('saveNoteAndTodos')}
@@ -715,7 +800,9 @@ export function SaveSummaryAsNote({
       <div id={hintId} role="status" aria-live="polite" className="empty:mb-0" data-testid={unsavedDraft ? 'save-summary-unsaved-warning' : undefined}>
         {unsavedDraft ? <p className="text-xs text-warning">{t('saveAsNoteUnsavedDraft')}</p> : null}
       </div>
-      {(save.error || saveAll.error) && <ErrorText>{errorMessage(save.error ?? saveAll.error)}</ErrorText>}
+      {(save.error || saveAll.error || refreshNote.error) && (
+        <ErrorText>{errorMessage(save.error ?? saveAll.error ?? refreshNote.error)}</ErrorText>
+      )}
       {effectiveSavedNoteId !== null && (
         <p role="status" className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground" data-testid="saved-summary-note">
           <span>{t(shared ? 'savedAsNote' : 'savedAsPrivateNote')}</span>
@@ -793,16 +880,25 @@ export function MeetingResults({
     staleTime: 60_000,
     refetchOnWindowFocus: false,
   });
+  const notebooksQuery = useQuery({
+    ...orpc.notes.notebooks.list.queryOptions({ input: {} }),
+    enabled: notesOn,
+    staleTime: 60_000,
+    refetchOnWindowFocus: false,
+  });
   const [localRedactOpen, setLocalRedactOpen] = useState(false);
   const [localLastRedacted, setLocalLastRedacted] = useState<TranscriptRedacted | null>(null);
   const [localRedactedEpoch, setLocalRedactedEpoch] = useState(0);
   const localDoneRef = useRef<HTMLDivElement | null>(null);
   const [hasUnsavedDraft, setHasUnsavedDraft] = useState(false);
   const [handoffOnPublish, setHandoffOnPublish] = useState(true);
+  const [handoffNotebookId, setHandoffNotebookId] = useState('');
   const publishHandoffHintId = useId();
+  const publishNotebookSelectId = useId();
   useEffect(() => {
     setHasUnsavedDraft(false);
     setHandoffOnPublish(true);
+    setHandoffNotebookId('');
   }, [meetingId]);
   const redactEnabled = redaction
     ? redaction.queryEnabled
@@ -819,11 +915,20 @@ export function MeetingResults({
       setFocusPublished(false);
     }
   }, [focusPublished, hasPublished]);
+  const selectableNotebooks = filterNotebooksForMeetingVisibility(notebooksQuery.data?.notebooks ?? [], visibility);
+  const effectiveHandoffNotebookId = selectableNotebooks.some((nb) => nb.id === handoffNotebookId) ? handoffNotebookId : '';
   const publish = useMutation({
     mutationFn: () =>
       orpc.meetings.results.publish.call(
         notesOn && handoffOnPublish
-          ? { meetingId, confirmed: true, createNote: true, createPersonalTodos: true, timeZone: browserTimeZone() }
+          ? {
+              meetingId,
+              confirmed: true,
+              createNote: true,
+              ...(effectiveHandoffNotebookId ? { notebookId: effectiveHandoffNotebookId } : {}),
+              createPersonalTodos: true,
+              timeZone: browserTimeZone(),
+            }
           : { meetingId, confirmed: true },
       ),
     // Waits for the results to be read again, so the heading is the one of the result that was just shared.
@@ -917,6 +1022,9 @@ export function MeetingResults({
             initialSavedNoteId={savedSummaryNoteId}
             eligibleItemIds={eligibleTodoItemIds}
             savedTodoCount={savedTodoByActionItem.size}
+            notebooks={notebooksQuery.data?.notebooks ?? []}
+            selectedNotebookId={effectiveHandoffNotebookId}
+            onSelectNotebookId={setHandoffNotebookId}
           />
         )}
         {/* Ký biên bản họp (#4703): the handoff shows only while the org setting is on; the server refuses a new minutes envelope while it is off. */}
@@ -1099,6 +1207,29 @@ export function MeetingResults({
                 <p id={publishHandoffHintId} className="pl-6.5 text-xs text-muted-foreground">
                   {t(visibility === 'org' ? 'publishHandoffHintOrg' : 'publishHandoffHintPrivate')}
                 </p>
+                {handoffOnPublish && selectableNotebooks.length > 0 && savedSummaryNoteId === null && (
+                  <div className="flex flex-wrap items-center gap-2 pl-6.5 pt-1">
+                    <label htmlFor={publishNotebookSelectId} className="text-xs text-muted-foreground">
+                      {t('saveAsNoteNotebookLabel')}
+                    </label>
+                    <NativeSelect
+                      id={publishNotebookSelectId}
+                      value={effectiveHandoffNotebookId}
+                      disabled={publish.isPending}
+                      aria-label={t('saveAsNoteNotebookLabel')}
+                      onChange={(e) => setHandoffNotebookId(e.target.value)}
+                      className="max-w-xs text-xs max-md:min-h-11"
+                      data-testid="publish-handoff-notebook-select"
+                    >
+                      <NativeSelectOption value="">{t('saveAsNoteNoNotebook')}</NativeSelectOption>
+                      {selectableNotebooks.map((nb) => (
+                        <NativeSelectOption key={nb.id} value={nb.id}>
+                          {nb.stackName ? `${nb.stackName} / ${nb.name}` : nb.name}
+                        </NativeSelectOption>
+                      ))}
+                    </NativeSelect>
+                  </div>
+                )}
               </div>
             )}
             <Button size="sm" loading={publish.isPending} disabled={unread} onClick={() => publish.mutate()}>
