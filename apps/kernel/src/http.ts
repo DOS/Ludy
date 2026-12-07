@@ -95,7 +95,7 @@ import {
   type Runtime,
   type UserActor,
 } from '@ludy/kernel-runtime';
-import { ORG_NOT_OFFBOARDING, OWNER_RUN_EXPORT_TABLES, type OrgExportView, type OwnerRunExportTable } from '@ludy/kernel';
+import { myOrgs, ORG_NOT_OFFBOARDING, OWNER_RUN_EXPORT_TABLES, type OrgExportView, type OwnerRunExportTable } from '@ludy/kernel';
 import {
   JOURNAL_EXPORT_LIMIT,
   MISA_SME_BANK_CREDIT,
@@ -5179,8 +5179,8 @@ export function createHttpApp(deps: HttpDeps) {
     }
   });
 
-  // What the extension shell asks right after sign-in: whose token this is and which features this deployment runs.
-  // Answered from the verified token and the org's app switch, with no tenant data: Meetings is a feature of the extension only while the org has it on
+  // What the extension shell asks right after sign-in: whose token this is, its bound org's display name, and which features this deployment runs.
+  // Answered from the verified token, the user's bound org row, and the org's app switch, with no other tenant data: Meetings is a feature of the extension only while the org has it on
   // (ADR-0053). A browser session has no use for it.
   app.get('/api/extension/me', async (c) => {
     c.header('cache-control', 'no-store');
@@ -5194,9 +5194,14 @@ export function createHttpApp(deps: HttpDeps) {
       const checkOrgMeetings = (extension.client === 'desktop' || needsMeetings) && desktopCaptureOn && runtime.installed('meetings');
       const orgMeetingsOn = checkOrgMeetings ? await requireAppOn(extension.orgId, 'meetings') : false;
       const notesOn = needsNotes ? await requireAppOn(extension.orgId, 'notes') : false;
+      // Extension tokens have no browser session, so runtime.forUser refuses them (extension_org).
+      // The token was already verified for (userId, orgId) by authenticate; read only the bound org's display name.
+      const orgs = await runtime.orgless((db) => myOrgs(db, extension.userId));
+      const matchedOrg = orgs.find((o) => o.orgId === extension.orgId);
       return c.json({
         tokenId: extension.tokenId,
         orgId: extension.orgId,
+        orgName: matchedOrg?.name ?? null,
         userId: extension.userId,
         scopes: effectiveScopes,
         client: extension.client ?? 'extension',
