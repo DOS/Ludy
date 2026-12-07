@@ -26,6 +26,15 @@ export const zBotStarted = z.strictObject({
 });
 export type BotStarted = z.infer<typeof zBotStarted>;
 
+// The answer when the deployment starts the stream through Zoom's own RTMS (MEETINGS_BOT_ZOOM_RTMS on, #7112): no grant exists yet. The kernel makes a fresh one only when an agent asks to launch the stream
+// (a later slice), so the recorder's browser never holds a credential for the bot.
+export const zBotStartedNoGrant = z.strictObject({
+  sessionId: zId,
+  meetingId: zId,
+  expiresAt: z.string(),
+});
+export type BotStartedNoGrant = z.infer<typeof zBotStartedNoGrant>;
+
 // Confirming the in-call notice (ADR-0052 L4b-5, #6083): no audio is stored by the bot until the recorder confirms participants have been told.
 export const zBotConfirmNotice = z.strictObject({
   meetingId: zId,
