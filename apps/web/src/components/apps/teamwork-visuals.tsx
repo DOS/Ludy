@@ -4,6 +4,7 @@ import type { TeamworkCopy } from '../../content/teamwork-vi';
 import type { Dictionary } from '../../content/vi';
 import { NotesList, TodoList } from '../landing/notes-fragments';
 import { Chip } from '../landing/ui';
+import { BurndownChart, WindowChrome } from './product-charts';
 
 // The pieces of Ludy Cộng tác the page draws, in HTML with the home page's sample company: each is something the
 // product shows today. Panel titles are not headings, so the page's outline stays the section titles and feature groups.
@@ -77,14 +78,28 @@ function NotePreview({ copy }: { copy: TeamworkCopy }) {
   );
 }
 
-// The hero: the four items of the Ludy Cộng tác menu, with the Notes screen open below.
+// The hero: polished window with project burndown SVG chart, member workload bars with avatars, and the Notes screen.
 export function TeamworkHero({ dict, copy }: Props) {
+  const isVi = dict.lang === 'vi';
+  const workload = isVi
+    ? [
+        { name: 'Chị Lan', role: 'Kế toán trưởng', avatar: '/avatars/lan.webp', done: 9, total: 10, pct: 90, tone: 'bg-ok' },
+        { name: 'Anh Minh', role: 'Marketing', avatar: '/avatars/minh.webp', done: 6, total: 8, pct: 75, tone: 'bg-accent' },
+        { name: 'Anh Tuấn', role: 'Giám đốc', avatar: '/avatars/tuan.webp', done: 4, total: 6, pct: 67, tone: 'bg-brand-spark' },
+      ]
+    : [
+        { name: 'Lan', role: 'Chief Accountant', avatar: '/avatars/lan.webp', done: 9, total: 10, pct: 90, tone: 'bg-ok' },
+        { name: 'Minh', role: 'Marketing', avatar: '/avatars/minh.webp', done: 6, total: 8, pct: 75, tone: 'bg-accent' },
+        { name: 'Tuan', role: 'Director', avatar: '/avatars/tuan.webp', done: 4, total: 6, pct: 67, tone: 'bg-brand-spark' },
+      ];
+
   return (
-    <figure aria-label={copy.fragments.screenLabel} className="rounded-lg border border-line bg-surface p-4 sm:p-5">
-      <div className="flex flex-wrap items-center justify-between gap-2 pb-3 text-xs text-subtle">
-        <span>{dict.shell.org}</span>
-        <Chip tone="neutral">{copy.fragments.sample}</Chip>
-      </div>
+    <WindowChrome
+      title={`${dict.shell.org} · ${copy.appName}`}
+      subtitle={isVi ? 'Tiến độ tuần 42 · T10/2026' : 'Week 42 progress · Oct 2026'}
+      badge={copy.fragments.sample}
+      ariaLabel={copy.fragments.screenLabel}
+    >
       <ul className="mb-4 flex flex-wrap gap-1.5 border-b border-line pb-3 text-xs" aria-hidden="true">
         {copy.fragments.menuItems.map((item, i) => (
           <li
@@ -95,21 +110,89 @@ export function TeamworkHero({ dict, copy }: Props) {
           </li>
         ))}
       </ul>
+      <div className="mb-4 grid gap-4 lg:grid-cols-[minmax(0,1.25fr)_minmax(0,1fr)]">
+        <BurndownChart
+          title={isVi ? 'Tiến độ đầu việc nhóm (việc còn lại)' : 'Team task burndown (remaining tasks)'}
+          ariaLabel={isVi ? 'Biểu đồ đường tiến độ hoàn thành đầu việc của nhóm từ thứ 2 đến thứ 6' : 'Team task burndown chart from Monday to Friday'}
+          idealLabel={isVi ? 'Kế hoạch' : 'Planned'}
+          actualLabel={isVi ? 'Thực tế' : 'Actual'}
+          labels={isVi ? ['T2', 'T3', 'T4', 'T5', 'T6'] : ['Mon', 'Tue', 'Wed', 'Thu', 'Fri']}
+          ideal={[24, 18, 12, 6, 0]}
+          actual={[24, 19, 13, 7, 3]}
+        />
+        <div className="min-w-0 rounded-lg border border-line bg-bg p-3.5">
+          <div className="text-xs font-semibold text-fg">{isVi ? 'Khối lượng công việc theo thành viên' : 'Workload by team member'}</div>
+          <ul className="mt-3 flex flex-col gap-3">
+            {workload.map((m) => (
+              <li key={m.name} className="flex items-center gap-2.5 text-xs">
+                <img
+                  src={m.avatar}
+                  alt=""
+                  width={28}
+                  height={28}
+                  aria-hidden="true"
+                  className="size-7 shrink-0 rounded-full border border-line object-cover"
+                />
+                <div className="min-w-0 flex-1">
+                  <div className="flex items-baseline justify-between gap-2">
+                    <span className="truncate font-medium text-fg">{m.name}</span>
+                    <span className="num shrink-0 text-[11px] text-muted">
+                      {m.done}/{m.total}
+                    </span>
+                  </div>
+                  <div className="mt-1 h-1.5 w-full overflow-hidden rounded-full bg-surface-2" aria-hidden="true">
+                    <div className={`h-full rounded-full ${m.tone}`} style={{ width: `${m.pct}%` }} />
+                  </div>
+                </div>
+              </li>
+            ))}
+          </ul>
+        </div>
+      </div>
       <div className="grid items-start gap-4 lg:grid-cols-[minmax(0,1fr)_minmax(0,1.1fr)]">
         <NotesList notes={dict.modules.notes} />
         <NotePreview copy={copy} />
       </div>
-    </figure>
+    </WindowChrome>
   );
 }
 
-// My work and Team tasks: personal to-dos by due day, handing one over to a position, and the data download panel.
+// My work and Team tasks: color-coded Kanban board with avatars, personal to-dos by due day, handing one over to a position, and the data download panel.
 export function MyWorkVisual({ dict, copy }: Props) {
   const f = copy.fragments.handover;
   const d = copy.fragments.data;
+  const isVi = dict.lang === 'vi';
+  const kanban = isVi
+    ? [
+        { col: 'Cần làm', tone: 'neutral' as const, card: 'Bổ sung mã CQT phiếu Tân Hồng', due: '21/10', avatar: '/avatars/lan.webp' },
+        { col: 'Đang làm', tone: 'accent' as const, card: 'Đối chiếu công nợ Phú Thịnh', due: '20/10', avatar: '/avatars/minh.webp' },
+        { col: 'Đã xong', tone: 'ok' as const, card: 'Xuất sổ nhật ký tháng 9', due: '15/10', avatar: '/avatars/tuan.webp' },
+      ]
+    : [
+        { col: 'To do', tone: 'neutral' as const, card: 'Add authority code for Tan Hong slip', due: '21/10', avatar: '/avatars/lan.webp' },
+        { col: 'In progress', tone: 'accent' as const, card: 'Reconcile Phu Thinh payable', due: '20/10', avatar: '/avatars/minh.webp' },
+        { col: 'Done', tone: 'ok' as const, card: 'Export September general journal', due: '15/10', avatar: '/avatars/tuan.webp' },
+      ];
   return (
     <div className="flex min-w-0 flex-col gap-4">
       <span className="sr-only">{copy.fragments.sample}</span>
+      <figure aria-label={isVi ? 'Bảng Kanban việc nhóm theo trạng thái' : 'Team tasks Kanban board by status'} className="rounded-md border border-line bg-bg p-3.5">
+        <div className="mb-2.5 text-xs font-semibold text-fg">{isVi ? 'Bảng Kanban việc nhóm' : 'Team Kanban board'}</div>
+        <ul className="grid gap-2.5 sm:grid-cols-3">
+          {kanban.map((item) => (
+            <li key={item.col} className="flex min-w-0 flex-col gap-2 rounded-md border border-line bg-surface p-2.5 text-xs">
+              <div className="flex items-center justify-between gap-1">
+                <Chip tone={item.tone}>{item.col}</Chip>
+                <span className="num text-[11px] text-muted">{item.due}</span>
+              </div>
+              <p className="font-medium text-fg">{item.card}</p>
+              <div className="mt-auto flex items-center justify-end pt-1">
+                <img src={item.avatar} alt="" width={20} height={20} aria-hidden="true" className="size-5 rounded-full border border-line object-cover" />
+              </div>
+            </li>
+          ))}
+        </ul>
+      </figure>
       <TodoList notes={dict.modules.notes} />
       <figure className="rounded-md border border-line bg-bg p-4 text-sm">
         <figcaption className="font-semibold">{f.title}</figcaption>

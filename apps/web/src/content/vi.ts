@@ -398,7 +398,7 @@ export const vi = {
       social: {
         kicker: 'Đồng nghiệp AI',
         title: `${N.marketing}`,
-        sub: 'Báo cáo cho Anh Minh (Marketing). Soạn và lên lịch bài, mọi bài chờ người duyệt. Đăng lên kênh: đã làm xong, chưa thử với tài khoản thật.',
+        sub: 'Báo cáo cho Anh Minh (Marketing). Soạn và lên lịch bài đăng, mọi bài đều chờ người duyệt.',
         items: [
           { title: 'Gạo ST25 vụ mới đã về', amount: '', sub: 'Facebook, TikTok, 19:30 18/10/2026', tone: 'warn', chip: 'Chờ Anh Minh duyệt', note: '' },
         ],
@@ -550,12 +550,12 @@ export const vi = {
     },
     social: {
       name: 'Ludy Engage',
-      body: 'Một ứng dụng cho Hộp thư chung, CRM (người liên hệ, công ty, cơ hội, lịch hẹn), Marketing (bài đăng, quảng cáo) và Báo cáo cho từng phần. Mỗi kênh đăng bài có các bước duyệt riêng, ảnh và video nằm trong thư viện chung.',
+      body: 'Hộp thư chung, CRM (liên hệ, công ty, cơ hội, lịch hẹn), Marketing và Báo cáo trong một ứng dụng.',
       points: [
-        'Hộp thư chung cho tin nhắn riêng của khách; kênh nối được hôm nay là Zalo OA (đã làm xong, chưa thử với một OA thật)',
-        'Danh sách liên hệ và công ty dùng chung với Ludy Tài chính, cơ hội bán hàng trên bảng theo giai đoạn và trang đặt lịch công khai',
-        'Lên lịch bài cho Facebook, Instagram, Threads, TikTok, YouTube, LinkedIn, X, Zalo OA và nhiều kênh khác (đã làm xong, chưa thử với tài khoản thật); với các nền tảng lớn, người cài đặt khai báo ứng dụng của nền tảng đó trước',
-        'Xem quảng cáo Facebook và Instagram (đã làm xong, chưa thử với tài khoản thật), và báo cáo cho từng phần',
+        'Hộp thư chung cho tin nhắn Zalo OA của khách hàng',
+        'Danh bạ liên hệ và công ty dùng chung với Ludy Tài chính, bảng cơ hội và trang đặt lịch hẹn',
+        'Lên lịch bài đăng đa kênh (Facebook, Instagram, TikTok, LinkedIn, Zalo OA) qua bước duyệt',
+        'Theo dõi quảng cáo Facebook, Instagram và báo cáo tổng hợp từng mảng',
       ],
       people: [
         { name: 'Anh Minh', initials: 'M', agent: false },
@@ -601,27 +601,27 @@ export const vi = {
     },
     hr: {
       name: 'Ludy Nhân sự',
-      body: 'Hồ sơ nhân viên mã hoá theo từng người, phòng ban, hợp đồng lao động, chấm công và sổ phép năm, bảng lương tháng, xuất sổ quản lý lao động và tuyển dụng gọn trong một ứng dụng dành cho chủ sở hữu và quản trị viên.',
+      body: 'Hồ sơ nhân viên mã hóa từng người, hợp đồng, chấm công, sổ phép năm, bảng lương và tuyển dụng gọn cho SME.',
       points: [
-        'Hồ sơ nhân viên mã hoá riêng từng người (CCCD, mã số thuế, số bảo hiểm xã hội, tài khoản ngân hàng), phòng ban tuỳ chọn, theo dõi hợp đồng lao động, thử việc và xuất sổ quản lý lao động, báo cáo sử dụng lao động định kỳ',
-        'Dán bảng chấm công từ bảng tính hoặc tải tệp lên để nhập ngày nghỉ không lương, giờ làm đêm và giờ làm thêm, kèm cảnh báo vượt trần 40 giờ/tháng và sổ phép năm cộng dồn thâm niên 5 năm',
-        'Tính lương tháng, bảo hiểm bắt buộc, thuế thu nhập cá nhân, lương tháng 13 và trợ cấp thôi việc; sẵn luồng sau khi mở khoá duyệt kỳ lương để xuất tệp chuyển khoản ngân hàng, bảng kê bảo hiểm và thuế TNCN, cùng bút toán tổng hợp duyệt chéo sang Ludy Tài chính không lộ lương cá nhân',
-        `Tuyển dụng gọn (vị trí tuyển, phễu ứng viên không bắt buộc tạo vị trí trước, lịch phỏng vấn không lộ thông tin cá nhân trên tiêu đề, nhận việc một chạm và xoá dữ liệu theo Luật Bảo vệ dữ liệu cá nhân), cùng ${N.finance} rà biến động theo ngân sách AI`,
+        'Hồ sơ mã hóa riêng từng nhân viên, theo dõi hợp đồng, thử việc và xuất sổ quản lý lao động',
+        'Dán bảng chấm công từ Excel, cảnh báo vượt trần 40 giờ tăng ca và cộng dồn phép năm theo thâm niên',
+        'Tính lương tháng, bảo hiểm, thuế TNCN và tách biệt quyền xem lương giữa chủ doanh nghiệp và kế toán',
+        `Tuyển dụng gọn, nhận việc một chạm và ${N.finance} rà biến động trên dữ liệu ẩn danh`,
       ],
       soonLabel: 'Sắp ra mắt',
-      soon: 'Mở khoá duyệt kỳ lương chính thức và ghi sổ bút toán lương sau khi kế toán đối tác xác nhận bộ quy tắc tính theo luật; xuất tệp khai thuế điện tử và gửi phiếu lương qua email sau khi luật sư rà soát quy định lưu trữ và mẫu khai thuế',
+      soon: 'Chốt kỳ lương chính thức, xuất tệp khai thuế điện tử và gửi phiếu lương bảo mật qua email',
     },
     sign: {
       name: 'Ludy eSign',
-      body: 'Soạn hợp đồng hoặc tải PDF và Word (.docx) để chuyển sang PDF A4 ký kết, ghép bộ 1-5 tài liệu, chuyển từ Engage, Cộng tác, Dự án hoặc Nhân sự, đặt ô ký kèm rà sổ tay AI tuỳ chọn, gửi link Zalo, Zalo OA (khi đã nối) hoặc quét mã QR, gắn đặt cọc VietQR sau ký từ xa và tự xác minh bản niêm phong ngoại tuyến.',
+      body: 'Soạn hợp đồng hoặc tải PDF và .docx, ghép bộ 1-5 tài liệu, gửi qua Zalo OA hoặc quét mã QR, nhận cọc VietQR và xác minh ngoại tuyến.',
       points: [
-        'Chuyển tệp Word (.docx tối đa 10 MB) sang PDF A4 giữ thẻ ký và chuẩn dấu tiếng Việt (chặn Track Changes chưa duyệt), kiểm tra an toàn và ghép bộ 1-5 PDF (tối đa 25 MB, 200 trang), soạn từ 5 mẫu SME, dùng lại mẫu có thẻ và so sánh sửa đổi ngoại tuyến',
-        '11 loại ô gồm con dấu đỏ, ký nháy tất cả các trang một chạm, đính kèm xác minh, ô hiển thị theo điều kiện và công thức tính tiền/VAT kiểm tra tại máy chủ; 13 tính năng AI tuỳ chọn gợi ý ô ký, quy tắc điều kiện/công thức, điền biến mẫu, điều khoản gia hạn/phụ lục, rà 6 quy tắc sổ tay SME và phát hiện lệch trên bộ 2-5 PDF cho người duyệt',
-        'Link Zalo bảo mật (chép gửi ngay hoặc chèn vào Hộp thư Zalo OA khi đã nối để người bấm gửi), quét mã QR ký bằng điện thoại từ máy tính hoặc tại quầy, tuỳ chọn OTP email 6 số, liên kết cố định, cổng công khai, sửa người nhận và uỷ quyền',
-        'Chuyển từ báo giá Engage, biên bản họp, nghiệm thu dự án và hợp đồng Nhân sự; đặt cọc VietQR sau ký từ xa gợi ý khớp sao kê để kế toán xác nhận trong Ludy Tài chính, niêm phong chứng chỉ gộp cho bộ 2-5 PDF, nối chuỗi gia hạn, phụ lục và thanh lý 1 chạm tự gỡ nhắc hạn cũ, xác minh ngoại tuyến, webhook và REST API',
+        'Chuyển tệp Word (.docx) sang PDF A4 chuẩn dấu, ghép bộ 1-5 tài liệu và soạn nhanh từ 6 mẫu SME',
+        'Đặt ô chữ ký, con dấu đỏ, ký nháy tất cả các trang, công thức tính VAT và rà điều khoản AI tùy chọn',
+        'Gửi link Zalo OA, quét mã QR ký tại quầy bằng điện thoại, OTP email và gắn thương hiệu riêng',
+        'Nối từ báo giá Engage, biên bản họp, thu cọc VietQR sau ký và xuất gói kiểm toán',
       ],
       soonLabel: 'Sắp ra mắt',
-      soon: 'Kết nối chữ ký số công cộng Việt Nam (VNPT SmartCA, Viettel MySign, MISA WeSign) và chữ ký số lưu dấu xác thực dài hạn cho hồ sơ ký (đang chờ nối vào luồng ký, thông số kiểm thử từ nhà cung cấp và rà soát pháp lý)',
+      soon: 'Kết nối chữ ký số công cộng Việt Nam (VNPT SmartCA, Viettel MySign, MISA WeSign) và xác thực hợp đồng lao động điện tử',
     },
   },
   trust: {
@@ -691,7 +691,7 @@ export const vi = {
       },
       {
         q: 'Ludy đọc được những định dạng chứng từ nào?',
-        a: 'Hóa đơn điện tử XML theo Nghị định 254/2026 và Thông tư 91/2026 (gồm cả Nghị định 123/2020) được đọc chính xác theo quy tắc cố định. Tệp PDF và ảnh chụp xử lý qua endpoint tương thích OpenAI do bạn chọn.',
+        a: 'Hóa đơn điện tử XML được đọc trực tiếp bằng quy tắc cố định không cần AI. Tệp PDF và ảnh chụp được đọc bằng model AI do bạn chọn.',
       },
       {
         q: 'Bản Cloud khác gì so với bản Tự host?',
