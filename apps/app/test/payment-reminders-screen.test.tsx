@@ -10,6 +10,7 @@ import type { CustomerCollectionList, PaymentReminderDraft } from '@ludy/kernel-
 import { en } from '../src/i18n/messages/en.ts';
 import { vi as viMessages } from '../src/i18n/messages/vi.ts';
 import { setActiveLocale } from '../src/i18n/runtime.ts';
+import { oneLine } from '../src/lib/payment-reminders.ts';
 import { FakeDomNode, createScopedDomHarness } from './fake-dom.ts';
 
 const client = vi.hoisted(() => ({ current: null as unknown as import('@tanstack/react-query').QueryClient }));
@@ -419,5 +420,60 @@ describe('DraftCard focus management (#2491)', () => {
     const staleError = Object.assign(new Error('Stale'), { code: 'STALE_REMINDER' });
     await render({ busy: false, edit: { aiLead: true, aiClosing: false }, outcome: { state: 'error', error: staleError, repeat: false } });
     expect(activeElement()).toBe(closingEl);
+  });
+});
+
+describe('DraftCard invoice number normalization (#7014)', () => {
+  beforeEach(() => {
+    client.current.clear();
+    client.current.setDefaultOptions({});
+  });
+
+  it('strips format/bidi characters, collapses control and line separators, and truncates with ellipsis', () => {
+    expect(oneLine('\u202EHD-001\u202C')).toBe('HD-001');
+    expect(oneLine('  HD\n001\t\u2028A\u2029B  ')).toBe('HD 001 A B');
+    expect(oneLine('A'.repeat(60), 50)).toBe(`${'A'.repeat(49)}…`);
+    expect(oneLine('A'.repeat(205))).toBe(`${'A'.repeat(199)}…`);
+  });
+
+  it('normalizes bidi markers and control characters on opening invoice numbers in the review table', () => {
+    const base = sampleDraft();
+    const first = base.invoices[0]!;
+    const draft: PaymentReminderDraft = {
+      ...base,
+      invoices: [
+        { ...first, id: '0195a1b2-c3d4-7000-8000-000000000012', opening: true, series: '', number: '\u202EHD-001\u202C' },
+        { ...first, id: '0195a1b2-c3d4-7000-8000-000000000013', opening: true, series: '', number: 'HD\n002\t' },
+      ],
+    };
+
+    const viHtml = renderDraft({ draft }, 'vi');
+    expect(viHtml).toContain('Số dư đầu kỳ, hóa đơn số HD-001');
+    expect(viHtml).toContain('Số dư đầu kỳ, hóa đơn số HD 002');
+    expect(viHtml).not.toContain('\u202E');
+    expect(viHtml).not.toContain('\u202C');
+
+    const enHtml = renderDraft({ draft }, 'en');
+    expect(enHtml).toContain('Opening balance, invoice no. HD-001');
+    expect(enHtml).toContain('Opening balance, invoice no. HD 002');
+  });
+
+  it('normalizes non-opening invoice numbers and series, falling back to dash when series sanitizes to empty', () => {
+    const base = sampleDraft();
+    const first = base.invoices[0]!;
+    const longNumber = `INV-${'9'.repeat(60)}`;
+    const draft: PaymentReminderDraft = {
+      ...base,
+      invoices: [
+        { ...first, id: '0195a1b2-c3d4-7000-8000-000000000014', series: '\u202E1C26\nT\u202C', number: '\u202E000\t0007\u202C' },
+        { ...first, id: '0195a1b2-c3d4-7000-8000-000000000015', series: '\u202E \n\t\u202C', number: longNumber },
+      ],
+    };
+
+    const enHtml = renderDraft({ draft }, 'en');
+    expect(enHtml).toContain('No. 000 0007, series 1C26 T');
+    expect(enHtml).toContain(`No. ${longNumber.slice(0, 49)}…, series -`);
+    expect(enHtml).not.toContain('\u202E');
+    expect(enHtml).not.toContain('\u202C');
   });
 });
