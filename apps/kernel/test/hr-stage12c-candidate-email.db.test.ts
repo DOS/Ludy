@@ -17,7 +17,7 @@ import { migrate, setRolePasswords } from '@ludy/db/migrate';
 import { createOrg, kernelCommands, kernelQueries, upsertIdentity } from '@ludy/kernel';
 import type {
   HrCandidateEmailDeliveryView,
-  HrCandidateEmailDraftAsk,
+  HrCandidateEmailDraftReadAsk,
   HrCandidateEmailSendResult,
   HrCandidateEraseResult,
   HrCandidateWritten,
@@ -489,15 +489,9 @@ suite('HR Stage 12C 1-click candidate recruiting email delivery (#6672)', () => 
         }));
       },
     });
-    const portsFor = (ask: HrCandidateEmailDraftAsk) => ({
-      read: () =>
-        o1.query<HrCandidateEmailDraftSource>(o1.admin, 'hr.recruiting.email.draft_read', {
-          candidateId: ask.candidateId,
-          templateKind: ask.templateKind,
-          includeBookingLink: ask.includeBookingLink ?? false,
-          ...(ask.bookingUrl ? { bookingUrl: ask.bookingUrl } : {}),
-          lang: ask.lang ?? 'vi',
-        }),
+    const ports = {
+      read: (readInput: HrCandidateEmailDraftReadAsk) =>
+        o1.query<HrCandidateEmailDraftSource>(o1.admin, 'hr.recruiting.email.draft_read', readInput),
       isAiStopped: async () => false,
       record: (auditInput: {
         candidateId: string;
@@ -506,18 +500,11 @@ suite('HR Stage 12C 1-click candidate recruiting email delivery (#6672)', () => 
         includeBookingLink: boolean;
         aiReason: 'ok' | 'off' | 'budget' | 'rate_limited' | 'unavailable' | 'refused';
       }) => o1.exec(o1.admin, 'hr.recruiting.email.draft_audit', auditInput),
-    });
+    };
 
     const aiDraft = await generateCandidateEmailDraft(
       hrCandidateEmailAi(promptSpyReader, new DraftBudget()),
-      portsFor({
-        candidateId: cand.candidateId,
-        templateKind: 'interview_invite',
-        includeBookingLink: true,
-        bookingUrl: bookingLink.path,
-        lang: 'vi',
-        withAi: true,
-      }),
+      ports,
       rt,
       o1.orgId,
       asUser(o1.admin),
@@ -544,7 +531,7 @@ suite('HR Stage 12C 1-click candidate recruiting email delivery (#6672)', () => 
     // AI-off deterministic parity
     const offDraft = await generateCandidateEmailDraft(
       hrCandidateEmailAi(null, new DraftBudget()),
-      portsFor({ candidateId: cand.candidateId, templateKind: 'rejection_thankyou', lang: 'en' }),
+      ports,
       rt,
       o1.orgId,
       asUser(o1.admin),
@@ -567,7 +554,7 @@ suite('HR Stage 12C 1-click candidate recruiting email delivery (#6672)', () => 
     });
     const refusedDraft = await generateCandidateEmailDraft(
       hrCandidateEmailAi(leakyReader, new DraftBudget()),
-      portsFor({ candidateId: cand.candidateId, templateKind: 'interview_invite', lang: 'vi' }),
+      ports,
       rt,
       o1.orgId,
       asUser(o1.admin),
@@ -580,7 +567,7 @@ suite('HR Stage 12C 1-click candidate recruiting email delivery (#6672)', () => 
     // Budget exhaustion falls back deterministically
     const budgetDraft = await generateCandidateEmailDraft(
       hrCandidateEmailAi(promptSpyReader, new DraftBudget()),
-      portsFor({ candidateId: cand.candidateId, templateKind: 'offer_letter', lang: 'vi' }),
+      ports,
       rt,
       o1.orgId,
       asUser(o1.admin),

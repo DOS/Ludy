@@ -313,8 +313,9 @@ suite('the 02/CNKD-TNCN-QTT annual worksheet of a household business (#5285)', (
     ]);
     const forms = await admin((c) => c.query<{ form: string; version: string; effective_from: string; pit_methods: string[]; status: string; source: string }>('SELECT form, version, effective_from::text, pit_methods, status, source FROM ludy_finance.household_return_form_version ORDER BY form, version'));
     expect(forms.rows.map((r) => [r.form, r.version, r.effective_from, r.pit_methods, r.status])).toEqual([
-      ['01/CNKD', '2026.1', '2026-01-01', ['percentage'], 'confirmed'],
-      ['01/CNKD', '2026.2', '2026-05-13', ['percentage'], 'confirmed'],
+      // The income method files the quarterly return too (#6784 slice 3): a later migration adds it to the methods of every 01/CNKD version.
+      ['01/CNKD', '2026.1', '2026-01-01', ['percentage', 'income'], 'confirmed'],
+      ['01/CNKD', '2026.2', '2026-05-13', ['percentage', 'income'], 'confirmed'],
       ['02/CNKD-TNCN-QTT', '2026.1', '2026-07-01', ['income'], 'commentary'],
     ]);
     // 01/CNKD 2026.1 is Circular 18 (Q1 2026), 2026.2 is Circular 50 (from 2026-05-13), and 02/CNKD-TNCN-QTT is medium confidence (#6785).

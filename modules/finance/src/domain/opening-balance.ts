@@ -4,10 +4,11 @@
 // Amounts are whole VND (no decimals), parsed with decimal.js, never JS numbers.
 import type { OpeningBalanceImport, OpeningBalancePreview, OpeningEntryError, OpeningRowError } from '@ludy/kernel-contract';
 import { Decimal, parseTaxCode, type DecimalValue, type Money } from '@ludy/l10n-vn';
+import { parseStatementDate } from './bank-statement.ts';
 import { AMOUNT_LIMIT, canonical, checkAmount, MoneyError } from './money.ts';
 
 export const OPENING_BALANCE_SOURCE = 'finance.opening_balance';
-export const OPENING_BALANCE_CURRENCY = 'VND';
+const OPENING_BALANCE_CURRENCY = 'VND';
 
 // An account of the org's chart, as the check needs it.
 export interface OpeningChartAccount {
@@ -37,6 +38,15 @@ export interface OpeningLine {
   party: OpeningParty | null;
 }
 
+// One open invoice hanging on a 131 or 331 opening line (#6905), saved into ludy_finance.opening_invoice when posted.
+export interface OpeningInvoiceItem {
+  lineNo: number;
+  invoiceNumber: string;
+  issueDate: string;
+  dueDate: string | null;
+  amount: Money;
+}
+
 // Receivables and payables, with their sub-accounts: the accounts a party balance is kept on, as the ledger's
 // per-party report and the bank suggestions read them.
 const PARTY_ACCOUNTS = ['131', '331'];
@@ -62,6 +72,7 @@ const partyKey = (party: OpeningParty | null) => (party === null ? '' : party.ta
 export interface OpeningCheck {
   preview: OpeningBalancePreview;
   lines: OpeningLine[];
+  invoices: OpeningInvoiceItem[];
 }
 
 // A plain decimal, optionally with an exponent: the value of a number cell (Excel writes 1E+16 for large ones) or a
@@ -93,7 +104,9 @@ const zero = () => new Decimal(0);
 
 // Checks a trial balance and builds the opening entry's lines, in row order: one line per side with an amount, so an
 // account with both a debit and a credit balance (receivables from some customers, advances from others) keeps both.
-// A row with no amount on either side is skipped without further checks (headings, accounts with no balance).
+// A 131 or 331 party may repeat across rows when every repeated row carries an invoice number and issue date (#6905):
+// those rows are aggregated into one journal line per (accountCode, party) and emitted as opening invoices.
+// A row with no amount on either side and no invoice cells is skipped without further checks (headings, accounts with no balance).
 export function checkOpeningBalance(input: OpeningBalanceImport, chart: ReadonlyMap<string, OpeningChartAccount>, ledger: LedgerFacts): OpeningCheck {
   const rows = input.rows.map((row) => {
     const code = row.accountCode.trim();
@@ -102,7 +115,14 @@ export function checkOpeningBalance(input: OpeningBalanceImport, chart: Readonly
     const errors: OpeningRowError[] = [];
     if (!debit.ok) errors.push(debit.error);
     if (!credit.ok && !errors.includes(credit.error)) errors.push(credit.error);
-    const skipped = errors.length === 0 && debit.ok && credit.ok && debit.value === '0' && credit.value === '0';
+    const rawInvoiceNumber = row.invoiceNumber?.trim() ?? '';
+    const rawIssueDate = row.issueDate?.trim() ?? '';
+    const rawDueDate = row.dueDate?.trim() ?? '';
+    const hasInvoice = rawInvoiceNumber !== '' || rawIssueDate !== '' || rawDueDate !== '';
+    const parsedIssueDate = rawIssueDate !== '' ? parseStatementDate(rawIssueDate) : null;
+    const parsedDueDate = rawDueDate !== '' ? parseStatementDate(rawDueDate) : null;
+    const zeroAmounts = errors.length === 0 && debit.ok && credit.ok && debit.value === '0' && credit.value === '0';
+    const skipped = zeroAmounts && !hasInvoice;
     const account = chart.get(code);
     const party = readParty(row);
     if (!skipped) {
@@ -111,6 +131,27 @@ export function checkOpeningBalance(input: OpeningBalanceImport, chart: Readonly
       else if (!account.active) errors.push('ACCOUNT_INACTIVE');
       if (party.error) errors.push(party.error);
       if ((party.party || party.error) && code !== '' && !isPartyAccount(code)) errors.push('PARTY_NOT_ALLOWED');
+      if (hasInvoice) {
+        if (zeroAmounts) errors.push('INVOICE_AMOUNT_REQUIRED');
+        if (code !== '' && !isPartyAccount(code)) errors.push('INVOICE_NOT_ALLOWED');
+        else if (!party.party && !party.error) errors.push('INVOICE_PARTY_REQUIRED');
+        if (code !== '' && isPartyAccount(code) && debit.ok && credit.ok && !zeroAmounts) {
+          const isReceivable = code.startsWith('131');
+          if (isReceivable && credit.value !== '0') errors.push('INVOICE_WRONG_SIDE');
+          else if (!isReceivable && debit.value !== '0') errors.push('INVOICE_WRONG_SIDE');
+        }
+        if (rawInvoiceNumber === '' || rawInvoiceNumber.length > 50) errors.push('INVOICE_NUMBER_REQUIRED');
+        if (rawIssueDate === '') errors.push('INVOICE_ISSUE_DATE_REQUIRED');
+        else if (parsedIssueDate === null) errors.push('INVOICE_DATE_INVALID');
+        else if (parsedIssueDate > input.asOf) errors.push('INVOICE_ISSUE_AFTER_OPENING');
+        if (rawDueDate !== '') {
+          if (parsedDueDate === null) {
+            if (!errors.includes('INVOICE_DATE_INVALID')) errors.push('INVOICE_DATE_INVALID');
+          } else if (parsedIssueDate !== null && parsedDueDate < parsedIssueDate) {
+            errors.push('INVOICE_DUE_BEFORE_ISSUE');
+          }
+        }
+      }
     }
     return {
       rowNo: row.rowNo,
@@ -120,31 +161,66 @@ export function checkOpeningBalance(input: OpeningBalanceImport, chart: Readonly
       credit: credit.ok ? credit.value : null,
       partyTaxCode: party.taxCode,
       partyName: party.name,
+      invoiceNumber: rawInvoiceNumber || null,
+      issueDate: parsedIssueDate ?? (rawIssueDate || null),
+      dueDate: parsedDueDate ?? (rawDueDate || null),
       party: party.party,
+      hasInvoice,
+      rawInvoiceNumber,
+      rawIssueDate,
+      parsedIssueDate,
+      parsedDueDate,
       skipped,
       errors,
     };
   });
 
   // The same account on two rows is ambiguous (a typo, or a sum split by hand): every such row is flagged. A
-  // receivable or payable may take one row per party (#689), plus one without a party (the unallocated rest).
+  // receivable or payable may take one row per party (#689), plus one without a party (the unallocated rest), or
+  // multiple rows for one party when EVERY repeated row carries an invoice number and issue date (#6905).
   const key = (row: (typeof rows)[number]) => `${row.accountCode}|${partyKey(row.party)}`;
-  const counts = new Map<string, number>();
-  for (const row of rows) if (!row.skipped && row.accountCode !== '') counts.set(key(row), (counts.get(key(row)) ?? 0) + 1);
-  for (const row of rows) if (!row.skipped && (counts.get(key(row)) ?? 0) > 1) row.errors.push('ACCOUNT_DUPLICATE');
+  const groups = new Map<string, Array<(typeof rows)[number]>>();
+  for (const row of rows) {
+    if (row.skipped || row.accountCode === '') continue;
+    const k = key(row);
+    const list = groups.get(k);
+    if (list) list.push(row);
+    else groups.set(k, [row]);
+  }
+  for (const group of groups.values()) {
+    if (group.length <= 1) continue;
+    const first = group[0]!;
+    const allHaveInvoice = isPartyAccount(first.accountCode) && first.party !== null && group.every((r) => r.rawInvoiceNumber !== '' && r.rawIssueDate !== '');
+    if (!allHaveInvoice) {
+      for (const row of group) row.errors.push('ACCOUNT_DUPLICATE');
+      continue;
+    }
+    const invoiceCounts = new Map<string, number>();
+    for (const row of group) {
+      const invKey = row.rawInvoiceNumber.toLocaleLowerCase('vi');
+      invoiceCounts.set(invKey, (invoiceCounts.get(invKey) ?? 0) + 1);
+    }
+    for (const row of group) {
+      if ((invoiceCounts.get(row.rawInvoiceNumber.toLocaleLowerCase('vi')) ?? 0) > 1) row.errors.push('INVOICE_DUPLICATE');
+    }
+    const isReceivable = first.accountCode.startsWith('131');
+    let groupTotal = zero();
+    for (const row of group) {
+      const amt = isReceivable ? row.debit : row.credit;
+      if (amt !== null) groupTotal = groupTotal.plus(amt);
+    }
+    if (groupTotal.greaterThanOrEqualTo(AMOUNT_LIMIT)) {
+      for (const row of group) {
+        if (!row.errors.includes('AMOUNT_TOO_LARGE')) row.errors.push('AMOUNT_TOO_LARGE');
+      }
+    }
+  }
 
   let debitTotal = zero();
   let creditTotal = zero();
   for (const row of rows) {
     if (row.debit !== null) debitTotal = debitTotal.plus(row.debit);
     if (row.credit !== null) creditTotal = creditTotal.plus(row.credit);
-  }
-
-  const lines: OpeningLine[] = [];
-  for (const row of rows) {
-    if (row.skipped || row.debit === null || row.credit === null) continue;
-    if (row.debit !== '0') lines.push({ lineNo: lines.length + 1, accountCode: row.accountCode, debit: row.debit, credit: '0', party: row.party });
-    if (row.credit !== '0') lines.push({ lineNo: lines.length + 1, accountCode: row.accountCode, debit: '0', credit: row.credit, party: row.party });
   }
 
   const errors: OpeningEntryError[] = [];
@@ -156,17 +232,63 @@ export function checkOpeningBalance(input: OpeningBalanceImport, chart: Readonly
   if (ledger.firstEntryDate !== null && ledger.firstEntryDate <= input.asOf) errors.push('AFTER_ENTRIES');
 
   const ok = errors.length === 0 && rows.every((r) => r.errors.length === 0);
+  const lines: OpeningLine[] = [];
+  const invoices: OpeningInvoiceItem[] = [];
+  if (ok) {
+    const emittedGroups = new Set<string>();
+    for (const row of rows) {
+      if (row.skipped || row.debit === null || row.credit === null) continue;
+      if (row.hasInvoice) {
+        const k = key(row);
+        if (emittedGroups.has(k)) continue;
+        emittedGroups.add(k);
+        const group = groups.get(k) ?? [row];
+        const isReceivable = row.accountCode.startsWith('131');
+        let groupTotal = zero();
+        for (const g of group) groupTotal = groupTotal.plus((isReceivable ? g.debit : g.credit) ?? '0');
+        const firstParty = group[0]?.party ?? row.party;
+        const mergedParty: OpeningParty | null = firstParty
+          ? { taxCode: firstParty.taxCode, name: group.find((g) => g.party?.name)?.party?.name ?? firstParty.name }
+          : null;
+        const lineNo = lines.length + 1;
+        lines.push({
+          lineNo,
+          accountCode: row.accountCode,
+          debit: isReceivable ? canonical(groupTotal) : '0',
+          credit: isReceivable ? '0' : canonical(groupTotal),
+          party: mergedParty,
+        });
+        for (const g of group) {
+          if (g.parsedIssueDate !== null) {
+            invoices.push({
+              lineNo,
+              invoiceNumber: g.rawInvoiceNumber,
+              issueDate: g.parsedIssueDate,
+              dueDate: g.parsedDueDate,
+              amount: (isReceivable ? g.debit : g.credit) ?? '0',
+            });
+          }
+        }
+      } else {
+        if (row.debit !== '0') lines.push({ lineNo: lines.length + 1, accountCode: row.accountCode, debit: row.debit, credit: '0', party: row.party });
+        if (row.credit !== '0') lines.push({ lineNo: lines.length + 1, accountCode: row.accountCode, debit: '0', credit: row.credit, party: row.party });
+      }
+    }
+  }
+
   return {
     preview: {
       asOf: input.asOf,
-      rows: rows.map(({ party: _party, ...row }) => row),
+      rows: rows.map(({ party: _p, hasInvoice: _h, rawInvoiceNumber: _rn, rawIssueDate: _ri, parsedIssueDate: _pi, parsedDueDate: _pd, ...row }) => row),
       totals: { debit: canonical(debitTotal), credit: canonical(creditTotal), difference: canonical(debitTotal.minus(creditTotal)) },
       errors,
       openingEntry: ledger.openingEntry,
       firstEntryDate: ledger.firstEntryDate,
-      lines: ok ? lines.length : 0,
+      lines: lines.length,
+      invoices: invoices.length,
       ok,
     },
-    lines: ok ? lines : [],
+    lines,
+    invoices,
   };
 }

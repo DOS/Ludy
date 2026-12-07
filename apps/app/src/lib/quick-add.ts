@@ -144,6 +144,7 @@ export interface BuildTodoCreateOptions {
   defaultListId?: string | null | undefined;
   defaultSectionId?: string | null | undefined;
   defaultPriority?: TodoPriority | undefined;
+  defaultDueOn?: string | null | undefined;
 }
 
 function normalizeListLookup(name: string): string {
@@ -191,7 +192,7 @@ export function buildTodoCreatePayload(
   const title = buildTitleWithoutSpans(input, consumedSpans).slice(0, TODO_TITLE_MAX).trim();
   if (title === '') return null;
 
-  const dueOn = parsed.dueOn;
+  const dueOn = parsed.dueOn ?? opts.defaultDueOn ?? null;
   const dueTime = dueOn !== null ? parsed.dueTime : null;
   // Require a 15s skew buffer so slight client/server clock drift falls back cleanly to `'auto'` rather than 400 TODO_REMINDER_PAST.
   const reminder: TodoCreateInput['reminder'] =

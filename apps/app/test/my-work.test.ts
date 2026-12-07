@@ -27,6 +27,7 @@ const todo = (id: string, group: TodoSummary['group'], extra: Partial<TodoSummar
   dueOn: null,
   dueAt: null,
   dueTime: null,
+  deadlineDate: null,
   durationMinutes: null,
   calendarEventId: null,
   timeZone: 'Asia/Ho_Chi_Minh',

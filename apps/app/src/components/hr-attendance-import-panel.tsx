@@ -25,7 +25,7 @@ import { Label } from '@ludy/ui/components/label';
 import { NativeSelect, NativeSelectOption } from '@ludy/ui/components/native-select';
 import { TableCell, TableRow } from '@ludy/ui/components/table';
 import { formatMinutesLabel, formatVietnamTime } from './hr-attendance-checkin-card.tsx';
-import { DataTable, ErrorText } from './ui.tsx';
+import { DataTable, ErrorText, LoadError } from './ui.tsx';
 import { useFormat, useLocaleSetting } from '../i18n/provider.tsx';
 import { client, errorMessage, orpc } from '../lib/api.ts';
 import { PHONE_TARGET } from '../lib/touch-target.ts';
@@ -41,14 +41,22 @@ export async function sha256HexBytes(bytes: Uint8Array): Promise<string> {
   return [...new Uint8Array(digest)].map((b) => b.toString(16).padStart(2, '0')).join('');
 }
 
-export async function parseAttendanceXlsxToSheet(bytes: Uint8Array): Promise<{
+export interface ParseAttendanceSheetMessages {
+  emptySheet?: string;
+  maxRowsExceeded?: string;
+}
+
+export async function parseAttendanceXlsxToSheet(
+  bytes: Uint8Array,
+  messages?: ParseAttendanceSheetMessages,
+): Promise<{
   headers: string[];
   rows: HrAttendanceImportSheetRow[];
 }> {
   const sheetRows = await readFirstSheet(bytes, { refuseMacros: true, refuseFormulas: true });
   const rowNumbers = [...sheetRows.keys()].sort((a, b) => a - b);
   if (rowNumbers.length < 2) {
-    throw new Error('empty_sheet');
+    throw new Error(messages?.emptySheet ?? 'empty_sheet');
   }
   const headerRowNum = rowNumbers[0]!;
   const headerCells = sheetRows.get(headerRowNum)!;
@@ -70,11 +78,11 @@ export async function parseAttendanceXlsxToSheet(bytes: Uint8Array): Promise<{
     }
     if (hasValue) rows.push({ rowNumber: rowNo, cells });
     if (rows.length > HR_ATTENDANCE_IMPORT_MAX_ROWS) {
-      throw new Error(`Exceeded maximum ${HR_ATTENDANCE_IMPORT_MAX_ROWS} rows`);
+      throw new Error(messages?.maxRowsExceeded ?? `Exceeded maximum ${HR_ATTENDANCE_IMPORT_MAX_ROWS} rows`);
     }
   }
   if (rows.length === 0) {
-    throw new Error('empty_sheet');
+    throw new Error(messages?.emptySheet ?? 'empty_sheet');
   }
   return { headers, rows };
 }
@@ -113,7 +121,10 @@ export function HrAttendanceImportPanel({ legalEntityId, onCommitted, onClose }:
       const fileSha256 = await sha256HexBytes(rawBytes);
 
       if (lower.endsWith('.xlsx')) {
-        const { headers, rows } = await parseAttendanceXlsxToSheet(rawBytes);
+        const { headers, rows } = await parseAttendanceXlsxToSheet(rawBytes, {
+          emptySheet: t('emptySheet'),
+          maxRowsExceeded: t('maxRowsExceeded', { max: HR_ATTENDANCE_IMPORT_MAX_ROWS }),
+        });
         return client.hr.attendance.import.preview({
           ...(legalEntityId ? { legalEntityId } : {}),
           fileType: 'xlsx',
@@ -353,6 +364,7 @@ export function HrAttendanceImportPanel({ legalEntityId, onCommitted, onClose }:
 
           {preview.previewRows.length > 0 && (
             <DataTable
+              stacked
               head={[
                 t('colRow'),
                 t('colEmployee'),
@@ -365,18 +377,18 @@ export function HrAttendanceImportPanel({ legalEntityId, onCommitted, onClose }:
             >
               {preview.previewRows.slice(0, 100).map((row) => (
                 <TableRow key={`${row.rowNumber}:${row.rawCode ?? row.rawName ?? ''}`} data-testid={`hr-import-row-${row.rowNumber}`}>
-                  <TableCell className="tabular-nums">{row.rowNumber}</TableCell>
-                  <TableCell>
+                  <TableCell data-label={t('colRow')} className="tabular-nums">{row.rowNumber}</TableCell>
+                  <TableCell data-label={t('colEmployee')}>
                     <div className="font-medium">{row.employeeName ?? row.rawName ?? row.rawCode ?? '-'}</div>
                     {row.rawCode && row.employeeName && (
                       <div className="text-xs text-muted-foreground">{row.rawCode}</div>
                     )}
                   </TableCell>
-                  <TableCell className="tabular-nums">{row.workDate ?? '-'}</TableCell>
-                  <TableCell className="tabular-nums">{formatVietnamTime(row.checkedInAt)}</TableCell>
-                  <TableCell className="tabular-nums">{formatVietnamTime(row.checkedOutAt)}</TableCell>
-                  <TableCell className="tabular-nums">{formatMinutesLabel(row.workedMinutes)}</TableCell>
-                  <TableCell>
+                  <TableCell data-label={t('colDate')} className="tabular-nums">{row.workDate ?? '-'}</TableCell>
+                  <TableCell data-label={t('colIn')} className="tabular-nums">{formatVietnamTime(row.checkedInAt)}</TableCell>
+                  <TableCell data-label={t('colOut')} className="tabular-nums">{formatVietnamTime(row.checkedOutAt)}</TableCell>
+                  <TableCell data-label={t('colDuration')} className="tabular-nums">{formatMinutesLabel(row.workedMinutes)}</TableCell>
+                  <TableCell data-label={t('colReconcile')}>
                     <div className="flex flex-wrap gap-1">
                       <Badge
                         variant={
@@ -411,10 +423,13 @@ export function HrAttendanceImportPanel({ legalEntityId, onCommitted, onClose }:
 
       <div className="space-y-2" data-testid="hr-attendance-import-history">
         <h3 className="text-sm font-semibold">{t('historyTitle', { count: batches.length })}</h3>
-        {batches.length === 0 ? (
+        {batchesQ.isError ? (
+          <LoadError error={batchesQ.error} refetch={batchesQ.refetch} isFetching={batchesQ.isFetching} />
+        ) : batches.length === 0 ? (
           <p className="text-xs text-muted-foreground">{t('historyEmpty')}</p>
         ) : (
           <DataTable
+            stacked
             head={[
               t('colFile'),
               t('colVendor'),
@@ -426,12 +441,12 @@ export function HrAttendanceImportPanel({ legalEntityId, onCommitted, onClose }:
           >
             {batches.map((b) => (
               <TableRow key={b.id} data-testid={`hr-import-batch-${b.id}`}>
-                <TableCell className="font-medium">{b.sourceFilename}</TableCell>
-                <TableCell>{t(`vendors.${b.vendorFormat}`)}</TableCell>
-                <TableCell className="tabular-nums">{b.periodMonth ?? '-'}</TableCell>
-                <TableCell className="tabular-nums">{b.importedLogs}</TableCell>
-                <TableCell className="tabular-nums">{b.skippedDuplicates}</TableCell>
-                <TableCell>
+                <TableCell data-label={t('colFile')} className="font-medium">{b.sourceFilename}</TableCell>
+                <TableCell data-label={t('colVendor')}>{t(`vendors.${b.vendorFormat}`)}</TableCell>
+                <TableCell data-label={t('colMonth')} className="tabular-nums">{b.periodMonth ?? '-'}</TableCell>
+                <TableCell data-label={t('colImported')} className="tabular-nums">{b.importedLogs}</TableCell>
+                <TableCell data-label={t('colSkipped')} className="tabular-nums">{b.skippedDuplicates}</TableCell>
+                <TableCell data-label={t('colStatus')}>
                   <Badge variant={b.status === 'committed' ? 'brand' : 'secondary'}>
                     {t(`batchStatuses.${b.status}`)}
                   </Badge>

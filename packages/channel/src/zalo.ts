@@ -30,11 +30,19 @@ import { platformLink, RECENT_PAGES_MAX, RECENT_POSTS_MAX, recentSince } from '.
 import type { RecentPost, RecentPostsInput, RecentPostsResult } from './index.ts';
 import type { ConversationAdapter, ConversationCallResult, ConversationHistoryInput, ConversationHistoryResult, ConversationProfileInput, ConversationProfileResult, ConversationReplyInput, InboundConversationEvent } from './conversation.ts';
 
-export const ZALO_HOSTS = ['oauth.zaloapp.com', 'openapi.zalo.me'] as const;
+export const ZALO_HOSTS = ['oauth.zaloapp.com', 'openapi.zalo.me', 'business.openapi.zalo.me'] as const;
 const TOKEN_URL = 'https://oauth.zaloapp.com/v4/oa/access_token';
 const API = 'https://openapi.zalo.me/v2.0';
 // Customer care messages (the conversation core's replies) are on v3.0 [S].
 const API_V3 = 'https://openapi.zalo.me/v3.0';
+// Zalo Notification Service (ZNS) booking reminder template API (#6829): paid per delivered template message from the
+// business's own prepaid ZNS wallet, sent only with a Zalo-approved template ID and structured template_data (never AI text).
+const API_ZNS = 'https://business.openapi.zalo.me';
+const ZNS_PHONE_RE = /^84[35789]\d{8}$/;
+const ZNS_BALANCE_ERRORS = new Set([-112, -115, -133, -147]);
+const ZNS_TEMPLATE_ERRORS = new Set([-108, -113, -114, -131]);
+const ZNS_PHONE_ERRORS = new Set([-105, -109]);
+const ZNS_RATE_ERRORS = new Set([-32, -119, -132]);
 // Zalo's error codes for a token it no longer accepts; -220 is "access_token is expired or removed" in the OA error
 // table (developers.zalo.me, "Mã lỗi Official Account API").
 const TOKEN_ERRORS = new Set([-216, -220, -124, -118]);
@@ -76,6 +84,47 @@ const VIDEO_CALL_MARGIN_MS = 90_000;
 // Zalo's video statuses that end the wait without a video (upload_video/verify): locked, failed, deleted.
 const VIDEO_DEAD: Readonly<Record<number, string>> = { 2: 'ZALO_VIDEO_LOCKED', 4: 'ZALO_VIDEO_FAILED', 5: 'ZALO_VIDEO_DELETED' };
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+
+export interface ZaloZnsTemplateData {
+  customer_name: string;
+  booking_title: string;
+  booking_time: string;
+  business_name: string;
+  booking_location?: string;
+}
+
+export interface ZaloZnsSendInput {
+  secret: string;
+  phone: string;
+  templateId: string;
+  templateData: ZaloZnsTemplateData;
+  trackingId: string;
+}
+
+export type ZaloZnsSendResult =
+  | { kind: 'sent'; msgId: string }
+  | { kind: 'failed'; code: string; message?: string }
+  | { kind: 'unknown'; code: string; message?: string };
+
+interface ZnsSendAnswer {
+  msg_id?: unknown;
+}
+
+function zaloZnsErrorResult(error: unknown): ZaloZnsSendResult {
+  if (error instanceof ZaloError) {
+    if (error.code !== undefined) {
+      if (TOKEN_ERRORS.has(error.code)) return { kind: 'failed', code: 'ZALO_TOKEN_REFUSED', message: error.message.slice(0, 300) };
+      if (ZNS_BALANCE_ERRORS.has(error.code)) return { kind: 'failed', code: 'ZALO_ZNS_INSUFFICIENT_BALANCE', message: error.message.slice(0, 300) };
+      if (ZNS_TEMPLATE_ERRORS.has(error.code)) return { kind: 'failed', code: 'ZALO_ZNS_TEMPLATE_INVALID', message: error.message.slice(0, 300) };
+      if (ZNS_PHONE_ERRORS.has(error.code)) return { kind: 'failed', code: 'ZALO_ZNS_PHONE_INVALID', message: error.message.slice(0, 300) };
+      if (ZNS_RATE_ERRORS.has(error.code)) return { kind: 'failed', code: 'ZALO_ZNS_RATE_LIMITED', message: error.message.slice(0, 300) };
+      if (ACCESS_ERRORS.has(error.code)) return { kind: 'failed', code: 'ZALO_ZNS_ACCESS_DENIED', message: error.message.slice(0, 300) };
+    }
+    if (error.status >= 500 || error.status === 429) return { kind: 'unknown', code: `HTTP_${error.status}`, message: error.message.slice(0, 300) };
+    return { kind: 'failed', code: error.code !== undefined ? `ZALO_ZNS_${error.code}` : `HTTP_${error.status}`, message: error.message.slice(0, 300) };
+  }
+  return { kind: 'unknown', code: 'ZALO_ZNS_NETWORK', message: error instanceof Error ? error.message.slice(0, 300) : 'network error' };
+}
 
 export interface ZaloAppConfig {
   appId: string;
@@ -912,6 +961,37 @@ export class ZaloOaPublisher implements Publisher {
       // A refused token, or Zalo refusing the article itself (a 4xx), ends the check; a token still processing or an
       // answer that did not come is checked again later.
       return result.kind === 'rejected' && (result.error === 'token_expired' || result.error === 'bad_request') ? result : { kind: 'pending', externalRef: token, checkAfterSeconds: CHECK_AFTER_SECONDS };
+    }
+  }
+
+  // Sends one fixed Zalo-approved ZNS booking reminder template (#6829). Never accepts free-form AI text:
+  // only structured booking fields bound to the approved template_id, through the host-allowlisted ZaloClient.
+  async sendZnsTemplate(input: ZaloZnsSendInput): Promise<ZaloZnsSendResult> {
+    const s = zaloSecretOf(input.secret);
+    if (!s) return { kind: 'failed', code: 'NO_ACCESS_TOKEN' };
+    if (!ZNS_PHONE_RE.test(input.phone)) return { kind: 'failed', code: 'ZALO_ZNS_PHONE_INVALID' };
+    if (!/^[A-Za-z0-9_-]{1,64}$/.test(input.templateId)) return { kind: 'failed', code: 'ZALO_ZNS_TEMPLATE_INVALID' };
+    const templateData: Record<string, string> = {
+      customer_name: input.templateData.customer_name.slice(0, 100),
+      booking_title: input.templateData.booking_title.slice(0, 120),
+      booking_time: input.templateData.booking_time.slice(0, 64),
+      business_name: input.templateData.business_name.slice(0, 100),
+      ...(input.templateData.booking_location ? { booking_location: input.templateData.booking_location.slice(0, 200) } : {}),
+    };
+    try {
+      const answer = await this.client.api<ZnsSendAnswer>('POST', 'message/template', s.accessToken, {
+        base: API_ZNS,
+        json: {
+          phone: input.phone,
+          template_id: input.templateId,
+          template_data: templateData,
+          tracking_id: input.trackingId.slice(0, 48),
+        },
+      });
+      const msgId = typeof answer?.msg_id === 'string' || typeof answer?.msg_id === 'number' ? String(answer.msg_id) : '';
+      return msgId ? { kind: 'sent', msgId } : { kind: 'unknown', code: 'ZALO_ZNS_NO_MSG_ID' };
+    } catch (error) {
+      return zaloZnsErrorResult(error);
     }
   }
 }

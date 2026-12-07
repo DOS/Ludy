@@ -29,6 +29,7 @@ import {
   type SignTemplatePrefillSalesOrderContext,
 } from '@ludy/agent';
 import {
+  SIGN_ATTACHMENT_MAX_BYTES,
   SIGN_CONTRACT_DECIMAL_VALUE_PATTERN,
   SIGN_PLAYBOOK_MAX_TOTAL_CHARS,
   SIGN_BULK_CHECK_HEADERS_MAX,
@@ -96,7 +97,9 @@ import {
 import type { z } from 'zod';
 import {
   DomainError,
+  readVerified,
   type Actor,
+  type BlobStore,
   type Runtime,
   type SystemActor,
   type UserActor,
@@ -1635,6 +1638,7 @@ export interface ProposeEnvelopeKycCheckParams {
   expectedSignerName?: string | null | undefined;
   attachmentPages?: readonly SignAiPageInput[] | undefined;
   inspectAttachmentPages?: ((source: SignKycSource) => Promise<readonly SignAiPageInput[]>) | undefined;
+  store?: BlobStore | undefined;
   meter: AiMeter | 'runtime';
   meterOptions?: MeterOptions | undefined;
   promptVersion?: string | undefined;
@@ -1663,6 +1667,26 @@ function normalizeKycAttachmentPages(
     out.push({ page: page.page, text: page.text });
   }
   return out;
+}
+
+function hasValidKycImageMagicBytes(bytes: Uint8Array, mediaType: string): boolean {
+  if (mediaType === 'image/jpeg') {
+    return bytes.byteLength >= 3 && bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff;
+  }
+  if (mediaType === 'image/png') {
+    return (
+      bytes.byteLength >= 8 &&
+      bytes[0] === 0x89 &&
+      bytes[1] === 0x50 &&
+      bytes[2] === 0x4e &&
+      bytes[3] === 0x47 &&
+      bytes[4] === 0x0d &&
+      bytes[5] === 0x0a &&
+      bytes[6] === 0x1a &&
+      bytes[7] === 0x0a
+    );
+  }
+  return false;
 }
 
 export async function proposeEnvelopeKycCheck(
@@ -1699,6 +1723,8 @@ export async function proposeEnvelopeKycCheck(
     return kycOutcome('not_ready', await safeExisting());
   }
 
+  const visionMediaType: 'image/jpeg' | 'image/png' | null =
+    source.contentType === 'image/jpeg' || source.contentType === 'image/png' ? source.contentType : null;
   const fallbackStoredPages = normalizeKycAttachmentPages(
     source.storedTextPreview && source.storedTextPreview.trim().length > 0
       ? [{ page: 1, text: source.storedTextPreview }]
@@ -1708,6 +1734,7 @@ export async function proposeEnvelopeKycCheck(
   const explicitPages = params.attachmentPages !== undefined ? normalizeKycAttachmentPages(params.attachmentPages) : null;
   if (
     source.contentType !== 'application/pdf' &&
+    !(visionMediaType !== null && params.store) &&
     (!explicitPages || explicitPages.length === 0) &&
     !params.inspectAttachmentPages &&
     fallbackStoredPages.length === 0
@@ -1731,8 +1758,25 @@ export async function proposeEnvelopeKycCheck(
     preResolvedPages = inspectedPages.length > 0 ? inspectedPages : fallbackStoredPages;
   }
 
+  let visionImage: { bytes: Uint8Array; mediaType: 'image/jpeg' | 'image/png' } | undefined;
   if (preResolvedPages.length === 0) {
-    return kycOutcome('no_text', await safeExisting());
+    if (visionMediaType !== null && params.store && source.sizeBytes > 0 && source.sizeBytes <= SIGN_ATTACHMENT_MAX_BYTES) {
+      try {
+        const bytes = await readVerified(
+          params.store,
+          { key: source.storageKey, generation: source.generation, sha256: source.fileSha256 },
+          SIGN_ATTACHMENT_MAX_BYTES,
+        );
+        if (hasValidKycImageMagicBytes(bytes, visionMediaType)) {
+          visionImage = { bytes, mediaType: visionMediaType };
+        }
+      } catch (error: unknown) {
+        console.warn('[sign-ai] kyc image read failed', error instanceof Error ? error.name : typeof error);
+      }
+    }
+    if (!visionImage) {
+      return kycOutcome('no_text', await safeExisting());
+    }
   }
 
   const rateBudget = ai.kycBudget ?? ai.budget;
@@ -1773,7 +1817,7 @@ export async function proposeEnvelopeKycCheck(
     );
     const extractedPages: SignAiExtractedPage[] = preResolvedPages.filter((p) => p.page <= maxPage);
 
-    if (extractedPages.length === 0) {
+    if (extractedPages.length === 0 && !visionImage) {
       return kycOutcome('no_text', await safeExisting());
     }
 
@@ -1793,6 +1837,7 @@ export async function proposeEnvelopeKycCheck(
         expectedTaxCode: params.expectedTaxCode ?? null,
         pageCount: maxPage,
         pages: extractedPages,
+        ...(visionImage ? { image: visionImage } : {}),
       }),
     );
 

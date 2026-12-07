@@ -943,11 +943,15 @@ export const zEngageProposalAbout = z.object({
     'assigneeState',
     'campaign',
     'campaignSubject',
+    'order',
+    'carrier',
+    'quotedFee',
     'campaignState',
     'campaignRevision',
     'campaignAudience',
     'campaignTopic',
     'campaignAi',
+    'citationState',
   ]),
   value: z.string(),
 });
@@ -2599,6 +2603,7 @@ export const zSocialBioPage = z.object({
   buttons: z.array(z.object({ label: z.string(), url: z.string() })),
   showPosts: z.boolean(),
   published: z.boolean(),
+  inquiryEnabled: z.boolean(),
   updatedAt: z.string(),
   clicks: z.record(z.string(), z.number()),
 });
@@ -2610,6 +2615,7 @@ export const zSocialBioSave = z.strictObject({
   buttons: z.array(z.strictObject({ label: z.string().trim().min(1).max(60), url: z.url({ protocol: /^https?$/ }).max(2000) })).max(12),
   showPosts: z.boolean(),
   published: z.boolean(),
+  inquiryEnabled: z.boolean().optional(),
 });
 // A blog feed an org drafts posts from (#708), and how its reads went.
 export const zSocialFeed = z.object({

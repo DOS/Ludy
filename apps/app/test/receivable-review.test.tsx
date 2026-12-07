@@ -68,4 +68,20 @@ describe('the overdue receivables card', () => {
     expect(html).toContain('data-testid="receivable-review-empty"');
     expect(html).not.toContain('data-testid="receivable-review-row"');
   });
+
+  it('words an opening-balance invoice as the opening balance in both languages while regular invoices keep series and number (#6920)', () => {
+    const withOpening: ReceivableReview = {
+      ...DATA,
+      invoices: [
+        { documentId: 'd-open', partyId: 'p-1', partyName: 'Khách A', series: '', number: 'HD-1', date: '2024-11-01', dueDate: '2024-12-01', amountDue: '5000', daysOverdue: 760, monthsOverdue: 25, band: 'years_2_to_3', opening: true },
+        DATA.invoices[0]!,
+      ],
+    };
+    const viHtml = render('vi', withOpening);
+    expect(viHtml).toContain('Số dư đầu kỳ, hóa đơn số HD-1');
+    expect(viHtml).toContain('C26TAA 6');
+    const enHtml = render('en', withOpening);
+    expect(enHtml).toContain('Opening balance, invoice no. HD-1');
+    expect(enHtml).toContain('C26TAA 6');
+  });
 });

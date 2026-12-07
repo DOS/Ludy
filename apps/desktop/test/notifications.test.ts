@@ -243,4 +243,52 @@ describe('createNotificationPoller', () => {
     expect(shown).toHaveLength(6);
     poller.stop();
   });
+
+  it('polls apiUrl and opens notification links on ludyUrl in split-origin mode (#7061)', async () => {
+    const appOrigin = 'https://app.ludy.vn';
+    const apiOrigin = 'https://api.ludy.vn';
+    const item = {
+      id: '44444444-4444-4444-8444-444444444444',
+      kind: 'kernel.approval_waiting',
+      subjectType: 'proposal',
+      subjectId: '55555555-5555-4555-8555-555555555555',
+      createdAt: '2026-11-30T00:01:00.000Z',
+      read: false,
+    };
+    let feed: Array<typeof item> = [];
+    const fetchedUrls: string[] = [];
+    const opened: string[] = [];
+    const shown: Array<{ onClick: () => void }> = [];
+
+    const poller = createNotificationPoller({
+      fetch: async (url) => {
+        fetchedUrls.push(String(url));
+        return json(200, { json: { items: feed } });
+      },
+      getSession: () => ({
+        ludyUrl: appOrigin,
+        apiUrl: apiOrigin,
+        token: 'crx_tok',
+        orgSlug: 'acme',
+        notificationsEnabled: true,
+      }),
+      isOptedIn: () => true,
+      showNotification: (n) => void shown.push(n),
+      openExternal: async (url) => void opened.push(url),
+      onUnauthorized: async () => undefined,
+      setInterval: () => 1,
+      clearInterval: () => undefined,
+    });
+
+    poller.refreshConfig();
+    await poller.pollNow();
+    feed = [item];
+    await poller.pollNow();
+    expect(fetchedUrls.every((u) => u === `${apiOrigin}/api/rpc/notifications/desktopFeed`)).toBe(true);
+    expect(shown).toHaveLength(1);
+    shown[0]!.onClick();
+    await new Promise((r) => setTimeout(r, 0));
+    expect(opened).toEqual([`${appOrigin}/o/acme/inbox/55555555-5555-4555-8555-555555555555`]);
+    poller.stop();
+  });
 });

@@ -72,6 +72,7 @@ function KycSlotRow({ envelopeId, slot, canWrite, onDownloadAttachment }: KycSlo
     findings?.expectedEntityName ?? slot.obligationCounterpartyName ?? '',
   );
   const [expectedTaxCode, setExpectedTaxCode] = useState(findings?.expectedTaxCode ?? '');
+  const [idQrOrText, setIdQrOrText] = useState('');
   const [manualNote, setManualNote] = useState(findings?.manualNote ?? '');
   const [dirtyInputs, setDirtyInputs] = useState(false);
   const [previewOpen, setPreviewOpen] = useState(false);
@@ -138,6 +139,7 @@ function KycSlotRow({ envelopeId, slot, canWrite, onDownloadAttachment }: KycSlo
         fieldId: slot.fieldId,
         expectedEntityName: expectedEntity.trim() || null,
         expectedTaxCode: expectedTaxCode.trim() || null,
+        ...(idQrOrText.trim() ? { idQrOrText: idQrOrText.trim() } : {}),
         ...(pages !== undefined ? { attachmentPages: pages } : {}),
       });
     },
@@ -212,6 +214,7 @@ function KycSlotRow({ envelopeId, slot, canWrite, onDownloadAttachment }: KycSlo
   const docKind = findings?.documentKind ?? 'other';
   const entityInputId = `kyc-expected-entity-${slot.fieldId}`;
   const mstInputId = `kyc-expected-mst-${slot.fieldId}`;
+  const idQrInputId = `kyc-id-qr-text-${slot.fieldId}`;
   const noteInputId = `kyc-manual-note-${slot.fieldId}`;
 
   return (
@@ -304,6 +307,19 @@ function KycSlotRow({ envelopeId, slot, canWrite, onDownloadAttachment }: KycSlo
               }}
             />
           </div>
+          <div className="space-y-1 sm:col-span-2">
+            <Label htmlFor={idQrInputId} className="text-[11px]">
+              {t('kyc.idQrOrTextLabel')}
+            </Label>
+            <Input
+              id={idQrInputId}
+              value={idQrOrText}
+              placeholder={t('kyc.idQrOrTextPlaceholder')}
+              className="h-8 font-mono text-xs max-md:min-h-11"
+              onChange={(e) => setIdQrOrText(e.target.value)}
+              data-testid={`sign-kyc-id-qr-input-${slot.fieldId}`}
+            />
+          </div>
         </div>
       ) : null}
 
@@ -333,7 +349,13 @@ function KycSlotRow({ envelopeId, slot, canWrite, onDownloadAttachment }: KycSlo
               onClick={() => analyzeVyMutation.mutate()}
               data-testid={`sign-kyc-analyze-vy-${slot.fieldId}`}
             >
-              <span>{analyzeVyMutation.isPending ? t('kyc.analyzingVy') : t('kyc.analyzeVyButton')}</span>
+              <span>
+                {analyzeVyMutation.isPending
+                  ? t('kyc.analyzingVy')
+                  : isImage
+                    ? t('kyc.analyzeVyImageButton')
+                    : t('kyc.analyzeVyButton')}
+              </span>
               <Badge variant="outline" className="px-1.5 py-0 text-[10px]">
                 {t('kyc.proposalBadge')}
               </Badge>
@@ -409,6 +431,28 @@ function KycSlotRow({ envelopeId, slot, canWrite, onDownloadAttachment }: KycSlo
               <p className="text-muted-foreground">{t('kyc.pdfPreviewHint')}</p>
             )}
           </div>
+        </div>
+      ) : null}
+
+      {findings?.maskedIdNumber || findings?.extractedSignerName ? (
+        <div
+          className="flex flex-wrap items-center gap-2 rounded border border-border bg-muted/40 px-2.5 py-1.5 text-[11px]"
+          data-testid={`sign-kyc-id-summary-${slot.fieldId}`}
+        >
+          {findings.extractedSignerName ? (
+            <span className="text-foreground">
+              {t('kyc.extractedSignerNameLabel', { name: findings.extractedSignerName })}
+            </span>
+          ) : null}
+          {findings.maskedIdNumber ? (
+            <Badge
+              variant="secondary"
+              className="font-mono text-[11px]"
+              data-testid={`sign-kyc-masked-id-${slot.fieldId}`}
+            >
+              {t('kyc.maskedIdLabel', { masked: findings.maskedIdNumber })}
+            </Badge>
+          ) : null}
         </div>
       ) : null}
 

@@ -2,7 +2,7 @@
 import { client, orglessClient, orpc, queryClient } from './api.ts';
 import { auth } from './auth.ts';
 import { forgetInvite } from './invite.ts';
-import { clearOauthMfaAttempt } from './oauth-login.ts';
+import { clearOauthLoginAttempt, clearOauthMfaAttempt, markOauthSignedOut } from './oauth-login.ts';
 import { clearRecentItems } from './palette-recents.ts';
 import { forgetPushDevice } from './push.ts';
 import { clearAllCreatedDocxWarnings } from './sign-docx-notices.ts';
@@ -21,6 +21,8 @@ export async function signOut(options: { keepInvite?: boolean } = {}): Promise<v
   // and the upload still has the session it needs. If the upload fails the copy stays on the device and is offered again.
   await stopAndSave({ quiet: true });
   if (!options.keepInvite) forgetInvite();
+  markOauthSignedOut();
+  clearOauthLoginAttempt();
   clearOauthMfaAttempt();
   forgetShare();
   clearRecentItems();

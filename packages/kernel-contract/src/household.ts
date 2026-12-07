@@ -153,22 +153,44 @@ export const HOUSEHOLD_RETURN_FORMS = ['01/CNKD', '02/CNKD-TNCN-QTT'] as const;
 export const zHouseholdReturnForm = z.enum(HOUSEHOLD_RETURN_FORMS);
 // The last year a return worksheet can be asked for: the export's audit row names the year as a ledger period (LEDGER_PERIOD_PATTERN, 20xx), so a later year would pass the query and fail at the audit step.
 const HOUSEHOLD_RETURN_MAX_YEAR = 2099;
-export const zHouseholdCnkdGet = z.strictObject({
-  legalEntityId: zId,
-  year: z.number().int().min(2026).max(HOUSEHOLD_RETURN_MAX_YEAR),
-  quarter: z.union([z.literal(1), z.literal(2), z.literal(3), z.literal(4)]),
-  split: z.array(z.strictObject({ trade: zHouseholdTrade, revenue: zMoney })).max(HOUSEHOLD_TRADES.length).optional(),
-  // With several trades: the split of the year's revenue before the quarter (per ask, nothing stored), optional single preferred trade, and optional custom per-trade deduction allocation (#3710 slice 3, #6783).
-  splitBefore: z.array(z.strictObject({ trade: zHouseholdTrade, revenue: zMoney })).max(HOUSEHOLD_TRADES.length).optional(),
-  deductionTrade: zHouseholdTrade.optional(),
-  deductionAllocation: z.array(zHouseholdDeductionAllocation).max(HOUSEHOLD_TRADES.length).optional(),
-  forExport: z.boolean().optional(),
-});
+export const HOUSEHOLD_CNKD_MONTHS = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12] as const;
+export type HouseholdCnkdMonth = (typeof HOUSEHOLD_CNKD_MONTHS)[number];
+export const zHouseholdCnkdGet = z
+  .strictObject({
+    legalEntityId: zId,
+    year: z.number().int().min(2026).max(HOUSEHOLD_RETURN_MAX_YEAR),
+    quarter: z.union([z.literal(1), z.literal(2), z.literal(3), z.literal(4)]).optional(),
+    // Monthly 01/CNKD variant for households above 50 billion VND yearly revenue (Decree 68/2026 Art. 10.1 and Art. 8.3.b, #6875); mutually exclusive with `quarter`.
+    month: z.number().int().min(1).max(12).optional(),
+    split: z.array(z.strictObject({ trade: zHouseholdTrade, revenue: zMoney })).max(HOUSEHOLD_TRADES.length).optional(),
+    // With several trades: the split of the year's revenue before the period (per ask, nothing stored), optional single preferred trade, and optional custom per-trade deduction allocation (#3710 slice 3, #6783).
+    splitBefore: z.array(z.strictObject({ trade: zHouseholdTrade, revenue: zMoney })).max(HOUSEHOLD_TRADES.length).optional(),
+    deductionTrade: zHouseholdTrade.optional(),
+    deductionAllocation: z.array(zHouseholdDeductionAllocation).max(HOUSEHOLD_TRADES.length).optional(),
+    forExport: z.boolean().optional(),
+  })
+  .refine((v) => (v.quarter !== undefined) !== (v.month !== undefined), {
+    message: 'provide either quarter or month, not both',
+  });
 export type HouseholdCnkdGet = z.infer<typeof zHouseholdCnkdGet>;
 export const zHouseholdCnkdLine = z.strictObject({ trade: zHouseholdTrade, revenue: zMoney, vatPercent: z.string(), pitPercent: z.string(), vat: zMoney, pit: zMoney });
 export type HouseholdCnkdLine = z.infer<typeof zHouseholdCnkdLine>;
+// Income method (#6784 slice 3): the same periodic return of a household that pays PIT on income. `method` says which; with `income` the VAT lines and totals are the same (Decree 68/2026 Art. 3.2: the trade's VAT rate on all
+// revenue once the year's is above the threshold), `pit` and `pitPercent` of a line are '0' and not shown, and the provisional PIT of the period (Decree 68 Art. 10.2.b, "rate x revenue of the period", the rate and the base
+// not settled in the sources, #61) is HELD (`pitHeld`): `totals.tax` is the VAT alone, `exempt`, `due` and `overpaid` are null (the 50,000 VND rule is about the tax payable of both), and an unconfirmed `rule` entry says so.
 export const zHouseholdCnkd = z.strictObject({
-  period: z.strictObject({ year: z.number().int(), quarter: z.number().int().min(1).max(4), from: zLocalDate, to: zLocalDate }),
+  // Both are always set by the query; absent reads as the percentage method with nothing held, so a sheet built without them (a fixture) is still the percentage sheet it always was.
+  method: z.enum(HOUSEHOLD_PIT_METHODS).optional(),
+  pitHeld: z.boolean().optional(),
+  period: z.strictObject({
+    year: z.number().int(),
+    quarter: z.number().int().min(1).max(4).optional(),
+    month: z.number().int().min(1).max(12).optional(),
+    from: zLocalDate,
+    to: zLocalDate,
+    // Filing due date after the working-day rule (Decree 68/2026 Art. 8.3.a, 8.3.b, 10.1; Decree 252/2026 Art. 3(7)).
+    dueDate: zLocalDate.optional(),
+  }),
   household: z.strictObject({ name: z.string(), taxCode: z.string().nullable(), representativeName: z.string().nullable() }),
   form: z.strictObject({ form: zHouseholdReturnForm, version: z.string(), name: z.string(), status: zHouseholdRuleStatus }),
   revenue: zMoney,
@@ -187,7 +209,7 @@ export const zHouseholdCnkd = z.strictObject({
   exempt: zMoney.nullable(),
   due: zMoney.nullable(),
   overpaid: zMoney.nullable(),
-  unconfirmed: z.array(z.strictObject({ kind: z.enum(['form', 'rate', 'reduction', 'threshold']), key: z.string(), effectiveFrom: zLocalDate })),
+  unconfirmed: z.array(z.strictObject({ kind: z.enum(['form', 'rate', 'reduction', 'threshold', 'rule']), key: z.string(), effectiveFrom: zLocalDate })),
   commentary: z.boolean(),
 });
 export type HouseholdCnkd = z.infer<typeof zHouseholdCnkd>;

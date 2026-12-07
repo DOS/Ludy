@@ -12,6 +12,8 @@ import {
   InboxReader,
   PayrollCoworker,
   CitEstimateCoworker,
+  AdvanceSettleCoworker,
+  OpeningInvoiceDraftCoworker,
   QuarterSummaryCoworker,
   SchedulingReader,
   SignAcceptanceReader,
@@ -270,6 +272,7 @@ function createStubRuntime() {
     }),
     einvoiceRate: async () => ({ output: { sentence: 'Thue suat dieu chinh tu 10% xuong 8% theo quy dinh.' }, usage: zeroUsage }),
     stockSurplus: async () => ({ output: { sentence: 'Hang thua tri gia 150.000 dong dang cho xu ly.' }, usage: zeroUsage }),
+    stockCosting: async () => ({ output: { sentence: 'Nam 2026 ap dung phuong phap FIFO theo tung lo nhap.' }, usage: zeroUsage }),
     einvoiceReason: async () => ({ output: { choice: 1, why: 'Mo ta noi sai thong tin khach hang.' }, usage: zeroUsage }),
     laborCheck: async () => ({
       output: {
@@ -811,10 +814,33 @@ function createStubRuntime() {
       },
       usage: zeroUsage,
     }),
+    hrReviewDraft: async () => ({
+      output: {
+        managerSummary: 'Trong kỳ 2026-Q4, E1 đạt 90% tiến độ P1 và hoàn thành P2.',
+        managerStrengths: 'E1 phối hợp tốt với 1 ghi nhận chính thức và 2 kudos.',
+        managerGrowth: 'E1 tiếp tục chú trọng kiểm thử tích hợp ở kỳ tới.',
+      },
+      usage: zeroUsage,
+    }),
     hrCandidateEmailDraft: async () => ({
       output: {
         subject: '[{{company_name}}] Thư mời phỏng vấn vị trí {{role_title}}',
         body: 'Chào {{candidate_name}}, mời bạn ứng tuyển {{role_title}} tại {{company_name}} đặt lịch tại {{booking_link}}.',
+      },
+      usage: zeroUsage,
+    }),
+    hrCandidateScreenDraft: async () => ({
+      output: {
+        summary: 'Ứng viên C1 đạt mức khớp 50.0% cho vị trí Ke toan tong hop, nhân sự xem xét trực tiếp.',
+        explanation: 'C1 đã đáp ứng Excel và còn thiếu MISA AMIS trong bộ tiêu chí.',
+        interviewFocusPrompts: ['Hãy chia sẻ kinh nghiệm thực tế của bạn với MISA AMIS.'],
+      },
+      usage: zeroUsage,
+    }),
+    hrPitFinalizationSummary: async () => ({
+      output: {
+        summary: 'Năm tính thuế 2026 (2026-12-15): 1/2 nhân sự đã ủy quyền 08/UQ-QTT-TNCN, 1 nhân sự tự quyết toán chưa cấp 03/TNCN.',
+        highlights: ['E2: tự quyết toán (ineligible_mid_year), cần đánh dấu cấp chứng từ 03/TNCN.'],
       },
       usage: zeroUsage,
     }),
@@ -927,6 +953,19 @@ function createStubRuntime() {
     })),
     citEstimate: new CitEstimateCoworker(STUB_CONFIG, async () => ({
       output: { note: 'Lợi nhuận trước thuế từ đầu năm đến nay là 500.000.000 đồng, nên với thuế suất 17% thuế TNDN ước tính là 85.000.000 đồng.' },
+      usage: zeroUsage,
+    })),
+    openingInvoiceDraft: new OpeningInvoiceDraftCoworker(STUB_CONFIG, async () => ({
+      text: JSON.stringify({
+        rows: [{ invoiceNumber: 'HD001', issueDate: '2025-11-15', dueDate: '2025-12-15', amount: '5000000' }],
+      }),
+      usage: zeroUsage,
+    })),
+    advanceSettle: new AdvanceSettleCoworker(STUB_CONFIG, async () => ({
+      text: JSON.stringify({
+        selectedIds: ['11111111-1111-4111-8111-111111111111'],
+        note: 'Hoa don 0000123 khop ngay sau tam ung va nam trong so du 141.',
+      }),
       usage: zeroUsage,
     })),
     askBooks: new AskBooksCoworker(STUB_CONFIG, async () => ({

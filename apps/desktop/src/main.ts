@@ -183,7 +183,7 @@ async function main(): Promise<void> {
       autoUpdater.on('error', (error) => events.error(error.message));
     },
   };
-  const smokeDir = smokeDirFor(process.env, config.ludyUrl);
+  const smokeDir = smokeDirFor(process.env, config.ludyUrl, config.ludyApiUrl);
   type MacBundleStatus =
     | { kind: 'signed'; teamId: string }
     | { kind: 'unsigned' }
@@ -547,7 +547,7 @@ async function main(): Promise<void> {
   const sweeper = createRecordingSweeper({
     store: recordingStore,
     getSession: () => desktop.currentSession(),
-    upload: (sess, input) => uploadDesktopMedia(globalThis.fetch, sess.ludyUrl, sess.token, input),
+    upload: (sess, input) => uploadDesktopMedia(globalThis.fetch, sess.apiUrl ?? sess.ludyUrl, sess.token, input),
     isBusy: () => {
       const phase = controller.phase();
       return phase === 'preparing' || phase === 'recording' || phase === 'uploading';
@@ -994,7 +994,7 @@ async function main(): Promise<void> {
       sweptFor = null;
       return;
     }
-    const key = `${sess.ludyUrl}|${sess.orgId ?? ''}|${sess.userId ?? ''}`;
+    const key = `${sess.ludyUrl}|${sess.apiUrl}|${sess.orgId ?? ''}|${sess.userId ?? ''}`;
     if (key === sweptFor) return;
     sweptFor = key;
     void sweeper.run().then((result) => {

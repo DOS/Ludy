@@ -136,10 +136,10 @@ describe('the channel’s name', () => {
     };
     expect(find(catalog('vi'), 'whatsappBilling')).toMatch(/1\.000.*Meta tính phí trên tài khoản WhatsApp của chính bạn.*phương thức thanh toán/);
     expect(find(catalog('en'), 'whatsappBilling')).toMatch(/1,000 free replies.*bills your own WhatsApp account.*no payment method/);
-    // The screen renders the note under the form's hint.
+    // The connect dialog renders the note under the WhatsApp form's hint.
     const { readFile } = await import('node:fs/promises');
-    const screen = await readFile(new URL('../src/routes/social-channels.tsx', import.meta.url), 'utf8');
-    expect(screen).toContain("t('whatsappBilling')");
+    const dialog = await readFile(new URL('../src/components/social-connect-dialog.tsx', import.meta.url), 'utf8');
+    expect(dialog).toContain("t('whatsappBilling')");
   });
 
   it('is said in the "a customer is waiting" line of Home, in both languages', () => {

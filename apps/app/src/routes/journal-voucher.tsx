@@ -8,6 +8,7 @@ import { Alert, AlertDescription } from '@ludy/ui/components/alert';
 import { Button } from '@ludy/ui/components/button';
 import { Input } from '@ludy/ui/components/input';
 import { NativeSelect, NativeSelectOption } from '@ludy/ui/components/native-select';
+import { AdvanceOpenHint } from '../components/advance-open-hint.tsx';
 import { AmountInput } from '../components/amount-input.tsx';
 import { DateInput } from '../components/date-input.tsx';
 import { FormPanel } from '../components/form-panel.tsx';
@@ -17,6 +18,7 @@ import { useFormat } from '../i18n/provider.tsx';
 import { accountLabel, pickableAccounts } from '../lib/accounts.ts';
 import { errorMessage, orpc, queryClient } from '../lib/api.ts';
 import { journalAmount, journalFormProblem, journalLineProblem, journalTotals, journalVoucherProblem, type JournalCopy } from '../lib/journal-voucher.ts';
+import { journalAdvancePartyIds } from '../lib/staff-advances.ts';
 
 interface Line {
   key: string;
@@ -39,12 +41,12 @@ export function JournalVoucherFormPanel({ slug, onClose, copyFrom }: { slug: str
   const f = useFormat();
   const accounts = useQuery(orpc.accounts.list.queryOptions());
   const parties = useQuery(orpc.parties.list.queryOptions({ input: { all: true } }));
-  const [date, setDate] = useState(() => vietnamToday());
+  const [date, setDate] = useState(() => copyFrom?.date ?? vietnamToday());
   const [description, setDescription] = useState(copyFrom?.description ?? '');
-  const [lines, setLines] = useState<Line[]>(() => (copyFrom ? copyFrom.lines.map((l) => ({ ...newLine(l.account), debit: l.debit, credit: l.credit })) : [newLine(), newLine()]));
+  const [lines, setLines] = useState<Line[]>(() => (copyFrom ? copyFrom.lines.map((l) => ({ ...newLine(l.account), debit: l.debit, credit: l.credit, partyId: l.partyId ?? '', memo: l.memo ?? '' })) : [newLine(), newLine()]));
   const [touched, setTouched] = useState(false);
-  // A note on each line opens on request: most entries are explained once, by the reason above.
-  const [details, setDetails] = useState(false);
+  // A note on each line opens on request, or right away when a pre-fill carries line memos (#6934).
+  const [details, setDetails] = useState(() => Boolean(copyFrom?.lines.some((l) => Boolean(l.memo))));
   // Lines whose amounts the user left with something typed: their problem shows under them before the submit (#1515).
   const [checked, setChecked] = useState<ReadonlySet<string>>(() => new Set());
   const ids = useId();
@@ -60,6 +62,7 @@ export function JournalVoucherFormPanel({ slug, onClose, copyFrom }: { slug: str
   const form = { date, description, lines: lines.map((l) => ({ account: account(l), partyId: l.partyId, debit: l.debit, credit: l.credit })) };
   const problem = journalFormProblem(form);
   const totals = journalTotals(form.lines);
+  const advancePartyIds = journalAdvancePartyIds(form.lines, parties.data);
   const refused = journalVoucherProblem(request.error);
   const setLine = (key: string, patch: Partial<Line>) => setLines((current) => current.map((l) => (l.key === key ? { ...l, ...patch } : l)));
   const check = (key: string, on: boolean) =>
@@ -117,7 +120,7 @@ export function JournalVoucherFormPanel({ slug, onClose, copyFrom }: { slug: str
   return (
     <FormPanel
       title={t('title')}
-      description={copyFrom ? `${t('copied')} ${t('intro')}` : t('intro')}
+      description={copyFrom ? `${copyFrom.note ?? t('copied')} ${t('intro')}` : t('intro')}
       wide
       busy={request.isPending}
       onClose={onClose}
@@ -265,6 +268,8 @@ export function JournalVoucherFormPanel({ slug, onClose, copyFrom }: { slug: str
           <p className="text-sm font-medium text-foreground tabular-nums">{t('totals', { debit: f.money(totals.debit), credit: f.money(totals.credit) })}</p>
         </div>
       </div>
+
+      <AdvanceOpenHint partyIds={advancePartyIds} date={date} legalEntityId={entity.legalEntityId} ready={entity.ready} />
 
       {!details && (
         <div>

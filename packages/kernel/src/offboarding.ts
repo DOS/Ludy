@@ -168,11 +168,14 @@ export const EXPORT_TABLES = {
   'finance.stock_item': { from: 'ludy_finance.stock_item', omit: [] },
   'finance.stock_alias': { from: 'ludy_finance.stock_alias', omit: [] },
   'finance.stock_move': { from: 'ludy_finance.stock_move', omit: [] },
+  'finance.stock_costing_policy': { from: 'ludy_finance.stock_costing_policy', omit: [] },
   'finance.stock_count': { from: 'ludy_finance.stock_count', omit: [] },
   'finance.stock_count_line': { from: 'ludy_finance.stock_count_line', omit: [] },
   'finance.stock_period': { from: 'ludy_finance.stock_period', omit: [] },
   'finance.stock_period_item': { from: 'ludy_finance.stock_period_item', omit: [] },
+  'finance.stock_period_layer': { from: 'ludy_finance.stock_period_layer', omit: [] },
   'finance.fixed_asset': { from: 'ludy_finance.fixed_asset', omit: [] },
+  'finance.fixed_asset_end_proposal': { from: 'ludy_finance.fixed_asset_end_proposal', omit: [] },
   'finance.depreciation_line': { from: 'ludy_finance.depreciation_line', omit: [] },
   'finance.einvoice_connection': { from: 'ludy_finance.einvoice_connection', omit: [] },
   'finance.einvoice_notice': { from: 'ludy_finance.einvoice_notice', omit: [] },
@@ -206,6 +209,8 @@ export const EXPORT_TABLES = {
   'crm.event_type': { from: 'ludy_crm.event_type', omit: [] },
   // Visitors' bookings (#1318); the request token's hash is the visitor's credential and stays out.
   'crm.booking': { from: 'ludy_crm.booking', omit: ['request_token_sha256'] },
+  'crm.booking_zns_config': { from: 'ludy_crm.booking_zns_config', omit: [] },
+  'crm.booking_zns_send': { from: 'ludy_crm.booking_zns_send', omit: [] },
   // The sales side of the crm module (#3367): the pipeline and its deals with their next steps, the quotes with their lines and settings, the sales orders with their lines and
   // deliveries, and the contact imports with their rows. The hash of a quote's public link token is the visitor's credential and stays out.
   'crm.pipeline_stage': { from: 'ludy_crm.pipeline_stage', omit: [] },
@@ -219,6 +224,8 @@ export const EXPORT_TABLES = {
   'crm.sales_order': { from: 'ludy_crm.sales_order', omit: [] },
   'crm.sales_order_line': { from: 'ludy_crm.sales_order_line', omit: [] },
   'crm.sales_order_delivery': { from: 'ludy_crm.sales_order_delivery', omit: [] },
+  'crm.shipping_carrier_config': { from: 'ludy_crm.shipping_carrier_config', omit: [] },
+  'crm.sales_order_shipment': { from: 'ludy_crm.sales_order_shipment', omit: [] },
   'crm.import_batch': { from: 'ludy_crm.import_batch', omit: [] },
   // Import rows are temporary staging (a commit, a cancel or the 7-day expiry deletes them): an org that offboards with a staged import carries that file's names and contacts in its copy.
   'crm.import_row': { from: 'ludy_crm.import_row', omit: [] },
@@ -286,6 +293,7 @@ export const EXPORT_TABLES = {
   'social.account_snapshot': { from: 'ludy_social.account_snapshot', omit: [] },
   'social.banned_word': { from: 'ludy_social.banned_word', omit: [] },
   'social.bio_click': { from: 'ludy_social.bio_click', omit: [] },
+  'social.bio_inquiry': { from: 'ludy_social.bio_inquiry', omit: [] },
   'social.bio_page': { from: 'ludy_social.bio_page', omit: [] },
   'social.brand_voice': { from: 'ludy_social.brand_voice', omit: [] },
   'social.calendar_note': { from: 'ludy_social.calendar_note', omit: [] },
@@ -697,6 +705,7 @@ export const OWNER_RUN_EXPORT_TABLES = {
   'hr.shift_swap_request': { from: 'ludy_hr.shift_swap_request', omit: [] },
   'hr.payslip_email_delivery': { from: 'ludy_hr.payslip_email_delivery', omit: [] },
   'hr.payslip_receipt': { from: 'ludy_hr.payslip_receipt', omit: [] },
+  'hr.pit_finalization_item': { from: 'ludy_hr.pit_finalization_item', omit: [] },
   'hr.policy_acknowledgement': { from: 'ludy_hr.policy_acknowledgement', omit: [] },
   'hr.workplace_geofence': { from: 'ludy_hr.workplace_geofence', omit: [] },
   'hr.org_holiday_override': { from: 'ludy_hr.org_holiday_override', omit: [] },
@@ -705,6 +714,8 @@ export const OWNER_RUN_EXPORT_TABLES = {
   'hr.offboarding_task': { from: 'ludy_hr.offboarding_task', omit: [] },
   'hr.one_on_one_note': { from: 'ludy_hr.one_on_one_note', omit: [] },
   'hr.pulse_survey': { from: 'ludy_hr.pulse_survey', omit: [] },
+  'hr.review_cycle': { from: 'ludy_hr.review_cycle', omit: [] },
+  'hr.review_participant': { from: 'ludy_hr.review_participant', omit: [] },
   // Lightweight recruiting openings, candidates, scorecards, offers, and transition history (#3425, #4487, #5383), readable by owners and admins only; credential-bearing 1-time interview booking links (#6012) stay out (NOT_EXPORTED).
   'hr.job_opening': { from: 'ludy_hr.job_opening', omit: [] },
   'hr.candidate': { from: 'ludy_hr.candidate', omit: ['cv_storage_key', 'cv_storage_generation'] },

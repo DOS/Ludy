@@ -57,6 +57,11 @@ export const QUEUES = {
   crmBooking: 'crm-booking',
   // Created by the crm booking manage migration (20261031250000).
   crmBookingRemind: 'crm-booking-remind',
+  // Created by the Zalo ZNS booking reminders migration (20270508190000): sends one fixed Zalo-approved ZNS booking reminder template (#6829).
+  crmBookingZnsRemind: 'crm-booking-zns-remind',
+  // Created by the GHN shipping migration (20270509030000): quotes a GHN shipping fee and creates a GHN shipment from a confirmed sales order (#6823).
+  crmOrderShipmentQuote: 'crm-order-shipment-quote',
+  crmOrderShipmentCreate: 'crm-order-shipment-create',
   // Created by the live calendar check migration (20261113090000): a visitor's booking request or manage ask, decided after the
   // slot is checked live at the hosts' connected calendars (#2139).
   crmBookingLive: 'crm-booking-live',
@@ -77,6 +82,8 @@ export const QUEUES = {
   notesRemind: 'notes-reminders',
   // Created by the notes attachments migration (20270126190000): extracts text from PDF/DOCX/UTF-8 note attachments in crove-extract (#3561).
   notesAttachmentExtract: 'notes-attachment-extract',
+  // Created by the notes to-do ICS feed migration (20270507140000): immediately revokes a member's to-do ICS feed on removal or viewer downgrade (#6752).
+  notesTodoFeedRevoke: 'notes-todo-feed-revoke',
   // Created by the member Vy sweeps migration (20261212100000): the daily expiry of results and purge of a former member's Vy data (#2822).
   memberVySweep: 'kernel-member-vy-sweep',
   // Created by the kernel member Vy stale-run sweep migration (20270410140000): the sweep, every 5 minutes, that closes expired member-Vy runs (#2906, #5817, #5822).
@@ -234,6 +241,11 @@ const QUEUE_EGRESS: { readonly [Q in QueueName]: JobEgress } = {
   [QUEUES.yearArchive]: 'none',
   [QUEUES.crmBooking]: 'none',
   [QUEUES.crmBookingRemind]: 'none',
+  // Sends a fixed Zalo-approved ZNS booking reminder through channels.publishers.zalo_oa (#6829).
+  [QUEUES.crmBookingZnsRemind]: CHANNELS,
+  // GHN shipping fee quote and shipment creation (#6823): reaches only the host-allowlisted shipping adapter (online-gateway.ghn.vn).
+  [QUEUES.crmOrderShipmentQuote]: ['provider:shipping'],
+  [QUEUES.crmOrderShipmentCreate]: ['provider:shipping'],
   // The live check reaches the calendar adapters (channels.calendars: provider:channel for OAuth, tenant_url for CalDAV); the decision itself is a command.
   [QUEUES.crmBookingLive]: ['provider:channel', 'tenant_url'],
   // The settle is a command; the Meet itself is made by the calendar write-back job.
@@ -247,6 +259,7 @@ const QUEUE_EGRESS: { readonly [Q in QueueName]: JobEgress } = {
   [QUEUES.notesTrash]: 'none',
   [QUEUES.notesRemind]: 'none',
   [QUEUES.notesAttachmentExtract]: 'none',
+  [QUEUES.notesTodoFeedRevoke]: 'none',
   // The sweep reads the database and runs a command that writes an in-app notice; it reaches nothing.
   [QUEUES.meetingsSeriesNudge]: 'none',
   // The sweep reads the database and runs a command that writes an in-app notice and queues a mail (the mail queues send it); it reaches nothing itself.
@@ -333,9 +346,9 @@ const QUEUE_EGRESS: { readonly [Q in QueueName]: JobEgress } = {
   [QUEUES.signHookSweep]: 'none',
   // Projects GitHub integration (#5158/#5159, ADR-0060): webhook/sweep read/write Postgres only ('none'); hydrate and outbound PATCH call api.github.com via guarded transport ('provider:github').
   [QUEUES.projectsGithubWebhook]: 'none',
-  [QUEUES.projectsGithubHydrate]: ['provider:github'],
+  [QUEUES.projectsGithubHydrate]: ['provider:github', 'provider:gitlab', 'provider:bitbucket'],
   [QUEUES.projectsGithubSweep]: 'none',
-  [QUEUES.projectsGithubOutbound]: ['provider:github'],
+  [QUEUES.projectsGithubOutbound]: ['provider:github', 'provider:gitlab', 'provider:bitbucket'],
   // Projects Automation (#6621): dispatch & overdue cron read/write Postgres only ('none'); webhook posts HTTPS via egressFetch (['tenant_url']).
   [QUEUES.projectsAutomationDispatch]: 'none',
   [QUEUES.projectsAutomationOverdue]: 'none',

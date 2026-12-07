@@ -519,6 +519,15 @@ suite('finance books per legal entity, part 2b (#1280)', () => {
     expect(audit).toMatchObject({ legal_entity_id: branch, entries: 6 });
     expect((await download(`/api/export/ledger.xlsx?period=2026-10&legalEntityId=${randomUUID()}`)).status).toBe(403);
     expect((await download('/api/export/fixed-assets.xlsx')).status).toBe(200);
+    // The overdue receivables by invoice (#6894): a file for the entity asked for, with its audit row; an entity the caller cannot read is refused.
+    const overdue = await download(`/api/export/receivable-review.xlsx?legalEntityId=${branch}`);
+    expect(overdue.status).toBe(200);
+    expect(overdue.headers.get('content-disposition')).toContain('no-phai-thu-qua-han');
+    const overdueAudit = await admin(async (c) =>
+      (await c.query<{ detail: { legal_entity_id?: string; invoices: number } }>(`SELECT detail FROM ludy_kernel.audit_event WHERE org_id = $1 AND command = 'finance.receivable.export' ORDER BY occurred_at DESC LIMIT 1`, [org.orgId])).rows[0]?.detail,
+    );
+    expect(overdueAudit).toMatchObject({ legal_entity_id: branch, invoices: 0 });
+    expect((await download(`/api/export/receivable-review.xlsx?legalEntityId=${randomUUID()}`)).status).toBe(403);
   });
 
   it('shows a proposal under the same legal entity in the Inbox list and on its own screen, read from the same kinds (#1625)', async () => {

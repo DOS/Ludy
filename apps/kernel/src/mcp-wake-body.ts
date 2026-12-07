@@ -95,7 +95,9 @@ export const LINE_WAKE_EVENTS: LineWakeRegistry = Object.freeze({
   'engage.booking_tomorrow': { scope: ENGAGE, fields: { booking_id: 'id', on: 'date' } },
   'engage.email_campaign_sent': { scope: ENGAGE, fields: { campaign_id: 'id', sent_on: 'date' } },
   'engage.email_marketing_paused': { scope: ENGAGE, fields: { subject_id: 'id', paused_on: 'date' } },
-  // Wave 2 (#6818; the migration 20270507010000 registers the same): a sent quote a customer opened, a deal that went quiet or passed its close, a Social or messaging channel whose sign-in expired or broke, a post a channel
+  'engage.review_new': { scope: ENGAGE, fields: { conversation_id: 'id', since: 'date' } },
+  'engage.customer_quiet': { scope: ENGAGE, fields: { party_id: 'id', deal_id: 'id', conversation_id: 'id', channel: ['email', 'telegram'], last_contact_on: 'date' } },
+  // Wave 2 (#6818; the migration registers the same): a sent quote a customer opened, a deal that went quiet or passed its close, a Social or messaging channel whose sign-in expired or broke, a post a channel
   // failed to publish and a queue that ran low. Ids, days and enum words only.
   'engage.quote_viewed': { scope: ENGAGE, fields: { quote_id: 'id', deal_id: 'id', viewed_on: 'date' } },
   'engage.deal_stale': { scope: ENGAGE, fields: { deal_id: 'id', next_step_id: 'id', reason: ['no_activity', 'past_close'], since: 'date' } },

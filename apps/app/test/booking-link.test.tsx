@@ -163,22 +163,21 @@ describe('Lịch hẹn: the booking link', () => {
     expect(html).toContain('value="/-/b/acme/tu-van-thue"');
   });
 
-  it('with bookings, the link sits above the list and the calendar feed is closed under its own heading', () => {
+  it('with bookings, the link and calendar feed are tucked behind the header share button', () => {
     const html = page('owner', [consult], [booking]);
-    expect(html).toContain(`>${en.bookings.link.title}<`);
-    expect(html).toContain('value="/-/b/acme/tu-van-thue"');
+    expect(html).toContain('data-testid="booking-share-open"');
+    expect(html).toContain(`>${en.bookings.shareOpen}<`);
+    expect(html).toContain('data-testid="booking-row"');
+    // Neither the inline link card nor the bottom <details> feed clutters the page stack (#7075).
+    expect(html).not.toContain(`>${en.bookings.link.title}<`);
     expect(html).not.toContain(en.bookings.emptyLink.title);
-    const details = html.slice(html.indexOf('<details'));
-    expect(details.startsWith('<details ')).toBe(true);
-    expect(details.slice(0, details.indexOf('>'))).not.toContain(' open');
-    expect(details).toContain(`>${en.bookings.feed.section}</summary>`);
-    // The feed comes after the list, no longer before the first booking.
-    expect(html.indexOf('booking-row')).toBeLessThan(html.indexOf('<details'));
+    expect(html).not.toContain('<details');
   });
 
-  it('shows a viewer neither the link, the settings link nor the feed', () => {
+  it('shows a viewer neither the link, the share button, the settings link nor the feed', () => {
     const html = page('viewer', [consult], []);
     expect(html).not.toContain('booking-link');
+    expect(html).not.toContain('booking-share-open');
     expect(html).not.toContain('booking-settings');
     expect(html).not.toContain('<details');
     expect(html).toContain(en.bookings.emptyUpcoming);

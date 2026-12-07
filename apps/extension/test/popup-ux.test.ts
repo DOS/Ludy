@@ -627,6 +627,61 @@ describe('popup UX & accessibility fixes (#6545)', () => {
     }
   });
 
+  it('displays sanitized orgName from /me on first open, persists it, and falls back to orgSlug when absent', async () => {
+    const ui = await mountPopup({
+      meHandler: async () =>
+        new Response(
+          JSON.stringify({
+            tokenId: 'tok-1',
+            orgId: 'org1',
+            orgName: '  Công ty\u0000 TNHH\u001f Ludy\u007f  ',
+            scopes: ['meetings', 'notes'],
+            expiresAt: '2027-01-01T00:00:00Z',
+            features: { meetings: true, agenda: false, notes: true },
+          }),
+          { status: 200, headers: { 'content-type': 'application/json' } },
+        ),
+    });
+    try {
+      await waitForUi(() => {
+        expect(ui.getById('org')).toBeDefined();
+        expect(ui.getById('tab-meetings')).toBeDefined();
+      });
+      const picker = ui.getById('org')!;
+      expect(picker.textContentValue()).toBe('Công ty TNHH Ludy');
+      const saved = ui.storageData['ludy-extension-state'] as {
+        accounts: Record<string, { orgSlug: string; orgName?: string }>;
+      };
+      expect(saved.accounts.org1?.orgName).toBe('Công ty TNHH Ludy');
+    } finally {
+      await ui.cleanup();
+    }
+
+    const fallbackUi = await mountPopup({
+      meHandler: async () =>
+        new Response(
+          JSON.stringify({
+            tokenId: 'tok-1',
+            orgId: 'org1',
+            orgName: null,
+            scopes: ['meetings', 'notes'],
+            expiresAt: '2027-01-01T00:00:00Z',
+            features: { meetings: true, agenda: false, notes: true },
+          }),
+          { status: 200, headers: { 'content-type': 'application/json' } },
+        ),
+    });
+    try {
+      await waitForUi(() => {
+        expect(fallbackUi.getById('org')).toBeDefined();
+        expect(fallbackUi.getById('tab-meetings')).toBeDefined();
+      });
+      expect(fallbackUi.getById('org')!.textContentValue()).toBe('cong-ty');
+    } finally {
+      await fallbackUi.cleanup();
+    }
+  });
+
   it('excludes internal issue reference #2585 from noticeDraft in both EN and VI', () => {
     for (const strings of [ENGLISH, VIETNAMESE]) {
       expect(strings.noticeDraft).not.toContain('#2585');

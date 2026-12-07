@@ -112,6 +112,7 @@ export function resolveNotificationUrl(ludyUrl: string, path: string): string | 
 
 export interface NotificationTargetSession {
   ludyUrl: string;
+  apiUrl?: string | undefined;
   token: string;
   orgSlug: string;
   notificationsEnabled: boolean;
@@ -178,7 +179,8 @@ export function createNotificationPoller(deps: NotificationPollerDeps): Notifica
     if (suspended || !deps.isOptedIn()) return null;
     const sess = deps.getSession();
     if (!sess || !sess.notificationsEnabled) return null;
-    return `${sess.ludyUrl}|${sess.orgSlug}|${sess.token}`;
+    const apiUrl = sess.apiUrl ?? sess.ludyUrl;
+    return `${sess.ludyUrl}|${apiUrl}|${sess.orgSlug}|${sess.token}`;
   };
 
   const pollNow = async (): Promise<void> => {
@@ -187,10 +189,11 @@ export function createNotificationPoller(deps: NotificationPollerDeps): Notifica
     if (inFlight && inFlightKey === key) return inFlight;
     const sess = deps.getSession();
     if (!sess || !sess.notificationsEnabled) return;
+    const apiUrl = sess.apiUrl ?? sess.ludyUrl;
 
     const run = (async () => {
       try {
-        const items = await fetchDesktopNotifications(deps.fetch, sess.ludyUrl, sess.token);
+        const items = await fetchDesktopNotifications(deps.fetch, apiUrl, sess.token);
         if (activeSessionKey() !== key) return;
         if (!baselineDone) {
           for (const item of items) rememberId(item.id);

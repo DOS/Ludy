@@ -6,7 +6,7 @@ import type { ExtractClient } from '@ludy/extract-contract';
 import { CALENDAR_OAUTH_PROVIDERS, MARKETPLACE_PLATFORM_KEYS, MARKETPLACE_PUSH_ADAPTERS, PROJECT_PORTAL_PAGE_PREFIX, lintEmailCampaignContent, marketplaceHookAddress, marketplaceHookBaseUsable, MEETING_PLATFORM_CONNECT_PROVIDERS, canReadEventsWith, meetingPlatformBinding, COWORKER_ROSTER as COWORKERS, OAUTH_MAX_ACCOUNTS_PER_GRANT, calendarBinding, contract, isAdProviderId, isAdWriteProviderId, vietnamToday } from '@ludy/kernel-contract';
 import { SepayError, TingeeError, sandboxBankFeed, type BankFeedProvider } from '@ludy/bank-feed';
 import { sepayConnectionKey } from './bank-feed-sepay-key.ts';
-import { GithubError, type GithubClient } from '@ludy/github';
+import { GithubError, type BitbucketClient, type GithubClient, type GitlabClient } from '@ludy/github';
 import { githubHookKeyHash, githubOAuthStateDigest } from './projects-github-webhook.ts';
 import { runHrIdOcrAutofill } from './hr-id-ocr.ts';
 import { hrReceiptOcrAi, runHrReceiptOcrAutofill } from './hr-receipt-ocr.ts';
@@ -33,14 +33,14 @@ import { markableDetail, markableListed } from './conversation-sender-mark.ts';
 import { makeHookSecret } from './meeting-hook-setup.ts';
 import { makeSignWebhookSecret } from './sign-hook.ts';
 import {
-  parseGithubItemUrl,
+  parseGitItemUrl,
   type GithubBindingGetResult,
   type GithubBindingSaveResult,
   type GithubHookSetResult,
   type GithubLinkPrepareResult,
   type GithubTaskLinkView,
 } from '@ludy/kernel-contract';
-import type { BankAccountSuggestRead, BankLineVoucher, MarketplaceColumnsStatus, AdAccountView, AdsChange, AdsChangeRequest, ConversationDetail, ConversationListed, BankPayrollMatch, BankSignDepositMatch, ConversationEvent, EInvoiceConnection, EInvoiceCorrectionRate, MisaAmisConnection, EInvoiceReasonSource, StockSurplusSource, EInvoiceSeriesTemplate, ChatPreview, CashForecast, FinanceExpenseVariance, FinanceUnusualEntries, FinanceHomeMoney, FinanceOverview, HouseholdQtt, MonthClose, YearEnd, FollowupDraft, HrPayslip, HrRunSheet, HrRunSummary, MarketplaceBalance, MarketplaceConnection, MarketplaceFacts, SupplierPayableList, PaymentReminderDraft, TodayList, VatLateSource, VatWorkingSource, WeeklyFigures } from '@ludy/kernel-contract';
+import type { BankAccountSuggestRead, BankLineVoucher, MarketplaceColumnsStatus, AdAccountView, AdsChange, AdsChangeRequest, ConversationDetail, ConversationListed, BankPayrollMatch, BankSignDepositMatch, ConversationEvent, EInvoiceConnection, EInvoiceCorrectionRate, MisaAmisConnection, EInvoiceReasonSource, StockSurplusSource, StockCostingView, EInvoiceSeriesTemplate, ChatPreview, CashForecast, FinanceExpenseVariance, FinanceUnusualEntries, FinanceHomeMoney, FinanceOverview, HouseholdQtt, MonthClose, YearEnd, FxRevaluation, FollowupDraft, HrPayslip, HrRunSheet, HrRunSummary, MarketplaceBalance, MarketplaceConnection, MarketplaceFacts, SupplierPayableList, PaymentReminderDraft, TodayList, VatLateSource, VatWorkingSource, WeeklyFigures } from '@ludy/kernel-contract';
 import { briefAnswer } from './today-brief.ts';
 import { weeklyAnswer } from './today-weekly.ts';
 import { CalDavAdapter, calDavSecretOf, type CalendarAdapter, type MeetingPlatformAdapter, BlueskyError, ConnectorError, MeetingPlatformConsentError, MeetingPlatformError, hasOAuth, blueskyLogin, connectBluesky, connectDiscord, connectMastodon, connectTelegram, connectWhatsApp, connectWordPress, discordLogin, mastodonLogin, telegramLogin, whatsappLogin, wordpressLogin, newOAuthAttempt, oauthStateComments, oauthStateHash, sandbox, sandboxNoticeBody, type OAuthConnector } from '@ludy/channel';
@@ -110,7 +110,7 @@ import {
   meetingPortalUpdateAi,
 } from './meeting-portal-update-ai.ts';
 import { minutesLink, postMinutesFromClick, saveMinutesChannel, type MinutesChatDeps } from './meeting-chat.ts';
-import { saveMeetingSummaryAsNote } from './notes-meeting-summary.ts';
+import { refreshMeetingSummaryNote, saveMeetingSummaryAsNote } from './notes-meeting-summary.ts';
 import { saveMeetingActionItemsAsTodos } from './notes-meeting-todos.ts';
 import { explainPayrollDiff, explainPayslip, explainSelfPayslip, flagMonth, prepareMonth, type PayrollAi, type PayrollExplainAi, type PayrollReads, type SelfPayrollExplainReads } from './payroll-coworker-ai.ts';
 import { checkLaborReadiness, type LaborCheckAi, type LaborCheckPorts } from './labor-coworker-ai.ts';
@@ -173,6 +173,21 @@ import {
   type HrApprovalTriagePorts,
 } from './hr-approval-triage-ai.ts';
 import {
+  hrCandidateScreenAi,
+  screenCandidateDraftWithLy,
+  type HrCandidateScreenPorts,
+} from './hr-candidate-screen-ai.ts';
+import {
+  draftHrReviewWithLy,
+  hrReviewDraftAi,
+  type HrReviewDraftPorts,
+} from './hr-review-draft-ai.ts';
+import {
+  hrPitFinalizationAi,
+  summarizeHrPitFinalizationWithLy,
+  type HrPitFinalizationPorts,
+} from './hr-pit-finalization-ai.ts';
+import {
   generateShiftCoverageBrief,
   type ShiftCoverageAi,
   type ShiftCoveragePorts,
@@ -225,8 +240,11 @@ import type {
   HrRaiseImpactSource,
   HrRecognitionDisciplineAiSource,
   HrApprovalTriageAiSource,
+  HrAppraisalReviewDraftSource,
   HrC12AiSource,
+  HrPitFinalizationAiSource,
   HrRecruitingBriefSnapshot,
+  HrRecruitingScreenSnapshot,
   HrSalaryAdvanceAiSource,
   HrScorecardSummarySnapshot,
   HrSelfAiStatusContext,
@@ -236,6 +254,7 @@ import { buildEngageInviteDraftResult } from '@ludy/mod-hr';
 import { einvoiceAi, suggestEInvoiceDraft } from './einvoice-ai.ts';
 import { einvoiceRateAi, explainCorrectionRate } from './einvoice-rate-ai.ts';
 import { explainSurplus, stockSurplusAi } from './stock-surplus-ai.ts';
+import { explainStockCosting, stockCostingAi } from './stock-costing-ai.ts';
 import { einvoiceReasonAi, suggestCorrectionReason } from './einvoice-reason-ai.ts';
 import { crmFollowupAi, draftCrmFollowup } from './crm-followup-ai.ts';
 import { meetingBriefAi, prepareMeetingBrief } from './crm-meeting-brief-ai.ts';
@@ -290,7 +309,9 @@ import { explainExpenseVariance, expenseVarianceAi } from './finance-expense-var
 import { explainUnusualEntries, unusualEntriesAi } from './finance-unusual-entries-ai.ts';
 import { explainQuarterSummary, quarterSummaryAi } from './finance-quarter-summary-ai.ts';
 import { citEstimateAi, explainCitEstimate } from './finance-cit-estimate-ai.ts';
-import type { FinanceCitEstimate, FinanceQuarterSummary } from '@ludy/kernel-contract';
+import { draftOpeningInvoices, openingInvoiceDraftAi } from './finance-opening-invoice-draft-ai.ts';
+import { advanceSettleAi, proposeAdvanceSettle } from './finance-advance-settle-ai.ts';
+import type { AdvanceSettleCandidates, FinanceCitEstimate, FinanceQuarterSummary, OpeningInvoiceDraftSource, SignInPersonStatusOutput } from '@ludy/kernel-contract';
 import { explainVatLate, vatLateAi } from './finance-vat-ai.ts';
 import { explainVatWorking, vatWorkingAi } from './finance-vat-working-ai.ts';
 import { marketplaceColumnsAi, proposeMarketplaceColumns } from './finance-marketplace-columns-ai.ts';
@@ -307,7 +328,7 @@ import { bankCandidatesLineAi, explainBankCandidatesLine } from './finance-bank-
 import { bankLineAccountAi, suggestBankLineAccount } from './finance-bank-line-account-ai.ts';
 import { explainPayrollMatch, payrollMatchAi } from './finance-payroll-match-ai.ts';
 import { explainSignDepositMatch, signDepositMatchAi } from './finance-sign-deposit-match-ai.ts';
-import { DomainError, egressFetch, fileKey, moduleOffOf, putFile, readVerified, sha256Hex, type BlobStore, type CredentialBroker, type Runtime, type UserActor } from '@ludy/kernel-runtime';
+import { DomainError, egressFetch, fileKey, hasFreshMfa, moduleOffOf, putFile, readVerified, sha256Hex, type BlobStore, type CredentialBroker, type Runtime, type UserActor } from '@ludy/kernel-runtime';
 import { DraftBudget } from './ai-draft-limit.ts';
 import { BlueskyLoginBudget } from './bluesky-login-limit.ts';
 import { ChatAlertSaveBudget, ChatAlertTestBudget, requestChatAlertTest, saveChatAlert } from './chat-alert-save.ts';
@@ -625,8 +646,10 @@ export interface RpcChannels {
   push?: { publicKey: string };
   // Mobile native push (#4883): true when the deployment configures a NativePushSender adapter; unset keeps native push disabled.
   nativePush?: boolean;
-  // Projects GitHub Integration client (#5158, ADR-0060): fixed host api.github.com through guardedRequest.
+  // Projects Git Integration clients (#5158, #7031, ADR-0060): fixed hosts through guardedRequest.
   github?: GithubClient;
+  gitlab?: GitlabClient;
+  bitbucket?: BitbucketClient;
   // Email E9 (#546) campaign AI writer; rides on channels so http.ts stays unchanged.
   emailWriter?: Pick<EmailWriter, 'draft' | 'rewrite'>;
 }
@@ -860,6 +883,14 @@ export function createRpcHandler(
   const financeQuarterSummaryAi = quarterSummaryAi(conversationReader?.quarterSummaryNotes ? { quarterSummaryNotes: conversationReader.quarterSummaryNotes.bind(conversationReader) } : null, suggestionBudget());
   // The finance coworker's explanation of the quarterly CIT estimate worksheet (#6710): the same reader and model, a budget of its own; told the worksheet's figures, its one rate and its two dates only.
   const financeCitEstimateAi = citEstimateAi(conversationReader?.citEstimateNote ? { citEstimateNote: conversationReader.citEstimateNote.bind(conversationReader) } : null, suggestionBudget());
+  const financeOpeningInvoiceDraftAi = openingInvoiceDraftAi(
+    conversationReader?.openingInvoiceDraft ? { openingInvoiceDraft: conversationReader.openingInvoiceDraft.bind(conversationReader) } : null,
+    draftBucket(6, 30),
+  );
+  const financeAdvanceSettleAi = advanceSettleAi(
+    conversationReader?.advanceSettleProposal ? { advanceSettleProposal: conversationReader.advanceSettleProposal.bind(conversationReader) } : null,
+    draftBucket(6, 30),
+  );
   // The finance coworker's one line on why a bank line may be a payroll payment (#2532): the same reader and model, a budget of its own; told the kind, month, amount and date only.
   const financePayrollMatchAi = payrollMatchAi(conversationReader?.payrollMatchSentence ? { payrollMatchSentence: conversationReader.payrollMatchSentence.bind(conversationReader) } : null, suggestionBudget());
   // The accounting coworker's one sentence on why a money-in bank line may match a completed eSign deposit request (#4723): non-PII facts only.
@@ -1062,6 +1093,30 @@ export function createRpcHandler(
       : null,
     suggestionBudget(),
   );
+  const candidateScreenAi = hrCandidateScreenAi(
+    conversationReader?.hrCandidateScreenDraft
+      ? {
+          hrCandidateScreenDraft: conversationReader.hrCandidateScreenDraft.bind(conversationReader),
+        }
+      : null,
+    suggestionBudget(),
+  );
+  const reviewDraftAi = hrReviewDraftAi(
+    conversationReader?.hrReviewDraft
+      ? {
+          hrReviewDraft: conversationReader.hrReviewDraft.bind(conversationReader),
+        }
+      : null,
+    suggestionBudget(),
+  );
+  const pitFinalizationAi = hrPitFinalizationAi(
+    conversationReader?.hrPitFinalizationSummary
+      ? {
+          hrPitFinalizationSummary: conversationReader.hrPitFinalizationSummary.bind(conversationReader),
+        }
+      : null,
+    suggestionBudget(),
+  );
   // The finance coworker's wording of a payment reminder (#2488): the same reader and model, a budget of its own. It reads no customer text (the model is told the
   // notice level, the language and the sender's name), so the org's switch for AI on its customers' messages does not apply.
   const reminderAi: ReminderAi = { reader: conversationReader?.reminderWords ? { reminderWords: conversationReader.reminderWords.bind(conversationReader) } : null, budget: suggestionBudget() };
@@ -1095,6 +1150,10 @@ export function createRpcHandler(
   // the manual-entry flag (the finance query); the model is told the date, the items, the total and a supplier's name only, and what it writes only explains. A person chooses the account. With AI off the
   // screen shows its own template.
   const stockSurplusCoworker = stockSurplusAi(conversationReader?.stockSurplusNote ? { stockSurplusNote: conversationReader.stockSurplusNote.bind(conversationReader) } : null, suggestionBudget());
+  const stockCostingCoworker = stockCostingAi(
+    conversationReader?.stockCostingExplain ? { stockCostingExplain: conversationReader.stockCostingExplain.bind(conversationReader) } : null,
+    suggestionBudget(),
+  );
 
   // The sales coworker on the lines of a quote (#2698): the same reader and model, a budget of its own. It is told the deal, the customer's latest words (only while the org's switch for AI on customers'
   // words is on) and the earlier quotes to them, and what it answers only fills the editor as proposals that a person applies or drops.
@@ -1531,6 +1590,21 @@ export function createRpcHandler(
   const hrApprovalTriagePorts = (orgId: string, actor: UserActor): HrApprovalTriagePorts => ({
     readSource: (input) => runtime.query<HrApprovalTriageAiSource>('hr.approvals.triage_source', input, { actor, orgId }),
     recordAudit: (input) => runtime.execute('hr.approvals.triage_audit', input, { actor, orgId }),
+    isAiStopped: async () => (await runtime.query<{ aiStopped: boolean }>('hr.stage8d.ai_status', {}, { actor, orgId })).aiStopped,
+  });
+  const hrCandidateScreenPorts = (orgId: string, actor: UserActor): HrCandidateScreenPorts => ({
+    readSource: (input) => runtime.query<HrRecruitingScreenSnapshot>('hr.recruiting.screen_read', input, { actor, orgId }),
+    recordAudit: (input) => runtime.execute('hr.recruiting.screen_audit', input, { actor, orgId }),
+    isAiStopped: async () => (await runtime.query<{ aiStopped: boolean }>('hr.stage8d.ai_status', {}, { actor, orgId })).aiStopped,
+  });
+  const hrReviewDraftPorts = (orgId: string, actor: UserActor): HrReviewDraftPorts => ({
+    readSource: (input) => runtime.query<HrAppraisalReviewDraftSource>('hr.appraisal.draft_source', input, { actor, orgId }),
+    recordAudit: (input) => runtime.execute('hr.appraisal.draft_audit', input, { actor, orgId }),
+    isAiStopped: async () => (await runtime.query<{ aiStopped: boolean }>('hr.stage8d.ai_status', {}, { actor, orgId })).aiStopped,
+  });
+  const hrPitFinalizationPorts = (orgId: string, actor: UserActor): HrPitFinalizationPorts => ({
+    readSource: (input) => runtime.query<HrPitFinalizationAiSource>('hr.declarations.pit_finalization.ai_source', input, { actor, orgId }),
+    recordAudit: (input) => runtime.execute('hr.declarations.pit_finalization.ai_audit', input, { actor, orgId }),
     isAiStopped: async () => (await runtime.query<{ aiStopped: boolean }>('hr.stage8d.ai_status', {}, { actor, orgId })).aiStopped,
   });
   const hrQuery =
@@ -2184,6 +2258,11 @@ export function createRpcHandler(
           cancel: os.hr.self.letters.cancel.handler(hrCommand('hr.self.employment_letter.cancel')),
           pdf: os.hr.self.letters.pdf.handler(hrQuery('hr.employment_letter.pdf')),
         },
+        pitAuthorization: {
+          get: os.hr.self.pitAuthorization.get.handler(hrQuery('hr.self.pit_authorization.get')),
+          submit: os.hr.self.pitAuthorization.submit.handler(hrCommand('hr.self.pit_authorization.submit')),
+          pdf: os.hr.self.pitAuthorization.pdf.handler(hrQuery('hr.declarations.pit_authorization.pdf')),
+        },
       },
       shifts: {
         templates: {
@@ -2643,6 +2722,11 @@ export function createRpcHandler(
         settlement: os.hr.payroll.settlement.handler(({ context, input }) => inFinance(context, (orgId, actor) => runtime.query('finance.payroll.settlement', input, { actor, orgId }))),
         // Continuous payroll fluctuation preview and What-Changed diff (#4445): read-only, owners and admins.
         previewDiff: os.hr.payroll.previewDiff.handler(hrQuery('hr.payroll.preview_diff')),
+        // Stage 14C (S14-3, #6973): Department personnel cost summary & accounting Excel export.
+        departmentCostSummary: os.hr.payroll.departmentCostSummary.handler(hrQuery('hr.payroll.department_cost.summary')),
+        departmentCostExport: os.hr.payroll.departmentCostExport.handler(hrCommand('hr.payroll.department_cost.export')),
+        // Stage 11E (S11-5, #7023): Per-employee VietQR payloads for Micro-SME approved runs.
+        vietqrList: os.hr.payroll.vietqrList.handler(hrQuery('hr.payroll.vietqr.list')),
         lines: {
           setInputs: os.hr.payroll.lines.setInputs.handler(hrCommand('hr.payroll.line.inputs.set')),
           adjust: os.hr.payroll.lines.adjust.handler(hrCommand('hr.payroll.line.adjust')),
@@ -2821,6 +2905,18 @@ export function createRpcHandler(
         brief: os.hr.recruiting.brief.handler(({ context, input }) =>
           inHr(context, (orgId, actor) => generateRecruitingBrief(recruitingBriefAi, recruitingBriefPorts(orgId, actor), orgId, actor.userId, input)),
         ),
+        screenDraft: os.hr.recruiting.screenDraft.handler(({ context, input }) =>
+          inHr(context, (orgId, actor) =>
+            screenCandidateDraftWithLy(
+              candidateScreenAi,
+              hrCandidateScreenPorts(orgId, actor),
+              runtime,
+              orgId,
+              actor,
+              input,
+            ),
+          ),
+        ),
         analytics: os.hr.recruiting.analytics.handler(hrQuery('hr.recruiting.analytics')),
         inviteDraft: os.hr.recruiting.inviteDraft.handler(({ context, input }) =>
           inHr(context, async (orgId, actor) => {
@@ -2888,6 +2984,56 @@ export function createRpcHandler(
           revoke: os.hr.approvals.delegation.revoke.handler(hrCommand('hr.approvals.delegation.revoke')),
         },
       },
+      appraisal: {
+        cyclesList: os.hr.appraisal.cyclesList.handler(hrQuery('hr.appraisal.cycles.list')),
+        cycleCreate: os.hr.appraisal.cycleCreate.handler(hrCommand('hr.appraisal.cycle.create')),
+        cycleSetStatus: os.hr.appraisal.cycleSetStatus.handler(hrCommand('hr.appraisal.cycle.set_status')),
+        list: os.hr.appraisal.list.handler(hrQuery('hr.appraisal.list')),
+        selfSubmit: os.hr.appraisal.selfSubmit.handler(hrCommand('hr.appraisal.self.submit')),
+        managerSubmit: os.hr.appraisal.managerSubmit.handler(hrCommand('hr.appraisal.manager.submit')),
+        finalize: os.hr.appraisal.finalize.handler(hrCommand('hr.appraisal.finalize')),
+        reviewDraft: os.hr.appraisal.reviewDraft.handler(({ context, input }) =>
+          inHr(context, (orgId, actor) =>
+            draftHrReviewWithLy(
+              reviewDraftAi,
+              hrReviewDraftPorts(orgId, actor),
+              runtime,
+              orgId,
+              actor,
+              input,
+              aiMeter ? aiMeter(actor) : 'runtime',
+            ),
+          ),
+        ),
+      },
+      declarations: {
+        pitFinalization: {
+          list: os.hr.declarations.pitFinalization.list.handler(hrQuery('hr.declarations.pit_finalization.list')),
+          sync: os.hr.declarations.pitFinalization.sync.handler(hrCommand('hr.declarations.pit_finalization.sync')),
+          update: os.hr.declarations.pitFinalization.update.handler(hrCommand('hr.declarations.pit_finalization.update')),
+          attachEnvelope: os.hr.declarations.pitFinalization.attachEnvelope.handler(
+            hrCommand('hr.declarations.pit_authorization.attach_envelope'),
+          ),
+          syncSign: os.hr.declarations.pitFinalization.syncSign.handler(hrCommand('hr.declarations.pit_finalization.sync_sign')),
+          pdf: os.hr.declarations.pitFinalization.pdf.handler(hrQuery('hr.declarations.pit_authorization.pdf')),
+          summary: os.hr.declarations.pitFinalization.summary.handler(({ context, input }) =>
+            inHr(context, (orgId, actor) =>
+              summarizeHrPitFinalizationWithLy(
+                pitFinalizationAi,
+                hrPitFinalizationPorts(orgId, actor),
+                runtime,
+                orgId,
+                actor,
+                input,
+                aiMeter ? aiMeter(actor) : 'runtime',
+              ),
+            ),
+          ),
+        },
+      },
+      today: {
+        actionFeed: os.hr.today.actionFeed.handler(hrQuery('hr.action_feed')),
+      },
     },
     notes: {
       list: os.notes.list.handler(notesQuery('notes.note.list')),
@@ -2899,6 +3045,9 @@ export function createRpcHandler(
       clip: os.notes.clip.handler(notesCommand('notes.note.clip')),
       fromMeetingSummary: os.notes.fromMeetingSummary.handler(({ context, input }) =>
         inNotes(context, (orgId, actor) => saveMeetingSummaryAsNote(runtime, orgId, actor, input)),
+      ),
+      refreshFromMeetingSummary: os.notes.refreshFromMeetingSummary.handler(({ context, input }) =>
+        inNotes(context, (orgId, actor) => refreshMeetingSummaryNote(runtime, orgId, actor, input)),
       ),
       meetingHandoffState: os.notes.meetingHandoffState.handler(notesQuery('notes.meeting_handoff.state')),
       update: os.notes.update.handler(notesCommand('notes.note.update')),
@@ -2981,6 +3130,12 @@ export function createRpcHandler(
         handOver: os.notes.todos.handOver.handler(notesCommand('notes.todo.hand_over')),
         myWork: os.notes.todos.myWork.handler(notesQuery('notes.my_work')),
         counts: os.notes.todos.counts.handler(notesQuery('notes.todo.counts')),
+        feed: {
+          get: os.notes.todos.feed.get.handler(notesQuery('notes.todo_feed.get')),
+          create: os.notes.todos.feed.create.handler(notesCommand('notes.todo_feed.create')),
+          setIncludeTitles: os.notes.todos.feed.setIncludeTitles.handler(notesCommand('notes.todo_feed.set_include_titles')),
+          revoke: os.notes.todos.feed.revoke.handler(notesCommand('notes.todo_feed.revoke')),
+        },
         lists: {
           list: os.notes.todos.lists.list.handler(notesQuery('notes.todo_list.list')),
           create: os.notes.todos.lists.create.handler(notesCommand('notes.todo_list.create')),
@@ -3583,6 +3738,9 @@ export function createRpcHandler(
       // The stale-deal rule's next steps (#2381): read them, mark them done or snooze them; the rule itself runs in the worker.
       nextSteps: {
         list: os.crm.nextSteps.list.handler(({ context, input }) => inCrm(context, (orgId, actor) => runtime.query('crm.next_step.list', input, { actor, orgId }))),
+        quietCustomers: os.crm.nextSteps.quietCustomers.handler(({ context }) =>
+          inCrm(context, (orgId, actor) => runtime.query('crm.quiet_customers.list', {}, { actor, orgId })),
+        ),
         done: os.crm.nextSteps.done.handler(crmCommand('crm.next_step.done')),
         snooze: os.crm.nextSteps.snooze.handler(crmCommand('crm.next_step.snooze')),
         draft: os.crm.nextSteps.draft.handler(({ context, input }) =>
@@ -3638,6 +3796,63 @@ export function createRpcHandler(
         cancel: os.crm.salesOrders.cancel.handler(crmCommand('crm.sales_order.cancel')),
         deliver: os.crm.salesOrders.deliver.handler(crmCommand('crm.sales_order.deliver')),
         undeliver: os.crm.salesOrders.undeliver.handler(crmCommand('crm.sales_order.undeliver')),
+        ghnConfig: os.crm.salesOrders.ghnConfig.handler(({ context }) => inCrm(context, (orgId, actor) => runtime.query('crm.shipping.ghn_config', {}, { actor, orgId }))),
+        connectGhn: os.crm.salesOrders.connectGhn.handler(({ context, input }) =>
+          inCrm(context, async (orgId, actor) => {
+            const { role } = await resolveMembership(runtime, context.user, context.orgSlug);
+            if (role !== 'owner') {
+              throw new DomainError('FORBIDDEN', 403, 'Chỉ chủ sở hữu mới cấu hình được kết nối vận chuyển GHN');
+            }
+            if (!hasFreshMfa(actor)) {
+              throw new DomainError('STEP_UP_REQUIRED', 403, 'Cần xác thực hai lớp (MFA) trong 5 phút gần nhất để cấu hình đơn vị vận chuyển GHN');
+            }
+            if (!channels || channels.broker.id === 'none') {
+              throw new DomainError('BROKER_NOT_CONFIGURED', 503, 'Chưa cấu hình khóa mã hóa thông tin kết nối (CREDENTIAL_KEY)');
+            }
+            let channelConnectionId: string | null = null;
+            if (input.apiToken) {
+              const sealed = channels.broker.seal(input.apiToken, { orgId, provider: 'shipping_ghn', externalAccountId: input.shopId });
+              const connected = await runtime.execute<{ connectionId: string }>(
+                'kernel.channel.connect',
+                {
+                  provider: 'shipping_ghn',
+                  externalAccountId: input.shopId,
+                  displayName: `GHN Shop ${input.shopId}`,
+                  scopes: ['shipping'],
+                  expiresAt: null,
+                  credential: { keyId: sealed.keyId, envelope: sealed.envelope.toString('base64') },
+                },
+                { actor, orgId },
+              );
+              channelConnectionId = connected.connectionId;
+            } else {
+              const existing = await runtime.query<{ channelConnectionId: string | null }>('crm.shipping.ghn_config', {}, { actor, orgId });
+              channelConnectionId = existing.channelConnectionId;
+            }
+            if (!channelConnectionId) {
+              throw new DomainError('VALIDATION', 422, 'Cần nhập API Token của shop GHN trong lần kết nối đầu tiên');
+            }
+            return runtime.execute<{ id: string; enabled: boolean }>(
+              'crm.shipping.ghn_config_set',
+              {
+                channelConnectionId,
+                shopId: input.shopId,
+                enabled: input.enabled,
+                ...(input.fromName !== undefined ? { fromName: input.fromName } : {}),
+                ...(input.fromPhone !== undefined ? { fromPhone: input.fromPhone } : {}),
+                ...(input.fromAddress !== undefined ? { fromAddress: input.fromAddress } : {}),
+                ...(input.fromDistrictId !== undefined ? { fromDistrictId: input.fromDistrictId } : {}),
+                ...(input.fromWardCode !== undefined ? { fromWardCode: input.fromWardCode } : {}),
+                ...(input.defaultServiceTypeId !== undefined ? { defaultServiceTypeId: input.defaultServiceTypeId } : {}),
+              },
+              { actor, orgId },
+            );
+          }),
+        ),
+        disableGhn: os.crm.salesOrders.disableGhn.handler(crmCommand('crm.shipping.ghn_config_disable')),
+        shipments: os.crm.salesOrders.shipments.handler(({ context, input }) => inCrm(context, (orgId, actor) => runtime.query('crm.order.shipments', input, { actor, orgId }))),
+        requestShipmentQuote: os.crm.salesOrders.requestShipmentQuote.handler(crmCommand('crm.order.shipment_quote_request')),
+        createShipment: os.crm.salesOrders.createShipment.handler(crmCommand('crm.order.shipment_create')),
       },
       eventTypes: {
         list: os.crm.eventTypes.list.handler(({ context }) => inCrm(context, (orgId, actor) => runtime.query('crm.event_type.list', {}, { actor, orgId }))),
@@ -3719,6 +3934,11 @@ export function createRpcHandler(
         prep: os.crm.bookings.prep.handler(({ context, input }) => inCrm(context, (orgId, actor) => runtime.query('crm.booking.prep', input, { actor, orgId }))),
         prepSettings: os.crm.bookings.prepSettings.handler(({ context }) => inCrm(context, (orgId, actor) => runtime.query('crm.booking_prep.settings', {}, { actor, orgId }))),
         setPrepSettings: os.crm.bookings.setPrepSettings.handler(crmCommand('crm.booking_prep.set_enabled')),
+        // Zalo ZNS booking reminders within a monthly VND cap (#6829).
+        znsConfig: os.crm.bookings.znsConfig.handler(({ context }) => inCrm(context, (orgId, actor) => runtime.query('crm.booking.zns_config', {}, { actor, orgId }))),
+        setZnsConfig: os.crm.bookings.setZnsConfig.handler(crmCommand('crm.booking.zns_config_set')),
+        disableZnsConfig: os.crm.bookings.disableZnsConfig.handler(crmCommand('crm.booking.zns_config_disable')),
+        znsRemind: os.crm.bookings.znsRemind.handler(crmCommand('crm.booking.zns_remind')),
         // Times to offer a client (#1440): the type's free slots, inside the days and times the client's message asks
         // for when the deployment's model can read it (a paid call, on the drafts' budget), else the next free ones.
         // Read-only: the member sends the reply. A model that fails or is off leaves the next free slots and says so.
@@ -4839,6 +5059,7 @@ export function createRpcHandler(
         }),
       ),
       setWriteBack: os.calendar.setWriteBack.handler(({ context, input }) => inOrg(context, (orgId, actor) => runtime.execute('kernel.calendar.write_back.set', input, { actor, orgId }))),
+      setWriteBackTodos: os.calendar.setWriteBackTodos.handler(({ context, input }) => inOrg(context, (orgId, actor) => runtime.execute('kernel.calendar.write_back_todos.set', input, { actor, orgId }))),
       // The cached meetings of the connection go at once, not when the worker finishes the revoke (the list hides them meanwhile, as the connection is no longer active).
       disconnect: os.calendar.disconnect.handler(({ context, input }) =>
         inOrg(context, async (orgId, actor) => {
@@ -5382,6 +5603,9 @@ export function createRpcHandler(
       draftDiscard: os.conversations.draftDiscard.handler(({ context, input }) => inOrg(context, (orgId, actor) => runtime.execute('kernel.conversation.draft_discard', input, { actor, orgId }))),
       autoDraft: os.conversations.autoDraft.handler(({ context }) => inOrg(context, (orgId, actor) => runtime.query('kernel.conversation.auto_draft', {}, { actor, orgId }))),
       setAutoDraft: os.conversations.setAutoDraft.handler(({ context, input }) => inOrg(context, (orgId, actor) => runtime.execute('kernel.conversation.auto_draft_set', input, { actor, orgId }))),
+      awayReply: os.conversations.awayReply.handler(({ context }) => inOrg(context, (orgId, actor) => runtime.query('kernel.conversation.away_reply', {}, { actor, orgId }))),
+      setAwayReply: os.conversations.setAwayReply.handler(({ context, input }) => inOrg(context, (orgId, actor) => runtime.execute('kernel.conversation.away_reply_set', input, { actor, orgId }))),
+      approveAwayReply: os.conversations.approveAwayReply.handler(({ context, input }) => inOrg(context, (orgId, actor) => runtime.execute('kernel.conversation.away_reply_approve', input, { actor, orgId }))),
       youtubeComments: os.conversations.youtubeComments.handler(({ context }) => inOrg(context, (orgId, actor) => runtime.query('kernel.conversation.youtube_comments', {}, { actor, orgId }))),
       setYoutubeComments: os.conversations.setYoutubeComments.handler(({ context, input }) => inOrg(context, (orgId, actor) => runtime.execute('kernel.conversation.youtube_comments_set', input, { actor, orgId }))),
       savedReplies: os.conversations.savedReplies.handler(({ context, input }) => inOrg(context, (orgId, actor) => runtime.query('kernel.conversation.saved_reply_list', input, { actor, orgId }))),
@@ -5501,6 +5725,23 @@ export function createRpcHandler(
     openingInvoice: {
       list: os.openingInvoice.list.handler(({ context, input }) => inFinance(context, (orgId, actor) => runtime.query('finance.opening_invoice.list', input, { actor, orgId }))),
       replace: os.openingInvoice.replace.handler(({ context, input }) => inFinance(context, (orgId, actor) => runtime.execute('finance.opening_invoice.replace', input, { actor, orgId }))),
+      // Runs the read-only source query first so the DB transaction closes before the metered LLM call starts.
+      draftFromStatement: os.openingInvoice.draftFromStatement.handler(({ context, input }) =>
+        inFinance(context, async (orgId, actor) => {
+          const source = await runtime.query<OpeningInvoiceDraftSource>(
+            'finance.opening_invoice.draft_source',
+            { ...(input.legalEntityId !== undefined ? { legalEntityId: input.legalEntityId } : {}), partyId: input.partyId, accountCode: input.accountCode },
+            { actor, orgId },
+          );
+          return draftOpeningInvoices(financeOpeningInvoiceDraftAi, orgId, actor.userId, source, input.statementText);
+        }),
+      ),
+      carryOverPreview: os.openingInvoice.carryOverPreview.handler(({ context, input }) =>
+        inFinance(context, (orgId, actor) => runtime.query('finance.opening_invoice.carry_over_preview', input, { actor, orgId })),
+      ),
+      carryOver: os.openingInvoice.carryOver.handler(({ context, input }) =>
+        inFinance(context, (orgId, actor) => runtime.execute('finance.opening_invoice.carry_over', input, { actor, orgId })),
+      ),
     },
     accounts: {
       list: os.accounts.list.handler(({ context }) =>
@@ -5583,6 +5824,9 @@ export function createRpcHandler(
         }),
       ),
     },
+    financeFxRevaluation: {
+      get: os.financeFxRevaluation.get.handler(({ context, input }) => inFinance(context, (orgId, actor) => runtime.query<FxRevaluation>('finance.fx.revaluation', input, { actor, orgId }))),
+    },
     financeYearEnd: {
       get: os.financeYearEnd.get.handler(({ context, input }) => inFinance(context, (orgId, actor) => runtime.query<YearEnd>('finance.year_end', input, { actor, orgId }))),
       // The note is asked of the model outside any transaction, from which items the checklist found open and ready in the member's own one (their legal entities only).
@@ -5646,6 +5890,27 @@ export function createRpcHandler(
           const { lang, ...ask } = input;
           const summary = await runtime.query<FinanceQuarterSummary>('finance.quarter_summary', ask, { actor, orgId });
           return explainQuarterSummary(financeQuarterSummaryAi, orgId, actor.userId, summary, lang ?? 'vi');
+        }),
+      ),
+    },
+    financeStaffAdvances: {
+      get: os.financeStaffAdvances.get.handler(({ context, input }) => inFinance(context, (orgId, actor) => runtime.query('finance.advance.list', input, { actor, orgId }))),
+      settleCandidates: os.financeStaffAdvances.settleCandidates.handler(({ context, input }) =>
+        inFinance(context, (orgId, actor) => runtime.query('finance.advance.settle_candidates', input, { actor, orgId })),
+      ),
+      // Runs the read-only candidate query first so the DB transaction closes before the metered LLM call starts.
+      proposeSettle: os.financeStaffAdvances.proposeSettle.handler(({ context, input }) =>
+        inFinance(context, async (orgId, actor) => {
+          const source = await runtime.query<AdvanceSettleCandidates>(
+            'finance.advance.settle_candidates',
+            {
+              partyId: input.partyId,
+              ...(input.asOf !== undefined ? { asOf: input.asOf } : {}),
+              ...(input.legalEntityId !== undefined ? { legalEntityId: input.legalEntityId } : {}),
+            },
+            { actor, orgId },
+          );
+          return proposeAdvanceSettle(financeAdvanceSettleAi, orgId, actor.userId, source, input.language);
         }),
       ),
     },
@@ -6392,6 +6657,20 @@ export function createRpcHandler(
       settings: {
         get: os.stock.settings.get.handler(({ context }) => inFinance(context, (orgId, actor) => runtime.query('finance.stock_setting.get', {}, { actor, orgId }))),
         set: os.stock.settings.set.handler(({ context, input }) => inFinance(context, (orgId, actor) => runtime.execute('finance.stock_setting.set', input, { actor, orgId }))),
+      },
+      costing: {
+        get: os.stock.costing.get.handler(({ context, input }) => inFinance(context, (orgId, actor) => runtime.query('finance.stock_costing.get', input ?? {}, { actor, orgId }))),
+        set: os.stock.costing.set.handler(({ context, input }) => inFinance(context, (orgId, actor) => runtime.execute('finance.stock_costing.set', input, { actor, orgId }))),
+        explain: os.stock.costing.explain.handler(({ context, input }) =>
+          inFinance(context, async (orgId, actor) => {
+            const view = await runtime.query<StockCostingView>(
+              'finance.stock_costing.get',
+              { ...(input?.legalEntityId ? { legalEntityId: input.legalEntityId } : {}), ...(input?.fiscalYear ? { fiscalYear: input.fiscalYear } : {}) },
+              { actor, orgId },
+            );
+            return explainStockCosting(stockCostingCoworker, orgId, actor.userId, view, input?.method, input?.lang ?? 'vi');
+          }),
+        ),
       },
       reorderDraft: os.stock.reorderDraft.handler(({ context, input }) =>
         inFinance(context, async (orgId, actor) => {
@@ -7898,7 +8177,13 @@ export function createRpcHandler(
               throw error;
             }
             const targetConnectionId = saved.binding.channelConnectionId;
-            if (previous.binding?.provider === 'github_pat' && previous.binding.channelConnectionId !== targetConnectionId) {
+            if (
+              previous.binding &&
+              (previous.binding.provider === 'github_pat' ||
+                previous.binding.provider === 'gitlab_pat' ||
+                previous.binding.provider === 'bitbucket_token') &&
+              previous.binding.channelConnectionId !== targetConnectionId
+            ) {
               await runtime
                 .execute('kernel.channel.disconnect', { connectionId: previous.binding.channelConnectionId }, { actor, orgId })
                 .catch(() => {});
@@ -7917,7 +8202,191 @@ export function createRpcHandler(
               binding: refreshed.binding ?? saved.binding,
               webhookUrl,
               availableRepos: summary.repos.map((r) => ({
+                provider: 'github' as const,
                 githubRepoId: r.githubRepoId,
+                externalRepoId: r.githubRepoId,
+                repoFullName: r.repoFullName,
+                defaultBranch: r.defaultBranch,
+                privateRepo: r.privateRepo,
+              })),
+              backfilledCount: saved.backfilledCount,
+            };
+          }),
+        ),
+        connectGitlab: os.projects.github.connectGitlab.handler(({ context, input }) =>
+          inProjects(context, async (orgId, actor) => {
+            await requireOwnerOrAdmin(context, 'Chỉ chủ sở hữu hoặc quản trị viên mới kết nối được GitLab cho dự án');
+            if (!channels || channels.broker.id === 'none') {
+              throw new DomainError('BROKER_NOT_CONFIGURED', 503, 'Chưa cấu hình khóa mã hóa thông tin kết nối trên máy chủ');
+            }
+            if (!channels.gitlab) {
+              throw new DomainError('GITLAB_UNAVAILABLE', 503, 'Kết nối GitLab chưa sẵn sàng trên máy chủ');
+            }
+            const previous = await runtime.query<GithubBindingGetResult>(
+              'projects.github.binding.get',
+              { projectId: input.projectId },
+              { actor, orgId },
+            );
+            const summary = await channels.gitlab.inspectPatAndListProjects(input.accessToken).catch((error: unknown) => {
+              throw githubFailure(error);
+            });
+            const externalAccountId = `${summary.accountId}:${input.projectId}`;
+            const sealed = channels.broker.seal(
+              JSON.stringify({ accessToken: input.accessToken, webhookSecret: input.webhookSecret }),
+              { orgId, provider: 'gitlab_pat', externalAccountId },
+            );
+            const conn = await runtime.execute<{ connectionId: string; reconnected: boolean }>(
+              'kernel.channel.connect',
+              {
+                provider: 'gitlab_pat',
+                externalAccountId,
+                displayName: input.displayName ?? `@${summary.accountLogin}`,
+                scopes: [],
+                expiresAt: null,
+                credential: { keyId: sealed.keyId, envelope: sealed.envelope.toString('base64') },
+              } satisfies ChannelConnectInput,
+              { actor, orgId, idempotencyKey: `gitlab-connect:${input.idempotencyKey}` },
+            );
+            let saved: GithubBindingSaveResult;
+            try {
+              saved = await runtime.execute<GithubBindingSaveResult>(
+                'projects.github.binding.save',
+                {
+                  projectId: input.projectId,
+                  channelConnectionId: conn.connectionId,
+                  githubEnabled: true,
+                  ...(input.taskKeyPrefix !== undefined ? { taskKeyPrefix: input.taskKeyPrefix } : {}),
+                  ...(input.backfillTaskNumbers !== undefined ? { backfillTaskNumbers: input.backfillTaskNumbers } : {}),
+                },
+                { actor, orgId, idempotencyKey: input.idempotencyKey },
+              );
+            } catch (error) {
+              if (!conn.reconnected) {
+                await runtime.execute('kernel.channel.disconnect', { connectionId: conn.connectionId }, { actor, orgId }).catch(() => {});
+              }
+              throw error;
+            }
+            const targetConnectionId = saved.binding.channelConnectionId;
+            if (
+              previous.binding &&
+              (previous.binding.provider === 'github_pat' ||
+                previous.binding.provider === 'gitlab_pat' ||
+                previous.binding.provider === 'bitbucket_token') &&
+              previous.binding.channelConnectionId !== targetConnectionId
+            ) {
+              await runtime
+                .execute('kernel.channel.disconnect', { connectionId: previous.binding.channelConnectionId }, { actor, orgId })
+                .catch(() => {});
+            }
+            const hookKey = randomBytes(24).toString('base64url');
+            await runtime.execute<GithubHookSetResult>(
+              'projects.github.hook_set',
+              { connectionId: targetConnectionId, hookKeySha256: githubHookKeyHash(hookKey) },
+              { actor, orgId },
+            );
+            const base = (channels.apiUrl ?? channels.publicUrl ?? '').replace(/\/+$/, '');
+            const webhookUrl = `${base}/api/projects/gitlab/webhook/${hookKey}`;
+            const refreshed = await runtime.query<GithubBindingGetResult>('projects.github.binding.get', { projectId: input.projectId }, { actor, orgId });
+            return {
+              connectionId: targetConnectionId,
+              binding: refreshed.binding ?? saved.binding,
+              webhookUrl,
+              availableRepos: summary.repos.map((r) => ({
+                provider: 'gitlab' as const,
+                githubRepoId: r.externalRepoId,
+                externalRepoId: r.externalRepoId,
+                repoFullName: r.repoFullName,
+                defaultBranch: r.defaultBranch,
+                privateRepo: r.privateRepo,
+              })),
+              backfilledCount: saved.backfilledCount,
+            };
+          }),
+        ),
+        connectBitbucket: os.projects.github.connectBitbucket.handler(({ context, input }) =>
+          inProjects(context, async (orgId, actor) => {
+            await requireOwnerOrAdmin(context, 'Chỉ chủ sở hữu hoặc quản trị viên mới kết nối được Bitbucket cho dự án');
+            if (!channels || channels.broker.id === 'none') {
+              throw new DomainError('BROKER_NOT_CONFIGURED', 503, 'Chưa cấu hình khóa mã hóa thông tin kết nối trên máy chủ');
+            }
+            if (!channels.bitbucket) {
+              throw new DomainError('BITBUCKET_UNAVAILABLE', 503, 'Kết nối Bitbucket chưa sẵn sàng trên máy chủ');
+            }
+            const previous = await runtime.query<GithubBindingGetResult>(
+              'projects.github.binding.get',
+              { projectId: input.projectId },
+              { actor, orgId },
+            );
+            const summary = await channels.bitbucket
+              .inspectTokenAndListRepos(input.accessToken, input.workspace)
+              .catch((error: unknown) => {
+                throw githubFailure(error);
+              });
+            const externalAccountId = `${summary.workspace}:${input.projectId}`;
+            const sealed = channels.broker.seal(
+              JSON.stringify({ accessToken: input.accessToken, webhookSecret: input.webhookSecret, workspace: summary.workspace }),
+              { orgId, provider: 'bitbucket_token', externalAccountId },
+            );
+            const conn = await runtime.execute<{ connectionId: string; reconnected: boolean }>(
+              'kernel.channel.connect',
+              {
+                provider: 'bitbucket_token',
+                externalAccountId,
+                displayName: input.displayName ?? summary.workspace,
+                scopes: [],
+                expiresAt: null,
+                credential: { keyId: sealed.keyId, envelope: sealed.envelope.toString('base64') },
+              } satisfies ChannelConnectInput,
+              { actor, orgId, idempotencyKey: `bitbucket-connect:${input.idempotencyKey}` },
+            );
+            let saved: GithubBindingSaveResult;
+            try {
+              saved = await runtime.execute<GithubBindingSaveResult>(
+                'projects.github.binding.save',
+                {
+                  projectId: input.projectId,
+                  channelConnectionId: conn.connectionId,
+                  githubEnabled: true,
+                  ...(input.taskKeyPrefix !== undefined ? { taskKeyPrefix: input.taskKeyPrefix } : {}),
+                  ...(input.backfillTaskNumbers !== undefined ? { backfillTaskNumbers: input.backfillTaskNumbers } : {}),
+                },
+                { actor, orgId, idempotencyKey: input.idempotencyKey },
+              );
+            } catch (error) {
+              if (!conn.reconnected) {
+                await runtime.execute('kernel.channel.disconnect', { connectionId: conn.connectionId }, { actor, orgId }).catch(() => {});
+              }
+              throw error;
+            }
+            const targetConnectionId = saved.binding.channelConnectionId;
+            if (
+              previous.binding &&
+              (previous.binding.provider === 'github_pat' ||
+                previous.binding.provider === 'gitlab_pat' ||
+                previous.binding.provider === 'bitbucket_token') &&
+              previous.binding.channelConnectionId !== targetConnectionId
+            ) {
+              await runtime
+                .execute('kernel.channel.disconnect', { connectionId: previous.binding.channelConnectionId }, { actor, orgId })
+                .catch(() => {});
+            }
+            const hookKey = randomBytes(24).toString('base64url');
+            await runtime.execute<GithubHookSetResult>(
+              'projects.github.hook_set',
+              { connectionId: targetConnectionId, hookKeySha256: githubHookKeyHash(hookKey) },
+              { actor, orgId },
+            );
+            const base = (channels.apiUrl ?? channels.publicUrl ?? '').replace(/\/+$/, '');
+            const webhookUrl = `${base}/api/projects/bitbucket/webhook/${hookKey}`;
+            const refreshed = await runtime.query<GithubBindingGetResult>('projects.github.binding.get', { projectId: input.projectId }, { actor, orgId });
+            return {
+              connectionId: targetConnectionId,
+              binding: refreshed.binding ?? saved.binding,
+              webhookUrl,
+              availableRepos: summary.repos.map((r) => ({
+                provider: 'bitbucket' as const,
+                githubRepoId: r.externalRepoId,
+                externalRepoId: r.externalRepoId,
                 repoFullName: r.repoFullName,
                 defaultBranch: r.defaultBranch,
                 privateRepo: r.privateRepo,
@@ -8091,11 +8560,15 @@ export function createRpcHandler(
             if (!current.binding) {
               throw new DomainError('GITHUB_NOT_CONNECTED', 404, 'Dự án chưa kết nối GitHub');
             }
-            if (current.binding.provider !== 'github_pat') {
-              throw new DomainError('GITHUB_PAT_ONLY', 409, 'Chỉ kết nối bằng PAT mới dùng đường dẫn webhook riêng');
+            if (
+              current.binding.provider !== 'github_pat' &&
+              current.binding.provider !== 'gitlab_pat' &&
+              current.binding.provider !== 'bitbucket_token'
+            ) {
+              throw new DomainError('GITHUB_PAT_ONLY', 409, 'Chỉ kết nối bằng token cá nhân mới dùng đường dẫn webhook riêng');
             }
             if (input.webhookSecret !== undefined) {
-              throw new DomainError('GITHUB_PAT_ROTATE_SECRET_RECONNECT', 422, 'Để thay đổi webhook secret, hãy kết nối lại PAT ở biểu mẫu trên');
+              throw new DomainError('GITHUB_PAT_ROTATE_SECRET_RECONNECT', 422, 'Để thay đổi webhook secret, hãy kết nối lại ở biểu mẫu trên');
             }
             const hookKey = randomBytes(24).toString('base64url');
             const setRes = await runtime.execute<GithubHookSetResult>(
@@ -8104,24 +8577,30 @@ export function createRpcHandler(
               { actor, orgId },
             );
             const base = (channels?.apiUrl ?? channels?.publicUrl ?? '').replace(/\/+$/, '');
+            const providerSegment =
+              current.binding.provider === 'gitlab_pat'
+                ? 'gitlab'
+                : current.binding.provider === 'bitbucket_token'
+                  ? 'bitbucket'
+                  : 'github';
             return {
               hookId: setRes.hookId,
-              webhookUrl: `${base}/api/projects/github/webhook/${hookKey}`,
+              webhookUrl: `${base}/api/projects/${providerSegment}/webhook/${hookKey}`,
               standing: 'active' as const,
             };
           }),
         ),
         listAvailableRepos: os.projects.github.listAvailableRepos.handler(({ context, input }) =>
           inProjects(context, async (orgId, actor) => {
-            await requireOwnerOrAdmin(context, 'Chỉ chủ sở hữu hoặc quản trị viên mới xem được danh sách kho GitHub');
-            if (!channels?.github) {
-              throw new DomainError('GITHUB_UNAVAILABLE', 503, 'Kết nối GitHub chưa sẵn sàng trên máy chủ');
-            }
+            await requireOwnerOrAdmin(context, 'Chỉ chủ sở hữu hoặc quản trị viên mới xem được danh sách kho mã nguồn');
             const current = await runtime.query<GithubBindingGetResult>('projects.github.binding.get', { projectId: input.projectId }, { actor, orgId });
             if (!current.binding) {
-              throw new DomainError('GITHUB_NOT_CONNECTED', 404, 'Dự án chưa kết nối GitHub');
+              throw new DomainError('GITHUB_NOT_CONNECTED', 404, 'Dự án chưa kết nối Git');
             }
             if (current.binding.provider === 'github_app') {
+              if (!channels?.github) {
+                throw new DomainError('GITHUB_UNAVAILABLE', 503, 'Kết nối GitHub chưa sẵn sàng trên máy chủ');
+              }
               if (!channels.github.hasAppCredentials) {
                 throw new DomainError('GITHUB_APP_NOT_CONFIGURED', 503, 'Máy chủ chưa cấu hình GitHub App');
               }
@@ -8131,18 +8610,78 @@ export function createRpcHandler(
               const repos = await channels.github.listInstallationRepos(current.binding.externalAccountId).catch((error: unknown) => {
                 throw githubFailure(error);
               });
-              return { repos: repos.map((r) => ({ ...r })) };
+              return {
+                repos: repos.map((r) => ({
+                  provider: 'github' as const,
+                  githubRepoId: r.githubRepoId,
+                  externalRepoId: r.githubRepoId,
+                  repoFullName: r.repoFullName,
+                  defaultBranch: r.defaultBranch,
+                  privateRepo: r.privateRepo,
+                })),
+              };
             }
             if (input.accessToken) {
+              if (current.binding.provider === 'gitlab_pat') {
+                if (!channels?.gitlab) {
+                  throw new DomainError('GITLAB_UNAVAILABLE', 503, 'Kết nối GitLab chưa sẵn sàng trên máy chủ');
+                }
+                const summary = await channels.gitlab.inspectPatAndListProjects(input.accessToken).catch((error: unknown) => {
+                  throw githubFailure(error);
+                });
+                return {
+                  repos: summary.repos.map((r) => ({
+                    provider: 'gitlab' as const,
+                    githubRepoId: r.externalRepoId,
+                    externalRepoId: r.externalRepoId,
+                    repoFullName: r.repoFullName,
+                    defaultBranch: r.defaultBranch,
+                    privateRepo: r.privateRepo,
+                  })),
+                };
+              }
+              if (current.binding.provider === 'bitbucket_token') {
+                if (!channels?.bitbucket) {
+                  throw new DomainError('BITBUCKET_UNAVAILABLE', 503, 'Kết nối Bitbucket chưa sẵn sàng trên máy chủ');
+                }
+                const workspace = (current.binding.externalAccountId ?? '').split(':')[0] ?? '';
+                const summary = await channels.bitbucket
+                  .inspectTokenAndListRepos(input.accessToken, workspace)
+                  .catch((error: unknown) => {
+                    throw githubFailure(error);
+                  });
+                return {
+                  repos: summary.repos.map((r) => ({
+                    provider: 'bitbucket' as const,
+                    githubRepoId: r.externalRepoId,
+                    externalRepoId: r.externalRepoId,
+                    repoFullName: r.repoFullName,
+                    defaultBranch: r.defaultBranch,
+                    privateRepo: r.privateRepo,
+                  })),
+                };
+              }
+              if (!channels?.github) {
+                throw new DomainError('GITHUB_UNAVAILABLE', 503, 'Kết nối GitHub chưa sẵn sàng trên máy chủ');
+              }
               const summary = await channels.github.inspectPatAndListRepos(input.accessToken).catch((error: unknown) => {
                 throw githubFailure(error);
               });
-              return { repos: summary.repos.map((r) => ({ ...r })) };
+              return {
+                repos: summary.repos.map((r) => ({
+                  provider: 'github' as const,
+                  githubRepoId: r.githubRepoId,
+                  externalRepoId: r.githubRepoId,
+                  repoFullName: r.repoFullName,
+                  defaultBranch: r.defaultBranch,
+                  privateRepo: r.privateRepo,
+                })),
+              };
             }
             throw new DomainError(
               'GITHUB_PAT_REPOS_NEED_TOKEN',
               422,
-              'Với kết nối PAT, hãy dán lại PAT để tải danh sách kho mới hoặc chọn từ danh sách đã nạp khi kết nối',
+              'Với kết nối token, hãy dán lại token để tải danh sách kho mới hoặc chọn từ danh sách đã nạp khi kết nối',
             );
           }),
         ),
@@ -8161,15 +8700,18 @@ export function createRpcHandler(
         taskLinks: os.projects.github.taskLinks.handler(projectsQuery('projects.github.task_links')),
         taskLinkAdd: os.projects.github.taskLinkAdd.handler(({ context, input }) =>
           inProjects(context, async (orgId, actor) => {
-            const parsed = parseGithubItemUrl(input.url);
+            const parsed = parseGitItemUrl(input.url);
             if (!parsed) {
-              throw new DomainError('GITHUB_URL_INVALID', 400, 'Liên kết phải trỏ tới issue hoặc pull request trên github.com');
+              throw new DomainError('GITHUB_URL_INVALID', 400, 'Liên kết phải trỏ tới issue hoặc pull/merge request trên GitHub, GitLab hoặc Bitbucket');
             }
             const prepared = await runtime.query<GithubLinkPrepareResult>(
               'projects.github.link.prepare',
               { projectId: input.projectId, taskId: input.taskId, repoFullName: parsed.repoFullName },
               { actor, orgId },
             );
+            if (parsed.provider !== prepared.gitProvider) {
+              throw new DomainError('GITHUB_PROVIDER_MISMATCH', 400, 'Liên kết không khớp với nhà cung cấp Git đã kết nối của dự án');
+            }
             let resolvedKind: 'issue' | 'pull_request' = parsed.kind;
             let resolvedUrl = parsed.canonicalUrl;
             let externalTitle = `${prepared.repoFullName}#${parsed.externalNumber}`;
@@ -8205,6 +8747,7 @@ export function createRpcHandler(
               {
                 projectId: input.projectId,
                 taskId: input.taskId,
+                provider: parsed.provider,
                 repoFullName: prepared.repoFullName,
                 kind: resolvedKind,
                 externalNumber: parsed.externalNumber,
@@ -8422,6 +8965,7 @@ export function createRpcHandler(
       },
       automations: {
         rulesList: os.projects.automations.rulesList.handler(projectsQuery('projects.automation.rule.list')),
+        simulate: os.projects.automations.simulate.handler(projectsQuery('projects.automation.simulate')),
         ruleCreate: os.projects.automations.ruleCreate.handler(projectsCommand('projects.automation.rule.create')),
         ruleUpdate: os.projects.automations.ruleUpdate.handler(projectsCommand('projects.automation.rule.update')),
         ruleDelete: os.projects.automations.ruleDelete.handler(projectsCommand('projects.automation.rule.delete')),
@@ -8606,6 +9150,14 @@ export function createRpcHandler(
         create_link: os.sign.signer.create_link.handler(signNoIdempotencyCommand('sign.signer.create_link')),
         correct_recipient: os.sign.signer.correct_recipient.handler(signNoIdempotencyCommand('sign.signer.correct_recipient')),
         start_in_person: os.sign.signer.start_in_person.handler(signNoIdempotencyCommand('sign.signer.start_in_person')),
+        in_person_status: os.sign.signer.in_person_status.handler(({ context, input }) =>
+          inSign(context, async (orgId, actor) => {
+            if (!(await runtime.appOn(orgId, 'sign', { fresh: true }))) {
+              throw new DomainError('MODULE_OFF', 404, 'Mô-đun Ký kết đang tắt cho tổ chức này');
+            }
+            return runtime.query<SignInPersonStatusOutput>('sign.signer.in_person_status', input, { actor, orgId });
+          }),
+        ),
         start_self_sign: os.sign.signer.start_self_sign.handler(signNoIdempotencyCommand('sign.signer.start_self_sign')),
       },
       field: {
@@ -9336,6 +9888,7 @@ export function createRpcHandler(
                 source.storedTextPreview && source.storedTextPreview.trim().length > 0
                   ? [{ page: 1, text: source.storedTextPreview }]
                   : [],
+              ...(store ? { store } : {}),
               meter: aiMeter ? aiMeter(actor) : 'runtime',
               ...(aiPrice ? { meterOptions: { price: aiPrice } } : {}),
             });

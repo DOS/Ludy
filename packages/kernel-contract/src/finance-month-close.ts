@@ -8,7 +8,7 @@ import { z } from 'zod';
 import { zId, zMoney, zVatPeriod } from './schemas.ts';
 
 // The items, in the fixed order the screen shows them when there is no ordering from the coworker (what the later steps read comes first, the lock last).
-export const MONTH_CLOSE_ITEMS = ['proposals', 'invoices', 'bank', 'cash', 'marketplace', 'stock', 'vat', 'depreciation', 'opening_depreciation', 'lock'] as const;
+export const MONTH_CLOSE_ITEMS = ['proposals', 'invoices', 'bank', 'cash', 'advances', 'marketplace', 'stock', 'vat', 'depreciation', 'opening_depreciation', 'lock'] as const;
 export const zMonthCloseKey = z.enum(MONTH_CLOSE_ITEMS);
 export type MonthCloseKey = z.infer<typeof zMonthCloseKey>;
 
@@ -18,7 +18,7 @@ export const zCloseMonth = z.string().regex(/^(20\d\d|2100)-(0[1-9]|1[0-2])$/);
 export const zFinanceMonthCloseInput = z.object({ month: zCloseMonth, legalEntityId: zId.optional() });
 export type FinanceMonthCloseInput = z.infer<typeof zFinanceMonthCloseInput>;
 
-// One item: how many things are open (0 means done; for `cash` it is the number of days of the month on which cash on hand was below zero, #6769; for `opening_depreciation` the number of 214 accounts whose brought-forward depreciation differs from the opening entry plus the assets registered against another opening date, #6792; the stock close, the VAT mark, the depreciation of the month and the lock are 1 while open), and for the two items that read a VAT period the period
+// One item: how many things are open (0 means done; for `cash` it is the number of days of the month on which cash on hand was below zero, #6769; for `advances` it is the number of persons with an open staff advance on account 141 through the end of the month, #6925; for `opening_depreciation` the number of 214 accounts whose brought-forward depreciation differs from the opening entry plus the assets registered against another opening date, #6792; the stock close, the VAT mark, the depreciation of the month and the lock are 1 while open), and for the two items that read a VAT period the period
 // the link opens (the tax-portal reconciliation's and the VAT working's), else null.
 export const zMonthCloseItem = z.object({
   key: zMonthCloseKey,
@@ -37,7 +37,7 @@ export const zMonthCloseItem = z.object({
 });
 export type MonthCloseItem = z.infer<typeof zMonthCloseItem>;
 
-// The items that apply to this entity and month: the opening_depreciation item only when the register holds a brought-forward asset (#6792; a warning that points at the Fixed assets screen, where the difference is shown, and blocks nothing), the cash item only when cash on hand (111) ended some day of the month below zero (a warning that shows up only when there is something to look at, so a business whose cash never goes negative sees no extra row), the portal reconciliation only when a list was imported for it, the stock close only when the entity has stock moves
+// The items that apply to this entity and month: the opening_depreciation item only when the register holds a brought-forward asset (#6792; a warning that points at the Fixed assets screen, where the difference is shown, and blocks nothing), the cash item only when cash on hand (111) ended some day of the month below zero (a warning that shows up only when there is something to look at, so a business whose cash never goes negative sees no extra row), the advances item only when at least one person still holds an open staff advance balance on account 141 through the end of the month (#6925; no day threshold, Circular 133/2016/TT-BTC Art. 21), the portal reconciliation only when a list was imported for it, the stock close only when the entity has stock moves
 // up to the month and the month is over, the VAT mark only for the last month of the entity's filing period, the depreciation only when the entity has a fixed asset or prepaid cost that starts by the month and the month is over. At most one row per key.
 export const zMonthClose = z.object({
   month: zCloseMonth,

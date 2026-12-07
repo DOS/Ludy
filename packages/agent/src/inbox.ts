@@ -150,6 +150,14 @@ import {
   type HrCandidateEmailDraftOutcome,
 } from './hr-candidate-email.ts';
 import {
+  createHrCandidateScreenGenerator,
+  screenCandidateWithLy,
+  type HrCandidateScreenGenerator,
+  type HrCandidateScreenInput,
+  type HrCandidateScreenOutcome,
+  type ScreenCandidateWithLyOptions,
+} from './hr-candidate-screen.ts';
+import {
   createRaiseImpactGenerator,
   generateRaiseImpactSummary,
   type GenerateRaiseImpactOptions,
@@ -228,6 +236,22 @@ import {
   type SummarizeApprovalTriageOptions,
 } from './hr-approval-triage.ts';
 import {
+  createHrReviewDraftGenerator,
+  draftPerformanceReview,
+  type DraftPerformanceReviewOptions,
+  type HrReviewDraftGenerator,
+  type HrReviewDraftInput,
+  type HrReviewDraftOutcome,
+} from './hr-review-draft.ts';
+import {
+  createHrPitFinalizationGenerator,
+  summarizePitFinalization,
+  type HrPitFinalizationGenerator,
+  type HrPitFinalizationSummaryInput,
+  type HrPitFinalizationSummaryOutcome,
+  type SummarizePitFinalizationOptions,
+} from './hr-pit-finalization.ts';
+import {
   createHrC12SummaryGenerator,
   summarizeC12Reconciliation,
   type HrC12SummaryGenerator,
@@ -249,6 +273,13 @@ import { bankCandidatesLineInstructions, bankCandidatesLinePrompt, checkBankCand
 import { checkSupplierPayableLineSentence, supplierPayableLineInstructions, supplierPayableLinePrompt, type SupplierPayableLineFacts, type SupplierPayableLineResult } from './supplier-payable-line.ts';
 import { checkEInvoiceRate, einvoiceRateInstructions, einvoiceRatePrompt, type EInvoiceRateFacts, type EInvoiceRateResult } from './einvoice-rate.ts';
 import { checkStockSurplusNote, stockSurplusInstructions, stockSurplusPrompt, type StockSurplusFacts, type StockSurplusResult } from './stock-surplus-note.ts';
+import {
+  checkStockCostingExplain,
+  stockCostingInstructions,
+  stockCostingPrompt,
+  type StockCostingCheckResult,
+  type StockCostingFacts,
+} from './stock-costing-explain.ts';
 import { checkMarketplaceLineSentence, marketplaceLineInstructions, marketplaceLinePrompt, type MarketplaceLineFacts, type MarketplaceLineResult } from './marketplace-line.ts';
 import { checkPayrollMatchSentence, payrollMatchInstructions, payrollMatchPrompt, type PayrollMatchFacts, type PayrollMatchResult } from './payroll-match.ts';
 import {
@@ -273,6 +304,8 @@ import { ExpenseVarianceCoworker } from './expense-variance-coworker.ts';
 import { UnusualEntriesCoworker } from './unusual-entries-coworker.ts';
 import { QuarterSummaryCoworker } from './quarter-summary-coworker.ts';
 import { CitEstimateCoworker } from './cit-estimate-coworker.ts';
+import { AdvanceSettleCoworker, type AdvanceSettleProposalRequest, type AdvanceSettleRawResult } from './advance-settle.ts';
+import { OpeningInvoiceDraftCoworker, type OpeningInvoiceDraftRawResult, type OpeningInvoiceDraftRequest } from './opening-invoice-draft.ts';
 import type { CitEstimateFacts, CitEstimateNoteResult } from './cit-estimate.ts';
 import type { QuarterSummaryNoteFacts, QuarterSummaryNotesResult } from './quarter-summary.ts';
 import { AskBooksCoworker } from './ask-books-coworker.ts';
@@ -612,6 +645,10 @@ const zStockSurplusOut = z.object({
   sentence: z.string().describe('Up to three plain sentences on the surplus of a stock count: the items, what it is worth and what the accounts 711, 3388 and 331 mean, citing only the figures given, each written exactly as given'),
 });
 export type StockSurplusGenerator = (args: { system: string; prompt: string }) => Promise<{ output: z.infer<typeof zStockSurplusOut> | null; usage?: AiUsage }>;
+const zStockCostingOut = z.object({
+  sentence: z.string().describe('At most three short plain sentences explaining the selected stock costing method and fiscal-year lock rule, using only the facts given, or empty.'),
+});
+export type StockCostingGenerator = (args: { system: string; prompt: string }) => Promise<{ output: z.infer<typeof zStockCostingOut> | null; usage?: AiUsage }>;
 const zEInvoiceReasonOut = z.object({
   choice: z.number().int().nullable().describe('The number of the reason code in the list that fits the description, or null when none fits'),
   why: z.string().describe('One short Vietnamese sentence on what in the description matches the code, citing only figures of the description, the lines or the labels'),
@@ -756,6 +793,7 @@ export class InboxReader {
   private readonly generateMarketplaceColumns: MarketplaceColumnsGenerator;
   private readonly generateEInvoiceRate: EInvoiceRateGenerator;
   private readonly generateStockSurplus: StockSurplusGenerator;
+  private readonly generateStockCosting: StockCostingGenerator;
   private readonly generateEInvoiceReason: EInvoiceReasonGenerator;
   private readonly generateStockMatch: StockMatchGenerator;
   private readonly generateReorder: ReorderGenerator;
@@ -801,7 +839,10 @@ export class InboxReader {
   private readonly generateHrEmployeeDocChecklistSummary: HrEmployeeDocChecklistGenerator;
   private readonly generateHrRecognitionDisciplineSummary: HrRecognitionDisciplineGenerator;
   private readonly generateHrApprovalTriage: HrApprovalTriageGenerator;
+  private readonly generateHrReviewDraft: HrReviewDraftGenerator;
   private readonly generateHrCandidateEmailDraft: HrCandidateEmailDraftGenerator;
+  private readonly generateHrCandidateScreenDraft: HrCandidateScreenGenerator;
+  private readonly generateHrPitFinalizationSummary: HrPitFinalizationGenerator;
   private readonly generateHrC12Summary: HrC12SummaryGenerator;
   private readonly generateSignAcceptanceDraft: SignAcceptanceDraftGenerator;
   private readonly payroll: PayrollCoworker;
@@ -809,15 +850,19 @@ export class InboxReader {
   private readonly unusualEntries: UnusualEntriesCoworker;
   private readonly quarterSummary: QuarterSummaryCoworker;
   private readonly citEstimate: CitEstimateCoworker;
+  private readonly openingInvoiceDraftCoworker: OpeningInvoiceDraftCoworker;
+  private readonly advanceSettleCoworker: AdvanceSettleCoworker;
   private readonly askBooks: AskBooksCoworker;
 
   // The generators replace the model calls in tests; by default both go to the deployment's OpenAI-compatible endpoint, through the AI meter.
-  constructor(config: AiConfig, generators: { intents?: IntentGenerator; rank?: RankGenerator; companyRank?: CompanyRankGenerator; reminder?: ReminderGenerator; followup?: FollowupGenerator; meetingReminder?: MeetingReminderGenerator; crmFollowup?: CrmFollowupGenerator; meetingBrief?: MeetingBriefGenerator; meetingResearch?: MeetingResearchGenerator; contactProfile?: ContactProfileGenerator | undefined; taskTitle?: ConversationTaskTitleGenerator | undefined; overview?: OverviewGenerator; monthClose?: MonthCloseGenerator; yearEnd?: YearEndGenerator; householdQtt?: HouseholdQttGenerator; vatWorking?: VatWorkingGenerator; cashForecast?: CashForecastGenerator; vatLate?: VatLateGenerator; payrollMatch?: PayrollMatchGenerator; signDepositMatch?: SignDepositMatchGenerator; einvoiceReason?: EInvoiceReasonGenerator; einvoiceRate?: EInvoiceRateGenerator; marketplaceLine?: MarketplaceLineGenerator; supplierPayableLine?: SupplierPayableLineGenerator; misaCheckLine?: MisaCheckLineGenerator; misaAmisBlockerNotes?: MisaAmisBlockerNotesGenerator; marketplaceFeeNotes?: MarketplaceFeeNotesGenerator; marketplaceProposalNote?: MarketplaceProposalNoteGenerator; originalDifferenceNote?: OriginalDifferenceNoteGenerator; marketplaceColumns?: MarketplaceColumnsGenerator; bankCandidatesLine?: BankCandidatesLineGenerator; bankLineAccount?: BankLineAccountGenerator; stockSurplus?: StockSurplusGenerator; stockMatch?: StockMatchGenerator; reorder?: ReorderGenerator; einvoiceDraft?: EInvoiceDraftGenerator; quoteLines?: QuoteLinesGenerator; projectWeeklyStatus?: ProjectWeeklyStatusGenerator; projectCycleSummary?: ProjectCycleSummaryGenerator; roadmapDedupe?: RoadmapDedupeGenerator; roadmapChangelogDraft?: RoadmapChangelogDraftGenerator; portalStatusDraft?: PortalStatusDraftGenerator; meetingPortalUpdateDraft?: MeetingPortalUpdateDraftGenerator; roadmapSignalMatch?: RoadmapSignalMatchGenerator; projectTriageAssist?: ProjectTriageAssistGenerator; projectIssueTriageSuggest?: ProjectIssueTriageGenerator; projectAutomationRuleDraft?: ProjectAutomationRuleDraftGenerator; projectAutomationVySuggest?: ProjectAutomationVySuggestGenerator; projectGithubPrSummary?: ProjectGithubPrSummaryGenerator; projectGithubIssueMatch?: ProjectGithubIssueMatchGenerator; projectWorkloadRebalanceAssist?: ProjectWorkloadRebalanceAssistGenerator; projectDeliveryInsights?: ProjectDeliveryInsightsGenerator; laborCheck?: LaborComplianceGenerator; recruitingBrief?: RecruitingBriefGenerator; attendanceAnomalies?: AttendanceAnomalyGenerator; cvExtract?: CvExtractGenerator; hrProbationSummary?: HrProbationSummaryGenerator; hrRequestDraft?: HrSelfRequestDraftGenerator; hrPolicyQa?: HrSelfPolicyQaGenerator; hrAddendumCheck?: HrAddendumCheckGenerator; hrOkrCheckinDraft?: HrOkrCheckinDraftGenerator; shiftCoverageSuggest?: ShiftCoverageGenerator; hrExecutiveDigest?: ExecutiveDigestGenerator; absenceCoverageSummary?: AbsenceCoverageGenerator; receiptOcr?: HrReceiptOcrGenerator; hrRaiseImpactSummary?: RaiseImpactGenerator; hrJdDraft?: HrJdDraftGenerator; hrScorecardSummary?: HrScorecardSummaryGenerator; hrOneOnOneSummary?: HrOneOnOneSummaryGenerator; hrPulseSummary?: HrPulseSummaryGenerator; hrPayslipDeliverySummary?: HrPayslipDeliveryGenerator; hrSalaryAdvanceSummary?: HrSalaryAdvanceSummaryGenerator; hrAssetClearanceSummary?: HrAssetClearanceGenerator; hrCertificateComplianceSummary?: HrCertComplianceGenerator; hrEmployeeDocumentChecklistSummary?: HrEmployeeDocChecklistGenerator; hrRecognitionDisciplineSummary?: HrRecognitionDisciplineGenerator; hrApprovalTriage?: HrApprovalTriageGenerator; hrCandidateEmailDraft?: HrCandidateEmailDraftGenerator; hrC12Summary?: HrC12SummaryGenerator; signAcceptanceDraft?: SignAcceptanceDraftGenerator; payroll?: ConstructorParameters<typeof PayrollCoworker>[1] } = {}) {
+  constructor(config: AiConfig, generators: { intents?: IntentGenerator; rank?: RankGenerator; companyRank?: CompanyRankGenerator; reminder?: ReminderGenerator; followup?: FollowupGenerator; meetingReminder?: MeetingReminderGenerator; crmFollowup?: CrmFollowupGenerator; meetingBrief?: MeetingBriefGenerator; meetingResearch?: MeetingResearchGenerator; contactProfile?: ContactProfileGenerator | undefined; taskTitle?: ConversationTaskTitleGenerator | undefined; overview?: OverviewGenerator; monthClose?: MonthCloseGenerator; yearEnd?: YearEndGenerator; householdQtt?: HouseholdQttGenerator; vatWorking?: VatWorkingGenerator; cashForecast?: CashForecastGenerator; vatLate?: VatLateGenerator; payrollMatch?: PayrollMatchGenerator; signDepositMatch?: SignDepositMatchGenerator; einvoiceReason?: EInvoiceReasonGenerator; einvoiceRate?: EInvoiceRateGenerator; marketplaceLine?: MarketplaceLineGenerator; supplierPayableLine?: SupplierPayableLineGenerator; misaCheckLine?: MisaCheckLineGenerator; misaAmisBlockerNotes?: MisaAmisBlockerNotesGenerator; marketplaceFeeNotes?: MarketplaceFeeNotesGenerator; marketplaceProposalNote?: MarketplaceProposalNoteGenerator; originalDifferenceNote?: OriginalDifferenceNoteGenerator; marketplaceColumns?: MarketplaceColumnsGenerator; bankCandidatesLine?: BankCandidatesLineGenerator; bankLineAccount?: BankLineAccountGenerator; stockSurplus?: StockSurplusGenerator; stockCosting?: StockCostingGenerator; stockMatch?: StockMatchGenerator; reorder?: ReorderGenerator; einvoiceDraft?: EInvoiceDraftGenerator; quoteLines?: QuoteLinesGenerator; projectWeeklyStatus?: ProjectWeeklyStatusGenerator; projectCycleSummary?: ProjectCycleSummaryGenerator; roadmapDedupe?: RoadmapDedupeGenerator; roadmapChangelogDraft?: RoadmapChangelogDraftGenerator; portalStatusDraft?: PortalStatusDraftGenerator; meetingPortalUpdateDraft?: MeetingPortalUpdateDraftGenerator; roadmapSignalMatch?: RoadmapSignalMatchGenerator; projectTriageAssist?: ProjectTriageAssistGenerator; projectIssueTriageSuggest?: ProjectIssueTriageGenerator; projectAutomationRuleDraft?: ProjectAutomationRuleDraftGenerator; projectAutomationVySuggest?: ProjectAutomationVySuggestGenerator; projectGithubPrSummary?: ProjectGithubPrSummaryGenerator; projectGithubIssueMatch?: ProjectGithubIssueMatchGenerator; projectWorkloadRebalanceAssist?: ProjectWorkloadRebalanceAssistGenerator; projectDeliveryInsights?: ProjectDeliveryInsightsGenerator; laborCheck?: LaborComplianceGenerator; recruitingBrief?: RecruitingBriefGenerator; attendanceAnomalies?: AttendanceAnomalyGenerator; cvExtract?: CvExtractGenerator; hrProbationSummary?: HrProbationSummaryGenerator; hrRequestDraft?: HrSelfRequestDraftGenerator; hrPolicyQa?: HrSelfPolicyQaGenerator; hrAddendumCheck?: HrAddendumCheckGenerator; hrOkrCheckinDraft?: HrOkrCheckinDraftGenerator; shiftCoverageSuggest?: ShiftCoverageGenerator; hrExecutiveDigest?: ExecutiveDigestGenerator; absenceCoverageSummary?: AbsenceCoverageGenerator; receiptOcr?: HrReceiptOcrGenerator; hrRaiseImpactSummary?: RaiseImpactGenerator; hrJdDraft?: HrJdDraftGenerator; hrScorecardSummary?: HrScorecardSummaryGenerator; hrOneOnOneSummary?: HrOneOnOneSummaryGenerator; hrPulseSummary?: HrPulseSummaryGenerator; hrPayslipDeliverySummary?: HrPayslipDeliveryGenerator; hrSalaryAdvanceSummary?: HrSalaryAdvanceSummaryGenerator; hrAssetClearanceSummary?: HrAssetClearanceGenerator; hrCertificateComplianceSummary?: HrCertComplianceGenerator; hrEmployeeDocumentChecklistSummary?: HrEmployeeDocChecklistGenerator; hrRecognitionDisciplineSummary?: HrRecognitionDisciplineGenerator; hrApprovalTriage?: HrApprovalTriageGenerator; hrReviewDraft?: HrReviewDraftGenerator; hrCandidateEmailDraft?: HrCandidateEmailDraftGenerator; hrCandidateScreenDraft?: HrCandidateScreenGenerator; hrC12Summary?: HrC12SummaryGenerator; hrPitFinalizationSummary?: HrPitFinalizationGenerator; signAcceptanceDraft?: SignAcceptanceDraftGenerator; payroll?: ConstructorParameters<typeof PayrollCoworker>[1] } = {}) {
     this.payroll = new PayrollCoworker(config, generators.payroll);
     this.expenseVariance = new ExpenseVarianceCoworker(config);
     this.unusualEntries = new UnusualEntriesCoworker(config);
     this.quarterSummary = new QuarterSummaryCoworker(config);
     this.citEstimate = new CitEstimateCoworker(config);
+    this.openingInvoiceDraftCoworker = new OpeningInvoiceDraftCoworker(config);
+    this.advanceSettleCoworker = new AdvanceSettleCoworker(config);
     this.askBooks = new AskBooksCoworker(config);
     this.generateLaborCheck = generators.laborCheck ?? createLaborComplianceGenerator(config);
     this.generateRecruitingBrief = generators.recruitingBrief ?? createRecruitingBriefGenerator(config);
@@ -848,8 +893,14 @@ export class InboxReader {
       generators.hrRecognitionDisciplineSummary ?? createHrRecognitionDisciplineGenerator(config);
     this.generateHrApprovalTriage =
       generators.hrApprovalTriage ?? createHrApprovalTriageGenerator(config);
+    this.generateHrReviewDraft =
+      generators.hrReviewDraft ?? createHrReviewDraftGenerator(config);
     this.generateHrCandidateEmailDraft =
       generators.hrCandidateEmailDraft ?? createHrCandidateEmailDraftGenerator(config);
+    this.generateHrCandidateScreenDraft =
+      generators.hrCandidateScreenDraft ?? createHrCandidateScreenGenerator(config);
+    this.generateHrPitFinalizationSummary =
+      generators.hrPitFinalizationSummary ?? createHrPitFinalizationGenerator(config);
     this.generateHrC12Summary = generators.hrC12Summary ?? createHrC12SummaryGenerator(config);
     this.generateSignAcceptanceDraft = generators.signAcceptanceDraft ?? createSignAcceptanceDraftGenerator(config);
     const timeoutMs = config.timeoutMs ?? 60_000;
@@ -1002,6 +1053,14 @@ export class InboxReader {
       (async ({ system, prompt }) => {
         const { output, usage } = await metered('finance.stock_surplus_explain', () =>
           generateText({ model: chatModel(config), output: Output.object({ schema: zStockSurplusOut }), system, prompt, abortSignal: AbortSignal.timeout(timeoutMs), ...(config.maxRetries === undefined ? {} : { maxRetries: config.maxRetries }) }),
+        );
+        return { output: output ?? null, usage: { inputTokens: usage.inputTokens ?? 0, outputTokens: usage.outputTokens ?? 0 } };
+      });
+    this.generateStockCosting =
+      generators.stockCosting ??
+      (async ({ system, prompt }) => {
+        const { output, usage } = await metered('finance.stock_costing_explain', () =>
+          generateText({ model: chatModel(config), output: Output.object({ schema: zStockCostingOut }), system, prompt, abortSignal: AbortSignal.timeout(timeoutMs), ...(config.maxRetries === undefined ? {} : { maxRetries: config.maxRetries }) }),
         );
         return { output: output ?? null, usage: { inputTokens: usage.inputTokens ?? 0, outputTokens: usage.outputTokens ?? 0 } };
       });
@@ -1596,6 +1655,15 @@ export class InboxReader {
       generate: this.generateHrApprovalTriage,
     });
   }
+  hrReviewDraft(
+    input: HrReviewDraftInput,
+    options?: Omit<DraftPerformanceReviewOptions, 'generate'>,
+  ): Promise<HrReviewDraftOutcome> {
+    return draftPerformanceReview(input, {
+      ...options,
+      generate: this.generateHrReviewDraft,
+    });
+  }
   hrCandidateEmailDraft(
     input: HrCandidateEmailDraftInput,
     options?: Omit<DraftCandidateEmailOptions, 'generate'>,
@@ -1603,6 +1671,24 @@ export class InboxReader {
     return draftCandidateEmail(input, {
       ...options,
       generate: this.generateHrCandidateEmailDraft,
+    });
+  }
+  hrCandidateScreenDraft(
+    input: HrCandidateScreenInput,
+    options?: Omit<ScreenCandidateWithLyOptions, 'generate'>,
+  ): Promise<HrCandidateScreenOutcome> {
+    return screenCandidateWithLy(input, {
+      ...options,
+      generate: this.generateHrCandidateScreenDraft,
+    });
+  }
+  hrPitFinalizationSummary(
+    input: HrPitFinalizationSummaryInput,
+    options?: Omit<SummarizePitFinalizationOptions, 'generate'>,
+  ): Promise<HrPitFinalizationSummaryOutcome> {
+    return summarizePitFinalization(input, {
+      ...options,
+      generate: this.generateHrPitFinalizationSummary,
     });
   }
   signAcceptanceDraft(request: SignAcceptanceDraftRequest, onUsage?: (usage: AiUsage) => void): Promise<SignAcceptanceDraftOutcome> {
@@ -1631,6 +1717,16 @@ export class InboxReader {
    * quarter, promises, advises, claims a step was done or does not call the figure an estimate is refused as a whole (cit-estimate.ts). onUsage gets the tokens the call used. */
   citEstimateNote(facts: CitEstimateFacts, onUsage?: (usage: AiUsage) => void): Promise<CitEstimateNoteResult> {
     return this.citEstimate.note(facts, onUsage);
+  }
+
+  /** The finance coworker's draft of open invoices behind an opening balance from a pasted debt statement (#6907, Refs #6898). */
+  openingInvoiceDraft(input: OpeningInvoiceDraftRequest, onUsage?: (usage: AiUsage) => void): Promise<OpeningInvoiceDraftRawResult> {
+    return this.openingInvoiceDraftCoworker.draft(input, onUsage);
+  }
+
+  /** The finance coworker's proposal of candidate purchase documents to settle an open 141 staff advance (#6927, Refs #6916). */
+  advanceSettleProposal(input: AdvanceSettleProposalRequest, onUsage?: (usage: AiUsage) => void): Promise<AdvanceSettleRawResult> {
+    return this.advanceSettleCoworker.propose(input, onUsage);
   }
 
   /** The accounting coworker's choice of one catalogue report and period kind for a question about the books (#5181), from the redacted question only; a choice outside the closed lists is refused whole and a sentence that
@@ -1713,6 +1809,12 @@ export class InboxReader {
     const { output, usage } = await this.generateStockSurplus({ system: stockSurplusInstructions(facts.language), prompt: stockSurplusPrompt(facts) });
     if (usage) onUsage?.(usage);
     return checkStockSurplusNote(facts, output);
+  }
+
+  async stockCostingExplain(facts: StockCostingFacts, onUsage?: (usage: AiUsage) => void): Promise<StockCostingCheckResult> {
+    const { output, usage } = await this.generateStockCosting({ system: stockCostingInstructions(facts.language), prompt: stockCostingPrompt(facts) });
+    if (usage) onUsage?.(usage);
+    return checkStockCostingExplain(facts, output);
   }
 
   /** The accounting coworker's proposal of the reason code of an adjusting or replacing e-invoice (#3690), from the numbered list of codes, the buyer's kind, the original's lines (no price) and the person's

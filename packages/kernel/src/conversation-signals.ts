@@ -54,7 +54,7 @@ export const conversationUnansweredSignals = defineQuery({
           WHERE m.org_id = c.org_id AND m.conversation_id = c.id AND m.direction = 'in'
             AND m.platform_removed_at IS NULL AND m.hidden_at IS NULL
             AND m.seq > COALESCE((SELECT pg_catalog.max(o.seq) FROM ludy_kernel.conversation_message o
-                                  WHERE o.org_id = c.org_id AND o.conversation_id = c.id AND o.direction = 'out'), 0)
+                                  WHERE o.org_id = c.org_id AND o.conversation_id = c.id AND o.direction = 'out' AND NOT o.is_auto_reply), 0)
         ) w
         WHERE c.org_id = ${ctx.orgId}::uuid AND c.status = 'new' AND w.since IS NOT NULL
       ) t

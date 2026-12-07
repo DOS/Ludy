@@ -90,8 +90,68 @@ export const zBookingRequest = z.strictObject({
   // The deal a "Đặt lịch" link of a deal names (#3103): the page copies it from its address. The server keeps it only when it names a deal of the org, and says nothing
   // otherwise; the visitor reads nothing of the deal.
   dealId: zId.optional(),
+  // Explicit PDPL consent for Zalo ZNS booking reminders (#6829): only recorded when both are set and phone is provided.
+  znsConsent: z.boolean().optional(),
+  znsConsentVersion: z.string().trim().min(1).max(64).optional(),
 });
 export type BookingRequest = z.infer<typeof zBookingRequest>;
+
+// PDPL consent version for Zalo ZNS booking reminders (#6829; lawyer wording queued in #62).
+export const BOOKING_ZNS_CONSENT_VERSION = '2026-12-zns-booking-v1';
+export const BOOKING_ZNS_CONSENT_LINE_VI = 'Tôi đồng ý nhận tin nhắn nhắc lịch hẹn qua Zalo ZNS đến số điện thoại này.';
+export const BOOKING_ZNS_CONSENT_LINE_EN = 'I agree to receive booking reminder notices via Zalo ZNS at this phone number.';
+
+// Normalizes a Vietnamese mobile number into Zalo ZNS format (`84xxxxxxxxx`, 11 digits). Returns null for invalid or non-VN numbers.
+export function normalizeVietnamZnsPhone(raw: string | null | undefined): string | null {
+  if (!raw) return null;
+  const cleaned = raw.replace(/[\s().-]+/g, '').replace(/^\+/, '');
+  if (/^0[35789]\d{8}$/.test(cleaned)) return `84${cleaned.slice(1)}`;
+  if (/^84[35789]\d{8}$/.test(cleaned)) return cleaned;
+  return null;
+}
+
+const zVndDecimal = z
+  .string()
+  .trim()
+  .regex(/^\d{1,14}(\.\d{1,2})?$/, 'invalid VND amount');
+
+export const zBookingZnsConfigSet = z.strictObject({
+  enabled: z.boolean(),
+  channelConnectionId: zId,
+  templateId: z.string().trim().regex(/^[A-Za-z0-9_-]{1,64}$/),
+  templateName: z.string().trim().min(1).max(120),
+  templatePreview: z.string().trim().min(1).max(500),
+  unitCostVnd: zVndDecimal,
+  monthlyCapVnd: zVndDecimal,
+});
+export type BookingZnsConfigSetInput = z.infer<typeof zBookingZnsConfigSet>;
+
+export const zBookingZnsRemind = z.strictObject({
+  bookingId: zId,
+});
+export type BookingZnsRemindInput = z.infer<typeof zBookingZnsRemind>;
+
+export const zBookingZnsConfigView = z.strictObject({
+  configured: z.boolean(),
+  enabled: z.boolean(),
+  channelConnectionId: z.string().nullable(),
+  channelName: z.string().nullable(),
+  channelActive: z.boolean(),
+  templateId: z.string().nullable(),
+  templateName: z.string().nullable(),
+  templatePreview: z.string().nullable(),
+  unitCostVnd: z.string().nullable(),
+  monthlyCapVnd: z.string().nullable(),
+  monthKey: z.string(),
+  spentVnd: z.string(),
+  remainingVnd: z.string(),
+  sentCount: z.number().int(),
+  queuedCount: z.number().int(),
+  failedCount: z.number().int(),
+  approvedAt: z.string().nullable(),
+  updatedAt: z.string().nullable(),
+});
+export type BookingZnsConfigView = z.infer<typeof zBookingZnsConfigView>;
 
 export const BOOKING_STATUSES = ['pending', 'confirmed', 'refused', 'cancelled'] as const;
 // The Google Meet of a booking (C7, #1375): none (the type makes none, or the host cannot), pending (being made: the booking's mails wait for it), ready (the
@@ -220,3 +280,124 @@ export const zBookingSuggestion = z.object({
   slots: z.array(z.object({ start: z.string(), end: z.string() })),
 });
 export type BookingSuggestion = z.infer<typeof zBookingSuggestion>;
+
+// GHN shipping from a sales order (#6823, owner decision 2026-12-06):
+// - Shop's own GHN API token is sealed in ludy_kernel.credential via kernel.channel.connect (provider = 'shipping_ghn').
+// - Money amounts are decimal strings (VND). COD accounting posting stays out of scope (accountant #61).
+export const zShippingCarrier = z.enum(['ghn']);
+export const zSalesOrderShipmentStatus = z.enum(['quoting', 'quoted', 'queued', 'created', 'failed', 'unknown', 'cancelled']);
+const zNonNegativeMoneyText = z
+  .string()
+  .trim()
+  .regex(/^\d+(?:\.\d{1,2})?$/, 'Số tiền không hợp lệ');
+
+export const zGhnConfigSet = z.strictObject({
+  channelConnectionId: zId,
+  shopId: z.string().trim().regex(/^[0-9]{1,32}$/, 'ShopId GHN phải là chữ số'),
+  enabled: z.boolean(),
+  fromName: z.string().trim().min(1).max(120).refine(noNul, 'no NUL character').nullable().optional(),
+  fromPhone: z.string().trim().min(6).max(32).refine(noNul, 'no NUL character').nullable().optional(),
+  fromAddress: z.string().trim().min(1).max(300).refine(noNul, 'no NUL character').nullable().optional(),
+  fromDistrictId: z.number().int().positive().nullable().optional(),
+  fromWardCode: z.string().trim().min(1).max(32).refine(noNul, 'no NUL character').nullable().optional(),
+  defaultServiceTypeId: z.number().int().positive().optional(),
+});
+export type GhnConfigSetInput = z.infer<typeof zGhnConfigSet>;
+
+export const zGhnConfigConnect = z.strictObject({
+  apiToken: z.string().trim().min(8).max(256).refine(noNul, 'no NUL character').optional(),
+  shopId: z.string().trim().regex(/^[0-9]{1,32}$/, 'ShopId GHN phải là chữ số'),
+  enabled: z.boolean(),
+  fromName: z.string().trim().min(1).max(120).refine(noNul, 'no NUL character').nullable().optional(),
+  fromPhone: z.string().trim().min(6).max(32).refine(noNul, 'no NUL character').nullable().optional(),
+  fromAddress: z.string().trim().min(1).max(300).refine(noNul, 'no NUL character').nullable().optional(),
+  fromDistrictId: z.number().int().positive().nullable().optional(),
+  fromWardCode: z.string().trim().min(1).max(32).refine(noNul, 'no NUL character').nullable().optional(),
+  defaultServiceTypeId: z.number().int().positive().optional(),
+});
+export type GhnConfigConnectInput = z.infer<typeof zGhnConfigConnect>;
+
+export const zGhnConfigView = z.strictObject({
+  configured: z.boolean(),
+  enabled: z.boolean(),
+  carrier: zShippingCarrier,
+  channelConnectionId: z.string().nullable(),
+  shopId: z.string().nullable(),
+  fromName: z.string().nullable(),
+  fromPhone: z.string().nullable(),
+  fromAddress: z.string().nullable(),
+  fromDistrictId: z.number().int().nullable(),
+  fromWardCode: z.string().nullable(),
+  defaultServiceTypeId: z.number().int(),
+  updatedAt: z.string().nullable(),
+});
+export type GhnConfigView = z.infer<typeof zGhnConfigView>;
+
+export const zOrderShipmentQuoteRequest = z.strictObject({
+  orderId: zId,
+  weightGrams: z.number().int().min(1).max(50_000),
+  serviceTypeId: z.number().int().positive().optional(),
+  codAmountVnd: zNonNegativeMoneyText.optional(),
+  recipientName: z.string().trim().min(1).max(120).refine(noNul, 'no NUL character'),
+  recipientPhone: z.string().trim().min(6).max(32).refine(noNul, 'no NUL character'),
+  recipientAddress: z.string().trim().min(1).max(300).refine(noNul, 'no NUL character'),
+  toDistrictId: z.number().int().positive(),
+  toWardCode: z.string().trim().min(1).max(32).refine(noNul, 'no NUL character'),
+});
+export type OrderShipmentQuoteRequestInput = z.infer<typeof zOrderShipmentQuoteRequest>;
+
+export const zOrderShipmentCreate = z.strictObject({
+  orderId: zId,
+  shipmentId: zId.optional(),
+  quotedFeeVnd: zNonNegativeMoneyText,
+  codAmountVnd: zNonNegativeMoneyText.optional(),
+  weightGrams: z.number().int().min(1).max(50_000),
+  serviceTypeId: z.number().int().positive().optional(),
+  recipientName: z.string().trim().min(1).max(120).refine(noNul, 'no NUL character'),
+  recipientPhone: z.string().trim().min(6).max(32).refine(noNul, 'no NUL character'),
+  recipientAddress: z.string().trim().min(1).max(300).refine(noNul, 'no NUL character'),
+  toDistrictId: z.number().int().positive(),
+  toWardCode: z.string().trim().min(1).max(32).refine(noNul, 'no NUL character'),
+});
+export type OrderShipmentCreateInput = z.infer<typeof zOrderShipmentCreate>;
+
+export const zOrderShipmentView = z.strictObject({
+  id: z.string(),
+  orderId: z.string(),
+  carrier: zShippingCarrier,
+  status: zSalesOrderShipmentStatus,
+  quotedFeeVnd: z.string(),
+  actualFeeVnd: z.string().nullable(),
+  codAmountVnd: z.string(),
+  weightGrams: z.number().int(),
+  serviceTypeId: z.number().int(),
+  recipientName: z.string(),
+  recipientPhone: z.string(),
+  recipientAddress: z.string(),
+  toDistrictId: z.number().int(),
+  toWardCode: z.string(),
+  trackingCode: z.string().nullable(),
+  carrierOrderId: z.string().nullable(),
+  expectedDeliveryAt: z.string().nullable(),
+  errorCode: z.string().nullable(),
+  createdAt: z.string(),
+  settledAt: z.string().nullable(),
+});
+export type OrderShipmentView = z.infer<typeof zOrderShipmentView>;
+
+export const zMcpOrderShipment = z.strictObject({
+  id: z.string(),
+  orderId: z.string(),
+  carrier: zShippingCarrier,
+  status: zSalesOrderShipmentStatus,
+  quotedFeeVnd: z.string(),
+  actualFeeVnd: z.string().nullable(),
+  codAmountVnd: z.string(),
+  weightGrams: z.number().int(),
+  trackingCode: z.string().nullable(),
+  expectedDeliveryAt: z.string().nullable(),
+  errorCode: z.string().nullable(),
+  createdAt: z.string(),
+  settledAt: z.string().nullable(),
+});
+export type McpOrderShipment = z.infer<typeof zMcpOrderShipment>;

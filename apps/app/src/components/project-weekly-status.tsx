@@ -182,6 +182,9 @@ export function ProjectWeeklyStatus({
   notesEnabled,
   defaultOpen = false,
   defaultComposerOpen = false,
+  open: controlledOpen,
+  onOpenChange,
+  hideTrigger = false,
 }: {
   slug: string;
   projectId: string;
@@ -192,6 +195,9 @@ export function ProjectWeeklyStatus({
   notesEnabled?: boolean | undefined;
   defaultOpen?: boolean | undefined;
   defaultComposerOpen?: boolean | undefined;
+  open?: boolean | undefined;
+  onOpenChange?: ((open: boolean) => void) | undefined;
+  hideTrigger?: boolean | undefined;
 }) {
   const t = useTranslations('projects.weeklyStatus');
   const tProjects = useTranslations('projects');
@@ -200,7 +206,12 @@ export function ProjectWeeklyStatus({
   const language: 'vi' | 'en' = locale === 'en' ? 'en' : 'vi';
   const titleInputId = useId();
   const bodyInputId = useId();
-  const [open, setOpen] = useState(defaultOpen);
+  const [uncontrolledOpen, setUncontrolledOpen] = useState(defaultOpen);
+  const open = controlledOpen ?? uncontrolledOpen;
+  const setOpen = (next: boolean) => {
+    if (controlledOpen === undefined) setUncontrolledOpen(next);
+    onOpenChange?.(next);
+  };
   const [composerOpen, setComposerOpen] = useState(defaultComposerOpen);
   const [draft, setDraft] = useState<WeeklyStatusDraftState | null>(null);
   const [shareResult, setShareResult] = useState<{ noteId: string } | null>(null);
@@ -256,6 +267,7 @@ export function ProjectWeeklyStatus({
   });
 
   if (!open) {
+    if (hideTrigger) return null;
     return (
       <div className="flex justify-start" data-testid="project-weekly-status-trigger">
         <Button

@@ -35,6 +35,7 @@ export const zBioSave = z.strictObject({
   buttons: z.array(z.strictObject({ label: zText(60).pipe(z.string().min(1)), url: z.url({ protocol: /^https?$/ }).max(2000) })).max(MAX_BIO_BUTTONS),
   showPosts: z.boolean(),
   published: z.boolean(),
+  inquiryEnabled: z.boolean().optional(),
 });
 
 function requireUser(ctx: CommandContext): string {
@@ -69,6 +70,7 @@ export const bioSave = defineCommand({
       buttons: JSON.stringify(input.buttons),
       show_posts: input.showPosts,
       published: input.published,
+      inquiry_enabled: input.inquiryEnabled ?? false,
       updated_at: ctx.now,
     };
     // One page per org: saves are taken one at a time, and a second save changes the page the first made.
@@ -83,7 +85,7 @@ export const bioSave = defineCommand({
         if ((error as { constraint?: string }).constraint === 'bio_page_slug_uq') throw new DomainError('BIO_SLUG_TAKEN', 409, 'Địa chỉ này đã có trang khác dùng', { slug: input.slug });
         throw error;
       });
-    ctx.audit({ page_id: row.id, slug: input.slug, published: input.published });
+    ctx.audit({ page_id: row.id, slug: input.slug, published: input.published, inquiry_enabled: input.inquiryEnabled ?? false });
     return { pageId: row.id, slug: input.slug };
   },
 });
@@ -97,6 +99,7 @@ export interface BioPage {
   buttons: { label: string; url: string }[];
   showPosts: boolean;
   published: boolean;
+  inquiryEnabled: boolean;
   updatedAt: string;
   // Clicks of the last 30 days, by button:<index> or post:<id>.
   clicks: Record<string, number>;
@@ -109,7 +112,7 @@ export const bioGet = defineQuery({
   handler: async (ctx): Promise<BioPage | null> => {
     const page = await ctx.trx
       .selectFrom('ludy_social.bio_page')
-      .select(['id', 'slug', 'title', 'about', 'avatar_file_id', 'buttons', 'show_posts', 'published', 'updated_at'])
+      .select(['id', 'slug', 'title', 'about', 'avatar_file_id', 'buttons', 'show_posts', 'published', 'inquiry_enabled', 'updated_at'])
       .where('org_id', '=', ctx.orgId)
       .orderBy('created_at')
       .orderBy('id')
@@ -129,11 +132,33 @@ export const bioGet = defineQuery({
       buttons: buttons.filter((b) => typeof b.label === 'string' && typeof b.url === 'string').map((b) => ({ label: b.label as string, url: b.url as string })),
       showPosts: page.show_posts,
       published: page.published,
+      inquiryEnabled: page.inquiry_enabled,
       updatedAt: page.updated_at.toISOString(),
       clicks: Object.fromEntries(rows.map((r) => [r.target, Number(r.clicks)])),
     };
   },
 });
 
-export const bioCommands = [bioSave];
+// Links an ingested Hộp thư conversation back to its ludy_social.bio_inquiry consent record (#6828).
+export const bioInquiryLink = defineCommand({
+  name: 'social.bio.inquiry_link',
+  input: z.strictObject({ inquiryId: zId, conversationId: zId }),
+  risk: 'R1',
+  sideEffect: 'internal',
+  access: 'system',
+  handler: async (ctx, input): Promise<{ linked: boolean }> => {
+    if (ctx.actor.type !== 'system') throw new DomainError('FORBIDDEN', 403, 'Chỉ tiến trình hệ thống mới thực hiện được việc này');
+    await ctx.trx
+      .updateTable('ludy_social.bio_inquiry')
+      .set({ conversation_id: input.conversationId })
+      .where('org_id', '=', ctx.orgId)
+      .where('id', '=', input.inquiryId)
+      .where('conversation_id', 'is', null)
+      .execute();
+    ctx.audit({ inquiry_id: input.inquiryId, conversation_id: input.conversationId });
+    return { linked: true };
+  },
+});
+
+export const bioCommands = [bioSave, bioInquiryLink];
 export const bioQueries = [bioGet];

@@ -8,8 +8,10 @@ export const crmManifest = defineModule({
   dependsOn: ['kernel'],
   tables: {
     ludy_crm: {
-      booking: columns(['org_id', 'id', 'event_type_id', 'starts_at', 'ends_at', 'status', 'refusal', 'calendar_event_id', 'party_id', 'time_zone', 'request_token_sha256', 'created_at', 'decided_at', 'revision', 'manage_request_id', 'manage_action', 'manage_starts_at', 'manage_requested_at', 'manage_outcome', 'cancelled_at', 'hold_event_ids', 'meeting_state', 'meeting_url', 'deal_id', 'deal_link_source', 'manage_ask_window_at', 'manage_ask_count', 'prep_starts_at', 'prep_at', 'prep_state'], { visitor_name: 'pii', email: 'contact', phone: 'contact', note: 'pii', prep_summary: 'pii', prep_points: 'pii' }),
+      booking: columns(['org_id', 'id', 'event_type_id', 'starts_at', 'ends_at', 'status', 'refusal', 'calendar_event_id', 'party_id', 'time_zone', 'request_token_sha256', 'created_at', 'decided_at', 'revision', 'manage_request_id', 'manage_action', 'manage_starts_at', 'manage_requested_at', 'manage_outcome', 'cancelled_at', 'hold_event_ids', 'meeting_state', 'meeting_url', 'deal_id', 'deal_link_source', 'manage_ask_window_at', 'manage_ask_count', 'prep_starts_at', 'prep_at', 'prep_state', 'zns_consent_at', 'zns_consent_version', 'zns_consent_source'], { visitor_name: 'pii', email: 'contact', phone: 'contact', note: 'pii', prep_summary: 'pii', prep_points: 'pii' }),
       booking_feed: columns(['org_id', 'id', 'user_id', 'token_sha256', 'created_at', 'revoked_at']),
+      booking_zns_config: columns(['org_id', 'id', 'enabled', 'channel_connection_id', 'template_id', 'template_name', 'template_preview', 'unit_cost_vnd', 'monthly_cap_vnd', 'approved_by', 'approved_at', 'updated_by', 'updated_at']),
+      booking_zns_send: columns(['org_id', 'id', 'booking_id', 'channel_connection_id', 'template_id', 'month_key', 'lead', 'cost_vnd', 'status', 'provider_msg_id', 'error_code', 'proposal_id', 'requested_by', 'created_at', 'settled_at']),
       deal: columns(['org_id', 'id', 'party_id', 'amount', 'currency', 'stage_id', 'sort_key', 'expected_close', 'owner_user_id', 'closed_at', 'version', 'created_by', 'created_at', 'updated_by', 'updated_at', 'actor_origin', 'tainted', 'ai_grant_id'], { title: 'pii', lost_reason: 'pii' }),
       // A reason code, a state and dates: no text, so every column is internal (the deal's own title stays in ludy_crm.deal).
       deal_next_step: columns(['org_id', 'id', 'deal_id', 'reason', 'assignee_user_id', 'since_on', 'raised_at', 'status', 'snoozed_until', 'resolved_at', 'resolved_by', 'closed_reason']),
@@ -31,6 +33,9 @@ export const crmManifest = defineModule({
       // The delivery of a sales order line or its reversal (#2697, ADR-0050 point 4): ids, a line number, a kind and a day; no text.
       sales_order_delivery: columns(['org_id', 'id', 'order_id', 'line_no', 'kind', 'delivered_on', 'reverses_id', 'reverses_kind', 'created_by', 'created_at']),
       sales_order_line: columns(['org_id', 'id', 'order_id', 'line_no', 'kind', 'unit', 'quantity', 'unit_price', 'discount_percent', 'vat_rate', 'amount', 'vat_amount', 'stock_item_id'], { description: 'pii' }),
+      // GHN shipping carrier config and order shipments (#6823): carrier tokens live solely in ludy_kernel.credential; sender and recipient fields are classified as contact/pii.
+      sales_order_shipment: columns(['org_id', 'id', 'order_id', 'channel_connection_id', 'carrier', 'status', 'quoted_fee_vnd', 'actual_fee_vnd', 'cod_amount_vnd', 'weight_grams', 'service_type_id', 'to_district_id', 'to_ward_code', 'tracking_code', 'carrier_order_id', 'expected_delivery_at', 'error_code', 'proposal_id', 'created_by', 'created_at', 'settled_at'], { recipient_name: 'pii', recipient_phone: 'contact', recipient_address: 'contact' }),
+      shipping_carrier_config: columns(['org_id', 'id', 'carrier', 'channel_connection_id', 'shop_id', 'enabled', 'from_district_id', 'from_ward_code', 'default_service_type_id', 'updated_by', 'updated_at'], { from_name: 'pii', from_phone: 'contact', from_address: 'contact' }),
     },
   },
   // It owns no permission: no command of the module declares one and no role grants one.

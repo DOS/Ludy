@@ -36,6 +36,7 @@ import {
   type HrSelfEmploymentLetterPrefill,
   type HrSelfProfileChangePrefill,
 } from '../components/hr-stage11c-cards.tsx';
+import { HrSelfPitAuthorizationCard } from '../components/hr-pit-finalization-self-card.tsx';
 import {
   HrSelfCoworkerCard,
   type HrSelfCorrectionPrefill,
@@ -49,12 +50,13 @@ import { HrSelfAssetsCard } from '../components/hr-stage6c-panels.tsx';
 import { HrSelfCertificatesCard } from '../components/hr-certificates-panels.tsx';
 import { HrSelfEmployeeDocumentsCard } from '../components/hr-employee-documents-panels.tsx';
 import { HrSelfRecognitionDisciplineCard } from '../components/hr-recognition-discipline-panels.tsx';
+import { HrSelfAppraisalCard } from '../components/hr-appraisal-panels.tsx';
 import { HrSelfDependentsCard } from '../components/hr-dependents-cards.tsx';
 import { HrSelfPayslipReceiptBar, HrSelfPoliciesCard, receiptStatusVariant } from '../components/hr-stage7e-self-cards.tsx';
 import { HrSelfCompensationCard } from '../components/hr-stage8c-panels.tsx';
 import { HrOkrPanel } from '../components/hr-okr-panel.tsx';
 import { HrOneOnOnePanel, HrSelfPulseCard } from '../components/hr-stage8d-panels.tsx';
-import { DataTable, Empty, ErrorText, PageHeader, TableSkeleton } from '../components/ui.tsx';
+import { DataTable, Empty, ErrorText, LoadError, PageHeader, TableSkeleton } from '../components/ui.tsx';
 import { formatVietnamTime, HrAttendanceCheckinCard } from '../components/hr-attendance-checkin-card.tsx';
 import {
   HrAttendanceCorrectionCard,
@@ -160,7 +162,7 @@ export function SelfPayslipDetail({
   });
 
   if (q.isPending) return <TableSkeleton columns={2} rows={4} />;
-  if (q.error) return <ErrorText>{errorMessage(q.error)}</ErrorText>;
+  if (q.error) return <LoadError error={q.error} refetch={q.refetch} isFetching={q.isFetching} />;
 
   const p = q.data;
   const b = p.breakdown as unknown as PayrollBreakdown;
@@ -212,38 +214,40 @@ export function SelfPayslipDetail({
       <p className="text-sm text-muted-foreground">{t('payslips.period', { month: p.month })}</p>
       <p className="mt-1 text-sm">{t('payslips.forEmployee', { name: p.employeeName })}</p>
 
-      <table className="mt-4 w-full text-sm">
-        <thead>
-          <tr className="border-b text-xs text-muted-foreground">
-            <th scope="col" className="py-1.5 pr-6 text-left font-medium">
-              {t('payslips.itemCol')}
-            </th>
-            <th scope="col" className="py-1.5 text-right font-medium">
-              {t('payslips.amountCol')}
-            </th>
-          </tr>
-        </thead>
-        <tbody>
-          {line(tp('bd.baseWage'), b.pay.baseWage, 'base')}
-          {b.pay.allowances.map((a, i) => line(a.label, a.paid, `a${i}`))}
-          {b.pay.overtime.map((o, i) => line(tp('bd.overtime', { kind: tp(`dayKind.${o.dayKind}`), hours: o.hours }), o.pay, `o${i}`))}
-          {b.pay.nightWork && line(tp('bd.night', { hours: b.pay.nightWork.hours }), b.pay.nightWork.pay, 'night')}
-          {line(tp('bd.bonus'), bonusAmount, 'bonus')}
-          {money(retroPayAmount).greaterThan(0) && line(tp('bd.retroPay'), retroPayAmount, 'retroPay', 'hr-my-payslip-retro-pay')}
-          {money(kpiCommissionAmount).greaterThan(0) && line(tp('bd.kpiCommission'), kpiCommissionAmount, 'kpiCommission', 'hr-my-payslip-kpi-commission')}
-          {line(tp('gross'), p.figures.gross, 'gross')}
-          {b.insurance.funds.map((fund) => line(tp(`fund.${fund.fund}`), fund.employee, fund.fund))}
-          {line(tp('bd.pit'), p.figures.pit, 'pit')}
-          {line(tp('bd.advance'), b.deductions.advance, 'advance')}
-          {line(tp('bd.damage'), b.deductions.damage, 'damage')}
-          {line(tp('bd.other'), b.deductions.other, 'other')}
-          {money(reimbursementAmount).greaterThan(0) && line(tp('bd.expenseReimbursement'), reimbursementAmount, 'expenseReimbursement', 'hr-my-payslip-expense-reimbursement')}
-          <tr className="border-t font-semibold">
-            <td className="py-2 pr-6">{tp('net')}</td>
-            <td className="py-2 text-right tabular-nums">{f.money(p.figures.net, 'VND')}</td>
-          </tr>
-        </tbody>
-      </table>
+      <div className="mt-4 overflow-x-auto">
+        <table className="w-full text-sm">
+          <thead>
+            <tr className="border-b text-xs text-muted-foreground">
+              <th scope="col" className="py-1.5 pr-6 text-left font-medium">
+                {t('payslips.itemCol')}
+              </th>
+              <th scope="col" className="py-1.5 text-right font-medium">
+                {t('payslips.amountCol')}
+              </th>
+            </tr>
+          </thead>
+          <tbody>
+            {line(tp('bd.baseWage'), b.pay.baseWage, 'base')}
+            {b.pay.allowances.map((a, i) => line(a.label, a.paid, `a${i}`))}
+            {b.pay.overtime.map((o, i) => line(tp('bd.overtime', { kind: tp(`dayKind.${o.dayKind}`), hours: o.hours }), o.pay, `o${i}`))}
+            {b.pay.nightWork && line(tp('bd.night', { hours: b.pay.nightWork.hours }), b.pay.nightWork.pay, 'night')}
+            {line(tp('bd.bonus'), bonusAmount, 'bonus')}
+            {money(retroPayAmount).greaterThan(0) && line(tp('bd.retroPay'), retroPayAmount, 'retroPay', 'hr-my-payslip-retro-pay')}
+            {money(kpiCommissionAmount).greaterThan(0) && line(tp('bd.kpiCommission'), kpiCommissionAmount, 'kpiCommission', 'hr-my-payslip-kpi-commission')}
+            {line(tp('gross'), p.figures.gross, 'gross')}
+            {b.insurance.funds.map((fund) => line(tp(`fund.${fund.fund}`), fund.employee, fund.fund))}
+            {line(tp('bd.pit'), p.figures.pit, 'pit')}
+            {line(tp('bd.advance'), b.deductions.advance, 'advance')}
+            {line(tp('bd.damage'), b.deductions.damage, 'damage')}
+            {line(tp('bd.other'), b.deductions.other, 'other')}
+            {money(reimbursementAmount).greaterThan(0) && line(tp('bd.expenseReimbursement'), reimbursementAmount, 'expenseReimbursement', 'hr-my-payslip-expense-reimbursement')}
+            <tr className="border-t font-semibold">
+              <td className="py-2 pr-6">{tp('net')}</td>
+              <td className="py-2 text-right tabular-nums">{f.money(p.figures.net, 'VND')}</td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
 
       {explained && (
         <div className="mt-4 space-y-2 rounded-md border bg-muted/40 p-3 text-sm print:hidden" data-testid="hr-my-payslip-explanation">
@@ -254,7 +258,7 @@ export function SelfPayslipDetail({
           {lyExplainMut.data?.ai === 'used' && lyExplainMut.data.text && (
             <div className="mt-2 rounded border bg-background p-2.5" data-testid="hr-my-payslip-ly-explanation">
               <div className="flex flex-wrap items-center gap-2">
-                <Badge variant="proposal">AI Draft</Badge>
+                <Badge variant="proposal">{t('payslips.aiDraftBadge')}</Badge>
                 <p className="text-xs font-medium text-muted-foreground">{t('payslips.lyAnswerTitle')}</p>
               </div>
               <p className="mt-1 text-sm">{lyExplainMut.data.text}</p>
@@ -551,8 +555,9 @@ export function HrSelfServicePage() {
     <>
       <PageHeader title={t('title')} subtitle={t('subtitle')} />
 
+      {meQ.isError && <LoadError error={meQ.error} refetch={meQ.refetch} isFetching={meQ.isFetching} />}
       {profileQ.isPending && <TableSkeleton columns={3} />}
-      {profileQ.error && <ErrorText>{errorMessage(profileQ.error)}</ErrorText>}
+      {profileQ.error && <LoadError error={profileQ.error} refetch={profileQ.refetch} isFetching={profileQ.isFetching} />}
 
       {profile && !linked && (
         <Card className="mb-6 block p-4" data-testid="hr-my-unlinked">
@@ -631,7 +636,9 @@ export function HrSelfServicePage() {
             </div>
 
             {balanceQ.isPending && <TableSkeleton columns={4} rows={1} />}
-            {balanceQ.error && <ErrorText>{errorMessage(balanceQ.error)}</ErrorText>}
+            {balanceQ.error && <LoadError error={balanceQ.error} refetch={balanceQ.refetch} isFetching={balanceQ.isFetching} />}
+            {selfHolidaysQ.error && <LoadError error={selfHolidaysQ.error} refetch={selfHolidaysQ.refetch} isFetching={selfHolidaysQ.isFetching} />}
+            {compOffBalanceQ.error && <LoadError error={compOffBalanceQ.error} refetch={compOffBalanceQ.refetch} isFetching={compOffBalanceQ.isFetching} />}
             {balanceQ.data && balanceQ.data.balance === null && (
               <p className="text-sm text-subtle-foreground">{t('leave.noEmploymentHint')}</p>
             )}
@@ -839,7 +846,9 @@ export function HrSelfServicePage() {
             <div className="space-y-2 border-t pt-3">
               <h3 className="text-sm font-medium text-foreground">{t('leave.myRequestsTitle')}</h3>
               {cancelMut.error && <ErrorText>{errorMessage(cancelMut.error)}</ErrorText>}
-              {myRequests.length === 0 ? (
+              {requestsQ.error ? (
+                <LoadError error={requestsQ.error} refetch={requestsQ.refetch} isFetching={requestsQ.isFetching} />
+              ) : myRequests.length === 0 ? (
                 <p className="text-sm text-subtle-foreground">{t('leave.myRequestsEmpty')}</p>
               ) : (
                 <ul className="divide-y rounded-md border">
@@ -899,7 +908,9 @@ export function HrSelfServicePage() {
           </div>
           {approveL1Mut.error && <ErrorText>{errorMessage(approveL1Mut.error)}</ErrorText>}
           {rejectMut.error && <ErrorText>{errorMessage(rejectMut.error)}</ErrorText>}
-          {teamRequests.length === 0 ? (
+          {requestsQ.error ? (
+            <LoadError error={requestsQ.error} refetch={requestsQ.refetch} isFetching={requestsQ.isFetching} />
+          ) : teamRequests.length === 0 ? (
             <p className="text-sm text-subtle-foreground">{t('teamQueue.empty')}</p>
           ) : (
             <ul ref={teamListRef} className="divide-y rounded-md border">
@@ -1091,10 +1102,11 @@ export function HrSelfServicePage() {
             <h2 className="text-base font-medium text-foreground">{t('payslips.title')}</h2>
             <p className="mt-1 text-xs text-subtle-foreground">{t('payslips.subtitle')}</p>
           </div>
+          {payslipReceiptsQ.error && <LoadError error={payslipReceiptsQ.error} refetch={payslipReceiptsQ.refetch} isFetching={payslipReceiptsQ.isFetching} />}
           {payslipsQ.isPending ? (
             <TableSkeleton columns={4} rows={2} />
           ) : payslipsQ.error ? (
-            <ErrorText>{errorMessage(payslipsQ.error)}</ErrorText>
+            <LoadError error={payslipsQ.error} refetch={payslipsQ.refetch} isFetching={payslipsQ.isFetching} />
           ) : payslips.length === 0 ? (
             <Empty title={t('payslips.empty')} hint={t('payslips.emptyHint')} />
           ) : (
@@ -1148,6 +1160,7 @@ export function HrSelfServicePage() {
           prefillEmploymentLetter={employmentLetterPrefill}
         />
       )}
+      {profile && linked && <HrSelfPitAuthorizationCard />}
       {profile && (linked || managesTeam) && <HrAttendanceCorrectionCard linked={linked} managesTeam={managesTeam} prefill={correctionPrefill} />}
       {profile && linked && <HrSelfDependentsCard linked={linked} />}
       {profile && (linked || managesTeam) && <HrSelfOvertimeCard linked={linked} prefill={otPrefill} />}
@@ -1156,6 +1169,7 @@ export function HrSelfServicePage() {
       {profile && linked && <HrSelfCertificatesCard />}
       {profile && linked && <HrSelfEmployeeDocumentsCard />}
       {profile && linked && <HrSelfRecognitionDisciplineCard />}
+      {profile && (linked || managesTeam) && <HrSelfAppraisalCard linked={linked} managesTeam={managesTeam} />}
       {profile && (linked || managesTeam) && <HrOkrPanel mode="self" />}
       {profile && (linked || managesTeam) && <HrOneOnOnePanel mode="self" />}
       {profile && linked && <HrSelfPulseCard />}

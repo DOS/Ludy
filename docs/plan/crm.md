@@ -338,3 +338,17 @@ Filed as one Icebox issue, P3: [#4995](https://github.com/DOS/Ludy/issues/4995),
 ### 10.5 Order and what a person must do
 
 Order: TC1, then TC2 and TC3; PM1, then PM2; SG1, then SG2. The three lines are independent and may run in parallel; each step is one PR, end to end. Three things only a person can do: ask Casso in writing for the Open Platform's terms (caching, redistribution, data source, household data) before the docs recommend `casso`; a lawyer (#62) checks the household-business handling against the personal data law; and an owner or admin of a deployment brings their own provider key.
+
+## 11. Owner decision 2026-12-06: Quiet past customer check-in (`crm.customer_quiet`, #6831)
+
+Approved in the Engage PO popup on 2026-12-06 as part of [#3857](https://github.com/DOS/Ludy/issues/3857) (Dy and Uy work Engage end to end through MCP, ADR-0051 decision 13).
+
+- **Deterministic rule:** A past customer (canonical party via `COALESCE(party.duplicate_of, party.id)`, not PDPL-erased) qualifies when all four hold:
+  1. At least one won deal (`pipeline_stage.kind = 'won'`, `closed_at IS NOT NULL`).
+  2. No contact for at least 60 days across all conversations of that customer (any channel) and the latest won deal's `closed_at`.
+  3. At least one active, verified (`sender_unverified = false`), repliable Email (`kind = 'email'`, `provider = 'email'`) or Telegram (`kind = 'direct'`, `provider = 'telegram'`, `chat_state = 'on'`, not a 24h Business thread `b:*`, reply window not expired) thread with a non-erased `conversation_identity`. Other chat channels are excluded because their platform reply windows are shorter than 60 days.
+  4. Customer has not opted out: no live `ludy_kernel.mail_suppression` (`scope IN ('all', 'marketing')`) matching any party email, email contact point, or email conversation identity hash, and no `ludy_email.subscription` with `status = 'unsubscribed'` (checked via `@ludy/kernel` when the Email module is installed).
+- **Wake event (`engage.customer_quiet`):** Surfaced through `crm.wake.facts` (`quietCustomers`) under `ludy.engage.write` (gated on the Social Inbox app being enabled) with ids, channel enum (`email` or `telegram`), and `last_contact_on` only (zero customer names, deal titles, email addresses or message text). Keyed by `(party_id, last_contact_on)` so Dy is woken at most once per 60-day quiet window per customer.
+- **AI part and human approval:** Dy reads the deal and thread through existing MCP read tools as tainted data, drafts a short one-to-one check-in reply, and submits a single-customer proposal via `ludy_conversation_reply` (`kernel.conversation.reply_approved`). Never a bulk send; a person approves before the message is sent.
+- **AI off:** The same deterministic rule backs `crm.quiet_customers.list` (owners and admins, who bypass per-channel access RLS so hidden channels cannot distort the 60-day recency check) and renders the "Khách cũ lâu chưa liên hệ" section on the CRM Deals -> Next Steps screen so a person can open each thread directly with AI off.
+- **Person-only dependency:** Lawyer check under Decree 91/2020/ND-CP on anti-spam commercial messages ([#62](https://github.com/DOS/Ludy/issues/62)).

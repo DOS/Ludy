@@ -75,6 +75,7 @@ export interface TodoQuickAddBarProps {
   lists?: readonly TodoQuickAddListOption[] | undefined;
   listId?: string | null | undefined;
   sectionId?: string | null | undefined;
+  defaultDueOn?: string | null | undefined;
   testIdPrefix?: string | undefined;
   autoFocus?: boolean | undefined;
   blurOnEscape?: boolean | undefined;
@@ -94,6 +95,7 @@ export function TodoQuickAddBar({
   lists,
   listId = null,
   sectionId = null,
+  defaultDueOn = null,
   testIdPrefix,
   autoFocus = false,
   blurOnEscape = true,
@@ -148,8 +150,9 @@ export function TodoQuickAddBar({
         lists,
         defaultListId: listId,
         defaultSectionId: sectionId,
+        defaultDueOn,
       }),
-    [value, parsed, currentNow, lists, listId, sectionId],
+    [value, parsed, currentNow, lists, listId, sectionId, defaultDueOn],
   );
 
   const create = useMutation({
@@ -207,6 +210,7 @@ export function TodoQuickAddBar({
       lists,
       defaultListId: listId,
       defaultSectionId: sectionId,
+      defaultDueOn,
     });
     if (!payload) {
       if (value.trim() !== '') setEmptyWarning(true);

@@ -122,6 +122,9 @@ import {
   zConversationSettle,
   zConversationAutoDraft,
   zConversationAutoDraftSet,
+  zConversationAwayReply,
+  zConversationAwayReplyApprove,
+  zConversationAwayReplySet,
   zYoutubeCommentsSet,
   zYoutubeCommentsStatusList,
   zConversationDraftDiscard,
@@ -469,6 +472,10 @@ export const inboxContractParts = {
     draftDiscard: oc.input(zConversationDraftDiscard).output(z.object({ discarded: z.boolean() })),
     autoDraft: oc.input(z.strictObject({})).output(zConversationAutoDraft),
     setAutoDraft: oc.input(zConversationAutoDraftSet).output(zConversationAutoDraft),
+    // Fixed away message outside working hours (#6830): Messenger & Zalo OA only; text approved once by owner/admin; any edit resets approval.
+    awayReply: oc.input(z.strictObject({})).output(zConversationAwayReply),
+    setAwayReply: oc.input(zConversationAwayReplySet).output(zConversationAwayReply),
+    approveAwayReply: oc.input(zConversationAwayReplyApprove).output(zConversationAwayReply),
     // YouTube comments (#3134): the connections' opt-in and the day's quota units, and the owner or admin's switch (reading comments spends the project's quota).
     youtubeComments: oc.input(z.strictObject({})).output(zYoutubeCommentsStatusList),
     setYoutubeComments: oc.input(zYoutubeCommentsSet).output(z.object({ enabled: z.boolean() })),

@@ -359,6 +359,7 @@ describe('projects SSR screens & board (#2591)', () => {
           dueOn: '2026-11-20',
           dueAt: '2026-11-20T16:59:59.000Z',
           dueTime: null,
+          deadlineDate: null,
           durationMinutes: null,
           calendarEventId: null,
           timeZone: 'Asia/Ho_Chi_Minh',
@@ -384,13 +385,17 @@ describe('projects SSR screens & board (#2591)', () => {
     expect(detailHtml).toContain('data-testid="seat-hint-banner"');
     expect(detailHtml).toContain('data-testid="view-toggle-board"');
     expect(detailHtml).toContain('data-testid="view-toggle-list"');
-    expect(detailHtml).toContain('data-testid="task-filter-tainted"');
-    expect(detailHtml).toContain('data-testid="task-filter-sort"');
+    expect(detailHtml).toContain('data-testid="project-filter-button"');
+    expect(detailHtml).toContain('data-testid="project-display-button"');
+    expect(detailHtml).not.toContain('data-testid="project-active-filters-strip"');
     expect(detailHtml).toContain('data-testid="move-task-up"');
     expect(detailHtml).toContain('data-testid="move-task-down"');
     expect(detailHtml).toContain('Kiểm kho chi nhánh HN');
-    expect(detailHtml).toContain('data-testid="panel-todos"');
-    expect(detailHtml).toContain('Check vendor contract');
+    expect(detailHtml).toContain('data-testid="view-toggle-notes"');
+
+    const notesTabHtml = renderToStaticMarkup(wrap('vi', <ProjectDetailView initialView="notes" />));
+    expect(notesTabHtml).toContain('data-testid="panel-todos"');
+    expect(notesTabHtml).toContain('Check vendor contract');
 
     const customSortHtml = renderToStaticMarkup(
       wrap(
@@ -415,8 +420,9 @@ describe('projects SSR screens & board (#2591)', () => {
     expect(customSortHtml).toContain('data-testid="reorder-disabled-hint"');
 
     authState.modules = ['projects'];
-    const withoutNotesHtml = renderToStaticMarkup(wrap('vi', <ProjectDetailPage />));
+    const withoutNotesHtml = renderToStaticMarkup(wrap('vi', <ProjectDetailView initialView="notes" />));
     expect(withoutNotesHtml).not.toContain('data-testid="panel-todos"');
+    expect(withoutNotesHtml).not.toContain('data-testid="view-toggle-notes"');
     authState.modules = ['projects', 'notes'];
   });
 
@@ -483,7 +489,7 @@ describe('projects SSR screens & board (#2591)', () => {
       },
     );
 
-    const html = renderToStaticMarkup(wrap('vi', <ProjectDetailPage />));
+    const html = renderToStaticMarkup(wrap('vi', <ProjectDetailView initialView="notes" />));
     expect(html).toContain('data-testid="note-ai-badge"');
     expect(html).toContain('data-tainted="true"');
     expect(html).toContain('data-tainted="false"');
@@ -840,8 +846,7 @@ describe('projects SSR screens & board (#2591)', () => {
 
     const detailHtml = renderToStaticMarkup(wrap('vi', <ProjectDetailPage />));
     expect(detailHtml).toContain('data-testid="project-detail-private-badge"');
-    expect(detailHtml).toContain('data-testid="project-detail-members-pill"');
-    expect(detailHtml).toContain('2 thành viên');
+    expect(detailHtml).toContain('data-testid="project-actions-menu-trigger"');
 
     const orgNoticeHtml = renderToStaticMarkup(
       wrap('vi', <ProjectVisibilityField id="vis-org" value="org" onChange={() => undefined} />),
@@ -945,8 +950,8 @@ describe('projects SSR screens & board (#2591)', () => {
     qc.setQueryData(['projects', 'board', { projectId }], boardData);
 
     const timelineHtml = renderToStaticMarkup(wrap('vi', <ProjectDetailView initialView="timeline" />));
-    expect(timelineHtml).toContain('data-testid="timeline-seat-filter"');
-    expect(timelineHtml).toContain('data-testid="timeline-include-cancelled"');
+    expect(timelineHtml).toContain('data-testid="project-filter-button"');
+    expect(timelineHtml).toContain('data-testid="project-display-button"');
     expect(timelineHtml).toContain('min-h-11');
 
     const timeHtml = renderToStaticMarkup(wrap('vi', <ProjectDetailView initialView="time" />));

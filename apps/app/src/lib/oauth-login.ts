@@ -30,6 +30,10 @@ export interface OauthSignInConfig {
 export const OAUTH_STORAGE_KEY = 'ludy-oauth-login';
 export const OAUTH_MFA_ATTEMPT_KEY = 'ludy-oauth-mfa-attempted';
 export const OAUTH_MFA_ATTEMPT_TTL_MS = 5 * 60_000;
+export const OAUTH_LOGIN_ATTEMPT_KEY = 'ludy-oauth-login-attempted';
+export const OAUTH_LOGIN_ATTEMPT_TTL_MS = 2 * 60_000;
+export const OAUTH_REDIRECT_SETTLE_MS = 8_000;
+export const OAUTH_SIGNED_OUT_KEY = 'ludy-oauth-signed-out';
 export const OAUTH_CALLBACK_PATH = '/oauth-login/callback';
 export const OAUTH_SCOPE = 'openid email profile';
 export const OAUTH_MAX_AGE_MS = 10 * 60_000;
@@ -84,6 +88,151 @@ export function clearOauthMfaAttempt(storage?: HostedStorage | null): void {
     target.removeItem(OAUTH_MFA_ATTEMPT_KEY);
   } catch {
     // Ignore storage removal failures in restricted browsing modes.
+  }
+}
+
+// Tab-scoped loop guard for OAuth /login auto-redirect (#6961): if the user returns from the identity provider via
+// browser Back or an error within the TTL, /login stops auto-redirecting and shows the manual sign-in button.
+export function hasRecentOauthLoginAttempt(deps?: { storage?: HostedStorage | null; now?: () => number }): boolean {
+  const storage = deps?.storage !== undefined ? deps.storage : defaultSessionStorage();
+  if (!storage) return false;
+  let raw: string | null = null;
+  try {
+    raw = storage.getItem(OAUTH_LOGIN_ATTEMPT_KEY);
+  } catch {
+    return false;
+  }
+  if (raw === null) return false;
+  const attemptedAt = Number(raw);
+  const now = (deps?.now ?? Date.now)();
+  if (!Number.isFinite(attemptedAt) || now - attemptedAt >= OAUTH_LOGIN_ATTEMPT_TTL_MS || attemptedAt > now + 60_000) {
+    try {
+      storage.removeItem(OAUTH_LOGIN_ATTEMPT_KEY);
+    } catch {
+      // Ignore storage cleanup errors in restricted browsing modes.
+    }
+    return false;
+  }
+  return true;
+}
+
+export function markOauthLoginAttempt(deps?: { storage?: HostedStorage | null; now?: () => number }): void {
+  const storage = deps?.storage !== undefined ? deps.storage : defaultSessionStorage();
+  if (!storage) return;
+  try {
+    storage.setItem(OAUTH_LOGIN_ATTEMPT_KEY, String((deps?.now ?? Date.now)()));
+  } catch {
+    // Ignore storage write failures in restricted browsing modes.
+  }
+}
+
+export function clearOauthLoginAttempt(storage?: HostedStorage | null): void {
+  const target = storage !== undefined ? storage : defaultSessionStorage();
+  if (!target) return;
+  try {
+    target.removeItem(OAUTH_LOGIN_ATTEMPT_KEY);
+  } catch {
+    // Ignore storage removal failures in restricted browsing modes.
+  }
+}
+
+// Tab-scoped hold after an explicit sign-out (#6961), so /login stays on the manual button instead of bouncing right
+// back into the identity provider's active session.
+export function hasOauthSignedOutHold(storage?: HostedStorage | null): boolean {
+  const target = storage !== undefined ? storage : defaultSessionStorage();
+  if (!target) return false;
+  try {
+    return target.getItem(OAUTH_SIGNED_OUT_KEY) === '1';
+  } catch {
+    return false;
+  }
+}
+
+export function markOauthSignedOut(storage?: HostedStorage | null): void {
+  const target = storage !== undefined ? storage : defaultSessionStorage();
+  if (!target) return;
+  try {
+    target.setItem(OAUTH_SIGNED_OUT_KEY, '1');
+  } catch {
+    // Ignore storage write failures in restricted browsing modes.
+  }
+}
+
+export function clearOauthSignedOut(storage?: HostedStorage | null): void {
+  const target = storage !== undefined ? storage : defaultSessionStorage();
+  if (!target) return;
+  try {
+    target.removeItem(OAUTH_SIGNED_OUT_KEY);
+  } catch {
+    // Ignore storage removal failures in restricted browsing modes.
+  }
+}
+
+export function shouldAutoRedirectOauthLogin(opts: {
+  hasOauth: boolean;
+  hasCallback: boolean;
+  storage?: HostedStorage | null;
+  now?: () => number;
+}): boolean {
+  return (
+    opts.hasOauth &&
+    !opts.hasCallback &&
+    !hasOauthSignedOutHold(opts.storage) &&
+    !hasRecentOauthLoginAttempt({
+      ...(opts.storage !== undefined ? { storage: opts.storage } : {}),
+      ...(opts.now !== undefined ? { now: opts.now } : {}),
+    })
+  );
+}
+
+// Redirects /login straight to the identity provider before AuthPage renders (#7064), pausing briefly so the browser
+// completes navigation without flashing the fallback login card.
+export async function maybeRedirectOauthLoginBeforeLoad(deps: {
+  oauth: OauthSignInConfig | null;
+  hasCallback: boolean;
+  hasSession: () => Promise<boolean>;
+  origin: string;
+  returnPath?: string;
+  storage?: HostedStorage | null;
+  now?: () => number;
+  assign: (url: string) => void;
+  waitForNavigation?: () => Promise<void>;
+  onFailure?: () => void;
+}): Promise<'redirected' | 'skipped' | 'failed'> {
+  if (!deps.oauth) return 'skipped';
+  if (await deps.hasSession()) return 'skipped';
+  if (
+    !shouldAutoRedirectOauthLogin({
+      hasOauth: true,
+      hasCallback: deps.hasCallback,
+      ...(deps.storage !== undefined ? { storage: deps.storage } : {}),
+      ...(deps.now ? { now: deps.now } : {}),
+    })
+  ) {
+    return 'skipped';
+  }
+  const storage = deps.storage !== undefined ? deps.storage : defaultSessionStorage();
+  if (!storage) {
+    deps.onFailure?.();
+    return 'failed';
+  }
+  markOauthLoginAttempt({ storage, ...(deps.now ? { now: deps.now } : {}) });
+  clearOauthMfaAttempt(storage);
+  clearOauthSignedOut(storage);
+  try {
+    const url = await startOauthLogin(deps.oauth, {
+      origin: deps.origin,
+      returnPath: deps.returnPath ?? '/',
+      storage,
+      ...(deps.now ? { now: deps.now } : {}),
+    });
+    deps.assign(url);
+    await (deps.waitForNavigation ? deps.waitForNavigation() : new Promise<void>((resolve) => setTimeout(resolve, OAUTH_REDIRECT_SETTLE_MS)));
+    return 'redirected';
+  } catch {
+    clearOauthLoginAttempt(storage);
+    deps.onFailure?.();
+    return 'failed';
   }
 }
 // What a code may look like on the way back: a one-time token, never more than this and never anything but these characters.

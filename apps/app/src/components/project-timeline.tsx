@@ -60,6 +60,7 @@ export interface ProjectTimelineProps {
   slug: string;
   timeline: ProjectTimeline;
   canWrite: boolean;
+  showAssignee?: boolean;
   savingTaskId: string | null;
   saveError: unknown;
   searchQuery?: string;
@@ -473,6 +474,7 @@ export function ProjectTimelineView({
   slug,
   timeline,
   canWrite,
+  showAssignee = true,
   savingTaskId,
   saveError,
   searchQuery = '',
@@ -831,9 +833,11 @@ export function ProjectTimelineView({
                             >
                               {safeTitle}
                             </Link>
-                            <div className="truncate text-xs text-muted-foreground">
-                              {bar.task.assigneeTitle ?? t('timeline.unassigned')}
-                            </div>
+                            {showAssignee && (
+                              <div className="truncate text-xs text-muted-foreground">
+                                {bar.task.assigneeTitle ?? t('timeline.unassigned')}
+                              </div>
+                            )}
                           </div>
                           <div className="flex shrink-0 items-center gap-1">
                             {bar.hasConflict && (

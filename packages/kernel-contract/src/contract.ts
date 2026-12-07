@@ -70,11 +70,13 @@ export type ContractRouter = {
   financeHomeMoney: typeof financeContractParts.financeHomeMoney;
   financeMonthClose: typeof financeContractParts.financeMonthClose;
   financeYearEnd: typeof financeContractParts.financeYearEnd;
+  financeFxRevaluation: typeof financeContractParts.financeFxRevaluation;
   financeExpenseVariance: typeof financeContractParts.financeExpenseVariance;
   financeUnusualEntries: typeof financeContractParts.financeUnusualEntries;
   financeQuarterSummary: typeof financeContractParts.financeQuarterSummary;
   financeCitEstimate: typeof financeContractParts.financeCitEstimate;
   financeReceivableReview: typeof financeContractParts.financeReceivableReview;
+  financeStaffAdvances: typeof financeContractParts.financeStaffAdvances;
   ledger: typeof financeContractParts.ledger;
   bookEntities: typeof financeContractParts.bookEntities;
   periodLock: typeof financeContractParts.periodLock;
@@ -150,11 +152,13 @@ export const contract: ContractRouter = {
   financeHomeMoney: financeContractParts.financeHomeMoney,
   financeMonthClose: financeContractParts.financeMonthClose,
   financeYearEnd: financeContractParts.financeYearEnd,
+  financeFxRevaluation: financeContractParts.financeFxRevaluation,
   financeExpenseVariance: financeContractParts.financeExpenseVariance,
   financeUnusualEntries: financeContractParts.financeUnusualEntries,
   financeQuarterSummary: financeContractParts.financeQuarterSummary,
   financeCitEstimate: financeContractParts.financeCitEstimate,
   financeReceivableReview: financeContractParts.financeReceivableReview,
+  financeStaffAdvances: financeContractParts.financeStaffAdvances,
   ledger: financeContractParts.ledger,
   bookEntities: financeContractParts.bookEntities,
   periodLock: financeContractParts.periodLock,

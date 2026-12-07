@@ -199,6 +199,7 @@ describe('MyWorkPage P3 SSR (#2593)', () => {
           dueOn: null,
           dueAt: null,
           dueTime: null,
+          deadlineDate: null,
           durationMinutes: null,
           calendarEventId: null,
           timeZone: 'Asia/Ho_Chi_Minh',

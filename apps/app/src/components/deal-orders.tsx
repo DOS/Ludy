@@ -18,6 +18,7 @@ import { NativeSelect } from '@ludy/ui/components/native-select';
 import { refreshQuoteQueries } from './quote-send.tsx';
 import { signEnvelopePollMs, useSignAppEnabled } from './quote-sign-handoff.tsx';
 import { OrderSignHandoff } from './order-sign-handoff.tsx';
+import { OrderShippingPanel } from './order-shipping-card.tsx';
 import { ErrorText, Field } from './ui.tsx';
 import { useLocaleSetting } from '../i18n/provider.tsx';
 import { keyFor, type KeyHolder } from '../lib/ads.ts';
@@ -554,6 +555,7 @@ function OrderRow({
   const { locale } = useLocaleSetting();
   const [cancelling, setCancelling] = useState(false);
   const [delivering, setDelivering] = useState(false);
+  const [shippingOpen, setShippingOpen] = useState(false);
   const confirmed = order.status === 'confirmed';
   const withFinance = financeInstalled();
   const draft = useInvoiceDraft(order, confirmed && withFinance && canEdit, held);
@@ -577,6 +579,11 @@ function OrderRow({
         {confirmed && (
           <Button size="sm" variant="outline" onClick={() => setDelivering((v) => !v)} aria-expanded={delivering} data-testid="order-delivery-open">
             {t('delivery.open')}
+          </Button>
+        )}
+        {confirmed && (
+          <Button size="sm" variant="outline" onClick={() => setShippingOpen((v) => !v)} aria-expanded={shippingOpen} data-testid="order-shipping-open">
+            {t('shipping.open')}
           </Button>
         )}
         {confirmed && (
@@ -611,6 +618,7 @@ function OrderRow({
         </p>
       )}
       {delivering && confirmed && <DeliveryPanel orderId={order.id} canEdit={canEdit} />}
+      {shippingOpen && confirmed && <OrderShippingPanel orderId={order.id} orderNumber={order.number} canEdit={canEdit} />}
       {cancelling && confirmed && canEdit && !cancelBlocked && <CancelPanel order={order} onDone={() => setCancelling(false)} />}
     </li>
   );

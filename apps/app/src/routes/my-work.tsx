@@ -20,11 +20,8 @@ import {
   addTodoLocalDays,
   nextMondayFrom,
   nextTodoOccurrenceDate,
-  normalizeTodoRecurrence,
   zonedDate,
   type MyWorkTask,
-  type NoteLinkTargetInput,
-  type Todo,
   type TodoCompleteResult,
   type TodoListColor,
   type TodoListSectionInput,
@@ -35,31 +32,32 @@ import {
   type TodoRecurrence,
   type TodoRecurrenceFreq,
   type TodoSourceNote,
-  type TodoStep,
   type TodoSummary,
 } from '@ludy/kernel-contract';
 import { Alert, AlertDescription } from '@ludy/ui/components/alert';
 import { Badge } from '@ludy/ui/components/badge';
 import { Button } from '@ludy/ui/components/button';
 import { Card } from '@ludy/ui/components/card';
-import { Checkbox } from '@ludy/ui/components/checkbox';
 import { Dialog, DialogClose, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@ludy/ui/components/dialog';
 import { Input } from '@ludy/ui/components/input';
 import { Label } from '@ludy/ui/components/label';
 import { NativeSelect, NativeSelectOption } from '@ludy/ui/components/native-select';
+import { Popover, PopoverContent, PopoverTrigger } from '@ludy/ui/components/popover';
 import { ProjectIcon } from '@ludy/ui/components/project-icon';
 import { RepeatIcon } from '@ludy/ui/components/repeat-icon';
 import { Tabs, TabsList, TabsTrigger } from '@ludy/ui/components/tabs';
-import { Textarea } from '@ludy/ui/components/textarea';
 import { cn } from '@ludy/ui/lib/utils';
 import { DateInput } from '../components/date-input.tsx';
 import { meetingsInstalled } from '../components/linked-meetings.tsx';
+import { MyWorkDayStrip } from '../components/my-work-day-strip.tsx';
+import { MyWorkSplitCalendarRail } from '../components/my-work-split-calendar-rail.tsx';
 import { MyWorkVyPlannerPanel, MyWorkVyPlannerTrigger } from '../components/my-work-vy-planner.tsx';
 import { NoteImportDialog } from '../components/note-import-dialog.tsx';
-import { NoteLinks, RecordLinkAdder } from '../components/note-links.tsx';
 import { TimeInput } from '../components/time-input.tsx';
-import { Empty, ErrorText, ListSkeleton, PageHeader } from '../components/ui.tsx';
-import { refreshProjectQueries } from '../components/project-task-dialog.tsx';
+import { TodoDetailModal } from '../components/todo-detail-modal.tsx';
+import { TodoFeedDialog } from '../components/todo-feed-dialog.tsx';
+import { TodoPriorityCheckbox } from '../components/todo-priority-checkbox.tsx';
+import { Empty, ErrorText, ListSkeleton } from '../components/ui.tsx';
 import { TaskChecklistBadge } from '../components/task-checklist.tsx';
 import { TodoQuickAddBar } from '../components/todo-quick-add.tsx';
 import { useFormat } from '../i18n/provider.tsx';
@@ -72,18 +70,18 @@ import {
   calendarDayRange,
   chunkTodoIds,
   filterMyWork,
+  focusBlockDefaultsForTask,
   formatDayBucketShort,
   formatDayBucketWeekday,
   groupTodos,
   groupTodosBySection,
   groupUpcomingAgenda,
-  handOverDescription,
+  localDueDayOfTask,
   mergeMyWorkCalendarItems,
   moveTarget,
   myWorkProjects,
   myWorkShortcut,
   stepSelection,
-  todoRecurrenceEqual,
   todoRecurrencePreset,
   type MyWorkAction,
   type MyWorkCalendarItem,
@@ -91,8 +89,21 @@ import {
   type TodoRecurrencePreset,
   type UpcomingHorizon,
 } from '../lib/my-work.ts';
-import { parseTags, tagCounts } from '../lib/notes.ts';
+import {
+  MY_WORK_NAV_SELECT_EVENT,
+  buildMyWorkHref,
+  clearPendingMyWorkNav,
+  notifyMyWorkNavSelect,
+  parseMyWorkSearch,
+  peekPendingMyWorkNav,
+  useMyWorkLayoutMode,
+  useMyWorkSplitCalendar,
+  type MyWorkNavSelection,
+} from '../lib/my-work-prefs.ts';
+import { tagCounts } from '../lib/notes.ts';
 import { projectsInstalled } from '../lib/projects.ts';
+import { useRootAssigneeLabel } from '../lib/root-assignee.ts';
+import { useScreenTitle } from '../lib/screen-title.ts';
 import { taskTitleText } from '../lib/task-title.ts';
 
 const LIST_COLOR_DOT: Record<TodoListColor, string> = {
@@ -167,6 +178,20 @@ function DueChip({ todo }: { todo: TodoSummary }) {
         </Badge>
       )}
     </span>
+  );
+}
+
+function DeadlineChip({ deadlineDate, today }: { deadlineDate: string | null; today: string }) {
+  const t = useTranslations('myWork');
+  const f = useFormat();
+  if (!deadlineDate) return null;
+  const variant = deadlineDate < today ? 'destructive' : deadlineDate === today ? 'warning' : 'outline';
+  return (
+    <Badge variant={variant} className="gap-1" data-testid="todo-deadline">
+      <ProjectIcon name="flag" className="size-3 shrink-0" />
+      <span className="sr-only">{t('fieldDeadline')}: </span>
+      {f.date(deadlineDate)}
+    </Badge>
   );
 }
 
@@ -471,126 +496,6 @@ export function TodoSourceDetail({ sourceNote, slug }: { sourceNote: TodoSourceN
   );
 }
 
-// Hands a to-do over to a position as a team task (#1674). The dialog shows the title and description the team will
-// read, proposed from the to-do and editable; nothing goes to the task but what the member confirms here. It hands over
-// the to-do as saved, so it waits while the editor holds unsaved changes (`disabled`), and it says when the task is due.
-function HandOverDialog({ todo, disabled, onDone }: { todo: Todo; disabled: boolean; onDone: () => void }) {
-  const t = useTranslations('myWork');
-  const common = useTranslations('common');
-  const f = useFormat();
-  const hasProjects = projectsInstalled();
-  const chart = useQuery(orpc.chart.get.queryOptions());
-  const positions = (chart.data?.positions ?? []).filter((p) => p.status !== 'archived');
-  const [open, setOpen] = useState(false);
-  const [positionId, setPositionId] = useState('');
-  const [projectId, setProjectId] = useState('');
-  const projects = useQuery({
-    ...orpc.projects.list.queryOptions({ input: {} }),
-    enabled: open && hasProjects,
-    retry: (count, error) => !isModuleOff(error) && count < 1,
-  });
-  const projectsActive = hasProjects && !isModuleOff(projects.error);
-  const activeProjects = (projects.data?.projects ?? []).filter((p) => p.status !== 'archived');
-  const [title, setTitle] = useState(todo.title);
-  const [description, setDescription] = useState(() => handOverDescription(todo));
-  const handOver = useMutation({
-    mutationFn: (v: { positionId: string; projectId: string; title: string; description: string }) =>
-      client.notes.todos.handOver({
-        todoId: todo.id,
-        revision: todo.revision,
-        positionId: v.positionId,
-        ...(v.projectId ? { projectId: v.projectId } : {}),
-        title: v.title.trim(),
-        description: v.description,
-      }),
-    onSuccess: () => {
-      refresh();
-      void queryClient.invalidateQueries({ queryKey: orpc.tasks.key() });
-      if (hasProjects) void refreshProjectQueries();
-      setOpen(false);
-      onDone();
-    },
-  });
-  const resetForm = () => {
-    setPositionId('');
-    setProjectId('');
-    setTitle(todo.title);
-    setDescription(handOverDescription(todo));
-    handOver.reset();
-  };
-  const onOpenChange = (nextOpen: boolean) => {
-    setOpen(nextOpen);
-    if (nextOpen) resetForm();
-    else handOver.reset();
-  };
-  // The dialog renders in a portal but sits inside the editor's form in React's tree, so its submit stops here and
-  // never saves the editor (the editor ignores keys from outside its own form).
-  const submit = (event: FormEvent) => {
-    event.preventDefault();
-    event.stopPropagation();
-    if (positionId && title.trim() && !handOver.isPending) handOver.mutate({ positionId, projectId, title, description });
-  };
-  return (
-    <Dialog open={open} onOpenChange={onOpenChange}>
-      <Button type="button" variant="outline" disabled={disabled} title={disabled ? t('handOverSaveFirst') : undefined} onClick={() => onOpenChange(true)} data-testid="todo-hand-over">
-        {t('handOver')}
-      </Button>
-      <DialogContent closeLabel={common('close')} className="sm:max-w-lg">
-        <form onSubmit={submit} className="grid gap-4">
-          <DialogHeader>
-            <DialogTitle>{t('handOverTitle')}</DialogTitle>
-            <DialogDescription>{t('handOverHint')}</DialogDescription>
-          </DialogHeader>
-          <label className="block text-xs">
-            <span className="text-subtle-foreground">{t('handOverPosition')}</span>
-            <NativeSelect required className="mt-1 w-full" value={positionId} onChange={(e) => setPositionId(e.target.value)} data-testid="hand-over-position">
-              <NativeSelectOption value="">{t('handOverPick')}</NativeSelectOption>
-              {positions.map((p) => (
-                <NativeSelectOption key={p.id} value={p.id}>
-                  {p.holder?.type === 'agent' ? t('handOverAgentHeld', { position: p.title }) : p.title}
-                </NativeSelectOption>
-              ))}
-            </NativeSelect>
-          </label>
-          {projectsActive && (
-            <label className="block text-xs">
-              <span className="text-subtle-foreground">{t('handOverProject')}</span>
-              <NativeSelect className="mt-1 w-full" value={projectId} onChange={(e) => setProjectId(e.target.value)} data-testid="hand-over-project">
-                <NativeSelectOption value="">{t('handOverNoProject')}</NativeSelectOption>
-                {activeProjects.map((p) => (
-                  <NativeSelectOption key={p.id} value={p.id}>
-                    {p.name}
-                  </NativeSelectOption>
-                ))}
-              </NativeSelect>
-            </label>
-          )}
-          <label className="block text-xs">
-            <span className="text-subtle-foreground">{t('handOverTaskTitle')}</span>
-            <Input required maxLength={300} value={title} onChange={(e) => setTitle(e.target.value)} className="mt-1" />
-          </label>
-          <label className="block text-xs">
-            <span className="text-subtle-foreground">{t('handOverDescription')}</span>
-            <Textarea rows={6} maxLength={10000} value={description} onChange={(e) => setDescription(e.target.value)} className="mt-1" />
-          </label>
-          <p className="text-xs text-subtle-foreground" data-testid="hand-over-due">
-            {todo.dueOn === null ? t('handOverNoDue') : t('handOverDue', { due: todo.dueTime ? t('dueAt', { day: f.date(todo.dueOn), time: todo.dueTime }) : f.date(todo.dueOn) })}
-          </p>
-          {chart.data && positions.length === 0 && <p className="text-xs text-subtle-foreground">{t('handOverNoPositions')}</p>}
-          {projectsActive && projects.error && <ErrorText>{errorMessage(projects.error)}</ErrorText>}
-          {handOver.error && <ErrorText>{errorMessage(handOver.error)}</ErrorText>}
-          <DialogFooter>
-            <DialogClose render={<Button type="button" variant="outline" />}>{common('cancel')}</DialogClose>
-            <Button loading={handOver.isPending} type="submit" disabled={!positionId || !title.trim() || handOver.isPending}>
-              {t('handOverConfirm')}
-            </Button>
-          </DialogFooter>
-        </form>
-      </DialogContent>
-    </Dialog>
-  );
-}
-
 function positionTitle(chart: Chart | undefined, id: string | null, root: string, unknown: string): string {
   if (id === null) return root;
   return chart?.positions.find((p) => p.id === id)?.title ?? unknown;
@@ -600,6 +505,7 @@ function positionTitle(chart: Chart | undefined, id: string | null, root: string
 function TaskRow({ task, slug, chart, projectsActive }: { task: MyWorkTask; slug: string; chart: Chart | undefined; projectsActive: boolean }) {
   const t = useTranslations('myWork');
   const tt = useTranslations('tasks');
+  const rootAssignee = useRootAssigneeLabel();
   const f = useFormat();
   return (
     <li data-testid="my-work-task" className="flex flex-wrap items-center gap-3 px-4 py-2">
@@ -624,7 +530,7 @@ function TaskRow({ task, slug, chart, projectsActive }: { task: MyWorkTask; slug
           {tt('tainted')}
         </Badge>
       )}
-      <span className="text-xs text-subtle-foreground">{positionTitle(chart, task.positionId, tt('rootAssignee'), tt('unknownPosition'))}</span>
+      <span className="text-xs text-subtle-foreground">{positionTitle(chart, task.positionId, rootAssignee, tt('unknownPosition'))}</span>
       {task.steps && task.steps.total > 0 && (
         <TaskChecklistBadge
           steps={task.steps}
@@ -641,390 +547,70 @@ function TaskRow({ task, slug, chart, projectsActive }: { task: MyWorkTask; slug
   );
 }
 
-// The editor of one to-do: title, details, checklist steps, the due day and time and whether to be reminded (#1675),
-// saved against its revision. The reminder is on unless the member turned it off: a to-do with a due day and no
-// reminder had it turned off (or its time had passed when it was written). Untouched, the box sends nothing and the
-// server keeps the reminder, moving an automatic one with the due day; a time picked elsewhere stays.
-function TodoEditor({ todo, lists, onClose }: { todo: Todo; lists: readonly TodoListSummary[]; onClose: () => void }) {
-  const { slug } = useParams({ strict: false }) as { slug: string };
+const MY_WORK_TABLE_GRID =
+  'grid grid-cols-[minmax(0,1fr)_auto] items-center sm:grid-cols-[minmax(0,1fr)_9.5rem_8.5rem] md:grid-cols-[minmax(0,1fr)_9rem_8rem_10.5rem]';
+
+function TaskTableRow({ task, slug, chart, projectsActive }: { task: MyWorkTask; slug: string; chart: Chart | undefined; projectsActive: boolean }) {
   const t = useTranslations('myWork');
-  const common = useTranslations('common');
+  const tt = useTranslations('tasks');
+  const rootAssignee = useRootAssigneeLabel();
   const f = useFormat();
-  const [title, setTitle] = useState(todo.title);
-  const [details, setDetails] = useState(todo.details);
-  const [steps, setSteps] = useState<TodoStep[]>(todo.checklist);
-  const [newStep, setNewStep] = useState('');
-  const [priority, setPriority] = useState<TodoPriority>(todo.priority);
-  const [tagsInput, setTagsInput] = useState(todo.tags.join(', '));
-  const [listId, setListId] = useState<string>(todo.listId ?? '');
-  const [sectionId, setSectionId] = useState<string>(todo.sectionId ?? '');
-  const [dueOn, setDueOn] = useState(todo.dueOn ?? '');
-  const [dueTime, setDueTime] = useState(todo.dueTime ?? '');
-  const [recurrence, setRecurrence] = useState<TodoRecurrence | null>(todo.recurrence);
-  const [remind, setRemind] = useState(todo.remindAt !== null || todo.dueOn === null);
-  const [remindTouched, setRemindTouched] = useState(false);
-  const titleRef = useRef<HTMLInputElement>(null);
-  useEffect(() => titleRef.current?.focus(), []);
-  const selectedList = lists.find((l) => l.id === listId);
-  const availableSections = selectedList?.sections ?? [];
-  const parsedTags = parseTags(
-    tagsInput
-      .split(',')
-      .map((tag) => tag.trim().replace(/^#+/, ''))
-      .join(','),
-  );
-  // A change not saved yet: the hand-over waits for it, so it never hands over a to-do other than the one shown.
-  const dirty =
-    title !== todo.title ||
-    details !== todo.details ||
-    JSON.stringify(steps) !== JSON.stringify(todo.checklist) ||
-    priority !== todo.priority ||
-    JSON.stringify(parsedTags) !== JSON.stringify(todo.tags) ||
-    (listId || null) !== todo.listId ||
-    (sectionId || null) !== todo.sectionId ||
-    dueOn !== (todo.dueOn ?? '') ||
-    dueTime !== (todo.dueTime ?? '') ||
-    !todoRecurrenceEqual(recurrence, todo.recurrence) ||
-    remind !== (todo.remindAt !== null || todo.dueOn === null) ||
-    newStep.trim() !== '';
-  // The values of one save are its variables, so an edit made while it runs does not change what it sends.
-  const save = useMutation({
-    mutationFn: (v: {
-      title: string;
-      details: string;
-      steps: TodoStep[];
-      priority: TodoPriority;
-      tags: string[];
-      listId: string | null;
-      sectionId: string | null;
-      dueOn: string;
-      dueTime: string;
-      recurrence: TodoRecurrence | null;
-      remind: boolean;
-      remindTouched: boolean;
-    }) =>
-      client.notes.todos.update({
-        todoId: todo.id,
-        revision: todo.revision,
-        title: v.title.trim(),
-        details: v.details,
-        checklist: v.steps,
-        priority: v.priority,
-        tags: v.tags,
-        listId: v.listId,
-        sectionId: v.listId === null ? null : v.sectionId,
-        dueOn: v.dueOn || null,
-        dueTime: v.dueOn && v.dueTime ? v.dueTime : null,
-        // A due day is read in the zone the to-do was written in, unless it gets a new day here.
-        timeZone: v.dueOn && v.dueOn !== todo.dueOn ? browserTimeZone() : todo.timeZone,
-        ...(v.remindTouched ? { reminder: v.remind ? ('auto' as const) : ('off' as const) } : {}),
-        ...(todoRecurrenceEqual(v.recurrence, todo.recurrence) ? {} : { recurrence: v.recurrence ? normalizeTodoRecurrence(v.recurrence) : null }),
-      }),
-    onSuccess: () => {
-      refresh();
-      onClose();
-    },
-  });
-  const completeStop = useMutation({
-    mutationFn: () => client.notes.todos.complete({ todoId: todo.id, stopSeries: true }),
-    onSuccess: (done) => {
-      refresh();
-      onClose();
-      toastWithUndo(
-        t('completedToast', { title: todo.title }),
-        t('undoneToast', { title: todo.title }),
-        () =>
-          clientForOrg(slug).notes.todos.reopen({
-            todoId: todo.id,
-            expectedRevision: done.revision,
-            ...(done.stoppedRecurrence ? { restoreRecurrence: done.stoppedRecurrence } : {}),
-            ...(done.stoppedSiblings && done.stoppedSiblings.length > 0 ? { restoreSiblings: done.stoppedSiblings } : {}),
-          }),
-        { undo: common('undo'), failed: (reason) => common('undoFailed', { reason }) },
-      );
-    },
-  });
-  const remove = useMutation({
-    mutationFn: () => client.notes.todos.delete({ todoId: todo.id }),
-    onSuccess: () => {
-      refresh();
-      onClose();
-      toastWithUndo(t('deletedToast', { title: todo.title }), t('undoneToast', { title: todo.title }), () => clientForOrg(slug).notes.todos.restore({ todoId: todo.id }), {
-        undo: common('undo'),
-        failed: (reason) => common('undoFailed', { reason }),
-      });
-    },
-  });
-  const linkAdd = useMutation({
-    mutationFn: (target: NoteLinkTargetInput) => client.notes.todos.linkAdd({ todoId: todo.id, ...target }),
-    onSuccess: () => {
-      refresh();
-      void queryClient.invalidateQueries({ queryKey: orpc.notes.panel.key() });
-    },
-  });
-  const linkRemove = useMutation({
-    mutationFn: (linkId: string) => client.notes.todos.linkRemove({ linkId }),
-    onSuccess: () => {
-      refresh();
-      void queryClient.invalidateQueries({ queryKey: orpc.notes.panel.key() });
-    },
-  });
-  const addStep = () => {
-    const text = newStep.trim();
-    if (!text || steps.length >= 50) return;
-    setSteps([...steps, { text, done: false }]);
-    setNewStep('');
-  };
-  const submit = (event: FormEvent) => {
-    event.preventDefault();
-    if (title.trim()) {
-      save.mutate({
-        title,
-        details,
-        steps,
-        priority,
-        tags: parsedTags,
-        listId: listId || null,
-        sectionId: sectionId || null,
-        dueOn,
-        dueTime,
-        recurrence,
-        remind,
-        remindTouched,
-      });
-    }
-  };
   return (
-    <div className="mt-2 border-t pt-3" data-testid="todo-editor">
-      {todo.tainted && (
-        <div className="mb-2 flex items-center gap-2">
-          <Badge variant="proposal" title={t('taintedTodoHint')} data-testid="todo-editor-tainted-badge">
-            {t('proposalMark')}
-          </Badge>
-        </div>
-      )}
-      <form onSubmit={submit} className="space-y-3" onKeyDown={(e) => e.key === 'Escape' && e.currentTarget.contains(e.target as Node) && onClose()}>
-        <label className="block text-xs">
-          <span className="text-subtle-foreground">{t('fieldTitle')}</span>
-          <Input ref={titleRef} required maxLength={300} value={title} onChange={(e) => setTitle(e.target.value)} className="mt-1" />
-        </label>
-        <label className="block text-xs">
-          <span className="text-subtle-foreground">{t('fieldDetails')}</span>
-          <Textarea rows={3} maxLength={10000} value={details} onChange={(e) => setDetails(e.target.value)} className="mt-1" />
-        </label>
-        <fieldset className="space-y-2">
-          <legend className="text-xs text-subtle-foreground">{t('checklist')}</legend>
-          <ul className="space-y-1">
-            {steps.map((step, i) => (
-              <li key={i} className="flex items-center gap-2" data-testid="todo-step">
-                <Checkbox
-                  checked={step.done}
-                  aria-label={t('stepDone', { step: step.text })}
-                  onCheckedChange={(checked) => setSteps(steps.map((s, j) => (j === i ? { ...s, done: checked === true } : s)))}
-                />
-                <Input
-                  aria-label={t('stepText', { n: String(i + 1) })}
-                  maxLength={300}
-                  value={step.text}
-                  onChange={(e) => setSteps(steps.map((s, j) => (j === i ? { ...s, text: e.target.value } : s)))}
-                  className={cn('h-8', step.done && 'text-subtle-foreground line-through')}
-                />
-                <Button type="button" variant="ghost" size="sm" onClick={() => setSteps(steps.filter((_, j) => j !== i))}>
-                  {t('removeStep')}
-                </Button>
-              </li>
-            ))}
-          </ul>
-          <div className="flex gap-2">
-            <Input
-              aria-label={t('newStep')}
-              placeholder={t('newStep')}
-              maxLength={300}
-              value={newStep}
-              onChange={(e) => setNewStep(e.target.value)}
-              onKeyDown={(e) => {
-                if (e.key === 'Enter') {
-                  e.preventDefault();
-                  addStep();
-                }
-              }}
-              className="h-8"
-            />
-            <Button type="button" variant="outline" size="sm" onClick={addStep} disabled={!newStep.trim() || steps.length >= 50}>
-              {t('addStep')}
-            </Button>
-          </div>
-        </fieldset>
-        <div className="grid gap-3 sm:grid-cols-2">
-          <label className="block text-xs">
-            <span className="text-subtle-foreground">{t('fieldPriority')}</span>
-            <NativeSelect
-              data-testid="todo-editor-priority"
-              aria-label={t('fieldPriority')}
-              value={String(priority)}
-              onChange={(e) => setPriority(Number(e.target.value) as TodoPriority)}
-              className="mt-1 h-9 w-full text-xs sm:h-8"
-            >
-              {TODO_PRIORITIES.map((p) => (
-                <NativeSelectOption key={p} value={String(p)}>
-                  {t(`priorities.p${p}`)}
-                </NativeSelectOption>
-              ))}
-            </NativeSelect>
-          </label>
-          <label className="block text-xs">
-            <span className="text-subtle-foreground">{t('fieldTags')}</span>
-            <Input
-              data-testid="todo-editor-tags"
-              aria-label={t('fieldTags')}
-              placeholder={t('tagsPlaceholder')}
-              value={tagsInput}
-              onChange={(e) => setTagsInput(e.target.value)}
-              className="mt-1 h-9 text-xs sm:h-8"
-            />
-          </label>
-        </div>
-        {parsedTags.length > 0 && (
-          <div className="flex flex-wrap gap-1">
-            {parsedTags.map((tag) => (
-              <Badge key={tag} variant="outline" className="text-xs font-normal">
-                #{tag}
-              </Badge>
-            ))}
-          </div>
-        )}
-        <div className="grid gap-3 sm:grid-cols-2">
-          <label className="block text-xs">
-            <span className="text-subtle-foreground">{t('fieldList')}</span>
-            <NativeSelect
-              data-testid="todo-editor-list"
-              aria-label={t('fieldList')}
-              value={listId}
-              onChange={(e) => {
-                const nextId = e.target.value;
-                setListId(nextId);
-                const nextList = lists.find((l) => l.id === nextId);
-                if (!nextList || !nextList.sections.some((s) => s.id === sectionId)) {
-                  setSectionId('');
-                }
-              }}
-              className="mt-1 h-9 w-full text-xs sm:h-8"
-            >
-              <NativeSelectOption value="">{t('listInbox')}</NativeSelectOption>
-              {lists.map((l) => (
-                <NativeSelectOption key={l.id} value={l.id}>
-                  {l.name}
-                </NativeSelectOption>
-              ))}
-            </NativeSelect>
-          </label>
-          {listId && availableSections.length > 0 && (
-            <label className="block text-xs">
-              <span className="text-subtle-foreground">{t('fieldSection')}</span>
-              <NativeSelect
-                data-testid="todo-editor-section"
-                aria-label={t('fieldSection')}
-                value={sectionId}
-                onChange={(e) => setSectionId(e.target.value)}
-                className="mt-1 h-9 w-full text-xs sm:h-8"
-              >
-                <NativeSelectOption value="">{t('noSection')}</NativeSelectOption>
-                {availableSections.map((s) => (
-                  <NativeSelectOption key={s.id} value={s.id}>
-                    {s.name}
-                  </NativeSelectOption>
-                ))}
-              </NativeSelect>
-            </label>
-          )}
-        </div>
-        <div className="grid gap-3 sm:grid-cols-2">
-          <label className="block text-xs">
-            <span className="text-subtle-foreground">{t('fieldDueOn')}</span>
-            <DateInput value={dueOn} onChange={setDueOn} className="mt-1" aria-label={t('fieldDueOn')} />
-          </label>
-          <label className="block text-xs">
-            <span className="text-subtle-foreground">{t('fieldDueTime')}</span>
-            <TimeInput value={dueTime} onChange={setDueTime} disabled={!dueOn} className="mt-1" aria-label={t('fieldDueTime')} />
-          </label>
-        </div>
-        <TodoRecurrenceField value={recurrence} onChange={setRecurrence} />
-        <label className="flex items-start gap-2 text-xs">
-          <Checkbox
-            checked={remind && (dueOn !== '' || todo.remindAt !== null)}
-            disabled={!dueOn && todo.remindAt === null}
-            onCheckedChange={(checked) => {
-              setRemind(checked === true);
-              setRemindTouched(true);
-            }}
-            className="mt-0.5"
-            data-testid="todo-remind"
-          />
-          <span>
-            <span className="block text-foreground">{t('fieldRemind')}</span>
-            <span className="block text-subtle-foreground">
-              {todo.remindAt && Date.parse(todo.remindAt) > Date.now() && remind && !remindTouched && dueOn === (todo.dueOn ?? '') && dueTime === (todo.dueTime ?? '')
-                ? t('remindAt', { time: f.dateTime(todo.remindAt) })
-                : t('remindHint')}
-            </span>
-          </span>
-        </label>
-        <TodoSourceDetail sourceNote={todo.sourceNote} slug={slug} />
-        <NoteLinks
-          links={todo.links}
-          slug={slug}
-          onRemove={todo.deletedAt === null ? (linkId) => linkRemove.mutate(linkId) : undefined}
-          removingId={linkRemove.isPending ? linkRemove.variables : undefined}
-        />
-        {linkRemove.error && <ErrorText>{errorMessage(linkRemove.error)}</ErrorText>}
-        {todo.deletedAt === null && (
-          <RecordLinkAdder
-            existingLinks={todo.links}
-            onAdd={(target) => linkAdd.mutateAsync(target)}
-            adding={linkAdd.isPending}
-            error={linkAdd.error}
-            onClearError={() => linkAdd.reset()}
-          />
-        )}
+    <div
+      role="row"
+      data-testid="my-work-task"
+      className={cn(MY_WORK_TABLE_GRID, 'border-b border-border/60 last:border-b-0 hover:bg-muted/30')}
+    >
+      <div role="cell" className="min-w-0 px-3 py-2">
         <div className="flex flex-wrap items-center gap-2">
-          <Button loading={save.isPending} type="submit" disabled={save.isPending || !title.trim()}>
-            {t('save')}
-          </Button>
-          <Button type="button" variant="outline" onClick={onClose}>
-            {t('cancel')}
-          </Button>
-          {todo.status === 'open' && todo.deletedAt === null && todo.recurrence !== null && (
-            <Button
-              type="button"
-              variant="outline"
-              loading={completeStop.isPending}
-              disabled={completeStop.isPending || dirty}
-              onClick={() => completeStop.mutate()}
-              data-testid="todo-complete-stop-series"
+          <Badge variant="secondary">{t('teamTask')}</Badge>
+          <Link to="/o/$slug/tasks/$id" params={{ slug, id: task.id }} className="min-w-0 flex-1 truncate text-sm text-link hover:underline">
+            {taskTitleText(task)}
+          </Link>
+          {projectsActive && task.project && (
+            <Link
+              to="/o/$slug/projects/$id"
+              params={{ slug, id: task.project.id }}
+              data-testid="my-work-task-project"
+              className="inline-flex max-w-44 rounded-full focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
             >
-              {t('recurrence.stopSeries')}
-            </Button>
+              <Badge variant="outline" className="max-w-full hover:bg-muted">
+                <span className="truncate">{task.project.name}</span>
+              </Badge>
+            </Link>
           )}
-          {todo.status === 'open' && todo.deletedAt === null && <HandOverDialog todo={todo} disabled={dirty} onDone={onClose} />}
-          <Button type="button" variant="destructive" className="ml-auto" disabled={remove.isPending} onClick={() => remove.mutate()}>
-            {t('delete')}
-          </Button>
+          {task.tainted && (
+            <Badge variant="warning" title={tt('taintedHint')}>
+              {tt('tainted')}
+            </Badge>
+          )}
+          <span className="text-xs text-subtle-foreground">{positionTitle(chart, task.positionId, rootAssignee, tt('unknownPosition'))}</span>
+          {task.steps && task.steps.total > 0 && (
+            <TaskChecklistBadge
+              steps={task.steps}
+              label={t('stepsDone', { done: String(task.steps.done), total: String(task.steps.total) })}
+            />
+          )}
         </div>
-        {dirty && todo.status === 'open' && <p className="text-xs text-subtle-foreground">{t('handOverSaveFirst')}</p>}
-        {save.error && <ErrorText>{errorMessage(save.error)}</ErrorText>}
-        {completeStop.error && <ErrorText>{errorMessage(completeStop.error)}</ErrorText>}
-        {remove.error && <ErrorText>{errorMessage(remove.error)}</ErrorText>}
-      </form>
+      </div>
+      <div role="cell" className="px-3 py-2 whitespace-nowrap">
+        {task.due ? (
+          <Badge variant={task.overdue ? 'destructive' : 'outline'}>
+            {task.overdue && <span className="sr-only">{t('overdue')}: </span>}
+            {f.dateTime(task.due)}
+          </Badge>
+        ) : (
+          <span className="text-xs text-subtle-foreground">{t('table.noDate')}</span>
+        )}
+      </div>
+      <div role="cell" className="hidden px-3 py-2 whitespace-nowrap sm:block">
+        <span className="text-xs text-subtle-foreground">{t('table.noDate')}</span>
+      </div>
+      <div role="cell" className="hidden px-3 py-2 whitespace-nowrap md:block">
+        <span className="text-xs text-subtle-foreground">{t('teamTask')}</span>
+      </div>
     </div>
   );
-}
-
-function EditorFor({ id, lists, onClose }: { id: string; lists: readonly TodoListSummary[]; onClose: () => void }) {
-  const todo = useQuery(orpc.notes.todos.get.queryOptions({ input: { todoId: id } }));
-  if (todo.isPending) return <ListSkeleton rows={1} />;
-  if (todo.error) return <ErrorText>{errorMessage(todo.error)}</ErrorText>;
-  // Keyed by revision, so a change saved elsewhere opens fresh.
-  return <TodoEditor key={`${todo.data.id}:${todo.data.revision}`} todo={todo.data} lists={lists} onClose={onClose} />;
 }
 
 function ListEditDialog({
@@ -1260,12 +846,20 @@ function ListEditDialog({
   );
 }
 
-interface TimeblockPromptState {
-  todo: TodoSummary;
-  dueOn: string;
-  dueTime: string;
-  durationMinutes: number;
-}
+type TimeblockPromptState =
+  | {
+      todo: TodoSummary;
+      dueOn: string;
+      dueTime: string;
+      durationMinutes: number;
+    }
+  | {
+      todo: null;
+      title: string;
+      dueOn: string;
+      dueTime: string;
+      durationMinutes: number;
+    };
 
 function TimeblockDialog({
   state,
@@ -1274,39 +868,53 @@ function TimeblockDialog({
   onChange,
   onClose,
   onSave,
+  onCreateFocusBlock,
   onClear,
 }: {
   state: TimeblockPromptState | null;
   pending: boolean;
   error: unknown;
-  onChange: (patch: Partial<Pick<TimeblockPromptState, 'dueOn' | 'dueTime' | 'durationMinutes'>>) => void;
+  onChange: (patch: Partial<{ dueOn: string; dueTime: string; durationMinutes: number }>) => void;
   onClose: () => void;
   onSave: (v: { todoId: string; revision: number; dueOn: string; dueTime: string; durationMinutes: number }) => void;
+  onCreateFocusBlock: (v: { title: string; dueOn: string; dueTime: string; durationMinutes: number }) => void;
   onClear: (v: { todoId: string; revision: number; title: string }) => void;
 }) {
   const t = useTranslations('myWork');
   const common = useTranslations('common');
   if (!state) return null;
   const canSave = state.dueOn !== '' && /^([01]\d|2[0-3]):[0-5]\d$/.test(state.dueTime) && !pending;
-  const isTimeblocked = state.todo.dueTime !== null && state.todo.durationMinutes !== null;
+  const existingTodo = state.todo;
+  const isTimeblocked = existingTodo !== null && existingTodo.dueTime !== null && existingTodo.durationMinutes !== null;
+  const dialogTitle = existingTodo ? t('timeblock.title') : t('calendar.scheduleFocusBlockTitle');
+  const dialogDescription = existingTodo ? existingTodo.title : state.title;
   return (
     <Dialog open onOpenChange={(open) => !open && onClose()}>
       <DialogContent closeLabel={common('close')} className="max-w-md" data-testid="timeblock-dialog">
         <DialogHeader>
-          <DialogTitle>{t('timeblock.title')}</DialogTitle>
-          <DialogDescription className="truncate">{state.todo.title}</DialogDescription>
+          <DialogTitle>{dialogTitle}</DialogTitle>
+          <DialogDescription className="truncate">{dialogDescription}</DialogDescription>
         </DialogHeader>
         <form
           onSubmit={(e) => {
             e.preventDefault();
             if (!canSave) return;
-            onSave({
-              todoId: state.todo.id,
-              revision: state.todo.revision,
-              dueOn: state.dueOn,
-              dueTime: state.dueTime,
-              durationMinutes: state.durationMinutes,
-            });
+            if (existingTodo) {
+              onSave({
+                todoId: existingTodo.id,
+                revision: existingTodo.revision,
+                dueOn: state.dueOn,
+                dueTime: state.dueTime,
+                durationMinutes: state.durationMinutes,
+              });
+            } else {
+              onCreateFocusBlock({
+                title: state.title,
+                dueOn: state.dueOn,
+                dueTime: state.dueTime,
+                durationMinutes: state.durationMinutes,
+              });
+            }
           }}
           className="space-y-4"
         >
@@ -1354,14 +962,14 @@ function TimeblockDialog({
           </div>
           {error ? <ErrorText>{errorMessage(error)}</ErrorText> : null}
           <DialogFooter className="flex-wrap gap-2">
-            {isTimeblocked && (
+            {isTimeblocked && existingTodo && (
               <Button
                 type="button"
                 variant="outline"
                 disabled={pending}
                 className="mr-auto max-md:min-h-11"
                 data-testid="timeblock-clear-btn"
-                onClick={() => onClear({ todoId: state.todo.id, revision: state.todo.revision, title: state.todo.title })}
+                onClick={() => onClear({ todoId: existingTodo.id, revision: existingTodo.revision, title: existingTodo.title })}
               >
                 {t('timeblock.clear')}
               </Button>
@@ -1396,22 +1004,42 @@ export function MyWorkPage() {
   const t = useTranslations('myWork');
   const common = useTranslations('common');
   const f = useFormat();
+  useScreenTitle(t('title'));
   const locale = useLocale() === 'en' ? 'en' : 'vi';
   const viewerTz = browserTimeZone();
   const [dayTick, setDayTick] = useState(0);
   useEffect(() => {
     // Re-evaluate local today every minute so day buckets and action labels advance across midnight.
+    if (typeof window === 'undefined' || typeof window.setInterval !== 'function') return;
     const timer = window.setInterval(() => setDayTick((n) => n + 1), 60_000);
-    return () => window.clearInterval(timer);
+    return () => {
+      if (typeof window !== 'undefined' && typeof window.clearInterval === 'function') {
+        window.clearInterval(timer);
+      }
+    };
   }, []);
   const today = useMemo(() => zonedDate(viewerTz, Date.now()), [viewerTz, dayTick]);
   const tomorrow = addTodoLocalDays(today, 1);
   const nextMon = nextMondayFrom(today);
+  const freshToday = () => zonedDate(viewerTz, Date.now());
   const freshTomorrow = () => addTodoLocalDays(zonedDate(viewerTz, Date.now()), 1);
   const freshNextMonday = () => nextMondayFrom(zonedDate(viewerTz, Date.now()));
-  const [view, setView] = useState<MyWorkTab>('open');
+  const [layoutMode, setLayoutMode] = useMyWorkLayoutMode();
+  const [splitCalendarOpen, setSplitCalendarOpen] = useMyWorkSplitCalendar();
+  const initialNav = useMemo<MyWorkNavSelection | null>(() => peekPendingMyWorkNav() ?? parseMyWorkSearch(undefined), []);
+  const [view, setView] = useState<MyWorkTab>(() => (initialNav?.bucket === 'upcoming' ? 'upcoming' : 'open'));
   const [horizon, setHorizon] = useState<UpcomingHorizon>(7);
-  const [listFilter, setListFilter] = useState<'all' | 'inbox' | string>('all');
+  const [listFilter, setListFilter] = useState<'all' | 'inbox' | string>(() => {
+    if (initialNav?.bucket === 'inbox') return 'inbox';
+    if (initialNav?.bucket === 'list' && initialNav.listId) return initialNav.listId;
+    return 'all';
+  });
+  const [selectedDayFilter, setSelectedDayFilter] = useState<string | null>(() => (initialNav?.bucket === 'today' ? today : null));
+  const [weekAnchor, setWeekAnchor] = useState<string>(() => today);
+  const [splitRailAnchor, setSplitRailAnchor] = useState<string | null>(null);
+  const [inlineAddDay, setInlineAddDay] = useState<string | null>(null);
+  const [inlineDeadlineId, setInlineDeadlineId] = useState<string | null>(null);
+  const [inlineDueId, setInlineDueId] = useState<string | null>(null);
   const [tagFilter, setTagFilter] = useState('');
   const [priorityFilter, setPriorityFilter] = useState<TodoPriority | null>(null);
   const [sortMode, setSortMode] = useState<TodoListSort>('manual');
@@ -1420,6 +1048,7 @@ export function MyWorkPage() {
   const [editing, setEditing] = useState<string | null>(null);
   const [listDialog, setListDialog] = useState<{ mode: 'create'; list: null } | { mode: 'edit'; list: TodoListSummary } | null>(null);
   const [importOpen, setImportOpen] = useState(false);
+  const [feedDialogOpen, setFeedDialogOpen] = useState(false);
   const me = useQuery(orpc.me.get.queryOptions());
   const role = me.data?.orgs.find((o) => o.slug === slug)?.role;
   const writer = role !== undefined && role !== 'viewer';
@@ -1503,19 +1132,21 @@ export function MyWorkPage() {
     () => (view === 'upcoming' ? groupUpcomingAgenda(filtered.todos, filtered.tasks, today, horizon, viewerTz) : null),
     [view, filtered.todos, filtered.tasks, today, horizon, viewerTz],
   );
+  const splitRailDay = splitRailAnchor ?? selectedDayFilter ?? weekAnchor;
   const calendarRange = useMemo(
-    () => calendarDayRange(calendarAnchor, calendarMode, viewerTz),
-    [calendarAnchor, calendarMode, viewerTz],
+    () => calendarDayRange(view === 'calendar' ? calendarAnchor : splitRailDay, view === 'calendar' ? calendarMode : 'day', viewerTz),
+    [view, calendarAnchor, splitRailDay, calendarMode, viewerTz],
   );
+  const needsCalendarData = view === 'calendar' || (splitCalendarOpen && needsWork);
   const calendarQuery = useQuery({
     ...orpc.calendar.get.queryOptions({ input: { from: calendarRange.from, to: calendarRange.to } }),
-    enabled: view === 'calendar',
+    enabled: needsCalendarData,
     refetchInterval,
   });
   const meetingsOn = meetingsInstalled();
   const agendaQuery = useQuery({
     ...orpc.meetings.agenda.list.queryOptions({ input: { range: 'upcoming' } }),
-    enabled: view === 'calendar' && meetingsOn,
+    enabled: needsCalendarData && meetingsOn,
     retry: (count, error) => !isModuleOff(error) && count < 1,
     staleTime: 60_000,
   });
@@ -1525,20 +1156,67 @@ export function MyWorkPage() {
   );
   const calendarItemsByDay = useMemo(
     () =>
-      view === 'calendar'
+      needsCalendarData
         ? mergeMyWorkCalendarItems({
             days: calendarRange.days,
             timeZone: viewerTz,
             todos: filtered.todos,
+            tasks: filtered.tasks,
             events: calendarQuery.data?.events ?? [],
             agendaEvents,
           })
         : ({} as Record<string, MyWorkCalendarItem[]>),
-    [view, calendarRange.days, viewerTz, filtered.todos, calendarQuery.data?.events, agendaEvents],
+    [needsCalendarData, calendarRange.days, viewerTz, filtered.todos, filtered.tasks, calendarQuery.data?.events, agendaEvents],
   );
+  const dayStripCounts = useMemo(() => {
+    const counts: Record<string, number> = {};
+    for (const item of filtered.todos) {
+      if (item.status === 'open' && item.dueOn) {
+        counts[item.dueOn] = (counts[item.dueOn] ?? 0) + 1;
+      }
+    }
+    for (const task of filtered.tasks) {
+      const day = localDueDayOfTask(task, viewerTz);
+      if (day) {
+        counts[day] = (counts[day] ?? 0) + 1;
+      }
+    }
+    return counts;
+  }, [filtered.todos, filtered.tasks, viewerTz]);
+  const visibleSectionGroups = useMemo(() => {
+    if (view !== 'open' || !activeList) return [];
+    if (!selectedDayFilter) return sectionGroups;
+    return sectionGroups.map((sec) => ({
+      ...sec,
+      items: sec.items.filter(
+        (item) =>
+          item.dueOn === selectedDayFilter ||
+          (selectedDayFilter === today && (item.group === 'today' || item.group === 'overdue')),
+      ),
+    }));
+  }, [view, activeList, selectedDayFilter, sectionGroups, today]);
+  const visibleGroups = useMemo(() => {
+    if (view !== 'open' || activeList) return [];
+    if (!selectedDayFilter) return groups;
+    return groups
+      .map((g) => ({
+        ...g,
+        items: g.items.filter(
+          (item) =>
+            item.dueOn === selectedDayFilter ||
+            (selectedDayFilter === today && (g.id === 'today' || g.id === 'overdue')),
+        ),
+        tasks: g.tasks.filter(
+          (task) =>
+            localDueDayOfTask(task, viewerTz) === selectedDayFilter ||
+            (selectedDayFilter === today && (g.id === 'today' || g.id === 'overdue')),
+        ),
+      }))
+      .filter((g) => g.items.length > 0 || g.tasks.length > 0);
+  }, [view, activeList, selectedDayFilter, groups, today, viewerTz]);
   const unscheduledTodos = useMemo(
     () =>
-      view === 'calendar'
+      needsCalendarData
         ? filtered.todos.filter(
             (item) =>
               item.status === 'open'
@@ -1546,7 +1224,7 @@ export function MyWorkPage() {
               && (item.dueTime === null || item.durationMinutes === null || item.calendarEventId === null),
           )
         : [],
-    [view, filtered.todos],
+    [needsCalendarData, filtered.todos],
   );
   const overduePersonalTodos = useMemo(() => (needsWork ? filtered.todos.filter((item) => item.overdue) : []), [needsWork, filtered.todos]);
   const quickMoveDays = useMemo(() => {
@@ -1565,7 +1243,7 @@ export function MyWorkPage() {
   // The order J and K walk: as the screen shows the rows.
   const order = useMemo(() => {
     if (view === 'open') {
-      return activeList ? sectionGroups.flatMap((s) => s.items.map((i) => i.id)) : groups.flatMap((g) => g.items.map((i) => i.id));
+      return activeList ? visibleSectionGroups.flatMap((s) => s.items.map((i) => i.id)) : visibleGroups.flatMap((g) => g.items.map((i) => i.id));
     }
     if (view === 'upcoming' && upcoming) return [...upcoming.overdueTodos, ...upcoming.days.flatMap((d) => d.todos)].map((i) => i.id);
     if (view === 'calendar') {
@@ -1575,7 +1253,7 @@ export function MyWorkPage() {
       return [...new Set([...scheduledIds, ...unscheduledTodos.map((i) => i.id)])];
     }
     return todos.map((i) => i.id);
-  }, [view, activeList, sectionGroups, groups, upcoming, calendarRange.days, calendarItemsByDay, unscheduledTodos, todos]);
+  }, [view, activeList, visibleSectionGroups, visibleGroups, upcoming, calendarRange.days, calendarItemsByDay, unscheduledTodos, todos]);
   const visibleSelected = selected && order.includes(selected) ? selected : null;
 
   const act = useMutation({
@@ -1665,6 +1343,138 @@ export function MyWorkPage() {
     onSettled: refresh,
   });
 
+  const focusBlockMutation = useMutation({
+    mutationFn: async (v: { title: string; dueOn: string; dueTime: string; durationMinutes: number }) => {
+      const created = await client.notes.todos.create({
+        title: v.title,
+        dueOn: v.dueOn,
+        timeZone: viewerTz,
+      });
+      return client.notes.todos.timeblock({
+        todoId: created.todoId,
+        revision: created.revision,
+        dueOn: v.dueOn,
+        dueTime: v.dueTime,
+        durationMinutes: v.durationMinutes,
+        timeZone: viewerTz,
+      });
+    },
+    onSuccess: (_res, v) => {
+      setTimeblockPrompt(null);
+      toast(t('calendar.focusBlockSavedToast', { time: v.dueTime, minutes: v.durationMinutes }), 'success');
+    },
+    onSettled: refresh,
+  });
+
+  const openTeamTaskFocusBlock = (item: MyWorkCalendarItem) => {
+    const defaults = focusBlockDefaultsForTask(item);
+    if (!defaults.title) return;
+    timeblockMutation.reset();
+    untimeblockMutation.reset();
+    focusBlockMutation.reset();
+    setTimeblockPrompt({
+      todo: null,
+      title: defaults.title,
+      dueOn: defaults.dueOn,
+      dueTime: defaults.dueTime,
+      durationMinutes: defaults.durationMinutes,
+    });
+  };
+
+  const quickUpdate = useMutation({
+    mutationFn: async (v: {
+      todoId: string;
+      dueOn?: string | null;
+      deadlineDate?: string | null;
+      listId?: string | null;
+    }) => {
+      const full = await client.notes.todos.get({ todoId: v.todoId });
+      const nextDueOn = v.dueOn !== undefined ? v.dueOn : full.dueOn;
+      const nextDueTime = nextDueOn ? full.dueTime : null;
+      const nextListId = v.listId !== undefined ? v.listId : full.listId;
+      return client.notes.todos.update({
+        todoId: full.id,
+        revision: full.revision,
+        title: full.title,
+        details: full.details,
+        checklist: full.checklist,
+        priority: full.priority,
+        tags: full.tags,
+        listId: nextListId,
+        sectionId: nextListId !== full.listId ? null : full.sectionId,
+        dueOn: nextDueOn,
+        dueTime: nextDueTime,
+        deadlineDate: v.deadlineDate !== undefined ? v.deadlineDate : full.deadlineDate,
+        timeZone: v.dueOn !== undefined && nextDueOn !== full.dueOn ? viewerTz : full.timeZone,
+      });
+    },
+    onSuccess: () => {
+      setInlineDeadlineId(null);
+      setInlineDueId(null);
+    },
+    onSettled: refresh,
+  });
+
+  useEffect(() => {
+    const applySelection = (sel: MyWorkNavSelection | null) => {
+      if (!sel) return;
+      setSelected(null);
+      setEditing(null);
+      if (sel.bucket === 'upcoming') {
+        setView('upcoming');
+        setListFilter('all');
+        setSelectedDayFilter(null);
+      } else if (sel.bucket === 'inbox') {
+        setView('open');
+        setListFilter('inbox');
+        setSelectedDayFilter(null);
+      } else if (sel.bucket === 'today') {
+        setView('open');
+        setListFilter('all');
+        setSelectedDayFilter(today);
+        setWeekAnchor(today);
+      } else if (sel.bucket === 'list' && sel.listId) {
+        setView('open');
+        setListFilter(sel.listId);
+        setSelectedDayFilter(null);
+      } else {
+        setView('open');
+        setListFilter('all');
+        setSelectedDayFilter(null);
+      }
+    };
+    const pending = peekPendingMyWorkNav();
+    if (pending) {
+      clearPendingMyWorkNav();
+      if (typeof window !== 'undefined' && typeof window.history?.replaceState === 'function') {
+        window.history.replaceState(window.history.state, '', buildMyWorkHref(slug, pending));
+      }
+      notifyMyWorkNavSelect(pending);
+      applySelection(pending);
+    }
+    if (
+      typeof window === 'undefined' ||
+      typeof window.addEventListener !== 'function' ||
+      typeof window.removeEventListener !== 'function'
+    ) {
+      return;
+    }
+    const onSelect = (event: Event) => {
+      applySelection((event as CustomEvent<MyWorkNavSelection>).detail ?? null);
+    };
+    const onPopState = () => {
+      applySelection(parseMyWorkSearch(typeof window.location?.search === 'string' ? window.location.search : '') ?? { bucket: 'all' });
+    };
+    window.addEventListener(MY_WORK_NAV_SELECT_EVENT, onSelect);
+    window.addEventListener('popstate', onPopState);
+    return () => {
+      if (typeof window !== 'undefined' && typeof window.removeEventListener === 'function') {
+        window.removeEventListener(MY_WORK_NAV_SELECT_EVENT, onSelect);
+        window.removeEventListener('popstate', onPopState);
+      }
+    };
+  }, [slug, today]);
+
   const shortcuts = useRef<Partial<Record<MyWorkAction, () => void>>>({});
   // The handlers of this render, set after it commits; the key listener reads them through the ref.
   useEffect(() => {
@@ -1691,6 +1501,13 @@ export function MyWorkPage() {
     };
   });
   useEffect(() => {
+    if (
+      typeof window === 'undefined' ||
+      typeof window.addEventListener !== 'function' ||
+      typeof window.removeEventListener !== 'function'
+    ) {
+      return;
+    }
     const onKey = (event: KeyboardEvent) => {
       const action = myWorkShortcut(event);
       const handler = action ? shortcuts.current[action] : undefined;
@@ -1699,7 +1516,11 @@ export function MyWorkPage() {
       handler();
     };
     window.addEventListener('keydown', onKey);
-    return () => window.removeEventListener('keydown', onKey);
+    return () => {
+      if (typeof window !== 'undefined' && typeof window.removeEventListener === 'function') {
+        window.removeEventListener('keydown', onKey);
+      }
+    };
   }, []);
   // The selected row stays in view as J and K move it.
   useEffect(() => {
@@ -1753,13 +1574,14 @@ export function MyWorkPage() {
         )}
       >
         {(needsWork || view === 'done') && (todo.status === 'open' || todo.status === 'done') ? (
-          <Checkbox
+          <TodoPriorityCheckbox
+            priority={todo.priority}
             checked={todo.status === 'done'}
-            aria-label={todo.status === 'done' ? t('reopenTodo', { title: todo.title }) : t('completeTodo', { title: todo.title })}
+            ariaLabel={todo.status === 'done' ? t('reopenTodo', { title: todo.title }) : t('completeTodo', { title: todo.title })}
             disabled={act.isPending}
             onCheckedChange={(checked) =>
               act.mutate(
-                checked === true
+                checked
                   ? { what: 'complete', todoId: todo.id, title: todo.title, dueOn: todo.dueOn, timeZone: todo.timeZone, recurrence: todo.recurrence }
                   : { what: 'reopen', todoId: todo.id },
               )
@@ -1827,6 +1649,7 @@ export function MyWorkPage() {
         )}
         <TodoRecurrenceBadge recurrence={todo.recurrence} />
         <DueChip todo={todo} />
+        <DeadlineChip deadlineDate={todo.deadlineDate} today={today} />
         {needsWork && todo.status === 'open' && writer && (
           <div className="flex flex-wrap items-center gap-1">
             <Button
@@ -1974,13 +1797,475 @@ export function MyWorkPage() {
             {t('restore')}
           </Button>
         )}
-        {editing === todo.id && (
-          <div className="basis-full">
-            {/* A save or delete that ends after another to-do was opened leaves that one's editor open. */}
-            <EditorFor id={todo.id} lists={personalLists} onClose={() => setEditing((current) => (current === todo.id ? null : current))} />
-          </div>
-        )}
       </li>
+    );
+  };
+
+  const tableRowsForTodo = (todo: TodoSummary, group: readonly TodoSummary[]) => {
+    const up = view === 'open' && sortMode === 'manual' ? moveTarget(group, todo.id, 'up') : null;
+    const down = view === 'open' && sortMode === 'manual' ? moveTarget(group, todo.id, 'down') : null;
+    const todoList = todo.listId ? listById.get(todo.listId) : undefined;
+    const canDrag = view === 'upcoming' && todo.status === 'open' && editing !== todo.id && !reschedule.isPending;
+    const isEditingDue = inlineDueId === todo.id;
+    const isEditingDeadline = inlineDeadlineId === todo.id;
+    return [
+      <div
+        role="row"
+        key={todo.id}
+        data-todo-id={todo.id}
+        data-testid="todo-row"
+        aria-current={visibleSelected === todo.id ? 'true' : undefined}
+        draggable={canDrag}
+        onDragStart={
+          canDrag
+            ? (e) => {
+                e.dataTransfer.setData(TODO_DRAG_MIME, todo.id);
+                e.dataTransfer.setData('text/plain', todo.id);
+                e.dataTransfer.effectAllowed = 'move';
+                draggedTodoIdRef.current = todo.id;
+                setDraggedTodoId(todo.id);
+              }
+            : undefined
+        }
+        onDragEnd={
+          canDrag
+            ? () => {
+                draggedTodoIdRef.current = null;
+                setDraggedTodoId(null);
+                setDropDay(null);
+              }
+            : undefined
+        }
+        className={cn(
+          MY_WORK_TABLE_GRID,
+          'border-b border-border/60 last:border-b-0 hover:bg-muted/25',
+          visibleSelected === todo.id && 'bg-primary/5 ring-1 ring-primary/40 ring-inset',
+          draggedTodoId === todo.id && 'opacity-60',
+        )}
+      >
+        <div role="cell" className="min-w-0 px-3 py-1.5">
+          <div className={cn('flex min-w-0 flex-wrap items-center gap-2 md:flex-nowrap', !todo.overdue && 'md:overflow-hidden')}>
+            {(needsWork || view === 'done') && (todo.status === 'open' || todo.status === 'done') ? (
+              <TodoPriorityCheckbox
+                priority={todo.priority}
+                checked={todo.status === 'done'}
+                ariaLabel={todo.status === 'done' ? t('reopenTodo', { title: todo.title }) : t('completeTodo', { title: todo.title })}
+                disabled={act.isPending}
+                onCheckedChange={(checked) =>
+                  act.mutate(
+                    checked
+                      ? { what: 'complete', todoId: todo.id, title: todo.title, dueOn: todo.dueOn, timeZone: todo.timeZone, recurrence: todo.recurrence }
+                      : { what: 'reopen', todoId: todo.id },
+                  )
+                }
+              />
+            ) : needsWork || view === 'done' ? (
+              <span aria-hidden="true" className="size-4 shrink-0" />
+            ) : null}
+            <button
+              type="button"
+              data-testid="todo-title"
+              className={cn(
+                'min-h-6 min-w-32 flex-1 truncate text-left text-sm text-foreground hover:underline focus-visible:underline focus-visible:outline-none md:min-w-0',
+                todo.status === 'done' && 'text-subtle-foreground line-through',
+              )}
+              onClick={() => {
+                setSelected(todo.id);
+                if (view !== 'trash') setEditing(todo.id);
+              }}
+            >
+              {todo.title}
+            </button>
+            <PriorityBadge priority={todo.priority} />
+            {todo.tags.map((tag) => (
+              <Button
+                key={tag}
+                type="button"
+                variant={tagFilter === tag ? 'secondary' : 'outline'}
+                size="sm"
+                data-testid="todo-tag-chip"
+                aria-label={t('tagShow', { tag })}
+                onClick={() => {
+                  setTagFilter((current) => (current === tag ? '' : tag));
+                  setSelected(null);
+                }}
+                className="h-auto shrink-0 rounded-full px-2 py-0.5 text-xs font-normal"
+              >
+                #{tag}
+              </Button>
+            ))}
+            {todo.steps.total > 0 && (
+              <span className="shrink-0 text-xs text-subtle-foreground tabular-nums" aria-label={t('stepsDone', { done: String(todo.steps.done), total: String(todo.steps.total) })}>
+                {todo.steps.done}/{todo.steps.total}
+              </span>
+            )}
+            <TodoSourceBadge sourceNote={todo.sourceNote} slug={slug} />
+            {todo.tainted && (
+              <Badge variant="proposal" title={t('taintedTodoHint')} data-testid="todo-tainted-badge">
+                {t('proposalMark')}
+              </Badge>
+            )}
+            <TodoRecurrenceBadge recurrence={todo.recurrence} />
+            {needsWork && todo.status === 'open' && writer && (
+              <div className="flex shrink-0 items-center gap-1">
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="xs"
+                  className="max-md:min-h-11"
+                  onClick={() => {
+                    timeblockMutation.reset();
+                    untimeblockMutation.reset();
+                    setTimeblockPrompt({
+                      todo,
+                      dueOn: todo.dueOn ?? today,
+                      dueTime: todo.dueTime ?? '09:00',
+                      durationMinutes: todo.durationMinutes ?? 30,
+                    });
+                  }}
+                  data-testid="todo-timeblock-trigger"
+                >
+                  {t('timeblock.button')}
+                  <span className="sr-only"> ({todo.title})</span>
+                </Button>
+                {todo.dueTime !== null && todo.durationMinutes !== null && (
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="xs"
+                    className="max-md:min-h-11"
+                    disabled={untimeblockMutation.isPending}
+                    onClick={() => untimeblockMutation.mutate({ todoId: todo.id, revision: todo.revision, title: todo.title })}
+                    data-testid="todo-untimeblock-btn"
+                  >
+                    {t('timeblock.clear')}
+                  </Button>
+                )}
+              </div>
+            )}
+            {needsWork && todo.status === 'open' && todo.overdue && (
+              <div className="flex flex-wrap items-center gap-1" data-testid="todo-overdue-actions">
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  disabled={reschedule.isPending}
+                  onClick={() => reschedule.mutate({ todoIds: [todo.id], dueOn: freshTomorrow() })}
+                  data-testid="todo-reschedule-tomorrow"
+                >
+                  {t('reschedule.tomorrow')}
+                </Button>
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  disabled={reschedule.isPending}
+                  onClick={() => reschedule.mutate({ todoIds: [todo.id], dueOn: freshNextMonday() })}
+                  data-testid="todo-reschedule-next-monday"
+                >
+                  {t('reschedule.nextMonday')}
+                </Button>
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  disabled={reschedule.isPending}
+                  onClick={() => setReschedulePrompt({ todoIds: [todo.id], bulk: false, dueOn: freshTomorrow() })}
+                  data-testid="todo-reschedule-pick"
+                >
+                  {t('reschedule.pickDate')}
+                </Button>
+              </div>
+            )}
+            {todo.status === 'handed_over' && todo.taskId && (
+              <Link to="/o/$slug/tasks/$id" params={{ slug, id: todo.taskId }} data-testid="todo-handed-over" className="text-xs text-link hover:underline">
+                <Badge variant="secondary">{t('handedOver')}</Badge> {t('openTask')}
+              </Link>
+            )}
+            {view === 'done' && todo.doneAt && <span className="text-xs text-subtle-foreground">{t('doneOn', { at: f.dateTime(todo.doneAt) })}</span>}
+            {view === 'open' && (
+              <span className="flex gap-1">
+                <Button type="button" variant="ghost" size="sm" disabled={!up || act.isPending} aria-label={t('moveUp', { title: todo.title })} onClick={() => up && act.mutate({ what: 'reorder', todoId: todo.id, ...up })}>
+                  ↑
+                </Button>
+                <Button type="button" variant="ghost" size="sm" disabled={!down || act.isPending} aria-label={t('moveDown', { title: todo.title })} onClick={() => down && act.mutate({ what: 'reorder', todoId: todo.id, ...down })}>
+                  ↓
+                </Button>
+              </span>
+            )}
+            {view === 'trash' && (
+              <Button type="button" variant="outline" size="sm" disabled={act.isPending} onClick={() => act.mutate({ what: 'restore', todoId: todo.id })}>
+                {t('restore')}
+              </Button>
+            )}
+          </div>
+        </div>
+        <div role="cell" className="px-2 py-1.5 whitespace-nowrap">
+          <div className="flex items-center gap-1">
+            {todo.dueOn ? <DueChip todo={todo} /> : <span className="text-xs text-subtle-foreground">{t('table.noDate')}</span>}
+            {writer && todo.status === 'open' && (
+              <Popover
+                open={isEditingDue}
+                onOpenChange={(open) => {
+                  if (open) setInlineDeadlineId(null);
+                  setInlineDueId(open ? todo.id : null);
+                }}
+              >
+                <PopoverTrigger
+                  render={
+                    <Button
+                      type="button"
+                      variant="ghost"
+                      size="icon-xs"
+                      aria-label={t('dueOnFor', { title: todo.title })}
+                      data-testid="todo-inline-due-trigger"
+                      className="text-muted-foreground opacity-70 hover:opacity-100 max-md:min-h-11 max-md:min-w-11"
+                    />
+                  }
+                >
+                  <ProjectIcon name="calendar" className="size-3.5" />
+                </PopoverTrigger>
+                <PopoverContent className="w-auto p-2" align="end">
+                  <div className="flex items-center gap-1">
+                    <DateInput
+                      value={todo.dueOn ?? ''}
+                      onChange={(next) => {
+                        quickUpdate.mutate({ todoId: todo.id, dueOn: next || null });
+                      }}
+                      aria-label={t('dueOnFor', { title: todo.title })}
+                      className="w-36"
+                    />
+                    <Button
+                      type="button"
+                      variant="ghost"
+                      size="icon-xs"
+                      aria-label={common('close')}
+                      onClick={() => setInlineDueId(null)}
+                      className="max-md:min-h-11 max-md:min-w-11"
+                    >
+                      <ProjectIcon name="remove" className="size-3" />
+                    </Button>
+                  </div>
+                </PopoverContent>
+              </Popover>
+            )}
+          </div>
+        </div>
+        <div role="cell" className="hidden px-2 py-1.5 whitespace-nowrap sm:block">
+          <div className="flex items-center gap-1">
+            {todo.deadlineDate ? (
+              <DeadlineChip deadlineDate={todo.deadlineDate} today={today} />
+            ) : (
+              <span className="text-xs text-subtle-foreground">{t('table.noDate')}</span>
+            )}
+            {writer && todo.status === 'open' && (
+              <Popover
+                open={isEditingDeadline}
+                onOpenChange={(open) => {
+                  if (open) setInlineDueId(null);
+                  setInlineDeadlineId(open ? todo.id : null);
+                }}
+              >
+                <PopoverTrigger
+                  render={
+                    <Button
+                      type="button"
+                      variant="ghost"
+                      size="icon-xs"
+                      aria-label={t('deadlineFor', { title: todo.title })}
+                      data-testid="todo-inline-deadline-trigger"
+                      className="text-muted-foreground opacity-70 hover:opacity-100 max-md:min-h-11 max-md:min-w-11"
+                    />
+                  }
+                >
+                  <ProjectIcon name="flag" className="size-3.5" />
+                </PopoverTrigger>
+                <PopoverContent className="w-auto p-2" align="end">
+                  <div className="flex items-center gap-1">
+                    <DateInput
+                      value={todo.deadlineDate ?? ''}
+                      onChange={(next) => {
+                        quickUpdate.mutate({ todoId: todo.id, deadlineDate: next || null });
+                      }}
+                      aria-label={t('deadlineFor', { title: todo.title })}
+                      className="w-36"
+                    />
+                    {todo.deadlineDate && (
+                      <Button
+                        type="button"
+                        variant="ghost"
+                        size="icon-xs"
+                        aria-label={t('deadlineClear')}
+                        onClick={() => quickUpdate.mutate({ todoId: todo.id, deadlineDate: null })}
+                        className="max-md:min-h-11 max-md:min-w-11"
+                      >
+                        <ProjectIcon name="trash" className="size-3" />
+                      </Button>
+                    )}
+                    <Button
+                      type="button"
+                      variant="ghost"
+                      size="icon-xs"
+                      aria-label={common('close')}
+                      onClick={() => setInlineDeadlineId(null)}
+                      className="max-md:min-h-11 max-md:min-w-11"
+                    >
+                      <ProjectIcon name="remove" className="size-3" />
+                    </Button>
+                  </div>
+                </PopoverContent>
+              </Popover>
+            )}
+          </div>
+        </div>
+        <div role="cell" className="hidden px-2 py-1.5 whitespace-nowrap md:block">
+          {view === 'upcoming' && todo.status === 'open' ? (
+            <div className="flex items-center gap-1" data-testid="todo-upcoming-move">
+              {todo.dueOn && (
+                <>
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="icon-xs"
+                    disabled={reschedule.isPending}
+                    aria-label={t('upcoming.prevDay', { title: todo.title })}
+                    onClick={() => reschedule.mutate({ todoIds: [todo.id], dueOn: addTodoLocalDays(todo.dueOn!, -1) })}
+                    data-testid="todo-move-prev-day"
+                  >
+                    ‹
+                  </Button>
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="icon-xs"
+                    disabled={reschedule.isPending}
+                    aria-label={t('upcoming.nextDay', { title: todo.title })}
+                    onClick={() => reschedule.mutate({ todoIds: [todo.id], dueOn: addTodoLocalDays(todo.dueOn!, 1) })}
+                    data-testid="todo-move-next-day"
+                  >
+                    ›
+                  </Button>
+                </>
+              )}
+              <NativeSelect
+                aria-label={t('upcoming.moveDateLabel', { title: todo.title })}
+                size="sm"
+                value=""
+                disabled={reschedule.isPending}
+                onChange={(e) => {
+                  const value = e.target.value;
+                  if (!value) return;
+                  if (value === '__pick__') {
+                    setReschedulePrompt({ todoIds: [todo.id], bulk: false, dueOn: todo.dueOn ?? tomorrow });
+                    return;
+                  }
+                  reschedule.mutate({ todoIds: [todo.id], dueOn: value });
+                }}
+                className="w-24 min-w-0 text-xs"
+                data-testid="todo-move-date-select"
+              >
+                <NativeSelectOption value="">{t('upcoming.moveDatePlaceholder')}</NativeSelectOption>
+                {quickMoveDays.map((day) => (
+                  <NativeSelectOption key={day} value={day}>
+                    {dayBucketHeading(day)}
+                  </NativeSelectOption>
+                ))}
+                <NativeSelectOption value="__pick__">{t('upcoming.pickOtherDate')}</NativeSelectOption>
+              </NativeSelect>
+            </div>
+          ) : todoList ? (
+            <Button
+              type="button"
+              variant="ghost"
+              size="sm"
+              data-testid="todo-list-badge"
+              onClick={() => {
+                setListFilter(todoList.id);
+                setSelected(null);
+              }}
+              className="h-auto gap-1.5 rounded-full px-2 py-0.5 text-xs text-subtle-foreground"
+            >
+              <span className={cn('size-2 rounded-full', LIST_COLOR_DOT[todoList.color ?? 'slate'])} aria-hidden="true" />
+              <span className="max-w-28 truncate">{todoList.name}</span>
+            </Button>
+          ) : (
+            <span className="text-xs text-subtle-foreground">{t('listInbox')}</span>
+          )}
+        </div>
+      </div>,
+    ];
+  };
+
+  const renderGroupItems = (groupTodosList: readonly TodoSummary[], groupTasksList: readonly MyWorkTask[] = []) => {
+    if (layoutMode === 'list') {
+      return (
+        <ul className="divide-y" data-testid="my-work-list">
+          {groupTodosList.map((todo) => row(todo, groupTodosList))}
+          {groupTasksList.map((task) => (
+            <TaskRow key={task.id} task={task} slug={slug} chart={chart.data} projectsActive={projectsActive} />
+          ))}
+        </ul>
+      );
+    }
+    return (
+      <div className="overflow-x-auto">
+        <div role="table" className="w-full text-sm" data-testid="my-work-table">
+          <div role="rowgroup">
+            <div
+              role="row"
+              className={cn(MY_WORK_TABLE_GRID, 'border-b border-border bg-muted/35 text-left text-xs font-medium text-subtle-foreground')}
+            >
+              <div role="columnheader" className="px-3 py-2 font-medium">{t('table.colTask')}</div>
+              <div role="columnheader" className="px-3 py-2 font-medium whitespace-nowrap">{t('table.colDueOn')}</div>
+              <div role="columnheader" className="hidden px-3 py-2 font-medium whitespace-nowrap sm:block">{t('table.colDeadline')}</div>
+              <div role="columnheader" className="hidden px-3 py-2 font-medium whitespace-nowrap md:block">{t('table.colList')}</div>
+            </div>
+          </div>
+          <div role="rowgroup">
+            {groupTodosList.flatMap((todo) => tableRowsForTodo(todo, groupTodosList))}
+            {groupTasksList.map((task) => (
+              <TaskTableRow key={task.id} task={task} slug={slug} chart={chart.data} projectsActive={projectsActive} />
+            ))}
+          </div>
+        </div>
+      </div>
+    );
+  };
+
+  const renderInlineDayQuickAdd = (bucketDay: string) => {
+    if (!writer) return null;
+    if (inlineAddDay === bucketDay) {
+      return (
+        <div className="border-t border-border/60 p-3" data-testid={`day-bucket-quick-add-form-${bucketDay}`}>
+          <TodoQuickAddBar
+            listId={activeList ? activeList.id : null}
+            defaultDueOn={bucketDay}
+            lists={personalLists}
+            ariaLabel={t('inlineAdd.placeholderForDay', { day: f.date(bucketDay) })}
+            placeholder={t('inlineAdd.placeholderForDay', { day: f.date(bucketDay) })}
+            autoFocus
+            showInlineSubmit={false}
+            showHint={false}
+            testIdPrefix={`day-${bucketDay}`}
+            onCreated={() => setInlineAddDay(null)}
+          />
+        </div>
+      );
+    }
+    return (
+      <div className="border-t border-border/60 px-2 py-1">
+        <Button
+          type="button"
+          variant="ghost"
+          size="sm"
+          data-testid={`day-bucket-quick-add-trigger-${bucketDay}`}
+          onClick={() => setInlineAddDay(bucketDay)}
+          className="h-8 gap-1.5 text-xs text-muted-foreground hover:text-foreground max-md:min-h-11"
+        >
+          <ProjectIcon name="plus" className="size-3.5" />
+          {t('inlineAdd.button')}
+        </Button>
+      </div>
     );
   };
 
@@ -2000,6 +2285,18 @@ export function MyWorkPage() {
           <p className="text-subtle-foreground">{t('reschedule.bulkHint')}</p>
         </div>
         <div className="flex flex-wrap items-center gap-2">
+          <Button
+            type="button"
+            variant="destructive"
+            size="sm"
+            loading={reschedule.isPending}
+            disabled={reschedule.isPending}
+            aria-label={t('reschedule.todayAria')}
+            onClick={() => reschedule.mutate({ todoIds: overduePersonalTodos.map((item) => item.id), dueOn: freshToday(), bulk: true })}
+            data-testid="bulk-reschedule-today"
+          >
+            {t('reschedule.today')}
+          </Button>
           <Button
             type="button"
             variant="outline"
@@ -2039,27 +2336,94 @@ export function MyWorkPage() {
     upcoming !== null &&
     (upcoming.overdueTodos.length > 0 || upcoming.overdueTasks.length > 0 || upcoming.days.some((d) => d.todos.length > 0 || d.tasks.length > 0));
 
+  const splitRailItems = calendarItemsByDay[splitRailDay] ?? [];
+  const showSplitCalendar = splitCalendarOpen && view !== 'calendar' && needsWork;
+
   return (
-    <div className="space-y-4">
-      <PageHeader
-        title={t('title')}
-        subtitle={t('subtitle')}
-        actions={
-          <div className="flex flex-wrap gap-2">
-            <MyWorkVyPlannerTrigger
-              slug={slug}
-              open={vyOpen}
-              onToggle={() => setVyOpen((v) => !v)}
-              buttonRef={vyTriggerRef}
-            />
-            {writer && (
-              <Button type="button" variant="outline" data-testid="my-work-import-csv-btn" onClick={() => setImportOpen(true)}>
+    <div className="space-y-3 px-4 pb-6 md:px-6" data-testid="my-work-workspace">
+      <header
+        data-testid="my-work-header"
+        className="flex flex-wrap items-center justify-between gap-2 border-b border-border pb-3"
+      >
+        <div className="flex min-w-0 flex-wrap items-center gap-3">
+          <h1 className="truncate text-lg font-semibold tracking-tight text-foreground">{t('title')}</h1>
+          <div
+            role="group"
+            aria-label={t('layout.label')}
+            className="inline-flex items-center rounded-md border border-border bg-muted/40 p-0.5"
+            data-testid="my-work-layout-toggle"
+          >
+            <Button
+              type="button"
+              size="xs"
+              variant={layoutMode === 'table' ? 'secondary' : 'ghost'}
+              aria-pressed={layoutMode === 'table'}
+              data-testid="my-work-layout-table"
+              onClick={() => setLayoutMode('table')}
+              className="gap-1.5 max-md:min-h-11"
+            >
+              <ProjectIcon name="board" className="size-3.5" />
+              {t('layout.table')}
+            </Button>
+            <Button
+              type="button"
+              size="xs"
+              variant={layoutMode === 'list' ? 'secondary' : 'ghost'}
+              aria-pressed={layoutMode === 'list'}
+              data-testid="my-work-layout-list"
+              onClick={() => setLayoutMode('list')}
+              className="gap-1.5 max-md:min-h-11"
+            >
+              <ProjectIcon name="list" className="size-3.5" />
+              {t('layout.list')}
+            </Button>
+          </div>
+          <Button
+            type="button"
+            size="xs"
+            variant={splitCalendarOpen ? 'secondary' : 'outline'}
+            aria-pressed={splitCalendarOpen}
+            data-testid="my-work-split-calendar-toggle"
+            onClick={() => setSplitCalendarOpen(!splitCalendarOpen)}
+            className="gap-1.5 max-md:min-h-11"
+          >
+            <ProjectIcon name="calendar" className="size-3.5" />
+            {t('layout.splitCalendar')}
+          </Button>
+        </div>
+        <div className="flex flex-wrap items-center gap-2">
+          <MyWorkVyPlannerTrigger
+            slug={slug}
+            open={vyOpen}
+            onToggle={() => setVyOpen((v) => !v)}
+            buttonRef={vyTriggerRef}
+          />
+          {writer && (
+            <>
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                data-testid="my-work-ics-feed-btn"
+                className="max-md:min-h-11"
+                onClick={() => setFeedDialogOpen(true)}
+              >
+                {t('feed.button')}
+              </Button>
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                data-testid="my-work-import-csv-btn"
+                className="max-md:min-h-11"
+                onClick={() => setImportOpen(true)}
+              >
                 {t('import.button')}
               </Button>
-            )}
-          </div>
-        }
-      />
+            </>
+          )}
+        </div>
+      </header>
       <MyWorkVyPlannerPanel
         slug={slug}
         open={vyOpen}
@@ -2067,7 +2431,7 @@ export function MyWorkPage() {
         triggerRef={vyTriggerRef}
         onClose={() => setVyOpen(false)}
       />
-      <div className="grid gap-4 md:grid-cols-[220px_minmax(0,1fr)] md:items-start">
+      <div className="grid gap-4 md:grid-cols-[176px_minmax(0,1fr)] md:items-start">
         <aside aria-label={t('listsTitle')} data-testid="my-work-lists-sidebar" className="space-y-2">
           <div className="flex items-center justify-between px-1">
             {/* Capitals kept: a one-word caption (#6147). */}
@@ -2151,7 +2515,8 @@ export function MyWorkPage() {
           </nav>
         </aside>
 
-        <div className="min-w-0 space-y-4">
+        <div className={cn('min-w-0', showSplitCalendar ? 'grid gap-4 lg:grid-cols-[minmax(0,1fr)_340px] lg:items-start' : '')}>
+        <div className="min-w-0 space-y-3">
           {activeList && (
             <div className="flex flex-wrap items-center justify-between gap-2 border-b pb-2" data-testid="selected-list-header">
               <div className="flex min-w-0 items-center gap-2">
@@ -2275,6 +2640,18 @@ export function MyWorkPage() {
                       {t('calendar.next')}
                     </Button>
                   </div>
+                  {writer && (
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="outline"
+                      onClick={() => setFeedDialogOpen(true)}
+                      data-testid="calendar-ics-feed-btn"
+                      className="max-md:min-h-11"
+                    >
+                      {t('feed.shortButton')}
+                    </Button>
+                  )}
                 </div>
               )}
               {view === 'upcoming' && (
@@ -2403,6 +2780,58 @@ export function MyWorkPage() {
               )}
             </div>
           )}
+          {(view === 'open' || view === 'upcoming') && (
+            <div className="space-y-2">
+              <MyWorkDayStrip
+                today={today}
+                weekAnchor={weekAnchor}
+                selectedDay={selectedDayFilter}
+                countsByDay={dayStripCounts}
+                locale={locale}
+                onWeekAnchorChange={(nextWeek) => {
+                  setWeekAnchor(nextWeek);
+                  setSplitRailAnchor(null);
+                }}
+                onSelectDay={(day) => {
+                  setSplitRailAnchor(null);
+                  if (view === 'upcoming') {
+                    setSelectedDayFilter((cur) => (cur === day ? null : day));
+                    if (typeof document !== 'undefined') {
+                      document.querySelector(`[data-testid="upcoming-day-${day}"]`)?.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
+                    }
+                  } else {
+                    setSelectedDayFilter((cur) => (cur === day ? null : day));
+                  }
+                }}
+                onTodayClick={() => {
+                  setWeekAnchor(today);
+                  setSplitRailAnchor(null);
+                  if (view === 'upcoming') {
+                    setSelectedDayFilter(null);
+                    if (typeof document !== 'undefined') {
+                      document.querySelector(`[data-testid="upcoming-day-${today}"]`)?.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
+                    }
+                  } else {
+                    setSelectedDayFilter(null);
+                  }
+                }}
+              />
+              {selectedDayFilter && view === 'open' && (
+                <div className="flex items-center justify-between gap-2 text-xs text-subtle-foreground" data-testid="day-strip-active-filter">
+                  <span>{dayBucketHeading(selectedDayFilter)}</span>
+                  <Button
+                    type="button"
+                    size="xs"
+                    variant="ghost"
+                    onClick={() => setSelectedDayFilter(null)}
+                    data-testid="day-strip-clear-filter"
+                  >
+                    {t('dayStrip.clearDayFilter')}
+                  </Button>
+                </div>
+              )}
+            </div>
+          )}
           {overdueBulkBar}
           {list.isPending || (view === 'calendar' && calendarQuery.isPending) ? (
             <ListSkeleton />
@@ -2442,15 +2871,17 @@ export function MyWorkPage() {
                             const kindLabel =
                               item.source === 'todo'
                                 ? t('calendar.todoLabel')
-                                : item.source === 'meeting'
-                                  ? t('calendar.meetingLabel')
-                                  : item.kind === 'time_off'
-                                    ? t('calendar.timeOffLabel')
-                                    : item.kind === 'booking'
-                                      ? t('calendar.bookingLabel')
-                                      : item.title === null
-                                        ? t('calendar.externalBusy')
-                                        : t('calendar.busyBlock');
+                                : item.source === 'team_task'
+                                  ? t('teamTask')
+                                  : item.source === 'meeting'
+                                    ? t('calendar.meetingLabel')
+                                    : item.kind === 'time_off'
+                                      ? t('calendar.timeOffLabel')
+                                      : item.kind === 'booking'
+                                        ? t('calendar.bookingLabel')
+                                        : item.title === null
+                                          ? t('calendar.externalBusy')
+                                          : t('calendar.busyBlock');
                             return (
                               <li
                                 key={item.id}
@@ -2459,22 +2890,57 @@ export function MyWorkPage() {
                                   'space-y-1.5 rounded-md border p-2 text-xs',
                                   item.source === 'todo'
                                     ? 'border-primary/40 bg-primary/5'
-                                    : item.source === 'meeting'
-                                      ? 'border-border bg-secondary/40'
-                                      : 'border-border bg-muted/40',
+                                    : item.source === 'team_task'
+                                      ? 'border-warning/40 bg-warning/5'
+                                      : item.source === 'meeting'
+                                        ? 'border-border bg-secondary/40'
+                                        : 'border-border bg-muted/40',
                                 )}
                               >
                                 <div className="flex flex-wrap items-center justify-between gap-1">
                                   <span className="font-medium tabular-nums text-foreground">
                                     {item.startTime}-{item.endTime}
                                   </span>
-                                  <Badge variant={item.source === 'todo' ? 'brand' : 'outline'}>
-                                    {kindLabel}
-                                  </Badge>
+                                  <div className="flex flex-wrap items-center gap-1">
+                                    <Badge variant={item.source === 'todo' ? 'brand' : item.source === 'team_task' ? 'secondary' : 'outline'}>
+                                      {kindLabel}
+                                    </Badge>
+                                    {projectsActive && item.task?.project && (
+                                      <Badge variant="outline" className="max-w-36 truncate" data-testid={`calendar-task-project-${item.task.id}`}>
+                                        {item.task.project.name}
+                                      </Badge>
+                                    )}
+                                  </div>
                                 </div>
-                                <p className="font-medium text-foreground">
-                                  {item.title ?? t('calendar.externalBusy')}
-                                </p>
+                                {item.task ? (
+                                  <Link
+                                    to="/o/$slug/tasks/$id"
+                                    params={{ slug, id: item.task.id }}
+                                    className="block font-medium text-link hover:underline focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
+                                  >
+                                    {item.title ?? taskTitleText(item.task)}
+                                  </Link>
+                                ) : (
+                                  <p className="font-medium text-foreground">
+                                    {item.title ?? t('calendar.externalBusy')}
+                                  </p>
+                                )}
+                                {item.task && writer && (
+                                  <div className="flex flex-wrap items-center gap-1 pt-0.5">
+                                    <Button
+                                      type="button"
+                                      size="sm"
+                                      variant="outline"
+                                      className="gap-1 max-md:min-h-11"
+                                      aria-label={t('calendar.scheduleFocusBlockAria', { title: item.title ?? taskTitleText(item.task) })}
+                                      data-testid={`calendar-focus-block-${item.task.id}`}
+                                      onClick={() => openTeamTaskFocusBlock(item)}
+                                    >
+                                      <ProjectIcon name="calendar" className="size-3.5" />
+                                      {t('calendar.scheduleFocusBlock')}
+                                    </Button>
+                                  </div>
+                                )}
                                 {item.todo && writer && (
                                   <div className="flex flex-wrap items-center gap-1 pt-0.5">
                                     <Button
@@ -2618,19 +3084,29 @@ export function MyWorkPage() {
                 }
               />
             ) : (
-              <div className="space-y-4" data-testid="my-work-upcoming-agenda">
+              <div className="space-y-2.5" data-testid="my-work-upcoming-agenda">
                 {(upcoming.overdueTodos.length > 0 || upcoming.overdueTasks.length > 0) && (
                   <section aria-labelledby="upcoming-group-overdue" data-testid="upcoming-group-overdue">
-                    <h2 id="upcoming-group-overdue" className="mb-1 text-sm font-medium text-destructive">
-                      {t('groups.overdue')} <span className="text-subtle-foreground tabular-nums">({upcoming.overdueTodos.length + upcoming.overdueTasks.length})</span>
-                    </h2>
+                    <div className="mb-1 flex flex-wrap items-center justify-between gap-2">
+                      <h2 id="upcoming-group-overdue" className="text-sm font-medium text-destructive">
+                        {t('groups.overdue')} <span className="text-subtle-foreground tabular-nums">({upcoming.overdueTodos.length + upcoming.overdueTasks.length})</span>
+                      </h2>
+                      {upcoming.overdueTodos.length > 0 && (
+                        <Button
+                          type="button"
+                          variant="ghost"
+                          size="xs"
+                          disabled={reschedule.isPending}
+                          aria-label={t('reschedule.todayAria')}
+                          onClick={() => reschedule.mutate({ todoIds: upcoming.overdueTodos.map((item) => item.id), dueOn: freshToday(), bulk: true })}
+                          className="text-destructive hover:text-destructive max-md:min-h-11"
+                        >
+                          {t('reschedule.today')}
+                        </Button>
+                      )}
+                    </div>
                     <Card className="block p-0">
-                      <ul className="divide-y">
-                        {upcoming.overdueTodos.map((todo) => row(todo, upcoming.overdueTodos))}
-                        {upcoming.overdueTasks.map((task) => (
-                          <TaskRow key={task.id} task={task} slug={slug} chart={chart.data} projectsActive={projectsActive} />
-                        ))}
-                      </ul>
+                      {renderGroupItems(upcoming.overdueTodos, upcoming.overdueTasks)}
                     </Card>
                   </section>
                 )}
@@ -2678,14 +3154,44 @@ export function MyWorkPage() {
                       </div>
                       <Card className={cn('block p-0 motion-safe:transition-colors', isDropTarget && 'bg-primary/5 ring-2 ring-primary/50')}>
                         {count === 0 ? (
-                          <p className="px-4 py-2 text-xs text-subtle-foreground">{t('upcoming.emptyDay')}</p>
+                          inlineAddDay === bucket.date && writer ? (
+                            <div className="p-3" data-testid={`day-bucket-quick-add-form-${bucket.date}`}>
+                              <TodoQuickAddBar
+                                listId={activeList ? activeList.id : null}
+                                defaultDueOn={bucket.date}
+                                lists={personalLists}
+                                ariaLabel={t('inlineAdd.placeholderForDay', { day: f.date(bucket.date) })}
+                                placeholder={t('inlineAdd.placeholderForDay', { day: f.date(bucket.date) })}
+                                autoFocus
+                                showInlineSubmit={false}
+                                showHint={false}
+                                testIdPrefix={`day-${bucket.date}`}
+                                onCreated={() => setInlineAddDay(null)}
+                              />
+                            </div>
+                          ) : (
+                            <div className="flex items-center justify-between gap-2 px-3 py-1">
+                              <p className="text-xs text-subtle-foreground">{t('upcoming.emptyDay')}</p>
+                              {writer && (
+                                <Button
+                                  type="button"
+                                  variant="ghost"
+                                  size="xs"
+                                  data-testid={`day-bucket-quick-add-trigger-${bucket.date}`}
+                                  onClick={() => setInlineAddDay(bucket.date)}
+                                  className="h-7 gap-1 text-xs text-muted-foreground hover:text-foreground max-md:min-h-11"
+                                >
+                                  <ProjectIcon name="plus" className="size-3.5" />
+                                  {t('inlineAdd.button')}
+                                </Button>
+                              )}
+                            </div>
+                          )
                         ) : (
-                          <ul className="divide-y">
-                            {bucket.todos.map((todo) => row(todo, bucket.todos))}
-                            {bucket.tasks.map((task) => (
-                              <TaskRow key={task.id} task={task} slug={slug} chart={chart.data} projectsActive={projectsActive} />
-                            ))}
-                          </ul>
+                          <>
+                            {renderGroupItems(bucket.todos, bucket.tasks)}
+                            {renderInlineDayQuickAdd(bucket.date)}
+                          </>
                         )}
                       </Card>
                     </section>
@@ -2694,20 +3200,28 @@ export function MyWorkPage() {
               </div>
             )
           ) : activeList && view === 'open' ? (
-            sectionGroups.every((s) => s.items.length === 0) && activeList.sections.length === 0 ? (
+            visibleSectionGroups.every((s) => s.items.length === 0) && (activeList.sections.length === 0 || selectedDayFilter !== null) ? (
               <Empty
-                title={hasFilters ? t('emptyFiltered') : t('emptyList')}
-                hint={hasFilters ? t('emptyFilteredHint') : t('emptyListHint')}
+                title={hasFilters || selectedDayFilter ? t('emptyFiltered') : t('emptyList')}
+                hint={hasFilters || selectedDayFilter ? t('emptyFilteredHint') : t('emptyListHint')}
                 action={
-                  hasFilters ? (
-                    <Button type="button" size="sm" variant="outline" onClick={clearFilters}>
+                  hasFilters || selectedDayFilter ? (
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="outline"
+                      onClick={() => {
+                        clearFilters();
+                        setSelectedDayFilter(null);
+                      }}
+                    >
                       {t('clearFilters')}
                     </Button>
                   ) : undefined
                 }
               />
             ) : (
-              sectionGroups.map((sec) => (
+              visibleSectionGroups.map((sec) => (
                 <section
                   key={sec.id ?? 'unsectioned'}
                   aria-labelledby={sec.id ? `todo-section-${sec.id}` : undefined}
@@ -2720,7 +3234,7 @@ export function MyWorkPage() {
                     </h3>
                   )}
                   <Card className="block p-0">
-                    {sec.items.length > 0 && <ul className="divide-y">{sec.items.map((todo) => row(todo, sec.items))}</ul>}
+                    {sec.items.length > 0 && renderGroupItems(sec.items)}
                     {sec.id !== null && (
                       <div className={cn('p-3', sec.items.length > 0 && 'border-t')}>
                         <TodoQuickAddBar
@@ -2739,13 +3253,13 @@ export function MyWorkPage() {
                 </section>
               ))
             )
-          ) : filtered.todos.length === 0 && filtered.tasks.length === 0 ? (
+          ) : (view === 'open' ? visibleGroups.length === 0 : filtered.todos.length === 0 && filtered.tasks.length === 0) ? (
             <Empty
               title={
                 view === 'open'
                   ? effectiveProjectFilter
                     ? t('emptyProjectFilter')
-                    : hasFilters
+                    : hasFilters || selectedDayFilter
                       ? t('emptyFiltered')
                       : t('empty')
                   : hasFilters
@@ -2758,7 +3272,7 @@ export function MyWorkPage() {
                 view === 'open'
                   ? effectiveProjectFilter
                     ? t('emptyProjectFilterHint')
-                    : hasFilters
+                    : hasFilters || selectedDayFilter
                       ? t('emptyFilteredHint')
                       : t('emptyHint')
                   : hasFilters
@@ -2766,32 +3280,51 @@ export function MyWorkPage() {
                     : undefined
               }
               action={
-                hasFilters ? (
-                  <Button type="button" size="sm" variant="outline" onClick={clearFilters}>
+                hasFilters || selectedDayFilter ? (
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="outline"
+                    onClick={() => {
+                      clearFilters();
+                      setSelectedDayFilter(null);
+                    }}
+                  >
                     {t('clearFilters')}
                   </Button>
                 ) : undefined
               }
             />
           ) : view === 'open' ? (
-            groups.map((g) => (
+            visibleGroups.map((g) => (
               <section key={g.id} aria-labelledby={`todo-group-${g.id}`} data-testid={`todo-group-${g.id}`}>
-                <h2 id={`todo-group-${g.id}`} className={cn('mb-1 text-sm font-medium', g.id === 'overdue' ? 'text-destructive' : 'text-foreground')}>
-                  {t(`groups.${g.id}`)} <span className="text-subtle-foreground">({g.items.length + g.tasks.length})</span>
-                </h2>
+                <div className="mb-1 flex flex-wrap items-center justify-between gap-2">
+                  <h2 id={`todo-group-${g.id}`} className={cn('text-sm font-medium', g.id === 'overdue' ? 'text-destructive' : 'text-foreground')}>
+                    {t(`groups.${g.id}`)} <span className="text-subtle-foreground">({g.items.length + g.tasks.length})</span>
+                  </h2>
+                  {g.id === 'overdue' && g.items.length > 0 && (
+                    <Button
+                      type="button"
+                      variant="ghost"
+                      size="xs"
+                      disabled={reschedule.isPending}
+                      aria-label={t('reschedule.todayAria')}
+                      onClick={() => reschedule.mutate({ todoIds: g.items.map((item) => item.id), dueOn: freshToday(), bulk: true })}
+                      className="text-destructive hover:text-destructive max-md:min-h-11"
+                    >
+                      {t('reschedule.today')}
+                    </Button>
+                  )}
+                </div>
                 <Card className="block p-0">
-                  <ul className="divide-y">
-                    {g.items.map((todo) => row(todo, g.items))}
-                    {g.tasks.map((task) => (
-                      <TaskRow key={task.id} task={task} slug={slug} chart={chart.data} projectsActive={projectsActive} />
-                    ))}
-                  </ul>
+                  {renderGroupItems(g.items, g.tasks)}
+                  {g.id === 'today' && renderInlineDayQuickAdd(today)}
                 </Card>
               </section>
             ))
           ) : (
             <Card className="block p-0">
-              <ul className="divide-y">{todos.map((todo) => row(todo, todos))}</ul>
+              {renderGroupItems(todos)}
             </Card>
           )}
           {(!effectiveProjectFilter || !needsWork) && todos.length >= LIST_LIMIT && <p className="text-xs text-subtle-foreground">{t('truncated', { count: String(LIST_LIMIT) })}</p>}
@@ -2805,12 +3338,78 @@ export function MyWorkPage() {
           )}
           {act.error && <ErrorText>{errorMessage(act.error)}</ErrorText>}
           {reschedule.error && <ErrorText>{errorMessage(reschedule.error)}</ErrorText>}
+          {quickUpdate.error && <ErrorText>{errorMessage(quickUpdate.error)}</ErrorText>}
           {!timeblockPrompt && (timeblockMutation.error || untimeblockMutation.error) && (
             <ErrorText>{errorMessage(timeblockMutation.error ?? untimeblockMutation.error)}</ErrorText>
           )}
           <p className="text-xs text-subtle-foreground">{t('shortcuts')}</p>
         </div>
+        {showSplitCalendar && (
+          <MyWorkSplitCalendarRail
+            day={splitRailDay}
+            today={today}
+            dayHeading={dayBucketHeading(splitRailDay)}
+            items={splitRailItems}
+            unscheduledTodos={unscheduledTodos}
+            loading={calendarQuery.isPending}
+            error={calendarQuery.error}
+            writer={writer}
+            vyOpen={vyOpen}
+            onDayChange={(nextDay) => {
+              setSplitRailAnchor(nextDay);
+            }}
+            onOpenFullCalendar={() => {
+              setCalendarAnchor(splitRailDay);
+              setView('calendar');
+            }}
+            onOpenTodo={(todoId) => {
+              setEditing(todoId);
+            }}
+            onOpenTimeblock={(todo) => {
+              timeblockMutation.reset();
+              untimeblockMutation.reset();
+              setTimeblockPrompt({
+                todo,
+                dueOn: todo.dueOn ?? splitRailDay,
+                dueTime: todo.dueTime ?? '09:00',
+                durationMinutes: todo.durationMinutes ?? 30,
+              });
+            }}
+            onQuickSchedule={(todo, targetDay) => {
+              timeblockMutation.reset();
+              untimeblockMutation.reset();
+              focusBlockMutation.reset();
+              setTimeblockPrompt({
+                todo,
+                dueOn: targetDay,
+                dueTime: todo.dueTime ?? '09:00',
+                durationMinutes: todo.durationMinutes ?? 30,
+              });
+            }}
+            onScheduleTeamTask={openTeamTaskFocusBlock}
+            onOpenVyPlanner={() => setVyOpen(true)}
+          />
+        )}
+        </div>
       </div>
+      <TodoDetailModal
+        todoId={editing}
+        lists={personalLists}
+        writer={writer}
+        onClose={() => setEditing(null)}
+        onOpenTimeblock={(todo) => {
+          timeblockMutation.reset();
+          untimeblockMutation.reset();
+          setTimeblockPrompt({
+            todo,
+            dueOn: todo.dueOn ?? today,
+            dueTime: todo.dueTime ?? '09:00',
+            durationMinutes: todo.durationMinutes ?? 30,
+          });
+        }}
+        renderRecurrenceField={({ value, onChange }) => <TodoRecurrenceField value={value} onChange={onChange} />}
+        renderSourceDetail={({ sourceNote, slug: s }) => <TodoSourceDetail sourceNote={sourceNote} slug={s} />}
+      />
       {listDialog && (
         <ListEditDialog
           mode={listDialog.mode}
@@ -2848,17 +3447,30 @@ export function MyWorkPage() {
       />
       <TimeblockDialog
         state={timeblockPrompt}
-        pending={timeblockMutation.isPending || untimeblockMutation.isPending}
-        error={timeblockMutation.error ?? untimeblockMutation.error}
-        onChange={(patch) => setTimeblockPrompt((cur) => (cur ? { ...cur, ...patch } : cur))}
+        pending={timeblockMutation.isPending || untimeblockMutation.isPending || focusBlockMutation.isPending}
+        error={timeblockMutation.error ?? untimeblockMutation.error ?? focusBlockMutation.error}
+        onChange={(patch) =>
+          setTimeblockPrompt((cur) => {
+            if (!cur) return cur;
+            return cur.todo ? { ...cur, ...patch } : { ...cur, ...patch };
+          })
+        }
         onClose={() => {
           setTimeblockPrompt(null);
           timeblockMutation.reset();
           untimeblockMutation.reset();
+          focusBlockMutation.reset();
         }}
         onSave={(v) => timeblockMutation.mutate(v)}
+        onCreateFocusBlock={(v) => focusBlockMutation.mutate(v)}
         onClear={(v) => untimeblockMutation.mutate(v)}
       />
+      {writer && (
+        <TodoFeedDialog
+          open={feedDialogOpen}
+          onOpenChange={setFeedDialogOpen}
+        />
+      )}
       {writer && (
         <NoteImportDialog
           mode="todoist"

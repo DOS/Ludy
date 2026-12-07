@@ -34,6 +34,11 @@ export const ENGAGE_WAKE_PAGES_MAX = 5;
 
 export const ENGAGE_WAKE_KINDS = ['direct', 'email'] as const;
 
+// Quiet past customer rule (#6831): won deal, no contact for 60 days, active email or Telegram thread, not opted out.
+export const QUIET_CUSTOMER_DAYS = 60;
+export const QUIET_CUSTOMER_CHANNELS = ['email', 'telegram'] as const;
+export type QuietCustomerChannel = (typeof QUIET_CUSTOMER_CHANNELS)[number];
+
 // What the conversation read answers (kernel.wake.conversations): instants, never text. The sweep turns an instant into a day in Vietnam's calendar.
 const zInstant = z.iso.datetime({ offset: true });
 const zReadKind = z.enum(['direct', 'email', 'comment_thread']);
@@ -46,6 +51,8 @@ export const zEngageWakeConversations = z.strictObject({
   replyWindow: z.array(z.strictObject({ id: zId, closesAt: zInstant })).max(ENGAGE_WAKE_ROWS_MAX),
   // Comment threads under a published post that got their first comment in the last day and nobody has answered.
   comments: z.array(z.strictObject({ id: zId, since: zInstant })).max(ENGAGE_WAKE_ROWS_MAX),
+  // Google Maps reviews on a connected Google Business Profile location that arrived in the last day and nobody has answered (#6827).
+  reviews: z.array(z.strictObject({ id: zId, since: zInstant })).max(ENGAGE_WAKE_ROWS_MAX),
 });
 export type EngageWakeConversations = z.infer<typeof zEngageWakeConversations>;
 export const zEngageWakeConversationsInput = z.strictObject({
@@ -61,6 +68,19 @@ export const zEngageWakeCrm = z.strictObject({
   quoteSteps: z.array(z.strictObject({ stepId: zId, dealId: zId, sinceOn: z.string().regex(/^\d{4}-\d{2}-\d{2}$/), dealAmount: z.string().regex(/^-?(0|[1-9]\d{0,17})(\.\d{1,4})?$/), currency: z.string().regex(/^[A-Z]{3}$/) })).max(ENGAGE_WAKE_ROWS_MAX),
   // Confirmed bookings that start tomorrow (Vietnam's calendar).
   bookingsTomorrow: z.array(z.strictObject({ bookingId: zId, on: z.string().regex(/^\d{4}-\d{2}-\d{2}$/) })).max(ENGAGE_WAKE_ROWS_MAX),
+  // Past customers (won deal) with no contact for 60+ days, an active email or Telegram thread, and no opt-out (#6831):
+  // one row per canonical customer; ids, channel enum and day of last contact only (never names, titles or messages).
+  quietCustomers: z
+    .array(
+      z.strictObject({
+        partyId: zId,
+        dealId: zId,
+        conversationId: zId,
+        channel: z.enum(QUIET_CUSTOMER_CHANNELS),
+        lastContactOn: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
+      }),
+    )
+    .max(ENGAGE_WAKE_ROWS_MAX),
 });
 export type EngageWakeCrm = z.infer<typeof zEngageWakeCrm>;
 export const zEngageWakeCrmInput = z.strictObject({ offset: z.number().int().min(0).max(ENGAGE_WAKE_PAGES_MAX * ENGAGE_WAKE_ROWS_MAX).default(0) });
@@ -116,6 +136,8 @@ export const ENGAGE_WAKE_RULES = [
   { type: 'engage.booking_tomorrow', scope: 'ludy.engage.write' },
   { type: 'engage.email_campaign_sent', scope: 'ludy.engage.write' },
   { type: 'engage.email_marketing_paused', scope: 'ludy.engage.write' },
+  { type: 'engage.review_new', scope: 'ludy.engage.write' },
+  { type: 'engage.customer_quiet', scope: 'ludy.engage.write' },
   { type: 'engage.quote_viewed', scope: 'ludy.engage.write' },
   { type: 'engage.deal_stale', scope: 'ludy.engage.write' },
   { type: 'engage.channel_broken', scope: 'ludy.engage.write' },

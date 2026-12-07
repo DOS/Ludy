@@ -17,19 +17,21 @@ describe('Engage wake feed helpers', () => {
   });
 
   it('turns the inbox rows into events by Vietnam\'s day, each a body the builder accepts', () => {
-    const [a, b, c, d] = [randomUUID(), randomUUID(), randomUUID(), randomUUID()];
+    const [a, b, c, d, e] = [randomUUID(), randomUUID(), randomUUID(), randomUUID(), randomUUID()];
     // 18:00 UTC is 01:00 the next day in Vietnam.
     const items = conversationItems({
       newInbound: [{ id: a, kind: 'direct', since: '2026-11-18T18:00:00.000Z' }],
       unanswered: [{ id: b, kind: 'email', since: '2026-11-18T10:00:00.000Z' }],
       replyWindow: [{ id: c, closesAt: '2026-11-19T05:00:00.000Z' }],
       comments: [{ id: d, since: '2026-11-19T02:00:00.000Z' }],
+      reviews: [{ id: e, since: '2026-11-19T03:00:00.000Z' }],
     });
     expect(items.map((i) => [i.type, i.key])).toEqual([
       ['engage.conversation_new', `engage_conversation_new:${a}:2026-11-19`],
       ['engage.conversation_unanswered', `engage_conversation_unanswered:${b}:2026-11-18`],
       ['engage.reply_window_closing', `engage_reply_window_closing:${c}:2026-11-19`],
       ['social.post_comment_new', `social_post_comment_new:${d}:2026-11-19`],
+      ['engage.review_new', `engage_review_new:${e}:2026-11-19`],
     ]);
     for (const i of items) {
       expect(i.key).toMatch(KEY);
@@ -38,13 +40,29 @@ describe('Engage wake feed helpers', () => {
     }
   });
 
-  it('turns the CRM rows into events: the quote follow-up with its amount and currency, a booking tomorrow', () => {
-    const [step, deal, booking] = [randomUUID(), randomUUID(), randomUUID()];
-    const items = crmItems({ quoteSteps: [{ stepId: step, dealId: deal, sinceOn: '2026-11-14', dealAmount: '15000000.00', currency: 'VND' }], bookingsTomorrow: [{ bookingId: booking, on: '2026-11-20' }] });
+  it('turns the CRM rows into events: the quote follow-up with its amount and currency, a booking tomorrow, and a quiet past customer', () => {
+    const [step, deal, booking, party, quietDeal, conv] = [randomUUID(), randomUUID(), randomUUID(), randomUUID(), randomUUID(), randomUUID()];
+    const items = crmItems({
+      quoteSteps: [{ stepId: step, dealId: deal, sinceOn: '2026-11-14', dealAmount: '15000000.00', currency: 'VND' }],
+      bookingsTomorrow: [{ bookingId: booking, on: '2026-11-20' }],
+      quietCustomers: [{ partyId: party, dealId: quietDeal, conversationId: conv, channel: 'email', lastContactOn: '2026-09-10' }],
+    });
     expect(items.map((i) => i.data)).toEqual([
       { deal_id: deal, next_step_id: step, since: '2026-11-14', deal_amount: '15000000', currency: 'vnd' },
       { booking_id: booking, on: '2026-11-20' },
+      { party_id: party, deal_id: quietDeal, conversation_id: conv, channel: 'email', last_contact_on: '2026-09-10' },
     ]);
+    expect(items[2]?.type).toBe('engage.customer_quiet');
+    expect(items[2]?.key).toBe(`engage_customer_quiet:${party}:2026-09-10`);
+    const withoutQuiet = crmItems(
+      {
+        quoteSteps: [],
+        bookingsTomorrow: [{ bookingId: booking, on: '2026-11-20' }],
+        quietCustomers: [{ partyId: party, dealId: quietDeal, conversationId: conv, channel: 'email', lastContactOn: '2026-09-10' }],
+      },
+      { includeQuietCustomers: false },
+    );
+    expect(withoutQuiet.map((i) => i.type)).toEqual(['engage.booking_tomorrow']);
     for (const i of items) {
       expect(i.key).toMatch(KEY);
       expect(() => wakeBody({ ...head(i.type), data: i.data })).not.toThrow();

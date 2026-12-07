@@ -47,6 +47,8 @@ This is a production step. No team lead or worker runs it. The coordinator shows
 
 ## Steps: summary (option A)
 
+On an environment deployed via `.github/workflows/deploy.yml`, the owner can also set the opt-in GitHub environment variables (`DEPLOY_MEETINGS_AI_ENVIRONMENT`, `DEPLOY_MEETINGS_SUMMARY`, `DEPLOY_MEETINGS_TRANSCRIBE`, `DEPLOY_TRANSCRIBE_BASE_URL`, `DEPLOY_TRANSCRIBE_MODEL`, `DEPLOY_TRANSCRIBE_API_MODE`, `DEPLOY_AI_PRICE_AUDIO_PER_MIN`, and optional secret `DEPLOY_TRANSCRIBE_API_KEY`) instead of editing the host's env file over SSH (#7037, [deploy.md](deploy.md#meetings-ai-settings-in-the-deploy-7037)). When `TRANSCRIBE_API_KEY` is unset, the kernel reuses `AI_API_KEY` only if `TRANSCRIBE_BASE_URL` and `AI_BASE_URL` have the exact same origin (scheme, host, and port).
+
 | Step | Action | Check | Rollback |
 |---|---|---|---|
 | S1 | In the host's env file, set `MEETINGS_SUMMARY=on` | `docker compose config` shows it on the `api` service | set it back to `off` |
