@@ -31,6 +31,8 @@ const NOT_SHOWN: Record<string, string> = {
   ADS_AUTOBOOST_CURRENCY: 'ads autoboost',
   ADS_AUTOBOOST_DAILY_DECIMALS: 'ads autoboost',
   ADS_AUTOBOOST_NOT_FOUND: 'ads autoboost',
+  // Only the sweep (the system) sends ads.autoboost.prepare_approval, so no screen words this refusal.
+  ADS_AUTOBOOST_NOT_WAITING: 'ads autoboost',
   ADS_AUTOBOOST_OFF: 'ads autoboost',
   ADS_AUTOBOOST_PAGE_NEEDED: 'ads autoboost',
   ADS_AUTOBOOST_UNCHANGED: 'ads autoboost',
@@ -54,6 +56,7 @@ const NOT_SHOWN: Record<string, string> = {
   BOT_PLATFORM_UNSUPPORTED: 'meetings bot start',
   // The meeting bot's audio pieces (#6081, ADR-0052 L4b-3): sent by the bot container, never by a screen, so the code keeps the kernel's own text.
   BOT_NOTICE_PENDING: 'meetings bot chunk',
+  BOT_PIECE_BEFORE_NOTICE: 'meetings bot chunk',
   // The chapters card (#3844) words the refusals of its own editor itself (the anchor and the repeated second, beside the title ones it maps by code), so these stay the kernel's own text elsewhere.
   CHAPTER_NOT_ANCHORED: 'meetings chapters',
   CHAPTER_DUPLICATE_SECOND: 'meetings chapters',
