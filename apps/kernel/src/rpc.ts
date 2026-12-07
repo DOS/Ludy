@@ -2718,6 +2718,8 @@ export function createRpcHandler(
         // Stage 14C (S14-3, #6973): Department personnel cost summary & accounting Excel export.
         departmentCostSummary: os.hr.payroll.departmentCostSummary.handler(hrQuery('hr.payroll.department_cost.summary')),
         departmentCostExport: os.hr.payroll.departmentCostExport.handler(hrCommand('hr.payroll.department_cost.export')),
+        // Stage 11E (S11-5, #7023): Per-employee VietQR payloads for Micro-SME approved runs.
+        vietqrList: os.hr.payroll.vietqrList.handler(hrQuery('hr.payroll.vietqr.list')),
         lines: {
           setInputs: os.hr.payroll.lines.setInputs.handler(hrCommand('hr.payroll.line.inputs.set')),
           adjust: os.hr.payroll.lines.adjust.handler(hrCommand('hr.payroll.line.adjust')),

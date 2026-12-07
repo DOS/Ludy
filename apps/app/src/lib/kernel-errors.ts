@@ -623,6 +623,7 @@ export const KERNEL_ERROR_CODES = [
   'HR_BANK_FILE_NO_PEOPLE',
   'HR_BANK_FILE_NEGATIVE',
   'HR_BANK_FILE_MISMATCH',
+  'HR_VIETQR_TOO_MANY_PEOPLE',
   'HR_POSTING_MISMATCH',
   'HR_POSTING_MAP_UNCONFIRMED',
   // The account map of a marketplace's money waits for the accountant (#2516).

@@ -36,6 +36,7 @@ import { Table, TableBody, TableCell, TableFooter, TableHead, TableHeader, Table
 import { BankSelect } from '../components/bank-select.tsx';
 import { HrExecutiveDashboard } from '../components/hr-executive-dashboard.tsx';
 import { HrDepartmentCostPanel } from '../components/hr-department-cost-panel.tsx';
+import { HrPayrollVietQrPanel } from '../components/hr-payroll-vietqr-panel.tsx';
 import { ThirteenthMonthPanel } from '../components/hr-thirteenth-month-panel.tsx';
 import { HrPayrollAdjustmentsPanel } from '../components/hr-stage6b-cards.tsx';
 import { HrPayslipPublishPanel, HrPolicyPublishPanel } from '../components/hr-stage7e-payroll-panels.tsx';
@@ -1550,6 +1551,7 @@ export function Sheet({ runId, approvedRuns, onBack }: { runId: string; approved
       {!draft && <p className="mt-4 text-sm text-muted-foreground">{t('frozenNote')}</p>}
       {s.run.status === 'approved' && <Settlement runId={runId} />}
       {s.run.status === 'approved' && <BankFile runId={runId} month={s.run.month} legalEntityId={s.run.legalEntityId} />}
+      {s.run.status === 'approved' && <HrPayrollVietQrPanel runId={runId} month={s.run.month} />}
       {!draft && <HrPayslipPublishPanel runId={runId} />}
       {!draft && <HrPayslipEmailPanel runId={runId} />}
       {s.rules.length > 0 && (
