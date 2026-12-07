@@ -46,20 +46,7 @@ interface PendingEntry {
 // Two-step escape hatches (docs/security/invariant-suite.md): pre-register an upcoming definer here in step 1
 // so `Invariant suite (from base)` stays green while step 2 lands its migration/caller, then promote in step 3.
 // Every entry must cite an issue (#NNN) in `reason` and carry a YYYY-MM-DD `expires` date (expired entries fail CI).
-const PENDING_CHECKED: ReadonlyArray<CheckedDefiner & PendingEntry> = [
-  {
-    fn: 'ludy_crm.booking_request_zns(text,text,timestamp with time zone,text,text,text,text,text,bytea,uuid,text)',
-    app: 'crm',
-    mode: 'delegate',
-    delegate: 'ludy_crm.booking_request_deal(text,text,timestamp with time zone,text,text,text,text,text,bytea,uuid)',
-    entitlement: 'public_page_gate',
-    callerFile: 'booking-page.ts',
-    secdef: true,
-    appExecutable: true,
-    reason: '#6829: public booking page request recording explicit PDPL consent for Zalo ZNS booking reminders',
-    expires: '2027-01-31',
-  },
-];
+const PENDING_CHECKED: ReadonlyArray<CheckedDefiner & PendingEntry> = [];
 const PENDING_EXEMPT: ReadonlyArray<readonly [fn: string, exemption: string, pending: PendingEntry]> = [];
 
 const CHECKED: ReadonlyArray<CheckedDefiner> = [
@@ -86,6 +73,7 @@ const CHECKED: ReadonlyArray<CheckedDefiner> = [
   { fn: 'ludy_crm.booking_page(text,text,timestamp with time zone,timestamp with time zone)', app: 'crm', mode: 'delegate', delegate: 'ludy_crm.booking_event_type(text,text)', entitlement: 'public_page_gate', callerFile: 'booking-page.ts', secdef: true, appExecutable: true },
   { fn: 'ludy_crm.booking_request(text,text,timestamp with time zone,text,text,text,text,text,bytea)', app: 'crm', mode: 'delegate', delegate: 'ludy_crm.booking_event_type(text,text)', entitlement: 'public_page_gate', callerFile: 'booking-page.ts', secdef: true, appExecutable: true },
   { fn: 'ludy_crm.booking_request_deal(text,text,timestamp with time zone,text,text,text,text,text,bytea,uuid)', app: 'crm', mode: 'delegate', delegate: 'ludy_crm.booking_request(text,text,timestamp with time zone,text,text,text,text,text,bytea)', entitlement: 'public_page_gate', callerFile: 'booking-page.ts', secdef: true, appExecutable: true },
+  { fn: 'ludy_crm.booking_request_zns(text,text,timestamp with time zone,text,text,text,text,text,bytea,uuid,text)', app: 'crm', mode: 'delegate', delegate: 'ludy_crm.booking_request_deal(text,text,timestamp with time zone,text,text,text,text,text,bytea,uuid)', entitlement: 'public_page_gate', callerFile: 'booking-page.ts', secdef: true, appExecutable: true },
   { fn: 'ludy_crm.booking_status(text,text,bytea)', app: 'crm', mode: 'delegate', delegate: 'ludy_crm.booking_event_type(text,text)', entitlement: 'public_page_gate', callerFile: 'booking-page.ts', secdef: true, appExecutable: true },
   { fn: 'ludy_crm.booking_manage_view(text,text,text)', app: 'crm', mode: 'delegate', delegate: 'ludy_crm.booking_manage_find(text,text,text)', entitlement: 'public_page_gate', callerFile: 'booking-page.ts', secdef: true, appExecutable: true },
   { fn: 'ludy_crm.booking_manage_request(text,text,text,text,timestamp with time zone)', app: 'crm', mode: 'delegate', delegate: 'ludy_crm.booking_manage_find(text,text,text)', entitlement: 'public_page_gate', callerFile: 'booking-page.ts', secdef: true, appExecutable: true },

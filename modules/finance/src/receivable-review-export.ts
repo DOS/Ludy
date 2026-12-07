@@ -29,7 +29,7 @@ export async function buildReceivableReviewWorkbook(review: ReceivableReview, or
   const sheet = workbook.addWorksheet('Nợ phải thu quá hạn');
   sheet.columns = [
     { key: 'a', width: 34 },
-    { key: 'b', width: 18 },
+    { key: 'b', width: 32 },
     { key: 'c', width: 14 },
     { key: 'd', width: 22 },
     { key: 'e', width: 18 },
@@ -75,7 +75,7 @@ export async function buildReceivableReviewWorkbook(review: ReceivableReview, or
   for (const invoice of review.invoices) {
     const row = sheet.addRow([]);
     setText(row.getCell('a'), invoice.partyName);
-    setText(row.getCell('b'), `${invoice.series} ${invoice.number}`.trim());
+    setText(row.getCell('b'), invoice.opening ? `Số dư đầu kỳ, hóa đơn số ${invoice.number}` : `${invoice.series} ${invoice.number}`.trim());
     setText(row.getCell('c'), dateLabel(invoice.dueDate));
     setText(row.getCell('d'), `${invoice.daysOverdue} ngày (${invoice.monthsOverdue} tháng)`);
     setMoney(row.getCell('e'), invoice.amountDue);

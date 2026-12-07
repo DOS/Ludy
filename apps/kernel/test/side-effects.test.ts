@@ -74,6 +74,7 @@ describe('declared risk and side effects (#1563)', () => {
       'crm.booking.manage',
       'crm.booking.move',
       'crm.booking.remind',
+      'crm.booking.zns_remind',
       'crm.event_type.create',
       'crm.event_type.set_active',
       'crm.event_type.update',

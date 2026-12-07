@@ -152,7 +152,11 @@ export async function buildCnkdWorkbook(sheetData: HouseholdCnkd, brand = 'Ludy'
   if (sheetData.pitHeld === true) throw new Error('a worksheet with its provisional PIT held has no Excel file');
   const workbook = new ExcelJS.Workbook();
   workbook.creator = brand;
-  workbook.title = `${sheetData.form.name} quý ${sheetData.period.quarter}/${sheetData.period.year} ${sheetData.household.name}`;
+  const isMonthly = sheetData.period.month !== undefined;
+  const monthPadded = isMonthly ? String(sheetData.period.month).padStart(2, '0') : '';
+  workbook.title = isMonthly
+    ? `${sheetData.form.name} Tháng ${monthPadded}/${sheetData.period.year} ${sheetData.household.name}`
+    : `${sheetData.form.name} quý ${sheetData.period.quarter}/${sheetData.period.year} ${sheetData.household.name}`;
   const sheet = workbook.addWorksheet('01-CNKD');
   sheet.columns = [
     { key: 'trade', width: 52 },
@@ -178,7 +182,11 @@ export async function buildCnkdWorkbook(sheetData: HouseholdCnkd, brand = 'Ludy'
   line(`Mã số thuế: ${sheetData.household.taxCode ?? ''}`);
   line(`BẢNG TÍNH ${sheetData.form.name.toUpperCase()}`, true);
   line(`Phiên bản mẫu: ${sheetData.form.version}`);
-  line(`Kỳ tính thuế: quý ${sheetData.period.quarter} năm ${sheetData.period.year} (từ ${dateLabel(sheetData.period.from)} đến ${dateLabel(sheetData.period.to)})`);
+  line(
+    isMonthly
+      ? `Kỳ tính thuế: Tháng ${monthPadded}/${sheetData.period.year} (từ ${dateLabel(sheetData.period.from)} đến ${dateLabel(sheetData.period.to)})`
+      : `Kỳ tính thuế: quý ${sheetData.period.quarter} năm ${sheetData.period.year} (từ ${dateLabel(sheetData.period.from)} đến ${dateLabel(sheetData.period.to)})`,
+  );
   line('Đây là bảng tính để kê khai trên cổng thuế hoặc eTax Mobile. Ludy không nộp tờ khai và không gửi dữ liệu cho cơ quan thuế.');
   if (provisional) {
     line(HOUSEHOLD_PROVISIONAL_LABEL.toUpperCase(), true);
