@@ -198,3 +198,34 @@ Order: the rules and the calculator first (no migration, can be built while the 
 | 13 (#2541) | M3 Paid pilot, P2 (Stage 2, reopened 2026-11-15): labor contracts, the labor management register and 01/PLI report data, 13th-month pay, severance calculation (job-loss allowance calculation, foreign employees, piece-rate/hourly staff, and finalization filing wait beyond Stage 2; HTKK XML stays gated on #2536) | 5, 12 (#2540), and the lawyer's answers (#2536) for HTKK XML |
 
 Each issue says in its acceptance what the finance coworker does on that screen, that the core works with AI off, and that a person approves every posting and every month.
+
+## 11. Stage 15: Chat notifications and mobile deep-links (Telegram & Slack)
+
+### Owner decisions (2026-12-08)
+
+- **Channels:** Telegram Bot and Slack Incoming Webhook ship first (100% free open-source integration that runs on `docker compose up` with zero DOS Cloud dependency). Zalo OA is deferred to a follow-up phase.
+- **Security and PDPL boundary ([ADR-0051](../adr/0051-vys-brain-is-a-dos-claw-agent-ludy-is-the-gate.md) and Stage 10A PDPL rules):** notifications are link-only and use authenticated mobile deep-links. External chat webhooks never auto-approve leave, attendance, or payroll, and chat messages never carry salary figures, tax or BHXH numbers, bank accounts, or downloadable salary PDFs. Recipients receive strictly authenticated links to `/o/<slug>/hr/my` and `/o/<slug>/hr/attendance?tab=approvals`, where Ludy enforces sign-in, org membership, and permissions.
+- **3-gate check (`AGENTS.md`):**
+  - **Fit:** daily attendance reminders and monthly payroll notices serve tasks every small business runs monthly or more often.
+  - **Smallest slice:** an admin pastes a Slack Incoming Webhook URL or Telegram bot token once, and each employee completes a 1-step Telegram opt-in or revoke.
+  - **AI part:** deterministic rules only (0 AI calls / 0 VND). Core workflows work with AI off, and a person approves every leave, attendance, and payroll step inside Ludy.
+
+### Four-table design
+
+All Stage 15 tables live in schema `ludy_hr`, use `PRIMARY KEY (org_id, id)` (or org-scoped composite keys) with `ludy_kernel.apply_tenant_rls`, and keep sealed credentials and agent access closed:
+
+1. `ludy_hr.chat_channel`: org-scoped channel configuration (provider `telegram` or `slack`, enabled state, and non-secret display metadata).
+2. `ludy_hr.chat_channel_target`: target routing and sealed credentials (`CredentialBroker` envelope for Telegram bot tokens / chat targets or Slack Incoming Webhook URLs) guarded by the `chat_summary_meta_ok` CHECK constraint so no secret or sensitive payroll detail leaks into metadata. Sealed columns and agent reads stay closed.
+3. `ludy_hr.member_chat_link`: 1-step employee opt-in and revoke link associating an org member with their Telegram chat target for personal link-only notifications.
+4. `ludy_hr.chat_delivery`: deterministic notification dispatch log (missing-punch reminders, L1/HR pending approval digests, and payslip publish notices) with idempotency and delivery status, storing and emitting link-only references with zero salary or PDPL payloads.
+
+### Stage 15 build issues
+
+Each step is one issue, one worktree, and one PR targeting `dev`, starting with Step 0 invariant pre-registration before any migration or runtime change:
+
+| Step | Issue | Scope | Depends on |
+| --- | --- | --- | --- |
+| `S15-0` | [#7123](https://github.com/DOS/Ludy/issues/7123) | Step 0 invariant pre-registration (`rls-matrix`, `channel-credentials`, `org-app-public-definers`, `app-gate-keeping`) | none |
+| `S15-1` | [#7126](https://github.com/DOS/Ludy/issues/7126) | Channel setup (Telegram Bot + Slack Webhook), sealed credentials via `CredentialBroker`, member Telegram opt-in/revoke, worker delivery | `S15-0` (#7123) |
+| `S15-2` | [#7127](https://github.com/DOS/Ludy/issues/7127) | Daily missing-punch attendance reminders and L1/HR pending approval digest notifications (deep-links to `/o/<slug>/hr/attendance?tab=approvals`) | `S15-1` (#7126) |
+| `S15-3` | [#7128](https://github.com/DOS/Ludy/issues/7128) | PDPL-safe link-only payslip publish chat notifications (`/o/<slug>/hr/my`) and Stage 15 Playwright E2E suite | `S15-1` (#7126), `S15-2` (#7127) |

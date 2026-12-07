@@ -9,6 +9,7 @@ import { Button } from '@ludy/ui/components/button';
 import { Card } from '@ludy/ui/components/card';
 import { Input } from '@ludy/ui/components/input';
 import { Label } from '@ludy/ui/components/label';
+import { Sheet, SheetBody, SheetContent, SheetDescription, SheetHeader, SheetTitle } from '@ludy/ui/components/sheet';
 import { ConfirmDialog } from '../components/confirm-dialog.tsx';
 import { Empty, ErrorText, LoadError, PageHeader, Spinner } from '../components/ui.tsx';
 import { useFormat } from '../i18n/provider.tsx';
@@ -88,12 +89,14 @@ const ERRORS = { http: 1, not_feed: 1, invalid_url: 1, blocked: 1, dns: 1, timeo
 export function SocialFeedsPage() {
   const { slug } = useParams({ strict: false }) as { slug: string };
   const t = useTranslations('social.feeds');
+  const tCommon = useTranslations('common');
   const me = useQuery(orpc.me.get.queryOptions());
   const role = me.data?.orgs.find((o) => o.slug === slug)?.role;
   const canManage = role === 'owner' || role === 'admin';
   const feeds = useQuery(orpc.social.feeds.list.queryOptions({ input: {} }));
   const channels = useQuery(orpc.channels.list.queryOptions({ input: {} }));
   const live = (channels.data ?? []).filter((c) => c.status !== 'revoked');
+  const [addOpen, setAddOpen] = useState(false);
   const [url, setUrl] = useState('');
   const [picked, setPicked] = useState<string[]>([]);
   const add = useMutation({
@@ -101,46 +104,73 @@ export function SocialFeedsPage() {
     onSuccess: () => {
       setUrl('');
       setPicked([]);
+      setAddOpen(false);
       refresh();
     },
   });
+  const handleAddOpenChange = (open: boolean) => {
+    setAddOpen(open);
+    if (!open) {
+      add.reset();
+      setUrl('');
+      setPicked([]);
+    }
+  };
   return (
     <div className="space-y-4">
       <PageHeader
         title={t('title')}
         subtitle={t('subtitle')}
         actions={
-          <Link to="/o/$slug/social" params={{ slug }} className="inline-flex h-9 items-center px-2.5 text-sm text-muted-foreground hover:text-foreground">
-            {t('back')}
-          </Link>
+          <>
+            {canManage && (
+              <Button size="sm" className="max-md:min-h-11" onClick={() => setAddOpen(true)} data-testid="feed-add-open">
+                {t('add')}
+              </Button>
+            )}
+            <Link to="/o/$slug/social" params={{ slug }} className="inline-flex h-9 items-center px-2.5 text-sm text-muted-foreground hover:text-foreground max-md:min-h-11">
+              {t('back')}
+            </Link>
+          </>
         }
       />
       {canManage && (
-        <Card className="block space-y-3 p-4">
-          <h2 className="text-sm font-medium text-foreground">{t('add')}</h2>
-          <form
-            className="space-y-3"
-            onSubmit={(e) => {
-              e.preventDefault();
-              if (url.trim() && picked.length > 0 && !add.isPending) add.mutate();
-            }}
-          >
-            <div className="space-y-1.5">
-              <Label htmlFor="feed-url">{t('url')}</Label>
-              <Input id="feed-url" type="url" value={url} maxLength={2000} placeholder="https://blog.example.vn/feed" onChange={(e) => setUrl(e.target.value)} />
-            </div>
-            <div className="space-y-1.5">
-              <p className="text-sm font-medium text-foreground">{t('channels')}</p>
-              {live.length === 0 ? <p className="text-xs text-subtle-foreground">{t('noChannelsYet')}</p> : <ChannelPicks channels={live} value={picked} onChange={setPicked} disabled={add.isPending} />}
-            </div>
-            <p className="text-xs text-subtle-foreground">{t('hint')}</p>
-            {add.error && <ErrorText>{errorMessage(add.error)}</ErrorText>}
-            <Button type="submit" disabled={!url.trim() || picked.length === 0 || add.isPending}>
-              {add.isPending ? <Spinner className="text-current" /> : null}
-              {t('save')}
-            </Button>
-          </form>
-        </Card>
+        <Sheet open={addOpen} onOpenChange={handleAddOpenChange}>
+          <SheetContent closeLabel={tCommon('close')} className="sm:max-w-md" data-testid="feed-add-sheet">
+            <SheetHeader>
+              <SheetTitle>{t('add')}</SheetTitle>
+              <SheetDescription>{t('hint')}</SheetDescription>
+            </SheetHeader>
+            <SheetBody>
+              <form
+                className="space-y-3"
+                onSubmit={(e) => {
+                  e.preventDefault();
+                  if (url.trim() && picked.length > 0 && !add.isPending) add.mutate();
+                }}
+              >
+                <div className="space-y-1.5">
+                  <Label htmlFor="feed-url">{t('url')}</Label>
+                  <Input id="feed-url" type="url" value={url} maxLength={2000} placeholder="https://blog.example.vn/feed" onChange={(e) => setUrl(e.target.value)} />
+                </div>
+                <div className="space-y-1.5">
+                  <p className="text-sm font-medium text-foreground">{t('channels')}</p>
+                  {live.length === 0 ? <p className="text-xs text-subtle-foreground">{t('noChannelsYet')}</p> : <ChannelPicks channels={live} value={picked} onChange={setPicked} disabled={add.isPending} />}
+                </div>
+                {add.error && <ErrorText>{errorMessage(add.error)}</ErrorText>}
+                <div className="flex gap-2 pt-1">
+                  <Button type="submit" className="max-md:min-h-11" disabled={!url.trim() || picked.length === 0 || add.isPending}>
+                    {add.isPending ? <Spinner className="text-current" /> : null}
+                    {t('save')}
+                  </Button>
+                  <Button type="button" variant="ghost" className="max-md:min-h-11" onClick={() => handleAddOpenChange(false)}>
+                    {tCommon('cancel')}
+                  </Button>
+                </div>
+              </form>
+            </SheetBody>
+          </SheetContent>
+        </Sheet>
       )}
       {feeds.isLoading ? (
         <Spinner />
@@ -152,7 +182,7 @@ export function SocialFeedsPage() {
           hint={t('emptyHint')}
           action={
             canManage ? (
-              <Button size="lg" onClick={() => document.getElementById('feed-url')?.focus()}>
+              <Button size="lg" className="max-md:min-h-11" onClick={() => setAddOpen(true)}>
                 {t('add')}
               </Button>
             ) : undefined

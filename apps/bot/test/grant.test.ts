@@ -147,6 +147,16 @@ describe('the egress allowlist', () => {
     for (const address of refused) expect(hostAllowed(address, allowed), address).toBe(false);
   });
 
+  it('refuses an address with a fragment, and reads an IP literal only against an exact IP entry (#7100)', () => {
+    expect(hostAllowed('wss://rtms.zoom.us/x#frag', allowed)).toBe(false);
+    expect(hostAllowed('wss://rtms.zoom.us#', allowed)).toBe(false);
+    // A suffix entry never matches an IP literal, however its last label reads.
+    expect(hostAllowed('wss://10.0.0.1', ['.0.0.1'])).toBe(false);
+    expect(hostAllowed('wss://203.0.113.7', ['.113.7', '.zoom.us'])).toBe(false);
+    expect(hostAllowed('wss://203.0.113.7', ['203.0.113.7'])).toBe(true);
+    expect(hostAllowed('wss://203.0.113.8', ['203.0.113.7'])).toBe(false);
+  });
+
   it('reads the list from the environment, trimmed and lower case, and falls back to Zoom alone', () => {
     expect(parseAllowedHosts(' .Zoom.us , media.example.test ,, ')).toEqual(['.zoom.us', 'media.example.test']);
     expect(parseAllowedHosts(undefined)).toEqual(DEFAULT_ALLOWED_HOSTS);
@@ -156,7 +166,7 @@ describe('the egress allowlist', () => {
   });
 
   it('refuses an entry that would allow a whole registry or that is not a host name, with a fixed word and not the entry', () => {
-    for (const bad of ['.', '.com', '.us', 'com', '*.zoom.us', 'https://zoom.us', 'zoom.us:443', 'zoom.us/x', '..zoom.us', 'zoom..us', '-a.zoom.us', 'bad host.us', '[::1]', '.zoom.us,.com']) {
+    for (const bad of ['.', '.com', '.us', 'com', '*.zoom.us', 'https://zoom.us', 'zoom.us:443', 'zoom.us/x', '..zoom.us', 'zoom..us', '-a.zoom.us', 'bad host.us', '[::1]', '.zoom.us,.com', '.0.0.1', '.113.7', '.1']) {
       expect(() => parseAllowedHosts(bad), bad).toThrow(AllowlistError);
     }
     try {

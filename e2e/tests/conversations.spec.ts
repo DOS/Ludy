@@ -90,17 +90,24 @@ test('answers, hides, notes and resolves a comment on a published post, and the 
   await panel.getByLabel('Tên liên hệ mới').fill('Chị Mai Hương');
   await panel.getByRole('button', { name: 'Tạo và gắn' }).click();
   await expect(panel.getByTestId('contact-name')).toHaveText('Chị Mai Hương');
+  // Right contact panel switches cleanly between Info and Notes & Tasks tabs (#7071).
+  await panel.getByTestId('contact-tab-work').click();
+  await expect(panel.getByTestId('conversation-tasks')).toBeVisible();
+  await panel.getByTestId('contact-tab-info').click();
   expect(sql<{ name: string }>(`SELECT p.name FROM ludy_kernel.conversation c JOIN ludy_kernel.party p ON p.org_id = c.org_id AND p.id = c.party_id JOIN ludy_kernel.tenant t ON t.org_id = c.org_id WHERE t.slug = :'slug'`, { slug })).toEqual([{ name: 'Chị Mai Hương' }]);
-  // The intent (CV3, #2306): the stack has no model, so there is no suggestion; a person applies a label, and the list shows it and filters by it.
+  // The intent (CV3, #2306): the stack has no model, so there is no suggestion; a person applies a label, and the list shows it and filters by it via the More filters popover (#7071).
   await expect(page.getByTestId('intent-suggested')).toHaveCount(0);
   await page.getByTestId('intent-select').selectOption('complaint');
   await expect(page.getByTestId('conversation-item').getByTestId('intent-applied')).toHaveText('Phàn nàn');
+  await page.getByTestId('inbox-more-filters-trigger').click();
   await page.getByTestId('inbox-intent').selectOption('spam');
+  await expect(page.getByTestId('inbox-more-filters-count')).toHaveText('1');
   await expect(page.getByTestId('conversation-item')).toHaveCount(0);
   await page.getByTestId('inbox-intent').selectOption('complaint');
   await expect(page.getByTestId('conversation-item')).toHaveCount(1);
   await page.getByTestId('inbox-intent').selectOption('');
   await expect(page.getByTestId('conversation-item')).toHaveCount(1);
+  await page.keyboard.press('Escape');
   await page.getByTestId('conversation-reopen').click();
   await expect(page.getByTestId('conversation-status')).not.toHaveText('Đã xong');
   expect(postId).not.toBe('');
@@ -147,7 +154,10 @@ test('answers, hides, notes and resolves a comment on a published post, and the 
   // without the message body, and clicking the channel link opens the Inbox on that thread.
   await page.goto(`/o/${slug}/contacts`);
   await page.getByRole('button', { name: 'Mở Chị Mai Hương' }).click();
-  const contactConvs = page.getByTestId('contact-conversations');
+  const contactSheet = page.getByTestId('contact-sheet');
+  await expect(contactSheet).toBeVisible();
+  await contactSheet.getByTestId('contact-tab-deals').click();
+  const contactConvs = contactSheet.getByTestId('contact-conversations');
   await expect(contactConvs).toContainText('Trang Bình Luận');
   await expect(contactConvs).toContainText('Bình luận');
   await expect(contactConvs).toContainText('Đang chờ');

@@ -9,8 +9,8 @@
 // already commit this month, recomputed in NUMERIC under the org's lock, plus this flight stays within the cap. Every other check of a launch (the account and org caps, the switches,
 // the plan's own validation, one boost per post) is kept: the run calls the same functions the approval of `ads.campaign.launch` calls.
 //
-// Over the rule's cap the run spends nothing: it saves the draft and marks the post `needs_approval`, which a person submits like any draft (a real Inbox item opened by the system is
-// a follow-up, see docs/plan/ads-write.md). Switching the rule off (or the kill switch) stops the next run at the guard and cancels the launches of the rule that have not started.
+// Over the rule's cap the run spends nothing: it saves the draft and marks the post `needs_approval`, and the sweep then files a real Inbox item for it (ads.autoboost.waiting and
+// ads.autoboost.prepare_approval, filed by kernel.proposal.request_system, #6539 part 2b): an ordinary ads.campaign.launch proposal that an owner or an admin approves. Switching the rule off (or the kill switch) stops the next run at the guard and cancels the launches of the rule that have not started.
 //
 // The AI coworker (Uy) only ranks and words a boost, through the AI budget meter, in the caller of `run_one`; the rule works on the threshold alone with AI off. Ads reads no Social
 // table: the post's words and link arrive in the command's input, copied by the caller, and only the post's id is kept.
@@ -26,6 +26,7 @@ import {
   zAdsAutoboostRule,
   zAdsAutoboostRunOne,
   zAdsAutoboostStateInput,
+  zId,
   type AdsAutoboostDueRule,
   type AdsAutoboostRuleView,
   type AdsAutoboostRun,
@@ -35,7 +36,7 @@ import { DomainError, defineCommand, defineQuery, type CommandContext, type Quer
 import { autoboostRuleHash, boostAmount, GOAL_OF_OBJECTIVE, ruleProblem } from './autoboost-rule.ts';
 import { boostsOf, isGoing } from './boost.ts';
 import { boostPlan, OBJECTIVE_OF_GOAL } from './boost-plan.ts';
-import { ADS_LAUNCH_QUEUED, accountOf, columnsOf, contextBase, planContext } from './campaign-draft.ts';
+import { ADS_LAUNCH_QUEUED, accountOf, columnsOf, contextBase, planContext, prepareLaunchOf } from './campaign-draft.ts';
 import { completePlan, maxSpendOf, planHash, validatePlan } from './campaign-plan.ts';
 import { addDays, todayIn } from './domain.ts';
 import { queueLaunch, refuseOverCaps } from './launch-ledger.ts';
@@ -429,5 +430,70 @@ export const adsAutoboostDue = defineQuery({
   },
 });
 
-export const autoboostCommands = [adsAutoboostPrepareEnable, adsAutoboostEnable, adsAutoboostDisable, adsAutoboostRunOne];
-export const autoboostQueries = [adsAutoboostState, adsAutoboostDue];
+// The posts that went over their rule's cap and still wait for a person (system): the draft is still a draft, the rule is still on, its flight has not started yet, and no request for
+// approval of the draft was ever filed (a request that was decided or ran out is not filed again: the person has answered). The sweep files one Inbox item for each, at most 20 a sweep.
+export interface AdsAutoboostWaiting {
+  postId: string;
+  draftId: string;
+}
+export const adsAutoboostWaiting = defineQuery({
+  name: 'ads.autoboost.waiting',
+  input: z.strictObject({}),
+  access: 'system',
+  handler: async (ctx: QueryContext): Promise<AdsAutoboostWaiting[]> => {
+    if (ctx.actor.type !== 'system') throw new DomainError('FORBIDDEN', 403, 'Chỉ hệ thống mới đọc được danh sách này');
+    const { rows } = await sql<{ post_id: string; draft_id: string }>`
+      SELECT b.post_id, b.draft_id
+      FROM ludy_ads.ad_autoboost_post b
+      JOIN ludy_ads.ad_campaign_draft d ON d.org_id = b.org_id AND d.id = b.draft_id
+      JOIN ludy_ads.ad_autoboost_rule r ON r.org_id = b.org_id AND r.id = b.rule_id
+      JOIN ludy_ads.ad_account a ON a.org_id = d.org_id AND a.id = d.ad_account_id
+      WHERE b.org_id = ${ctx.orgId}::uuid AND b.outcome = 'needs_approval' AND d.status = 'draft' AND r.enabled
+        -- Revision 1 is the draft as the run saved it: a person who changed it since (revision 2 and up) is the one to submit it, so the system never files a person's edit as its own.
+        AND d.revision = 1
+        -- The flight has not started, by the ad account's own calendar (launch_today safely handles NULL or unknown zones).
+        AND d.start_on >= ludy_ads.launch_today(a.time_zone)
+        AND NOT EXISTS (
+          SELECT 1 FROM ludy_kernel.proposal p
+          WHERE p.org_id = b.org_id AND p.command = 'ads.campaign.launch' AND p.payload @> pg_catalog.jsonb_build_object('draftId', b.draft_id::text)
+        )
+      ORDER BY b.created_at, b.id
+      LIMIT 20`.execute(ctx.trx);
+    return rows.map((r) => ({ postId: r.post_id, draftId: r.draft_id }));
+  },
+});
+
+// What the system's request for approval of a waiting draft is made of: the same request a person's submit makes (ads.campaign.prepare_launch, one shared function), for a draft that
+// an automatic Boost run saved over its cap and nothing else. It writes nothing (a preparer); kernel.proposal.request_system stores the proposal. Asked once per draft.
+export const adsAutoboostPrepareApproval = defineCommand({
+  name: 'ads.autoboost.prepare_approval',
+  input: z.strictObject({ draftId: zId }),
+  risk: 'R1',
+  sideEffect: 'internal',
+  access: 'system',
+  handler: async (ctx, input) => {
+    requireSystem(ctx);
+    const draftId = input.draftId.toLowerCase();
+    // The org's lock first (and a refusal while a request of the draft waits), so two sweeps racing for the same draft queue and the second sees the first's proposal.
+    await refuseOpenRequest(ctx, 'ads.campaign.launch', { draftId });
+    const waiting = await ctx.trx
+      .selectFrom('ludy_ads.ad_autoboost_post as b')
+      .innerJoin('ludy_ads.ad_autoboost_rule as r', (join) => join.onRef('r.org_id', '=', 'b.org_id').onRef('r.id', '=', 'b.rule_id'))
+      .select('b.id')
+      .where('b.org_id', '=', ctx.orgId)
+      .where('b.draft_id', '=', draftId)
+      .where('b.outcome', '=', 'needs_approval')
+      .where('r.enabled', '=', true)
+      .executeTakeFirst();
+    if (!waiting) throw new DomainError('ADS_AUTOBOOST_NOT_WAITING', 409, 'Bản nháp này không phải của một bài đang chờ duyệt vì vượt trần');
+    // Only the draft as the run saved it (revision 1): once a person has changed it, it is theirs to submit, and the system never files their edit as its own.
+    const saved = await ctx.trx.selectFrom('ludy_ads.ad_campaign_draft').select('id').where('org_id', '=', ctx.orgId).where('id', '=', draftId).where('revision', '=', 1).where('status', '=', 'draft').executeTakeFirst();
+    if (!saved) throw new DomainError('ADS_AUTOBOOST_NOT_WAITING', 409, 'Bản nháp này đã được sửa nên người dùng tự gửi duyệt');
+    const asked = await sql`SELECT 1 FROM ludy_kernel.proposal WHERE org_id = ${ctx.orgId}::uuid AND command = 'ads.campaign.launch' AND payload @> ${JSON.stringify({ draftId })}::jsonb LIMIT 1`.execute(ctx.trx);
+    if (asked.rows.length > 0) throw new DomainError('ADS_REQUEST_OPEN', 409, 'Bản nháp này đã được gửi duyệt');
+    return prepareLaunchOf(ctx, draftId);
+  },
+});
+
+export const autoboostCommands = [adsAutoboostPrepareEnable, adsAutoboostEnable, adsAutoboostDisable, adsAutoboostRunOne, adsAutoboostPrepareApproval];
+export const autoboostQueries = [adsAutoboostState, adsAutoboostDue, adsAutoboostWaiting];
