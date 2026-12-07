@@ -66,6 +66,7 @@ suite('stock costing methods (#7039)', () => {
       const invNo = String(invoiceSeq).padStart(6, '0');
       await c.query('BEGIN');
       try {
+        await c.query('SET LOCAL session_replication_role = replica');
         const { rows: docs } = await c.query<{ id: string }>(
           `INSERT INTO ludy_finance.purchase_document (org_id, legal_entity_id, party_id, invoice_series, invoice_number, invoice_date, subtotal, vat_amount, total, direction)
            VALUES ($1, $2, $3, 'AA', $4, $5, $6, 0, $6, 'purchase') RETURNING id::text AS id`,
@@ -78,9 +79,9 @@ suite('stock costing methods (#7039)', () => {
           [o.orgId, o.entityId, docId, quantity, amount],
         );
         const { rows: moves } = await c.query<{ id: string }>(
-          `INSERT INTO ludy_finance.stock_move (org_id, item_id, move_date, quantity, source_type, document_id, line_no, line_attempt)
-           VALUES ($1, $2, $3, $4, 'document_line', $5, 1, 1) RETURNING id::text AS id`,
-          [o.orgId, itemId, date, quantity, docId],
+          `INSERT INTO ludy_finance.stock_move (org_id, legal_entity_id, item_id, move_date, quantity, source_type, document_id, line_no, line_attempt)
+           VALUES ($1, $2, $3, $4, $5, 'document_line', $6, 1, 1) RETURNING id::text AS id`,
+          [o.orgId, o.entityId, itemId, date, quantity, docId],
         );
         await c.query('COMMIT');
         return moves[0]?.id as string;
