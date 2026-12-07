@@ -2,6 +2,19 @@
 
 What changed in each release that reaches the pilot. A release is a `v*` tag of `main`, deployed by `.github/workflows/deploy.yml`; how to cut one is in [docs/product-owner-config.md](docs/product-owner-config.md) ("Branches, environments and gates"). Pull request numbers link the detail. Releases `v0.3.5` through `v0.3.12` were published on GitHub Releases with per-PR Vietnamese release notes; the summary below covers the cumulative changes from `v0.3.12` through `v0.3.13` (227 non-merge commits, 92 migrations).
 
+## v0.3.24 (2026-12-07)
+
+Cumulative promotion from `dev` to `main` across Batches 14, 15a, 15, and 16a (#6987, #7013, #7000, #7017; 37 non-merge commits since `v0.3.23`, 14 migrations `20270507140000` through `20270508200000`).
+
+- **HR & Payroll (Stage 14A, 14B, 14C & Security)** (#6974, #6975, #6977, #6981, #7009; Refs #6971, #6972, #6973, #6997): ships the Stage 14A weekly unified HR action feed (`hr.action_feed`, 12 compliance obligations, L1 SECURITY DEFINER scoping, `0` LLM cost; #6977, #6981), Stage 14B JD-CV criteria screening (`hr.candidate_screen_draft`, C1 pseudonym, Law on AI human-decision safeguards) and source channel ROI tracking (`source_channel`; #6975), Stage 14C locked-run department personnel cost summary and formula-safe Excel export (#6974), and defense-in-depth role, legal-entity scope, and active manager visibility hardening on `ludy_hr.shift_swap_employees_active` (#7009).
+- **Finance & Accounting** (#6921, #6965, #6966, #6967, #6988, #6989, #6991, #6993, #7006; Refs #6715, #6898, #6916, #6918, #6925, #6926, #6927, #6934): ages opening-balance invoices in the org book currency (#6921, #7006); adds staff advance (`141`) open hints, month-close checklist items, and Ly purchase-document settlement proposals (#6965, #6966, #6967); adds year-end FX revaluation voucher pre-fill and UI (#6988); and moves fixed-asset end disposal proposals to their own table with re-prepare support and scoped RLS update probes (#6989, #6991, #6993).
+- **Ludy eSign, CRM, Inbox & Bio** (#6912, #6917, #6936, #6958, #6970, #6982, #6984, #6985, #6995, #6996, #6999; Refs #6820, #6827, #6828, #6829, #6830, #6831, #6956, #6980): ships the 1-click counter QR kiosk, mobile camera ID capture with EXIF strip, and Vy Vision ID photo KYC (#6958, #6970) plus synced `ludy.vn/esign` v13 benchmarks (#6982); adds Google Maps reviews in Inbox and `engage.review_new` wake (#6984, #6985); adds quiet past-customer check-in wakes and CRM lists (#6996), Bio inquiry forms (#6917), outside-hours fixed away auto-replies (#6912), quote-acceptance invariant folding (#6936), and Zalo ZNS booking reminder Step 0 invariant pre-registration (#6995, #6999).
+- **Projects, Notes, My Work, Calendar & Meetings** (#6931, #6932, #6963, #6969, #6976, #6986, #6990, #6992, #6994, #7004, #7012; Refs #4516, #6752, #6947, #6949, #7007): ships Projects Wave 15A visual multi-condition/action automation studio and 1-click templates (#7012, #7004) plus Wave 14B Slice 2 Filter popover and collapsible Kanban columns (#6963); upgrades My Work with the Todoist table view, nested sidebar, 7-day strip, 2-column Task Detail Modal, and Split-View Calendar rail (#6976, #6986); upgrades Notes with the 3-pane workspace, live slash block menu, 1-click Daily Note, `deadline_date`, personal `.ics`/webcal feeds, and opt-in 2-way CalDAV/Google/Microsoft timeblock write-back (#6931, #6932, #6969, #6992, #6994); and forwards `MEETINGS_DESKTOP_CAPTURE` in Compose with org-enablement reconnect gating (#6990).
+
+## v0.3.23 (2026-12-07)
+
+Pilot hotfix on `main` (#6979, #6978; Refs #4516, 1 non-merge commit, 0 migrations): enables the Meetings module and sets `MEETINGS_DESKTOP_CAPTURE` to `on` by default on pilot.
+
 ## v0.3.22 (2026-12-06)
 
 Cumulative promotion from `dev` to `main` across Batches 11, 12, and 13 (#6841, #6943, #6964; 101 non-merge commits, 31 migrations `20270504150000` through `20270507130000`).
