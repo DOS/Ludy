@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Reusable, zero-dependency, theme-aware SVG charts and product window frames for all 6 ludy.vn landing pages.
 // Pure Server Components using only semantic CSS variables so light and dark modes stay crisp and WCAG AA compliant.
+// SVGs render pure geometry (no <text> inside <svg>) while axis/value labels render as semantic HTML for crisp fonts and deterministic axe contrast.
 import type { ReactNode } from 'react';
 import type { Tone } from '../../content/vi';
 import { Chip } from '../landing/ui';
@@ -72,7 +73,6 @@ export function DualBarTrendChart({
   secondaryLabel,
   trendLabel,
   data,
-  unit = '',
 }: {
   title: string;
   ariaLabel: string;
@@ -84,15 +84,15 @@ export function DualBarTrendChart({
 }) {
   const maxVal = Math.max(...data.flatMap((d) => [d.primary, d.secondary, d.trend ?? 0]), 1);
   const w = 440;
-  const h = 176;
-  const padL = 34;
-  const padR = 12;
-  const padT = 14;
-  const padB = 26;
+  const h = 136;
+  const padL = 8;
+  const padR = 8;
+  const padT = 10;
+  const padB = 6;
   const chartW = w - padL - padR;
   const chartH = h - padT - padB;
   const step = chartW / Math.max(data.length, 1);
-  const barW = Math.min(16, step * 0.28);
+  const barW = Math.min(18, step * 0.28);
 
   const yOf = (val: number) => padT + chartH - (val / maxVal) * chartH;
   const trendPoints = data
@@ -124,15 +124,7 @@ export function DualBarTrendChart({
       <svg viewBox={`0 0 ${w} ${h}`} role="img" aria-label={ariaLabel} className="mt-2 h-auto w-full">
         {[0.25, 0.5, 0.75, 1].map((ratio) => {
           const y = padT + chartH * (1 - ratio);
-          return (
-            <g key={ratio}>
-              <line x1={padL} y1={y} x2={w - padR} y2={y} stroke="var(--line)" strokeWidth={1} strokeDasharray="3 3" />
-              <text x={padL - 6} y={y + 3} textAnchor="end" fontSize="9.5" fill="var(--muted)">
-                {Math.round(maxVal * ratio)}
-                {unit}
-              </text>
-            </g>
-          );
+          return <line key={ratio} x1={padL} y1={y} x2={w - padR} y2={y} stroke="var(--line)" strokeWidth={1} strokeDasharray="3 3" />;
         })}
         <line x1={padL} y1={padT + chartH} x2={w - padR} y2={padT + chartH} stroke="var(--line-strong)" strokeWidth={1} />
         {data.map((d, i) => {
@@ -143,9 +135,6 @@ export function DualBarTrendChart({
             <g key={d.label}>
               <rect x={cx - barW - 2} y={padT + chartH - h1} width={barW} height={h1} rx={3} fill="var(--accent)" />
               <rect x={cx + 2} y={padT + chartH - h2} width={barW} height={h2} rx={3} fill="var(--line-strong)" />
-              <text x={cx} y={h - 8} textAnchor="middle" fontSize="10" fill="var(--muted)">
-                {d.label}
-              </text>
             </g>
           );
         })}
@@ -168,6 +157,13 @@ export function DualBarTrendChart({
           </>
         ) : null}
       </svg>
+      <div className="mt-1.5 grid gap-1 text-center text-[11px] text-muted" style={{ gridTemplateColumns: `repeat(${data.length}, minmax(0, 1fr))` }}>
+        {data.map((d) => (
+          <span key={d.label} className="truncate">
+            {d.label}
+          </span>
+        ))}
+      </div>
     </div>
   );
 }
@@ -201,16 +197,21 @@ export function DonutChart({
   segments: readonly DonutSegment[];
 }) {
   const total = Math.max(segments.reduce((acc, s) => acc + s.value, 0), 1);
-  const r = 44;
+  const r = 42;
   const c = 2 * Math.PI * r;
   let offset = 0;
 
   return (
     <div className="min-w-0 rounded-lg border border-line bg-bg p-3.5">
-      <div className="text-xs font-semibold text-fg">{title}</div>
+      <div className="flex flex-wrap items-baseline justify-between gap-2">
+        <span className="text-xs font-semibold text-fg">{title}</span>
+        <span className="num text-xs font-semibold text-fg">
+          {centerValue} <span className="font-normal text-muted">({centerSub})</span>
+        </span>
+      </div>
       <div className="mt-3 flex flex-col items-center gap-4 sm:flex-row">
-        <svg viewBox="0 0 120 120" role="img" aria-label={ariaLabel} className="size-28 shrink-0">
-          <circle cx={60} cy={60} r={r} fill="none" stroke="var(--surface-2)" strokeWidth={14} />
+        <svg viewBox="0 0 112 112" role="img" aria-label={ariaLabel} className="size-24 shrink-0">
+          <circle cx={56} cy={56} r={r} fill="none" stroke="var(--surface-2)" strokeWidth={14} />
           {segments.map((seg) => {
             const len = (seg.value / total) * c;
             const dashOffset = -offset;
@@ -218,24 +219,18 @@ export function DonutChart({
             return (
               <circle
                 key={seg.label}
-                cx={60}
-                cy={60}
+                cx={56}
+                cy={56}
                 r={r}
                 fill="none"
                 stroke={SEGMENT_VARS[seg.color].stroke}
                 strokeWidth={14}
                 strokeDasharray={`${Math.max(len - 2, 1)} ${c}`}
                 strokeDashoffset={dashOffset}
-                transform="rotate(-90 60 60)"
+                transform="rotate(-90 56 56)"
               />
             );
           })}
-          <text x={60} y={57} textAnchor="middle" fontSize="14" fontWeight="700" fill="var(--fg)">
-            {centerValue}
-          </text>
-          <text x={60} y={71} textAnchor="middle" fontSize="9.5" fill="var(--muted)">
-            {centerSub}
-          </text>
         </svg>
         <ul className="flex w-full min-w-0 flex-1 flex-col gap-2 text-xs">
           {segments.map((seg) => (
@@ -272,9 +267,6 @@ export function FunnelChart({
   stages: readonly FunnelStage[];
 }) {
   const maxVal = Math.max(...stages.map((s) => s.value), 1);
-  const w = 400;
-  const rowH = 32;
-  const h = stages.length * rowH + 8;
 
   return (
     <div className="min-w-0 rounded-lg border border-line bg-bg p-3.5">
@@ -282,29 +274,24 @@ export function FunnelChart({
         <span className="text-xs font-semibold text-fg">{title}</span>
         {subtitle ? <span className="text-[11px] text-muted">{subtitle}</span> : null}
       </div>
-      <svg viewBox={`0 0 ${w} ${h}`} role="img" aria-label={ariaLabel} className="mt-2.5 h-auto w-full">
+      <div role="img" aria-label={ariaLabel} className="mt-3 flex flex-col gap-2.5">
         {stages.map((stage, i) => {
-          const y = i * rowH + 4;
-          const barMaxW = 190;
-          const barW = Math.max((stage.value / maxVal) * barMaxW, 24);
+          const pct = Math.max(Math.round((stage.value / maxVal) * 100), 12);
           const fill = i === stages.length - 1 ? 'var(--ok)' : i === 0 ? 'var(--accent)' : 'var(--brand-spark)';
           return (
-            <g key={stage.label}>
-              <text x={0} y={y + 15} fontSize="11" fontWeight="500" fill="var(--fg)">
-                {stage.label}
-              </text>
-              <rect x={110} y={y + 3} width={barMaxW} height={18} rx={4} fill="var(--surface-2)" />
-              <rect x={110} y={y + 3} width={barW} height={18} rx={4} fill={fill} />
-              <text x={308} y={y + 15} fontSize="10.5" fontWeight="600" fill="var(--fg)">
-                {stage.display}
-              </text>
-              <text x={398} y={y + 15} textAnchor="end" fontSize="10" fill="var(--muted)">
-                {stage.rate}
-              </text>
-            </g>
+            <div key={stage.label} className="grid grid-cols-[minmax(0,1fr)_auto] items-center gap-x-3 gap-y-1 text-xs">
+              <span className="truncate font-medium text-fg">{stage.label}</span>
+              <span className="num text-right text-[11px] text-muted">
+                <span className="font-semibold text-fg">{stage.display}</span> · {stage.rate}
+              </span>
+              <svg viewBox="0 0 200 10" aria-hidden="true" className="col-span-2 h-2.5 w-full">
+                <rect x={0} y={0} width={200} height={10} rx={5} fill="var(--surface-2)" />
+                <rect x={0} y={0} width={pct * 2} height={10} rx={5} fill={fill} />
+              </svg>
+            </div>
           );
         })}
-      </svg>
+      </div>
     </div>
   );
 }
@@ -334,53 +321,49 @@ export function VerticalBarChart({
 }) {
   const maxVal = Math.max(...data.map((d) => d.value), capValue ?? 0, 1) * 1.15;
   const w = 400;
-  const h = 152;
-  const padL = 30;
-  const padR = 10;
-  const padT = 16;
-  const padB = 24;
+  const h = 112;
+  const padL = 8;
+  const padR = 8;
+  const padT = 8;
+  const padB = 6;
   const chartW = w - padL - padR;
   const chartH = h - padT - padB;
   const step = chartW / Math.max(data.length, 1);
-  const barW = Math.min(24, step * 0.52);
+  const barW = Math.min(28, step * 0.5);
   const yOf = (val: number) => padT + chartH - (val / maxVal) * chartH;
 
   return (
     <div className="min-w-0 rounded-lg border border-line bg-bg p-3.5">
-      <div className="flex flex-wrap items-baseline justify-between gap-2">
+      <div className="flex flex-wrap items-center justify-between gap-2">
         <span className="text-xs font-semibold text-fg">{title}</span>
-        {subtitle ? <span className="text-[11px] text-muted">{subtitle}</span> : null}
+        <div className="flex items-center gap-2 text-[11px] text-muted">
+          {subtitle ? <span>{subtitle}</span> : null}
+          {capLabel ? <Chip tone="warn">{capLabel}</Chip> : null}
+        </div>
       </div>
       <svg viewBox={`0 0 ${w} ${h}`} role="img" aria-label={ariaLabel} className="mt-2 h-auto w-full">
         <line x1={padL} y1={padT + chartH} x2={w - padR} y2={padT + chartH} stroke="var(--line-strong)" strokeWidth={1} />
         {capValue !== undefined ? (
-          <g>
-            <line x1={padL} y1={yOf(capValue)} x2={w - padR} y2={yOf(capValue)} stroke="var(--warn)" strokeWidth={1.25} strokeDasharray="4 3" />
-            {capLabel ? (
-              <text x={w - padR} y={yOf(capValue) - 4} textAnchor="end" fontSize="9.5" fontWeight="600" fill="var(--warn)">
-                {capLabel}
-              </text>
-            ) : null}
-          </g>
+          <line x1={padL} y1={yOf(capValue)} x2={w - padR} y2={yOf(capValue)} stroke="var(--warn)" strokeWidth={1.5} strokeDasharray="4 3" />
         ) : null}
         {data.map((d, i) => {
           const cx = padL + step * i + step / 2;
           const barH = (d.value / maxVal) * chartH;
           const fill = d.highlight === 'warn' ? 'var(--warn)' : d.highlight === 'ok' ? 'var(--ok)' : 'var(--accent)';
-          return (
-            <g key={d.label}>
-              <rect x={cx - barW / 2} y={padT + chartH - barH} width={barW} height={barH} rx={4} fill={fill} />
-              <text x={cx} y={padT + chartH - barH - 4} textAnchor="middle" fontSize="9.5" fontWeight="600" fill="var(--fg)">
-                {d.value}
-                {unit}
-              </text>
-              <text x={cx} y={h - 6} textAnchor="middle" fontSize="10" fill="var(--muted)">
-                {d.label}
-              </text>
-            </g>
-          );
+          return <rect key={d.label} x={cx - barW / 2} y={padT + chartH - barH} width={barW} height={barH} rx={4} fill={fill} />;
         })}
       </svg>
+      <div className="mt-1.5 grid gap-1 text-center text-[11px]" style={{ gridTemplateColumns: `repeat(${data.length}, minmax(0, 1fr))` }}>
+        {data.map((d) => (
+          <div key={d.label} className="min-w-0">
+            <div className={`num font-semibold ${d.highlight === 'warn' ? 'text-warn' : 'text-fg'}`}>
+              {d.value}
+              {unit}
+            </div>
+            <div className="truncate text-muted">{d.label}</div>
+          </div>
+        ))}
+      </div>
     </div>
   );
 }
@@ -404,11 +387,11 @@ export function BurndownChart({
 }) {
   const maxVal = Math.max(...ideal, ...actual, 1);
   const w = 400;
-  const h = 152;
-  const padL = 28;
-  const padR = 14;
-  const padT = 14;
-  const padB = 24;
+  const h = 116;
+  const padL = 12;
+  const padR = 12;
+  const padT = 10;
+  const padB = 8;
   const chartW = w - padL - padR;
   const chartH = h - padT - padB;
   const xOf = (i: number) => padL + (i / Math.max(labels.length - 1, 1)) * chartW;
@@ -439,14 +422,14 @@ export function BurndownChart({
         <polyline fill="none" stroke="var(--line-strong)" strokeWidth={1.5} strokeDasharray="4 3" points={idealPts} />
         <polyline fill="none" stroke="var(--accent)" strokeWidth={2.25} strokeLinecap="round" strokeLinejoin="round" points={actualPts} />
         {actual.map((v, i) => (
-          <circle key={labels[i] ?? i} cx={xOf(i)} cy={yOf(v)} r={3} fill="var(--surface)" stroke="var(--accent)" strokeWidth={2.25} />
-        ))}
-        {labels.map((label, i) => (
-          <text key={label} x={xOf(i)} y={h - 6} textAnchor="middle" fontSize="10" fill="var(--muted)">
-            {label}
-          </text>
+          <circle key={labels[i] ?? i} cx={xOf(i)} cy={yOf(v)} r={3.2} fill="var(--surface)" stroke="var(--accent)" strokeWidth={2.25} />
         ))}
       </svg>
+      <div className="mt-1.5 flex items-center justify-between text-[11px] text-muted">
+        {labels.map((label) => (
+          <span key={label}>{label}</span>
+        ))}
+      </div>
     </div>
   );
 }
@@ -491,31 +474,26 @@ export function MiniBarStrip({ values, tone = 'accent' }: { values: readonly num
 
 export function SignatureSealSvg({ signerLabel, stampLabel, ariaLabel }: { signerLabel: string; stampLabel: string; ariaLabel: string }) {
   return (
-    <svg viewBox="0 0 280 84" role="img" aria-label={ariaLabel} className="h-auto w-full max-w-[280px]">
-      <rect x={1} y={1} width={278} height={82} rx={6} fill="var(--surface)" stroke="var(--line)" strokeWidth={1} />
-      <path
-        d="M 18 54 C 28 24, 44 22, 46 46 C 48 64, 62 28, 76 34 C 86 38, 82 54, 96 48 C 112 42, 124 28, 136 44 C 144 54, 154 44, 168 42"
-        fill="none"
-        stroke="var(--fg)"
-        strokeWidth={2.25}
-        strokeLinecap="round"
-        strokeLinejoin="round"
-      />
-      <line x1={16} y1={64} x2={172} y2={64} stroke="var(--line-strong)" strokeWidth={1} />
-      <text x={16} y={76} fontSize="9.5" fill="var(--muted)">
-        {signerLabel}
-      </text>
-      <g transform="translate(226, 42)">
-        <circle cx={0} cy={0} r={30} fill="none" stroke="var(--bad)" strokeWidth={1.75} />
-        <circle cx={0} cy={0} r={24} fill="none" stroke="var(--bad)" strokeWidth={1} strokeDasharray="3 2" />
-        <text x={0} y={-3} textAnchor="middle" fontSize="8" fontWeight="700" fill="var(--bad)">
-          {stampLabel}
-        </text>
-        <text x={0} y={9} textAnchor="middle" fontSize="7" fontWeight="600" fill="var(--bad)">
-          LUDY SEAL
-        </text>
-      </g>
-    </svg>
+    <div className="w-full max-w-[280px] rounded-md border border-line bg-surface p-2.5">
+      <div className="flex items-center justify-between gap-2">
+        <svg viewBox="0 0 180 56" role="img" aria-label={ariaLabel} className="h-12 w-full max-w-[180px]">
+          <path
+            d="M 10 42 C 20 12, 36 10, 38 34 C 40 50, 54 16, 68 22 C 78 26, 74 42, 88 36 C 104 30, 116 16, 128 32 C 136 42, 146 32, 166 30"
+            fill="none"
+            stroke="var(--fg)"
+            strokeWidth={2.25}
+            strokeLinecap="round"
+            strokeLinejoin="round"
+          />
+          <line x1={6} y1={50} x2={174} y2={50} stroke="var(--line-strong)" strokeWidth={1} />
+        </svg>
+        <div className="flex size-14 shrink-0 flex-col items-center justify-center rounded-full border-2 border-dashed border-bad bg-surface text-center">
+          <span className="text-[8px] leading-tight font-bold text-bad">{stampLabel}</span>
+          <span className="text-[7px] leading-tight font-semibold text-bad">LUDY</span>
+        </div>
+      </div>
+      <div className="mt-1.5 text-[11px] text-muted">{signerLabel}</div>
+    </div>
   );
 }
 
@@ -532,7 +510,6 @@ export function QrCodeSvg({ ariaLabel }: { ariaLabel: string }) {
   ];
   return (
     <svg viewBox="0 0 88 88" role="img" aria-label={ariaLabel} className="size-20 shrink-0 rounded-md border border-line bg-surface p-1.5">
-      {/* Three finder squares */}
       {[
         [0, 0],
         [56, 0],
