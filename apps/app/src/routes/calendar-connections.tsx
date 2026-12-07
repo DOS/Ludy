@@ -283,7 +283,6 @@ function AppleCalendarGuide({
             variant="outline"
             size="sm"
             disabled={busy}
-            aria-label={t('appleCalendarOpenFeedAria')}
             data-testid="apple-calendar-open-feed"
             className="max-md:min-h-11"
             onClick={onOpenFeed}
@@ -301,7 +300,6 @@ function AppleCalendarGuide({
             variant="outline"
             size="sm"
             disabled={busy}
-            aria-label={t('appleCalendarOpenCaldavAria')}
             data-testid="apple-calendar-open-caldav"
             className="max-md:min-h-11"
             onClick={onOpenCaldav}

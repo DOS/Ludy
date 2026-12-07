@@ -11,6 +11,7 @@ import { ProjectIcon } from '@ludy/ui/components/project-icon';
 import { cn } from '@ludy/ui/lib/utils';
 import { errorMessage } from '../lib/api.ts';
 import type { MyWorkCalendarItem } from '../lib/my-work.ts';
+import { taskTitleText } from '../lib/task-title.ts';
 import { ErrorText, ListSkeleton } from './ui.tsx';
 
 export interface MyWorkSplitCalendarRailProps {
@@ -144,6 +145,7 @@ export function MyWorkSplitCalendarRail({
             {items.map((item) => {
               const todo = item.todo;
               const teamTask = item.task;
+              const teamTaskTitle = teamTask ? (item.title ?? taskTitleText(teamTask)) : null;
               return (
                 <li
                   key={item.id}
@@ -222,16 +224,16 @@ export function MyWorkSplitCalendarRail({
                         </Button>
                       )}
                     </div>
-                  ) : teamTask ? (
+                  ) : teamTask && teamTaskTitle !== null ? (
                     <div className="space-y-1.5">
-                      <p className="truncate font-medium text-foreground">{item.title ?? teamTask.title}</p>
+                      <p className="truncate font-medium text-foreground">{teamTaskTitle}</p>
                       {writer && onScheduleTeamTask && (
                         <Button
                           type="button"
                           size="xs"
                           variant="outline"
                           onClick={() => onScheduleTeamTask(item)}
-                          aria-label={t('calendar.scheduleFocusBlockAria', { title: item.title ?? teamTask.title })}
+                          aria-label={t('calendar.scheduleFocusBlockAria', { title: teamTaskTitle })}
                           data-testid={`split-rail-focus-block-${teamTask.id}`}
                           className="gap-1 max-md:min-h-11"
                         >
