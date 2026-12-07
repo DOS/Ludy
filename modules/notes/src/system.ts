@@ -196,7 +196,6 @@ const todoCalendarInboundReconcile = defineCommand({
   risk: 'R1',
   sideEffect: 'internal',
   access: 'system',
-  target: (input) => ({ type: 'kernel.calendar_event', id: input.eventId }),
   handler: async (ctx, input): Promise<TodoCalendarInboundReconcileResult> => {
     assertSystem(ctx);
     const { rows } = await sql<{

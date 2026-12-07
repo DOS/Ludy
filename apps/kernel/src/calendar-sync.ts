@@ -460,8 +460,8 @@ async function readAgendaAndInboundTodos(
   }
 }
 
-// Reconciles externally rescheduled or deleted Ludy-owned kind='todo' events back to ludy_notes.todo and
-// ludy_kernel.calendar_event via Runtime.execute(), updating synced_hash so the next outbound pass does not echo.
+// Reconciles externally rescheduled or deleted Ludy-owned kind='todo' events back to the personal to-do and
+// calendar event via Runtime.execute(), updating synced_hash so the next outbound pass does not echo.
 async function reconcileInboundTodoEvents(
   deps: CalendarSyncDeps,
   job: CalendarSyncJob,
