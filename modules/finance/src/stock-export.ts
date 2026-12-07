@@ -4,13 +4,26 @@
 // quantities exact through the decimal cells, text never read as a formula. Labels stay Vietnamese in every locale.
 import ExcelJS from 'exceljs';
 import { z } from 'zod';
-import { zId, zStockMonth, type StockCard, type StockReportRow } from '@ludy/kernel-contract';
+import { zId, zStockMonth, type StockCard, type StockCostingMethod, type StockReportRow } from '@ludy/kernel-contract';
 import type { MemberRole } from '@ludy/db';
 import { defineCommand } from '@ludy/kernel-runtime';
 import { decimalCell, setMoneyCell as setMoney, setTextCell as setText } from './export.ts';
 
 const monthLabel = (month: string) => `${month.slice(5, 7)}/${month.slice(0, 4)}`;
-const SOURCES: Record<string, string> = { document_line: 'Từ hóa đơn', manual: 'Nhập tay', reversal: 'Đảo', order_line: 'Từ đơn hàng sàn' };
+const SOURCES: Record<string, string> = {
+  document_line: 'Từ hóa đơn',
+  manual: 'Nhập tay',
+  reversal: 'Đảo',
+  order_line: 'Từ đơn hàng sàn',
+  count: 'Kiểm kê',
+  crm_order_line: 'Từ đơn bán hàng',
+  sale_return: 'Khách trả hàng',
+};
+const COSTING_METHOD_LABELS: Record<StockCostingMethod, string> = {
+  monthly_weighted_average: 'Bình quân gia quyền cuối kỳ',
+  moving_average: 'Bình quân gia quyền tức thời',
+  fifo: 'Nhập trước xuất trước (FIFO)',
+};
 
 // A quantity or a unit cost, exact: a number while Excel keeps it as written, else the decimal as text.
 function setDecimal(cell: ExcelJS.Cell, value: string): void {
@@ -25,10 +38,21 @@ function setDecimal(cell: ExcelJS.Cell, value: string): void {
 }
 
 // brand: the product name users see (BRAND_NAME, #1045), as the file's creator.
-export async function buildStockWorkbook(month: string, report: readonly StockReportRow[], card: StockCard | null, orgName: string, brand = 'Ludy'): Promise<Uint8Array> {
+export async function buildStockWorkbook(
+  month: string,
+  report: readonly StockReportRow[],
+  card: StockCard | null,
+  orgName: string,
+  brand = 'Ludy',
+  costingMethod?: StockCostingMethod,
+): Promise<Uint8Array> {
+  const activeMethod = costingMethod ?? report[0]?.costingMethod ?? card?.costingMethod;
+  const showMethodCol = costingMethod !== undefined || report.some((r) => r.costingMethod !== undefined);
   const workbook = new ExcelJS.Workbook();
   workbook.creator = brand;
-  workbook.title = `Nhập xuất tồn tháng ${monthLabel(month)} ${orgName}`;
+  workbook.title = activeMethod
+    ? `Nhập xuất tồn tháng ${monthLabel(month)} ${orgName} - ${COSTING_METHOD_LABELS[activeMethod]}`
+    : `Nhập xuất tồn tháng ${monthLabel(month)} ${orgName}`;
   const sheet = workbook.addWorksheet('Nhập xuất tồn');
   sheet.columns = [
     { key: 'code', width: 16 },
@@ -44,6 +68,7 @@ export async function buildStockWorkbook(month: string, report: readonly StockRe
     { key: 'closingValue', width: 18 },
     { key: 'unitCost', width: 18 },
     { key: 'state', width: 14 },
+    ...(showMethodCol ? [{ key: 'costingMethod', width: 28 }] : []),
   ];
   const head = sheet.addRow([]);
   const titles: Record<string, string> = {
@@ -60,6 +85,7 @@ export async function buildStockWorkbook(month: string, report: readonly StockRe
     closingValue: 'Cuối kỳ (giá trị)',
     unitCost: 'Đơn giá bình quân',
     state: 'Tình trạng',
+    ...(showMethodCol ? { costingMethod: 'Phương pháp tính giá' } : {}),
   };
   for (const [key, title] of Object.entries(titles)) setText(head.getCell(key), title);
   head.font = { bold: true };
@@ -79,6 +105,10 @@ export async function buildStockWorkbook(month: string, report: readonly StockRe
     setMoney(row.getCell('closingValue'), r.closingValue);
     if (r.unitCost !== null) setDecimal(row.getCell('unitCost'), r.unitCost);
     setText(row.getCell('state'), r.closed ? 'Đã chốt sổ' : 'Tạm tính');
+    if (showMethodCol) {
+      const rowMethod = r.costingMethod ?? activeMethod;
+      if (rowMethod) setText(row.getCell('costingMethod'), COSTING_METHOD_LABELS[rowMethod]);
+    }
   }
   if (card) {
     const cardSheet = workbook.addWorksheet('Thẻ kho');
