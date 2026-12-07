@@ -45,6 +45,8 @@ function mockDb(rows: unknown[] = []): Kysely<unknown> {
 
 function build(botOn: boolean, options: { rows?: unknown[]; entitlements?: readonly string[] } = {}) {
   const calls = { authenticate: 0, orgless: 0 };
+  // The commands the runtime was asked to execute: a refused piece must leave this empty (a call would also fail the test, there is no command here).
+  const executed: string[] = [];
   const config = loadConfig({
     DATABASE_URL: 'postgres://localhost/x',
     AUTH_JWT_SECRET: 'unit-test-jwt-secret-0123456789abcdef',
@@ -63,6 +65,10 @@ function build(botOn: boolean, options: { rows?: unknown[]; entitlements?: reado
   const runtime = {
     installed: () => true,
     modules: () => ['kernel', 'meetings'],
+    execute: async (command: string) => {
+      executed.push(command);
+      throw new Error('no command may run in this test');
+    },
     orgless: async (fn: (db: unknown) => Promise<unknown>) => {
       calls.orgless += 1;
       return fn(mockDb(options.rows ?? []));
@@ -83,7 +89,7 @@ function build(botOn: boolean, options: { rows?: unknown[]; entitlements?: reado
   const exchange = (body: unknown, headers: Record<string, string> = {}) =>
     app.request('/api/bot/exchange', { method: 'POST', headers: { 'content-type': 'application/json', ...headers }, body: typeof body === 'string' ? body : JSON.stringify(body) });
   const chunk = (headers: Record<string, string> = {}, query = 'seq=0&lengthSeconds=15') => app.request(`/api/bot/chunk?${query}`, { method: 'POST', headers: { 'content-type': 'audio/webm', 'content-length': '3', ...headers }, body: 'abc' });
-  return { calls, exchange, chunk };
+  return { calls, executed, exchange, chunk };
 }
 
 describe('what the bot route answers inside the transaction (#6081)', () => {
@@ -174,6 +180,31 @@ describe('the meeting bot routes at the edge (#6081)', () => {
     const missing = await build(true, { rows: [session] }).chunk({ authorization: `Bearer ${GRANT}` }, query(0));
     expect(missing.status).toBe(409);
     expect(await missing.json()).toMatchObject({ code: 'BOT_NOTICE_PENDING' });
+  });
+
+  // #7147: the notice gate at the edge reads `startedAgoMs` before the body (#7111). A value that is not a whole number of at most nine digits goes in as 0 there, and `takeLivePiece` then answers 400 before the
+  // body is read, so the gate can neither be skipped nor fed a number it did not read. Pinned here so a later refactor cannot parse it after the body, or default it. The session is confirmed and the store of this
+  // app is `{}`: a call to it would be a 5xx, so a 400 is the proof that the body was not read, sealed or stored; no chunk command runs either.
+  it('answers 400 for a startedAgoMs that is not a whole number of at most nine digits, before the body is read and with no chunk command run', async () => {
+    const session = {
+      org_id: '01900000-0000-7000-8000-000000000001',
+      session_id: '01900000-0000-7000-8000-0000000000b1',
+      meeting_id: MEETING,
+      recorder_user_id: '01900000-0000-7000-8000-0000000000aa',
+      notice_age_ms: '10000',
+    };
+    const base = 'seq=0&lengthSeconds=15';
+    const queries = [`${base}&startedAgoMs=abc`, `${base}&startedAgoMs=-1`, `${base}&startedAgoMs=1e3`, `${base}&startedAgoMs=`, base, `${base}&startedAgoMs=1234567890`];
+    for (const query of queries) {
+      const { chunk, executed } = build(true, { rows: [session] });
+      const answer = await chunk({ authorization: `Bearer ${GRANT}` }, query);
+      expect(answer.status, query).toBe(400);
+      expect(await answer.json(), query).toMatchObject({ code: 'BAD_REQUEST' });
+      expect(executed, query).toEqual([]);
+    }
+    // The same piece with a whole number is past the gate and the shape checks: it reaches the body, which this app has no store for (a 5xx, not a 400), so the 400s above were about the claim alone.
+    const { chunk } = build(true, { rows: [session] });
+    expect((await chunk({ authorization: `Bearer ${GRANT}` }, `${base}&startedAgoMs=100`)).status).not.toBe(400);
   });
 
   it('answer the same 401 when the org is not entitled to meetings, even if SQL returned a session row', async () => {
