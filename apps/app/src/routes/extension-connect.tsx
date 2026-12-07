@@ -96,7 +96,7 @@ export function ExtensionConnectPage({ initialSearch }: { initialSearch?: string
     onSuccess: (code) => {
       if (!request || !org) return;
       forgetConnect();
-      window.location.assign(connectRedirect(request, { code, org: org.slug }));
+      window.location.assign(connectRedirect(request, { code, org: org.slug, orgName: org.name }));
     },
   });
 

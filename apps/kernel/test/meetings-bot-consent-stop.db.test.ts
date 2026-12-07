@@ -153,6 +153,16 @@ suite('meeting bot consent, one-click stop and delete, and dropped-stream end (L
     expect(audits[0]?.detail).toEqual({ meetingId: bot.meetingId, sessionId: bot.started.sessionId });
   });
 
+  // #7106: the edge reads how long ago the notice was confirmed from the session itself (an age by the database's own clock), so it can refuse a pre-notice piece before the body is read.
+  it('tells the edge how long ago the notice was confirmed, and nothing while it is not', async () => {
+    const bot = await claimedBot('recorder');
+    expect(await verifyBotToken(appDb, bot.exchanged.token, FULL_BILLING)).toMatchObject({ sessionId: bot.started.sessionId, noticeAgeMs: null });
+    await sqlAdmin("UPDATE ludy_meetings.bot_session SET notice_confirmed_at = now() - interval '30 seconds' WHERE id = $1", [bot.started.sessionId]);
+    const verified = await verifyBotToken(appDb, bot.exchanged.token, FULL_BILLING);
+    expect(verified?.noticeAgeMs).toBeGreaterThanOrEqual(30_000);
+    expect(verified?.noticeAgeMs).toBeLessThan(60_000);
+  });
+
   // #7098 (ADR-0052: no audio is stored before the notice): the kernel keeps a piece only if its audio began after the moment the recorder confirmed the notice. The start is the database's now() less what the bot says.
   it('refuses a piece whose audio began before the notice was confirmed, and keeps one that began after it', async () => {
     const bot = await claimedBot('recorder');

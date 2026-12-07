@@ -19,6 +19,7 @@ import { stockMoveLockKey } from './domain/stock-close.ts';
 import { isSaleOut, normalizeAlias, oppositeQuantity, plainQuantity, returnableQuantity, sameUnit } from './domain/stock.ts';
 import { resolveLegalEntity } from './legal-entity.ts';
 import { databaseToday } from './period-lock.ts';
+import { loadWarehouseForRead } from './stock-warehouse.ts';
 
 const ALL: readonly MemberRole[] = ['owner', 'admin', 'member', 'viewer'];
 const EDITORS: readonly MemberRole[] = ['owner', 'admin', 'member'];
@@ -33,6 +34,7 @@ export interface StockMoveWrite {
   date: string;
   // Signed decimal string, not zero.
   quantity: string;
+  warehouseId?: string | null | undefined;
   source:
     | { type: 'document_line'; documentId: string; lineNo: number }
     | { type: 'manual'; opening?: false }
@@ -136,6 +138,7 @@ export async function writeStockMove(ctx: CommandContext, move: StockMoveWrite):
       reverses_move_id: move.source.type === 'reversal' ? move.source.reversesMoveId : null,
       return_of_move_id: move.source.type === 'sale_return' ? move.source.returnOfMoveId : null,
       is_opening: move.source.type === 'manual' && move.source.opening === true,
+      warehouse_id: move.warehouseId ?? null,
       created_by: userId,
     })
     .returning('id')
@@ -296,7 +299,7 @@ export const stockMoveReverse = defineCommand({
   handler: async (ctx, input): Promise<{ id: string }> => {
     const move = await ctx.trx
       .selectFrom('ludy_finance.stock_move')
-      .select(['id', 'item_id', 'quantity', 'source_type', 'return_of_move_id', 'is_opening'])
+      .select(['id', 'item_id', 'quantity', 'source_type', 'return_of_move_id', 'is_opening', 'warehouse_id'])
       .where('org_id', '=', ctx.orgId)
       .where('id', '=', input.moveId)
       .executeTakeFirst();
@@ -314,7 +317,13 @@ export const stockMoveReverse = defineCommand({
     if ((await liveReturnsOf(ctx, move.id)).length > 0) throw new DomainError('STOCK_MOVE_HAS_RETURN', 409, 'Lần xuất này đã có hàng trả lại; hãy đảo các lần trả lại trước');
     // Two reversals at once: the second meets the unique index (a move is reversed once), and the move rows cannot be locked here (the tenant role only reads and inserts).
     try {
-      const id = await writeStockMove(ctx, { itemId: move.item_id, date: await databaseToday(ctx.trx), quantity: oppositeQuantity(move.quantity), source: { type: 'reversal', reversesMoveId: move.id } });
+      const id = await writeStockMove(ctx, {
+        itemId: move.item_id,
+        date: await databaseToday(ctx.trx),
+        quantity: oppositeQuantity(move.quantity),
+        warehouseId: move.warehouse_id,
+        source: { type: 'reversal', reversesMoveId: move.id },
+      });
       ctx.audit({ moveId: move.id, reversalId: id, reason: input.reason });
       return { id };
     } catch (error) {
@@ -366,18 +375,18 @@ export const stockItemList = defineQuery({
   },
 });
 
-// The returns of a sale move that are still live (not undone by a reversal): their ids and quantities, oldest first.
-export async function liveReturnsOf(ctx: Ctx, moveId: string): Promise<Array<{ id: string; itemId: string; quantity: string; date: string }>> {
+// The returns of a sale move that are still live (not undone by a reversal): their ids, quantities, and warehouses, oldest first.
+export async function liveReturnsOf(ctx: Ctx, moveId: string): Promise<Array<{ id: string; itemId: string; quantity: string; date: string; warehouseId: string | null }>> {
   const rows = await ctx.trx
     .selectFrom('ludy_finance.stock_move as q')
-    .select(['q.id', 'q.item_id', 'q.quantity', 'q.move_date'])
+    .select(['q.id', 'q.item_id', 'q.quantity', 'q.move_date', 'q.warehouse_id'])
     .where('q.org_id', '=', ctx.orgId)
     .where('q.return_of_move_id', '=', moveId)
     .where('q.source_type', '=', 'sale_return')
     .where((eb) => eb.not(eb.exists(eb.selectFrom('ludy_finance.stock_move as r').select('r.id').whereRef('r.org_id', '=', 'q.org_id').whereRef('r.reverses_move_id', '=', 'q.id'))))
     .orderBy('q.id')
     .execute();
-  return rows.map((r) => ({ id: r.id, itemId: r.item_id, quantity: plainQuantity(r.quantity), date: typeof r.move_date === 'string' ? r.move_date : new Date(r.move_date).toISOString().slice(0, 10) }));
+  return rows.map((r) => ({ id: r.id, itemId: r.item_id, quantity: plainQuantity(r.quantity), date: typeof r.move_date === 'string' ? r.move_date : new Date(r.move_date).toISOString().slice(0, 10), warehouseId: r.warehouse_id ?? null }));
 }
 
 // The one lock every writer that touches the returns of a sale takes first: a new return, the undo of one, and the cascade that undoes them all before the sale is reversed. It is the lock the
@@ -402,7 +411,7 @@ export async function reverseLiveReturns(ctx: CommandContext, moveId: string, da
   await lockSaleReturns(ctx, moveId);
   const live = await liveReturnsOf(ctx, moveId);
   // An undo is never dated before the return it undoes (a void dated in October of a sale returned in November would leave October with a move that cancels nothing there).
-  for (const back of live) await writeStockMove(ctx, { itemId: back.itemId, date: back.date > date ? back.date : date, quantity: oppositeQuantity(back.quantity), source: { type: 'reversal', reversesMoveId: back.id } });
+  for (const back of live) await writeStockMove(ctx, { itemId: back.itemId, date: back.date > date ? back.date : date, quantity: oppositeQuantity(back.quantity), warehouseId: back.warehouseId, source: { type: 'reversal', reversesMoveId: back.id } });
   return live.length;
 }
 
@@ -420,7 +429,7 @@ export const stockMoveReturn = defineCommand({
   handler: async (ctx, input): Promise<{ id: string }> => {
     const move = await ctx.trx
       .selectFrom('ludy_finance.stock_move')
-      .select(['id', 'item_id', 'quantity', 'source_type'])
+      .select(['id', 'item_id', 'quantity', 'source_type', 'warehouse_id'])
       .where('org_id', '=', ctx.orgId)
       .where('id', '=', input.moveId)
       .executeTakeFirst();
@@ -437,7 +446,13 @@ export const stockMoveReturn = defineCommand({
       throw new DomainError('STOCK_RETURN_EXCEEDS', 409, `Số lượng trả lại vượt quá số còn trả được (${plainQuantity(left.toFixed())})`, { returnable: plainQuantity(left.toFixed()) });
     }
     try {
-      const id = await writeStockMove(ctx, { itemId: move.item_id, date: await databaseToday(ctx.trx), quantity: plainQuantity(input.quantity), source: { type: 'sale_return', returnOfMoveId: move.id } });
+      const id = await writeStockMove(ctx, {
+        itemId: move.item_id,
+        date: await databaseToday(ctx.trx),
+        quantity: plainQuantity(input.quantity),
+        warehouseId: move.warehouse_id,
+        source: { type: 'sale_return', returnOfMoveId: move.id },
+      });
       ctx.audit({ moveId: move.id, returnId: id, quantity: plainQuantity(input.quantity) });
       return { id };
     } catch (error) {
@@ -452,13 +467,14 @@ export const stockMoveReturn = defineCommand({
 
 export const stockMoveList = defineQuery({
   name: 'finance.stock_move.list',
-  input: z.strictObject({ itemId: zId, limit: z.number().int().min(1).max(500).optional() }),
+  input: z.strictObject({ itemId: zId, limit: z.number().int().min(1).max(500).optional(), warehouseId: zId.optional() }),
   access: ALL,
   handler: async (ctx, input): Promise<StockMove[]> => {
-    await loadItem(ctx, input.itemId);
-    const rows = await ctx.trx
+    const item = await loadItem(ctx, input.itemId);
+    const wh = input.warehouseId ? await loadWarehouseForRead(ctx, input.warehouseId, item.legal_entity_id) : null;
+    let query = ctx.trx
       .selectFrom('ludy_finance.stock_move as m')
-      .select(['m.id', 'm.item_id', 'm.legal_entity_id', 'm.move_date', 'm.quantity', 'm.source_type', 'm.document_id', 'm.line_no', 'm.reverses_move_id', 'm.return_of_move_id', 'm.is_opening'])
+      .select(['m.id', 'm.item_id', 'm.legal_entity_id', 'm.warehouse_id', 'm.move_date', 'm.quantity', 'm.source_type', 'm.document_id', 'm.line_no', 'm.reverses_move_id', 'm.return_of_move_id', 'm.is_opening'])
       .select((eb) => eb.exists(eb.selectFrom('ludy_finance.stock_move as r').select('r.id').whereRef('r.org_id', '=', 'm.org_id').whereRef('r.reverses_move_id', '=', 'm.id')).as('reversed'))
       // What the live returns (not undone) of this move already took back; only a sale move has any.
       .select(
@@ -466,7 +482,13 @@ export const stockMoveList = defineQuery({
           AND NOT EXISTS (SELECT 1 FROM ludy_finance.stock_move r WHERE r.org_id = q.org_id AND r.reverses_move_id = q.id))`.as('returned'),
       )
       .where('m.org_id', '=', ctx.orgId)
-      .where('m.item_id', '=', input.itemId)
+      .where('m.item_id', '=', input.itemId);
+    if (wh) {
+      query = wh.isDefault
+        ? query.where((eb) => eb.or([eb('m.warehouse_id', '=', wh.id), eb('m.warehouse_id', 'is', null)]))
+        : query.where('m.warehouse_id', '=', wh.id);
+    }
+    const rows = await query
       .orderBy('m.move_date', 'desc')
       .orderBy('m.id', 'desc')
       .limit(input.limit ?? 200)
@@ -475,6 +497,7 @@ export const stockMoveList = defineQuery({
       id: r.id,
       itemId: r.item_id,
       legalEntityId: r.legal_entity_id,
+      warehouseId: r.warehouse_id,
       date: typeof r.move_date === 'string' ? r.move_date : new Date(r.move_date).toISOString().slice(0, 10),
       quantity: plainQuantity(r.quantity),
       source: r.source_type,
