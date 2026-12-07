@@ -135,7 +135,12 @@ export async function draftReorder(ai: StockAi, orgId: string, userId: string, s
       orgName: source.orgName,
       // A supplier that is not named is greeted by the same plain word as the template's.
       supplierName: source.supplier?.name ?? (language === 'vi' ? 'nhà cung cấp' : 'Supplier'),
-      items: source.items.map((i) => ({ name: i.name, quantity: i.quantity, unit: i.unit })),
+      items: source.items.map((i) => ({
+        name: i.name,
+        quantity: i.quantity,
+        unit: i.unit,
+        ...(i.byWarehouse && i.byWarehouse.length > 1 ? { byWarehouse: i.byWarehouse.map((w) => ({ code: w.code, name: w.name, onHand: w.onHand })) } : {}),
+      })),
       ...(hint ? { hint } : {}),
     });
     if (result.kind === 'none') {

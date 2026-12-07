@@ -38,39 +38,43 @@ export interface KnowledgePassage {
 // reached through metered(); a hosted provider may supply another. The prompt carries untrusted text between fixed delimiters, nothing else.
 // The meter key a model call counts under, when the feature is not the default one of the port (the meeting summary): a translation has a key of its own so it never cuts off a
 // summary, a transcription or live notes (#3029, #3184).
-export type ModelFeature =
-  | 'meetings.summary'
-  | 'meetings.translate'
-  | 'meetings.ask'
-  | 'meetings.brief'
-  | 'meetings.brief_daily'
-  | 'meetings.digest'
-  | 'meetings.assignee'
-  | 'meetings.adherence'
-  | 'meetings.chapters'
-  | 'meetings.title'
-  | 'meetings.commitments'
-  | 'meetings.template_suggest'
-  | 'meetings.open_points'
-  | 'meetings.decision_conflict'
-  | 'meetings.pay_promise'
-  | 'meetings.procedure'
-  | 'meetings.catch_up'
-  | 'meetings.notes_minutes'
-  | 'meetings.sales_insight'
-  | 'meetings.label_suggest'
-  | 'meetings.word_lookalikes'
-  | 'meetings.speaker_guess'
-  | 'meetings.followup_note'
-  | 'meetings.followup_reply'
-  | 'meetings.deal_update'
-  | 'meetings.quote_check'
-  | 'projects.tasks_from_note'
-  | 'projects.tasks_from_source'
-  | 'notes.summary'
-  | 'notes.todo_suggest'
-  | 'notes.todo_plan'
-  | 'notes.organize';
+// Every feature a prompt may name. A feature other than the summary's own needs its own case in the kernel's model port (apps/kernel/src/member-vy-ports.ts), which the test summary-model-port-features.test.ts pins.
+export const MODEL_FEATURES = [
+  'meetings.summary',
+  'meetings.live_summary',
+  'meetings.translate',
+  'meetings.ask',
+  'meetings.brief',
+  'meetings.brief_daily',
+  'meetings.digest',
+  'meetings.assignee',
+  'meetings.adherence',
+  'meetings.chapters',
+  'meetings.title',
+  'meetings.commitments',
+  'meetings.template_suggest',
+  'meetings.open_points',
+  'meetings.decision_conflict',
+  'meetings.pay_promise',
+  'meetings.procedure',
+  'meetings.catch_up',
+  'meetings.notes_minutes',
+  'meetings.sales_insight',
+  'meetings.label_suggest',
+  'meetings.word_lookalikes',
+  'meetings.speaker_guess',
+  'meetings.followup_note',
+  'meetings.followup_reply',
+  'meetings.deal_update',
+  'meetings.quote_check',
+  'projects.tasks_from_note',
+  'projects.tasks_from_source',
+  'notes.summary',
+  'notes.todo_suggest',
+  'notes.todo_plan',
+  'notes.organize',
+] as const;
+export type ModelFeature = (typeof MODEL_FEATURES)[number];
 export interface ModelPrompt {
   system: string;
   user: string;

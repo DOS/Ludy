@@ -46,7 +46,7 @@ jobs:
       # Every module, also one the kernel does not import yet: typecheck runs over all of them, and the
       # marketing site, which pnpm typecheck covers with its tests (#1629).
       - name: Install dependencies
-        run: pnpm install --frozen-lockfile --filter "@ludy/kernel-server..." --filter "@ludy/app..." --filter "./modules/*" --filter "@ludy/e2e" --filter "@ludy/web" --filter "@ludy/extension" --filter "@ludy/desktop" --filter "@ludy/mobile" --filter "@ludy/media..." --filter "ludy-monorepo"
+        run: pnpm install --frozen-lockfile --filter "@ludy/kernel-server..." --filter "@ludy/app..." --filter "./modules/*" --filter "@ludy/e2e" --filter "@ludy/web" --filter "@ludy/extension" --filter "@ludy/desktop" --filter "@ludy/mobile" --filter "@ludy/media..." --filter "@ludy/bot" --filter "ludy-monorepo"
 
       - name: Lint
         run: pnpm lint
@@ -112,7 +112,7 @@ jobs:
 
       # Every module, also one the kernel does not import yet: unit tests run over all of them, and the marketing site (#1629).
       - name: Install dependencies
-        run: pnpm install --frozen-lockfile --filter "@ludy/kernel-server..." --filter "@ludy/app..." --filter "./modules/*" --filter "@ludy/e2e" --filter "@ludy/web" --filter "@ludy/extension" --filter "@ludy/desktop" --filter "@ludy/mobile" --filter "@ludy/media..." --filter "ludy-monorepo"
+        run: pnpm install --frozen-lockfile --filter "@ludy/kernel-server..." --filter "@ludy/app..." --filter "./modules/*" --filter "@ludy/e2e" --filter "@ludy/web" --filter "@ludy/extension" --filter "@ludy/desktop" --filter "@ludy/mobile" --filter "@ludy/media..." --filter "@ludy/bot" --filter "ludy-monorepo"
 
       # S3-compatible server for the S3BlobStore integration tests (External-tenant gate T7). minio/minio is no
       # longer published on Docker Hub; pgsty/minio is a community build of the same server, pinned by digest.

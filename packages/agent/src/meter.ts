@@ -145,6 +145,10 @@ export const AI_FEATURES = {
   'meetings.transcribe': 'meetings',
   // The recorder's Vy summarizing one meeting (#2580, M6 part B2): one call over the transcript, the member waiting for it, through their own meter.
   'meetings.summary': 'meetings',
+  // The recorder's Vy taking the running live notes of a meeting being recorded (#3110, L4a-2; metering split out in #7140): one call per window of 15 to 30 seconds over the new preview lines and the previous notes. A key of its own,
+  // so the usage report does not show live-note windows as summaries; the same key as the member-Vy run feature that makes the call (the meter of a member run only takes the run features, kernel.member_vy.meter.*). The
+  // notes enhance (A5, #3163) keeps meetings.summary on purpose: its run is a meetings.summary run (meetings.summary.start), the same feature, budget line and result as the summary.
+  'meetings.live_summary': 'meetings',
   // The member's Vy translating a meeting summary between Vietnamese and English (meetings integrations E1, #3184): one call over the summary, its decisions and item titles, the member waiting for it. A key of its own, so a translation never cuts off a transcription, a summary or live notes (#3029).
   'meetings.translate': 'meetings',
   // The member's Vy answering one question across the meetings the member reads (meetings integrations A3, #3161): one call over at most 40 transcript lines the member's own search found, the member waiting for it. A key of its own, so a question never cuts off a transcription, a summary, a translation or live notes (#3029). Nothing of the answer is stored.

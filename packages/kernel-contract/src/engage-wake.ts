@@ -93,6 +93,36 @@ export const zEngageWakeEmail = z.object({
 });
 export type EngageWakeEmail = z.infer<typeof zEngageWakeEmail>;
 
+// Wave 2 (#6818, epic #3857): three more small reads for the wake sweep, each the ids-only twin of a rule a person already sees on Home or in an inbox. A read gives at most ENGAGE_WAKE_ROWS_MAX rows of each list from
+// `offset`, and never a name, a title, a number, a link or a word a person typed; each answer goes through its strict schema before it leaves. They answer a company grant alone: a person's own session and a member-bound
+// grant are refused, because the rules are the org's and the human screens (Home, the attention list) already show them to people.
+export const zEngageWakeOffsetInput = z.strictObject({ offset: z.number().int().min(0).max(ENGAGE_WAKE_PAGES_MAX * ENGAGE_WAKE_ROWS_MAX).default(0) });
+export type EngageWakeOffsetInput = z.infer<typeof zEngageWakeOffsetInput>;
+
+// crm.wake.signals: the sent quotes (of a deal still open) a customer opened in the last week, with the instant of the first opening; and the deals whose follow-up step the CRM raised in the last week because the deal
+// went quiet (`no_activity`) or passed its expected close (`past_close`), with the day the rule counts from (Vietnam's calendar).
+export const ENGAGE_WAKE_STALE_REASONS = ['no_activity', 'past_close'] as const;
+export const zEngageWakeCrmSignals = z.strictObject({
+  quotesViewed: z.array(z.strictObject({ quoteId: zId, dealId: zId, viewedAt: zInstant })).max(ENGAGE_WAKE_ROWS_MAX),
+  dealsStale: z.array(z.strictObject({ stepId: zId, dealId: zId, reason: z.enum(ENGAGE_WAKE_STALE_REASONS), sinceOn: z.string().regex(/^\d{4}-\d{2}-\d{2}$/) })).max(ENGAGE_WAKE_ROWS_MAX),
+});
+export type EngageWakeCrmSignals = z.infer<typeof zEngageWakeCrmSignals>;
+
+// social.wake.facts: the channels' posts that failed in the last week (the variant, its post and the instant it failed) and the queues that dipped low and told the team (`low_alerted_at`, set by the queue check of
+// #1079, only for queues with `low_days` set), with the instant of the dip.
+export const zEngageWakeSocial = z.strictObject({
+  postsFailed: z.array(z.strictObject({ variantId: zId, postId: zId, failedAt: zInstant })).max(ENGAGE_WAKE_ROWS_MAX),
+  queuesLow: z.array(z.strictObject({ queueId: zId, alertedAt: zInstant })).max(ENGAGE_WAKE_ROWS_MAX),
+});
+export type EngageWakeSocial = z.infer<typeof zEngageWakeSocial>;
+
+// kernel.wake.channels: the Social and messaging channels whose sign-in expired or broke, with the instant it did (the status last changed); the same list as the Today flag, never a channel's name or an account.
+export const ENGAGE_WAKE_CHANNEL_STATUSES = ['expired', 'error'] as const;
+export const zEngageWakeChannels = z.strictObject({
+  channels: z.array(z.strictObject({ connectionId: zId, status: z.enum(ENGAGE_WAKE_CHANNEL_STATUSES), sinceAt: zInstant })).max(ENGAGE_WAKE_ROWS_MAX),
+});
+export type EngageWakeChannels = z.infer<typeof zEngageWakeChannels>;
+
 // The day in Vietnam's calendar (UTC+7, no daylight saving) an instant falls on.
 export const vietnamDayOf = (instant: string | Date): string => new Date((typeof instant === 'string' ? Date.parse(instant) : instant.getTime()) + 7 * 3_600_000).toISOString().slice(0, 10);
 
@@ -108,7 +138,12 @@ export const ENGAGE_WAKE_RULES = [
   { type: 'engage.email_marketing_paused', scope: 'ludy.engage.write' },
   { type: 'engage.review_new', scope: 'ludy.engage.write' },
   { type: 'engage.customer_quiet', scope: 'ludy.engage.write' },
+  { type: 'engage.quote_viewed', scope: 'ludy.engage.write' },
+  { type: 'engage.deal_stale', scope: 'ludy.engage.write' },
+  { type: 'engage.channel_broken', scope: 'ludy.engage.write' },
   { type: 'social.post_comment_new', scope: 'ludy.social.draft' },
+  { type: 'social.post_failed', scope: 'ludy.social.draft' },
+  { type: 'social.queue_low', scope: 'ludy.social.draft' },
   { type: 'ads.pace_over', scope: 'ludy.ads.draft' },
   { type: 'ads.daily_cap_over', scope: 'ludy.ads.draft' },
   { type: 'ads.monthly_cap_over', scope: 'ludy.ads.draft' },

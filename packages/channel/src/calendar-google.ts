@@ -84,9 +84,12 @@ export interface CalendarAgendaEvent {
   // The id of the recurring event this one is an occurrence of (Google recurringEventId, Outlook seriesMasterId), or null for an event that is not part of a series (#3542). An id the provider
   // owns: the kernel stores only a hash of it, so two meetings recorded from two occurrences can be told to be one series.
   series: string | null;
+  // Optional Ludy externalId carried on provider events (e.g. Microsoft Graph singleValueExtendedProperties) for 2-way inbound sync (#7086).
+  externalId?: string;
 }
 // scope: the grant lacks the events-read permission (the member untick it, or connected before it existed).
-export type CalendarEventsResult = { events: CalendarAgendaEvent[] } | { refused: string } | { scope: true } | { failed: string };
+// truncated: true when the provider had more pages or more than EVENTS_MAX items, so callers must not infer deletions from absence.
+export type CalendarEventsResult = { events: CalendarAgendaEvent[]; truncated?: true } | { refused: string } | { scope: true } | { failed: string };
 export type CalendarRefreshResult = { secret: string; expiresAt: Date | null } | { refused: string } | { failed: string };
 
 // What one outside calendar provider offers the kernel: the connect dialog, a renewed token, and busy times.
@@ -336,6 +339,7 @@ export class GoogleCalendarAdapter implements CalendarAdapter {
     const events: CalendarAgendaEvent[] = [];
     const seen = new Set<string>();
     let pageToken: string | null = null;
+    let truncated = false;
     for (let page = 0; page < 2; page += 1) {
       const url = new URL('https://www.googleapis.com/calendar/v3/calendars/primary/events');
       url.searchParams.set('timeMin', from.toISOString());
@@ -358,14 +362,27 @@ export class GoogleCalendarAdapter implements CalendarAdapter {
       for (const item of Array.isArray(body.items) ? (body.items as Array<Record<string, unknown>>) : []) {
         const event = item !== null && typeof item === 'object' ? agendaEventOf(item) : null;
         if (event && !seen.has(event.id)) {
+          if (events.length >= EVENTS_MAX) {
+            truncated = true;
+            break;
+          }
           seen.add(event.id);
           events.push(event);
         }
       }
-      pageToken = typeof body.nextPageToken === 'string' && body.nextPageToken !== '' ? body.nextPageToken : null;
-      if (!pageToken || events.length >= EVENTS_MAX) break;
+      const nextToken = typeof body.nextPageToken === 'string' && body.nextPageToken !== '' ? body.nextPageToken : null;
+      if (events.length >= EVENTS_MAX) {
+        truncated = true;
+        break;
+      }
+      if (truncated || !nextToken) break;
+      if (page === 1) {
+        truncated = true;
+        break;
+      }
+      pageToken = nextToken;
     }
-    return { events: events.slice(0, EVENTS_MAX) };
+    return truncated ? { events, truncated: true } : { events };
   }
 
   // The answer of a write that did not succeed, as the result the worker acts on.
