@@ -105,7 +105,10 @@ CREATE TABLE IF NOT EXISTS ludy_crm.booking_zns_config (
   FOREIGN KEY (org_id, channel_connection_id) REFERENCES ludy_kernel.channel_connection (org_id, id) ON DELETE RESTRICT
 );
 
-SELECT ludy_kernel.apply_tenant_rls('ludy_crm', 'booking_zns_config');
+CREATE INDEX IF NOT EXISTS booking_zns_config_channel_idx
+  ON ludy_crm.booking_zns_config (org_id, channel_connection_id);
+
+SELECT ludy_kernel.apply_tenant_rls('ludy_crm.booking_zns_config');
 
 CREATE TABLE IF NOT EXISTS ludy_crm.booking_zns_send (
   org_id uuid NOT NULL,
@@ -134,6 +137,9 @@ CREATE INDEX IF NOT EXISTS booking_zns_send_month_idx
 CREATE INDEX IF NOT EXISTS booking_zns_send_booking_lead_idx
   ON ludy_crm.booking_zns_send (org_id, booking_id, lead);
 
-SELECT ludy_kernel.apply_tenant_rls('ludy_crm', 'booking_zns_send');
+CREATE INDEX IF NOT EXISTS booking_zns_send_channel_idx
+  ON ludy_crm.booking_zns_send (org_id, channel_connection_id);
+
+SELECT ludy_kernel.apply_tenant_rls('ludy_crm.booking_zns_send');
 
 SELECT ludy_jobs.create_queue('crm-booking-zns-remind', '{"policy":"standard","deadLetter":"kernel-job.dlq"}'::jsonb);

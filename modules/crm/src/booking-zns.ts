@@ -15,7 +15,7 @@ import {
   zId,
   type BookingZnsConfigView,
 } from '@ludy/kernel-contract';
-import { DomainError, defineCommand, defineQuery, type CommandContext } from '@ludy/kernel-runtime';
+import { DomainError, defineCommand, defineQuery, hasFreshMfa, type CommandContext } from '@ludy/kernel-runtime';
 import { money } from '@ludy/l10n-vn';
 
 const ZNS_VN_TIMEZONE = 'Asia/Ho_Chi_Minh';
@@ -61,10 +61,11 @@ export const bookingZnsConfigSet = defineCommand({
   risk: 'R2',
   sideEffect: 'internal',
   access: ['owner'],
-  stepUp: true,
   handler: async (ctx, input): Promise<{ id: string; enabled: boolean }> => {
-    const userId = ctx.actor.type === 'user' ? ctx.actor.userId : null;
-    if (!userId) throw new DomainError('FORBIDDEN', 403, 'Chỉ chủ sở hữu mới được thiết lập hạn mức Zalo ZNS');
+    if (ctx.actor.type !== 'user' || !hasFreshMfa(ctx.actor)) {
+      throw new DomainError('STEP_UP_REQUIRED', 403, 'Cần xác thực hai lớp (MFA) trong 5 phút gần nhất để thiết lập hạn mức Zalo ZNS');
+    }
+    const userId = ctx.actor.userId;
     const unit = money(input.unitCostVnd);
     const cap = money(input.monthlyCapVnd);
     if (unit.lessThanOrEqualTo(0)) throw new DomainError('VALIDATION', 422, 'Chi phí mỗi tin ZNS phải lớn hơn 0');
