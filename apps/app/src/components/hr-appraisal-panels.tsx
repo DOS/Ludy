@@ -27,7 +27,7 @@ import { NativeSelect, NativeSelectOption } from '@ludy/ui/components/native-sel
 import { Textarea } from '@ludy/ui/components/textarea';
 import { AiActionButton } from './ai-action-button.tsx';
 import { currentDefaultQuarter } from './hr-okr-panel.tsx';
-import { Empty, ErrorText, TableSkeleton } from './ui.tsx';
+import { Empty, ErrorText, LoadError, TableSkeleton } from './ui.tsx';
 import { useFormat, useLocaleSetting } from '../i18n/provider.tsx';
 import { client, errorMessage, orpc, queryClient } from '../lib/api.ts';
 import { PHONE_TARGET } from '../lib/touch-target.ts';
@@ -769,6 +769,8 @@ export function HrAppraisalCyclesPanel({
 
       {cyclesQ.isPending ? (
         <TableSkeleton rows={2} />
+      ) : cyclesQ.isError ? (
+        <LoadError error={cyclesQ.error} refetch={cyclesQ.refetch} isFetching={cyclesQ.isFetching} />
       ) : cycles.length === 0 ? (
         <Empty title={t('cyclesEmpty')} compact />
       ) : (
@@ -834,6 +836,8 @@ export function HrAppraisalCyclesPanel({
 
           {participantsQ.isPending ? (
             <TableSkeleton rows={3} />
+          ) : participantsQ.isError ? (
+            <LoadError error={participantsQ.error} refetch={participantsQ.refetch} isFetching={participantsQ.isFetching} />
           ) : participants.length === 0 ? (
             <Empty title={t('participantsEmpty')} compact />
           ) : (
@@ -880,7 +884,7 @@ export function HrEmployeeAppraisalPanel({
       {listQ.isPending ? (
         <TableSkeleton rows={2} />
       ) : listQ.error ? (
-        <ErrorText>{errorMessage(listQ.error)}</ErrorText>
+        <LoadError error={listQ.error} refetch={listQ.refetch} isFetching={listQ.isFetching} />
       ) : (listQ.data?.participants.length ?? 0) === 0 ? (
         <Empty title={t('participantsEmpty')} compact />
       ) : (
@@ -1042,6 +1046,8 @@ export function HrSelfAppraisalCard({
           <h4 className="text-sm font-medium">{t('myReviewsHeading')}</h4>
           {selfQ.isPending ? (
             <TableSkeleton rows={2} />
+          ) : selfQ.isError ? (
+            <LoadError error={selfQ.error} refetch={selfQ.refetch} isFetching={selfQ.isFetching} />
           ) : selfItems.length === 0 ? (
             <Empty title={t('myReviewsEmpty')} compact />
           ) : (
@@ -1106,6 +1112,8 @@ export function HrSelfAppraisalCard({
           <h4 className="text-sm font-medium">{t('teamQueueHeading')}</h4>
           {teamQ.isPending ? (
             <TableSkeleton rows={2} />
+          ) : teamQ.isError ? (
+            <LoadError error={teamQ.error} refetch={teamQ.refetch} isFetching={teamQ.isFetching} />
           ) : teamItems.length === 0 ? (
             <Empty title={t('teamQueueEmpty')} compact />
           ) : (

@@ -4057,6 +4057,7 @@ export const vi = {
       fileTooLarge: 'Tệp vượt quá giới hạn 5 MB.',
       unsupportedFile: 'Chỉ hỗ trợ tệp .xlsx hoặc .csv.',
       emptyRows: 'Không tìm thấy dòng dữ liệu nhân viên nào trong tệp.',
+      maxRowsExceeded: 'Vượt quá giới hạn tối đa {max, number} dòng.',
       columns: {
         displayName: 'Họ và tên',
         status: 'Trạng thái',
@@ -4652,6 +4653,8 @@ export const vi = {
       submitPdfFallback: 'Xác nhận & Tải hợp đồng PDF',
       submitEsign: 'Xác nhận & Tạo hồ sơ ký nháp (Ludy Ký kết)',
       retryEsign: 'Thử lại tạo hồ sơ ký nháp (Ludy Ký kết)',
+      missingFormState: 'Thiếu dữ liệu biểu mẫu gia hạn hợp đồng.',
+      createTermsFailed: 'Không thể tạo điều khoản hợp đồng mới.',
     },
     stage6bQueues: {
       advanceTitle: 'Hàng chờ duyệt tạm ứng lương',
@@ -5873,6 +5876,7 @@ export const vi = {
       explainReimbursement: ', cộng hoàn chi công tác không chịu thuế {amount}',
       lyAsking: 'Ly đang giải thích...',
       lyAnswerTitle: 'Diễn giải từ Ly (AI Draft · tham chiếu số liệu đã lưu)',
+      aiDraftBadge: 'Nháp AI',
       lyDisclaimer: 'Chỉ mang tính giải thích các con số đã lưu; nhân sự tự kiểm tra và quyết định xác nhận hoặc gửi thắc mắc.',
       lyState: {
         off: 'AI đang tắt; xem bản tóm tắt chuẩn xác ở trên.',
@@ -6663,6 +6667,16 @@ export const vi = {
         incomeSalaryExcluded: 'Có mức lương (duyệt riêng)',
         correctionUnmatched: 'Chưa khớp ca / công tác',
       },
+      status: {
+        pending: 'Chờ duyệt',
+        pending_l1: 'Chờ duyệt cấp 1',
+        pending_final: 'Chờ duyệt chính thức',
+        submitted: 'Đã gửi',
+        approved: 'Đã duyệt',
+        rejected: 'Từ chối',
+        cancelled: 'Đã hủy',
+        issued: 'Đã cấp',
+      },
     },
     corrections: {
       title: 'Hàng chờ duyệt giải trình chấm công',
@@ -6825,6 +6839,8 @@ export const vi = {
       fileTooLarge: 'Tệp quá lớn hoặc rỗng (tối đa 5 MB).',
       unsupportedFile: 'Chỉ hỗ trợ tệp .xlsx hoặc .csv.',
       noCommitRows: 'Không có dòng hợp lệ nào sẵn sàng ghi nhận.',
+      emptySheet: 'Tệp bảng tính trống hoặc chưa có dòng dữ liệu nào.',
+      maxRowsExceeded: 'Vượt quá giới hạn tối đa {max, number} dòng.',
       askLyBtn: 'Tóm tắt bất thường với Ly',
       commitBtn: 'Xác nhận nhập {count, number} dòng công',
       commitSuccess: 'Đã nhập thành công {imported, number} bản ghi chấm công (bỏ qua {skipped, number} dòng trùng).',
