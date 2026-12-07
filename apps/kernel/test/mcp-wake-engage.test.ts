@@ -5,7 +5,7 @@ import { randomUUID } from 'node:crypto';
 import { describe, expect, it } from 'vitest';
 import type { AdsFlag } from '@ludy/kernel-contract';
 import { LINE_WAKE_EVENTS, wakeBody } from '../src/mcp-wake-body.ts';
-import { adsItems, conversationItems, crmItems, emailItems, wakeAmount, wakeKey } from '../src/mcp-wake-engage.ts';
+import { adsItems, channelItems, conversationItems, crmItems, crmSignalItems, emailItems, socialItems, wakeAmount, wakeKey } from '../src/mcp-wake-engage.ts';
 
 const KEY = /^(engage|social|ads)(_[a-z]+)+(:[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}){1,3}:\d{4}-\d{2}-\d{2}$/;
 const head = (type: string) => ({ id: randomUUID(), type, created_at: '2026-11-19T03:00:00.000Z', org: randomUUID(), grant: randomUUID() });
@@ -120,6 +120,31 @@ describe('Engage wake feed helpers', () => {
     expect(emailItems({ campaigns: [], guard: { paused: false, pausedAt: null } }, org, now)).toEqual([]);
     // A guard that is paused with no instant is left out rather than sent with a made-up day.
     expect(emailItems({ campaigns: [], guard: { paused: true, pausedAt: null } }, org, now)).toEqual([]);
+  });
+
+  it('turns the wave 2 reads into events: one key per item and window, Vietnam\'s day, the same key on a repeat, each a body the builder accepts (#6818)', () => {
+    const [quote, deal, step, variant, post, queue, channel] = [randomUUID(), randomUUID(), randomUUID(), randomUUID(), randomUUID(), randomUUID(), randomUUID()];
+    // 18:00 UTC is 01:00 the next day in Vietnam.
+    const crm = { quotesViewed: [{ quoteId: quote, dealId: deal, viewedAt: '2026-11-19T18:00:00.000Z' }], dealsStale: [{ stepId: step, dealId: deal, reason: 'past_close' as const, sinceOn: '2026-11-10' }] };
+    const social = { postsFailed: [{ variantId: variant, postId: post, failedAt: '2026-11-19T18:00:00.000Z' }], queuesLow: [{ queueId: queue, alertedAt: '2026-11-19T10:00:00.000Z' }] };
+    const channels = { channels: [{ connectionId: channel, status: 'error' as const, sinceAt: '2026-11-19T10:00:00.000Z' }] };
+    const items = [...crmSignalItems(crm), ...socialItems(social), ...channelItems(channels)];
+    expect(items.map((i) => [i.type, i.key, i.data])).toEqual([
+      ['engage.quote_viewed', `engage_quote_viewed:${quote}:2026-11-20`, { quote_id: quote, deal_id: deal, viewed_on: '2026-11-20' }],
+      ['engage.deal_stale', `engage_deal_stale:${step}:2026-11-10`, { deal_id: deal, next_step_id: step, reason: 'past_close', since: '2026-11-10' }],
+      ['social.post_failed', `social_post_failed:${variant}:2026-11-20`, { post_id: post, variant_id: variant, failed_on: '2026-11-20' }],
+      ['social.queue_low', `social_queue_low:${queue}:2026-11-19`, { queue_id: queue, alerted_on: '2026-11-19' }],
+      ['engage.channel_broken', `engage_channel_broken:${channel}:2026-11-19`, { connection_id: channel, status: 'error', since: '2026-11-19' }],
+    ]);
+    for (const i of items) {
+      expect(i.key).toMatch(KEY);
+      expect(() => wakeBody({ ...head(i.type), data: i.data })).not.toThrow();
+    }
+    // A repeat inside the window gives the same keys (the sweep sends a key once), and an empty read gives nothing.
+    expect([...crmSignalItems(crm), ...socialItems(social), ...channelItems(channels)].map((i) => i.key)).toEqual(items.map((i) => i.key));
+    expect(crmSignalItems({ quotesViewed: [], dealsStale: [] })).toEqual([]);
+    expect(socialItems({ postsFailed: [], queuesLow: [] })).toEqual([]);
+    expect(channelItems({ channels: [] })).toEqual([]);
   });
 
   it('keeps an amount to four decimals and leaves out one that does not fit', () => {
