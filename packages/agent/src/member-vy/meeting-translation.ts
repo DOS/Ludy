@@ -17,6 +17,7 @@ import { privateText, revealPrivateText, type PrivateText } from '../private-tex
 import { glossaryData, glossaryTerms, spellGlossary, termsInSource, writesTerm } from './glossary.ts';
 import { KNOWN_WORDS, addsName, midSentenceCapitals, norm, trimEdges, wordsOf } from './added-names.ts';
 import { numbersIn } from './meeting-summary.ts';
+import { negationFlipped } from './translation-negation.ts';
 import type { BoundPorts } from './ports.ts';
 import { runFeature } from './run-feature.ts';
 
@@ -62,7 +63,7 @@ export interface MeetingTranslationInput {
 // What code found about a segment. A refusal keeps no text of the model (the original shows, with a fixed word); a warning keeps the text with a mark.
 export const TRANSLATION_STATES = ['ok', 'warn', 'refused'] as const;
 export type TranslationState = (typeof TRANSLATION_STATES)[number];
-export const TRANSLATION_CODES = ['MISSING', 'EMPTY', 'TOO_LONG', 'UNCHANGED', 'INVENTED_NUMBER', 'CONTACT_ADDED', 'NUMBER_DROPPED', 'NAME_ADDED'] as const;
+export const TRANSLATION_CODES = ['MISSING', 'EMPTY', 'TOO_LONG', 'UNCHANGED', 'INVENTED_NUMBER', 'CONTACT_ADDED', 'NUMBER_DROPPED', 'NAME_ADDED', 'NEGATION_CHANGED'] as const;
 export type TranslationCode = (typeof TRANSLATION_CODES)[number];
 export interface TranslatedSegment {
   key: string;
@@ -261,7 +262,7 @@ const carriesExactTerm = (text: string, term: string): boolean =>
 
 /**
  * What code says about one translated segment against its original. Refused (the original shows, the model's text is dropped): nothing came back, an empty text, one over its
- * length, the original unchanged, a digit run the original does not hold, a link, address or phone number the original does not hold. Warned (the text shows with a mark): a digit
+ * length, the original unchanged, a digit run the original does not hold, a link, address or phone number the original does not hold, a negation the translation dropped or added. Warned (the text shows with a mark): a digit
  * run of the original is gone, or a capitalised word in the middle of a sentence that neither the original nor the fixed list holds.
  */
 export function checkSegment(source: TranslationSegmentInput, answered: string | null, to?: TranslationTarget, glossary: readonly string[] = []): TranslatedSegment {
@@ -286,6 +287,8 @@ export function checkSegment(source: TranslationSegmentInput, answered: string |
   if (hasObfuscatedContactOrLink(text, [source.text])) return refuse('CONTACT_ADDED');
   if (hasAutonomousActionDirective(text)) return refuse('CONTACT_ADDED');
   if (!hasUngroundedMoneyOrScaleWords(source.text) && hasUngroundedMoneyOrScaleWords(text)) return refuse('INVENTED_NUMBER');
+  // A negation dropped or added ("chưa đồng ý" as "agreed"): a heuristic for vi and en, which says nothing when it cannot tell. A Chinese, Japanese or Korean target is not read.
+  if (!cjk && negationFlipped(source.text, text)) return refuse('NEGATION_CHANGED');
   const codes: TranslationCode[] = [];
   if (original.some((token) => !held(token, translated, true))) codes.push('NUMBER_DROPPED');
   if (!cjk) {
