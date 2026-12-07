@@ -443,6 +443,8 @@ suite('2-way inbound external calendar sync for timeblocked to-dos on PostgreSQL
     expect(untimeblocked.status).toBe('open');
     expect(untimeblocked.deletedAt).toBeNull();
     expect(untimeblocked.title).toBe(title);
+    expect(untimeblocked.dueOn).toBe(day);
+    expect(untimeblocked.dueAt).toBeNull();
     expect(untimeblocked.calendarEventId).toBeNull();
     expect(untimeblocked.durationMinutes).toBeNull();
 
@@ -598,6 +600,19 @@ suite('2-way inbound external calendar sync for timeblocked to-dos on PostgreSQL
     eventsAnswer = { events: [], truncated: true };
     await runCalendarSync(
       { runtime: worker, broker: vault, adapters: { google_calendar: mock.adapter } },
+      { orgId: o.orgId, connectionId: conn.connectionId },
+    );
+    expect((await o.query<TodoSummary>(o.member, 'notes.todo.get', { todoId })).calendarEventId).toBe(tb.calendarEventId);
+
+    // 3b. Incomplete/skipped outbound write-back (connection lock busy) -> never untimeblocks missing events.
+    eventsAnswer = { events: [] };
+    await runCalendarSync(
+      {
+        runtime: worker,
+        broker: vault,
+        adapters: { google_calendar: mock.adapter },
+        lockConnection: async () => ({ ran: false as const }),
+      },
       { orgId: o.orgId, connectionId: conn.connectionId },
     );
     expect((await o.query<TodoSummary>(o.member, 'notes.todo.get', { todoId })).calendarEventId).toBe(tb.calendarEventId);

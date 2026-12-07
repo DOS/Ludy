@@ -132,7 +132,7 @@ BEGIN
     IF p_starts_at IS NULL OR p_duration_minutes IS NULL THEN
       RETURN;
     END IF;
-    v_duration := pg_catalog.least(480, pg_catalog.greatest(15, p_duration_minutes));
+    v_duration := LEAST(480, GREATEST(15, p_duration_minutes));
     v_ends_at := p_starts_at + pg_catalog.make_interval(mins => v_duration);
     v_due_on := pg_catalog.to_char(p_starts_at AT TIME ZONE v_todo.time_zone, 'YYYY-MM-DD');
 
@@ -195,6 +195,7 @@ BEGIN
   UPDATE ludy_notes.todo
      SET calendar_event_id = NULL,
          duration_minutes = NULL,
+         due_at = NULL,
          revision = v_todo.revision + 1,
          updated_at = v_now
    WHERE org_id = v_org

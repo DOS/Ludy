@@ -370,12 +370,13 @@ export class GoogleCalendarAdapter implements CalendarAdapter {
           events.push(event);
         }
       }
-      pageToken = typeof body.nextPageToken === 'string' && body.nextPageToken !== '' ? body.nextPageToken : null;
-      if (!pageToken) break;
-      if (truncated || events.length >= EVENTS_MAX || page === 1) {
+      const nextToken = typeof body.nextPageToken === 'string' && body.nextPageToken !== '' ? body.nextPageToken : null;
+      if (truncated || !nextToken) break;
+      if (events.length >= EVENTS_MAX || page === 1) {
         truncated = true;
         break;
       }
+      pageToken = nextToken;
     }
     return truncated ? { events, truncated: true } : { events };
   }
