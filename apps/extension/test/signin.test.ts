@@ -110,6 +110,14 @@ describe('the landing page', () => {
     expect(s.calls).toHaveLength(1);
   });
 
+  it('persists sanitized org_name from the connect redirect onto the saved account', async () => {
+    const s = await setup();
+    const orgName = encodeURIComponent('  Công ty\u0000 Ludy  ');
+    expect(await run(s, answer(`code=${CODE}&org=cong-ty&org_name=${orgName}&state=st1`))).toBe('connected');
+    const state = await loadState(s.local);
+    expect(state.accounts.org1).toMatchObject({ orgSlug: 'cong-ty', orgName: 'Công ty Ludy', token: 'crx_new', tokenId: 'tok_new' });
+  });
+
   it('an answer with another state is no answer to this sign-in and leaves it waiting', async () => {
     const s = await setup();
     expect(await run(s, answer(`code=${CODE}&org=cong-ty&state=other`))).toBe('nothing');
