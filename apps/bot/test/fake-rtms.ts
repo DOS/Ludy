@@ -63,6 +63,8 @@ export class FakeSocket implements SocketLike {
   onclose: (() => void) | null = null;
   readonly sent: Array<Record<string, unknown>> = [];
   closed = false;
+  // Set by a test to say the socket's own connect was refused by the egress guard.
+  egressRefused = false;
   readonly address: string;
   private readonly server: FakeRtms;
   constructor(address: string, server: FakeRtms) {
