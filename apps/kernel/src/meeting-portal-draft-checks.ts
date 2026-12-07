@@ -1,12 +1,11 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// What a rewrite of published minutes for a client may not change (#7192, from the AI integration audit): a name nobody said, a negation turned around, a date or a weekday of another item, and a
+// What a rewrite of published minutes for a client may not change (#7192, from the AI integration audit). It lives in the API layer, not in packages/agent/src: the checks it reuses are the pure string checks of the member-Vy
+// modules, and the agent package keeps its org-level features from importing those modules (member-vy-boundary invariant); the API layer calls them on the portal draft after the agent's own check passed.
+// It refuses a name nobody said, a negation turned around, a date or a weekday of another item, and a
 // quotation, a number in words or a day word the minutes do not hold. The portal draft check (meeting-portal-update.ts) already refuses links, contacts, directives and digits outside the minutes; these
 // are the checks the summary and translation features have, applied to a text a customer reads. All of them are code on the model's text, linear in it, and say "no" only when they can see the change:
 // a text they cannot read passes as before, and a refusal sends the person to the deterministic draft, never to a blocked screen.
-import { addsName, headingAddsName, nameGuard, norm, wordsOf } from './member-vy/added-names.ts';
-import { claimsGrounded } from './member-vy/meeting-grounding.ts';
-import { datesIn, datesOrWeekdaysDiffer } from './member-vy/meeting-translation-dates.ts';
-import { negationFlipped } from './member-vy/translation-negation.ts';
+import { addsName, claimsGrounded, datesIn, datesOrWeekdaysDiffer, headingAddsName, nameGuard, negationFlipped } from '@ludy/agent/member-vy';
 
 export interface PortalDraftSource {
   projectName: string;
@@ -29,7 +28,8 @@ const sentencesOf = (text: string): string[] =>
     .map((part) => part.replace(/^[\s\-*•#>]+/u, '').trim())
     .filter((part) => part !== '');
 
-const contentWords = (sentence: string): Set<string> => new Set(wordsOf(sentence).map(norm).filter((w) => [...w].length >= 2 && !NEGATION_WORDS.has(w)));
+const wordsOf = (text: string): string[] => text.normalize('NFC').toLowerCase().split(/[^\p{L}\p{N}]+/u).filter((w) => w !== '');
+const contentWords = (sentence: string): Set<string> => new Set(wordsOf(sentence).filter((w) => [...w].length >= 2 && !NEGATION_WORDS.has(w)));
 
 interface Prepared {
   text: string;
@@ -64,14 +64,14 @@ function trustedText(source: PortalDraftSource): string {
 const POLITE_WORDS = 'Kính gửi Quý khách Quý vị Công ty Trân trọng Cảm ơn Dear Valued Customer Customers Client Clients Team Thanks Thank Regards Best Hello Hi The';
 
 /** Whether the draft's title or body holds a capitalised name that neither the minutes nor the labels hold (a person or a company the model added). */
-export function portalDraftAddsName(source: PortalDraftSource, title: string, bodyMd: string): boolean {
+function portalDraftAddsName(source: PortalDraftSource, title: string, bodyMd: string): boolean {
   const sources = [trustedText(source), POLITE_WORDS];
   const guard = nameGuard(sources, { prose: true, foldMarks: true, headingSeparators: true });
   return headingAddsName(guard, title) || addsName(bodyMd, sources, { prose: true, foldMarks: true });
 }
 
 /** Whether a sentence of the draft says the opposite (a negation dropped or added) of the sentence of the minutes it is closest to, in either direction. Silent when no sentences match. */
-export function portalDraftFlipsNegation(source: PortalDraftSource, draft: string): boolean {
+function portalDraftFlipsNegation(source: PortalDraftSource, draft: string): boolean {
   const from = sourceSentences(source);
   const into = sentencesOf(draft);
   const preparedFrom = prepare(from);
@@ -88,7 +88,7 @@ export function portalDraftFlipsNegation(source: PortalDraftSource, draft: strin
 }
 
 /** Whether the draft writes a date or a weekday that the minutes do not hold, or puts an item's name beside a date that is not its own (a date moved to another line). */
-export function portalDraftMovesDate(source: PortalDraftSource, title: string, bodyMd: string): boolean {
+function portalDraftMovesDate(source: PortalDraftSource, title: string, bodyMd: string): boolean {
   const combined = `${title}\n${bodyMd}`;
   if (datesOrWeekdaysDiffer(trustedText(source), combined)) return true;
   const dated = source.items.flatMap((item) => {
@@ -109,6 +109,17 @@ export function portalDraftMovesDate(source: PortalDraftSource, title: string, b
 }
 
 /** Whether the draft holds a quotation, a number in words or a weekday or relative date that the minutes and labels do not hold. */
-export function portalDraftClaimsUngrounded(source: PortalDraftSource, title: string, bodyMd: string): boolean {
+function portalDraftClaimsUngrounded(source: PortalDraftSource, title: string, bodyMd: string): boolean {
   return !claimsGrounded(`${title}\n${bodyMd}`, trustedText(source));
+}
+
+export type PortalDraftChange = 'name' | 'negation' | 'date' | 'claim';
+
+/** What the draft changed from the minutes, the first of the four checks that sees it, or null when it keeps the minutes' names, negations, dates and day words. */
+export function portalDraftChange(source: PortalDraftSource, title: string, bodyMd: string): PortalDraftChange | null {
+  if (portalDraftAddsName(source, title, bodyMd)) return 'name';
+  if (portalDraftFlipsNegation(source, `${title}\n${bodyMd}`)) return 'negation';
+  if (portalDraftMovesDate(source, title, bodyMd)) return 'date';
+  if (portalDraftClaimsUngrounded(source, title, bodyMd)) return 'claim';
+  return null;
 }
