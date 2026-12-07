@@ -64,6 +64,7 @@ export const zStockMove = z.object({
   id: zId,
   itemId: zId,
   legalEntityId: zId,
+  warehouseId: zId.nullable().optional(),
   date: z.string(),
   quantity: z.string(),
   source: z.enum(STOCK_MOVE_SOURCES),
@@ -117,8 +118,60 @@ export const zStockAssign = z.strictObject({
   itemId: zId,
   factor: zStockFactor.default('1'),
   teach: z.boolean().default(true),
+  warehouseId: zId.nullable().optional(),
 });
 export type StockAssign = z.infer<typeof zStockAssign>;
+
+// Multiple warehouses per legal entity (#7040, Refs #2525, #2499; Build 14b).
+// A 1-warehouse SME sees a single virtual/auto-seeded default warehouse (KHO-CHINH / Kho chính) with zero setup.
+export const DEFAULT_STOCK_WAREHOUSE_CODE = 'KHO-CHINH';
+export const DEFAULT_STOCK_WAREHOUSE_NAME = 'Kho chính';
+export const zStockWarehouseCode = z.string().trim().regex(/^[A-Za-z0-9][A-Za-z0-9._/-]{0,39}$/);
+
+export const zStockWarehouse = z.object({
+  id: zId.nullable(),
+  legalEntityId: zId,
+  code: z.string(),
+  name: z.string(),
+  address: z.string().nullable(),
+  isDefault: z.boolean(),
+  active: z.boolean(),
+  persisted: z.boolean(),
+});
+export type StockWarehouse = z.infer<typeof zStockWarehouse>;
+
+export const zStockWarehouseListInput = z.strictObject({
+  legalEntityId: zId.optional(),
+  includeInactive: z.boolean().optional(),
+});
+export type StockWarehouseListInput = z.infer<typeof zStockWarehouseListInput>;
+
+export const zStockWarehouseListResult = z.object({
+  legalEntityId: zId,
+  defaultWarehouseId: zId.nullable(),
+  warehouses: z.array(zStockWarehouse),
+});
+export type StockWarehouseListResult = z.infer<typeof zStockWarehouseListResult>;
+
+export const zStockWarehouseSave = z.strictObject({
+  warehouseId: zId.nullable().optional(),
+  legalEntityId: zId.optional(),
+  code: zStockWarehouseCode,
+  name: z.string().trim().min(1).max(200),
+  address: z.string().trim().max(400).nullable().optional(),
+});
+export type StockWarehouseSave = z.infer<typeof zStockWarehouseSave>;
+
+export const zStockWarehouseSetActive = z.strictObject({
+  warehouseId: zId,
+  active: z.boolean(),
+});
+export type StockWarehouseSetActive = z.infer<typeof zStockWarehouseSetActive>;
+
+export const zStockWarehouseSetDefault = z.strictObject({
+  warehouseId: zId,
+});
+export type StockWarehouseSetDefault = z.infer<typeof zStockWarehouseSetDefault>;
 
 export const STOCK_COSTING_METHODS = ['monthly_weighted_average', 'moving_average', 'fifo'] as const;
 export type StockCostingMethod = (typeof STOCK_COSTING_METHODS)[number];
@@ -172,7 +225,7 @@ export type StockCostingExplainResult = z.infer<typeof zStockCostingExplainResul
 // The month of a report: YYYY-MM, 2000 to 2099, so the month after is always a date the database takes.
 export const zStockMonth = z.string().regex(/^20[0-9]{2}-(?:0[1-9]|1[0-2])$/);
 
-export const zStockReportInput = z.strictObject({ month: zStockMonth, legalEntityId: zId.optional() });
+export const zStockReportInput = z.strictObject({ month: zStockMonth, legalEntityId: zId.optional(), warehouseId: zId.optional() });
 
 // One item's month, the weighted average way (#2513): quantity and value at the opening, in, out and at the closing, and the unit cost the month's goods leave at. Every figure is
 // a decimal string. Provisional until a person closes the month.
@@ -197,7 +250,7 @@ export const zStockReportRow = z.object({
 });
 export type StockReportRow = z.infer<typeof zStockReportRow>;
 
-export const zStockCardInput = z.strictObject({ itemId: zId, month: zStockMonth });
+export const zStockCardInput = z.strictObject({ itemId: zId, month: zStockMonth, warehouseId: zId.optional() });
 
 // A month a person closed (#2513): the cost of goods sold that was posted for it, as a voucher of the books (null when nothing left the stock).
 export const zStockPeriodsInput = z.strictObject({ legalEntityId: zId.optional() });
@@ -299,6 +352,14 @@ export const zStockLowInput = z.strictObject({
   leadDays: zStockLeadDays.optional(),
   limit: z.number().int().min(1).max(STOCK_LOW_MAX).optional(),
 });
+export const zStockLowWarehouseBalance = z.object({
+  warehouseId: zId.nullable(),
+  code: z.string(),
+  name: z.string(),
+  onHand: z.string(),
+});
+export type StockLowWarehouseBalance = z.infer<typeof zStockLowWarehouseBalance>;
+
 export const zStockLowItem = z.object({
   itemId: zId,
   legalEntityId: zId,
@@ -313,6 +374,8 @@ export const zStockLowItem = z.object({
   suggestedQuantity: z.string(),
   // Whom the item was last bought from (the kept party of a duplicate group), when it was bought through a posted purchase.
   supplier: z.object({ partyId: zId, name: z.string(), email: z.string().nullable() }).nullable(),
+  // Per-warehouse balances when the entity has more than one active warehouse (#7040).
+  byWarehouse: z.array(zStockLowWarehouseBalance).optional(),
 });
 export type StockLowItem = z.infer<typeof zStockLowItem>;
 
@@ -351,6 +414,7 @@ export const zStockCountLineInput = z.strictObject({ itemId: zId, countedQuantit
 // The norm for a shortage is a percentage of the book quantity, 0 to 100 with two decimals at most.
 export const zStockCountCreate = z.strictObject({
   legalEntityId: zId.optional(),
+  warehouseId: zId.nullable().optional(),
   countDate: zLocalDate,
   note: z.string().trim().max(300).optional(),
   lossNormPercent: z.string().regex(/^(?:100(?:\.0{1,2})?|[0-9]{1,2}(?:\.[0-9]{1,2})?)$/),
@@ -360,7 +424,7 @@ export type StockCountCreate = z.infer<typeof zStockCountCreate>;
 export const zStockCountIdInput = z.strictObject({ countId: zId });
 export const zStockCountListInput = z.strictObject({ legalEntityId: zId.optional(), limit: z.number().int().min(1).max(100).optional() });
 // The items of an entity with what the books hold of each on the day, to count against.
-export const zStockCountPreviewInput = z.strictObject({ countDate: zLocalDate, legalEntityId: zId.optional() });
+export const zStockCountPreviewInput = z.strictObject({ countDate: zLocalDate, legalEntityId: zId.optional(), warehouseId: zId.optional() });
 export const zStockCountPreviewRow = z.object({ itemId: zId, code: z.string(), name: z.string(), unit: z.string(), bookQuantity: z.string(), averageCost: z.string().nullable() });
 export type StockCountPreviewRow = z.infer<typeof zStockCountPreviewRow>;
 export const zStockCountLine = z.object({
@@ -381,6 +445,7 @@ export const zStockCountLine = z.object({
 export const zStockCount = z.object({
   id: zId,
   legalEntityId: zId,
+  warehouseId: zId.nullable().optional(),
   countDate: zLocalDate,
   status: z.enum(STOCK_COUNT_STATUSES),
   note: z.string().nullable(),
@@ -445,6 +510,7 @@ export type StockOpeningLineInput = z.infer<typeof zStockOpeningLineInput>;
 
 export const zStockOpeningRecordInput = z.strictObject({
   legalEntityId: zId.optional(),
+  warehouseId: zId.nullable().optional(),
   openingDate: zLocalDate,
   lines: z.array(zStockOpeningLineInput).min(1).max(STOCK_OPENING_MAX_LINES),
 });
@@ -460,6 +526,7 @@ export type StockOpeningRecordResult = z.infer<typeof zStockOpeningRecordResult>
 
 export const zStockOpeningCheckInput = z.strictObject({
   legalEntityId: zId.optional(),
+  warehouseId: zId.optional(),
 });
 export type StockOpeningCheckInput = z.infer<typeof zStockOpeningCheckInput>;
 

@@ -11,6 +11,7 @@ import {
   zStockOpeningQuantity,
   zStockUnitCost,
   type StockItem,
+  type StockWarehouse,
 } from '@ludy/kernel-contract';
 import { money } from '@ludy/l10n-vn';
 import { Alert, AlertDescription } from '@ludy/ui/components/alert';
@@ -50,17 +51,22 @@ export function StockOpeningPanel({
   legalEntityId,
   ready,
   items,
+  warehouses = [],
   canRecord,
 }: {
   legalEntityId: string | undefined;
   ready: boolean;
   items: readonly StockItem[];
+  warehouses?: readonly StockWarehouse[];
   canRecord: boolean;
 }) {
   const t = useTranslations('stock.opening');
+  const tw = useTranslations('stock.warehouses');
   const f = useFormat();
+  const [warehouseId, setWarehouseId] = useState('');
+  const activeWarehouseId = warehouses.length > 1 && warehouseId !== '' ? warehouseId : undefined;
   const check = useQuery({
-    ...orpc.stock.opening.check.queryOptions({ input: { legalEntityId } }),
+    ...orpc.stock.opening.check.queryOptions({ input: { legalEntityId, ...(activeWarehouseId ? { warehouseId: activeWarehouseId } : {}) } }),
     enabled: ready,
   });
 
@@ -82,6 +88,7 @@ export function StockOpeningPanel({
     mutationFn: () =>
       client.stock.opening.record({
         ...(legalEntityId ? { legalEntityId } : {}),
+        ...(activeWarehouseId ? { warehouseId: activeWarehouseId } : {}),
         openingDate: effectiveDate,
         idempotencyKey,
         lines: rows
@@ -308,19 +315,45 @@ export function StockOpeningPanel({
       {canRecord && !data.recorded && open && (
         <Card className="block p-4" data-testid="stock-opening-form">
           <div className="flex flex-wrap items-end justify-between gap-3">
-            <div className="space-y-1">
-              <Label htmlFor="stock-opening-date">{t('openingDate')}</Label>
-              <Input
-                id="stock-opening-date"
-                type="date"
-                className="min-h-11 w-44"
-                value={effectiveDate}
-                onChange={(e) => {
-                  setOpeningDate(e.target.value);
-                  resetDraftKey();
-                }}
-                data-testid="stock-opening-date"
-              />
+            <div className="flex flex-wrap items-end gap-3">
+              {warehouses.length > 1 && (
+                <div className="space-y-1">
+                  <Label htmlFor="stock-opening-warehouse">{tw('filterLabel')}</Label>
+                  <NativeSelect
+                    id="stock-opening-warehouse"
+                    className="min-h-11"
+                    value={warehouseId}
+                    onChange={(e) => {
+                      setWarehouseId(e.target.value);
+                      resetDraftKey();
+                    }}
+                    data-testid="stock-opening-warehouse"
+                  >
+                    <NativeSelectOption value="">{tw('selectWarehouse')}</NativeSelectOption>
+                    {warehouses.map((w) =>
+                      w.id ? (
+                        <NativeSelectOption key={w.id} value={w.id}>
+                          {w.code} - {w.name}
+                        </NativeSelectOption>
+                      ) : null,
+                    )}
+                  </NativeSelect>
+                </div>
+              )}
+              <div className="space-y-1">
+                <Label htmlFor="stock-opening-date">{t('openingDate')}</Label>
+                <Input
+                  id="stock-opening-date"
+                  type="date"
+                  className="min-h-11 w-44"
+                  value={effectiveDate}
+                  onChange={(e) => {
+                    setOpeningDate(e.target.value);
+                    resetDraftKey();
+                  }}
+                  data-testid="stock-opening-date"
+                />
+              </div>
             </div>
             <div className="flex flex-wrap gap-2">
               <Button type="button" variant="outline" className="min-h-11" onClick={downloadTemplate} data-testid="stock-opening-template">

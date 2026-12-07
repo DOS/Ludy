@@ -9,7 +9,7 @@
 // The sales pace counts what left through a posted sale or a shipped marketplace order, net of its reversals and returns, each dated by the move it undoes (a return by the shipment of
 // its line); counts, manual moves and purchases are not sales.
 import { sql } from 'kysely';
-import { zStockLowInput, zStockReorderAsk, zStockSuggestInput, STOCK_REORDER_ITEMS_MAX, type StockLowItem } from '@ludy/kernel-contract';
+import { zStockLowInput, zStockReorderAsk, zStockSuggestInput, STOCK_REORDER_ITEMS_MAX, type StockLowItem, type StockLowWarehouseBalance } from '@ludy/kernel-contract';
 import type { MemberRole } from '@ludy/db';
 import { DomainError, defineQuery, type QueryContext } from '@ludy/kernel-runtime';
 import { money } from '@ludy/l10n-vn';
@@ -123,6 +123,67 @@ export function buildLowStockItemsQuery(orgId: string, today: string, legalEntit
     ORDER BY i.code, i.id`;
 }
 
+// Deterministic per-warehouse on-hand balances for items of entities that have > 1 active warehouse (#7040).
+// Entities with 0 or 1 active warehouse are omitted so 1-warehouse SMEs keep identical payloads with zero extra overhead.
+async function warehouseBalancesOf(
+  ctx: Ctx,
+  items: readonly { itemId: string; legalEntityId: string }[],
+): Promise<Map<string, StockLowWarehouseBalance[]>> {
+  const result = new Map<string, StockLowWarehouseBalance[]>();
+  if (items.length === 0) return result;
+  const entityIds = [...new Set(items.map((i) => i.legalEntityId))];
+  const warehouses = await ctx.trx
+    .selectFrom('ludy_finance.stock_warehouse')
+    .select(['id', 'legal_entity_id', 'code', 'name', 'is_default'])
+    .where('org_id', '=', ctx.orgId)
+    .where('legal_entity_id', 'in', entityIds)
+    .where('active', '=', true)
+    .orderBy('is_default', 'desc')
+    .orderBy('code', 'asc')
+    .execute();
+  const byEntity = new Map<string, typeof warehouses>();
+  for (const w of warehouses) {
+    const bucket = byEntity.get(w.legal_entity_id);
+    if (bucket) bucket.push(w);
+    else byEntity.set(w.legal_entity_id, [w]);
+  }
+  const multiEntities = new Set([...byEntity.entries()].filter(([, list]) => list.length > 1).map(([e]) => e));
+  if (multiEntities.size === 0) return result;
+  const scopedItems = items.filter((i) => multiEntities.has(i.legalEntityId));
+  const itemIds = scopedItems.map((i) => i.itemId);
+  const { rows } = await sql<{ item_id: string; warehouse_id: string | null; qty: string }>`
+    SELECT m.item_id::text AS item_id, m.warehouse_id::text AS warehouse_id, coalesce(pg_catalog.sum(m.quantity), 0)::text AS qty
+    FROM ludy_finance.stock_move m
+    WHERE m.org_id = ${ctx.orgId}::uuid
+      AND m.item_id = ANY (${itemIds}::uuid[])
+    GROUP BY m.item_id, m.warehouse_id`.execute(ctx.trx);
+  const qtyMap = new Map<string, Map<string | null, ReturnType<typeof money>>>();
+  for (const r of rows) {
+    let perWh = qtyMap.get(r.item_id);
+    if (!perWh) {
+      perWh = new Map();
+      qtyMap.set(r.item_id, perWh);
+    }
+    perWh.set(r.warehouse_id, (perWh.get(r.warehouse_id) ?? money('0')).plus(money(r.qty)));
+  }
+  for (const item of scopedItems) {
+    const entityWarehouses = byEntity.get(item.legalEntityId) ?? [];
+    const perWh = qtyMap.get(item.itemId);
+    const balances: StockLowWarehouseBalance[] = entityWarehouses.map((w) => {
+      let sum = perWh?.get(w.id) ?? money('0');
+      if (w.is_default) sum = sum.plus(perWh?.get(null) ?? money('0'));
+      return {
+        warehouseId: w.id,
+        code: w.code,
+        name: oneLine(w.name),
+        onHand: plainQuantity(sum.toFixed()),
+      };
+    });
+    result.set(item.itemId, balances);
+  }
+  return result;
+}
+
 /** The items running low (see the header), the shortest cover first, then by code; `legalEntityId` limits the read to one entity (the caller's row policies keep an entity they may not
  * see out of it either way). */
 export async function lowStockItems(ctx: Ctx, options: { legalEntityId?: string | undefined; leadDays?: number | undefined; limit: number; suppliers?: boolean }): Promise<StockLowItem[]> {
@@ -138,18 +199,29 @@ export async function lowStockItems(ctx: Ctx, options: { legalEntityId?: string 
     .slice(0, options.limit);
   // A caller that only counts (Home) asks for no suppliers.
   const suppliers = options.suppliers === false ? new Map<string, Supplier>() : await suppliersOf(ctx, low.map((l) => l.row.item_id));
-  return low.map(({ row, figures }) => ({
-    itemId: row.item_id,
-    legalEntityId: row.legal_entity_id,
-    code: row.code,
-    name: row.name,
-    unit: row.unit,
-    onHand: plainQuantity(row.on_hand),
-    dailyOut: figures.dailyOut,
-    coverDays: figures.coverDays,
-    suggestedQuantity: figures.suggestedQuantity,
-    supplier: suppliers.get(row.item_id) ?? null,
-  }));
+  const byWarehouse =
+    options.suppliers === false
+      ? new Map<string, StockLowWarehouseBalance[]>()
+      : await warehouseBalancesOf(
+          ctx,
+          low.map((l) => ({ itemId: l.row.item_id, legalEntityId: l.row.legal_entity_id })),
+        );
+  return low.map(({ row, figures }) => {
+    const wh = byWarehouse.get(row.item_id);
+    return {
+      itemId: row.item_id,
+      legalEntityId: row.legal_entity_id,
+      code: row.code,
+      name: row.name,
+      unit: row.unit,
+      onHand: plainQuantity(row.on_hand),
+      dailyOut: figures.dailyOut,
+      coverDays: figures.coverDays,
+      suggestedQuantity: figures.suggestedQuantity,
+      supplier: suppliers.get(row.item_id) ?? null,
+      ...(wh ? { byWarehouse: wh } : {}),
+    };
+  });
 }
 
 export const stockLow = defineQuery({
@@ -194,7 +266,13 @@ export const stockSuggestSource = defineQuery({
 export interface ReorderSource {
   orgName: string;
   supplier: Supplier | null;
-  items: Array<{ itemId: string; name: string; unit: string; quantity: string }>;
+  items: Array<{
+    itemId: string;
+    name: string;
+    unit: string;
+    quantity: string;
+    byWarehouse?: StockLowWarehouseBalance[];
+  }>;
   template: string;
 }
 
@@ -231,11 +309,19 @@ export const stockReorderSource = defineQuery({
       if (!party) throw new DomainError('PARTY_NOT_FOUND', 404, 'Không tìm thấy đối tác này');
       supplier = { partyId: party.id, name: oneLine(party.name), email: plainEmail(party.email) };
     }
+    const byWarehouse = await warehouseBalancesOf(
+      ctx,
+      items.map((item) => ({ itemId: item.itemId, legalEntityId: entity })),
+    );
+    const itemsWithWarehouses = items.map((item) => {
+      const wh = byWarehouse.get(item.itemId);
+      return wh ? { ...item, byWarehouse: wh } : item;
+    });
     const holder = await ctx.trx.selectFrom('ludy_kernel.legal_entity').select('name').where('org_id', '=', ctx.orgId).where('id', '=', entity).executeTakeFirst();
     const tenant = holder ? null : await ctx.trx.selectFrom('ludy_kernel.tenant').select('name').where('org_id', '=', ctx.orgId).executeTakeFirstOrThrow();
     const orgName = oneLine(holder?.name ?? tenant?.name ?? '');
     const language = input.lang ?? 'vi';
-    return { orgName, supplier, items, template: reorderTemplate({ language, orgName, supplierName: supplier?.name ?? null, items }) };
+    return { orgName, supplier, items: itemsWithWarehouses, template: reorderTemplate({ language, orgName, supplierName: supplier?.name ?? null, items }) };
   },
 });
 

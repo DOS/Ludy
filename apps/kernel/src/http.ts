@@ -7315,17 +7315,38 @@ export function createHttpApp(deps: HttpDeps) {
         const actor = actorOf(user);
         const month = c.req.query('month') ?? '';
         const itemId = c.req.query('itemId') || undefined;
-        const report = await runtime.query<StockReportRow[]>('finance.stock.report', { month, ...entityQuery(c) }, { actor, orgId });
-        const card = itemId ? await runtime.query<StockCard>('finance.stock.card', { itemId, month }, { actor, orgId }) : null;
+        const warehouseId = c.req.query('warehouseId') || undefined;
+        const report = await runtime.query<StockReportRow[]>('finance.stock.report', { month, ...entityQuery(c), ...(warehouseId ? { warehouseId } : {}) }, { actor, orgId });
+        const card = itemId ? await runtime.query<StockCard>('finance.stock.card', { itemId, month, ...(warehouseId ? { warehouseId } : {}) }, { actor, orgId }) : null;
         // The card is of an item of the entity asked for (the audit row names that entity), and the workbook is built in memory, so a catalog or a card too large for one file is refused.
         const entity = entityQuery(c).legalEntityId;
         if (card && entity && card.item.legalEntityId !== entity) throw new DomainError('STOCK_ITEM_ENTITY_MISMATCH', 422, 'Mặt hàng và pháp nhân đã chọn không khớp nhau');
         if (report.length > STOCK_EXPORT_LIMIT || (card?.moves.length ?? 0) > STOCK_EXPORT_LIMIT) {
           throw new DomainError('EXPORT_TOO_LARGE', 422, 'Quá nhiều dòng để xuất một lần; hãy chọn một pháp nhân hoặc một mặt hàng');
         }
-        const bytes = await buildStockWorkbook(month, report, card, orgSlug ?? '', config.BRAND_NAME);
+        let warehouse: { code: string; name: string } | null = null;
+        if (warehouseId) {
+          const whList = await runtime.query<{ warehouses: Array<{ id: string | null; code: string; name: string }> }>(
+            'finance.stock_warehouse.list',
+            { ...(entity ? { legalEntityId: entity } : report[0] ? { legalEntityId: report[0].legalEntityId } : card ? { legalEntityId: card.item.legalEntityId } : {}), includeInactive: true },
+            { actor, orgId },
+          );
+          const found = whList.warehouses.find((w) => w.id === warehouseId);
+          if (found) warehouse = { code: found.code, name: found.name };
+        }
+        const bytes = await buildStockWorkbook(month, report, card, orgSlug ?? '', config.BRAND_NAME, undefined, warehouse);
         // The export's audit row (the month, the number of items, whether a card is in it). No row, no download.
-        await runtime.execute('finance.stock.export', { month, items: report.length, card: card !== null, ...(entity ? { legalEntityId: entity } : card ? { legalEntityId: card.item.legalEntityId } : {}) }, { actor, orgId });
+        await runtime.execute(
+          'finance.stock.export',
+          {
+            month,
+            items: report.length,
+            card: card !== null,
+            ...(entity ? { legalEntityId: entity } : card ? { legalEntityId: card.item.legalEntityId } : {}),
+            ...(warehouseId ? { warehouseId } : {}),
+          },
+          { actor, orgId },
+        );
         return new Response(body(bytes), {
           headers: {
             'content-type': 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
