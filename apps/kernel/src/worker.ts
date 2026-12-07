@@ -2598,7 +2598,7 @@ export async function startWorker(deps: WorkerDeps): Promise<() => Promise<void>
       { batchSize: 1 },
       async ([job]) => {
         if (!job) return;
-        await runProjectsAutomationDispatchJob({ runtime: deps.runtime }, job.data);
+        await runProjectsAutomationDispatchJob({ runtime: deps.runtime, workerDb: deps.workerDb }, job.data);
       },
     );
     await boss.work(QUEUES.projectsAutomationOverdue, { batchSize: 1 }, async () => {
@@ -5149,6 +5149,15 @@ export async function startWorker(deps: WorkerDeps): Promise<() => Promise<void>
                     triggerEvent: 'cycle.completed',
                     projectId: row.payload.projectId,
                     cycleId: row.payload.cycleId,
+                  };
+                } else if (row.type === MINUTES_PUBLISHED_EVENT && typeof row.payload.meetingId === 'string') {
+                  // The minutes of an org-visible meeting were published (#7090): the event carries the meeting's id and the instant, no word of the minutes. The rules it may start are found when the job runs.
+                  dispatchJob = {
+                    orgId: row.org_id,
+                    eventId: row.event_id,
+                    triggerEvent: 'meeting.minutes_published',
+                    meetingId: row.payload.meetingId,
+                    ...(typeof row.payload.publishedAt === 'string' ? { triggeredAt: row.payload.publishedAt } : {}),
                   };
                 }
                 if (dispatchJob) {
