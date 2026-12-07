@@ -154,7 +154,10 @@ test('answers, hides, notes and resolves a comment on a published post, and the 
   // without the message body, and clicking the channel link opens the Inbox on that thread.
   await page.goto(`/o/${slug}/contacts`);
   await page.getByRole('button', { name: 'Mở Chị Mai Hương' }).click();
-  const contactConvs = page.getByTestId('contact-conversations');
+  const contactSheet = page.getByTestId('contact-sheet');
+  await expect(contactSheet).toBeVisible();
+  await contactSheet.getByTestId('contact-tab-deals').click();
+  const contactConvs = contactSheet.getByTestId('contact-conversations');
   await expect(contactConvs).toContainText('Trang Bình Luận');
   await expect(contactConvs).toContainText('Bình luận');
   await expect(contactConvs).toContainText('Đang chờ');

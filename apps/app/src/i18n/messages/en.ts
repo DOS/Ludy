@@ -11163,14 +11163,14 @@ export const en = {
   },
   contacts: {
     title: 'Contacts',
-    subtitle: 'The people you work with and the company each works at: search without typing accents, save a filter as a view.',
+    subtitle: 'The people you work with and the companies they belong to.',
     search: 'Name, email, phone or tax code',
     empty: 'No contacts yet',
     emptyHint: 'Add the first one with “Add contact”, or import a file. Customers and vendors, which are companies, are on the Companies screen.',
     noMatch: 'No contact matches',
     // The Companies screen (#2438): the same parties of the kind company.
     companiesTitle: 'Companies',
-    companiesSubtitle: 'The companies you work with: tax code, the people there and the deals. Customers and vendors on invoices show up here too.',
+    companiesSubtitle: 'The companies you work with, their tax codes, and deals.',
     companiesEmpty: 'No companies yet',
     companiesEmptyHint: 'Add the first one with “Add company”.',
     companiesNoMatch: 'No company matches',
@@ -11327,8 +11327,16 @@ export const en = {
     open: 'Open',
     close: 'Close',
     openOf: 'Open {name}',
+    sheet: {
+      tabsLabel: 'Contact details',
+      overview: 'Overview',
+      dealsAndConversations: 'Deals & conversations',
+      notesAndHistory: 'Notes & history',
+    },
     filters: {
       label: 'Filter contacts',
+      button: 'Filters',
+      buttonCount: 'Filters ({count} active)',
       search: 'Search',
       any: 'Any',
       yes: 'Yes',
@@ -12211,7 +12219,7 @@ export const en = {
   },
   deals: {
     title: 'Deals',
-    subtitle: 'The sales you are pursuing with customers: stage, amount and expected close date.',
+    subtitle: 'Sales opportunities tracked by stage and close date.',
     meetings: 'Meetings',
     bookings: 'Bookings',
     quotes: 'Quotes',
@@ -12225,6 +12233,11 @@ export const en = {
     sheet: {
       newHint: 'Pick the customer, enter the amount and the expected close date.',
       details: 'Deal details',
+      tabsLabel: 'Deal details',
+      tabDetails: 'Details',
+      tabQuotes: 'Quotes & orders',
+      tabActivity: 'Activity & notes',
+      activityEmpty: 'No bookings, meetings, or notes yet.',
     },
     editStages: 'Edit stages',
     edit: 'Edit',
@@ -12238,6 +12251,8 @@ export const en = {
     markLost: 'Move to Lost',
     filters: {
       label: 'Filter deals',
+      button: 'Filters',
+      buttonCount: 'Filters ({count} active)',
       search: 'Search',
       searchPlaceholder: 'Deal or customer name',
       any: 'Any',
