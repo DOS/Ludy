@@ -2647,7 +2647,8 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
     },
   },
   'ludy_finance.fixed_asset': {
-    update: { set: 'end_reason = end_reason' },
+    // An ended asset is frozen (its before-update trigger refuses any update, 55000), and the seeded rows of fixed_asset_end_proposal are ended assets: the probes touch the rows still open.
+    update: { set: 'end_reason = end_reason', where: 'ended_month IS NULL' },
     make: (o) => ({ row: fixedAssetRow(o) }),
   },
   // #6715: the disposal voucher proposal of the end of a fixed asset (a row only for an ended asset, so the seeded asset is ended); append-only, the latest row of an asset is the live link. The entity

@@ -5,10 +5,10 @@
 // The books keep no due date on a sale and, in general, no link between an invoice and the receipt that paid it; a receipt posts to 131
 // for the customer. The one link there is is a bank line's voucher naming the invoice its text carried (named-receipts.ts, #6770): that
 // invoice is taken as paid by it first (`settledBookVnd`), and what follows is derived on what is left. So both are derived, the same way every time:
-// - the due date is the invoice date plus the payment terms (30 days until the org can set its own);
+// - the due date is the invoice date plus the payment terms (30 days until the org can set its own); an invoice entered behind the opening balance (#6898) may carry its own due date;
 // - what is still owed is the customer's balance on 131 (reversals counted, as the customers list does), laid over the customer's
-//   invoices newest first: the oldest invoices are taken as paid first. Whatever balance no invoice covers (an opening balance, a
-//   manual journal) is `other`: shown to the person, never worded into a reminder.
+//   invoices newest first: the oldest invoices are taken as paid first. The invoices behind the opening balance are the oldest of them, so receipts settle those first. Whatever balance no invoice covers (the
+//   part of an opening balance not broken down, a manual journal) is `other`: shown to the person, never worded into a reminder.
 import { Decimal, money } from '@ludy/l10n-vn';
 import { canonical } from './money.ts';
 
@@ -34,6 +34,10 @@ export interface SaleInvoice {
   // Direct FX settlement amounts applied specifically to this invoice before FIFO allocation (#963).
   settledBookVnd?: string | undefined;
   settledForeign?: string | undefined;
+  // The due date when the books or the person gave one (an invoice behind an opening balance, #6898); left out or null, it is the date plus the terms.
+  dueDate?: string | null | undefined;
+  // An invoice that was open on the date of the opening entry and entered as part of the opening balance (#6898): it has no e-invoice series and is worded as "số dư đầu kỳ" in a reminder.
+  opening?: boolean | undefined;
 }
 
 export interface OpenInvoice extends SaleInvoice {
@@ -120,7 +124,7 @@ export function allocateReceivable(invoices: readonly SaleInvoice[], balance: st
     if (remainingBook.lessThanOrEqualTo(0)) continue;
     const due = Decimal.min(remainingBook, left);
     left = left.minus(due);
-    const dueDate = addDays(invoice.date, termsDays);
+    const dueDate = invoice.dueDate ?? addDays(invoice.date, termsDays);
     const { foreignTotal, foreignAmountDue } = allocateForeign(invoice, remainingBook, due);
     open.push({ ...invoice, amountDue: due.toFixed(), foreignTotal, foreignAmountDue, dueDate, daysOverdue: daysBetween(dueDate, today) });
   }
