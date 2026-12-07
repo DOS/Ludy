@@ -97,6 +97,14 @@ describe('prose: what is never read as an added name (#7138)', () => {
     ['markdown heading', '## Kết luận'],
     ['a new line', 'Họp xong báo giá\nThống nhất giá mới.'],
     ['a list of lines', '- Thống nhất giá mới.\n- Triển khai chiến dịch.\n3. Đề xuất giảm giá.'],
+    ['a task box', '- [ ] Thống nhất giá mới.'],
+    ['a ticked task box', '- [x] Thống nhất giá mới.'],
+    ['a plus', '+ Thống nhất giá mới.'],
+    ['an arrow', '→ Thống nhất giá mới.'],
+    ['a check mark', '✅ Thống nhất giá mới.'],
+    ['a roman number', 'iv) Thống nhất giá mới.'],
+    ['a slash number', '1/ Thống nhất giá mới.'],
+    ['a table bar', '| Thống nhất giá mới. | Triển khai.'],
   ])('the first word after a marker or a line break (%s)', (_label, text) => {
     expect(added(text)).toBe(false);
   });
@@ -110,6 +118,15 @@ describe('prose: what is never read as an added name (#7138)', () => {
 
   it('the first word inside an opening quote', () => {
     expect(added('Nam nói “Chốt giá ngay” rồi họp.')).toBe(false);
+  });
+
+  it('reads a name in a one-word quote, and an item mark that is not at the start of a line', () => {
+    expect(added('Gửi báo giá cho "Hùng" ngay.')).toBe(true);
+    expect(added('Gửi cho khách hàng “Hùng” ngay.')).toBe(true);
+    expect(addsName('"Hùng"', source, { prose: true, firstWordCounts: true })).toBe(true);
+    expect(added('Ta gặp (1) Hùng ở đó.')).toBe(true);
+    expect(added('Nói (b) Hùng gửi.')).toBe(true);
+    expect(added('Có một vấn đề (a) Long gửi.')).toBe(true);
   });
 
   it('still reads a name behind a marker, a quote or a colon', () => {

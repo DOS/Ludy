@@ -55,24 +55,31 @@ export function midSentenceCapitals(text: string): string[] {
 // The same finder for the text of a summary or of notes (#7138), where a line can start with a list marker or a markdown mark, sit after a closing quote, or hold a product's name. A line
 // break starts a sentence; a bullet, a number or letter marker ("1.", "2)", "(a)") and a markdown mark ("**", "#") do not make the word after them mid-sentence; a sentence end may be followed by
 // closing quotes, brackets and emphasis marks (. " ” » ) * _) and a word right after an opening quote starts a quoted sentence; a word with a digit in it (Q3, 2FA, H2) is a code and not a name. The translation keeps its own finder above.
-const BULLET = /^[-–—•*·▪●◦#>]+$/u;
-const ITEM_MARK = /^(?:\(?\d{1,3}[.)]|\(?[a-z]\))$/iu;
+// A token with no letter and no digit is a bullet or an arrow or a table bar (- • * – → ✅ ☐ | #); a task box ([ ] [x]) and the marks of a numbered or lettered item (1. 2) (a) iv) 1/) are list markers
+// at the start of a line only, so "ta gặp (1) Hùng" keeps reading Hùng.
+const BULLET = /^[^\p{L}\p{N}]+$/u;
+const ITEM_MARK = /^(?:\[[ xX]?\]|\(?\d{1,3}[.)/]|\(?[a-z]\)|\(?[ivxIVX]{1,4}\))$/u;
 const SENTENCE_END = /[.!?…:;][\p{Pe}\p{Pf}"'*_]*$/u;
+// An opening quote that runs on past its own token ("Chốt giá..." or “Chốt giá...): a quoted word that closes in the same token (“Hùng”) is read like any word.
 const OPEN_QUOTE = /^["“«‘„]/u;
+const CLOSING_QUOTE_AT_END = /["”»’]\W*$/u;
 export function proseCapitals(text: string, startsSentence = true): string[] {
   const out: string[] = [];
   text.normalize('NFC').split('\n').forEach((line, index) => {
     let atStart = index === 0 ? startsSentence : true;
+    let leading = true;
     for (const token of line.split(/\s+/)) {
       if (token === '') continue;
       if (BULLET.test(token)) continue;
-      if (ITEM_MARK.test(token)) {
+      if (leading && ITEM_MARK.test(token)) {
         atStart = true;
         continue;
       }
+      leading = false;
       const bare = trimEdges(token, () => false, () => false);
       // A word right after an opening quote begins what is quoted, so it starts a sentence like the first word of a line does.
-      if (bare !== '' && !atStart && !OPEN_QUOTE.test(token)) {
+      const quotedStart = OPEN_QUOTE.test(token) && !CLOSING_QUOTE_AT_END.test(token);
+      if (bare !== '' && !atStart && !quotedStart) {
         const first = bare[0] as string;
         const upper = first !== first.toLowerCase() && first === first.toUpperCase();
         const allCaps = bare.length > 1 && bare === bare.toUpperCase() && bare !== bare.toLowerCase();
