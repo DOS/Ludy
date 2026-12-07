@@ -191,12 +191,40 @@ suite('HR Stage 11E per-employee payroll VietQR (#7023)', () => {
     const run = await approvedRun('2026-03');
     runId = run.runId;
 
-    // Simulate an erased employee after run approval (key shredded + erased_at stamped)
-    await rows(`SELECT ludy_kernel.subject_key_shred(ARRAY[$1]::text[])`, [`employee:${employeeIds.erased}`]);
-    await rows(`UPDATE ludy_hr.payroll_employee SET erased_at = now() WHERE org_id = $1 AND id = $2`, [
-      orgId,
-      employeeIds.erased,
-    ]);
+    // Simulate an erased employee after run approval (key shredded in owner ctx + status ended + erased_at stamped)
+    const shredClient = await pool.connect();
+    try {
+      await shredClient.query('BEGIN');
+      await shredClient.query(
+        `SELECT ludy_kernel.ctx_write(jsonb_build_object(
+          'v', 1,
+          'org', $1::uuid,
+          'actor', 'user',
+          'user', $2::uuid,
+          'role', 'owner',
+          'le_scope', '["*"]'::jsonb,
+          'flags', '[]'::jsonb
+        ))`,
+        [orgId, ownerId],
+      );
+      await shredClient.query(`SELECT ludy_kernel.subject_key_shred(ARRAY[$1]::text[])`, [
+        `employee:${employeeIds.erased}`,
+      ]);
+      await shredClient.query('COMMIT');
+    } catch (err) {
+      await shredClient.query('ROLLBACK');
+      throw err;
+    } finally {
+      shredClient.release();
+    }
+    await rows(
+      `UPDATE ludy_hr.payroll_employee
+          SET status = 'ended',
+              ended_on = '2015-01-01'::date,
+              erased_at = now()
+        WHERE org_id = $1 AND id = $2`,
+      [orgId, employeeIds.erased],
+    );
   }, 180_000);
 
   afterAll(async () => {
@@ -285,7 +313,11 @@ suite('HR Stage 11E per-employee payroll VietQR (#7023)', () => {
     );
     expect(audits.length).toBe(2);
     for (const a of audits) {
-      expect(JSON.parse(a.detail)).toEqual({ kind: 'payroll_vietqr' });
+      expect(JSON.parse(a.detail)).toMatchObject({
+        read: 'sensitive',
+        stage: 'before_read',
+        kind: 'payroll_vietqr',
+      });
       const blob = `${a.detail} ${a.rowText}`;
       for (const t of TEAM) {
         expect(blob).not.toContain(t.name);
