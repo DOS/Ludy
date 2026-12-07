@@ -240,6 +240,88 @@ suite('the automated Boost within a monthly cap on PostgreSQL (ads W6, #6511)', 
     expect((await launchesOf(o)).every((l) => l.state === 'cancelled')).toBe(true);
   });
 
+  const waitingOf = (o: Org) => worker.query<Array<{ postId: string; draftId: string }>>('ads.autoboost.waiting', {}, { actor: SYSTEM, orgId: o.orgId });
+  const askAbout = (o: Org, draftId: string) => worker.execute<{ proposalId: string }>('kernel.proposal.request_system', { command: 'ads.campaign.launch', input: { draftId } }, { actor: SYSTEM, orgId: o.orgId });
+
+  it('files an Inbox item for a post that went over its cap: the system asks once, only the system asks, an owner or an admin approves behind a second factor and a launch is queued the normal way', async () => {
+    const o = await org();
+    const ruleId = await enable(o, { days: 1, monthlyCap: '100000' });
+    const [a, b] = [randomUUID(), randomUUID()];
+    expect(await runOne(o, ruleId, a)).toMatchObject({ outcome: 'launched' });
+    expect(await runOne(o, ruleId, b)).toMatchObject({ outcome: 'needs_approval' });
+    const [draft] = await rows<{ id: string }>('SELECT id FROM ludy_ads.ad_campaign_draft WHERE org_id = $1 AND source_post_id = $2', [o.orgId, b]);
+    const draftId = draft?.id as string;
+    // Only the post over its cap waits (the launched one does not), and only the system reads or asks.
+    expect(await waitingOf(o)).toEqual([{ postId: b, draftId }]);
+    for (const who of [o.owner, o.admin, o.member, o.viewer]) {
+      await expect(rt.query('ads.autoboost.waiting', {}, { actor: asUser(who), orgId: o.orgId })).rejects.toMatchObject({ status: 403 });
+      await expect(rt.execute('kernel.proposal.request_system', { command: 'ads.campaign.launch', input: { draftId } }, { actor: asMfa(who), orgId: o.orgId })).rejects.toMatchObject({ status: 403 });
+      await expect(rt.execute('ads.autoboost.prepare_approval', { draftId }, { actor: asMfa(who), orgId: o.orgId })).rejects.toMatchObject({ status: 403 });
+    }
+    // The system's request is an ordinary launch proposal authored by the system alone, with the draft as its input.
+    const asked = await askAbout(o, draftId);
+    const [proposal] = await rows<{ kind: string; command: string; status: string; authors: Array<{ type: string }>; request_input: { draftId: string } }>(
+      'SELECT kind, command, status, authors, request_input FROM ludy_kernel.proposal WHERE org_id = $1 AND id = $2', [o.orgId, asked.proposalId]);
+    expect(proposal).toMatchObject({ kind: 'ads.campaign_launch', command: 'ads.campaign.launch', status: 'pending', request_input: { draftId } });
+    expect(proposal?.authors).toEqual([expect.objectContaining({ type: 'system' })]);
+    // Asked once: the list is empty now, and a second ask for the same draft is refused.
+    expect(await waitingOf(o)).toEqual([]);
+    await expect(askAbout(o, draftId)).rejects.toMatchObject({ code: expect.stringMatching(/ADS_REQUEST_OPEN|ADS_AUTOBOOST_NOT_WAITING/) });
+    // Nothing is spent until a person approves; the approval needs a second factor, and a member cannot give it.
+    expect(await launchesOf(o)).toHaveLength(1);
+    await expect(approve(o, o.member, asked.proposalId)).rejects.toMatchObject({ status: 403 });
+    await expect(rt.execute('kernel.proposal.approve', { id: asked.proposalId, revision: 1 }, { actor: asUser(o.admin), orgId: o.orgId })).rejects.toBeDefined();
+    await approve(o, o.admin, asked.proposalId);
+    const launches = await launchesOf(o);
+    expect(launches).toHaveLength(2);
+    expect(launches.find((l) => l.proposal_id === asked.proposalId)).toMatchObject({ state: 'queued', autoboost_rule_id: null });
+  });
+
+  it('files nothing for a rule that is switched off, a draft a person already submitted, or a draft that is no longer a draft', async () => {
+    const o = await org();
+    const ruleId = await enable(o, { days: 1, monthlyCap: '100000' });
+    await runOne(o, ruleId, randomUUID());
+    const over = randomUUID();
+    expect(await runOne(o, ruleId, over)).toMatchObject({ outcome: 'needs_approval' });
+    const [draft] = await rows<{ id: string }>('SELECT id FROM ludy_ads.ad_campaign_draft WHERE org_id = $1 AND source_post_id = $2', [o.orgId, over]);
+    const draftId = draft?.id as string;
+    // A person submitted it by hand first: the system does not ask again.
+    await rt.execute('kernel.proposal.request', { command: 'ads.campaign.launch', input: { draftId } }, { actor: asUser(o.owner), orgId: o.orgId });
+    expect(await waitingOf(o)).toEqual([]);
+    await expect(askAbout(o, draftId)).rejects.toMatchObject({ code: expect.stringMatching(/ADS_REQUEST_OPEN|ADS_AUTOBOOST_NOT_WAITING/) });
+    // A made-up draft id and another org's draft are never asked about.
+    await expect(askAbout(o, randomUUID())).rejects.toMatchObject({ code: 'ADS_AUTOBOOST_NOT_WAITING' });
+    const other = await org();
+    await expect(askAbout(other, draftId)).rejects.toMatchObject({ code: 'ADS_AUTOBOOST_NOT_WAITING' });
+    // A rule switched off lists nothing and refuses a late ask.
+    const p = await org();
+    const ruleP = await enable(p, { days: 1, monthlyCap: '100000' });
+    await runOne(p, ruleP, randomUUID());
+    const overP = randomUUID();
+    expect(await runOne(p, ruleP, overP)).toMatchObject({ outcome: 'needs_approval' });
+    const [draftP] = await rows<{ id: string }>('SELECT id FROM ludy_ads.ad_campaign_draft WHERE org_id = $1 AND source_post_id = $2', [p.orgId, overP]);
+    expect(await waitingOf(p)).toHaveLength(1);
+    await disable(p, p.owner);
+    expect(await waitingOf(p)).toEqual([]);
+    await expect(askAbout(p, draftP?.id as string)).rejects.toMatchObject({ code: 'ADS_AUTOBOOST_NOT_WAITING' });
+  });
+
+  it('leaves a draft a person changed to that person: it is not listed and the system does not ask about it', async () => {
+    const o = await org();
+    const ruleId = await enable(o, { days: 1, monthlyCap: '100000' });
+    await runOne(o, ruleId, randomUUID());
+    const over = randomUUID();
+    expect(await runOne(o, ruleId, over)).toMatchObject({ outcome: 'needs_approval' });
+    const [draft] = await rows<{ id: string }>('SELECT id FROM ludy_ads.ad_campaign_draft WHERE org_id = $1 AND source_post_id = $2', [o.orgId, over]);
+    const draftId = draft?.id as string;
+    expect(await waitingOf(o)).toHaveLength(1);
+    // A member changes the plan the ordinary way (any member may save a draft): the draft's revision goes up and the draft is the member's from then on.
+    const saved = await rt.execute<{ revision: number }>('ads.campaign.draft_save', { draftId, adAccountId: o.accountId, plan: { name: 'Tên mới', objective: 'traffic' } }, { actor: asUser(o.member), orgId: o.orgId });
+    expect(saved.revision).toBeGreaterThan(1);
+    expect(await waitingOf(o)).toEqual([]);
+    await expect(askAbout(o, draftId)).rejects.toMatchObject({ code: 'ADS_AUTOBOOST_NOT_WAITING' });
+  });
+
   it('serialises two runs racing for the last of the cap: one launches, the other waits for a person; the same post twice launches once', async () => {
     const o = await org();
     const ruleId = await enable(o, { days: 1, monthlyCap: '100000' });

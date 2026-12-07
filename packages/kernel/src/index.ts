@@ -54,6 +54,8 @@ export * from './manifest.ts';
 export { zMcpPartiesInput } from './mcp.ts';
 export { zMcpConversationsInput, zMcpConversationInput } from './mcp-conversations.ts';
 export { zMcpSavedRepliesInput } from './mcp-saved-replies.ts';
+export { zMcpMyProposalsInput } from './mcp-my-proposals.ts';
+export { emitProposalDecided } from './proposal-decided.ts';
 export {
   MCP_PARTY_TIMELINE_DEFAULT,
   MCP_PARTY_TIMELINE_MAX,
@@ -74,6 +76,7 @@ export {
   type McpWakeLinePlan,
   type McpWakeMinutesTargets,
   type McpWakeProjectsTargets,
+  type McpWakeProposalDecidedTargets,
   type McpWakeTargetRow,
 } from './mcp-wake.ts';
 export { conversationProposalCommands, requireApprover } from './engage-proposals.ts';
