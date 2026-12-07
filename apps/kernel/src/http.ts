@@ -166,7 +166,7 @@ import {
   type SignupRules,
 } from './auth-signup-policy.ts';
 import { actorOf, bearerIssuedToOAuthClient, oauthClientRefused, type Authenticate, type AuthUser } from './auth.ts';
-import { BOT_PIECES_IN_FLIGHT_PER_SESSION, botActorOf, botTokenOf, exchangeBotGrant, isBotRefusal, verifyBotToken, type BotBilling } from './auth-bot.ts';
+import { BOT_PIECES_IN_FLIGHT_PER_SESSION, botActorOf, botTokenOf, exchangeBotGrant, isBotRefusal, noticeRefusalAtEdge, verifyBotToken, type BotBilling } from './auth-bot.ts';
 import { authorizeExtensionRoute, exchangeClientId, exchangeExtensionCode, newExtensionCode, voidUndeliveredExtensionToken, wellFormedExtensionCode, wellFormedVerifier } from './auth-extension.ts';
 import { ConcurrencyLimiter, type Semaphore } from './concurrency.ts';
 import { onepiece, sealMedia, sizeText, streamPieces } from './media-seal.ts';
@@ -4945,6 +4945,8 @@ export function createHttpApp(deps: HttpDeps) {
     }
   });
   app.post('/api/bot/chunk', async (c) => {
+    // When the request came in (the notice gate at the edge and the one in the transaction both count the kernel's own time from here).
+    const arrivedAt = performance.now();
     try {
       if (config.MEETINGS_BOT !== 'on' || !runtime.installed('meetings')) return c.json({ code: 'NOT_FOUND', message: 'Không tìm thấy' }, 404);
       const bucket = clientBucket(clientIp(c, config.TRUSTED_PROXY_HOPS));
@@ -4956,7 +4958,14 @@ export function createHttpApp(deps: HttpDeps) {
       const decision = botChunks.take(facts.sessionId);
       if (!decision.allowed) return botTooMany(c, decision.retryAfterSeconds);
       c.header('cache-control', 'no-store');
+      // The notice gate before the body: a piece the recorder's confirmation does not cover is refused here, before one byte of it is read, sealed or stored (#7106). The gate in the transaction of
+      // meetings.bot.chunk stays as defence in depth. A claim that is not a whole number is left to takeLivePiece, which answers 400 for it.
+      const claimed = c.req.query('startedAgoMs') ?? '';
+      const noticeRefusal = noticeRefusalAtEdge(facts, /^\d{1,9}$/.test(claimed) ? Number(claimed) : 0, performance.now() - arrivedAt);
+      if (noticeRefusal === 'BOT_NOTICE_PENDING') throw new DomainError('BOT_NOTICE_PENDING', 409, 'The bot has not told the participants it is recording yet');
+      if (noticeRefusal === 'BOT_PIECE_BEFORE_NOTICE') throw new DomainError('BOT_PIECE_BEFORE_NOTICE', 409, 'The piece holds audio from before the participants were told');
       return await takeLivePiece(c, {
+        arrivedAt,
         actor: botActorOf(facts),
         orgId: facts.orgId,
         meetingId: facts.meetingId,
@@ -6711,7 +6720,9 @@ export function createHttpApp(deps: HttpDeps) {
   // `key` limits the pieces in flight per sender. The caller has already said who may send a piece for this meeting.
   async function takeLivePiece(
     c: Context,
-    { actor, orgId, meetingId, command, key, limiter, refusal }: {
+    { actor, orgId, meetingId, command, key, limiter, refusal, arrivedAt: arrivedAtOf }: {
+      // When the request came in on this process's monotonic clock, when the caller took it earlier than this function (the bot route does, before it reads the session).
+      arrivedAt?: number;
       actor: UserActor;
       orgId: string;
       meetingId: string;
@@ -6724,7 +6735,7 @@ export function createHttpApp(deps: HttpDeps) {
   ): Promise<Response> {
     let release: (() => void) | null = null;
     // When the request came in, on this process's monotonic clock: the notice gate of a bot's piece adds the time the kernel itself spends before it (body, sealing, store, locks) to what the bot said (#7098).
-    const arrivedAt = performance.now();
+    const arrivedAt = arrivedAtOf ?? performance.now();
     try {
       const seqText = c.req.query('seq') ?? '';
       const lengthText = c.req.query('lengthSeconds') ?? '';

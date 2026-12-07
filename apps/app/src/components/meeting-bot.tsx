@@ -17,11 +17,14 @@ import { TOUCH_BUTTON } from '../lib/touch.ts';
 
 export const BOT_POLL_MS = 10_000;
 
+// A session still waiting for the recorder's click on the notice counts as active whatever its capture says: while the notice is not confirmed the kernel refuses the bot's pieces, a refused piece renews no
+// heartbeat, and the capture reads as lapsed after 90 seconds (#7106). The card keeps reading its status, so the click that ends the wait is shown as soon as it is made.
 export function botActive(status: BotStatus): boolean {
   return Boolean(
     status.enabled &&
       status.session &&
-      (status.session.status === 'waiting' || (status.session.status === 'claimed' && status.session.captureOpen)),
+      (status.session.status === 'waiting' ||
+        (status.session.status === 'claimed' && (status.session.captureOpen || status.session.noticeConfirmedAt === null))),
   );
 }
 

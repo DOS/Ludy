@@ -40,6 +40,11 @@ export interface BotSessionFacts {
   userId: string;
 }
 
+// What the edge learns of a session from its token: the facts of the session and how long ago (by the database's clock) the recorder confirmed the notice in the call, or null while they have not (#7106).
+export interface BotVerified extends BotSessionFacts {
+  noticeAgeMs: number | null;
+}
+
 export interface BotExchanged extends BotSessionFacts {
   token: string;
   expiresAt: string;
@@ -75,19 +80,35 @@ export async function exchangeBotGrant(db: Db, grant: unknown, meetingId: unknow
 }
 
 // The session a bearer token belongs to, while it is in good standing, or null for every refusal alike.
-export async function verifyBotToken(db: Db, token: string, billing: BotBilling): Promise<BotSessionFacts | null> {
+export async function verifyBotToken(db: Db, token: string, billing: BotBilling): Promise<BotVerified | null> {
   if (!BOT_SECRET_FORMAT.test(token)) return null;
   try {
-    const { rows } = await sql<{ org_id: string; session_id: string; meeting_id: string; recorder_user_id: string }>`
-      SELECT org_id, session_id, meeting_id, recorder_user_id FROM ludy_meetings.bot_session_verify(${hashBotSecret(token)}::text)`.execute(db);
+    const { rows } = await sql<{ org_id: string; session_id: string; meeting_id: string; recorder_user_id: string; notice_age_ms: string | number | null }>`
+      SELECT org_id, session_id, meeting_id, recorder_user_id, notice_age_ms FROM ludy_meetings.bot_session_verify(${hashBotSecret(token)}::text)`.execute(db);
     const row = rows[0];
     if (!row) return null;
     const entitlements = await billing.entitlements(row.org_id);
     if (!entitledTo(entitlements, 'meetings')) return null;
-    return { orgId: row.org_id, sessionId: row.session_id, meetingId: row.meeting_id, userId: row.recorder_user_id };
+    return {
+      orgId: row.org_id,
+      sessionId: row.session_id,
+      meetingId: row.meeting_id,
+      userId: row.recorder_user_id,
+      // bigint comes back as text; a value that is not a number counts as not confirmed (the gate then refuses).
+      noticeAgeMs: row.notice_age_ms === null || row.notice_age_ms === undefined || !Number.isFinite(Number(row.notice_age_ms)) ? null : Number(row.notice_age_ms),
+    };
   } catch (error) {
     throw toDomainError(error);
   }
+}
+
+// The notice gate at the edge (#7106, ADR-0052: no audio is stored before the notice): whether a piece can be refused before its body is read, sealed and stored. `startedAgoMs` is what the bot says (how long before
+// it sent the piece its audio began) and `sinceArrivalMs` how long this kernel has had the request when the session was read (its own monotonic clock). Both the piece's start and the confirmation are ages, each moved
+// forward by the same time since the session was read, so the piece began before the confirmation exactly when startedAgoMs + sinceArrivalMs is more than noticeAgeMs. A time the session was read at, taken a
+// little late (the entitlement call is counted), makes this stricter and never looser. Null: the piece may go on; the in-transaction gate of meetings.bot.chunk decides again.
+export function noticeRefusalAtEdge(facts: BotVerified, startedAgoMs: number, sinceArrivalMs: number): 'BOT_NOTICE_PENDING' | 'BOT_PIECE_BEFORE_NOTICE' | null {
+  if (facts.noticeAgeMs === null) return 'BOT_NOTICE_PENDING';
+  return startedAgoMs + Math.max(0, sinceArrivalMs) > facts.noticeAgeMs ? 'BOT_PIECE_BEFORE_NOTICE' : null;
 }
 
 // A refusal the bot's command raised inside its transaction, because the recorder left or was disabled, the session ended or the facet was refused between the edge's check and the org context, is answered as the edge
