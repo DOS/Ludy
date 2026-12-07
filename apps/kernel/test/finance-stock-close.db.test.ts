@@ -173,6 +173,49 @@ suite('the stock month close: tables, guards and reports (#2513)', () => {
     expect((await report(o, '2026-09', o.viewer)).find((r) => r.itemId === item)).toMatchObject({ closed: false, closingQuantity: '3' });
   });
 
+  it('reads the report and the card from the day after the last close of each entity, and reports what it reported when it read every move (#6433)', async () => {
+    const o = await org();
+    const live = await makeItem(o, 'L');
+    const retired = await makeItem(o, 'R');
+    const unused = await makeItem(o, 'U');
+    // June is closed first (a month with moves is closed in order), so the June moves are the ones a report of August or September no longer needs to read.
+    await move(o, live, '2026-06-04', '8');
+    await move(o, retired, '2026-06-06', '2');
+    await closePeriod(o, '2026-06', [{ item: live, opening: ['0', '0'], inn: ['8', '800'], out: ['0', '0'], closing: ['8', '800'], cost: '100' }]);
+    await move(o, live, '2026-08-05', '-3');
+    await execute(o, 'finance.stock_item.set_active', { itemId: retired, active: false });
+    await execute(o, 'finance.stock_item.set_active', { itemId: unused, active: false });
+    // The default entity then closed August with a figure for the live item only. A second entity, with an item of its own, closed nothing: it is read from its first move.
+    await closePeriod(o, '2026-08', [{ item: live, opening: ['8', '800'], inn: ['0', '0'], out: ['3', '300'], closing: ['5', '500'], cost: '100' }]);
+    const other = (await rows<{ id: string }>("INSERT INTO ludy_kernel.legal_entity (org_id, name, created_by) VALUES ($1, 'Pháp nhân phụ', $2) RETURNING id", [o.orgId, o.owner]))[0]?.id;
+    const far = await execute<{ id: string }>(o, 'finance.stock_item.save', { itemId: null, legalEntityId: other, code: 'F', name: 'Hàng F', unit: 'cái', stockAccount: '156', trade: 'goods' }).then((r) => r.id);
+    await move(o, far, '2026-06-03', '4');
+    await move(o, far, '2026-08-20', '1');
+    await move(o, live, '2026-09-10', '-1');
+    const pick = (list: Row[], id: string) => list.find((r) => r.itemId === id);
+    // The closed month is read from what the close stored: an item that had moves (before the earlier close) but nothing stored is reported at zero, one that never had a move and is not in use is left out.
+    const august = await report(o, '2026-08');
+    expect(pick(august, live)).toMatchObject({ closed: true, openingQuantity: '8', outQuantity: '3', closingQuantity: '5' });
+    expect(pick(august, retired)).toMatchObject({ closed: true, closingQuantity: '0' });
+    expect(pick(august, unused)).toBeUndefined();
+    expect(pick(august, far)).toMatchObject({ closed: false, openingQuantity: '4', closingQuantity: '5' });
+    // The month after opens with the closing of the close for the closed entity, and from the first move for the other.
+    const september = await report(o, '2026-09');
+    expect(pick(september, live)).toMatchObject({ closed: false, openingQuantity: '5', outQuantity: '1', closingQuantity: '4' });
+    expect(pick(september, retired)).toMatchObject({ closed: false, closingQuantity: '0' });
+    expect(pick(september, far)).toMatchObject({ closed: false, openingQuantity: '5', closingQuantity: '5' });
+    // The card of the closed month still lists the moves of that month, with the balance from the stored opening; the card of the month after lists only its own.
+    expect(await query<{ openingQuantity: string; moves: unknown[] }>(o, 'finance.stock.card', { itemId: live, month: '2026-08' })).toMatchObject({
+      openingQuantity: '8',
+      moves: [expect.objectContaining({ quantity: '-3', balance: '5' })],
+    });
+    expect(await query<{ openingQuantity: string; moves: unknown[] }>(o, 'finance.stock.card', { itemId: live, month: '2026-09' })).toMatchObject({
+      openingQuantity: '5',
+      moves: [expect.objectContaining({ quantity: '-1', balance: '4' })],
+    });
+    expect(await query<{ openingQuantity: string; moves: unknown[] }>(o, 'finance.stock.card', { itemId: far, month: '2026-09' })).toMatchObject({ openingQuantity: '5', moves: [] });
+  });
+
   it('refuses closing a stock period outside READ COMMITTED isolation (#5160, #2682)', async () => {
     const o = await org();
     const entity = await entityOf(o);
