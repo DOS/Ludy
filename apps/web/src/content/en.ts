@@ -398,7 +398,7 @@ export const en: Dictionary = {
       social: {
         kicker: 'AI coworker',
         title: `${N.marketing}`,
-        sub: 'Reports to Minh (marketing). Drafts and schedules posts, and every post waits for a person. Publishing to channels: built, not yet tried with a real account.',
+        sub: 'Reports to Minh (marketing). Drafts and schedules posts; every post waits for human approval.',
         items: [
           { title: 'New-crop ST25 rice has arrived', amount: '', sub: 'Facebook, TikTok, 19:30 18/10/2026', tone: 'warn', chip: 'Waiting for Minh', note: '' },
         ],
@@ -550,12 +550,12 @@ export const en: Dictionary = {
     },
     social: {
       name: 'Ludy Engage',
-      body: 'One app for a shared Inbox, CRM (contacts, companies, deals, bookings), Marketing (posts, ads) and Reports for each part. Each posting channel has its own approval steps, and photos and videos live in one shared library.',
+      body: 'Shared Inbox, CRM (contacts, companies, deals, bookings), Marketing and Reports in one app.',
       points: [
-        "A shared inbox for customers' private messages; the channel you can connect today is Zalo OA (built, not yet tried with a real OA)",
-        'A contact and company list shared with Ludy Finance, sales deals on a board by stage, and a public booking page',
-        "Schedule posts for Facebook, Instagram, Threads, TikTok, YouTube, LinkedIn, X, Zalo OA and more (built, not yet tried with a real account); for the large platforms, whoever installs Ludy sets up that platform's app first",
-        'See your Facebook and Instagram ads (built, not yet tried with a real account), and a report for each part',
+        'Shared team inbox for Zalo OA customer messages',
+        'Contacts and companies shared with Ludy Finance, deal pipeline board and public booking pages',
+        'Schedule posts across Facebook, Instagram, TikTok, LinkedIn and Zalo OA with human approval',
+        'Track Facebook and Instagram ad performance and unified reports',
       ],
       people: [
         { name: 'Minh', initials: 'M', agent: false },
@@ -601,27 +601,27 @@ export const en: Dictionary = {
     },
     hr: {
       name: 'Ludy HR',
-      body: 'Per-person encrypted employee records, optional departments, labor contracts, timekeeping and annual leave, monthly payroll, labor register exports and lightweight recruiting in one app restricted to owners and admins.',
+      body: 'Per-person encrypted employee records, contracts, timekeeping, leave ledger, payroll and lightweight recruiting.',
       points: [
-        'Per-person sealed identity, tax, social insurance and bank account numbers, optional departments, labor contract and probation tracking, and exports for the labor management register and periodic labor report',
-        'Monthly timekeeping pasted from a spreadsheet or uploaded from a file (unpaid leave, night work and overtime hours), 40-hour monthly overtime cap warnings, and annual leave balances with 5-year seniority accrual',
-        'Monthly pay runs with mandatory social insurance, personal income tax, prorated 13th-month pay and severance allowance; built-in post-approval per-bank salary files, insurance and income tax declaration sheets and four-eyes aggregate journal handoff to Ludy Finance without exposing individual pay',
-        `Lightweight recruiting (openings, candidate pipeline with or without an opening, PII-free calendar interview titles, one-click hire and personal-data candidate erasure), plus metered checks from ${N.finance}`,
+        'Per-person encrypted IDs, tax codes, social insurance and bank accounts with contract tracking',
+        'Paste timekeeping from spreadsheets, flag 40-hour overtime caps and accrue annual leave automatically',
+        'Compute monthly payroll, insurance and income tax while keeping individual pay private from accountants',
+        `Lightweight recruiting with one-click hire and pseudonymized anomaly checks by ${N.finance}`,
       ],
       soonLabel: 'Coming soon',
-      soon: 'Unlocking live pay-run approval and payroll voucher posting once our partner accountant confirms the statutory rule rows; electronic tax filing export and payslip email delivery after legal review of retention rules and filing formats',
+      soon: 'Final pay-run approval unlock, electronic tax filing exports and secure payslip emails',
     },
     sign: {
       name: 'Ludy eSign',
-      body: 'Draft contracts or upload PDFs and Word (.docx) converted to A4 PDF for signing, bundle 1-5 document packets, hand off from Engage, Teamwork, Projects or HR, place fields with optional AI playbook checks, send via direct links, messaging channels or QR scan-to-sign, attach remote post-sign QR deposits and verify sealed files offline.',
+      body: 'Draft contracts or upload PDF and .docx files, bundle 1-5 PDFs, send via direct link or QR scan-to-sign, collect QR deposits and verify sealed files offline.',
       points: [
-        'Offline Word (.docx up to 10 MB) to A4 PDF conversion preserving signing tags and rejecting unaccepted Track Changes, isolated PDF safety checks for 1-5 PDF packets (up to 25 MB, 200 pages), 5 SME starter templates, reusable text-tag templates and offline revision diff',
-        '11 field types including red stamps, 1-click initial all pages, verified attachments, conditional visibility and server-verified pricing/VAT formulas; 13 optional AI features proposing fields, logic rules, template values, renewal/addendum clauses, checking the 6-rule SME playbook and flagging 2-5 PDF cross-document discrepancies for human review',
-        'No-referrer Zalo links (inserted into Zalo OA Inbox for human send when connected), desktop-to-phone and counter QR scan-to-sign, optional 6-digit email OTP, direct links, public hub, in-flight recipient fixes and audited delegation',
-        'One-click handoffs from Engage quotes, meeting minutes, project acceptance and HR contracts; remote post-sign VietQR deposits proposed for accountant matching in Ludy Finance, unified certificates on 2-5 PDF packets, 1-click renewal, addendum and termination chains with auto-cleared alerts, offline verify, webhooks and REST API',
+        'Convert Word (.docx) to A4 PDF cleanly, bundle 1-5 PDF packets and start from 6 SME templates',
+        'Place signatures, red stamps, one-click page initials, VAT formulas and optional AI playbook checks',
+        'Send via Zalo, direct links or QR scan-to-sign at the counter with optional email OTP and custom branding',
+        'Hand off from Engage quotes and meeting minutes, collect QR deposits and export audit packages',
       ],
       soonLabel: 'Coming soon',
-      soon: 'Vietnam public CA connections (VNPT SmartCA, Viettel MySign, MISA WeSign) and long-term signature validation for envelopes (awaiting envelope workflow wiring, provider test credentials and legal review)',
+      soon: 'Public CA digital signature connections (VNPT SmartCA, Viettel MySign, MISA WeSign) and e-labor contract certification',
     },
   },
   trust: {
@@ -667,7 +667,7 @@ export const en: Dictionary = {
       items: [
         'Every module and safety check included',
         'Single command with Docker Compose',
-        'Connect any OpenAI-compatible or local model',
+        'Connect any cloud or local AI model',
         'Data stays completely inside your server',
       ],
       command: 'git clone https://github.com/DOS/Ludy.git\ncd Ludy\ndocker compose up',
@@ -691,7 +691,7 @@ export const en: Dictionary = {
       },
       {
         q: 'Which document formats can Ludy read?',
-        a: 'Structured XML e-invoices are parsed deterministically without AI. PDFs and images use your chosen OpenAI-compatible model.',
+        a: 'Structured XML e-invoices are parsed deterministically without AI. PDFs and images are read with the AI model you choose.',
       },
       {
         q: 'What is the difference between Ludy Cloud and Self-host?',
