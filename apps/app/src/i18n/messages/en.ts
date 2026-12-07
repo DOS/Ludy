@@ -21289,6 +21289,8 @@ export const en = {
         triage_received: 'Triage item received',
         cycle_completed: 'Cycle completed',
         task_overdue: 'Task overdue',
+        meeting_minutes_published: 'Meeting minutes published',
+        meeting_action_item_overdue: 'Meeting action item overdue',
       },
       conditionFields: {
         status: 'Status',
