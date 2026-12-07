@@ -26,6 +26,7 @@ import {
 import { CredentialVault, Runtime, SUBJECT_WRAP_INFO, SubjectVault, parseVaultKey } from '@ludy/kernel-runtime';
 import { PAYROLL_RULES, crc16Ccitt, money } from '@ludy/l10n-vn';
 import { hrCommands, hrQueries, payrollVietQrList } from '@ludy/mod-hr';
+import { enterUser } from './context-token.ts';
 import { TEST_MANIFESTS } from './manifests.ts';
 
 vi.mock('@ludy/l10n-vn', async (importOriginal) => {
@@ -195,18 +196,7 @@ suite('HR Stage 11E per-employee payroll VietQR (#7023)', () => {
     const shredClient = await pool.connect();
     try {
       await shredClient.query('BEGIN');
-      await shredClient.query(
-        `SELECT ludy_kernel.ctx_write(jsonb_build_object(
-          'v', 1,
-          'org', $1::uuid,
-          'actor', 'user',
-          'user', $2::uuid,
-          'role', 'owner',
-          'le_scope', '["*"]'::jsonb,
-          'flags', '[]'::jsonb
-        ))`,
-        [orgId, ownerId],
-      );
+      await enterUser(shredClient, ownerId, orgId);
       await shredClient.query(`SELECT ludy_kernel.subject_key_shred(ARRAY[$1]::text[])`, [
         `employee:${employeeIds.erased}`,
       ]);
