@@ -48,6 +48,8 @@ import {
   zTodoReopen,
   zTodoReorder,
   zTodoReschedule,
+  zTodoTimeblock,
+  zTodoUntimeblock,
   zTodoUpdate,
   zonedDate,
   type MeetingDetail,
@@ -76,6 +78,8 @@ import {
   type TodoStep,
   type TodoStoppedSibling,
   type TodoSummary,
+  type TodoTimeblocked,
+  type TodoUntimeblocked,
   type TodoWritten,
 } from '@ludy/kernel-contract';
 import type { MemberRole } from '@ludy/db';
@@ -103,7 +107,10 @@ export const TODO_SUMMARY_COLUMNS = [
   'section_id',
   'due_on',
   'due_at',
+  'deadline_date',
   'time_zone',
+  'duration_minutes',
+  'calendar_event_id',
   'remind_at',
   'sort_key',
   'source_note_id',
@@ -132,7 +139,10 @@ interface SummaryRow {
   section_id: string | null;
   due_on: string | null;
   due_at: Date | string | null;
+  deadline_date: string | null;
   time_zone: string;
+  duration_minutes: number | null;
+  calendar_event_id: string | null;
   remind_at: Date | string | null;
   sort_key: string;
   source_note_id: string | null;
@@ -192,6 +202,9 @@ export function todoSummaryRow(r: SummaryRow, now: Date, sourceNotes?: ReadonlyM
     dueOn: r.due_on,
     dueAt: dueAt?.toISOString() ?? null,
     dueTime: dueAt ? todoLocalTime(dueAt, r.time_zone) : null,
+    deadlineDate: r.deadline_date ?? null,
+    durationMinutes: r.duration_minutes ?? null,
+    calendarEventId: r.calendar_event_id ?? null,
     timeZone: r.time_zone,
     remindAt: iso(r.remind_at),
     group: standing?.group ?? null,
@@ -698,6 +711,7 @@ export const todoCreate = defineCommand({
         list_id: listId,
         section_id: input.sectionId,
         ...when,
+        deadline_date: input.deadlineDate ?? null,
         remind_at: remind.at,
         reminded_at: remind.passed ? ctx.now : null,
         sort_key: sortKey,
@@ -729,6 +743,7 @@ export const todoCreate = defineCommand({
       ...(input.sectionId !== null ? { sectionId: input.sectionId } : {}),
       dueOn: input.dueOn,
       dueTime: input.dueTime !== null,
+      ...(input.deadlineDate !== undefined ? { deadlineDate: input.deadlineDate } : {}),
       timeZone: input.timeZone,
       reminder: reminderKind(input.reminder),
       remindAt: remind.at?.toISOString() ?? null,
@@ -798,6 +813,53 @@ export const todoQuickCapture = defineCommand({
   },
 });
 
+// Lock DAG: always acquire ludy_notes.todo FOR UPDATE before touching ludy_kernel.calendar_event.
+async function cancelTodoCalendarEvent(
+  ctx: Pick<CommandContext, 'trx' | 'orgId' | 'now'>,
+  userId: string,
+  calendarEventId: string | null,
+): Promise<void> {
+  if (calendarEventId === null) return;
+  await ctx.trx
+    .updateTable('ludy_kernel.calendar_event')
+    .set({ status: 'cancelled', cancelled_by: userId, cancelled_at: ctx.now })
+    .where('org_id', '=', ctx.orgId)
+    .where('id', '=', calendarEventId)
+    .where('user_id', '=', userId)
+    .where('kind', '=', 'todo')
+    .where('status', '=', 'active')
+    .execute();
+}
+
+async function syncTodoCalendarEvent(
+  ctx: Pick<CommandContext, 'trx' | 'orgId' | 'now'>,
+  userId: string,
+  calendarEventId: string | null,
+  startsAt: Date | null,
+  durationMinutes: number | null,
+  timeZone: string,
+): Promise<{ calendarEventId: string | null; durationMinutes: number | null }> {
+  if (calendarEventId === null) return { calendarEventId: null, durationMinutes: null };
+  if (startsAt === null) {
+    await cancelTodoCalendarEvent(ctx, userId, calendarEventId);
+    return { calendarEventId: null, durationMinutes: null };
+  }
+  const minutes = durationMinutes ?? 30;
+  const endsAt = new Date(startsAt.getTime() + minutes * 60_000);
+  const updated = await ctx.trx
+    .updateTable('ludy_kernel.calendar_event')
+    .set({ starts_at: startsAt, ends_at: endsAt, time_zone: timeZone, title: null })
+    .where('org_id', '=', ctx.orgId)
+    .where('id', '=', calendarEventId)
+    .where('user_id', '=', userId)
+    .where('kind', '=', 'todo')
+    .where('status', '=', 'active')
+    .returning('id')
+    .executeTakeFirst();
+  if (!updated) return { calendarEventId: null, durationMinutes: null };
+  return { calendarEventId: updated.id, durationMinutes: minutes };
+}
+
 export const todoUpdate = defineCommand({
   name: 'notes.todo.update',
   input: zTodoUpdate,
@@ -806,7 +868,7 @@ export const todoUpdate = defineCommand({
   access: WRITERS,
   target,
   handler: async (ctx, input): Promise<TodoWritten> => {
-    userOf(ctx.actor);
+    const userId = userOf(ctx.actor);
     const requestedListId = input.listId === undefined ? undefined : normalizeListId(input.listId);
     // Global lock DAG: series advisory lock -> todo_list FOR SHARE -> todo FOR UPDATE.
     await lockTodoSeries(ctx, await seriesLockKey(ctx, input.todoId));
@@ -834,6 +896,7 @@ export const todoUpdate = defineCommand({
     const checklist = checklistOf(input.checklist);
     const nextPriority = input.priority ?? before.priority;
     const nextTags = input.tags ?? before.tags;
+    const nextDeadlineDate = input.deadlineDate !== undefined ? input.deadlineDate : before.deadline_date;
     const nextListId = requestedListId !== undefined ? requestedListId : before.list_id;
     const listChanged = nextListId !== before.list_id;
     const nextSectionId =
@@ -867,6 +930,13 @@ export const todoUpdate = defineCommand({
           : normalizeTodoRecurrence(input.recurrence);
     const recurrenceChanged = JSON.stringify(beforeRecurrence) !== JSON.stringify(nextRecurrence);
     const assignedSeriesId = nextRecurrence !== null && before.series_id === null ? before.id : null;
+    let calendarPatch: { calendar_event_id?: string | null; duration_minutes?: number | null } = {};
+    if (before.calendar_event_id !== null && (dueMoved || next.due_at === null)) {
+      const synced = await syncTodoCalendarEvent(ctx, userId, before.calendar_event_id, next.due_at, before.duration_minutes, next.time_zone);
+      if (synced.calendarEventId !== before.calendar_event_id || synced.durationMinutes !== before.duration_minutes) {
+        calendarPatch = { calendar_event_id: synced.calendarEventId, duration_minutes: synced.durationMinutes };
+      }
+    }
     const changed = [
       ...(before.title !== input.title ? ['title'] : []),
       ...(before.details !== details ? ['details'] : []),
@@ -876,9 +946,11 @@ export const todoUpdate = defineCommand({
       ...(listChanged ? ['listId'] : []),
       ...(before.section_id !== nextSectionId ? ['sectionId'] : []),
       ...(before.due_on !== next.due_on || beforeDueAt !== (next.due_at?.getTime() ?? null) ? ['due'] : []),
+      ...(before.deadline_date !== nextDeadlineDate ? ['deadlineDate'] : []),
       ...(before.time_zone !== next.time_zone ? ['timeZone'] : []),
       ...(remindChanged ? ['reminder'] : []),
       ...(recurrenceChanged ? ['recurrence'] : []),
+      ...(calendarPatch.calendar_event_id === null ? ['timeblock'] : []),
     ];
     const row = await ctx.trx
       .updateTable('ludy_notes.todo')
@@ -892,6 +964,8 @@ export const todoUpdate = defineCommand({
         list_id: nextListId,
         section_id: nextSectionId,
         ...next,
+        deadline_date: nextDeadlineDate,
+        ...calendarPatch,
         ...(remind !== null && remindChanged ? { remind_at: remind.at, reminded_at: remind.passed ? ctx.now : null } : {}),
         ...(input.recurrence !== undefined
           ? {
@@ -911,6 +985,7 @@ export const todoUpdate = defineCommand({
       revision: row.revision,
       changed,
       dueOn: next.due_on,
+      ...(before.deadline_date !== nextDeadlineDate || nextDeadlineDate !== null ? { deadlineDate: nextDeadlineDate } : {}),
       priority: nextPriority,
       ...(nextListId !== null ? { listId: nextListId } : {}),
       ...(nextSectionId !== null ? { sectionId: nextSectionId } : {}),
@@ -1059,11 +1134,18 @@ export const todoComplete = defineCommand({
     const rule = parseTodoRecurrence(before.recurrence);
     const seriesId = rule !== null ? (before.series_id ?? before.id) : before.series_id;
 
+    if (before.calendar_event_id !== null) {
+      await cancelTodoCalendarEvent(ctx, userId, before.calendar_event_id);
+    }
+
     const row = await ctx.trx
       .updateTable('ludy_notes.todo')
       .set({
         status: 'done',
         done_at: completionAt,
+        ...(before.calendar_event_id !== null || before.duration_minutes !== null
+          ? { calendar_event_id: null, duration_minutes: null }
+          : {}),
         ...(rule !== null && before.series_id === null && seriesId !== null ? { series_id: seriesId } : {}),
         ...(stopSeries && rule !== null ? { recurrence: null } : {}),
         revision: before.revision + 1,
@@ -1199,6 +1281,9 @@ export const todoComplete = defineCommand({
               section_id: nextSectionId,
               due_on: shifted.dueOn,
               due_at: shifted.dueAt,
+              // Do not copy an old hard deadline onto a future recurring occurrence (#6949).
+              deadline_date: null,
+              duration_minutes: null,
               time_zone: before.time_zone,
               remind_at: shifted.remindAt,
               reminded_at: passedAt(shifted.remindAt, ctx.now),
@@ -1438,6 +1523,8 @@ export const todoReschedule = defineCommand({
         'due_on',
         'due_at',
         'time_zone',
+        'duration_minutes',
+        'calendar_event_id',
         'remind_at',
         'revision',
         'deleted_at',
@@ -1565,12 +1652,21 @@ export const todoReschedule = defineCommand({
       );
       plannedUpdates.push({ row, shifted });
     }
+    const clearedCalendarIds = new Set<string>();
+    const calendarSyncs = plannedUpdates
+      .filter((u): u is typeof u & { row: (typeof rows)[number] & { calendar_event_id: string } } => u.row.calendar_event_id !== null)
+      .sort((a, b) => (a.row.calendar_event_id < b.row.calendar_event_id ? -1 : a.row.calendar_event_id > b.row.calendar_event_id ? 1 : 0));
+    for (const { row, shifted } of calendarSyncs) {
+      const synced = await syncTodoCalendarEvent(ctx, userId, row.calendar_event_id, shifted.dueAt, row.duration_minutes, row.time_zone);
+      if (synced.calendarEventId === null) clearedCalendarIds.add(row.id);
+    }
     for (const { row, shifted } of plannedUpdates) {
       await ctx.trx
         .updateTable('ludy_notes.todo')
         .set({
           due_on: shifted.dueOn,
           due_at: shifted.dueAt,
+          ...(clearedCalendarIds.has(row.id) ? { calendar_event_id: null, duration_minutes: null } : {}),
           remind_at: shifted.remindAt,
           reminded_at: passedAt(shifted.remindAt, ctx.now),
           revision: row.revision + 1,
@@ -1625,7 +1721,7 @@ function trashCommand(name: string, toTrash: boolean) {
     access: WRITERS,
     target,
     handler: async (ctx, input): Promise<TodoWritten> => {
-      userOf(ctx.actor);
+      const userId = userOf(ctx.actor);
       const meta = await ctx.trx
         .selectFrom('ludy_notes.todo')
         .select(['id', 'owner_user_id', 'series_id', 'recurrence', 'source_action_item_id', 'deleted_at'])
@@ -1640,6 +1736,9 @@ function trashCommand(name: string, toTrash: boolean) {
       }
       const before = await load(ctx, input.todoId, true);
       if ((before.deleted_at !== null) === toTrash) return written(before);
+      if (toTrash && before.calendar_event_id !== null) {
+        await cancelTodoCalendarEvent(ctx, userId, before.calendar_event_id);
+      }
       const ownerUserId = meta?.owner_user_id;
       const sourceActionItemId = before.source_action_item_id;
       if (!toTrash && sourceActionItemId !== null && ownerUserId) {
@@ -1664,7 +1763,11 @@ function trashCommand(name: string, toTrash: boolean) {
       try {
         await ctx.trx
           .updateTable('ludy_notes.todo')
-          .set({ deleted_at: toTrash ? ctx.now : null, ...(toTrash ? {} : { reminded_at: reminderPassed(ctx.now) }), updated_at: ctx.now })
+          .set({
+            deleted_at: toTrash ? ctx.now : null,
+            ...(toTrash ? { calendar_event_id: null, duration_minutes: null } : { reminded_at: reminderPassed(ctx.now) }),
+            updated_at: ctx.now,
+          })
           .where('org_id', '=', ctx.orgId)
           .where('id', '=', input.todoId)
           .execute();
@@ -1710,7 +1813,7 @@ export const todoHandOver = defineCommand({
   access: WRITERS,
   target,
   handler: async (ctx, input): Promise<TodoHandedOver> => {
-    userOf(ctx.actor);
+    const userId = userOf(ctx.actor);
     const before = await load(ctx, input.todoId, true);
     assertNotInTrash(before);
     if (before.revision !== input.revision) throw revisionConflict(before.revision);
@@ -1724,6 +1827,9 @@ export const todoHandOver = defineCommand({
       .where('org_id', '=', ctx.orgId)
       .where('id', '=', input.todoId)
       .executeTakeFirstOrThrow();
+    if (before.calendar_event_id !== null) {
+      await cancelTodoCalendarEvent(ctx, userId, before.calendar_event_id);
+    }
     const description = detailsOf(input.description);
     const { taskId } = await ctx.run<{ taskId: string }>('kernel.task.create_from_todo', {
       todoId: input.todoId,
@@ -1738,7 +1844,14 @@ export const todoHandOver = defineCommand({
     }
     const row = await ctx.trx
       .updateTable('ludy_notes.todo')
-      .set({ status: 'handed_over', task_id: taskId, revision: before.revision + 1, updated_at: ctx.now })
+      .set({
+        status: 'handed_over',
+        task_id: taskId,
+        calendar_event_id: null,
+        duration_minutes: null,
+        revision: before.revision + 1,
+        updated_at: ctx.now,
+      })
       .where('org_id', '=', ctx.orgId)
       .where('id', '=', input.todoId)
       .returning(['id', 'revision'])
@@ -2386,6 +2499,163 @@ export const todoListDelete = defineCommand({
   },
 });
 
+// Schedules or moves a personal to-do into a timed calendar block (kind = 'todo', title = NULL per ADR-0037).
+export const todoTimeblock = defineCommand({
+  name: 'notes.todo.timeblock',
+  input: zTodoTimeblock,
+  risk: 'R1',
+  sideEffect: 'internal',
+  access: WRITERS,
+  target,
+  handler: async (ctx, input): Promise<TodoTimeblocked> => {
+    const userId = userOf(ctx.actor);
+    // Lock DAG: ludy_notes.todo FOR UPDATE -> ludy_kernel.calendar_event.
+    const before = await load(ctx, input.todoId, true);
+    assertNotInTrash(before);
+    if (input.revision !== undefined && before.revision !== input.revision) throw revisionConflict(before.revision);
+    if (before.status !== 'open') throw new DomainError('TODO_NOT_CHANGEABLE', 409, 'Chỉ xếp khung giờ được việc chưa xong');
+
+    const startsAt = todoDueInstant(input.dueOn, input.dueTime, input.timeZone);
+    const endsAt = new Date(startsAt.getTime() + input.durationMinutes * 60_000);
+
+    let calendarEventId: string | null = null;
+    if (before.calendar_event_id !== null) {
+      const existing = await ctx.trx
+        .selectFrom('ludy_kernel.calendar_event')
+        .select(['id', 'status'])
+        .where('org_id', '=', ctx.orgId)
+        .where('id', '=', before.calendar_event_id)
+        .where('user_id', '=', userId)
+        .where('kind', '=', 'todo')
+        .forUpdate()
+        .executeTakeFirst();
+      if (existing && existing.status === 'active') {
+        await ctx.trx
+          .updateTable('ludy_kernel.calendar_event')
+          .set({ starts_at: startsAt, ends_at: endsAt, time_zone: input.timeZone, title: null })
+          .where('org_id', '=', ctx.orgId)
+          .where('id', '=', existing.id)
+          .execute();
+        calendarEventId = existing.id;
+      }
+    }
+    if (calendarEventId === null) {
+      const inserted = await ctx.trx
+        .insertInto('ludy_kernel.calendar_event')
+        .values({
+          org_id: ctx.orgId,
+          user_id: userId,
+          starts_at: startsAt,
+          ends_at: endsAt,
+          time_zone: input.timeZone,
+          title: null,
+          kind: 'todo',
+          created_by: userId,
+          created_at: ctx.now,
+        })
+        .returning('id')
+        .executeTakeFirstOrThrow();
+      calendarEventId = inserted.id;
+    }
+
+    const beforeDueAt = before.due_at === null ? null : new Date(before.due_at).getTime();
+    const dueMoved = before.due_on !== input.dueOn || beforeDueAt !== startsAt.getTime() || before.time_zone !== input.timeZone;
+    const beforeRemind = before.remind_at === null ? null : new Date(before.remind_at);
+    const wasAuto =
+      beforeRemind === null
+        ? before.due_on === null
+        : beforeRemind.getTime() === todoAutoReminder({ dueOn: before.due_on, dueAt: beforeDueAt === null ? null : new Date(beforeDueAt), timeZone: before.time_zone })?.getTime();
+    const remind = dueMoved && wasAuto ? remindAt('auto', { due_on: input.dueOn, due_at: startsAt, time_zone: input.timeZone }, ctx.now) : null;
+    const remindChanged = remind !== null && (beforeRemind?.getTime() ?? null) !== (remind.at?.getTime() ?? null);
+
+    const row = await ctx.trx
+      .updateTable('ludy_notes.todo')
+      .set({
+        due_on: input.dueOn,
+        due_at: startsAt,
+        time_zone: input.timeZone,
+        duration_minutes: input.durationMinutes,
+        calendar_event_id: calendarEventId,
+        ...(remind !== null && remindChanged ? { remind_at: remind.at, reminded_at: remind.passed ? ctx.now : null } : {}),
+        revision: before.revision + 1,
+        updated_at: ctx.now,
+      })
+      .where('org_id', '=', ctx.orgId)
+      .where('id', '=', input.todoId)
+      .returning(['id', 'revision'])
+      .executeTakeFirstOrThrow();
+
+    ctx.audit({
+      todoId: row.id,
+      revision: row.revision,
+      dueOn: input.dueOn,
+      dueTime: input.dueTime,
+      durationMinutes: input.durationMinutes,
+      calendarEventId,
+      timeZone: input.timeZone,
+    });
+    return { ...written(row), calendarEventId, durationMinutes: input.durationMinutes };
+  },
+});
+
+// Removes a personal to-do's calendar timeblock and cancels the linked kind = 'todo' calendar_event.
+export const todoUntimeblock = defineCommand({
+  name: 'notes.todo.untimeblock',
+  input: zTodoUntimeblock,
+  risk: 'R1',
+  sideEffect: 'internal',
+  access: WRITERS,
+  target,
+  handler: async (ctx, input): Promise<TodoUntimeblocked> => {
+    const userId = userOf(ctx.actor);
+    const before = await load(ctx, input.todoId, true);
+    assertNotInTrash(before);
+    if (input.revision !== undefined && before.revision !== input.revision) throw revisionConflict(before.revision);
+    if (before.status !== 'open') throw new DomainError('TODO_NOT_CHANGEABLE', 409, 'Chỉ bỏ khung giờ được việc chưa xong');
+
+    if (before.calendar_event_id === null && before.duration_minutes === null) {
+      return { ...written(before), clearedDueTime: false };
+    }
+    const clearedDueTime = input.clearDueTime && before.due_at !== null;
+
+    if (before.calendar_event_id !== null) {
+      await cancelTodoCalendarEvent(ctx, userId, before.calendar_event_id);
+    }
+
+    const beforeDueAt = before.due_at === null ? null : new Date(before.due_at).getTime();
+    const beforeRemind = before.remind_at === null ? null : new Date(before.remind_at);
+    const wasAuto =
+      beforeRemind === null
+        ? before.due_on === null
+        : beforeRemind.getTime() === todoAutoReminder({ dueOn: before.due_on, dueAt: beforeDueAt === null ? null : new Date(beforeDueAt), timeZone: before.time_zone })?.getTime();
+    const remind = clearedDueTime && wasAuto ? remindAt('auto', { due_on: before.due_on, due_at: null, time_zone: before.time_zone }, ctx.now) : null;
+    const remindChanged = remind !== null && (beforeRemind?.getTime() ?? null) !== (remind.at?.getTime() ?? null);
+
+    const row = await ctx.trx
+      .updateTable('ludy_notes.todo')
+      .set({
+        calendar_event_id: null,
+        duration_minutes: null,
+        ...(clearedDueTime ? { due_at: null } : {}),
+        ...(remind !== null && remindChanged ? { remind_at: remind.at, reminded_at: remind.passed ? ctx.now : null } : {}),
+        revision: before.revision + 1,
+        updated_at: ctx.now,
+      })
+      .where('org_id', '=', ctx.orgId)
+      .where('id', '=', input.todoId)
+      .returning(['id', 'revision'])
+      .executeTakeFirstOrThrow();
+
+    ctx.audit({
+      todoId: row.id,
+      revision: row.revision,
+      ...(before.calendar_event_id !== null ? { calendarEventId: before.calendar_event_id } : {}),
+      clearedDueTime,
+    });
+    return { ...written(row), clearedDueTime };
+  },
+});
+
 export const todoCommands = [
   todoCreate,
   todoQuickCapture,
@@ -2395,6 +2665,8 @@ export const todoCommands = [
   todoReopen,
   todoReorder,
   todoReschedule,
+  todoTimeblock,
+  todoUntimeblock,
   todoDelete,
   todoRestore,
   todoHandOver,

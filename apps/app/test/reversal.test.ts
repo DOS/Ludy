@@ -30,8 +30,11 @@ describe('canAskReversal', () => {
 });
 
 describe('reversal dates', () => {
-  it("formats today in the user's time zone", () => {
-    expect(localToday(new Date(2026, 9, 5, 23, 59))).toBe('2026-10-05');
+  it('formats today in Vietnam time (UTC+7), even across the UTC midnight boundary (#6879)', () => {
+    expect(localToday(new Date('2026-04-30T16:59:59Z'))).toBe('2026-04-30');
+    expect(localToday(new Date('2026-04-30T17:00:00Z'))).toBe('2026-05-01');
+    expect(localToday(new Date('2026-04-30T17:30:00Z'))).toBe('2026-05-01');
+    expect(localToday(new Date('2026-12-31T17:30:00Z'))).toBe('2027-01-01');
   });
 
   it('defaults to today, or to the original date when that is later', () => {

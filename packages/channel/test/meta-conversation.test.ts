@@ -1720,3 +1720,226 @@ describe('Facebook and Instagram comment images (#3300)', () => {
     }
   });
 });
+
+describe('Meta Click-to-Message referral ad_id parsing (#6825)', () => {
+  const IG_ID = '17841400000000001';
+  const now = 1762000700 * 1000;
+
+  it('extracts validated ad_id from item.referral and item.message.referral on Facebook and Instagram DMs', () => {
+    const fbPayload = {
+      object: 'page',
+      entry: [
+        {
+          id: PAGE_ID,
+          time: 1762000600,
+          messaging: [
+            {
+              sender: { id: '3001' },
+              recipient: { id: PAGE_ID },
+              timestamp: 1762000601000,
+              referral: { source: 'ADS', type: 'OPEN_THREAD', ad_id: '  23851234567890123  ' },
+              message: { mid: 'm_ref_1', text: 'Xin gia san pham' },
+            },
+            {
+              sender: { id: '3002' },
+              recipient: { id: PAGE_ID },
+              timestamp: 1762000602000,
+              message: {
+                mid: 'm_ref_2',
+                text: 'Tu van giup minh',
+                referral: { source: 'ADS', type: 'OPEN_THREAD', ad_id: 'ad_meta-42' },
+              },
+            },
+            {
+              sender: { id: '3003' },
+              recipient: { id: PAGE_ID },
+              timestamp: 1762000603000,
+              referral: { source: 'ADS', ad_id: 2385999999999 },
+              message: { mid: 'm_ref_3', text: 'Numeric ad id' },
+            },
+            // Outbound echo must never carry referralAdId.
+            {
+              sender: { id: PAGE_ID },
+              recipient: { id: '3001' },
+              timestamp: 1762000604000,
+              referral: { source: 'ADS', ad_id: '23851234567890123' },
+              message: { mid: 'm_ref_echo', text: 'Chao ban', is_echo: true },
+            },
+          ],
+        },
+      ],
+    };
+    const fbNotice = parseFacebookNotice(Buffer.from(JSON.stringify(fbPayload), 'utf8'), now);
+    expect(fbNotice.events.map((e) => ({ mid: e.messageId, referralAdId: e.referralAdId }))).toEqual([
+      { mid: 'm_ref_1', referralAdId: '23851234567890123' },
+      { mid: 'm_ref_2', referralAdId: 'ad_meta-42' },
+      { mid: 'm_ref_3', referralAdId: '2385999999999' },
+      { mid: 'm_ref_echo', referralAdId: undefined },
+    ]);
+
+    const igPayload = {
+      object: 'instagram',
+      entry: [
+        {
+          id: IG_ID,
+          time: 1762000600,
+          messaging: [
+            {
+              sender: { id: '9001' },
+              recipient: { id: IG_ID },
+              timestamp: 1762000605000,
+              message: {
+                mid: 'ig_ref_1',
+                text: 'Hello from IG ad',
+                referral: { ad_id: '23850000000000777' },
+              },
+            },
+          ],
+        },
+      ],
+    };
+    const igNotice = parseInstagramNotice(Buffer.from(JSON.stringify(igPayload), 'utf8'), now);
+    expect(igNotice.events).toHaveLength(1);
+    expect(igNotice.events[0]?.referralAdId).toBe('23850000000000777');
+  });
+
+  it('drops invalid, overlong, or unsafe referral ad_id values without dropping the message', () => {
+    const badIds: unknown[] = [
+      '',
+      '   ',
+      'a'.repeat(65),
+      'ad id with space',
+      'https://evil.example/ad',
+      'ad;DROP TABLE',
+      'ad\nid',
+      'ad\u202eid',
+      -5,
+      { nested: true },
+    ];
+    const messaging = badIds.map((ad_id, idx) => ({
+      sender: { id: `400${idx}` },
+      recipient: { id: PAGE_ID },
+      timestamp: 1762000610000 + idx * 1000,
+      referral: { source: 'ADS', ad_id },
+      message: { mid: `m_bad_${idx}`, text: `Msg ${idx}` },
+    }));
+    const payload = { object: 'page', entry: [{ id: PAGE_ID, time: 1762000600, messaging }] };
+    const notice = parseFacebookNotice(Buffer.from(JSON.stringify(payload), 'utf8'), now);
+    expect(notice.events).toHaveLength(badIds.length);
+    for (const ev of notice.events) {
+      expect(ev.referralAdId).toBeUndefined();
+    }
+  });
+
+  it('falls back to message.referral.ad_id when item.referral.ad_id is invalid', () => {
+    const payload = {
+      object: 'page',
+      entry: [
+        {
+          id: PAGE_ID,
+          time: 1762000600,
+          messaging: [
+            {
+              sender: { id: '5001' },
+              recipient: { id: PAGE_ID },
+              timestamp: 1762000620000,
+              referral: { ad_id: 'invalid id!' },
+              message: { mid: 'm_fallback', text: 'Fallback test', referral: { ad_id: '2385987654321' } },
+            },
+          ],
+        },
+      ],
+    };
+    const notice = parseFacebookNotice(Buffer.from(JSON.stringify(payload), 'utf8'), now);
+    expect(notice.events[0]?.referralAdId).toBe('2385987654321');
+  });
+
+  it('marks Meta bot/app inbound messages with fromBot=true and leaves human messages unset (#6830)', () => {
+    const payload = {
+      object: 'page',
+      entry: [
+        {
+          id: PAGE_ID,
+          time: 1762000600,
+          messaging: [
+            {
+              sender: { id: '2002', is_bot: true },
+              recipient: { id: PAGE_ID },
+              timestamp: 1762000610000,
+              message: { mid: 'm_bot_1', text: 'Auto ping' },
+            },
+            {
+              sender: { id: '2003' },
+              recipient: { id: PAGE_ID },
+              timestamp: 1762000611000,
+              message: { mid: 'm_app_1', text: 'App ping', app_id: 99999 },
+            },
+            {
+              sender: { id: '2004' },
+              recipient: { id: PAGE_ID },
+              timestamp: 1762000612000,
+              message: { mid: 'm_human_1', text: 'Xin chào' },
+            },
+          ],
+        },
+      ],
+    };
+    const notice = parseFacebookNotice(Buffer.from(JSON.stringify(payload), 'utf8'), now);
+    expect(notice.events.find((e) => e.messageId === 'm_bot_1')?.fromBot).toBe(true);
+    expect(notice.events.find((e) => e.messageId === 'm_app_1')?.fromBot).toBe(true);
+    expect(notice.events.find((e) => e.messageId === 'm_human_1')?.fromBot).toBeUndefined();
+  });
+
+  it('enforces strict 24h standard window (never HUMAN_AGENT) when isAutoReply=true (#6830)', async () => {
+    const psid = '700800900100200';
+    const sentPayloads: Record<string, unknown>[] = [];
+    const fetchImpl: Fetch = async (input, init) => {
+      const url = new URL(input);
+      if (init?.method === 'POST' && url.pathname === `/v24.0/${PAGE_ID}/messages`) {
+        const body = JSON.parse(String(init.body ?? '{}')) as Record<string, unknown>;
+        sentPayloads.push(body);
+        return new Response(JSON.stringify({ recipient_id: psid, message_id: `m_auto_${sentPayloads.length}` }), { status: 200 });
+      }
+      throw new Error(`unexpected request ${url.pathname}`);
+    };
+    const conversations = new FacebookPagePublisher({ appSecret: SECRET }, fetchImpl).conversations!;
+
+    // >24h (inside 7d HUMAN_AGENT window): MUST be refused with FB_WINDOW_CLOSED and never call Graph API.
+    const past24h = new Date(Date.now() - 25 * 3600_000).toISOString();
+    const refused = await conversations.reply({
+      secret: TOKEN,
+      externalAccountId: PAGE_ID,
+      kind: 'direct',
+      threadId: psid,
+      postId: null,
+      contactId: psid,
+      text: 'Tin nhắn ngoài giờ',
+      lastInboundAt: past24h,
+      callKey: 'auto-1',
+      isAutoReply: true,
+    });
+    expect(refused).toEqual({ kind: 'rejected', error: 'bad_request', code: 'FB_WINDOW_CLOSED' });
+    expect(sentPayloads).toHaveLength(0);
+
+    // <=24h: MUST send with messaging_type RESPONSE and NO HUMAN_AGENT tag.
+    const within24h = new Date(Date.now() - 5 * 60_000).toISOString();
+    const accepted = await conversations.reply({
+      secret: TOKEN,
+      externalAccountId: PAGE_ID,
+      kind: 'direct',
+      threadId: psid,
+      postId: null,
+      contactId: psid,
+      text: 'Tin nhắn ngoài giờ',
+      lastInboundAt: within24h,
+      callKey: 'auto-2',
+      isAutoReply: true,
+    });
+    expect(accepted).toEqual({ kind: 'accepted', externalId: 'm_auto_1' });
+    expect(sentPayloads[0]).toEqual({
+      recipient: { id: psid },
+      messaging_type: 'RESPONSE',
+      message: { text: 'Tin nhắn ngoài giờ' },
+    });
+  });
+});

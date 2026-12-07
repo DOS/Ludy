@@ -384,6 +384,12 @@ export const PERSONAL_DATA_COLUMNS = {
   'ludy_crm.sales_order.buyer_email': { kind: 'email', handling: 'keep_record', reason: 'The buyer on a sales order, a frozen copy of the sent quote it was made from; the order is not changed after it is made. Whether the copy is redacted or kept on an erasure request stays open under #2820' },
   'ludy_crm.quote_setting.phone': { kind: 'phone', handling: 'keep_org', reason: "The business's own phone number, printed on its quotes" },
   'ludy_crm.quote_setting.email': { kind: 'email', handling: 'keep_org', reason: "The business's own email address, printed on its quotes" },
+  'ludy_crm.shipping_carrier_config.from_name': { kind: 'name', handling: 'keep_org', reason: "The business's own default sender name for shipping carrier pickups" },
+  'ludy_crm.shipping_carrier_config.from_phone': { kind: 'phone', handling: 'keep_org', reason: "The business's own default pickup phone number for shipping carriers" },
+  'ludy_crm.shipping_carrier_config.from_address': { kind: 'address', handling: 'keep_org', reason: "The business's own default pickup address for shipping carriers" },
+  'ludy_crm.sales_order_shipment.recipient_name': { kind: 'name', handling: 'keep_record', reason: 'The recipient name on a carrier shipment linked to a confirmed sales order; kept as part of the fulfillment record and removed on org offboarding' },
+  'ludy_crm.sales_order_shipment.recipient_phone': { kind: 'phone', handling: 'keep_record', reason: 'The recipient phone on a carrier shipment linked to a confirmed sales order; kept as part of the fulfillment record and removed on org offboarding' },
+  'ludy_crm.sales_order_shipment.recipient_address': { kind: 'address', handling: 'keep_record', reason: 'The recipient delivery address on a carrier shipment linked to a confirmed sales order; kept as part of the fulfillment record and removed on org offboarding' },
   'ludy_finance.portal_invoice_list.buyer_tax_code': { kind: 'tax_code', handling: 'keep_legal', reason: "The tax portal's invoice list, kept like the books" },
   'ludy_finance.portal_invoice_row.buyer_tax_code': { kind: 'tax_code', handling: 'keep_legal', reason: "The tax portal's invoice list, kept like the books" },
   'ludy_finance.portal_invoice_row.seller_tax_code': { kind: 'tax_code', handling: 'keep_legal', reason: "The tax portal's invoice list, kept like the books" },
@@ -780,6 +786,11 @@ export const PERSONAL_DATA_COLUMNS = {
     handling: 'keep_record',
     reason: 'Uploaded attendance machine file name on an import batch (no employee FK, immutable under attendance_import_batch_write_guard, deleted on org purge)',
   },
+  'ludy_hr.bhxh_c12_reconcile.source_filename': {
+    kind: 'other',
+    handling: 'keep_record',
+    reason: 'Uploaded BHXH C12 notice file name on a monthly reconciliation record (no employee FK, immutable under bhxh_c12_reconcile_write_guard, deleted on org purge)',
+  },
   'ludy_hr.attendance_log.note': { kind: 'other', handling: 'erase', reason: "An employee's or HR admin's free-text note on a daily attendance log; hr.payroll.employee.erase clears it once the retention after the last day of work has passed" },
   'ludy_hr.attendance_correction_request.reason': { kind: 'other', handling: 'erase', reason: "An employee's free-text attendance correction reason; hr.payroll.employee.erase clears it once the retention after the last day of work has passed" },
   'ludy_hr.attendance_correction_request.decision_note': { kind: 'other', handling: 'erase', reason: "An approver's decision note on an employee's attendance correction request; hr.payroll.employee.erase clears it once the retention after the last day of work has passed" },
@@ -842,6 +853,9 @@ export const PERSONAL_DATA_COLUMNS = {
   'ludy_hr.employee_recognition_discipline.revoke_reason': { kind: 'other', handling: 'erase', reason: "Optional revocation note on an employee recognition or discipline record; hr.payroll.employee.erase clears it once the retention after the last day of work has passed" },
   'ludy_hr.employment_letter_request.purpose': { kind: 'other', handling: 'erase', reason: "An employee's free-text purpose on an employment/income verification letter request (#6515); hr.payroll.employee.erase clears it once the retention after the last day of work has passed" },
   'ludy_hr.employment_letter_request.decision_note': { kind: 'other', handling: 'erase', reason: "An approver's decision note on an employment/income verification letter request (#6515); hr.payroll.employee.erase clears it once the retention after the last day of work has passed" },
+  'ludy_hr.pit_finalization_item.certificate_03_ref': { kind: 'other', handling: 'erase', reason: "External 03/TNCN withholding certificate reference linked to an employee's annual PIT finalization row (#6742); hr.payroll.employee.erase clears it once the retention after the last day of work has passed" },
+  'ludy_hr.pit_finalization_item.employee_note': { kind: 'other', handling: 'erase', reason: "An employee's free-text single-income attestation note on an annual PIT finalization row (#6742); hr.payroll.employee.erase clears it once the retention after the last day of work has passed" },
+  'ludy_hr.pit_finalization_item.hr_note': { kind: 'other', handling: 'erase', reason: "An HR or admin note on an employee's annual PIT finalization row (#6742); hr.payroll.employee.erase clears it once the retention after the last day of work has passed" },
   'ludy_hr.okr_objective.title': { kind: 'other', handling: 'erase', reason: "Quarterly OKR objective title; hr.payroll.employee.erase redacts scope = 'individual' titles to '[erased]' once retention after the last day of work has passed (company and department objectives hold organizational goals)" },
   'ludy_hr.okr_key_result.last_checkin_note': { kind: 'other', handling: 'erase', reason: "Optional human check-in note on an employee's quarterly OKR key result; hr.payroll.employee.erase clears it once retention after the last day of work has passed" },
   'ludy_hr.shift_assignment.note': { kind: 'other', handling: 'erase', reason: "Optional manager or coordinator note on a scheduled shift assignment; hr.payroll.employee.erase clears it once the retention after the last day of work has passed" },
@@ -859,6 +873,13 @@ export const PERSONAL_DATA_COLUMNS = {
   'ludy_hr.one_on_one_note.summary': { kind: 'other', handling: 'erase', reason: "Summary of a manager-employee 1:1 check-in note; hr.payroll.employee.erase redacts it to '[erased]' once the retention after the last day of work has passed" },
   'ludy_hr.one_on_one_note.action_items': { kind: 'other', handling: 'erase', reason: "Optional action items recorded on a manager-employee 1:1 check-in note; hr.payroll.employee.erase clears it once the retention after the last day of work has passed" },
   'ludy_hr.one_on_one_note.employee_reflection': { kind: 'other', handling: 'erase', reason: "Optional employee reflection recorded on a 1:1 check-in note; hr.payroll.employee.erase clears it once the retention after the last day of work has passed" },
+  'ludy_hr.review_participant.self_summary': { kind: 'other', handling: 'erase', reason: "Employee self-appraisal summary; hr.payroll.employee.erase clears it once the retention after the last day of work has passed" },
+  'ludy_hr.review_participant.self_highlights': { kind: 'other', handling: 'erase', reason: "Employee self-appraisal highlights; hr.payroll.employee.erase clears it once the retention after the last day of work has passed" },
+  'ludy_hr.review_participant.self_challenges': { kind: 'other', handling: 'erase', reason: "Employee self-appraisal challenges; hr.payroll.employee.erase clears it once the retention after the last day of work has passed" },
+  'ludy_hr.review_participant.manager_summary': { kind: 'other', handling: 'erase', reason: "Manager qualitative appraisal summary; hr.payroll.employee.erase clears it once the retention after the last day of work has passed" },
+  'ludy_hr.review_participant.manager_strengths': { kind: 'other', handling: 'erase', reason: "Manager appraisal strengths note; hr.payroll.employee.erase clears it once the retention after the last day of work has passed" },
+  'ludy_hr.review_participant.manager_growth': { kind: 'other', handling: 'erase', reason: "Manager appraisal growth note; hr.payroll.employee.erase clears it once the retention after the last day of work has passed" },
+  'ludy_hr.review_participant.final_note': { kind: 'other', handling: 'erase', reason: "HR/owner final appraisal note; hr.payroll.employee.erase clears it once the retention after the last day of work has passed" },
   'ludy_hr.pulse_participation.participant_hmac': { kind: 'other', handling: 'hashed', machinery: true, reason: 'Per-survey HMAC-SHA256 participation token preventing duplicate pulse eNPS submissions without linking respondents to answers; closed to tenant roles and deleted on org purge' },
   'ludy_hr.pulse_response.comment': { kind: 'other', handling: 'keep_record', machinery: true, reason: 'De-identified anonymous pulse eNPS comment stored with zero respondent link and zero timestamps; closed to tenant roles, released only in closed survey aggregates of >= 5 responses, and deleted on org purge' },
   'ludy_hr.pulse_survey_secret.hmac_key': { kind: 'other', handling: 'not_personal', machinery: true, reason: 'Per-survey 256-bit random HMAC secret for anonymous pulse participation tokens; closed to tenant roles, holds no personal data, and deleted on org purge' },
@@ -1194,6 +1215,11 @@ export const PERSONAL_DATA_COLUMNS = {
     kind: 'free_text',
     handling: 'erase',
     reason: 'External GitHub handle on a linked issue or pull request; cleared to NULL when matched by an erasure probe',
+  },
+  'ludy_projects.github_task_link.latest_commit_message': {
+    kind: 'free_text',
+    handling: 'erase',
+    reason: 'Latest commit subject line on a linked Git MR/PR, which may quote a person: mentions are replaced with a redaction marker',
   },
   'ludy_projects.github_webhook_notice.body': {
     kind: 'free_text',
@@ -2894,6 +2920,7 @@ const SHORT_NUMBER_COLUMNS = new Set([
   'ludy_projects.project_triage_item.decline_reason',
   'ludy_projects.github_task_link.external_title',
   'ludy_projects.github_task_link.author_login',
+  'ludy_projects.github_task_link.latest_commit_message',
   'ludy_hr.candidate.notes',
   'ludy_hr.candidate.cv_filename',
   'ludy_hr.interview_scorecard.notes',
@@ -3542,7 +3569,7 @@ export const personalDataErase = defineCommand({
     const candidateMatch = sql<boolean>`(${match('email', 'c.email') ?? never} OR ${match('phone', 'c.phone') ?? never})`;
     const { rows: candidates } = await sql<{ id: string; display_name: boolean; email: boolean; phone: boolean; notes: boolean; cv_filename: boolean }>`
       UPDATE ludy_hr.candidate c
-         SET display_name = ${ERASED_PARTY_NAME}, email = NULL, phone = NULL, notes = NULL,
+         SET display_name = ${ERASED_PARTY_NAME}, email = NULL, phone = NULL, notes = NULL, source_channel = NULL,
              cv_filename = NULL, cv_mime_type = NULL, cv_size_bytes = NULL, cv_sha256 = NULL, cv_storage_key = NULL, cv_storage_generation = NULL,
              erased_at = COALESCE(c.erased_at, ${ctx.now}), updated_at = ${ctx.now}
         FROM ludy_hr.candidate o
@@ -5269,21 +5296,28 @@ export const personalDataErase = defineCommand({
 
       const githubLinkTitle = freeTextMatch(probe, sql.ref('gtl.external_title'));
       const githubLinkAuthor = freeTextMatch(probe, sql.ref('gtl.author_login'));
-      const { rows: githubLinkRows } = await sql<{ external_title: boolean; author_login: boolean }>`
+      const githubLinkCommitMsg = freeTextMatch(probe, sql.ref('gtl.latest_commit_message'));
+      const { rows: githubLinkRows } = await sql<{ external_title: boolean; author_login: boolean; latest_commit_message: boolean }>`
         UPDATE ludy_projects.github_task_link gtl
            SET external_title = CASE WHEN ${githubLinkTitle} THEN COALESCE(
                  NULLIF(pg_catalog.btrim(pg_catalog.left(${freeTextRedact(probe, sql.ref('gtl.external_title'), REDACTED_MARK)}, 300)), ''),
                  ${REDACTED_MARK}
                ) ELSE gtl.external_title END,
                author_login = CASE WHEN gtl.author_login IS NOT NULL AND ${githubLinkAuthor} THEN NULL ELSE gtl.author_login END,
+               latest_commit_message = CASE WHEN gtl.latest_commit_message IS NOT NULL AND ${githubLinkCommitMsg} THEN COALESCE(
+                 NULLIF(pg_catalog.btrim(pg_catalog.left(${freeTextRedact(probe, sql.ref('gtl.latest_commit_message'), REDACTED_MARK)}, 200)), ''),
+                 ${REDACTED_MARK}
+               ) ELSE gtl.latest_commit_message END,
                updated_at = ${ctx.now}
           FROM ludy_projects.github_task_link o
          WHERE o.org_id = gtl.org_id AND o.id = gtl.id AND gtl.org_id = ${ctx.orgId}::uuid
-           AND (${githubLinkTitle} OR (gtl.author_login IS NOT NULL AND ${githubLinkAuthor}))
+           AND (${githubLinkTitle} OR (gtl.author_login IS NOT NULL AND ${githubLinkAuthor}) OR (gtl.latest_commit_message IS NOT NULL AND ${githubLinkCommitMsg}))
          RETURNING ${freeTextMatch(probe, sql.ref('o.external_title'))} AS external_title,
-                   (o.author_login IS NOT NULL AND ${freeTextMatch(probe, sql.ref('o.author_login'))}) AS author_login`.execute(ctx.trx);
+                   (o.author_login IS NOT NULL AND ${freeTextMatch(probe, sql.ref('o.author_login'))}) AS author_login,
+                   (o.latest_commit_message IS NOT NULL AND ${freeTextMatch(probe, sql.ref('o.latest_commit_message'))}) AS latest_commit_message`.execute(ctx.trx);
       add('ludy_projects.github_task_link.external_title', githubLinkRows.filter((r) => r.external_title).length);
       add('ludy_projects.github_task_link.author_login', githubLinkRows.filter((r) => r.author_login).length);
+      add('ludy_projects.github_task_link.latest_commit_message', githubLinkRows.filter((r) => r.latest_commit_message).length);
 
       // Recruiting candidate notes, CV filenames, scorecard notes, and offer notes that quote the person (#3425, #5383): replace mentions.
       const candidateNotes = freeTextMatch(probe, sql.ref('c.notes'));

@@ -18,6 +18,7 @@ import { editResult, removeResult } from './comment.ts';
 import { allowlistedFetch, ConnectorError, type AuthorizeInput, type ExchangeInput, type Fetch, type OAuthConnector } from './oauth.ts';
 import type { AccountMetricsInput, AccountMetricsResult } from './index.ts';
 import { PERFORMANCE_DAYS, type DailyPerformance, type PerformanceName } from './performance.ts';
+import { GoogleBusinessConversations } from './google-business-conversation.ts';
 
 export const GOOGLE_BUSINESS_HOSTS = ['oauth2.googleapis.com', 'mybusinessaccountmanagement.googleapis.com', 'mybusinessbusinessinformation.googleapis.com', 'mybusiness.googleapis.com', 'businessprofileperformance.googleapis.com'] as const;
 export const GOOGLE_BUSINESS_SCOPES = ['https://www.googleapis.com/auth/business.manage'] as const;
@@ -105,7 +106,7 @@ class GoogleBusinessClient {
     return json as TokenAnswer;
   }
 
-  async call<T>(method: 'GET' | 'POST' | 'PATCH' | 'DELETE', url: string, token: string, json?: unknown): Promise<T> {
+  async call<T>(method: 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE', url: string, token: string, json?: unknown): Promise<T> {
     const headers: Record<string, string> = { authorization: `Bearer ${token}`, accept: 'application/json' };
     if (json !== undefined) headers['content-type'] = 'application/json; charset=UTF-8';
     const response = await this.fetch(url, { method, headers, signal: AbortSignal.timeout(30_000), ...(json === undefined ? {} : { body: JSON.stringify(json) }) });
@@ -300,10 +301,16 @@ export class GoogleBusinessPublisher implements Publisher {
   readonly provider = 'google_business' as const;
   // A localPost has no idempotency key: an unclear answer is checked against the location's posts.
   readonly publishSafety: RetrySafety = 'reconcile_only';
+  readonly conversations: GoogleBusinessConversations;
   private readonly client: GoogleBusinessClient;
 
   constructor(app: GoogleBusinessAppConfig, fetchImpl?: Fetch) {
     this.client = new GoogleBusinessClient(app, fetchImpl);
+    this.conversations = new GoogleBusinessConversations({
+      call: (method, url, token, json) => this.client.call(method, url, token, json),
+      refusal: (error) => (error instanceof GoogleBusinessError ? { status: error.status, reason: error.reason } : null),
+      token: (secret) => googleBusinessSecretOf(secret)?.accessToken ?? null,
+    });
   }
 
   async publish(input: PublishInput): Promise<PublishResult> {

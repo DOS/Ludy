@@ -13,6 +13,7 @@ import { en } from '../src/i18n/messages/en.ts';
 import { vi as viMessages } from '../src/i18n/messages/vi.ts';
 
 const cache = vi.hoisted(() => ({ current: null as unknown as import('@tanstack/react-query').QueryClient, explainCalls: 0 }));
+const routerState = vi.hoisted(() => ({ slug: 'acme' }));
 
 vi.mock('../src/lib/auth.ts', () => ({
   getConfig: () => ({ modules: ['hr'] }),
@@ -59,13 +60,14 @@ vi.mock('@tanstack/react-router', async (importOriginal) => {
   const { createElement } = await import('react');
   return {
     ...(await importOriginal<object>()),
-    useParams: () => ({ slug: 'acme' }),
+    useParams: () => ({ slug: routerState.slug }),
     Link: ({ children, to, params, ...rest }: { children?: ReactNode; to: string; params?: Record<string, string>; [key: string]: unknown }) =>
       createElement('a', { ...rest, href: to.replace(/\$(\w+)/g, (_match, name: string) => params?.[name] ?? '') }, children),
   };
 });
 
 const { HrPayrollPage, PayrollDiffPanel, PayrollDiffNarration, formatSignedMoney, localDiffSummary } = await import('../src/routes/hr-payroll.tsx');
+const { HrBankTemplatesPage } = await import('../src/routes/hr-bank-templates.tsx');
 const { I18nProvider } = await import('../src/i18n/provider.tsx');
 const { setActiveLocale } = await import('../src/i18n/runtime.ts');
 
@@ -488,5 +490,21 @@ describe('PayrollDiffPanel UI & i18n (#4445)', () => {
     expect(localDiffSummary(baselineReimb, { money: (v) => `₫${v ?? '0'}` }, 'en')).toContain(
       'non-taxable trip reimbursement ₫1500000',
     );
+  });
+
+  it('keys HrPayrollPage and HrBankTemplatesPage content by orgSlug on org switch', async () => {
+    const { isValidElement } = await import('react');
+    routerState.slug = 'org-alpha';
+    const payrollA = HrPayrollPage();
+    const bankA = HrBankTemplatesPage();
+    expect(isValidElement(payrollA) && payrollA.key).toBe('org-alpha');
+    expect(isValidElement(bankA) && bankA.key).toBe('org-alpha');
+
+    routerState.slug = 'org-beta';
+    const payrollB = HrPayrollPage();
+    const bankB = HrBankTemplatesPage();
+    expect(isValidElement(payrollB) && payrollB.key).toBe('org-beta');
+    expect(isValidElement(bankB) && bankB.key).toBe('org-beta');
+    routerState.slug = 'acme';
   });
 });

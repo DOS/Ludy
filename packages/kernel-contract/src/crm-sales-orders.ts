@@ -26,6 +26,10 @@ export const zQuoteAccept = z.strictObject({
   acceptedVia: z.enum(QUOTE_ACCEPTED_VIA).optional(),
 });
 export type QuoteAccept = z.infer<typeof zQuoteAccept>;
+// What an AI coworker proposes when a customer wrote that they accept a sent quote (#6820, owner decision 2026-12-06): the original's own input plus the id of the customer's message it
+// cites. The twin checks the citation, drops it, and runs `crm.quote.accept` with the rest as the approver, so every check of the original still runs then.
+export const zQuoteAcceptProposal = zQuoteAccept.extend({ messageId: zId });
+export type QuoteAcceptProposal = z.infer<typeof zQuoteAcceptProposal>;
 export const zQuoteDecline = z.strictObject({
   quoteId: zId,
   version: z.number().int().min(1),

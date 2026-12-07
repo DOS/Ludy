@@ -6,14 +6,52 @@
 // It never submits, approves, schedules, sends, pauses or cancels (a person submits and decides in Ludy; scheduling is a proposal), spends nothing and is a NEW draft each time: it edits no draft, a person's
 // or its own. Audited with the ids and the AI mark, never the subject or the blocks.
 import { z } from 'zod';
-import { tableWrite, zEmailBlocks, zEmailCampaignCreateCall, zEmailTemplateCreateCall, zId, type EmailCampaign, type EmailTemplateSummary } from '@ludy/kernel-contract';
-import { defineCommand } from '@ludy/kernel-runtime';
+import {
+  EMAIL_BEHAVIOUR_MAX_DAYS,
+  EMAIL_BEHAVIOUR_MIN_DAYS,
+  EMAIL_BEHAVIOUR_MIN_SEGMENT_SIZE,
+  EMAIL_BEHAVIOUR_PRESETS,
+  tableWrite,
+  zEmailBlocks,
+  zEmailCampaignCreateCall,
+  zEmailTemplateCreateCall,
+  zId,
+  type EmailCampaign,
+  type EmailTemplateSummary,
+} from '@ludy/kernel-contract';
+import { DomainError, defineCommand } from '@ludy/kernel-runtime';
+import { AUDIENCE_COLS, countSubscribedAudienceCandidates, parseSegmentFilter, type AudienceRow } from './audiences.ts';
 import { insertCampaignDraftRow, reviseSentBackCampaignDraftRow } from './campaigns.ts';
 import { emailManifest } from './manifest.ts';
 import { insertTemplateDraftRow } from './templates.ts';
 
 // What a person fills in to create a campaign, minus what the runtime supplies (the idempotency key) and what this command decides itself (the AI mark).
-export const zMcpEmailCampaignDraftSave = zEmailCampaignCreateCall.omit({ idempotencyKey: true, aiDrafted: true });
+// Uy may pick either an existing audienceId or a built-in behaviourPreset by name (#6824); behaviour segments below EMAIL_BEHAVIOUR_MIN_SEGMENT_SIZE are refused.
+export const zMcpEmailCampaignDraftSave = zEmailCampaignCreateCall
+  .omit({ idempotencyKey: true, aiDrafted: true, audienceId: true })
+  .extend({
+    audienceId: zId.optional(),
+    behaviourPreset: z.enum(EMAIL_BEHAVIOUR_PRESETS).optional(),
+    behaviourWithinDays: z.number().int().min(EMAIL_BEHAVIOUR_MIN_DAYS).max(EMAIL_BEHAVIOUR_MAX_DAYS).optional(),
+  })
+  .superRefine((val, ctx) => {
+    const hasAudience = val.audienceId !== undefined;
+    const hasPreset = val.behaviourPreset !== undefined;
+    if (hasAudience === hasPreset) {
+      ctx.addIssue({
+        code: 'custom',
+        path: ['audienceId'],
+        message: 'Provide either audienceId or behaviourPreset, not both.',
+      });
+    }
+    if (!hasPreset && val.behaviourWithinDays !== undefined) {
+      ctx.addIssue({
+        code: 'custom',
+        path: ['behaviourWithinDays'],
+        message: 'behaviourWithinDays is only allowed with behaviourPreset.',
+      });
+    }
+  });
 export type McpEmailCampaignDraftSave = z.infer<typeof zMcpEmailCampaignDraftSave>;
 
 export const mcpEmailCampaignDraftSave = defineCommand({
@@ -40,8 +78,77 @@ export const mcpEmailCampaignDraftSave = defineCommand({
       'created_by',
     ]),
   ],
-  target: (input) => ({ type: 'email.audience', id: input.audienceId }),
-  handler: (ctx, input): Promise<EmailCampaign> => insertCampaignDraftRow(ctx, { ...input, aiDrafted: true }),
+  target: (input) =>
+    input.audienceId
+      ? { type: 'email.audience', id: input.audienceId }
+      : { type: 'email.topic', id: input.topicId },
+  handler: async (ctx, input): Promise<EmailCampaign> => {
+    const activeTopic = await ctx.trx
+      .selectFrom('ludy_email.topic')
+      .select('id')
+      .where('org_id', '=', ctx.orgId)
+      .where('id', '=', input.topicId)
+      .where('archived_at', 'is', null)
+      .executeTakeFirst();
+    if (!activeTopic) {
+      throw new DomainError('TOPIC_NOT_FOUND', 404, 'Không tìm thấy chủ đề tiếp thị đang hoạt động này');
+    }
+
+    let resolvedAudienceId = input.audienceId;
+    if (input.behaviourPreset) {
+      const segments = (await ctx.trx
+        .selectFrom('ludy_email.audience')
+        .select([...AUDIENCE_COLS])
+        .where('org_id', '=', ctx.orgId)
+        .where('kind', '=', 'segment')
+        .where('archived_at', 'is', null)
+        .orderBy('created_at', 'desc')
+        .orderBy('id', 'asc')
+        .execute()) as AudienceRow[];
+      const matching = segments.filter((a) => parseSegmentFilter(a.filter).behaviour?.preset === input.behaviourPreset);
+      const picked =
+        input.behaviourWithinDays !== undefined
+          ? matching.find((a) => parseSegmentFilter(a.filter).behaviour?.withinDays === input.behaviourWithinDays)
+          : matching[0];
+      if (!picked) {
+        throw new DomainError(
+          'PRESET_AUDIENCE_NOT_FOUND',
+          404,
+          'Chưa có phân khúc hành vi mẫu này trong tổ chức; hãy tạo phân khúc mẫu trong mục Tệp người nhận trước',
+        );
+      }
+      const eligibleCount = await countSubscribedAudienceCandidates(ctx, picked, input.topicId);
+      if (eligibleCount < EMAIL_BEHAVIOUR_MIN_SEGMENT_SIZE) {
+        throw new DomainError(
+          'SEGMENT_BELOW_MINIMUM',
+          422,
+          `Phân khúc hành vi cần tối thiểu ${EMAIL_BEHAVIOUR_MIN_SEGMENT_SIZE} người nhận đủ điều kiện để bảo vệ quyền riêng tư`,
+          { minimumSize: EMAIL_BEHAVIOUR_MIN_SEGMENT_SIZE },
+        );
+      }
+      resolvedAudienceId = picked.id;
+    } else if (resolvedAudienceId) {
+      const audience = (await ctx.trx
+        .selectFrom('ludy_email.audience')
+        .select([...AUDIENCE_COLS])
+        .where('org_id', '=', ctx.orgId)
+        .where('id', '=', resolvedAudienceId)
+        .where('archived_at', 'is', null)
+        .executeTakeFirst()) as AudienceRow | undefined;
+      if (audience && audience.kind === 'segment' && parseSegmentFilter(audience.filter).behaviour) {
+        const eligibleCount = await countSubscribedAudienceCandidates(ctx, audience, input.topicId);
+        if (eligibleCount < EMAIL_BEHAVIOUR_MIN_SEGMENT_SIZE) {
+          throw new DomainError(
+            'SEGMENT_BELOW_MINIMUM',
+            422,
+            `Phân khúc hành vi cần tối thiểu ${EMAIL_BEHAVIOUR_MIN_SEGMENT_SIZE} người nhận đủ điều kiện để bảo vệ quyền riêng tư`,
+            { minimumSize: EMAIL_BEHAVIOUR_MIN_SEGMENT_SIZE },
+          );
+        }
+      }
+    }
+    return insertCampaignDraftRow(ctx, { ...input, audienceId: resolvedAudienceId!, aiDrafted: true });
+  },
 });
 
 // The revision of an AI campaign draft that a person sent back (#6590, owner decision 2026-12-05, "Cho làm, phạm vi hẹp"; docs/plan/email.md): the one other write an Engage write grant has in Email. The AI app that made a

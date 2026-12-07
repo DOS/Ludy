@@ -80,6 +80,16 @@ vi.mock('react', async (importOriginal) => {
 
 vi.mock('@tanstack/react-router', () => ({
   useParams: () => ({ slug: routerState.slug }),
+  Link: ({ children, to, params, search, ...rest }: Record<string, unknown>) => {
+    const p = (params ?? {}) as Record<string, string>;
+    const base = String(to ?? '').replace(/\$(\w+)/g, (_m, k: string) => p[k] ?? '');
+    const s = search && typeof search === 'object' ? new URLSearchParams(search as Record<string, string>).toString() : '';
+    return (
+      <a href={s ? `${base}?${s}` : base} {...rest}>
+        {children as never}
+      </a>
+    );
+  },
 }));
 
 vi.mock('@tanstack/react-query', async (importOriginal) => {
@@ -130,7 +140,21 @@ vi.mock('@tanstack/react-query', async (importOriginal) => {
 vi.mock('../src/lib/api.ts', async () => {
   const { QueryClient: QC } = await import('@tanstack/react-query');
   cache.current = new QC();
+  const node = (path: string[]): unknown =>
+    new Proxy(() => undefined, {
+      get: (_t, prop: string) => {
+        if (prop === 'queryOptions') {
+          return (opts?: { input?: unknown }) => ({
+            queryKey: [...path, opts?.input ?? {}],
+            queryFn: () => Promise.reject(new Error('not fetched')),
+          });
+        }
+        if (prop === 'key') return () => path;
+        return node([...path, prop]);
+      },
+    });
   return {
+    orpc: node([]),
     apiFetch: apiSpies.apiFetch,
     client: { hr: { payroll: { laborCheck: apiSpies.laborCheck } } },
     clientForOrg: () => ({ hr: { payroll: { laborCheck: apiSpies.laborCheck } } }),

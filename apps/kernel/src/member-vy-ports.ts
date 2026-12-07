@@ -5,9 +5,91 @@
 // restrictive policy shows a member their own rows only). Knowledge has no declared queries yet: a feature that asks gets no passages.
 import { createHash, randomBytes } from 'node:crypto';
 import { z } from 'zod';
-import { DecisionConflictModelError, DECISION_CONFLICT_TIMEOUT_MS, generateMeetingDecisionConflictText, PayPromiseModelError, PAY_PROMISE_TIMEOUT_MS, generateMeetingPayPromiseText, generateMeetingLabelSuggestText, LABEL_SUGGEST_TIMEOUT_MS, LabelSuggestModelError, generateMeetingWordLookalikesText, WORD_LOOKALIKES_TIMEOUT_MS, WordLookalikesModelError, generateMeetingSpeakerGuessText, SPEAKER_GUESS_TIMEOUT_MS, SpeakerGuessModelError, generateMeetingDealUpdateText, DEAL_UPDATE_TIMEOUT_MS, DealUpdateModelError, ADHERENCE_TIMEOUT_MS, AdherenceModelError, generateMeetingAdherenceText, ASK_TIMEOUT_MS, DIGEST_TIMEOUT_MS, DigestModelError, generateMeetingDigestText, ASSIGNEE_TIMEOUT_MS, AssigneeModelError, generateMeetingAssigneeText, AiBudgetExhaustedError, AiMeterMissingError, AskModelError, BRIEF_TIMEOUT_MS, BriefModelError, CHAPTERS_TIMEOUT_MS, ChaptersModelError, generateMeetingBriefText, generateMeetingChaptersText, SUMMARY_TIMEOUT_MS, SummaryModelError, TASKS_FROM_NOTE_TIMEOUT_MS, TasksFromNoteModelError, TranslationModelError, aiCost, generateMeetingAskText, generateMeetingSummaryText, generateMeetingTranslationText, generateNoteOrganizeText, generateNoteSummaryText, generateTasksFromNoteText, generateTasksFromSourceText, generateTodoPlanText, generateTodoSuggestText, withAiScope, type AiConfig, type AiMeter, generateMeetingTitleText, TITLE_TIMEOUT_MS, TitleModelError, generateMeetingCommitmentsText, COMMITMENTS_TIMEOUT_MS, CommitmentsModelError, generateMeetingFollowupNoteText, FOLLOWUP_NOTE_TIMEOUT_MS, FollowupNoteModelError, generateMeetingFollowupReplyText, FOLLOWUP_REPLY_TIMEOUT_MS, FollowupReplyModelError, OPEN_POINTS_TIMEOUT_MS, PROCEDURE_TIMEOUT_MS, ProcedureModelError, generateMeetingProcedureText, OpenPointsModelError, generateMeetingOpenPointsText, CATCH_UP_TIMEOUT_MS, CatchUpModelError, generateMeetingCatchUpText, NOTES_MINUTES_TIMEOUT_MS, NotesMinutesModelError, generateMeetingNotesMinutesText, SALES_INSIGHT_TIMEOUT_MS, SalesInsightModelError, generateMeetingSalesInsightText, TEMPLATE_SUGGEST_TIMEOUT_MS, TemplateSuggestModelError, generateMeetingTemplateSuggestText, QUOTE_CHECK_TIMEOUT_MS, QuoteCheckModelError, generateMeetingQuoteCheckText } from '@ludy/agent';
-import { DecisionConflictError, findDecisionConflicts, PayPromiseError, proposeMeetingPayPromise, serializePayPromiseSubject, LABEL_SUGGEST_LIMITS, LabelSuggestError, suggestMeetingLabels, type LabelRules, WordLookalikesError, suggestWordLookalikes, SpeakerGuessError, guessSpeakers, serializeSpeakerGuessSubject, DealUpdateError, proposeDealUpdate, AdherenceError, checkAgenda, NOTE_AI_LIMITS, NOTE_AI_TIMEOUT_MS, TASKS_FROM_NOTE_LIMITS, AskError, DigestError, writeDigest, AssigneeError, pickAssignee, BriefError, writeBrief, ChaptersError, chapterMeeting, NoteAiError, NoteAiModelError, NoteOrganizeError, TodoPlanError, SummaryError, TasksFromNoteError, TasksFromSourceError, TranslationError, askAcrossDecisions, askAcrossMeetings, bindPorts, noKnowledge, organizeUnfiledNotes, planTodosForToday, privateText, proposeTasksFromNote, proposeTasksFromSource, revealPrivateText, enhanceNotes, suggestTodosFromNote, summarizeMeeting, summarizeNote, translateSummary, translateTranscriptChunk, planTranscriptChunks, chunkExpectedUsage, lineHash, type BoundPorts, type CheckedAnswer, type MemberRef, type MemoryEntry, type MemoryPort, type ModelPort, type NoteOrganizeInputNote, type NoteOrganizeInputNotebook, type Ports, type TaskSourceKind, type TodoPlanInputItem, TitleError, suggestMeetingTitles, CommitmentsError, listCommitments, FollowupNoteError, draftFollowupPersonalNote, FollowupReplyError, checkMeetingFollowupReplies, serializeFollowupReplySubject, OpenPointsError, ProcedureError, draftProcedure, type MeetingProcedureAnswer, listOpenPoints, CatchUpError, writeCatchUp, NotesMinutesError, draftMinutesFromNotes, SalesInsightError, analyzeSalesInsight, computeCustomerTalkShare, TemplateSuggestError, suggestMeetingTemplate, QuoteCheckError, checkQuoteAgainstMinutes, serializeQuoteCheckSubject } from '@ludy/agent/member-vy';
-import { MEETING_LABELS_MAX, hasDisallowedTranscriptWordChars, zTranscriptWordLookalikesAnswer, type TranscriptWordLookalike, type TranscriptWordLookalikesAnswer, type TranscriptWordLookalikesStatus, type TranscriptWordMatchesBatch, zSpeakerGuessAnswer, type SpeakerGuessAnswer, type SpeakerGuessFacts, type SpeakerGuessStatus, type DecisionAskAnswer, type DecisionAskInput, type DecisionAskLines, type DecisionRegisterRow, type DecisionConflictAnswer, type DecisionConflictFacts, type PayPromiseFacts, type PayPromiseVyAnswer, transcriptSourceText, withLiveSource, withSourceKey, cleanLabelText, labelKey, labelProblem, type LabelSuggestAnswer, type MeetingLabels, type MeetingLabelsInUse, type DealUpdateAnswer, type DealUpdateAsk, type DealUpdateStatus, ADHERENCE_ESTIMATE, type AdherenceAnswer, type AdherenceAsk, type AdherenceFacts, type AdherenceStatus, ASK_ESTIMATE, ASK_HITS_MAX, DIGEST_ESTIMATE, digestLines, type DigestAnswer, type DigestAsk, type DigestFacts, type DigestStatus, type AssigneeAnswer, type AssigneeAsk, type AssigneeFacts, type AssigneeStatus, BRIEF_ESTIMATE, briefLines, type BriefAnswer, type BriefFacts, type BriefStatus, type BriefTarget, DEFAULT_TIME_ZONE, zNoteTodoSuggestion, zTranscriptTranslationResult, zonedDate, templateSections, type AskAnswer, type AskInput, type AskLines, type AskTarget, type AskStatus, type FollowupDraft, type FollowupNoteAnswer, type FollowupNoteAsk, type FollowupNoteStatus, type FollowupReplyCheckAnswer, type FollowupReplyFacts, type FollowupReplyStatus, type LiveNotesDone, type LiveNotesInput, type MeetingSummaryTemplate, type MinutesTemplateCopy, type Note, type NoteOrganizeInput, type NoteOrganizeResult, type NoteOrganizeSuggestion, type NoteSuggestTodosInput, type NoteSuggestTodosResult, type NoteSummarizeInput, type NoteSummarizeResult, type NoteVyResults, type NoteVyStatus, type ProjectSeat, type ProjectTaskSourceType, type ProjectTasksFromNoteInput, type ProjectTasksFromNoteResult, type ProjectTasksFromNoteStatus, type ProjectTasksFromSourceInput, type ProjectTasksFromSourceResult, type ProjectTasksFromSourceStatus, type Summarized, type TodoPlanFocusItem, type TodoPlanInput, type TodoPlanRescheduleItem, type TodoPlanResult, type Transcript, type TranscriptSource, type TranscriptStarted, type TranscriptTranslated, type TranscriptTranslationStatus, type Translated, type TranslationSource, type TranslationTarget, type TranslationStatus, type TitleAnswer, type CommitmentsAnswer, type OpenPointsAnswer, type ProcedureAnswer, type ProcedureFacts, CATCH_UP_ESTIMATE, type CatchUpAnswer, type CatchUpFacts, type CatchUpStatus, NOTES_MINUTES_ESTIMATE, type NotesMinutesAnswer, type NotesMinutesFacts, type NotesMinutesStatus, type SalesInsightAnswer, type SalesInsightStatus, type TemplateVyAnswer, zQuoteCheckAnswer, type QuoteCheckAnswer, type QuoteCheckFacts, type QuoteCheckStatus } from '@ludy/kernel-contract';
+import {
+  DecisionConflictModelError, DECISION_CONFLICT_TIMEOUT_MS, generateMeetingDecisionConflictText,
+  PayPromiseModelError, PAY_PROMISE_TIMEOUT_MS, generateMeetingPayPromiseText,
+  generateMeetingLabelSuggestText, LABEL_SUGGEST_TIMEOUT_MS, LabelSuggestModelError,
+  generateMeetingWordLookalikesText, WORD_LOOKALIKES_TIMEOUT_MS, WordLookalikesModelError,
+  generateMeetingSpeakerGuessText, SPEAKER_GUESS_TIMEOUT_MS, SpeakerGuessModelError,
+  generateMeetingDealUpdateText, DEAL_UPDATE_TIMEOUT_MS, DealUpdateModelError,
+  ADHERENCE_TIMEOUT_MS, AdherenceModelError, generateMeetingAdherenceText,
+  ASK_TIMEOUT_MS, DIGEST_TIMEOUT_MS, DigestModelError, generateMeetingDigestText,
+  ASSIGNEE_TIMEOUT_MS, AssigneeModelError, generateMeetingAssigneeText,
+  AiBudgetExhaustedError, AiMeterMissingError, AskModelError,
+  BRIEF_TIMEOUT_MS, BriefModelError, CHAPTERS_TIMEOUT_MS, ChaptersModelError,
+  generateMeetingBriefText, generateMeetingChaptersText,
+  SUMMARY_TIMEOUT_MS, SummaryModelError, TASKS_FROM_NOTE_TIMEOUT_MS, TasksFromNoteModelError,
+  TranslationModelError, aiCost, generateMeetingAskText, generateMeetingSummaryText,
+  generateMeetingTranslationText, generateNoteOrganizeText, generateNoteSummaryText,
+  generateTasksFromNoteText, generateTasksFromSourceText, generateTodoPlanText,
+  generateTodoSuggestText, withAiScope, type AiConfig, type AiMeter,
+  generateMeetingTitleText, TITLE_TIMEOUT_MS, TitleModelError,
+  generateMeetingCommitmentsText, COMMITMENTS_TIMEOUT_MS, CommitmentsModelError,
+  generateMeetingFollowupNoteText, FOLLOWUP_NOTE_TIMEOUT_MS, FollowupNoteModelError,
+  generateMeetingFollowupReplyText, FOLLOWUP_REPLY_TIMEOUT_MS, FollowupReplyModelError,
+  OPEN_POINTS_TIMEOUT_MS, PROCEDURE_TIMEOUT_MS, ProcedureModelError, generateMeetingProcedureText,
+  OpenPointsModelError, generateMeetingOpenPointsText,
+  CATCH_UP_TIMEOUT_MS, CatchUpModelError, generateMeetingCatchUpText,
+  NOTES_MINUTES_TIMEOUT_MS, NotesMinutesModelError, generateMeetingNotesMinutesText,
+  SALES_INSIGHT_TIMEOUT_MS, SalesInsightModelError, generateMeetingSalesInsightText,
+  TEMPLATE_SUGGEST_TIMEOUT_MS, TemplateSuggestModelError, generateMeetingTemplateSuggestText,
+  QUOTE_CHECK_TIMEOUT_MS, QuoteCheckModelError, generateMeetingQuoteCheckText,
+} from '@ludy/agent';
+import {
+  DecisionConflictError, findDecisionConflicts, PayPromiseError, proposeMeetingPayPromise,
+  serializePayPromiseSubject, LABEL_SUGGEST_LIMITS, LabelSuggestError, suggestMeetingLabels, type LabelRules,
+  WordLookalikesError, suggestWordLookalikes, SpeakerGuessError, guessSpeakers, serializeSpeakerGuessSubject,
+  DealUpdateError, proposeDealUpdate, AdherenceError, checkAgenda, NOTE_AI_LIMITS, NOTE_AI_TIMEOUT_MS,
+  TASKS_FROM_NOTE_LIMITS, AskError, DigestError, writeDigest, AssigneeError, pickAssignee,
+  BriefError, writeBrief, ChaptersError, chapterMeeting, NoteAiError, NoteAiModelError,
+  NoteOrganizeError, TodoPlanError, SummaryError, TasksFromNoteError, TasksFromSourceError,
+  TranslationError, askAcrossDecisions, askAcrossMeetings, bindPorts, noKnowledge,
+  organizeUnfiledNotes, planTodosForToday, privateText, proposeTasksFromNote, proposeTasksFromSource,
+  revealPrivateText, enhanceNotes, suggestTodosFromNote, summarizeMeeting, summarizeNote,
+  translateSummary, translateTranscriptChunk, planTranscriptChunks, chunkExpectedUsage, lineHash,
+  type BoundPorts, type CheckedAnswer, type MemberRef, type MemoryEntry, type MemoryPort,
+  type ModelPort, type NoteOrganizeInputNote, type NoteOrganizeInputNotebook, type Ports,
+  type TaskSourceKind, type TodoPlanInputItem, TitleError, suggestMeetingTitles,
+  CommitmentsError, listCommitments, FollowupNoteError, draftFollowupPersonalNote,
+  FollowupReplyError, checkMeetingFollowupReplies, serializeFollowupReplySubject,
+  OpenPointsError, ProcedureError, draftProcedure, type MeetingProcedureAnswer, listOpenPoints,
+  CatchUpError, writeCatchUp, NotesMinutesError, draftMinutesFromNotes,
+  SalesInsightError, analyzeSalesInsight, computeCustomerTalkShare,
+  TemplateSuggestError, suggestMeetingTemplate, QuoteCheckError, checkQuoteAgainstMinutes, serializeQuoteCheckSubject,
+} from '@ludy/agent/member-vy';
+import {
+  MEETING_LABELS_MAX, hasDisallowedTranscriptWordChars, zTranscriptWordLookalikesAnswer,
+  type TranscriptWordLookalike, type TranscriptWordLookalikesAnswer, type TranscriptWordLookalikesStatus,
+  type TranscriptWordMatchesBatch, zSpeakerGuessAnswer, type SpeakerGuessAnswer, type SpeakerGuessFacts,
+  type SpeakerGuessStatus, type DecisionAskAnswer, type DecisionAskInput, type DecisionAskLines,
+  type DecisionRegisterRow, type DecisionConflictAnswer, type DecisionConflictFacts,
+  type PayPromiseFacts, type PayPromiseVyAnswer, transcriptSourceText, withLiveSource, withSourceKey,
+  cleanLabelText, labelKey, labelProblem, type LabelSuggestAnswer, type MeetingLabels, type MeetingLabelsInUse,
+  type DealUpdateAnswer, type DealUpdateAsk, type DealUpdateStatus, ADHERENCE_ESTIMATE,
+  type AdherenceAnswer, type AdherenceAsk, type AdherenceFacts, type AdherenceStatus,
+  ASK_ESTIMATE, ASK_HITS_MAX, DIGEST_ESTIMATE, digestLines, type DigestAnswer, type DigestAsk,
+  type DigestFacts, type DigestStatus, type AssigneeAnswer, type AssigneeAsk, type AssigneeFacts,
+  type AssigneeStatus, BRIEF_ESTIMATE, briefLines, type BriefAnswer, type BriefFacts, type BriefStatus,
+  type BriefTarget, DEFAULT_TIME_ZONE, zNoteTodoSuggestion, zTranscriptTranslationResult, zonedDate,
+  templateSections, type AskAnswer, type AskInput, type AskLines, type AskTarget, type AskStatus,
+  type FollowupDraft, type FollowupNoteAnswer, type FollowupNoteAsk, type FollowupNoteStatus,
+  type FollowupReplyCheckAnswer, type FollowupReplyFacts, type FollowupReplyStatus,
+  type LiveNotesDone, type LiveNotesInput, type MeetingSummaryTemplate, type MinutesTemplateCopy,
+  type Note, type NoteOrganizeInput, type NoteOrganizeResult, type NoteOrganizeSuggestion,
+  type NoteSuggestTodosInput, type NoteSuggestTodosResult, type NoteSummarizeInput, type NoteSummarizeResult,
+  type NoteVyResults, type NoteVyStatus, type ProjectSeat, type ProjectTaskSourceType,
+  type ProjectTasksFromNoteInput, type ProjectTasksFromNoteResult, type ProjectTasksFromNoteStatus,
+  type ProjectTasksFromSourceInput, type ProjectTasksFromSourceResult, type ProjectTasksFromSourceStatus,
+  type Summarized, type TodoPlanFocusItem, type TodoPlanFreeWindow, type TodoPlanInput,
+  type TodoPlanRescheduleItem, type TodoPlanResult, type Transcript, type TranscriptSource,
+  type TranscriptStarted, type TranscriptTranslated, type TranscriptTranslationStatus, type Translated,
+  type TranslationSource, type TranslationTarget, type TranslationStatus, type TitleAnswer,
+  type CommitmentsAnswer, type OpenPointsAnswer, type ProcedureAnswer, type ProcedureFacts,
+  CATCH_UP_ESTIMATE, type CatchUpAnswer, type CatchUpFacts, type CatchUpStatus,
+  NOTES_MINUTES_ESTIMATE, type NotesMinutesAnswer, type NotesMinutesFacts, type NotesMinutesStatus,
+  type SalesInsightAnswer, type SalesInsightStatus, type TemplateVyAnswer,
+  zQuoteCheckAnswer, type QuoteCheckAnswer, type QuoteCheckFacts, type QuoteCheckStatus,
+} from '@ludy/kernel-contract';
 import { readTasksFromSourceData, type SourceQueryFn } from '@ludy/mod-projects';
 import { DomainError, type Runtime, type UserActor } from '@ludy/kernel-runtime';
 import type { DraftBudget } from './ai-draft-limit.ts';
@@ -3545,13 +3627,14 @@ export async function runNotesTodoPlan(
   const ctx = await preflightNotesVyGate(deps, orgId, actor);
   try {
     const planQuery = input.timeZone ? { timeZone: input.timeZone } : {};
-    const initial = await deps.runtime.query<{ today: string; todos: TodoPlanInputItem[] }>('notes.vy.plan_inputs', planQuery, ctx.as);
+    const initial = await deps.runtime.query<{ today: string; todos: TodoPlanInputItem[]; freeWindows?: TodoPlanFreeWindow[] }>('notes.vy.plan_inputs', planQuery, ctx.as);
     const failed = (runId: string | null, errorCode: string): TodoPlanResult => ({
       state: 'failed',
       runId,
       today: initial.today,
       focus: [],
       reschedules: [],
+      freeWindows: initial.freeWindows ?? [],
       dropped: 0,
       errorCode,
     });
@@ -3562,6 +3645,7 @@ export async function runNotesTodoPlan(
         today: initial.today,
         focus: [],
         reschedules: [],
+        freeWindows: initial.freeWindows ?? [],
         dropped: 0,
         errorCode: null,
       };
@@ -3593,7 +3677,7 @@ export async function runNotesTodoPlan(
       plan = await withDeadline(
         withAiScope({ orgId, memberRunId: runId, meter: ctx.meter }, () =>
           planTodosForToday(
-            { todos: initial.todos, today: initial.today, language: input.language ?? 'vi' },
+            { todos: initial.todos, today: initial.today, language: input.language ?? 'vi', freeWindows: initial.freeWindows ?? [] },
             ports,
           ),
         ),
@@ -3610,10 +3694,10 @@ export async function runNotesTodoPlan(
       return failed(runId, errorCode);
     }
 
-    // Re-verify caller's open to-dos and revisions before returning (guards TOCTOU deletes/completions mid-run).
-    let latest: { today: string; todos: TodoPlanInputItem[] };
+    // Re-verify caller's open to-dos, revisions, and free windows before returning (guards TOCTOU deletes/completions/events mid-run).
+    let latest: { today: string; todos: TodoPlanInputItem[]; freeWindows?: TodoPlanFreeWindow[] };
     try {
-      latest = await deps.runtime.query<{ today: string; todos: TodoPlanInputItem[] }>('notes.vy.plan_inputs', planQuery, ctx.as);
+      latest = await deps.runtime.query<{ today: string; todos: TodoPlanInputItem[]; freeWindows?: TodoPlanFreeWindow[] }>('notes.vy.plan_inputs', planQuery, ctx.as);
     } catch (error: unknown) {
       const errorCode = error instanceof DomainError ? error.code : notesAiCodeOf(error);
       try {
@@ -3624,6 +3708,8 @@ export async function runNotesTodoPlan(
       throw error;
     }
     const latestById = new Map(latest.todos.map((t) => [t.id, t]));
+    const latestWindows = latest.freeWindows ?? [];
+    const acceptedLiveSlots: Array<readonly [number, number]> = [];
     let extraDropped = 0;
 
     const focus: TodoPlanFocusItem[] = [];
@@ -3633,15 +3719,35 @@ export async function runNotesTodoPlan(
         extraDropped += 1;
         continue;
       }
+      let slotValid = false;
+      if (item.proposedTime !== undefined && item.proposedDurationMinutes !== undefined) {
+        if (!/^([01]\d|2[0-3]):[0-5]\d$/.test(item.proposedTime)) {
+          extraDropped += 1;
+        } else {
+          const [hh, mm] = item.proposedTime.split(':').map(Number);
+          const startMin = (hh ?? 0) * 60 + (mm ?? 0);
+          const endMin = startMin + item.proposedDurationMinutes;
+          const fits = latestWindows.some((w) => w.startMinute <= startMin && endMin <= w.endMinute);
+          const overlaps = acceptedLiveSlots.some(([s, e]) => s < endMin && startMin < e);
+          if (fits && !overlaps) {
+            acceptedLiveSlots.push([startMin, endMin]);
+            slotValid = true;
+          } else {
+            extraDropped += 1;
+          }
+        }
+      }
       focus.push({
         todoId: live.id,
         title: live.title,
         priority: live.priority,
         dueOn: live.dueOn,
         dueTime: live.dueTime,
+        durationMinutes: live.durationMinutes ?? null,
         overdue: live.overdue,
         reason: item.reason,
         revision: live.revision,
+        ...(slotValid ? { proposedTime: item.proposedTime!, proposedDurationMinutes: item.proposedDurationMinutes! } : {}),
       });
     }
 
@@ -3680,6 +3786,7 @@ export async function runNotesTodoPlan(
       today: latest.today,
       focus,
       reschedules,
+      freeWindows: latestWindows,
       dropped: totalDropped,
       errorCode: null,
     };

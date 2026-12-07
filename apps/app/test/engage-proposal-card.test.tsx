@@ -133,6 +133,28 @@ describe('the card of an AI coworker\'s ask', () => {
     expect(render('en', 'pending', withAbout([{ label: 'launchState', value: 'odd_state' }]))).toContain('odd_state');
   });
 
+  it('quote accept: names the action, shows the cited customer message and the verdict of the citation check in both languages', () => {
+    const about = (state: string) =>
+      withAbout([
+        { label: 'quote', value: 'BG-2026-0007' },
+        { label: 'customerMessage', value: 'Đồng ý nhé, chốt giúp mình' },
+        { label: 'citationState', value: state },
+      ]);
+    const words = {
+      vi: { kind: 'Ghi nhận khách đã chấp nhận báo giá này', label: 'Tin nhắn của khách mà AI dẫn ra', ok: 'viết sau lần gửi báo giá', wrong: 'Không nằm trong cuộc trò chuyện của khách này' },
+      en: { kind: 'Record that the customer accepted this quote', label: 'Customer message the AI cites', ok: 'written after the quote was sent', wrong: 'Not in this customer' },
+    } as const;
+    for (const locale of ['vi', 'en'] as const) {
+      const ok = render(locale, 'pending', about('ok'), 'crm.quote_accept');
+      expect(ok, locale).toContain(words[locale].kind);
+      expect(ok, locale).toContain(words[locale].label);
+      expect(ok, locale).toContain(words[locale].ok);
+      expect(ok, locale).toContain('Đồng ý nhé, chốt giúp mình');
+      expect(render(locale, 'pending', about('wrong_thread'), 'crm.quote_accept'), locale).toContain(words[locale].wrong);
+      expect(ok, locale).not.toContain('engageAbout');
+    }
+  });
+
   it('says in words which waiting ad change a cancel is about: its kind, its state and what it would set, in both languages (#4181)', () => {
     const cancel = { command: 'ads.manage.cancel_approved', fields: [{ key: 'changeId', value: '7d1f', long: false }], about: [
       { label: 'launch', value: 'Khuyến mãi Tết' },
@@ -290,6 +312,40 @@ describe('the Email campaign send card (#6441)', () => {
     expect(render('en', 'pending', send(true), 'email.campaign_schedule')).not.toContain('engage-email-now');
     // Another kind of ask has neither line.
     expect(render('en')).not.toContain('engage-email-send');
+  });
+  it('renders localized labels for crm.order_shipment_create (#6823) in both languages', () => {
+    const shipmentAsk: EngageProposalView = {
+      command: 'crm.order.shipment_create_approved',
+      about: [
+        { label: 'order', value: 'DH-2026-0001' },
+        { label: 'party', value: 'Khach A' },
+        { label: 'carrier', value: 'GHN' },
+        { label: 'quotedFee', value: '32500.00 VND' },
+      ],
+      fields: [
+        { key: 'orderId', value: 'o-1', long: false },
+        { key: 'quotedFeeVnd', value: '32500.00', long: false },
+        { key: 'codAmountVnd', value: '250000.00', long: false },
+        { key: 'weightGrams', value: '750', long: false },
+        { key: 'recipientName', value: 'Nguyen Van A', long: false },
+        { key: 'recipientPhone', value: '0901234567', long: false },
+        { key: 'recipientAddress', value: '123 Le Loi, Q1', long: false },
+        { key: 'toDistrictId', value: '1450', long: false },
+        { key: 'toWardCode', value: '20804', long: false },
+      ],
+    };
+    const vi = render('vi', 'pending', shipmentAsk, 'crm.order_shipment_create');
+    expect(vi).toContain('Tạo vận đơn GHN từ đơn hàng đã xác nhận');
+    expect(vi).toContain('DH-2026-0001');
+    expect(vi).toContain('32500.00 VND');
+    expect(vi).toContain('Phí vận chuyển ước tính (VND)');
+    expect(vi).toContain('Tiền thu hộ COD (VND)');
+    expect(vi).toContain('Địa chỉ giao hàng');
+    const en = render('en', 'pending', shipmentAsk, 'crm.order_shipment_create');
+    expect(en).toContain('Create a GHN shipment from a confirmed sales order');
+    expect(en).toContain('Quoted shipping fee (VND)');
+    expect(en).toContain('COD amount (VND)');
+    expect(en).toContain('Delivery address');
   });
 });
 

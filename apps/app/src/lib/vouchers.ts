@@ -55,6 +55,61 @@ export function cashAccountChoices(accounts: readonly ChartAccount[], type: Vouc
   return accounts.filter((a) => a.active && a.code.startsWith(root));
 }
 
+// What a new voucher starts from when it is copied from a posted one (#6882), or started from a staff advance to settle (#6916).
+export interface VoucherCopyStart {
+  type: VoucherType;
+  cashAccount: string;
+  partyId: string;
+  personName: string;
+  description: string;
+  lines: Array<{ account: string; amount: string }>;
+  // Words that replace the sentence saying the form was copied from an earlier voucher, when the form is not a copy (a staff advance to settle, #6916).
+  note?: string;
+}
+
+// The part of a posted voucher a new one can start from (#6882): its counter lines, read from the voucher's own journal entry (finance.journal.get, the read the print view uses). The cash or bank line is the account the
+// voucher moves; every other line sits on the opposite side and adds up to the amount. A foreign-currency settlement is never copied (an invoice cannot be settled twice) and neither is an entry that does not reduce to
+// one cash line and counter lines on one side (it needs a person's hand). A voucher made from a bank statement line copies as a plain one: the copy names no line, so it never settles one twice. Line notes are not in the
+// entry view, so a copy has none.
+export type VoucherCopy = { ok: true; lines: Array<{ account: string; amount: string }> } | { ok: false; reason: 'foreign' | 'complex' };
+
+const wholeDong = (value: string): string | null => {
+  const m = /^(\d{1,15})(?:\.0+)?$/.exec(value.trim());
+  return m?.[1] !== undefined && /[1-9]/.test(m[1]) ? m[1] : null;
+};
+
+export function voucherCopyOf(
+  voucher: { type: VoucherType; cashAccount: string; amount: string; fxSettlements?: readonly unknown[] | undefined },
+  entry: { lines: ReadonlyArray<{ lineNo: number; accountCode: string; debit: string; credit: string }> },
+): VoucherCopy {
+  if (voucher.fxSettlements && voucher.fxSettlements.length > 0) return { ok: false, reason: 'foreign' };
+  const inflow = isInflow(voucher.type);
+  const cashSide = inflow ? 'debit' : 'credit';
+  const counterSide = inflow ? 'credit' : 'debit';
+  const amount = wholeDong(voucher.amount);
+  if (amount === null) return { ok: false, reason: 'complex' };
+  let cash = 0n;
+  let counter = 0n;
+  const lines: Array<{ account: string; amount: string }> = [];
+  for (const line of [...entry.lines].sort((a, b) => a.lineNo - b.lineNo)) {
+    const onCash = !isZeroAmount(line[cashSide]);
+    const onCounter = !isZeroAmount(line[counterSide]);
+    if (onCash === onCounter) return { ok: false, reason: 'complex' };
+    if (onCash) {
+      const value = wholeDong(line[cashSide]);
+      if (value === null || line.accountCode !== voucher.cashAccount) return { ok: false, reason: 'complex' };
+      cash += BigInt(value);
+    } else {
+      const value = wholeDong(line[counterSide]);
+      if (value === null) return { ok: false, reason: 'complex' };
+      counter += BigInt(value);
+      lines.push({ account: line.accountCode, amount: value });
+    }
+  }
+  if (lines.length === 0 || lines.length > VOUCHER_MAX_LINES || cash !== BigInt(amount) || counter !== BigInt(amount)) return { ok: false, reason: 'complex' };
+  return { ok: true, lines };
+}
+
 export interface VoucherForm {
   type: VoucherType;
   date: string;

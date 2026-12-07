@@ -127,8 +127,8 @@ suite('the 01/CNKD worksheet download (#2518)', () => {
       for (const [id, name, trades] of [[single, 'Hộ Một Ngành', ['goods']], [several, 'Hộ Nhiều Ngành', ['goods', 'services']], [unconfirmed, 'Hộ Chưa Xác Nhận', ['goods']]] as const) {
         await a.query("INSERT INTO ludy_kernel.legal_entity (org_id, id, name, kind, created_by) VALUES ($1, $2, $3, 'household', $4)", [orgId, id, name, user]);
         await a.query("INSERT INTO ludy_finance.household_profile (org_id, legal_entity_id, effective_from, tax_group, pit_method, trades) VALUES ($1, $2, '2026-01-01', 2, 'percentage', $3)", [orgId, id, trades]);
-        // Revenue of Q4 on account 511 (and of Q3 for the household whose rows stay unconfirmed).
-        for (const date of id === unconfirmed ? ['2026-08-12'] : ['2026-11-12']) {
+        // Revenue of Q3 on account 511 (and of Q2 for the household whose rows stay unconfirmed). Quarters that have ended: the file is refused for one still running (#3217).
+        for (const date of id === unconfirmed ? ['2026-05-12'] : ['2026-08-12']) {
           // One transaction: an entry needs its lines at commit.
           await a.query('BEGIN');
           const entry = (await a.query<{ id: string }>("INSERT INTO ludy_finance.journal_entry (org_id, entry_date, description, source_type, source_id, legal_entity_id) VALUES ($1, $2, 'Bán hàng', 'finance.journal_voucher', $3, $4) RETURNING id", [orgId, date, randomUUID(), id])).rows[0]?.id;
@@ -136,10 +136,10 @@ suite('the 01/CNKD worksheet download (#2518)', () => {
           await a.query('COMMIT');
         }
       }
-      // The accountant's confirmation is a later dated row: from 2026-10-01 the form and the percentages are confirmed, so Q4 is exportable and Q3 is not.
-      await a.query("INSERT INTO ludy_finance.household_return_form_version (form, version, effective_from, name, pit_methods, source, status) VALUES ('01/CNKD', '2026.2', DATE '2026-10-01', 'Tờ khai 01/CNKD', ARRAY['percentage'], 'test', 'confirmed') ON CONFLICT DO NOTHING");
+      // The accountant's confirmation is a later dated row: from 2026-07-01 the form and the percentages are confirmed, so Q3 is exportable and Q2 is not.
+      await a.query("INSERT INTO ludy_finance.household_return_form_version (form, version, effective_from, name, pit_methods, source, status) VALUES ('01/CNKD', '2026.3', DATE '2026-07-01', 'Tờ khai 01/CNKD', ARRAY['percentage'], 'test', 'confirmed') ON CONFLICT DO NOTHING");
       for (const [trade, vat, pit] of [['goods', 1, 0.5], ['services', 5, 2]] as const) {
-        await a.query("INSERT INTO ludy_finance.household_trade_rate (trade, effective_from, vat_percent, pit_percent, source, status) VALUES ($1, DATE '2026-10-01', $2, $3, 'test', 'confirmed') ON CONFLICT DO NOTHING", [trade, vat, pit]);
+        await a.query("INSERT INTO ludy_finance.household_trade_rate (trade, effective_from, vat_percent, pit_percent, source, status) VALUES ($1, DATE '2026-07-01', $2, $3, 'test', 'confirmed') ON CONFLICT DO NOTHING", [trade, vat, pit]);
       }
     });
   }, 120_000);
@@ -154,28 +154,28 @@ suite('the 01/CNKD worksheet download (#2518)', () => {
   });
 
   it('answers the file and writes one audit row', async () => {
-    const response = await download({ legalEntityId: single, year: 2026, quarter: 4 });
+    const response = await download({ legalEntityId: single, year: 2026, quarter: 3 });
     expect(response.status).toBe(200);
     expect(response.headers.get('content-type')).toBe(XLSX);
-    expect(response.headers.get('content-disposition')).toContain('to-khai-01-cnkd-2026-Q4');
+    expect(response.headers.get('content-disposition')).toContain('to-khai-01-cnkd-2026-Q3');
     expect(response.headers.get('cache-control')).toBe('private, no-store');
     // A real workbook (a zip); its cells are covered by the workbook unit tests, its figures by the query tests.
     expect(Buffer.from(await response.arrayBuffer()).subarray(0, 2).toString()).toBe('PK');
-    expect(await audits()).toEqual([{ book: '01/CNKD', legalEntityId: single, period: '2026-Q4', rows: 1 }]);
+    expect(await audits()).toEqual([{ book: '01/CNKD', legalEntityId: single, period: '2026-Q3', rows: 1 }]);
   });
 
   it('asks a household with several trades for the split, and answers the file with it', async () => {
     const before = (await audits()).length;
-    const open = await download({ legalEntityId: several, year: 2026, quarter: 4 });
+    const open = await download({ legalEntityId: several, year: 2026, quarter: 3 });
     expect(open.status).toBe(422);
     expect(await open.json()).toMatchObject({ code: 'HOUSEHOLD_SPLIT_INVALID' });
     // Two trades with revenue: the yearly rule (#3710 slice 3) also needs the trade that takes the threshold deduction.
-    const response = await download({ legalEntityId: several, year: 2026, quarter: 4, split: [{ trade: 'goods', revenue: '1000000' }, { trade: 'services', revenue: '600000' }], deductionTrade: 'goods' });
+    const response = await download({ legalEntityId: several, year: 2026, quarter: 3, split: [{ trade: 'goods', revenue: '1000000' }, { trade: 'services', revenue: '600000' }], deductionTrade: 'goods' });
     expect(response.status).toBe(200);
     expect(response.headers.get('content-type')).toBe(XLSX);
     expect(Buffer.from(await response.arrayBuffer()).subarray(0, 2).toString()).toBe('PK');
     // The refusal wrote no audit row; the file wrote one, with its two trade lines.
-    expect((await audits()).slice(before)).toEqual([{ book: '01/CNKD', legalEntityId: several, period: '2026-Q4', rows: 2 }]);
+    expect((await audits()).slice(before)).toEqual([{ book: '01/CNKD', legalEntityId: several, period: '2026-Q3', rows: 2 }]);
   });
 
   it('refuses a split whose amount is not a plain amount, even with a colon inside it', async () => {
@@ -188,7 +188,7 @@ suite('the 01/CNKD worksheet download (#2518)', () => {
       [{ trade: 'goods', revenue: 1000000 }],
     ];
     for (const split of splits) {
-      const response = await download({ legalEntityId: several, year: 2026, quarter: 4, split });
+      const response = await download({ legalEntityId: several, year: 2026, quarter: 3, split });
       expect(response.status).toBeGreaterThanOrEqual(400);
       expect(response.status).toBeLessThan(500);
       expect(response.headers.get('content-type')).not.toBe(XLSX);
@@ -198,11 +198,11 @@ suite('the 01/CNKD worksheet download (#2518)', () => {
 
   it('answers the file and writes its audit row while a row behind the figures is still commentary (its cells say the figures are provisional)', async () => {
     const before = (await audits()).length;
-    const response = await download({ legalEntityId: unconfirmed, year: 2026, quarter: 3 });
+    const response = await download({ legalEntityId: unconfirmed, year: 2026, quarter: 2 });
     expect(response.status).toBe(200);
     expect(response.headers.get('content-type')).toBe(XLSX);
     expect(Buffer.from(await response.arrayBuffer()).subarray(0, 2).toString()).toBe('PK');
-    expect((await audits()).slice(before)).toEqual([{ book: '01/CNKD', legalEntityId: unconfirmed, period: '2026-Q3', rows: 1 }]);
+    expect((await audits()).slice(before)).toEqual([{ book: '01/CNKD', legalEntityId: unconfirmed, period: '2026-Q2', rows: 1 }]);
   });
 
   it('refuses a year or quarter that is not one, and an entity that is not a household', async () => {
@@ -234,5 +234,25 @@ suite('the 01/CNKD worksheet download (#2518)', () => {
     expect([404, 405]).toContain(response.status);
     expect(response.headers.get('content-type')).not.toBe(XLSX);
     expect(await audits()).toHaveLength(before);
+  });
+
+  it('downloads a monthly 01/CNKD workbook with YYYY-MM filename and audit period, and refuses both quarter and month together (#6875)', async () => {
+    const before = (await audits()).length;
+    const response = await download({ legalEntityId: single, year: 2026, month: 8 });
+    expect(response.status).toBe(200);
+    expect(response.headers.get('content-type')).toBe(XLSX);
+    expect(response.headers.get('content-disposition')).toContain('to-khai-01-cnkd-2026-08');
+    expect(Buffer.from(await response.arrayBuffer()).subarray(0, 2).toString()).toBe('PK');
+    expect((await audits()).slice(before)).toEqual([{ book: '01/CNKD', legalEntityId: single, period: '2026-08', rows: 1 }]);
+
+    // Unfinished future month is refused with 422 HOUSEHOLD_CNKD_MONTH_OPEN and no audit row.
+    const open = await download({ legalEntityId: single, year: 2099, month: 8 });
+    expect(open.status).toBe(422);
+    expect(await open.json()).toMatchObject({ code: 'HOUSEHOLD_CNKD_MONTH_OPEN' });
+
+    // Providing both quarter and month is refused with 4xx.
+    const both = await download({ legalEntityId: single, year: 2026, quarter: 3, month: 8 });
+    expect(both.status).toBeGreaterThanOrEqual(400);
+    expect(both.status).toBeLessThan(500);
   });
 });

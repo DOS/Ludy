@@ -21,6 +21,7 @@ import type { Database, MemberRole } from '@ludy/db';
 import { zId, zLedgerPeriod } from '@ludy/kernel-contract';
 import { DomainError, defineCommand, defineQuery, type QueryContext } from '@ludy/kernel-runtime';
 import { chartAccounts } from './accounts.ts';
+import type { BookExportUnit } from './book-export-chrome.ts';
 import { readFiscalYearEndMonth } from './fiscal-year.ts';
 import { resolveLegalEntity } from './legal-entity.ts';
 import { buildB03Direct, type B03DirectReport, type CashFlowEntry } from './domain/b03-cash-flow.ts';
@@ -62,6 +63,7 @@ export interface StatementsBody {
   // under both until the TT99 B01-DN map exists (#5204).
   regime?: StatementsRegime;
   mixedCharts?: boolean;
+  unit?: BookExportUnit;
   b01: { asOf: string; lines: StatementLine[]; unmapped: UnmappedRow[]; balanced: boolean };
   b02: { from: string; to: string; lines: StatementLine[]; unmapped: UnmappedRow[] };
   b03?: B03Statement;
@@ -122,12 +124,22 @@ export function asEntries(rows: BalanceRow[], date: string, legalEntityId: strin
 }
 
 // The debits and credits of the legal entity's entries in [from, to] (from null: since the first entry), per account,
-// party and reversal. `withoutClosing` leaves out every entry that has a line on the year-end closing account.
-export function balances(ctx: QueryContext, legalEntityId: string, from: string | null, to: string, withoutClosing: boolean): SelectQueryBuilder<Database & { l: Database['ludy_finance.journal_line']; j: Database['ludy_finance.journal_entry'] }, 'l' | 'j', BalanceRow> {
+// party and reversal. A line of a party marked as a duplicate (#887) counts under the party kept, as the trial balance and the aging read it (#6878), so a customer's invoices on the duplicate and receipts on the kept party
+// net out instead of showing as a receivable and an advance side by side. `withoutClosing` leaves out every entry that has a line on the year-end closing account.
+export function balances(
+  ctx: QueryContext,
+  legalEntityId: string,
+  from: string | null,
+  to: string,
+  withoutClosing: boolean,
+): SelectQueryBuilder<Database & { l: Database['ludy_finance.journal_line']; j: Database['ludy_finance.journal_entry']; dp: Database['ludy_kernel.party'] }, 'l' | 'j' | 'dp', BalanceRow> {
+  const kept = sql<string | null>`COALESCE(dp.duplicate_of, l.party_id)`;
   let query = ctx.trx
     .selectFrom('ludy_finance.journal_line as l')
     .innerJoin('ludy_finance.journal_entry as j', (join) => join.onRef('j.org_id', '=', 'l.org_id').onRef('j.id', '=', 'l.entry_id'))
-    .select(['l.account_code', 'l.party_id'])
+    .leftJoin('ludy_kernel.party as dp', (join) => join.onRef('dp.org_id', '=', 'l.org_id').onRef('dp.id', '=', 'l.party_id'))
+    .select('l.account_code')
+    .select(kept.as('party_id'))
     .select((eb) => [
       sql<boolean>`j.reverses_entry_id IS NOT NULL`.as('reversal'),
       eb.fn.sum<string | null>('l.debit').as('debit'),
@@ -150,7 +162,7 @@ export function balances(ctx: QueryContext, legalEntityId: string, from: string 
       ),
     );
   }
-  return query.groupBy(['l.account_code', 'l.party_id', sql`j.reverses_entry_id IS NOT NULL`]);
+  return query.groupBy(['l.account_code', kept, sql`j.reverses_entry_id IS NOT NULL`]);
 }
 
 type Part = 'b01' | 'b02' | 'start' | 'last_year' | 'previous';
@@ -419,11 +431,21 @@ export async function financialStatements(
 
 // The same with the comparison columns (#2090), for the screen and the workbook.
 export async function comparedStatements(ctx: QueryContext, periodText: string, legalEntityId: string, fiscalYearEndMonth?: number): Promise<FinancialStatements> {
-  const { body, sums, plan, regime, setup } = await readStatements(ctx, periodText, legalEntityId, true, fiscalYearEndMonth);
+  const [{ body, sums, plan, regime, setup }, entityRow] = await Promise.all([
+    readStatements(ctx, periodText, legalEntityId, true, fiscalYearEndMonth),
+    ctx.trx
+      .selectFrom('ludy_kernel.legal_entity')
+      .select(['name', 'tax_code'])
+      .where('org_id', '=', ctx.orgId)
+      .where('id', '=', legalEntityId)
+      .executeTakeFirst(),
+  ]);
   const start = plan?.startOfYear ?? null;
   const startB01 = start === null ? null : buildB01(asEntries(sums.start, start, legalEntityId), legalEntityId, start, 'VND', setup);
+  const unit: BookExportUnit | undefined = entityRow ? { name: entityRow.name, taxCode: entityRow.tax_code } : undefined;
   return {
     ...body,
+    ...(unit ? { unit } : {}),
     comparison: {
       startOfYear: start === null || startB01 === null ? null : { asOf: start, amounts: amountsOf(startB01.lines), balanced: startB01.balanced, unmapped: startB01.unmapped.length },
       lastYear: comparedPeriod(plan?.lastYear ?? null, sums.last_year, legalEntityId, regime),

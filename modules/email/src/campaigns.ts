@@ -391,7 +391,7 @@ async function hasIndependentSecondApprover(
 }
 
 async function computeEstimatedEligibleCount(
-  ctx: Pick<QueryContext, 'orgId' | 'trx'>,
+  ctx: Pick<QueryContext, 'orgId' | 'trx' | 'query' | 'installed' | 'appEnabled'>,
   audienceId: string,
   topicId: string,
 ): Promise<number> {
@@ -643,7 +643,7 @@ async function computeCampaignAnalytics(
 }
 
 async function buildCampaignDetail(
-  ctx: Pick<QueryContext, 'orgId' | 'trx' | 'actor' | 'agent' | 'memberVy'>,
+  ctx: Pick<QueryContext, 'orgId' | 'trx' | 'actor' | 'agent' | 'memberVy' | 'query' | 'installed' | 'appEnabled'>,
   row: CampaignRow & { topic_name: string; audience_name: string },
 ): Promise<EmailCampaignDetail> {
   const settingRow = await readMarketingSettingRow(ctx);

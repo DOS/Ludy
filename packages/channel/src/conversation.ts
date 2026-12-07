@@ -37,6 +37,10 @@ export interface InboundConversationEvent {
   // How long the platform lets this thread be answered after the customer's last message, when that differs from the provider's own rule
   // (Telegram Business: 24 hours for a business chat, none for a bot chat; #3191). Whole hours, 1 to 720.
   replyWindowHours?: number | undefined;
+  // Meta Click-to-Message ad id from an inbound messaging referral (#6825): opaque validated id, inbound-only, never sent back to Meta.
+  referralAdId?: string | undefined;
+  // Whether the platform marked this inbound sender/message as a bot or app (#6830): prevents away auto-reply loops.
+  fromBot?: boolean | undefined;
 }
 
 // A change in a business account's connection to a bot (Telegram Business, #3191), as the platform told it. The id is the platform's
@@ -100,6 +104,8 @@ export interface ConversationReplyInput {
   lastInboundAt?: string | null | undefined;
   // The deterministic key of the call, for the platform's own record and the tests.
   callKey: string;
+  // Whether this outbound message is an automated away reply (#6830): enforces strict standard window (never HUMAN_AGENT).
+  isAutoReply?: boolean | undefined;
 }
 
 export interface ConversationHideInput {

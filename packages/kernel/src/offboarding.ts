@@ -67,9 +67,9 @@ export const EXPORT_TABLES = {
   'kernel.agent': { from: 'ludy_kernel.agent', omit: [] },
   'kernel.task': { from: 'ludy_kernel.task', omit: [] },
   'kernel.task_comment': { from: 'ludy_kernel.task_comment', omit: [] },
-  // Members' calendars (#1313): working hours and events, bookings included.
+  // Members' calendars (#1313): working hours and events, bookings included. Personal to-do timeblocks (kind = 'todo', ADR-0037 / ADR-0067) stay out of org exports.
   'kernel.availability_rule': { from: 'ludy_kernel.availability_rule', omit: [] },
-  'kernel.calendar_event': { from: 'ludy_kernel.calendar_event', omit: [] },
+  'kernel.calendar_event': { from: "(SELECT e.* FROM ludy_kernel.calendar_event e WHERE e.kind <> 'todo')", omit: [] },
   // Connected channel accounts (ADR-0025). Their sealed tokens (ludy_kernel.credential) are secrets and stay out.
   // The keyed hash of the Meta user who granted a connection (Meta's data deletion callback) is the deployment's, not the org's.
   'kernel.channel_connection': { from: 'ludy_kernel.channel_connection', omit: ['granted_by_hash', 'chat_hook', 'chat_hook_next', 'chat_hook_key_id', 'chat_displace_pending', 'chat_hook_rekey_after', 'chat_business_order', 'hide_uncertain_cursor', 'hide_uncertain_pages'] },
@@ -168,11 +168,14 @@ export const EXPORT_TABLES = {
   'finance.stock_item': { from: 'ludy_finance.stock_item', omit: [] },
   'finance.stock_alias': { from: 'ludy_finance.stock_alias', omit: [] },
   'finance.stock_move': { from: 'ludy_finance.stock_move', omit: [] },
+  'finance.stock_costing_policy': { from: 'ludy_finance.stock_costing_policy', omit: [] },
   'finance.stock_count': { from: 'ludy_finance.stock_count', omit: [] },
   'finance.stock_count_line': { from: 'ludy_finance.stock_count_line', omit: [] },
   'finance.stock_period': { from: 'ludy_finance.stock_period', omit: [] },
   'finance.stock_period_item': { from: 'ludy_finance.stock_period_item', omit: [] },
+  'finance.stock_period_layer': { from: 'ludy_finance.stock_period_layer', omit: [] },
   'finance.fixed_asset': { from: 'ludy_finance.fixed_asset', omit: [] },
+  'finance.fixed_asset_end_proposal': { from: 'ludy_finance.fixed_asset_end_proposal', omit: [] },
   'finance.depreciation_line': { from: 'ludy_finance.depreciation_line', omit: [] },
   'finance.einvoice_connection': { from: 'ludy_finance.einvoice_connection', omit: [] },
   'finance.einvoice_notice': { from: 'ludy_finance.einvoice_notice', omit: [] },
@@ -195,6 +198,10 @@ export const EXPORT_TABLES = {
   'finance.cash_forecast_item': { from: 'ludy_finance.cash_forecast_item', omit: [] },
   // What a person told Ludy about an entity and tax year for the CIT estimate (#6774): the founding date, the revenue of a filed return, an expected revenue and a related-company flag. Planning input, no names.
   'finance.cit_year_input': { from: 'ludy_finance.cit_year_input', omit: [] },
+  // Per-line human confirm/override decisions on flagged non-deductible expenses in 02/CNKD-TNCN-QTT (#6782).
+  'finance.household_qtt_expense_override': { from: 'ludy_finance.household_qtt_expense_override', omit: [] },
+  // The open invoices behind an opening balance line of a customer or supplier (#6898): number, dates and amount, no names.
+  'finance.opening_invoice': { from: 'ludy_finance.opening_invoice', omit: [] },
   // How long a customer has to pay, and the weekly reminder item.
   'finance.collection_setting': { from: 'ludy_finance.collection_setting', omit: [] },
   'finance.customer_collection': { from: 'ludy_finance.customer_collection', omit: [] },
@@ -202,6 +209,8 @@ export const EXPORT_TABLES = {
   'crm.event_type': { from: 'ludy_crm.event_type', omit: [] },
   // Visitors' bookings (#1318); the request token's hash is the visitor's credential and stays out.
   'crm.booking': { from: 'ludy_crm.booking', omit: ['request_token_sha256'] },
+  'crm.booking_zns_config': { from: 'ludy_crm.booking_zns_config', omit: [] },
+  'crm.booking_zns_send': { from: 'ludy_crm.booking_zns_send', omit: [] },
   // The sales side of the crm module (#3367): the pipeline and its deals with their next steps, the quotes with their lines and settings, the sales orders with their lines and
   // deliveries, and the contact imports with their rows. The hash of a quote's public link token is the visitor's credential and stays out.
   'crm.pipeline_stage': { from: 'ludy_crm.pipeline_stage', omit: [] },
@@ -215,6 +224,8 @@ export const EXPORT_TABLES = {
   'crm.sales_order': { from: 'ludy_crm.sales_order', omit: [] },
   'crm.sales_order_line': { from: 'ludy_crm.sales_order_line', omit: [] },
   'crm.sales_order_delivery': { from: 'ludy_crm.sales_order_delivery', omit: [] },
+  'crm.shipping_carrier_config': { from: 'ludy_crm.shipping_carrier_config', omit: [] },
+  'crm.sales_order_shipment': { from: 'ludy_crm.sales_order_shipment', omit: [] },
   'crm.import_batch': { from: 'ludy_crm.import_batch', omit: [] },
   // Import rows are temporary staging (a commit, a cancel or the 7-day expiry deletes them): an org that offboards with a staged import carries that file's names and contacts in its copy.
   'crm.import_row': { from: 'ludy_crm.import_row', omit: [] },
@@ -282,6 +293,7 @@ export const EXPORT_TABLES = {
   'social.account_snapshot': { from: 'ludy_social.account_snapshot', omit: [] },
   'social.banned_word': { from: 'ludy_social.banned_word', omit: [] },
   'social.bio_click': { from: 'ludy_social.bio_click', omit: [] },
+  'social.bio_inquiry': { from: 'ludy_social.bio_inquiry', omit: [] },
   'social.bio_page': { from: 'ludy_social.bio_page', omit: [] },
   'social.brand_voice': { from: 'ludy_social.brand_voice', omit: [] },
   'social.calendar_note': { from: 'ludy_social.calendar_note', omit: [] },
@@ -665,6 +677,7 @@ export const OWNER_RUN_EXPORT_TABLES = {
   'hr.leave_request': { from: 'ludy_hr.leave_request', omit: [] },
   'hr.attendance_log': { from: 'ludy_hr.attendance_log', omit: [] },
   'hr.attendance_import_batch': { from: 'ludy_hr.attendance_import_batch', omit: [] },
+  'hr.bhxh_c12_reconcile': { from: 'ludy_hr.bhxh_c12_reconcile', omit: [] },
   'hr.attendance_correction_request': { from: 'ludy_hr.attendance_correction_request', omit: [] },
   'hr.comp_off_entry': { from: 'ludy_hr.comp_off_entry', omit: [] },
   'hr.onboarding_submission': {
@@ -692,6 +705,7 @@ export const OWNER_RUN_EXPORT_TABLES = {
   'hr.shift_swap_request': { from: 'ludy_hr.shift_swap_request', omit: [] },
   'hr.payslip_email_delivery': { from: 'ludy_hr.payslip_email_delivery', omit: [] },
   'hr.payslip_receipt': { from: 'ludy_hr.payslip_receipt', omit: [] },
+  'hr.pit_finalization_item': { from: 'ludy_hr.pit_finalization_item', omit: [] },
   'hr.policy_acknowledgement': { from: 'ludy_hr.policy_acknowledgement', omit: [] },
   'hr.workplace_geofence': { from: 'ludy_hr.workplace_geofence', omit: [] },
   'hr.org_holiday_override': { from: 'ludy_hr.org_holiday_override', omit: [] },
@@ -700,6 +714,8 @@ export const OWNER_RUN_EXPORT_TABLES = {
   'hr.offboarding_task': { from: 'ludy_hr.offboarding_task', omit: [] },
   'hr.one_on_one_note': { from: 'ludy_hr.one_on_one_note', omit: [] },
   'hr.pulse_survey': { from: 'ludy_hr.pulse_survey', omit: [] },
+  'hr.review_cycle': { from: 'ludy_hr.review_cycle', omit: [] },
+  'hr.review_participant': { from: 'ludy_hr.review_participant', omit: [] },
   // Lightweight recruiting openings, candidates, scorecards, offers, and transition history (#3425, #4487, #5383), readable by owners and admins only; credential-bearing 1-time interview booking links (#6012) stay out (NOT_EXPORTED).
   'hr.job_opening': { from: 'ludy_hr.job_opening', omit: [] },
   'hr.candidate': { from: 'ludy_hr.candidate', omit: ['cv_storage_key', 'cv_storage_generation'] },

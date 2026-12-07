@@ -667,3 +667,45 @@ export const zHrPayrollDiffExplained = z.object({
   deterministicText: z.string(),
 });
 export type HrPayrollDiffExplained = z.infer<typeof zHrPayrollDiffExplained>;
+
+// Stage 11E (S11-5, #7023): Per-employee payroll VietQR payment codes for Micro-SME runs.
+// Non-custodial: Ludy builds standard EMVCo/NAPAS 247 payloads for approved runs only and never initiates transfers.
+export const HR_PAYROLL_VIETQR_MAX_PEOPLE = 100;
+export const HR_PAYROLL_VIETQR_STATUSES = [
+  'ready',
+  'missing_account',
+  'missing_bank',
+  'unsupported_bank_bin',
+  'invalid_account_format',
+] as const;
+export type HrPayrollVietQrStatus = (typeof HR_PAYROLL_VIETQR_STATUSES)[number];
+
+export const zHrPayrollVietQrQuery = z.strictObject({ runId: zId });
+export type HrPayrollVietQrQuery = z.infer<typeof zHrPayrollVietQrQuery>;
+
+export const zHrPayrollVietQrItem = z.object({
+  employeeId: zId,
+  displayName: z.string(),
+  bankCode: z.string().nullable(),
+  bankShortName: z.string().nullable(),
+  napasBin: z.string().nullable(),
+  maskedAccount: z.string().nullable(),
+  accountNumber: z.string().nullable(),
+  amount: z.string(),
+  memo: z.string(),
+  status: z.enum(HR_PAYROLL_VIETQR_STATUSES),
+  qrPayload: z.string().nullable(),
+});
+export type HrPayrollVietQrItem = z.infer<typeof zHrPayrollVietQrItem>;
+
+export const zHrPayrollVietQrList = z.object({
+  runId: zId,
+  month: zHrMonth,
+  memo: z.string(),
+  total: z.string(),
+  readyTotal: z.string(),
+  readyCount: z.number().int().nonnegative(),
+  skippedCount: z.number().int().nonnegative(),
+  items: z.array(zHrPayrollVietQrItem),
+});
+export type HrPayrollVietQrList = z.infer<typeof zHrPayrollVietQrList>;

@@ -2581,7 +2581,7 @@ suite('bank statement import (#326)', () => {
         expect((await setBank('6660002222', 'BIDV', '1121', member)).status).toBe(403);
         // The audit names the bank code and the previous one, never the digits.
         const audit = await admin((c) =>
-          c.query<{ detail: Record<string, unknown> }>(`SELECT detail FROM ludy_kernel.audit_event WHERE org_id = $1 AND command = 'finance.bank_account_number.set' AND outcome = 'ok' AND detail ->> 'bankCode' = 'BIDV' ORDER BY occurred_at DESC LIMIT 1`, [orgId]),
+          c.query<{ detail: Record<string, unknown> }>(`SELECT detail FROM ludy_kernel.audit_event WHERE org_id = $1 AND command = 'finance.bank_account_number.set' AND outcome = 'ok' AND detail ->> 'numberId' = $2 AND detail ->> 'bankCode' = 'BIDV' ORDER BY occurred_at DESC LIMIT 1`, [orgId, first.body.id]),
         );
         expect(audit.rows[0]?.detail).toMatchObject({ bankCode: 'BIDV', previousBankCode: 'VCB' });
         expect(JSON.stringify(audit.rows[0]?.detail)).not.toContain('6660001111');
@@ -2589,6 +2589,40 @@ suite('bank statement import (#326)', () => {
         await expect(admin((c) => c.query(`UPDATE ludy_finance.bank_account_number SET bank_code = 'bad code' WHERE org_id = $1 AND id = $2`, [orgId, bare.body.id]))).rejects.toThrow(/bank_account_number_bank_code_check/);
         for (const n of await listed()) expect((await clearNumber(n.id)).status).toBe(200);
         expect((await clearNumber(bare.body.id)).status).toBe(200);
+      });
+
+      it('clears the bank of a recorded number with bankCode: null, keeps the number and its place, and leaves an omitted bank alone (#6732)', async () => {
+        const setBank = async (accountNumber: string, bankCode: string | null | undefined, bankAccount = '1121', who: Account = owner) =>
+          rpc('bankAccountNumbers/set', await tokenFor(who, { mfa: true }), { bankAccount, accountNumber, ...(bankCode === undefined ? {} : { bankCode }), idempotencyKey: randomUUID() }, slug);
+        const listed = async (digits: string) => ((await numbers()).body as Array<{ id: string; accountNumber: string; bankCode: string | null; createdAt: string }>).filter((n) => n.accountNumber === digits);
+        const first = await setBank('6660003333', 'VCB');
+        expect(first.status).toBe(200);
+        const before = (await listed('6660003333'))[0] as { id: string; createdAt: string; bankCode: string | null };
+        expect(before.bankCode).toBe('VCB');
+        // null says no bank on purpose: the record is replaced by one with no bank, with the same id and time, and the number stays listed.
+        const cleared = await setBank('6660003333', null);
+        expect(cleared.status).toBe(200);
+        expect(cleared.body.id).toBe(first.body.id);
+        expect(await listed('6660003333')).toEqual([expect.objectContaining({ id: first.body.id, bankCode: null, createdAt: before.createdAt })]);
+        // The same again is a no-op, and omitting the bank afterwards still keeps what is on record (none).
+        expect((await setBank('6660003333', null)).body.id).toBe(first.body.id);
+        expect((await setBank('6660003333', undefined)).body.id).toBe(first.body.id);
+        expect(await listed('6660003333')).toEqual([expect.objectContaining({ bankCode: null })]);
+        // A bank can be put back, and null on a number with no record yet records it with no bank.
+        expect((await setBank('6660003333', 'BIDV')).status).toBe(200);
+        expect(await listed('6660003333')).toEqual([expect.objectContaining({ id: first.body.id, bankCode: 'BIDV' })]);
+        const bare = await setBank('6660004444', null);
+        expect(bare.status).toBe(200);
+        expect(await listed('6660004444')).toEqual([expect.objectContaining({ id: bare.body.id, bankCode: null })]);
+        // The audit of the clearing names the previous bank, and never the digits.
+        const audit = await admin((c) =>
+          c.query<{ detail: Record<string, unknown> }>(`SELECT detail FROM ludy_kernel.audit_event WHERE org_id = $1 AND command = 'finance.bank_account_number.set' AND outcome = 'ok' AND detail ->> 'numberId' = $2 AND jsonb_typeof(detail -> 'bankCode') IS DISTINCT FROM 'string' AND detail ->> 'previousBankCode' = 'VCB' ORDER BY occurred_at DESC LIMIT 1`, [orgId, first.body.id]),
+        );
+        expect(audit.rows).toHaveLength(1);
+        expect(JSON.stringify(audit.rows[0]?.detail)).not.toContain('6660003333');
+        // Only an owner or admin may do it, as before.
+        expect((await setBank('6660003333', null, '1121', member)).status).toBe(403);
+        for (const n of [...(await listed('6660003333')), ...(await listed('6660004444'))]) expect((await clearNumber(n.id)).status).toBe(200);
       });
 
       it('refuses what is not a number, a bank account the org does not use, and any role but owner or admin', async () => {
@@ -2764,6 +2798,28 @@ suite('bank statement import (#326)', () => {
           expect((await setAs(owner, input())).body.id).toBe(done.body.id);
           expect((await events()).length).toBe(before.events + 1);
           expect(await dispatchAll()).toBe(0);
+        });
+
+        it('asks for the second factor to clear the bank of a number too, and tells the owners that only the bank changed (#6732)', async () => {
+          const NUM = '7770006789';
+          expect((await setAs(owner, input(NUM, { bankCode: 'VCB' }))).status).toBe(200);
+          await dispatchAll();
+          // Without a fresh second factor the bank stays.
+          expect(await setAs(owner, input(NUM, { bankCode: null }), false)).toMatchObject({ status: 403, body: { code: 'STEP_UP_REQUIRED' } });
+          const bankOf = async () => ((await numbers()).body as Array<{ accountNumber: string; bankCode: string | null }>).find((n) => n.accountNumber === NUM)?.bankCode;
+          expect(await bankOf()).toBe('VCB');
+          // With it, the bank goes, one more event says `bank`, and the owners are told with the number masked.
+          const before = { events: (await events()).length, notices: (await notices()).length };
+          expect((await setAs(owner, input(NUM, { bankCode: null }))).status).toBe(200);
+          expect(await bankOf()).toBeNull();
+          expect((await events()).slice(before.events)).toMatchObject([{ payload: { last4: '6789', change: 'bank' } }]);
+          expect(await dispatchAll()).toBe((await ownerIds()).length);
+          const told = (await notices()).slice(before.notices);
+          for (const n of told) expect(n.detail).toEqual({ bankAccount: '1121', last4: '6789', change: 'bank', by: owner.userId });
+          expect(JSON.stringify(told)).not.toContain(NUM);
+          // A member or a viewer is refused as before.
+          expect((await setAs(member, input(NUM, { bankCode: null }))).status).toBe(403);
+          expect(await setAs(viewer, input(NUM, { bankCode: null }))).toMatchObject({ status: 403, body: { code: 'FORBIDDEN' } });
         });
 
         it('tells the owners when only the bank of a number is replaced, and tells no admin, even the one who did it, and not a muted owner less', async () => {

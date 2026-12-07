@@ -23,7 +23,9 @@ export * from './text.ts';
 export * from './meta.ts';
 export * from './meta-conversation.ts';
 export * from './instagram.ts';
+import type { ZaloZnsSendInput, ZaloZnsSendResult } from './zalo.ts';
 export * from './zalo.ts';
+export * from './ghn.ts';
 export * from './zalo-conversation.ts';
 export * from './whatsapp-conversation.ts';
 export * from './bluesky.ts';
@@ -32,6 +34,7 @@ export * from './threads-conversation.ts';
 export * from './youtube-conversation.ts';
 export * from './linkedin.ts';
 export * from './google-business.ts';
+export * from './google-business-conversation.ts';
 export * from './telegram.ts';
 export * from './telegram-conversation.ts';
 export * from './mastodon.ts';
@@ -452,6 +455,8 @@ export interface Publisher {
   repost?(input: RepostInput): Promise<CommentResult>;
   // Providers that pin a published post (#982). Never retried by itself, like a comment.
   pin?(input: PinInput): Promise<CommentResult>;
+  // Providers that send a fixed Zalo-approved ZNS booking reminder template (#6829). Never retried blindly (paid send).
+  sendZnsTemplate?(input: ZaloZnsSendInput): Promise<ZaloZnsSendResult>;
   // Providers that limit who may reply to or quote a published post with records of their own (#1102, Bluesky). Never
   // retried by itself, like a comment.
   gate?(input: GateInput): Promise<CommentResult>;

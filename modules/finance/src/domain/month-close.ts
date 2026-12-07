@@ -61,8 +61,13 @@ export interface MonthCloseCounts {
   vat: { period: string; open: boolean } | null;
   // The depreciation of the month is open: the month is over, the entity has a fixed asset or prepaid cost that starts by it, and one of them has an amount for the month and no depreciation line.
   depreciation: boolean | null;
+  // What the register's brought-forward depreciation leaves open against 214 of the opening entry (#6792): the accounts that differ plus the assets registered against another opening date. null or absent when the register
+  // holds no brought-forward asset, and then the checklist has no such row; 0 when everything matches.
+  openingDepreciation?: number | null;
   // The days of the month on which cash on hand (111) ended below zero (#6769); 0 or absent when it never did, and then the checklist has no cash row.
   cash?: number;
+  // Persons with an open staff advance (account 141 and its sub-accounts, debit minus credit > 0) through the month's last day (#6925); 0 or absent when none, and then the checklist has no advances row.
+  advances?: number;
   // The entity's lock does not cover the whole month.
   lock: boolean;
 }
@@ -76,10 +81,12 @@ export function buildMonthClose(legalEntityId: string, bounds: MonthBounds, coun
     invoices: counts.invoices === null ? null : { key: 'invoices', count: counts.invoices.count, period: counts.invoices.period, ...(counts.invoices.direction ? { direction: counts.invoices.direction } : {}) },
     bank: { key: 'bank', count: counts.bank, period: null, ...(counts.bankBalanceMismatch ? { bankBalanceMismatch: counts.bankBalanceMismatch } : {}) },
     cash: counts.cash !== undefined && counts.cash > 0 ? { key: 'cash', count: counts.cash, period: null } : null,
+    advances: counts.advances !== undefined && counts.advances > 0 ? { key: 'advances', count: counts.advances, period: null } : null,
     marketplace: { key: 'marketplace', count: counts.marketplace, period: null },
     stock: counts.stock === null ? null : { key: 'stock', count: counts.stock ? 1 : 0, period: null },
     vat: counts.vat === null ? null : { key: 'vat', count: counts.vat.open ? 1 : 0, period: counts.vat.period },
     depreciation: counts.depreciation === null ? null : { key: 'depreciation', count: counts.depreciation ? 1 : 0, period: null },
+    opening_depreciation: counts.openingDepreciation === undefined || counts.openingDepreciation === null ? null : { key: 'opening_depreciation', count: counts.openingDepreciation, period: null },
     lock: { key: 'lock', count: counts.lock ? 1 : 0, period: null },
   };
   return { month: bounds.month, legalEntityId, items: MONTH_CLOSE_ITEMS.flatMap((key) => rows[key] ?? []) };

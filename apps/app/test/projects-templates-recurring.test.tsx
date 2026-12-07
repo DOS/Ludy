@@ -443,8 +443,7 @@ describe('projects templates & recurring UI (#2607)', () => {
     qc.setQueryData(['projects', 'board', { projectId: '00000000-0000-4000-8000-000000000001' }], boardData);
 
     const detailHtml = renderToStaticMarkup(wrap('vi', <ProjectDetailPage />));
-    expect(detailHtml).toContain('save-as-template-button');
-    expect(detailHtml).toContain('Lưu làm mẫu');
+    expect(detailHtml).toContain('project-actions-menu-trigger');
     expect(detailHtml).toContain('task-recurrence-badge');
     expect(detailHtml).toContain('Hàng tháng');
 
@@ -453,6 +452,7 @@ describe('projects templates & recurring UI (#2607)', () => {
       { ...boardData, project: { ...boardData.project, visibility: 'private' } },
     );
     const privateDetailHtml = renderToStaticMarkup(wrap('vi', <ProjectDetailPage />));
+    expect(privateDetailHtml).toContain('project-detail-private-badge');
     expect(privateDetailHtml).not.toContain('save-as-template-button');
   });
 

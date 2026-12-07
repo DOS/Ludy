@@ -11,6 +11,7 @@ import { Card } from '@ludy/ui/components/card';
 import { Checkbox } from '@ludy/ui/components/checkbox';
 import { Input } from '@ludy/ui/components/input';
 import { Label } from '@ludy/ui/components/label';
+import { Tabs, TabsContent, TabsList, TabsTrigger } from '@ludy/ui/components/tabs';
 import { Textarea } from '@ludy/ui/components/textarea';
 import { MediaField, Thumb, type MediaItem } from '../components/social-media.tsx';
 import { ErrorText, PageHeader, Spinner } from '../components/ui.tsx';
@@ -19,12 +20,12 @@ import { client, errorMessage, orpc, queryClient } from '../lib/api.ts';
 import { bioUrl, slugFrom } from '../lib/social-bio.ts';
 
 type Page = NonNullable<Awaited<ReturnType<typeof client.social.bio.get>>>;
-type Draft = { slug: string; title: string; about: string; avatar: MediaItem[]; buttons: { label: string; url: string }[]; showPosts: boolean; published: boolean };
+type Draft = { slug: string; title: string; about: string; avatar: MediaItem[]; buttons: { label: string; url: string }[]; showPosts: boolean; published: boolean; inquiryEnabled: boolean };
 
 const draftOf = (p: Page | null, orgName: string): Draft =>
   p
-    ? { slug: p.slug, title: p.title, about: p.about ?? '', avatar: p.avatarFileId ? [{ fileId: p.avatarFileId, altText: '', mime: 'image/jpeg', sizeBytes: 0 }] : [], buttons: p.buttons, showPosts: p.showPosts, published: p.published }
-    : { slug: slugFrom(orgName), title: orgName, about: '', avatar: [], buttons: [{ label: '', url: '' }], showPosts: true, published: false };
+    ? { slug: p.slug, title: p.title, about: p.about ?? '', avatar: p.avatarFileId ? [{ fileId: p.avatarFileId, altText: '', mime: 'image/jpeg', sizeBytes: 0 }] : [], buttons: p.buttons, showPosts: p.showPosts, published: p.published, inquiryEnabled: p.inquiryEnabled }
+    : { slug: slugFrom(orgName), title: orgName, about: '', avatar: [], buttons: [{ label: '', url: '' }], showPosts: true, published: false, inquiryEnabled: false };
 
 function Preview({ d }: { d: Draft }) {
   const t = useTranslations('social.bio');
@@ -41,87 +42,7 @@ function Preview({ d }: { d: Draft }) {
           </span>
         ))}
       {d.showPosts && <p className="text-xs text-subtle-foreground">{t('postsPreview')}</p>}
-    </div>
-  );
-}
-
-function Editor({ page, orgName, canManage }: { page: Page | null; orgName: string; canManage: boolean }) {
-  const t = useTranslations('social.bio');
-  const [d, setD] = useState<Draft>(() => draftOf(page, orgName));
-  const save = useMutation({
-    mutationFn: () =>
-      client.social.bio.save({
-        slug: d.slug.trim().toLowerCase(),
-        title: d.title.trim(),
-        about: d.about.trim() || null,
-        avatarFileId: d.avatar[0]?.fileId ?? null,
-        buttons: d.buttons.filter((b) => b.label.trim() || b.url.trim()).map((b) => ({ label: b.label.trim(), url: b.url.trim() })),
-        showPosts: d.showPosts,
-        published: d.published,
-      }),
-    onSuccess: () => void queryClient.invalidateQueries({ queryKey: orpc.social.bio.key() }),
-  });
-  const setButton = (i: number, next: Partial<Draft['buttons'][number]>) => setD({ ...d, buttons: d.buttons.map((b, j) => (j === i ? { ...b, ...next } : b)) });
-  const off = !canManage || save.isPending;
-  return (
-    <div className="grid gap-4 lg:grid-cols-[1fr_20rem]">
-      <Card className="block space-y-3 p-4">
-        <div className="space-y-1.5">
-          <Label htmlFor="bio-slug">{t('slug')}</Label>
-          <div className="flex items-center gap-1 text-sm text-subtle-foreground">
-            <span className="shrink-0">{bioUrl('')}</span>
-            <Input id="bio-slug" value={d.slug} maxLength={40} disabled={off} onChange={(e) => setD({ ...d, slug: e.target.value.toLowerCase() })} />
-          </div>
-          <p className="text-xs text-subtle-foreground">{t('slugHint')}</p>
-        </div>
-        <div className="space-y-1.5">
-          <Label htmlFor="bio-title">{t('title')}</Label>
-          <Input id="bio-title" value={d.title} maxLength={100} disabled={off} placeholder={t('titlePlaceholder')} onChange={(e) => setD({ ...d, title: e.target.value })} />
-        </div>
-        <div className="space-y-1.5">
-          <Label htmlFor="bio-about">{t('about')}</Label>
-          <Textarea id="bio-about" value={d.about} maxLength={300} rows={2} disabled={off} onChange={(e) => setD({ ...d, about: e.target.value })} />
-        </div>
-        <div className="space-y-1.5">
-          <p className="text-sm font-medium text-foreground">{t('avatar')}</p>
-          <MediaField media={d.avatar} disabled={off} onChange={(media) => setD({ ...d, avatar: media.filter((m) => m.mime.startsWith('image/')).slice(-1) })} />
-        </div>
-        <div className="space-y-2">
-          <p className="text-sm font-medium text-foreground">{t('buttons')}</p>
-          {d.buttons.map((b, i) => (
-            <div key={i} className="flex flex-wrap gap-1.5">
-              <Input aria-label={t('buttonLabel', { n: String(i + 1) })} placeholder={t('buttonLabel', { n: String(i + 1) })} value={b.label} maxLength={60} disabled={off} className="w-40" onChange={(e) => setButton(i, { label: e.target.value })} />
-              <Input aria-label={t('buttonUrl', { n: String(i + 1) })} placeholder="https://" type="url" value={b.url} maxLength={2000} disabled={off} className="min-w-48 flex-1" onChange={(e) => setButton(i, { url: e.target.value })} />
-              <Button type="button" size="sm" variant="ghost" disabled={off} onClick={() => setD({ ...d, buttons: d.buttons.filter((_, j) => j !== i) })}>
-                {t('remove')}
-              </Button>
-            </div>
-          ))}
-          {d.buttons.length < 12 && (
-            <Button type="button" size="sm" variant="outline" disabled={off} onClick={() => setD({ ...d, buttons: [...d.buttons, { label: '', url: '' }] })}>
-              {t('addButton')}
-            </Button>
-          )}
-        </div>
-        <label className="flex items-center gap-2 text-sm text-muted-foreground">
-          <Checkbox checked={d.showPosts} disabled={off} onCheckedChange={(checked) => setD({ ...d, showPosts: checked === true })} />
-          {t('showPosts')}
-        </label>
-        <label className="flex items-center gap-2 text-sm text-muted-foreground">
-          <Checkbox checked={d.published} disabled={off} onCheckedChange={(checked) => setD({ ...d, published: checked === true })} />
-          {t('published')}
-        </label>
-        {save.error && <ErrorText>{errorMessage(save.error)}</ErrorText>}
-        {canManage ? (
-          <Button disabled={off || !d.title.trim() || d.slug.length < 3} onClick={() => save.mutate()}>
-            {save.isPending ? <Spinner className="text-current" /> : null}
-            {t('save')}
-          </Button>
-        ) : (
-          <p className="text-xs text-subtle-foreground">{t('adminsOnly')}</p>
-        )}
-      </Card>
-      <Preview d={d} />
+      {d.inquiryEnabled && <p className="rounded-lg border px-3 py-2 text-xs text-muted-foreground">{t('inquiryPreview')}</p>}
     </div>
   );
 }
@@ -134,7 +55,7 @@ function Clicks({ page }: { page: Page }) {
     .filter(([k]) => k.startsWith('post:'))
     .reduce((sum, [, n]) => sum + n, 0);
   return (
-    <Card className="block space-y-2 p-4">
+    <div className="space-y-2 border-t border-border pt-3" data-testid="bio-clicks">
       <p className="text-sm font-medium text-foreground">{t('clicksTitle')}</p>
       <ul className="space-y-1 text-sm">
         {buttons.map((b, i) => (
@@ -148,13 +69,137 @@ function Clicks({ page }: { page: Page }) {
           <span className="text-subtle-foreground tabular-nums">{f.number(posts)}</span>
         </li>
       </ul>
-    </Card>
+    </div>
+  );
+}
+
+function Editor({
+  page,
+  orgName,
+  canManage,
+  tab,
+  onTabChange,
+}: {
+  page: Page | null;
+  orgName: string;
+  canManage: boolean;
+  tab: 'content' | 'settings';
+  onTabChange: (tab: 'content' | 'settings') => void;
+}) {
+  const t = useTranslations('social.bio');
+  const [d, setD] = useState<Draft>(() => draftOf(page, orgName));
+  const save = useMutation({
+    mutationFn: () =>
+      client.social.bio.save({
+        slug: d.slug.trim().toLowerCase(),
+        title: d.title.trim(),
+        about: d.about.trim() || null,
+        avatarFileId: d.avatar[0]?.fileId ?? null,
+        buttons: d.buttons.filter((b) => b.label.trim() || b.url.trim()).map((b) => ({ label: b.label.trim(), url: b.url.trim() })),
+        showPosts: d.showPosts,
+        published: d.published,
+        inquiryEnabled: d.inquiryEnabled,
+      }),
+    onSuccess: () => void queryClient.invalidateQueries({ queryKey: orpc.social.bio.key() }),
+  });
+  const setButton = (i: number, next: Partial<Draft['buttons'][number]>) => setD({ ...d, buttons: d.buttons.map((b, j) => (j === i ? { ...b, ...next } : b)) });
+  const off = !canManage || save.isPending;
+  return (
+    <div className="grid gap-4 lg:grid-cols-[1fr_20rem]">
+      <Card className="block space-y-4 p-4">
+        <Tabs value={tab} onValueChange={(v) => onTabChange(v as 'content' | 'settings')} className="gap-4">
+          <TabsList variant="line" className="w-full justify-start border-b border-border">
+            <TabsTrigger value="content" className="flex-none px-3 max-md:min-h-11">
+              {t('tabContent')}
+            </TabsTrigger>
+            <TabsTrigger value="settings" className="flex-none px-3 max-md:min-h-11">
+              {t('tabSettings')}
+            </TabsTrigger>
+          </TabsList>
+
+          <TabsContent value="content" keepMounted className="space-y-3">
+            <div className="space-y-1.5">
+              <Label htmlFor="bio-title">{t('title')}</Label>
+              <Input id="bio-title" value={d.title} maxLength={100} disabled={off} placeholder={t('titlePlaceholder')} onChange={(e) => setD({ ...d, title: e.target.value })} />
+            </div>
+            <div className="space-y-1.5">
+              <Label htmlFor="bio-about">{t('about')}</Label>
+              <Textarea id="bio-about" value={d.about} maxLength={300} rows={2} disabled={off} onChange={(e) => setD({ ...d, about: e.target.value })} />
+            </div>
+            <div className="space-y-1.5">
+              <p className="text-sm font-medium text-foreground">{t('avatar')}</p>
+              <MediaField media={d.avatar} disabled={off} onChange={(media) => setD({ ...d, avatar: media.filter((m) => m.mime.startsWith('image/')).slice(-1) })} />
+            </div>
+            <div className="space-y-2">
+              <p className="text-sm font-medium text-foreground">{t('buttons')}</p>
+              {d.buttons.map((b, i) => (
+                <div key={i} className="flex flex-wrap gap-1.5">
+                  <Input aria-label={t('buttonLabel', { n: String(i + 1) })} placeholder={t('buttonLabel', { n: String(i + 1) })} value={b.label} maxLength={60} disabled={off} className="w-40" onChange={(e) => setButton(i, { label: e.target.value })} />
+                  <Input aria-label={t('buttonUrl', { n: String(i + 1) })} placeholder="https://" type="url" value={b.url} maxLength={2000} disabled={off} className="min-w-48 flex-1" onChange={(e) => setButton(i, { url: e.target.value })} />
+                  <Button type="button" size="sm" variant="ghost" className="max-md:min-h-11" disabled={off} onClick={() => setD({ ...d, buttons: d.buttons.filter((_, j) => j !== i) })}>
+                    {t('remove')}
+                  </Button>
+                </div>
+              ))}
+              {d.buttons.length < 12 && (
+                <Button type="button" size="sm" variant="outline" className="max-md:min-h-11" disabled={off} onClick={() => setD({ ...d, buttons: [...d.buttons, { label: '', url: '' }] })}>
+                  {t('addButton')}
+                </Button>
+              )}
+            </div>
+          </TabsContent>
+
+          <TabsContent value="settings" keepMounted className="space-y-3">
+            <div className="space-y-1.5">
+              <Label htmlFor="bio-slug">{t('slug')}</Label>
+              <div className="flex items-center gap-1 text-sm text-subtle-foreground">
+                <span className="shrink-0">{bioUrl('')}</span>
+                <Input id="bio-slug" value={d.slug} maxLength={40} disabled={off} onChange={(e) => setD({ ...d, slug: e.target.value.toLowerCase() })} />
+              </div>
+              <p className="text-xs text-subtle-foreground">{t('slugHint')}</p>
+            </div>
+            <label className="flex min-h-11 items-center gap-2 text-sm text-muted-foreground">
+              <Checkbox checked={d.showPosts} disabled={off} onCheckedChange={(checked) => setD({ ...d, showPosts: checked === true })} />
+              {t('showPosts')}
+            </label>
+            <div className="space-y-1">
+              <label className="flex min-h-11 items-center gap-2 text-sm text-muted-foreground">
+                <Checkbox checked={d.inquiryEnabled} disabled={off} onCheckedChange={(checked) => setD({ ...d, inquiryEnabled: checked === true })} />
+                {t('inquiryEnabled')}
+              </label>
+              <p className="text-xs text-subtle-foreground">{t('inquiryHint')}</p>
+            </div>
+            <label className="flex min-h-11 items-center gap-2 text-sm text-muted-foreground">
+              <Checkbox checked={d.published} disabled={off} onCheckedChange={(checked) => setD({ ...d, published: checked === true })} />
+              {t('published')}
+            </label>
+            {page && <Clicks page={page} />}
+          </TabsContent>
+        </Tabs>
+
+        <div className="space-y-2 border-t border-border pt-3">
+          {save.error && <ErrorText>{errorMessage(save.error)}</ErrorText>}
+          {canManage ? (
+            <Button className="max-md:min-h-11" disabled={off || !d.title.trim() || d.slug.length < 3} onClick={() => save.mutate()}>
+              {save.isPending ? <Spinner className="text-current" /> : null}
+              {t('save')}
+            </Button>
+          ) : (
+            <p className="text-xs text-subtle-foreground">{t('adminsOnly')}</p>
+          )}
+        </div>
+      </Card>
+      <div className="lg:sticky lg:top-4 lg:self-start">
+        <Preview d={d} />
+      </div>
+    </div>
   );
 }
 
 export function SocialBioPage() {
   const { slug } = useParams({ strict: false }) as { slug: string };
   const t = useTranslations('social.bio');
+  const [tab, setTab] = useState<'content' | 'settings'>('content');
   const me = useQuery(orpc.me.get.queryOptions());
   const org = me.data?.orgs.find((o) => o.slug === slug);
   const canManage = org?.role === 'owner' || org?.role === 'admin';
@@ -165,7 +210,7 @@ export function SocialBioPage() {
         title={t('pageTitle')}
         subtitle={t('subtitle')}
         actions={
-          <Link to="/o/$slug/social" params={{ slug }} className="inline-flex h-9 items-center px-2.5 text-sm text-muted-foreground hover:text-foreground">
+          <Link to="/o/$slug/social" params={{ slug }} className="inline-flex h-9 items-center px-2.5 text-sm text-muted-foreground hover:text-foreground max-md:min-h-11">
             {t('back')}
           </Link>
         }
@@ -186,8 +231,7 @@ export function SocialBioPage() {
               )}
             </div>
           )}
-          <Editor key={`${slug}-${page.data?.updatedAt ?? 'new'}`} page={page.data ?? null} orgName={org?.name ?? ''} canManage={canManage} />
-          {page.data && <Clicks page={page.data} />}
+          <Editor key={`${slug}-${page.data?.updatedAt ?? 'new'}`} page={page.data ?? null} orgName={org?.name ?? ''} canManage={canManage} tab={tab} onTabChange={setTab} />
         </>
       )}
     </div>

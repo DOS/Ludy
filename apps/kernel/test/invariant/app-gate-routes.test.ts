@@ -52,11 +52,12 @@ const CLASSES: Record<string, { app: string; gate: Gate; why: string }> = {
   '/api/minutes/view': { app: 'meetings', gate: 'sql', why: 'minutes_link_view asks org_app_on for meetings; before it runs, minutesView calls publicPageAllowed in TypeScript (ludy_meetings.public_page_org, then the ADR-0053 billing entitlement via runtime.appEntitled), so an org whose Meetings is off or not entitled is answered like an unknown link (404) and no view is counted (#5851)' },
   '/api/quote/logo': { app: 'crm', gate: 'sql', why: 'quote_link_logo' },
   '/api/report/view': { app: 'social', gate: 'sql', why: 'report_link_view' },
-  '/cal/:file': { app: 'social+crm', gate: 'sql', why: 'calendar_feed_events (social) and booking_feed_events (crm)' },
+  '/cal/:file': { app: 'social+crm+notes', gate: 'sql', why: 'calendar_feed_events (social), booking_feed_events (crm), and todo_feed_events (notes)' },
   '/l/:code': { app: 'social', gate: 'sql', why: 'short_link_hit: no hit is counted for an off org' },
   '/b/:slug': { app: 'social', gate: 'sql', why: 'bio_page_view' },
   '/b/:slug/go/:target': { app: 'social', gate: 'sql', why: 'bio_page_go: no click is counted for an off org' },
   '/b/:slug/img/:file': { app: 'social', gate: 'sql', why: 'bio_page_file' },
+  '/b/:slug/inquiry': { app: 'social', gate: 'sql', why: '#6828 (bio_page_inquiry_submit gates org_app_on + entitlement + published + inquiry_enabled -> opaque 404)' },
   '/api/booking/:org/:type': { app: 'crm', gate: 'sql', why: 'booking_event_type and booking_manage_find cover the page, the request, the status and the manage link' },
   '/assets/*': { app: 'kernel', gate: 'kernel', why: 'SPA static files' },
   '/favicon.svg': { app: 'kernel', gate: 'kernel', why: 'SPA icon' },
@@ -102,6 +103,9 @@ const CLASSES: Record<string, { app: string; gate: Gate; why: string }> = {
   // #5158 Slice 1 (Projects GitHub Integration, ADR-0060): App webhook drops off/unentitled orgs in worker; PAT :hookKey gates via definer + entitlement -> opaque 404.
   '/api/projects/github/webhook': { app: 'projects', gate: 'dropped', why: 'GitHub App webhook verifies raw-byte HMAC first and drops off/unentitled orgs in the worker handler (#5158)' },
   '/api/projects/github/webhook/:hookKey': { app: 'projects', gate: 'sql', why: 'ludy_projects.github_webhook_hook_find + runtime.appOn gate org_app_on + entitlement -> opaque 404 (#5158)' },
+  // #7030 / #7031 (Wave 15B Slice 1): GitLab and Bitbucket per-connection webhook receivers gated via github_webhook_hook_find + runtime.appOn + entitlement -> opaque 404.
+  '/api/projects/gitlab/webhook/:hookKey': { app: 'projects', gate: 'sql', why: 'ludy_projects.github_webhook_hook_find + runtime.appOn gate org_app_on + entitlement -> opaque 404 (#7031)' },
+  '/api/projects/bitbucket/webhook/:hookKey': { app: 'projects', gate: 'sql', why: 'ludy_projects.github_webhook_hook_find + runtime.appOn gate org_app_on + entitlement -> opaque 404 (#7031)' },
   // #5383 (HR Stage 7F, opt-in public careers portal): HR public careers definers gate org_app_on + entitlement -> opaque 404.
   '/api/hr/careers/:orgSlug': { app: 'hr', gate: 'sql', why: '#5383 Stage 7F (ludy_hr.public_careers_list_openings gates org_app_on + entitlement -> opaque 404)' },
   '/api/hr/careers/:orgSlug/:openingId/apply': { app: 'hr', gate: 'sql', why: '#5383 Stage 7F (ludy_hr.public_careers_resolve_opening + public_careers_submit_application gate org_app_on + entitlement -> opaque 404)' },
@@ -164,7 +168,7 @@ describe('public routes against the per-org app gate (ADR-0053, slice c C2)', ()
   it('gates every route of Social, CRM, Finance, Sign, Projects, HR and non-ticket Email in SQL or by dropping, and keeps kernel and pending classes honest', () => {
     const { pending } = publicLists();
     for (const [path, c] of Object.entries(CLASSES)) {
-      if (!pending.includes(path) && (['social', 'crm', 'social+crm', 'finance', 'sign', 'projects', 'hr'].includes(c.app) || (c.app === 'email' && path !== '/api/email/preview'))) {
+      if (!pending.includes(path) && (['social', 'crm', 'notes', 'social+crm', 'social+crm+notes', 'finance', 'sign', 'projects', 'hr'].includes(c.app) || (c.app === 'email' && path !== '/api/email/preview'))) {
         expect(['sql', 'dropped'], path).toContain(c.gate);
       }
       // The kernel class belongs to the kernel app and the kernel app to the kernel class: an app's route cannot be filed as kernel.

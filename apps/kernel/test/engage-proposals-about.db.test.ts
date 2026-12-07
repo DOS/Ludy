@@ -176,6 +176,44 @@ suite('what the card of an AI coworker\'s ask is about (#3863)', () => {
     ]);
   });
 
+  it('quote accept: the quote, the customer\'s cited message with its channel and contact, and a verdict of the deterministic citation check', async () => {
+    const empty = await exec<Quote>('crm.quote.save', { dealId, lines: [] });
+    const ready = await exec<Quote>('crm.quote.save', { quoteId: empty.id, version: empty.version, lines: [item()] });
+    const quote = (await exec<{ quote: Quote }>('crm.quote.send', { quoteId: ready.id, version: ready.version, via: 'link' })).quote;
+    const cited = async (linkTo: string | null, at: Date) => {
+      const threadId = `thread-${randomUUID().slice(0, 8)}`;
+      const event = { kind: 'comment_thread' as const, threadId, postId: 'post-1', messageId: `m-${threadId}`, direction: 'in' as const, contact: { id: `u-${threadId}`, name: 'Trần Thị Khách' }, text: 'Đồng ý nhé, chốt giúp mình', at: at.toISOString() };
+      await h.system('conversations', 'kernel.conversation.ingest', { connectionId, events: [event] });
+      const conversation = (await h.q<{ id: string }>('SELECT id FROM ludy_kernel.conversation WHERE org_id = $1 AND channel_connection_id = $2 AND external_thread_id = $3', [h.orgId, connectionId, threadId])).rows[0]?.id as string;
+      if (linkTo) await h.q('UPDATE ludy_kernel.conversation SET party_id = $3 WHERE org_id = $1 AND id = $2', [h.orgId, conversation, linkTo]);
+      return (await h.q<{ id: string }>("SELECT id FROM ludy_kernel.conversation_message WHERE org_id = $1 AND conversation_id = $2 AND direction = 'in'", [h.orgId, conversation])).rows[0]?.id as string;
+    };
+    const verdict = async (messageId: string) => {
+      const card = await cardOf('crm.quote.accept_approved', { quoteId: quote.id, version: quote.version, messageId });
+      return card.about?.find((a) => a.label === 'citationState')?.value;
+    };
+    const good = await cardOf('crm.quote.accept_approved', { quoteId: quote.id, version: quote.version, messageId: await cited(partyId, new Date(Date.now() + 5_000)) });
+    expect(good.about).toEqual(
+      expect.arrayContaining([
+        { label: 'quoteStatus', value: 'sent' },
+        { label: 'party', value: 'Công ty Khách' },
+        { label: 'channel', value: 'sandbox: Kênh thử' },
+        { label: 'contact', value: 'Trần Thị Khách' },
+        { label: 'customerMessage', value: 'Đồng ý nhé, chốt giúp mình' },
+        { label: 'citationState', value: 'ok' },
+      ]),
+    );
+    expect(await verdict(await cited(null, new Date(Date.now() + 5_000)))).toBe('wrong_thread');
+    expect(await verdict(await cited(partyId, new Date(Date.UTC(2020, 0, 1))))).toBe('before_send');
+    const skewed = await cited(partyId, new Date(Date.now() + 5_000));
+    await h.q(
+      'UPDATE ludy_kernel.conversation_message SET received_at = (SELECT sent_at - interval \'1 second\' FROM ludy_crm.quote WHERE org_id = $1 AND id = $2) WHERE org_id = $1 AND id = $3',
+      [h.orgId, quote.id, skewed],
+    );
+    expect(await verdict(skewed)).toBe('before_send');
+    expect(await verdict(randomUUID())).toBe('missing');
+  });
+
   it('post submit and variant schedule: the post\'s title (or the start of its text) and the channels of the variants the ask names, all of them when it names none', async () => {
     const second = randomUUID();
     await h.q("INSERT INTO ludy_kernel.channel_connection (org_id, id, provider, external_account_id, display_name, connected_by) VALUES ($1, $2, 'sandbox', $3, 'Kênh hai', $4)", [h.orgId, second, `acct-${randomUUID().slice(0, 8)}`, h.owner]);

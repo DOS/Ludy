@@ -12,11 +12,13 @@ import {
   zEmailAudienceMembersMutateCall,
   zEmailAudienceUpdateCall,
   zEmailSegmentFilter,
+  type CrmSegmentBehaviourPartiesResult,
   type EmailAudience,
   type EmailAudienceContactPreview,
   type EmailAudienceDetail,
   type EmailAudienceKind,
   type EmailAudienceList,
+  type EmailBehaviourFilter,
   type EmailSegmentFilter,
 } from '@ludy/kernel-contract';
 import { DomainError, defineCommand, defineQuery, type QueryContext } from '@ludy/kernel-runtime';
@@ -82,10 +84,66 @@ export interface AudienceCandidateRow {
   subscribed: boolean;
 }
 
+export type AudienceQueryContext = Pick<QueryContext, 'orgId' | 'trx' | 'query' | 'installed' | 'appEnabled'>;
+
+export async function resolveBehaviourPartyIds(
+  ctx: AudienceQueryContext,
+  behaviour: EmailBehaviourFilter,
+): Promise<string[]> {
+  if (!ctx.installed('crm')) return [];
+  if (ctx.appEnabled && !(await ctx.appEnabled('crm'))) return [];
+  try {
+    const res = await ctx.query<CrmSegmentBehaviourPartiesResult>('crm.segment.behaviour_parties', {
+      preset: behaviour.preset,
+      withinDays: behaviour.withinDays,
+    });
+    if (res.status !== 'ok') return [];
+    return res.value.partyIds;
+  } catch (error) {
+    if (error instanceof DomainError && (error.code === 'MODULE_OFF' || error.code === 'FORBIDDEN')) {
+      return [];
+    }
+    throw error;
+  }
+}
+
+export async function countBehaviourPresetContacts(
+  ctx: AudienceQueryContext,
+  behaviour: EmailBehaviourFilter,
+  topicId?: string,
+): Promise<number> {
+  const partyIds = await resolveBehaviourPartyIds(ctx, behaviour);
+  if (partyIds.length === 0) return 0;
+  let q = ctx.trx
+    .selectFrom('ludy_kernel.contact_point as cp')
+    .select(sql<string>`count(*)::text`.as('cnt'))
+    .where('cp.org_id', '=', ctx.orgId)
+    .where('cp.kind', '=', 'email')
+    .where('cp.erased_at', 'is', null)
+    .where('cp.value_norm', 'is not', null)
+    .where('cp.party_id', 'in', partyIds);
+  if (topicId) {
+    q = q.where((eb) =>
+      eb.exists(
+        eb
+          .selectFrom('ludy_email.subscription as s')
+          .select('s.id')
+          .whereRef('s.org_id', '=', 'cp.org_id')
+          .whereRef('s.contact_point_id', '=', 'cp.id')
+          .where('s.topic_id', '=', topicId)
+          .where('s.status', '=', 'subscribed'),
+      ),
+    );
+  }
+  const row = await q.executeTakeFirst();
+  return Number(row?.cnt ?? '0');
+}
+
 function buildAudienceBaseQuery(
   ctx: Pick<QueryContext, 'orgId' | 'trx'>,
   audience: Pick<AudienceRow, 'id' | 'kind' | 'filter'>,
   topicId?: string,
+  behaviourPartyIds?: readonly string[],
 ) {
   const filter = audience.kind === 'segment' ? parseSegmentFilter(audience.filter) : {};
   const effectiveTopicId = topicId ?? filter.topicId;
@@ -142,17 +200,52 @@ function buildAudienceBaseQuery(
         ),
       );
     }
+    if (filter.behaviour) {
+      if (!behaviourPartyIds || behaviourPartyIds.length === 0) {
+        q = q.where(sql<boolean>`false`);
+      } else {
+        q = q.where('cp.party_id', 'in', [...behaviourPartyIds]);
+      }
+    }
   }
 
   return { q, effectiveTopicId };
 }
 
+export async function countSubscribedAudienceCandidates(
+  ctx: AudienceQueryContext,
+  audience: Pick<AudienceRow, 'id' | 'kind' | 'filter'>,
+  topicId: string,
+): Promise<number> {
+  const filter = audience.kind === 'segment' ? parseSegmentFilter(audience.filter) : {};
+  const behaviourPartyIds = filter.behaviour ? await resolveBehaviourPartyIds(ctx, filter.behaviour) : undefined;
+  const { q } = buildAudienceBaseQuery(ctx, audience, topicId, behaviourPartyIds);
+  const row = await q
+    .where((eb) =>
+      eb.exists(
+        eb
+          .selectFrom('ludy_email.subscription as s')
+          .select('s.id')
+          .whereRef('s.org_id', '=', 'cp.org_id')
+          .whereRef('s.contact_point_id', '=', 'cp.id')
+          .where('s.topic_id', '=', topicId)
+          .where('s.status', '=', 'subscribed'),
+      ),
+    )
+    .clearSelect()
+    .select(sql<string>`count(*)::text`.as('cnt'))
+    .executeTakeFirst();
+  return Number(row?.cnt ?? '0');
+}
+
 export async function resolveSubscribedAudienceCandidates(
-  ctx: Pick<QueryContext, 'orgId' | 'trx'>,
+  ctx: AudienceQueryContext,
   audience: Pick<AudienceRow, 'id' | 'kind' | 'filter'>,
   topicId: string,
 ): Promise<Array<{ contactPointId: string; partyId: string; partyName: string; email: string }>> {
-  const { q } = buildAudienceBaseQuery(ctx, audience, topicId);
+  const filter = audience.kind === 'segment' ? parseSegmentFilter(audience.filter) : {};
+  const behaviourPartyIds = filter.behaviour ? await resolveBehaviourPartyIds(ctx, filter.behaviour) : undefined;
+  const { q } = buildAudienceBaseQuery(ctx, audience, topicId, behaviourPartyIds);
   const rows = await q
     .where((eb) =>
       eb.exists(
@@ -179,10 +272,11 @@ export async function resolveSubscribedAudienceCandidates(
 }
 
 export async function computeAudienceCounts(
-  ctx: Pick<QueryContext, 'orgId' | 'trx'>,
+  ctx: AudienceQueryContext,
   audiences: readonly AudienceRow[],
 ): Promise<Map<string, number>> {
   const counts = new Map<string, number>();
+  const behaviourCache = new Map<string, string[]>();
   const listIds = audiences.filter((a) => a.kind === 'list').map((a) => a.id);
   if (listIds.length > 0) {
     const rows = await ctx.trx
@@ -202,7 +296,18 @@ export async function computeAudienceCounts(
   }
   for (const a of audiences) {
     if (a.kind === 'segment') {
-      const { q } = buildAudienceBaseQuery(ctx, a);
+      const filter = parseSegmentFilter(a.filter);
+      let behaviourPartyIds: string[] | undefined;
+      if (filter.behaviour) {
+        const key = `${filter.behaviour.preset}:${filter.behaviour.withinDays}`;
+        let cached = behaviourCache.get(key);
+        if (!cached) {
+          cached = await resolveBehaviourPartyIds(ctx, filter.behaviour);
+          behaviourCache.set(key, cached);
+        }
+        behaviourPartyIds = cached;
+      }
+      const { q } = buildAudienceBaseQuery(ctx, a, undefined, behaviourPartyIds);
       const row = await q.clearSelect().select(sql<string>`count(*)::text`.as('cnt')).executeTakeFirst();
       counts.set(a.id, Number(row?.cnt ?? '0'));
     } else if (!counts.has(a.id)) {
@@ -269,7 +374,9 @@ export const emailAudienceGet = defineQuery({
     const row = await loadAudienceRow(ctx, input.id);
     const counts = await computeAudienceCounts(ctx, [row]);
     const limit = input.limit ?? 50;
-    const { q, effectiveTopicId } = buildAudienceBaseQuery(ctx, row, input.topicId);
+    const filter = row.kind === 'segment' ? parseSegmentFilter(row.filter) : {};
+    const behaviourPartyIds = filter.behaviour ? await resolveBehaviourPartyIds(ctx, filter.behaviour) : undefined;
+    const { q, effectiveTopicId } = buildAudienceBaseQuery(ctx, row, input.topicId, behaviourPartyIds);
     const candidates = await q.orderBy('cp.updated_at', 'desc').orderBy('cp.id', 'asc').limit(limit).execute();
 
     const cpIds = candidates.map((c) => c.contact_point_id);

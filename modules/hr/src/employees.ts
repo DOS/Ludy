@@ -986,6 +986,21 @@ export const employeeErase = defineCommand({
       'updated_at',
     ]),
     tableWrite(hrManifest.tables, 'ludy_hr', 'employment_letter_request', ['status', 'purpose', 'decision_note', 'updated_at']),
+    tableWrite(hrManifest.tables, 'ludy_hr', 'review_participant', [
+      'department_id',
+      'self_summary',
+      'self_highlights',
+      'self_challenges',
+      'manager_summary',
+      'manager_strengths',
+      'manager_growth',
+      'final_note',
+      'linked_okr_objective_ids',
+      'linked_recognition_ids',
+      'erased_at',
+      'updated_at',
+    ]),
+    tableWrite(hrManifest.tables, 'ludy_hr', 'pit_finalization_item', ['authorization_status', 'certificate_03_ref', 'employee_note', 'hr_note', 'erased_at', 'updated_at']),
     // The person's key, deleted by ludy_kernel.subject_key_shred.
     tableWrite(kernelManifest.tables, 'ludy_kernel', 'subject_key', ['ref']),
   ],
@@ -1617,6 +1632,59 @@ export const employeeErase = defineCommand({
       .where((eb) => eb.or([eb('purpose', 'is not', null), eb('decision_note', 'is not', null)]))
       .returning('id')
       .execute();
+    const erasedReviewParticipants = await ctx.trx
+      .updateTable('ludy_hr.review_participant')
+      .set({
+        department_id: null,
+        self_summary: null,
+        self_highlights: null,
+        self_challenges: null,
+        manager_summary: null,
+        manager_strengths: null,
+        manager_growth: null,
+        final_note: null,
+        linked_okr_objective_ids: sql`'{}'::uuid[]`,
+        linked_recognition_ids: sql`'{}'::uuid[]`,
+        erased_at: sql`COALESCE(erased_at, ${ctx.now})`,
+        updated_at: ctx.now,
+      })
+      .where('org_id', '=', ctx.orgId)
+      .where('employee_id', '=', input.employeeId)
+      .where(
+        sql<boolean>`(erased_at IS NULL OR department_id IS NOT NULL OR self_summary IS NOT NULL OR self_highlights IS NOT NULL OR self_challenges IS NOT NULL OR manager_summary IS NOT NULL OR manager_strengths IS NOT NULL OR manager_growth IS NOT NULL OR final_note IS NOT NULL OR pg_catalog.cardinality(linked_okr_objective_ids) > 0 OR pg_catalog.cardinality(linked_recognition_ids) > 0)`,
+      )
+      .returning('id')
+      .execute();
+    const erasedPitFinalizationPending = await ctx.trx
+      .updateTable('ludy_hr.pit_finalization_item')
+      .set({
+        authorization_status: 'not_applicable',
+        certificate_03_ref: null,
+        employee_note: null,
+        hr_note: null,
+        erased_at: ctx.now,
+        updated_at: ctx.now,
+      })
+      .where('org_id', '=', ctx.orgId)
+      .where('employee_id', '=', input.employeeId)
+      .where('erased_at', 'is', null)
+      .where('authorization_status', 'in', ['not_requested', 'pending_employee', 'pending_sign'])
+      .returning('id')
+      .execute();
+    const erasedPitFinalizationOther = await ctx.trx
+      .updateTable('ludy_hr.pit_finalization_item')
+      .set({
+        certificate_03_ref: null,
+        employee_note: null,
+        hr_note: null,
+        erased_at: ctx.now,
+        updated_at: ctx.now,
+      })
+      .where('org_id', '=', ctx.orgId)
+      .where('employee_id', '=', input.employeeId)
+      .where('erased_at', 'is', null)
+      .returning('id')
+      .execute();
     const { rows } = await sql<{ n: number }>`SELECT ludy_kernel.subject_key_shred(ARRAY[${subjectOf(input.employeeId)}]::text[]) AS n`.execute(ctx.trx);
     const shreddedKeys = Number(rows[0]?.n ?? 0);
     ctx.audit({
@@ -1663,6 +1731,8 @@ export const employeeErase = defineCommand({
       erasedRecordMinutes: erasedRecordMinutes.length,
       erasedProfileChanges: erasedProfileChanges.length,
       erasedEmploymentLetters: erasedEmploymentLetters.length,
+      erasedReviewParticipants: erasedReviewParticipants.length,
+      erasedPitFinalizationItems: erasedPitFinalizationPending.length + erasedPitFinalizationOther.length,
       retentionEnded: until,
     });
     return {
@@ -1965,16 +2035,33 @@ export function filterResolvedContractAlerts(
 export function matchesEmployeeTodayFocus(
   summary: Pick<HrEmployeeSummary, 'status' | 'current' | 'contractAlerts'>,
   focus: 'probation' | 'expiring',
+  today: string = vietnamDay(new Date()),
+  termsDesc?: readonly Pick<HrEmploymentView, 'effectiveFrom' | 'contractEndOn' | 'probationEndOn'>[],
 ): boolean {
   if (summary.status !== 'active' || summary.current === null) return false;
   if (focus === 'probation') {
-    return summary.contractAlerts.some(
-      (a) =>
-        a.code === 'probation_ending_soon' &&
-        a.daysRemaining !== null &&
-        a.daysRemaining >= 0 &&
-        a.daysRemaining <= 7,
-    );
+    if (
+      summary.contractAlerts.some(
+        (a) =>
+          a.code === 'probation_ending_soon' &&
+          a.daysRemaining !== null &&
+          a.daysRemaining >= 0 &&
+          a.daysRemaining <= 30,
+      )
+    ) {
+      return true;
+    }
+    if (summary.current.probationEndOn !== null && summary.current.probationEndOn < today) {
+      const probationConverted =
+        termsDesc?.some(
+          (t) =>
+            t.effectiveFrom > summary.current!.effectiveFrom &&
+            t.probationEndOn === null &&
+            t.effectiveFrom > summary.current!.probationEndOn!,
+        ) ?? false;
+      return !probationConverted;
+    }
+    return false;
   }
   if (summary.current.contractType !== 'fixed_term') return false;
   return summary.contractAlerts.some(
@@ -2015,20 +2102,19 @@ export const employeeList = defineQuery({
     const today = vietnamDay(new Date());
     let focusedEmployeeIds: string[] | null = null;
     if (input.focus !== undefined) {
-      const probCutoff = addCalendarDaysIso(today, 7) ?? today;
+      const probCutoff = addCalendarDaysIso(today, 30) ?? today;
       const expCutoff = addCalendarDaysIso(today, 30) ?? today;
       const focusFilterSql =
         input.focus === 'probation'
           ? sql<boolean>`
               pe.probation_end_on IS NOT NULL
-              AND pe.probation_end_on >= ${today}::date
               AND pe.probation_end_on <= ${probCutoff}::date
               AND NOT EXISTS (
                 SELECT 1
                   FROM ludy_hr.payroll_employment fut
                  WHERE fut.org_id = e.org_id
                    AND fut.employee_id = e.id
-                   AND fut.effective_from > COALESCE(pe.probation_end_on, pe.effective_from)
+                   AND fut.effective_from > GREATEST(${today}::date, pe.probation_end_on)
                    AND fut.probation_end_on IS NULL
               )
             `
@@ -2165,7 +2251,9 @@ export const employeeList = defineQuery({
     });
     if (input.focus !== undefined) {
       const focus = input.focus;
-      return mapped.filter((row) => matchesEmployeeTodayFocus(row, focus)).slice(0, input.limit);
+      return mapped
+        .filter((row) => matchesEmployeeTodayFocus(row, focus, today, byEmployee.get(row.id)))
+        .slice(0, input.limit);
     }
     return mapped;
   },

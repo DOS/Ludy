@@ -199,6 +199,8 @@ export const calendarEventCancel = defineCommand({
     if (!event) throw new DomainError('CALENDAR_EVENT_NOT_FOUND', 404, 'Không tìm thấy sự kiện này trên lịch của bạn');
     // A booking is cancelled through the booking (crm, #1319), which tells the visitor.
     if (event.kind === 'booking') throw new DomainError('CALENDAR_EVENT_IS_BOOKING', 409, 'Đây là lịch hẹn của khách; hãy hủy từ mục Lịch hẹn');
+    // A personal to-do timeblock is managed from Notes / My Work (#6751).
+    if (event.kind === 'todo') throw new DomainError('CALENDAR_EVENT_IS_TODO', 409, 'Đây là khung giờ việc cá nhân; hãy bỏ khung giờ từ Việc của tôi');
     // A block of a connected calendar is the provider's: it goes when the member disconnects that calendar.
     if (event.kind !== 'manual' && event.kind !== 'time_off') throw new DomainError('CALENDAR_EVENT_IS_EXTERNAL', 409, 'Đây là giờ bận từ lịch bên ngoài; hãy ngắt kết nối lịch đó nếu không muốn dùng');
     if (event.status === 'active') {

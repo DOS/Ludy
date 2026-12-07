@@ -75,6 +75,14 @@ const SPECS: readonly ToolSpec[] = [
     module: 'crm',
   },
   {
+    command: 'crm.quote.accept_approved',
+    tool: 'ludy_quote_accept',
+    title: 'Propose recording that a customer accepted a quote',
+    description:
+      'Proposes recording that the customer accepted a SENT quote, which creates the sales order when a person approves (quoteId and `version` from ludy_quote: the version you read; messageId: the id of the customer\'s own message (from ludy_conversation) in which they say yes, which a person reads beside the quote. It must be an incoming message in a thread a person linked to the quote\'s customer, written after the quote was last sent; otherwise it is refused then. acceptedOn: the day the customer said yes, optional, never after today; acceptedVia: chat, email, phone, in_person or other, optional). A quote that expired, was edited, replaced or already decided is refused then. Never propose it for a message that only asks a question or negotiates.' + HOW,
+    module: 'crm',
+  },
+  {
     command: 'crm.booking.create_approved',
     tool: 'ludy_booking_create',
     title: 'Propose creating a booking for a known contact',
@@ -95,6 +103,24 @@ const SPECS: readonly ToolSpec[] = [
     tool: 'ludy_booking_cancel',
     title: 'Propose cancelling a booking',
     description: 'Proposes cancelling a confirmed booking that has not started (bookingId from ludy_bookings_list). The guest is mailed the cancellation when a person approves.' + HOW,
+    module: 'crm',
+  },
+  {
+    command: 'crm.booking.zns_remind_approved',
+    tool: 'ludy_booking_zns_remind',
+    title: 'Propose sending a one-off Zalo ZNS booking reminder',
+    description:
+      'Proposes sending one Zalo ZNS booking reminder for a confirmed upcoming booking (bookingId from ludy_bookings_list) using the organization\'s fixed Zalo-approved template (never AI text). When a person approves, Ludy checks that ZNS reminders are enabled, the guest gave recorded PDPL consent with a valid Vietnamese mobile number, and the monthly VND spend cap has room.' +
+      HOW,
+    module: 'crm',
+  },
+  {
+    command: 'crm.order.shipment_create_approved',
+    tool: 'ludy_order_shipment_create',
+    title: 'Propose creating a GHN shipment from a sales order',
+    description:
+      'Proposes creating a GHN (Giao Hang Nhanh) shipment for a confirmed sales order (orderId from ludy_sales_orders_list; quotedFeeVnd as a decimal string in VND from GHN fee quote; recipientName, recipientPhone, recipientAddress, toDistrictId, toWardCode, weightGrams, optional codAmountVnd and shipmentId). The quoted fee is shown on the approval card and a person approves before GHN is called. COD accounting posting is not done here. After approval, read ludy_order_shipments to get the trackingCode and propose the customer message via ludy_conversation_reply.' +
+      HOW,
     module: 'crm',
   },
   {

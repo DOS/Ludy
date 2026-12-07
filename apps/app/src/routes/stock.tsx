@@ -20,6 +20,7 @@ import { useChosenEntity } from '../components/entity-switcher.tsx';
 import { MarketplaceOrders, MarketplaceUnassigned } from '../components/marketplace-orders.tsx';
 import { LowStock, SuggestBar, SuggestionChip, lineKey, useLineSuggestions, type Suggestion } from '../components/stock-ai.tsx';
 import { StockCounts } from '../components/stock-counts.tsx';
+import { StockCostingCard } from '../components/stock-costing.tsx';
 import { StockOpeningPanel } from '../components/stock-opening-panel.tsx';
 import { StepUpPrompt } from '../components/two-factor.tsx';
 import { DataTable, Empty, ErrorText, LoadError, PageHeader, TableSkeleton } from '../components/ui.tsx';
@@ -444,6 +445,11 @@ function ReportSection({ legalEntityId, ready, canWrite }: { legalEntityId: stri
             <Badge variant={closedAll ? 'success' : 'secondary'} data-testid="stock-report-state">
               {closedAll ? t('closedBadge') : t('provisional')}
             </Badge>
+            {report.data?.[0]?.costingMethod && (
+              <Badge variant="outline" className="ml-1" data-testid="stock-report-method">
+                {t(`costing.methods.${report.data[0].costingMethod}`)}
+              </Badge>
+            )}
           </h2>
           <p className="max-w-3xl text-sm text-subtle-foreground">{t('reportHint')}</p>
         </div>
@@ -703,6 +709,7 @@ export function StockPage() {
       )}
       {setActive.error && <ErrorText>{errorMessage(setActive.error)}</ErrorText>}
       <StockOpeningPanel key={`opening-${entity.legalEntityId ?? 'all'}`} legalEntityId={entity.legalEntityId} ready={entity.ready} items={list} canRecord={canRecordOpening} />
+      <StockCostingCard key={`costing-${entity.legalEntityId ?? 'all'}`} legalEntityId={entity.legalEntityId} ready={entity.ready} canManage={canRecordOpening} />
       {/* Keyed by the entity: the open card is dropped when the entity on screen changes. */}
       <ReportSection key={entity.legalEntityId ?? 'all'} legalEntityId={entity.legalEntityId} ready={entity.ready} canWrite={canWrite} />
       <StockCounts key={`counts-${entity.legalEntityId ?? 'all'}`} legalEntityId={entity.legalEntityId} ready={entity.ready} canWrite={canWrite} />

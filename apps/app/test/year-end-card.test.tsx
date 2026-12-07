@@ -122,6 +122,33 @@ describe('the year-end checklist card', () => {
     expect(vi).toContain('2 dòng hóa đơn mua ở tài khoản tài sản (211, 213, 242) chưa có trong sổ tài sản');
   });
 
+  it('shows partyless 131/331 balances with a 44 px link to the party ledger tab for that year (#6883)', async () => {
+    const withBalances = (over: Partial<YearEndItem>): YearEnd => ({ ...CHECKLIST, items: CHECKLIST.items.map((i) => (i.key === 'balances' ? item('balances', 'open', over) : i)) });
+    const onlyEn = await render(withBalances({ count: 2, partyless: 2 }), NONE('off'), 'en');
+    expect(onlyEn).toContain('2 balances on accounts 131/331 name no party (check the &quot;No party&quot; row in the Party ledger)');
+    expect(onlyEn).toContain('Open Party ledger (No party)');
+    expect(onlyEn).toMatch(/data-testid="year-end-count-balances"[^>]*>2</);
+    const partyHref = hrefs(onlyEn).find((h) => h.includes('report=parties'));
+    expect(partyHref).toBeDefined();
+    expect(partyHref).toContain('/o/demo/ledger?');
+    expect(partyHref).toContain('period=%222026%22');
+    const partyLinkTag = onlyEn.match(/<a [^>]*report=parties[^>]*>/)?.[0];
+    expect(partyLinkTag).toContain('min-h-11');
+
+    const mixedEn = await render(withBalances({ count: 4, partyless: 1 }), NONE('off'), 'en');
+    expect(mixedEn).toContain('4 balances to look at at the year end');
+    expect(mixedEn).toContain('Includes 1 balance on 131/331 with no party.');
+    expect(mixedEn).toContain('Open Party ledger (No party)');
+
+    const onlyVi = await render(withBalances({ count: 2, partyless: 2 }), NONE('off'), 'vi');
+    expect(onlyVi).toContain('2 số dư tài khoản 131/331 chưa gắn đối tượng (xem dòng &quot;Chưa gắn đối tượng&quot; trong Sổ công nợ)');
+    expect(onlyVi).toContain('Mở Sổ công nợ (Chưa gắn đối tượng)');
+
+    const mixedVi = await render(withBalances({ count: 4, partyless: 1 }), NONE('off'), 'vi');
+    expect(mixedVi).toContain('4 số dư cần xem lại cuối năm');
+    expect(mixedVi).toContain('Trong đó 1 số dư 131/331 chưa gắn đối tượng.');
+  });
+
   it('says in one sentence that a closing no longer covers the books and sends the person to the Journal to reverse and close again (#6761)', async () => {
     const stale = (over: Partial<YearEndItem>): YearEnd => ({ ...CHECKLIST, items: CHECKLIST.items.map((i) => (i.key === 'closing_entry' ? item('closing_entry', 'open', over) : i)) });
     const en = await render(stale({ stale: true }), NONE('off'), 'en');

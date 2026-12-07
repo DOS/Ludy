@@ -158,16 +158,24 @@ vi.mock('../src/components/roadmap-signal-modal.tsx', () => ({
 }));
 
 vi.mock('@ludy/ui/components/tabs', async () => {
-  const { createContext, useContext } = await import('react');
+  const { createContext, useContext, useState } = await import('react');
   const TabsCtx = createContext<{ value: string; onValueChange?: (v: string) => void }>({ value: '' });
   return {
-    Tabs: ({ value, onValueChange, children }: { value: string; onValueChange?: (v: string) => void; children?: ReactNode }) => (
-      <TabsCtx.Provider value={{ value, ...(onValueChange ? { onValueChange } : {}) }}>
-        <div data-slot="tabs">{children}</div>
-      </TabsCtx.Provider>
-    ),
-    TabsList: ({ children, className }: { children?: ReactNode; className?: string }) => (
-      <div role="tablist" className={className}>
+    Tabs: ({ value, defaultValue, onValueChange, children }: { value?: string; defaultValue?: string; onValueChange?: (v: string) => void; children?: ReactNode }) => {
+      const [internal, setInternal] = useState(defaultValue ?? '');
+      const current = value ?? internal;
+      const handleChange = (next: string) => {
+        if (value === undefined) setInternal(next);
+        onValueChange?.(next);
+      };
+      return (
+        <TabsCtx.Provider value={{ value: current, onValueChange: handleChange }}>
+          <div data-slot="tabs">{children}</div>
+        </TabsCtx.Provider>
+      );
+    },
+    TabsList: ({ children, className, ...rest }: { children?: ReactNode; className?: string } & Record<string, unknown>) => (
+      <div role="tablist" className={className} {...rest}>
         {children}
       </div>
     ),
@@ -179,6 +187,44 @@ vi.mock('@ludy/ui/components/tabs', async () => {
         </button>
       );
     },
+    TabsContent: ({ value, keepMounted, children, ...rest }: { value: string; keepMounted?: boolean; children?: ReactNode } & Record<string, unknown>) => {
+      const ctx = useContext(TabsCtx);
+      const active = ctx.value === value;
+      if (!active && !keepMounted) return null;
+      return (
+        <div role="tabpanel" hidden={!active} {...rest}>
+          {children}
+        </div>
+      );
+    },
+  };
+});
+
+vi.mock('@ludy/ui/components/popover', async () => {
+  const { cloneElement, createContext, isValidElement, useContext, useState } = await import('react');
+  const PopoverCtx = createContext<{ open: boolean; setOpen: (v: boolean) => void }>({ open: false, setOpen: () => undefined });
+  return {
+    Popover: ({ children }: { children?: ReactNode }) => {
+      const [open, setOpen] = useState(false);
+      return <PopoverCtx.Provider value={{ open, setOpen }}>{children}</PopoverCtx.Provider>;
+    },
+    PopoverTrigger: ({ render, children, ...rest }: { render?: ReactNode; children?: ReactNode } & Record<string, unknown>) => {
+      const ctx = useContext(PopoverCtx);
+      const onClick = () => ctx.setOpen(!ctx.open);
+      if (isValidElement(render)) {
+        return cloneElement(render as React.ReactElement<Record<string, unknown>>, { ...rest, onClick }, children);
+      }
+      return (
+        <button type="button" onClick={onClick} {...rest}>
+          {children}
+        </button>
+      );
+    },
+    PopoverContent: ({ children, ...rest }: { children?: ReactNode } & Record<string, unknown>) => {
+      const ctx = useContext(PopoverCtx);
+      return ctx.open ? <div {...rest}>{children}</div> : null;
+    },
+    PopoverTitle: ({ children, ...rest }: { children?: ReactNode } & Record<string, unknown>) => <div {...rest}>{children}</div>,
   };
 });
 

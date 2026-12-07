@@ -37,6 +37,7 @@ test('a deal becomes a quote, is sent by link, opens on the public page, is acce
 
   await test.step('a quote from the deal in one click, a priced line, saved as a draft', async () => {
     await dealCard().getByTestId('deal-card-open').click();
+    await page.getByTestId('deal-tab-quotes').click();
     await page.getByRole('button', { name: 'Tạo báo giá' }).click();
     const editor = page.getByTestId('quote-editor');
     await expect(editor).toBeVisible();
@@ -122,6 +123,7 @@ test('a deal becomes a quote, is sent by link, opens on the public page, is acce
   await test.step('the customer says yes: a person records it and the order is made', async () => {
     await page.goto(`/o/${slug}/deals`);
     await dealCard().getByTestId('deal-card-open').click();
+    await page.getByTestId('deal-tab-quotes').click();
     await expect(page.getByTestId('quote-row')).toHaveCount(1);
     // #3645: a sent quote's row has one primary action, the customer's answer; the rest are in its menu.
     const row = page.getByTestId('quote-row');
@@ -170,6 +172,7 @@ test('a deal becomes a quote, is sent by link, opens on the public page, is acce
   await test.step('the quote details are set once in Settings, not in each deal (#3645)', async () => {
     await page.goto(`/o/${slug}/deals`);
     await dealCard().getByTestId('deal-card-open').click();
+    await page.getByTestId('deal-tab-quotes').click();
     await expect(page.getByTestId('deal-quotes').getByRole('button', { name: 'Thông tin trên báo giá' })).toHaveCount(0);
     await expect(page.getByTestId('quote-settings')).toHaveCount(0);
     await expect(page.getByTestId('quote-letterhead-hint')).toContainText('Chưa có logo và thông tin liên hệ trên báo giá.');
@@ -183,6 +186,7 @@ test('a deal becomes a quote, is sent by link, opens on the public page, is acce
     // With a phone on the letterhead the hint is gone from the deal.
     await page.goto(`/o/${slug}/deals`);
     await dealCard().getByTestId('deal-card-open').click();
+    await page.getByTestId('deal-tab-quotes').click();
     await expect(page.getByTestId('deal-quotes')).toBeVisible();
     await expect(page.getByTestId('quote-letterhead-hint')).toHaveCount(0);
   });

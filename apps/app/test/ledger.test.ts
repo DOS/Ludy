@@ -38,6 +38,15 @@ describe('ledger period picker', () => {
     expect(switchLedgerKind({ kind: 'year', year: 2027, index: 1 }, 'month', 3, may2026)).toEqual({ kind: 'month', year: 2026, index: 4 });
     expect(switchLedgerKind({ kind: 'year', year: 2027, index: 1 }, 'quarter', 3, may2026)).toEqual({ kind: 'quarter', year: 2026, index: 2 });
   });
+
+  it('uses Vietnam time (UTC+7) across the UTC year-end boundary (#6879)', () => {
+    const beforeVnNewYear = new Date('2026-12-31T16:59:59Z');
+    const afterVnNewYear = new Date('2026-12-31T17:30:00Z');
+    expect(defaultLedgerPeriod(beforeVnNewYear)).toEqual({ kind: 'month', year: 2026, index: 11 });
+    expect(defaultLedgerPeriod(afterVnNewYear)).toEqual({ kind: 'month', year: 2026, index: 12 });
+    expect(ledgerChoiceOf('2028', beforeVnNewYear)).toBeNull();
+    expect(ledgerChoiceOf('2028', afterVnNewYear)).toEqual({ kind: 'year', year: 2028, index: 1 });
+  });
 });
 
 describe('balanceSide', () => {

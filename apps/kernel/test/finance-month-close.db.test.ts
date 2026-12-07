@@ -634,4 +634,81 @@ suite('the month-close checklist', () => {
     // Another org sees nothing of these assets.
     expect(item(await close('2025-03', other.owner, other.orgId), 'depreciation')).toBeUndefined();
   });
+
+  it('counts distinct persons with an open staff advance (141) through the month end, folds duplicates, excludes reversals, unnamed lines and credit balances, and isolates entities and orgs (#6925)', async () => {
+    const addParty = async (name: string, duplicateOf: string | null = null, orgId = o.orgId) => {
+      const id = randomUUID();
+      await admin((c) => c.query(`INSERT INTO ludy_kernel.party (org_id, id, kind, name, duplicate_of) VALUES ($1, $2, 'person', $3, $4)`, [orgId, id, name, duplicateOf]));
+      return id;
+    };
+    const post141 = async (
+      date: string,
+      account: string,
+      debit: string,
+      credit: string,
+      partyId: string | null,
+      entity = defaultEntity,
+      reversesEntryId: string | null = null,
+    ) => {
+      const entryId = randomUUID();
+      await admin(async (c) => {
+        await c.query('BEGIN');
+        await c.query(
+          `INSERT INTO ludy_finance.journal_entry (org_id, id, entry_date, description, source_type, source_id, legal_entity_id, reverses_entry_id)
+           VALUES ($1, $2, $3, 'Tạm ứng', 'finance.journal_voucher', $4, $5, $6)`,
+          [o.orgId, entryId, date, randomUUID(), entity, reversesEntryId],
+        );
+        await c.query(
+          `INSERT INTO ludy_finance.journal_line (org_id, entry_id, line_no, account_code, debit, credit, party_id, legal_entity_id)
+           VALUES ($1, $2, 1, $3, $4, $5, $6, $7), ($1, $2, 2, '1121', $5, $4, NULL, $7)`,
+          [o.orgId, entryId, account, debit, credit, partyId, entity],
+        );
+        await c.query('COMMIT');
+      });
+      return entryId;
+    };
+
+    // Use unlocked months after the earlier test's 2026-10 period lock.
+    // Before any 141 entry: advances row is omitted (not shown as 0).
+    expect(item(await close('2026-12'), 'advances')).toBeUndefined();
+
+    // Person A: open advance on 141 in December, plus a duplicate party row folded into Person A (counts as 1 person).
+    const personA = await addParty('Nhân viên A');
+    const personADup = await addParty('Nhân viên A (trùng)', personA);
+    await post141('2026-12-05', '141', '1000000', '0', personA);
+    await post141('2026-12-10', '141', '500000', '0', personADup);
+
+    // Person B: advance in December, fully reversed in December -> nets to 0, not counted.
+    const personB = await addParty('Nhân viên B');
+    const bEntry = await post141('2026-12-08', '141', '800000', '0', personB);
+    await post141('2026-12-09', '141', '0', '800000', personB, defaultEntity, bEntry);
+
+    // Person C: advance in December, settled in January -> open at December end, closed at January end.
+    const personC = await addParty('Nhân viên C');
+    await post141('2026-12-20', '141', '600000', '0', personC);
+    await post141('2027-01-05', '141', '0', '600000', personC);
+
+    // Person D: over-settled (credit balance) in December -> not counted.
+    const personD = await addParty('Nhân viên D');
+    await post141('2026-12-12', '141', '0', '300000', personD);
+
+    // Unnamed 141 line (party_id IS NULL) -> not counted.
+    await post141('2026-12-15', '141', '400000', '0', null);
+
+    // Branch entity has its own separate person E.
+    const personE = await addParty('Nhân viên Chi nhánh');
+    await post141('2026-12-18', '141', '900000', '0', personE, branch);
+
+    // December: Person A and Person C are open on defaultEntity (2 persons); branch has Person E (1 person); other org sees none.
+    expect(item(await close('2026-12'), 'advances')).toEqual({ key: 'advances', count: 2, period: null });
+    expect(item(await close('2026-12', o.viewer), 'advances')).toEqual({ key: 'advances', count: 2, period: null });
+    expect(item(await close('2026-12', o.owner, o.orgId, branch), 'advances')).toEqual({ key: 'advances', count: 1, period: null });
+    expect(item(await close('2026-12', other.owner, other.orgId), 'advances')).toBeUndefined();
+
+    // November (before any advance): omitted.
+    expect(item(await close('2026-11'), 'advances')).toBeUndefined();
+
+    // January (Person C settled): only Person A remains open (1 person).
+    expect(item(await close('2027-01'), 'advances')).toEqual({ key: 'advances', count: 1, period: null });
+  });
 });

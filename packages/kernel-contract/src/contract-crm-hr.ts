@@ -29,6 +29,35 @@ import {
   zHrCandidateEmailSendResult,
 } from './hr-stage12c.ts';
 import {
+  zHrActionFeedAsk,
+  zHrActionFeedResult,
+} from './hr-today.ts';
+import {
+  zHrPitAuthorizationAttachEnvelope,
+  zHrPitAuthorizationPdfAsk,
+  zHrPitAuthorizationPdfResult,
+  zHrPitFinalizationActionResult,
+  zHrPitFinalizationListAsk,
+  zHrPitFinalizationListResult,
+  zHrPitFinalizationSummaryAsk,
+  zHrPitFinalizationSummaryResult,
+  zHrPitFinalizationSync,
+  zHrPitFinalizationSyncResult,
+  zHrPitFinalizationSyncSign,
+  zHrPitFinalizationSyncSignResult,
+  zHrPitFinalizationUpdate,
+  zHrSelfPitAuthorizationGetAsk,
+  zHrSelfPitAuthorizationState,
+  zHrSelfPitAuthorizationSubmit,
+  zHrSelfPitAuthorizationSubmitResult,
+} from './hr-pit-finalization.ts';
+import {
+  zHrDepartmentCostAsk,
+  zHrDepartmentCostExportAsk,
+  zHrDepartmentCostExportResult,
+  zHrDepartmentCostResult,
+} from './hr-department-cost.ts';
+import {
   zHrMinutesCopyDeleteInput,
   zHrMinutesCopyDeleteResult,
   zHrMinutesCopyGetInput,
@@ -71,6 +100,7 @@ import {
   zPartyAttentionMarkSeen,
   zPartyAttentionQuery,
   zPartyAttentionSeen,
+  zQuietCustomersList,
 } from './crm-attention.ts';
 import { zFollowupDraftInput, zFollowupDrafted } from './crm-followup.ts';
 import { zBookingPrep, zBookingPrepInput, zBookingPrepSettings, zBookingPrepSettingsInput } from './crm-booking-prep.ts';
@@ -139,6 +169,14 @@ import {
   zBookingMove,
   zBookingSuggestInput,
   zBookingSuggestion,
+  zBookingZnsConfigSet,
+  zGhnConfigConnect,
+  zGhnConfigView,
+  zOrderShipmentCreate,
+  zOrderShipmentQuoteRequest,
+  zOrderShipmentView,
+  zBookingZnsConfigView,
+  zBookingZnsRemind,
   zEventType,
   zEventTypeInput,
   zEventTypeSetActive,
@@ -200,6 +238,8 @@ import {
   zHrPayrollDiffExplained,
   zHrPayrollPreviewDiff,
   zHrPayrollPreviewDiffAsk,
+  zHrPayrollVietQrList,
+  zHrPayrollVietQrQuery,
   zHrPayslip,
   zHrPayslipRef,
   zHrRunApplyThirteenthMonth,
@@ -582,6 +622,21 @@ import {
   zHrApprovalsInboxResult,
 } from './hr-stage12b.ts';
 import {
+  zHrAppraisalCycleCreate,
+  zHrAppraisalCycleSetStatus,
+  zHrAppraisalCycleView,
+  zHrAppraisalCyclesListAsk,
+  zHrAppraisalCyclesListResult,
+  zHrAppraisalFinalize,
+  zHrAppraisalListAsk,
+  zHrAppraisalListResult,
+  zHrAppraisalManagerSubmit,
+  zHrAppraisalParticipantView,
+  zHrAppraisalSelfSubmit,
+  zHrReviewDraftAsk,
+  zHrReviewDraftResult,
+} from './hr-stage13a.ts';
+import {
   zHrOkrDraftCheckinAsk,
   zHrOkrDraftCheckinResult,
   zHrOkrKeyResultAdd,
@@ -684,7 +739,20 @@ import {
   zHrTeamOrgChartAsk,
   zHrTeamOrgChartResult,
 } from './hr-team.ts';
-import { zHrLaborCheckAsk, zHrLaborCheckResult } from './hr-declarations.ts';
+import {
+  zHrC12ListAsk,
+  zHrC12ListResult,
+  zHrC12PreviewInput,
+  zHrC12PreviewResult,
+  zHrC12ReconcileView,
+  zHrC12Ref,
+  zHrC12SaveInput,
+  zHrC12SaveResult,
+  zHrC12SummaryAsk,
+  zHrC12SummaryResult,
+  zHrLaborCheckAsk,
+  zHrLaborCheckResult,
+} from './hr-declarations.ts';
 import {
   zHrDependentRequestActionResult,
   zHrDependentRequestApproveResult,
@@ -709,6 +777,8 @@ import {
   zHrCandidateMoveStage,
   zHrCandidateRef,
   zHrCandidateScheduleInterview,
+  zHrCandidateScreenAsk,
+  zHrCandidateScreenResult,
   zHrCandidateView,
   zHrCandidateWritten,
   zHrInterviewerOption,
@@ -771,6 +841,11 @@ export const crmContract = {
     // The org's switch for it (#6512): every role reads it, an owner or an admin sets it; off by default.
     prepSettings: oc.input(z.strictObject({})).output(zBookingPrepSettings),
     setPrepSettings: oc.input(zBookingPrepSettingsInput).output(zBookingPrepSettings),
+    // Zalo ZNS booking reminders within a monthly VND cap (#6829): owner-approved fixed template, hard monthly cap, recorded PDPL consent.
+    znsConfig: oc.input(z.strictObject({})).output(zBookingZnsConfigView),
+    setZnsConfig: oc.input(zBookingZnsConfigSet).output(z.strictObject({ id: z.string(), enabled: z.boolean() })),
+    disableZnsConfig: oc.input(z.strictObject({})).output(z.strictObject({ enabled: z.literal(false) })),
+    znsRemind: oc.input(zBookingZnsRemind).output(z.strictObject({ sendId: z.string(), status: z.literal('queued'), costVnd: z.string(), monthKey: z.string() })),
   },
   // The contacts of the CRM (K4, #2228): the org's parties, searched without Vietnamese marks, filtered and sorted by a
   // Filter AST of the `crm.party` scope (a saved view stores the same), a page at a time. Every role reads.
@@ -838,6 +913,8 @@ export const crmContract = {
     snooze: oc.input(zNextStepSnooze).output(zNextStepChanged),
     // Dy's draft of the follow-up message for one step (#3101): a read for owners, admins and members; it sends nothing and stores no text.
     draft: oc.input(zFollowupDraftInput).output(zFollowupDrafted),
+    // Quiet past customers (won deal, no contact for 60+ days, email or Telegram thread, not opted out; #6831): works with AI off.
+    quietCustomers: oc.input(z.strictObject({})).output(zQuietCustomersList),
   },
   // After how many days without a change an open deal raises a next step: everyone reads, owners and admins set it.
   dealSetting: {
@@ -881,6 +958,13 @@ export const crmContract = {
     // A person marks a goods line delivered, or takes the mark back (#2697, ADR-0050 point 4); the stock move is Kế toán's own command, run by the screen.
     deliver: oc.input(zSalesOrderDeliver).output(zSalesOrderDeliveryChanged),
     undeliver: oc.input(zSalesOrderUndeliver).output(zSalesOrderDeliveryChanged),
+    // GHN shipping from a confirmed sales order (#6823, owner decision 2026-12-06).
+    ghnConfig: oc.input(z.strictObject({})).output(zGhnConfigView),
+    connectGhn: oc.input(zGhnConfigConnect).output(z.strictObject({ id: z.string(), enabled: z.boolean() })),
+    disableGhn: oc.input(z.strictObject({})).output(z.strictObject({ disabled: z.boolean() })),
+    shipments: oc.input(zSalesOrderRef).output(z.array(zOrderShipmentView)),
+    requestShipmentQuote: oc.input(zOrderShipmentQuoteRequest).output(z.strictObject({ shipmentId: z.string(), status: z.literal('quoting') })),
+    createShipment: oc.input(zOrderShipmentCreate).output(z.strictObject({ shipmentId: z.string(), status: z.literal('queued'), quotedFeeVnd: z.string() })),
   },
   // A member's bookings as a feed for Google Calendar or Outlook (#1382): each host makes, replaces and revokes their
   // own address; the token is in the create answer only.
@@ -1030,6 +1114,11 @@ export const hrContract = {
       submit: oc.input(zHrSelfEmploymentLetterSubmit).output(zHrEmploymentLetterSubmitResult),
       cancel: oc.input(zHrEmploymentLetterRef).output(zHrEmploymentLetterActionResult),
       pdf: oc.input(zHrEmploymentLetterPdfAsk).output(zHrEmploymentLetterPdfResult),
+    },
+    pitAuthorization: {
+      get: oc.input(zHrSelfPitAuthorizationGetAsk).output(zHrSelfPitAuthorizationState),
+      submit: oc.input(zHrSelfPitAuthorizationSubmit).output(zHrSelfPitAuthorizationSubmitResult),
+      pdf: oc.input(zHrPitAuthorizationPdfAsk).output(zHrPitAuthorizationPdfResult),
     },
   },
   shifts: {
@@ -1252,6 +1341,15 @@ export const hrContract = {
     },
     // Pre-export readiness and Labor Code contract compliance review for labor_register and 01/PLI (#3372).
     laborCheck: oc.input(zHrLaborCheckAsk).output(zHrLaborCheckResult),
+    // Stage 13B (S13-2, #6741): Monthly BHXH C12 Excel/CSV reconciliation against Ludy payroll & Ly summary.
+    c12: {
+      preview: oc.input(zHrC12PreviewInput).output(zHrC12PreviewResult),
+      save: oc.input(zHrC12SaveInput).output(zHrC12SaveResult),
+      confirm: oc.input(zHrC12Ref).output(zHrC12ReconcileView),
+      archive: oc.input(zHrC12Ref).output(zHrC12ReconcileView),
+      list: oc.input(zHrC12ListAsk).output(zHrC12ListResult),
+      summary: oc.input(zHrC12SummaryAsk).output(zHrC12SummaryResult),
+    },
     employments: { add: oc.input(zHrEmploymentAdd).output(zHrWritten) },
     dependents: { add: oc.input(zHrDependentAdd).output(zHrWritten), end: oc.input(zHrDependentEnd).output(zHrWritten) },
     // The monthly pay run (#2531): open a month, type its inputs, read the sheet, approve it (R3, a fresh second factor), and correct an approved month by an adjustment line in a later run.
@@ -1315,6 +1413,11 @@ export const hrContract = {
     settlement: oc.input(zPayrollSettlementRef).output(zPayrollSettlement),
     // Continuous payroll fluctuation preview and What-Changed diff (#4445, Stage 5E): read-only, owners and admins, compares draft or projected month against prior finalized run.
     previewDiff: oc.input(zHrPayrollPreviewDiffAsk).output(zHrPayrollPreviewDiff),
+    // Stage 14C (S14-3, #6973): Department personnel cost summary & accounting Excel export from locked payroll runs and approved trip expenses.
+    departmentCostSummary: oc.input(zHrDepartmentCostAsk).output(zHrDepartmentCostResult),
+    departmentCostExport: oc.input(zHrDepartmentCostExportAsk).output(zHrDepartmentCostExportResult),
+    // Stage 11E (S11-5, #7023): Per-employee VietQR payloads for Micro-SME approved runs (sensitive, step-up).
+    vietqrList: oc.input(zHrPayrollVietQrQuery).output(zHrPayrollVietQrList),
     lines: {
       setInputs: oc.input(zHrLineInputsSet).output(zHrRunWritten),
       adjust: oc.input(zHrLineAdjust).output(zHrRunWritten),
@@ -1410,6 +1513,7 @@ export const hrContract = {
     },
     interviewSlots: oc.input(zHrInterviewSlotsAsk).output(zHrInterviewSlotsResult),
     brief: oc.input(zHrRecruitingBriefAsk).output(zHrRecruitingBriefResult),
+    screenDraft: oc.input(zHrCandidateScreenAsk).output(zHrCandidateScreenResult),
     analytics: oc.input(zHrRecruitingAnalyticsQuery).output(zHrRecruitingAnalyticsResult),
     inviteDraft: oc.input(zHrInviteDraftAsk).output(zHrInviteDraftResult),
     email: {
@@ -1445,5 +1549,32 @@ export const hrContract = {
       create: oc.input(zHrApprovalDelegationCreate).output(zHrApprovalDelegationView),
       revoke: oc.input(zHrApprovalDelegationRevoke).output(zHrApprovalDelegationView),
     },
+  },
+  // Stage 13A (S13-1, #6740): Lightweight 3-step SME performance appraisal cycle & Ly qualitative draft.
+  appraisal: {
+    cyclesList: oc.input(zHrAppraisalCyclesListAsk).output(zHrAppraisalCyclesListResult),
+    cycleCreate: oc.input(zHrAppraisalCycleCreate).output(zHrAppraisalCycleView),
+    cycleSetStatus: oc.input(zHrAppraisalCycleSetStatus).output(zHrAppraisalCycleView),
+    list: oc.input(zHrAppraisalListAsk).output(zHrAppraisalListResult),
+    selfSubmit: oc.input(zHrAppraisalSelfSubmit).output(zHrAppraisalParticipantView),
+    managerSubmit: oc.input(zHrAppraisalManagerSubmit).output(zHrAppraisalParticipantView),
+    finalize: oc.input(zHrAppraisalFinalize).output(zHrAppraisalParticipantView),
+    reviewDraft: oc.input(zHrReviewDraftAsk).output(zHrReviewDraftResult),
+  },
+  // Stage 13C (S13-3, #6742): Annual PIT finalization checklist, 08/UQ-QTT-TNCN PDF & eSign handoff, and Ly summary.
+  declarations: {
+    pitFinalization: {
+      list: oc.input(zHrPitFinalizationListAsk).output(zHrPitFinalizationListResult),
+      sync: oc.input(zHrPitFinalizationSync).output(zHrPitFinalizationSyncResult),
+      update: oc.input(zHrPitFinalizationUpdate).output(zHrPitFinalizationActionResult),
+      attachEnvelope: oc.input(zHrPitAuthorizationAttachEnvelope).output(zHrPitFinalizationActionResult),
+      syncSign: oc.input(zHrPitFinalizationSyncSign).output(zHrPitFinalizationSyncSignResult),
+      pdf: oc.input(zHrPitAuthorizationPdfAsk).output(zHrPitAuthorizationPdfResult),
+      summary: oc.input(zHrPitFinalizationSummaryAsk).output(zHrPitFinalizationSummaryResult),
+    },
+  },
+  // Stage 14A (S14-1, #6971): Weekly HR Unified Action Feed & 0 VND Vy Brief.
+  today: {
+    actionFeed: oc.input(zHrActionFeedAsk).output(zHrActionFeedResult),
   },
 };

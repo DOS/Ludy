@@ -16,7 +16,8 @@ export const WEEKDAYS = [1, 2, 3, 4, 5, 6, 7] as const;
 export type Weekday = (typeof WEEKDAYS)[number];
 
 // google, microsoft and caldav are the busy blocks of a connected outside calendar (start and end only, #2123).
-export const CALENDAR_EVENT_KINDS = ['manual', 'time_off', 'booking', 'google', 'microsoft', 'caldav'] as const;
+// todo is an active personal to-do timeblock (#6751, title is always NULL for ADR-0037 privacy).
+export const CALENDAR_EVENT_KINDS = ['manual', 'time_off', 'booking', 'google', 'microsoft', 'caldav', 'todo'] as const;
 export type CalendarEventKind = (typeof CALENDAR_EVENT_KINDS)[number];
 
 // A calendar event is at most this long: a day off is one event per day range, not an open-ended block.
@@ -367,6 +368,9 @@ export const zCalendarConnectionView = z.strictObject({
   writeBack: z.boolean(),
   // The grant carries the events scope, so write-back may be turned on; false: the member connects again, asking for it.
   canWriteBack: z.boolean(),
+  // Opt-in two-way write-back for personal timeblocked to-dos (#6753, ADR-0067); both default to false.
+  writeBackTodos: z.boolean(),
+  todoWriteBackTitles: z.boolean(),
   // B1: the member's switch for reading their meetings' names and times, and whether the grant carries the events-read scope (false: the member connects again, asking for it).
   readEvents: z.boolean(),
   canReadEvents: z.boolean(),

@@ -35,6 +35,8 @@ export const CONVERSATION_WHATSAPP_REPLY_MAX = 4_096;
 export const CONVERSATION_WHATSAPP_CLOCK_SKEW_MS = 10 * 60_000;
 // Threads' own limit of 500 characters a post applies to a reply [U until the live check and the official page settle it] (#3133, plan section 4.4).
 export const CONVERSATION_THREADS_REPLY_MAX = 500;
+// Google Business Profile (Google Maps) review reply limit (#6827, plan docs/plan/conversations-channels.md section 4.7).
+export const CONVERSATION_GOOGLE_BUSINESS_REPLY_MAX = 4_096;
 export const CONVERSATION_NOTE_MAX = 5_000;
 export const CONVERSATION_EVENTS_MAX = 1_000;
 export const CONVERSATION_LIST_MAX = 100;
@@ -93,12 +95,23 @@ export const CONVERSATION_PROVIDER_RULES: Readonly<Record<string, ConversationPr
   // is reversible; the official page says a rejected comment cannot be published again). It holds for a connection only while the grant has the comment
   // scope (YOUTUBE_COMMENT_SCOPE): the kernel checks that on the connection, and the thread's `hideAllowed` tells the screen.
   youtube: { kinds: ['comment_thread'], replyMax: CONVERSATION_REPLY_MAX, canHide: true, windowHours: null },
+  // Google Business Profile (Google Maps) reviews per location (#6827, plan docs/plan/conversations-channels.md section 4.7): public review threads,
+  // no reply window, and no hide (Google Maps reviews cannot be hidden by the business).
+  google_business: { kinds: ['comment_thread'], replyMax: CONVERSATION_GOOGLE_BUSINESS_REPLY_MAX, canHide: false, windowHours: null },
   // An email reply is as long as any other reply the core takes (CONVERSATION_REPLY_MAX), so the input, the box and the channel agree.
   email: { kinds: ['email'], replyMax: CONVERSATION_REPLY_MAX, canHide: false, windowHours: null },
+  // Bio page inquiry form (#6828): direct inquiry from the public link-in-bio page. No external platform behind it,
+  // so replies are drafted and sent by hand through the customer's phone or linked channel, with no reply window or hide action.
+  bio_inquiry: { kinds: ['direct'], replyMax: CONVERSATION_REPLY_MAX, canHide: false, windowHours: null },
 };
 // Customer email (#2439, plan section 6.7): a conversation channel with no platform behind it, so no reply window and nothing to hide; a
 // reply goes out through the kernel mail pipeline, not an adapter. The connection is made when the first mail arrives.
 export const EMAIL_PROVIDER = 'email';
+// Public bio page inquiry form (#6828, owner decision 2026-12-06): virtual direct channel created on first inquiry.
+export const BIO_INQUIRY_PROVIDER = 'bio_inquiry';
+// Consent wording version stored on each ludy_social.bio_inquiry row. Final Vietnamese consent wording is pending lawyer review (#62).
+export const BIO_INQUIRY_CONSENT_VERSION = 'v1-draft-pending-62';
+export const BIO_INQUIRY_CONSENT_LINE_VI = 'Tôi đồng ý gửi tên, số điện thoại và nội dung tin nhắn này để cửa hàng liên hệ tư vấn.';
 // A customer's reply names earlier Message-IDs; at most this many are kept and looked up.
 export const EMAIL_REFS_MAX = 50;
 export const EMAIL_SUBJECT_MAX = 300;
@@ -137,6 +150,9 @@ const zConversationEventImageRef = z.strictObject({
   mediaRef: z.string().regex(CONVERSATION_MEDIA_REF_PATTERN),
 });
 export const zConversationEventImage = z.union([zConversationEventImageUrl, zConversationEventImageRef]);
+
+// Opaque Meta Click-to-Message referral ad id (#6825): trimmed ASCII alphanumeric, underscore, or hyphen, capped at 64 chars.
+export const REFERRAL_AD_ID = /^[A-Za-z0-9_-]{1,64}$/;
 
 // One thing a notice told us, in the core's own words. `contact` is the customer of the thread (the commenter, or the
 // person writing to the page, also when the event is the page's own message seen as an echo); `direction` out is the
@@ -178,6 +194,10 @@ export const zConversationEvent = z.strictObject({
   mailImages: z.number().int().min(1).max(CONVERSATION_ATTACHMENTS_MAX).optional(),
   // Email only: the total bytes of those images, counted in the org's day of attachment bytes (the same metric as the invoice reader's, checked at a quarter of its limit).
   mailImageBytes: z.number().int().min(1).max(CONVERSATION_ATTACHMENTS_MAX * CONVERSATION_IMAGE_MAX_BYTES).optional(),
+  // Meta Click-to-Message referral ad id (#6825): opaque validated id, inbound-only, never sent back to Meta.
+  referralAdId: z.string().regex(REFERRAL_AD_ID).optional(),
+  // Whether the platform marked this inbound sender/message as a bot or app (#6830): prevents away auto-reply loops.
+  fromBot: z.boolean().optional(),
 });
 export type ConversationEvent = z.infer<typeof zConversationEvent>;
 
@@ -200,6 +220,34 @@ export const zConversationEmailIngest = z.strictObject({
   events: z.array(zConversationEvent.refine((event) => event.kind === 'email', 'email events only')).min(1).max(CONVERSATION_EVENTS_MAX),
 });
 export type ConversationEmailIngestInput = z.infer<typeof zConversationEmailIngest>;
+// What the conversations worker hands the core for one public bio page inquiry (#6828): the org was resolved strictly
+// from the published bio page by ludy_social.bio_page_inquiry_submit, never from visitor input.
+export const zConversationBioInquiryIngest = z.strictObject({
+  inquiryId: zId,
+  pageId: zId,
+  slug: z.string().regex(/^[a-z0-9][a-z0-9-]{1,38}[a-z0-9]$/),
+  name: zText(100).pipe(z.string().min(1)),
+  phone: zText(30).pipe(z.string().min(6)),
+  message: zText(2000).pipe(z.string().min(1)),
+  consentVersion: zText(64).pipe(z.string().min(1)),
+  consentedAt: z.iso.datetime({ offset: true }),
+});
+export type ConversationBioInquiryIngestInput = z.infer<typeof zConversationBioInquiryIngest>;
+export const zConversationAwayReplyEnqueue = z.strictObject({
+  conversationId: zId,
+  connectionId: zId,
+  provider: z.string().min(1).max(64),
+  conversationKind: z.string().min(1).max(32),
+  direction: z.enum(['in', 'out']),
+  fromBot: z.boolean(),
+  isHistorySync: z.boolean(),
+  messageSentAt: z.iso.datetime({ offset: true }),
+  removed: z.boolean(),
+  edited: z.boolean(),
+  hiddenOnly: z.boolean(),
+  predatesResolution: z.boolean(),
+});
+export type ConversationAwayReplyEnqueue = z.infer<typeof zConversationAwayReplyEnqueue>;
 export const zConversationIngested = z.strictObject({
   stored: z.number().int().min(0),
   duplicates: z.number().int().min(0),
@@ -208,6 +256,8 @@ export const zConversationIngested = z.strictObject({
   deferred: z.number().int().min(0).optional(),
   // Email images whose bytes the worker still has to write (#2758): the reserved rows of the mail's message, new or left by a worker that died.
   images: z.array(z.strictObject({ attachmentId: zId, storageKey: z.string().min(1).max(200) })).optional(),
+  // Live inbound direct messages that may qualify for an away auto-reply via the R2/external system command kernel.conversation.away_reply_enqueue (#6830).
+  awayReplyCandidates: z.array(zConversationAwayReplyEnqueue).optional(),
 });
 export type ConversationIngested = z.infer<typeof zConversationIngested>;
 
@@ -712,6 +762,17 @@ export const zConversationDraftRecord = z.discriminatedUnion('outcome', [
   // No draft: the model gave none, was refused or failed; `code` is a short code, never a platform's or a model's words.
   z.strictObject({ outcome: z.literal('none'), draftId: zId, code: z.string().regex(/^[A-Za-z0-9_.:-]{1,60}$/) }),
 ]);
+// Google Business Profile (Google Maps) reviews (#6827, plan docs/plan/conversations-channels.md section 4.7).
+// Reuses the `business.manage` OAuth grant and sealed tokens; polling is bounded and adaptive per location.
+export const GOOGLE_BUSINESS_REVIEW_SCOPE = 'https://www.googleapis.com/auth/business.manage';
+export const GOOGLE_BUSINESS_POLL_DELAYS_MINUTES = [15, 30, 60, 120] as const;
+export const GOOGLE_BUSINESS_POLL_RETRY_MINUTES = 30;
+export const GOOGLE_BUSINESS_POLL_OVERLAP_MS = 30 * 60_000;
+export const googleBusinessPollDelayMinutes = (idlePolls: number): number => {
+  const i = Math.max(0, Math.min(Math.trunc(idlePolls), GOOGLE_BUSINESS_POLL_DELAYS_MINUTES.length - 1));
+  return GOOGLE_BUSINESS_POLL_DELAYS_MINUTES[i] as number;
+};
+
 // YouTube comments (#3134, plan docs/plan/conversations-channels.md section 4.5). YouTube meters its Data API in quota units per Google Cloud
 // project, not per business, and has no push for comments, so a connection that opted in is polled within a daily unit budget of its own.
 // Costs [O]: a list request is 1 unit, a reply (`comments.insert`) is 50; the day resets at midnight Pacific time. The costs and the budget are
@@ -844,6 +905,78 @@ export type YoutubeCommentsStatus = z.infer<typeof zYoutubeCommentsStatus>;
 export const zConversationAutoDraft = z.strictObject({ autoDraft: z.boolean() });
 export const zConversationAutoDraftSet = z.strictObject({ autoDraft: z.boolean() });
 export type ConversationAutoDraft = z.infer<typeof zConversationAutoDraft>;
+
+// One fixed away message outside working hours (#6830, owner decision 2026-12-06):
+// Messenger (facebook_page) and Zalo OA (zalo_oa) only; WhatsApp is explicitly excluded.
+// Text is approved once by an owner/admin; any edit resets approval until explicitly re-approved.
+export const AWAY_REPLY_ALLOWED_CHANNELS = ['facebook_page', 'zalo_oa'] as const;
+export type AwayReplyChannel = (typeof AWAY_REPLY_ALLOWED_CHANNELS)[number];
+export const AWAY_REPLY_TEXT_MAX = 1000;
+export const AWAY_REPLY_DEFAULT_TIMEZONE = 'Asia/Ho_Chi_Minh';
+export const AWAY_REPLY_DEFAULT_WORK_DAYS = [1, 2, 3, 4, 5] as const;
+export const AWAY_REPLY_DEFAULT_START_MINUTE = 510; // 08:30
+export const AWAY_REPLY_DEFAULT_END_MINUTE = 1050; // 17:30
+
+export const zAwayReplyChannel = z.enum(AWAY_REPLY_ALLOWED_CHANNELS);
+const zAwayReplyTimezone = z
+  .string()
+  .trim()
+  .min(1)
+  .max(64)
+  .refine(noNul, 'NUL character')
+  .refine((tz) => {
+    try {
+      new Intl.DateTimeFormat('en-US', { timeZone: tz });
+      return true;
+    } catch {
+      return false;
+    }
+  }, 'Invalid IANA timezone');
+
+const zAwayReplyWorkDays = z
+  .array(z.number().int().min(1).max(7))
+  .max(7)
+  .transform((days) => [...new Set(days)].sort((a, b) => a - b));
+
+const zAwayReplyChannels = z
+  .array(zAwayReplyChannel)
+  .max(AWAY_REPLY_ALLOWED_CHANNELS.length)
+  .transform((channels) => [...new Set(channels)]);
+
+export const zConversationAwayReply = z.strictObject({
+  enabled: z.boolean(),
+  text: z.string().nullable(),
+  approved: z.boolean(),
+  approvedAt: z.string().nullable(),
+  approvedBy: zId.nullable(),
+  timezone: z.string(),
+  workDays: z.array(z.number().int().min(1).max(7)),
+  startMinute: z.number().int().min(0).max(1439),
+  endMinute: z.number().int().min(1).max(1440),
+  channels: z.array(zAwayReplyChannel),
+});
+export type ConversationAwayReply = z.infer<typeof zConversationAwayReply>;
+
+export const zConversationAwayReplySet = z
+  .strictObject({
+    enabled: z.boolean(),
+    text: z.string().trim().min(1).max(AWAY_REPLY_TEXT_MAX).refine(noNul, 'NUL character').nullable(),
+    timezone: zAwayReplyTimezone.default(AWAY_REPLY_DEFAULT_TIMEZONE),
+    workDays: zAwayReplyWorkDays.default([...AWAY_REPLY_DEFAULT_WORK_DAYS]),
+    startMinute: z.number().int().min(0).max(1439).default(AWAY_REPLY_DEFAULT_START_MINUTE),
+    endMinute: z.number().int().min(1).max(1440).default(AWAY_REPLY_DEFAULT_END_MINUTE),
+    channels: zAwayReplyChannels.default([...AWAY_REPLY_ALLOWED_CHANNELS]),
+  })
+  .refine((value) => value.endMinute > value.startMinute, {
+    message: 'endMinute must be greater than startMinute',
+    path: ['endMinute'],
+  });
+export type ConversationAwayReplySet = z.input<typeof zConversationAwayReplySet>;
+
+export const zConversationAwayReplyApprove = z.strictObject({
+  text: z.string().trim().min(1).max(AWAY_REPLY_TEXT_MAX).refine(noNul, 'NUL character'),
+});
+export type ConversationAwayReplyApprove = z.infer<typeof zConversationAwayReplyApprove>;
 
 // Saved replies: the org's own text for common answers. `keywords` are the words the reply answers, matched against the customer's text.
 export const zSavedReplyInput = z.strictObject({

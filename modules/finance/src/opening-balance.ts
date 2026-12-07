@@ -70,6 +70,24 @@ export async function openingEntryDate(ctx: QueryContext, legalEntityId: string)
   return (await ledgerFacts(ctx, legalEntityId)).openingEntry?.entryDate ?? null;
 }
 
+// The opening entry in force for the entity with its id (#6792: the register's brought-forward depreciation is set against its lines on 214), or null when there is none.
+export async function openingEntryInForce(ctx: QueryContext, legalEntityId: string): Promise<{ id: string; entryDate: string } | null> {
+  // Only the opening entry (the month close reads this on every load): not ledgerFacts, whose scan for the earliest other entry this check does not need.
+  const opening = await ctx.trx
+    .selectFrom('ludy_finance.journal_entry as e')
+    .select(['e.id', 'e.entry_date'])
+    .where('e.org_id', '=', ctx.orgId)
+    .where('e.legal_entity_id', '=', legalEntityId)
+    .where('e.source_type', '=', OPENING_BALANCE_SOURCE)
+    .where(({ not, exists, selectFrom }) =>
+      not(exists(selectFrom('ludy_finance.journal_entry as r').select('r.id').whereRef('r.org_id', '=', 'e.org_id').whereRef('r.reverses_entry_id', '=', 'e.id'))),
+    )
+    .orderBy('e.entry_date')
+    .orderBy('e.id')
+    .executeTakeFirst();
+  return opening ? { id: opening.id, entryDate: opening.entry_date } : null;
+}
+
 // The accounts are those of the chart the entity keeps its books under the day AFTER the date of the balances (#1403): they are the trial balance as at the end of that date, which the next day's entries
 // carry on, and the database picks the chart of an opening entry the same way (20270403010000). An entity that starts TT99 books on 1 January opens its balances as at 31 December on TT99 accounts.
 async function check(ctx: QueryContext, input: OpeningBalanceImport, legalEntityId: string): Promise<OpeningCheck> {
@@ -95,7 +113,7 @@ export const openingBalancePost = defineCommand({
     await sql`SELECT pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtextextended(${`${OPENING_BALANCE_SOURCE}:${ctx.orgId}:${legalEntityId}`}, 0))`.execute(ctx.trx);
     // The books are read under the entity's lock: a switch of regime cannot commit between the chart read in the check and this post's commit.
     await lockBooks(ctx, legalEntityId);
-    const { preview, lines } = await check(ctx, input, legalEntityId);
+    const { preview, lines, invoices } = await check(ctx, input, legalEntityId);
     if (preview.openingEntry) {
       throw new DomainError('OPENING_BALANCE_EXISTS', 409, 'Đã có bút toán số dư đầu kỳ; hãy đảo bút toán đó trước khi nhập lại', {
         entryId: preview.openingEntry.id,
@@ -145,9 +163,29 @@ export const openingBalancePost = defineCommand({
       legalEntityId,
       lines: posted,
     });
+    if (invoices.length > 0) {
+      const createdBy = ctx.actor.type === 'user' ? ctx.actor.userId : null;
+      await ctx.trx
+        .insertInto('ludy_finance.opening_invoice')
+        .values(
+          invoices.map((inv) => ({
+            org_id: ctx.orgId,
+            legal_entity_id: legalEntityId,
+            entry_id: journalEntryId,
+            line_no: inv.lineNo,
+            invoice_number: inv.invoiceNumber,
+            issue_date: inv.issueDate,
+            due_date: inv.dueDate,
+            amount: inv.amount,
+            created_by: createdBy,
+          })),
+        )
+        .execute();
+    }
     ctx.audit({
       as_of: input.asOf,
       lines: lines.length,
+      invoices: invoices.length,
       parties: partyIds.size,
       total_debit: preview.totals.debit,
       total_credit: preview.totals.credit,
@@ -155,6 +193,6 @@ export const openingBalancePost = defineCommand({
     });
     await ctx.activity('finance.journal_entry', journalEntryId, 'opening_balance.posted', `Ghi số dư đầu kỳ tại ngày ${input.asOf}`);
     await ctx.emit('finance.opening_balance.posted', { entryId: journalEntryId, asOf: input.asOf });
-    return { journalEntryId, lines: lines.length };
+    return { journalEntryId, lines: lines.length, invoices: invoices.length };
   },
 });

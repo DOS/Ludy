@@ -4,6 +4,7 @@
 import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it } from 'vitest';
 import { GeneralSettings } from '../src/components/social-general-settings.tsx';
+import { needsFocusedStep, orderVietnamFirst } from '../src/lib/social-connect.ts';
 import { I18nProvider } from '../src/i18n/provider.tsx';
 import { en } from '../src/i18n/messages/en.ts';
 import { vi } from '../src/i18n/messages/vi.ts';
@@ -79,5 +80,29 @@ describe('the general settings group', () => {
 
   it('starts folded with no window to ask about the screen width (server render)', () => {
     expect(group()).toContain('aria-expanded="false"');
+  });
+});
+
+describe('Vietnam-first platform ordering and focused connect steps (#6957)', () => {
+  it('places Facebook, Zalo OA, Instagram and Threads ahead of other ready platforms', () => {
+    expect(orderVietnamFirst(['tiktok', 'threads', 'instagram', 'zalo_oa', 'facebook_page', 'youtube'])).toEqual([
+      'facebook_page',
+      'zalo_oa',
+      'instagram',
+      'threads',
+      'tiktok',
+      'youtube',
+    ]);
+  });
+
+  it('opens a focused dialog step for Inbox opt-in and manual platforms, and starts OAuth directly for others', () => {
+    const oauth = ['facebook_page', 'zalo_oa', 'instagram', 'threads', 'tiktok'] as const;
+    expect(needsFocusedStep('facebook_page', oauth)).toBe(true);
+    expect(needsFocusedStep('instagram', oauth)).toBe(true);
+    expect(needsFocusedStep('threads', oauth)).toBe(true);
+    expect(needsFocusedStep('whatsapp', oauth)).toBe(true);
+    expect(needsFocusedStep('bluesky', oauth)).toBe(true);
+    expect(needsFocusedStep('zalo_oa', oauth)).toBe(false);
+    expect(needsFocusedStep('tiktok', oauth)).toBe(false);
   });
 });

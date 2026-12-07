@@ -4,19 +4,31 @@
 import type { MarketplaceVatRateRow } from '@ludy/kernel-contract';
 import { reducedRateRunEnd } from '@ludy/l10n-vn';
 
-// The schedule the law sets today, offered once for an entity with no row yet (Resolution 204/2025/QH15: 8% for goods and services in 2026, back to 10% from 2027). It is a suggestion shown to a person, not a
-// rule the posting reads: the posting reads only rows a person saved.
-export const SUGGESTED_SCHEDULE: readonly MarketplaceVatRateRow[] = [
-  { effectiveFrom: '2026-01-01', method: 'deduction', vatPercent: '8' },
-  { effectiveFrom: '2027-01-01', method: 'deduction', vatPercent: '10' },
-];
+const dayAfter = (date: string): string => new Date(Date.parse(`${date}T00:00:00Z`) + 86_400_000).toISOString().slice(0, 10);
+
+// The schedule offered once for an entity with no row yet: 8% from `start`, back to 10% the day after the reduced-rate period that covers `start` ends (`runEnd`, read from the one table in @ludy/l10n-vn, #6640), or 10%
+// from `start` when the reduced rate does not apply on it. No end date of the law is written here: a period added to that table moves the second row.
+export const buildSuggestedSchedule = (start: string, runEnd: string | null): readonly MarketplaceVatRateRow[] =>
+  runEnd === null
+    ? [{ effectiveFrom: start, method: 'deduction', vatPercent: '10' }]
+    : [
+        { effectiveFrom: start, method: 'deduction', vatPercent: '8' },
+        { effectiveFrom: dayAfter(runEnd), method: 'deduction', vatPercent: '10' },
+      ];
+
+// The first day of the suggested schedule: the start of the year the marketplace postings begin. It is a starting point of the suggestion, not a date of the law.
+const SUGGESTED_START = '2026-01-01';
+
+// The schedule the law sets today (the rows of REDUCED_RATE_PERIODS, each with its resolution and decree), offered once for an entity with no row yet. It is a suggestion shown to a person, not a rule the posting reads: the
+// posting reads only rows a person saved.
+export const SUGGESTED_SCHEDULE: readonly MarketplaceVatRateRow[] = buildSuggestedSchedule(SUGGESTED_START, reducedRateRunEnd(SUGGESTED_START));
 
 // The suggestion is offered only while the entity has no row, and writes nothing until the person has picked the method: `deduction` takes the schedule above, `none` takes one row with no rate from the
 // first date (an entity off the deduction method has no output VAT line at any date). Without a method there is nothing to write.
 export type SuggestMethod = MarketplaceVatRateRow['method'];
 export const suggestedRows = (rows: readonly MarketplaceVatRateRow[], method: SuggestMethod | ''): readonly MarketplaceVatRateRow[] => {
   if (rows.length > 0 || method === '') return [];
-  return method === 'deduction' ? SUGGESTED_SCHEDULE : [{ effectiveFrom: '2026-01-01', method: 'none', vatPercent: null }];
+  return method === 'deduction' ? SUGGESTED_SCHEDULE : [{ effectiveFrom: SUGGESTED_START, method: 'none', vatPercent: null }];
 };
 export const suggestionOffered = (rows: readonly MarketplaceVatRateRow[]): boolean => rows.length === 0;
 
@@ -44,7 +56,7 @@ export const periodEndHint = (entries: readonly MarketplaceVatRateRow[], today: 
   if (!newest || newest.method !== 'deduction' || newest.vatPercent === null || Number(newest.vatPercent) !== 8) return null;
   const endsOn = reducedRateRunEnd(newest.effectiveFrom);
   if (endsOn === null) return { endsOn: null, nextFrom: newest.effectiveFrom, ended: true };
-  const nextFrom = new Date(Date.parse(`${endsOn}T00:00:00Z`) + 86_400_000).toISOString().slice(0, 10);
+  const nextFrom = dayAfter(endsOn);
   return { endsOn, nextFrom, ended: today > endsOn };
 };
 

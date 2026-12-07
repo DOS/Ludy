@@ -80,7 +80,7 @@ Trạng thái của Ludy: **đã có** (trên nhánh main), **đang xây** (có 
 | Thanh toán chi phí, tạm ứng | Đội 5 đến 20 người hay tự ứng tiền; AI đọc biên lai và đề xuất bút toán | Trung bình |
 | Link thanh toán, mã QR mỗi đơn, thu tiền định kỳ | Thu tiền nhanh hơn; cần đối tác thanh toán và anh duyệt chi tiêu. Mã QR mỗi đơn là lát cắt nhỏ, có ích | Trung bình (giữ nguyên) |
 | Cổng khách hàng, kho kiến thức | Anh đã quyết không làm ticket và SLA | Thấp |
-| Chat nội bộ, bảng tin công ty | Đội nhỏ đã dùng nhóm Zalo; khó thắng | Thấp |
+| Chat nội bộ, bảng tin công ty | Đội nhỏ đã dùng nhóm Zalo; khó thắng. Đã ghi nhận thêm **Todoist Comms** (thay thế Twist từ 01/03/2027: Kênh -> Chủ đề có nút Chốt -> Thẻ việc sống, AI gợi ý việc, Khách mời miễn phí, MCP/API) làm mẫu tham khảo theo quyết định JOY (2026-12-07), giữ nguyên chưa xây chat nội bộ lúc này để tập trung sâu cho Dự án, Việc và Ghi chú | Thấp |
 | Tuyển dụng | Đội nhỏ ít tuyển | Thấp |
 | Mục tiêu OKR, đánh giá nhân sự | Hợp với công ty lớn hơn | Thấp |
 | Trình tạo quy trình tự động | Các AI đã tự làm trong từng app; thêm trình tạo là thêm cấu hình | Thấp |

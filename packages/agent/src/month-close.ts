@@ -12,7 +12,7 @@ export const MONTH_CLOSE_NOTE_MAX = 320;
 export const MONTH_CLOSE_SENTENCES_MAX = 2;
 
 // The keys of the checklist, in the code's fixed order (the same as @ludy/kernel-contract's MONTH_CLOSE_ITEMS, which the kernel checks it matches).
-export const MONTH_CLOSE_KEYS = ['proposals', 'invoices', 'bank', 'cash', 'marketplace', 'stock', 'vat', 'depreciation', 'lock'] as const;
+export const MONTH_CLOSE_KEYS = ['proposals', 'invoices', 'bank', 'cash', 'advances', 'marketplace', 'stock', 'vat', 'depreciation', 'opening_depreciation', 'lock'] as const;
 export type MonthCloseKey = (typeof MONTH_CLOSE_KEYS)[number];
 
 // What the note is written from: the language and the keys of the items that are open. Never a count.
@@ -34,10 +34,12 @@ const LABEL: Record<MonthCloseKey, string> = {
   invoices: 'Invoices on the tax portal list that match no voucher recorded in the books',
   bank: 'Bank statement lines not yet booked',
   cash: 'Cash on hand was below zero on some days of the month',
+  advances: 'Staff advances are still open without settlement at month end',
   marketplace: 'Marketplace settlements and payouts not yet recorded',
   stock: 'The stock close of the month has not been run',
   vat: 'The VAT return of the period is not marked as filed',
   depreciation: 'The depreciation of fixed assets and the allocation of prepaid costs of the month are not posted',
+  opening_depreciation: 'The depreciation brought forward on fixed assets does not match the accumulated depreciation of the opening balances, or an asset was registered against another opening date',
   lock: 'The period lock does not cover the month',
 };
 const HINT: Record<MonthCloseKey, string> = {
@@ -45,10 +47,12 @@ const HINT: Record<MonthCloseKey, string> = {
   invoices: 'a missing invoice changes the VAT working',
   bank: 'booking a line changes cash and can settle a marketplace payout',
   cash: 'it usually means a receipt is recorded after the payment it funded, or money from the owner is not recorded, and it is looked at before the month is locked',
+  advances: 'settling an open staff advance records expenses or cash returned before the month is locked',
   marketplace: 'a settlement feeds sales and its payout matches a bank line',
   stock: 'the stock close books the cost of goods sold of the month',
   vat: 'it needs the entries, the invoices and the stock of the month to be complete first',
   depreciation: 'it is posted through a proposal that a person approves, and it cannot be posted once the period is locked',
+  opening_depreciation: 'it is a warning for the accountant to look at on the Fixed assets screen, it blocks nothing, and the depreciation that follows depends on it being right',
   lock: 'it comes last, because it stops further changes to the month',
 };
 

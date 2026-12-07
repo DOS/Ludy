@@ -71,8 +71,8 @@ describe('buildMonthClose', () => {
     const view = buildMonthClose(ENTITY, b, COUNTS);
     expect(view.month).toBe('2026-10');
     expect(view.legalEntityId).toBe(ENTITY);
-    // Every item but the cash one, which has a row only when cash on hand went below zero (#6769, below).
-    expect(view.items.map((i) => i.key)).toEqual(MONTH_CLOSE_ITEMS.filter((key) => key !== 'cash'));
+    // Every item but the optional ones (cash, advances, opening_depreciation), which appear only when they apply (#6769, #6925, #6792).
+    expect(view.items.map((i) => i.key)).toEqual(MONTH_CLOSE_ITEMS.filter((key) => key !== 'cash' && key !== 'advances' && key !== 'opening_depreciation'));
     expect(view.items).toEqual([
       { key: 'proposals', count: 3, period: null },
       { key: 'invoices', count: 2, period: '2026-10' },
@@ -91,6 +91,26 @@ describe('buildMonthClose', () => {
     expect(withCash.items.find((i) => i.key === 'cash')).toEqual({ key: 'cash', count: 3, period: null });
     expect(openKeys(withCash)).toContain('cash');
     for (const none of [{ ...COUNTS, cash: 0 }, { ...COUNTS }]) expect(buildMonthClose(ENTITY, b, none).items.some((i) => i.key === 'cash')).toBe(false);
+  });
+
+  it('adds the advances row, after cash and before marketplace, only when at least one person has an open staff advance (#6925)', () => {
+    const withAdvances = buildMonthClose(ENTITY, b, { ...COUNTS, cash: 1, advances: 2 });
+    expect(withAdvances.items.map((i) => i.key)).toEqual(['proposals', 'invoices', 'bank', 'cash', 'advances', 'marketplace', 'stock', 'vat', 'depreciation', 'lock']);
+    expect(withAdvances.items.find((i) => i.key === 'advances')).toEqual({ key: 'advances', count: 2, period: null });
+    expect(openKeys(withAdvances)).toContain('advances');
+    for (const none of [{ ...COUNTS, advances: 0 }, { ...COUNTS }]) expect(buildMonthClose(ENTITY, b, none).items.some((i) => i.key === 'advances')).toBe(false);
+  });
+
+  it('adds the opening-depreciation row, before the lock, only when the register holds a brought-forward asset (#6792)', () => {
+    const open = buildMonthClose(ENTITY, b, { ...COUNTS, openingDepreciation: 2 });
+    expect(open.items.map((i) => i.key)).toEqual(['proposals', 'invoices', 'bank', 'marketplace', 'stock', 'vat', 'depreciation', 'opening_depreciation', 'lock']);
+    expect(open.items.find((i) => i.key === 'opening_depreciation')).toEqual({ key: 'opening_depreciation', count: 2, period: null });
+    expect(openKeys(open)).toContain('opening_depreciation');
+    // Matching: the row is there and done.
+    const done = buildMonthClose(ENTITY, b, { ...COUNTS, openingDepreciation: 0 });
+    expect(done.items.find((i) => i.key === 'opening_depreciation')).toEqual({ key: 'opening_depreciation', count: 0, period: null });
+    expect(openKeys(done)).not.toContain('opening_depreciation');
+    for (const none of [{ ...COUNTS, openingDepreciation: null }, { ...COUNTS }]) expect(buildMonthClose(ENTITY, b, none).items.some((i) => i.key === 'opening_depreciation')).toBe(false);
   });
 
   it('leaves out the items that do not apply, and counts the done yes or no items as 0', () => {

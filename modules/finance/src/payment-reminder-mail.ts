@@ -42,6 +42,8 @@ export const zPaymentReminderInvoice = z.object({
   invoiceCurrency: z.string().regex(/^[A-Z]{3}$/).optional(),
   foreignTotal: z.string().max(40).nullable().optional(),
   foreignAmountDue: z.string().max(40).nullable().optional(),
+  // An invoice entered behind the opening balance (#6898): worded as the opening balance, with no series.
+  opening: z.boolean().optional(),
 });
 const zPaymentReminderForeignTotal = z.object({
   currency: z.string().regex(/^[A-Z]{3}$/),
@@ -80,6 +82,7 @@ const LABELS = {
     columns: ['Hóa đơn', 'Ngày', 'Hạn thanh toán', 'Quá hạn', 'Còn phải thu'],
     days: (n: number) => `${n} ngày`,
     invoice: (symbol: string, number: string) => `số ${number}, ký hiệu ${symbol}`,
+    openingInvoice: (number: string) => `số dư đầu kỳ, hóa đơn số ${number}`,
     total: 'Tổng cộng',
     totalBooked: 'Tổng cộng (ghi sổ)',
     booked: (bookAmount: string) => `ghi sổ: ${bookAmount}`,
@@ -101,6 +104,7 @@ const LABELS = {
     columns: ['Invoice', 'Date', 'Due date', 'Overdue', 'Amount due'],
     days: (n: number) => `${n} day${n === 1 ? '' : 's'}`,
     invoice: (symbol: string, number: string) => `no. ${number}, series ${symbol}`,
+    openingInvoice: (number: string) => `opening balance, invoice no. ${number}`,
     total: 'Total',
     totalBooked: 'Total (booked)',
     booked: (bookAmount: string) => `booked: ${bookAmount}`,
@@ -122,6 +126,8 @@ const LABELS = {
 
 // An invoice's series and number come from an e-invoice file: one line each, whatever they hold.
 function invoiceName(invoice: PaymentReminderInvoice, lang: 'vi' | 'en'): string {
+  // An invoice behind the opening balance has no series: it is named as the opening balance's, with its number (#6898).
+  if (invoice.opening) return LABELS[lang].openingInvoice(oneLine(invoice.number, 50));
   const symbol = oneLine(invoice.series, 50) || '-';
   return LABELS[lang].invoice(symbol, oneLine(invoice.number, 50));
 }

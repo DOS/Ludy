@@ -3,7 +3,7 @@
 // annual data of 05/QTT-TNCN for staff who authorized the payer, and the withholding certificate data (03/TNCN). The query hands back a document the xlsx file and the print view both render.
 // Owners and admins only; a sensitive query (the audit row is written before the sealed identifiers are opened). Nothing is sent, nothing is filed.
 import { z } from 'zod';
-import { zId } from './schemas.ts';
+import { zId, zMoney } from './schemas.ts';
 
 export const HR_DECLARATION_KINDS = ['d02lt', 'kk', 'qtt', 'certificate', '01bhsb', '20dkthtct', 'labor_register', '01pli'] as const;
 export type HrDeclarationKind = (typeof HR_DECLARATION_KINDS)[number];
@@ -145,3 +145,217 @@ export type HrLaborCheckAudit = z.infer<typeof zHrLaborCheckAudit>;
 
 // More people than this in one declaration is refused with a message, never cut short: a file with some people missing must not exist.
 export const HR_DECLARATION_MAX_PEOPLE = 5000;
+
+// ============================================================================
+// Stage 13B (S13-2, #6741): Monthly BHXH C12 Excel/CSV Reconciliation & Ly Summary
+// ============================================================================
+
+export const HR_C12_IMPORT_MAX_ROWS = 2000;
+export const HR_C12_IMPORT_MAX_BYTES = 5 * 1024 * 1024;
+export const HR_C12_IMPORT_MAX_CSV_CHARS = 2_000_000;
+
+export const HR_C12_DISCREPANCY_STATUSES = ['matched', 'base_mismatch', 'missing_on_ludy', 'missing_on_c12'] as const;
+export type HrC12DiscrepancyStatus = (typeof HR_C12_DISCREPANCY_STATUSES)[number];
+
+export const HR_C12_MATCHED_BY = ['employee_code', 'insurance_number', 'name', 'ludy_only', 'unmatched'] as const;
+export type HrC12MatchedBy = (typeof HR_C12_MATCHED_BY)[number];
+
+export const HR_C12_RECONCILE_STATUSES = ['previewed', 'confirmed', 'archived'] as const;
+export type HrC12ReconcileStatus = (typeof HR_C12_RECONCILE_STATUSES)[number];
+
+export const HR_C12_AI_STATES = ['used', 'off', 'busy', 'budget', 'failed', 'no_data'] as const;
+export type HrC12AiState = (typeof HR_C12_AI_STATES)[number];
+
+const zHrC12Month = z.string().regex(/^\d{4}-(0[1-9]|1[0-2])$/, 'YYYY-MM');
+
+export const zHrC12SheetRow = z.strictObject({
+  rowNumber: z.number().int().min(1).max(HR_C12_IMPORT_MAX_ROWS + 50),
+  cells: z.array(z.string().max(500)).max(60),
+});
+export type HrC12SheetRow = z.infer<typeof zHrC12SheetRow>;
+
+const zHrC12FileInputBase = z.strictObject({
+  legalEntityId: zId.optional(),
+  periodMonth: zHrC12Month,
+  fileType: z.enum(['csv', 'xlsx']),
+  fileName: z.string().trim().min(1).max(255),
+  csvText: z.string().max(HR_C12_IMPORT_MAX_CSV_CHARS).optional(),
+  headers: z.array(z.string().max(200)).max(60).optional(),
+  rows: z.array(zHrC12SheetRow).max(HR_C12_IMPORT_MAX_ROWS).optional(),
+  matchByInsuranceNumber: z.boolean().default(false),
+});
+
+function validateHrC12FileInput(
+  value: z.infer<typeof zHrC12FileInputBase>,
+  ctx: z.RefinementCtx,
+): void {
+  if (value.fileType === 'csv') {
+    if (value.csvText === undefined || value.csvText.trim().length === 0) {
+      ctx.addIssue({ code: 'custom', path: ['csvText'], message: 'csvText is required for CSV BHXH C12 import' });
+    }
+    if (value.rows !== undefined || value.headers !== undefined) {
+      ctx.addIssue({ code: 'custom', path: ['rows'], message: 'headers/rows must not be passed with csvText' });
+    }
+  } else {
+    if (!value.headers || value.headers.length === 0) {
+      ctx.addIssue({ code: 'custom', path: ['headers'], message: 'headers parsed client-side are required for XLSX BHXH C12 import' });
+    }
+    if (!value.rows || value.rows.length === 0) {
+      ctx.addIssue({ code: 'custom', path: ['rows'], message: 'rows parsed client-side are required for XLSX BHXH C12 import' });
+    }
+    if (value.csvText !== undefined) {
+      ctx.addIssue({ code: 'custom', path: ['csvText'], message: 'csvText must not be passed for XLSX BHXH C12 import' });
+    }
+  }
+}
+
+export const zHrC12PreviewInput = zHrC12FileInputBase.superRefine(validateHrC12FileInput);
+export type HrC12PreviewInput = z.input<typeof zHrC12PreviewInput>;
+
+export const zHrC12SaveInput = zHrC12FileInputBase.superRefine(validateHrC12FileInput);
+export type HrC12SaveInput = z.input<typeof zHrC12SaveInput>;
+
+export const zHrC12DiscrepancyRow = z.object({
+  rowNumber: z.number().int().min(1).nullable(),
+  alias: z.string().regex(/^E\d+$/),
+  employeeId: zId.nullable(),
+  employeeName: z.string().max(200).nullable(),
+  status: z.enum(HR_C12_DISCREPANCY_STATUSES),
+  matchedBy: z.enum(HR_C12_MATCHED_BY),
+  c12Wage: zMoney,
+  ludyWage: zMoney,
+  wageDiff: zMoney,
+  c12EmployeeContrib: zMoney,
+  ludyEmployeeContrib: zMoney,
+  employeeContribDiff: zMoney,
+  c12EmployerContrib: zMoney,
+  ludyEmployerContrib: zMoney,
+  employerContribDiff: zMoney,
+  note: z.string().max(300).nullable(),
+});
+export type HrC12DiscrepancyRow = z.infer<typeof zHrC12DiscrepancyRow>;
+
+export const zHrC12Counts = z.strictObject({
+  totalC12Rows: z.number().int().min(0),
+  matchedCount: z.number().int().min(0),
+  baseMismatchCount: z.number().int().min(0),
+  missingOnLudyCount: z.number().int().min(0),
+  missingOnC12Count: z.number().int().min(0),
+});
+export type HrC12Counts = z.infer<typeof zHrC12Counts>;
+
+export const zHrC12Totals = z.strictObject({
+  c12TotalWage: zMoney,
+  c12TotalEmployeeContrib: zMoney,
+  c12TotalEmployerContrib: zMoney,
+  ludyTotalWage: zMoney,
+  ludyTotalEmployeeContrib: zMoney,
+  ludyTotalEmployerContrib: zMoney,
+  wageDiff: zMoney,
+  employeeContribDiff: zMoney,
+  employerContribDiff: zMoney,
+});
+export type HrC12Totals = z.infer<typeof zHrC12Totals>;
+
+export const zHrC12PreviewResult = z.object({
+  legalEntityId: zId,
+  periodMonth: zHrC12Month,
+  payrollRunId: zId.nullable(),
+  payrollRunStatus: z.string().nullable(),
+  sourceFilename: z.string().max(255),
+  fileSha256: z.string().regex(/^[0-9a-f]{64}$/),
+  duplicateRecordId: zId.nullable(),
+  counts: zHrC12Counts,
+  totals: zHrC12Totals,
+  rows: z.array(zHrC12DiscrepancyRow),
+  deterministicSummary: z.string(),
+  usedInsuranceNumberMatch: z.boolean(),
+});
+export type HrC12PreviewResult = z.infer<typeof zHrC12PreviewResult>;
+
+export const zHrC12ReconcileView = z.object({
+  id: zId,
+  legalEntityId: zId,
+  periodMonth: zHrC12Month,
+  payrollRunId: zId.nullable(),
+  sourceFilename: z.string().max(255),
+  fileSha256: z.string().regex(/^[0-9a-f]{64}$/),
+  counts: zHrC12Counts,
+  totals: zHrC12Totals,
+  discrepancies: z.array(zHrC12DiscrepancyRow),
+  status: z.enum(HR_C12_RECONCILE_STATUSES),
+  reconciledBy: zId.nullable(),
+  confirmedAt: z.string().nullable(),
+  createdAt: z.string(),
+  updatedAt: z.string(),
+});
+export type HrC12ReconcileView = z.infer<typeof zHrC12ReconcileView>;
+
+export const zHrC12SaveResult = z.object({
+  reconcile: zHrC12ReconcileView,
+  idempotent: z.boolean(),
+});
+export type HrC12SaveResult = z.infer<typeof zHrC12SaveResult>;
+
+export const zHrC12Ref = z.strictObject({
+  reconcileId: zId,
+});
+export type HrC12Ref = z.infer<typeof zHrC12Ref>;
+
+export const zHrC12ListAsk = z.strictObject({
+  legalEntityId: zId.optional(),
+  periodMonth: zHrC12Month.optional(),
+  limit: z.number().int().min(1).max(50).default(20),
+});
+export type HrC12ListAsk = z.input<typeof zHrC12ListAsk>;
+
+export const zHrC12ListResult = z.object({
+  legalEntityId: zId,
+  records: z.array(zHrC12ReconcileView),
+});
+export type HrC12ListResult = z.infer<typeof zHrC12ListResult>;
+
+export const zHrC12SummaryAsk = z
+  .strictObject({
+    reconcileId: zId.optional(),
+    legalEntityId: zId.optional(),
+    periodMonth: zHrC12Month.optional(),
+    lang: z.enum(['vi', 'en']).default('vi'),
+    withAi: z.boolean().default(true),
+    source: zHrC12PreviewInput.optional(),
+  })
+  .superRefine((value, ctx) => {
+    if (!value.reconcileId && !value.source) {
+      ctx.addIssue({
+        code: 'custom',
+        path: ['reconcileId'],
+        message: 'Either reconcileId or source must be supplied',
+      });
+    }
+  });
+export type HrC12SummaryAsk = z.input<typeof zHrC12SummaryAsk>;
+
+export const zHrC12SummaryResult = z.object({
+  reconcileId: zId.nullable(),
+  periodMonth: zHrC12Month,
+  aiState: z.enum(HR_C12_AI_STATES),
+  summary: z.string(),
+  deterministicSummary: z.string(),
+  counts: zHrC12Counts,
+  totals: zHrC12Totals,
+});
+export type HrC12SummaryResult = z.infer<typeof zHrC12SummaryResult>;
+
+export const zHrC12AiSourceAsk = z.strictObject({
+  reconcileId: zId.optional(),
+  legalEntityId: zId.optional(),
+  source: zHrC12PreviewInput.optional(),
+});
+export type HrC12AiSourceAsk = z.input<typeof zHrC12AiSourceAsk>;
+
+export const zHrC12AiAudit = z.strictObject({
+  reconcileId: zId.nullable(),
+  periodMonth: zHrC12Month,
+  aiState: z.enum(HR_C12_AI_STATES),
+});
+export type HrC12AiAudit = z.input<typeof zHrC12AiAudit>;

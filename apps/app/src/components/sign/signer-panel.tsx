@@ -53,6 +53,7 @@ export interface SignerPanelProps {
   onRemindViaZalo?: ((signerId: string) => void) | undefined;
   onCorrectSigner?: ((signer: SignSignerRecord) => void) | undefined;
   onStartInPerson?: ((signerId: string) => void) | undefined;
+  onOpenCounterQr?: ((signerId: string) => void) | undefined;
   currentUserId?: string | null | undefined;
   onStartSelfSign?: ((signerId: string) => void) | undefined;
   selfSignPendingId?: string | null | undefined;
@@ -88,6 +89,7 @@ export function SignerPanel({
   onRemindViaZalo,
   onCorrectSigner,
   onStartInPerson,
+  onOpenCounterQr,
   currentUserId,
   onStartSelfSign,
   selfSignPendingId,
@@ -330,6 +332,7 @@ export function SignerPanel({
                   {(canLinkOrRemind &&
                     ((onStartSelfSign && currentUserId && signer.userId === currentUserId && signer.signerRole !== 'cc') ||
                       (onStartInPerson && signer.signerRole !== 'cc') ||
+                      (onOpenCounterQr && isActiveEnvelope && signer.signerRole !== 'cc') ||
                       (onCopyZaloLink && signer.signerRole !== 'cc') ||
                       (onRemindViaZalo && signer.signerRole !== 'cc' && signer.deliveryMode === 'link') ||
                       (onRemindSigner && signer.signerRole !== 'cc' && signer.deliveryMode === 'email' && signer.email))) ||
@@ -352,6 +355,23 @@ export function SignerPanel({
                           data-testid={`signer-self-sign-btn-${signer.id}`}
                         >
                           {t('actions.startSelfSign')}
+                        </Button>
+                      ) : null}
+                      {canLinkOrRemind &&
+                      isActiveEnvelope &&
+                      onOpenCounterQr &&
+                      signer.signerRole !== 'cc' &&
+                      !signer.userId ? (
+                        <Button
+                          type="button"
+                          size="sm"
+                          variant="default"
+                          className="min-h-11"
+                          disabled={busy}
+                          onClick={() => onOpenCounterQr(signer.id)}
+                          data-testid={`signer-counter-qr-btn-${signer.id}`}
+                        >
+                          {t('actions.counterQr')}
                         </Button>
                       ) : null}
                       {canLinkOrRemind &&

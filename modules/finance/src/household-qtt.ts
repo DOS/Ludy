@@ -16,11 +16,24 @@
 //   figure HOUSEHOLD_PROVISIONAL_LABEL.
 // Amounts are decimal strings through decimal.js, never JS numbers.
 import { sql } from 'kysely';
-import { HOUSEHOLD_EXPENSE_GROUPS, HOUSEHOLD_QTT_FORM, vietnamToday, zHouseholdQtt, zHouseholdQttGet, type HouseholdQtt } from '@ludy/kernel-contract';
+import {
+  HOUSEHOLD_EXPENSE_GROUPS,
+  HOUSEHOLD_QTT_FORM,
+  vietnamToday,
+  zHouseholdQtt,
+  zHouseholdQttExpenseOverrideResult,
+  zHouseholdQttExpenseOverrideSet,
+  zHouseholdQttGet,
+  type HouseholdQtt,
+  type HouseholdQttExpenseDecision,
+  type HouseholdQttExpenseOverrideResult,
+  type HouseholdQttExpenseOverrideSet,
+} from '@ludy/kernel-contract';
 import type { MemberRole } from '@ludy/db';
-import { DomainError, defineQuery } from '@ludy/kernel-runtime';
+import { DomainError, defineCommand, defineQuery } from '@ludy/kernel-runtime';
 import { money, toMoney } from '@ludy/l10n-vn';
 import { groupRowFor } from './domain/household-expense.ts';
+import { applyQttExpenseRules, overrideKey, statusFromDecision, type QttExpenseCandidate, type QttExpenseOverrideRecord } from './domain/household-qtt-expense-rules.ts';
 import { pickInForce } from './domain/household-rules.ts';
 import { bandFor, computeQtt, reductionMemo, type QttHold } from './domain/household-qtt.ts';
 import { THRESHOLD_CODE } from './household-annual.ts';
@@ -30,9 +43,42 @@ import { salesTotalsOf } from './household-year-sales.ts';
 import { resolveLegalEntity } from './legal-entity.ts';
 
 const ALL: readonly MemberRole[] = ['owner', 'admin', 'member', 'viewer'];
+const MANAGERS: readonly MemberRole[] = ['owner', 'admin'];
 type Group = (typeof HOUSEHOLD_EXPENSE_GROUPS)[number];
 
+const SYSTEM_DOCUMENT_SOURCES = new Set([
+  'finance.depreciation',
+  'finance.stock_closing',
+  'finance.payroll_run',
+  'finance.bank_match',
+  'finance.channel_settlement',
+]);
+
+interface ExpenseLineRow {
+  entry_id: string;
+  line_no: number;
+  entry_date: string;
+  account_code: string;
+  description: string;
+  memo: string | null;
+  amount: string;
+  source_type: string;
+  invoice_series: string | null;
+  invoice_number: string | null;
+  doc_file_id: string | null;
+  cash_voucher_no: number | null;
+  cash_voucher_type: string | null;
+  cash_voucher_account: string | null;
+  journal_voucher_no: number | null;
+  has_cash_credit: boolean;
+  has_pit_counterparty: boolean;
+  has_insurance_counterparty: boolean;
+  has_wages_counterparty: boolean;
+}
+
 const notRequired = () => new DomainError('HOUSEHOLD_RETURN_NOT_REQUIRED', 422, 'Hộ kinh doanh này không phải quyết toán thuế thu nhập cá nhân năm (tờ khai 02/CNKD-TNCN-QTT) trong năm đã chọn');
+const expenseNotFound = () => new DomainError('HOUSEHOLD_QTT_EXPENSE_NOT_FOUND', 404, 'Không tìm thấy dòng chi phí này trong năm quyết toán đã chọn');
+const usersOnly = () => new DomainError('FORBIDDEN', 403, 'Chỉ người dùng mới xác nhận hoặc ghi đè chi phí được trừ trên bảng quyết toán');
 
 // What a held figure says when the file is asked for: the household can finish some of them, the accountant the rest.
 const HELD_MESSAGES: Readonly<Record<QttHold, string>> = {
@@ -175,6 +221,119 @@ export const householdQtt = defineQuery({
       costs[group] = costs[group].plus(net);
     }
 
+    // Decree 68/2026/ND-CP Art. 6.1-6.2: evaluate positive non-reversed class 6/8 expense lines and apply per-line human overrides.
+    const { rows: expenseLineRows } = await sql<ExpenseLineRow>`
+      SELECT
+        j.id::text AS entry_id,
+        l.line_no,
+        j.entry_date::text AS entry_date,
+        l.account_code,
+        j.description,
+        l.memo,
+        (l.debit - l.credit)::text AS amount,
+        j.source_type,
+        d.invoice_series,
+        d.invoice_number,
+        d.source_file_id::text AS doc_file_id,
+        cv.number AS cash_voucher_no,
+        cv.voucher_type AS cash_voucher_type,
+        cv.cash_account AS cash_voucher_account,
+        jv.number AS journal_voucher_no,
+        EXISTS (
+          SELECT 1 FROM ludy_finance.journal_line s
+          WHERE s.org_id = j.org_id AND s.entry_id = j.id AND s.account_code LIKE '111%' AND s.credit > 0
+        ) AS has_cash_credit,
+        EXISTS (
+          SELECT 1 FROM ludy_finance.journal_line s
+          WHERE s.org_id = j.org_id AND s.entry_id = j.id AND s.account_code LIKE '3335%'
+        ) AS has_pit_counterparty,
+        EXISTS (
+          SELECT 1 FROM ludy_finance.journal_line s
+          WHERE s.org_id = j.org_id AND s.entry_id = j.id
+            AND (s.account_code LIKE '3382%' OR s.account_code LIKE '3383%' OR s.account_code LIKE '3384%' OR s.account_code LIKE '3386%')
+        ) AS has_insurance_counterparty,
+        EXISTS (
+          SELECT 1 FROM ludy_finance.journal_line s
+          WHERE s.org_id = j.org_id AND s.entry_id = j.id AND s.account_code LIKE '334%'
+        ) AS has_wages_counterparty
+      FROM ludy_finance.journal_entry j
+      INNER JOIN ludy_finance.journal_line l
+        ON l.org_id = j.org_id AND l.entry_id = j.id
+      LEFT JOIN ludy_finance.purchase_document d
+        ON j.source_type = 'finance.purchase_document' AND d.org_id = j.org_id AND d.id = j.source_id
+      LEFT JOIN ludy_finance.cash_voucher cv
+        ON j.source_type = 'finance.cash_voucher' AND cv.org_id = j.org_id AND cv.id = j.source_id
+      LEFT JOIN ludy_finance.journal_voucher jv
+        ON j.source_type = 'finance.journal_voucher' AND jv.org_id = j.org_id AND jv.id = j.source_id
+      WHERE j.org_id = ${ctx.orgId}
+        AND j.legal_entity_id = ${entity}
+        AND j.entry_date >= ${from}
+        AND j.entry_date <= ${to}
+        AND j.reverses_entry_id IS NULL
+        AND NOT EXISTS (
+          SELECT 1 FROM ludy_finance.journal_entry r
+          WHERE r.org_id = j.org_id AND r.reverses_entry_id = j.id
+        )
+        AND l.account_code ~ '^[68]'
+        AND l.debit > l.credit
+      ORDER BY j.entry_date ASC, j.created_at ASC, j.id ASC, l.line_no ASC
+    `.execute(ctx.trx);
+
+    const overrideRows = await ctx.trx
+      .selectFrom('ludy_finance.household_qtt_expense_override')
+      .select(['entry_id', 'line_no', 'decision', 'note', 'decided_at'])
+      .where('org_id', '=', ctx.orgId)
+      .where('legal_entity_id', '=', entity)
+      .where('tax_year', '=', input.year)
+      .execute();
+
+    const overrides = new Map<string, QttExpenseOverrideRecord>();
+    for (const o of overrideRows) {
+      overrides.set(overrideKey(o.entry_id, o.line_no), {
+        decision: o.decision as HouseholdQttExpenseDecision,
+        note: o.note,
+        decidedAt: o.decided_at instanceof Date ? o.decided_at.toISOString() : String(o.decided_at),
+      });
+    }
+
+    const candidates: QttExpenseCandidate[] = expenseLineRows.map((row) => {
+      const groupRow = groupRowFor(row.account_code, mapRows, to);
+      const invoiceRef = row.invoice_number && row.invoice_number.trim() !== '' ? `${row.invoice_series ? `${row.invoice_series}-` : ''}${row.invoice_number.trim()}` : null;
+      const voucherRef =
+        row.cash_voucher_no !== null
+          ? `${row.cash_voucher_type === 'receipt' ? 'PT' : 'PC'}-${row.cash_voucher_no}`
+          : row.journal_voucher_no !== null
+            ? `PKT-${row.journal_voucher_no}`
+            : null;
+      const hasDocument = invoiceRef !== null || row.doc_file_id !== null || row.cash_voucher_no !== null || row.journal_voucher_no !== null || SYSTEM_DOCUMENT_SOURCES.has(row.source_type);
+      const paidInCash = row.has_cash_credit || (row.cash_voucher_no !== null && row.cash_voucher_type === 'payment' && (row.cash_voucher_account ?? '').startsWith('111'));
+      return {
+        entryId: row.entry_id,
+        lineNo: row.line_no,
+        date: row.entry_date,
+        accountCode: row.account_code,
+        group: groupRow ? (groupRow.expense_group as Group) : null,
+        reference: invoiceRef ?? voucherRef,
+        description: row.description,
+        memo: row.memo,
+        amount: row.amount,
+        hasDocument,
+        paidInCash,
+        hasPitCounterparty: row.has_pit_counterparty,
+        hasCompulsoryInsuranceCounterparty: row.has_insurance_counterparty,
+        hasWagesCounterparty: row.has_wages_counterparty,
+      };
+    });
+
+    const expenseEval = applyQttExpenseRules(candidates, overrides, { representativeName: profile.representativeName });
+    for (const group of HOUSEHOLD_EXPENSE_GROUPS) {
+      costs[group] = costs[group].minus(money(expenseEval.excludedByGroup[group]));
+    }
+    if (money(expenseEval.excludedUnmapped).gt(0)) {
+      const remainingUnmapped = unmappedGross.minus(money(expenseEval.excludedUnmapped));
+      unmappedGross = remainingUnmapped.gt(0) ? remainingUnmapped : money(0);
+    }
+
     // [12]: the band of the year's revenue among the rows in force on the last day.
     const rateRows = await ctx.trx
       .selectFrom('ludy_finance.household_income_rate')
@@ -242,6 +401,8 @@ export const householdQtt = defineQuery({
       rate: band ? { revenueOver: band.revenueOver, percent: band.percent, effectiveFrom: band.effectiveFrom, status: band.status } : null,
       threshold,
       unmappedCosts: toMoney(unmappedGross),
+      flaggedExpenses: expenseEval.flaggedExpenses,
+      excludedExpensesTotal: expenseEval.excludedExpensesTotal,
       holds: result.holds,
       notes,
       entered,
@@ -252,4 +413,112 @@ export const householdQtt = defineQuery({
   },
 });
 
+export const householdQttExpenseOverride = defineCommand({
+  name: 'finance.household.qtt_expense_override',
+  input: zHouseholdQttExpenseOverrideSet,
+  risk: 'R2',
+  sideEffect: 'internal',
+  access: MANAGERS,
+  handler: async (ctx, input: HouseholdQttExpenseOverrideSet): Promise<HouseholdQttExpenseOverrideResult> => {
+    if (ctx.actor.type !== 'user') throw usersOnly();
+    const userId = ctx.actor.userId;
+    const entity = await resolveLegalEntity(ctx, input.legalEntityId);
+    const yearStart = `${input.year}-01-01`;
+    const to = `${input.year}-12-31`;
+
+    // Verify the entity is an income-method household in force for this tax year (using the year's end date so a mid-year switch to income is supported).
+    const opened = await ctx.trx
+      .selectFrom('ludy_finance.household_profile')
+      .select('effective_from')
+      .where('org_id', '=', ctx.orgId)
+      .where('legal_entity_id', '=', entity)
+      .orderBy('effective_from', 'asc')
+      .limit(1)
+      .executeTakeFirst();
+    if (!opened || opened.effective_from > to) throw notRequired();
+    const from = yearStart > opened.effective_from ? yearStart : opened.effective_from;
+    const profile = (await householdProfileView(ctx, entity, to)).profile;
+    if (!profile || profile.pitMethod !== 'income') throw notRequired();
+
+    // Verify the target expense line exists in this entity and tax year and is a positive class 6/8 expense line.
+    const lineRow = await ctx.trx
+      .selectFrom('ludy_finance.journal_entry as j')
+      .innerJoin('ludy_finance.journal_line as l', (join) => join.onRef('l.org_id', '=', 'j.org_id').onRef('l.entry_id', '=', 'j.id'))
+      .select(['l.account_code'])
+      .where('j.org_id', '=', ctx.orgId)
+      .where('j.legal_entity_id', '=', entity)
+      .where('j.id', '=', input.entryId)
+      .where('l.line_no', '=', input.lineNo)
+      .where('j.entry_date', '>=', from)
+      .where('j.entry_date', '<=', to)
+      .where('j.reverses_entry_id', 'is', null)
+      .where(sql<boolean>`l.account_code ~ '^[68]'`)
+      .where(sql<boolean>`l.debit > l.credit`)
+      .executeTakeFirst();
+    if (!lineRow) throw expenseNotFound();
+
+    const trimmedExplanation = input.note && input.note.trim().length > 0 ? input.note.trim() : null;
+    const hasExplanation = trimmedExplanation !== null;
+    await sql`SELECT pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtextextended(${`finance.household_qtt_expense_override:${ctx.orgId}:${entity}:${input.year}:${input.entryId}:${input.lineNo}`}, 0))`.execute(ctx.trx);
+
+    const before = await ctx.trx
+      .selectFrom('ludy_finance.household_qtt_expense_override')
+      .select(['decision'])
+      .where('org_id', '=', ctx.orgId)
+      .where('legal_entity_id', '=', entity)
+      .where('tax_year', '=', input.year)
+      .where('entry_id', '=', input.entryId)
+      .where('line_no', '=', input.lineNo)
+      .executeTakeFirst();
+
+    const decidedAt = ctx.now;
+    await ctx.trx
+      .insertInto('ludy_finance.household_qtt_expense_override')
+      .values({
+        org_id: ctx.orgId,
+        legal_entity_id: entity,
+        tax_year: input.year,
+        entry_id: input.entryId,
+        line_no: input.lineNo,
+        decision: input.decision,
+        note: trimmedExplanation,
+        decided_by: userId,
+        decided_at: decidedAt,
+      })
+      .onConflict((oc) =>
+        oc.columns(['org_id', 'legal_entity_id', 'tax_year', 'entry_id', 'line_no']).doUpdateSet({
+          decision: input.decision,
+          note: trimmedExplanation,
+          decided_by: userId,
+          decided_at: decidedAt,
+        }),
+      )
+      .execute();
+
+    ctx.audit({
+      legal_entity_id: entity,
+      year: input.year,
+      entry_id: input.entryId,
+      line_no: input.lineNo,
+      account_code: lineRow.account_code,
+      decision: input.decision,
+      previous_decision: before?.decision ?? null,
+      has_note: hasExplanation,
+    });
+
+    const status = statusFromDecision(input.decision);
+    return zHouseholdQttExpenseOverrideResult.parse({
+      legalEntityId: entity,
+      year: input.year,
+      entryId: input.entryId,
+      lineNo: input.lineNo,
+      decision: input.decision,
+      status: status === 'overridden_deductible' ? 'overridden_deductible' : 'confirmed_excluded',
+      note: trimmedExplanation,
+      decidedAt: decidedAt.toISOString(),
+    });
+  },
+});
+
+export const householdQttCommands = [householdQttExpenseOverride];
 export const householdQttQueries = [householdQtt];

@@ -11,6 +11,7 @@ import {
   ASK_BOOKS_ENTRIES,
   ASK_BOOKS_QUESTION_MAX,
   askBooksPickOptions,
+  vietnamToday,
   type AskBooksAnswer,
   type AskBooksCard,
   type AskBooksEntry,
@@ -45,11 +46,6 @@ const DEFAULT_PERIOD: Record<AskBooksEntry, AskBooksRelativeToken> = {
 
 // 44 px high on every screen: a target a thumb has to hit.
 const LINK_CLASS = 'inline-flex min-h-11 items-center text-sm text-link hover:underline';
-
-const localToday = (): string => {
-  const now = new Date();
-  return `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`;
-};
 
 function ReportLink({ slug, card, children }: { slug: string; card: AskBooksCard; children: string }) {
   const params = { slug };
@@ -96,7 +92,7 @@ export function AskBooksAnswerView({
   };
   // The periods to change to, with the one on the card always among them (a year or a quarter older than the list goes back would otherwise show as the first option).
   const options = (entry: AskBooksEntry, current: AskBooksCard['period']) => {
-    const list = askBooksPickOptions(entry, localToday(), fiscalYearEndMonth);
+    const list = askBooksPickOptions(entry, vietnamToday(), fiscalYearEndMonth);
     return list.some((o) => o.value === current.value) ? list : [{ kind: current.kind, value: current.value }, ...list];
   };
   // A total and an advance are named by the entry they belong to (only the entries that have one); every other figure has one name.

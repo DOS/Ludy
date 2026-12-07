@@ -1,0 +1,328 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// The year-end revaluation worksheet of foreign-currency balances, on the Kế toán Tổng quan (#6896, slice 1): for a reporting date, the open foreign-currency invoices from the books and the balances the books cannot
+// know (foreign cash and bank, loans, deposits: typed here), each set at the rate typed for its currency, with the difference and where it goes under the entity's regime. A WORKSHEET: nothing is posted or stored, the
+// card says so on its face and labels every figure provisional until the accountant confirms it (#61). One rate per currency for assets and liabilities alike, never fixed or fetched. No AI part.
+import { useQuery } from '@tanstack/react-query';
+import { Link } from '@tanstack/react-router';
+import { useState } from 'react';
+import { useTranslations } from 'use-intl';
+import type { FxRevaluation, FxRevaluationRow } from '@ludy/kernel-contract';
+import { Alert, AlertDescription } from '@ludy/ui/components/alert';
+import { Button, buttonVariants } from '@ludy/ui/components/button';
+import { Card } from '@ludy/ui/components/card';
+import { Checkbox } from '@ludy/ui/components/checkbox';
+import { Input } from '@ludy/ui/components/input';
+import { Label } from '@ludy/ui/components/label';
+import { NativeSelect, NativeSelectOption } from '@ludy/ui/components/native-select';
+import { useFormat } from '../i18n/provider.tsx';
+import { errorMessage, orpc } from '../lib/api.ts';
+import { FX_CURRENCIES, defaultFxDate, emptyFxRow, fxItemsOf, fxRatesOf, type FxRowDraft } from '../lib/fx-revaluation.ts';
+import { fxRevaluationVoucher, fxVoucherToJournalCopy, postedFxRevaluation } from '../lib/fx-revaluation-voucher.ts';
+import type { JournalCopy } from '../lib/journal-voucher.ts';
+import { canEnterVoucher } from '../lib/vouchers.ts';
+import { JournalVoucherFormPanel } from '../routes/journal-voucher.tsx';
+import { ErrorText } from './ui.tsx';
+
+const FIELD = 'min-h-11 md:min-h-8';
+
+// The worksheet of a read: the rule and where the difference goes, the rows, the totals and what the rule leaves out.
+function FxRevaluationTable({ data, excluded, onToggle }: { data: FxRevaluation; excluded: ReadonlySet<string>; onToggle: (documentId: string) => void }) {
+  const t = useTranslations('financeOverview.fx');
+  const f = useFormat();
+  const outcome = (r: FxRevaluationRow) => (r.excluded ? t('excludedBadge') : t(`outcome.${r.outcome}`));
+  return (
+    <div data-testid="fx-table">
+      <Alert role="note" className="mb-3" data-testid="fx-rule">
+        <AlertDescription>
+          {t(data.regime === 'tt99' ? 'ruleTt99' : 'ruleTt133')} {t(data.destination === 'tt99_direct' ? 'destTt99' : 'destTt133')}
+        </AlertDescription>
+      </Alert>
+      <p className="mb-3 text-xs text-subtle-foreground" data-testid="fx-as-at-note">{t('asAtNote')}</p>
+      {data.truncated && (
+        <Alert role="note" className="mb-3" data-testid="fx-truncated">
+          <AlertDescription>{t('truncated')}</AlertDescription>
+        </Alert>
+      )}
+      {data.rows.length === 0 ? (
+        <p className="py-3 text-sm text-subtle-foreground" data-testid="fx-empty">{t('empty')}</p>
+      ) : (
+        <div className="overflow-x-auto">
+          <table className="w-full min-w-[44rem] text-sm">
+            <caption className="sr-only">{t('tableCaption')}</caption>
+            <thead>
+              <tr className="border-b text-left text-xs text-subtle-foreground">
+                <th scope="col" className="py-2 pr-3 font-medium">{t('col.item')}</th>
+                <th scope="col" className="py-2 pr-3 font-medium">{t('col.account')}</th>
+                <th scope="col" className="py-2 pr-3 text-right font-medium">{t('col.foreign')}</th>
+                <th scope="col" className="py-2 pr-3 text-right font-medium">{t('col.book')}</th>
+                <th scope="col" className="py-2 pr-3 text-right font-medium">{t('col.revalued')}</th>
+                <th scope="col" className="py-2 pr-3 text-right font-medium">{t('col.difference')}</th>
+                <th scope="col" className="py-2 font-medium">{t('col.outcome')}</th>
+              </tr>
+            </thead>
+            <tbody>
+              {data.rows.map((r, index) => (
+                <tr key={`${r.documentId ?? 'typed'}-${index}`} className={`border-b ${r.excluded ? 'text-subtle-foreground' : ''}`} data-testid="fx-row" data-outcome={r.excluded ? 'excluded' : r.outcome}>
+                  <td className="py-2 pr-3">
+                    {r.label}
+                    {r.documentId && (
+                      <span className="mt-1 flex items-center gap-2 text-xs">
+                        <Checkbox id={`fx-ex-${r.documentId}`} aria-label={`${t('leaveOut')}: ${r.label}`} checked={excluded.has(r.documentId)} onCheckedChange={() => onToggle(r.documentId as string)} />
+                        <Label htmlFor={`fx-ex-${r.documentId}`} className="text-xs">{t('leaveOut')}</Label>
+                      </span>
+                    )}
+                  </td>
+                  <td className="py-2 pr-3 font-mono">{r.account}</td>
+                  <td className="py-2 pr-3 text-right font-mono tabular-nums">{r.foreignBalance} {r.currency}</td>
+                  <td className="py-2 pr-3 text-right font-mono tabular-nums">{f.money(r.bookVnd)}</td>
+                  <td className="py-2 pr-3 text-right font-mono tabular-nums">{r.revaluedVnd === null ? '' : f.money(r.revaluedVnd)}</td>
+                  <td className="py-2 pr-3 text-right font-mono tabular-nums">{r.difference === null ? '' : f.money(r.difference)}</td>
+                  <td className="py-2">{outcome(r)}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      )}
+      {data.needsRate > 0 && <p className="mt-2 text-sm" data-testid="fx-needs-rate">{t('needsRate', { count: data.needsRate })}</p>}
+      <dl className="mt-3 grid grid-cols-[auto_1fr] gap-x-6 gap-y-1 text-sm" data-testid="fx-totals">
+        <dt className="text-subtle-foreground">{t('gain')}</dt>
+        <dd className="text-right font-mono tabular-nums" data-testid="fx-gain">{f.money(data.totals.gain)}</dd>
+        <dt className="text-subtle-foreground">{t('loss')}</dt>
+        <dd className="text-right font-mono tabular-nums" data-testid="fx-loss">{f.money(data.totals.loss)}</dd>
+        <dt className="font-medium">{t('net')}</dt>
+        <dd className="text-right font-mono font-medium tabular-nums" data-testid="fx-net">{f.money(data.totals.net)}</dd>
+      </dl>
+      {data.byCurrency.length > 1 && (
+        <ul className="mt-2 text-xs text-subtle-foreground" data-testid="fx-by-currency">
+          {data.byCurrency.map((c) => (
+            <li key={c.currency}>{t('byCurrency', { currency: c.currency, gain: f.money(c.gain), loss: f.money(c.loss), net: f.money(c.net) })}</li>
+          ))}
+        </ul>
+      )}
+      <div className="mt-3 text-xs text-subtle-foreground" data-testid="fx-not-revalued">
+        <p className="font-medium">{t('notRevaluedTitle')}</p>
+        <ul className="list-disc pl-5">
+          {data.notRevalued.map((key) => (
+            <li key={key}>{t(`notRevalued.${key}`)}</li>
+          ))}
+        </ul>
+      </div>
+    </div>
+  );
+}
+
+function RowEditor({ index, row, bad, onChange, onRemove }: { index: number; row: FxRowDraft; bad: boolean; onChange: (row: FxRowDraft) => void; onRemove: () => void }) {
+  const t = useTranslations('financeOverview.fx');
+  const id = `fx-row-${index}`;
+  return (
+    <div className="flex flex-wrap items-end gap-2" data-testid="fx-typed-row">
+      <div>
+        <Label htmlFor={`${id}-account`} className="text-xs">{t('typed.account')}</Label>
+        <Input id={`${id}-account`} className={`${FIELD} w-24`} inputMode="numeric" autoComplete="off" value={row.account} aria-invalid={bad} onChange={(e) => onChange({ ...row, account: e.target.value })} />
+      </div>
+      <div>
+        <Label htmlFor={`${id}-currency`} className="text-xs">{t('typed.currency')}</Label>
+        <NativeSelect id={`${id}-currency`} className={`${FIELD} w-24`} value={row.currency} onChange={(e) => onChange({ ...row, currency: e.target.value })}>
+          {FX_CURRENCIES.map((c) => (
+            <NativeSelectOption key={c} value={c}>{c}</NativeSelectOption>
+          ))}
+        </NativeSelect>
+      </div>
+      <div>
+        <Label htmlFor={`${id}-foreign`} className="text-xs">{t('typed.foreign')}</Label>
+        <Input id={`${id}-foreign`} className={`${FIELD} w-36`} inputMode="decimal" autoComplete="off" value={row.foreign} aria-invalid={bad} onChange={(e) => onChange({ ...row, foreign: e.target.value })} />
+      </div>
+      <div>
+        <Label htmlFor={`${id}-book`} className="text-xs">{t('typed.book')}</Label>
+        <Input id={`${id}-book`} className={`${FIELD} w-40`} inputMode="numeric" autoComplete="off" value={row.book} aria-invalid={bad} onChange={(e) => onChange({ ...row, book: e.target.value })} />
+      </div>
+      <div>
+        <Label htmlFor={`${id}-label`} className="text-xs">{t('typed.label')}</Label>
+        <Input id={`${id}-label`} className={`${FIELD} w-44`} autoComplete="off" maxLength={200} value={row.label} onChange={(e) => onChange({ ...row, label: e.target.value })} />
+      </div>
+      <Button type="button" variant="outline" className="min-h-11 md:min-h-8" onClick={onRemove}>
+        {t('typed.remove')}
+      </Button>
+    </div>
+  );
+}
+
+export function FxRevaluationCard({ slug, legalEntityId, ready, today = new Date() }: { slug: string; legalEntityId?: string | undefined; ready: boolean; today?: Date }) {
+  const t = useTranslations('financeOverview.fx');
+  const f = useFormat();
+  const [asOf, setAsOf] = useState(() => defaultFxDate(today));
+  const [bank, setBank] = useState('');
+  const [rateTexts, setRateTexts] = useState<Record<string, string>>({});
+  const [drafts, setDrafts] = useState<FxRowDraft[]>([]);
+  const [excluded, setExcluded] = useState<ReadonlySet<string>>(new Set());
+  // The pre-filled general journal voucher panel opened from the worksheet (#6934); nothing is posted until approved in the Inbox.
+  const [voucherOpen, setVoucherOpen] = useState<{ seq: number; copy: JournalCopy } | null>(null);
+  // What was last asked: the card reads on the first look and again only when the user presses the button, so typing never fires a read.
+  const [asked, setAsked] = useState<{ asOf: string; bankName?: string; rates: Array<{ currency: string; rate: string }>; items: ReturnType<typeof fxItemsOf>['items']; excludedDocumentIds: string[] }>(() => ({
+    asOf: defaultFxDate(today),
+    rates: [],
+    items: [],
+    excludedDocumentIds: [],
+  }));
+  // Another legal entity starts from empty: what was typed for one entity (rates, rows, the invoices left out) never rides to the next. Reset during render, so the first paint of the new entity is already clean.
+  const [seenEntity, setSeenEntity] = useState(legalEntityId);
+  if (seenEntity !== legalEntityId) {
+    setSeenEntity(legalEntityId);
+    setBank('');
+    setRateTexts({});
+    setDrafts([]);
+    setExcluded(new Set());
+    setVoucherOpen(null);
+    setAsked({ asOf, rates: [], items: [], excludedDocumentIds: [] });
+  }
+  const { rates, invalid: badRates } = fxRatesOf(rateTexts);
+  const { items, invalid: badRows } = fxItemsOf(drafts);
+  const dateOk = /^\d{4}-\d{2}-\d{2}$/.test(asOf);
+  const canAsk = dateOk && badRates.length === 0 && badRows.length === 0;
+  const input = { ...asked, ...(legalEntityId ? { legalEntityId } : {}) };
+  const read = useQuery({ ...orpc.financeFxRevaluation.get.queryOptions({ input }), enabled: ready, retry: false });
+  const org = useQuery(orpc.org.get.queryOptions());
+  const data = read.data;
+  const entryDate = data?.asOf ?? asked.asOf;
+  const journal = useQuery({
+    ...orpc.journal.list.queryOptions({ input: { from: entryDate, to: entryDate, ...(legalEntityId ? { legalEntityId } : {}) } }),
+    enabled: ready && Boolean(data),
+    retry: false,
+  });
+  const canPropose = canEnterVoucher(org.data?.role);
+  const posted = data && journal.data ? postedFxRevaluation(journal.data, data.asOf) : null;
+  const voucherResult = data ? fxRevaluationVoucher(data, { body: t('voucher.description') }) : null;
+  const ask = () => {
+    setVoucherOpen(null);
+    setAsked({ asOf, ...(bank.trim() !== '' ? { bankName: bank.trim() } : {}), rates, items, excludedDocumentIds: [...excluded] });
+  };
+  return (
+    <section aria-labelledby="overview-fx" className="mt-8" data-testid="fx-revaluation">
+      <Card className="p-4">
+        <h2 id="overview-fx" className="text-sm font-semibold">{t('title')}</h2>
+        <p className="mt-1 text-xs text-subtle-foreground">{t('subtitle')}</p>
+        <p className="mt-2 flex flex-wrap items-center gap-2 text-xs">
+          <span className="rounded border px-1.5 py-0.5 font-semibold text-foreground" data-testid="fx-badge">{t('badge')}</span>
+          <span className="text-subtle-foreground" data-testid="fx-provisional">{t('provisional')}</span>
+        </p>
+        <div className="mt-3 flex flex-wrap items-end gap-3">
+          <div>
+            <Label htmlFor="fx-date" className="text-xs">{t('date')}</Label>
+            <Input id="fx-date" className={`${FIELD} w-44`} type="date" value={asOf} aria-invalid={!dateOk} onChange={(e) => setAsOf(e.target.value)} />
+          </div>
+          <div>
+            <Label htmlFor="fx-bank" className="text-xs">{t('bank')}</Label>
+            <Input id="fx-bank" className={`${FIELD} w-56`} autoComplete="off" maxLength={200} value={bank} aria-describedby="fx-bank-hint" onChange={(e) => setBank(e.target.value)} />
+          </div>
+          {(data?.currencies ?? []).map((c) => (
+            <div key={c.currency}>
+              <Label htmlFor={`fx-rate-${c.currency}`} className="text-xs">{t('rateFor', { currency: c.currency })}</Label>
+              <Input
+                id={`fx-rate-${c.currency}`}
+                className={`${FIELD} w-40`}
+                inputMode="decimal"
+                autoComplete="off"
+                value={rateTexts[c.currency] ?? c.rate ?? ''}
+                aria-invalid={badRates.includes(c.currency)}
+                onChange={(e) => setRateTexts({ ...rateTexts, [c.currency]: e.target.value })}
+              />
+            </div>
+          ))}
+        </div>
+        <p id="fx-bank-hint" className="mt-1 text-xs text-subtle-foreground">{t('rateHint')}</p>
+        <div className="mt-3 space-y-2" data-testid="fx-typed">
+          <p className="text-xs font-medium">{t('typed.title')}</p>
+          <p className="text-xs text-subtle-foreground">{t('typed.hint')}</p>
+          {drafts.map((row, index) => (
+            <RowEditor key={row.id} index={index} row={row} bad={badRows.includes(index)} onChange={(next) => setDrafts(drafts.map((d, i) => (i === index ? next : d)))} onRemove={() => setDrafts(drafts.filter((_, i) => i !== index))} />
+          ))}
+          <Button type="button" variant="outline" className="min-h-11 md:min-h-8" onClick={() => setDrafts([...drafts, emptyFxRow()])}>
+            {t('typed.add')}
+          </Button>
+        </div>
+        <div className="mt-3">
+          <Button type="button" className="min-h-11 md:min-h-8" disabled={!canAsk || read.isFetching} onClick={() => ask()} data-testid="fx-work-out">
+            {t('workOut')}
+          </Button>
+          {!canAsk && <span className="ml-3 text-xs text-destructive" role="alert">{t('invalidInput')}</span>}
+        </div>
+        {read.isError && <ErrorText>{errorMessage(read.error)}</ErrorText>}
+        {data && (
+          <div className="mt-4">
+            <FxRevaluationTable
+              data={data}
+              excluded={excluded}
+              onToggle={(id) => {
+                const next = new Set(excluded);
+                if (next.has(id)) next.delete(id);
+                else next.add(id);
+                setExcluded(next);
+                // Only the list of invoices left out changes: the rest of the last ask stays, so a half-typed row or rate is neither sent nor lost.
+                setAsked({ ...asked, excludedDocumentIds: [...next] });
+              }}
+            />
+            <div className="mt-4 space-y-2 border-t pt-4" data-testid="fx-voucher-section">
+              {posted ? (
+                <Alert role="status" data-testid="fx-posted">
+                  <AlertDescription className="flex flex-wrap items-center justify-between gap-2">
+                    <span>
+                      {posted.voucher?.code
+                        ? t('voucher.postedWithCode', { code: posted.voucher.code, date: f.date(data.asOf) })
+                        : t('voucher.posted', { date: f.date(data.asOf) })}
+                    </span>
+                    <Link
+                      to="/o/$slug/journal"
+                      params={{ slug }}
+                      search={{ from: posted.entryDate, to: posted.entryDate }}
+                      hash={`entry-${posted.id}`}
+                      className={`${buttonVariants({ variant: 'outline', size: 'sm' })} min-h-11 md:min-h-8`}
+                      data-testid="fx-posted-link"
+                    >
+                      {t('voucher.openEntry')}
+                    </Link>
+                  </AlertDescription>
+                </Alert>
+              ) : canPropose && voucherResult ? (
+                <div className="flex flex-wrap items-center gap-3" data-testid="fx-voucher-action">
+                  <Button
+                    type="button"
+                    className="min-h-11 md:min-h-8"
+                    disabled={!voucherResult.ok}
+                    aria-describedby={voucherResult.ok ? undefined : 'fx-voucher-block'}
+                    onClick={() => {
+                      if (!voucherResult.ok) return;
+                      setVoucherOpen((prev) => ({ seq: (prev?.seq ?? 0) + 1, copy: fxVoucherToJournalCopy(voucherResult.voucher, t('voucher.note')) }));
+                    }}
+                    data-testid="fx-propose-button"
+                  >
+                    {t('voucher.button')}
+                  </Button>
+                  {!voucherResult.ok && (
+                    <p id="fx-voucher-block" className="text-xs text-subtle-foreground" data-testid="fx-voucher-block" data-block={voucherResult.block}>
+                      {t(`voucher.blocks.${voucherResult.block}`)}
+                    </p>
+                  )}
+                </div>
+              ) : null}
+              <p className="text-xs text-subtle-foreground" data-testid="fx-inbox-disclosure">
+                {t('voucher.inboxNote')}
+              </p>
+              <p className="text-xs text-subtle-foreground" data-testid="fx-reversal-disclosure">
+                {t('voucher.reversalNote')}
+              </p>
+            </div>
+          </div>
+        )}
+      </Card>
+      {voucherOpen && data && (
+        <JournalVoucherFormPanel
+          key={`fx-${data.asOf}-${data.legalEntityId}-${voucherOpen.seq}`}
+          slug={slug}
+          copyFrom={voucherOpen.copy}
+          onClose={() => setVoucherOpen(null)}
+        />
+      )}
+    </section>
+  );
+}

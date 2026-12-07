@@ -389,17 +389,16 @@ describe('Projects Delivery Pro Slice 1 (#6486)', () => {
     queryClientState.current.setQueryData(['projects', 'board', { projectId: PROJECT_ID }], board);
 
     const viHtml = renderToStaticMarkup(wrap('vi', <ProjectDetailView initialView="board" />));
-    expect(viHtml).toContain('data-testid="project-priority-filter"');
-    expect(viHtml).toContain('data-testid="project-issue-type-filter"');
-    expect(viHtml).toContain(catalog('vi').projects.softwareMeta.filters.priorityAll);
-    expect(viHtml).toContain(catalog('vi').projects.softwareMeta.filters.issueTypeAll);
-    expect(viHtml).not.toMatch(/(?:^|\s)id="project-priority-filter"/);
-    expect(viHtml).not.toMatch(/(?:^|\s)id="project-issue-type-filter"/);
+    expect(viHtml).toContain('data-testid="project-filter-button"');
+    expect(viHtml).toContain('data-testid="project-display-button"');
+    expect(viHtml).toContain(catalog('vi').projects.filterPopover.button);
+    expect(viHtml).toContain(catalog('vi').projects.display.button);
+    expect(viHtml).not.toContain('data-testid="project-active-filters-strip"');
     expect(viHtml).toContain('min-h-11');
 
     const enHtml = renderToStaticMarkup(wrap('en', <ProjectDetailView initialView="board" />));
-    expect(enHtml).toContain(catalog('en').projects.softwareMeta.filters.priorityAll);
-    expect(enHtml).toContain(catalog('en').projects.softwareMeta.filters.issueTypeAll);
+    expect(enHtml).toContain(catalog('en').projects.filterPopover.button);
+    expect(enHtml).toContain(catalog('en').projects.display.button);
   });
 
   it('renders ProjectSavedViewsBar with own + shared views cleanly', () => {

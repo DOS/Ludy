@@ -145,7 +145,10 @@ suite('disposal voucher of a fixed asset (#6711)', () => {
 
   it('proposes once: an ended asset cannot be ended again', async () => {
     const before = await proposalCount();
-    await expect(end(cnc, '2026-04', 'disposed')).rejects.toMatchObject({ code: 'ASSET_ENDED' });
+    // Another month is refused with ASSET_END_MONTH_SET; the same month with a standing disposal proposal is refused with ASSET_DISPOSAL_PROPOSED; a plain second end without a disposal stays ASSET_ENDED (#6715).
+    await expect(end(cnc, '2026-04', 'disposed')).rejects.toMatchObject({ code: 'ASSET_END_MONTH_SET', status: 422 });
+    await expect(end(cnc, '2026-03', 'disposed')).rejects.toMatchObject({ code: 'ASSET_DISPOSAL_PROPOSED', status: 409 });
+    await expect(end(cnc, '2026-04')).rejects.toMatchObject({ code: 'ASSET_ENDED', status: 409 });
     expect(await proposalCount()).toBe(before);
   });
 

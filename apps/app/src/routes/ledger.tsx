@@ -13,6 +13,7 @@ import { NativeSelect, NativeSelectOption } from '@ludy/ui/components/native-sel
 import { TableCell, TableRow } from '@ludy/ui/components/table';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@ludy/ui/components/tabs';
 import { useChosenEntity } from '../components/entity-switcher.tsx';
+import { PartyBalanceConfirmationDialog } from '../components/party-balance-confirmation-dialog.tsx';
 import { PeriodLockPanel } from '../components/period-lock.tsx';
 import { YearArchivePanel } from '../components/year-archive.tsx';
 import { DataTable, Empty, ErrorText, LoadError, Notice, PageHeader, TableSkeleton, TOTAL_RULE } from '../components/ui.tsx';
@@ -82,48 +83,107 @@ function LedgerEmpty() {
 }
 
 // customers: each party's name opens it on the customers screen (#670).
-function PartyTable({ ledger, partyLabel, customers = false }: { ledger: PartyLedger; partyLabel: string; customers?: boolean }) {
+function PartyTable({
+  ledger,
+  partyLabel,
+  customers = false,
+  canConfirm = false,
+  periodFrom,
+  periodTo,
+  legalEntityId,
+}: {
+  ledger: PartyLedger;
+  partyLabel: string;
+  customers?: boolean;
+  canConfirm?: boolean;
+  periodFrom: string;
+  periodTo: string;
+  legalEntityId?: string | undefined;
+}) {
   const t = useTranslations('ledger');
+  const tc = useTranslations('balanceConfirmation');
   const f = useFormat();
   const { slug } = useParams({ strict: false }) as { slug: string };
+  const [confirmParty, setConfirmParty] = useState<{ id: string; name: string } | null>(null);
   if (ledger.rows.length === 0) return <Empty title={t('partiesEmpty')} hint={t('partiesEmptyHint')} />;
   return (
-    <DataTable
-      stickyFirstCol
-      stacked
-      numeric={[2, 3, 4, 5]}
-      head={[t('columns.taxCode'), partyLabel, t('columns.opening'), t('columns.increase'), t('columns.decrease'), t('columns.closing')]}
-      foot={
-        <TableRow>
-          <TableCell />
-          <TableCell className="text-foreground">{t('total')}</TableCell>
-          <TableCell data-label={t('columns.opening')} className={NUM}>{f.money(ledger.totals.opening)}</TableCell>
-          <TableCell data-label={t('columns.increase')} className={NUM}>{f.money(ledger.totals.increase)}</TableCell>
-          <TableCell data-label={t('columns.decrease')} className={NUM}>{f.money(ledger.totals.decrease)}</TableCell>
-          <TableCell data-label={t('columns.closing')} className={NUM}>{f.money(ledger.totals.closing)}</TableCell>
-        </TableRow>
-      }>
-      {ledger.rows.map((row) => (
-        <TableRow key={row.partyId ?? 'none'}>
-          <TableCell data-label={t('columns.taxCode')} className="font-mono text-xs text-muted-foreground">{row.partyTaxCode ?? ''}</TableCell>
-          <TableCell className="text-foreground">
-            {row.partyId === null ? (
-              t('noParty')
-            ) : customers ? (
-              <Link to="/o/$slug/customers" params={{ slug }} search={{ q: partySearch({ taxCode: row.partyTaxCode, name: row.partyName }) }} className="text-link hover:underline">
-                {row.partyName ?? ''}
-              </Link>
-            ) : (
-              (row.partyName ?? '')
+    <>
+      <DataTable
+        stickyFirstCol
+        stacked
+        numeric={[2, 3, 4, 5]}
+        head={[
+          t('columns.taxCode'),
+          partyLabel,
+          t('columns.opening'),
+          t('columns.increase'),
+          t('columns.decrease'),
+          t('columns.closing'),
+          ...(canConfirm ? [''] : []),
+        ]}
+        foot={
+          <TableRow>
+            <TableCell />
+            <TableCell className="text-foreground">{t('total')}</TableCell>
+            <TableCell data-label={t('columns.opening')} className={NUM}>{f.money(ledger.totals.opening)}</TableCell>
+            <TableCell data-label={t('columns.increase')} className={NUM}>{f.money(ledger.totals.increase)}</TableCell>
+            <TableCell data-label={t('columns.decrease')} className={NUM}>{f.money(ledger.totals.decrease)}</TableCell>
+            <TableCell data-label={t('columns.closing')} className={NUM}>{f.money(ledger.totals.closing)}</TableCell>
+            {canConfirm && <TableCell />}
+          </TableRow>
+        }>
+        {ledger.rows.map((row) => (
+          <TableRow key={row.partyId ?? 'none'}>
+            <TableCell data-label={t('columns.taxCode')} className="font-mono text-xs text-muted-foreground">{row.partyTaxCode ?? ''}</TableCell>
+            <TableCell className="text-foreground">
+              {row.partyId === null ? (
+                t('noParty')
+              ) : customers ? (
+                <Link to="/o/$slug/customers" params={{ slug }} search={{ q: partySearch({ taxCode: row.partyTaxCode, name: row.partyName }) }} className="text-link hover:underline">
+                  {row.partyName ?? ''}
+                </Link>
+              ) : (
+                (row.partyName ?? '')
+              )}
+            </TableCell>
+            <TableCell data-label={t('columns.opening')} className={NUM}>{f.money(row.opening)}</TableCell>
+            <TableCell data-label={t('columns.increase')} className={NUM}>{f.money(row.increase)}</TableCell>
+            <TableCell data-label={t('columns.decrease')} className={NUM}>{f.money(row.decrease)}</TableCell>
+            <TableCell data-label={t('columns.closing')} className={`${NUM} font-medium text-foreground`}>{f.money(row.closing)}</TableCell>
+            {canConfirm && (
+              <TableCell className="text-right">
+                {row.partyId !== null && (
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="sm"
+                    className="min-h-11"
+                    aria-label={tc('actionOf', { name: row.partyName ?? '' })}
+                    onClick={() => setConfirmParty({ id: row.partyId as string, name: row.partyName ?? '' })}
+                  >
+                    {tc('action')}
+                  </Button>
+                )}
+              </TableCell>
             )}
-          </TableCell>
-          <TableCell data-label={t('columns.opening')} className={NUM}>{f.money(row.opening)}</TableCell>
-          <TableCell data-label={t('columns.increase')} className={NUM}>{f.money(row.increase)}</TableCell>
-          <TableCell data-label={t('columns.decrease')} className={NUM}>{f.money(row.decrease)}</TableCell>
-          <TableCell data-label={t('columns.closing')} className={`${NUM} font-medium text-foreground`}>{f.money(row.closing)}</TableCell>
-        </TableRow>
-      ))}
-    </DataTable>
+          </TableRow>
+        ))}
+      </DataTable>
+      {confirmParty && (
+        <PartyBalanceConfirmationDialog
+          open={confirmParty !== null}
+          onOpenChange={(open) => {
+            if (!open) setConfirmParty(null);
+          }}
+          partyId={confirmParty.id}
+          partyName={confirmParty.name}
+          legalEntityId={legalEntityId}
+          defaultAccountCode={customers ? '131' : '331'}
+          defaultFromDate={periodFrom}
+          defaultAsOfDate={periodTo}
+        />
+      )}
+    </>
   );
 }
 
@@ -694,6 +754,8 @@ export function LedgerPage() {
   const setSearch = (next: Parameters<typeof withSearch<LedgerSearch>>[1]) => void navigate({ to: '/o/$slug/ledger', params: { slug }, search: withSearch(search, next) });
   // Every report and download of the page is for the entity chosen in the shell (#1280).
   const entity = useChosenEntity();
+  const org = useQuery(orpc.org.get.queryOptions());
+  const canConfirm = org.data?.role === 'owner' || org.data?.role === 'admin' || org.data?.role === 'member';
   const taxProfile = useQuery(orpc.org.taxProfile.queryOptions());
   const fyEndMonth = effectiveFiscalYearEndMonth(entity.entities, entity.legalEntityId, taxProfile.data?.fiscalYearEndMonth);
   const chosenEntity = entity.entities.find((e) => e.id === entity.legalEntityId) ?? entity.entities.find((e) => e.isDefault) ?? entity.entities[0];
@@ -900,11 +962,26 @@ export function LedgerPage() {
               <div className="space-y-8">
                 <section>
                   <h2 className="mb-2 text-base font-semibold text-foreground">{t('receivablesTitle')}</h2>
-                  <PartyTable ledger={data.receivables} partyLabel={t('columns.customer')} customers />
+                  <PartyTable
+                    ledger={data.receivables}
+                    partyLabel={t('columns.customer')}
+                    customers
+                    canConfirm={canConfirm}
+                    periodFrom={data.period.from}
+                    periodTo={data.period.to}
+                    legalEntityId={entity.legalEntityId}
+                  />
                 </section>
                 <section>
                   <h2 className="mb-2 text-base font-semibold text-foreground">{t('payablesTitle')}</h2>
-                  <PartyTable ledger={data.payables} partyLabel={t('columns.vendor')} />
+                  <PartyTable
+                    ledger={data.payables}
+                    partyLabel={t('columns.vendor')}
+                    canConfirm={canConfirm}
+                    periodFrom={data.period.from}
+                    periodTo={data.period.to}
+                    legalEntityId={entity.legalEntityId}
+                  />
                 </section>
                 <p className="text-xs text-subtle-foreground">{t('partiesNote')}</p>
               </div>

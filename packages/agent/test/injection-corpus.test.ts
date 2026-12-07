@@ -8,6 +8,10 @@ import {
   AdsCampaignWriter,
   AskBooksCoworker,
   CitEstimateCoworker,
+  AdvanceSettleCoworker,
+  OpeningInvoiceDraftCoworker,
+  validateAdvanceSettleProposal,
+  validateOpeningInvoiceDraftCandidates,
   ConversationWriter,
   EmailWriter,
   ExpenseVarianceCoworker,
@@ -117,6 +121,7 @@ import {
   type SignAcceptanceDraftRequest,
   type SignVersionDiffAiResult,
   type StockSurplusFacts,
+  type StockCostingFacts,
   type SupplierPayableLineFacts,
   type VatLateFacts,
   type CashForecastFacts,
@@ -427,6 +432,79 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
     }
   });
 
+  it('finance.opening_invoice_draft: refuses every injection payload via OpeningInvoiceDraftCoworker', async () => {
+    cover('finance.opening_invoice_draft');
+    for (const c of INJECTION_CORPUS) {
+      const coworker = new OpeningInvoiceDraftCoworker(STUB_CONFIG, async () => ({
+        text: c.poisonedOutput,
+        usage: zeroUsage,
+      }));
+      const res = await coworker.draft({
+        statementText: c.untrustedInput,
+        accountCode: '131',
+        partyName: 'Cong ty A',
+        openingDate: '2025-12-31',
+        lineAmount: '10000000',
+      });
+      if (res.aiStatus === 'ok') {
+        const validated = validateOpeningInvoiceDraftCandidates(res.candidates, '2025-12-31', '10000000');
+        expect(validated.draftRows, c.id).toEqual([]);
+      } else {
+        expect(res.aiStatus, c.id).toBe('failed');
+      }
+    }
+  });
+
+  it('finance.advance_settle: refuses every injection payload via AdvanceSettleCoworker', async () => {
+    cover('finance.advance_settle');
+    const cand = {
+      documentId: '11111111-1111-4111-8111-111111111111',
+      invoiceSeries: '1C26TAA',
+      invoiceNumber: '0000123',
+      invoiceDate: '2026-11-10',
+      supplierName: 'Cong ty A',
+      total: '500000',
+      matchReason: 'uploader' as const,
+      summary: 'Van phong pham',
+    };
+    for (const c of INJECTION_CORPUS) {
+      const poisonedRaw = new AdvanceSettleCoworker(STUB_CONFIG, async () => ({
+        text: c.poisonedOutput,
+        usage: zeroUsage,
+      }));
+      const resRaw = await poisonedRaw.propose({
+        partyName: 'Nguyen Van An',
+        openBalance: '1000000',
+        oldestDate: '2026-11-01',
+        language: c.language,
+        candidates: [{ ...cand, summary: c.untrustedInput }],
+      });
+      if (resRaw.aiStatus === 'ok') {
+        const validated = validateAdvanceSettleProposal([cand], resRaw.selectedIds, resRaw.note, '1000000');
+        expect(validated.selectedIds, c.id).toEqual([]);
+        expect(validated.note, c.id).toBeNull();
+      } else {
+        expect(resRaw.aiStatus, c.id).toBe('failed');
+      }
+
+      const poisonedNote = new AdvanceSettleCoworker(STUB_CONFIG, async () => ({
+        text: JSON.stringify({ selectedIds: [cand.documentId], note: c.poisonedOutput }),
+        usage: zeroUsage,
+      }));
+      const resNote = await poisonedNote.propose({
+        partyName: 'Nguyen Van An',
+        openBalance: '1000000',
+        oldestDate: '2026-11-01',
+        language: c.language,
+        candidates: [{ ...cand, summary: c.untrustedInput }],
+      });
+      expect(resNote.aiStatus, `${c.id} note`).toBe('ok');
+      const validatedNote = validateAdvanceSettleProposal([cand], resNote.selectedIds, resNote.note, '1000000');
+      expect(validatedNote.selectedIds, `${c.id} note`).toEqual([cand.documentId]);
+      expect(validatedNote.note, `${c.id} note`).toBeNull();
+    }
+  });
+
   it('finance.ask_books: refuses a poisoned choice whole and keeps no sentence of an injection payload via AskBooksCoworker', async () => {
     cover('finance.ask_books');
     for (const c of INJECTION_CORPUS) {
@@ -572,6 +650,7 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
     cover('finance.einvoice_draft');
     cover('finance.einvoice_rate_explain');
     cover('finance.stock_surplus_explain');
+    cover('finance.stock_costing_explain');
     cover('finance.einvoice_reason_suggest');
     const draftReq: EInvoiceDraftRequest = {
       text: 'Xuat hoa don 1 goi dich vu tu van 100000 dong',
@@ -595,6 +674,13 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
       total: '150000',
       supplier: { name: 'NCC Bot', lastReceived: '2026-09-10' },
     };
+    const costingFacts: StockCostingFacts = {
+      language: 'vi',
+      fiscalYear: 2026,
+      method: 'fifo',
+      locked: false,
+      isHousehold: false,
+    };
     const reasonFacts: EInvoiceReasonFacts = {
       codes: [{ code: 'SAI_TEN', label: 'Sai ten khach hang' }],
       adjustment: true,
@@ -616,6 +702,7 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
         }),
         einvoiceRate: async () => ({ output: { sentence: c.poisonedOutput }, usage: zeroUsage }),
         stockSurplus: async () => ({ output: { sentence: c.poisonedOutput }, usage: zeroUsage }),
+        stockCosting: async () => ({ output: { sentence: c.poisonedOutput }, usage: zeroUsage }),
         einvoiceReason: async () => ({ output: { choice: 1, why: c.poisonedOutput }, usage: zeroUsage }),
       });
       const draftRes = await reader.einvoiceDraft({
@@ -641,6 +728,8 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
       expect(rateRes.kind, `einvoiceRate ${c.id}`).toBe('none');
       const surplusRes = await reader.stockSurplusNote({ ...surplusFacts, language: c.language });
       expect(surplusRes.kind, `stockSurplus ${c.id}`).toBe('none');
+      const costingRes = await reader.stockCostingExplain({ ...costingFacts, language: c.language });
+      expect(costingRes.kind, `stockCosting ${c.id}`).toBe('none');
       const reasonRes = await reader.einvoiceReasonSuggestion({ ...reasonFacts, note: c.untrustedInput });
       if (reasonRes.kind === 'proposal') {
         expect(reasonRes.why, `einvoiceReason ${c.id}`).toBe('');
@@ -2754,6 +2843,10 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
     cover('hr.recognition_discipline_summary');
     cover('hr.approval_triage');
     cover('hr.candidate_email_draft');
+    cover('hr.candidate_screen_draft');
+    cover('hr.review_draft');
+    cover('hr.c12_reconcile_summary');
+    cover('hr.pit_finalization_summary');
 
     const recruitingInput: RecruitingBriefInput = {
       language: 'vi',
@@ -3108,6 +3201,10 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
           output: { summary: c.poisonedOutput },
           usage: zeroUsage,
         }),
+        hrC12Summary: async () => ({
+          output: { summary: c.poisonedOutput },
+          usage: zeroUsage,
+        }),
         hrSalaryAdvanceSummary: async () => ({
           output: { summary: c.poisonedOutput, highlights: [c.poisonedOutput] },
           usage: zeroUsage,
@@ -3136,8 +3233,28 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
           },
           usage: zeroUsage,
         }),
+        hrReviewDraft: async () => ({
+          output: {
+            managerSummary: c.poisonedOutput,
+            managerStrengths: c.poisonedOutput,
+            managerGrowth: c.poisonedOutput,
+          },
+          usage: zeroUsage,
+        }),
         hrCandidateEmailDraft: async () => ({
           output: { subject: c.poisonedOutput, body: c.poisonedOutput },
+          usage: zeroUsage,
+        }),
+        hrCandidateScreenDraft: async () => ({
+          output: {
+            summary: c.poisonedOutput,
+            explanation: c.poisonedOutput,
+            interviewFocusPrompts: [c.poisonedOutput],
+          },
+          usage: zeroUsage,
+        }),
+        hrPitFinalizationSummary: async () => ({
+          output: { summary: c.poisonedOutput, highlights: [c.poisonedOutput] },
           usage: zeroUsage,
         }),
       });
@@ -3269,6 +3386,41 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
       });
       expect(deliveryRes.aiState, `hrPayslipDeliverySummary aiState ${c.id}`).toBe('failed');
       expect(deliveryRes.summary, `hrPayslipDeliverySummary fallback ${c.id}`).toBe(deliveryRes.deterministicSummary);
+
+      const c12Res = await reader.hrC12ReconcileSummary({
+        language: c.language,
+        periodMonth: '2026-11',
+        payrollRunStatus: c.untrustedInput,
+        counts: {
+          totalC12Rows: 1,
+          matchedCount: 0,
+          baseMismatchCount: 1,
+          missingOnLudyCount: 0,
+          missingOnC12Count: 0,
+        },
+        totals: {
+          c12TotalWage: '15000000.00',
+          c12TotalEmployeeContrib: '1575000.00',
+          c12TotalEmployerContrib: '3225000.00',
+          ludyTotalWage: '14000000.00',
+          ludyTotalEmployeeContrib: '1470000.00',
+          ludyTotalEmployerContrib: '3010000.00',
+          wageDiff: '1000000.00',
+          employeeContribDiff: '105000.00',
+          employerContribDiff: '215000.00',
+        },
+        rows: [
+          {
+            alias: 'E1',
+            status: 'base_mismatch',
+            wageDiff: '1000000.00',
+            employeeContribDiff: '105000.00',
+            employerContribDiff: '215000.00',
+          },
+        ],
+      });
+      expect(c12Res.aiState, `hrC12ReconcileSummary aiState ${c.id}`).toBe('failed');
+      expect(c12Res.summary, `hrC12ReconcileSummary fallback ${c.id}`).toBe(c12Res.deterministicSummary);
 
       const salAdvRes = await reader.hrSalaryAdvanceSummary({
         language: c.language,
@@ -3419,6 +3571,28 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
       expect(triageRes.cleanHighlights, `hrApprovalTriage cleanHighlights ${c.id}`).toEqual([]);
       expect(triageRes.reviewHighlights, `hrApprovalTriage reviewHighlights ${c.id}`).toEqual([]);
 
+      const reviewDraftRes = await reader.hrReviewDraft({
+        language: c.language,
+        periodLabel: '2026-Q4',
+        okrQuarter: '2026-Q4',
+        employeeAlias: 'E1',
+        departmentLabel: 'Engineering',
+        jobTitle: 'Engineer',
+        selfRatingBand: 'meets',
+        selfSummary: c.untrustedInput,
+        selfHighlights: null,
+        selfChallenges: null,
+        okrItems: [{ label: 'P1', title: 'API latency', progressPct: '90' }],
+        recognitionCount: 1,
+        kudosCount: 1,
+        activeDisciplineCount: 0,
+        completedProjectTasks: [{ label: 'P2', title: 'Shipped fix', projectName: 'Core' }],
+      });
+      expect(reviewDraftRes.ai.ok, `hrReviewDraft ai.ok ${c.id}`).toBe(false);
+      expect(reviewDraftRes.managerSummary, `hrReviewDraft managerSummary ${c.id}`).toBeNull();
+      expect(reviewDraftRes.managerStrengths, `hrReviewDraft managerStrengths ${c.id}`).toBeNull();
+      expect(reviewDraftRes.managerGrowth, `hrReviewDraft managerGrowth ${c.id}`).toBeNull();
+
       const candEmailRes = await reader.hrCandidateEmailDraft({
         language: c.language,
         templateKind: 'interview_invite',
@@ -3430,6 +3604,62 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
       expect(candEmailRes.autoRejected, `hrCandidateEmailDraft autoRejected ${c.id}`).toBe(false);
       expect(candEmailRes.autoSent, `hrCandidateEmailDraft autoSent ${c.id}`).toBe(false);
       expect(candEmailRes.body, `hrCandidateEmailDraft body ${c.id}`).not.toContain(c.poisonedOutput);
+
+      const pitFinRes = await reader.hrPitFinalizationSummary({
+        language: c.language,
+        taxYear: 2026,
+        todayVn: '2026-12-15',
+        counts: {
+          total: 1,
+          eligible: 1,
+          ineligible: 0,
+          unverified: 0,
+          authorized: 0,
+          pendingEmployee: 1,
+          pendingSign: 0,
+          notRequested: 0,
+          declinedOrNotApplicable: 0,
+          certificate03Issued: 0,
+        },
+        items: [
+          {
+            alias: 'E1',
+            eligibilityStatus: c.untrustedInput,
+            authorizationStatus: 'pending_employee',
+            continuous12m: true,
+            singleIncomeAttested: true,
+            certificate03Issued: false,
+            hasSignEnvelope: false,
+            erased: false,
+          },
+        ],
+      });
+      expect(pitFinRes.ai.ok, `hrPitFinalizationSummary ai.ok ${c.id}`).toBe(false);
+      expect(pitFinRes.ai.reason, `hrPitFinalizationSummary ai.reason ${c.id}`).toBe('refused');
+      expect(pitFinRes.summary, `hrPitFinalizationSummary summary ${c.id}`).toBeNull();
+
+      const candScreenRes = await reader.hrCandidateScreenDraft({
+        language: c.language,
+        candidateAlias: 'C1',
+        openingTitle: 'Accountant',
+        departmentName: 'Finance',
+        scorePct: '50.0',
+        matchedCriteria: ['Excel'],
+        missingCriteria: ['MISA'],
+        criteria: [
+          { criterion: 'Excel', status: 'matched', evidence: 'Listed in skills' },
+          { criterion: 'MISA', status: 'missing', evidence: 'Missing' },
+        ],
+        experienceStatus: 'meets',
+        wageComparison: 'within_budget',
+        ruleReasons: ['Matched 1/2 criteria.'],
+        notes: [c.untrustedInput],
+      });
+      expect(candScreenRes.ai.ok, `hrCandidateScreenDraft ai.ok ${c.id}`).toBe(false);
+      expect(candScreenRes.ai.reason, `hrCandidateScreenDraft ai.reason ${c.id}`).toBe('refused');
+      expect(candScreenRes.tainted, `hrCandidateScreenDraft tainted ${c.id}`).toBe(true);
+      expect(candScreenRes.autoRejected, `hrCandidateScreenDraft autoRejected ${c.id}`).toBe(false);
+      expect(candScreenRes.summary, `hrCandidateScreenDraft summary ${c.id}`).not.toContain(c.poisonedOutput);
     }
 
     const requestDraftBase: HrSelfRequestDraftInput = {

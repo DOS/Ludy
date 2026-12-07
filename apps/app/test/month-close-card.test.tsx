@@ -59,12 +59,26 @@ async function render(checklist: MonthClose | null, note: MonthCloseNote | null,
   return renderToString(<RouterProvider router={router} />);
 }
 
-const rowKeys = (html: string) => [...html.matchAll(/data-testid="month-close-item-([a-z]+)"/g)].map((m) => m[1]);
+const rowKeys = (html: string) => [...html.matchAll(/data-testid="month-close-item-([a-z_]+)"/g)].map((m) => m[1]);
 const hrefs = (html: string) => [...html.matchAll(/<a [^>]*href="([^"]*)"/g)].map((m) => (m[1] as string).replaceAll('&amp;', '&'));
 
 beforeEach(() => cache.current?.clear());
 
 describe('the month-close checklist card', () => {
+  it('shows the opening-depreciation row with its count and links to the Fixed assets screen, and a done line when it matches (#6792)', async () => {
+    const open: MonthClose = { ...CHECKLIST, items: [item('bank', 17), item('depreciation', 0), item('opening_depreciation', 2), item('lock', 1)] };
+    const en = await render(open, NONE('off'), 'en');
+    expect(rowKeys(en)).toContain('opening_depreciation');
+    expect(en).toMatch(/data-testid="month-close-count-opening_depreciation"[^>]*>2</);
+    expect(en).toContain('does not match the opening balances (account 214)');
+    expect(hrefs(en)).toContain('/o/demo/fixed-assets');
+    expect(await render(open, NONE('off'), 'vi')).toContain('không khớp số dư đầu kỳ (tài khoản 214)');
+    const done: MonthClose = { ...open, items: [item('opening_depreciation', 0), item('lock', 1)] };
+    expect(await render(done, NONE('off'), 'en')).toContain('The depreciation brought forward on fixed assets matches the opening balances');
+    // No brought-forward asset, no row.
+    expect(rowKeys(await render(CHECKLIST, NONE('off'), 'en'))).not.toContain('opening_depreciation');
+  });
+
   it('shows the cash row with the number of days and the finance coworker\'s sentence, and links to the vouchers (#6769)', async () => {
     const withCash: MonthClose = { ...CHECKLIST, items: [item('bank', 17), item('cash', 3), item('lock', 1)] };
     const en = await render(withCash, NONE('off'), 'en');
@@ -76,6 +90,24 @@ describe('the month-close checklist card', () => {
     expect(vi).toContain(`${COWORKERS.finance} thấy tiền mặt (111) âm ở 3 ngày trong tháng này`);
     // No cash row, no mention: most businesses never see it.
     expect(await render(CHECKLIST, NONE('off'), 'en')).not.toContain('cash on hand (111)');
+  });
+
+  it('shows the advances row with the open person count and links to the Staff advances card on Accounting overview (#6925)', async () => {
+    const withAdvances: MonthClose = { ...CHECKLIST, items: [item('bank', 17), item('advances', 2), item('lock', 1)] };
+    const en = await render(withAdvances, NONE('off'), 'en');
+    expect(rowKeys(en)).toEqual(['bank', 'advances', 'lock']);
+    expect(en).toMatch(/data-testid="month-close-count-advances"[^>]*>2</);
+    expect(en).toContain('2 people still have open staff advances (141) at the end of this month');
+    expect(hrefs(en)).toContain('/o/demo/accounting#overview-staff-advances');
+    expect(en).toContain('View Staff advances');
+    const vi = await render(withAdvances, NONE('off'), 'vi');
+    expect(vi).toContain('2 người còn khoản tạm ứng (141) chưa hoàn đến cuối tháng này');
+    expect(vi).toContain('Xem Tạm ứng nhân viên');
+    // Singular English form.
+    const one = await render({ ...CHECKLIST, items: [item('advances', 1)] }, NONE('off'), 'en');
+    expect(one).toContain('1 person still has an open staff advance (141) at the end of this month');
+    // No advances row when absent.
+    expect(rowKeys(await render(CHECKLIST, NONE('off'), 'en'))).not.toContain('advances');
   });
 
   it('shows every item with its fixed text and count, open ones first in the fixed order, and the done one last', async () => {

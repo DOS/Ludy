@@ -34,12 +34,16 @@ export function looksLikePassword(text: string): boolean {
 }
 
 // ?note= opens a note and ?list= a list on the notes screen, ?tag= keeps the notes with that tag (#1739);
-// ?notebook=unfiled|<uuid> and ?stack=<stack> filter by notebook or 2-level stack (#3559); ?q= searches.
+// ?notebook=unfiled|<uuid> and ?stack=<stack> filter by notebook or 2-level stack (#3559);
+// ?bucket=daily|meetings filters sidebar buckets (Wave 14D #6953); ?q= searches.
+export type NotesBucketFilter = 'daily' | 'meetings';
+
 export interface NotesSearch {
   note?: string;
   list?: NoteListView;
   notebook?: string;
   stack?: string;
+  bucket?: NotesBucketFilter;
   tag?: string;
   q?: string;
 }
@@ -104,6 +108,9 @@ export function parseNotesSearch(search: Record<string, unknown>): NotesSearch {
   if (!out.notebook && typeof search.stack === 'string') {
     const stack = search.stack.trim().slice(0, NOTEBOOK_STACK_MAX);
     if (stack !== '') out.stack = stack;
+  }
+  if (!out.notebook && !out.stack && (search.bucket === 'daily' || search.bucket === 'meetings')) {
+    out.bucket = search.bucket;
   }
   // One tag, as the server keeps it: trimmed and lower case. A comma belongs to the tag (one made through the API may
   // hold one), so it is not split as the tags field is.
@@ -301,4 +308,38 @@ export function insertWikiLinkAt(
   const skipClose = after.startsWith(']]') ? 2 : 0;
   const nextValue = `${body.slice(0, from)}${token}${body.slice(cursor + skipClose)}`;
   return { value: nextValue, caret: from + token.length };
+}
+
+function foldVietnamese(value: string): string {
+  return value
+    .normalize('NFD')
+    .replace(/\p{M}/gu, '')
+    .replace(/đ/gi, 'd')
+    .toLowerCase();
+}
+
+const DAILY_TAG_SET = new Set(['daily', 'daily-note', 'nhat ky', 'nhat-ky', 'nhat ky ngay', 'journal']);
+const MEETING_TAG_SET = new Set(['meeting', 'meetings', 'hop', 'cuoc hop', 'cuoc-hop', 'bien ban', 'bien-ban', 'minutes']);
+
+/** Client-side matcher for the nested Notes sidebar smart buckets (Wave 14D Slice 1 #6953, Wave 15C Slice 1 #7084). */
+export function matchesNotesBucket(
+  note: { title: string; tags: readonly string[]; sourceMeetingId?: string | null | undefined },
+  bucket: NotesBucketFilter,
+): boolean {
+  if (bucket === 'meetings' && typeof note.sourceMeetingId === 'string' && note.sourceMeetingId !== '') {
+    return true;
+  }
+  const foldedTitle = foldVietnamese(note.title);
+  const foldedTags = note.tags.map(foldVietnamese);
+  if (bucket === 'daily') {
+    if (foldedTags.some((tag) => DAILY_TAG_SET.has(tag))) return true;
+    return /\b\d{4}-\d{2}-\d{2}\b/.test(foldedTitle) || foldedTitle.includes('nhat ky') || foldedTitle.includes('daily');
+  }
+  if (foldedTags.some((tag) => MEETING_TAG_SET.has(tag))) return true;
+  return (
+    foldedTitle.includes('bien ban') ||
+    foldedTitle.includes('cuoc hop') ||
+    foldedTitle.includes('meeting') ||
+    /\bhop\b/.test(foldedTitle)
+  );
 }

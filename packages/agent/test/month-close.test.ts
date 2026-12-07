@@ -20,7 +20,7 @@ describe('monthCloseFactsText and the prompt', () => {
   });
 
   it('tells the model about the depreciation item of the month, between the VAT return and the lock, and accepts it in an order (#6643)', () => {
-    expect(MONTH_CLOSE_KEYS.slice(-3)).toEqual(['vat', 'depreciation', 'lock']);
+    expect(MONTH_CLOSE_KEYS.slice(-4)).toEqual(['vat', 'depreciation', 'opening_depreciation', 'lock']);
     const open: MonthCloseFacts = { language: 'en', open: ['lock', 'depreciation', 'vat'] };
     const lines = monthCloseFactsText(open).split('\n');
     expect(lines).toHaveLength(4);
@@ -31,6 +31,18 @@ describe('monthCloseFactsText and the prompt', () => {
     expect(checkMonthCloseNote(open, { note, order: ['vat', 'depreciation', 'lock'] })).toEqual({ kind: 'note', text: note, order: ['vat', 'depreciation', 'lock'] });
     // An order that drops the new item is refused, as for any other.
     expect(checkMonthCloseNote(open, { note, order: ['vat', 'lock'] })).toEqual({ kind: 'none', code: 'ORDER' });
+  });
+
+  it('tells the model about open staff advances, after cash and before marketplace, with no digits, and accepts it in an order (#6925)', () => {
+    expect(MONTH_CLOSE_KEYS.indexOf('advances')).toBe(MONTH_CLOSE_KEYS.indexOf('cash') + 1);
+    expect(MONTH_CLOSE_KEYS.indexOf('marketplace')).toBe(MONTH_CLOSE_KEYS.indexOf('advances') + 1);
+    const open: MonthCloseFacts = { language: 'en', open: ['lock', 'advances', 'bank'] };
+    const text = monthCloseFactsText(open);
+    expect(text).toMatch(/^- advances: .*staff advances.*before the month is locked/im);
+    expect(text).not.toMatch(/\p{Nd}/u);
+    const note = 'Settle the open staff advances and book the bank lines before the period lock.';
+    expect(checkMonthCloseNote(open, { note, order: ['bank', 'advances', 'lock'] })).toEqual({ kind: 'note', text: note, order: ['bank', 'advances', 'lock'] });
+    expect(checkMonthCloseNote(open, { note, order: ['bank', 'lock'] })).toEqual({ kind: 'none', code: 'ORDER' });
   });
 
   it('tells no count, date, name or amount: not a single digit in what the model is shown', () => {

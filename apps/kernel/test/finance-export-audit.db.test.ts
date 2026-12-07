@@ -25,7 +25,7 @@ const ADMIN = process.env.LUDY_TEST_ADMIN_URL ?? process.env.CROVE_TEST_ADMIN_UR
 const MIGRATIONS = fileURLToPath(new URL('../../../supabase/migrations', import.meta.url));
 const SECRET = 'test-only-jwt-secret-for-export-audit-0123456789';
 const ISSUER = 'ludy-auth';
-const EXPORT_COMMANDS = ['finance.journal.export', 'finance.vat.export', 'finance.ledger.export', 'finance.statements.export', 'finance.fixed_asset.export', 'finance.stock.export', 'finance.household.export'];
+const EXPORT_COMMANDS = ['finance.journal.export', 'finance.vat.export', 'finance.ledger.export', 'finance.statements.export', 'finance.fixed_asset.export', 'finance.stock.export', 'finance.household.export', 'finance.receivable.export'];
 const XLSX = 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet';
 
 class MemoryStore implements BlobStore {
@@ -126,12 +126,12 @@ suite('finance exports: no audit row, no download (#365)', () => {
       const owner = (await admin.query<{ user_id: string }>("SELECT user_id FROM ludy_kernel.tenant_member WHERE org_id = $1 AND role = 'owner'", [orgId])).rows[0]?.user_id;
       await admin.query("INSERT INTO ludy_kernel.legal_entity (org_id, id, name, kind, created_by) VALUES ($1, $2, 'Hộ kinh doanh Xuất file', 'household', $3)", [orgId, household, owner]);
       await admin.query("INSERT INTO ludy_finance.household_profile (org_id, legal_entity_id, effective_from, tax_group) VALUES ($1, $2, '2026-01-01', 1)", [orgId, household]);
-      // The 01/CNKD worksheet (#2518) needs a household on the percentage method, and its Excel needs rows the accountant confirmed: later dated rows from 2026-10-01, so Q4 is exportable and Q3 is not.
+      // The 01/CNKD worksheet (#2518) needs a household on the percentage method, and its Excel needs rows the accountant confirmed: later dated rows from 2026-07-01, so Q3 is exportable and Q2 is not (a quarter still running is refused whatever its rows, #3217).
       percentageHousehold = randomUUID();
       await admin.query("INSERT INTO ludy_kernel.legal_entity (org_id, id, name, kind, created_by) VALUES ($1, $2, 'Hộ kinh doanh Tờ khai', 'household', $3)", [orgId, percentageHousehold, owner]);
       await admin.query("INSERT INTO ludy_finance.household_profile (org_id, legal_entity_id, effective_from, tax_group, pit_method) VALUES ($1, $2, '2026-01-01', 2, 'percentage')", [orgId, percentageHousehold]);
-      await admin.query("INSERT INTO ludy_finance.household_return_form_version (form, version, effective_from, name, pit_methods, source, status) VALUES ('01/CNKD', '2026.2', DATE '2026-10-01', 'Tờ khai 01/CNKD', ARRAY['percentage'], 'test', 'confirmed') ON CONFLICT DO NOTHING");
-      await admin.query("INSERT INTO ludy_finance.household_trade_rate (trade, effective_from, vat_percent, pit_percent, source, status) VALUES ('goods', DATE '2026-10-01', 1, 0.5, 'test', 'confirmed') ON CONFLICT DO NOTHING");
+      await admin.query("INSERT INTO ludy_finance.household_return_form_version (form, version, effective_from, name, pit_methods, source, status) VALUES ('01/CNKD', '2026.2', DATE '2026-07-01', 'Tờ khai 01/CNKD', ARRAY['percentage'], 'test', 'confirmed') ON CONFLICT DO NOTHING");
+      await admin.query("INSERT INTO ludy_finance.household_trade_rate (trade, effective_from, vat_percent, pit_percent, source, status) VALUES ('goods', DATE '2026-07-01', 1, 0.5, 'test', 'confirmed') ON CONFLICT DO NOTHING");
       // The 02/CNKD-TNCN-QTT worksheet (#5285) needs a household on the income method whose year is above the tax-free threshold, or the route refuses it as held before the export command runs: 1.5 billion of revenue in one entry (an entry needs its lines at commit).
       incomeHousehold = randomUUID();
       await admin.query("INSERT INTO ludy_kernel.legal_entity (org_id, id, name, kind, created_by) VALUES ($1, $2, 'Hộ kinh doanh Quyết toán', 'household', $3)", [orgId, incomeHousehold, owner]);
@@ -173,6 +173,7 @@ suite('finance exports: no audit row, no download (#365)', () => {
     ['the financial statements as HTKK XML', '/api/export/statements-htkk.xml?year=2026', 'finance.statements.export'],
     ['the register of fixed assets', '/api/export/fixed-assets.xlsx', 'finance.fixed_asset.export'],
     ['the stock report', '/api/export/stock.xlsx?month=2026-09', 'finance.stock.export'],
+    ['the overdue receivables by invoice', '/api/export/receivable-review.xlsx', 'finance.receivable.export'],
   ])('answers an error, not a file, for %s', async (_name, path, command) => {
     reached.length = 0;
     const response = await app.request(path, { headers: { authorization: `Bearer ${await token()}`, 'x-ludy-org': slug } });
@@ -196,7 +197,7 @@ suite('finance exports: no audit row, no download (#365)', () => {
 
   it('answers an error, not a file, for the 01/CNKD worksheet when the audit row cannot be written', async () => {
     reached.length = 0;
-    const response = await app.request('/api/export/household-cnkd.xlsx', { method: 'POST', headers: { authorization: `Bearer ${await token()}`, 'x-ludy-org': slug, 'content-type': 'application/json' }, body: JSON.stringify({ legalEntityId: percentageHousehold, year: 2026, quarter: 4 }) });
+    const response = await app.request('/api/export/household-cnkd.xlsx', { method: 'POST', headers: { authorization: `Bearer ${await token()}`, 'x-ludy-org': slug, 'content-type': 'application/json' }, body: JSON.stringify({ legalEntityId: percentageHousehold, year: 2026, quarter: 3 }) });
     expect(reached).toEqual(['finance.household.export']);
     expect(response.status).toBe(500);
     expect(response.headers.get('content-type')).not.toBe(XLSX);
@@ -206,7 +207,7 @@ suite('finance exports: no audit row, no download (#365)', () => {
 
   it('does not refuse the 01/CNKD worksheet while a row behind it is unconfirmed (its figures are labelled): the audit write is reached before any file (#2518)', async () => {
     reached.length = 0;
-    const response = await app.request('/api/export/household-cnkd.xlsx', { method: 'POST', headers: { authorization: `Bearer ${await token()}`, 'x-ludy-org': slug, 'content-type': 'application/json' }, body: JSON.stringify({ legalEntityId: percentageHousehold, year: 2026, quarter: 3 }) });
+    const response = await app.request('/api/export/household-cnkd.xlsx', { method: 'POST', headers: { authorization: `Bearer ${await token()}`, 'x-ludy-org': slug, 'content-type': 'application/json' }, body: JSON.stringify({ legalEntityId: percentageHousehold, year: 2026, quarter: 2 }) });
     expect(reached).toEqual(['finance.household.export']);
     expect(response.status).toBe(500);
     expect(response.headers.get('content-type')).not.toBe(XLSX);

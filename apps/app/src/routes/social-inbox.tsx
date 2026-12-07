@@ -8,6 +8,7 @@ import { useTranslations } from 'use-intl';
 import { Button } from '@ludy/ui/components/button';
 import { Sheet, SheetBody, SheetContent, SheetDescription, SheetHeader, SheetTitle } from '@ludy/ui/components/sheet';
 import { AutoDraftControl, SavedRepliesPanel, useAutoDraftState, useSavedRepliesState } from '../components/conversation-drafts.tsx';
+import { EmailAddressCard } from '../components/conversation-email-address.tsx';
 import { useMe } from '../components/conversation-inbox.tsx';
 import { AvailabilityControl, InboxScreen } from '../components/conversation-inbox-screen.tsx';
 import { PageHeader } from '../components/ui.tsx';
@@ -40,24 +41,23 @@ export function SocialInboxPage() {
           title={t('pageTitle')}
           subtitle={t('pageSubtitle')}
           actions={
-            <Button
-              ref={settingsTriggerRef}
-              type="button"
-              variant="outline"
-              aria-haspopup="dialog"
-              aria-expanded={settingsOpen}
-              onClick={() => setSettingsOpen(true)}
-              className="max-md:min-h-11 pointer-coarse:min-h-11"
-              data-testid="inbox-settings-trigger"
-            >
-              {t('settingsTrigger')}
-            </Button>
+            <div className="flex flex-wrap items-center gap-2">
+              <AvailabilityControl paused={settingsOpen} />
+              <Button
+                ref={settingsTriggerRef}
+                type="button"
+                variant="outline"
+                aria-haspopup="dialog"
+                aria-expanded={settingsOpen}
+                onClick={() => setSettingsOpen(true)}
+                className="max-md:min-h-11 pointer-coarse:min-h-11"
+                data-testid="inbox-settings-trigger"
+              >
+                {t('settingsTrigger')}
+              </Button>
+            </div>
           }
         />
-        {/* The member's own status sits in a line of its own under the heading: it is theirs, not a filter of the list. */}
-        <div className="-mt-3 mb-4">
-          <AvailabilityControl paused={settingsOpen} />
-        </div>
       </div>
       <InboxScreen
         search={search}
@@ -121,6 +121,9 @@ function InboxSettingsDrawer({
                   <AutoDraftControl isAdmin={isAdmin} set={autoDraft} />
                 </div>
               )}
+              <div className="border-t border-border pt-4 empty:hidden">
+                <EmailAddressCard embedded />
+              </div>
             </>
           )}
         </SheetBody>

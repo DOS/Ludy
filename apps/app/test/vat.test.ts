@@ -1,7 +1,7 @@
 // The VAT working screen's period picker (issue #316).
 import { describe, expect, it } from 'vitest';
 import { VAT_PERIOD_PATTERN } from '@ludy/kernel-contract';
-import { canMarkFiled, canMarkPayment, carriedOutOf, deductAmount, deductParams, defaultPeriod, periodKey, roundDong, switchKind, vatResultOf, wholeDong, yearOptions } from '../src/lib/vat.ts';
+import { canMarkFiled, canMarkPayment, carriedOutOf, deductAmount, deductParams, defaultPeriod, periodChoiceOf, periodKey, roundDong, switchKind, vatResultOf, wholeDong, yearOptions } from '../src/lib/vat.ts';
 
 describe('VAT period picker', () => {
   it('builds the period the server expects', () => {
@@ -28,6 +28,26 @@ describe('VAT period picker', () => {
 
   it('offers this year and the five before it', () => {
     expect(yearOptions(new Date(2026, 9, 17))).toEqual([2026, 2025, 2024, 2023, 2022, 2021]);
+  });
+
+  it('uses Vietnam time (UTC+7) across UTC midnight month, quarter and year boundaries (#6879)', () => {
+    // 2026-04-30T16:59:59Z is 2026-04-30 23:59:59 VN; 17:30:00Z is already 2026-05-01 00:30:00 VN.
+    expect(defaultPeriod('month', new Date('2026-04-30T16:59:59Z'))).toEqual({ kind: 'month', year: 2026, index: 3 });
+    expect(defaultPeriod('month', new Date('2026-04-30T17:30:00Z'))).toEqual({ kind: 'month', year: 2026, index: 4 });
+    // 2026-03-31T16:59:59Z is still Q1 2026 VN; 17:30:00Z is already Q2 2026 VN.
+    expect(defaultPeriod('quarter', new Date('2026-03-31T16:59:59Z'))).toEqual({ kind: 'quarter', year: 2025, index: 4 });
+    expect(defaultPeriod('quarter', new Date('2026-03-31T17:30:00Z'))).toEqual({ kind: 'quarter', year: 2026, index: 1 });
+    // 2026-12-31T16:59:59Z is still 2026-12-31 VN; 17:30:00Z is already 2027-01-01 / Q1 2027 VN.
+    const beforeVnNewYear = new Date('2026-12-31T16:59:59Z');
+    const afterVnNewYear = new Date('2026-12-31T17:30:00Z');
+    expect(defaultPeriod('month', beforeVnNewYear)).toEqual({ kind: 'month', year: 2026, index: 11 });
+    expect(defaultPeriod('quarter', beforeVnNewYear)).toEqual({ kind: 'quarter', year: 2026, index: 3 });
+    expect(yearOptions(beforeVnNewYear)).toEqual([2026, 2025, 2024, 2023, 2022, 2021]);
+    expect(periodChoiceOf('2027-01', beforeVnNewYear)).toBeNull();
+    expect(defaultPeriod('month', afterVnNewYear)).toEqual({ kind: 'month', year: 2026, index: 12 });
+    expect(defaultPeriod('quarter', afterVnNewYear)).toEqual({ kind: 'quarter', year: 2026, index: 4 });
+    expect(yearOptions(afterVnNewYear)).toEqual([2027, 2026, 2025, 2024, 2023, 2022]);
+    expect(periodChoiceOf('2027-01', afterVnNewYear)).toEqual({ kind: 'month', year: 2027, index: 1 });
   });
 });
 

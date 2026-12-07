@@ -28,6 +28,7 @@ import { errorMessage, orpc, queryClient } from '../lib/api.ts';
 import { EMPTY_DEAL_FILTER, astToDealFilter, dealFilterToAst, type DealFilterState } from '../lib/deal-filter.ts';
 import { isDealOverdue, isEmptyBoard, readDealTarget, readDealView, showAllClosed, withDealView, type DealView } from '../lib/deal-board.ts';
 import { formatDate, formatMoney } from '../lib/format.ts';
+import { PHONE_TARGET } from '../lib/touch-target.ts';
 import { useDebounced } from '../lib/use-debounced.ts';
 import { AiWrittenBadge } from '../components/ai-written-badge.tsx';
 
@@ -305,7 +306,7 @@ export function DealsPage() {
         title={t('title')}
         subtitle={t('subtitle')}
         actions={
-          <div className="flex flex-wrap gap-2">
+          <div className="flex flex-wrap items-center gap-2">
             <Tabs value={view} onValueChange={(v) => setView(v as View)}>
               <TabsList aria-label={t('view.label')}>
                 <TabsTrigger value="board">{t('view.board')}</TabsTrigger>
@@ -315,8 +316,8 @@ export function DealsPage() {
                 </TabsTrigger>
               </TabsList>
             </Tabs>
-            {canEdit && !noDeals && (
-              <Button onClick={() => setSheet({ kind: 'new' })}>
+            {view === 'next' && canEdit && !noDeals && (
+              <Button size="sm" className={PHONE_TARGET} onClick={() => setSheet({ kind: 'new' })}>
                 {t('add')}
               </Button>
             )}
@@ -327,10 +328,9 @@ export function DealsPage() {
         <ErrorText>{errorMessage(deepDealQuery.error)}</ErrorText>
       )}
       {view === 'next' ? (
-        <DealNextSteps canEdit={canEdit} />
+        <DealNextSteps canEdit={canEdit} canManage={canManage} slug={slug} />
       ) : (
         <>
-      {!noDeals && <ViewTabs scope={SCOPE} filters={filters} sort={sort} onApply={applyView} clearKey={viewClear} />}
       {!noDeals && (
         <DealFilterBar
           bar={bar}
@@ -340,12 +340,24 @@ export function DealsPage() {
           stages={stageList}
           members={members}
           view={view === 'board' ? 'board' : 'list'}
+          leading={
+            <div className="[&>div]:mb-0">
+              <ViewTabs scope={SCOPE} filters={filters} sort={sort} onApply={applyView} clearKey={viewClear} />
+            </div>
+          }
           extra={
-            canManage ? (
-              <Link to="/o/$slug/settings/sales" params={{ slug }} hash={SALES_PROCESS_ID} className={buttonVariants({ variant: 'link', size: 'sm' })}>
-                {t('editStages')}
-              </Link>
-            ) : undefined
+            <div className="ml-auto flex flex-wrap items-center gap-2">
+              {canManage && (
+                <Link to="/o/$slug/settings/sales" params={{ slug }} hash={SALES_PROCESS_ID} className={buttonVariants({ variant: 'link', size: 'sm' })}>
+                  {t('editStages')}
+                </Link>
+              )}
+              {canEdit && (
+                <Button size="sm" className={`shrink-0 ${PHONE_TARGET}`} onClick={() => setSheet({ kind: 'new' })}>
+                  {t('add')}
+                </Button>
+              )}
+            </div>
           }
         />
       )}

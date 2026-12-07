@@ -20,7 +20,7 @@ import {
   verifyWindowsSignedManifest,
   verifyWindowsSignedPackage,
 } from '../src/authenticode.ts';
-import { build, resolveDefaultLudyUrlArg } from './build.mjs';
+import { build, resolveDefaultLudyApiUrlArg, resolveDefaultLudyUrlArg } from './build.mjs';
 import { buildNative, isMainEntry } from './build-native.mjs';
 import { buildDesktopFusesAfterExtract, verifyDesktopFuses } from './fuses.mjs';
 import {
@@ -40,6 +40,8 @@ export function parsePackageArgs(argv = process.argv.slice(2)) {
   let sign = false;
   let defaultLudyUrl;
   let hasDefaultLudyUrl = false;
+  let defaultLudyApiUrl;
+  let hasDefaultLudyApiUrl = false;
   for (let i = 0; i < argv.length; i++) {
     const arg = argv[i];
     if (arg === '--skip-native') {
@@ -61,11 +63,25 @@ export function parsePackageArgs(argv = process.argv.slice(2)) {
       }
       defaultLudyUrl = resolveDefaultLudyUrlArg(next);
       hasDefaultLudyUrl = true;
+    } else if (arg === '--default-ludy-api-url') {
+      if (hasDefaultLudyApiUrl) throw new Error('--default-ludy-api-url specified multiple times');
+      const next = argv[++i];
+      if (next === undefined || next.startsWith('--')) {
+        throw new Error('Missing value for --default-ludy-api-url');
+      }
+      defaultLudyApiUrl = resolveDefaultLudyApiUrlArg(next);
+      hasDefaultLudyApiUrl = true;
     } else {
       throw new Error(`Unknown argument for package.mjs: ${arg}`);
     }
   }
-  return { version, skipNative, sign, ...(hasDefaultLudyUrl ? { defaultLudyUrl } : {}) };
+  return {
+    version,
+    skipNative,
+    sign,
+    ...(hasDefaultLudyUrl ? { defaultLudyUrl } : {}),
+    ...(hasDefaultLudyApiUrl ? { defaultLudyApiUrl } : {}),
+  };
 }
 
 export function verifyPrebuiltNative(prebuilt) {
@@ -296,7 +312,7 @@ async function verifySignedInstallerOutputs(installerDir, appDirectory, signtool
 }
 
 if (isMainEntry(process.argv[1], fileURLToPath(import.meta.url))) {
-  const { version, skipNative, sign, defaultLudyUrl } = parsePackageArgs();
+  const { version, skipNative, sign, defaultLudyUrl, defaultLudyApiUrl } = parsePackageArgs();
   if (process.platform !== 'win32') {
     console.error('package.mjs builds the Squirrel.Windows installer and runs on Windows (in CI) only.');
     process.exit(1);
@@ -310,7 +326,11 @@ if (isMainEntry(process.argv[1], fileURLToPath(import.meta.url))) {
   } else {
     await buildNative({ requireWin32: true });
   }
-  const built = await build({ version, ...(defaultLudyUrl !== undefined ? { defaultLudyUrl } : {}) });
+  const built = await build({
+    version,
+    ...(defaultLudyUrl !== undefined ? { defaultLudyUrl } : {}),
+    ...(defaultLudyApiUrl !== undefined ? { defaultLudyApiUrl } : {}),
+  });
   const req = createRequire(import.meta.url);
   const electronVersion = req('electron/package.json').version;
 

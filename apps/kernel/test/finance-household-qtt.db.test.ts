@@ -96,14 +96,15 @@ suite('the 02/CNKD-TNCN-QTT annual worksheet of a household business (#5285)', (
   });
 
   // An entry of the ledger written by the database owner (the triggers fire as for any writer), with its lines.
-  async function entry(entity: string, orgId: string, date: string, description: string, lines: Array<[string, number, number]>): Promise<string> {
+  // Uses finance.bank_match as a documented non-cash source by default so baseline QTT arithmetic tests are not flagged by Decree 68 expense rules.
+  async function entry(entity: string, orgId: string, date: string, description: string, lines: Array<[string, number, number]>, sourceType = 'finance.bank_match'): Promise<string> {
     return admin(async (a) => {
       await a.query('BEGIN');
       try {
         const id = (
           await a.query<{ id: string }>(
             'INSERT INTO ludy_finance.journal_entry (org_id, entry_date, description, source_type, source_id, legal_entity_id) VALUES ($1, $2, $3, $4, $5, $6) RETURNING id',
-            [orgId, date, description, 'finance.journal_voucher', randomUUID(), entity],
+            [orgId, date, description, sourceType, randomUUID(), entity],
           )
         ).rows[0]?.id as string;
         let no = 1;
@@ -141,11 +142,11 @@ suite('the 02/CNKD-TNCN-QTT annual worksheet of a household business (#5285)', (
     await entry(o.household, o.orgId, '2025-12-31', 'Bán năm trước', [['111', 777_000, 0], ['511', 0, 777_000]]);
     await entry(o.household, o.orgId, '2027-01-02', 'Bán năm sau', [['111', 555_000, 0], ['511', 0, 555_000]]);
     await entry(o.company, o.orgId, '2026-05-05', 'Bán của công ty', [['111', 999_000_000, 0], ['511', 0, 999_000_000]]);
-    await entry(o.household, o.orgId, '2026-04-01', 'Giá vốn', [['632', 700_000_000, 0], ['111', 0, 700_000_000]]);
-    await entry(o.household, o.orgId, '2026-06-01', 'Chi phí quản lý', [['642', 150_000_000, 0], ['111', 0, 150_000_000]]);
-    await entry(o.household, o.orgId, '2026-07-01', 'Lãi vay', [['635', 20_000_000, 0], ['111', 0, 20_000_000]]);
-    await entry(o.household, o.orgId, '2027-02-01', 'Chi năm sau', [['632', 1_000, 0], ['111', 0, 1_000]]);
-    await entry(o.company, o.orgId, '2026-05-06', 'Chi của công ty', [['632', 5_000_000, 0], ['111', 0, 5_000_000]]);
+    await entry(o.household, o.orgId, '2026-04-01', 'Giá vốn', [['632', 700_000_000, 0], ['112', 0, 700_000_000]]);
+    await entry(o.household, o.orgId, '2026-06-01', 'Chi phí quản lý', [['642', 150_000_000, 0], ['112', 0, 150_000_000]]);
+    await entry(o.household, o.orgId, '2026-07-01', 'Lãi vay', [['635', 20_000_000, 0], ['112', 0, 20_000_000]]);
+    await entry(o.household, o.orgId, '2027-02-01', 'Chi năm sau', [['632', 1_000, 0], ['112', 0, 1_000]]);
+    await entry(o.company, o.orgId, '2026-05-06', 'Chi của công ty', [['632', 5_000_000, 0], ['112', 0, 5_000_000]]);
   }
 
   it('works out the year from the ledger: revenue, costs by group, the 15% band, the tax and the balance', async () => {
@@ -158,7 +159,7 @@ suite('the 02/CNKD-TNCN-QTT annual worksheet of a household business (#5285)', (
     const w = await qtt(o, { withheld: '10000000', prepaid: '50000000' });
     expect(w.period).toMatchObject({ year: 2026, from: '2026-01-01', to: '2026-12-31' });
     expect(w.household).toEqual({ name: 'Hộ kinh doanh Nguyễn Văn A', taxCode: null, representativeName: 'Nguyễn Văn A' });
-    expect(w.form).toMatchObject({ form: '02/CNKD-TNCN-QTT', version: '2026.1', status: 'confirmed' });
+    expect(w.form).toMatchObject({ form: '02/CNKD-TNCN-QTT', version: '2026.1', status: 'commentary' });
     // Revenue is the ledger's movement of 511: 1.2 billion + 600 million, with the platform part taken out of [09a].
     expect(line(w, '09')).toBe(String(1_800_000_000));
     expect(line(w, '09a')).toBe('1500000000');
@@ -202,7 +203,7 @@ suite('the 02/CNKD-TNCN-QTT annual worksheet of a household business (#5285)', (
     const o = await org();
     await setProfile(o);
     await entry(o.household, o.orgId, '2026-05-05', 'Bán hàng', [['111', 3_500_000_000, 0], ['511', 0, 3_500_000_000]]);
-    await entry(o.household, o.orgId, '2026-06-05', 'Giá vốn', [['632', 1_000_000_000, 0], ['111', 0, 1_000_000_000]]);
+    await entry(o.household, o.orgId, '2026-06-05', 'Giá vốn', [['632', 1_000_000_000, 0], ['112', 0, 1_000_000_000]]);
     const w = await qtt(o);
     expect(line(w, '11')).toBe('2500000000');
     expect(line(w, '12')).toBe('17');
@@ -226,7 +227,7 @@ suite('the 02/CNKD-TNCN-QTT annual worksheet of a household business (#5285)', (
     await setProfile(o);
     await entry(o.household, o.orgId, '2026-05-05', 'Bán hàng', [['111', 1_500_000_000, 0], ['511', 0, 1_500_000_000]]);
     // Account 821 (corporate income tax expense) is in the chart and in no expense group of the seeded map.
-    await entry(o.household, o.orgId, '2026-06-05', 'Chi phí thuế', [['821', 5_000_000, 0], ['111', 0, 5_000_000]]);
+    await entry(o.household, o.orgId, '2026-06-05', 'Chi phí thuế', [['821', 5_000_000, 0], ['112', 0, 5_000_000]]);
     const unmapped = await qtt(o);
     expect(unmapped.holds).toEqual(['unmapped_costs']);
     expect(unmapped.unmappedCosts).toBe('5000000');
@@ -242,7 +243,7 @@ suite('the 02/CNKD-TNCN-QTT annual worksheet of a household business (#5285)', (
     const o = await org();
     await setProfile(o);
     await entry(o.household, o.orgId, '2026-05-05', 'Bán hàng', [['111', 1_200_000_000, 0], ['511', 0, 1_200_000_000]]);
-    await entry(o.household, o.orgId, '2026-06-05', 'Giá vốn', [['632', 1_500_000_000, 0], ['111', 0, 1_500_000_000]]);
+    await entry(o.household, o.orgId, '2026-06-05', 'Giá vốn', [['632', 1_500_000_000, 0], ['112', 0, 1_500_000_000]]);
     const w = await qtt(o);
     expect(w.holds).toEqual(['loss']);
     expect(line(w, '11')).toBe('-300000000');
@@ -310,14 +311,19 @@ suite('the 02/CNKD-TNCN-QTT annual worksheet of a household business (#5285)', (
       [3_000_000_000, 17, 'confirmed'],
       [50_000_000_000, 20, 'confirmed'],
     ]);
-    const forms = await admin((c) => c.query<{ form: string; version: string; pit_methods: string[]; status: string; source: string }>('SELECT form, version, pit_methods, status, source FROM ludy_finance.household_return_form_version ORDER BY form'));
-    expect(forms.rows.map((r) => [r.form, r.version, r.pit_methods, r.status])).toEqual([
-      ['01/CNKD', '2026.1', ['percentage'], 'confirmed'],
-      ['02/CNKD-TNCN-QTT', '2026.1', ['income'], 'confirmed'],
+    const forms = await admin((c) => c.query<{ form: string; version: string; effective_from: string; pit_methods: string[]; status: string; source: string }>('SELECT form, version, effective_from::text, pit_methods, status, source FROM ludy_finance.household_return_form_version ORDER BY form, version'));
+    expect(forms.rows.map((r) => [r.form, r.version, r.effective_from, r.pit_methods, r.status])).toEqual([
+      // The income method files the quarterly return too (#6784 slice 3): a later migration adds it to the methods of every 01/CNKD version.
+      ['01/CNKD', '2026.1', '2026-01-01', ['percentage', 'income'], 'confirmed'],
+      ['01/CNKD', '2026.2', '2026-05-13', ['percentage', 'income'], 'confirmed'],
+      ['02/CNKD-TNCN-QTT', '2026.1', '2026-07-01', ['income'], 'commentary'],
     ]);
-    // 01/TKN-CNKD is the revenue notice of a household at or under the threshold, not the yearly settlement.
+    // 01/CNKD 2026.1 is Circular 18 (Q1 2026), 2026.2 is Circular 50 (from 2026-05-13), and 02/CNKD-TNCN-QTT is medium confidence (#6785).
+    expect(forms.rows[0]?.source).toContain('Circular 18/2026/TT-BTC');
     expect(forms.rows[0]?.source).not.toContain('is the yearly settlement');
     expect(forms.rows[0]?.source).toContain('02/CNKD-TNCN-QTT');
+    expect(forms.rows[1]?.source).toContain('Circular 50/2026/TT-BTC');
+    expect(forms.rows[2]?.source).toContain('Medium confidence');
     // The form list accepts no other form, and no tenant login changes a rate.
     await expect(admin((c) => c.query("INSERT INTO ludy_finance.household_return_form_version (form, version, effective_from, name, pit_methods, source, status) VALUES ('03/XXX', '2026.1', DATE '2026-01-01', 'x', ARRAY['income'], 'x', 'confirmed')"))).rejects.toThrow(/household_return_form_version_form_check/);
     await expect(pool.query('UPDATE ludy_finance.household_income_rate SET percent = 0')).rejects.toMatchObject({ code: '42501' });

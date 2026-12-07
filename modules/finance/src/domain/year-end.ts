@@ -64,8 +64,10 @@ export function openAssetMonths(
 export interface YearEndReads {
   // The entity is a household business (its books are the household's, with no closing to 911, no company return).
   household: boolean;
-  // The 131 and 331 parties on the side that is not the account's own, and the 3387 and 141 accounts with a balance, at the year's last day.
+  // The 131 and 331 parties on the side that is not the account's own, non-zero 131/331 balances with no party (#6883), and the 3387 and 141 accounts with a balance, at the year's last day.
   balances: number;
+  // Non-zero 131 and 331 balances whose journal lines name no party (#6883); 0 or absent when there is none. Included in `balances`.
+  partylessBalances?: number;
   // Asset months of the year (through the last month that has ended) with no depreciation line, or null when the entity keeps no fixed asset or prepaid cost.
   assetMonthsOpen: number | null;
   // Purchase lines booked to 211, 213 or 242 by the year's last day that no register entry names (#6641); 0 or absent when there is none. A person has to enter them before anything is depreciated.
@@ -98,9 +100,16 @@ const one = (key: YearEndKey, done: boolean, waiting: boolean, due: string | nul
 export function buildYearEnd(legalEntityId: string, year: number, today: string, reads: YearEndReads): YearEnd {
   const fyEndMonth = reads.tax.fiscalYearEndMonth;
   const over = yearOver(year, today, fyEndMonth);
+  const partyless = reads.partylessBalances ?? 0;
+  const balancesCount = Math.max(reads.balances, partyless);
   const unregistered = reads.unregisteredAssets ?? 0;
   const rows: Record<YearEndKey, YearEndItem> = {
-    balances: reads.balances > 0 ? item('balances', 'open', false, reads.balances) : item('balances', 'done', false, 0),
+    balances:
+      balancesCount > 0
+        ? partyless > 0
+          ? { ...item('balances', 'open', false, balancesCount), partyless }
+          : item('balances', 'open', false, balancesCount)
+        : item('balances', 'done', false, 0),
     depreciation:
       unregistered > 0
         ? // Purchase lines on an asset account that the register does not know: open and ready now, even when the register is empty (then no month is open), and they say how many.
