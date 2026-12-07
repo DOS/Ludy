@@ -72,7 +72,7 @@ suite('the chain of an Engage twin (#3863)', () => {
     expect((await audit('kernel.conversation.reply', made.proposalId))[0]?.detail).toMatchObject({ under_proposal: made.proposalId });
     // And the approval itself is the person's, with the policy it ran under.
     const approval = await audit('kernel.proposal.approve');
-    expect(approval.at(-1)?.detail).toMatchObject({ policy_version: 24, aal: 'aal2' });
+    expect(approval.at(-1)?.detail).toMatchObject({ policy_version: 25, aal: 'aal2' });
   });
 
   it('refuses an approval by a person who may not approve (a member, a viewer, an owner demoted after the ask): nothing runs and the proposal stays pending', async () => {

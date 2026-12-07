@@ -80,7 +80,7 @@ suite('Zalo ZNS booking reminders within a monthly cap (#6829)', () => {
 
     base.pathname = `/${dbName}`;
     adminUrl = base.toString();
-    await migrate(adminUrl, MIGRATIONS);
+    await migrate({ adminUrl, dir: MIGRATIONS });
     const passwords = { app: `app_${randomUUID()}`, worker: `wrk_${randomUUID()}` };
     await setRolePasswords(adminUrl, { ludy_app: passwords.app, ludy_worker: passwords.worker });
 
@@ -90,8 +90,8 @@ suite('Zalo ZNS booking reminders within a monthly cap (#6829)', () => {
       u.password = password;
       return u.toString();
     };
-    appPool = createPool(roleUrl('ludy_app', passwords.app));
-    workerPool = createPool(roleUrl('ludy_worker', passwords.worker));
+    appPool = createPool({ connectionString: roleUrl('ludy_app', passwords.app), max: 4 });
+    workerPool = createPool({ connectionString: roleUrl('ludy_worker', passwords.worker), max: 4 });
     app = register(createDb(appPool));
     worker = register(createDb(workerPool));
   }, 120_000);
