@@ -937,6 +937,7 @@ export const zResultPublish = z.strictObject({
   meetingId: zId,
   confirmed: z.literal(true),
   createNote: z.boolean().optional(),
+  notebookId: zId.nullable().optional(),
   createPersonalTodos: z.boolean().optional(),
   timeZone: zTimeZone.optional(),
 });

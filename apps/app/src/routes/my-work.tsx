@@ -70,6 +70,7 @@ import {
   calendarDayRange,
   chunkTodoIds,
   filterMyWork,
+  focusBlockDefaultsForTask,
   formatDayBucketShort,
   formatDayBucketWeekday,
   groupTodos,
@@ -845,12 +846,20 @@ function ListEditDialog({
   );
 }
 
-interface TimeblockPromptState {
-  todo: TodoSummary;
-  dueOn: string;
-  dueTime: string;
-  durationMinutes: number;
-}
+type TimeblockPromptState =
+  | {
+      todo: TodoSummary;
+      dueOn: string;
+      dueTime: string;
+      durationMinutes: number;
+    }
+  | {
+      todo: null;
+      title: string;
+      dueOn: string;
+      dueTime: string;
+      durationMinutes: number;
+    };
 
 function TimeblockDialog({
   state,
@@ -859,39 +868,53 @@ function TimeblockDialog({
   onChange,
   onClose,
   onSave,
+  onCreateFocusBlock,
   onClear,
 }: {
   state: TimeblockPromptState | null;
   pending: boolean;
   error: unknown;
-  onChange: (patch: Partial<Pick<TimeblockPromptState, 'dueOn' | 'dueTime' | 'durationMinutes'>>) => void;
+  onChange: (patch: Partial<{ dueOn: string; dueTime: string; durationMinutes: number }>) => void;
   onClose: () => void;
   onSave: (v: { todoId: string; revision: number; dueOn: string; dueTime: string; durationMinutes: number }) => void;
+  onCreateFocusBlock: (v: { title: string; dueOn: string; dueTime: string; durationMinutes: number }) => void;
   onClear: (v: { todoId: string; revision: number; title: string }) => void;
 }) {
   const t = useTranslations('myWork');
   const common = useTranslations('common');
   if (!state) return null;
   const canSave = state.dueOn !== '' && /^([01]\d|2[0-3]):[0-5]\d$/.test(state.dueTime) && !pending;
-  const isTimeblocked = state.todo.dueTime !== null && state.todo.durationMinutes !== null;
+  const existingTodo = state.todo;
+  const isTimeblocked = existingTodo !== null && existingTodo.dueTime !== null && existingTodo.durationMinutes !== null;
+  const dialogTitle = existingTodo ? t('timeblock.title') : t('calendar.scheduleFocusBlockTitle');
+  const dialogDescription = existingTodo ? existingTodo.title : state.title;
   return (
     <Dialog open onOpenChange={(open) => !open && onClose()}>
       <DialogContent closeLabel={common('close')} className="max-w-md" data-testid="timeblock-dialog">
         <DialogHeader>
-          <DialogTitle>{t('timeblock.title')}</DialogTitle>
-          <DialogDescription className="truncate">{state.todo.title}</DialogDescription>
+          <DialogTitle>{dialogTitle}</DialogTitle>
+          <DialogDescription className="truncate">{dialogDescription}</DialogDescription>
         </DialogHeader>
         <form
           onSubmit={(e) => {
             e.preventDefault();
             if (!canSave) return;
-            onSave({
-              todoId: state.todo.id,
-              revision: state.todo.revision,
-              dueOn: state.dueOn,
-              dueTime: state.dueTime,
-              durationMinutes: state.durationMinutes,
-            });
+            if (existingTodo) {
+              onSave({
+                todoId: existingTodo.id,
+                revision: existingTodo.revision,
+                dueOn: state.dueOn,
+                dueTime: state.dueTime,
+                durationMinutes: state.durationMinutes,
+              });
+            } else {
+              onCreateFocusBlock({
+                title: state.title,
+                dueOn: state.dueOn,
+                dueTime: state.dueTime,
+                durationMinutes: state.durationMinutes,
+              });
+            }
           }}
           className="space-y-4"
         >
@@ -939,14 +962,14 @@ function TimeblockDialog({
           </div>
           {error ? <ErrorText>{errorMessage(error)}</ErrorText> : null}
           <DialogFooter className="flex-wrap gap-2">
-            {isTimeblocked && (
+            {isTimeblocked && existingTodo && (
               <Button
                 type="button"
                 variant="outline"
                 disabled={pending}
                 className="mr-auto max-md:min-h-11"
                 data-testid="timeblock-clear-btn"
-                onClick={() => onClear({ todoId: state.todo.id, revision: state.todo.revision, title: state.todo.title })}
+                onClick={() => onClear({ todoId: existingTodo.id, revision: existingTodo.revision, title: existingTodo.title })}
               >
                 {t('timeblock.clear')}
               </Button>
@@ -1138,11 +1161,12 @@ export function MyWorkPage() {
             days: calendarRange.days,
             timeZone: viewerTz,
             todos: filtered.todos,
+            tasks: filtered.tasks,
             events: calendarQuery.data?.events ?? [],
             agendaEvents,
           })
         : ({} as Record<string, MyWorkCalendarItem[]>),
-    [needsCalendarData, calendarRange.days, viewerTz, filtered.todos, calendarQuery.data?.events, agendaEvents],
+    [needsCalendarData, calendarRange.days, viewerTz, filtered.todos, filtered.tasks, calendarQuery.data?.events, agendaEvents],
   );
   const dayStripCounts = useMemo(() => {
     const counts: Record<string, number> = {};
@@ -1318,6 +1342,44 @@ export function MyWorkPage() {
     },
     onSettled: refresh,
   });
+
+  const focusBlockMutation = useMutation({
+    mutationFn: async (v: { title: string; dueOn: string; dueTime: string; durationMinutes: number }) => {
+      const created = await client.notes.todos.create({
+        title: v.title,
+        dueOn: v.dueOn,
+        timeZone: viewerTz,
+      });
+      return client.notes.todos.timeblock({
+        todoId: created.todoId,
+        revision: created.revision,
+        dueOn: v.dueOn,
+        dueTime: v.dueTime,
+        durationMinutes: v.durationMinutes,
+        timeZone: viewerTz,
+      });
+    },
+    onSuccess: (_res, v) => {
+      setTimeblockPrompt(null);
+      toast(t('calendar.focusBlockSavedToast', { time: v.dueTime, minutes: v.durationMinutes }), 'success');
+    },
+    onSettled: refresh,
+  });
+
+  const openTeamTaskFocusBlock = (item: MyWorkCalendarItem) => {
+    const defaults = focusBlockDefaultsForTask(item);
+    if (!defaults.title) return;
+    timeblockMutation.reset();
+    untimeblockMutation.reset();
+    focusBlockMutation.reset();
+    setTimeblockPrompt({
+      todo: null,
+      title: defaults.title,
+      dueOn: defaults.dueOn,
+      dueTime: defaults.dueTime,
+      durationMinutes: defaults.durationMinutes,
+    });
+  };
 
   const quickUpdate = useMutation({
     mutationFn: async (v: {
@@ -2809,15 +2871,17 @@ export function MyWorkPage() {
                             const kindLabel =
                               item.source === 'todo'
                                 ? t('calendar.todoLabel')
-                                : item.source === 'meeting'
-                                  ? t('calendar.meetingLabel')
-                                  : item.kind === 'time_off'
-                                    ? t('calendar.timeOffLabel')
-                                    : item.kind === 'booking'
-                                      ? t('calendar.bookingLabel')
-                                      : item.title === null
-                                        ? t('calendar.externalBusy')
-                                        : t('calendar.busyBlock');
+                                : item.source === 'team_task'
+                                  ? t('teamTask')
+                                  : item.source === 'meeting'
+                                    ? t('calendar.meetingLabel')
+                                    : item.kind === 'time_off'
+                                      ? t('calendar.timeOffLabel')
+                                      : item.kind === 'booking'
+                                        ? t('calendar.bookingLabel')
+                                        : item.title === null
+                                          ? t('calendar.externalBusy')
+                                          : t('calendar.busyBlock');
                             return (
                               <li
                                 key={item.id}
@@ -2826,22 +2890,57 @@ export function MyWorkPage() {
                                   'space-y-1.5 rounded-md border p-2 text-xs',
                                   item.source === 'todo'
                                     ? 'border-primary/40 bg-primary/5'
-                                    : item.source === 'meeting'
-                                      ? 'border-border bg-secondary/40'
-                                      : 'border-border bg-muted/40',
+                                    : item.source === 'team_task'
+                                      ? 'border-warning/40 bg-warning/5'
+                                      : item.source === 'meeting'
+                                        ? 'border-border bg-secondary/40'
+                                        : 'border-border bg-muted/40',
                                 )}
                               >
                                 <div className="flex flex-wrap items-center justify-between gap-1">
                                   <span className="font-medium tabular-nums text-foreground">
                                     {item.startTime}-{item.endTime}
                                   </span>
-                                  <Badge variant={item.source === 'todo' ? 'brand' : 'outline'}>
-                                    {kindLabel}
-                                  </Badge>
+                                  <div className="flex flex-wrap items-center gap-1">
+                                    <Badge variant={item.source === 'todo' ? 'brand' : item.source === 'team_task' ? 'secondary' : 'outline'}>
+                                      {kindLabel}
+                                    </Badge>
+                                    {projectsActive && item.task?.project && (
+                                      <Badge variant="outline" className="max-w-36 truncate" data-testid={`calendar-task-project-${item.task.id}`}>
+                                        {item.task.project.name}
+                                      </Badge>
+                                    )}
+                                  </div>
                                 </div>
-                                <p className="font-medium text-foreground">
-                                  {item.title ?? t('calendar.externalBusy')}
-                                </p>
+                                {item.task ? (
+                                  <Link
+                                    to="/o/$slug/tasks/$id"
+                                    params={{ slug, id: item.task.id }}
+                                    className="block font-medium text-link hover:underline focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
+                                  >
+                                    {item.title ?? taskTitleText(item.task)}
+                                  </Link>
+                                ) : (
+                                  <p className="font-medium text-foreground">
+                                    {item.title ?? t('calendar.externalBusy')}
+                                  </p>
+                                )}
+                                {item.task && writer && (
+                                  <div className="flex flex-wrap items-center gap-1 pt-0.5">
+                                    <Button
+                                      type="button"
+                                      size="sm"
+                                      variant="outline"
+                                      className="gap-1 max-md:min-h-11"
+                                      aria-label={t('calendar.scheduleFocusBlockAria', { title: item.title ?? taskTitleText(item.task) })}
+                                      data-testid={`calendar-focus-block-${item.task.id}`}
+                                      onClick={() => openTeamTaskFocusBlock(item)}
+                                    >
+                                      <ProjectIcon name="calendar" className="size-3.5" />
+                                      {t('calendar.scheduleFocusBlock')}
+                                    </Button>
+                                  </div>
+                                )}
                                 {item.todo && writer && (
                                   <div className="flex flex-wrap items-center gap-1 pt-0.5">
                                     <Button
@@ -3279,6 +3378,7 @@ export function MyWorkPage() {
             onQuickSchedule={(todo, targetDay) => {
               timeblockMutation.reset();
               untimeblockMutation.reset();
+              focusBlockMutation.reset();
               setTimeblockPrompt({
                 todo,
                 dueOn: targetDay,
@@ -3286,6 +3386,7 @@ export function MyWorkPage() {
                 durationMinutes: todo.durationMinutes ?? 30,
               });
             }}
+            onScheduleTeamTask={openTeamTaskFocusBlock}
             onOpenVyPlanner={() => setVyOpen(true)}
           />
         )}
@@ -3346,15 +3447,22 @@ export function MyWorkPage() {
       />
       <TimeblockDialog
         state={timeblockPrompt}
-        pending={timeblockMutation.isPending || untimeblockMutation.isPending}
-        error={timeblockMutation.error ?? untimeblockMutation.error}
-        onChange={(patch) => setTimeblockPrompt((cur) => (cur ? { ...cur, ...patch } : cur))}
+        pending={timeblockMutation.isPending || untimeblockMutation.isPending || focusBlockMutation.isPending}
+        error={timeblockMutation.error ?? untimeblockMutation.error ?? focusBlockMutation.error}
+        onChange={(patch) =>
+          setTimeblockPrompt((cur) => {
+            if (!cur) return cur;
+            return cur.todo ? { ...cur, ...patch } : { ...cur, ...patch };
+          })
+        }
         onClose={() => {
           setTimeblockPrompt(null);
           timeblockMutation.reset();
           untimeblockMutation.reset();
+          focusBlockMutation.reset();
         }}
         onSave={(v) => timeblockMutation.mutate(v)}
+        onCreateFocusBlock={(v) => focusBlockMutation.mutate(v)}
         onClear={(v) => untimeblockMutation.mutate(v)}
       />
       {writer && (

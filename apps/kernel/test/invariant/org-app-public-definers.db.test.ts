@@ -46,7 +46,10 @@ interface PendingEntry {
 // Two-step escape hatches (docs/security/invariant-suite.md): pre-register an upcoming definer here in step 1
 // so `Invariant suite (from base)` stays green while step 2 lands its migration/caller, then promote in step 3.
 // Every entry must cite an issue (#NNN) in `reason` and carry a YYYY-MM-DD `expires` date (expired entries fail CI).
-const PENDING_CHECKED: ReadonlyArray<CheckedDefiner & PendingEntry> = [];
+const PENDING_CHECKED: ReadonlyArray<CheckedDefiner & PendingEntry> = [
+  // Step 0 of 2 (#7092, #7100): the read-only peek that lets the kernel read billing BEFORE it spends a bot grant (no transaction held open over the billing read). Step 1 adds the migration and the auth-bot.ts caller and promotes it to CHECKED.
+  { fn: 'ludy_meetings.bot_grant_peek(text,uuid)', app: 'meetings', mode: 'direct', entitlement: 'edge_entitlement', callerFile: 'auth-bot.ts', secdef: true, appExecutable: true, reason: 'org of a live unspent bot grant for a billing read before the spend (#7092)', expires: '2026-12-21' },
+];
 const PENDING_EXEMPT: ReadonlyArray<readonly [fn: string, exemption: string, pending: PendingEntry]> = [];
 
 const CHECKED: ReadonlyArray<CheckedDefiner> = [
