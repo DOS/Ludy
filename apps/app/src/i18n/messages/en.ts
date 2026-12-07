@@ -27590,7 +27590,7 @@ export const en = {
         behaviour_parties: 'Read org-scoped CRM party IDs matching behaviour presets for email segments',
       },
       today: 'Read the CRM items that need you today',
-      wake: { facts: 'Read the quote follow-ups and bookings tomorrow that call an AI coworker in' },
+      wake: { facts: 'Read the quote follow-ups and bookings tomorrow that call an AI coworker in', signals: 'Read the quotes a customer opened and the deals gone quiet that call an AI coworker in' },
       mcp: {
         deal_create: 'Lets a connected AI app create a sales deal',
         deal_move: 'Lets a connected AI app move a deal to another stage',
@@ -29418,6 +29418,7 @@ export const en = {
         set_shared: 'Share or unshare a saved view',
       },
       wake: {
+        channels: 'Let an AI app read which Social sign-ins expired or broke, by id and since when (no channel name)',
         conversations: 'Let an AI app and Home read which conversations wait, by id and since when (no message text)',
         today: 'Read the inbox rules that need you today',
       },
@@ -30652,6 +30653,7 @@ export const en = {
       },
     },
     social: {
+      wake: { facts: 'Read the failed posts and low queues that call an AI coworker in' },
       account: {
         audience_due: 'Check whether the audience is due',
         connection_version: "Read a channel connection's version",
