@@ -69,4 +69,11 @@ describe('buildStockWorkbook', () => {
     expect(rows[3]).toEqual(['2026-09-10', 'Nhập tay', -2, undefined, 3]);
     expect(rows[4]).toEqual([undefined, 'Tồn cuối kỳ', undefined, undefined, 3]);
   });
+
+  it('includes the active costing method column and title when costingMethod is present (#7039)', async () => {
+    const workbook = await load(await buildStockWorkbook('2026-09', [row({ costingMethod: 'fifo' })], null, 'demo'));
+    const rows = values(workbook.getWorksheet('Nhập xuất tồn'));
+    expect(rows[0]).toContain('Phương pháp tính giá');
+    expect(rows[1]).toContain('Nhập trước xuất trước (FIFO)');
+  });
 });

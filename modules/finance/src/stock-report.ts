@@ -8,12 +8,21 @@
 // it open with its closing; so a figure of a closed month does not move with a later change of the rules or of the rounding.
 // Quantities and values are decimal strings made by decimal.js; the reads keep the caller's own row policies, so an entity the caller may not see is not in them.
 import { sql } from 'kysely';
-import { zStockCardInput, zStockPeriodsInput, zStockReportInput, type StockCard, type StockPeriod, type StockReportRow } from '@ludy/kernel-contract';
+import {
+  zStockCardInput,
+  zStockPeriodsInput,
+  zStockReportInput,
+  type StockCard,
+  type StockCostingMethod,
+  type StockPeriod,
+  type StockReportRow,
+} from '@ludy/kernel-contract';
 import type { MemberRole } from '@ludy/db';
 import { DomainError, defineQuery, type QueryContext } from '@ludy/kernel-runtime';
 import { money } from '@ludy/l10n-vn';
-import { monthFigures, nextMonth, type CostMove, type MonthFigures, type OpeningBalance } from './domain/stock-cost.ts';
+import { monthFigures, nextMonth, type CostMove, type FifoLayer, type MonthFigures, type OpeningBalance } from './domain/stock-cost.ts';
 import { plainQuantity } from './domain/stock.ts';
+import { readStockCostingMethod, readStockCostingMethodsForYear } from './stock-costing.ts';
 
 const ALL: readonly MemberRole[] = ['owner', 'admin', 'member', 'viewer'];
 
@@ -22,9 +31,11 @@ export interface StockCostMoveRow {
   item_id: string;
   move_date: string;
   quantity: string;
-  source_type: 'document_line' | 'manual' | 'reversal' | 'order_line' | 'count';
+  source_type: 'document_line' | 'manual' | 'reversal' | 'order_line' | 'count' | 'crm_order_line' | 'sale_return';
   document_id: string | null;
   line_no: number | null;
+  reverses_move_id: string | null;
+  return_of_move_id: string | null;
   is_opening: boolean;
   // The value a purchase line brought in, negative for the reversal of such a move; null for any other move.
   value: string | null;
@@ -40,7 +51,8 @@ export async function movesUpTo(
   if (filter.itemIds && filter.itemIds.length === 0) return [];
   const before = `${nextMonth(month)}-01`;
   const { rows } = await sql<StockCostMoveRow>`
-    SELECT m.id::text AS id, m.item_id::text AS item_id, m.move_date::text AS move_date, m.quantity::text AS quantity, m.source_type, m.document_id::text AS document_id, m.line_no, m.is_opening,
+    SELECT m.id::text AS id, m.item_id::text AS item_id, m.move_date::text AS move_date, m.quantity::text AS quantity, m.source_type, m.document_id::text AS document_id, m.line_no,
+           m.reverses_move_id::text AS reverses_move_id, m.return_of_move_id::text AS return_of_move_id, m.is_opening,
            CASE
              WHEN m.source_type = 'document_line' THEN (
                SELECT l.amount::text FROM ludy_finance.purchase_line l JOIN ludy_finance.purchase_document d ON d.org_id = l.org_id AND d.id = l.document_id
@@ -65,7 +77,15 @@ export async function movesUpTo(
   return rows;
 }
 
-export const costOf = (move: StockCostMoveRow): CostMove => ({ date: move.move_date, quantity: move.quantity, value: move.value });
+export const costOf = (move: StockCostMoveRow): CostMove => ({
+  id: move.id,
+  date: move.move_date,
+  quantity: move.quantity,
+  value: move.value,
+  sourceType: move.source_type,
+  reversesMoveId: move.reverses_move_id,
+  returnOfMoveId: move.return_of_move_id,
+});
 
 // What a close stored of one item for one month, as the figures of a month.
 interface SnapshotRow {
@@ -83,10 +103,12 @@ interface SnapshotRow {
   unit_cost: string | null;
 }
 
-// The last closed month of each legal entity on or before `month`, and what that close stored of each item. An entity with no closed month is not in the map.
+// The last closed month of each legal entity on or before `month`, its costing method, what that close stored of each item, and any remaining FIFO layers.
 export interface ClosedMonths {
   lastByEntity: Map<string, string>;
+  methodByEntity: Map<string, StockCostingMethod>;
   snapshots: Map<string, SnapshotRow>;
+  layers: Map<string, FifoLayer[]>;
 }
 
 export async function closedMonths(
@@ -95,18 +117,23 @@ export async function closedMonths(
   legalEntityId: string | undefined,
   itemIds?: readonly string[] | undefined,
 ): Promise<ClosedMonths> {
-  const { rows: periods } = await sql<{ id: string; legal_entity_id: string; month: string }>`
-    SELECT p.id::text AS id, p.legal_entity_id::text AS legal_entity_id, pg_catalog.to_char(p.period_month, 'YYYY-MM') AS month
+  const { rows: periods } = await sql<{ id: string; legal_entity_id: string; month: string; costing_method: StockCostingMethod }>`
+    SELECT p.id::text AS id, p.legal_entity_id::text AS legal_entity_id, pg_catalog.to_char(p.period_month, 'YYYY-MM') AS month, p.costing_method
     FROM ludy_finance.stock_period p
     WHERE p.org_id = ${ctx.orgId}::uuid AND p.period_month <= ${`${month}-01`}::date
       AND (${legalEntityId ?? null}::uuid IS NULL OR p.legal_entity_id = ${legalEntityId ?? null}::uuid)`.execute(ctx.trx);
   const lastByEntity = new Map<string, string>();
+  const methodByEntity = new Map<string, StockCostingMethod>();
   for (const p of periods) {
     const was = lastByEntity.get(p.legal_entity_id);
-    if (was === undefined || p.month > was) lastByEntity.set(p.legal_entity_id, p.month);
+    if (was === undefined || p.month > was) {
+      lastByEntity.set(p.legal_entity_id, p.month);
+      methodByEntity.set(p.legal_entity_id, p.costing_method);
+    }
   }
   const last = periods.filter((p) => lastByEntity.get(p.legal_entity_id) === p.month).map((p) => p.id);
   const snapshots = new Map<string, SnapshotRow>();
+  const layers = new Map<string, FifoLayer[]>();
   if (last.length > 0 && (!itemIds || itemIds.length > 0)) {
     const { rows } = await sql<SnapshotRow>`
       SELECT i.item_id::text AS item_id, i.legal_entity_id::text AS legal_entity_id, pg_catalog.to_char(p.period_month, 'YYYY-MM') AS month,
@@ -117,8 +144,35 @@ export async function closedMonths(
       WHERE i.org_id = ${ctx.orgId}::uuid AND i.period_id = ANY (${last}::uuid[])
         ${itemIds ? sql`AND i.item_id = ANY (${[...itemIds]}::uuid[])` : sql``}`.execute(ctx.trx);
     for (const r of rows) snapshots.set(r.item_id, r);
+
+    const { rows: layerRows } = await sql<{
+      item_id: string;
+      source_date: string;
+      source_move_id: string | null;
+      remaining_quantity: string;
+      unit_cost: string;
+      remaining_value: string;
+    }>`
+      SELECT l.item_id::text AS item_id, l.source_date::text AS source_date, l.source_move_id::text AS source_move_id,
+             l.remaining_quantity::text AS remaining_quantity, l.unit_cost::text AS unit_cost, l.remaining_value::text AS remaining_value
+      FROM ludy_finance.stock_period_layer l
+      WHERE l.org_id = ${ctx.orgId}::uuid AND l.period_id = ANY (${last}::uuid[])
+        ${itemIds ? sql`AND l.item_id = ANY (${[...itemIds]}::uuid[])` : sql``}
+      ORDER BY l.item_id, l.layer_seq ASC`.execute(ctx.trx);
+    for (const lr of layerRows) {
+      const entry: FifoLayer = {
+        sourceDate: lr.source_date,
+        sourceMoveId: lr.source_move_id,
+        remainingQuantity: lr.remaining_quantity,
+        unitCost: lr.unit_cost,
+        remainingValue: lr.remaining_value,
+      };
+      const bucket = layers.get(lr.item_id);
+      if (bucket) bucket.push(entry);
+      else layers.set(lr.item_id, [entry]);
+    }
   }
-  return { lastByEntity, snapshots };
+  return { lastByEntity, methodByEntity, snapshots, layers };
 }
 
 const plain = (value: string): string => {
@@ -141,16 +195,31 @@ function fromSnapshot(s: SnapshotRow): MonthFigures {
   };
 }
 
-// An item's figures for `month`: what the close stored when its entity closed that month, else the months folded from the balance of the entity's last closed month before it (the
-// moves of the months up to it are not folded again), else every move folded from the first. `closed` is true for the first.
-export function figuresOf(moves: readonly StockCostMoveRow[], month: string, itemId: string, entityId: string, closed: ClosedMonths): { figures: MonthFigures | null; closed: boolean } {
+// An item's figures for `month`: what the close stored when its entity closed that month, else the months folded from the balance (and FIFO layers when method === 'fifo')
+// of the entity's last closed month before it, else every move folded from the first. `closed` is true for the first.
+export function figuresOf(
+  moves: readonly StockCostMoveRow[],
+  month: string,
+  itemId: string,
+  entityId: string,
+  closed: ClosedMonths,
+  method: StockCostingMethod = 'monthly_weighted_average',
+): { figures: MonthFigures | null; closed: boolean } {
   const last = closed.lastByEntity.get(entityId);
-  if (last === undefined) return { figures: monthFigures(moves.map(costOf), month), closed: false };
+  if (last === undefined) return { figures: monthFigures(moves.map(costOf), month, { method }), closed: false };
   const snapshot = closed.snapshots.get(itemId);
   if (last === month) return { figures: snapshot ? fromSnapshot(snapshot) : null, closed: true };
   const after = `${nextMonth(last)}-01`;
   const opening: OpeningBalance = snapshot ? { quantity: snapshot.closing_quantity, value: snapshot.closing_value } : { quantity: '0', value: '0' };
-  return { figures: monthFigures(moves.filter((m) => m.move_date >= after).map(costOf), month, { opening }), closed: false };
+  const openingLayers = method === 'fifo' ? closed.layers.get(itemId) : undefined;
+  return {
+    figures: monthFigures(moves.filter((m) => m.move_date >= after).map(costOf), month, {
+      opening,
+      method,
+      ...(openingLayers ? { openingLayers } : {}),
+    }),
+    closed: false,
+  };
 }
 
 // The report rows of one month: every item of the org (of one entity, or of every entity the caller sees), as finance.stock.report answers them. Shared with the quarter summary (#5183), which sums the closing values.
@@ -164,6 +233,9 @@ export async function stockReportRows(ctx: Pick<QueryContext, 'trx' | 'orgId'>, 
     .execute();
   const moves = await movesUpTo(ctx, month, { legalEntityId: legalEntityId });
   const closed = await closedMonths(ctx, month, legalEntityId);
+  const entityIds = [...new Set(items.map((i) => i.legal_entity_id))];
+  const fiscalYear = Number(month.slice(0, 4));
+  const methodsByEntity = await readStockCostingMethodsForYear(ctx, entityIds, fiscalYear);
   const byItem = new Map<string, StockCostMoveRow[]>();
   for (const move of moves) {
     const bucket = byItem.get(move.item_id);
@@ -173,10 +245,12 @@ export async function stockReportRows(ctx: Pick<QueryContext, 'trx' | 'orgId'>, 
   const rows: StockReportRow[] = [];
   for (const item of items) {
     const own = byItem.get(item.id) ?? [];
-    const { figures, closed: isClosed } = figuresOf(own, month, item.id, item.legal_entity_id, closed);
+    const policyMethod: StockCostingMethod = methodsByEntity.get(item.legal_entity_id) ?? 'monthly_weighted_average';
+    const { figures, closed: isClosed } = figuresOf(own, month, item.id, item.legal_entity_id, closed, policyMethod);
     // An item with no move and not in use has nothing to report; one a closed month stored is reported as it was stored.
     if (own.length === 0 && !item.active && figures === null) continue;
     const zero = '0';
+    const costingMethod: StockCostingMethod = isClosed ? (closed.methodByEntity.get(item.legal_entity_id) ?? policyMethod) : policyMethod;
     rows.push({
       itemId: item.id,
       legalEntityId: item.legal_entity_id,
@@ -193,6 +267,7 @@ export async function stockReportRows(ctx: Pick<QueryContext, 'trx' | 'orgId'>, 
       closingValue: figures?.closingValue ?? zero,
       unitCost: figures?.unitCost ?? null,
       closed: isClosed,
+      costingMethod,
     });
   }
   return rows;
@@ -219,7 +294,9 @@ export const stockCard = defineQuery({
     if (!item) throw new DomainError('STOCK_ITEM_NOT_FOUND', 404, 'Không tìm thấy mặt hàng này');
     const moves = await movesUpTo(ctx, input.month, { itemId: item.id });
     const closed = await closedMonths(ctx, input.month, item.legal_entity_id);
-    const { figures, closed: isClosed } = figuresOf(moves, input.month, item.id, item.legal_entity_id, closed);
+    const policyMethod = await readStockCostingMethod(ctx, item.legal_entity_id, Number(input.month.slice(0, 4)));
+    const { figures, closed: isClosed } = figuresOf(moves, input.month, item.id, item.legal_entity_id, closed, policyMethod);
+    const costingMethod: StockCostingMethod = isClosed ? (closed.methodByEntity.get(item.legal_entity_id) ?? policyMethod) : policyMethod;
     const start = `${input.month}-01`;
     const inMonth = moves.filter((m) => m.move_date >= start);
     let balance = money(figures?.openingQuantity ?? '0');
@@ -244,6 +321,7 @@ export const stockCard = defineQuery({
       closingQuantity: figures?.closingQuantity ?? '0',
       unitCost: figures?.unitCost ?? null,
       provisional: !isClosed,
+      costingMethod,
       moves: card,
     };
   },
@@ -254,9 +332,17 @@ export const stockPeriods = defineQuery({
   input: zStockPeriodsInput,
   access: ALL,
   handler: async (ctx, input): Promise<StockPeriod[]> => {
-    const { rows } = await sql<{ id: string; legal_entity_id: string; month: string; total_cost: string; voucher_id: string | null; closed_at: Date | string }>`
+    const { rows } = await sql<{
+      id: string;
+      legal_entity_id: string;
+      month: string;
+      total_cost: string;
+      voucher_id: string | null;
+      closed_at: Date | string;
+      costing_method: StockCostingMethod;
+    }>`
       SELECT p.id::text AS id, p.legal_entity_id::text AS legal_entity_id, pg_catalog.to_char(p.period_month, 'YYYY-MM') AS month, p.total_cost::text AS total_cost,
-             p.voucher_id::text AS voucher_id, p.closed_at
+             p.voucher_id::text AS voucher_id, p.closed_at, p.costing_method
       FROM ludy_finance.stock_period p
       WHERE p.org_id = ${ctx.orgId}::uuid AND (${input.legalEntityId ?? null}::uuid IS NULL OR p.legal_entity_id = ${input.legalEntityId ?? null}::uuid)
       ORDER BY p.period_month DESC, p.id`.execute(ctx.trx);
@@ -267,6 +353,7 @@ export const stockPeriods = defineQuery({
       totalCost: plain(r.total_cost),
       voucherId: r.voucher_id,
       closedAt: new Date(r.closed_at).toISOString(),
+      costingMethod: r.costing_method,
     }));
   },
 });
