@@ -212,8 +212,41 @@ describe('MicrosoftCalendarAdapter, events', () => {
     expect(select).not.toMatch(/body|organizer|attachments|extensions|bodyPreview/);
     expect(calls[0]?.url.searchParams.get('startDateTime')).toBe('2026-11-13T03:00:00.000Z');
     expect(calls[0]?.url.searchParams.get('endDateTime')).toBe('2026-11-21T03:00:00.000Z');
+    expect(calls[0]?.url.searchParams.get('$expand')).toContain('ludyBookingEvent');
     // The token is in the header, never the address.
     expect(calls[0]?.url.href).not.toContain('eyJ.access-1');
+  });
+
+  it('extracts Ludy externalId from singleValueExtendedProperties when present and marks truncated when pages remain (#7086)', async () => {
+    const extId = '0123456789abcdefghij';
+    const { fetchImpl } = microsoft({
+      [VIEW]: [
+        {
+          body: {
+            value: [
+              graphEvent({
+                id: 'AAMkGraph1',
+                singleValueExtendedProperties: [
+                  { id: 'String {5d1b9d0c-2f6e-4a52-9b53-6c1f4a7e3b10} Name ludyBookingEvent', value: extId },
+                ],
+              }),
+            ],
+          },
+        },
+      ],
+    });
+    const answer = await new MicrosoftCalendarAdapter(APP, fetchImpl).events(SECRET, new Date('2026-11-13T03:00:00Z'), new Date('2026-11-21T03:00:00Z'));
+    expect('events' in answer && answer.events[0]?.externalId).toBe(extId);
+    expect('events' in answer && answer.truncated).toBeUndefined();
+
+    const paged = microsoft({
+      [VIEW]: [
+        { body: { value: [graphEvent({ id: 'p1' })], '@odata.nextLink': 'https://graph.microsoft.com/v1.0/me/calendarView?$skip=1' } },
+        { body: { value: [graphEvent({ id: 'p2' })], '@odata.nextLink': 'https://graph.microsoft.com/v1.0/me/calendarView?$skip=2' } },
+      ],
+    });
+    const truncatedAnswer = await new MicrosoftCalendarAdapter(APP, paged.fetchImpl).events(SECRET, new Date('2026-11-13T03:00:00Z'), new Date('2026-11-21T03:00:00Z'));
+    expect('events' in truncatedAnswer && truncatedAnswer.truncated).toBe(true);
   });
 
   it('keeps normalized attendee emails and excludes organizer, names, description, raw location or attachment', async () => {
