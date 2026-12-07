@@ -143,3 +143,24 @@ describe('a long text of negation words', () => {
     expect(Date.now() - started).toBeLessThan(3000);
   });
 });
+
+describe('negationGuard: a line against a whole source (#7179)', () => {
+  const transcript = 'Về hợp đồng thì bên em chưa chốt, chờ khách phản hồi. Ok mình thống nhất gửi báo giá trước thứ Sáu, không có vấn đề gì. Giá mới đã duyệt rồi.';
+  const flips = negationGuard(transcript);
+
+  it('flags a line that turns around what the source says, and keeps the faithful ones', () => {
+    expect(flips('Hợp đồng đã chốt')).toBe(true);
+    expect(flips('Hợp đồng chưa chốt, chờ khách phản hồi')).toBe(false);
+    // A negation word the source says elsewhere in the clause is not the line's.
+    expect(flips('Thống nhất gửi báo giá trước thứ Sáu')).toBe(false);
+    expect(flips('Giá mới đã duyệt')).toBe(false);
+  });
+
+  it('says nothing when the source supports the line in another place, or has no clause that says what it says', () => {
+    const both = negationGuard('Hợp đồng chưa chốt. Đến cuối họp hợp đồng đã chốt xong.');
+    expect(both('Hợp đồng đã chốt')).toBe(false);
+    expect(both('Hợp đồng chưa chốt')).toBe(false);
+    expect(flips('Khách hẹn gặp vào tuần sau')).toBe(false);
+    expect(negationGuard('')('Hợp đồng đã chốt')).toBe(false);
+  });
+});

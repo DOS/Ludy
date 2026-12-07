@@ -150,3 +150,27 @@ export function negationFlipped(source: string, translation: string): boolean {
   if (from.length <= 3 && into.length <= 3) return pairFlipped(source, translation);
   return false;
 }
+
+/**
+ * The same eyes for a line that rests on no one cited text (a summary sentence, a decision, #7179): one source (the transcript) against many sentences. Built once per source; a clause of the line is
+ * flagged only when the source has clauses that say what it says (at least two content words in common, three when the clause has that many) and EVERY one of them turns its negation around: a transcript
+ * that says "chưa chốt" early and "chốt rồi" later supports "đã chốt", so a line is refused only when nothing in the source supports its polarity. Silent when no clause matches.
+ */
+export function negationGuard(source: string): (line: string) => boolean {
+  const clauses = clausesOf(source).map((clause) => ({ clause, words: contentWords(clause) }));
+  return (line) => {
+    for (const part of clausesOf(line)) {
+      const said = contentWords(part);
+      const need = Math.min(3, said.size);
+      if (need < 2) continue;
+      const matching = clauses.filter((c) => {
+        let shared = 0;
+        for (const word of c.words) if (said.has(word)) shared += 1;
+        return shared >= need;
+      });
+      if (matching.length > 0 && matching.every((c) => pairFlipped(c.clause, part))) return true;
+    }
+    return false;
+  };
+}
+
