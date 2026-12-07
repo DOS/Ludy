@@ -200,7 +200,7 @@ async function quoteAcceptAbout(trx: Transaction<Database>, orgId: string, p: Re
     SELECT cc.display_name AS channel, cc.provider AS provider, a.display_name AS contact, m.body AS said, m.direction AS direction,
            (m.platform_removed_at IS NOT NULL) AS removed, (q.party_id IS NOT NULL AND q.party_id = c.party_id) AS same_party,
            (m.author_identity_id IS NOT NULL AND m.author_identity_id = c.identity_id AND NOT c.sender_unverified AND (m.kind <> 'email' OR m.sender_verified IS TRUE)) AS by_customer,
-           (q.sent_at IS NOT NULL AND m.sent_at > q.sent_at) AS after_send, (m.id IS NOT NULL) AS found, (q.sent_at IS NOT NULL) AS sent
+           (q.sent_at IS NOT NULL AND m.sent_at > q.sent_at AND m.received_at > q.sent_at) AS after_send, (m.id IS NOT NULL) AS found, (q.sent_at IS NOT NULL) AS sent
     FROM ludy_crm.quote q
     LEFT JOIN ludy_kernel.conversation_message m ON m.org_id = q.org_id AND m.id = ${messageId}::uuid
     LEFT JOIN ludy_kernel.conversation c ON c.org_id = m.org_id AND c.id = m.conversation_id

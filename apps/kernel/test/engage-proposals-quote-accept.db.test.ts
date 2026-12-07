@@ -6,7 +6,7 @@
 import { randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { createOrg, upsertIdentity } from '@ludy/kernel';
-import type { ConversationEvent, ConversationIngested, Deal, PipelineStage, Quote, QuoteSent } from '@ludy/kernel-contract';
+import { vietnamDate, type ConversationEvent, type ConversationIngested, type Deal, type PipelineStage, type Quote, type QuoteSent } from '@ludy/kernel-contract';
 import { ENGAGE_SCOPE, ADMIN, startHarness, type Harness } from './engage-proposals-harness.ts';
 
 const suite = ADMIN ? describe : describe.skip;
@@ -213,6 +213,65 @@ suite('the quote acceptance twin (#6820)', () => {
     // A person never runs the twin from a screen: it is proposal-only.
     await expect(h.runtime.execute('crm.quote.accept_approved', { payload: { quoteId: quote.id, version: quote.version, messageId } }, { actor: h.person(h.owner, true), orgId: h.orgId })).rejects.toMatchObject({ status: 403 });
     expect(await orders(quote.id)).toBe(0);
+  });
+
+  it('refuses a message whose received_at is not after the quote send even when platform sent_at is newer (#6889)', async () => {
+    const quote = await sentQuote();
+    const { actor } = await h.grant([ENGAGE_SCOPE]);
+    const beforeSend = await message('Đồng ý nhé', partyId, soon());
+    await h.q(
+      'UPDATE ludy_kernel.conversation_message SET received_at = (SELECT sent_at - interval \'1 second\' FROM ludy_crm.quote WHERE org_id = $1 AND id = $2) WHERE org_id = $1 AND id = $3',
+      [h.orgId, quote.id, beforeSend],
+    );
+    const sameInstant = await message('Đồng ý ngay lúc gửi', partyId, soon());
+    await h.q(
+      'UPDATE ludy_kernel.conversation_message SET received_at = (SELECT sent_at FROM ludy_crm.quote WHERE org_id = $1 AND id = $2) WHERE org_id = $1 AND id = $3',
+      [h.orgId, quote.id, sameInstant],
+    );
+    for (const [label, messageId] of [
+      ['received_at before quote.sent_at', beforeSend],
+      ['received_at equal to quote.sent_at', sameInstant],
+    ] as const) {
+      const made = await h.propose(actor, 'crm.quote.accept_approved', { quoteId: quote.id, version: quote.version, messageId });
+      await expect(h.approve(made.proposalId), label).rejects.toMatchObject({ code: 'ACCEPT_MESSAGE_BEFORE_SEND' });
+      expect((await h.proposal(made.proposalId)).status, label).toBe('pending');
+      expect(await h.executions('crm.quote.accept', made.proposalId), label).toBe(0);
+    }
+    expect(await orders(quote.id)).toBe(0);
+  });
+
+  it('refuses an acceptedOn earlier than the cited message Vietnam calendar day, and accepts on that day (#6890)', async () => {
+    const quote = await sentQuote();
+    const { actor } = await h.grant([ENGAGE_SCOPE]);
+    const nowMs = Date.now();
+    const threeDaysAgo = new Date(nowMs - 3 * 86_400_000);
+    const twoDaysAgo = new Date(nowMs - 2 * 86_400_000);
+    const oneDayAgo = new Date(nowMs - 86_400_000);
+    const twoDaysAgoVn = vietnamDate(twoDaysAgo);
+    const oneDayAgoVn = vietnamDate(oneDayAgo);
+    await h.q('UPDATE ludy_crm.quote SET sent_at = $3 WHERE org_id = $1 AND id = $2', [h.orgId, quote.id, threeDaysAgo]);
+
+    const msgId = await message('Bên mình chốt báo giá này nhé', partyId, oneDayAgo);
+    await h.q('UPDATE ludy_kernel.conversation_message SET sent_at = $3, received_at = $3 WHERE org_id = $1 AND id = $2', [h.orgId, msgId, oneDayAgo]);
+    // twoDaysAgoVn is after the quote's send day (threeDaysAgo), so crm.quote.accept alone would allow it, but it predates the cited message's Vietnam day.
+    const tooEarly = await h.propose(actor, 'crm.quote.accept_approved', { quoteId: quote.id, version: quote.version, messageId: msgId, acceptedOn: twoDaysAgoVn });
+    await expect(h.approve(tooEarly.proposalId)).rejects.toMatchObject({ code: 'ORDER_DATE_INVALID' });
+    expect((await h.proposal(tooEarly.proposalId)).status).toBe('pending');
+    expect(await orders(quote.id)).toBe(0);
+
+    // Even if platform sent_at is earlier (twoDaysAgo), received_at is oneDayAgo, so twoDaysAgoVn is still refused.
+    const skewedMsgId = await message('Chốt nhé', partyId, twoDaysAgo);
+    await h.q('UPDATE ludy_kernel.conversation_message SET sent_at = $3, received_at = $4 WHERE org_id = $1 AND id = $2', [h.orgId, skewedMsgId, twoDaysAgo, oneDayAgo]);
+    const beforeReceivedDay = await h.propose(actor, 'crm.quote.accept_approved', { quoteId: quote.id, version: quote.version, messageId: skewedMsgId, acceptedOn: twoDaysAgoVn });
+    await expect(h.approve(beforeReceivedDay.proposalId)).rejects.toMatchObject({ code: 'ORDER_DATE_INVALID' });
+    expect((await h.proposal(beforeReceivedDay.proposalId)).status).toBe('pending');
+    expect(await orders(quote.id)).toBe(0);
+
+    // acceptedOn equal to the cited message's Vietnam day succeeds.
+    const onMessageDay = await h.propose(actor, 'crm.quote.accept_approved', { quoteId: quote.id, version: quote.version, messageId: msgId, acceptedOn: oneDayAgoVn });
+    await h.approve(onMessageDay.proposalId);
+    expect((await h.proposal(onMessageDay.proposalId)).status).toBe('executed');
+    expect(await orders(quote.id)).toBe(1);
   });
 
   it('with AI off the manual acceptance works as before: a person records it on the same command with no citation', async () => {

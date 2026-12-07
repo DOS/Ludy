@@ -205,6 +205,12 @@ suite('what the card of an AI coworker\'s ask is about (#3863)', () => {
     );
     expect(await verdict(await cited(null, new Date(Date.now() + 5_000)))).toBe('wrong_thread');
     expect(await verdict(await cited(partyId, new Date(Date.UTC(2020, 0, 1))))).toBe('before_send');
+    const skewed = await cited(partyId, new Date(Date.now() + 5_000));
+    await h.q(
+      'UPDATE ludy_kernel.conversation_message SET received_at = (SELECT sent_at - interval \'1 second\' FROM ludy_crm.quote WHERE org_id = $1 AND id = $2) WHERE org_id = $1 AND id = $3',
+      [h.orgId, quote.id, skewed],
+    );
+    expect(await verdict(skewed)).toBe('before_send');
     expect(await verdict(randomUUID())).toBe('missing');
   });
 

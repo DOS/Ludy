@@ -124,6 +124,35 @@ suite('the erasure of an AI coworker\'s proposals, and the taint keys of the org
     expect(row.payload).toMatchObject({ conversationId: thread, body: 'Dạ đúng 250k ạ' });
   });
 
+  it('sweeps a pending crm.quote.accept_approved proposal when its cited message thread is erased, leaving a live one untouched (#6891)', async () => {
+    const erasedThread = await comment('Ok chốt báo giá nhé, giao tới 99 Nguyễn Huệ');
+    const liveThread = await comment('Bên mình đồng ý báo giá này');
+    const msgOf = async (conversationId: string) =>
+      (await h.q<{ id: string }>("SELECT id FROM ludy_kernel.conversation_message WHERE org_id = $1 AND conversation_id = $2 AND direction = 'in'", [h.orgId, conversationId])).rows[0]?.id as string;
+    const erasedMsgId = await msgOf(erasedThread);
+    const liveMsgId = await msgOf(liveThread);
+    const { actor } = await h.grant([ENGAGE_SCOPE]);
+    const gone = await h.propose(actor, 'crm.quote.accept_approved', { quoteId: randomUUID(), version: 1, messageId: erasedMsgId, acceptedVia: 'chat' });
+    const live = await h.propose(actor, 'crm.quote.accept_approved', { quoteId: randomUUID(), version: 1, messageId: liveMsgId, acceptedVia: 'chat' });
+
+    const before = (await audits()).length;
+    await erase(erasedThread);
+    const newAudits = (await audits()).slice(before);
+    expect(newAudits.map((r) => r.target_id)).toEqual([gone.proposalId]);
+    expect(newAudits[0]?.detail).toEqual({ proposalId: gone.proposalId, was: 'pending' });
+    expect(newAudits[0]?.outcome).toBe('ok');
+
+    const goneRow = await h.q<{ status: string; payload: unknown; decided_by: string | null; decision_note: string | null }>(
+      'SELECT status, payload, decided_by, decision_note FROM ludy_kernel.proposal WHERE org_id = $1 AND id = $2',
+      [h.orgId, gone.proposalId],
+    );
+    expect(goneRow.rows[0]).toEqual({ status: 'rejected', payload: { erased: true }, decided_by: null, decision_note: 'conversation erased' });
+
+    const liveRow = await h.proposal(live.proposalId);
+    expect(liveRow.status).toBe('pending');
+    expect(liveRow.payload).toMatchObject({ messageId: liveMsgId });
+  });
+
   it('keeps the old id-taking function as a stub that refuses', async () => {
     await expect(app.execute('kernel.erase_gone_test.old', {}, { actor: h.person(h.owner), orgId: h.orgId })).rejects.toBeDefined();
   });
