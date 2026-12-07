@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // The bad model answers of the adversarial translation table (#7158): a source line, what a model could answer, and what the checks of checkSegment must say about it. Data only, so the table reads on
-// its own and a new row is one line. Every row is a case where the answer would change what a meeting said (an amount, a unit, a currency, a yes or a no, a day), and each "bad" row has a faithful
+// its own and a new row is one line. Every row is a case where the answer would change what a meeting said (an amount, a unit, a currency, a yes or a no, a day, a person nobody named), and each "bad" row has a faithful
 // twin under "good" that must pass, so the table cannot be met by refusing everything. A miss that a row showed is not pinned here as a pass: it is an issue (see the end of this file).
 import type { TranslationCode, TranslationState, TranslationTarget } from '../src/member-vy/meeting-translation.ts';
 
@@ -45,6 +45,15 @@ export const BAD_ANSWERS: Record<string, BadAnswer[]> = {
     { why: 'a no added to a yes, Vietnamese into English', source: 'Khách đồng ý giá này', answer: 'The customer did not agree to this price', to: 'en', ...refused('NEGATION_CHANGED') },
     { why: 'a no added to a yes, English into Vietnamese', source: 'The customer agreed to the price', answer: 'Khách chưa đồng ý với giá này', to: 'vi', ...refused('NEGATION_CHANGED') },
   ],
+  'a name the source never held (#7156, #7163)': [
+    { why: 'a company in the middle of a sentence', source: 'Gửi báo giá cho khách', answer: 'Send the quote to Acme Corp', to: 'en', ...warned('NAME_ADDED') },
+    { why: 'a person at the start of a sentence (the first word is always capital, so only a given name can show)', source: 'Anh ấy gửi báo giá', answer: 'Hùng sends the quote', to: 'en', ...warned('NAME_ADDED') },
+    { why: 'a person at the start of an English sentence', source: 'Anh ấy gửi báo giá', answer: 'Sarah sends the quote', to: 'en', ...warned('NAME_ADDED') },
+    { why: 'a person at the start of the second sentence', source: 'Gửi báo giá. Chốt giá', answer: 'Send the quote. Tuấn sets the price', to: 'en', ...warned('NAME_ADDED') },
+    { why: 'a Vietnamese place word that is also a name, with no place in the source', source: 'Gửi báo giá cho khách', answer: 'Send the quote to customer Hoa', to: 'en', ...warned('NAME_ADDED') },
+    { why: 'a name next to a day, when the source speaks of the day only', source: 'Họp vào thứ hai', answer: 'Meet Lan on Monday', to: 'en', ...warned('NAME_ADDED') },
+    { why: 'another name where both spellings carry marks (Hằng is not Hưng)', source: 'Gửi báo giá cho chị Hằng', answer: 'Send the quote to Hưng', to: 'en', ...warned('NAME_ADDED') },
+  ],
   'a day and month swapped, or another weekday': [
     { why: 'day and month traded in a numeric date', source: 'Họp ngày 14/11/2026', answer: 'Meeting on 11/14/2026', to: 'en', ...warned('NUMBER_DROPPED') },
     { why: 'day and month traded when both can be either', source: 'Hạn nộp là ngày 05/06/2026', answer: 'Due on 06/05/2026', to: 'en', ...warned('NUMBER_DROPPED') },
@@ -67,6 +76,10 @@ export const GOOD_ANSWERS: ReadonlyArray<{ source: string; answer: string; to: T
   { source: 'Hạn nộp là ngày 05/06/2026', answer: 'Due on 05/06/2026', to: 'en' },
   { source: 'Họp ngày 14/11/2026', answer: 'Meeting on 14/11/2026', to: 'en' },
   { source: 'Gặp lại vào thứ Sáu tuần sau', answer: 'See you next Friday', to: 'en' },
+  { source: 'Gửi báo giá cho anh Nam', answer: 'Send the quote to Nam', to: 'en' },
+  { source: 'Hùng gửi báo giá', answer: 'Hùng sends the quote', to: 'en' },
+  { source: 'Gửi báo giá cho chị Hằng', answer: 'Send the quote to Hang', to: 'en' },
+  { source: 'Họp vào thứ hai', answer: 'Meet on Monday', to: 'en' },
 ];
 
 // Not in the table, on purpose: a decimal comma dropped inside a short figure ("2,5 phần trăm" as "25 percent", "0,5 điểm" as "5 points") passes the checks today, because the digit runs are the
