@@ -291,6 +291,27 @@ describe('the tax a platform withheld from a household seller (slice C2)', () =>
   it('refuses a malformed or negative tax amount', () => {
     expect(code(() => settlementProposal(taxed('-5'), maps))).toEqual({ code: 'MARKETPLACE_SETTLEMENT_NOT_POSTABLE', status: 422 });
   });
+  it('applies active 20% VAT cut and 30% PIT cut to the withheld split and expected tax (#6785)', () => {
+    // Goods (1% VAT, 0.5% PIT) with 20% VAT cut -> 0.8% effective VAT and 30% PIT cut -> 0.35% effective PIT.
+    // On 10,000,000 revenue: expected VAT = 100,000 - 20,000 = 80,000; expected PIT = 50,000 - 15,000 = 35,000; expected total = 115,000.
+    const both = settlementProposal(taxed('115000', { tax: { vatPercent: '1', pitPercent: '0.5', vatCutPercent: '20', pitCutPercent: '30' } }), maps);
+    expect(both.taxEstimate).toEqual({ withheld: '115000', expected: '115000', difference: '0' });
+    expect(both.lines.filter((l) => l.account === '3331').map((l) => l.credit)).toEqual(['80000']);
+    expect(both.lines.filter((l) => l.account === '3335').map((l) => l.credit)).toEqual(['35000']);
+    // PIT cut only (VAT cut ineligible): 1% VAT + 0.35% PIT -> on 10,000,000, expected = 100,000 + 35,000 = 135,000.
+    const pitOnly = settlementProposal(taxed('135000', { tax: { vatPercent: '1', pitPercent: '0.5', pitCutPercent: '30' } }), maps);
+    expect(pitOnly.taxEstimate).toEqual({ withheld: '135000', expected: '135000', difference: '0' });
+    expect(pitOnly.lines.filter((l) => l.account === '3331').map((l) => l.credit)).toEqual(['100000']);
+    expect(pitOnly.lines.filter((l) => l.account === '3335').map((l) => l.credit)).toEqual(['35000']);
+  });
+  it('marks mixed-trade highest rate metadata on taxEstimate and tax line memos (Decree 252 Art. 44.2.b, #6785)', () => {
+    const mixed = settlementProposal(taxed('700000', { tax: { vatPercent: '5', pitPercent: '2', mixedTradeHighestRate: true, trade: 'services' } }), maps);
+    expect(mixed.taxEstimate).toEqual({ withheld: '700000', expected: '700000', difference: '0', mixedTradeHighestRate: true });
+    for (const l of mixed.lines.filter((x) => ['3331', '3335', '4212'].includes(x.account))) {
+      expect(l.memo).toContain('ước tính');
+      expect(l.memo).toContain('Nghị định 252/2026 Điều 44.2.b');
+    }
+  });
   it('is not confirmed while any of the three new rows is commentary', () => {
     for (const row of ['vatPayable', 'pitPayable', 'pitOwnerEquity'] as const) {
       const one = confirmed();

@@ -2,16 +2,25 @@
 import { readFileSync } from 'node:fs';
 import { stripTypeScriptTypes } from 'node:module';
 import { describe, expect, it } from 'vitest';
-import { parseBuildArgs, resolveDefaultLudyUrlArg, stampDefaultLudyUrl } from '../scripts/build.mjs';
+import {
+  parseBuildArgs,
+  resolveDefaultLudyApiUrlArg,
+  resolveDefaultLudyUrlArg,
+  stampDefaultLudyApiUrl,
+  stampDefaultLudyUrl,
+} from '../scripts/build.mjs';
 import { parseMacPackageArgs } from '../scripts/package-mac.mjs';
 import { parsePackageArgs } from '../scripts/package.mjs';
 import {
+  BUILD_DEFAULT_LUDY_API_URL,
   BUILD_DEFAULT_LUDY_URL,
   loadConfig,
   loadUpdateConfig,
+  PACKAGED_DEFAULT_LUDY_API_URL,
   PACKAGED_DEFAULT_LUDY_URL,
   parseLudyUrl,
   parseUpdateUrl,
+  resolveDesktopApiUrl,
 } from '../src/config.ts';
 
 describe('parseLudyUrl', () => {
@@ -95,16 +104,24 @@ describe('loadConfig', () => {
       env: { LUDY_URL: 'https://env.example.vn' },
       configFile: JSON.stringify({ ludyUrl: 'https://file.example.vn', updateUrl: 'https://updates.example.vn/feed' }),
     });
-    expect(config).toEqual({ ludyUrl: 'https://env.example.vn', updateUrl: 'https://updates.example.vn/feed', problems: [] });
+    expect(config).toEqual({
+      ludyUrl: 'https://env.example.vn',
+      ludyApiUrl: 'https://env.example.vn',
+      updateUrl: 'https://updates.example.vn/feed',
+      problems: [],
+    });
   });
   it('has no default address in source/dev runs and no update feed', () => {
     expect(BUILD_DEFAULT_LUDY_URL).toBeNull();
+    expect(BUILD_DEFAULT_LUDY_API_URL).toBeNull();
     expect(PACKAGED_DEFAULT_LUDY_URL).toBe('https://app.ludy.vn');
-    expect(loadConfig({ env: {}, configFile: null })).toEqual({ ludyUrl: null, updateUrl: null, problems: [] });
+    expect(PACKAGED_DEFAULT_LUDY_API_URL).toBe('https://api.ludy.vn');
+    expect(loadConfig({ env: {}, configFile: null })).toEqual({ ludyUrl: null, ludyApiUrl: null, updateUrl: null, problems: [] });
   });
   it('uses packaged default Ludy Cloud URL with precedence LUDY_URL -> config.json -> build default, failing closed on invalid overrides', () => {
     expect(loadConfig({ env: {}, configFile: null, defaultLudyUrl: PACKAGED_DEFAULT_LUDY_URL })).toEqual({
       ludyUrl: 'https://app.ludy.vn',
+      ludyApiUrl: 'https://api.ludy.vn',
       updateUrl: null,
       problems: [],
     });
@@ -116,6 +133,7 @@ describe('loadConfig', () => {
       }),
     ).toEqual({
       ludyUrl: 'https://app.ludy.vn',
+      ludyApiUrl: 'https://api.ludy.vn',
       updateUrl: 'https://updates.example.vn/feed',
       problems: [],
     });
@@ -127,6 +145,7 @@ describe('loadConfig', () => {
       }),
     ).toEqual({
       ludyUrl: 'https://selfhost.example.vn',
+      ludyApiUrl: 'https://selfhost.example.vn',
       updateUrl: null,
       problems: [],
     });
@@ -138,6 +157,7 @@ describe('loadConfig', () => {
       }),
     ).toEqual({
       ludyUrl: 'https://env.example.vn',
+      ludyApiUrl: 'https://env.example.vn',
       updateUrl: null,
       problems: [],
     });
@@ -147,6 +167,7 @@ describe('loadConfig', () => {
       defaultLudyUrl: PACKAGED_DEFAULT_LUDY_URL,
     });
     expect(badEnv.ludyUrl).toBeNull();
+    expect(badEnv.ludyApiUrl).toBeNull();
     expect(badEnv.problems).toHaveLength(1);
     const badFileJson = loadConfig({
       env: {},
@@ -154,6 +175,7 @@ describe('loadConfig', () => {
       defaultLudyUrl: PACKAGED_DEFAULT_LUDY_URL,
     });
     expect(badFileJson.ludyUrl).toBeNull();
+    expect(badFileJson.ludyApiUrl).toBeNull();
     expect(badFileJson.problems).toHaveLength(1);
     const badFileType = loadConfig({
       env: {},
@@ -161,24 +183,122 @@ describe('loadConfig', () => {
       defaultLudyUrl: PACKAGED_DEFAULT_LUDY_URL,
     });
     expect(badFileType.ludyUrl).toBeNull();
+    expect(badFileType.ludyApiUrl).toBeNull();
     expect(badFileType.problems).toHaveLength(1);
   });
-  it('stamps BUILD_DEFAULT_LUDY_URL cleanly into stripped config.ts and parses --default-ludy-url flags', () => {
+  it('supports split app/API origins via LUDY_API_URL, config.json.ludyApiUrl, and defaultLudyApiUrl, failing closed on invalid API overrides', () => {
+    expect(resolveDesktopApiUrl({ ludyUrl: 'https://selfhost.example.vn' })).toBe('https://selfhost.example.vn');
+    expect(resolveDesktopApiUrl({ ludyUrl: 'https://app.ludy.vn', ludyApiUrl: 'https://api.ludy.vn' })).toBe('https://api.ludy.vn');
+    expect(resolveDesktopApiUrl({ ludyUrl: 'https://app.ludy.vn', ludyApiUrl: null })).toBeNull();
+
+    expect(loadConfig({ env: { LUDY_URL: 'https://app.ludy.vn' }, configFile: null })).toEqual({
+      ludyUrl: 'https://app.ludy.vn',
+      ludyApiUrl: 'https://api.ludy.vn',
+      updateUrl: null,
+      problems: [],
+    });
+    expect(
+      loadConfig({
+        env: { LUDY_URL: 'https://staging.example.vn', LUDY_API_URL: 'https://api-staging.example.vn/' },
+        configFile: JSON.stringify({ ludyApiUrl: 'https://file-api.example.vn' }),
+      }),
+    ).toEqual({
+      ludyUrl: 'https://staging.example.vn',
+      ludyApiUrl: 'https://api-staging.example.vn',
+      updateUrl: null,
+      problems: [],
+    });
+    expect(
+      loadConfig({
+        env: {},
+        configFile: JSON.stringify({ ludyUrl: 'https://staging.example.vn', ludyApiUrl: 'https://api-staging.example.vn' }),
+      }),
+    ).toEqual({
+      ludyUrl: 'https://staging.example.vn',
+      ludyApiUrl: 'https://api-staging.example.vn',
+      updateUrl: null,
+      problems: [],
+    });
+    expect(
+      loadConfig({
+        env: {},
+        configFile: null,
+        defaultLudyUrl: 'https://staging.example.vn',
+        defaultLudyApiUrl: 'https://api-staging.example.vn',
+      }),
+    ).toEqual({
+      ludyUrl: 'https://staging.example.vn',
+      ludyApiUrl: 'https://api-staging.example.vn',
+      updateUrl: null,
+      problems: [],
+    });
+
+    const badEnvApi = loadConfig({
+      env: { LUDY_URL: 'https://app.ludy.vn', LUDY_API_URL: 'http://bad-api.example.vn' },
+      configFile: null,
+    });
+    expect(badEnvApi.ludyUrl).toBe('https://app.ludy.vn');
+    expect(badEnvApi.ludyApiUrl).toBeNull();
+    expect(badEnvApi.problems).toHaveLength(1);
+    expect(badEnvApi.problems[0]).toContain('Địa chỉ API Ludy');
+
+    const badFileApiType = loadConfig({
+      env: {},
+      configFile: JSON.stringify({ ludyUrl: 'https://app.ludy.vn', ludyApiUrl: 123 }),
+    });
+    expect(badFileApiType.ludyUrl).toBe('https://app.ludy.vn');
+    expect(badFileApiType.ludyApiUrl).toBeNull();
+    expect(badFileApiType.problems).toEqual(['ludyApiUrl trong config.json phải là chuỗi']);
+
+    const apiWithoutLudy = loadConfig({
+      env: { LUDY_API_URL: 'http://bad-api.example.vn' },
+      configFile: null,
+    });
+    expect(apiWithoutLudy.ludyUrl).toBeNull();
+    expect(apiWithoutLudy.ludyApiUrl).toBeNull();
+    expect(apiWithoutLudy.problems).toHaveLength(1);
+  });
+  it('stamps BUILD_DEFAULT_LUDY_URL and BUILD_DEFAULT_LUDY_API_URL cleanly into stripped config.ts and parses CLI flags', () => {
     const src = readFileSync(new URL('../src/config.ts', import.meta.url), 'utf8');
     const stripped = stripTypeScriptTypes(src, { mode: 'strip' });
     expect(stampDefaultLudyUrl(stripped, PACKAGED_DEFAULT_LUDY_URL)).toContain('export const BUILD_DEFAULT_LUDY_URL');
     expect(stampDefaultLudyUrl(stripped, PACKAGED_DEFAULT_LUDY_URL)).toContain('"https://app.ludy.vn";');
     expect(stampDefaultLudyUrl(stripped, null)).toContain('null;');
+    const stampedApi = stampDefaultLudyApiUrl(stripped, PACKAGED_DEFAULT_LUDY_API_URL);
+    expect(stampedApi).toContain('export const BUILD_DEFAULT_LUDY_API_URL');
+    expect(stampedApi).toContain('"https://api.ludy.vn";');
     expect(resolveDefaultLudyUrlArg(undefined)).toBe('https://app.ludy.vn');
     expect(resolveDefaultLudyUrlArg('none')).toBeNull();
     expect(resolveDefaultLudyUrlArg('https://ludy.example.vn/')).toBe('https://ludy.example.vn');
     expect(() => resolveDefaultLudyUrlArg('http://insecure.example.vn')).toThrow(/Invalid --default-ludy-url/);
+    expect(resolveDefaultLudyApiUrlArg(undefined, PACKAGED_DEFAULT_LUDY_URL)).toBe('https://api.ludy.vn');
+    expect(resolveDefaultLudyApiUrlArg(undefined, 'https://selfhost.example.vn')).toBe('https://selfhost.example.vn');
+    expect(resolveDefaultLudyApiUrlArg(undefined, null)).toBeNull();
+    expect(resolveDefaultLudyApiUrlArg('none', PACKAGED_DEFAULT_LUDY_URL)).toBeNull();
+    expect(resolveDefaultLudyApiUrlArg('https://api.example.vn/')).toBe('https://api.example.vn');
+    expect(() => resolveDefaultLudyApiUrlArg('http://insecure.example.vn')).toThrow(/Invalid --default-ludy-api-url/);
     expect(parseBuildArgs(['--version', '0.2.0', '--default-ludy-url', 'https://ludy.example.vn/'])).toEqual({
       version: '0.2.0',
       defaultLudyUrl: 'https://ludy.example.vn',
     });
+    expect(
+      parseBuildArgs([
+        '--version',
+        '0.2.0',
+        '--default-ludy-url',
+        'https://app.example.vn/',
+        '--default-ludy-api-url',
+        'https://api.example.vn/',
+      ]),
+    ).toEqual({
+      version: '0.2.0',
+      defaultLudyUrl: 'https://app.example.vn',
+      defaultLudyApiUrl: 'https://api.example.vn',
+    });
     expect(parsePackageArgs(['--default-ludy-url', 'none']).defaultLudyUrl).toBeNull();
+    expect(parsePackageArgs(['--default-ludy-api-url', 'https://api.example.vn/']).defaultLudyApiUrl).toBe('https://api.example.vn');
     expect(parseMacPackageArgs(['--default-ludy-url', 'https://ludy.example.vn']).defaultLudyUrl).toBe('https://ludy.example.vn');
+    expect(parseMacPackageArgs(['--default-ludy-api-url', 'none']).defaultLudyApiUrl).toBeNull();
 
     const trickyUrl = "https://a$'b$&c$1.example.vn";
     const resolvedTricky = resolveDefaultLudyUrlArg(trickyUrl);
@@ -214,6 +334,7 @@ describe('loadUpdateConfig pinning guardrails', () => {
     });
     expect(good).toEqual({
       ludyUrl: 'https://app.example.vn',
+      ludyApiUrl: 'https://app.example.vn',
       updateUrl: 'https://app.example.vn/updates/win32',
       allowedUpdateOrigin: 'https://app.example.vn',
       expectedPublisherThumbprint: thumb,
@@ -231,6 +352,7 @@ describe('loadUpdateConfig pinning guardrails', () => {
     });
     expect(goodMac).toEqual({
       ludyUrl: 'https://app.example.vn',
+      ludyApiUrl: 'https://app.example.vn',
       updateUrl: 'https://app.example.vn/updates/darwin-arm64',
       allowedUpdateOrigin: null,
       expectedPublisherThumbprint: null,

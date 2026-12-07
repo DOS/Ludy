@@ -75,7 +75,8 @@ const TRADE_LABEL: Readonly<Record<string, string>> = {
 };
 
 // The line that names a row behind the figures which the accountant has not confirmed (#2520).
-function unconfirmedLine(u: { kind: 'form' | 'rate' | 'reduction' | 'threshold'; key: string; effectiveFrom: string }): string {
+function unconfirmedLine(u: HouseholdCnkd['unconfirmed'][number]): string {
+  if (u.kind === 'rule') return '  Chưa xác nhận: công thức thuế TNCN tạm nộp theo phương pháp thu nhập (Nghị định 68/2026/NĐ-CP, Điều 10 khoản 2 điểm b)';
   if (u.kind === 'form') return `  Chưa xác nhận: mẫu ${u.key}, hiệu lực từ ${dateLabel(u.effectiveFrom)}`;
   if (u.kind === 'threshold') return `  Chưa xác nhận: ngưỡng doanh thu năm, từ ${dateLabel(u.effectiveFrom)}`;
   if (u.kind === 'reduction') {
@@ -142,14 +143,20 @@ function writeYearToDate(
 
 // Excel export of the 01/CNKD return worksheet (#2518): the household's name and tax code, the form and the quarter, revenue by trade with VAT and PIT by the percentages in force, the total, the tax the
 // platforms already withheld (one line per settlement), what is left to pay (or paid too much) and a place for the representative's signature. It says on its face that it is a worksheet to file from
-// through the tax portal or eTax Mobile, that Ludy files nothing, and that the exempt band of the year is not deducted (the rule is unconfirmed, #2520). While a row behind the figures is `commentary`
+// through the tax portal or eTax Mobile, that Ludy files nothing, and shows the year-to-date block where the yearly revenue threshold is deducted from the PIT base (#3710 slice 3). While a row behind the figures is `commentary`
 // (the accountant has not confirmed it) the file says so on top, lists the rows, and puts HOUSEHOLD_PROVISIONAL_LABEL in a note column on every figure that depends on them (each trade, the total, the tax, what
 // is left to pay); the tax the platforms withheld comes from the settlements and is not labelled. The label is data: it is gone once the rows are confirmed. The query refuses the ask only while revenue is
 // unassigned, so the totals here are always whole. Same cell rules as the other exports.
 export async function buildCnkdWorkbook(sheetData: HouseholdCnkd, brand = 'Ludy'): Promise<Uint8Array> {
+  // The layout has the PIT lines: a sheet whose provisional PIT is held (the income method, #6784) is never written as a file.
+  if (sheetData.pitHeld === true) throw new Error('a worksheet with its provisional PIT held has no Excel file');
   const workbook = new ExcelJS.Workbook();
   workbook.creator = brand;
-  workbook.title = `${sheetData.form.name} quý ${sheetData.period.quarter}/${sheetData.period.year} ${sheetData.household.name}`;
+  const isMonthly = sheetData.period.month !== undefined;
+  const monthPadded = isMonthly ? String(sheetData.period.month).padStart(2, '0') : '';
+  workbook.title = isMonthly
+    ? `${sheetData.form.name} Tháng ${monthPadded}/${sheetData.period.year} ${sheetData.household.name}`
+    : `${sheetData.form.name} quý ${sheetData.period.quarter}/${sheetData.period.year} ${sheetData.household.name}`;
   const sheet = workbook.addWorksheet('01-CNKD');
   sheet.columns = [
     { key: 'trade', width: 52 },
@@ -175,7 +182,11 @@ export async function buildCnkdWorkbook(sheetData: HouseholdCnkd, brand = 'Ludy'
   line(`Mã số thuế: ${sheetData.household.taxCode ?? ''}`);
   line(`BẢNG TÍNH ${sheetData.form.name.toUpperCase()}`, true);
   line(`Phiên bản mẫu: ${sheetData.form.version}`);
-  line(`Kỳ tính thuế: quý ${sheetData.period.quarter} năm ${sheetData.period.year} (từ ${dateLabel(sheetData.period.from)} đến ${dateLabel(sheetData.period.to)})`);
+  line(
+    isMonthly
+      ? `Kỳ tính thuế: Tháng ${monthPadded}/${sheetData.period.year} (từ ${dateLabel(sheetData.period.from)} đến ${dateLabel(sheetData.period.to)})`
+      : `Kỳ tính thuế: quý ${sheetData.period.quarter} năm ${sheetData.period.year} (từ ${dateLabel(sheetData.period.from)} đến ${dateLabel(sheetData.period.to)})`,
+  );
   line('Đây là bảng tính để kê khai trên cổng thuế hoặc eTax Mobile. Ludy không nộp tờ khai và không gửi dữ liệu cho cơ quan thuế.');
   if (provisional) {
     line(HOUSEHOLD_PROVISIONAL_LABEL.toUpperCase(), true);
@@ -236,6 +247,9 @@ export async function buildCnkdWorkbook(sheetData: HouseholdCnkd, brand = 'Ludy'
     true,
   );
   sheet.addRow([]);
+  if (!decimal(sheetData.platformWithheldRevenue).isZero()) {
+    money('Doanh thu qua sàn thương mại điện tử đã khấu trừ thuế (dòng ghi chú, mẫu 01/CNKD chưa có chỉ tiêu riêng)', sheetData.platformWithheldRevenue);
+  }
   line('Thuế sàn thương mại điện tử đã khấu trừ và nộp thay (theo từng kỳ đối soát):', true);
   for (const w of sheetData.withheld.settlements) money(`  ${w.platform}, ${dateLabel(w.periodStart)} - ${dateLabel(w.periodEnd)}`, w.taxWithheld);
   money('Cộng thuế đã khấu trừ', sheetData.withheld.total);

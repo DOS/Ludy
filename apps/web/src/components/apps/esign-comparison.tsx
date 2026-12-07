@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Competitor comparison table (desktop) and stacked cards (mobile/tablet) for the Ludy eSign page (/esign).
 // Pure Server Component using opaque surface and accent tokens so WCAG 2.2 AA contrast holds in light and dark themes.
+import { Check } from 'lucide-react';
 import { Section, SectionHead } from '../landing/ui';
 
 export interface EsignComparisonVendor {
@@ -78,7 +79,14 @@ export function EsignComparison({ copy }: { copy: EsignComparisonCopy }) {
                         : 'bg-surface px-4 py-3.5 align-top break-words text-muted'
                     }
                   >
-                    {row.values[i]}
+                    {i === 0 ? (
+                      <span className="flex items-start gap-2">
+                        <Check className="mt-0.5 size-4 shrink-0 text-ok" strokeWidth={2.5} aria-hidden="true" />
+                        <span>{row.values[i]}</span>
+                      </span>
+                    ) : (
+                      row.values[i]
+                    )}
                   </td>
                 ))}
               </tr>
@@ -104,7 +112,14 @@ export function EsignComparison({ copy }: { copy: EsignComparisonCopy }) {
                     )}
                   </dt>
                   <dd className={i === 0 ? 'mt-1 font-medium break-words text-fg' : 'mt-1 break-words text-muted'}>
-                    {row.values[i]}
+                    {i === 0 ? (
+                      <span className="flex items-start gap-2">
+                        <Check className="mt-0.5 size-4 shrink-0 text-ok" strokeWidth={2.5} aria-hidden="true" />
+                        <span>{row.values[i]}</span>
+                      </span>
+                    ) : (
+                      row.values[i]
+                    )}
                   </dd>
                 </div>
               ))}

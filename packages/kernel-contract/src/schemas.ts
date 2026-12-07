@@ -874,10 +874,22 @@ export const zJournalVoucherProposal = z.object({
 });
 export type JournalVoucherProposal = z.infer<typeof zJournalVoucherProposal>;
 
-// A journal voucher shown in the Inbox detail: accepts multi-month marketplace settlement proposals up to MARKETPLACE_SETTLEMENT_MAX_LINES (#4341).
+// A reversed month of an ended asset held back from a depreciation proposal (#6909, follow-up to #6715):
+// re-posting it could double-count depreciation against the asset's disposal voucher.
+export const zDepreciationHeldBack = z.object({
+  assetId: zId,
+  name: z.string().min(1).max(500),
+  month: z.string().regex(/^(20\d{2}|2100)-(0[1-9]|1[0-2])$/, 'YYYY-MM'),
+});
+export type DepreciationHeldBack = z.infer<typeof zDepreciationHeldBack>;
+
+// A journal voucher shown in the Inbox detail: accepts multi-month marketplace settlement proposals up to MARKETPLACE_SETTLEMENT_MAX_LINES (#4341)
+// and optional held-back ended assets on depreciation proposals (#6909).
 export const zInboxJournalVoucherProposal = zJournalVoucherProposal.extend({
   lines: z.array(zJournalVoucherLine).min(2).max(MARKETPLACE_SETTLEMENT_MAX_LINES),
+  heldBack: z.array(zDepreciationHeldBack).max(2000).optional(),
 });
+export type InboxJournalVoucherProposal = z.infer<typeof zInboxJournalVoucherProposal>;
 
 // Payload of a finance.journal_reversal proposal (#138), asked for with inbox.request and executed by
 // finance.journal.reverse on approval.
@@ -931,11 +943,15 @@ export const zEngageProposalAbout = z.object({
     'assigneeState',
     'campaign',
     'campaignSubject',
+    'order',
+    'carrier',
+    'quotedFee',
     'campaignState',
     'campaignRevision',
     'campaignAudience',
     'campaignTopic',
     'campaignAi',
+    'citationState',
   ]),
   value: z.string(),
 });
@@ -2587,6 +2603,7 @@ export const zSocialBioPage = z.object({
   buttons: z.array(z.object({ label: z.string(), url: z.string() })),
   showPosts: z.boolean(),
   published: z.boolean(),
+  inquiryEnabled: z.boolean(),
   updatedAt: z.string(),
   clicks: z.record(z.string(), z.number()),
 });
@@ -2598,6 +2615,7 @@ export const zSocialBioSave = z.strictObject({
   buttons: z.array(z.strictObject({ label: z.string().trim().min(1).max(60), url: z.url({ protocol: /^https?$/ }).max(2000) })).max(12),
   showPosts: z.boolean(),
   published: z.boolean(),
+  inquiryEnabled: z.boolean().optional(),
 });
 // A blog feed an org drafts posts from (#708), and how its reads went.
 export const zSocialFeed = z.object({

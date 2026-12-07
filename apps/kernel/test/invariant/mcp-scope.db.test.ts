@@ -221,8 +221,8 @@ const WAKE_READS: readonly string[] = ['crm.wake.signals:ludy.read', 'social.wak
 // never another grant's proposal, a person's own proposal, who decided, or an amount's plan. Its projection pins land under test/invariant/ with Step 1 and graduate this name into REACHABLE.
 const PROPOSAL_READS: readonly string[] = ['kernel.mcp.my_proposals:ludy.read'];
 
-// Graduated into REACHABLE in #6824 step 1; pinned in test/invariant/mcp-email-segment-presets.db.test.ts.
-const CRM_READS: readonly string[] = [];
+// #6823 (GHN shipment from a sales order, step 0): read-only projection of an order's shipments (carrier, status, quoted/actual fee as decimal strings, tracking code, timestamps; never tokens or recipient PII) so Dy can draft the "shipped, tracking code" message after approval. Optional here before Step 1 registers it; graduates into REACHABLE in a follow-up.
+const CRM_READS: readonly string[] = ['crm.mcp.order_shipments:ludy.read'];
 
 // The commands an MCP grant may run under the Social draft scope (#3227, step 3, owner decision 2026-11-14: one new write scope and one command, "create a draft post for a person to review"). Exactly these,
 // with exactly this scope: another command that carries `mcp`, or one of these with another scope, fails, and so does its absence.
@@ -305,14 +305,17 @@ describe('which definitions an MCP grant can reach (#2975)', () => {
     'email.campaign.schedule_approved': 'ludy.engage.write',
     // #6576: the twin that books a meeting for a known contact on an event type, run as the approver once approved.
     'crm.booking.create_approved': 'ludy.engage.write',
+    // #6820: the twin that records a customer's acceptance of a quote, citing the customer's message; it runs only from an approved proposal, as the approver.
+    'crm.quote.accept_approved': 'ludy.engage.write',
+    // #6829: the twin that sends a one-off Zalo ZNS booking reminder from the org's approved template within the monthly cap; it runs only from an approved proposal, as the approver.
+    'crm.booking.zns_remind_approved': 'ludy.engage.write',
+    // #6823: the twin that creates a GHN shipment from a confirmed sales order with the quoted fee shown on the approval card; it runs only from an approved proposal, as the approver.
+    'crm.order.shipment_create_approved': 'ludy.engage.write',
   };
   // Step 0 two-step allowance for an upcoming Engage twin before it is registered: existing twins and arbitrary commands remain strictly pinned by PROPOSALS.
-  const PROPOSALS_PENDING: Record<string, string> = {
-    // Step 1 of 2 for #6820: the twin that records a customer's acceptance of a quote, citing the customer's message; it runs only from an approved proposal, as the approver; the change that adds it is the next PR.
-    'crm.quote.accept_approved': 'ludy.engage.write',
-  };
+  const PROPOSALS_PENDING: Record<string, string> = {};
+  const allowedProposals: Record<string, string> = { ...PROPOSALS, ...PROPOSALS_PENDING };
   it('has only the proposal-only twins of the Engage commands (E4) as commands a grant reaches as a proposal, each R2, access proposal, under its scope', () => {
-    const allowedProposals: Record<string, string> = { ...PROPOSALS, ...PROPOSALS_PENDING };
     const proposing = commands.filter((c) => (c as { mcp?: { mode?: string } }).mcp?.mode === 'proposal');
     expect(proposing.filter((c) => !Object.hasOwn(allowedProposals, c.name)).map((c) => c.name)).toEqual([]);
     for (const c of proposing) {

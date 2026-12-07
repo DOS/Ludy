@@ -8,7 +8,7 @@
 import { useMutation, useQuery } from '@tanstack/react-query';
 import { useEffect, useRef, useState, type FormEvent, type ReactNode } from 'react';
 import { useTranslations } from 'use-intl';
-import { zonedDate, type BookingManage, type BookingPage as Page, type BookingStatus } from '@ludy/kernel-contract';
+import { BOOKING_ZNS_CONSENT_VERSION, zonedDate, type BookingManage, type BookingPage as Page, type BookingStatus } from '@ludy/kernel-contract';
 import { Button } from '@ludy/ui/components/button';
 import { Card } from '@ludy/ui/components/card';
 import { Input } from '@ludy/ui/components/input';
@@ -389,7 +389,7 @@ function Book({ path, zone }: { path: string; zone: string }) {
   const [dealId] = useState(() => dealIdOf(window.location.search));
   const [now] = useState(() => Date.now());
   const [slot, setSlot] = useState<Slot | null>(null);
-  const [form, setForm] = useState({ name: '', email: '', phone: '', note: '' });
+  const [form, setForm] = useState({ name: '', email: '', phone: '', note: '', znsConsent: false });
   const [token, setToken] = useState<string | null>(null);
   const siteKey = getConfig().turnstileSiteKey ?? null;
   const [check, setCheck] = useState<string | null>(null);
@@ -430,6 +430,7 @@ function Book({ path, zone }: { path: string; zone: string }) {
       note: form.note.trim() || null,
       timeZone: zone,
       ...(dealId ? { dealId } : {}),
+      ...(form.phone.trim() && form.znsConsent ? { znsConsent: true, znsConsentVersion: BOOKING_ZNS_CONSENT_VERSION } : {}),
       ...(siteKey && check ? { turnstile: check } : {}),
     });
   };
@@ -509,6 +510,18 @@ function Book({ path, zone }: { path: string; zone: string }) {
               <Label htmlFor="booking-phone">{t('phone')}</Label>
               <Input id="booking-phone" type="tel" maxLength={30} autoComplete="tel" value={form.phone} onChange={(e) => setForm({ ...form, phone: e.target.value })} />
             </div>
+            {form.phone.trim().length > 0 ? (
+              <label htmlFor="booking-zns-consent" className="flex min-h-11 cursor-pointer items-start gap-2.5 text-sm text-muted-foreground">
+                <input
+                  id="booking-zns-consent"
+                  type="checkbox"
+                  className="mt-1 h-5 w-5 shrink-0 accent-primary"
+                  checked={form.znsConsent}
+                  onChange={(e) => setForm({ ...form, znsConsent: e.target.checked })}
+                />
+                <span>{t('znsConsent')}</span>
+              </label>
+            ) : null}
             <div className="space-y-1">
               <Label htmlFor="booking-note">{t('note')}</Label>
               <Textarea id="booking-note" rows={3} maxLength={1000} value={form.note} onChange={(e) => setForm({ ...form, note: e.target.value })} />

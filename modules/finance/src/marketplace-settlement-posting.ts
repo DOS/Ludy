@@ -13,6 +13,7 @@
 // Nothing posts until the accountant has confirmed the account map (requireConfirmedMarketplaceMap). The platform's party link is a later slice: the caller fills `partyId`.
 import { DomainError } from '@ludy/kernel-runtime';
 import { money, sum, toMoney, type DecimalValue } from '@ludy/l10n-vn';
+import { taxOn } from './domain/household-tax.ts';
 import { journalVoucherProblems, journalVoucherTotal } from './domain/journal-voucher.ts';
 import { requireConfirmedMarketplaceMap, type MarketplacePath, type MarketplacePostingMap } from './marketplace-posting-map.ts';
 
@@ -36,10 +37,16 @@ export type SettlementVatRate = { method: 'deduction'; vatPercent: string } | { 
 // The rate in force on each date the pieces need (vatDatesOf), resolved by the caller; null where no row covers the date, which holds the settlement back.
 export type SettlementVatRates = Readonly<Record<string, SettlementVatRate | null>>;
 
-// The household's rate pair for its one line of business on the settlement's date (marketplace-household-tax.ts); the withheld tax is split between VAT and PIT in this proportion.
+// The household's rate pair on the settlement's date (marketplace-household-tax.ts); the withheld tax is split between VAT and PIT in proportion to the effective rates after active cuts.
 export interface HouseholdTaxRate {
   vatPercent: string;
   pitPercent: string;
+  // Active VAT cut percentage (Decree 174, e.g. '20') and PIT cut percentage (Decree 398, e.g. '30'); absent or '0' means no cut.
+  vatCutPercent?: string;
+  pitCutPercent?: string;
+  // True when a mixed-trade household fell back to the highest combined trade rate (Decree 252/2026 Art. 44.2.b).
+  mixedTradeHighestRate?: boolean;
+  trade?: string;
 }
 
 export interface SettlementProposalInput {
@@ -65,6 +72,8 @@ export interface TaxEstimate {
   expected: string;
   // withheld - expected, whole dong, negative when the platform withheld less than the rate pair would.
   difference: string;
+  // True when a mixed-trade household used the highest combined trade rate (Decree 252/2026 Art. 44.2.b).
+  mixedTradeHighestRate?: boolean;
 }
 
 export interface ProposedJournalLine {
@@ -193,37 +202,59 @@ function settlementProposalLines(input: SettlementProposalInput, map: Pick<Marke
   place(map.outputVat.code, vatNet.negated(), null, `${memo}, thuế GTGT đầu ra`);
   lines.push(...debitFirst, ...creditSide);
   if (tax) {
-    const taxMemo = `${memo}, thuế sàn đã khấu trừ, tách thuế GTGT và TNCN ước tính theo tỷ lệ ngành nghề`;
+    const taxMemo = input.tax?.mixedTradeHighestRate
+      ? `${memo}, thuế sàn đã khấu trừ, tách thuế GTGT và TNCN ước tính theo tỷ lệ cao nhất trong các ngành nghề (Nghị định 252/2026 Điều 44.2.b)`
+      : `${memo}, thuế sàn đã khấu trừ, tách thuế GTGT và TNCN ước tính theo tỷ lệ ngành nghề`;
     if (!money(tax.vat).isZero()) lines.push({ account: map.revenue.code, debit: tax.vat, credit: '0', partyId: null, memo: taxMemo }, { account: map.vatPayable.code, debit: '0', credit: tax.vat, partyId: null, memo: taxMemo });
     if (!money(tax.pit).isZero()) lines.push({ account: map.pitOwnerEquity.code, debit: tax.pit, credit: '0', partyId: null, memo: taxMemo }, { account: map.pitPayable.code, debit: '0', credit: tax.pit, partyId: null, memo: taxMemo });
   }
   return lines;
 }
 
-// The withheld tax of the entry's pieces split into VAT and PIT by the household's rate pair: VAT = tax x vat% / (vat% + pit%) rounded to whole dong, the remainder PIT, so the two add up to
+// Effective VAT and PIT percentages after applying active tax cuts (Decree 174 VAT cut, Decree 398 PIT cut).
+function effectiveTaxRates(tax: HouseholdTaxRate): { vat: DecimalValue; pit: DecimalValue } {
+  const vatCut = money(tax.vatCutPercent ?? '0');
+  const pitCut = money(tax.pitCutPercent ?? '0');
+  return {
+    vat: money(tax.vatPercent).times(money('100').minus(vatCut)).div(100),
+    pit: money(tax.pitPercent).times(money('100').minus(pitCut)).div(100),
+  };
+}
+
+// The withheld tax of the entry's pieces split into VAT and PIT by the household's effective rate pair (after active VAT/PIT cuts):
+// VAT = tax x effectiveVat% / (effectiveVat% + effectivePit%) rounded to whole dong, the remainder PIT, so the two add up to
 // exactly what the platform withheld. Null when the seller is no household or nothing was withheld.
 export function withheldSplit(input: Pick<SettlementProposalInput, 'lines' | 'tax'>): { total: string; vat: string; pit: string } | null {
   const total = money(toMoney(sum(input.lines.map((l) => l.taxWithheld ?? '0'))));
   if (!input.tax || total.isZero()) return null;
   // The VAT part is rounded and the PIT part is the remainder, so a total that is not whole dong would leave a fractional PIT: refused here, as the payout refuses it, never rounded.
   if (!total.isInteger()) throw new DomainError('MARKETPLACE_SETTLEMENT_NOT_POSTABLE', 422, 'Thuế sàn đã khấu trừ phải là số đồng nguyên để hạch toán', { what: 'taxWithheld', taxWithheld: toMoney(total) });
-  const vatPercent = money(input.tax.vatPercent);
-  const rates = vatPercent.plus(money(input.tax.pitPercent));
+  const { vat: vatEffective, pit: pitEffective } = effectiveTaxRates(input.tax);
+  const rates = vatEffective.plus(pitEffective);
   if (!rates.greaterThan(0)) throw new DomainError('MARKETPLACE_SETTLEMENT_NOT_POSTABLE', 422, 'Tỷ lệ thuế của ngành nghề không hợp lệ để tách thuế sàn đã khấu trừ', { vatPercent: input.tax.vatPercent, pitPercent: input.tax.pitPercent });
-  const vat = total.times(vatPercent).div(rates).toDecimalPlaces(0, 4);
+  const vat = total.times(vatEffective).div(rates).toDecimalPlaces(0, 4);
   return { total: toMoney(total), vat: toMoney(vat), pit: toMoney(total.minus(vat)) };
 }
 
-// The reconciliation fact of an estimated split (research D1): the rate pair's total percentage of the revenue (sales - seller discounts - refunds, never below zero) rounded to whole dong, against what the
-// platform withheld. A platform may apply another rate for the category and period (the ratio is not fixed in 2026), so the difference is information for the annual certificate, not an entry. Null when
-// the seller is no household or nothing was withheld.
+// The reconciliation fact of an estimated split (research D1): the expected tax on the revenue (sales - seller discounts - refunds, never below zero) after active VAT/PIT cuts
+// (applied to each tax rounded to whole dong, consistent with household-annual.ts), against what the platform withheld. A platform may apply another rate for the category and period,
+// so the difference is information for the annual certificate, not an entry. Null when the seller is no household or nothing was withheld.
 export function taxEstimate(input: Pick<SettlementProposalInput, 'lines' | 'tax'>): TaxEstimate | null {
   const split = withheldSplit(input);
   if (!split || !input.tax) return null;
   const revenue = money(toMoney(sum(input.lines.map((l) => l.sales)))).minus(money(toMoney(sum(input.lines.map((l) => l.sellerDiscount))))).minus(money(toMoney(sum(input.lines.map((l) => l.refund)))));
-  const base = revenue.greaterThan(0) ? revenue : money('0');
-  const expected = base.times(money(input.tax.vatPercent).plus(money(input.tax.pitPercent))).div(100).toDecimalPlaces(0, 4);
-  return { withheld: split.total, expected: toMoney(expected), difference: toMoney(money(split.total).minus(expected)) };
+  const base = toMoney(revenue.greaterThan(0) ? revenue : money('0'));
+  const vatBefore = taxOn(base, input.tax.vatPercent);
+  const vatCut = money(input.tax.vatCutPercent ?? '0').gt(0) ? taxOn(vatBefore, input.tax.vatCutPercent!) : '0';
+  const pitBefore = taxOn(base, input.tax.pitPercent);
+  const pitCut = money(input.tax.pitCutPercent ?? '0').gt(0) ? taxOn(pitBefore, input.tax.pitCutPercent!) : '0';
+  const expected = money(vatBefore).minus(vatCut).plus(money(pitBefore).minus(pitCut));
+  return {
+    withheld: split.total,
+    expected: toMoney(expected),
+    difference: toMoney(money(split.total).minus(expected)),
+    ...(input.tax.mixedTradeHighestRate ? { mixedTradeHighestRate: true } : {}),
+  };
 }
 
 // The paths a settlement posts through (#3711 slice 1): the sales, and the household tax lines only when this settlement carries withheld tax for a household seller. Read from the amounts alone, so a

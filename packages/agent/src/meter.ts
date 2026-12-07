@@ -63,6 +63,10 @@ export const AI_FEATURES = {
   'finance.quarter_summary_note': 'finance',
   // The finance coworker's explanation of the quarterly CIT estimate worksheet (#6710): code computed every figure and the rate; the model is told only those and the two dates, and its text is refused as a whole when it states anything else, a promise, advice or a done-claim. A read; a person decides.
   'finance.cit_estimate_note': 'finance',
+  // The finance coworker's draft of open invoices behind an opening balance from a pasted customer/supplier debt statement (#6907, Refs #6898): tainted candidate rows checked deterministically by code, never written until a person reviews and saves.
+  'finance.opening_invoice_draft': 'finance',
+  // The finance coworker's proposal of which candidate purchase documents already in Ludy settle an open 141 staff advance (#6927, Refs #6916): closed candidate list, deterministic decimal.js balance cap and injection checks, human approves via journal voucher.
+  'finance.advance_settle': 'finance',
   // The accounting coworker's note on the 30/60/90-day cash forecast (#4391): written from the figures and dates code computed, in words only (it states no figure and no date, the card carries them), and refused
   // when it holds a digit, a link, advice about money or a promise.
   'finance.cash_forecast_explain': 'finance',
@@ -88,6 +92,8 @@ export const AI_FEATURES = {
   // The accounting coworker's plain-Vietnamese explanation of the surplus of a count of stock (#3712 slice 2b): code reads the items, the amount and the supplier the goods were last received
   // from, and its text is refused when it states a figure the facts do not hold, advises an account or claims a step was done.
   'finance.stock_surplus_explain': 'finance',
+  // The accounting coworker's plain-language explanation of per-entity stock costing methods (#7039, Refs #2525, Build 14a): told only fiscal year, method enum, lock state, and household flag (zero PII or figures); deterministic fallback when AI is off.
+  'finance.stock_costing_explain': 'finance',
   // The accounting coworker's proposal of the reason code of an adjusting or replacing e-invoice (#3690): the model answers a number into the list of Appendix XVII codes it is shown, so a code outside
   // the list cannot come out; its one-line why is refused when it states a figure the note, the lines or the labels do not hold. A person confirms by starting the correction.
   'finance.einvoice_reason_suggest': 'finance',
@@ -223,6 +229,8 @@ export const AI_FEATURES = {
   'projects.automation_vy_suggest': 'projects',
   // Ly's pseudonymized recruiting screening brief and interview focus questions (#3403 Stage 3 slice 3b-1 / #3413): reads alias C1, role facts, readiness flags, and scrubbed untrusted notes only; never decides hire or reject.
   'hr.recruiting_brief': 'hr',
+  // Ly's pseudonymized JD-CV criteria screening explainer (#6972 Stage 14B S14-2): reads alias C1, deterministic match %, criteria breakdown, and optional scrubbed notes only; never auto-rejects or disqualifies.
+  'hr.candidate_screen_draft': 'hr',
   // Ly's pseudonymized monthly attendance anomaly narration (#4447 Stage 5C): reads E1..En aliases and deterministic anomaly counts/flags only; detection and payroll rollup stay 100% deterministic.
   'hr.attendance_anomaly': 'hr',
   // Ly's structured CV field extraction into a tainted editable proposal draft (#4446 Stage 5D): reads sandboxed PDF/DOCX text via crove-extract only; never auto-creates or auto-rejects candidates.
@@ -271,8 +279,12 @@ export const AI_FEATURES = {
   'hr.approval_triage': 'hr',
   // Ly's placeholder-only candidate recruiting email draft (#6672 Stage 12C S12-3): generates VI/EN subject and body templates using {{candidate_name}}, {{role_title}}, {{company_name}}, and {{booking_link}} only (0 real candidate PII sent to LLM); human reviews and clicks Send.
   'hr.candidate_email_draft': 'hr',
+  // Ly's qualitative performance appraisal draft assistant (#6740 Stage 13A S13-1): reads anonymized E1 + P1..Pn labels only (OKR %, recognition counts, completed task titles, scrubbed self-review); outputs qualitative summary/strengths/growth only with zero rating band, score, raise, or promotion directive.
+  'hr.review_draft': 'hr',
   // Ly's pseudonymized monthly BHXH C12 reconciliation summary (#6741 Stage 13B S13-2): reads E1..En aliases and deterministic decimal.js counts/totals only; zero PII or raw BHXH numbers, never mutates payroll or posts accounting vouchers.
   'hr.c12_reconcile_summary': 'hr',
+  // Ly's pseudonymized annual PIT finalization checklist readiness summary (#6742 Stage 13C S13-3): reads E1..En aliases, eligibility/authorization statuses, and aggregate counts only (0 VND amounts, 0 MST/CCCD PII).
+  'hr.pit_finalization_summary': 'hr',
   // Vy (the general manager) proposing signing field placements on a draft eSign PDF (#3351): one call over page sizes, declared signer role keys and bounded page text per ask, the member waiting for it. A key of its own, so field proposals never cut off risky clause summaries or other AI features.
   'sign.field_propose': 'sign',
   // Vy (the general manager) summarizing risky clauses with exact verbatim quotes from a draft eSign PDF (#3351): one call over bounded page text per ask, the member waiting for it.

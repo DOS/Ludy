@@ -137,7 +137,7 @@ suite('the 01/CNKD worksheet download (#2518)', () => {
         }
       }
       // The accountant's confirmation is a later dated row: from 2026-07-01 the form and the percentages are confirmed, so Q3 is exportable and Q2 is not.
-      await a.query("INSERT INTO ludy_finance.household_return_form_version (form, version, effective_from, name, pit_methods, source, status) VALUES ('01/CNKD', '2026.2', DATE '2026-07-01', 'Tờ khai 01/CNKD', ARRAY['percentage'], 'test', 'confirmed') ON CONFLICT DO NOTHING");
+      await a.query("INSERT INTO ludy_finance.household_return_form_version (form, version, effective_from, name, pit_methods, source, status) VALUES ('01/CNKD', '2026.3', DATE '2026-07-01', 'Tờ khai 01/CNKD', ARRAY['percentage'], 'test', 'confirmed') ON CONFLICT DO NOTHING");
       for (const [trade, vat, pit] of [['goods', 1, 0.5], ['services', 5, 2]] as const) {
         await a.query("INSERT INTO ludy_finance.household_trade_rate (trade, effective_from, vat_percent, pit_percent, source, status) VALUES ($1, DATE '2026-07-01', $2, $3, 'test', 'confirmed') ON CONFLICT DO NOTHING", [trade, vat, pit]);
       }
@@ -234,5 +234,25 @@ suite('the 01/CNKD worksheet download (#2518)', () => {
     expect([404, 405]).toContain(response.status);
     expect(response.headers.get('content-type')).not.toBe(XLSX);
     expect(await audits()).toHaveLength(before);
+  });
+
+  it('downloads a monthly 01/CNKD workbook with YYYY-MM filename and audit period, and refuses both quarter and month together (#6875)', async () => {
+    const before = (await audits()).length;
+    const response = await download({ legalEntityId: single, year: 2026, month: 8 });
+    expect(response.status).toBe(200);
+    expect(response.headers.get('content-type')).toBe(XLSX);
+    expect(response.headers.get('content-disposition')).toContain('to-khai-01-cnkd-2026-08');
+    expect(Buffer.from(await response.arrayBuffer()).subarray(0, 2).toString()).toBe('PK');
+    expect((await audits()).slice(before)).toEqual([{ book: '01/CNKD', legalEntityId: single, period: '2026-08', rows: 1 }]);
+
+    // Unfinished future month is refused with 422 HOUSEHOLD_CNKD_MONTH_OPEN and no audit row.
+    const open = await download({ legalEntityId: single, year: 2099, month: 8 });
+    expect(open.status).toBe(422);
+    expect(await open.json()).toMatchObject({ code: 'HOUSEHOLD_CNKD_MONTH_OPEN' });
+
+    // Providing both quarter and month is refused with 4xx.
+    const both = await download({ legalEntityId: single, year: 2026, quarter: 3, month: 8 });
+    expect(both.status).toBeGreaterThanOrEqual(400);
+    expect(both.status).toBeLessThan(500);
   });
 });

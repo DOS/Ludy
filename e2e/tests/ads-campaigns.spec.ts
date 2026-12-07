@@ -9,6 +9,8 @@ import { expect, test } from '@playwright/test';
 import { sql } from '../lib/db.ts';
 import { createOrg, newEmail, signInNewUser } from '../lib/session.ts';
 import { openMoreItem } from '../lib/finance-nav.ts';
+import { connectSandboxAdAccount } from '../lib/ads-accounts.ts';
+import { connectSandboxChannel } from '../lib/social-channels.ts';
 
 const WCAG_TAGS = ['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa', 'wcag22aa'];
 
@@ -31,9 +33,7 @@ test('an owner starts a campaign from a post, sees the most it can spend, and wh
     await nav.getByRole('link', { name: 'Engage' }).click();
     await nav.getByRole('link', { name: 'Bài đăng', exact: true }).click();
     await page.getByRole('link', { name: 'Kết nối kênh' }).first().click();
-    await page.getByLabel('Tên kênh thử').fill('Trang Chiến dịch');
-    await page.getByRole('button', { name: 'Kết nối kênh thử' }).click();
-    await expect(page.getByText('Trang Chiến dịch').first()).toBeVisible();
+    await connectSandboxChannel(page, 'Trang Chiến dịch');
     await page.getByRole('link', { name: 'Về Bài đăng' }).click();
     await page.getByRole('link', { name: 'Soạn bài' }).first().click();
     await page.getByLabel('Nội dung chung').fill('Khai trương chi nhánh mới vào thứ Bảy này. Mời bạn ghé thử cà phê mới.');
@@ -54,20 +54,23 @@ test('an owner starts a campaign from a post, sees the most it can spend, and wh
   });
 
   await test.step('connect a test ad account in dong and wait for its first read (the plan needs its currency)', async () => {
-    const form = page.getByRole('form', { name: 'Kết nối tài khoản quảng cáo thử' });
-    await form.getByLabel('Tên tài khoản quảng cáo').fill('Quảng cáo chiến dịch E2E');
-    await form.getByLabel('Đơn vị tiền').selectOption('VND');
-    await form.getByRole('button', { name: 'Kết nối tài khoản thử' }).click();
+    await connectSandboxAdAccount(page, 'Quảng cáo chiến dịch E2E', 'VND');
     await expect(page.getByText('Tiền tệ VND, giờ Việt Nam (UTC+7)')).toBeVisible({ timeout: 90_000 });
   });
 
-  await test.step('the builder is there with the account, and without AI no request panel is offered', async () => {
+  await test.step('the builder opens in a right-side Sheet, and without AI no request panel is offered', async () => {
     await page.goto(`/o/${slug}/ads/campaigns`);
-    await expect(builder).toBeVisible();
     await expect(page.getByTestId('campaign-ask')).toHaveCount(0);
+    await expect(page.getByTestId('campaign-create-button')).toBeVisible();
+    await page.getByTestId('campaign-create-button').click();
+    await expect(page.getByTestId('campaign-builder-sheet')).toBeVisible();
+    await expect(builder).toBeVisible();
     await expect(page.getByText('Hãy lưu bản nháp để kiểm tra với ngày chạy và hạn mức chi tiêu.', { exact: true })).toBeVisible();
     await expect(page.getByTestId('campaign-max-spend')).toHaveText('Hãy đặt ngân sách mỗi ngày và ngày chạy để biết tối đa có thể chi bao nhiêu.');
     await expect(builder.getByRole('button', { name: 'Gửi duyệt' })).toBeDisabled();
+    // Close the Sheet so we can launch from a post on the main screen.
+    await page.getByTestId('campaign-builder-sheet').getByRole('button', { name: 'Đóng', exact: true }).click();
+    await expect(page.getByTestId('campaign-builder-sheet')).toBeHidden();
   });
 
   await test.step('"Bắt đầu từ bài đăng" pre-fills the name and the first text from the post', async () => {

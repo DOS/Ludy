@@ -162,6 +162,7 @@ interface MessagingMessage {
   mid?: unknown;
   text?: unknown;
   is_echo?: unknown;
+  app_id?: unknown;
   is_deleted?: unknown;
   is_unsupported?: unknown;
   attachments?: MessagingAttachment[] | null;
@@ -169,7 +170,7 @@ interface MessagingMessage {
 }
 
 interface MessagingItem {
-  sender?: { id?: unknown } | null;
+  sender?: { id?: unknown; is_bot?: unknown } | null;
   recipient?: { id?: unknown } | null;
   timestamp?: unknown;
   message?: MessagingMessage | null;
@@ -315,6 +316,7 @@ function eventFromMessaging(pageId: string, entryTime: unknown, item: MessagingI
       ? CUSTOMER_IMAGE_PLACEHOLDER
       : DIRECT_CUSTOMER_ATTACHMENT_PLACEHOLDER;
   const referralAdId = !isEcho ? referralAdIdOf(item, msg) : undefined;
+  const fromBot = !isEcho && (item.sender?.is_bot === true || (msg.app_id !== undefined && msg.app_id !== null));
   return {
     kind: 'direct',
     threadId: customerId,
@@ -325,6 +327,7 @@ function eventFromMessaging(pageId: string, entryTime: unknown, item: MessagingI
     at,
     ...(images.length > 0 ? { attachments: images } : {}),
     ...(referralAdId ? { referralAdId } : {}),
+    ...(fromBot ? { fromBot: true } : {}),
   };
 }
 
@@ -651,10 +654,13 @@ export class FacebookPageConversations implements ConversationAdapter {
         return { kind: 'rejected', error: 'bad_request', code: 'FB_WINDOW_CLOSED' };
       }
       const ageMs = Date.now() - inboundMs;
+      if (input.isAutoReply === true && ageMs > STANDARD_WINDOW_MS) {
+        return { kind: 'rejected', error: 'bad_request', code: 'FB_WINDOW_CLOSED' };
+      }
       if (ageMs > HUMAN_AGENT_WINDOW_MS) {
         return { kind: 'rejected', error: 'bad_request', code: 'FB_WINDOW_CLOSED' };
       }
-      const useHumanAgent = ageMs > STANDARD_WINDOW_MS;
+      const useHumanAgent = !input.isAutoReply && ageMs > STANDARD_WINDOW_MS;
       try {
         const answer = await this.graph.call<{ message_id?: unknown; id?: unknown }>('POST', `${input.externalAccountId}/messages`, {
           token,
@@ -924,10 +930,13 @@ export class InstagramConversations implements ConversationAdapter {
         return { kind: 'rejected', error: 'bad_request', code: 'FB_WINDOW_CLOSED' };
       }
       const ageMs = Date.now() - inboundMs;
+      if (input.isAutoReply === true && ageMs > STANDARD_WINDOW_MS) {
+        return { kind: 'rejected', error: 'bad_request', code: 'FB_WINDOW_CLOSED' };
+      }
       if (ageMs > HUMAN_AGENT_WINDOW_MS) {
         return { kind: 'rejected', error: 'bad_request', code: 'FB_WINDOW_CLOSED' };
       }
-      const useHumanAgent = ageMs > STANDARD_WINDOW_MS;
+      const useHumanAgent = !input.isAutoReply && ageMs > STANDARD_WINDOW_MS;
       try {
         const answer = await this.graph.call<{ message_id?: unknown; id?: unknown }>('POST', `${input.externalAccountId}/messages`, {
           token: s.accessToken,

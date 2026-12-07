@@ -92,6 +92,7 @@ const sheetData = (over: Partial<HouseholdCnkd> = {}): HouseholdCnkd => ({
   vatCut: { answer: 'no', percent: '20.0000', applied: false, lines: [{ trade: 'goods', cut: '0', vatPayable: '10000' }, { trade: 'services', cut: '0', vatPayable: '30000' }], total: { cut: '0', vatPayable: '40000' }, ifEligible: null },
   yearToDate: { year: 2026, revenueToDate: '1500000', revenueBefore: '0', threshold: { amount: '1000000000', effectiveFrom: '2026-01-01', status: 'confirmed' }, crossed: false, deductionTrade: null, deductionAllocation: [], deductionMode: null, deductionNeeded: false, deductionShort: false, payable: { vatBefore: '0', vatCut: '0', vat: '0', pitBefore: '0', pitCut: '0', pit: '0' }, pitCut: null },
   withheld: { total: '4200', settlements: [{ id: '00000000-0000-4000-8000-0000000000a1', platform: 'shopee', periodStart: '2026-10-01', periodEnd: '2026-10-15', taxWithheld: '4200' }] },
+  platformWithheldRevenue: '0',
   exempt: '0',
   due: '52800',
   overpaid: '0',
@@ -120,7 +121,7 @@ describe('the 01/CNKD worksheet workbook', () => {
     expect(all).toContain('Kỳ tính thuế: quý 4 năm 2026 (từ 01/10/2026 đến 31/12/2026)');
     expect(all.some((t) => t.includes('Ludy không nộp tờ khai'))).toBe(true);
     expect(all).toContain('(Ký, họ tên)');
-    // The exempt band is not deducted, and the file says so.
+    // The file notes that the threshold deduction is worked out in the yearly section.
     expect(all.some((t) => t.includes('được tính ở mục thuế theo doanh thu cả năm'))).toBe(true);
   });
 
@@ -277,6 +278,12 @@ describe('the 01/CNKD worksheet and the yearly rule (#3710 slice 3)', () => {
     expect(await amountOf(d, 'Số thuế còn phải nộp')).toBe(0);
     // When nothing is exempt (e.g. 50,001 VND payable), the exemption row is omitted.
     expect(await amountOf(sheetData({ exempt: '0', due: '50001' }), 'Số thuế được miễn (từ 50.000 đồng trở xuống theo Nghị định 252)')).toBeUndefined();
+  });
+
+  it('writes a separate platform-withheld revenue memo line on 01/CNKD when non-zero and omits it when zero (#6785)', async () => {
+    const memoLabel = 'Doanh thu qua sàn thương mại điện tử đã khấu trừ thuế (dòng ghi chú, mẫu 01/CNKD chưa có chỉ tiêu riêng)';
+    expect(await amountOf(sheetData({ platformWithheldRevenue: '280000' }), memoLabel)).toBe(280000);
+    expect(await amountOf(sheetData({ platformWithheldRevenue: '0' }), memoLabel)).toBeUndefined();
   });
 
   it('asks the household to choose the trade that takes the deduction and writes no PIT figure', async () => {

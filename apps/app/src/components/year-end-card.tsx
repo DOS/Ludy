@@ -26,13 +26,23 @@ import { SAFETY_POLL_MS, pollEvery, useStreamLive } from '../lib/stream-hook.ts'
 const LINK_CLASS = 'inline-flex min-h-11 items-center text-sm text-link hover:underline';
 
 // The screen where a person does the item: the Overview marks a return as filed from its list of what is due.
-function ItemLink({ item, slug, children }: { item: YearEndItem; slug: string; children: ReactNode }) {
+function ItemLink({ item, slug, year, children }: { item: YearEndItem; slug: string; year: number; children: ReactNode }) {
   const params = { slug };
   switch (item.key) {
     case 'closing_entry':
       // A stale closing (#6761) is reversed and made again, both on the Journal screen; otherwise the Ledger is where the closing is looked at.
       return item.stale ? <Link to="/o/$slug/journal" params={params} className={LINK_CLASS}>{children}</Link> : <Link to="/o/$slug/ledger" params={params} className={LINK_CLASS}>{children}</Link>;
     case 'balances':
+      // Partyless 131/331 balances (#6883) appear on the "Chưa gắn đối tượng" row of the party ledger tab for that year.
+      return item.partyless ? (
+        <Link to="/o/$slug/ledger" params={params} search={{ report: 'parties' as const, period: String(year) }} className={LINK_CLASS}>
+          {children}
+        </Link>
+      ) : (
+        <Link to="/o/$slug/ledger" params={params} className={LINK_CLASS}>
+          {children}
+        </Link>
+      );
     case 'result_carried':
     case 'months_locked':
       return <Link to="/o/$slug/ledger" params={params} className={LINK_CLASS}>{children}</Link>;
@@ -56,13 +66,15 @@ const DUE_BASIS = ['statements', 'cit', 'pit', 'household_return'] as const;
 type BasisKey = (typeof DUE_BASIS)[number];
 const basisOf = (key: YearEndKey): BasisKey | null => (DUE_BASIS as readonly string[]).includes(key) ? (key as BasisKey) : null;
 
-function Row({ item, slug }: { item: YearEndItem; slug: string }) {
+function Row({ item, slug, year }: { item: YearEndItem; slug: string; year: number }) {
   const t = useTranslations('financeOverview.yearEnd');
   const f = useFormat();
   const ready = isReady(item);
   const counted = COUNTED_ITEMS.includes(item.key);
   const status = item.state === 'done' ? 'done' : item.state === 'na' ? 'na' : item.waiting ? 'waiting' : 'open';
   // An open item that waits for the year to end has its own wording.
+  // Partyless 131/331 balances (#6883) are included in the balances count and link straight to the party ledger's "Chưa gắn đối tượng" row.
+  const partyless = item.key === 'balances' && item.state === 'open' && item.partyless ? item.partyless : 0;
   // Depreciation also says how many purchase lines on an asset account the register does not know (#6641), then the months not posted when there are some.
   const unregistered = item.key === 'depreciation' && item.state === 'open' && item.unregistered ? t('items.depreciation.unregistered', { count: item.unregistered }) : null;
   // A closing that is in force but out of date (#6761): the coworker says so in one sentence and names the two steps; the item is open, so the status badge and the link are the open ones.
@@ -70,17 +82,21 @@ function Row({ item, slug }: { item: YearEndItem; slug: string }) {
   const text =
     stale
       ? t('items.closing_entry.stale')
-      : unregistered !== null
-      ? item.count > 0
-        ? `${unregistered}. ${t('items.depreciation.open', { count: item.count })}`
-        : unregistered
-      : item.state === 'done'
-        ? t(`items.${item.key}.done`)
-        : item.state === 'na'
-          ? t(`items.${item.key}.na`)
-          : item.waiting
-            ? t(`items.${item.key}.waiting`)
-            : t(`items.${item.key}.open`, { count: item.count });
+      : partyless > 0
+        ? item.count > partyless
+          ? `${t('items.balances.open', { count: item.count })}. ${t('items.balances.partylessIncluded', { count: partyless })}`
+          : t('items.balances.partyless', { count: partyless })
+        : unregistered !== null
+          ? item.count > 0
+            ? `${unregistered}. ${t('items.depreciation.open', { count: item.count })}`
+            : unregistered
+          : item.state === 'done'
+            ? t(`items.${item.key}.done`)
+            : item.state === 'na'
+              ? t(`items.${item.key}.na`)
+              : item.waiting
+                ? t(`items.${item.key}.waiting`)
+                : t(`items.${item.key}.open`, { count: item.count });
   const basis = item.due !== null && item.state === 'open' ? basisOf(item.key) : null;
   return (
     <li className="flex flex-wrap items-center gap-x-3 gap-y-1 border-t border-border py-1 first:border-t-0" data-testid={`year-end-item-${item.key}`} data-state={status}>
@@ -101,8 +117,8 @@ function Row({ item, slug }: { item: YearEndItem; slug: string }) {
         )}
       </span>
       {item.state === 'open' && (
-        <ItemLink item={item} slug={slug}>
-          {stale ? t('items.closing_entry.staleLink') : t(`items.${item.key}.link`)}
+        <ItemLink item={item} slug={slug} year={year}>
+          {stale ? t('items.closing_entry.staleLink') : partyless > 0 ? t('items.balances.partylessLink') : t(`items.${item.key}.link`)}
         </ItemLink>
       )}
     </li>
@@ -224,7 +240,7 @@ export function YearEndCard({ slug, today = new Date() }: { slug: string; today?
         {data && (
           <ul className="mt-1">
             {items.map((item) => (
-              <Row key={item.key} item={item} slug={slug} />
+              <Row key={item.key} item={item} slug={slug} year={year} />
             ))}
           </ul>
         )}

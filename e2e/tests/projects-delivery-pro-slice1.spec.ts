@@ -64,6 +64,7 @@ test('saved views, multi-label filter, priority sort, and atomic bulk update on 
   const projectPath = new URL(page.url()).pathname;
 
   // Create 2 labels
+  await page.getByTestId('project-actions-menu-trigger').click();
   await page.getByTestId('project-labels-button').click();
   for (const labelName of ['Frontend', 'Backend']) {
     await page.getByTestId('project-label-name-input').fill(labelName);
@@ -104,10 +105,27 @@ test('saved views, multi-label filter, priority sort, and atomic bulk update on 
   await page.keyboard.press('Escape');
   await expect(bulkBar).toBeHidden();
 
+  const ensureFilterOpen = async () => {
+    const popover = page.getByTestId('project-filter-popover');
+    if (!(await popover.isVisible())) {
+      await page.getByTestId('project-filter-button').click();
+      await expect(popover).toBeVisible();
+    }
+  };
+  const closeFilterIfOpen = async () => {
+    const popover = page.getByTestId('project-filter-popover');
+    if (await popover.isVisible()) {
+      await page.keyboard.press('Escape');
+      await expect(popover).toBeHidden();
+    }
+  };
+
   // Apply multi-label filter and priority sort, save as shared view, reload, and restore
+  await ensureFilterOpen();
   await page.getByTestId('project-label-filter').click();
   await page.getByTestId('project-label-filter-popover').getByText('Frontend').click();
   await page.keyboard.press('Escape');
+  await ensureFilterOpen();
   await page.getByTestId('task-filter-sort').selectOption('priority:desc');
 
   await page.getByTestId('project-saved-view-save').click();
@@ -119,12 +137,14 @@ test('saved views, multi-label filter, priority sort, and atomic bulk update on 
   await page.reload();
   await page.waitForLoadState('networkidle');
   await page.getByTestId('view-toggle-board').click();
+  await ensureFilterOpen();
   await page.getByTestId('project-saved-views-bar').getByRole('tab', { name: /Frontend Priority List/ }).click();
   await expect(page.getByTestId('view-toggle-list')).toHaveAttribute('aria-selected', 'true');
   await expect(page.getByTestId('task-filter-sort')).toHaveValue('priority:desc');
 
   // Reset to All and add a 4th task so we have distinct (priority, issueType) pairs for #6508
   await page.getByTestId('project-saved-view-all').click();
+  await closeFilterIfOpen();
   await expect(page.getByTestId('project-board')).toBeVisible();
   await page.getByTestId('quick-add-todo').click();
   const deltaForm = page.getByTestId('quick-add-form-todo');
@@ -161,14 +181,17 @@ test('saved views, multi-label filter, priority sort, and atomic bulk update on 
   await expect(boardCards).toHaveCount(4);
 
   // Single-value priority + issueType saved view continues to work with zero regression
+  await ensureFilterOpen();
   await page.getByTestId('project-priority-filter').click();
   await page.getByTestId('project-priority-option-high').click();
   await page.keyboard.press('Escape');
+  await ensureFilterOpen();
   await expect(page.getByTestId('project-priority-filter')).toContainText('Cao');
 
   await page.getByTestId('project-issue-type-filter').click();
   await page.getByTestId('project-issue-type-option-bug').click();
   await page.keyboard.press('Escape');
+  await ensureFilterOpen();
   await expect(page.getByTestId('project-issue-type-filter')).toContainText('Lỗi');
 
   await expect(boardCards).toHaveCount(1);
@@ -187,16 +210,19 @@ test('saved views, multi-label filter, priority sort, and atomic bulk update on 
   await page.getByTestId('project-saved-view-all').click();
   await expect(boardCards).toHaveCount(4);
 
+  await ensureFilterOpen();
   await page.getByTestId('project-priority-filter').click();
   await page.getByTestId('project-priority-option-urgent').click();
   await page.getByTestId('project-priority-option-high').click();
   await page.keyboard.press('Escape');
+  await ensureFilterOpen();
   await expect(page.getByTestId('project-priority-filter')).toContainText('Độ ưu tiên (2)');
 
   await page.getByTestId('project-issue-type-filter').click();
   await page.getByTestId('project-issue-type-option-bug').click();
   await page.getByTestId('project-issue-type-option-feature').click();
   await page.keyboard.press('Escape');
+  await ensureFilterOpen();
   await expect(page.getByTestId('project-issue-type-filter')).toContainText('Loại việc (2)');
 
   await expect(boardCards).toHaveCount(2);
@@ -214,6 +240,7 @@ test('saved views, multi-label filter, priority sort, and atomic bulk update on 
   await page.waitForLoadState('networkidle');
   await expect(boardCards).toHaveCount(4);
 
+  await ensureFilterOpen();
   await page.getByTestId('project-saved-views-bar').getByRole('tab', { name: 'Multi Priority Type' }).click();
   await expect(boardCards).toHaveCount(2);
   await expect(boardCard('Task Alpha')).toBeVisible();
@@ -229,6 +256,7 @@ test('saved views, multi-label filter, priority sort, and atomic bulk update on 
   await expect(page.getByTestId('project-priority-option-low')).toHaveAttribute('aria-checked', 'false');
   await page.keyboard.press('Escape');
 
+  await ensureFilterOpen();
   await page.getByTestId('project-issue-type-filter').click();
   await expect(page.getByTestId('project-issue-type-option-bug')).toHaveAttribute('aria-checked', 'true');
   await expect(page.getByTestId('project-issue-type-option-feature')).toHaveAttribute('aria-checked', 'true');
@@ -236,6 +264,7 @@ test('saved views, multi-label filter, priority sort, and atomic bulk update on 
   await page.keyboard.press('Escape');
 
   // Re-save after updating sort and confirm multi-value filters remain intact across reload
+  await ensureFilterOpen();
   await page.getByTestId('task-filter-sort').selectOption('priority:desc');
   await expect(page.getByTestId('project-saved-view-update')).toBeVisible();
   await page.getByTestId('project-saved-view-update').click();
@@ -243,6 +272,7 @@ test('saved views, multi-label filter, priority sort, and atomic bulk update on 
 
   await page.reload();
   await page.waitForLoadState('networkidle');
+  await ensureFilterOpen();
   await page.getByTestId('project-saved-views-bar').getByRole('tab', { name: 'Multi Priority Type' }).click();
   await expect(boardCards).toHaveCount(2);
   await expect(page.getByTestId('project-priority-filter')).toContainText('Độ ưu tiên (2)');
@@ -255,6 +285,7 @@ test('saved views, multi-label filter, priority sort, and atomic bulk update on 
   await expect(page.getByTestId('project-priority-filter')).toContainText('Cao');
   await expect(page.getByTestId('project-issue-type-filter')).toContainText('Lỗi');
   await expect(page.getByTestId('project-saved-view-update')).toBeHidden();
+  await closeFilterIfOpen();
 
   // Light, dark, and 360px mobile accessibility audits
   const problems: string[] = [];
@@ -264,6 +295,12 @@ test('saved views, multi-label filter, priority sort, and atomic bulk update on 
   problems.push(...(await auditScreen(page, projectPath, 'light')));
 
   // Verify 360px mobile touch targets (>= 44px) and open filter popover WCAG/overflow compliance
+  const filterBtn = page.getByTestId('project-filter-button');
+  const filterBtnBox = await filterBtn.boundingBox();
+  expect(filterBtnBox && filterBtnBox.height >= 44).toBe(true);
+  await filterBtn.click();
+  await expect(page.getByTestId('project-filter-popover')).toBeVisible();
+
   const priorityTrigger = page.getByTestId('project-priority-filter');
   const issueTypeTrigger = page.getByTestId('project-issue-type-filter');
   const priorityBox = await priorityTrigger.boundingBox();

@@ -2,19 +2,28 @@
 // Notes N8 (#1677, ADR-0037, ADR-0049): status check and explicit human acceptance commands for AI summary and suggested to-dos.
 import { sql } from 'kysely';
 import { z } from 'zod';
+import { busyOf, workingHoursOf } from '@ludy/kernel';
 import type { MemberRole } from '@ludy/db';
 import {
   DEFAULT_TIME_ZONE,
+  DEFAULT_WORKING_HOURS,
   NOTE_BODY_MAX,
+  TODO_DURATION_MIN,
   TODO_LISTS_MAX,
+  addTodoLocalDays,
+  weekdayOf,
   zId,
   zNoteAcceptSummary,
   zTimeZone,
   zTodoAcceptSuggestions,
   zonedDate,
+  zonedInstant,
+  type Interval,
   type NoteVyStatus,
   type NoteWritten,
   type TodoAcceptSuggestionsResult,
+  type TodoPlanFreeWindow,
+  type WorkingHours,
 } from '@ludy/kernel-contract';
 import { DomainError, defineCommand, defineQuery, type CommandContext, type QueryContext } from '@ludy/kernel-runtime';
 import { lockNote, lockNotesEraseShared } from './locks.ts';
@@ -414,17 +423,133 @@ export const todoAcceptSuggestions = defineCommand({
   },
 });
 
-// Member-scoped open personal to-dos for Vy daily planner (Notes v2 T4b, #3563): writers only, bounded batch read under caller RLS.
+const MINUTE_MS = 60_000;
+const FREE_WINDOWS_MAX = 48;
+
+function formatMinuteOfDay(minute: number): string {
+  const clamped = Math.max(0, Math.min(1440, Math.round(minute)));
+  const hh = String(Math.floor(clamped / 60)).padStart(2, '0');
+  const mm = String(clamped % 60).padStart(2, '0');
+  return `${hh}:${mm}`;
+}
+
+function mergeMinuteRanges(ranges: ReadonlyArray<readonly [number, number]>): Array<[number, number]> {
+  if (ranges.length === 0) return [];
+  const sorted = [...ranges].filter(([s, e]) => e > s).sort((a, b) => a[0] - b[0] || a[1] - b[1]);
+  const out: Array<[number, number]> = [];
+  for (const [start, end] of sorted) {
+    const prev = out.at(-1);
+    if (!prev || start > prev[1]) {
+      out.push([start, end]);
+    } else if (end > prev[1]) {
+      prev[1] = end;
+    }
+  }
+  return out;
+}
+
+/** Computes bounded free working-hour windows on `date` (`YYYY-MM-DD`) in `timeZone`, subtracting `busy` intervals. */
+export function computeFreeWindowsForDay(params: {
+  date: string;
+  timeZone: string;
+  hours: WorkingHours;
+  saved: boolean;
+  busy: readonly Interval[];
+  minMinutes?: number;
+}): TodoPlanFreeWindow[] {
+  const minMinutes = params.minMinutes ?? TODO_DURATION_MIN;
+  const dayStartMs = zonedInstant(params.timeZone, params.date, 0);
+  const dayEndMs = zonedInstant(params.timeZone, addTodoLocalDays(params.date, 1), 0);
+  if (dayEndMs <= dayStartMs) return [];
+
+  const effectiveHours: WorkingHours = params.saved
+    ? params.hours
+    : { timeZone: params.timeZone, windows: DEFAULT_WORKING_HOURS.windows };
+
+  const zoneStartDate = zonedDate(effectiveHours.timeZone, dayStartMs);
+  const zoneEndDate = zonedDate(effectiveHours.timeZone, dayEndMs - 1);
+  const candidateDates = zoneStartDate === zoneEndDate ? [zoneStartDate] : [zoneStartDate, zoneEndDate];
+
+  const workRanges: Array<[number, number]> = [];
+  for (const d of candidateDates) {
+    const wd = weekdayOf(d);
+    for (const w of effectiveHours.windows) {
+      if (w.weekday !== wd) continue;
+      const startMs = Math.max(dayStartMs, zonedInstant(effectiveHours.timeZone, d, w.start));
+      const endMs = Math.min(dayEndMs, zonedInstant(effectiveHours.timeZone, d, w.end));
+      if (endMs <= startMs) continue;
+      const startMinute = Math.max(0, Math.floor((startMs - dayStartMs) / MINUTE_MS));
+      const endMinute = Math.min(1440, Math.ceil((endMs - dayStartMs) / MINUTE_MS));
+      if (endMinute > startMinute) workRanges.push([startMinute, endMinute]);
+    }
+  }
+
+  const busyRanges: Array<[number, number]> = [];
+  for (const b of params.busy) {
+    const startMs = Math.max(dayStartMs, b.start);
+    const endMs = Math.min(dayEndMs, b.end);
+    if (endMs <= startMs) continue;
+    const startMinute = Math.max(0, Math.floor((startMs - dayStartMs) / MINUTE_MS));
+    const endMinute = Math.min(1440, Math.ceil((endMs - dayStartMs) / MINUTE_MS));
+    if (endMinute > startMinute) busyRanges.push([startMinute, endMinute]);
+  }
+
+  const mergedWork = mergeMinuteRanges(workRanges);
+  const mergedBusy = mergeMinuteRanges(busyRanges);
+  const free: TodoPlanFreeWindow[] = [];
+
+  for (const [wStart, wEnd] of mergedWork) {
+    let cursor = wStart;
+    for (const [bStart, bEnd] of mergedBusy) {
+      if (bEnd <= cursor) continue;
+      if (bStart >= wEnd) break;
+      if (bStart > cursor) {
+        const minutes = bStart - cursor;
+        if (minutes >= minMinutes) {
+          free.push({
+            startMinute: cursor,
+            endMinute: bStart,
+            startTime: formatMinuteOfDay(cursor),
+            endTime: formatMinuteOfDay(bStart),
+            minutes,
+          });
+        }
+      }
+      if (bEnd > cursor) cursor = Math.min(wEnd, bEnd);
+      if (cursor >= wEnd) break;
+    }
+    if (cursor < wEnd) {
+      const minutes = wEnd - cursor;
+      if (minutes >= minMinutes) {
+        free.push({
+          startMinute: cursor,
+          endMinute: wEnd,
+          startTime: formatMinuteOfDay(cursor),
+          endTime: formatMinuteOfDay(wEnd),
+          minutes,
+        });
+      }
+    }
+    if (free.length >= FREE_WINDOWS_MAX) break;
+  }
+
+  return free.slice(0, FREE_WINDOWS_MAX);
+}
+
+// Member-scoped open personal to-dos and today's free calendar windows for Vy daily planner (Notes v2 T4b #3563, Wave 14A #6751):
+// writers only, bounded batch read under caller RLS.
 export const notesVyPlanInputs = defineQuery({
   name: 'notes.vy.plan_inputs',
-  input: z.strictObject({ timeZone: zTimeZone.optional() }),
+  input: z.strictObject({ timeZone: zTimeZone.optional(), date: z.iso.date().optional() }),
   access: WRITERS,
   handler: async (ctx, input) => {
     const userId = userOf(ctx.actor);
     const now = new Date();
     const timeZone = input.timeZone ?? DEFAULT_TIME_ZONE;
-    const today = zonedDate(timeZone, now.getTime());
-    const [todoRows, listRows] = await Promise.all([
+    const today = input.date ?? zonedDate(timeZone, now.getTime());
+    const dayStart = new Date(zonedInstant(timeZone, today, 0));
+    const dayEnd = new Date(zonedInstant(timeZone, addTodoLocalDays(today, 1), 0));
+    const [todoRows, listRows, working, busy] = await Promise.all([
       ctx.trx
         .selectFrom('ludy_notes.todo')
         .select([...TODO_SUMMARY_COLUMNS, 'details'])
@@ -446,10 +571,20 @@ export const notesVyPlanInputs = defineQuery({
         .where('deleted_at', 'is', null)
         .limit(TODO_LISTS_MAX)
         .execute(),
+      workingHoursOf(ctx, userId),
+      busyOf(ctx, userId, dayStart, dayEnd),
     ]);
     const listNames = new Map(listRows.map((l) => [l.id, l.name]));
+    const freeWindows = computeFreeWindowsForDay({
+      date: today,
+      timeZone,
+      hours: working.hours,
+      saved: working.saved,
+      busy,
+    });
     return {
       today,
+      freeWindows,
       todos: todoRows.map((row) => {
         const s = todoSummaryRow(row, now);
         const overdue = s.overdue || (s.dueOn !== null && s.dueOn < today);
@@ -468,6 +603,7 @@ export const notesVyPlanInputs = defineQuery({
           tags: s.tags,
           dueOn: s.dueOn,
           dueTime: s.dueTime,
+          durationMinutes: s.durationMinutes,
           overdue,
           group,
           listName: s.listId ? (listNames.get(s.listId) ?? null) : null,

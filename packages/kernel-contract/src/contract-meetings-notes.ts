@@ -69,6 +69,7 @@ import {
   zNotePrivateCount,
   zNoteRecordPanelView,
   zNoteRef,
+  zNoteRefreshFromMeetingSummary,
   zNoteRestoreVersion,
   zNoteSearch,
   zNoteSetVisibility,
@@ -108,6 +109,12 @@ import {
   zTodoCompleteResult,
   zTodoCount,
   zTodoCreate,
+  zTodoFeedCreate,
+  zTodoFeedCreated,
+  zTodoFeedIncludeTitlesUpdated,
+  zTodoFeedRevoked,
+  zTodoFeedSetIncludeTitles,
+  zTodoFeedView,
   zTodoFromMeetingActionItems,
   zTodoFromMeetingActionItemsResult,
   zTodoQuickCapture,
@@ -128,6 +135,10 @@ import {
   zTodoReschedule,
   zTodoRescheduled,
   zTodoSummary,
+  zTodoTimeblock,
+  zTodoTimeblocked,
+  zTodoUntimeblock,
+  zTodoUntimeblocked,
   zTodoUpdate,
   zTodoWritten,
 } from './notes.ts';
@@ -432,6 +443,7 @@ export const notesContract = {
   create: oc.input(zNoteCreate).output(zNoteWritten),
   clip: oc.input(zNoteClip).output(zNoteWritten),
   fromMeetingSummary: oc.input(zNoteFromMeetingSummary).output(zNoteWritten),
+  refreshFromMeetingSummary: oc.input(zNoteRefreshFromMeetingSummary).output(zNoteWritten),
   meetingHandoffState: oc.input(zNoteMeetingHandoffStateInput).output(zNoteMeetingHandoffState),
   update: oc.input(zNoteUpdate).output(zNoteWritten),
   setVisibility: oc.input(zNoteSetVisibility).output(zNoteWritten),
@@ -488,6 +500,8 @@ export const notesContract = {
     reopen: oc.input(zTodoReopen).output(zTodoWritten),
     reorder: oc.input(zTodoReorder).output(zTodoWritten),
     reschedule: oc.input(zTodoReschedule).output(zTodoRescheduled),
+    timeblock: oc.input(zTodoTimeblock).output(zTodoTimeblocked),
+    untimeblock: oc.input(zTodoUntimeblock).output(zTodoUntimeblocked),
     delete: oc.input(zTodoRef).output(zTodoWritten),
     restore: oc.input(zTodoRef).output(zTodoWritten),
     linkAdd: oc.input(zTodoLinkAdd).output(zTodoLinkWritten),
@@ -498,6 +512,13 @@ export const notesContract = {
     myWork: oc.input(zMyWorkInput).output(zMyWork),
     // How many to-dos each member has, for an owner or admin before removing one; no text.
     counts: oc.input(z.strictObject({})).output(z.array(zTodoCount)),
+    // Personal to-do .ics / webcal:// subscription feed (#6752, ADR-0067 D-3).
+    feed: {
+      get: oc.input(z.strictObject({})).output(zTodoFeedView.nullable()),
+      create: oc.input(zTodoFeedCreate).output(zTodoFeedCreated),
+      setIncludeTitles: oc.input(zTodoFeedSetIncludeTitles).output(zTodoFeedIncludeTitlesUpdated),
+      revoke: oc.input(z.strictObject({})).output(zTodoFeedRevoked),
+    },
     // Personal to-do lists and inline sections (#3558).
     lists: {
       list: oc.input(z.strictObject({})).output(zTodoListsResponse),

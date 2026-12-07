@@ -21,6 +21,7 @@ import type { Database, MemberRole } from '@ludy/db';
 import { zId, zLedgerPeriod } from '@ludy/kernel-contract';
 import { DomainError, defineCommand, defineQuery, type QueryContext } from '@ludy/kernel-runtime';
 import { chartAccounts } from './accounts.ts';
+import type { BookExportUnit } from './book-export-chrome.ts';
 import { readFiscalYearEndMonth } from './fiscal-year.ts';
 import { resolveLegalEntity } from './legal-entity.ts';
 import { buildB03Direct, type B03DirectReport, type CashFlowEntry } from './domain/b03-cash-flow.ts';
@@ -62,6 +63,7 @@ export interface StatementsBody {
   // under both until the TT99 B01-DN map exists (#5204).
   regime?: StatementsRegime;
   mixedCharts?: boolean;
+  unit?: BookExportUnit;
   b01: { asOf: string; lines: StatementLine[]; unmapped: UnmappedRow[]; balanced: boolean };
   b02: { from: string; to: string; lines: StatementLine[]; unmapped: UnmappedRow[] };
   b03?: B03Statement;
@@ -429,11 +431,21 @@ export async function financialStatements(
 
 // The same with the comparison columns (#2090), for the screen and the workbook.
 export async function comparedStatements(ctx: QueryContext, periodText: string, legalEntityId: string, fiscalYearEndMonth?: number): Promise<FinancialStatements> {
-  const { body, sums, plan, regime, setup } = await readStatements(ctx, periodText, legalEntityId, true, fiscalYearEndMonth);
+  const [{ body, sums, plan, regime, setup }, entityRow] = await Promise.all([
+    readStatements(ctx, periodText, legalEntityId, true, fiscalYearEndMonth),
+    ctx.trx
+      .selectFrom('ludy_kernel.legal_entity')
+      .select(['name', 'tax_code'])
+      .where('org_id', '=', ctx.orgId)
+      .where('id', '=', legalEntityId)
+      .executeTakeFirst(),
+  ]);
   const start = plan?.startOfYear ?? null;
   const startB01 = start === null ? null : buildB01(asEntries(sums.start, start, legalEntityId), legalEntityId, start, 'VND', setup);
+  const unit: BookExportUnit | undefined = entityRow ? { name: entityRow.name, taxCode: entityRow.tax_code } : undefined;
   return {
     ...body,
+    ...(unit ? { unit } : {}),
     comparison: {
       startOfYear: start === null || startB01 === null ? null : { asOf: start, amounts: amountsOf(startB01.lines), balanced: startB01.balanced, unmapped: startB01.unmapped.length },
       lastYear: comparedPeriod(plan?.lastYear ?? null, sums.last_year, legalEntityId, regime),

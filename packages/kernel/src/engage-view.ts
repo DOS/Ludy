@@ -58,9 +58,14 @@ export async function engageAboutOf(trx: Transaction<Database>, orgId: string, c
       return bookingCreateAbout(trx, orgId, p);
     case 'crm.booking.move_approved':
     case 'crm.booking.cancel_approved':
+    case 'crm.booking.zns_remind_approved':
       return bookingAbout(trx, orgId, p);
     case 'crm.quote.send_approved':
       return quoteAbout(trx, orgId, p);
+    case 'crm.quote.accept_approved':
+      return quoteAcceptAbout(trx, orgId, p);
+    case 'crm.order.shipment_create_approved':
+      return orderShipmentAbout(trx, orgId, p);
     case 'social.post.submit_approved':
     case 'social.variant.schedule_approved':
       return postAbout(trx, orgId, p);
@@ -181,6 +186,61 @@ async function quoteAbout(trx: Transaction<Database>, orgId: string, p: Record<s
   push(out, 'quoteTotal', row.total);
   push(out, 'party', row.party);
   push(out, 'partyEmail', row.email);
+  return out;
+}
+
+// Recording a customer's acceptance (#6820): the quote and its customer, then the customer's message the AI cites (what it says, the channel and the contact), and a verdict of the same
+// deterministic check the approval runs (ok, not in the customer's thread, before the quote was sent, not the customer's or removed, not found), so a person sees a bad citation before approving.
+async function quoteAcceptAbout(trx: Transaction<Database>, orgId: string, p: Record<string, unknown>): Promise<About> {
+  const out = await quoteAbout(trx, orgId, p);
+  const quoteId = idOf(p.quoteId);
+  const messageId = idOf(p.messageId);
+  if (!quoteId || !messageId) return out;
+  const { rows } = await sql<{ channel: string | null; provider: string | null; contact: string | null; said: string | null; direction: string | null; removed: boolean | null; same_party: boolean | null; by_customer: boolean | null; after_send: boolean | null; found: boolean | null; sent: boolean | null }>`
+    SELECT cc.display_name AS channel, cc.provider AS provider, a.display_name AS contact, m.body AS said, m.direction AS direction,
+           (m.platform_removed_at IS NOT NULL) AS removed, (q.party_id IS NOT NULL AND q.party_id = c.party_id) AS same_party,
+           (m.author_identity_id IS NOT NULL AND m.author_identity_id = c.identity_id AND NOT c.sender_unverified AND (m.kind <> 'email' OR m.sender_verified IS TRUE)) AS by_customer,
+           (q.sent_at IS NOT NULL AND m.sent_at > q.sent_at AND m.received_at > q.sent_at) AS after_send, (m.id IS NOT NULL) AS found, (q.sent_at IS NOT NULL) AS sent
+    FROM ludy_crm.quote q
+    LEFT JOIN ludy_kernel.conversation_message m ON m.org_id = q.org_id AND m.id = ${messageId}::uuid
+    LEFT JOIN ludy_kernel.conversation c ON c.org_id = m.org_id AND c.id = m.conversation_id
+    LEFT JOIN ludy_kernel.channel_connection cc ON cc.org_id = c.org_id AND cc.id = c.channel_connection_id
+    LEFT JOIN ludy_kernel.conversation_identity a ON a.org_id = m.org_id AND a.id = m.author_identity_id
+    WHERE q.org_id = ${orgId}::uuid AND q.id = ${quoteId}::uuid
+    LIMIT 1`.execute(trx);
+  const row = rows[0];
+  if (!row) return out;
+  if (!row.found) {
+    push(out, 'citationState', 'missing');
+    return out;
+  }
+  if (row.channel || row.provider) push(out, 'channel', [row.provider, row.channel].filter(Boolean).join(': '));
+  push(out, 'contact', row.contact);
+  push(out, 'customerMessage', row.said, 600);
+  push(out, 'citationState', row.direction !== 'in' || row.removed || !row.by_customer ? 'not_customer' : !row.same_party ? 'wrong_thread' : !row.after_send ? 'before_send' : 'ok');
+  return out;
+}
+
+// Creating a GHN shipment from a confirmed sales order (#6823): shows the order number, buyer/customer name, carrier (GHN), and quoted fee in VND.
+async function orderShipmentAbout(trx: Transaction<Database>, orgId: string, p: Record<string, unknown>): Promise<About> {
+  const orderId = idOf(p.orderId);
+  const out: About = [];
+  if (orderId) {
+    const { rows } = await sql<{ number: string | null; buyer: string | null }>`
+      SELECT o.number AS number, o.buyer_name AS buyer
+      FROM ludy_crm.sales_order o
+      WHERE o.org_id = ${orgId}::uuid AND o.id = ${orderId}::uuid
+      LIMIT 1`.execute(trx);
+    const row = rows[0];
+    if (row) {
+      push(out, 'order', row.number);
+      push(out, 'party', row.buyer);
+    }
+  }
+  push(out, 'carrier', 'GHN');
+  if (typeof p.quotedFeeVnd === 'string' && p.quotedFeeVnd.trim()) {
+    push(out, 'quotedFee', `${p.quotedFeeVnd.trim()} VND`);
+  }
   return out;
 }
 

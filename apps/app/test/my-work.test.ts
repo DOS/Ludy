@@ -2,7 +2,19 @@
 // shortcuts and the text a hand-over proposes.
 import { describe, expect, it } from 'vitest';
 import type { MyWorkTask, TodoSummary } from '@ludy/kernel-contract';
-import { filterMyWork, groupTodos, groupTodosBySection, handOverDescription, moveTarget, myWorkProjects, myWorkShortcut, stepSelection } from '../src/lib/my-work.ts';
+import {
+  addMinutesToTime,
+  calendarDayRange,
+  filterMyWork,
+  groupTodos,
+  groupTodosBySection,
+  handOverDescription,
+  mergeMyWorkCalendarItems,
+  moveTarget,
+  myWorkProjects,
+  myWorkShortcut,
+  stepSelection,
+} from '../src/lib/my-work.ts';
 
 const todo = (id: string, group: TodoSummary['group'], extra: Partial<TodoSummary> = {}): TodoSummary => ({
   id,
@@ -15,6 +27,9 @@ const todo = (id: string, group: TodoSummary['group'], extra: Partial<TodoSummar
   dueOn: null,
   dueAt: null,
   dueTime: null,
+  deadlineDate: null,
+  durationMinutes: null,
+  calendarEventId: null,
   timeZone: 'Asia/Ho_Chi_Minh',
   remindAt: null,
   group,
@@ -150,6 +165,83 @@ describe('My work', () => {
       [null, null, ['b']],
       ['sec-1', 'Sáng', ['c']],
       ['sec-2', 'Chiều', ['a']],
+    ]);
+  });
+
+  it('computes Mon-Sun week ranges and merges My Work calendar overlays with ADR-0037 privacy (#6751)', () => {
+    const vn = 'Asia/Ho_Chi_Minh';
+    // 2026-11-18 is a Wednesday -> Mon 2026-11-16 .. Sun 2026-11-22.
+    const week = calendarDayRange('2026-11-18', 'week', vn);
+    expect(week.days).toEqual([
+      '2026-11-16',
+      '2026-11-17',
+      '2026-11-18',
+      '2026-11-19',
+      '2026-11-20',
+      '2026-11-21',
+      '2026-11-22',
+    ]);
+    expect(addMinutesToTime('09:30', 45)).toBe('10:15');
+
+    const evTodoId = '40000000-0000-4000-8000-000000000001';
+    const richTodo = todo('todo-1', 'today', {
+      title: 'Lập tờ khai quý',
+      dueOn: '2026-11-18',
+      dueTime: '09:00',
+      durationMinutes: 60,
+      calendarEventId: evTodoId,
+    });
+    const merged = mergeMyWorkCalendarItems({
+      days: ['2026-11-18'],
+      timeZone: vn,
+      todos: [richTodo],
+      events: [
+        // Own todo event -> covered by richTodo so omitted as duplicate.
+        {
+          id: evTodoId,
+          startsAt: '2026-11-18T02:00:00.000Z',
+          endsAt: '2026-11-18T03:00:00.000Z',
+          timeZone: vn,
+          title: null,
+          kind: 'todo',
+        },
+        // Opaque external Google block matching agenda meeting -> deduplicated.
+        {
+          id: '40000000-0000-4000-8000-000000000002',
+          startsAt: '2026-11-18T07:00:00.000Z',
+          endsAt: '2026-11-18T08:00:00.000Z',
+          timeZone: vn,
+          title: null,
+          kind: 'google',
+        },
+        // Separate opaque external busy block -> kept with title: null.
+        {
+          id: '40000000-0000-4000-8000-000000000003',
+          startsAt: '2026-11-18T09:00:00.000Z',
+          endsAt: '2026-11-18T09:30:00.000Z',
+          timeZone: vn,
+          title: null,
+          kind: 'caldav',
+        },
+      ],
+      agendaEvents: [
+        {
+          id: '50000000-0000-4000-8000-000000000001',
+          title: 'Họp chốt kế hoạch',
+          startsAt: '2026-11-18T07:00:00.000Z',
+          endsAt: '2026-11-18T08:00:00.000Z',
+          timeZone: vn,
+          joinUrl: null,
+          invitees: 3,
+          meetingId: null,
+        },
+      ],
+    });
+
+    expect(merged['2026-11-18']?.map((item) => [item.source, item.startTime, item.endTime, item.title])).toEqual([
+      ['todo', '09:00', '10:00', 'Lập tờ khai quý'],
+      ['meeting', '14:00', '15:00', 'Họp chốt kế hoạch'],
+      ['calendar', '16:00', '16:30', null],
     ]);
   });
 });

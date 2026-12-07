@@ -1,19 +1,29 @@
-// Connected channels: connect (the offline sandbox today; Facebook, Instagram and Zalo OA come with their adapters),
-// disconnect, and each channel's posting queue: weekly slots in a time zone.
+// Connected channels: single-column 2-tab layout (Channels + Publishing settings), Buffer/Hootsuite Connect Dialog,
+// Nuelink 3-column empty-state grid, and per-channel settings in a right-side Sheet (#6957).
 import { useMutation, useQuery } from '@tanstack/react-query';
 import { Link, useParams } from '@tanstack/react-router';
-import { useRef, useState } from 'react';
+import { useId, useState, type ReactNode } from 'react';
 import { useLocale, useTranslations } from 'use-intl';
-import { OAUTH_CHANNEL_PROVIDERS, SOCIAL_QUEUE_SLOTS_MAX } from '@ludy/kernel-contract';
+import { SOCIAL_QUEUE_SLOTS_MAX } from '@ludy/kernel-contract';
 import { Badge } from '@ludy/ui/components/badge';
 import { Button, buttonVariants } from '@ludy/ui/components/button';
 import { Card } from '@ludy/ui/components/card';
 import { Checkbox } from '@ludy/ui/components/checkbox';
-import { Input } from '@ludy/ui/components/input';
 import { Label } from '@ludy/ui/components/label';
 import { NativeSelect, NativeSelectOption } from '@ludy/ui/components/native-select';
+import { Sheet, SheetBody, SheetContent, SheetDescription, SheetHeader, SheetTitle } from '@ludy/ui/components/sheet';
+import { Tabs, TabsContent, TabsList, TabsTrigger } from '@ludy/ui/components/tabs';
 import { cn } from '@ludy/ui/lib/utils';
-import { GeneralSettings } from '../components/social-general-settings.tsx';
+import {
+  ConnectPlatformGrid,
+  PlatformBadge,
+  SocialConnectDialog,
+  needsFocusedStep,
+  type ConnectPlatformId,
+  type ConnectPrefill,
+  type EnabledPlatforms,
+  type OAuthProvider,
+} from '../components/social-connect-dialog.tsx';
 import { DateInput } from '../components/date-input.tsx';
 import { TimeInput } from '../components/time-input.tsx';
 import { VoiceEditor } from '../components/social-brand-voice.tsx';
@@ -31,7 +41,7 @@ import { TelegramChats } from '../components/social-telegram-chats.tsx';
 import { SignatureEditor } from '../components/social-signature.tsx';
 import { QueueCopy, QueueSuggestButton } from '../components/social-queue-tools.tsx';
 import { queueRoom, slotsToAdd } from '../lib/social-queue-slots.ts';
-import { Empty, ErrorText, PageHeader, Spinner } from '../components/ui.tsx';
+import { ErrorText, PageHeader, Spinner } from '../components/ui.tsx';
 import { useFormat } from '../i18n/provider.tsx';
 import { client, errorMessage, orpc, queryClient } from '../lib/api.ts';
 import { isAdOAuthProvider } from '../lib/ads.ts';
@@ -46,7 +56,6 @@ import type { QueueSuggestion } from '../lib/social-best-time.ts';
 import { copySlots } from '../lib/social-queue-copy.ts';
 
 type Channel = Awaited<ReturnType<typeof orpc.channels.list.call>>[number];
-type OAuthProvider = (typeof OAUTH_CHANNEL_PROVIDERS)[number];
 type Slot = { weekday: number; minute: number; label?: string; labelId?: string | null };
 
 const CHANNEL_TONE = { active: 'success', expired: 'warning', error: 'destructive', revoked: 'outline' } as const;
@@ -217,22 +226,18 @@ function QueueEditor({ channel, canEdit, copyTargets }: { channel: Channel; canE
           </Link>
         </p>
       )}
-      <div className="flex flex-wrap items-end gap-2">
-        {canEdit && queue.data?.queueId && (
-          <label className="flex h-7 items-center gap-2 text-sm text-muted-foreground" title={draft ? t('saveQueueFirst') : undefined}>
-            <input
-              type="checkbox"
-              className="size-4 accent-primary"
-              checked={paused}
-              disabled={Boolean(draft) || save.isPending}
-              onChange={(e) => save.mutate({ ...current, paused: e.target.checked })}
-            />
-            {t('pauseQueue')}
-          </label>
-        )}
+      {canEdit && queue.data?.queueId && (
+        <label className="flex min-h-11 items-center gap-2 text-sm text-muted-foreground" title={draft ? t('saveQueueFirst') : undefined}>
+          <Checkbox checked={paused} disabled={Boolean(draft) || save.isPending} onCheckedChange={(checked) => save.mutate({ ...current, paused: checked === true })} />
+          {t('pauseQueue')}
+        </label>
+      )}
+      <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
         <div className="space-y-1">
-          <Label className="text-xs">{t('timeZone')}</Label>
-          <NativeSelect size="sm" value={current.timeZone} disabled={!canEdit} onChange={(e) => setDraft({ ...current, timeZone: e.target.value })}>
+          <Label className="text-xs" htmlFor={`queue-tz-${channel.id}`}>
+            {t('timeZone')}
+          </Label>
+          <NativeSelect id={`queue-tz-${channel.id}`} size="sm" className="w-full" value={current.timeZone} disabled={!canEdit} onChange={(e) => setDraft({ ...current, timeZone: e.target.value })}>
             {[...new Set([current.timeZone, ...ZONES])].map((z) => (
               <NativeSelectOption key={z} value={z}>
                 {zoneLabel(z, locale)}
@@ -248,6 +253,7 @@ function QueueEditor({ channel, canEdit, copyTargets }: { channel: Channel; canE
             <NativeSelect
               id={`queue-low-${channel.id}`}
               size="sm"
+              className="w-full"
               value={lowDays === null ? '' : String(lowDays)}
               disabled={!canEdit || Boolean(draft) || save.isPending}
               title={draft ? t('saveQueueFirst') : t('queueLowHint')}
@@ -302,35 +308,39 @@ function QueueEditor({ channel, canEdit, copyTargets }: { channel: Channel; canE
         </p>
       )}
       {canEdit && (
-        <div className="flex flex-wrap items-center gap-2">
-          <NativeSelect size="sm" value={String(weekday)} onChange={(e) => setWeekday(Number(e.target.value))} aria-label={t('weekdayLabel')}>
-            {WEEKDAYS.map((d) => (
-              <NativeSelectOption key={d} value={String(d)}>
-                {t(`weekday.${dayKeyOf(d)}`)}
-              </NativeSelectOption>
-            ))}
-          </NativeSelect>
-          <TimeInput value={time} onChange={setTime} className="w-28" inputClassName="h-7" aria-label={t('timeLabel')} />
-          {(labels.data?.length ?? 0) > 0 && (
-            <NativeSelect size="sm" value={category} onChange={(e) => setCategory(e.target.value)} aria-label={t('queueCategory')} title={t('queueCategoryHint')}>
-              <NativeSelectOption value="">{t('queueCategoryOpen')}</NativeSelectOption>
-              {(labels.data ?? []).map((l) => (
-                <NativeSelectOption key={l.id} value={l.id}>
-                  {t('queueCategoryFor', { label: l.name })}
+        <div className="space-y-2">
+          <div className="flex flex-wrap items-center gap-2">
+            <NativeSelect size="sm" value={String(weekday)} onChange={(e) => setWeekday(Number(e.target.value))} aria-label={t('weekdayLabel')}>
+              {WEEKDAYS.map((d) => (
+                <NativeSelectOption key={d} value={String(d)}>
+                  {t(`weekday.${dayKeyOf(d)}`)}
                 </NativeSelectOption>
               ))}
             </NativeSelect>
-          )}
-          <Button variant="outline" size="sm" disabled={full} aria-describedby={full ? fullHint : undefined} onClick={add}>
-            {t('addSlot')}
-          </Button>
-          <Button variant="ghost" size="sm" disabled={full} aria-describedby={full ? fullHint : undefined} onClick={everyDay}>
-            {t('addEveryDay')}
-          </Button>
-          <QueueSuggestButton connectionId={channel.id} timeZone={current.timeZone} slots={current.slots} full={full} fullHint={fullHint} onSuggest={suggest} />
-          <Button size="sm" disabled={!draft || save.isPending} onClick={() => draft && save.mutate(draft)}>
-            {t('saveQueue')}
-          </Button>
+            <TimeInput value={time} onChange={setTime} className="w-28" inputClassName="h-7" aria-label={t('timeLabel')} />
+            {(labels.data?.length ?? 0) > 0 && (
+              <NativeSelect size="sm" value={category} onChange={(e) => setCategory(e.target.value)} aria-label={t('queueCategory')} title={t('queueCategoryHint')}>
+                <NativeSelectOption value="">{t('queueCategoryOpen')}</NativeSelectOption>
+                {(labels.data ?? []).map((l) => (
+                  <NativeSelectOption key={l.id} value={l.id}>
+                    {t('queueCategoryFor', { label: l.name })}
+                  </NativeSelectOption>
+                ))}
+              </NativeSelect>
+            )}
+          </div>
+          <div className="flex flex-wrap items-center gap-1.5">
+            <Button variant="outline" size="sm" className="max-md:min-h-11" disabled={full} aria-describedby={full ? fullHint : undefined} onClick={add}>
+              {t('addSlot')}
+            </Button>
+            <Button variant="ghost" size="sm" className="max-md:min-h-11" disabled={full} aria-describedby={full ? fullHint : undefined} onClick={everyDay}>
+              {t('addEveryDay')}
+            </Button>
+            <QueueSuggestButton connectionId={channel.id} timeZone={current.timeZone} slots={current.slots} full={full} fullHint={fullHint} onSuggest={suggest} />
+            <Button size="sm" className="max-md:min-h-11" disabled={!draft || save.isPending} onClick={() => draft && save.mutate(draft)}>
+              {t('saveQueue')}
+            </Button>
+          </div>
         </div>
       )}
       {canEdit && full && (
@@ -371,15 +381,15 @@ function QueueShuffle({ connectionId, timeZone, unsaved }: { connectionId: strin
           <Label className="text-xs" htmlFor={`shuffle-from-${connectionId}`}>
             {t('shuffleFrom')}
           </Label>
-          <DateInput id={`shuffle-from-${connectionId}`} value={from} onChange={setFrom} className="w-40" inputClassName="h-7" />
+          <DateInput id={`shuffle-from-${connectionId}`} value={from} onChange={setFrom} className="w-36" inputClassName="h-7" />
         </div>
         <div className="space-y-1">
           <Label className="text-xs" htmlFor={`shuffle-to-${connectionId}`}>
             {t('shuffleTo')}
           </Label>
-          <DateInput id={`shuffle-to-${connectionId}`} value={to} min={from || undefined} onChange={setTo} className="w-40" inputClassName="h-7" />
+          <DateInput id={`shuffle-to-${connectionId}`} value={to} min={from || undefined} onChange={setTo} className="w-36" inputClassName="h-7" />
         </div>
-        <Button variant="outline" size="sm" disabled={unsaved || !range || shuffle.isPending} title={unsaved ? t('saveQueueFirst') : undefined} onClick={() => shuffle.mutate()}>
+        <Button variant="outline" size="sm" className="max-md:min-h-11" disabled={unsaved || !range || shuffle.isPending} title={unsaved ? t('saveQueueFirst') : undefined} onClick={() => shuffle.mutate()}>
           {t('shuffleQueue')}
         </Button>
       </div>
@@ -395,9 +405,43 @@ function QueueShuffle({ connectionId, timeZone, unsaved }: { connectionId: strin
   );
 }
 
+// Compact 1-line disclosure row for org-wide publishing settings (#6957): collapsed by default so Tab 2 scans in 2 seconds.
+// Children stay mounted while folded so half-typed values are kept.
+function SettingDisclosureRow({ title, hint, children }: { title: string; hint: string; children: ReactNode }) {
+  const t = useTranslations('social');
+  const [open, setOpen] = useState(false);
+  const id = useId();
+  return (
+    <div className="rounded-xl border border-border bg-card">
+      <button
+        type="button"
+        aria-expanded={open}
+        aria-controls={id}
+        onClick={() => setOpen((v) => !v)}
+        className="flex min-h-11 w-full items-center justify-between gap-3 px-4 py-3 text-left focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:outline-none"
+      >
+        <span className="min-w-0">
+          <span className="block text-sm font-medium text-foreground">{title}</span>
+          <span className="block truncate text-xs text-subtle-foreground">{hint}</span>
+        </span>
+        <span className="inline-flex shrink-0 items-center gap-1 text-xs font-medium text-muted-foreground">
+          <span>{t(open ? 'settingsGroups.close' : 'settingsGroups.configure')}</span>
+          <svg aria-hidden="true" viewBox="0 0 16 16" className={cn('size-4 transition-transform', open && 'rotate-180')} fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round">
+            <path d="M4 6l4 4 4-4" />
+          </svg>
+        </span>
+      </button>
+      <div id={id} hidden={!open} className="border-t border-border p-4">
+        {children}
+      </div>
+    </div>
+  );
+}
+
 export function SocialChannelsPage() {
   const { slug } = useParams({ strict: false }) as { slug: string };
   const t = useTranslations('social');
+  const tCommon = useTranslations('common');
   const f = useFormat();
   const me = useQuery(orpc.me.get.queryOptions());
   const role = me.data?.orgs.find((o) => o.slug === slug)?.role;
@@ -419,84 +463,30 @@ export function SocialChannelsPage() {
   const fourEyes = new Map((policyRows.data ?? []).map((p) => [p.connectionId, p.fourEyes]));
   const clientApproval = new Map((policyRows.data ?? []).map((p) => [p.connectionId, p.clientApproval]));
   const signatures = new Map((policyRows.data ?? []).map((p) => [p.connectionId, p.signature]));
-  const [name, setName] = useState('');
+
   const [confirming, setConfirming] = useState<string | null>(null);
-  const sandbox = getConfig().channels?.sandbox ?? false;
-  const connect = useMutation({
-    mutationFn: () => client.channels.connectSandbox({ displayName: name.trim(), key: crypto.randomUUID() }),
-    onSuccess: () => {
-      setName('');
-      void queryClient.invalidateQueries();
-    },
-  });
-  // The ad platforms (meta_ads) are connected from the Ads screen, never here: the list of connect buttons walks the Social
-  // platforms only, and an org with only an ad app configured has nothing to connect on this screen.
-  const oauth = (getConfig().channels?.oauth ?? []).filter((p) => !isAdOAuthProvider(p));
-  // Bluesky: the account's handle and an app password, checked by the server and sealed; the form forgets them.
-  const blueskyOn = getConfig().channels?.bluesky ?? false;
-  const [bsky, setBsky] = useState({ handle: '', appPassword: '' });
-  const connectBluesky = useMutation({
-    mutationFn: () => client.channels.connectBluesky({ handle: bsky.handle.trim(), appPassword: bsky.appPassword.trim() }),
-    onSuccess: () => {
-      setBsky({ handle: '', appPassword: '' });
-      void queryClient.invalidateQueries();
-    },
-  });
-  // Mastodon: the instance and an access token, checked by the server and sealed; the form forgets the token.
-  const mastodonOn = getConfig().channels?.mastodon ?? false;
-  const [mdn, setMdn] = useState({ instance: '', accessToken: '' });
-  const connectMastodon = useMutation({
-    mutationFn: () => client.channels.connectMastodon({ instance: mdn.instance.trim(), accessToken: mdn.accessToken.trim() }),
-    onSuccess: () => {
-      setMdn({ instance: '', accessToken: '' });
-      void queryClient.invalidateQueries();
-    },
-  });
-  // WordPress: the site, a user name and an application password, checked by the server and sealed; the form forgets
-  // the password.
-  const wordpressOn = getConfig().channels?.wordpress ?? false;
-  const [wp, setWp] = useState({ site: '', username: '', appPassword: '' });
-  const connectWordPress = useMutation({
-    mutationFn: () => client.channels.connectWordPress({ site: wp.site.trim(), username: wp.username.trim(), appPassword: wp.appPassword.trim() }),
-    onSuccess: () => {
-      setWp({ site: '', username: '', appPassword: '' });
-      void queryClient.invalidateQueries();
-    },
-  });
-  // Telegram: a bot token and the channel, checked by the server and sealed; the form forgets the token.
-  const telegramOn = getConfig().channels?.telegram ?? false;
-  const [tg, setTg] = useState({ botToken: '', channel: '' });
-  const connectTelegram = useMutation({
-    mutationFn: () => client.channels.connectTelegram({ botToken: tg.botToken.trim(), channel: tg.channel.trim() }),
-    onSuccess: () => {
-      setTg({ botToken: '', channel: '' });
-      void queryClient.invalidateQueries();
-    },
-  });
-  // WhatsApp (#3131): a system user token, the phone number id and the WABA id, checked once by the server against the number and sealed; the form forgets the token.
-  const whatsappOn = getConfig().channels?.whatsapp ?? false;
-  const [wa, setWa] = useState({ accessToken: '', phoneNumberId: '', wabaId: '' });
-  const connectWhatsApp = useMutation({
-    mutationFn: () => client.channels.connectWhatsApp({ accessToken: wa.accessToken.trim(), phoneNumberId: wa.phoneNumberId.trim(), wabaId: wa.wabaId.trim() }),
-    onSuccess: () => {
-      setWa({ accessToken: '', phoneNumberId: '', wabaId: '' });
-      void queryClient.invalidateQueries();
-    },
-  });
-  // Discord: a channel's webhook URL, checked by the server and sealed; the form forgets it.
-  const discordOn = getConfig().channels?.discord ?? false;
-  const [webhookUrl, setWebhookUrl] = useState('');
-  const connectDiscord = useMutation({
-    mutationFn: () => client.channels.connectDiscord({ webhookUrl: webhookUrl.trim() }),
-    onSuccess: () => {
-      setWebhookUrl('');
-      void queryClient.invalidateQueries();
-    },
-  });
+  const [settingsChannelId, setSettingsChannelId] = useState<string | null>(null);
+  const [connectOpen, setConnectOpen] = useState(false);
+  const [connectPlatform, setConnectPlatform] = useState<ConnectPlatformId | null>(null);
+  const [connectPrefill, setConnectPrefill] = useState<ConnectPrefill | undefined>(undefined);
+
+  const channelCfg = getConfig().channels;
+  // Ad platforms (meta_ads) are connected from the Ads screen, never here.
+  const oauth = (channelCfg?.oauth ?? []).filter((p) => !isAdOAuthProvider(p)) as OAuthProvider[];
+  const { ready: readyPlatforms, unavailable } = connectSplit(oauth);
+  const enabled: EnabledPlatforms = {
+    readyOAuth: readyPlatforms as OAuthProvider[],
+    unavailableOAuth: unavailable,
+    bluesky: channelCfg?.bluesky ?? false,
+    mastodon: channelCfg?.mastodon ?? false,
+    wordpress: channelCfg?.wordpress ?? false,
+    telegram: channelCfg?.telegram ?? false,
+    whatsapp: channelCfg?.whatsapp ?? false,
+    discord: channelCfg?.discord ?? false,
+    sandbox: channelCfg?.sandbox ?? false,
+  };
+
   // The provider's dialog runs in this tab; it comes back to the callback screen, which finishes the attempt.
-  const [fbComments, setFbComments] = useState(false);
-  const [igComments, setIgComments] = useState(false);
-  const [thComments, setThComments] = useState(false);
   const start = useMutation({
     mutationFn: ({ provider, comments }: { provider: OAuthProvider; comments?: boolean }) =>
       client.channels.oauthStart({ provider, ...(comments ? { comments: true } : {}) }),
@@ -505,45 +495,64 @@ export function SocialChannelsPage() {
       window.location.assign(attempt.authorizeUrl);
     },
   });
+
   const waiting = useQuery(orpc.social.channels.waiting.queryOptions({ input: {} }));
   const pausedOn = new Map((waiting.data ?? []).map((w) => [w.connectionId, w.paused]));
-  const blueskyForm = useRef<HTMLInputElement>(null);
-  const telegramForm = useRef<HTMLInputElement>(null);
-  const whatsappForm = useRef<HTMLInputElement>(null);
-  const mastodonForm = useRef<HTMLInputElement>(null);
-  const discordForm = useRef<HTMLInputElement>(null);
-  const wordpressForm = useRef<HTMLInputElement>(null);
-  // Reconnecting connects the same account again: the provider's dialog, or the Bluesky form with its handle.
+
+  const openConnectDialog = (platform: ConnectPlatformId | null, prefill?: ConnectPrefill) => {
+    setConnectPlatform(platform);
+    setConnectPrefill(prefill);
+    setConnectOpen(true);
+  };
+
+  const handleGridPick = (platform: ConnectPlatformId) => {
+    if (!needsFocusedStep(platform, enabled.readyOAuth)) {
+      start.mutate({ provider: platform as OAuthProvider });
+      return;
+    }
+    openConnectDialog(platform);
+  };
+
+  const canReconnect = (c: Channel) =>
+    isAdmin &&
+    c.status !== 'revoked' &&
+    (c.provider === 'bluesky'
+      ? enabled.bluesky
+      : c.provider === 'telegram'
+        ? enabled.telegram
+        : c.provider === 'whatsapp'
+          ? enabled.whatsapp
+          : c.provider === 'mastodon'
+            ? enabled.mastodon
+            : c.provider === 'discord'
+              ? enabled.discord
+              : c.provider === 'wordpress'
+                ? enabled.wordpress
+                : oauth.includes(c.provider as OAuthProvider));
+
   const reconnect = (c: Channel) => {
     if (c.provider === 'bluesky') {
-      setBsky({ handle: c.displayName.replace(/^@/, ''), appPassword: '' });
-      blueskyForm.current?.focus();
+      openConnectDialog('bluesky', { blueskyHandle: c.displayName.replace(/^@/, '') });
       return;
     }
     if (c.provider === 'telegram') {
-      telegramForm.current?.focus();
+      openConnectDialog('telegram');
       return;
     }
     if (c.provider === 'whatsapp') {
-      // The account id is the phone number id; the token and the business account id are asked again, since neither is kept in the clear.
-      setWa({ accessToken: '', phoneNumberId: c.externalAccountId, wabaId: '' });
-      whatsappForm.current?.focus();
+      openConnectDialog('whatsapp', { whatsappPhoneNumberId: c.externalAccountId });
       return;
     }
     if (c.provider === 'discord') {
-      discordForm.current?.focus();
+      openConnectDialog('discord');
       return;
     }
     if (c.provider === 'mastodon') {
-      // The account id ends with its instance's host.
-      setMdn({ instance: c.displayName.match(/@([^@\s)]+)\)$/)?.[1] ?? '', accessToken: '' });
-      mastodonForm.current?.focus();
+      openConnectDialog('mastodon', { mastodonInstance: c.displayName.match(/@([^@\s)]+)\)$/)?.[1] ?? '' });
       return;
     }
     if (c.provider === 'wordpress') {
-      // The account id is the site's host and path.
-      setWp({ site: `https://${c.externalAccountId}`, username: '', appPassword: '' });
-      wordpressForm.current?.focus();
+      openConnectDialog('wordpress', { wordpressSite: `https://${c.externalAccountId}` });
       return;
     }
     if (oauth.includes(c.provider as OAuthProvider)) {
@@ -554,11 +563,9 @@ export function SocialChannelsPage() {
       start.mutate({ provider: c.provider as OAuthProvider, ...(comments ? { comments: true } : {}) });
     }
   };
-  // Only what can be connected is offered (#3651): Facebook and Instagram come first (the order of the list); a platform this
-  // server has not set up is folded away instead of listed with a badge the owner cannot act on.
-  const { ready: readyPlatforms, unavailable } = connectSplit(oauth);
-  const hasReal = readyPlatforms.length > 0 || blueskyOn || mastodonOn || wordpressOn || telegramOn || whatsappOn || discordOn;
-  const canReconnect = (c: Channel) => isAdmin && c.status !== 'revoked' && (c.provider === 'bluesky' ? blueskyOn : c.provider === 'telegram' ? telegramOn : c.provider === 'whatsapp' ? whatsappOn : c.provider === 'mastodon' ? mastodonOn : c.provider === 'discord' ? discordOn : c.provider === 'wordpress' ? wordpressOn : oauth.includes(c.provider as OAuthProvider));
+
+  const settingsChannel = (channels.data ?? []).find((c) => c.id === settingsChannelId) ?? null;
+  const connectedCount = channels.data?.length ?? 0;
 
   return (
     <>
@@ -566,319 +573,183 @@ export function SocialChannelsPage() {
         title={t('channelsTitle')}
         subtitle={t('channelsSubtitle')}
         actions={
-          <Link to="/o/$slug/social" params={{ slug }} search={lastSocialList(slug)} className="inline-flex h-9 items-center px-2.5 text-sm text-muted-foreground hover:text-foreground">
-            {t('back')}
-          </Link>
+          <div className="flex flex-wrap items-center gap-2">
+            {isAdmin && (
+              <Button size="lg" className="max-md:min-h-11" onClick={() => openConnectDialog(null)} data-testid="add-channel-button">
+                {t('connect.addChannel')}
+              </Button>
+            )}
+            <Link
+              to="/o/$slug/social"
+              params={{ slug }}
+              search={lastSocialList(slug)}
+              className={cn(buttonVariants({ variant: 'outline', size: 'lg' }), 'max-md:min-h-11')}
+            >
+              {t('back')}
+            </Link>
+          </div>
         }
       />
-      <div className="grid gap-6 lg:grid-cols-[minmax(0,2fr)_minmax(0,1fr)]">
-        {/* First in the page, so on a phone it is the first card; beside the channels on a wide screen (#3651). */}
-        <Card className="block h-fit space-y-4 p-4 lg:col-start-2 lg:row-start-1" data-testid="connect-card">
-          <p className="text-sm font-medium text-foreground">{t('connectTitle')}</p>
-          {!isAdmin ? (
-            <p className="text-sm text-muted-foreground">{t('adminsConnect')}</p>
-          ) : (
-            <>
-              {readyPlatforms.length > 0 && (
-                <div className="space-y-2">
-                  {readyPlatforms.map((p, index) => (
-                    <div key={p} className="space-y-1.5">
-                      <Button
-                        variant={index === 0 ? 'default' : 'outline'}
-                        size={index === 0 ? 'lg' : 'sm'}
-                        disabled={start.isPending}
-                        onClick={() => start.mutate({ provider: p as OAuthProvider, ...((p === 'facebook_page' && fbComments) || (p === 'instagram' && igComments) || (p === 'threads' && thComments) ? { comments: true } : {}) })}
-                      >
-                        {t('connectWith', { provider: providerName(p) })}
-                      </Button>
-                      {p === 'facebook_page' && (
-                        <label className="flex items-center gap-2 text-xs text-subtle-foreground">
-                          <Checkbox checked={fbComments} onCheckedChange={(v) => setFbComments(v === true)} />
-                          <span>{t('facebookCommentsOptIn')}</span>
-                        </label>
-                      )}
-                      {p === 'instagram' && (
-                        <label className="flex items-center gap-2 text-xs text-subtle-foreground">
-                          <Checkbox checked={igComments} onCheckedChange={(v) => setIgComments(v === true)} />
-                          <span>{t('instagramCommentsOptIn')}</span>
-                        </label>
-                      )}
-                      {p === 'threads' && (
-                        <label className="flex items-center gap-2 text-xs text-subtle-foreground">
-                          <Checkbox checked={thComments} onCheckedChange={(v) => setThComments(v === true)} />
-                          <span>{t('threadsCommentsOptIn')}</span>
-                        </label>
-                      )}
-                    </div>
-                  ))}
-                  {oauth.includes('google_business') && <p className="text-xs text-subtle-foreground">{t('gbpConnectHint')}</p>}
-                  {oauth.includes('linkedin_page') && <p className="text-xs text-subtle-foreground">{t('linkedinPageHint')}</p>}
-                  <p className="text-xs text-subtle-foreground">{t('oauthHint')}</p>
-                </div>
-              )}
-              {start.error && <ErrorText>{errorMessage(start.error)}</ErrorText>}
-                  {blueskyOn && (
-                    <form
-                      className="space-y-2 border-t pt-3"
-                      onSubmit={(e) => {
-                        e.preventDefault();
-                        if (bsky.handle.trim() && bsky.appPassword.trim()) connectBluesky.mutate();
-                      }}
-                    >
-                      <p className="text-sm font-medium text-foreground">{providerName('bluesky')}</p>
-                      <Label htmlFor="bsky-handle">{t('blueskyHandle')}</Label>
-                      <Input id="bsky-handle" ref={blueskyForm} value={bsky.handle} autoComplete="off" placeholder="ten.bsky.social" onChange={(e) => setBsky({ ...bsky, handle: e.target.value })} />
-                      <Label htmlFor="bsky-password">{t('blueskyAppPassword')}</Label>
-                      <Input id="bsky-password" type="password" autoComplete="off" value={bsky.appPassword} placeholder="xxxx-xxxx-xxxx-xxxx" onChange={(e) => setBsky({ ...bsky, appPassword: e.target.value })} />
-                      <p className="text-xs text-subtle-foreground">{t('blueskyHint')}</p>
-                      <Button type="submit" variant="outline" size="sm" disabled={!bsky.handle.trim() || !bsky.appPassword.trim() || connectBluesky.isPending}>
-                        {t('connectWith', { provider: providerName('bluesky') })}
-                      </Button>
-                      {connectBluesky.error && <ErrorText>{errorMessage(connectBluesky.error)}</ErrorText>}
-                    </form>
-                  )}
-                  {mastodonOn && (
-                    <form
-                      className="space-y-2 border-t pt-3"
-                      onSubmit={(e) => {
-                        e.preventDefault();
-                        if (mdn.instance.trim() && mdn.accessToken.trim()) connectMastodon.mutate();
-                      }}
-                    >
-                      <p className="text-sm font-medium text-foreground">{providerName('mastodon')}</p>
-                      <Label htmlFor="mdn-instance">{t('mastodonInstance')}</Label>
-                      <Input id="mdn-instance" ref={mastodonForm} autoComplete="off" value={mdn.instance} placeholder="mastodon.social" onChange={(e) => setMdn({ ...mdn, instance: e.target.value })} />
-                      <Label htmlFor="mdn-token">{t('mastodonToken')}</Label>
-                      <Input id="mdn-token" type="password" autoComplete="off" value={mdn.accessToken} onChange={(e) => setMdn({ ...mdn, accessToken: e.target.value })} />
-                      <p className="text-xs text-subtle-foreground">{t('mastodonHint')}</p>
-                      <Button type="submit" variant="outline" size="sm" disabled={!mdn.instance.trim() || !mdn.accessToken.trim() || connectMastodon.isPending}>
-                        {t('connectWith', { provider: providerName('mastodon') })}
-                      </Button>
-                      {connectMastodon.error && <ErrorText>{errorMessage(connectMastodon.error)}</ErrorText>}
-                    </form>
-                  )}
-                  {wordpressOn && (
-                    <form
-                      className="space-y-2 border-t pt-3"
-                      onSubmit={(e) => {
-                        e.preventDefault();
-                        if (wp.site.trim() && wp.username.trim() && wp.appPassword.trim()) connectWordPress.mutate();
-                      }}
-                    >
-                      <p className="text-sm font-medium text-foreground">{providerName('wordpress')}</p>
-                      <Label htmlFor="wp-site">{t('wordpressSite')}</Label>
-                      <Input id="wp-site" ref={wordpressForm} autoComplete="off" value={wp.site} placeholder="https://tiemcuaban.vn" onChange={(e) => setWp({ ...wp, site: e.target.value })} />
-                      <Label htmlFor="wp-username">{t('wordpressUsername')}</Label>
-                      <Input id="wp-username" autoComplete="off" value={wp.username} onChange={(e) => setWp({ ...wp, username: e.target.value })} />
-                      <Label htmlFor="wp-password">{t('wordpressAppPassword')}</Label>
-                      <Input id="wp-password" type="password" autoComplete="off" value={wp.appPassword} placeholder="xxxx xxxx xxxx xxxx xxxx xxxx" onChange={(e) => setWp({ ...wp, appPassword: e.target.value })} />
-                      <p className="text-xs text-subtle-foreground">{t('wordpressHint')}</p>
-                      <Button type="submit" variant="outline" size="sm" disabled={!wp.site.trim() || !wp.username.trim() || !wp.appPassword.trim() || connectWordPress.isPending}>
-                        {t('connectWith', { provider: providerName('wordpress') })}
-                      </Button>
-                      {connectWordPress.error && <ErrorText>{errorMessage(connectWordPress.error)}</ErrorText>}
-                    </form>
-                  )}
-                  {telegramOn && (
-                    <form
-                      className="space-y-2 border-t pt-3"
-                      onSubmit={(e) => {
-                        e.preventDefault();
-                        if (tg.botToken.trim() && tg.channel.trim()) connectTelegram.mutate();
-                      }}
-                    >
-                      <p className="text-sm font-medium text-foreground">{providerName('telegram')}</p>
-                      <Label htmlFor="tg-token">{t('telegramBotToken')}</Label>
-                      <Input id="tg-token" ref={telegramForm} type="password" autoComplete="off" value={tg.botToken} placeholder="123456789:AA..." onChange={(e) => setTg({ ...tg, botToken: e.target.value })} />
-                      <Label htmlFor="tg-channel">{t('telegramChannel')}</Label>
-                      <Input id="tg-channel" autoComplete="off" value={tg.channel} placeholder="@tenkenh" onChange={(e) => setTg({ ...tg, channel: e.target.value })} />
-                      <p className="text-xs text-subtle-foreground">{t('telegramHint')}</p>
-                      <Button type="submit" variant="outline" size="sm" disabled={!tg.botToken.trim() || !tg.channel.trim() || connectTelegram.isPending}>
-                        {t('connectWith', { provider: providerName('telegram') })}
-                      </Button>
-                      {connectTelegram.error && <ErrorText>{errorMessage(connectTelegram.error)}</ErrorText>}
-                    </form>
-                  )}
-                  {whatsappOn && (
-                    <form
-                      className="space-y-2 border-t pt-3"
-                      data-testid="whatsapp-connect"
-                      onSubmit={(e) => {
-                        e.preventDefault();
-                        if (wa.accessToken.trim() && wa.phoneNumberId.trim() && wa.wabaId.trim()) connectWhatsApp.mutate();
-                      }}
-                    >
-                      <p className="text-sm font-medium text-foreground">{providerName('whatsapp')}</p>
-                      <Label htmlFor="wa-token">{t('whatsappAccessToken')}</Label>
-                      <Input id="wa-token" ref={whatsappForm} type="password" autoComplete="off" value={wa.accessToken} placeholder="EAAG..." onChange={(e) => setWa({ ...wa, accessToken: e.target.value })} />
-                      <Label htmlFor="wa-phone">{t('whatsappPhoneNumberId')}</Label>
-                      <Input id="wa-phone" autoComplete="off" inputMode="numeric" value={wa.phoneNumberId} onChange={(e) => setWa({ ...wa, phoneNumberId: e.target.value })} />
-                      <Label htmlFor="wa-waba">{t('whatsappWabaId')}</Label>
-                      <Input id="wa-waba" autoComplete="off" inputMode="numeric" value={wa.wabaId} onChange={(e) => setWa({ ...wa, wabaId: e.target.value })} />
-                      <p className="text-xs text-subtle-foreground">{t('whatsappHint')}</p>
-                      <p className="text-xs text-warning" data-testid="whatsapp-billing">
-                        {t('whatsappBilling')}
-                      </p>
-                      <Button type="submit" variant="outline" size="sm" disabled={!wa.accessToken.trim() || !wa.phoneNumberId.trim() || !wa.wabaId.trim() || connectWhatsApp.isPending}>
-                        {t('connectWith', { provider: providerName('whatsapp') })}
-                      </Button>
-                      {connectWhatsApp.error && <ErrorText>{errorMessage(connectWhatsApp.error)}</ErrorText>}
-                    </form>
-                  )}
-                  {discordOn && (
-                    <form
-                      className="space-y-2 border-t pt-3"
-                      onSubmit={(e) => {
-                        e.preventDefault();
-                        if (webhookUrl.trim()) connectDiscord.mutate();
-                      }}
-                    >
-                      <p className="text-sm font-medium text-foreground">{providerName('discord')}</p>
-                      <Label htmlFor="dc-webhook">{t('discordWebhook')}</Label>
-                      <Input id="dc-webhook" ref={discordForm} type="password" autoComplete="off" value={webhookUrl} placeholder="https://discord.com/api/webhooks/..." onChange={(e) => setWebhookUrl(e.target.value)} />
-                      <p className="text-xs text-subtle-foreground">{t('discordHint')}</p>
-                      <Button type="submit" variant="outline" size="sm" disabled={!webhookUrl.trim() || connectDiscord.isPending}>
-                        {t('connectWith', { provider: providerName('discord') })}
-                      </Button>
-                      {connectDiscord.error && <ErrorText>{errorMessage(connectDiscord.error)}</ErrorText>}
-                    </form>
-                  )}
-              {/* The demo channel: only when this server offers it, labelled as a demo, and never the first thing to press when real platforms can be connected. */}
-              {sandbox && (
-                <form
-                  className={cn('space-y-2', hasReal && 'border-t pt-3')}
-                  onSubmit={(e) => {
-                    e.preventDefault();
-                    if (name.trim()) connect.mutate();
-                  }}
-                >
-                  <p className="text-sm font-medium text-foreground">{t('sandboxTitle')}</p>
-                  <Label htmlFor="sandbox-name">{t('sandboxName')}</Label>
-                  <Input id="sandbox-name" value={name} placeholder={t('sandboxPlaceholder')} onChange={(e) => setName(e.target.value)} />
-                  <p className="text-xs text-subtle-foreground">{t('sandboxHint')}</p>
-                  <Button type="submit" size={hasReal ? 'sm' : 'lg'} variant={hasReal ? 'outline' : 'default'} disabled={!name.trim() || connect.isPending}>
-                    {t('connectSandbox')}
-                  </Button>
-                  {connect.error && <ErrorText>{errorMessage(connect.error)}</ErrorText>}
-                </form>
-              )}
-              {!hasReal && !sandbox && <p className="text-sm text-muted-foreground">{t('nothingToConnect')}</p>}
-              {/* What this server cannot connect yet is out of the way, in one folded line (#3651). */}
-              {unavailable.length > 0 && (
-                <details className="border-t pt-3 text-sm text-muted-foreground">
-                  <summary className="cursor-pointer text-foreground">{t('otherPlatforms')}</summary>
-                  <ul className="mt-2 list-disc space-y-0.5 pl-5">
-                    {unavailable.map((p) => (
-                      <li key={p}>{providerName(p)}</li>
-                    ))}
-                  </ul>
-                  <p className="mt-2 text-xs text-subtle-foreground">{t('otherPlatformsHint')}</p>
-                  {!oauth.includes('google_business') && <p className="mt-1 text-xs text-subtle-foreground">{t('gbpSetupHint')}</p>}
-                </details>
-              )}
-            </>
-          )}
-        </Card>
-        <div className="space-y-3 lg:col-start-1 lg:row-start-1">
+
+      <Tabs defaultValue="channels" className="gap-5">
+        <TabsList variant="line" className="w-full justify-start border-b border-border">
+          <TabsTrigger value="channels" className="flex-none px-3">
+            {t('channelsTab.channels')}
+            {connectedCount > 0 && <span className="ml-1.5 rounded-full bg-muted px-1.5 text-xs text-muted-foreground">{connectedCount}</span>}
+          </TabsTrigger>
+          <TabsTrigger value="settings" className="flex-none px-3">
+            {t('channelsTab.settings')}
+          </TabsTrigger>
+        </TabsList>
+
+        <TabsContent value="channels" className="space-y-4">
+          {start.error && <ErrorText>{errorMessage(start.error)}</ErrorText>}
           {channels.isLoading ? (
             <Spinner />
           ) : channels.error ? (
             <ErrorText>{errorMessage(channels.error)}</ErrorText>
-          ) : (channels.data?.length ?? 0) === 0 ? (
-            <Empty title={t('noChannelsTitle')} hint={t('noChannelsHint')} />
+          ) : connectedCount === 0 ? (
+            <ConnectPlatformGrid enabled={enabled} isAdmin={isAdmin} oauthPending={start.isPending} onPick={handleGridPick} />
           ) : (
-            channels.data?.map((c) => (
-              <Card key={c.id} className="block space-y-4 p-4">
-                <div className="flex flex-wrap items-start justify-between gap-3">
-                  <div className="min-w-0">
-                    <div className="flex items-center gap-2">
-                      <Badge variant="outline">{providerName(c.provider)}</Badge>
-                      <span className="truncate text-sm font-medium text-foreground">{c.displayName}</span>
-                      <Badge variant={CHANNEL_TONE[c.status]}>{t(`channelStatus.${c.status}`)}</Badge>
-                    </div>
-                    <p className="mt-1 text-xs text-subtle-foreground">{t('connectedAt', { when: f.dateTime(c.connectedAt) })}</p>
-                    {c.status !== 'active' && <p className="mt-1 text-xs text-warning">{t('reconnectHint')}</p>}
-                    {c.status === 'active' && c.expiresAt && NO_RENEWAL.includes(c.provider) && (
-                      <p className={Date.parse(c.expiresAt) - Date.now() < WARN_BEFORE_MS ? 'mt-1 text-xs text-warning' : 'mt-1 text-xs text-subtle-foreground'}>
-                        {t(Date.parse(c.expiresAt) - Date.now() < WARN_BEFORE_MS ? 'expiresSoon' : 'expiresOn', { when: f.date(c.expiresAt) })}
-                      </p>
-                    )}
-                    {(pausedOn.get(c.id) ?? 0) > 0 && (
-                      <p className="mt-1 text-xs text-warning">
-                        {t('pausedPosts', { count: pausedOn.get(c.id) ?? 0 })}{' '}
-                        <Link to="/o/$slug/social" params={{ slug }} className="text-link hover:underline">
-                          {t('seePosts')}
-                        </Link>
-                      </p>
-                    )}
-                    {canReconnect(c) && (c.status !== 'active' || (c.expiresAt !== null && NO_RENEWAL.includes(c.provider) && Date.parse(c.expiresAt) - Date.now() < WARN_BEFORE_MS)) && (
-                      <Button variant="outline" size="sm" className="mt-2" disabled={start.isPending} onClick={() => reconnect(c)}>
-                        {t('reconnect')}
-                      </Button>
-                    )}
-                    {c.provider === 'facebook_page' && c.status === 'active' && (
-                      c.scopes.includes('pages_read_user_content') && c.scopes.includes('pages_manage_metadata') && c.scopes.includes('pages_messaging') ? (
-                        <p className="mt-1 text-xs text-subtle-foreground">{t('facebookCommentsEnabled')}</p>
-                      ) : canReconnect(c) ? (
-                        <Button variant="outline" size="sm" className="mt-2" disabled={start.isPending} onClick={() => start.mutate({ provider: 'facebook_page', comments: true })}>
+            <div className="grid grid-cols-1 gap-3 md:grid-cols-2" data-testid="connected-channels-list">
+              {channels.data?.map((c) => {
+                const needsReconnect =
+                  c.status !== 'active' || (c.expiresAt !== null && NO_RENEWAL.includes(c.provider) && Date.parse(c.expiresAt) - Date.now() < WARN_BEFORE_MS);
+                const fbHasComments =
+                  c.provider === 'facebook_page' &&
+                  c.scopes.includes('pages_read_user_content') &&
+                  c.scopes.includes('pages_manage_metadata') &&
+                  c.scopes.includes('pages_messaging');
+                const igHasComments =
+                  c.provider === 'instagram' &&
+                  c.scopes.includes('instagram_manage_comments') &&
+                  c.scopes.includes('pages_manage_metadata') &&
+                  c.scopes.includes('instagram_manage_messages');
+                const thHasComments = c.provider === 'threads' && c.scopes.includes('threads_read_replies');
+                const hasSettings = !isMessagingOnly(c.provider);
+
+                return (
+                  <Card key={c.id} className="flex flex-col justify-between gap-3 p-4">
+                    <div className="space-y-2">
+                      <div className="flex items-start justify-between gap-2">
+                        <div className="flex min-w-0 items-center gap-3">
+                          <PlatformBadge provider={c.provider} size="sm" />
+                          <div className="min-w-0">
+                            <p className="truncate text-sm font-medium text-foreground">{c.displayName}</p>
+                            <p className="truncate text-xs text-subtle-foreground">
+                              {providerName(c.provider)} · {t('connectedAt', { when: f.dateTime(c.connectedAt) })}
+                            </p>
+                          </div>
+                        </div>
+                        <Badge variant={CHANNEL_TONE[c.status]} className="shrink-0">
+                          {t(`channelStatus.${c.status}`)}
+                        </Badge>
+                      </div>
+
+                      {c.status !== 'active' && <p className="text-xs text-warning">{t('reconnectHint')}</p>}
+                      {c.status === 'active' && c.expiresAt && NO_RENEWAL.includes(c.provider) && (
+                        <p className={Date.parse(c.expiresAt) - Date.now() < WARN_BEFORE_MS ? 'text-xs text-warning' : 'text-xs text-subtle-foreground'}>
+                          {t(Date.parse(c.expiresAt) - Date.now() < WARN_BEFORE_MS ? 'expiresSoon' : 'expiresOn', { when: f.date(c.expiresAt) })}
+                        </p>
+                      )}
+                      {(pausedOn.get(c.id) ?? 0) > 0 && (
+                        <p className="text-xs text-warning">
+                          {t('pausedPosts', { count: pausedOn.get(c.id) ?? 0 })}{' '}
+                          <Link to="/o/$slug/social" params={{ slug }} className="text-link hover:underline">
+                            {t('seePosts')}
+                          </Link>
+                        </p>
+                      )}
+
+                      {canReconnect(c) && needsReconnect && (
+                        <Button variant="outline" size="sm" className="max-md:min-h-11" disabled={start.isPending} onClick={() => reconnect(c)}>
+                          {t('reconnect')}
+                        </Button>
+                      )}
+                      {c.provider === 'facebook_page' && c.status === 'active' && !fbHasComments && canReconnect(c) && (
+                        <Button variant="outline" size="sm" className="max-md:min-h-11" disabled={start.isPending} onClick={() => start.mutate({ provider: 'facebook_page', comments: true })}>
                           {t('enableFacebookComments')}
                         </Button>
-                      ) : null
-                    )}
-                    {c.provider === 'instagram' && c.status === 'active' && (
-                      c.scopes.includes('instagram_manage_comments') && c.scopes.includes('pages_manage_metadata') && c.scopes.includes('instagram_manage_messages') ? (
-                        <p className="mt-1 text-xs text-subtle-foreground">{t('instagramCommentsEnabled')}</p>
-                      ) : canReconnect(c) ? (
-                        <Button variant="outline" size="sm" className="mt-2" disabled={start.isPending} onClick={() => start.mutate({ provider: 'instagram', comments: true })}>
+                      )}
+                      {c.provider === 'instagram' && c.status === 'active' && !igHasComments && canReconnect(c) && (
+                        <Button variant="outline" size="sm" className="max-md:min-h-11" disabled={start.isPending} onClick={() => start.mutate({ provider: 'instagram', comments: true })}>
                           {t('enableInstagramComments')}
                         </Button>
-                      ) : null
-                    )}
-                    {c.provider === 'telegram' && (c.status === 'active' || c.chatState !== 'off') && c.status !== 'revoked' && <TelegramChats channel={c} canEdit={isAdmin} active={c.status === 'active'} />}
-                    {c.provider === 'youtube' && c.status === 'active' && <YoutubeCommentsPanel connectionId={c.id} isAdmin={isAdmin} onReconnect={canReconnect(c) && !start.isPending ? () => start.mutate({ provider: 'youtube' }) : undefined} />}
-                    {c.provider === 'threads' && c.status === 'active' && (
-                      c.scopes.includes('threads_read_replies') ? (
-                        <p className="mt-1 text-xs text-subtle-foreground">{t('threadsCommentsEnabled')}</p>
-                      ) : canReconnect(c) ? (
-                        <Button variant="outline" size="sm" className="mt-2" disabled={start.isPending} onClick={() => start.mutate({ provider: 'threads', comments: true })}>
+                      )}
+                      {c.provider === 'threads' && c.status === 'active' && !thHasComments && canReconnect(c) && (
+                        <Button variant="outline" size="sm" className="max-md:min-h-11" disabled={start.isPending} onClick={() => start.mutate({ provider: 'threads', comments: true })}>
                           {t('enableThreadsComments')}
                         </Button>
-                      ) : null
+                      )}
+                    </div>
+
+                    {isAdmin && confirming === c.id ? (
+                      <div className="border-t border-border pt-3">
+                        <ChannelDisconnectConfirm connectionId={c.id} onDone={() => setConfirming(null)} onKeep={() => setConfirming(null)} />
+                      </div>
+                    ) : (
+                      <div className="flex flex-wrap items-center justify-between gap-2 border-t border-border pt-3">
+                        {hasSettings ? (
+                          <Button variant="outline" size="sm" className="max-md:min-h-11" onClick={() => setSettingsChannelId(c.id)}>
+                            <svg aria-hidden="true" viewBox="0 0 16 16" className="size-3.5" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round">
+                              <path d="M2.5 5h7M12.5 5h1M2.5 11h1M6.5 11h7" />
+                              <circle cx="11" cy="5" r="1.5" />
+                              <circle cx="5" cy="11" r="1.5" />
+                            </svg>
+                            <span>{t('channelSettings')}</span>
+                          </Button>
+                        ) : (
+                          <span />
+                        )}
+                        {isAdmin && (
+                          <Button variant="ghost" size="sm" className="max-md:min-h-11" onClick={() => setConfirming(c.id)}>
+                            {t('disconnect')}
+                          </Button>
+                        )}
+                      </div>
                     )}
-                  </div>
-                  {isAdmin && confirming !== c.id && (
-                    <Button variant="ghost" size="sm" onClick={() => setConfirming(c.id)}>
-                      {t('disconnect')}
-                    </Button>
-                  )}
-                </div>
-                {/* The confirmation, with the choice to delete the channel's conversations too (#3299), for owners and admins. */}
-                {isAdmin && confirming === c.id && <ChannelDisconnectConfirm connectionId={c.id} onDone={() => setConfirming(null)} onKeep={() => setConfirming(null)} />}
-                {/* A messaging-only channel (WhatsApp, #3131) has no queue, voice, signature or review policy: its card is its name, state and disconnect. */}
-                {!isMessagingOnly(c.provider) && (
-                  <>
-                    <div className="border-t pt-3">
-                      <ReviewPolicy channel={c} required={policies.get(c.id) ?? 1} reminders={reminders.get(c.id) ?? true} shortLinks={shortLinks.get(c.id) ?? false} fourEyes={fourEyes.get(c.id) ?? false} clientApproval={clientApproval.get(c.id) ?? false} canEdit={isAdmin} canOwn={role === 'owner'} loading={policyRows.isLoading} />
-                    </div>
-                    <div className="border-t pt-3">
-                      {!policyRows.isLoading && <SignatureEditor key={signatures.get(c.id) ?? 'none'} connectionId={c.id} revoked={c.status === 'revoked'} signature={signatures.get(c.id) ?? null} canEdit={isAdmin} />}
-                    </div>
-                    <div className="border-t pt-3">
-                      <p className="mb-2 text-sm font-medium text-muted-foreground">{t('voice.channelTitle')}</p>
-                      {!voices.isLoading && <VoiceEditor key={channelVoice.get(c.id)?.updatedAt ?? 'none'} connectionId={c.id} voice={channelVoice.get(c.id)} canEdit={isAdmin} inherited={orgVoice !== undefined} />}
-                    </div>
-                    <div className="border-t pt-3">
-                      <p className="mb-2 text-sm font-medium text-muted-foreground">{t('queueTitle')}</p>
-                      <QueueEditor channel={c} canEdit={isAdmin} copyTargets={publishing.filter((x) => x.id !== c.id && x.status !== 'revoked')} />
-                    </div>
-                  </>
-                )}
-              </Card>
-            ))
+                  </Card>
+                );
+              })}
+            </div>
           )}
-          <GeneralSettings>
-            <Card className="block space-y-2 p-4" data-testid="channels-inbox-settings-card">
-              <div>
+        </TabsContent>
+
+        {/* Keep mounted so half-typed settings persist across tabs and SSR tests see Inbox settings link. */}
+        <TabsContent value="settings" keepMounted className="space-y-6">
+          <section className="space-y-2.5">
+            <h2 className="text-xs font-semibold text-muted-foreground">{t('settingsGroups.brand')}</h2>
+            <SettingDisclosureRow title={t('voice.orgTitle')} hint={t('voice.orgHint')}>
+              {!voices.isLoading && <VoiceEditor key={orgVoice?.updatedAt ?? 'none'} connectionId={null} voice={orgVoice} canEdit={isAdmin} />}
+            </SettingDisclosureRow>
+            <SettingDisclosureRow title={t('watermark.title')} hint={t('watermark.hint')}>
+              <WatermarkCard canEdit={isAdmin} />
+            </SettingDisclosureRow>
+            <SettingDisclosureRow title={t('reportBranding.title')} hint={t('reportBranding.hint')}>
+              <ReportBrandingCard canEdit={isAdmin} />
+            </SettingDisclosureRow>
+          </section>
+
+          <section className="space-y-2.5">
+            <h2 className="text-xs font-semibold text-muted-foreground">{t('settingsGroups.safety')}</h2>
+            <SettingDisclosureRow title={t('publishHold.title')} hint={t('settingsHints.publishHold')}>
+              <PublishHoldCard key={slug} />
+            </SettingDisclosureRow>
+            <SettingDisclosureRow title={t('bannedWords.title')} hint={t('settingsHints.bannedWords')}>
+              <BannedWordsCard channels={publishing.filter((c) => c.status !== 'revoked')} canEdit={isAdmin} />
+            </SettingDisclosureRow>
+            <SettingDisclosureRow title={t('reviewChecklist.title')} hint={t('settingsHints.reviewChecklist')}>
+              <ReviewChecklistCard channels={publishing.filter((c) => c.status !== 'revoked')} canEdit={isAdmin} />
+            </SettingDisclosureRow>
+            <SettingDisclosureRow title={t('chatAlert.title')} hint={t('chatAlert.hint')}>
+              <ChatAlertCard canEdit={isAdmin} />
+            </SettingDisclosureRow>
+          </section>
+
+          <section className="space-y-2.5">
+            <h2 className="text-xs font-semibold text-muted-foreground">{t('settingsGroups.access')}</h2>
+            <Card className="flex flex-col gap-3 p-4 sm:flex-row sm:items-center sm:justify-between" data-testid="channels-inbox-settings-card">
+              <div className="min-w-0">
                 <p className="text-sm font-medium text-foreground">{t('inboxSettingsCard.title')}</p>
                 <p className="text-xs text-subtle-foreground">{t(aiOn ? 'inboxSettingsCard.hint' : 'inboxSettingsCard.hintNoAi')}</p>
               </div>
@@ -886,56 +757,120 @@ export function SocialChannelsPage() {
                 to="/o/$slug/social/inbox"
                 params={{ slug }}
                 search={{ settings: true }}
-                className={cn(buttonVariants({ variant: 'outline', size: 'sm' }), 'pointer-coarse:min-h-11')}
+                className={cn(buttonVariants({ variant: 'outline', size: 'sm' }), 'shrink-0 max-md:min-h-11')}
                 data-testid="channels-inbox-settings-link"
               >
                 {t('inboxSettingsCard.link')}
               </Link>
             </Card>
-            <Card className="block space-y-2 p-4">
-              <div>
-                <p className="text-sm font-medium text-foreground">{t('voice.orgTitle')}</p>
-                <p className="text-xs text-subtle-foreground">{t('voice.orgHint')}</p>
-              </div>
-              {!voices.isLoading && <VoiceEditor key={orgVoice?.updatedAt ?? 'none'} connectionId={null} voice={orgVoice} canEdit={isAdmin} />}
-            </Card>
-            <Card className="block space-y-2 p-4">
-              <div>
-                <p className="text-sm font-medium text-foreground">{t('watermark.title')}</p>
-                <p className="text-xs text-subtle-foreground">{t('watermark.hint')}</p>
-              </div>
-              <WatermarkCard canEdit={isAdmin} />
-            </Card>
-            <Card className="block space-y-2 p-4">
-              <div>
-                <p className="text-sm font-medium text-foreground">{t('reportBranding.title')}</p>
-                <p className="text-xs text-subtle-foreground">{t('reportBranding.hint')}</p>
-              </div>
-              <ReportBrandingCard canEdit={isAdmin} />
-            </Card>
-            <Card className="block p-4">
-              <PublishHoldCard key={slug} />
-            </Card>
-            <BannedWordsCard channels={publishing.filter((c) => c.status !== 'revoked')} canEdit={isAdmin} />
-            <ReviewChecklistCard channels={publishing.filter((c) => c.status !== 'revoked')} canEdit={isAdmin} />
-            {channels.data && <ChannelAccessCard channels={channels.data} canEdit={isAdmin} />}
-            <Card className="block space-y-2 p-4">
-              <div>
-                <p className="text-sm font-medium text-foreground">{t('chatAlert.title')}</p>
-                <p className="text-xs text-subtle-foreground">{t('chatAlert.hint')}</p>
-              </div>
-              <ChatAlertCard canEdit={isAdmin} />
-            </Card>
-            {/* Moved here from the calendar (#3655): the address that shows the schedule in Google Calendar and the plan link a client
-                approves are settings, not part of the calendar. Owners and admins manage them; others see what exists. */}
-            {channels.data && <PlanReviewCard channels={channels.data} canManage={isAdmin} />}
-            <CalendarFeedCard canManage={isAdmin} />
-            <ShareCard />
-            {/* Once the channels are loaded: before, every set would read as having none left. */}
-            {channels.data && <ChannelSetsCard channels={publishing.filter((c) => c.status !== 'revoked')} canEdit={isAdmin} />}
-          </GeneralSettings>
-        </div>
-      </div>
+            {channels.data && (
+              <SettingDisclosureRow title={t('channelAccess.title')} hint={t('settingsHints.channelAccess')}>
+                <ChannelAccessCard channels={channels.data} canEdit={isAdmin} />
+              </SettingDisclosureRow>
+            )}
+            {channels.data && (
+              <SettingDisclosureRow title={t('planReview.title')} hint={t('settingsHints.planReview')}>
+                <PlanReviewCard channels={channels.data} canManage={isAdmin} />
+              </SettingDisclosureRow>
+            )}
+            <SettingDisclosureRow title={t('calendarFeed.title')} hint={t('settingsHints.calendarFeed')}>
+              <CalendarFeedCard canManage={isAdmin} />
+            </SettingDisclosureRow>
+            <SettingDisclosureRow title={t('share.cardTitle')} hint={t('settingsHints.share')}>
+              <ShareCard />
+            </SettingDisclosureRow>
+            {channels.data && (
+              <SettingDisclosureRow title={t('channelSets.title')} hint={t('settingsHints.channelSets')}>
+                <ChannelSetsCard channels={publishing.filter((c) => c.status !== 'revoked')} canEdit={isAdmin} />
+              </SettingDisclosureRow>
+            )}
+          </section>
+        </TabsContent>
+      </Tabs>
+
+      {/* Slide-over drawer for per-channel settings: opened only on clicking Settings, never pinned on screen. */}
+      <Sheet open={settingsChannel !== null} onOpenChange={(nextOpen) => !nextOpen && setSettingsChannelId(null)}>
+        <SheetContent closeLabel={tCommon('close')} className="sm:max-w-lg" data-testid="channel-settings-sheet">
+          {settingsChannel && (
+            <>
+              <SheetHeader>
+                <div className="flex items-center gap-3">
+                  <PlatformBadge provider={settingsChannel.provider} size="sm" />
+                  <div className="min-w-0">
+                    <SheetTitle className="truncate">{settingsChannel.displayName}</SheetTitle>
+                    <SheetDescription>{t('channelSettingsDesc')}</SheetDescription>
+                  </div>
+                </div>
+              </SheetHeader>
+              <SheetBody className="space-y-5">
+                {settingsChannel.provider === 'telegram' && (settingsChannel.status === 'active' || settingsChannel.chatState !== 'off') && settingsChannel.status !== 'revoked' && (
+                  <TelegramChats channel={settingsChannel} canEdit={isAdmin} active={settingsChannel.status === 'active'} />
+                )}
+                {settingsChannel.provider === 'youtube' && settingsChannel.status === 'active' && (
+                  <YoutubeCommentsPanel
+                    connectionId={settingsChannel.id}
+                    isAdmin={isAdmin}
+                    onReconnect={canReconnect(settingsChannel) && !start.isPending ? () => start.mutate({ provider: 'youtube' }) : undefined}
+                  />
+                )}
+                <ReviewPolicy
+                  channel={settingsChannel}
+                  required={policies.get(settingsChannel.id) ?? 1}
+                  reminders={reminders.get(settingsChannel.id) ?? true}
+                  shortLinks={shortLinks.get(settingsChannel.id) ?? false}
+                  fourEyes={fourEyes.get(settingsChannel.id) ?? false}
+                  clientApproval={clientApproval.get(settingsChannel.id) ?? false}
+                  canEdit={isAdmin}
+                  canOwn={role === 'owner'}
+                  loading={policyRows.isLoading}
+                />
+                <div className="border-t border-border pt-4">
+                  {!policyRows.isLoading && (
+                    <SignatureEditor
+                      key={signatures.get(settingsChannel.id) ?? 'none'}
+                      connectionId={settingsChannel.id}
+                      revoked={settingsChannel.status === 'revoked'}
+                      signature={signatures.get(settingsChannel.id) ?? null}
+                      canEdit={isAdmin}
+                    />
+                  )}
+                </div>
+                <div className="border-t border-border pt-4">
+                  <p className="mb-2 text-sm font-medium text-muted-foreground">{t('voice.channelTitle')}</p>
+                  {!voices.isLoading && (
+                    <VoiceEditor
+                      key={channelVoice.get(settingsChannel.id)?.updatedAt ?? 'none'}
+                      connectionId={settingsChannel.id}
+                      voice={channelVoice.get(settingsChannel.id)}
+                      canEdit={isAdmin}
+                      inherited={orgVoice !== undefined}
+                    />
+                  )}
+                </div>
+                <div className="border-t border-border pt-4">
+                  <p className="mb-2 text-sm font-medium text-muted-foreground">{t('queueTitle')}</p>
+                  <QueueEditor
+                    channel={settingsChannel}
+                    canEdit={isAdmin}
+                    copyTargets={publishing.filter((x) => x.id !== settingsChannel.id && x.status !== 'revoked')}
+                  />
+                </div>
+              </SheetBody>
+            </>
+          )}
+        </SheetContent>
+      </Sheet>
+
+      <SocialConnectDialog
+        open={connectOpen}
+        onOpenChange={setConnectOpen}
+        initialPlatform={connectPlatform}
+        prefill={connectPrefill}
+        enabled={enabled}
+        oauthPending={start.isPending}
+        oauthError={start.error}
+        onStartOAuth={(provider, comments) => start.mutate({ provider, ...(comments ? { comments: true } : {}) })}
+      />
     </>
   );
 }

@@ -1,19 +1,38 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// The provisional cost of stock, by calendar month (#2513, plan stock-and-marketplaces.md sections 5 row 4 and 8.3): the weighted average per item for the month, (opening value +
-// value in) / (opening quantity + quantity in), with every figure a decimal string made by decimal.js and none a number. Pure: it reads moves, it writes nothing.
-// - A move that brings value in carries it: a purchase line's amount (and the negative of it for the reversal of such a move). Everything else (a sale's stock-out, the reversal of
-//   one, a manual move) carries none and is priced at the month's average.
-// - Out is what leaves at that average: the quantity of the moves without value, negated. The closing value is the opening plus the value in less the value out, so the three always add up.
-// - A month with nothing to average (no quantity to spread the value over) has no unit cost, and what leaves is valued at zero: the screens say the cost is provisional until a person closes the month.
-import { money } from '@ludy/l10n-vn';
+// The cost of stock, by calendar month (#2513, #7039, Refs #2525, #2499): supports monthly weighted average (default), moving average, and FIFO,
+// with every figure a decimal string made by decimal.js and none a JS number. Pure: it reads moves, it writes nothing.
+// - A move that brings value in carries it: a purchase line's amount (and the negative of it for the reversal of such a move), opening stock, or a valued count.
+// - Everything else (a sale's stock-out, the reversal of one, a sale return, an unvalued manual move) carries no value and is priced by the chosen method.
+// - Internal transfers (`sourceType === 'transfer'`) net to zero across the legal entity and are excluded from entity-wide costing.
+// - Accounting identity: openingValue + inValue - outValue === closingValue holds identically for every method and scale.
+import { Decimal, money } from '@ludy/l10n-vn';
+import type { StockCostingMethod } from '@ludy/kernel-contract';
+
+type Dec = InstanceType<typeof Decimal>;
 
 export interface CostMove {
+  // Optional move id for deterministic same-day tie-breaking, FIFO source tracking, and sale_return linking.
+  id?: string | undefined;
   // YYYY-MM-DD, the move's date.
   date: string;
   // Signed decimal string.
   quantity: string;
-  // The value that comes in with the move (a decimal string, negative for a reversal of a valued move), or null for a move priced at the average.
+  // The value that comes in with the move (a decimal string, negative for a reversal of a valued move), or null for an unvalued move.
   value: string | null;
+  // Optional source type; 'transfer' moves are excluded from entity-wide costing.
+  sourceType?: string | undefined;
+  // Optional reference to the move this reversal undoes (used to match purchase reversals to FIFO layers or sale reversals to their original cost).
+  reversesMoveId?: string | null | undefined;
+  // Optional reference to the original sale move for a sale_return (used to price returns at the original sale's computed unit cost).
+  returnOfMoveId?: string | null | undefined;
+}
+
+export interface FifoLayer {
+  sourceDate: string;
+  sourceMoveId: string | null;
+  remainingQuantity: string;
+  unitCost: string;
+  remainingValue: string;
 }
 
 export interface MonthFigures {
@@ -27,8 +46,16 @@ export interface MonthFigures {
   outValue: string;
   closingQuantity: string;
   closingValue: string;
-  // (opening value + value in) / (opening quantity + quantity in) to six decimals, or null when there is no quantity to spread it over.
+  // Unit cost to six decimals, or null when there is no cost basis to price moves.
   unitCost: string | null;
+}
+
+export interface MonthFiguresResult {
+  figures: MonthFigures;
+  // Remaining positive FIFO cost layers at month end (empty for weighted average and moving average).
+  layers: FifoLayer[];
+  // True when an unvalued move in the month had no cost basis available to price it.
+  unpricedMove: boolean;
 }
 
 const plain = (value: { toFixed(): string }): string => {
@@ -49,7 +76,15 @@ export function previousMonth(month: string): string {
   return m === 1 ? `${year - 1}-12` : `${year}-${String(m - 1).padStart(2, '0')}`;
 }
 
-type Balance = { quantity: ReturnType<typeof money>; value: ReturnType<typeof money> };
+type Balance = { quantity: Dec; value: Dec };
+
+interface InternalLayer {
+  sourceDate: string;
+  sourceMoveId: string | null;
+  qty: Dec;
+  unitCost: Dec;
+  val: Dec;
+}
 
 // What a closed month left to the months after it: the quantity and the value on hand at its end.
 export interface OpeningBalance {
@@ -62,18 +97,62 @@ export interface OpeningBalance {
 export interface FoldOptions {
   scale?: number;
   opening?: OpeningBalance;
+  method?: StockCostingMethod;
+  openingLayers?: readonly FifoLayer[];
 }
 
-// One month on top of the balance it opens with: its figures and the balance it closes with.
-function foldMonth(opening: Balance, month: string, moves: readonly CostMove[], scale = 4): { figures: MonthFigures; closing: Balance } {
+// Same-day deterministic priority: valued receipts before valued adjustments/reversals, then unvalued returns, then unvalued issues.
+function sameDayPriority(move: CostMove): number {
+  const qty = money(move.quantity);
+  if (move.value !== null) return qty.greaterThan(0) ? 0 : 1;
+  return qty.greaterThan(0) ? 2 : 3;
+}
+
+function sortMovesForMonth(moves: readonly CostMove[]): CostMove[] {
+  return moves
+    .map((move, index) => ({ move, index }))
+    .sort((a, b) => {
+      if (a.move.date !== b.move.date) return a.move.date < b.move.date ? -1 : 1;
+      const pa = sameDayPriority(a.move);
+      const pb = sameDayPriority(b.move);
+      if (pa !== pb) return pa - pb;
+      const ia = a.move.id ?? '';
+      const ib = b.move.id ?? '';
+      if (ia !== ib) return ia < ib ? -1 : 1;
+      return a.index - b.index;
+    })
+    .map((entry) => entry.move);
+}
+
+function serializeLayers(layers: readonly InternalLayer[]): FifoLayer[] {
+  return layers
+    .filter((l) => l.qty.greaterThan(0))
+    .map((l) => ({
+      sourceDate: l.sourceDate,
+      sourceMoveId: l.sourceMoveId,
+      remainingQuantity: plain(l.qty),
+      unitCost: plain(l.unitCost.toDecimalPlaces(10)),
+      remainingValue: plain(l.val.toDecimalPlaces(4)),
+    }));
+}
+
+// Monthly weighted average: exact existing behavior.
+function foldMonthWeightedAverage(
+  opening: Balance,
+  month: string,
+  moves: readonly CostMove[],
+  scale: number,
+): { figures: MonthFigures; closing: Balance; layers: InternalLayer[]; unpricedMove: boolean } {
   let valuedQuantity = money(0);
   let valuedValue = money(0);
   let unvaluedQuantity = money(0);
   let total = money(0);
+  let hasUnvalued = false;
   for (const move of moves) {
     const quantity = money(move.quantity);
     total = total.plus(quantity);
     if (move.value === null) {
+      hasUnvalued = true;
       unvaluedQuantity = unvaluedQuantity.plus(quantity);
     } else {
       valuedQuantity = valuedQuantity.plus(quantity);
@@ -81,13 +160,14 @@ function foldMonth(opening: Balance, month: string, moves: readonly CostMove[], 
     }
   }
   const pool = opening.quantity.plus(valuedQuantity);
-  // The average is exact here and rounded only for display; what leaves is valued at the exact average, to four decimals like every amount.
   const average = pool.greaterThan(0) ? opening.value.plus(valuedValue).dividedBy(pool) : null;
   const outQuantity = unvaluedQuantity.negated();
   const outValue = average === null ? money(0) : outQuantity.times(average).toDecimalPlaces(scale);
   const closing = { quantity: opening.quantity.plus(total), value: opening.value.plus(valuedValue).minus(outValue) };
   return {
     closing,
+    layers: [],
+    unpricedMove: average === null && hasUnvalued,
     figures: {
       month,
       openingQuantity: plain(opening.quantity),
@@ -103,27 +183,446 @@ function foldMonth(opening: Balance, month: string, moves: readonly CostMove[], 
   };
 }
 
-// The figures of `month` (YYYY-MM), carried from the first move's month (or from `options.opening`, the balance of a closed month, when the moves given are the ones after it): a
-// month with no move carries the closing of the one before, so only the months that have moves are folded and the cost is that of the moves, never of the months in between. Null
-// when there is no move on or before `month` and no balance carried in.
-export function monthFigures(moves: readonly CostMove[], month: string, options: FoldOptions = {}): MonthFigures | null {
+// Compute the month-level weighted-average pool fallback for temporary mid-month negative balances resolved by month-end.
+function monthPoolFallback(opening: Balance, moves: readonly CostMove[]): Dec | null {
+  let poolQty = opening.quantity;
+  let poolVal = opening.value;
+  for (const move of moves) {
+    if (move.value !== null) {
+      poolQty = poolQty.plus(money(move.quantity));
+      poolVal = poolVal.plus(money(move.value));
+    }
+  }
+  return poolQty.greaterThan(0) && poolVal.greaterThanOrEqualTo(0) ? poolVal.dividedBy(poolQty) : null;
+}
+
+// Moving weighted average: recalculates average unit cost after each valued receipt.
+function foldMonthMovingAverage(
+  opening: Balance,
+  month: string,
+  moves: readonly CostMove[],
+  scale: number,
+  moveUnitCosts: Map<string, Dec>,
+): { figures: MonthFigures; closing: Balance; layers: InternalLayer[]; unpricedMove: boolean } {
+  const ordered = sortMovesForMonth(moves);
+  const fallbackAvg = monthPoolFallback(opening, ordered);
+  let runningQty = opening.quantity;
+  let runningVal = opening.value;
+  let lastKnownUnitCost: Dec | null = runningQty.greaterThan(0) ? runningVal.dividedBy(runningQty) : null;
+  let inQty = money(0);
+  let inVal = money(0);
+  let outQty = money(0);
+  let outVal = money(0);
+  let unpricedMove = false;
+
+  for (const move of ordered) {
+    const qty = money(move.quantity);
+    if (move.value !== null) {
+      const val = money(move.value);
+      inQty = inQty.plus(qty);
+      inVal = inVal.plus(val);
+      runningQty = runningQty.plus(qty);
+      runningVal = runningVal.plus(val);
+      if (runningQty.greaterThan(0)) {
+        lastKnownUnitCost = runningVal.dividedBy(runningQty);
+      }
+      continue;
+    }
+
+    // Unvalued move: issue (qty < 0) or return/reversal of sale (qty > 0).
+    outQty = outQty.plus(qty.negated());
+    if (qty.lessThan(0)) {
+      const issueQty = qty.negated();
+      let unitCost: Dec | null = null;
+      if (runningQty.greaterThan(0) && runningVal.greaterThanOrEqualTo(0)) {
+        unitCost = runningVal.dividedBy(runningQty);
+      } else if (fallbackAvg !== null) {
+        unitCost = fallbackAvg;
+      } else {
+        unpricedMove = true;
+      }
+      if (unitCost !== null) {
+        const moveOutVal =
+          runningQty.greaterThan(0) && issueQty.equals(runningQty)
+            ? runningVal.toDecimalPlaces(scale)
+            : issueQty.times(unitCost).toDecimalPlaces(scale);
+        if (move.id) moveUnitCosts.set(move.id, unitCost);
+        runningQty = runningQty.minus(issueQty);
+        runningVal = runningVal.minus(moveOutVal);
+        outVal = outVal.plus(moveOutVal);
+        if (runningQty.greaterThan(0)) {
+          lastKnownUnitCost = runningVal.dividedBy(runningQty);
+        }
+      } else {
+        runningQty = runningQty.minus(issueQty);
+      }
+    } else {
+      // Unvalued stock-in (sale_return or reversal of a sale).
+      const linkedId = move.returnOfMoveId ?? move.reversesMoveId ?? null;
+      let unitCost: Dec | null = linkedId ? (moveUnitCosts.get(linkedId) ?? null) : null;
+      if (unitCost === null) {
+        if (runningQty.greaterThan(0) && runningVal.greaterThanOrEqualTo(0)) {
+          unitCost = runningVal.dividedBy(runningQty);
+        } else if (lastKnownUnitCost !== null) {
+          unitCost = lastKnownUnitCost;
+        } else if (fallbackAvg !== null) {
+          unitCost = fallbackAvg;
+        } else {
+          unpricedMove = true;
+        }
+      }
+      if (unitCost !== null) {
+        const returnVal = qty.times(unitCost).toDecimalPlaces(scale);
+        runningQty = runningQty.plus(qty);
+        runningVal = runningVal.plus(returnVal);
+        outVal = outVal.minus(returnVal);
+        if (runningQty.greaterThan(0)) {
+          lastKnownUnitCost = runningVal.dividedBy(runningQty);
+        }
+      } else {
+        runningQty = runningQty.plus(qty);
+      }
+    }
+  }
+
+  const closing = {
+    quantity: opening.quantity.plus(inQty).minus(outQty),
+    value: opening.value.plus(inVal).minus(outVal),
+  };
+  let displayUnitCost: Dec | null = null;
+  if (!unpricedMove) {
+    if (outQty.greaterThan(0)) displayUnitCost = outVal.dividedBy(outQty);
+    else if (closing.quantity.greaterThan(0)) displayUnitCost = closing.value.dividedBy(closing.quantity);
+    else if (lastKnownUnitCost !== null) displayUnitCost = lastKnownUnitCost;
+  }
+
+  return {
+    closing,
+    layers: [],
+    unpricedMove,
+    figures: {
+      month,
+      openingQuantity: plain(opening.quantity),
+      openingValue: plain(opening.value),
+      inQuantity: plain(inQty),
+      inValue: plain(inVal),
+      outQuantity: plain(outQty),
+      outValue: plain(outVal),
+      closingQuantity: plain(closing.quantity),
+      closingValue: plain(closing.value),
+      unitCost: displayUnitCost === null ? null : plain(displayUnitCost.toDecimalPlaces(6)),
+    },
+  };
+}
+
+// FIFO: consumes oldest cost layers first and carries remaining layers into the next month.
+function foldMonthFifo(
+  opening: Balance,
+  openingLayers: readonly InternalLayer[],
+  month: string,
+  moves: readonly CostMove[],
+  scale: number,
+  moveUnitCosts: Map<string, Dec>,
+): { figures: MonthFigures; closing: Balance; layers: InternalLayer[]; unpricedMove: boolean } {
+  const ordered = sortMovesForMonth(moves);
+  const fallbackAvg = monthPoolFallback(opening, ordered);
+  const queue: InternalLayer[] = openingLayers.map((l) => ({ ...l }));
+  let inQty = money(0);
+  let inVal = money(0);
+  let outQty = money(0);
+  let outVal = money(0);
+  let shortfallQty = money(0);
+  let unpricedMove = false;
+
+  const queueAverage = (): Dec | null => {
+    let q = money(0);
+    let v = money(0);
+    for (const l of queue) {
+      q = q.plus(l.qty);
+      v = v.plus(l.val);
+    }
+    return q.greaterThan(0) ? v.dividedBy(q) : null;
+  };
+
+  // Consume `requestedQty` from the front of `queue`, returning `{ consumedQty, cost }`.
+  const consumeFromQueue = (requestedQty: Dec): { consumedQty: Dec; cost: Dec } => {
+    let remaining = requestedQty;
+    let rawCost = money(0);
+    let consumed = money(0);
+    while (remaining.greaterThan(0) && queue.length > 0) {
+      const head = queue[0] as InternalLayer;
+      if (remaining.greaterThanOrEqualTo(head.qty)) {
+        rawCost = rawCost.plus(head.val);
+        consumed = consumed.plus(head.qty);
+        remaining = remaining.minus(head.qty);
+        queue.shift();
+      } else {
+        const sliceRaw = remaining.times(head.val).dividedBy(head.qty);
+        const sliceRounded = sliceRaw.toDecimalPlaces(scale);
+        rawCost = rawCost.plus(sliceRounded);
+        head.qty = head.qty.minus(remaining);
+        head.val = head.val.minus(sliceRounded);
+        if (head.val.lessThan(0)) head.val = money(0);
+        head.unitCost = head.qty.greaterThan(0) ? head.val.dividedBy(head.qty) : head.unitCost;
+        consumed = consumed.plus(remaining);
+        remaining = money(0);
+      }
+    }
+    const roundedCost = rawCost.toDecimalPlaces(scale);
+    // Absorb any rounding residual on the next remaining layer so sum(layers.val) matches closingValue identically.
+    const residual = rawCost.minus(roundedCost);
+    if (!residual.isZero() && queue.length > 0) {
+      const next = queue[0] as InternalLayer;
+      const adjusted = next.val.plus(residual);
+      if (adjusted.greaterThanOrEqualTo(0)) {
+        next.val = adjusted;
+        next.unitCost = next.qty.greaterThan(0) ? next.val.dividedBy(next.qty) : next.unitCost;
+      }
+    }
+    return { consumedQty: consumed, cost: roundedCost };
+  };
+
+  // Cover any earlier intra-month shortfall once a new layer arrives.
+  const coverShortfall = () => {
+    if (!shortfallQty.greaterThan(0) || queue.length === 0) return;
+    const { consumedQty, cost } = consumeFromQueue(shortfallQty);
+    shortfallQty = shortfallQty.minus(consumedQty);
+    outVal = outVal.plus(cost);
+  };
+
+  for (const move of ordered) {
+    const qty = money(move.quantity);
+    if (move.value !== null) {
+      const val = money(move.value);
+      inQty = inQty.plus(qty);
+      inVal = inVal.plus(val);
+      if (qty.greaterThan(0)) {
+        const unitCost = val.dividedBy(qty);
+        queue.push({ sourceDate: move.date, sourceMoveId: move.id ?? null, qty, unitCost, val });
+        coverShortfall();
+      } else {
+        // Purchase reversal or valued negative adjustment: remove from matching layer first, then oldest layers.
+        let removeQty = qty.negated();
+        let removeVal = val.negated();
+        if (move.reversesMoveId) {
+          const idx = queue.findIndex((l) => l.sourceMoveId === move.reversesMoveId);
+          if (idx >= 0) {
+            const target = queue[idx] as InternalLayer;
+            if (removeQty.greaterThanOrEqualTo(target.qty)) {
+              removeQty = removeQty.minus(target.qty);
+              removeVal = removeVal.minus(target.val);
+              queue.splice(idx, 1);
+            } else {
+              target.qty = target.qty.minus(removeQty);
+              target.val = target.val.minus(removeVal);
+              if (target.val.lessThan(0)) target.val = money(0);
+              target.unitCost = target.qty.greaterThan(0) ? target.val.dividedBy(target.qty) : target.unitCost;
+              removeQty = money(0);
+              removeVal = money(0);
+            }
+          }
+        }
+        while (removeQty.greaterThan(0) && queue.length > 0) {
+          const head = queue[0] as InternalLayer;
+          if (removeQty.greaterThanOrEqualTo(head.qty)) {
+            removeQty = removeQty.minus(head.qty);
+            removeVal = removeVal.minus(head.val);
+            queue.shift();
+          } else {
+            const targetDeduct = removeQty.times(head.unitCost).toDecimalPlaces(scale);
+            const deductVal = removeVal.greaterThan(0)
+              ? Decimal.min(head.val, removeVal, targetDeduct)
+              : Decimal.min(head.val, targetDeduct);
+            head.qty = head.qty.minus(removeQty);
+            head.val = head.val.minus(deductVal);
+            head.unitCost = head.qty.greaterThan(0) ? head.val.dividedBy(head.qty) : head.unitCost;
+            removeVal = removeVal.minus(deductVal);
+            removeQty = money(0);
+          }
+        }
+        // Carry any remaining excess reversal value across subsequent remaining layers without going negative.
+        for (let i = 0; i < queue.length && removeVal.greaterThan(0); i += 1) {
+          const layer = queue[i] as InternalLayer;
+          const deduct = Decimal.min(layer.val, removeVal);
+          layer.val = layer.val.minus(deduct);
+          layer.unitCost = layer.qty.greaterThan(0) ? layer.val.dividedBy(layer.qty) : layer.unitCost;
+          removeVal = removeVal.minus(deduct);
+        }
+        if (removeQty.greaterThan(0)) {
+          shortfallQty = shortfallQty.plus(removeQty);
+        }
+      }
+      continue;
+    }
+
+    // Unvalued move: issue (qty < 0) or return/reversal of sale (qty > 0).
+    outQty = outQty.plus(qty.negated());
+    if (qty.lessThan(0)) {
+      const issueQty = qty.negated();
+      const { consumedQty, cost } = consumeFromQueue(issueQty);
+      outVal = outVal.plus(cost);
+      if (consumedQty.greaterThan(0) && move.id) {
+        moveUnitCosts.set(move.id, cost.dividedBy(consumedQty));
+      }
+      const leftover = issueQty.minus(consumedQty);
+      if (leftover.greaterThan(0)) {
+        shortfallQty = shortfallQty.plus(leftover);
+      }
+    } else {
+      // Unvalued stock-in (sale_return or reversal of a sale).
+      const linkedId = move.returnOfMoveId ?? move.reversesMoveId ?? null;
+      let unitCost: Dec | null = linkedId ? (moveUnitCosts.get(linkedId) ?? null) : null;
+      if (unitCost === null) {
+        unitCost = queueAverage() ?? fallbackAvg;
+      }
+      if (unitCost === null) {
+        unpricedMove = true;
+      } else {
+        const returnVal = qty.times(unitCost).toDecimalPlaces(scale);
+        outVal = outVal.minus(returnVal);
+        queue.push({ sourceDate: move.date, sourceMoveId: move.id ?? null, qty, unitCost, val: returnVal });
+        coverShortfall();
+      }
+    }
+  }
+
+  // If any intra-month shortfall remained uncovered at month-end, price it with month fallback if available, else mark unpriced.
+  if (shortfallQty.greaterThan(0)) {
+    if (fallbackAvg !== null) {
+      outVal = outVal.plus(shortfallQty.times(fallbackAvg).toDecimalPlaces(scale));
+    } else {
+      unpricedMove = true;
+    }
+  }
+
+  const closing = {
+    quantity: opening.quantity.plus(inQty).minus(outQty),
+    value: opening.value.plus(inVal).minus(outVal),
+  };
+
+  // Reconcile final queue layer value with closing.value if exact rounding left a small delta while queue is non-empty.
+  if (queue.length > 0 && closing.value.greaterThanOrEqualTo(0)) {
+    const layerSum = queue.reduce((acc, l) => acc.plus(l.val), money(0));
+    const delta = closing.value.minus(layerSum);
+    if (delta.greaterThan(0)) {
+      const last = queue[queue.length - 1] as InternalLayer;
+      last.val = last.val.plus(delta);
+      last.unitCost = last.qty.greaterThan(0) ? last.val.dividedBy(last.qty) : last.unitCost;
+    } else if (delta.lessThan(0)) {
+      let remaining = delta.negated();
+      for (let i = queue.length - 1; i >= 0 && remaining.greaterThan(0); i -= 1) {
+        const layer = queue[i] as InternalLayer;
+        const deduct = Decimal.min(layer.val, remaining);
+        layer.val = layer.val.minus(deduct);
+        layer.unitCost = layer.qty.greaterThan(0) ? layer.val.dividedBy(layer.qty) : layer.unitCost;
+        remaining = remaining.minus(deduct);
+      }
+    }
+  }
+
+  let displayUnitCost: Dec | null = null;
+  if (!unpricedMove) {
+    if (outQty.greaterThan(0)) displayUnitCost = outVal.dividedBy(outQty);
+    else if (closing.quantity.greaterThan(0)) displayUnitCost = closing.value.dividedBy(closing.quantity);
+  }
+
+  return {
+    closing,
+    layers: queue,
+    unpricedMove,
+    figures: {
+      month,
+      openingQuantity: plain(opening.quantity),
+      openingValue: plain(opening.value),
+      inQuantity: plain(inQty),
+      inValue: plain(inVal),
+      outQuantity: plain(outQty),
+      outValue: plain(outVal),
+      closingQuantity: plain(closing.quantity),
+      closingValue: plain(closing.value),
+      unitCost: displayUnitCost === null ? null : plain(displayUnitCost.toDecimalPlaces(6)),
+    },
+  };
+}
+
+// The figures and remaining FIFO layers of `month` (YYYY-MM), carried from the first move's month (or from `options.opening` / `options.openingLayers`).
+// Null when there is no move on or before `month` and no balance carried in.
+export function monthFiguresWithLayers(moves: readonly CostMove[], month: string, options: FoldOptions = {}): MonthFiguresResult | null {
   const scale = options.scale ?? 4;
+  const method: StockCostingMethod = options.method ?? 'monthly_weighted_average';
   const carried = options.opening ?? null;
   const byMonth = new Map<string, CostMove[]>();
+  const transfersByMonth = new Map<string, CostMove[]>();
   for (const move of moves) {
     const key = monthOf(move.date);
     if (key > month) continue;
+    if (move.sourceType === 'transfer') {
+      const tb = transfersByMonth.get(key);
+      if (tb) tb.push(move);
+      else transfersByMonth.set(key, [move]);
+      continue;
+    }
     const bucket = byMonth.get(key);
     if (bucket) bucket.push(move);
     else byMonth.set(key, [move]);
   }
+  // Balanced same-entity transfer pairs net to zero and are excluded from costing/FIFO; unbalanced transfer moves are kept.
+  for (const [key, transfers] of transfersByMonth) {
+    const netQty = transfers.reduce((sum, m) => sum.plus(money(m.quantity)), money(0));
+    if (!netQty.isZero()) {
+      const bucket = byMonth.get(key);
+      if (bucket) bucket.push(...transfers);
+      else byMonth.set(key, [...transfers]);
+    }
+  }
   if (byMonth.size === 0 && carried === null) return null;
   let balance: Balance = carried ? { quantity: money(carried.quantity), value: money(carried.value) } : { quantity: money(0), value: money(0) };
-  let last: MonthFigures | null = null;
-  for (const key of [...byMonth.keys()].sort()) {
-    const step = foldMonth(balance, key, byMonth.get(key) as CostMove[], scale);
-    balance = step.closing;
-    last = step.figures;
+  let layers: InternalLayer[] = [];
+  if (method === 'fifo') {
+    if (options.openingLayers && options.openingLayers.length > 0) {
+      layers = options.openingLayers
+        .filter((l) => money(l.remainingQuantity).greaterThan(0))
+        .map((l) => ({
+          sourceDate: l.sourceDate,
+          sourceMoveId: l.sourceMoveId,
+          qty: money(l.remainingQuantity),
+          unitCost: money(l.unitCost),
+          val: money(l.remainingValue),
+        }));
+    } else if (balance.quantity.greaterThan(0)) {
+      layers = [
+        {
+          sourceDate: `${month}-01`,
+          sourceMoveId: null,
+          qty: balance.quantity,
+          unitCost: balance.value.dividedBy(balance.quantity),
+          val: balance.value,
+        },
+      ];
+    }
   }
-  return last !== null && last.month === month ? last : foldMonth(balance, month, [], scale).figures;
+  const moveUnitCosts = new Map<string, Dec>();
+  let last: { figures: MonthFigures; layers: InternalLayer[]; unpricedMove: boolean } | null = null;
+  const foldOne = (m: string, list: readonly CostMove[]) => {
+    if (method === 'moving_average') return foldMonthMovingAverage(balance, m, list, scale, moveUnitCosts);
+    if (method === 'fifo') return foldMonthFifo(balance, layers, m, list, scale, moveUnitCosts);
+    return foldMonthWeightedAverage(balance, m, list, scale);
+  };
+
+  for (const key of [...byMonth.keys()].sort()) {
+    const step = foldOne(key, byMonth.get(key) as CostMove[]);
+    balance = step.closing;
+    layers = step.layers;
+    last = step;
+  }
+  if (last !== null && last.figures.month === month) {
+    return { figures: last.figures, layers: method === 'fifo' ? serializeLayers(last.layers) : [], unpricedMove: last.unpricedMove };
+  }
+  const finalStep = foldOne(month, []);
+  return { figures: finalStep.figures, layers: method === 'fifo' ? serializeLayers(finalStep.layers) : [], unpricedMove: finalStep.unpricedMove };
+}
+
+// Backwards-compatible wrapper returning MonthFigures | null.
+export function monthFigures(moves: readonly CostMove[], month: string, options: FoldOptions = {}): MonthFigures | null {
+  return monthFiguresWithLayers(moves, month, options)?.figures ?? null;
 }

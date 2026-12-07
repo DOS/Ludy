@@ -218,6 +218,8 @@ services:
       EXTENSION_IDS: ${EXTENSION_IDS:-}
       # Ludy Desktop sign-in (#4586): on by default; set to off to refuse desktop sign-in codes and token exchanges.
       DESKTOP_SIGN_IN: ${DESKTOP_SIGN_IN:-on}
+      # Ludy Desktop meeting capture (#4516, #6983): on by default; set to off to disable desktop capture scopes and routes.
+      MEETINGS_DESKTOP_CAPTURE: ${MEETINGS_DESKTOP_CAPTURE:-on}
       # The MCP endpoint and its OAuth 2.1 authorization server (ADR-0051, #2975): off unless OAUTH_SERVER=on, which needs OAUTH_JWKS and OAUTH_COOKIE_KEYS
       # (docs/runbooks/mcp-endpoint.md) and APP_URL, when set, to be PUBLIC_URL's own origin.
       OAUTH_SERVER: ${OAUTH_SERVER:-off}

@@ -8,6 +8,7 @@ import { useMutation, useQuery } from '@tanstack/react-query';
 import { useEffect, useMemo, useState, type ReactNode } from 'react';
 import { useLocale, useTranslations } from 'use-intl';
 import {
+  HOUSEHOLD_CNKD_MONTHS,
   HOUSEHOLD_EXPENSE_GROUPS,
   HOUSEHOLD_TRADES,
   vietnamToday,
@@ -30,7 +31,7 @@ import { DateInput } from '../components/date-input.tsx';
 import { CardSkeleton, DataTable, Empty, ErrorText, PageHeader } from '../components/ui.tsx';
 import { useFormat } from '../i18n/provider.tsx';
 import { apiFetch, client, errorMessage, getCurrentOrg, orpc, queryClient } from '../lib/api.ts';
-import { cnkdAvailableFrom, cnkdQuarterOpen, worksheetRequest } from '../lib/household-worksheet.ts';
+import { cnkdAvailableFrom, cnkdDefaultMonth, cnkdDefaultPeriod, cnkdQuarterOpen, worksheetRequest } from '../lib/household-worksheet.ts';
 import { HouseholdCalendar } from './household-calendar-card.tsx';
 
 type Kind = 'month' | 'quarter' | 'year';
@@ -1228,31 +1229,57 @@ function QttReturn({ entityId, canEdit }: { entityId: string; canEdit: boolean }
 // The quarterly worksheet 01/CNKD (#2518): a household with one trade has all revenue on it; with several it types the split, which the screen keeps for the ask only and the server never stores.
 // While a row behind the figures is unconfirmed (#2520) every figure that depends on it carries "Số liệu tạm, kế toán chưa xác nhận tỷ lệ" and the Excel file says the same; the label goes when the rows are
 // confirmed, with no code change. Totals wait for every dong of revenue to have a trade.
-function CnkdReturn({ entityId, trades }: { entityId: string; trades: readonly string[] }) {
+export function CnkdReturn({ entityId, trades, income = false, initialCadence = 'quarter' }: { entityId: string; trades: readonly string[]; income?: boolean; initialCadence?: 'quarter' | 'month' }) {
   const t = useTranslations('household');
   const f = useFormat();
   const today = vietnamToday();
-  const [year, setYear] = useState(today.slice(0, 4));
-  const [quarter, setQuarter] = useState<1 | 2 | 3 | 4>((Math.floor((Number(today.slice(5, 7)) - 1) / 3) + 1) as 1 | 2 | 3 | 4);
+  // Default cadence stays quarterly opening on the last ended quarter (#6872); switching to monthly (#6875) opens on the last ended month.
+  const [cadence, setCadence] = useState<'quarter' | 'month'>(initialCadence);
+  const [year, setYear] = useState(() => String(initialCadence === 'month' ? cnkdDefaultMonth(today).year : cnkdDefaultPeriod(today).year));
+  const [quarter, setQuarter] = useState<1 | 2 | 3 | 4>(() => cnkdDefaultPeriod(today).quarter);
+  const [month, setMonth] = useState<number>(() => cnkdDefaultMonth(today).month);
   const [split, setSplit] = useState<Record<string, string>>({});
   const [splitBefore, setSplitBefore] = useState<Record<string, string>>({});
   const [deductionDraft, setDeductionDraft] = useState<Record<string, string> | null>(null);
-  // The drafts belong to the period they were typed for: another year or quarter starts from empty (a split of Q3 sent for Q2 would assign revenue to the wrong trade).
-  const changePeriod = (nextYear: string, nextQuarter: 1 | 2 | 3 | 4) => {
-    setYear(nextYear);
-    setQuarter(nextQuarter);
+  // The drafts belong to the period they were typed for: another year, quarter, month or cadence starts from empty.
+  const resetDrafts = () => {
     setSplit({});
     setSplitBefore({});
     setDeductionDraft(null);
   };
-  // The ledger's revenue before the quarter, remembered for the period so the fields to split it stay mounted while the sheet recalculates or refuses a split.
+  const changePeriod = (nextYear: string, nextQuarter: 1 | 2 | 3 | 4) => {
+    setYear(nextYear);
+    setQuarter(nextQuarter);
+    resetDrafts();
+  };
+  const changeMonthPeriod = (nextYear: string, nextMonth: number) => {
+    setYear(nextYear);
+    setMonth(nextMonth);
+    resetDrafts();
+  };
+  const changeCadence = (nextCadence: 'quarter' | 'month') => {
+    if (nextCadence === cadence) return;
+    setCadence(nextCadence);
+    if (nextCadence === 'month') {
+      const def = cnkdDefaultMonth(today);
+      setYear(String(def.year));
+      setMonth(def.month);
+    } else {
+      const def = cnkdDefaultPeriod(today);
+      setYear(String(def.year));
+      setQuarter(def.quarter);
+    }
+    resetDrafts();
+  };
+  // The ledger's revenue before the period, remembered for the period so the fields to split it stay mounted while the sheet recalculates or refuses a split.
   const [seenBefore, setSeenBefore] = useState<{ key: string; amount: string } | null>(null);
-  const periodKey = `${year}-${quarter}`;
+  const periodKey = cadence === 'month' ? `${year}-M${month}` : `${year}-Q${quarter}`;
+  const periodSlug = cadence === 'month' ? `${year}-${String(month).padStart(2, '0')}` : `${year}-Q${quarter}`;
   const valid = /^20\d{2}$/.test(year) && Number(year) >= 2026;
   const parts = trades.length > 1 ? trades.filter((x) => MONEY_INPUT.test((split[x] ?? '').trim())).map((x) => ({ trade: x, revenue: (split[x] ?? '').trim() })) : [];
   const badSplit = trades.length > 1 && trades.some((x) => (split[x] ?? '').trim() !== '' && !MONEY_INPUT.test((split[x] ?? '').trim()));
-  // The year's revenue before the quarter is split by trade only when the household has several trades and the quarter is not the first of the year.
-  const askBefore = trades.length > 1 && quarter > 1;
+  // The year's revenue before the period is split by trade only when the household has several trades and the period is not the first of the year.
+  const askBefore = trades.length > 1 && (cadence === 'month' ? month > 1 : quarter > 1);
   const partsBefore = askBefore ? trades.filter((x) => MONEY_INPUT.test((splitBefore[x] ?? '').trim())).map((x) => ({ trade: x, revenue: (splitBefore[x] ?? '').trim() })) : [];
   const badBefore = askBefore && trades.some((x) => (splitBefore[x] ?? '').trim() !== '' && !MONEY_INPUT.test((splitBefore[x] ?? '').trim()));
   const badDeduction =
@@ -1267,7 +1294,7 @@ function CnkdReturn({ entityId, trades }: { entityId: string; trades: readonly s
   const worksheetInput = {
     legalEntityId: entityId,
     year: Number(year),
-    quarter,
+    ...(cadence === 'month' ? { month } : { quarter }),
     ...(parts.length > 0 ? { split: parts as TradeRevenue } : {}),
     ...(partsBefore.length > 0 ? { splitBefore: partsBefore as TradeRevenue } : {}),
     ...(deductionAllocation !== undefined ? { deductionAllocation } : {}),
@@ -1281,12 +1308,12 @@ function CnkdReturn({ entityId, trades }: { entityId: string; trades: readonly s
   });
   const download = useMutation({
     mutationFn: async () => {
-      // The yearly rule's inputs travel with the file, as with the screen: the split before the quarter and the trade that takes the threshold deduction.
+      // The yearly rule's inputs travel with the file, as with the screen: the split before the period and the trade that takes the threshold deduction.
       const response = await apiFetch(...worksheetRequest('/api/export/household-cnkd.xlsx', worksheetInput));
       const url = URL.createObjectURL(await response.blob());
       const a = document.createElement('a');
       a.href = url;
-      a.download = t('cnkdFile', { period: `${year}-Q${quarter}`, org: getCurrentOrg() ?? 'org' });
+      a.download = t('cnkdFile', { period: periodSlug, org: getCurrentOrg() ?? 'org' });
       a.click();
       URL.revokeObjectURL(url);
     },
@@ -1298,8 +1325,11 @@ function CnkdReturn({ entityId, trades }: { entityId: string; trades: readonly s
     if (liveData !== undefined) setLastSheet({ key: periodKey, data: liveData });
   }, [liveData, periodKey]);
   const data = liveData ?? (deductionDraft !== null && lastSheet?.key === periodKey ? lastSheet.data : undefined);
-  // A quarter that has not ended shows running figures as a preview: the file is refused for it by the server (#3217), so the button waits too and the note says from which day.
-  const quarterOpen = data !== undefined && cnkdQuarterOpen(data.period.to, today);
+  // The sheet decides, not today's profile: a period before a change of method is the other method's sheet. Only while it loads is the profile's method used (first paint); when it failed, no method is assumed and the error says why.
+  const held = data ? data.pitHeld === true : sheet.isLoading && income;
+  const isMonthlySheet = data ? data.period.month !== undefined : cadence === 'month';
+  // A period that has not ended shows running figures as a preview: the file is refused for it by the server (#3217, #6875), so the button waits too and the note says from which day.
+  const periodOpen = data !== undefined && cnkdQuarterOpen(data.period.to, today);
   const dataBefore = data?.yearToDate.revenueBefore;
   useEffect(() => {
     if (dataBefore !== undefined) setSeenBefore({ key: periodKey, amount: dataBefore });
@@ -1315,29 +1345,86 @@ function CnkdReturn({ entityId, trades }: { entityId: string; trades: readonly s
   const provisionalForReader = data?.commentary ? <span className="sr-only">{t('cnkdProvisional')}</span> : null;
   return (
     <Card className="mb-6 block p-4" data-testid="household-cnkd">
-      <h2 className="text-sm font-semibold text-foreground">{t('cnkdTitle')}</h2>
-      <p className="mb-3 text-sm text-muted-foreground">{t('cnkdHint')}</p>
+      <h2 className="text-sm font-semibold text-foreground">{t(cadence === 'month' ? 'cnkdMonthlyTitle' : 'cnkdTitle')}</h2>
+      <p className="mb-3 text-sm text-muted-foreground">{t(held ? 'cnkdIncomeHint' : 'cnkdHint')}</p>
       <div className="mb-3 flex flex-wrap items-end gap-3">
         <div className="space-y-1">
-          <Label htmlFor="cnkd-year">{t('kinds.year')}</Label>
-          <Input id="cnkd-year" className="w-24" inputMode="numeric" maxLength={4} value={year} onChange={(e) => changePeriod(e.target.value, quarter)} />
+          <span className="block text-xs font-medium text-foreground" id="cnkd-cadence-label">
+            {t('cnkdCadenceLabel')}
+          </span>
+          <div className="inline-flex rounded-md border border-border p-0.5" role="group" aria-labelledby="cnkd-cadence-label" data-testid="household-cnkd-cadence">
+            <Button
+              type="button"
+              size="sm"
+              variant={cadence === 'quarter' ? 'default' : 'ghost'}
+              className="min-h-11 px-3"
+              aria-pressed={cadence === 'quarter'}
+              onClick={() => changeCadence('quarter')}
+              data-testid="household-cnkd-cadence-quarter"
+            >
+              {t('cnkdCadenceQuarter')}
+            </Button>
+            <Button
+              type="button"
+              size="sm"
+              variant={cadence === 'month' ? 'default' : 'ghost'}
+              className="min-h-11 px-3"
+              aria-pressed={cadence === 'month'}
+              onClick={() => changeCadence('month')}
+              data-testid="household-cnkd-cadence-month"
+            >
+              {t('cnkdCadenceMonth')}
+            </Button>
+          </div>
         </div>
         <div className="space-y-1">
-          <Label htmlFor="cnkd-quarter">{t('kinds.quarter')}</Label>
-          <NativeSelect id="cnkd-quarter" value={String(quarter)} onChange={(e) => changePeriod(year, Number(e.target.value) as 1 | 2 | 3 | 4)}>
-            {['1', '2', '3', '4'].map((q) => (
-              <NativeSelectOption key={q} value={q}>{`Q${q}`}</NativeSelectOption>
-            ))}
-          </NativeSelect>
+          <Label htmlFor="cnkd-year">{t('kinds.year')}</Label>
+          <Input
+            id="cnkd-year"
+            className="min-h-11 w-24"
+            inputMode="numeric"
+            maxLength={4}
+            value={year}
+            onChange={(e) => (cadence === 'month' ? changeMonthPeriod(e.target.value, month) : changePeriod(e.target.value, quarter))}
+          />
         </div>
-        <Button variant="outline" loading={download.isPending} disabled={!liveData || liveData.totals === null || badDeduction || quarterOpen} aria-describedby={quarterOpen ? 'household-cnkd-open-note' : undefined} onClick={() => download.mutate()} data-testid="household-cnkd-download">
+        {cadence === 'month' ? (
+          <div className="space-y-1">
+            <Label htmlFor="cnkd-month">{t('kinds.month')}</Label>
+            <NativeSelect id="cnkd-month" className="min-h-11" value={String(month)} onChange={(e) => changeMonthPeriod(year, Number(e.target.value))} data-testid="household-cnkd-month">
+              {HOUSEHOLD_CNKD_MONTHS.map((m) => (
+                <NativeSelectOption key={m} value={String(m)}>
+                  {t('cnkdMonthOption', { month: String(m) })}
+                </NativeSelectOption>
+              ))}
+            </NativeSelect>
+          </div>
+        ) : (
+          <div className="space-y-1">
+            <Label htmlFor="cnkd-quarter">{t('kinds.quarter')}</Label>
+            <NativeSelect id="cnkd-quarter" className="min-h-11" value={String(quarter)} onChange={(e) => changePeriod(year, Number(e.target.value) as 1 | 2 | 3 | 4)}>
+              {['1', '2', '3', '4'].map((q) => (
+                <NativeSelectOption key={q} value={q}>{`Q${q}`}</NativeSelectOption>
+              ))}
+            </NativeSelect>
+          </div>
+        )}
+        <Button
+          variant="outline"
+          className="min-h-11"
+          loading={download.isPending}
+          disabled={held || !liveData || liveData.totals === null || badDeduction || periodOpen}
+          aria-describedby={periodOpen ? 'household-cnkd-open-note' : undefined}
+          onClick={() => download.mutate()}
+          data-testid="household-cnkd-download"
+        >
           {t('download')}
         </Button>
       </div>
       {trades.length > 1 && (
         <fieldset className="mb-3" data-testid="household-cnkd-split">
           <legend className="mb-1 text-xs text-subtle-foreground">{t('splitTitle')}</legend>
-          <p className="mb-2 text-xs text-muted-foreground">{t('splitHint')}</p>
+          <p className="mb-2 text-xs text-muted-foreground">{t(cadence === 'month' ? 'splitHintMonthly' : 'splitHint')}</p>
           {badSplit && (
             <p className="mb-2 text-xs text-destructive" role="alert" data-testid="household-cnkd-split-invalid">
               {t('splitInvalid')}
@@ -1355,8 +1442,8 @@ function CnkdReturn({ entityId, trades }: { entityId: string; trades: readonly s
       )}
       {askBefore && beforeAmount !== null && !/^0+(\.0+)?$/.test(beforeAmount) && (
         <fieldset className="mb-3" data-testid="household-cnkd-split-before">
-          <legend className="mb-1 text-xs text-subtle-foreground">{t('splitBeforeTitle')}</legend>
-          <p className="mb-2 text-xs text-muted-foreground">{t('splitBeforeHint', { amount: f.money(beforeAmount) })}</p>
+          <legend className="mb-1 text-xs text-subtle-foreground">{t(cadence === 'month' ? 'splitBeforeTitleMonthly' : 'splitBeforeTitle')}</legend>
+          <p className="mb-2 text-xs text-muted-foreground">{t(cadence === 'month' ? 'splitBeforeHintMonthly' : 'splitBeforeHint', { amount: f.money(beforeAmount) })}</p>
           {badBefore && (
             <p className="mb-2 text-xs text-destructive" role="alert" data-testid="household-cnkd-split-before-invalid">
               {t('splitInvalid')}
@@ -1377,9 +1464,9 @@ function CnkdReturn({ entityId, trades }: { entityId: string; trades: readonly s
       {download.error && <ErrorText>{errorMessage(download.error)}</ErrorText>}
       {data && (
         <>
-          {quarterOpen && (
+          {periodOpen && (
             <Alert role="note" className="mb-3" id="household-cnkd-open-note" data-testid="household-cnkd-open">
-              <AlertDescription>{t('cnkdQuarterOpen', { date: f.date(cnkdAvailableFrom(data.period.to)) })}</AlertDescription>
+              <AlertDescription>{t(isMonthlySheet ? 'cnkdMonthOpen' : 'cnkdQuarterOpen', { date: f.date(cnkdAvailableFrom(data.period.to)) })}</AlertDescription>
             </Alert>
           )}
           <Alert className="mb-3" data-testid="household-cnkd-notice">
@@ -1391,14 +1478,28 @@ function CnkdReturn({ entityId, trades }: { entityId: string; trades: readonly s
                 {t('cnkdDraft')}
                 <ul className="mt-1 list-disc pl-5">
                   {data.unconfirmed.map((u) => (
-                    <li key={`${u.kind}-${u.key}`}>{u.kind === 'form' ? t('cnkdUnconfirmedForm', { key: u.key, date: f.date(u.effectiveFrom) }) : u.kind === 'threshold' ? t('cnkdUnconfirmedThreshold', { date: f.date(u.effectiveFrom) }) : u.kind === 'reduction' ? t(u.key === 'pit' ? 'cnkdUnconfirmedPitReduction' : 'cnkdUnconfirmedReduction', { date: f.date(u.effectiveFrom) }) : t('cnkdUnconfirmedRate', { trade: t(`tradeNames.${u.key as (typeof HOUSEHOLD_TRADES)[number]}`), date: f.date(u.effectiveFrom) })}</li>
+                    <li key={`${u.kind}-${u.key}`}>{u.kind === 'form' ? t('cnkdUnconfirmedForm', { key: u.key, date: f.date(u.effectiveFrom) }) : u.kind === 'threshold' ? t('cnkdUnconfirmedThreshold', { date: f.date(u.effectiveFrom) }) : u.kind === 'reduction' ? t(u.key === 'pit' ? 'cnkdUnconfirmedPitReduction' : 'cnkdUnconfirmedReduction', { date: f.date(u.effectiveFrom) }) : u.kind === 'rule' ? t('cnkdUnconfirmedRule') : t('cnkdUnconfirmedRate', { trade: t(`tradeNames.${u.key as (typeof HOUSEHOLD_TRADES)[number]}`), date: f.date(u.effectiveFrom) })}</li>
                   ))}
                 </ul>
               </AlertDescription>
             </Alert>
           )}
+          {data.pitHeld && (
+            <Alert className="mb-3" data-testid="household-cnkd-pit-held">
+              <AlertDescription>{t(isMonthlySheet ? 'cnkdPitHeldMonthly' : 'cnkdPitHeld')}</AlertDescription>
+            </Alert>
+          )}
           <p className="mb-2 text-sm text-muted-foreground">{t('cnkdPeriod', { from: f.date(data.period.from), to: f.date(data.period.to), revenue: f.money(data.revenue) })}</p>
-          <DataTable stickyFirstCol numeric={[1, 2, 3, 4, 5]} head={[t('cnkdColumns.trade'), t('cnkdColumns.revenue'), t('cnkdColumns.vatPercent'), t('cnkdColumns.vat'), t('cnkdColumns.pitPercent'), t('cnkdColumns.pit')]}>
+          {data.period.dueDate && (
+            <p className="mb-2 text-sm text-muted-foreground" data-testid="household-cnkd-due-date">
+              {t(isMonthlySheet ? 'cnkdMonthlyDueDate' : 'cnkdQuarterlyDueDate', { date: f.date(data.period.dueDate) })}
+            </p>
+          )}
+          <DataTable
+            stickyFirstCol
+            numeric={held ? [1, 2, 3] : [1, 2, 3, 4, 5]}
+            head={[t('cnkdColumns.trade'), t('cnkdColumns.revenue'), t('cnkdColumns.vatPercent'), t('cnkdColumns.vat'), ...(held ? [] : [t('cnkdColumns.pitPercent'), t('cnkdColumns.pit')])]}
+          >
             {data.lines.map((l) => (
               <TableRow key={l.trade}>
                 <TableCell className="text-foreground">
@@ -1411,11 +1512,13 @@ function CnkdReturn({ entityId, trades }: { entityId: string; trades: readonly s
                   {f.money(l.vat)}
                   {provisionalForReader}
                 </TableCell>
-                <TableCell className="text-right tabular-nums">{l.pitPercent}</TableCell>
-                <TableCell className="text-right tabular-nums">
-                  {f.money(l.pit)}
-                  {provisionalForReader}
-                </TableCell>
+                {!held && <TableCell className="text-right tabular-nums">{l.pitPercent}</TableCell>}
+                {!held && (
+                  <TableCell className="text-right tabular-nums">
+                    {f.money(l.pit)}
+                    {provisionalForReader}
+                  </TableCell>
+                )}
               </TableRow>
             ))}
           </DataTable>
@@ -1425,7 +1528,7 @@ function CnkdReturn({ entityId, trades }: { entityId: string; trades: readonly s
             </Alert>
           ) : (
             <dl className="mt-3 grid grid-cols-[auto_1fr] gap-x-4 gap-y-1 text-sm" data-testid="household-cnkd-totals">
-              <dt className="text-subtle-foreground">{t('cnkdTotalTax')}</dt>
+              <dt className="text-subtle-foreground">{t(held ? 'cnkdTotalVat' : 'cnkdTotalTax')}</dt>
               <dd className="tabular-nums" data-testid="household-cnkd-tax">
                 {f.money(data.totals.tax)}
                 {provisional}
@@ -1445,7 +1548,7 @@ function CnkdReturn({ entityId, trades }: { entityId: string; trades: readonly s
               )}
               <dt className="font-medium text-foreground">{t('cnkdDue')}</dt>
               <dd className="font-medium tabular-nums" data-testid="household-cnkd-due">
-                {data.due === null ? t('cnkdDuePending') : f.money(data.due)}
+                {data.due === null ? t(data.pitHeld ? 'cnkdDuePitHeld' : 'cnkdDuePending') : f.money(data.due)}
                 {data.due === null ? null : provisional}
               </dd>
               {data.overpaid && data.overpaid !== '0' && (
@@ -1464,8 +1567,8 @@ function CnkdReturn({ entityId, trades }: { entityId: string; trades: readonly s
             ytd={data.yearToDate}
             prefix="household-cnkd-ytd"
             mark={provisional}
-            withPit
-            separatePitCut
+            withPit={!held}
+            separatePitCut={!held}
             trades={trades}
             draft={deductionDraft}
             badDraft={badDeduction}
@@ -1479,7 +1582,16 @@ function CnkdReturn({ entityId, trades }: { entityId: string; trades: readonly s
             }}
             onResetDraft={() => setDeductionDraft(null)}
           />
-          <p className="mt-3 text-xs text-muted-foreground">{t('cnkdWithheldHint')}</p>
+          {data.platformWithheldRevenue !== '0' && (
+            <div className="mt-3 rounded-md border border-border bg-muted/40 p-3 text-sm" data-testid="household-cnkd-platform-revenue">
+              <dl className="grid grid-cols-[auto_1fr] gap-x-4 gap-y-1">
+                <dt className="text-subtle-foreground">{t('cnkdPlatformRevenue')}</dt>
+                <dd className="tabular-nums font-medium">{f.money(data.platformWithheldRevenue)}</dd>
+              </dl>
+              <p className="mt-1 text-xs text-muted-foreground">{t('cnkdPlatformRevenueHint')}</p>
+            </div>
+          )}
+          <p className="mt-3 text-xs text-muted-foreground">{t(isMonthlySheet ? 'cnkdWithheldHintMonthly' : 'cnkdWithheldHint')}</p>
           {data.withheld.settlements.length > 0 && (
             <ul className="mt-1 list-disc pl-5 text-sm">
               {data.withheld.settlements.map((w) => (
@@ -1487,7 +1599,7 @@ function CnkdReturn({ entityId, trades }: { entityId: string; trades: readonly s
               ))}
             </ul>
           )}
-          <p className="mt-3 text-xs text-muted-foreground">{t('cnkdExemptNote')}</p>
+          {!held && <p className="mt-3 text-xs text-muted-foreground">{t('cnkdExemptNote')}</p>}
         </>
       )}
     </Card>
@@ -1868,8 +1980,9 @@ export function HouseholdPage({ initialEntityId }: { initialEntityId?: string | 
   const hasS2c = view.data?.books.some((b) => b.book === 'S2c') ?? false;
   const hasS2d = view.data?.books.some((b) => b.book === 'S2d') ?? false;
   const hasS2e = view.data?.books.some((b) => b.book === 'S2e') ?? false;
-  // The quarterly worksheet is for the percentage method alone today (the income method and group 1 have no quarterly worksheet here).
-  const cnkdTrades = view.data?.profile?.pitMethod === 'percentage' ? view.data.profile.trades : null;
+  // The quarterly worksheet is for the two methods that file it (group 1 files none): by percentage, and on income with the provisional PIT held (#6784).
+  const cnkdTrades = view.data?.profile?.pitMethod ? view.data.profile.trades : null;
+  const cnkdIncome = view.data?.profile?.pitMethod === 'income';
   // The yearly finalization worksheet is for the income method alone (the percentage method files the quarterly 01/CNKD).
   const qttIncome = view.data?.profile?.pitMethod === 'income';
   return (
@@ -1903,7 +2016,7 @@ export function HouseholdPage({ initialEntityId }: { initialEntityId?: string | 
           {hasS2c && <S2cBook key={entity.id} entityId={entity.id} />}
           {hasS2d && <S2dBook key={`${entity.id}-s2d`} entityId={entity.id} />}
           {hasS2e && <S2eBook key={`${entity.id}-s2e`} entityId={entity.id} />}
-          {cnkdTrades && <CnkdReturn key={entity.id} entityId={entity.id} trades={cnkdTrades} />}
+          {cnkdTrades && <CnkdReturn key={`${entity.id}-${cnkdIncome ? 'income' : 'percentage'}`} entityId={entity.id} trades={cnkdTrades} income={cnkdIncome} />}
           {qttIncome && <QttReturn key={`${entity.id}-qtt`} entityId={entity.id} canEdit={canEdit} />}
         </>
       )}

@@ -7,10 +7,18 @@ import {
   extractBranchTaskKeys,
   extractLudyTaskIdsFromText,
   extractTaskKeyMentions,
+  parseBitbucketWebhookPayload,
   parseGithubWebhookPayload,
+  parseGitlabWebhookPayload,
+  verifyBitbucketWebhookSignature,
   verifyGithubWebhookSignature,
+  verifyGitlabWebhookToken,
+  type BitbucketClient,
   type GithubClient,
+  type GitlabClient,
+  type ParsedBitbucketWebhookEvent,
   type ParsedCheckSuiteWebhookEvent,
+  type ParsedGitlabWebhookEvent,
   type ParsedIssueWebhookEvent,
   type ParsedPullRequestReviewWebhookEvent,
   type ParsedPullRequestWebhookEvent,
@@ -100,12 +108,16 @@ export type ProjectsGithubHydrateJob =
       readonly orgId: string;
       readonly projectId: string;
       readonly channelConnectionId: string;
+      readonly provider?: 'github' | 'gitlab' | 'bitbucket' | undefined;
       readonly githubRepoId?: string | undefined;
+      readonly externalRepoId?: string | undefined;
       readonly repoFullName: string;
       readonly branchName: string;
       readonly deliveryId: string;
       readonly taskNumbers: readonly number[];
       readonly taskIds: readonly string[];
+      readonly latestCommitSha?: string | null | undefined;
+      readonly latestCommitMessage?: string | null | undefined;
     };
 
 export function projectsGithubHydrateJobOptions(job: ProjectsGithubHydrateJob) {
@@ -188,11 +200,17 @@ export function projectsGithubOutboundJobOptions(job: ProjectsGithubOutboundJob)
   };
 }
 
+type ResolvedGitBindingAuth =
+  | { readonly kind: 'github_pat'; readonly provider: 'github'; readonly token: string }
+  | { readonly kind: 'github_app'; readonly provider: 'github'; readonly installationId: string }
+  | { readonly kind: 'gitlab_pat'; readonly provider: 'gitlab'; readonly token: string }
+  | { readonly kind: 'bitbucket_token'; readonly provider: 'bitbucket'; readonly token: string };
+
 async function resolveGithubBindingAuth(
   deps: { readonly runtime: Runtime; readonly broker: CredentialBroker },
   orgId: string,
   channelConnectionId: string,
-): Promise<{ kind: 'github_pat'; token: string } | { kind: 'github_app'; installationId: string } | null> {
+): Promise<ResolvedGitBindingAuth | null> {
   try {
     const sealed = await deps.runtime.query<SealedChannelCredential>(
       'kernel.channel.credential',
@@ -205,10 +223,16 @@ async function resolveGithubBindingAuth(
     );
     const decoded = JSON.parse(opened) as { accessToken?: unknown; installationId?: unknown };
     if (sealed.provider === 'github_app' && typeof decoded.installationId === 'string') {
-      return { kind: 'github_app', installationId: decoded.installationId };
+      return { kind: 'github_app', provider: 'github', installationId: decoded.installationId };
     }
     if (sealed.provider === 'github_pat' && typeof decoded.accessToken === 'string') {
-      return { kind: 'github_pat', token: decoded.accessToken };
+      return { kind: 'github_pat', provider: 'github', token: decoded.accessToken };
+    }
+    if (sealed.provider === 'gitlab_pat' && typeof decoded.accessToken === 'string') {
+      return { kind: 'gitlab_pat', provider: 'gitlab', token: decoded.accessToken };
+    }
+    if (sealed.provider === 'bitbucket_token' && typeof decoded.accessToken === 'string') {
+      return { kind: 'bitbucket_token', provider: 'bitbucket', token: decoded.accessToken };
     }
     return null;
   } catch {
@@ -216,14 +240,18 @@ async function resolveGithubBindingAuth(
   }
 }
 
+type ApplicableInboundEvent =
+  | ParsedIssueWebhookEvent
+  | ParsedPullRequestWebhookEvent
+  | ParsedPullRequestReviewWebhookEvent
+  | ParsedCheckSuiteWebhookEvent
+  | ParsedPushWebhookEvent
+  | ParsedGitlabWebhookEvent
+  | ParsedBitbucketWebhookEvent;
+
 function collectMatchesForEvent(
   binding: BindingRow,
-  parsed:
-    | ParsedIssueWebhookEvent
-    | ParsedPullRequestWebhookEvent
-    | ParsedPullRequestReviewWebhookEvent
-    | ParsedCheckSuiteWebhookEvent
-    | ParsedPushWebhookEvent,
+  parsed: ApplicableInboundEvent,
 ): Array<{ taskId?: string; taskNumber?: number; linkSource: 'manual' | 'mention' | 'branch'; closesTask: boolean }> {
   if (parsed.eventType === 'pull_request_review' || parsed.eventType === 'check_suite') {
     return [];
@@ -287,16 +315,14 @@ async function applyParsedEventToBinding(
   binding: BindingRow,
   deliveryId: string,
   eventType: string,
-  parsed:
-    | ParsedIssueWebhookEvent
-    | ParsedPullRequestWebhookEvent
-    | ParsedPullRequestReviewWebhookEvent
-    | ParsedCheckSuiteWebhookEvent
-    | ParsedPushWebhookEvent,
+  parsed: ApplicableInboundEvent,
   sendHydrate?: ((job: ProjectsGithubHydrateJob) => Promise<unknown>) | undefined,
 ): Promise<void> {
   if (!(await deps.runtime.appOn(binding.org_id, 'projects', { fresh: true }))) return;
 
+  const eventProvider: 'github' | 'gitlab' | 'bitbucket' = 'provider' in parsed ? parsed.provider : 'github';
+  const eventGithubRepoId = 'githubRepoId' in parsed ? String(parsed.githubRepoId) : undefined;
+  const eventExternalRepoId = 'externalRepoId' in parsed ? parsed.externalRepoId : eventGithubRepoId;
   const matches = collectMatchesForEvent(binding, parsed);
 
   if (parsed.eventType === 'push') {
@@ -327,12 +353,18 @@ async function applyParsedEventToBinding(
           orgId: binding.org_id,
           projectId: binding.project_id,
           channelConnectionId: binding.channel_connection_id,
-          githubRepoId: String(parsed.githubRepoId),
+          provider: eventProvider,
+          ...(eventGithubRepoId ? { githubRepoId: eventGithubRepoId } : {}),
+          ...(eventExternalRepoId ? { externalRepoId: eventExternalRepoId } : {}),
           repoFullName: parsed.repoFullName,
           branchName: parsed.branchName,
           deliveryId,
           taskNumbers: matchedNumbers,
           taskIds: matchedTaskIds,
+          ...('latestCommitSha' in parsed && parsed.latestCommitSha ? { latestCommitSha: parsed.latestCommitSha } : {}),
+          ...('latestCommitMessage' in parsed && parsed.latestCommitMessage
+            ? { latestCommitMessage: parsed.latestCommitMessage }
+            : {}),
         });
       } catch (error) {
         await sql`
@@ -430,11 +462,15 @@ async function applyParsedEventToBinding(
         { actor: SYSTEM, orgId: binding.org_id },
       );
     } else {
+      const latestCommitSha = 'latestCommitSha' in parsed ? parsed.latestCommitSha : undefined;
+      const latestCommitMessage = 'latestCommitMessage' in parsed ? parsed.latestCommitMessage : undefined;
       result = await deps.runtime.execute<GithubApplyInboundEventResult>(
         'projects.github.apply_inbound_event',
         {
           projectId: binding.project_id,
-          githubRepoId: String(parsed.githubRepoId),
+          provider: eventProvider,
+          ...(eventGithubRepoId ? { githubRepoId: eventGithubRepoId } : {}),
+          ...(eventExternalRepoId ? { externalRepoId: eventExternalRepoId } : {}),
           repoFullName: parsed.repoFullName,
           eventKind: parsed.eventType === 'issues' ? 'issue' : 'pull_request',
           action: parsed.action,
@@ -447,6 +483,8 @@ async function applyParsedEventToBinding(
           merged: parsed.eventType === 'pull_request' ? parsed.merged : false,
           draft: parsed.eventType === 'pull_request' ? parsed.draft : false,
           remoteUpdatedAt: parsed.updatedAt,
+          ...(latestCommitSha !== undefined ? { latestCommitSha } : {}),
+          ...(latestCommitMessage !== undefined ? { latestCommitMessage } : {}),
           matches,
         },
         { actor: SYSTEM, orgId: binding.org_id },
@@ -629,12 +667,15 @@ export async function processGithubWebhookBatch(
         FROM ludy_projects.github_webhook_hook_claim(${WEBHOOK_CLAIM_BATCH}::int)`.execute(deps.workerDb);
       if (claimResult.length === 0) break;
 
-      const secretCache = new Map<string, string | null>();
+      const secretCache = new Map<string, { provider: string; webhookSecret: string } | null>();
       const appOnByOrg = new Map<string, boolean>();
-      const patSecretOf = async (orgId: string, connectionId: string): Promise<string | null> => {
+      const patSecretOf = async (
+        orgId: string,
+        connectionId: string,
+      ): Promise<{ provider: string; webhookSecret: string } | null> => {
         const cacheKey = `${orgId}:${connectionId}`;
         if (secretCache.has(cacheKey)) return secretCache.get(cacheKey) ?? null;
-        let webhookSecret: string | null = null;
+        let entry: { provider: string; webhookSecret: string } | null = null;
         try {
           const sealed = await deps.runtime.query<SealedChannelCredential>(
             'kernel.channel.credential',
@@ -647,13 +688,13 @@ export async function processGithubWebhookBatch(
           );
           const parsedSecret = JSON.parse(rawSecret) as { webhookSecret?: unknown };
           if (typeof parsedSecret.webhookSecret === 'string' && parsedSecret.webhookSecret.length > 0) {
-            webhookSecret = parsedSecret.webhookSecret;
+            entry = { provider: sealed.provider, webhookSecret: parsedSecret.webhookSecret };
           }
         } catch {
-          webhookSecret = null;
+          entry = null;
         }
-        secretCache.set(cacheKey, webhookSecret);
-        return webhookSecret;
+        secretCache.set(cacheKey, entry);
+        return entry;
       };
 
       try {
@@ -680,13 +721,89 @@ export async function processGithubWebhookBatch(
             patDropped += 1;
             continue;
           }
-          const webhookSecret = await patSecretOf(row.org_id, row.connection_id);
-          if (!webhookSecret) {
+          const patCred = await patSecretOf(row.org_id, row.connection_id);
+          if (!patCred) {
             patDropped += 1;
             continue;
           }
           const rawBytes = new Uint8Array(row.body);
-          if (!verifyGithubWebhookSignature(rawBytes, row.signature_256, [webhookSecret])) {
+
+          if (patCred.provider === 'gitlab_pat') {
+            if (!row.event_type.startsWith('gitlab:')) {
+              refusedHooks.push({ rejectToken: row.reject_token, generation: Number(row.generation) });
+              patRefused += 1;
+              continue;
+            }
+            const gitlabEvent = row.event_type.slice('gitlab:'.length);
+            if (!verifyGitlabWebhookToken(row.signature_256, patCred.webhookSecret)) {
+              refusedHooks.push({ rejectToken: row.reject_token, generation: Number(row.generation) });
+              patRefused += 1;
+              continue;
+            }
+            const parsed = parseGitlabWebhookPayload(gitlabEvent, rawBytes);
+            if (!parsed) {
+              patDropped += 1;
+              continue;
+            }
+            const { rows: bindings } = await sql<BindingRow>`
+              SELECT org_id, project_id, binding_id, channel_connection_id, task_key_prefix,
+                     auto_link_mentions, auto_link_branch, inbound_in_progress_on_pr, inbound_done_on_merge,
+                     inbound_col_in_progress, inbound_col_in_review, inbound_col_done
+              FROM ludy_projects.git_provider_org_bindings(
+                ${row.org_id}::uuid,
+                ${row.connection_id}::uuid,
+                'gitlab',
+                ${parsed.externalRepoId},
+                ${parsed.repoFullName}
+              )`.execute(deps.workerDb);
+            for (const binding of bindings) {
+              await applyParsedEventToBinding(deps, binding, row.delivery_id, gitlabEvent, parsed, deps.sendHydrate);
+            }
+            patOk += 1;
+            continue;
+          }
+
+          if (patCred.provider === 'bitbucket_token') {
+            if (!row.event_type.startsWith('bitbucket:')) {
+              refusedHooks.push({ rejectToken: row.reject_token, generation: Number(row.generation) });
+              patRefused += 1;
+              continue;
+            }
+            const bitbucketEvent = row.event_type.slice('bitbucket:'.length);
+            if (!verifyBitbucketWebhookSignature(row.signature_256, rawBytes, patCred.webhookSecret)) {
+              refusedHooks.push({ rejectToken: row.reject_token, generation: Number(row.generation) });
+              patRefused += 1;
+              continue;
+            }
+            const parsed = parseBitbucketWebhookPayload(bitbucketEvent, rawBytes);
+            if (!parsed) {
+              patDropped += 1;
+              continue;
+            }
+            const { rows: bindings } = await sql<BindingRow>`
+              SELECT org_id, project_id, binding_id, channel_connection_id, task_key_prefix,
+                     auto_link_mentions, auto_link_branch, inbound_in_progress_on_pr, inbound_done_on_merge,
+                     inbound_col_in_progress, inbound_col_in_review, inbound_col_done
+              FROM ludy_projects.git_provider_org_bindings(
+                ${row.org_id}::uuid,
+                ${row.connection_id}::uuid,
+                'bitbucket',
+                ${parsed.externalRepoId},
+                ${parsed.repoFullName}
+              )`.execute(deps.workerDb);
+            for (const binding of bindings) {
+              await applyParsedEventToBinding(deps, binding, row.delivery_id, bitbucketEvent, parsed, deps.sendHydrate);
+            }
+            patOk += 1;
+            continue;
+          }
+
+          if (row.event_type.startsWith('gitlab:') || row.event_type.startsWith('bitbucket:')) {
+            refusedHooks.push({ rejectToken: row.reject_token, generation: Number(row.generation) });
+            patRefused += 1;
+            continue;
+          }
+          if (!verifyGithubWebhookSignature(rawBytes, row.signature_256, [patCred.webhookSecret])) {
             refusedHooks.push({ rejectToken: row.reject_token, generation: Number(row.generation) });
             patRefused += 1;
             continue;
@@ -733,6 +850,8 @@ export async function runGithubHydrateJob(
     readonly workerDb: Db;
     readonly broker: CredentialBroker;
     readonly github: GithubClient;
+    readonly gitlab?: GitlabClient | undefined;
+    readonly bitbucket?: BitbucketClient | undefined;
   },
   job: ProjectsGithubHydrateJob,
 ): Promise<'hydrated' | 'skipped'> {
@@ -771,11 +890,21 @@ export async function runGithubHydrateJob(
       if (!targetLink) {
         return 'skipped';
       }
-      const item = await deps.github.getIssueOrPr(auth, targetLink.repoFullName, targetLink.kind, targetLink.externalNumber);
+      let item;
+      if (auth.kind === 'gitlab_pat') {
+        if (!deps.gitlab) return 'skipped';
+        item = await deps.gitlab.getIssueOrMr(auth.token, targetLink.repoFullName, targetLink.kind, targetLink.externalNumber);
+      } else if (auth.kind === 'bitbucket_token') {
+        if (!deps.bitbucket) return 'skipped';
+        item = await deps.bitbucket.getIssueOrPr(auth.token, targetLink.repoFullName, targetLink.kind, targetLink.externalNumber);
+      } else {
+        item = await deps.github.getIssueOrPr(auth, targetLink.repoFullName, targetLink.kind, targetLink.externalNumber);
+      }
       await deps.runtime.execute(
         'projects.github.apply_inbound_event',
         {
           projectId: job.projectId,
+          provider: auth.provider,
           repoFullName: item.repoFullName,
           eventKind: item.kind === 'issue' ? 'issue' : 'pull_request',
           action: 'edited',
@@ -787,6 +916,7 @@ export async function runGithubHydrateJob(
           branchName: item.branchName,
           authorLogin: item.authorLogin,
           remoteUpdatedAt: item.updatedAt,
+          ...('latestCommitSha' in item && item.latestCommitSha !== undefined ? { latestCommitSha: item.latestCommitSha } : {}),
           matches: [{ taskId: job.taskId, linkSource: 'manual', closesTask: true }],
         },
         { actor: SYSTEM, orgId: job.orgId },
@@ -794,7 +924,16 @@ export async function runGithubHydrateJob(
       return 'hydrated';
     }
 
-    const pr = await deps.github.findOpenPrForBranch(auth, job.repoFullName, job.branchName);
+    let pr;
+    if (auth.kind === 'gitlab_pat') {
+      if (!deps.gitlab) return 'skipped';
+      pr = await deps.gitlab.findOpenMrForBranch(auth.token, job.repoFullName, job.branchName);
+    } else if (auth.kind === 'bitbucket_token') {
+      if (!deps.bitbucket) return 'skipped';
+      pr = await deps.bitbucket.findOpenPrForBranch(auth.token, job.repoFullName, job.branchName);
+    } else {
+      pr = await deps.github.findOpenPrForBranch(auth, job.repoFullName, job.branchName);
+    }
     if (!pr) return 'skipped';
 
     const matches = [
@@ -805,7 +944,9 @@ export async function runGithubHydrateJob(
       'projects.github.apply_inbound_event',
       {
         projectId: job.projectId,
+        provider: auth.provider,
         ...(job.githubRepoId ? { githubRepoId: job.githubRepoId } : {}),
+        ...(job.externalRepoId ? { externalRepoId: job.externalRepoId } : {}),
         repoFullName: pr.repoFullName,
         eventKind: 'pull_request',
         action: 'opened',
@@ -818,6 +959,10 @@ export async function runGithubHydrateJob(
         draft: pr.externalState === 'draft',
         merged: pr.externalState === 'merged',
         remoteUpdatedAt: pr.updatedAt,
+        ...(('latestCommitSha' in pr && pr.latestCommitSha) || job.latestCommitSha
+          ? { latestCommitSha: ('latestCommitSha' in pr && pr.latestCommitSha) || job.latestCommitSha }
+          : {}),
+        ...(job.latestCommitMessage ? { latestCommitMessage: job.latestCommitMessage } : {}),
         matches,
       },
       { actor: SYSTEM, orgId: job.orgId },
@@ -972,6 +1117,8 @@ async function runGithubCreateIssueJob(
     readonly workerDb: Db;
     readonly broker: CredentialBroker;
     readonly github: GithubClient;
+    readonly gitlab?: GitlabClient | undefined;
+    readonly bitbucket?: BitbucketClient | undefined;
   },
   job: Extract<ProjectsGithubOutboundJob, { readonly mode: 'create_issue' }>,
   meta?: { readonly retryCount?: number | undefined; readonly retryLimit?: number | undefined },
@@ -1039,18 +1186,38 @@ async function runGithubCreateIssueJob(
     }
     const issueBody = bodyParts.join('\n\n').slice(0, 4000) || undefined;
 
-    const createdItem = await deps.github.createIssue({
-      auth,
-      repoFullName: outCtx.repoFullName,
-      title: outCtx.taskTitle,
-      body: issueBody,
-    });
+    let createdItem;
+    if (auth.kind === 'gitlab_pat') {
+      if (!deps.gitlab) return 'skipped';
+      createdItem = await deps.gitlab.createIssue({
+        token: auth.token,
+        repoFullName: outCtx.repoFullName,
+        title: outCtx.taskTitle,
+        body: issueBody,
+      });
+    } else if (auth.kind === 'bitbucket_token') {
+      if (!deps.bitbucket) return 'skipped';
+      createdItem = await deps.bitbucket.createIssue({
+        token: auth.token,
+        repoFullName: outCtx.repoFullName,
+        title: outCtx.taskTitle,
+        body: issueBody,
+      });
+    } else {
+      createdItem = await deps.github.createIssue({
+        auth,
+        repoFullName: outCtx.repoFullName,
+        title: outCtx.taskTitle,
+        body: issueBody,
+      });
+    }
 
     await deps.runtime.execute<GithubRecordCreatedIssueResult>(
       'projects.github.record_created_issue',
       {
         projectId: job.projectId,
         taskId: job.taskId,
+        provider: auth.provider,
         repoFullName: createdItem.repoFullName,
         externalNumber: createdItem.number,
         externalUrl: createdItem.externalUrl,
@@ -1119,6 +1286,8 @@ export async function runGithubOutboundJob(
     readonly workerDb: Db;
     readonly broker: CredentialBroker;
     readonly github: GithubClient;
+    readonly gitlab?: GitlabClient | undefined;
+    readonly bitbucket?: BitbucketClient | undefined;
   },
   job: ProjectsGithubOutboundJob,
   meta?: { readonly retryCount?: number | undefined; readonly retryLimit?: number | undefined },
@@ -1246,18 +1415,36 @@ export async function runGithubOutboundJob(
       return 'skipped';
     }
 
-    const slashIdx = outCtx.link.repoFullName.indexOf('/');
-    const owner = slashIdx > 0 ? outCtx.link.repoFullName.slice(0, slashIdx) : '';
-    const repo = slashIdx > 0 ? outCtx.link.repoFullName.slice(slashIdx + 1) : '';
-
-    const updatedItem = await deps.github.setIssueState({
-      auth,
-      owner,
-      repo,
-      issueNumber: outCtx.link.externalNumber,
-      state: targetState,
-      kind: 'issue',
-    });
+    let updatedItem;
+    if (auth.kind === 'gitlab_pat') {
+      if (!deps.gitlab) return 'skipped';
+      updatedItem = await deps.gitlab.setIssueState({
+        token: auth.token,
+        repoFullName: outCtx.link.repoFullName,
+        issueNumber: outCtx.link.externalNumber,
+        state: targetState,
+      });
+    } else if (auth.kind === 'bitbucket_token') {
+      if (!deps.bitbucket) return 'skipped';
+      updatedItem = await deps.bitbucket.setIssueState({
+        token: auth.token,
+        repoFullName: outCtx.link.repoFullName,
+        issueNumber: outCtx.link.externalNumber,
+        state: targetState,
+      });
+    } else {
+      const slashIdx = outCtx.link.repoFullName.indexOf('/');
+      const owner = slashIdx > 0 ? outCtx.link.repoFullName.slice(0, slashIdx) : '';
+      const repo = slashIdx > 0 ? outCtx.link.repoFullName.slice(slashIdx + 1) : '';
+      updatedItem = await deps.github.setIssueState({
+        auth,
+        owner,
+        repo,
+        issueNumber: outCtx.link.externalNumber,
+        state: targetState,
+        kind: 'issue',
+      });
+    }
 
     let recordedUpdated = false;
     if (await canRecordOutboundDelivery(deps.workerDb, job.orgId, claimed.id)) {

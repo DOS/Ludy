@@ -1,7 +1,13 @@
 import ExcelJS from 'exceljs';
 import { describe, expect, it } from 'vitest';
 import { Decimal, type DecimalValue } from '@ludy/l10n-vn';
-import { buildJournalWorkbook, csvSafeText, moneyCell } from '../src/export.ts';
+import {
+  BOOK_SIGNATURE_DATE_LINE,
+  BOOK_SIGNATURE_HINTS,
+  BOOK_SIGNATURE_ROLES,
+  BOOK_SIGNATURE_ROW_COUNT,
+} from '../src/book-export-chrome.ts';
+import { buildJournalWorkbook, csvSafeText, moneyCell, type JournalExportOptions } from '../src/export.ts';
 import type { JournalEntryView } from '../src/queries.ts';
 import { expectExcelSheetNames } from './sheet-names.ts';
 
@@ -26,8 +32,8 @@ function entry(id: string, amount: string, overrides: Partial<JournalEntryView> 
   };
 }
 
-async function readBack(entries: JournalEntryView[]): Promise<ExcelJS.Worksheet> {
-  const bytes = await buildJournalWorkbook(entries, 'demo');
+async function readBack(entries: JournalEntryView[], options?: JournalExportOptions): Promise<ExcelJS.Worksheet> {
+  const bytes = await buildJournalWorkbook(entries, 'demo', 'Ludy', options);
   const workbook = new ExcelJS.Workbook();
   await workbook.xlsx.load(bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength) as ArrayBuffer);
   const sheet = workbook.getWorksheet('Bút toán');
@@ -53,13 +59,16 @@ describe('buildJournalWorkbook as a stream', () => {
     await workbook.xlsx.load(bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength) as ArrayBuffer);
     const sheet = workbook.getWorksheet('Bút toán');
     if (!sheet) throw new Error('sheet missing');
-    // Header plus one row per debit line (each entry has one debit paired with its single credit).
-    expect(sheet.rowCount).toBe(50_001);
-    expect(sheet.getRow(1).font?.bold).toBe(true);
-    expect(sheet.views[0]).toMatchObject({ state: 'frozen', ySplit: 1 });
-    expect(sheet.getRow(2).getCell(7).value).toBe('Bút toán 0');
-    expect(sheet.getRow(50_001).getCell(7).value).toBe('Bút toán 49999');
-    expect(Number(sheet.getRow(50_001).getCell(AMOUNT_COLUMN).value)).toBe(1000 + 49_999);
+    // Unit header (3 rows) + column header (1 row) + 50,000 data rows + signature footer (4 rows).
+    expect(sheet.rowCount).toBe(50_004 + BOOK_SIGNATURE_ROW_COUNT);
+    expect(sheet.getRow(4).font?.bold).toBe(true);
+    expect(sheet.views[0]).toMatchObject({ state: 'frozen', ySplit: 4 });
+    expect(sheet.getRow(5).getCell(7).value).toBe('Bút toán 0');
+    expect(sheet.getRow(50_004).getCell(7).value).toBe('Bút toán 49999');
+    expect(Number(sheet.getRow(50_004).getCell(AMOUNT_COLUMN).value)).toBe(1000 + 49_999);
+    expect(sheet.getRow(50_007).getCell(1).value).toBe(BOOK_SIGNATURE_ROLES[0]);
+    expect(sheet.getRow(50_007).getCell(5).value).toBe(BOOK_SIGNATURE_ROLES[1]);
+    expect(sheet.getRow(50_007).getCell(10).value).toBe(BOOK_SIGNATURE_ROLES[2]);
   }, 120_000);
 });
 
@@ -120,19 +129,19 @@ describe('buildJournalWorkbook', () => {
     ];
     const sheet = await readBack(amounts.map((a, i) => entry(`e${i}`, a)));
     amounts.forEach((expected, i) => {
-      const read = amountOf(sheet.getRow(i + 2).getCell(AMOUNT_COLUMN));
-      expect(read.value.eq(new Decimal(expected)), `row ${i + 2}: ${read.value.toFixed()} vs ${expected}`).toBe(true);
+      const read = amountOf(sheet.getRow(i + 5).getCell(AMOUNT_COLUMN));
+      expect(read.value.eq(new Decimal(expected)), `row ${i + 5}: ${read.value.toFixed()} vs ${expected}`).toBe(true);
       expect(read.type).toBe(new Decimal(expected).precision(true) > 15 ? 'text' : 'number');
     });
     // Text amounts hold the exact decimal string, not a rounded rendering.
-    expect(sheet.getRow(2).getCell(AMOUNT_COLUMN).value).toBe('1234567890123456.7891');
-    expect(sheet.getRow(5).getCell(AMOUNT_COLUMN).numFmt).toBe('#,##0.0000');
+    expect(sheet.getRow(5).getCell(AMOUNT_COLUMN).value).toBe('1234567890123456.7891');
+    expect(sheet.getRow(8).getCell(AMOUNT_COLUMN).numFmt).toBe('#,##0.0000');
   });
 
   it('keeps negative amounts numeric and unprefixed', async () => {
     // Ledger lines are non-negative in the database; the export still must not turn a sign into text.
     const sheet = await readBack([entry('n', '-60.25')]);
-    const cell = sheet.getRow(2).getCell(AMOUNT_COLUMN);
+    const cell = sheet.getRow(5).getCell(AMOUNT_COLUMN);
     expect(cell.type).toBe(ExcelJS.ValueType.Number);
     expect(cell.value).toBe(-60.25);
     expect(cell.numFmt).toBe('#,##0.00');
@@ -144,7 +153,7 @@ describe('buildJournalWorkbook', () => {
       document: { id: 'h', direction: 'purchase', series: '+1C26', number: '@123', issueDate: '2026-09-30', partyName: '-2+3+cmd|"/C calc"!A0', partyTaxCode: '\t=1', voided: false },
     });
     const sheet = await readBack([hostile]);
-    const row = sheet.getRow(2);
+    const row = sheet.getRow(5);
     const texts = [3, 4, 5, 6, 7].map((c) => row.getCell(c));
     for (const cell of texts) {
       expect(cell.type).toBe(ExcelJS.ValueType.String);
@@ -158,7 +167,7 @@ describe('buildJournalWorkbook', () => {
 
   it('leaves normal values unchanged', async () => {
     const sheet = await readBack([entry('ok', '1500000')]);
-    const row = sheet.getRow(2);
+    const row = sheet.getRow(5);
     expect(row.getCell(1).value).toBe('2026-10-01');
     expect(row.getCell(3).value).toBe('1C26TAA');
     expect(row.getCell(4).value).toBe('00000123');
@@ -169,5 +178,28 @@ describe('buildJournalWorkbook', () => {
     expect(row.getCell(9).value).toBe('331');
     expect(row.getCell(AMOUNT_COLUMN).value).toBe(1500000);
     expect(row.getCell(AMOUNT_COLUMN).numFmt).toBe('#,##0');
+  });
+
+  it('writes unit header block, reporting period and three signature lines (#6880)', async () => {
+    const sheet = await readBack([entry('u1', '1500000')], {
+      unit: { name: 'Công ty TNHH Minh Anh', taxCode: '0101234564', address: '123 Lê Lợi, Q.1, TP.HCM' },
+      from: '2026-10-01',
+      to: '2026-10-31',
+    });
+    expect(sheet.getRow(1).getCell(1).value).toBe('Đơn vị: Công ty TNHH Minh Anh');
+    expect(sheet.getRow(2).getCell(1).value).toBe('MST: 0101234564');
+    expect(sheet.getRow(3).getCell(1).value).toBe('Địa chỉ: 123 Lê Lợi, Q.1, TP.HCM');
+    expect(sheet.getRow(4).getCell(1).value).toBe('Sổ nhật ký chung');
+    expect(sheet.getRow(5).getCell(1).value).toBe('Kỳ báo cáo: Từ ngày 2026-10-01 đến ngày 2026-10-31');
+    expect(sheet.getRow(6).getCell(1).value).toBe('Ngày hạch toán');
+    expect(sheet.views[0]).toMatchObject({ state: 'frozen', ySplit: 6 });
+    expect(sheet.getRow(7).getCell(7).value).toBe('Mua văn phòng phẩm');
+    expect(sheet.getRow(9).getCell(10).value).toBe(BOOK_SIGNATURE_DATE_LINE);
+    expect(sheet.getRow(10).getCell(1).value).toBe(BOOK_SIGNATURE_ROLES[0]);
+    expect(sheet.getRow(10).getCell(5).value).toBe(BOOK_SIGNATURE_ROLES[1]);
+    expect(sheet.getRow(10).getCell(10).value).toBe(BOOK_SIGNATURE_ROLES[2]);
+    expect(sheet.getRow(11).getCell(1).value).toBe(BOOK_SIGNATURE_HINTS[0]);
+    expect(sheet.getRow(11).getCell(5).value).toBe(BOOK_SIGNATURE_HINTS[1]);
+    expect(sheet.getRow(11).getCell(10).value).toBe(BOOK_SIGNATURE_HINTS[2]);
   });
 });

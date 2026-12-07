@@ -17,7 +17,8 @@ import { NativeSelect, NativeSelectOption } from '@ludy/ui/components/native-sel
 import { TableCell, TableRow } from '@ludy/ui/components/table';
 import { StepUpPrompt } from '../components/two-factor.tsx';
 import { HrBhxhC12ReconcilePanel } from '../components/hr-bhxh-c12-panel.tsx';
-import { DataTable, ErrorText, PageHeader } from '../components/ui.tsx';
+import { HrPitFinalizationPanel } from '../components/hr-pit-finalization-panel.tsx';
+import { DataTable, ErrorText, Notice, PageHeader } from '../components/ui.tsx';
 import { useFormat } from '../i18n/provider.tsx';
 import { apiFetch, client, clientForOrg, errorMessage, getCurrentOrg, isStepUpRequired } from '../lib/api.ts';
 
@@ -163,6 +164,7 @@ export function HrDeclarationsContent({ orgSlug }: { orgSlug: string }) {
   // The document shown: read on a click (a sensitive read leaves an audit row), scoped to the active org, kind, and period so a loaded list never lingers across org switches or stale reads.
   const [doc, setDoc] = useState<{ orgSlug: string; period: string; kind: HrDeclarationKind; document: HrDeclarationDocument } | null>(null);
   const [checkState, setCheckState] = useState<{ orgSlug: string; period: string; kind: HrLaborCheckKind; result: HrLaborCheckResult } | null>(null);
+  const [actionNotice, setActionNotice] = useState<{ orgSlug: string; period: string; kind: HrDeclarationKind; message: string } | null>(null);
   const currentSelection: DeclarationSelection = { orgSlug, kind, period };
   const selectionRef = useRef<DeclarationSelection>(currentSelection);
   selectionRef.current = currentSelection;
@@ -193,12 +195,19 @@ export function HrDeclarationsContent({ orgSlug }: { orgSlug: string }) {
       );
       const blob = await response.blob();
       if (!isCurrentDeclarationRequest(vars, selectionRef.current, downloadReqRef.current)) return;
+      const filename = t('downloadFile', { kind: vars.kind, period: vars.period });
       const url = URL.createObjectURL(blob);
       const a = document.createElement('a');
       a.href = url;
-      a.download = t('downloadFile', { kind: vars.kind, period: vars.period });
+      a.download = filename;
       a.click();
       URL.revokeObjectURL(url);
+      setActionNotice({
+        orgSlug: vars.orgSlug,
+        period: vars.period,
+        kind: vars.kind,
+        message: t('downloadSuccess', { filename }),
+      });
     },
   });
   const laborCheck = useMutation({
@@ -221,6 +230,7 @@ export function HrDeclarationsContent({ orgSlug }: { orgSlug: string }) {
       prevOrgRef.current = orgSlug;
       setDoc(null);
       setCheckState(null);
+      setActionNotice(null);
       resetMutationsRef.current();
     }
     return () => {
@@ -234,6 +244,7 @@ export function HrDeclarationsContent({ orgSlug }: { orgSlug: string }) {
     view.mutate({ orgSlug, kind, period, requestId });
   };
   const startDownload = () => {
+    setActionNotice(null);
     const requestId = (downloadReqRef.current += 1);
     download.mutate({ orgSlug, kind, period, requestId });
   };
@@ -253,6 +264,10 @@ export function HrDeclarationsContent({ orgSlug }: { orgSlug: string }) {
   const stepUp = isStepUpRequired(viewErrorForCurrent) ? 'view' : isStepUpRequired(downloadErrorForCurrent) ? 'download' : null;
   const shown = doc && doc.orgSlug === orgSlug && doc.kind === kind && doc.period === period ? doc.document : null;
   const shownCheck = checkState && checkState.orgSlug === orgSlug && checkState.kind === kind && checkState.period === period ? checkState.result : null;
+  const shownActionNotice =
+    actionNotice && actionNotice.orgSlug === orgSlug && actionNotice.kind === kind && actionNotice.period === period
+      ? actionNotice.message
+      : null;
   return (
     <>
       <div className="print:hidden">
@@ -343,7 +358,14 @@ export function HrDeclarationsContent({ orgSlug }: { orgSlug: string }) {
             </Button>
           )}
           {shown && (
-            <Button variant="outline" onClick={() => window.print()} data-testid="hr-decl-print">
+            <Button
+              variant="outline"
+              onClick={() => {
+                setActionNotice({ orgSlug, period, kind, message: t('printSuccess') });
+                window.print();
+              }}
+              data-testid="hr-decl-print"
+            >
               {t('print')}
             </Button>
           )}
@@ -362,6 +384,11 @@ export function HrDeclarationsContent({ orgSlug }: { orgSlug: string }) {
         {viewErrorForCurrent && !isStepUpRequired(viewErrorForCurrent) && <ErrorText>{errorMessage(viewErrorForCurrent)}</ErrorText>}
         {downloadErrorForCurrent && !isStepUpRequired(downloadErrorForCurrent) && <ErrorText>{errorMessage(downloadErrorForCurrent)}</ErrorText>}
         {laborCheckErrorForCurrent && <ErrorText>{errorMessage(laborCheckErrorForCurrent)}</ErrorText>}
+        {shownActionNotice && (
+          <div className="mt-3" data-testid="hr-decl-action-notice">
+            <Notice>{shownActionNotice}</Notice>
+          </div>
+        )}
       </Card>
       {shownCheck && (
         <Card className="mb-6 block p-4 print:hidden" data-testid="hr-decl-ly-result">
@@ -486,6 +513,7 @@ export function HrDeclarationsContent({ orgSlug }: { orgSlug: string }) {
         </article>
       )}
       <HrBhxhC12ReconcilePanel key={orgSlug} orgSlug={orgSlug} />
+      <HrPitFinalizationPanel orgSlug={orgSlug} {...(Number(year) ? { initialYear: Number(year) } : {})} />
     </>
   );
 }

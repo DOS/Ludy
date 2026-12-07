@@ -12,8 +12,8 @@
 // - finance.depreciation.record: runs only through kernel.proposal.approve (R3, P10 four-eyes, P11 fresh MFA, P12). It
 //   builds the month again from the register and refuses a proposal that no longer matches, then posts the voucher
 //   like any NVK (journal-voucher.ts) and writes one depreciation line per asset.
-// A month posted by mistake is undone by reversing its entry; its depreciation lines stay, so the month is not posted
-// twice by accident: posting it again is a general journal voucher by hand.
+// A month posted by mistake is undone by reversing its entry; its depreciation line stays (append-only) and no longer counts (#6860), and the month can be posted again as the next generation of the line
+// (#6715), except for an asset that has ended: its disposal voucher takes those months into 811.
 import { sql } from 'kysely';
 import { z } from 'zod';
 import {
@@ -29,6 +29,7 @@ import {
   type DepreciationProposal,
   type FixedAsset,
   type FixedAssetDisposal,
+  type FixedAssetDisposalState,
   type JournalVoucherRequest,
   type UnregisteredAssets,
 } from '@ludy/kernel-contract';
@@ -292,6 +293,37 @@ async function disposalVoucherRequest(ctx: QueryContext, asset: AssetRow, ended:
   return { date, description: memo, lines, legalEntityId: asset.legal_entity_id };
 }
 
+// The live link of an asset's end: its latest row of fixed_asset_end_proposal (#6715), or null when it has none, which is an end made before the table (nothing says whether a voucher was asked for it).
+async function endLink(ctx: QueryContext, assetId: string): Promise<{ proposalId: string | null } | null> {
+  const row = await ctx.trx
+    .selectFrom('ludy_finance.fixed_asset_end_proposal')
+    .select('proposal_id')
+    .where('org_id', '=', ctx.orgId)
+    .where('asset_id', '=', assetId)
+    .orderBy('created_at', 'desc')
+    .orderBy('id', 'desc')
+    .limit(1)
+    .executeTakeFirst();
+  return row ? { proposalId: row.proposal_id } : null;
+}
+
+// An asset that already ended is asked for its disposal voucher again (#6715): only to propose one (a plain second end stays refused), only for an end that has a link (an end before the table has none, so Ludy
+// cannot tell whether a voucher waits or posted), only for the month the end already holds, and only while no proposal of it waits or stands. An asset ended as something else, or whose proposal was rejected,
+// failed or expired, gets another. A posted voucher that was reversed is not handled here. The ended row itself is never touched: the new proposal is a new row of fixed_asset_end_proposal.
+async function refuseSecondEnd(ctx: QueryContext, asset: AssetRow, input: z.infer<typeof zFixedAssetEnd>): Promise<void> {
+  const link = input.disposal ? await endLink(ctx, asset.id) : null;
+  if (!link) throw new DomainError('ASSET_ENDED', 409, 'Tài sản này đã dừng');
+  const endedMonth = monthOf(asset.ended_month as string);
+  if (endedMonth !== input.month) {
+    throw new DomainError('ASSET_END_MONTH_SET', 422, `Tài sản đã dừng từ tháng ${monthLabel(endedMonth)}; chứng từ thanh lý chỉ lập lại cho tháng đó`, { endedMonth });
+  }
+  if (!link.proposalId) return;
+  const proposal = await ctx.trx.selectFrom('ludy_kernel.proposal').select('status').where('org_id', '=', ctx.orgId).where('id', '=', link.proposalId).executeTakeFirst();
+  if (proposal && ['pending', 'approved', 'executed'].includes(proposal.status)) {
+    throw new DomainError('ASSET_DISPOSAL_PROPOSED', 409, 'Tài sản này đã có chứng từ thanh lý đang chờ duyệt hoặc đã ghi sổ', { proposalId: link.proposalId, status: proposal.status });
+  }
+}
+
 export const endFixedAsset = defineCommand({
   name: 'finance.fixed_asset.end',
   input: zFixedAssetEnd,
@@ -303,8 +335,10 @@ export const endFixedAsset = defineCommand({
     if (ctx.actor.type !== 'user') throw new DomainError('FORBIDDEN', 403, 'Chỉ người dùng mới dừng được tài sản');
     const asset = await assetRows(ctx).where('id', '=', input.assetId).forUpdate().executeTakeFirst();
     if (!asset) throw new DomainError('NOT_FOUND', 404, 'Không tìm thấy tài sản');
-    if (asset.ended_month) throw new DomainError('ASSET_ENDED', 409, 'Tài sản này đã dừng');
-    const ended = firstDay(input.month);
+    // An ended asset can be ended again only to get its disposal voucher proposed again (#6715): the end itself stays as it was, set once.
+    const resume = asset.ended_month !== null;
+    if (asset.ended_month) await refuseSecondEnd(ctx, asset, input);
+    const ended = asset.ended_month ?? firstDay(input.month);
     if (monthsBetween(asset.start_month, ended) < -1) {
       throw new DomainError('ASSET_END_BEFORE_START', 422, `Tháng dừng phải từ tháng trước tháng bắt đầu ${monthLabel(monthOf(asset.start_month))}`);
     }
@@ -340,20 +374,35 @@ export const endFixedAsset = defineCommand({
     }
     // Disposed of or written off: the voucher is built from what the books hold now, before the asset is stopped, so a refusal leaves the asset as it was.
     const disposal = input.disposal ? await disposalVoucherRequest(ctx, asset, ended, input.disposal, posted?.total ?? '0', Number(lineMonths?.months ?? 0)) : null;
-    await ctx.trx
-      .updateTable('ludy_finance.fixed_asset')
-      .set({ ended_month: ended, end_reason: input.reason, ended_by: ctx.actor.userId })
-      .where('org_id', '=', ctx.orgId)
-      .where('id', '=', asset.id)
-      .execute();
-    // A person approves the voucher like any posting (R3, four-eyes, fresh MFA); nothing posts here. One per asset: an ended asset cannot be ended again.
+    if (!resume) {
+      await ctx.trx
+        .updateTable('ludy_finance.fixed_asset')
+        .set({ ended_month: ended, end_reason: input.reason, ended_by: ctx.actor.userId })
+        .where('org_id', '=', ctx.orgId)
+        .where('id', '=', asset.id)
+        .execute();
+    }
+    // A person approves the voucher like any posting (R3, four-eyes, fresh MFA); nothing posts here. One waits or stands per asset: another is asked for only after the first was rejected, failed or expired.
     const proposal = disposal ? await ctx.run<{ proposalId: string }>('kernel.proposal.request', { command: JOURNAL_VOUCHER_COMMAND, input: disposal }) : null;
     const proposalId = proposal?.proposalId ?? null;
-    ctx.audit({ asset_id: asset.id, ended_month: input.month, ...(input.disposal ? { disposal: input.disposal, proposal_id: proposalId } : {}) });
-    await ctx.activity('finance.fixed_asset', asset.id, 'fixed_asset.ended', `Dừng tài sản: ${asset.name}`);
+    // The link: a row for every end made now (the proposal is null when none was asked for, so a later disposal is allowed) and for every later proposal; the latest row is the live one.
+    await ctx.trx
+      .insertInto('ludy_finance.fixed_asset_end_proposal')
+      .values({ org_id: ctx.orgId, asset_id: asset.id, proposal_id: proposalId, created_by: ctx.actor.userId })
+      .execute();
+    ctx.audit({ asset_id: asset.id, ended_month: monthOf(ended), ...(resume ? { again: true } : {}), ...(input.disposal ? { disposal: input.disposal, proposal_id: proposalId } : {}) });
+    await ctx.activity('finance.fixed_asset', asset.id, 'fixed_asset.ended', `${resume ? 'Lập lại chứng từ thanh lý' : 'Dừng tài sản'}: ${asset.name}`);
     return { assetId: asset.id, proposalId };
   },
 });
+
+function disposalState(asset: AssetRow, link: { proposal_id: string | null; proposal_status: string | null } | undefined): FixedAssetDisposalState {
+  if (asset.kind !== 'fixed_asset' || asset.ended_month === null) return 'none';
+  if (!link) return 'not_tracked';
+  if (link.proposal_status === 'pending' || link.proposal_status === 'approved') return 'waiting';
+  if (link.proposal_status === 'executed') return 'done';
+  return 'can_propose';
+}
 
 export const fixedAssetsQuery = defineQuery({
   name: 'finance.fixed_assets.list',
@@ -374,6 +423,24 @@ export const fixedAssetsQuery = defineQuery({
       .groupBy('asset_id')
       .execute();
     const byAsset = new Map(posted.map((p) => [p.asset_id, p]));
+    // Latest disposal proposal link per ended fixed asset in one bounded batch query (#6902).
+    const endedFixedIds = assets.filter((a) => a.kind === 'fixed_asset' && a.ended_month !== null).map((a) => a.id);
+    const endLinks =
+      endedFixedIds.length === 0
+        ? []
+        : await ctx.trx
+            .selectFrom('ludy_finance.fixed_asset_end_proposal as e')
+            .leftJoin('ludy_kernel.proposal as p', (join) => join.onRef('p.org_id', '=', 'e.org_id').onRef('p.id', '=', 'e.proposal_id'))
+            .distinctOn('e.asset_id')
+            .select(['e.asset_id', 'e.proposal_id', 'p.status as proposal_status'])
+            .where('e.org_id', '=', ctx.orgId)
+            .where('e.legal_entity_id', '=', legalEntityId)
+            .where('e.asset_id', 'in', endedFixedIds)
+            .orderBy('e.asset_id')
+            .orderBy('e.created_at', 'desc')
+            .orderBy('e.id', 'desc')
+            .execute();
+    const linkByAsset = new Map(endLinks.map((l) => [l.asset_id, l]));
     return assets.map((a) => {
       const p = byAsset.get(a.id);
       const total = p ? canonical(money(p.posted)) : '0';
@@ -395,6 +462,7 @@ export const fixedAssetsQuery = defineQuery({
         postedMonths: p ? Number(p.months) : 0,
         remaining: remainingValue(a.cost, [a.brought_forward_amount, total]),
         lastPostedMonth: p?.last ? monthOf(p.last) : null,
+        disposal: disposalState(a, linkByAsset.get(a.id)),
       };
     });
   },
@@ -530,18 +598,21 @@ async function buildDepreciation(ctx: QueryContext, month: string, legalEntityId
     .where('legal_entity_id', '=', legalEntityId)
     .where('month', '=', firstDay(month))
     .execute();
-  // Every line holds its month, a reversed one too: the table keeps one line per asset and month, so a month whose entry was reversed cannot be posted again here (#6715). It is told apart from a month that stands.
-  const posted = new Set(done.map((d) => d.asset_id));
-  const reversed = new Set(done.filter((d) => !d.live).map((d) => d.asset_id));
-  const open = due.filter((d) => !posted.has(d.asset.id));
+  // A month stands while a line of it has its entry (liveDepreciationLine); when every line of it was reversed (#6715) the month is open again and is posted as the next generation of the line (the table keeps
+  // one live line per asset and month). Except for an asset that has ended: its disposal voucher (when it has one) takes the depreciation of the months it still counts into 811, and nothing here tells whether
+  // it has one, so a reversed month of an ended asset is not depreciated again.
+  const standing = new Set(done.filter((d) => d.live).map((d) => d.asset_id));
+  const reversedOf = new Set(done.filter((d) => !standing.has(d.asset_id)).map((d) => d.asset_id));
+  const heldBackRows = due.filter((d) => reversedOf.has(d.asset.id) && d.asset.ended_month !== null);
+  const heldBackIds = new Set(heldBackRows.map((d) => d.asset.id));
+  const open = due.filter((d) => !standing.has(d.asset.id) && !heldBackIds.has(d.asset.id));
   if (open.length === 0) {
-    const gone = due.filter((d) => reversed.has(d.asset.id));
-    if (gone.length > 0) {
+    if (heldBackRows.length > 0) {
       throw new DomainError(
         'DEPRECIATION_REVERSED',
         409,
-        `Bút toán khấu hao tháng ${monthLabel(month)} của ${gone.length} tài sản đã bị đảo, nên tháng này chưa có khấu hao trong sổ; Ludy chưa cho khấu hao lại một tháng đã đảo, hãy ghi bút toán khấu hao tay hoặc nhờ người quản trị`,
-        { month, assets: gone.map((d) => ({ id: d.asset.id, name: d.asset.name })) },
+        `Bút toán khấu hao tháng ${monthLabel(month)} của ${heldBackRows.length} tài sản đã bị đảo, nhưng tài sản đã dừng nên chưa khấu hao lại được tháng này; nếu tài sản đã có chứng từ thanh lý thì tháng này đã nằm trong đó, nếu không hãy ghi bút toán khấu hao tay hoặc nhờ người quản trị`,
+        { month, assets: heldBackRows.map((d) => ({ id: d.asset.id, name: d.asset.name })) },
       );
     }
     throw new DomainError('DEPRECIATION_DONE', 409, `Tháng ${monthLabel(month)} đã khấu hao và phân bổ rồi`);
@@ -576,6 +647,7 @@ async function buildDepreciation(ctx: QueryContext, month: string, legalEntityId
     ...sorted(debit).map(([account, v]) => ({ account, party: null, debit: canonical(v), credit: '0' })),
     ...sorted(credit).map(([account, v]) => ({ account, party: null, debit: '0', credit: canonical(v) })),
   ];
+  const heldBack = heldBackRows.map((d) => ({ assetId: d.asset.id, name: d.asset.name, month }));
   const built = {
     date,
     description: `Khấu hao TSCĐ và phân bổ chi phí trả trước tháng ${monthLabel(month)}`,
@@ -583,6 +655,7 @@ async function buildDepreciation(ctx: QueryContext, month: string, legalEntityId
     total: journalVoucherTotal(lines),
     depreciationMonth: month,
     assets: open.map((d) => ({ assetId: d.asset.id, amount: d.amount })),
+    ...(heldBack.length > 0 ? { heldBack } : {}),
     legalEntityId,
   };
   const parsed = zDepreciationProposal.safeParse(built);
@@ -633,9 +706,28 @@ export const recordDepreciation = defineCommand({
       throw new DomainError('DEPRECIATION_STALE', 409, `Sổ tài sản đã thay đổi từ khi lập đề xuất khấu hao tháng ${monthLabel(month)}; hãy từ chối đề xuất này và lập lại`);
     }
     const result = await postJournalVoucher(ctx, { ...payload, legalEntityId });
+    // The next generation of each asset's line for the month: 1 for a month never posted, one more for a month whose earlier entry was reversed (the database lets it in only then).
+    const earlier = await ctx.trx
+      .selectFrom('ludy_finance.depreciation_line')
+      .select(['asset_id', (eb) => eb.fn.max('generation').as('generation')])
+      .where('org_id', '=', ctx.orgId)
+      .where('month', '=', firstDay(month))
+      .where('asset_id', 'in', payload.assets.map((a) => a.assetId))
+      .groupBy('asset_id')
+      .execute();
+    const generations = new Map(earlier.map((e) => [e.asset_id, Number(e.generation)]));
     await ctx.trx
       .insertInto('ludy_finance.depreciation_line')
-      .values(payload.assets.map((a) => ({ org_id: ctx.orgId, asset_id: a.assetId, month: firstDay(month), amount: a.amount, entry_id: result.journalEntryId })))
+      .values(
+        payload.assets.map((a) => ({
+          org_id: ctx.orgId,
+          asset_id: a.assetId,
+          month: firstDay(month),
+          amount: a.amount,
+          entry_id: result.journalEntryId,
+          generation: (generations.get(a.assetId) ?? 0) + 1,
+        })),
+      )
       .execute();
     return result;
   },

@@ -18,7 +18,7 @@ import { Card } from '@ludy/ui/components/card';
 import { Input } from '@ludy/ui/components/input';
 import { Label } from '@ludy/ui/components/label';
 import { NativeSelect, NativeSelectOption } from '@ludy/ui/components/native-select';
-import { DataTable, ErrorText, TableSkeleton } from './ui.tsx';
+import { DataTable, ErrorText, LoadError, TableSkeleton } from './ui.tsx';
 import { TableCell, TableRow } from '@ludy/ui/components/table';
 import { useFormat } from '../i18n/provider.tsx';
 import { client, errorMessage, orpc, queryClient } from '../lib/api.ts';
@@ -177,29 +177,29 @@ export function HrHolidayCalendarPanel({ legalEntityId, year, onChanged }: HrHol
 
       {upsertMut.error && <ErrorText>{errorMessage(upsertMut.error)}</ErrorText>}
       {deleteMut.error && <ErrorText>{errorMessage(deleteMut.error)}</ErrorText>}
-      {q.error && <ErrorText>{errorMessage(q.error)}</ErrorText>}
+      {q.error && <LoadError error={q.error} refetch={q.refetch} isFetching={q.isFetching} />}
 
       {q.isLoading ? (
         <TableSkeleton columns={4} rows={3} />
-      ) : holidays.length === 0 ? (
+      ) : q.isError ? null : holidays.length === 0 ? (
         <p className="text-sm text-muted-foreground">{t('empty')}</p>
       ) : (
-        <DataTable head={[t('colDate'), t('colName'), t('colKind'), t('colActions')]}>
+        <DataTable stacked head={[t('colDate'), t('colName'), t('colKind'), t('colActions')]}>
           {holidays.map((item) => {
             const ov = item.overrideId ? overrideById.get(item.overrideId) : undefined;
             return (
               <TableRow key={`${item.date}:${item.kind}:${item.overrideId ?? 'stat'}`} data-testid="hr-holiday-row">
-                <TableCell className="tabular-nums font-medium">{f.date(item.date)}</TableCell>
-                <TableCell>
+                <TableCell data-label={t('colDate')} className="tabular-nums font-medium">{f.date(item.date)}</TableCell>
+                <TableCell data-label={t('colName')}>
                   <div className="font-medium text-foreground">{item.name}</div>
                   {(item.note ?? ov?.note) && <div className="text-xs text-muted-foreground">{item.note ?? ov?.note}</div>}
                 </TableCell>
-                <TableCell>
+                <TableCell data-label={t('colKind')}>
                   <Badge variant={item.kind === 'compensatory_workday' ? 'warning' : item.source !== 'statutory' ? 'brand' : 'secondary'}>
                     {item.source !== 'statutory' ? t(`kinds.${item.kind}`) : t('statutoryBadge')}
                   </Badge>
                 </TableCell>
-                <TableCell>
+                <TableCell data-label={t('colActions')}>
                   {item.source !== 'statutory' && item.overrideId && (
                     <Button
                       type="button"
@@ -295,25 +295,26 @@ export function HrAnnualOvertimeCapPanel({ legalEntityId, year, onChanged }: HrA
       </div>
 
       {setCapMut.error && <ErrorText>{errorMessage(setCapMut.error)}</ErrorText>}
-      {ytdQ.error && <ErrorText>{errorMessage(ytdQ.error)}</ErrorText>}
+      {settingsQ.isError && <LoadError error={settingsQ.error} refetch={settingsQ.refetch} isFetching={settingsQ.isFetching} />}
+      {ytdQ.error && <LoadError error={ytdQ.error} refetch={ytdQ.refetch} isFetching={ytdQ.isFetching} />}
 
       {ytdQ.isLoading ? (
         <TableSkeleton columns={5} rows={2} />
-      ) : rows.length === 0 ? (
+      ) : ytdQ.isError ? null : rows.length === 0 ? (
         <p className="text-sm text-muted-foreground" data-testid="hr-ot-ytd-empty">
           {t('empty', { year: String(year) })}
         </p>
       ) : (
-        <DataTable head={[t('colEmployee'), t('colApproved'), t('colPending'), t('colYtdTotal'), t('colStatus')]}>
+        <DataTable stacked head={[t('colEmployee'), t('colApproved'), t('colPending'), t('colYtdTotal'), t('colStatus')]}>
           {rows.map((emp) => {
             const barWidth = Math.min(100, Math.max(0, Math.round(emp.percentOfCap)));
             const pendingHours = money(emp.ytdActiveHours).minus(emp.ytdApprovedHours).toDecimalPlaces(2).toString();
             return (
               <TableRow key={emp.employeeId} data-testid={`hr-ot-ytd-row-${emp.employeeId}`}>
-                <TableCell className="font-medium text-foreground">{emp.employeeName}</TableCell>
-                <TableCell className="tabular-nums">{t('hoursUnit', { hours: emp.ytdApprovedHours })}</TableCell>
-                <TableCell className="tabular-nums">{t('hoursUnit', { hours: pendingHours })}</TableCell>
-                <TableCell>
+                <TableCell data-label={t('colEmployee')} className="font-medium text-foreground">{emp.employeeName}</TableCell>
+                <TableCell data-label={t('colApproved')} className="tabular-nums">{t('hoursUnit', { hours: emp.ytdApprovedHours })}</TableCell>
+                <TableCell data-label={t('colPending')} className="tabular-nums">{t('hoursUnit', { hours: pendingHours })}</TableCell>
+                <TableCell data-label={t('colYtdTotal')}>
                   <div className="space-y-1">
                     <div className="text-xs font-medium tabular-nums">
                       {t('ytdProgress', {
@@ -336,7 +337,7 @@ export function HrAnnualOvertimeCapPanel({ legalEntityId, year, onChanged }: HrA
                     </div>
                   </div>
                 </TableCell>
-                <TableCell>
+                <TableCell data-label={t('colStatus')}>
                   {emp.exceedsAnnualCap ? (
                     <Badge variant="destructive" data-testid="hr-ot-ytd-exceeded-badge">
                       {t('statusExceeded')}

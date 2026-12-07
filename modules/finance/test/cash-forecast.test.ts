@@ -243,6 +243,22 @@ describe('allocatePayable', () => {
       { kind: 'payable', date: day(15), amount: '300', estimated: false },
     ]);
   });
+
+  it('settles a same-day opening payable before a same-day book payable even when the opening payable has a larger number (#7015)', () => {
+    const opening = { ...invoice('9999', '2026-10-01', '500'), series: '', dueDate: '2026-11-01', opening: true };
+    const book = invoice('0001', '2026-10-01', '500');
+    // Partial balance covering one payable: the opening payable is settled first by FIFO, leaving the book payable open regardless of input order.
+    const partialA = allocatePayable([opening, book], '500', [], TODAY);
+    const partialB = allocatePayable([book, opening], '500', [], TODAY);
+    expect(partialA.open.map((o) => [o.number, o.amountDue, o.opening ?? false])).toEqual([['0001', '500', false]]);
+    expect(partialB).toEqual(partialA);
+    // Full balance covering both payables: both stay open, and the oldest-first list places the opening payable before the same-day book payable.
+    const full = allocatePayable([book, opening], '1000', [], TODAY);
+    expect(full.open.map((o) => [o.number, o.amountDue, o.opening ?? false])).toEqual([
+      ['9999', '500', true],
+      ['0001', '500', false],
+    ]);
+  });
 });
 
 const entered = (over: Partial<EnteredForecastItem> = {}): EnteredForecastItem => ({ category: 'rent', direction: 'out', amount: '100', firstDate: day(5), recurrence: 'once', endDate: null, ...over });

@@ -3,6 +3,7 @@ import { Link, useLocation, useSearch } from '@tanstack/react-router';
 import { useTranslations } from 'use-intl';
 import { buttonVariants } from '@ludy/ui/components/button';
 import { Card } from '@ludy/ui/components/card';
+import { AwayAutoReplyCard } from '../../components/away-auto-reply-card.tsx';
 import { ConversationRetentionCard } from '../../components/conversation-retention.tsx';
 import { EngageWakeRulesCard } from '../../components/engage-wake-rules.tsx';
 import { ExtensionDevices } from '../../components/extension-devices.tsx';
@@ -177,6 +178,8 @@ export function SettingsSalesPage() {
                 {crm && <SalesProcessCard key={`sales-process:${org.slug}`} />}
                 {/* When the inbox and the CRM raise work (Engage's wake rules, #3862): the hours and days after which Home and an AI coworker are told; owners and admins. Here, with the other follow-up rules, not on the crowded Apps tab. */}
                 <EngageWakeRulesCard key={`engage-wake-rules:${org.slug}`} />
+                {/* One fixed away message outside working hours (#6830, owner decision 2026-12-06): Messenger and Zalo OA only, text approved once by owner/admin. */}
+                <AwayAutoReplyCard key={`away-auto-reply:${org.slug}`} />
               </SettingsSection>
             )}
             {showQuotes && (

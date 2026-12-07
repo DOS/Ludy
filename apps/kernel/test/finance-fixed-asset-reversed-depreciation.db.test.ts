@@ -1,8 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // A reversed month of depreciation no longer counts (#6715), on PostgreSQL 17. `depreciation_line` is append-only, so when
 // the journal entry of a month is reversed its line stays. The register, the disposal voucher and the month and year-end
-// checklists count only the lines whose entry has no reversing entry; the monthly posting says a reversed month is
-// reversed (not "already posted") and cannot post it again, because the table keeps one line per asset and month.
+// checklists count only the lines whose entry has no reversing entry; the month is open again for the monthly posting.
 // Set LUDY_TEST_ADMIN_URL (or CROVE_TEST_ADMIN_URL) to a superuser URL; each run makes its own database.
 import { randomUUID } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
@@ -145,9 +144,9 @@ suite('reversed depreciation of a fixed asset (#6715)', () => {
     expect(await list()).toEqual([expect.objectContaining({ id: cnc, posted: '2000000', postedMonths: 2, lastPostedMonth: '2026-02', remaining: '34000000' })]);
   });
 
-  it('names a reversed month as reversed, not as already posted, and posts nothing', async () => {
-    await expect(request('2026-03')).rejects.toMatchObject({ code: 'DEPRECIATION_REVERSED', status: 409 });
-    // A month that stands is still "done".
+  it('offers a reversed month again, and names a standing month as done', async () => {
+    // March is reversed, so it is open again (it is posted as the next generation of its line, see finance-fixed-asset-redepreciation.db.test.ts); only a proposal is made here.
+    expect((await request('2026-03')).proposalId).toEqual(expect.any(String));
     await expect(request('2026-02')).rejects.toMatchObject({ code: 'DEPRECIATION_DONE', status: 409 });
     expect(await lineCount()).toBe(3);
   });

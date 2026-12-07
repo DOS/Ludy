@@ -49,6 +49,7 @@ test('quote-check: dirty form disables button, Vy flags grounded discrepancy wit
   );
 
   await dealCard.getByTestId('deal-card-open').click();
+  await page.getByTestId('deal-tab-quotes').click();
   await page.getByRole('button', { name: 'Tạo báo giá' }).click();
   const editor = page.getByTestId('quote-editor');
   await expect(editor).toBeVisible();

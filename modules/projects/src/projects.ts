@@ -1327,6 +1327,15 @@ export const projectBoard = defineQuery({
       milestoneNameById.set(ms.id, ms.name);
     }
     const githubLinkCounts = new Map<string, number>();
+    const githubCardMetaByTask = new Map<
+      string,
+      {
+        provider: ProjectTaskCard['githubProvider'];
+        branchName: string | null;
+        latestCommitSha: string | null;
+        latestCommitMessage: string | null;
+      }
+    >();
     const githubPrSummaryByTask = new Map<
       string,
       {
@@ -1339,7 +1348,18 @@ export const projectBoard = defineQuery({
     if (githubEnabled && taskIds.length > 0) {
       const linkRows = await ctx.trx
         .selectFrom('ludy_projects.github_task_link')
-        .select(['task_id', 'kind', 'external_state', 'review_state', 'ci_state', 'ci_details_url'])
+        .select([
+          'task_id',
+          'provider',
+          'kind',
+          'external_state',
+          'branch_name',
+          'review_state',
+          'ci_state',
+          'ci_details_url',
+          'latest_commit_sha',
+          'latest_commit_message',
+        ])
         .where('org_id', '=', ctx.orgId)
         .where('project_id', '=', row.id)
         .where('task_id', 'in', taskIds)
@@ -1349,6 +1369,26 @@ export const projectBoard = defineQuery({
         .execute();
       for (const lr of linkRows) {
         githubLinkCounts.set(lr.task_id, (githubLinkCounts.get(lr.task_id) ?? 0) + 1);
+        const existingMeta = githubCardMetaByTask.get(lr.task_id);
+        if (!existingMeta) {
+          githubCardMetaByTask.set(lr.task_id, {
+            provider: lr.provider,
+            branchName: lr.branch_name,
+            latestCommitSha: lr.latest_commit_sha,
+            latestCommitMessage: lr.latest_commit_message,
+          });
+        } else {
+          if (existingMeta.provider === null && lr.provider !== null) {
+            existingMeta.provider = lr.provider;
+          }
+          if (existingMeta.branchName === null && lr.branch_name !== null) {
+            existingMeta.branchName = lr.branch_name;
+          }
+          if (existingMeta.latestCommitSha === null && lr.latest_commit_sha !== null) {
+            existingMeta.latestCommitSha = lr.latest_commit_sha;
+            existingMeta.latestCommitMessage = lr.latest_commit_message;
+          }
+        }
         if (lr.kind === 'pull_request' && (lr.review_state !== null || lr.ci_state !== null)) {
           const isOpenPr = lr.external_state === 'open' || lr.external_state === 'draft';
           const existing = githubPrSummaryByTask.get(lr.task_id);
@@ -1371,6 +1411,7 @@ export const projectBoard = defineQuery({
       const visibleParentTaskId =
         t.parent_project_task_id !== null ? (softwareCounts.parentTaskIdByPtId.get(t.parent_project_task_id) ?? null) : null;
       const prSummary = githubEnabled ? githubPrSummaryByTask.get(t.id) : undefined;
+      const gitMeta = githubEnabled ? githubCardMetaByTask.get(t.id) : undefined;
       return {
         id: t.id,
         projectTaskId: t.project_task_id,
@@ -1401,9 +1442,13 @@ export const projectBoard = defineQuery({
         taskNumber,
         taskKey: githubEnabled ? formatProjectTaskKey(taskKeyPrefix, taskNumber) : null,
         githubLinkCount: githubEnabled ? (githubLinkCounts.get(t.id) ?? 0) : 0,
+        githubProvider: gitMeta?.provider ?? null,
         githubReviewState: prSummary?.reviewState ?? null,
         githubCiState: prSummary?.ciState ?? null,
         githubCiDetailsUrl: prSummary?.ciDetailsUrl ?? null,
+        githubBranchName: gitMeta?.branchName ?? null,
+        githubLatestCommitSha: gitMeta?.latestCommitSha ?? null,
+        githubLatestCommitMessage: gitMeta?.latestCommitMessage ?? null,
         priority: t.priority,
         issueType: t.issue_type,
         milestoneId: t.milestone_id,

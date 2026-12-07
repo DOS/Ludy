@@ -42,6 +42,20 @@ describe('session store', () => {
     const { store } = setup();
     await store().save(SESSION);
     expect(await store().load('https://other.example.vn')).toBeNull();
+    expect(await store().load(SESSION.ludyUrl, 'https://api.example.vn')).toBeNull();
+  });
+
+  it('binds split-origin sessions to both ludyUrl and ludyApiUrl (#7061)', async () => {
+    const splitSession: StoredSession = {
+      ...SESSION,
+      ludyUrl: 'https://app.ludy.vn',
+      ludyApiUrl: 'https://api.ludy.vn',
+    };
+    const { store } = setup();
+    await store().save(splitSession);
+    expect(await store().load('https://app.ludy.vn', 'https://api.ludy.vn')).toEqual(splitSession);
+    expect(await store().load('https://app.ludy.vn', 'https://other-api.example.vn')).toBeNull();
+    expect(await store().load('https://app.ludy.vn')).toBeNull();
   });
 
   it('drops a blob it cannot read, and clear removes the session', async () => {

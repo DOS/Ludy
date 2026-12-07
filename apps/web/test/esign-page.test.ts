@@ -1,220 +1,173 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Regression coverage for the Ludy eSign public landing page (/esign and /en/esign, #4605, #5109, #5583, #5677, #5731, #6278, #6745, #6870):
-// verifies Slices 1 through 13 coverage, 36-bank automatic deposit VietQR (#6757), 6 SME starters, 19 Vy features, bilingual group/visual parity, and DESIGN.md visual/copy rules.
+// Regression coverage for the Ludy eSign public landing page (/esign and /en/esign, #4605, #5109, #5583, #5677, #5731, #6278, #6745, #6870, #6980, #7056, #7093):
+// enforces visual-first scannability budgets, zero developer jargon on public copy, core business coverage (Zalo, QR, VietQR, CCCD, 6 templates, Vy), bilingual group/visual parity, interactive hero wiring, GPU-only CSS keyframes, 4-vendor 9-row comparison, ASCII font-mono tokens, and DESIGN.md rules.
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { esignEn } from '../src/content/esign-en';
 import { esignVi } from '../src/content/esign-vi';
+import { N } from '../src/content/roster';
 
 const WEB_SRC = join(import.meta.dirname, '..', 'src');
 
-describe('Ludy eSign landing page (#4605, #5109, #5583, #5677, #5731, #6278, #6745, #6870)', () => {
-  it('covers Slices 1 through 13 capabilities, 36-bank automatic VietQR (#6757), 6 SME starters, 19 Vy features and lean nav in both Vietnamese and English', () => {
-    const viText = JSON.stringify(esignVi);
-    const enText = JSON.stringify(esignEn);
+const BANNED_DEV_JARGON = [
+  'sign.logic_suggest',
+  'sign.bulk_list_check',
+  'sign.approval_brief',
+  'sign.invite_draft',
+  'sign.negotiation_assist',
+  'sign.template_prefill',
+  'sign.packet_consistency',
+  'sign.addendum_draft',
+  'SignCounterQrDialog',
+  'prepareSignCaptureFile',
+  'EnvelopeKycCard',
+  'extractVietnameseIdDocumentFields',
+  'idQrOrText',
+  'dependencyHash',
+  'capture="environment"',
+  '/-/sign',
+  '/api/v1/',
+  'whsec_',
+  'ludy_sk_',
+  '{{var_key}}',
+  'items.*',
+  'deposit_percent',
+  'decimal.js',
+  '375px',
+  '360px',
+  'aal2',
+  'SSRF',
+  'AST',
+  'v0.3.',
+  'zalo_oa',
+] as const;
+
+describe('Ludy eSign landing page (#4605, #5109, #5583, #5677, #5731, #6278, #6745, #6870, #6980, #7056, #7093)', () => {
+  it('enforces visual-first scannability budgets, zero dev jargon, and core business topics in both Vietnamese and English (#7093)', () => {
+    const viSource = readFileSync(join(WEB_SRC, 'content', 'esign-vi.ts'), 'utf8');
+    const enSource = readFileSync(join(WEB_SRC, 'content', 'esign-en.ts'), 'utf8');
+
+    expect(viSource.length, 'esign-vi.ts total length budget').toBeLessThanOrEqual(15_000);
+    expect(enSource.length, 'esign-en.ts total length budget').toBeLessThanOrEqual(15_000);
 
     expect(esignVi.groups.items).toHaveLength(6);
     expect(esignEn.groups.items).toHaveLength(6);
     expect(esignVi.fragments.templatesAndDrafting.starterKinds).toHaveLength(6);
     expect(esignEn.fragments.templatesAndDrafting.starterKinds).toHaveLength(6);
 
-    for (const token of [
-      '/-/sign#<token>',
-      '/-/sign?in_person=1#<token>',
-      '/-/sign/d#<token>',
-      '/-/sign/p/<orgSlug>',
-      '{{signature, r1}}',
-      '.docx',
-      'Be Vietnam Pro',
-      'Track Changes',
-      'LibreOffice',
-      '.docx -> PDF A4',
-      '1-5 PDF',
-      '25 MiB',
-      '200 trang',
-      '{{var_key}}',
-      'sign.template_prefill',
-      'Ludy CRM',
-      'sign.packet_consistency',
-      'Zalo OA',
-      'quét mã QR',
-      'VietQR',
-      'QRIBFTTA',
-      '36 ngân hàng',
-      '1589/NHNN-TT',
-      'VN_BANK_BINS',
-      'CRC-16/CCITT-FALSE',
-      'freeze_envelope_deposit_snapshot',
-      'jsQR',
-      '14 ngân hàng',
-      'v0.3.21',
-      'v0.3.22',
-      'v12',
-      'CK-',
-      'zero escrow',
-      '19 tính năng',
-      'sign.bulk_list_check',
-      'sign.approval_brief',
-      'sign.invite_draft',
-      '<= 200',
-      'aal2',
-      'csvCell',
-      'Approvals',
-      'Smart Remind',
-      '1..30 ngày',
-      'Extend Deadline',
-      'Zalo OA 3 chế độ',
-      '6 mẫu',
-      'Hợp đồng thuê văn phòng - nhà ở',
-      'Bộ luật Dân sự 2015',
-      '375px',
-      'Trường tiếp theo',
-      'bottom-sheet',
-      'redline',
-      'So sánh với bản trước',
-      'items.*',
-      'sign.addendum_draft',
-      'sign.logic_suggest',
-      'sign.post_seal_draft',
-      'sign.audit_readiness',
-      'sign.negotiation_assist',
-      'sign.vault_qa',
-      '/api/sign/audit-dossier.zip',
-      'Hỏi & Đáp',
-      'Ký đối ứng ngay',
-      '2 chiều',
-      'xác thực OTP email',
-      'hồ sơ đang chạy',
-      'decimal.js',
-      'dependencyHash',
-      'VAT(subtotal, 8)',
-      'Gia hạn, Phụ lục & Thanh lý 1 chạm',
-      'tự động gỡ cảnh báo hết hạn',
-      'theo tab',
-      'SHA-256',
-      'PAdES-LTV',
-      '337/2025/NĐ-CP',
-      'Slice 6e',
-      '#2535',
-      'Điều 301',
-      'whsec_',
-      'ludy.read',
-      'ludy_sk_*',
-      '/api/v1/sign/*',
-      'sign:draft',
-      'VNPT SmartCA',
-      'Viettel MySign',
-      'MISA WeSign',
-    ]) {
-      expect(viText, `vi missing ${token}`).toContain(token);
-    }
+    for (const [lang, copy, source] of [
+      ['vi', esignVi, viSource],
+      ['en', esignEn, enSource],
+    ] as const) {
+      // Hero above-the-fold scannability
+      expect(copy.hero.title.length, `${lang} hero.title`).toBeLessThanOrEqual(50);
+      expect(copy.hero.lead.length, `${lang} hero.lead`).toBeLessThanOrEqual(120);
+      expect(copy.hero.note.length, `${lang} hero.note`).toBeLessThanOrEqual(65);
 
-    for (const token of [
-      '/-/sign#<token>',
-      '/-/sign?in_person=1#<token>',
-      '/-/sign/d#<token>',
-      '/-/sign/p/<orgSlug>',
-      '{{signature, r1}}',
-      '.docx',
-      'Be Vietnam Pro',
-      'Track Changes',
-      'LibreOffice',
-      '.docx -> PDF A4',
-      '1-5 PDFs',
-      '25 MiB',
-      '200 pages',
-      '{{var_key}}',
-      'sign.template_prefill',
-      'Ludy CRM',
-      'sign.packet_consistency',
-      'Zalo OA',
-      'QR scan-to-sign',
-      'VietQR',
-      'QRIBFTTA',
-      '36 Vietnamese banks',
-      '1589/NHNN-TT',
-      'VN_BANK_BINS',
-      'CRC-16/CCITT-FALSE',
-      'freeze_envelope_deposit_snapshot',
-      'jsQR',
-      '14 excluded banks',
-      'v0.3.21',
-      'v0.3.22',
-      'v12',
-      'CK-',
-      'zero escrow',
-      '19 metered',
-      'sign.bulk_list_check',
-      'sign.approval_brief',
-      'sign.invite_draft',
-      '<= 200',
-      'aal2',
-      'csvCell',
-      'Bulk Send',
-      'Approvals',
-      'Custom Org Branding',
-      'Smart Remind',
-      '1..30 days',
-      'Extend Deadline',
-      '3-mode Zalo OA',
-      'Office/House Lease',
-      'Civil Code 2015',
-      '375px',
-      'Next field',
-      'bottom-sheet',
-      'word-level redline diff',
-      'Compare with previous version',
-      'items.*',
-      'sign.addendum_draft',
-      'sign.logic_suggest',
-      'sign.post_seal_draft',
-      'sign.audit_readiness',
-      'sign.negotiation_assist',
-      'sign.vault_qa',
-      '/api/sign/audit-dossier.zip',
-      'Clause Q&A',
-      'Countersign now',
-      '2-way',
-      'email OTP is enabled and verified',
-      'in-flight envelopes',
-      'decimal.js',
-      'dependencyHash',
-      'VAT(subtotal, 8)',
-      'Renewal/Addendum/Termination (completed) & Tracked Revision (in-flight)',
-      'automatically clear old renewal alerts',
-      'tabbed',
-      'SHA-256',
-      'PAdES-LTV',
-      '337/2025/ND-CP',
-      'Slice 6e',
-      '#2535',
-      'Article 301',
-      'whsec_',
-      'ludy.read',
-      'ludy_sk_*',
-      '/api/v1/sign/*',
-      'sign:draft',
-      'VNPT SmartCA',
-      'Viettel MySign',
-      'MISA WeSign',
-    ]) {
-      expect(enText, `en missing ${token}`).toContain(token);
+      // How it works (4-step strip)
+      expect(copy.how.title.length, `${lang} how.title`).toBeLessThanOrEqual(50);
+      expect(copy.how.lead.length, `${lang} how.lead`).toBeLessThanOrEqual(95);
+      expect(copy.how.steps).toHaveLength(4);
+      for (const [i, step] of copy.how.steps.entries()) {
+        expect(step.name.length, `${lang} how.steps[${i}].name`).toBeLessThanOrEqual(22);
+        expect(step.body.length, `${lang} how.steps[${i}].body`).toBeLessThanOrEqual(85);
+      }
+
+      // 6 Feature Groups (2 crisp bullets each)
+      expect(copy.groups.title.length, `${lang} groups.title`).toBeLessThanOrEqual(45);
+      expect(copy.groups.lead.length, `${lang} groups.lead`).toBeLessThanOrEqual(120);
+      for (const [i, group] of copy.groups.items.entries()) {
+        expect(group.title.length, `${lang} groups[${i}].title`).toBeLessThanOrEqual(45);
+        expect(group.lead.length, `${lang} groups[${i}].lead`).toBeLessThanOrEqual(95);
+        expect(group.points, `${lang} groups[${i}].points`).toHaveLength(2);
+        for (const [j, point] of group.points.entries()) {
+          expect(point.length, `${lang} groups[${i}].points[${j}]`).toBeLessThanOrEqual(80);
+        }
+      }
+
+      // Coming soon
+      expect(copy.soon.items).toHaveLength(2);
+      for (const [i, item] of copy.soon.items.entries()) {
+        expect(item.title.length, `${lang} soon[${i}].title`).toBeLessThanOrEqual(65);
+        expect(item.body.length, `${lang} soon[${i}].body`).toBeLessThanOrEqual(130);
+      }
+
+      // Coworker
+      expect(copy.coworker.lead.length, `${lang} coworker.lead`).toBeLessThanOrEqual(135);
+      expect(copy.coworker.does).toHaveLength(3);
+      for (const [i, item] of copy.coworker.does.entries()) {
+        expect(item.length, `${lang} coworker.does[${i}]`).toBeLessThanOrEqual(85);
+      }
+      expect(copy.coworker.doesNot).toHaveLength(3);
+      for (const [i, item] of copy.coworker.doesNot.entries()) {
+        expect(item.length, `${lang} coworker.doesNot[${i}]`).toBeLessThanOrEqual(85);
+      }
+
+      // Audience & FAQ
+      expect(copy.audience.items).toHaveLength(3);
+      for (const [i, item] of copy.audience.items.entries()) {
+        expect(item.body.length, `${lang} audience[${i}].body`).toBeLessThanOrEqual(100);
+      }
+      expect(copy.faq.items).toHaveLength(4);
+      for (const [i, item] of copy.faq.items.entries()) {
+        expect(item.a.length, `${lang} faq[${i}].a`).toBeLessThanOrEqual(165);
+      }
+
+      // Zero developer jargon on public landing page
+      const text = JSON.stringify(copy);
+      for (const banned of BANNED_DEV_JARGON) {
+        expect(text, `${lang} JSON must not contain dev jargon "${banned}"`).not.toContain(banned);
+        expect(source, `${lang} source must not contain dev jargon "${banned}"`).not.toContain(banned);
+      }
+
+      // Core business topics remain covered in plain human language
+      for (const topic of ['Zalo', 'QR', 'VietQR', 'CCCD', '6', N.gm, 'SHA-256', 'PAdES-LTV']) {
+        expect(text, `${lang} missing core topic "${topic}"`).toContain(topic);
+      }
     }
   });
 
-  it('wires every eSign feature group id to a visual in esign-page.tsx without DESIGN.md violations', () => {
+  it('wires EsignInteractiveHero and all 6 visuals in esign-page.tsx without DESIGN.md violations (#7093)', () => {
     const pageSource = readFileSync(join(WEB_SRC, 'components', 'apps', 'esign-page.tsx'), 'utf8');
+    const heroSource = readFileSync(join(WEB_SRC, 'components', 'apps', 'esign-interactive-hero.tsx'), 'utf8');
     const visualsSource = readFileSync(join(WEB_SRC, 'components', 'apps', 'esign-visuals.tsx'), 'utf8');
+    const cssSource = readFileSync(join(WEB_SRC, 'app', 'globals.css'), 'utf8');
 
+    expect(pageSource).toContain('<EsignInteractiveHero');
     for (let i = 0; i < esignVi.groups.items.length; i++) {
       expect(pageSource).toContain(`copy.groups.items[${i}]!.id`);
     }
 
-    expect(visualsSource).not.toContain('shadow-2xl');
-    expect(visualsSource).not.toMatch(/size-(?:11|12)\b[^"]*rounded-xl|rounded-xl[^"]*size-(?:11|12)\b/);
-    expect(visualsSource).not.toMatch(/<h[1-6]\b/);
-    expect(visualsSource).not.toMatch(/[\u2013\u2014]/);
+    expect(heroSource.startsWith('// SPDX-License-Identifier: AGPL-3.0-only')).toBe(true);
+    expect(heroSource).toContain("'use client';");
+    expect(heroSource).toContain('role="tablist"');
+    expect(heroSource).toContain('role="tab"');
+    expect(heroSource).toContain('ArrowRight');
+    expect(heroSource).toContain('min-h-[370px]');
+    expect(heroSource).toContain('min-h-11');
+
+    for (const [name, src] of [
+      ['esign-interactive-hero.tsx', heroSource],
+      ['esign-visuals.tsx', visualsSource],
+    ] as const) {
+      expect(src, name).not.toContain('shadow-2xl');
+      expect(src, name).not.toMatch(/size-(?:11|12)\b[^"]*rounded-xl|rounded-xl[^"]*size-(?:11|12)\b/);
+      expect(src, name).not.toMatch(/<h[1-6]\b/);
+      expect(src, name).not.toMatch(/[\u2013\u2014]/);
+    }
+
+    for (const anim of [
+      'esign-draw-sig',
+      'esign-stamp-drop',
+      'esign-scan-beam',
+      'esign-clause-sweep',
+      'esign-float',
+      'esign-pulse-ring',
+      'esign-packet-flow',
+    ]) {
+      expect(cssSource, `globals.css missing .${anim}`).toContain(`.${anim}`);
+    }
   });
 
   it('keeps every font-mono token strictly ASCII so unpreloaded JetBrains Mono subsets never download', () => {
@@ -224,53 +177,47 @@ describe('Ludy eSign landing page (#4605, #5109, #5583, #5677, #5731, #6278, #67
       ['en', esignEn],
     ] as const) {
       const monoTokens = [
+        copy.fragments.hero.sign.vietqrCode,
+        copy.fragments.hero.qr.kioskUrl,
+        copy.fragments.hero.qr.cccdMask,
+        copy.fragments.hero.vy.vietqrCode,
         copy.fragments.templatesAndDrafting.docxCode,
-        ...copy.fragments.templatesAndDrafting.mergeVarsKeys,
-        copy.fragments.templatesAndDrafting.mergeVarsCode,
-        copy.fragments.templatesAndDrafting.packetCheckCode,
-        copy.fragments.templatesAndDrafting.logicCode,
-        ...copy.fragments.templatesAndDrafting.tagsDetected,
-        ...copy.fragments.handoffs.cards.flatMap((card) => (card.code ? [card.code] : [])),
-        ...copy.fragments.ceremony.urls,
+        copy.fragments.templatesAndDrafting.pdfCode,
+        copy.fragments.templatesAndDrafting.vatCode,
+        copy.fragments.handoffs.vietqrCode,
+        copy.fragments.ceremony.qrUrl,
+        copy.fragments.ceremony.cccdMask,
         copy.fragments.sealing.certCode,
-        copy.fragments.sealing.sourceHash,
-        copy.fragments.sealing.sealedHash,
         copy.fragments.obligationsAndPlaybook.lineageCode,
-        copy.fragments.integrations.webhookUrl,
-        copy.fragments.integrations.webhookSecretPrefix,
-        ...copy.fragments.integrations.mcpTools,
-        copy.fragments.integrations.apiKeyPrefix,
-        ...copy.fragments.integrations.apiScopes.flatMap((scope) =>
-          scope.route ? [scope.code, scope.route] : [scope.code],
-        ),
+        ...copy.fragments.integrations.nodes.flatMap((n) => [n.code, n.meta]),
       ];
       for (const token of monoTokens) {
         expect(token, `${lang} mono token "${token}" must be pure ASCII`).toMatch(ASCII_ONLY);
       }
     }
 
+    const heroSource = readFileSync(join(WEB_SRC, 'components', 'apps', 'esign-interactive-hero.tsx'), 'utf8');
     const visualsSource = readFileSync(join(WEB_SRC, 'components', 'apps', 'esign-visuals.tsx'), 'utf8');
-    const monoExprs = [...visualsSource.matchAll(/font-mono[^>]*>\s*\{([^}]+)\}/g)].map((m) => m[1]!.trim());
+    const monoExprs = [
+      ...[...heroSource.matchAll(/font-mono[^>]*>\s*\{([^}]+)\}/g)].map((m) => m[1]!.trim()),
+      ...[...visualsSource.matchAll(/font-mono[^>]*>\s*\{([^}]+)\}/g)].map((m) => m[1]!.trim()),
+    ];
     expect(monoExprs.sort()).toEqual(
       [
-        'card.code',
-        'f.apiKeyPrefix',
+        'f.cccdMask',
         'f.certCode',
         'f.docxCode',
         'f.lineageCode',
-        'f.logicCode',
-        'f.mergeVarsCode',
-        'f.packetCheckCode',
-        'f.sealedHash',
-        'f.sourceHash',
-        'f.webhookSecretPrefix',
-        'f.webhookUrl',
-        'scope.code',
-        'scope.route',
-        'tag',
-        'tool',
-        'url',
-        'varKey',
+        'f.pdfCode',
+        'f.qr.cccdMask',
+        'f.qr.kioskUrl',
+        'f.qrUrl',
+        'f.sign.vietqrCode',
+        'f.vatCode',
+        'f.vietqrCode',
+        'f.vy.vietqrCode',
+        'node.code',
+        'node.meta',
       ].sort(),
     );
   });
@@ -309,23 +256,29 @@ describe('Ludy eSign landing page (#4605, #5109, #5583, #5677, #5731, #6278, #67
     expect(trustSource).toContain('sm:text-3xl');
   });
 
-  it('includes a bilingual 4-vendor x 11-row comparison section as a pure Server Component (#5209, #5677, #6278)', () => {
+  it('includes a bilingual 4-vendor x 9-row scannable comparison section as a pure Server Component (#5209, #5677, #6278, #7056, #7093)', () => {
     expect(esignVi.comparison.vendors).toHaveLength(4);
     expect(esignEn.comparison.vendors).toHaveLength(4);
     expect(esignVi.comparison.vendors.map((v) => v.key)).toEqual(['ludy', 'documenso', 'docusign', 'misa']);
     expect(esignEn.comparison.vendors.map((v) => v.key)).toEqual(['ludy', 'documenso', 'docusign', 'misa']);
 
-    expect(esignVi.comparison.rows).toHaveLength(11);
-    expect(esignEn.comparison.rows).toHaveLength(11);
+    expect(esignVi.comparison.rows).toHaveLength(9);
+    expect(esignEn.comparison.rows).toHaveLength(9);
     expect(esignEn.comparison.rows.map((r) => r.id)).toEqual(esignVi.comparison.rows.map((r) => r.id));
-    expect(esignVi.comparison.rows.map((r) => r.id)).toContain('vault-fts-portfolio');
-    expect(esignVi.comparison.rows.map((r) => r.id)).toContain('audit-dossier-zip');
 
-    for (const row of esignVi.comparison.rows) {
-      expect(row.values).toHaveLength(4);
-    }
-    for (const row of esignEn.comparison.rows) {
-      expect(row.values).toHaveLength(4);
+    for (const [lang, comp] of [
+      ['vi', esignVi.comparison],
+      ['en', esignEn.comparison],
+    ] as const) {
+      expect(comp.title.length, `${lang} comparison.title`).toBeLessThanOrEqual(55);
+      expect(comp.lead.length, `${lang} comparison.lead`).toBeLessThanOrEqual(110);
+      expect(comp.note.length, `${lang} comparison.note`).toBeLessThanOrEqual(160);
+      for (const row of comp.rows) {
+        expect(row.values).toHaveLength(4);
+        for (const [i, cell] of row.values.entries()) {
+          expect(cell.length, `${lang} comparison.${row.id}[${i}]`).toBeLessThanOrEqual(52);
+        }
+      }
     }
 
     const pageSource = readFileSync(join(WEB_SRC, 'components', 'apps', 'esign-page.tsx'), 'utf8');
@@ -337,6 +290,7 @@ describe('Ludy eSign landing page (#4605, #5109, #5583, #5677, #5731, #6278, #67
     expect(comparisonSource).toContain('scope="col"');
     expect(comparisonSource).toContain('scope="row"');
     expect(comparisonSource).toContain('lg:hidden');
+    expect(comparisonSource).toContain('<Check');
 
     expect(comparisonSource).not.toContain("'use client'");
     expect(comparisonSource).not.toContain('"use client"');

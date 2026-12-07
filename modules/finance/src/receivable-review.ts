@@ -6,9 +6,10 @@
 //
 // Cost (performance is on the review checklist): the same bounded read as finance.aging (at most CASH_FORECAST_PARTIES_MAX customers, the largest balances first, and CASH_FORECAST_DOCUMENTS_MAX invoices, newest first;
 // one row more than a bound tells it was hit) and at most RECEIVABLE_REVIEW_ROWS_MAX rows are returned; the bands count every invoice read.
+import { z } from 'zod';
 import type { MemberRole } from '@ludy/db';
-import { CASH_FORECAST_DOCUMENTS_MAX, CASH_FORECAST_PARTIES_MAX, zReceivableReviewInput, type ReceivableReview, type ReceivableReviewInput } from '@ludy/kernel-contract';
-import { defineQuery, type QueryContext } from '@ludy/kernel-runtime';
+import { CASH_FORECAST_DOCUMENTS_MAX, CASH_FORECAST_PARTIES_MAX, zId, zReceivableReviewInput, type ReceivableReview, type ReceivableReviewInput } from '@ludy/kernel-contract';
+import { defineCommand, defineQuery, type QueryContext } from '@ludy/kernel-runtime';
 import { Decimal } from '@ludy/l10n-vn';
 import { buildReceivableReview, type ReviewInvoice } from './domain/receivable-review.ts';
 import { canonical } from './domain/money.ts';
@@ -30,10 +31,10 @@ async function receivableReview(ctx: QueryContext, input: ReceivableReviewInput)
   for (const customer of customers.slice(0, CASH_FORECAST_PARTIES_MAX)) {
     undated = undated.plus(customer.receivable.other);
     for (const open of customer.receivable.open) {
-      invoices.push({ documentId: open.id, partyId: customer.partyId, partyName: customer.name, series: open.series, number: open.number, date: open.date, dueDate: open.dueDate, amountDue: open.amountDue, daysOverdue: open.daysOverdue });
+      invoices.push({ documentId: open.id, partyId: customer.partyId, partyName: customer.name, series: open.series, number: open.number, date: open.date, dueDate: open.dueDate, amountDue: open.amountDue, daysOverdue: open.daysOverdue, ...(open.opening ? { opening: true } : {}) });
     }
   }
-  const built = buildReceivableReview(invoices, asOf);
+  const built = buildReceivableReview(invoices, asOf, input.rows);
   if (built.listed > built.invoices.length) truncated = true;
   return { asOf, legalEntityId: entity, bands: built.bands, invoices: built.invoices, overdueTotal: built.overdueTotal, referenceTotal: built.referenceTotal, undated: canonical(undated), truncated };
 }
@@ -43,4 +44,18 @@ export const financeReceivableReviewQuery = defineQuery({
   input: zReceivableReviewInput,
   access: ALL,
   handler: (ctx, input) => receivableReview(ctx, input),
+});
+
+// Records one Excel export of the list after the workbook is built (#6894), as the other finance exports do. It changes nothing: its audit row (the number of invoices listed and the legal entity) is the record of who took the
+// list out, and a failure stops the download.
+export const exportReceivableReview = defineCommand({
+  name: 'finance.receivable.export',
+  input: z.strictObject({ invoices: z.number().int().min(0), legalEntityId: zId.optional() }),
+  risk: 'R0',
+  sideEffect: 'none',
+  access: ALL,
+  handler: async (ctx, input) => {
+    ctx.audit({ invoices: input.invoices, ...(input.legalEntityId ? { legal_entity_id: input.legalEntityId } : {}) });
+    return { ok: true as const };
+  },
 });

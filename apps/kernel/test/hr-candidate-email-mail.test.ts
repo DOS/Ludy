@@ -1,12 +1,16 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Regression tests for Stage 12C (#6672 S12-3) candidate recruiting email templates & Email E1-E4 registration.
 import { describe, expect, it } from 'vitest';
+import { zHrCandidateEmailDraftReadAsk, type HrCandidateEmailDraftReadAsk } from '@ludy/kernel-contract';
+import type { Actor, Runtime } from '@ludy/kernel-runtime';
 import {
   HR_CANDIDATE_EMAIL_TEMPLATE,
   extractVerifiedBookingPath,
   renderCandidateRecruitingMail,
   resolveCandidateEmailPublicLink,
 } from '@ludy/mod-hr';
+import { DraftBudget } from '../src/ai-draft-limit.ts';
+import { generateCandidateEmailDraft, hrCandidateEmailAi } from '../src/hr-candidate-email-ai.ts';
 import { MAIL_TEMPLATES } from '../src/mail-templates.ts';
 
 describe('HR Stage 12C candidate recruiting email template (#6672)', () => {
@@ -79,5 +83,65 @@ describe('HR Stage 12C candidate recruiting email template (#6672)', () => {
     expect(() => resolveCandidateEmailPublicLink('https://app.ludy.vn', '/evil/path')).toThrow(
       'INVALID_BOOKING_PATH',
     );
+  });
+
+  it('strips withAi before calling ports.read so zHrCandidateEmailDraftReadAsk strictObject validation succeeds', async () => {
+    const capturedReads: HrCandidateEmailDraftReadAsk[] = [];
+    const actor: Extract<Actor, { type: 'user' }> = {
+      type: 'user',
+      userId: '00000000-0000-7000-8000-000000000910',
+      aal: 'aal1',
+    };
+    const fakeRuntime = {} as Pick<Runtime, 'query' | 'execute'>;
+    const candidateId = '00000000-0000-7000-8000-000000000911';
+
+    const result = await generateCandidateEmailDraft(
+      hrCandidateEmailAi(null, new DraftBudget()),
+      {
+        read: async (readInput) => {
+          capturedReads.push(readInput);
+          const parsed = zHrCandidateEmailDraftReadAsk.parse(readInput);
+          return {
+            candidateId: parsed.candidateId,
+            candidateName: 'Lê Hoàng Tuyển Dụng',
+            openingTitle: 'Chuyên viên Kinh doanh B2B',
+            companyName: 'Công ty Kiểm Định Nhân Sự 14',
+            orgSlug: 'kiem-dinh-14',
+            templateKind: parsed.templateKind,
+            includeBookingLink: parsed.includeBookingLink,
+            verifiedBookingPath: null,
+            careersPath: null,
+            forbiddenNames: ['Lê Hoàng Tuyển Dụng'],
+            aiStopped: false,
+            aiBudgetSpent: false,
+          };
+        },
+        isAiStopped: async () => false,
+        record: async () => ({}),
+      },
+      fakeRuntime,
+      '00000000-0000-7000-8000-000000000912',
+      actor,
+      {
+        candidateId,
+        templateKind: 'interview_invite',
+        includeBookingLink: false,
+        lang: 'vi',
+        withAi: true,
+      },
+    );
+
+    expect(capturedReads).toHaveLength(1);
+    expect('withAi' in capturedReads[0]!).toBe(false);
+    expect(capturedReads[0]).toEqual({
+      candidateId,
+      templateKind: 'interview_invite',
+      includeBookingLink: false,
+      lang: 'vi',
+    });
+    expect(result.ai).toEqual({ ok: false, reason: 'off' });
+    expect(result.autoRejected).toBe(false);
+    expect(result.autoSent).toBe(false);
+    expect(result.humanApprovalRequired).toBe(true);
   });
 });

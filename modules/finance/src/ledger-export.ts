@@ -4,6 +4,13 @@
 // Headers and labels stay Vietnamese in every locale: the file goes to Vietnamese accountants and their software.
 import type ExcelJS from 'exceljs';
 import { money } from '@ludy/l10n-vn';
+import {
+  bookHeaderRowCount,
+  resolveBookUnit,
+  writeBookHeader,
+  writeBookSignatureFooter,
+  type BookExportUnit,
+} from './book-export-chrome.ts';
 import { setMoneyCell as setMoney, setTextCell as setText } from './export.ts';
 import type { PartyLedger } from './domain/ledger-reports.ts';
 import type { LedgerBook } from './ledger-reports.ts';
@@ -26,8 +33,9 @@ function heading(sheet: ExcelJS.Worksheet, key: string, text: string): ExcelJS.R
   return row;
 }
 
-function trialBalanceSheet(workbook: StreamedWorkbook, book: LedgerBook, range: string): void {
-  const sheet = workbook.addWorksheet('Cân đối phát sinh', { views: [{ state: 'frozen', ySplit: 2 }] });
+function trialBalanceSheet(workbook: StreamedWorkbook, book: LedgerBook, range: string, unit: BookExportUnit): void {
+  const header = { unit, title: 'Bảng cân đối số phát sinh', period: range };
+  const sheet = workbook.addWorksheet('Cân đối phát sinh', { views: [{ state: 'frozen', ySplit: bookHeaderRowCount(header) + 1 }] });
   sheet.columns = [
     { key: 'code', width: 12 },
     { key: 'name', width: 48 },
@@ -38,7 +46,7 @@ function trialBalanceSheet(workbook: StreamedWorkbook, book: LedgerBook, range: 
     { key: 'closingDebit', width: 20 },
     { key: 'closingCredit', width: 20 },
   ];
-  heading(sheet, 'name', `Bảng cân đối số phát sinh, ${range}`);
+  writeBookHeader(sheet, header);
   const head = sheet.addRow([]);
   const labels: Array<[string, string]> = [
     ['code', 'Số hiệu TK'],
@@ -70,12 +78,14 @@ function trialBalanceSheet(workbook: StreamedWorkbook, book: LedgerBook, range: 
     const note = sheet.addRow([]);
     setText(note.getCell('name'), 'Cảnh báo: tổng Nợ và tổng Có không bằng nhau');
   }
+  writeBookSignatureFooter(sheet, { columnCount: 8 });
   sheet.commit();
 }
 
 // One row per ledger line, so the one sheet that grows with the books: every row is committed as it is written (#2121).
-async function generalLedgerSheet(workbook: StreamedWorkbook, book: LedgerBook, range: string): Promise<void> {
-  const sheet = workbook.addWorksheet('Sổ cái', { views: [{ state: 'frozen', ySplit: 2 }] });
+async function generalLedgerSheet(workbook: StreamedWorkbook, book: LedgerBook, range: string, unit: BookExportUnit): Promise<void> {
+  const header = { unit, title: 'Sổ cái', period: range, commit: true };
+  const sheet = workbook.addWorksheet('Sổ cái', { views: [{ state: 'frozen', ySplit: bookHeaderRowCount(header) + 1 }] });
   sheet.columns = [
     { key: 'date', width: 12 },
     { key: 'reference', width: 16 },
@@ -88,7 +98,7 @@ async function generalLedgerSheet(workbook: StreamedWorkbook, book: LedgerBook, 
     { key: 'balanceDebit', width: 18 },
     { key: 'balanceCredit', width: 18 },
   ];
-  const title = heading(sheet, 'description', `Sổ cái, ${range}`);
+  writeBookHeader(sheet, header);
   const head = sheet.addRow([]);
   const labels: Array<[string, string]> = [
     ['date', 'Ngày ghi sổ'],
@@ -104,7 +114,6 @@ async function generalLedgerSheet(workbook: StreamedWorkbook, book: LedgerBook, 
   ];
   for (const [key, label] of labels) setText(head.getCell(key), label);
   head.font = { bold: true };
-  title.commit();
   head.commit();
   let written = 0;
   for (const ledger of book.ledgers) {
@@ -140,11 +149,21 @@ async function generalLedgerSheet(workbook: StreamedWorkbook, book: LedgerBook, 
     closing.font = { bold: true };
     closing.commit();
   }
+  writeBookSignatureFooter(sheet, { columnCount: 10, commit: true });
   sheet.commit();
 }
 
-function partySheet(workbook: StreamedWorkbook, name: string, title: string, ledger: PartyLedger, partyHeader: string): void {
-  const sheet = workbook.addWorksheet(name, { views: [{ state: 'frozen', ySplit: 2 }] });
+function partySheet(
+  workbook: StreamedWorkbook,
+  name: string,
+  title: string,
+  range: string,
+  unit: BookExportUnit,
+  ledger: PartyLedger,
+  partyHeader: string,
+): void {
+  const header = { unit, title, period: range };
+  const sheet = workbook.addWorksheet(name, { views: [{ state: 'frozen', ySplit: bookHeaderRowCount(header) + 1 }] });
   sheet.columns = [
     { key: 'taxCode', width: 16 },
     { key: 'party', width: 44 },
@@ -153,7 +172,7 @@ function partySheet(workbook: StreamedWorkbook, name: string, title: string, led
     { key: 'decrease', width: 20 },
     { key: 'closing', width: 20 },
   ];
-  heading(sheet, 'party', title);
+  writeBookHeader(sheet, header);
   const head = sheet.addRow([]);
   const labels: Array<[string, string]> = [
     ['taxCode', 'Mã số thuế'],
@@ -183,20 +202,22 @@ function partySheet(workbook: StreamedWorkbook, name: string, title: string, led
   total.font = { bold: true };
   const note = sheet.addRow([]);
   setText(note.getCell('party'), 'Số âm: khoản trả trước');
+  writeBookSignatureFooter(sheet, { columnCount: 6 });
   sheet.commit();
 }
 
 // brand: the product name users see (BRAND_NAME, #1045), as the file's creator.
 // Written as a stream (#2121): the general ledger has a row per posted line of the period.
-export function buildLedgerWorkbook(book: LedgerBook, orgName: string, brand = 'Ludy'): Promise<Uint8Array> {
+export function buildLedgerWorkbook(book: LedgerBook, orgName: string, brand = 'Ludy', unit?: BookExportUnit): Promise<Uint8Array> {
   return streamWorkbook(async (workbook) => {
+    const resolvedUnit = resolveBookUnit(unit ?? book.unit, orgName);
     workbook.creator = brand;
     workbook.lastModifiedBy = brand;
     workbook.title = `Sổ sách ${book.period.period} ${orgName}`;
     const range = `kỳ ${book.period.period} (${book.period.from} đến ${book.period.to})`;
-    trialBalanceSheet(workbook, book, range);
-    await generalLedgerSheet(workbook, book, range);
-    partySheet(workbook, 'Phải thu', `Công nợ phải thu khách hàng (TK 131), ${range}`, book.receivables, 'Khách hàng');
-    partySheet(workbook, 'Phải trả', `Công nợ phải trả người bán (TK 331), ${range}`, book.payables, 'Nhà cung cấp');
+    trialBalanceSheet(workbook, book, range, resolvedUnit);
+    await generalLedgerSheet(workbook, book, range, resolvedUnit);
+    partySheet(workbook, 'Phải thu', 'Công nợ phải thu khách hàng (TK 131)', range, resolvedUnit, book.receivables, 'Khách hàng');
+    partySheet(workbook, 'Phải trả', 'Công nợ phải trả người bán (TK 331)', range, resolvedUnit, book.payables, 'Nhà cung cấp');
   });
 }

@@ -35,6 +35,8 @@ import { NativeSelect, NativeSelectOption } from '@ludy/ui/components/native-sel
 import { Table, TableBody, TableCell, TableFooter, TableHead, TableHeader, TableRow } from '@ludy/ui/components/table';
 import { BankSelect } from '../components/bank-select.tsx';
 import { HrExecutiveDashboard } from '../components/hr-executive-dashboard.tsx';
+import { HrDepartmentCostPanel } from '../components/hr-department-cost-panel.tsx';
+import { HrPayrollVietQrPanel } from '../components/hr-payroll-vietqr-panel.tsx';
 import { ThirteenthMonthPanel } from '../components/hr-thirteenth-month-panel.tsx';
 import { HrPayrollAdjustmentsPanel } from '../components/hr-stage6b-cards.tsx';
 import { HrPayslipPublishPanel, HrPolicyPublishPanel } from '../components/hr-stage7e-payroll-panels.tsx';
@@ -46,7 +48,7 @@ import {
 } from '../components/hr-stage8c-panels.tsx';
 import { TimekeepingImportPanel } from '../components/hr-timekeeping-panel.tsx';
 import { StepUpPrompt } from '../components/two-factor.tsx';
-import { DataTable, Empty, ErrorText, LoadError, PageHeader, TableSkeleton, TOTAL_RULE } from '../components/ui.tsx';
+import { DataTable, Empty, ErrorText, LoadError, Notice, PageHeader, TableSkeleton, TOTAL_RULE } from '../components/ui.tsx';
 import { useFormat } from '../i18n/provider.tsx';
 import { apiFetch, client, errorMessage, isStepUpRequired, orpc, queryClient } from '../lib/api.ts';
 import { expenseReimbursementOf, splitBonusAndRetroPay } from '../lib/hr-payslip.ts';
@@ -473,6 +475,7 @@ function MonthCoworker({ runId }: { runId: string }) {
 export function Payslip({ lineId, onClose }: { lineId: string; onClose: () => void }) {
   const t = useTranslations('hrPayroll');
   const f = useFormat();
+  const [printNotice, setPrintNotice] = useState(false);
   const q = useQuery({ ...orpc.hr.payroll.lines.payslip.queryOptions({ input: { lineId } }), ...ONCE });
   if (q.isPending) return <TableSkeleton columns={2} rows={4} />;
   if (q.error) return <LoadError error={q.error} refetch={q.refetch} isFetching={q.isFetching} />;
@@ -491,7 +494,13 @@ export function Payslip({ lineId, onClose }: { lineId: string; onClose: () => vo
       <div className="mb-3 flex items-start justify-between gap-3 print:hidden">
         <h2 className="text-base font-medium">{t('payslip')}</h2>
         <div className="flex gap-2">
-          <Button onClick={() => window.print()} data-testid="hr-payslip-print">
+          <Button
+            onClick={() => {
+              setPrintNotice(true);
+              window.print();
+            }}
+            data-testid="hr-payslip-print"
+          >
             {t('printPayslip')}
           </Button>
           <Button variant="ghost" onClick={onClose}>
@@ -499,34 +508,41 @@ export function Payslip({ lineId, onClose }: { lineId: string; onClose: () => vo
           </Button>
         </div>
       </div>
+      {printNotice && (
+        <div className="mb-3 print:hidden" data-testid="hr-payslip-print-notice">
+          <Notice>{t('printPayslipNotice')}</Notice>
+        </div>
+      )}
       <p className="text-lg font-semibold">{p.employerName}</p>
       <p className="text-sm text-muted-foreground">{t('payslipPeriod', { month: p.month })}</p>
       <p className="mt-2 text-sm">{t('payslipFor', { name: p.employeeName })}</p>
       {p.status === 'draft' && <p className="mt-2 text-xs text-subtle-foreground print:hidden">{t('payslipDraft')}</p>}
-      <table className="mt-4 w-full text-sm">
-        <tbody>
-          {line(t('bd.baseWage'), b.pay.baseWage, 'base')}
-          {b.pay.allowances.map((a, i) => line(a.label, a.paid, `a${i}`))}
-          {b.pay.overtime.map((o, i) => line(t('bd.overtime', { kind: t(`dayKind.${o.dayKind}`), hours: o.hours }), o.pay, `o${i}`))}
-          {b.pay.nightWork && line(t('bd.night', { hours: b.pay.nightWork.hours }), b.pay.nightWork.pay, 'night')}
-          {line(t('bd.bonus'), bonusAmount, 'bonus')}
-          {money(retroPayAmount).greaterThan(0) && line(t('bd.retroPay'), retroPayAmount, 'retroPay', 'hr-payslip-retro-pay')}
-          {money(kpiCommissionAmount).greaterThan(0) && line(t('bd.kpiCommission'), kpiCommissionAmount, 'kpiCommission', 'hr-payslip-kpi-commission')}
-          {b.pay.sicknessBhxhReduction && b.pay.sicknessBhxhReduction !== '0' && line(t('bd.sicknessBhxhReduction'), b.pay.sicknessBhxhReduction, 'sicknessBhxh')}
-          {b.pay.maternityBhxhReduction && b.pay.maternityBhxhReduction !== '0' && line(t('bd.maternityBhxhReduction'), b.pay.maternityBhxhReduction, 'maternityBhxh')}
-          {line(t('gross'), p.figures.gross, 'gross')}
-          {b.insurance.funds.map((fund) => line(t(`fund.${fund.fund}`), fund.employee, fund.fund))}
-          {line(t('bd.pit'), p.figures.pit, 'pit')}
-          {line(t('bd.advance'), b.deductions.advance, 'advance')}
-          {line(t('bd.damage'), b.deductions.damage, 'damage')}
-          {line(t('bd.other'), b.deductions.other, 'other')}
-          {money(reimbursementAmount).greaterThan(0) && line(t('bd.expenseReimbursement'), reimbursementAmount, 'expenseReimbursement', 'hr-payslip-expense-reimbursement')}
-          <tr className="border-t font-semibold">
-            <td className="py-2 pr-6">{t('net')}</td>
-            <td className="py-2 text-right tabular-nums">{f.money(p.figures.net, 'VND')}</td>
-          </tr>
-        </tbody>
-      </table>
+      <div className="mt-4 overflow-x-auto">
+        <table className="w-full text-sm">
+          <tbody>
+            {line(t('bd.baseWage'), b.pay.baseWage, 'base')}
+            {b.pay.allowances.map((a, i) => line(a.label, a.paid, `a${i}`))}
+            {b.pay.overtime.map((o, i) => line(t('bd.overtime', { kind: t(`dayKind.${o.dayKind}`), hours: o.hours }), o.pay, `o${i}`))}
+            {b.pay.nightWork && line(t('bd.night', { hours: b.pay.nightWork.hours }), b.pay.nightWork.pay, 'night')}
+            {line(t('bd.bonus'), bonusAmount, 'bonus')}
+            {money(retroPayAmount).greaterThan(0) && line(t('bd.retroPay'), retroPayAmount, 'retroPay', 'hr-payslip-retro-pay')}
+            {money(kpiCommissionAmount).greaterThan(0) && line(t('bd.kpiCommission'), kpiCommissionAmount, 'kpiCommission', 'hr-payslip-kpi-commission')}
+            {b.pay.sicknessBhxhReduction && b.pay.sicknessBhxhReduction !== '0' && line(t('bd.sicknessBhxhReduction'), b.pay.sicknessBhxhReduction, 'sicknessBhxh')}
+            {b.pay.maternityBhxhReduction && b.pay.maternityBhxhReduction !== '0' && line(t('bd.maternityBhxhReduction'), b.pay.maternityBhxhReduction, 'maternityBhxh')}
+            {line(t('gross'), p.figures.gross, 'gross')}
+            {b.insurance.funds.map((fund) => line(t(`fund.${fund.fund}`), fund.employee, fund.fund))}
+            {line(t('bd.pit'), p.figures.pit, 'pit')}
+            {line(t('bd.advance'), b.deductions.advance, 'advance')}
+            {line(t('bd.damage'), b.deductions.damage, 'damage')}
+            {line(t('bd.other'), b.deductions.other, 'other')}
+            {money(reimbursementAmount).greaterThan(0) && line(t('bd.expenseReimbursement'), reimbursementAmount, 'expenseReimbursement', 'hr-payslip-expense-reimbursement')}
+            <tr className="border-t font-semibold">
+              <td className="py-2 pr-6">{t('net')}</td>
+              <td className="py-2 text-right tabular-nums">{f.money(p.figures.net, 'VND')}</td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
       {b.tax.mode === 'non_resident_flat' && <p className="mt-2 text-xs text-muted-foreground">{t('bd.taxModeNonResident')}</p>}
       {b.insurance.suspended === 'sickness_leave' && <p className="mt-1 text-xs text-muted-foreground">{t('bd.insuranceSuspendedSickness')}</p>}
       {b.insurance.suspended === 'maternity_leave' && <p className="mt-1 text-xs text-muted-foreground">{t('bd.insuranceSuspendedMaternity')}</p>}
@@ -689,7 +705,7 @@ function SettlementPayment({ runId, kind, step, canAsk }: { runId: string; kind:
         <span className="text-sm font-medium">{t(`payKind.${kind}`)}</span>
         {step.status === 'recorded' && <Badge variant="outline" data-testid={`hr-settle-pay-${kind}-state`}>{t('payRecorded')}</Badge>}
         {step.status === 'pending' && step.proposalId && (
-          <Link to="/o/$slug/inbox/$id" params={{ slug, id: step.proposalId }} className="text-sm text-link underline" data-testid={`hr-settle-pay-${kind}-state`}>
+          <Link to="/o/$slug/inbox/$id" params={{ slug, id: step.proposalId }} className="text-sm text-link underline max-md:inline-flex max-md:min-h-11 max-md:items-center" data-testid={`hr-settle-pay-${kind}-state`}>
             {t('payPending')}
           </Link>
         )}
@@ -699,6 +715,11 @@ function SettlementPayment({ runId, kind, step, canAsk }: { runId: string; kind:
           </Button>
         )}
       </div>
+      {step.status === 'none' && canAsk && accounts.error && (
+        <div className="mt-2">
+          <LoadError error={accounts.error} refetch={accounts.refetch} isFetching={accounts.isFetching} />
+        </div>
+      )}
       {step.status === 'none' && canAsk && open && (
         <form
           className="mt-3 flex flex-wrap items-end gap-3"
@@ -766,7 +787,7 @@ export function Settlement({ runId }: { runId: string }) {
             {s.posting.status === 'posted' && <Badge variant="outline" data-testid="hr-settle-posting-state">{t('settlePosted')}</Badge>}
             {s.posting.status === 'reversed' && <Badge variant="outline" data-testid="hr-settle-posting-state">{t('settleReversed')}</Badge>}
             {s.posting.status === 'pending' && s.posting.proposalId && (
-              <Link to="/o/$slug/inbox/$id" params={{ slug, id: s.posting.proposalId }} className="text-sm text-link underline" data-testid="hr-settle-posting-state">
+              <Link to="/o/$slug/inbox/$id" params={{ slug, id: s.posting.proposalId }} className="text-sm text-link underline max-md:inline-flex max-md:min-h-11 max-md:items-center" data-testid="hr-settle-posting-state">
                 {t('settlePending')}
               </Link>
             )}
@@ -800,17 +821,22 @@ function BankFile({ runId, month, legalEntityId }: { runId: string; month: strin
   const t = useTranslations('hrPayroll');
   const [bank, setBank] = useState('');
   const [templateId, setTemplateId] = useState('');
+  const [downloadedFile, setDownloadedFile] = useState<string | null>(null);
   const templates = useQuery(orpc.hr.payroll.bankTemplates.list.queryOptions({ input: { legalEntityId } }));
   const download = useMutation({
+    onMutate: () => setDownloadedFile(null),
     mutationFn: async () => {
       const response = await apiFetch(`/api/payroll-bank-file/${runId}.xlsx?bank=${encodeURIComponent(bank)}${templateId === '' ? '' : `&template=${encodeURIComponent(templateId)}`}`);
+      const filename = t('bankFileName', { month, bank: bank.toLowerCase() });
       const url = URL.createObjectURL(await response.blob());
       const a = document.createElement('a');
       a.href = url;
-      a.download = t('bankFileName', { month, bank: bank.toLowerCase() });
+      a.download = filename;
       a.click();
       URL.revokeObjectURL(url);
+      return filename;
     },
+    onSuccess: (filename) => setDownloadedFile(filename),
   });
   const stepUp = isStepUpRequired(download.error);
   return (
@@ -819,14 +845,34 @@ function BankFile({ runId, month, legalEntityId }: { runId: string; month: strin
       <p className="mb-3 text-sm text-muted-foreground" data-testid="hr-bank-file-hint">
         {t('bankFileHint')}
       </p>
+      {templates.error && (
+        <div className="mb-3">
+          <LoadError error={templates.error} refetch={templates.refetch} isFetching={templates.isFetching} />
+        </div>
+      )}
       <div className="flex flex-wrap items-end gap-3">
         <div className="space-y-1">
           <Label htmlFor="hr-bank-name">{t('bankFileBank')}</Label>
-          <BankSelect id="hr-bank-name" value={bank} onChange={setBank} />
+          <BankSelect
+            id="hr-bank-name"
+            value={bank}
+            onChange={(nextBank) => {
+              setBank(nextBank);
+              setDownloadedFile(null);
+            }}
+          />
         </div>
         <div className="space-y-1">
           <Label htmlFor="hr-bank-template">{t('bankFileTemplate')}</Label>
-          <NativeSelect id="hr-bank-template" value={templateId} onChange={(e) => setTemplateId(e.target.value)} data-testid="hr-bank-template-select">
+          <NativeSelect
+            id="hr-bank-template"
+            value={templateId}
+            onChange={(e) => {
+              setTemplateId(e.target.value);
+              setDownloadedFile(null);
+            }}
+            data-testid="hr-bank-template-select"
+          >
             <NativeSelectOption value="">{t('bankFileTemplateGeneric')}</NativeSelectOption>
             {(templates.data ?? []).map((template) => (
               <NativeSelectOption key={template.id} value={template.id}>
@@ -841,6 +887,11 @@ function BankFile({ runId, month, legalEntityId }: { runId: string; month: strin
       </div>
       {stepUp && <StepUpPrompt action={t('bankFileStepUp')} onVerified={() => download.mutate()} onCancel={() => download.reset()} />}
       {download.error && !stepUp && <ErrorText>{errorMessage(download.error)}</ErrorText>}
+      {downloadedFile && (
+        <div className="mt-3" data-testid="hr-bank-file-notice">
+          <Notice>{t('bankFileDownloaded', { filename: downloadedFile })}</Notice>
+        </div>
+      )}
     </Card>
   );
 }
@@ -1549,11 +1600,12 @@ export function Sheet({ runId, approvedRuns, onBack }: { runId: string; approved
       {!draft && <p className="mt-4 text-sm text-muted-foreground">{t('frozenNote')}</p>}
       {s.run.status === 'approved' && <Settlement runId={runId} />}
       {s.run.status === 'approved' && <BankFile runId={runId} month={s.run.month} legalEntityId={s.run.legalEntityId} />}
+      {s.run.status === 'approved' && <HrPayrollVietQrPanel runId={runId} month={s.run.month} />}
       {!draft && <HrPayslipPublishPanel runId={runId} />}
       {!draft && <HrPayslipEmailPanel runId={runId} />}
       {s.rules.length > 0 && (
         <details className="mt-6 text-xs text-muted-foreground">
-          <summary className="cursor-pointer">{t('rulesUsed', { count: String(s.rules.length) })}</summary>
+          <summary className="inline-flex cursor-pointer items-center max-md:min-h-11">{t('rulesUsed', { count: String(s.rules.length) })}</summary>
           <ul className="mt-2 space-y-1">
             {s.rules.map((r) => (
               <li key={r.id}>
@@ -1567,7 +1619,7 @@ export function Sheet({ runId, approvedRuns, onBack }: { runId: string; approved
   );
 }
 
-export function HrPayrollPage() {
+export function HrPayrollContent() {
   const t = useTranslations('hrPayroll');
   const f = useFormat();
   const list = useQuery({ ...orpc.hr.payroll.runs.list.queryOptions({ input: { limit: 24 } }), ...ONCE });
@@ -1593,6 +1645,7 @@ export function HrPayrollPage() {
       ) : (
         <>
           <HrExecutiveDashboard />
+          <HrDepartmentCostPanel />
           <HrRaiseSimulatorPanel />
           <HrRecurringAllowancesPanel />
           <Card className="mb-6 block p-4" aria-label={t('openTitle')}>
@@ -1641,4 +1694,9 @@ export function HrPayrollPage() {
       )}
     </>
   );
+}
+
+export function HrPayrollPage() {
+  const { slug = '' } = (useParams({ strict: false }) as { slug?: string } | undefined) ?? {};
+  return <HrPayrollContent key={slug} />;
 }

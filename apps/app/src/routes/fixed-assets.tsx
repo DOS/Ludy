@@ -371,23 +371,31 @@ function DepreciationPanel({ slug, onClose }: { slug: string; onClose: () => voi
 }
 
 // Stops a schedule early (disposed of, written off): the month given is the last that still counts. A fixed asset disposed of or written off also gets a disposal voucher proposal (#6711): Ly builds it from the
-// books and a person approves it in the inbox; nothing posts here. A prepaid cost only stops.
-function EndPanel({ asset, slug, onClose }: { asset: FixedAsset; slug: string; onClose: () => void }) {
+// books and a person approves it in the inbox; nothing posts here. A prepaid cost only stops. When the asset has already ended (#6902), the panel opens in disposal-only mode with the month locked to the end
+// month and only the disposal choice, so the user can prepare the disposal voucher again.
+export function EndPanel({ asset, slug, onClose }: { asset: FixedAsset; slug: string; onClose: () => void }) {
   const root = useTranslations();
   const t = useTranslations('fixedAssets');
-  const [month, setMonth] = useState(asset.lastPostedMonth ?? previousMonth(vietnamToday()));
-  const [reason, setReason] = useState('');
+  const repropose = asset.ended !== null;
+  const fixedMonth = asset.ended?.month ?? null;
+  const [month, setMonth] = useState(fixedMonth ?? asset.lastPostedMonth ?? previousMonth(vietnamToday()));
+  const [reason, setReason] = useState(asset.ended?.reason ?? '');
   // Only a fixed asset has a disposal entry; disposal is the common case, so it is the default.
   const [kind, setKind] = useState<FixedAssetDisposal | 'other'>(asset.kind === 'fixed_asset' ? 'disposed' : 'other');
   const [idempotencyKey] = useState(() => crypto.randomUUID());
   const hintId = useId();
+  const monthHintId = useId();
   const end = useMutation(orpc.fixedAssets.end.mutationOptions({ onSuccess: () => void queryClient.invalidateQueries() }));
   const proposalId = end.data?.proposalId ?? null;
+  const panelTitle = repropose ? t('reproposeTitle', { name: asset.name }) : t('endTitle', { name: asset.name });
+  const effectiveMonth = fixedMonth ?? month;
+  const effectiveReason = repropose ? (asset.ended?.reason.trim() || t('endKinds.disposed')) : reason.trim();
+  const kindChoices: readonly (FixedAssetDisposal | 'other')[] = repropose ? ['disposed', 'written_off'] : ['disposed', 'written_off', 'other'];
 
   if (proposalId) {
     return (
       <FormPanel
-        title={t('endTitle', { name: asset.name })}
+        title={panelTitle}
         onClose={onClose}
         footer={
           <Button type="button" onClick={onClose}>
@@ -397,7 +405,7 @@ function EndPanel({ asset, slug, onClose }: { asset: FixedAsset; slug: string; o
       >
         <Alert role="status">
           <AlertDescription>
-            {t('endCreated', { name: asset.name })}{' '}
+            {repropose ? t('reproposeCreated', { name: asset.name }) : t('endCreated', { name: asset.name })}{' '}
             <Link to="/o/$slug/inbox/$id" params={{ slug, id: proposalId }} className="text-link underline">
               {t('viewProposal')}
             </Link>
@@ -409,14 +417,15 @@ function EndPanel({ asset, slug, onClose }: { asset: FixedAsset; slug: string; o
 
   return (
     <FormPanel
-      title={t('endTitle', { name: asset.name })}
+      title={panelTitle}
       busy={end.isPending}
       onClose={onClose}
       onSubmit={(event) => {
         event.preventDefault();
-        if (reason.trim() === '') return;
+        if (effectiveReason === '') return;
+        const disposalChoice: FixedAssetDisposal | undefined = repropose ? (kind === 'written_off' ? 'written_off' : 'disposed') : kind === 'other' ? undefined : kind;
         end.mutate(
-          { assetId: asset.id, month, reason: reason.trim(), ...(kind === 'other' ? {} : { disposal: kind }), idempotencyKey },
+          { assetId: asset.id, month: effectiveMonth, reason: effectiveReason, ...(disposalChoice ? { disposal: disposalChoice } : {}), idempotencyKey },
           { onSuccess: (done) => (done.proposalId ? undefined : onClose()) },
         );
       }}
@@ -425,8 +434,8 @@ function EndPanel({ asset, slug, onClose }: { asset: FixedAsset; slug: string; o
           <Button type="button" variant="ghost" onClick={onClose} disabled={end.isPending}>
             {root('common.cancel')}
           </Button>
-          <Button loading={end.isPending} type="submit" disabled={end.isPending || reason.trim() === ''}>
-            {t('end')}
+          <Button loading={end.isPending} type="submit" disabled={end.isPending || effectiveReason === ''}>
+            {repropose ? t('reproposeSubmit') : t('end')}
           </Button>
         </>
       }
@@ -435,7 +444,7 @@ function EndPanel({ asset, slug, onClose }: { asset: FixedAsset; slug: string; o
         <label className="block text-xs">
           <span className="text-subtle-foreground">{t('endKind')}</span>
           <NativeSelect className="mt-1 w-full" value={kind} aria-describedby={kind !== 'other' ? hintId : undefined} onChange={(e) => setKind(e.target.value as FixedAssetDisposal | 'other')} disabled={end.isPending}>
-            {(['disposed', 'written_off', 'other'] as const).map((k) => (
+            {kindChoices.map((k) => (
               <NativeSelectOption key={k} value={k}>
                 {t(`endKinds.${k}`)}
               </NativeSelectOption>
@@ -450,12 +459,26 @@ function EndPanel({ asset, slug, onClose }: { asset: FixedAsset; slug: string; o
       )}
       <label className="block text-xs">
         <span className="text-subtle-foreground">{t('endMonth')}</span>
-        <DateInput kind="month" className="mt-1 w-full" value={month} onChange={setMonth} />
+        <DateInput
+          kind="month"
+          className="mt-1 w-full"
+          value={effectiveMonth}
+          readOnly={repropose}
+          aria-describedby={repropose ? monthHintId : undefined}
+          onChange={repropose ? () => undefined : setMonth}
+        />
+        {repropose && (
+          <span id={monthHintId} className="mt-1 block text-muted-foreground">
+            {t('reproposeMonthHint')}
+          </span>
+        )}
       </label>
-      <label className="block text-xs">
-        <span className="text-subtle-foreground">{t('endReason')}</span>
-        <Input className="mt-1" value={reason} maxLength={500} onChange={(e) => setReason(e.target.value)} placeholder={t('endReasonPlaceholder')} />
-      </label>
+      {!repropose && (
+        <label className="block text-xs">
+          <span className="text-subtle-foreground">{t('endReason')}</span>
+          <Input className="mt-1" value={reason} maxLength={500} onChange={(e) => setReason(e.target.value)} placeholder={t('endReasonPlaceholder')} />
+        </label>
+      )}
       {end.error && <ErrorText>{errorMessage(end.error)}</ErrorText>}
     </FormPanel>
   );
@@ -647,6 +670,16 @@ export function FixedAssetsPage() {
                   <Button variant="link" size="sm" className="h-auto p-0 text-xs" onClick={() => setEnding(a)}>
                     {t('end')}
                   </Button>
+                )}
+                {a.ended && a.kind === 'fixed_asset' && a.disposal === 'can_propose' && canEnter && (
+                  <Button type="button" variant="outline" size="sm" className="mt-2 min-h-11" data-testid="repropose-disposal" onClick={() => setEnding(a)}>
+                    {t('repropose')}
+                  </Button>
+                )}
+                {a.ended && a.kind === 'fixed_asset' && (a.disposal === 'waiting' || a.disposal === 'done' || a.disposal === 'not_tracked') && (
+                  <div className="mt-1 text-xs text-muted-foreground" data-testid="disposal-status" data-disposal={a.disposal}>
+                    {t(`disposalStatus.${a.disposal}`)}
+                  </div>
                 )}
               </TableCell>
               <TableCell data-label={t('columns.accounts')} className="font-mono text-xs text-muted-foreground">

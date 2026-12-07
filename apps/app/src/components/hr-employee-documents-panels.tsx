@@ -32,7 +32,7 @@ import { Input } from '@ludy/ui/components/input';
 import { Label } from '@ludy/ui/components/label';
 import { NativeSelect, NativeSelectOption } from '@ludy/ui/components/native-select';
 import { Textarea } from '@ludy/ui/components/textarea';
-import { ErrorText, TableSkeleton } from './ui.tsx';
+import { ErrorText, LoadError, TableSkeleton } from './ui.tsx';
 import { useFormat, useLocaleSetting } from '../i18n/provider.tsx';
 import { client, errorMessage, orpc, queryClient, uploadFiles } from '../lib/api.ts';
 
@@ -639,6 +639,8 @@ export function HrEmployeeDocumentsWorkspace({
         <ErrorText>{errorMessage(verifyMut.error ?? revokeMut.error)}</ErrorText>
       )}
 
+      {checklistQ.isError && <LoadError error={checklistQ.error} refetch={checklistQ.refetch} isFetching={checklistQ.isFetching} />}
+
       {checklistData && checklistData.employees.length > 0 && (
         <div className="space-y-2 rounded-md border p-3" data-testid="hr-doc-checklist-matrix">
           <div className="text-xs font-medium text-foreground">{t('checklistHeading')}</div>
@@ -914,6 +916,8 @@ export function HrEmployeeDocumentsPanel({
           </Button>
         )}
       </div>
+
+      {checklistQ.isError && <LoadError error={checklistQ.error} refetch={checklistQ.refetch} isFetching={checklistQ.isFetching} />}
 
       {empChecklist.length > 0 && (
         <div className="flex flex-wrap gap-2" data-testid="hr-emp-doc-checklist">

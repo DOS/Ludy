@@ -33,6 +33,18 @@ const partyRow = (accountCode: string, debit: string, credit: string, partyTaxCo
   ...(partyTaxCode !== undefined ? { partyTaxCode } : {}),
   ...(partyName !== undefined ? { partyName } : {}),
 });
+// A 131 or 331 row with optional open-invoice columns (#6905).
+const invoiceRow = (
+  accountCode: string,
+  debit: string,
+  credit: string,
+  opts: { partyTaxCode?: string; partyName?: string; invoiceNumber?: string; issueDate?: string; dueDate?: string },
+): OpeningBalanceRow => ({
+  ...partyRow(accountCode, debit, credit, opts.partyTaxCode, opts.partyName),
+  ...(opts.invoiceNumber !== undefined ? { invoiceNumber: opts.invoiceNumber } : {}),
+  ...(opts.issueDate !== undefined ? { issueDate: opts.issueDate } : {}),
+  ...(opts.dueDate !== undefined ? { dueDate: opts.dueDate } : {}),
+});
 const input = (rows: OpeningBalanceRow[], asOf = '2025-12-31'): OpeningBalanceImport => ({ asOf, rows });
 
 describe('parseOpeningAmount', () => {
@@ -274,6 +286,101 @@ describe('checkOpeningBalance', () => {
     );
     expect(preview.ok).toBe(true);
     expect(preview.rows.map((r) => r.skipped)).toEqual([false, true, false]);
+  });
+
+  it('aggregates repeated 131/331 party invoice rows into one journal line and emits opening invoices (#6905)', () => {
+    const { preview, lines, invoices } = checkOpeningBalance(
+      input(
+        [
+          // Customer A has two open invoices (one with dd/mm/yyyy, one with Excel serial 46006 = 2025-12-15 and no due date).
+          invoiceRow('131', '10000000', '', { partyTaxCode: '0101234564', partyName: 'Công ty Khách A', invoiceNumber: 'HD-001', issueDate: '15/11/2025', dueDate: '15/12/2025' }),
+          invoiceRow('131', '20000000', '', { partyTaxCode: '0101 234 564', invoiceNumber: 'HD-002', issueDate: '46006' }),
+          // Customer B has a single 131 row with an optional invoice.
+          invoiceRow('131', '5000000', '', { partyName: 'Khách lẻ', invoiceNumber: 'KL-01', issueDate: '2025-12-31', dueDate: '2026-01-30' }),
+          // Supplier C has two open payable invoices on 331.
+          invoiceRow('331', '', '12000000', { partyTaxCode: '0312345670', partyName: 'NCC C', invoiceNumber: 'NCC-1', issueDate: '2025-10-01', dueDate: '2025-11-01' }),
+          invoiceRow('331', '', '8000000', { partyTaxCode: '0312345670', partyName: 'NCC C', invoiceNumber: 'NCC-2', issueDate: '2025-12-20' }),
+          row('411', '', '15000000'),
+        ],
+        '2025-12-31',
+      ),
+      CHART,
+      EMPTY_LEDGER,
+    );
+    expect(preview.ok).toBe(true);
+    expect(preview.lines).toBe(4);
+    expect(preview.invoices).toBe(5);
+    expect(preview.totals).toEqual({ debit: '35000000', credit: '35000000', difference: '0' });
+    expect(lines).toEqual([
+      { lineNo: 1, accountCode: '131', debit: '30000000', credit: '0', party: { taxCode: '0101234564', name: 'Công ty Khách A' } },
+      { lineNo: 2, accountCode: '131', debit: '5000000', credit: '0', party: { taxCode: null, name: 'Khách lẻ' } },
+      { lineNo: 3, accountCode: '331', debit: '0', credit: '20000000', party: { taxCode: '0312345670', name: 'NCC C' } },
+      { lineNo: 4, accountCode: '411', debit: '0', credit: '15000000', party: null },
+    ]);
+    expect(invoices).toEqual([
+      { lineNo: 1, invoiceNumber: 'HD-001', issueDate: '2025-11-15', dueDate: '2025-12-15', amount: '10000000' },
+      { lineNo: 1, invoiceNumber: 'HD-002', issueDate: '2025-12-15', dueDate: null, amount: '20000000' },
+      { lineNo: 2, invoiceNumber: 'KL-01', issueDate: '2025-12-31', dueDate: '2026-01-30', amount: '5000000' },
+      { lineNo: 3, invoiceNumber: 'NCC-1', issueDate: '2025-10-01', dueDate: '2025-11-01', amount: '12000000' },
+      { lineNo: 3, invoiceNumber: 'NCC-2', issueDate: '2025-12-20', dueDate: null, amount: '8000000' },
+    ]);
+    // Normalized dates are reflected on preview rows.
+    expect(preview.rows[0]).toMatchObject({ invoiceNumber: 'HD-001', issueDate: '2025-11-15', dueDate: '2025-12-15' });
+    expect(preview.rows[1]).toMatchObject({ invoiceNumber: 'HD-002', issueDate: '2025-12-15', dueDate: null });
+  });
+
+  it('refuses invalid invoice columns: non-131/331, missing party, bad dates, duplicates, zero amount, mixed sides, partial repeat (#6905)', () => {
+    const { preview, lines, invoices } = checkOpeningBalance(
+      input(
+        [
+          // 0: Invoice on non-131/331 account
+          invoiceRow('111', '1000000', '', { invoiceNumber: 'HD-1', issueDate: '2025-12-01' }),
+          // 1: Invoice on 131 without party
+          invoiceRow('131', '1000000', '', { invoiceNumber: 'HD-2', issueDate: '2025-12-01' }),
+          // 2: Issue date after opening date
+          invoiceRow('131', '1000000', '', { partyTaxCode: '0101234564', invoiceNumber: 'HD-3', issueDate: '2026-01-01' }),
+          // 3: Due date before issue date
+          invoiceRow('131', '1000000', '', { partyTaxCode: '0309876546', invoiceNumber: 'HD-4', issueDate: '2025-12-10', dueDate: '2025-12-05' }),
+          // 4-5: Duplicate invoice number (case-insensitive) for same account and party
+          invoiceRow('131', '1000000', '', { partyName: 'Khách Trùng', invoiceNumber: 'INV-10', issueDate: '2025-12-01' }),
+          invoiceRow('131', '2000000', '', { partyName: 'khách trùng', invoiceNumber: 'inv-10', issueDate: '2025-12-02' }),
+          // 6: Zero amount on an invoice row (must not be skipped)
+          invoiceRow('131', '0', '', { partyName: 'Khách 0', invoiceNumber: 'INV-0', issueDate: '2025-12-01' }),
+          // 7-8: Mixed sides on repeated rows for same (131, party)
+          invoiceRow('131', '1000000', '', { partyName: 'Khách 2 bên', invoiceNumber: 'M-1', issueDate: '2025-12-01' }),
+          invoiceRow('131', '', '500000', { partyName: 'Khách 2 bên', invoiceNumber: 'M-2', issueDate: '2025-12-02' }),
+          // 9-10: Repeated party where one row lacks invoice details -> keeps ACCOUNT_DUPLICATE
+          invoiceRow('331', '', '1000000', { partyName: 'NCC Thiếu', invoiceNumber: 'P-1', issueDate: '2025-12-01' }),
+          partyRow('331', '', '2000000', '', 'NCC Thiếu'),
+          // 11: Invalid date format & missing invoice number
+          invoiceRow('331', '', '1000000', { partyName: 'NCC Ngày sai', issueDate: '32/13/2025' }),
+          row('411', '', '4500000'),
+        ],
+        '2025-12-31',
+      ),
+      CHART,
+      EMPTY_LEDGER,
+    );
+    expect(preview.ok).toBe(false);
+    expect(preview.invoices).toBe(0);
+    expect(lines).toEqual([]);
+    expect(invoices).toEqual([]);
+    expect(preview.rows.map((r) => r.errors)).toEqual([
+      ['INVOICE_NOT_ALLOWED'],
+      ['INVOICE_PARTY_REQUIRED'],
+      ['INVOICE_ISSUE_AFTER_OPENING'],
+      ['INVOICE_DUE_BEFORE_ISSUE'],
+      ['INVOICE_DUPLICATE'],
+      ['INVOICE_DUPLICATE'],
+      ['INVOICE_AMOUNT_REQUIRED'],
+      [],
+      ['INVOICE_WRONG_SIDE'],
+      ['ACCOUNT_DUPLICATE'],
+      ['ACCOUNT_DUPLICATE'],
+      ['INVOICE_NUMBER_REQUIRED', 'INVOICE_DATE_INVALID'],
+      [],
+    ]);
+    expect(preview.rows[6]?.skipped).toBe(false);
   });
 
   it('posts exactly when every row is clean and the totals match, and the lines always balance', () => {
