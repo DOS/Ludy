@@ -55,7 +55,7 @@ BEGIN
        SELECT 1 FROM ludy_finance.stock_period p
        WHERE p.org_id = NEW.org_id
          AND p.legal_entity_id = NEW.legal_entity_id
-         AND pg_catalog.extract(year FROM p.period_month)::int = NEW.fiscal_year) THEN
+         AND pg_catalog.date_part('year', p.period_month)::int = NEW.fiscal_year) THEN
     RAISE EXCEPTION 'STOCK_COSTING_YEAR_LOCKED' USING ERRCODE = '23514';
   END IF;
   RETURN NEW;

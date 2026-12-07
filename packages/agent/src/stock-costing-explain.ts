@@ -4,8 +4,9 @@
 // Its output is tainted and checked after the call: refused on ungrounded figures, links, non-Latin script,
 // claims that anything was changed/posted, or advice telling the owner which method to pick.
 // When AI is off, busy, out of budget, failed, or refused, stockCostingFallback returns a deterministic explanation.
-import type { StockCostingMethod } from '@ludy/kernel-contract';
 import { statedFiguresProblem } from './overview.ts';
+
+type StockCostingMethod = 'monthly_weighted_average' | 'moving_average' | 'fifo';
 
 export const STOCK_COSTING_EXPLANATION_MAX = 560;
 export const STOCK_COSTING_SENTENCES_MAX = 3;

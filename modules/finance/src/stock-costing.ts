@@ -73,7 +73,7 @@ export async function readStockCostingView(ctx: ReadCtx, legalEntityId: string, 
       FROM ludy_finance.stock_period p
       WHERE p.org_id = ${ctx.orgId}::uuid
         AND p.legal_entity_id = ${legalEntityId}::uuid
-        AND pg_catalog.extract(year FROM p.period_month)::int = ${fiscalYear}`.execute(ctx.trx),
+        AND pg_catalog.date_part('year', p.period_month)::int = ${fiscalYear}`.execute(ctx.trx),
   ]);
   const closedMonthsCount = Number(closedInfo.rows[0]?.count ?? '0');
   const firstClosedMonth = closedInfo.rows[0]?.first_month ?? null;
@@ -129,7 +129,7 @@ export const stockCostingSet = defineCommand({
         SELECT 1 FROM ludy_finance.stock_period p
         WHERE p.org_id = ${ctx.orgId}::uuid
           AND p.legal_entity_id = ${legalEntityId}::uuid
-          AND pg_catalog.extract(year FROM p.period_month)::int = ${input.fiscalYear}
+          AND pg_catalog.date_part('year', p.period_month)::int = ${input.fiscalYear}
       ) AS exists`.execute(ctx.trx);
     if (closed[0]?.exists) throw yearLockedError(input.fiscalYear);
 
