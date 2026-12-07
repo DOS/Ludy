@@ -18,6 +18,7 @@ import { glossaryData, glossaryTerms, spellGlossary, termsInSource, writesTerm }
 import { KNOWN_WORDS, addsName, midSentenceCapitals, norm, trimEdges, wordsOf } from './added-names.ts';
 import { datesOrWeekdaysDiffer } from './meeting-translation-dates.ts';
 import { numbersIn } from './meeting-summary.ts';
+import { refuseMoved } from './meeting-translation-order.ts';
 import { amountsDisagree } from './translation-amounts.ts';
 import type { BoundPorts } from './ports.ts';
 import { runFeature } from './run-feature.ts';
@@ -337,7 +338,8 @@ export function checkTranslation(raw: string, source: readonly TranslationSegmen
     // The first answer for a number counts; a repeat is ignored.
     if (!byNumber.has(entry.n)) byNumber.set(entry.n, entry.text);
   }
-  const checked = source.map((segment, index) => checkSegment(segment, byNumber.get(index + 1) ?? null, to, glossary));
+  // Text that moved to another line (#7155): an answer that may hold another segment's text is refused like one the model skipped, so a transcript line is asked for again.
+  const checked = refuseMoved(source, source.map((segment, index) => checkSegment(segment, byNumber.get(index + 1) ?? null, to, glossary)), (s): TranslatedSegment => ({ key: s.key, text: '', state: 'refused', codes: ['MISSING'] }));
   if (checked.every((s) => s.state === 'refused')) throw new TranslationError('TRANSLATE_EMPTY');
   return checked;
 }
