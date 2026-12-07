@@ -331,6 +331,32 @@ suite('the meeting bot sends audio pieces (L4b-3, #6081)', () => {
     expect(await exchangeBotGrant(appDb, waiting.grant, waitingMeeting, FULL_BILLING)).not.toBeNull();
   });
 
+  it('leaves the grant unspent when billing has no meetings entitlement, and exchanges it once the entitlement returns (#7092)', async () => {
+    const meetingId = await create('recorder');
+    const started = await start('recorder', meetingId);
+    const session = () => sqlAdmin<{ status: string; token_hash: string | null; claimed_at: string | null }>('SELECT status, token_hash, claimed_at FROM ludy_meetings.bot_session WHERE id = $1', [started.sessionId]).then((r) => r.rows[0]);
+    expect(await exchangeBotGrant(appDb, started.grant, meetingId, EMPTY_BILLING)).toBeNull();
+    // Nothing was spent and no session token was left behind: the exchange was rolled back with the refusal.
+    expect(await session()).toEqual({ status: 'waiting', token_hash: null, claimed_at: null });
+    // A billing outage is not a refusal either: the error goes up and the grant is still unspent.
+    await expect(
+      exchangeBotGrant(appDb, started.grant, meetingId, {
+        entitlements: async () => {
+          throw new Error('billing is down');
+        },
+      }),
+    ).rejects.toBeTruthy();
+    expect(await session()).toEqual({ status: 'waiting', token_hash: null, claimed_at: null });
+    // A billing service that never answers is bounded too: after the limit the exchange fails and rolls back, so the row lock and the connection are not held (#7094).
+    await expect(exchangeBotGrant(appDb, started.grant, meetingId, { entitlements: () => new Promise<never>(() => {}) }, 50)).rejects.toBeTruthy();
+    expect(await session()).toEqual({ status: 'waiting', token_hash: null, claimed_at: null });
+    // The entitlement returns: the same grant exchanges once, and only once.
+    const done = await exchangeBotGrant(appDb, started.grant, meetingId, FULL_BILLING);
+    expect(done).not.toBeNull();
+    expect((await session())?.status).toBe('claimed');
+    expect(await exchangeBotGrant(appDb, started.grant, meetingId, FULL_BILLING)).toBeNull();
+  });
+
   it('allows meetings.bot.chunk when live_notes is false while keeping browser meetings.live.chunk gated on LIVE_NOTES_NOT_ENABLED', async () => {
     const meetingId = (
       await runtime.execute<{ meetingId: string }>(
