@@ -282,20 +282,55 @@ export function conditionToDraftRow(condition: ProjectAutomationCondition, id: s
   };
 }
 
+const ALL_CONDITION_OPS: readonly ProjectAutomationConditionOp[] = [
+  'eq',
+  'neq',
+  'in',
+  'not_in',
+  'gte',
+  'lte',
+  'is_set',
+  'is_empty',
+];
+
+export const OVERDUE_DAYS_CONDITION_OPS: readonly ProjectAutomationConditionOp[] = [
+  'gte',
+  'lte',
+  'eq',
+  'neq',
+  'is_set',
+  'is_empty',
+];
+
+export function conditionOpsForField(
+  field: ProjectAutomationConditionField | '',
+): readonly ProjectAutomationConditionOp[] {
+  return field === 'overdue_days' ? OVERDUE_DAYS_CONDITION_OPS : ALL_CONDITION_OPS;
+}
+
 export function draftRowToCondition(row: ConditionDraftRow): ProjectAutomationCondition | null {
   if (!row.field) return null;
   const needsNoValue = row.op === 'is_set' || row.op === 'is_empty';
   let parsedVal: ProjectAutomationCondition['value'];
-  if (needsNoValue) {
+  if (row.field === 'overdue_days') {
+    if (needsNoValue) {
+      parsedVal = undefined;
+    } else if (row.op === 'in' || row.op === 'not_in') {
+      return null;
+    } else {
+      const trimmed = row.value.trim();
+      if (!trimmed) return null;
+      const parsedNum = Number(trimmed);
+      if (!Number.isFinite(parsedNum) || parsedNum < 0) return null;
+      parsedVal = parsedNum;
+    }
+  } else if (needsNoValue) {
     parsedVal = undefined;
   } else if (row.op === 'in' || row.op === 'not_in') {
     parsedVal = row.value
       .split(',')
       .map((part) => part.trim())
       .filter((part) => part.length > 0);
-  } else if (row.field === 'overdue_days') {
-    const parsedNum = Number(row.value || 0);
-    parsedVal = Number.isFinite(parsedNum) ? parsedNum : 0;
   } else {
     parsedVal = row.value.trim();
   }

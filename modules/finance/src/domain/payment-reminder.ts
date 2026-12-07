@@ -82,10 +82,13 @@ export function isCollectionPaused(pausedUntil: string | null, today: string): b
   return pausedUntil !== null && pausedUntil >= today;
 }
 
-// The newest invoice first: later date, then the larger number (a numeric series compares as a number), then the id, so the order never
-// depends on how the rows came out of the database.
+// The newest invoice first: later date, then book invoices ahead of same-day opening invoices (#7015), then the larger number
+// (a numeric series compares as a number), then the series, then the id, so the order never depends on how the rows came out of the database.
 function newestFirst(a: SaleInvoice, b: SaleInvoice): number {
   if (a.date !== b.date) return a.date < b.date ? 1 : -1;
+  const aOpening = a.opening === true ? 1 : 0;
+  const bOpening = b.opening === true ? 1 : 0;
+  if (aOpening !== bOpening) return aOpening - bOpening;
   const byNumber = b.number.localeCompare(a.number, 'en', { numeric: true });
   if (byNumber !== 0) return byNumber;
   const bySeries = b.series.localeCompare(a.series, 'en', { numeric: true });

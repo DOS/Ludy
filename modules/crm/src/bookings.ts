@@ -31,6 +31,7 @@ import type { MemberRole } from '@ludy/db';
 import { acquireAdvisoryXactLock, busyOf, createMailMessage, hostCalendarLockKey, workingHoursOf } from '@ludy/kernel';
 import { DomainError, defineCommand, defineQuery, type CommandContext, type QueryContext } from '@ludy/kernel-runtime';
 import { openDealsFor, suggestDeals } from './booking-deals.ts';
+import { maybeQueueAutoZnsReminder } from './booking-zns.ts';
 
 const DAY_MS = 86_400_000;
 // Who may still host a booking: anyone who can change their own calendar.
@@ -905,7 +906,10 @@ export const bookingRemind = defineCommand({
       },
       status: 'queued',
     });
-    ctx.audit({ bookingId: booking.id, reminder: input.lead, mail: mail.status });
+    // Automatic Zalo ZNS booking reminder (#6829): runs from the owner-approved template within the monthly VND cap
+    // even when AI is off, only when the booking has recorded PDPL consent and a valid Vietnamese phone number.
+    const zns = await maybeQueueAutoZnsReminder(ctx, booking, input.lead);
+    ctx.audit({ bookingId: booking.id, reminder: input.lead, mail: mail.status, zns });
     return { sent: mail.status === 'queued' };
   },
 });

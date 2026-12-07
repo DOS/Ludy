@@ -14,6 +14,7 @@ export const PROJECT_AUTOMATION_ACTIONS_MAX_BYTES = 4096;
 export const PROJECT_AUTOMATION_RECURSION_DEPTH_MAX = 2;
 export const PROJECT_AUTOMATION_SUBTASKS_MAX = 10;
 export const PROJECT_AUTOMATION_OVERDUE_SWEEP_BATCH = 200;
+export const PROJECT_AUTOMATION_SIMULATE_TASKS_MAX = 50;
 export const PROJECT_AUTOMATION_RUNS_LIST_DEFAULT = 50;
 export const PROJECT_AUTOMATION_RUNS_LIST_MAX = 200;
 export const PROJECT_AUTOMATION_PROPOSALS_LIST_DEFAULT = 50;
@@ -546,6 +547,38 @@ export const zProjectAutomationWebhookQueueInput = z.strictObject({
   triggerEvent: zProjectAutomationTriggerEvent,
   triggeredAt: z.string(),
 });
+
+export const zProjectAutomationSimulateInput = z.strictObject({
+  projectId: zId,
+  triggerEvent: zProjectAutomationTriggerEvent,
+  conditions: zProjectAutomationConditionsList.default([]),
+  actions: zProjectAutomationActionsList,
+});
+export type ProjectAutomationSimulateInput = z.input<typeof zProjectAutomationSimulateInput>;
+
+export const zProjectAutomationSimulateMatch = z.strictObject({
+  taskId: zId,
+  key: z.string().nullable(),
+  title: z.string(),
+  status: z.string(),
+  priority: z.string(),
+});
+export type ProjectAutomationSimulateMatch = z.infer<typeof zProjectAutomationSimulateMatch>;
+
+export const zProjectAutomationSimulateActionPreview = z.strictObject({
+  type: z.string(),
+  tier: z.union([z.literal(1), z.literal(2)]),
+});
+export type ProjectAutomationSimulateActionPreview = z.infer<typeof zProjectAutomationSimulateActionPreview>;
+
+export const zProjectAutomationSimulateResult = z.strictObject({
+  evaluatedCount: z.number().int().nonnegative(),
+  matchedCount: z.number().int().nonnegative(),
+  truncated: z.boolean(),
+  matches: z.array(zProjectAutomationSimulateMatch),
+  plannedActions: z.array(zProjectAutomationSimulateActionPreview),
+});
+export type ProjectAutomationSimulateResult = z.infer<typeof zProjectAutomationSimulateResult>;
 
 export const zProjectAutomationBoardStatus = zProjectColumnStatus;
 export const BOARD_AUTOMATION_STATUSES = BOARD_TASK_STATUSES;

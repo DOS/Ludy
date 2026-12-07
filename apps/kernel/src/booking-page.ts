@@ -8,6 +8,7 @@ import { sql } from 'kysely';
 import { z } from 'zod';
 import {
   BOOKING_MANAGE_TOKEN,
+  BOOKING_ZNS_CONSENT_VERSION,
   DEFAULT_WORKING_HOURS,
   freeSlots,
   isTimeZone,
@@ -142,9 +143,13 @@ export async function bookingRequest(runtime: Runtime, org: string, type: string
   const token = randomBytes(32).toString('base64url');
   const id = await runtime.orgless(async (db) => {
     try {
-      // A request that came through a deal's "Đặt lịch" link names the deal (#3103); the definer keeps it only when it is a deal of this org, in the same call and transaction as the request.
-      const { rows } =
-        r.dealId === undefined
+      // A request that came through a deal's "Đặt lịch" link names the deal (#3103); explicit PDPL consent for Zalo ZNS
+      // booking reminders (#6829) goes through ludy_crm.booking_request_zns (delegating to booking_request_deal).
+      const hasZnsConsent = r.znsConsent === true && r.znsConsentVersion === BOOKING_ZNS_CONSENT_VERSION && Boolean(r.phone?.trim());
+      const { rows } = hasZnsConsent
+        ? await sql<{ id: string | null }>`
+            SELECT ludy_crm.booking_request_zns(${s.org}, ${s.type}, ${new Date(r.startsAt)}, ${r.name}, ${r.email}, ${r.phone ?? null}, ${r.note ?? null}, ${r.timeZone}, ${sha256(token)}, ${r.dealId ?? null}::uuid, ${r.znsConsentVersion ?? null}) AS id`.execute(db)
+        : r.dealId === undefined
           ? await sql<{ id: string | null }>`
               SELECT ludy_crm.booking_request(${s.org}, ${s.type}, ${new Date(r.startsAt)}, ${r.name}, ${r.email}, ${r.phone ?? null}, ${r.note ?? null}, ${r.timeZone}, ${sha256(token)}) AS id`.execute(db)
           : await sql<{ id: string | null }>`

@@ -1209,6 +1209,10 @@ export const BOOKING_MANAGE_ACTIONS = ['cancel', 'move'] as const;
 export const BOOKING_MANAGE_OUTCOMES = ['cancelled', 'moved', 'taken', 'unavailable'] as const;
 // How a booking got its deal link (#3116): via the public booking page (?deal=) or manually by a member.
 export const BOOKING_DEAL_LINK_SOURCES = ['page', 'manual'] as const;
+// Zalo ZNS booking reminders (#6829): PDPL consent source on booking, and send lead/status on the monthly cap ledger.
+export const BOOKING_ZNS_CONSENT_SOURCES = ['page', 'manual'] as const;
+export const BOOKING_ZNS_SEND_LEADS = ['24h', '1h', 'one_off'] as const;
+export const BOOKING_ZNS_SEND_STATUSES = ['queued', 'sent', 'failed', 'unknown'] as const;
 export type CrmBookingTable = Refine<
   G.CrmBookingTable,
   {
@@ -1218,6 +1222,14 @@ export type CrmBookingTable = Refine<
     manage_action: (typeof BOOKING_MANAGE_ACTIONS)[number] | null;
     manage_outcome: (typeof BOOKING_MANAGE_OUTCOMES)[number] | null;
     deal_link_source: (typeof BOOKING_DEAL_LINK_SOURCES)[number] | null;
+    zns_consent_source: (typeof BOOKING_ZNS_CONSENT_SOURCES)[number] | null;
+  }
+>;
+export type CrmBookingZnsSendTable = Refine<
+  G.CrmBookingZnsSendTable,
+  {
+    lead: (typeof BOOKING_ZNS_SEND_LEADS)[number];
+    status: Generated<(typeof BOOKING_ZNS_SEND_STATUSES)[number]>;
   }
 >;
 
@@ -2919,6 +2931,7 @@ type Refined = Tables<{
   'ludy_ads.ad_sync_run': AdsAdSyncRunTable;
   'ludy_ads.ad_token_revoke': AdsAdTokenRevokeTable;
   'ludy_crm.booking': CrmBookingTable;
+  'ludy_crm.booking_zns_send': CrmBookingZnsSendTable;
   'ludy_crm.deal': CrmDealTable;
   'ludy_crm.deal_next_step': CrmDealNextStepTable;
   'ludy_crm.event_type': CrmEventTypeTable;

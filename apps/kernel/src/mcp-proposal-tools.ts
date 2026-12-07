@@ -106,6 +106,15 @@ const SPECS: readonly ToolSpec[] = [
     module: 'crm',
   },
   {
+    command: 'crm.booking.zns_remind_approved',
+    tool: 'ludy_booking_zns_remind',
+    title: 'Propose sending a one-off Zalo ZNS booking reminder',
+    description:
+      'Proposes sending one Zalo ZNS booking reminder for a confirmed upcoming booking (bookingId from ludy_bookings_list) using the organization\'s fixed Zalo-approved template (never AI text). When a person approves, Ludy checks that ZNS reminders are enabled, the guest gave recorded PDPL consent with a valid Vietnamese mobile number, and the monthly VND spend cap has room.' +
+      HOW,
+    module: 'crm',
+  },
+  {
     command: 'social.post.submit_approved',
     tool: 'ludy_post_submit',
     title: 'Propose sending a post to review',
