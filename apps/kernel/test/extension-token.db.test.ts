@@ -63,6 +63,7 @@ suite('the Ludy extension token over HTTP (#2582, ADR-0047 point 10)', () => {
   const accounts = new Map<string, { subject: string; email: string; session: string }>();
   let slug = '';
   let orgId = '';
+  let orgName = '';
   let appUrlText = '';
   let sharedDb: ReturnType<typeof createDb>;
   let sharedConfig: ReturnType<typeof loadConfig>;
@@ -190,7 +191,8 @@ suite('the Ludy extension token over HTTP (#2582, ADR-0047 point 10)', () => {
       extensionTokenLimit: new RateLimiter({ perMinute: 40 }),
       mediaMeasurer: fakeMediaMeasurer(),
     });
-    const created = await rpc('org/create', await asBrowser('owner', null), { name: `Extension Org ${randomUUID().slice(0, 6)}`, idempotencyKey: randomUUID() });
+    orgName = `Extension Org ${randomUUID().slice(0, 6)}`;
+    const created = await rpc('org/create', await asBrowser('owner', null), { name: orgName, idempotencyKey: randomUUID() });
     expect(created.status).toBe(200);
     slug = String(created.body.slug);
     orgId = String(created.body.orgId);
@@ -342,7 +344,7 @@ suite('the Ludy extension token over HTTP (#2582, ADR-0047 point 10)', () => {
     expect(scopes).toEqual(['meetings']);
     const me = await app.request('/api/extension/me', { headers: asToken(token) });
     expect(me.status).toBe(200);
-    expect(await me.json()).toMatchObject({ orgId, scopes: ['meetings'], features: { meetings: true } });
+    expect(await me.json()).toMatchObject({ orgId, orgName, scopes: ['meetings'], features: { meetings: true } });
     const created = await rpc('meetings/create', asToken(token), { title: 'Họp với khách', consentMethod: 'told_at_start', visibility: 'attendees', keepVideo: false });
     expect(created.status).toBe(200);
     const meetingId = String(created.body.meetingId);
@@ -863,5 +865,34 @@ suite('the Ludy extension token over HTTP (#2582, ADR-0047 point 10)', () => {
     expect(await ask(tokenHash)).toBe(email);
     expect(await ask(randomBytes(32))).toBeNull();
     expect(await ask(randomBytes(31))).toBeNull();
+  });
+
+  it('returns orgName for the bound org on /api/extension/me and never leaks another org (#7089)', async () => {
+    const otherName = `Other Secret Org ${randomUUID().slice(0, 6)}`;
+    const otherCreated = await rpc('org/create', await asBrowser('owner', null), { name: otherName, idempotencyKey: randomUUID() });
+    expect(otherCreated.status).toBe(200);
+    const otherSlug = String(otherCreated.body.slug);
+    const otherOrgId = String(otherCreated.body.orgId);
+
+    const firstToken = await signedIn('owner');
+    const secondAuth = await connect('owner', otherSlug, ['meetings']);
+    expect(secondAuth.status).toBe(200);
+    const secondExchange = await exchange(secondAuth.code, secondAuth.verifier);
+    expect(secondExchange.status).toBe(200);
+    const secondToken = String(secondExchange.body.token);
+
+    const firstMe = await app.request('/api/extension/me', { headers: asToken(firstToken.token) });
+    expect(firstMe.status).toBe(200);
+    const firstBody = (await firstMe.json()) as Record<string, unknown>;
+    expect(firstBody).toMatchObject({ orgId, orgName });
+    expect(JSON.stringify(firstBody)).not.toContain(otherName);
+    expect(JSON.stringify(firstBody)).not.toContain(otherSlug);
+
+    const secondMe = await app.request('/api/extension/me', { headers: asToken(secondToken) });
+    expect(secondMe.status).toBe(200);
+    const secondBody = (await secondMe.json()) as Record<string, unknown>;
+    expect(secondBody).toMatchObject({ orgId: otherOrgId, orgName: otherName });
+    expect(JSON.stringify(secondBody)).not.toContain(orgName);
+    expect(JSON.stringify(secondBody)).not.toContain(slug);
   });
 });

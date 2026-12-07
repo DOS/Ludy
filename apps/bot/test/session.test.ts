@@ -95,6 +95,21 @@ describe('the handshakes', () => {
     expect((await open.promise).reason).toBe('STREAM_ENDED');
   });
 
+  it('ends as a bad address, with no reconnect, when a socket says its own connect was refused by the egress guard, and reconnects on any other close (#7117)', async () => {
+    const refused = await start();
+    refused.server.last('signaling').egressRefused = true;
+    refused.server.last('signaling').drop();
+    expect((await refused.promise).reason).toBe('BAD_SERVER_URL');
+    await refused.clock.advance(100_000);
+    expect(refused.server.signaling()).toHaveLength(1);
+    const plain = await start();
+    plain.server.last('signaling').drop();
+    await plain.clock.advance(3_000);
+    expect(plain.server.signaling()).toHaveLength(2);
+    plain.abort.abort();
+    await plain.promise;
+  });
+
   it('treats a pre-check that fails (a lookup error) as a failed connection and tries again, and ignores a late answer of a dropped attempt (#7100)', async () => {
     let calls = 0;
     const late: Array<(isPublic: boolean) => void> = [];
