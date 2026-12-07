@@ -16,6 +16,7 @@ import {
 import { privateText, revealPrivateText, type PrivateText } from '../private-text.ts';
 import { glossaryData, glossaryTerms, spellGlossary, termsInSource, writesTerm } from './glossary.ts';
 import { KNOWN_WORDS, addsName, midSentenceCapitals, norm, trimEdges, wordsOf } from './added-names.ts';
+import { datesOrWeekdaysDiffer } from './meeting-translation-dates.ts';
 import { numbersIn } from './meeting-summary.ts';
 import type { BoundPorts } from './ports.ts';
 import { runFeature } from './run-feature.ts';
@@ -288,6 +289,7 @@ export function checkSegment(source: TranslationSegmentInput, answered: string |
   if (!hasUngroundedMoneyOrScaleWords(source.text) && hasUngroundedMoneyOrScaleWords(text)) return refuse('INVENTED_NUMBER');
   const codes: TranslationCode[] = [];
   if (original.some((token) => !held(token, translated, true))) codes.push('NUMBER_DROPPED');
+  if (!codes.includes('NUMBER_DROPPED') && datesOrWeekdaysDiffer(source.text, text)) codes.push('NUMBER_DROPPED'); // a date read in another order or another weekday (#7157): the same mark
   if (!cjk) {
     if (addsName(text, [source.text])) codes.push('NAME_ADDED');
   } else {
