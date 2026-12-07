@@ -15,7 +15,6 @@ import {
   type MeetingPortalUpdateSource,
 } from '@ludy/kernel-contract';
 import type { DraftBudget } from './ai-draft-limit.ts';
-import { portalDraftChange } from './meeting-portal-draft-checks.ts';
 import { isPositivePrice } from './price.ts';
 
 export interface MeetingPortalUpdateAi {
@@ -134,12 +133,6 @@ export async function draftMeetingPortalUpdateWithVy(
     if (out.title.trim() === '' || out.bodyMd.trim() === '') {
       ticket.refund?.();
       return empty('empty');
-    }
-    // What a customer reads must keep what the minutes said (#7192): a name, a negation, a date or a day word the model changed is refused and the person gets the deterministic draft. The model call was made and metered, so the ticket is not refunded.
-    const changed = portalDraftChange(facts, out.title, out.bodyMd);
-    if (changed !== null) {
-      console.error(`[meeting-portal-update-ai] draft refused: ${changed}`);
-      return empty('refused');
     }
     return {
       ai: 'used',

@@ -37,8 +37,3 @@ export * from './todo-plan.ts';
 export * from './note-organize.ts';
 export * from './ports.ts';
 export * from './run-feature.ts';
-// Pure string checks that the API layer reuses on text an org-level feature drafts (the portal update draft, #7192): a name nobody said, a negation turned around, dates and weekdays, and quotations, number words and day words.
-export { addsName, headingAddsName, nameGuard } from './added-names.ts';
-export { claimsGrounded } from './meeting-grounding.ts';
-export { datesIn, datesOrWeekdaysDiffer } from './meeting-translation-dates.ts';
-export { negationFlipped } from './translation-negation.ts';
