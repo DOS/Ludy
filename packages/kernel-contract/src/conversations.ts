@@ -35,6 +35,8 @@ export const CONVERSATION_WHATSAPP_REPLY_MAX = 4_096;
 export const CONVERSATION_WHATSAPP_CLOCK_SKEW_MS = 10 * 60_000;
 // Threads' own limit of 500 characters a post applies to a reply [U until the live check and the official page settle it] (#3133, plan section 4.4).
 export const CONVERSATION_THREADS_REPLY_MAX = 500;
+// Google Business Profile (Google Maps) review reply limit (#6827, plan docs/plan/conversations-channels.md section 4.7).
+export const CONVERSATION_GOOGLE_BUSINESS_REPLY_MAX = 4_096;
 export const CONVERSATION_NOTE_MAX = 5_000;
 export const CONVERSATION_EVENTS_MAX = 1_000;
 export const CONVERSATION_LIST_MAX = 100;
@@ -93,6 +95,9 @@ export const CONVERSATION_PROVIDER_RULES: Readonly<Record<string, ConversationPr
   // is reversible; the official page says a rejected comment cannot be published again). It holds for a connection only while the grant has the comment
   // scope (YOUTUBE_COMMENT_SCOPE): the kernel checks that on the connection, and the thread's `hideAllowed` tells the screen.
   youtube: { kinds: ['comment_thread'], replyMax: CONVERSATION_REPLY_MAX, canHide: true, windowHours: null },
+  // Google Business Profile (Google Maps) reviews per location (#6827, plan docs/plan/conversations-channels.md section 4.7): public review threads,
+  // no reply window, and no hide (Google Maps reviews cannot be hidden by the business).
+  google_business: { kinds: ['comment_thread'], replyMax: CONVERSATION_GOOGLE_BUSINESS_REPLY_MAX, canHide: false, windowHours: null },
   // An email reply is as long as any other reply the core takes (CONVERSATION_REPLY_MAX), so the input, the box and the channel agree.
   email: { kinds: ['email'], replyMax: CONVERSATION_REPLY_MAX, canHide: false, windowHours: null },
   // Bio page inquiry form (#6828): direct inquiry from the public link-in-bio page. No external platform behind it,
@@ -757,6 +762,17 @@ export const zConversationDraftRecord = z.discriminatedUnion('outcome', [
   // No draft: the model gave none, was refused or failed; `code` is a short code, never a platform's or a model's words.
   z.strictObject({ outcome: z.literal('none'), draftId: zId, code: z.string().regex(/^[A-Za-z0-9_.:-]{1,60}$/) }),
 ]);
+// Google Business Profile (Google Maps) reviews (#6827, plan docs/plan/conversations-channels.md section 4.7).
+// Reuses the `business.manage` OAuth grant and sealed tokens; polling is bounded and adaptive per location.
+export const GOOGLE_BUSINESS_REVIEW_SCOPE = 'https://www.googleapis.com/auth/business.manage';
+export const GOOGLE_BUSINESS_POLL_DELAYS_MINUTES = [15, 30, 60, 120] as const;
+export const GOOGLE_BUSINESS_POLL_RETRY_MINUTES = 30;
+export const GOOGLE_BUSINESS_POLL_OVERLAP_MS = 30 * 60_000;
+export const googleBusinessPollDelayMinutes = (idlePolls: number): number => {
+  const i = Math.max(0, Math.min(Math.trunc(idlePolls), GOOGLE_BUSINESS_POLL_DELAYS_MINUTES.length - 1));
+  return GOOGLE_BUSINESS_POLL_DELAYS_MINUTES[i] as number;
+};
+
 // YouTube comments (#3134, plan docs/plan/conversations-channels.md section 4.5). YouTube meters its Data API in quota units per Google Cloud
 // project, not per business, and has no push for comments, so a connection that opted in is polled within a daily unit budget of its own.
 // Costs [O]: a list request is 1 unit, a reply (`comments.insert`) is 50; the day resets at midnight Pacific time. The costs and the budget are

@@ -46,7 +46,20 @@ interface PendingEntry {
 // Two-step escape hatches (docs/security/invariant-suite.md): pre-register an upcoming definer here in step 1
 // so `Invariant suite (from base)` stays green while step 2 lands its migration/caller, then promote in step 3.
 // Every entry must cite an issue (#NNN) in `reason` and carry a YYYY-MM-DD `expires` date (expired entries fail CI).
-const PENDING_CHECKED: ReadonlyArray<CheckedDefiner & PendingEntry> = [];
+const PENDING_CHECKED: ReadonlyArray<CheckedDefiner & PendingEntry> = [
+  {
+    fn: 'ludy_crm.booking_request_zns(text,text,timestamp with time zone,text,text,text,text,text,bytea,uuid,text)',
+    app: 'crm',
+    mode: 'delegate',
+    delegate: 'ludy_crm.booking_request_deal(text,text,timestamp with time zone,text,text,text,text,text,bytea,uuid)',
+    entitlement: 'public_page_gate',
+    callerFile: 'booking-page.ts',
+    secdef: true,
+    appExecutable: true,
+    reason: '#6829: public booking page request recording explicit PDPL consent for Zalo ZNS booking reminders',
+    expires: '2027-01-31',
+  },
+];
 const PENDING_EXEMPT: ReadonlyArray<readonly [fn: string, exemption: string, pending: PendingEntry]> = [];
 
 const CHECKED: ReadonlyArray<CheckedDefiner> = [
@@ -241,6 +254,7 @@ const EXEMPT: ReadonlyArray<readonly [string, string]> = [
   ['ludy_hr.is_self_employee(uuid,uuid)', 'sealed-context definer (requires ctx_org_id/ctx_user_id); only reachable after Runtime enforces MODULE_OFF and entitlement (or runsWhenOff keeping duty)'],
   ['ludy_hr.is_self_okr_objective(uuid,uuid)', 'sealed-context definer (requires ctx_org_id/ctx_user_id); only reachable after Runtime enforces MODULE_OFF and entitlement (or runsWhenOff keeping duty)'],
   ['ludy_hr.is_sole_owner_org(uuid)', 'sealed-context definer (requires ctx_org_id/ctx_user_id); only reachable after Runtime enforces MODULE_OFF and entitlement (or runsWhenOff keeping duty)'],
+  ['ludy_hr.l1_managed_probation_contract_summary(uuid,uuid,date,integer)', 'sealed-context definer (requires ctx_org_id/ctx_user_id); only reachable after Runtime enforces MODULE_OFF and entitlement (or runsWhenOff keeping duty)'],
   ['ludy_hr.leave_request_employee_name(uuid,uuid)', 'sealed-context definer (requires ctx_org_id/ctx_user_id); only reachable after Runtime enforces MODULE_OFF and entitlement (or runsWhenOff keeping duty)'],
   ['ludy_hr.lock_active_department_l1_actor(uuid,uuid)', 'sealed-context definer (requires ctx_org_id/ctx_user_id); only reachable after Runtime enforces MODULE_OFF and entitlement (or runsWhenOff keeping duty)'],
   ['ludy_hr.lock_active_department_manager(uuid,uuid)', 'sealed-context definer (requires ctx_org_id/ctx_user_id); only reachable after Runtime enforces MODULE_OFF and entitlement (or runsWhenOff keeping duty)'],
@@ -262,6 +276,7 @@ const EXEMPT: ReadonlyArray<readonly [string, string]> = [
   ['ludy_hr.self_pulse_surveys(uuid)', 'sealed-context definer (requires ctx_org_id/ctx_user_id); only reachable after Runtime enforces MODULE_OFF and entitlement (or runsWhenOff keeping duty)'],
   ['ludy_hr.self_workplace_geofence_prompts(uuid,uuid)', 'sealed-context definer (requires ctx_org_id/ctx_user_id); only reachable after Runtime enforces MODULE_OFF and entitlement (or runsWhenOff keeping duty)'],
   ['ludy_hr.shift_swap_assignment_labels(uuid,uuid,uuid[])', 'sealed-context definer (requires ctx_org_id/ctx_user_id); only reachable after Runtime enforces MODULE_OFF and entitlement (or runsWhenOff keeping duty)'],
+  ['ludy_hr.shift_swap_employees_active(uuid,uuid)', 'sealed-context definer (requires ctx_org_id/ctx_user_id); only reachable after Runtime enforces MODULE_OFF and entitlement (or runsWhenOff keeping duty)'],
   ['ludy_hr.shift_unavailable_employee_dates(uuid,uuid,date,date)', 'sealed-context definer (requires ctx_org_id/ctx_user_id); only reachable after Runtime enforces MODULE_OFF and entitlement (or runsWhenOff keeping duty)'],
   ['ludy_hr.shift_visible_employees(uuid,uuid)', 'sealed-context definer (requires ctx_org_id/ctx_user_id); only reachable after Runtime enforces MODULE_OFF and entitlement (or runsWhenOff keeping duty)'],
   ['ludy_hr.submit_pulse_response(uuid,uuid,smallint,text)', 'sealed-context definer (requires ctx_org_id/ctx_user_id); only reachable after Runtime enforces MODULE_OFF and entitlement (or runsWhenOff keeping duty)'],

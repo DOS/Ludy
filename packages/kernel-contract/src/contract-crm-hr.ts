@@ -29,6 +29,10 @@ import {
   zHrCandidateEmailSendResult,
 } from './hr-stage12c.ts';
 import {
+  zHrActionFeedAsk,
+  zHrActionFeedResult,
+} from './hr-today.ts';
+import {
   zHrPitAuthorizationAttachEnvelope,
   zHrPitAuthorizationPdfAsk,
   zHrPitAuthorizationPdfResult,
@@ -96,6 +100,7 @@ import {
   zPartyAttentionMarkSeen,
   zPartyAttentionQuery,
   zPartyAttentionSeen,
+  zQuietCustomersList,
 } from './crm-attention.ts';
 import { zFollowupDraftInput, zFollowupDrafted } from './crm-followup.ts';
 import { zBookingPrep, zBookingPrepInput, zBookingPrepSettings, zBookingPrepSettingsInput } from './crm-booking-prep.ts';
@@ -762,6 +767,8 @@ import {
   zHrCandidateMoveStage,
   zHrCandidateRef,
   zHrCandidateScheduleInterview,
+  zHrCandidateScreenAsk,
+  zHrCandidateScreenResult,
   zHrCandidateView,
   zHrCandidateWritten,
   zHrInterviewerOption,
@@ -891,6 +898,8 @@ export const crmContract = {
     snooze: oc.input(zNextStepSnooze).output(zNextStepChanged),
     // Dy's draft of the follow-up message for one step (#3101): a read for owners, admins and members; it sends nothing and stores no text.
     draft: oc.input(zFollowupDraftInput).output(zFollowupDrafted),
+    // Quiet past customers (won deal, no contact for 60+ days, email or Telegram thread, not opted out; #6831): works with AI off.
+    quietCustomers: oc.input(z.strictObject({})).output(zQuietCustomersList),
   },
   // After how many days without a change an open deal raises a next step: everyone reads, owners and admins set it.
   dealSetting: {
@@ -1480,6 +1489,7 @@ export const hrContract = {
     },
     interviewSlots: oc.input(zHrInterviewSlotsAsk).output(zHrInterviewSlotsResult),
     brief: oc.input(zHrRecruitingBriefAsk).output(zHrRecruitingBriefResult),
+    screenDraft: oc.input(zHrCandidateScreenAsk).output(zHrCandidateScreenResult),
     analytics: oc.input(zHrRecruitingAnalyticsQuery).output(zHrRecruitingAnalyticsResult),
     inviteDraft: oc.input(zHrInviteDraftAsk).output(zHrInviteDraftResult),
     email: {
@@ -1538,5 +1548,9 @@ export const hrContract = {
       pdf: oc.input(zHrPitAuthorizationPdfAsk).output(zHrPitAuthorizationPdfResult),
       summary: oc.input(zHrPitFinalizationSummaryAsk).output(zHrPitFinalizationSummaryResult),
     },
+  },
+  // Stage 14A (S14-1, #6971): Weekly HR Unified Action Feed & 0 VND Vy Brief.
+  today: {
+    actionFeed: oc.input(zHrActionFeedAsk).output(zHrActionFeedResult),
   },
 };

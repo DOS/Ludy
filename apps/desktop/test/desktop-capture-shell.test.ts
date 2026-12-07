@@ -256,6 +256,87 @@ describe('shell capture gate & reconnect', () => {
     await sModuleOff.start();
     expect(sModuleOff.model().capture).toMatchObject({ enabled: false, reconnectNeeded: false });
   });
+
+  it('gates reconnectNeeded on orgFeatures.meetings during refreshSession and keeps legacy fallback when omitted (#6983)', async () => {
+    const stored: StoredSession = {
+      ludyUrl: 'https://ludy.example.vn',
+      token: TOKEN,
+      tokenId: 'tid',
+      orgId: 'oid',
+      orgSlug: 'acme',
+      scopes: [],
+      expiresAt: '2027-02-01T00:00:00.000Z',
+    };
+
+    const makeShell = (meBody: Record<string, unknown>) =>
+      createShell({
+        config: loadConfig({ env: { LUDY_URL: 'https://ludy.example.vn' }, configFile: null }),
+        store: memoryStore(stored),
+        updater: noUpdater(),
+        fetch: async (url) => {
+          if (String(url).endsWith('/api/config')) return json(200, { meetingsDesktopCapture: true, uploads: 'direct', modules: ['meetings'] });
+          return json(200, meBody);
+        },
+        openExternal: async () => undefined,
+        deviceName: 'WinBox',
+        setInterval: () => 0,
+        clearInterval: () => {},
+      });
+
+    const orgDisabled = makeShell({
+      client: 'desktop',
+      scopes: [],
+      features: { meetings: false, agenda: false, notes: false },
+      orgFeatures: { meetings: false },
+    });
+    await orgDisabled.start();
+    expect(orgDisabled.model().capture).toMatchObject({ enabled: false, reconnectNeeded: false });
+
+    const orgEnabled = makeShell({
+      client: 'desktop',
+      scopes: [],
+      features: { meetings: false, agenda: false, notes: false },
+      orgFeatures: { meetings: true },
+    });
+    await orgEnabled.start();
+    expect(orgEnabled.model().capture).toMatchObject({ enabled: false, reconnectNeeded: true });
+
+    const olderServer = makeShell({
+      client: 'desktop',
+      scopes: [],
+      features: { meetings: false, agenda: false, notes: false },
+    });
+    await olderServer.start();
+    expect(olderServer.model().capture).toMatchObject({ enabled: false, reconnectNeeded: true });
+  });
+
+  it('keeps reconnectNeeded false after fresh sign-in when meetings was requested and withheld by server (#6983)', async () => {
+    const openedUrls: string[] = [];
+    const s = createShell({
+      config: loadConfig({ env: { LUDY_URL: 'https://ludy.example.vn' }, configFile: null }),
+      store: memoryStore(),
+      updater: noUpdater(),
+      fetch: async (url) => {
+        if (String(url).endsWith('/api/config')) return json(200, { desktopSignIn: true, meetingsDesktopCapture: true, uploads: 'direct', modules: ['meetings'] });
+        if (String(url).endsWith('/api/extension/token')) {
+          return json(200, { token: TOKEN, tokenId: 'tid', orgId: 'oid', scopes: ['notifications'], expiresAt: '2027-02-01T00:00:00.000Z' });
+        }
+        return json(404, {});
+      },
+      openExternal: async (url) => {
+        openedUrls.push(url);
+      },
+      deviceName: 'WinBox',
+      startLoopback: fakeLoopback({ code: 'crc_ok', org: 'acme' }),
+      newPkce: () => ({ verifier: 'v', challenge: 'c', state: 'st' }),
+      setInterval: () => 0,
+      clearInterval: () => {},
+    });
+
+    await s.signIn();
+    expect(new URL(openedUrls[0]!).searchParams.get('scope')).toBe('notifications meetings agenda');
+    expect(s.model().capture).toMatchObject({ enabled: false, agendaEnabled: false, reconnectNeeded: false });
+  });
 });
 
 describe('recording tray icon & menu state', () => {

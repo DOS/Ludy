@@ -14,8 +14,10 @@ export function isCopyableJournalEntry(entry: { sourceType: string; reverses: un
 
 export interface JournalCopy {
   description: string;
-  // The party of a line, when the start names one (a staff advance to settle, #6916); a copy of an entry has none, the entry view carries no party per line.
-  lines: Array<{ account: string; debit: string; credit: string; partyId?: string }>;
+  // The voucher date, when the start names one (year-end FX revaluation, #6934); a copy of an entry leaves it empty and starts on today.
+  date?: string;
+  // The party and memo of a line, when the start names them (a staff advance to settle, #6916; year-end FX revaluation, #6934); a copy of an entry has none.
+  lines: Array<{ account: string; debit: string; credit: string; partyId?: string; memo?: string }>;
   // Words that replace the sentence saying the form was copied from an earlier voucher, when the form is not a copy.
   note?: string;
 }

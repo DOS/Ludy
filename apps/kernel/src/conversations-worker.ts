@@ -1047,9 +1047,9 @@ export async function runConversationSync(deps: SendDeps, job: ConversationSyncJ
         }
       : {};
   if (answer.kind === 'failed') {
-    // A provider that meters its API (YouTube, #3134) has its spent units and its next poll recorded, and is never read again by the job's own retry:
-    // asking again at once would spend more of a quota that is the failure. Its poll comes back by its own interval (the kernel sets it).
-    if (work.provider === 'youtube') {
+    // A provider that meters or adaptively schedules its polling (YouTube #3134, Google Business #6827) records its outcome and next poll,
+    // and is never read again by the job's own retry: asking again at once would spend more of a quota or rate limit that is the failure.
+    if (work.provider === 'youtube' || work.provider === 'google_business') {
       await deps.runtime.execute(
         'kernel.conversation.history_record',
         {
@@ -1085,7 +1085,7 @@ export async function runConversationSync(deps: SendDeps, job: ConversationSyncJ
       }
     }
   } catch (error) {
-    if (work.provider !== 'youtube') throw error;
+    if (work.provider !== 'youtube' && work.provider !== 'google_business') throw error;
     // The platform was asked and its units are spent whatever happens after: they are counted, and the poll comes back by its own interval, never by the
     // job's retry (which would ask Google again, uncounted, while the store is failing).
     await deps.runtime.execute(
@@ -1113,7 +1113,7 @@ export async function runConversationSync(deps: SendDeps, job: ConversationSyncJ
       complete: answer.complete,
       gapFrom: answer.complete ? null : work.since,
       gapTo: answer.complete ? null : answer.oldest,
-      ...(work.provider === 'youtube'
+      ...(work.provider === 'youtube' || work.provider === 'google_business'
         ? { quota: { units: Math.min(answer.units ?? 0, 1000), outcome: 'ok' as const, newMessages: stored, blockedUntil: answer.quotaUntil ? answer.quotaUntil.toISOString() : null } }
         : {}),
       ...uncertainRecord,

@@ -828,6 +828,14 @@ function createStubRuntime() {
       },
       usage: zeroUsage,
     }),
+    hrCandidateScreenDraft: async () => ({
+      output: {
+        summary: 'Ứng viên C1 đạt mức khớp 50.0% cho vị trí Ke toan tong hop, nhân sự xem xét trực tiếp.',
+        explanation: 'C1 đã đáp ứng Excel và còn thiếu MISA AMIS trong bộ tiêu chí.',
+        interviewFocusPrompts: ['Hãy chia sẻ kinh nghiệm thực tế của bạn với MISA AMIS.'],
+      },
+      usage: zeroUsage,
+    }),
     hrPitFinalizationSummary: async () => ({
       output: {
         summary: 'Năm tính thuế 2026 (2026-12-15): 1/2 nhân sự đã ủy quyền 08/UQ-QTT-TNCN, 1 nhân sự tự quyết toán chưa cấp 03/TNCN.',

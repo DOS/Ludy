@@ -7,6 +7,8 @@ import { Decimal, PAYABLE_ACCOUNT } from '@ludy/l10n-vn';
 import { canonical } from './domain/money.ts';
 import type { PayableDocument } from './domain/cash-forecast.ts';
 import { settledFxAmountsByDocument } from './fx-settlement.ts';
+import { OPENING_BALANCE_CURRENCY } from './domain/opening-balance.ts';
+import { openingInvoiceDocuments } from './opening-invoice-documents.ts';
 
 // Who the entity owes on 331 as of `today`: the credit minus the debit per supplier (a party and the parties marked as its duplicates are one), positive balances only, the largest first, at most `limit`.
 // Lines that name no party are not here: see partylessPayables.
@@ -47,7 +49,8 @@ export async function partylessPayables(ctx: QueryContext, entity: string, today
   return canonical(new Decimal(row?.balance ?? '0'));
 }
 
-// The purchase invoices still in the books (not voided) of these suppliers, newest first, at most `limit`.
+// The purchase invoices still in the books (not voided) of these suppliers, newest first, at most `limit`; then, in the room that is left, the invoices entered behind the opening balance of 331 (#6898): the oldest
+// documents of a supplier, with the due date the person gave or none (the forecast's terms rule then dates it, flagged as an estimate).
 export async function purchaseDocuments(ctx: QueryContext, entity: string, asOf: string, partyIds: readonly string[], limit: number): Promise<Array<PayableDocument & { partyId: string }>> {
   if (partyIds.length === 0) return [];
   const kept = sql<string>`coalesce(x.duplicate_of, x.id)`;
@@ -70,7 +73,7 @@ export async function purchaseDocuments(ctx: QueryContext, entity: string, asOf:
     .limit(limit)
     .execute();
   const settled = await settledFxAmountsByDocument(ctx, rows.map((r) => r.id), asOf);
-  return rows.map((r) => {
+  const documents = rows.map((r) => {
     const fx = settled.get(r.id.toLowerCase());
     return {
       partyId: r.party_id,
@@ -84,5 +87,11 @@ export async function purchaseDocuments(ctx: QueryContext, entity: string, asOf:
       ...(fx ? { settledBookVnd: canonical(fx.settledBookVnd) } : {}),
     };
   });
+  const opening = await openingInvoiceDocuments(ctx, entity, 'payable', partyIds, { asOf, limit: limit - documents.length });
+  // Newest first overall (the allocator sorts by date itself; the order is kept as the function says it): the books' invoices, then the opening ones, each already newest first, merged by date.
+  return [
+    ...documents,
+    ...opening.map((o) => ({ partyId: o.partyId, id: o.id, series: '', number: o.number, date: o.issueDate, dueDate: o.dueDate, total: o.amount, currency: OPENING_BALANCE_CURRENCY, opening: true })),
+  ].sort((a, b) => (a.date === b.date ? 0 : a.date < b.date ? 1 : -1));
 }
 

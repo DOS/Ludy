@@ -23,6 +23,7 @@ const printer: FixedAsset = {
   postedMonths: 2,
   remaining: '34000000',
   lastPostedMonth: '2026-09',
+  disposal: 'done',
 };
 
 describe('buildFixedAssetsWorkbook', () => {

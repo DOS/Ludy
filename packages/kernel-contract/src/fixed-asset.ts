@@ -36,6 +36,16 @@ export const FIXED_ASSET_DISPOSALS = ['disposed', 'written_off'] as const;
 export const zFixedAssetDisposal = z.enum(FIXED_ASSET_DISPOSALS);
 export type FixedAssetDisposal = z.infer<typeof zFixedAssetDisposal>;
 
+// Whether an ended fixed asset can still get its disposal voucher proposed (#6902, follow-up of #6715):
+// - none: active asset, or prepaid cost (no disposal voucher).
+// - can_propose: ended fixed asset with a link row in fixed_asset_end_proposal and no live proposal (null proposal, or rejected, failed or expired).
+// - waiting: latest disposal proposal is pending or approved.
+// - done: latest disposal proposal was executed.
+// - not_tracked: ended fixed asset with no link row (ended before fixed_asset_end_proposal existed).
+export const FIXED_ASSET_DISPOSAL_STATES = ['none', 'waiting', 'done', 'can_propose', 'not_tracked'] as const;
+export const zFixedAssetDisposalState = z.enum(FIXED_ASSET_DISPOSAL_STATES);
+export type FixedAssetDisposalState = z.infer<typeof zFixedAssetDisposalState>;
+
 export const zFixedAssetEnd = z.object({
   assetId: zId,
   // The last month that still counts.
@@ -70,6 +80,8 @@ export const zFixedAsset = z.object({
   remaining: zMoney,
   // The latest month posted, or null.
   lastPostedMonth: zMonth.nullable(),
+  // Server-computed disposal proposal state for ended fixed assets (#6902).
+  disposal: zFixedAssetDisposalState,
 });
 export type FixedAsset = z.infer<typeof zFixedAsset>;
 
