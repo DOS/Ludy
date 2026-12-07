@@ -162,11 +162,7 @@ const PENDING_TABLES = new Set<string>([
   'ludy_finance.stock_transfer',
   'ludy_finance.stock_transfer_line',
   // #7040 (Multiple warehouses, Build 14b; Refs #2525): ludy_finance.stock_warehouse graduated to active RLS checks in Step 1.
-  // Stage 15 HR (#7123, #7126, Step 0): chat notification channel config, sealed target envelope, delivery log, and member opt-in / PDPL consent link.
-  'ludy_hr.chat_channel',
-  'ludy_hr.chat_channel_target',
-  'ludy_hr.chat_delivery',
-  'ludy_hr.member_chat_link',
+  // Stage 15 HR (#7123, #7126): chat_channel, chat_channel_target, chat_delivery, and member_chat_link are graduated to active RLS checks.
   // Stage 13 HR (#6740, #6741, #6742): all three Stage 13 features (BHXH C12 reconcile #6741, PIT finalization #6742, and 3-step SME performance appraisal #6740) are graduated to active RLS checks.
   // Stage 12 HR (#6670, #6671, #6672, #6673 promoted): #6671 (approval_delegation) landed in 20270504110000 alongside 12A/12C/12D and is covered by active RLS checks.
   // #542 (Email E5, step 1): kernel contact points (kind email, value_norm not unique, source_trust, verified_at) backfilled from party.email.

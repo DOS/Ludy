@@ -1,0 +1,509 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Stage 15 (S15-1, #7126): HR chat notifications DB, security, sealing, worker sweep/job, and self-service tests.
+import { randomBytes } from 'node:crypto';
+import { fileURLToPath } from 'node:url';
+import pg from 'pg';
+import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
+import { createDb, createPool, type Db } from '@ludy/db';
+import { migrate, setRolePasswords } from '@ludy/db/migrate';
+import { createOrg, kernelCommands, kernelQueries, upsertIdentity } from '@ludy/kernel';
+import {
+  HR_CHAT_PROVIDER,
+  type HrChatChannelListResult,
+  type HrSelfChatLinkState,
+} from '@ludy/kernel-contract';
+import { CredentialVault, Runtime, parseVaultKey } from '@ludy/kernel-runtime';
+import { hrCommands, hrQueries } from '@ludy/mod-hr';
+import { resealCredentials } from '../src/credential-reseal.ts';
+import { runHrChatJob, type HrChatJobDeps } from '../src/hr-chat-job.ts';
+import {
+  HrChatSaveBudget,
+  HrChatTestBudget,
+  saveHrChatChannel,
+  testHrChatChannel,
+  type HrChatDeps,
+} from '../src/hr-chat-save.ts';
+import { runHrChatSweep } from '../src/hr-chat-sweep.ts';
+import { TEST_MANIFESTS } from './invariant/fixtures/manifests.ts';
+
+const ADMIN = process.env.LUDY_TEST_ADMIN_URL ?? process.env.CROVE_TEST_ADMIN_URL;
+const MIGRATIONS = fileURLToPath(new URL('../../../supabase/migrations', import.meta.url));
+const suite = ADMIN ? describe : describe.skip;
+
+// Built from pieces so secret scanners never flag synthetic fixture values.
+const TG_TOKEN = ['123456789', 'AAFakeTelegramTokenForStage15TestOnly'].join(':');
+const SLACK_PATH = ['services', 'T0000000A', 'B0000000B', 'stage15testsecretxyz'].join('/');
+const SLACK_URL = `https://hooks.slack.com/${SLACK_PATH}`;
+
+const parseVaultKeyEntry = (id: string, bytes: Buffer) => ({
+  id,
+  key: parseVaultKey(bytes.toString('base64')),
+});
+
+suite('HR Stage 15 chat notifications (Telegram & Slack, CredentialBroker, PDPL opt-in)', () => {
+  const dbName = `ludy_test_hr15_${Date.now()}_${Math.floor(Math.random() * 1e6)}`;
+  let adminUrl = '';
+  const pools: pg.Pool[] = [];
+  let orgId = '';
+  let legalEntityId = '';
+  let runtime: Runtime;
+  let worker: Runtime;
+  let workerDb: Db;
+  const users: Record<string, string> = {};
+
+  const keyA = parseVaultKeyEntry('hr15-a', randomBytes(32));
+  const keyB = parseVaultKeyEntry('hr15-b', randomBytes(32));
+  const vaultA = new CredentialVault([keyA.key]);
+  const vaultRotated = new CredentialVault([keyB.key, keyA.key]);
+  const vaultOnlyB = new CredentialVault([keyB.key]);
+
+  const asUser = (who: string) => ({ type: 'user' as const, userId: users[who] as string, aal: 'aal1' as const });
+  const exec = <O = unknown>(who: string, name: string, input: unknown = {}) =>
+    runtime.execute<O>(name, input, { actor: asUser(who), orgId });
+  const query = <O = unknown>(who: string, name: string, input: unknown = {}) =>
+    runtime.query<O>(name, input, { actor: asUser(who), orgId });
+
+  async function withAdmin<T>(fn: (c: pg.Client) => Promise<T>): Promise<T> {
+    const c = new pg.Client({ connectionString: adminUrl });
+    await c.connect();
+    try {
+      return await fn(c);
+    } finally {
+      await c.end();
+    }
+  }
+  const sqlAdmin = <R extends pg.QueryResultRow = pg.QueryResultRow>(
+    text: string,
+    params: unknown[] = [],
+  ) => withAdmin((c) => c.query<R>(text, params));
+
+  let tgNextStatus = 200;
+  let slackNextStatus: number | 'timeout' = 200;
+  const tgRequests: Array<{ url: string; body: string }> = [];
+  const slackRequests: Array<{ url: string; body: string }> = [];
+
+  const mockTelegramFetch = async (input: string, init?: RequestInit): Promise<Response> => {
+    const body = String(init?.body ?? '');
+    tgRequests.push({ url: input, body });
+    if (input.endsWith('/getMe')) {
+      return new Response(JSON.stringify({ ok: true, result: { id: 1, is_bot: true, username: 'ludy_hr_test_bot' } }), { status: 200 });
+    }
+    if (input.endsWith('/getChat')) {
+      return new Response(JSON.stringify({ ok: true, result: { id: -1001234567890, type: 'supergroup' } }), { status: 200 });
+    }
+    if (tgNextStatus >= 400) {
+      return new Response(JSON.stringify({ ok: false, error_code: tgNextStatus, description: 'mock error' }), { status: tgNextStatus });
+    }
+    return new Response(JSON.stringify({ ok: true, result: { message_id: 99 } }), { status: 200 });
+  };
+
+  const mockSlackFetch = async (input: string | URL | Request, init?: RequestInit): Promise<Response> => {
+    const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+    const body = String(init?.body ?? '');
+    slackRequests.push({ url, body });
+    if (slackNextStatus === 'timeout') {
+      throw new Error('ETIMEDOUT');
+    }
+    return new Response('ok', { status: slackNextStatus });
+  };
+
+  const apiDeps = (over: Partial<HrChatDeps> = {}): HrChatDeps => ({
+    runtime,
+    broker: vaultA,
+    publicUrl: 'https://app.ludy.test',
+    fetch: mockTelegramFetch,
+    saves: new HrChatSaveBudget(1000),
+    tests: new HrChatTestBudget(1000),
+    ...over,
+  });
+
+  const jobDeps = (over: Partial<HrChatJobDeps> = {}): HrChatJobDeps => ({
+    runtime: worker,
+    broker: vaultA,
+    publicUrl: 'https://app.ludy.test',
+    telegramFetch: mockTelegramFetch,
+    slackFetch: mockSlackFetch as typeof fetch,
+    ...over,
+  });
+
+  beforeAll(async () => {
+    const root = new pg.Client({ connectionString: ADMIN });
+    await root.connect();
+    await root.query(`CREATE DATABASE ${dbName}`);
+    await root.end();
+
+    const base = new URL(ADMIN as string);
+    base.pathname = `/${dbName}`;
+    adminUrl = base.toString();
+    await migrate({ adminUrl, dir: MIGRATIONS });
+    await setRolePasswords(adminUrl, { ludy_app: 'test-app-pw', ludy_worker: 'test-worker-pw' });
+
+    const login = (user: string, password: string) => {
+      const u = new URL(adminUrl);
+      u.username = user;
+      u.password = password;
+      return u.toString();
+    };
+    const appPool = createPool({ connectionString: login('ludy_app', 'test-app-pw'), max: 4 });
+    const workerPool = createPool({ connectionString: login('ludy_worker', 'test-worker-pw'), max: 4 });
+    pools.push(appPool, workerPool);
+    workerDb = createDb(workerPool);
+
+    const defs = {
+      commands: [...kernelCommands, ...hrCommands],
+      queries: [...kernelQueries({ inboundDomain: null }), ...hrQueries],
+    };
+    runtime = new Runtime(createDb(appPool), { manifests: TEST_MANIFESTS }).register(defs);
+    worker = new Runtime(workerDb, { manifests: TEST_MANIFESTS }).register(defs);
+
+    for (const key of ['owner', 'admin', 'member', 'unlinked', 'viewer']) {
+      users[key] = await upsertIdentity(createDb(appPool), {
+        issuer: 'hr15',
+        subject: key,
+        email: `${key}@hr15.test`,
+        name: `User ${key}`,
+      });
+    }
+
+    const created = await createOrg(runtime, asUser('owner'), 'Cong ty Stage 15');
+    orgId = created.orgId;
+    await sqlAdmin(
+      `INSERT INTO ludy_kernel.tenant_member (org_id, user_id, role)
+       VALUES ($1, $2, 'admin'), ($1, $3, 'member'), ($1, $4, 'member'), ($1, $5, 'viewer')`,
+      [orgId, users.admin, users.member, users.unlinked, users.viewer],
+    );
+
+    const leRow = await sqlAdmin<{ id: string }>(
+      `SELECT id FROM ludy_kernel.legal_entity WHERE org_id = $1 LIMIT 1`,
+      [orgId],
+    );
+    legalEntityId = leRow.rows[0]!.id;
+
+    await sqlAdmin(
+      `INSERT INTO ludy_hr.payroll_employee
+         (org_id, legal_entity_id, user_id, employee_code, display_name, status)
+       VALUES ($1, $2, $3, 'EMP001', 'Nguyen Nhan Vien', 'active')`,
+      [orgId, legalEntityId, users.member],
+    );
+  }, 300_000);
+
+  beforeEach(async () => {
+    tgRequests.length = 0;
+    slackRequests.length = 0;
+    tgNextStatus = 200;
+    slackNextStatus = 200;
+    await sqlAdmin('DELETE FROM ludy_hr.chat_channel WHERE org_id = $1', [orgId]);
+    await sqlAdmin(
+      `UPDATE ludy_kernel.tenant SET apps_off = ARRAY[]::text[], apps_version = apps_version + 1 WHERE org_id = $1`,
+      [orgId],
+    );
+    await sqlAdmin(
+      `UPDATE ludy_kernel.tenant_member SET role = 'admin' WHERE org_id = $1 AND user_id = $2`,
+      [orgId, users.admin],
+    );
+    await sqlAdmin('UPDATE ludy_kernel.user_account SET disabled_at = NULL WHERE id = $1', [users.admin]);
+  });
+
+  afterAll(async () => {
+    await Promise.all(pools.map((p) => p.end()));
+    if (!ADMIN) return;
+    const root = new pg.Client({ connectionString: ADMIN });
+    await root.connect();
+    await root.query(`DROP DATABASE IF EXISTS ${dbName} WITH (FORCE)`);
+    await root.end();
+  });
+
+  it('seals Telegram & Slack credentials with CredentialBroker, blocks non-admins and bad URLs, and never exposes secrets in API queries', async () => {
+    const tg = await saveHrChatChannel(
+      apiDeps(),
+      { orgId, orgSlug: 'cty-15', actor: asUser('owner') },
+      { kind: 'telegram', label: 'Nhom duyet HR', botToken: TG_TOKEN, chatId: '-1001234567890' },
+    );
+    const slack = await saveHrChatChannel(
+      apiDeps(),
+      { orgId, orgSlug: 'cty-15', actor: asUser('admin') },
+      { kind: 'slack', label: 'Slack HR', webhookUrl: SLACK_URL },
+    );
+    expect(tg.kind).toBe('telegram');
+    expect(slack.kind).toBe('slack');
+
+    const listed = await query<HrChatChannelListResult>('owner', 'hr.chat.channels');
+    expect(listed.channels).toHaveLength(2);
+    expect(JSON.stringify(listed)).not.toContain(TG_TOKEN);
+    expect(JSON.stringify(listed)).not.toContain('stage15testsecretxyz');
+
+    await expect(
+      saveHrChatChannel(
+        apiDeps(),
+        { orgId, orgSlug: 'cty-15', actor: asUser('owner') },
+        { kind: 'slack', label: 'Bad Slack', webhookUrl: 'https://evil.example/webhook' },
+      ),
+    ).rejects.toMatchObject({ code: 'HR_CHAT_URL_INVALID' });
+
+    await expect(query('member', 'hr.chat.channels')).rejects.toMatchObject({ code: 'FORBIDDEN' });
+    await expect(query('viewer', 'hr.chat.channels')).rejects.toMatchObject({ code: 'FORBIDDEN' });
+  });
+
+  it('rejects PDPL-sensitive or secret keys in summary_meta at both app validation and SQL constraint levels', async () => {
+    const ch = await saveHrChatChannel(
+      apiDeps(),
+      { orgId, orgSlug: 'cty-15', actor: asUser('owner') },
+      { kind: 'telegram', label: 'PDPL Check', botToken: TG_TOKEN, chatId: '-1001234567890' },
+    );
+
+    for (const forbidden of ['salary', 'net_pay', 'bhxh', 'bank_account', 'cccd', 'payslip_pdf']) {
+      await expect(
+        exec('owner', 'hr.chat.enqueue', {
+          channelId: ch.id,
+          kind: 'payslip_ready',
+          dedupeKey: `pdpl-${forbidden}`,
+          deepLinkPath: '/o/cty-15/hr/my',
+          summaryMeta: { [forbidden]: '10000000' },
+        }),
+      ).rejects.toMatchObject({ code: 'HR_CHAT_PDPL_FORBIDDEN_FIELD' });
+
+      await expect(
+        sqlAdmin(
+          `INSERT INTO ludy_hr.chat_delivery (org_id, channel_id, kind, dedupe_key, deep_link_path, summary_meta)
+           VALUES ($1, $2, 'test', $3, '/hr/my', $4::jsonb)`,
+          [orgId, ch.id, `sql-pdpl-${forbidden}`, JSON.stringify({ [forbidden]: '123' })],
+        ),
+      ).rejects.toThrow();
+    }
+  });
+
+  it('delivers link-only Telegram (with URL button) and Slack messages via worker sweep, dedupes, and marks 5xx/timeout ambiguous without retry', async () => {
+    const tg = await saveHrChatChannel(
+      apiDeps(),
+      { orgId, orgSlug: 'cty-15', actor: asUser('owner') },
+      { kind: 'telegram', label: 'Telegram Ops', botToken: TG_TOKEN, chatId: '-1001234567890' },
+    );
+    const slack = await saveHrChatChannel(
+      apiDeps(),
+      { orgId, orgSlug: 'cty-15', actor: asUser('owner') },
+      { kind: 'slack', label: 'Slack Ops', webhookUrl: SLACK_URL },
+    );
+
+    const testRes = await testHrChatChannel(
+      apiDeps(),
+      { orgId, orgSlug: 'cty-15', actor: asUser('owner') },
+      { channelId: tg.id },
+    );
+    expect(testRes.ok).toBe(true);
+    expect(testRes.deliveryId).toBeTruthy();
+
+    const firstEnqueue = await exec<{ deliveryId: string; deduplicated: boolean }>(
+      'owner',
+      'hr.chat.enqueue',
+      {
+        channelId: slack.id,
+        kind: 'approval_pending',
+        dedupeKey: 'dup-key-1',
+        deepLinkPath: '/o/cty-15/hr/attendance?tab=approvals',
+        summaryMeta: { event: 'leave_pending', title: 'Co 2 don nghi phep cho duyet' },
+      },
+    );
+    const secondEnqueue = await exec<{ deliveryId: string; deduplicated: boolean }>(
+      'owner',
+      'hr.chat.enqueue',
+      {
+        channelId: slack.id,
+        kind: 'approval_pending',
+        dedupeKey: 'dup-key-1',
+        deepLinkPath: '/o/cty-15/hr/attendance?tab=approvals',
+        summaryMeta: { event: 'leave_pending', title: 'Co 2 don nghi phep cho duyet' },
+      },
+    );
+    expect(firstEnqueue.deduplicated).toBe(false);
+    expect(secondEnqueue.deduplicated).toBe(true);
+    expect(secondEnqueue.deliveryId).toBe(firstEnqueue.deliveryId);
+
+    tgRequests.length = 0;
+    const sweep1 = await runHrChatSweep({ ...jobDeps(), workerDb });
+    expect(sweep1.sent).toBe(2);
+
+    const tgSend = tgRequests.find((r) => r.url.endsWith('/sendMessage'));
+    expect(tgSend).toBeDefined();
+    expect(tgSend!.body).toContain('inline_keyboard');
+    expect(tgSend!.body).toContain('https://app.ludy.test/o/cty-15/hr/my');
+    expect(slackRequests).toHaveLength(1);
+    expect(slackRequests[0]!.body).toContain('https://app.ludy.test/o/cty-15/hr/attendance?tab=approvals');
+
+    // Timeout / 5xx becomes ambiguous and is NOT retried by subsequent sweeps.
+    slackNextStatus = 'timeout';
+    const ambig = await exec<{ deliveryId: string }>('owner', 'hr.chat.enqueue', {
+      channelId: slack.id,
+      kind: 'contract_due',
+      dedupeKey: 'ambig-1',
+      deepLinkPath: '/o/cty-15/hr/employees',
+      summaryMeta: { title: 'Hop dong sap het han' },
+    });
+    const sweep2 = await runHrChatSweep({ ...jobDeps(), workerDb });
+    expect(sweep2.ambiguous).toBe(1);
+
+    slackNextStatus = 200;
+    const sweep3 = await runHrChatSweep({ ...jobDeps(), workerDb });
+    expect(sweep3.sent).toBe(0);
+    const ambigRow = await sqlAdmin<{ status: string; attempts: number }>(
+      `SELECT status, attempts FROM ludy_hr.chat_delivery WHERE org_id = $1 AND id = $2`,
+      [orgId, ambig.deliveryId],
+    );
+    expect(ambigRow.rows[0]).toEqual({ status: 'ambiguous', attempts: 1 });
+  });
+
+  it('reseals sealed targets during key rotation even when HR app is off (runsWhenOff) and pauses sweep delivery when HR is off', async () => {
+    const ch = await saveHrChatChannel(
+      apiDeps(),
+      { orgId, orgSlug: 'cty-15', actor: asUser('owner') },
+      { kind: 'telegram', label: 'Reseal TG', botToken: TG_TOKEN, chatId: '-1001234567890' },
+    );
+
+    await exec('owner', 'hr.chat.enqueue', {
+      channelId: ch.id,
+      kind: 'test',
+      dedupeKey: 'app-off-queued',
+      deepLinkPath: '/o/cty-15/hr/my',
+      summaryMeta: { title: 'Queued while HR on' },
+    });
+
+    // Turn HR off for the org
+    await sqlAdmin(
+      `UPDATE ludy_kernel.tenant SET apps_off = ARRAY['hr'], apps_version = apps_version + 1 WHERE org_id = $1`,
+      [orgId],
+    );
+
+    // Sweep skips delivery when HR is off (ADR-0053)
+    const sweepOff = await runHrChatSweep({ ...jobDeps(), workerDb });
+    expect(sweepOff.skipped).toBe(1);
+    expect(sweepOff.sent).toBe(0);
+
+    // Reseal still succeeds while HR is off because hr.chat.target & hr.chat.reseal declare runsWhenOff
+    const resealRes = await resealCredentials({ runtime: worker, broker: vaultRotated, workerDb });
+    expect(resealRes.resealed).toBeGreaterThanOrEqual(1);
+
+    const keyRow = await sqlAdmin<{ key_id: string }>(
+      `SELECT key_id FROM ludy_hr.chat_channel_target WHERE org_id = $1 AND channel_id = $2`,
+      [orgId, ch.id],
+    );
+    expect(keyRow.rows[0]?.key_id).toBe(keyB.id);
+
+    // Verify new key B opens the resealed envelope cleanly
+    const targetRes = await worker.query<{ keyId: string; envelope: string } | null>(
+      'hr.chat.target',
+      { channelId: ch.id },
+      { actor: { type: 'system', component: 'hr.chat.reseal' }, orgId },
+    );
+    expect(targetRes).not.toBeNull();
+    const opened = vaultOnlyB.open(
+      { keyId: targetRes!.keyId, envelope: Buffer.from(targetRes!.envelope, 'base64') },
+      { orgId, provider: HR_CHAT_PROVIDER, externalAccountId: ch.id },
+    );
+    expect(JSON.parse(opened)).toMatchObject({ kind: 'telegram', botToken: TG_TOKEN });
+  });
+
+  it('supports /hr/my employee Telegram opt-in with explicit PDPL consent, enforces consent on delivery, and stops after revoke', async () => {
+    const ch = await saveHrChatChannel(
+      apiDeps(),
+      { orgId, orgSlug: 'cty-15', actor: asUser('owner') },
+      { kind: 'telegram', label: 'HR Bot Cong ty', botToken: TG_TOKEN, chatId: '-1001234567890' },
+    );
+
+    // Unlinked member cannot opt in
+    const unlinkedGet = await query<HrSelfChatLinkState>('unlinked', 'hr.self.chat_link.get');
+    expect(unlinkedGet.linkedEmployee).toBe(false);
+    await expect(
+      exec('unlinked', 'hr.self.chat_link.save', {
+        channelId: ch.id,
+        externalChatId: '987654321',
+        consentAccepted: true,
+      }),
+    ).rejects.toMatchObject({ code: 'HR_SELF_NOT_LINKED' });
+
+    // Linked employee sees channel and opts in with PDPL consent
+    const selfBefore = await query<HrSelfChatLinkState>('member', 'hr.self.chat_link.get');
+    expect(selfBefore.linkedEmployee).toBe(true);
+    expect(selfBefore.channels).toHaveLength(1);
+    expect(selfBefore.activeLink).toBeNull();
+
+    const saved = await exec<HrSelfChatLinkState>('member', 'hr.self.chat_link.save', {
+      channelId: ch.id,
+      externalChatId: '987654321',
+      consentAccepted: true,
+    });
+    expect(saved.activeLink).toMatchObject({
+      channelId: ch.id,
+      externalChatId: '987654321',
+      revokedAt: null,
+    });
+
+    // Personal delivery sends to employee's externalChatId (987654321)
+    const d1 = await exec<{ deliveryId: string }>('owner', 'hr.chat.enqueue', {
+      channelId: ch.id,
+      recipientUserId: users.member,
+      kind: 'payslip_published',
+      dedupeKey: 'emp-personal-1',
+      deepLinkPath: '/o/cty-15/hr/my',
+      summaryMeta: { title: 'Ban da co phieu luong thang moi', period: '2026-12' },
+    });
+    tgRequests.length = 0;
+    const sweepPersonal = await runHrChatSweep({ ...jobDeps(), workerDb });
+    expect(sweepPersonal.sent).toBe(1);
+    const sendCall = tgRequests.find((r) => r.url.endsWith('/sendMessage'));
+    expect(sendCall?.body).toContain('"chat_id":"987654321"');
+
+    // Employee revokes consent -> queued personal notification skips cleanly
+    const revoked = await exec<HrSelfChatLinkState>('member', 'hr.self.chat_link.revoke', {
+      channelId: ch.id,
+    });
+    expect(revoked.activeLink).toBeNull();
+
+    const d2 = await exec<{ deliveryId: string }>('owner', 'hr.chat.enqueue', {
+      channelId: ch.id,
+      recipientUserId: users.member,
+      kind: 'payslip_published',
+      dedupeKey: 'emp-personal-2',
+      deepLinkPath: '/o/cty-15/hr/my',
+      summaryMeta: { title: 'Phieu luong tiep theo' },
+    });
+    tgRequests.length = 0;
+    const jobRes = await runHrChatJob(jobDeps(), { orgId, id: d2.deliveryId });
+    expect(jobRes).toBe('skipped');
+    expect(tgRequests).toHaveLength(0);
+    const d2Row = await sqlAdmin<{ status: string; last_error_code: string | null }>(
+      `SELECT status, last_error_code FROM ludy_hr.chat_delivery WHERE org_id = $1 AND id = $2`,
+      [orgId, d2.deliveryId],
+    );
+    expect(d2Row.rows[0]).toEqual({ status: 'skipped', last_error_code: 'HR_CHAT_CONSENT_REVOKED' });
+    expect(d1.deliveryId).not.toBe(d2.deliveryId);
+  });
+
+  it('skips delivery when the admin who saved the channel is demoted (CHAT_ALERT_OWNER_LEFT)', async () => {
+    const ch = await saveHrChatChannel(
+      apiDeps(),
+      { orgId, orgSlug: 'cty-15', actor: asUser('admin') },
+      { kind: 'slack', label: 'Admin Slack', webhookUrl: SLACK_URL },
+    );
+    const queued = await exec<{ deliveryId: string }>('owner', 'hr.chat.enqueue', {
+      channelId: ch.id,
+      kind: 'test',
+      dedupeKey: 'admin-demote-1',
+      deepLinkPath: '/o/cty-15/hr/my',
+      summaryMeta: { title: 'Before demotion' },
+    });
+
+    await sqlAdmin(
+      `UPDATE ludy_kernel.tenant_member SET role = 'member' WHERE org_id = $1 AND user_id = $2`,
+      [orgId, users.admin],
+    );
+
+    const sweep = await runHrChatSweep({ ...jobDeps(), workerDb });
+    expect(sweep.skipped).toBe(1);
+    expect(slackRequests).toHaveLength(0);
+
+    const row = await sqlAdmin<{ status: string; last_error_code: string | null }>(
+      `SELECT status, last_error_code FROM ludy_hr.chat_delivery WHERE org_id = $1 AND id = $2`,
+      [orgId, queued.deliveryId],
+    );
+    expect(row.rows[0]).toEqual({ status: 'skipped', last_error_code: 'CHAT_ALERT_OWNER_LEFT' });
+  });
+});

@@ -1,0 +1,210 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Stage 15 (S15-1, #7126): HR chat channel setup & test trigger (API side).
+// Validates Telegram Bot token/chat ID or Slack Incoming Webhook URL, seals the target inside
+// CredentialBroker under binding (orgId, 'hr-chat', channelId), and passes only the sealed envelope
+// to hr.chat.channel_save. Raw secrets never enter the database log or API responses.
+import { randomUUID } from 'node:crypto';
+import {
+  checkTelegramChat,
+  parseMinutesUrl,
+  TelegramError,
+  telegramChatLogin,
+  type Fetch,
+} from '@ludy/channel';
+import { buildHrDeepLinkPath } from '@ludy/hr';
+import {
+  HR_CHAT_PROVIDER,
+  type HrChatChannel,
+  type HrChatDeliveryStatus,
+  type HrChatSaveInput,
+  type HrChatTestInput,
+  type HrChatTestResult,
+} from '@ludy/kernel-contract';
+import { DomainError, type CredentialBroker, type Runtime, type UserActor } from '@ludy/kernel-runtime';
+import { RateLimiter } from './rate-limit.ts';
+
+export class HrChatSaveBudget {
+  private readonly limiter: RateLimiter;
+  constructor(perMinute = 10, now?: () => number) {
+    this.limiter = new RateLimiter({ perMinute, ...(now ? { now } : {}) });
+  }
+  take(key: string) {
+    const decision = this.limiter.take(key);
+    if (!decision.allowed) {
+      throw new DomainError(
+        'HR_CHAT_SAVE_LIMIT',
+        429,
+        'Bạn vừa lưu kênh thông báo nhiều lần; hãy đợi một phút rồi thử lại',
+        { retryAfterSeconds: decision.retryAfterSeconds },
+      );
+    }
+  }
+}
+
+export class HrChatTestBudget {
+  private readonly limiter: RateLimiter;
+  constructor(perMinute = 5, now?: () => number) {
+    this.limiter = new RateLimiter({ perMinute, ...(now ? { now } : {}) });
+  }
+  take(key: string) {
+    const decision = this.limiter.take(key);
+    if (!decision.allowed) {
+      throw new DomainError(
+        'HR_CHAT_TEST_LIMIT',
+        429,
+        'Bạn vừa gửi tin nhắn thử nghiệm nhiều lần; hãy đợi một phút rồi thử lại',
+        { retryAfterSeconds: decision.retryAfterSeconds },
+      );
+    }
+  }
+}
+
+const defaultSaves = new HrChatSaveBudget();
+const defaultTests = new HrChatTestBudget();
+
+export interface HrChatDeps {
+  runtime: Runtime;
+  broker: Pick<CredentialBroker, 'id' | 'seal'>;
+  publicUrl?: string;
+  fetch?: Fetch;
+  saves?: HrChatSaveBudget;
+  tests?: HrChatTestBudget;
+}
+
+export interface HrChatScope {
+  orgId: string;
+  orgSlug: string | null;
+  actor: UserActor;
+}
+
+const NO_KEY = () =>
+  new DomainError(
+    'BROKER_NOT_CONFIGURED',
+    503,
+    'Chưa cấu hình khóa mã hóa thông tin kết nối',
+  );
+
+function mapTelegramSaveError(error: unknown): DomainError {
+  if (error instanceof DomainError) return error;
+  if (error instanceof TelegramError) {
+    if (error.status === 401 || error.status === 404) {
+      return new DomainError(
+        'TELEGRAM_BOT_INVALID',
+        422,
+        'Mã Bot Telegram không hợp lệ hoặc đã bị thu hồi',
+      );
+    }
+    if (error.status === 400 || error.status === 403) {
+      return new DomainError(
+        'TELEGRAM_CHAT_UNREACHABLE',
+        422,
+        'Bot chưa truy cập được nhóm hoặc ID trò chuyện Telegram này; hãy thêm Bot vào nhóm hoặc gửi /start trước',
+      );
+    }
+    return new DomainError(
+      'TELEGRAM_CHECK_FAILED',
+      502,
+      'Không kiểm tra được kết nối Telegram lúc này; hãy thử lại sau',
+    );
+  }
+  return new DomainError(
+    'TELEGRAM_CHECK_FAILED',
+    502,
+    'Không kiểm tra được kết nối Telegram lúc này; hãy thử lại sau',
+  );
+}
+
+export async function saveHrChatChannel(
+  deps: HrChatDeps,
+  scope: HrChatScope,
+  input: HrChatSaveInput,
+): Promise<HrChatChannel> {
+  if (deps.broker.id === 'none') throw NO_KEY();
+  (deps.saves ?? defaultSaves).take(`${scope.orgId}:${scope.actor.userId}`);
+
+  let payloadSecret: string;
+  if (input.kind === 'telegram') {
+    try {
+      const checked = await checkTelegramChat(
+        telegramChatLogin({ botToken: input.botToken, chatId: input.chatId }),
+        deps.fetch,
+      );
+      payloadSecret = JSON.stringify({
+        kind: 'telegram',
+        botToken: checked.botToken,
+        chatId: checked.chatId,
+      });
+    } catch (error) {
+      throw mapTelegramSaveError(error);
+    }
+  } else {
+    const parsed = parseMinutesUrl('slack', input.webhookUrl);
+    if (!parsed) {
+      throw new DomainError(
+        'HR_CHAT_URL_INVALID',
+        422,
+        'Hãy dán địa chỉ Slack Incoming Webhook hợp lệ, dạng https://hooks.slack.com/services/...',
+      );
+    }
+    payloadSecret = JSON.stringify({
+      kind: 'slack',
+      webhookUrl: parsed.url,
+    });
+  }
+
+  const id = randomUUID();
+  const sealed = deps.broker.seal(payloadSecret, {
+    orgId: scope.orgId,
+    provider: HR_CHAT_PROVIDER,
+    externalAccountId: id,
+  });
+
+  return deps.runtime.execute<HrChatChannel>(
+    'hr.chat.channel_save',
+    {
+      id,
+      kind: input.kind,
+      label: input.label,
+      keyId: sealed.keyId,
+      envelope: Buffer.from(sealed.envelope).toString('base64'),
+    },
+    { actor: scope.actor, orgId: scope.orgId },
+  );
+}
+
+export async function testHrChatChannel(
+  deps: HrChatDeps,
+  scope: HrChatScope,
+  input: HrChatTestInput,
+): Promise<HrChatTestResult> {
+  if (deps.broker.id === 'none') throw NO_KEY();
+  (deps.tests ?? defaultTests).take(scope.orgId);
+
+  const deepLinkPath = buildHrDeepLinkPath(scope.orgSlug, '/hr/my');
+  const queued = await deps.runtime.execute<{
+    deliveryId: string;
+    status: HrChatDeliveryStatus;
+    deduplicated: boolean;
+  }>(
+    'hr.chat.enqueue',
+    {
+      channelId: input.channelId,
+      recipientUserId: null,
+      kind: 'test',
+      dedupeKey: `hr-chat-test:${input.channelId}:${randomUUID()}`,
+      deepLinkPath,
+      summaryMeta: {
+        event: 'test',
+        title: 'Ludy HR: Thong bao thu nghiem ket noi kenh thanh cong',
+      },
+    },
+    { actor: scope.actor, orgId: scope.orgId },
+  );
+
+  return {
+    ok: true,
+    deliveryId: queued.deliveryId,
+    status: queued.status,
+    message: 'Đã đưa tin nhắn thử nghiệm vào hàng đợi gửi.',
+  };
+}

@@ -1,0 +1,198 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Stage 15 (S15-1, #7126): Employee self-service Telegram opt-in & explicit PDPL consent card on /hr/my.
+import { useMutation, useQuery } from '@tanstack/react-query';
+import { useEffect, useState, type FormEvent } from 'react';
+import { useTranslations } from 'use-intl';
+import { Badge } from '@ludy/ui/components/badge';
+import { Button } from '@ludy/ui/components/button';
+import { Card } from '@ludy/ui/components/card';
+import { Input } from '@ludy/ui/components/input';
+import { Label } from '@ludy/ui/components/label';
+import { NativeSelect, NativeSelectOption } from '@ludy/ui/components/native-select';
+import { ErrorText, Notice, RowsSkeleton } from './ui.tsx';
+import { useFormat } from '../i18n/provider.tsx';
+import { client, errorMessage, orpc, queryClient } from '../lib/api.ts';
+import { PHONE_TARGET } from '../lib/touch-target.ts';
+
+const PHONE_INPUT_TARGET = 'max-md:min-h-11';
+const PHONE_SELECT_TARGET = 'max-md:min-h-11 [&_select]:max-md:min-h-11';
+
+export function HrSelfChatLinkCard() {
+  const t = useTranslations('hrMy.chatLink');
+  const { formatDateTime } = useFormat();
+
+  const [channelId, setChannelId] = useState('');
+  const [externalChatId, setExternalChatId] = useState('');
+  const [consentAccepted, setConsentAccepted] = useState(false);
+  const [feedback, setFeedback] = useState<string | null>(null);
+
+  const linkQ = useQuery(orpc.hr.self.chatLink.get.queryOptions({ input: {} }));
+
+  const firstChannelId = linkQ.data?.channels[0]?.id ?? '';
+  useEffect(() => {
+    if (!channelId && firstChannelId) {
+      setChannelId(firstChannelId);
+    }
+  }, [channelId, firstChannelId]);
+
+  const refresh = async () => {
+    await queryClient.invalidateQueries({ queryKey: orpc.hr.self.chatLink.get.key({ input: {} }) });
+  };
+
+  const saveM = useMutation({
+    mutationFn: () =>
+      client.hr.self.chatLink.save({
+        channelId,
+        externalChatId: externalChatId.trim(),
+        consentAccepted: true,
+      }),
+    onSuccess: async () => {
+      setExternalChatId('');
+      setConsentAccepted(false);
+      setFeedback(t('savedNotice'));
+      await refresh();
+    },
+  });
+
+  const revokeM = useMutation({
+    mutationFn: (id?: string) => client.hr.self.chatLink.revoke(id ? { channelId: id } : {}),
+    onSuccess: async () => {
+      setFeedback(t('revokedNotice'));
+      await refresh();
+    },
+  });
+
+  if (linkQ.isLoading) {
+    return (
+      <Card className="p-5">
+        <RowsSkeleton rows={2} />
+      </Card>
+    );
+  }
+  if (linkQ.isError) {
+    return (
+      <Card className="p-5">
+        <ErrorText>{errorMessage(linkQ.error)}</ErrorText>
+      </Card>
+    );
+  }
+  const state = linkQ.data;
+  if (!state || !state.linkedEmployee) return null;
+
+  const activeLink = state.activeLink;
+  const activeError = saveM.error ?? revokeM.error;
+
+  const onSubmit = (e: FormEvent) => {
+    e.preventDefault();
+    if (!consentAccepted || !channelId) return;
+    setFeedback(null);
+    saveM.mutate();
+  };
+
+  return (
+    <Card className="space-y-4 p-5" data-testid="hr-self-chat-link-card">
+      <div className="space-y-1">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <h3 className="text-base font-semibold text-foreground">{t('title')}</h3>
+          <Badge variant={activeLink ? 'success' : 'outline'}>
+            {activeLink ? t('badgeLinked') : t('badgeUnlinked')}
+          </Badge>
+        </div>
+        <p className="text-sm text-muted-foreground">{t('subtitle')}</p>
+        <p className="text-xs text-muted-foreground">{t('privacyNotice')}</p>
+      </div>
+
+      {feedback && (
+        <Notice tone="info" onDismiss={() => setFeedback(null)}>
+          {feedback}
+        </Notice>
+      )}
+      {activeError && <ErrorText>{errorMessage(activeError)}</ErrorText>}
+
+      {activeLink ? (
+        <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-border/70 p-3">
+          <div className="space-y-0.5 text-sm">
+            <p className="font-medium text-foreground">
+              {t('linkedSummary', { chatId: activeLink.externalChatId })}
+            </p>
+            <p className="text-xs text-muted-foreground">
+              {t('consentedAt', { time: formatDateTime(activeLink.consentGivenAt) })}
+            </p>
+          </div>
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            className={PHONE_TARGET}
+            disabled={revokeM.isPending}
+            onClick={() => {
+              setFeedback(null);
+              revokeM.mutate(activeLink.channelId);
+            }}
+          >
+            {revokeM.isPending ? t('revokingBtn') : t('revokeBtn')}
+          </Button>
+        </div>
+      ) : state.channels.length === 0 ? (
+        <p className="text-sm text-muted-foreground">{t('noChannelAvailable')}</p>
+      ) : (
+        <form onSubmit={onSubmit} className="space-y-3">
+          <div className="grid gap-3 sm:grid-cols-2">
+            <div className="space-y-1.5">
+              <Label htmlFor="hr-self-chat-channel">{t('channelLabel')}</Label>
+              <div className={PHONE_SELECT_TARGET}>
+                <NativeSelect
+                  id="hr-self-chat-channel"
+                  value={channelId}
+                  onChange={(e) => setChannelId(e.target.value)}
+                >
+                  {state.channels.map((ch) => (
+                    <NativeSelectOption key={ch.id} value={ch.id}>
+                      {ch.label}
+                    </NativeSelectOption>
+                  ))}
+                </NativeSelect>
+              </div>
+            </div>
+            <div className="space-y-1.5">
+              <Label htmlFor="hr-self-telegram-id">{t('externalChatIdLabel')}</Label>
+              <Input
+                id="hr-self-telegram-id"
+                className={PHONE_INPUT_TARGET}
+                value={externalChatId}
+                placeholder={t('externalChatIdPlaceholder')}
+                onChange={(e) => setExternalChatId(e.target.value)}
+                required
+              />
+            </div>
+          </div>
+
+          <label
+            htmlFor="hr-self-chat-consent"
+            className="flex min-h-11 cursor-pointer items-start gap-2.5 rounded-md border border-border/60 p-2.5 text-xs text-foreground"
+          >
+            <input
+              id="hr-self-chat-consent"
+              type="checkbox"
+              className="mt-0.5 h-4 w-4 shrink-0"
+              checked={consentAccepted}
+              onChange={(e) => setConsentAccepted(e.target.checked)}
+              required
+            />
+            <span>{t('consentLabel')}</span>
+          </label>
+
+          <div className="flex justify-end">
+            <Button
+              type="submit"
+              className={PHONE_TARGET}
+              disabled={!consentAccepted || !channelId || saveM.isPending}
+            >
+              {saveM.isPending ? t('savingBtn') : t('saveBtn')}
+            </Button>
+          </div>
+        </form>
+      )}
+    </Card>
+  );
+}
