@@ -16,7 +16,8 @@ test.use({ viewport: { width: 1680, height: 900 } });
 const DISPATCH_QUEUE = 'projects-automation-dispatch';
 
 // Opens the Automations dialog of the project, makes a rule that creates a task when minutes are published, and leaves the dialog closed.
-async function makeMinutesRule(page: Page, projectPath: string, ruleName: string, taskTitle: string): Promise<void> {
+// With no assignee given the form is left as it opens, which is "no assignee" (a member with no position in the org would make the run fail, POSITION_NOT_FOUND, #7150); with one, that member is chosen.
+async function makeMinutesRule(page: Page, projectPath: string, ruleName: string, taskTitle: string, assigneeUserId: string | null = null): Promise<void> {
   await page.goto(projectPath);
   await page.waitForLoadState('networkidle');
   await page.getByTestId('project-actions-menu-trigger').click();
@@ -29,9 +30,9 @@ async function makeMinutesRule(page: Page, projectPath: string, ruleName: string
   await expect(dialog.getByTestId('automation-meeting-no-conditions')).toBeVisible();
   await dialog.getByTestId('automations-rule-action-select').selectOption('create_task');
   await dialog.getByTestId('automation-create-task-title-0').fill(taskTitle);
-  // The form pre-selects the first member as the assignee of a new "create a task" action (studio default for a new action row), and a member with no position in the org makes the run fail (POSITION_NOT_FOUND). This
-  // spec is about the task made by the rule, so it asks for no assignee explicitly (the default is reported on #7090 for the studio's owner to fix).
-  await dialog.locator('select[id$="-act-task-assignee-0"]').selectOption('');
+  const assignee = dialog.locator('select[id$="-act-task-assignee-0"]');
+  if (assigneeUserId) await assignee.selectOption(assigneeUserId);
+  else await expect(assignee).toHaveValue('');
   await dialog.getByTestId('automations-rule-create-btn').click();
   await expect(dialog.getByTestId('automations-rules-list')).toContainText(ruleName);
   await page.keyboard.press('Escape');
@@ -184,4 +185,58 @@ test('a rule that starts from published minutes creates one task per meeting, an
   });
 
   await limitedContext.close();
+});
+
+test('a rule with an assignee who has a position makes a task assigned to that member', async ({ browser, page }) => {
+  test.setTimeout(240_000);
+  const ownerEmail = newEmail('mp-assign-owner');
+  const memberEmail = newEmail('mp-assign-member');
+  const suffix = Math.floor(Math.random() * 1e6);
+  const ruleName = `Giao việc từ biên bản ${suffix}`;
+  const taskTitle = `Gửi báo giá đã chốt ${suffix}`;
+
+  await page.goto('/');
+  await signInNewUser(page, ownerEmail);
+  const slug = await createOrg(page, 'Công ty Giao Việc Họp');
+
+  // The member only needs an account, a place in the org and a position (the seat that receives the work); they never sign in again.
+  const memberContext = await browser.newContext({ baseURL: new URL(page.url()).origin, locale: 'vi-VN' });
+  const memberPage = await memberContext.newPage();
+  await memberPage.goto('/');
+  await signInNewUser(memberPage, memberEmail);
+  await memberContext.close();
+  exec(
+    `INSERT INTO ludy_kernel.tenant_member (org_id, user_id, role)
+     SELECT t.org_id, u.id, 'member' FROM ludy_kernel.tenant t, ludy_kernel.user_account u WHERE t.slug = :'slug' AND lower(u.email) = lower(:'email')`,
+    { slug, email: memberEmail },
+  );
+  exec(
+    `INSERT INTO ludy_kernel.position (org_id, id, title, module, role_key, holder_user_id)
+     SELECT t.org_id, gen_random_uuid(), 'Nhân viên báo giá', 'kernel', 'member', u.id
+       FROM ludy_kernel.tenant t, ludy_kernel.user_account u WHERE t.slug = :'slug' AND lower(u.email) = lower(:'email')`,
+    { slug, email: memberEmail },
+  );
+  const memberId = sql<{ id: string }>(`SELECT id FROM ludy_kernel.user_account WHERE lower(email) = lower(:'email')`, { email: memberEmail })[0]!.id;
+
+  const projectPath = await createProject(page, slug, 'Giao việc sau cuộc họp');
+  await makeMinutesRule(page, projectPath, ruleName, taskTitle, memberId);
+
+  const meetingId = seedMeeting(slug, ownerEmail, 'Họp chốt báo giá', { visibility: 'org', segments: [] });
+  await page.goto(`/o/${slug}/meetings/${meetingId}`);
+  const panel = page.getByTestId('meeting-results');
+  await expect(panel).toBeVisible();
+  await panel.getByLabel('Tóm tắt', { exact: true }).fill('Chốt báo giá cho khách trong tuần này.');
+  await panel.getByRole('button', { name: 'Lưu bản nháp' }).click();
+  await page.getByRole('button', { name: 'Chia sẻ cho người dự họp' }).click();
+  await expect(page.getByText('Đã chia sẻ cho người dự họp')).toBeVisible();
+
+  await pollWithState(slug, meetingId, 'the task of the rule with an assignee', () => tasksTitled(slug, taskTitle).length, 1);
+  const [row] = sql<{ assignee: string | null; seat: string | null }>(
+    `SELECT t.assignee_position_id AS assignee,
+            (SELECT p.id FROM ludy_kernel.position p WHERE p.org_id = t.org_id AND p.holder_user_id = :'user'::uuid) AS seat
+       FROM ludy_kernel.task t JOIN ludy_kernel.tenant tn ON tn.org_id = t.org_id WHERE tn.slug = :'slug' AND t.title = :'title'`,
+    { slug, title: taskTitle, user: memberId },
+  );
+  expect(row?.assignee).not.toBeNull();
+  expect(row?.assignee).toBe(row?.seat);
 });
