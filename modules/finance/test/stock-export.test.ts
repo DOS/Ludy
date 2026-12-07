@@ -76,4 +76,16 @@ describe('buildStockWorkbook', () => {
     expect(rows[0]).toContain('Phương pháp tính giá');
     expect(rows[1]).toContain('Nhập trước xuất trước (FIFO)');
   });
+
+  it('includes the warehouse header and card title when filtered by a warehouse (#7040)', async () => {
+    const workbook = await load(
+      await buildStockWorkbook('2026-09', [row()], card, 'demo', 'Ludy', undefined, { code: 'KHO-HN', name: 'Kho Hà Nội' }),
+    );
+    expect(workbook.title).toContain('Kho: KHO-HN - Kho Hà Nội');
+    const reportRows = values(workbook.getWorksheet('Nhập xuất tồn'));
+    expect(reportRows[0]?.[0]).toBe('Kho: KHO-HN - Kho Hà Nội');
+    expect(reportRows[1]?.[0]).toBe('Mã hàng');
+    const cardRows = values(workbook.getWorksheet('Thẻ kho'));
+    expect(cardRows[0]?.[0]).toBe('Thẻ kho A1 - Gói quảng cáo, tháng 09/2026 (đã chốt sổ) - Kho: KHO-HN - Kho Hà Nội');
+  });
 });

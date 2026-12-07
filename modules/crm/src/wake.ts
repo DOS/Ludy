@@ -6,7 +6,7 @@
 //   - the confirmed bookings that start tomorrow (Vietnam's calendar).
 // A read gives at most ENGAGE_WAKE_ROWS_MAX rows of each list from `offset`; the sweep asks for the next page while a list came back full. Never a customer's name, a contact, a deal's title, a quote number, a note, a guest's words or a link: the answer goes through the contract's strict schema before it leaves. It writes nothing and calls no model.
 import { sql } from 'kysely';
-import { ENGAGE_WAKE_ROWS_MAX, vietnamToday, zEngageWakeCrm, zEngageWakeCrmInput, type EngageWakeCrm } from '@ludy/kernel-contract';
+import { ENGAGE_WAKE_LOOKBACK_DAYS, ENGAGE_WAKE_ROWS_MAX, vietnamToday, zEngageWakeCrm, zEngageWakeCrmInput, zEngageWakeCrmSignals, zEngageWakeOffsetInput, type EngageWakeCrm, type EngageWakeCrmSignals } from '@ludy/kernel-contract';
 import type { MemberRole } from '@ludy/db';
 import { DomainError, defineQuery } from '@ludy/kernel-runtime';
 import { queryQuietCustomers } from './quiet-customers.ts';
@@ -63,4 +63,54 @@ export const crmWakeFacts = defineQuery({
   },
 });
 
-export const crmWakeQueries = [crmWakeFacts];
+const instantOf = (value: Date | string): string => new Date(value).toISOString();
+
+// The CRM's two more rules for the wake (#6818, wave 2): a sent quote the customer opened (`engage.quote_viewed`; the attention query that Home uses is per person and refuses agents, so this is its ids-only twin) and a
+// deal whose follow-up step the CRM raised because it went quiet or passed its expected close (`engage.deal_stale`, the same step the daily rule raises and Home lists). Both look back a week, so connecting a wake-up late
+// does not wake the coworker about old news. Ids, a reason word, an instant and a day: never a deal's title, a quote's number or a customer. Company grants alone, as `crm.wake.facts`; it writes nothing and calls no model.
+export const crmWakeSignals = defineQuery({
+  name: 'crm.wake.signals',
+  input: zEngageWakeOffsetInput,
+  access: MANAGERS,
+  mcp: { scope: 'ludy.read' },
+  handler: async (ctx, input): Promise<EngageWakeCrmSignals> => {
+    if (ctx.actor.type !== 'user' || ctx.actor.mcp === undefined || ctx.actor.mcp.kind === 'member') throw new DomainError('FORBIDDEN', 403, 'Chỉ khách MCP của công ty mới dùng được truy vấn này');
+    const now = new Date();
+    const since = new Date(now.getTime() - ENGAGE_WAKE_LOOKBACK_DAYS * DAY_MS);
+
+    // The first opening of a sent quote of a deal that is still open: on the quote itself or on any of its links, the earlier of the two (the instant never moves, so the wake's key never changes; LEAST ignores a NULL, so a
+    // quote opened only through a link counts). Only quotes opened in the last week are grouped; an older first opening is filtered again after the grouping.
+    const viewed = await sql<{ quote_id: string; deal_id: string; viewed_at: Date }>`
+      SELECT v.quote_id, v.deal_id, v.viewed_at
+      FROM (
+        SELECT q.id AS quote_id, q.deal_id, LEAST(q.first_viewed_at, pg_catalog.min(ql.first_viewed_at)) AS viewed_at
+        FROM ludy_crm.quote q
+        JOIN ludy_crm.deal d ON d.org_id = q.org_id AND d.id = q.deal_id
+        LEFT JOIN ludy_crm.quote_link ql ON ql.org_id = q.org_id AND ql.quote_id = q.id AND ql.first_viewed_at IS NOT NULL
+        WHERE q.org_id = ${ctx.orgId}::uuid AND q.status = 'sent' AND q.number IS NOT NULL AND d.closed_at IS NULL
+          AND (q.first_viewed_at >= ${since}::timestamptz OR EXISTS (
+            SELECT 1 FROM ludy_crm.quote_link w WHERE w.org_id = q.org_id AND w.quote_id = q.id AND w.first_viewed_at >= ${since}::timestamptz))
+        GROUP BY q.id, q.deal_id, q.first_viewed_at
+      ) v
+      WHERE v.viewed_at IS NOT NULL AND v.viewed_at >= ${since}::timestamptz
+      ORDER BY v.viewed_at DESC, v.quote_id
+      LIMIT ${ENGAGE_WAKE_ROWS_MAX} OFFSET ${input.offset}`.execute(ctx.trx);
+
+    const stale = await sql<{ step_id: string; deal_id: string; reason: string; since_on: string }>`
+      SELECT n.id AS step_id, n.deal_id, n.reason, n.since_on::text AS since_on
+      FROM ludy_crm.deal_next_step n
+      JOIN ludy_crm.deal d ON d.org_id = n.org_id AND d.id = n.deal_id
+      WHERE n.org_id = ${ctx.orgId}::uuid AND n.status = 'open' AND n.reason IN ('no_activity', 'past_close')
+        AND (n.snoozed_until IS NULL OR n.snoozed_until <= ${now}::timestamptz)
+        AND n.raised_at >= ${since}::timestamptz AND d.closed_at IS NULL
+      ORDER BY n.raised_at DESC, n.id
+      LIMIT ${ENGAGE_WAKE_ROWS_MAX} OFFSET ${input.offset}`.execute(ctx.trx);
+
+    return zEngageWakeCrmSignals.parse({
+      quotesViewed: viewed.rows.map((r) => ({ quoteId: r.quote_id, dealId: r.deal_id, viewedAt: instantOf(r.viewed_at) })),
+      dealsStale: stale.rows.map((r) => ({ stepId: r.step_id, dealId: r.deal_id, reason: r.reason, sinceOn: r.since_on })),
+    });
+  },
+});
+
+export const crmWakeQueries = [crmWakeFacts, crmWakeSignals];

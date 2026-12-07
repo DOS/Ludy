@@ -144,6 +144,22 @@ describe('connectRedirect', () => {
     expect(connectRedirect(request, { code: 'crc_x', org: 'acme' })).toBe(`${REDIRECT}?code=crc_x&org=acme&state=st_1-A`);
     expect(connectRedirect(request, { error: 'access_denied' })).toBe(`${REDIRECT}?error=access_denied&state=st_1-A`);
   });
+
+  it('includes sanitized org_name when provided and omits it when absent or blank (#7089)', () => {
+    const request = parseConnectRequest(query(), ALLOWED)!;
+    const withName = new URL(connectRedirect(request, { code: 'crc_x', org: 'cong-ty-abc', orgName: '  Công ty\u0000 ABC\n\u007f  ' }));
+    expect(withName.searchParams.get('org')).toBe('cong-ty-abc');
+    expect(withName.searchParams.get('org_name')).toBe('Công ty ABC');
+    expect(withName.searchParams.get('state')).toBe('st_1-A');
+
+    const longName = new URL(connectRedirect(request, { code: 'crc_x', org: 'acme', orgName: 'A'.repeat(150) }));
+    expect(longName.searchParams.get('org_name')).toBe('A'.repeat(120));
+
+    for (const blank of [undefined, '', '   ', '\u0000\n\t\u007f']) {
+      const omitted = new URL(connectRedirect(request, { code: 'crc_x', org: 'acme', orgName: blank }));
+      expect(omitted.searchParams.has('org_name')).toBe(false);
+    }
+  });
 });
 
 describe('the allow-list of extension ids (#2740)', () => {

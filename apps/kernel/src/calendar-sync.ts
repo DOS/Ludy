@@ -8,11 +8,11 @@
 // leaves the connection active with the reason noted, and the next sweep, 15 minutes later, tries again. The blocks of
 // a failing connection stay: a stale block withholds a slot, it never frees one that may be busy.
 import { CALENDAR_SYNC_DAYS, calendarBinding, type CalendarProvider } from '@ludy/kernel-contract';
-import type { CalendarAdapter } from '@ludy/channel';
+import type { CalendarAdapter, CalendarAgendaEvent } from '@ludy/channel';
 import { sql } from 'kysely';
 import type { Db } from '@ludy/db';
 import { CredentialError, DomainError, type CredentialBroker, type Runtime, type SystemActor } from '@ludy/kernel-runtime';
-import { busyPieces, type SealedCalendarCredential, type WriteBackAction } from '@ludy/kernel';
+import { TODO_WRITEBACK_GENERIC_SUMMARY, busyPieces, writeBackHash, type InboundTodoLink, type SealedCalendarCredential, type WriteBackAction } from '@ludy/kernel';
 import { caldavUrlHashFromSecret } from './caldav-url-hash.ts';
 
 const ACTOR: SystemActor = { type: 'system', component: 'kernel.calendar.sync' };
@@ -316,6 +316,7 @@ export async function runCalendarSync(deps: CalendarSyncDeps, job: CalendarSyncJ
     return null;
   };
   // Write-back's batch (below), with a refused token renewed once here: refused again, the grant is gone.
+  let outboundWriteBackOk = true;
   const writeBackStep = (): Promise<CalendarSyncOutcome | null> =>
     writeBackBatch({
       runtime: deps.runtime,
@@ -324,6 +325,9 @@ export async function runCalendarSync(deps: CalendarSyncDeps, job: CalendarSyncJ
       adapter,
       now,
       secret: () => secret,
+      onIncomplete: () => {
+        outboundWriteBackOk = false;
+      },
       onRefused: async (reason) => {
         if (renewed) return expire(reason);
         return (await renew()) ?? secret;
@@ -340,8 +344,10 @@ export async function runCalendarSync(deps: CalendarSyncDeps, job: CalendarSyncJ
     try {
       // Held by a booking-event job: it does the reconcile, and the sweep's next pass is the backstop.
       const held = await withConnectionLock(deps, job.connectionId, writeBackStep);
+      if (!held.ran) outboundWriteBackOk = false;
       stopped = held.ran ? held.value : null;
     } catch (error) {
+      outboundWriteBackOk = false;
       // A plan or a record that fails (a disconnect finishing meanwhile, a database blip) must not cost the member their busy times.
       console.error(`[calendar-sync] connection ${job.connectionId.slice(0, 8)} write-back failed: ${error instanceof Error ? error.name : 'error'}`);
     }
@@ -385,31 +391,170 @@ export async function runCalendarSync(deps: CalendarSyncDeps, job: CalendarSyncJ
     options,
   );
   if (!done.replaced) return { outcome: 'skipped', reason: 'not_active' };
-  // The member's own meetings (B1, #3165), only when they switched the read on and the grant carries its scope: after the busy times, with a token that has just worked. A failure here
+  // The member's own meetings (B1, #3165) and 2-way inbound to-do timeblock sync (#7086), only when readEvents is on and the grant carries its scope: after the busy times, with a token that has just worked. A failure here
   // never costs the member their busy times; it is named by a code and the next sweep reads again.
-  if (state.readEvents) await readAgenda(deps, job, adapter, secret, now(), options);
+  if (state.readEvents) await readAgendaAndInboundTodos(deps, job, state, adapter, secret, now(), outboundWriteBackOk, options);
   return { outcome: 'synced', added: done.added, removed: done.removed };
 }
 
-// How far back and ahead the member's meetings are kept: from 1 day ago to 7 days ahead.
+// How far back and ahead the member's meetings and inbound to-do sync window reach: from 1 day ago to 7 days ahead.
 const AGENDA_BACK_MS = DAY_MS;
 const AGENDA_AHEAD_MS = 7 * DAY_MS;
+const MINUTE_MS = 60_000;
+const TODO_DURATION_MIN = 15;
+const TODO_DURATION_MAX = 480;
 
-// Reads the member's events and hands them to the meetings module's own command, which replaces the cache (the system context cannot read it back, so a definer does the delete and the write).
-// An org whose Meetings is off, or a deployment without the meetings module, has no agenda to keep: the provider is not read and nothing is logged. Nothing here keeps a title in a log: a failure is named by a code.
-async function readAgenda(deps: CalendarSyncDeps, job: CalendarSyncJob, adapter: CalendarAdapter, secret: string, at: Date, options: { actor: SystemActor; orgId: string }): Promise<void> {
+interface TodoInboundReconcileResult {
+  reconciled: boolean;
+  todoId: string | null;
+  revision: number | null;
+  dueOn: string | null;
+  startsAt: string | null;
+  endsAt: string | null;
+  durationMinutes: number | null;
+  writeBackTitle: string | null;
+}
+
+// Reads the member's events once and feeds both the meetings agenda cache (when Meetings is on) and 2-way inbound
+// to-do timeblock reconciliation (when write_back_todos + read_events + Notes are on for Google/Microsoft, #7086).
+// Nothing here keeps a title in a log: a failure is named by a code.
+async function readAgendaAndInboundTodos(
+  deps: CalendarSyncDeps,
+  job: CalendarSyncJob,
+  state: { provider: string } & WriteBackState,
+  adapter: CalendarAdapter,
+  secret: string,
+  at: Date,
+  outboundWriteBackOk: boolean,
+  options: { actor: SystemActor; orgId: string },
+): Promise<void> {
   try {
-    // An org whose Meetings is off (ADR-0053) has no agenda to keep: the provider is not read, and nothing is logged for the refusal that would follow.
-    if (!(await deps.runtime.appOn(options.orgId, 'meetings'))) return;
+    const meetingsOn = await deps.runtime.appOn(options.orgId, 'meetings');
+    const todoInboundOn =
+      Boolean(state.writeBackTodos) &&
+      (state.provider === 'google' || state.provider === 'microsoft') &&
+      (await deps.runtime.appOn(options.orgId, 'notes'));
+    if (!meetingsOn && !todoInboundOn) return;
+    if (!meetingsOn && todoInboundOn) {
+      const existingLinks = await deps.runtime.query<InboundTodoLink[]>('kernel.calendar.inbound_todo_links', { connectionId: job.connectionId }, options);
+      if (existingLinks.length === 0) return;
+    }
     const from = new Date(at.getTime() - AGENDA_BACK_MS);
-    const answer = await adapter.events(secret, from, new Date(at.getTime() + AGENDA_AHEAD_MS));
+    const to = new Date(at.getTime() + AGENDA_AHEAD_MS);
+    const answer = await adapter.events(secret, from, to);
     if (!('events' in answer)) {
       console.error(`[calendar-sync] connection ${job.connectionId.slice(0, 8)} could not read events: ${'refused' in answer ? answer.refused : 'scope' in answer ? 'scope' : answer.failed}`);
       return;
     }
-    await deps.runtime.execute('meetings.agenda.replace', { connectionId: job.connectionId, from: from.toISOString(), events: answer.events }, options);
+    if (meetingsOn) {
+      try {
+        await deps.runtime.execute('meetings.agenda.replace', { connectionId: job.connectionId, from: from.toISOString(), events: answer.events }, options);
+      } catch (error: unknown) {
+        console.error(`[calendar-sync] connection ${job.connectionId.slice(0, 8)} could not store events: ${error instanceof DomainError ? error.code : error instanceof Error ? error.name : 'error'}`);
+      }
+    }
+    if (todoInboundOn) {
+      try {
+        await withConnectionLock(deps, job.connectionId, () =>
+          reconcileInboundTodoEvents(deps, job, state.provider, from, to, answer.events, answer.truncated === true, outboundWriteBackOk, options),
+        );
+      } catch (error: unknown) {
+        console.error(`[calendar-sync] connection ${job.connectionId.slice(0, 8)} inbound todo sync failed: ${error instanceof DomainError ? error.code : error instanceof Error ? error.name : 'error'}`);
+      }
+    }
   } catch (error: unknown) {
-    console.error(`[calendar-sync] connection ${job.connectionId.slice(0, 8)} could not store events: ${error instanceof DomainError ? error.code : error instanceof Error ? error.name : 'error'}`);
+    console.error(`[calendar-sync] connection ${job.connectionId.slice(0, 8)} could not read events: ${error instanceof DomainError ? error.code : error instanceof Error ? error.name : 'error'}`);
+  }
+}
+
+// Reconciles externally rescheduled or deleted Ludy-owned kind='todo' events back to the personal to-do and
+// calendar event via Runtime.execute(), updating synced_hash so the next outbound pass does not echo.
+async function reconcileInboundTodoEvents(
+  deps: CalendarSyncDeps,
+  job: CalendarSyncJob,
+  provider: string,
+  from: Date,
+  to: Date,
+  events: readonly CalendarAgendaEvent[],
+  truncated: boolean,
+  outboundWriteBackOk: boolean,
+  options: { actor: SystemActor; orgId: string },
+): Promise<void> {
+  const links = await deps.runtime.query<InboundTodoLink[]>('kernel.calendar.inbound_todo_links', { connectionId: job.connectionId }, options);
+  if (links.length === 0) return;
+  const byExternalId = new Map<string, CalendarAgendaEvent>();
+  for (const ev of events) {
+    // Microsoft Graph assigns its own event id; Ludy's externalId travels solely in singleValueExtendedProperties.
+    const key = provider === 'microsoft' ? ev.externalId : ev.id;
+    if (key !== undefined && !byExternalId.has(key)) byExternalId.set(key, ev);
+  }
+  const fromMs = from.getTime();
+  const toMs = to.getTime();
+  for (const link of links) {
+    const ext = byExternalId.get(link.externalId);
+    if (ext) {
+      const extStartMs = Date.parse(ext.startsAt);
+      const extEndMs = Date.parse(ext.endsAt);
+      if (!Number.isFinite(extStartMs) || !Number.isFinite(extEndMs) || extEndMs <= extStartMs) continue;
+      const rawMinutes = Math.round((extEndMs - extStartMs) / MINUTE_MS);
+      const durationMinutes = Math.min(TODO_DURATION_MAX, Math.max(TODO_DURATION_MIN, rawMinutes));
+      const effectiveEndMs = extStartMs + durationMinutes * MINUTE_MS;
+      if (extStartMs === Date.parse(link.startsAt) && effectiveEndMs === Date.parse(link.endsAt)) continue;
+      const res = await deps.runtime.execute<TodoInboundReconcileResult>(
+        'notes.todo.calendar_inbound_reconcile',
+        {
+          connectionId: job.connectionId,
+          eventId: link.eventId,
+          action: 'reschedule',
+          startsAt: new Date(extStartMs).toISOString(),
+          durationMinutes,
+        },
+        options,
+      );
+      if (res.reconciled && res.startsAt !== null && res.endsAt !== null) {
+        const summary = res.writeBackTitle ?? TODO_WRITEBACK_GENERIC_SUMMARY;
+        const syncedHash = writeBackHash(new Date(res.startsAt), new Date(res.endsAt), summary);
+        await deps.runtime.execute(
+          'kernel.calendar.link.record',
+          {
+            connectionId: job.connectionId,
+            eventId: link.eventId,
+            externalId: link.externalId,
+            state: 'written',
+            syncedHash,
+          },
+          options,
+        );
+      }
+      continue;
+    }
+    // Never infer deletion when the provider response was truncated, outbound write-back was incomplete, or the event sits outside the fetched window.
+    if (truncated || !outboundWriteBackOk) continue;
+    const ludyStartMs = Date.parse(link.startsAt);
+    const ludyEndMs = Date.parse(link.endsAt);
+    if (!Number.isFinite(ludyStartMs) || !Number.isFinite(ludyEndMs) || ludyStartMs < fromMs || ludyEndMs > toMs) continue;
+    const res = await deps.runtime.execute<TodoInboundReconcileResult>(
+      'notes.todo.calendar_inbound_reconcile',
+      {
+        connectionId: job.connectionId,
+        eventId: link.eventId,
+        action: 'untimeblock',
+      },
+      options,
+    );
+    if (res.reconciled) {
+      await deps.runtime.execute(
+        'kernel.calendar.link.record',
+        {
+          connectionId: job.connectionId,
+          eventId: link.eventId,
+          externalId: link.externalId,
+          state: 'removed',
+          syncedHash: 'deleted',
+        },
+        options,
+      );
+    }
   }
 }
 
@@ -423,6 +568,8 @@ interface WriteBackBatch {
   secret: () => string;
   // A call the provider refused for its token: the new token to repeat the call with, or the outcome to stop with.
   onRefused: (reason: string) => Promise<string | CalendarSyncOutcome>;
+  // Called if any planned write-back action failed or the batch stopped early, so inbound sync skips missing-event deletes.
+  onIncomplete?: () => void;
 }
 
 // Makes the provider's events match the bookings: what is new or changed is written, what was cancelled is deleted. The
@@ -450,10 +597,16 @@ async function writeBackBatch(b: WriteBackBatch): Promise<CalendarSyncOutcome | 
     // The plan is a few moments old after the first call: a member who switched write-back off, or disconnected, in the
     // meantime has no more of their bookings sent.
     // A batch that has held the connection (and the sweep) for its budget leaves the rest for the next sweep.
-    if (!first && b.now().getTime() - startedAt > WRITE_BACK_BUDGET_MS) return null;
+    if (!first && b.now().getTime() - startedAt > WRITE_BACK_BUDGET_MS) {
+      b.onIncomplete?.();
+      return null;
+    }
     if (!first) {
       const current = await b.runtime.query<({ status: string } & WriteBackState) | null>('kernel.calendar.connection_state', { connectionId: b.connectionId }, b.options);
-      if (!current || current.status !== 'active' || !hasWriteBackWork(current)) return null;
+      if (!current || current.status !== 'active' || !hasWriteBackWork(current)) {
+        b.onIncomplete?.();
+        return null;
+      }
     }
     first = false;
     let result = await call(a, b.secret());
@@ -467,11 +620,15 @@ async function writeBackBatch(b: WriteBackBatch): Promise<CalendarSyncOutcome | 
       }
     }
     // Rate or quota throttling belongs to the provider account, never the event: stop the batch at once without counting an attempt.
-    if ('failed' in result && result.limited === true) return null;
+    if ('failed' in result && result.limited === true) {
+      b.onIncomplete?.();
+      return null;
+    }
     // 5xx, timeout, or network failures may be per-event or an outage (#2163, #2178). Record each attempt so lone or adjacent
     // broken events back off and give up after six attempts instead of blocking healthy events behind them, while stopping
     // after two in a row so an outage does not exhaust the sweep's budget.
     if ('failed' in result && result.transient === true) {
+      b.onIncomplete?.();
       forbiddenRun = 0;
       await record(a, 'error', result.failed);
       transientRun += 1;
@@ -483,6 +640,7 @@ async function writeBackBatch(b: WriteBackBatch): Promise<CalendarSyncOutcome | 
     // persistent per-event refusals back off and eventually stop holding back events behind them, while stopping after three
     // in a row if the permission was removed for the connection. Reconnecting or re-enabling write-back resets attempts.
     if ('scope' in result) {
+      b.onIncomplete?.();
       await record(a, 'error', 'forbidden');
       forbiddenRun += 1;
       if (forbiddenRun >= 3) return null;
@@ -503,6 +661,7 @@ async function writeBackBatch(b: WriteBackBatch): Promise<CalendarSyncOutcome | 
       }
     }
     const written = 'ok' in result || 'gone' in result;
+    if (!written) b.onIncomplete?.();
     // gone: the member deleted the event by hand (an upsert) or it was not there (a delete): either way it stays gone
     // until its booking changes.
     await record(a, written ? (a.kind === 'delete' || 'gone' in result ? 'removed' : 'written') : 'error', 'failed' in result ? result.failed : 'failed');
