@@ -388,7 +388,7 @@ export function InterviewScorecardsPanel({
                   data-testid={`hr-scorecard-criterion-label-${idx}`}
                 />
                 <NativeSelect
-                  aria-label={t('criterionScoreAria', { index: idx + 1 })}
+                  aria-label={t('criterionScoreAria', { index: String(idx + 1) })}
                   className="w-24 [&_select]:min-h-11"
                   value={String(row.score)}
                   onChange={(ev) =>

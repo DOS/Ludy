@@ -346,12 +346,9 @@ describe('HR Stage 14C Department Cost Panel UI & i18n (#6973)', () => {
     });
 
     const fakeLink = { href: '', download: '', rel: '', click: vi.fn() };
-    vi.stubGlobal('document', {
-      createElement: () => fakeLink,
-      body: { appendChild: vi.fn(), removeChild: vi.fn() },
-    });
-    vi.stubGlobal('window', { setTimeout: vi.fn() });
-    const createUrlSpy = vi.spyOn(URL, 'createObjectURL').mockReturnValue('blob:test');
+    const prevDocument = globalThis.document;
+    const prevWindow = globalThis.window;
+    let createUrlSpy: ReturnType<typeof vi.spyOn> | undefined;
 
     let capturedTree: ReactNode = null;
     function Probe() {
@@ -384,6 +381,14 @@ describe('HR Stage 14C Department Cost Panel UI & i18n (#6973)', () => {
     };
 
     try {
+      vi.stubGlobal('document', {
+        documentElement: { lang: 'vi' },
+        createElement: () => fakeLink,
+        body: { appendChild: vi.fn(), removeChild: vi.fn() },
+      });
+      vi.stubGlobal('window', { setTimeout: vi.fn() });
+      createUrlSpy = vi.spyOn(URL, 'createObjectURL').mockReturnValue('blob:test');
+
       setActiveLocale('vi');
       renderToStaticMarkup(
         <QueryClientProvider client={cache.current}>
@@ -408,8 +413,18 @@ describe('HR Stage 14C Department Cost Panel UI & i18n (#6973)', () => {
       expect(afterHtml).toContain('role="status"');
       expect(afterHtml).toContain('chi-phi-phong-ban-2026-09-2026-10.xlsx');
     } finally {
-      createUrlSpy.mockRestore();
+      createUrlSpy?.mockRestore();
       vi.unstubAllGlobals();
+      if (prevDocument === undefined) {
+        Reflect.deleteProperty(globalThis, 'document');
+      } else {
+        vi.stubGlobal('document', prevDocument);
+      }
+      if (prevWindow === undefined) {
+        Reflect.deleteProperty(globalThis, 'window');
+      } else {
+        vi.stubGlobal('window', prevWindow);
+      }
     }
   });
 });
