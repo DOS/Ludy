@@ -143,6 +143,9 @@ const MACHINERY = new Set([
 // until the table exists, neither its factory nor its MACHINERY entry is stale. Remove an entry once its table is on
 // main. One table per line, sorted, with a trailing comma, so PRs adding different tables touch different lines.
 const PENDING_TABLES = new Set<string>([
+  // #6823 (GHN shipment from a sales order, step 0): per-org carrier config (UNIQUE (org_id, carrier)) and per-order shipment ledger. Land before their migrations.
+  'ludy_crm.sales_order_shipment',
+  'ludy_crm.shipping_carrier_config',
   // #542 (Email E5, step 1): append-only consent ledger, MACHINERY opt_in_token, hosted signup forms, and topic subscriptions.
   'ludy_email.consent_event',
   'ludy_email.opt_in_token',
@@ -2006,6 +2009,79 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
           },
         ],
         row: { org_id: o.id, id: randomUUID(), order_id: order, line_no: 1, kind: 'item', description: 'RLS matrix line', quantity: '1', unit_price: '100', vat_rate: '10%', amount: '100', vat_amount: '10' },
+      };
+    },
+  },
+  // #6823 (GHN shipment from a sales order, step 0): shipment rows linked to a confirmed sales order and sealed carrier channel connection. Lands in PENDING_TABLES before its migration.
+  'ludy_crm.sales_order_shipment': {
+    noInsertControl: 'a shipment needs a confirmed order, which needs a sent quote, which only the send command makes, so the own-org insert control cannot build its setup as a login role; crm-shipping.db.test.ts tests the shipment insert as the runtime login',
+    make: (o) => {
+      const stage = randomUUID();
+      const deal = randomUUID();
+      const quote = randomUUID();
+      const entity = randomUUID();
+      const order = randomUUID();
+      const conn = randomUUID();
+      return {
+        setup: [
+          { table: 'ludy_crm.pipeline_stage', values: { org_id: o.id, id: stage, name: `RLS ${tag()}`, kind: 'open', position: stagePosition++ } },
+          { table: 'ludy_crm.deal', values: { org_id: o.id, id: deal, party_id: o.party, title: 'RLS matrix deal', stage_id: stage, sort_key: 'V', created_by: o.owner } },
+          { table: 'ludy_kernel.legal_entity', values: { org_id: o.id, id: entity, name: 'RLS matrix order entity', kind: 'branch', created_by: o.owner } },
+          {
+            table: 'ludy_crm.quote',
+            values: { org_id: o.id, id: quote, deal_id: deal, party_id: o.party, valid_until: '2031-01-31', created_by: o.owner, status: 'sent', number: `BG-RLS-${tag()}`, sent_at: new Date().toISOString(), sent_via: 'link', issuer_entity_id: entity },
+          },
+          {
+            table: 'ludy_crm.sales_order',
+            values: { org_id: o.id, id: order, quote_id: quote, deal_id: deal, party_id: o.party, issuer_entity_id: entity, number: `DH-RLS-${tag()}`, order_date: '2031-02-01', buyer_name: 'RLS matrix buyer', created_by: o.owner },
+          },
+          {
+            table: 'ludy_kernel.channel_connection',
+            values: { org_id: o.id, id: conn, provider: 'shipping_ghn', external_account_id: `rls-ghn-${tag()}`, display_name: 'RLS GHN Shop', status: 'active', connected_by: o.owner },
+          },
+        ],
+        row: {
+          org_id: o.id,
+          id: randomUUID(),
+          order_id: order,
+          carrier: 'ghn',
+          channel_connection_id: conn,
+          status: 'queued',
+          quoted_fee_vnd: '25000.00',
+          cod_amount_vnd: '0.00',
+          weight_grams: 500,
+          service_type_id: 2,
+          recipient_name: 'RLS shipment recipient',
+          recipient_phone: '0901234567',
+          recipient_address: '123 Le Loi, Q1',
+          to_district_id: 1442,
+          to_ward_code: '20101',
+          created_by: o.owner,
+        },
+      };
+    },
+  },
+  // #6823 (GHN shipment from a sales order, step 0): one row per org per carrier (UNIQUE (org_id, carrier)) pointing to the sealed carrier credential in ludy_kernel.channel_connection. Lands in PENDING_TABLES before its migration.
+  'ludy_crm.shipping_carrier_config': {
+    noInsertControl: 'one row per org per carrier (UNIQUE (org_id, carrier)); only owner or admin writes it through crm.shipping.carrier_config_set (crm-shipping.db.test.ts tests it)',
+    make: (o) => {
+      const conn = randomUUID();
+      return {
+        setup: [
+          {
+            table: 'ludy_kernel.channel_connection',
+            values: { org_id: o.id, id: conn, provider: 'shipping_ghn', external_account_id: `rls-ghn-${tag()}`, display_name: 'RLS GHN Shop', status: 'active', connected_by: o.owner },
+          },
+        ],
+        row: {
+          org_id: o.id,
+          id: randomUUID(),
+          carrier: 'ghn',
+          channel_connection_id: conn,
+          shop_id: 'rls-ghn-shop-1',
+          enabled: 'true',
+          updated_by: o.owner,
+        },
       };
     },
   },
