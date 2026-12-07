@@ -187,6 +187,8 @@ export function HrBhxhC12ReconcilePanel({ orgSlug }: { orgSlug: string }) {
 
   const onParamChange = () => {
     previewReqRef.current += 1;
+    previewMut.reset();
+    saveMut.reset();
     setFileError(null);
     setLySummary(null);
     if (pendingFile) {

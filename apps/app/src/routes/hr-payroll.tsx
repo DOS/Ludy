@@ -1619,11 +1619,6 @@ export function Sheet({ runId, approvedRuns, onBack }: { runId: string; approved
   );
 }
 
-export function HrPayrollPage() {
-  const { slug = '' } = (useParams({ strict: false }) as { slug?: string } | undefined) ?? {};
-  return <HrPayrollContent key={slug} />;
-}
-
 export function HrPayrollContent() {
   const t = useTranslations('hrPayroll');
   const f = useFormat();

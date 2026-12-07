@@ -125,12 +125,9 @@ export function HrPitFinalizationPanel({
 
   const syncMut = useMutation({
     mutationFn: () => rpc.hr.declarations.pitFinalization.sync({ taxYear }),
-    onSuccess: (_data, vars) => {
+    onSuccess: () => {
       setActionError(null);
       setLySummary(null);
-      if (vars.certificate03Issued === false) {
-        setCertRefById((prev) => ({ ...prev, [vars.itemId]: '' }));
-      }
       invalidatePitQueries();
     },
     onError: (err) => setActionError(errorMessage(err)),
@@ -138,12 +135,9 @@ export function HrPitFinalizationPanel({
 
   const syncSignMut = useMutation({
     mutationFn: () => rpc.hr.declarations.pitFinalization.syncSign({ taxYear }),
-    onSuccess: (_data, vars) => {
+    onSuccess: () => {
       setActionError(null);
       setLySummary(null);
-      if (vars.certificate03Issued === false) {
-        setCertRefById((prev) => ({ ...prev, [vars.itemId]: '' }));
-      }
       invalidatePitQueries();
     },
     onError: (err) => setActionError(errorMessage(err)),
