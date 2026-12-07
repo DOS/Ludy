@@ -129,7 +129,7 @@ export function validateQuickAddDraft(draft: QuickAddInput): ValidatedQuickAdd {
 
 export interface QuickAddSession {
   ludyUrl: string;
-  apiUrl?: string;
+  apiUrl?: string | undefined;
   token: string;
   notesEnabled: boolean;
 }

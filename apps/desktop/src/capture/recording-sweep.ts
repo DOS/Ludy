@@ -23,7 +23,7 @@ const UNREADABLE_FOREVER = ['RECORDING_PIECE_INVALID', 'RECORDING_KEY_INVALID', 
 
 export interface SweepSession {
   ludyUrl: string;
-  apiUrl?: string;
+  apiUrl?: string | undefined;
   token: string;
   orgId: string | null;
   userId: string | null;

@@ -54,7 +54,7 @@ export interface CaptureDraft {
 
 export interface CaptureSessionInfo {
   ludyUrl: string;
-  apiUrl?: string;
+  apiUrl?: string | undefined;
   token: string;
   // Who recorded: written beside the pieces so a kept recording is only ever sent back to the same org and user (#5860).
   orgId?: string | null;

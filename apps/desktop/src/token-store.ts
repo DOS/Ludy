@@ -6,7 +6,7 @@
 // travels to another server.
 export interface StoredSession {
   ludyUrl: string;
-  ludyApiUrl?: string;
+  ludyApiUrl?: string | undefined;
   token: string;
   tokenId: string;
   orgId: string;

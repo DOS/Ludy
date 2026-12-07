@@ -112,7 +112,7 @@ export function resolveNotificationUrl(ludyUrl: string, path: string): string | 
 
 export interface NotificationTargetSession {
   ludyUrl: string;
-  apiUrl?: string;
+  apiUrl?: string | undefined;
   token: string;
   orgSlug: string;
   notificationsEnabled: boolean;

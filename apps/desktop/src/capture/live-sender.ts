@@ -156,7 +156,7 @@ export interface RecordingMeta {
   v: 1;
   meetingId: string;
   ludyUrl: string;
-  ludyApiUrl?: string;
+  ludyApiUrl?: string | undefined;
   orgId: string | null;
   userId: string | null;
   startedAtMs: number;

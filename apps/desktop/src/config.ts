@@ -24,7 +24,7 @@ export interface DesktopConfig {
   ludyUrl: string | null;
   // The API origin of the Ludy deployment, or null when none (valid) is configured.
   // Optional on the interface for single-origin test fixtures; loadConfig/loadUpdateConfig always populate it.
-  ludyApiUrl?: string | null;
+  ludyApiUrl?: string | null | undefined;
   // The update feed folder URL without a trailing slash, or null: updates are off.
   updateUrl: string | null;
   // What is wrong with the configuration, in Vietnamese, for the tray. Empty when all is well.
@@ -36,6 +36,7 @@ export function resolveDesktopApiUrl(config: Pick<DesktopConfig, 'ludyUrl' | 'lu
 }
 
 export interface UpdatePolicyConfig extends DesktopConfig {
+  ludyApiUrl: string | null;
   allowedUpdateOrigin: string | null;
   expectedPublisherThumbprint: string | null;
   expectedTeamId: string | null;
@@ -264,5 +265,5 @@ export function loadUpdateConfig(sources: ConfigSources): UpdatePolicyConfig {
 
 export function loadConfig(sources: ConfigSources): DesktopConfig {
   const full = loadUpdateConfig(sources);
-  return { ludyUrl: full.ludyUrl, ludyApiUrl: full.ludyApiUrl, updateUrl: full.updateUrl, problems: full.problems };
+  return { ludyUrl: full.ludyUrl, ludyApiUrl: full.ludyApiUrl ?? null, updateUrl: full.updateUrl, problems: full.problems };
 }
