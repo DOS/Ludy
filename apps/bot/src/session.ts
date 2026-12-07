@@ -31,6 +31,15 @@ export const SAMPLE_RATE = 16_000;
 const BYTES_PER_SECOND = SAMPLE_RATE * 2;
 const PIECE_SECONDS = 15;
 export const PIECE_BYTES = PIECE_SECONDS * BYTES_PER_SECOND;
+// While the kernel still says the recorder has not confirmed the notice (BOT_NOTICE_PENDING), the audio is not kept: it is thrown away and a short piece is tried instead, so the first piece taken after the
+// confirmation is at most this long (the pieces are polls; each costs the kernel one request, at most 6 a minute, under its limit of 12).
+const PROBE_SECONDS = 10;
+const PROBE_BYTES = PROBE_SECONDS * BYTES_PER_SECOND;
+// Zoom sends a message a second, so audio that arrives now was spoken up to a second ago. A piece claims to have started this much earlier than the first message it holds: the kernel then refuses a piece that
+// might hold a word from before the notice (it never accepts one on a guess in the other direction).
+const FRAME_MARGIN_MS = 1_000;
+// The longest a piece's start can be claimed to lie back: the kernel's own window for pieces (LIVE_CHUNK_WINDOW_SECONDS).
+const MAX_STARTED_AGO_MS = (4 * 3600 + 15 * 60) * 1000;
 // A message of L16 audio is at most 128 KiB before base64 (Zoom's page); with the base64 and the JSON around it, anything above this is not Zoom's.
 const MAX_MESSAGE_CHARS = 256 * 1024;
 // Eight pieces: two minutes of audio waiting for the sink.
@@ -65,15 +74,19 @@ export type EndReason =
   | 'ABORTED';
 
 // What the sink says of a piece: stored (or already there: a retry of the same sequence number), refused (the grant is spent, revoked or the meeting is closed: stop), or a failure worth trying again.
-export type SinkAnswer = 'stored' | 'duplicate' | 'refused' | 'retry';
+// `notice`: the recorder has not confirmed the notice in the call yet, or the piece holds audio from before it: the kernel kept nothing, and the audio is not sent again (it is dropped, and the session goes on).
+export type SinkAnswer = 'stored' | 'duplicate' | 'refused' | 'retry' | 'notice';
 export interface Piece {
   seq: number;
   lengthSeconds: number;
   // A self-contained WAV file.
   bytes: Uint8Array;
+  // When the first sample of the piece arrived, by the session's clock (the bot's own clock is never compared with the kernel's: the sink sends how long ago it was, `startedAgoMs`).
+  startedAtMs: number;
 }
 export interface ChunkSink {
-  send(piece: Piece): Promise<SinkAnswer>;
+  // `startedAgoMs`: how long before this call the audio of the piece began (counted up with FRAME_MARGIN_MS), for the kernel's notice gate.
+  send(piece: Piece, startedAgoMs: number): Promise<SinkAnswer>;
 }
 
 // The one socket shape the session needs; the real one wraps the runtime's global WebSocket (realSocket), the tests use a scripted one.
@@ -160,6 +173,9 @@ export async function runSession(grant: BotGrant, deps: SessionDeps): Promise<Se
   let queue: Piece[] = [];
   let queuedBytes = 0;
   let nextSeq = 0;
+  // When the piece being filled began (the session's clock), and whether the kernel has refused audio for want of the notice since the last piece it kept.
+  let currentStartMs = 0;
+  let probing = false;
   let pumping = false;
   const state = { refused: false };
   let pumpDone: Promise<void> = Promise.resolve();
@@ -229,7 +245,7 @@ export async function runSession(grant: BotGrant, deps: SessionDeps): Promise<Se
       };
       // A sink that throws before it returns a promise has failed the piece too; its error, which could carry an address or a token, is dropped.
       Promise.resolve()
-        .then(() => deps.sink.send(piece))
+        .then(() => deps.sink.send(piece, Math.min(MAX_STARTED_AGO_MS, Math.max(0, clock.now() - piece.startedAtMs) + FRAME_MARGIN_MS)))
         .then(settle, () => settle('retry'));
     });
   // One piece with its retries: until it is stored or refused, the attempts are spent, or `stop` says so (then 'retry' and the piece stays queued).
@@ -271,10 +287,21 @@ export async function runSession(grant: BotGrant, deps: SessionDeps): Promise<Se
             return end('GRANT_REFUSED');
           }
           if (answer === 'retry') return ended ? undefined : end('SINK_FAILED');
+          if (answer === 'notice') {
+            // The notice is not confirmed (or this piece began before it): the piece is thrown away, never sent again, and the pieces behind it close up on its place, since the kernel wants the first
+            // piece (seq 0, which carries the container header) before any other. The session goes on, bounded by the grant; the next piece is the next try.
+            queue.shift();
+            queuedBytes -= piece.bytes.byteLength;
+            for (const later of queue) later.seq -= 1;
+            nextSeq -= 1;
+            probing = true;
+            continue;
+          }
           // Stored or already there: counted even if the session ended while the piece was on its way, so the last flush does not send it again.
           queue.shift();
           queuedBytes -= piece.bytes.byteLength;
           stored += 1;
+          probing = false;
           log('piece_stored', piece.seq);
         }
       } finally {
@@ -282,9 +309,9 @@ export async function runSession(grant: BotGrant, deps: SessionDeps): Promise<Se
       }
     })();
   };
-  const cutPiece = (pcm: Uint8Array): void => {
+  const cutPiece = (pcm: Uint8Array, startedAtMs: number): void => {
     const bytes = wavOfPcm16(pcm, SAMPLE_RATE);
-    queue.push({ seq: nextSeq, lengthSeconds: Math.round(pcm.byteLength / BYTES_PER_SECOND), bytes });
+    queue.push({ seq: nextSeq, lengthSeconds: Math.round(pcm.byteLength / BYTES_PER_SECOND), bytes, startedAtMs });
     nextSeq += 1;
     queuedBytes += bytes.byteLength;
     pump();
@@ -302,15 +329,21 @@ export async function runSession(grant: BotGrant, deps: SessionDeps): Promise<Se
   };
   const addAudio = (bytes: Uint8Array): void => {
     received += bytes.byteLength;
+    const now = clock.now();
+    // The audio that arrives now ends now: a piece that starts with it began that much earlier.
+    if (currentBytes === 0) currentStartMs = now - (bytes.byteLength / BYTES_PER_SECOND) * 1000;
     current.push(bytes);
     currentBytes += bytes.byteLength;
-    while (currentBytes >= PIECE_BYTES) {
+    // Short pieces while the kernel is refusing audio for want of the notice: little is lost between the confirmation and the first piece it keeps.
+    const size = probing ? PROBE_BYTES : PIECE_BYTES;
+    while (currentBytes >= size) {
       const all = takeCurrent();
-      cutPiece(all.subarray(0, PIECE_BYTES));
-      const rest = all.subarray(PIECE_BYTES);
+      cutPiece(all.subarray(0, size), currentStartMs);
+      const rest = all.subarray(size);
       if (rest.byteLength > 0) {
         current = [rest];
         currentBytes = rest.byteLength;
+        currentStartMs = now - (rest.byteLength / BYTES_PER_SECOND) * 1000;
       }
     }
     if (queuedBytes + currentBytes > MAX_BUFFERED_BYTES) end('BACKPRESSURE');
@@ -461,7 +494,8 @@ export async function runSession(grant: BotGrant, deps: SessionDeps): Promise<Se
     if (!socket) return lost();
     signaling = socket;
     socket.onopen = () => {
-      // buffer_data false: Zoom keeps up to 60 seconds of audio from before a client connects; none of it is wanted (nothing is taken before the recorder's notice was confirmed).
+      // buffer_data false: Zoom keeps up to 60 seconds of audio from before a client connects; none of it is wanted. (What is taken before the recorder's notice is confirmed is refused by the kernel and
+      // dropped here: see SinkAnswer 'notice'. The kernel keeps no piece that began before the confirmation.)
       send(socket, {
         msg_type: MSG.SIGNALING_REQ,
         protocol_version: 2,
@@ -503,7 +537,7 @@ export async function runSession(grant: BotGrant, deps: SessionDeps): Promise<Se
     } else {
       if (currentBytes >= BYTES_PER_SECOND) {
         const bytes = wavOfPcm16(takeCurrent(), SAMPLE_RATE);
-        queue.push({ seq: nextSeq, lengthSeconds: Math.round((bytes.byteLength - WAV_HEADER_BYTES) / BYTES_PER_SECOND), bytes });
+        queue.push({ seq: nextSeq, lengthSeconds: Math.round((bytes.byteLength - WAV_HEADER_BYTES) / BYTES_PER_SECOND), bytes, startedAtMs: currentStartMs });
         nextSeq += 1;
       }
       if (queue.length > 0) {
@@ -522,6 +556,11 @@ export async function runSession(grant: BotGrant, deps: SessionDeps): Promise<Se
             if (answer === 'stored' || answer === 'duplicate') {
               stored += 1;
               log('piece_stored', piece.seq);
+              continue;
+            }
+            if (answer === 'notice') {
+              // Not kept for want of the notice: dropped, and the pieces behind it close up on its place, as in the pump.
+              for (const later of queue) if (later.seq > piece.seq) later.seq -= 1;
               continue;
             }
             final = answer === 'refused' ? 'GRANT_REFUSED' : drainEndReason();

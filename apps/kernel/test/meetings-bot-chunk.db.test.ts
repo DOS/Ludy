@@ -82,7 +82,7 @@ suite('the meeting bot sends audio pieces (L4b-3, #6081)', () => {
   }
   const piece = (meetingId: string, seq = 0) => {
     const sha = createHash('sha256').update(randomBytes(16)).digest('hex');
-    return { meetingId, seq, keyId: 'k1-bot-test', wrappedKeyHex: '00'.repeat(60), storageKey: fileKey(orgId, sha), sizeBytes: 100, sha256: sha, contentType: 'application/octet-stream', lengthSeconds: 15 };
+    return { meetingId, seq, keyId: 'k1-bot-test', wrappedKeyHex: '00'.repeat(60), storageKey: fileKey(orgId, sha), sizeBytes: 100, sha256: sha, contentType: 'application/octet-stream', lengthSeconds: 15, startedAgoMs: 0 };
   };
   const send = (actor: UserActor, input: Record<string, unknown>) => runtime.execute<{ duplicate: boolean }>('meetings.bot.chunk', input, { actor, orgId });
   const chunks = async (meetingId: string) => (await sqlAdmin('SELECT 1 FROM ludy_meetings.live_chunk WHERE meeting_id = $1', [meetingId])).rowCount ?? 0;

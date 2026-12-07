@@ -362,6 +362,13 @@ export const zMeetingLiveChunk = zMeetingRef.extend({
 });
 export type MeetingLiveChunk = z.infer<typeof zMeetingLiveChunk>;
 
+// A piece from the meeting bot says how long before it was sent its audio began, in milliseconds (the bot's own clock is never compared with the kernel's): the kernel keeps it only if that start is not
+// before the moment the recorder confirmed the notice in the call (#7098, ADR-0052: no audio is stored before the notice).
+export const zMeetingBotChunk = zMeetingLiveChunk.extend({
+  startedAgoMs: z.number().int().min(0).max(LIVE_CHUNK_WINDOW_SECONDS * 1000),
+});
+export type MeetingBotChunk = z.infer<typeof zMeetingBotChunk>;
+
 export const zMeetingLiveChunkRecorded = z.strictObject({
   meetingId: zId,
   seq: z.number().int(),

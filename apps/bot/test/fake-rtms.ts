@@ -151,6 +151,8 @@ export const audioMessage = (bytes: Uint8Array, over: Record<string, unknown> = 
 export class FakeSink implements ChunkSink {
   readonly pieces: Piece[] = [];
   readonly answers: SinkAnswer[] = [];
+  // How long before each call the audio of the piece began, as the session said it (every call, kept or not).
+  readonly agos: number[] = [];
   default: SinkAnswer = 'stored';
   // Never answers, as a hung endpoint.
   hang = false;
@@ -163,8 +165,9 @@ export class FakeSink implements ChunkSink {
   release(answer: SinkAnswer): void {
     this.held.shift()?.(answer);
   }
-  send(piece: Piece): Promise<SinkAnswer> {
+  send(piece: Piece, startedAgoMs = 0): Promise<SinkAnswer> {
     this.calls += 1;
+    this.agos.push(startedAgoMs);
     if (this.throwSync) throw new Error('sink exploded wss://rtms-media.zoom.us:443/media-secret-path');
     if (this.hang) return new Promise(() => undefined);
     if (this.defer) {

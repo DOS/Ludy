@@ -64,7 +64,7 @@ suite('meeting bot consent, one-click stop and delete, and dropped-stream end (L
   }
   const piece = (meetingId: string, seq = 0) => {
     const sha = createHash('sha256').update(randomBytes(16)).digest('hex');
-    return { meetingId, seq, keyId: 'k1-consent-stop', wrappedKeyHex: '00'.repeat(60), storageKey: fileKey(orgId, sha), sizeBytes: 120, sha256: sha, contentType: 'application/octet-stream', lengthSeconds: 15 };
+    return { meetingId, seq, keyId: 'k1-consent-stop', wrappedKeyHex: '00'.repeat(60), storageKey: fileKey(orgId, sha), sizeBytes: 120, sha256: sha, contentType: 'application/octet-stream', lengthSeconds: 15, startedAgoMs: 0 };
   };
 
   beforeAll(async () => {
@@ -151,6 +151,33 @@ suite('meeting bot consent, one-click stop and delete, and dropped-stream end (L
     ).rows;
     expect(audits).toHaveLength(2);
     expect(audits[0]?.detail).toEqual({ meetingId: bot.meetingId, sessionId: bot.started.sessionId });
+  });
+
+  // #7098 (ADR-0052: no audio is stored before the notice): the kernel keeps a piece only if its audio began after the moment the recorder confirmed the notice. The start is the database's now() less what the bot says.
+  it('refuses a piece whose audio began before the notice was confirmed, and keeps one that began after it', async () => {
+    const bot = await claimedBot('recorder');
+    const rows = async () => (await sqlAdmin('SELECT 1 FROM ludy_meetings.live_chunk WHERE meeting_id = $1', [bot.meetingId])).rowCount ?? 0;
+    await runtime.execute('meetings.bot.confirm_notice', { meetingId: bot.meetingId, confirmed: true }, { actor: asUser('recorder'), orgId });
+    // The notice was confirmed thirty seconds ago.
+    await sqlAdmin("UPDATE ludy_meetings.bot_session SET notice_confirmed_at = now() - interval '30 seconds' WHERE id = $1", [bot.started.sessionId]);
+
+    // A piece that began forty seconds ago holds audio from before the notice: refused whole, and nothing is stored.
+    expect(await refusal(runtime.execute('meetings.bot.chunk', { ...piece(bot.meetingId, 0), startedAgoMs: 40_000 }, { actor: bot.actor, orgId }))).toMatchObject({
+      code: 'BOT_PIECE_BEFORE_NOTICE',
+      status: 409,
+    });
+    expect(await rows()).toBe(0);
+
+    // A piece that began twenty seconds ago began after it: kept (and as the first piece, so seq 0 is not skipped).
+    const stored = await runtime.execute<{ duplicate: boolean }>('meetings.bot.chunk', { ...piece(bot.meetingId, 0), startedAgoMs: 20_000 }, { actor: bot.actor, orgId });
+    expect(stored.duplicate).toBe(false);
+    expect(await rows()).toBe(1);
+
+    // The claim is part of the input: a piece without it is no piece (a bot that never says when its audio began cannot be held to the notice).
+    const without: Record<string, unknown> = { ...piece(bot.meetingId, 1) };
+    delete without.startedAgoMs;
+    expect(await refusal(runtime.execute('meetings.bot.chunk', without, { actor: bot.actor, orgId }))).toMatchObject({ code: 'VALIDATION' });
+    expect(await rows()).toBe(1);
   });
 
   it('enforces recorder-only access and BOT_OFF on confirm_notice, stop, and status', async () => {
