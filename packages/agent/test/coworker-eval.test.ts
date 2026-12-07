@@ -80,8 +80,16 @@ function createStubRuntime() {
           sections: [{ key, lines: [{ note: 1 }, { text: 'Nhóm thống nhất kế hoạch bán hàng.', seconds: 0 }] }],
         });
       } else if (feature === 'meetings.translate') {
+        // A translation answer copies the start of each source line before its text (#7168): the stub reads the entries from the data and echoes as many characters as each asks for. One entry gets the
+        // fixed sentence; several get "Translated line n" with the figures of their source, which the checks keep.
+        const data = /<subject-[0-9a-f]+>\n([\s\S]*?)\n<\/subject-[0-9a-f]+>/.exec(prompt.user)?.[1] ?? '[]';
+        const entries = JSON.parse(data) as Array<{ n: number; text: string; echo: number }>;
         text = JSON.stringify({
-          segments: [{ n: 1, text: 'The meeting finalized the sales plan.' }],
+          segments: entries.map((entry) => ({
+            n: entry.n,
+            echo: Array.from(entry.text.normalize('NFC').trimStart()).slice(0, entry.echo).join(''),
+            text: entries.length === 1 ? 'The meeting finalized the sales plan.' : `Translated line ${entry.n} ${(entry.text.match(/\d[\d.,]*\d|\d/g) ?? []).join(' ')}`.trim(),
+          })),
         });
       } else if (feature === 'meetings.ask') {
         text = JSON.stringify({
