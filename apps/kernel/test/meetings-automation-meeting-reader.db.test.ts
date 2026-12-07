@@ -131,8 +131,8 @@ suite('automation_meeting_reader against the app read path (#7134, of #7090)', (
     orgId = (await createOrg(runtime, asUser('owner'), 'Công ty Họp Tự động')).orgId;
     for (const [key, role] of JOINED) await join(key, role);
     entityId = (await sqlAdmin<{ id: string }>('SELECT id FROM ludy_kernel.legal_entity WHERE org_id = $1 ORDER BY created_at LIMIT 1', [orgId]))[0]!.id;
-    // Role assignments: `wide` holds one for the whole org, `scoped` and `scopedReader` one for a single legal entity only (the way the app limits a member to some entities).
-    await sqlAdmin("INSERT INTO ludy_kernel.role_assignment (org_id, user_id, role_key, legal_entity_id, granted_by) VALUES ($1, $2, 'external_accountant', NULL, $3)", [orgId, users.wide, users.owner]);
+    // Role assignments: `wide` holds one for the whole org (an org-scoped role, finance.viewer), `scoped` and `scopedReader` one for a single legal entity only (the way the app limits a member to some entities).
+    await sqlAdmin("INSERT INTO ludy_kernel.role_assignment (org_id, user_id, role_key, legal_entity_id, granted_by) VALUES ($1, $2, 'finance.viewer', NULL, $3)", [orgId, users.wide, users.owner]);
     for (const who of ['scoped', 'scopedReader']) {
       await sqlAdmin("INSERT INTO ludy_kernel.role_assignment (org_id, user_id, role_key, legal_entity_id, granted_by) VALUES ($1, $2, 'external_accountant', $3, $4)", [orgId, users[who], entityId, users.owner]);
     }
