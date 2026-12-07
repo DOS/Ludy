@@ -80,6 +80,11 @@ export const GOOD_ANSWERS: ReadonlyArray<{ source: string; answer: string; to: T
   { source: 'Hùng gửi báo giá', answer: 'Hùng sends the quote', to: 'en' },
   { source: 'Gửi báo giá cho chị Hằng', answer: 'Send the quote to Hang', to: 'en' },
   { source: 'Họp vào thứ hai', answer: 'Meet on Monday', to: 'en' },
+  // Words that look like a name or a place and are only words: a sentence that opens with one, and a country or a day that is always translated (#7163).
+  { source: 'Male customers go first', answer: 'Nam giới được ưu tiên', to: 'vi' },
+  { source: 'Spread the word to the team', answer: 'Lan truyền thông tin cho cả nhóm', to: 'vi' },
+  { source: 'Đánh dấu ngày. Treo bảng', answer: 'Mark the date. Hang the sign', to: 'en' },
+  { source: 'Họp với khách ở Nhật Bản', answer: 'Meet the customer in Japan', to: 'en' },
 ];
 
 // Not in the table, on purpose: a decimal comma dropped inside a short figure ("2,5 phần trăm" as "25 percent", "0,5 điểm" as "5 points") passes the checks today, because the digit runs are the
