@@ -226,22 +226,18 @@ function QueueEditor({ channel, canEdit, copyTargets }: { channel: Channel; canE
           </Link>
         </p>
       )}
-      <div className="flex flex-wrap items-end gap-2">
-        {canEdit && queue.data?.queueId && (
-          <label className="flex h-7 items-center gap-2 text-sm text-muted-foreground" title={draft ? t('saveQueueFirst') : undefined}>
-            <input
-              type="checkbox"
-              className="size-4 accent-primary"
-              checked={paused}
-              disabled={Boolean(draft) || save.isPending}
-              onChange={(e) => save.mutate({ ...current, paused: e.target.checked })}
-            />
-            {t('pauseQueue')}
-          </label>
-        )}
+      {canEdit && queue.data?.queueId && (
+        <label className="flex min-h-11 items-center gap-2 text-sm text-muted-foreground" title={draft ? t('saveQueueFirst') : undefined}>
+          <Checkbox checked={paused} disabled={Boolean(draft) || save.isPending} onCheckedChange={(checked) => save.mutate({ ...current, paused: checked === true })} />
+          {t('pauseQueue')}
+        </label>
+      )}
+      <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
         <div className="space-y-1">
-          <Label className="text-xs">{t('timeZone')}</Label>
-          <NativeSelect size="sm" value={current.timeZone} disabled={!canEdit} onChange={(e) => setDraft({ ...current, timeZone: e.target.value })}>
+          <Label className="text-xs" htmlFor={`queue-tz-${channel.id}`}>
+            {t('timeZone')}
+          </Label>
+          <NativeSelect id={`queue-tz-${channel.id}`} size="sm" className="w-full" value={current.timeZone} disabled={!canEdit} onChange={(e) => setDraft({ ...current, timeZone: e.target.value })}>
             {[...new Set([current.timeZone, ...ZONES])].map((z) => (
               <NativeSelectOption key={z} value={z}>
                 {zoneLabel(z, locale)}
@@ -257,6 +253,7 @@ function QueueEditor({ channel, canEdit, copyTargets }: { channel: Channel; canE
             <NativeSelect
               id={`queue-low-${channel.id}`}
               size="sm"
+              className="w-full"
               value={lowDays === null ? '' : String(lowDays)}
               disabled={!canEdit || Boolean(draft) || save.isPending}
               title={draft ? t('saveQueueFirst') : t('queueLowHint')}
@@ -311,35 +308,39 @@ function QueueEditor({ channel, canEdit, copyTargets }: { channel: Channel; canE
         </p>
       )}
       {canEdit && (
-        <div className="flex flex-wrap items-center gap-2">
-          <NativeSelect size="sm" value={String(weekday)} onChange={(e) => setWeekday(Number(e.target.value))} aria-label={t('weekdayLabel')}>
-            {WEEKDAYS.map((d) => (
-              <NativeSelectOption key={d} value={String(d)}>
-                {t(`weekday.${dayKeyOf(d)}`)}
-              </NativeSelectOption>
-            ))}
-          </NativeSelect>
-          <TimeInput value={time} onChange={setTime} className="w-28" inputClassName="h-7" aria-label={t('timeLabel')} />
-          {(labels.data?.length ?? 0) > 0 && (
-            <NativeSelect size="sm" value={category} onChange={(e) => setCategory(e.target.value)} aria-label={t('queueCategory')} title={t('queueCategoryHint')}>
-              <NativeSelectOption value="">{t('queueCategoryOpen')}</NativeSelectOption>
-              {(labels.data ?? []).map((l) => (
-                <NativeSelectOption key={l.id} value={l.id}>
-                  {t('queueCategoryFor', { label: l.name })}
+        <div className="space-y-2">
+          <div className="flex flex-wrap items-center gap-2">
+            <NativeSelect size="sm" value={String(weekday)} onChange={(e) => setWeekday(Number(e.target.value))} aria-label={t('weekdayLabel')}>
+              {WEEKDAYS.map((d) => (
+                <NativeSelectOption key={d} value={String(d)}>
+                  {t(`weekday.${dayKeyOf(d)}`)}
                 </NativeSelectOption>
               ))}
             </NativeSelect>
-          )}
-          <Button variant="outline" size="sm" disabled={full} aria-describedby={full ? fullHint : undefined} onClick={add}>
-            {t('addSlot')}
-          </Button>
-          <Button variant="ghost" size="sm" disabled={full} aria-describedby={full ? fullHint : undefined} onClick={everyDay}>
-            {t('addEveryDay')}
-          </Button>
-          <QueueSuggestButton connectionId={channel.id} timeZone={current.timeZone} slots={current.slots} full={full} fullHint={fullHint} onSuggest={suggest} />
-          <Button size="sm" disabled={!draft || save.isPending} onClick={() => draft && save.mutate(draft)}>
-            {t('saveQueue')}
-          </Button>
+            <TimeInput value={time} onChange={setTime} className="w-28" inputClassName="h-7" aria-label={t('timeLabel')} />
+            {(labels.data?.length ?? 0) > 0 && (
+              <NativeSelect size="sm" value={category} onChange={(e) => setCategory(e.target.value)} aria-label={t('queueCategory')} title={t('queueCategoryHint')}>
+                <NativeSelectOption value="">{t('queueCategoryOpen')}</NativeSelectOption>
+                {(labels.data ?? []).map((l) => (
+                  <NativeSelectOption key={l.id} value={l.id}>
+                    {t('queueCategoryFor', { label: l.name })}
+                  </NativeSelectOption>
+                ))}
+              </NativeSelect>
+            )}
+          </div>
+          <div className="flex flex-wrap items-center gap-1.5">
+            <Button variant="outline" size="sm" className="max-md:min-h-11" disabled={full} aria-describedby={full ? fullHint : undefined} onClick={add}>
+              {t('addSlot')}
+            </Button>
+            <Button variant="ghost" size="sm" className="max-md:min-h-11" disabled={full} aria-describedby={full ? fullHint : undefined} onClick={everyDay}>
+              {t('addEveryDay')}
+            </Button>
+            <QueueSuggestButton connectionId={channel.id} timeZone={current.timeZone} slots={current.slots} full={full} fullHint={fullHint} onSuggest={suggest} />
+            <Button size="sm" className="max-md:min-h-11" disabled={!draft || save.isPending} onClick={() => draft && save.mutate(draft)}>
+              {t('saveQueue')}
+            </Button>
+          </div>
         </div>
       )}
       {canEdit && full && (
@@ -380,15 +381,15 @@ function QueueShuffle({ connectionId, timeZone, unsaved }: { connectionId: strin
           <Label className="text-xs" htmlFor={`shuffle-from-${connectionId}`}>
             {t('shuffleFrom')}
           </Label>
-          <DateInput id={`shuffle-from-${connectionId}`} value={from} onChange={setFrom} className="w-40" inputClassName="h-7" />
+          <DateInput id={`shuffle-from-${connectionId}`} value={from} onChange={setFrom} className="w-36" inputClassName="h-7" />
         </div>
         <div className="space-y-1">
           <Label className="text-xs" htmlFor={`shuffle-to-${connectionId}`}>
             {t('shuffleTo')}
           </Label>
-          <DateInput id={`shuffle-to-${connectionId}`} value={to} min={from || undefined} onChange={setTo} className="w-40" inputClassName="h-7" />
+          <DateInput id={`shuffle-to-${connectionId}`} value={to} min={from || undefined} onChange={setTo} className="w-36" inputClassName="h-7" />
         </div>
-        <Button variant="outline" size="sm" disabled={unsaved || !range || shuffle.isPending} title={unsaved ? t('saveQueueFirst') : undefined} onClick={() => shuffle.mutate()}>
+        <Button variant="outline" size="sm" className="max-md:min-h-11" disabled={unsaved || !range || shuffle.isPending} title={unsaved ? t('saveQueueFirst') : undefined} onClick={() => shuffle.mutate()}>
           {t('shuffleQueue')}
         </Button>
       </div>
