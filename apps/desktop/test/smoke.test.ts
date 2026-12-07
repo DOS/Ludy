@@ -11,9 +11,13 @@ describe('smokeDirFor', () => {
     expect(smokeDirFor({ [SMOKE_DIR_ENV]: DIR }, 'http://[::1]:8080')).toBe(DIR);
     expect(smokeDirFor({ [SMOKE_DIR_ENV]: DIR }, 'https://LOCALHOST:8443')).toBe(DIR);
     expect(smokeDirFor({ [SMOKE_DIR_ENV]: `  ${DIR}  ` }, 'http://127.0.0.1:5000')).toBe(DIR);
+    expect(smokeDirFor({ [SMOKE_DIR_ENV]: DIR }, 'http://127.0.0.1:5000', 'http://127.0.0.1:5001')).toBe(DIR);
+    expect(smokeDirFor({ [SMOKE_DIR_ENV]: DIR }, 'http://localhost:3000', 'http://[::1]:8080')).toBe(DIR);
   });
   it('stays off for a non-loopback deployment, bad URL, or unset/empty/relative/UNC folder', () => {
     expect(smokeDirFor({ [SMOKE_DIR_ENV]: DIR }, 'https://ludy.example.vn')).toBeNull();
+    expect(smokeDirFor({ [SMOKE_DIR_ENV]: DIR }, 'http://127.0.0.1:5000', 'https://api.ludy.vn')).toBeNull();
+    expect(smokeDirFor({ [SMOKE_DIR_ENV]: DIR }, 'http://127.0.0.1:5000', 'http://ludy.localhost:8080')).toBeNull();
     expect(smokeDirFor({ [SMOKE_DIR_ENV]: DIR }, 'https://127.0.0.1.nip.io')).toBeNull();
     expect(smokeDirFor({ [SMOKE_DIR_ENV]: DIR }, 'http://localhost.localdomain:8080')).toBeNull();
     expect(smokeDirFor({ [SMOKE_DIR_ENV]: DIR }, 'http://ludy.localhost:8080')).toBeNull();

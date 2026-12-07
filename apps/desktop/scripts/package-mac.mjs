@@ -18,7 +18,7 @@ import {
   verifyMacDmgPackage,
   verifyMacSignedPackage,
 } from '../src/codesign.ts';
-import { build, resolveDefaultLudyUrlArg } from './build.mjs';
+import { build, resolveDefaultLudyApiUrlArg, resolveDefaultLudyUrlArg } from './build.mjs';
 import { isMainEntry } from './build-native.mjs';
 import { buildDesktopFusesAfterExtract, verifyDesktopFuses } from './fuses.mjs';
 import {
@@ -42,6 +42,8 @@ export function parseMacPackageArgs(argv = process.argv.slice(2)) {
   let sign = false;
   let defaultLudyUrl;
   let hasDefaultLudyUrl = false;
+  let defaultLudyApiUrl;
+  let hasDefaultLudyApiUrl = false;
   for (let i = 0; i < argv.length; i++) {
     const arg = argv[i];
     if (arg === '--sign') {
@@ -68,12 +70,26 @@ export function parseMacPackageArgs(argv = process.argv.slice(2)) {
       }
       defaultLudyUrl = resolveDefaultLudyUrlArg(next);
       hasDefaultLudyUrl = true;
+    } else if (arg === '--default-ludy-api-url') {
+      if (hasDefaultLudyApiUrl) throw new Error('--default-ludy-api-url specified multiple times');
+      const next = argv[++i];
+      if (next === undefined || next.startsWith('--')) {
+        throw new Error('Missing value for --default-ludy-api-url');
+      }
+      defaultLudyApiUrl = resolveDefaultLudyApiUrlArg(next);
+      hasDefaultLudyApiUrl = true;
     } else {
       throw new Error(`Unknown argument for package-mac.mjs: ${arg}`);
     }
   }
   const arches = archArg === undefined || archArg === 'all' ? [...SUPPORTED_MAC_ARCHES] : [archArg];
-  return { version, arches, sign, ...(hasDefaultLudyUrl ? { defaultLudyUrl } : {}) };
+  return {
+    version,
+    arches,
+    sign,
+    ...(hasDefaultLudyUrl ? { defaultLudyUrl } : {}),
+    ...(hasDefaultLudyApiUrl ? { defaultLudyApiUrl } : {}),
+  };
 }
 
 function runCommand(file, args, options = {}) {
@@ -149,7 +165,7 @@ async function verifySignedDmg(dmgPath, expectedTeamId) {
 }
 
 if (isMainEntry(process.argv[1], fileURLToPath(import.meta.url))) {
-  const { version, arches, sign, defaultLudyUrl } = parseMacPackageArgs();
+  const { version, arches, sign, defaultLudyUrl, defaultLudyApiUrl } = parseMacPackageArgs();
   if (process.platform !== 'darwin') {
     console.error('package-mac.mjs builds macOS .dmg and .zip artifacts and runs on macOS only.');
     process.exit(1);
@@ -157,7 +173,11 @@ if (isMainEntry(process.argv[1], fileURLToPath(import.meta.url))) {
 
   // Fail closed immediately when --sign is requested without complete Apple credentials.
   const signing = resolveMacSigningConfig({ sign });
-  const built = await build({ version, ...(defaultLudyUrl !== undefined ? { defaultLudyUrl } : {}) });
+  const built = await build({
+    version,
+    ...(defaultLudyUrl !== undefined ? { defaultLudyUrl } : {}),
+    ...(defaultLudyApiUrl !== undefined ? { defaultLudyApiUrl } : {}),
+  });
   const req = createRequire(import.meta.url);
   const electronVersion = req('electron/package.json').version;
 
