@@ -16,6 +16,19 @@ import {
 import { en } from '../src/i18n/messages/en.ts';
 import { vi as viMessages } from '../src/i18n/messages/vi.ts';
 
+interface DrivenMutationOptions {
+  mutationFn?: (variables: unknown) => Promise<unknown>;
+  onSuccess?: (data: unknown, variables: unknown) => Promise<unknown> | unknown;
+}
+
+interface DrivenMutationSlot {
+  isPending: boolean;
+  error: unknown;
+  variables: unknown;
+  inFlight: Promise<void> | null;
+  options?: DrivenMutationOptions;
+}
+
 const cache = vi.hoisted(() => ({ current: null as unknown as import('@tanstack/react-query').QueryClient }));
 const routerState = vi.hoisted(() => ({ slug: 'acme' }));
 const screenDraftMock = vi.hoisted(() => vi.fn());
@@ -25,7 +38,7 @@ const hookDriver = vi.hoisted(() => ({
   stateCursor: 0,
   refs: [] as Array<{ current: unknown }>,
   refCursor: 0,
-  mutations: [] as Array<{ isPending: boolean; error: unknown; variables: unknown; inFlight: Promise<void> | null }>,
+  mutations: [] as DrivenMutationSlot[],
   mutationCursor: 0,
   effects: [] as Array<{ deps: unknown[] | undefined; cleanup?: () => void }>,
   effectCursor: 0,
@@ -78,18 +91,16 @@ vi.mock('@tanstack/react-query', async (importOriginal) => {
   const actual = await importOriginal<typeof import('@tanstack/react-query')>();
   return {
     ...actual,
-    useMutation: ((options: {
-      mutationFn?: (variables: unknown) => Promise<unknown>;
-      onSuccess?: (data: unknown, variables: unknown) => Promise<unknown> | unknown;
-    }) => {
+    useMutation: ((options: DrivenMutationOptions) => {
       if (!hookDriver.inTargetComponent) {
         return actual.useMutation(options as Parameters<typeof actual.useMutation>[0]);
       }
       const idx = hookDriver.mutationCursor++;
       if (idx >= hookDriver.mutations.length) {
-        hookDriver.mutations.push({ isPending: false, error: null, variables: undefined, inFlight: null });
+        hookDriver.mutations.push({ isPending: false, error: null, variables: undefined, inFlight: null, options });
       }
       const slot = hookDriver.mutations[idx]!;
+      slot.options = options;
       return {
         isPending: slot.isPending,
         error: slot.error,
@@ -105,8 +116,8 @@ vi.mock('@tanstack/react-query', async (importOriginal) => {
           slot.variables = variables;
           slot.inFlight = (async () => {
             try {
-              const data = await options.mutationFn?.(variables);
-              await options.onSuccess?.(data, variables);
+              const data = await slot.options?.mutationFn?.(variables);
+              await slot.options?.onSuccess?.(data, variables);
               slot.isPending = false;
             } catch (err) {
               slot.error = err;

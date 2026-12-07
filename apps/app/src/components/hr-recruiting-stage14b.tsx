@@ -42,6 +42,7 @@ export function CandidateScreenPanel({
 
   useEffect(() => {
     if (lastKey !== currentKey) {
+      requestSeqRef.current += 1;
       setLastKey(currentKey);
       setResult(initialResult ?? null);
     }
@@ -98,7 +99,10 @@ export function CandidateScreenPanel({
           type="checkbox"
           className="h-4 w-4"
           checked={includeNotes}
-          onChange={(e) => setIncludeNotes(e.target.checked)}
+          onChange={(e) => {
+            requestSeqRef.current += 1;
+            setIncludeNotes(e.target.checked);
+          }}
           data-testid="hr-candidate-screen-include-notes"
         />
         <span>{t('includeNotes')}</span>
