@@ -1,10 +1,14 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// The egress pre-check for the Zoom stream addresses (#7100): before the bot opens a WebSocket it resolves the host and refuses the connection when ANY answer is an address that is not a public one (private, loopback,
-// link-local and the cloud metadata address, CGNAT, unspecified, multicast, ULA, IPv4-mapped and the IPv6 forms that carry an IPv4 address). It is a PRE-CHECK only: the connect resolves the name again, so a hostile DNS
-// answer can differ between the check and the connect (rebinding). The container's firewall rule (outbound only to the Zoom media hosts and the kernel, see the runbook) stays the fence; this narrows the window and
-// makes a misconfigured or hostile address fail with a clear end reason. It is applied to the stream addresses alone, never to the kernel's address (BOT_KERNEL_URL is the kernel on the private bot network).
+// The egress guard for the Zoom stream addresses (#7100, #7117). Two gates, one block list:
+//   * the pre-check (addressIsPublic) runs before a socket is opened: it resolves the host and refuses the connection when ANY answer is an address that is not a public one (private, loopback, link-local and the cloud
+//     metadata address, CGNAT, unspecified, multicast, ULA, IPv4-mapped and the IPv6 forms that carry an IPv4 address), so a bad address ends the run at once as BAD_SERVER_URL. It also covers an IP literal in the address,
+//     which a connect never resolves;
+//   * the connect-time lookup (connectLookup) is the `lookup` of the socket's own connect: the name is resolved there, checked there, and only the checked answers are handed to the socket, so the address that is connected
+//     to is the address that was checked and a DNS answer that changes between two lookups (rebinding) cannot slip through.
+// The container's firewall rule (outbound only to the Zoom media hosts and the kernel, see the runbook) stays as a second layer. Both gates apply to the stream addresses alone, never to the kernel's address (BOT_KERNEL_URL is the
+// kernel on the private bot network).
 import { lookup as dnsLookup } from 'node:dns/promises';
-import { BlockList, isIP } from 'node:net';
+import { BlockList, isIP, type LookupFunction } from 'node:net';
 
 export const EGRESS_LOOKUP_TIMEOUT_MS = 5_000;
 
@@ -75,4 +79,31 @@ export async function addressIsPublic(address: string, lookup: Lookup = systemLo
   if (host === '') return false;
   const answers = await withTimeout(lookup(host), timeoutMs);
   return answers.length > 0 && answers.every((answer) => !isBlockedAddress(answer.address));
+}
+
+// The `lookup` option of a connect (net.connect, tls.connect, the `connect` option of an undici Agent): resolves the name, refuses it when ANY answer is blocked (and says so through `onBlocked`, so the caller can end the
+// run as a bad address and not retry), and hands the socket only answers it checked. A lookup that fails or times out is an ordinary connection error. `options.family` and `options.all` are honoured as dns.lookup does.
+export function connectLookup(onBlocked: () => void, resolve: Lookup = systemLookup, timeoutMs: number = EGRESS_LOOKUP_TIMEOUT_MS): LookupFunction {
+  return (host, options, callback) => {
+    const failed = (message: string, code: string): void => {
+      const error: NodeJS.ErrnoException = new Error(message);
+      error.code = code;
+      callback(error, '', 0);
+    };
+    void withTimeout(resolve(host), timeoutMs).then(
+      (answers) => {
+        if (answers.length === 0 || answers.some((answer) => isBlockedAddress(answer.address))) {
+          onBlocked();
+          return failed('EGRESS_BLOCKED', 'EGRESS_BLOCKED');
+        }
+        const wanted = options.family === 4 || options.family === 'IPv4' ? 4 : options.family === 6 || options.family === 'IPv6' ? 6 : 0;
+        const usable = wanted === 0 ? answers : answers.filter((answer) => answer.family === wanted);
+        const first = usable[0];
+        if (!first) return failed('no address of the wanted family', 'ENOTFOUND');
+        if (options.all) return callback(null, usable.map((answer) => ({ address: answer.address, family: answer.family })));
+        return callback(null, first.address, first.family);
+      },
+      (error: unknown) => failed(error instanceof Error ? error.message : 'EGRESS_LOOKUP_FAILED', 'EAI_FAIL'),
+    );
+  };
 }
