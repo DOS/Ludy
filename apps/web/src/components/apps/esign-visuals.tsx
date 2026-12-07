@@ -1,28 +1,19 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Product visuals for the Ludy eSign page (/esign), rendered in pure HTML with the home page's sample company
-// (Gạo Sạch Mekong) and semantic design tokens. Panel titles stay plain elements so the document heading outline stays
-// strictly section titles and feature groups.
+// Visual-first SVG and CSS micro-motion illustrations for the 6 Ludy eSign feature groups (/esign).
+// Pure Server Components using semantic design tokens and currentColor; no headings inside figures.
 import {
   ArrowRight,
-  Bell,
   Check,
-  FileCheck2,
-  FileDiff,
-  FilePenLine,
   FileText,
-  FileUp,
   KeyRound,
   Landmark,
-  Layers,
-  Lock,
-  Mail,
+  MessageCircle,
   PenLine,
   QrCode,
-  Search,
   ShieldCheck,
-  Smartphone,
   Sparkles,
   Stamp,
+  UserRound,
   Webhook,
 } from 'lucide-react';
 import type { EsignCopy } from '../../content/esign-vi';
@@ -31,593 +22,388 @@ import { Chip } from '../landing/ui';
 
 type Props = { dict: Dictionary; copy: EsignCopy };
 
-function PanelTitle({ title, sub }: { title: string; sub?: string }) {
+function FigureHeader({ title, sub, sample }: { title: string; sub: string; sample: string }) {
   return (
-    <div className="flex flex-wrap items-baseline justify-between gap-x-3 gap-y-0.5">
-      <span className="min-w-0 text-sm font-semibold text-fg">{title}</span>
-      {sub ? <span className="min-w-0 text-xs text-subtle">{sub}</span> : null}
-    </div>
+    <figcaption className="flex flex-wrap items-baseline justify-between gap-2 border-b border-line px-4 py-3">
+      <span className="text-sm font-semibold text-fg">{title}</span>
+      <span className="text-xs text-subtle">{sub}</span>
+      <span className="sr-only">{sample}</span>
+    </figcaption>
   );
 }
 
-function FauxButton({ children, primary = false }: { children: string; primary?: boolean }) {
+function QrMatrixSvg({ className = 'size-20' }: { className?: string }) {
   return (
-    <span
-      className={`inline-flex h-8 items-center justify-center rounded-md border px-2.5 text-xs font-medium ${
-        primary ? 'border-line-strong/70 bg-surface-2 text-fg' : 'border-line bg-surface text-muted'
-      }`}
-      aria-hidden="true"
-    >
-      {children}
-    </span>
+    <svg viewBox="0 0 64 64" className={className} fill="none" aria-hidden="true">
+      <rect x="2" y="2" width="18" height="18" rx="2.5" stroke="currentColor" strokeWidth="3.5" />
+      <rect x="7.5" y="7.5" width="7" height="7" rx="1" fill="currentColor" />
+      <rect x="44" y="2" width="18" height="18" rx="2.5" stroke="currentColor" strokeWidth="3.5" />
+      <rect x="49.5" y="7.5" width="7" height="7" rx="1" fill="currentColor" />
+      <rect x="2" y="44" width="18" height="18" rx="2.5" stroke="currentColor" strokeWidth="3.5" />
+      <rect x="7.5" y="49.5" width="7" height="7" rx="1" fill="currentColor" />
+      <rect x="26" y="4" width="5" height="5" rx="1" fill="currentColor" />
+      <rect x="34" y="4" width="5" height="5" rx="1" fill="currentColor" />
+      <rect x="26" y="13" width="5" height="5" rx="1" fill="currentColor" />
+      <rect x="26" y="26" width="12" height="12" rx="2" stroke="currentColor" strokeWidth="3" />
+      <rect x="30" y="30" width="4" height="4" rx="0.5" fill="currentColor" />
+      <rect x="44" y="26" width="5" height="5" rx="1" fill="currentColor" />
+      <rect x="54" y="26" width="5" height="5" rx="1" fill="currentColor" />
+      <rect x="44" y="35" width="15" height="5" rx="1" fill="currentColor" />
+      <rect x="26" y="46" width="13" height="5" rx="1" fill="currentColor" />
+      <rect x="44" y="46" width="16" height="5" rx="1" fill="currentColor" />
+      <rect x="26" y="55" width="7" height="5" rx="1" fill="currentColor" />
+      <rect x="38" y="55" width="10" height="5" rx="1" fill="currentColor" />
+      <rect x="53" y="55" width="7" height="5" rx="1" fill="currentColor" />
+    </svg>
   );
 }
 
-// Hero: sequential 2-PDF packet from .docx with Signer/CC roles, red stamp + initials, dashed AI proposal, SME playbook check, post-sign VietQR note and human Send gate.
-export function EsignHero({ dict, copy }: Props) {
-  const f = copy.fragments.hero;
-  return (
-    <figure aria-label={f.label} className="rounded-lg border border-line bg-surface p-4 sm:p-5">
-      <div className="flex flex-wrap items-center justify-between gap-2 pb-4 text-xs text-subtle">
-        <span>{dict.shell.org}</span>
-        <Chip tone="neutral">{copy.fragments.sample}</Chip>
-      </div>
-      <div className="grid gap-4 lg:grid-cols-[minmax(0,1fr)_minmax(0,1.15fr)_minmax(0,0.95fr)]">
-        {/* Left: Envelope summary & signers */}
-        <div className="flex min-w-0 flex-col rounded-md border border-line bg-bg p-4">
-          <span className="text-sm font-semibold text-fg">{f.docTitle}</span>
-          <div className="mt-2 flex flex-wrap gap-1.5">
-            <Chip tone="accent" wrap>
-              {f.sourceChip}
-            </Chip>
-            <Chip tone="neutral">{f.routingChip}</Chip>
-            <Chip tone="ok" wrap>
-              <Check className="size-3" strokeWidth={3} aria-hidden="true" />
-              {f.inspectBadge}
-            </Chip>
-          </div>
-          <div className="mt-4 border-t border-line pt-3">
-            <span className="text-xs font-semibold text-subtle">{f.signersTitle}</span>
-            <ul className="mt-2 flex flex-col gap-2.5 text-xs">
-              {f.signers.map((signer) => (
-                <li key={`${signer.order}-${signer.name}`} className="rounded-sm border border-line bg-surface p-2.5">
-                  <div className="flex flex-wrap items-center justify-between gap-2">
-                    <span className="font-semibold text-fg">
-                      <span className="num text-subtle">{signer.order}</span> {signer.name}
-                    </span>
-                    <Chip tone={signer.tone}>{signer.state}</Chip>
-                  </div>
-                  <span className="mt-1 block text-muted">{signer.detail}</span>
-                </li>
-              ))}
-            </ul>
-          </div>
-        </div>
-
-        {/* Center: Contract page preview with placed field/stamp and dashed AI proposal */}
-        <div className="flex min-w-0 flex-col rounded-md border border-line bg-bg p-4">
-          <PanelTitle title={f.pageLabel} sub={f.docTitle} />
-          <div className="mt-3 flex flex-1 flex-col justify-between gap-4 rounded-sm border border-line bg-surface p-3.5 text-xs">
-            <div className="space-y-1.5 text-muted">
-              <p className="font-medium text-fg">{f.partyA}</p>
-              <p className="font-medium text-fg">{f.partyB}</p>
-            </div>
-            <div className="grid gap-3 sm:grid-cols-2">
-              <div className="flex min-w-0 flex-col gap-1.5 rounded-sm border border-line-strong/70 bg-bg p-2.5">
-                <span className="flex items-center gap-1.5 font-medium text-fg">
-                  <PenLine className="size-3.5 shrink-0 text-ok" aria-hidden="true" />
-                  {f.placedField}
-                </span>
-                <span className="h-5 rounded-sm border border-line bg-surface" aria-hidden="true" />
-              </div>
-              <div className="flex min-w-0 flex-col gap-2 rounded-sm border border-dashed border-accent/60 bg-accent-soft/50 p-2.5">
-                <div className="flex flex-wrap items-center justify-between gap-1">
-                  <span className="font-medium text-accent-ink">{f.proposalField}</span>
-                  <Chip tone="accent" wrap>
-                    <Sparkles className="size-3" aria-hidden="true" />
-                    {f.proposalBadge}
-                  </Chip>
-                </div>
-                <div className="flex flex-wrap gap-1.5" aria-hidden="true">
-                  <span className="inline-flex h-6 items-center rounded-sm bg-accent px-2 text-[11px] font-medium text-accent-fg">
-                    {f.applyBtn}
-                  </span>
-                  <span className="inline-flex h-6 items-center rounded-sm border border-line bg-surface px-2 text-[11px] text-muted">
-                    {f.dismissBtn}
-                  </span>
-                </div>
-              </div>
-            </div>
-          </div>
-        </div>
-
-        {/* Right: Playbook & packet consistency check + post-sign VietQR note + human Send gate */}
-        <div className="flex min-w-0 flex-col rounded-md border border-dashed border-accent/60 bg-bg p-4">
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <span className="text-sm font-semibold text-fg">{f.vyTitle}</span>
-            <Chip tone="ok" wrap>
-              <ShieldCheck className="size-3" aria-hidden="true" />
-              {f.vyRisk}
-            </Chip>
-          </div>
-          <p className="mt-3 rounded-sm border border-line bg-surface p-3 text-xs text-muted">{f.vyClause}</p>
-          <p className="mt-2.5 flex items-start gap-1.5 rounded-sm border border-line bg-surface px-2.5 py-2 text-[11px] text-muted">
-            <Landmark className="mt-0.5 size-3.5 shrink-0 text-ok" aria-hidden="true" />
-            <span>{f.postSignNote}</span>
-          </p>
-          <div className="mt-auto pt-4">
-            <span
-              className="flex h-9 items-center justify-center rounded-md border border-line-strong/70 bg-surface-2 text-sm font-medium text-fg"
-              aria-hidden="true"
-            >
-              {f.sendBtn}
-            </span>
-            <p className="mt-2 flex items-center gap-1.5 text-xs text-subtle">
-              <Lock className="size-3.5 shrink-0" aria-hidden="true" />
-              {f.sendNote}
-            </p>
-          </div>
-        </div>
-      </div>
-    </figure>
-  );
-}
-
-// Group 1: Native .docx -> A4 PDF with signing tags, 1-5 PDF packet + Vy consistency check, starter A4 drafter, tags, 11 fields, conditional logic & decimal.js formulas, and revision diff.
+// Group 1: Visual .docx -> PDF A4 document pair with animated arrow pulse and 3 floating field badges.
 export function IntakeAndTemplatesVisual({ copy }: Props) {
   const f = copy.fragments.templatesAndDrafting;
   return (
-    <figure className="rounded-md border border-line bg-bg">
-      <figcaption className="border-b border-line px-4 py-3">
-        <PanelTitle title={f.title} sub={f.sub} />
-        <span className="sr-only">{copy.fragments.sample}</span>
-      </figcaption>
-      <div className="px-4 py-3 text-xs">
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <span className="flex items-center gap-1.5 font-semibold text-fg">
-            <FileUp className="size-3.5 shrink-0 text-ok" aria-hidden="true" />
-            {f.docxTitle}
-          </span>
-          <code className="rounded-sm border border-line bg-surface px-2 py-0.5 font-mono text-[11px] text-fg">{f.docxCode}</code>
-        </div>
-        <p className="mt-1 text-muted">{f.docxNote}</p>
-      </div>
-      <div className="border-t border-line px-4 py-3 text-xs">
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <span className="flex items-center gap-1.5 font-semibold text-fg">
-            <Sparkles className="size-3.5 shrink-0 text-accent-ink" aria-hidden="true" />
-            {f.mergeVarsTitle}
-          </span>
-          <Chip tone="ok" wrap>
-            {f.mergeVarsBadge}
-          </Chip>
-        </div>
-        <div className="mt-2 flex flex-wrap items-center gap-1.5">
-          {f.mergeVarsKeys.map((varKey) => (
-            <code key={varKey} className="rounded-sm border border-line bg-surface px-2 py-0.5 font-mono text-[11px] text-fg">
-              {varKey}
-            </code>
-          ))}
-          <code className="rounded-sm border border-dashed border-accent/60 bg-accent-soft/50 px-2 py-0.5 font-mono text-[11px] text-accent-ink">
-            {f.mergeVarsCode}
-          </code>
-        </div>
-        <p className="mt-1.5 text-muted">{f.mergeVarsNote}</p>
-      </div>
-      <div className="border-t border-line px-4 py-3 text-xs">
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <span className="flex items-center gap-1.5 font-semibold text-fg">
-            <Layers className="size-3.5 shrink-0 text-accent-ink" aria-hidden="true" />
-            {f.packetTitle}
-          </span>
-          <span className="num text-[11px] text-subtle">{f.packetStats}</span>
-        </div>
-        <ul className="mt-2 grid gap-2 sm:grid-cols-2">
-          {f.packetDocs.map((doc) => (
-            <li key={doc.index} className="rounded-sm border border-line bg-surface px-2.5 py-2">
-              <div className="flex items-center justify-between gap-2">
-                <span className="font-medium text-fg">
-                  <span className="num text-subtle">{doc.index}</span> {doc.title}
-                </span>
-              </div>
-              <span className="mt-0.5 block text-[11px] text-muted">{doc.meta}</span>
-            </li>
-          ))}
-        </ul>
-        <div className="mt-2.5 rounded-sm border border-dashed border-accent/60 bg-accent-soft/50 p-2.5">
-          <div className="flex flex-wrap items-center justify-between gap-1.5">
-            <code className="font-mono text-[11px] font-medium text-fg">{f.packetCheckCode}</code>
-            <Chip tone="accent" wrap>
-              <Sparkles className="size-3" aria-hidden="true" />
-              {f.packetCheckBadge}
-            </Chip>
+    <figure className="rounded-xl border border-line bg-bg">
+      <FigureHeader title={f.title} sub={f.sub} sample={copy.fragments.sample} />
+      <div className="p-5">
+        <div className="grid items-center gap-4 sm:grid-cols-[minmax(0,1fr)_auto_minmax(0,1.15fr)]">
+          {/* Source .docx sheet */}
+          <div className="rounded-lg border border-line bg-surface p-3.5">
+            <div className="flex items-center justify-between gap-2">
+              <FileText className="size-4 text-accent-ink" aria-hidden="true" />
+              <code className="rounded-sm bg-accent-soft px-2 py-0.5 font-mono text-[11px] font-semibold text-accent-ink">
+                {f.docxCode}
+              </code>
+            </div>
+            <div className="mt-3 space-y-2" aria-hidden="true">
+              <div className="h-2 w-2/3 rounded-full bg-line-strong/60" />
+              <div className="h-1.5 w-full rounded-full bg-line" />
+              <div className="h-1.5 w-5/6 rounded-full bg-line" />
+              <div className="h-1.5 w-3/4 rounded-full bg-line" />
+            </div>
           </div>
-          <p className="mt-1 text-[11px] text-muted">{f.packetCheckNote}</p>
+
+          {/* Animated flow arrow */}
+          <div className="flex items-center justify-center" aria-hidden="true">
+            <div className="relative flex h-8 w-12 items-center justify-center">
+              <div className="h-0.5 w-full rounded-full bg-line" />
+              <span className="esign-packet-flow absolute left-0 size-2 rounded-full bg-accent" />
+              <ArrowRight className="absolute right-0 size-4 text-accent-ink" />
+            </div>
+          </div>
+
+          {/* Target PDF A4 sheet with 3 floating visual field badges */}
+          <div className="rounded-lg border border-line-strong/70 bg-surface p-3.5">
+            <div className="flex items-center justify-between gap-2">
+              <code className="rounded-sm bg-ok-soft px-2 py-0.5 font-mono text-[11px] font-semibold text-ok">
+                {f.pdfCode}
+              </code>
+              <code className="rounded-sm border border-line bg-bg px-1.5 py-0.5 font-mono text-[11px] text-fg">
+                {f.vatCode}
+              </code>
+            </div>
+            <div className="mt-3 space-y-2" aria-hidden="true">
+              <div className="h-2 w-1/2 rounded-full bg-line-strong/60" />
+              <div className="h-1.5 w-full rounded-full bg-line" />
+              <div className="h-1.5 w-4/5 rounded-full bg-line" />
+            </div>
+            <div className="mt-3.5 flex flex-wrap items-center gap-2">
+              <span className="inline-flex items-center gap-1 rounded-md border border-accent/50 bg-accent-soft/60 px-2 py-1 text-[11px] font-medium text-accent-ink">
+                <PenLine className="size-3" aria-hidden="true" />
+                {f.sigBadge}
+              </span>
+              <span className="inline-flex items-center gap-1 rounded-md border border-bad/40 bg-bg px-2 py-1 text-[11px] font-medium text-bad">
+                <Stamp className="size-3" aria-hidden="true" />
+                {f.stampBadge}
+              </span>
+            </div>
+          </div>
         </div>
-      </div>
-      <div className="border-t border-line px-4 py-3 text-xs">
-        <span className="font-semibold text-subtle">{f.starterTitle}</span>
-        <ul className="mt-2 flex flex-wrap gap-1.5">
+
+        {/* 6 compact starter template pills */}
+        <ul className="mt-4 flex flex-wrap gap-1.5 border-t border-line pt-3.5 text-xs">
           {f.starterKinds.map((kind) => (
-            <li key={kind} className="inline-flex items-center gap-1 rounded-sm border border-line bg-surface px-2.5 py-1 text-fg">
-              <FileText className="size-3 shrink-0 text-subtle" aria-hidden="true" />
-              <span>{kind}</span>
+            <li key={kind} className="rounded-full border border-line bg-surface px-2.5 py-0.5 text-muted">
+              {kind}
             </li>
           ))}
         </ul>
-      </div>
-      <div className="border-t border-line px-4 py-3 text-xs">
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <span className="font-semibold text-subtle">{f.tagsTitle}</span>
-          <Chip tone="accent" wrap>
-            {f.initialAllBadge}
-          </Chip>
-        </div>
-        <ul className="mt-2 flex flex-wrap gap-1.5">
-          {f.tagsDetected.map((tag) => (
-            <li key={tag} className="rounded-sm border border-line bg-surface px-2 py-1 font-mono text-[11px] text-fg">
-              {tag}
-            </li>
-          ))}
-        </ul>
-      </div>
-      <div className="border-t border-line px-4 py-3 text-xs">
-        <span className="font-semibold text-subtle">{f.paletteTitle}</span>
-        <ul className="mt-2 flex flex-wrap gap-1.5">
-          {f.fieldTypes.map((type) => (
-            <li key={type} className="inline-flex items-center gap-1 rounded-sm border border-line bg-surface px-2 py-1 text-fg">
-              <FilePenLine className="size-3 shrink-0 text-subtle" aria-hidden="true" />
-              <span>{type}</span>
-            </li>
-          ))}
-        </ul>
-      </div>
-      <div className="border-t border-line px-4 py-3 text-xs">
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <span className="flex items-center gap-1.5 font-semibold text-fg">
-            <Sparkles className="size-3.5 shrink-0 text-accent-ink" aria-hidden="true" />
-            {f.logicTitle}
-          </span>
-          <div className="flex flex-wrap items-center gap-1.5">
-            <code className="rounded-sm border border-dashed border-accent/60 bg-accent-soft/50 px-1.5 py-0.5 font-mono text-[11px] text-accent-ink">
-              {f.logicCode}
-            </code>
-            <Chip tone="ok" wrap>
-              {f.logicBadge}
-            </Chip>
-          </div>
-        </div>
-        <p className="mt-1.5 text-muted">{f.logicNote}</p>
-      </div>
-      <div className="border-t border-line px-4 py-3 text-xs">
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <span className="flex items-center gap-1.5 font-semibold text-fg">
-            <FileDiff className="size-3.5 shrink-0 text-subtle" aria-hidden="true" />
-            {f.diffTitle}
-          </span>
-          <Chip tone="warn" wrap>
-            {f.diffBadge}
-          </Chip>
-        </div>
-        <p className="mt-1.5 text-muted">{f.diffNote}</p>
       </div>
     </figure>
   );
 }
 
-// Group 2: Connected suite handoffs across Engage quotes, Zalo OA Inbox, VietQR deposits -> Finance, Meeting minutes, Projects -> Finance invoice, and HR (Decree 337/2025).
+// Group 2: Compact Zalo chat bubble illustration paired side-by-side with SVG VietQR matrix.
 export function HandoffsVisual({ copy }: Props) {
   const f = copy.fragments.handoffs;
   return (
-    <figure className="rounded-md border border-line bg-bg">
-      <figcaption className="border-b border-line px-4 py-3">
-        <PanelTitle title={f.title} sub={f.sub} />
-        <span className="sr-only">{copy.fragments.sample}</span>
-      </figcaption>
-      <ul className="flex flex-col gap-2.5 p-4 text-xs">
-        {f.cards.map((card) => (
-          <li key={card.from} className="rounded-sm border border-line bg-surface p-3">
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <span className="font-semibold text-fg">{card.from}</span>
-              <div className="flex flex-wrap items-center gap-1.5">
-                {card.code ? (
-                  <code className="rounded-sm border border-line bg-bg px-1.5 py-0.5 font-mono text-[11px] text-fg">{card.code}</code>
-                ) : null}
-                <Chip tone={card.tone} wrap>
-                  {card.badge}
-                </Chip>
-              </div>
+    <figure className="rounded-xl border border-line bg-bg">
+      <FigureHeader title={f.title} sub={f.sub} sample={copy.fragments.sample} />
+      <div className="grid gap-4 p-5 sm:grid-cols-2">
+        {/* Zalo OA chat bubble illustration */}
+        <div className="flex flex-col justify-between rounded-lg border border-line bg-surface p-3.5">
+          <div className="flex items-center justify-between gap-2 border-b border-line pb-2.5">
+            <span className="flex items-center gap-1.5 text-xs font-semibold text-fg">
+              <MessageCircle className="size-3.5 text-accent-ink" aria-hidden="true" />
+              {f.zaloHeader}
+            </span>
+            <span className="inline-flex items-center gap-1 text-[11px] text-ok">
+              <span className="size-2 rounded-full bg-ok" aria-hidden="true" />
+              {f.zaloLive}
+            </span>
+          </div>
+          <div className="mt-3 rounded-lg rounded-tl-sm border border-accent/40 bg-accent-soft/40 p-3">
+            <span className="block text-xs font-semibold text-fg">{f.zaloCardTitle}</span>
+            <div className="mt-2 space-y-1.5" aria-hidden="true">
+              <div className="h-1.5 w-4/5 rounded-full bg-line-strong/50" />
+              <div className="h-1.5 w-3/5 rounded-full bg-line" />
             </div>
-            <div className="mt-1.5 flex items-start gap-1.5 text-muted">
-              <ArrowRight className="mt-0.5 size-3.5 shrink-0 text-subtle" aria-hidden="true" />
-              <span className="min-w-0">{card.to}</span>
-            </div>
-          </li>
-        ))}
-      </ul>
+            <span
+              className="mt-3 inline-flex h-7 items-center gap-1.5 rounded-md bg-accent px-2.5 text-[11px] font-medium text-accent-fg"
+              aria-hidden="true"
+            >
+              <PenLine className="size-3" />
+              {f.zaloCta}
+            </span>
+          </div>
+        </div>
+
+        {/* Side-by-side SVG VietQR matrix */}
+        <div className="flex flex-col items-center justify-between rounded-lg border border-line bg-surface p-3.5 text-center">
+          <div className="flex w-full items-center justify-between gap-2">
+            <span className="flex items-center gap-1.5 text-xs font-semibold text-fg">
+              <Landmark className="size-3.5 text-ok" aria-hidden="true" />
+              {f.vietqrTitle}
+            </span>
+            <Chip tone="ok">{f.vietqrBanks}</Chip>
+          </div>
+          <div className="my-3 rounded-lg border border-line bg-bg p-2.5 text-fg">
+            <QrMatrixSvg className="size-20" />
+          </div>
+          <div className="flex flex-wrap items-center justify-center gap-2">
+            <code className="rounded-sm border border-line bg-bg px-2 py-0.5 font-mono text-[11px] text-muted">
+              {f.vietqrCode}
+            </code>
+            <Chip tone="ok">
+              <Check className="size-3" strokeWidth={3} aria-hidden="true" />
+              {f.vietqrBadge}
+            </Chip>
+          </div>
+        </div>
+      </div>
     </figure>
   );
 }
 
-// Group 3: Mobile-first signing ceremony across Zalo fragment, QR scan-to-sign, direct links, public hub, stamps, attachments, delegation and post-sign VietQR note.
+// Group 3: iPhone silhouette showing counter QR with animated scan beam + illustrated Vietnamese CCCD card SVG.
 export function CeremonyVisual({ copy }: Props) {
   const f = copy.fragments.ceremony;
   return (
-    <figure className="rounded-md border border-line bg-bg">
-      <figcaption className="border-b border-line px-4 py-3">
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <span className="flex items-center gap-1.5 text-sm font-semibold text-fg">
-            <Smartphone className="size-4 shrink-0 text-subtle" aria-hidden="true" />
-            {f.title}
-          </span>
-          <Chip tone="ok" wrap>
-            <Mail className="size-3" aria-hidden="true" />
-            {f.otpBadge}
+    <figure className="rounded-xl border border-line bg-bg">
+      <FigureHeader title={f.title} sub={f.sub} sample={copy.fragments.sample} />
+      <div className="grid items-center gap-4 p-5 sm:grid-cols-[minmax(0,0.85fr)_minmax(0,1.15fr)]">
+        {/* Counter QR with scan beam */}
+        <div className="flex flex-col items-center rounded-lg border border-line bg-surface p-4">
+          <Chip tone="accent">
+            <QrCode className="size-3" aria-hidden="true" />
+            {f.qrBadge}
           </Chip>
-        </div>
-        <div className="mt-1 flex flex-wrap items-center gap-x-1.5 gap-y-0.5 text-[11px] text-subtle">
-          {f.urls.map((url, i) => (
-            <span key={url} className="inline-flex items-center gap-1.5">
-              {i > 0 ? <span aria-hidden="true">&middot;</span> : null}
-              <code className="break-all font-mono">{url}</code>
-            </span>
-          ))}
-        </div>
-        <span className="sr-only">{copy.fragments.sample}</span>
-      </figcaption>
-      <div className="flex flex-col gap-3 px-4 py-3 text-xs">
-        <div className="rounded-sm border border-line bg-surface p-2.5">
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <span className="flex items-center gap-1.5 font-semibold text-fg">
-              <QrCode className="size-4 shrink-0 text-accent-ink" aria-hidden="true" />
-              {f.qrTitle}
-            </span>
-            <Chip tone="accent" wrap>
-              {f.qrBadge}
-            </Chip>
+          <div className="relative mt-3 flex size-24 items-center justify-center overflow-hidden rounded-lg border border-accent/50 bg-bg p-2.5 text-fg">
+            <QrMatrixSvg className="size-full" />
+            <div className="pointer-events-none absolute inset-x-1.5 top-1.5 bottom-1.5 overflow-hidden" aria-hidden="true">
+              <div className="esign-scan-beam h-0.5 w-full rounded-full bg-accent opacity-80" />
+            </div>
           </div>
-          <p className="mt-1 text-[11px] text-muted">{f.qrNote}</p>
+          <code className="mt-2.5 font-mono text-[11px] text-muted">{f.qrUrl}</code>
         </div>
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <span className="min-w-0 text-sm font-medium text-fg">{f.docTitle}</span>
-          <Chip tone="accent" wrap>
-            {f.remainingBadge}
-          </Chip>
-        </div>
-        <div>
-          <Chip tone="neutral" wrap>
-            {f.sharedSummaryBadge}
-          </Chip>
-        </div>
-        <div className="rounded-sm border border-line bg-surface p-3">
-          <div className="flex flex-wrap gap-3 border-b border-line pb-2" aria-hidden="true">
-            {f.tabs.map((tab, i) => (
-              <span
-                key={tab}
-                className={i === f.activeTab ? 'border-b-2 border-accent pb-1 font-semibold text-fg' : 'pb-1 text-subtle'}
-              >
-                {tab}
-              </span>
-            ))}
-          </div>
-          <div className="mt-3 rounded-sm border border-line bg-bg px-3 py-3 text-center font-display text-base font-semibold italic text-fg">
-            {f.typedName}
-          </div>
-          <div className="mt-2.5 flex flex-wrap items-center justify-between gap-2 rounded-sm border border-line bg-bg px-2.5 py-1.5 text-muted">
-            <span className="num min-w-0 font-medium text-fg">{f.formulaPreview}</span>
-            <Chip tone="ok" wrap>
-              {f.formulaBadge}
-            </Chip>
-          </div>
-          <div className="mt-2.5 flex items-center gap-1.5 rounded-sm border border-line bg-bg px-2.5 py-1.5 text-muted">
-            <Stamp className="size-3.5 shrink-0 text-subtle" aria-hidden="true" />
-            <span className="min-w-0">{f.attachmentChip}</span>
-          </div>
-        </div>
-        <div className="flex items-start gap-2 text-muted">
-          <span className="mt-0.5 inline-flex size-4 shrink-0 items-center justify-center rounded-[4px] border border-ok bg-ok text-bg" aria-hidden="true">
-            <Check className="size-3" strokeWidth={3} />
-          </span>
-          <span>{f.consent}</span>
-        </div>
-        <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
-          <span className="min-w-0 flex-1 text-[11px] text-subtle">{f.delegateNote}</span>
-          <div className="flex flex-wrap gap-2">
-            <FauxButton>{f.declineBtn}</FauxButton>
-            <FauxButton primary>{f.submitBtn}</FauxButton>
-          </div>
-        </div>
-        <div className="flex items-start gap-1.5 rounded-sm border border-line bg-surface-2 px-2.5 py-2 text-[11px] text-muted">
-          <Landmark className="mt-0.5 size-3.5 shrink-0 text-ok" aria-hidden="true" />
-          <span>{f.depositPreview}</span>
-        </div>
-      </div>
-    </figure>
-  );
-}
 
-// Group 4: SHA-256 sealing, hash-chained ledger, sender-side KYC check, CA boundary, and offline Web Crypto verify.
-export function SealingAndVerifyVisual({ copy }: Props) {
-  const f = copy.fragments.sealing;
-  return (
-    <figure className="rounded-md border border-line bg-bg">
-      <figcaption className="border-b border-line px-4 py-3">
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <span className="text-sm font-semibold text-fg">{f.title}</span>
-          <Chip tone="ok" wrap>
-            <ShieldCheck className="size-3" aria-hidden="true" />
-            {f.chainBadge}
-          </Chip>
-        </div>
-        <span className="sr-only">{copy.fragments.sample}</span>
-      </figcaption>
-      <dl className="grid gap-2.5 px-4 py-3 text-xs sm:grid-cols-2">
-        <div className="min-w-0 rounded-sm border border-line bg-surface p-2.5 sm:col-span-2">
-          <dt className="text-subtle">{f.certCodeLabel}</dt>
-          <dd className="num mt-0.5 font-mono text-sm font-semibold text-fg">{f.certCode}</dd>
-        </div>
-        <div className="min-w-0 rounded-sm border border-line bg-surface p-2.5">
-          <dt className="text-subtle">{f.sourceLabel}</dt>
-          <dd className="mt-0.5 break-all font-mono text-muted">{f.sourceHash}</dd>
-        </div>
-        <div className="min-w-0 rounded-sm border border-line bg-surface p-2.5">
-          <dt className="text-subtle">{f.sealedLabel}</dt>
-          <dd className="mt-0.5 break-all font-mono text-fg">{f.sealedHash}</dd>
-        </div>
-      </dl>
-      <div className="border-t border-line px-4 py-3 text-xs">
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <span className="font-semibold text-fg">{f.kycTitle}</span>
-          <Chip tone="ok" wrap>
-            <Check className="size-3" strokeWidth={3} aria-hidden="true" />
-            {f.kycStatus}
-          </Chip>
-        </div>
-        <p className="mt-1 text-muted">{f.kycNote}</p>
-      </div>
-      <div className="border-t border-line px-4 py-3 text-xs">
-        <div className="flex items-center gap-2 font-semibold text-fg">
-          <FileCheck2 className="size-4 shrink-0 text-ok" aria-hidden="true" />
-          <span>{f.verifyTitle}</span>
-        </div>
-        <p className="mt-1 text-muted">{f.verifyNote}</p>
-        <div className="mt-2.5 flex flex-wrap gap-2">
-          <Chip tone="ok" wrap>
-            <Check className="size-3" strokeWidth={3} aria-hidden="true" />
-            {f.verifyResult}
-          </Chip>
-          <Chip tone="neutral" wrap>
-            {f.caBadge}
-          </Chip>
-        </div>
-      </div>
-    </figure>
-  );
-}
-
-// Group 5: SME playbook checklist with copyable redline, renewal & Today alerts, and scoped Contract Vault Q&A.
-export function ObligationsAndPlaybookVisual({ copy }: Props) {
-  const f = copy.fragments.obligationsAndPlaybook;
-  return (
-    <figure className="rounded-md border border-line bg-bg">
-      <figcaption className="border-b border-line px-4 py-3">
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <span className="text-sm font-semibold text-fg">{f.title}</span>
-          <Chip tone="ok" wrap>
-            {f.playbookVerdict}
-          </Chip>
-        </div>
-        <span className="sr-only">{copy.fragments.sample}</span>
-      </figcaption>
-      <div className="flex flex-col gap-3 px-4 py-3 text-xs">
-        <div className="rounded-sm border border-line bg-surface p-3">
-          <span className="font-semibold text-subtle">{f.playbookTitle}</span>
-          <p className="mt-1 font-medium text-fg">{f.playbookRule}</p>
-          <div className="mt-2 rounded-sm border border-dashed border-accent/60 bg-bg p-2.5">
-            <span className="block text-[11px] font-medium text-accent-ink">{f.redlineLabel}</span>
-            <p className="mt-0.5 text-muted">{f.redlineText}</p>
-          </div>
-        </div>
-        <div className="rounded-sm border border-line bg-surface p-3">
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <span className="flex items-center gap-1.5 font-semibold text-fg">
-              <Bell className="size-3.5 shrink-0 text-warn" aria-hidden="true" />
-              {f.renewalTitle}
-            </span>
-            <Chip tone="warn" wrap>
-              {f.renewalBadge}
-            </Chip>
-          </div>
-          <p className="num mt-1.5 text-muted">{f.renewalMeta}</p>
-        </div>
-        <div className="rounded-sm border border-line bg-surface p-3">
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <span className="flex items-center gap-1.5 font-semibold text-fg">
-              <Layers className="size-3.5 shrink-0 text-ok" aria-hidden="true" />
-              {f.lineageTitle}
-            </span>
-            <div className="flex flex-wrap items-center gap-1.5">
-              <code className="rounded-sm border border-dashed border-accent/60 bg-accent-soft/50 px-1.5 py-0.5 font-mono text-[11px] text-accent-ink">
-                {f.lineageCode}
-              </code>
-              <Chip tone="ok" wrap>
-                {f.lineageBadge}
+        {/* Realistic iPhone silhouette with CCCD card SVG */}
+        <div className="mx-auto w-full max-w-[260px] rounded-[24px] border-2 border-line-strong/80 bg-surface-2 p-2.5">
+          <div className="mx-auto mb-2 h-1 w-12 rounded-full bg-line-strong/60" aria-hidden="true" />
+          <div className="rounded-2xl border border-line bg-surface p-3">
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-xs font-semibold text-fg">{f.cccdLabel}</span>
+              <code className="font-mono text-[11px] text-fg">{f.cccdMask}</code>
+            </div>
+            <div className="mt-2.5 flex items-center gap-2.5 rounded-md border border-line bg-bg p-2.5">
+              <div className="flex size-10 shrink-0 items-center justify-center rounded-sm border border-line bg-surface-2 text-muted" aria-hidden="true">
+                <UserRound className="size-5" />
+              </div>
+              <div className="min-w-0 flex-1 space-y-1.5" aria-hidden="true">
+                <svg viewBox="0 0 24 16" className="h-3.5 w-5 text-warn" fill="none">
+                  <rect x="1" y="1" width="22" height="14" rx="2.5" stroke="currentColor" strokeWidth="1.6" />
+                  <path d="M8 1v14M16 1v14M1 8h22" stroke="currentColor" strokeWidth="1.2" />
+                </svg>
+                <div className="h-1.5 w-4/5 rounded-full bg-line-strong/60" />
+                <div className="h-1.5 w-1/2 rounded-full bg-line" />
+              </div>
+            </div>
+            <div className="mt-2.5 flex justify-end">
+              <Chip tone="ok">
+                <ShieldCheck className="size-3" aria-hidden="true" />
+                {f.gpsBadge}
               </Chip>
             </div>
           </div>
-          <p className="mt-1.5 text-muted">{f.lineageNote}</p>
         </div>
-        <div className="rounded-sm border border-dashed border-accent/60 bg-surface p-3">
-          <span className="flex items-center gap-1.5 font-semibold text-fg">
-            <Search className="size-3.5 shrink-0 text-accent-ink" aria-hidden="true" />
-            {f.vaultTitle}
-          </span>
-          <p className="mt-1.5 font-medium text-fg">{f.vaultQuery}</p>
-          <p className="mt-1 text-muted">{f.vaultAnswer}</p>
-        </div>
-        <div className="rounded-sm border border-line bg-surface-2 px-3 py-2 text-muted">{f.aiOffNote}</div>
       </div>
     </figure>
   );
 }
 
-// Group 6: Signed HMAC webhooks, 4 read-only MCP tools, and scoped /api/v1/sign/* external REST API.
+// Group 4: Prominent SVG Digital Seal / Shield emblem with concentric pulse rings + SHA-256 badge + 3-node timeline.
+export function SealingAndVerifyVisual({ copy }: Props) {
+  const f = copy.fragments.sealing;
+  return (
+    <figure className="rounded-xl border border-line bg-bg">
+      <FigureHeader title={f.title} sub={f.sub} sample={copy.fragments.sample} />
+      <div className="flex flex-col items-center p-5">
+        {/* Digital Seal emblem with concentric pulse rings */}
+        <div className="relative flex size-28 items-center justify-center">
+          <span
+            className="esign-pulse-ring pointer-events-none absolute inset-0 rounded-full border-2 border-ok/40"
+            aria-hidden="true"
+          />
+          <span
+            className="esign-pulse-ring pointer-events-none absolute inset-3 rounded-full border border-ok/60"
+            style={{ animationDelay: '0.8s' }}
+            aria-hidden="true"
+          />
+          <div className="relative flex size-16 items-center justify-center rounded-full border-2 border-ok bg-ok-soft text-ok">
+            <ShieldCheck className="size-8" aria-hidden="true" />
+          </div>
+        </div>
+
+        <div className="mt-3 flex flex-wrap items-center justify-center gap-2">
+          <Chip tone="ok">
+            <Check className="size-3" strokeWidth={3} aria-hidden="true" />
+            {f.badge}
+          </Chip>
+          <code className="rounded-sm border border-line bg-surface px-2 py-0.5 font-mono text-xs text-fg">
+            {f.certCode}
+          </code>
+        </div>
+
+        {/* 3-node visual seal timeline */}
+        <ol className="mt-5 grid w-full grid-cols-3 gap-2 border-t border-line pt-4 text-center text-xs">
+          {f.nodes.map((node, i) => (
+            <li key={node} className="flex flex-col items-center gap-1.5">
+              <span
+                className="inline-flex size-6 items-center justify-center rounded-full bg-ok-soft text-[11px] font-semibold text-ok"
+                aria-hidden="true"
+              >
+                {i + 1}
+              </span>
+              <span className="font-medium text-fg">{node}</span>
+            </li>
+          ))}
+        </ol>
+      </div>
+    </figure>
+  );
+}
+
+// Group 5: Horizontal renewal timeline graphic + graphic green/red clause diff bars.
+export function ObligationsAndPlaybookVisual({ copy }: Props) {
+  const f = copy.fragments.obligationsAndPlaybook;
+  return (
+    <figure className="rounded-xl border border-line bg-bg">
+      <FigureHeader title={f.title} sub={f.sub} sample={copy.fragments.sample} />
+      <div className="space-y-4 p-5">
+        {/* Horizontal renewal timeline track */}
+        <div className="rounded-lg border border-line bg-surface p-4">
+          <div className="flex items-center justify-between gap-2">
+            <span className="flex items-center gap-1.5 text-xs font-semibold text-fg">
+              <Sparkles className="size-3.5 text-accent-ink" aria-hidden="true" />
+              {f.title}
+            </span>
+            <code className="rounded-sm bg-accent-soft px-2 py-0.5 font-mono text-[11px] font-medium text-accent-ink">
+              {f.lineageCode}
+            </code>
+          </div>
+          <div className="relative mt-4">
+            <div className="absolute top-2.5 right-6 left-6 h-0.5 bg-line" aria-hidden="true" />
+            <ol className="relative grid grid-cols-3 gap-2 text-center text-xs">
+              {f.milestones.map((step, i) => (
+                <li key={step} className="flex flex-col items-center gap-1.5">
+                  <span
+                    className={`inline-flex size-5 items-center justify-center rounded-full border-2 ${
+                      i === 2
+                        ? 'border-ok bg-ok text-bg'
+                        : i === 1
+                          ? 'border-warn bg-warn-soft text-warn'
+                          : 'border-accent bg-accent-soft text-accent-ink'
+                    }`}
+                    aria-hidden="true"
+                  >
+                    <Check className="size-3" strokeWidth={3} />
+                  </span>
+                  <span className="font-medium text-fg">{step}</span>
+                </li>
+              ))}
+            </ol>
+          </div>
+        </div>
+
+        {/* Graphic red/green clause diff bars */}
+        <div className="grid gap-2.5 sm:grid-cols-2">
+          <div className="rounded-lg border border-bad/40 bg-surface p-3">
+            <span className="text-xs font-semibold text-bad line-through">{f.diffOld}</span>
+            <div className="mt-2 h-2 w-4/5 rounded-full bg-bad/25" aria-hidden="true" />
+          </div>
+          <div className="rounded-lg border border-ok/50 bg-ok-soft/40 p-3">
+            <span className="flex items-center gap-1 text-xs font-semibold text-ok">
+              <Check className="size-3.5" strokeWidth={2.5} aria-hidden="true" />
+              {f.diffNew}
+            </span>
+            <div className="mt-2 h-2 w-4/5 rounded-full bg-ok/35" aria-hidden="true" />
+          </div>
+        </div>
+      </div>
+    </figure>
+  );
+}
+
+// Group 6: Animated hub-and-spoke SVG diagram (Ludy eSign hub -> Webhook, REST API, MCP with packet dots).
 export function IntegrationsVisual({ copy }: Props) {
   const f = copy.fragments.integrations;
+  const icons = [Webhook, KeyRound, Sparkles] as const;
   return (
-    <figure className="rounded-md border border-line bg-bg">
-      <figcaption className="border-b border-line px-4 py-3">
-        <PanelTitle title={f.title} sub={f.sub} />
-        <span className="sr-only">{copy.fragments.sample}</span>
-      </figcaption>
-      <div className="flex flex-col gap-3 px-4 py-3 text-xs">
-        <div className="rounded-sm border border-line bg-surface p-3">
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <span className="flex items-center gap-1.5 font-semibold text-fg">
-              <Webhook className="size-3.5 shrink-0 text-ok" aria-hidden="true" />
-              {f.webhookTitle}
-            </span>
-            <Chip tone="ok" wrap>
-              {f.webhookPayload}
-            </Chip>
+    <figure className="rounded-xl border border-line bg-bg">
+      <FigureHeader title={f.title} sub={f.sub} sample={copy.fragments.sample} />
+      <div className="grid items-center gap-4 p-5 sm:grid-cols-[minmax(0,0.85fr)_minmax(0,1.15fr)]">
+        {/* Center hub */}
+        <div className="flex flex-col items-center justify-center rounded-lg border-2 border-accent/50 bg-accent-soft/40 p-5 text-center">
+          <div className="flex size-10 items-center justify-center rounded-full bg-accent text-accent-fg" aria-hidden="true">
+            <ShieldCheck className="size-5" />
           </div>
-          <p className="mt-1.5 text-[11px] text-muted">
-            <code className="break-all font-mono">{f.webhookUrl}</code>
-            {' · '}
-            {f.webhookSecretLabel} <code className="font-mono">{f.webhookSecretPrefix}</code> {f.webhookRotationNote}
-          </p>
+          <span className="mt-2.5 text-sm font-semibold text-fg">{f.hubLabel}</span>
         </div>
-        <div className="rounded-sm border border-line bg-surface p-3">
-          <span className="font-semibold text-subtle">{f.mcpTitle}</span>
-          <ul className="mt-2 grid gap-1.5 sm:grid-cols-2">
-            {f.mcpTools.map((tool) => (
-              <li key={tool} className="break-all rounded-sm border border-line bg-bg px-2.5 py-1.5 font-mono text-[11px] text-fg">
-                {tool}
+
+        {/* 3 spokes with animated traveling packet dots */}
+        <ul className="flex flex-col gap-3">
+          {f.nodes.map((node, i) => {
+            const Icon = icons[i] ?? Webhook;
+            return (
+              <li key={node.code} className="flex items-center gap-2.5">
+                <div className="relative hidden h-0.5 w-10 shrink-0 overflow-hidden rounded-full bg-line sm:block" aria-hidden="true">
+                  <span
+                    className="esign-packet-flow absolute top-1/2 left-0 size-2 -translate-y-1/2 rounded-full bg-accent"
+                    style={{ animationDelay: `${i * 0.6}s` }}
+                  />
+                </div>
+                <div className="flex min-w-0 flex-1 items-center justify-between gap-2 rounded-lg border border-line bg-surface px-3 py-2.5">
+                  <span className="flex items-center gap-2 text-xs font-semibold text-fg">
+                    <Icon className="size-3.5 shrink-0 text-accent-ink" aria-hidden="true" />
+                    <code className="font-mono">{node.code}</code>
+                  </span>
+                  <code className="rounded-sm bg-surface-2 px-2 py-0.5 font-mono text-[11px] text-muted">
+                    {node.meta}
+                  </code>
+                </div>
               </li>
-            ))}
-          </ul>
-        </div>
-        <div className="rounded-sm border border-line bg-surface p-3">
-          <span className="flex flex-wrap items-center gap-1.5 font-semibold text-fg">
-            <KeyRound className="size-3.5 shrink-0 text-accent-ink" aria-hidden="true" />
-            <span>
-              {f.apiTitlePrefix} <code className="font-mono font-medium">{f.apiKeyPrefix}</code>
-              {f.apiTitleSuffix ? ` ${f.apiTitleSuffix}` : ''}
-            </span>
-          </span>
-          <ul className="mt-2 flex flex-col gap-1.5">
-            {f.apiScopes.map((scope) => (
-              <li
-                key={scope.code}
-                className="flex flex-wrap items-baseline gap-x-1.5 gap-y-0.5 rounded-sm border border-line bg-bg px-2.5 py-1.5 text-[11px] text-muted"
-              >
-                <code className="font-mono font-medium text-fg">{scope.code}</code>
-                {scope.route ? <code className="font-mono text-fg">{scope.route}</code> : null}
-                <span>{scope.text}</span>
-              </li>
-            ))}
-          </ul>
-        </div>
+            );
+          })}
+        </ul>
       </div>
     </figure>
   );
