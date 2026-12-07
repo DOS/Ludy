@@ -124,9 +124,14 @@ describe('the assignee of a create_task row (#7090, found by the e2e)', () => {
   });
 
   it('a loaded rule keeps the assignee it was saved with', () => {
-    const action = { type: 'create_task' as const, title: 'x', assignUserId: MEMBER };
+    const action = { type: 'create_task' as const, title: 'x', priority: 'low' as const, assignUserId: MEMBER };
     expect(actionToDraftRow(action, 'a', defaults).userId).toBe(MEMBER);
     expect(draftRowToAction(actionToDraftRow(action, 'a'))).toEqual(action);
+  });
+
+  it('a rule saved without a priority loads with none, not the row default', () => {
+    expect(actionToDraftRow({ type: 'create_task', title: 'x' }, 'a').priority).toBe('none');
+    expect(draftRowToAction(actionToDraftRow({ type: 'create_task', title: 'x' }, 'a'))).toEqual({ type: 'create_task', title: 'x', priority: 'none' });
   });
 
   it('the assignee options list every member, and disable one known to hold no position', () => {
