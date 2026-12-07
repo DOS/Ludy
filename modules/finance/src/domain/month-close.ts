@@ -66,6 +66,8 @@ export interface MonthCloseCounts {
   openingDepreciation?: number | null;
   // The days of the month on which cash on hand (111) ended below zero (#6769); 0 or absent when it never did, and then the checklist has no cash row.
   cash?: number;
+  // Persons with an open staff advance (account 141 and its sub-accounts, debit minus credit > 0) through the month's last day (#6925); 0 or absent when none, and then the checklist has no advances row.
+  advances?: number;
   // The entity's lock does not cover the whole month.
   lock: boolean;
 }
@@ -79,6 +81,7 @@ export function buildMonthClose(legalEntityId: string, bounds: MonthBounds, coun
     invoices: counts.invoices === null ? null : { key: 'invoices', count: counts.invoices.count, period: counts.invoices.period, ...(counts.invoices.direction ? { direction: counts.invoices.direction } : {}) },
     bank: { key: 'bank', count: counts.bank, period: null, ...(counts.bankBalanceMismatch ? { bankBalanceMismatch: counts.bankBalanceMismatch } : {}) },
     cash: counts.cash !== undefined && counts.cash > 0 ? { key: 'cash', count: counts.cash, period: null } : null,
+    advances: counts.advances !== undefined && counts.advances > 0 ? { key: 'advances', count: counts.advances, period: null } : null,
     marketplace: { key: 'marketplace', count: counts.marketplace, period: null },
     stock: counts.stock === null ? null : { key: 'stock', count: counts.stock ? 1 : 0, period: null },
     vat: counts.vat === null ? null : { key: 'vat', count: counts.vat.open ? 1 : 0, period: counts.vat.period },

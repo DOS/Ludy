@@ -296,6 +296,24 @@ describe('recording sweep', () => {
     expect(sameAccount(metaOf({ orgId: null }), SESSION)).toBe(false);
     expect(sameAccount(metaOf(), { ...SESSION, orgId: null })).toBe(false);
     expect(sameAccount(metaOf({ ludyUrl: 'https://other.example.vn' }), SESSION)).toBe(false);
+    expect(
+      sameAccount(
+        metaOf({ ludyUrl: 'https://app.ludy.vn', ludyApiUrl: 'https://api.ludy.vn' }),
+        { ...SESSION, ludyUrl: 'https://app.ludy.vn', apiUrl: 'https://api.ludy.vn' },
+      ),
+    ).toBe(true);
+    expect(
+      sameAccount(
+        metaOf({ ludyUrl: 'https://app.ludy.vn', ludyApiUrl: 'https://api.ludy.vn' }),
+        { ...SESSION, ludyUrl: 'https://app.ludy.vn', apiUrl: 'https://other-api.example.vn' },
+      ),
+    ).toBe(false);
+    expect(
+      sameAccount(
+        metaOf({ ludyUrl: 'https://app.ludy.vn' }),
+        { ...SESSION, ludyUrl: 'https://app.ludy.vn', apiUrl: 'https://api.ludy.vn' },
+      ),
+    ).toBe(false);
   });
 
   it('keeps a recording whose user is unknown on either side, and sends nothing (the age limit ends it)', async () => {

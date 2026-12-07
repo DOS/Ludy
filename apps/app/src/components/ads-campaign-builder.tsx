@@ -113,6 +113,7 @@ export function CampaignBuilder({
   pages,
   onSaved,
   onDiscarded,
+  inSheet = false,
 }: {
   slug: string;
   account: AdAccountView;
@@ -123,6 +124,7 @@ export function CampaignBuilder({
   pages: readonly PageChoice[];
   onSaved: (draft: AdsCampaignDraftView) => void;
   onDiscarded: () => void;
+  inSheet?: boolean | undefined;
 }) {
   const t = useTranslations('ads');
   const root = useTranslations();
@@ -236,14 +238,16 @@ export function CampaignBuilder({
   );
 
   return (
-    <form className="space-y-5" onSubmit={onSave} aria-labelledby={headingId} data-testid="campaign-builder">
-      <div className="flex flex-wrap items-center gap-2">
-        <h2 id={headingId} className={H2}>
-          {draft ? t('campaigns.builderTitle') : t('campaigns.builderNew')}
-        </h2>
-        {draft && <Badge variant={approved ? 'success' : 'outline'}>{approved ? t('campaigns.status.approved') : t('campaigns.status.draft')}</Badge>}
-        {draft?.origin === 'ai' && <Badge variant="proposal">{t('campaigns.drafted')}</Badge>}
-      </div>
+    <form className="space-y-5" onSubmit={onSave} aria-labelledby={inSheet ? undefined : headingId} aria-label={inSheet ? (draft ? t('campaigns.builderTitle') : t('campaigns.builderNew')) : undefined} data-testid="campaign-builder">
+      {!inSheet && (
+        <div className="flex flex-wrap items-center gap-2">
+          <h2 id={headingId} className={H2}>
+            {draft ? t('campaigns.builderTitle') : t('campaigns.builderNew')}
+          </h2>
+          {draft && <Badge variant={approved ? 'success' : 'outline'}>{approved ? t('campaigns.status.approved') : t('campaigns.status.draft')}</Badge>}
+          {draft?.origin === 'ai' && <Badge variant="proposal">{t('campaigns.drafted')}</Badge>}
+        </div>
+      )}
       {waiting && draft && (
         <Alert role="status">
           <span>{t('campaigns.waiting')} </span>

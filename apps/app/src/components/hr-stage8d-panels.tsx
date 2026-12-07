@@ -31,7 +31,7 @@ import { NativeSelect, NativeSelectOption } from '@ludy/ui/components/native-sel
 import { Textarea } from '@ludy/ui/components/textarea';
 import { cn } from '@ludy/ui/lib/utils';
 import { StepUpPrompt } from './two-factor.tsx';
-import { Empty, ErrorText, TableSkeleton } from './ui.tsx';
+import { Empty, ErrorText, LoadError, TableSkeleton } from './ui.tsx';
 import { useFormat, useLocaleSetting } from '../i18n/provider.tsx';
 import { client, errorMessage, isStepUpRequired, orpc, queryClient } from '../lib/api.ts';
 import { PHONE_TARGET } from '../lib/touch-target.ts';
@@ -1650,6 +1650,10 @@ export function HrSelfPulseCard() {
                       {t('submitAnonymousBtn')}
                     </Button>
                   </div>
+                )}
+
+                {showingResults && !s.privacyLocked && resultsQ.isError && (
+                  <LoadError error={resultsQ.error} refetch={resultsQ.refetch} isFetching={resultsQ.isFetching} />
                 )}
 
                 {showingResults && !s.privacyLocked && resultsQ.data && resultsQ.data.surveyId === s.id && (

@@ -143,6 +143,11 @@ import {
   zStockCloseCheck,
   zStockCloseEmptyResult,
   zStockCloseRequest,
+  zStockCostingExplainInput,
+  zStockCostingExplainResult,
+  zStockCostingGet,
+  zStockCostingSet,
+  zStockCostingView,
   zStockCount,
   zStockCountCreate,
   zStockCountIdInput,
@@ -275,6 +280,7 @@ import {
   zYearEnd,
   zYearEndNote,
 } from './finance-year-end.ts';
+import { zFxRevaluation, zFxRevaluationInput } from './finance-fx-revaluation.ts';
 import {
   zExpenseVarianceExplanation,
   zFinanceExpenseVariance,
@@ -296,6 +302,14 @@ import {
   zQuarterSummaryExplanation,
 } from './finance-quarter-summary.ts';
 import { zReceivableReview, zReceivableReviewInput } from './receivable-review.ts';
+import {
+  zAdvanceSettleCandidates,
+  zAdvanceSettleCandidatesInput,
+  zAdvanceSettleProposal,
+  zAdvanceSettleProposeInput,
+  zStaffAdvances,
+  zStaffAdvancesInput,
+} from './staff-advances.ts';
 import { zCitEstimateExplanation, zCitYearInputSaved, zCitYearInputSet, zFinanceCitEstimate, zFinanceCitEstimateExplainAsk, zFinanceCitEstimateInput } from './finance-cit-estimate.ts';
 import { zCashVoucherPage, zCashVoucherPrintView, zOpenForeignInvoice, zVoucherCursor } from './cash-voucher.ts';
 import { zFixedAsset, zFixedAssetCreate, zFixedAssetEnd, zFixedAssetEndResult, zFixedAssetOpeningCheck, zUnregisteredAssets } from './fixed-asset.ts';
@@ -309,7 +323,16 @@ import {
   zStockMoveFromOrderLineResult,
 } from './finance-orders.ts';
 import { zOpeningBalanceImport, zOpeningBalancePreview } from './opening-balance.ts';
-import { zOpeningInvoiceList, zOpeningInvoiceListResult, zOpeningInvoiceReplace, zOpeningInvoiceReplaceResult } from './opening-invoice.ts';
+import {
+  zOpeningInvoiceCarryOverInput,
+  zOpeningInvoiceCarryOverPreviewResult,
+  zOpeningInvoiceCarryOverResult,
+  zOpeningInvoiceList,
+  zOpeningInvoiceListResult,
+  zOpeningInvoiceReplace,
+  zOpeningInvoiceReplaceResult,
+} from './opening-invoice.ts';
+import { zOpeningInvoiceDraftFromStatement, zOpeningInvoiceDraftFromStatementResult } from './opening-invoice-draft.ts';
 import {
   MISSING_INVOICE_REMINDER_DAY_MAX,
   PORTAL_LIST_DIRECTIONS,
@@ -440,7 +463,7 @@ export const financeContractParts = {
     preview: oc.input(zOpeningBalanceImport).output(zOpeningBalancePreview),
     post: oc
       .input(zOpeningBalanceImport.extend({ idempotencyKey: zId }))
-      .output(z.object({ journalEntryId: zId, lines: z.number().int().positive() })),
+      .output(z.object({ journalEntryId: zId, lines: z.number().int().positive(), invoices: z.number().int().nonnegative() })),
   },
   // The open invoices behind the opening balance of a customer (131) or supplier (331) (#6898), so they age like any other open invoice. list: every member who reads the books; replace (R2, owners and
   // admins, humans only, audited) swaps the whole breakdown of one party's opening line, an empty list clears it. Errors: OPENING_INVOICE_NO_OPENING_ENTRY (409), OPENING_INVOICE_NO_OPENING_LINE (404),
@@ -448,6 +471,9 @@ export const financeContractParts = {
   openingInvoice: {
     list: oc.input(zOpeningInvoiceList).output(zOpeningInvoiceListResult),
     replace: oc.input(zOpeningInvoiceReplace).output(zOpeningInvoiceReplaceResult),
+    draftFromStatement: oc.input(zOpeningInvoiceDraftFromStatement).output(zOpeningInvoiceDraftFromStatementResult),
+    carryOverPreview: oc.input(zOpeningInvoiceCarryOverInput).output(zOpeningInvoiceCarryOverPreviewResult),
+    carryOver: oc.input(zOpeningInvoiceCarryOverInput).output(zOpeningInvoiceCarryOverResult),
   },
   // The org's chart: the TT133 accounts and its own sub-accounts (#319), inactive ones included (pickers hide them).
   accounts: {
@@ -851,6 +877,13 @@ export const financeContractParts = {
       get: oc.output(zStockSetting),
       set: oc.input(zStockSetting).output(zStockSetting),
     },
+    // Per-entity fiscal-year costing method (#7039, Refs #2525): monthly_weighted_average (default), moving_average, or fifo.
+    // Every role reads and asks Ly for a plain-language explanation; owners and admins set (R2, audited), locked once any month in that fiscal year is closed (STOCK_COSTING_YEAR_LOCKED, 409).
+    costing: {
+      get: oc.input(zStockCostingGet.optional()).output(zStockCostingView),
+      set: oc.input(zStockCostingSet).output(zStockCostingView),
+      explain: oc.input(zStockCostingExplainInput.optional()).output(zStockCostingExplainResult),
+    },
     reorderDraft: oc.input(zStockReorderAsk).output(zStockReorderDraft),
     // Counts of stock (#2513 part b), newest first (every role reads). create makes a draft with what was counted (owners, admins, members; STOCK_COUNT_FUTURE (422), STOCK_COUNT_CLOSED,
     // STOCK_COUNT_DUPLICATE_ITEM, STOCK_COUNT_ITEM_INACTIVE (409), STOCK_ITEM_NOT_FOUND (404), STOCK_COUNT_ITEM_ENTITY (422)); cancel drops a draft; confirmEmpty confirms a count that differs from the
@@ -995,6 +1028,11 @@ export const financeContractParts = {
   // depreciation through December, the stock count, the closing entry, the period lock, the returns of a company or a household, the e-invoice series of the new year) and the due date of
   // each return from the tax calendar; explain is the finance coworker's short note ordering the open items, asked of the model outside any transaction from which items are open (no count,
   // no date) and refused when it states a number, a date, a link, a promise, a done step, advice to move money or a certainty (ai says why there is none).
+  // The year-end revaluation worksheet of foreign-currency balances (#6896, slice 1), read only: for a reporting date, the open foreign-currency invoices and the balances the user typed, set at the rate typed per
+  // currency, with the difference and where it goes under the entity's regime. Nothing is posted or stored; the rates, the bank and the typed rows travel with the ask.
+  financeFxRevaluation: {
+    get: oc.input(zFxRevaluationInput).output(zFxRevaluation),
+  },
   financeYearEnd: {
     get: oc.input(zFinanceYearEndInput).output(zYearEnd),
     explain: oc.input(zFinanceYearEndExplainAsk).output(zYearEndNote),
@@ -1023,6 +1061,13 @@ export const financeContractParts = {
     explain: oc.input(zFinanceQuarterSummaryExplainAsk).output(zQuarterSummaryExplanation),
   },
   // The overdue receivables of a company by invoice with the longer bands of the year-end doubtful-debt review (#6881), every role, read only: a review aid, nothing is posted.
+  // The staff advances (account 141) still open per person (#6916), every role, read only: who holds how much and since when; nothing is posted.
+  // Slice 2 (#6927): settleCandidates lists eligible purchase documents deterministically; proposeSettle asks Ly outside any DB transaction to propose a batch <= open balance for human approval via journal voucher.
+  financeStaffAdvances: {
+    get: oc.input(zStaffAdvancesInput).output(zStaffAdvances),
+    settleCandidates: oc.input(zAdvanceSettleCandidatesInput).output(zAdvanceSettleCandidates),
+    proposeSettle: oc.input(zAdvanceSettleProposeInput).output(zAdvanceSettleProposal),
+  },
   financeReceivableReview: {
     get: oc.input(zReceivableReviewInput).output(zReceivableReview),
   },

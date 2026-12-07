@@ -2,7 +2,7 @@
 // The shell's brain: sign-in, sign-out, periodic token/feature checks, reconnect prompts, and "Mở Ludy", over injected I/O
 // so it runs in tests without Electron. Keeps bearer tokens confined to configured Ludy URL requests and never imports capture APIs directly.
 import { buildConnectUrl } from './connect-url.ts';
-import type { DesktopConfig } from './config.ts';
+import { resolveDesktopApiUrl, type DesktopConfig } from './config.ts';
 import { ExchangeError, exchangeCode, type FetchLike } from './exchange.ts';
 import { startLoopback, type LoopbackListener, type LoopbackOptions } from './loopback.ts';
 import { newPkce, type Pkce } from './pkce.ts';
@@ -16,6 +16,7 @@ export const SESSION_CHECK_INTERVAL_MS = 15 * 60 * 1000;
 
 export interface ActiveDesktopSession {
   ludyUrl: string;
+  apiUrl: string;
   token: string;
   orgId: string | null;
   userId: string | null;
@@ -88,6 +89,8 @@ const INITIAL_CAPTURE: CaptureTrayState = {
 
 export function createShell(deps: ShellDeps): Shell {
   const { config, store, updater } = deps;
+  const apiUrl = resolveDesktopApiUrl(config);
+  const configured = config.ludyUrl !== null && apiUrl !== null;
   const log = deps.log ?? (() => undefined);
   const listeners = new Set<(model: ShellModel) => void>();
   const loopback = deps.startLoopback ?? startLoopback;
@@ -113,7 +116,7 @@ export function createShell(deps: ShellDeps): Shell {
     auth,
     update: updater.state(),
     configProblems: config.problems,
-    configured: config.ludyUrl !== null,
+    configured,
     notice,
     capture,
     ...(desktopTray !== undefined ? { desktop: desktopTray } : {}),
@@ -142,10 +145,10 @@ export function createShell(deps: ShellDeps): Shell {
   }
 
   async function refreshSession(checkedToken: string): Promise<void> {
-    if (config.ludyUrl === null) return;
+    if (config.ludyUrl === null || apiUrl === null) return;
     const [publicCfg, status] = await Promise.all([
-      fetchPublicConfig(deps.fetch, config.ludyUrl),
-      inspectSession(deps.fetch, config.ludyUrl, checkedToken),
+      fetchPublicConfig(deps.fetch, apiUrl),
+      inspectSession(deps.fetch, apiUrl, checkedToken),
     ]);
     // The answer belongs to the token that was checked; ignore stale checks after sign-out or switch.
     if (token !== checkedToken) return;
@@ -165,7 +168,8 @@ export function createShell(deps: ShellDeps): Shell {
       const hasAgendaScope = status.me.scopes.includes('agenda');
       const meetingsEnabled = publicCfg.meetingsDesktopCapture && status.me.features.meetings && hasMeetingsScope;
       const agendaEnabled = meetingsEnabled && status.me.features.agenda && hasAgendaScope;
-      const reconnectNeeded = publicCfg.meetingsDesktopCapture && publicCfg.modules.includes('meetings') && !hasMeetingsScope;
+      const orgMeetingsOn = status.me.orgFeatures ? status.me.orgFeatures.meetings : true;
+      const reconnectNeeded = publicCfg.meetingsDesktopCapture && publicCfg.modules.includes('meetings') && orgMeetingsOn && !hasMeetingsScope;
       capture = { ...capture, enabled: meetingsEnabled, agendaEnabled, reconnectNeeded };
       if (auth.kind === 'signed-in') {
         auth = { ...auth, online: true };
@@ -179,14 +183,14 @@ export function createShell(deps: ShellDeps): Shell {
   }
 
   async function checkSessionNow(): Promise<void> {
-    if (token === null || config.ludyUrl === null || auth.kind !== 'signed-in') return;
+    if (token === null || config.ludyUrl === null || apiUrl === null || auth.kind !== 'signed-in') return;
     await refreshSession(token);
   }
 
   async function runAuthFlow(): Promise<void> {
-    if (config.ludyUrl === null || auth.kind === 'signing-in') return;
+    if (config.ludyUrl === null || apiUrl === null || auth.kind === 'signing-in') return;
     const ludyUrl = config.ludyUrl;
-    const publicCfg = await fetchPublicConfig(deps.fetch, ludyUrl);
+    const publicCfg = await fetchPublicConfig(deps.fetch, apiUrl);
     uploadsMode = publicCfg.uploads;
     if (!publicCfg.desktopSignIn) {
       setAuth(auth.kind === 'signed-in' && token !== null ? auth : { kind: 'signed-out' }, SIGN_IN_FAILURES.desktop_sign_in_off ?? null);
@@ -236,7 +240,7 @@ export function createShell(deps: ShellDeps): Shell {
       return;
     }
     try {
-      const done = await exchangeCode(deps.fetch, ludyUrl, result.code, pkce.verifier);
+      const done = await exchangeCode(deps.fetch, apiUrl, result.code, pkce.verifier);
       token = done.token;
       orgId = done.orgId;
       userId = done.userId ?? null;
@@ -244,6 +248,7 @@ export function createShell(deps: ShellDeps): Shell {
       notesFeatureOn = done.scopes.includes('notes');
       const saved = await store.save({
         ludyUrl,
+        ludyApiUrl: apiUrl,
         token: done.token,
         tokenId: done.tokenId,
         orgId: done.orgId,
@@ -259,7 +264,11 @@ export function createShell(deps: ShellDeps): Shell {
         ...capture,
         enabled: meetingsEnabled,
         agendaEnabled,
-        reconnectNeeded: publicCfg.meetingsDesktopCapture && publicCfg.modules.includes('meetings') && !hasMeetingsScope,
+        reconnectNeeded:
+          publicCfg.meetingsDesktopCapture &&
+          publicCfg.modules.includes('meetings') &&
+          !requestedScopes.includes('meetings') &&
+          !hasMeetingsScope,
       };
       setAuth({ kind: 'signed-in', orgSlug: result.org, online: true, persisted: saved === 'persisted' });
     } catch (error) {
@@ -277,8 +286,8 @@ export function createShell(deps: ShellDeps): Shell {
     },
     async start() {
       unsubscribeUpdater = updater.subscribe(emit);
-      if (config.ludyUrl !== null) {
-        const stored = await store.load(config.ludyUrl).catch(() => null);
+      if (config.ludyUrl !== null && apiUrl !== null) {
+        const stored = await store.load(config.ludyUrl, apiUrl).catch(() => null);
         if (stored !== null) {
           token = stored.token;
           orgId = stored.orgId;
@@ -301,12 +310,11 @@ export function createShell(deps: ShellDeps): Shell {
     async signOut() {
       pending?.close();
       const activeToken = token;
-      const ludyUrl = config.ludyUrl;
       // Revoke on the server first while the bearer token is still in hand; bound the wait so offline/hanging fetches never block local sign-out.
-      if (activeToken !== null && ludyUrl !== null) {
+      if (activeToken !== null && config.ludyUrl !== null && apiUrl !== null) {
         let timerId: ReturnType<typeof setTimeout> | undefined;
         await Promise.race([
-          revokeDesktopToken(deps.fetch, ludyUrl, activeToken).catch(() => undefined),
+          revokeDesktopToken(deps.fetch, apiUrl, activeToken).catch(() => undefined),
           new Promise<void>((resolve) => {
             timerId = setTimeout(resolve, 3_000);
           }),
@@ -323,12 +331,13 @@ export function createShell(deps: ShellDeps): Shell {
     restartForUpdate: () => updater.restart(),
     checkSessionNow,
     currentSession() {
-      if (config.ludyUrl === null || token === null || auth.kind !== 'signed-in') return null;
+      if (config.ludyUrl === null || apiUrl === null || token === null || auth.kind !== 'signed-in') return null;
       const notificationsEnabled = sessionScopes.includes('notifications');
       const notesEnabled = sessionScopes.includes('notes') && notesFeatureOn;
       const d3ReconnectNeeded = !notificationsEnabled || (serverNotesInstalled && !sessionScopes.includes('notes'));
       return {
         ludyUrl: config.ludyUrl,
+        apiUrl,
         token,
         orgId,
         userId,

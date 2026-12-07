@@ -103,4 +103,20 @@ describe('Quick Add validation and parsing', () => {
     const err418 = await submitQuickAdd(async () => json(418, { message: 'Teapot' }), sess, { kind: 'note', title: 'x' });
     expect(err418).toEqual({ ok: false, error: 'Không lưu được vào Ludy, hãy thử lại sau.' });
   });
+
+  it('submits notes and todos to apiUrl when split from ludyUrl (#7061)', async () => {
+    const urls: string[] = [];
+    const fetchImpl: FetchLike = async (url) => {
+      urls.push(String(url));
+      if (String(url).endsWith('/api/rpc/notes/clip')) return json(200, { json: { noteId: 'n-split' } });
+      return json(200, { json: { todoId: 't-split' } });
+    };
+    const sess = { ludyUrl: 'https://app.ludy.vn', apiUrl: 'https://api.ludy.vn', token: 'crx_tok', notesEnabled: true };
+    expect(await submitQuickAdd(fetchImpl, sess, { kind: 'note', title: 'Split note' })).toEqual({ ok: true, kind: 'note', id: 'n-split' });
+    expect(await submitQuickAdd(fetchImpl, sess, { kind: 'todo', title: 'Split todo' })).toEqual({ ok: true, kind: 'todo', id: 't-split' });
+    expect(urls).toEqual([
+      'https://api.ludy.vn/api/rpc/notes/clip',
+      'https://api.ludy.vn/api/rpc/notes/todos/quickCapture',
+    ]);
+  });
 });

@@ -82,7 +82,10 @@ test('a visitor books on the public page, the host sees it in the app, cancels i
     await expect(row).toBeVisible();
     await expect(row.getByText('Đã xác nhận')).toBeVisible();
     await row.getByRole('button', { name: 'Hủy', exact: true }).click();
-    await row.getByRole('button', { name: 'Hủy lịch hẹn' }).click();
+    const cancelDialog = page.getByTestId('booking-cancel-dialog');
+    await expect(cancelDialog).toBeVisible();
+    await cancelDialog.getByRole('button', { name: 'Hủy lịch hẹn' }).click();
+    await expect(cancelDialog).toBeHidden();
     await expect(row.getByText('Đã hủy')).toBeVisible();
   });
 

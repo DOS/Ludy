@@ -139,11 +139,11 @@ suite('the 01/CNKD return worksheet of a household business (#2518)', () => {
   const cnkd = (o: Org, quarter: 1 | 2 | 3 | 4, over: Record<string, unknown> = {}, entity = o.household, user = o.owner, year = 2026) =>
     query<HouseholdCnkd>(o, 'finance.household.cnkd', { legalEntityId: entity, year, quarter, ...over }, user);
   const percentage = (o: Org, over: Record<string, unknown> = {}) => setProfile(o, { taxGroup: 2, pitMethod: 'percentage', ...over });
-  // The accountant's confirmation is a later dated row, never an edit: from 2026-07-01 the form and the four percentages are `confirmed`, so Q3 uses them and Q2 still sees `commentary`. The Excel ask is only for a
+  // The accountant's confirmation is a later dated row, never an edit (its methods list the income method too, as the migration of #6784 slice 3 leaves every 01/CNKD version): from 2026-07-01 the form and the four percentages are `confirmed`, so Q3 uses them and Q2 still sees `commentary`. The Excel ask is only for a
   // quarter that has ended (#3217), and Q4 of 2026 runs until the end of the year, so the asks below are for Q2 and Q3.
   async function confirmFromQ3() {
     await admin(async (a) => {
-      await a.query("INSERT INTO ludy_finance.household_return_form_version (form, version, effective_from, name, pit_methods, source, status) VALUES ('01/CNKD', '2026.3', DATE '2026-07-01', 'Tờ khai 01/CNKD', ARRAY['percentage'], 'test', 'confirmed') ON CONFLICT DO NOTHING");
+      await a.query("INSERT INTO ludy_finance.household_return_form_version (form, version, effective_from, name, pit_methods, source, status) VALUES ('01/CNKD', '2026.3', DATE '2026-07-01', 'Tờ khai 01/CNKD', ARRAY['percentage','income'], 'test', 'confirmed') ON CONFLICT DO NOTHING");
       for (const [trade, vat, pit] of [['goods', 1, 0.5], ['services', 5, 2], ['catering', 3, 1.5], ['other', 2, 1]] as const) {
         await a.query("INSERT INTO ludy_finance.household_trade_rate (trade, effective_from, vat_percent, pit_percent, source, status) VALUES ($1, DATE '2026-07-01', $2, $3, 'test', 'confirmed') ON CONFLICT DO NOTHING", [trade, vat, pit]);
       }
@@ -176,7 +176,7 @@ suite('the 01/CNKD return worksheet of a household business (#2518)', () => {
     await entry(o.household, o.orgId, '2026-10-02', 'Bán quý sau', [['111', 555000, 0], ['511', 0, 555000]]);
     await entry(o.company, o.orgId, '2026-08-14', 'Bán của công ty', [['111', 999000, 0], ['511', 0, 999000]]);
     const w = await cnkd(o, 3);
-    expect(w.period).toEqual({ year: 2026, quarter: 3, from: '2026-07-01', to: '2026-09-30' });
+    expect(w.period).toEqual({ year: 2026, quarter: 3, from: '2026-07-01', to: '2026-09-30', dueDate: '2026-11-02' });
     expect(w.household).toEqual({ name: 'Hộ kinh doanh Nguyễn Văn A', taxCode: null, representativeName: 'Nguyễn Văn A' });
     expect(w.form).toMatchObject({ form: '01/CNKD', version: '2026.2', status: 'commentary' });
     // Q1 2026 uses the Circular 18 version (2026.1, effective 2026-01-01); Q2/Q3 use Circular 50 (2026.2, effective 2026-05-13, #6785).
@@ -376,10 +376,7 @@ suite('the 01/CNKD return worksheet of a household business (#2518)', () => {
     const late = await org();
     await percentage(late, { effectiveFrom: '2026-10-01' });
     await expect(cnkd(late, 3)).rejects.toMatchObject({ code: 'HOUSEHOLD_RETURN_NOT_REQUIRED' });
-    // The income method is a later slice.
-    const income = await org();
-    await setProfile(income, { taxGroup: 3, pitMethod: 'income' });
-    await expect(cnkd(income, 3)).rejects.toMatchObject({ code: 'HOUSEHOLD_RETURN_METHOD' });
+    // The income method files the same return now (#6784 slice 3): see its own case below.
     // A profile that changes inside the quarter cannot be asked for in parts.
     const changed = await org();
     await percentage(changed);
@@ -436,6 +433,37 @@ suite('the 01/CNKD return worksheet of a household business (#2518)', () => {
     await admin((a) => a.query("INSERT INTO ludy_finance.household_return_form_version (form, version, effective_from, name, pit_methods, source, status) VALUES ('01/CNKD', '2027.1', DATE '2027-04-01', 'Tờ khai 01/CNKD', ARRAY[]::text[], 'test', 'commentary') ON CONFLICT DO NOTHING"));
     await expect(cnkd(o, 2, {}, o.household, o.owner, 2027)).rejects.toMatchObject({ code: 'HOUSEHOLD_RETURN_NOT_REQUIRED' });
     expect((await cnkd(o, 1, {}, o.household, o.owner, 2027)).form.version).toMatch(/^2026\.[123]$/);
+  });
+
+  // The income method files the same quarterly return (#6784 slice 3, Decree 68/2026 Art. 10.2.b): the VAT as for the percentage method, the provisional PIT held for the accountant, no Excel.
+  it('works out the VAT of a quarter on the income method, holds the provisional PIT with its unconfirmed rule, and refuses the Excel file', async () => {
+    const o = await org();
+    await setProfile(o, { taxGroup: 3, pitMethod: 'income' });
+    await entry(o.household, o.orgId, '2026-07-05', 'Bán hàng', [['111', 1000000, 0], ['511', 0, 1000000]]);
+    await entry(o.household, o.orgId, '2026-08-12', 'Bán hàng', [['111', 600000, 0], ['511', 0, 600000]]);
+    await entry(o.company, o.orgId, '2026-08-14', 'Bán của công ty', [['111', 999000, 0], ['511', 0, 999000]]);
+    const w = await cnkd(o, 3);
+    expect(w).toMatchObject({ method: 'income', pitHeld: true, revenue: '1600000', unassigned: '0', exempt: null, due: null, overpaid: null, commentary: true });
+    // VAT by the trade's percentage on the revenue; no PIT on a line, and the total tax is the VAT alone.
+    expect(w.lines).toEqual([{ trade: 'goods', revenue: '1600000', vatPercent: '1', pitPercent: '0', vat: '16000', pit: '0' }]);
+    expect(w.totals).toEqual({ revenue: '1600000', vat: '16000', pit: '0', tax: '16000' });
+    // The yearly rule runs without PIT (the threshold is 0 in this file): the VAT payable of the quarter, no PIT.
+    expect(w.yearToDate.payable?.vat).toBe('16000');
+    expect(Number(w.yearToDate.payable?.pit)).toBe(0);
+    // The rule is dated by the form version in force on the quarter's last day: 2026.2, from 2026-07-01, once the earlier test has confirmed it (the fixture lists the income method, as the migration leaves every version).
+    expect(w.unconfirmed).toContainEqual({ kind: 'rule', key: 'income_method_provisional_pit', effectiveFrom: '2026-07-01' });
+    // The rates of the quarter are the accountant's confirmed ones (the earlier test confirmed them from 2026-07-01), so only the income rule is unconfirmed.
+    // The Excel file is the percentage layout with PIT lines: refused while the PIT is held.
+    await expect(cnkd(o, 3, { forExport: true })).rejects.toMatchObject({ code: 'HOUSEHOLD_RETURN_PIT_HELD' });
+    // Every role that reads the ledger reads it, and a quarter before the books opened is still not required.
+    for (const who of [o.admin, o.member, o.viewer]) expect((await cnkd(o, 3, {}, o.household, who)).pitHeld).toBe(true);
+    // The percentage sheet is unchanged: PIT worked out, nothing held.
+    const p = await org();
+    await percentage(p);
+    await entry(p.household, p.orgId, '2026-07-05', 'Bán hàng', [['111', 1000000, 0], ['511', 0, 1000000]]);
+    const pw = await cnkd(p, 3);
+    expect(pw).toMatchObject({ method: 'percentage', pitHeld: false });
+    expect(pw.lines[0]).toMatchObject({ pitPercent: '0.5', pit: '5000' });
   });
 
   describe('the Decree 174 VAT cut behind the profile answer (#3710 slice 2)', () => {
@@ -618,5 +646,53 @@ suite('the 01/CNKD return worksheet of a household business (#2518)', () => {
     expect(q4.revenue).toBe('2500100');
     expect(q4.yearToDate.revenueBefore).toBe('1500000');
     expect(q4.yearToDate.revenueToDate).toBe('4000100');
+  });
+
+  it('supports monthly 01/CNKD for both percentage and income methods with YTD accumulation, due date, unfinished-month guard, and tenant isolation (#6875)', async () => {
+    const o = await org();
+    await percentage(o);
+    await entry(o.household, o.orgId, '2026-01-15', 'Bán hàng tháng 1', [['111', 2000000, 0], ['511', 0, 2000000]]);
+    await entry(o.household, o.orgId, '2026-02-10', 'Bán hàng tháng 2', [['111', 3000000, 0], ['511', 0, 3000000]]);
+    await entry(o.household, o.orgId, '2026-03-20', 'Bán hàng tháng 3', [['111', 5000000, 0], ['511', 0, 5000000]]);
+
+    const mar = await query<HouseholdCnkd>(o, 'finance.household.cnkd', { legalEntityId: o.household, year: 2026, month: 3 });
+    expect(mar.period).toEqual({ year: 2026, month: 3, from: '2026-03-01', to: '2026-03-31', dueDate: '2026-04-20' });
+    expect(mar.revenue).toBe('5000000');
+    expect(mar.totals).toEqual({ revenue: '5000000', vat: '50000', pit: '25000', tax: '75000' });
+    expect(mar.yearToDate.revenueBefore).toBe('5000000');
+    expect(mar.yearToDate.revenueToDate).toBe('10000000');
+    expect(mar.yearToDate.payable?.vat).toBe('50000');
+    expect(mar.yearToDate.payable?.pitBefore).toBe('25000');
+    expect(mar.due).toBe('75000');
+
+    // Unfinished current month (before the 2027-04-01 test retirement row above): preview succeeds, forExport refuses with HOUSEHOLD_CNKD_MONTH_OPEN.
+    const today = await admin(async (a) => (await a.query<{ d: string }>("SELECT to_char(now() AT TIME ZONE 'Asia/Ho_Chi_Minh', 'YYYY-MM-DD') AS d")).rows[0]?.d as string);
+    const openYear = Number(today.slice(0, 4));
+    const openMonth = Number(today.slice(5, 7));
+    const openMonthLastDay = new Date(Date.UTC(openYear, openMonth, 0)).toISOString().slice(0, 10);
+    const openMonthPreview = await query<HouseholdCnkd>(o, 'finance.household.cnkd', { legalEntityId: o.household, year: openYear, month: openMonth });
+    expect(openMonthPreview.period.month).toBe(openMonth);
+    expect(openMonthPreview.period.to).toBe(openMonthLastDay);
+    await expect(query<HouseholdCnkd>(o, 'finance.household.cnkd', { legalEntityId: o.household, year: openYear, month: openMonth, forExport: true })).rejects.toMatchObject({ code: 'HOUSEHOLD_CNKD_MONTH_OPEN' });
+
+    // Income method monthly worksheet: VAT & YTD work, provisional PIT is held, and forExport refuses with HOUSEHOLD_RETURN_PIT_HELD.
+    const inc = await org();
+    await setProfile(inc, { taxGroup: 3, pitMethod: 'income' });
+    await entry(inc.household, inc.orgId, '2026-01-20', 'Bán tháng 1', [['111', 1000000, 0], ['511', 0, 1000000]]);
+    await entry(inc.household, inc.orgId, '2026-02-15', 'Bán tháng 2', [['111', 4000000, 0], ['511', 0, 4000000]]);
+    const incFeb = await query<HouseholdCnkd>(inc, 'finance.household.cnkd', { legalEntityId: inc.household, year: 2026, month: 2 });
+    expect(incFeb.method).toBe('income');
+    expect(incFeb.pitHeld).toBe(true);
+    expect(incFeb.period).toEqual({ year: 2026, month: 2, from: '2026-02-01', to: '2026-02-28', dueDate: '2026-03-20' });
+    expect(incFeb.revenue).toBe('4000000');
+    expect(incFeb.totals).toEqual({ revenue: '4000000', vat: '40000', pit: '0', tax: '40000' });
+    expect(incFeb.yearToDate.revenueBefore).toBe('1000000');
+    expect(incFeb.yearToDate.revenueToDate).toBe('5000000');
+    expect(incFeb.yearToDate.payable?.vat).toBe('40000');
+    expect(incFeb.due).toBeNull();
+    await expect(query<HouseholdCnkd>(inc, 'finance.household.cnkd', { legalEntityId: inc.household, year: 2026, month: 2, forExport: true })).rejects.toMatchObject({ code: 'HOUSEHOLD_RETURN_PIT_HELD' });
+
+    // Tenant isolation: another org cannot read this org's household monthly 01/CNKD.
+    await expect(query<HouseholdCnkd>(inc, 'finance.household.cnkd', { legalEntityId: o.household, year: 2026, month: 3 })).rejects.toMatchObject({ code: 'LEGAL_ENTITY_NOT_ALLOWED', status: 403 });
   });
 });

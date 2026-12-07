@@ -3,6 +3,7 @@
 // headers and the payment's content text once; the export applies the template they pick. A template holds no person's data. Ludy writes a file and never initiates a payment. Owners and admins only:
 // the server, the database's policies and the menu all say so. No AI in this screen; it works the same with AI off.
 import { useMutation, useQuery } from '@tanstack/react-query';
+import { useParams } from '@tanstack/react-router';
 import { useState } from 'react';
 import { useTranslations } from 'use-intl';
 import { HR_BANK_CONTENT_MAX, HR_BANK_HEADER_MAX, HR_BANK_NAME_MAX, type HrBankTemplate } from '@ludy/kernel-contract';
@@ -80,7 +81,7 @@ function TemplateEditor({ template, onClose }: { template: HrBankTemplate | null
   );
 }
 
-export function HrBankTemplatesPage() {
+export function HrBankTemplatesContent() {
   const t = useTranslations('hrBankTemplates');
   const list = useQuery(orpc.hr.payroll.bankTemplates.list.queryOptions({ input: {} }));
   // A template being edited, or a new one: the editor is keyed so each opens fresh.
@@ -151,4 +152,9 @@ export function HrBankTemplatesPage() {
       {remove.error && <ErrorText>{errorMessage(remove.error)}</ErrorText>}
     </>
   );
+}
+
+export function HrBankTemplatesPage() {
+  const { slug = '' } = (useParams({ strict: false }) as { slug?: string } | undefined) ?? {};
+  return <HrBankTemplatesContent key={slug} />;
 }

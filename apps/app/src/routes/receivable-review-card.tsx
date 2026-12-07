@@ -2,14 +2,16 @@
 // The overdue receivables by invoice, for the year-end review of doubtful debts (#6881), on the Kế toán Tổng quan of a company: the longer bands (under 6 months, 6 months to under 1 year, 1 to under 2 years, 2 to under 3
 // years, 3 years or more) and each overdue invoice, read from the books (finance.receivable.review). A review aid: nothing is posted or provided for, the share per band is a reference (Circular 48/2019/TT-BTC Art. 6)
 // that waits for the accountant (#61), and the card says so. Every role reads. A household has no such list, so the screen does not mount this card for one.
-import { useQuery } from '@tanstack/react-query';
+import { useMutation, useQuery } from '@tanstack/react-query';
 import { useTranslations } from 'use-intl';
 import { RECEIVABLE_REVIEW_BANDS, type ReceivableReview } from '@ludy/kernel-contract';
+import { Button } from '@ludy/ui/components/button';
 import { Card } from '@ludy/ui/components/card';
 import { TableCell, TableRow } from '@ludy/ui/components/table';
 import { DataTable, ErrorText } from '../components/ui.tsx';
 import { useFormat } from '../i18n/provider.tsx';
-import { errorMessage, orpc } from '../lib/api.ts';
+import { apiFetch, errorMessage, getCurrentOrg, orpc } from '../lib/api.ts';
+import { exportQuery } from '../lib/legal-entity-choice.ts';
 
 // The bands and the overdue invoices of one read.
 export function ReceivableReviewTable({ data }: { data: ReceivableReview }) {
@@ -64,7 +66,7 @@ export function ReceivableReviewTable({ data }: { data: ReceivableReview }) {
                 <TableCell className="font-medium" data-label={t('colCustomer')}>
                   {i.partyName}
                 </TableCell>
-                <TableCell data-label={t('colInvoice')}>{`${i.series} ${i.number}`.trim()}</TableCell>
+                <TableCell data-label={t('colInvoice')}>{i.opening ? t('openingInvoiceName', { number: i.number }) : `${i.series} ${i.number}`.trim()}</TableCell>
                 <TableCell className="tabular-nums" data-label={t('colDue')}>
                   {f.date(i.dueDate)}
                 </TableCell>
@@ -95,6 +97,21 @@ export function ReceivableReviewCard({ legalEntityId, ready }: { legalEntityId?:
   const t = useTranslations('financeOverview.receivableReview');
   const read = useQuery({ ...orpc.financeReceivableReview.get.queryOptions({ input: legalEntityId ? { legalEntityId } : {} }), enabled: ready });
   const data = read.data;
+  // The whole list as an Excel file for the year-end working papers (#6894); it carries the same reference-only caution.
+  const download = useMutation({
+    mutationFn: async () => {
+      const response = await apiFetch(`/api/export/receivable-review.xlsx?${exportQuery({}, legalEntityId)}`);
+      const url = URL.createObjectURL(await response.blob());
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = t('exportFile', { org: getCurrentOrg() ?? 'org' });
+      // Attached for the click and revoked a moment later: some browsers start the download asynchronously.
+      document.body.appendChild(a);
+      a.click();
+      document.body.removeChild(a);
+      setTimeout(() => URL.revokeObjectURL(url), 100);
+    },
+  });
   return (
     <section aria-labelledby="overview-receivable-review" className="mt-8" data-testid="receivable-review">
       <h2 id="overview-receivable-review" className="text-sm font-semibold">
@@ -114,7 +131,15 @@ export function ReceivableReviewCard({ legalEntityId, ready }: { legalEntityId?:
             {t('loading')}
           </p>
         ) : (
-          <ReceivableReviewTable data={data} />
+          <>
+            <ReceivableReviewTable data={data} />
+            <div className="mt-3 flex flex-wrap items-center gap-3">
+              <Button variant="outline" loading={download.isPending} disabled={download.isPending || data.invoices.length === 0} onClick={() => download.mutate()} data-testid="receivable-review-export">
+                {t('export')}
+              </Button>
+              {download.error && <ErrorText>{errorMessage(download.error)}</ErrorText>}
+            </div>
+          </>
         )}
       </Card>
     </section>

@@ -45,6 +45,8 @@ import {
   XLSX_CONTENT_TYPE,
   accountParents,
   type FixedAsset,
+  CASH_FORECAST_DOCUMENTS_MAX,
+  type ReceivableReview,
   type HrBankFile,
   type HrDeclarationDocument,
   zHrBankFileQuery,
@@ -108,6 +110,7 @@ import {
   buildStatementsWorkbook,
   buildStatementsHtkkXml,
   buildFixedAssetsWorkbook,
+  buildReceivableReviewWorkbook,
   buildStockWorkbook,
   buildCnkdWorkbook,
   buildQttWorkbook,
@@ -194,6 +197,10 @@ import { BANK_FEED_HOOKS_PER_MINUTE, MAX_BANK_FEED_HOOK_BYTES, acceptBankFeedHoo
 import { MARKETPLACE_APP_PUSHES_PER_MINUTE, MARKETPLACE_PUSHES_PER_MINUTE, MARKETPLACE_PUSH_ADDRESS_PER_MINUTE, MAX_MARKETPLACE_PUSH_BYTES, acceptMarketplaceAppPush, acceptMarketplacePush, isMarketplaceHookKey } from './marketplace-push-hook.ts';
 import type { PartnerApp } from './marketplace-partner-app.ts';
 import {
+  BITBUCKET_EVENT_HEADER,
+  BITBUCKET_REQUEST_UUID_HEADER,
+  BITBUCKET_SIGNATURE_HEADER,
+  BITBUCKET_WEBHOOK_PATH,
   GITHUB_DELIVERY_HEADER,
   GITHUB_EVENT_HEADER,
   GITHUB_PAT_HOOK_BUDGET_PER_MINUTE,
@@ -201,6 +208,10 @@ import {
   GITHUB_SIGNATURE_HEADER,
   GITHUB_WEBHOOK_ADDRESS_LIMIT_PER_MINUTE,
   GITHUB_WEBHOOK_PATH,
+  GITLAB_EVENT_HEADER,
+  GITLAB_EVENT_UUID_HEADER,
+  GITLAB_TOKEN_HEADER,
+  GITLAB_WEBHOOK_PATH,
   MAX_GITHUB_WEBHOOK_BYTES,
   acceptGithubAppWebhook,
   acceptGithubPatHook,
@@ -365,7 +376,8 @@ import {
 } from './sign-link.ts';
 import { bookingFeed, renderBookingFeedIcs } from './booking-feed.ts';
 import { CALENDAR_FEED_HITS_PER_MINUTE, calendarFeed, renderIcs } from './calendar-feed.ts';
-import { BIO_HITS_PER_MINUTE, BIO_PAGE_CSP, bioGo, bioImage, bioView, renderBioPage } from './bio-page.ts';
+import { notesTodoFeed, renderTodoFeedIcs } from './notes-todo-feed.ts';
+import { BIO_HITS_PER_MINUTE, BIO_INQUIRY_BODY_MAX, BIO_INQUIRY_PER_SLUG_PER_MINUTE, BIO_INQUIRY_REQUESTS_PER_MINUTE, BIO_PAGE_CSP, bioGo, bioImage, bioInquirySubmit, bioView, renderBioPage } from './bio-page.ts';
 import {
   EMAIL_SIGNUP_PER_FORM_PER_MINUTE,
   EMAIL_SIGNUP_SUBMITS_PER_MINUTE,
@@ -678,6 +690,7 @@ export interface HttpDeps {
   calendarFeedLimit?: RateLimiter;
   // The per-client budget of link-in-bio pages, their links and images (#707), replaceable in tests.
   bioLimit?: RateLimiter;
+  bioInquiryLimits?: { requests?: RateLimiter; perSlug?: RateLimiter };
   // The public booking page (#1318): page reads, requests per address, and requests per event type.
   bookingLimits?: { views: RateLimiter; requests: RateLimiter; perType: RateLimiter; polls: RateLimiter };
   // Checks a booking request's Turnstile token (#1353); unset, built from TURNSTILE_SECRET when the deployment sets it.
@@ -1794,46 +1807,73 @@ export function createHttpApp(deps: HttpDeps) {
 
     const githubPatBroker = deps.channels?.broker ?? deps.broker;
     if (githubPatBroker && githubPatBroker.id !== 'none') {
-      app.post(
-        GITHUB_PAT_WEBHOOK_PATH,
-        async (c, next) => {
-          if (!isGithubHookKey(c.req.param('hookKey'))) return c.json({ code: 'NOT_FOUND' }, 404);
-          const decision = githubAddressLimit.take(clientBucket(clientIp(c, config.TRUSTED_PROXY_HOPS)));
-          if (!decision.allowed) {
-            warnIfUntrustedProxy(c, config.TRUSTED_PROXY_HOPS);
-            c.header('retry-after', String(decision.retryAfterSeconds));
-            return c.json({ code: 'RATE_LIMITED', retryAfterSeconds: decision.retryAfterSeconds }, 429);
-          }
-          await next();
-        },
-        bodyLimit({ maxSize: MAX_GITHUB_WEBHOOK_BYTES }),
-        async (c) => {
-          try {
-            const outcome = await acceptGithubPatHook(
-              runtime,
-              {
-                hookKey: c.req.param('hookKey'),
-                signature256: c.req.header(GITHUB_SIGNATURE_HEADER),
-                eventType: c.req.header(GITHUB_EVENT_HEADER),
-                deliveryId: c.req.header(GITHUB_DELIVERY_HEADER),
-                body: new Uint8Array(await c.req.arrayBuffer()),
-              },
-              githubPatHookBudget,
-              githubBilling,
-            );
-            if (outcome.status === 404) return c.json({ code: 'NOT_FOUND' }, 404);
-            if (outcome.status === 429) {
-              c.header('retry-after', String(outcome.retryAfterSeconds));
-              return c.json({ code: 'RATE_LIMITED', retryAfterSeconds: outcome.retryAfterSeconds }, 429);
+      const mountGitHookRoute = (
+        path: string,
+        provider: 'github_pat' | 'gitlab_pat' | 'bitbucket_token',
+        headers: { readonly sig: string; readonly event: string; readonly delivery: string },
+        logTag: string,
+      ) => {
+        app.post(
+          path,
+          async (c, next) => {
+            if (!isGithubHookKey(c.req.param('hookKey') ?? '')) return c.json({ code: 'NOT_FOUND' }, 404);
+            const decision = githubAddressLimit.take(clientBucket(clientIp(c, config.TRUSTED_PROXY_HOPS)));
+            if (!decision.allowed) {
+              warnIfUntrustedProxy(c, config.TRUSTED_PROXY_HOPS);
+              c.header('retry-after', String(decision.retryAfterSeconds));
+              return c.json({ code: 'RATE_LIMITED', retryAfterSeconds: decision.retryAfterSeconds }, 429);
             }
-            if (outcome.status === 202) return c.json({ queued: outcome.queued }, 202);
-            if (outcome.status === 200) return c.json({ ok: true, ignored: true }, 200);
-            return c.json({ code: outcome.code }, outcome.status);
-          } catch (error) {
-            console.error('[projects-github-hook] request failed:', error instanceof Error ? error.name : 'error');
-            return c.json({ code: 'INTERNAL' }, 500);
-          }
-        },
+            await next();
+          },
+          bodyLimit({ maxSize: MAX_GITHUB_WEBHOOK_BYTES }),
+          async (c) => {
+            try {
+              const outcome = await acceptGithubPatHook(
+                runtime,
+                {
+                  hookKey: c.req.param('hookKey') ?? '',
+                  provider,
+                  signature256: c.req.header(headers.sig),
+                  eventType: c.req.header(headers.event),
+                  deliveryId: c.req.header(headers.delivery),
+                  body: new Uint8Array(await c.req.arrayBuffer()),
+                },
+                githubPatHookBudget,
+                githubBilling,
+              );
+              if (outcome.status === 404) return c.json({ code: 'NOT_FOUND' }, 404);
+              if (outcome.status === 429) {
+                c.header('retry-after', String(outcome.retryAfterSeconds));
+                return c.json({ code: 'RATE_LIMITED', retryAfterSeconds: outcome.retryAfterSeconds }, 429);
+              }
+              if (outcome.status === 202) return c.json({ queued: outcome.queued }, 202);
+              if (outcome.status === 200) return c.json({ ok: true, ignored: true }, 200);
+              return c.json({ code: outcome.code }, outcome.status);
+            } catch (error) {
+              console.error(`[${logTag}] request failed:`, error instanceof Error ? error.name : 'error');
+              return c.json({ code: 'INTERNAL' }, 500);
+            }
+          },
+        );
+      };
+
+      mountGitHookRoute(
+        GITHUB_PAT_WEBHOOK_PATH,
+        'github_pat',
+        { sig: GITHUB_SIGNATURE_HEADER, event: GITHUB_EVENT_HEADER, delivery: GITHUB_DELIVERY_HEADER },
+        'projects-github-hook',
+      );
+      mountGitHookRoute(
+        GITLAB_WEBHOOK_PATH,
+        'gitlab_pat',
+        { sig: GITLAB_TOKEN_HEADER, event: GITLAB_EVENT_HEADER, delivery: GITLAB_EVENT_UUID_HEADER },
+        'projects-gitlab-hook',
+      );
+      mountGitHookRoute(
+        BITBUCKET_WEBHOOK_PATH,
+        'bitbucket_token',
+        { sig: BITBUCKET_SIGNATURE_HEADER, event: BITBUCKET_EVENT_HEADER, delivery: BITBUCKET_REQUEST_UUID_HEADER },
+        'projects-bitbucket-hook',
       );
     }
   }
@@ -2359,7 +2399,8 @@ export function createHttpApp(deps: HttpDeps) {
   // lookup logs the database error, never the request. An unknown, malformed or revoked token is a plain 404.
   const socialFeeds = runtime.installed('social');
   const bookingFeeds = runtime.installed('crm');
-  if (socialFeeds || bookingFeeds) {
+  const todoFeeds = runtime.installed('notes');
+  if (socialFeeds || bookingFeeds || todoFeeds) {
     const calendarFeedLimit = deps.calendarFeedLimit ?? new RateLimiter({ perMinute: CALENDAR_FEED_HITS_PER_MINUTE });
     app.get('/cal/:file', async (c) => {
       const decision = calendarFeedLimit.take(clientBucket(clientIp(c, config.TRUSTED_PROXY_HOPS)));
@@ -2381,6 +2422,10 @@ export function createHttpApp(deps: HttpDeps) {
         if (token && ics === null && bookingFeeds) {
           const feed = await bookingFeed(runtime, token);
           if (feed) ics = renderBookingFeedIcs(feed, appUrl(config), now, config.BRAND_NAME);
+        }
+        if (token && ics === null && todoFeeds) {
+          const feed = await notesTodoFeed(runtime, token);
+          if (feed) ics = renderTodoFeedIcs(feed, appUrl(config), now, config.BRAND_NAME);
         }
         if (ics === null) return c.text('Không tìm thấy lịch này', 404, headers);
         return c.body(ics, 200, { ...headers, 'content-type': 'text/calendar; charset=utf-8' });
@@ -4241,8 +4286,8 @@ export function createHttpApp(deps: HttpDeps) {
 
   if (runtime.installed('social')) {
     const reviewLimits = deps.reviewLimits ?? { views: new RateLimiter({ perMinute: REVIEW_VIEWS_PER_MINUTE }), answers: new RateLimiter({ perMinute: REVIEW_ANSWERS_PER_MINUTE }) };
-    const reviewBudget = (c: Context, bucket: RateLimiter) => {
-      const decision = bucket.take(clientBucket(clientIp(c, config.TRUSTED_PROXY_HOPS)));
+    const reviewBudget = (c: Context, bucket: RateLimiter, key = clientBucket(clientIp(c, config.TRUSTED_PROXY_HOPS))) => {
+      const decision = bucket.take(key);
       if (decision.allowed) return null;
       // Behind a proxy that is not trusted, every client shares one budget: say so, as the auth and stream routes do.
       warnIfUntrustedProxy(c, config.TRUSTED_PROXY_HOPS);
@@ -4289,8 +4334,11 @@ export function createHttpApp(deps: HttpDeps) {
       }
     });
     // An org's link-in-bio page (#707): the page, its counted links and its images, under one per-client budget. An
-    // unpublished or unknown page is a plain 404 for all three.
+    // unpublished or unknown page is a plain 404 for all three. Inquiry submissions (#6828) share the booking-page
+    // abuse gate pattern: tighter per-IP and per-slug budgets plus a 4 KB body cap.
     const bioLimit = deps.bioLimit ?? new RateLimiter({ perMinute: BIO_HITS_PER_MINUTE });
+    const bioInquiryLimit = deps.bioInquiryLimits?.requests ?? new RateLimiter({ perMinute: BIO_INQUIRY_REQUESTS_PER_MINUTE });
+    const bioInquiryPerSlug = deps.bioInquiryLimits?.perSlug ?? new RateLimiter({ perMinute: BIO_INQUIRY_PER_SLUG_PER_MINUTE });
     const notFound = (c: Context) => c.text('Không tìm thấy trang này', 404);
     app.get('/b/:slug', async (c) => {
       const limited = reviewBudget(c, bioLimit);
@@ -4299,7 +4347,37 @@ export function createHttpApp(deps: HttpDeps) {
         const slug = c.req.param('slug');
         const view = await bioView(runtime, slug);
         if (!view) return notFound(c);
-        return c.html(renderBioPage(slug, view, config.BRAND_NAME), 200, { 'content-security-policy': BIO_PAGE_CSP, 'cache-control': 'no-store', 'x-content-type-options': 'nosniff', 'referrer-policy': 'no-referrer' });
+        const inquiryStatus = c.req.query('inquiry') === 'sent' ? 'sent' : undefined;
+        return c.html(renderBioPage(slug, view, config.BRAND_NAME, inquiryStatus), 200, { 'content-security-policy': BIO_PAGE_CSP, 'cache-control': 'no-store', 'x-content-type-options': 'nosniff', 'referrer-policy': 'no-referrer' });
+      } catch (error) {
+        return problem(c, error);
+      }
+    });
+    app.post('/b/:slug/inquiry', bodyLimit({ maxSize: BIO_INQUIRY_BODY_MAX }), async (c) => {
+      const slug = c.req.param('slug');
+      const limited = reviewBudget(c, bioInquiryLimit) ?? reviewBudget(c, bioInquiryPerSlug, slug);
+      if (limited) return limited;
+      c.header('cache-control', 'no-store');
+      c.header('referrer-policy', 'no-referrer');
+      const contentType = c.req.header('content-type') ?? '';
+      const isJson = contentType.toLowerCase().includes('application/json');
+      let payload: unknown = null;
+      if (isJson) {
+        payload = await c.req.json().catch(() => null);
+      } else {
+        const form = await c.req.parseBody().catch(() => null);
+        if (form && typeof form === 'object') {
+          const obj: Record<string, unknown> = {};
+          for (const [k, v] of Object.entries(form)) {
+            if (typeof v === 'string') obj[k] = v;
+          }
+          payload = obj;
+        }
+      }
+      try {
+        const result = await bioInquirySubmit(runtime, slug, payload);
+        if (!result) return notFound(c);
+        return isJson ? c.json({ accepted: true }, 202) : c.redirect(`/b/${slug}?inquiry=sent`, 303);
       } catch (error) {
         return problem(c, error);
       }
@@ -5113,7 +5191,8 @@ export function createHttpApp(deps: HttpDeps) {
       const effectiveScopes = desktopCaptureOn ? extension.scopes : extension.scopes.filter((s) => s !== 'meetings' && s !== 'agenda');
       const needsMeetings = desktopCaptureOn && runtime.installed('meetings') && (effectiveScopes.includes('meetings') || effectiveScopes.includes('agenda'));
       const needsNotes = runtime.installed('notes') && effectiveScopes.includes('notes');
-      const meetingsOn = needsMeetings ? await requireAppOn(extension.orgId, 'meetings') : false;
+      const checkOrgMeetings = (extension.client === 'desktop' || needsMeetings) && desktopCaptureOn && runtime.installed('meetings');
+      const orgMeetingsOn = checkOrgMeetings ? await requireAppOn(extension.orgId, 'meetings') : false;
       const notesOn = needsNotes ? await requireAppOn(extension.orgId, 'notes') : false;
       return c.json({
         tokenId: extension.tokenId,
@@ -5123,9 +5202,12 @@ export function createHttpApp(deps: HttpDeps) {
         client: extension.client ?? 'extension',
         expiresAt: extension.expiresAt,
         features: {
-          meetings: desktopCaptureOn && effectiveScopes.includes('meetings') && meetingsOn,
-          agenda: desktopCaptureOn && effectiveScopes.includes('agenda') && meetingsOn,
+          meetings: desktopCaptureOn && effectiveScopes.includes('meetings') && orgMeetingsOn,
+          agenda: desktopCaptureOn && effectiveScopes.includes('agenda') && orgMeetingsOn,
           notes: effectiveScopes.includes('notes') && notesOn,
+        },
+        orgFeatures: {
+          meetings: orgMeetingsOn,
         },
       });
     } catch (error) {
@@ -7187,6 +7269,30 @@ export function createHttpApp(deps: HttpDeps) {
       }
     });
 
+    // The overdue receivables by invoice (#6894), for the year-end review of doubtful debts: the list of finance.receivable.review with every invoice (not the card's first rows), in one sheet, with the reference-only caution. A read
+    // that hit a bound is refused (EXPORT_TOO_LARGE) rather than given as a file that looks complete.
+    app.get('/api/export/receivable-review.xlsx', async (c) => {
+      try {
+        const user = c.get('user');
+        const orgSlug = readOrgHeader(c);
+        const orgId = await resolveOrg(runtime, user, orgSlug);
+        const review = await runtime.query<ReceivableReview>('finance.receivable.review', { ...entityQuery(c), rows: CASH_FORECAST_DOCUMENTS_MAX }, { actor: actorOf(user), orgId });
+        if (review.truncated) throw new DomainError('EXPORT_TOO_LARGE', 422, 'Quá nhiều hóa đơn hoặc khách hàng còn nợ để xuất một lần; hãy chọn một pháp nhân hoặc liên hệ kế toán');
+        const bytes = await buildReceivableReviewWorkbook(review, orgSlug ?? '', config.BRAND_NAME);
+        // The export's audit row (the number of invoices listed, the entity read). No row, no download.
+        await runtime.execute('finance.receivable.export', { invoices: review.invoices.length, legalEntityId: review.legalEntityId }, { actor: actorOf(user), orgId });
+        return new Response(body(bytes), {
+          headers: {
+            'content-type': 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+            'content-disposition': attachmentDisposition(orgSlug, [brandSlug(config.BRAND_NAME), 'no-phai-thu-qua-han', ORG_SLUG], 'xlsx'),
+            'cache-control': 'private, no-store',
+          },
+        });
+      } catch (error) {
+        return problem(c, error);
+      }
+    });
+
     // The most rows one stock workbook holds (items in the report, moves in a card): the file is built in memory.
     const STOCK_EXPORT_LIMIT = 20_000;
     // The stock reports of one month (#2513), ?month=2026-09: Nhập xuất tồn and, with &itemId=<id>, the stock card of that item. The queries check the month and the roles (422 and 403
@@ -7400,7 +7506,7 @@ export function createHttpApp(deps: HttpDeps) {
         const actor = actorOf(user);
         const input = await householdWorksheetBody(c);
         const sheetData = await runtime.query<HouseholdCnkd>('finance.household.cnkd', { ...input, forExport: true }, { actor, orgId });
-        const period = `${sheetData.period.year}-Q${sheetData.period.quarter}`;
+        const period = sheetData.period.month !== undefined ? `${sheetData.period.year}-${String(sheetData.period.month).padStart(2, '0')}` : `${sheetData.period.year}-Q${sheetData.period.quarter}`;
         const bytes = await buildCnkdWorkbook(sheetData, config.BRAND_NAME);
         // The file name is built before the audit row is written, as for the household books above.
         const disposition = attachmentDisposition(orgSlug, [brandSlug(config.BRAND_NAME), 'to-khai-01-cnkd', period, ORG_SLUG], 'xlsx');

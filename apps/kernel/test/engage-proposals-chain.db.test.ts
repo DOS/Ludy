@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// The chain grant -> proposal -> approver -> action of an Engage twin, and the authority it runs under (epic #3857, E4, issue #3863; Platform PO conditions of 2026-11-19): the catalog holds exactly the 18 twins
+// The chain grant -> proposal -> approver -> action of an Engage twin, and the authority it runs under (epic #3857, E4, issue #3863; Platform PO conditions of 2026-11-19): the catalog holds exactly the 19 twins
 // with their scope and kind; a grant's call runs nothing of the twin; the nested original's audit row names the approver as its actor and the proposal as its cause, never the grant; and a person who may not approve
 // (a member, a viewer, an owner demoted after the ask) is refused and nothing runs. Set LUDY_TEST_ADMIN_URL (or CROVE_TEST_ADMIN_URL) to a superuser URL; each run makes its own database.
 import { randomUUID } from 'node:crypto';
@@ -40,7 +40,7 @@ suite('the chain of an Engage twin (#3863)', () => {
     return id;
   };
 
-  it('holds exactly the 18 twins in the catalog, each with its scope and kind, and no other row', async () => {
+  it('holds exactly the 19 twins in the catalog, each with its scope and kind, and no other row', async () => {
     const rows = (await h.q<{ command: string; scope: string; kind: string; adr: string }>('SELECT command, scope, kind, adr FROM ludy_kernel.mcp_proposal_command ORDER BY command')).rows;
     expect(rows).toEqual(ENGAGE_PROPOSALS.map((p) => ({ command: p.command, scope: p.scope, kind: p.kind, adr: 'ADR-0051' })).sort((a, b) => (a.command < b.command ? -1 : 1)));
   });
@@ -72,7 +72,7 @@ suite('the chain of an Engage twin (#3863)', () => {
     expect((await audit('kernel.conversation.reply', made.proposalId))[0]?.detail).toMatchObject({ under_proposal: made.proposalId });
     // And the approval itself is the person's, with the policy it ran under.
     const approval = await audit('kernel.proposal.approve');
-    expect(approval.at(-1)?.detail).toMatchObject({ policy_version: 23, aal: 'aal2' });
+    expect(approval.at(-1)?.detail).toMatchObject({ policy_version: 26, aal: 'aal2' });
   });
 
   // What a decision tells the connected app that proposed (#6817): one outbox event of ids and the outcome word, never the reason, raised in the deciding transaction by approve (the nested R3 path above), reject and

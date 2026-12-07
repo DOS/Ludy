@@ -14,6 +14,7 @@ Ranked for Vietnamese one-person companies and SMEs ("fit" is how much of their 
 | 4 | **Telegram** (bot chats, then Telegram Business) | Low to medium; strong in some communities, trading and tech | Yes: Bot API, webhook with a secret header | None for a bot; Telegram Premium on the owner's own account for Business mode [S] | Free for the business; Ludy never turns on paid broadcasts [O] | **Build** | P2 |
 | 5 | **Threads** (replies) | Low to medium; cheap because it reuses Meta's machinery | Yes: read and manage replies on the business's own posts [O] | New scopes, so a reconnect | Free | **Build** | P2 |
 | 6 | **YouTube** (comments) | Medium for creators and product-video sellers | Yes: Data API v3 comments, no push found [U] | Quota: 10,000 units a day per project [O]; a quota extension for Ludy Cloud | Free inside the quota | **Build** | P2 |
+| 7 | **Google Business Profile** (Google Maps reviews) | High for local shops, F&B, clinics and service SMEs | Yes: My Business API v4 reviews list and reply, polling (no webhook) [O] | Google Basic API Access approval for the project (same gate as GBP posts) | Free | **Build** (owner decision 2026-12-06, #6827) | P2 |
 
 Left out, with reasons, in section 8: Zalo personal accounts, Viber, LINE, SMS, Instagram and Facebook (already built), email (built), Telegram groups, WhatsApp templates and marketing broadcasts.
 
@@ -235,6 +236,27 @@ The fit is the highest of any channel here for hộ kinh doanh (most of their cu
 - **Buyer data limits conflict with the inbox default.** Buyer personal data is masked and may be kept only about 90 days (Lazada's security guide; Shopee's data protection policy quoted by a partner; TikTok Shop's review asks for a retention schedule), against Hộp thư's default of 24 months. A marketplace channel would need its own 90-day retention default and deletion on disconnect.
 - **Revisit** after #2523 answers and #2522 shows which sellers can connect their own app. No build issue now; the PO decides whether an Icebox issue (P3) records the idea.
 
+### 4.7 Google Business Profile: Google Maps reviews (build, P2, #6827)
+
+**Why (owner decision 2026-12-06, Engage PO popup).** Local SMEs (shops, clinics, cafes, workshops) receive Google Maps reviews every month and reply to them publicly. Ludy already connects Google Business Profile locations with the `https://www.googleapis.com/auth/business.manage` grant (`packages/channel/src/google-business.ts`), so reviews reuse the same connection and sealed tokens with no new OAuth scope and no extra setup.
+
+| Need | What | Tag |
+|---|---|---|
+| Scope | `https://www.googleapis.com/auth/business.manage` (already requested when connecting a location for GBP posts) | [O] |
+| Gate | Google Basic API Access approval on the Google Cloud project (`CHANNEL_GOOGLE_BUSINESS=true`, `CHANNEL_GOOGLE_BUSINESS_HISTORY=true` default) | [O] |
+| Poll (list reviews) | `GET https://mybusiness.googleapis.com/v4/{accounts/*/locations/*}/reviews?pageSize=50&orderBy=updateTime%20desc` (optional `pageToken`). No push webhook is used; polling is bounded per location (at most 3 pages of 50 reviews per pass, adaptive interval 15/30/60/120 min, 30-minute overlap, 429 rate-limit backoff) | [O], [live] |
+| Reply | `PUT https://mybusiness.googleapis.com/v4/{accounts/*/locations/*}/reviews/{reviewId}/reply` with `{ comment }`, up to 4,096 characters (`CONVERSATION_GOOGLE_BUSINESS_REPLY_MAX`). One public reply per review; updating replaces it. Cross-location review ids are refused by the adapter | [O], [live] |
+| Hide | Not supported by Google Maps (a business cannot hide a review): `canHide: false` | [O] |
+| Window | None (`windowHours: null`): a business may reply to a review at any time | [O] |
+| Tainted data and AI | Reviewer display name and review comment are tainted external data. Unanswered reviews from the last 24 hours raise the deterministic wake event `engage.review_new` (`{ conversation_id, since }`, zero text/PII) for Dy (`ludy.engage.write`). Dy reads the review through `ludy_conversation_get` and proposes a reply via `kernel.conversation.reply_approved` (R2 public); a person approves before it is sent. With AI off, reviews list in Hộp thư and a person replies by hand through `kernel.conversation.reply` | [docs] |
+
+**Built in [#6827](https://github.com/DOS/Ludy/issues/6827):**
+- Adapter in `packages/channel/src/google-business-conversation.ts` exposed on `GoogleBusinessPublisher.conversations` (`packages/channel/src/google-business.ts`), reusing `GOOGLE_BUSINESS_HOSTS` (`mybusiness.googleapis.com`), `business.manage`, and sealed tokens.
+- Provider rule `google_business: { kinds: ['comment_thread'], replyMax: 4096, canHide: false, windowHours: null }`; review threads have `external_post_id = NULL` (location-scoped, never colliding with `social.post_comment_new`).
+- Bounded per-location polling with adaptive backoff (`15, 30, 60, 120` min) and 429 `quota_blocked_until` guard in `kernel.conversation.history_begin` and `kernel.conversation.history_record`.
+- Wake event `engage.review_new` registered in `ENGAGE_WAKE_RULES`, `LINE_WAKE_EVENTS`, `ludy_kernel.mcp_wake_event_type` (migration `20270508150000`), and `kernel.wake.conversations` (`reviews: [{ id, since }]`).
+- Live check on a real location waits for Google Basic API Access approval (person-only step).
+
 ## 5. Who pays what
 
 | Channel | Who pays | What | Could it cost Ludy? |
@@ -244,6 +266,7 @@ The fit is the highest of any channel here for hộ kinh doanh (most of their cu
 | TikTok | The business, on its own account | No fee found [U] | No |
 | Threads | Nobody | Free | No |
 | YouTube | Nobody | Quota, not money; Ludy Cloud needs an extension (time) | No |
+| Google Business Profile | Nobody | Free under Basic API Access (rate-limited per location) | No |
 | All | **The AI draft**: model tokens through the AI budget meter, as today | A cost per draft, bounded by the org's monthly AI budget and half the daily limit | Only the existing metered AI cost, which the owner already approved |
 
 If any build issue finds a fee that would land on Ludy (an API plan, a partner fee, a per-message charge on Ludy's own account), it stops and the PO asks the owner. Nothing in this plan needs that approval today.
@@ -254,6 +277,7 @@ If any build issue finds a fee that would land on Ludy (an API plan, a partner f
 - **Telegram:** a bot from @BotFather; for Business mode, a Telegram Premium account and the bot connected in its settings.
 - **TikTok:** a TikTok Business Account, Ludy's app registered with TikTok and an application for Business Messaging access.
 - **Threads and YouTube:** the same apps Ludy already uses, with the extra scopes added and approved (App Review for Threads' reply scopes [U]; Google verification for the comment scope [U]); for YouTube on Ludy Cloud, a quota extension request.
+- **Google Business Profile:** Basic API Access approval on the Google Cloud project (`CHANNEL_GOOGLE_BUSINESS=true`) and a person's live check on a real verified location (#6827).
 - **Legal:** the lawyer's read of Meta's and TikTok's rules on stored customer messages, already queued in [conversations.md](conversations.md) section 12, before Ludy Cloud serves other businesses.
 
 ## 7. The live check
@@ -269,16 +293,17 @@ The rows each runbook must settle (**[PERSON]** acts, **[AGENT]** reads the logs
 | TikTok | API access granted; webhook signature; the regions; a direct message in and out inside 48 hours; whether any comment list and reply endpoint exists for a business account |
 | Threads | The reply scopes granted; replies read and webhooked; the reply publishing limit; hide and unhide of a top-level reply; the webhook signing secret |
 | YouTube | The scope and verification state; units used by one poll and one reply against the day's quota; a reply appears on YouTube; polling interval against the budget |
+| Google Business Profile | Basic API Access active; reviews poll bounded per location; star rating and comment appear in Hộp thư; a reply appears on Google Maps; existing owner reply echoes as outbound |
 
 ## 8. What is left out, and why
 
 - **Marketplace buyer chat (Shopee, Lazada, TikTok Shop):** section 4.6.
 - **WhatsApp templates, marketing broadcasts and business-initiated messages:** the business is billed per message and a mistaken send costs money and quality rating. Templates are a later slice with their own approval flow and a person's confirmation of the cost; they are not a rule of this plan. Also out: marking messages read, typing indicators, outbound images and documents, WhatsApp groups, calling.
-- **Zalo personal accounts:** no official API; Zalo OA is already built (CV5). Zalo's own out-of-window messages stay refused (the plan's rule), and ZNS notification messages are a different, paid product.
+- **Zalo personal accounts and ZNS:** no official API for personal accounts; Zalo OA is already built (CV5). Zalo's own out-of-window customer-care messages stay refused (the plan's rule). **Amended by owner decision 2026-12-06 (#6829):** Zalo ZNS is allowed **for booking reminders only**, using a fixed Zalo-approved template approved once by the owner in Ludy (never AI-generated text), enforced under an owner-set monthly VND money cap (hard-stopped at the cap, like automated Boost), using customer phone numbers only with recorded PDPL consent. Automatic 24h/1h booking reminders run even when AI is off; Dy may propose one-off ZNS booking reminder notices through MCP (`ludy_booking_zns_remind` -> `crm.booking.zns_remind_approved`), which a person approves in Ludy. Marketing broadcasts, non-booking ZNS templates, and free-form ZNS text remain out of scope. Person-only prerequisites before live sends: verified Zalo OA, Zalo-approved booking reminder template, prepaid ZNS wallet on the business's own account, and PDPL consent wording review (lawyer, #62).
 - **Viber, LINE, SMS, WeChat, Signal and others:** not researched in this pass. None was in the owner's list, none is a first channel for Vietnamese small businesses by the figures found [S], and some are paid per message (an official Viber Business and SMS bill the sender), which this plan treats as out of scope until the owner names them.
 - **Telegram groups and channels' comments:** noise and no customer relationship in v1.
 - **Instagram, Facebook Messenger and Page comments, Zalo OA, email:** built; their live checks are the PO's with the owner.
-- **Auto-reply on any channel:** none, as everywhere in the core (no auto-send, section 5.6 of [conversations.md](conversations.md)).
+- **Auto-reply on any channel:** amended by owner decision 2026-12-06 (#6830, section 5.6 of [conversations.md](conversations.md)). One fixed, owner/admin-approved away message outside working hours is allowed on Messenger (`facebook_page`) and Zalo OA (`zalo_oa`) only (at most once per conversation per Vietnam day, inside the platform reply window, never AI-generated, no loops); WhatsApp and all other channels remain excluded, and AI auto-send remains forbidden everywhere.
 - **Deleting or removing others' content on a platform:** out of v1 everywhere (irreversible).
 
 ## 9. Build order and the issues
@@ -292,6 +317,7 @@ Each channel is one end-to-end issue (migration if any, server, contract, UI, te
 | 3 | [#3133](https://github.com/DOS/Ludy/issues/3133) Threads (P2) | Reuses Meta's machinery and the Social post tab; a comment channel on a second platform |
 | 4 | [#3134](https://github.com/DOS/Ludy/issues/3134) YouTube (P2) | Needs the polling reconcile and the quota budget, which is its own design; quota extension in parallel |
 | 5 | [#3135](https://github.com/DOS/Ludy/issues/3135) TikTok (P2, access-gated) | Starts when access is granted; its first step is reading the pages and applying (owner action) |
+| 6 | [#6827](https://github.com/DOS/Ludy/issues/6827) Google Business Profile reviews (P2, Basic API Access gated) | Owner decision 2026-12-06; reuses `business.manage` grant and sealed tokens, wakes `engage.review_new` for Dy |
 | later | Marketplaces, no issue yet | After #2523 and #2522 (section 4.6) |
 
 Every issue starts by reading the official pages and upgrading the tags of its section (section 2), and ends with its live-check runbook (section 7).

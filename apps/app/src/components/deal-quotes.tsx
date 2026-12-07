@@ -557,9 +557,9 @@ export function DealQuotes({ deal, canEdit, onClose }: { deal: Deal; canEdit: bo
     }),
   );
   return (
-    <section className="space-y-3 rounded-lg border border-border p-4" aria-label={t('title', { deal: deal.title })} data-testid="deal-quotes">
+    <section className="space-y-4" aria-label={t('title', { deal: deal.title })} data-testid="deal-quotes">
       <div className="flex flex-wrap items-center justify-between gap-2">
-        <h3 className="text-base font-medium">{t('title', { deal: deal.title })}</h3>
+        <h3 className="text-sm font-semibold text-foreground">{t('title', { deal: deal.title })}</h3>
         <div className="flex flex-wrap gap-2">
           {canEdit && (
             <Button size="sm" loading={create.isPending} onClick={() => create.mutate({ dealId: deal.id, lines: [] })}>

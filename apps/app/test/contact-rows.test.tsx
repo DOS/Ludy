@@ -40,7 +40,7 @@ function render(mode: 'people' | 'companies', contact: Contact, locale: 'vi' | '
         <IntlProvider locale={locale} messages={catalog(locale)}>
           <table>
             <tbody>
-              <ContactRows mode={mode} contact={contact} open={false} onToggle={() => undefined} canEdit columns={5} />
+              <ContactRows mode={mode} contact={contact} open={false} onToggle={() => undefined} />
             </tbody>
           </table>
         </IntlProvider>

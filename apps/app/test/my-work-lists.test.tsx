@@ -72,6 +72,7 @@ const makeTodo = (overrides: Partial<TodoSummary> = {}): TodoSummary => ({
   dueOn: null,
   dueAt: null,
   dueTime: null,
+  deadlineDate: null,
   durationMinutes: null,
   calendarEventId: null,
   timeZone: 'Asia/Ho_Chi_Minh',

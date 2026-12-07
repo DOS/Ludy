@@ -17,7 +17,7 @@ import { Card } from '@ludy/ui/components/card';
 import { Label } from '@ludy/ui/components/label';
 import { NativeSelect, NativeSelectOption } from '@ludy/ui/components/native-select';
 import { TableCell, TableRow } from '@ludy/ui/components/table';
-import { DataTable, ErrorText, TableSkeleton } from './ui.tsx';
+import { DataTable, ErrorText, Notice, TableSkeleton } from './ui.tsx';
 import { useFormat } from '../i18n/provider.tsx';
 import { client, errorMessage, orpc } from '../lib/api.ts';
 
@@ -100,6 +100,7 @@ export function HrExecutiveDashboard({
   const [legalEntityId, setLegalEntityId] = useState('');
   const [trendTab, setTrendTab] = useState<TrendTab>('payroll');
   const [digestResult, setDigestResult] = useState<HrExecutiveDigestResult | null>(digestOverride ?? null);
+  const [exportNotice, setExportNotice] = useState<string | null>(null);
   const tabRefs = useRef<Record<TrendTab, HTMLButtonElement | null>>({
     payroll: null,
     overtime: null,
@@ -124,6 +125,7 @@ export function HrExecutiveDashboard({
   });
 
   const exportFile = useMutation({
+    onMutate: () => setExportNotice(null),
     mutationFn: async (format: 'xlsx' | 'pdf') => {
       const targetEntity =
         legalEntityId || selectedEntityOverride || dashboardOverride?.legalEntityId || dashboardQuery.data?.legalEntityId;
@@ -137,6 +139,7 @@ export function HrExecutiveDashboard({
       downloadBase64File(res.filename, res.contentType, res.dataBase64);
       return res;
     },
+    onSuccess: (res) => setExportNotice(res.filename),
   });
 
   const askDigest = useMutation({
@@ -178,11 +181,13 @@ export function HrExecutiveDashboard({
   const handleEntityChange = (nextId: string) => {
     setLegalEntityId(nextId);
     setDigestResult(null);
+    setExportNotice(null);
   };
 
   const handleMonthsChange = (nextMonths: HrExecutiveWindowMonths) => {
     setMonths(nextMonths);
     setDigestResult(null);
+    setExportNotice(null);
   };
 
   const handleTabKeyDown = (e: KeyboardEvent<HTMLButtonElement>, current: TrendTab) => {
@@ -290,6 +295,11 @@ export function HrExecutiveDashboard({
         {exportFile.error && (
           <div className="mt-3">
             <ErrorText>{errorMessage(exportFile.error)}</ErrorText>
+          </div>
+        )}
+        {exportNotice && (
+          <div className="mt-3 print:hidden" data-testid="hr-exec-export-notice">
+            <Notice>{t('exportDownloaded', { filename: exportNotice })}</Notice>
           </div>
         )}
 

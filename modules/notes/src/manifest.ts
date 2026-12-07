@@ -38,11 +38,13 @@ export const notesManifest = defineModule({
       // A member's own to-do (#1673), always private: its title, details and checklist steps are free text, so pii.
       todo: columns(
         [
-          'org_id', 'id', 'owner_user_id', 'status', 'priority', 'due_on', 'due_at', 'time_zone', 'remind_at', 'reminded_at', 'list_id', 'section_id', 'duration_minutes', 'calendar_event_id', 'sort_key', 'source_note_id', 'source_meeting_id', 'source_action_item_id', 'source_run_id', 'source_run_seq', 'task_id', 'tainted',
+          'org_id', 'id', 'owner_user_id', 'status', 'priority', 'due_on', 'due_at', 'deadline_date', 'time_zone', 'remind_at', 'reminded_at', 'list_id', 'section_id', 'duration_minutes', 'calendar_event_id', 'sort_key', 'source_note_id', 'source_meeting_id', 'source_action_item_id', 'source_run_id', 'source_run_seq', 'task_id', 'tainted',
           'recurrence', 'series_id', 'revision', 'created_at', 'updated_at', 'done_at', 'deleted_at',
         ],
         { title: 'pii', details: 'pii', checklist: 'pii', tags: 'pii', search: 'pii' },
       ),
+      // Per-member revocable personal to-do ICS feed (#6752, ADR-0067): SHA-256 token hash only.
+      todo_feed: columns(['org_id', 'id', 'owner_user_id', 'token_sha256', 'include_titles', 'revoked_at', 'created_at', 'updated_at']),
       // A member's own to-do list (#3558), always private: its name and section names are free text, so pii.
       todo_list: columns(
         ['org_id', 'id', 'owner_user_id', 'color', 'sort_key', 'revision', 'created_at', 'updated_at', 'deleted_at'],

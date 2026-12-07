@@ -285,14 +285,14 @@ suite('Ludy Desktop token over HTTP (#4515, ADR-0055 slice 2 & slice 3 #4516)', 
     expect((await exchange(forDesktop.code, forDesktop.verifier)).status).toBe(200);
   });
 
-  it('keeps the scope rules off by default while letting Postgres enforce desktop capture scopes (#4516)', async () => {
+  it('enforces desktop capture opt-out when MEETINGS_DESKTOP_CAPTURE=off while letting Postgres enforce desktop capture scopes (#4516)', async () => {
     const publicCfg = (await (await app.request('/api/config')).json()) as { meetingsDesktopCapture?: boolean };
     expect(publicCfg.meetingsDesktopCapture).toBe(false);
     const noScope = await authorize('worker', EXT_ID, []);
     expect(noScope.status).toBe(422);
     expect((await authorize('worker', 'b'.repeat(32), ['meetings'])).status).toBe(403);
     expect((await authorize('viewer', DESKTOP_CLIENT_ID, [])).status).toBe(403);
-    // Off by default (MEETINGS_DESKTOP_CAPTURE=off): asking for meetings from Ludy Desktop is refused with 403 at authorize, while notes and notifications stay allowed (#4886).
+    // Explicit opt-out (MEETINGS_DESKTOP_CAPTURE=off): asking for meetings from Ludy Desktop is refused with 403 at authorize, while notes and notifications stay allowed (#4886).
     const captureOff = await authorize('worker', DESKTOP_CLIENT_ID, ['meetings']);
     expect(captureOff.status).toBe(403);
     expect(captureOff.body).toMatchObject({ code: 'FORBIDDEN' });
@@ -429,6 +429,17 @@ suite('Ludy Desktop token over HTTP (#4515, ADR-0055 slice 2 & slice 3 #4516)', 
   });
 
   it('lets a scoped desktop token open a desktop capture, heartbeat, upload media and stream live chunks when MEETINGS_DESKTOP_CAPTURE=on (#4516)', async () => {
+    const defaultCfg = loadConfig({
+      DATABASE_URL: appUrlString,
+      AUTH_JWT_SECRET: SECRET,
+      AUTH_ISSUER: ISSUER,
+      AUTH_SESSION_CHECK: 'off',
+      MIGRATIONS_DIR: MIGRATIONS,
+      WEB_DIST: '/nonexistent',
+      EXTENSION_IDS: EXT_ID,
+    });
+    expect(defaultCfg.MEETINGS_DESKTOP_CAPTURE).toBe('on');
+
     const store = new DirectMemoryStore();
     const captureApp = buildHttpApp('on', store);
     const publicCfg = (await (await captureApp.request('/api/config')).json()) as { meetingsDesktopCapture?: boolean };
@@ -674,5 +685,35 @@ suite('Ludy Desktop token over HTTP (#4515, ADR-0055 slice 2 & slice 3 #4516)', 
     const extAuth = await authorize('worker', EXT_ID, ['meetings'], offApp);
     expect(extAuth.status).toBe(200);
     expect((await exchange(extAuth.code, extAuth.verifier, { origin: `chrome-extension://${EXT_ID}`, client: null }, offApp)).status).toBe(200);
+  });
+
+  it('reports orgFeatures.meetings on /api/extension/me for a zero-scope desktop token based on org Meetings enablement (#6983)', async () => {
+    const captureApp = buildHttpApp('on');
+    const bare = await desktopSignIn('worker', [], captureApp);
+    const ownerHeaders = await asBrowser('owner', slug, true);
+
+    const meOn = await captureApp.request('/api/extension/me', { headers: asToken(bare.token) });
+    expect(meOn.status).toBe(200);
+    expect(await meOn.json()).toMatchObject({
+      client: 'desktop',
+      scopes: [],
+      features: { meetings: false, agenda: false, notes: false },
+      orgFeatures: { meetings: true },
+    });
+
+    const disabled = await rpc('org/setApp', ownerHeaders, { module: 'meetings', enabled: false }, captureApp);
+    expect(disabled.status).toBe(200);
+    try {
+      const meOff = await captureApp.request('/api/extension/me', { headers: asToken(bare.token) });
+      expect(meOff.status).toBe(200);
+      expect(await meOff.json()).toMatchObject({
+        client: 'desktop',
+        scopes: [],
+        features: { meetings: false, agenda: false, notes: false },
+        orgFeatures: { meetings: false },
+      });
+    } finally {
+      await rpc('org/setApp', ownerHeaders, { module: 'meetings', enabled: true }, captureApp);
+    }
   });
 });

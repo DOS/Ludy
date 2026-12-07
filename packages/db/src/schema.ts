@@ -678,9 +678,21 @@ export type StockMoveTable = Refine<
   { source_type: ColumnType<StockMoveSource, StockMoveSource, G.NotGranted>; order_move: ColumnType<StockOrderMove | null, StockOrderMove | null | undefined, G.NotGranted>; legal_entity_id: LegalEntityColumn },
   'legal_entity_id'
 >;
-// The close of a month of stock (#2513): a closed month and what it held of each item, both append-only.
-export type StockPeriodTable = Refine<G.FinanceStockPeriodTable, { legal_entity_id: LegalEntityColumn }, 'legal_entity_id'>;
+// The close of a month of stock (#2513, #7039): a closed month, what it held of each item, its remaining FIFO layers, and per-entity fiscal-year costing policy.
+export const STOCK_COSTING_METHODS = ['monthly_weighted_average', 'moving_average', 'fifo'] as const;
+type StockCostingMethod = (typeof STOCK_COSTING_METHODS)[number];
+export type StockCostingPolicyTable = Refine<
+  G.FinanceStockCostingPolicyTable,
+  { method: StockCostingMethod; legal_entity_id: LegalEntityColumn },
+  'legal_entity_id'
+>;
+export type StockPeriodTable = Refine<
+  G.FinanceStockPeriodTable,
+  { costing_method: ColumnType<StockCostingMethod, StockCostingMethod | undefined, G.NotGranted>; legal_entity_id: LegalEntityColumn },
+  'legal_entity_id'
+>;
 export type StockPeriodItemTable = Refine<G.FinanceStockPeriodItemTable, { legal_entity_id: LegalEntityColumn }, 'legal_entity_id'>;
+export type StockPeriodLayerTable = Refine<G.FinanceStockPeriodLayerTable, { legal_entity_id: LegalEntityColumn }, 'legal_entity_id'>;
 // The count of stock (#2513 part b): a header that is a draft until it is confirmed or cancelled, and what was counted of each item.
 export const STOCK_COUNT_STATUSES = ['draft', 'confirmed', 'cancelled'] as const;
 export type StockCountStatus = (typeof STOCK_COUNT_STATUSES)[number];
@@ -914,6 +926,8 @@ export type PortalInvoiceRowTable = Refine<
 
 // Finance tables refined only for their legal entity (#1280).
 export type BankLineTable = Refine<G.FinanceBankLineTable, { legal_entity_id: LegalEntityColumn }, 'legal_entity_id'>;
+// The disposal voucher proposal of a fixed asset's end (#6715): append-only, the latest row of an asset is the live link; the entity is the asset's, filled by the database.
+export type FixedAssetEndProposalTable = Refine<G.FinanceFixedAssetEndProposalTable, { legal_entity_id: LegalEntityColumn }, 'legal_entity_id'>;
 export type DepreciationLineTable = Refine<G.FinanceDepreciationLineTable, { legal_entity_id: LegalEntityColumn }, 'legal_entity_id'>;
 export type PurchaseLineTable = Refine<G.FinancePurchaseLineTable, { legal_entity_id: LegalEntityColumn }, 'legal_entity_id'>;
 export type PurchaseTaxRateTable = Refine<G.FinancePurchaseTaxRateTable, { legal_entity_id: LegalEntityColumn }, 'legal_entity_id'>;
@@ -1207,6 +1221,10 @@ export const BOOKING_MANAGE_ACTIONS = ['cancel', 'move'] as const;
 export const BOOKING_MANAGE_OUTCOMES = ['cancelled', 'moved', 'taken', 'unavailable'] as const;
 // How a booking got its deal link (#3116): via the public booking page (?deal=) or manually by a member.
 export const BOOKING_DEAL_LINK_SOURCES = ['page', 'manual'] as const;
+// Zalo ZNS booking reminders (#6829): PDPL consent source on booking, and send lead/status on the monthly cap ledger.
+export const BOOKING_ZNS_CONSENT_SOURCES = ['page', 'manual'] as const;
+export const BOOKING_ZNS_SEND_LEADS = ['24h', '1h', 'one_off'] as const;
+export const BOOKING_ZNS_SEND_STATUSES = ['queued', 'sent', 'failed', 'unknown'] as const;
 export type CrmBookingTable = Refine<
   G.CrmBookingTable,
   {
@@ -1216,6 +1234,29 @@ export type CrmBookingTable = Refine<
     manage_action: (typeof BOOKING_MANAGE_ACTIONS)[number] | null;
     manage_outcome: (typeof BOOKING_MANAGE_OUTCOMES)[number] | null;
     deal_link_source: (typeof BOOKING_DEAL_LINK_SOURCES)[number] | null;
+    zns_consent_source: (typeof BOOKING_ZNS_CONSENT_SOURCES)[number] | null;
+  }
+>;
+export type CrmBookingZnsSendTable = Refine<
+  G.CrmBookingZnsSendTable,
+  {
+    lead: (typeof BOOKING_ZNS_SEND_LEADS)[number];
+    status: Generated<(typeof BOOKING_ZNS_SEND_STATUSES)[number]>;
+  }
+>;
+export const SHIPPING_CARRIERS = ['ghn'] as const;
+export const SALES_ORDER_SHIPMENT_STATUSES = ['quoting', 'quoted', 'queued', 'created', 'failed', 'unknown', 'cancelled'] as const;
+export type CrmShippingCarrierConfigTable = Refine<
+  G.CrmShippingCarrierConfigTable,
+  {
+    carrier: (typeof SHIPPING_CARRIERS)[number];
+  }
+>;
+export type CrmSalesOrderShipmentTable = Refine<
+  G.CrmSalesOrderShipmentTable,
+  {
+    carrier: (typeof SHIPPING_CARRIERS)[number];
+    status: Generated<(typeof SALES_ORDER_SHIPMENT_STATUSES)[number]>;
   }
 >;
 
@@ -1240,6 +1281,7 @@ export type NotesAttachmentTable = Refine<G.NotesAttachmentTable, { extract_stat
 export const TODO_STATUSES = ['open', 'done', 'handed_over', 'cancelled'] as const;
 export type TodoStatus = (typeof TODO_STATUSES)[number];
 export type NotesTodoTable = Refine<G.NotesTodoTable, { status: Generated<TodoStatus> }>;
+export type NotesTodoFeedTable = G.NotesTodoFeedTable;
 
 // The ads module (#2217, ADR-0040): the level of a row of daily figures (the account, or one of its campaigns), how a sync
 // of an ad account ended, and how it failed (the channel layer's typed errors).
@@ -1982,6 +2024,49 @@ export type HrRecurringAllowanceTable = Refine<
   },
   'legal_entity_id'
 >;
+export const HR_REVIEW_CYCLE_STATUSES = ['draft', 'open', 'closed'] as const;
+export type HrReviewCycleStatus = (typeof HR_REVIEW_CYCLE_STATUSES)[number];
+export type HrReviewCycleTable = Refine<
+  G.HrReviewCycleTable,
+  {
+    legal_entity_id: LegalEntityColumn;
+    status: Generated<HrReviewCycleStatus>;
+  },
+  'legal_entity_id'
+>;
+export const HR_REVIEW_STEP_STATUSES = [
+  'pending_self',
+  'pending_manager',
+  'pending_final',
+  'finalized',
+] as const;
+export type HrReviewStepStatus = (typeof HR_REVIEW_STEP_STATUSES)[number];
+export const HR_REVIEW_RATING_BANDS = [
+  'exceeds',
+  'meets',
+  'developing',
+  'needs_attention',
+] as const;
+export type HrReviewRatingBand = (typeof HR_REVIEW_RATING_BANDS)[number];
+export const HR_REVIEW_FINAL_OUTCOMES = [
+  'keep',
+  'commend',
+  'coaching',
+  'followup_later',
+] as const;
+export type HrReviewFinalOutcome = (typeof HR_REVIEW_FINAL_OUTCOMES)[number];
+export type HrReviewParticipantTable = Refine<
+  G.HrReviewParticipantTable,
+  {
+    legal_entity_id: LegalEntityColumn;
+    step_status: Generated<HrReviewStepStatus>;
+    self_rating_band: HrReviewRatingBand | null;
+    manager_rating_band: HrReviewRatingBand | null;
+    final_rating_band: HrReviewRatingBand | null;
+    final_outcome: HrReviewFinalOutcome | null;
+  },
+  'legal_entity_id'
+>;
 export const HR_KPI_COMMISSION_KINDS = ['kpi_bonus', 'commission'] as const;
 export type HrKpiCommissionKind = (typeof HR_KPI_COMMISSION_KINDS)[number];
 export const HR_KPI_COMMISSION_STATUSES = ['draft', 'approved', 'rejected', 'cancelled'] as const;
@@ -2048,6 +2133,33 @@ export type HrPayrollRunTable = Refine<G.HrPayrollRunTable, { status: Generated<
 export type HrPayrollLineTable = Refine<
   G.HrPayrollLineTable,
   { kind: ColumnType<(typeof HR_LINE_KINDS)[number], (typeof HR_LINE_KINDS)[number] | undefined, never>; status: Generated<(typeof HR_LINE_STATUSES)[number]> }
+>;
+export const HR_PIT_ELIGIBILITY_STATUSES = [
+  'eligible',
+  'ineligible_mid_year',
+  'ineligible_multi_income',
+  'ineligible_ended',
+  'ineligible_flat_tax',
+  'unverified',
+] as const;
+export type HrPitEligibilityStatus = (typeof HR_PIT_ELIGIBILITY_STATUSES)[number];
+export const HR_PIT_AUTHORIZATION_STATUSES = [
+  'not_requested',
+  'pending_employee',
+  'pending_sign',
+  'authorized',
+  'declined',
+  'not_applicable',
+] as const;
+export type HrPitAuthorizationStatus = (typeof HR_PIT_AUTHORIZATION_STATUSES)[number];
+export type HrPitFinalizationItemTable = Refine<
+  G.HrPitFinalizationItemTable,
+  {
+    eligibility_status: Generated<HrPitEligibilityStatus>;
+    authorization_status: Generated<HrPitAuthorizationStatus>;
+    legal_entity_id: LegalEntityColumn;
+  },
+  'legal_entity_id'
 >;
 export const HR_SHIFT_SWAP_STATUSES = ['pending', 'approved', 'rejected', 'cancelled'] as const;
 export type HrShiftSwapStatus = (typeof HR_SHIFT_SWAP_STATUSES)[number];
@@ -2492,6 +2604,8 @@ export type ProjectsProjectTriageItemTable = Refine<
   }
 >;
 
+export const GIT_PROVIDERS = ['github', 'gitlab', 'bitbucket'] as const;
+export type GitProvider = (typeof GIT_PROVIDERS)[number];
 export const GITHUB_TASK_LINK_KINDS = ['issue', 'pull_request'] as const;
 export type GithubTaskLinkKind = (typeof GITHUB_TASK_LINK_KINDS)[number];
 export const GITHUB_EXTERNAL_STATES = ['open', 'closed', 'merged', 'draft'] as const;
@@ -2504,9 +2618,22 @@ export const GITHUB_REVIEW_STATES = ['pending', 'approved', 'changes_requested',
 export type GithubReviewState = (typeof GITHUB_REVIEW_STATES)[number];
 export const GITHUB_CI_STATES = ['pending', 'success', 'failure', 'neutral'] as const;
 export type GithubCiState = (typeof GITHUB_CI_STATES)[number];
+export type ProjectsGithubProjectBindingTable = Refine<
+  G.ProjectsGithubProjectBindingTable,
+  {
+    provider: ColumnType<GitProvider, GitProvider | undefined, GitProvider>;
+  }
+>;
+export type ProjectsGithubProjectRepoTable = Refine<
+  G.ProjectsGithubProjectRepoTable,
+  {
+    provider: ColumnType<GitProvider, GitProvider | undefined, GitProvider>;
+  }
+>;
 export type ProjectsGithubTaskLinkTable = Refine<
   G.ProjectsGithubTaskLinkTable,
   {
+    provider: ColumnType<GitProvider, GitProvider | undefined, GitProvider>;
     kind: GithubTaskLinkKind;
     external_state: GithubExternalState;
     last_outbound_state: GithubOutboundState | null;
@@ -2846,6 +2973,7 @@ type Refined = Tables<{
   'ludy_ads.ad_sync_run': AdsAdSyncRunTable;
   'ludy_ads.ad_token_revoke': AdsAdTokenRevokeTable;
   'ludy_crm.booking': CrmBookingTable;
+  'ludy_crm.booking_zns_send': CrmBookingZnsSendTable;
   'ludy_crm.deal': CrmDealTable;
   'ludy_crm.deal_next_step': CrmDealNextStepTable;
   'ludy_crm.event_type': CrmEventTypeTable;
@@ -2858,6 +2986,8 @@ type Refined = Tables<{
   'ludy_crm.sales_order': CrmSalesOrderTable;
   'ludy_crm.sales_order_delivery': CrmSalesOrderDeliveryTable;
   'ludy_crm.sales_order_line': CrmSalesOrderLineTable;
+  'ludy_crm.sales_order_shipment': CrmSalesOrderShipmentTable;
+  'ludy_crm.shipping_carrier_config': CrmShippingCarrierConfigTable;
   'ludy_hr.approval_delegation': HrApprovalDelegationTable;
   'ludy_hr.attendance_correction_request': HrAttendanceCorrectionRequestTable;
   'ludy_hr.attendance_import_batch': HrAttendanceImportBatchTable;
@@ -2902,11 +3032,14 @@ type Refined = Tables<{
   'ludy_hr.payroll_run': HrPayrollRunTable;
   'ludy_hr.payslip_email_delivery': HrPayslipEmailDeliveryTable;
   'ludy_hr.payslip_receipt': HrPayslipReceiptTable;
+  'ludy_hr.pit_finalization_item': HrPitFinalizationItemTable;
   'ludy_hr.policy_acknowledgement': HrPolicyAcknowledgementTable;
   'ludy_hr.probation_review': HrProbationReviewTable;
   'ludy_hr.pulse_survey': HrPulseSurveyTable;
   'ludy_hr.record_minutes': HrRecordMinutesTable;
   'ludy_hr.recurring_allowance': HrRecurringAllowanceTable;
+  'ludy_hr.review_cycle': HrReviewCycleTable;
+  'ludy_hr.review_participant': HrReviewParticipantTable;
   'ludy_hr.salary_advance_installment': HrSalaryAdvanceInstallmentTable;
   'ludy_hr.salary_advance_request': HrSalaryAdvanceRequestTable;
   'ludy_hr.shift_assignment': HrShiftAssignmentTable;
@@ -2934,6 +3067,9 @@ type Refined = Tables<{
   'ludy_notes.note_template': NotesNoteTemplateTable;
   'ludy_notes.notebook': NotesNotebookTable;
   'ludy_notes.todo': NotesTodoTable;
+  'ludy_notes.todo_feed': NotesTodoFeedTable;
+  'ludy_projects.github_project_binding': ProjectsGithubProjectBindingTable;
+  'ludy_projects.github_project_repo': ProjectsGithubProjectRepoTable;
   'ludy_projects.github_task_link': ProjectsGithubTaskLinkTable;
   'ludy_projects.portal_feedback': ProjectsPortalFeedbackTable;
   'ludy_projects.portal_update': ProjectsPortalUpdateTable;
@@ -3050,6 +3186,7 @@ type Refined = Tables<{
   'ludy_finance.org_account': OrgAccountTable;
   'ludy_finance.cash_voucher': CashVoucherTable;
   'ludy_finance.fixed_asset': FixedAssetTable;
+  'ludy_finance.fixed_asset_end_proposal': FixedAssetEndProposalTable;
   'ludy_finance.bank_account_rule': BankAccountRuleTable;
   'ludy_finance.bank_party_rule': BankPartyRuleTable;
   'ludy_finance.bank_feed_account': BankFeedAccountTable;
@@ -3081,9 +3218,11 @@ type Refined = Tables<{
   'ludy_finance.household_expense_group_map': HouseholdExpenseGroupMapTable;
   'ludy_finance.household_form_version': HouseholdFormVersionTable;
   'ludy_finance.household_return_form_version': HouseholdReturnFormVersionTable;
+  'ludy_finance.stock_costing_policy': StockCostingPolicyTable;
   'ludy_finance.stock_move': StockMoveTable;
   'ludy_finance.stock_period': StockPeriodTable;
   'ludy_finance.stock_period_item': StockPeriodItemTable;
+  'ludy_finance.stock_period_layer': StockPeriodLayerTable;
   'ludy_finance.supplier_bank_account': SupplierBankAccountTable;
   'ludy_finance.supplier_bank_account_change': SupplierBankAccountChangeTable;
   'ludy_finance.supplier_payment': SupplierPaymentTable;

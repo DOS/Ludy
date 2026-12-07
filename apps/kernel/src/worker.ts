@@ -6,9 +6,10 @@ import { PgBoss, type Db as BossDb, type SendOptions } from 'pg-boss';
 import type { Database, Db } from '@ludy/db';
 import { isBankFeedProviderId, MINUTES_PUBLISHED_EVENT, PROJECT_AUTOMATION_WAKE_EVENT, PROPOSAL_DECIDED_EVENT, SUMMARY_READY_EVENT, TRACKER_ALERT_EVENT, vietnamToday } from '@ludy/kernel-contract';
 import { DomainError, inboundKey, moduleOffOf, type AgentProgram, type BlobStore, type CredentialBroker, type Runtime } from '@ludy/kernel-runtime';
-import { KERNEL_NOTIFYING_EVENTS, PUSH_EVENTS, MCP_ENGAGE_READS_NOTICE_SWEEP_MS, MCP_PROPOSAL_NOTICE_SWEEP_MS, PROPOSAL_NUDGE_SWEEP_MS, TODAY_MAIL_SWEEP_MS, runAgentWake, sweepMcpEngageReadsNotices, sweepMcpProposalNotices, sweepProposalNudges, sweepTodayMail, type UsageLimits } from '@ludy/kernel';
+import { KERNEL_NOTIFYING_EVENTS, PUSH_EVENTS, MCP_ENGAGE_READS_NOTICE_SWEEP_MS, MCP_PROPOSAL_NOTICE_SWEEP_MS, PROPOSAL_NUDGE_SWEEP_MS, TODAY_MAIL_SWEEP_MS, runAgentWake, sweepMcpEngageReadsNotices, sweepMcpProposalNotices, sweepProposalNudges, sweepTodayMail, type SealedChannelCredential, type UsageLimits } from '@ludy/kernel';
 import { aiDocumentFailure, type AdsCampaignWriter, type ConversationWriter, type InboxReader, type InvoiceReader } from '@ludy/agent';
-import type { CalendarAdapter, ConversationAdapter, MeetingPlatformAdapter, Publisher, Refresher } from '@ludy/channel';
+import type { CalendarAdapter, ConversationAdapter, MeetingPlatformAdapter, Publisher, Refresher, ShippingCarrierAdapter } from '@ludy/channel';
+import type { OrderShipmentWorkerPayload } from '@ludy/mod-crm';
 import { postMessage, type WebhookTarget } from './alert.ts';
 import { REFRESH_SWEEP_MS, refreshChannels } from './channel-refresh.ts';
 import { RESEAL_SWEEP_MS, resealCredentials, unopenableKeysLog } from './credential-reseal.ts';
@@ -57,7 +58,7 @@ import {
   type ProjectsGithubOutboundJob,
   type ProjectsGithubSweepJob,
 } from './projects-github-worker.ts';
-import type { GithubClient } from '@ludy/github';
+import type { BitbucketClient, GithubClient, GitlabClient } from '@ludy/github';
 import { processInboundEmail, type InboundJob } from './inbound.ts';
 import { mailEventJob, processMailEvent, type MailEventJob, type MailEventRow } from './mail-events.ts';
 import { EMAIL_CAMPAIGN_SWEEP_MS, sweepEmailCampaigns } from './email-campaigns.ts';
@@ -106,7 +107,7 @@ import { meetingPlatformRefreshCommand } from './meeting-platform-credential.ts'
 import { MEETINGS_IMPORT_SWEEP_CRON, MEETINGS_IMPORT_SWEEP_EXPIRE_SECONDS, runMeetingsImportSweep } from './meetings-import-sweep.ts';
 import { CHAT_JOB_EXPIRE_SECONDS, CHAT_RETRY_DELAY_SECONDS, CHAT_RETRY_LIMIT, runMeetingChat, type ChatJob } from './meeting-chat-job.ts';
 import { MEETING_CHAT_SWEEP_CRON, MEETING_CHAT_SWEEP_EXPIRE_SECONDS, runMeetingChatSweep } from './meeting-chat-sweep.ts';
-import { NOTES_REMIND_CRON, NOTES_TRASH_CRON, NOTES_TRASH_TZ, queueNoteAttachmentExtract, queueNotesMemberPurge, requestDueNoteAttachmentExtracts, runNoteAttachmentExtract, runNotesMemberPurge, sweepNoteAttachmentBlobs, sweepNotesFormerMembers, sweepNotesReminders, sweepNotesTrash, type NotesAttachmentExtractJob, type NotesMemberPurgeJob } from './notes-worker.ts';
+import { NOTES_REMIND_CRON, NOTES_TRASH_CRON, NOTES_TRASH_TZ, queueNoteAttachmentExtract, queueNotesMemberPurge, queueNotesTodoFeedRevoke, requestDueNoteAttachmentExtracts, runNoteAttachmentExtract, runNotesMemberPurge, runNotesTodoFeedRevoke, sweepNoteAttachmentBlobs, sweepNotesFormerMembers, sweepNotesReminders, sweepNotesTrash, type NotesAttachmentExtractJob, type NotesMemberPurgeJob, type NotesTodoFeedRevokeJob } from './notes-worker.ts';
 import { sweepProjectTaskAttachmentBlobs } from './projects-attachments-worker.ts';
 import { HR_CV_RETRY_LIMIT, runHrCvExtractJob, type HrCvExtractJob } from './hr-cv-worker.ts';
 import {
@@ -323,6 +324,11 @@ interface BookingRemindJob {
   lead: '24h' | '1h';
 }
 
+interface BookingZnsRemindJob {
+  orgId: string;
+  sendId: string;
+}
+
 // The reminders before a booking (#1319): how long before it each goes out.
 const BOOKING_REMINDERS: ReadonlyArray<{ lead: BookingRemindJob['lead']; ms: number }> = [
   { lead: '24h', ms: 24 * 3_600_000 },
@@ -447,9 +453,9 @@ export interface JobSender {
 export const KEEPING_EVENT_COMMANDS: Readonly<Record<string, readonly string[]>> = {
   // A stop of ads, or a revocation, pauses the launches at the platform: spend stops whatever the switch says.
   'ads.pause.queued': ['ads.pause.begin', 'ads.pause.record', 'ads.pause.pending'],
-  // A member who left or changed role: the booking feed, the review and report links and the private notes of a leaver go.
-  'kernel.member.removed': ['crm.booking_feed.revoke_for_member', 'social.links.revoke_for_member', 'notes.member_items.purge'],
-  'kernel.member.role_changed': ['crm.booking_feed.revoke_for_member', 'social.links.revoke_for_member'],
+  // A member who left or changed role: the booking feed, the to-do feed, the review and report links and the private notes of a leaver go.
+  'kernel.member.removed': ['crm.booking_feed.revoke_for_member', 'social.links.revoke_for_member', 'notes.member_items.purge', 'notes.todo_feed.revoke_for_member'],
+  'kernel.member.role_changed': ['crm.booking_feed.revoke_for_member', 'social.links.revoke_for_member', 'notes.todo_feed.revoke_for_member'],
 };
 
 // The events a relay step may drop when its app is off: an allowlist, so a step added later (money, an approval, a keeping duty) is never dropped silently
@@ -934,6 +940,8 @@ export interface WorkerDeps {
     threadsHistory?: boolean;
     // Poll the comments of a YouTube channel that opted in (CHANNEL_YOUTUBE_HISTORY, #3134).
     youtubeHistory?: boolean;
+    // Poll Google Maps reviews of connected Google Business Profile locations (CHANNEL_GOOGLE_BUSINESS_HISTORY, #6827).
+    googleBusinessHistory?: boolean;
     // The media hosts a customer's image may be fetched from, by provider (CHANNEL_ZALO_MEDIA_HOSTS): unset, the provider's own list.
     conversationMediaHosts?: readonly string[];
     // The deployment's own media hosts of a provider whose list is its own (CHANNEL_WHATSAPP_MEDIA_HOSTS, #3131); an empty list is the provider's built-in one.
@@ -987,8 +995,12 @@ export interface WorkerDeps {
     calendars?: Readonly<Partial<Record<string, CalendarAdapter>>>;
     // The meeting platform adapters this deployment offers (C1, #3173), by provider id: the sandbox, then Google Meet, Zoom and Teams (C2 to C4).
     meetingPlatforms?: Readonly<Partial<Record<string, MeetingPlatformAdapter>>>;
-    // GitHub REST client for Projects GitHub Integration hydration (#5158, ADR-0060).
+    // The shipping carrier adapters for CRM sales orders (#6823, GHN first): host-allowlisted to online-gateway.ghn.vn.
+    shippingCarriers?: Readonly<Partial<Record<'ghn', ShippingCarrierAdapter>>>;
+    // GitHub, GitLab, and Bitbucket REST clients for Projects Git Integration hydration and outbound sync (#5158, #7031, ADR-0060).
     github?: GithubClient;
+    gitlab?: GitlabClient;
+    bitbucket?: BitbucketClient;
   };
   // PUBLIC_URL, where Social short links (#706) point.
   publicUrl?: string;
@@ -1258,7 +1270,7 @@ export async function startWorker(deps: WorkerDeps): Promise<() => Promise<void>
   // The queues whose job runs a keeping duty (stop spend, revoke, retention, an AI agent's approval) are not ended quietly on MODULE_OFF: a refusal there
   // is a defect and fails loudly, retried and dead-lettered as before.
   withJobLogContext(boss, {
-    loudQueues: new Set<string>([QUEUES.adsPause, QUEUES.adsRevoke, QUEUES.notesMemberPurge, QUEUES.notesTrash, QUEUES.crmImportExpire, QUEUES.agentProposal]),
+    loudQueues: new Set<string>([QUEUES.adsPause, QUEUES.adsRevoke, QUEUES.notesMemberPurge, QUEUES.notesTodoFeedRevoke, QUEUES.notesTrash, QUEUES.crmImportExpire, QUEUES.agentProposal]),
     // The queues whose job makes a call at a platform or a provider and then records it (recordAfterCall): the first attempt may fail loudly on a refused record, and
     // its retries then end loudly too, so the job reaches the dead letter queue and a person learns of it. Their work() asks for the job's metadata (retryCount).
     loudOnRetryQueues: new Set<string>([QUEUES.adsLaunch, QUEUES.adsActivate, QUEUES.adsManage, QUEUES.einvoiceIssue]),
@@ -1786,6 +1798,189 @@ export async function startWorker(deps: WorkerDeps): Promise<() => Promise<void>
       const { orgId, ...input } = job.data;
       await deps.runtime.execute('crm.booking.remind', input, { actor: { type: 'system', component: 'crm.booking' }, orgId });
     });
+    // Zalo ZNS booking reminders (#6829): sends one fixed Zalo-approved template using the org's sealed Zalo OA token.
+    // Never retried blindly (retryLimit: 0): unclear provider responses settle as 'unknown' and still count toward the monthly cap.
+    await boss.work<BookingZnsRemindJob>(QUEUES.crmBookingZnsRemind, { batchSize: 1 }, async ([job]) => {
+      if (!job) return;
+      const { orgId, sendId } = job.data;
+      const actor = { type: 'system' as const, component: 'crm.booking.zns' };
+      const payload = await deps.runtime.query<{
+        sendId: string;
+        channelConnectionId: string;
+        templateId: string;
+        phone: string;
+        customerName: string;
+        bookingTitle: string;
+        startsAt: string;
+        timeZone: string;
+        businessName: string;
+        location: string | null;
+      } | null>('crm.booking.zns_send_read', { sendId }, { actor, orgId });
+      if (!payload) {
+        // Release any queued monthly cap reservation cleanly when ZNS was disabled, booking cancelled/passed, or consent/phone removed before send.
+        await deps.runtime.execute('crm.booking.zns_send_settle', { sendId, status: 'failed', errorCode: 'SKIPPED_BEFORE_SEND' }, { actor, orgId });
+        return;
+      }
+      const broker = deps.channels?.broker;
+      const publisher = deps.channels?.publishers?.zalo_oa;
+      if (!broker || !publisher?.sendZnsTemplate) {
+        await deps.runtime.execute('crm.booking.zns_send_settle', { sendId, status: 'failed', errorCode: 'ZALO_ZNS_NOT_CONFIGURED' }, { actor, orgId });
+        return;
+      }
+      let secret: string;
+      try {
+        const sealed = await deps.runtime.query<SealedChannelCredential>('kernel.channel.credential', { connectionId: payload.channelConnectionId }, { actor, orgId });
+        secret = broker.open({ keyId: sealed.keyId, envelope: Buffer.from(sealed.envelope, 'base64') }, { orgId, provider: sealed.provider, externalAccountId: sealed.externalAccountId });
+      } catch (error) {
+        const code = error instanceof DomainError ? error.code : 'ZALO_CREDENTIAL_ERROR';
+        await deps.runtime.execute('crm.booking.zns_send_settle', { sendId, status: 'failed', errorCode: code.slice(0, 64) }, { actor, orgId });
+        return;
+      }
+      const formattedTime = new Intl.DateTimeFormat('vi-VN', {
+        timeZone: payload.timeZone || 'Asia/Ho_Chi_Minh',
+        dateStyle: 'short',
+        timeStyle: 'short',
+      }).format(new Date(payload.startsAt));
+      const result = await publisher.sendZnsTemplate({
+        secret,
+        phone: payload.phone,
+        templateId: payload.templateId,
+        templateData: {
+          customer_name: payload.customerName,
+          booking_title: payload.bookingTitle,
+          booking_time: formattedTime,
+          business_name: payload.businessName,
+          ...(payload.location ? { booking_location: payload.location } : {}),
+        },
+        trackingId: sendId,
+      });
+      await deps.runtime.execute(
+        'crm.booking.zns_send_settle',
+        {
+          sendId,
+          status: result.kind,
+          providerMsgId: result.kind === 'sent' ? result.msgId : null,
+          errorCode: result.kind === 'sent' ? null : result.code,
+        },
+        { actor, orgId },
+      );
+    });
+    // GHN shipping fee quote (#6823): calls GHN's read-only fee quote API using the org's sealed GHN token.
+    await boss.work<{ orgId: string; shipmentId: string }>(QUEUES.crmOrderShipmentQuote, { batchSize: 1 }, async ([job]) => {
+      if (!job) return;
+      const { orgId, shipmentId } = job.data;
+      const actor = { type: 'system' as const, component: 'crm.order.shipment' };
+      const payload = await deps.runtime.query<OrderShipmentWorkerPayload | null>(
+        'crm.order.shipment_send_read',
+        { shipmentId, expectedStatus: 'quoting' },
+        { actor, orgId },
+      );
+      if (!payload) {
+        await deps.runtime.execute('crm.order.shipment_quote_settle', { shipmentId, status: 'failed', errorCode: 'SKIPPED_BEFORE_QUOTE' }, { actor, orgId });
+        return;
+      }
+      const broker = deps.channels?.broker;
+      const ghn = deps.channels?.shippingCarriers?.ghn;
+      if (!broker || !ghn) {
+        await deps.runtime.execute('crm.order.shipment_quote_settle', { shipmentId, status: 'failed', errorCode: 'GHN_NOT_CONFIGURED' }, { actor, orgId });
+        return;
+      }
+      let token: string;
+      try {
+        const sealed = await deps.runtime.query<SealedChannelCredential>('kernel.channel.credential', { connectionId: payload.channelConnectionId }, { actor, orgId });
+        token = broker.open({ keyId: sealed.keyId, envelope: Buffer.from(sealed.envelope, 'base64') }, { orgId, provider: sealed.provider, externalAccountId: sealed.externalAccountId });
+      } catch (error) {
+        const code = error instanceof DomainError ? error.code : 'GHN_CREDENTIAL_ERROR';
+        await deps.runtime.execute('crm.order.shipment_quote_settle', { shipmentId, status: 'failed', errorCode: code.slice(0, 64) }, { actor, orgId });
+        return;
+      }
+      const quoted = await ghn.quoteFee({
+        token,
+        shopId: payload.shopId,
+        fromDistrictId: payload.fromDistrictId,
+        fromWardCode: payload.fromWardCode,
+        toDistrictId: payload.toDistrictId,
+        toWardCode: payload.toWardCode,
+        weightGrams: payload.weightGrams,
+        serviceTypeId: payload.serviceTypeId,
+        insuranceValueVnd: payload.orderTotalVnd,
+      });
+      await deps.runtime.execute(
+        'crm.order.shipment_quote_settle',
+        {
+          shipmentId,
+          status: quoted.kind,
+          quotedFeeVnd: quoted.kind === 'quoted' ? quoted.quotedFeeVnd : null,
+          expectedDeliveryAt: quoted.kind === 'quoted' ? quoted.expectedDeliveryAt : null,
+          errorCode: quoted.kind === 'failed' ? quoted.code : null,
+        },
+        { actor, orgId },
+      );
+    });
+    // GHN shipment creation (#6823): creates a GHN shipment only after human approval (or direct AI-off click).
+    // Never retried blindly (retryLimit: 0): ambiguous provider responses settle as 'unknown'.
+    await boss.work<{ orgId: string; shipmentId: string }>(QUEUES.crmOrderShipmentCreate, { batchSize: 1 }, async ([job]) => {
+      if (!job) return;
+      const { orgId, shipmentId } = job.data;
+      const actor = { type: 'system' as const, component: 'crm.order.shipment' };
+      const payload = await deps.runtime.query<OrderShipmentWorkerPayload | null>(
+        'crm.order.shipment_send_read',
+        { shipmentId, expectedStatus: 'queued' },
+        { actor, orgId },
+      );
+      if (!payload) {
+        await deps.runtime.execute('crm.order.shipment_settle', { shipmentId, status: 'failed', errorCode: 'SKIPPED_BEFORE_CREATE' }, { actor, orgId });
+        return;
+      }
+      const broker = deps.channels?.broker;
+      const ghn = deps.channels?.shippingCarriers?.ghn;
+      if (!broker || !ghn) {
+        await deps.runtime.execute('crm.order.shipment_settle', { shipmentId, status: 'failed', errorCode: 'GHN_NOT_CONFIGURED' }, { actor, orgId });
+        return;
+      }
+      let token: string;
+      try {
+        const sealed = await deps.runtime.query<SealedChannelCredential>('kernel.channel.credential', { connectionId: payload.channelConnectionId }, { actor, orgId });
+        token = broker.open({ keyId: sealed.keyId, envelope: Buffer.from(sealed.envelope, 'base64') }, { orgId, provider: sealed.provider, externalAccountId: sealed.externalAccountId });
+      } catch (error) {
+        const code = error instanceof DomainError ? error.code : 'GHN_CREDENTIAL_ERROR';
+        await deps.runtime.execute('crm.order.shipment_settle', { shipmentId, status: 'failed', errorCode: code.slice(0, 64) }, { actor, orgId });
+        return;
+      }
+      const created = await ghn.createShipment({
+        token,
+        shopId: payload.shopId,
+        clientOrderCode: payload.orderNumber,
+        fromName: payload.fromName,
+        fromPhone: payload.fromPhone,
+        fromAddress: payload.fromAddress,
+        fromDistrictId: payload.fromDistrictId,
+        fromWardCode: payload.fromWardCode,
+        toName: payload.recipientName,
+        toPhone: payload.recipientPhone,
+        toAddress: payload.recipientAddress,
+        toDistrictId: payload.toDistrictId,
+        toWardCode: payload.toWardCode,
+        weightGrams: payload.weightGrams,
+        serviceTypeId: payload.serviceTypeId,
+        codAmountVnd: payload.codAmountVnd,
+        insuranceValueVnd: payload.orderTotalVnd,
+        items: payload.items,
+      });
+      await deps.runtime.execute(
+        'crm.order.shipment_settle',
+        {
+          shipmentId,
+          status: created.kind,
+          trackingCode: created.kind === 'created' ? created.trackingCode : null,
+          carrierOrderId: created.kind === 'created' ? created.carrierOrderId : null,
+          actualFeeVnd: created.kind === 'created' ? created.actualFeeVnd : null,
+          expectedDeliveryAt: created.kind === 'created' ? created.expectedDeliveryAt : null,
+          errorCode: created.kind === 'created' ? null : created.code,
+        },
+        { actor, orgId },
+      );
+    });
     // Contact import (#2251): once a day, the staged rows past their 7 days in orgs that never imported again.
     await boss.work(QUEUES.crmImportExpire, { batchSize: 1 }, async () => {
       const removed = await sweepCrmImports({ runtime: deps.runtime, workerDb: deps.workerDb });
@@ -1849,6 +2044,9 @@ export async function startWorker(deps: WorkerDeps): Promise<() => Promise<void>
   if (notes) {
     await boss.work<NotesMemberPurgeJob>(QUEUES.notesMemberPurge, { batchSize: 1 }, async ([job]) => {
       if (job) await runNotesMemberPurge(deps.runtime, job.data);
+    });
+    await boss.work<NotesTodoFeedRevokeJob>(QUEUES.notesTodoFeedRevoke, { batchSize: 1 }, async ([job]) => {
+      if (job) await runNotesTodoFeedRevoke(deps.runtime, job.data);
     });
     await boss.work(QUEUES.notesTrash, { batchSize: 1 }, async () => {
       console.log(`[notes-trash] removed ${await sweepNotesTrash({ runtime: deps.runtime, workerDb: deps.workerDb })}`);
@@ -2350,12 +2548,21 @@ export async function startWorker(deps: WorkerDeps): Promise<() => Promise<void>
       expireInSeconds: PROJECTS_GITHUB_OUTBOUND_SWEEP_EXPIRE_SECONDS,
     });
     const hydrateGithub = deps.channels?.github;
+    const hydrateGitlab = deps.channels?.gitlab;
+    const hydrateBitbucket = deps.channels?.bitbucket;
     const hydrateBroker = deps.channels?.broker;
     if (hydrateGithub && hydrateBroker && hydrateBroker.id !== 'none') {
       await boss.work<ProjectsGithubHydrateJob>(QUEUES.projectsGithubHydrate, { batchSize: 1 }, async ([job]) => {
         if (!job) return;
         const outcome = await runGithubHydrateJob(
-          { runtime: deps.runtime, workerDb: deps.workerDb, broker: hydrateBroker, github: hydrateGithub },
+          {
+            runtime: deps.runtime,
+            workerDb: deps.workerDb,
+            broker: hydrateBroker,
+            github: hydrateGithub,
+            gitlab: hydrateGitlab,
+            bitbucket: hydrateBitbucket,
+          },
           job.data,
         );
         console.log(`[projects-github-hydrate] ${job.data.mode} ${job.data.projectId.slice(0, 8)}: ${outcome}`);
@@ -2363,7 +2570,14 @@ export async function startWorker(deps: WorkerDeps): Promise<() => Promise<void>
       await boss.work<ProjectsGithubOutboundJob>(QUEUES.projectsGithubOutbound, { batchSize: 1, includeMetadata: true }, async ([job]) => {
         if (!job) return;
         const outcome = await runGithubOutboundJob(
-          { runtime: deps.runtime, workerDb: deps.workerDb, broker: hydrateBroker, github: hydrateGithub },
+          {
+            runtime: deps.runtime,
+            workerDb: deps.workerDb,
+            broker: hydrateBroker,
+            github: hydrateGithub,
+            gitlab: hydrateGitlab,
+            bitbucket: hydrateBitbucket,
+          },
           job.data,
           { retryCount: job.retryCount, retryLimit: PROJECTS_GITHUB_OUTBOUND_RETRY_LIMIT },
         );
@@ -4064,7 +4278,11 @@ export async function startWorker(deps: WorkerDeps): Promise<() => Promise<void>
                 await boss.send(QUEUES.meetingsLiveNotes, liveJob, { singletonKey: jobKey(row.org_id, QUEUES.meetingsLiveNotes, liveJob.runId), retryLimit: 0, expireInSeconds: 1800 });
               }
               // A member who left (#1671): their private notes are removed 30 days later, beside the rest.
-              if (notes) await queueNotesMemberPurge(boss, row);
+              // Their personal to-do ICS feed (#6752) revokes immediately on removal or viewer downgrade.
+              if (notes) {
+                await queueNotesMemberPurge(boss, row);
+                await queueNotesTodoFeedRevoke(boss, row);
+              }
               if (notes && row.type === 'notes.attachment.extract_queued') {
                 await queueNoteAttachmentExtract(boss, row);
               }
@@ -4563,9 +4781,15 @@ export async function startWorker(deps: WorkerDeps): Promise<() => Promise<void>
                   retryBackoff: true,
                 });
               }
-              // A booking confirmed, moved or cancelled (#2124): the events of the org's write-back connections are made to
-              // match it, beside whatever else the event starts. One job per event; the jobs name the org only.
-              if (crm && calendarWriteBackOn && (row.type === 'crm.booking.scheduled' || row.type === 'crm.booking.cancelled')) {
+              // A booking confirmed, moved or cancelled (#2124), or a connection's to-do write-back flags toggled (#6753): the
+              // events of the org's write-back connections are made to match it, beside whatever else the event starts. Ongoing
+              // R1 internal to-do timeblock changes sync via calendarSweep rather than direct outbox-to-egress triggers. One job
+              // per event; the jobs name the org only.
+              if (
+                calendarWriteBackOn &&
+                ((crm && (row.type === 'crm.booking.scheduled' || row.type === 'crm.booking.cancelled')) ||
+                  row.type === 'kernel.calendar.write_back_changed')
+              ) {
                 await boss.send(QUEUES.calendarWriteback, { orgId: row.org_id } satisfies CalendarWriteBackJob, {
                   singletonKey: jobKey(row.org_id, QUEUES.calendarWriteback, row.event_id),
                   retryLimit: CALENDAR_WRITEBACK_RETRY_LIMIT,
@@ -4590,6 +4814,30 @@ export async function startWorker(deps: WorkerDeps): Promise<() => Promise<void>
                     }),
                   ),
                 );
+              }
+              if (crm && row.type === 'crm.booking.zns_remind_queued') {
+                const sendId = String(row.payload.send_id ?? row.payload.sendId ?? '');
+                if (!sendId) return null;
+                return boss.send(QUEUES.crmBookingZnsRemind, { orgId: row.org_id, sendId } satisfies BookingZnsRemindJob, {
+                  singletonKey: jobKey(row.org_id, QUEUES.crmBookingZnsRemind, sendId),
+                  retryLimit: 0,
+                });
+              }
+              if (crm && row.type === 'crm.order.shipment_quote_requested') {
+                const shipmentId = String(row.payload.shipment_id ?? row.payload.shipmentId ?? '');
+                if (!shipmentId) return null;
+                return boss.send(QUEUES.crmOrderShipmentQuote, { orgId: row.org_id, shipmentId }, {
+                  singletonKey: jobKey(row.org_id, QUEUES.crmOrderShipmentQuote, shipmentId),
+                  retryLimit: 0,
+                });
+              }
+              if (crm && row.type === 'crm.order.shipment_queued') {
+                const shipmentId = String(row.payload.shipment_id ?? row.payload.shipmentId ?? '');
+                if (!shipmentId) return null;
+                return boss.send(QUEUES.crmOrderShipmentCreate, { orgId: row.org_id, shipmentId }, {
+                  singletonKey: jobKey(row.org_id, QUEUES.crmOrderShipmentCreate, shipmentId),
+                  retryLimit: 0,
+                });
               }
               if (social && row.type === 'social.link_preview.requested') {
                 const previewId = String(row.payload.preview_id);
@@ -5089,6 +5337,7 @@ export async function startWorker(deps: WorkerDeps): Promise<() => Promise<void>
               }
               if (id === 'threads') return Boolean(deps.channels?.threadsHistory ?? deps.channels?.conversationHistory);
               if (id === 'youtube') return Boolean(deps.channels?.youtubeHistory ?? deps.channels?.conversationHistory);
+              if (id === 'google_business') return Boolean(deps.channels?.googleBusinessHistory ?? deps.channels?.conversationHistory);
               return Boolean(deps.channels?.conversationHistory);
             })
             .map(([id]) => id);

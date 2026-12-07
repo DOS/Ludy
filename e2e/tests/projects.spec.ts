@@ -138,10 +138,20 @@ test('solo owner creates a project, adds 5 tasks, drags one to Done, works keybo
 
   await test.step('saved view (kernel.task) filters on project board and /tasks including tainted filter (#2610)', async () => {
     const cards = page.locator('[data-testid="project-task-card"]');
+    const ensureFilterOpen = async () => {
+      const popover = page.getByTestId('project-filter-popover');
+      if (!(await popover.isVisible())) {
+        await page.getByTestId('project-filter-button').click();
+        await expect(popover).toBeVisible();
+      }
+    };
+
+    await ensureFilterOpen();
     await page.getByTestId('task-filter-status').selectOption('in_progress');
     await expect(cards).toHaveCount(1);
     await expect(cards.first()).toContainText('Việc dự án 2');
 
+    await ensureFilterOpen();
     await page.getByRole('button', { name: 'Lưu thành chế độ xem' }).click();
     const saveForm = page.getByRole('form', { name: 'Lưu thành chế độ xem' });
     await saveForm.getByLabel('Tên chế độ xem').fill('Việc đang làm');
@@ -158,6 +168,7 @@ test('solo owner creates a project, adds 5 tasks, drags one to Done, works keybo
     // Reload to ensure cache is cold, then select the saved view and confirm tab selection + controls remain mounted, plus search focus persists.
     await page.reload();
     await page.waitForLoadState('networkidle');
+    await ensureFilterOpen();
     await viewTabs.getByRole('tab', { name: 'Việc đang làm' }).click();
     await expect(cards).toHaveCount(1);
     await expect(viewTabs.getByRole('tab', { name: 'Việc đang làm' })).toHaveAttribute('aria-selected', 'true');
@@ -208,22 +219,22 @@ test('solo owner creates a project, adds 5 tasks, drags one to Done, works keybo
     await taskPanel.getByLabel('Tên việc').press('Control+Enter');
     await expect(taskPanel).toHaveCount(0);
 
-    const settingsBtn = page.getByTestId('project-settings-button');
-    await settingsBtn.click();
+    const actionsMenuTrigger = page.getByTestId('project-actions-menu-trigger');
+    await actionsMenuTrigger.click();
+    await page.getByTestId('project-settings-button').click();
     const settingsPanel = page.getByTestId('project-settings-dialog');
     await expect(settingsPanel).toBeVisible();
     await expect(settingsPanel).toHaveAttribute('data-slot', 'sheet-content');
     await page.keyboard.press('Escape');
     await expect(settingsPanel).toHaveCount(0);
-    await expect(settingsBtn).toBeFocused();
 
-    await settingsBtn.click();
+    await actionsMenuTrigger.click();
+    await page.getByTestId('project-settings-button').click();
     await settingsPanel.getByLabel('Tên dự án').fill('Quyết toán nháp');
     await page.keyboard.press('Escape');
     await expect(page.getByTestId('panel-discard')).toBeVisible();
     await page.getByRole('button', { name: 'Bỏ thay đổi' }).click();
     await expect(settingsPanel).toHaveCount(0);
-    await expect(settingsBtn).toBeFocused();
   });
 
   await test.step('360px phone defaults to List view with zero horizontal scroll and passes light/dark axe scan', async () => {

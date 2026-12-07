@@ -96,6 +96,8 @@ export const LINE_WAKE_EVENTS: LineWakeRegistry = Object.freeze({
   'engage.booking_tomorrow': { scope: ENGAGE, fields: { booking_id: 'id', on: 'date' } },
   'engage.email_campaign_sent': { scope: ENGAGE, fields: { campaign_id: 'id', sent_on: 'date' } },
   'engage.email_marketing_paused': { scope: ENGAGE, fields: { subject_id: 'id', paused_on: 'date' } },
+  'engage.review_new': { scope: ENGAGE, fields: { conversation_id: 'id', since: 'date' } },
+  'engage.customer_quiet': { scope: ENGAGE, fields: { party_id: 'id', deal_id: 'id', conversation_id: 'id', channel: ['email', 'telegram'], last_contact_on: 'date' } },
   // A person decided a proposal this grant made (#6817): the proposal's id, the outcome word and the day; the person's note is read through ludy_my_proposals, never carried here. Not a sweep rule (ENGAGE_WAKE_RULES).
   'engage.proposal_decided': { scope: ENGAGE, fields: { proposal_id: 'id', outcome: PROPOSAL_DECIDED_OUTCOMES, decided_on: 'date' } },
   'social.post_comment_new': { scope: SOCIAL, fields: { conversation_id: 'id', since: 'date' } },

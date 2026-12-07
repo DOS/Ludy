@@ -256,6 +256,8 @@ import {
   zProjectAutomationRuleUpdateInput,
   zProjectAutomationRunsListInput,
   zProjectAutomationRunsListResult,
+  zProjectAutomationSimulateInput,
+  zProjectAutomationSimulateResult,
   zProjectAutomationVySuggestInput,
   zProjectAutomationVySuggestResult,
 } from './projects-automations.ts';
@@ -347,8 +349,10 @@ import {
   zGithubBindingSaveResult,
   zGithubConnectAppRpcInput,
   zGithubConnectAppRpcResult,
+  zBitbucketConnectRpcInput,
   zGithubConnectPatRpcInput,
   zGithubConnectPatRpcResult,
+  zGitlabConnectRpcInput,
   zGithubListAvailableReposRpcInput,
   zGithubListAvailableReposRpcResult,
   zGithubProjectBindingView,
@@ -628,6 +632,8 @@ import {
   zSignSignerCorrectRecipientResult,
   zSignSignerCreateLinkInput,
   zSignSignerCreateLinkResult,
+  zSignInPersonStatusInput,
+  zSignInPersonStatusOutput,
   zSignSignerStartInPersonInput,
   zSignSignerStartInPersonResult,
   zSignSignerStartSelfSignInput,
@@ -1209,6 +1215,8 @@ export const projectsContract = {
       .input(zGithubBindingSaveInput.extend({ idempotencyKey: zId }))
       .output(zGithubBindingSaveResult),
     connectPat: oc.input(zGithubConnectPatRpcInput).output(zGithubConnectPatRpcResult),
+    connectGitlab: oc.input(zGitlabConnectRpcInput).output(zGithubConnectPatRpcResult),
+    connectBitbucket: oc.input(zBitbucketConnectRpcInput).output(zGithubConnectPatRpcResult),
     appOAuthStart: oc.input(zGithubAppOAuthStartRpcInput).output(zGithubAppOAuthStartRpcResult),
     connectApp: oc.input(zGithubConnectAppRpcInput).output(zGithubConnectAppRpcResult),
     rotatePatHook: oc.input(zGithubRotatePatHookRpcInput).output(zGithubRotatePatHookRpcResult),
@@ -1294,6 +1302,7 @@ export const projectsContract = {
       .output(z.strictObject({ proposal: zProjectAutomationProposal })),
     draftRule: oc.input(zProjectAutomationDraftRuleInput).output(zProjectAutomationDraftRuleResult),
     vySuggest: oc.input(zProjectAutomationVySuggestInput).output(zProjectAutomationVySuggestResult),
+    simulate: oc.input(zProjectAutomationSimulateInput).output(zProjectAutomationSimulateResult),
   },
 };
 
@@ -1342,6 +1351,7 @@ export const signContract = {
     create_link: oc.input(zSignSignerCreateLinkInput).output(zSignSignerCreateLinkResult),
     correct_recipient: oc.input(zSignSignerCorrectRecipientInput).output(zSignSignerCorrectRecipientResult),
     start_in_person: oc.input(zSignSignerStartInPersonInput).output(zSignSignerStartInPersonResult),
+    in_person_status: oc.input(zSignInPersonStatusInput).output(zSignInPersonStatusOutput),
     start_self_sign: oc.input(zSignSignerStartSelfSignInput).output(zSignSignerStartSelfSignResult),
   },
   field: {

@@ -23,6 +23,10 @@ import { translatorFor } from '../src/i18n/runtime.ts';
 
 const cache = vi.hoisted(() => ({ current: null as unknown as import('@tanstack/react-query').QueryClient }));
 
+vi.mock('@tanstack/react-router', () => ({
+  useParams: () => ({ slug: 'acme' }),
+}));
+
 vi.mock('../src/lib/api.ts', async () => {
   const { QueryClient: QC } = await import('@tanstack/react-query');
   cache.current = new QC();
@@ -54,6 +58,7 @@ vi.mock('../src/lib/api.ts', async () => {
           openings: { add: vi.fn(), edit: vi.fn(), close: vi.fn() },
           candidates: { add: vi.fn(), edit: vi.fn(), moveStage: vi.fn(), scheduleInterview: vi.fn(), cancelInterview: vi.fn(), hire: vi.fn(), erase: vi.fn() },
           brief: vi.fn(),
+          screenDraft: vi.fn(),
           inviteDraft: vi.fn(),
         },
       },
@@ -146,6 +151,7 @@ const sampleCandidate: HrCandidateView = {
   phone: '0901234567',
   stage: 'offer',
   source: 'direct',
+  sourceChannel: null,
   referredByEmployeeId: null,
   referredByEmployeeName: null,
   appliedViaCareers: false,
@@ -563,6 +569,9 @@ describe('HR recruiting UI (#3425)', () => {
       ],
       sources: [
         { source: 'zalo_oa', totalCount: 5, activeCount: 2, hiredCount: 2, rejectedCount: 1, hireRatePct: '40.0', avgTimeToHireDays: '5.0' },
+      ],
+      channelMetrics: [
+        { channel: 'zalo_oa', count: 5, sharePct: '41.7', interviewCount: 3, offerCount: 2, hiredCount: 2, hireRatePct: '40.0' },
       ],
     };
     const analyticsVi = wrap(<FunnelAnalyticsSection analyticsOverride={analyticsSample} />, 'vi');

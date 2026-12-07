@@ -27,14 +27,17 @@ import {
 } from '@ludy/channel';
 import { sql } from 'kysely';
 import type { Db } from '@ludy/db';
+import { BIO_INQUIRY_PROVIDER, zConversationBioInquiryIngest, zId } from '@ludy/kernel-contract';
 import { BlobConflictError, DomainError, putFile, sha256Hex, type BlobStore, type CredentialBroker, type Runtime } from '@ludy/kernel-runtime';
 import { AiBudgetExhaustedError, withAiScope, type AiMeter, type ConversationWriter, type ReplyDraftResult } from '@ludy/agent';
 import type { AttachmentSource, DraftSource, HideWork, HistoryWork, ProfileWork, ReplyWork, TelegramChatWork, UsageLimits } from '@ludy/kernel';
+import type { ConversationAwayReplyEnqueue } from '@ludy/kernel-contract';
 import type { DraftBudget } from './ai-draft-limit.ts';
 import { fetchConversationImage, fetchConversationMedia, mediaHostsOf, type FetchConversationImageOptions } from './conversation-media.ts';
 import { opsAlert } from './ops-alert.ts';
 
 const SYSTEM = { type: 'system' as const, component: 'conversations' };
+const zBioInquiryNotice = zConversationBioInquiryIngest.extend({ orgId: zId });
 
 // A notice is claimed for this long; a worker that dies holding it lets it go to the next claim.
 export const CONVERSATION_LEASE_SECONDS = 120;
@@ -236,6 +239,35 @@ export async function runConversationIntake(deps: IntakeDeps): Promise<{ stored:
       log(`dropped notice ${notice.seq} (${notice.provider}): invalid received_at`);
       continue;
     }
+    if (notice.provider === BIO_INQUIRY_PROVIDER) {
+      let parsedBio: ReturnType<typeof zBioInquiryNotice.safeParse> | null = null;
+      try {
+        parsedBio = zBioInquiryNotice.safeParse(JSON.parse(notice.body.toString('utf8')));
+      } catch {
+        parsedBio = null;
+      }
+      if (!parsedBio?.success) {
+        await finishNotice(deps.workerDb, notice.seq);
+        out.dropped++;
+        log(`dropped notice ${notice.seq} (${notice.provider}): unreadable, ${notice.body.byteLength} bytes`);
+        continue;
+      }
+      const { orgId, ...inquiry } = parsedBio.data;
+      try {
+        const done = await deps.runtime.execute<{ stored: number; conversationId?: string | null }>('kernel.conversation.bio_inquiry_ingest', inquiry, { actor: SYSTEM, orgId });
+        if (done.conversationId && deps.runtime.installed('social')) {
+          await deps.runtime.execute('social.bio.inquiry_link', { inquiryId: inquiry.inquiryId, conversationId: done.conversationId }, { actor: SYSTEM, orgId });
+        }
+        out.stored += done.stored;
+        await finishNotice(deps.workerDb, notice.seq);
+      } catch (error) {
+        if (isPermanent(error)) {
+          log(`a ${notice.provider} notice was refused by ingest (${(error as DomainError).code})`);
+          await finishNotice(deps.workerDb, notice.seq);
+        }
+      }
+      continue;
+    }
     const parse = Object.hasOwn(NOTICE_PARSERS, notice.provider) ? NOTICE_PARSERS[notice.provider] : undefined;
     let parsedList: readonly ConversationNotice[] | null = null;
     try {
@@ -298,7 +330,7 @@ export async function runConversationIntake(deps: IntakeDeps): Promise<{ stored:
             const outcome = await readBackBusinessConnection(deps, deps.businessLookup, lookups, target, parsed.businessConnectionId);
             if (outcome !== 'known' && outcome !== 'limited') log(`a telegram business connection read back: ${outcome}`);
           }
-          const done = await deps.runtime.execute<{ stored: number; deferred?: number }>(
+          const done = await deps.runtime.execute<{ stored: number; deferred?: number; awayReplyCandidates?: ConversationAwayReplyEnqueue[] }>(
             'kernel.conversation.ingest',
             {
               connectionId: target.connectionId,
@@ -309,6 +341,14 @@ export async function runConversationIntake(deps: IntakeDeps): Promise<{ stored:
             { actor: SYSTEM, orgId: target.orgId },
           );
           out.stored += done.stored;
+          for (const candidate of done.awayReplyCandidates ?? []) {
+            try {
+              await deps.runtime.execute('kernel.conversation.away_reply_enqueue', candidate, { actor: SYSTEM, orgId: target.orgId });
+            } catch (awayError) {
+              const code = awayError instanceof DomainError ? awayError.code : 'UNKNOWN';
+              log(`away auto-reply enqueue skipped (${notice.provider}, ${code})`);
+            }
+          }
           // A failed status that arrived before its reply's id was recorded (#3148): the notice stays for its next lease, when the id is stored.
           if ((done.deferred ?? 0) > 0) failed = true;
         } catch (error) {
@@ -1007,9 +1047,9 @@ export async function runConversationSync(deps: SendDeps, job: ConversationSyncJ
         }
       : {};
   if (answer.kind === 'failed') {
-    // A provider that meters its API (YouTube, #3134) has its spent units and its next poll recorded, and is never read again by the job's own retry:
-    // asking again at once would spend more of a quota that is the failure. Its poll comes back by its own interval (the kernel sets it).
-    if (work.provider === 'youtube') {
+    // A provider that meters or adaptively schedules its polling (YouTube #3134, Google Business #6827) records its outcome and next poll,
+    // and is never read again by the job's own retry: asking again at once would spend more of a quota or rate limit that is the failure.
+    if (work.provider === 'youtube' || work.provider === 'google_business') {
       await deps.runtime.execute(
         'kernel.conversation.history_record',
         {
@@ -1045,7 +1085,7 @@ export async function runConversationSync(deps: SendDeps, job: ConversationSyncJ
       }
     }
   } catch (error) {
-    if (work.provider !== 'youtube') throw error;
+    if (work.provider !== 'youtube' && work.provider !== 'google_business') throw error;
     // The platform was asked and its units are spent whatever happens after: they are counted, and the poll comes back by its own interval, never by the
     // job's retry (which would ask Google again, uncounted, while the store is failing).
     await deps.runtime.execute(
@@ -1073,7 +1113,7 @@ export async function runConversationSync(deps: SendDeps, job: ConversationSyncJ
       complete: answer.complete,
       gapFrom: answer.complete ? null : work.since,
       gapTo: answer.complete ? null : answer.oldest,
-      ...(work.provider === 'youtube'
+      ...(work.provider === 'youtube' || work.provider === 'google_business'
         ? { quota: { units: Math.min(answer.units ?? 0, 1000), outcome: 'ok' as const, newMessages: stored, blockedUntil: answer.quotaUntil ? answer.quotaUntil.toISOString() : null } }
         : {}),
       ...uncertainRecord,
@@ -1321,6 +1361,7 @@ export async function runConversationJob(deps: SendDeps, job: ConversationJob): 
       lastInboundAt: work.lastInboundAt ?? null,
       text: work.text,
       callKey: work.callKey,
+      ...(work.isAutoReply ? { isAutoReply: true } : {}),
     });
   } catch {
     answer = { kind: 'unknown' as const, code: 'ADAPTER_ERROR' };

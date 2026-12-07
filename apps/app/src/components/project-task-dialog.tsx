@@ -48,6 +48,7 @@ import { ConfirmDialog } from './confirm-dialog.tsx';
 import { DateInput } from './date-input.tsx';
 import { FormDialog } from './form-dialog.tsx';
 import { FormPanel } from './form-panel.tsx';
+import { useRootAssigneeLabel } from '../lib/root-assignee.ts';
 import { ProjectDependencies } from './project-dependencies.tsx';
 import {
   ProjectCustomFieldTypedControl,
@@ -473,6 +474,7 @@ export function EditProjectTaskPanel({
   const t = useTranslations('projects');
   const tt = useTranslations('tasks');
   const tc = useTranslations('common');
+  const rootAssignee = useRootAssigneeLabel();
   const tz = browserTimeZone();
   const formId = useId();
 
@@ -977,7 +979,7 @@ export function EditProjectTaskPanel({
             value={assignee}
             onChange={(e) => setAssignee(e.target.value)}
           >
-            <NativeSelectOption value="">{tt('rootAssignee')}</NativeSelectOption>
+            <NativeSelectOption value="">{rootAssignee}</NativeSelectOption>
             {activeSeats.map((seat) => (
               <NativeSelectOption key={seat.id} value={seat.id}>
                 {seatOptionLabel(seat, t('modals.aiSeatSuffix'), t('modals.openSeatSuffix'))}

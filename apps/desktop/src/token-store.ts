@@ -6,6 +6,7 @@
 // travels to another server.
 export interface StoredSession {
   ludyUrl: string;
+  ludyApiUrl?: string | undefined;
   token: string;
   tokenId: string;
   orgId: string;
@@ -31,8 +32,8 @@ export interface FileIO {
 export type SaveResult = 'persisted' | 'memory-only';
 
 export interface SessionStore {
-  // The session for this Ludy address, or null.
-  load(ludyUrl: string): Promise<StoredSession | null>;
+  // The session for this Ludy app/API address pair, or null.
+  load(ludyUrl: string, ludyApiUrl?: string): Promise<StoredSession | null>;
   save(session: StoredSession): Promise<SaveResult>;
   clear(): Promise<void>;
 }
@@ -47,14 +48,15 @@ function isStored(value: unknown): value is StoredSession {
   }
   const scopesOk = v.scopes === undefined || (Array.isArray(v.scopes) && v.scopes.every((s) => typeof s === 'string'));
   const userOk = v.userId === undefined || typeof v.userId === 'string';
-  return scopesOk && userOk;
+  const apiUrlOk = v.ludyApiUrl === undefined || (typeof v.ludyApiUrl === 'string' && v.ludyApiUrl.length > 0);
+  return scopesOk && userOk && apiUrlOk;
 }
 
 export function createSessionStore(options: { file: string; box: SecretBox; io: FileIO }): SessionStore {
   const { file, box, io } = options;
   let memory: StoredSession | null = null;
   return {
-    async load(ludyUrl) {
+    async load(ludyUrl, ludyApiUrl) {
       if (memory === null) {
         const blob = await io.read(file);
         if (blob !== null && box.isAvailable()) {
@@ -67,7 +69,8 @@ export function createSessionStore(options: { file: string; box: SecretBox; io: 
           if (memory === null) await io.remove(file).catch(() => undefined);
         }
       }
-      return memory !== null && memory.ludyUrl === ludyUrl ? memory : null;
+      const expectedApiUrl = ludyApiUrl ?? ludyUrl;
+      return memory !== null && memory.ludyUrl === ludyUrl && (memory.ludyApiUrl ?? memory.ludyUrl) === expectedApiUrl ? memory : null;
     },
     async save(session) {
       memory = session;

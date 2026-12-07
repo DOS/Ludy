@@ -153,25 +153,22 @@ const PENDING_TABLES = new Set<string>([
   'ludy_email.template_version',
   // #542 (Email E5, step 1): subscription topics.
   'ludy_email.topic',
-  // Stage 13 HR (#6740, #6742, Step 0): annual PIT finalization checklist & 08/UQ-QTT-TNCN, and 3-step SME performance appraisal cycles/participants (org_id, le_scope, apply_tenant_rls, mcp_sealed_closed, member_vy_sealed_closed); #6741 (bhxh_c12_reconcile) graduated to active RLS checks.
-  'ludy_hr.pit_finalization_item',
-  'ludy_hr.review_cycle',
-  'ludy_hr.review_participant',
+  // #7039 (Stock costing methods, Build 14a, step 0; Refs #2525): per-entity fiscal-year costing policy and append-only FIFO closing layers. Lands before their tables.
+  'ludy_finance.stock_costing_policy',
+  'ludy_finance.stock_period_layer',
+  // Stage 13 HR (#6740, #6741, #6742): all three Stage 13 features (BHXH C12 reconcile #6741, PIT finalization #6742, and 3-step SME performance appraisal #6740) are graduated to active RLS checks.
   // Stage 12 HR (#6670, #6671, #6672, #6673 promoted): #6671 (approval_delegation) landed in 20270504110000 alongside 12A/12C/12D and is covered by active RLS checks.
   // #542 (Email E5, step 1): kernel contact points (kind email, value_norm not unique, source_trust, verified_at) backfilled from party.email.
   'ludy_kernel.contact_point',
   // #5073 / #5080 (ADR-0049 #5108): short-lived 36h prep lines for opted-in members, strict user + member_briefing RLS.
   'ludy_meetings.morning_brief_lines',
-  // #6748 / #6749 Step 0 / #6752 (Wave 14A Slice 3, ADR-0067): per-member private to-do ICS feed (token_sha256 only, owner-only RLS). Lands before its migration.
-  'ludy_notes.todo_feed',
+  // #6748 / #6749 Step 0 -> #6752 (Wave 14A Slice 3, ADR-0067): ludy_notes.todo_feed graduated to active RLS checks.
   // #6617 / #6618 Step 0 (Projects Pro Wave 13, ADR-0066): Slice 1 (#6619) landed project_goal and project_goal_link;
   // Slice 2 (#6620) landed project_custom_field and project_task_field_value;
   // Slice 3 (#6621) graduated project_automation_proposal, project_automation_rule, and project_automation_run.
   // #6296 (eSign Slice 8a, step 1 of 2): bulk send batch header and per-recipient fan-out rows for bulk send from one template. Lands before their tables.
   'ludy_sign.bulk_send',
   'ludy_sign.bulk_send_recipient',
-  // #6828 (bio inquiry form, step 0): consent record per public bio page inquiry submission (org_id, apply_tenant_rls). Lands before its migration.
-  'ludy_social.bio_inquiry',
 ]);
 // Tables whose rows belong to one member (ADR-0037, notes plan §3.6 and step N1): unlike saved_view and notification,
 // the system context reads only what the value's predicate selects (over alias t, operators schema-qualified so a
@@ -418,6 +415,7 @@ const MEMBER_VY_UNREACHED = new Map<string, ReadonlyArray<'update' | 'delete'>>(
   ['ludy_finance.misa_amis_push', ['update']],
   ['ludy_finance.opening_invoice', ['update', 'delete']],
   ['ludy_finance.stock_alias', ['delete']],
+  ['ludy_finance.stock_costing_policy', ['update']],
   ['ludy_finance.stock_count', ['update']],
   ['ludy_finance.stock_item', ['update']],
   ['ludy_finance.supplier_bank_account', ['update']],
@@ -641,6 +639,8 @@ const APPEND_ONLY = new Set<string>([
   'ludy_finance.channel_settlement_line',
   // #5182: a person's mark that one hit of the monthly review of unusual entries was looked at; a second mark is a no-op and nothing edits or deletes one (insert-only grant).
   'ludy_finance.entry_review_mark',
+  // #6715: the disposal voucher proposal of an ended fixed asset: a new proposal after a rejected one is a new row, the latest wins; an earlier row is never edited or deleted (insert-only grant).
+  'ludy_finance.fixed_asset_end_proposal',
   // The household profile of an entity (#2517): a change of tax group, method or trades is a new row from its effective date, never an edit of an earlier one.
   'ludy_finance.household_profile',
   // #4037 (slice 2 of #3850): a confirmed mapping of a marketplace report's columns is a new row per org and platform, the latest wins; an earlier one is never edited or deleted.
@@ -651,6 +651,8 @@ const APPEND_ONLY = new Set<string>([
   'ludy_finance.marketplace_vat_rate',
   // #2682 N3: count lines are entered once for a draft count; a mistake cancels the draft instead of editing lines.
   'ludy_finance.stock_count_line',
+  // #7039 (Stock costing methods, Build 14a, step 0; Refs #2525): remaining open FIFO cost layers at the end of a closed month; append-only (SELECT and INSERT only) like stock_period and stock_period_item.
+  'ludy_finance.stock_period_layer',
   // #3113 S1: a change of a supplier's bank account is a new row; the history is never edited or deleted.
   'ludy_finance.supplier_bank_account_change',
   // #4487 (Stage 5D): append-only candidate stage-entry history for funnel BI (SELECT and INSERT only; no runtime role holds UPDATE or DELETE).
@@ -781,6 +783,9 @@ const stockMonth = () => {
   const n = stockMonthSeq++;
   return `${2000 + Math.floor(n / 12)}-${String((n % 12) + 1).padStart(2, '0')}-01`;
 };
+// A stock costing policy (#7039, Refs #2525) is unique per entity and fiscal year; start at 2080 (disjoint from stockMonth()) so stock_costing_policy_guard() never collides with seeded stock_period rows in the same org.
+let stockCostingYearSeq = 0;
+const stockCostingYear = () => 2080 + (stockCostingYearSeq++ % 20);
 // A bank template (#2532) is unique per entity and name: each seeded one takes the next number.
 let bankTemplateSeq = 0;
 // A department (#3403) is unique per entity and name: each seeded one takes the next number.
@@ -1692,6 +1697,83 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
   },
   // #1382: a member's booking feed address (the SHA-256 of its token); the member makes and revokes it.
   'ludy_crm.booking_feed': { make: (o) => ({ row: { org_id: o.id, id: randomUUID(), user_id: o.owner, token_sha256: hex64() } }) },
+  // #6829 (Zalo ZNS booking reminders, step 0b): one row per org (UNIQUE (org_id)) holding the owner-approved fixed template and monthly VND cap. Lands in PENDING_TABLES before its migration.
+  'ludy_crm.booking_zns_config': {
+    noInsertControl: 'one row per org (UNIQUE (org_id)); only the org owner with fresh MFA writes it through crm.booking.zns_config_set (crm-booking-zns.db.test.ts tests it)',
+    make: (o) => {
+      const conn = randomUUID();
+      return {
+        setup: [
+          {
+            table: 'ludy_kernel.channel_connection',
+            values: { org_id: o.id, id: conn, provider: 'zalo_oa', external_account_id: `rls-zalo-${tag()}`, display_name: 'RLS Zalo OA', status: 'active', connected_by: o.owner },
+          },
+        ],
+        row: {
+          org_id: o.id,
+          id: randomUUID(),
+          enabled: 'false',
+          channel_connection_id: conn,
+          template_id: 'rls_tmpl_1',
+          template_name: 'RLS booking reminder',
+          template_preview: 'Reminder for {{customer_name}}',
+          unit_cost_vnd: '350.00',
+          monthly_cap_vnd: '10000.00',
+          approved_by: o.owner,
+          updated_by: o.owner,
+        },
+      };
+    },
+  },
+  // #6829 (Zalo ZNS booking reminders, step 0b): monthly VND cap ledger and delivery state per ZNS booking reminder send. Lands in PENDING_TABLES before its migration.
+  'ludy_crm.booking_zns_send': {
+    make: (o) => {
+      const eventType = randomUUID();
+      const event = randomUUID();
+      const booking = randomUUID();
+      const conn = randomUUID();
+      const start = new Date(Date.UTC(2031, 0, 1) + 3_600_000 * calendarHour++);
+      return {
+        setup: [
+          { table: 'ludy_crm.event_type', values: { org_id: o.id, id: eventType, slug: `rls-${tag()}`, title: 'RLS ZNS event type', duration_min: 30, host_user_id: o.owner, created_by: o.owner } },
+          {
+            table: 'ludy_kernel.calendar_event',
+            values: { org_id: o.id, id: event, user_id: o.owner, starts_at: start.toISOString(), ends_at: new Date(start.getTime() + 1_800_000).toISOString(), time_zone: 'Asia/Ho_Chi_Minh', kind: 'booking', created_by: o.owner },
+          },
+          {
+            table: 'ludy_crm.booking',
+            values: {
+              org_id: o.id,
+              id: booking,
+              event_type_id: eventType,
+              calendar_event_id: event,
+              starts_at: start.toISOString(),
+              ends_at: new Date(start.getTime() + 1_800_000).toISOString(),
+              status: 'confirmed',
+              visitor_name: 'RLS ZNS visitor',
+              email: 'zns@rls.example',
+              time_zone: 'Asia/Ho_Chi_Minh',
+            },
+          },
+          {
+            table: 'ludy_kernel.channel_connection',
+            values: { org_id: o.id, id: conn, provider: 'zalo_oa', external_account_id: `rls-zalo-${tag()}`, display_name: 'RLS Zalo OA', status: 'active', connected_by: o.owner },
+          },
+        ],
+        row: {
+          org_id: o.id,
+          id: randomUUID(),
+          booking_id: booking,
+          channel_connection_id: conn,
+          template_id: 'rls_tmpl_1',
+          month_key: '2026-12',
+          lead: '24h',
+          cost_vnd: '350.00',
+          status: 'queued',
+        },
+      };
+    },
+  },
   // A deal of the CRM pipeline (#2225): on a party of the org and in an open stage made for the row. Tenant roles write
   // it whole but who created it and its ids, so the update probe assigns a column they may change.
   'ludy_crm.deal': {
@@ -1933,6 +2015,79 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
           },
         ],
         row: { org_id: o.id, id: randomUUID(), order_id: order, line_no: 1, kind: 'item', description: 'RLS matrix line', quantity: '1', unit_price: '100', vat_rate: '10%', amount: '100', vat_amount: '10' },
+      };
+    },
+  },
+  // #6823 (GHN shipment from a sales order, step 0): shipment rows linked to a confirmed sales order and sealed carrier channel connection. Lands in PENDING_TABLES before its migration.
+  'ludy_crm.sales_order_shipment': {
+    noInsertControl: 'a shipment needs a confirmed order, which needs a sent quote, which only the send command makes, so the own-org insert control cannot build its setup as a login role; crm-shipping.db.test.ts tests the shipment insert as the runtime login',
+    make: (o) => {
+      const stage = randomUUID();
+      const deal = randomUUID();
+      const quote = randomUUID();
+      const entity = randomUUID();
+      const order = randomUUID();
+      const conn = randomUUID();
+      return {
+        setup: [
+          { table: 'ludy_crm.pipeline_stage', values: { org_id: o.id, id: stage, name: `RLS ${tag()}`, kind: 'open', position: stagePosition++ } },
+          { table: 'ludy_crm.deal', values: { org_id: o.id, id: deal, party_id: o.party, title: 'RLS matrix deal', stage_id: stage, sort_key: 'V', created_by: o.owner } },
+          { table: 'ludy_kernel.legal_entity', values: { org_id: o.id, id: entity, name: 'RLS matrix order entity', kind: 'branch', created_by: o.owner } },
+          {
+            table: 'ludy_crm.quote',
+            values: { org_id: o.id, id: quote, deal_id: deal, party_id: o.party, valid_until: '2031-01-31', created_by: o.owner, status: 'sent', number: `BG-RLS-${tag()}`, sent_at: new Date().toISOString(), sent_via: 'link', issuer_entity_id: entity },
+          },
+          {
+            table: 'ludy_crm.sales_order',
+            values: { org_id: o.id, id: order, quote_id: quote, deal_id: deal, party_id: o.party, issuer_entity_id: entity, number: `DH-RLS-${tag()}`, order_date: '2031-02-01', buyer_name: 'RLS matrix buyer', created_by: o.owner },
+          },
+          {
+            table: 'ludy_kernel.channel_connection',
+            values: { org_id: o.id, id: conn, provider: 'shipping_ghn', external_account_id: `rls-ghn-${tag()}`, display_name: 'RLS GHN Shop', status: 'active', connected_by: o.owner },
+          },
+        ],
+        row: {
+          org_id: o.id,
+          id: randomUUID(),
+          order_id: order,
+          carrier: 'ghn',
+          channel_connection_id: conn,
+          status: 'queued',
+          quoted_fee_vnd: '25000.00',
+          cod_amount_vnd: '0.00',
+          weight_grams: 500,
+          service_type_id: 2,
+          recipient_name: 'RLS shipment recipient',
+          recipient_phone: '0901234567',
+          recipient_address: '123 Le Loi, Q1',
+          to_district_id: 1442,
+          to_ward_code: '20101',
+          created_by: o.owner,
+        },
+      };
+    },
+  },
+  // #6823 (GHN shipment from a sales order, step 0): one row per org per carrier (UNIQUE (org_id, carrier)) pointing to the sealed carrier credential in ludy_kernel.channel_connection. Lands in PENDING_TABLES before its migration.
+  'ludy_crm.shipping_carrier_config': {
+    noInsertControl: 'one row per org per carrier (UNIQUE (org_id, carrier)); only owner or admin writes it through crm.shipping.carrier_config_set (crm-shipping.db.test.ts tests it)',
+    make: (o) => {
+      const conn = randomUUID();
+      return {
+        setup: [
+          {
+            table: 'ludy_kernel.channel_connection',
+            values: { org_id: o.id, id: conn, provider: 'shipping_ghn', external_account_id: `rls-ghn-${tag()}`, display_name: 'RLS GHN Shop', status: 'active', connected_by: o.owner },
+          },
+        ],
+        row: {
+          org_id: o.id,
+          id: randomUUID(),
+          carrier: 'ghn',
+          channel_connection_id: conn,
+          shop_id: 'rls-ghn-shop-1',
+          enabled: 'true',
+          updated_by: o.owner,
+        },
       };
     },
   },
@@ -2649,8 +2804,20 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
     },
   },
   'ludy_finance.fixed_asset': {
-    update: { set: 'end_reason = end_reason' },
+    // An ended asset is frozen (its before-update trigger refuses any update, 55000), and the seeded rows of fixed_asset_end_proposal are ended assets: the probes touch the rows still open.
+    update: { set: 'end_reason = end_reason', where: 'ended_month IS NULL' },
     make: (o) => ({ row: fixedAssetRow(o) }),
+  },
+  // #6715: the disposal voucher proposal of the end of a fixed asset (a row only for an ended asset, so the seeded asset is ended); append-only, the latest row of an asset is the live link. The entity
+  // is the asset's, filled by its b_legal_entity trigger.
+  'ludy_finance.fixed_asset_end_proposal': {
+    make: (o) => {
+      const asset = { ...fixedAssetRow(o), ended_month: '2026-09-01', end_reason: 'RLS matrix end', ended_by: o.owner };
+      return {
+        setup: [{ table: 'ludy_finance.fixed_asset', values: asset }],
+        row: { org_id: o.id, id: randomUUID(), asset_id: asset.id, proposal_id: randomUUID(), created_by: o.owner },
+      };
+    },
   },
   // #2517: the household business profile of a legal entity of kind household (ADR-0045, plan stock-and-marketplaces.md section 8.5): the tax group, the PIT method, the trades, whether it is
   // registered for e-invoices and the representative's name, one row per (org, entity, effective_from), so a change is a new dated row. Only an entity of kind household may have one, so each
@@ -3075,6 +3242,12 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
       };
     },
   },
+  // #7039 (Stock costing methods, Build 14a, step 0; Refs #2525): per-entity fiscal-year costing method (monthly_weighted_average, moving_average, fifo).
+  // Takes the org's default legal entity via b_legal_entity; owners and admins insert and update (column grant, no delete), members and viewers read only. Lands in PENDING_TABLES before its migration.
+  'ludy_finance.stock_costing_policy': {
+    update: { set: 'method = method' },
+    make: (o) => ({ row: { org_id: o.id, id: randomUUID(), fiscal_year: stockCostingYear(), method: 'moving_average' } }),
+  },
   // #2513: a count of the entity's stock (kiểm kê), a draft until it is confirmed or cancelled. Tenant roles read, insert and move it on (its status, who confirmed it and the voucher), so the
   // update probes assign the status to itself (prep for #2682 revoking the unused UPDATE (note) grant).
   'ludy_finance.stock_count': {
@@ -3129,6 +3302,31 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
           { table: 'ludy_finance.stock_period', values: { org_id: o.id, id: period, period_month: stockMonth() } },
         ],
         row: { org_id: o.id, id: randomUUID(), period_id: period, item_id: item },
+      };
+    },
+  },
+  // #7039 (Stock costing methods, Build 14a, step 0; Refs #2525): remaining open FIFO cost layers at the end of a closed month.
+  // Takes its period's legal entity via b_legal_entity; append-only (SELECT and INSERT only) like stock_period_item. Lands in PENDING_TABLES before its migration.
+  'ludy_finance.stock_period_layer': {
+    make: (o) => {
+      const item = randomUUID();
+      const period = randomUUID();
+      return {
+        setup: [
+          { table: 'ludy_finance.stock_item', values: { org_id: o.id, id: item, code: stockCode(), name: 'RLS matrix', unit: 'cái', stock_account: '156' } },
+          { table: 'ludy_finance.stock_period', values: { org_id: o.id, id: period, period_month: stockMonth() } },
+        ],
+        row: {
+          org_id: o.id,
+          id: randomUUID(),
+          period_id: period,
+          item_id: item,
+          layer_seq: 1,
+          source_date: '2026-11-03',
+          remaining_quantity: '5',
+          unit_cost: '10000',
+          remaining_value: '50000',
+        },
       };
     },
   },
@@ -3991,7 +4189,7 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
       };
     },
   },
-  // #6742 (Stage 13C, Step 0): annual PIT finalization checklist & 08/UQ-QTT-TNCN authorization item (owner/admin ALL and linked self-employee SELECT/INSERT/UPDATE in a user context; sealed-closed to mcp_* and member_vy; system and agent contexts read and write none). Lands in PENDING_TABLES before its migration.
+  // #6742 (Stage 13C, S13-3): annual PIT finalization checklist & 08/UQ-QTT-TNCN authorization item (owner/admin ALL and linked self-employee SELECT/INSERT/UPDATE in a user context; sealed-closed to mcp_* and member_vy; system and agent contexts read and write none). Graduated from PENDING_TABLES.
   'ludy_hr.pit_finalization_item': {
     update: { set: 'updated_at = updated_at' },
     make: (o) => {
@@ -4114,7 +4312,7 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
       };
     },
   },
-  // #6740 (Stage 13A, Step 0): SME 3-step performance appraisal cycle (owner/admin write and participant/linked-employee read in a user context; sealed-closed to mcp_* and member_vy; system and agent contexts read and write none). Lands in PENDING_TABLES before its migration.
+  // #6740 (Stage 13A, S13-1): SME 3-step performance appraisal cycle (owner/admin write and participant/linked-employee read in a user context; sealed-closed to mcp_* and member_vy; system and agent contexts read and write none).
   'ludy_hr.review_cycle': {
     update: { set: 'updated_at = updated_at' },
     make: (o) => ({
@@ -4125,7 +4323,7 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
       },
     }),
   },
-  // #6740 (Stage 13A, Step 0): SME 3-step performance appraisal participant record (owner/admin, L1 manager, and linked self-employee in a user context; sealed-closed to mcp_* and member_vy; system and agent contexts read and write none). Lands in PENDING_TABLES before its migration.
+  // #6740 (Stage 13A, S13-1): SME 3-step performance appraisal participant record (owner/admin, L1 manager, and linked self-employee in a user context; sealed-closed to mcp_* and member_vy; system and agent contexts read and write none).
   'ludy_hr.review_participant': {
     update: { set: 'updated_at = updated_at' },
     make: (o) => {

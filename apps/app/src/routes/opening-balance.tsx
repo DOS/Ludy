@@ -11,6 +11,8 @@ import { Input } from '@ludy/ui/components/input';
 import { TableCell, TableRow } from '@ludy/ui/components/table';
 import { DateInput } from '../components/date-input.tsx';
 import { useChosenEntity } from '../components/entity-switcher.tsx';
+import { OpeningInvoiceCarryOverBanner } from '../components/opening-invoice-carryover-banner.tsx';
+import { OpeningInvoiceDraftPanel } from '../components/opening-invoice-draft-panel.tsx';
 import { StepUpPrompt } from '../components/two-factor.tsx';
 import { DataTable, ErrorText, fieldErrorId, fieldHintId, Notice, PageHeader, PageSkeleton } from '../components/ui.tsx';
 import { useFormat } from '../i18n/provider.tsx';
@@ -117,6 +119,7 @@ function OpeningBalanceForm() {
     <>
       <PageHeader title={t('title')} subtitle={t('subtitle')} />
       <div className="space-y-4">
+        <OpeningInvoiceCarryOverBanner />
         <Card className="block p-4">
           <h2 className="text-sm font-medium text-foreground">{t('stepTemplate')}</h2>
           <p className="mt-1 text-sm text-muted-foreground">{t('templateHint')}</p>
@@ -198,6 +201,7 @@ function OpeningBalanceForm() {
                   {t('totals', { debit: f.money(data.totals.debit), credit: f.money(data.totals.credit) })}{' '}
                   {data.totals.difference !== '0' && <span className="text-destructive">{t('difference', { difference: f.money(data.totals.difference) })}</span>}
                 </p>
+                {data.invoices > 0 && <p className="text-xs text-subtle-foreground">{t('invoicesSummary', { count: data.invoices })}</p>}
                 {skipped > 0 && <p className="text-xs text-subtle-foreground">{t('skipped', { count: skipped })}</p>}
                 {rowsWithErrors > 0 && <p className="text-sm text-destructive">{t('rowsWithErrors', { count: rowsWithErrors })}</p>}
                 {shown.length > 0 && (
@@ -210,6 +214,19 @@ function OpeningBalanceForm() {
                           {(r.partyTaxCode || r.partyName) && (
                             <span className="block text-xs text-subtle-foreground">
                               {[r.partyTaxCode, r.partyName].filter(Boolean).join(' · ')}
+                            </span>
+                          )}
+                          {(r.invoiceNumber || r.issueDate || r.dueDate) && (
+                            <span className="block text-xs text-subtle-foreground">
+                              {[
+                                r.invoiceNumber,
+                                r.issueDate ? (/^\d{4}-\d{2}-\d{2}$/.test(r.issueDate) ? f.date(r.issueDate) : r.issueDate) : null,
+                                r.dueDate
+                                  ? t('dueDateLabel', { date: /^\d{4}-\d{2}-\d{2}$/.test(r.dueDate) ? f.date(r.dueDate) : r.dueDate })
+                                  : null,
+                              ]
+                                .filter(Boolean)
+                                .join(' · ')}
                             </span>
                           )}
                         </TableCell>
@@ -241,7 +258,7 @@ function OpeningBalanceForm() {
                   data.ok && (
                     <Alert>
                       <AlertDescription className="flex flex-wrap items-center justify-between gap-3">
-                        <span>{t('ready', { lines: data.lines })}</span>
+                        <span>{data.invoices > 0 ? t('readyWithInvoices', { lines: data.lines, invoices: data.invoices }) : t('ready', { lines: data.lines })}</span>
                         <Button loading={post.isPending} onClick={sendPost}>
                           {t('post')}
                         </Button>
@@ -256,6 +273,7 @@ function OpeningBalanceForm() {
             ) : null}
           </Card>
         )}
+        <OpeningInvoiceDraftPanel />
       </div>
     </>
   );
