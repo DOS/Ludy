@@ -4,6 +4,7 @@ import type { AccountingCopy } from '../../content/accounting-vi';
 import type { Dictionary } from '../../content/vi';
 import { SalesNumberGaps, VatBreakdown } from '../landing/finance-fragments';
 import { Chip } from '../landing/ui';
+import { DonutChart, DualBarTrendChart, KpiStrip, WindowChrome } from './product-charts';
 
 // The pieces of Ludy Tài chính the page draws, in HTML with the example data of the home page's sample company (DESIGN.md
 // 2 and 6.2): each is something the product shows today. Panel titles are not headings, so the page's outline stays
@@ -24,11 +25,56 @@ function PanelTitle({ title, sub }: { title: string; sub?: string }) {
 export function AccountingHero({ dict, copy }: Props) {
   const { detail } = dict.shell;
   const f = copy.fragments.hero;
+  const isVi = dict.lang === 'vi';
   return (
-    <figure aria-label={f.label} className="rounded-lg border border-line bg-surface p-4 sm:p-5">
-      <div className="flex flex-wrap items-center justify-between gap-2 pb-4 text-xs text-subtle">
-        <span>{dict.shell.org}</span>
-        <Chip tone="neutral">{copy.fragments.sample}</Chip>
+    <WindowChrome
+      title={`${dict.shell.org} · ${copy.appName}`}
+      subtitle={isVi ? 'Kỳ kế toán T10/2026' : 'Accounting period Oct 2026'}
+      badge={copy.fragments.sample}
+      ariaLabel={f.label}
+    >
+      <div className="mb-4 flex flex-col gap-4">
+        <KpiStrip
+          items={
+            isVi
+              ? [
+                  { label: 'Doanh thu ghi sổ T10', value: '842,5 tr ₫', delta: '+14%', tone: 'ok' },
+                  { label: 'Chi phí mua vào T10', value: '518,2 tr ₫', delta: '4 chờ duyệt', tone: 'accent' },
+                  { label: 'Thuế GTGT khấu trừ', value: '24,6 tr ₫', delta: 'Khớp XML', tone: 'ok' },
+                ]
+              : [
+                  { label: 'Posted revenue Oct', value: '₫842.5M', delta: '+14%', tone: 'ok' },
+                  { label: 'Purchase expenses Oct', value: '₫518.2M', delta: '4 pending', tone: 'accent' },
+                  { label: 'Input VAT credit', value: '₫24.6M', delta: 'XML verified', tone: 'ok' },
+                ]
+          }
+        />
+        <DualBarTrendChart
+          title={isVi ? 'Doanh thu vs Chi phí & Dòng tiền theo tháng (triệu ₫)' : 'Monthly Revenue vs Expense & Cashflow (₫M)'}
+          ariaLabel={isVi ? 'Biểu đồ doanh thu, chi phí và dòng tiền hàng tháng trong Ludy Tài chính' : 'Monthly revenue, expense and cashflow chart in Ludy Finance'}
+          primaryLabel={isVi ? 'Doanh thu' : 'Revenue'}
+          secondaryLabel={isVi ? 'Chi phí' : 'Expense'}
+          trendLabel={isVi ? 'Dòng tiền' : 'Cashflow'}
+          data={
+            isVi
+              ? [
+                  { label: 'T5', primary: 610, secondary: 420, trend: 190 },
+                  { label: 'T6', primary: 665, secondary: 445, trend: 220 },
+                  { label: 'T7', primary: 710, secondary: 470, trend: 240 },
+                  { label: 'T8', primary: 695, secondary: 460, trend: 235 },
+                  { label: 'T9', primary: 740, secondary: 485, trend: 255 },
+                  { label: 'T10', primary: 842, secondary: 518, trend: 324 },
+                ]
+              : [
+                  { label: 'May', primary: 610, secondary: 420, trend: 190 },
+                  { label: 'Jun', primary: 665, secondary: 445, trend: 220 },
+                  { label: 'Jul', primary: 710, secondary: 470, trend: 240 },
+                  { label: 'Aug', primary: 695, secondary: 460, trend: 235 },
+                  { label: 'Sep', primary: 740, secondary: 485, trend: 255 },
+                  { label: 'Oct', primary: 842, secondary: 518, trend: 324 },
+                ]
+          }
+        />
       </div>
       <div className="grid gap-4 lg:grid-cols-[minmax(0,1.15fr)_minmax(0,0.9fr)_minmax(0,1.1fr)]">
         <div className="flex min-w-0 flex-col rounded-md border border-line bg-bg p-4">
@@ -113,7 +159,7 @@ export function AccountingHero({ dict, copy }: Props) {
           </div>
         </div>
       </div>
-    </figure>
+    </WindowChrome>
   );
 }
 
@@ -301,10 +347,33 @@ export function TaxVisual({ dict, copy }: Props) {
 }
 
 // Books and period end: the closing steps of a year and the files the books export to.
-export function BooksVisual({ copy }: Props) {
+export function BooksVisual({ dict, copy }: Props) {
   const f = copy.fragments.books;
+  const isVi = dict.lang === 'vi';
   return (
-    <figure className="rounded-md border border-line bg-bg">
+    <div className="flex min-w-0 flex-col gap-4">
+      <DonutChart
+        title={isVi ? 'Cơ cấu chi phí tháng 10/2026' : 'October 2026 expense breakdown'}
+        ariaLabel={isVi ? 'Biểu đồ tròn cơ cấu chi phí theo nhóm tài khoản' : 'Donut chart of expenses by account category'}
+        centerValue={isVi ? '518 tr' : '₫518M'}
+        centerSub={isVi ? 'Tổng chi phí' : 'Total spend'}
+        segments={
+          isVi
+            ? [
+                { label: 'Nguyên vật liệu (TK 152)', value: 310, display: '60%', color: 'accent' },
+                { label: 'Lương & BHXH (TK 334)', value: 114, display: '22%', color: 'ok' },
+                { label: 'Vận chuyển & kho bãi', value: 57, display: '11%', color: 'brand-spark' },
+                { label: 'Điện, viễn thông & khác', value: 37, display: '7%', color: 'warn' },
+              ]
+            : [
+                { label: 'Raw materials (Acc 152)', value: 310, display: '60%', color: 'accent' },
+                { label: 'Payroll & insurance', value: 114, display: '22%', color: 'ok' },
+                { label: 'Logistics & warehouse', value: 57, display: '11%', color: 'brand-spark' },
+                { label: 'Utilities & other', value: 37, display: '7%', color: 'warn' },
+              ]
+        }
+      />
+      <figure className="rounded-md border border-line bg-bg">
       <figcaption className="sr-only">{copy.fragments.sample}</figcaption>
       <div className="px-4 py-3">
         <PanelTitle title={f.closeTitle} sub={f.closeSub} />
@@ -338,5 +407,6 @@ export function BooksVisual({ copy }: Props) {
         <p className="mt-2 border-t border-line pt-2 text-xs text-subtle">{f.draftNote}</p>
       </div>
     </figure>
+    </div>
   );
 }

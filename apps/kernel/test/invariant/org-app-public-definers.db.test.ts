@@ -50,8 +50,6 @@ interface PendingEntry {
 // re-applying the older migration that made it must stay a no-op (the migrate invariant re-applies every file). It is called next to bot_session_verify in verifyBotToken (auth-bot.ts), which enforces
 // entitledTo before any session is used, and its body checks org_app_on itself. Step 1 (the migration and the caller) lands in #7111; promote to CHECKED then.
 const PENDING_CHECKED: ReadonlyArray<CheckedDefiner & PendingEntry> = [
-  // Step 0 of 2 (#7092, #7100): the read-only peek that lets the kernel read billing BEFORE it spends a bot grant (no transaction held open over the billing read). Step 1 adds the migration and the auth-bot.ts caller and promotes it to CHECKED.
-  { fn: 'ludy_meetings.bot_grant_peek(text,uuid)', app: 'meetings', mode: 'direct', entitlement: 'edge_entitlement', callerFile: 'auth-bot.ts', secdef: true, appExecutable: true, reason: 'org of a live unspent bot grant for a billing read before the spend (#7092)', expires: '2026-12-21' },
   {
     fn: 'ludy_meetings.bot_session_notice_age(text)',
     app: 'meetings',
@@ -118,6 +116,7 @@ const CHECKED: ReadonlyArray<CheckedDefiner> = [
   { fn: 'ludy_crm.booking_manage_request(text,text,text,text,timestamp with time zone)', app: 'crm', mode: 'delegate', delegate: 'ludy_crm.booking_manage_find(text,text,text)', entitlement: 'public_page_gate', callerFile: 'booking-page.ts', secdef: true, appExecutable: true },
   { fn: 'ludy_meetings.minutes_link_view(text)', app: 'meetings', mode: 'direct', entitlement: 'public_page_gate', callerFile: 'minutes-link.ts', secdef: true, appExecutable: true },
   { fn: 'ludy_meetings.public_page_org(text,text)', app: 'meetings', mode: 'direct', entitlement: 'public_page_gate', callerFile: 'public-page-gate.ts', secdef: true, appExecutable: true },
+  { fn: 'ludy_meetings.bot_grant_peek(text,uuid)', app: 'meetings', mode: 'direct', entitlement: 'edge_entitlement', callerFile: 'auth-bot.ts', secdef: true, appExecutable: true },
   { fn: 'ludy_meetings.bot_grant_exchange(text,uuid,text)', app: 'meetings', mode: 'direct', entitlement: 'edge_entitlement', callerFile: 'auth-bot.ts', secdef: true, appExecutable: true },
   { fn: 'ludy_meetings.bot_session_verify(text)', app: 'meetings', mode: 'direct', entitlement: 'edge_entitlement', callerFile: 'auth-bot.ts', secdef: true, appExecutable: true },
   { fn: 'ludy_kernel.meeting_platform_ring(text,text)', app: 'meetings', mode: 'direct', entitlement: 'worker_gate', callerFile: 'zoom-webhook.ts', secdef: true, appExecutable: true },
