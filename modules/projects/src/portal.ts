@@ -72,7 +72,7 @@ const PORTAL_LINK_COLS = TABLES.ludy_projects.portal_link;
 const PORTAL_TASK_COLS = TABLES.ludy_projects.portal_task;
 const PORTAL_FEEDBACK_COLS = TABLES.ludy_projects.portal_feedback;
 const PORTAL_UPDATE_COLS = TABLES.ludy_projects.portal_update;
-// The text a portal update draft keeps when its source meeting goes (set by ludy_meetings.meeting_copies_clear, #7196).
+// The text a portal update draft keeps when its source meeting goes (set by the Meetings module's meeting-copies definer, #7196).
 const PORTAL_UPDATE_CLEARED_MARK = '[đã xóa]';
 
 const portalLinkNotFound = () =>
@@ -1615,7 +1615,7 @@ export const projectPortalUpdatePublish = defineCommand({
       throw new DomainError('PORTAL_LINK_REVOKED', 409, 'Liên kết cổng khách hàng đã bị thu hồi');
     }
 
-    // A draft whose meeting was deleted, redacted or text-shredded holds the mark its text was replaced with (ludy_meetings.meeting_copies_clear, #7196): it is not published until a person writes the text again.
+    // A draft whose meeting was deleted, redacted or text-shredded holds the mark its text was replaced with (by the Meetings module's meeting-copies definer, #7196): it is not published until a person writes the text again.
     if (existing.status === 'draft' && (existing.title === PORTAL_UPDATE_CLEARED_MARK || existing.body_md === PORTAL_UPDATE_CLEARED_MARK)) {
       throw new DomainError('PORTAL_UPDATE_SOURCE_GONE', 409, 'Cuộc họp nguồn của bản nháp này đã bị xóa hoặc chỉnh sửa; hãy viết lại nội dung trước khi xuất bản');
     }
