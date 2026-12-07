@@ -6,7 +6,7 @@ import { ENGLISH, T } from './strings.ts';
 import { activeAccount, createCaptureDraftStore, loadState, saveState, scopeAddressMatches, withAccount, withFeature, withoutAccount, type State } from './state.ts';
 import { permissionsToRemove, visibleFeatures, FEATURES, type Me } from './features.ts';
 import { AGENDA_SCOPE, agendaLine, type AgendaNext } from './agenda.ts';
-import { connectUrl, deviceName, newPkce, parseConnectResult, resolveSignInScopes } from './auth.ts';
+import { connectUrl, deviceName, newPkce, parseConnectResult, resolveSignInScopes, sanitizeOrgName } from './auth.ts';
 import { createClient, LudyError } from './api.ts';
 import { CONSENT_METHODS, consentBlocker } from './consent.ts';
 import { LOST_KEY, pendingScopeKey, readLost, readPendingScope, RECORDING_KEY, tabAddress, type LostState, type RecordingScope, type RecordingState, type StartReply, type StopReply } from './messages.ts';
@@ -300,7 +300,7 @@ function signInView(state: State): Node[] {
       h(
         'div',
         { class: 'signin-header' },
-        h('img', { class: 'signin-logo', src: 'icons/icon-48.png', alt: '', width: '48', height: '48' }),
+        h('img', { class: 'signin-logo', src: 'icons/icon-32.png', alt: '', width: '28', height: '28' }),
         h('h1', { class: 'signin-title' }, T.title),
       ),
       h('p', { class: 'signin-subtitle' }, T.signInSubtitle),
@@ -356,6 +356,7 @@ async function signIn(state: State, withAgenda = false): Promise<void> {
       const next = withAccount(await loadState(area), {
         orgId: done.orgId,
         orgSlug: result.org,
+        ...(result.orgName ? { orgName: result.orgName } : {}),
         token: done.token,
         expiresAt: done.expiresAt,
         ...(done.tokenId ? { tokenId: done.tokenId } : {}),
@@ -392,7 +393,7 @@ async function signedInView(state: State, onMount: Array<() => void>): Promise<N
         await saveState(area, next);
         await render();
       })(),
-  }, ...orgs.map((a) => h('option', { value: a.orgId, selected: a.orgId === account.orgId }, a.orgSlug)));
+  }, ...orgs.map((a) => h('option', { value: a.orgId, selected: a.orgId === account.orgId }, a.orgName?.trim() || a.orgSlug)));
 
   const topbar = h(
     'div',
@@ -433,14 +434,36 @@ async function signedInView(state: State, onMount: Array<() => void>): Promise<N
   try {
     me = await createClient(state.apiAddress, account.token).me();
     if (notice === T.loadFailed || notice === T.loadFailedTransient) notice = '';
-    if (me.tokenId && me.orgId === account.orgId && account.tokenId !== me.tokenId) {
+    const nextOrgName = sanitizeOrgName(me.orgName);
+    const tokenChanged = Boolean(me.tokenId && account.tokenId !== me.tokenId);
+    const orgNameChanged = Boolean(nextOrgName && account.orgName !== nextOrgName);
+    if (me.orgId === account.orgId && (tokenChanged || orgNameChanged)) {
+      if (orgNameChanged) {
+        for (const child of Array.from(picker.children)) {
+          if ((child as HTMLOptionElement).value === account.orgId) {
+            child.textContent = nextOrgName;
+            break;
+          }
+        }
+      }
       const current = await loadState(area);
       const currentAccount = current.accounts[account.orgId];
-      if (current.apiAddress === state.apiAddress && currentAccount?.token === account.token && currentAccount.tokenId !== me.tokenId) {
-        await saveState(area, {
-          ...current,
-          accounts: { ...current.accounts, [account.orgId]: { ...currentAccount, tokenId: me.tokenId } },
-        }).catch(() => undefined);
+      if (current.apiAddress === state.apiAddress && currentAccount?.token === account.token) {
+        const nextTokenId = me.tokenId && currentAccount.tokenId !== me.tokenId ? me.tokenId : currentAccount.tokenId;
+        const nextSavedOrgName = nextOrgName && currentAccount.orgName !== nextOrgName ? nextOrgName : currentAccount.orgName;
+        if (nextTokenId !== currentAccount.tokenId || nextSavedOrgName !== currentAccount.orgName) {
+          await saveState(area, {
+            ...current,
+            accounts: {
+              ...current.accounts,
+              [account.orgId]: {
+                ...currentAccount,
+                ...(nextTokenId ? { tokenId: nextTokenId } : {}),
+                ...(nextSavedOrgName ? { orgName: nextSavedOrgName } : {}),
+              },
+            },
+          }).catch(() => undefined);
+        }
       }
     }
   } catch (error) {
