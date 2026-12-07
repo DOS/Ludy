@@ -98,7 +98,7 @@ export function parseAllowedHosts(value: string | undefined): readonly string[] 
     const labels = (suffix ? entry.slice(1) : entry).split('.');
     if (labels.length < 2 || !labels.every((label) => LABEL.test(label))) throw new AllowlistError();
     // A suffix whose last label is all digits (`.0.0.1`, `.169.254`) is the tail of an IPv4 address, not a registry: it would allow a whole range of addresses. An exact entry may still be an IPv4 address.
-    if (suffix && /^[0-9]+$/.test(labels[labels.length - 1] as string)) throw new AllowlistError();
+    if (suffix && /^[0-9]+$/.test(labels[labels.length - 1] ?? '')) throw new AllowlistError();
   }
   return list.length > 0 ? list : DEFAULT_ALLOWED_HOSTS;
 }
