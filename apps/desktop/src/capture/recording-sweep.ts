@@ -23,6 +23,7 @@ const UNREADABLE_FOREVER = ['RECORDING_PIECE_INVALID', 'RECORDING_KEY_INVALID', 
 
 export interface SweepSession {
   ludyUrl: string;
+  apiUrl?: string;
   token: string;
   orgId: string | null;
   userId: string | null;
@@ -70,6 +71,7 @@ export interface RecordingSweeper {
 // The same account as the one that recorded it: the same deployment, and the same org and the same user, both known.
 export function sameAccount(meta: RecordingMeta, session: SweepSession): boolean {
   if (meta.ludyUrl !== session.ludyUrl) return false;
+  if ((meta.ludyApiUrl ?? meta.ludyUrl) !== (session.apiUrl ?? session.ludyUrl)) return false;
   if (meta.orgId === null || session.orgId === null || meta.orgId !== session.orgId) return false;
   // A user that is not known on either side is not "the same user": the recording is kept (until the age limit), never sent to whoever is signed in.
   return meta.userId !== null && session.userId !== null && meta.userId === session.userId;

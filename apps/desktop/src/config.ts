@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// What Ludy Desktop is pointed at (ADR-0055 slice 2, #4515/#4567/#4884/#4885). Packaged builds default to Ludy Cloud
-// (https://app.ludy.vn, stamped at build time in dist/config.js) with no secret baked in; dev runs keep null unless configured.
-//   - LUDY_URL (or `ludyUrl` in config.json in the user data folder): overrides the built-in Ludy deployment address.
+// What Ludy Desktop is pointed at (ADR-0055 slice 2, #4515/#4567/#4884/#4885/#7061). Packaged builds default to Ludy Cloud
+// (app https://app.ludy.vn, API https://api.ludy.vn, stamped at build time in dist/config.js) with no secret baked in; dev runs keep null unless configured.
+//   - LUDY_URL (or `ludyUrl` in config.json in the user data folder): overrides the built-in Ludy web app address.
+//   - LUDY_API_URL (or `ludyApiUrl` in config.json in the user data folder): overrides the built-in Ludy API address.
 //   - LUDY_DESKTOP_UPDATE_URL (or `updateUrl`): the folder that holds the update feed (RELEASES / release-manifest.json / packages).
 //   - LUDY_DESKTOP_UPDATE_ORIGIN (or `updateOrigin`): optional origin pin that the update feed URL must match.
 //   - LUDY_DESKTOP_UPDATE_PUBLISHER_SHA1 (or `updatePublisherThumbprint`): optional Windows 40-hex signing certificate thumbprint pin.
@@ -13,16 +14,25 @@ import { APPLE_TEAM_ID_PATTERN, normalizeAppleTeamId } from './codesign.ts';
 import { parseFeedOrigin, resolveFeedUrl, type FeedUrlOptions } from './update-feed.ts';
 
 export const PACKAGED_DEFAULT_LUDY_URL = 'https://app.ludy.vn';
+export const PACKAGED_DEFAULT_LUDY_API_URL = 'https://api.ludy.vn';
 // Stamped into dist/config.js by scripts/build.mjs (and package.mjs / package-mac.mjs); null in source/unit tests.
 export const BUILD_DEFAULT_LUDY_URL: string | null = null;
+export const BUILD_DEFAULT_LUDY_API_URL: string | null = null;
 
 export interface DesktopConfig {
-  // The origin of the Ludy deployment, or null when none (valid) is configured.
+  // The origin of the Ludy web app, or null when none (valid) is configured.
   ludyUrl: string | null;
+  // The API origin of the Ludy deployment, or null when none (valid) is configured.
+  // Optional on the interface for single-origin test fixtures; loadConfig/loadUpdateConfig always populate it.
+  ludyApiUrl?: string | null;
   // The update feed folder URL without a trailing slash, or null: updates are off.
   updateUrl: string | null;
   // What is wrong with the configuration, in Vietnamese, for the tray. Empty when all is well.
   problems: string[];
+}
+
+export function resolveDesktopApiUrl(config: Pick<DesktopConfig, 'ludyUrl' | 'ludyApiUrl'>): string | null {
+  return config.ludyApiUrl === undefined ? config.ludyUrl : config.ludyApiUrl;
 }
 
 export interface UpdatePolicyConfig extends DesktopConfig {
@@ -75,16 +85,20 @@ export interface ConfigSources {
   configFile: string | null;
   // Optional override for BUILD_DEFAULT_LUDY_URL (primarily for tests).
   defaultLudyUrl?: string | null | undefined;
+  // Optional override for BUILD_DEFAULT_LUDY_API_URL (primarily for tests).
+  defaultLudyApiUrl?: string | null | undefined;
 }
 
 interface RawFileConfig {
   ludyUrl?: string;
+  ludyApiUrl?: string;
   updateUrl?: string;
   updateOrigin?: string;
   updatePublisherThumbprint?: string;
   updateTeamId?: string;
   parseFailed?: boolean;
   invalidLudyType?: boolean;
+  invalidLudyApiType?: boolean;
   invalidUpdateType?: boolean;
   invalidOriginType?: boolean;
   invalidThumbprintType?: boolean;
@@ -103,6 +117,13 @@ function readFileConfig(text: string | null, problems: string[]): RawFileConfig 
       else {
         out.invalidLudyType = true;
         problems.push('ludyUrl trong config.json phải là chuỗi');
+      }
+    }
+    if (Object.hasOwn(record, 'ludyApiUrl') && record.ludyApiUrl !== undefined) {
+      if (typeof record.ludyApiUrl === 'string') out.ludyApiUrl = record.ludyApiUrl;
+      else {
+        out.invalidLudyApiType = true;
+        problems.push('ludyApiUrl trong config.json phải là chuỗi');
       }
     }
     if (Object.hasOwn(record, 'updateUrl') && record.updateUrl !== undefined) {
@@ -144,15 +165,22 @@ export function loadUpdateConfig(sources: ConfigSources): UpdatePolicyConfig {
   const problems: string[] = [];
   const file = readFileConfig(sources.configFile, problems);
   const envLudy = sources.env.LUDY_URL?.trim();
+  const envLudyApi = sources.env.LUDY_API_URL?.trim();
   const envUpdate = sources.env.LUDY_DESKTOP_UPDATE_URL?.trim();
   const envOrigin = sources.env.LUDY_DESKTOP_UPDATE_ORIGIN?.trim();
   const envThumbprint = sources.env.LUDY_DESKTOP_UPDATE_PUBLISHER_SHA1?.trim();
   const envTeamId = sources.env.LUDY_DESKTOP_UPDATE_TEAM_ID?.trim();
 
   const fileLudySet = Boolean(file.parseFailed || file.invalidLudyType || (file.ludyUrl !== undefined && file.ludyUrl.trim() !== ''));
+  const fileLudyApiSet = Boolean(file.parseFailed || file.invalidLudyApiType || (file.ludyApiUrl !== undefined && file.ludyApiUrl.trim() !== ''));
+  const explicitLudy = Boolean(envLudy || fileLudySet);
+  const explicitLudyApi = Boolean(envLudyApi || fileLudyApiSet);
   const configuredDefault = sources.defaultLudyUrl !== undefined ? sources.defaultLudyUrl : BUILD_DEFAULT_LUDY_URL;
   const defaultLudy = configuredDefault?.trim() || undefined;
-  const ludyRaw = envLudy || (fileLudySet ? file.ludyUrl : defaultLudy);
+  const configuredDefaultApi = sources.defaultLudyApiUrl !== undefined ? sources.defaultLudyApiUrl : BUILD_DEFAULT_LUDY_API_URL;
+  const defaultLudyApi = configuredDefaultApi?.trim() || undefined;
+  const ludyRaw = file.parseFailed ? undefined : envLudy || (fileLudySet ? file.ludyUrl : defaultLudy);
+  const ludyApiRaw = file.parseFailed ? undefined : envLudyApi || (fileLudyApiSet ? file.ludyApiUrl : undefined);
   const updateRaw = envUpdate || file.updateUrl;
   const originRaw = envOrigin || file.updateOrigin?.trim() || '';
   const thumbprintRaw = envThumbprint || file.updatePublisherThumbprint?.trim() || '';
@@ -163,6 +191,28 @@ export function loadUpdateConfig(sources: ConfigSources): UpdatePolicyConfig {
     const checked = parseLudyUrl(ludyRaw);
     if (checked.ok) ludyUrl = checked.url;
     else problems.push(`Địa chỉ Ludy ${checked.reason}`);
+  }
+
+  let ludyApiUrl: string | null = null;
+  if (explicitLudyApi) {
+    if (!file.parseFailed && ludyApiRaw) {
+      const checked = parseLudyUrl(ludyApiRaw);
+      if (checked.ok) {
+        if (ludyUrl !== null) ludyApiUrl = checked.url;
+      } else {
+        problems.push(`Địa chỉ API Ludy ${checked.reason}`);
+      }
+    }
+  } else if (ludyUrl !== null) {
+    if (explicitLudy) {
+      ludyApiUrl = ludyUrl === PACKAGED_DEFAULT_LUDY_URL ? PACKAGED_DEFAULT_LUDY_API_URL : ludyUrl;
+    } else if (defaultLudyApi) {
+      const checked = parseLudyUrl(defaultLudyApi);
+      if (checked.ok) ludyApiUrl = checked.url;
+      else problems.push(`Địa chỉ API Ludy ${checked.reason}`);
+    } else {
+      ludyApiUrl = ludyUrl === PACKAGED_DEFAULT_LUDY_URL ? PACKAGED_DEFAULT_LUDY_API_URL : ludyUrl;
+    }
   }
 
   let allowedUpdateOrigin: string | null = null;
@@ -209,10 +259,10 @@ export function loadUpdateConfig(sources: ConfigSources): UpdatePolicyConfig {
     }
   }
 
-  return { ludyUrl, updateUrl, allowedUpdateOrigin, expectedPublisherThumbprint, expectedTeamId, problems };
+  return { ludyUrl, ludyApiUrl, updateUrl, allowedUpdateOrigin, expectedPublisherThumbprint, expectedTeamId, problems };
 }
 
 export function loadConfig(sources: ConfigSources): DesktopConfig {
   const full = loadUpdateConfig(sources);
-  return { ludyUrl: full.ludyUrl, updateUrl: full.updateUrl, problems: full.problems };
+  return { ludyUrl: full.ludyUrl, ludyApiUrl: full.ludyApiUrl, updateUrl: full.updateUrl, problems: full.problems };
 }

@@ -54,6 +54,7 @@ export interface CaptureDraft {
 
 export interface CaptureSessionInfo {
   ludyUrl: string;
+  apiUrl?: string;
   token: string;
   // Who recorded: written beside the pieces so a kept recording is only ever sent back to the same org and user (#5860).
   orgId?: string | null;
@@ -278,8 +279,10 @@ export function createCaptureController(deps: CaptureControllerDeps) {
     stopReason: 'user' | 'mic_lost' | 'storage_full' | 'unknown' | null;
   } | null = null;
 
+  const apiUrlOf = (sess: CaptureSessionInfo): string => sess.apiUrl ?? sess.ludyUrl;
+
   const sessionKeyOf = (sess: CaptureSessionInfo | null): string | null =>
-    sess ? `${sess.ludyUrl}|${sess.orgId ?? ''}|${sess.userId ?? ''}` : null;
+    sess ? `${sess.ludyUrl}|${apiUrlOf(sess)}|${sess.orgId ?? ''}|${sess.userId ?? ''}` : null;
 
   const isStrictConsentPolicy = (sess: CaptureSessionInfo | null): boolean => {
     const key = sessionKeyOf(sess);
@@ -318,7 +321,7 @@ export function createCaptureController(deps: CaptureControllerDeps) {
       suggestedEventId = null;
       return { events: [], suggestedId: null };
     }
-    const res = await fetchCaptureSuggest(deps.fetch, sess.ludyUrl, sess.token).catch(() => null);
+    const res = await fetchCaptureSuggest(deps.fetch, apiUrlOf(sess), sess.token).catch(() => null);
     agendaEvents = res?.enabled ? res.events : [];
     suggestedEventId = res?.enabled ? res.suggestedId : null;
     return { events: agendaEvents, suggestedId: suggestedEventId };
@@ -352,6 +355,7 @@ export function createCaptureController(deps: CaptureControllerDeps) {
       v: 1,
       meetingId: input.meetingId,
       ludyUrl: input.session.ludyUrl,
+      ludyApiUrl: apiUrlOf(input.session),
       // An empty id is not an id: it is written as unknown, and the recording is kept (never sent to anyone) rather than judged invalid.
       orgId: input.session.orgId || null,
       userId: input.session.userId || null,
@@ -433,12 +437,13 @@ export function createCaptureController(deps: CaptureControllerDeps) {
     activeStartCleanup = startDone;
 
     const recordingId = randomUUID();
+    const apiUrl = apiUrlOf(session);
     const joinUrl = sanitizePastedJoinUrl(draft.joinUrl);
     const liveQueue = createDesktopLiveSender({
       send: async (piece) => {
         // Server enforces meeting existence & consent record before storing any chunk.
         if (!active) return;
-        await sendDesktopLiveChunk(deps.fetch, session.ludyUrl, session.token, {
+        await sendDesktopLiveChunk(deps.fetch, apiUrl, session.token, {
           meetingId: active.meetingId,
           seq: piece.seq,
           lengthSeconds: piece.lengthSeconds,
@@ -455,8 +460,8 @@ export function createCaptureController(deps: CaptureControllerDeps) {
       if (orphanCleaned) return;
       orphanCleaned = true;
       await Promise.all([
-        sendCaptureHeartbeat(deps.fetch, session.ludyUrl, session.token, { meetingId, end: true }).catch(() => undefined),
-        sendDesktopRecordingStopped(deps.fetch, session.ludyUrl, session.token, {
+        sendCaptureHeartbeat(deps.fetch, apiUrl, session.token, { meetingId, end: true }).catch(() => undefined),
+        sendDesktopRecordingStopped(deps.fetch, apiUrl, session.token, {
           meetingId,
           reason: 'unknown',
           lengthSeconds: 0,
@@ -489,7 +494,7 @@ export function createCaptureController(deps: CaptureControllerDeps) {
       // Step 2: Create the server meeting with the confirmed consent record BEFORE capturing or storing any audio.
       const createPromise = createDesktopMeeting(
         deps.fetch,
-        session.ludyUrl,
+        apiUrl,
         session.token,
         {
           title: draft.title.trim(),
@@ -577,7 +582,7 @@ export function createCaptureController(deps: CaptureControllerDeps) {
 
       const heartbeatTimer = setTimer(() => {
         if (!active) return;
-        void sendCaptureHeartbeat(deps.fetch, active.session.ludyUrl, active.session.token, { meetingId: active.meetingId }).catch(() => undefined);
+        void sendCaptureHeartbeat(deps.fetch, apiUrlOf(active.session), active.session.token, { meetingId: active.meetingId }).catch(() => undefined);
       }, DESKTOP_HEARTBEAT_INTERVAL_MS);
       const elapsedTimer = setTimer(() => {
         if (!active) return;
@@ -677,7 +682,7 @@ export function createCaptureController(deps: CaptureControllerDeps) {
     const run = active;
     if (!run || run.eventTitle === null || phase !== 'recording') return { ok: false };
     if (run.eventDetached) return { ok: true };
-    const detached = await detachCaptureEvent(deps.fetch, run.session.ludyUrl, run.session.token, { meetingId: run.meetingId }).catch(() => false);
+    const detached = await detachCaptureEvent(deps.fetch, apiUrlOf(run.session), run.session.token, { meetingId: run.meetingId }).catch(() => false);
     if (!detached) return { ok: false };
     run.eventDetached = true;
     if (active === run) deps.ui.updatePill(pillView(run, now() - run.startedAt));
@@ -716,6 +721,7 @@ export function createCaptureController(deps: CaptureControllerDeps) {
       run.stopReason = reason;
     }
     const finalStopReason = run.stopReason ?? 'user';
+    const apiUrl = apiUrlOf(run.session);
     run.stopPromise = (async () => {
       clearTimer(run.heartbeatTimer);
       clearTimer(run.elapsedTimer);
@@ -724,7 +730,7 @@ export function createCaptureController(deps: CaptureControllerDeps) {
       deps.ui.hidePill();
 
       // Free the call capture lock at once; do not wait for upload.
-      void sendCaptureHeartbeat(deps.fetch, run.session.ludyUrl, run.session.token, { meetingId: run.meetingId, end: true }).catch(() => undefined);
+      void sendCaptureHeartbeat(deps.fetch, apiUrl, run.session.token, { meetingId: run.meetingId, end: true }).catch(() => undefined);
 
       await deps.capture.stop().catch(() => undefined);
       await run.pumpPromise?.catch(() => undefined);
@@ -742,21 +748,21 @@ export function createCaptureController(deps: CaptureControllerDeps) {
         log('local recording could not be read, kept');
         await keepPending(run, elapsedSeconds);
         deps.onUploadFailed?.({ meetingId: run.meetingId, keptOnDisk: deps.recordingStore.keepsOnDisk(run.recordingId) });
-        await sendDesktopRecordingStopped(deps.fetch, run.session.ludyUrl, run.session.token, {
+        await sendDesktopRecordingStopped(deps.fetch, apiUrl, run.session.token, {
           meetingId: run.meetingId,
           ...(finalStopReason !== 'user' ? { reason: finalStopReason } : {}),
           lengthSeconds: elapsedSeconds,
         }).catch(() => undefined);
       } else if (assembled.byteLength === 0) {
         await deps.recordingStore.remove(run.recordingId).catch(() => undefined);
-        await sendDesktopRecordingStopped(deps.fetch, run.session.ludyUrl, run.session.token, {
+        await sendDesktopRecordingStopped(deps.fetch, apiUrl, run.session.token, {
           meetingId: run.meetingId,
           ...(finalStopReason !== 'user' ? { reason: finalStopReason } : {}),
           lengthSeconds: 0,
         }).catch(() => undefined);
       } else {
         try {
-          await uploadDesktopMedia(deps.fetch, run.session.ludyUrl, run.session.token, {
+          await uploadDesktopMedia(deps.fetch, apiUrl, run.session.token, {
             meetingId: run.meetingId,
             bytes: assembled,
             mimeType: run.mimeType,
@@ -776,7 +782,7 @@ export function createCaptureController(deps: CaptureControllerDeps) {
             await deps.recordingStore.remove(run.recordingId).catch(() => undefined);
           }
           deps.onUploadFailed?.({ meetingId: run.meetingId, keptOnDisk: kept });
-          await sendDesktopRecordingStopped(deps.fetch, run.session.ludyUrl, run.session.token, {
+          await sendDesktopRecordingStopped(deps.fetch, apiUrl, run.session.token, {
             meetingId: run.meetingId,
             ...(finalStopReason !== 'user' ? { reason: finalStopReason } : {}),
             lengthSeconds: elapsedSeconds,

@@ -71,6 +71,7 @@ function isMeta(value: unknown): value is RecordingMeta {
     v.v === 1 &&
     text(v.meetingId) &&
     text(v.ludyUrl) &&
+    (v.ludyApiUrl === undefined || text(v.ludyApiUrl)) &&
     orNull(v.orgId) &&
     orNull(v.userId) &&
     typeof v.startedAtMs === 'number' &&

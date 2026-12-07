@@ -129,6 +129,7 @@ export function validateQuickAddDraft(draft: QuickAddInput): ValidatedQuickAdd {
 
 export interface QuickAddSession {
   ludyUrl: string;
+  apiUrl?: string;
   token: string;
   notesEnabled: boolean;
 }
@@ -152,16 +153,17 @@ export async function submitQuickAdd(
   const validated = validateQuickAddDraft(draft);
   if (!validated.ok) return { ok: false, error: validated.error };
 
+  const apiUrl = session.apiUrl ?? session.ludyUrl;
   try {
     if (validated.kind === 'note') {
-      const res = await clipDesktopNote(fetchImpl, session.ludyUrl, session.token, {
+      const res = await clipDesktopNote(fetchImpl, apiUrl, session.token, {
         title: validated.title,
         body: validated.body,
         tags: validated.tags,
       });
       return { ok: true, kind: 'note', id: res.noteId };
     }
-    const res = await quickCaptureDesktopTodo(fetchImpl, session.ludyUrl, session.token, {
+    const res = await quickCaptureDesktopTodo(fetchImpl, apiUrl, session.token, {
       title: validated.title,
       details: validated.details,
       dueOn: validated.dueOn,
