@@ -40,11 +40,14 @@ What the bot is, in one paragraph: a recorder (and only the recorder of a meetin
 - An allowlist entry that is a suffix (`.zoom.us`) never matches an IP address, and a stream address with a `#` fragment is refused, by the kernel when it signs the grant and again by the bot.
 - The bot stops with exit code 14 (`CHUNK_REJECTED`) when the kernel calls a piece malformed (HTTP 400), so it can be told apart from a refused grant. It follows a `retry-after` of up to 30 seconds from a busy kernel, stops at 1000 pieces (the kernel's limit), and gives up after 20 reconnects in one run.
 
-## The egress pre-check (#7100)
+## The egress guard (#7100, #7117)
 
-Before the bot opens a stream socket (signaling or media) it resolves the host and refuses the connection when any answer is a private, loopback, link-local (the cloud metadata address included), CGNAT, unspecified, multicast, ULA, IPv4-mapped or IPv4-carrying IPv6 address. The run then ends as `BAD_SERVER_URL` (exit code 12), with no reconnect loop. A lookup that fails or takes more than 5 seconds counts as a failed connection and is retried like a dropped stream.
+Two gates stop the bot from connecting to an address that is not a public one, for the stream addresses (signaling and media) and nothing else:
 
-It is a pre-check only: the connect resolves the name again, so a hostile DNS answer can differ between the check and the connect. The firewall rule above stays the fence. The check is not applied to `BOT_KERNEL_URL` (the kernel sits on the private bot network), and an operator-listed IP in `BOT_ALLOWED_HOSTS` gets no exception: a private address is refused even when listed.
+- **Before the socket opens**, the bot resolves the host and refuses the connection when any answer is a private, loopback, link-local (the cloud metadata address included), CGNAT, unspecified, multicast, ULA, IPv4-mapped or IPv4-carrying IPv6 address. This also covers an IP address written in the stream address, which a connect never resolves. The run then ends as `BAD_SERVER_URL` (exit code 12), with no reconnect loop. A lookup that fails or takes more than 5 seconds counts as a failed connection and is retried like a dropped stream.
+- **At connect time**, the socket's own connect resolves the name through the same check and is handed only the answers that passed, so the address that is connected to is the address that was checked: a DNS answer that changes between two lookups (rebinding) is refused the second time, again as `BAD_SERVER_URL`. The bot uses `undici` for this (pinned in the workspace catalog), because Node's built-in WebSocket takes no lookup hook.
+
+The firewall rule above stays required as a second layer, not as the only fence. The guard is not applied to `BOT_KERNEL_URL` (the kernel sits on the private bot network), and an operator-listed IP in `BOT_ALLOWED_HOSTS` gets no exception: a private address is refused even when listed.
 
 ## When something fails
 

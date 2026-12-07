@@ -5,6 +5,9 @@
   "type": "module",
   "license": "AGPL-3.0-only",
   "description": "crove-bot: the meeting bot's stream reader (L4b, ADR-0052). Reads one Zoom RTMS audio stream for one meeting with a short-lived grant and hands sealed-on-arrival pieces to the kernel. No database, no secrets but the grant.",
+  "dependencies": {
+    "undici": "catalog:"
+  },
   "scripts": {
     "start": "node src/main.ts",
     "typecheck": "tsc --noEmit -p tsconfig.json"
