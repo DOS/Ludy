@@ -439,6 +439,7 @@ suite('Client Portal status update draft from linked published meetings (#6674)'
     const fromMeeting = await save({ sourceMeetingId: meetingId });
     const byHand = await save({ title: 'Bản nháp tự soạn', bodyMd: 'Tự soạn, không từ cuộc họp.', aiAssisted: false });
     const fromOther = await save({ sourceMeetingId: otherMeetingId });
+    const second = await save({ sourceMeetingId: meetingId });
     const published = await save({ sourceMeetingId: meetingId });
     await exec('member', 'projects.portal.update.publish', { updateId: published.update.id });
 
@@ -448,7 +449,7 @@ suite('Client Portal status update draft from linked published meetings (#6674)'
           `SELECT id, title, body_md, status, source_meeting_id FROM ludy_projects.portal_update WHERE org_id = $1 ORDER BY created_at, id`,
           [orgId],
         )
-      ).rows.filter((r) => [fromMeeting, byHand, fromOther, published].some((u) => u.update.id === r.id));
+      ).rows.filter((r) => [fromMeeting, second, byHand, fromOther, published].some((u) => u.update.id === r.id));
     const byId = (list: Awaited<ReturnType<typeof rows>>, id: string) => list.find((r) => r.id === id)!;
 
     const before = await rows();
@@ -481,5 +482,10 @@ suite('Client Portal status update draft from linked published meetings (#6674)'
     expect(republished.update.status).toBe('published');
     // The rewritten text is the person's own: it is no longer linked to the deleted meeting.
     expect(byId(await rows(), fromMeeting.update.id).source_meeting_id).toBeNull();
+
+    // A person who saves a cleared draft with a new body but leaves the mark in the title owns the text too (it is unlinked), and publish still refuses the mark until the title is written again.
+    await exec('member', 'projects.portal.update.save_draft', { portalLinkId: link.link.id, updateId: second.update.id, title: MARK, bodyMd: 'Nội dung mới do người dùng viết.', aiAssisted: false });
+    expect(byId(await rows(), second.update.id).source_meeting_id).toBeNull();
+    expect(await refuses(exec('member', 'projects.portal.update.publish', { updateId: second.update.id }))).toBe('PORTAL_UPDATE_SOURCE_GONE');
   });
 });
