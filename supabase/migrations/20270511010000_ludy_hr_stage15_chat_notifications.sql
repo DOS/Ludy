@@ -54,7 +54,7 @@ BEGIN
       IF pg_catalog.char_length(v_str) > 200 THEN
         RETURN false;
       END IF;
-      IF v_str ~* '(bot[0-9]{5,}:|hooks\.slack\.com/services/|luong|salary|gross|net_?pay|thue|tncn|bhxh|bhyt|bhtn|cccd|cmnd|iban|so tai khoan|bank_?account|payslip\.pdf)' THEN
+      IF v_str ~* '(bot[0-9]{5,}:|hooks\.slack\.com/services/|luong|lương|salary|gross|net_?pay|thue|thuế|tncn|bhxh|bhyt|bhtn|bao hiem|bảo hiểm|cccd|cmnd|iban|so tai khoan|tai khoan|tài khoản|bank_?account|payslip\.pdf)' THEN
         RETURN false;
       END IF;
     END IF;
@@ -259,6 +259,7 @@ CREATE TABLE IF NOT EXISTS ludy_hr.chat_delivery (
     pg_catalog.char_length(deep_link_path) <= 256
     AND deep_link_path ~ '^(/o/[A-Za-z0-9._-]+)?/hr/[A-Za-z0-9._/?=&%-]*$'
     AND deep_link_path !~ '(^|/)\.\.(/|$)'
+    AND deep_link_path !~* '%2e%2e'
   ),
   summary_meta jsonb NOT NULL DEFAULT '{}'::jsonb CHECK (ludy_hr.chat_summary_meta_ok(summary_meta)),
   status text NOT NULL DEFAULT 'queued' CHECK (status IN ('queued', 'sending', 'sent', 'failed', 'skipped', 'ambiguous')),

@@ -31,7 +31,7 @@ export const HR_CHAT_SUMMARY_META_KEYS = [
 
 const HR_CHAT_ALLOWED_META_SET = new Set<string>(HR_CHAT_SUMMARY_META_KEYS);
 const HR_CHAT_SENSITIVE_VALUE_RE =
-  /(bot[0-9]{5,}:|hooks\.slack\.com\/services\/|luong|salary|gross|net_?pay|thue|tncn|bhxh|bhyt|bhtn|cccd|cmnd|iban|so tai khoan|bank_?account|payslip\.pdf)/i;
+  /(bot[0-9]{5,}:|hooks\.slack\.com\/services\/|luong|lương|salary|gross|net_?pay|thue|thuế|tncn|bhxh|bhyt|bhtn|bao hiem|bảo hiểm|cccd|cmnd|iban|so tai khoan|tai khoan|tài khoản|bank_?account|payslip\.pdf)/iu;
 export const HR_CHAT_DEEP_LINK_PATTERN = /^(\/o\/[A-Za-z0-9._-]+)?\/hr\/[A-Za-z0-9._/?=&%-]*$/;
 const HR_CHAT_DOT_SEGMENT_RE = /(^|\/)\.\.(\/|$)|%2e%2e/i;
 

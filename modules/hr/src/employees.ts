@@ -1008,6 +1008,12 @@ export const employeeErase = defineCommand({
   handler: async (ctx, input): Promise<HrEmployeeErased> => {
     await lockEmployeeErasure(ctx.trx, ctx.orgId, input.employeeId);
     const employee = await loadEmployee(ctx, input.employeeId);
+    const empUserBeforeErase = await ctx.trx
+      .selectFrom('ludy_hr.payroll_employee')
+      .select('user_id')
+      .where('org_id', '=', ctx.orgId)
+      .where('id', '=', input.employeeId)
+      .executeTakeFirst();
     if (employee.status !== 'ended' || employee.ended_on === null) {
       throw new DomainError('HR_EMPLOYEE_NOT_ENDED', 409, 'Chỉ xóa được hồ sơ của nhân viên đã nghỉ việc');
     }
@@ -1686,13 +1692,7 @@ export const employeeErase = defineCommand({
       .where('erased_at', 'is', null)
       .returning('id')
       .execute();
-    const empUser = await ctx.trx
-      .selectFrom('ludy_hr.payroll_employee')
-      .select('user_id')
-      .where('org_id', '=', ctx.orgId)
-      .where('id', '=', input.employeeId)
-      .executeTakeFirst();
-    if (empUser?.user_id) {
+    if (empUserBeforeErase?.user_id) {
       await ctx.trx
         .updateTable('ludy_hr.member_chat_link')
         .set({
@@ -1700,7 +1700,7 @@ export const employeeErase = defineCommand({
           updated_at: ctx.now,
         })
         .where('org_id', '=', ctx.orgId)
-        .where('user_id', '=', empUser.user_id)
+        .where('user_id', '=', empUserBeforeErase.user_id)
         .where('revoked_at', 'is', null)
         .execute();
     }

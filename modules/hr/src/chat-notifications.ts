@@ -430,7 +430,7 @@ async function readSelfChatLinkState(
   userId: string,
 ): Promise<HrSelfChatLinkState> {
   const employee = await resolveSelfEmployee(trx, orgId, userId);
-  if (!employee) {
+  if (!employee || employee.status !== 'active') {
     return zHrSelfChatLinkState.parse({
       linkedEmployee: false,
       channels: [],
@@ -500,7 +500,7 @@ export const hrSelfChatLinkSave = defineCommand({
   handler: async (ctx: CommandContext, input): Promise<HrSelfChatLinkState> => {
     const userId = userOf(ctx.actor);
     const employee = await resolveSelfEmployee(ctx.trx, ctx.orgId, userId);
-    if (!employee) {
+    if (!employee || employee.status !== 'active') {
       throw new DomainError('HR_SELF_NOT_LINKED', 403, 'Tài khoản của bạn chưa được liên kết với hồ sơ nhân sự đang làm việc');
     }
 
@@ -559,7 +559,7 @@ export const hrSelfChatLinkRevoke = defineCommand({
   handler: async (ctx: CommandContext, input): Promise<HrSelfChatLinkState> => {
     const userId = userOf(ctx.actor);
     const employee = await resolveSelfEmployee(ctx.trx, ctx.orgId, userId);
-    if (!employee) {
+    if (!employee || employee.status !== 'active') {
       throw new DomainError('HR_SELF_NOT_LINKED', 403, 'Tài khoản của bạn chưa được liên kết với hồ sơ nhân sự đang làm việc');
     }
 

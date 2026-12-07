@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Stage 15 (S15-1, #7126): HR chat notifications DB, security, sealing, worker sweep/job, and self-service tests.
-import { randomBytes } from 'node:crypto';
+import { randomBytes, randomUUID } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import pg from 'pg';
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
@@ -295,6 +295,7 @@ suite('HR Stage 15 chat notifications (Telegram & Slack, CredentialBroker, PDPL 
       ['pay', 15000000],
       ['pdf_url', 'https://example.com/p.pdf'],
       ['luong', '20000000'],
+      ['title', 'Bao cao lương thang'],
       ['bhxh', '1000000'],
       ['bank_account', '19001234'],
       ['cccd', 'synthetic-id-123'],
@@ -319,24 +320,26 @@ suite('HR Stage 15 chat notifications (Telegram & Slack, CredentialBroker, PDPL 
       ).rejects.toThrow();
     }
 
-    // Path traversal (..) rejected in both app and SQL
-    await expect(
-      exec('owner', 'hr.chat.enqueue', {
-        channelId: ch.id,
-        kind: 'test',
-        dedupeKey: 'bad-path-1',
-        deepLinkPath: '/o/cty-15/hr/../secrets',
-        summaryMeta: { title: 'Test' },
-      }),
-    ).rejects.toThrow();
+    // Path traversal (.. and %2e%2e) rejected in both app and SQL
+    for (const badPath of ['/o/cty-15/hr/../secrets', '/o/cty-15/hr/%2e%2e/secrets']) {
+      await expect(
+        exec('owner', 'hr.chat.enqueue', {
+          channelId: ch.id,
+          kind: 'test',
+          dedupeKey: `bad-path-${badPath}`,
+          deepLinkPath: badPath,
+          summaryMeta: { title: 'Test' },
+        }),
+      ).rejects.toThrow();
 
-    await expect(
-      sqlAdmin(
-        `INSERT INTO ludy_hr.chat_delivery (org_id, channel_id, kind, dedupe_key, deep_link_path, summary_meta)
-         VALUES ($1, $2, 'test', 'sql-bad-path', '/hr/../secrets', '{}'::jsonb)`,
-        [orgId, ch.id],
-      ),
-    ).rejects.toThrow();
+      await expect(
+        sqlAdmin(
+          `INSERT INTO ludy_hr.chat_delivery (org_id, channel_id, kind, dedupe_key, deep_link_path, summary_meta)
+           VALUES ($1, $2, 'test', $3, $4, '{}'::jsonb)`,
+          [orgId, ch.id, `sql-${badPath}`, badPath],
+        ),
+      ).rejects.toThrow();
+    }
   });
 
   it('delivers link-only Telegram (with URL button) and Slack messages via worker sweep, dedupes, marks 5xx/timeout ambiguous, and never retries permanent 4xx failures', async () => {
@@ -455,6 +458,17 @@ suite('HR Stage 15 chat notifications (Telegram & Slack, CredentialBroker, PDPL 
       `UPDATE ludy_kernel.tenant SET apps_off = ARRAY['hr'], apps_version = apps_version + 1 WHERE org_id = $1`,
       [orgId],
     );
+
+    // saveHrChatChannel refuses MODULE_OFF before outbound Telegram probe when HR is off
+    tgRequests.length = 0;
+    await expect(
+      saveHrChatChannel(
+        apiDeps(),
+        { orgId, orgSlug: 'cty-15', actor: asUser('owner'), role: 'owner' },
+        { kind: 'telegram', label: 'Off Module Probe', botToken: TG_TOKEN, chatId: '-1001234567890' },
+      ),
+    ).rejects.toMatchObject({ code: 'MODULE_OFF' });
+    expect(tgRequests).toHaveLength(0);
 
     // chat_delivery_open excludes HR-off orgs so they do not starve active orgs, and direct job skips cleanly
     const openRows = await sqlAdmin<{ id: string }>(
@@ -576,12 +590,49 @@ suite('HR Stage 15 chat notifications (Telegram & Slack, CredentialBroker, PDPL 
       summaryMeta: { title: 'Cap nhat moi' },
     });
     await sqlAdmin(
-      `UPDATE ludy_hr.payroll_employee SET status = 'ended', ended_on = current_date WHERE org_id = $1 AND user_id = $2`,
+      `UPDATE ludy_hr.payroll_employee SET status = 'ended', ended_on = '2010-01-01' WHERE org_id = $1 AND user_id = $2`,
       [orgId, users.member],
     );
+    await expect(
+      exec('member', 'hr.self.chat_link.save', {
+        channelId: ch.id,
+        externalChatId: '987654321',
+        consentAccepted: true,
+      }),
+    ).rejects.toMatchObject({ code: 'HR_SELF_NOT_LINKED' });
     expect(await runHrChatJob(jobDeps(), { orgId, id: d3.deliveryId })).toBe('skipped');
+
+    // Real hr.payroll.employee.erase revokes member_chat_link cleanly
+    await runtime.execute(
+      'hr.payroll.employee.erase',
+      {
+        employeeId: (
+          await sqlAdmin<{ id: string }>(
+            `SELECT id FROM ludy_hr.payroll_employee WHERE org_id = $1 AND user_id = $2`,
+            [orgId, users.member],
+          )
+        ).rows[0]!.id,
+      },
+      {
+        actor: {
+          type: 'user',
+          userId: users.owner,
+          aal: 'aal2',
+          sessionId: randomUUID(),
+          mfaAt: Math.floor(Date.now() / 1000),
+        },
+        orgId,
+      },
+    );
+    const linkAfterErase = await sqlAdmin<{ revoked_at: Date | null }>(
+      `SELECT revoked_at FROM ludy_hr.member_chat_link WHERE org_id = $1 AND user_id = $2 ORDER BY created_at DESC LIMIT 1`,
+      [orgId, users.member],
+    );
+    expect(linkAfterErase.rows[0]?.revoked_at).not.toBeNull();
+
+    // Restore employee link row for any subsequent test isolation
     await sqlAdmin(
-      `UPDATE ludy_hr.payroll_employee SET status = 'active', ended_on = NULL WHERE org_id = $1 AND user_id = $2`,
+      `UPDATE ludy_hr.payroll_employee SET status = 'active', ended_on = NULL, erased_at = NULL, user_id = $2 WHERE org_id = $1 AND employee_code = 'EMP001'`,
       [orgId, users.member],
     );
   });
