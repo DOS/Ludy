@@ -693,6 +693,6 @@ suite('the 01/CNKD return worksheet of a household business (#2518)', () => {
     await expect(query<HouseholdCnkd>(inc, 'finance.household.cnkd', { legalEntityId: inc.household, year: 2026, month: 2, forExport: true })).rejects.toMatchObject({ code: 'HOUSEHOLD_RETURN_PIT_HELD' });
 
     // Tenant isolation: another org cannot read this org's household monthly 01/CNKD.
-    await expect(query<HouseholdCnkd>(inc, 'finance.household.cnkd', { legalEntityId: o.household, year: 2026, month: 3 })).rejects.toMatchObject({ status: 404 });
+    await expect(query<HouseholdCnkd>(inc, 'finance.household.cnkd', { legalEntityId: o.household, year: 2026, month: 3 })).rejects.toMatchObject({ code: 'LEGAL_ENTITY_NOT_ALLOWED', status: 403 });
   });
 });
