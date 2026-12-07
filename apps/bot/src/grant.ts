@@ -94,13 +94,20 @@ export function parseAllowedHosts(value: string | undefined): readonly string[] 
     .map((entry) => entry.trim().toLowerCase())
     .filter((entry) => entry !== '');
   for (const entry of list) {
-    const labels = (entry.startsWith('.') ? entry.slice(1) : entry).split('.');
+    const suffix = entry.startsWith('.');
+    const labels = (suffix ? entry.slice(1) : entry).split('.');
     if (labels.length < 2 || !labels.every((label) => LABEL.test(label))) throw new AllowlistError();
+    // A suffix whose last label is all digits (`.0.0.1`, `.169.254`) is the tail of an IPv4 address, not a registry: it would allow a whole range of addresses. An exact entry may still be an IPv4 address.
+    if (suffix && /^[0-9]+$/.test(labels[labels.length - 1] as string)) throw new AllowlistError();
   }
   return list.length > 0 ? list : DEFAULT_ALLOWED_HOSTS;
 }
 
+// An IPv4 address as the URL parser writes it (it turns 0x7f.1 and 2130706433 into 127.0.0.1 first) or an IPv6 one in brackets: such a host is never matched by a suffix, only by an exact entry.
+const IP_HOST = /^(?:[0-9]{1,3}(?:\.[0-9]{1,3}){3}|\[[0-9a-f:.]+\])$/;
 export function hostAllowed(address: string, allowed: readonly string[]): boolean {
+  // A fragment never reaches the server and Node's WebSocket throws on it: refused here, so the bot ends BAD_SERVER_URL at once and not after a minute of reconnects. `#` alone leaves url.hash empty, so the text is read.
+  if (address.includes('#')) return false;
   let url: URL;
   try {
     url = new URL(address);
@@ -109,6 +116,7 @@ export function hostAllowed(address: string, allowed: readonly string[]): boolea
   }
   if (url.protocol !== 'wss:' || url.username !== '' || url.password !== '' || (url.port !== '' && url.port !== '443')) return false;
   const host = url.hostname.toLowerCase();
+  if (IP_HOST.test(host)) return allowed.some((entry) => !entry.startsWith('.') && entry === host);
   return allowed.some((entry) => (entry.startsWith('.') ? host === entry.slice(1) || host.endsWith(entry) : host === entry));
 }
 

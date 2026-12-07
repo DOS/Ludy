@@ -53,6 +53,9 @@ describe('the stream addresses of a Zoom notice (#6152)', () => {
       'wss://rtms.zoom.com/x',
       'wss://127.0.0.1/x',
       'wss://[::1]/x',
+      // A fragment is no part of a stream address (#7100).
+      'wss://rtms.zoom.us/x#frag',
+      'wss://rtms.zoom.us#',
       'wss://evil.example.com/zoom.us',
       'not a url',
       '',
