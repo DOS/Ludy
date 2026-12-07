@@ -313,6 +313,40 @@ describe('the Email campaign send card (#6441)', () => {
     // Another kind of ask has neither line.
     expect(render('en')).not.toContain('engage-email-send');
   });
+  it('renders localized labels for crm.order_shipment_create (#6823) in both languages', () => {
+    const shipmentAsk: EngageProposalView = {
+      command: 'crm.order.shipment_create_approved',
+      about: [
+        { label: 'order', value: 'DH-2026-0001' },
+        { label: 'party', value: 'Khach A' },
+        { label: 'carrier', value: 'GHN' },
+        { label: 'quotedFee', value: '32500.00 VND' },
+      ],
+      fields: [
+        { key: 'orderId', value: 'o-1', long: false },
+        { key: 'quotedFeeVnd', value: '32500.00', long: false },
+        { key: 'codAmountVnd', value: '250000.00', long: false },
+        { key: 'weightGrams', value: '750', long: false },
+        { key: 'recipientName', value: 'Nguyen Van A', long: false },
+        { key: 'recipientPhone', value: '0901234567', long: false },
+        { key: 'recipientAddress', value: '123 Le Loi, Q1', long: false },
+        { key: 'toDistrictId', value: '1450', long: false },
+        { key: 'toWardCode', value: '20804', long: false },
+      ],
+    };
+    const vi = render('vi', 'pending', shipmentAsk, 'crm.order_shipment_create');
+    expect(vi).toContain('Tạo vận đơn GHN từ đơn hàng đã xác nhận');
+    expect(vi).toContain('DH-2026-0001');
+    expect(vi).toContain('32500.00 VND');
+    expect(vi).toContain('Phí vận chuyển ước tính (VND)');
+    expect(vi).toContain('Tiền thu hộ COD (VND)');
+    expect(vi).toContain('Địa chỉ giao hàng');
+    const en = render('en', 'pending', shipmentAsk, 'crm.order_shipment_create');
+    expect(en).toContain('Create a GHN shipment from a confirmed sales order');
+    expect(en).toContain('Quoted shipping fee (VND)');
+    expect(en).toContain('COD amount (VND)');
+    expect(en).toContain('Delivery address');
+  });
 });
 
 describe('the plain card a member or a viewer sees instead (L4 of #4160)', () => {

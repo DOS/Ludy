@@ -280,3 +280,124 @@ export const zBookingSuggestion = z.object({
   slots: z.array(z.object({ start: z.string(), end: z.string() })),
 });
 export type BookingSuggestion = z.infer<typeof zBookingSuggestion>;
+
+// GHN shipping from a sales order (#6823, owner decision 2026-12-06):
+// - Shop's own GHN API token is sealed in ludy_kernel.credential via kernel.channel.connect (provider = 'shipping_ghn').
+// - Money amounts are decimal strings (VND). COD accounting posting stays out of scope (accountant #61).
+export const zShippingCarrier = z.enum(['ghn']);
+export const zSalesOrderShipmentStatus = z.enum(['quoting', 'quoted', 'queued', 'created', 'failed', 'unknown', 'cancelled']);
+const zNonNegativeMoneyText = z
+  .string()
+  .trim()
+  .regex(/^\d+(?:\.\d{1,2})?$/, 'Số tiền không hợp lệ');
+
+export const zGhnConfigSet = z.strictObject({
+  channelConnectionId: zId,
+  shopId: z.string().trim().regex(/^[0-9]{1,32}$/, 'ShopId GHN phải là chữ số'),
+  enabled: z.boolean(),
+  fromName: z.string().trim().min(1).max(120).refine(noNul, 'no NUL character').nullable().optional(),
+  fromPhone: z.string().trim().min(6).max(32).refine(noNul, 'no NUL character').nullable().optional(),
+  fromAddress: z.string().trim().min(1).max(300).refine(noNul, 'no NUL character').nullable().optional(),
+  fromDistrictId: z.number().int().positive().nullable().optional(),
+  fromWardCode: z.string().trim().min(1).max(32).refine(noNul, 'no NUL character').nullable().optional(),
+  defaultServiceTypeId: z.number().int().positive().optional(),
+});
+export type GhnConfigSetInput = z.infer<typeof zGhnConfigSet>;
+
+export const zGhnConfigConnect = z.strictObject({
+  apiToken: z.string().trim().min(8).max(256).refine(noNul, 'no NUL character').optional(),
+  shopId: z.string().trim().regex(/^[0-9]{1,32}$/, 'ShopId GHN phải là chữ số'),
+  enabled: z.boolean(),
+  fromName: z.string().trim().min(1).max(120).refine(noNul, 'no NUL character').nullable().optional(),
+  fromPhone: z.string().trim().min(6).max(32).refine(noNul, 'no NUL character').nullable().optional(),
+  fromAddress: z.string().trim().min(1).max(300).refine(noNul, 'no NUL character').nullable().optional(),
+  fromDistrictId: z.number().int().positive().nullable().optional(),
+  fromWardCode: z.string().trim().min(1).max(32).refine(noNul, 'no NUL character').nullable().optional(),
+  defaultServiceTypeId: z.number().int().positive().optional(),
+});
+export type GhnConfigConnectInput = z.infer<typeof zGhnConfigConnect>;
+
+export const zGhnConfigView = z.strictObject({
+  configured: z.boolean(),
+  enabled: z.boolean(),
+  carrier: zShippingCarrier,
+  channelConnectionId: z.string().nullable(),
+  shopId: z.string().nullable(),
+  fromName: z.string().nullable(),
+  fromPhone: z.string().nullable(),
+  fromAddress: z.string().nullable(),
+  fromDistrictId: z.number().int().nullable(),
+  fromWardCode: z.string().nullable(),
+  defaultServiceTypeId: z.number().int(),
+  updatedAt: z.string().nullable(),
+});
+export type GhnConfigView = z.infer<typeof zGhnConfigView>;
+
+export const zOrderShipmentQuoteRequest = z.strictObject({
+  orderId: zId,
+  weightGrams: z.number().int().min(1).max(50_000),
+  serviceTypeId: z.number().int().positive().optional(),
+  codAmountVnd: zNonNegativeMoneyText.optional(),
+  recipientName: z.string().trim().min(1).max(120).refine(noNul, 'no NUL character'),
+  recipientPhone: z.string().trim().min(6).max(32).refine(noNul, 'no NUL character'),
+  recipientAddress: z.string().trim().min(1).max(300).refine(noNul, 'no NUL character'),
+  toDistrictId: z.number().int().positive(),
+  toWardCode: z.string().trim().min(1).max(32).refine(noNul, 'no NUL character'),
+});
+export type OrderShipmentQuoteRequestInput = z.infer<typeof zOrderShipmentQuoteRequest>;
+
+export const zOrderShipmentCreate = z.strictObject({
+  orderId: zId,
+  shipmentId: zId.optional(),
+  quotedFeeVnd: zNonNegativeMoneyText,
+  codAmountVnd: zNonNegativeMoneyText.optional(),
+  weightGrams: z.number().int().min(1).max(50_000),
+  serviceTypeId: z.number().int().positive().optional(),
+  recipientName: z.string().trim().min(1).max(120).refine(noNul, 'no NUL character'),
+  recipientPhone: z.string().trim().min(6).max(32).refine(noNul, 'no NUL character'),
+  recipientAddress: z.string().trim().min(1).max(300).refine(noNul, 'no NUL character'),
+  toDistrictId: z.number().int().positive(),
+  toWardCode: z.string().trim().min(1).max(32).refine(noNul, 'no NUL character'),
+});
+export type OrderShipmentCreateInput = z.infer<typeof zOrderShipmentCreate>;
+
+export const zOrderShipmentView = z.strictObject({
+  id: z.string(),
+  orderId: z.string(),
+  carrier: zShippingCarrier,
+  status: zSalesOrderShipmentStatus,
+  quotedFeeVnd: z.string(),
+  actualFeeVnd: z.string().nullable(),
+  codAmountVnd: z.string(),
+  weightGrams: z.number().int(),
+  serviceTypeId: z.number().int(),
+  recipientName: z.string(),
+  recipientPhone: z.string(),
+  recipientAddress: z.string(),
+  toDistrictId: z.number().int(),
+  toWardCode: z.string(),
+  trackingCode: z.string().nullable(),
+  carrierOrderId: z.string().nullable(),
+  expectedDeliveryAt: z.string().nullable(),
+  errorCode: z.string().nullable(),
+  createdAt: z.string(),
+  settledAt: z.string().nullable(),
+});
+export type OrderShipmentView = z.infer<typeof zOrderShipmentView>;
+
+export const zMcpOrderShipment = z.strictObject({
+  id: z.string(),
+  orderId: z.string(),
+  carrier: zShippingCarrier,
+  status: zSalesOrderShipmentStatus,
+  quotedFeeVnd: z.string(),
+  actualFeeVnd: z.string().nullable(),
+  codAmountVnd: z.string(),
+  weightGrams: z.number().int(),
+  trackingCode: z.string().nullable(),
+  expectedDeliveryAt: z.string().nullable(),
+  errorCode: z.string().nullable(),
+  createdAt: z.string(),
+  settledAt: z.string().nullable(),
+});
+export type McpOrderShipment = z.infer<typeof zMcpOrderShipment>;

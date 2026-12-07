@@ -143,9 +143,6 @@ const MACHINERY = new Set([
 // until the table exists, neither its factory nor its MACHINERY entry is stale. Remove an entry once its table is on
 // main. One table per line, sorted, with a trailing comma, so PRs adding different tables touch different lines.
 const PENDING_TABLES = new Set<string>([
-  // #6823 (GHN shipment from a sales order, step 0): per-org carrier config (UNIQUE (org_id, carrier)) and per-order shipment ledger. Land before their migrations.
-  'ludy_crm.sales_order_shipment',
-  'ludy_crm.shipping_carrier_config',
   // #542 (Email E5, step 1): append-only consent ledger, MACHINERY opt_in_token, hosted signup forms, and topic subscriptions.
   'ludy_email.consent_event',
   'ludy_email.opt_in_token',

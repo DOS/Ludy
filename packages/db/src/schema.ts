@@ -1232,6 +1232,21 @@ export type CrmBookingZnsSendTable = Refine<
     status: Generated<(typeof BOOKING_ZNS_SEND_STATUSES)[number]>;
   }
 >;
+export const SHIPPING_CARRIERS = ['ghn'] as const;
+export const SALES_ORDER_SHIPMENT_STATUSES = ['quoting', 'quoted', 'queued', 'created', 'failed', 'unknown', 'cancelled'] as const;
+export type CrmShippingCarrierConfigTable = Refine<
+  G.CrmShippingCarrierConfigTable,
+  {
+    carrier: (typeof SHIPPING_CARRIERS)[number];
+  }
+>;
+export type CrmSalesOrderShipmentTable = Refine<
+  G.CrmSalesOrderShipmentTable,
+  {
+    carrier: (typeof SHIPPING_CARRIERS)[number];
+    status: Generated<(typeof SALES_ORDER_SHIPMENT_STATUSES)[number]>;
+  }
+>;
 
 // The notes module (issue #1671, ADR-0037): a note is private to its author or shared with the org, and links to a
 // party, a file, a purchase document, a journal entry, a booking, a task, a project or a meeting (#1672, #2595, #1679).
@@ -2944,6 +2959,8 @@ type Refined = Tables<{
   'ludy_crm.sales_order': CrmSalesOrderTable;
   'ludy_crm.sales_order_delivery': CrmSalesOrderDeliveryTable;
   'ludy_crm.sales_order_line': CrmSalesOrderLineTable;
+  'ludy_crm.sales_order_shipment': CrmSalesOrderShipmentTable;
+  'ludy_crm.shipping_carrier_config': CrmShippingCarrierConfigTable;
   'ludy_hr.approval_delegation': HrApprovalDelegationTable;
   'ludy_hr.attendance_correction_request': HrAttendanceCorrectionRequestTable;
   'ludy_hr.attendance_import_batch': HrAttendanceImportBatchTable;

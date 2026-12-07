@@ -170,6 +170,11 @@ import {
   zBookingSuggestInput,
   zBookingSuggestion,
   zBookingZnsConfigSet,
+  zGhnConfigConnect,
+  zGhnConfigView,
+  zOrderShipmentCreate,
+  zOrderShipmentQuoteRequest,
+  zOrderShipmentView,
   zBookingZnsConfigView,
   zBookingZnsRemind,
   zEventType,
@@ -951,6 +956,13 @@ export const crmContract = {
     // A person marks a goods line delivered, or takes the mark back (#2697, ADR-0050 point 4); the stock move is Kế toán's own command, run by the screen.
     deliver: oc.input(zSalesOrderDeliver).output(zSalesOrderDeliveryChanged),
     undeliver: oc.input(zSalesOrderUndeliver).output(zSalesOrderDeliveryChanged),
+    // GHN shipping from a confirmed sales order (#6823, owner decision 2026-12-06).
+    ghnConfig: oc.input(z.strictObject({})).output(zGhnConfigView),
+    connectGhn: oc.input(zGhnConfigConnect).output(z.strictObject({ id: z.string(), enabled: z.boolean() })),
+    disableGhn: oc.input(z.strictObject({})).output(z.strictObject({ disabled: z.boolean() })),
+    shipments: oc.input(zSalesOrderRef).output(z.array(zOrderShipmentView)),
+    requestShipmentQuote: oc.input(zOrderShipmentQuoteRequest).output(z.strictObject({ shipmentId: z.string(), status: z.literal('quoting') })),
+    createShipment: oc.input(zOrderShipmentCreate).output(z.strictObject({ shipmentId: z.string(), status: z.literal('queued'), quotedFeeVnd: z.string() })),
   },
   // A member's bookings as a feed for Google Calendar or Outlook (#1382): each host makes, replaces and revokes their
   // own address; the token is in the create answer only.

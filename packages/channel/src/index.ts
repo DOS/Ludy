@@ -25,6 +25,7 @@ export * from './meta-conversation.ts';
 export * from './instagram.ts';
 import type { ZaloZnsSendInput, ZaloZnsSendResult } from './zalo.ts';
 export * from './zalo.ts';
+export * from './ghn.ts';
 export * from './zalo-conversation.ts';
 export * from './whatsapp-conversation.ts';
 export * from './bluesky.ts';

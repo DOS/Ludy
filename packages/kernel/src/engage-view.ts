@@ -64,6 +64,8 @@ export async function engageAboutOf(trx: Transaction<Database>, orgId: string, c
       return quoteAbout(trx, orgId, p);
     case 'crm.quote.accept_approved':
       return quoteAcceptAbout(trx, orgId, p);
+    case 'crm.order.shipment_create_approved':
+      return orderShipmentAbout(trx, orgId, p);
     case 'social.post.submit_approved':
     case 'social.variant.schedule_approved':
       return postAbout(trx, orgId, p);
@@ -216,6 +218,29 @@ async function quoteAcceptAbout(trx: Transaction<Database>, orgId: string, p: Re
   push(out, 'contact', row.contact);
   push(out, 'customerMessage', row.said, 600);
   push(out, 'citationState', row.direction !== 'in' || row.removed || !row.by_customer ? 'not_customer' : !row.same_party ? 'wrong_thread' : !row.after_send ? 'before_send' : 'ok');
+  return out;
+}
+
+// Creating a GHN shipment from a confirmed sales order (#6823): shows the order number, buyer/customer name, carrier (GHN), and quoted fee in VND.
+async function orderShipmentAbout(trx: Transaction<Database>, orgId: string, p: Record<string, unknown>): Promise<About> {
+  const orderId = idOf(p.orderId);
+  const out: About = [];
+  if (orderId) {
+    const { rows } = await sql<{ number: string | null; buyer: string | null }>`
+      SELECT o.number AS number, o.buyer_name AS buyer
+      FROM ludy_crm.sales_order o
+      WHERE o.org_id = ${orgId}::uuid AND o.id = ${orderId}::uuid
+      LIMIT 1`.execute(trx);
+    const row = rows[0];
+    if (row) {
+      push(out, 'order', row.number);
+      push(out, 'party', row.buyer);
+    }
+  }
+  push(out, 'carrier', 'GHN');
+  if (typeof p.quotedFeeVnd === 'string' && p.quotedFeeVnd.trim()) {
+    push(out, 'quotedFee', `${p.quotedFeeVnd.trim()} VND`);
+  }
   return out;
 }
 

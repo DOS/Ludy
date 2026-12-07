@@ -45,6 +45,7 @@ export const ENGAGE_PROPOSALS: readonly EngageProposalSpec[] = Object.freeze([
   { command: 'crm.booking.move_approved', wraps: 'crm.booking.move', kind: 'crm.booking_move', scope: 'ludy.engage.write' },
   { command: 'crm.booking.cancel_approved', wraps: 'crm.booking.cancel', kind: 'crm.booking_cancel', scope: 'ludy.engage.write' },
   { command: 'crm.booking.zns_remind_approved', wraps: 'crm.booking.zns_remind', kind: 'crm.booking_zns_remind', scope: 'ludy.engage.write' },
+  { command: 'crm.order.shipment_create_approved', wraps: 'crm.order.shipment_create', kind: 'crm.order_shipment_create', scope: 'ludy.engage.write' },
   { command: 'social.post.submit_approved', wraps: 'social.post.submit', kind: 'social.post_submit', scope: 'ludy.engage.write' },
   { command: 'social.variant.schedule_approved', wraps: 'social.variant.schedule', kind: 'social.variant_schedule', scope: 'ludy.engage.write' },
   { command: 'email.campaign.schedule_approved', wraps: 'email.campaign.schedule', kind: 'email.campaign_schedule', scope: 'ludy.engage.write' },
