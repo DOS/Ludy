@@ -667,6 +667,7 @@ suite('Wave 14A Slice 1: AI Meeting Notes -> Note + Personal To-dos Handoff (#67
     const saved = await saveMeetingSummaryAsNote(runtime, orgId, asUser('recorder'), {
       meetingId: orgMeetingId,
       notebookId: sharedNb.notebookId,
+      includeHeldAt: true,
     });
 
     // NoteSummary from notes.note.list exposes sourceMeetingId and sourceKind = 'summary', while manual notes expose null.

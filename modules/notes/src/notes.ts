@@ -69,7 +69,7 @@ interface SummaryRow {
   author_user_id: string;
   notebook_id: string | null;
   source_meeting_id: string | null;
-  source_kind: string;
+  source_kind: string | null;
   visibility: NoteVisibility;
   title: string;
   tags: string[];
@@ -473,10 +473,9 @@ export const noteFromMeetingSummary = defineCommand({
     // The audience is the meeting's own, read here from the meeting the caller may read; nothing the caller sends can widen it.
     const visibility: NoteVisibility = meetingRes.value.visibility === 'org' ? 'org' : 'private';
     const notebookId = input.notebookId ?? null;
+    await lockNotesEraseShared(ctx);
     if (notebookId !== null) {
       await resolveNotebookForNote(ctx, notebookId, userId, visibility);
-    } else {
-      await lockNotesEraseShared(ctx);
     }
     const summaryLockKey = `notes.summary_note:${ctx.orgId.toLowerCase()}:${userId.toLowerCase()}:${input.meetingId.toLowerCase()}`;
     await sql`SELECT pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtextextended(${summaryLockKey}, 0))`.execute(ctx.trx);

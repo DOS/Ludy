@@ -680,6 +680,7 @@ export function SaveSummaryAsNote({
     mutationFn: () =>
       orpc.notes.fromMeetingSummary.call({
         meetingId,
+        includeHeldAt: true,
         ...(effectiveNotebookId ? { notebookId: effectiveNotebookId } : {}),
       }),
     onSuccess: (done) => {
@@ -691,6 +692,7 @@ export function SaveSummaryAsNote({
     mutationFn: async () => {
       const note = await orpc.notes.fromMeetingSummary.call({
         meetingId,
+        includeHeldAt: true,
         ...(effectiveNotebookId ? { notebookId: effectiveNotebookId } : {}),
       });
       if (eligibleItemIds.length > 0) {

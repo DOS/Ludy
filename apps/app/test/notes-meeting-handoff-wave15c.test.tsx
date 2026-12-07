@@ -8,7 +8,6 @@ import { IntlProvider } from 'use-intl';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   DEFAULT_TIME_ZONE,
-  MODULE_SCREENS,
   formatMeetingSummaryNote,
   type Note,
   type NoteSummary,
@@ -26,7 +25,7 @@ const PRIVATE_NB_ID = '44444444-4444-4444-8444-444444444444';
 const state = vi.hoisted(() => ({
   client: null as unknown as QueryClient,
   search: {} as NotesSearch,
-  modules: Object.keys(MODULE_SCREENS) as string[],
+  modules: ['kernel', 'meetings', 'notes', 'projects'] as string[],
 }));
 
 vi.mock('../src/lib/auth.ts', () => ({

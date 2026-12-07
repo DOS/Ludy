@@ -237,6 +237,7 @@ export const zNoteFromMeetingSummary = z.strictObject({
   meetingId: zId,
   title: zTitle.optional(),
   notebookId: zId.nullable().optional(),
+  includeHeldAt: z.boolean().optional(),
 });
 export type NoteFromMeetingSummaryInput = z.input<typeof zNoteFromMeetingSummary>;
 export const zNoteRefreshFromMeetingSummary = z.strictObject({ noteId: zId });

@@ -25513,6 +25513,8 @@ export const vi = {
       NOTE_EMPTY: 'Ghi chú chưa có nội dung để đề xuất việc',
       SOURCE_EMPTY: 'Nguồn này chưa có nội dung đủ để đề xuất việc',
       NOTES_MEETING_UNAVAILABLE: 'Tính năng Biên bản cuộc họp đang tắt',
+      NOTES_MEETING_VISIBILITY_RESTRICTED: 'Cuộc họp chỉ dành cho người tham dự nên không thể cập nhật trực tiếp vào ghi chú dùng chung; hãy chuyển ghi chú về riêng tư trước',
+      NOTE_NOT_MEETING_SUMMARY: 'Ghi chú này không phải là ghi chú tóm tắt từ cuộc họp',
       MEETING_SUMMARY_EMPTY: 'Cuộc họp chưa có tóm tắt để lưu thành ghi chú',
       MEETING_SUMMARY_NOTE_ALREADY_EXISTS: 'Bạn đã có ghi chú tóm tắt đang hoạt động cho cuộc họp này; hãy xóa ghi chú đó trước khi khôi phục',
       NOTE_TOO_LONG: 'Ghi chú quá dài cho một lượt chạy của Vy',

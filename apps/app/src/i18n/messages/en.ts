@@ -25509,6 +25509,8 @@ export const en = {
       NOTE_EMPTY: 'This note has no text to extract tasks from.',
       SOURCE_EMPTY: 'This source has no text to extract tasks from.',
       NOTES_MEETING_UNAVAILABLE: 'Meetings is turned off for this organization.',
+      NOTES_MEETING_VISIBILITY_RESTRICTED: 'This meeting is for attendees only and cannot refresh a shared note directly; make the note private first.',
+      NOTE_NOT_MEETING_SUMMARY: 'This note is not a meeting summary note.',
       MEETING_SUMMARY_EMPTY: 'This meeting has no summary yet to save as a note.',
       MEETING_SUMMARY_NOTE_ALREADY_EXISTS: 'You already have an active summary note for this meeting; delete it first before restoring.',
       NOTE_TOO_LONG: 'This note is too long for one Vy run.',

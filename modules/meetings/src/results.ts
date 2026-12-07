@@ -492,7 +492,7 @@ export const resultPublish = defineCommand({
                 actionItems: publishedItems.map((item) => ({
                   title: item.title,
                   dueOn: item.when_parsed,
-                  ownerName: item.who_drafted.trim() || null,
+                  ownerName: item.who_drafted?.trim() || null,
                 })),
               })
             : null;

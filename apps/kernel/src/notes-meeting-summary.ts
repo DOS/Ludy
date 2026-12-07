@@ -34,7 +34,7 @@ async function resolveFormattedMeetingSummary(
   runtime: Runtime,
   as: { actor: UserActor; orgId: string },
   meetingId: string,
-  overrideTitle?: string | undefined,
+  options: { overrideTitle?: string | undefined; includeHeldAt: boolean },
 ): Promise<{ title: string; body: string }> {
   const meeting = await queryMeetingOrUnavailable<MeetingDetail>(runtime, 'meetings.meeting.get', { meetingId }, as);
   const results = await queryMeetingOrUnavailable<MeetingResults>(runtime, 'meetings.result.get', { meetingId }, as);
@@ -62,8 +62,8 @@ async function resolveFormattedMeetingSummary(
     meetingTitle: meeting.title,
     summary: source.summary,
     decisions: source.decisions,
-    overrideTitle,
-    heldAt: meeting.startedAt ?? meeting.createdAt,
+    overrideTitle: options.overrideTitle,
+    ...(options.includeHeldAt ? { heldAt: meeting.startedAt ?? meeting.createdAt } : {}),
     actionItems: eligibleItems.map((item) => ({
       title: item.title,
       dueOn: item.whenDate,
@@ -89,7 +89,10 @@ export async function saveMeetingSummaryAsNote(
     throw MEETINGS_OFF();
   }
 
-  const formatted = await resolveFormattedMeetingSummary(runtime, as, input.meetingId, input.title);
+  const formatted = await resolveFormattedMeetingSummary(runtime, as, input.meetingId, {
+    overrideTitle: input.title,
+    includeHeldAt: input.includeHeldAt === true,
+  });
 
   return runtime.execute<NoteWritten>(
     'notes.note.from_meeting_summary',
@@ -110,6 +113,9 @@ export async function refreshMeetingSummaryNote(
   input: NoteRefreshFromMeetingSummaryInput,
 ): Promise<NoteWritten> {
   const as = { actor, orgId };
+  if (!runtime.installed('meetings')) {
+    throw MEETINGS_OFF();
+  }
   const note = await runtime.query<Note>('notes.note.get', { noteId: input.noteId }, as);
   if (!note.mine) {
     throw new DomainError('NOTE_AUTHOR_ONLY', 403, 'Chỉ người viết ghi chú mới làm được việc này');
@@ -120,11 +126,10 @@ export async function refreshMeetingSummaryNote(
   if (!note.sourceMeetingId || note.sourceKind !== 'summary') {
     throw new DomainError('NOTE_NOT_MEETING_SUMMARY', 409, 'Ghi chú này không phải là ghi chú tóm tắt từ cuộc họp');
   }
-  if (!runtime.installed('meetings')) {
-    throw MEETINGS_OFF();
-  }
 
-  const formatted = await resolveFormattedMeetingSummary(runtime, as, note.sourceMeetingId);
+  const formatted = await resolveFormattedMeetingSummary(runtime, as, note.sourceMeetingId, {
+    includeHeldAt: true,
+  });
 
   return runtime.execute<NoteWritten>(
     'notes.note.refresh_from_meeting_summary',
