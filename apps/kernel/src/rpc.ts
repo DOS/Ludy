@@ -3865,6 +3865,11 @@ export function createRpcHandler(
         prep: os.crm.bookings.prep.handler(({ context, input }) => inCrm(context, (orgId, actor) => runtime.query('crm.booking.prep', input, { actor, orgId }))),
         prepSettings: os.crm.bookings.prepSettings.handler(({ context }) => inCrm(context, (orgId, actor) => runtime.query('crm.booking_prep.settings', {}, { actor, orgId }))),
         setPrepSettings: os.crm.bookings.setPrepSettings.handler(crmCommand('crm.booking_prep.set_enabled')),
+        // Zalo ZNS booking reminders within a monthly VND cap (#6829).
+        znsConfig: os.crm.bookings.znsConfig.handler(({ context }) => inCrm(context, (orgId, actor) => runtime.query('crm.booking.zns_config', {}, { actor, orgId }))),
+        setZnsConfig: os.crm.bookings.setZnsConfig.handler(crmCommand('crm.booking.zns_config_set')),
+        disableZnsConfig: os.crm.bookings.disableZnsConfig.handler(crmCommand('crm.booking.zns_config_disable')),
+        znsRemind: os.crm.bookings.znsRemind.handler(crmCommand('crm.booking.zns_remind')),
         // Times to offer a client (#1440): the type's free slots, inside the days and times the client's message asks
         // for when the deployment's model can read it (a paid call, on the drafts' budget), else the next free ones.
         // Read-only: the member sends the reply. A model that fails or is off leaves the next free slots and says so.

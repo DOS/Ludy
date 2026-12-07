@@ -8,6 +8,7 @@ import { DomainError, defineCommand } from '@ludy/kernel-runtime';
 import { requireApprover } from '@ludy/kernel';
 import { sql } from 'kysely';
 import { bookingCancel, bookingCreate, bookingMove } from './bookings.ts';
+import { bookingZnsRemind } from './booking-zns.ts';
 import { quoteSend } from './quotes.ts';
 
 export const quoteSendApproved = defineCommand({
@@ -119,4 +120,21 @@ export const bookingCancelApproved = defineCommand({
   },
 });
 
-export const crmEngageProposalCommands = [quoteSendApproved, quoteAcceptApproved, bookingCreateApproved, bookingMoveApproved, bookingCancelApproved];
+export const bookingZnsRemindApproved = defineCommand({
+  name: 'crm.booking.zns_remind_approved',
+  input: zApprovedCall(bookingZnsRemind.input),
+  risk: 'R2',
+  sideEffect: 'external',
+  access: 'proposal',
+  proposalKind: 'crm.booking_zns_remind',
+  mcp: { scope: 'ludy.engage.write', mode: 'proposal' },
+  target: (input) => ({ type: 'crm.booking', id: input.payload.bookingId }),
+  handler: async (ctx, input) => {
+    requireApprover(ctx);
+    const queued = await ctx.run<Record<string, unknown>>('crm.booking.zns_remind', input.payload);
+    ctx.audit({ approved_command: 'crm.booking.zns_remind' });
+    return queued;
+  },
+});
+
+export const crmEngageProposalCommands = [quoteSendApproved, quoteAcceptApproved, bookingCreateApproved, bookingMoveApproved, bookingCancelApproved, bookingZnsRemindApproved];

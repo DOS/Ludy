@@ -143,9 +143,6 @@ const MACHINERY = new Set([
 // until the table exists, neither its factory nor its MACHINERY entry is stale. Remove an entry once its table is on
 // main. One table per line, sorted, with a trailing comma, so PRs adding different tables touch different lines.
 const PENDING_TABLES = new Set<string>([
-  // #6829 (Zalo ZNS booking reminders, step 0b): owner-approved template + monthly VND cap config and monthly cap ledger. Lands before their tables.
-  'ludy_crm.booking_zns_config',
-  'ludy_crm.booking_zns_send',
   // #542 (Email E5, step 1): append-only consent ledger, MACHINERY opt_in_token, hosted signup forms, and topic subscriptions.
   'ludy_email.consent_event',
   'ludy_email.opt_in_token',

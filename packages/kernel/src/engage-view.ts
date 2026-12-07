@@ -58,6 +58,7 @@ export async function engageAboutOf(trx: Transaction<Database>, orgId: string, c
       return bookingCreateAbout(trx, orgId, p);
     case 'crm.booking.move_approved':
     case 'crm.booking.cancel_approved':
+    case 'crm.booking.zns_remind_approved':
       return bookingAbout(trx, orgId, p);
     case 'crm.quote.send_approved':
       return quoteAbout(trx, orgId, p);
