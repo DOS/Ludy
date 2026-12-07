@@ -66,7 +66,7 @@ export function ReceivableReviewTable({ data }: { data: ReceivableReview }) {
                 <TableCell className="font-medium" data-label={t('colCustomer')}>
                   {i.partyName}
                 </TableCell>
-                <TableCell data-label={t('colInvoice')}>{`${i.series} ${i.number}`.trim()}</TableCell>
+                <TableCell data-label={t('colInvoice')}>{i.opening ? t('openingInvoiceName', { number: i.number }) : `${i.series} ${i.number}`.trim()}</TableCell>
                 <TableCell className="tabular-nums" data-label={t('colDue')}>
                   {f.date(i.dueDate)}
                 </TableCell>

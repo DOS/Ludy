@@ -69,4 +69,20 @@ describe('buildReceivableReviewWorkbook', () => {
     expect(first).toContain('Danh sách chưa đầy đủ: một giới hạn đọc đã bị chạm.');
     expect(first.some((v) => v.startsWith('Số dư không thuộc hóa đơn nào'))).toBe(false);
   });
+
+  it('words an opening-balance invoice as the opening balance while regular invoices keep series and number (#6920)', async () => {
+    const built = buildReceivableReview(
+      [
+        { ...invoice('HD-1', '2025-01-31', '5000', 699), series: '', opening: true },
+        invoice('2', '2026-03-03', '1000', 303),
+      ],
+      '2026-12-31',
+    );
+    const rows = await rowsOf({ asOf: '2026-12-31', legalEntityId: '01900000-0000-7000-8000-000000000001', bands: built.bands, invoices: built.invoices, overdueTotal: built.overdueTotal, referenceTotal: built.referenceTotal, undated: '0', truncated: false });
+    const at = rows.findIndex((r) => r[0] === 'Khách hàng');
+    const invoices = rows.slice(at + 1);
+    expect(invoices).toHaveLength(2);
+    expect(invoices[0]?.[1]).toBe('Số dư đầu kỳ, hóa đơn số HD-1');
+    expect(invoices[1]?.[1]).toBe('C26TAA 2');
+  });
 });

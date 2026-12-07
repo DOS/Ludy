@@ -1128,6 +1128,7 @@ export const en = {
       colReference: 'Reference share',
       colCustomer: 'Customer',
       colInvoice: 'Invoice',
+      openingInvoiceName: 'Opening balance, invoice no. {number}',
       colDue: 'Due date',
       colOverdue: 'Overdue',
       band: {
