@@ -64,6 +64,31 @@ vi.mock('../src/components/linked-meetings.tsx', () => ({ LinkedMeetings: () => 
 vi.mock('../src/components/notes-panel.tsx', () => ({ RecordNotesPanel: () => null, notesInstalled: () => false }));
 vi.mock('../src/components/party-edit.tsx', () => ({ EditParty: () => null }));
 
+vi.mock('@ludy/ui/components/sheet', async () => {
+  const { createElement: h } = await import('react');
+  return {
+    Sheet: ({ open, children }: { open: boolean; children?: ReactNode }) =>
+      open ? h('div', { 'data-slot': 'sheet' }, children) : null,
+    SheetContent: ({
+      children,
+      closeLabel,
+      ...rest
+    }: {
+      children?: ReactNode;
+      closeLabel: string;
+      [k: string]: unknown;
+    }) => h('section', { role: 'dialog', 'data-slot': 'sheet-content', 'data-close-label': closeLabel, ...rest }, children),
+    SheetHeader: ({ children, className }: { children?: ReactNode; className?: string }) =>
+      h('header', { 'data-slot': 'sheet-header', className }, children),
+    SheetTitle: ({ children, className }: { children?: ReactNode; className?: string }) =>
+      h('h2', { 'data-slot': 'sheet-title', className }, children),
+    SheetDescription: ({ children, className }: { children?: ReactNode; className?: string }) =>
+      h('p', { 'data-slot': 'sheet-description', className }, children),
+    SheetBody: ({ children, className }: { children?: ReactNode; className?: string }) =>
+      h('div', { 'data-slot': 'sheet-body', className }, children),
+  };
+});
+
 const { ContactsPage, CompaniesPage } = await import('../src/routes/contacts.tsx');
 
 const PERSON_ID = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
@@ -136,6 +161,10 @@ describe('Contacts & Companies ?c=<partyId> deep-link (#4994 SG2)', () => {
     const html = await renderContacts({ target: person, listItems: [] });
     expect(html).toContain('Trần Thị B');
     expect(html).toContain('aria-expanded="true"');
+    expect(html).toContain('data-testid="contact-sheet"');
+    expect(html).toContain('Tổng quan');
+    expect(html).toContain('Cơ hội &amp; Hội thoại');
+    expect(html).toContain('Ghi chú &amp; Lịch sử');
     expect(html).toContain(`data-testid="contact-attention-stub" data-party="${PERSON_ID}"`);
     expect(html).toContain('max-md:min-h-11');
   });

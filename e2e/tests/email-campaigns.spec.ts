@@ -93,20 +93,27 @@ test('an owner composes, approves, sends a marketing campaign to Mailpit, and th
     await expect(page.getByText('Đã tạo chủ đề mới.')).toBeVisible();
 
     await page.getByRole('tab', { name: 'Liên hệ & Đồng ý' }).click();
-    await page.getByLabel('Họ tên (không bắt buộc)').fill('Khách Hàng E7');
-    await page.getByLabel('Địa chỉ email').fill(recipientEmail);
-    const topicCheckbox = page.getByRole('checkbox', { name: /Bản tin tháng/ });
+    await page.getByRole('button', { name: '+ Thêm liên hệ' }).click();
+    const addContactSheet = page.getByTestId('email-contact-add-sheet');
+    await expect(addContactSheet).toBeVisible();
+    await addContactSheet.getByLabel('Họ tên (không bắt buộc)').fill('Khách Hàng E7');
+    await addContactSheet.getByLabel('Địa chỉ email').fill(recipientEmail);
+    const topicCheckbox = addContactSheet.getByRole('checkbox', { name: /Bản tin tháng/ });
     if (!(await topicCheckbox.isChecked())) {
       await topicCheckbox.check();
     }
-    await page.getByRole('button', { name: 'Lưu liên hệ' }).click();
+    await addContactSheet.getByRole('button', { name: 'Lưu liên hệ' }).click();
     await expect(page.getByText('Đã lưu liên hệ và nhật ký đồng ý.')).toBeVisible();
+    await expect(page.getByTestId('email-contact-row').filter({ hasText: recipientEmail })).toBeVisible();
   });
 
   await test.step('create a static audience and add the subscribed contact', async () => {
     await page.getByRole('tab', { name: 'Tệp người nhận' }).click();
-    await page.getByLabel('Tên tệp người nhận').fill('Danh sách E7');
-    await page.getByRole('button', { name: 'Tạo tệp người nhận' }).click();
+    await page.getByRole('button', { name: '+ Tạo tệp' }).click();
+    const createAudienceSheet = page.getByTestId('email-audience-create-sheet');
+    await expect(createAudienceSheet).toBeVisible();
+    await createAudienceSheet.getByLabel('Tên tệp người nhận').fill('Danh sách E7');
+    await createAudienceSheet.getByRole('button', { name: 'Tạo tệp người nhận' }).click();
     await expect(page.getByText('Đã tạo tệp người nhận')).toBeVisible();
 
     await page.getByRole('button', { name: 'Xem chi tiết' }).first().click();
@@ -115,26 +122,34 @@ test('an owner composes, approves, sends a marketing campaign to Mailpit, and th
     await detail.getByRole('checkbox', { name: new RegExp(recipientEmail, 'i') }).check();
     await detail.getByRole('button', { name: 'Thêm các liên hệ đã chọn' }).click();
     await expect(detail.getByText(recipientEmail)).toBeVisible();
+    await page.keyboard.press('Escape');
+    await expect(detail).toBeHidden();
   });
 
   await test.step('compose campaign with [QC] prefix, submit, approve R2, and send immediately', async () => {
     await page.getByRole('tab', { name: 'Chiến dịch' }).click();
-    await expect(page.getByTestId('qc-locked-prefix')).toHaveText('[QC]');
     const guardCard = page.getByTestId('email-marketing-guard-card');
     const clickToggle = guardCard.getByRole('checkbox', { name: /Đếm lượt nhấp liên kết/ });
     await expect(clickToggle).not.toBeChecked();
     await expect(guardCard.getByText(/PDPL/)).toBeVisible();
 
-    await page.getByLabel('Tên chiến dịch').fill('Ưu đãi cuối năm');
-    await page.getByLabel('Chủ đề tiếp thị').selectOption({ label: 'Bản tin tháng' });
-    const audienceValue = await page
+    await page.getByRole('button', { name: '+ Tạo chiến dịch' }).click();
+    const composer = page.getByTestId('email-campaign-composer-sheet');
+    await expect(composer).toBeVisible();
+    await expect(composer.getByTestId('qc-locked-prefix')).toHaveText('[QC]');
+    await expect(composer.getByTestId('email-campaign-ai-coworker')).toBeVisible();
+    await expect(composer.getByTestId('email-campaign-lint-checklist')).toBeVisible();
+
+    await composer.getByLabel('Tên chiến dịch').fill('Ưu đãi cuối năm');
+    await composer.getByLabel('Chủ đề tiếp thị').selectOption({ label: 'Bản tin tháng' });
+    const audienceValue = await composer
       .getByLabel('Tệp người nhận')
       .locator('option', { hasText: 'Danh sách E7' })
       .getAttribute('value');
     expect(audienceValue).toBeTruthy();
-    await page.getByLabel('Tệp người nhận').selectOption(audienceValue!);
-    await page.getByLabel('Tiêu đề email').fill('Khuyến mãi E7');
-    await page.getByRole('button', { name: 'Lưu bản nháp' }).click();
+    await composer.getByLabel('Tệp người nhận').selectOption(audienceValue!);
+    await composer.getByLabel('Tiêu đề email').fill('Khuyến mãi E7');
+    await composer.getByRole('button', { name: 'Lưu bản nháp' }).click();
     await expect(page.getByText('Đã lưu bản nháp chiến dịch')).toBeVisible();
 
     const campaignDetail = page.getByTestId('email-campaign-detail');
@@ -146,11 +161,11 @@ test('an owner composes, approves, sends a marketing campaign to Mailpit, and th
     await expect(page.getByText('Đã gửi chiến dịch chờ duyệt')).toBeVisible();
 
     await campaignDetail.getByRole('button', { name: 'Duyệt chiến dịch' }).click();
-    await page.getByRole('dialog').getByRole('button', { name: 'Duyệt chiến dịch' }).click();
+    await page.getByRole('dialog', { name: /Phê duyệt chiến dịch/ }).getByRole('button', { name: 'Duyệt chiến dịch' }).click();
     await expect(page.getByText('Đã duyệt chiến dịch')).toBeVisible();
 
     await campaignDetail.getByRole('button', { name: 'Gửi ngay' }).click();
-    await page.getByRole('dialog').getByRole('button', { name: 'Gửi ngay' }).click();
+    await page.getByRole('dialog', { name: /Lên lịch gửi chiến dịch/ }).getByRole('button', { name: 'Gửi ngay' }).click();
     await expect(page.getByText('Đã lên lịch gửi chiến dịch')).toBeVisible();
   });
 

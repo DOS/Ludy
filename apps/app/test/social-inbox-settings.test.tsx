@@ -124,7 +124,7 @@ const { moveFocusToScreen } = await import('../src/lib/route-focus.ts');
 
 function seed(role: 'owner' | 'admin' | 'member' | 'viewer' = 'owner') {
   state.qc.clear();
-  state.qc.setQueryData(['org', 'get'], { role, members: [] });
+  state.qc.setQueryData(['org', 'get'], { role, members: [], conversationAddress: 'hop-thu-acme@mail.example.com' });
   state.qc.setQueryData(['me', 'get'], { userId: 'u1', orgs: [{ slug: 'acme', role }] });
   state.qc.setQueryData(['channels', 'list'], []);
   state.qc.setQueryData(['conversations', 'availability'], { me: { status: 'available' } });
@@ -166,10 +166,12 @@ describe('Channels to Inbox settings move (#3673)', () => {
   it('renders the Inbox settings trigger closed by default and opens the Sheet when ?settings=true is set', () => {
     const closed = render(<SocialInboxPage />, 'vi');
     expect(closed).toContain('data-testid="inbox-settings-trigger"');
+    expect(closed).toContain('data-testid="availability"');
     expect(closed).toContain('Cài đặt Hộp thư');
     expect(closed).toContain('max-md:min-h-11');
     expect(closed).toContain('data-covered="false"');
     expect(closed).not.toContain('data-testid="inbox-settings-sheet"');
+    expect(closed).not.toContain('data-testid="email-address-card"');
 
     state.search = { settings: true };
     const openVi = render(<SocialInboxPage />, 'vi');
@@ -180,6 +182,9 @@ describe('Channels to Inbox settings move (#3673)', () => {
     expect(openVi).toContain('data-testid="saved-reply-add"');
     expect(openVi).toContain('data-testid="auto-draft"');
     expect(openVi).toContain('data-testid="auto-draft-toggle"');
+    expect(openVi).toContain('data-testid="email-address-card"');
+    expect(openVi).toContain('data-testid="email-address"');
+    expect(openVi).toContain('hop-thu-acme@mail.example.com');
 
     const openEn = render(<SocialInboxPage />, 'en');
     expect(openEn).toContain('Inbox settings');

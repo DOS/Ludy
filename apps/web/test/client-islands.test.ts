@@ -8,6 +8,7 @@ import { describe, expect, it } from 'vitest';
 const SRC = join(import.meta.dirname, '..', 'src');
 
 const ISLANDS: Record<string, string> = {
+  'components/apps/esign-interactive-hero.tsx': 'interactive click-to-sign demo and workflow tabs on the eSign page',
   'components/landing/copy-command.tsx': 'copies the self-host command to the clipboard',
   'components/landing/hero-title.tsx': 'cycles the hero headline suffix with a typing cursor when motion is allowed',
   'components/landing/mobile-menu.tsx': "the phone header's disclosure menu",

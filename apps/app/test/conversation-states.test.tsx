@@ -55,6 +55,8 @@ describe('an Inbox with no channel (IN-7)', () => {
     expect(html).toContain('href="/o/shop/social/channels"');
     expect(html).toContain('>Kết nối kênh<');
     expect(html).toContain('hoặc chuyển tiếp email tới địa chỉ này:');
+    expect(html).toContain('data-testid="email-address"');
+    expect(html).toContain('data-testid="email-address-copy"');
     expect(html).toContain('hop-thu-abc@mail.example.com');
     const en = render(<NoChannelsEmpty slug="shop" address="hop-thu-abc@mail.example.com" />, 'en');
     expect(en).toContain('No channel connected yet');

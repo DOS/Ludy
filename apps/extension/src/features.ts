@@ -31,6 +31,7 @@ export function permissionsToRemove(turningOff: 'meetings' | 'clipper', enabled:
 export interface Me {
   tokenId: string;
   orgId: string;
+  orgName?: string | null;
   scopes: readonly string[];
   expiresAt: string;
   // `agenda` (B2) is set when the token holds the agenda scope and the org runs meetings; it is not a Feature of the shell.

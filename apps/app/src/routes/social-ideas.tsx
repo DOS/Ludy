@@ -13,6 +13,7 @@ import { Checkbox } from '@ludy/ui/components/checkbox';
 import { Input } from '@ludy/ui/components/input';
 import { Label } from '@ludy/ui/components/label';
 import { NativeSelect, NativeSelectOption } from '@ludy/ui/components/native-select';
+import { Sheet, SheetBody, SheetContent, SheetDescription, SheetHeader, SheetTitle } from '@ludy/ui/components/sheet';
 import { Textarea } from '@ludy/ui/components/textarea';
 import { cn } from '@ludy/ui/lib/utils';
 import { useChannelScope } from '../components/social-channel-access.tsx';
@@ -92,11 +93,7 @@ function SuggestPanel({ labels, onClose }: { labels: readonly SocialLabel[]; onC
   });
   const busy = ask.isPending || keep.isPending;
   return (
-    <Card className="block space-y-4 p-4" role="region" aria-label={t('title')}>
-      <div>
-        <h2 className="text-sm font-medium text-foreground">{t('title')}</h2>
-        <p className="text-xs text-subtle-foreground">{t('hint')}</p>
-      </div>
+    <div className="space-y-4">
       <form
         className="space-y-3"
         onSubmit={(e) => {
@@ -179,13 +176,13 @@ function SuggestPanel({ labels, onClose }: { labels: readonly SocialLabel[]; onC
             ))}
           </ul>
           {keep.error ? <ErrorText>{errorMessage(keep.error)}</ErrorText> : null}
-          <Button type="button" disabled={kept.length === 0 || busy} onClick={() => keep.mutate(kept)}>
+          <Button type="button" className="max-md:min-h-11" disabled={kept.length === 0 || busy} onClick={() => keep.mutate(kept)}>
             {keep.isPending ? <Spinner className="text-current" /> : null}
             {t('keep', { count: kept.length })}
           </Button>
         </fieldset>
       )}
-    </Card>
+    </div>
   );
 }
 
@@ -366,6 +363,7 @@ function Column({ stage, ideas, labels, canWrite }: { stage: IdeaStage; ideas: r
 export function SocialIdeasPage() {
   const { slug } = useParams({ strict: false }) as { slug: string };
   const t = useTranslations('social.ideas');
+  const tCommon = useTranslations('common');
   const me = useQuery(orpc.me.get.queryOptions());
   const role = me.data?.orgs.find((o) => o.slug === slug)?.role;
   const canWrite = role === 'owner' || role === 'admin' || role === 'member';
@@ -383,6 +381,10 @@ export function SocialIdeasPage() {
       refresh();
     },
   });
+  const closeAdd = () => {
+    setAdding(false);
+    create.reset();
+  };
   const ideas = list.data?.ideas ?? [];
   return (
     <div className="space-y-4">
@@ -391,24 +393,44 @@ export function SocialIdeasPage() {
         subtitle={t('subtitle')}
         actions={
           <>
-            {canSuggest && !suggesting && (
-              <Button variant="outline" onClick={() => setSuggesting(true)}>
+            {canSuggest && (
+              <Button variant="outline" className="max-md:min-h-11" onClick={() => setSuggesting(true)} data-testid="idea-suggest-open">
                 {t('suggest.open')}
               </Button>
             )}
-            {canWrite && !adding && <Button onClick={() => setAdding(true)}>{t('new')}</Button>}
-            <Link to="/o/$slug/social" params={{ slug }} className="inline-flex h-9 items-center px-2.5 text-sm text-muted-foreground hover:text-foreground">
+            {canWrite && (
+              <Button className="max-md:min-h-11" onClick={() => setAdding(true)} data-testid="idea-create-open">
+                {t('new')}
+              </Button>
+            )}
+            <Link to="/o/$slug/social" params={{ slug }} className="inline-flex h-9 items-center px-2.5 text-sm text-muted-foreground hover:text-foreground max-md:min-h-11">
               {t('back')}
             </Link>
           </>
         }
       />
-      {suggesting && <SuggestPanel labels={labels} onClose={() => setSuggesting(false)} />}
-      {adding && (
-        <Card className="block p-4">
-          <h2 className="mb-3 text-sm font-medium text-foreground">{t('new')}</h2>
-          <IdeaForm id="idea-new" initial={EMPTY} labels={labels} onSave={(d) => create.mutate(d)} onCancel={() => setAdding(false)} pending={create.isPending} error={create.error} />
-        </Card>
+      {canSuggest && (
+        <Sheet open={suggesting} onOpenChange={setSuggesting}>
+          <SheetContent closeLabel={tCommon('close')} className="sm:max-w-lg" data-testid="idea-suggest-sheet">
+            <SheetHeader>
+              <SheetTitle>{t('suggest.title')}</SheetTitle>
+              <SheetDescription>{t('suggest.hint')}</SheetDescription>
+            </SheetHeader>
+            <SheetBody>{suggesting && <SuggestPanel labels={labels} onClose={() => setSuggesting(false)} />}</SheetBody>
+          </SheetContent>
+        </Sheet>
+      )}
+      {canWrite && (
+        <Sheet open={adding} onOpenChange={(open) => (open ? setAdding(true) : closeAdd())}>
+          <SheetContent closeLabel={tCommon('close')} className="sm:max-w-lg" data-testid="idea-create-sheet">
+            <SheetHeader>
+              <SheetTitle>{t('new')}</SheetTitle>
+            </SheetHeader>
+            <SheetBody>
+              {adding && <IdeaForm id="idea-new" initial={EMPTY} labels={labels} onSave={(d) => create.mutate(d)} onCancel={closeAdd} pending={create.isPending} error={create.error} />}
+            </SheetBody>
+          </SheetContent>
+        </Sheet>
       )}
       <div className="flex flex-wrap items-center gap-2">
         {/* Two views of the same ideas, with no panel of their own: a pressed button, not a tab (SO-29, #3659). */}

@@ -120,6 +120,8 @@ vi.mock('../src/components/conversation-email-address.tsx', () => ({
     state.emailAddressMounts += 1;
     return <div data-testid="inbox-email-address-stub" />;
   },
+  EmailAddressChip: ({ address }: { address?: string | null }) =>
+    address ? <div data-testid="inbox-forward-address">{address}</div> : null,
 }));
 
 const trackProps = <T extends object>(obj: T): T =>
@@ -422,8 +424,13 @@ describe('Inbox AI pause and draft settings sync (#3673)', () => {
     expect(state.queries.some((q) => Array.isArray(q.queryKey) && q.queryKey[0] === 'conversations' && q.queryKey[1] === 'tasks')).toBe(false);
     expect(state.emailAddressMounts).toBe(0);
 
+    // EmailAddressCard lives inside InboxSettingsDrawer, never below InboxScreen (#7071).
     wrap(<InboxScreen search={{}} covered={false} onSearch={() => undefined} />);
+    expect(state.emailAddressMounts).toBe(0);
+    state.search = { settings: true };
+    wrap(<SocialInboxPage />);
     expect(state.emailAddressMounts).toBe(1);
+    state.search = {};
 
     state.queries = [];
     wrap(<ConversationThread conversationId="c1" paused onGone={() => undefined} />);

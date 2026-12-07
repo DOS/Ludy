@@ -16,6 +16,7 @@ import { ADS_CAP_PERIODS, ADS_CAP_SCOPES, type AdAccountView, type AdsCapView, t
 import { Badge } from '@ludy/ui/components/badge';
 import { Button } from '@ludy/ui/components/button';
 import { Card } from '@ludy/ui/components/card';
+import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle, DialogTrigger } from '@ludy/ui/components/dialog';
 import { Input } from '@ludy/ui/components/input';
 import { NativeSelect, NativeSelectOption } from '@ludy/ui/components/native-select';
 import { useFormat } from '../i18n/provider.tsx';
@@ -70,9 +71,11 @@ export function AdsWriteCard({
   offer?: AdWriteOffer | undefined;
 }) {
   const t = useTranslations('ads.write');
+  const common = useTranslations('common');
   const root = useTranslations();
   const f = useFormat();
   const owner = role === 'owner';
+  const [capDialogOpen, setCapDialogOpen] = useState(false);
   const state = useWriteState();
   const requested = async () => (toast(t('requestedToast')), refresh());
   // Asking for a change is R1: it makes a proposal in the Inbox and changes nothing, so it needs no second factor.
@@ -204,7 +207,20 @@ export function AdsWriteCard({
           ))}
         </ul>
         {caps.length > 0 && <p className="text-xs text-subtle-foreground">{t('capsSet', { when: f.dateTime(caps.reduce((late, c) => (c.setAt > late ? c.setAt : late), caps[0]?.setAt ?? '')) })}</p>}
-        {owner && <CapForm owner={owner} accounts={accounts} caps={caps} pending={pending} orgCurrency={orgCapCurrency} />}
+        {owner && (
+          <Dialog open={capDialogOpen} onOpenChange={setCapDialogOpen}>
+            <DialogTrigger render={<Button type="button" variant="outline" size="lg" className={TOUCH_BUTTON} data-testid="ads-cap-dialog-trigger" />}>
+              {t('capEditButton')}
+            </DialogTrigger>
+            <DialogContent closeLabel={common('close')} className="sm:max-w-lg" data-testid="ads-cap-dialog">
+              <DialogHeader>
+                <DialogTitle>{t('capForm')}</DialogTitle>
+                <DialogDescription>{t('capsHint')}</DialogDescription>
+              </DialogHeader>
+              <CapForm owner={owner} accounts={accounts} caps={caps} pending={pending} orgCurrency={orgCapCurrency} onDone={() => setCapDialogOpen(false)} />
+            </DialogContent>
+          </Dialog>
+        )}
       </section>
     </Card>
   );
@@ -372,6 +388,7 @@ export function CapForm({
   pending,
   orgCurrency,
   initial = {},
+  onDone,
 }: {
   owner: boolean;
   accounts: readonly AdAccountView[];
@@ -379,6 +396,7 @@ export function CapForm({
   pending: readonly Pending[];
   orgCurrency: string;
   initial?: { mode?: CapMode; scope?: (typeof ADS_CAP_SCOPES)[number]; period?: (typeof ADS_CAP_PERIODS)[number]; amount?: string };
+  onDone?: (() => void) | undefined;
 }) {
   const t = useTranslations('ads.write');
   const f = useFormat();
@@ -406,8 +424,26 @@ export function CapForm({
   // never as a JS number.
   const notBelow = lowering && inForce !== undefined && isCapAmount(amount) && toUnits(capAmountOf(amount) ?? '0') >= toUnits(inForce.amount);
   const valid = isCapAmount(amount) && targetKnown && (lowering ? inForce !== undefined && !notBelow : /^[A-Z]{3}$/.test(currency) && !requestOpen);
-  const request = useMutation(orpc.ads.requestChange.mutationOptions({ onSuccess: async () => (setAmount(''), toast(t('requestedToast')), refresh()) }));
-  const lower = useMutation(orpc.ads.lowerCap.mutationOptions({ onSuccess: async () => (setAmount(''), toast(t('capLoweredToast')), refresh()) }));
+  const request = useMutation(
+    orpc.ads.requestChange.mutationOptions({
+      onSuccess: async () => {
+        setAmount('');
+        toast(t('requestedToast'));
+        await refresh();
+        onDone?.();
+      },
+    }),
+  );
+  const lower = useMutation(
+    orpc.ads.lowerCap.mutationOptions({
+      onSuccess: async () => {
+        setAmount('');
+        toast(t('capLoweredToast'));
+        await refresh();
+        onDone?.();
+      },
+    }),
+  );
   const busy = request.isPending || lower.isPending;
   const submit = (event: FormEvent) => {
     event.preventDefault();
