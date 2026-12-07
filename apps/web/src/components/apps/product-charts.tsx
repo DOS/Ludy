@@ -2,7 +2,8 @@
 // Reusable, zero-dependency, theme-aware SVG charts and product window frames for all 6 ludy.vn landing pages.
 // Pure Server Components using only semantic CSS variables so light and dark modes stay crisp and WCAG AA compliant.
 import type { ReactNode } from 'react';
-import { Chip, type Tone } from '../landing/ui';
+import type { Tone } from '../../content/vi';
+import { Chip } from '../landing/ui';
 
 export interface WindowChromeProps {
   title: string;
