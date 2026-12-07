@@ -8,16 +8,16 @@
 import { useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useTranslations } from 'use-intl';
-import { Badge, Button, Input } from '@ludy/ui';
-import { useLocaleSetting } from '../i18n/locale.tsx';
-import { formatMoney } from '../i18n/format.ts';
-import { useOrgApi } from '../lib/api.ts';
-import { kernelErrorMessage } from '../lib/kernel-errors.ts';
+import { Badge } from '@ludy/ui/components/badge';
+import { Button } from '@ludy/ui/components/button';
+import { Input } from '@ludy/ui/components/input';
+import { useLocaleSetting } from '../i18n/provider.tsx';
+import { formatMoney } from '../lib/format.ts';
+import { errorMessage, useOrgApi } from '../lib/api.ts';
 import { useOrgPermissions } from '../lib/permissions.ts';
 
 export function OrderShippingPanel({ orderId, orderNumber, canEdit }: { orderId: string; orderNumber: string; canEdit: boolean }) {
   const t = useTranslations('quotes.orders.shipping');
-  const tErr = useTranslations();
   const { locale } = useLocaleSetting();
   const { orpc } = useOrgApi();
   const { role } = useOrgPermissions();
@@ -26,7 +26,10 @@ export function OrderShippingPanel({ orderId, orderNumber, canEdit }: { orderId:
   const queryClient = useQueryClient();
 
   const configQuery = useQuery({ ...orpc.crm.salesOrders.ghnConfig.queryOptions({ input: {} }), enabled: canManage, retry: false });
-  const shipmentsQuery = useQuery({ ...orpc.crm.salesOrders.shipments.queryOptions({ input: { orderId } }), refetchInterval: 5000 });
+  const shipmentsQuery = useQuery({
+    ...orpc.crm.salesOrders.shipments.queryOptions({ input: { orderId } }),
+    refetchInterval: (query) => (query.state.data?.some((s) => s.status === 'quoting' || s.status === 'queued') ? 5000 : false),
+  });
 
   const [showConfig, setShowConfig] = useState(false);
   const [apiToken, setApiToken] = useState('');
@@ -55,7 +58,7 @@ export function OrderShippingPanel({ orderId, orderNumber, canEdit }: { orderId:
         setShowConfig(false);
         invalidate();
       },
-      onError: (err) => setErrorText(kernelErrorMessage(err, tErr)),
+      onError: (err) => setErrorText(errorMessage(err)),
     }),
   );
 
@@ -65,7 +68,7 @@ export function OrderShippingPanel({ orderId, orderNumber, canEdit }: { orderId:
         setErrorText(null);
         invalidate();
       },
-      onError: (err) => setErrorText(kernelErrorMessage(err, tErr)),
+      onError: (err) => setErrorText(errorMessage(err)),
     }),
   );
 
@@ -75,7 +78,7 @@ export function OrderShippingPanel({ orderId, orderNumber, canEdit }: { orderId:
         setErrorText(null);
         invalidate();
       },
-      onError: (err) => setErrorText(kernelErrorMessage(err, tErr)),
+      onError: (err) => setErrorText(errorMessage(err)),
     }),
   );
 
