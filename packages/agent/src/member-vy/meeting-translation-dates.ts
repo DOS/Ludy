@@ -112,3 +112,18 @@ export function datesOrWeekdaysDiffer(source: string, translation: string): bool
   const translatedDays = weekdaysIn(translation);
   return sourceDays.size > 0 && [...translatedDays].some((day) => !sourceDays.has(day));
 }
+
+/**
+ * The same eyes for a line written from a transcript (#7180): one source against many sentences. Built once per source, it says of a line whether it writes a date with day and month swapped (the source
+ * writes (month, day) and never (day, month)) or a weekday the source does not write, when the source writes at least one of the kind. A date the source does not hold in either order is not this check's
+ * (the digit rules already look at figures), and a form this file cannot read is silent, so a line is refused only for the swap a reader cannot see.
+ */
+export function swappedDateGuard(source: string): (line: string) => boolean {
+  const written = datesIn(source);
+  const sourceDays = weekdaysIn(source);
+  const has = (day: number, month: number): boolean => written.some((w) => w.day === day && w.month === month);
+  return (line) => {
+    if (written.length > 0 && datesIn(line).some((d) => d.day !== d.month && !has(d.day, d.month) && has(d.month, d.day))) return true;
+    return sourceDays.size > 0 && [...weekdaysIn(line)].some((day) => !sourceDays.has(day));
+  };
+}

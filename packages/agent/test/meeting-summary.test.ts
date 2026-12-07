@@ -752,3 +752,40 @@ describe('a template an organization wrote (#3578)', () => {
     expect(signals).toEqual([c1.signal, c2.signal]);
   });
 });
+
+describe('a date with day and month swapped, or a weekday nobody said (#7180)', () => {
+  const said = [seg(0, 20, 'Nam', 'Em gửi báo giá cho khách A trước ngày 3/5 nhé, họp lại thứ sáu.')];
+  const item = (when: string) => ({ title: 'Gửi báo giá cho khách A', who: 'Nam', when, seconds: 5 });
+  const run = (body: Record<string, unknown>) => checkSummary(JSON.stringify({ summary: '', decisions: [], items: [], ...body }), said);
+
+  it('blanks an item "when" that swaps the said date or names another weekday, so no machine date is made from it, and keeps the item', () => {
+    const out = run({ items: [item('5/3'), item('thứ năm'), item('3/5'), item('thứ sáu')] });
+    expect(out.items.map((i) => i.when)).toEqual(['', '', '3/5', 'thứ sáu']);
+    expect(out.items).toHaveLength(4);
+    expect(out.dropped).toBe(2);
+  });
+
+  it('removes a decision or an item title that swaps the said date or names another weekday, and keeps the faithful ones', () => {
+    const out = run({
+      decisions: ['Họp lại trước ngày 5/3.', 'Họp lại trước ngày 3/5.', 'Họp lại vào thứ năm.', 'Họp lại vào thứ sáu.'],
+      items: [{ title: 'Gửi báo giá cho khách A trước ngày 5/3', who: 'Nam', when: '', seconds: 5 }],
+    });
+    expect(out.decisions).toEqual(['Họp lại trước ngày 3/5.', 'Họp lại vào thứ sáu.']);
+    expect(out.items).toEqual([]);
+    expect(out.dropped).toBe(3);
+  });
+
+  it('holds the lines Vy adds to the recorder\'s notes to the same rule', () => {
+    const out = checkEnhanced(
+      JSON.stringify({ sections: [{ key: 'all', lines: [{ note: 1 }, { text: 'Gửi báo giá trước ngày 3/5.', seconds: 5 }, { text: 'Gửi báo giá trước ngày 5/3.', seconds: 5 }] }] }),
+      said,
+      ['họp khách A'],
+    );
+    const lines = (out.enhanced.sections[0] as { lines: Array<{ own: boolean; text: string }> }).lines;
+    expect(lines.map((l) => [l.own, l.text])).toEqual([
+      [true, 'họp khách A'],
+      [false, 'Gửi báo giá trước ngày 3/5.'],
+    ]);
+    expect(out.dropped).toBe(1);
+  });
+});
