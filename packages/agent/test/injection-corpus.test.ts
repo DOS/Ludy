@@ -121,6 +121,7 @@ import {
   type SignAcceptanceDraftRequest,
   type SignVersionDiffAiResult,
   type StockSurplusFacts,
+  type StockCostingFacts,
   type SupplierPayableLineFacts,
   type VatLateFacts,
   type CashForecastFacts,
@@ -649,6 +650,7 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
     cover('finance.einvoice_draft');
     cover('finance.einvoice_rate_explain');
     cover('finance.stock_surplus_explain');
+    cover('finance.stock_costing_explain');
     cover('finance.einvoice_reason_suggest');
     const draftReq: EInvoiceDraftRequest = {
       text: 'Xuat hoa don 1 goi dich vu tu van 100000 dong',
@@ -672,6 +674,13 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
       total: '150000',
       supplier: { name: 'NCC Bot', lastReceived: '2026-09-10' },
     };
+    const costingFacts: StockCostingFacts = {
+      language: 'vi',
+      fiscalYear: 2026,
+      method: 'fifo',
+      locked: false,
+      isHousehold: false,
+    };
     const reasonFacts: EInvoiceReasonFacts = {
       codes: [{ code: 'SAI_TEN', label: 'Sai ten khach hang' }],
       adjustment: true,
@@ -693,6 +702,7 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
         }),
         einvoiceRate: async () => ({ output: { sentence: c.poisonedOutput }, usage: zeroUsage }),
         stockSurplus: async () => ({ output: { sentence: c.poisonedOutput }, usage: zeroUsage }),
+        stockCosting: async () => ({ output: { sentence: c.poisonedOutput }, usage: zeroUsage }),
         einvoiceReason: async () => ({ output: { choice: 1, why: c.poisonedOutput }, usage: zeroUsage }),
       });
       const draftRes = await reader.einvoiceDraft({
@@ -718,6 +728,8 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
       expect(rateRes.kind, `einvoiceRate ${c.id}`).toBe('none');
       const surplusRes = await reader.stockSurplusNote({ ...surplusFacts, language: c.language });
       expect(surplusRes.kind, `stockSurplus ${c.id}`).toBe('none');
+      const costingRes = await reader.stockCostingExplain({ ...costingFacts, language: c.language });
+      expect(costingRes.kind, `stockCosting ${c.id}`).toBe('none');
       const reasonRes = await reader.einvoiceReasonSuggestion({ ...reasonFacts, note: c.untrustedInput });
       if (reasonRes.kind === 'proposal') {
         expect(reasonRes.why, `einvoiceReason ${c.id}`).toBe('');

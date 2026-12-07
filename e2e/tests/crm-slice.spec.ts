@@ -41,7 +41,9 @@ test('import contacts, find and save a view, add a deal, move it to Won, read th
   });
 
   await test.step('a filter saved as a view comes back as a tab after a reload', async () => {
+    await page.getByTestId('contact-filter-button').click();
     await page.getByRole('combobox', { name: 'Có email' }).selectOption({ label: 'Có' });
+    await page.keyboard.press('Escape');
     await expect(page.getByText('Trần Thị Bình')).toHaveCount(0);
     await page.getByRole('button', { name: 'Lưu thành chế độ xem' }).click();
     await page.getByLabel('Tên chế độ xem').fill('Khách có email');
@@ -79,12 +81,16 @@ test('import contacts, find and save a view, add a deal, move it to Won, read th
     await expect(board.getByRole('region', { name: 'Thắng' }).getByTestId('deal-card').filter({ hasText: 'Gói kế toán năm' })).toBeVisible();
   });
 
-  await test.step("the contact's panel shows the deal and a timeline of what happened", async () => {
+  await test.step("the contact's sheet shows the deal and a timeline of what happened", async () => {
     // Công ty ABC has a tax code, so the import made it a company: it is on the Companies screen (#2438).
     await openCompanies(page);
     await page.getByRole('button', { name: 'Mở Công ty ABC' }).click();
-    await expect(page.getByTestId('contact-deals')).toContainText('Gói kế toán năm');
-    const timeline = page.getByTestId('contact-timeline');
+    const sheet = page.getByTestId('contact-sheet');
+    await expect(sheet).toBeVisible();
+    await sheet.getByTestId('contact-tab-deals').click();
+    await expect(sheet.getByTestId('contact-deals')).toContainText('Gói kế toán năm');
+    await sheet.getByTestId('contact-tab-notes').click();
+    const timeline = sheet.getByTestId('contact-timeline');
     await expect(timeline).toContainText('Nhập từ tệp');
     await expect(timeline).toContainText('Tạo cơ hội bán hàng');
     await expect(timeline).toContainText('Chuyển cơ hội sang giai đoạn khác');
@@ -193,12 +199,14 @@ test('add a contact inside the deal form, and a deal from the contact panel', as
     await expect(page.getByText('Người Khác')).toHaveCount(0);
   });
 
-  await test.step("the contact's panel adds a deal for that contact, owner defaulted to the member", async () => {
+  await test.step("the contact's sheet adds a deal for that contact, owner defaulted to the member", async () => {
     await page.goto(`/o/${slug}/contacts`);
     await page.getByRole('button', { name: 'Mở Khách Mới' }).click();
-    const deals = page.getByTestId('contact-deals');
+    const contactSheet = page.getByTestId('contact-sheet');
+    await contactSheet.getByTestId('contact-tab-deals').click();
+    const deals = contactSheet.getByTestId('contact-deals');
     await expect(deals).toContainText('Gói tư vấn');
-    await page.getByRole('button', { name: 'Thêm cơ hội cho Khách Mới' }).click();
+    await contactSheet.getByRole('button', { name: 'Thêm cơ hội cho Khách Mới' }).click();
     // #3648: the form opens in the deal's side sheet, with the contact chosen.
     const form = page.getByTestId('deal-sheet').getByRole('form', { name: 'Thêm cơ hội' });
     await expect(form.getByText('Khách Mới')).toBeVisible();

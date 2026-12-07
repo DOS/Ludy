@@ -374,6 +374,9 @@ test.describe('eSign Slice 7a E2E', () => {
     await panel.getByLabel('Mã số thuế').fill('0312345678');
     await panel.getByRole('button', { name: 'Lưu', exact: true }).click();
     await expect(panel).toHaveCount(0);
+    await expect(page.getByTestId('contact-sheet')).toBeVisible();
+    await page.keyboard.press('Escape');
+    await expect(page.getByTestId('contact-sheet')).toHaveCount(0);
     await expect(page.getByRole('button', { name: `Mở ${crmCompanyName}`, exact: true })).toBeVisible();
 
     // 3. Navigate to /sign/templates and upload a pure-JS .docx with split-run merge variables + {{signature, r1}}.
