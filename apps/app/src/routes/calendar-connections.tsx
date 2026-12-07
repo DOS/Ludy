@@ -7,12 +7,14 @@ import { useMutation, useQuery } from '@tanstack/react-query';
 import { useState, type FormEvent } from 'react';
 import { useTranslations } from 'use-intl';
 import type { CalendarConnectionView, CalendarOAuthProvider } from '@ludy/kernel-contract';
+import { Badge } from '@ludy/ui/components/badge';
 import { Button } from '@ludy/ui/components/button';
 import { Checkbox } from '@ludy/ui/components/checkbox';
 import { Input } from '@ludy/ui/components/input';
 import { ConfirmDialog } from '../components/confirm-dialog.tsx';
 import { FormDialog } from '../components/form-dialog.tsx';
 import { meetingsInstalled } from '../components/linked-meetings.tsx';
+import { TodoFeedDialog } from '../components/todo-feed-dialog.tsx';
 import { ErrorText, Field } from '../components/ui.tsx';
 import { useFormat } from '../i18n/provider.tsx';
 import { client, errorMessage, getCurrentOrg, orpc, queryClient } from '../lib/api.ts';
@@ -77,7 +79,7 @@ function ConnectionRow({
         <span className={connection.status === 'expired' || connection.statusReason ? 'block text-xs text-destructive' : 'block text-xs text-subtle-foreground'}>{note}</span>
       </span>
       <ConfirmDialog
-        render={<Button type="button" variant="ghost" size="sm" aria-label={t('externalDisconnectOf', { name: connection.displayName })} />}
+        render={<Button type="button" variant="ghost" size="sm" className="max-md:min-h-11" aria-label={t('externalDisconnectOf', { name: connection.displayName })} />}
         disabled={disconnect.isPending}
         title={t('externalDisconnectTitle', { name: connection.displayName })}
         description={t('externalDisconnectDescription')}
@@ -168,7 +170,7 @@ function ConnectionRow({
             <More>
               <p>{microsoft ? t('externalReadEventsHintMicrosoft') : t('externalReadEventsHint')}</p>
             </More>
-            <Button type="button" variant="outline" size="sm" className="mt-1" onClick={onAllowReadEvents} data-testid="calendar-allow-read-events">
+            <Button type="button" variant="outline" size="sm" className="mt-1 max-md:min-h-11" onClick={onAllowReadEvents} data-testid="calendar-allow-read-events">
               {t('externalAllowReadEvents')}
             </Button>
           </div>
@@ -238,8 +240,77 @@ function CaldavDialog({ onClose }: { onClose: () => void }) {
       <Field label={t('caldavPassword')}>
         {(control) => <Input {...control} required type="password" maxLength={500} autoComplete="off" data-1p-ignore data-lpignore="true" name="caldav-app-secret" value={password} onChange={(e) => setPassword(e.target.value)} />}
       </Field>
+      <p className="text-xs text-subtle-foreground" data-testid="calendar-caldav-icloud-tip">
+        {t('caldavIcloudTip')}
+      </p>
       {connect.error && <ErrorText>{errorMessage(connect.error)}</ErrorText>}
     </FormDialog>
+  );
+}
+
+function AppleCalendarGuide({
+  canEdit,
+  caldavOn,
+  busy,
+  onOpenFeed,
+  onOpenCaldav,
+}: {
+  canEdit: boolean;
+  caldavOn: boolean;
+  busy: boolean;
+  onOpenFeed: () => void;
+  onOpenCaldav: () => void;
+}) {
+  const t = useTranslations('workingHours');
+  return (
+    <section
+      aria-label={t('appleCalendarTitle')}
+      data-testid="apple-calendar-guidance"
+      className="mt-3 space-y-2.5 rounded-lg border border-border bg-muted/30 p-3"
+    >
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <h3 className="text-xs font-semibold text-foreground">{t('appleCalendarTitle')}</h3>
+        <Badge variant="outline" className="text-[11px]">
+          {t('appleCalendarBadge')}
+        </Badge>
+      </div>
+      <div className="space-y-1.5" data-testid="apple-calendar-webcal-option">
+        <p className="text-xs font-medium text-foreground">{t('appleCalendarFastTitle')}</p>
+        <p className="text-xs text-subtle-foreground">{t('appleCalendarFastBody')}</p>
+        {canEdit && (
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            disabled={busy}
+            aria-label={t('appleCalendarOpenFeedAria')}
+            data-testid="apple-calendar-open-feed"
+            className="max-md:min-h-11"
+            onClick={onOpenFeed}
+          >
+            {t('appleCalendarOpenFeed')}
+          </Button>
+        )}
+      </div>
+      <div className="space-y-1.5 border-t border-border/70 pt-2.5" data-testid="apple-calendar-caldav-option">
+        <p className="text-xs font-medium text-foreground">{t('appleCalendarCaldavTitle')}</p>
+        <p className="text-xs text-subtle-foreground">{t('appleCalendarCaldavBody')}</p>
+        {canEdit && caldavOn && (
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            disabled={busy}
+            aria-label={t('appleCalendarOpenCaldavAria')}
+            data-testid="apple-calendar-open-caldav"
+            className="max-md:min-h-11"
+            onClick={onOpenCaldav}
+          >
+            {t('appleCalendarOpenCaldav')}
+          </Button>
+        )}
+      </div>
+    </section>
   );
 }
 
@@ -249,6 +320,7 @@ export function ExternalCalendars({ canEdit }: { canEdit: boolean }) {
   const caldavAvailable = useQuery(orpc.calendar.caldavAvailable.queryOptions());
   const connections = useQuery(orpc.calendar.connections.queryOptions());
   const [caldavOpen, setCaldavOpen] = useState(false);
+  const [feedDialogOpen, setFeedDialogOpen] = useState(false);
   const caldavOn = caldavAvailable.data === true;
   const start = useMutation({
     // A connect again grants exactly the scopes asked that time, so asking for one capability keeps the other the connection already has.
@@ -274,6 +346,14 @@ export function ExternalCalendars({ canEdit }: { canEdit: boolean }) {
       <div className="mt-4" aria-label={t('externalTitle')}>
         <p className="text-xs font-medium text-muted-foreground">{t('externalTitle')}</p>
         <p className="mt-1 text-xs text-subtle-foreground">{t('externalNotOn')}</p>
+        <AppleCalendarGuide
+          canEdit={canEdit}
+          caldavOn={false}
+          busy={start.isPending}
+          onOpenFeed={() => setFeedDialogOpen(true)}
+          onOpenCaldav={() => setCaldavOpen(true)}
+        />
+        {canEdit && <TodoFeedDialog open={feedDialogOpen} onOpenChange={setFeedDialogOpen} />}
       </div>
     );
   }
@@ -303,18 +383,26 @@ export function ExternalCalendars({ canEdit }: { canEdit: boolean }) {
       {canEdit && (offered.length > 0 || caldavOn) && (
         <div className="mt-2 flex flex-wrap gap-2">
           {offered.map((p) => (
-            <Button key={p} loading={start.isPending && start.variables?.provider === p} type="button" variant="outline" size="sm" disabled={start.isPending} onClick={() => start.mutate({ provider: p, ...keepOf(rows, p === 'google_calendar' ? 'google' : 'microsoft') })}>
+            <Button key={p} loading={start.isPending && start.variables?.provider === p} type="button" variant="outline" size="sm" className="max-md:min-h-11" disabled={start.isPending} onClick={() => start.mutate({ provider: p, ...keepOf(rows, p === 'google_calendar' ? 'google' : 'microsoft') })}>
               {t('externalConnect', { provider: t(`externalProviders.${p}`) })}
             </Button>
           ))}
           {caldavOn && (
-            <Button type="button" variant="outline" size="sm" disabled={start.isPending} onClick={() => setCaldavOpen(true)}>
+            <Button type="button" variant="outline" size="sm" className="max-md:min-h-11" disabled={start.isPending} onClick={() => setCaldavOpen(true)}>
               {t('externalConnect', { provider: t('externalProviders.caldav') })}
             </Button>
           )}
         </div>
       )}
+      <AppleCalendarGuide
+        canEdit={canEdit}
+        caldavOn={caldavOn}
+        busy={start.isPending}
+        onOpenFeed={() => setFeedDialogOpen(true)}
+        onOpenCaldav={() => setCaldavOpen(true)}
+      />
       {caldavOpen && <CaldavDialog onClose={() => setCaldavOpen(false)} />}
+      {canEdit && <TodoFeedDialog open={feedDialogOpen} onOpenChange={setFeedDialogOpen} />}
       {(start.error ?? connections.error) && <ErrorText>{errorMessage(start.error ?? connections.error)}</ErrorText>}
     </div>
   );

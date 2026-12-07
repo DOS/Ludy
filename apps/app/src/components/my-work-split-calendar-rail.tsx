@@ -28,6 +28,7 @@ export interface MyWorkSplitCalendarRailProps {
   onOpenTodo: (todoId: string) => void;
   onOpenTimeblock: (todo: TodoSummary) => void;
   onQuickSchedule: (todo: TodoSummary, day: string) => void;
+  onScheduleTeamTask?: (item: MyWorkCalendarItem) => void;
   onOpenVyPlanner: () => void;
 }
 
@@ -48,6 +49,7 @@ export function MyWorkSplitCalendarRail({
   onOpenTodo,
   onOpenTimeblock,
   onQuickSchedule,
+  onScheduleTeamTask,
   onOpenVyPlanner,
 }: MyWorkSplitCalendarRailProps) {
   const t = useTranslations('myWork');
@@ -141,28 +143,49 @@ export function MyWorkSplitCalendarRail({
           <ul className="space-y-2">
             {items.map((item) => {
               const todo = item.todo;
+              const teamTask = item.task;
               return (
                 <li
                   key={item.id}
-                  data-testid={item.source === 'todo' ? 'split-rail-item-todo' : 'split-rail-item-event'}
+                  data-testid={
+                    item.source === 'todo'
+                      ? 'split-rail-item-todo'
+                      : item.source === 'team_task'
+                        ? 'split-rail-item-team-task'
+                        : 'split-rail-item-event'
+                  }
                   className={cn(
                     'space-y-1.5 rounded-md border p-2.5 text-xs',
                     item.source === 'todo'
                       ? 'border-primary/40 bg-primary/5'
-                      : item.source === 'meeting'
-                        ? 'border-border bg-secondary/40'
-                        : 'border-border bg-muted/40',
+                      : item.source === 'team_task'
+                        ? 'border-warning/40 bg-warning/5'
+                        : item.source === 'meeting'
+                          ? 'border-border bg-secondary/40'
+                          : 'border-border bg-muted/40',
                   )}
                 >
-                  <div className="flex items-center justify-between gap-2">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
                     <span className="font-medium tabular-nums text-foreground">
                       {item.startTime}-{item.endTime}
                     </span>
-                    <div className="flex items-center gap-1">
+                    <div className="flex flex-wrap items-center gap-1">
                       {item.source === 'todo' && (
                         <Badge variant="secondary" className="text-[11px] tabular-nums">
                           {t('calendar.minutesShort', { minutes: item.durationMinutes })}
                         </Badge>
+                      )}
+                      {item.source === 'team_task' && (
+                        <>
+                          <Badge variant="secondary" className="text-[11px]" data-testid="split-rail-team-task-badge">
+                            {t('teamTask')}
+                          </Badge>
+                          {teamTask?.project && (
+                            <Badge variant="outline" className="max-w-28 truncate text-[11px]" data-testid={`split-rail-project-${teamTask.id}`}>
+                              {teamTask.project.name}
+                            </Badge>
+                          )}
+                        </>
                       )}
                       {item.source === 'meeting' && (
                         <Badge variant="outline" className="text-[11px]">
@@ -196,6 +219,24 @@ export function MyWorkSplitCalendarRail({
                           className="shrink-0 max-md:min-h-11"
                         >
                           {t('splitRail.adjustTimeblock')}
+                        </Button>
+                      )}
+                    </div>
+                  ) : teamTask ? (
+                    <div className="space-y-1.5">
+                      <p className="truncate font-medium text-foreground">{item.title ?? teamTask.title}</p>
+                      {writer && onScheduleTeamTask && (
+                        <Button
+                          type="button"
+                          size="xs"
+                          variant="outline"
+                          onClick={() => onScheduleTeamTask(item)}
+                          aria-label={t('calendar.scheduleFocusBlockAria', { title: item.title ?? teamTask.title })}
+                          data-testid={`split-rail-focus-block-${teamTask.id}`}
+                          className="gap-1 max-md:min-h-11"
+                        >
+                          <ProjectIcon name="calendar" className="size-3" />
+                          {t('calendar.scheduleFocusBlock')}
                         </Button>
                       )}
                     </div>
