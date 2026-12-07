@@ -459,7 +459,7 @@ export function ContactsPage({ mode = 'people' }: { mode?: 'people' | 'companies
         <>
           <DataTable head={head} stacked>
             {displayRows.map((c) => (
-              <ContactRows key={c.id} mode={mode} contact={c} open={activeOpenId === c.id} onToggle={() => toggleContact(c.id)} canEdit={canEdit} columns={head.length} />
+              <ContactRows key={c.id} mode={mode} contact={c} open={activeOpenId === c.id} onToggle={() => toggleContact(c.id)} />
             ))}
           </DataTable>
           {contacts.error && (
@@ -487,7 +487,7 @@ export function CompaniesPage() {
   return <ContactsPage mode="companies" />;
 }
 
-export function ContactRows({ mode, contact, open, onToggle }: { mode: 'people' | 'companies'; contact: Contact; open: boolean; onToggle: () => void; canEdit?: boolean; columns?: number }) {
+export function ContactRows({ mode, contact, open, onToggle }: { mode: 'people' | 'companies'; contact: Contact; open: boolean; onToggle: () => void }) {
   const t = useTranslations('contacts');
   const f = useFormat();
   return (
