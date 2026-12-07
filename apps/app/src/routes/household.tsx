@@ -31,7 +31,7 @@ import { DateInput } from '../components/date-input.tsx';
 import { CardSkeleton, DataTable, Empty, ErrorText, PageHeader } from '../components/ui.tsx';
 import { useFormat } from '../i18n/provider.tsx';
 import { apiFetch, client, errorMessage, getCurrentOrg, orpc, queryClient } from '../lib/api.ts';
-import { cnkdAvailableFrom, cnkdDefaultMonth, cnkdDefaultPeriod, cnkdPeriodOpen, worksheetRequest } from '../lib/household-worksheet.ts';
+import { cnkdAvailableFrom, cnkdDefaultMonth, cnkdDefaultPeriod, cnkdQuarterOpen, worksheetRequest } from '../lib/household-worksheet.ts';
 import { HouseholdCalendar } from './household-calendar-card.tsx';
 
 type Kind = 'month' | 'quarter' | 'year';
@@ -1329,7 +1329,7 @@ export function CnkdReturn({ entityId, trades, income = false, initialCadence = 
   const held = data ? data.pitHeld === true : sheet.isLoading && income;
   const isMonthlySheet = data ? data.period.month !== undefined : cadence === 'month';
   // A period that has not ended shows running figures as a preview: the file is refused for it by the server (#3217, #6875), so the button waits too and the note says from which day.
-  const periodOpen = data !== undefined && cnkdPeriodOpen(data.period.to, today);
+  const periodOpen = data !== undefined && cnkdQuarterOpen(data.period.to, today);
   const dataBefore = data?.yearToDate.revenueBefore;
   useEffect(() => {
     if (dataBefore !== undefined) setSeenBefore({ key: periodKey, amount: dataBefore });
@@ -1394,7 +1394,7 @@ export function CnkdReturn({ entityId, trades, income = false, initialCadence = 
             <NativeSelect id="cnkd-month" className="min-h-11" value={String(month)} onChange={(e) => changeMonthPeriod(year, Number(e.target.value))} data-testid="household-cnkd-month">
               {HOUSEHOLD_CNKD_MONTHS.map((m) => (
                 <NativeSelectOption key={m} value={String(m)}>
-                  {t('cnkdMonthOption', { month: m })}
+                  {t('cnkdMonthOption', { month: String(m) })}
                 </NativeSelectOption>
               ))}
             </NativeSelect>

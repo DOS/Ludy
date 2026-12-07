@@ -5,7 +5,6 @@ type WorksheetPath = '/api/export/household-cnkd.xlsx' | '/api/export/household-
 
 /** Whether the quarter or month whose last day is `to` has not ended on `today` (both YYYY-MM-DD, today in Vietnam): the server refuses the 01/CNKD file then (HOUSEHOLD_CNKD_QUARTER_OPEN / HOUSEHOLD_CNKD_MONTH_OPEN, #3217, #6875) and the screen's figures are running ones. */
 export const cnkdQuarterOpen = (to: string, today: string): boolean => today <= to;
-export const cnkdPeriodOpen = cnkdQuarterOpen;
 
 /** The day the 01/CNKD file of the period becomes available: the day after its last day (YYYY-MM-DD). */
 export function cnkdAvailableFrom(to: string): string {

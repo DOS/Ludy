@@ -665,11 +665,15 @@ suite('the 01/CNKD return worksheet of a household business (#2518)', () => {
     expect(mar.yearToDate.payable?.pitBefore).toBe('25000');
     expect(mar.due).toBe('75000');
 
-    // Unfinished future month: preview succeeds, forExport refuses with HOUSEHOLD_CNKD_MONTH_OPEN.
-    const openMonth = await query<HouseholdCnkd>(o, 'finance.household.cnkd', { legalEntityId: o.household, year: 2099, month: 3 });
-    expect(openMonth.period.month).toBe(3);
-    expect(openMonth.period.to).toBe('2099-03-31');
-    await expect(query<HouseholdCnkd>(o, 'finance.household.cnkd', { legalEntityId: o.household, year: 2099, month: 3, forExport: true })).rejects.toMatchObject({ code: 'HOUSEHOLD_CNKD_MONTH_OPEN' });
+    // Unfinished current month (before the 2027-04-01 test retirement row above): preview succeeds, forExport refuses with HOUSEHOLD_CNKD_MONTH_OPEN.
+    const today = await admin(async (a) => (await a.query<{ d: string }>("SELECT to_char(now() AT TIME ZONE 'Asia/Ho_Chi_Minh', 'YYYY-MM-DD') AS d")).rows[0]?.d as string);
+    const openYear = Number(today.slice(0, 4));
+    const openMonth = Number(today.slice(5, 7));
+    const openMonthLastDay = new Date(Date.UTC(openYear, openMonth, 0)).toISOString().slice(0, 10);
+    const openMonthPreview = await query<HouseholdCnkd>(o, 'finance.household.cnkd', { legalEntityId: o.household, year: openYear, month: openMonth });
+    expect(openMonthPreview.period.month).toBe(openMonth);
+    expect(openMonthPreview.period.to).toBe(openMonthLastDay);
+    await expect(query<HouseholdCnkd>(o, 'finance.household.cnkd', { legalEntityId: o.household, year: openYear, month: openMonth, forExport: true })).rejects.toMatchObject({ code: 'HOUSEHOLD_CNKD_MONTH_OPEN' });
 
     // Income method monthly worksheet: VAT & YTD work, provisional PIT is held, and forExport refuses with HOUSEHOLD_RETURN_PIT_HELD.
     const inc = await org();
