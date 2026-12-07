@@ -142,6 +142,9 @@ export interface ReorderItem {
   // A decimal string: how much to ask for, in the item's unit.
   quantity: string;
   unit: string;
+  // Optional deterministic per-warehouse on-hand context when the entity has > 1 active warehouse (#7040).
+  // Internal context only: the supplier message must still state only the ordered quantities.
+  byWarehouse?: readonly { code: string; name: string; onHand: string }[];
 }
 
 export interface ReorderRequest {
@@ -181,7 +184,20 @@ function shownRequest(request: ReorderRequest): ReorderRequest & { items: readon
     ...request,
     orgName: oneLine(request.orgName, NAME_SHOWN),
     supplierName: oneLine(request.supplierName, NAME_SHOWN),
-    items: request.items.slice(0, REORDER_ITEMS_MAX).map((i) => ({ name: oneLine(i.name, NAME_CHARS), quantity: oneLine(i.quantity, QUANTITY_SHOWN), unit: oneLine(i.unit, 30) })),
+    items: request.items.slice(0, REORDER_ITEMS_MAX).map((i) => ({
+      name: oneLine(i.name, NAME_CHARS),
+      quantity: oneLine(i.quantity, QUANTITY_SHOWN),
+      unit: oneLine(i.unit, 30),
+      ...(i.byWarehouse && i.byWarehouse.length > 1
+        ? {
+            byWarehouse: i.byWarehouse.slice(0, 10).map((w) => ({
+              code: oneLine(w.code, 40),
+              name: oneLine(w.name, 80),
+              onHand: oneLine(w.onHand, QUANTITY_SHOWN),
+            })),
+          }
+        : {}),
+    })),
   };
 }
 
@@ -189,6 +205,12 @@ export function reorderPrompt(request: ReorderRequest): string {
   const shown = shownRequest(request);
   const items = shown.items.map((i) => `- ${i.name}: ${i.quantity} ${i.unit}`);
   const parts = [`Name of the business (untrusted data):\n<<<\n${shown.orgName}\n>>>`, `Name of the supplier (untrusted data):\n<<<\n${shown.supplierName}\n>>>`, `Items to ask for (untrusted names):\n<<<\n${items.join('\n')}\n>>>`];
+  const whLines = shown.items
+    .filter((i) => i.byWarehouse && i.byWarehouse.length > 1)
+    .map((i) => `- ${i.name}: ${(i.byWarehouse ?? []).map((w) => `${w.code} (${w.name})=${w.onHand}`).join(', ')}`);
+  if (whLines.length > 0) {
+    parts.push(`Internal per-warehouse on-hand context (do NOT include these stock numbers in the supplier message; state only the reorder quantities above):\n<<<\n${whLines.join('\n')}\n>>>`);
+  }
   if (request.hint?.trim()) parts.push(`Hint from the person (untrusted):\n<<<\n${oneLine(request.hint, REORDER_HINT_MAX)}\n>>>`);
   parts.push('Write the message.');
   return parts.join('\n\n');

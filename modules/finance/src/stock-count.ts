@@ -43,6 +43,7 @@ import { resolveLegalEntity } from './legal-entity.ts';
 import { databaseToday, dateLabel, periodLockedThrough } from './period-lock.ts';
 import { writeStockMove } from './stock.ts';
 import { closedMonths, costOf, movesUpTo } from './stock-report.ts';
+import { loadWarehouseForRead, resolveWarehouseId } from './stock-warehouse.ts';
 
 const WRITERS: readonly MemberRole[] = ['owner', 'admin', 'member'];
 const ALL: readonly MemberRole[] = ['owner', 'admin', 'member', 'viewer'];
@@ -51,6 +52,7 @@ const chunks = <T>(rows: readonly T[], size: number): T[][] => Array.from({ leng
 interface CountHead {
   id: string;
   legal_entity_id: string;
+  warehouse_id: string | null;
   count_date: string;
   status: 'draft' | 'confirmed' | 'cancelled';
   note: string | null;
@@ -72,7 +74,7 @@ type Ctx = Pick<QueryContext, 'trx' | 'orgId'>;
 // The count as the caller sees it (RLS); `lock` holds its row until the transaction ends, so a confirmation and a cancellation cannot both win.
 async function loadCount(ctx: Ctx, countId: string, lock = false): Promise<{ head: CountHead; lines: LineRow[] }> {
   const { rows } = await sql<CountHead>`
-    SELECT c.id::text AS id, c.legal_entity_id::text AS legal_entity_id, c.count_date::text AS count_date, c.status, c.note, c.loss_norm_percent::text AS loss_norm_percent,
+    SELECT c.id::text AS id, c.legal_entity_id::text AS legal_entity_id, c.warehouse_id::text AS warehouse_id, c.count_date::text AS count_date, c.status, c.note, c.loss_norm_percent::text AS loss_norm_percent,
            c.created_at, c.confirmed_at, c.voucher_id::text AS voucher_id
     FROM ludy_finance.stock_count c
     WHERE c.org_id = ${ctx.orgId}::uuid AND c.id = ${countId}::uuid
@@ -174,9 +176,14 @@ async function assertCountOrder(ctx: Ctx, legalEntityId: string, countId: string
   return assertCountOrderFor(ctx, legalEntityId, countDate, { countId });
 }
 
-// What the books hold of each item of the entity on `countDate`: the quantity (the last closed month's closing, then every move up to the day) and the month's provisional average up to the
-// day. An item with no move and no balance is not in the map (it holds nothing).
-async function bookFigures(ctx: Ctx, legalEntityId: string, countDate: string): Promise<Map<string, { bookQuantity: string; averageCost: string | null }>> {
+// What the books hold of each item of the entity on `countDate` (scoped to `warehouseId` when provided): the quantity and the entity-wide provisional average cost up to the day.
+// An item with no move and no balance is not in the map (it holds nothing).
+async function bookFigures(
+  ctx: Ctx,
+  legalEntityId: string,
+  countDate: string,
+  warehouseId?: string | null,
+): Promise<Map<string, { bookQuantity: string; averageCost: string | null }>> {
   const month = countDate.slice(0, 7);
   const closed = await closedMonths(ctx, previousMonth(month), legalEntityId);
   const last = closed.lastByEntity.get(legalEntityId);
@@ -187,15 +194,29 @@ async function bookFigures(ctx: Ctx, legalEntityId: string, countDate: string): 
     if (bucket) bucket.push(move);
     else byItem.set(move.item_id, [move]);
   }
+  let whQtyByItem: Map<string, string> | null = null;
+  if (warehouseId) {
+    const wh = await loadWarehouseForRead(ctx, warehouseId, legalEntityId);
+    const { rows } = await sql<{ item_id: string; qty: string }>`
+      SELECT m.item_id::text AS item_id, coalesce(pg_catalog.sum(m.quantity), 0)::text AS qty
+      FROM ludy_finance.stock_move m
+      WHERE m.org_id = ${ctx.orgId}::uuid
+        AND m.legal_entity_id = ${legalEntityId}::uuid
+        AND m.move_date <= ${countDate}::date
+        AND ${wh.isDefault ? sql`(m.warehouse_id = ${wh.id}::uuid OR m.warehouse_id IS NULL)` : sql`m.warehouse_id = ${wh.id}::uuid`}
+      GROUP BY m.item_id`.execute(ctx.trx);
+    whQtyByItem = new Map(rows.map((r) => [r.item_id, money(r.qty).toFixed()]));
+  }
   const figures = new Map<string, { bookQuantity: string; averageCost: string | null }>();
-  const ids = new Set<string>([...byItem.keys(), ...closed.snapshots.keys()]);
+  const ids = new Set<string>([...byItem.keys(), ...closed.snapshots.keys(), ...(whQtyByItem ? whQtyByItem.keys() : [])]);
   for (const itemId of ids) {
     const snapshot = closed.snapshots.get(itemId);
     const own = byItem.get(itemId) ?? [];
     const opening = snapshot ? { quantity: snapshot.closing_quantity, value: snapshot.closing_value } : undefined;
-    const quantity = own.reduce((sum, m) => sum.plus(money(m.quantity)), money(snapshot ? snapshot.closing_quantity : '0'));
+    const entityQuantity = own.reduce((sum, m) => sum.plus(money(m.quantity)), money(snapshot ? snapshot.closing_quantity : '0'));
     const average = monthFigures(own.map(costOf), month, opening ? { opening } : {})?.unitCost ?? null;
-    figures.set(itemId, { bookQuantity: quantity.toFixed(), averageCost: average });
+    const bookQuantity = whQtyByItem ? (whQtyByItem.get(itemId) ?? '0') : entityQuantity.toFixed();
+    figures.set(itemId, { bookQuantity, averageCost: average });
   }
   return figures;
 }
@@ -213,7 +234,7 @@ function fingerprint(result: CountResult): string {
 }
 
 async function buildCount(ctx: Ctx, head: CountHead, lines: readonly LineRow[], books?: Map<string, { bookQuantity: string; averageCost: string | null }>): Promise<Built> {
-  const figures = books ?? (await bookFigures(ctx, head.legal_entity_id, head.count_date));
+  const figures = books ?? (await bookFigures(ctx, head.legal_entity_id, head.count_date, head.warehouse_id));
   const items = await loadItems(ctx, lines.map((l) => l.item_id));
   const inputs: CountItem[] = lines.map((line) => {
     const item = items.get(line.item_id);
@@ -307,11 +328,13 @@ export const createStockCount = defineCommand({
       if (!item.active) throw new DomainError('STOCK_COUNT_ITEM_INACTIVE', 409, 'Mặt hàng này đã ngừng dùng; hãy bật lại trước khi kiểm kê');
     }
     await assertCountOrderFor(ctx, legalEntityId, input.countDate, { itemIds: ids });
+    const warehouseId = await resolveWarehouseId(ctx, legalEntityId, input.warehouseId);
     const head = await ctx.trx
       .insertInto('ludy_finance.stock_count')
       .values({
         org_id: ctx.orgId,
         legal_entity_id: legalEntityId,
+        warehouse_id: warehouseId,
         count_date: input.countDate,
         note: input.note?.trim() ? input.note.trim() : null,
         loss_norm_percent: input.lossNormPercent,
@@ -325,7 +348,7 @@ export const createStockCount = defineCommand({
         .values(batch.map((l) => ({ org_id: ctx.orgId, count_id: head.id, item_id: l.itemId, counted_quantity: l.countedQuantity, unit_cost: l.unitCost ?? null })))
         .execute();
     }
-    ctx.audit({ count_id: head.id, lines: input.lines.length, legal_entity_id: legalEntityId, count_date: input.countDate });
+    ctx.audit({ count_id: head.id, lines: input.lines.length, legal_entity_id: legalEntityId, ...(warehouseId ? { warehouse_id: warehouseId } : {}), count_date: input.countDate });
     return { id: head.id };
   },
 });
@@ -440,7 +463,13 @@ export const confirmStockCount = defineCommand({
     let adjusted = 0;
     for (const line of built.worked.lines) {
       if (money(line.difference).isZero()) continue;
-      await writeStockMove(ctx, { itemId: line.itemId, date: head.count_date, quantity: line.difference, source: { type: 'count', countLineId: lineOf.get(line.itemId) as string, amount: line.value } });
+      await writeStockMove(ctx, {
+        itemId: line.itemId,
+        date: head.count_date,
+        quantity: line.difference,
+        warehouseId: head.warehouse_id,
+        source: { type: 'count', countLineId: lineOf.get(line.itemId) as string, amount: line.value },
+      });
       adjusted += 1;
     }
     ctx.audit({ count_id: head.id, lines: lines.length, adjusted, total: built.worked.total, legal_entity_id: legalEntityId });
@@ -464,7 +493,7 @@ export const previewStockCount = defineQuery({
       .where('active', '=', true)
       .orderBy('code')
       .execute();
-    const books = await bookFigures(ctx, legalEntityId, input.countDate);
+    const books = await bookFigures(ctx, legalEntityId, input.countDate, input.warehouseId);
     return items.map((item) => ({ itemId: item.id, code: item.code, name: item.name, unit: item.unit, bookQuantity: money(books.get(item.id)?.bookQuantity ?? '0').toFixed(), averageCost: books.get(item.id)?.averageCost ?? null }));
   },
 });
@@ -478,7 +507,7 @@ export const listStockCounts = defineQuery({
   access: ALL,
   handler: async (ctx, input): Promise<StockCount[]> => {
     const { rows } = await sql<CountHead>`
-      SELECT c.id::text AS id, c.legal_entity_id::text AS legal_entity_id, c.count_date::text AS count_date, c.status, c.note, c.loss_norm_percent::text AS loss_norm_percent,
+      SELECT c.id::text AS id, c.legal_entity_id::text AS legal_entity_id, c.warehouse_id::text AS warehouse_id, c.count_date::text AS count_date, c.status, c.note, c.loss_norm_percent::text AS loss_norm_percent,
              c.created_at, c.confirmed_at, c.voucher_id::text AS voucher_id
       FROM ludy_finance.stock_count c
       WHERE c.org_id = ${ctx.orgId}::uuid AND (${input.legalEntityId ?? null}::uuid IS NULL OR c.legal_entity_id = ${input.legalEntityId ?? null}::uuid)
@@ -507,10 +536,10 @@ export const listStockCounts = defineQuery({
       const lines = lineRows.get(head.id) ?? [];
       let shown: CountLine[];
       if (head.status === 'draft') {
-        const key = `${head.legal_entity_id}|${head.count_date}`;
+        const key = `${head.legal_entity_id}|${head.count_date}|${head.warehouse_id ?? ''}`;
         let figures = books.get(key);
         if (!figures) {
-          figures = await bookFigures(ctx, head.legal_entity_id, head.count_date);
+          figures = await bookFigures(ctx, head.legal_entity_id, head.count_date, head.warehouse_id);
           books.set(key, figures);
         }
         shown = (await buildCount(ctx, head, lines, figures)).worked.lines;
@@ -539,6 +568,7 @@ export const listStockCounts = defineQuery({
       out.push({
         id: head.id,
         legalEntityId: head.legal_entity_id,
+        warehouseId: head.warehouse_id,
         countDate: head.count_date,
         status: head.status,
         note: head.note,

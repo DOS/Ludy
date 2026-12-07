@@ -6672,6 +6672,12 @@ export function createRpcHandler(
           }),
         ),
       },
+      warehouses: {
+        list: os.stock.warehouses.list.handler(({ context, input }) => inFinance(context, (orgId, actor) => runtime.query('finance.stock_warehouse.list', input ?? {}, { actor, orgId }))),
+        save: os.stock.warehouses.save.handler(({ context, input }) => inFinance(context, (orgId, actor) => runtime.execute('finance.stock_warehouse.save', input, { actor, orgId }))),
+        setActive: os.stock.warehouses.setActive.handler(({ context, input }) => inFinance(context, (orgId, actor) => runtime.execute('finance.stock_warehouse.set_active', input, { actor, orgId }))),
+        setDefault: os.stock.warehouses.setDefault.handler(({ context, input }) => inFinance(context, (orgId, actor) => runtime.execute('finance.stock_warehouse.set_default', input, { actor, orgId }))),
+      },
       reorderDraft: os.stock.reorderDraft.handler(({ context, input }) =>
         inFinance(context, async (orgId, actor) => {
           const source = await runtime.query<ReorderSource>('finance.stock.reorder_source', input, { actor, orgId });

@@ -95,7 +95,7 @@ import {
   type Runtime,
   type UserActor,
 } from '@ludy/kernel-runtime';
-import { ORG_NOT_OFFBOARDING, OWNER_RUN_EXPORT_TABLES, type OrgExportView, type OwnerRunExportTable } from '@ludy/kernel';
+import { myOrgs, ORG_NOT_OFFBOARDING, OWNER_RUN_EXPORT_TABLES, type OrgExportView, type OwnerRunExportTable } from '@ludy/kernel';
 import {
   JOURNAL_EXPORT_LIMIT,
   MISA_SME_BANK_CREDIT,
@@ -5188,8 +5188,8 @@ export function createHttpApp(deps: HttpDeps) {
     }
   });
 
-  // What the extension shell asks right after sign-in: whose token this is and which features this deployment runs.
-  // Answered from the verified token and the org's app switch, with no tenant data: Meetings is a feature of the extension only while the org has it on
+  // What the extension shell asks right after sign-in: whose token this is, its bound org's display name, and which features this deployment runs.
+  // Answered from the verified token, the user's bound org row, and the org's app switch, with no other tenant data: Meetings is a feature of the extension only while the org has it on
   // (ADR-0053). A browser session has no use for it.
   app.get('/api/extension/me', async (c) => {
     c.header('cache-control', 'no-store');
@@ -5203,9 +5203,14 @@ export function createHttpApp(deps: HttpDeps) {
       const checkOrgMeetings = (extension.client === 'desktop' || needsMeetings) && desktopCaptureOn && runtime.installed('meetings');
       const orgMeetingsOn = checkOrgMeetings ? await requireAppOn(extension.orgId, 'meetings') : false;
       const notesOn = needsNotes ? await requireAppOn(extension.orgId, 'notes') : false;
+      // Extension tokens have no browser session, so runtime.forUser refuses them (extension_org).
+      // The token was already verified for (userId, orgId) by authenticate; read only the bound org's display name.
+      const orgs = await runtime.orgless((db) => myOrgs(db, extension.userId));
+      const matchedOrg = orgs.find((o) => o.orgId === extension.orgId);
       return c.json({
         tokenId: extension.tokenId,
         orgId: extension.orgId,
+        orgName: matchedOrg?.name ?? null,
         userId: extension.userId,
         scopes: effectiveScopes,
         client: extension.client ?? 'extension',
@@ -7326,17 +7331,38 @@ export function createHttpApp(deps: HttpDeps) {
         const actor = actorOf(user);
         const month = c.req.query('month') ?? '';
         const itemId = c.req.query('itemId') || undefined;
-        const report = await runtime.query<StockReportRow[]>('finance.stock.report', { month, ...entityQuery(c) }, { actor, orgId });
-        const card = itemId ? await runtime.query<StockCard>('finance.stock.card', { itemId, month }, { actor, orgId }) : null;
+        const warehouseId = c.req.query('warehouseId') || undefined;
+        const report = await runtime.query<StockReportRow[]>('finance.stock.report', { month, ...entityQuery(c), ...(warehouseId ? { warehouseId } : {}) }, { actor, orgId });
+        const card = itemId ? await runtime.query<StockCard>('finance.stock.card', { itemId, month, ...(warehouseId ? { warehouseId } : {}) }, { actor, orgId }) : null;
         // The card is of an item of the entity asked for (the audit row names that entity), and the workbook is built in memory, so a catalog or a card too large for one file is refused.
         const entity = entityQuery(c).legalEntityId;
         if (card && entity && card.item.legalEntityId !== entity) throw new DomainError('STOCK_ITEM_ENTITY_MISMATCH', 422, 'Mặt hàng và pháp nhân đã chọn không khớp nhau');
         if (report.length > STOCK_EXPORT_LIMIT || (card?.moves.length ?? 0) > STOCK_EXPORT_LIMIT) {
           throw new DomainError('EXPORT_TOO_LARGE', 422, 'Quá nhiều dòng để xuất một lần; hãy chọn một pháp nhân hoặc một mặt hàng');
         }
-        const bytes = await buildStockWorkbook(month, report, card, orgSlug ?? '', config.BRAND_NAME);
+        let warehouse: { code: string; name: string } | null = null;
+        if (warehouseId) {
+          const whList = await runtime.query<{ warehouses: Array<{ id: string | null; code: string; name: string }> }>(
+            'finance.stock_warehouse.list',
+            { ...(entity ? { legalEntityId: entity } : report[0] ? { legalEntityId: report[0].legalEntityId } : card ? { legalEntityId: card.item.legalEntityId } : {}), includeInactive: true },
+            { actor, orgId },
+          );
+          const found = whList.warehouses.find((w) => w.id === warehouseId);
+          if (found) warehouse = { code: found.code, name: found.name };
+        }
+        const bytes = await buildStockWorkbook(month, report, card, orgSlug ?? '', config.BRAND_NAME, undefined, warehouse);
         // The export's audit row (the month, the number of items, whether a card is in it). No row, no download.
-        await runtime.execute('finance.stock.export', { month, items: report.length, card: card !== null, ...(entity ? { legalEntityId: entity } : card ? { legalEntityId: card.item.legalEntityId } : {}) }, { actor, orgId });
+        await runtime.execute(
+          'finance.stock.export',
+          {
+            month,
+            items: report.length,
+            card: card !== null,
+            ...(entity ? { legalEntityId: entity } : card ? { legalEntityId: card.item.legalEntityId } : {}),
+            ...(warehouseId ? { warehouseId } : {}),
+          },
+          { actor, orgId },
+        );
         return new Response(body(bytes), {
           headers: {
             'content-type': 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',

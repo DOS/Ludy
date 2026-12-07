@@ -6,6 +6,7 @@
 // the candidates go back to the recorder's browser as plain text and are not stored; the recorder's own click on one runs the rename command.
 import { hasAutonomousActionDirective, hasPromptMarkupLeak, hasUngroundedMoneyOrScaleWords } from '../injection-guards.ts';
 import { privateText, revealPrivateText } from '../private-text.ts';
+import { headingAddsName, nameGuard } from './added-names.ts';
 import { GLOSSARY_LINE, glossaryData, glossaryTerms, spellGlossary } from './glossary.ts';
 import { foldTitleText } from './meeting-chapters.ts';
 import type { BoundPorts } from './ports.ts';
@@ -72,6 +73,8 @@ export function checkTitles(raw: string, segments: readonly SummarySegment[], gl
   const transcriptText = segments.map((s) => s.text).join('\n');
   const known = new Set(numbersIn(transcriptText));
   const transcriptHasMoneyScaleWords = hasUngroundedMoneyOrScaleWords(transcriptText);
+  // A name nobody said (#7144): the transcript, the speaker labels and the glossary are what a title may name; a title in Title Case is not read (its capitals are style).
+  const addsName = nameGuard([transcriptText, ...segments.map((s) => s.speakerLabel), ...glossary], { prose: true, foldMarks: true, headingSeparators: true });
   const seen = new Set<string>();
   const titles: string[] = [];
   let dropped = 0;
@@ -95,6 +98,7 @@ export function checkTitles(raw: string, segments: readonly SummarySegment[], gl
       title.includes('@') ||
       digits >= 8 ||
       numbersIn(title).some((n) => !known.has(n)) ||
+      headingAddsName(addsName, title) ||
       seen.has(key) ||
       titles.length >= TITLE_LIMITS.candidates
     ) {
