@@ -15,17 +15,20 @@ export function trimEdges(token: string, keepStart: (c: string) => boolean, keep
 }
 
 // Names that may be written differently in the other language (days, months, countries), so a capitalised word of this list is never a warning. Lower case, one word each (a
-// name of two words is checked word by word). Four groups; KNOWN_WORDS is their union and every feature but the translation accepts all of it as before.
-const TIME_DAYS = ['monday', 'tuesday', 'wednesday', 'thursday', 'friday', 'saturday', 'sunday', 'thứ', 'hai', 'ba', 'tư', 'năm', 'sáu', 'bảy', 'chủ', 'nhật'];
-const TIME_MONTHS = ['january', 'february', 'march', 'april', 'may', 'june', 'july', 'august', 'september', 'october', 'november', 'december', 'tháng', 'giêng', 'chạp'];
-const PLACE_WORDS = [
-  'vietnam', 'việt', 'nam', 'united', 'states', 'america', 'american', 'usa', 'mỹ', 'hoa', 'kỳ', 'japan', 'japanese', 'nhật', 'bản', 'korea', 'korean', 'hàn', 'quốc', 'china', 'chinese', 'trung', 'singapore', 'thailand', 'thái', 'lan',
-  'germany', 'german', 'đức', 'france', 'french', 'pháp', 'england', 'britain', 'british', 'kingdom', 'india', 'indian', 'ấn', 'độ', 'australia', 'úc', 'canada', 'laos', 'lào', 'cambodia', 'campuchia', 'indonesia', 'malaysia', 'philippines',
-  'taiwan', 'đài', 'loan', 'europe', 'châu', 'âu', 'asia', 'á', 'hong', 'kong', 'hồng',
+// name of two words is checked word by word). KNOWN_WORDS is the union and every feature but the translation accepts all of it. The translation (`gatedKnown`) lets the English words and the
+// titles through always (no one is called "Monday" or "Japan") and the Vietnamese syllables only when the source speaks of the same thing, since "Hoa", "Lan", "Nam", "Trung", "Đức" and "Hai" are also people.
+const EN_TIME = ['monday', 'tuesday', 'wednesday', 'thursday', 'friday', 'saturday', 'sunday', 'january', 'february', 'march', 'april', 'may', 'june', 'july', 'august', 'september', 'october', 'november', 'december'];
+const VI_TIME = ['thứ', 'hai', 'ba', 'tư', 'năm', 'sáu', 'bảy', 'chủ', 'nhật', 'tháng', 'giêng', 'chạp'];
+const EN_PLACE = [
+  'vietnam', 'vietnamese', 'united', 'states', 'america', 'american', 'usa', 'japan', 'japanese', 'korea', 'korean', 'china', 'chinese', 'singapore', 'thailand', 'germany', 'german', 'france', 'french',
+  'england', 'britain', 'british', 'kingdom', 'india', 'indian', 'australia', 'canada', 'laos', 'cambodia', 'indonesia', 'malaysia', 'philippines', 'taiwan', 'europe', 'asia', 'hong', 'kong',
 ];
+const VI_PLACE = ['việt', 'nam', 'mỹ', 'hoa', 'kỳ', 'nhật', 'bản', 'hàn', 'quốc', 'trung', 'thái', 'lan', 'đức', 'pháp', 'ấn', 'độ', 'úc', 'lào', 'campuchia', 'đài', 'loan', 'châu', 'âu', 'á', 'hồng'];
+// What in a source lets the Vietnamese time words through besides its own words: a day or month written short ("Mon", "Nov") or in digits ("14/11").
+const TIME_SHORT = ['mon', 'tue', 'wed', 'thu', 'fri', 'sat', 'sun', 'jan', 'feb', 'mar', 'apr', 'jun', 'jul', 'aug', 'sep', 'sept', 'oct', 'nov', 'dec'];
 // Words a vi/en pair capitalises at a title or before a name.
 const TITLE_WORDS = ['mr', 'ms', 'mrs', 'ông', 'bà', 'anh', 'chị', 'em'];
-export const KNOWN_WORDS = new Set<string>([...TIME_DAYS, ...TIME_MONTHS, ...PLACE_WORDS, ...TITLE_WORDS]);
+export const KNOWN_WORDS = new Set<string>([...EN_TIME, ...VI_TIME, ...EN_PLACE, ...VI_PLACE, ...TITLE_WORDS]);
 
 export const norm = (word: string): string => word.normalize('NFC').toLowerCase();
 export const wordsOf = (text: string): string[] => text.normalize('NFC').split(/[^\p{L}\p{N}]+/u).filter((w) => w !== '');
@@ -98,11 +101,11 @@ function proseWords(text: string, startsSentence = true, separatorsStartSegment 
 }
 
 // Given names and surnames that are not an ordinary word in Vietnamese or English, so a sentence that opens with one has added a person. The first word of a sentence is skipped by the other
-// checks because it is always capital; this short list is the exception. A name that is also a word ("Mai", "Thu", "Trang", "Phong", "Minh", "Mark", "Will", "Grace", "Jack") is left out on purpose:
+// checks because it is always capital; this short list is the exception. A name that is also a word ("Mai", "Thu", "Trang", "Phong", "Minh", "Hằng", "Phạm", "Trần", "Dũng", "Mark", "Will", "Grace", "Jack") is left out on purpose:
 // a miss costs nothing, a false mark on a sentence of ordinary words costs the reader's trust. The names of the places and days (Nam, Lan, Hoa, Trung, Đức) are covered in the middle of a sentence
 // by `gatedKnown`, not here, since "Nam giới" and "Lan truyền" open ordinary Vietnamese sentences.
 const GIVEN_NAMES = new Set<string>([
-  'hùng', 'dũng', 'tuấn', 'hằng', 'nguyễn', 'trần', 'phạm', 'huỳnh', 'đặng', 'bùi',
+  'hùng', 'tuấn', 'nguyễn', 'huỳnh', 'đặng', 'bùi',
   'john', 'david', 'michael', 'sarah', 'james', 'emma', 'anna', 'peter', 'thomas', 'daniel', 'linda', 'lisa', 'jessica', 'jennifer', 'robert', 'william', 'richard', 'kevin', 'brian', 'jason', 'laura', 'alice', 'maria', 'nguyen',
 ]);
 
@@ -123,8 +126,8 @@ export interface NameGuardOptions {
   headingSeparators?: boolean;
   // With `prose`: the text is a name or a phrase of its own, so its first word is as much a name as the rest (an item's "who"); otherwise the first word of a sentence is skipped, as it is always capital.
   firstWordCounts?: boolean;
-  // A word of the place, day and month lists passes only when a source holds a word of the same list ("Hoa" is not a country the source never spoke of), and a sentence that opens with a given name
-  // of GIVEN_NAMES that no source holds is an added name too (the translation, #7156). Titles always pass. Off, all of KNOWN_WORDS passes and a sentence start is never read, as before.
+  // A Vietnamese place or time syllable of the fixed list passes only when a source speaks of a place or a date ("Hoa" is not a country the source never spoke of), and a sentence that opens with a given name
+  // of GIVEN_NAMES that no source holds is an added name too (the translation, #7156). English day, month and country names and titles always pass. Off, all of KNOWN_WORDS passes and a sentence start is never read, as before.
   gatedKnown?: boolean;
 }
 
@@ -140,9 +143,14 @@ export function nameGuard(sources: readonly string[], options: NameGuardOptions 
   const startsSentence = options.firstWordCounts !== true;
   const prose = options.prose === true;
   const gated = options.gatedKnown === true;
-  // With `gatedKnown`: the groups of the fixed list that the sources speak of (a day word, a month word, a place word); the words of a group nobody spoke of are no longer let through.
-  const groups = gated ? [TIME_DAYS, TIME_MONTHS, PLACE_WORDS].filter((group) => group.some((w) => seen.has(w) || (seenFolded?.has(fold(w)) ?? false))).map((group) => new Set(group)) : [];
-  const listed = (w: string): boolean => (gated ? TITLE_WORDS.includes(w) || groups.some((group) => group.has(w)) : KNOWN_WORDS.has(w));
+  // With `gatedKnown`: a Vietnamese time word passes when a source holds a day or month word (either language, short or whole) or a digit, a Vietnamese place syllable when a source holds a place word of either
+  // language. Exact words only: "sau" is not "sáu" and "do" is not "độ" here.
+  const spoken = (words: readonly string[]): boolean => words.some((w) => seen.has(w));
+  const timeOpen = gated && (spoken(EN_TIME) || spoken(VI_TIME) || spoken(TIME_SHORT) || sources.some((source) => /\p{Nd}/u.test(source)));
+  const placeOpen = gated && (spoken(EN_PLACE) || spoken(VI_PLACE));
+  const gatedWords = new Set<string>([...(timeOpen ? VI_TIME : []), ...(placeOpen ? VI_PLACE : [])]);
+  const alwaysWords = new Set<string>([...EN_TIME, ...EN_PLACE, ...TITLE_WORDS]);
+  const listed = (w: string): boolean => (gated ? alwaysWords.has(w) || gatedWords.has(w) : KNOWN_WORDS.has(w));
   const known = (word: string): boolean => {
     const w = norm(word);
     if (seen.has(w) || listed(w) || (prose && PRODUCT_WORDS.has(w))) return true;

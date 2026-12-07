@@ -94,7 +94,7 @@ describe('checkSegment', () => {
     // A person the model put at the start of a sentence (the first word is always capital, so the old check never looked at it).
     warn('Anh ấy gửi báo giá', 'Hùng sends the quote');
     warn('Anh ấy gửi báo giá', 'Sarah sends the quote');
-    warn('Gửi báo giá. Chốt giá', 'Send the quote. Dũng sets the price');
+    warn('Gửi báo giá. Chốt giá', 'Send the quote. Tuấn sets the price');
     warn('Anh ấy gửi báo giá', 'Tuấn sends the quote');
     // The same names are fine when the source holds them (any case, any marks it shares).
     ok('Hùng gửi báo giá', 'Hùng sends the quote');
@@ -108,6 +108,11 @@ describe('checkSegment', () => {
     ok('Họp với khách ở Nhật Bản', 'Meet the customer in Japan');
     ok('Gửi hàng sang Japan', 'Giao hàng sang Nhật Bản', 'vi');
     ok('Họp vào tháng Mười', 'Meet in October');
+    // A short date is translated to a day name, and a country to its English name, without a word of the same list in the source.
+    ok('Họp ngày thứ Hai', 'Meeting on Monday');
+    ok('Meet on Mon', 'Họp vào thứ Hai', 'vi');
+    ok('Công ty ở Anh', 'The company is in England', 'en');
+    ok('Vietnamese partner', 'Đối tác Việt Nam', 'vi');
     // A title never needs the source.
     ok('Gửi báo giá cho Smith', 'Send the quote to Mr Smith');
   });
