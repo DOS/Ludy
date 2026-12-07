@@ -99,13 +99,31 @@ function parseDesktopRequest(params: URLSearchParams, codeChallenge: string, red
   return { client: 'desktop', extensionId: DESKTOP_CLIENT_ID, codeChallenge, redirect, state, scopes: [...new Set(asked)].sort(), deviceName };
 }
 
+const MAX_ORG_NAME_CHARS = 120;
+
+function sanitizeOrgName(value: string | undefined): string {
+  if (!value) return '';
+  let clean = '';
+  for (const ch of value) {
+    const code = ch.charCodeAt(0);
+    if (code < 0x20 || code === 0x7f || (code >= 0x80 && code <= 0x9f)) continue;
+    clean += ch;
+  }
+  return Array.from(clean.trim()).slice(0, MAX_ORG_NAME_CHARS).join('').trim();
+}
+
 // Where the window goes next: the extension's address with the one-time code, or with the refusal. The state is returned
-// as it came, so the extension can tell its own flow; the org's slug lets it name the org it connected.
-export function connectRedirect(request: ConnectRequest, result: { code: string; org: string } | { error: 'access_denied' }): string {
+// as it came, so the extension can tell its own flow; the org's slug and display name let it name the org it connected.
+export function connectRedirect(
+  request: ConnectRequest,
+  result: { code: string; org: string; orgName?: string | undefined } | { error: 'access_denied' },
+): string {
   const url = new URL(request.redirect);
   if ('code' in result) {
     url.searchParams.set('code', result.code);
     url.searchParams.set('org', result.org);
+    const orgName = sanitizeOrgName(result.orgName);
+    if (orgName) url.searchParams.set('org_name', orgName);
   } else {
     url.searchParams.set('error', result.error);
   }
