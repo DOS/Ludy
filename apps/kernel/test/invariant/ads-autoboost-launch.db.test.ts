@@ -320,12 +320,14 @@ suite('where a launch of the automatic Boost may come from (#6511, #6539)', () =
     const o = await org();
     const r = await runOf(o, o.accountId);
     for (const who of [o.owner, o.admin, o.member]) await expect(writtenAsUser(o, who, own(r))).rejects.toMatchObject({ code: '42501', message: expect.stringContaining('ADS_LAUNCH_FORBIDDEN') });
-    // An agent of the org, in a live run, is not the system either.
+    // An agent of the org, in a live run, is not the system either: agent_write_guard fires first (alphabetically before launch_guard) and refuses the write with AGENT_FORBIDDEN.
     const installed = await rt.execute<{ agentId: string; positionId: string }>('kernel.agent.template.install', { templateKey: 'finance.chief_accountant', reportsTo: null }, { actor: asMfa(o.owner), orgId: o.orgId });
     await rt.execute('kernel.task.create', { title: 'Kiểm tra quy tắc đẩy bài', assigneePositionId: installed.positionId }, { actor: asUser(o.owner), orgId: o.orgId });
     const started = await worker.execute<{ runId: string | null }>('kernel.agent.run.start', { agentId: installed.agentId }, { actor: SYSTEM, orgId: o.orgId });
     expect(started.runId).toEqual(expect.any(String));
-    await expect(writtenAsAgent(o, installed.agentId, started.runId as string, own(r))).rejects.toMatchObject({ code: '42501', message: expect.stringContaining('ADS_LAUNCH_FORBIDDEN') });
+    await expect(writtenAsAgent(o, installed.agentId, started.runId as string, own(r))).rejects.toMatchObject({ code: '42501', message: 'AGENT_FORBIDDEN' });
+    const [held] = await rows<{ n: string }>('SELECT count(*)::text AS n FROM ludy_ads.ad_launch WHERE org_id = $1', [o.orgId]);
+    expect(held?.n).toBe('1');
   });
 
   it('refuses at the ledger the system’s own launch row when it is not the rule’s boost: another draft, amount, daily budget, days or start', async () => {
