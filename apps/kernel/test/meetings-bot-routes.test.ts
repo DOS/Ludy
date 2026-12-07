@@ -82,7 +82,7 @@ function build(botOn: boolean, options: { rows?: unknown[]; entitlements?: reado
   });
   const exchange = (body: unknown, headers: Record<string, string> = {}) =>
     app.request('/api/bot/exchange', { method: 'POST', headers: { 'content-type': 'application/json', ...headers }, body: typeof body === 'string' ? body : JSON.stringify(body) });
-  const chunk = (headers: Record<string, string> = {}) => app.request('/api/bot/chunk?seq=0&lengthSeconds=15', { method: 'POST', headers: { 'content-type': 'audio/webm', 'content-length': '3', ...headers }, body: 'abc' });
+  const chunk = (headers: Record<string, string> = {}, query = 'seq=0&lengthSeconds=15') => app.request(`/api/bot/chunk?${query}`, { method: 'POST', headers: { 'content-type': 'audio/webm', 'content-length': '3', ...headers }, body: 'abc' });
   return { calls, exchange, chunk };
 }
 
@@ -152,6 +152,28 @@ describe('the meeting bot routes at the edge (#6081)', () => {
     expect(limited).not.toBeNull();
     expect(Number(limited?.headers.get('retry-after'))).toBeGreaterThanOrEqual(1);
     expect(await limited?.json()).toMatchObject({ code: 'RATE_LIMITED' });
+  });
+
+  // #7106: a piece the recorder's confirmation does not cover is refused before the body is read, sealed or stored. The store of this app is `{}`: a call to it would be a 5xx, so a 409 is the proof.
+  it('refuses with 409 before the body is read while the notice is not confirmed, and when the piece began before the confirmation', async () => {
+    const session = {
+      org_id: '01900000-0000-7000-8000-000000000001',
+      session_id: '01900000-0000-7000-8000-0000000000b1',
+      meeting_id: MEETING,
+      recorder_user_id: '01900000-0000-7000-8000-0000000000aa',
+    };
+    const query = (ago: number) => `seq=0&lengthSeconds=15&startedAgoMs=${ago}`;
+    const pending = await build(true, { rows: [{ ...session, notice_age_ms: null }] }).chunk({ authorization: `Bearer ${GRANT}` }, query(0));
+    expect(pending.status).toBe(409);
+    expect(await pending.json()).toMatchObject({ code: 'BOT_NOTICE_PENDING' });
+    // Confirmed ten seconds ago (bigint comes back as text): a piece that began a minute ago holds audio from before it.
+    const before = await build(true, { rows: [{ ...session, notice_age_ms: '10000' }] }).chunk({ authorization: `Bearer ${GRANT}` }, query(60_000));
+    expect(before.status).toBe(409);
+    expect(await before.json()).toMatchObject({ code: 'BOT_PIECE_BEFORE_NOTICE' });
+    // No number at all is no confirmation.
+    const missing = await build(true, { rows: [session] }).chunk({ authorization: `Bearer ${GRANT}` }, query(0));
+    expect(missing.status).toBe(409);
+    expect(await missing.json()).toMatchObject({ code: 'BOT_NOTICE_PENDING' });
   });
 
   it('answer the same 401 when the org is not entitled to meetings, even if SQL returned a session row', async () => {
