@@ -5,6 +5,7 @@ export function parsePackageArgs(argv?: readonly string[]): {
   skipNative: boolean;
   sign: boolean;
   defaultLudyUrl?: string | null | undefined;
+  defaultLudyApiUrl?: string | null | undefined;
 };
 export function verifyPrebuiltNative(prebuilt: string): void;
 export function resolveBundledModernSigntool(req?: NodeRequire): string;
