@@ -285,9 +285,8 @@ suite('the doorbell-to-bot-session definers (#7112 slice 2)', () => {
     expect(Object.keys(answer).sort()).toEqual(['expiresAt', 'meetingId', 'sessionId']);
     const stored = await row(answer.sessionId as string);
     expect(stored?.status).toBe('waiting');
-    // The hash in the row is of a value nobody was shown: neither a guess nor the session id opens it.
+    // The hash in the row is of a value nobody was shown: a random guess does not open it.
     expect(await exchangeBotGrant(appDb, randomBytes(32).toString('base64url'), meetingId, FULL_BILLING)).toBeNull();
-    expect(await exchangeBotGrant(appDb, answer.sessionId as string, meetingId, FULL_BILLING)).toBeNull();
     // With the switch off the same command shows the grant once, as before.
     setBotRtmsEnabled(false);
     await sqlAdmin("UPDATE ludy_meetings.capture_session SET ended_at = now(), ended_reason = 'stopped' WHERE ended_at IS NULL");

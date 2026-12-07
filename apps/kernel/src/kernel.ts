@@ -1264,7 +1264,7 @@ export function createKernel(config: Config, adapters: KernelAdapters): Kernel {
                 },
               }
             : {}),
-          // Zoom's webhook of finished cloud recordings (Meetings C3, #3175) and the RTMS doorbell-to-grant wiring (#6152, off unless MEETINGS_BOT_ZOOM_RTMS=on; MEETINGS_BOT stays off by default until #6083 and #6084).
+          // Zoom's webhook of finished cloud recordings (Meetings C3, #3175) and the RTMS doorbell-to-bot-session wiring (#6152, #7112, off unless MEETINGS_BOT_ZOOM_RTMS=on; MEETINGS_BOT stays off by default until #6083 and #6084).
           ...(config.ZOOM_WEBHOOK_SECRET_TOKEN
             ? {
                 zoomWebhook: {

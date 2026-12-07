@@ -12,7 +12,7 @@ import { toDomainError } from '@ludy/kernel-runtime';
 import type { ZoomRtmsStarted, ZoomRtmsStreamEndedEvent } from './zoom-rtms-doorbell.ts';
 
 // The end events as the definer names them.
-export function endKindOf(event: string): 'stopped' | 'interrupted' | 'limited' | null {
+function endKindOf(event: string): 'stopped' | 'interrupted' | 'limited' | null {
   if (event.endsWith('.rtms_stopped')) return 'stopped';
   if (event.endsWith('.rtms_interrupted')) return 'interrupted';
   if (event === 'rtms.concurrency_limited') return 'limited';
