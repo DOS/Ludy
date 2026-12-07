@@ -11,9 +11,9 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { createDb, createPool, type Db } from '@ludy/db';
 import { migrate, setRolePasswords } from '@ludy/db/migrate';
 import { createOrg, kernelCommands, kernelQueries, upsertIdentity } from '@ludy/kernel';
-import { vietnamToday, type CashForecast, type PaymentReminderDraft } from '@ludy/kernel-contract';
+import { vietnamToday, type CashForecast, type PaymentReminderDraft, type PaymentReminderList, type PaymentReminderSent } from '@ludy/kernel-contract';
 import { Runtime } from '@ludy/kernel-runtime';
-import { addDays, financeCommands, financeQueries, type FinanceAging } from '@ludy/mod-finance';
+import { addDays, financeCommands, financeQueries, zPaymentReminderMail, type FinanceAging } from '@ludy/mod-finance';
 import { TEST_MANIFESTS } from './manifests.ts';
 
 const ADMIN = process.env.LUDY_TEST_ADMIN_URL ?? process.env.CROVE_TEST_ADMIN_URL;
@@ -46,13 +46,14 @@ suite('the readers over the invoices behind an opening balance (#6898)', () => {
     const entity = await admin(async (c) => (await c.query<{ id: string }>('SELECT id FROM ludy_kernel.legal_entity WHERE org_id = $1 AND is_default', [orgId])).rows[0]?.id as string);
     return { orgId, owner, entity };
   }
-  const party = async (o: Org, name: string) => {
+  const party = async (o: Org, name: string, email: string | null = null) => {
     const id = randomUUID();
-    await admin((c) => c.query("INSERT INTO ludy_kernel.party (org_id, id, kind, name) VALUES ($1, $2, 'organization', $3)", [o.orgId, id, name]));
+    await admin((c) => c.query("INSERT INTO ludy_kernel.party (org_id, id, kind, name, email) VALUES ($1, $2, 'organization', $3, $4)", [o.orgId, id, name, email]));
     return id;
   };
   const aging = (o: Org, side: 'receivable' | 'payable') => rt.query<FinanceAging>('finance.aging', { side }, { actor: asUser(o.owner), orgId: o.orgId });
   const forecast = (o: Org) => rt.query<CashForecast>('finance.cash_forecast', {}, { actor: asUser(o.owner), orgId: o.orgId });
+  const list = (o: Org) => rt.query<PaymentReminderList>('finance.payment_reminders.list', {}, { actor: asUser(o.owner), orgId: o.orgId });
   const draft = (o: Org, partyId: string) => rt.query<PaymentReminderDraft>('finance.payment_reminder.draft', { partyId }, { actor: asUser(o.owner), orgId: o.orgId });
   const at = (f: CashForecast, date: string) => f.series.find((d) => d.date === date)?.balance;
   const ZERO = { not_due: '0', overdue_1_30: '0', overdue_31_60: '0', overdue_61_90: '0', overdue_over_90: '0' };
@@ -236,5 +237,71 @@ suite('the readers over the invoices behind an opening balance (#6898)', () => {
     const view = await aging(o, 'receivable');
     expect(view.buckets).toEqual(ZERO);
     expect(view.undated).toBe('1000000');
+  });
+
+  it('reads opening invoices in the org book currency when the book is not VND (#6918)', async () => {
+    const o = await org();
+    await admin((c) => c.query(`UPDATE ludy_kernel.tenant SET base_currency = 'USD' WHERE org_id = $1`, [o.orgId]));
+    const a = await party(o, 'Customer USD', 'usd-customer@opening-readers.test');
+    const s = await party(o, 'Supplier USD');
+    const opening = await entry(o, 'finance.opening_balance', day(-30), [
+      { account: '131', debit: '1200', party: a },
+      { account: '156', debit: '800' },
+      { account: '331', credit: '800', party: s },
+      { account: '421', credit: '1200' },
+    ]);
+    await breakdown(o, opening, 1, [{ number: 'INV-USD-1', issue: day(-90), due: day(-45), amount: '1200' }]);
+    await breakdown(o, opening, 3, [{ number: 'BILL-USD-1', issue: day(-60), due: day(-15), amount: '800' }]);
+
+    const reminders = await list(o);
+    expect(reminders.currency).toBe('USD');
+    expect(reminders.customers).toHaveLength(1);
+    expect(reminders.customers[0]).toMatchObject({ partyId: a, hasForeignCurrency: false, foreignTotals: [], total: '1200' });
+
+    const view = await draft(o, a);
+    expect(view.currency).toBe('USD');
+    expect(view.hasForeignCurrency).toBe(false);
+    expect(view.foreignTotals).toEqual([]);
+    expect(view.invoices).toHaveLength(1);
+    expect(view.invoices[0]).toMatchObject({ number: 'INV-USD-1', currency: 'USD', opening: true, amountDue: '1200', foreignTotal: null, foreignAmountDue: null });
+
+    await rt.execute<PaymentReminderSent>(
+      'finance.payment_reminder.send',
+      {
+        partyId: view.partyId,
+        level: view.level,
+        total: view.total,
+        invoiceKey: view.invoiceKey,
+        subject: view.words.subject,
+        greeting: view.words.greeting,
+        lead: view.words.lead,
+        closing: view.words.closing,
+        payToId: null,
+      },
+      { actor: asUser(o.owner), orgId: o.orgId, idempotencyKey: randomUUID() },
+    );
+    const mailRows = await admin(async (c) =>
+      (await c.query<{ payload: unknown }>('SELECT payload FROM ludy_kernel.mail_message WHERE org_id = $1 AND source_id = $2 ORDER BY created_at DESC LIMIT 1', [o.orgId, a])).rows,
+    );
+    const mail = zPaymentReminderMail.parse(mailRows[0]?.payload);
+    expect(mail.currency).toBe('USD');
+    expect(mail.invoices).toHaveLength(1);
+    expect(mail.invoices[0]).toMatchObject({ number: 'INV-USD-1', currency: 'USD', opening: true, amountDue: '1200' });
+    expect(mail.invoices[0]?.invoiceCurrency).toBeUndefined();
+
+    const payables = await aging(o, 'payable');
+    expect(payables.buckets).toEqual({ ...ZERO, overdue_1_30: '800' });
+  });
+
+  it('keeps VND opening invoices in VND and does not suppress the VietQR code (#6918)', async () => {
+    const o = await org();
+    const a = await party(o, 'Khách VND');
+    await customerOpening(o, a);
+    await admin((c) => c.query(`INSERT INTO ludy_finance.bank_account_number (org_id, legal_entity_id, bank_account, account_number, bank_code) VALUES ($1, $2, '112', '7766554433', 'VCB')`, [o.orgId, o.entity]));
+    const view = await draft(o, a);
+    expect(view.currency).toBe('VND');
+    expect(view.hasForeignCurrency).toBe(false);
+    expect(view.invoices.every((i) => i.currency === 'VND')).toBe(true);
+    expect(view.payTo[0]?.qr ?? null).not.toBeNull();
   });
 });

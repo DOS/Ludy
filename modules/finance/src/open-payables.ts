@@ -7,8 +7,8 @@ import { Decimal, PAYABLE_ACCOUNT } from '@ludy/l10n-vn';
 import { canonical } from './domain/money.ts';
 import type { PayableDocument } from './domain/cash-forecast.ts';
 import { settledFxAmountsByDocument } from './fx-settlement.ts';
-import { OPENING_BALANCE_CURRENCY } from './domain/opening-balance.ts';
-import { openingInvoiceDocuments } from './opening-invoice-documents.ts';
+import { openingInvoiceDocuments, toOpeningPayableDocument } from './opening-invoice-documents.ts';
+import { bookCurrency } from './payment-reminders.ts';
 
 // Who the entity owes on 331 as of `today`: the credit minus the debit per supplier (a party and the parties marked as its duplicates are one), positive balances only, the largest first, at most `limit`.
 // Lines that name no party are not here: see partylessPayables.
@@ -88,10 +88,11 @@ export async function purchaseDocuments(ctx: QueryContext, entity: string, asOf:
     };
   });
   const opening = await openingInvoiceDocuments(ctx, entity, 'payable', partyIds, { asOf, limit: limit - documents.length });
+  const openingCurrency = opening.length > 0 ? await bookCurrency(ctx) : undefined;
   // Newest first overall (the allocator sorts by date itself; the order is kept as the function says it): the books' invoices, then the opening ones, each already newest first, merged by date.
   return [
     ...documents,
-    ...opening.map((o) => ({ partyId: o.partyId, id: o.id, series: '', number: o.number, date: o.issueDate, dueDate: o.dueDate, total: o.amount, currency: OPENING_BALANCE_CURRENCY, opening: true })),
+    ...(openingCurrency === undefined ? [] : opening.map((o) => toOpeningPayableDocument(o, openingCurrency))),
   ].sort((a, b) => (a.date === b.date ? 0 : a.date < b.date ? 1 : -1));
 }
 

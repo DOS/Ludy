@@ -768,4 +768,173 @@ suite('HR Weekly Unified Action Feed (#6971, Stage 14A)', () => {
         expect(directResult.bucketCounts.total).toBe(0);
       });
   });
+
+  it('hardens ludy_hr.shift_swap_employees_active with role, le_scope, and member visibility checks (#7001)', async () => {
+    const o = await setupOrg('Cty Swap Guard');
+    const otherLeId = await o.branch('Chi nhánh Ngoài phạm vi');
+
+    const deptEngRes = await o.exec<{ departmentId: string }>(o.owner, 'hr.department.add', {
+      legalEntityId: o.defaultEntityId,
+      code: 'ENG',
+      name: 'Kỹ thuật',
+    });
+    const deptEng = deptEngRes.departmentId;
+    await o.exec(o.owner, 'hr.department.set_manager', { departmentId: deptEng, managerUserId: o.mgrEng });
+
+    const reqEmp = await o.exec<HrWritten>(o.owner, 'hr.payroll.employee.add', {
+      displayName: 'Swap Requester',
+      departmentId: deptEng,
+      employment: {
+        effectiveFrom: '2025-01-01',
+        contractType: 'indefinite',
+        region: 'I',
+        baseWage: '15000000',
+      },
+    });
+    await o.exec(o.owner, 'hr.payroll.employee.link_member', {
+      employeeId: reqEmp.employeeId,
+      userId: o.staffEng,
+    });
+
+    const tgtEmp = await o.exec<HrWritten>(o.owner, 'hr.payroll.employee.add', {
+      displayName: 'Swap Target',
+      departmentId: deptEng,
+      employment: {
+        effectiveFrom: '2025-01-01',
+        contractType: 'indefinite',
+        region: 'I',
+        baseWage: '15000000',
+      },
+    });
+    await o.exec(o.owner, 'hr.payroll.employee.link_member', {
+      employeeId: tgtEmp.employeeId,
+      userId: o.staffSales,
+    });
+
+    const seedShifts = await o.exec<{ templates: { id: string }[] }>(
+      o.owner,
+      'hr.shift.template.seed_defaults',
+      { legalEntityId: o.defaultEntityId },
+    );
+    const tplId = seedShifts.templates[0]!.id;
+    const assignReq = await o.exec<{ id: string }>(o.owner, 'hr.shift.assignment.upsert', {
+      legalEntityId: o.defaultEntityId,
+      employeeId: reqEmp.employeeId,
+      shiftTemplateId: tplId,
+      workDate: '2026-12-10',
+    });
+    const swap = await o.exec<{ id: string }>(o.staffEng, 'hr.self.shift_swap.submit', {
+      requesterAssignmentId: assignReq.id,
+      targetEmployeeId: tgtEmp.employeeId,
+      reason: 'Đổi ca kiểm thử bảo mật',
+    });
+
+    // Active operational L1 delegation from dept manager (mgrEng) to mgrSales for today (ICT)
+    await adminPool.query(
+      `INSERT INTO ludy_hr.approval_delegation (
+         org_id, legal_entity_id, delegator_user_id, delegate_user_id,
+         starts_on, ends_on, scope, status, created_by
+       )
+       VALUES (
+         $1, $2, $3, $4,
+         (pg_catalog.now() AT TIME ZONE 'Asia/Ho_Chi_Minh')::date,
+         ((pg_catalog.now() AT TIME ZONE 'Asia/Ho_Chi_Minh')::date + 1),
+         'hr_operational', 'active', $5
+       )`,
+      [o.orgId, o.defaultEntityId, o.mgrEng, o.mgrSales, o.owner],
+    );
+
+    const callAsUser = async (userId: string): Promise<boolean> =>
+      createDb(appPool)
+        .transaction()
+        .execute(async (trx) => {
+          await sql`SELECT ludy_kernel.enter_user_context(${o.orgId}::uuid, ${contextToken(userId, o.orgId)}::text)`.execute(
+            trx,
+          );
+          await sql`SET LOCAL ROLE ludy_tenant`.execute(trx);
+          const res = await sql<{ active: boolean }>`
+            SELECT ludy_hr.shift_swap_employees_active(${o.orgId}::uuid, ${swap.id}::uuid) AS active
+          `.execute(trx);
+          return res.rows[0]?.active === true;
+        });
+
+    const callWithScopedContext = async (
+      userId: string,
+      role: 'owner' | 'admin' | 'member',
+      leScope: string[] | null,
+    ): Promise<boolean> => {
+      const client = await adminPool.connect();
+      try {
+        await client.query('BEGIN');
+        await client.query(
+          `SELECT ludy_kernel.ctx_write(jsonb_build_object(
+            'v', 1,
+            'org', $1::uuid,
+            'actor', 'user',
+            'user', $2::uuid,
+            'role', $3::text,
+            'le_scope', $4::jsonb,
+            'flags', '[]'::jsonb
+          ))`,
+          [o.orgId, userId, role, leScope === null ? null : JSON.stringify(leScope)],
+        );
+        await client.query('SET LOCAL ROLE ludy_tenant');
+        const res = await client.query<{ active: boolean }>(
+          `SELECT ludy_hr.shift_swap_employees_active($1::uuid, $2::uuid) AS active`,
+          [o.orgId, swap.id],
+        );
+        await client.query('ROLLBACK');
+        return res.rows[0]?.active === true;
+      } catch (err) {
+        await client.query('ROLLBACK').catch(() => undefined);
+        throw err;
+      } finally {
+        client.release();
+      }
+    };
+
+    // Allowed callers within le_scope:
+    expect(await callAsUser(o.owner)).toBe(true);
+    expect(await callAsUser(o.admin)).toBe(true);
+    expect(await callAsUser(o.staffEng)).toBe(true); // requester participant
+    expect(await callAsUser(o.staffSales)).toBe(true); // target participant
+    expect(await callAsUser(o.mgrEng)).toBe(true); // active dept manager
+    expect(await callAsUser(o.mgrSales)).toBe(true); // active operational L1 delegate
+
+    // Denied callers:
+    expect(await callAsUser(o.viewer)).toBe(false); // viewer role blocked
+    expect(await callAsUser(o.nonMgr)).toBe(false); // unrelated member blocked
+
+    // LE-restricted callers outside s.legal_entity_id (owner, admin, member, and NULL le_scope):
+    expect(await callWithScopedContext(o.owner, 'owner', [otherLeId])).toBe(false);
+    expect(await callWithScopedContext(o.owner, 'owner', null)).toBe(false);
+    expect(await callWithScopedContext(o.admin, 'admin', [otherLeId])).toBe(false);
+    expect(await callWithScopedContext(o.mgrEng, 'member', [otherLeId])).toBe(false);
+    expect(await callWithScopedContext(o.staffEng, 'member', [otherLeId])).toBe(false);
+
+    // Restrict mgrEng via real role_assignment to otherLeId and verify enter_user_context returns false:
+    await o.exec(
+      o.owner,
+      'kernel.member.role.assign',
+      {
+        userId: o.mgrEng,
+        roleKey: 'external_accountant',
+        legalEntityId: otherLeId,
+      },
+      asMfa(o.owner),
+    );
+    expect(await callAsUser(o.mgrEng)).toBe(false);
+
+    // Erased participant -> false even for authorized callers:
+    await adminPool.query(
+      `UPDATE ludy_hr.payroll_employee
+          SET status = 'ended', ended_on = '2015-01-01'::date, erased_at = now()
+        WHERE org_id = $1 AND id = $2`,
+      [o.orgId, tgtEmp.employeeId],
+    );
+    expect(await callAsUser(o.owner)).toBe(false);
+    expect(await callAsUser(o.admin)).toBe(false);
+    expect(await callAsUser(o.staffEng)).toBe(false);
+    expect(await callAsUser(o.mgrSales)).toBe(false);
+  });
 });

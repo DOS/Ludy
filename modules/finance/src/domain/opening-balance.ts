@@ -8,7 +8,7 @@ import { parseStatementDate } from './bank-statement.ts';
 import { AMOUNT_LIMIT, canonical, checkAmount, MoneyError } from './money.ts';
 
 export const OPENING_BALANCE_SOURCE = 'finance.opening_balance';
-export const OPENING_BALANCE_CURRENCY = 'VND';
+const OPENING_BALANCE_CURRENCY = 'VND';
 
 // An account of the org's chart, as the check needs it.
 export interface OpeningChartAccount {
