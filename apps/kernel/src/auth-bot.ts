@@ -49,27 +49,35 @@ export interface BotBilling {
   entitlements(orgId: string): Promise<readonly string[]>;
 }
 
+// The grant is for an org whose billing no longer has the meetings entitlement: thrown inside the exchange's transaction so that the transaction rolls back (the grant stays unspent), and caught outside it as the one refusal.
+class BotNotEntitled extends Error {}
+
 // Trades a grant and the meeting it was issued for into a session token, once. null for every refusal alike. The grant and the token reach SQL only as SHA-256 hashes.
+// The exchange and the entitlement check are one transaction (#7092): the org of a grant is known only once the grant is found, and finding it spends it, so an org that is not entitled rolls the spend back and the grant
+// (and its waiting session) stay exactly as they were, to be exchanged once the entitlement returns. The statement that spends the grant is still one UPDATE under a row lock, so concurrent exchanges keep one winner.
 export async function exchangeBotGrant(db: Db, grant: unknown, meetingId: unknown, billing: BotBilling): Promise<BotExchanged | null> {
   if (typeof grant !== 'string' || !BOT_SECRET_FORMAT.test(grant) || typeof meetingId !== 'string' || !UUID_FORMAT.test(meetingId)) return null;
   const token = newBotToken();
   try {
-    const { rows } = await sql<{ org_id: string; session_id: string; meeting_id: string; recorder_user_id: string; token_expires_at: Date | string }>`
-      SELECT org_id, session_id, meeting_id, recorder_user_id, token_expires_at
-        FROM ludy_meetings.bot_grant_exchange(${hashBotSecret(grant)}::text, ${meetingId}::uuid, ${token.hash}::text)`.execute(db);
-    const row = rows[0];
-    if (!row) return null;
-    const entitlements = await billing.entitlements(row.org_id);
-    if (!entitledTo(entitlements, 'meetings')) return null;
-    return {
-      token: token.value,
-      orgId: row.org_id,
-      sessionId: row.session_id,
-      meetingId: row.meeting_id,
-      userId: row.recorder_user_id,
-      expiresAt: new Date(row.token_expires_at).toISOString(),
-    };
+    return await db.transaction().execute(async (trx) => {
+      const { rows } = await sql<{ org_id: string; session_id: string; meeting_id: string; recorder_user_id: string; token_expires_at: Date | string }>`
+        SELECT org_id, session_id, meeting_id, recorder_user_id, token_expires_at
+          FROM ludy_meetings.bot_grant_exchange(${hashBotSecret(grant)}::text, ${meetingId}::uuid, ${token.hash}::text)`.execute(trx);
+      const row = rows[0];
+      if (!row) return null;
+      const entitlements = await billing.entitlements(row.org_id);
+      if (!entitledTo(entitlements, 'meetings')) throw new BotNotEntitled();
+      return {
+        token: token.value,
+        orgId: row.org_id,
+        sessionId: row.session_id,
+        meetingId: row.meeting_id,
+        userId: row.recorder_user_id,
+        expiresAt: new Date(row.token_expires_at).toISOString(),
+      };
+    });
   } catch (error) {
+    if (error instanceof BotNotEntitled) return null;
     throw toDomainError(error);
   }
 }
