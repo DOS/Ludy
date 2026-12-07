@@ -4,7 +4,7 @@
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
-import { cnkdAvailableFrom, cnkdDefaultPeriod, cnkdQuarterOpen, worksheetRequest } from '../src/lib/household-worksheet.ts';
+import { cnkdAvailableFrom, cnkdDefaultMonth, cnkdDefaultPeriod, cnkdQuarterOpen, worksheetRequest } from '../src/lib/household-worksheet.ts';
 
 describe('the household worksheet download request', () => {
   it('posts the input as a JSON body to a path with no query', () => {
@@ -65,5 +65,19 @@ describe('the quarter the 01/CNKD card opens on (#6872)', () => {
   it('opens on the quarter of today while no quarter the rules cover has ended yet (2026 is the first year)', () => {
     expect(cnkdDefaultPeriod('2026-02-10')).toEqual({ year: 2026, quarter: 1 });
     expect(cnkdDefaultPeriod('2025-11-01')).toEqual({ year: 2025, quarter: 4 });
+  });
+});
+
+describe('the month the 01/CNKD card selects when switching to monthly (#6875)', () => {
+  it('is the last month that has ended, across a year end', () => {
+    expect(cnkdDefaultMonth('2026-12-06')).toEqual({ year: 2026, month: 11 });
+    expect(cnkdDefaultMonth('2026-10-01')).toEqual({ year: 2026, month: 9 });
+    expect(cnkdDefaultMonth('2027-01-01')).toEqual({ year: 2026, month: 12 });
+    expect(cnkdDefaultMonth('2026-02-01')).toEqual({ year: 2026, month: 1 });
+  });
+
+  it('stays on January 2026 while no 2026 month has ended yet', () => {
+    expect(cnkdDefaultMonth('2026-01-15')).toEqual({ year: 2026, month: 1 });
+    expect(cnkdDefaultMonth('2025-11-01')).toEqual({ year: 2025, month: 11 });
   });
 });
