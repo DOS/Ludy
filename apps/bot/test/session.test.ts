@@ -76,6 +76,58 @@ describe('the handshakes', () => {
     expect(server.signaling()).toHaveLength(1);
   });
 
+  it('holds every stream address to the egress pre-check before its socket is opened, and ends as a bad address when it fails (#7100)', async () => {
+    const asked: string[] = [];
+    const blockedSignaling = await start({}, { checkAddress: async (address) => (asked.push(address), false) });
+    expect((await blockedSignaling.promise).reason).toBe('BAD_SERVER_URL');
+    expect(blockedSignaling.server.sockets).toHaveLength(0);
+    expect(asked).toEqual([SIGNALING_URL]);
+    // The signaling address passes, the media address Zoom answers with does not: no media socket, no reconnect loop.
+    const mediaAsked: string[] = [];
+    const blockedMedia = await start({}, { checkAddress: async (address) => (mediaAsked.push(address), address === SIGNALING_URL) });
+    expect((await blockedMedia.promise).reason).toBe('BAD_SERVER_URL');
+    expect(blockedMedia.server.media()).toHaveLength(0);
+    expect(blockedMedia.server.signaling()).toHaveLength(1);
+    expect(mediaAsked).toEqual([SIGNALING_URL, MEDIA_URL]);
+    const open = await start({}, { checkAddress: async () => true });
+    expect(open.server.addresses).toEqual([SIGNALING_URL, MEDIA_URL]);
+    endStream(open.server);
+    expect((await open.promise).reason).toBe('STREAM_ENDED');
+  });
+
+  it('treats a pre-check that fails (a lookup error) as a failed connection and tries again, and ignores a late answer of a dropped attempt (#7100)', async () => {
+    let calls = 0;
+    const late: Array<(isPublic: boolean) => void> = [];
+    const { server, clock, promise } = await start(
+      {},
+      {
+        checkAddress: (address) => {
+          calls += 1;
+          if (calls === 1) return Promise.reject(new Error('ENOTFOUND'));
+          if (calls === 2) return new Promise<boolean>((resolve) => late.push(resolve));
+          return Promise.resolve(address.length > 0);
+        },
+      },
+    );
+    expect(calls).toBe(1);
+    expect(server.sockets).toHaveLength(0);
+    // The first lookup failed: the stream is lost and comes back after the first backoff; the second lookup hangs until the handshake timer drops the attempt.
+    await clock.advance(3_000);
+    expect(calls).toBe(2);
+    await clock.advance(10_000);
+    // The second backoff is 6 s.
+    await clock.advance(6_000);
+    // The signaling address (call 3) passed and Zoom's media address (call 4) is checked the same way.
+    expect(calls).toBe(4);
+    expect(server.signaling()).toHaveLength(1);
+    // The hung attempt answers after it was dropped: it opens nothing.
+    late[0]?.(true);
+    await settle();
+    expect(server.signaling()).toHaveLength(1);
+    endStream(server);
+    expect((await promise).reason).toBe('STREAM_ENDED');
+  });
+
   it('ends on a handshake Zoom refuses for good (a bad signature), and tries again after one it may accept later', async () => {
     const refused = new FakeRtms();
     refused.script = { signalingStatus: 3 };
