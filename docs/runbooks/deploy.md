@@ -116,6 +116,25 @@ If `DEPLOY_MODULES_ENVIRONMENT` does not equal the target environment, `DEPLOY_L
 - A failure in compose validation, service startup, `/readyz`, or loopback smoke restores the pre-deploy dated backup (and clears `SMOKE_EXPECT_MODULES`) before rolling back the previous release.
 - A failure in the public smoke test triggers `deploy.sh rollback`, which restores the pre-deploy dated backup when the env file has not been edited since the deploy (if edited since, it leaves the file alone and names the backup). Manual `deploy.sh rollback` clears `SMOKE_EXPECT_MODULES` and behaves the same way.
 
+## Meetings AI settings in the deploy (#7037)
+
+Opt-in. The deploy workflow can also update the meetings AI settings (`MEETINGS_SUMMARY`, `MEETINGS_TRANSCRIBE`, `TRANSCRIBE_BASE_URL`, `TRANSCRIBE_MODEL`, `TRANSCRIBE_API_MODE`, `AI_PRICE_AUDIO_PER_MIN`, and optional secret `TRANSCRIBE_API_KEY`) in the host's env file without an SSH shell ([meetings-ai.md](meetings-ai.md)). Without the opt-in those lines are never edited.
+
+**Define all of these in the environment itself (`pilot` or `beta`), never at repository or organization level**, so one environment's settings cannot reach another environment:
+
+| Name | Kind | Value |
+|---|---|---|
+| `DEPLOY_MEETINGS_AI_ENVIRONMENT` | variable | the opt-in: must equal the target environment (`pilot` or `beta`) |
+| `DEPLOY_MEETINGS_SUMMARY` | variable | `on` or `off` (default `off`) |
+| `DEPLOY_MEETINGS_TRANSCRIBE` | variable | `on` or `off` (default `off`) |
+| `DEPLOY_TRANSCRIBE_BASE_URL` | variable | `https://` public base URL (required when `DEPLOY_MEETINGS_TRANSCRIBE=on`, for example `https://ai.example.test/v1`) |
+| `DEPLOY_TRANSCRIBE_MODEL` | variable | model id matching `[A-Za-z0-9._:/-]{1,128}` (required when `DEPLOY_MEETINGS_TRANSCRIBE=on`) |
+| `DEPLOY_TRANSCRIBE_API_MODE` | variable | `audio_transcriptions` (default) or `chat_input_audio` |
+| `DEPLOY_AI_PRICE_AUDIO_PER_MIN` | variable | non-negative decimal (default `0` when transcribe is off; required strictly positive when `DEPLOY_MEETINGS_TRANSCRIBE=on`) |
+| `DEPLOY_TRANSCRIBE_API_KEY` | secret | optional provider API key; if omitted, any existing `TRANSCRIBE_API_KEY` in the host env file is left untouched, and the kernel reuses `AI_API_KEY` only when `TRANSCRIBE_BASE_URL` and `AI_BASE_URL` share the exact same origin |
+
+If `DEPLOY_MEETINGS_AI_ENVIRONMENT` does not equal the target environment, any `DEPLOY_MEETINGS_*` / `DEPLOY_TRANSCRIBE_*` / `DEPLOY_AI_PRICE_AUDIO_PER_MIN` values are ignored with a notice and the host env file is left alone. When opted in, the workflow writes a mode-600 file, validates it with `bash tools/deploy/deploy.sh check-meetings-ai <file>` before touching the host, uploads it in the private incoming directory, and passes `--meetings-ai-settings` to `deploy.sh deploy` (which re-validates, deletes the incoming file immediately, composes into the same single pre-deploy dated backup as `--auth-settings` and `--modules`, and restores on failure or rollback).
+
 ## What the smoke test checks
 
 `deploy.sh smoke <base url> [build id]` (it needs only bash and curl, so you can run it from any machine):
@@ -234,6 +253,7 @@ Create the environment (`pilot`, later `beta`) under Settings, Environments. A r
 | `DEPLOY_REQUIRED_CHECKS` | variable | no | check runs that must be green on the commit, one per line |
 | `DEPLOY_IDP_ENVIRONMENT`, `DEPLOY_IDP_AUTH_*` (the OAuth App ones included) and `DEPLOY_IDP_PUBLIC_AUTH_*` (variables), `DEPLOY_IDP_AUTH_ALLOWED_EMAILS` (secret) | variable and one secret | no | the pilot's remote identity provider (section "Identity provider settings in the deploy"); in the environment only, never at repository or organization level |
 | `DEPLOY_MODULES_ENVIRONMENT`, `DEPLOY_LUDY_MODULES` | variable | no | opt-in module list `LUDY_MODULES` for the host env file (section "Module settings in the deploy"); in the environment only, never at repository or organization level |
+| `DEPLOY_MEETINGS_AI_ENVIRONMENT`, `DEPLOY_MEETINGS_SUMMARY`, `DEPLOY_MEETINGS_TRANSCRIBE`, `DEPLOY_TRANSCRIBE_BASE_URL`, `DEPLOY_TRANSCRIBE_MODEL`, `DEPLOY_TRANSCRIBE_API_MODE`, `DEPLOY_AI_PRICE_AUDIO_PER_MIN`, `DEPLOY_TRANSCRIBE_API_KEY` | variables and optional secret | no | opt-in meetings AI settings for the host env file (section "Meetings AI settings in the deploy"); in the environment only, never at repository or organization level |
 | `SMOKE_EMAIL`, `SMOKE_PASSWORD` | secret | no | the smoke account (section "Smoke account"); without them the public smoke test does not sign in |
 | `SMOKE_ORG` | variable | with the two above | the smoke org's slug |
 
