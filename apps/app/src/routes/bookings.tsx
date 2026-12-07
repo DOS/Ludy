@@ -9,9 +9,11 @@ import { useTranslations } from 'use-intl';
 import type { BookingItem } from '@ludy/kernel-contract';
 import { Badge } from '@ludy/ui/components/badge';
 import { Button, buttonVariants } from '@ludy/ui/components/button';
-import { Card } from '@ludy/ui/components/card';
+import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@ludy/ui/components/dialog';
+import { Sheet, SheetBody, SheetContent, SheetDescription, SheetFooter, SheetHeader, SheetTitle } from '@ludy/ui/components/sheet';
 import { TableCell, TableRow } from '@ludy/ui/components/table';
 import { Tabs, TabsList, TabsTrigger } from '@ludy/ui/components/tabs';
+import { cn } from '@ludy/ui/lib/utils';
 import { BookingCreateDialog } from '../components/booking-create-dialog.tsx';
 import { BookingDeal } from '../components/booking-deal.tsx';
 import { BookingPrepCard } from '../components/booking-prep.tsx';
@@ -35,61 +37,92 @@ const refresh = () => queryClient.invalidateQueries({ queryKey: orpc.crm.booking
 // How often the list is read again while a booking's Google Meet is pending.
 const MEET_POLL_MS = 5_000;
 
-function Actions({ booking, slug, zone }: { booking: BookingItem; slug: string; zone: string }) {
+function Actions({ booking, slug, zone, when }: { booking: BookingItem; slug: string; zone: string; when: string }) {
   const t = useTranslations('bookings');
+  const tCommon = useTranslations('common');
   const [mode, setMode] = useState<'none' | 'cancel' | 'move'>('none');
+  const close = () => {
+    setMode('none');
+    cancel.reset();
+    move.reset();
+  };
   const done = () => {
     setMode('none');
     void refresh();
   };
   const cancel = useMutation(orpc.crm.bookings.cancel.mutationOptions({ onSuccess: done }));
   const move = useMutation(orpc.crm.bookings.move.mutationOptions({ onSuccess: done }));
-  // Only the error of the action shown: a failed cancel is not left on the move picker.
-  const error = mode === 'cancel' ? cancel.error : mode === 'move' ? move.error : null;
-  if (mode === 'cancel') {
-    return (
-      <div className="space-y-2">
-        <p className="text-sm text-foreground">{t('cancelConfirm')}</p>
-        <div className="flex gap-2">
-          <Button loading={cancel.isPending} size="sm" variant="destructive" onClick={() => cancel.mutate({ bookingId: booking.id })}>
-            {t('cancelYes')}
-          </Button>
-          <Button size="sm" variant="ghost" onClick={() => setMode('none')}>
-            {t('keep')}
-          </Button>
-        </div>
-        {error && <ErrorText>{errorMessage(error)}</ErrorText>}
-      </div>
-    );
-  }
-  if (mode === 'move') {
-    const path = `/api/booking/${encodeURIComponent(slug)}/${encodeURIComponent(booking.eventType.slug)}`;
-    return (
-      <div className="space-y-2">
-        <p className="text-sm text-foreground">{t('movePick')}</p>
-        <SlotPicker path={path} zone={zone} onPick={(s) => !move.isPending && move.mutate({ bookingId: booking.id, startsAt: s.start })} />
-        <Button size="sm" variant="ghost" onClick={() => setMode('none')}>
-          {t('keep')}
-        </Button>
-        {error && <ErrorText>{errorMessage(error)}</ErrorText>}
-      </div>
-    );
-  }
+  const path = `/api/booking/${encodeURIComponent(slug)}/${encodeURIComponent(booking.eventType.slug)}`;
   return (
-    <div className="flex flex-wrap gap-1">
-      {booking.eventType.active ? (
-        <Button size="sm" variant="outline" onClick={() => setMode('move')}>
-          {t('move')}
+    <>
+      <div className="flex flex-wrap gap-1">
+        {booking.eventType.active ? (
+          <Button
+            size="sm"
+            variant="outline"
+            className="max-md:min-h-11"
+            onClick={() => {
+              move.reset();
+              setMode('move');
+            }}
+          >
+            {t('move')}
+          </Button>
+        ) : null}
+        <Button
+          size="sm"
+          variant="outline"
+          className="max-md:min-h-11"
+          onClick={() => {
+            cancel.reset();
+            setMode('cancel');
+          }}
+        >
+          {t('cancel')}
         </Button>
-      ) : null}
-      <Button size="sm" variant="outline" onClick={() => setMode('cancel')}>
-        {t('cancel')}
-      </Button>
-    </div>
+      </div>
+      <Dialog open={mode === 'cancel'} onOpenChange={(open) => !open && close()}>
+        <DialogContent variant="destructive" closeLabel={tCommon('close')} data-testid="booking-cancel-dialog">
+          <DialogHeader>
+            <DialogTitle>{t('cancelYes')}</DialogTitle>
+            <DialogDescription>{t('cancelConfirm')}</DialogDescription>
+          </DialogHeader>
+          {cancel.error && <ErrorText>{errorMessage(cancel.error)}</ErrorText>}
+          <DialogFooter>
+            <Button size="sm" variant="outline" className="max-md:min-h-11" onClick={close}>
+              {t('keep')}
+            </Button>
+            <Button loading={cancel.isPending} size="sm" variant="destructive" className="max-md:min-h-11" onClick={() => cancel.mutate({ bookingId: booking.id })}>
+              {t('cancelYes')}
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+      <Sheet open={mode === 'move'} onOpenChange={(open) => !open && close()}>
+        <SheetContent closeLabel={tCommon('close')} className="sm:max-w-md" data-testid="booking-move-sheet">
+          <SheetHeader>
+            <SheetTitle>{t('move')}</SheetTitle>
+            <SheetDescription>
+              {booking.eventType.title} · {when}
+            </SheetDescription>
+          </SheetHeader>
+          <SheetBody className="space-y-3">
+            <p className="text-sm text-foreground">{t('movePick')}</p>
+            {mode === 'move' && <SlotPicker path={path} zone={zone} onPick={(s) => !move.isPending && move.mutate({ bookingId: booking.id, startsAt: s.start })} />}
+            {move.error && <ErrorText>{errorMessage(move.error)}</ErrorText>}
+          </SheetBody>
+          <SheetFooter>
+            <Button size="sm" variant="ghost" className="max-md:min-h-11" onClick={close}>
+              {t('keep')}
+            </Button>
+          </SheetFooter>
+        </SheetContent>
+      </Sheet>
+    </>
   );
 }
 
-// A booking's row and, when opened, its notes below it (#1672): the notes linked to this booking and "Thêm ghi chú".
+// A booking's row and its notes sheet (#1672, #7075): notes open in a right-side Sheet instead of expanding inline.
 function BookingRow({
   b,
   slug,
@@ -109,6 +142,7 @@ function BookingRow({
 }) {
   const t = useTranslations('bookings');
   const tn = useTranslations('notes');
+  const tCommon = useTranslations('common');
   const [notesOpen, setNotesOpen] = useState(false);
   const { userId } = useMe();
   const when = whenOf({ start: b.startsAt, end: b.endsAt }, zone, locale);
@@ -164,7 +198,7 @@ function BookingRow({
         </TableCell>
         <TableCell>
           <div className="flex flex-wrap items-start gap-1">
-            {b.status === 'confirmed' && Date.parse(b.startsAt) > now && <Actions booking={b} slug={slug} zone={zone} />}
+            {b.status === 'confirmed' && Date.parse(b.startsAt) > now && <Actions booking={b} slug={slug} zone={zone} when={when} />}
             {/* "Ghi lại cuộc họp này" (L1, #2587): opens the new-meeting screen prefilled and linked to this booking's contact and calendar event. It creates nothing
                 by itself: the recorder still confirms the recording notice there. Offered to the host whose calendar holds the booking (a link only takes the caller's own event). */}
             {meetingsInstalled() && b.status === 'confirmed' && b.hostUserId === userId && (
@@ -172,32 +206,40 @@ function BookingRow({
                 to="/o/$slug/meetings/record"
                 params={{ slug }}
                 search={{ title: [b.eventType.title, b.visitor.name].filter(Boolean).join(' - '), calendarEventId: b.calendarEventId, ...(b.partyId ? { partyId: b.partyId } : {}) }}
-                className={buttonVariants({ size: 'sm', variant: 'outline' })}
+                className={cn(buttonVariants({ size: 'sm', variant: 'outline' }), 'max-md:min-h-11')}
                 data-testid="booking-record-meeting"
               >
                 {t('recordMeeting')}
               </Link>
             )}
             {notesInstalled() && (
-              <Button size="sm" variant="ghost" onClick={() => setNotesOpen((o) => !o)} aria-expanded={notesOpen} aria-label={tn('panel.toggleOf', { name })}>
+              <Button size="sm" variant="ghost" className="max-md:min-h-11" onClick={() => setNotesOpen(true)} aria-label={tn('panel.toggleOf', { name })}>
                 {tn('panel.title')}
               </Button>
             )}
           </div>
         </TableCell>
       </TableRow>
-      {notesOpen && (
-        <TableRow>
-          <TableCell colSpan={5} className="py-3">
-            <RecordNotesPanel
-              slug={slug}
-              target={{ targetType: 'crm.booking', targetId: b.id }}
-              headingId={`notes-${b.id}`}
-              label={tn('panel.toggleOf', { name })}
-              empty={tn('panel.emptyRecord')}
-            />
-          </TableCell>
-        </TableRow>
+      {notesInstalled() && (
+        <Sheet open={notesOpen} onOpenChange={setNotesOpen}>
+          <SheetContent closeLabel={tCommon('close')} className="sm:max-w-lg" data-testid="booking-notes-sheet">
+            <SheetHeader>
+              <SheetTitle>{tn('panel.title')}</SheetTitle>
+              <SheetDescription>{name}</SheetDescription>
+            </SheetHeader>
+            <SheetBody>
+              {notesOpen && (
+                <RecordNotesPanel
+                  slug={slug}
+                  target={{ targetType: 'crm.booking', targetId: b.id }}
+                  headingId={`notes-${b.id}`}
+                  label={tn('panel.toggleOf', { name })}
+                  empty={tn('panel.emptyRecord')}
+                />
+              )}
+            </SheetBody>
+          </SheetContent>
+        </Sheet>
       )}
     </>
   );
@@ -206,11 +248,13 @@ function BookingRow({
 export function BookingsPage() {
   const { slug } = useParams({ strict: false }) as { slug: string };
   const t = useTranslations('bookings');
+  const tCommon = useTranslations('common');
   const { locale } = useLocaleSetting();
   const [zone] = useState(visitorTimeZone);
   const [period, setPeriod] = useState<Period>('upcoming');
   const [scope, setScope] = useState<Scope>('mine');
   const [createOpen, setCreateOpen] = useState(false);
+  const [shareOpen, setShareOpen] = useState(false);
   const { userId } = useMe();
   const org = useQuery(orpc.org.get.queryOptions());
   const manager = org.data?.role === 'owner' || org.data?.role === 'admin';
@@ -229,8 +273,6 @@ export function BookingsPage() {
   const link = useBookingLink(slug, editor);
   // Owners and admins can create bookings for any active event type; members only for active types they host.
   const selectableTypes = manager ? link.types : link.types.filter((e) => e.hostUserId === userId);
-  // The link sits above the list unless the empty state of the upcoming tab carries it as its own action.
-  const emptyCarriesLink = editor && period === 'upcoming' && link.loaded && bookings.data?.length === 0;
   const settingsLink = 'text-link underline-offset-4 hover:underline';
 
   return (
@@ -241,10 +283,13 @@ export function BookingsPage() {
         actions={
           editor && (
             <>
-              <Button size="sm" onClick={() => setCreateOpen(true)} data-testid="booking-create-open">
+              <Button size="sm" className="max-md:min-h-11" onClick={() => setCreateOpen(true)} data-testid="booking-create-open">
                 {t('create.open')}
               </Button>
-              <BookingSettingsLink slug={slug} className={buttonVariants({ size: 'sm', variant: 'outline' })}>
+              <Button size="sm" variant="outline" className="max-md:min-h-11" onClick={() => setShareOpen(true)} data-testid="booking-share-open">
+                {t('shareOpen')}
+              </Button>
+              <BookingSettingsLink slug={slug} className={cn(buttonVariants({ size: 'sm', variant: 'outline' }), 'max-md:min-h-11')}>
                 {t('settingsLink')}
               </BookingSettingsLink>
             </>
@@ -261,36 +306,56 @@ export function BookingsPage() {
           onClose={() => setCreateOpen(false)}
         />
       )}
-      {/* The link the owner sends to clients (#3643); with no booking yet it is the empty state's own action, below. */}
-      {editor && link.chosen && bookings.data !== undefined && !emptyCarriesLink && (
-        <Card role="region" className="mb-4 block space-y-2 p-4" aria-labelledby="booking-link-title">
-          <div>
-            <h2 id="booking-link-title" className="text-sm font-medium text-foreground">
-              {t('link.title')}
-            </h2>
-            <p className="text-xs text-subtle-foreground">{t('link.hint')}</p>
-          </div>
-          <BookingLinkBlock link={link} />
-        </Card>
+      {editor && (
+        <Sheet open={shareOpen} onOpenChange={setShareOpen}>
+          <SheetContent closeLabel={tCommon('close')} className="sm:max-w-lg" data-testid="booking-share-sheet">
+            <SheetHeader>
+              <SheetTitle>{t('shareTitle')}</SheetTitle>
+              <SheetDescription>{t('shareHint')}</SheetDescription>
+            </SheetHeader>
+            <SheetBody className="space-y-5">
+              {link.chosen ? (
+                <div className="space-y-2">
+                  <div>
+                    <h2 className="text-sm font-medium text-foreground">{t('link.title')}</h2>
+                    <p className="text-xs text-subtle-foreground">{t('link.hint')}</p>
+                  </div>
+                  <BookingLinkBlock link={link} />
+                </div>
+              ) : link.loaded ? (
+                <div className="space-y-2">
+                  <p className="text-sm font-medium text-foreground">{t('emptyNoType.title')}</p>
+                  <p className="text-xs text-subtle-foreground">{t('emptyNoType.hint')}</p>
+                  <BookingSettingsLink slug={slug} anchor="eventTypes" className={cn(buttonVariants({ size: 'sm' }), 'max-md:min-h-11')}>
+                    {t('emptyNoType.action')}
+                  </BookingSettingsLink>
+                </div>
+              ) : null}
+              <div className={cn(link.loaded && 'border-t border-border pt-4')}>{shareOpen && <BookingFeedCard />}</div>
+            </SheetBody>
+          </SheetContent>
+        </Sheet>
       )}
       {editor && <BookingSuggestCard slug={slug} />}
-      <div className="mb-4 flex flex-wrap gap-2">
-        <Tabs value={period} onValueChange={(value) => setPeriod(value as Period)}>
-          <TabsList>
-            <TabsTrigger value="upcoming">{t('upcoming')}</TabsTrigger>
-            <TabsTrigger value="past">{t('past')}</TabsTrigger>
-          </TabsList>
-        </Tabs>
-        {manager && (
-          <Tabs value={scope} onValueChange={(value) => setScope(value as Scope)}>
+      <div className="mb-4 flex flex-wrap items-center justify-between gap-2">
+        <div className="flex flex-wrap items-center gap-2">
+          <Tabs value={period} onValueChange={(value) => setPeriod(value as Period)}>
             <TabsList>
-              <TabsTrigger value="mine">{t('mine')}</TabsTrigger>
-              <TabsTrigger value="org">{t('org')}</TabsTrigger>
+              <TabsTrigger value="upcoming">{t('upcoming')}</TabsTrigger>
+              <TabsTrigger value="past">{t('past')}</TabsTrigger>
             </TabsList>
           </Tabs>
-        )}
+          {manager && (
+            <Tabs value={scope} onValueChange={(value) => setScope(value as Scope)}>
+              <TabsList>
+                <TabsTrigger value="mine">{t('mine')}</TabsTrigger>
+                <TabsTrigger value="org">{t('org')}</TabsTrigger>
+              </TabsList>
+            </Tabs>
+          )}
+        </div>
+        <p className="text-xs text-muted-foreground">{t('zone', { zone })}</p>
       </div>
-      <p className="mb-2 text-xs text-muted-foreground">{t('zone', { zone })}</p>
       {org.error || bookings.error ? (
         <ErrorText>{errorMessage(org.error ?? bookings.error)}</ErrorText>
       ) : !bookings.data ? (
@@ -330,15 +395,6 @@ export function BookingsPage() {
             <BookingRow key={b.id} b={b} slug={slug} zone={zone} locale={locale} now={now} nameOf={nameOf} editor={editor} />
           ))}
         </DataTable>
-      )}
-      {/* The calendar subscription, after the bookings and closed: most owners never need it (#3643). */}
-      {editor && (
-        <details className="mt-6 rounded-xl bg-card p-4 ring-1 ring-foreground/10" data-testid="booking-feed-section">
-          <summary className="cursor-pointer text-sm font-medium text-foreground">{t('feed.section')}</summary>
-          <div className="mt-3">
-            <BookingFeedCard />
-          </div>
-        </details>
       )}
     </div>
   );

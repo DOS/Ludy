@@ -7,6 +7,7 @@ import AxeBuilder from '@axe-core/playwright';
 import { expect, test, type Page } from '@playwright/test';
 import { exec } from '../lib/db.ts';
 import { createOrg, newEmail, signInNewUser } from '../lib/session.ts';
+import { connectSandboxAdAccount } from '../lib/ads-accounts.ts';
 
 const WCAG_TAGS = ['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa', 'wcag22aa'];
 
@@ -52,10 +53,7 @@ test('with the AI off the Campaigns screen names no coworker, keeps the suggeste
 
   await test.step('a test ad account in dong, read once, and running ads on as its approvals leave it', async () => {
     await page.goto(`/o/${slug}/ads`);
-    const form = page.getByRole('form', { name: 'Kết nối tài khoản quảng cáo thử' });
-    await form.getByLabel('Tên tài khoản quảng cáo').fill('Quảng cáo gắn tên E2E');
-    await form.getByLabel('Đơn vị tiền').selectOption('VND');
-    await form.getByRole('button', { name: 'Kết nối tài khoản thử' }).click();
+    await connectSandboxAdAccount(page, 'Quảng cáo gắn tên E2E', 'VND');
     await expect(page.getByText('Tiền tệ VND, giờ Việt Nam (UTC+7)')).toBeVisible({ timeout: 90_000 });
     seedRunningAds(slug);
   });
@@ -73,8 +71,8 @@ test('with the AI off the Campaigns screen names no coworker, keeps the suggeste
         await page.goto(path);
         await page.waitForLoadState('networkidle');
         await expect(page.locator('html')).toHaveClass(theme === 'dark' ? /\bdark\b/ : /^(?!.*\bdark\b)/);
-        // The core is there; the coworker's panel and header are not.
-        await expect(page.getByTestId('campaign-builder')).toBeVisible();
+        // The core create trigger is there; the coworker's panel and header are not.
+        await expect(page.getByTestId('campaign-create-button')).toBeVisible();
         await expect(page.getByTestId('campaign-ask')).toHaveCount(0);
         // The suggested posts keep their list under a plain heading that names no coworker.
         const suggestions = page.getByTestId('boost-suggestions');
@@ -82,6 +80,10 @@ test('with the AI off the Campaigns screen names no coworker, keeps the suggeste
         await expect(suggestions.getByRole('heading', { level: 2, name: 'Bài nên đẩy' })).toBeVisible();
         await expect(page.getByTestId('coworker-attribution')).toHaveCount(0);
         problems.push(...(await problemsOf(page, `${theme} ${width}px`)));
+        // Open the CampaignBuilder Sheet and verify it renders without coworker attribution.
+        await page.getByTestId('campaign-create-button').click();
+        await expect(page.getByTestId('campaign-builder')).toBeVisible();
+        await expect(page.getByTestId('coworker-attribution')).toHaveCount(0);
       });
     }
   }

@@ -341,7 +341,7 @@ export const resultPublish = defineCommand({
     // them; meetings.chapters.save holds it too, so a save and this publish are one after the other.
     const meetingRow = await ctx.trx
       .selectFrom('ludy_meetings.meeting')
-      .select(['id', 'title'])
+      .select(['id', 'title', 'started_at', 'created_at'])
       .where('org_id', '=', ctx.orgId)
       .where('id', '=', input.meetingId)
       .forNoKeyUpdate()
@@ -463,6 +463,15 @@ export const resultPublish = defineCommand({
     if (wantsHandoff) {
       const notesOn = ctx.appEnabled ? await ctx.appEnabled('notes') : ctx.installed('notes');
       if (notesOn) {
+        const publishedItems = await ctx.trx
+          .selectFrom('ludy_meetings.action_item')
+          .select(['id', 'title', 'who_drafted', 'who_parsed', sql<string | null>`when_parsed::text`.as('when_parsed'), 'tainted', 'source_run_id'])
+          .where('org_id', '=', ctx.orgId)
+          .where('meeting_id', '=', input.meetingId)
+          .where('stage', '=', 'published')
+          .orderBy('created_at')
+          .orderBy('id')
+          .execute();
         if (input.createNote) {
           const summarySource =
             published ??
@@ -479,12 +488,23 @@ export const resultPublish = defineCommand({
                 meetingTitle: meetingRow.title,
                 summary: summarySource.summary,
                 decisions: Array.isArray(summarySource.decisions) ? summarySource.decisions.filter((d): d is string => typeof d === 'string') : [],
+                heldAt: meetingRow.started_at ?? meetingRow.created_at,
+                actionItems: publishedItems.map((item) => ({
+                  title: item.title,
+                  dueOn: item.when_parsed,
+                  ownerName: item.who_drafted?.trim() || null,
+                })),
               })
             : null;
           if (formatted) {
             const noteRes = await ctx.tryRun<NoteWritten>(
               'notes.note.from_meeting_summary',
-              { meetingId: input.meetingId, title: formatted.title, body: formatted.body },
+              {
+                meetingId: input.meetingId,
+                title: formatted.title,
+                body: formatted.body,
+                ...(input.notebookId !== undefined ? { notebookId: input.notebookId } : {}),
+              },
               { recover: (r) => r.code === 'MODULE_OFF' || r.code === 'COMMAND_NOT_FOUND' },
             );
             if (noteRes.status === 'ok') {
@@ -493,15 +513,6 @@ export const resultPublish = defineCommand({
           }
         }
         if (input.createPersonalTodos) {
-          const publishedItems = await ctx.trx
-            .selectFrom('ludy_meetings.action_item')
-            .select(['id', 'title', 'who_parsed', sql<string | null>`when_parsed::text`.as('when_parsed'), 'tainted', 'source_run_id'])
-            .where('org_id', '=', ctx.orgId)
-            .where('meeting_id', '=', input.meetingId)
-            .where('stage', '=', 'published')
-            .orderBy('created_at')
-            .orderBy('id')
-            .execute();
           const eligible = publishedItems.filter(
             (item) => (item.who_parsed === null || item.who_parsed === userId) && item.title.trim() !== '',
           );

@@ -72,7 +72,12 @@ test('a customer’s emailed photo shows in the Hộp thư thread and a PDF show
   // The PDF is a line with its name, type and size; its bytes were never kept.
   await expect(thread.getByText(/hoa-don\.pdf \(PDF, \d+ KB\)/)).toBeVisible();
   await expect(thread.getByText('hong.png')).toHaveCount(0);
+  // No orphaned EmailAddressCard below the 3-pane inbox; forwarding address lives in Inbox Settings (#7071).
+  await expect(page.getByTestId('email-address-card')).toHaveCount(0);
 
   const scan = await new AxeBuilder({ page }).withTags(WCAG_TAGS).analyze();
   expect(scan.violations.filter((v) => v.impact === 'serious' || v.impact === 'critical').map((v) => `${v.impact} ${v.id}`)).toEqual([]);
+
+  await page.getByTestId('inbox-settings-trigger').click();
+  await expect(page.getByTestId('inbox-settings-sheet').getByTestId('email-address')).toHaveText(address);
 });

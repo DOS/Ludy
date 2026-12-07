@@ -85,21 +85,24 @@ test('a member adds deals, moves them between stages and the board keeps its ord
       expect(await board.evaluate((el) => el.scrollWidth - el.clientWidth), `scroll at ${width}`).toBeLessThanOrEqual(1);
     }
     await expect(page.getByRole('heading', { level: 2, name: 'Thua' })).toBeVisible();
-    await expect(page.getByRole('button', { name: 'Bộ lọc khác' })).toHaveAttribute('aria-expanded', 'false');
-    await expect(page.getByLabel('Phụ trách')).toBeVisible();
+    await expect(page.getByTestId('deal-filter-button')).toHaveAttribute('aria-expanded', 'false');
+    await expect(page.getByLabel('Phụ trách')).toHaveCount(0);
     await expect(page.getByLabel('Từ số tiền')).toHaveCount(0);
   });
 
-  await test.step('a card opens the deal in a side sheet with its details, quotes and bookings; Esc closes it and focus returns to the card (#3648)', async () => {
+  await test.step('a card opens the deal in a side sheet with tabs for details, quotes and activity; Esc closes it and focus returns to the card (#3648, #7072)', async () => {
     const open = column('Mới').getByTestId('deal-card').filter({ hasText: 'Tư vấn thuế' }).getByTestId('deal-card-open');
     await expect(column('Mới').getByTestId('deal-card').filter({ hasText: 'Tư vấn thuế' }).getByTestId('deal-card-owner')).toBeVisible();
     await open.click();
     const sheet = page.getByTestId('deal-sheet');
     await expect(sheet).toBeVisible();
     await expect(sheet.getByRole('heading', { name: 'Tư vấn thuế', exact: true })).toBeVisible();
-    for (const name of ['Thông tin cơ hội', 'Báo giá', 'Lịch hẹn']) await expect(sheet.getByRole('heading', { name, exact: true }).first()).toBeVisible();
+    await expect(sheet.getByRole('heading', { name: 'Thông tin cơ hội', exact: true })).toBeVisible();
     await expect(sheet.getByRole('form', { name: 'Sửa cơ hội' }).getByLabel('Tên cơ hội')).toHaveValue('Tư vấn thuế');
+    await sheet.getByTestId('deal-tab-quotes').click();
     await expect(sheet.getByRole('button', { name: 'Tạo báo giá' })).toBeVisible();
+    await sheet.getByTestId('deal-tab-activity').click();
+    await expect(sheet.getByRole('heading', { name: 'Lịch hẹn', exact: true })).toBeVisible();
     // Focus moved into the sheet; Escape closes it and gives the focus back to the card.
     expect(await sheet.evaluate((el) => el.contains(document.activeElement))).toBe(true);
     await page.keyboard.press('Escape');
@@ -173,6 +176,12 @@ test('a member adds deals, moves them between stages and the board keeps its ord
     expect(await titles('Báo giá')).toEqual(['Tư vấn thuế']);
   });
 
+  const expectStatusFilter = async (value: 'won' | 'lost') => {
+    await page.getByTestId('deal-filter-button').click();
+    await expect(page.getByLabel('Trạng thái', { exact: true })).toHaveValue(value);
+    await page.keyboard.press('Escape');
+  };
+
   await test.step('a deal won more than 30 days ago is off the board, and "Xem tất cả" in Thắng lists it (crm.md section 6)', async () => {
     exec(
       `SET session_replication_role = replica;
@@ -186,7 +195,7 @@ test('a member adds deals, moves them between stages and the board keeps its ord
     await expect(column('Mới').getByRole('button', { name: /Xem tất cả/ })).toHaveCount(0);
     await column('Thắng').getByRole('button', { name: 'Xem tất cả cơ hội ở giai đoạn Thắng trong danh sách' }).click();
     await expect(page.getByRole('tab', { name: 'Danh sách', selected: true })).toBeVisible();
-    await expect(page.getByLabel('Trạng thái', { exact: true })).toHaveValue('won');
+    await expectStatusFilter('won');
     await expect(page.getByRole('table').getByText('Gói kế toán năm')).toBeVisible();
     await expect(page.getByRole('table').getByText('Tư vấn thuế')).toHaveCount(0);
   });
@@ -201,12 +210,12 @@ test('a member adds deals, moves them between stages and the board keeps its ord
     // Back on the board, Thua's "Xem tất cả" replaces the filter: "Tất cả" is selected and nothing offers to save into the view.
     await page.getByRole('tab', { name: 'Bảng' }).click();
     await board.getByRole('button', { name: 'Xem tất cả cơ hội ở giai đoạn Thua trong danh sách' }).click();
-    await expect(page.getByLabel('Trạng thái', { exact: true })).toHaveValue('lost');
+    await expectStatusFilter('lost');
     await expect(page.getByRole('tab', { name: 'Tất cả', exact: true, selected: true })).toBeVisible();
     await expect(page.getByRole('button', { name: /Lưu thay đổi vào/ })).toHaveCount(0);
     // Picking the view still works.
     await page.getByRole('tab', { name: 'Cơ hội thắng' }).click();
-    await expect(page.getByLabel('Trạng thái', { exact: true })).toHaveValue('won');
+    await expectStatusFilter('won');
   });
 
   await test.step('on a phone the board is one tab away and its Thua column opens the list of lost deals', async () => {
@@ -215,6 +224,6 @@ test('a member adds deals, moves them between stages and the board keeps its ord
     await page.getByRole('tab', { name: 'Bảng' }).click();
     await board.getByRole('button', { name: 'Xem tất cả cơ hội ở giai đoạn Thua trong danh sách' }).click();
     await expect(page.getByRole('tab', { name: 'Danh sách', selected: true })).toBeVisible();
-    await expect(page.getByLabel('Trạng thái', { exact: true })).toHaveValue('lost');
+    await expectStatusFilter('lost');
   });
 });
