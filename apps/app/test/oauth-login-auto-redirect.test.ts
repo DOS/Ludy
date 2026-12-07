@@ -1,18 +1,23 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Unit tests for the /login OAuth auto-redirect decision and tab-scoped loop/sign-out guards (#6961).
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import type { HostedStorage } from '../src/lib/hosted-login.ts';
 import {
   OAUTH_LOGIN_ATTEMPT_KEY,
   OAUTH_LOGIN_ATTEMPT_TTL_MS,
+  OAUTH_MFA_ATTEMPT_KEY,
   OAUTH_SIGNED_OUT_KEY,
+  OAUTH_STORAGE_KEY,
   clearOauthLoginAttempt,
   clearOauthSignedOut,
   hasOauthSignedOutHold,
   hasRecentOauthLoginAttempt,
   markOauthLoginAttempt,
+  markOauthMfaAttempt,
   markOauthSignedOut,
+  maybeRedirectOauthLoginBeforeLoad,
   shouldAutoRedirectOauthLogin,
+  type OauthSignInConfig,
 } from '../src/lib/oauth-login.ts';
 
 function createMemoryStorage(): HostedStorage & { data: Map<string, string> } {
@@ -130,5 +135,194 @@ describe('OAuth /login auto-redirect guards (#6961)', () => {
     markOauthLoginAttempt({ storage, now: () => start });
     expect(shouldAutoRedirectOauthLogin({ hasOauth: true, hasCallback: false, storage, now: () => start + 1_000 })).toBe(false);
     expect(shouldAutoRedirectOauthLogin({ hasOauth: true, hasCallback: false, storage, now: () => start + OAUTH_LOGIN_ATTEMPT_TTL_MS })).toBe(true);
+  });
+});
+
+const OAUTH_CONFIG: OauthSignInConfig = {
+  clientId: '3f2b8a9e-6c1d-4e7a-9b5f-0d1c2e3f4a5b',
+  authorizeUrl: 'https://id.example.test/auth/v1/oauth/authorize',
+  tokenUrl: 'https://id.example.test/auth/v1/oauth/token',
+  name: 'DOS ID',
+};
+
+describe('maybeRedirectOauthLoginBeforeLoad (#7064)', () => {
+  it('redirects on a fresh visit, marks attempt, clears stale mfa attempt, and awaits navigation', async () => {
+    const storage = createMemoryStorage();
+    const start = 1_700_000_000_000;
+    markOauthMfaAttempt({ storage, now: () => start });
+
+    const assigned: string[] = [];
+    let waited = false;
+    const onFailure = vi.fn();
+
+    const outcome = await maybeRedirectOauthLoginBeforeLoad({
+      oauth: OAUTH_CONFIG,
+      hasCallback: false,
+      hasSession: async () => false,
+      origin: 'https://app.example.test',
+      returnPath: '/',
+      storage,
+      now: () => start,
+      assign: (url) => assigned.push(url),
+      waitForNavigation: async () => {
+        waited = true;
+      },
+      onFailure,
+    });
+
+    expect(outcome).toBe('redirected');
+    expect(waited).toBe(true);
+    expect(onFailure).not.toHaveBeenCalled();
+    expect(storage.data.get(OAUTH_LOGIN_ATTEMPT_KEY)).toBe(String(start));
+    expect(storage.data.has(OAUTH_MFA_ATTEMPT_KEY)).toBe(false);
+    expect(storage.data.has(OAUTH_SIGNED_OUT_KEY)).toBe(false);
+    expect(storage.data.has(OAUTH_STORAGE_KEY)).toBe(true);
+    expect(assigned).toHaveLength(1);
+
+    const target = new URL(assigned[0]!);
+    expect(`${target.origin}${target.pathname}`).toBe(OAUTH_CONFIG.authorizeUrl);
+    expect(target.searchParams.get('response_type')).toBe('code');
+    expect(target.searchParams.get('client_id')).toBe(OAUTH_CONFIG.clientId);
+    expect(target.searchParams.get('redirect_uri')).toBe('https://app.example.test/oauth-login/callback');
+    expect(target.searchParams.get('code_challenge_method')).toBe('S256');
+    expect(target.searchParams.get('code_challenge')).toBeTruthy();
+    expect(target.searchParams.get('state')).toBeTruthy();
+  });
+
+  it('skips when oauth is null, a session exists, a callback notice is present, signed-out hold is set, or an attempt is recent', async () => {
+    const start = 1_700_000_000_000;
+    const assign = vi.fn();
+    const waitForNavigation = vi.fn(async () => {});
+    const onFailure = vi.fn();
+
+    // oauth is null
+    const hasSessionUnused = vi.fn(async () => false);
+    expect(
+      await maybeRedirectOauthLoginBeforeLoad({
+        oauth: null,
+        hasCallback: false,
+        hasSession: hasSessionUnused,
+        origin: 'https://app.example.test',
+        storage: createMemoryStorage(),
+        now: () => start,
+        assign,
+        waitForNavigation,
+        onFailure,
+      }),
+    ).toBe('skipped');
+    expect(hasSessionUnused).not.toHaveBeenCalled();
+
+    // existing session
+    expect(
+      await maybeRedirectOauthLoginBeforeLoad({
+        oauth: OAUTH_CONFIG,
+        hasCallback: false,
+        hasSession: async () => true,
+        origin: 'https://app.example.test',
+        storage: createMemoryStorage(),
+        now: () => start,
+        assign,
+        waitForNavigation,
+        onFailure,
+      }),
+    ).toBe('skipped');
+
+    // callback notice present
+    expect(
+      await maybeRedirectOauthLoginBeforeLoad({
+        oauth: OAUTH_CONFIG,
+        hasCallback: true,
+        hasSession: async () => false,
+        origin: 'https://app.example.test',
+        storage: createMemoryStorage(),
+        now: () => start,
+        assign,
+        waitForNavigation,
+        onFailure,
+      }),
+    ).toBe('skipped');
+
+    // explicit sign-out hold
+    const signedOutStorage = createMemoryStorage();
+    markOauthSignedOut(signedOutStorage);
+    expect(
+      await maybeRedirectOauthLoginBeforeLoad({
+        oauth: OAUTH_CONFIG,
+        hasCallback: false,
+        hasSession: async () => false,
+        origin: 'https://app.example.test',
+        storage: signedOutStorage,
+        now: () => start,
+        assign,
+        waitForNavigation,
+        onFailure,
+      }),
+    ).toBe('skipped');
+
+    // recent login attempt
+    const recentStorage = createMemoryStorage();
+    markOauthLoginAttempt({ storage: recentStorage, now: () => start });
+    expect(
+      await maybeRedirectOauthLoginBeforeLoad({
+        oauth: OAUTH_CONFIG,
+        hasCallback: false,
+        hasSession: async () => false,
+        origin: 'https://app.example.test',
+        storage: recentStorage,
+        now: () => start + 1_000,
+        assign,
+        waitForNavigation,
+        onFailure,
+      }),
+    ).toBe('skipped');
+
+    expect(assign).not.toHaveBeenCalled();
+    expect(waitForNavigation).not.toHaveBeenCalled();
+    expect(onFailure).not.toHaveBeenCalled();
+  });
+
+  it('returns failed and notifies onFailure without waiting when storage is null or assign throws', async () => {
+    const start = 1_700_000_000_000;
+    const waitForNavigation = vi.fn(async () => {});
+    const onMissingStorage = vi.fn();
+    const assignNeverCalled = vi.fn();
+
+    expect(
+      await maybeRedirectOauthLoginBeforeLoad({
+        oauth: OAUTH_CONFIG,
+        hasCallback: false,
+        hasSession: async () => false,
+        origin: 'https://app.example.test',
+        storage: null,
+        now: () => start,
+        assign: assignNeverCalled,
+        waitForNavigation,
+        onFailure: onMissingStorage,
+      }),
+    ).toBe('failed');
+    expect(onMissingStorage).toHaveBeenCalledOnce();
+    expect(assignNeverCalled).not.toHaveBeenCalled();
+    expect(waitForNavigation).not.toHaveBeenCalled();
+
+    const storage = createMemoryStorage();
+    const onAssignThrow = vi.fn();
+    expect(
+      await maybeRedirectOauthLoginBeforeLoad({
+        oauth: OAUTH_CONFIG,
+        hasCallback: false,
+        hasSession: async () => false,
+        origin: 'https://app.example.test',
+        storage,
+        now: () => start,
+        assign: () => {
+          throw new Error('navigation blocked');
+        },
+        waitForNavigation,
+        onFailure: onAssignThrow,
+      }),
+    ).toBe('failed');
+    expect(onAssignThrow).toHaveBeenCalledOnce();
+    expect(hasRecentOauthLoginAttempt({ storage, now: () => start + 1_000 })).toBe(false);
+    expect(waitForNavigation).not.toHaveBeenCalled();
   });
 });

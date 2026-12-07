@@ -2038,7 +2038,6 @@ export const en = {
     or: 'or',
     continueWith: 'Continue with {provider}',
     continueHosted: 'Continue with your sign-in provider',
-    oauthRedirecting: 'Redirecting to {provider} to sign in...',
     emailRequired: 'Enter your email.',
     emailInvalid: 'Enter an email address such as name@company.vn.',
     passwordRequired: 'Enter your password.',
