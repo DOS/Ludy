@@ -6,7 +6,9 @@ import { useMutation, useQuery } from '@tanstack/react-query';
 import { Link, useParams } from '@tanstack/react-router';
 import { useId, useState } from 'react';
 import { useTranslations } from 'use-intl';
+import { BellRingIcon } from 'lucide-react';
 import type { FollowupDraftInput, PartyAttentionItem, PartyAttentionMarkSeen } from '@ludy/kernel-contract';
+import { Badge } from '@ludy/ui/components/badge';
 import { Button } from '@ludy/ui/components/button';
 import { FollowupDraftAction } from './followup-draft.tsx';
 import { ErrorText } from './ui.tsx';
@@ -57,12 +59,19 @@ export function ContactAttentionView({
   return (
     <section
       aria-labelledby={headingId}
-      className="space-y-3 rounded-lg border border-border bg-card p-3"
+      className="space-y-2"
       data-testid="contact-attention"
     >
-      <h2 id={headingId} className="text-sm font-semibold text-foreground">
-        {t('title')}
-      </h2>
+      <div className="flex items-center gap-2">
+        <h2 id={headingId} className="text-sm font-semibold text-foreground">
+          {t('title')}
+        </h2>
+        {items.length > 0 && (
+          <Badge variant="secondary" className="tabular-nums">
+            {items.length}
+          </Badge>
+        )}
+      </div>
       {isLoading && (
         <p className="text-xs text-muted-foreground" role="status">
           {t('loading')}
@@ -76,7 +85,7 @@ export function ContactAttentionView({
         </p>
       )}
       {items.length > 0 && (
-        <ul className="space-y-2">
+        <ul className="divide-y divide-border rounded-md border border-border bg-card">
           {items.map((item) => {
             const key = `${item.kind}:${item.targetId}`;
             const kindLabel = t(`kind.${item.kind}`);
@@ -85,17 +94,18 @@ export function ContactAttentionView({
             return (
               <li
                 key={key}
-                className="flex flex-col gap-2 rounded-md border border-border/70 bg-background/60 p-2.5 sm:flex-row sm:flex-wrap sm:items-center sm:justify-between"
+                className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1.5 px-2.5 py-1.5 text-sm"
                 data-testid="contact-attention-item"
                 data-kind={item.kind}
               >
-                <div className="min-w-0 space-y-0.5">
-                  <div className="text-sm font-medium text-foreground">{kindLabel}</div>
-                  <time dateTime={item.eventAt} className="block text-xs text-muted-foreground tabular-nums">
+                <div className="flex min-w-0 flex-1 flex-wrap items-center gap-x-2 gap-y-0.5">
+                  <BellRingIcon className="size-3.5 shrink-0 text-warning" aria-hidden="true" />
+                  <span className="font-medium text-foreground">{kindLabel}</span>
+                  <time dateTime={item.eventAt} className="text-xs text-muted-foreground tabular-nums">
                     {formattedDate}
                   </time>
                 </div>
-                <div className="flex flex-wrap items-center gap-2">
+                <div className="flex shrink-0 flex-wrap items-center gap-1.5">
                   {item.kind === 'customer_replied' && item.conversationId ? (
                     <Link
                       to="/o/$slug/social/inbox"
@@ -131,7 +141,7 @@ export function ContactAttentionView({
                     <Button
                       type="button"
                       size="sm"
-                      variant="outline"
+                      variant="ghost"
                       className="max-md:min-h-11 max-md:min-w-11"
                       disabled={pendingKey !== null}
                       loading={pendingKey === key}

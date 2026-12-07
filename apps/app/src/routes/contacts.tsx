@@ -8,13 +8,17 @@ import { useInfiniteQuery, useQuery } from '@tanstack/react-query';
 import { Link, useNavigate, useParams, useSearch } from '@tanstack/react-router';
 import { useEffect, useState } from 'react';
 import { useTranslations } from 'use-intl';
+import { SlidersHorizontalIcon } from 'lucide-react';
 import { isSafePartyWebsiteUrl, type Contact, type FilterAst, type SavedViewSort } from '@ludy/kernel-contract';
 import { Badge } from '@ludy/ui/components/badge';
 import { Button } from '@ludy/ui/components/button';
 import { Input } from '@ludy/ui/components/input';
 import { Label } from '@ludy/ui/components/label';
 import { NativeSelect, NativeSelectOption } from '@ludy/ui/components/native-select';
+import { Popover, PopoverContent, PopoverTitle, PopoverTrigger } from '@ludy/ui/components/popover';
+import { Sheet, SheetBody, SheetContent, SheetDescription, SheetHeader, SheetTitle } from '@ludy/ui/components/sheet';
 import { TableCell, TableRow } from '@ludy/ui/components/table';
+import { Tabs, TabsContent, TabsList, TabsTrigger } from '@ludy/ui/components/tabs';
 import { AddContactPanel } from '../components/add-contact-panel.tsx';
 import { CompanyPeople, PersonCompany } from '../components/company-link.tsx';
 import { ContactAttention } from '../components/contact-attention.tsx';
@@ -94,7 +98,7 @@ function ContactConversations({ partyId }: { partyId: string }) {
   );
 }
 
-// A contact's own timeline: what happened to it, oldest first, in fixed words, plus the conversations linked to it (#2333).
+// A contact's own timeline: what happened to it, oldest first, in fixed words.
 function ContactTimeline({ partyId }: { partyId: string }) {
   const t = useTranslations('contacts');
   const f = useFormat();
@@ -122,69 +126,107 @@ function ContactTimeline({ partyId }: { partyId: string }) {
           ))}
         </ol>
       )}
-      <ContactConversations partyId={partyId} />
     </div>
   );
 }
 
-// The panel under a row: details, edit, deals, notes and timeline.
-function ContactPanel({ contact, canEdit, columns }: { contact: Contact; canEdit: boolean; columns: number }) {
+// The right-side Sheet for a contact (#7072, matching DealSheet): 3 tabs for Overview, Deals & Conversations, Notes & History.
+function ContactSheet({ contact, canEdit, onClose }: { contact: Contact; canEdit: boolean; onClose: () => void }) {
   const t = useTranslations('contacts');
   const tn = useTranslations('notes');
+  const common = useTranslations('common');
   const { slug } = useParams({ strict: false }) as { slug: string };
   const [editing, setEditing] = useState(false);
+  const [tab, setTab] = useState<'overview' | 'deals' | 'notes'>('overview');
+  const summary = [
+    contact.kind === 'person' ? contact.company?.name : contact.taxCode,
+    contact.phone,
+    contact.email,
+  ]
+    .filter(Boolean)
+    .join(' · ');
+
   return (
-    <TableRow>
-      <TableCell colSpan={columns} className="space-y-4 py-3">
-        {editing ? (
-          <EditParty party={contact} ns="contacts" kind={contact.kind} onDone={() => setEditing(false)} />
-        ) : (
-          <>
-            <AiWrittenBadge actorOrigin={contact.actorOrigin} tainted={contact.tainted} showHint />
-            <dl className="grid gap-x-6 gap-y-1 text-sm sm:grid-cols-2">
-              {(['address', 'email', 'phone', 'taxCode'] as const).map((key) => (
-                <div key={key} className="flex gap-2">
-                  <dt className="text-subtle-foreground">{t(`fields.${key}`)}</dt>
-                  <dd className="text-foreground">{contact[key] ?? t('none')}</dd>
-                </div>
-              ))}
-              {contact.jobTitle && (
-                <div className="flex gap-2">
-                  <dt className="text-subtle-foreground">{t('fields.jobTitle')}</dt>
-                  <dd className="text-foreground">{contact.jobTitle}</dd>
-                </div>
-              )}
-              {contact.website && (
-                <div className="flex gap-2">
-                  <dt className="text-subtle-foreground">{t('fields.website')}</dt>
-                  <dd className="text-foreground">
-                    {isSafePartyWebsiteUrl(contact.website.trim()) ? (
-                      <a href={contact.website.trim()} target="_blank" rel="noopener noreferrer" className="break-all text-link underline">
-                        {contact.website}
-                      </a>
-                    ) : (
-                      <span className="break-all">{contact.website}</span>
+    <Sheet open disablePointerDismissal={editing} onOpenChange={(open) => !open && onClose()}>
+      <SheetContent closeLabel={common('close')} className="sm:max-w-2xl" data-testid="contact-sheet">
+        <SheetHeader>
+          <SheetTitle>{contact.name}</SheetTitle>
+          <AiWrittenBadge actorOrigin={contact.actorOrigin} tainted={contact.tainted} showHint />
+          {summary && <SheetDescription>{summary}</SheetDescription>}
+        </SheetHeader>
+        <SheetBody className="space-y-4">
+          <Tabs value={tab} onValueChange={(v) => setTab(v as 'overview' | 'deals' | 'notes')}>
+            <TabsList aria-label={t('sheet.tabsLabel')} className="w-full justify-start overflow-x-auto">
+              <TabsTrigger value="overview" data-testid="contact-tab-overview">
+                {t('sheet.overview')}
+              </TabsTrigger>
+              <TabsTrigger value="deals" data-testid="contact-tab-deals">
+                {t('sheet.dealsAndConversations')}
+              </TabsTrigger>
+              <TabsTrigger value="notes" data-testid="contact-tab-notes">
+                {t('sheet.notesAndHistory')}
+              </TabsTrigger>
+            </TabsList>
+
+            <TabsContent value="overview" className="space-y-4 pt-3">
+              {editing ? (
+                <EditParty party={contact} ns="contacts" kind={contact.kind} onDone={() => setEditing(false)} />
+              ) : (
+                <>
+                  <dl className="grid gap-x-6 gap-y-1.5 text-sm sm:grid-cols-2">
+                    {(['address', 'email', 'phone', 'taxCode'] as const).map((key) => (
+                      <div key={key} className="flex gap-2">
+                        <dt className="text-subtle-foreground">{t(`fields.${key}`)}</dt>
+                        <dd className="text-foreground">{contact[key] ?? t('none')}</dd>
+                      </div>
+                    ))}
+                    {contact.jobTitle && (
+                      <div className="flex gap-2">
+                        <dt className="text-subtle-foreground">{t('fields.jobTitle')}</dt>
+                        <dd className="text-foreground">{contact.jobTitle}</dd>
+                      </div>
                     )}
-                  </dd>
-                </div>
+                    {contact.website && (
+                      <div className="flex gap-2">
+                        <dt className="text-subtle-foreground">{t('fields.website')}</dt>
+                        <dd className="text-foreground">
+                          {isSafePartyWebsiteUrl(contact.website.trim()) ? (
+                            <a href={contact.website.trim()} target="_blank" rel="noopener noreferrer" className="break-all text-link underline">
+                              {contact.website}
+                            </a>
+                          ) : (
+                            <span className="break-all">{contact.website}</span>
+                          )}
+                        </dd>
+                      </div>
+                    )}
+                  </dl>
+                  {canEdit && (
+                    <Button variant="outline" size="sm" className={PHONE_TARGET} onClick={() => setEditing(true)} aria-label={t('editOf', { name: contact.name })}>
+                      {t('edit')}
+                    </Button>
+                  )}
+                </>
               )}
-            </dl>
-          </>
-        )}
-        {canEdit && !editing && (
-          <Button variant="outline" size="sm" onClick={() => setEditing(true)} aria-label={t('editOf', { name: contact.name })}>
-            {t('edit')}
-          </Button>
-        )}
-        {canEdit && !editing && <ContactProfileSuggestions key={contact.id} partyId={contact.id} hasCompany={contact.company !== null} canEdit={canEdit} />}
-        {contact.kind === 'person' ? <PersonCompany person={contact} canEdit={canEdit} /> : <CompanyPeople company={contact} canEdit={canEdit} />}
-        <ContactAttention partyId={contact.id} canEdit={canEdit} />
-        <ContactDeals contact={contact} canEdit={canEdit} />
-        {meetingsInstalled() && <LinkedMeetings kind="party" targetId={contact.id} />}
-        {notesInstalled() && <RecordNotesPanel slug={slug} target={{ targetType: 'kernel.party', targetId: contact.id }} headingId={`notes-${contact.id}`} label={tn('panel.toggleOf', { name: contact.name })} />}
-        <ContactTimeline partyId={contact.id} />
-      </TableCell>
-    </TableRow>
+              {canEdit && !editing && <ContactProfileSuggestions key={contact.id} partyId={contact.id} hasCompany={contact.company !== null} canEdit={canEdit} />}
+              {contact.kind === 'person' ? <PersonCompany person={contact} canEdit={canEdit} /> : <CompanyPeople company={contact} canEdit={canEdit} />}
+              <ContactAttention partyId={contact.id} canEdit={canEdit} />
+            </TabsContent>
+
+            <TabsContent value="deals" className="space-y-4 pt-3">
+              <ContactDeals contact={contact} canEdit={canEdit} />
+              <ContactConversations partyId={contact.id} />
+              {meetingsInstalled() && <LinkedMeetings kind="party" targetId={contact.id} />}
+            </TabsContent>
+
+            <TabsContent value="notes" className="space-y-4 pt-3">
+              {notesInstalled() && <RecordNotesPanel slug={slug} target={{ targetType: 'kernel.party', targetId: contact.id }} headingId={`notes-${contact.id}`} label={tn('panel.toggleOf', { name: contact.name })} />}
+              <ContactTimeline partyId={contact.id} />
+            </TabsContent>
+          </Tabs>
+        </SheetBody>
+      </SheetContent>
+    </Sheet>
   );
 }
 
@@ -250,6 +292,16 @@ export function ContactsPage({ mode = 'people' }: { mode?: 'people' | 'companies
   const rows = contacts.data?.pages.flatMap((p) => p.items) ?? [];
   const displayRows = deepContact && !rows.some((r) => r.id === deepContact.id) ? [deepContact, ...rows] : rows;
   const activeOpenId = openId ?? (deepContact ? deepContact.id : null);
+  const openContact = activeOpenId ? (displayRows.find((c) => c.id === activeOpenId) ?? (deepContact?.id === activeOpenId ? deepContact : null)) : null;
+  const closeContact = () => {
+    setOpenId(null);
+    if (deepContactId !== null) clearDeepContact();
+  };
+  const popoverFilterCount =
+    (mode === 'people' && bar.email !== '' ? 1 : 0) +
+    (mode === 'people' && bar.phone !== '' ? 1 : 0) +
+    (mode === 'companies' && bar.taxCode !== '' ? 1 : 0) +
+    (sort !== null ? 1 : 0);
   const clearDeepContact = () => {
     if (deepContactId === null) return;
     setDismissedDeepId(deepContactId);
@@ -314,46 +366,78 @@ export function ContactsPage({ mode = 'people' }: { mode?: 'people' | 'companies
         subtitle={mode === 'companies' ? t('companiesSubtitle') : t('subtitle')}
         actions={
           canEdit ? (
-            <div className="flex flex-wrap items-center gap-3">
-              <Button size="sm" onClick={() => setAdding(true)}>
-                {mode === 'companies' ? t('addCompany') : t('add')}
-              </Button>
-              <Link to="/o/$slug/contacts/import" params={{ slug }} className="text-sm text-link underline">
-                {t('importFile')}
-              </Link>
-            </div>
+            <Link to="/o/$slug/contacts/import" params={{ slug }} className={`inline-flex items-center text-sm text-link underline ${PHONE_TARGET}`}>
+              {t('importFile')}
+            </Link>
           ) : undefined
         }
       />
       {canEdit && <AddContactPanel kind={kind} open={adding} onOpenChange={setAdding} onSaved={saved} onOpenExisting={showContact} />}
-      <ViewTabs scope={SCOPE} filters={filters} sort={sort} onApply={apply} />
-      <div className="mb-4 flex flex-wrap items-end gap-3" role="search" aria-label={t('filters.label')}>
-        <div className="flex min-w-56 max-w-sm flex-1 flex-col gap-1">
-          <Label htmlFor="contact-search" className="text-xs text-subtle-foreground">
-            {t('filters.search')}
-          </Label>
-          <Input id="contact-search" type="search" placeholder={t('search')} maxLength={100} value={bar.search} onChange={(e) => setBar({ ...bar, search: e.target.value })} />
+      <div className="mb-4 flex flex-wrap items-center gap-2" role="search" aria-label={t('filters.label')}>
+        <div className="[&>div]:mb-0">
+          <ViewTabs scope={SCOPE} filters={filters} sort={sort} onApply={apply} />
         </div>
-        {/* Only the filters that fit the kind: a company has a tax code, a person has an email and a phone (#3649). */}
-        {mode === 'people' && triSelect('email', t('filters.hasEmail'))}
-        {mode === 'people' && triSelect('phone', t('filters.hasPhone'))}
-        {mode === 'companies' && triSelect('taxCode', t('filters.hasTaxCode'))}
-        <div className="flex flex-col gap-1">
-          <Label htmlFor="contact-sort" className="text-xs text-subtle-foreground">
-            {t('filters.sort')}
-          </Label>
-          <NativeSelect id="contact-sort" size="sm" value={sortValue(sort)} onChange={(e) => setSort(sortOfValue(e.target.value))}>
-            <NativeSelectOption value="">{t('sort.default')}</NativeSelectOption>
-            {CONTACT_SORT_OPTIONS.map((value) => (
-              <NativeSelectOption key={value} value={value}>
-                {t(SORT_LABELS[value] ?? 'sort.default')}
-              </NativeSelectOption>
-            ))}
-          </NativeSelect>
+        <div className="min-w-44 flex-1 sm:max-w-xs">
+          <Input id="contact-search" type="search" aria-label={t('filters.search')} placeholder={t('search')} maxLength={100} value={bar.search} onChange={(e) => setBar({ ...bar, search: e.target.value })} />
         </div>
+        <Popover>
+          <PopoverTrigger
+            data-testid="contact-filter-button"
+            aria-label={popoverFilterCount > 0 ? t('filters.buttonCount', { count: String(popoverFilterCount) }) : t('filters.button')}
+            render={<Button type="button" variant="outline" size="sm" className={`shrink-0 ${PHONE_TARGET}`} />}
+          >
+            <SlidersHorizontalIcon className="size-3.5" aria-hidden="true" />
+            {t('filters.button')}
+            {popoverFilterCount > 0 && (
+              <Badge variant="secondary" className="ml-1 tabular-nums" data-testid="contact-filter-count">
+                {popoverFilterCount}
+              </Badge>
+            )}
+          </PopoverTrigger>
+          <PopoverContent data-testid="contact-filter-popover">
+            <PopoverTitle>{t('filters.button')}</PopoverTitle>
+            <div className="mt-3 flex flex-col gap-3">
+              {/* Only the filters that fit the kind: a company has a tax code, a person has an email and a phone (#3649). */}
+              {mode === 'people' && triSelect('email', t('filters.hasEmail'))}
+              {mode === 'people' && triSelect('phone', t('filters.hasPhone'))}
+              {mode === 'companies' && triSelect('taxCode', t('filters.hasTaxCode'))}
+              <div className="flex flex-col gap-1">
+                <Label htmlFor="contact-sort" className="text-xs text-subtle-foreground">
+                  {t('filters.sort')}
+                </Label>
+                <NativeSelect id="contact-sort" size="sm" value={sortValue(sort)} onChange={(e) => setSort(sortOfValue(e.target.value))}>
+                  <NativeSelectOption value="">{t('sort.default')}</NativeSelectOption>
+                  {CONTACT_SORT_OPTIONS.map((value) => (
+                    <NativeSelectOption key={value} value={value}>
+                      {t(SORT_LABELS[value] ?? 'sort.default')}
+                    </NativeSelectOption>
+                  ))}
+                </NativeSelect>
+              </div>
+              {popoverFilterCount > 0 && (
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="sm"
+                  onClick={() => {
+                    setBar({ ...EMPTY_CONTACT_FILTER, search: bar.search });
+                    setSort(null);
+                  }}
+                >
+                  {t('filters.clear')}
+                </Button>
+              )}
+            </div>
+          </PopoverContent>
+        </Popover>
         {filtered && (
-          <Button variant="ghost" size="sm" onClick={() => setBar(EMPTY_CONTACT_FILTER)}>
+          <Button type="button" variant="ghost" size="sm" className={PHONE_TARGET} onClick={() => setBar(EMPTY_CONTACT_FILTER)}>
             {t('filters.clear')}
+          </Button>
+        )}
+        {canEdit && (
+          <Button size="sm" className={`ml-auto shrink-0 ${PHONE_TARGET}`} onClick={() => setAdding(true)}>
+            {mode === 'companies' ? t('addCompany') : t('add')}
           </Button>
         )}
       </div>
@@ -391,6 +475,7 @@ export function ContactsPage({ mode = 'people' }: { mode?: 'people' | 'companies
           )}
         </>
       )}
+      {openContact && <ContactSheet key={openContact.id} contact={openContact} canEdit={canEdit} onClose={closeContact} />}
     </>
   );
 }
@@ -400,58 +485,61 @@ export function CompaniesPage() {
   return <ContactsPage mode="companies" />;
 }
 
-export function ContactRows({ mode, contact, open, onToggle, canEdit, columns }: { mode: 'people' | 'companies'; contact: Contact; open: boolean; onToggle: () => void; canEdit: boolean; columns: number }) {
+export function ContactRows({ mode, contact, open, onToggle }: { mode: 'people' | 'companies'; contact: Contact; open: boolean; onToggle: () => void; canEdit?: boolean; columns?: number }) {
   const t = useTranslations('contacts');
   const f = useFormat();
   return (
-    <>
-      <TableRow>
-        <TableCell className="min-w-48">
-          {/* The name opens the contact (#3649); its panel is the row below. */}
-          <button type="button" onClick={onToggle} aria-expanded={open} aria-label={t('openOf', { name: contact.name })} className={`rounded-sm text-left font-medium text-foreground outline-none hover:underline focus-visible:ring-3 focus-visible:ring-ring/50 ${PHONE_TARGET}`}>
-            {contact.name}
-          </button>{' '}
-          <AiWrittenBadge actorOrigin={contact.actorOrigin} tainted={contact.tainted} />
-        </TableCell>
-        {mode === 'companies' ? (
-          <>
-            <TableCell data-label={t('columns.taxCode')} className="font-mono text-xs text-muted-foreground">
-              {contact.taxCode ?? ''}
-            </TableCell>
-            <TableCell data-label={t('columns.people')} className="text-muted-foreground tabular-nums">
-              {f.number(contact.peopleCount)}
-            </TableCell>
-            <TableCell data-label={t('columns.openDeals')} className="text-muted-foreground tabular-nums">
-              {f.number(contact.openDeals)}
-            </TableCell>
-          </>
-        ) : (
-          <>
-            <TableCell data-label={t('columns.company')} className="text-muted-foreground">
-              {contact.company?.name ?? ''}
-            </TableCell>
-            <TableCell className="text-muted-foreground">
-              {contact.phone && (
-                <a href={`tel:${contact.phone.replace(/[^\d+]/g, '')}`} className="text-link underline-offset-4 hover:underline">
-                  {contact.phone}
-                </a>
-              )}
-            </TableCell>
-            <TableCell className="text-muted-foreground">
-              {contact.email && (
-                <a href={`mailto:${contact.email}`} className="break-all text-link underline-offset-4 hover:underline">
-                  {contact.email}
-                </a>
-              )}
-            </TableCell>
-            <TableCell data-label={t('columns.openDeals')} className="text-muted-foreground tabular-nums">
-              {f.number(contact.openDeals)}
-            </TableCell>
-          </>
-        )}
-      </TableRow>
-      {open && <ContactPanel contact={contact} canEdit={canEdit} columns={columns} />}
-    </>
+    <TableRow
+      className="cursor-pointer"
+      onClick={(e) => {
+        if ((e.target as HTMLElement).closest('a,button,input,select,textarea')) return;
+        onToggle();
+      }}
+    >
+      <TableCell className="min-w-48">
+        {/* The name opens the contact in the right-side Sheet (#3649, #7072). */}
+        <button type="button" onClick={onToggle} aria-expanded={open} aria-label={t('openOf', { name: contact.name })} className={`rounded-sm text-left font-medium text-foreground outline-none hover:underline focus-visible:ring-3 focus-visible:ring-ring/50 ${PHONE_TARGET}`}>
+          {contact.name}
+        </button>{' '}
+        <AiWrittenBadge actorOrigin={contact.actorOrigin} tainted={contact.tainted} />
+      </TableCell>
+      {mode === 'companies' ? (
+        <>
+          <TableCell data-label={t('columns.taxCode')} className="font-mono text-xs text-muted-foreground">
+            {contact.taxCode ?? ''}
+          </TableCell>
+          <TableCell data-label={t('columns.people')} className="text-muted-foreground tabular-nums">
+            {f.number(contact.peopleCount)}
+          </TableCell>
+          <TableCell data-label={t('columns.openDeals')} className="text-muted-foreground tabular-nums">
+            {f.number(contact.openDeals)}
+          </TableCell>
+        </>
+      ) : (
+        <>
+          <TableCell data-label={t('columns.company')} className="text-muted-foreground">
+            {contact.company?.name ?? ''}
+          </TableCell>
+          <TableCell className="text-muted-foreground">
+            {contact.phone && (
+              <a href={`tel:${contact.phone.replace(/[^\d+]/g, '')}`} className="text-link underline-offset-4 hover:underline">
+                {contact.phone}
+              </a>
+            )}
+          </TableCell>
+          <TableCell className="text-muted-foreground">
+            {contact.email && (
+              <a href={`mailto:${contact.email}`} className="break-all text-link underline-offset-4 hover:underline">
+                {contact.email}
+              </a>
+            )}
+          </TableCell>
+          <TableCell data-label={t('columns.openDeals')} className="text-muted-foreground tabular-nums">
+            {f.number(contact.openDeals)}
+          </TableCell>
+        </>
+      )}
+    </TableRow>
   );
 }
 

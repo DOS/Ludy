@@ -11147,14 +11147,14 @@ export const vi = {
   },
   contacts: {
     title: 'Người liên hệ',
-    subtitle: 'Những người bạn làm việc cùng, kèm công ty họ làm việc: tìm không cần gõ dấu, lưu bộ lọc thành chế độ xem.',
+    subtitle: 'Những người bạn làm việc cùng và công ty của họ.',
     search: 'Tên, email, điện thoại hoặc mã số thuế',
     empty: 'Chưa có người liên hệ nào',
     emptyHint: 'Thêm người liên hệ đầu tiên bằng nút “Thêm liên hệ”, hoặc nhập từ tệp. Khách hàng và nhà cung cấp là công ty nằm ở màn Công ty.',
     noMatch: 'Không có liên hệ nào khớp',
     // The Companies screen (#2438): the same parties of the kind company.
     companiesTitle: 'Công ty',
-    companiesSubtitle: 'Các công ty bạn làm việc cùng: mã số thuế, những người liên hệ ở đó và các cơ hội. Khách hàng và nhà cung cấp trên hóa đơn cũng hiện ở đây.',
+    companiesSubtitle: 'Các công ty bạn làm việc cùng, mã số thuế và cơ hội.',
     companiesEmpty: 'Chưa có công ty nào',
     companiesEmptyHint: 'Thêm công ty đầu tiên bằng nút “Thêm công ty”.',
     companiesNoMatch: 'Không có công ty nào khớp',
@@ -11311,8 +11311,16 @@ export const vi = {
     open: 'Mở',
     close: 'Đóng',
     openOf: 'Mở {name}',
+    sheet: {
+      tabsLabel: 'Chi tiết liên hệ',
+      overview: 'Tổng quan',
+      dealsAndConversations: 'Cơ hội & Hội thoại',
+      notesAndHistory: 'Ghi chú & Lịch sử',
+    },
     filters: {
       label: 'Lọc liên hệ',
+      button: 'Bộ lọc',
+      buttonCount: 'Bộ lọc ({count} đang dùng)',
       search: 'Tìm kiếm',
       any: 'Tất cả',
       yes: 'Có',
@@ -12185,7 +12193,7 @@ export const vi = {
   },
   deals: {
     title: 'Cơ hội',
-    subtitle: 'Các thương vụ đang theo đuổi với khách hàng: giai đoạn, số tiền và ngày dự kiến chốt.',
+    subtitle: 'Các cơ hội bán hàng đang theo đuổi theo giai đoạn.',
     meetings: 'Cuộc họp',
     bookings: 'Lịch hẹn',
     quotes: 'Báo giá',
@@ -12199,6 +12207,11 @@ export const vi = {
     sheet: {
       newHint: 'Chọn khách hàng, nhập số tiền và ngày dự kiến chốt.',
       details: 'Thông tin cơ hội',
+      tabsLabel: 'Chi tiết cơ hội',
+      tabDetails: 'Chi tiết',
+      tabQuotes: 'Báo giá & Đơn hàng',
+      tabActivity: 'Hoạt động & Ghi chú',
+      activityEmpty: 'Chưa có lịch hẹn, cuộc họp hay ghi chú nào.',
     },
     editStages: 'Sửa giai đoạn',
     edit: 'Sửa',
@@ -12212,6 +12225,8 @@ export const vi = {
     markLost: 'Chuyển sang Thua',
     filters: {
       label: 'Lọc cơ hội',
+      button: 'Bộ lọc',
+      buttonCount: 'Bộ lọc ({count} đang dùng)',
       search: 'Tìm kiếm',
       searchPlaceholder: 'Tên cơ hội hoặc khách hàng',
       any: 'Tất cả',

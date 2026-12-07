@@ -4,14 +4,17 @@
 // Escape or the close button closes it and focus returns to the card or the row that opened it. A stray click on the dimmed page does not close it: a form or a quote may be half typed.
 import { useEffect, useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
+import { useParams } from '@tanstack/react-router';
 import { useTranslations } from 'use-intl';
 import type { Deal, PartyChoice } from '@ludy/kernel-contract';
 import { Button } from '@ludy/ui/components/button';
 import { Sheet, SheetBody, SheetContent, SheetDescription, SheetHeader, SheetTitle } from '@ludy/ui/components/sheet';
+import { Tabs, TabsContent, TabsList, TabsTrigger } from '@ludy/ui/components/tabs';
 import { DealBookings } from './booking-deal.tsx';
 import { DealForm, type Member } from './deal-form.tsx';
 import { DealQuotes } from './deal-quotes.tsx';
 import { LinkedMeetings, meetingsInstalled } from './linked-meetings.tsx';
+import { RecordNotesPanel, notesInstalled } from './notes-panel.tsx';
 import { useLocaleSetting } from '../i18n/provider.tsx';
 import { orpc } from '../lib/api.ts';
 import { newerDeal } from '../lib/deal-form-values.ts';
@@ -36,9 +39,11 @@ function Section({ id, title, children }: { id: string; title: string; children:
 
 export function DealSheet({ target, members, canEdit, onClose }: { target: DealSheetTarget; members: readonly Member[]; canEdit: boolean; onClose: () => void }) {
   const t = useTranslations('deals');
+  const tn = useTranslations('notes');
   const tRoadmap = useTranslations('projects.roadmap.admin');
   const common = useTranslations('common');
   const { locale } = useLocaleSetting();
+  const { slug } = useParams({ strict: false }) as { slug: string };
   const [roadmapSignalOpen, setRoadmapSignalOpen] = useState(false);
   // The deal as it is now: a quote's offer or a move made in the sheet changes it, and a stale version would refuse the next edit. The row or card it was opened from is the first answer, and a cached read older than it never replaces it (#5015).
   const opened = target.kind === 'deal' ? target.deal : null;
@@ -47,10 +52,14 @@ export function DealSheet({ target, members, canEdit, onClose }: { target: DealS
   const stages = useQuery(orpc.crm.pipeline.stages.queryOptions({ input: {} }));
   const stageName = deal ? stages.data?.find((s) => s.id === deal.stageId)?.name : undefined;
   const focusQuotes = target.kind === 'deal' && target.focusQuotes === true;
+  const [tab, setTab] = useState<'details' | 'quotes' | 'activity'>(() => (focusQuotes ? 'quotes' : 'details'));
   useEffect(() => {
-    if (!focusQuotes || deal === null) return;
-    document.getElementById('deal-sheet-quotes')?.scrollIntoView?.({ block: 'start' });
-  }, [focusQuotes, deal]);
+    if (focusQuotes) setTab('quotes');
+  }, [focusQuotes]);
+  const hasMeetings = meetingsInstalled();
+  const hasNotes = notesInstalled();
+  const hasActivityContent = canEdit || hasMeetings || hasNotes;
+
   return (
     <Sheet open disablePointerDismissal onOpenChange={(open) => !open && onClose()}>
       <SheetContent closeLabel={common('close')} className="sm:max-w-2xl" data-testid="deal-sheet">
@@ -61,72 +70,101 @@ export function DealSheet({ target, members, canEdit, onClose }: { target: DealS
             {deal ? [deal.partyName, stageName, formatMoney(deal.amount, locale, deal.currency)].filter(Boolean).join(' · ') : t('sheet.newHint')}
           </SheetDescription>
         </SheetHeader>
-        <SheetBody className="space-y-8">
+        <SheetBody className="space-y-4">
           {deal === null ? (
             <DealForm plain deal={null} members={members} presetParty={target.kind === 'new' ? (target.presetParty ?? null) : null} onDone={onClose} />
           ) : (
-            <>
-              <Section id="deal-sheet-details" title={t('sheet.details')}>
-                {canEdit ? (
-                  <DealForm key={deal.id} plain deal={deal} members={members} onDone={onClose} />
-                ) : (
-                  <dl className="grid gap-x-6 gap-y-1 text-sm sm:grid-cols-2">
-                    <div>
-                      <dt className="text-subtle-foreground">{t('form.party')}</dt>
-                      <dd className="text-foreground">{deal.partyName}</dd>
-                    </div>
-                    <div>
-                      <dt className="text-subtle-foreground">{t('form.amount')}</dt>
-                      <dd className="text-foreground tabular-nums">{formatMoney(deal.amount, locale, deal.currency)}</dd>
-                    </div>
-                    {deal.expectedClose && (
+            <Tabs value={tab} onValueChange={(v) => setTab(v as 'details' | 'quotes' | 'activity')}>
+              <TabsList aria-label={t('sheet.tabsLabel')} className="w-full justify-start overflow-x-auto">
+                <TabsTrigger value="details" data-testid="deal-tab-details">
+                  {t('sheet.tabDetails')}
+                </TabsTrigger>
+                <TabsTrigger value="quotes" data-testid="deal-tab-quotes">
+                  {t('sheet.tabQuotes')}
+                </TabsTrigger>
+                <TabsTrigger value="activity" data-testid="deal-tab-activity">
+                  {t('sheet.tabActivity')}
+                </TabsTrigger>
+              </TabsList>
+
+              <TabsContent value="details" className="space-y-6 pt-3">
+                <Section id="deal-sheet-details" title={t('sheet.details')}>
+                  {canEdit ? (
+                    <DealForm key={deal.id} plain deal={deal} members={members} onDone={onClose} />
+                  ) : (
+                    <dl className="grid gap-x-6 gap-y-1 text-sm sm:grid-cols-2">
                       <div>
-                        <dt className="text-subtle-foreground">{t('form.expectedClose')}</dt>
-                        <dd className="text-foreground">{formatDate(deal.expectedClose, locale)}</dd>
+                        <dt className="text-subtle-foreground">{t('form.party')}</dt>
+                        <dd className="text-foreground">{deal.partyName}</dd>
                       </div>
-                    )}
-                  </dl>
+                      <div>
+                        <dt className="text-subtle-foreground">{t('form.amount')}</dt>
+                        <dd className="text-foreground tabular-nums">{formatMoney(deal.amount, locale, deal.currency)}</dd>
+                      </div>
+                      {deal.expectedClose && (
+                        <div>
+                          <dt className="text-subtle-foreground">{t('form.expectedClose')}</dt>
+                          <dd className="text-foreground">{formatDate(deal.expectedClose, locale)}</dd>
+                        </div>
+                      )}
+                    </dl>
+                  )}
+                </Section>
+                {canEdit && installedModules().includes('projects') && (
+                  <Section id="deal-sheet-roadmap" title={tRoadmap('signalModalFromSourceTitle')}>
+                    <Button
+                      type="button"
+                      variant="outline"
+                      className="min-h-11"
+                      onClick={() => setRoadmapSignalOpen(true)}
+                      data-testid="deal-sheet-link-roadmap"
+                    >
+                      {tRoadmap('linkToRoadmapBtn')}
+                    </Button>
+                    <RoadmapSignalModal
+                      open={roadmapSignalOpen}
+                      onOpenChange={setRoadmapSignalOpen}
+                      prefillSource={{
+                        sourceType: 'crm.deal',
+                        sourceId: deal.id,
+                        sourceLabel: deal.title,
+                        accountLabel: deal.partyName,
+                        dealValue: deal.amount,
+                        dealCurrency: deal.currency,
+                      }}
+                    />
+                  </Section>
                 )}
-              </Section>
-              <Section id="deal-sheet-quotes" title={t('quotes')}>
-                <DealQuotes key={deal.id} deal={deal} canEdit={canEdit} />
-              </Section>
-              {canEdit && (
-                <Section id="deal-sheet-bookings" title={t('bookings')}>
-                  <DealBookings key={deal.id} deal={deal} canEdit={canEdit} />
-                </Section>
-              )}
-              {meetingsInstalled() && (
-                <Section id="deal-sheet-meetings" title={t('meetings')}>
-                  <LinkedMeetings kind="deal" targetId={deal.id} />
-                </Section>
-              )}
-              {canEdit && installedModules().includes('projects') && (
-                <Section id="deal-sheet-roadmap" title={tRoadmap('signalModalFromSourceTitle')}>
-                  <Button
-                    type="button"
-                    variant="outline"
-                    className="min-h-11"
-                    onClick={() => setRoadmapSignalOpen(true)}
-                    data-testid="deal-sheet-link-roadmap"
-                  >
-                    {tRoadmap('linkToRoadmapBtn')}
-                  </Button>
-                  <RoadmapSignalModal
-                    open={roadmapSignalOpen}
-                    onOpenChange={setRoadmapSignalOpen}
-                    prefillSource={{
-                      sourceType: 'crm.deal',
-                      sourceId: deal.id,
-                      sourceLabel: deal.title,
-                      accountLabel: deal.partyName,
-                      dealValue: deal.amount,
-                      dealCurrency: deal.currency,
-                    }}
+              </TabsContent>
+
+              <TabsContent value="quotes" className="space-y-4 pt-3">
+                <div id="deal-sheet-quotes">
+                  <DealQuotes key={deal.id} deal={deal} canEdit={canEdit} />
+                </div>
+              </TabsContent>
+
+              <TabsContent value="activity" className="space-y-6 pt-3">
+                {canEdit && (
+                  <Section id="deal-sheet-bookings" title={t('bookings')}>
+                    <DealBookings key={deal.id} deal={deal} canEdit={canEdit} />
+                  </Section>
+                )}
+                {hasMeetings && (
+                  <Section id="deal-sheet-meetings" title={t('meetings')}>
+                    <LinkedMeetings kind="deal" targetId={deal.id} />
+                  </Section>
+                )}
+                {hasNotes && (
+                  <RecordNotesPanel
+                    slug={slug ?? ''}
+                    target={{ targetType: 'kernel.party', targetId: deal.partyId }}
+                    headingId={`deal-notes-${deal.id}`}
+                    label={tn('panel.toggleOf', { name: deal.partyName })}
                   />
-                </Section>
-              )}
-            </>
+                )}
+                {!hasActivityContent && <p className="text-sm text-muted-foreground">{t('sheet.activityEmpty')}</p>}
+              </TabsContent>
+            </Tabs>
           )}
         </SheetBody>
       </SheetContent>
