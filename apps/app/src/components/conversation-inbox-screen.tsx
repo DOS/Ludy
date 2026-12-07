@@ -520,6 +520,7 @@ export function InboxScreen({ search, onSearch, covered = false }: { search: Inb
   const emptyReady = listReady && (everyChannel.data !== undefined || everyChannel.isError);
   const { slug } = useParams({ strict: false }) as { slug: string };
   const org = useQuery({ ...orpc.org.get.queryOptions(), enabled: activated });
+  const orderHintId = useId();
   const secondaryFilterCount = (search.assignee ? 1 : 0) + (search.intent ? 1 : 0) + (canWrite && status === 'new' && search.order === 'intent' ? 1 : 0);
   const paneClass = 'min-h-0 min-w-0';
   return (
@@ -612,13 +613,13 @@ export function InboxScreen({ search, onSearch, covered = false }: { search: Inb
                   <input
                     type="checkbox"
                     checked={search.order === 'intent'}
-                    aria-describedby="inbox-order-hint"
+                    aria-describedby={orderHintId}
                     data-testid="inbox-order-intent"
                     onChange={(e) => change({ order: e.target.checked ? 'intent' : undefined })}
                   />
                   {tn('order')}
                 </label>
-                <p id="inbox-order-hint" className="text-xs text-subtle-foreground">
+                <p id={orderHintId} className="text-xs text-subtle-foreground">
                   {tn('orderHint')}
                 </p>
               </div>

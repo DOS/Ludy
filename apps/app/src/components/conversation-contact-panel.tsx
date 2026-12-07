@@ -41,17 +41,18 @@ const refresh = () => {
 const SEARCH_PAUSE_MS = 300;
 const MATCHES_STALE_MS = 5 * 60_000;
 
+function subscribeQueryCache(onStoreChange: () => void): () => void {
+  const cache = queryClient?.getQueryCache?.();
+  return cache ? cache.subscribe(onStoreChange) : () => undefined;
+}
+
 // Reads a cached query's item count reactively without adding a duplicate useQuery call.
 function useCachedCount(queryKey: readonly unknown[] | null, pickCount: (data: unknown) => number): number {
-  const subscribe = (onStoreChange: () => void) => {
-    const cache = queryClient?.getQueryCache?.();
-    return cache ? cache.subscribe(onStoreChange) : () => undefined;
-  };
   const getSnapshot = () => {
     if (!queryKey || !queryClient?.getQueryData) return 0;
     return pickCount(queryClient.getQueryData(queryKey));
   };
-  return useSyncExternalStore(subscribe, getSnapshot, getSnapshot);
+  return useSyncExternalStore(subscribeQueryCache, getSnapshot, getSnapshot);
 }
 
 // The contacts the customer may be (CV3, #2306): the contact with the phone number the customer wrote first, then those with a similar name, ranked by the
@@ -297,6 +298,12 @@ export function ContactPanel({
   const hidePanelContent = paused || verifyingAccess || Boolean(effectiveError);
   const panelRef = useRef<HTMLElement>(null);
   usePreserveParentScroll(panelRef, hidePanelContent, detail.data !== undefined && !accessDenied, false);
+  const crmInstalled = installedModules().includes('crm');
+  const activePartyId = !accessDenied && !effectiveError && !hidePanelContent ? (detail.data?.conversation.contact.partyId ?? null) : null;
+  const openDealsKey = activePartyId !== null && crmInstalled ? orpc.crm.deals.list.queryOptions({ input: { partyId: activePartyId, status: 'open' } }).queryKey : null;
+  const tasksKey = !accessDenied && !effectiveError && !hidePanelContent && detail.data ? orpc.conversations.tasks.queryOptions({ input: { conversationId } }).queryKey : null;
+  const openDealsCount = useCachedCount(openDealsKey, (data) => (data as { items?: unknown[] } | undefined)?.items?.length ?? 0);
+  const tasksCount = useCachedCount(tasksKey, (data) => (data as { tasks?: unknown[] } | undefined)?.tasks?.length ?? 0);
   if (hidePanelContent && roadmapSignalOpen) setRoadmapSignalOpen(false);
   if (!accessDenied && (detail.isPending || ((paused || verifyingAccess) && !detail.data))) {
     return !paused && verifyingOffline ? <OfflineVerifyNotice testId="panel-offline" /> : <PanelSkeleton />;
@@ -316,11 +323,6 @@ export function ContactPanel({
   const { conversation: c, others } = detail.data;
   const canWriteThread = canWrite && (c.kind === 'comment_thread' || canWriteDirect);
   const showPrivatePanel = !effectiveError;
-  const crmInstalled = installedModules().includes('crm');
-  const openDealsKey = showPrivatePanel && !hidePanelContent && c.contact.partyId !== null && crmInstalled ? orpc.crm.deals.list.queryOptions({ input: { partyId: c.contact.partyId, status: 'open' } }).queryKey : null;
-  const tasksKey = showPrivatePanel && !hidePanelContent ? orpc.conversations.tasks.queryOptions({ input: { conversationId } }).queryKey : null;
-  const openDealsCount = useCachedCount(openDealsKey, (data) => (data as { items?: unknown[] } | undefined)?.items?.length ?? 0);
-  const tasksCount = useCachedCount(tasksKey, (data) => (data as { tasks?: unknown[] } | undefined)?.tasks?.length ?? 0);
   const workCount = tasksCount + others.length;
   return (
     <>
@@ -350,8 +352,8 @@ export function ContactPanel({
             </p>
           </div>
         )}
-        <Tabs defaultValue="info" aria-label={t('tabs.label')}>
-          <TabsList className="w-full">
+        <Tabs defaultValue="info">
+          <TabsList aria-label={t('tabs.label')} className="w-full">
             <TabsTrigger value="info" className="text-xs" data-testid="contact-tab-info">
               {t('tabs.info')}
               {openDealsCount > 0 && (
@@ -369,7 +371,7 @@ export function ContactPanel({
               {workCount > 0 && (
                 <span
                   className="ml-1 text-xs text-muted-foreground tabular-nums"
-                  title={tasksCount > 0 ? t('tabs.tasksCount', { count: String(tasksCount) }) : undefined}
+                  title={others.length === 0 && tasksCount > 0 ? t('tabs.tasksCount', { count: String(tasksCount) }) : undefined}
                   data-testid="contact-tab-work-count"
                 >
                   {workCount}
