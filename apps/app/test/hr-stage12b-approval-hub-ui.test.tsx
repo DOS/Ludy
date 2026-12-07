@@ -343,10 +343,13 @@ describe('HR Stage 12B Approval Hub UI (#6671, #7048)', () => {
       expect(html).toContain('data-testid="hr-hub-ly-triage-card"');
       expect(html).toContain('data-testid="hr-hub-delegation-card"');
 
-      // Accessible batchNote label (<label for="hr-hub-batch-note" class="sr-only"> + aria-label)
+      // Accessible batchNote label (<label for="hr-hub-batch-note" class="... sr-only"> + aria-label)
       expect(html).toMatch(/<label[^>]*for="hr-hub-batch-note"/);
-      expect(html).toContain('class="sr-only');
-      expect(html).toMatch(/id="hr-hub-batch-note"[^>]*aria-label=/);
+      expect(html).toMatch(/<label[^>]*class="[^"]*\bsr-only\b/);
+      expect(html).toMatch(/<input[^>]*(?:id="hr-hub-batch-note"[^>]*aria-label=|aria-label=[^>]*id="hr-hub-batch-note")/);
+
+      const checkTag = (id: string): string =>
+        html.match(new RegExp(`<input[^>]*data-testid="hr-hub-check-${id}"[^>]*>`))?.[0] ?? '';
 
       // Clean operational row: enabled checkbox + clean badge + approve/reject buttons + localized pending_l1
       expect(html).toContain(`data-testid="hr-hub-row-leave_request-${ITEM_CLEAN_ID}"`);
@@ -354,21 +357,22 @@ describe('HR Stage 12B Approval Hub UI (#6671, #7048)', () => {
       expect(html).toContain(msg.status.pending_l1);
       expect(html).toContain(`data-testid="hr-hub-approve-${ITEM_CLEAN_ID}"`);
       expect(html).toContain(`data-testid="hr-hub-reject-${ITEM_CLEAN_ID}"`);
-      expect(html).not.toMatch(new RegExp(`<input[^>]*disabled=""[^>]*data-testid="hr-hub-check-${ITEM_CLEAN_ID}"`));
+      expect(checkTag(ITEM_CLEAN_ID)).toBeTruthy();
+      expect(checkTag(ITEM_CLEAN_ID)).not.toContain('disabled');
 
       // MFA bank item: checkbox disabled + mfaSingleHint + excluded badge + no single batch approve button
       expect(html).toContain(`data-testid="hr-hub-row-profile_change-${ITEM_MFA_ID}"`);
       expect(html).toContain(msg.flags.mfaBankExcluded);
       expect(html).toContain(msg.mfaSingleHint);
       expect(html).toContain(msg.status.pending);
-      expect(html).toMatch(new RegExp(`<input[^>]*disabled=""[^>]*data-testid="hr-hub-check-${ITEM_MFA_ID}"`));
+      expect(checkTag(ITEM_MFA_ID)).toContain('disabled');
       expect(html).not.toContain(`data-testid="hr-hub-approve-${ITEM_MFA_ID}"`);
 
       // Income/salary excluded item: checkbox disabled + excluded badge + localized pending_final + single approve allowed
       expect(html).toContain(`data-testid="hr-hub-row-employment_letter-${ITEM_SALARY_ID}"`);
       expect(html).toContain(msg.flags.incomeSalaryExcluded);
       expect(html).toContain(msg.status.pending_final);
-      expect(html).toMatch(new RegExp(`<input[^>]*disabled=""[^>]*data-testid="hr-hub-check-${ITEM_SALARY_ID}"`));
+      expect(checkTag(ITEM_SALARY_ID)).toContain('disabled');
       expect(html).toContain(`data-testid="hr-hub-approve-${ITEM_SALARY_ID}"`);
 
       // Delegated item with unknown fallback status + noActionHint when canCallerApprove=false
