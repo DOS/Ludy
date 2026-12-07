@@ -182,7 +182,7 @@ suite('Projects Wave 15A Slice 2: Read-Only Dry-Run Simulator (Refs #7008)', () 
       value: { textValue: 'enterprise' },
     });
     await exec(owner.userId, org.orgId, 'kernel.task.set_status', {
-      taskId: doneTaskId,
+      id: doneTaskId,
       status: 'done',
     });
 
