@@ -389,17 +389,17 @@ export function checkSummary(
         dropped += 1;
         continue;
       }
-      const field = (value: unknown, isName = false): string => {
+      const field = (value: unknown, isName = false, isWhen = false): string => {
         const text = typeof value === 'string' ? oneLine(value, SUMMARY_LIMITS.textChars) : '';
         // A name or a time that carries a figure the transcript lacks, or a way to reach someone, is blanked: readers see these words beside the item. A "who" is a name from its first word.
-        if (text !== '' && (bad(text) || (isName && addsWho(text)))) {
+        if (text !== '' && (bad(text) || (isName && addsWho(text)) || (isWhen && swappedDate(text, true)))) {
           dropped += 1;
           return '';
         }
         return text;
       };
       const who = field(entry.who, true);
-      const when = field(entry.when);
+      const when = field(entry.when, false, true);
       let seconds: number | null = null;
       const claimed = entry.seconds;
       if (typeof claimed === 'number' && Number.isInteger(claimed) && segments.some((s) => claimed >= Math.floor(s.startSeconds) && claimed <= Math.ceil(s.endSeconds))) {

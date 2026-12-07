@@ -765,6 +765,12 @@ describe('a date with day and month swapped, or a weekday nobody said (#7180)', 
     expect(out.dropped).toBe(2);
   });
 
+  it('blanks an item "when" that names a weekday the transcript never says, even when it says no weekday at all (the module turns a weekday into a due date)', () => {
+    const out = checkSummary(JSON.stringify({ summary: '', decisions: [], items: [item('thứ sáu'), item('ngày mai')] }), [seg(0, 20, 'Nam', 'Em gửi báo giá cho khách A ngày mai nhé.')]);
+    expect(out.items.map((i) => i.when)).toEqual(['', 'ngày mai']);
+    expect(out.dropped).toBe(1);
+  });
+
   it('removes a decision or an item title that swaps the said date or names another weekday, and keeps the faithful ones', () => {
     const out = run({
       decisions: ['Họp lại trước ngày 5/3.', 'Họp lại trước ngày 3/5.', 'Họp lại vào thứ năm.', 'Họp lại vào thứ sáu.'],
