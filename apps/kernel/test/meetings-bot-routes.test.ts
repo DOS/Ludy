@@ -202,9 +202,10 @@ describe('the meeting bot routes at the edge (#6081)', () => {
       expect(await answer.json(), query).toMatchObject({ code: 'BAD_REQUEST' });
       expect(executed, query).toEqual([]);
     }
-    // The same piece with a whole number is past the gate and the shape checks: it reaches the body, which this app has no store for (a 5xx, not a 400), so the 400s above were about the claim alone.
-    const { chunk } = build(true, { rows: [session] });
-    expect((await chunk({ authorization: `Bearer ${GRANT}` }, `${base}&startedAgoMs=100`)).status).not.toBe(400);
+    // The same piece with a whole number is past the gate and the shape checks: it reaches the media key, which this app has none of (503), so the 400s above were about the claim alone.
+    const { chunk, executed } = build(true, { rows: [session] });
+    expect((await chunk({ authorization: `Bearer ${GRANT}` }, `${base}&startedAgoMs=100`)).status).toBe(503);
+    expect(executed).toEqual([]);
   });
 
   it('answer the same 401 when the org is not entitled to meetings, even if SQL returned a session row', async () => {
