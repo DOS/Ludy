@@ -142,6 +142,12 @@ export const DEPS_REACH: Readonly<Record<string, readonly Reach[]>> = {
   // The GitHub API adapter for modules/projects (@ludy/github, ADR-0060, #5157 Step 0 / #5158 Slice 1 / #5159 Slice 2): bound strictly to https://api.github.com via guardedRequest/egressFetch (maxRedirects: 0, private-IP DNS pinning).
   // Reached only by projects-github-hydrate and projects-github-outbound. Classified before the field exists (step 0, as for channels.misaAmis: the base copy of this suite must know it when the field lands).
   'channels.github': ['provider:github'],
+  // The GitLab API adapter for modules/projects (#7030 Step 0 / #7031 Slice 1, Wave 15B): fixed-host https://gitlab.com/api/v4 via guardedRequest (maxRedirects: 0, private-IP DNS pinning).
+  // Classified before the field exists (step 0, as for channels.github: the base copy of this suite must know it when the field lands).
+  'channels.gitlab': ['provider:gitlab'],
+  // The Bitbucket API adapter for modules/projects (#7030 Step 0 / #7031 Slice 1, Wave 15B): fixed-host https://api.bitbucket.org/2.0 via guardedRequest (maxRedirects: 0, private-IP DNS pinning).
+  // Classified before the field exists (step 0, as for channels.github: the base copy of this suite must know it when the field lands).
+  'channels.bitbucket': ['provider:bitbucket'],
   // The shipping carrier adapters for modules/crm (#6823, GHN first carrier): bound strictly to the carrier's official API hosts (online-gateway.ghn.vn / dev-online-gateway.ghn.vn) via guardedRequest/egressFetch (maxRedirects: 0).
   // Reached only by the CRM shipping worker job(s). Classified before the field exists (step 0, as for channels.misaAmis and channels.github: the base copy of this suite must know it when the field lands).
   'channels.shippingCarriers': ['provider:shipping'],
