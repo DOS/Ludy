@@ -76,6 +76,58 @@ describe('the handshakes', () => {
     expect(server.signaling()).toHaveLength(1);
   });
 
+  it('holds every stream address to the egress pre-check before its socket is opened, and ends as a bad address when it fails (#7100)', async () => {
+    const asked: string[] = [];
+    const blockedSignaling = await start({}, { checkAddress: async (address) => (asked.push(address), false) });
+    expect((await blockedSignaling.promise).reason).toBe('BAD_SERVER_URL');
+    expect(blockedSignaling.server.sockets).toHaveLength(0);
+    expect(asked).toEqual([SIGNALING_URL]);
+    // The signaling address passes, the media address Zoom answers with does not: no media socket, no reconnect loop.
+    const mediaAsked: string[] = [];
+    const blockedMedia = await start({}, { checkAddress: async (address) => (mediaAsked.push(address), address === SIGNALING_URL) });
+    expect((await blockedMedia.promise).reason).toBe('BAD_SERVER_URL');
+    expect(blockedMedia.server.media()).toHaveLength(0);
+    expect(blockedMedia.server.signaling()).toHaveLength(1);
+    expect(mediaAsked).toEqual([SIGNALING_URL, MEDIA_URL]);
+    const open = await start({}, { checkAddress: async () => true });
+    expect(open.server.addresses).toEqual([SIGNALING_URL, MEDIA_URL]);
+    endStream(open.server);
+    expect((await open.promise).reason).toBe('STREAM_ENDED');
+  });
+
+  it('treats a pre-check that fails (a lookup error) as a failed connection and tries again, and ignores a late answer of a dropped attempt (#7100)', async () => {
+    let calls = 0;
+    const late: Array<(isPublic: boolean) => void> = [];
+    const { server, clock, promise } = await start(
+      {},
+      {
+        checkAddress: (address) => {
+          calls += 1;
+          if (calls === 1) return Promise.reject(new Error('ENOTFOUND'));
+          if (calls === 2) return new Promise<boolean>((resolve) => late.push(resolve));
+          return Promise.resolve(address.length > 0);
+        },
+      },
+    );
+    expect(calls).toBe(1);
+    expect(server.sockets).toHaveLength(0);
+    // The first lookup failed: the stream is lost and comes back after the first backoff; the second lookup hangs until the handshake timer drops the attempt.
+    await clock.advance(3_000);
+    expect(calls).toBe(2);
+    await clock.advance(10_000);
+    // The second backoff is 6 s.
+    await clock.advance(6_000);
+    // The signaling address (call 3) passed and Zoom's media address (call 4) is checked the same way.
+    expect(calls).toBe(4);
+    expect(server.signaling()).toHaveLength(1);
+    // The hung attempt answers after it was dropped: it opens nothing.
+    late[0]?.(true);
+    await settle();
+    expect(server.signaling()).toHaveLength(1);
+    endStream(server);
+    expect((await promise).reason).toBe('STREAM_ENDED');
+  });
+
   it('ends on a handshake Zoom refuses for good (a bad signature), and tries again after one it may accept later', async () => {
     const refused = new FakeRtms();
     refused.script = { signalingStatus: 3 };
@@ -168,6 +220,21 @@ describe('a dropped stream', () => {
     expect(sink.pieces[0]?.bytes[44 + 10 * 32_000]).toBe(10);
   });
 
+  it('gives up after a number of reconnects in one run, even when each one worked, so a flapping stream cannot go on for ever (#7100)', async () => {
+    const { server, clock, promise } = await start();
+    for (let i = 0; i < 20; i += 1) {
+      server.last('media').drop();
+      // A reconnect that worked resets the backoff, so each wait is the first one.
+      await clock.advance(3_000);
+      expect(server.signaling()).toHaveLength(i + 2);
+      await feed(server, i, 1);
+    }
+    server.last('media').drop();
+    const result = await promise;
+    expect(result.reason).toBe('STREAM_LOST');
+    expect(server.signaling()).toHaveLength(21);
+  });
+
   it('gives up after about a minute of failed reconnects and still sends the audio it has', async () => {
     const { server, sink, clock, promise } = await start();
     await feed(server, 0, 20);
@@ -203,6 +270,53 @@ describe('the sink and the grant', () => {
     await settle();
     expect(sink.calls).toBe(1);
   });
+
+  it('ends with its own reason when the kernel calls a piece malformed (a 400), apart from a refused grant (#7100)', async () => {
+    const { server, sink, promise } = await start();
+    sink.default = 'rejected';
+    await feed(server, 0, 15);
+    const result = await promise;
+    expect(result.reason).toBe('CHUNK_REJECTED');
+    expect(sink.calls).toBe(1);
+    expect(server.sockets.every((socket) => socket.closed)).toBe(true);
+    server.last('media').deliver(audioMessage(second(1)));
+    await settle();
+    expect(sink.calls).toBe(1);
+  });
+
+  it('waits as long as the kernel asked (retry-after) before the next attempt, once, then goes back to the backoff (#7100)', async () => {
+    const { server, sink, clock, promise } = await start();
+    sink.answers.push({ answer: 'retry', afterMs: 5_000 }, 'retry', 'stored');
+    await feed(server, 0, 15);
+    expect(sink.calls).toBe(1);
+    await clock.advance(4_999);
+    expect(sink.calls).toBe(1);
+    await clock.advance(1);
+    expect(sink.calls).toBe(2);
+    // The ask was spent: the next wait is the plain backoff of the second retry (2 s).
+    await clock.advance(1_999);
+    expect(sink.calls).toBe(2);
+    await clock.advance(1);
+    expect(sink.calls).toBe(3);
+    endStream(server);
+    expect(await promise).toMatchObject({ reason: 'STREAM_ENDED', piecesStored: 1 });
+  });
+
+  it('ends at the kernel\'s piece limit instead of cutting a piece it would refuse (#7100)', async () => {
+    const { server, sink, promise } = await start({ expiresAtMs: 1_800_000_000_000 + 10 * 3_600_000, maxSeconds: 10 * 3_600 });
+    sink.keepPieces = false;
+    // 1000 pieces of 15 seconds; the run ends on the last one, whatever Zoom still sends.
+    for (let i = 0; i < 1_000 * 15; i += 1) {
+      server.last('media').deliver(audioMessage(second(i)));
+      // Let the pump send each piece as it is cut, so the buffer limit (two minutes of audio) is never reached.
+      if (i % 15 === 14) await settle();
+    }
+    await settle();
+    const result = await promise;
+    expect(result.reason).toBe('MAX_DURATION');
+    expect(sink.calls).toBe(1_000);
+    expect(sink.stored).toBe(1_000);
+  }, 60_000);
 
   it('tries a piece again with a backoff when the sink fails, and ends when it keeps failing', async () => {
     const ok = await start();

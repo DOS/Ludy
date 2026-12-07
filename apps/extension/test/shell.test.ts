@@ -90,6 +90,22 @@ describe('stored state', () => {
     expect(mismatchedSplit.apiAddress).toBe('https://api.ludy.vn');
   });
 
+  it('preserves optional orgName in stored state and drops accounts with non-string orgName', () => {
+    const withName = { ...account, orgName: 'Công ty TNHH Ludy' };
+    const loaded = readState({
+      appAddress: 'https://app.ludy.vn',
+      apiAddress: 'https://api.ludy.vn',
+      accounts: {
+        o1: withName,
+        o2: { ...account, orgId: 'o2', orgSlug: 'bad', orgName: 123 },
+      },
+      activeOrg: 'o1',
+      enabled: {},
+    });
+    expect(loaded.accounts.o1).toEqual(withName);
+    expect(loaded.accounts.o2).toBeUndefined();
+  });
+
   it('matches legacy Cloud scope addresses on upgraded Ludy Cloud state while rejecting non-Cloud and foreign origins', () => {
     const cloud = { appAddress: 'https://app.ludy.vn', apiAddress: 'https://api.ludy.vn' };
     expect(scopeAddressMatches('https://api.ludy.vn', cloud)).toBe(true);
@@ -122,6 +138,28 @@ describe('sign-in', () => {
     expect(parseConnectResult(`${redirect}?code=crc_x&org=cong-ty&state=other`, pkce, redirect)).toEqual({ error: 'invalid' });
     expect(parseConnectResult(`https://evil.example/connect?code=crc_x&org=a&state=s1`, pkce, redirect)).toEqual({ error: 'invalid' });
     expect(parseConnectResult(`${redirect}?error=access_denied&state=s1`, pkce, redirect)).toEqual({ error: 'access_denied' });
+  });
+
+  it('parses and sanitizes optional org_name from the connect redirect', () => {
+    const pkce = { verifier: 'v', challenge: 'c', state: 's1' };
+    const redirect = 'https://abcdefghijklmnopabcdefghijklmnop.chromiumapp.org/connect';
+    const rawName = encodeURIComponent('  \u0000Công ty\u001f Ludy\u007f  ');
+    expect(parseConnectResult(`${redirect}?code=crc_x&org=cong-ty&org_name=${rawName}&state=s1`, pkce, redirect)).toEqual({
+      code: 'crc_x',
+      org: 'cong-ty',
+      orgName: 'Công ty Ludy',
+    });
+    const longName = 'A'.repeat(150);
+    expect(parseConnectResult(`${redirect}?code=crc_x&org=cong-ty&org_name=${longName}&state=s1`, pkce, redirect)).toEqual({
+      code: 'crc_x',
+      org: 'cong-ty',
+      orgName: 'A'.repeat(120),
+    });
+    const emptyName = encodeURIComponent(' \u0007\n\t ');
+    expect(parseConnectResult(`${redirect}?code=crc_x&org=cong-ty&org_name=${emptyName}&state=s1`, pkce, redirect)).toEqual({
+      code: 'crc_x',
+      org: 'cong-ty',
+    });
   });
 
   it('narrows fallback sign-in scopes to meetings when /api/config omits modules or lacks matching features (#3742)', async () => {

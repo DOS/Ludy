@@ -31,6 +31,7 @@ test('the suggestion panel answers when no model is on, the editor still works, 
     const card = page.getByTestId('deal-card').filter({ hasText: 'Gói kế toán năm' });
     await expect(card).toBeVisible();
     await card.getByTestId('deal-card-open').click();
+    await page.getByTestId('deal-tab-quotes').click();
     await page.getByRole('button', { name: 'Tạo báo giá' }).click();
     await expect(page.getByTestId('quote-editor')).toBeVisible();
   });

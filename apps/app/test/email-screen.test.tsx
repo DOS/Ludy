@@ -530,9 +530,19 @@ describe('Email E4 UI panels (#541)', () => {
     }
   });
 
-  it('renders deterministic email lint checklist and campaign composer AI controls in vi and en (#546)', () => {
+  it('renders deterministic email lint checklist (compact warnings, auto-expanded errors) and decluttered campaign list in vi and en (#546, #7074)', () => {
     const cleanVi = renderWithIntl('vi', <EmailLintChecklist issues={[]} />);
     expect(cleanVi).toContain('email-lint-checklist');
+
+    const warningsOnlyEn = renderWithIntl(
+      'en',
+      <EmailLintChecklist
+        issues={[{ code: 'ALL_CAPS_SUBJECT', severity: 'warning', path: 'subject', detail: 'Subject is all uppercase' }]}
+      />,
+    );
+    expect(warningsOnlyEn).toContain('Warning (1)');
+    expect(warningsOnlyEn).toContain('Show details');
+    expect(warningsOnlyEn).not.toContain('Subject is all uppercase');
 
     const issuesEn = renderWithIntl(
       'en',
@@ -581,10 +591,14 @@ describe('Email E4 UI panels (#541)', () => {
     client.current.setQueryData(['email', 'campaigns', {}], { campaigns: [] });
 
     const campaignVi = renderWithIntl('vi', <EmailCampaignsPanel topics={[]} role="owner" />);
-    expect(campaignVi).toContain('email-campaign-lint-checklist');
+    expect(campaignVi).toContain('email-marketing-guard-card');
+    expect(campaignVi).toContain('+ Tạo chiến dịch');
+    expect(campaignVi).not.toContain('email-campaign-composer-sheet');
 
     const campaignEn = renderWithIntl('en', <EmailCampaignsPanel topics={[]} role="owner" />);
-    expect(campaignEn).toContain('email-campaign-lint-checklist');
+    expect(campaignEn).toContain('email-marketing-guard-card');
+    expect(campaignEn).toContain('+ Create campaign');
+    expect(campaignEn).not.toContain('email-campaign-composer-sheet');
   });
 
   it('shows the sender mailbox, the reply-to and the AI mark where a person submits or approves a campaign (#6451 review N2)', () => {
