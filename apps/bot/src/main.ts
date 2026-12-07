@@ -6,6 +6,7 @@
 // could not keep up; 64 the grant or configuration is not valid (malformed, expired, an address that is not allowed, or invalid BOT_KERNEL_URL); 78 BOT_KERNEL_URL is not configured.
 import { AllowlistError, GrantError, KernelUrlError, MAX_GRANT_BYTES, parseAllowedHosts, parseGrant, parseKernelUrl, type BotGrant } from './grant.ts';
 import { realSocket, runSession, type EndReason } from './session.ts';
+import { addressIsPublic } from './egress.ts';
 import { createHttpSink, exchangeGrant } from './sink.ts';
 
 const EXIT: Record<EndReason, number> = {
@@ -76,7 +77,7 @@ async function main(): Promise<number> {
   const sink = createHttpSink({ kernelUrl, token: exchanged.token });
   const abort = new AbortController();
   process.once('SIGTERM', () => abort.abort());
-  const result = await runSession(grant, { connect: realSocket, sink, allowedHosts: allowed, signal: abort.signal, log: (event, value) => console.error(value === undefined ? event : `${event} ${value}`) });
+  const result = await runSession(grant, { connect: realSocket, sink, allowedHosts: allowed, checkAddress: (address) => addressIsPublic(address), signal: abort.signal, log: (event, value) => console.error(value === undefined ? event : `${event} ${value}`) });
   console.error(`ended ${result.reason}`);
   return EXIT[result.reason];
 }

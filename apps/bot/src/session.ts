@@ -122,6 +122,8 @@ export interface SessionDeps {
   connect: Connect;
   sink: ChunkSink;
   allowedHosts: readonly string[];
+  // The egress pre-check (egress.ts) for each stream address, before its socket is opened: false ends the run as BAD_SERVER_URL, a rejection counts as a failed connection. Unset in the tests that do not need it.
+  checkAddress?: (address: string) => Promise<boolean>;
   clock?: Clock;
   signal?: AbortSignal;
   log?: (event: LogEvent, value?: number) => void;
@@ -193,7 +195,10 @@ export async function runSession(grant: BotGrant, deps: SessionDeps): Promise<Se
       // A socket that cannot be closed is already gone.
     }
   };
+  // Counts the connection attempts: a pre-check that answers after its attempt was dropped (a lost stream, a newer attempt) opens nothing.
+  let attemptNo = 0;
   const closeSockets = (): void => {
+    attemptNo += 1;
     detach(signaling);
     detach(media);
     signaling = null;
@@ -431,11 +436,35 @@ export async function runSession(grant: BotGrant, deps: SessionDeps): Promise<Se
       return null;
     }
   };
+  // Opens the socket once the egress pre-check (when there is one) has passed it; the caller's `attach` runs with the socket, in the same turn when there is no pre-check.
+  const openChecked = (address: string, attach: (socket: SocketLike) => void): void => {
+    const check = deps.checkAddress;
+    const openNow = (): void => {
+      const socket = open(address);
+      if (!socket) return lost();
+      attach(socket);
+    };
+    if (!check) return openNow();
+    const mine = attemptNo;
+    void Promise.resolve()
+      .then(() => check(address))
+      .then(
+        (isPublic) => {
+          if (ended || mine !== attemptNo) return;
+          if (!isPublic) return end('BAD_SERVER_URL');
+          openNow();
+        },
+        () => {
+          if (!ended && mine === attemptNo) lost();
+        },
+      );
+  };
   const connectMedia = (address: string): void => {
     detach(media);
     medSeq = 0;
-    const socket = open(address);
-    if (!socket) return lost();
+    openChecked(address, attachMedia);
+  };
+  const attachMedia = (socket: SocketLike): void => {
     media = socket;
     socket.onopen = () => {
       send(socket, {
@@ -457,8 +486,12 @@ export async function runSession(grant: BotGrant, deps: SessionDeps): Promise<Se
     closeSockets();
     sigSeq = 0;
     log('connecting');
-    const socket = open(grant.stream.serverUrl);
-    if (!socket) return lost();
+    clear(handshakeTimer);
+    // The handshake timer covers the pre-check as well, so a hung lookup is a lost stream and not a hang.
+    handshakeTimer = timer(() => lost(), HANDSHAKE_TIMEOUT_MS);
+    openChecked(grant.stream.serverUrl, attachSignaling);
+  };
+  const attachSignaling = (socket: SocketLike): void => {
     signaling = socket;
     socket.onopen = () => {
       // buffer_data false: Zoom keeps up to 60 seconds of audio from before a client connects; none of it is wanted (nothing is taken before the recorder's notice was confirmed).
@@ -474,8 +507,6 @@ export async function runSession(grant: BotGrant, deps: SessionDeps): Promise<Se
     };
     socket.onmessage = onSignaling;
     socket.onclose = () => lost();
-    clear(handshakeTimer);
-    handshakeTimer = timer(() => lost(), HANDSHAKE_TIMEOUT_MS);
   };
 
   // ---- Start.

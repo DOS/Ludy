@@ -1,0 +1,76 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// The egress pre-check for the Zoom stream addresses (#7100): before the bot opens a WebSocket it resolves the host and refuses the connection when ANY answer is an address that is not a public one (private, loopback,
+// link-local and the cloud metadata address, CGNAT, unspecified, multicast, ULA, IPv4-mapped and the IPv6 forms that carry an IPv4 address). It is a PRE-CHECK only: the connect resolves the name again, so a hostile DNS
+// answer can differ between the check and the connect (rebinding). The container's firewall rule (outbound only to the Zoom media hosts and the kernel, see the runbook) stays the fence; this narrows the window and
+// makes a misconfigured or hostile address fail with a clear end reason. It is applied to the stream addresses alone, never to the kernel's address (BOT_KERNEL_URL is the kernel on the private bot network).
+import { lookup as dnsLookup } from 'node:dns/promises';
+import { BlockList, isIP } from 'node:net';
+
+export const EGRESS_LOOKUP_TIMEOUT_MS = 5_000;
+
+export type LookupAnswer = { address: string; family: number };
+export type Lookup = (host: string) => Promise<LookupAnswer[]>;
+const systemLookup: Lookup = (host) => dnsLookup(host, { all: true, verbatim: true });
+
+const BLOCKED = new BlockList();
+const V4: ReadonlyArray<readonly [string, number]> = [
+  ['0.0.0.0', 8], // unspecified and "this network"
+  ['10.0.0.0', 8], // private
+  ['100.64.0.0', 10], // CGNAT (carries 100.100.100.200, a metadata address)
+  ['127.0.0.0', 8], // loopback
+  ['169.254.0.0', 16], // link-local, the metadata address 169.254.169.254
+  ['172.16.0.0', 12], // private
+  ['192.0.0.0', 24], // IETF protocol assignments
+  ['192.168.0.0', 16], // private
+  ['198.18.0.0', 15], // benchmarking, often used inside a network
+  ['224.0.0.0', 4], // multicast
+  ['240.0.0.0', 4], // reserved, and the broadcast address
+];
+const V6: ReadonlyArray<readonly [string, number]> = [
+  ['::', 96], // unspecified, loopback and the deprecated IPv4-compatible forms
+  ['::ffff:0:0', 96], // IPv4-mapped
+  ['64:ff9b::', 96], // NAT64, carries an IPv4 address
+  ['100::', 64], // discard-only
+  ['2002::', 16], // 6to4, carries an IPv4 address
+  ['fc00::', 7], // ULA (carries the metadata address fd00:ec2::254)
+  ['fe80::', 10], // link-local
+  ['fec0::', 10], // site-local, deprecated
+  ['ff00::', 8], // multicast
+];
+for (const [net, prefix] of V4) BLOCKED.addSubnet(net, prefix, 'ipv4');
+for (const [net, prefix] of V6) BLOCKED.addSubnet(net, prefix, 'ipv6');
+
+// True for an address that is not a public one; an answer that is not an IP address at all is blocked too (fail closed).
+export function isBlockedAddress(address: string): boolean {
+  const bare = (address.split('%')[0] ?? '').replace(/^\[|\]$/g, '');
+  const family = isIP(bare);
+  if (family === 0) return true;
+  return BLOCKED.check(bare, family === 4 ? 'ipv4' : 'ipv6');
+}
+
+async function withTimeout<T>(work: Promise<T>, ms: number): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    return await Promise.race([
+      work,
+      new Promise<never>((_resolve, reject) => {
+        timer = setTimeout(() => reject(new Error('EGRESS_LOOKUP_TIMEOUT')), ms);
+      }),
+    ]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+// Resolves to false when the address cannot be read, names no host, or any answer is blocked. A lookup that fails or times out rejects: the caller treats that as a failed connection (a retry), not as a bad address.
+export async function addressIsPublic(address: string, lookup: Lookup = systemLookup, timeoutMs: number = EGRESS_LOOKUP_TIMEOUT_MS): Promise<boolean> {
+  let host: string;
+  try {
+    host = new URL(address).hostname.replace(/^\[|\]$/g, '');
+  } catch {
+    return false;
+  }
+  if (host === '') return false;
+  const answers = await withTimeout(lookup(host), timeoutMs);
+  return answers.length > 0 && answers.every((answer) => !isBlockedAddress(answer.address));
+}

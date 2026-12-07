@@ -33,6 +33,12 @@ What the bot is, in one paragraph: a recorder (and only the recorder of a meetin
 - No token, no meeting number and no Zoom answer is logged, audited or returned: a failure is a short code (`connection_expired`, `platform_refused`, `platform_unavailable`).
 - Zoom answering 200, 202 or 204 means "taken", not "streaming": the stream is announced by the `meeting.rtms_started` notice, and the host may still refuse.
 
+## The egress pre-check (#7100)
+
+Before the bot opens a stream socket (signaling or media) it resolves the host and refuses the connection when any answer is a private, loopback, link-local (the cloud metadata address included), CGNAT, unspecified, multicast, ULA, IPv4-mapped or IPv4-carrying IPv6 address. The run then ends as `BAD_SERVER_URL` (exit code 12), with no reconnect loop. A lookup that fails or takes more than 5 seconds counts as a failed connection and is retried like a dropped stream.
+
+It is a pre-check only: the connect resolves the name again, so a hostile DNS answer can differ between the check and the connect. The firewall rule above stays the fence. The check is not applied to `BOT_KERNEL_URL` (the kernel sits on the private bot network), and an operator-listed IP in `BOT_ALLOWED_HOSTS` gets no exception: a private address is refused even when listed.
+
 ## When something fails
 
 - `connection_expired`: the member's Zoom grant is gone or refused; the member connects Zoom again.
