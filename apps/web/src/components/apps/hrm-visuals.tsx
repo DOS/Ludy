@@ -199,7 +199,7 @@ export function TimekeepingAndLeaveVisual({ dict, copy }: Props) {
   return (
     <div className="flex min-w-0 flex-col gap-4">
       <VerticalBarChart
-        title={isVi ? 'Giờ làm thêm trong tháng theo tuần (giờ)' : 'Monthly overtime hours by staff (hours)'}
+        title={isVi ? 'Giờ làm thêm trong tháng theo nhân viên (giờ)' : 'Monthly overtime hours by staff (hours)'}
         subtitle={isVi ? 'Trần luật 40h/tháng' : 'Statutory cap 40h/mo'}
         ariaLabel={isVi ? 'Biểu đồ cột giờ làm thêm tháng so với ngưỡng trần 40 giờ theo Bộ luật Lao động' : 'Bar chart of monthly overtime hours against the 40-hour statutory cap'}
         capValue={40}

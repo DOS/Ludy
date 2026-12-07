@@ -236,7 +236,7 @@ export function DonutChart({
             {centerSub}
           </text>
         </svg>
-        <ul className="flex min-w-0 flex-1 flex-col gap-2 text-xs">
+        <ul className="flex w-full min-w-0 flex-1 flex-col gap-2 text-xs">
           {segments.map((seg) => (
             <li key={seg.label} className="flex items-center justify-between gap-2">
               <span className="flex min-w-0 items-center gap-2 text-muted">

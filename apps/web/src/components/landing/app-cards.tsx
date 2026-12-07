@@ -29,7 +29,7 @@ const BENTO_SPANS: Record<AppKey, string> = {
 function PreviewFinance({ p }: { p: Dictionary['appCards']['previews']['finance'] }) {
   return (
     <div className="flex flex-col gap-2 rounded-lg border border-line bg-bg p-3 text-xs">
-      <div className="flex items-center justify-between gap-2 text-[11px] font-medium text-muted">
+      <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] font-medium text-muted">
         <span>{p.header}</span>
         <div className="flex items-center gap-2">
           <MiniSparkline values={[28, 34, 31, 42, 39, 52]} tone="ok" />
@@ -67,7 +67,7 @@ function PreviewFinance({ p }: { p: Dictionary['appCards']['previews']['finance'
 function PreviewTeamwork({ p }: { p: Dictionary['appCards']['previews']['teamwork'] }) {
   return (
     <div className="flex flex-col gap-2 rounded-lg border border-line bg-bg p-3 text-xs">
-      <div className="flex items-center justify-between gap-2 text-[11px] font-medium text-muted">
+      <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] font-medium text-muted">
         <span>{p.header}</span>
         <MiniBarStrip values={[5, 8, 6, 9, 7, 10]} tone="accent" />
       </div>
@@ -97,7 +97,7 @@ function PreviewTeamwork({ p }: { p: Dictionary['appCards']['previews']['teamwor
 function PreviewEngage({ p }: { p: Dictionary['appCards']['previews']['engage'] }) {
   return (
     <div className="flex flex-col gap-2 rounded-lg border border-line bg-bg p-3 text-xs">
-      <div className="flex items-center justify-between gap-2 text-[11px]">
+      <div className="flex flex-wrap items-center justify-between gap-2 text-[11px]">
         <span className="font-medium text-muted">{p.channel}</span>
         <div className="flex items-center gap-2">
           <MiniSparkline values={[12, 18, 16, 24, 29, 34]} tone="accent" />
@@ -148,7 +148,7 @@ function PreviewSign({ p }: { p: Dictionary['appCards']['previews']['sign'] }) {
 function PreviewHr({ p }: { p: Dictionary['appCards']['previews']['hr'] }) {
   return (
     <div className="flex flex-col gap-2 rounded-lg border border-line bg-bg p-3 text-xs">
-      <div className="flex items-center justify-between gap-2 text-[11px]">
+      <div className="flex flex-wrap items-center justify-between gap-2 text-[11px]">
         <span className="font-medium text-muted">{p.header}</span>
         <div className="flex items-center gap-2">
           <MiniBarStrip values={[22, 25, 24, 26, 25, 26]} tone="ok" />
@@ -170,7 +170,7 @@ function PreviewHr({ p }: { p: Dictionary['appCards']['previews']['hr'] }) {
 function PreviewAi({ p }: { p: Dictionary['appCards']['previews']['ai'] }) {
   return (
     <div className="flex flex-col gap-2.5 rounded-lg border border-line bg-bg p-3 text-xs">
-      <div className="flex items-center justify-between gap-2 text-[11px]">
+      <div className="flex flex-wrap items-center justify-between gap-2 text-[11px]">
         <span className="font-medium text-muted">{p.header}</span>
         <div className="flex items-center gap-2">
           <MiniSparkline values={[18, 22, 26, 35, 44, 52]} tone="warn" />
