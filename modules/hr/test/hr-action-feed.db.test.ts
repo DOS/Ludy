@@ -715,7 +715,7 @@ suite('HR Weekly Unified Action Feed (#6971, Stage 14A)', () => {
       shiftTemplateId: tplId,
       workDate: '2026-12-04',
     });
-    await o.exec(o.staffEng, 'hr.self.shift_swap.submit', {
+    const mgrTargetSwap = await o.exec<{ id: string }>(o.staffEng, 'hr.self.shift_swap.submit', {
       requesterAssignmentId: assign1.id,
       targetEmployeeId: engMgrEmp.employeeId,
       reason: 'Đổi ca với quản lý',
@@ -727,7 +727,7 @@ suite('HR Weekly Unified Action Feed (#6971, Stage 14A)', () => {
       dueDate: '2026-11-26',
     });
 
-    await o.exec(o.staffEng, 'hr.self.shift_swap.submit', {
+    const peerSwap = await o.exec<{ id: string }>(o.staffEng, 'hr.self.shift_swap.submit', {
       requesterAssignmentId: assign2.id,
       targetEmployeeId: engPeerEmp.employeeId,
       reason: 'Đổi ca với đồng nghiệp',
@@ -743,6 +743,48 @@ suite('HR Weekly Unified Action Feed (#6971, Stage 14A)', () => {
     );
     const feedAfterPeerErased = await o.query<HrActionFeedResult>(o.mgrEng, 'hr.action_feed', { now: asOf });
     expect(feedAfterPeerErased.items.find((i) => i.id === 'pending-approvals-l1')?.count).toBe(1);
+
+    // Direct SQL regression checks for ludy_hr.shift_swap_employees_active(uuid, uuid) as ludy_tenant:
+    // verifies role, caller authorization (owner/admin/L1 dept manager/participant), erased check, and ctx_le_scope().
+    const checkShiftSwapActive = async (userId: string, swapId: string): Promise<boolean> =>
+      createDb(appPool)
+        .transaction()
+        .execute(async (trx) => {
+          await sql`SELECT ludy_kernel.enter_user_context(${o.orgId}::uuid, ${contextToken(userId, o.orgId)}::text)`.execute(
+            trx,
+          );
+          await sql`SET LOCAL ROLE ludy_tenant`.execute(trx);
+          const res = await sql<{ active: boolean }>`
+            SELECT ludy_hr.shift_swap_employees_active(${o.orgId}::uuid, ${swapId}::uuid) AS active
+          `.execute(trx);
+          return res.rows[0]?.active ?? false;
+        });
+
+    // Authorized callers with matching ctx_le_scope() get true for an active swap, false when a participant is erased.
+    expect(await checkShiftSwapActive(o.owner, mgrTargetSwap.id)).toBe(true);
+    expect(await checkShiftSwapActive(o.admin, mgrTargetSwap.id)).toBe(true);
+    expect(await checkShiftSwapActive(o.mgrEng, mgrTargetSwap.id)).toBe(true);
+    expect(await checkShiftSwapActive(o.staffEng, mgrTargetSwap.id)).toBe(true);
+    expect(await checkShiftSwapActive(o.owner, peerSwap.id)).toBe(false);
+
+    // Unauthorized callers (non-manager member in another dept, non-manager member, other-dept manager, viewer) get false.
+    expect(await checkShiftSwapActive(o.staffSales, mgrTargetSwap.id)).toBe(false);
+    expect(await checkShiftSwapActive(o.nonMgr, mgrTargetSwap.id)).toBe(false);
+    expect(await checkShiftSwapActive(o.mgrSales, mgrTargetSwap.id)).toBe(false);
+    expect(await checkShiftSwapActive(o.viewer, mgrTargetSwap.id)).toBe(false);
+
+    // Caller whose ctx_le_scope() excludes the swap's legal_entity_id gets false even if L1 manager and participant.
+    await o.exec(
+      o.owner,
+      'kernel.member.role.assign',
+      {
+        userId: o.mgrEng,
+        roleKey: 'external_accountant',
+        legalEntityId: branchId,
+      },
+      asMfa(o.owner),
+    );
+    expect(await checkShiftSwapActive(o.mgrEng, mgrTargetSwap.id)).toBe(false);
 
     // MODULE_OFF gating: disabling 'hr' rejects runtime query with MODULE_OFF and direct ludy_tenant handler returns empty
     await o.exec(o.owner, 'kernel.org.set_app', { module: 'hr', enabled: false });
