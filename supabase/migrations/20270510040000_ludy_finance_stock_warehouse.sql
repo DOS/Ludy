@@ -123,3 +123,85 @@ ALTER TABLE ludy_finance.stock_count
 CREATE INDEX IF NOT EXISTS stock_count_warehouse_idx
   ON ludy_finance.stock_count (org_id, legal_entity_id, warehouse_id)
   WHERE warehouse_id IS NOT NULL;
+
+-- Scope stock_count_matches_books to v_count.warehouse_id when a per-warehouse count is confirmed with no voucher.
+CREATE OR REPLACE FUNCTION ludy_finance.stock_count_matches_books(p_org uuid, p_count uuid) RETURNS boolean
+LANGUAGE plpgsql STABLE SET search_path = pg_catalog, pg_temp AS $$
+DECLARE
+  v_count ludy_finance.stock_count%ROWTYPE;
+  v_period_id uuid;
+  v_from_date date;
+  v_default_wh uuid;
+BEGIN
+  SELECT * INTO v_count FROM ludy_finance.stock_count c WHERE c.org_id = p_org AND c.id = p_count;
+  IF NOT FOUND THEN
+    RETURN false;
+  END IF;
+  IF NOT EXISTS (
+    SELECT 1
+    FROM ludy_finance.stock_count_line l
+    WHERE l.org_id = p_org AND l.legal_entity_id = v_count.legal_entity_id AND l.count_id = p_count
+  ) THEN
+    RETURN false;
+  END IF;
+  IF v_count.warehouse_id IS NOT NULL THEN
+    SELECT w.id INTO v_default_wh
+    FROM ludy_finance.stock_warehouse w
+    WHERE w.org_id = p_org
+      AND w.legal_entity_id = v_count.legal_entity_id
+      AND w.is_default
+    LIMIT 1;
+    RETURN NOT EXISTS (
+      SELECT 1
+      FROM ludy_finance.stock_count_line l
+      WHERE l.org_id = p_org
+        AND l.legal_entity_id = v_count.legal_entity_id
+        AND l.count_id = p_count
+        AND l.counted_quantity IS DISTINCT FROM coalesce((
+          SELECT pg_catalog.sum(m.quantity)
+          FROM ludy_finance.stock_move m
+          WHERE m.org_id = p_org
+            AND m.legal_entity_id = v_count.legal_entity_id
+            AND m.item_id = l.item_id
+            AND m.move_date <= v_count.count_date
+            AND COALESCE(m.warehouse_id, v_default_wh) = v_count.warehouse_id
+        ), 0)
+    );
+  END IF;
+  SELECT p.id, (p.period_month + interval '1 month')::date
+  INTO v_period_id, v_from_date
+  FROM ludy_finance.stock_period p
+  WHERE p.org_id = p_org
+    AND p.legal_entity_id = v_count.legal_entity_id
+    AND p.period_month < pg_catalog.date_trunc('month', v_count.count_date)::date
+  ORDER BY p.period_month DESC
+  LIMIT 1;
+  RETURN NOT EXISTS (
+    SELECT 1
+    FROM ludy_finance.stock_count_line l
+    WHERE l.org_id = p_org
+      AND l.legal_entity_id = v_count.legal_entity_id
+      AND l.count_id = p_count
+      AND l.counted_quantity IS DISTINCT FROM (
+        coalesce((
+          SELECT spi.closing_quantity
+          FROM ludy_finance.stock_period_item spi
+          WHERE v_period_id IS NOT NULL
+            AND spi.org_id = p_org
+            AND spi.period_id = v_period_id
+            AND spi.item_id = l.item_id
+        ), 0) +
+        coalesce((
+          SELECT pg_catalog.sum(m.quantity)
+          FROM ludy_finance.stock_move m
+          WHERE m.org_id = p_org
+            AND m.legal_entity_id = v_count.legal_entity_id
+            AND m.item_id = l.item_id
+            AND m.move_date <= v_count.count_date
+            AND (v_from_date IS NULL OR m.move_date >= v_from_date)
+        ), 0)
+      )
+  );
+END $$;
+REVOKE ALL ON FUNCTION ludy_finance.stock_count_matches_books(uuid, uuid) FROM PUBLIC, ludy_app, ludy_worker;
+GRANT EXECUTE ON FUNCTION ludy_finance.stock_count_matches_books(uuid, uuid) TO ludy_tenant, ludy_definer_tenant;

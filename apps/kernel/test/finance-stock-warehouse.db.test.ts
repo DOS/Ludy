@@ -378,8 +378,8 @@ suite('stock warehouses (#7040)', () => {
   it('rejects cross-entity warehouse references', async () => {
     const o = await org();
     const [le2] = await rows<{ id: string }>(
-      "INSERT INTO ludy_kernel.legal_entity (org_id, name, kind, is_default) VALUES ($1, 'Chi nhánh 2', 'company', false) RETURNING id::text AS id",
-      [o.orgId],
+      "INSERT INTO ludy_kernel.legal_entity (org_id, name, kind, is_default, created_by) VALUES ($1, 'Chi nhánh 2', 'company', false, $2) RETURNING id::text AS id",
+      [o.orgId, o.owner],
     );
     const entity2Id = le2?.id as string;
     const whLe2 = await execute<{ id: string }>(o, 'finance.stock_warehouse.save', {

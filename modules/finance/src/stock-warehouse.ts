@@ -307,13 +307,12 @@ export const stockWarehouseSetActive = defineCommand({
           'Không thể ngừng sử dụng kho mặc định; hãy chọn kho mặc định khác trước',
         );
       }
-      const defaultId = await readDefaultWarehouseId(ctx, row.legal_entity_id);
       const { rows: nonZero } = await sql<{ one: number }>`
         SELECT 1 AS one
         FROM ludy_finance.stock_move m
         WHERE m.org_id = ${ctx.orgId}::uuid
           AND m.legal_entity_id = ${row.legal_entity_id}::uuid
-          AND COALESCE(m.warehouse_id, ${defaultId}::uuid) = ${row.id}::uuid
+          AND m.warehouse_id = ${row.id}::uuid
         GROUP BY m.item_id
         HAVING pg_catalog.sum(m.quantity) <> 0
         LIMIT 1`.execute(ctx.trx);
