@@ -129,6 +129,7 @@ export const en = {
       time: 'Time',
       analytics: 'Analytics',
       portal: 'Client Portal',
+      automations: 'Automations',
     },
     projectNavCustomize: {
       toggleProjectsList: 'Expand or collapse projects list',
@@ -137,6 +138,13 @@ export const en = {
       title: 'Customize project navigation',
       description: 'Choose how project sections appear across your workspace. Changes apply live immediately.',
       groupLabel: 'Project navigation mode',
+      tabsSectionLabel: 'Visible project tabs',
+      tabs: {
+        automations: {
+          title: 'Automations tab',
+          description: 'Show a dedicated Automations tab in the project header and sidebar for quick rule management and dry-run previews.',
+        },
+      },
       done: 'Done',
       modes: {
         tabbed: {
@@ -18881,6 +18889,7 @@ export const en = {
       viewTriage: 'Triage',
       viewAnalytics: 'Analytics',
       viewPortal: 'Client Portal',
+      viewAutomations: 'Automations',
       viewNotes: 'Notes',
       workItemsTab: 'Work items',
       cyclesTab: 'Cycles',
@@ -20871,6 +20880,20 @@ export const en = {
       tiers: {
         tier1: 'Tier 1 (Auto)',
         tier2: 'Tier 2 (Approval)',
+      },
+      dryRun: {
+        runBtn: 'Dry-run on open tasks',
+        runningBtn: 'Simulating...',
+        ruleBtn: 'Dry-run',
+        builderLabel: 'Builder draft',
+        resultTitle: 'Dry-run preview',
+        noChangesNotice: 'No changes applied',
+        summary: 'Matched {matched} of {evaluated} open tasks.',
+        truncatedNotice: 'Evaluated the most recent {max} open tasks for speed.',
+        clearBtn: 'Clear',
+        plannedActionsHeading: 'Planned actions',
+        matchedTasksHeading: 'Matching open tasks',
+        noMatches: 'No open tasks currently match these conditions.',
       },
       form: {
         createHeading: 'Add deterministic rule',
@@ -29771,6 +29794,7 @@ export const en = {
         },
         queue_wake: 'Queue an ID-only MCP agent wake from an automation rule',
         queue_webhook: 'Queue an outbound HTTPS webhook delivery from an automation rule',
+        simulate: 'Simulate a project automation rule against open tasks (read-only dry run)',
         rule: {
           create: 'Create a project automation rule',
           delete: 'Delete a project automation rule',

@@ -256,6 +256,8 @@ import {
   zProjectAutomationRuleUpdateInput,
   zProjectAutomationRunsListInput,
   zProjectAutomationRunsListResult,
+  zProjectAutomationSimulateInput,
+  zProjectAutomationSimulateResult,
   zProjectAutomationVySuggestInput,
   zProjectAutomationVySuggestResult,
 } from './projects-automations.ts';
@@ -1296,6 +1298,7 @@ export const projectsContract = {
       .output(z.strictObject({ proposal: zProjectAutomationProposal })),
     draftRule: oc.input(zProjectAutomationDraftRuleInput).output(zProjectAutomationDraftRuleResult),
     vySuggest: oc.input(zProjectAutomationVySuggestInput).output(zProjectAutomationVySuggestResult),
+    simulate: oc.input(zProjectAutomationSimulateInput).output(zProjectAutomationSimulateResult),
   },
 };
 

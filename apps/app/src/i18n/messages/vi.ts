@@ -127,6 +127,7 @@ export const vi = {
       time: 'Giờ công',
       analytics: 'Phân tích',
       portal: 'Cổng khách hàng',
+      automations: 'Tự động hóa',
     },
     projectNavCustomize: {
       toggleProjectsList: 'Mở rộng hoặc thu gọn danh sách dự án',
@@ -135,6 +136,13 @@ export const vi = {
       title: 'Tùy chỉnh điều hướng dự án',
       description: 'Chọn cách hiển thị các mục của dự án phù hợp với thói quen làm việc của bạn. Thay đổi có hiệu lực ngay lập tức.',
       groupLabel: 'Chế độ điều hướng dự án',
+      tabsSectionLabel: 'Mục hiển thị trên dự án',
+      tabs: {
+        automations: {
+          title: 'Tab Tự động hóa',
+          description: 'Hiển thị tab Tự động hóa riêng trên thanh tiêu đề dự án và thanh bên để quản lý quy tắc và chạy thử nhanh.',
+        },
+      },
       done: 'Xong',
       modes: {
         tabbed: {
@@ -18884,6 +18892,7 @@ export const vi = {
       viewTriage: 'Phân loại',
       viewAnalytics: 'Phân tích',
       viewPortal: 'Cổng khách hàng',
+      viewAutomations: 'Tự động hóa',
       viewNotes: 'Ghi chú',
       workItemsTab: 'Công việc',
       cyclesTab: 'Chu kỳ',
@@ -20874,6 +20883,20 @@ export const vi = {
       tiers: {
         tier1: 'Tầng 1 (Tự động)',
         tier2: 'Tầng 2 (Cần duyệt)',
+      },
+      dryRun: {
+        runBtn: 'Chạy thử trên việc hiện có',
+        runningBtn: 'Đang chạy thử...',
+        ruleBtn: 'Chạy thử',
+        builderLabel: 'Bản nháp trình dựng',
+        resultTitle: 'Kết quả chạy thử',
+        noChangesNotice: 'Không thay đổi dữ liệu',
+        summary: 'Khớp {matched}/{evaluated} công việc đang mở.',
+        truncatedNotice: 'Chỉ đánh giá tối đa {max} công việc mở gần nhất để đảm bảo tốc độ.',
+        clearBtn: 'Đóng',
+        plannedActionsHeading: 'Hành động dự kiến',
+        matchedTasksHeading: 'Công việc sẽ khớp điều kiện',
+        noMatches: 'Không có công việc đang mở nào khớp với điều kiện hiện tại.',
       },
       form: {
         createHeading: 'Thêm quy tắc Tầng 1',
@@ -29775,6 +29798,7 @@ export const vi = {
         },
         queue_wake: 'Xếp hàng đánh thức tác tử MCP chỉ chứa mã định danh từ quy tắc',
         queue_webhook: 'Xếp hàng gọi webhook HTTPS ra ngoài từ quy tắc tự động hóa',
+        simulate: 'Chạy thử quy tắc tự động hóa trên các công việc đang mở (chỉ đọc, không thay đổi dữ liệu)',
         rule: {
           create: 'Tạo một quy tắc tự động hóa cho dự án',
           delete: 'Xóa một quy tắc tự động hóa của dự án',

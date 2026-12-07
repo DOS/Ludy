@@ -8618,6 +8618,7 @@ export function createRpcHandler(
       },
       automations: {
         rulesList: os.projects.automations.rulesList.handler(projectsQuery('projects.automation.rule.list')),
+        simulate: os.projects.automations.simulate.handler(projectsQuery('projects.automation.simulate')),
         ruleCreate: os.projects.automations.ruleCreate.handler(projectsCommand('projects.automation.rule.create')),
         ruleUpdate: os.projects.automations.ruleUpdate.handler(projectsCommand('projects.automation.rule.update')),
         ruleDelete: os.projects.automations.ruleDelete.handler(projectsCommand('projects.automation.rule.delete')),

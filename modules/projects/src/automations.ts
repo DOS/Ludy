@@ -11,6 +11,7 @@ import {
   PROJECT_AUTOMATION_RECURSION_DEPTH_MAX,
   PROJECT_AUTOMATION_RULES_ENABLED_MAX,
   PROJECT_AUTOMATION_RUNS_LIST_DEFAULT,
+  PROJECT_AUTOMATION_SIMULATE_TASKS_MAX,
   PROJECT_AUTOMATION_SUBTASKS_MAX,
   PROJECT_AUTOMATION_PORTAL_REPLY_MAX,
   PROJECT_TASK_LABELS_MAX,
@@ -30,6 +31,7 @@ import {
   zProjectAutomationRuleUpdateFields,
   zProjectAutomationRulesListInput,
   zProjectAutomationRunsListInput,
+  zProjectAutomationSimulateInput,
   zProjectAutomationVySuggestInput,
   zProjectAutomationWakeQueueInput,
   zProjectAutomationWebhookQueueInput,
@@ -48,6 +50,9 @@ import {
   type ProjectAutomationRuleView,
   type ProjectAutomationRunStatus,
   type ProjectAutomationRunView,
+  type ProjectAutomationSimulateActionPreview,
+  type ProjectAutomationSimulateMatch,
+  type ProjectAutomationSimulateResult,
   type ProjectAutomationTriggerEvent,
   type ProjectAutomationVyActionType,
   type ProjectCustomField,
@@ -3014,10 +3019,194 @@ export const projectAutomationCommands = [
   projectAutomationQueueWake,
 ];
 
+const TIER2_SIMULATE_ACTION_TYPES = new Set<string>([
+  'send_portal_reply',
+  'bulk_edit',
+  'change_committed_due_date',
+]);
+
+function simulateActionTier(actionType: string): 1 | 2 {
+  if (actionType.startsWith('vy_') || TIER2_SIMULATE_ACTION_TYPES.has(actionType)) {
+    return 2;
+  }
+  return 1;
+}
+
+export const projectAutomationSimulate = defineQuery({
+  name: 'projects.automation.simulate',
+  input: zProjectAutomationSimulateInput,
+  access: READERS,
+  handler: async (ctx, input): Promise<ProjectAutomationSimulateResult> => {
+    userOf(ctx.actor);
+    const project = await loadProject(ctx.trx, ctx.orgId, input.projectId, false);
+    const now = new Date();
+
+    const [bindingRow, rawTaskRows] = await Promise.all([
+      ctx.trx
+        .selectFrom('ludy_projects.github_project_binding')
+        .select(['github_enabled', 'task_key_prefix'])
+        .where('org_id', '=', ctx.orgId)
+        .where('project_id', '=', project.id)
+        .executeTakeFirst(),
+      ctx.trx
+        .selectFrom('ludy_projects.project_task as pt')
+        .innerJoin('ludy_kernel.task as t', (join) => join.onRef('t.org_id', '=', 'pt.org_id').onRef('t.id', '=', 'pt.task_id'))
+        .leftJoin('ludy_kernel.position as pos', (join) =>
+          join.onRef('pos.org_id', '=', 't.org_id').onRef('pos.id', '=', 't.assignee_position_id'),
+        )
+        .select([
+          'pt.id as project_task_id',
+          'pt.task_id',
+          'pt.task_number',
+          'pt.priority',
+          'pt.issue_type',
+          'pt.column_id',
+          'pt.cycle_id',
+          'pt.milestone_id',
+          'pt.parent_project_task_id',
+          't.title',
+          't.description',
+          't.status',
+          't.assignee_position_id',
+          't.created_by_id',
+          't.legal_entity_id',
+          't.tainted',
+          't.checkout_run_id',
+          't.lock_expires_at',
+          't.due',
+          'pos.holder_user_id as assignee_user_id',
+        ])
+        .where('pt.org_id', '=', ctx.orgId)
+        .where('pt.project_id', '=', project.id)
+        .where('t.status', 'not in', ['done', 'cancelled'])
+        .orderBy('pt.created_at', 'desc')
+        .orderBy('pt.id', 'asc')
+        .limit(PROJECT_AUTOMATION_SIMULATE_TASKS_MAX + 1)
+        .execute(),
+    ]);
+
+    const truncated = rawTaskRows.length > PROJECT_AUTOMATION_SIMULATE_TASKS_MAX;
+    const evaluatedRows = truncated ? rawTaskRows.slice(0, PROJECT_AUTOMATION_SIMULATE_TASKS_MAX) : rawTaskRows;
+    const taskKeyPrefix = bindingRow?.github_enabled ? bindingRow.task_key_prefix : null;
+
+    const labelIdsByProjectTaskId = new Map<string, Set<string>>();
+    const fieldValuesByTaskId = new Map<string, Map<string, CustomFieldValueRow>>();
+
+    if (evaluatedRows.length > 0) {
+      const projectTaskIds = evaluatedRows.map((row) => row.project_task_id);
+      const taskIds = evaluatedRows.map((row) => row.task_id);
+      const needsLabels = input.conditions.some((c) => c.field === 'label_id');
+      const needsCustomFields = input.conditions.some((c) => c.field === 'custom_field');
+
+      const [labelRows, cfResult] = await Promise.all([
+        needsLabels
+          ? ctx.trx
+              .selectFrom('ludy_projects.project_task_label')
+              .select(['project_task_id', 'label_id'])
+              .where('org_id', '=', ctx.orgId)
+              .where('project_id', '=', project.id)
+              .where('project_task_id', 'in', projectTaskIds)
+              .execute()
+          : Promise.resolve([]),
+        needsCustomFields
+          ? sql<CustomFieldValueRow & { task_id: string }>`
+              SELECT v.task_id,
+                     v.field_id,
+                     f.field_type,
+                     v.text_value,
+                     v.numeric_value::text AS numeric_value,
+                     pg_catalog.to_char(v.date_value, 'YYYY-MM-DD') AS date_value,
+                     v.bool_value,
+                     v.option_keys
+                FROM ludy_projects.project_task_field_value v
+                JOIN ludy_projects.project_custom_field f
+                  ON f.org_id = v.org_id
+                 AND f.project_id = v.project_id
+                 AND f.id = v.field_id
+               WHERE v.org_id = ${ctx.orgId}::uuid
+                 AND v.project_id = ${project.id}::uuid
+                 AND v.task_id = ANY(${taskIds}::uuid[])
+                 AND f.archived_at IS NULL`.execute(ctx.trx)
+          : Promise.resolve({ rows: [] as Array<CustomFieldValueRow & { task_id: string }> }),
+      ]);
+
+      for (const row of labelRows) {
+        let set = labelIdsByProjectTaskId.get(row.project_task_id);
+        if (!set) {
+          set = new Set<string>();
+          labelIdsByProjectTaskId.set(row.project_task_id, set);
+        }
+        set.add(row.label_id);
+      }
+
+      for (const row of cfResult.rows) {
+        let map = fieldValuesByTaskId.get(row.task_id);
+        if (!map) {
+          map = new Map<string, CustomFieldValueRow>();
+          fieldValuesByTaskId.set(row.task_id, map);
+        }
+        map.set(row.field_id, row);
+      }
+    }
+
+    const emptyFieldValues = new Map<string, CustomFieldValueRow>();
+    const matches: ProjectAutomationSimulateMatch[] = [];
+    for (const row of evaluatedRows) {
+      const taskState: DispatchTaskState = {
+        taskId: row.task_id,
+        projectTaskId: row.project_task_id,
+        title: row.title,
+        description: row.description,
+        status: row.status as TaskStatus,
+        priority: row.priority as ProjectTaskPriority,
+        issueType: row.issue_type as ProjectTaskIssueType,
+        columnId: row.column_id,
+        cycleId: row.cycle_id,
+        milestoneId: row.milestone_id,
+        parentProjectTaskId: row.parent_project_task_id,
+        assigneePositionId: row.assignee_position_id,
+        assigneeUserId: row.assignee_user_id,
+        createdById: row.created_by_id,
+        legalEntityId: row.legal_entity_id,
+        tainted: Boolean(row.tainted),
+        checkoutRunId: row.checkout_run_id,
+        lockExpiresAt: row.lock_expires_at,
+        due: row.due,
+        labelIds: labelIdsByProjectTaskId.get(row.project_task_id) ?? new Set<string>(),
+      };
+
+      const fieldValues = fieldValuesByTaskId.get(row.task_id) ?? emptyFieldValues;
+      if (evaluateRuleConditions(input.conditions, taskState, fieldValues, undefined, now)) {
+        matches.push({
+          taskId: row.task_id,
+          key: formatProjectTaskKey(taskKeyPrefix, row.task_number),
+          title: row.title,
+          status: row.status,
+          priority: row.priority,
+        });
+      }
+    }
+
+    const plannedActions: ProjectAutomationSimulateActionPreview[] = input.actions.map((action) => ({
+      type: action.type,
+      tier: simulateActionTier(action.type),
+    }));
+
+    return {
+      evaluatedCount: evaluatedRows.length,
+      matchedCount: matches.length,
+      truncated,
+      matches,
+      plannedActions,
+    };
+  },
+});
+
 export const projectAutomationQueries = [
   projectAutomationRulesList,
   projectAutomationRunsList,
   projectAutomationProposalsList,
   projectAutomationDraftSource,
   projectAutomationVySuggestSource,
+  projectAutomationSimulate,
 ];
