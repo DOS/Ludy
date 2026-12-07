@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // The meeting bot's session and capture grant (ADR-0052 L4b-2, #6080) on a real database: meetings.bot.start refuses with the bot switch off, for anyone but the recorder, without the consent record, for a
 // call that is not Zoom's and for a meeting whose recording ended; it takes the meeting's capture as kind 'bot' and refuses a second capture of the same call or meeting with CAPTURE_ALREADY_RUNNING; and it
-// issues a grant that is shown once, stored only as its SHA-256, expires, is bound to its one meeting and is spent by its first claim (bot_grant_claim, the worker login's alone). No Zoom, no model.
-import { createHash } from 'node:crypto';
+// issues a grant that is shown once, stored only as its SHA-256, expires, is bound to its one meeting and is spent by its first exchange (bot_grant_exchange, the API login's; bot_grant_peek shows its org first, #7092). No Zoom, no model.
+import { createHash, randomUUID } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import pg from 'pg';
 import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
@@ -50,7 +50,8 @@ suite('the meeting bot session and its capture grant (L4b-2, #6080)', () => {
   // Each test has its own Zoom call, so what an earlier test left open never decides a later one.
   let call = 0;
   const zoom = () => `https://us02web.zoom.us/j/${String(81_000_000_000 + call++)}`;
-  const claim = (hash: string, meetingId: string) => client(workerUrl, (c) => c.query<{ org_id: string; session_id: string; meeting_id: string; recorder_user_id: string }>('SELECT * FROM ludy_meetings.bot_grant_claim($1, $2)', [hash, meetingId]));
+  const exchange = (hash: string, meetingId: string) => client(appUrl, (c) => c.query<{ org_id: string; session_id: string; meeting_id: string; recorder_user_id: string }>('SELECT org_id, session_id, meeting_id, recorder_user_id FROM ludy_meetings.bot_grant_exchange($1, $2, $3)', [hash, meetingId, sha256(randomUUID())]));
+  const peek = (hash: string, meetingId: string) => client(appUrl, (c) => c.query<{ org_id: string }>('SELECT org_id FROM ludy_meetings.bot_grant_peek($1, $2)', [hash, meetingId]));
   const session = async (meetingId: string) => (await sqlAdmin<{ id: string; status: string; grant_hash: string; platform: string; expires_at: Date; recorder_user_id: string }>('SELECT * FROM ludy_meetings.bot_session WHERE meeting_id = $1', [meetingId])).rows[0];
 
   beforeAll(async () => {
@@ -174,26 +175,62 @@ suite('the meeting bot session and its capture grant (L4b-2, #6080)', () => {
     expect(await session(held)).toBeUndefined();
   });
 
-  it('spends a grant at its first claim, once, and only for the meeting it was issued for', async () => {
+  it('spends a grant at its first exchange, once, and only for the meeting it was issued for', async () => {
     const meetingId = await create('recorder');
     const other = await create('recorder');
     const started = await start('recorder', meetingId, zoom());
     const hash = sha256(started.grant);
     // Bound to one meeting: another meeting's id gets nothing, and the grant stays good.
-    expect((await claim(hash, other)).rows).toEqual([]);
+    expect((await exchange(hash, other)).rows).toEqual([]);
     expect((await session(meetingId))?.status).toBe('waiting');
-    const won = await claim(hash, meetingId);
+    const won = await exchange(hash, meetingId);
     expect(won.rows).toEqual([{ org_id: orgId, session_id: started.sessionId, meeting_id: meetingId, recorder_user_id: users.recorder }]);
     expect((await session(meetingId))?.status).toBe('claimed');
     // Spent: the same grant again gets nothing.
-    expect((await claim(hash, meetingId)).rows).toEqual([]);
+    expect((await exchange(hash, meetingId)).rows).toEqual([]);
   });
 
-  it('lets exactly one of two concurrent claims of the same grant win', async () => {
+  it('peeks the org of a live grant without spending it, and tells nothing for any grant the exchange would refuse (#7092)', async () => {
+    const meetingId = await create('recorder');
+    const other = await create('recorder');
+    const started = await start('recorder', meetingId, zoom());
+    const hash = sha256(started.grant);
+    // The org and nothing else, as often as asked, and the grant stays good.
+    expect((await peek(hash, meetingId)).rows).toEqual([{ org_id: orgId }]);
+    expect((await peek(hash, meetingId)).rows).toEqual([{ org_id: orgId }]);
+    expect((await session(meetingId))?.status).toBe('waiting');
+    // Another meeting, an unknown grant and a malformed one get the same nothing.
+    expect((await peek(hash, other)).rows).toEqual([]);
+    expect((await peek(sha256('never issued'), meetingId)).rows).toEqual([]);
+    expect((await peek('not a hash', meetingId)).rows).toEqual([]);
+    // Spent: no longer shown.
+    expect((await exchange(hash, meetingId)).rows).toHaveLength(1);
+    expect((await peek(hash, meetingId)).rows).toEqual([]);
+    // A recorder holds one call at a time: end this capture before the next start.
+    const endCapture = (id: string) => sqlAdmin("UPDATE ludy_meetings.capture_session SET ended_at = now(), ended_reason = 'stopped' WHERE meeting_id = $1", [id]);
+    await endCapture(meetingId);
+    // Expired, a recorder who left, a capture that is over: nothing either.
+    const old = await create('recorder');
+    const expired = await start('recorder', old, zoom());
+    await sqlAdmin("UPDATE ludy_meetings.bot_session SET created_at = now() - interval '20 minutes', expires_at = now() - interval '10 minutes' WHERE id = $1", [expired.sessionId]);
+    expect((await peek(sha256(expired.grant), old)).rows).toEqual([]);
+    await endCapture(old);
+    const left = await create('other');
+    const gone = await start('other', left, zoom());
+    await sqlAdmin("UPDATE ludy_kernel.tenant_member SET role = 'viewer' WHERE org_id = $1 AND user_id = $2", [orgId, users.other]);
+    expect((await peek(sha256(gone.grant), left)).rows).toEqual([]);
+    await sqlAdmin("UPDATE ludy_kernel.tenant_member SET role = 'member' WHERE org_id = $1 AND user_id = $2", [orgId, users.other]);
+    const over = await create('recorder');
+    const ended = await start('recorder', over, zoom());
+    await sqlAdmin("UPDATE ludy_meetings.capture_session SET ended_at = now(), ended_reason = 'stopped' WHERE meeting_id = $1", [over]);
+    expect((await peek(sha256(ended.grant), over)).rows).toEqual([]);
+  });
+
+  it('lets exactly one of three concurrent exchanges of the same grant win', async () => {
     const meetingId = await create('recorder');
     const started = await start('recorder', meetingId, zoom());
     const hash = sha256(started.grant);
-    const results = await Promise.all([claim(hash, meetingId), claim(hash, meetingId), claim(hash, meetingId)]);
+    const results = await Promise.all([exchange(hash, meetingId), exchange(hash, meetingId), exchange(hash, meetingId)]);
     expect(results.map((r) => r.rows.length).sort()).toEqual([0, 0, 1]);
     expect((await session(meetingId))?.status).toBe('claimed');
   });
@@ -209,30 +246,31 @@ suite('the meeting bot session and its capture grant (L4b-2, #6080)', () => {
     const meetingId = await create('recorder');
     const started = await start('recorder', meetingId, zoom());
     await sqlAdmin("UPDATE ludy_meetings.bot_session SET created_at = now() - interval '20 minutes', expires_at = now() - interval '10 minutes' WHERE id = $1", [started.sessionId]);
-    expect((await claim(sha256(started.grant), meetingId)).rows).toEqual([]);
+    expect((await exchange(sha256(started.grant), meetingId)).rows).toEqual([]);
     expect((await session(meetingId))?.status).toBe('waiting');
-    expect((await claim(sha256('never issued'), meetingId)).rows).toEqual([]);
-    expect((await claim('not a hash', meetingId)).rows).toEqual([]);
+    expect((await exchange(sha256('never issued'), meetingId)).rows).toEqual([]);
+    expect((await exchange('not a hash', meetingId)).rows).toEqual([]);
   });
 
-  it('refuses a claim of a grant whose recorder has since left the org, and whose capture is over', async () => {
+  it('refuses an exchange of a grant whose recorder has since left the org, and whose capture is over', async () => {
     const left = await create('other');
     const gone = await start('other', left, zoom());
     await sqlAdmin("UPDATE ludy_kernel.tenant_member SET role = 'viewer' WHERE org_id = $1 AND user_id = $2", [orgId, users.other]);
-    expect((await claim(sha256(gone.grant), left)).rows).toEqual([]);
+    expect((await exchange(sha256(gone.grant), left)).rows).toEqual([]);
     await sqlAdmin("UPDATE ludy_kernel.tenant_member SET role = 'member' WHERE org_id = $1 AND user_id = $2", [orgId, users.other]);
     const over = await create('recorder');
     const ended = await start('recorder', over, zoom());
     await sqlAdmin("UPDATE ludy_meetings.capture_session SET ended_at = now(), ended_reason = 'stopped' WHERE meeting_id = $1", [over]);
-    expect((await claim(sha256(ended.grant), over)).rows).toEqual([]);
+    expect((await exchange(sha256(ended.grant), over)).rows).toEqual([]);
   });
 
-  it('keeps the table and the claim from every login but the ones meant: the API login reads nothing and cannot claim', async () => {
+  it('keeps the table and the exchange from every login but the ones meant: the API login reads nothing, and the worker login cannot exchange', async () => {
     const meetingId = await create('recorder');
     const started = await start('recorder', meetingId, zoom());
     await expect(client(appUrl, (c) => c.query('SELECT grant_hash FROM ludy_meetings.bot_session'))).rejects.toThrow(/permission denied/);
     await expect(client(appUrl, (c) => c.query('INSERT INTO ludy_meetings.bot_session (org_id, meeting_id, recorder_user_id, platform, grant_hash, expires_at) VALUES ($1, $2, $3, $4, $5, now() + interval \'1 minute\')', [orgId, meetingId, users.recorder, 'zoom', '0'.repeat(64)]))).rejects.toThrow(/permission denied/);
-    await expect(client(appUrl, (c) => c.query('SELECT * FROM ludy_meetings.bot_grant_claim($1, $2)', [sha256(started.grant), meetingId]))).rejects.toThrow(/permission denied/);
+    await expect(client(workerUrl, (c) => c.query('SELECT * FROM ludy_meetings.bot_grant_exchange($1, $2, $3)', [sha256(started.grant), meetingId, sha256('a token')]))).rejects.toThrow(/permission denied/);
+    await expect(client(workerUrl, (c) => c.query('SELECT * FROM ludy_meetings.bot_grant_peek($1, $2)', [sha256(started.grant), meetingId]))).rejects.toThrow(/permission denied/);
     // The session is untouched by those tries.
     expect((await session(meetingId))?.status).toBe('waiting');
     // The table holds a grant's hash and the hash of a session token (#6081), and nothing that could be the grant or the token.

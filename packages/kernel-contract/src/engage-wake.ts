@@ -114,3 +114,25 @@ export const ENGAGE_WAKE_RULES = [
   { type: 'ads.monthly_cap_over', scope: 'ludy.ads.draft' },
 ] as const;
 export type EngageWakeType = (typeof ENGAGE_WAKE_RULES)[number]['type'];
+
+// A person's decision on a proposal that a connected AI app made (#6817, ADR-0051 decisions 10 and 13): approve, reject and expiry each raise one outbox event, `kernel.proposal.decided`, for a proposal that has a
+// grant (`requested_by_grant`), and the worker turns it into the wake `engage.proposal_decided` for that grant alone. The event and the wake carry the proposal's id, one of three outcome words and the day (Vietnam's calendar);
+// never the person's note, the title, the command or the payload. The coworker reads the outcome and the note back through `ludy_my_proposals`, where the note is cut and marked as tainted data.
+export const PROPOSAL_DECIDED_EVENT = 'kernel.proposal.decided';
+export const PROPOSAL_DECIDED_WAKE_TYPE = 'engage.proposal_decided';
+export const PROPOSAL_DECIDED_OUTCOMES = ['approved', 'rejected', 'expired'] as const;
+export type ProposalDecidedOutcome = (typeof PROPOSAL_DECIDED_OUTCOMES)[number];
+// An old decision is not news: a wake whose event is older than this when the worker handles it is dropped (the coworker still finds the outcome in the read).
+export const PROPOSAL_DECIDED_WAKE_MAX_AGE_MS = 24 * 3_600_000;
+export const zProposalDecidedEvent = z.strictObject({
+  proposalId: zId,
+  grantId: zId,
+  outcome: z.enum(PROPOSAL_DECIDED_OUTCOMES),
+  decidedOn: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
+});
+export type ProposalDecidedEvent = z.infer<typeof zProposalDecidedEvent>;
+
+// The read of a grant's own proposals (`kernel.mcp.my_proposals`, tool `ludy_my_proposals`).
+export const MCP_MY_PROPOSALS_MAX = 20;
+export const MCP_MY_PROPOSALS_NOTE_MAX = 500;
+export const MCP_MY_PROPOSALS_STATES = ['pending', 'approved', 'rejected', 'expired', 'failed'] as const;

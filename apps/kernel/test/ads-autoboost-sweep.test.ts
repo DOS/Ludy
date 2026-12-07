@@ -18,14 +18,22 @@ const rule = (n: number, handled: string[] = []): AdsAutoboostDueRule => ({
 });
 const post = (n: number) => ({ postId: `33333333-3333-4333-8333-33333333333${n}`, variantId: `44444444-4444-4444-8444-44444444444${n}`, headline: `Tiêu đề ${n}`, primaryText: `Nội dung ${n}`, linkUrl: n % 2 ? 'https://example.com/a' : null });
 
-function fake(opts: { rules?: AdsAutoboostDueRule[] | Error; candidates?: (input: Record<string, unknown>) => unknown[] | Error; run?: (input: Record<string, unknown>) => AdsAutoboostRun | Error }) {
+function fake(opts: {
+  rules?: AdsAutoboostDueRule[] | Error;
+  candidates?: (input: Record<string, unknown>) => unknown[] | Error;
+  run?: (input: Record<string, unknown>) => AdsAutoboostRun | Error;
+  // The posts that went over their cap and wait for a person, and what filing an Inbox item for one answers.
+  waiting?: Array<{ postId: string; draftId: string }> | Error;
+  ask?: (input: Record<string, unknown>) => { proposalId: string } | Error;
+}) {
   const query = vi.fn(async (name: string, input: Record<string, unknown>) => {
-    const answer = name === 'ads.autoboost.due' ? (opts.rules ?? []) : (opts.candidates?.(input) ?? []);
+    const answer = name === 'ads.autoboost.due' ? (opts.rules ?? []) : name === 'ads.autoboost.waiting' ? (opts.waiting ?? []) : (opts.candidates?.(input) ?? []);
     if (answer instanceof Error) throw answer;
     return answer;
   });
-  const execute = vi.fn(async (_name: string, input: Record<string, unknown>) => {
-    const answer = opts.run?.(input) ?? ({ outcome: 'skipped', reason: 'post_boosted' } as AdsAutoboostRun);
+  const execute = vi.fn(async (name: string, input: Record<string, unknown>) => {
+    const answer =
+      name === 'kernel.proposal.request_system' ? (opts.ask?.(input) ?? { proposalId: 'p1' }) : (opts.run?.(input) ?? ({ outcome: 'skipped', reason: 'post_boosted' } as AdsAutoboostRun));
     if (answer instanceof Error) throw answer;
     return answer;
   });
@@ -38,9 +46,10 @@ const waiting = (n: number): AdsAutoboostRun => ({ outcome: 'needs_approval', dr
 describe('runAdsAutoboostForOrg (#6539)', () => {
   it('does nothing when no rule may run', async () => {
     const f = fake({ rules: [] });
-    expect(await runAdsAutoboostForOrg({ runtime: f.runtime }, ORG)).toEqual({ rules: 0, offered: 0, launched: 0, waiting: 0, skipped: 0, failed: 0 });
+    expect(await runAdsAutoboostForOrg({ runtime: f.runtime }, ORG)).toEqual({ rules: 0, offered: 0, launched: 0, waiting: 0, skipped: 0, failed: 0, asked: 0 });
     expect(f.execute).not.toHaveBeenCalled();
-    expect(f.query).toHaveBeenCalledTimes(1);
+    // The rules, then the posts waiting for a person (none).
+    expect(f.query).toHaveBeenCalledTimes(2);
   });
 
   it("asks Social with the rule's own Page, threshold and window and the posts already dealt with, as the system", async () => {
@@ -52,7 +61,7 @@ describe('runAdsAutoboostForOrg (#6539)', () => {
   it("offers each post with only its own words, never reworded, and counts what each run did", async () => {
     const runs = [launched(1), waiting(2), { outcome: 'skipped', reason: 'post_boosted' } as AdsAutoboostRun];
     const f = fake({ rules: [rule(1)], candidates: () => [post(1), post(2), post(3)], run: (input) => runs[[post(1), post(2), post(3)].findIndex((p) => p.postId === input.postId)] as AdsAutoboostRun });
-    expect(await runAdsAutoboostForOrg({ runtime: f.runtime }, ORG)).toEqual({ rules: 1, offered: 3, launched: 1, waiting: 1, skipped: 1, failed: 0 });
+    expect(await runAdsAutoboostForOrg({ runtime: f.runtime }, ORG)).toEqual({ rules: 1, offered: 3, launched: 1, waiting: 1, skipped: 1, failed: 0, asked: 0 });
     expect(f.execute).toHaveBeenNthCalledWith(
       1,
       'ads.autoboost.run_one',
@@ -105,5 +114,33 @@ describe('runAdsAutoboostForOrg (#6539)', () => {
     // A read that fails in a way that passes is left to the next sweep.
     const failing = fake({ rules: new DomainError('RETRY', 503, 'x') });
     await expect(runAdsAutoboostForOrg({ runtime: failing.runtime }, ORG)).rejects.toMatchObject({ code: 'RETRY' });
+  });
+
+  it('files one Inbox item for each post that waits for a person, as the system, and never anything else', async () => {
+    const f = fake({ waiting: [{ postId: post(1).postId, draftId: 'draft-1' }, { postId: post(2).postId, draftId: 'draft-2' }] });
+    expect(await runAdsAutoboostForOrg({ runtime: f.runtime }, ORG)).toMatchObject({ asked: 2, offered: 0 });
+    expect(f.execute).toHaveBeenCalledTimes(2);
+    expect(f.execute).toHaveBeenNthCalledWith(1, 'kernel.proposal.request_system', { command: 'ads.campaign.launch', input: { draftId: 'draft-1' } }, { actor: { type: 'system', component: 'ads' }, orgId: ORG });
+    // The waiting list is read even when no rule is due (the rule may have run its last post and then been switched off).
+    expect(f.query).toHaveBeenCalledWith('ads.autoboost.waiting', {}, { actor: { type: 'system', component: 'ads' }, orgId: ORG });
+  });
+
+  it('leaves a draft it cannot ask about to a person, goes on with the next, and raises a failure that passes after the others were filed', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    try {
+      let calls = 0;
+      const refused = fake({ waiting: [{ postId: post(1).postId, draftId: 'a' }, { postId: post(2).postId, draftId: 'b' }], ask: () => (calls++ === 0 ? new DomainError('ADS_DRAFT_INVALID', 422, 'x') : { proposalId: 'p' }) });
+      expect(await runAdsAutoboostForOrg({ runtime: refused.runtime }, ORG)).toMatchObject({ asked: 1 });
+      expect(warn.mock.calls.flat().join(' ')).toContain('ADS_DRAFT_INVALID');
+      let again = 0;
+      const flaky = fake({ waiting: [{ postId: post(1).postId, draftId: 'a' }, { postId: post(2).postId, draftId: 'b' }], ask: () => (again++ === 0 ? new DomainError('RETRY', 409, 'x') : { proposalId: 'p' }) });
+      await expect(runAdsAutoboostForOrg({ runtime: flaky.runtime }, ORG)).rejects.toMatchObject({ code: 'RETRY' });
+      expect(flaky.execute).toHaveBeenCalledTimes(2);
+      const reading = fake({ waiting: new DomainError('APP_OFF', 403, 'x') });
+      expect(await runAdsAutoboostForOrg({ runtime: reading.runtime }, ORG)).toMatchObject({ asked: 0 });
+      expect(warn.mock.calls.flat().join(' ')).toContain('APP_OFF');
+    } finally {
+      warn.mockRestore();
+    }
   });
 });
