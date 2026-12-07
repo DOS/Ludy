@@ -3,7 +3,7 @@
 // with tone marks and several syllables against the transcript, the attendees and the glossary, and the removal of a line (or an item's "who") that names someone nobody said.
 import { describe, expect, it } from 'vitest';
 import { addsName, nameGuard } from '../src/member-vy/added-names.ts';
-import { checkEnhanced, checkSummary, type SummarySegment } from '../src/member-vy/index.ts';
+import { checkEnhanced, checkSummary, type SummarySegment } from '../src/member-vy/meeting-summary.ts';
 
 const seg = (startSeconds: number, endSeconds: number, speakerLabel: string, text: string): SummarySegment => ({ startSeconds, endSeconds, speakerLabel, text });
 const TALK: SummarySegment[] = [
@@ -24,8 +24,8 @@ describe('addsName', () => {
   });
 
   it('counts the first word when the text is a name by itself', () => {
-    expect(addsName('Hùng', ['Chốt giá.'], { firstWordCounts: true })).toBe(true);
-    expect(addsName('Hằng', ['Chị Nguyễn Thị Hằng gửi.'], { firstWordCounts: true })).toBe(false);
+    expect(addsName('Hùng', ['Chốt giá.'], { prose: true, firstWordCounts: true })).toBe(true);
+    expect(addsName('Hằng', ['Chị Nguyễn Thị Hằng gửi.'], { prose: true, firstWordCounts: true })).toBe(false);
   });
 
   it('a multi-syllable Vietnamese name in the source covers each of its syllables, case aside', () => {
@@ -36,18 +36,94 @@ describe('addsName', () => {
     expect(addsName('Báo giá do chị Trần Thị Hằng gửi.', sources)).toBe(true);
   });
 
-  it('accepts a spelling without tone marks only when asked to fold them', () => {
+  it('accepts a spelling that differs only in tone marks when asked to fold them, and one of the two has none', () => {
     const sources = ['Chị Nguyễn Thị Hằng sẽ gửi báo giá.'];
+    // The model dropped the marks.
     expect(addsName('Báo giá do chị Hang gửi.', sources)).toBe(true);
     expect(addsName('Báo giá do chị Hang gửi.', sources, { foldMarks: true })).toBe(false);
-    expect(addsName('Họp với anh Đức hôm nay.', ['Anh Duc sẽ họp hôm nay.'], { foldMarks: true })).toBe(false);
-    expect(addsName('Họp với anh Đạt hôm nay.', ['Anh Duc sẽ họp hôm nay.'], { foldMarks: true })).toBe(true);
+    // The source has none (a transcript or notes typed without marks) and the model put them back.
+    expect(addsName('Báo giá do chị Hằng gửi.', ['Chi Hang se gui bao gia.'], { foldMarks: true })).toBe(false);
+    expect(addsName('Họp với anh Đại hôm nay.', ['Anh Dai se hop hom nay.'], { foldMarks: true })).toBe(false);
+    // Another name is still another name.
+    expect(addsName('Họp với anh Đạt hôm nay.', ['Anh Dai se hop hom nay.'], { foldMarks: true })).toBe(true);
+    // A source with marks elsewhere is not a source without marks: an unmarked word in it is matched exactly.
+    expect(addsName('Họp với anh Đại hôm nay.', ['Anh Dai sẽ họp hôm nay.'], { foldMarks: true })).toBe(true);
+  });
+
+  it('does not let a name with marks ride on an unrelated word with other marks', () => {
+    // "Hằng" is not covered by "hàng" (goods), "Thủ" not by "thử" (try), "Quản" not by "quân": both spellings carry marks, so they must match exactly.
+    const transcript = ['Khách hàng muốn thử gói mới, thư ký gửi hạng mục cho tư vấn. Quân đội hay quan hệ đối tác.'];
+    expect(addsName('Gửi cho chị Hằng.', transcript, { foldMarks: true })).toBe(true);
+    expect(addsName('Gửi cho anh Thủ.', transcript, { foldMarks: true })).toBe(true);
+    expect(addsName('Gửi cho chị Quản.', transcript, { foldMarks: true })).toBe(true);
   });
 
   it('a guard built once answers line by line', () => {
-    const guard = nameGuard(['Anh Khôi và chị Hằng họp.'], { foldMarks: true });
+    const guard = nameGuard(['Anh Khôi và chị Hằng họp.'], { prose: true, foldMarks: true });
     expect(guard('Chị Hằng gửi báo giá cho anh Khôi.')).toBe(false);
     expect(guard('Chị Hằng gửi báo giá cho anh Long.')).toBe(true);
+  });
+});
+
+describe('prose: what is never read as an added name (#7138)', () => {
+  const source = ['Hôm nay họp về báo giá và kế hoạch quý.'];
+  const added = (text: string) => addsName(text, source, { prose: true, foldMarks: true });
+
+  it.each(['CRM', 'Q3', 'KPI', 'API', '2FA', 'B2B', 'H2'])('an acronym or a code with a digit (%s)', (code) => {
+    expect(added(`Dùng ${code} để theo dõi báo giá.`)).toBe(false);
+  });
+
+  it('the names of the app and its assistant', () => {
+    expect(added('Hỏi Ludy về báo giá.')).toBe(false);
+    expect(added('Nhờ Vy soạn lại biên bản.')).toBe(false);
+    expect(added('Hỏi ludy và vy về báo giá.')).toBe(false);
+  });
+
+  it('a capitalised word right after a colon', () => {
+    expect(added('Quyết định: Thống nhất giá mới.')).toBe(false);
+    expect(added('Mục tiêu: Tăng doanh số quý.')).toBe(false);
+    expect(added('Phụ trách; Triển khai ngay.')).toBe(false);
+  });
+
+  it.each([
+    ['dash', '- Thống nhất giá mới.'],
+    ['bullet', '• Triển khai chiến dịch.'],
+    ['star', '* Đề xuất giảm giá.'],
+    ['en dash', '– Chốt lịch họp.'],
+    ['number and dot', '1. Thống nhất giá mới.'],
+    ['number and bracket', '2) Triển khai chiến dịch.'],
+    ['bracketed letter', '(a) Gửi báo giá ngay.'],
+    ['markdown bold', '**Quyết định:** Thống nhất giá mới.'],
+    ['markdown heading', '## Kết luận'],
+    ['a new line', 'Họp xong báo giá\nThống nhất giá mới.'],
+    ['a list of lines', '- Thống nhất giá mới.\n- Triển khai chiến dịch.\n3. Đề xuất giảm giá.'],
+  ])('the first word after a marker or a line break (%s)', (_label, text) => {
+    expect(added(text)).toBe(false);
+  });
+
+  it('the first word after a closing quote', () => {
+    expect(added('Nam nói "Chốt giá." Thống nhất ngay.')).toBe(false);
+    expect(added('Nam nói “Chốt giá.” Thống nhất ngay.')).toBe(false);
+    expect(added('Nam nói «Chốt giá.» Thống nhất ngay.')).toBe(false);
+    expect(added('Nam hỏi “Chốt giá?” Thống nhất ngay.')).toBe(false);
+  });
+
+  it('the first word inside an opening quote', () => {
+    expect(added('Nam nói “Chốt giá ngay” rồi họp.')).toBe(false);
+  });
+
+  it('still reads a name behind a marker, a quote or a colon', () => {
+    expect(added('- Gửi báo giá cho Hùng.')).toBe(true);
+    expect(added('Quyết định: Gửi cho anh Hùng Long.')).toBe(true);
+    expect(added('Họp xong\nGửi báo giá cho Hùng.')).toBe(true);
+    expect(added('Nam nói “Chốt giá.” Gửi cho Hùng.')).toBe(true);
+    expect(added('Nam nói “Phạm Văn Long duyệt giá”.')).toBe(true);
+  });
+
+  it('keeps reading a plain mid-sentence name the way the translation does', () => {
+    expect(addsName('Quyết định: Gửi cho anh Hùng.', source)).toBe(true);
+    // Without prose a marker is a word and the line start is not known, as before.
+    expect(addsName('- Thống nhất giá mới.', source)).toBe(true);
   });
 });
 

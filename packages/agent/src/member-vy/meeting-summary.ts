@@ -278,8 +278,8 @@ export function checkSummary(
   // A name nobody said (#7138): a capitalised word in the middle of a line that the transcript, a speaker label, the attendees or the glossary does not hold (the same marks-folded spelling counts).
   // The line is removed like one with a foreign figure; the summary has no per-line mark to show instead.
   const nameSources = [transcriptText, ...segments.map((s) => s.speakerLabel), ...attendees, ...glossary];
-  const addsName = nameGuard(nameSources, { foldMarks: true });
-  const addsWho = nameGuard(nameSources, { foldMarks: true, firstWordCounts: true });
+  const addsName = nameGuard(nameSources, { prose: true, foldMarks: true });
+  const addsWho = nameGuard(nameSources, { prose: true, foldMarks: true, firstWordCounts: true });
   const bad = (text: string): boolean =>
     foreign(text) ||
     hasContact(text) ||
@@ -550,7 +550,7 @@ export function checkEnhanced(raw: string, segments: readonly SummarySegment[], 
   const known = new Set([...segments.flatMap((s) => numbersIn(s.text)), ...notes.flatMap((n) => numbersIn(n))]);
   const foreign = (text: string): boolean => numbersIn(text).some((n) => !known.has(n));
   // A name nobody said (#7138): the transcript, a speaker label or the recorder's own notes must hold every capitalised mid-sentence word of a line Vy adds, or the line is dropped like one with a foreign figure.
-  const addsName = nameGuard([...segments.map((s) => s.text), ...segments.map((s) => s.speakerLabel), ...notes], { foldMarks: true });
+  const addsName = nameGuard([...segments.map((s) => s.text), ...segments.map((s) => s.speakerLabel), ...notes], { prose: true, foldMarks: true });
   let dropped = 0;
   const keys: Array<string | null> = template.sections.length === 0 ? [null] : template.sections.map((d) => d.key);
   const groups = new Map<string | null, EnhancedLine[]>(keys.map((k) => [k, []]));

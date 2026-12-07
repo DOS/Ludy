@@ -22,8 +22,8 @@ export const KNOWN_WORDS = new Set<string>([
   // Months.
   'january', 'february', 'march', 'april', 'may', 'june', 'july', 'august', 'september', 'october', 'november', 'december', 'tháng', 'giêng', 'chạp',
   // Countries and regions, in both languages.
-  'vietnam', 'việt', 'nam', 'united', 'states', 'america', 'american', 'usa', 'mỹ', 'hoa', 'kỳ', 'japan', 'japanese', 'nhật', 'bản', 'korea', 'korean', 'hàn', 'quốc', 'china', 'chinese', 'trung', 'singapore', 'thailand', 'thái', 'lan',
-  'germany', 'german', 'đức', 'france', 'french', 'pháp', 'england', 'britain', 'british', 'kingdom', 'anh', 'india', 'indian', 'ấn', 'độ', 'australia', 'úc', 'canada', 'laos', 'lào', 'cambodia', 'campuchia', 'indonesia', 'malaysia', 'philippines',
+  'vietnam', 'việt', 'nam', 'united', 'states', 'america', 'american', 'usa', 'mỹ', 'hoa', 'kỳ', 'japan', 'japanese', 'bản', 'korea', 'korean', 'hàn', 'quốc', 'china', 'chinese', 'trung', 'singapore', 'thailand', 'thái', 'lan',
+  'germany', 'german', 'đức', 'france', 'french', 'pháp', 'england', 'britain', 'british', 'kingdom', 'india', 'indian', 'ấn', 'độ', 'australia', 'úc', 'canada', 'laos', 'lào', 'cambodia', 'campuchia', 'indonesia', 'malaysia', 'philippines',
   'taiwan', 'đài', 'loan', 'europe', 'châu', 'âu', 'asia', 'á', 'hong', 'kong', 'hồng',
   // Words a vi/en pair capitalises at a title or before a name.
   'mr', 'ms', 'mrs', 'ông', 'bà', 'anh', 'chị', 'em',
@@ -34,9 +34,9 @@ export const wordsOf = (text: string): string[] => text.normalize('NFC').split(/
 
 // The capitalised words that sit in the middle of a sentence (not the first word of the text or of a sentence), not all-capitals (an acronym a language writes the same way
 // or adds), as written.
-export function midSentenceCapitals(text: string, startsSentence = true): string[] {
+export function midSentenceCapitals(text: string): string[] {
   const out: string[] = [];
-  let atStart = startsSentence;
+  let atStart = true;
   for (const token of text.normalize('NFC').split(/\s+/)) {
     if (token === '') continue;
     const bare = trimEdges(token, () => false, () => false);
@@ -52,13 +52,52 @@ export function midSentenceCapitals(text: string, startsSentence = true): string
   return out;
 }
 
+// The same finder for the text of a summary or of notes (#7138), where a line can start with a list marker or a markdown mark, sit after a closing quote, or hold a product's name. A line
+// break starts a sentence; a bullet, a number or letter marker ("1.", "2)", "(a)") and a markdown mark ("**", "#") do not make the word after them mid-sentence; a sentence end may be followed by
+// closing quotes, brackets and emphasis marks (. " ” » ) * _) and a word right after an opening quote starts a quoted sentence; a word with a digit in it (Q3, 2FA, H2) is a code and not a name. The translation keeps its own finder above.
+const BULLET = /^[-–—•*·▪●◦#>]+$/u;
+const ITEM_MARK = /^(?:\(?\d{1,3}[.)]|\(?[a-z]\))$/iu;
+const SENTENCE_END = /[.!?…:;][\p{Pe}\p{Pf}"'*_]*$/u;
+const OPEN_QUOTE = /^["“«‘„]/u;
+export function proseCapitals(text: string, startsSentence = true): string[] {
+  const out: string[] = [];
+  text.normalize('NFC').split('\n').forEach((line, index) => {
+    let atStart = index === 0 ? startsSentence : true;
+    for (const token of line.split(/\s+/)) {
+      if (token === '') continue;
+      if (BULLET.test(token)) continue;
+      if (ITEM_MARK.test(token)) {
+        atStart = true;
+        continue;
+      }
+      const bare = trimEdges(token, () => false, () => false);
+      // A word right after an opening quote begins what is quoted, so it starts a sentence like the first word of a line does.
+      if (bare !== '' && !atStart && !OPEN_QUOTE.test(token)) {
+        const first = bare[0] as string;
+        const upper = first !== first.toLowerCase() && first === first.toUpperCase();
+        const allCaps = bare.length > 1 && bare === bare.toUpperCase() && bare !== bare.toLowerCase();
+        if (upper && !allCaps && bare.length >= 2 && !/\p{Nd}/u.test(bare)) for (const w of wordsOf(bare)) out.push(w);
+      }
+      atStart = SENTENCE_END.test(token);
+    }
+  });
+  return out;
+}
+
+// The product and assistant names of this app: written as the app writes them in any language, so never "a name nobody said".
+const PRODUCT_WORDS = new Set<string>(['ludy', 'vy']);
+
 // A word with its tone marks and its crossbar on đ taken off, lower case: "Hằng" and "Hang" are the same word here, so a model or a speech engine that dropped the marks is not an invented name.
 const fold = (word: string): string => norm(word).normalize('NFD').replace(/\p{M}/gu, '').replace(/đ/g, 'd');
+const unmarked = (word: string): boolean => fold(word) === norm(word);
 
 export interface NameGuardOptions {
-  // Also accept a word whose marks differ from the source's spelling (Vietnamese text typed without tone marks). The translation does not (its check is exact), the summary does.
+  // Read the text as prose (a summary, notes): list markers, line breaks, closing quotes, digit codes and the app's own names, as proseCapitals says. The translation reads exactly as before.
+  prose?: boolean;
+  // Also accept a word whose tone marks differ from the source's when one of the two has none: the model wrote "Hang" for the source's "Hằng", or put the marks back on a source text that
+  // has none at all ("Chi Hang se gui"). Two spellings that both carry marks must match exactly, so "Hằng" is not covered by an unrelated "hàng", nor "Quản" by the "quan" of "quan hệ".
   foldMarks?: boolean;
-  // The text is a name or a phrase of its own, so its first word is as much a name as the rest (an item's "who"); otherwise the first word of a sentence is skipped, as it is always capital.
+  // With `prose`: the text is a name or a phrase of its own, so its first word is as much a name as the rest (an item's "who"); otherwise the first word of a sentence is skipped, as it is always capital.
   firstWordCounts?: boolean;
 }
 
@@ -69,9 +108,17 @@ export interface NameGuardOptions {
 export function nameGuard(sources: readonly string[], options: NameGuardOptions = {}): (text: string) => boolean {
   const seen = new Set(sources.flatMap((source) => wordsOf(source)).map(norm));
   const seenFolded = options.foldMarks ? new Set([...seen].map(fold)) : null;
+  // The words of a source that has no tone mark anywhere (a transcript or notes typed without marks): the only words a model's marked spelling may be matched to by their letters.
+  const seenUnmarked = options.foldMarks ? new Set(sources.filter((source) => unmarked(source)).flatMap((source) => wordsOf(source)).map(norm)) : null;
   const startsSentence = options.firstWordCounts !== true;
-  return (text) =>
-    midSentenceCapitals(text, startsSentence).some((word) => !seen.has(norm(word)) && !KNOWN_WORDS.has(norm(word)) && !(seenFolded !== null && seenFolded.has(fold(word))));
+  const prose = options.prose === true;
+  const known = (word: string): boolean => {
+    const w = norm(word);
+    if (seen.has(w) || KNOWN_WORDS.has(w) || (prose && PRODUCT_WORDS.has(w))) return true;
+    if (seenFolded === null || seenUnmarked === null) return false;
+    return (unmarked(word) && seenFolded.has(fold(word))) || seenUnmarked.has(fold(word));
+  };
+  return (text) => (prose ? proseCapitals(text, startsSentence) : midSentenceCapitals(text)).some((word) => !known(word));
 }
 
 /** The same check once: whether `text` adds a name to `sources`. */
