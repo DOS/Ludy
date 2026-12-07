@@ -42,7 +42,7 @@ DECLARE
   v_event record;
   v_duration integer;
   v_ends_at timestamptz;
-  v_due_on text;
+  v_due_on date;
 BEGIN
   IF NOT pg_catalog.pg_has_role(SESSION_USER, 'ludy_worker', 'MEMBER') THEN
     RAISE EXCEPTION 'NOTES_WORKER_ONLY' USING ERRCODE = '42501';
@@ -134,7 +134,7 @@ BEGIN
     END IF;
     v_duration := LEAST(480, GREATEST(15, p_duration_minutes));
     v_ends_at := p_starts_at + pg_catalog.make_interval(mins => v_duration);
-    v_due_on := pg_catalog.to_char(p_starts_at AT TIME ZONE v_todo.time_zone, 'YYYY-MM-DD');
+    v_due_on := (p_starts_at AT TIME ZONE v_todo.time_zone)::date;
 
     IF v_event.starts_at = p_starts_at
        AND v_event.ends_at = v_ends_at
@@ -145,11 +145,11 @@ BEGIN
       SELECT
         false,
         v_todo.id,
-        v_todo.revision,
-        v_todo.due_on,
+        v_todo.revision::integer,
+        pg_catalog.to_char(v_todo.due_on, 'YYYY-MM-DD'),
         v_event.starts_at,
         v_event.ends_at,
-        v_todo.duration_minutes,
+        v_todo.duration_minutes::integer,
         CASE WHEN v_titles THEN v_todo.title ELSE NULL END;
       RETURN;
     END IF;
@@ -174,11 +174,11 @@ BEGIN
     SELECT
       true,
       v_todo.id,
-      v_todo.revision + 1,
-      v_due_on,
+      (v_todo.revision + 1)::integer,
+      pg_catalog.to_char(v_due_on, 'YYYY-MM-DD'),
       p_starts_at,
       v_ends_at,
-      v_duration,
+      v_duration::integer,
       CASE WHEN v_titles THEN v_todo.title ELSE NULL END;
     RETURN;
   END IF;
@@ -205,8 +205,8 @@ BEGIN
   SELECT
     true,
     v_todo.id,
-    v_todo.revision + 1,
-    v_todo.due_on,
+    (v_todo.revision + 1)::integer,
+    pg_catalog.to_char(v_todo.due_on, 'YYYY-MM-DD'),
     NULL::timestamptz,
     NULL::timestamptz,
     NULL::integer,

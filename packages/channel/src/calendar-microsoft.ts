@@ -422,7 +422,7 @@ export class MicrosoftCalendarAdapter implements CalendarAdapter {
       if (error.status === 403 && (error.reason === 'ErrorAccessDenied' || error.reason === 'Forbidden' || error.reason === 'AccessDenied')) return { scope: true };
       return { failed: error.reason ?? String(error.status) };
     }
-    return more || hitCap ? { events, truncated: true } : { events };
+    return more || hitCap || events.length >= EVENTS_MAX ? { events, truncated: true } : { events };
   }
 
   // Busy times: the member's events that are not free (busy, tentative, out of office), with their start and end and nothing else.
