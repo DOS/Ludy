@@ -459,7 +459,8 @@ export function actionToDraftRow(
         ...base,
         type: 'create_task',
         taskTitle: action.title,
-        priority: action.priority ?? base.priority,
+        // A rule saved without a priority makes a task with none (the engine's default), not the row default.
+        priority: action.priority ?? 'none',
         columnId: action.columnId ?? '',
         userId: action.assignUserId ?? '',
       };
