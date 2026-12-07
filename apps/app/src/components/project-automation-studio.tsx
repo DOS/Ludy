@@ -457,7 +457,7 @@ export function ProjectAutomationStudio({
     setActionRows(
       payload.actions.length > 0
         ? payload.actions.slice(0, PROJECT_AUTOMATION_ACTIONS_MAX).map((a) => actionToDraftRow(a, nextRowId('act'), actionDefaults))
-        : [createDefaultActionDraftRow(nextRowId('act'), actionDefaults)],
+        : [createDefaultActionDraftRowFor(payload.triggerEvent, nextRowId('act'), actionDefaults)],
     );
     setFormError(null);
   };
@@ -1229,7 +1229,7 @@ export function ProjectAutomationStudio({
                       setActionRows((prev) =>
                         prev.length >= PROJECT_AUTOMATION_ACTIONS_MAX
                           ? prev
-                          : [...prev, createDefaultActionDraftRow(nextRowId('act'), actionDefaults)],
+                          : [...prev, createDefaultActionDraftRowFor(triggerEvent, nextRowId('act'), actionDefaults)],
                       )
                     }
                     data-testid="automation-add-action"
@@ -1310,7 +1310,7 @@ export function ProjectAutomationStudio({
                             }}
                             data-testid={idx === 0 ? 'automations-rule-action-select' : `automations-rule-action-select-${idx}`}
                           >
-                            {actionTypeOptions.map((actKey) => (
+                            {(actionTypeOptions.includes(row.type) ? actionTypeOptions : [...actionTypeOptions, row.type]).map((actKey) => (
                               <NativeSelectOption key={actKey} value={actKey}>
                                 {t(`automations.actions.${actKey}`)}
                               </NativeSelectOption>
@@ -1652,6 +1652,7 @@ export function ProjectAutomationStudio({
                   onClick={() => {
                     setDryRunResult(null);
                     setDryRunLabel(null);
+                    setDryRunFromMeeting(false);
                   }}
                   data-testid="automation-dry-run-close"
                 >
