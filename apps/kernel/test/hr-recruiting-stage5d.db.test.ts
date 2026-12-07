@@ -790,13 +790,15 @@ suite('HR Stage 5D: candidate source/hired_at, funnel BI analytics, crove-extrac
       source: 'zalo_oa',
     });
 
+    const fromDate = new Date(Date.now() + 24 * 60 * 60 * 1000).toISOString().slice(0, 10);
+    const toDate = new Date(Date.now() + 7 * 24 * 60 * 60 * 1000).toISOString().slice(0, 10);
     const http = makeHttp(o, { elsewhere: otherOrg });
     const draftRes = await http.postRpc<HrInviteDraftResult>(o.admin, 'hr/recruiting/inviteDraft', {
       candidateId: cand.candidateId,
       channel: 'zalo_oa',
       interviewerUserId: o.owner,
-      from: '2026-12-01',
-      to: '2026-12-07',
+      from: fromDate,
+      to: toDate,
       lang: 'vi',
     });
     expect(draftRes.status).toBe(200);
