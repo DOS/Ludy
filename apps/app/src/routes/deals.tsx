@@ -327,7 +327,7 @@ export function DealsPage() {
         <ErrorText>{errorMessage(deepDealQuery.error)}</ErrorText>
       )}
       {view === 'next' ? (
-        <DealNextSteps canEdit={canEdit} />
+        <DealNextSteps canEdit={canEdit} canManage={canManage} slug={slug} />
       ) : (
         <>
       {!noDeals && <ViewTabs scope={SCOPE} filters={filters} sort={sort} onApply={applyView} clearKey={viewClear} />}

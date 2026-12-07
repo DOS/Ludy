@@ -933,6 +933,8 @@ export interface WorkerDeps {
     threadsHistory?: boolean;
     // Poll the comments of a YouTube channel that opted in (CHANNEL_YOUTUBE_HISTORY, #3134).
     youtubeHistory?: boolean;
+    // Poll Google Maps reviews of connected Google Business Profile locations (CHANNEL_GOOGLE_BUSINESS_HISTORY, #6827).
+    googleBusinessHistory?: boolean;
     // The media hosts a customer's image may be fetched from, by provider (CHANNEL_ZALO_MEDIA_HOSTS): unset, the provider's own list.
     conversationMediaHosts?: readonly string[];
     // The deployment's own media hosts of a provider whose list is its own (CHANNEL_WHATSAPP_MEDIA_HOSTS, #3131); an empty list is the provider's built-in one.
@@ -5085,6 +5087,7 @@ export async function startWorker(deps: WorkerDeps): Promise<() => Promise<void>
               }
               if (id === 'threads') return Boolean(deps.channels?.threadsHistory ?? deps.channels?.conversationHistory);
               if (id === 'youtube') return Boolean(deps.channels?.youtubeHistory ?? deps.channels?.conversationHistory);
+              if (id === 'google_business') return Boolean(deps.channels?.googleBusinessHistory ?? deps.channels?.conversationHistory);
               return Boolean(deps.channels?.conversationHistory);
             })
             .map(([id]) => id);

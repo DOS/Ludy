@@ -4,7 +4,7 @@ import { Outlet, useLocation, useNavigate, useParams, useRouter, useRouterState 
 import { useTranslations } from 'use-intl';
 import { COWORKER_ROSTER } from '@ludy/kernel-contract';
 import { cn } from '@ludy/ui/lib/utils';
-import { NavDrawer, ShellNav, type SidebarMyWorkData, type SidebarProjectItem } from '../components/app-nav.tsx';
+import { NavDrawer, ShellNav, type SidebarMyWorkData, type SidebarNotesData, type SidebarProjectItem } from '../components/app-nav.tsx';
 import { GlobalTopBar } from '../components/global-top-bar.tsx';
 import { PhoneHeader } from '../components/phone-header.tsx';
 import { CommandPalette, type PaletteEntry } from '../components/command-palette.tsx';
@@ -205,6 +205,27 @@ export function OrgLayout() {
           }
         : undefined,
     [notesOn, sidebarTodoListsQuery.data?.inboxCount, sidebarTodoListsQuery.data?.lists],
+  );
+  const sidebarNotesQuery = useQuery({
+    ...orpc.notes.notebooks.list.queryOptions({ input: {} }),
+    enabled: notesOn && Boolean(org) && (screenApp === 'teamwork' || menuOpen),
+    staleTime: 30_000,
+    refetchInterval: pollEvery(live, 60_000, SAFETY_POLL_MS),
+  });
+  const sidebarNotes: SidebarNotesData | undefined = useMemo(
+    () =>
+      notesOn
+        ? {
+            allCount: sidebarNotesQuery.data?.allCount,
+            notebooks: (sidebarNotesQuery.data?.notebooks ?? []).slice(0, 20).map((notebook) => ({
+              id: notebook.id,
+              name: notebook.name,
+              stackName: notebook.stackName,
+              noteCount: notebook.noteCount,
+            })),
+          }
+        : undefined,
+    [notesOn, sidebarNotesQuery.data?.allCount, sidebarNotesQuery.data?.notebooks],
   );
   const fullBleed = isFullBleedWorkspacePath(pathname);
   const canQuickCapture = notesOn && me.isSuccess && Boolean(org) && roleHere !== 'viewer';
@@ -540,6 +561,7 @@ export function OrgLayout() {
       badges={{ documents: menuBadges.inbox, social: menuBadges.social, alerts: workUnread }}
       sidebarProjects={projectsOn ? sidebarProjects : undefined}
       sidebarMyWork={sidebarMyWork}
+      sidebarNotes={sidebarNotes}
       notesEnabled={notesOn}
       orgs={me.data?.orgs ?? []}
       email={me.data?.email}

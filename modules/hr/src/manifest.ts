@@ -90,6 +90,7 @@ export const hrManifest = defineModule({
           'cv_storage_generation',
           'stage',
           'source',
+          'source_channel',
           'years_experience',
           'matched_skills',
           'planned_start_on',

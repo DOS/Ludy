@@ -95,6 +95,7 @@ const sampleCandidate: HrCandidateView = {
   phone: '0901234567',
   stage: 'interview',
   source: 'direct',
+  sourceChannel: null,
   referredByEmployeeId: null,
   referredByEmployeeName: null,
   appliedViaCareers: true,

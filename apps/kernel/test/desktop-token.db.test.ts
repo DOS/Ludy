@@ -686,4 +686,34 @@ suite('Ludy Desktop token over HTTP (#4515, ADR-0055 slice 2 & slice 3 #4516)', 
     expect(extAuth.status).toBe(200);
     expect((await exchange(extAuth.code, extAuth.verifier, { origin: `chrome-extension://${EXT_ID}`, client: null }, offApp)).status).toBe(200);
   });
+
+  it('reports orgFeatures.meetings on /api/extension/me for a zero-scope desktop token based on org Meetings enablement (#6983)', async () => {
+    const captureApp = buildHttpApp('on');
+    const bare = await desktopSignIn('worker', [], captureApp);
+    const ownerHeaders = await asBrowser('owner', slug, true);
+
+    const meOn = await captureApp.request('/api/extension/me', { headers: asToken(bare.token) });
+    expect(meOn.status).toBe(200);
+    expect(await meOn.json()).toMatchObject({
+      client: 'desktop',
+      scopes: [],
+      features: { meetings: false, agenda: false, notes: false },
+      orgFeatures: { meetings: true },
+    });
+
+    const disabled = await rpc('org/setApp', ownerHeaders, { module: 'meetings', enabled: false }, captureApp);
+    expect(disabled.status).toBe(200);
+    try {
+      const meOff = await captureApp.request('/api/extension/me', { headers: asToken(bare.token) });
+      expect(meOff.status).toBe(200);
+      expect(await meOff.json()).toMatchObject({
+        client: 'desktop',
+        scopes: [],
+        features: { meetings: false, agenda: false, notes: false },
+        orgFeatures: { meetings: false },
+      });
+    } finally {
+      await rpc('org/setApp', ownerHeaders, { module: 'meetings', enabled: true }, captureApp);
+    }
+  });
 });
