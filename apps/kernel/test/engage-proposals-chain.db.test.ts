@@ -75,6 +75,28 @@ suite('the chain of an Engage twin (#3863)', () => {
     expect(approval.at(-1)?.detail).toMatchObject({ policy_version: 26, aal: 'aal2' });
   });
 
+  // What a decision tells the connected app that proposed (#6817): one outbox event of ids and the outcome word, never the reason, raised in the deciding transaction by approve (the nested R3 path above), reject and
+  // expiry, and none for a proposal that no app made.
+  const decidedEvents = async (proposalId: string) =>
+    (await h.q<{ payload: Record<string, unknown> }>(`SELECT payload FROM ludy_kernel.outbox_event WHERE org_id = $1 AND type = 'kernel.proposal.decided' AND payload ->> 'proposalId' = $2`, [h.orgId, proposalId])).rows.map((r) => r.payload);
+  const day = expect.stringMatching(/^\d{4}-\d{2}-\d{2}$/);
+
+  it('raises one decided event for the grant on approve, on reject and on expiry, carrying the outcome word and no reason', async () => {
+    const { grantId, actor } = await h.grant();
+    const approved = await h.propose(actor, 'kernel.conversation.reply_approved', { conversationId: await thread(), body: 'Dạ 100k ạ', lastSeenSeq: 1 });
+    await h.approve(approved.proposalId);
+    expect(await decidedEvents(approved.proposalId)).toEqual([{ proposalId: approved.proposalId, grantId, outcome: 'approved', decidedOn: day }]);
+    const rejected = await h.propose(actor, 'kernel.conversation.reply_approved', { conversationId: await thread(), body: 'Dạ 200k ạ', lastSeenSeq: 1 });
+    await h.reject(rejected.proposalId);
+    expect(await decidedEvents(rejected.proposalId)).toEqual([{ proposalId: rejected.proposalId, grantId, outcome: 'rejected', decidedOn: day }]);
+    // Expiry: the org's policy asks for 5 days, the owners were told 4 days ago, the proposal is 10 days old.
+    await h.q('INSERT INTO ludy_kernel.proposal_policy (org_id, remind_after_days, escalate_after_days, expire_after_days, updated_by) VALUES ($1, 1, 2, 5, $2)', [h.orgId, h.owner]);
+    const expired = await h.propose(actor, 'kernel.conversation.reply_approved', { conversationId: await thread(), body: 'Dạ 300k ạ', lastSeenSeq: 1 });
+    await h.q("UPDATE ludy_kernel.proposal SET created_at = now() - interval '10 days', escalated_at = now() - interval '4 days' WHERE org_id = $1 AND id = $2", [h.orgId, expired.proposalId]);
+    expect(await h.system('proposals', 'kernel.proposal.expire', { proposalId: expired.proposalId })).toEqual({ expired: true });
+    expect(await decidedEvents(expired.proposalId)).toEqual([{ proposalId: expired.proposalId, grantId, outcome: 'expired', decidedOn: day }]);
+  });
+
   it('refuses an approval by a person who may not approve (a member, a viewer, an owner demoted after the ask): nothing runs and the proposal stays pending', async () => {
     const conversation = await thread();
     const { actor } = await h.grant();

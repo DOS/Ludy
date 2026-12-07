@@ -108,6 +108,8 @@ const REACHABLE = [
   // owner or admin only. Its projection pins (an id, a plain-line title, the body, keywords and use count per reply, all tainted; no author, time, conversation or other org's reply) are in the DB test
   // engage-mcp-results.db.test.ts.
   'kernel.mcp.saved_replies:ludy.read',
+  // What became of the proposals this very grant made (#6817, step 1 of the two-step landing, step 0 was #6848): the grant's own rows only, the person's note cut at 500 characters and marked tainted. Its own-grant isolation, projection and refusals are pinned in test/invariant/mcp-my-proposals.db.test.ts.
+  'kernel.mcp.my_proposals:ludy.read',
   // The contact timeline read for Dy (#6625, epic #3857; step 1 of the two-step landing, step 0 was #6636): bounded allowlist of non-sensitive org activity rows on a party (id, at, kind, plainLine summary, actorType,
   // actorOrigin; all tainted) for a company grant's owner or admin holding `ludy.engage.write` only; never private notes, member names/emails, raw actor ids, unlisted kinds, or another org's records.
   // Pinned in test/invariant/mcp-party-timeline.db.test.ts.
@@ -215,11 +217,8 @@ const ADS_READS: readonly string[] = [];
 
 // Graduated into REACHABLE in #6625 step 1.
 
-// The coworker's own proposals and what became of them (#6817, ADR-0051 decisions 10 and 13, owner decision 2026-12-06), step 0 of the two-step landing: this list lets the name in before its query exists, so the base copy
-// of this test does not reject it in the next PR (it lets a name in and does not require it). `kernel.mcp.my_proposals` (`ludy_my_proposals`): a company grant that holds the engage write scope reads the proposals THIS grant
-// made, newest first and capped: the id, the tool and command, the state (pending, approved, rejected, expired), the day it was made and decided, and the person's `decision_note` cut at 500 characters as tainted data;
-// never another grant's proposal, a person's own proposal, who decided, or an amount's plan. Its projection pins land under test/invariant/ with Step 1 and graduate this name into REACHABLE.
-const PROPOSAL_READS: readonly string[] = ['kernel.mcp.my_proposals:ludy.read'];
+// Graduated into REACHABLE in #6817 step 1 (`kernel.mcp.my_proposals`, step 0 was #6848); the list stays, empty, as the other graduated lists do.
+const PROPOSAL_READS: readonly string[] = [];
 
 // #6823 (GHN shipment from a sales order, step 0): read-only projection of an order's shipments (carrier, status, quoted/actual fee as decimal strings, tracking code, timestamps; never tokens or recipient PII) so Dy can draft the "shipped, tracking code" message after approval. Optional here before Step 1 registers it; graduates into REACHABLE in a follow-up.
 const CRM_READS: readonly string[] = ['crm.mcp.order_shipments:ludy.read'];

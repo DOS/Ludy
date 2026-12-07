@@ -10,6 +10,7 @@ import {
   MINUTES_WAKE_TYPE,
   PROJECTS_AUTOMATION_WAKE_TYPE,
   PROJECT_AUTOMATION_TASK_STATUSES,
+  PROPOSAL_DECIDED_OUTCOMES,
   PROJECT_TASK_PRIORITIES,
   zProjectAutomationTriggerEvent,
 } from '@ludy/kernel-contract';
@@ -102,6 +103,8 @@ export const LINE_WAKE_EVENTS: LineWakeRegistry = Object.freeze({
   'engage.quote_viewed': { scope: ENGAGE, fields: { quote_id: 'id', deal_id: 'id', viewed_on: 'date' } },
   'engage.deal_stale': { scope: ENGAGE, fields: { deal_id: 'id', next_step_id: 'id', reason: ['no_activity', 'past_close'], since: 'date' } },
   'engage.channel_broken': { scope: ENGAGE, fields: { connection_id: 'id', status: ['expired', 'error'], since: 'date' } },
+  // A person decided a proposal this grant made (#6817): the proposal's id, the outcome word and the day; the person's note is read through ludy_my_proposals, never carried here. Not a sweep rule (ENGAGE_WAKE_RULES).
+  'engage.proposal_decided': { scope: ENGAGE, fields: { proposal_id: 'id', outcome: PROPOSAL_DECIDED_OUTCOMES, decided_on: 'date' } },
   'social.post_comment_new': { scope: SOCIAL, fields: { conversation_id: 'id', since: 'date' } },
   'social.post_failed': { scope: SOCIAL, fields: { post_id: 'id', variant_id: 'id', failed_on: 'date' } },
   'social.queue_low': { scope: SOCIAL, fields: { queue_id: 'id', alerted_on: 'date' } },

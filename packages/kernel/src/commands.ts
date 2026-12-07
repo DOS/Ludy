@@ -96,6 +96,7 @@ import { hrMinutesAttachCommands } from './hr-minutes-attach.ts';
 import { taxCalendarCommands } from './tax-calendar.ts';
 import { lockChartChanges, positionsHeldBy, rerouteStrandedTasks } from './task-reroute.ts';
 import { coworkerChatCommands } from './coworker-chat.ts';
+import { emitProposalDecided } from './proposal-decided.ts';
 
 const MEMBERS = ['owner', 'admin', 'member'] as const;
 // The command that records an invoice proposal (a purchase or a sale).
@@ -975,6 +976,7 @@ export const approveProposal = defineCommand({
       .where('id', '=', proposal.id)
       .execute();
     await ctx.activity('kernel.proposal', proposal.id, 'proposal.approved', 'Đã duyệt');
+    await emitProposalDecided(ctx, proposal, 'approved');
     return result;
   },
 });
@@ -1201,6 +1203,7 @@ export const rejectProposal = defineCommand({
       .where('id', '=', proposal.id)
       .execute();
     await ctx.activity('kernel.proposal', proposal.id, 'proposal.rejected', 'Từ chối');
+    await emitProposalDecided(ctx, proposal, 'rejected');
     return { ok: true as const };
   },
 });
