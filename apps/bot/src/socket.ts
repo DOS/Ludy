@@ -26,8 +26,9 @@ export function realSocket(address: string, resolve?: Lookup): SocketLike {
     if (!closed) {
       closed = true;
       void dispatcher.close().catch(() => undefined);
+      // Once: undici fires both an error and a close event for a connection that failed.
+      wrapped.onclose?.();
     }
-    wrapped.onclose?.();
   };
   socket.onopen = () => wrapped.onopen?.();
   // Binary frames are not part of the audio path (it is JSON text); they are dropped.
