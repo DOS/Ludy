@@ -350,7 +350,7 @@ export function HrCompOffLedgerPanel({
       {listQ.error && <LoadError error={listQ.error} refetch={listQ.refetch} isFetching={listQ.isFetching} />}
       {listQ.isLoading ? (
         <TableSkeleton rows={2} columns={4} />
-      ) : balances.length === 0 ? (
+      ) : listQ.isError ? null : balances.length === 0 ? (
         <p className="text-sm text-muted-foreground" data-testid="hr-attendance-compoff-empty">
           {t('empty')}
         </p>

@@ -181,7 +181,7 @@ export function HrHolidayCalendarPanel({ legalEntityId, year, onChanged }: HrHol
 
       {q.isLoading ? (
         <TableSkeleton columns={4} rows={3} />
-      ) : holidays.length === 0 ? (
+      ) : q.isError ? null : holidays.length === 0 ? (
         <p className="text-sm text-muted-foreground">{t('empty')}</p>
       ) : (
         <DataTable stacked head={[t('colDate'), t('colName'), t('colKind'), t('colActions')]}>
@@ -300,7 +300,7 @@ export function HrAnnualOvertimeCapPanel({ legalEntityId, year, onChanged }: HrA
 
       {ytdQ.isLoading ? (
         <TableSkeleton columns={5} rows={2} />
-      ) : rows.length === 0 ? (
+      ) : ytdQ.isError ? null : rows.length === 0 ? (
         <p className="text-sm text-muted-foreground" data-testid="hr-ot-ytd-empty">
           {t('empty', { year: String(year) })}
         </p>

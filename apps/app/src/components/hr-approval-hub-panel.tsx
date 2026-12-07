@@ -28,7 +28,7 @@ const PHONE_SELECT_TARGET = 'max-md:min-h-11 [&_select]:max-md:min-h-11';
 const PHONE_INPUT_TARGET = 'max-md:min-h-11';
 const PHONE_CHECKBOX_TARGET = 'h-5 w-5 max-md:h-6 max-md:w-6 cursor-pointer';
 
-const KNOWN_ITEM_STATUSES = new Set([
+const KNOWN_ITEM_STATUSES = [
   'pending',
   'pending_l1',
   'pending_final',
@@ -37,7 +37,13 @@ const KNOWN_ITEM_STATUSES = new Set([
   'rejected',
   'cancelled',
   'issued',
-]);
+] as const;
+type KnownItemStatus = (typeof KNOWN_ITEM_STATUSES)[number];
+const KNOWN_ITEM_STATUS_SET = new Set<string>(KNOWN_ITEM_STATUSES);
+
+function isKnownItemStatus(status: string): status is KnownItemStatus {
+  return KNOWN_ITEM_STATUS_SET.has(status);
+}
 
 function itemKey(item: Pick<HrApprovalInboxItem, 'kind' | 'id'>): string {
   return `${item.kind}:${item.id}`;
@@ -217,7 +223,7 @@ export function HrApprovalHubPanel({
 
   const kindLabel = (kind: HrApprovalHubKind): string => t(`kinds.${kind}`);
   const itemStatusLabel = (status: string): string =>
-    KNOWN_ITEM_STATUSES.has(status) ? t(`status.${status}`) : status;
+    isKnownItemStatus(status) ? t(`status.${status}`) : status;
 
   return (
     <div className="space-y-6" data-testid="hr-approval-hub-panel">

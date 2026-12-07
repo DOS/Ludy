@@ -656,7 +656,7 @@ export function HrAttendanceCheckinCard({
 
       <div>
         <h3 className="mb-2 text-sm font-medium">{t('historyTitle', { month })}</h3>
-        {!listQ.isLoading && logs.length === 0 ? (
+        {!listQ.isLoading && !listQ.isError && logs.length === 0 ? (
           <p className="text-sm text-muted-foreground" data-testid="hr-my-attendance-empty">
             {t('empty')}
           </p>
