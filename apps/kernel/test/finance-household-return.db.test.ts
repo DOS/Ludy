@@ -176,7 +176,7 @@ suite('the 01/CNKD return worksheet of a household business (#2518)', () => {
     await entry(o.household, o.orgId, '2026-10-02', 'Bán quý sau', [['111', 555000, 0], ['511', 0, 555000]]);
     await entry(o.company, o.orgId, '2026-08-14', 'Bán của công ty', [['111', 999000, 0], ['511', 0, 999000]]);
     const w = await cnkd(o, 3);
-    expect(w.period).toEqual({ year: 2026, quarter: 3, from: '2026-07-01', to: '2026-09-30' });
+    expect(w.period).toEqual({ year: 2026, quarter: 3, from: '2026-07-01', to: '2026-09-30', dueDate: '2026-11-02' });
     expect(w.household).toEqual({ name: 'Hộ kinh doanh Nguyễn Văn A', taxCode: null, representativeName: 'Nguyễn Văn A' });
     expect(w.form).toMatchObject({ form: '01/CNKD', version: '2026.2', status: 'commentary' });
     // Q1 2026 uses the Circular 18 version (2026.1, effective 2026-01-01); Q2/Q3 use Circular 50 (2026.2, effective 2026-05-13, #6785).
@@ -646,5 +646,53 @@ suite('the 01/CNKD return worksheet of a household business (#2518)', () => {
     expect(q4.revenue).toBe('2500100');
     expect(q4.yearToDate.revenueBefore).toBe('1500000');
     expect(q4.yearToDate.revenueToDate).toBe('4000100');
+  });
+
+  it('supports monthly 01/CNKD for both percentage and income methods with YTD accumulation, due date, unfinished-month guard, and tenant isolation (#6875)', async () => {
+    const o = await org();
+    await percentage(o);
+    await entry(o.household, o.orgId, '2026-01-15', 'Bán hàng tháng 1', [['111', 2000000, 0], ['511', 0, 2000000]]);
+    await entry(o.household, o.orgId, '2026-02-10', 'Bán hàng tháng 2', [['111', 3000000, 0], ['511', 0, 3000000]]);
+    await entry(o.household, o.orgId, '2026-03-20', 'Bán hàng tháng 3', [['111', 5000000, 0], ['511', 0, 5000000]]);
+
+    const mar = await query<HouseholdCnkd>(o, 'finance.household.cnkd', { legalEntityId: o.household, year: 2026, month: 3 });
+    expect(mar.period).toEqual({ year: 2026, month: 3, from: '2026-03-01', to: '2026-03-31', dueDate: '2026-04-20' });
+    expect(mar.revenue).toBe('5000000');
+    expect(mar.totals).toEqual({ revenue: '5000000', vat: '50000', pit: '25000', tax: '75000' });
+    expect(mar.yearToDate.revenueBefore).toBe('5000000');
+    expect(mar.yearToDate.revenueToDate).toBe('10000000');
+    expect(mar.yearToDate.payable?.vat).toBe('50000');
+    expect(mar.yearToDate.payable?.pitBefore).toBe('25000');
+    expect(mar.due).toBe('75000');
+
+    // Unfinished current month (before the 2027-04-01 test retirement row above): preview succeeds, forExport refuses with HOUSEHOLD_CNKD_MONTH_OPEN.
+    const today = await admin(async (a) => (await a.query<{ d: string }>("SELECT to_char(now() AT TIME ZONE 'Asia/Ho_Chi_Minh', 'YYYY-MM-DD') AS d")).rows[0]?.d as string);
+    const openYear = Number(today.slice(0, 4));
+    const openMonth = Number(today.slice(5, 7));
+    const openMonthLastDay = new Date(Date.UTC(openYear, openMonth, 0)).toISOString().slice(0, 10);
+    const openMonthPreview = await query<HouseholdCnkd>(o, 'finance.household.cnkd', { legalEntityId: o.household, year: openYear, month: openMonth });
+    expect(openMonthPreview.period.month).toBe(openMonth);
+    expect(openMonthPreview.period.to).toBe(openMonthLastDay);
+    await expect(query<HouseholdCnkd>(o, 'finance.household.cnkd', { legalEntityId: o.household, year: openYear, month: openMonth, forExport: true })).rejects.toMatchObject({ code: 'HOUSEHOLD_CNKD_MONTH_OPEN' });
+
+    // Income method monthly worksheet: VAT & YTD work, provisional PIT is held, and forExport refuses with HOUSEHOLD_RETURN_PIT_HELD.
+    const inc = await org();
+    await setProfile(inc, { taxGroup: 3, pitMethod: 'income' });
+    await entry(inc.household, inc.orgId, '2026-01-20', 'Bán tháng 1', [['111', 1000000, 0], ['511', 0, 1000000]]);
+    await entry(inc.household, inc.orgId, '2026-02-15', 'Bán tháng 2', [['111', 4000000, 0], ['511', 0, 4000000]]);
+    const incFeb = await query<HouseholdCnkd>(inc, 'finance.household.cnkd', { legalEntityId: inc.household, year: 2026, month: 2 });
+    expect(incFeb.method).toBe('income');
+    expect(incFeb.pitHeld).toBe(true);
+    expect(incFeb.period).toEqual({ year: 2026, month: 2, from: '2026-02-01', to: '2026-02-28', dueDate: '2026-03-20' });
+    expect(incFeb.revenue).toBe('4000000');
+    expect(incFeb.totals).toEqual({ revenue: '4000000', vat: '40000', pit: '0', tax: '40000' });
+    expect(incFeb.yearToDate.revenueBefore).toBe('1000000');
+    expect(incFeb.yearToDate.revenueToDate).toBe('5000000');
+    expect(incFeb.yearToDate.payable?.vat).toBe('40000');
+    expect(incFeb.due).toBeNull();
+    await expect(query<HouseholdCnkd>(inc, 'finance.household.cnkd', { legalEntityId: inc.household, year: 2026, month: 2, forExport: true })).rejects.toMatchObject({ code: 'HOUSEHOLD_RETURN_PIT_HELD' });
+
+    // Tenant isolation: another org cannot read this org's household monthly 01/CNKD.
+    await expect(query<HouseholdCnkd>(inc, 'finance.household.cnkd', { legalEntityId: o.household, year: 2026, month: 3 })).rejects.toMatchObject({ code: 'LEGAL_ENTITY_NOT_ALLOWED', status: 403 });
   });
 });

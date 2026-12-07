@@ -92,4 +92,23 @@ describe('buildReceivableReview', () => {
     expect(built.listed).toBe(RECEIVABLE_REVIEW_ROWS_MAX + 5);
     expect(built.bands.find((b) => b.band === 'months_6_to_12')?.count).toBe(RECEIVABLE_REVIEW_ROWS_MAX + 5);
   });
+
+  it('carries opening: true on opening-balance invoices and omits the flag on regular invoices (#6920)', () => {
+    const built = buildReceivableReview(
+      [
+        { ...invoice('HD-1', '2025-10-01', '2000', 456), series: '', opening: true },
+        { ...invoice('2', '2026-05-01', '1000', 244), opening: false },
+        invoice('3', '2026-06-01', '500', 213),
+      ],
+      asOf,
+    );
+    const opening = built.invoices.find((i) => i.number === 'HD-1');
+    const explicitFalse = built.invoices.find((i) => i.number === '2');
+    const regular = built.invoices.find((i) => i.number === '3');
+    expect(opening?.opening).toBe(true);
+    expect(explicitFalse?.opening).toBeUndefined();
+    expect(explicitFalse && 'opening' in explicitFalse).toBe(false);
+    expect(regular?.opening).toBeUndefined();
+    expect(regular && 'opening' in regular).toBe(false);
+  });
 });

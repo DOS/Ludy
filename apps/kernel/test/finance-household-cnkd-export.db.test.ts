@@ -235,4 +235,24 @@ suite('the 01/CNKD worksheet download (#2518)', () => {
     expect(response.headers.get('content-type')).not.toBe(XLSX);
     expect(await audits()).toHaveLength(before);
   });
+
+  it('downloads a monthly 01/CNKD workbook with YYYY-MM filename and audit period, and refuses both quarter and month together (#6875)', async () => {
+    const before = (await audits()).length;
+    const response = await download({ legalEntityId: single, year: 2026, month: 8 });
+    expect(response.status).toBe(200);
+    expect(response.headers.get('content-type')).toBe(XLSX);
+    expect(response.headers.get('content-disposition')).toContain('to-khai-01-cnkd-2026-08');
+    expect(Buffer.from(await response.arrayBuffer()).subarray(0, 2).toString()).toBe('PK');
+    expect((await audits()).slice(before)).toEqual([{ book: '01/CNKD', legalEntityId: single, period: '2026-08', rows: 1 }]);
+
+    // Unfinished future month is refused with 422 HOUSEHOLD_CNKD_MONTH_OPEN and no audit row.
+    const open = await download({ legalEntityId: single, year: 2099, month: 8 });
+    expect(open.status).toBe(422);
+    expect(await open.json()).toMatchObject({ code: 'HOUSEHOLD_CNKD_MONTH_OPEN' });
+
+    // Providing both quarter and month is refused with 4xx.
+    const both = await download({ legalEntityId: single, year: 2026, quarter: 3, month: 8 });
+    expect(both.status).toBeGreaterThanOrEqual(400);
+    expect(both.status).toBeLessThan(500);
+  });
 });

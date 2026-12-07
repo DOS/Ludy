@@ -90,8 +90,68 @@ export const zBookingRequest = z.strictObject({
   // The deal a "Đặt lịch" link of a deal names (#3103): the page copies it from its address. The server keeps it only when it names a deal of the org, and says nothing
   // otherwise; the visitor reads nothing of the deal.
   dealId: zId.optional(),
+  // Explicit PDPL consent for Zalo ZNS booking reminders (#6829): only recorded when both are set and phone is provided.
+  znsConsent: z.boolean().optional(),
+  znsConsentVersion: z.string().trim().min(1).max(64).optional(),
 });
 export type BookingRequest = z.infer<typeof zBookingRequest>;
+
+// PDPL consent version for Zalo ZNS booking reminders (#6829; lawyer wording queued in #62).
+export const BOOKING_ZNS_CONSENT_VERSION = '2026-12-zns-booking-v1';
+export const BOOKING_ZNS_CONSENT_LINE_VI = 'Tôi đồng ý nhận tin nhắn nhắc lịch hẹn qua Zalo ZNS đến số điện thoại này.';
+export const BOOKING_ZNS_CONSENT_LINE_EN = 'I agree to receive booking reminder notices via Zalo ZNS at this phone number.';
+
+// Normalizes a Vietnamese mobile number into Zalo ZNS format (`84xxxxxxxxx`, 11 digits). Returns null for invalid or non-VN numbers.
+export function normalizeVietnamZnsPhone(raw: string | null | undefined): string | null {
+  if (!raw) return null;
+  const cleaned = raw.replace(/[\s().-]+/g, '').replace(/^\+/, '');
+  if (/^0[35789]\d{8}$/.test(cleaned)) return `84${cleaned.slice(1)}`;
+  if (/^84[35789]\d{8}$/.test(cleaned)) return cleaned;
+  return null;
+}
+
+const zVndDecimal = z
+  .string()
+  .trim()
+  .regex(/^\d{1,14}(\.\d{1,2})?$/, 'invalid VND amount');
+
+export const zBookingZnsConfigSet = z.strictObject({
+  enabled: z.boolean(),
+  channelConnectionId: zId,
+  templateId: z.string().trim().regex(/^[A-Za-z0-9_-]{1,64}$/),
+  templateName: z.string().trim().min(1).max(120),
+  templatePreview: z.string().trim().min(1).max(500),
+  unitCostVnd: zVndDecimal,
+  monthlyCapVnd: zVndDecimal,
+});
+export type BookingZnsConfigSetInput = z.infer<typeof zBookingZnsConfigSet>;
+
+export const zBookingZnsRemind = z.strictObject({
+  bookingId: zId,
+});
+export type BookingZnsRemindInput = z.infer<typeof zBookingZnsRemind>;
+
+export const zBookingZnsConfigView = z.strictObject({
+  configured: z.boolean(),
+  enabled: z.boolean(),
+  channelConnectionId: z.string().nullable(),
+  channelName: z.string().nullable(),
+  channelActive: z.boolean(),
+  templateId: z.string().nullable(),
+  templateName: z.string().nullable(),
+  templatePreview: z.string().nullable(),
+  unitCostVnd: z.string().nullable(),
+  monthlyCapVnd: z.string().nullable(),
+  monthKey: z.string(),
+  spentVnd: z.string(),
+  remainingVnd: z.string(),
+  sentCount: z.number().int(),
+  queuedCount: z.number().int(),
+  failedCount: z.number().int(),
+  approvedAt: z.string().nullable(),
+  updatedAt: z.string().nullable(),
+});
+export type BookingZnsConfigView = z.infer<typeof zBookingZnsConfigView>;
 
 export const BOOKING_STATUSES = ['pending', 'confirmed', 'refused', 'cancelled'] as const;
 // The Google Meet of a booking (C7, #1375): none (the type makes none, or the host cannot), pending (being made: the booking's mails wait for it), ready (the

@@ -26,6 +26,7 @@ export interface ReviewInvoice {
   dueDate: string;
   amountDue: string;
   daysOverdue: number;
+  opening?: boolean;
 }
 
 // A date plus whole months, the day clamped to the month's last day (31 August + 6 months is the last day of February).
@@ -67,7 +68,8 @@ export function buildReceivableReview(invoices: readonly ReviewInvoice[], asOf: 
       total.count += 1;
       total.amount = total.amount.plus(invoice.amountDue);
     }
-    return { ...invoice, partyName: invoice.partyName.slice(0, 300), amountDue: canonical(new Decimal(invoice.amountDue)), monthsOverdue: months, band };
+    const { opening, ...rest } = invoice;
+    return { ...rest, partyName: invoice.partyName.slice(0, 300), amountDue: canonical(new Decimal(invoice.amountDue)), monthsOverdue: months, band, ...(opening ? { opening: true } : {}) };
   });
   let overdue = new Decimal(0);
   let reference = new Decimal(0);

@@ -24,8 +24,7 @@ import type { MemberRole } from '@ludy/db';
 import { DomainError, defineQuery } from '@ludy/kernel-runtime';
 import { money, sum, toMoney } from '@ludy/l10n-vn';
 import { dayAfter } from './books.ts';
-import { ledgerPeriod } from './domain/ledger-reports.ts';
-import { quarterEnded } from './domain/quarter-summary.ts';
+import { cnkdPeriodEnded, cnkdPeriodSpec } from './domain/household-cnkd.ts';
 import { settle } from './domain/household-qtt.ts';
 import { pickInForce } from './domain/household-rules.ts';
 import { taxOn } from './domain/household-tax.ts';
@@ -39,7 +38,12 @@ import { databaseToday, dateLabel } from './period-lock.ts';
 const ALL: readonly MemberRole[] = ['owner', 'admin', 'member', 'viewer'];
 const FORM = '01/CNKD';
 
-const notRequired = () => new DomainError('HOUSEHOLD_RETURN_NOT_REQUIRED', 422, 'Hộ kinh doanh này không phải kê khai tờ khai 01/CNKD theo quý trong kỳ đã chọn');
+const notRequired = (monthly: boolean) =>
+  new DomainError(
+    'HOUSEHOLD_RETURN_NOT_REQUIRED',
+    422,
+    monthly ? 'Hộ kinh doanh này không phải kê khai tờ khai 01/CNKD theo tháng trong kỳ đã chọn' : 'Hộ kinh doanh này không phải kê khai tờ khai 01/CNKD theo quý trong kỳ đã chọn',
+  );
 
 export const householdCnkd = defineQuery({
   name: 'finance.household.cnkd',
@@ -47,8 +51,13 @@ export const householdCnkd = defineQuery({
   access: ALL,
   handler: async (ctx, input): Promise<HouseholdCnkd> => {
     const entity = await resolveLegalEntity(ctx, input.legalEntityId);
-    const period = ledgerPeriod(`${input.year}-Q${input.quarter}`);
-    const { to } = period;
+    const spec = cnkdPeriodSpec({
+      year: input.year,
+      ...(input.quarter !== undefined ? { quarter: input.quarter } : {}),
+      ...(input.month !== undefined ? { month: input.month } : {}),
+    });
+    const isMonthly = spec.kind === 'month';
+    const { to } = spec;
     // The return starts the day the household's first profile took effect: days before it are outside it.
     const opened = await ctx.trx
       .selectFrom('ludy_finance.household_profile')
@@ -58,9 +67,9 @@ export const householdCnkd = defineQuery({
       .orderBy('effective_from', 'asc')
       .limit(1)
       .executeTakeFirst();
-    if (!opened || opened.effective_from > to) throw notRequired();
-    const from = period.from > opened.effective_from ? period.from : opened.effective_from;
-    // One profile for the whole quarter: a change inside it would need two returns' worth of parts, which a quarter cannot be asked for.
+    if (!opened || opened.effective_from > to) throw notRequired(isMonthly);
+    const from = spec.from > opened.effective_from ? spec.from : opened.effective_from;
+    // One profile for the whole period: a change inside it would need two returns' worth of parts, which a period cannot be asked for.
     const changed = await ctx.trx
       .selectFrom('ludy_finance.household_profile')
       .select('effective_from')
@@ -69,15 +78,32 @@ export const householdCnkd = defineQuery({
       .where('effective_from', '>', from)
       .where('effective_from', '<=', to)
       .executeTakeFirst();
-    if (changed) throw new DomainError('HOUSEHOLD_RETURN_PROFILE_CHANGED', 422, 'Hồ sơ hộ kinh doanh đổi trong quý này nên chưa lập được tờ khai theo quý; nhờ kế toán lập', { effectiveFrom: changed.effective_from });
+    if (changed) {
+      throw new DomainError(
+        'HOUSEHOLD_RETURN_PROFILE_CHANGED',
+        422,
+        isMonthly
+          ? 'Hồ sơ hộ kinh doanh đổi trong tháng này nên chưa lập được tờ khai theo tháng; nhờ kế toán lập'
+          : 'Hồ sơ hộ kinh doanh đổi trong quý này nên chưa lập được tờ khai theo quý; nhờ kế toán lập',
+        { effectiveFrom: changed.effective_from },
+      );
+    }
     const view = await householdProfileView(ctx, entity, from);
     const profile = view.profile;
-    if (!profile || profile.pitMethod === null) throw notRequired();
-    // The income method files the same quarterly return (Decree 68/2026 Art. 10.2.b, #6784 slice 3): VAT as for the percentage method, the provisional PIT held for the accountant (#61).
+    if (!profile || profile.pitMethod === null) throw notRequired(isMonthly);
+    // The income method files the same periodic return (Decree 68/2026 Art. 10.2.b, #6784 slice 3, #6875): VAT as for the percentage method, the provisional PIT held for the accountant (#61).
     const income = profile.pitMethod === 'income';
-    // The file is for a quarter that has ended (#3217); the screen's own ask (no forExport) still answers, as a preview. The day is the database's own in Vietnam, as the period lock's.
-    if (input.forExport && !quarterEnded(to, await databaseToday(ctx.trx))) {
+    // The file is for a period that has ended (#3217, #6875); the screen's own ask (no forExport) still answers, as a preview. The day is the database's own in Vietnam, as the period lock's.
+    if (input.forExport && !cnkdPeriodEnded(to, await databaseToday(ctx.trx))) {
       const availableFrom = dayAfter(to);
+      if (isMonthly) {
+        throw new DomainError(
+          'HOUSEHOLD_CNKD_MONTH_OPEN',
+          422,
+          `Tháng này chưa kết thúc nên chưa xuất được tờ khai 01/CNKD (số liệu mới chạy một phần); xuất được từ ngày ${dateLabel(availableFrom)}`,
+          { monthEnd: to, availableFrom },
+        );
+      }
       throw new DomainError(
         'HOUSEHOLD_CNKD_QUARTER_OPEN',
         422,
@@ -86,7 +112,7 @@ export const householdCnkd = defineQuery({
       );
     }
 
-    // The form in force on the quarter's last day, and the percentage of each trade the profile names.
+    // The form in force on the period's last day, and the percentage of each trade the profile names.
     const forms = await ctx.trx
       .selectFrom('ludy_finance.household_return_form_version')
       .select(['form', 'version', 'effective_from', 'name', 'pit_methods', 'status'])
@@ -94,7 +120,7 @@ export const householdCnkd = defineQuery({
       .where('effective_from', '<=', to)
       .execute();
     const form = pickInForce(forms, (r) => r.form, to)[0];
-    if (!form || !form.pit_methods.includes(profile.pitMethod)) throw notRequired();
+    if (!form || !form.pit_methods.includes(profile.pitMethod)) throw notRequired(isMonthly);
     const rateRows = await ctx.trx
       .selectFrom('ludy_finance.household_trade_rate')
       .select(['trade', 'effective_from', 'vat_percent', 'pit_percent', 'status'])
@@ -254,7 +280,14 @@ export const householdCnkd = defineQuery({
     return zHouseholdCnkd.parse({
       method: profile.pitMethod,
       pitHeld: income,
-      period: { year: input.year, quarter: input.quarter, from, to },
+      period: {
+        year: input.year,
+        ...(spec.quarter !== undefined ? { quarter: spec.quarter } : {}),
+        ...(spec.month !== undefined ? { month: spec.month } : {}),
+        from,
+        to,
+        dueDate: spec.dueDate,
+      },
       household: { name: entityRow.name, taxCode: entityRow.tax_code, representativeName: profile.representativeName },
       form: { form: FORM, version: form.version, name: form.name, status: form.status },
       revenue,

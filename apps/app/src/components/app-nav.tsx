@@ -45,6 +45,7 @@ import {
   notifyProjectViewSelect,
   setPendingProjectView,
   useActiveProjectView,
+  useProjectAutomationsTabEnabled,
   useProjectNavMode,
   useProjectsSidebarExpanded,
 } from '../lib/project-nav-prefs.ts';
@@ -198,6 +199,7 @@ export function ShellNav({
   const railOnly = mode === 'sidebar' && (!hasSecondary || secondaryCollapsed);
   const isDrawer = mode === 'drawer';
   const [projectNavMode] = useProjectNavMode();
+  const [automationsTabEnabled] = useProjectAutomationsTabEnabled();
   const [projectsExpanded, setProjectsExpanded] = useProjectsSidebarExpanded();
   const [myWorkExpanded, setMyWorkExpanded] = useMyWorkSidebarExpanded();
   const [notesExpanded, setNotesExpanded] = useNotesSidebarExpanded();
@@ -223,7 +225,7 @@ export function ShellNav({
   const accordionTabs: ReadonlyArray<{
     key: ProjectViewMode;
     label: string;
-    icon: 'board' | 'filters' | 'file' | 'clock' | 'trendingUp' | 'link';
+    icon: 'board' | 'filters' | 'file' | 'clock' | 'trendingUp' | 'link' | 'repeat';
     isActive: (v: string | null) => boolean;
   }> = [
     { key: 'board', label: t('projectTabs.workItems'), icon: 'board', isActive: (v) => !v || v === 'board' || v === 'list' || v === 'timeline' },
@@ -232,6 +234,16 @@ export function ShellNav({
     { key: 'time', label: t('projectTabs.time'), icon: 'clock', isActive: (v) => v === 'time' },
     { key: 'analytics', label: t('projectTabs.analytics'), icon: 'trendingUp', isActive: (v) => v === 'analytics' },
     { key: 'portal', label: t('projectTabs.portal'), icon: 'link', isActive: (v) => v === 'portal' },
+    ...(automationsTabEnabled
+      ? [
+          {
+            key: 'automations' as const,
+            label: t('projectTabs.automations'),
+            icon: 'repeat' as const,
+            isActive: (v: string | null) => v === 'automations',
+          },
+        ]
+      : []),
   ];
   const navigateMyWorkBucket = (selection: MyWorkNavSelection) => {
     const href = buildMyWorkHref(slug, selection);

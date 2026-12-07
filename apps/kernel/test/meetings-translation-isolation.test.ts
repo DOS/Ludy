@@ -288,6 +288,8 @@ describe('a translation is never a source: the migrations (E1, #3184)', () => {
       'ludy_kernel_org_purge_notes_todo_feed.sql',
       // #6828 (bio page inquiry form): org_purge restates the full table list adding ludy_social.bio_inquiry ahead of ludy_social.bio_page.
       'ludy_kernel_org_purge_bio_inquiry.sql',
+      // #6829 (Zalo ZNS booking reminders): org_purge restates the full table list adding ludy_crm.booking_zns_send and ludy_crm.booking_zns_config ahead of ludy_crm.booking.
+      'ludy_kernel_org_purge_booking_zns.sql',
     ]);
   });
 });

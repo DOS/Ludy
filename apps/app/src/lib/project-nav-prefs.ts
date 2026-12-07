@@ -5,23 +5,38 @@
 import { useCallback, useEffect, useState, useSyncExternalStore } from 'react';
 
 export type ProjectNavMode = 'tabbed' | 'accordion';
+export type ConfigurableProjectTab = 'automations';
+
+export interface ProjectNavTabPrefs {
+  readonly automations: boolean;
+}
+
+export const DEFAULT_PROJECT_NAV_TAB_PREFS: ProjectNavTabPrefs = {
+  automations: true,
+};
 
 export const PROJECT_NAV_MODE_STORAGE_KEY = 'ludy:projects:nav-mode';
 export const PROJECTS_SIDEBAR_EXPANDED_KEY = 'ludy:projects:sidebar-expanded';
+export const PROJECT_NAV_TABS_STORAGE_KEY = 'ludy:projects:nav-tabs';
 const PREFS_EVENT = 'ludy:projects-nav-prefs';
 
+function hasLocalStorage(): boolean {
+  return typeof window !== 'undefined' && typeof window.localStorage?.getItem === 'function';
+}
+
 function emitPrefsChange(): void {
-  if (typeof window === 'undefined') return;
+  if (typeof window === 'undefined' || typeof window.dispatchEvent !== 'function') return;
   window.dispatchEvent(new Event(PREFS_EVENT));
 }
 
 function subscribePrefs(onStoreChange: () => void): () => void {
-  if (typeof window === 'undefined') return () => {};
+  if (typeof window === 'undefined' || typeof window.addEventListener !== 'function') return () => {};
   const onStorage = (event: StorageEvent) => {
     if (
       event.key === null ||
       event.key === PROJECT_NAV_MODE_STORAGE_KEY ||
-      event.key === PROJECTS_SIDEBAR_EXPANDED_KEY
+      event.key === PROJECTS_SIDEBAR_EXPANDED_KEY ||
+      event.key === PROJECT_NAV_TABS_STORAGE_KEY
     ) {
       onStoreChange();
     }
@@ -88,6 +103,54 @@ export function useProjectsSidebarExpanded(): readonly [boolean, (expanded: bool
     setProjectsSidebarExpanded(next);
   }, []);
   return [expanded, update] as const;
+}
+
+export function getProjectNavTabPrefs(): ProjectNavTabPrefs {
+  if (!hasLocalStorage()) return DEFAULT_PROJECT_NAV_TAB_PREFS;
+  try {
+    const raw = window.localStorage.getItem(PROJECT_NAV_TABS_STORAGE_KEY);
+    if (!raw) return DEFAULT_PROJECT_NAV_TAB_PREFS;
+    const parsed = JSON.parse(raw) as Partial<Record<ConfigurableProjectTab, unknown>> | null;
+    if (!parsed || typeof parsed !== 'object') return DEFAULT_PROJECT_NAV_TAB_PREFS;
+    return {
+      automations: typeof parsed.automations === 'boolean' ? parsed.automations : DEFAULT_PROJECT_NAV_TAB_PREFS.automations,
+    };
+  } catch {
+    return DEFAULT_PROJECT_NAV_TAB_PREFS;
+  }
+}
+
+export function setProjectNavTabPref(tab: ConfigurableProjectTab, enabled: boolean): void {
+  const current = getProjectNavTabPrefs();
+  const next: ProjectNavTabPrefs = { ...current, [tab]: enabled };
+  if (hasLocalStorage()) {
+    try {
+      window.localStorage.setItem(PROJECT_NAV_TABS_STORAGE_KEY, JSON.stringify(next));
+    } catch {
+      // Ignore storage failures.
+    }
+  }
+  emitPrefsChange();
+}
+
+export function getProjectAutomationsTabEnabled(): boolean {
+  return getProjectNavTabPrefs().automations;
+}
+
+export function setProjectAutomationsTabEnabled(enabled: boolean): void {
+  setProjectNavTabPref('automations', enabled);
+}
+
+export function useProjectAutomationsTabEnabled(): readonly [boolean, (enabled: boolean) => void] {
+  const enabled = useSyncExternalStore(
+    subscribePrefs,
+    getProjectAutomationsTabEnabled,
+    () => DEFAULT_PROJECT_NAV_TAB_PREFS.automations,
+  );
+  const update = useCallback((next: boolean) => {
+    setProjectAutomationsTabEnabled(next);
+  }, []);
+  return [enabled, update] as const;
 }
 
 // Opt-in full-bleed workspace routes (DESIGN.md §3.8, Wave 14B #6946, Wave 14C #6950, Wave 14D #6953):

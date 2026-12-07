@@ -23,7 +23,7 @@ vi.mock('../src/lib/api.ts', async () => {
   return { orpc: node([]), client: {}, apiFetch: () => Promise.reject(new Error('not fetched')), getCurrentOrg: () => 'acme', queryClient: cache.current, errorMessage: (e: unknown) => String(e) };
 });
 
-const { HouseholdPage } = await import('../src/routes/household.tsx');
+const { CnkdReturn, HouseholdPage } = await import('../src/routes/household.tsx');
 const { I18nProvider } = await import('../src/i18n/provider.tsx');
 const { setActiveLocale } = await import('../src/i18n/runtime.ts');
 
@@ -483,5 +483,51 @@ describe('the yearly threshold on the 01/CNKD screen (#3710 slice 3)', () => {
     const t = text(html);
     expect(t).toContain('The yearly revenue threshold below which no tax is owed, from');
     expect(t).toContain('The personal income tax cut, from');
+  });
+
+  it('renders the quarterly/monthly cadence toggle, month selector, monthly due date, and unfinished-month note in vi and en (#6875)', () => {
+    const renderMonthly = (sheet: HouseholdCnkd, locale: 'vi' | 'en') => {
+      setActiveLocale(locale);
+      cache.current.clear();
+      cache.current.setQueryData(['household', 'cnkd'], sheet);
+      return renderToStaticMarkup(
+        <QueryClientProvider client={cache.current}>
+          <I18nProvider>
+            <CnkdReturn entityId="00000000-0000-4000-8000-000000000010" trades={['goods']} initialCadence="month" />
+          </I18nProvider>
+        </QueryClientProvider>,
+      );
+    };
+
+    const endedMonthly = cnkd({ period: { year: 2026, month: 3, from: '2026-03-01', to: '2026-03-31', dueDate: '2026-04-20' } });
+    const viEnded = renderMonthly(endedMonthly, 'vi');
+    expect(viEnded).toContain('01/CNKD: bảng tính tờ khai theo tháng');
+    expect(viEnded).toContain('Theo quý');
+    expect(viEnded).toContain('Theo tháng');
+    expect(viEnded).toContain('data-testid="household-cnkd-month"');
+    expect(viEnded).toContain('Tháng 1');
+    expect(viEnded).toContain('Tháng 12');
+    expect(viEnded).toContain('data-testid="household-cnkd-due-date"');
+    expect(viEnded).toContain('Hạn nộp tờ khai tháng (hộ có doanh thu năm trên 50 tỷ đồng)');
+    expect(viEnded).not.toContain('data-testid="household-cnkd-open"');
+    expect(viEnded).not.toMatch(DOWNLOAD_DISABLED);
+
+    const enEnded = renderMonthly(endedMonthly, 'en');
+    expect(enEnded).toContain('01/CNKD: monthly return worksheet');
+    expect(enEnded).toContain('Quarterly');
+    expect(enEnded).toContain('Monthly');
+    expect(enEnded).toContain('Month 1');
+    expect(enEnded).toContain('Month 12');
+    expect(enEnded).toContain('Monthly filing due date (for households above 50 billion VND yearly revenue)');
+
+    const openMonthly = cnkd({ period: { year: 2099, month: 3, from: '2099-03-01', to: '2099-03-31', dueDate: '2099-04-20' } });
+    const viOpen = renderMonthly(openMonthly, 'vi');
+    expect(viOpen).toContain('data-testid="household-cnkd-open"');
+    expect(viOpen).toContain('Tháng này chưa kết thúc nên đây là số liệu đang chạy, chưa phải số cuối.');
+    expect(viOpen).toMatch(DOWNLOAD_DISABLED);
+
+    const enOpen = renderMonthly(openMonthly, 'en');
+    expect(enOpen).toContain('This month has not ended, so these are running figures and not final.');
+    expect(enOpen).toMatch(DOWNLOAD_DISABLED);
   });
 });

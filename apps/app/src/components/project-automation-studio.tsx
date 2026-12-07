@@ -11,6 +11,7 @@ import {
   PROJECT_AUTOMATION_RULES_ENABLED_MAX,
   PROJECT_AUTOMATION_RULE_DESCRIPTION_MAX,
   PROJECT_AUTOMATION_RULE_NAME_MAX,
+  PROJECT_AUTOMATION_SIMULATE_TASKS_MAX,
   PROJECT_AUTOMATION_TASK_STATUSES,
   PROJECT_AUTOMATION_TRIGGER_EVENTS,
   PROJECT_TASK_ISSUE_TYPES,
@@ -24,6 +25,8 @@ import {
   type ProjectAutomationRuleDraft,
   type ProjectAutomationRuleView,
   type ProjectAutomationRunView,
+  type ProjectAutomationSimulateInput,
+  type ProjectAutomationSimulateResult,
   type ProjectAutomationTriggerEvent,
   type ProjectColumn,
   type ProjectCustomField,
@@ -45,6 +48,7 @@ import {
   actionTier,
   actionToDraftRow,
   buildStarterRuleInput,
+  conditionOpsForField,
   conditionToDraftRow,
   createDefaultActionDraftRow,
   createEmptyConditionDraftRow,
@@ -87,6 +91,8 @@ export interface ProjectAutomationStudioProps {
   milestones: readonly ProjectMilestone[];
   initialTab?: AutomationsTab;
   initialVyDraft?: ProjectAutomationRuleDraft | null;
+  initialDryRunResult?: ProjectAutomationSimulateResult | null;
+  initialDryRunLabel?: string | null;
   enabled?: boolean;
   showSummaryHeader?: boolean;
 }
@@ -102,17 +108,6 @@ const CONDITION_FIELD_OPTIONS: readonly ProjectAutomationConditionField[] = [
   'issue_type',
   'overdue_days',
   'custom_field',
-];
-
-const CONDITION_OP_OPTIONS: readonly ProjectAutomationConditionOp[] = [
-  'eq',
-  'neq',
-  'in',
-  'not_in',
-  'gte',
-  'lte',
-  'is_set',
-  'is_empty',
 ];
 
 const ACTION_TYPE_OPTIONS: readonly BuilderActionType[] = [
@@ -228,6 +223,8 @@ export function ProjectAutomationStudio({
   milestones,
   initialTab = 'rules',
   initialVyDraft = null,
+  initialDryRunResult = null,
+  initialDryRunLabel = null,
   enabled = true,
   showSummaryHeader = false,
 }: ProjectAutomationStudioProps) {
@@ -269,6 +266,8 @@ export function ProjectAutomationStudio({
     createDefaultActionDraftRow('act-0', actionDefaults),
   ]);
   const [decisionNotes, setDecisionNotes] = useState<Record<string, string>>({});
+  const [dryRunResult, setDryRunResult] = useState<ProjectAutomationSimulateResult | null>(initialDryRunResult);
+  const [dryRunLabel, setDryRunLabel] = useState<string | null>(initialDryRunLabel);
 
   const rulesQuery = useQuery({
     ...orpc.projects.automations.rulesList.queryOptions({ input: { projectId } }),
@@ -392,6 +391,16 @@ export function ProjectAutomationStudio({
     },
   });
 
+  const simulateRule = useMutation({
+    mutationFn: (input: ProjectAutomationSimulateInput) => orpc.projects.automations.simulate.call(input),
+    onSuccess: (res) => {
+      setDryRunResult(res);
+    },
+    onError: (err) => {
+      setFormError(errorMessage(err));
+    },
+  });
+
   const loadIntoBuilder = (payload: {
     ruleId: string | null;
     name: string;
@@ -506,12 +515,10 @@ export function ProjectAutomationStudio({
     });
   };
 
-  const handleSubmitRule = (event: FormEvent) => {
-    event.preventDefault();
-    setFormError(null);
-    const trimmedName = name.trim();
-    if (!trimmedName) return;
-
+  const buildDraftPayload = (): {
+    conditions: ProjectAutomationCondition[];
+    actions: ProjectAutomationAction[];
+  } | null => {
     const builtActions: ProjectAutomationAction[] = [];
     for (const row of actionRows.slice(0, PROJECT_AUTOMATION_ACTIONS_MAX)) {
       const built = draftRowToAction(row);
@@ -521,13 +528,13 @@ export function ProjectAutomationStudio({
         } else {
           setFormError(t('automations.form.invalidActionError'));
         }
-        return;
+        return null;
       }
       builtActions.push(built);
     }
     if (builtActions.length === 0) {
       setFormError(t('automations.form.invalidActionError'));
-      return;
+      return null;
     }
 
     const conditions: ProjectAutomationCondition[] = [];
@@ -537,6 +544,42 @@ export function ProjectAutomationStudio({
         conditions.push(built);
       }
     }
+    return { conditions, actions: builtActions };
+  };
+
+  const handleDryRunBuilder = () => {
+    setFormError(null);
+    const built = buildDraftPayload();
+    if (!built) return;
+    setDryRunLabel(name.trim() || t('automations.dryRun.builderLabel'));
+    simulateRule.mutate({
+      projectId,
+      triggerEvent,
+      conditions: built.conditions,
+      actions: built.actions,
+    });
+  };
+
+  const handleDryRunExistingRule = (rule: ProjectAutomationRuleView) => {
+    setFormError(null);
+    setDryRunLabel(rule.name);
+    simulateRule.mutate({
+      projectId,
+      triggerEvent: rule.triggerEvent,
+      conditions: rule.conditions,
+      actions: rule.actions,
+    });
+  };
+
+  const handleSubmitRule = (event: FormEvent) => {
+    event.preventDefault();
+    setFormError(null);
+    const trimmedName = name.trim();
+    if (!trimmedName) return;
+
+    const built = buildDraftPayload();
+    if (!built) return;
+    const { conditions, actions: builtActions } = built;
 
     if (editingRuleId) {
       updateRule.mutate(
@@ -920,12 +963,18 @@ export function ProjectAutomationStudio({
                           <NativeSelect
                             id={`${formId}-cond-field-${idx}`}
                             value={row.field}
-                            onChange={(e) =>
+                            onChange={(e) => {
+                              const nextField = e.target.value as ProjectAutomationConditionField | '';
+                              const nextOp =
+                                nextField === 'overdue_days' && (row.op === 'in' || row.op === 'not_in')
+                                  ? 'gte'
+                                  : row.op;
                               updateConditionRow(row.id, {
-                                field: e.target.value as ProjectAutomationConditionField | '',
+                                field: nextField,
+                                op: nextOp,
                                 value: '',
-                              })
-                            }
+                              });
+                            }}
                           >
                             <NativeSelectOption value="">{t('automations.form.conditionNone')}</NativeSelectOption>
                             {CONDITION_FIELD_OPTIONS.map((cfKey) => (
@@ -949,7 +998,7 @@ export function ProjectAutomationStudio({
                                   })
                                 }
                               >
-                                {CONDITION_OP_OPTIONS.map((opKey) => (
+                                {conditionOpsForField(row.field).map((opKey) => (
                                   <NativeSelectOption key={opKey} value={opKey}>
                                     {t(`automations.conditionOps.${opKey}`)}
                                   </NativeSelectOption>
@@ -1083,6 +1132,15 @@ export function ProjectAutomationStudio({
                                     </NativeSelectOption>
                                   ))}
                                 </NativeSelect>
+                              ) : row.field === 'overdue_days' ? (
+                                <Input
+                                  id={`${formId}-cond-val-${idx}`}
+                                  type="number"
+                                  min={0}
+                                  value={row.value}
+                                  onChange={(e) => updateConditionRow(row.id, { value: e.target.value })}
+                                  disabled={needsNoValue}
+                                />
                               ) : (
                                 <Input
                                   id={`${formId}-cond-val-${idx}`}
@@ -1410,6 +1468,20 @@ export function ProjectAutomationStudio({
                   </Button>
                 )}
                 <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  className="min-h-11 sm:min-h-9"
+                  disabled={simulateRule.isPending}
+                  onClick={handleDryRunBuilder}
+                  data-testid="automation-dry-run-btn"
+                >
+                  <ProjectIcon name="play" className="size-3.5" />
+                  <span>
+                    {simulateRule.isPending ? t('automations.dryRun.runningBtn') : t('automations.dryRun.runBtn')}
+                  </span>
+                </Button>
+                <Button
                   type="submit"
                   size="sm"
                   className="min-h-11 sm:min-h-9"
@@ -1429,6 +1501,98 @@ export function ProjectAutomationStudio({
                 </Button>
               </div>
             </form>
+          )}
+
+          {dryRunResult && (
+            <section
+              aria-live="polite"
+              className="space-y-2.5 rounded-lg border border-border bg-muted/20 p-3"
+              data-testid="automation-dry-run-results"
+            >
+              <div className="flex flex-wrap items-start justify-between gap-2">
+                <div className="min-w-0 space-y-1">
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <ProjectIcon name="play" className="size-4 text-primary" />
+                    <h3 className="text-sm font-semibold text-foreground">{t('automations.dryRun.resultTitle')}</h3>
+                    {dryRunLabel && <Badge variant="outline">{dryRunLabel}</Badge>}
+                    <Badge variant="secondary">{t('automations.dryRun.noChangesNotice')}</Badge>
+                  </div>
+                  <p className="text-xs text-muted-foreground tabular-nums">
+                    {t('automations.dryRun.summary', {
+                      matched: String(dryRunResult.matchedCount),
+                      evaluated: String(dryRunResult.evaluatedCount),
+                    })}
+                  </p>
+                  {dryRunResult.truncated && (
+                    <p className="text-xs text-muted-foreground">
+                      {t('automations.dryRun.truncatedNotice', {
+                        max: String(PROJECT_AUTOMATION_SIMULATE_TASKS_MAX),
+                      })}
+                    </p>
+                  )}
+                </div>
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="sm"
+                  className="max-md:min-h-11 max-md:min-w-11 sm:min-h-8"
+                  onClick={() => {
+                    setDryRunResult(null);
+                    setDryRunLabel(null);
+                  }}
+                  data-testid="automation-dry-run-close"
+                >
+                  <ProjectIcon name="remove" className="size-3.5" />
+                  <span>{t('automations.dryRun.clearBtn')}</span>
+                </Button>
+              </div>
+
+              {dryRunResult.plannedActions.length > 0 && (
+                <div className="space-y-1">
+                  <p className="text-xs font-medium text-foreground">{t('automations.dryRun.plannedActionsHeading')}</p>
+                  <div className="flex flex-wrap gap-1.5">
+                    {dryRunResult.plannedActions.map((act, idx) => (
+                      <Badge key={`${act.type}-${String(idx)}`} variant={act.tier === 2 ? 'proposal' : 'secondary'}>
+                        {ACTION_TYPE_OPTIONS.includes(act.type as BuilderActionType)
+                          ? t(`automations.actions.${act.type as BuilderActionType}`)
+                          : act.type}
+                        {' · '}
+                        {act.tier === 2 ? t('automations.tiers.tier2') : t('automations.tiers.tier1')}
+                      </Badge>
+                    ))}
+                  </div>
+                </div>
+              )}
+
+              <div className="space-y-1.5">
+                <p className="text-xs font-medium text-foreground">{t('automations.dryRun.matchedTasksHeading')}</p>
+                {dryRunResult.matches.length === 0 ? (
+                  <p className="text-xs text-muted-foreground">{t('automations.dryRun.noMatches')}</p>
+                ) : (
+                  <ul className="space-y-1.5">
+                    {dryRunResult.matches.map((item) => (
+                      <li
+                        key={item.taskId}
+                        className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-border bg-card px-2.5 py-2 text-xs"
+                      >
+                        <div className="flex min-w-0 items-center gap-1.5">
+                          {item.key && (
+                            <Badge variant="outline" className="font-mono text-[11px]">
+                              {item.key}
+                            </Badge>
+                          )}
+                          <span className="truncate font-medium text-foreground">{item.title}</span>
+                        </div>
+                        <div className="flex items-center gap-1.5">
+                          <Badge variant="outline">{item.status}</Badge>
+                          <Badge variant="secondary">{item.priority}</Badge>
+                        </div>
+                      </li>
+                    ))}
+                  </ul>
+                )}
+              </div>
+            </section>
           )}
 
           {rulesQuery.isLoading ? (
@@ -1466,57 +1630,71 @@ export function ProjectAutomationStudio({
                       ))}
                     </div>
                   </div>
-                  {canManage && (
-                    <div className="flex flex-wrap items-center gap-1.5">
-                      <Button
-                        type="button"
-                        variant="outline"
-                        size="sm"
-                        className="min-h-11 sm:min-h-9"
-                        onClick={() => handleEditRule(rule)}
-                        data-testid={`automation-rule-edit-${rule.id}`}
-                      >
-                        <ProjectIcon name="edit" className="size-3.5" />
-                        <span>{t('automations.form.editBtn')}</span>
-                      </Button>
-                      <Button
-                        type="button"
-                        variant="outline"
-                        size="sm"
-                        className="min-h-11 sm:min-h-9"
-                        disabled={updateRule.isPending}
-                        onClick={() =>
-                          updateRule.mutate({
-                            projectId,
-                            ruleId: rule.id,
-                            enabled: !rule.enabled,
-                            idempotencyKey: crypto.randomUUID(),
-                          })
-                        }
-                        data-testid={`automation-rule-toggle-${rule.id}`}
-                      >
-                        {rule.enabled ? t('automations.form.toggleOff') : t('automations.form.toggleOn')}
-                      </Button>
-                      <Button
-                        type="button"
-                        variant="ghost"
-                        size="sm"
-                        className="min-h-11 sm:min-h-9"
-                        disabled={deleteRule.isPending}
-                        onClick={() =>
-                          deleteRule.mutate({
-                            projectId,
-                            ruleId: rule.id,
-                            idempotencyKey: crypto.randomUUID(),
-                          })
-                        }
-                        data-testid={`automation-rule-delete-${rule.id}`}
-                      >
-                        <ProjectIcon name="trash" className="size-3.5" />
-                        <span>{t('automations.form.deleteBtn')}</span>
-                      </Button>
-                    </div>
-                  )}
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <Button
+                      type="button"
+                      variant="outline"
+                      size="sm"
+                      className="min-h-11 sm:min-h-9"
+                      disabled={simulateRule.isPending}
+                      onClick={() => handleDryRunExistingRule(rule)}
+                      data-testid={`automation-rule-dry-run-${rule.id}`}
+                    >
+                      <ProjectIcon name="play" className="size-3.5" />
+                      <span>{t('automations.dryRun.ruleBtn')}</span>
+                    </Button>
+                    {canManage && (
+                      <>
+                        <Button
+                          type="button"
+                          variant="outline"
+                          size="sm"
+                          className="min-h-11 sm:min-h-9"
+                          onClick={() => handleEditRule(rule)}
+                          data-testid={`automation-rule-edit-${rule.id}`}
+                        >
+                          <ProjectIcon name="edit" className="size-3.5" />
+                          <span>{t('automations.form.editBtn')}</span>
+                        </Button>
+                        <Button
+                          type="button"
+                          variant="outline"
+                          size="sm"
+                          className="min-h-11 sm:min-h-9"
+                          disabled={updateRule.isPending}
+                          onClick={() =>
+                            updateRule.mutate({
+                              projectId,
+                              ruleId: rule.id,
+                              enabled: !rule.enabled,
+                              idempotencyKey: crypto.randomUUID(),
+                            })
+                          }
+                          data-testid={`automation-rule-toggle-${rule.id}`}
+                        >
+                          {rule.enabled ? t('automations.form.toggleOff') : t('automations.form.toggleOn')}
+                        </Button>
+                        <Button
+                          type="button"
+                          variant="ghost"
+                          size="sm"
+                          className="min-h-11 sm:min-h-9"
+                          disabled={deleteRule.isPending}
+                          onClick={() =>
+                            deleteRule.mutate({
+                              projectId,
+                              ruleId: rule.id,
+                              idempotencyKey: crypto.randomUUID(),
+                            })
+                          }
+                          data-testid={`automation-rule-delete-${rule.id}`}
+                        >
+                          <ProjectIcon name="trash" className="size-3.5" />
+                          <span>{t('automations.form.deleteBtn')}</span>
+                        </Button>
+                      </>
+                    )}
+                  </div>
                 </li>
               ))}
             </ul>

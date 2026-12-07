@@ -63,6 +63,7 @@ import { ProjectAcceptanceSignHandoff, useSignAppEnabled } from '../components/p
 import { ProjectNavCustomizeDialog } from '../components/project-nav-customize-dialog.tsx';
 import { ProjectColumnsDialog } from '../components/project-columns-dialog.tsx';
 import { ProjectCustomFieldsDialog, ProjectCustomFieldsFilterPopover } from '../components/project-custom-fields-dialog.tsx';
+import { ProjectAutomationStudio } from '../components/project-automation-studio.tsx';
 import { ProjectAutomationsDialog } from '../components/project-automations-dialog.tsx';
 import { ProjectCyclesPanel } from '../components/project-cycles.tsx';
 import { ProjectDeliveryAnalyticsPanel } from '../components/project-delivery-analytics-panel.tsx';
@@ -149,6 +150,7 @@ import {
   clearPendingProjectView,
   notifyProjectViewSelect,
   peekPendingProjectView,
+  useProjectAutomationsTabEnabled,
   useProjectNavMode,
   type ProjectViewSelectDetail,
 } from '../lib/project-nav-prefs.ts';
@@ -665,6 +667,7 @@ export function ProjectDetailView({
   const tn = useTranslations('notes');
   const tNav = useTranslations('nav');
   const [projectNavMode] = useProjectNavMode();
+  const [automationsTabEnabled] = useProjectAutomationsTabEnabled();
   const signAppEnabled = useSignAppEnabled();
 
   const [initialRequestedView] = useState<ProjectViewMode | undefined>(() => {
@@ -1231,7 +1234,9 @@ export function ProjectDetailView({
             ? t('detail.viewPortal')
             : view === 'notes'
               ? t('detail.viewNotes')
-              : t('detail.workItemsTab');
+              : view === 'automations'
+                ? t('detail.viewAutomations')
+                : t('detail.workItemsTab');
 
   const filterPositions = seats.map((seat) => ({
     id: seat.id,
@@ -1639,6 +1644,33 @@ export function ProjectDetailView({
                 >
                   <span>{t('detail.viewPortal')}</span>
                 </button>
+                {automationsTabEnabled && (
+                  <button
+                    type="button"
+                    role="tab"
+                    aria-selected={view === 'automations'}
+                    tabIndex={view === 'automations' ? 0 : -1}
+                    onClick={() => handleViewChange('automations')}
+                    data-testid="view-toggle-automations"
+                    className={cn(
+                      'inline-flex min-h-11 items-center gap-1.5 rounded-md px-2.5 text-xs font-medium transition-colors focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none md:min-h-7',
+                      view === 'automations'
+                        ? 'bg-primary/15 text-primary'
+                        : 'text-muted-foreground hover:bg-accent hover:text-foreground',
+                    )}
+                  >
+                    <span>{t('detail.viewAutomations')}</span>
+                    {pendingAutomationProposalsCount > 0 && (
+                      <Badge
+                        variant="proposal"
+                        className="h-4.5 px-1.5 text-[11px] tabular-nums"
+                        data-testid="project-automations-tab-badge"
+                      >
+                        {String(pendingAutomationProposalsCount)}
+                      </Badge>
+                    )}
+                  </button>
+                )}
               </div>
               {cyclesEnabled && (
                 <button
@@ -2383,6 +2415,23 @@ export function ProjectDetailView({
             unfilteredTasks: timeTasksQuery.data?.tasks,
           })}
         />
+      ) : view === 'automations' ? (
+        <div className="mx-auto w-full max-w-5xl py-1" data-testid="project-automations-tab-panel">
+          <ProjectAutomationStudio
+            key={project.id}
+            projectId={project.id}
+            canManage={project.canManage && project.status !== 'archived'}
+            canWrite={project.canWrite && project.status !== 'archived'}
+            columns={board.columns ?? []}
+            labels={board.labels ?? []}
+            members={members}
+            cycles={cyclesQuery.data?.cycles ?? []}
+            customFields={board.customFields ?? []}
+            milestones={board.milestones ?? []}
+            enabled
+            showSummaryHeader
+          />
+        </div>
       ) : view === 'triage' ? (
         <ProjectTriagePanel key={project.id} orgSlug={slug} projectId={project.id} />
       ) : view === 'analytics' ? (
