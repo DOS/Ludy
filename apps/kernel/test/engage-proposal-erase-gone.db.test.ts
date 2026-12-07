@@ -84,7 +84,7 @@ suite('the erasure of an AI coworker\'s proposals, and the taint keys of the org
     return (await h.q<{ id: string }>('SELECT id FROM ludy_kernel.conversation WHERE org_id = $1 AND channel_connection_id = $2 AND external_thread_id = $3', [h.orgId, connectionId, threadId])).rows[0]?.id as string;
   }
   const erase = (conversationId: string) => h.runtime.execute('kernel.conversation.erase_contact', { conversationId, confirm: true }, { actor: h.person(h.owner, true), orgId: h.orgId });
-  const audits = async () => (await h.q<{ target_id: string; detail: Record<string, unknown>; outcome: string }>(`SELECT target_id, detail, outcome FROM ludy_kernel.audit_event WHERE org_id = $1 AND command = 'kernel.engage.proposal_erased'`, [h.orgId])).rows;
+  const audits = async () => (await h.q<{ target_id: string; detail: Record<string, unknown>; outcome: string }>(`SELECT target_id, detail, outcome FROM ludy_kernel.audit_event WHERE org_id = $1 AND command = 'kernel.engage.proposal_erased' ORDER BY occurred_at, id`, [h.orgId])).rows;
 
   it('writes one audit row per proposal it blanks, with ids and the state before and none of the text, and replaces the note a person typed', async () => {
     const waitingThread = await comment('Số của mình là 0912345678');
