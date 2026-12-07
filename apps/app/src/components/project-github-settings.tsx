@@ -1,9 +1,11 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Project Settings -> GitHub Integration dialog (App install, PAT fallback, task keys, <= 5 repos, sync log; #5158).
+// Project Settings -> Unified Git Integration dialog (GitHub App/PAT, GitLab PAT, Bitbucket Token, task keys, <= 5 repos, sync log; #5158, #7032).
 import {
   GITHUB_REPOS_PER_PROJECT_MAX,
   GITHUB_TASK_PREFIX_PATTERN,
+  type GitProvider,
   type GithubAvailableRepo,
+  type GithubProviderId,
   type GithubSyncStatus,
   type ProjectColumn,
   type ProjectDetail,
@@ -29,8 +31,47 @@ import { Label } from '@ludy/ui/components/label';
 import { NativeSelect, NativeSelectOption } from '@ludy/ui/components/native-select';
 import { Tabs, TabsList, TabsTrigger } from '@ludy/ui/components/tabs';
 import { ErrorText, FieldError, RowsSkeleton, fieldControl, fieldHintId } from './ui.tsx';
+import { gitProviderDisplayName } from './project-task-github-links.tsx';
 import { errorMessage, getCurrentOrg, orpc, queryClient } from '../lib/api.ts';
 import { rememberGithubOAuthAttempt } from '../lib/oauth.ts';
+
+export const BITBUCKET_WORKSPACE_PATTERN = /^[A-Za-z0-9_.-]{1,100}$/;
+
+export function isTokenBasedProvider(provider: GithubProviderId): boolean {
+  return provider === 'github_pat' || provider === 'gitlab_pat' || provider === 'bitbucket_token';
+}
+
+export function providerBadgeMessageKey(
+  provider: GithubProviderId,
+): 'providerApp' | 'providerPat' | 'providerGitlabPat' | 'providerBitbucketToken' {
+  switch (provider) {
+    case 'github_app':
+      return 'providerApp';
+    case 'github_pat':
+      return 'providerPat';
+    case 'gitlab_pat':
+      return 'providerGitlabPat';
+    case 'bitbucket_token':
+      return 'providerBitbucketToken';
+  }
+}
+
+export function webhookOnceAlertKey(
+  provider: GitProvider,
+): 'webhookOnceAlert' | 'webhookOnceAlertGitlab' | 'webhookOnceAlertBitbucket' {
+  switch (provider) {
+    case 'gitlab':
+      return 'webhookOnceAlertGitlab';
+    case 'bitbucket':
+      return 'webhookOnceAlertBitbucket';
+    case 'github':
+      return 'webhookOnceAlert';
+  }
+}
+
+function repoExternalKey(repo: { readonly externalRepoId?: string; readonly githubRepoId: string }): string {
+  return repo.externalRepoId ?? repo.githubRepoId;
+}
 
 export function normalizeTaskKeyPrefixDraft(raw: string): string | null {
   const clean = raw.trim().toUpperCase();
@@ -67,18 +108,27 @@ export function ProjectGithubSettingsDialog({
   orgSlug,
   project,
   columns,
+  initialProviderTab = 'github',
 }: {
   open: boolean;
   onOpenChange: (open: boolean) => void;
   orgSlug?: string;
   project: ProjectDetail;
   columns: readonly ProjectColumn[];
+  initialProviderTab?: GitProvider;
 }) {
   const t = useTranslations('projects.github');
   const tc = useTranslations('common');
   const patTokenInputId = useId();
   const patSecretInputId = useId();
   const patDisplayInputId = useId();
+  const gitlabTokenInputId = useId();
+  const gitlabSecretInputId = useId();
+  const gitlabDisplayInputId = useId();
+  const bitbucketWorkspaceInputId = useId();
+  const bitbucketTokenInputId = useId();
+  const bitbucketSecretInputId = useId();
+  const bitbucketDisplayInputId = useId();
   const prefixInputId = useId();
   const patRefreshInputId = useId();
   const colInProgressSelectId = useId();
@@ -86,12 +136,22 @@ export function ProjectGithubSettingsDialog({
   const colDoneSelectId = useId();
   const repoPickerSelectId = useId();
 
+  const [providerTab, setProviderTab] = useState<GitProvider>(initialProviderTab);
   const [authTab, setAuthTab] = useState<'app' | 'pat'>('app');
   const [patToken, setPatToken] = useState('');
   const [patSecret, setPatSecret] = useState('');
   const [patDisplayName, setPatDisplayName] = useState('');
+  const [gitlabToken, setGitlabToken] = useState('');
+  const [gitlabSecret, setGitlabSecret] = useState('');
+  const [gitlabDisplayName, setGitlabDisplayName] = useState('');
+  const [bitbucketWorkspace, setBitbucketWorkspace] = useState('');
+  const [bitbucketWorkspaceError, setBitbucketWorkspaceError] = useState<string | null>(null);
+  const [bitbucketToken, setBitbucketToken] = useState('');
+  const [bitbucketSecret, setBitbucketSecret] = useState('');
+  const [bitbucketDisplayName, setBitbucketDisplayName] = useState('');
   const [patRefreshToken, setPatRefreshToken] = useState('');
   const [webhookUrlOnce, setWebhookUrlOnce] = useState<string | null>(null);
+  const [webhookProviderOnce, setWebhookProviderOnce] = useState<GitProvider>('github');
   const [copiedUrl, setCopiedUrl] = useState(false);
   const [availableRepos, setAvailableRepos] = useState<GithubAvailableRepo[]>([]);
   const [selectedRepoId, setSelectedRepoId] = useState('');
@@ -184,12 +244,46 @@ export function ProjectGithubSettingsDialog({
   const connectPat = useMutation(
     orpc.projects.github.connectPat.mutationOptions({
       onSuccess: (res) => {
+        const sorted = sortAvailableGithubRepos(res.availableRepos);
         setWebhookUrlOnce(res.webhookUrl);
-        setAvailableRepos(sortAvailableGithubRepos(res.availableRepos));
-        setSelectedRepoId(res.availableRepos[0]?.githubRepoId ?? '');
+        setWebhookProviderOnce('github');
+        setAvailableRepos(sorted);
+        setSelectedRepoId(sorted[0] ? repoExternalKey(sorted[0]) : '');
         setBackfilledNotice(res.backfilledCount);
         setPatToken('');
         setPatSecret('');
+        invalidateAll();
+      },
+    }),
+  );
+
+  const connectGitlab = useMutation(
+    orpc.projects.github.connectGitlab.mutationOptions({
+      onSuccess: (res) => {
+        const sorted = sortAvailableGithubRepos(res.availableRepos);
+        setWebhookUrlOnce(res.webhookUrl);
+        setWebhookProviderOnce('gitlab');
+        setAvailableRepos(sorted);
+        setSelectedRepoId(sorted[0] ? repoExternalKey(sorted[0]) : '');
+        setBackfilledNotice(res.backfilledCount);
+        setGitlabToken('');
+        setGitlabSecret('');
+        invalidateAll();
+      },
+    }),
+  );
+
+  const connectBitbucket = useMutation(
+    orpc.projects.github.connectBitbucket.mutationOptions({
+      onSuccess: (res) => {
+        const sorted = sortAvailableGithubRepos(res.availableRepos);
+        setWebhookUrlOnce(res.webhookUrl);
+        setWebhookProviderOnce('bitbucket');
+        setAvailableRepos(sorted);
+        setSelectedRepoId(sorted[0] ? repoExternalKey(sorted[0]) : '');
+        setBackfilledNotice(res.backfilledCount);
+        setBitbucketToken('');
+        setBitbucketSecret('');
         invalidateAll();
       },
     }),
@@ -199,6 +293,7 @@ export function ProjectGithubSettingsDialog({
     orpc.projects.github.rotatePatHook.mutationOptions({
       onSuccess: (res) => {
         setWebhookUrlOnce(res.webhookUrl);
+        setWebhookProviderOnce(binding?.gitProvider ?? 'github');
         setCopiedUrl(false);
         invalidateAll();
       },
@@ -210,7 +305,7 @@ export function ProjectGithubSettingsDialog({
       onSuccess: (res) => {
         const sorted = sortAvailableGithubRepos(res.repos);
         setAvailableRepos(sorted);
-        setSelectedRepoId(sorted[0]?.githubRepoId ?? '');
+        setSelectedRepoId(sorted[0] ? repoExternalKey(sorted[0]) : '');
         setPatRefreshToken('');
       },
     }),
@@ -262,6 +357,51 @@ export function ProjectGithubSettingsDialog({
       accessToken: patToken.trim(),
       webhookSecret: patSecret.trim(),
       ...(patDisplayName.trim() ? { displayName: patDisplayName.trim() } : {}),
+      ...(normalizedPrefix ? { taskKeyPrefix: normalizedPrefix, backfillTaskNumbers } : {}),
+      idempotencyKey: crypto.randomUUID(),
+    });
+  };
+
+  const handleConnectGitlab = (e: FormEvent) => {
+    e.preventDefault();
+    if (!gitlabToken.trim() || !gitlabSecret.trim()) return;
+    const normalizedPrefix = normalizeTaskKeyPrefixDraft(taskKeyPrefix);
+    if (normalizedPrefix && !GITHUB_TASK_PREFIX_PATTERN.test(normalizedPrefix)) {
+      setPrefixError(t('taskPrefixInvalid'));
+      return;
+    }
+    setPrefixError(null);
+    connectGitlab.mutate({
+      projectId: project.id,
+      accessToken: gitlabToken.trim(),
+      webhookSecret: gitlabSecret.trim(),
+      ...(gitlabDisplayName.trim() ? { displayName: gitlabDisplayName.trim() } : {}),
+      ...(normalizedPrefix ? { taskKeyPrefix: normalizedPrefix, backfillTaskNumbers } : {}),
+      idempotencyKey: crypto.randomUUID(),
+    });
+  };
+
+  const handleConnectBitbucket = (e: FormEvent) => {
+    e.preventDefault();
+    const cleanWorkspace = bitbucketWorkspace.trim();
+    if (!BITBUCKET_WORKSPACE_PATTERN.test(cleanWorkspace)) {
+      setBitbucketWorkspaceError(t('bitbucketWorkspaceInvalid'));
+      return;
+    }
+    if (!bitbucketToken.trim() || !bitbucketSecret.trim()) return;
+    const normalizedPrefix = normalizeTaskKeyPrefixDraft(taskKeyPrefix);
+    if (normalizedPrefix && !GITHUB_TASK_PREFIX_PATTERN.test(normalizedPrefix)) {
+      setPrefixError(t('taskPrefixInvalid'));
+      return;
+    }
+    setBitbucketWorkspaceError(null);
+    setPrefixError(null);
+    connectBitbucket.mutate({
+      projectId: project.id,
+      workspace: cleanWorkspace,
+      accessToken: bitbucketToken.trim(),
+      webhookSecret: bitbucketSecret.trim(),
+      ...(bitbucketDisplayName.trim() ? { displayName: bitbucketDisplayName.trim() } : {}),
       ...(normalizedPrefix ? { taskKeyPrefix: normalizedPrefix, backfillTaskNumbers } : {}),
       idempotencyKey: crypto.randomUUID(),
     });
@@ -342,12 +482,13 @@ export function ProjectGithubSettingsDialog({
     </div>
   );
 
-  const boundIds = new Set((binding?.repos ?? []).map((r) => r.githubRepoId));
-  const pickableRepos = availableRepos.filter((r) => !boundIds.has(r.githubRepoId));
+  const boundIds = new Set((binding?.repos ?? []).map((r) => repoExternalKey(r)));
+  const pickableRepos = availableRepos.filter((r) => !boundIds.has(repoExternalKey(r)));
   const repoCount = binding?.repos.length ?? 0;
   const repoLimitReached = repoCount >= GITHUB_REPOS_PER_PROJECT_MAX;
   const brokerConfigured = bindingQuery.data?.brokerConfigured ?? true;
   const appConfigured = bindingQuery.data?.appConfigured ?? false;
+  const tokenProviderConnected = binding ? isTokenBasedProvider(binding.provider) : false;
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
@@ -373,11 +514,14 @@ export function ProjectGithubSettingsDialog({
               <div className="space-y-2 rounded-lg border border-border bg-muted/20 p-3">
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <div className="flex flex-wrap items-center gap-2">
+                    <Badge variant="outline" data-testid="git-binding-provider-badge">
+                      {gitProviderDisplayName(binding.gitProvider)}
+                    </Badge>
                     <Badge variant="brand">
-                      {binding.provider === 'github_app' ? t('providerApp') : t('providerPat')}
+                      {t(providerBadgeMessageKey(binding.provider))}
                     </Badge>
                     <span className="text-sm font-medium text-foreground">{binding.connectionDisplayName}</span>
-                    {binding.provider === 'github_pat' && (
+                    {tokenProviderConnected && (
                       <Badge
                         variant={
                           binding.hookStanding === 'active'
@@ -396,7 +540,7 @@ export function ProjectGithubSettingsDialog({
                       </Badge>
                     )}
                   </div>
-                  {binding.provider === 'github_pat' && (
+                  {tokenProviderConnected && (
                     <Button
                       type="button"
                       size="sm"
@@ -425,7 +569,7 @@ export function ProjectGithubSettingsDialog({
 
             {webhookUrlOnce && (
               <div className="space-y-2 rounded-lg border border-border bg-muted/30 p-3" data-testid="github-webhook-url-banner">
-                <p className="text-xs font-medium text-foreground">{t('webhookOnceAlert')}</p>
+                <p className="text-xs font-medium text-foreground">{t(webhookOnceAlertKey(webhookProviderOnce))}</p>
                 <Label htmlFor="github-webhook-url-readonly" className="text-xs text-muted-foreground">
                   {t('webhookUrlLabel')}
                 </Label>
@@ -460,88 +604,244 @@ export function ProjectGithubSettingsDialog({
             )}
 
             {!binding && brokerConfigured && (
-              <div className="space-y-3 rounded-lg border border-border p-3">
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <h3 className="text-sm font-medium text-foreground">{t('connectHeading')}</h3>
-                  <Tabs value={authTab} onValueChange={(v) => setAuthTab(v as 'app' | 'pat')}>
-                    <TabsList>
-                      <TabsTrigger value="app" className="min-h-11 px-3 sm:min-h-9" data-testid="github-tab-app">
-                        {t('connectAppTab')}
-                      </TabsTrigger>
-                      <TabsTrigger value="pat" className="min-h-11 px-3 sm:min-h-9" data-testid="github-tab-pat">
-                        {t('connectPatTab')}
-                      </TabsTrigger>
-                    </TabsList>
-                  </Tabs>
+              <div className="space-y-4 rounded-lg border border-border p-3">
+                <div className="space-y-2">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <h3 className="text-sm font-medium text-foreground">{t('connectHeading')}</h3>
+                    <Tabs
+                      value={providerTab}
+                      onValueChange={(v) => {
+                        setProviderTab(v as GitProvider);
+                        setPrefixError(null);
+                        setBitbucketWorkspaceError(null);
+                      }}
+                    >
+                      <TabsList aria-label={t('providerSelectorLabel')}>
+                        <TabsTrigger value="github" className="min-h-11 px-3 sm:min-h-9" data-testid="git-provider-tab-github">
+                          GitHub
+                        </TabsTrigger>
+                        <TabsTrigger value="gitlab" className="min-h-11 px-3 sm:min-h-9" data-testid="git-provider-tab-gitlab">
+                          GitLab
+                        </TabsTrigger>
+                        <TabsTrigger value="bitbucket" className="min-h-11 px-3 sm:min-h-9" data-testid="git-provider-tab-bitbucket">
+                          Bitbucket
+                        </TabsTrigger>
+                      </TabsList>
+                    </Tabs>
+                  </div>
+                  <p className="text-xs text-muted-foreground">{t('connectEmptyHint')}</p>
                 </div>
 
-                {authTab === 'app' ? (
-                  !appConfigured ? (
-                    <p className="text-xs text-muted-foreground">{t('appNotConfigured')}</p>
-                  ) : (
-                    <form onSubmit={handleStartAppOAuth} className="space-y-3">
-                      <p className="text-xs text-muted-foreground">{t('appInstallHint')}</p>
-                      {taskKeyPrefixSection}
-                      {startAppOAuth.error && <ErrorText>{errorMessage(startAppOAuth.error)}</ErrorText>}
-                      <Button
-                        type="submit"
-                        disabled={startAppOAuth.isPending}
-                        loading={startAppOAuth.isPending}
-                        className="min-h-11 sm:min-h-9"
-                        data-testid="github-connect-app-submit"
-                      >
-                        {t('connectAppBtn')}
-                      </Button>
-                    </form>
-                  )
-                ) : (
-                  <form onSubmit={handleConnectPat} className="space-y-3">
-                    <p className="text-xs text-muted-foreground">{t('patHelpHint')}</p>
+                {providerTab === 'github' && (
+                  <div className="space-y-3">
+                    <Tabs value={authTab} onValueChange={(v) => setAuthTab(v as 'app' | 'pat')}>
+                      <TabsList>
+                        <TabsTrigger value="app" className="min-h-11 px-3 sm:min-h-9" data-testid="github-tab-app">
+                          {t('connectAppTab')}
+                        </TabsTrigger>
+                        <TabsTrigger value="pat" className="min-h-11 px-3 sm:min-h-9" data-testid="github-tab-pat">
+                          {t('connectPatTab')}
+                        </TabsTrigger>
+                      </TabsList>
+                    </Tabs>
+
+                    {authTab === 'app' ? (
+                      !appConfigured ? (
+                        <p className="text-xs text-muted-foreground">{t('appNotConfigured')}</p>
+                      ) : (
+                        <form onSubmit={handleStartAppOAuth} className="space-y-3">
+                          <p className="text-xs text-muted-foreground">{t('appInstallHint')}</p>
+                          {taskKeyPrefixSection}
+                          {startAppOAuth.error && <ErrorText>{errorMessage(startAppOAuth.error)}</ErrorText>}
+                          <Button
+                            type="submit"
+                            disabled={startAppOAuth.isPending}
+                            loading={startAppOAuth.isPending}
+                            className="min-h-11 sm:min-h-9"
+                            data-testid="github-connect-app-submit"
+                          >
+                            {t('connectAppBtn')}
+                          </Button>
+                        </form>
+                      )
+                    ) : (
+                      <form onSubmit={handleConnectPat} className="space-y-3">
+                        <p className="text-xs text-muted-foreground">{t('patHelpHint')}</p>
+                        <div className="space-y-1.5">
+                          <Label htmlFor={patTokenInputId}>{t('patTokenLabel')}</Label>
+                          <Input
+                            id={patTokenInputId}
+                            type="password"
+                            value={patToken}
+                            onChange={(e) => setPatToken(e.target.value)}
+                            placeholder={t('patTokenPlaceholder')}
+                            className="min-h-11 sm:min-h-9"
+                            data-testid="github-pat-token-input"
+                          />
+                        </div>
+                        <div className="space-y-1.5">
+                          <Label htmlFor={patSecretInputId}>{t('patSecretLabel')}</Label>
+                          <Input
+                            id={patSecretInputId}
+                            type="password"
+                            value={patSecret}
+                            onChange={(e) => setPatSecret(e.target.value)}
+                            placeholder={t('patSecretPlaceholder')}
+                            className="min-h-11 sm:min-h-9"
+                            data-testid="github-pat-secret-input"
+                          />
+                        </div>
+                        <div className="space-y-1.5">
+                          <Label htmlFor={patDisplayInputId}>{t('patDisplayNameLabel')}</Label>
+                          <Input
+                            id={patDisplayInputId}
+                            type="text"
+                            value={patDisplayName}
+                            onChange={(e) => setPatDisplayName(e.target.value)}
+                            placeholder={t('patDisplayNamePlaceholder')}
+                            className="min-h-11 sm:min-h-9"
+                          />
+                        </div>
+                        {taskKeyPrefixSection}
+                        {connectPat.error && <ErrorText>{errorMessage(connectPat.error)}</ErrorText>}
+                        <Button
+                          type="submit"
+                          disabled={!patToken.trim() || !patSecret.trim() || connectPat.isPending}
+                          loading={connectPat.isPending}
+                          className="min-h-11 sm:min-h-9"
+                          data-testid="github-connect-pat-submit"
+                        >
+                          {t('connectPatBtn')}
+                        </Button>
+                      </form>
+                    )}
+                  </div>
+                )}
+
+                {providerTab === 'gitlab' && (
+                  <form onSubmit={handleConnectGitlab} className="space-y-3" data-testid="gitlab-connect-form">
+                    <p className="text-xs text-muted-foreground">{t('gitlabHelpHint')}</p>
+                    <p className="text-[11px] text-muted-foreground">{t('gitlabHostNote')}</p>
                     <div className="space-y-1.5">
-                      <Label htmlFor={patTokenInputId}>{t('patTokenLabel')}</Label>
+                      <Label htmlFor={gitlabTokenInputId}>{t('gitlabTokenLabel')}</Label>
                       <Input
-                        id={patTokenInputId}
+                        id={gitlabTokenInputId}
                         type="password"
-                        value={patToken}
-                        onChange={(e) => setPatToken(e.target.value)}
-                        placeholder={t('patTokenPlaceholder')}
+                        value={gitlabToken}
+                        onChange={(e) => setGitlabToken(e.target.value)}
+                        placeholder={t('gitlabTokenPlaceholder')}
                         className="min-h-11 sm:min-h-9"
-                        data-testid="github-pat-token-input"
+                        data-testid="gitlab-token-input"
                       />
                     </div>
                     <div className="space-y-1.5">
-                      <Label htmlFor={patSecretInputId}>{t('patSecretLabel')}</Label>
+                      <Label htmlFor={gitlabSecretInputId}>{t('gitlabSecretLabel')}</Label>
                       <Input
-                        id={patSecretInputId}
+                        id={gitlabSecretInputId}
                         type="password"
-                        value={patSecret}
-                        onChange={(e) => setPatSecret(e.target.value)}
-                        placeholder={t('patSecretPlaceholder')}
+                        value={gitlabSecret}
+                        onChange={(e) => setGitlabSecret(e.target.value)}
+                        placeholder={t('gitlabSecretPlaceholder')}
                         className="min-h-11 sm:min-h-9"
-                        data-testid="github-pat-secret-input"
+                        data-testid="gitlab-secret-input"
                       />
                     </div>
                     <div className="space-y-1.5">
-                      <Label htmlFor={patDisplayInputId}>{t('patDisplayNameLabel')}</Label>
+                      <Label htmlFor={gitlabDisplayInputId}>{t('patDisplayNameLabel')}</Label>
                       <Input
-                        id={patDisplayInputId}
+                        id={gitlabDisplayInputId}
                         type="text"
-                        value={patDisplayName}
-                        onChange={(e) => setPatDisplayName(e.target.value)}
-                        placeholder={t('patDisplayNamePlaceholder')}
+                        value={gitlabDisplayName}
+                        onChange={(e) => setGitlabDisplayName(e.target.value)}
+                        placeholder={t('gitlabDisplayNamePlaceholder')}
                         className="min-h-11 sm:min-h-9"
+                        data-testid="gitlab-display-name-input"
                       />
                     </div>
                     {taskKeyPrefixSection}
-                    {connectPat.error && <ErrorText>{errorMessage(connectPat.error)}</ErrorText>}
+                    {connectGitlab.error && <ErrorText>{errorMessage(connectGitlab.error)}</ErrorText>}
                     <Button
                       type="submit"
-                      disabled={!patToken.trim() || !patSecret.trim() || connectPat.isPending}
-                      loading={connectPat.isPending}
+                      disabled={!gitlabToken.trim() || !gitlabSecret.trim() || connectGitlab.isPending}
+                      loading={connectGitlab.isPending}
                       className="min-h-11 sm:min-h-9"
-                      data-testid="github-connect-pat-submit"
+                      data-testid="gitlab-connect-submit"
                     >
-                      {t('connectPatBtn')}
+                      {t('connectGitlabBtn')}
+                    </Button>
+                  </form>
+                )}
+
+                {providerTab === 'bitbucket' && (
+                  <form onSubmit={handleConnectBitbucket} className="space-y-3" data-testid="bitbucket-connect-form">
+                    <p className="text-xs text-muted-foreground">{t('bitbucketHelpHint')}</p>
+                    <div className="space-y-1.5">
+                      <Label htmlFor={bitbucketWorkspaceInputId}>{t('bitbucketWorkspaceLabel')}</Label>
+                      <Input
+                        {...fieldControl(bitbucketWorkspaceInputId, { error: Boolean(bitbucketWorkspaceError) })}
+                        type="text"
+                        value={bitbucketWorkspace}
+                        onChange={(e) => {
+                          setBitbucketWorkspace(e.target.value);
+                          if (bitbucketWorkspaceError) setBitbucketWorkspaceError(null);
+                        }}
+                        placeholder={t('bitbucketWorkspacePlaceholder')}
+                        className="min-h-11 sm:min-h-9"
+                        data-testid="bitbucket-workspace-input"
+                      />
+                      <FieldError id={bitbucketWorkspaceInputId}>{bitbucketWorkspaceError}</FieldError>
+                    </div>
+                    <div className="space-y-1.5">
+                      <Label htmlFor={bitbucketTokenInputId}>{t('bitbucketTokenLabel')}</Label>
+                      <Input
+                        id={bitbucketTokenInputId}
+                        type="password"
+                        value={bitbucketToken}
+                        onChange={(e) => setBitbucketToken(e.target.value)}
+                        placeholder={t('bitbucketTokenPlaceholder')}
+                        className="min-h-11 sm:min-h-9"
+                        data-testid="bitbucket-token-input"
+                      />
+                    </div>
+                    <div className="space-y-1.5">
+                      <Label htmlFor={bitbucketSecretInputId}>{t('bitbucketSecretLabel')}</Label>
+                      <Input
+                        id={bitbucketSecretInputId}
+                        type="password"
+                        value={bitbucketSecret}
+                        onChange={(e) => setBitbucketSecret(e.target.value)}
+                        placeholder={t('bitbucketSecretPlaceholder')}
+                        className="min-h-11 sm:min-h-9"
+                        data-testid="bitbucket-secret-input"
+                      />
+                    </div>
+                    <div className="space-y-1.5">
+                      <Label htmlFor={bitbucketDisplayInputId}>{t('patDisplayNameLabel')}</Label>
+                      <Input
+                        id={bitbucketDisplayInputId}
+                        type="text"
+                        value={bitbucketDisplayName}
+                        onChange={(e) => setBitbucketDisplayName(e.target.value)}
+                        placeholder={t('bitbucketDisplayNamePlaceholder')}
+                        className="min-h-11 sm:min-h-9"
+                        data-testid="bitbucket-display-name-input"
+                      />
+                    </div>
+                    {taskKeyPrefixSection}
+                    {connectBitbucket.error && <ErrorText>{errorMessage(connectBitbucket.error)}</ErrorText>}
+                    <Button
+                      type="submit"
+                      disabled={
+                        !bitbucketWorkspace.trim() ||
+                        !bitbucketToken.trim() ||
+                        !bitbucketSecret.trim() ||
+                        connectBitbucket.isPending
+                      }
+                      loading={connectBitbucket.isPending}
+                      className="min-h-11 sm:min-h-9"
+                      data-testid="bitbucket-connect-submit"
+                    >
+                      {t('connectBitbucketBtn')}
                     </Button>
                   </form>
                 )}
@@ -767,7 +1067,14 @@ export function ProjectGithubSettingsDialog({
                           data-testid="github-bound-repo-item"
                         >
                           <div className="min-w-0">
-                            <p className="truncate font-mono font-medium text-foreground">{repo.repoFullName}</p>
+                            <div className="flex items-center gap-1.5">
+                              <Badge variant="outline" className="h-5 shrink-0 px-1.5 text-[10px]">
+                                {gitProviderDisplayName(repo.provider)}
+                              </Badge>
+                              <p className="truncate font-mono font-medium text-foreground" title={repo.repoFullName}>
+                                {repo.repoFullName}
+                              </p>
+                            </div>
                             <p className="text-[11px] text-muted-foreground">{repo.defaultBranch}</p>
                           </div>
                           <Button
@@ -792,7 +1099,7 @@ export function ProjectGithubSettingsDialog({
                     </ul>
                   )}
 
-                  {binding.provider === 'github_pat' && pickableRepos.length === 0 && !repoLimitReached && (
+                  {tokenProviderConnected && pickableRepos.length === 0 && !repoLimitReached && (
                     <div className="flex flex-col gap-2 pt-1 sm:flex-row">
                       <Input
                         id={patRefreshInputId}
@@ -833,16 +1140,23 @@ export function ProjectGithubSettingsDialog({
                       </Label>
                       <NativeSelect
                         id={repoPickerSelectId}
-                        value={pickableRepos.some((r) => r.githubRepoId === selectedRepoId) ? selectedRepoId : (pickableRepos[0]?.githubRepoId ?? '')}
+                        value={
+                          pickableRepos.some((r) => repoExternalKey(r) === selectedRepoId)
+                            ? selectedRepoId
+                            : (pickableRepos[0] ? repoExternalKey(pickableRepos[0]) : '')
+                        }
                         onChange={(e) => setSelectedRepoId(e.target.value)}
                         className="flex-1 text-xs [&_select]:min-h-11"
                         data-testid="github-repo-picker"
                       >
-                        {pickableRepos.map((repo) => (
-                          <NativeSelectOption key={repo.githubRepoId} value={repo.githubRepoId}>
-                            {repo.repoFullName}
-                          </NativeSelectOption>
-                        ))}
+                        {pickableRepos.map((repo) => {
+                          const key = repoExternalKey(repo);
+                          return (
+                            <NativeSelectOption key={key} value={key}>
+                              {repo.repoFullName}
+                            </NativeSelectOption>
+                          );
+                        })}
                       </NativeSelect>
                       <Button
                         type="button"
@@ -851,11 +1165,13 @@ export function ProjectGithubSettingsDialog({
                         loading={bindRepo.isPending}
                         onClick={() => {
                           const chosen =
-                            pickableRepos.find((r) => r.githubRepoId === selectedRepoId) ?? pickableRepos[0];
+                            pickableRepos.find((r) => repoExternalKey(r) === selectedRepoId) ?? pickableRepos[0];
                           if (!chosen) return;
+                          const externalId = repoExternalKey(chosen);
                           bindRepo.mutate({
                             projectId: project.id,
-                            githubRepoId: chosen.githubRepoId,
+                            ...(binding.gitProvider === 'github' ? { githubRepoId: chosen.githubRepoId } : {}),
+                            externalRepoId: externalId,
                             repoFullName: chosen.repoFullName,
                             defaultBranch: chosen.defaultBranch,
                             webhookConfigured: true,
@@ -903,7 +1219,9 @@ export function ProjectGithubSettingsDialog({
                                 {entry.repoFullName && (
                                   <span className="text-[11px] text-muted-foreground">
                                     {entry.repoFullName}
-                                    {entry.externalNumber ? `#${entry.externalNumber}` : ''}
+                                    {entry.externalNumber
+                                      ? `${binding.gitProvider === 'gitlab' && entry.eventType.includes('merge_request') ? '!' : '#'}${entry.externalNumber}`
+                                      : ''}
                                   </span>
                                 )}
                               </div>

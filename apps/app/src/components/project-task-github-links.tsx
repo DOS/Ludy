@@ -1,10 +1,13 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Task-level GitHub issue/PR chips, tainted warning badges, and manual link editor (#5158, ADR-0060).
+// Task-level Git (GitHub, GitLab, Bitbucket) issue/PR/MR chips, commit badges, tainted warnings, and manual link editor (#5158, #7032, ADR-0060).
 import {
+  GIT_COMMIT_SHA_PATTERN,
   buildProjectGitBranchName,
-  parseGithubItemUrl,
+  parseGitItemUrl,
+  type GitProvider,
   type GithubCiState,
   type GithubExternalState,
+  type GithubLinkKind,
   type GithubReviewState,
 } from '@ludy/kernel-contract';
 import { useMutation, useQuery } from '@tanstack/react-query';
@@ -30,15 +33,60 @@ import { ProjectIcon } from '@ludy/ui/components/project-icon';
 import { ErrorText, FieldError, RowsSkeleton, fieldControl } from './ui.tsx';
 import { client, errorMessage, orpc, queryClient } from '../lib/api.ts';
 
-export function safeGithubItemUrl(rawUrl: string): string | null {
+const ALLOWED_GIT_HOSTS = new Set(['github.com', 'gitlab.com', 'bitbucket.org']);
+
+export function safeGitItemUrl(rawUrl: string): string | null {
   try {
     const parsed = new URL(rawUrl);
-    if (parsed.protocol !== 'https:' || parsed.hostname !== 'github.com') return null;
+    if (parsed.protocol !== 'https:' || !ALLOWED_GIT_HOSTS.has(parsed.hostname)) return null;
     if (parsed.username || parsed.password) return null;
     return parsed.toString();
   } catch {
     return null;
   }
+}
+
+export function safeGithubItemUrl(rawUrl: string): string | null {
+  return safeGitItemUrl(rawUrl);
+}
+
+export function gitProviderDisplayName(provider: GitProvider | null | undefined): string {
+  switch (provider) {
+    case 'gitlab':
+      return 'GitLab';
+    case 'bitbucket':
+      return 'Bitbucket';
+    default:
+      return 'GitHub';
+  }
+}
+
+export function formatGitLinkRef(
+  link: { readonly provider: GitProvider; readonly kind: GithubLinkKind; readonly externalNumber: number },
+): string {
+  const sigil = link.provider === 'gitlab' && link.kind === 'pull_request' ? '!' : '#';
+  return `${sigil}${link.externalNumber}`;
+}
+
+export function formatGitLinkBadge(
+  link: { readonly provider: GitProvider; readonly kind: GithubLinkKind; readonly externalNumber: number },
+  labels: { readonly issue: string; readonly pr: string; readonly mr: string },
+): string {
+  const providerLabel = gitProviderDisplayName(link.provider);
+  const kindLabel =
+    link.kind === 'issue'
+      ? labels.issue
+      : link.provider === 'gitlab'
+        ? labels.mr
+        : labels.pr;
+  return `${providerLabel} ${kindLabel} ${formatGitLinkRef(link)}`;
+}
+
+export function shortCommitSha(sha: string | null | undefined): string | null {
+  if (!sha) return null;
+  const trimmed = sha.trim().toLowerCase();
+  if (!GIT_COMMIT_SHA_PATTERN.test(trimmed)) return null;
+  return trimmed.slice(0, 7);
 }
 
 export function githubStateBadgeVariant(
@@ -212,7 +260,10 @@ export function ProjectTaskGithubLinks({
 
   const links = linksQuery.data?.links ?? [];
   const taskKey = linksQuery.data?.taskKey ?? null;
-  const boundRepos = bindingQuery.data?.binding?.repos ?? [];
+  const activeBinding = bindingQuery.data?.binding ?? null;
+  const boundRepos = activeBinding?.repos ?? [];
+  const activeGitProvider: GitProvider = activeBinding?.gitProvider ?? 'github';
+  const activeProviderName = gitProviderDisplayName(activeGitProvider);
   const hasIssueLink = links.some((l) => l.kind === 'issue');
   const branchSlug = taskKey
     ? buildProjectGitBranchName({
@@ -240,7 +291,7 @@ export function ProjectTaskGithubLinks({
     e.preventDefault();
     if (!canWrite || addLink.isPending) return;
     const trimmed = urlDraft.trim();
-    if (!parseGithubItemUrl(trimmed)) {
+    if (!parseGitItemUrl(trimmed)) {
       setUrlError(t('linkUrlInvalid'));
       return;
     }
@@ -301,7 +352,11 @@ export function ProjectTaskGithubLinks({
               data-testid="github-create-issue-open-btn"
             >
               <ProjectIcon name="plus" className="size-3.5 shrink-0" />
-              <span>{t('createIssueBtn')}</span>
+              <span>
+                {activeGitProvider === 'github'
+                  ? t('createIssueBtn')
+                  : t('createIssueBtnProvider', { provider: activeProviderName })}
+              </span>
             </Button>
           )}
         </div>
@@ -330,7 +385,7 @@ export function ProjectTaskGithubLinks({
       ) : (
         <ul className="space-y-2">
           {links.map((link) => {
-            const safeHref = safeGithubItemUrl(link.externalUrl);
+            const safeHref = safeGitItemUrl(link.externalUrl);
             const stateKey =
               link.externalState === 'open'
                 ? 'linkStateOpen'
@@ -339,7 +394,15 @@ export function ProjectTaskGithubLinks({
                   : link.externalState === 'merged'
                     ? 'linkStateMerged'
                     : 'linkStateClosed';
-            const kindLabel = link.kind === 'pull_request' ? t('linkTypePr') : t('linkTypeIssue');
+            const badgeText = formatGitLinkBadge(link, {
+              issue: t('linkTypeIssue'),
+              pr: t('linkTypePr'),
+              mr: t('linkTypeMr'),
+            });
+            const commitShort = shortCommitSha(link.latestCommitSha);
+            const commitTooltip = link.latestCommitMessage
+              ? `${commitShort} ${link.latestCommitMessage}`
+              : (commitShort ?? undefined);
 
             return (
               <li
@@ -349,8 +412,12 @@ export function ProjectTaskGithubLinks({
               >
                 <div className="min-w-0 flex-1 space-y-1">
                   <div className="flex flex-wrap items-center gap-1.5">
-                    <Badge variant="outline" className="h-5 px-1.5 font-mono text-[11px]">
-                      {`${kindLabel} #${link.externalNumber}`}
+                    <Badge
+                      variant="outline"
+                      className="h-5 px-1.5 font-mono text-[11px]"
+                      data-testid="git-link-provider-badge"
+                    >
+                      {badgeText}
                     </Badge>
                     <Badge variant={githubStateBadgeVariant(link.externalState)} className="h-5 px-1.5 text-[11px]">
                       {t(stateKey)}
@@ -379,7 +446,7 @@ export function ProjectTaskGithubLinks({
                     )}
                     {link.kind === 'pull_request' && link.ciState && (
                       (() => {
-                        const safeDetailsHref = link.ciDetailsUrl ? safeGithubItemUrl(link.ciDetailsUrl) : null;
+                        const safeDetailsHref = link.ciDetailsUrl ? safeGitItemUrl(link.ciDetailsUrl) : null;
                         const label = t(ciStateMessageKey(link.ciState));
                         return safeDetailsHref ? (
                           <a
@@ -417,11 +484,36 @@ export function ProjectTaskGithubLinks({
                   ) : (
                     <p className="break-words font-medium text-foreground">{link.externalTitle}</p>
                   )}
-                  <p className="truncate text-[11px] text-muted-foreground">
-                    {link.repoFullName}
-                    {link.branchName ? ` · ${link.branchName}` : ''}
-                    {link.authorLogin ? ` · @${link.authorLogin}` : ''}
-                  </p>
+                  <div className="flex flex-wrap items-center gap-1.5 text-[11px] text-muted-foreground">
+                    <span className="truncate font-mono" title={link.repoFullName}>
+                      {link.repoFullName}
+                    </span>
+                    {link.branchName && (
+                      <Badge
+                        variant="secondary"
+                        className="h-5 max-w-48 gap-1 px-1.5 font-mono text-[11px]"
+                        title={link.branchName}
+                        data-testid="git-link-branch-badge"
+                      >
+                        <ProjectIcon name="gitBranch" className="size-3 shrink-0" />
+                        <span className="truncate">{link.branchName}</span>
+                      </Badge>
+                    )}
+                    {commitShort && (
+                      <Badge
+                        variant="outline"
+                        className="h-5 max-w-64 gap-1 px-1.5 font-mono text-[11px]"
+                        title={commitTooltip}
+                        data-testid="git-link-commit-badge"
+                      >
+                        <span className="shrink-0">{commitShort}</span>
+                        {link.latestCommitMessage && (
+                          <span className="truncate font-sans text-muted-foreground">{link.latestCommitMessage}</span>
+                        )}
+                      </Badge>
+                    )}
+                    {link.authorLogin && <span>{`@${link.authorLogin}`}</span>}
+                  </div>
                 </div>
                 {canWrite && (
                   <Button
@@ -437,7 +529,7 @@ export function ProjectTaskGithubLinks({
                         idempotencyKey: crypto.randomUUID(),
                       })
                     }
-                    aria-label={`${t('linkRemoveBtn')}: #${link.externalNumber}`}
+                    aria-label={`${t('linkRemoveBtn')}: ${formatGitLinkRef(link)}`}
                     className="min-h-11 min-w-11 shrink-0 px-2.5"
                     data-testid="remove-github-link-btn"
                   >
@@ -547,7 +639,11 @@ export function ProjectTaskGithubLinks({
               ) : (
                 <ul className="space-y-2">
                   {aiIssueMatch.data.candidates.map((cand) => {
-                    const safeHref = safeGithubItemUrl(cand.externalUrl);
+                    const safeHref = safeGitItemUrl(cand.externalUrl);
+                    const parsedCand = parseGitItemUrl(cand.externalUrl);
+                    const candLabel = parsedCand
+                      ? `${gitProviderDisplayName(parsedCand.provider)} ${t('linkTypeIssue')} #${cand.externalNumber}`
+                      : `${t('linkTypeIssue')} #${cand.externalNumber}`;
                     return (
                       <li
                         key={cand.candidateId}
@@ -557,7 +653,7 @@ export function ProjectTaskGithubLinks({
                         <div className="min-w-0 flex-1 space-y-1">
                           <div className="flex flex-wrap items-center gap-1.5">
                             <Badge variant="outline" className="h-5 px-1.5 font-mono text-[11px]">
-                              {`${t('linkTypeIssue')} #${cand.externalNumber}`}
+                              {candLabel}
                             </Badge>
                             <Badge
                               variant={cand.deterministic ? 'secondary' : 'brand'}

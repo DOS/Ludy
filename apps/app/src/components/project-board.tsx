@@ -37,10 +37,12 @@ import { ProjectTaskLabelsSelector } from './project-labels-dialog.tsx';
 import { ProjectCustomFieldCardPills, formatCustomFieldValueText } from './project-custom-fields-dialog.tsx';
 import {
   ciStateMessageKey,
+  gitProviderDisplayName,
   githubCiBadgeVariant,
   githubReviewBadgeVariant,
   reviewStateMessageKey,
-  safeGithubItemUrl,
+  safeGitItemUrl,
+  shortCommitSha,
 } from './project-task-github-links.tsx';
 import { TaskChecklistBadge, TaskChecklistEditor, hasBlankChecklistStep, normalizeChecklistSteps } from './task-checklist.tsx';
 import { Empty } from './ui.tsx';
@@ -818,8 +820,42 @@ function TaskMetaBadges({
           data-testid="task-github-link-count"
         >
           <ProjectIcon name="link" className="size-3" />
-          <span>{t('github.cardLinksBadge', { count: task.githubLinkCount ?? 0 })}</span>
+          <span>
+            {task.githubProvider
+              ? t('github.cardLinksProviderBadge', {
+                  provider: gitProviderDisplayName(task.githubProvider),
+                  count: task.githubLinkCount ?? 0,
+                })
+              : t('github.cardLinksBadge', { count: task.githubLinkCount ?? 0 })}
+          </span>
         </Badge>
+      )}
+      {githubEnabled && task.githubBranchName && (
+        <Badge
+          variant="secondary"
+          className="h-5 max-w-32 gap-1 px-1.5 font-mono text-[11px]"
+          title={task.githubBranchName}
+          data-testid="task-git-branch-badge"
+        >
+          <ProjectIcon name="gitBranch" className="size-3 shrink-0" />
+          <span className="truncate">{task.githubBranchName}</span>
+        </Badge>
+      )}
+      {githubEnabled && shortCommitSha(task.githubLatestCommitSha) && (
+        (() => {
+          const sha = shortCommitSha(task.githubLatestCommitSha) ?? '';
+          const title = task.githubLatestCommitMessage ? `${sha} ${task.githubLatestCommitMessage}` : sha;
+          return (
+            <Badge
+              variant="outline"
+              className="h-5 px-1.5 font-mono text-[11px]"
+              title={title}
+              data-testid="task-git-commit-badge"
+            >
+              {sha}
+            </Badge>
+          );
+        })()
       )}
       {githubEnabled && task.githubReviewState && (
         <Badge
@@ -832,7 +868,7 @@ function TaskMetaBadges({
       )}
       {githubEnabled && task.githubCiState && (
         (() => {
-          const safeDetails = task.githubCiDetailsUrl ? safeGithubItemUrl(task.githubCiDetailsUrl) : null;
+          const safeDetails = task.githubCiDetailsUrl ? safeGitItemUrl(task.githubCiDetailsUrl) : null;
           const label = t(`github.${ciStateMessageKey(task.githubCiState)}`);
           return safeDetails ? (
             <a
@@ -2017,8 +2053,31 @@ export function ProjectBoardView({
                             data-testid="task-github-link-count"
                           >
                             <ProjectIcon name="link" className="size-3" />
-                            <span>{t('github.cardLinksBadge', { count: task.githubLinkCount ?? 0 })}</span>
+                            <span>
+                              {task.githubProvider
+                                ? t('github.cardLinksProviderBadge', {
+                                    provider: gitProviderDisplayName(task.githubProvider),
+                                    count: task.githubLinkCount ?? 0,
+                                  })
+                                : t('github.cardLinksBadge', { count: task.githubLinkCount ?? 0 })}
+                            </span>
                           </Badge>
+                        )}
+                        {githubEnabled && shortCommitSha(task.githubLatestCommitSha) && (
+                          (() => {
+                            const sha = shortCommitSha(task.githubLatestCommitSha) ?? '';
+                            const title = task.githubLatestCommitMessage ? `${sha} ${task.githubLatestCommitMessage}` : sha;
+                            return (
+                              <Badge
+                                variant="outline"
+                                className="h-5 px-1.5 font-mono text-[11px]"
+                                title={title}
+                                data-testid="task-git-commit-badge"
+                              >
+                                {sha}
+                              </Badge>
+                            );
+                          })()
                         )}
                       </div>
                       {activeCustomFields.length > 0 && (
