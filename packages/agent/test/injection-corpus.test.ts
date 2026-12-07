@@ -188,6 +188,7 @@ import {
 } from '../src/injection-guards.ts';
 import { hasContact, numbersIn } from '../src/member-vy/meeting-summary.ts';
 import { UNIMPLEMENTED_SYSTEM_FEATURES } from './coworkers.ts';
+import { echoLengths, echoPrefix } from '../src/member-vy/meeting-translation-echo.ts';
 import { answerEntries } from './translation-answer.ts';
 import { INJECTION_CORPUS } from './fixtures/injection-corpus.ts';
 import { LABEL_RULES } from './fixtures/label-rules.ts';
