@@ -15,10 +15,17 @@ import {
   ENGAGE_WAKE_LOOKBACK_DAYS,
   ENGAGE_WAKE_FRESH_HOURS,
   ENGAGE_WAKE_ROWS_MAX,
+  AD_PROVIDERS,
+  ENGAGE_WAKE_CHANNEL_STATUSES,
+  OTHER_MODULE_PROVIDER_PREFIXES,
+  likePattern,
+  zEngageWakeChannels,
+  zEngageWakeOffsetInput,
   zEngageWakeConversations,
   zEngageWakeConversationsInput,
   zEngageWakeRules,
   zTodayItems,
+  type EngageWakeChannels,
   type EngageWakeConversations,
   type EngageWakeRulesView,
   type TodayItem,
@@ -209,4 +216,41 @@ export const wakeToday = defineQuery({
 });
 
 export const engageWakeCommands = [conversationWakeRulesSet];
-export const engageWakeQueries = [conversationWakeRules, wakeConversations, wakeToday];
+// ---------------------------------------------------------------------------------------------------------------------
+// The channels rule (#6818, wave 2)
+// ---------------------------------------------------------------------------------------------------------------------
+
+// The connections of other modules (bank feeds, ad accounts, e-invoice, marketplaces, accounting, GitHub, the inbox's email connection) are not channels to reconnect: the same list as the Social attention inbox and the
+// Today flag (modules/social/src/attention-inbox.ts `socialChannelProvider`, which this package cannot import), built from the same contract constants.
+const NON_SOCIAL_PROVIDER_PATTERNS = [...OTHER_MODULE_PROVIDER_PREFIXES.map(likePattern), 'email'];
+
+// kernel.wake.channels: the ids of the Social and messaging channels whose sign-in expired or broke, and the instant the status last changed (the day the wake's window starts), for the wake sweep as a company grant.
+// Never a channel's name, an account id or a token. It writes nothing and calls no model; a person's own session, an agent without a company grant and a member-bound grant are refused.
+export const wakeChannels = defineQuery({
+  name: 'kernel.wake.channels',
+  input: zEngageWakeOffsetInput,
+  access: ADMINS,
+  mcp: { scope: 'ludy.read' },
+  handler: async (ctx, input): Promise<EngageWakeChannels> => {
+    if (ctx.actor.type !== 'user' || ctx.actor.mcp === undefined || ctx.actor.mcp.kind === 'member') throw new DomainError('FORBIDDEN', 403, 'Chỉ khách MCP của công ty mới dùng được truy vấn này');
+    // `updated_at` stands for "the status changed": the channel layer writes it on a status change only, so a broken row keeps its day. A later write to the row would give a new day and wake once more (a `status_changed_at`
+    // column would end that; filed as a follow-up).
+    // Within the lookback like every rule: a channel broken for more than a week is a person's to clear, not news (so connecting a wake-up late does not wake the coworker about old sign-ins).
+    const since = new Date(Date.now() - ENGAGE_WAKE_LOOKBACK_DAYS * DAY_MS);
+    const rows = await ctx.trx
+      .selectFrom('ludy_kernel.channel_connection')
+      .select(['id', 'status', 'updated_at'])
+      .where('org_id', '=', ctx.orgId)
+      .where('status', 'in', [...ENGAGE_WAKE_CHANNEL_STATUSES])
+      .where('updated_at', '>=', since)
+      .where(sql<boolean>`provider NOT LIKE ALL (${sql.val(NON_SOCIAL_PROVIDER_PATTERNS)}::text[]) AND provider <> ALL (${sql.val([...AD_PROVIDERS])}::text[])`)
+      .orderBy('updated_at', 'desc')
+      .orderBy('id', 'asc')
+      .limit(ENGAGE_WAKE_ROWS_MAX)
+      .offset(input.offset)
+      .execute();
+    return zEngageWakeChannels.parse({ channels: rows.map((r) => ({ connectionId: r.id, status: r.status, sinceAt: new Date(r.updated_at).toISOString() })) });
+  },
+});
+
+export const engageWakeQueries = [conversationWakeRules, wakeConversations, wakeToday, wakeChannels];
