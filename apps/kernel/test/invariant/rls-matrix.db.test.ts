@@ -2079,7 +2079,7 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
           carrier: 'ghn',
           channel_connection_id: conn,
           shop_id: 'rls-ghn-shop-1',
-          enabled: true,
+          enabled: 'true',
           updated_by: o.owner,
         },
       };
