@@ -19,13 +19,17 @@ export const BOT_POLL_MS = 10_000;
 
 // A session still waiting for the recorder's click on the notice counts as active whatever its capture says: while the notice is not confirmed the kernel refuses the bot's pieces, a refused piece renews no
 // heartbeat, and the capture reads as lapsed after 90 seconds (#7106). The card keeps reading its status, so the click that ends the wait is shown as soon as it is made.
-export function botActive(status: BotStatus): boolean {
-  return Boolean(
-    status.enabled &&
-      status.session &&
-      (status.session.status === 'waiting' ||
-        (status.session.status === 'claimed' && (status.session.captureOpen || status.session.noticeConfirmedAt === null))),
-  );
+// The wait is bounded: a bot that died before the click leaves the session claimed and unconfirmed, and the card must not read it for as long as it is open. After NOTICE_WAIT_POLL_MS from the claim the card
+// stops polling on its own (the confirm button still works and reads the status again when it is clicked).
+export const NOTICE_WAIT_POLL_MS = 15 * 60_000;
+export function botActive(status: BotStatus, now: number = Date.now()): boolean {
+  const session = status.session;
+  if (!status.enabled || !session) return false;
+  if (session.status === 'waiting') return true;
+  if (session.status !== 'claimed') return false;
+  if (session.captureOpen) return true;
+  const claimedAt = session.claimedAt === null ? Number.NaN : Date.parse(session.claimedAt);
+  return session.noticeConfirmedAt === null && Number.isFinite(claimedAt) && now - claimedAt < NOTICE_WAIT_POLL_MS;
 }
 
 export function MeetingBotCard({

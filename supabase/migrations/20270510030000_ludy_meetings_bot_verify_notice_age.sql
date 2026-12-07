@@ -2,7 +2,7 @@
 -- Ludy Meetings, issue #7106 (follow-up of #7105 / #7098): bot_session_verify also says how long ago the recorder confirmed the notice, so the chunk route can refuse a piece that began before it BEFORE the body is
 -- read, sealed and stored (today the in-transaction gate of meetings.bot.chunk refuses it after the bytes were sealed and written, and the blob is then deleted).
 --   * notice_age_ms: how many milliseconds before this call the notice was confirmed, by the database's own clock (clock_timestamp() less notice_confirmed_at, never below 0), or NULL while it is not confirmed.
---     An age and not a time, so no clock of the kernel's process is compared with the database's: the route compares it with the age the bot claims for the start of its piece.
+--     Rounded down to the millisecond, so the age is never overstated (a smaller age only makes the gate stricter). An age and not a time, so no clock of the kernel's process is compared with the database's: the route compares it with the age the bot claims for the start of its piece.
 -- Nothing else changes: the same arguments, the same rows (one, or none for every refusal alike), read only, the API login (ludy_app) with no member context, SECURITY DEFINER with search_path = pg_catalog,
 -- pg_temp. A function whose result columns change cannot be replaced in place, so it is dropped and made again (and its grants given again, as in the migration that made it, 20270421120000). The in-transaction gate
 -- of meetings.bot.chunk stays as defence in depth. The drop is a contract marker (ADR-0052) in form only: the function comes back at once under the same name and arguments with one column more, and the kernel
@@ -25,7 +25,7 @@ BEGIN
   RETURN QUERY
     SELECT s.org_id, s.id, s.meeting_id, s.recorder_user_id,
            CASE WHEN s.notice_confirmed_at IS NULL THEN NULL
-                ELSE pg_catalog.greatest(0::bigint, pg_catalog.round(pg_catalog.date_part('epoch', pg_catalog.clock_timestamp() - s.notice_confirmed_at) * 1000)::bigint)
+                ELSE GREATEST(0::bigint, pg_catalog.floor(pg_catalog.date_part('epoch', pg_catalog.clock_timestamp() - s.notice_confirmed_at) * 1000)::bigint)
            END
       FROM ludy_meetings.bot_session s
      WHERE s.token_hash = p_token_hash AND s.status = 'claimed' AND s.token_expires_at > pg_catalog.clock_timestamp()

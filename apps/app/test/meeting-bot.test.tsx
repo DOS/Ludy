@@ -152,7 +152,12 @@ describe('botActive & i18n parity (#6083)', () => {
     expect(botActive({ enabled: true, session: baseSession({ status: 'ended', captureOpen: false }) })).toBe(false);
     expect(botActive({ enabled: true, session: baseSession({ status: 'claimed', captureOpen: false, noticeConfirmedAt: '2026-12-04T10:02:00.000Z' }) })).toBe(false);
     // Waiting for the recorder's click on the notice: still read, though the capture's heartbeat has lapsed (a refused piece renews none, #7106).
-    expect(botActive({ enabled: true, session: baseSession({ status: 'claimed', captureOpen: false, noticeConfirmedAt: null }) })).toBe(true);
+    // (claimedAt of baseSession is 10:01; the wait is read for fifteen minutes from the claim, and not for ever when the bot died before the click.)
+    const claimed = Date.parse('2026-12-04T10:01:00.000Z');
+    const waiting = { enabled: true, session: baseSession({ status: 'claimed', captureOpen: false, noticeConfirmedAt: null }) };
+    expect(botActive(waiting, claimed + 5 * 60_000)).toBe(true);
+    expect(botActive(waiting, claimed + 16 * 60_000)).toBe(false);
+    expect(botActive({ enabled: true, session: baseSession({ status: 'claimed', captureOpen: false, noticeConfirmedAt: null, claimedAt: null }) }, claimed)).toBe(false);
     expect(botActive({ enabled: false, session: baseSession() })).toBe(false);
     expect(botActive({ enabled: true, session: null })).toBe(false);
   });

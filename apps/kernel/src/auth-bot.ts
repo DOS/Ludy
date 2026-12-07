@@ -107,7 +107,8 @@ export async function verifyBotToken(db: Db, token: string, billing: BotBilling)
 // forward by the same time since the session was read, so the piece began before the confirmation exactly when startedAgoMs + sinceArrivalMs is more than noticeAgeMs. A time the session was read at, taken a
 // little late (the entitlement call is counted), makes this stricter and never looser. Null: the piece may go on; the in-transaction gate of meetings.bot.chunk decides again.
 export function noticeRefusalAtEdge(facts: BotVerified, startedAgoMs: number, sinceArrivalMs: number): 'BOT_NOTICE_PENDING' | 'BOT_PIECE_BEFORE_NOTICE' | null {
-  if (facts.noticeAgeMs === null) return 'BOT_NOTICE_PENDING';
+  // Anything but a number (null while unconfirmed, or a value a later change forgot to fill) is no confirmation: refuse.
+  if (typeof facts.noticeAgeMs !== 'number') return 'BOT_NOTICE_PENDING';
   return startedAgoMs + Math.max(0, sinceArrivalMs) > facts.noticeAgeMs ? 'BOT_PIECE_BEFORE_NOTICE' : null;
 }
 
