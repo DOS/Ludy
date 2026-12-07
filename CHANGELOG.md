@@ -2,6 +2,13 @@
 
 What changed in each release that reaches the pilot. A release is a `v*` tag of `main`, deployed by `.github/workflows/deploy.yml`; how to cut one is in [docs/product-owner-config.md](docs/product-owner-config.md) ("Branches, environments and gates"). Pull request numbers link the detail. Releases `v0.3.5` through `v0.3.12` were published on GitHub Releases with per-PR Vietnamese release notes; the summary below covers the cumulative changes from `v0.3.12` through `v0.3.13` (227 non-merge commits, 92 migrations).
 
+## v0.3.28 (2026-12-08)
+
+Promotion from `dev` to `main` for Batch 17 (#7120; 14 non-merge commits since `v0.3.27`, 1 additive migration `20270509080000_ludy_finance_stock_costing.sql`).
+
+- **Ludy Engage UI/UX Overhaul** (#7076, #7077, #7078, #7079, #7080; Closes #7071, #7072, #7073, #7074, #7075): declutters Conversations Inbox header, single-row filters, Settings email forwarding card, and 2-tab ContactPanel (#7077); moves Contact detail into a 3-tab right-side Sheet, adds 3 tabs to DealSheet, and compacts Contacts/Deals toolbars (#7080); replaces stacked Ads connect cards with a Buffer/Hootsuite-style `AdsConnectDialog`, tabbed breakdowns, spend-cap Dialog, and wide `CampaignBuilder` Sheet (#7078); brings Email Marketing lists above the fold with creation/composer/consent/detail Sheets (#7079); and moves Bookings links/actions, Ideas, and Feeds into Sheets/Dialogs with 2-tab Bio editor and tightened Channels queue/step-2 hints (#7076).
+- **Finance, Projects, Notes, eSign Web, Extension & Meetings Bot** (#7047, #7087, #7088, #7101, #7091, #7103, #7109, #7082; Refs #7039, #7083, #7084, #7085, #7089, #7092, #7093, #7100): ships per-entity stock costing methods (moving average and FIFO, `20270509080000_ludy_finance_stock_costing.sql`), My Work team tasks calendar and Apple Calendar onboarding, enriched meeting-to-note handoff, visual-first `ludy.vn/esign` motion redesign, Extension `0.2.3` compact sign-in header with real org name, and Meetings bot client allowlist/retry-after/cap hardening plus Step 0 definer pre-registration.
+
 ## v0.3.27 (2026-12-08)
 
 Promotion from `dev` to `main` for Batch 17 (#7070; 11 non-merge commits since `v0.3.26`, 1 additive migration `20270509070000_ludy_projects_git_providers.sql`).
