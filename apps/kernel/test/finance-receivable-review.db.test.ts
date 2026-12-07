@@ -194,7 +194,7 @@ suite('finance.receivable.review (#6881)', () => {
     await admin(async (c) => {
       await c.query('BEGIN');
       const entryId = randomUUID();
-      await c.query(`INSERT INTO ludy_finance.journal_entry (org_id, id, entry_date, description, source_type, source_id, legal_entity_id) VALUES ($1, $2, $3, 'opening', 'finance.opening_balance', $4, $5)`, [o.orgId, entryId, day(-30), randomUUID(), o.entity]);
+      await c.query(`INSERT INTO ludy_finance.journal_entry (org_id, id, entry_date, description, source_type, source_id, legal_entity_id) VALUES ($1, $2, $3, 'opening', 'finance.opening_balance', $4, $5)`, [o.orgId, entryId, day(-300), randomUUID(), o.entity]);
       await c.query(`INSERT INTO ludy_finance.journal_line (org_id, entry_id, line_no, account_code, debit, credit, party_id, legal_entity_id) VALUES ($1, $2, 1, '131', '5000', '0', $3, $4)`, [o.orgId, entryId, p, o.entity]);
       await c.query(`INSERT INTO ludy_finance.journal_line (org_id, entry_id, line_no, account_code, debit, credit, party_id, legal_entity_id) VALUES ($1, $2, 2, '421', '0', '5000', NULL, $3)`, [o.orgId, entryId, o.entity]);
       await c.query(`INSERT INTO ludy_finance.opening_invoice (org_id, entry_id, line_no, invoice_number, issue_date, due_date, amount) VALUES ($1, $2, 1, 'HD-OPEN-1', $3, $4, '5000')`, [o.orgId, entryId, day(-400), day(-370)]);
