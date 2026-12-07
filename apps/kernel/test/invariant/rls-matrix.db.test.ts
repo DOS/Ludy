@@ -143,6 +143,9 @@ const MACHINERY = new Set([
 // until the table exists, neither its factory nor its MACHINERY entry is stale. Remove an entry once its table is on
 // main. One table per line, sorted, with a trailing comma, so PRs adding different tables touch different lines.
 const PENDING_TABLES = new Set<string>([
+  // #6829 (Zalo ZNS booking reminders, step 0b): owner-approved template + monthly VND cap config and monthly cap ledger. Lands before their tables.
+  'ludy_crm.booking_zns_config',
+  'ludy_crm.booking_zns_send',
   // #542 (Email E5, step 1): append-only consent ledger, MACHINERY opt_in_token, hosted signup forms, and topic subscriptions.
   'ludy_email.consent_event',
   'ludy_email.opt_in_token',
@@ -1688,6 +1691,83 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
   },
   // #1382: a member's booking feed address (the SHA-256 of its token); the member makes and revokes it.
   'ludy_crm.booking_feed': { make: (o) => ({ row: { org_id: o.id, id: randomUUID(), user_id: o.owner, token_sha256: hex64() } }) },
+  // #6829 (Zalo ZNS booking reminders, step 0b): one row per org (UNIQUE (org_id)) holding the owner-approved fixed template and monthly VND cap. Lands in PENDING_TABLES before its migration.
+  'ludy_crm.booking_zns_config': {
+    noInsertControl: 'one row per org (UNIQUE (org_id)); only the org owner with fresh MFA writes it through crm.booking.zns_config_set (crm-booking-zns.db.test.ts tests it)',
+    make: (o) => {
+      const conn = randomUUID();
+      return {
+        setup: [
+          {
+            table: 'ludy_kernel.channel_connection',
+            values: { org_id: o.id, id: conn, provider: 'zalo_oa', external_account_id: `rls-zalo-${tag()}`, display_name: 'RLS Zalo OA', status: 'active', connected_by: o.owner },
+          },
+        ],
+        row: {
+          org_id: o.id,
+          id: randomUUID(),
+          enabled: false,
+          channel_connection_id: conn,
+          template_id: 'rls_tmpl_1',
+          template_name: 'RLS booking reminder',
+          template_preview: 'Reminder for {{customer_name}}',
+          unit_cost_vnd: '350.00',
+          monthly_cap_vnd: '10000.00',
+          approved_by: o.owner,
+          updated_by: o.owner,
+        },
+      };
+    },
+  },
+  // #6829 (Zalo ZNS booking reminders, step 0b): monthly VND cap ledger and delivery state per ZNS booking reminder send. Lands in PENDING_TABLES before its migration.
+  'ludy_crm.booking_zns_send': {
+    make: (o) => {
+      const eventType = randomUUID();
+      const event = randomUUID();
+      const booking = randomUUID();
+      const conn = randomUUID();
+      const start = new Date(Date.UTC(2031, 0, 1) + 3_600_000 * calendarHour++);
+      return {
+        setup: [
+          { table: 'ludy_crm.event_type', values: { org_id: o.id, id: eventType, slug: `rls-${tag()}`, title: 'RLS ZNS event type', duration_min: 30, host_user_id: o.owner, created_by: o.owner } },
+          {
+            table: 'ludy_kernel.calendar_event',
+            values: { org_id: o.id, id: event, user_id: o.owner, starts_at: start.toISOString(), ends_at: new Date(start.getTime() + 1_800_000).toISOString(), time_zone: 'Asia/Ho_Chi_Minh', kind: 'booking', created_by: o.owner },
+          },
+          {
+            table: 'ludy_crm.booking',
+            values: {
+              org_id: o.id,
+              id: booking,
+              event_type_id: eventType,
+              calendar_event_id: event,
+              starts_at: start.toISOString(),
+              ends_at: new Date(start.getTime() + 1_800_000).toISOString(),
+              status: 'confirmed',
+              visitor_name: 'RLS ZNS visitor',
+              email: 'zns@rls.example',
+              time_zone: 'Asia/Ho_Chi_Minh',
+            },
+          },
+          {
+            table: 'ludy_kernel.channel_connection',
+            values: { org_id: o.id, id: conn, provider: 'zalo_oa', external_account_id: `rls-zalo-${tag()}`, display_name: 'RLS Zalo OA', status: 'active', connected_by: o.owner },
+          },
+        ],
+        row: {
+          org_id: o.id,
+          id: randomUUID(),
+          booking_id: booking,
+          channel_connection_id: conn,
+          template_id: 'rls_tmpl_1',
+          month_key: '2026-12',
+          lead: '24h',
+          cost_vnd: '350.00',
+          status: 'queued',
+        },
+      };
+    },
+  },
   // A deal of the CRM pipeline (#2225): on a party of the org and in an open stage made for the row. Tenant roles write
   // it whole but who created it and its ids, so the update probe assigns a column they may change.
   'ludy_crm.deal': {
