@@ -3,14 +3,14 @@
 -- org-app-public-definers.db.test.ts by step 0, #7114). Idempotent; applied files stay untouched. Nothing calls these yet (the doorbell, the launch route and the agent are later slices, behind the bot flags,
 -- which are off by default), so nothing changes for anyone with the bot off.
 --
--- The doorbell-to-bot-session path: a signed Zoom RTMS notice is matched to ONE bot session without trusting the webhook body, bound exactly once per stream, launched with a fresh grant, and ended by Zoom's
+-- The doorbell-to-bot-session path: a signed Zoom RTMS notice is matched to ONE bot session without trusting the webhook body, bound exactly once per stream (the launch with a fresh grant is a later slice), and ended by Zoom's
 -- own end notices.
 --   * Columns on ludy_meetings.bot_session (definer-only, no grant to any login role, as the table is):
 --       rtms_requested_at   when Ludy's own REST start of the stream was taken by Zoom (stamped by the start job of a later slice); a session without it can never be matched.
 --       rtms_stream_key     SHA-256 (hex) of 'uuid|stream id', unique where set: the notice binds to one session once, whatever the retries, kernels or restarts.
 --       rtms_meeting_uuid, rtms_stream_id   Zoom's own ids, kept for the handshake and for the end notice that names a meeting and no stream.
 --       rtms_server_urls    the notice's stream addresses, kept until the launch and cleared by it (never logged, never audited).
---       rtms_bound_at, rtms_launched_at
+--       rtms_bound_at       when the notice bound.
 --   * bot_rtms_ring(operator, meeting uuid, stream id, addresses, event time in ms): the API login (ludy_app) with no org or user in the context, called by the doorbell. Binds the notice to the one waiting
 --     bot session that Ludy asked Zoom to stream in the last ten minutes, whose recorder holds an active Zoom connection of the notice's operator, in an active org with Meetings on, the recorder still an owner,
 --     admin or member and not disabled, the capture still open. Exactly one such session binds; none, or more than one, binds nothing (failing closed). The org, the meeting and the recorder come only from the
@@ -19,12 +19,9 @@
 --     as meetings.bot.stream_ended does ('stopped' for a stop, 'lost' for an interruption or Zoom's concurrency limit), kills its token and clears its addresses. Only a BOUND session can be ended by Zoom's notices (a
 --     concurrency-limit notice arrives instead of rtms_started, so it usually finds no bound session: the start job of a later slice owns that path, and the session otherwise lapses at its expiry). Not gated on org_app_on, on purpose: a stream that ended must end its
 --     capture even if the app was switched off meanwhile (a keeping duty). Returns the number of sessions ended.
---   * bot_rtms_launch_claim(new grant hash): the API login, called by the launch route (a later slice, behind a deployment secret). Claims the oldest bound, unlaunched, still waiting and unexpired session in one
---     statement (FOR UPDATE SKIP LOCKED, so two agents cannot get one), replaces its grant hash with the hash of the fresh grant the kernel just made (the raw grant is never stored), stamps rtms_launched_at, gives
---     the container at least two minutes to exchange, clears the addresses, and returns what the grant needs (org, session, meeting, Zoom uuid and stream id, addresses). The same org, tenant, recorder and
---     capture checks as the ring.
--- At most once on purpose: if the API dies after a claim commits and before it hands the grant to the agent, the session stays launched with a grant nobody holds and lapses at its expiry (the recorder starts again).
--- All three are SECURITY DEFINER with search_path = pg_catalog, pg_temp; each refuses a caller that is not the API login or that has an org in its context (BOT_API_ONLY, 42501).
+--   (bot_rtms_launch_claim, the claim of a bound session by the launch route with a fresh grant, is NOT in this migration: it must return the Zoom uuid, stream id and addresses as text, which the
+--   ludy_meetings definer-return rule of meetings-readers.db.test.ts refuses unless the owner adds a named exception; it comes with the launch route and that decision.)
+-- Both are SECURITY DEFINER with search_path = pg_catalog, pg_temp; each refuses a caller that is not the API login or that has an org in its context (BOT_API_ONLY, 42501).
 SET LOCAL lock_timeout = '2s';
 
 ALTER TABLE ludy_meetings.bot_session ADD COLUMN IF NOT EXISTS rtms_requested_at timestamptz;
@@ -33,7 +30,6 @@ ALTER TABLE ludy_meetings.bot_session ADD COLUMN IF NOT EXISTS rtms_meeting_uuid
 ALTER TABLE ludy_meetings.bot_session ADD COLUMN IF NOT EXISTS rtms_stream_id text;
 ALTER TABLE ludy_meetings.bot_session ADD COLUMN IF NOT EXISTS rtms_server_urls text[];
 ALTER TABLE ludy_meetings.bot_session ADD COLUMN IF NOT EXISTS rtms_bound_at timestamptz;
-ALTER TABLE ludy_meetings.bot_session ADD COLUMN IF NOT EXISTS rtms_launched_at timestamptz;
 
 DO $$
 BEGIN
@@ -43,8 +39,7 @@ BEGIN
         (rtms_stream_key IS NULL) = (rtms_bound_at IS NULL)
         AND (rtms_stream_key IS NULL) = (rtms_meeting_uuid IS NULL)
         AND (rtms_stream_key IS NULL) = (rtms_stream_id IS NULL)
-        AND (rtms_stream_key IS NOT NULL OR (rtms_server_urls IS NULL AND rtms_launched_at IS NULL))
-        AND (rtms_launched_at IS NULL OR rtms_server_urls IS NULL)
+        AND (rtms_stream_key IS NOT NULL OR rtms_server_urls IS NULL)
         AND (rtms_stream_key IS NULL OR rtms_stream_key ~ '^[0-9a-f]{64}$')
         AND (rtms_meeting_uuid IS NULL OR rtms_meeting_uuid ~ '^[A-Za-z0-9_=+/.-]{1,200}$')
         AND (rtms_stream_id IS NULL OR rtms_stream_id ~ '^[A-Za-z0-9_=+/.-]{1,200}$')
@@ -193,59 +188,3 @@ BEGIN
   END LOOP;
 END $$;
 GRANT EXECUTE ON FUNCTION ludy_meetings.bot_rtms_end(text, text, text) TO ludy_app;
-
--- ---------------------------------------------------------------------------
--- bot_rtms_launch_claim
--- ---------------------------------------------------------------------------
-CREATE OR REPLACE FUNCTION ludy_meetings.bot_rtms_launch_claim(p_new_grant_hash text)
-RETURNS TABLE (org_id uuid, session_id uuid, meeting_id uuid, zoom_uuid text, stream_id text, server_urls text[])
-LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
-#variable_conflict use_column
-BEGIN
-  IF NOT pg_catalog.pg_has_role(SESSION_USER, 'ludy_app', 'MEMBER') OR ludy_kernel.ctx_org_id() IS NOT NULL THEN
-    RAISE EXCEPTION 'BOT_API_ONLY' USING ERRCODE = '42501';
-  END IF;
-  IF p_new_grant_hash IS NULL OR p_new_grant_hash !~ '^[0-9a-f]{64}$' THEN
-    RETURN;
-  END IF;
-  RETURN QUERY
-    WITH picked AS (
-      SELECT s.org_id, s.id, s.meeting_id, s.rtms_meeting_uuid, s.rtms_stream_id, s.rtms_server_urls
-        FROM ludy_meetings.bot_session s
-       WHERE s.status = 'waiting' AND s.expires_at > pg_catalog.clock_timestamp()
-         AND s.rtms_stream_key IS NOT NULL AND s.rtms_launched_at IS NULL AND s.rtms_server_urls IS NOT NULL
-         AND ludy_kernel.org_app_on(s.org_id, 'meetings')
-         AND EXISTS (
-           SELECT 1
-             FROM ludy_kernel.tenant_member tm
-             JOIN ludy_kernel.tenant t ON t.org_id = tm.org_id AND t.status = 'active'
-             JOIN ludy_kernel.user_account u ON u.id = tm.user_id AND u.disabled_at IS NULL
-            WHERE tm.org_id = s.org_id AND tm.user_id = s.recorder_user_id AND tm.role IN ('owner', 'admin', 'member'))
-         AND EXISTS (
-           SELECT 1 FROM ludy_meetings.capture_session cs
-            WHERE cs.org_id = s.org_id AND cs.meeting_id = s.meeting_id AND cs.kind = 'bot' AND cs.ended_at IS NULL)
-       ORDER BY s.rtms_bound_at, s.id
-       LIMIT 1
-       FOR UPDATE OF s SKIP LOCKED
-    ), launched AS (
-      UPDATE ludy_meetings.bot_session u
-         SET grant_hash = p_new_grant_hash,
-             rtms_launched_at = pg_catalog.now(),
-             rtms_server_urls = NULL,
-             expires_at = GREATEST(u.expires_at, pg_catalog.clock_timestamp() + interval '120 seconds')
-        FROM picked
-       WHERE u.org_id = picked.org_id AND u.id = picked.id AND u.status = 'waiting' AND u.rtms_launched_at IS NULL
-      RETURNING u.org_id, u.id, u.meeting_id, picked.rtms_meeting_uuid, picked.rtms_stream_id, picked.rtms_server_urls
-    )
-    SELECT l.org_id, l.id, l.meeting_id, l.rtms_meeting_uuid, l.rtms_stream_id, l.rtms_server_urls FROM launched l;
-END $$;
-REVOKE ALL ON FUNCTION ludy_meetings.bot_rtms_launch_claim(text) FROM PUBLIC;
-DO $$
-DECLARE
-  r record;
-BEGIN
-  FOR r IN SELECT rolname FROM pg_catalog.pg_roles WHERE (rolname LIKE 'ludy\_%' OR rolname LIKE 'crove\_%') AND rolname <> current_user AND rolname NOT IN ('ludy_app') LOOP
-    EXECUTE pg_catalog.format('REVOKE ALL ON FUNCTION ludy_meetings.bot_rtms_launch_claim(text) FROM %I', r.rolname);
-  END LOOP;
-END $$;
-GRANT EXECUTE ON FUNCTION ludy_meetings.bot_rtms_launch_claim(text) TO ludy_app;

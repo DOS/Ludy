@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // The doorbell-to-bot-session definers of the meeting bot (#7112, design note docs/plan/meetings-bot-rtms-wiring.md, L4b-6 slice 2): bot_rtms_ring binds a Zoom RTMS notice to the ONE waiting bot session that
-// Ludy asked Zoom to stream (never by anything the webhook body says about an org), once per stream; bot_rtms_launch_claim hands the oldest bound session to one agent with a fresh grant; bot_rtms_end ends the
+// Ludy asked Zoom to stream (never by anything the webhook body says about an org), once per stream; bot_rtms_end ends the
 // session bound to a stream. Real PostgreSQL 17, the real migrations, the real login roles.
 import { createHash, randomBytes } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
@@ -13,7 +13,7 @@ import { createOrg, kernelCommands, kernelQueries, upsertIdentity } from '@ludy/
 import type { BotStarted } from '@ludy/kernel-contract';
 import { Runtime, type UserActor } from '@ludy/kernel-runtime';
 import { meetingsCommands, meetingsQueries, setBotEnabled, setBotRtmsEnabled } from '@ludy/mod-meetings';
-import { exchangeBotGrant, hashBotSecret, type BotBilling } from '../src/auth-bot.ts';
+import { exchangeBotGrant, type BotBilling } from '../src/auth-bot.ts';
 import { endBotSession, ringBotSession } from '../src/zoom-rtms-bot.ts';
 import { TEST_MANIFESTS } from './invariant/fixtures/manifests.ts';
 
@@ -68,12 +68,10 @@ suite('the doorbell-to-bot-session definers (#7112 slice 2)', () => {
   const ring = async (operator: string, uuid: string, stream: string, urls: string[] = URLS, ts: string = String(Date.now())) =>
     (await sql<{ n: number }>`SELECT ludy_meetings.bot_rtms_ring(${operator}, ${uuid}, ${stream}, ${urls}::text[], ${ts}) AS n`.execute(appDb)).rows[0]?.n;
   const end = async (uuid: string, stream: string, event: string) => (await sql<{ n: number }>`SELECT ludy_meetings.bot_rtms_end(${uuid}, ${stream}, ${event}) AS n`.execute(appDb)).rows[0]?.n;
-  const claim = async (hash: string) =>
-    (await sql<{ org_id: string; session_id: string; meeting_id: string; zoom_uuid: string; stream_id: string; server_urls: string[] | null }>`SELECT * FROM ludy_meetings.bot_rtms_launch_claim(${hash})`.execute(appDb)).rows;
   const row = async (sessionId: string) =>
     (
-      await sqlAdmin<{ status: string; rtms_stream_key: string | null; rtms_server_urls: string[] | null; rtms_launched_at: Date | null; grant_hash: string; token_hash: string | null }>(
-        'SELECT status, rtms_stream_key, rtms_server_urls, rtms_launched_at, grant_hash, token_hash FROM ludy_meetings.bot_session WHERE id = $1',
+      await sqlAdmin<{ status: string; rtms_stream_key: string | null; rtms_server_urls: string[] | null; token_hash: string | null }>(
+        'SELECT status, rtms_stream_key, rtms_server_urls, token_hash FROM ludy_meetings.bot_session WHERE id = $1',
         [sessionId],
       )
     ).rows[0];
@@ -199,32 +197,6 @@ suite('the doorbell-to-bot-session definers (#7112 slice 2)', () => {
     expect(await ring('OpBad0001', uuid, stream)).toBe(1);
   });
 
-  it('launches a bound session once with a fresh grant: the old grant stops working, the new one exchanges, the addresses are cleared, and two claims at once get one', async () => {
-    const { meetingId, started } = await requested('recorder', 'OpLaunch1');
-    // An unbound session is not claimable.
-    const freshRaw = randomBytes(32).toString('base64url');
-    expect(await claim(hashBotSecret(freshRaw))).toEqual([]);
-    const { uuid, stream } = ids();
-    expect(await ring('OpLaunch1', uuid, stream)).toBe(1);
-    const second = randomBytes(32).toString('base64url');
-    const both = await Promise.all([claim(hashBotSecret(freshRaw)), claim(hashBotSecret(second))]);
-    const rows = both.flat();
-    expect(rows).toHaveLength(1);
-    expect(rows[0]).toMatchObject({ org_id: orgId, session_id: started.sessionId, meeting_id: meetingId, zoom_uuid: uuid, stream_id: stream, server_urls: URLS });
-    const launched = await row(started.sessionId);
-    expect(launched?.rtms_launched_at).not.toBeNull();
-    expect(launched?.rtms_server_urls).toBeNull();
-    // A launched session never holds addresses again: the table refuses both at once.
-    await expect(sqlAdmin("UPDATE ludy_meetings.bot_session SET rtms_server_urls = ARRAY['wss://rtms-sg.zoom.us/x'] WHERE id = $1", [started.sessionId])).rejects.toThrow(/bot_session_rtms_ck/);
-    expect([hashBotSecret(freshRaw), hashBotSecret(second)]).toContain(launched?.grant_hash);
-    // Nothing is left to claim.
-    expect(await claim(hashBotSecret(randomBytes(32).toString('base64url')))).toEqual([]);
-    // The grant the recorder was shown at start no longer works; the fresh one does.
-    expect(await exchangeBotGrant(appDb, started.grant, meetingId, FULL_BILLING)).toBeNull();
-    const winner = launched?.grant_hash === hashBotSecret(freshRaw) ? freshRaw : second;
-    expect(await exchangeBotGrant(appDb, winner, meetingId, FULL_BILLING)).not.toBeNull();
-  });
-
   it('ends the session and capture bound to a stream when Zoom says it stopped, was interrupted or hit its limit, once, and does nothing for a stream that is not ours', async () => {
     const stop = await requested('recorder', 'OpEnd0001');
     const s1 = ids();
@@ -299,7 +271,7 @@ suite('the doorbell-to-bot-session definers (#7112 slice 2)', () => {
   it('is executable by the API login only (no worker, no tenant login)', async () => {
     const privilege = async (role: string, fn: string) =>
       (await sqlAdmin<{ ok: boolean }>('SELECT pg_catalog.has_function_privilege($1, $2::pg_catalog.regprocedure, \'EXECUTE\') AS ok', [role, fn])).rows[0]?.ok;
-    for (const fn of ['ludy_meetings.bot_rtms_ring(text,text,text,text[],text)', 'ludy_meetings.bot_rtms_end(text,text,text)', 'ludy_meetings.bot_rtms_launch_claim(text)']) {
+    for (const fn of ['ludy_meetings.bot_rtms_ring(text,text,text,text[],text)', 'ludy_meetings.bot_rtms_end(text,text,text)']) {
       expect(await privilege('ludy_app', fn), `${fn} app`).toBe(true);
       expect(await privilege('ludy_worker', fn), `${fn} worker`).toBe(false);
       expect(await privilege('ludy_tenant', fn), `${fn} tenant`).toBe(false);

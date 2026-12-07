@@ -72,6 +72,8 @@ A container cannot start another one without the Docker socket, which a compose 
 - **Agent tests (`apps/bot`):** the loop runs one stream per grant, backs off on 204 and 401, never logs the grant or the secret.
 - **Invariant suite:** the new definers and the new route are registered in `test/invariant` first (the two-step rule), in their own PR, before the migration that creates them.
 
+**Change found by CI in slice 2 (#7142): the launch claim moves to the launch slice.** `bot_rtms_launch_claim` must return the Zoom uuid, stream id and addresses as text, and the `ludy_meetings` definer-return rule (`meetings-readers.db.test.ts`, owner-locked exceptions, ADR-0047) refuses any other text, jsonb or array-of-text column. So the slice 2 migration holds the ring and the end only (both return a count), and no `rtms_launched_at` column; the launch claim, its column and the launch route come together, with a named ninth exception to that rule (`bot_rtms_launch_claim`: `zoom_uuid text`, `stream_id text`, `server_urls text[]`, the API login only) that is the owner's decision, put with Q9.
+
 ## Slices (code PRs after this note is reviewed)
 
 1. Invariant registry: the three definers (`bot_rtms_ring`, `bot_rtms_launch_claim`, `bot_rtms_end`) and the route `POST /api/bot/launch`, pre-registered (protected paths).
