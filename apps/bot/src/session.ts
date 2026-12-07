@@ -54,6 +54,10 @@ const SILENCE_MS = 65_000;
 const SINK_RETRY_FIRST_MS = 1_000;
 const SINK_RETRY_CAP_MS = 8_000;
 const SINK_ATTEMPTS = 5;
+// The kernel keeps 1000 pieces of a meeting (sequence numbers 0 to 999: 4 h 10 min of 15 s pieces) and refuses the rest, while a grant may last up to 4 h 15 min: the bot ends at its 1000th piece instead of sending one more.
+const MAX_PIECES = 1_000;
+// Every good handshake resets `attempts`, so a peer that handshakes and then drops would be reconnected to for the whole grant: the reconnects of one run are counted apart and capped.
+const MAX_RECONNECTS = 20;
 // A sink that does not answer a piece in this time has failed it (a retry): a hung endpoint must not hold the session, or its end, forever.
 const SINK_TIMEOUT_MS = 15_000;
 // Fatal handshake answers: invalid stream id (2), invalid signature (3), invalid message type (1), invalid payload (4), audio not supported (9), invalid media parameters (14, 17 to 24), a handshake before signaling (51)
@@ -71,11 +75,14 @@ export type EndReason =
   | 'BACKPRESSURE'
   | 'MESSAGE_TOO_LARGE'
   | 'SINK_FAILED'
+  | 'CHUNK_REJECTED'
   | 'ABORTED';
 
 // What the sink says of a piece: stored (or already there: a retry of the same sequence number), refused (the grant is spent, revoked or the meeting is closed: stop), or a failure worth trying again.
 // `notice`: the recorder has not confirmed the notice in the call yet, or the piece holds audio from before it: the kernel kept nothing, and the audio is not sent again (it is dropped, and the session goes on).
-export type SinkAnswer = 'stored' | 'duplicate' | 'refused' | 'retry' | 'notice';
+// `rejected` is a request the kernel called malformed (400): not a spent grant, so it ends the run with its own reason. A retry may carry how long the kernel asked to wait (`retry-after`).
+export type SinkAnswer = 'stored' | 'duplicate' | 'refused' | 'rejected' | 'retry' | 'notice';
+export type SinkReply = SinkAnswer | { answer: 'retry'; afterMs: number };
 export interface Piece {
   seq: number;
   lengthSeconds: number;
@@ -86,7 +93,7 @@ export interface Piece {
 }
 export interface ChunkSink {
   // `startedAgoMs`: how long before this call the audio of the piece began (counted up with FRAME_MARGIN_MS), for the kernel's notice gate.
-  send(piece: Piece, startedAgoMs: number): Promise<SinkAnswer>;
+  send(piece: Piece, startedAgoMs: number): Promise<SinkReply>;
 }
 
 // The one socket shape the session needs; the real one wraps the runtime's global WebSocket (realSocket), the tests use a scripted one.
@@ -135,6 +142,8 @@ export interface SessionDeps {
   connect: Connect;
   sink: ChunkSink;
   allowedHosts: readonly string[];
+  // The egress pre-check (egress.ts) for each stream address, before its socket is opened: false ends the run as BAD_SERVER_URL, a rejection counts as a failed connection. Unset in the tests that do not need it.
+  checkAddress?: (address: string) => Promise<boolean>;
   clock?: Clock;
   signal?: AbortSignal;
   log?: (event: LogEvent, value?: number) => void;
@@ -161,6 +170,7 @@ export async function runSession(grant: BotGrant, deps: SessionDeps): Promise<Se
   const timers = new Set<unknown>();
   let streaming = false;
   let attempts = 0;
+  let reconnects = 0;
   let lostSince: number | null = null;
   let reconnectTimer: unknown = null;
   let handshakeTimer: unknown = null;
@@ -177,7 +187,7 @@ export async function runSession(grant: BotGrant, deps: SessionDeps): Promise<Se
   let currentStartMs = 0;
   let probing = false;
   let pumping = false;
-  const state = { refused: false };
+  const state = { refused: false, rejected: false };
   let pumpDone: Promise<void> = Promise.resolve();
   let wake: (() => void) | null = null;
   let stored = 0;
@@ -209,7 +219,10 @@ export async function runSession(grant: BotGrant, deps: SessionDeps): Promise<Se
       // A socket that cannot be closed is already gone.
     }
   };
+  // Counts the connection attempts: a pre-check that answers after its attempt was dropped (a lost stream, a newer attempt) opens nothing.
+  let attemptNo = 0;
   const closeSockets = (): void => {
+    attemptNo += 1;
     detach(signaling);
     detach(media);
     signaling = null;
@@ -236,10 +249,10 @@ export async function runSession(grant: BotGrant, deps: SessionDeps): Promise<Se
   const nextMedSeq = () => (medSeq += 1);
 
   // ---- The sink side: one piece at a time, in order.
-  const sendPiece = (piece: Piece): Promise<SinkAnswer> =>
-    new Promise<SinkAnswer>((resolve) => {
+  const sendPiece = (piece: Piece): Promise<SinkReply> =>
+    new Promise<SinkReply>((resolve) => {
       const handle = clock.setTimer(() => resolve('retry'), SINK_TIMEOUT_MS);
-      const settle = (answer: SinkAnswer): void => {
+      const settle = (answer: SinkReply): void => {
         clock.clearTimer(handle);
         resolve(answer);
       };
@@ -251,13 +264,21 @@ export async function runSession(grant: BotGrant, deps: SessionDeps): Promise<Se
   // One piece with its retries: until it is stored or refused, the attempts are spent, or `stop` says so (then 'retry' and the piece stays queued).
   const deliverPiece = async (piece: Piece, stop: () => boolean): Promise<SinkAnswer> => {
     let answer: SinkAnswer = 'retry';
+    // What the kernel asked for (`retry-after`) replaces the backoff of the next attempt, once.
+    let askedMs: number | null = null;
     for (let attempt = 0; attempt < SINK_ATTEMPTS && answer === 'retry'; attempt += 1) {
       if (stop()) return 'retry';
       if (attempt > 0) {
-        await sleep(Math.min(SINK_RETRY_FIRST_MS * 2 ** (attempt - 1), SINK_RETRY_CAP_MS));
+        await sleep(askedMs ?? Math.min(SINK_RETRY_FIRST_MS * 2 ** (attempt - 1), SINK_RETRY_CAP_MS));
+        askedMs = null;
         if (stop()) return 'retry';
       }
-      answer = await sendPiece(piece);
+      const reply = await sendPiece(piece);
+      if (typeof reply === 'string') answer = reply;
+      else {
+        answer = 'retry';
+        askedMs = reply.afterMs;
+      }
     }
     return answer;
   };
@@ -285,6 +306,10 @@ export async function runSession(grant: BotGrant, deps: SessionDeps): Promise<Se
             // Even if the session ended first (the stream's own end), the refusal is the result: nothing more is sent.
             state.refused = true;
             return end('GRANT_REFUSED');
+          }
+          if (answer === 'rejected') {
+            state.rejected = true;
+            return end('CHUNK_REJECTED');
           }
           if (answer === 'retry') return ended ? undefined : end('SINK_FAILED');
           if (answer === 'notice') {
@@ -315,6 +340,8 @@ export async function runSession(grant: BotGrant, deps: SessionDeps): Promise<Se
     nextSeq += 1;
     queuedBytes += bytes.byteLength;
     pump();
+    // The kernel takes no more than MAX_PIECES: this was the last piece it will keep, so the run ends here (and cuts nothing after it).
+    if (nextSeq >= MAX_PIECES) end('MAX_DURATION');
   };
   const takeCurrent = (): Uint8Array => {
     const all = new Uint8Array(currentBytes);
@@ -362,7 +389,8 @@ export async function runSession(grant: BotGrant, deps: SessionDeps): Promise<Se
     clear(silenceTimer);
     const now = clock.now();
     lostSince ??= now;
-    if (now - lostSince >= RECONNECT_WINDOW_MS) return end('STREAM_LOST');
+    if (now - lostSince >= RECONNECT_WINDOW_MS || reconnects >= MAX_RECONNECTS) return end('STREAM_LOST');
+    reconnects += 1;
     const wait = Math.min(RECONNECT_FIRST_MS * 2 ** attempts, RECONNECT_CAP_MS);
     attempts += 1;
     log('reconnect', attempts);
@@ -464,11 +492,35 @@ export async function runSession(grant: BotGrant, deps: SessionDeps): Promise<Se
       return null;
     }
   };
+  // Opens the socket once the egress pre-check (when there is one) has passed it; the caller's `attach` runs with the socket, in the same turn when there is no pre-check.
+  const openChecked = (address: string, attach: (socket: SocketLike) => void): void => {
+    const check = deps.checkAddress;
+    const openNow = (): void => {
+      const socket = open(address);
+      if (!socket) return lost();
+      attach(socket);
+    };
+    if (!check) return openNow();
+    const mine = attemptNo;
+    void Promise.resolve()
+      .then(() => check(address))
+      .then(
+        (isPublic) => {
+          if (ended || mine !== attemptNo) return;
+          if (!isPublic) return end('BAD_SERVER_URL');
+          openNow();
+        },
+        () => {
+          if (!ended && mine === attemptNo) lost();
+        },
+      );
+  };
   const connectMedia = (address: string): void => {
     detach(media);
     medSeq = 0;
-    const socket = open(address);
-    if (!socket) return lost();
+    openChecked(address, attachMedia);
+  };
+  const attachMedia = (socket: SocketLike): void => {
     media = socket;
     socket.onopen = () => {
       send(socket, {
@@ -490,8 +542,12 @@ export async function runSession(grant: BotGrant, deps: SessionDeps): Promise<Se
     closeSockets();
     sigSeq = 0;
     log('connecting');
-    const socket = open(grant.stream.serverUrl);
-    if (!socket) return lost();
+    clear(handshakeTimer);
+    // The handshake timer covers the pre-check as well, so a hung lookup is a lost stream and not a hang.
+    handshakeTimer = timer(() => lost(), HANDSHAKE_TIMEOUT_MS);
+    openChecked(grant.stream.serverUrl, attachSignaling);
+  };
+  const attachSignaling = (socket: SocketLike): void => {
     signaling = socket;
     socket.onopen = () => {
       // buffer_data false: Zoom keeps up to 60 seconds of audio from before a client connects; none of it is wanted. (What is taken before the recorder's notice is confirmed is refused by the kernel and
@@ -508,8 +564,6 @@ export async function runSession(grant: BotGrant, deps: SessionDeps): Promise<Se
     };
     socket.onmessage = onSignaling;
     socket.onclose = () => lost();
-    clear(handshakeTimer);
-    handshakeTimer = timer(() => lost(), HANDSHAKE_TIMEOUT_MS);
   };
 
   // ---- Start.
@@ -534,8 +588,10 @@ export async function runSession(grant: BotGrant, deps: SessionDeps): Promise<Se
     await pumpDone;
     if (state.refused) {
       final = 'GRANT_REFUSED';
+    } else if (state.rejected) {
+      final = 'CHUNK_REJECTED';
     } else {
-      if (currentBytes >= BYTES_PER_SECOND) {
+      if (currentBytes >= BYTES_PER_SECOND && nextSeq < MAX_PIECES) {
         const bytes = wavOfPcm16(takeCurrent(), SAMPLE_RATE);
         queue.push({ seq: nextSeq, lengthSeconds: Math.round((bytes.byteLength - WAV_HEADER_BYTES) / BYTES_PER_SECOND), bytes, startedAtMs: currentStartMs });
         nextSeq += 1;
@@ -563,7 +619,7 @@ export async function runSession(grant: BotGrant, deps: SessionDeps): Promise<Se
               for (const later of queue) if (later.seq > piece.seq) later.seq -= 1;
               continue;
             }
-            final = answer === 'refused' ? 'GRANT_REFUSED' : drainEndReason();
+            final = answer === 'refused' ? 'GRANT_REFUSED' : answer === 'rejected' ? 'CHUNK_REJECTED' : drainEndReason();
             break;
           }
         } finally {

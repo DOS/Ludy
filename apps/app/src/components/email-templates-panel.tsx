@@ -23,6 +23,7 @@ import { Card } from '@ludy/ui/components/card';
 import { Checkbox } from '@ludy/ui/components/checkbox';
 import { Input } from '@ludy/ui/components/input';
 import { NativeSelect, NativeSelectOption } from '@ludy/ui/components/native-select';
+import { Sheet, SheetBody, SheetContent, SheetDescription, SheetFooter, SheetHeader, SheetTitle } from '@ludy/ui/components/sheet';
 import { Textarea } from '@ludy/ui/components/textarea';
 import { ConfirmDialog } from './confirm-dialog.tsx';
 import { EmailLintChecklist } from './email-lint-checklist.tsx';
@@ -322,9 +323,11 @@ function BlockRowEditor({
 
 export function EmailTemplatesPanel() {
   const t = useTranslations('email.templates');
+  const tCommon = useTranslations('common');
   const { dateTime } = useFormat();
   const list = useQuery(orpc.email.templates.queryOptions());
 
+  const [editorOpen, setEditorOpen] = useState(false);
   const [editingId, setEditingId] = useState<string | null>(null);
   const [kind, setKind] = useState<EmailTemplateKind>('transactional');
   const [slot, setSlot] = useState<EmailTemplateSlot>('kernel.member.invite');
@@ -342,7 +345,7 @@ export function EmailTemplatesPanel() {
 
   const detail = useQuery({
     ...orpc.email.template.queryOptions({ input: { id: editingId ?? '00000000-0000-0000-0000-000000000000' } }),
-    enabled: editingId !== null,
+    enabled: editorOpen && editingId !== null,
   });
 
   const allowedFields = kind === 'campaign' ? EMAIL_CAMPAIGN_MERGE_FIELDS : EMAIL_SLOT_MERGE_FIELDS[slot];
@@ -404,6 +407,7 @@ export function EmailTemplatesPanel() {
       onSuccess: async () => {
         toast(t('archivedToast'));
         setEditingId(null);
+        setEditorOpen(false);
         setPreviewUrl(null);
         setPreviewError(null);
         await refreshTemplates();
@@ -416,12 +420,25 @@ export function EmailTemplatesPanel() {
       onSuccess: async () => {
         toast(t('deletedToast'));
         setEditingId(null);
+        setEditorOpen(false);
         setPreviewUrl(null);
         setPreviewError(null);
         await refreshTemplates();
       },
     }),
   );
+
+  const startNewTemplate = () => {
+    setEditingId(null);
+    setKind('transactional');
+    setSlot('kernel.member.invite');
+    setLocale('vi');
+    setName('');
+    setSubject('Lời mời tham gia {{org_name}} trên {{brand_name}}');
+    setPreheader('');
+    setBlocks([...DEFAULT_NEW_BLOCKS]);
+    setEditorOpen(true);
+  };
 
   const loadTemplateIntoForm = (tpl: EmailTemplateSummary) => {
     setEditingId(tpl.id);
@@ -432,6 +449,7 @@ export function EmailTemplatesPanel() {
     setSubject(tpl.subject);
     setPreheader(tpl.preheader);
     setBlocks(tpl.blocks);
+    setEditorOpen(true);
   };
 
   const startFromBuiltin = (builtin: EmailBuiltinTemplate) => {
@@ -443,6 +461,7 @@ export function EmailTemplatesPanel() {
     setSubject(builtin.subject);
     setPreheader(builtin.preheader);
     setBlocks(builtin.blocks);
+    setEditorOpen(true);
   };
 
   const handleSubmit = (e: FormEvent) => {
@@ -474,241 +493,19 @@ export function EmailTemplatesPanel() {
     (b) => !searchNeedle || b.slot.toLowerCase().includes(searchNeedle) || b.subject.toLowerCase().includes(searchNeedle),
   );
 
+  const previewOpen = previewLoading || previewError !== null || trustedPreviewUrl !== null;
+
   return (
     <div className="space-y-6" data-testid="email-templates-panel">
-      <Card className="space-y-4 p-4">
-        <div className="space-y-1">
-          <h2 className="text-base font-medium text-foreground">{editingId ? name || t('title') : t('createTitle')}</h2>
+      <div className="flex flex-wrap items-start justify-between gap-3">
+        <div className="space-y-0.5">
+          <h2 className="text-base font-medium text-foreground">{t('title')}</h2>
           <p className="text-sm text-muted-foreground">{t('subtitle')}</p>
         </div>
-
-        <form onSubmit={handleSubmit} className="space-y-4">
-          <div className="grid gap-3 sm:grid-cols-3">
-            <Field label={t('kindLabel')} id="email-tpl-kind">
-              {(control) => (
-                <NativeSelect
-                  {...control}
-                  className="min-h-11"
-                  disabled={editingId !== null}
-                  value={kind}
-                  onChange={(e) => setKind(e.target.value as EmailTemplateKind)}
-                >
-                  {EMAIL_TEMPLATE_KINDS.map((k) => (
-                    <NativeSelectOption key={k} value={k}>
-                      {t(`kinds.${k}`)}
-                    </NativeSelectOption>
-                  ))}
-                </NativeSelect>
-              )}
-            </Field>
-            {kind === 'transactional' && (
-              <Field label={t('slotLabel')} id="email-tpl-slot">
-                {(control) => (
-                  <NativeSelect
-                    {...control}
-                    className="min-h-11"
-                    disabled={editingId !== null}
-                    value={slot}
-                    onChange={(e) => setSlot(e.target.value as EmailTemplateSlot)}
-                  >
-                    {EMAIL_TEMPLATE_SLOTS.map((s) => (
-                      <NativeSelectOption key={s} value={s}>
-                        {s}
-                      </NativeSelectOption>
-                    ))}
-                  </NativeSelect>
-                )}
-              </Field>
-            )}
-            <Field label={t('localeLabel')} id="email-tpl-locale">
-              {(control) => (
-                <NativeSelect
-                  {...control}
-                  className="min-h-11"
-                  disabled={editingId !== null}
-                  value={locale}
-                  onChange={(e) => setLocale(e.target.value as EmailTemplateLocale)}
-                >
-                  {EMAIL_TEMPLATE_LOCALES.map((loc) => (
-                    <NativeSelectOption key={loc} value={loc}>
-                      {t(`locales.${loc}`)}
-                    </NativeSelectOption>
-                  ))}
-                </NativeSelect>
-              )}
-            </Field>
-          </div>
-
-          <div className="grid gap-3 sm:grid-cols-2">
-            <Field label={t('nameLabel')} id="email-tpl-name">
-              {(control) => (
-                <Input
-                  {...control}
-                  className="min-h-11"
-                  value={name}
-                  placeholder={t('namePlaceholder')}
-                  onChange={(e) => setName(e.target.value)}
-                />
-              )}
-            </Field>
-            <Field label={t('preheaderLabel')} id="email-tpl-preheader">
-              {(control) => (
-                <Input {...control} className="min-h-11" value={preheader} onChange={(e) => setPreheader(e.target.value)} />
-              )}
-            </Field>
-          </div>
-
-          <Field label={t('subjectLabel')} id="email-tpl-subject">
-            {(control) => (
-              <Input {...control} className="min-h-11" value={subject} onChange={(e) => setSubject(e.target.value)} />
-            )}
-          </Field>
-
-          <p className="text-xs text-muted-foreground">
-            {t('allowedFieldsLabel')} {allowedFields.map((f) => `{{${f}}}`).join(', ')}
-          </p>
-
-          <div className="space-y-3">
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <span className="text-sm font-medium text-foreground">{t('blocksTitle')}</span>
-              <div className="flex items-center gap-2">
-                <NativeSelect
-                  aria-label={t('addBlock')}
-                  className="min-h-11"
-                  value={newBlockType}
-                  onChange={(e) => setNewBlockType(e.target.value as BlockType)}
-                >
-                  {availableBlockTypes.map((bt) => (
-                    <NativeSelectOption key={bt} value={bt}>
-                      {t(`blockTypes.${bt}`)}
-                    </NativeSelectOption>
-                  ))}
-                </NativeSelect>
-                <Button
-                  type="button"
-                  variant="outline"
-                  className={TOUCH_BUTTON}
-                  onClick={() => setBlocks((prev) => [...prev, makeDefaultBlock(newBlockType)])}
-                >
-                  {t('addBlock')}
-                </Button>
-              </div>
-            </div>
-
-            {blocks.map((block, index) => (
-              <BlockRowEditor
-                key={`${block.type}-${index}`}
-                block={block}
-                index={index}
-                total={blocks.length}
-                kind={kind}
-                onChange={(next) => setBlocks((prev) => prev.map((b, i) => (i === index ? next : b)))}
-                onMove={(delta) =>
-                  setBlocks((prev) => {
-                    const target = index + delta;
-                    if (target < 0 || target >= prev.length) return prev;
-                    const copy = [...prev];
-                    const [item] = copy.splice(index, 1);
-                    copy.splice(target, 0, item!);
-                    return copy;
-                  })
-                }
-                onRemove={() => setBlocks((prev) => prev.filter((_, i) => i !== index))}
-              />
-            ))}
-          </div>
-
-          <EmailLintChecklist
-            issues={lintEmailContent({
-              kind,
-              slot: kind === 'transactional' ? slot : null,
-              subject,
-              preheader,
-              blocks,
-            })}
-            testId="email-template-lint-checklist"
-          />
-
-          {activeError && <ErrorText>{errorMessage(activeError)}</ErrorText>}
-
-          {editingId && editingAiDrafted && (
-            <p className="rounded-md border border-proposal bg-proposal/10 px-3 py-2 text-xs text-foreground" role="note" data-testid="email-template-ai-draft-note">
-              {t('aiDraftNote')}
-            </p>
-          )}
-
-          <div className="flex flex-wrap gap-2">
-            <Button type="submit" className={TOUCH_BUTTON} disabled={createMut.isPending || updateMut.isPending}>
-              {editingId ? t('save') : t('create')}
-            </Button>
-            {editingId && (
-              <>
-                <Button
-                  type="button"
-                  variant="outline"
-                  className={TOUCH_BUTTON}
-                  disabled={publishMut.isPending}
-                  onClick={() => publishMut.mutate({ id: editingId, idempotencyKey: crypto.randomUUID() })}
-                >
-                  {t('publish')}
-                </Button>
-                <Button
-                  type="button"
-                  variant="outline"
-                  className={TOUCH_BUTTON}
-                  disabled={previewLoading}
-                  onClick={() => void openPreview({ source: 'template', templateId: editingId })}
-                >
-                  {t('previewButton')}
-                </Button>
-              </>
-            )}
-          </div>
-        </form>
-
-        {detail.data && detail.data.versions.length > 0 && (
-          <div className="space-y-2 border-t border-border pt-3">
-            <h3 className="text-sm font-medium text-foreground">{t('versionsTitle')}</h3>
-            <ul className="space-y-1 text-sm text-muted-foreground">
-              {detail.data.versions.map((v) => (
-                <li key={v.id} className="flex flex-wrap items-center justify-between gap-2">
-                  <span>{t('versionItem', { version: String(v.version), at: dateTime(v.publishedAt) })}</span>
-                  <Button
-                    type="button"
-                    variant="outline"
-                    className={TOUCH_BUTTON}
-                    onClick={() => void openPreview({ source: 'template', templateId: v.templateId, version: v.version })}
-                  >
-                    {t('previewButton')}
-                  </Button>
-                </li>
-              ))}
-            </ul>
-          </div>
-        )}
-      </Card>
-
-      {(previewLoading || previewError || trustedPreviewUrl) && (
-        <Card className="space-y-3 p-4" data-testid="email-preview-card">
-          <div className="flex items-center justify-between gap-2">
-            <h3 className="text-base font-medium text-foreground">{t('previewTitle')}</h3>
-            <Button type="button" variant="outline" className={TOUCH_BUTTON} onClick={() => setPreviewUrl(null)}>
-              {t('previewClose')}
-            </Button>
-          </div>
-          {previewLoading && <p className="text-sm text-muted-foreground">{t('previewLoading')}</p>}
-          {previewError && <ErrorText>{previewError}</ErrorText>}
-          {trustedPreviewUrl && (
-            <iframe
-              title={t('previewFrameTitle')}
-              sandbox=""
-              src={trustedPreviewUrl}
-              referrerPolicy="no-referrer"
-              className="h-[480px] w-full rounded-md border border-border bg-background"
-            />
-          )}
-        </Card>
-      )}
+        <Button type="button" className={TOUCH_BUTTON} onClick={startNewTemplate}>
+          {t('newButton')}
+        </Button>
+      </div>
 
       {list.isError ? (
         <ErrorText>{t('loadError')}</ErrorText>
@@ -844,6 +641,265 @@ export function EmailTemplatesPanel() {
           </section>
         </div>
       )}
+
+      <Sheet open={editorOpen} onOpenChange={setEditorOpen}>
+        <SheetContent closeLabel={tCommon('close')} className="sm:max-w-2xl" data-testid="email-template-editor-sheet">
+          <SheetHeader>
+            <SheetTitle>{editingId ? name || t('title') : t('createTitle')}</SheetTitle>
+            <SheetDescription>{t('subtitle')}</SheetDescription>
+          </SheetHeader>
+          <form onSubmit={handleSubmit} className="flex min-h-0 flex-1 flex-col">
+            <SheetBody className="space-y-4">
+              <div className="grid gap-3 sm:grid-cols-3">
+                <Field label={t('kindLabel')} id="email-tpl-kind">
+                  {(control) => (
+                    <NativeSelect
+                      {...control}
+                      className="min-h-11"
+                      disabled={editingId !== null}
+                      value={kind}
+                      onChange={(e) => setKind(e.target.value as EmailTemplateKind)}
+                    >
+                      {EMAIL_TEMPLATE_KINDS.map((k) => (
+                        <NativeSelectOption key={k} value={k}>
+                          {t(`kinds.${k}`)}
+                        </NativeSelectOption>
+                      ))}
+                    </NativeSelect>
+                  )}
+                </Field>
+                {kind === 'transactional' && (
+                  <Field label={t('slotLabel')} id="email-tpl-slot">
+                    {(control) => (
+                      <NativeSelect
+                        {...control}
+                        className="min-h-11"
+                        disabled={editingId !== null}
+                        value={slot}
+                        onChange={(e) => setSlot(e.target.value as EmailTemplateSlot)}
+                      >
+                        {EMAIL_TEMPLATE_SLOTS.map((s) => (
+                          <NativeSelectOption key={s} value={s}>
+                            {s}
+                          </NativeSelectOption>
+                        ))}
+                      </NativeSelect>
+                    )}
+                  </Field>
+                )}
+                <Field label={t('localeLabel')} id="email-tpl-locale">
+                  {(control) => (
+                    <NativeSelect
+                      {...control}
+                      className="min-h-11"
+                      disabled={editingId !== null}
+                      value={locale}
+                      onChange={(e) => setLocale(e.target.value as EmailTemplateLocale)}
+                    >
+                      {EMAIL_TEMPLATE_LOCALES.map((loc) => (
+                        <NativeSelectOption key={loc} value={loc}>
+                          {t(`locales.${loc}`)}
+                        </NativeSelectOption>
+                      ))}
+                    </NativeSelect>
+                  )}
+                </Field>
+              </div>
+
+              <div className="grid gap-3 sm:grid-cols-2">
+                <Field label={t('nameLabel')} id="email-tpl-name">
+                  {(control) => (
+                    <Input
+                      {...control}
+                      className="min-h-11"
+                      value={name}
+                      placeholder={t('namePlaceholder')}
+                      onChange={(e) => setName(e.target.value)}
+                    />
+                  )}
+                </Field>
+                <Field label={t('preheaderLabel')} id="email-tpl-preheader">
+                  {(control) => (
+                    <Input {...control} className="min-h-11" value={preheader} onChange={(e) => setPreheader(e.target.value)} />
+                  )}
+                </Field>
+              </div>
+
+              <Field label={t('subjectLabel')} id="email-tpl-subject">
+                {(control) => (
+                  <Input {...control} className="min-h-11" value={subject} onChange={(e) => setSubject(e.target.value)} />
+                )}
+              </Field>
+
+              <p className="text-xs text-muted-foreground">
+                {t('allowedFieldsLabel')} {allowedFields.map((f) => `{{${f}}}`).join(', ')}
+              </p>
+
+              <div className="space-y-3">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <span className="text-sm font-medium text-foreground">{t('blocksTitle')}</span>
+                  <div className="flex items-center gap-2">
+                    <NativeSelect
+                      aria-label={t('addBlock')}
+                      className="min-h-11"
+                      value={newBlockType}
+                      onChange={(e) => setNewBlockType(e.target.value as BlockType)}
+                    >
+                      {availableBlockTypes.map((bt) => (
+                        <NativeSelectOption key={bt} value={bt}>
+                          {t(`blockTypes.${bt}`)}
+                        </NativeSelectOption>
+                      ))}
+                    </NativeSelect>
+                    <Button
+                      type="button"
+                      variant="outline"
+                      className={TOUCH_BUTTON}
+                      onClick={() => setBlocks((prev) => [...prev, makeDefaultBlock(newBlockType)])}
+                    >
+                      {t('addBlock')}
+                    </Button>
+                  </div>
+                </div>
+
+                {blocks.map((block, index) => (
+                  <BlockRowEditor
+                    key={`${block.type}-${index}`}
+                    block={block}
+                    index={index}
+                    total={blocks.length}
+                    kind={kind}
+                    onChange={(next) => setBlocks((prev) => prev.map((b, i) => (i === index ? next : b)))}
+                    onMove={(delta) =>
+                      setBlocks((prev) => {
+                        const target = index + delta;
+                        if (target < 0 || target >= prev.length) return prev;
+                        const copy = [...prev];
+                        const [item] = copy.splice(index, 1);
+                        copy.splice(target, 0, item!);
+                        return copy;
+                      })
+                    }
+                    onRemove={() => setBlocks((prev) => prev.filter((_, i) => i !== index))}
+                  />
+                ))}
+              </div>
+
+              <EmailLintChecklist
+                issues={lintEmailContent({
+                  kind,
+                  slot: kind === 'transactional' ? slot : null,
+                  subject,
+                  preheader,
+                  blocks,
+                })}
+                testId="email-template-lint-checklist"
+              />
+
+              {activeError && <ErrorText>{errorMessage(activeError)}</ErrorText>}
+
+              {editingId && editingAiDrafted && (
+                <p className="rounded-md border border-proposal bg-proposal/10 px-3 py-2 text-xs text-foreground" role="note" data-testid="email-template-ai-draft-note">
+                  {t('aiDraftNote')}
+                </p>
+              )}
+
+              {detail.data && detail.data.versions.length > 0 && (
+                <div className="space-y-2 border-t border-border pt-3">
+                  <h3 className="text-sm font-medium text-foreground">{t('versionsTitle')}</h3>
+                  <ul className="space-y-1 text-sm text-muted-foreground">
+                    {detail.data.versions.map((v) => (
+                      <li key={v.id} className="flex flex-wrap items-center justify-between gap-2">
+                        <span>{t('versionItem', { version: String(v.version), at: dateTime(v.publishedAt) })}</span>
+                        <Button
+                          type="button"
+                          variant="outline"
+                          className={TOUCH_BUTTON}
+                          onClick={() => void openPreview({ source: 'template', templateId: v.templateId, version: v.version })}
+                        >
+                          {t('previewButton')}
+                        </Button>
+                      </li>
+                    ))}
+                  </ul>
+                </div>
+              )}
+            </SheetBody>
+            <SheetFooter className="flex-wrap">
+              <Button type="button" variant="outline" className={TOUCH_BUTTON} onClick={() => setEditorOpen(false)}>
+                {tCommon('close')}
+              </Button>
+              {editingId && (
+                <>
+                  <Button
+                    type="button"
+                    variant="outline"
+                    className={TOUCH_BUTTON}
+                    disabled={previewLoading}
+                    onClick={() => void openPreview({ source: 'template', templateId: editingId })}
+                  >
+                    {t('previewButton')}
+                  </Button>
+                  <Button
+                    type="button"
+                    variant="outline"
+                    className={TOUCH_BUTTON}
+                    disabled={publishMut.isPending}
+                    onClick={() => publishMut.mutate({ id: editingId, idempotencyKey: crypto.randomUUID() })}
+                  >
+                    {t('publish')}
+                  </Button>
+                </>
+              )}
+              <Button type="submit" className={TOUCH_BUTTON} disabled={createMut.isPending || updateMut.isPending}>
+                {editingId ? t('save') : t('create')}
+              </Button>
+            </SheetFooter>
+          </form>
+        </SheetContent>
+      </Sheet>
+
+      <Sheet
+        open={previewOpen}
+        onOpenChange={(nextOpen) => {
+          if (!nextOpen) {
+            setPreviewUrl(null);
+            setPreviewError(null);
+          }
+        }}
+      >
+        <SheetContent closeLabel={tCommon('close')} className="sm:max-w-2xl" data-testid="email-preview-card">
+          <SheetHeader>
+            <SheetTitle>{t('previewTitle')}</SheetTitle>
+          </SheetHeader>
+          <SheetBody className="space-y-3">
+            {previewLoading && <p className="text-sm text-muted-foreground">{t('previewLoading')}</p>}
+            {previewError && <ErrorText>{previewError}</ErrorText>}
+            {trustedPreviewUrl && (
+              <iframe
+                title={t('previewFrameTitle')}
+                sandbox=""
+                src={trustedPreviewUrl}
+                referrerPolicy="no-referrer"
+                className="h-[540px] w-full rounded-md border border-border bg-background"
+              />
+            )}
+          </SheetBody>
+          <SheetFooter>
+            <Button
+              type="button"
+              variant="outline"
+              className={TOUCH_BUTTON}
+              onClick={() => {
+                setPreviewUrl(null);
+                setPreviewError(null);
+              }}
+            >
+              {t('previewClose')}
+            </Button>
+          </SheetFooter>
+        </SheetContent>
+      </Sheet>
     </div>
   );
 }

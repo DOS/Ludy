@@ -6,7 +6,7 @@
 //      and the call is a Zoom call (BOT_PLATFORM_UNSUPPORTED; one platform, no calendar auto-join: the recorder names the call).
 //   2. It takes the meeting's capture as kind 'bot' through capture_open, the one rule of ADR-0055: a second capture of the same call, or of this meeting, is refused with CAPTURE_ALREADY_RUNNING.
 //   3. It issues the capture grant: 32 random bytes shown once in the answer, of which only the SHA-256 is kept (ludy_meetings.bot_session), good for BOT_GRANT_TTL_SECONDS, bound to this one meeting, and
-//      spent by its first claim (bot_grant_claim, for the worker login alone). A later slice presents it; this one never reads it back.
+//      spent by its first exchange (bot_grant_exchange, for the API login alone, #6081). A later slice presents it; this one never reads it back.
 // The grant is a one-time credential: the command takes no idempotency key (a replay would store it), and neither the audit row, the events nor any log holds it.
 import { createHash, randomBytes } from 'node:crypto';
 import { sql } from 'kysely';
