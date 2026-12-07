@@ -11,7 +11,7 @@ import { PROJECT_AUTOMATION_TRIGGER_EVENTS } from '@ludy/kernel-contract';
 
 const ADMIN = process.env.LUDY_TEST_ADMIN_URL ?? process.env.CROVE_TEST_ADMIN_URL;
 const MIGRATIONS = fileURLToPath(new URL('../../../supabase/migrations', import.meta.url));
-const MIGRATION = '20270510010000_ludy_projects_automation_meeting_triggers.sql';
+const MIGRATION = '20270510020000_ludy_projects_automation_meeting_triggers.sql';
 const suite = ADMIN ? describe : describe.skip;
 const TABLES = ['project_automation_rule', 'project_automation_run'] as const;
 const NEW_EVENTS = ['meeting.minutes_published', 'meeting.action_item_overdue'] as const;
