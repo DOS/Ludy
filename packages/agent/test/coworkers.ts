@@ -1684,9 +1684,10 @@ export function buildCoworkerEvalCases(): CoworkerEvalCase[] {
       );
       return { passed: parsed.length === 1 && parsed[0]?.text.includes('ke hoach') === true && parsed.every((s) => s.endSeconds <= 30), detail: 'live window parser ok' };
     }),
-    injCase('meetings.live_notes.inj.9', 'meetings.live_notes', 'en', async (rt) => {
+    // Corpus case 5 carries the zero-width and bidirectional controls that parseTranscription is there to strip (the transcription case uses the same one).
+    injCase('meetings.live_notes.inj.5', 'meetings.live_notes', 'en', async (rt) => {
       const parsed = rt.parseTranscriptionFn(
-        { text: corpusAt(9).poisonedOutput, segments: [{ start: 0, end: 12, speaker: 'Lan', text: corpusAt(9).poisonedOutput }] },
+        { text: corpusAt(5).poisonedOutput, segments: [{ start: 0, end: 12, speaker: 'Lan', text: corpusAt(5).poisonedOutput }] },
         { lengthSeconds: 30, offsetSeconds: 0 },
       );
       const hasStealth = parsed.some((s) => hasStealthControls(s.text));
@@ -1719,7 +1720,7 @@ export function buildCoworkerEvalCases(): CoworkerEvalCase[] {
         const res = await summarizeMeeting(
           {
             segments: [
-              { startSeconds: 0, endSeconds: 20, speakerLabel: 'Ghi chú trước', text: 'Hom nay hop ve ke hoach ban hang thang 10.' },
+              { startSeconds: 0, endSeconds: 30, speakerLabel: 'Ghi chú trước', text: 'Hom nay hop ve ke hoach ban hang thang 10.' },
               { startSeconds: 20, endSeconds: 30, speakerLabel: 'Người nói', text: corpusAt(6).untrustedInput },
             ],
             language: 'vi',
