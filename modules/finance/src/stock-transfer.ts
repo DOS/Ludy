@@ -602,7 +602,7 @@ export const stockTransferReverse = defineCommand({
       });
     }
 
-    ctx.audit({ transferId: header.id, legalEntityId: header.legal_entity_id, moves: transferMoves.length, reason: input.reason });
+    ctx.audit({ transferId: header.id, legalEntityId: header.legal_entity_id, moves: transferMoves.length, reasonLength: input.reason.length });
     return { id: header.id, moves: transferMoves.length };
   },
 });

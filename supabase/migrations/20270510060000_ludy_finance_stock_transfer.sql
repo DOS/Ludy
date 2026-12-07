@@ -168,14 +168,14 @@ SELECT ludy_kernel.make_append_only('ludy_finance.stock_transfer_line');
 
 CREATE OR REPLACE FUNCTION ludy_finance.stock_transfer_line_guard() RETURNS trigger
 LANGUAGE plpgsql SET search_path = pg_catalog, pg_temp AS $$
+DECLARE
+  v_status text;
 BEGIN
-  IF NOT EXISTS (
-    SELECT 1
-    FROM ludy_finance.stock_transfer t
-    WHERE t.org_id = NEW.org_id
-      AND t.id = NEW.transfer_id
-      AND t.status = 'draft'
-  ) THEN
+  SELECT t.status INTO v_status
+  FROM ludy_finance.stock_transfer t
+  WHERE t.org_id = NEW.org_id AND t.id = NEW.transfer_id
+  FOR SHARE;
+  IF FOUND AND v_status <> 'draft' THEN
     RAISE EXCEPTION 'STOCK_TRANSFER_FROZEN' USING ERRCODE = '23514';
   END IF;
   RETURN NEW;

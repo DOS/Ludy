@@ -59,7 +59,7 @@ function TransferSlipPanel({ transfer, onClose }: { transfer: StockTransfer; onC
             </p>
           )}
           <div className="mt-3 text-center">
-            <h4 className="text-base font-bold uppercase tracking-wide">{t('slipTitle')}</h4>
+            <h4 className="text-base font-bold">{t('slipTitle')}</h4>
             <p className="text-xs text-subtle-foreground">{t('slipSubtitle')}</p>
             <p className="mt-1 text-xs">
               {t('slipTransferNo')}: <strong>{transfer.transferNo}</strong> | {t('slipDate')}: <strong>{f.date(transfer.transferDate)}</strong>

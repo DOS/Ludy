@@ -117,23 +117,17 @@ suite('stock transfers (#7041)', () => {
     base.pathname = `/${dbName}`;
     adminUrl = base.toString();
 
-    const adminPool = createPool({ connectionString: adminUrl });
-    try {
-      await migrate(adminPool, MIGRATIONS);
-      await setRolePasswords(adminPool, { ludy_app: 'test-pw', ludy_worker: 'test-pw' });
-    } finally {
-      await adminPool.end();
-    }
+    await migrate({ adminUrl, dir: MIGRATIONS });
+    await setRolePasswords(adminUrl, { ludy_app: 'test-pw', ludy_worker: 'test-pw' });
 
     const appUrl = new URL(adminUrl);
     appUrl.username = 'ludy_app';
     appUrl.password = 'test-pw';
-    pool = createPool({ connectionString: appUrl.toString() });
+    pool = createPool({ connectionString: appUrl.toString(), max: 4 });
     db = createDb(pool);
-    rt = new Runtime(db, {
+    rt = new Runtime(db, { manifests: TEST_MANIFESTS }).register({
       commands: [...kernelCommands, ...financeCommands],
       queries: [...kernelQueries({ inboundDomain: null }), ...financeQueries],
-      manifests: TEST_MANIFESTS,
     });
   }, 60_000);
 
