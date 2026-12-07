@@ -386,8 +386,8 @@ suite('2-way inbound external calendar sync for timeblocked to-dos on PostgreSQL
 
     // Audit rows must never contain the private to-do title.
     const audits = await admin((c) =>
-      c.query<{ facts: unknown }>(
-        `SELECT facts FROM ludy_kernel.audit_event
+      c.query<{ detail: unknown }>(
+        `SELECT detail FROM ludy_kernel.audit_event
           WHERE org_id = $1 AND command = 'notes.todo.calendar_inbound_reconcile'`,
         [o.orgId],
       ),
