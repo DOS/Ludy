@@ -82,7 +82,12 @@ suite('the meeting bot sends audio pieces (L4b-3, #6081)', () => {
   }
   const piece = (meetingId: string, seq = 0) => {
     const sha = createHash('sha256').update(randomBytes(16)).digest('hex');
-    return { meetingId, seq, keyId: 'k1-bot-test', wrappedKeyHex: '00'.repeat(60), storageKey: fileKey(orgId, sha), sizeBytes: 100, sha256: sha, contentType: 'application/octet-stream', lengthSeconds: 15 };
+    return { meetingId, seq, keyId: 'k1-bot-test', wrappedKeyHex: '00'.repeat(60), storageKey: fileKey(orgId, sha), sizeBytes: 100, sha256: sha, contentType: 'application/octet-stream', lengthSeconds: 15, startedAgoMs: 0 };
+  };
+  // A browser piece (meetings.live.chunk) carries no claim of when its audio began: that is the bot's alone (#7098).
+  const withoutClaim = (input: Record<string, unknown>) => {
+    const { startedAgoMs: _claim, ...rest } = input;
+    return rest;
   };
   const send = (actor: UserActor, input: Record<string, unknown>) => runtime.execute<{ duplicate: boolean }>('meetings.bot.chunk', input, { actor, orgId });
   const chunks = async (meetingId: string) => (await sqlAdmin('SELECT 1 FROM ludy_meetings.live_chunk WHERE meeting_id = $1', [meetingId])).rowCount ?? 0;
@@ -375,7 +380,7 @@ suite('the meeting bot sends audio pieces (L4b-3, #6081)', () => {
     const botActor = botActorOf(done);
 
     // Browser live.chunk must still refuse with LIVE_NOTES_NOT_ENABLED on a live_notes = false meeting.
-    expect(await refusal(runtime.execute('meetings.live.chunk', piece(meetingId, 0), { actor: asUser('recorder'), orgId }))).toMatchObject({
+    expect(await refusal(runtime.execute('meetings.live.chunk', withoutClaim(piece(meetingId, 0)), { actor: asUser('recorder'), orgId }))).toMatchObject({
       code: 'LIVE_NOTES_NOT_ENABLED',
       status: 409,
     });

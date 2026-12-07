@@ -70,8 +70,9 @@ export interface HttpSinkOptions {
 export function createHttpSink({ kernelUrl, token, fetchImpl = fetch }: HttpSinkOptions): ChunkSink {
   const baseUrl = baseOf(kernelUrl);
   return {
-    async send(piece: Piece): Promise<SinkReply> {
-      const url = `${baseUrl}/api/bot/chunk?seq=${piece.seq}&lengthSeconds=${piece.lengthSeconds}`;
+    async send(piece: Piece, startedAgoMs: number): Promise<SinkReply> {
+      // `startedAgoMs` is how long before this call the audio began: the kernel reads it against the moment the recorder confirmed the notice, so no clock of the bot's is compared with the kernel's.
+      const url = `${baseUrl}/api/bot/chunk?seq=${piece.seq}&lengthSeconds=${piece.lengthSeconds}&startedAgoMs=${Math.max(0, Math.round(startedAgoMs))}`;
       let response: Response;
       try {
         response = await fetchImpl(url, {
@@ -124,7 +125,8 @@ export function createHttpSink({ kernelUrl, token, fetchImpl = fetch }: HttpSink
         } catch {
           return 'refused';
         }
-        return isRecord(data) && data.code === 'BOT_NOTICE_PENDING' ? 'retry' : 'refused';
+        // The notice is not confirmed yet, or the piece began before it: not a failure to try again (the same audio would be refused or would hold the audio of before the notice), an answer for the session to drop it.
+        return isRecord(data) && (data.code === 'BOT_NOTICE_PENDING' || data.code === 'BOT_PIECE_BEFORE_NOTICE') ? 'notice' : 'refused';
       }
       const afterMs = response.status === 429 || response.status === 503 ? retryAfterMs(response.headers.get('retry-after')) : null;
       discardBody(response);
