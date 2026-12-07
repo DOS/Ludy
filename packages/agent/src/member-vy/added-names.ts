@@ -61,13 +61,9 @@ const SENTENCE_END = /[.!?…:;][\p{Pe}\p{Pf}"'*_]*$/u;
 // An opening quote that runs on past its own token ("Chốt giá..." or “Chốt giá...): a quoted word that closes in the same token (“Hùng”) is read like any word.
 const OPEN_QUOTE = /^["“«‘„]/u;
 const CLOSING_QUOTE_AT_END = /["”»’]\W*$/u;
-export function proseCapitals(text: string, startsSentence = true): string[] {
-  return proseWords(text, startsSentence).mid;
-}
-
-// The capitalised words of a prose text in two lists: the ones in the middle of a sentence (proseCapitals) and the first word of each sentence, which is always capital and so says nothing
+// The capitalised words of a prose text in two lists: the ones in the middle of a sentence (`mid`) and the first word of each sentence, which is always capital and so says nothing
 // unless it is a given name that cannot be an ordinary word (GIVEN_NAMES).
-export function proseWords(text: string, startsSentence = true): { mid: string[]; start: string[] } {
+function proseWords(text: string, startsSentence = true): { mid: string[]; start: string[] } {
   const out: string[] = [];
   const starts: string[] = [];
   text.normalize('NFC').split('\n').forEach((line, index) => {
@@ -113,7 +109,7 @@ const fold = (word: string): string => norm(word).normalize('NFD').replace(/\p{M
 const unmarked = (word: string): boolean => fold(word) === norm(word);
 
 export interface NameGuardOptions {
-  // Read the text as prose (a summary, notes): list markers, line breaks, closing quotes, digit codes and the app's own names, as proseCapitals says. The translation reads exactly as before.
+  // Read the text as prose (a summary, notes): list markers, line breaks, closing quotes, digit codes and the app's own names, as proseWords says. The translation reads exactly as before.
   prose?: boolean;
   // Also accept a word whose tone marks differ from the source's when one of the two has none: the model wrote "Hang" for the source's "Hằng", or put the marks back on a source text that
   // has none at all ("Chi Hang se gui"). Two spellings that both carry marks must match exactly, so "Hằng" is not covered by an unrelated "hàng", nor "Quản" by the "quan" of "quan hệ".
