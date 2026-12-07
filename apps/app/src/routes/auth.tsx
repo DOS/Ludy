@@ -1,5 +1,5 @@
 import { useNavigate } from '@tanstack/react-router';
-import { useEffect, useRef, useState, type FormEvent } from 'react';
+import { useEffect, useState, type FormEvent } from 'react';
 import { useTranslations } from 'use-intl';
 import { Button } from '@ludy/ui/components/button';
 import { Card } from '@ludy/ui/components/card';
@@ -15,8 +15,6 @@ import {
   clearOauthLoginAttempt,
   clearOauthMfaAttempt,
   clearOauthSignedOut,
-  markOauthLoginAttempt,
-  shouldAutoRedirectOauthLogin,
   startOauthLogin,
 } from '../lib/oauth-login.ts';
 import { LegalConsent } from '../components/legal-consent.tsx';
@@ -40,8 +38,6 @@ export function AuthPage({ initialMode }: { initialMode?: Mode } = {}) {
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [busy, setBusy] = useState(false);
-  const [redirecting, setRedirecting] = useState(false);
-  const autoStartedRef = useRef(false);
   const [error, setError] = useState<ScreenFailure | null>(null);
   const [notice, setNotice] = useState<SentNotice | null>(null);
   // The outcome of an email link the app was opened with, if any (see settleCallback). Kept as a code and worded at
@@ -50,34 +46,11 @@ export function AuthPage({ initialMode }: { initialMode?: Mode } = {}) {
   // The identity provider's OAuth App as the only way in (AUTH_SIGN_IN=oauth, #4704): no form, no sign-up, no reset.
   const oauthOnly = getConfig().signIn === 'oauth' ? (getConfig().oauthSignIn ?? null) : null;
   useEffect(clearCallbackNotice, []);
-  // Auto-redirect directly to the OAuth provider on /login when AUTH_SIGN_IN=oauth (#6961), unless there is a
-  // callback notice, an explicit sign-out hold, or a recent redirect attempt in this tab.
-  useEffect(() => {
-    if (!oauthOnly || autoStartedRef.current) return;
-    if (!shouldAutoRedirectOauthLogin({ hasOauth: true, hasCallback: callback !== null })) return;
-    autoStartedRef.current = true;
-    setRedirecting(true);
-    setBusy(true);
-    markOauthLoginAttempt();
-    clearOauthMfaAttempt();
-    clearOauthSignedOut();
-    void (async () => {
-      try {
-        window.location.assign(await startOauthLogin(oauthOnly, { origin: window.location.origin, returnPath: '/', storage: window.sessionStorage }));
-      } catch {
-        clearOauthLoginAttempt();
-        setCallback({ error: true, code: 'oauth_login_failed' });
-        setBusy(false);
-        setRedirecting(false);
-      }
-    })();
-  }, [oauthOnly, callback]);
   // Back from a provider's page restores this screen from the browser's cache with the buttons still busy (#2704).
   useEffect(() => {
     const restored = (event: PageTransitionEvent) => {
       if (event.persisted) {
         setBusy(false);
-        setRedirecting(false);
       }
     };
     window.addEventListener('pageshow', restored);
@@ -197,15 +170,9 @@ export function AuthPage({ initialMode }: { initialMode?: Mode } = {}) {
           <div className="mt-6 space-y-3">
             {callback?.error && <ErrorText>{callbackNoticeText(callback, root)}</ErrorText>}
             {callback && !callback.error && <Notice>{callbackNoticeText(callback, root)}</Notice>}
-            {redirecting ? (
-              <p className="text-sm text-muted-foreground" role="status" aria-live="polite">
-                {t('oauthRedirecting', { provider: oauthOnly.name ?? root('twoFactor.oauthProviderFallback') })}
-              </p>
-            ) : (
-              <Button type="button" size="lg" className="min-h-11 w-full" disabled={busy} onClick={() => void continueOauth()}>
-                {busy ? root('common.processing') : oauthOnly.name ? t('continueWith', { provider: oauthOnly.name }) : t('continueHosted')}
-              </Button>
-            )}
+            <Button type="button" size="lg" className="min-h-11 w-full" disabled={busy} onClick={() => void continueOauth()}>
+              {busy ? root('common.processing') : oauthOnly.name ? t('continueWith', { provider: oauthOnly.name }) : t('continueHosted')}
+            </Button>
           </div>
         </Card>
         {/* Help in the same place as on every screen of the app (DESIGN.md §7, 3.2.6; #1516). */}

@@ -149,16 +149,16 @@ const PUBLIC: Record<string, string> = {
     'meeting bot grant exchange (#6081, L4b-3, ADR-0052): not behind a browser session; the bot proves itself with the single-use capture grant of #6089 (stored only as a hash, spent once under a row lock, one meeting, short expiry) and gets a short-lived session token stored only as a hash; behind the MEETINGS_BOT flag, org_app_on + entitlement checks, a per-IP rate limit and a small body cap, one refusal for every reason with no hint',
   '/api/bot/chunk':
     'meeting bot audio piece (#6081, L4b-3, ADR-0052): not behind a browser session; authenticated by the session token the exchange issued (checked against its stored hash in the same transaction: claimed, unexpired, capture open, recorder still an active member, meetings app on + entitled), the actor is the recorder with the bot facet and reaches only meetings.bot.chunk; 401 with no hint for every reason, piece size, count and rate caps, behind the MEETINGS_BOT flag',
+  '/api/projects/gitlab/webhook/:hookKey':
+    'GitLab per-connection webhook receiver (#7030 Step 0 / #7031 Slice 1, Wave 15B): gates 32-char base64url hookKey SHA-256 lookup via definer checking org_app_on + entitlement -> opaque 404 (ADR-0053), 256 KB cap, stores transient notice verified and cleared in worker via constant-time X-Gitlab-Token',
+  '/api/projects/bitbucket/webhook/:hookKey':
+    'Bitbucket per-connection webhook receiver (#7030 Step 0 / #7031 Slice 1, Wave 15B): gates 32-char base64url hookKey SHA-256 lookup via definer checking org_app_on + entitlement -> opaque 404 (ADR-0053), 256 KB cap, stores transient notice verified and cleared in worker via constant-time X-Hub-Signature HMAC-SHA256',
 };
 
 // Public routes an open PR adds. CI runs the base branch's copy of this suite on a PR, so a new public route is listed
 // here first, in a PR of its own; the PR that adds the route moves it into PUBLIC. A route here may be public and may
 // not exist yet; the stale-list check below skips it, and nothing else does.
 const PENDING: Record<string, string> = {
-  '/api/projects/gitlab/webhook/:hookKey':
-    'GitLab per-connection webhook receiver (#7030 Step 0 / #7031 Slice 1, Wave 15B): gates 32-char base64url hookKey SHA-256 lookup via definer checking org_app_on + entitlement -> opaque 404 (ADR-0053), 256 KB cap, stores transient notice verified and cleared in worker via constant-time X-Gitlab-Token',
-  '/api/projects/bitbucket/webhook/:hookKey':
-    'Bitbucket per-connection webhook receiver (#7030 Step 0 / #7031 Slice 1, Wave 15B): gates 32-char base64url hookKey SHA-256 lookup via definer checking org_app_on + entitlement -> opaque 404 (ADR-0053), 256 KB cap, stores transient notice verified and cleared in worker via constant-time X-Hub-Signature HMAC-SHA256',
 };
 const isPublic = (path: string) => Object.hasOwn(PUBLIC, path) || Object.hasOwn(PENDING, path);
 

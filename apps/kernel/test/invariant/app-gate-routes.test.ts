@@ -103,9 +103,9 @@ const CLASSES: Record<string, { app: string; gate: Gate; why: string }> = {
   // #5158 Slice 1 (Projects GitHub Integration, ADR-0060): App webhook drops off/unentitled orgs in worker; PAT :hookKey gates via definer + entitlement -> opaque 404.
   '/api/projects/github/webhook': { app: 'projects', gate: 'dropped', why: 'GitHub App webhook verifies raw-byte HMAC first and drops off/unentitled orgs in the worker handler (#5158)' },
   '/api/projects/github/webhook/:hookKey': { app: 'projects', gate: 'sql', why: 'ludy_projects.github_webhook_hook_find + runtime.appOn gate org_app_on + entitlement -> opaque 404 (#5158)' },
-  // #7030 / #7031 (Wave 15B Step 0): GitLab and Bitbucket per-connection webhook receivers; Slice 1 (#7031) moves both from 'pending' to 'sql'.
-  '/api/projects/gitlab/webhook/:hookKey': { app: 'projects', gate: 'pending', why: '#7030 / #7031 (Wave 15B Step 0; Slice 1 moves to sql gate via github_webhook_hook_find/put + org_app_on + entitlement -> 404)' },
-  '/api/projects/bitbucket/webhook/:hookKey': { app: 'projects', gate: 'pending', why: '#7030 / #7031 (Wave 15B Step 0; Slice 1 moves to sql gate via github_webhook_hook_find/put + org_app_on + entitlement -> 404)' },
+  // #7030 / #7031 (Wave 15B Slice 1): GitLab and Bitbucket per-connection webhook receivers gated via github_webhook_hook_find + runtime.appOn + entitlement -> opaque 404.
+  '/api/projects/gitlab/webhook/:hookKey': { app: 'projects', gate: 'sql', why: 'ludy_projects.github_webhook_hook_find + runtime.appOn gate org_app_on + entitlement -> opaque 404 (#7031)' },
+  '/api/projects/bitbucket/webhook/:hookKey': { app: 'projects', gate: 'sql', why: 'ludy_projects.github_webhook_hook_find + runtime.appOn gate org_app_on + entitlement -> opaque 404 (#7031)' },
   // #5383 (HR Stage 7F, opt-in public careers portal): HR public careers definers gate org_app_on + entitlement -> opaque 404.
   '/api/hr/careers/:orgSlug': { app: 'hr', gate: 'sql', why: '#5383 Stage 7F (ludy_hr.public_careers_list_openings gates org_app_on + entitlement -> opaque 404)' },
   '/api/hr/careers/:orgSlug/:openingId/apply': { app: 'hr', gate: 'sql', why: '#5383 Stage 7F (ludy_hr.public_careers_resolve_opening + public_careers_submit_application gate org_app_on + entitlement -> opaque 404)' },
