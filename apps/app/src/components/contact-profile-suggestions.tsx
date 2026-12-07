@@ -6,7 +6,6 @@
 import { useMutation, useQuery } from '@tanstack/react-query';
 import { useId, useState } from 'react';
 import { useTranslations } from 'use-intl';
-import { SparklesIcon, UserPlusIcon } from 'lucide-react';
 import type {
   ContactProfileExtractOutput,
   ContactProfileSuggestionItem,
@@ -281,7 +280,6 @@ export function ContactProfileSuggestions({
         {visibleFields.map((item) => {
           const fieldLabel = t(`fields.${item.field}`);
           const itemKey = `${item.field}:${item.value}`;
-          const SourceIcon = item.sourceKind === 'dy_signature' ? SparklesIcon : UserPlusIcon;
           return (
             <li
               key={itemKey}
@@ -289,7 +287,7 @@ export function ContactProfileSuggestions({
               data-testid={`profile-suggestion-${item.field}`}
             >
               <div className="flex min-w-0 flex-1 flex-wrap items-center gap-x-2 gap-y-0.5">
-                <SourceIcon className="size-3.5 shrink-0 text-muted-foreground" aria-hidden="true" />
+                <span className={`size-2 shrink-0 rounded-full ${item.sourceKind === 'dy_signature' ? 'bg-proposal' : 'bg-muted-foreground/50'}`} aria-hidden="true" />
                 <span className="shrink-0 text-xs font-medium text-muted-foreground">{fieldLabel}</span>
                 <span className="break-all text-sm font-medium text-foreground">{item.value}</span>
                 <Badge variant={item.sourceKind === 'dy_signature' ? 'secondary' : 'outline'} className="shrink-0">

@@ -8,7 +8,6 @@ import { useInfiniteQuery, useQuery } from '@tanstack/react-query';
 import { Link, useNavigate, useParams, useSearch } from '@tanstack/react-router';
 import { useEffect, useState } from 'react';
 import { useTranslations } from 'use-intl';
-import { SlidersHorizontalIcon } from 'lucide-react';
 import { isSafePartyWebsiteUrl, type Contact, type FilterAst, type SavedViewSort } from '@ludy/kernel-contract';
 import { Badge } from '@ludy/ui/components/badge';
 import { Button } from '@ludy/ui/components/button';
@@ -386,7 +385,9 @@ export function ContactsPage({ mode = 'people' }: { mode?: 'people' | 'companies
             aria-label={popoverFilterCount > 0 ? t('filters.buttonCount', { count: String(popoverFilterCount) }) : t('filters.button')}
             render={<Button type="button" variant="outline" size="sm" className={`shrink-0 ${PHONE_TARGET}`} />}
           >
-            <SlidersHorizontalIcon className="size-3.5" aria-hidden="true" />
+            <svg className="size-3.5 shrink-0" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" aria-hidden="true">
+              <path d="M2.5 4h11M4.5 8h7M6.5 12h3" />
+            </svg>
             {t('filters.button')}
             {popoverFilterCount > 0 && (
               <Badge variant="secondary" className="ml-1 tabular-nums" data-testid="contact-filter-count">

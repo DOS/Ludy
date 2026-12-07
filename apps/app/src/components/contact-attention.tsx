@@ -6,7 +6,6 @@ import { useMutation, useQuery } from '@tanstack/react-query';
 import { Link, useParams } from '@tanstack/react-router';
 import { useId, useState } from 'react';
 import { useTranslations } from 'use-intl';
-import { BellRingIcon } from 'lucide-react';
 import type { FollowupDraftInput, PartyAttentionItem, PartyAttentionMarkSeen } from '@ludy/kernel-contract';
 import { Badge } from '@ludy/ui/components/badge';
 import { Button } from '@ludy/ui/components/button';
@@ -99,7 +98,7 @@ export function ContactAttentionView({
                 data-kind={item.kind}
               >
                 <div className="flex min-w-0 flex-1 flex-wrap items-center gap-x-2 gap-y-0.5">
-                  <BellRingIcon className="size-3.5 shrink-0 text-warning" aria-hidden="true" />
+                  <span className="size-2 shrink-0 rounded-full bg-warning" aria-hidden="true" />
                   <span className="font-medium text-foreground">{kindLabel}</span>
                   <time dateTime={item.eventAt} className="text-xs text-muted-foreground tabular-nums">
                     {formattedDate}
