@@ -187,4 +187,26 @@ suite('finance.receivable.review (#6881)', () => {
     expect((await review(await org())).invoices).toEqual([]);
     expect(await lines()).toBe(before);
   });
+
+  it('marks invoices behind an opening balance with opening: true and leaves regular sales invoices unmarked (#6920)', async () => {
+    const o = await org();
+    const p = await party(o, 'Khách Đầu Kỳ');
+    await admin(async (c) => {
+      await c.query('BEGIN');
+      const entryId = randomUUID();
+      await c.query(`INSERT INTO ludy_finance.journal_entry (org_id, id, entry_date, description, source_type, source_id, legal_entity_id) VALUES ($1, $2, $3, 'opening', 'finance.opening_balance', $4, $5)`, [o.orgId, entryId, day(-30), randomUUID(), o.entity]);
+      await c.query(`INSERT INTO ludy_finance.journal_line (org_id, entry_id, line_no, account_code, debit, credit, party_id, legal_entity_id) VALUES ($1, $2, 1, '131', '5000', '0', $3, $4)`, [o.orgId, entryId, p, o.entity]);
+      await c.query(`INSERT INTO ludy_finance.journal_line (org_id, entry_id, line_no, account_code, debit, credit, party_id, legal_entity_id) VALUES ($1, $2, 2, '421', '0', '5000', NULL, $3)`, [o.orgId, entryId, o.entity]);
+      await c.query(`INSERT INTO ludy_finance.opening_invoice (org_id, entry_id, line_no, invoice_number, issue_date, due_date, amount) VALUES ($1, $2, 1, 'HD-OPEN-1', $3, $4, '5000')`, [o.orgId, entryId, day(-400), day(-370)]);
+      await c.query('COMMIT');
+    });
+    await sale(o, p, '2', day(-250), '1000');
+    const r = await review(o);
+    const opening = r.invoices.find((i) => i.number === 'HD-OPEN-1');
+    const regular = r.invoices.find((i) => i.number === '2');
+    expect(opening).toMatchObject({ series: '', number: 'HD-OPEN-1', amountDue: '5000', dueDate: day(-370), opening: true });
+    expect(regular).toMatchObject({ series: 'C26TAA', number: '2', amountDue: '1000' });
+    expect(regular?.opening).toBeUndefined();
+    expect(regular && 'opening' in regular).toBe(false);
+  });
 });

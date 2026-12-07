@@ -1130,6 +1130,7 @@ export const vi = {
       colReference: 'Tỷ lệ tham khảo',
       colCustomer: 'Khách hàng',
       colInvoice: 'Hóa đơn',
+      openingInvoiceName: 'Số dư đầu kỳ, hóa đơn số {number}',
       colDue: 'Hạn thanh toán',
       colOverdue: 'Quá hạn',
       band: {

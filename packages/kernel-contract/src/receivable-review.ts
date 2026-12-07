@@ -35,6 +35,8 @@ const zReceivableReviewInvoice = z.strictObject({
   // Whole months past the due date (calendar months), 0 while under a month.
   monthsOverdue: z.number().int().min(0),
   band: z.enum(RECEIVABLE_REVIEW_BANDS),
+  // An invoice entered behind the opening balance (#6898, #6920): no e-invoice series, worded as the opening balance in the card and Excel export.
+  opening: z.boolean().optional(),
 });
 
 const zReceivableReviewBand = z.strictObject({
