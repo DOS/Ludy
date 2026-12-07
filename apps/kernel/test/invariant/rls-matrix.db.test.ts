@@ -3337,7 +3337,7 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
     },
   },
   // #7040 (Multiple warehouses, Build 14b, step 0; Refs #2525): per-entity stock warehouse.
-  // Takes the org's default legal entity via b_legal_entity; owners and admins insert and update (column grant, no delete), members and viewers read only. Lands in PENDING_TABLES before its migration.
+  // Takes the org's default legal entity via b_legal_entity and SQL defaults (is_default = false, active = true); owners and admins insert and update (column grant, no delete), members and viewers read only. Lands in PENDING_TABLES before its migration.
   'ludy_finance.stock_warehouse': {
     update: { set: 'name = name' },
     make: (o) => ({
@@ -3346,8 +3346,6 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
         id: randomUUID(),
         code: stockWarehouseCode(),
         name: 'Kho phu',
-        is_default: false,
-        active: true,
       },
     }),
   },
