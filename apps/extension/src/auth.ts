@@ -51,8 +51,19 @@ export function connectUrl(
   return `${ludyUrl(address, '/-/extension/connect')}?${params.toString()}`;
 }
 
+// Strip ASCII control characters, trim whitespace, and cap length for org display names coming from redirect params or /me.
+export function sanitizeOrgName(raw: unknown): string {
+  if (typeof raw !== 'string') return '';
+  let out = '';
+  for (let i = 0; i < raw.length; i += 1) {
+    const code = raw.charCodeAt(i);
+    if (code > 0x1f && code !== 0x7f) out += raw[i];
+  }
+  return out.trim().slice(0, 120);
+}
+
 // The code and org slug the window came back with, or why not. A different state is another flow's answer: refused.
-export function parseConnectResult(returnedUrl: string, pkce: Pkce, redirectUri: string): { code: string; org: string } | { error: string } {
+export function parseConnectResult(returnedUrl: string, pkce: Pkce, redirectUri: string): { code: string; org: string; orgName?: string } | { error: string } {
   let url: URL;
   try {
     url = new URL(returnedUrl);
@@ -65,7 +76,9 @@ export function parseConnectResult(returnedUrl: string, pkce: Pkce, redirectUri:
   if (error !== null) return { error: error === 'access_denied' ? 'access_denied' : 'invalid' };
   const code = url.searchParams.get('code');
   const org = url.searchParams.get('org');
-  return code && org ? { code, org } : { error: 'invalid' };
+  if (!code || !org) return { error: 'invalid' };
+  const orgName = sanitizeOrgName(url.searchParams.get('org_name'));
+  return { code, org, ...(orgName ? { orgName } : {}) };
 }
 
 export function deviceName(userAgent: string): string {

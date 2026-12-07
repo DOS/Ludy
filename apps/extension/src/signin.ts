@@ -125,6 +125,7 @@ export async function completeTabSignIn(
       withAccount(await loadState(deps.local), {
         orgId: done.orgId,
         orgSlug: result.org,
+        ...(result.orgName ? { orgName: result.orgName } : {}),
         token: done.token,
         expiresAt: done.expiresAt,
         ...(done.tokenId ? { tokenId: done.tokenId } : {}),
