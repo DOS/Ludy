@@ -29,6 +29,9 @@ async function makeMinutesRule(page: Page, projectPath: string, ruleName: string
   await expect(dialog.getByTestId('automation-meeting-no-conditions')).toBeVisible();
   await dialog.getByTestId('automations-rule-action-select').selectOption('create_task');
   await dialog.getByTestId('automation-create-task-title-0').fill(taskTitle);
+  // The form pre-selects the first member as the assignee of a new "create a task" action (studio default for a new action row), and a member with no position in the org makes the run fail (POSITION_NOT_FOUND). This
+  // spec is about the task made by the rule, so it asks for no assignee explicitly (the default is reported on #7090 for the studio's owner to fix).
+  await dialog.locator('select[id$="-act-task-assignee-0"]').selectOption('');
   await dialog.getByTestId('automations-rule-create-btn').click();
   await expect(dialog.getByTestId('automations-rules-list')).toContainText(ruleName);
   await page.keyboard.press('Escape');
