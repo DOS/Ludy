@@ -14,6 +14,7 @@ import {
   hasStealthControls,
 } from '../injection-guards.ts';
 import { privateText, revealPrivateText } from '../private-text.ts';
+import { nameGuard } from './added-names.ts';
 import { hasBareLink } from './meeting-ask.ts';
 import { statesDoneAction } from './meeting-decision-conflict.ts';
 import { FollowupNoteError, assertGroundedPlainText, cleanFollowupNoteBody } from './meeting-followup-note.ts';
@@ -393,6 +394,8 @@ function isCleanWhy(rawWhy: unknown, sourceLines: readonly string[], longRawToGr
   if (!quotesGrounded(why, sourceLines)) return null;
   if (!numberWordsGrounded(why, joinedSource)) return null;
   if (!dayWordsGrounded(why, joinedSource)) return null;
+  // A name nobody gave (#7144): the quote's own lines, the cited line and its meta lines are what the explanation may name.
+  if (nameGuard([joinedSource], { prose: true, foldMarks: true })(why)) return null;
   return why;
 }
 

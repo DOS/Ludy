@@ -128,5 +128,20 @@ export function nameGuard(sources: readonly string[], options: NameGuardOptions 
   return (text) => (prose ? proseCapitals(text, startsSentence) : midSentenceCapitals(text)).some((word) => !known(word));
 }
 
+// A heading in Title Case ("Sales Plan For Q3", "Họp Về Kế Hoạch"): most of its words are capitalised, so a capital in the middle says nothing about a name. Three words or more, and at least
+// 60% of the words of two letters or more written with a capital first letter.
+export function isTitleCase(text: string): boolean {
+  const words = wordsOf(text).filter((w) => [...w].length >= 2 && /\p{L}/u.test(w));
+  if (words.length < 3) return false;
+  const capital = words.filter((w) => {
+    const first = [...w][0] as string;
+    return first !== first.toLowerCase() && first === first.toUpperCase();
+  });
+  return capital.length / words.length >= 0.6;
+}
+
+/** Whether a heading (a chapter or a title candidate) adds a name. A heading in Title Case is not read: its capitals are style, not names (a stated limit of the check). */
+export const headingAddsName = (guard: (text: string) => boolean, heading: string): boolean => !isTitleCase(heading) && guard(heading);
+
 /** The same check once: whether `text` adds a name to `sources`. */
 export const addsName = (text: string, sources: readonly string[], options: NameGuardOptions = {}): boolean => nameGuard(sources, options)(text);

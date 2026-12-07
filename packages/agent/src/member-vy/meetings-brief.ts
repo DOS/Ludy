@@ -9,7 +9,7 @@
 // string between tags named with a random value of the run, and nothing in the answer is acted on).
 // Nothing here reads a database, names a table or command, or persists anything (the boundary test pins that).
 import { privateText, revealPrivateText } from '../private-text.ts';
-import { AskError, ASK_LIMITS, checkAnswer, figuresIn, sameFigure, type CheckedAnswer, type CheckedSentence } from './meeting-ask.ts';
+import { AskError, ASK_LIMITS, checkAnswer, figuresIn, sameFigure, type AskLine, type CheckedAnswer, type CheckedSentence } from './meeting-ask.ts';
 import type { BoundPorts } from './ports.ts';
 import { runFeature } from './run-feature.ts';
 
@@ -75,7 +75,7 @@ function figuresHold(sentence: CheckedSentence, facts: readonly { text: string }
  * The model's answer ({"sentences":[{"text":"...","cites":[1,2]}]}), checked sentence by sentence by the rules of asking across meetings, and kept to BRIEF_LIMITS.sentences. An answer that is not such an
  * object throws BRIEF_UNPARSABLE. The sentences past the third are dropped and counted. An answer with no sentence left is valid and empty: the model said the facts say nothing, or none of it held up.
  */
-export function checkBrief(raw: string, facts: readonly { text: string }[]): CheckedAnswer {
+export function checkBrief(raw: string, facts: readonly AskLine[]): CheckedAnswer {
   let checked: CheckedAnswer;
   try {
     checked = checkAnswer(raw, facts);

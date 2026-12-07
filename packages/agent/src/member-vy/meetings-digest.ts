@@ -10,7 +10,7 @@
 // Nothing here reads a database, names a table or command, or persists anything (the boundary test pins that).
 import { privateText, revealPrivateText } from '../private-text.ts';
 import { BRIEF_LIMITS, BriefError, checkBrief } from './meetings-brief.ts';
-import type { CheckedAnswer } from './meeting-ask.ts';
+import type { AskLine, CheckedAnswer } from './meeting-ask.ts';
 import type { BoundPorts } from './ports.ts';
 import { runFeature } from './run-feature.ts';
 
@@ -37,7 +37,7 @@ export class DigestError extends Error {
  * The model's answer ({"sentences":[{"text":"...","cites":[1,2]}]}), checked sentence by sentence by the brief's rules and kept to its bounds (at most three sentences of at most 400 characters). An answer that
  * is not such an object throws DIGEST_UNPARSABLE. An answer with no sentence left is valid and empty.
  */
-export function checkDigest(raw: string, facts: readonly { text: string }[]): CheckedAnswer {
+export function checkDigest(raw: string, facts: readonly AskLine[]): CheckedAnswer {
   try {
     return checkBrief(raw, facts);
   } catch (error: unknown) {
@@ -86,5 +86,6 @@ export async function writeDigest(input: { facts: readonly DigestFactInput[] }, 
   if (new TextEncoder().encode(data).length > DIGEST_LIMITS.sourceBytes) throw new DigestError('DIGEST_TOO_LONG');
   const out = await runFeature({ instruction: INSTRUCTION, subject: privateText(data), maxSubjectChars: DIGEST_LIMITS.sourceBytes, feature: 'meetings.digest' }, ports);
   // The checks read the whole text of each fact, not the part the model was given.
-  return { answer: checkDigest(revealPrivateText(out.text), facts), usage: out.usage };
+  // The meeting a fact comes from may be named in a sentence, so its title counts for names (never for figures: the checks above read the text only).
+  return { answer: checkDigest(revealPrivateText(out.text), facts.map((fact) => ({ text: fact.text, names: [fact.meeting] }))), usage: out.usage };
 }

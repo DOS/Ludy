@@ -1,0 +1,211 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// A name the model added, in the six features that write text from meeting lines (#7144; the summary, enhanced notes and live notes are #7138): an answer to a question across meetings and across
+// decisions, the brief, the digest, the chapters, the title candidates and the explanation of a quote check. Each drops what its own check already drops (a sentence, a chapter, a candidate, a
+// discrepancy) when a capitalised word in the middle of it is in no source: the cited lines, the names that come with them, the question, the transcript, the speaker labels, the glossary.
+import { describe, expect, it } from 'vitest';
+import {
+  checkAnswer,
+  checkBrief,
+  checkChapters,
+  checkDecisionSentence,
+  checkDigest,
+  checkQuoteCheck,
+  checkTitles,
+  type QuoteCheckFacts,
+  type SummarySegment,
+} from '../src/member-vy/index.ts';
+import { headingAddsName, isTitleCase, nameGuard } from '../src/member-vy/added-names.ts';
+
+const answer = (sentences: Array<{ text: string; cites: number[] }>) => JSON.stringify({ sentences });
+const texts = (out: { sentences: Array<{ text: string }> }) => out.sentences.map((s) => s.text);
+
+describe('ask across meetings', () => {
+  const lines = [
+    { text: 'Chị Nguyễn Thị Hằng sẽ gửi báo giá trước thứ sáu.', names: ['Quân', 'Họp báo giá'] },
+    { text: 'Chốt giữ giá cũ.', names: ['Dũng', 'Họp kế hoạch'] },
+  ];
+
+  it('drops a sentence that names someone no cited line holds, keeps the name of a line with its Vietnamese marks', () => {
+    const out = checkAnswer(
+      answer([
+        { text: 'Chị Hằng sẽ gửi báo giá.', cites: [1] },
+        { text: 'Chị Nguyễn Thị Hằng sẽ gửi báo giá.', cites: [1] },
+        { text: 'Chị Hang sẽ gửi báo giá.', cites: [1] },
+        { text: 'Anh Hùng sẽ gửi báo giá.', cites: [1] },
+      ]),
+      lines,
+    );
+    expect(texts(out)).toEqual(['Chị Hằng sẽ gửi báo giá.', 'Chị Nguyễn Thị Hằng sẽ gửi báo giá.', 'Chị Hang sẽ gửi báo giá.']);
+    expect(out.dropped).toBe(1);
+  });
+
+  it('the speaker and the meeting of a cited line may be named, those of an uncited line may not', () => {
+    const out = checkAnswer(
+      answer([
+        { text: 'Theo Quân, chị Hằng gửi báo giá.', cites: [1] },
+        { text: 'Trong Họp báo giá, chị Hằng gửi báo giá.', cites: [1] },
+        { text: 'Theo Quân, giữ giá cũ.', cites: [2] },
+      ]),
+      lines,
+    );
+    expect(texts(out)).toEqual(['Theo Quân, chị Hằng gửi báo giá.', 'Trong Họp báo giá, chị Hằng gửi báo giá.']);
+    expect(out.dropped).toBe(1);
+  });
+
+  it('a name the question holds may be repeated, and only then', () => {
+    const entry = answer([{ text: 'Theo anh Khôi, giữ giá cũ.', cites: [2] }]);
+    expect(checkAnswer(entry, lines, undefined, ['Anh Khôi nói gì về giá?']).sentences).toHaveLength(1);
+    expect(checkAnswer(entry, lines).sentences).toHaveLength(0);
+  });
+
+  it('never reads acronyms, codes, the first word of a sentence or the names of the app', () => {
+    const plain = [{ text: 'Dùng CRM cho Q3, hỏi Ludy và Vy về báo giá.' }];
+    const out = checkAnswer(answer([{ text: 'Dùng CRM cho Q3, hỏi Ludy và Vy.', cites: [1] }]), plain);
+    expect(out.sentences).toHaveLength(1);
+  });
+});
+
+describe('ask across decisions', () => {
+  const lines = [{ text: 'Giữ giá cũ cho khách của chị Hằng.', names: ['Họp bán hàng'] }];
+
+  it('keeps a name the decision or its meeting holds and drops another', () => {
+    const out = checkAnswer(
+      answer([
+        { text: 'Giữ giá cũ cho chị Hằng.', cites: [1] },
+        { text: 'Trong Họp bán hàng, giữ giá cũ.', cites: [1] },
+        { text: 'Giữ giá cũ cho anh Hùng.', cites: [1] },
+      ]),
+      lines,
+      checkDecisionSentence,
+    );
+    expect(texts(out)).toEqual(['Giữ giá cũ cho chị Hằng.', 'Trong Họp bán hàng, giữ giá cũ.']);
+    expect(out.dropped).toBe(1);
+  });
+});
+
+describe('brief and digest', () => {
+  const facts = [{ text: 'Anh Nam gửi báo giá cho khách Hằng trước thứ sáu.' }];
+
+  it('the brief drops a sentence that names a person no fact holds', () => {
+    const out = checkBrief(
+      answer([
+        { text: 'Anh Nam gửi báo giá cho khách Hằng.', cites: [1] },
+        { text: 'Anh Nam gửi báo giá cho khách Hùng.', cites: [1] },
+      ]),
+      facts,
+    );
+    expect(texts(out)).toEqual(['Anh Nam gửi báo giá cho khách Hằng.']);
+    expect(out.dropped).toBe(1);
+  });
+
+  it('the digest may name the meeting a fact comes from, and drops another name', () => {
+    const withMeeting = [{ text: 'Giữ giá cũ.', names: ['Họp bán hàng'] }];
+    const out = checkDigest(
+      answer([
+        { text: 'Trong Họp bán hàng, giữ giá cũ.', cites: [1] },
+        { text: 'Trong cuộc họp của anh Hùng, giữ giá cũ.', cites: [1] },
+      ]),
+      withMeeting,
+    );
+    expect(texts(out)).toEqual(['Trong Họp bán hàng, giữ giá cũ.']);
+    expect(out.dropped).toBe(1);
+  });
+});
+
+describe('chapters', () => {
+  const segments: SummarySegment[] = [
+    { startSeconds: 0, endSeconds: 30, speakerLabel: 'Nam', text: 'Chào mọi người, chị Nguyễn Thị Hằng gửi báo giá hôm nay.' },
+    { startSeconds: 30, endSeconds: 60, speakerLabel: 'Lan', text: 'Bàn về kế hoạch bán hàng quý này.' },
+    { startSeconds: 60, endSeconds: 90, speakerLabel: 'Nam', text: 'Chốt giá và hẹn họp lại.' },
+  ];
+  const chapters = (items: Array<{ title: string; startSecond: number }>, glossary: readonly string[] = []) => checkChapters(JSON.stringify({ chapters: items }), segments, glossary);
+
+  it('drops a chapter that names a person nobody said, keeps one that names a speaker or a name of the transcript', () => {
+    const out = chapters([
+      { title: 'Chị Hằng gửi báo giá', startSecond: 0 },
+      { title: 'Lan bàn về kế hoạch', startSecond: 30 },
+      { title: 'Anh Hùng chốt giá', startSecond: 60 },
+    ]);
+    expect(out.chapters.map((c) => c.title)).toEqual(['Chị Hằng gửi báo giá', 'Lan bàn về kế hoạch']);
+    expect(out.dropped).toBe(1);
+  });
+
+  it('a heading in Title Case is not read, a heading in sentence case is', () => {
+    const out = chapters([
+      { title: 'Họp Về Kế Hoạch Bán Hàng', startSecond: 30 },
+      { title: 'Họp với anh Hùng', startSecond: 60 },
+    ]);
+    expect(out.chapters.map((c) => c.title)).toEqual(['Họp Về Kế Hoạch Bán Hàng']);
+  });
+
+  it('a glossary term may be named', () => {
+    const out = chapters([{ title: 'Bàn về Zalo Ads', startSecond: 30 }], ['Zalo Ads']);
+    expect(out.chapters).toHaveLength(1);
+  });
+});
+
+describe('title candidates', () => {
+  const segments: SummarySegment[] = [{ startSeconds: 0, endSeconds: 30, speakerLabel: 'Nam', text: 'Chào mọi người, chị Nguyễn Thị Hằng gửi báo giá hôm nay.' }];
+
+  it('keeps a candidate with a name of the transcript, drops one with another, never reads a Title Case candidate', () => {
+    const out = checkTitles(JSON.stringify({ titles: ['Báo giá của chị Hằng', 'Chốt giá với anh Hùng', 'Kế Hoạch Báo Giá Quý Này'] }), segments);
+    expect(out.titles).toEqual(['Báo giá của chị Hằng', 'Kế Hoạch Báo Giá Quý Này']);
+    expect(out.dropped).toBe(1);
+  });
+});
+
+describe('title case', () => {
+  it('is three words or more with 60% of them capitalised', () => {
+    expect(isTitleCase('Sales Plan For Q3')).toBe(true);
+    expect(isTitleCase('Họp Về Kế Hoạch')).toBe(true);
+    expect(isTitleCase('Họp với anh Hùng')).toBe(false);
+    expect(isTitleCase('Báo giá của chị Hằng')).toBe(false);
+    expect(isTitleCase('Sales Plan')).toBe(false);
+  });
+
+  it('a heading in Title Case skips the guard, any other heading goes through it', () => {
+    const guard = nameGuard(['Báo giá hôm nay.'], { prose: true, foldMarks: true });
+    expect(headingAddsName(guard, 'Kế Hoạch Báo Giá Quý Này')).toBe(false);
+    expect(headingAddsName(guard, 'Gửi cho anh Hùng')).toBe(true);
+  });
+});
+
+describe('quote check', () => {
+  const facts: QuoteCheckFacts = {
+    quoteId: '44444444-4444-4444-8444-444444444401',
+    dealId: '44444444-4444-4444-8444-444444444402',
+    language: 'vi',
+    quote: {
+      validUntil: '2026-12-31',
+      subtotal: '10000000',
+      vatAmount: '1000000',
+      total: '11000000',
+      notes: 'Giao trong 14 ngày sau khi ký.',
+      terms: 'Thanh toán 100% sau nghiệm thu.',
+      lines: [
+        { lineNo: 1, kind: 'item', description: 'Gói CRM tiêu chuẩn', unit: 'gói', quantity: '1', unitPrice: '10000000', discountPercent: '0', vatRate: '10', amount: '10000000' },
+      ],
+    },
+    meetings: [
+      {
+        meetingId: '11111111-1111-4111-8111-111111111101',
+        heldOn: '2026-11-20',
+        decisions: [{ index: 1, text: 'Chốt giảm giá 10% cho Gói CRM tiêu chuẩn giá 10.000.000.' }],
+        items: [],
+      },
+    ],
+  };
+  const why = (text: string) => checkQuoteCheck(JSON.stringify({ discrepancies: [{ field: 'line', lineNo: 1, ref: 'D1', why: text }] }), facts);
+
+  it('keeps an explanation that names only what the quote and the minutes name', () => {
+    const out = why('Biên bản chốt giảm giá 10% cho "Gói CRM tiêu chuẩn" giá 10.000.000 nhưng dòng 1 đang để chiết khấu 0%.');
+    expect(out.discrepancies).toHaveLength(1);
+    expect(out.dropped).toBe(0);
+  });
+
+  it('drops an explanation that names a person the quote and the minutes never name', () => {
+    const out = why('Anh Hùng đã chốt giảm giá 10% cho "Gói CRM tiêu chuẩn" nhưng dòng 1 đang để chiết khấu 0%.');
+    expect(out.discrepancies).toHaveLength(0);
+    expect(out.dropped).toBe(1);
+  });
+});
