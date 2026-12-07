@@ -173,6 +173,11 @@ import {
   type HrApprovalTriagePorts,
 } from './hr-approval-triage-ai.ts';
 import {
+  hrCandidateScreenAi,
+  screenCandidateDraftWithLy,
+  type HrCandidateScreenPorts,
+} from './hr-candidate-screen-ai.ts';
+import {
   draftHrReviewWithLy,
   hrReviewDraftAi,
   type HrReviewDraftPorts,
@@ -239,6 +244,7 @@ import type {
   HrC12AiSource,
   HrPitFinalizationAiSource,
   HrRecruitingBriefSnapshot,
+  HrRecruitingScreenSnapshot,
   HrSalaryAdvanceAiSource,
   HrScorecardSummarySnapshot,
   HrSelfAiStatusContext,
@@ -1084,6 +1090,14 @@ export function createRpcHandler(
       : null,
     suggestionBudget(),
   );
+  const candidateScreenAi = hrCandidateScreenAi(
+    conversationReader?.hrCandidateScreenDraft
+      ? {
+          hrCandidateScreenDraft: conversationReader.hrCandidateScreenDraft.bind(conversationReader),
+        }
+      : null,
+    suggestionBudget(),
+  );
   const reviewDraftAi = hrReviewDraftAi(
     conversationReader?.hrReviewDraft
       ? {
@@ -1569,6 +1583,11 @@ export function createRpcHandler(
   const hrApprovalTriagePorts = (orgId: string, actor: UserActor): HrApprovalTriagePorts => ({
     readSource: (input) => runtime.query<HrApprovalTriageAiSource>('hr.approvals.triage_source', input, { actor, orgId }),
     recordAudit: (input) => runtime.execute('hr.approvals.triage_audit', input, { actor, orgId }),
+    isAiStopped: async () => (await runtime.query<{ aiStopped: boolean }>('hr.stage8d.ai_status', {}, { actor, orgId })).aiStopped,
+  });
+  const hrCandidateScreenPorts = (orgId: string, actor: UserActor): HrCandidateScreenPorts => ({
+    readSource: (input) => runtime.query<HrRecruitingScreenSnapshot>('hr.recruiting.screen_read', input, { actor, orgId }),
+    recordAudit: (input) => runtime.execute('hr.recruiting.screen_audit', input, { actor, orgId }),
     isAiStopped: async () => (await runtime.query<{ aiStopped: boolean }>('hr.stage8d.ai_status', {}, { actor, orgId })).aiStopped,
   });
   const hrReviewDraftPorts = (orgId: string, actor: UserActor): HrReviewDraftPorts => ({
@@ -2877,6 +2896,18 @@ export function createRpcHandler(
         brief: os.hr.recruiting.brief.handler(({ context, input }) =>
           inHr(context, (orgId, actor) => generateRecruitingBrief(recruitingBriefAi, recruitingBriefPorts(orgId, actor), orgId, actor.userId, input)),
         ),
+        screenDraft: os.hr.recruiting.screenDraft.handler(({ context, input }) =>
+          inHr(context, (orgId, actor) =>
+            screenCandidateDraftWithLy(
+              candidateScreenAi,
+              hrCandidateScreenPorts(orgId, actor),
+              runtime,
+              orgId,
+              actor,
+              input,
+            ),
+          ),
+        ),
         analytics: os.hr.recruiting.analytics.handler(hrQuery('hr.recruiting.analytics')),
         inviteDraft: os.hr.recruiting.inviteDraft.handler(({ context, input }) =>
           inHr(context, async (orgId, actor) => {
@@ -2990,6 +3021,9 @@ export function createRpcHandler(
             ),
           ),
         },
+      },
+      today: {
+        actionFeed: os.hr.today.actionFeed.handler(hrQuery('hr.action_feed')),
       },
     },
     notes: {
@@ -3692,6 +3726,9 @@ export function createRpcHandler(
       // The stale-deal rule's next steps (#2381): read them, mark them done or snooze them; the rule itself runs in the worker.
       nextSteps: {
         list: os.crm.nextSteps.list.handler(({ context, input }) => inCrm(context, (orgId, actor) => runtime.query('crm.next_step.list', input, { actor, orgId }))),
+        quietCustomers: os.crm.nextSteps.quietCustomers.handler(({ context }) =>
+          inCrm(context, (orgId, actor) => runtime.query('crm.quiet_customers.list', {}, { actor, orgId })),
+        ),
         done: os.crm.nextSteps.done.handler(crmCommand('crm.next_step.done')),
         snooze: os.crm.nextSteps.snooze.handler(crmCommand('crm.next_step.snooze')),
         draft: os.crm.nextSteps.draft.handler(({ context, input }) =>

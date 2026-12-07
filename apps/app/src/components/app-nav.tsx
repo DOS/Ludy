@@ -57,6 +57,15 @@ import {
   useMyWorkSidebarExpanded,
   type MyWorkNavSelection,
 } from '../lib/my-work-prefs.ts';
+import {
+  buildNotesHref,
+  isNotesPath,
+  notifyNotesNavSelect,
+  setPendingNotesNav,
+  useActiveNotesNavSelection,
+  useNotesSidebarExpanded,
+  type NotesNavSelection,
+} from '../lib/notes-nav-prefs.ts';
 import type { ProjectViewMode } from '../lib/projects.ts';
 import { ProjectNavCustomizeDialog } from './project-nav-customize-dialog.tsx';
 import { StatusLink } from './status-link.tsx';
@@ -88,6 +97,18 @@ export interface SidebarMyWorkData {
   lists: readonly SidebarTodoListItem[];
 }
 
+export interface SidebarNotebookItem {
+  id: string;
+  name: string;
+  stackName?: string | null | undefined;
+  noteCount?: number | undefined;
+}
+
+export interface SidebarNotesData {
+  allCount?: number | undefined;
+  notebooks: readonly SidebarNotebookItem[];
+}
+
 const SIDEBAR_TODO_LIST_DOT: Record<string, string> = {
   slate: 'bg-muted-foreground',
   blue: 'bg-label-blue',
@@ -114,6 +135,8 @@ export interface ShellNavProps {
   sidebarProjects?: readonly SidebarProjectItem[] | undefined;
   // My Work smart buckets and personal lists nested directly under Viec in Ludy Cong tac (Wave 14C #6950, DESIGN.md §3.8).
   sidebarMyWork?: SidebarMyWorkData | undefined;
+  // Notes smart buckets and notebooks nested directly under Ghi chu in Ludy Cong tac (Wave 14D #6953, DESIGN.md §3.8).
+  sidebarNotes?: SidebarNotesData | undefined;
   notesEnabled?: boolean | undefined;
   orgs: readonly { orgId: string; slug: string; name: string }[];
   email: string | undefined;
@@ -146,6 +169,7 @@ export function ShellNav({
   badges,
   sidebarProjects,
   sidebarMyWork,
+  sidebarNotes,
   notesEnabled = false,
   orgs,
   email,
@@ -176,11 +200,14 @@ export function ShellNav({
   const [projectNavMode] = useProjectNavMode();
   const [projectsExpanded, setProjectsExpanded] = useProjectsSidebarExpanded();
   const [myWorkExpanded, setMyWorkExpanded] = useMyWorkSidebarExpanded();
+  const [notesExpanded, setNotesExpanded] = useNotesSidebarExpanded();
   const [customizeNavOpen, setCustomizeNavOpen] = useState(false);
   const activeProjectId = activeProjectIdFromPath(pathname);
   const activeProjectView = useActiveProjectView(activeProjectId, searchStr);
   const onMyWorkRoute = isMyWorkPath(pathname);
   const activeMyWorkNav = useActiveMyWorkNavSelection(pathname, searchStr);
+  const onNotesRoute = isNotesPath(pathname);
+  const activeNotesNav = useActiveNotesNavSelection(pathname, searchStr);
   const [expandedProjectIds, setExpandedProjectIds] = useState<Record<string, boolean>>({});
   const isProjectAccordionExpanded = (projectId: string) =>
     expandedProjectIds[projectId] ?? (activeProjectId === projectId);
@@ -219,6 +246,19 @@ export function ShellNav({
     }
     onNavigate?.();
   };
+  const navigateNotesView = (selection: NotesNavSelection) => {
+    const href = buildNotesHref(slug, selection);
+    if (onNotesRoute) {
+      if (typeof window !== 'undefined' && typeof window.history?.pushState === 'function') {
+        window.history.pushState(window.history.state, '', href);
+      }
+      notifyNotesNavSelect(selection);
+    } else {
+      setPendingNotesNav(selection);
+      void navigate({ to: '/o/$slug/notes', params: { slug } });
+    }
+    onNavigate?.();
+  };
   // The item rows of one group; the "Thêm" group draws the same rows (#4790).
   const itemRows = (items: readonly (NavItem | SettingsNavItem)[]) =>
     items.map((item) => {
@@ -229,6 +269,18 @@ export function ShellNav({
       const nestedListId = `${groupIdBase}-nested-projects`;
       const isMyWorkRoot = item.to === '/o/$slug/tasks' && current?.id === 'teamwork' && notesEnabled;
       const nestedMyWorkId = `${groupIdBase}-nested-my-work`;
+      const isNotesRoot = item.to === '/o/$slug/notes' && current?.id === 'teamwork' && notesEnabled;
+      const nestedNotesId = `${groupIdBase}-nested-notes`;
+      const notesSmartBuckets: ReadonlyArray<{
+        key: 'all' | 'daily' | 'meetings';
+        label: string;
+        icon: 'file' | 'calendar' | 'users';
+        count?: number | undefined;
+      }> = [
+        { key: 'all', label: t('notesSidebar.all'), icon: 'file', count: sidebarNotes?.allCount },
+        { key: 'daily', label: t('notesSidebar.daily'), icon: 'calendar' },
+        { key: 'meetings', label: t('notesSidebar.meetings'), icon: 'users' },
+      ];
       const myWorkSmartBuckets: ReadonlyArray<{
         key: 'inbox' | 'today' | 'upcoming';
         label: string;
@@ -269,6 +321,25 @@ export function ShellNav({
                   className={cn(
                     'size-3.5 transition-transform motion-reduce:transition-none',
                     !myWorkExpanded && '-rotate-90',
+                  )}
+                />
+              </button>
+            )}
+            {isNotesRoot && (
+              <button
+                type="button"
+                aria-expanded={notesExpanded}
+                aria-controls={nestedNotesId}
+                aria-label={t('notesSidebar.toggleList')}
+                onClick={() => setNotesExpanded(!notesExpanded)}
+                data-testid="sidebar-notes-toggle"
+                className="flex min-h-11 min-w-11 shrink-0 items-center justify-center rounded-md text-muted-foreground hover:bg-sidebar-accent hover:text-foreground focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:outline-none md:size-6 md:min-h-0 md:min-w-0"
+              >
+                <NavIcon
+                  name="expand"
+                  className={cn(
+                    'size-3.5 transition-transform motion-reduce:transition-none',
+                    !notesExpanded && '-rotate-90',
                   )}
                 />
               </button>
@@ -366,6 +437,86 @@ export function ShellNav({
                           </span>
                           {typeof todoList.openCount === 'number' && todoList.openCount > 0 && (
                             <span className="text-[11px] text-subtle-foreground tabular-nums">{todoList.openCount}</span>
+                          )}
+                        </a>
+                      </li>
+                    );
+                  })}
+                </>
+              )}
+            </ul>
+          )}
+          {isNotesRoot && notesExpanded && (
+            <ul
+              id={nestedNotesId}
+              data-testid="sidebar-notes-list"
+              className="mt-0.5 ml-4 flex flex-col gap-0.5 border-l border-sidebar-border pl-2"
+            >
+              {notesSmartBuckets.map((bucket) => {
+                const isBucketActive = onNotesRoute && activeNotesNav?.view === bucket.key;
+                const selection: NotesNavSelection = { view: bucket.key };
+                const href = buildNotesHref(slug, selection);
+                return (
+                  <li key={bucket.key}>
+                    <a
+                      href={href}
+                      data-testid={`sidebar-notes-${bucket.key}`}
+                      onClick={(event) => {
+                        if (event.defaultPrevented || event.button !== 0 || event.metaKey || event.altKey || event.ctrlKey || event.shiftKey) {
+                          return;
+                        }
+                        event.preventDefault();
+                        navigateNotesView(selection);
+                      }}
+                      className={cn(
+                        'flex min-h-11 min-w-0 items-center gap-2 rounded-md px-2 py-1 text-xs hover:bg-sidebar-accent hover:text-foreground focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:outline-none md:min-h-7 md:py-0.5',
+                        isBucketActive ? 'bg-primary/15 font-medium text-foreground' : 'text-muted-foreground',
+                      )}
+                      {...(isBucketActive ? { 'aria-current': 'page' as const } : {})}
+                    >
+                      <ProjectIcon name={bucket.icon} className="size-3.5 shrink-0" />
+                      <span className="min-w-0 flex-1 truncate">{bucket.label}</span>
+                      {typeof bucket.count === 'number' && bucket.count > 0 && (
+                        <span className="text-[11px] text-subtle-foreground tabular-nums">{bucket.count}</span>
+                      )}
+                    </a>
+                  </li>
+                );
+              })}
+              {sidebarNotes && sidebarNotes.notebooks.length > 0 && (
+                <>
+                  <li aria-hidden="true" className="px-2 pt-1.5 pb-0.5 text-[10px] font-medium tracking-wide text-subtle-foreground uppercase">
+                    {t('notesSidebar.notebooksHeading')}
+                  </li>
+                  {sidebarNotes.notebooks.map((notebook) => {
+                    const isNotebookActive = onNotesRoute && activeNotesNav?.view === 'notebook' && activeNotesNav.notebookId === notebook.id;
+                    const selection: NotesNavSelection = { view: 'notebook', notebookId: notebook.id };
+                    const href = buildNotesHref(slug, selection);
+                    const displayLabel = notebook.stackName ? `${notebook.stackName} / ${notebook.name}` : notebook.name;
+                    return (
+                      <li key={notebook.id}>
+                        <a
+                          href={href}
+                          data-testid={`sidebar-notes-notebook-${notebook.id}`}
+                          onClick={(event) => {
+                            if (event.defaultPrevented || event.button !== 0 || event.metaKey || event.altKey || event.ctrlKey || event.shiftKey) {
+                              return;
+                            }
+                            event.preventDefault();
+                            navigateNotesView(selection);
+                          }}
+                          className={cn(
+                            'flex min-h-11 min-w-0 items-center gap-2 rounded-md px-2 py-1 text-xs hover:bg-sidebar-accent hover:text-foreground focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:outline-none md:min-h-7 md:py-0.5',
+                            isNotebookActive ? 'bg-primary/15 font-medium text-foreground' : 'text-muted-foreground',
+                          )}
+                          {...(isNotebookActive ? { 'aria-current': 'page' as const } : {})}
+                        >
+                          <ProjectIcon name="folderTree" className="size-3.5 shrink-0" />
+                          <span className="min-w-0 flex-1 truncate" title={displayLabel}>
+                            {notebook.name}
+                          </span>
+                          {typeof notebook.noteCount === 'number' && notebook.noteCount > 0 && (
+                            <span className="text-[11px] text-subtle-foreground tabular-nums">{notebook.noteCount}</span>
                           )}
                         </a>
                       </li>

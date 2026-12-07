@@ -27,6 +27,8 @@ import { WAKE_CURRENCIES } from './mcp-wake-body.ts';
 const ENGAGE_SCOPE = 'ludy.engage.write';
 const SOCIAL_SCOPE = 'ludy.social.draft';
 const ADS_SCOPE = 'ludy.ads.draft';
+const SUPPRESSED_PARTIES_CHUNK_MAX = 500;
+const WAKE_ENGAGE_SYSTEM = { type: 'system' as const, component: 'mcp-wake-engage' };
 
 // The key of an item: the type's name (dots as underscores), the id the item is about and the day of its window. Nothing a person typed.
 export const wakeKey = (type: string, id: string, day: string): string => `${type.replaceAll('.', '_')}:${id}:${day}`;
@@ -53,11 +55,12 @@ export function conversationItems(read: EngageWakeConversations): LineWakeItem[]
   for (const r of read.unanswered) out.push(item('engage.conversation_unanswered', r.id, vietnamDayOf(r.since), { conversation_id: r.id, kind: r.kind, since: vietnamDayOf(r.since) }));
   for (const r of read.replyWindow) out.push(item('engage.reply_window_closing', r.id, vietnamDayOf(r.closesAt), { conversation_id: r.id, closes_on: vietnamDayOf(r.closesAt) }));
   for (const r of read.comments) out.push(item('social.post_comment_new', r.id, vietnamDayOf(r.since), { conversation_id: r.id, since: vietnamDayOf(r.since) }));
+  for (const r of read.reviews) out.push(item('engage.review_new', r.id, vietnamDayOf(r.since), { conversation_id: r.id, since: vietnamDayOf(r.since) }));
   return out;
 }
 
-// The CRM's rules (a sent quote with no answer, a booking tomorrow) as events.
-export function crmItems(read: EngageWakeCrm): LineWakeItem[] {
+// The CRM's rules (a sent quote with no answer, a booking tomorrow, a quiet past customer) as events.
+export function crmItems(read: EngageWakeCrm, opts: { includeQuietCustomers?: boolean } = {}): LineWakeItem[] {
   const out: LineWakeItem[] = [];
   for (const s of read.quoteSteps) {
     // The deal's amount in the deal's own currency (the quote's total is the quote's, and Ludy's deals are VND today): the field says so.
@@ -65,6 +68,20 @@ export function crmItems(read: EngageWakeCrm): LineWakeItem[] {
     if (dealAmount !== null) out.push(item('engage.quote_unanswered', s.stepId, s.sinceOn, { deal_id: s.dealId, next_step_id: s.stepId, since: s.sinceOn, deal_amount: dealAmount, currency: currencyWord(s.currency) }));
   }
   for (const b of read.bookingsTomorrow) out.push(item('engage.booking_tomorrow', b.bookingId, b.on, { booking_id: b.bookingId, on: b.on }));
+  if (opts.includeQuietCustomers !== false) {
+    for (const q of read.quietCustomers) {
+      // Keyed by (partyId, lastContactOn) so each quiet customer wakes Dy at most once per 60-day quiet window (#6831).
+      out.push(
+        item('engage.customer_quiet', q.partyId, q.lastContactOn, {
+          party_id: q.partyId,
+          deal_id: q.dealId,
+          conversation_id: q.conversationId,
+          channel: q.channel,
+          last_contact_on: q.lastContactOn,
+        }),
+      );
+    }
+  }
   return out;
 }
 
@@ -142,7 +159,7 @@ async function readPages<T>(runtime: Runtime, name: string, base: Record<string,
 
 export function engageWakeFeed(runtime: Runtime): LineWakeFeed {
   return {
-    types: ['engage.conversation_new', 'engage.conversation_unanswered', 'engage.reply_window_closing', 'engage.quote_unanswered', 'engage.booking_tomorrow', 'engage.email_campaign_sent', 'engage.email_marketing_paused', 'social.post_comment_new', 'ads.pace_over', 'ads.daily_cap_over', 'ads.monthly_cap_over'],
+    types: ['engage.conversation_new', 'engage.conversation_unanswered', 'engage.reply_window_closing', 'engage.quote_unanswered', 'engage.booking_tomorrow', 'engage.email_campaign_sent', 'engage.email_marketing_paused', 'engage.review_new', 'engage.customer_quiet', 'social.post_comment_new', 'ads.pace_over', 'ads.daily_cap_over', 'ads.monthly_cap_over'],
     read: async (grant, plan) => {
       const out: LineWakeItem[] = [];
       const scopes = plan.scopes;
@@ -163,8 +180,8 @@ export function engageWakeFeed(runtime: Runtime): LineWakeFeed {
             const parsed = zEngageWakeConversations.safeParse(raw);
             return parsed.success ? parsed.data : null;
           },
-          (pages) => ({ newInbound: pages.flatMap((p) => p.newInbound), unanswered: pages.flatMap((p) => p.unanswered), replyWindow: pages.flatMap((p) => p.replyWindow), comments: pages.flatMap((p) => p.comments) }),
-          (p) => [p.newInbound, p.unanswered, p.replyWindow, p.comments].some((list) => list.length >= ENGAGE_WAKE_ROWS_MAX),
+          (pages) => ({ newInbound: pages.flatMap((p) => p.newInbound), unanswered: pages.flatMap((p) => p.unanswered), replyWindow: pages.flatMap((p) => p.replyWindow), comments: pages.flatMap((p) => p.comments), reviews: pages.flatMap((p) => p.reviews) }),
+          (p) => [p.newInbound, p.unanswered, p.replyWindow, p.comments, p.reviews].some((list) => list.length >= ENGAGE_WAKE_ROWS_MAX),
         );
         if (read) {
           for (const it of conversationItems(read)) {
@@ -183,10 +200,46 @@ export function engageWakeFeed(runtime: Runtime): LineWakeFeed {
             const parsed = zEngageWakeCrm.safeParse(raw);
             return parsed.success ? parsed.data : null;
           },
-          (pages) => ({ quoteSteps: pages.flatMap((p) => p.quoteSteps), bookingsTomorrow: pages.flatMap((p) => p.bookingsTomorrow) }),
-          (p) => p.quoteSteps.length >= ENGAGE_WAKE_ROWS_MAX || p.bookingsTomorrow.length >= ENGAGE_WAKE_ROWS_MAX,
+          (pages) => ({
+            quoteSteps: pages.flatMap((p) => p.quoteSteps),
+            bookingsTomorrow: pages.flatMap((p) => p.bookingsTomorrow),
+            quietCustomers: pages.flatMap((p) => p.quietCustomers),
+          }),
+          (p) =>
+            p.quoteSteps.length >= ENGAGE_WAKE_ROWS_MAX ||
+            p.bookingsTomorrow.length >= ENGAGE_WAKE_ROWS_MAX ||
+            (inboxOn && p.quietCustomers.length >= ENGAGE_WAKE_ROWS_MAX),
         );
-        if (crm) out.push(...crmItems(crm));
+        if (crm) {
+          // `ludy_kernel.mail_suppression` carries `mcp_sealed_closed` (hidden from `mcp_company`), so filter quiet
+          // customers through the SYSTEM-only `kernel.mail.suppressed_parties` read outside `mcp_company`. Fail-closed
+          // on error so Dy is never woken for an opted-out customer (#6831).
+          let includeQuiet = inboxOn;
+          let filteredCrm = crm;
+          if (includeQuiet && crm.quietCustomers.length > 0) {
+            const uniquePartyIds = [...new Set(crm.quietCustomers.map((q) => q.partyId))];
+            const suppressed = new Set<string>();
+            try {
+              for (let i = 0; i < uniquePartyIds.length; i += SUPPRESSED_PARTIES_CHUNK_MAX) {
+                const chunk = uniquePartyIds.slice(i, i + SUPPRESSED_PARTIES_CHUNK_MAX);
+                const res = await runtime.query<{ suppressedPartyIds: string[] }>(
+                  'kernel.mail.suppressed_parties',
+                  { partyIds: chunk },
+                  { actor: WAKE_ENGAGE_SYSTEM, orgId: grant.orgId },
+                );
+                for (const id of res.suppressedPartyIds) suppressed.add(id);
+              }
+              filteredCrm = {
+                ...crm,
+                quietCustomers: crm.quietCustomers.filter((q) => !suppressed.has(q.partyId)),
+              };
+            } catch {
+              console.warn(`[mcp-wake-engage] kernel.mail.suppressed_parties failed for ${grant.grantId.slice(0, 8)}: skipping quiet customers`);
+              includeQuiet = false;
+            }
+          }
+          out.push(...crmItems(filteredCrm, { includeQuietCustomers: includeQuiet }));
+        }
       }
       // Email: the sent campaigns of the week and the guard's state, from the read the Email tools use (an owner's or an admin's company grant; with the Email module off the read is not there and nothing is sent).
       if (engage && !plan.appsOff.includes('email')) {

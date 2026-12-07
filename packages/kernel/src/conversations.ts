@@ -29,6 +29,11 @@ import {
   CONVERSATION_WHATSAPP_CLOCK_SKEW_MS,
   EMAIL_PROVIDER,
   EMAIL_REFS_MAX,
+  GOOGLE_BUSINESS_POLL_DELAYS_MINUTES,
+  GOOGLE_BUSINESS_POLL_OVERLAP_MS,
+  GOOGLE_BUSINESS_POLL_RETRY_MINUTES,
+  GOOGLE_BUSINESS_REVIEW_SCOPE,
+  googleBusinessPollDelayMinutes,
   conversationRules,
   zConversationAssign,
   zConversationAutoDraftSet,
@@ -6317,7 +6322,9 @@ export function conversationHistoryBeginCommand(options: ConversationQuotaOption
         (row.provider === 'facebook_page' && !fbCanSync) ||
         (row.provider === 'instagram' && !igCanSync) ||
         // A Threads profile connected without the "also read and answer replies" opt-in (#3133) has no reply-reading permission.
-        (row.provider === 'threads' && !row.scopes.includes('threads_read_replies'))
+        (row.provider === 'threads' && !row.scopes.includes('threads_read_replies')) ||
+        // A Google Business Profile location without business.manage (#6827) cannot read reviews.
+        (row.provider === 'google_business' && !row.scopes.includes(GOOGLE_BUSINESS_REVIEW_SCOPE))
       ) {
         await ctx.trx
           .updateTable('ludy_kernel.channel_connection')
@@ -6352,12 +6359,31 @@ export function conversationHistoryBeginCommand(options: ConversationQuotaOption
           return held(orgAllowed.until);
         }
       }
+      // Google Business Profile reviews (#6827): respect any active rate-limit backoff per location before calling Google.
+      if (row.provider === 'google_business') {
+        const gbp = await ctx.trx
+          .selectFrom('ludy_kernel.channel_connection')
+          .select(['quota_blocked_until'])
+          .where('org_id', '=', ctx.orgId)
+          .where('id', '=', input.connectionId)
+          .executeTakeFirst();
+        if (gbp?.quota_blocked_until && gbp.quota_blocked_until.getTime() > ctx.now.getTime()) {
+          await ctx.trx
+            .updateTable('ludy_kernel.channel_connection')
+            .set({ history_next_at: gbp.quota_blocked_until })
+            .where('org_id', '=', ctx.orgId)
+            .where('id', '=', input.connectionId)
+            .execute();
+          return { action: 'none' };
+        }
+      }
       // Back to the last read, or to the connection's start, and never further than the window.
       const floor = new Date(ctx.now.getTime() - HISTORY_WINDOW_DAYS * 24 * HOUR_MS);
       const from = row.history_synced_at ?? row.connected_at;
-      // A YouTube poll reads back a margin before the last one ended (#3134): a comment published while the poll ran, or listed late, is dated before the
-      // next `since`, and would otherwise be dropped for good. The ingest is idempotent on the comment id, so the overlap costs no extra request.
-      const start = row.provider === 'youtube' && from ? new Date(from.getTime() - YOUTUBE_POLL_OVERLAP_MS) : from;
+      // A YouTube or Google Business poll reads back a margin before the last one ended (#3134, #6827): a comment or review published while the poll ran,
+      // or listed late, is dated before the next `since`, and would otherwise be dropped for good. Ingest is idempotent on message id.
+      const overlapMs = row.provider === 'youtube' ? YOUTUBE_POLL_OVERLAP_MS : row.provider === 'google_business' ? GOOGLE_BUSINESS_POLL_OVERLAP_MS : 0;
+      const start = overlapMs > 0 && from ? new Date(from.getTime() - overlapMs) : from;
       const observedAt = (await dbClockNowTs(ctx.trx)).iso;
       let uncertainComments: Array<{ messageId: string; threadId: string; postId: string | null }> = [];
       let uncertainPages: HistoryUncertainPages = {};
@@ -6484,6 +6510,36 @@ async function youtubeRecord(
   return { counted: true };
 }
 
+// Adaptive per-location polling schedule and rate-limit backoff for Google Business Profile reviews (#6827):
+// 15, 30, 60, then 120 minutes while idle; back to 15 on the first new review; 30 minutes on retryable failure, 120 on final failure,
+// and respects Google's 429 backoff (`blockedUntil`).
+async function googleBusinessRecord(
+  ctx: CommandContext,
+  connectionId: string,
+  quota: NonNullable<z.infer<typeof zConversationHistoryRecord>['quota']>,
+): Promise<{ counted: boolean }> {
+  const row = await ctx.trx
+    .selectFrom('ludy_kernel.channel_connection')
+    .select(['provider', 'quota_blocked_until', 'history_idle_polls'])
+    .where('org_id', '=', ctx.orgId)
+    .where('id', '=', connectionId)
+    .forUpdate()
+    .executeTakeFirst();
+  if (row?.provider !== 'google_business') return { counted: false };
+  const blockedUntil = quota.blockedUntil ? new Date(quota.blockedUntil) : row.quota_blocked_until && row.quota_blocked_until.getTime() > ctx.now.getTime() ? row.quota_blocked_until : null;
+  const idle = quota.outcome === 'ok' ? (quota.newMessages > 0 ? 0 : Math.min(row.history_idle_polls + 1, GOOGLE_BUSINESS_POLL_DELAYS_MINUTES.length - 1)) : row.history_idle_polls;
+  const waitMinutes = quota.outcome === 'ok' ? googleBusinessPollDelayMinutes(idle) : quota.outcome === 'retry' ? GOOGLE_BUSINESS_POLL_RETRY_MINUTES : 120;
+  let next = new Date(ctx.now.getTime() + waitMinutes * 60_000);
+  if (blockedUntil && blockedUntil.getTime() > next.getTime()) next = blockedUntil;
+  await ctx.trx
+    .updateTable('ludy_kernel.channel_connection')
+    .set({ quota_blocked_until: blockedUntil, history_idle_polls: idle, history_next_at: next })
+    .where('org_id', '=', ctx.orgId)
+    .where('id', '=', connectionId)
+    .execute();
+  return { counted: true };
+}
+
 export function conversationHistoryRecordCommand(options: ConversationQuotaOptions = {}) {
   const orgBudget = normalizeYoutubeOrgDailyBudget(options.youtubeOrgDailyBudget);
   return defineCommand({
@@ -6555,7 +6611,8 @@ export function conversationHistoryRecordCommand(options: ConversationQuotaOptio
         const { pages } = await pruneUncertainPages(ctx, input.connectionId, candidatePages);
         uncertainPatch.hide_uncertain_pages = JSON.stringify(pages);
       }
-      const quota = input.quota ? await youtubeRecord(ctx, input.connectionId, input.quota, orgBudget) : null;
+      const ytQuota = input.quota ? await youtubeRecord(ctx, input.connectionId, input.quota, orgBudget) : null;
+      const quota = ytQuota?.counted ? ytQuota : input.quota ? await googleBusinessRecord(ctx, input.connectionId, input.quota) : null;
       if (input.quota && quota?.counted && input.quota.outcome !== 'ok') {
         if (Object.keys(uncertainPatch).length > 0) {
           await ctx.trx

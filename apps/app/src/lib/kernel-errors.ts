@@ -686,6 +686,9 @@ export const KERNEL_ERROR_CODES = [
   'FX_REVALUATION_CURRENCY',
   'FX_REVALUATION_AMOUNT',
   'FX_REVALUATION_OVERLAP',
+  // The year-end revaluation entry (#6934): one standing, or one waiting, per entity and reporting date.
+  'FX_REVALUATION_EXISTS',
+  'FX_REVALUATION_PENDING',
   // The items an owner enters into the 90-day cash forecast (#5326).
   'CASH_FORECAST_ITEM_LIMIT',
   // The 02/CNKD-TNCN-QTT annual finalization worksheet (#5285, #6782).
@@ -1804,6 +1807,9 @@ export const KERNEL_ERROR_CODES = [
   'SOURCE_MISMATCH',
   'ASSET_EXISTS',
   'ASSET_ENDED',
+  // An ended asset asked for its disposal voucher again (#6715).
+  'ASSET_END_MONTH_SET',
+  'ASSET_DISPOSAL_PROPOSED',
   'ASSET_END_BEFORE_START',
   'ASSET_END_BEFORE_POSTED',
   // The disposal voucher of an ended fixed asset (#6711).

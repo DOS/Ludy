@@ -90,11 +90,15 @@ export function useProjectsSidebarExpanded(): readonly [boolean, (expanded: bool
   return [expanded, update] as const;
 }
 
-// Opt-in full-bleed workspace routes (DESIGN.md §3.8, Wave 14B #6946, Wave 14C #6950):
-// Project detail pages and My Work drop the `max-w-6xl` cap (prepared for `/notes` in Wave 14D).
+// Opt-in full-bleed workspace routes (DESIGN.md §3.8, Wave 14B #6946, Wave 14C #6950, Wave 14D #6953):
+// Project detail pages, My Work, and Notes drop the `max-w-6xl` cap.
 export function isFullBleedWorkspacePath(pathname: string): boolean {
   const clean = pathname.replace(/\/+$/, '');
-  return /^\/o\/[^/]+\/projects\/[^/]+$/.test(clean) || /^\/o\/[^/]+\/my-work(?:\/.*)?$/.test(clean);
+  return (
+    /^\/o\/[^/]+\/projects\/[^/]+$/.test(clean) ||
+    /^\/o\/[^/]+\/my-work(?:\/.*)?$/.test(clean) ||
+    /^\/o\/[^/]+\/notes(?:\/.*)?$/.test(clean)
+  );
 }
 
 export const PROJECT_VIEW_SELECT_EVENT = 'ludy:projects:view-select';

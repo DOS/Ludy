@@ -26,6 +26,7 @@ export interface DesktopMe {
   scopes: string[];
   expiresAt: string;
   features: DesktopFeatures;
+  orgFeatures?: { meetings: boolean };
 }
 
 export interface DesktopNotificationItem {
@@ -113,6 +114,8 @@ function parseDesktopMeBody(raw: unknown): DesktopMe | null {
   if (client === null) return null;
   const scopes = Array.isArray(body.scopes) ? body.scopes.filter((s): s is string => typeof s === 'string') : [];
   const f = (body.features !== null && typeof body.features === 'object' ? body.features : {}) as Record<string, unknown>;
+  const rawOrgFeatures = body.orgFeatures !== null && typeof body.orgFeatures === 'object' ? (body.orgFeatures as Record<string, unknown>) : null;
+  const orgFeatures = rawOrgFeatures !== null && typeof rawOrgFeatures.meetings === 'boolean' ? { meetings: rawOrgFeatures.meetings } : undefined;
   return {
     tokenId: typeof body.tokenId === 'string' ? body.tokenId : '',
     orgId: typeof body.orgId === 'string' ? body.orgId : '',
@@ -125,6 +128,7 @@ function parseDesktopMeBody(raw: unknown): DesktopMe | null {
       agenda: f.agenda === true,
       notes: f.notes === true,
     },
+    ...(orgFeatures !== undefined ? { orgFeatures } : {}),
   };
 }
 
