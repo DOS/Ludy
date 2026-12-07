@@ -214,6 +214,7 @@ export function DonutChart({
           <circle cx={56} cy={56} r={r} fill="none" stroke="var(--surface-2)" strokeWidth={14} />
           {segments.map((seg) => {
             const len = (seg.value / total) * c;
+            // Negative dashoffset advances the dash start clockwise along the rotated circle so slices sit end-to-end without overlap.
             const dashOffset = -offset;
             offset += len;
             return (
@@ -399,7 +400,10 @@ export function BurndownChart({
 
   const idealPts = ideal.map((v, i) => `${xOf(i).toFixed(1)},${yOf(v).toFixed(1)}`).join(' ');
   const actualPts = actual.map((v, i) => `${xOf(i).toFixed(1)},${yOf(v).toFixed(1)}`).join(' ');
-  const areaPath = `M ${xOf(0).toFixed(1)} ${(padT + chartH).toFixed(1)} ${actual.map((v, i) => `L ${xOf(i).toFixed(1)} ${yOf(v).toFixed(1)}`).join(' ')} L ${xOf(actual.length - 1).toFixed(1)} ${(padT + chartH).toFixed(1)} Z`;
+  const areaPath =
+    actual.length > 0
+      ? `M ${xOf(0).toFixed(1)} ${(padT + chartH).toFixed(1)} ${actual.map((v, i) => `L ${xOf(i).toFixed(1)} ${yOf(v).toFixed(1)}`).join(' ')} L ${xOf(actual.length - 1).toFixed(1)} ${(padT + chartH).toFixed(1)} Z`
+      : '';
 
   return (
     <div className="min-w-0 rounded-lg border border-line bg-bg p-3.5">
@@ -418,7 +422,7 @@ export function BurndownChart({
       </div>
       <svg viewBox={`0 0 ${w} ${h}`} role="img" aria-label={ariaLabel} className="mt-2 h-auto w-full">
         <line x1={padL} y1={padT + chartH} x2={w - padR} y2={padT + chartH} stroke="var(--line-strong)" strokeWidth={1} />
-        <path d={areaPath} fill="var(--accent-soft)" opacity={0.65} />
+        {areaPath ? <path d={areaPath} fill="var(--accent-soft)" opacity={0.65} /> : null}
         <polyline fill="none" stroke="var(--line-strong)" strokeWidth={1.5} strokeDasharray="4 3" points={idealPts} />
         <polyline fill="none" stroke="var(--accent)" strokeWidth={2.25} strokeLinecap="round" strokeLinejoin="round" points={actualPts} />
         {actual.map((v, i) => (

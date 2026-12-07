@@ -133,7 +133,6 @@ export function EngageHero({ dict, copy }: Props) {
 }
 
 const INBOX_AVATARS = ['/avatars/lan.webp', '/avatars/minh.webp', '/avatars/tuan.webp'] as const;
-const INBOX_CHANNELS = ['Zalo OA', 'Facebook', 'Email'] as const;
 
 // Inbox: three conversations with avatars, channel badges, customer context and AI intent suggestion.
 export function InboxVisual({ dict, copy }: Props) {
@@ -168,7 +167,7 @@ export function InboxVisual({ dict, copy }: Props) {
                 <div className="flex flex-wrap items-center gap-1.5">
                   <span className="text-sm font-medium text-fg">{row.who}</span>
                   <span className="rounded-sm border border-line bg-surface px-1.5 py-0.5 text-[10px] font-medium text-muted">
-                    {INBOX_CHANNELS[idx % INBOX_CHANNELS.length]}
+                    {f.channel}
                   </span>
                 </div>
                 <Chip tone={row.tone}>{row.state}</Chip>
@@ -283,22 +282,25 @@ export function ReportsVisual({ copy }: Props) {
           </tr>
         </thead>
         <tbody className="divide-y divide-line">
-          {f.rows.map((row, i) => {
-            const pcts = [18, 62, 34, 92];
-            const pct = pcts[i % pcts.length] ?? 40;
-            return (
-              <tr key={row.stage}>
-                <td className="px-4 py-2.5 font-medium">
-                  <div>{row.stage}</div>
-                  <div className="mt-1 h-1.5 w-full max-w-[120px] overflow-hidden rounded-full bg-surface-2" aria-hidden="true">
-                    <div className="h-full rounded-full bg-accent" style={{ width: `${pct}%` }} />
-                  </div>
-                </td>
-                <td className="num px-4 py-2.5 text-right">{row.count}</td>
-                <td className="num px-4 py-2.5 text-right">{row.sum}</td>
-              </tr>
-            );
-          })}
+          {(() => {
+            const values = f.rows.map((r) => Number(r.sum.replace(/\D/g, '')) || 0);
+            const maxVal = Math.max(...values, 1);
+            return f.rows.map((row, i) => {
+              const pct = Math.max(Math.round(((values[i] ?? 0) / maxVal) * 100), 6);
+              return (
+                <tr key={row.stage}>
+                  <td className="px-4 py-2.5 font-medium">
+                    <div>{row.stage}</div>
+                    <div className="mt-1 h-1.5 w-full max-w-[120px] overflow-hidden rounded-full bg-surface-2" aria-hidden="true">
+                      <div className="h-full rounded-full bg-accent" style={{ width: `${pct}%` }} />
+                    </div>
+                  </td>
+                  <td className="num px-4 py-2.5 text-right">{row.count}</td>
+                  <td className="num px-4 py-2.5 text-right">{row.sum}</td>
+                </tr>
+              );
+            });
+          })()}
         </tbody>
       </table>
       <p className="border-t border-line px-4 py-3 text-xs text-muted">{f.readOnly}</p>
