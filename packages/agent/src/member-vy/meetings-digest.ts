@@ -39,7 +39,7 @@ export class DigestError extends Error {
  */
 export function checkDigest(raw: string, facts: readonly AskLine[]): CheckedAnswer {
   try {
-    return checkBrief(raw, facts);
+    return checkBrief(raw, facts, { sharedNames: false });
   } catch (error: unknown) {
     if (error instanceof BriefError) throw new DigestError('DIGEST_UNPARSABLE');
     throw error;

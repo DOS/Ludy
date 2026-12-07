@@ -74,7 +74,7 @@ export function checkTitles(raw: string, segments: readonly SummarySegment[], gl
   const known = new Set(numbersIn(transcriptText));
   const transcriptHasMoneyScaleWords = hasUngroundedMoneyOrScaleWords(transcriptText);
   // A name nobody said (#7144): the transcript, the speaker labels and the glossary are what a title may name; a title in Title Case is not read (its capitals are style).
-  const addsName = nameGuard([transcriptText, ...segments.map((s) => s.speakerLabel), ...glossary], { prose: true, foldMarks: true });
+  const addsName = nameGuard([transcriptText, ...segments.map((s) => s.speakerLabel), ...glossary], { prose: true, foldMarks: true, headingSeparators: true });
   const seen = new Set<string>();
   const titles: string[] = [];
   let dropped = 0;

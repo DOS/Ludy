@@ -114,7 +114,7 @@ export function checkChapters(raw: string, segments: readonly SummarySegment[], 
   const known = new Set(numbersIn(transcriptText));
   const transcriptHasMoneyScaleWords = hasUngroundedMoneyOrScaleWords(transcriptText);
   // A name nobody said (#7144): the transcript, the speaker labels and the glossary are what a chapter may name; a heading in Title Case is not read (its capitals are style).
-  const addsName = nameGuard([transcriptText, ...segments.map((s) => s.speakerLabel), ...glossary], { prose: true, foldMarks: true });
+  const addsName = nameGuard([transcriptText, ...segments.map((s) => s.speakerLabel), ...glossary], { prose: true, foldMarks: true, headingSeparators: true });
   const bySecond = new Map<number, string>();
   let dropped = 0;
   for (const entry of root.chapters as unknown[]) {

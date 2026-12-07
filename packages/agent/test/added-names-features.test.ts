@@ -4,6 +4,9 @@
 // discrepancy) when a capitalised word in the middle of it is in no source: the cited lines, the names that come with them, the question, the transcript, the speaker labels, the glossary.
 import { describe, expect, it } from 'vitest';
 import {
+  askAcrossDecisions,
+  askAcrossMeetings,
+  bindPorts,
   checkAnswer,
   checkBrief,
   checkChapters,
@@ -11,6 +14,10 @@ import {
   checkDigest,
   checkQuoteCheck,
   checkTitles,
+  noKnowledge,
+  writeDigest,
+  type ModelPort,
+  type Ports,
   type QuoteCheckFacts,
   type SummarySegment,
 } from '../src/member-vy/index.ts';
@@ -58,9 +65,9 @@ describe('ask across meetings', () => {
     expect(checkAnswer(entry, lines).sentences).toHaveLength(0);
   });
 
-  it('never reads acronyms, codes, the first word of a sentence or the names of the app', () => {
-    const plain = [{ text: 'Dùng CRM cho Q3, hỏi Ludy và Vy về báo giá.' }];
-    const out = checkAnswer(answer([{ text: 'Dùng CRM cho Q3, hỏi Ludy và Vy.', cites: [1] }]), plain);
+  it('never reads acronyms, codes or the names of the app that the line does not hold', () => {
+    const plain = [{ text: 'Chốt giá và hẹn họp lại.' }];
+    const out = checkAnswer(answer([{ text: 'Chốt giá cho CRM và KPI, hỏi Ludy và Vy.', cites: [1] }]), plain);
     expect(out.sentences).toHaveLength(1);
   });
 });
@@ -114,53 +121,66 @@ describe('brief and digest', () => {
 
 describe('chapters', () => {
   const segments: SummarySegment[] = [
-    { startSeconds: 0, endSeconds: 30, speakerLabel: 'Nam', text: 'Chào mọi người, chị Nguyễn Thị Hằng gửi báo giá hôm nay.' },
-    { startSeconds: 30, endSeconds: 60, speakerLabel: 'Lan', text: 'Bàn về kế hoạch bán hàng quý này.' },
-    { startSeconds: 60, endSeconds: 90, speakerLabel: 'Nam', text: 'Chốt giá và hẹn họp lại.' },
+    { startSeconds: 0, endSeconds: 30, speakerLabel: 'Quân', text: 'Chào mọi người, chị Nguyễn Thị Hằng gửi báo giá hôm nay.' },
+    { startSeconds: 30, endSeconds: 60, speakerLabel: 'Dũng', text: 'Bàn về kế hoạch bán hàng quý này.' },
+    { startSeconds: 60, endSeconds: 90, speakerLabel: 'Quân', text: 'Chốt giá và hẹn họp lại.' },
   ];
   const chapters = (items: Array<{ title: string; startSecond: number }>, glossary: readonly string[] = []) => checkChapters(JSON.stringify({ chapters: items }), segments, glossary);
 
   it('drops a chapter that names a person nobody said, keeps one that names a speaker or a name of the transcript', () => {
     const out = chapters([
       { title: 'Chị Hằng gửi báo giá', startSecond: 0 },
-      { title: 'Lan bàn về kế hoạch', startSecond: 30 },
+      { title: 'Kế hoạch do Dũng trình bày', startSecond: 30 },
       { title: 'Anh Hùng chốt giá', startSecond: 60 },
     ]);
-    expect(out.chapters.map((c) => c.title)).toEqual(['Chị Hằng gửi báo giá', 'Lan bàn về kế hoạch']);
+    expect(out.chapters.map((c) => c.title)).toEqual(['Chị Hằng gửi báo giá', 'Kế hoạch do Dũng trình bày']);
     expect(out.dropped).toBe(1);
   });
 
-  it('a heading in Title Case is not read, a heading in sentence case is', () => {
+  it('a heading in Title Case is not read, a heading in sentence case is, even a short one with a name', () => {
     const out = chapters([
       { title: 'Họp Về Kế Hoạch Bán Hàng', startSecond: 30 },
-      { title: 'Họp với anh Hùng', startSecond: 60 },
+      { title: 'Họp với Hùng', startSecond: 60 },
     ]);
     expect(out.chapters.map((c) => c.title)).toEqual(['Họp Về Kế Hoạch Bán Hàng']);
+    // English Title Case of two words, as a model writes headings in English, is not a name either.
+    expect(chapters([{ title: 'Opening Remarks', startSecond: 0 }]).chapters).toHaveLength(1);
   });
 
-  it('a glossary term may be named', () => {
-    const out = chapters([{ title: 'Bàn về Zalo Ads', startSecond: 30 }], ['Zalo Ads']);
-    expect(out.chapters).toHaveLength(1);
+  it('a dash between two parts of a heading starts a new part', () => {
+    expect(chapters([{ title: 'Báo giá – Chiết khấu', startSecond: 30 }]).chapters).toHaveLength(1);
+  });
+
+  it('a glossary term may be named, and is dropped as a name without it', () => {
+    expect(chapters([{ title: 'Bàn về Zalo Ads', startSecond: 30 }], ['Zalo Ads']).chapters).toHaveLength(1);
+    expect(() => chapters([{ title: 'Bàn về Zalo Ads', startSecond: 30 }])).toThrow();
   });
 });
 
 describe('title candidates', () => {
-  const segments: SummarySegment[] = [{ startSeconds: 0, endSeconds: 30, speakerLabel: 'Nam', text: 'Chào mọi người, chị Nguyễn Thị Hằng gửi báo giá hôm nay.' }];
+  const segments: SummarySegment[] = [{ startSeconds: 0, endSeconds: 30, speakerLabel: 'Quân', text: 'Chào mọi người, chị Nguyễn Thị Hằng gửi báo giá hôm nay.' }];
 
-  it('keeps a candidate with a name of the transcript, drops one with another, never reads a Title Case candidate', () => {
-    const out = checkTitles(JSON.stringify({ titles: ['Báo giá của chị Hằng', 'Chốt giá với anh Hùng', 'Kế Hoạch Báo Giá Quý Này'] }), segments);
-    expect(out.titles).toEqual(['Báo giá của chị Hằng', 'Kế Hoạch Báo Giá Quý Này']);
+  it('keeps a candidate with a name of the transcript or a speaker, drops one with another, never reads a Title Case candidate', () => {
+    const out = checkTitles(JSON.stringify({ titles: ['Báo giá của chị Hằng', 'Báo giá do Quân gửi', 'Chốt giá với anh Hùng', 'Kế Hoạch Báo Giá Quý Này'] }), segments);
+    expect(out.titles).toEqual(['Báo giá của chị Hằng', 'Báo giá do Quân gửi', 'Kế Hoạch Báo Giá Quý Này']);
     expect(out.dropped).toBe(1);
+  });
+
+  it('a short heading with one name is read, a short Title Case one is not', () => {
+    const out = checkTitles(JSON.stringify({ titles: ['Họp với Hùng', 'Giá cho Hùng', 'Budget Review', 'Next Steps'] }), segments);
+    expect(out.titles).toEqual(['Budget Review', 'Next Steps']);
+    expect(out.dropped).toBe(2);
   });
 });
 
 describe('title case', () => {
-  it('is three words or more with 60% of them capitalised', () => {
-    expect(isTitleCase('Sales Plan For Q3')).toBe(true);
-    expect(isTitleCase('Họp Về Kế Hoạch')).toBe(true);
-    expect(isTitleCase('Họp với anh Hùng')).toBe(false);
-    expect(isTitleCase('Báo giá của chị Hằng')).toBe(false);
-    expect(isTitleCase('Sales Plan')).toBe(false);
+  it('is every word capitalised, or a small word capitalised with most of the others', () => {
+    for (const heading of ['Sales Plan For Q3', 'Họp Về Kế Hoạch', 'Opening Remarks', 'Budget Review', 'Họp Về kế hoạch Bán Hàng']) expect(isTitleCase(heading), heading).toBe(true);
+  });
+
+  it('is not a heading with a name and its small words in lower case, whatever its length', () => {
+    for (const heading of ['Họp với anh Hùng', 'Báo giá của chị Hằng', 'Họp với Hùng', 'Giá cho Hùng', 'Gặp anh Hùng', 'Anh Hùng chốt', 'Chị Hùng gửi', 'Báo giá Hùng', 'Giá cho Nguyễn Văn Hùng', 'Họp CRM với Hùng', 'Hùng', 'Sales plan for the quarter'])
+      expect(isTitleCase(heading), heading).toBe(false);
   });
 
   it('a heading in Title Case skips the guard, any other heading goes through it', () => {
@@ -203,9 +223,91 @@ describe('quote check', () => {
     expect(out.dropped).toBe(0);
   });
 
+  it('keeps an explanation that echoes the words the prompt puts around the data', () => {
+    const out = why('Theo Quyết định D1, Biên bản chốt giảm giá 10% cho "Gói CRM tiêu chuẩn" nhưng dòng 1 đang để chiết khấu 0%.');
+    expect(out.discrepancies).toHaveLength(1);
+  });
+
   it('drops an explanation that names a person the quote and the minutes never name', () => {
     const out = why('Anh Hùng đã chốt giảm giá 10% cho "Gói CRM tiêu chuẩn" nhưng dòng 1 đang để chiết khấu 0%.');
     expect(out.discrepancies).toHaveLength(0);
     expect(out.dropped).toBe(1);
+  });
+});
+
+
+// The wiring of the real entry points: the model is a fake port, the answers go through askAcrossMeetings, askAcrossDecisions and writeDigest as the runtime calls them.
+function portsAnswering(text: string): Ports {
+  const model: ModelPort = { generate: async () => ({ text, usage: { inputTokens: 10, outputTokens: 10 } }) };
+  return { model, memory: { read: async () => [], write: async () => ({ id: 'm1' }), forget: async () => undefined }, knowledge: noKnowledge };
+}
+const bound = (text: string) => bindPorts({ orgId: 'org-1', memberUserId: 'user-1' }, portsAnswering(text));
+
+describe('the entry points pass the names that come with the lines', () => {
+  it('askAcrossMeetings: the speaker and the meeting of a cited line, and only those', async () => {
+    const result = await askAcrossMeetings(
+      { question: 'Ai nói gì về giá?', lines: [{ meetingTitle: 'Họp báo giá', heldAt: '2026-10-01T09:00:00Z', startSeconds: 10, speakerLabel: 'Quân', text: 'Giữ giá cũ cho khách.' }] },
+      bound(answer([
+        { text: 'Theo Quân, giữ giá cũ cho khách.', cites: [1] },
+        { text: 'Trong Họp báo giá, giữ giá cũ cho khách.', cites: [1] },
+        { text: 'Theo Dũng, giữ giá cũ cho khách.', cites: [1] },
+      ])),
+    );
+    expect(texts(result.answer)).toEqual(['Theo Quân, giữ giá cũ cho khách.', 'Trong Họp báo giá, giữ giá cũ cho khách.']);
+    expect(result.answer.dropped).toBe(1);
+  });
+
+  it('askAcrossMeetings: a name of the question may be repeated', async () => {
+    const result = await askAcrossMeetings(
+      { question: 'Anh Khôi nói gì về giá?', lines: [{ meetingTitle: 'Họp báo giá', heldAt: '2026-10-01T09:00:00Z', startSeconds: 10, speakerLabel: 'Người nói 1', text: 'Giữ giá cũ cho khách.' }] },
+      bound(answer([{ text: 'Theo anh Khôi, giữ giá cũ cho khách.', cites: [1] }])),
+    );
+    expect(result.answer.sentences).toHaveLength(1);
+  });
+
+  it('askAcrossDecisions: the meeting of a cited decision, and no other name', async () => {
+    const result = await askAcrossDecisions(
+      { question: 'Giá thế nào?', lines: [{ meetingTitle: 'Họp bán hàng', heldOn: '2026-10-01', position: 1, text: 'Giữ giá cũ cho khách.' }] },
+      bound(answer([
+        { text: 'Trong Họp bán hàng, giữ giá cũ cho khách.', cites: [1] },
+        { text: 'Anh Hùng giữ giá cũ cho khách.', cites: [1] },
+        { text: 'Giữ giá cũ cho khách của anh Hùng.', cites: [1] },
+      ])),
+    );
+    expect(texts(result.answer)).toEqual(['Trong Họp bán hàng, giữ giá cũ cho khách.']);
+    expect(result.answer.dropped).toBe(2);
+  });
+
+  it('writeDigest: the meeting title of a fact, and no other name', async () => {
+    const result = await writeDigest(
+      { facts: [{ kind: 'decision', text: 'Giữ giá cũ.', meeting: 'Họp bán hàng', date: '2026-10-01' }] },
+      bound(answer([
+        { text: 'Trong Họp bán hàng, giữ giá cũ.', cites: [1] },
+        { text: 'Trong cuộc họp của anh Hùng, giữ giá cũ.', cites: [1] },
+      ])),
+    );
+    expect(texts(result.answer)).toEqual(['Trong Họp bán hàng, giữ giá cũ.']);
+    expect(result.answer.dropped).toBe(1);
+  });
+});
+
+describe('brief: the facts of one brief share their names', () => {
+  it('a sentence that cites only the decision may name the customer of a deal fact, not a stranger', () => {
+    const facts = [{ text: 'Chốt giữ giá cũ.' }, { text: 'Deal mở cho khách Công ty Sao Mai, giai đoạn báo giá.' }];
+    const out = checkBrief(
+      answer([
+        { text: 'Với khách Công ty Sao Mai, buổi trước chốt giữ giá cũ.', cites: [1] },
+        { text: 'Với khách Công ty Hùng Vương, buổi trước chốt giữ giá cũ.', cites: [1] },
+      ]),
+      facts,
+    );
+    expect(texts(out)).toEqual(['Với khách Công ty Sao Mai, buổi trước chốt giữ giá cũ.']);
+    expect(out.dropped).toBe(1);
+  });
+
+  it('the digest keeps to the cited facts', () => {
+    const facts = [{ text: 'Chốt giữ giá cũ.' }, { text: 'Deal mở cho khách Công ty Sao Mai.' }];
+    const out = checkDigest(answer([{ text: 'Với khách Công ty Sao Mai, chốt giữ giá cũ.', cites: [1] }]), facts);
+    expect(out.sentences).toHaveLength(0);
   });
 });
