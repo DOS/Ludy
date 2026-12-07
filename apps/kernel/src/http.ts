@@ -197,6 +197,10 @@ import { BANK_FEED_HOOKS_PER_MINUTE, MAX_BANK_FEED_HOOK_BYTES, acceptBankFeedHoo
 import { MARKETPLACE_APP_PUSHES_PER_MINUTE, MARKETPLACE_PUSHES_PER_MINUTE, MARKETPLACE_PUSH_ADDRESS_PER_MINUTE, MAX_MARKETPLACE_PUSH_BYTES, acceptMarketplaceAppPush, acceptMarketplacePush, isMarketplaceHookKey } from './marketplace-push-hook.ts';
 import type { PartnerApp } from './marketplace-partner-app.ts';
 import {
+  BITBUCKET_EVENT_HEADER,
+  BITBUCKET_REQUEST_UUID_HEADER,
+  BITBUCKET_SIGNATURE_HEADER,
+  BITBUCKET_WEBHOOK_PATH,
   GITHUB_DELIVERY_HEADER,
   GITHUB_EVENT_HEADER,
   GITHUB_PAT_HOOK_BUDGET_PER_MINUTE,
@@ -204,6 +208,10 @@ import {
   GITHUB_SIGNATURE_HEADER,
   GITHUB_WEBHOOK_ADDRESS_LIMIT_PER_MINUTE,
   GITHUB_WEBHOOK_PATH,
+  GITLAB_EVENT_HEADER,
+  GITLAB_EVENT_UUID_HEADER,
+  GITLAB_TOKEN_HEADER,
+  GITLAB_WEBHOOK_PATH,
   MAX_GITHUB_WEBHOOK_BYTES,
   acceptGithubAppWebhook,
   acceptGithubPatHook,
@@ -1799,46 +1807,73 @@ export function createHttpApp(deps: HttpDeps) {
 
     const githubPatBroker = deps.channels?.broker ?? deps.broker;
     if (githubPatBroker && githubPatBroker.id !== 'none') {
-      app.post(
-        GITHUB_PAT_WEBHOOK_PATH,
-        async (c, next) => {
-          if (!isGithubHookKey(c.req.param('hookKey'))) return c.json({ code: 'NOT_FOUND' }, 404);
-          const decision = githubAddressLimit.take(clientBucket(clientIp(c, config.TRUSTED_PROXY_HOPS)));
-          if (!decision.allowed) {
-            warnIfUntrustedProxy(c, config.TRUSTED_PROXY_HOPS);
-            c.header('retry-after', String(decision.retryAfterSeconds));
-            return c.json({ code: 'RATE_LIMITED', retryAfterSeconds: decision.retryAfterSeconds }, 429);
-          }
-          await next();
-        },
-        bodyLimit({ maxSize: MAX_GITHUB_WEBHOOK_BYTES }),
-        async (c) => {
-          try {
-            const outcome = await acceptGithubPatHook(
-              runtime,
-              {
-                hookKey: c.req.param('hookKey'),
-                signature256: c.req.header(GITHUB_SIGNATURE_HEADER),
-                eventType: c.req.header(GITHUB_EVENT_HEADER),
-                deliveryId: c.req.header(GITHUB_DELIVERY_HEADER),
-                body: new Uint8Array(await c.req.arrayBuffer()),
-              },
-              githubPatHookBudget,
-              githubBilling,
-            );
-            if (outcome.status === 404) return c.json({ code: 'NOT_FOUND' }, 404);
-            if (outcome.status === 429) {
-              c.header('retry-after', String(outcome.retryAfterSeconds));
-              return c.json({ code: 'RATE_LIMITED', retryAfterSeconds: outcome.retryAfterSeconds }, 429);
+      const mountGitHookRoute = (
+        path: string,
+        provider: 'github_pat' | 'gitlab_pat' | 'bitbucket_token',
+        headers: { readonly sig: string; readonly event: string; readonly delivery: string },
+        logTag: string,
+      ) => {
+        app.post(
+          path,
+          async (c, next) => {
+            if (!isGithubHookKey(c.req.param('hookKey') ?? '')) return c.json({ code: 'NOT_FOUND' }, 404);
+            const decision = githubAddressLimit.take(clientBucket(clientIp(c, config.TRUSTED_PROXY_HOPS)));
+            if (!decision.allowed) {
+              warnIfUntrustedProxy(c, config.TRUSTED_PROXY_HOPS);
+              c.header('retry-after', String(decision.retryAfterSeconds));
+              return c.json({ code: 'RATE_LIMITED', retryAfterSeconds: decision.retryAfterSeconds }, 429);
             }
-            if (outcome.status === 202) return c.json({ queued: outcome.queued }, 202);
-            if (outcome.status === 200) return c.json({ ok: true, ignored: true }, 200);
-            return c.json({ code: outcome.code }, outcome.status);
-          } catch (error) {
-            console.error('[projects-github-hook] request failed:', error instanceof Error ? error.name : 'error');
-            return c.json({ code: 'INTERNAL' }, 500);
-          }
-        },
+            await next();
+          },
+          bodyLimit({ maxSize: MAX_GITHUB_WEBHOOK_BYTES }),
+          async (c) => {
+            try {
+              const outcome = await acceptGithubPatHook(
+                runtime,
+                {
+                  hookKey: c.req.param('hookKey') ?? '',
+                  provider,
+                  signature256: c.req.header(headers.sig),
+                  eventType: c.req.header(headers.event),
+                  deliveryId: c.req.header(headers.delivery),
+                  body: new Uint8Array(await c.req.arrayBuffer()),
+                },
+                githubPatHookBudget,
+                githubBilling,
+              );
+              if (outcome.status === 404) return c.json({ code: 'NOT_FOUND' }, 404);
+              if (outcome.status === 429) {
+                c.header('retry-after', String(outcome.retryAfterSeconds));
+                return c.json({ code: 'RATE_LIMITED', retryAfterSeconds: outcome.retryAfterSeconds }, 429);
+              }
+              if (outcome.status === 202) return c.json({ queued: outcome.queued }, 202);
+              if (outcome.status === 200) return c.json({ ok: true, ignored: true }, 200);
+              return c.json({ code: outcome.code }, outcome.status);
+            } catch (error) {
+              console.error(`[${logTag}] request failed:`, error instanceof Error ? error.name : 'error');
+              return c.json({ code: 'INTERNAL' }, 500);
+            }
+          },
+        );
+      };
+
+      mountGitHookRoute(
+        GITHUB_PAT_WEBHOOK_PATH,
+        'github_pat',
+        { sig: GITHUB_SIGNATURE_HEADER, event: GITHUB_EVENT_HEADER, delivery: GITHUB_DELIVERY_HEADER },
+        'projects-github-hook',
+      );
+      mountGitHookRoute(
+        GITLAB_WEBHOOK_PATH,
+        'gitlab_pat',
+        { sig: GITLAB_TOKEN_HEADER, event: GITLAB_EVENT_HEADER, delivery: GITLAB_EVENT_UUID_HEADER },
+        'projects-gitlab-hook',
+      );
+      mountGitHookRoute(
+        BITBUCKET_WEBHOOK_PATH,
+        'bitbucket_token',
+        { sig: BITBUCKET_SIGNATURE_HEADER, event: BITBUCKET_EVENT_HEADER, delivery: BITBUCKET_REQUEST_UUID_HEADER },
+        'projects-bitbucket-hook',
       );
     }
   }

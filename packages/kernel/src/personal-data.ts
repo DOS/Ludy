@@ -1216,6 +1216,11 @@ export const PERSONAL_DATA_COLUMNS = {
     handling: 'erase',
     reason: 'External GitHub handle on a linked issue or pull request; cleared to NULL when matched by an erasure probe',
   },
+  'ludy_projects.github_task_link.latest_commit_message': {
+    kind: 'free_text',
+    handling: 'erase',
+    reason: 'Latest commit subject line on a linked Git MR/PR, which may quote a person: mentions are replaced with a redaction marker',
+  },
   'ludy_projects.github_webhook_notice.body': {
     kind: 'free_text',
     handling: 'erase',
@@ -2915,6 +2920,7 @@ const SHORT_NUMBER_COLUMNS = new Set([
   'ludy_projects.project_triage_item.decline_reason',
   'ludy_projects.github_task_link.external_title',
   'ludy_projects.github_task_link.author_login',
+  'ludy_projects.github_task_link.latest_commit_message',
   'ludy_hr.candidate.notes',
   'ludy_hr.candidate.cv_filename',
   'ludy_hr.interview_scorecard.notes',
@@ -5290,21 +5296,28 @@ export const personalDataErase = defineCommand({
 
       const githubLinkTitle = freeTextMatch(probe, sql.ref('gtl.external_title'));
       const githubLinkAuthor = freeTextMatch(probe, sql.ref('gtl.author_login'));
-      const { rows: githubLinkRows } = await sql<{ external_title: boolean; author_login: boolean }>`
+      const githubLinkCommitMsg = freeTextMatch(probe, sql.ref('gtl.latest_commit_message'));
+      const { rows: githubLinkRows } = await sql<{ external_title: boolean; author_login: boolean; latest_commit_message: boolean }>`
         UPDATE ludy_projects.github_task_link gtl
            SET external_title = CASE WHEN ${githubLinkTitle} THEN COALESCE(
                  NULLIF(pg_catalog.btrim(pg_catalog.left(${freeTextRedact(probe, sql.ref('gtl.external_title'), REDACTED_MARK)}, 300)), ''),
                  ${REDACTED_MARK}
                ) ELSE gtl.external_title END,
                author_login = CASE WHEN gtl.author_login IS NOT NULL AND ${githubLinkAuthor} THEN NULL ELSE gtl.author_login END,
+               latest_commit_message = CASE WHEN gtl.latest_commit_message IS NOT NULL AND ${githubLinkCommitMsg} THEN COALESCE(
+                 NULLIF(pg_catalog.btrim(pg_catalog.left(${freeTextRedact(probe, sql.ref('gtl.latest_commit_message'), REDACTED_MARK)}, 200)), ''),
+                 ${REDACTED_MARK}
+               ) ELSE gtl.latest_commit_message END,
                updated_at = ${ctx.now}
           FROM ludy_projects.github_task_link o
          WHERE o.org_id = gtl.org_id AND o.id = gtl.id AND gtl.org_id = ${ctx.orgId}::uuid
-           AND (${githubLinkTitle} OR (gtl.author_login IS NOT NULL AND ${githubLinkAuthor}))
+           AND (${githubLinkTitle} OR (gtl.author_login IS NOT NULL AND ${githubLinkAuthor}) OR (gtl.latest_commit_message IS NOT NULL AND ${githubLinkCommitMsg}))
          RETURNING ${freeTextMatch(probe, sql.ref('o.external_title'))} AS external_title,
-                   (o.author_login IS NOT NULL AND ${freeTextMatch(probe, sql.ref('o.author_login'))}) AS author_login`.execute(ctx.trx);
+                   (o.author_login IS NOT NULL AND ${freeTextMatch(probe, sql.ref('o.author_login'))}) AS author_login,
+                   (o.latest_commit_message IS NOT NULL AND ${freeTextMatch(probe, sql.ref('o.latest_commit_message'))}) AS latest_commit_message`.execute(ctx.trx);
       add('ludy_projects.github_task_link.external_title', githubLinkRows.filter((r) => r.external_title).length);
       add('ludy_projects.github_task_link.author_login', githubLinkRows.filter((r) => r.author_login).length);
+      add('ludy_projects.github_task_link.latest_commit_message', githubLinkRows.filter((r) => r.latest_commit_message).length);
 
       // Recruiting candidate notes, CV filenames, scorecard notes, and offer notes that quote the person (#3425, #5383): replace mentions.
       const candidateNotes = freeTextMatch(probe, sql.ref('c.notes'));

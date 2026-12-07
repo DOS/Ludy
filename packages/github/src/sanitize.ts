@@ -2,7 +2,9 @@
 // Sanitization helpers for untrusted GitHub payloads (ADR-0018, ADR-0060 D5).
 
 const REPO_FULL_NAME_RE = /^[A-Za-z0-9_.-]{1,100}\/[A-Za-z0-9_.-]{1,100}$/;
-const GITHUB_LOGIN_RE = /^[A-Za-z0-9-]{1,100}(?:\[bot\])?$/;
+const GITLAB_REPO_FULL_NAME_RE = /^[A-Za-z0-9_.-]{1,100}(?:\/[A-Za-z0-9_.-]{1,100}){1,10}$/;
+const GITHUB_LOGIN_RE = /^[A-Za-z0-9_.-]{1,100}(?:\[bot\])?$/;
+const COMMIT_SHA_RE = /^[0-9a-f]{7,40}$/i;
 const GITHUB_ITEM_URL_RE = /^https:\/\/github\.com\/([A-Za-z0-9_.-]{1,100})\/([A-Za-z0-9_.-]{1,100})\/(issues|pull)\/([1-9][0-9]{0,8})(?:[?#].*)?$/;
 
 const stripControlChars = (value: string): string => {
@@ -44,6 +46,28 @@ export function normalizeRepoFullName(raw: string): string | null {
   const repo = trimmed.slice(slash + 1);
   if (owner === '.' || owner === '..' || repo === '.' || repo === '..') return null;
   return `${owner}/${repo}`;
+}
+
+export function normalizeGitlabRepoPath(raw: string): string | null {
+  const trimmed = raw.trim();
+  if (trimmed.length > 255 || !GITLAB_REPO_FULL_NAME_RE.test(trimmed)) return null;
+  const segments = trimmed.split('/');
+  if (segments.length < 2 || segments.length > 11) return null;
+  if (segments.some((seg) => seg === '.' || seg === '..' || seg.length === 0)) return null;
+  return segments.join('/');
+}
+
+export function sanitizeCommitSha(raw: string | null | undefined): string | null {
+  if (!raw) return null;
+  const trimmed = raw.trim();
+  return COMMIT_SHA_RE.test(trimmed) ? trimmed.toLowerCase() : null;
+}
+
+export function sanitizeCommitMessage(raw: string | null | undefined): string | null {
+  if (!raw) return null;
+  const firstLine = raw.split(/\r?\n/)[0] ?? '';
+  const cleaned = sanitizeGithubText(firstLine, 200);
+  return cleaned.length > 0 ? cleaned : null;
 }
 
 export function sanitizeGithubLogin(raw: string | null | undefined): string | null {

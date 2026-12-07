@@ -2592,6 +2592,8 @@ export type ProjectsProjectTriageItemTable = Refine<
   }
 >;
 
+export const GIT_PROVIDERS = ['github', 'gitlab', 'bitbucket'] as const;
+export type GitProvider = (typeof GIT_PROVIDERS)[number];
 export const GITHUB_TASK_LINK_KINDS = ['issue', 'pull_request'] as const;
 export type GithubTaskLinkKind = (typeof GITHUB_TASK_LINK_KINDS)[number];
 export const GITHUB_EXTERNAL_STATES = ['open', 'closed', 'merged', 'draft'] as const;
@@ -2604,9 +2606,22 @@ export const GITHUB_REVIEW_STATES = ['pending', 'approved', 'changes_requested',
 export type GithubReviewState = (typeof GITHUB_REVIEW_STATES)[number];
 export const GITHUB_CI_STATES = ['pending', 'success', 'failure', 'neutral'] as const;
 export type GithubCiState = (typeof GITHUB_CI_STATES)[number];
+export type ProjectsGithubProjectBindingTable = Refine<
+  G.ProjectsGithubProjectBindingTable,
+  {
+    provider: ColumnType<GitProvider, GitProvider | undefined, GitProvider>;
+  }
+>;
+export type ProjectsGithubProjectRepoTable = Refine<
+  G.ProjectsGithubProjectRepoTable,
+  {
+    provider: ColumnType<GitProvider, GitProvider | undefined, GitProvider>;
+  }
+>;
 export type ProjectsGithubTaskLinkTable = Refine<
   G.ProjectsGithubTaskLinkTable,
   {
+    provider: ColumnType<GitProvider, GitProvider | undefined, GitProvider>;
     kind: GithubTaskLinkKind;
     external_state: GithubExternalState;
     last_outbound_state: GithubOutboundState | null;
@@ -3041,6 +3056,8 @@ type Refined = Tables<{
   'ludy_notes.notebook': NotesNotebookTable;
   'ludy_notes.todo': NotesTodoTable;
   'ludy_notes.todo_feed': NotesTodoFeedTable;
+  'ludy_projects.github_project_binding': ProjectsGithubProjectBindingTable;
+  'ludy_projects.github_project_repo': ProjectsGithubProjectRepoTable;
   'ludy_projects.github_task_link': ProjectsGithubTaskLinkTable;
   'ludy_projects.portal_feedback': ProjectsPortalFeedbackTable;
   'ludy_projects.portal_update': ProjectsPortalUpdateTable;
