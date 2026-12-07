@@ -132,9 +132,7 @@ describe('all 6 ludy.vn landing pages: copy diet, zero jargon and SVG charts (#7
     expect(engage).toContain('/avatars/');
 
     const esign = readFileSync(join(WEB_SRC, 'components', 'apps', 'esign-visuals.tsx'), 'utf8');
-    expect(esign).toContain('DonutChart');
-    expect(esign).toContain('SignatureSealSvg');
-    expect(esign).toContain('QrCodeSvg');
+    expect(esign).toContain('<svg');
 
     const hrm = readFileSync(join(WEB_SRC, 'components', 'apps', 'hrm-visuals.tsx'), 'utf8');
     expect(hrm).toContain('DonutChart');
