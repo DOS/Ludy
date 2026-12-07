@@ -1645,6 +1645,8 @@ export const KERNEL_ERROR_CODES = [
   'STOCK_CLOSE_STALE',
   'STOCK_CLOSE_UNSUPPORTED',
   'STOCK_CLOSE_ENTRY',
+  // Stock costing method policy (#7039, Refs #2525).
+  'STOCK_COSTING_YEAR_LOCKED',
   // The count of stock (#2513 part b).
   'STOCK_COUNT_NOT_FOUND',
   'STOCK_COUNT_NOT_DRAFT',
