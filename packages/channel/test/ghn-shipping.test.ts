@@ -17,7 +17,7 @@ describe('GhnShippingAdapter (#6823)', () => {
   it('quotes a shipping fee from GHN and returns a decimal string', async () => {
     let seenUrl = '';
     let seenHeaders: Record<string, string> = {};
-    let seenRedirect: RequestRedirect | undefined;
+    let seenRedirect: string | undefined;
     const adapter = createGhnShippingAdapter(async (url, init) => {
       seenUrl = String(url);
       seenHeaders = (init?.headers ?? {}) as Record<string, string>;

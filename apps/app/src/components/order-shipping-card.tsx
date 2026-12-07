@@ -13,13 +13,12 @@ import { Button } from '@ludy/ui/components/button';
 import { Input } from '@ludy/ui/components/input';
 import { useLocaleSetting } from '../i18n/provider.tsx';
 import { formatMoney } from '../lib/format.ts';
-import { errorMessage, useOrgApi } from '../lib/api.ts';
+import { errorMessage, orpc } from '../lib/api.ts';
 import { useOrgPermissions } from '../lib/permissions.ts';
 
 export function OrderShippingPanel({ orderId, orderNumber, canEdit }: { orderId: string; orderNumber: string; canEdit: boolean }) {
   const t = useTranslations('quotes.orders.shipping');
   const { locale } = useLocaleSetting();
-  const { orpc } = useOrgApi();
   const { role } = useOrgPermissions();
   const canManage = role === 'owner' || role === 'admin';
   const isOwner = role === 'owner';
