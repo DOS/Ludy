@@ -6,7 +6,8 @@
 #
 #   deploy.sh deploy --release <id> --image <repo@sha256:...> --extract-image <repo@sha256:...>
 #                    --media-image <repo@sha256:...> --compose <file>
-#                    [--build <id>] [--auth-settings <file>] [--modules <list>] [--dir <dir>] [--env-file <file>]
+#                    [--build <id>] [--auth-settings <file>] [--modules <list>] [--meetings-ai-settings <file>]
+#                    [--dir <dir>] [--env-file <file>]
 #                    [--registry <host> --registry-user <user> --registry-password-stdin]
 #   deploy.sh rollback [--dir <dir>] [--env-file <file>]
 #   deploy.sh status   [--dir <dir>]
@@ -14,6 +15,7 @@
 #   deploy.sh check-app-build <app url> <expected build> [api url]
 #   deploy.sh check-auth-settings <file>
 #   deploy.sh check-modules <list>
+#   deploy.sh check-meetings-ai <file>
 #
 # compose.pilot.yml (the pilot's split API and worker, #2133) is taken from the directory of the --compose file and
 # staged with the release; the host chooses the layout by listing it in COMPOSE_FILE of the env file. A --compose file
@@ -22,8 +24,10 @@
 # --auth-settings (#2704, "The pilot's identity provider settings" below): writes the pilot's remote identity provider settings
 # into the env file, after a dated private copy of it, and puts that copy back when the deploy fails or the release is
 # rolled back. --modules (#3531): writes LUDY_MODULES=<list> into the env file with the same single dated backup and
-# rollback behavior (composing into one backup when both are given). Without them the env file is never edited (apart from
-# the context token key).
+# rollback behavior. --meetings-ai-settings (#7037): writes the allowlisted meetings AI settings (MEETINGS_SUMMARY,
+# MEETINGS_TRANSCRIBE, TRANSCRIBE_BASE_URL, TRANSCRIBE_MODEL, TRANSCRIBE_API_MODE, AI_PRICE_AUDIO_PER_MIN, and optional
+# TRANSCRIBE_API_KEY) into the env file, composing into the same single dated backup and rollback behavior. Without them
+# the env file is never edited (apart from the context token key).
 #
 # Smoke: the checks a user needs to sign in (health, readiness, config, Supabase Auth, the sign-in page), and, with
 # SMOKE_EMAIL, SMOKE_PASSWORD and SMOKE_ORG set, an account step that signs in and uploads one synthetic e-invoice
@@ -4252,6 +4256,132 @@ auth_oauth_check() {
   ((ok))
 }
 
+# ---------------------------------------------------------------------------------------------------------------
+# Opt-in meetings AI settings (#7037, docs/runbooks/meetings-ai.md). Writes the allowlisted meetings AI settings
+# into the host's env file via --meetings-ai-settings <file> using the same single dated backup and rollback path
+# as --auth-settings and --modules. Every error names the setting, never its value.
+MEETINGS_AI_SETTING_NAMES=(MEETINGS_SUMMARY MEETINGS_TRANSCRIBE TRANSCRIBE_BASE_URL TRANSCRIBE_MODEL TRANSCRIBE_API_MODE AI_PRICE_AUDIO_PER_MIN TRANSCRIBE_API_KEY)
+MEETINGS_AI_NON_SECRET_NAMES=(MEETINGS_SUMMARY MEETINGS_TRANSCRIBE TRANSCRIBE_BASE_URL TRANSCRIBE_MODEL TRANSCRIBE_API_MODE AI_PRICE_AUDIO_PER_MIN)
+MEETINGS_AI_LINES=()
+MEETINGS_AI_MODEL_RE='^[A-Za-z0-9._:/-]{1,128}$'
+MEETINGS_AI_PRICE_RE='^[0-9]{1,6}(\.[0-9]{1,6})?$'
+
+# 1..512 printable ASCII non-whitespace chars without quotes, backslash, or shell/dotenv chars.
+meetings_ai_api_key_ok() {
+  local LC_ALL=C value="$1" bad=$'\'"\\$`#<>;&|(){}*?' i
+  [ "${#value}" -ge 1 ] && [ "${#value}" -le 512 ] || return 1
+  [[ "$value" =~ ^[!-~]+$ ]] || return 1
+  for ((i = 0; i < ${#bad}; i++)); do
+    [[ "$value" != *"${bad:i:1}"* ]] || return 1
+  done
+}
+
+# meetings_ai_settings_load <file>: checks the file with shell builtins only and builds MEETINGS_AI_LINES.
+# Prints the names that fail, never a value. Returns 1 when anything fails.
+meetings_ai_settings_load() {
+  local LC_ALL=C file="$1" line key value name known bad=0 seen_count=0
+  declare -gA MEETINGS_AI_SET=()
+  MEETINGS_AI_LINES=()
+  if [ -L "$file" ] || ! [ -f "$file" ] || ! [ -r "$file" ]; then
+    err "the meetings AI settings file is not a readable regular file: $file"
+    return 1
+  fi
+  while IFS= read -r line || [ -n "$line" ]; do
+    [ -n "$line" ] || continue
+    if ! [[ "$line" =~ ^([A-Z][A-Z0-9_]{0,63})=(.*)$ ]]; then
+      err 'a line of the meetings AI settings is not NAME=value'
+      bad=1
+      continue
+    fi
+    key="${BASH_REMATCH[1]}"
+    value="${BASH_REMATCH[2]}"
+    known=0
+    for name in "${MEETINGS_AI_SETTING_NAMES[@]}"; do
+      if [ "$name" = "$key" ]; then known=1; fi
+    done
+    if ((known == 0)); then
+      err "unknown meetings AI setting $key"
+      bad=1
+    elif [ -n "${MEETINGS_AI_SET[$key]+x}" ]; then
+      err "meetings AI setting $key is given twice"
+      bad=1
+    else
+      MEETINGS_AI_SET[$key]="$value"
+      seen_count=$((seen_count + 1))
+    fi
+  done <"$file"
+  if ((seen_count == 0)) && ((bad == 0)); then
+    err 'the meetings AI settings file is empty'
+    return 1
+  fi
+  ((bad == 0)) || return 1
+
+  if [ -z "${MEETINGS_AI_SET[MEETINGS_SUMMARY]+x}" ]; then MEETINGS_AI_SET[MEETINGS_SUMMARY]='off'; fi
+  if [ -z "${MEETINGS_AI_SET[MEETINGS_TRANSCRIBE]+x}" ]; then MEETINGS_AI_SET[MEETINGS_TRANSCRIBE]='off'; fi
+  if [ -z "${MEETINGS_AI_SET[TRANSCRIBE_BASE_URL]+x}" ]; then MEETINGS_AI_SET[TRANSCRIBE_BASE_URL]=''; fi
+  if [ -z "${MEETINGS_AI_SET[TRANSCRIBE_MODEL]+x}" ]; then MEETINGS_AI_SET[TRANSCRIBE_MODEL]=''; fi
+  if [ -z "${MEETINGS_AI_SET[TRANSCRIBE_API_MODE]+x}" ]; then MEETINGS_AI_SET[TRANSCRIBE_API_MODE]='audio_transcriptions'; fi
+  if [ -z "${MEETINGS_AI_SET[AI_PRICE_AUDIO_PER_MIN]+x}" ]; then MEETINGS_AI_SET[AI_PRICE_AUDIO_PER_MIN]='0'; fi
+
+  if [ "${MEETINGS_AI_SET[MEETINGS_SUMMARY]}" != on ] && [ "${MEETINGS_AI_SET[MEETINGS_SUMMARY]}" != off ]; then
+    err 'MEETINGS_SUMMARY must be on or off'
+    bad=1
+  fi
+  if [ "${MEETINGS_AI_SET[MEETINGS_TRANSCRIBE]}" != on ] && [ "${MEETINGS_AI_SET[MEETINGS_TRANSCRIBE]}" != off ]; then
+    err 'MEETINGS_TRANSCRIBE must be on or off'
+    bad=1
+  fi
+  if [ "${MEETINGS_AI_SET[TRANSCRIBE_API_MODE]}" != audio_transcriptions ] && [ "${MEETINGS_AI_SET[TRANSCRIBE_API_MODE]}" != chat_input_audio ]; then
+    err 'TRANSCRIBE_API_MODE must be audio_transcriptions or chat_input_audio'
+    bad=1
+  fi
+  if [ -n "${MEETINGS_AI_SET[TRANSCRIBE_BASE_URL]}" ] && ! auth_url_ok "${MEETINGS_AI_SET[TRANSCRIBE_BASE_URL]}"; then
+    err 'TRANSCRIBE_BASE_URL must be an https address of a public host name, with a plain path and no query, fragment or user'
+    bad=1
+  fi
+  if [ -n "${MEETINGS_AI_SET[TRANSCRIBE_MODEL]}" ] && ! [[ "${MEETINGS_AI_SET[TRANSCRIBE_MODEL]}" =~ $MEETINGS_AI_MODEL_RE ]]; then
+    err 'TRANSCRIBE_MODEL must be 1 to 128 characters of letters, digits, dot, underscore, colon, slash and dash'
+    bad=1
+  fi
+  if ! [[ "${MEETINGS_AI_SET[AI_PRICE_AUDIO_PER_MIN]}" =~ $MEETINGS_AI_PRICE_RE ]]; then
+    err 'AI_PRICE_AUDIO_PER_MIN must be a non-negative decimal (up to 6 integer and 6 fractional digits)'
+    bad=1
+  fi
+  if [ -n "${MEETINGS_AI_SET[TRANSCRIBE_API_KEY]:-}" ] && ! meetings_ai_api_key_ok "${MEETINGS_AI_SET[TRANSCRIBE_API_KEY]}"; then
+    err 'TRANSCRIBE_API_KEY must be 1 to 512 printable ASCII non-whitespace characters with no quotes, backslash or shell characters'
+    bad=1
+  fi
+  if [ "${MEETINGS_AI_SET[MEETINGS_TRANSCRIBE]}" = on ]; then
+    if [ -z "${MEETINGS_AI_SET[TRANSCRIBE_BASE_URL]}" ]; then
+      err 'TRANSCRIBE_BASE_URL is required when MEETINGS_TRANSCRIBE is on'
+      bad=1
+    fi
+    if [ -z "${MEETINGS_AI_SET[TRANSCRIBE_MODEL]}" ]; then
+      err 'TRANSCRIBE_MODEL is required when MEETINGS_TRANSCRIBE is on'
+      bad=1
+    fi
+    if ! [[ "${MEETINGS_AI_SET[AI_PRICE_AUDIO_PER_MIN]}" =~ $MEETINGS_AI_PRICE_RE ]] || ! [[ "${MEETINGS_AI_SET[AI_PRICE_AUDIO_PER_MIN]}" =~ [1-9] ]]; then
+      err 'AI_PRICE_AUDIO_PER_MIN must be a positive decimal when MEETINGS_TRANSCRIBE is on'
+      bad=1
+    fi
+  fi
+  ((bad == 0)) || return 1
+
+  for name in "${MEETINGS_AI_NON_SECRET_NAMES[@]}"; do
+    MEETINGS_AI_LINES+=("$name=${MEETINGS_AI_SET[$name]}")
+  done
+  if [ -n "${MEETINGS_AI_SET[TRANSCRIBE_API_KEY]:-}" ]; then
+    MEETINGS_AI_LINES+=("TRANSCRIBE_API_KEY=${MEETINGS_AI_SET[TRANSCRIBE_API_KEY]}")
+  fi
+}
+
+# The names a meetings AI settings file would set, for the log (never values).
+meetings_ai_set_names() {
+  local line out=''
+  for line in "${MEETINGS_AI_LINES[@]}"; do out+="${out:+ }${line%%=*}"; done
+  printf '%s' "$out"
+}
+
 # The dated copy of the env file, and whether this run replaced the file. Set by apply_env_settings; restore_env puts the copy back.
 ENV_BACKUP='' ENV_CHANGED=0 ENV_WRITING=0 ENV_TMP='' ENV_WRITTEN_DIGEST='' ENV_UNDO='' ENV_UNDO_KIND='' ENV_RECORD='' ENV_PRE_DIGEST='' ENV_CHANGE_LABEL='the identity provider settings'
 
@@ -4283,7 +4413,11 @@ restore_env_of() {
   read -r rel path digest < <(read_state env-backup) || true
   [ -n "$rel" ] && [ "$rel" = "$1" ] || return 0
   kind="$(read_state env-backup-kind)"
-  if [ "$kind" = module ]; then ENV_CHANGE_LABEL='the module settings'; else ENV_CHANGE_LABEL='the identity provider settings'; fi
+  case "$kind" in
+    module) ENV_CHANGE_LABEL='the module settings' ;;
+    meetings-ai) ENV_CHANGE_LABEL='the meetings AI settings' ;;
+    *) ENV_CHANGE_LABEL='the identity provider settings' ;;
+  esac
   ENV_UNDO_KIND="$kind"
   ENV_RECORD="$rel $path $digest"
   rm -f "$(state_dir)/env-backup" "$(state_dir)/env-backup-kind"
@@ -4384,14 +4518,15 @@ auth_settings_probe() {
   ((ok))
 }
 
-# apply_env_settings <has_auth 0|1> <has_modules 0|1> <modules_list>: writes AUTH_LINES and/or LUDY_MODULES=<list>
-# into $ENV_FILE in one atomic pass, after keeping a single dated copy next to it (mode 600).
+# apply_env_settings <has_auth 0|1> <has_modules 0|1> <modules_list> [has_meetings_ai 0|1]: writes AUTH_LINES,
+# LUDY_MODULES=<list>, and/or MEETINGS_AI_LINES into $ENV_FILE in one atomic pass, after keeping a single dated copy
+# next to it (mode 600).
 # Returns 0 (done, or the file already had exactly these settings: then no copy is made), 1 (nothing changed) or 2 (the write
 # failed and the file could not be put back: the copy is kept and named).
 apply_env_settings() {
   # Never traced: a `set -x` of a caller would print the values.
   { set +x; } 2>/dev/null
-  local has_auth="$1" has_modules="$2" modules_list="${3:-}"
+  local has_auth="$1" has_modules="$2" modules_list="${3:-}" has_meetings_ai="${4:-0}"
   local line key cr='' lines stamp removed='' name found written_count=0 mod_line=0 n=0 mod_seen=0
   local -A managed=() dropped=() kept=()
   local -a gone=() written=()
@@ -4408,6 +4543,14 @@ apply_env_settings() {
     done
     for key in AUTH_SESSION_CHECK AUTH_UPSTREAM_URL "${AUTH_SETTING_DROPPED[@]}"; do managed[$key]=1; done
     for key in "${AUTH_SETTING_DROPPED[@]}"; do dropped[$key]=1; done
+  fi
+  if ((has_meetings_ai)); then
+    for key in "${MEETINGS_AI_NON_SECRET_NAMES[@]}"; do
+      managed[$key]=1
+    done
+    if [ -n "${MEETINGS_AI_SET[TRANSCRIBE_API_KEY]:-}" ]; then
+      managed[TRANSCRIBE_API_KEY]=1
+    fi
   fi
   # Pre-scan for CRLF endings across the whole file and the last LUDY_MODULES assignment line.
   local in_quote='' skip_cont=0 opens_q='' rhs_raw=''
@@ -4450,7 +4593,7 @@ apply_env_settings() {
         rhs_raw="${BASH_REMATCH[3]}"
         opens_q=''
         if deploy_dotenv_rhs_open_quote "$rhs_raw"; then opens_q="$DEPLOY_OPEN_QUOTE"; fi
-        if ((has_auth)) && [ -n "${managed[$key]:-}" ]; then
+        if { ((has_auth)) || ((has_meetings_ai)); } && [ -n "${managed[$key]:-}" ]; then
           if [ -n "${dropped[$key]:-}" ]; then gone+=("$key"); fi
           if [ -n "$opens_q" ]; then in_quote="$opens_q"; skip_cont=1; fi
           continue
@@ -4476,6 +4619,12 @@ apply_env_settings() {
     # Lines added to a file with Windows line breaks get them too.
     if ((has_auth)); then
       for line in "${AUTH_LINES[@]}"; do
+        printf '%s%s\n' "$line" "$cr"
+        written_count=$((written_count + 1))
+      done
+    fi
+    if ((has_meetings_ai)); then
+      for line in "${MEETINGS_AI_LINES[@]}"; do
         printf '%s%s\n' "$line" "$cr"
         written_count=$((written_count + 1))
       done
@@ -4528,9 +4677,25 @@ apply_env_settings() {
       fi
     done
   fi
+  if ((has_meetings_ai)); then
+    for line in "${MEETINGS_AI_LINES[@]}"; do
+      found=0
+      for key in "${written[@]}"; do
+        if [ "$key" = "$line$cr" ]; then
+          found=1
+          break
+        fi
+      done
+      if ((found == 0)); then
+        err 'the new env file is incomplete; the env file was not touched'
+        return 1
+      fi
+    done
+  fi
   if cmp -s "$ENV_TMP" "$ENV_FILE"; then
     if ((has_auth)); then log "identity provider settings already in $ENV_FILE: nothing to write"; fi
     if ((has_modules)); then log "module settings already in $ENV_FILE: nothing to write"; fi
+    if ((has_meetings_ai)); then log "meetings AI settings already in $ENV_FILE: nothing to write"; fi
     rm -f "$ENV_TMP"
     ENV_TMP=''
     return 0
@@ -4581,6 +4746,9 @@ apply_env_settings() {
   fi
   if ((has_modules)); then
     log "module settings written to $ENV_FILE: LUDY_MODULES=$modules_list; the previous file is $ENV_BACKUP (mode 600)"
+  fi
+  if ((has_meetings_ai)); then
+    log "meetings AI settings written to $ENV_FILE; set: $(meetings_ai_set_names); the previous file is $ENV_BACKUP (mode 600)"
   fi
 }
 
@@ -4825,7 +4993,7 @@ read_registry_password() {
 }
 
 do_deploy() {
-  local release="" image="" extract="" media="" compose="" build="" build_given=0 auth_settings="" modules_list="" modules_given=0
+  local release="" image="" extract="" media="" compose="" build="" build_given=0 auth_settings="" modules_list="" modules_given=0 meetings_ai_settings="" meetings_ai_given=0
   while (($# > 0)); do
     case "$1" in
       --release) release="${2:-}"; shift 2 ;;
@@ -4835,6 +5003,12 @@ do_deploy() {
       --compose) compose="${2:-}"; shift 2 ;;
       --build) build="${2:-}"; build_given=1; shift 2 ;;
       --auth-settings) auth_settings="${2:-}"; shift 2 ;;
+      --meetings-ai-settings)
+        (($# >= 2)) || die "$EXIT_USAGE" '--meetings-ai-settings requires a file path'
+        meetings_ai_settings="$2"
+        meetings_ai_given=1
+        shift 2
+        ;;
       --modules)
         (($# >= 2)) || die "$EXIT_USAGE" '--modules requires a comma-separated module list'
         modules_list="$2"
@@ -4878,15 +5052,34 @@ do_deploy() {
     # The OAuth App settings as the env file would hold them (#4713), the carried ones included: refused before anything is pulled.
     auth_oauth_check || die "$EXIT_USAGE" 'the identity provider settings do not fit the env file (see above); nothing was changed'
   fi
+  # The meetings AI settings are checked before anything is pulled or changed (#7037): a bad value stops the deploy here.
+  if ((meetings_ai_given)); then
+    valid_path "$meetings_ai_settings" || die "$EXIT_USAGE" "--meetings-ai-settings must be an absolute path without spaces: '$meetings_ai_settings'"
+    case "/$meetings_ai_settings/" in
+      */../*) die "$EXIT_USAGE" "--meetings-ai-settings must not contain '..': '$meetings_ai_settings'" ;;
+    esac
+    if [ "$meetings_ai_settings" -ef "${ENV_FILE:-$DEPLOY_DIR/.env}" ] || [ "$meetings_ai_settings" -ef "$compose" ]; then
+      die "$EXIT_USAGE" '--meetings-ai-settings is the settings file the workflow uploads, not the env file or the compose file; nothing was changed'
+    fi
+    local meetings_incoming=0 meetings_under="${meetings_ai_settings#"$DEPLOY_DIR"/.deploy/incoming/}"
+    if [ "$meetings_under" != "$meetings_ai_settings" ] && [[ "$meetings_under" =~ ^[A-Za-z0-9_-][A-Za-z0-9._-]*/meetings-ai-settings\.env$ ]] && [[ "$meetings_under" != *..* ]] && [ -f "$meetings_ai_settings" ] && [ ! -L "$meetings_ai_settings" ]; then meetings_incoming=1; fi
+    if ! meetings_ai_settings_load "$meetings_ai_settings"; then
+      if ((meetings_incoming)); then rm -f "$meetings_ai_settings"; fi
+      die "$EXIT_USAGE" 'the meetings AI settings are not valid (see above); nothing was changed'
+    fi
+    if ((meetings_incoming)); then rm -f "$meetings_ai_settings"; fi
+  fi
   if [ -n "$auth_settings" ]; then
     ENV_CHANGE_LABEL='the identity provider settings'
   elif ((modules_given)); then
     ENV_CHANGE_LABEL='the module settings'
+  elif [ -n "$meetings_ai_settings" ]; then
+    ENV_CHANGE_LABEL='the meetings AI settings'
   fi
   read_registry_password
   preflight
   retired_env_preflight
-  if [ -n "$auth_settings" ] || ((modules_given)); then
+  if [ -n "$auth_settings" ] || ((modules_given)) || [ -n "$meetings_ai_settings" ]; then
     # Found out now: a write that fails halfway is the one thing that can leave the env file broken.
     { [ -w "$ENV_FILE" ] && [ -w "$(dirname "$ENV_FILE")" ]; } || die "$EXIT_USAGE" "$ENV_CHANGE_LABEL need $ENV_FILE and its directory writable by the deploy user (the dated copy goes next to it); nothing was changed"
   fi
@@ -4920,6 +5113,9 @@ do_deploy() {
     SMOKE_EXPECT_MODULES="$modules_list"
   else
     SMOKE_EXPECT_MODULES=''
+  fi
+  if [ -n "$meetings_ai_settings" ]; then
+    log "meetings AI settings given: $(meetings_ai_set_names)"
   fi
 
   # Stage the release (before anything changes, so a failure here leaves the running stack alone).
@@ -5141,12 +5337,13 @@ do_deploy() {
     die "$EXIT_FAILED" "migrations failed; the services were not changed${current:+ ($current still runs)}. Fix forward with a new migration"
   fi
 
-  # The identity provider and module settings go into the env file now, after the migration (forward only, it needs none of them) and right
+  # The identity provider, module, and meetings AI settings go into the env file now, after the migration (forward only, it needs none of them) and right
   # before the services are recreated with them. Anything that fails from here puts the dated copy back (recover).
-  if [ -n "$auth_settings" ] || ((modules_given)); then
-    local applied=0 has_auth=0
+  if [ -n "$auth_settings" ] || ((modules_given)) || [ -n "$meetings_ai_settings" ]; then
+    local applied=0 has_auth=0 has_meetings_ai=0
     if [ -n "$auth_settings" ]; then has_auth=1; fi
-    apply_env_settings "$has_auth" "$modules_given" "$modules_list" || applied=$?
+    if [ -n "$meetings_ai_settings" ]; then has_meetings_ai=1; fi
+    apply_env_settings "$has_auth" "$modules_given" "$modules_list" "$has_meetings_ai" || applied=$?
     if ((applied == 2)); then
       if [ -n "$current" ]; then activate "$current"; fi
       if [ -n "$active_proj" ]; then write_state project "$active_proj"; fi
@@ -5231,7 +5428,10 @@ do_deploy() {
     read -r first_rel first_path first_digest < <(read_state env-backup) || true
     if [ "$first_rel" != "$name" ]; then
       (umask 077; write_state env-backup "$name $ENV_BACKUP $ENV_WRITTEN_DIGEST")
-      if [ -n "$auth_settings" ]; then rm -f "$(state_dir)/env-backup-kind"; else (umask 077; write_state env-backup-kind module); fi
+      if [ -n "$auth_settings" ]; then rm -f "$(state_dir)/env-backup-kind"
+      elif ((modules_given)); then (umask 077; write_state env-backup-kind module)
+      elif [ -n "$meetings_ai_settings" ]; then (umask 077; write_state env-backup-kind meetings-ai)
+      fi
     elif [ "$first_digest" = "$ENV_PRE_DIGEST" ] && valid_path "$first_path" && [ -f "$first_path" ]; then
       (umask 077; write_state env-backup "$name $first_path $ENV_WRITTEN_DIGEST")
       if [ -n "$auth_settings" ]; then rm -f "$(state_dir)/env-backup-kind"; fi
@@ -5246,7 +5446,7 @@ do_deploy() {
   fi
   record "deploy $name ok image=$image extract=$extract media=$media$([ "$ENV_CHANGED" = 1 ] && echo ' env=changed')"
   prune_releases
-  if [ "$ENV_CHANGED" = 1 ] || [ -n "$auth_settings" ] || ((modules_given)); then prune_env_backups; fi
+  if [ "$ENV_CHANGED" = 1 ] || [ -n "$auth_settings" ] || ((modules_given)) || [ -n "$meetings_ai_settings" ]; then prune_env_backups; fi
   log "deployed $release ($name)"
 }
 
@@ -5439,6 +5639,11 @@ main() {
       modules_validate "$1" || die "$EXIT_USAGE" 'the module list is not valid (see above)'
       log "module settings ok: LUDY_MODULES=$1"
       ;;
+    check-meetings-ai)
+      (($# == 1)) || die "$EXIT_USAGE" 'usage: deploy.sh check-meetings-ai <file>'
+      meetings_ai_settings_load "$1" || die "$EXIT_USAGE" 'the meetings AI settings are not valid (see above)'
+      log "meetings AI settings ok; they set: $(meetings_ai_set_names)"
+      ;;
     smoke)
       [ -n "${1:-}" ] || die "$EXIT_USAGE" 'usage: deploy.sh smoke <base url> [build id]'
       [ -z "${2:-}" ] || valid_build "$2" || die "$EXIT_USAGE" "the build id must match [A-Za-z0-9._-]{1,64}: '$2'"
@@ -5448,7 +5653,7 @@ main() {
       (($# >= 2 && $# <= 3)) || die "$EXIT_USAGE" 'usage: deploy.sh check-app-build <app url> <expected build> [api url]'
       check_app_build "$1" "$2" "${3:-}" || exit "$EXIT_FAILED"
       ;;
-    *) die "$EXIT_USAGE" 'usage: deploy.sh deploy|rollback|status|smoke|check-app-build|check-auth-settings|check-modules (see the header of this file)' ;;
+    *) die "$EXIT_USAGE" 'usage: deploy.sh deploy|rollback|status|smoke|check-app-build|check-auth-settings|check-modules|check-meetings-ai (see the header of this file)' ;;
   esac
 }
 

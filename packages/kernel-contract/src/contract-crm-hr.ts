@@ -238,6 +238,8 @@ import {
   zHrPayrollDiffExplained,
   zHrPayrollPreviewDiff,
   zHrPayrollPreviewDiffAsk,
+  zHrPayrollVietQrList,
+  zHrPayrollVietQrQuery,
   zHrPayslip,
   zHrPayslipRef,
   zHrRunApplyThirteenthMonth,
@@ -1414,6 +1416,8 @@ export const hrContract = {
     // Stage 14C (S14-3, #6973): Department personnel cost summary & accounting Excel export from locked payroll runs and approved trip expenses.
     departmentCostSummary: oc.input(zHrDepartmentCostAsk).output(zHrDepartmentCostResult),
     departmentCostExport: oc.input(zHrDepartmentCostExportAsk).output(zHrDepartmentCostExportResult),
+    // Stage 11E (S11-5, #7023): Per-employee VietQR payloads for Micro-SME approved runs (sensitive, step-up).
+    vietqrList: oc.input(zHrPayrollVietQrQuery).output(zHrPayrollVietQrList),
     lines: {
       setInputs: oc.input(zHrLineInputsSet).output(zHrRunWritten),
       adjust: oc.input(zHrLineAdjust).output(zHrRunWritten),
