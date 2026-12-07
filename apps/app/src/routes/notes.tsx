@@ -150,6 +150,7 @@ function Editor({
   const [state, setState] = useState<SaveState>('idle');
   const [saveError, setSaveError] = useState<unknown>(null);
   const [confirmShare, setConfirmShare] = useState(false);
+  const [confirmMeetingRefresh, setConfirmMeetingRefresh] = useState(false);
   const [todoCreatedTitle, setTodoCreatedTitle] = useState<string | null>(null);
   const [todoLineError, setTodoLineError] = useState<string | null>(null);
   const [applyingSummary, setApplyingSummary] = useState(false);
@@ -538,6 +539,23 @@ function Editor({
         return !saver.dirty();
       }
     : undefined;
+  const refreshFromMeeting = useMutation({
+    mutationFn: async () => {
+      if (beforeAction) {
+        const clean = await beforeAction();
+        if (!clean) {
+          throw new Error(t('meetingOrigin.saveBeforeRefresh'));
+        }
+      }
+      return api.notes.refreshFromMeetingSummary({ noteId: note.id });
+    },
+    onSuccess: async () => {
+      setConfirmMeetingRefresh(false);
+      await reload();
+      await refreshNotes();
+      toast(t('meetingOrigin.refreshedToast'));
+    },
+  });
   const beforeOpenHistory = editable ? () => saver.settle() : undefined;
   const currentRevision = editable ? () => saver.revision() : undefined;
 
@@ -576,6 +594,83 @@ function Editor({
               <p role="note" data-testid="note-tainted-hint" className="rounded-md border border-proposal/30 bg-proposal/5 px-3 py-2 text-xs text-foreground">
                 {t('taintedHint')}
               </p>
+            )}
+
+            {note.sourceMeetingId && (
+              <div
+                role="region"
+                aria-label={t('meetingOrigin.bannerLabel')}
+                data-testid="note-meeting-banner"
+                className="space-y-2 rounded-md border border-border bg-muted/40 px-3 py-2"
+              >
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex flex-wrap items-center gap-2 text-xs">
+                    <Badge variant="outline" data-testid="note-editor-meeting-badge">
+                      {t('meetingOrigin.badge')}
+                    </Badge>
+                    <Link
+                      to="/o/$slug/meetings/$id"
+                      params={{ slug, id: note.sourceMeetingId }}
+                      className="inline-flex min-h-11 items-center font-medium text-link underline md:min-h-0"
+                      data-testid="note-meeting-link"
+                    >
+                      {t('meetingOrigin.openMeeting')}
+                    </Link>
+                  </div>
+                  {note.sourceKind === 'summary' && editable && !confirmMeetingRefresh && (
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="outline"
+                      disabled={blocked || refreshFromMeeting.isPending}
+                      loading={refreshFromMeeting.isPending}
+                      onClick={() => {
+                        refreshFromMeeting.reset();
+                        setConfirmMeetingRefresh(true);
+                      }}
+                      className="max-md:min-h-11"
+                      data-testid="note-meeting-refresh-btn"
+                    >
+                      {t('meetingOrigin.refreshButton')}
+                    </Button>
+                  )}
+                </div>
+                {note.sourceKind === 'summary' && editable && confirmMeetingRefresh && (
+                  <div
+                    role="alertdialog"
+                    aria-label={t('meetingOrigin.refreshConfirmTitle')}
+                    data-testid="note-meeting-refresh-confirm-box"
+                    className="space-y-2 rounded-md border border-border bg-background p-2.5 text-xs"
+                  >
+                    <p className="text-foreground">{t('meetingOrigin.refreshConfirmBody')}</p>
+                    <div className="flex flex-wrap items-center gap-2">
+                      <Button
+                        type="button"
+                        size="sm"
+                        disabled={blocked || refreshFromMeeting.isPending}
+                        loading={refreshFromMeeting.isPending}
+                        onClick={() => refreshFromMeeting.mutate()}
+                        className="max-md:min-h-11"
+                        data-testid="note-meeting-refresh-confirm"
+                      >
+                        {t('meetingOrigin.refreshConfirmAction')}
+                      </Button>
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant="ghost"
+                        disabled={refreshFromMeeting.isPending}
+                        onClick={() => setConfirmMeetingRefresh(false)}
+                        className="max-md:min-h-11"
+                        data-testid="note-meeting-refresh-cancel"
+                      >
+                        {t('cancel')}
+                      </Button>
+                    </div>
+                  </div>
+                )}
+                {refreshFromMeeting.error && <ErrorText>{errorMessage(refreshFromMeeting.error)}</ErrorText>}
+              </div>
             )}
 
             {editable ? (
@@ -1471,6 +1566,11 @@ export function NotesPage() {
                         <span className="block truncate font-medium text-foreground">{n.title}</span>
                         <span className="mt-1 flex flex-wrap items-center gap-1 text-xs text-subtle-foreground">
                           <VisibilityBadge note={n} />
+                          {n.sourceMeetingId && (
+                            <Badge variant="outline" data-testid="note-meeting-badge">
+                              {t('meetingOrigin.badge')}
+                            </Badge>
+                          )}
                           {n.tainted && <Badge variant="proposal">{t('aiBadge')}</Badge>}
                           {n.pinned && <Badge variant="secondary">{t('pinnedBadge')}</Badge>}
                           {f.date(n.updatedAt)}

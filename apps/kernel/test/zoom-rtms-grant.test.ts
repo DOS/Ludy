@@ -4,6 +4,7 @@
 import { createHmac } from 'node:crypto';
 import { describe, expect, it } from 'vitest';
 import { RTMS_SERVER_URLS_KEPT } from '@ludy/channel';
+import { BOT_SECRET_FORMAT } from '../src/auth-bot.ts';
 import {
   MAX_RTMS_SERVER_URLS,
   MAX_STREAM_GRANT_SECONDS,
@@ -25,8 +26,18 @@ const BASE: StreamGrantInput = {
   clientId: 'AbCdEf123',
   clientSecret: SECRET,
   sinkToken: 'T'.repeat(43),
+  meetingId: '0b9e3c34-6a52-4c1e-9d1f-2f6f1f2a7c11',
   nowMs: Date.UTC(2026, 11, 3, 1, 0, 0),
   maxSeconds: 3600,
+};
+
+const isRefused = (run: () => unknown): boolean => {
+  try {
+    run();
+    return false;
+  } catch {
+    return true;
+  }
 };
 
 function refusal(run: () => unknown): StreamGrantError {
@@ -53,6 +64,9 @@ describe('the stream addresses of a Zoom notice (#6152)', () => {
       'wss://rtms.zoom.com/x',
       'wss://127.0.0.1/x',
       'wss://[::1]/x',
+      // A fragment is no part of a stream address (#7100).
+      'wss://rtms.zoom.us/x#frag',
+      'wss://rtms.zoom.us#',
       'wss://evil.example.com/zoom.us',
       'not a url',
       '',
@@ -113,7 +127,9 @@ describe('the grant text for the bot container (#6152)', () => {
   it('is the strict JSON the container reads, holds the one address and the signature, and never the client secret', () => {
     const text = mintStreamGrant(BASE);
     const grant = JSON.parse(text) as Record<string, unknown>;
-    expect(Object.keys(grant).sort()).toEqual(['expiresAtMs', 'maxSeconds', 'sinkToken', 'stream', 'version']);
+    expect(Object.keys(grant).sort()).toEqual(['expiresAtMs', 'maxSeconds', 'meetingId', 'sinkToken', 'stream', 'version']);
+    expect(grant.meetingId).toBe(BASE.meetingId);
+    expect(grant.sinkToken).toBe(BASE.sinkToken);
     expect(grant.version).toBe(1);
     expect(Object.keys(grant.stream as object).sort()).toEqual(['meetingUuid', 'serverUrl', 'signature', 'streamId']);
     expect(grant.stream).toEqual({
@@ -132,6 +148,19 @@ describe('the grant text for the bot container (#6152)', () => {
     expect(refusal(() => mintStreamGrant({ ...BASE, serverUrls: ['wss://attacker.example.com/x'] })).code).toBe('RTMS_HOST_REFUSED');
     expect(refusal(() => mintStreamGrant({ ...BASE, serverUrls: [ZOOM, 'ws://zoom.us/x'] })).code).toBe('RTMS_HOST_REFUSED');
     expect(refusal(() => mintStreamGrant({ ...BASE, sinkToken: 'short' })).code).toBe('RTMS_FIELD_INVALID');
+    // The token is exactly what the exchange accepts: 43 base64url characters. A longer one, a shorter one, and the characters of base64 that are not base64url are refused here, not at the exchange.
+    for (const token of ['T'.repeat(42), 'T'.repeat(44), `${'T'.repeat(42)}=`, `${'T'.repeat(42)}+`, `${'T'.repeat(42)}/`, `${'T'.repeat(42)}.`, `${'T'.repeat(42)} `]) {
+      expect(refusal(() => mintStreamGrant({ ...BASE, sinkToken: token })).code, token).toBe('RTMS_FIELD_INVALID');
+    }
+    expect(mintStreamGrant({ ...BASE, sinkToken: `${'a-_'.repeat(14)}a` })).toContain('"sinkToken"');
+    // The rule is the exchange's own: a token the route would refuse is never minted into a grant.
+    for (const token of ['T'.repeat(43), 'T'.repeat(42), `${'T'.repeat(42)}=`, `${'T'.repeat(42)}+`, `${'a-_'.repeat(14)}a`]) {
+      expect(BOT_SECRET_FORMAT.test(token), token).toBe(!isRefused(() => mintStreamGrant({ ...BASE, sinkToken: token })));
+    }
+    // The meeting is Ludy's: a UUID. Nothing else (an empty id, a Zoom uuid, a path) is minted.
+    for (const meetingId of ['', 'not-a-uuid', 'aBc/dEf+123==', `${BASE.meetingId}x`, BASE.meetingId.replace(/-/g, '')]) {
+      expect(refusal(() => mintStreamGrant({ ...BASE, meetingId })).code, meetingId).toBe('RTMS_FIELD_INVALID');
+    }
     expect(refusal(() => mintStreamGrant({ ...BASE, maxSeconds: 0 })).code).toBe('RTMS_FIELD_INVALID');
     expect(refusal(() => mintStreamGrant({ ...BASE, maxSeconds: MAX_STREAM_GRANT_SECONDS + 1 })).code).toBe('RTMS_FIELD_INVALID');
     expect(mintStreamGrant({ ...BASE, maxSeconds: MAX_STREAM_GRANT_SECONDS })).toContain('"version":1');

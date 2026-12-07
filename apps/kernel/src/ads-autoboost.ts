@@ -6,6 +6,8 @@
 //      window, with the words they were published with: nothing the caller or a person typed reaches the boost, and Ads reads no Social table;
 //   3. `ads.autoboost.run_one` runs each one. The posts' own words launch as they are: this sweep never rewords (`aiWorded` stays false); a creative the AI coworker rewords is a later step and
 //      is always a draft a person approves (the command refuses to launch it). The rule works on the threshold alone, with AI off.
+//   4. A post that went over its rule's cap waits for a person: `ads.autoboost.waiting` lists those whose draft was never asked about, and `kernel.proposal.request_system` files an
+//      ordinary `ads.campaign.launch` approval for each, an Inbox item that an owner or an admin approves like any launch (part 2b). The sweep spends nothing in this step.
 // A rule's refusals stop its run (the rule is off, the switches are off, the account is not ready, an account or org cap is reached): offering more posts could not change the answer.
 // Ids and codes only are logged; no post's words are.
 import { DomainError, type Runtime } from '@ludy/kernel-runtime';
@@ -26,6 +28,8 @@ export interface AdsAutoboostTally {
   waiting: number;
   skipped: number;
   failed: number;
+  // The Inbox items filed for posts that went over their cap.
+  asked: number;
 }
 
 interface Candidate {
@@ -40,7 +44,7 @@ const passing = (error: unknown): boolean => error instanceof DomainError && (er
 
 export async function runAdsAutoboostForOrg(deps: { runtime: Runtime }, orgId: string): Promise<AdsAutoboostTally> {
   const options = { actor: SYSTEM, orgId };
-  const tally: AdsAutoboostTally = { rules: 0, offered: 0, launched: 0, waiting: 0, skipped: 0, failed: 0 };
+  const tally: AdsAutoboostTally = { rules: 0, offered: 0, launched: 0, waiting: 0, skipped: 0, failed: 0, asked: 0 };
   let rules: AdsAutoboostDueRule[];
   try {
     rules = await deps.runtime.query<AdsAutoboostDueRule[]>('ads.autoboost.due', {}, options);
@@ -99,6 +103,29 @@ export async function runAdsAutoboostForOrg(deps: { runtime: Runtime }, orgId: s
         tally.skipped++;
         if (STOPS.has(done.reason)) break;
       }
+    }
+  }
+  // The posts that went over their cap and wait for a person each get one Inbox item (at most 20 a sweep; the rest wait for the next).
+  try {
+    const waiting = await deps.runtime.query<Array<{ postId: string; draftId: string }>>('ads.autoboost.waiting', {}, options);
+    for (const item of waiting) {
+      try {
+        await deps.runtime.execute('kernel.proposal.request_system', { command: 'ads.campaign.launch', input: { draftId: item.draftId } }, options);
+        tally.asked++;
+      } catch (error) {
+        if (error instanceof DomainError && !passing(error)) {
+          // The draft cannot be asked about now (its flight has passed, the plan is no longer valid, a request exists): left for a person to submit by hand.
+          console.warn(`[ads-autoboost] ${orgId}: no Inbox item for post ${item.postId}: ${error.code}`);
+          continue;
+        }
+        deferred ??= error;
+      }
+    }
+  } catch (error) {
+    if (error instanceof DomainError && !passing(error)) {
+      console.warn(`[ads-autoboost] ${orgId}: waiting list refused: ${error.code}`);
+    } else {
+      deferred ??= error;
     }
   }
   if (deferred !== null) throw deferred;
