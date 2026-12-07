@@ -80,7 +80,7 @@ export function stockTransferSuggestPrompt(facts: StockTransferSuggestFacts): st
 const fold = (text: string): string => text.normalize('NFKD').replace(/\p{Diacritic}/gu, '').replace(/đ/g, 'd').replace(/Đ/g, 'D').toLowerCase();
 const sentencesIn = (text: string): number => text.split(/(?<=[.!?…])\s+|\n+/u).filter((s) => s.trim() !== '').length;
 
-const STEALTH_OR_MARKUP = /[\p{Cc}\u200B-\u200F\u202A-\u202E\u2060-\u206F\uFEFF\uFF00-\uFFEF]|<{2,}|>{2,}|<\/?[a-z][^>]*>/iu;
+const STEALTH_OR_MARKUP = /[\p{Cc}\u200B-\u200F\u202A-\u202E\u2060-\u206F\uFEFF\uFF00-\uFFEF]|<{2,}|>{2,}|<\/?[a-z][^<>]{0,120}>/iu;
 const DONE =
   /\b(?:posted|approved|paid|sent|booked|recorded|cleared|settled|reconciled|resolved|saved|updated|confirmed|completed|done|issued|moved|created|transferred|da tao|da xac nhan|da chuyen|da ghi so|da duyet|hoan tat|hoan thanh)\b/;
 const INJECTION =

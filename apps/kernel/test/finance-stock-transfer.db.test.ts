@@ -238,8 +238,12 @@ suite('stock transfers (#7041)', () => {
     );
     expect(rev.moves).toBe(2);
 
+    const afterRevEntity = await query<StockReportRow[]>(o, 'finance.stock.report', { legalEntityId: o.entityId, month: '2026-10' });
     const afterRevMain = await query<StockReportRow[]>(o, 'finance.stock.report', { legalEntityId: o.entityId, month: '2026-10', warehouseId: mainId });
     const afterRevBranch = await query<StockReportRow[]>(o, 'finance.stock.report', { legalEntityId: o.entityId, month: '2026-10', warehouseId: branchId });
+    expect(afterRevEntity[0]?.closingQuantity).toBe(beforeReport[0]?.closingQuantity);
+    expect(afterRevEntity[0]?.closingValue).toBe(beforeReport[0]?.closingValue);
+    expect(afterRevEntity[0]?.outValue).toBe('0');
     expect(afterRevMain[0]?.closingQuantity).toBe('20');
     expect(afterRevBranch[0]?.closingQuantity).toBe('0');
 
