@@ -15,6 +15,7 @@ import {
 } from '../injection-guards.ts';
 import { privateText, revealPrivateText, type PrivateText } from '../private-text.ts';
 import { glossaryData, glossaryTerms, spellGlossary, termsInSource, writesTerm } from './glossary.ts';
+import { KNOWN_WORDS, addsName, midSentenceCapitals, norm, trimEdges, wordsOf } from './added-names.ts';
 import { numbersIn } from './meeting-summary.ts';
 import type { BoundPorts } from './ports.ts';
 import { runFeature } from './run-feature.ts';
@@ -116,16 +117,6 @@ function held(token: NumberToken, others: readonly NumberToken[], loose = false)
   return (loose || token.parts.length > 1) && token.parts.every((p) => groups.has(p));
 }
 
-// Edge trimming by index, never by a pattern with an alternation of two unbounded runs (that one is quadratic on a long run of punctuation, and the text is a model's). Linear in the token.
-const WORD_CHAR = /^[\p{L}\p{N}]$/u;
-function trimEdges(token: string, keepStart: (c: string) => boolean, keepEnd: (c: string) => boolean): string {
-  const chars = [...token];
-  let from = 0;
-  let to = chars.length;
-  while (from < to && !WORD_CHAR.test(chars[from] as string) && !keepStart(chars[from] as string)) from += 1;
-  while (to > from && !WORD_CHAR.test(chars[to - 1] as string) && !keepEnd(chars[to - 1] as string)) to -= 1;
-  return chars.slice(from, to).join('');
-}
 // A link or an address keeps a leading @ and a trailing /.
 const trimEdge = (token: string): string => trimEdges(token, (c) => c === '@', (c) => c === '/');
 
@@ -169,44 +160,6 @@ export function contactsIn(rawText: string): Set<string> {
     } else if (!(c === ' ' || c === '.' || c === '-')) flush();
   }
   return found;
-}
-
-// Names that may be written differently in the other language (days, months, countries), so a capitalised word of this list is never a warning. Lower case, one word each (a
-// name of two words is checked word by word).
-const KNOWN_WORDS = new Set<string>([
-  // Days.
-  'monday', 'tuesday', 'wednesday', 'thursday', 'friday', 'saturday', 'sunday', 'thứ', 'hai', 'ba', 'tư', 'năm', 'sáu', 'bảy', 'chủ', 'nhật',
-  // Months.
-  'january', 'february', 'march', 'april', 'may', 'june', 'july', 'august', 'september', 'october', 'november', 'december', 'tháng', 'giêng', 'chạp',
-  // Countries and regions, in both languages.
-  'vietnam', 'việt', 'nam', 'united', 'states', 'america', 'american', 'usa', 'mỹ', 'hoa', 'kỳ', 'japan', 'japanese', 'nhật', 'bản', 'korea', 'korean', 'hàn', 'quốc', 'china', 'chinese', 'trung', 'singapore', 'thailand', 'thái', 'lan',
-  'germany', 'german', 'đức', 'france', 'french', 'pháp', 'england', 'britain', 'british', 'kingdom', 'anh', 'india', 'indian', 'ấn', 'độ', 'australia', 'úc', 'canada', 'laos', 'lào', 'cambodia', 'campuchia', 'indonesia', 'malaysia', 'philippines',
-  'taiwan', 'đài', 'loan', 'europe', 'châu', 'âu', 'asia', 'á', 'hong', 'kong', 'hồng',
-  // Words a vi/en pair capitalises at a title or before a name.
-  'mr', 'ms', 'mrs', 'ông', 'bà', 'anh', 'chị', 'em',
-]);
-
-const norm = (word: string): string => word.normalize('NFC').toLowerCase();
-const wordsOf = (text: string): string[] => text.normalize('NFC').split(/[^\p{L}\p{N}]+/u).filter((w) => w !== '');
-
-// The capitalised words that sit in the middle of a sentence (not the first word of the text or of a sentence), not all-capitals (an acronym a language writes the same way
-// or adds), as written.
-function midSentenceCapitals(text: string): string[] {
-  const out: string[] = [];
-  let atStart = true;
-  for (const token of text.normalize('NFC').split(/\s+/)) {
-    if (token === '') continue;
-    const bare = trimEdges(token, () => false, () => false);
-    if (bare !== '' && !atStart) {
-      const first = bare[0] as string;
-      const upper = first !== first.toLowerCase() && first === first.toUpperCase();
-      const allCaps = bare.length > 1 && bare === bare.toUpperCase() && bare !== bare.toLowerCase();
-      if (upper && !allCaps && bare.length >= 2 && !/^\p{Nd}/u.test(bare)) for (const w of wordsOf(bare)) out.push(w);
-    }
-    // The next word starts a sentence after . ! ? : or a line end inside the token (the token's last character).
-    atStart = /[.!?…:;]["')\]]?$/u.test(token) || token.includes('\n');
-  }
-  return out;
 }
 
 // The share of a text's letters that are written in the script of a CJK target (Han for Chinese, Han or kana for Japanese, Hangul for Korean). A translation the model left in the source language
@@ -336,8 +289,7 @@ export function checkSegment(source: TranslationSegmentInput, answered: string |
   const codes: TranslationCode[] = [];
   if (original.some((token) => !held(token, translated, true))) codes.push('NUMBER_DROPPED');
   if (!cjk) {
-    const seen = new Set(wordsOf(source.text).map(norm));
-    if (midSentenceCapitals(text).some((word) => !seen.has(norm(word)) && !KNOWN_WORDS.has(norm(word)))) codes.push('NAME_ADDED');
+    if (addsName(text, [source.text])) codes.push('NAME_ADDED');
   } else {
     // The capitalised-name check reads Latin script split by spaces, which a CJK text has neither of. The other way is checked instead: every Latin name and acronym the source has
     // must stand in the translation as written (the prompt says so); one that was transliterated or dropped shows the same mark, "a name may differ from the original".
