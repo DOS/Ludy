@@ -193,39 +193,42 @@ p {
   background: var(--card);
   border: 1px solid var(--border);
   border-radius: var(--radius-card);
-  padding: 20px 16px;
+  padding: 14px;
   display: flex;
   flex-direction: column;
   align-items: center;
   text-align: center;
-  gap: 12px;
+  gap: 10px;
 }
 
 .signin-header {
   display: flex;
-  flex-direction: column;
+  flex-direction: row;
   align-items: center;
+  justify-content: center;
   gap: 8px;
 }
 
 .signin-logo {
-  width: 48px;
-  height: 48px;
+  width: 28px;
+  height: 28px;
   display: block;
-  border-radius: 10px;
+  border-radius: 7px;
+  flex: 0 0 auto;
 }
 
 .signin-title {
-  font-size: 18px;
+  font-size: 17px;
   font-weight: 600;
   letter-spacing: -0.015em;
+  line-height: 1.2;
 }
 
 .signin-subtitle {
-  font-size: 13px;
-  line-height: 1.45;
+  font-size: 12.5px;
+  line-height: 1.4;
   color: var(--muted-fg);
-  max-width: 26ch;
+  max-width: 32ch;
 }
 
 /* Signed-in top bar */
