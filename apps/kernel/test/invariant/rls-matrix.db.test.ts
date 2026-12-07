@@ -156,6 +156,8 @@ const PENDING_TABLES = new Set<string>([
   // #7039 (Stock costing methods, Build 14a, step 0; Refs #2525): per-entity fiscal-year costing policy and append-only FIFO closing layers. Lands before their tables.
   'ludy_finance.stock_costing_policy',
   'ludy_finance.stock_period_layer',
+  // #7040 (Multiple warehouses, Build 14b, step 0; Refs #2525): per-entity stock warehouse. Lands before its table.
+  'ludy_finance.stock_warehouse',
   // Stage 13 HR (#6740, #6741, #6742): all three Stage 13 features (BHXH C12 reconcile #6741, PIT finalization #6742, and 3-step SME performance appraisal #6740) are graduated to active RLS checks.
   // Stage 12 HR (#6670, #6671, #6672, #6673 promoted): #6671 (approval_delegation) landed in 20270504110000 alongside 12A/12C/12D and is covered by active RLS checks.
   // #542 (Email E5, step 1): kernel contact points (kind email, value_norm not unique, source_trust, verified_at) backfilled from party.email.
@@ -418,6 +420,7 @@ const MEMBER_VY_UNREACHED = new Map<string, ReadonlyArray<'update' | 'delete'>>(
   ['ludy_finance.stock_costing_policy', ['update']],
   ['ludy_finance.stock_count', ['update']],
   ['ludy_finance.stock_item', ['update']],
+  ['ludy_finance.stock_warehouse', ['update']],
   ['ludy_finance.supplier_bank_account', ['update']],
   ['ludy_finance.supplier_payment', ['update']],
   ['ludy_kernel.channel_access', ['delete']],
@@ -786,6 +789,9 @@ const stockMonth = () => {
 // A stock costing policy (#7039, Refs #2525) is unique per entity and fiscal year; start at 2080 (disjoint from stockMonth()) so stock_costing_policy_guard() never collides with seeded stock_period rows in the same org.
 let stockCostingYearSeq = 0;
 const stockCostingYear = () => 2080 + (stockCostingYearSeq++ % 20);
+// A warehouse (#7040, Refs #2525) has a unique case-insensitive code per legal entity.
+let stockWarehouseSeq = 0;
+const stockWarehouseCode = () => `WH-${++stockWarehouseSeq}`;
 // A bank template (#2532) is unique per entity and name: each seeded one takes the next number.
 let bankTemplateSeq = 0;
 // A department (#3403) is unique per entity and name: each seeded one takes the next number.
@@ -3329,6 +3335,19 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
         },
       };
     },
+  },
+  // #7040 (Multiple warehouses, Build 14b, step 0; Refs #2525): per-entity stock warehouse.
+  // Takes the org's default legal entity via b_legal_entity and SQL defaults (is_default = false, active = true); owners and admins insert and update (column grant, no delete), members and viewers read only. Lands in PENDING_TABLES before its migration.
+  'ludy_finance.stock_warehouse': {
+    update: { set: 'name = name' },
+    make: (o) => ({
+      row: {
+        org_id: o.id,
+        id: randomUUID(),
+        code: stockWarehouseCode(),
+        name: 'Kho phu',
+      },
+    }),
   },
   // #3113 S1: a supplier's bank account (a party's): the number is sealed ciphertext plus a keyed hash and the last four digits. Owners and admins insert and retire it (a column grant on the
   // status), so the update probes assign the status to itself; there is no delete grant. S2 (#3699) adds a deferred constraint trigger: an account inserted or retired in a transaction has its
