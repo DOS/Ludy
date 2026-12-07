@@ -26509,6 +26509,12 @@ export const en = {
       STOCK_CLOSE_NO_COST: 'This month has no cost to post; close its stock directly, no approval is needed.',
       STOCK_CLOSE_DONE: 'The stock of this month is already closed.',
       STOCK_COSTING_YEAR_LOCKED: 'This fiscal year already has a closed stock month, so its costing method cannot be changed.',
+      STOCK_WAREHOUSE_CODE_EXISTS: 'A warehouse with this code already exists for this legal entity.',
+      STOCK_WAREHOUSE_DEFAULT_PROTECTED: 'The default warehouse cannot be deactivated. Set another warehouse as default first.',
+      STOCK_WAREHOUSE_ENTITY_MISMATCH: 'This warehouse belongs to a different legal entity.',
+      STOCK_WAREHOUSE_HAS_STOCK: 'This warehouse still has on-hand stock and cannot be deactivated.',
+      STOCK_WAREHOUSE_INACTIVE: 'This warehouse is inactive.',
+      STOCK_WAREHOUSE_NOT_FOUND: 'This warehouse was not found.',
       STOCK_CLOSE_ORDER: 'An earlier month has stock moves and is not closed; close it first.',
       STOCK_CLOSE_HAS_COST: 'This month has a cost to post; send the close for approval so an owner or an admin approves it.',
       STOCK_CLOSE_STALE: 'The stock changed since the close was proposed; reject this proposal and ask again.',
@@ -27989,6 +27995,12 @@ export const en = {
       stock_costing: {
         get: 'View the fiscal-year stock costing method',
         set: 'Change the fiscal-year stock costing method',
+      },
+      stock_warehouse: {
+        list: 'View stock warehouses',
+        save: 'Save a stock warehouse',
+        set_active: 'Activate or deactivate a stock warehouse',
+        set_default: 'Set the default stock warehouse',
       },
       einvoice_series: {
         list: 'View the invoice series',

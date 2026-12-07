@@ -172,7 +172,7 @@ suite('stock warehouses (#7040)', () => {
     db = createDb(pool);
     rt = new Runtime(db, { manifests: TEST_MANIFESTS }).register({
       commands: [...kernelCommands, ...financeCommands],
-      queries: [...kernelQueries, ...financeQueries],
+      queries: [...kernelQueries({ inboundDomain: null }), ...financeQueries],
     });
   }, 60_000);
 

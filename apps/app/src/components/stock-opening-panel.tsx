@@ -240,17 +240,43 @@ export function StockOpeningPanel({
           <h2 className="text-base font-medium text-foreground">{t('title')}</h2>
           <p className="text-sm text-subtle-foreground">{t('hint')}</p>
         </div>
-        {canRecord && !data.recorded && !open && (
-          <Button
-            className="min-h-11"
-            variant="outline"
-            disabled={eligibleItems.length === 0}
-            onClick={() => setOpen(true)}
-            data-testid="stock-opening-open"
-          >
-            {t('enterButton')}
-          </Button>
-        )}
+        <div className="flex flex-wrap items-end gap-2">
+          {warehouses.length > 1 && (
+            <div className="space-y-1">
+              <Label htmlFor="stock-opening-warehouse">{tw('filterLabel')}</Label>
+              <NativeSelect
+                id="stock-opening-warehouse"
+                className="min-h-11"
+                value={warehouseId}
+                onChange={(e) => {
+                  setWarehouseId(e.target.value);
+                  resetDraftKey();
+                }}
+                data-testid="stock-opening-warehouse"
+              >
+                <NativeSelectOption value="">{tw('selectWarehouse')}</NativeSelectOption>
+                {warehouses.map((w) =>
+                  w.id ? (
+                    <NativeSelectOption key={w.id} value={w.id}>
+                      {w.code} - {w.name}
+                    </NativeSelectOption>
+                  ) : null,
+                )}
+              </NativeSelect>
+            </div>
+          )}
+          {canRecord && !data.recorded && !open && (
+            <Button
+              className="min-h-11"
+              variant="outline"
+              disabled={eligibleItems.length === 0}
+              onClick={() => setOpen(true)}
+              data-testid="stock-opening-open"
+            >
+              {t('enterButton')}
+            </Button>
+          )}
+        </div>
       </div>
 
       {data.recorded && (
@@ -316,30 +342,6 @@ export function StockOpeningPanel({
         <Card className="block p-4" data-testid="stock-opening-form">
           <div className="flex flex-wrap items-end justify-between gap-3">
             <div className="flex flex-wrap items-end gap-3">
-              {warehouses.length > 1 && (
-                <div className="space-y-1">
-                  <Label htmlFor="stock-opening-warehouse">{tw('filterLabel')}</Label>
-                  <NativeSelect
-                    id="stock-opening-warehouse"
-                    className="min-h-11"
-                    value={warehouseId}
-                    onChange={(e) => {
-                      setWarehouseId(e.target.value);
-                      resetDraftKey();
-                    }}
-                    data-testid="stock-opening-warehouse"
-                  >
-                    <NativeSelectOption value="">{tw('selectWarehouse')}</NativeSelectOption>
-                    {warehouses.map((w) =>
-                      w.id ? (
-                        <NativeSelectOption key={w.id} value={w.id}>
-                          {w.code} - {w.name}
-                        </NativeSelectOption>
-                      ) : null,
-                    )}
-                  </NativeSelect>
-                </div>
-              )}
               <div className="space-y-1">
                 <Label htmlFor="stock-opening-date">{t('openingDate')}</Label>
                 <Input

@@ -120,3 +120,6 @@ ALTER TABLE ludy_finance.stock_count DROP CONSTRAINT IF EXISTS stock_count_wareh
 ALTER TABLE ludy_finance.stock_count
   ADD CONSTRAINT stock_count_warehouse_fk FOREIGN KEY (org_id, legal_entity_id, warehouse_id)
   REFERENCES ludy_finance.stock_warehouse (org_id, legal_entity_id, id);
+CREATE INDEX IF NOT EXISTS stock_count_warehouse_idx
+  ON ludy_finance.stock_count (org_id, legal_entity_id, warehouse_id)
+  WHERE warehouse_id IS NOT NULL;

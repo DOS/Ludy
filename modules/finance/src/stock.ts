@@ -375,18 +375,18 @@ export const stockItemList = defineQuery({
   },
 });
 
-// The returns of a sale move that are still live (not undone by a reversal): their ids and quantities, oldest first.
-export async function liveReturnsOf(ctx: Ctx, moveId: string): Promise<Array<{ id: string; itemId: string; quantity: string; date: string }>> {
+// The returns of a sale move that are still live (not undone by a reversal): their ids, quantities, and warehouses, oldest first.
+export async function liveReturnsOf(ctx: Ctx, moveId: string): Promise<Array<{ id: string; itemId: string; quantity: string; date: string; warehouseId: string | null }>> {
   const rows = await ctx.trx
     .selectFrom('ludy_finance.stock_move as q')
-    .select(['q.id', 'q.item_id', 'q.quantity', 'q.move_date'])
+    .select(['q.id', 'q.item_id', 'q.quantity', 'q.move_date', 'q.warehouse_id'])
     .where('q.org_id', '=', ctx.orgId)
     .where('q.return_of_move_id', '=', moveId)
     .where('q.source_type', '=', 'sale_return')
     .where((eb) => eb.not(eb.exists(eb.selectFrom('ludy_finance.stock_move as r').select('r.id').whereRef('r.org_id', '=', 'q.org_id').whereRef('r.reverses_move_id', '=', 'q.id'))))
     .orderBy('q.id')
     .execute();
-  return rows.map((r) => ({ id: r.id, itemId: r.item_id, quantity: plainQuantity(r.quantity), date: typeof r.move_date === 'string' ? r.move_date : new Date(r.move_date).toISOString().slice(0, 10) }));
+  return rows.map((r) => ({ id: r.id, itemId: r.item_id, quantity: plainQuantity(r.quantity), date: typeof r.move_date === 'string' ? r.move_date : new Date(r.move_date).toISOString().slice(0, 10), warehouseId: r.warehouse_id ?? null }));
 }
 
 // The one lock every writer that touches the returns of a sale takes first: a new return, the undo of one, and the cascade that undoes them all before the sale is reversed. It is the lock the
@@ -411,7 +411,7 @@ export async function reverseLiveReturns(ctx: CommandContext, moveId: string, da
   await lockSaleReturns(ctx, moveId);
   const live = await liveReturnsOf(ctx, moveId);
   // An undo is never dated before the return it undoes (a void dated in October of a sale returned in November would leave October with a move that cancels nothing there).
-  for (const back of live) await writeStockMove(ctx, { itemId: back.itemId, date: back.date > date ? back.date : date, quantity: oppositeQuantity(back.quantity), source: { type: 'reversal', reversesMoveId: back.id } });
+  for (const back of live) await writeStockMove(ctx, { itemId: back.itemId, date: back.date > date ? back.date : date, quantity: oppositeQuantity(back.quantity), warehouseId: back.warehouseId, source: { type: 'reversal', reversesMoveId: back.id } });
   return live.length;
 }
 

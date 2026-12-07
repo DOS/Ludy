@@ -26527,6 +26527,12 @@ export const vi = {
       STOCK_CLOSE_NO_COST: 'Tháng này không có giá vốn để ghi sổ; đóng sổ kho trực tiếp, không cần duyệt.',
       STOCK_CLOSE_DONE: 'Tháng này đã đóng sổ kho rồi.',
       STOCK_COSTING_YEAR_LOCKED: 'Năm tài chính này đã có tháng đóng sổ kho nên không thể đổi phương pháp tính giá xuất kho.',
+      STOCK_WAREHOUSE_CODE_EXISTS: 'Mã kho này đã tồn tại trong pháp nhân này.',
+      STOCK_WAREHOUSE_DEFAULT_PROTECTED: 'Không thể ngừng sử dụng kho mặc định. Hãy chuyển kho mặc định sang kho khác trước.',
+      STOCK_WAREHOUSE_ENTITY_MISMATCH: 'Kho hàng này thuộc một pháp nhân khác.',
+      STOCK_WAREHOUSE_HAS_STOCK: 'Kho hàng này vẫn còn tồn kho nên chưa thể ngừng sử dụng.',
+      STOCK_WAREHOUSE_INACTIVE: 'Kho hàng này đã ngừng sử dụng.',
+      STOCK_WAREHOUSE_NOT_FOUND: 'Không tìm thấy kho hàng này.',
       STOCK_CLOSE_ORDER: 'Còn một tháng trước có phát sinh kho chưa đóng sổ; hãy đóng tháng đó trước.',
       STOCK_CLOSE_HAS_COST: 'Tháng này có giá vốn cần ghi sổ; hãy gửi đề xuất đóng sổ kho để chủ sở hữu hoặc quản trị viên duyệt.',
       STOCK_CLOSE_STALE: 'Số liệu kho đã thay đổi từ khi lập đề xuất đóng sổ; hãy từ chối đề xuất này và lập lại.',
@@ -27993,6 +27999,12 @@ export const vi = {
       stock_costing: {
         get: 'Xem phương pháp tính giá xuất kho theo năm tài chính',
         set: 'Đổi phương pháp tính giá xuất kho của pháp nhân',
+      },
+      stock_warehouse: {
+        list: 'Xem danh sách kho hàng',
+        save: 'Lưu thông tin kho hàng',
+        set_active: 'Kích hoạt hoặc ngừng sử dụng kho hàng',
+        set_default: 'Đặt kho hàng mặc định',
       },
       einvoice_series: {
         list: 'Xem ký hiệu hóa đơn',
