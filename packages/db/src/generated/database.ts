@@ -853,52 +853,6 @@ export interface CrmBookingZnsSendTable {
   settled_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
 }
 
-/** ludy_crm.shipping_carrier_config */
-export interface CrmShippingCarrierConfigTable {
-  org_id: string;
-  id: Generated<string>;
-  carrier: string;
-  channel_connection_id: string;
-  shop_id: string;
-  enabled: Generated<boolean>;
-  from_name: string | null;
-  from_phone: string | null;
-  from_address: string | null;
-  from_district_id: number | null;
-  from_ward_code: string | null;
-  default_service_type_id: Generated<number>;
-  updated_by: string;
-  updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
-}
-
-/** ludy_crm.sales_order_shipment */
-export interface CrmSalesOrderShipmentTable {
-  org_id: string;
-  id: Generated<string>;
-  order_id: string;
-  channel_connection_id: string;
-  carrier: string;
-  status: Generated<string>;
-  quoted_fee_vnd: string;
-  actual_fee_vnd: string | null;
-  cod_amount_vnd: Generated<string>;
-  weight_grams: number;
-  service_type_id: Generated<number>;
-  recipient_name: string;
-  recipient_phone: string;
-  recipient_address: string;
-  to_district_id: number;
-  to_ward_code: string;
-  tracking_code: string | null;
-  carrier_order_id: string | null;
-  expected_delivery_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
-  error_code: string | null;
-  proposal_id: string | null;
-  created_by: string;
-  created_at: ColumnType<Date, Date | string | undefined, Date | string>;
-  settled_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
-}
-
 /** ludy_crm.deal_next_step */
 export interface CrmDealNextStepTable {
   org_id: ColumnType<string, string, NotGranted>;
@@ -1166,6 +1120,34 @@ export interface CrmSalesOrderLineTable {
   stock_item_id: ColumnType<string | null, string | null, NotGranted>;
 }
 
+/** ludy_crm.sales_order_shipment */
+export interface CrmSalesOrderShipmentTable {
+  org_id: string;
+  id: Generated<string>;
+  order_id: string;
+  channel_connection_id: string;
+  carrier: string;
+  status: Generated<string>;
+  quoted_fee_vnd: string;
+  actual_fee_vnd: string | null;
+  cod_amount_vnd: Generated<string>;
+  weight_grams: number;
+  service_type_id: Generated<number>;
+  recipient_name: string;
+  recipient_phone: string;
+  recipient_address: string;
+  to_district_id: number;
+  to_ward_code: string;
+  tracking_code: string | null;
+  carrier_order_id: string | null;
+  expected_delivery_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
+  error_code: string | null;
+  proposal_id: string | null;
+  created_by: string;
+  created_at: ColumnType<Date, Date | string | undefined, Date | string>;
+  settled_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
+}
+
 /** ludy_crm.sales_order */
 export interface CrmSalesOrderTable {
   org_id: ColumnType<string, string, NotGranted>;
@@ -1192,6 +1174,24 @@ export interface CrmSalesOrderTable {
   created_by: ColumnType<string, string, NotGranted>;
   created_at: ColumnType<Date, Date | string | undefined, NotGranted>;
   updated_by: string | null;
+  updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
+}
+
+/** ludy_crm.shipping_carrier_config */
+export interface CrmShippingCarrierConfigTable {
+  org_id: string;
+  id: Generated<string>;
+  carrier: string;
+  channel_connection_id: string;
+  shop_id: string;
+  enabled: Generated<boolean>;
+  from_name: string | null;
+  from_phone: string | null;
+  from_address: string | null;
+  from_district_id: number | null;
+  from_ward_code: string | null;
+  default_service_type_id: Generated<number>;
+  updated_by: string;
   updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
 }
 

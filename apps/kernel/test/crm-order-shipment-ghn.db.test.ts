@@ -116,7 +116,7 @@ suite('GHN shipping from a confirmed sales order (#6823)', () => {
     const quoteId = randomUUID();
     const orderId = randomUUID();
     await admin(async (c) => {
-      await c.query(`INSERT INTO ludy_kernel.party (org_id, id, kind, name, created_by) VALUES ($1, $2, 'person', 'Khach A', $3)`, [orgId, partyId, owner]);
+      await c.query(`INSERT INTO ludy_kernel.party (org_id, id, kind, name) VALUES ($1, $2, 'person', 'Khach A')`, [orgId, partyId]);
       await c.query(`INSERT INTO ludy_crm.pipeline_stage (org_id, id, name, kind, position) VALUES ($1, $2, 'Open', 'open', 1)`, [orgId, stageId]);
       await c.query(`INSERT INTO ludy_crm.deal (org_id, id, party_id, title, stage_id, sort_key, created_by) VALUES ($1, $2, $3, 'Don GHN', $4, 'A', $5)`, [orgId, dealId, partyId, stageId, owner]);
       await c.query(`INSERT INTO ludy_kernel.legal_entity (org_id, id, name, kind, created_by) VALUES ($1, $2, 'Cong ty A', 'branch', $3)`, [orgId, entityId, owner]);
