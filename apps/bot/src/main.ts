@@ -3,7 +3,7 @@
 // endpoint: its only input is the grant, and the process ends with the stream (the worker that started it reads the exit code). Nothing of the grant, an address, a token or an id is printed; only a fixed word.
 //
 // Exit codes: 0 the stream ended or ran its length; 10 the grant was refused by the sink (spent, revoked or the meeting closed); 11 the stream was lost; 12 the handshake or an address was refused; 13 the sink failed or
-// could not keep up; 64 the grant or configuration is not valid (malformed, expired, an address that is not allowed, or invalid BOT_KERNEL_URL); 78 BOT_KERNEL_URL is not configured.
+// could not keep up; 14 the kernel called a piece malformed (HTTP 400); 64 the grant or configuration is not valid (malformed, expired, an address that is not allowed, or invalid BOT_KERNEL_URL); 78 BOT_KERNEL_URL is not configured.
 import { AllowlistError, GrantError, KernelUrlError, MAX_GRANT_BYTES, parseAllowedHosts, parseGrant, parseKernelUrl, type BotGrant } from './grant.ts';
 import { realSocket, runSession, type EndReason } from './session.ts';
 import { addressIsPublic } from './egress.ts';
@@ -21,6 +21,7 @@ const EXIT: Record<EndReason, number> = {
   BACKPRESSURE: 13,
   MESSAGE_TOO_LARGE: 13,
   SINK_FAILED: 13,
+  CHUNK_REJECTED: 14,
 };
 
 // The worker that starts the bot writes the grant and closes standard input at once; a bot that is not given one in this time stops, so it cannot wait for ever before any other bound applies.

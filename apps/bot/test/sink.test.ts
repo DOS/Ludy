@@ -3,7 +3,7 @@
 import { describe, expect, it } from 'vitest';
 import { parseKernelUrl, type BotGrant } from '../src/grant.ts';
 import { runSession } from '../src/session.ts';
-import { CHUNK_TIMEOUT_MS, EXCHANGE_TIMEOUT_MS, EXCHANGE_TOKEN_FORMAT, createHttpSink, createSink, exchangeGrant } from '../src/sink.ts';
+import { CHUNK_TIMEOUT_MS, EXCHANGE_TIMEOUT_MS, EXCHANGE_TOKEN_FORMAT, RETRY_AFTER_CAP_MS, createHttpSink, createSink, exchangeGrant, retryAfterMs } from '../src/sink.ts';
 import { FakeRtms, ManualClock, audioMessage, grantOf, second, settle } from './fake-rtms.ts';
 
 const MEETING_ID = '11111111-2222-4333-8444-555555555555';
@@ -167,7 +167,7 @@ describe('createHttpSink and createSink', () => {
 
   it('maps client refusal statuses to refused', async () => {
     const piece = { seq: 0, lengthSeconds: 15, bytes: new Uint8Array([1, 2, 3, 4]) };
-    for (const status of [400, 401, 403, 404, 410, 413, 422]) {
+    for (const status of [401, 403, 404, 410, 413, 422]) {
       const mock = mockFetch(() => jsonResponse(status, { code: 'REFUSED' }));
       const sink = createHttpSink({ kernelUrl: KERNEL_URL, token: BEARER_SECRET, fetchImpl: mock.fetch });
       expect(await sink.send(piece), `status ${status}`).toBe('refused');
@@ -186,6 +186,29 @@ describe('createHttpSink and createSink', () => {
 
     const malformed409 = mockFetch(() => new Response('bad json', { status: 409 }));
     expect(await createHttpSink({ kernelUrl: KERNEL_URL, token: BEARER_SECRET, fetchImpl: malformed409.fetch }).send(piece)).toBe('refused');
+  });
+
+  it('maps a 400 to its own answer, rejected, which is not a refused grant (#7100)', async () => {
+    const piece = { seq: 0, lengthSeconds: 15, bytes: new Uint8Array([1, 2, 3, 4]) };
+    const mock = mockFetch(() => jsonResponse(400, { code: 'BAD_REQUEST' }));
+    expect(await createHttpSink({ kernelUrl: KERNEL_URL, token: BEARER_SECRET, fetchImpl: mock.fetch }).send(piece)).toBe('rejected');
+  });
+
+  it('reads retry-after in seconds, up to a cap, only on a 429 or a 503, and falls back to the backoff for any other form (#7100)', async () => {
+    const piece = { seq: 0, lengthSeconds: 15, bytes: new Uint8Array([1, 2, 3, 4]) };
+    const answerTo = async (status: number, header: string | null) => {
+      const mock = mockFetch(() => new Response('{}', { status, headers: header === null ? {} : { 'retry-after': header } }));
+      return createHttpSink({ kernelUrl: KERNEL_URL, token: BEARER_SECRET, fetchImpl: mock.fetch }).send(piece);
+    };
+    expect(await answerTo(429, '7')).toEqual({ answer: 'retry', afterMs: 7_000 });
+    expect(await answerTo(503, '0')).toEqual({ answer: 'retry', afterMs: 0 });
+    // Longer than the cap is read as the cap.
+    expect(await answerTo(503, '999999')).toEqual({ answer: 'retry', afterMs: RETRY_AFTER_CAP_MS });
+    // No header, a date, a negative or a fractional number, text: the plain retry.
+    for (const header of [null, 'Wed, 21 Oct 2026 07:28:00 GMT', '-1', '1.5', 'soon', '', '1234567']) expect(await answerTo(429, header), String(header)).toBe('retry');
+    // Another status ignores the header.
+    expect(await answerTo(500, '7')).toBe('retry');
+    expect(retryAfterMs(' 3 ')).toBe(3_000);
   });
 
   it('maps 429, 5xx, network errors and timeouts to retry', async () => {

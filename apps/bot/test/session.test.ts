@@ -220,6 +220,21 @@ describe('a dropped stream', () => {
     expect(sink.pieces[0]?.bytes[44 + 10 * 32_000]).toBe(10);
   });
 
+  it('gives up after a number of reconnects in one run, even when each one worked, so a flapping stream cannot go on for ever (#7100)', async () => {
+    const { server, clock, promise } = await start();
+    for (let i = 0; i < 20; i += 1) {
+      server.last('media').drop();
+      // A reconnect that worked resets the backoff, so each wait is the first one.
+      await clock.advance(3_000);
+      expect(server.signaling()).toHaveLength(i + 2);
+      await feed(server, i, 1);
+    }
+    server.last('media').drop();
+    const result = await promise;
+    expect(result.reason).toBe('STREAM_LOST');
+    expect(server.signaling()).toHaveLength(21);
+  });
+
   it('gives up after about a minute of failed reconnects and still sends the audio it has', async () => {
     const { server, sink, clock, promise } = await start();
     await feed(server, 0, 20);
@@ -255,6 +270,53 @@ describe('the sink and the grant', () => {
     await settle();
     expect(sink.calls).toBe(1);
   });
+
+  it('ends with its own reason when the kernel calls a piece malformed (a 400), apart from a refused grant (#7100)', async () => {
+    const { server, sink, promise } = await start();
+    sink.default = 'rejected';
+    await feed(server, 0, 15);
+    const result = await promise;
+    expect(result.reason).toBe('CHUNK_REJECTED');
+    expect(sink.calls).toBe(1);
+    expect(server.sockets.every((socket) => socket.closed)).toBe(true);
+    server.last('media').deliver(audioMessage(second(1)));
+    await settle();
+    expect(sink.calls).toBe(1);
+  });
+
+  it('waits as long as the kernel asked (retry-after) before the next attempt, once, then goes back to the backoff (#7100)', async () => {
+    const { server, sink, clock, promise } = await start();
+    sink.answers.push({ answer: 'retry', afterMs: 5_000 }, 'retry', 'stored');
+    await feed(server, 0, 15);
+    expect(sink.calls).toBe(1);
+    await clock.advance(4_999);
+    expect(sink.calls).toBe(1);
+    await clock.advance(1);
+    expect(sink.calls).toBe(2);
+    // The ask was spent: the next wait is the plain backoff of the second retry (2 s).
+    await clock.advance(1_999);
+    expect(sink.calls).toBe(2);
+    await clock.advance(1);
+    expect(sink.calls).toBe(3);
+    endStream(server);
+    expect(await promise).toMatchObject({ reason: 'STREAM_ENDED', piecesStored: 1 });
+  });
+
+  it('ends at the kernel\'s piece limit instead of cutting a piece it would refuse (#7100)', async () => {
+    const { server, sink, promise } = await start({ expiresAtMs: 1_800_000_000_000 + 10 * 3_600_000, maxSeconds: 10 * 3_600 });
+    sink.keepPieces = false;
+    // 1000 pieces of 15 seconds; the run ends on the last one, whatever Zoom still sends.
+    for (let i = 0; i < 1_000 * 15; i += 1) {
+      server.last('media').deliver(audioMessage(second(i)));
+      // Let the pump send each piece as it is cut, so the buffer limit (two minutes of audio) is never reached.
+      if (i % 15 === 14) await settle();
+    }
+    await settle();
+    const result = await promise;
+    expect(result.reason).toBe('MAX_DURATION');
+    expect(sink.calls).toBe(1_000);
+    expect(sink.stored).toBe(1_000);
+  }, 60_000);
 
   it('tries a piece again with a backoff when the sink fails, and ends when it keeps failing', async () => {
     const ok = await start();

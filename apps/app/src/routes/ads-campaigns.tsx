@@ -11,8 +11,8 @@ import { useTranslations } from 'use-intl';
 import type { AdsCampaignDraftView } from '@ludy/kernel-contract';
 import { Badge } from '@ludy/ui/components/badge';
 import { Button } from '@ludy/ui/components/button';
-import { Card } from '@ludy/ui/components/card';
 import { NativeSelect, NativeSelectOption } from '@ludy/ui/components/native-select';
+import { Sheet, SheetBody, SheetContent, SheetDescription, SheetHeader, SheetTitle } from '@ludy/ui/components/sheet';
 import { AdsRunStatus } from '../components/ads-run-status.tsx';
 import { BoostSuggestions } from '../components/ads-boost.tsx';
 import { CampaignAsk, hasWaitingRequest } from '../components/ads-campaign-ask.tsx';
@@ -25,6 +25,7 @@ import { errorMessage, orpc, queryClient } from '../lib/api.ts';
 import { formForDay, formFromPost, launchStateBadge, objectiveText, type CampaignsSearch, type PostStart } from '../lib/ads-campaigns.ts';
 import { getConfig } from '../lib/auth.ts';
 import { installedModules, useModulesVersion } from '../lib/org-modules.ts';
+import { TOUCH_BUTTON } from '../lib/touch.ts';
 
 // While the AI coworker has a request open, the requests and the drafts are asked for again every few seconds; the worker answers within a minute or so,
 // and the server closes a request nobody answered after a quarter of an hour, so the screen stops asking for one that is older than that.
@@ -35,6 +36,7 @@ const polling = (requests: readonly { state: string; requestedAt: string }[] | u
 
 export function AdsCampaignsPage() {
   const t = useTranslations('ads');
+  const common = useTranslations('common');
   const root = useTranslations();
   const f = useFormat();
   const navigate = useNavigate();
@@ -85,25 +87,41 @@ export function AdsCampaignsPage() {
   const [start, setStart] = useState<PostStart | null>(null);
   const [brief, setBrief] = useState(() => (search.start && search.ask === true && !search.draft ? t('campaigns.askForDay', { date: f.date(search.start) }) : ''));
   const [fresh, setFresh] = useState(0);
+  const [sheetOpen, setSheetOpen] = useState(() => Boolean(search.draft) || (Boolean(search.start) && search.ask !== true));
   const dayStart = search.draft ? null : (search.start ?? null);
   const seed = useMemo(() => (start ? formFromPost(start, 'traffic') : dayStart ? formForDay(dayStart) : null), [start, dayStart]);
 
+  useEffect(() => {
+    if (search.draft || (search.start && search.ask !== true)) setSheetOpen(true);
+  }, [search.draft, search.start, search.ask]);
+
   const go = (next: CampaignsSearch) => void navigate({ to: '/o/$slug/ads/campaigns', params: { slug }, search: next });
-  const openThe = (draftId: string) => go({ draft: draftId });
+  const openThe = (draftId: string) => {
+    setSheetOpen(true);
+    go({ draft: draftId });
+  };
   const startNew = () => {
     setStart(null);
     setBrief('');
     setFresh((n) => n + 1);
+    setSheetOpen(true);
     go(account ? { account: account.id } : {});
+  };
+  const closeSheet = () => {
+    setSheetOpen(false);
+    setStart(null);
+    if (search.draft || search.start) go(account ? { account: account.id } : {});
   };
   const picked = (next: PostStart) => {
     setStart(next);
     setBrief(next.brief);
     setFresh((n) => n + 1);
+    setSheetOpen(true);
     go(account ? { account: account.id } : {});
   };
   const saved = (draft: AdsCampaignDraftView) => {
     setStart(null);
+    setSheetOpen(true);
     go({ draft: draft.id });
   };
 
@@ -112,10 +130,24 @@ export function AdsCampaignsPage() {
   const socialOn = installedModules().includes('social');
   const shown = (drafts.data ?? []).filter((d) => d.status !== 'discarded');
   const open = openDraft.data && openDraft.data.status !== 'discarded' ? openDraft.data : null;
+  const builderAccount = list.find((a) => a.id === open?.adAccountId) ?? account;
 
   return (
     <div>
-      <PageHeader title={t('campaigns.title')} subtitle={t('campaigns.subtitle')} />
+      <PageHeader
+        title={t('campaigns.title')}
+        subtitle={t('campaigns.subtitle')}
+        actions={
+          canDraft && account ? (
+            <div className="flex flex-wrap items-center gap-2">
+              {socialOn && <PostPicker onPick={picked} />}
+              <Button type="button" size="lg" className={TOUCH_BUTTON} data-testid="campaign-create-button" onClick={startNew}>
+                {t('campaigns.createButton')}
+              </Button>
+            </div>
+          ) : undefined
+        }
+      />
       {/* When running ads is off, the page says so before the owner builds a plan, with the way to the setting (#3640), not only after a save. */}
       {list.length > 0 && <AdsRunStatus slug={slug} canManage={canManage} variant="campaigns" />}
       {accounts.error || me.error ? (
@@ -196,50 +228,57 @@ export function AdsCampaignsPage() {
               </ul>
             )}
           </section>
-          <section className="space-y-3" aria-label={t('campaigns.builderTitle')}>
-            <div className="flex flex-wrap items-center gap-3">
-              {socialOn && <PostPicker onPick={picked} />}
-              {(open || search.draft) && (
-                <Button type="button" variant="outline" size="lg" onClick={startNew}>
-                  {t('campaigns.newDraft')}
-                </Button>
-              )}
-              {start && !open && (
-                <>
-                  <span className="text-sm text-muted-foreground" data-testid="campaign-post-based">
-                    {t('campaigns.postBased', { title: start.name || t('campaigns.postUntitled') })}
-                  </span>
-                  <Button type="button" variant="ghost" onClick={startNew}>
-                    {t('campaigns.postClear')}
-                  </Button>
-                </>
-              )}
-            </div>
-            {search.draft && !open ? (
-              openDraft.error ? (
-                <ErrorText>{errorMessage(openDraft.error)}</ErrorText>
-              ) : openDraft.isPending ? (
-                <CardSkeleton />
-              ) : (
-                <Empty title={t('campaigns.draftGone')} />
-              )
-            ) : (
-              <Card className="block p-4">
-                <CampaignBuilder
-                  // The same builder follows its draft through saves (it keeps what the person typed); a draft that changes state, or another draft, is another builder.
-                  key={open ? `${open.id}:${open.status}:${open.pendingProposalId ?? ''}` : `new:${account.id}:${fresh}:${dayStart ?? ''}`}
-                  slug={slug}
-                  account={list.find((a) => a.id === open?.adAccountId) ?? account}
-                  draft={open}
-                  seed={seed}
-                  canManage={canManage}
-                  pages={pages}
-                  onSaved={saved}
-                  onDiscarded={startNew}
-                />
-              </Card>
-            )}
-          </section>
+          <Sheet open={sheetOpen} onOpenChange={(next) => (next ? setSheetOpen(true) : closeSheet())}>
+            <SheetContent closeLabel={common('close')} className="sm:max-w-2xl" data-testid="campaign-builder-sheet">
+              <SheetHeader>
+                <div className="flex flex-wrap items-center gap-2">
+                  <SheetTitle>{open ? t('campaigns.builderTitle') : t('campaigns.builderNew')}</SheetTitle>
+                  {open && (
+                    <Badge variant={open.status === 'approved' ? 'success' : open.pendingProposalId !== null ? 'warning' : 'outline'}>
+                      {open.status === 'approved' ? t('campaigns.status.approved') : open.pendingProposalId !== null ? t('campaigns.status.waiting') : t('campaigns.status.draft')}
+                    </Badge>
+                  )}
+                  {open?.origin === 'ai' && <Badge variant="proposal">{t('campaigns.drafted')}</Badge>}
+                </div>
+                <SheetDescription>{builderAccount?.name ?? ''}</SheetDescription>
+                {start && !open && (
+                  <div className="flex flex-wrap items-center gap-2 pt-1">
+                    <span className="text-xs text-muted-foreground" data-testid="campaign-post-based">
+                      {t('campaigns.postBased', { title: start.name || t('campaigns.postUntitled') })}
+                    </span>
+                    <Button type="button" variant="ghost" size="sm" onClick={startNew}>
+                      {t('campaigns.postClear')}
+                    </Button>
+                  </div>
+                )}
+              </SheetHeader>
+              <SheetBody>
+                {search.draft && !open ? (
+                  openDraft.error ? (
+                    <ErrorText>{errorMessage(openDraft.error)}</ErrorText>
+                  ) : openDraft.isPending ? (
+                    <CardSkeleton />
+                  ) : (
+                    <Empty title={t('campaigns.draftGone')} />
+                  )
+                ) : (
+                  <CampaignBuilder
+                    // The same builder follows its draft through saves (it keeps what the person typed); a draft that changes state, or another draft, is another builder.
+                    key={open ? `${open.id}:${open.status}:${open.pendingProposalId ?? ''}` : `new:${account.id}:${fresh}:${dayStart ?? ''}`}
+                    slug={slug}
+                    account={builderAccount ?? account}
+                    draft={open}
+                    seed={seed}
+                    canManage={canManage}
+                    pages={pages}
+                    onSaved={saved}
+                    onDiscarded={closeSheet}
+                    inSheet
+                  />
+                )}
+              </SheetBody>
+            </SheetContent>
+          </Sheet>
         </div>
       )}
     </div>

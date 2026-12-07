@@ -33,6 +33,13 @@ What the bot is, in one paragraph: a recorder (and only the recorder of a meetin
 - No token, no meeting number and no Zoom answer is logged, audited or returned: a failure is a short code (`connection_expired`, `platform_refused`, `platform_unavailable`).
 - Zoom answering 200, 202 or 204 means "taken", not "streaming": the stream is announced by the `meeting.rtms_started` notice, and the host may still refuse.
 
+## The bot container's network (#7100)
+
+- The container needs a firewall rule of its own: outbound only to the Zoom media hosts (`.zoom.us`, port 443) and to the kernel. `BOT_ALLOWED_HOSTS` is a check inside the program, not a fence: the rule is the fence.
+- `BOT_KERNEL_URL` should be `https`. Plain `http` is accepted, but it fits only the internal bridge of the compose stack, never a network a stranger shares (the session token travels in the clear).
+- An allowlist entry that is a suffix (`.zoom.us`) never matches an IP address, and a stream address with a `#` fragment is refused, by the kernel when it signs the grant and again by the bot.
+- The bot stops with exit code 14 (`CHUNK_REJECTED`) when the kernel calls a piece malformed (HTTP 400), so it can be told apart from a refused grant. It follows a `retry-after` of up to 30 seconds from a busy kernel, stops at 1000 pieces (the kernel's limit), and gives up after 20 reconnects in one run.
+
 ## The egress pre-check (#7100)
 
 Before the bot opens a stream socket (signaling or media) it resolves the host and refuses the connection when any answer is a private, loopback, link-local (the cloud metadata address included), CGNAT, unspecified, multicast, ULA, IPv4-mapped or IPv4-carrying IPv6 address. The run then ends as `BAD_SERVER_URL` (exit code 12), with no reconnect loop. A lookup that fails or takes more than 5 seconds counts as a failed connection and is retried like a dropped stream.

@@ -4,11 +4,12 @@
 // threads that the reader may read, and the way to link the thread to a contact or to create one. Linking is for those who may reply. What the reader may
 // read of other threads is the database's decision: a thread they may not read is simply not listed.
 import { useMutation, useQuery } from '@tanstack/react-query';
-import { useEffect, useRef, useState, type FormEvent } from 'react';
+import { useEffect, useRef, useState, useSyncExternalStore, type FormEvent } from 'react';
 import { useTranslations } from 'use-intl';
 import { Badge } from '@ludy/ui/components/badge';
 import { Button } from '@ludy/ui/components/button';
 import { Input } from '@ludy/ui/components/input';
+import { Tabs, TabsContent, TabsList, TabsTrigger } from '@ludy/ui/components/tabs';
 import { ErrorText } from './ui.tsx';
 import { PaneError, PanelSkeleton } from './conversation-states.tsx';
 import { ContactOtherRow } from './conversation-contact-others.tsx';
@@ -39,6 +40,20 @@ const refresh = () => {
 };
 const SEARCH_PAUSE_MS = 300;
 const MATCHES_STALE_MS = 5 * 60_000;
+
+function subscribeQueryCache(onStoreChange: () => void): () => void {
+  const cache = queryClient?.getQueryCache?.();
+  return cache ? cache.subscribe(onStoreChange) : () => undefined;
+}
+
+// Reads a cached query's item count reactively without adding a duplicate useQuery call.
+function useCachedCount(queryKey: readonly unknown[] | null, pickCount: (data: unknown) => number): number {
+  const getSnapshot = () => {
+    if (!queryKey || !queryClient?.getQueryData) return 0;
+    return pickCount(queryClient.getQueryData(queryKey));
+  };
+  return useSyncExternalStore(subscribeQueryCache, getSnapshot, getSnapshot);
+}
 
 // The contacts the customer may be (CV3, #2306): the contact with the phone number the customer wrote first, then those with a similar name, ranked by the
 // AI coworker when it is on. They are suggestions, shown only while the thread is not linked; nothing is linked until a person clicks. With the model off,
@@ -283,6 +298,12 @@ export function ContactPanel({
   const hidePanelContent = paused || verifyingAccess || Boolean(effectiveError);
   const panelRef = useRef<HTMLElement>(null);
   usePreserveParentScroll(panelRef, hidePanelContent, detail.data !== undefined && !accessDenied, false);
+  const crmInstalled = installedModules().includes('crm');
+  const activePartyId = !accessDenied && !effectiveError && !hidePanelContent ? (detail.data?.conversation.contact.partyId ?? null) : null;
+  const openDealsKey = activePartyId !== null && crmInstalled ? orpc.crm.deals.list.queryOptions({ input: { partyId: activePartyId, status: 'open' } }).queryKey : null;
+  const tasksKey = !accessDenied && !effectiveError && !hidePanelContent && detail.data ? orpc.conversations.tasks.queryOptions({ input: { conversationId } }).queryKey : null;
+  const openDealsCount = useCachedCount(openDealsKey, (data) => (data as { items?: unknown[] } | undefined)?.items?.length ?? 0);
+  const tasksCount = useCachedCount(tasksKey, (data) => (data as { tasks?: unknown[] } | undefined)?.tasks?.length ?? 0);
   if (hidePanelContent && roadmapSignalOpen) setRoadmapSignalOpen(false);
   if (!accessDenied && (detail.isPending || ((paused || verifyingAccess) && !detail.data))) {
     return !paused && verifyingOffline ? <OfflineVerifyNotice testId="panel-offline" /> : <PanelSkeleton />;
@@ -302,92 +323,125 @@ export function ContactPanel({
   const { conversation: c, others } = detail.data;
   const canWriteThread = canWrite && (c.kind === 'comment_thread' || canWriteDirect);
   const showPrivatePanel = !effectiveError;
+  const workCount = tasksCount + others.length;
   return (
     <>
       {(paused || verifyingAccess) && (verifyingAccess && !paused && verifyingOffline ? <OfflineVerifyNotice testId="panel-offline" /> : <PanelSkeleton />)}
       {!paused && !verifyingAccess && Boolean(effectiveError) && <PaneError message={errorMessage(effectiveError)} onRetry={() => void detail.refetch()} testId="panel-error" />}
-      <aside ref={panelRef} aria-label={t('title')} className={hidePanelContent ? 'hidden' : 'space-y-4 text-sm'} data-testid="contact-panel">
-      {showPrivatePanel && (
-        <div className="space-y-1">
-          <h3 className="text-sm font-semibold text-foreground">{t('title')}</h3>
-          <p className="font-medium text-foreground" data-testid="contact-name">
-            {contactName(c.contact)}
-          </p>
-          {c.contact.partyName ? (
-            <p className="text-muted-foreground">
-              {t('party')}: <span className="text-foreground">{c.contact.partyName}</span>
+      <aside ref={panelRef} aria-label={t('title')} className={hidePanelContent ? 'hidden' : 'space-y-3 text-sm'} data-testid="contact-panel">
+        {showPrivatePanel && (
+          <div className="space-y-1">
+            <h3 className="text-sm font-semibold text-foreground">{t('title')}</h3>
+            <p className="font-medium text-foreground" data-testid="contact-name">
+              {contactName(c.contact)}
             </p>
-          ) : (
-            <p className="text-muted-foreground">{t('noParty')}</p>
-          )}
-          {c.contact.displayName && c.contact.partyName && c.contact.displayName !== c.contact.partyName && (
+            {c.contact.partyName ? (
+              <p className="text-muted-foreground">
+                {t('party')}: <span className="text-foreground">{c.contact.partyName}</span>
+              </p>
+            ) : (
+              <p className="text-xs text-muted-foreground">{t('noParty')}</p>
+            )}
+            {c.contact.displayName && c.contact.partyName && c.contact.displayName !== c.contact.partyName && (
+              <p className="text-xs text-muted-foreground">
+                {t('identity')}: {c.contact.displayName}
+              </p>
+            )}
             <p className="text-xs text-muted-foreground">
-              {t('identity')}: {c.contact.displayName}
+              {channelKindLabel(c.channel.displayName, tc(`kind.${c.kind}`))}
             </p>
-          )}
-          <p className="text-xs text-muted-foreground">
-            {channelKindLabel(c.channel.displayName, tc(`kind.${c.kind}`))}
-          </p>
-        </div>
-      )}
-      {showPrivatePanel && canWriteThread && c.contact.partyId === null && <ContactSuggestions conversationId={conversationId} lastSeq={c.lastSeq} enabled={!paused && !hidePanelContent} />}
-      {canWriteThread && <LinkContact key={`${conversationId}:${c.contact.partyId ?? ''}`} conversationId={conversationId} defaultName={c.contact.displayName ?? ''} hasParty={c.contact.partyId !== null} paused={hidePanelContent} masked={Boolean(effectiveError)} />}
-      {/* The customer's open deals and "Thêm cơ hội" (#3648): where the chat turns into a sale. Everyone who can read the thread reads the deals; only those who may write add one. */}
-      {showPrivatePanel && !hidePanelContent && c.contact.partyId !== null && installedModules().includes('crm') && (
-        <ContactDeals key={`deals:${c.contact.partyId}`} contact={{ id: c.contact.partyId, name: c.contact.partyName ?? contactName(c.contact), kind: 'person', taxCode: null }} canEdit={canWrite} openOnly />
-      )}
-      {showPrivatePanel && !hidePanelContent && c.contact.partyId !== null && installedModules().includes('crm') && canWrite && (
-        <ContactProfileSuggestions key={`profile-suggestions:${conversationId}:${c.contact.partyId}`} partyId={c.contact.partyId} conversationId={conversationId} canEdit={canWrite} />
-      )}
-      {/* Vy about this customer's meetings (#5980 step 2): a thread with a linked contact, and for email a sender the receiving server vouched for; the server decides again from the thread. */}
-      {showPrivatePanel && !hidePanelContent && c.contact.partyId !== null && meetingsInstalled() && (c.kind !== 'email' || c.senderUnverified === false) && (
-        <MeetingAskThread key={`ask:${conversationId}:${c.contact.partyId}`} conversationId={conversationId} partyId={c.contact.partyId} />
-      )}
-      {canWriteThread && c.contact.partyId !== null && canInsertQuoteLink(c.kind) && <QuoteReplyInsert conversationId={conversationId} partyId={c.contact.partyId} canReply={detail.data.reply.allowed} paused={hidePanelContent} />}
-      {canWriteThread && c.contact.partyId !== null && canInsertQuoteLink(c.kind) && <FollowupReplyInsert conversationId={conversationId} partyId={c.contact.partyId} canReply={detail.data.reply.allowed} paused={hidePanelContent} />}
-      <ConversationTasks key={`tasks:${conversationId}`} conversationId={conversationId} channelName={c.channel.displayName} canWrite={canWriteThread} paused={paused || hidePanelContent} />
-      {showPrivatePanel && canWrite && installedModules().includes('projects') && (
-        <div>
-          <Button
-            type="button"
-            variant="outline"
-            size="sm"
-            className={TOUCH_BUTTON}
-            onClick={() => setRoadmapSignalOpen(true)}
-            data-testid="conversation-link-roadmap"
-          >
-            {tRoadmap('linkToRoadmapBtn')}
-          </Button>
-          {!hidePanelContent && (
-            <RoadmapSignalModal
-              open={roadmapSignalOpen}
-              onOpenChange={setRoadmapSignalOpen}
-              prefillSource={{
-                sourceType: 'kernel.conversation',
-                sourceId: conversationId,
-                accountLabel: c.contact.partyName ?? c.contact.displayName ?? null,
-                quoteExcerpt:
-                  [...detail.data.messages].reverse().find((m) => m.direction === 'in' && m.body.trim().length > 0)?.body.slice(0, 1000) ?? null,
-              }}
-            />
-          )}
-        </div>
-      )}
-      {showPrivatePanel && (
-        <div className="space-y-1">
-          <h3 className="text-sm font-semibold text-foreground">{t('others')}</h3>
-          {others.length === 0 ? (
-            <p className="text-xs text-muted-foreground">{t('noOthers')}</p>
-          ) : (
-            <ul className="divide-y divide-border rounded-md border border-border" data-testid="contact-others">
-              {others.map((o) => (
-                <ContactOtherRow key={o.id} other={o} onOpen={onOpen} />
-              ))}
-            </ul>
-          )}
-        </div>
-      )}
-      {showPrivatePanel && isAdmin && !hidePanelContent && <PersonalDataSection detail={detail.data} contactName={contactName(c.contact)} onErased={onErased} />}
+          </div>
+        )}
+        <Tabs defaultValue="info">
+          <TabsList aria-label={t('tabs.label')} className="w-full">
+            <TabsTrigger value="info" className="text-xs" data-testid="contact-tab-info">
+              {t('tabs.info')}
+              {openDealsCount > 0 && (
+                <span
+                  className="ml-1 text-xs text-muted-foreground tabular-nums"
+                  title={t('tabs.dealsCount', { count: String(openDealsCount) })}
+                  data-testid="contact-tab-info-count"
+                >
+                  {openDealsCount}
+                </span>
+              )}
+            </TabsTrigger>
+            <TabsTrigger value="work" className="text-xs" data-testid="contact-tab-work">
+              {t('tabs.work')}
+              {workCount > 0 && (
+                <span
+                  className="ml-1 text-xs text-muted-foreground tabular-nums"
+                  title={others.length === 0 && tasksCount > 0 ? t('tabs.tasksCount', { count: String(tasksCount) }) : undefined}
+                  data-testid="contact-tab-work-count"
+                >
+                  {workCount}
+                </span>
+              )}
+            </TabsTrigger>
+          </TabsList>
+          <TabsContent value="info" keepMounted className="space-y-4 pt-2">
+            {showPrivatePanel && canWriteThread && c.contact.partyId === null && <ContactSuggestions conversationId={conversationId} lastSeq={c.lastSeq} enabled={!paused && !hidePanelContent} />}
+            {canWriteThread && <LinkContact key={`${conversationId}:${c.contact.partyId ?? ''}`} conversationId={conversationId} defaultName={c.contact.displayName ?? ''} hasParty={c.contact.partyId !== null} paused={hidePanelContent} masked={Boolean(effectiveError)} />}
+            {/* The customer's open deals and "Thêm cơ hội" (#3648): where the chat turns into a sale. Everyone who can read the thread reads the deals; only those who may write add one. */}
+            {showPrivatePanel && !hidePanelContent && c.contact.partyId !== null && crmInstalled && (
+              <ContactDeals key={`deals:${c.contact.partyId}`} contact={{ id: c.contact.partyId, name: c.contact.partyName ?? contactName(c.contact), kind: 'person', taxCode: null }} canEdit={canWrite} openOnly />
+            )}
+            {showPrivatePanel && !hidePanelContent && c.contact.partyId !== null && crmInstalled && canWrite && (
+              <ContactProfileSuggestions key={`profile-suggestions:${conversationId}:${c.contact.partyId}`} partyId={c.contact.partyId} conversationId={conversationId} canEdit={canWrite} />
+            )}
+            {showPrivatePanel && isAdmin && !hidePanelContent && <PersonalDataSection detail={detail.data} contactName={contactName(c.contact)} onErased={onErased} />}
+          </TabsContent>
+          <TabsContent value="work" keepMounted className="space-y-4 pt-2">
+            <ConversationTasks key={`tasks:${conversationId}`} conversationId={conversationId} channelName={c.channel.displayName} canWrite={canWriteThread} paused={paused || hidePanelContent} />
+            {/* Vy about this customer's meetings (#5980 step 2): a thread with a linked contact, and for email a sender the receiving server vouched for; the server decides again from the thread. */}
+            {showPrivatePanel && !hidePanelContent && c.contact.partyId !== null && meetingsInstalled() && (c.kind !== 'email' || c.senderUnverified === false) && (
+              <MeetingAskThread key={`ask:${conversationId}:${c.contact.partyId}`} conversationId={conversationId} partyId={c.contact.partyId} />
+            )}
+            {canWriteThread && c.contact.partyId !== null && canInsertQuoteLink(c.kind) && <QuoteReplyInsert conversationId={conversationId} partyId={c.contact.partyId} canReply={detail.data.reply.allowed} paused={hidePanelContent} />}
+            {canWriteThread && c.contact.partyId !== null && canInsertQuoteLink(c.kind) && <FollowupReplyInsert conversationId={conversationId} partyId={c.contact.partyId} canReply={detail.data.reply.allowed} paused={hidePanelContent} />}
+            {showPrivatePanel && canWrite && installedModules().includes('projects') && (
+              <div>
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  className={TOUCH_BUTTON}
+                  onClick={() => setRoadmapSignalOpen(true)}
+                  data-testid="conversation-link-roadmap"
+                >
+                  {tRoadmap('linkToRoadmapBtn')}
+                </Button>
+                {!hidePanelContent && (
+                  <RoadmapSignalModal
+                    open={roadmapSignalOpen}
+                    onOpenChange={setRoadmapSignalOpen}
+                    prefillSource={{
+                      sourceType: 'kernel.conversation',
+                      sourceId: conversationId,
+                      accountLabel: c.contact.partyName ?? c.contact.displayName ?? null,
+                      quoteExcerpt:
+                        [...detail.data.messages].reverse().find((m) => m.direction === 'in' && m.body.trim().length > 0)?.body.slice(0, 1000) ?? null,
+                    }}
+                  />
+                )}
+              </div>
+            )}
+            {showPrivatePanel && (
+              <div className="space-y-1">
+                <h3 className="text-sm font-semibold text-foreground">{t('others')}</h3>
+                {others.length === 0 ? (
+                  <p className="text-xs text-muted-foreground">{t('noOthers')}</p>
+                ) : (
+                  <ul className="divide-y divide-border rounded-md border border-border" data-testid="contact-others">
+                    {others.map((o) => (
+                      <ContactOtherRow key={o.id} other={o} onOpen={onOpen} />
+                    ))}
+                  </ul>
+                )}
+              </div>
+            )}
+          </TabsContent>
+        </Tabs>
       </aside>
     </>
   );

@@ -34,6 +34,8 @@ const TOKEN = /^[A-Za-z0-9_=+/.-]{16,2048}$/;
 // Whether one address is one a Zoom stream may use: wss, port 443 (or none), no credentials, and a host that is zoom.us or under it. Lower case on the host; an IP literal never matches a suffix.
 export function rtmsAddressAllowed(address: unknown): boolean {
   if (typeof address !== 'string' || address.length === 0 || address.length > 2048) return false;
+  // A fragment never reaches the server and Node's WebSocket throws on it (the bot checks the same): refused, `#` alone included.
+  if (address.includes('#')) return false;
   let url: URL;
   try {
     url = new URL(address);
