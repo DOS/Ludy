@@ -251,6 +251,28 @@ suite('the overdue sweep of meeting action items (#7090, step 2b-sweep)', () => 
     await exec('admin', 'projects.automation.rule.update', { projectId, ruleId: adminRule.id, enabled: false });
   });
 
+  it('asks for the rules once per meeting, skips every item of a meeting with no rule, and dispatches each item of the others with the same rules', async () => {
+    await sqlAdmin('DELETE FROM ludy_meetings.action_item WHERE org_id = $1', [orgId]);
+    const title = `Nhắc hai ý họp ${randomUUID().slice(0, 6)}`;
+    const first = await seedMeeting('owner');
+    const second = await seedMeeting('owner');
+    for (const [meetingId, whenParsed] of [[first, '2027-05-09'], [first, '2027-05-08'], [second, '2027-05-09']] as const) await seedItem(meetingId, { whenParsed });
+    // No enabled rule of the overdue trigger: one lookup per meeting (two, not three), nothing dispatched.
+    const none = await sweep();
+    expect(none).toMatchObject({ checked: 3, ruleLookups: 2, applied: 0, failures: 0 });
+    expect(await tasksTitled(title)).toHaveLength(0);
+    // A rule: the same two lookups, and one task for each of the three items.
+    const rule = (await createRule('owner', { actions: [{ type: 'create_task', title }] })).rule;
+    const withRule = await sweep();
+    expect(withRule).toMatchObject({ checked: 3, ruleLookups: 2, applied: 3, failures: 0 });
+    expect(await tasksTitled(title)).toHaveLength(3);
+    // Another pass: the same lookups, the same events, no new task.
+    expect(await sweep()).toMatchObject({ checked: 3, ruleLookups: 2 });
+    expect(await tasksTitled(title)).toHaveLength(3);
+    expect((await runsOf(rule.id)).filter((r) => r.status === 'applied')).toHaveLength(3);
+    await exec('owner', 'projects.automation.rule.update', { projectId, ruleId: rule.id, enabled: false });
+  });
+
   it('gives a date in Asia/Ho_Chi_Minh as today', () => {
     expect(vietnamToday(new Date('2027-05-12T16:59:00Z'))).toBe('2027-05-12');
     expect(vietnamToday(new Date('2027-05-12T17:00:00Z'))).toBe('2027-05-13');

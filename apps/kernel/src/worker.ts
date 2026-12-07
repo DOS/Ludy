@@ -2614,7 +2614,7 @@ export async function startWorker(deps: WorkerDeps): Promise<() => Promise<void>
         const meetingsDone = await sweepMeetingActionItemOverdue({ runtime: deps.runtime, workerDb: deps.workerDb });
         if (meetingsDone.applied + meetingsDone.deferredLocked + meetingsDone.failures > 0) {
           console.log(
-            `[meetings-action-item-overdue] orgs=${meetingsDone.orgs} checked=${meetingsDone.checked} applied=${meetingsDone.applied} deferredLocked=${meetingsDone.deferredLocked} failures=${meetingsDone.failures}`,
+            `[meetings-action-item-overdue] orgs=${meetingsDone.orgs} checked=${meetingsDone.checked} ruleLookups=${meetingsDone.ruleLookups} applied=${meetingsDone.applied} deferredLocked=${meetingsDone.deferredLocked} failures=${meetingsDone.failures}`,
           );
         }
       }
