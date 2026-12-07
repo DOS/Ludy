@@ -314,6 +314,8 @@ export const stockTransferCreate = defineCommand({
           status: 'draft',
           note,
           created_by: userId,
+          confirmed_by: null,
+          confirmed_at: null,
         })
         .returning('id')
         .executeTakeFirstOrThrow();
@@ -643,21 +645,24 @@ export const stockTransferSuggestSource = defineQuery({
 
     const itemIds = items.map((i) => i.id);
     const activeWhIds = warehouses.map((w) => w.id);
-    const { rows: balanceRows } = await sql<{ item_id: string; warehouse_id: string; on_hand: string }>`
+    const { rows: balanceRows } = await sql<{ item_id: string; warehouse_id: string | null; on_hand: string }>`
       SELECT
         m.item_id::text AS item_id,
-        COALESCE(m.warehouse_id, ${defaultWh.id}::uuid)::text AS warehouse_id,
+        m.warehouse_id::text AS warehouse_id,
         COALESCE(pg_catalog.sum(m.quantity), 0)::text AS on_hand
       FROM ludy_finance.stock_move m
       WHERE m.org_id = ${ctx.orgId}::uuid
         AND m.legal_entity_id = ${legalEntityId}::uuid
         AND m.item_id = ANY (${itemIds}::uuid[])
-        AND COALESCE(m.warehouse_id, ${defaultWh.id}::uuid) = ANY (${activeWhIds}::uuid[])
-      GROUP BY m.item_id, COALESCE(m.warehouse_id, ${defaultWh.id}::uuid)`.execute(ctx.trx);
+        AND (m.warehouse_id IS NULL OR m.warehouse_id = ANY (${activeWhIds}::uuid[]))
+      GROUP BY m.item_id, m.warehouse_id`.execute(ctx.trx);
 
     const byItemWh = new Map<string, string>();
     for (const r of balanceRows) {
-      byItemWh.set(`${r.item_id}:${r.warehouse_id}`, plainQuantity(r.on_hand));
+      const whId = r.warehouse_id ?? defaultWh.id;
+      const key = `${r.item_id}:${whId}`;
+      const prev = byItemWh.get(key);
+      byItemWh.set(key, plainQuantity(prev ? money(prev).plus(r.on_hand).toFixed() : r.on_hand));
     }
 
     const inputs: ItemWarehouseBalances[] = items.map((item) => ({

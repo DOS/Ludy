@@ -2597,24 +2597,6 @@ export interface FinanceStockPeriodTable {
   costing_method: ColumnType<string, string | undefined, NotGranted>;
 }
 
-/** ludy_finance.stock_transfer */
-export interface FinanceStockTransferTable {
-  org_id: ColumnType<string, string, NotGranted>;
-  id: ColumnType<string, string | undefined, NotGranted>;
-  legal_entity_id: ColumnType<string, string, NotGranted>;
-  transfer_no: ColumnType<string, string, NotGranted>;
-  transfer_date: ColumnType<string, string, NotGranted>;
-  from_warehouse_id: ColumnType<string, string, NotGranted>;
-  to_warehouse_id: ColumnType<string, string, NotGranted>;
-  status: ColumnType<string, string | undefined, string>;
-  note: ColumnType<string | null, string | null | undefined, NotGranted>;
-  created_by: ColumnType<string | null, string | null, NotGranted>;
-  confirmed_by: ColumnType<string | null, string | null | undefined, string | null>;
-  confirmed_at: ColumnType<Date | null, Date | string | null | undefined, Date | string | null>;
-  created_at: ColumnType<Date, Date | string | undefined, NotGranted>;
-  updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
-}
-
 /** ludy_finance.stock_transfer_line */
 export interface FinanceStockTransferLineTable {
   org_id: ColumnType<string, string, NotGranted>;
@@ -2624,6 +2606,24 @@ export interface FinanceStockTransferLineTable {
   line_no: ColumnType<number, number, NotGranted>;
   item_id: ColumnType<string, string, NotGranted>;
   quantity: ColumnType<string, string, NotGranted>;
+}
+
+/** ludy_finance.stock_transfer */
+export interface FinanceStockTransferTable {
+  org_id: ColumnType<string, string, NotGranted>;
+  id: ColumnType<string, string | undefined, NotGranted>;
+  legal_entity_id: ColumnType<string, string, NotGranted>;
+  transfer_no: ColumnType<string, string, NotGranted>;
+  transfer_date: ColumnType<string, string, NotGranted>;
+  from_warehouse_id: ColumnType<string, string, NotGranted>;
+  to_warehouse_id: ColumnType<string, string, NotGranted>;
+  status: Generated<string>;
+  note: ColumnType<string | null, string | null, NotGranted>;
+  created_by: ColumnType<string | null, string | null, NotGranted>;
+  confirmed_by: string | null;
+  confirmed_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
+  created_at: ColumnType<Date, Date | string | undefined, NotGranted>;
+  updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
 }
 
 /** ludy_finance.stock_warehouse */

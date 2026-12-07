@@ -232,9 +232,14 @@ suite('stock transfers (#7041)', () => {
     );
     expect(rev.moves).toBe(2);
 
-    const afterRevEntity = await query<StockReportRow[]>(o, 'finance.stock.report', { legalEntityId: o.entityId, month: '2026-10' });
-    const afterRevMain = await query<StockReportRow[]>(o, 'finance.stock.report', { legalEntityId: o.entityId, month: '2026-10', warehouseId: mainId });
-    const afterRevBranch = await query<StockReportRow[]>(o, 'finance.stock.report', { legalEntityId: o.entityId, month: '2026-10', warehouseId: branchId });
+    const afterRevMoves = await query<StockMove[]>(o, 'finance.stock_move.list', { itemId });
+    const revMove = afterRevMoves.find((m) => m.source === 'reversal');
+    expect(revMove).toBeDefined();
+    const revMonth = revMove!.date.slice(0, 7);
+
+    const afterRevEntity = await query<StockReportRow[]>(o, 'finance.stock.report', { legalEntityId: o.entityId, month: revMonth });
+    const afterRevMain = await query<StockReportRow[]>(o, 'finance.stock.report', { legalEntityId: o.entityId, month: revMonth, warehouseId: mainId });
+    const afterRevBranch = await query<StockReportRow[]>(o, 'finance.stock.report', { legalEntityId: o.entityId, month: revMonth, warehouseId: branchId });
     expect(afterRevEntity[0]?.closingQuantity).toBe(beforeReport[0]?.closingQuantity);
     expect(afterRevEntity[0]?.closingValue).toBe(beforeReport[0]?.closingValue);
     expect(afterRevEntity[0]?.outValue).toBe('0');
