@@ -363,12 +363,6 @@ export function EmailCampaignsPanel({
     setFormError(null);
   };
 
-  const openNewComposer = () => {
-    resetComposer();
-    setSelectedId(null);
-    setComposerOpen(true);
-  };
-
   const closeDetailSheet = () => {
     setSelectedId(null);
     setPreviewUrl(null);
@@ -376,11 +370,26 @@ export function EmailCampaignsPanel({
     setPreviewImagesBlocked(false);
   };
 
+  const openDetailSheet = (id: string) => {
+    if (selectedId !== id) {
+      setPreviewUrl(null);
+      setPreviewError(null);
+      setPreviewImagesBlocked(false);
+    }
+    setSelectedId(id);
+  };
+
+  const openNewComposer = () => {
+    resetComposer();
+    closeDetailSheet();
+    setComposerOpen(true);
+  };
+
   const loadIntoComposer = (c: EmailCampaign) => {
     composerEpochRef.current += 1;
     setEditingId(c.id);
     setEditingRevision(c.revision);
-    setSelectedId(null);
+    closeDetailSheet();
     setName(c.name);
     setTopicId(c.topicId);
     setAudienceId(c.audienceId);
@@ -625,8 +634,8 @@ export function EmailCampaignsPanel({
                   <div className="flex flex-wrap items-center gap-2">
                     <button
                       type="button"
-                      className="text-left font-medium text-foreground underline-offset-4 hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-                      onClick={() => setSelectedId(camp.id)}
+                      className={`${TOUCH_BUTTON} inline-flex items-center text-left font-medium text-foreground underline-offset-4 hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring`}
+                      onClick={() => openDetailSheet(camp.id)}
                     >
                       {camp.name}
                     </button>
@@ -646,7 +655,7 @@ export function EmailCampaignsPanel({
                     type="button"
                     variant={selectedId === camp.id ? 'default' : 'outline'}
                     className={TOUCH_BUTTON}
-                    onClick={() => setSelectedId(camp.id)}
+                    onClick={() => openDetailSheet(camp.id)}
                   >
                     {t('inspectButton')}
                   </Button>
@@ -1154,6 +1163,15 @@ export function EmailCampaignsPanel({
               </SheetHeader>
               <SheetBody>
                 <CardSkeleton />
+              </SheetBody>
+            </>
+          ) : detailQuery.isError ? (
+            <>
+              <SheetHeader>
+                <SheetTitle>{t('listTitle')}</SheetTitle>
+              </SheetHeader>
+              <SheetBody>
+                <ErrorText>{t('loadError')}</ErrorText>
               </SheetBody>
             </>
           ) : detail ? (

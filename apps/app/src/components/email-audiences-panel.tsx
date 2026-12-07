@@ -424,6 +424,15 @@ export function EmailAudiencesPanel({ topics }: { topics: readonly EmailTopic[] 
                 <CardSkeleton />
               </SheetBody>
             </>
+          ) : detailQuery.isError ? (
+            <>
+              <SheetHeader>
+                <SheetTitle>{t('listTitle')}</SheetTitle>
+              </SheetHeader>
+              <SheetBody>
+                <ErrorText>{t('loadError')}</ErrorText>
+              </SheetBody>
+            </>
           ) : detail ? (
             <>
               <SheetHeader>

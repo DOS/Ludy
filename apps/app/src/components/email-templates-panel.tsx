@@ -345,7 +345,7 @@ export function EmailTemplatesPanel() {
 
   const detail = useQuery({
     ...orpc.email.template.queryOptions({ input: { id: editingId ?? '00000000-0000-0000-0000-000000000000' } }),
-    enabled: editingId !== null,
+    enabled: editorOpen && editingId !== null,
   });
 
   const allowedFields = kind === 'campaign' ? EMAIL_CAMPAIGN_MERGE_FIELDS : EMAIL_SLOT_MERGE_FIELDS[slot];
