@@ -12,7 +12,9 @@ export type LookupAnswer = { address: string; family: number };
 export type Lookup = (host: string) => Promise<LookupAnswer[]>;
 const systemLookup: Lookup = (host) => dnsLookup(host, { all: true, verbatim: true });
 
-const BLOCKED = new BlockList();
+// Two lists, never one: Node checks an IPv4 address against the IPv6 rules as an IPv4-mapped one, so the mapped-range rule below would block every IPv4 address if both lived in one list.
+const BLOCKED_V4 = new BlockList();
+const BLOCKED_V6 = new BlockList();
 const V4: ReadonlyArray<readonly [string, number]> = [
   ['0.0.0.0', 8], // unspecified and "this network"
   ['10.0.0.0', 8], // private
@@ -37,15 +39,15 @@ const V6: ReadonlyArray<readonly [string, number]> = [
   ['fec0::', 10], // site-local, deprecated
   ['ff00::', 8], // multicast
 ];
-for (const [net, prefix] of V4) BLOCKED.addSubnet(net, prefix, 'ipv4');
-for (const [net, prefix] of V6) BLOCKED.addSubnet(net, prefix, 'ipv6');
+for (const [net, prefix] of V4) BLOCKED_V4.addSubnet(net, prefix, 'ipv4');
+for (const [net, prefix] of V6) BLOCKED_V6.addSubnet(net, prefix, 'ipv6');
 
 // True for an address that is not a public one; an answer that is not an IP address at all is blocked too (fail closed).
 export function isBlockedAddress(address: string): boolean {
   const bare = (address.split('%')[0] ?? '').replace(/^\[|\]$/g, '');
   const family = isIP(bare);
   if (family === 0) return true;
-  return BLOCKED.check(bare, family === 4 ? 'ipv4' : 'ipv6');
+  return family === 4 ? BLOCKED_V4.check(bare, 'ipv4') : BLOCKED_V6.check(bare, 'ipv6');
 }
 
 async function withTimeout<T>(work: Promise<T>, ms: number): Promise<T> {

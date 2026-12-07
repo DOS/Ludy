@@ -117,7 +117,8 @@ describe('the handshakes', () => {
     await clock.advance(10_000);
     // The second backoff is 6 s.
     await clock.advance(6_000);
-    expect(calls).toBe(3);
+    // The signaling address (call 3) passed and Zoom's media address (call 4) is checked the same way.
+    expect(calls).toBe(4);
     expect(server.signaling()).toHaveLength(1);
     // The hung attempt answers after it was dropped: it opens nothing.
     late[0]?.(true);
