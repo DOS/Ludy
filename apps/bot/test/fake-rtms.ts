@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // A scripted Zoom RTMS server for crove-bot's tests (L4b-4, #6082): sockets that speak the signaling and media handshakes as Zoom's pages describe them, a manual clock, and a sink that answers as told. No network.
 import type { BotGrant } from '../src/grant.ts';
-import { SAMPLE_RATE, type ChunkSink, type Clock, type Piece, type SinkAnswer, type SocketLike } from '../src/session.ts';
+import { SAMPLE_RATE, type ChunkSink, type Clock, type Piece, type SinkReply, type SocketLike } from '../src/session.ts';
 
 export const SIGNALING_URL = 'wss://rtms-sig.zoom.us:443/stream-secret-path';
 export const MEDIA_URL = 'wss://rtms-media.zoom.us:443/media-secret-path';
@@ -150,22 +150,30 @@ export const audioMessage = (bytes: Uint8Array, over: Record<string, unknown> = 
 
 export class FakeSink implements ChunkSink {
   readonly pieces: Piece[] = [];
-  readonly answers: SinkAnswer[] = [];
+  readonly answers: SinkReply[] = [];
   // How long before each call the audio of the piece began, as the session said it (every call, kept or not).
   readonly agos: number[] = [];
-  default: SinkAnswer = 'stored';
+  default: SinkReply = 'stored';
+  // Off: a stored piece is counted (`stored`) but not kept, for a test that sends hundreds of them.
+  keepPieces = true;
+  stored = 0;
   // Never answers, as a hung endpoint.
   hang = false;
   // Answers only when the test says so (release), as a request that is on its way.
   defer = false;
-  readonly held: Array<(answer: SinkAnswer) => void> = [];
+  readonly held: Array<(answer: SinkReply) => void> = [];
   // Throws before it returns a promise.
   throwSync = false;
   calls = 0;
-  release(answer: SinkAnswer): void {
+  release(answer: SinkReply): void {
     this.held.shift()?.(answer);
   }
-  send(piece: Piece, startedAgoMs = 0): Promise<SinkAnswer> {
+  private keep(answer: SinkReply, piece: Piece): void {
+    if (answer !== 'stored' && answer !== 'duplicate') return;
+    this.stored += 1;
+    if (this.keepPieces) this.pieces.push(piece);
+  }
+  send(piece: Piece, startedAgoMs = 0): Promise<SinkReply> {
     this.calls += 1;
     this.agos.push(startedAgoMs);
     if (this.throwSync) throw new Error('sink exploded wss://rtms-media.zoom.us:443/media-secret-path');
@@ -173,13 +181,13 @@ export class FakeSink implements ChunkSink {
     if (this.defer) {
       return new Promise((resolve) => {
         this.held.push((answer) => {
-          if (answer === 'stored' || answer === 'duplicate') this.pieces.push(piece);
+          this.keep(answer, piece);
           resolve(answer);
         });
       });
     }
     const answer = this.answers.shift() ?? this.default;
-    if (answer === 'stored' || answer === 'duplicate') this.pieces.push(piece);
+    this.keep(answer, piece);
     return Promise.resolve(answer);
   }
 }

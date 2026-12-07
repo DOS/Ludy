@@ -1,12 +1,20 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Where the pieces go: the kernel's bot endpoints (L4b-3, #6081). `exchangeGrant` redeems the single-use grant token once for a session bearer token, and `createHttpSink` posts each WAV piece in order and maps the HTTP answer to stored, duplicate, refused or retry.
 import type { BotGrant } from './grant.ts';
-import type { ChunkSink, Piece, SinkAnswer } from './session.ts';
+import type { ChunkSink, Piece, SinkReply } from './session.ts';
 
 export const EXCHANGE_TIMEOUT_MS = 10_000;
 // Strictly below SINK_TIMEOUT_MS (15_000 ms) in session.ts so a timed-out HTTP call settles cleanly before the session piece timer fires.
 export const CHUNK_TIMEOUT_MS = 12_000;
 export const EXCHANGE_TOKEN_FORMAT = /^[A-Za-z0-9_-]{43}$/;
+// What the kernel's busy answers (429, and 503 UPLOAD_BUSY) ask for with `retry-after` is honoured up to this: a longer ask is read as this long, so a hostile or broken answer cannot hold a piece for ever.
+export const RETRY_AFTER_CAP_MS = 30_000;
+
+// `retry-after` as a whole number of seconds (the form the kernel sends), as milliseconds within the cap; null for a missing, dated or malformed one, which falls back to the backoff.
+export function retryAfterMs(header: string | null): number | null {
+  if (header === null || !/^[0-9]{1,6}$/.test(header.trim())) return null;
+  return Math.min(Number(header.trim()) * 1000, RETRY_AFTER_CAP_MS);
+}
 
 const isRecord = (value: unknown): value is Record<string, unknown> => typeof value === 'object' && value !== null && !Array.isArray(value);
 const baseOf = (kernelUrl: URL): string => kernelUrl.toString().replace(/\/+$/, '');
@@ -62,7 +70,7 @@ export interface HttpSinkOptions {
 export function createHttpSink({ kernelUrl, token, fetchImpl = fetch }: HttpSinkOptions): ChunkSink {
   const baseUrl = baseOf(kernelUrl);
   return {
-    async send(piece: Piece, startedAgoMs: number): Promise<SinkAnswer> {
+    async send(piece: Piece, startedAgoMs: number): Promise<SinkReply> {
       // `startedAgoMs` is how long before this call the audio began: the kernel reads it against the moment the recorder confirmed the notice, so no clock of the bot's is compared with the kernel's.
       const url = `${baseUrl}/api/bot/chunk?seq=${piece.seq}&lengthSeconds=${piece.lengthSeconds}&startedAgoMs=${Math.max(0, Math.round(startedAgoMs))}`;
       let response: Response;
@@ -94,8 +102,12 @@ export function createHttpSink({ kernelUrl, token, fetchImpl = fetch }: HttpSink
         if (data.duplicate === false) return 'stored';
         return 'retry';
       }
+      // A request the kernel calls malformed (400) is not a refused grant: it ends the run with its own reason, so an operator can tell a spent grant from a piece the kernel would not read.
+      if (response.status === 400) {
+        discardBody(response);
+        return 'rejected';
+      }
       if (
-        response.status === 400 ||
         response.status === 401 ||
         response.status === 403 ||
         response.status === 404 ||
@@ -116,8 +128,9 @@ export function createHttpSink({ kernelUrl, token, fetchImpl = fetch }: HttpSink
         // The notice is not confirmed yet, or the piece began before it: not a failure to try again (the same audio would be refused or would hold the audio of before the notice), an answer for the session to drop it.
         return isRecord(data) && (data.code === 'BOT_NOTICE_PENDING' || data.code === 'BOT_PIECE_BEFORE_NOTICE') ? 'notice' : 'refused';
       }
+      const afterMs = response.status === 429 || response.status === 503 ? retryAfterMs(response.headers.get('retry-after')) : null;
       discardBody(response);
-      return 'retry';
+      return afterMs === null ? 'retry' : { answer: 'retry', afterMs };
     },
   };
 }

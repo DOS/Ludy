@@ -37,6 +37,8 @@ test('a member links a person to a company from either side and sees it on both 
     await link.getByRole('searchbox', { name: 'Tìm công ty theo tên hoặc mã số thuế' }).fill('acme');
     await link.getByRole('button', { name: 'Chọn Công ty Acme' }).click();
     await expect(link).toContainText('Công ty Acme');
+    await page.keyboard.press('Escape');
+    await expect(page.getByTestId('contact-sheet')).toHaveCount(0);
     // The list row names the company.
     await expect(page.getByRole('row', { name: /Lan Trần/ }).first()).toContainText('Công ty Acme');
   });
@@ -57,6 +59,8 @@ test('a member links a person to a company from either side and sees it on both 
     await people.getByRole('searchbox', { name: 'Tìm người liên hệ theo tên hoặc điện thoại' }).fill('lan');
     await people.getByRole('button', { name: 'Chọn Lan Trần' }).click();
     await expect(people).toContainText('Lan Trần');
+    await page.keyboard.press('Escape');
+    await expect(page.getByTestId('contact-sheet')).toHaveCount(0);
     await openContacts(page);
     await expect(page.getByRole('row', { name: /Lan Trần/ }).first()).toContainText('Công ty Acme');
   });

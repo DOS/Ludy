@@ -43,6 +43,8 @@ test('add a person with a new company, see the duplicate email, add a company an
     await expect(panel()).toHaveCount(0);
     const company = page.getByTestId('person-company');
     await expect(company).toContainText('Công ty ABC');
+    await page.keyboard.press('Escape');
+    await expect(page.getByTestId('contact-sheet')).toHaveCount(0);
     // The name is the open button of its row (#3649).
     await expect(page.getByRole('button', { name: 'Mở Nguyễn Văn An', exact: true })).toBeVisible();
   });
@@ -80,6 +82,9 @@ test('add a person with a new company, see the duplicate email, add a company an
     await panel().getByLabel('Địa chỉ').fill('12 Lê Lợi, Quận 1');
     await panel().getByRole('button', { name: 'Lưu', exact: true }).click();
     await expect(panel()).toHaveCount(0);
+    await expect(page.getByTestId('contact-sheet')).toBeVisible();
+    await page.keyboard.press('Escape');
+    await expect(page.getByTestId('contact-sheet')).toHaveCount(0);
     await expect(page.getByRole('button', { name: 'Mở Công ty Xanh', exact: true })).toBeVisible();
 
     await page.getByRole('button', { name: 'Thêm công ty', exact: true }).click();
@@ -87,6 +92,8 @@ test('add a person with a new company, see the duplicate email, add a company an
     await expect(panel().getByTestId('add-contact-duplicate-taxCode')).toContainText('Công ty Xanh');
     await panel().getByTestId('add-contact-duplicate-taxCode').getByRole('button', { name: 'Mở Công ty Xanh' }).click();
     await expect(panel()).toHaveCount(0);
+    await expect(page.getByTestId('contact-sheet')).toBeVisible();
+    await page.keyboard.press('Escape');
     await expect(page.getByRole('searchbox').first()).toHaveValue('Công ty Xanh');
   });
 });

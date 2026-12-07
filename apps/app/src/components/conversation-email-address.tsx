@@ -7,6 +7,7 @@ import { useEffect, useId, useRef, useState } from 'react';
 import { useTranslations } from 'use-intl';
 import { Button } from '@ludy/ui/components/button';
 import { Card } from '@ludy/ui/components/card';
+import { cn } from '@ludy/ui/lib/utils';
 import { errorMessage, isStepUpRequired, orpc, queryClient } from '../lib/api.ts';
 import { handleInlineEscape, useInlineDisclosureFocus } from '../lib/conversation-focus.ts';
 import { TOUCH_BUTTON } from '../lib/conversation-touch.ts';
@@ -14,11 +15,59 @@ import { toast } from '../lib/toast.ts';
 import { ErrorText } from './ui.tsx';
 import { StepUpPrompt } from './two-factor.tsx';
 
-export function EmailAddressCard() {
+function useConversationEmailAddress(enabled = true) {
+  const t = useTranslations('conversations.inbox.email');
+  const org = useQuery({ ...orpc.org.get.queryOptions(), enabled });
+  const issueOpts = orpc.org.issueConversationAddress.mutationOptions({ onSuccess: () => void queryClient.invalidateQueries() });
+  const issue = useMutation(issueOpts ?? { mutationFn: () => Promise.resolve({}) });
+  const address = org.data?.conversationAddress ?? null;
+  // The server shows the invoice address to owners and admins of a server that receives mail: that is who may have the Inbox's address made.
+  const canIssue = enabled && Boolean(org.data?.inboundAddress) && !address;
+  const { mutate: makeAddress, isIdle } = issue;
+  useEffect(() => {
+    if (canIssue && isIdle) makeAddress({});
+  }, [canIssue, isIdle, makeAddress]);
+  const copy = (value: string) =>
+    void navigator.clipboard.writeText(value).then(
+      () => toast(t('copied')),
+      () => toast(t('copyRefused'), 'error'),
+    );
+  return { org, issue, address, copy };
+}
+
+// Compact copyable email forwarding chip shown in the empty Inbox state (#7071): auto-issues on first visit when the server receives mail, without duplicating the full card.
+export function EmailAddressChip({ address: initialAddress }: { address?: string | null | undefined } = {}) {
+  const t = useTranslations('conversations.inbox.email');
+  const ti = useTranslations('conversations.inbox');
+  const { issue, address: queriedAddress, copy } = useConversationEmailAddress(!initialAddress);
+  const address = initialAddress ?? queriedAddress;
+  if (!address) {
+    return issue.error ? (
+      <div className="flex flex-wrap items-center justify-center gap-2">
+        <ErrorText>{t('issueFailed')}</ErrorText>
+        <Button type="button" variant="outline" size="sm" className={TOUCH_BUTTON} onClick={() => issue.mutate({})}>
+          {t('retry')}
+        </Button>
+      </div>
+    ) : null;
+  }
+  return (
+    <div className="inline-flex max-w-full flex-wrap items-center justify-center gap-1.5 rounded-full border border-border bg-muted/40 px-3 py-1 text-xs" data-testid="inbox-forward-address">
+      <span className="text-subtle-foreground">{ti('orForward')}</span>
+      <span className="min-w-0 font-mono break-all text-foreground" data-testid="email-address">
+        {address}
+      </span>
+      <Button type="button" variant="ghost" size="sm" className={cn('h-7 px-2 text-xs', TOUCH_BUTTON)} onClick={() => copy(address)} data-testid="email-address-copy">
+        {t('copy')}
+      </Button>
+    </div>
+  );
+}
+
+export function EmailAddressCard({ embedded = false }: { embedded?: boolean | undefined } = {}) {
   const t = useTranslations('conversations.inbox.email');
   const tc = useTranslations('common');
-  const org = useQuery(orpc.org.get.queryOptions());
-  const issue = useMutation(orpc.org.issueConversationAddress.mutationOptions({ onSuccess: () => void queryClient.invalidateQueries() }));
+  const { org, issue, address, copy } = useConversationEmailAddress(true);
   const [confirming, setConfirming] = useState(false);
   const rotateTriggerRef = useRef<HTMLButtonElement>(null);
   const cancelRef = useRef<HTMLButtonElement>(null);
@@ -41,38 +90,26 @@ export function EmailAddressCard() {
     recoverFocusWhen: Boolean(rotate.error) && !rotate.isPending && !isStepUpRequired(rotate.error),
   });
   const rotateNow = () => rotate.mutate({ idempotencyKey });
-  const address = org.data?.conversationAddress ?? null;
-  // The server shows the invoice address to owners and admins of a server that receives mail: that is who may have the Inbox's address made.
-  const canIssue = Boolean(org.data?.inboundAddress) && !address;
-  const { mutate: makeAddress, isIdle } = issue;
-  useEffect(() => {
-    if (canIssue && isIdle) makeAddress({});
-  }, [canIssue, isIdle, makeAddress]);
 
   if (!address) {
     return issue.error ? (
       <div className="flex flex-wrap items-center gap-2">
         <ErrorText>{t('issueFailed')}</ErrorText>
-        <Button type="button" variant="outline" size="sm" onClick={() => issue.mutate({})}>
+        <Button type="button" variant="outline" size="sm" className={TOUCH_BUTTON} onClick={() => issue.mutate({})}>
           {t('retry')}
         </Button>
       </div>
     ) : null;
   }
-  const copy = () =>
-    void navigator.clipboard.writeText(address).then(
-      () => toast(t('copied')),
-      () => toast(t('copyRefused'), 'error'),
-    );
-  return (
-    <Card className="block space-y-2 p-3" data-testid="email-address-card">
-      <h2 className="text-sm font-medium text-foreground">{t('title')}</h2>
+  const body = (
+    <>
+      {embedded ? <h3 className="text-sm font-medium text-foreground">{t('title')}</h3> : <h2 className="text-sm font-medium text-foreground">{t('title')}</h2>}
       <p className="text-xs text-subtle-foreground">{t('hint')}</p>
       <div className="flex flex-wrap items-center gap-2">
         <span className="min-w-0 font-mono text-xs break-all text-foreground" data-testid="email-address">
           {address}
         </span>
-        <Button type="button" variant="outline" size="sm" className={TOUCH_BUTTON} onClick={copy}>
+        <Button type="button" variant="outline" size="sm" className={TOUCH_BUTTON} onClick={() => copy(address)}>
           {t('copy')}
         </Button>
         {org.data?.role === 'owner' && !confirming && (
@@ -138,6 +175,18 @@ export function EmailAddressCard() {
             (isStepUpRequired(rotate.error) ? <StepUpPrompt enroll={false} action={t('stepUp')} onVerified={rotateNow} /> : <ErrorText>{errorMessage(rotate.error)}</ErrorText>)}
         </div>
       )}
+    </>
+  );
+  if (embedded) {
+    return (
+      <section className="space-y-2" aria-label={t('title')} data-testid="email-address-card">
+        {body}
+      </section>
+    );
+  }
+  return (
+    <Card className="block space-y-2 p-3" data-testid="email-address-card">
+      {body}
     </Card>
   );
 }

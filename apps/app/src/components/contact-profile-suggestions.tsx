@@ -241,13 +241,18 @@ export function ContactProfileSuggestions({
   return (
     <section
       aria-labelledby={headingId}
-      className="space-y-2 rounded-lg border border-border bg-card p-3"
+      className="space-y-1.5"
       data-testid="contact-profile-suggestions"
     >
       <div className="flex flex-wrap items-center justify-between gap-2">
-        <h3 id={headingId} className="text-sm font-semibold text-foreground">
-          {t('title')}
-        </h3>
+        <div className="flex min-w-0 items-center gap-2">
+          <h3 id={headingId} className="text-sm font-semibold text-foreground">
+            {t('title')}
+          </h3>
+          <Badge variant="secondary" className="tabular-nums">
+            {visibleFields.length}
+          </Badge>
+        </div>
         <div className="flex flex-wrap items-center gap-1.5">
           {askDyButton}
           {visibleFields.length >= 2 && (
@@ -271,21 +276,30 @@ export function ContactProfileSuggestions({
       <p className="sr-only" aria-live="polite" data-testid="profile-suggestions-status">
         {statusMessage ?? ''}
       </p>
-      <ul className="divide-y divide-border rounded-md border border-border">
+      <ul className="divide-y divide-border rounded-md border border-border bg-card">
         {visibleFields.map((item) => {
           const fieldLabel = t(`fields.${item.field}`);
           const itemKey = `${item.field}:${item.value}`;
           return (
-            <li key={itemKey} className="space-y-1.5 px-2.5 py-2" data-testid={`profile-suggestion-${item.field}`}>
-              <div className="flex flex-wrap items-baseline justify-between gap-2">
-                <span className="text-xs font-medium text-muted-foreground">{fieldLabel}</span>
-                <Badge variant={item.sourceKind === 'dy_signature' ? 'secondary' : 'outline'}>
+            <li
+              key={itemKey}
+              className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1.5 px-2.5 py-1.5"
+              data-testid={`profile-suggestion-${item.field}`}
+            >
+              <div className="flex min-w-0 flex-1 flex-wrap items-center gap-x-2 gap-y-0.5">
+                <span className={`size-2 shrink-0 rounded-full ${item.sourceKind === 'dy_signature' ? 'bg-proposal' : 'bg-muted-foreground/50'}`} aria-hidden="true" />
+                <span className="shrink-0 text-xs font-medium text-muted-foreground">{fieldLabel}</span>
+                <span className="break-all text-sm font-medium text-foreground">{item.value}</span>
+                <Badge variant={item.sourceKind === 'dy_signature' ? 'secondary' : 'outline'} className="shrink-0">
                   {t(`source.${item.sourceKind}`)}
                 </Badge>
+                {item.excerpt && (
+                  <span className="max-w-48 truncate text-xs text-muted-foreground" title={item.excerpt}>
+                    {item.excerpt}
+                  </span>
+                )}
               </div>
-              <p className="break-all text-sm font-medium text-foreground">{item.value}</p>
-              {item.excerpt && <p className="break-words text-xs text-muted-foreground">{item.excerpt}</p>}
-              <div className="flex flex-wrap gap-1.5 pt-0.5">
+              <div className="flex shrink-0 items-center gap-1">
                 <Button
                   type="button"
                   size="sm"

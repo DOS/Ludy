@@ -6,6 +6,7 @@ import {
   DEFAULT_TIME_ZONE,
   TODO_DUE_GROUPS,
   TODO_RESCHEDULE_BATCH_MAX,
+  TODO_TITLE_MAX,
   addTodoLocalDays,
   isTimeZone,
   weekdayOf,
@@ -21,6 +22,7 @@ import {
   type TodoSummary,
 } from '@ludy/kernel-contract';
 import { FORMAT_LOCALE, type Locale } from '../i18n/locale.ts';
+import { taskTitleText } from './task-title.ts';
 
 export interface TodoGroup {
   id: TodoDueGroup;
@@ -372,8 +374,8 @@ export function calendarDayRange(anchorDay: string, mode: MyWorkCalendarMode, ti
 
 export interface MyWorkCalendarItem {
   id: string;
-  source: 'todo' | 'meeting' | 'calendar';
-  kind: CalendarEventView['kind'] | 'meeting';
+  source: 'todo' | 'team_task' | 'meeting' | 'calendar';
+  kind: CalendarEventView['kind'] | 'meeting' | 'team_task';
   day: string;
   startTime: string;
   endTime: string;
@@ -382,18 +384,45 @@ export interface MyWorkCalendarItem {
   durationMinutes: number;
   title: string | null;
   todo?: TodoSummary;
+  task?: MyWorkTask;
   meeting?: AgendaEvent;
   event?: CalendarEventView;
 }
 
+const TEAM_TASK_CALENDAR_DURATION_MINUTES = 30;
+
 /**
- * Merges the member's timeblocked to-dos, non-todo calendar events, and Meetings agenda events
- * into per-day sorted items, preserving ADR-0037 privacy (`title: null` renders opaque busy).
+ * Prefilled values for creating a personal timeblocked focus block from a team/project task
+ * shown on My Work Calendar (#7085). Keeps ludy_kernel.task and ludy_notes.todo boundaries clean.
+ */
+export function focusBlockDefaultsForTask(
+  item: Pick<MyWorkCalendarItem, 'day' | 'startTime' | 'title' | 'task'>,
+): { title: string; dueOn: string; dueTime: string; durationMinutes: number } {
+  const rawTitle = (item.task ? taskTitleText(item.task) : (item.title ?? '')).trim();
+  const title = rawTitle.slice(0, TODO_TITLE_MAX);
+  const startMin = parseHmMinutes(item.startTime);
+  const dueTime =
+    startMin !== null && startMin > 0 && startMin < 23 * 60 + 45
+      ? item.startTime
+      : '09:00';
+  return {
+    title,
+    dueOn: item.day,
+    dueTime,
+    durationMinutes: TEAM_TASK_CALENDAR_DURATION_MINUTES,
+  };
+}
+
+/**
+ * Merges the member's timeblocked to-dos, assigned team/project tasks with a due date,
+ * non-todo calendar events, and Meetings agenda events into per-day sorted items,
+ * preserving ADR-0037 privacy (`title: null` renders opaque busy).
  */
 export function mergeMyWorkCalendarItems(input: {
   days: readonly string[];
   timeZone: string;
   todos: readonly TodoSummary[];
+  tasks?: readonly MyWorkTask[];
   events: readonly CalendarEventView[];
   agendaEvents: readonly AgendaEvent[];
 }): Record<string, MyWorkCalendarItem[]> {
@@ -425,6 +454,31 @@ export function mergeMyWorkCalendarItems(input: {
       durationMinutes: todo.durationMinutes,
       title: todo.title,
       todo,
+    });
+  }
+
+  for (const task of input.tasks ?? []) {
+    if (!task.due) continue;
+    const dueMs = Date.parse(task.due);
+    if (!Number.isFinite(dueMs)) continue;
+    const day = zonedDate(zone, dueMs);
+    const bucket = byDay[day];
+    if (!bucket) continue;
+    const startTime = localTimeHm(task.due, zone);
+    const startMin = parseHmMinutes(startTime) ?? 9 * 60;
+    const endMin = Math.min(24 * 60, startMin + TEAM_TASK_CALENDAR_DURATION_MINUTES);
+    bucket.push({
+      id: `task:${task.id}`,
+      source: 'team_task',
+      kind: 'team_task',
+      day,
+      startTime,
+      endTime: formatMinutesHm(endMin),
+      startMin,
+      endMin,
+      durationMinutes: TEAM_TASK_CALENDAR_DURATION_MINUTES,
+      title: taskTitleText(task),
+      task,
     });
   }
 
