@@ -92,6 +92,22 @@ describe('allocateReceivable', () => {
     ]);
   });
 
+  it('settles a same-day opening invoice before a same-day book invoice even when the opening invoice has a larger number (#7015)', () => {
+    const opening: SaleInvoice = { ...inv('9999', '2026-09-01', '1000000'), series: '', dueDate: '2026-10-01', opening: true };
+    const book: SaleInvoice = inv('0001', '2026-09-01', '1000000');
+    // Partial balance covering one invoice: the opening invoice is settled first by FIFO, leaving the book invoice open regardless of input order.
+    const partialA = allocateReceivable([opening, book], '1000000', today);
+    const partialB = allocateReceivable([book, opening], '1000000', today);
+    expect(partialA.open.map((i) => [i.number, i.amountDue, i.opening ?? false])).toEqual([['0001', '1000000', false]]);
+    expect(partialB).toEqual(partialA);
+    // Full balance covering both invoices: both stay open, and the oldest-first list places the opening invoice before the same-day book invoice.
+    const full = allocateReceivable([book, opening], '2000000', today);
+    expect(full.open.map((i) => [i.number, i.amountDue, i.opening ?? false])).toEqual([
+      ['9999', '1000000', true],
+      ['0001', '1000000', false],
+    ]);
+  });
+
   it('keeps a balance no invoice covers as other, never as an invoice', () => {
     const r = allocateReceivable([inv('1', '2026-09-01', '1000000')], '1800000', today);
     expect(r.open.map((i) => [i.number, i.amountDue])).toEqual([['1', '1000000']]);
