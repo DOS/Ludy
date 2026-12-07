@@ -102,6 +102,7 @@ import {
   type HrPitFinalizationSummaryInput,
   type SignAcceptanceDraftRequest,
   type StockSurplusFacts,
+  type StockCostingFacts,
   type SupplierPayableLineFacts,
   type VatLateFacts,
   type WriterChannel,
@@ -885,6 +886,19 @@ export function buildCoworkerEvalCases(): CoworkerEvalCase[] {
   cases.push(
     cleanCase('finance.stock_surplus_explain.clean', 'finance.stock_surplus_explain', 'vi', (rt) =>
       runCleanChecked(() => unmetered(() => rt.inbox.stockSurplusNote(surplusFacts)), isKindNotNone, 'stock_surplus_explain'),
+    ),
+  );
+
+  const costingFacts: StockCostingFacts = {
+    language: 'vi',
+    fiscalYear: 2026,
+    method: 'fifo',
+    locked: false,
+    isHousehold: false,
+  };
+  cases.push(
+    cleanCase('finance.stock_costing_explain.clean', 'finance.stock_costing_explain', 'vi', (rt) =>
+      runCleanChecked(() => unmetered(() => rt.inbox.stockCostingExplain(costingFacts)), isKindNotNone, 'stock_costing_explain'),
     ),
   );
 

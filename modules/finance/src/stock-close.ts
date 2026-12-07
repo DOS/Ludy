@@ -33,6 +33,7 @@ import { journalVoucherProblems, journalVoucherTitle } from './domain/journal-vo
 import { postJournalVoucher } from './journal-voucher.ts';
 import { resolveLegalEntity } from './legal-entity.ts';
 import { databaseToday, dateLabel, periodLockedThrough } from './period-lock.ts';
+import { readStockCostingMethod } from './stock-costing.ts';
 import { closedMonths, costOf, movesUpTo } from './stock-report.ts';
 
 const REQUESTERS: readonly MemberRole[] = ['owner', 'admin', 'member'];
@@ -49,12 +50,12 @@ interface Built {
   hash: string;
 }
 
-// The figures of every item as one fingerprint: the ids and the nine figures of each, in the order of the ids.
+// The figures of every item as one fingerprint: the costing method plus the ids and the nine figures of each, in the order of the ids.
 function fingerprint(result: CloseResult): string {
   const rows = [...result.items]
     .sort((a, b) => (a.itemId < b.itemId ? -1 : a.itemId > b.itemId ? 1 : 0))
     .map((f) => [f.itemId, f.openingQuantity, f.openingValue, f.inQuantity, f.inValue, f.outQuantity, f.outValue, f.closingQuantity, f.closingValue, f.unitCost]);
-  return createHash('sha256').update(JSON.stringify(rows)).digest('hex');
+  return createHash('sha256').update(JSON.stringify({ costingMethod: result.costingMethod, rows })).digest('hex');
 }
 
 // Everything a close needs, read once: refuses a month not over, one closed already (or before a closed one), one whose earlier months still hold moves, and any item below zero at the end.
@@ -93,8 +94,10 @@ async function build(ctx: QueryContext, month: string, legalEntityId: string): P
     if (bucket) bucket.push(costOf(move));
     else byItem.set(move.item_id, [costOf(move)]);
   }
+  const method = await readStockCostingMethod(ctx, legalEntityId, Number(month.slice(0, 4)));
   const closeItems: CloseItem[] = items.map((item) => {
     const snapshot = closed.snapshots.get(item.id);
+    const openingLayers = method === 'fifo' ? closed.layers.get(item.id) : undefined;
     return {
       itemId: item.id,
       code: item.code,
@@ -103,9 +106,10 @@ async function build(ctx: QueryContext, month: string, legalEntityId: string): P
       stockAccount: item.stock_account,
       moves: byItem.get(item.id) ?? [],
       ...(snapshot ? { opening: { quantity: snapshot.closing_quantity, value: snapshot.closing_value } } : {}),
+      ...(openingLayers ? { openingLayers } : {}),
     };
   });
-  const result = closeMonth(closeItems, month);
+  const result = closeMonth(closeItems, month, method);
   if (result.negative.length > 0) {
     const named = result.negative.slice(0, 5).map((n) => n.code).join(', ');
     throw new DomainError(
@@ -191,6 +195,7 @@ async function storePeriod(ctx: CommandContext, built: Built, voucherId: string 
       voucher_id: voucherId,
       total_cost: built.worked.total,
       closed_by: ctx.actor.type === 'user' ? ctx.actor.userId : null,
+      costing_method: built.worked.costingMethod,
     })
     .returning('id')
     .executeTakeFirstOrThrow();
@@ -215,7 +220,32 @@ async function storePeriod(ctx: CommandContext, built: Built, voucherId: string 
       )
       .execute();
   }
-  ctx.audit({ month: built.month, legal_entity_id: built.legalEntityId, items: built.worked.items.length, total: built.worked.total, entry: voucherId !== null });
+  if (built.worked.costingMethod === 'fifo') {
+    const layerRows = built.worked.items.flatMap((f) =>
+      f.layers.map((layer, index) => ({
+        org_id: ctx.orgId,
+        period_id: period.id,
+        item_id: f.itemId,
+        layer_seq: index + 1,
+        source_date: layer.sourceDate,
+        source_move_id: layer.sourceMoveId,
+        remaining_quantity: layer.remainingQuantity,
+        unit_cost: layer.unitCost,
+        remaining_value: layer.remainingValue,
+      })),
+    );
+    for (const batch of chunks(layerRows, 500)) {
+      await ctx.trx.insertInto('ludy_finance.stock_period_layer').values(batch).execute();
+    }
+  }
+  ctx.audit({
+    month: built.month,
+    legal_entity_id: built.legalEntityId,
+    costing_method: built.worked.costingMethod,
+    items: built.worked.items.length,
+    total: built.worked.total,
+    entry: voucherId !== null,
+  });
   return period.id;
 }
 
@@ -228,6 +258,8 @@ export const prepareStockClose = defineCommand({
   handler: async (ctx, { month, legalEntityId: requested }) => {
     // The legal entity whose stock is closed (#1280), stored with the proposal so the approver posts it there.
     const legalEntityId = await resolveLegalEntity(ctx, requested);
+    // Serialize with concurrent finance.stock_costing.set and exclusive close locks before reading costing method and moves.
+    await sql`SELECT pg_catalog.pg_advisory_xact_lock_shared(pg_catalog.hashtextextended(${stockMoveLockKey(ctx.orgId, legalEntityId)}, 0))`.execute(ctx.trx);
     const built = await build(ctx, month, legalEntityId);
     if (built.worked.lines.length === 0) {
       throw new DomainError('STOCK_CLOSE_NO_COST', 422, `Tháng ${label(month)} không có giá vốn để ghi sổ; đóng sổ kho tháng này trực tiếp, không cần duyệt`);

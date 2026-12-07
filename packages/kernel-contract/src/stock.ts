@@ -120,6 +120,55 @@ export const zStockAssign = z.strictObject({
 });
 export type StockAssign = z.infer<typeof zStockAssign>;
 
+export const STOCK_COSTING_METHODS = ['monthly_weighted_average', 'moving_average', 'fifo'] as const;
+export type StockCostingMethod = (typeof STOCK_COSTING_METHODS)[number];
+export const zStockCostingMethod = z.enum(STOCK_COSTING_METHODS);
+export const zStockFiscalYear = z.number().int().min(2000).max(2100);
+
+export const zStockCostingGet = z.strictObject({
+  legalEntityId: zId.optional(),
+  fiscalYear: zStockFiscalYear.optional(),
+});
+export type StockCostingGet = z.infer<typeof zStockCostingGet>;
+
+export const zStockCostingSet = z.strictObject({
+  legalEntityId: zId.optional(),
+  fiscalYear: zStockFiscalYear,
+  method: zStockCostingMethod,
+});
+export type StockCostingSet = z.infer<typeof zStockCostingSet>;
+
+export const zStockCostingView = z.object({
+  legalEntityId: zId,
+  fiscalYear: zStockFiscalYear,
+  method: zStockCostingMethod,
+  locked: z.boolean(),
+  closedMonthsCount: z.number().int().min(0),
+  firstClosedMonth: z.string().nullable(),
+  isHousehold: z.boolean(),
+});
+export type StockCostingView = z.infer<typeof zStockCostingView>;
+
+export const zStockCostingExplainInput = z.strictObject({
+  legalEntityId: zId.optional(),
+  fiscalYear: zStockFiscalYear.optional(),
+  method: zStockCostingMethod.optional(),
+  lang: z.enum(['vi', 'en']).optional(),
+});
+export type StockCostingExplainInput = z.infer<typeof zStockCostingExplainInput>;
+
+export const STOCK_COSTING_EXPLAIN_STATES = ['used', 'off', 'busy', 'budget', 'failed', 'refused'] as const;
+export const zStockCostingExplainResult = z.object({
+  legalEntityId: zId,
+  fiscalYear: zStockFiscalYear,
+  method: zStockCostingMethod,
+  locked: z.boolean(),
+  isHousehold: z.boolean(),
+  ai: z.enum(STOCK_COSTING_EXPLAIN_STATES),
+  explanation: z.string(),
+});
+export type StockCostingExplainResult = z.infer<typeof zStockCostingExplainResult>;
+
 // The month of a report: YYYY-MM, 2000 to 2099, so the month after is always a date the database takes.
 export const zStockMonth = z.string().regex(/^20[0-9]{2}-(?:0[1-9]|1[0-2])$/);
 
@@ -144,6 +193,7 @@ export const zStockReportRow = z.object({
   unitCost: z.string().nullable(),
   // True when the month is closed for the item's entity: the figures are what the close stored, not a provisional average.
   closed: z.boolean(),
+  costingMethod: zStockCostingMethod.optional(),
 });
 export type StockReportRow = z.infer<typeof zStockReportRow>;
 
@@ -151,7 +201,7 @@ export const zStockCardInput = z.strictObject({ itemId: zId, month: zStockMonth 
 
 // A month a person closed (#2513): the cost of goods sold that was posted for it, as a voucher of the books (null when nothing left the stock).
 export const zStockPeriodsInput = z.strictObject({ legalEntityId: zId.optional() });
-export const zStockPeriod = z.object({ id: zId, legalEntityId: zId, month: zStockMonth, totalCost: z.string(), voucherId: zId.nullable(), closedAt: z.string() });
+export const zStockPeriod = z.object({ id: zId, legalEntityId: zId, month: zStockMonth, totalCost: z.string(), voucherId: zId.nullable(), closedAt: z.string(), costingMethod: zStockCostingMethod.optional() });
 export type StockPeriod = z.infer<typeof zStockPeriod>;
 
 // An item's stock card for a month: its moves in order with the balance after each.
@@ -163,6 +213,7 @@ export const zStockCard = z.object({
   unitCost: z.string().nullable(),
   // False once the month is closed.
   provisional: z.boolean(),
+  costingMethod: zStockCostingMethod.optional(),
   moves: z.array(
     z.object({
       id: zId,

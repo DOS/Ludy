@@ -143,6 +143,11 @@ import {
   zStockCloseCheck,
   zStockCloseEmptyResult,
   zStockCloseRequest,
+  zStockCostingExplainInput,
+  zStockCostingExplainResult,
+  zStockCostingGet,
+  zStockCostingSet,
+  zStockCostingView,
   zStockCount,
   zStockCountCreate,
   zStockCountIdInput,
@@ -871,6 +876,13 @@ export const financeContractParts = {
     settings: {
       get: oc.output(zStockSetting),
       set: oc.input(zStockSetting).output(zStockSetting),
+    },
+    // Per-entity fiscal-year costing method (#7039, Refs #2525): monthly_weighted_average (default), moving_average, or fifo.
+    // Every role reads and asks Ly for a plain-language explanation; owners and admins set (R2, audited), locked once any month in that fiscal year is closed (STOCK_COSTING_YEAR_LOCKED, 409).
+    costing: {
+      get: oc.input(zStockCostingGet.optional()).output(zStockCostingView),
+      set: oc.input(zStockCostingSet).output(zStockCostingView),
+      explain: oc.input(zStockCostingExplainInput.optional()).output(zStockCostingExplainResult),
     },
     reorderDraft: oc.input(zStockReorderAsk).output(zStockReorderDraft),
     // Counts of stock (#2513 part b), newest first (every role reads). create makes a draft with what was counted (owners, admins, members; STOCK_COUNT_FUTURE (422), STOCK_COUNT_CLOSED,
