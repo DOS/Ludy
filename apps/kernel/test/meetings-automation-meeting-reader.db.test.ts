@@ -99,9 +99,11 @@ suite('automation_meeting_reader against the app read path (#7134, of #7090)', (
     emails[key] = `${key}-${randomUUID().slice(0, 6)}@meeting-reader.test`;
     users[key] = await upsertIdentity(createDb(appPool), { issuer: 'meeting-reader', subject: randomUUID(), email: emails[key], name: key });
   }
-  async function join(key: string, role: 'admin' | 'member') {
-    const inv = await runtime.execute<{ acceptPath: string }>('kernel.member.invite.create', { email: emails[key], role }, { actor: asMfa('owner'), orgId, idempotencyKey: randomUUID() });
+  async function join(key: string, role: 'admin' | 'member' | 'viewer') {
+    // An invitation carries admin or member only: a viewer joins as a member and is set to viewer, the way the other db tests seed one.
+    const inv = await runtime.execute<{ acceptPath: string }>('kernel.member.invite.create', { email: emails[key], role: role === 'viewer' ? 'member' : role }, { actor: asMfa('owner'), orgId, idempotencyKey: randomUUID() });
     await runtime.executeOrgless('kernel.member.invite.accept', { token: inv.acceptPath.split('#')[1] }, { actor: asUser(key) });
+    if (role === 'viewer') await sqlAdmin("UPDATE ludy_kernel.tenant_member SET role = 'viewer' WHERE org_id = $1 AND user_id = $2", [orgId, users[key]]);
   }
 
   beforeAll(async () => {
