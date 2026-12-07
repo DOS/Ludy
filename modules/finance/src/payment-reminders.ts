@@ -51,11 +51,10 @@ import {
   type Receivable,
   type SaleInvoice,
 } from './domain/payment-reminder.ts';
-import { OPENING_BALANCE_CURRENCY } from './domain/opening-balance.ts';
 import { settledFxAmountsByDocument } from './fx-settlement.ts';
 import { namedReceiptsByDocument } from './named-receipts.ts';
 import { resolveLegalEntity } from './legal-entity.ts';
-import { openingInvoiceDocuments, openingRoom, withinRoom } from './opening-invoice-documents.ts';
+import { openingInvoiceDocuments, openingRoom, toOpeningSaleInvoice, withinRoom } from './opening-invoice-documents.ts';
 import { databaseToday } from './period-lock.ts';
 import { mergeGroupRows, readCollectionSetting } from './collection-settings.ts';
 import { oneLine } from './missing-invoices.ts';
@@ -175,10 +174,13 @@ export async function loadCustomers(ctx: QueryContext, entity: string, today: st
   const { kept: openingRows, hit } = room === undefined ? { kept: openingRead, hit: false } : withinRoom(openingRead, room);
   if (hit && bounds?.seen) bounds.seen.documents = bounds.documents + 1;
   const openingByParty = new Map<string, SaleInvoice[]>();
-  for (const row of openingRows) {
-    const mine = openingByParty.get(row.partyId) ?? [];
-    mine.push({ id: row.id, series: '', number: row.number, date: row.issueDate, total: row.amount, currency: OPENING_BALANCE_CURRENCY, dueDate: row.dueDate, opening: true });
-    openingByParty.set(row.partyId, mine);
+  if (openingRows.length > 0) {
+    const currency = await bookCurrency(ctx);
+    for (const row of openingRows) {
+      const mine = openingByParty.get(row.partyId) ?? [];
+      mine.push(toOpeningSaleInvoice(row, currency));
+      openingByParty.set(row.partyId, mine);
+    }
   }
   const fxSettled = await settledFxAmountsByDocument(
     ctx,
