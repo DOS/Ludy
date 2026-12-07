@@ -54,8 +54,8 @@ export function DealSheet({ target, members, canEdit, onClose }: { target: DealS
   const focusQuotes = target.kind === 'deal' && target.focusQuotes === true;
   const [tab, setTab] = useState<'details' | 'quotes' | 'activity'>(() => (focusQuotes ? 'quotes' : 'details'));
   useEffect(() => {
-    if (focusQuotes) setTab('quotes');
-  }, [focusQuotes]);
+    setTab(focusQuotes ? 'quotes' : 'details');
+  }, [deal?.id, focusQuotes]);
   const hasMeetings = meetingsInstalled();
   const hasNotes = notesInstalled();
   const hasActivityContent = canEdit || hasMeetings || hasNotes;

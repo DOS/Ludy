@@ -293,15 +293,6 @@ export function ContactsPage({ mode = 'people' }: { mode?: 'people' | 'companies
   const displayRows = deepContact && !rows.some((r) => r.id === deepContact.id) ? [deepContact, ...rows] : rows;
   const activeOpenId = openId ?? (deepContact ? deepContact.id : null);
   const openContact = activeOpenId ? (displayRows.find((c) => c.id === activeOpenId) ?? (deepContact?.id === activeOpenId ? deepContact : null)) : null;
-  const closeContact = () => {
-    setOpenId(null);
-    if (deepContactId !== null) clearDeepContact();
-  };
-  const popoverFilterCount =
-    (mode === 'people' && bar.email !== '' ? 1 : 0) +
-    (mode === 'people' && bar.phone !== '' ? 1 : 0) +
-    (mode === 'companies' && bar.taxCode !== '' ? 1 : 0) +
-    (sort !== null ? 1 : 0);
   const clearDeepContact = () => {
     if (deepContactId === null) return;
     setDismissedDeepId(deepContactId);
@@ -312,6 +303,15 @@ export function ContactsPage({ mode = 'people' }: { mode?: 'people' | 'companies
         : navigate({ to: '/o/$slug/contacts', ...navOpts })
     ).catch(() => {});
   };
+  const closeContact = () => {
+    setOpenId(null);
+    if (deepContactId !== null) clearDeepContact();
+  };
+  const popoverFilterCount =
+    (mode === 'people' && bar.email !== '' ? 1 : 0) +
+    (mode === 'people' && bar.phone !== '' ? 1 : 0) +
+    (mode === 'companies' && bar.taxCode !== '' ? 1 : 0) +
+    (sort !== null ? 1 : 0);
   const toggleContact = (id: string) => {
     const next = activeOpenId === id ? null : id;
     setOpenId(next);
@@ -419,6 +419,7 @@ export function ContactsPage({ mode = 'people' }: { mode?: 'people' | 'companies
                   type="button"
                   variant="ghost"
                   size="sm"
+                  className={PHONE_TARGET}
                   onClick={() => {
                     setBar({ ...EMPTY_CONTACT_FILTER, search: bar.search });
                     setSort(null);

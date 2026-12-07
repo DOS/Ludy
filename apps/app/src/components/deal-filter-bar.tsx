@@ -217,6 +217,7 @@ export function DealFilterBar({
                   type="button"
                   variant="ghost"
                   size="sm"
+                  className={PHONE_TARGET}
                   onClick={() => {
                     setBar({ ...EMPTY_DEAL_FILTER, search: bar.search });
                     setSort(null);
