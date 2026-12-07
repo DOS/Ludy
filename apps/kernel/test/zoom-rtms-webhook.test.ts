@@ -169,6 +169,7 @@ describe('Zoom RTMS doorbell-to-grant wiring (#6152)', () => {
   const CLIENT_ID = 'zoom-client-id-001';
   const CLIENT_SECRET = 'zoom-client-secret-never-leaked-001';
   const SINK_TOKEN = 'K'.repeat(43);
+  const MEETING_ID = '0b9e3c34-6a52-4c1e-9d1f-2f6f1f2a7c11';
 
   function doorbellSetup(opts: { enabled?: boolean; sinkToken?: string | null } = {}) {
     const grants: string[] = [];
@@ -180,7 +181,7 @@ describe('Zoom RTMS doorbell-to-grant wiring (#6152)', () => {
       now: () => NOW,
       resolveSinkToken: async (stream) => {
         resolvedFor.push(stream);
-        return opts.sinkToken === undefined ? SINK_TOKEN : opts.sinkToken;
+        return opts.sinkToken === null ? null : { meetingId: MEETING_ID, sinkToken: opts.sinkToken ?? SINK_TOKEN };
       },
       onGrant: async (grant) => {
         grants.push(grant);
@@ -213,6 +214,7 @@ describe('Zoom RTMS doorbell-to-grant wiring (#6152)', () => {
       version: number;
       stream: { serverUrl: string; meetingUuid: string; streamId: string; signature: string };
       sinkToken: string;
+      meetingId: string;
       expiresAtMs: number;
       maxSeconds: number;
     };
@@ -225,6 +227,7 @@ describe('Zoom RTMS doorbell-to-grant wiring (#6152)', () => {
         signature: rtmsHandshakeSignature(CLIENT_ID, CLIENT_SECRET, 'uuid-rtms-1', 'stream-1'),
       },
       sinkToken: SINK_TOKEN,
+      meetingId: MEETING_ID,
       expiresAtMs: NOW + MAX_STREAM_GRANT_SECONDS * 1000,
       maxSeconds: MAX_STREAM_GRANT_SECONDS,
     });
