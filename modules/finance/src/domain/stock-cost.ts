@@ -429,14 +429,24 @@ function foldMonthFifo(
             removeVal = removeVal.minus(head.val);
             queue.shift();
           } else {
-            const deductVal = removeVal.greaterThan(0) ? removeVal : removeQty.times(head.unitCost).toDecimalPlaces(scale);
+            const targetDeduct = removeQty.times(head.unitCost).toDecimalPlaces(scale);
+            const deductVal = removeVal.greaterThan(0)
+              ? Decimal.min(head.val, removeVal, targetDeduct)
+              : Decimal.min(head.val, targetDeduct);
             head.qty = head.qty.minus(removeQty);
             head.val = head.val.minus(deductVal);
-            if (head.val.lessThan(0)) head.val = money(0);
             head.unitCost = head.qty.greaterThan(0) ? head.val.dividedBy(head.qty) : head.unitCost;
+            removeVal = removeVal.minus(deductVal);
             removeQty = money(0);
-            removeVal = money(0);
           }
+        }
+        // Carry any remaining excess reversal value across subsequent remaining layers without going negative.
+        for (let i = 0; i < queue.length && removeVal.greaterThan(0); i += 1) {
+          const layer = queue[i] as InternalLayer;
+          const deduct = Decimal.min(layer.val, removeVal);
+          layer.val = layer.val.minus(deduct);
+          layer.unitCost = layer.qty.greaterThan(0) ? layer.val.dividedBy(layer.qty) : layer.unitCost;
+          removeVal = removeVal.minus(deduct);
         }
         if (removeQty.greaterThan(0)) {
           shortfallQty = shortfallQty.plus(removeQty);
@@ -494,12 +504,18 @@ function foldMonthFifo(
   if (queue.length > 0 && closing.value.greaterThanOrEqualTo(0)) {
     const layerSum = queue.reduce((acc, l) => acc.plus(l.val), money(0));
     const delta = closing.value.minus(layerSum);
-    if (!delta.isZero()) {
+    if (delta.greaterThan(0)) {
       const last = queue[queue.length - 1] as InternalLayer;
-      const adjusted = last.val.plus(delta);
-      if (adjusted.greaterThanOrEqualTo(0)) {
-        last.val = adjusted;
-        last.unitCost = last.qty.greaterThan(0) ? last.val.dividedBy(last.qty) : last.unitCost;
+      last.val = last.val.plus(delta);
+      last.unitCost = last.qty.greaterThan(0) ? last.val.dividedBy(last.qty) : last.unitCost;
+    } else if (delta.lessThan(0)) {
+      let remaining = delta.negated();
+      for (let i = queue.length - 1; i >= 0 && remaining.greaterThan(0); i -= 1) {
+        const layer = queue[i] as InternalLayer;
+        const deduct = Decimal.min(layer.val, remaining);
+        layer.val = layer.val.minus(deduct);
+        layer.unitCost = layer.qty.greaterThan(0) ? layer.val.dividedBy(layer.qty) : layer.unitCost;
+        remaining = remaining.minus(deduct);
       }
     }
   }
@@ -536,13 +552,28 @@ export function monthFiguresWithLayers(moves: readonly CostMove[], month: string
   const method: StockCostingMethod = options.method ?? 'monthly_weighted_average';
   const carried = options.opening ?? null;
   const byMonth = new Map<string, CostMove[]>();
+  const transfersByMonth = new Map<string, CostMove[]>();
   for (const move of moves) {
-    if (move.sourceType === 'transfer') continue;
     const key = monthOf(move.date);
     if (key > month) continue;
+    if (move.sourceType === 'transfer') {
+      const tb = transfersByMonth.get(key);
+      if (tb) tb.push(move);
+      else transfersByMonth.set(key, [move]);
+      continue;
+    }
     const bucket = byMonth.get(key);
     if (bucket) bucket.push(move);
     else byMonth.set(key, [move]);
+  }
+  // Balanced same-entity transfer pairs net to zero and are excluded from costing/FIFO; unbalanced transfer moves are kept.
+  for (const [key, transfers] of transfersByMonth) {
+    const netQty = transfers.reduce((sum, m) => sum.plus(money(m.quantity)), money(0));
+    if (!netQty.isZero()) {
+      const bucket = byMonth.get(key);
+      if (bucket) bucket.push(...transfers);
+      else byMonth.set(key, [...transfers]);
+    }
   }
   if (byMonth.size === 0 && carried === null) return null;
   let balance: Balance = carried ? { quantity: money(carried.quantity), value: money(carried.value) } : { quantity: money(0), value: money(0) };

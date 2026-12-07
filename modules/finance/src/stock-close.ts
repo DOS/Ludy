@@ -258,6 +258,8 @@ export const prepareStockClose = defineCommand({
   handler: async (ctx, { month, legalEntityId: requested }) => {
     // The legal entity whose stock is closed (#1280), stored with the proposal so the approver posts it there.
     const legalEntityId = await resolveLegalEntity(ctx, requested);
+    // Serialize with concurrent finance.stock_costing.set and exclusive close locks before reading costing method and moves.
+    await sql`SELECT pg_catalog.pg_advisory_xact_lock_shared(pg_catalog.hashtextextended(${stockMoveLockKey(ctx.orgId, legalEntityId)}, 0))`.execute(ctx.trx);
     const built = await build(ctx, month, legalEntityId);
     if (built.worked.lines.length === 0) {
       throw new DomainError('STOCK_CLOSE_NO_COST', 422, `Tháng ${label(month)} không có giá vốn để ghi sổ; đóng sổ kho tháng này trực tiếp, không cần duyệt`);

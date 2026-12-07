@@ -49,7 +49,7 @@ suite('stock costing methods (#7039)', () => {
     await admin((c) => c.query("INSERT INTO ludy_kernel.tenant_member (org_id, user_id, role) VALUES ($1, $2, 'admin'), ($1, $3, 'member'), ($1, $4, 'viewer')", [orgId, adminUser, member, viewer]));
     const [le] = await rows<{ id: string }>('SELECT id::text AS id FROM ludy_kernel.legal_entity WHERE org_id = $1 AND is_default', [orgId]);
     const [supplier] = await rows<{ id: string }>(
-      "INSERT INTO ludy_kernel.party (org_id, name, kind) VALUES ($1, 'NCC Giá Vốn', 'vendor') RETURNING id::text AS id",
+      "INSERT INTO ludy_kernel.party (org_id, name, kind) VALUES ($1, 'NCC Giá Vốn', 'supplier') RETURNING id::text AS id",
       [orgId],
     );
     return { orgId, owner, admin: adminUser, member, viewer, entityId: le?.id ?? '', supplierId: supplier?.id ?? '' };

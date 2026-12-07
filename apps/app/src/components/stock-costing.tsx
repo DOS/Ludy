@@ -61,6 +61,7 @@ export function StockCostingCard({
   });
 
   const dirty = view !== undefined && selected !== view.method;
+  const busy = save.isPending || explain.isPending;
   const showHouseholdNotice = Boolean(view?.isHousehold && selected !== 'monthly_weighted_average');
 
   return (
@@ -84,6 +85,7 @@ export function StockCostingCard({
               id="stock-costing-year"
               className="min-h-11"
               value={String(fiscalYear)}
+              disabled={busy}
               onChange={(e) => {
                 setFiscalYear(Number(e.target.value));
                 setDraft(null);
@@ -112,13 +114,13 @@ export function StockCostingCard({
         <div className="mt-4 space-y-3">
           <div className="flex flex-wrap items-end gap-3">
             <div className="min-w-64 flex-1 space-y-1">
-              <Label htmlFor="stock-costing-method">{t('costing.methodLabel')}</Label>
+              <Label htmlFor={canManage ? 'stock-costing-method' : undefined}>{t('costing.methodLabel')}</Label>
               {canManage ? (
                 <NativeSelect
                   id="stock-costing-method"
                   className="min-h-11 w-full"
                   value={selected}
-                  disabled={view.locked || save.isPending}
+                  disabled={view.locked || busy}
                   onChange={(e) => {
                     setDraft(e.target.value as StockCostingMethod);
                     explain.reset();
@@ -142,7 +144,7 @@ export function StockCostingCard({
               <Button
                 className="min-h-11"
                 loading={save.isPending}
-                disabled={!dirty}
+                disabled={!dirty || busy}
                 onClick={() => save.mutate(selected)}
                 data-testid="stock-costing-save"
               >
@@ -153,6 +155,7 @@ export function StockCostingCard({
               variant="outline"
               className="min-h-11"
               loading={explain.isPending}
+              disabled={busy}
               onClick={() => explain.mutate()}
               data-testid="stock-costing-explain-btn"
             >
