@@ -138,6 +138,7 @@ describe('runAdsAutoboostForOrg (#6539)', () => {
       expect(flaky.execute).toHaveBeenCalledTimes(2);
       const reading = fake({ waiting: new DomainError('APP_OFF', 403, 'x') });
       expect(await runAdsAutoboostForOrg({ runtime: reading.runtime }, ORG)).toMatchObject({ asked: 0 });
+      expect(warn.mock.calls.flat().join(' ')).toContain('APP_OFF');
     } finally {
       warn.mockRestore();
     }

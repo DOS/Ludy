@@ -122,7 +122,11 @@ export async function runAdsAutoboostForOrg(deps: { runtime: Runtime }, orgId: s
       }
     }
   } catch (error) {
-    if (!(error instanceof DomainError) || passing(error)) deferred ??= error;
+    if (error instanceof DomainError && !passing(error)) {
+      console.warn(`[ads-autoboost] ${orgId}: waiting list refused: ${error.code}`);
+    } else {
+      deferred ??= error;
+    }
   }
   if (deferred !== null) throw deferred;
   return tally;
