@@ -27591,7 +27591,7 @@ export const vi = {
         behaviour_parties: 'Đọc mã liên hệ CRM theo hành vi mua hàng, báo giá hoặc đặt lịch cho phân khúc email',
       },
       today: 'Xem việc CRM cần bạn trong hôm nay',
-      wake: { facts: 'Xem các việc theo dõi báo giá và lịch hẹn ngày mai để gọi đồng nghiệp AI vào việc' },
+      wake: { facts: 'Xem các việc theo dõi báo giá và lịch hẹn ngày mai để gọi đồng nghiệp AI vào việc', signals: 'Xem các báo giá khách đã mở và các thương vụ nguội để gọi đồng nghiệp AI vào việc' },
       mcp: {
         deal_create: 'Cho ứng dụng AI tạo một cơ hội bán hàng',
         deal_move: 'Cho ứng dụng AI chuyển một cơ hội sang giai đoạn khác',
@@ -29419,6 +29419,7 @@ export const vi = {
         set_shared: 'Chia sẻ hoặc thôi chia sẻ chế độ xem đã lưu',
       },
       wake: {
+        channels: 'Cho ứng dụng AI xem các kênh đăng nhập đã hết hạn hoặc lỗi, theo mã và từ khi nào (không có tên kênh)',
         conversations: 'Cho ứng dụng AI và Hôm nay xem hội thoại nào đang chờ, theo mã và từ lúc nào (không có nội dung tin nhắn)',
         today: 'Xem các mốc nhắc việc của hộp thư cần bạn hôm nay',
       },
@@ -30653,6 +30654,7 @@ export const vi = {
       },
     },
     social: {
+      wake: { facts: 'Xem các bài đăng lỗi và hàng đợi sắp hết bài để gọi đồng nghiệp AI vào việc' },
       account: {
         audience_due: 'Kiểm tra đã đến lúc cập nhật số người theo dõi chưa',
         connection_version: 'Đọc phiên bản kết nối kênh',
