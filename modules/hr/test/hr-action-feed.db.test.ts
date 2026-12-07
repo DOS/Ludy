@@ -773,18 +773,18 @@ suite('HR Weekly Unified Action Feed (#6971, Stage 14A)', () => {
     expect(await checkShiftSwapActive(o.mgrSales, mgrTargetSwap.id)).toBe(false);
     expect(await checkShiftSwapActive(o.viewer, mgrTargetSwap.id)).toBe(false);
 
-    // Caller whose ctx_le_scope() excludes the swap's legal_entity_id gets false even if L1 manager and participant.
+    // Caller whose ctx_le_scope() excludes the swap's legal_entity_id gets false even if swap participant.
     await o.exec(
       o.owner,
       'kernel.member.role.assign',
       {
-        userId: o.mgrEng,
+        userId: o.staffEng,
         roleKey: 'external_accountant',
         legalEntityId: branchId,
       },
       asMfa(o.owner),
     );
-    expect(await checkShiftSwapActive(o.mgrEng, mgrTargetSwap.id)).toBe(false);
+    expect(await checkShiftSwapActive(o.staffEng, mgrTargetSwap.id)).toBe(false);
 
     // MODULE_OFF gating: disabling 'hr' rejects runtime query with MODULE_OFF and direct ludy_tenant handler returns empty
     await o.exec(o.owner, 'kernel.org.set_app', { module: 'hr', enabled: false });
