@@ -2913,7 +2913,7 @@ export async function startWorker(deps: WorkerDeps): Promise<() => Promise<void>
         for (const orgId of boostOrgs) {
           try {
             const boosted = await runAdsAutoboostForOrg({ runtime: deps.runtime }, orgId);
-            if (boosted.rules > 0) console.log(`[ads-autoboost] ${orgId}: ${boosted.rules} rule(s), ${boosted.offered} post(s) offered, ${boosted.launched} launched, ${boosted.waiting} waiting for a person, ${boosted.skipped} skipped, ${boosted.failed} refused`);
+            if (boosted.rules > 0 || boosted.asked > 0) console.log(`[ads-autoboost] ${orgId}: ${boosted.rules} rule(s), ${boosted.offered} post(s) offered, ${boosted.launched} launched, ${boosted.waiting} waiting for a person, ${boosted.skipped} skipped, ${boosted.failed} refused, ${boosted.asked} Inbox item(s) filed`);
           } catch (error) {
             console.warn(`[ads-autoboost] ${orgId}: the run failed (${error instanceof Error ? error.name : 'error'}); the next sweep asks again`);
           }
