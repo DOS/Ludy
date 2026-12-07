@@ -46,7 +46,22 @@ interface PendingEntry {
 // Two-step escape hatches (docs/security/invariant-suite.md): pre-register an upcoming definer here in step 1
 // so `Invariant suite (from base)` stays green while step 2 lands its migration/caller, then promote in step 3.
 // Every entry must cite an issue (#NNN) in `reason` and carry a YYYY-MM-DD `expires` date (expired entries fail CI).
-const PENDING_CHECKED: ReadonlyArray<CheckedDefiner & PendingEntry> = [];
+// #7106 (refuse a pre-notice bot piece before its body is read): the edge asks how long ago the recorder confirmed the notice. A new definer and not a changed return type of bot_session_verify, because
+// re-applying the older migration that made it must stay a no-op (the migrate invariant re-applies every file). It is called next to bot_session_verify in verifyBotToken (auth-bot.ts), which enforces
+// entitledTo before any session is used, and its body checks org_app_on itself. Step 1 (the migration and the caller) lands in #7111; promote to CHECKED then.
+const PENDING_CHECKED: ReadonlyArray<CheckedDefiner & PendingEntry> = [
+  {
+    fn: 'ludy_meetings.bot_session_notice_age(text)',
+    app: 'meetings',
+    mode: 'direct',
+    entitlement: 'edge_entitlement',
+    callerFile: 'auth-bot.ts',
+    secdef: true,
+    appExecutable: true,
+    reason: '#7106 (meeting bot notice gate before the body is read)',
+    expires: '2027-01-31',
+  },
+];
 // Meeting bot RTMS wiring, step 0 (#7112, design note docs/plan/meetings-bot-rtms-wiring.md): the three definers of the doorbell-to-bot-session path, registered before the migration that creates them. All are orgless
 // intake or claim definers for the API login: the org, meeting and recorder come only from the matched bot_session row (never from the webhook body), they store no meeting content, and the billing entitlement is
 // enforced where the grant is redeemed (exchangeBotGrant calls entitledTo before a session token is issued). Ring and launch claim check org_app_on, an active tenant and an active recorder in SQL; the end does
