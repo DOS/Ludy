@@ -155,6 +155,10 @@ const PUBLIC: Record<string, string> = {
 // here first, in a PR of its own; the PR that adds the route moves it into PUBLIC. A route here may be public and may
 // not exist yet; the stale-list check below skips it, and nothing else does.
 const PENDING: Record<string, string> = {
+  '/api/projects/gitlab/webhook/:hookKey':
+    'GitLab per-connection webhook receiver (#7030 Step 0 / #7031 Slice 1, Wave 15B): gates 32-char base64url hookKey SHA-256 lookup via definer checking org_app_on + entitlement -> opaque 404 (ADR-0053), 256 KB cap, stores transient notice verified and cleared in worker via constant-time X-Gitlab-Token',
+  '/api/projects/bitbucket/webhook/:hookKey':
+    'Bitbucket per-connection webhook receiver (#7030 Step 0 / #7031 Slice 1, Wave 15B): gates 32-char base64url hookKey SHA-256 lookup via definer checking org_app_on + entitlement -> opaque 404 (ADR-0053), 256 KB cap, stores transient notice verified and cleared in worker via constant-time X-Hub-Signature HMAC-SHA256',
 };
 const isPublic = (path: string) => Object.hasOwn(PUBLIC, path) || Object.hasOwn(PENDING, path);
 
