@@ -149,6 +149,7 @@ function makeRow(index: number): HrC12DiscrepancyRow {
   return {
     alias: `E${index}`,
     rowNumber: index,
+    employeeId: null,
     employeeName: `Nhân viên ${index}`,
     matchedBy: 'employee_code',
     status: 'matched',
@@ -157,8 +158,10 @@ function makeRow(index: number): HrC12DiscrepancyRow {
     wageDiff: '0',
     c12EmployeeContrib: '1050000',
     ludyEmployeeContrib: '1050000',
+    employeeContribDiff: '0',
     c12EmployerContrib: '2150000',
     ludyEmployerContrib: '2150000',
+    employerContribDiff: '0',
     note: null,
   };
 }
@@ -168,7 +171,10 @@ function makePreview(rowCount: number, over: Partial<HrC12PreviewResult> = {}): 
   return {
     legalEntityId: ENTITY_A,
     periodMonth: '2026-11',
-    fileHashSha256: 'abc123',
+    payrollRunId: null,
+    payrollRunStatus: null,
+    sourceFilename: 'c12.csv',
+    fileSha256: 'a'.repeat(64),
     duplicateRecordId: null,
     usedInsuranceNumberMatch: false,
     counts: {
@@ -200,6 +206,25 @@ const sampleLySummary: HrC12SummaryResult = {
   periodMonth: '2026-11',
   aiState: 'off',
   summary: 'Tóm tắt xác định: khớp toàn bộ.',
+  deterministicSummary: 'Khớp hoàn toàn.',
+  counts: {
+    totalC12Rows: 105,
+    matchedCount: 105,
+    baseMismatchCount: 0,
+    missingOnLudyCount: 0,
+    missingOnC12Count: 0,
+  },
+  totals: {
+    c12TotalWage: '10000000',
+    ludyTotalWage: '10000000',
+    wageDiff: '0',
+    c12TotalEmployeeContrib: '1050000',
+    ludyTotalEmployeeContrib: '1050000',
+    employeeContribDiff: '0',
+    c12TotalEmployerContrib: '2150000',
+    ludyEmployerContrib: '2150000',
+    employerContribDiff: '0',
+  },
 };
 
 function resetHooks() {
