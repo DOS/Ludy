@@ -7,7 +7,7 @@ import { useMutation, useQuery } from '@tanstack/react-query';
 import { Link, useParams } from '@tanstack/react-router';
 import { useState } from 'react';
 import { useTranslations } from 'use-intl';
-import { STOCK_REVERSE_REASON_MAX, STOCK_TRADES, vietnamToday, type StockItem, type StockTradeKey, type StockUnassignedLine } from '@ludy/kernel-contract';
+import { STOCK_REVERSE_REASON_MAX, STOCK_TRADES, vietnamToday, type StockItem, type StockTradeKey, type StockUnassignedLine, type StockWarehouse } from '@ludy/kernel-contract';
 import { Alert, AlertDescription } from '@ludy/ui/components/alert';
 import { Badge } from '@ludy/ui/components/badge';
 import { Button } from '@ludy/ui/components/button';
@@ -22,6 +22,7 @@ import { LowStock, SuggestBar, SuggestionChip, lineKey, useLineSuggestions, type
 import { StockCounts } from '../components/stock-counts.tsx';
 import { StockCostingCard } from '../components/stock-costing.tsx';
 import { StockOpeningPanel } from '../components/stock-opening-panel.tsx';
+import { StockWarehousesCard } from '../components/stock-warehouses.tsx';
 import { StepUpPrompt } from '../components/two-factor.tsx';
 import { DataTable, Empty, ErrorText, LoadError, PageHeader, TableSkeleton } from '../components/ui.tsx';
 import { useFormat } from '../i18n/provider.tsx';
@@ -243,11 +244,13 @@ function MovesPanel({ item, canWrite, onClose }: { item: StockItem; canWrite: bo
 }
 
 // Downloads the stock report of a month as an Excel file, with the card of an item when one is named.
-function useStockExport(month: string, legalEntityId: string | undefined) {
+function useStockExport(month: string, legalEntityId: string | undefined, warehouseId: string | undefined) {
   const t = useTranslations('stock');
   return useMutation({
     mutationFn: async (itemId?: string) => {
-      const response = await apiFetch(`/api/export/stock.xlsx?${exportQuery({ month, ...(itemId ? { itemId } : {}) }, legalEntityId)}`);
+      const response = await apiFetch(
+        `/api/export/stock.xlsx?${exportQuery({ month, ...(itemId ? { itemId } : {}), ...(warehouseId ? { warehouseId } : {}) }, legalEntityId)}`,
+      );
       const url = URL.createObjectURL(await response.blob());
       const a = document.createElement('a');
       a.href = url;
@@ -259,11 +262,23 @@ function useStockExport(month: string, legalEntityId: string | undefined) {
 }
 
 // The stock card of an item for a month: its moves in order with the balance after each.
-function CardPanel({ item, month, legalEntityId, onClose }: { item: { id: string; name: string; unit: string }; month: string; legalEntityId: string | undefined; onClose: () => void }) {
+function CardPanel({
+  item,
+  month,
+  legalEntityId,
+  warehouseId,
+  onClose,
+}: {
+  item: { id: string; name: string; unit: string };
+  month: string;
+  legalEntityId: string | undefined;
+  warehouseId: string | undefined;
+  onClose: () => void;
+}) {
   const t = useTranslations('stock');
   const f = useFormat();
-  const exportXlsx = useStockExport(month, legalEntityId);
-  const card = useQuery(orpc.stock.card.queryOptions({ input: { itemId: item.id, month } }));
+  const exportXlsx = useStockExport(month, legalEntityId, warehouseId);
+  const card = useQuery(orpc.stock.card.queryOptions({ input: { itemId: item.id, month, ...(warehouseId ? { warehouseId } : {}) } }));
   return (
     <Card className="mb-6 block p-4" data-testid="stock-card">
       <div className="flex items-center justify-between gap-2">
@@ -415,16 +430,31 @@ function CloseMonthCard({ month, legalEntityId, slug }: { month: string; legalEn
 }
 
 // Nhập xuất tồn for one month (the weighted average way, provisional until the month is closed): what each item opened, took in, sent out and closed with, in quantity and value.
-function ReportSection({ legalEntityId, ready, canWrite }: { legalEntityId: string | undefined; ready: boolean; canWrite: boolean }) {
+function ReportSection({
+  legalEntityId,
+  ready,
+  canWrite,
+  warehouses,
+}: {
+  legalEntityId: string | undefined;
+  ready: boolean;
+  canWrite: boolean;
+  warehouses: readonly StockWarehouse[];
+}) {
   const t = useTranslations('stock');
   const f = useFormat();
   const { slug } = useParams({ strict: false }) as { slug: string };
   const [month, setMonth] = useState(() => vietnamToday().slice(0, 7));
+  const [warehouseId, setWarehouseId] = useState('');
+  const activeWarehouseId = warehouses.length > 1 && warehouseId !== '' ? warehouseId : undefined;
   // The item whose card is open, taken from its row of the report: the report lists an item that is no longer in use when it has moves, and the item list above does not.
   const [cardOf, setCardOf] = useState<{ id: string; name: string; unit: string } | null>(null);
   const valid = /^20[0-9]{2}-(0[1-9]|1[0-2])$/.test(month);
-  const exportXlsx = useStockExport(month, legalEntityId);
-  const report = useQuery({ ...orpc.stock.report.queryOptions({ input: { month, legalEntityId } }), enabled: ready && valid });
+  const exportXlsx = useStockExport(month, legalEntityId, activeWarehouseId);
+  const report = useQuery({
+    ...orpc.stock.report.queryOptions({ input: { month, legalEntityId, ...(activeWarehouseId ? { warehouseId: activeWarehouseId } : {}) } }),
+    enabled: ready && valid,
+  });
   // The months a person has closed: a month with no item to show is known closed from here.
   const periods = useQuery({ ...orpc.stock.periods.queryOptions({ input: { legalEntityId } }), enabled: ready });
   // The month is closed when every item the report shows is read from what a close stored, or when the entity has a closed period for it.
@@ -453,19 +483,49 @@ function ReportSection({ legalEntityId, ready, canWrite }: { legalEntityId: stri
           </h2>
           <p className="max-w-3xl text-sm text-subtle-foreground">{t('reportHint')}</p>
         </div>
-        <div className="flex items-end gap-2">
+        <div className="flex flex-wrap items-end gap-2">
+          {warehouses.length > 1 && (
+            <div className="space-y-1">
+              <Label htmlFor="stock-report-warehouse">{t('warehouses.filterLabel')}</Label>
+              <NativeSelect
+                id="stock-report-warehouse"
+                className="min-h-11"
+                value={warehouseId}
+                onChange={(e) => setWarehouseId(e.target.value)}
+                data-testid="stock-report-warehouse"
+              >
+                <NativeSelectOption value="">{t('warehouses.allWarehouses')}</NativeSelectOption>
+                {warehouses.map((w) =>
+                  w.id ? (
+                    <NativeSelectOption key={w.id} value={w.id}>
+                      {w.code} - {w.name}
+                    </NativeSelectOption>
+                  ) : null,
+                )}
+              </NativeSelect>
+            </div>
+          )}
           <div className="space-y-1">
             <Label htmlFor="stock-month">{t('month')}</Label>
-            <Input id="stock-month" type="month" value={month} onChange={(e) => setMonth(e.target.value)} />
+            <Input id="stock-month" type="month" className="min-h-11" value={month} onChange={(e) => setMonth(e.target.value)} />
           </div>
-          <Button variant="outline" loading={exportXlsx.isPending} disabled={!valid || !report.data || report.data.length === 0} onClick={() => exportXlsx.mutate(undefined)} data-testid="stock-report-export">
+          <Button variant="outline" className="min-h-11" loading={exportXlsx.isPending} disabled={!valid || !report.data || report.data.length === 0} onClick={() => exportXlsx.mutate(undefined)} data-testid="stock-report-export">
             {t('export')}
           </Button>
         </div>
       </div>
       {exportXlsx.error && <ErrorText>{errorMessage(exportXlsx.error)}</ErrorText>}
       {closable && <CloseMonthCard key={`${month}-${closeEntity}`} month={month} legalEntityId={closeEntity} slug={slug} />}
-      {cardOf && valid && <CardPanel key={`${cardOf.id}-${month}`} item={cardOf} month={month} legalEntityId={legalEntityId} onClose={() => setCardOf(null)} />}
+      {cardOf && valid && (
+        <CardPanel
+          key={`${cardOf.id}-${month}-${activeWarehouseId ?? 'all'}`}
+          item={cardOf}
+          month={month}
+          legalEntityId={legalEntityId}
+          warehouseId={activeWarehouseId}
+          onClose={() => setCardOf(null)}
+        />
+      )}
       {!valid ? null : report.isPending ? (
         <TableSkeleton columns={12} />
       ) : report.error ? (
@@ -514,13 +574,40 @@ function ReportSection({ legalEntityId, ready, canWrite }: { legalEntityId: stri
 // The query's default page: the newest lines first.
 const UNASSIGNED_SHOWN = 200;
 
-function UnassignedRow({ line, items, canWrite, suggestion, asked }: { line: StockUnassignedLine; items: StockItem[]; canWrite: boolean; suggestion: Suggestion | undefined; asked: boolean }) {
+function UnassignedRow({
+  line,
+  items,
+  warehouses,
+  canWrite,
+  suggestion,
+  asked,
+}: {
+  line: StockUnassignedLine;
+  items: StockItem[];
+  warehouses: readonly StockWarehouse[];
+  canWrite: boolean;
+  suggestion: Suggestion | undefined;
+  asked: boolean;
+}) {
   const t = useTranslations('stock');
   const f = useFormat();
   const [itemId, setItemId] = useState('');
   const [factor, setFactor] = useState('1');
   const [teach, setTeach] = useState(true);
-  const assign = useMutation({ mutationFn: () => client.stock.assign({ documentId: line.documentId, lineNo: line.lineNo, itemId, factor: factor.trim(), teach }), onSuccess: refresh });
+  const entityWarehouses = warehouses.filter((w) => w.id !== null && w.active && w.legalEntityId === line.legalEntityId);
+  const [warehouseId, setWarehouseId] = useState('');
+  const assign = useMutation({
+    mutationFn: () =>
+      client.stock.assign({
+        documentId: line.documentId,
+        lineNo: line.lineNo,
+        itemId,
+        factor: factor.trim(),
+        teach,
+        ...(entityWarehouses.length > 1 && warehouseId !== '' ? { warehouseId } : {}),
+      }),
+    onSuccess: refresh,
+  });
   const choices = items.filter((i) => i.active && i.legalEntityId === line.legalEntityId);
   const id = `unassigned-${line.documentId}-${line.lineNo}`;
   return (
@@ -557,6 +644,21 @@ function UnassignedRow({ line, items, canWrite, suggestion, asked }: { line: Sto
               </Label>
               <Input id={`${id}-factor`} className="w-20" value={factor} inputMode="decimal" title={t('factorHint')} onChange={(e) => setFactor(e.target.value)} />
             </div>
+            {entityWarehouses.length > 1 && (
+              <div className="space-y-1">
+                <Label htmlFor={`${id}-warehouse`} className="sr-only">
+                  {t('warehouses.selectWarehouse')}
+                </Label>
+                <NativeSelect id={`${id}-warehouse`} className="min-h-11" value={warehouseId} onChange={(e) => setWarehouseId(e.target.value)} data-testid="stock-assign-warehouse">
+                  <NativeSelectOption value="">{t('warehouses.selectWarehouse')}</NativeSelectOption>
+                  {entityWarehouses.map((w) => (
+                    <NativeSelectOption key={w.id as string} value={w.id as string}>
+                      {w.code} - {w.name}
+                    </NativeSelectOption>
+                  ))}
+                </NativeSelect>
+              </div>
+            )}
             <label className="flex items-center gap-1 text-xs text-subtle-foreground">
               <input type="checkbox" checked={teach} onChange={(e) => setTeach(e.target.checked)} />
               {t('teach')}
@@ -581,6 +683,8 @@ export function StockPage() {
   const [showInactive, setShowInactive] = useState(false);
   const items = useQuery({ ...orpc.stock.items.list.queryOptions({ input: { legalEntityId: entity.legalEntityId, includeInactive: showInactive } }), enabled: entity.ready });
   const unassigned = useQuery({ ...orpc.stock.unassigned.queryOptions({ input: { legalEntityId: entity.legalEntityId } }), enabled: entity.ready });
+  const warehousesQuery = useQuery({ ...orpc.stock.warehouses.list.queryOptions({ input: { legalEntityId: entity.legalEntityId } }), enabled: entity.ready });
+  const activeWarehouses = (warehousesQuery.data?.warehouses ?? []).filter((w) => w.persisted && w.active);
   const [editing, setEditing] = useState<ItemFormState | null>(null);
   const [viewing, setViewing] = useState<StockItem | null>(null);
   const setActive = useMutation({ mutationFn: (v: { itemId: string; active: boolean }) => client.stock.items.setActive(v), onSuccess: refresh });
@@ -643,7 +747,7 @@ export function StockPage() {
           {canWrite && list.some((i) => i.active) && <SuggestBar suggestions={suggestions} />}
           <DataTable head={[t('invoice'), t('description'), t('quantity'), '']} numeric={[2]}>
             {lines.map((line) => (
-              <UnassignedRow key={`${line.documentId}-${line.lineNo}`} line={line} items={list} canWrite={canWrite} suggestion={suggestions.suggestionOf(lineKey(line))} asked={suggestions.isAsked(lineKey(line))} />
+              <UnassignedRow key={`${line.documentId}-${line.lineNo}`} line={line} items={list} warehouses={activeWarehouses} canWrite={canWrite} suggestion={suggestions.suggestionOf(lineKey(line))} asked={suggestions.isAsked(lineKey(line))} />
             ))}
           </DataTable>
         </section>
@@ -708,11 +812,12 @@ export function StockPage() {
         </DataTable>
       )}
       {setActive.error && <ErrorText>{errorMessage(setActive.error)}</ErrorText>}
-      <StockOpeningPanel key={`opening-${entity.legalEntityId ?? 'all'}`} legalEntityId={entity.legalEntityId} ready={entity.ready} items={list} canRecord={canRecordOpening} />
+      <StockOpeningPanel key={`opening-${entity.legalEntityId ?? 'all'}`} legalEntityId={entity.legalEntityId} ready={entity.ready} items={list} warehouses={activeWarehouses} canRecord={canRecordOpening} />
+      <StockWarehousesCard key={`warehouses-${entity.legalEntityId ?? 'all'}`} legalEntityId={entity.legalEntityId} ready={entity.ready} canManage={canRecordOpening} />
       <StockCostingCard key={`costing-${entity.legalEntityId ?? 'all'}`} legalEntityId={entity.legalEntityId} ready={entity.ready} canManage={canRecordOpening} />
       {/* Keyed by the entity: the open card is dropped when the entity on screen changes. */}
-      <ReportSection key={entity.legalEntityId ?? 'all'} legalEntityId={entity.legalEntityId} ready={entity.ready} canWrite={canWrite} />
-      <StockCounts key={`counts-${entity.legalEntityId ?? 'all'}`} legalEntityId={entity.legalEntityId} ready={entity.ready} canWrite={canWrite} />
+      <ReportSection key={entity.legalEntityId ?? 'all'} legalEntityId={entity.legalEntityId} ready={entity.ready} canWrite={canWrite} warehouses={activeWarehouses} />
+      <StockCounts key={`counts-${entity.legalEntityId ?? 'all'}`} legalEntityId={entity.legalEntityId} ready={entity.ready} canWrite={canWrite} warehouses={activeWarehouses} />
       <MarketplaceOrders legalEntityId={entity.legalEntityId} ready={entity.ready} canWrite={canWrite} />
     </>
   );

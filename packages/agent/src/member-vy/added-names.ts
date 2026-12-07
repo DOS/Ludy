@@ -57,13 +57,14 @@ export function midSentenceCapitals(text: string): string[] {
 // at the start of a line only, so "ta gặp (1) Hùng" keeps reading Hùng.
 const BULLET = /^[^\p{L}\p{N}]+$/u;
 const ITEM_MARK = /^(?:\[[ xX]?\]|\(?\d{1,3}[.)/]|\(?[a-z]\)|\(?[ivxIVX]{1,4}\))$/u;
+const SEPARATOR = /^[–—\-/&|]+$/u;
 const SENTENCE_END = /[.!?…:;][\p{Pe}\p{Pf}"'*_]*$/u;
 // An opening quote that runs on past its own token ("Chốt giá..." or “Chốt giá...): a quoted word that closes in the same token (“Hùng”) is read like any word.
 const OPEN_QUOTE = /^["“«‘„]/u;
 const CLOSING_QUOTE_AT_END = /["”»’]\W*$/u;
 // The capitalised words of a prose text in two lists: the ones in the middle of a sentence (`mid`) and the first word of each sentence, which is always capital and so says nothing
 // unless it is a given name that cannot be an ordinary word (GIVEN_NAMES).
-function proseWords(text: string, startsSentence = true): { mid: string[]; start: string[] } {
+function proseWords(text: string, startsSentence = true, separatorsStartSegment = false): { mid: string[]; start: string[] } {
   const out: string[] = [];
   const starts: string[] = [];
   text.normalize('NFC').split('\n').forEach((line, index) => {
@@ -71,7 +72,11 @@ function proseWords(text: string, startsSentence = true): { mid: string[]; start
     let leading = true;
     for (const token of line.split(/\s+/)) {
       if (token === '') continue;
-      if (BULLET.test(token)) continue;
+      if (BULLET.test(token)) {
+        // In a heading (a chapter, a title) a dash or a slash between two words starts a new segment ("Báo giá – Chiết khấu"); elsewhere it is no more than a mark.
+        if (separatorsStartSegment && !leading && SEPARATOR.test(token)) atStart = true;
+        continue;
+      }
       if (leading && ITEM_MARK.test(token)) {
         atStart = true;
         continue;
@@ -114,6 +119,8 @@ export interface NameGuardOptions {
   // Also accept a word whose tone marks differ from the source's when one of the two has none: the model wrote "Hang" for the source's "Hằng", or put the marks back on a source text that
   // has none at all ("Chi Hang se gui"). Two spellings that both carry marks must match exactly, so "Hằng" is not covered by an unrelated "hàng", nor "Quản" by the "quan" of "quan hệ".
   foldMarks?: boolean;
+  // With `prose`, for a heading: a lone dash, slash or ampersand between two words starts a new segment, so the word after it is read like the first word of a sentence.
+  headingSeparators?: boolean;
   // With `prose`: the text is a name or a phrase of its own, so its first word is as much a name as the rest (an item's "who"); otherwise the first word of a sentence is skipped, as it is always capital.
   firstWordCounts?: boolean;
   // A word of the place, day and month lists passes only when a source holds a word of the same list ("Hoa" is not a country the source never spoke of), and a sentence that opens with a given name
@@ -142,12 +149,34 @@ export function nameGuard(sources: readonly string[], options: NameGuardOptions 
     if (seenFolded === null || seenUnmarked === null) return false;
     return (unmarked(word) && seenFolded.has(fold(word))) || seenUnmarked.has(fold(word));
   };
+  const separators = options.headingSeparators === true;
   return (text) => {
     if (!prose) return midSentenceCapitals(text).some((word) => !known(word));
-    const { mid, start } = proseWords(text, startsSentence);
+    const { mid, start } = proseWords(text, startsSentence, separators);
     return mid.some((word) => !known(word)) || (gated && start.some((word) => GIVEN_NAMES.has(norm(word)) && !known(word)));
   };
 }
+
+// The words of a heading that may be capitalised in Title Case without being a name: the small words of Vietnamese and English headings ("Họp Về Kế Hoạch", "Sales Plan For Q3").
+const HEADING_FUNCTION_WORDS = new Set<string>(['với', 'của', 'cho', 'về', 'và', 'để', 'trong', 'khi', 'từ', 'đến', 'with', 'for', 'of', 'the', 'to', 'and', 'in', 'on', 'at', 'a', 'an', 'by', 'from']);
+
+// A heading in Title Case ("Opening Remarks", "Sales Plan For Q3", "Họp Về Kế Hoạch"): the model capitalised the words, so a capital in the middle says nothing about a name. It is Title Case when every
+// word of two letters or more is capitalised (two words or more), or when a small word after the first ("Về", "For") is capitalised and at least 60% of the words are. A heading with one name in it and
+// its small words in lower case ("Họp với Hùng", "Báo giá cho khách Hùng") is not Title Case: the first word is a capital in any heading and does not make it one.
+export function isTitleCase(text: string): boolean {
+  const words = wordsOf(text).filter((w) => [...w].length >= 2 && /\p{L}/u.test(w));
+  if (words.length < 2) return false;
+  const isCapital = (w: string): boolean => {
+    const first = [...w][0] as string;
+    return first !== first.toLowerCase() && first === first.toUpperCase();
+  };
+  const capitals = words.filter(isCapital).length;
+  if (capitals === words.length) return true;
+  return words.length >= 3 && capitals / words.length >= 0.6 && words.slice(1).some((w) => HEADING_FUNCTION_WORDS.has(w.toLowerCase()) && isCapital(w));
+}
+
+/** Whether a heading (a chapter or a title candidate) adds a name. A heading in Title Case is not read: its capitals are style, not names (a stated limit of the check). */
+export const headingAddsName = (guard: (text: string) => boolean, heading: string): boolean => !isTitleCase(heading) && guard(heading);
 
 /** The same check once: whether `text` adds a name to `sources`. */
 export const addsName = (text: string, sources: readonly string[], options: NameGuardOptions = {}): boolean => nameGuard(sources, options)(text);
