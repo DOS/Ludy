@@ -235,8 +235,9 @@ suite('Projects GitLab & Bitbucket integration on PostgreSQL (#7031)', () => {
     ownerA.userId = await upsertIdentity(appDb, { issuer: ISSUER, subject: ownerA.subject, email: ownerA.email, name: 'Git Owner A' });
     ownerB.userId = await upsertIdentity(appDb, { issuer: ISSUER, subject: ownerB.subject, email: ownerB.email, name: 'Git Owner B' });
 
-    const orgA = await createOrg(appDb, { ownerUserId: ownerA.userId, name: 'Git Org A' });
-    const orgB = await createOrg(appDb, { ownerUserId: ownerB.userId, name: 'Git Org B' });
+    const asUser = (userId: string) => ({ type: 'user' as const, userId, aal: 'aal1' as const, sessionId: randomUUID() });
+    const orgA = await createOrg(runtime, asUser(ownerA.userId), 'Git Org A');
+    const orgB = await createOrg(runtime, asUser(ownerB.userId), 'Git Org B');
     orgAId = orgA.orgId;
     orgASlug = orgA.slug;
     orgBSlug = orgB.slug;
@@ -334,12 +335,15 @@ suite('Projects GitLab & Bitbucket integration on PostgreSQL (#7031)', () => {
     });
     expect(unentitledRes.status).toBe(404);
 
+    // Cross-provider endpoint mismatch is accepted at intake (no provider oracle) and refused in worker via event prefix check
     const wrongProviderRes = await app.request(`/api/projects/bitbucket/webhook/${hookKey}`, {
       method: 'POST',
       headers: { 'x-event-key': 'pullrequest:created', 'x-hub-signature': 'sha256=' + '0'.repeat(64) },
       body: '{}',
     });
-    expect(wrongProviderRes.status).toBe(404);
+    expect(wrongProviderRes.status).toBe(202);
+    const mismatchBatch = await processGithubWebhookBatch({ workerDb, runtime: workerRuntime, broker: vault });
+    expect(mismatchBatch.patRefused).toBe(1);
 
     // Valid MR merged webhook -> links task + records commit SHA + transitions task to done
     const mrPayload = JSON.stringify({
@@ -398,8 +402,8 @@ suite('Projects GitLab & Bitbucket integration on PostgreSQL (#7031)', () => {
     const crossOrgBinding = await rpc(app, 'projects/github/bindingGet', ownerB, { projectId }, orgBSlug);
     expect(crossOrgBinding.status).toBe(404);
 
-    // 10 bad tokens -> auto-stop -> rotatePatHook restores active standing
-    for (let i = 0; i < 10; i += 1) {
+    // 9 more bad tokens (10 total refusals including the cross-provider mismatch) -> auto-stop -> rotatePatHook restores active standing
+    for (let i = 0; i < 9; i += 1) {
       const badIntake = await app.request(`/api/projects/gitlab/webhook/${hookKey}`, {
         method: 'POST',
         headers: {
@@ -412,7 +416,7 @@ suite('Projects GitLab & Bitbucket integration on PostgreSQL (#7031)', () => {
       expect(badIntake.status).toBe(202);
     }
     const refusedBatch = await processGithubWebhookBatch({ workerDb, runtime: workerRuntime, broker: vault });
-    expect(refusedBatch.patRefused).toBe(10);
+    expect(refusedBatch.patRefused).toBe(9);
 
     const afterStop = await rpc(app, 'projects/github/bindingGet', ownerA, { projectId }, orgASlug);
     expect((afterStop.body as unknown as GithubBindingGetResult).binding?.hookStanding).toBe('stopped');

@@ -664,7 +664,7 @@ export function createBitbucketClient(options: { readonly transport: GithubTrans
       const { repo, encoded } = encodeRepoPath(repoFullName);
       const cleanBranch = sanitizeBranchName(branchName);
       if (!cleanBranch) return null;
-      const query = encodeURIComponent(`source.branch.name="${cleanBranch.replace(/"/g, '\\"')}"`);
+      const query = encodeURIComponent(`source.branch.name="${cleanBranch.replace(/\\/g, '\\\\').replace(/"/g, '\\"')}"`);
       const res = await callApi('GET', `/repositories/${encoded}/pullrequests?q=${query}&pagelen=1`, token, zBitbucketPrListApi);
       const first = res.values[0];
       return first ? mapPr(repo, first, cleanBranch) : null;

@@ -5,7 +5,7 @@
 --   2. Widens github_project_binding_guard() to allow gitlab_pat and bitbucket_token with strict provider alignment.
 --   3. Adds external_repo_id on github_project_repo, allows NULL github_repo_id for non-GitHub providers, widens repo_full_name for GitLab subgroups.
 --   4. Widens external_url (provider-strict canonical HTTPS), author_login, and adds latest_commit_sha / latest_commit_message on github_task_link.
---   5. Updates webhook hook definers for gitlab_pat / bitbucket_token and GitLab / Bitbucket event allowlists, plus adds git_webhook_hook_find and git_provider_org_bindings.
+--   5. Updates webhook hook definers for gitlab_pat / bitbucket_token and GitLab / Bitbucket event allowlists, plus adds git_provider_org_bindings.
 SET LOCAL lock_timeout = '2s';
 
 -- ---------------------------------------------------------------------------
@@ -433,56 +433,6 @@ BEGIN
   RETURN QUERY SELECT v_hook, v_org, v_gen, v_stopped;
 END $$;
 
--- Provider-specific hook lookup so /gitlab/webhook/:hookKey cannot accept a github_pat or bitbucket_token hookKey.
--- migration-lint: cross-module checks active tenant, org_app_on('projects'), and matching git provider connection
-CREATE OR REPLACE FUNCTION ludy_projects.git_webhook_hook_find(p_key_sha256 text, p_conn_provider text)
-RETURNS TABLE (hook_id uuid, org_id uuid, generation integer, stopped boolean)
-LANGUAGE plpgsql
-STABLE
-SECURITY DEFINER
-SET search_path = pg_catalog, pg_temp
-AS $$
-DECLARE
-  v_hook uuid;
-  v_org uuid;
-  v_conn uuid;
-  v_gen integer;
-  v_stopped boolean;
-BEGIN
-  IF p_key_sha256 IS NULL OR p_key_sha256 !~ '^[0-9a-f]{64}$'
-     OR p_conn_provider IS NULL OR p_conn_provider NOT IN ('github_pat', 'gitlab_pat', 'bitbucket_token') THEN
-    RETURN;
-  END IF;
-
-  SELECT h.id, h.org_id, h.channel_connection_id, h.generation, (h.stopped_at IS NOT NULL)
-  INTO v_hook, v_org, v_conn, v_gen, v_stopped
-  FROM ludy_projects.github_webhook_hook h
-  WHERE h.hook_key_sha256 = p_key_sha256;
-
-  IF v_hook IS NULL THEN
-    RETURN;
-  END IF;
-
-  IF NOT EXISTS (
-    SELECT 1 FROM ludy_kernel.tenant t
-    WHERE t.org_id = v_org AND t.status = 'active' AND ludy_kernel.org_app_on(t.org_id, 'projects')
-  ) THEN
-    RETURN;
-  END IF;
-
-  IF NOT EXISTS (
-    SELECT 1 FROM ludy_kernel.channel_connection c
-    WHERE c.org_id = v_org
-      AND c.id = v_conn
-      AND c.provider = p_conn_provider
-      AND c.status = 'active'
-  ) THEN
-    RETURN;
-  END IF;
-
-  RETURN QUERY SELECT v_hook, v_org, v_gen, v_stopped;
-END $$;
-
 -- migration-lint: cross-module checks active tenant, org_app_on('projects'), and active git provider connection
 CREATE OR REPLACE FUNCTION ludy_projects.github_webhook_hook_put(
   p_hook_id uuid,
@@ -515,16 +465,16 @@ BEGIN
        'push',
        'installation',
        'installation_repositories',
-       'Merge Request Hook',
-       'Issue Hook',
-       'Push Hook',
-       'pullrequest:created',
-       'pullrequest:updated',
-       'pullrequest:fulfilled',
-       'pullrequest:rejected',
-       'issue:created',
-       'issue:updated',
-       'repo:push'
+       'gitlab:Merge Request Hook',
+       'gitlab:Issue Hook',
+       'gitlab:Push Hook',
+       'bitbucket:pullrequest:created',
+       'bitbucket:pullrequest:updated',
+       'bitbucket:pullrequest:fulfilled',
+       'bitbucket:pullrequest:rejected',
+       'bitbucket:issue:created',
+       'bitbucket:issue:updated',
+       'bitbucket:repo:push'
      )
      OR p_signature_256 IS NULL OR pg_catalog.char_length(p_signature_256) NOT BETWEEN 1 AND 128
      OR p_body IS NULL OR pg_catalog.octet_length(p_body) NOT BETWEEN 1 AND 262144 THEN
@@ -732,7 +682,6 @@ REVOKE ALL ON FUNCTION
   ludy_projects.github_project_binding_guard(),
   ludy_projects.github_webhook_hook_set(uuid, text),
   ludy_projects.github_webhook_hook_find(text),
-  ludy_projects.git_webhook_hook_find(text, text),
   ludy_projects.github_webhook_hook_put(uuid, text, integer, text, text, text, bytea),
   ludy_projects.github_webhook_hook_claim(integer),
   ludy_projects.git_provider_org_bindings(uuid, uuid, text, text, text)
@@ -747,7 +696,7 @@ BEGIN
     WHERE (rolname LIKE 'ludy\_%' OR rolname LIKE 'crove\_%') AND rolname <> current_user
   LOOP
     EXECUTE pg_catalog.format(
-      'REVOKE ALL ON FUNCTION ludy_projects.github_project_binding_guard(), ludy_projects.github_webhook_hook_set(uuid, text), ludy_projects.github_webhook_hook_find(text), ludy_projects.git_webhook_hook_find(text, text), ludy_projects.github_webhook_hook_put(uuid, text, integer, text, text, text, bytea), ludy_projects.github_webhook_hook_claim(integer), ludy_projects.git_provider_org_bindings(uuid, uuid, text, text, text) FROM %I',
+      'REVOKE ALL ON FUNCTION ludy_projects.github_project_binding_guard(), ludy_projects.github_webhook_hook_set(uuid, text), ludy_projects.github_webhook_hook_find(text), ludy_projects.github_webhook_hook_put(uuid, text, integer, text, text, text, bytea), ludy_projects.github_webhook_hook_claim(integer), ludy_projects.git_provider_org_bindings(uuid, uuid, text, text, text) FROM %I',
       r.rolname
     );
   END LOOP;
@@ -755,7 +704,6 @@ END $$;
 
 GRANT EXECUTE ON FUNCTION
   ludy_projects.github_webhook_hook_find(text),
-  ludy_projects.git_webhook_hook_find(text, text),
   ludy_projects.github_webhook_hook_put(uuid, text, integer, text, text, text, bytea)
 TO ludy_app;
 

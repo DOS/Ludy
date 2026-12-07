@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Public GitHub webhook HTTP intake handlers (App global HMAC intake and PAT per-hook intake; #5158, ADR-0060).
-import { createHash, createHmac } from 'node:crypto';
+import { createHash, createHmac, randomUUID } from 'node:crypto';
 import { sql } from 'kysely';
 import {
   MAX_GITHUB_WEBHOOK_BYTES,
@@ -164,19 +164,13 @@ function isAllowedHookEventForProvider(
   return isAllowedGithubWebhookEvent(eventType);
 }
 
-function deterministicDeliveryId(
+function storedHookEventType(
   connProvider: 'github_pat' | 'gitlab_pat' | 'bitbucket_token',
   eventType: string,
-  body: Uint8Array,
 ): string {
-  const digest = createHash('sha256')
-    .update(connProvider, 'utf8')
-    .update('\0', 'utf8')
-    .update(eventType, 'utf8')
-    .update('\0', 'utf8')
-    .update(body)
-    .digest('hex');
-  return `sha256:${digest}`;
+  if (connProvider === 'gitlab_pat') return `gitlab:${eventType}`;
+  if (connProvider === 'bitbucket_token') return `bitbucket:${eventType}`;
+  return eventType;
 }
 
 export async function acceptGithubPatHook(
@@ -192,7 +186,7 @@ export async function acceptGithubPatHook(
   const found = await runtime.orgless(async (db) => {
     const { rows } = await sql<{ hook_id: string; org_id: string; generation: number; stopped: boolean }>`
       SELECT hook_id, org_id, generation, stopped
-      FROM ludy_projects.git_webhook_hook_find(${keyHash}, ${connProvider})`.execute(db);
+      FROM ludy_projects.github_webhook_hook_find(${keyHash})`.execute(db);
     return rows[0] ?? null;
   });
   if (!found) return { status: 404 };
@@ -227,7 +221,7 @@ export async function acceptGithubPatHook(
       ? rawDelivery
       : rawDelivery && rawDelivery.length > 0
         ? rawDelivery
-        : deterministicDeliveryId(connProvider, eventType, request.body);
+        : randomUUID();
 
   if (
     request.body.byteLength === 0 ||
@@ -238,6 +232,8 @@ export async function acceptGithubPatHook(
     return { status: 400, code: 'WEBHOOK_MALFORMED' };
   }
 
+  const storedEventType = storedHookEventType(connProvider, eventType);
+
   const put = await runtime.orgless(async (db) => {
     const { rows } = await sql<{ put: string }>`
       SELECT ludy_projects.github_webhook_hook_put(
@@ -245,7 +241,7 @@ export async function acceptGithubPatHook(
         ${keyHash},
         ${found.generation}::int,
         ${deliveryId},
-        ${eventType},
+        ${storedEventType},
         ${request.signature256},
         ${Buffer.from(request.body)}
       ) AS put`.execute(db);

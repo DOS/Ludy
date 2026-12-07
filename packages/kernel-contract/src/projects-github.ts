@@ -517,8 +517,6 @@ export const zGitlabConnectRpcInput = z.strictObject({
   idempotencyKey: zId,
 });
 export type GitlabConnectRpcInput = z.infer<typeof zGitlabConnectRpcInput>;
-export const zGitlabConnectRpcResult = zGithubConnectPatRpcResult;
-export type GitlabConnectRpcResult = z.infer<typeof zGitlabConnectRpcResult>;
 
 export const zBitbucketConnectRpcInput = z.strictObject({
   projectId: zId,
@@ -531,8 +529,6 @@ export const zBitbucketConnectRpcInput = z.strictObject({
   idempotencyKey: zId,
 });
 export type BitbucketConnectRpcInput = z.infer<typeof zBitbucketConnectRpcInput>;
-export const zBitbucketConnectRpcResult = zGithubConnectPatRpcResult;
-export type BitbucketConnectRpcResult = z.infer<typeof zBitbucketConnectRpcResult>;
 
 export const zGithubAppOAuthStartRpcInput = z.strictObject({
   projectId: zId,

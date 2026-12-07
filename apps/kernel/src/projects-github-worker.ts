@@ -723,12 +723,18 @@ export async function processGithubWebhookBatch(
           const rawBytes = new Uint8Array(row.body);
 
           if (patCred.provider === 'gitlab_pat') {
+            if (!row.event_type.startsWith('gitlab:')) {
+              refusedHooks.push({ rejectToken: row.reject_token, generation: Number(row.generation) });
+              patRefused += 1;
+              continue;
+            }
+            const gitlabEvent = row.event_type.slice('gitlab:'.length);
             if (!verifyGitlabWebhookToken(row.signature_256, patCred.webhookSecret)) {
               refusedHooks.push({ rejectToken: row.reject_token, generation: Number(row.generation) });
               patRefused += 1;
               continue;
             }
-            const parsed = parseGitlabWebhookPayload(row.event_type, rawBytes);
+            const parsed = parseGitlabWebhookPayload(gitlabEvent, rawBytes);
             if (!parsed) {
               patDropped += 1;
               continue;
@@ -745,19 +751,25 @@ export async function processGithubWebhookBatch(
                 ${parsed.repoFullName}
               )`.execute(deps.workerDb);
             for (const binding of bindings) {
-              await applyParsedEventToBinding(deps, binding, row.delivery_id, row.event_type, parsed, deps.sendHydrate);
+              await applyParsedEventToBinding(deps, binding, row.delivery_id, gitlabEvent, parsed, deps.sendHydrate);
             }
             patOk += 1;
             continue;
           }
 
           if (patCred.provider === 'bitbucket_token') {
+            if (!row.event_type.startsWith('bitbucket:')) {
+              refusedHooks.push({ rejectToken: row.reject_token, generation: Number(row.generation) });
+              patRefused += 1;
+              continue;
+            }
+            const bitbucketEvent = row.event_type.slice('bitbucket:'.length);
             if (!verifyBitbucketWebhookSignature(row.signature_256, rawBytes, patCred.webhookSecret)) {
               refusedHooks.push({ rejectToken: row.reject_token, generation: Number(row.generation) });
               patRefused += 1;
               continue;
             }
-            const parsed = parseBitbucketWebhookPayload(row.event_type, rawBytes);
+            const parsed = parseBitbucketWebhookPayload(bitbucketEvent, rawBytes);
             if (!parsed) {
               patDropped += 1;
               continue;
@@ -774,12 +786,17 @@ export async function processGithubWebhookBatch(
                 ${parsed.repoFullName}
               )`.execute(deps.workerDb);
             for (const binding of bindings) {
-              await applyParsedEventToBinding(deps, binding, row.delivery_id, row.event_type, parsed, deps.sendHydrate);
+              await applyParsedEventToBinding(deps, binding, row.delivery_id, bitbucketEvent, parsed, deps.sendHydrate);
             }
             patOk += 1;
             continue;
           }
 
+          if (row.event_type.startsWith('gitlab:') || row.event_type.startsWith('bitbucket:')) {
+            refusedHooks.push({ rejectToken: row.reject_token, generation: Number(row.generation) });
+            patRefused += 1;
+            continue;
+          }
           if (!verifyGithubWebhookSignature(rawBytes, row.signature_256, [patCred.webhookSecret])) {
             refusedHooks.push({ rejectToken: row.reject_token, generation: Number(row.generation) });
             patRefused += 1;

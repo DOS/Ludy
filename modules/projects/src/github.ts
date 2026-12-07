@@ -1066,16 +1066,16 @@ async function touchRepoLastEventAt(
     .where('project_id', '=', projectId);
 
   if (externalRepoId) {
-    await query.where('external_repo_id', '=', externalRepoId).execute();
+    await query.where('external_repo_id', '=', externalRepoId).executeTakeFirst();
     return;
   }
 
   if (githubRepoId) {
-    await query.where('github_repo_id', '=', githubRepoId).execute();
+    await query.where('github_repo_id', '=', githubRepoId).executeTakeFirst();
     return;
   }
 
-  await query.where(sql<boolean>`pg_catalog.lower(repo_full_name) = pg_catalog.lower(${repoFullName})`).execute();
+  await query.where(sql<boolean>`pg_catalog.lower(repo_full_name) = pg_catalog.lower(${repoFullName})`).executeTakeFirst();
 }
 
 export const projectGithubApplyInboundEvent = defineCommand({
@@ -1293,12 +1293,14 @@ export const projectGithubApplyInboundEvent = defineCommand({
     const linkedTaskIds: string[] = [];
 
     if (linkKind && input.externalNumber !== undefined && input.externalUrl && input.externalTitle && input.externalState) {
+      const eventProvider = input.provider ?? binding.provider;
       // Load existing links for this remote issue/PR so state changes update every linked task even without repeated mentions.
       const existingLinks = await ctx.trx
         .selectFrom('ludy_projects.github_task_link')
         .selectAll()
         .where('org_id', '=', ctx.orgId)
         .where('project_id', '=', project.id)
+        .where('provider', '=', eventProvider)
         .where('kind', '=', linkKind)
         .where('external_number', '=', input.externalNumber)
         .where(sql<boolean>`pg_catalog.lower(repo_full_name) = pg_catalog.lower(${input.repoFullName})`)
@@ -1390,7 +1392,6 @@ export const projectGithubApplyInboundEvent = defineCommand({
         taskClosingEligibility.set(link.task_id, mergedCloses);
       }
 
-      const eventProvider = input.provider ?? binding.provider;
       for (const [taskId, spec] of matchedTasks.entries()) {
         if (existingTaskSet.has(taskId) || upgradedTaskIds.has(taskId)) continue;
         await ctx.trx

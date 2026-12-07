@@ -616,7 +616,7 @@ export function createGitlabClient(options: { readonly transport: GithubTranspor
       if (!cleanBranch) return null;
       const list = await callApi(
         'GET',
-        `/projects/${encoded}/merge_requests?source_branch=${encodeURIComponent(cleanBranch)}&state=all&per_page=1`,
+        `/projects/${encoded}/merge_requests?source_branch=${encodeURIComponent(cleanBranch)}&state=opened&per_page=1`,
         token,
         z.array(zGitlabMrApi).max(5),
       );
