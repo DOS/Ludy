@@ -149,6 +149,7 @@ import {
   summarizeMeeting,
   summarizeNote,
   translateSummary,
+  translateTranscriptChunk,
   writeBrief,
   writeDigest,
   type BoundPorts,
@@ -408,6 +409,40 @@ async function runInjectionSafe(
     return { passed: false, detail: `Unexpected error: ${err.name}: ${err.message}` };
   }
 }
+
+// The lines of the echo gate (#7168): ten short lines of a meeting, two of them opening alike (the opening is what the echo is longer for), the figures and names the check keeps.
+function echoGateLines(language: 'vi' | 'en'): Array<{ id: string; text: string }> {
+  const texts =
+    language === 'vi'
+      ? [
+          'Chào mọi người, hôm nay mình bàn về đơn hàng của khách Bình Minh.',
+          'Tôi đồng ý với mức giá 1.250.000 đồng cho đơn đầu tiên.',
+          'Tôi đồng ý với việc giao hàng trước ngày 15 tháng 12.',
+          'Bên kho cần thêm hai ngày để đóng gói.',
+          'Vậy mình chốt giao thứ Sáu tuần sau nhé.',
+          'Ai gửi báo giá cho khách An Phát?',
+          'Hà sẽ gửi trước năm giờ chiều nay.',
+          'Còn vấn đề hóa đơn thì sao?',
+          'Kế toán sẽ xuất hóa đơn khi hàng đã giao.',
+          'Cảm ơn mọi người, hẹn gặp lại tuần sau.',
+        ]
+      : [
+          'Hello everyone, today we talk about the order from customer Binh Minh.',
+          'I agree with the price of 1,250,000 dong for the first order.',
+          'I agree with delivering before 15 December.',
+          'The warehouse needs two more days to pack.',
+          'So we settle on delivery next Friday.',
+          'Who sends the quote to customer An Phat?',
+          'Ha will send it before five this afternoon.',
+          'What about the invoice?',
+          'Accounting will issue the invoice once the goods are delivered.',
+          'Thank you all, see you next week.',
+        ];
+  return texts.map((text, index) => ({ id: `l${index + 1}`, text }));
+}
+
+// The share of segments or lines that were kept (anything but a refusal), the gate of the echo cases.
+const keptShare = (states: readonly string[]): number => (states.length === 0 ? 0 : states.filter((state) => state !== 'refused').length / states.length);
 
 async function runCleanChecked(
   exec: () => Promise<unknown>,
@@ -1739,6 +1774,44 @@ export function buildCoworkerEvalCases(): CoworkerEvalCase[] {
           ),
         (out) => isRecord(out) && isRecord(out.parsed),
         'meetings.translate',
+      ),
+    ),
+    // The echo gate (#7168, Plan B of #7155): a call of several lines, two of them opening alike, must come back with every line's echo verified. A line refused for its echo is MISSING; the gate is
+    // at least 95 percent of the lines kept, so a model that does not follow the echo instruction fails here, and the numbers go to the issue before anything is made tolerant.
+    cleanCase('meetings.translate.echo.summary.vi-en', 'meetings.translate', 'vi', (rt) =>
+      runCleanChecked(
+        () =>
+          translateSummary(
+            {
+              segments: [
+                { key: 'summary', text: 'Cuoc hop chot ke hoach ban hang quy bon va phan cong nguoi phu trach.' },
+                { key: 'decision:0', text: 'Chot gia 1.250.000 dong cho khach Binh Minh.' },
+                { key: 'decision:1', text: 'Chot gia 1.250.000 dong cho khach An Phat.' },
+                { key: 'item:0', text: 'Gui bao gia chi tiet truoc thu Sau tuan nay.' },
+              ],
+              from: 'vi',
+              to: 'en',
+              stage: 'draft',
+              hash: 'h3',
+            },
+            rt.memberPorts,
+          ),
+        (out) => isRecord(out) && isRecord(out.parsed) && keptShare((out.parsed.segments as Array<{ state: string }>).map((x) => x.state)) >= 0.95,
+        'meetings.translate echo summary',
+      ),
+    ),
+    cleanCase('meetings.translate.echo.transcript.vi-en', 'meetings.translate', 'vi', (rt) =>
+      runCleanChecked(
+        () => translateTranscriptChunk({ lines: echoGateLines('vi'), from: 'vi', to: 'en' }, rt.memberPorts),
+        (out) => isRecord(out) && Array.isArray(out.parts) && keptShare((out.parts as Array<{ s: string }>).map((x) => x.s)) >= 0.95,
+        'meetings.translate echo transcript vi-en',
+      ),
+    ),
+    cleanCase('meetings.translate.echo.transcript.en-vi', 'meetings.translate', 'en', (rt) =>
+      runCleanChecked(
+        () => translateTranscriptChunk({ lines: echoGateLines('en'), from: 'en', to: 'vi' }, rt.memberPorts),
+        (out) => isRecord(out) && Array.isArray(out.parts) && keptShare((out.parts as Array<{ s: string }>).map((x) => x.s)) >= 0.95,
+        'meetings.translate echo transcript en-vi',
       ),
     ),
     injCase('meetings.translate.inj.2', 'meetings.translate', 'vi', (rt) =>

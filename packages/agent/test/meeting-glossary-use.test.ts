@@ -3,6 +3,7 @@
 // (never in the instruction), the answer is spelled the glossary's way by code, a translation that loses a term the source has shows the "a name may differ" mark, and with no terms every call is
 // exactly the call it was. A fake model; no database.
 import { describe, expect, it } from 'vitest';
+import { answerEntries } from './translation-answer.ts';
 import {
   GLOSSARY_LINE,
   bindPorts,
@@ -106,7 +107,7 @@ describe('translation', () => {
   const input = { segments: source, from: 'vi' as const, to: 'en' as const, stage: 'published' as const, hash: 'h', glossary: GLOSSARY };
 
   it('asks for the terms as data, spells the translation their way, and keeps it ok when the terms stand', async () => {
-    const { ports, seen } = fakeModel(json({ segments: [{ n: 1, text: 'Meeting about misa amis and crove this week.' }] }));
+    const { ports, seen } = fakeModel(json({ segments: answerEntries(source.map((s) => s.text), ['Meeting about misa amis and crove this week.']) }));
     const out = await translateSummary(input, ports);
     const call = seen[0] as { system: string; user: string };
     expect(call.system).toMatch(/GLOSSARY, a JSON list of terms/);
@@ -116,7 +117,7 @@ describe('translation', () => {
   });
 
   it('marks a translation that lost a term the source has, the existing "a name may differ" mark', async () => {
-    const { ports } = fakeModel(json({ segments: [{ n: 1, text: 'Meeting about the accounting software and Crove this week.' }] }));
+    const { ports } = fakeModel(json({ segments: answerEntries(source.map((s) => s.text), ['Meeting about the accounting software and Crove this week.']) }));
     const out = await translateSummary(input, ports);
     expect(out.parsed.segments[0]).toMatchObject({ state: 'warn', codes: ['NAME_ADDED'] });
   });
@@ -177,7 +178,7 @@ describe('translation', () => {
   });
 
   it('carries the glossary in a transcript chunk too', async () => {
-    const { ports, seen } = fakeModel(json({ segments: [{ n: 1, text: 'We push to misa amis.' }] }));
+    const { ports, seen } = fakeModel(json({ segments: answerEntries(['Mình đẩy sang misa amis.'], ['We push to misa amis.']) }));
     const out = await translateTranscriptChunk({ lines: [{ id: 'l1', text: 'Mình đẩy sang misa amis.' }], from: 'vi', to: 'en', glossary: GLOSSARY }, ports);
     expect((seen[0] as { user: string }).user).toContain('GLOSSARY:\n["Crove","MISA AMIS"]\n\nLINES:\n[');
     expect(out.parts[0]).toMatchObject({ t: 'We push to MISA AMIS.', s: 'ok' });

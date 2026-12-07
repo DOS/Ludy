@@ -241,7 +241,7 @@ export function lineHash(text: string): string {
 
 const utf8 = new TextEncoder();
 // The weight of a line in a chunk and the cut into chunks: the rule of the agent package's planTranscriptChunks (a test ties the two), so the figures shown before the click are what is sent.
-const lineWeight = (text: string): number => utf8.encode(JSON.stringify(text)).length + 14;
+const lineWeight = (text: string): number => utf8.encode(JSON.stringify(text)).length + 24;
 function chunkLines<T extends { text: string }>(lines: readonly T[]): T[][] {
   const chunks: T[][] = [];
   let current: T[] = [];
