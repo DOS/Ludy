@@ -5,6 +5,8 @@
 // them after the invoices of the books and the balance settles them first.
 import { sql } from 'kysely';
 import type { QueryContext } from '@ludy/kernel-runtime';
+import type { PayableDocument } from './domain/cash-forecast.ts';
+import type { SaleInvoice } from './domain/payment-reminder.ts';
 
 // The documents bound (CASH_FORECAST_DOCUMENTS_MAX for the forecast and the aging) is shared with the invoices of the books: the opening invoices take what room it leaves after them.
 export function openingRoom(bound: number, booksShown: number): number {
@@ -24,8 +26,17 @@ export interface OpeningInvoiceDocument {
   issueDate: string;
   // Null when the person gave none: the reader's terms rule dates it.
   dueDate: string | null;
-  // A decimal string in VND (the opening import takes VND only).
+  // A decimal string in the org's book currency (the opening import takes whole VND only).
   amount: string;
+}
+
+// Map an opening invoice into the reader's receivable or payable document shape in the org's book currency (#6918).
+export function toOpeningSaleInvoice(row: OpeningInvoiceDocument, currency: string): SaleInvoice {
+  return { id: row.id, series: '', number: row.number, date: row.issueDate, total: row.amount, currency, dueDate: row.dueDate, opening: true };
+}
+
+export function toOpeningPayableDocument(row: OpeningInvoiceDocument, currency: string): PayableDocument & { partyId: string } {
+  return { partyId: row.partyId, id: row.id, series: '', number: row.number, date: row.issueDate, dueDate: row.dueDate, total: row.amount, currency, opening: true };
 }
 
 // At most `limit` rows, newest first; the callers ask for one row more than they keep, to tell whether a bound was hit.
