@@ -1509,5 +1509,66 @@ export const calendarDisconnectLinks = defineQuery({
   },
 });
 
+export interface InboundTodoLink {
+  eventId: string;
+  externalId: string;
+  startsAt: string;
+  endsAt: string;
+  syncedHash: string;
+}
+
+// Active written kind = 'todo' links on a Google or Microsoft connection with both write_back_todos and read_events
+// enabled, used by the worker's 2-way inbound calendar sync pass (#7086).
+const INBOUND_TODO_LINKS_LIMIT = 200;
+const calendarInboundTodoLinks = defineQuery({
+  name: 'kernel.calendar.inbound_todo_links',
+  input: z.strictObject({ connectionId: zId }),
+  access: 'system',
+  handler: async (ctx, input): Promise<InboundTodoLink[]> => {
+    const conn = await ctx.trx
+      .selectFrom('ludy_kernel.calendar_connection')
+      .select(['user_id', 'status', 'provider', 'write_back_todos', 'read_events', 'scopes'])
+      .where('org_id', '=', ctx.orgId)
+      .where('id', '=', input.connectionId)
+      .executeTakeFirst();
+    if (
+      !conn ||
+      conn.status !== 'active' ||
+      (conn.provider !== 'google' && conn.provider !== 'microsoft') ||
+      !conn.write_back_todos ||
+      !conn.read_events ||
+      !canWriteBackWith(conn.provider, conn.scopes) ||
+      !canReadEventsWith(conn.provider, conn.scopes)
+    ) {
+      return [];
+    }
+    const notesAppOn = (await sql<{ on: boolean }>`SELECT ludy_kernel.org_app_on(${ctx.orgId}::uuid, 'notes') AS on`.execute(ctx.trx)).rows[0]?.on === true;
+    if (!notesAppOn) return [];
+    const rows = await ctx.trx
+      .selectFrom('ludy_kernel.calendar_event_link as l')
+      .innerJoin('ludy_kernel.calendar_event as e', (join) => join.onRef('e.org_id', '=', 'l.org_id').onRef('e.id', '=', 'l.event_id'))
+      .select(['l.event_id', 'l.external_id', 'l.synced_hash', 'e.starts_at', 'e.ends_at'])
+      .where('l.org_id', '=', ctx.orgId)
+      .where('l.connection_id', '=', input.connectionId)
+      .where('l.user_id', '=', conn.user_id)
+      .where('l.state', '=', 'written')
+      .where('l.synced_hash', '<>', DELETED_HASH)
+      .where('e.user_id', '=', conn.user_id)
+      .where('e.kind', '=', 'todo')
+      .where('e.status', '=', 'active')
+      .orderBy('e.starts_at')
+      .orderBy('e.id')
+      .limit(INBOUND_TODO_LINKS_LIMIT)
+      .execute();
+    return rows.map((r) => ({
+      eventId: r.event_id,
+      externalId: r.external_id,
+      startsAt: new Date(r.starts_at).toISOString(),
+      endsAt: new Date(r.ends_at).toISOString(),
+      syncedHash: r.synced_hash,
+    }));
+  },
+});
+
 export const calendarConnectionCommands = [calendarOAuthBegin, calendarOAuthConsume, calendarConnect, calendarDisconnect, calendarFinishDisconnect, calendarWriteBackSet, calendarWriteBackTodosSet, calendarReadEventsSet, calendarLinkRecord, calendarMarkFailed, calendarRefresh, calendarReseal, calendarBusyReplace, calendarBusyAdd, calendarLiveTake];
-export const calendarConnectionQueries = [calendarCredential, calendarConnectionState, calendarConnections, calendarWriteBackPlan, calendarWriteBackConnections, calendarDisconnectLinks, calendarConnectionsOf];
+export const calendarConnectionQueries = [calendarCredential, calendarConnectionState, calendarConnections, calendarWriteBackPlan, calendarWriteBackConnections, calendarDisconnectLinks, calendarInboundTodoLinks, calendarConnectionsOf];
