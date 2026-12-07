@@ -12,6 +12,7 @@ import { migrate, setRolePasswords } from '@ludy/db/migrate';
 import { createOrg, kernelCommands, kernelQueries, upsertIdentity } from '@ludy/kernel';
 import type { ProjectAutomationRuleView } from '@ludy/kernel-contract';
 import { Runtime } from '@ludy/kernel-runtime';
+import { meetingsCommands, meetingsQueries } from '@ludy/mod-meetings';
 import { projectsCommands, projectsQueries } from '@ludy/mod-projects';
 import { MEETING_OVERDUE_SWEEP_ITEMS_PER_ORG, sweepMeetingActionItemOverdue, vietnamToday } from '../src/projects-automations-worker.ts';
 import { TEST_MANIFESTS } from './manifests.ts';
@@ -137,7 +138,8 @@ suite('the overdue sweep of meeting action items (#7090, step 2b-sweep)', () => 
     appPool = createPool({ connectionString: login('ludy_app', 'auto-overdue-app-pw'), max: 4 });
     workerPool = createPool({ connectionString: login('ludy_worker', 'auto-overdue-worker-pw'), max: 4 });
     pools.push(appPool, workerPool);
-    const registry = { commands: [...kernelCommands, ...projectsCommands], queries: [...kernelQueries({ inboundDomain: null }), ...projectsQueries] };
+    // Meetings is registered too: the sweep asks the runtime whether Meetings is on for the org, and a module the runtime did not register is never on.
+    const registry = { commands: [...kernelCommands, ...projectsCommands, ...meetingsCommands], queries: [...kernelQueries({ inboundDomain: null }), ...projectsQueries, ...meetingsQueries] };
     runtime = new Runtime(createDb(appPool), { manifests: TEST_MANIFESTS, stepUp: 'required' }).register(registry);
     workerDb = createDb(workerPool);
     workerRuntime = new Runtime(workerDb, { manifests: TEST_MANIFESTS }).register(registry);
