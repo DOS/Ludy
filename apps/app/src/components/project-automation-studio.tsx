@@ -187,6 +187,11 @@ export function formatProposalPayloadPreview(proposal: ProjectAutomationProposal
   return lines;
 }
 
+// The two meeting events are in the contract and the database (#7090 step 1) but nothing emits them yet: the rule builder offers them from step 2, when the engine matches them. A rule that already holds one
+// (written through the API) still shows it in its own select, so the control never goes blank.
+const NOT_YET_EMITTED_TRIGGER_EVENTS: readonly ProjectAutomationTriggerEvent[] = ['meeting.minutes_published', 'meeting.action_item_overdue'];
+const SELECTABLE_TRIGGER_EVENTS = PROJECT_AUTOMATION_TRIGGER_EVENTS.filter((ev) => !NOT_YET_EMITTED_TRIGGER_EVENTS.includes(ev));
+
 function triggerTranslation(
   t: ReturnType<typeof useTranslations<'projects'>>,
   event: ProjectAutomationTriggerEvent,
@@ -208,6 +213,10 @@ function triggerTranslation(
       return t('automations.triggers.cycle_completed');
     case 'task.overdue':
       return t('automations.triggers.task_overdue');
+    case 'meeting.minutes_published':
+      return t('automations.triggers.meeting_minutes_published');
+    case 'meeting.action_item_overdue':
+      return t('automations.triggers.meeting_action_item_overdue');
   }
 }
 
@@ -897,7 +906,7 @@ export function ProjectAutomationStudio({
                     onChange={(e) => setTriggerEvent(e.target.value as ProjectAutomationTriggerEvent)}
                     data-testid="automations-rule-trigger-select"
                   >
-                    {PROJECT_AUTOMATION_TRIGGER_EVENTS.map((ev) => (
+                    {(SELECTABLE_TRIGGER_EVENTS.includes(triggerEvent) ? SELECTABLE_TRIGGER_EVENTS : [...SELECTABLE_TRIGGER_EVENTS, triggerEvent]).map((ev) => (
                       <NativeSelectOption key={ev} value={ev}>
                         {triggerTranslation(t, ev)}
                       </NativeSelectOption>
