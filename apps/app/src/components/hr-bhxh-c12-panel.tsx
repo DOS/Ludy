@@ -4,7 +4,7 @@
 // before calling hr.payroll.c12.preview + hr.payroll.c12.save; server computes SHA-256 & all figures.
 // Never mutates payroll runs or posts accounting vouchers.
 import { useMutation, useQuery } from '@tanstack/react-query';
-import { useState, type ChangeEvent } from 'react';
+import { useRef, useState, type ChangeEvent } from 'react';
 import { useLocale, useTranslations } from 'use-intl';
 import {
   HR_C12_IMPORT_MAX_BYTES,
@@ -27,7 +27,7 @@ import { Label } from '@ludy/ui/components/label';
 import { NativeSelect, NativeSelectOption } from '@ludy/ui/components/native-select';
 import { TableCell, TableRow } from '@ludy/ui/components/table';
 import { StepUpPrompt } from './two-factor.tsx';
-import { DataTable, ErrorText } from './ui.tsx';
+import { DataTable, ErrorText, LoadError } from './ui.tsx';
 import { useFormat } from '../i18n/provider.tsx';
 import { client, clientForOrg, errorMessage, isStepUpRequired } from '../lib/api.ts';
 import { PHONE_TARGET } from '../lib/touch-target.ts';
@@ -179,6 +179,21 @@ export function HrBhxhC12ReconcilePanel({ orgSlug }: { orgSlug: string }) {
   const [selectedSaved, setSelectedSaved] = useState<HrC12ReconcileView | null>(null);
   const [lySummary, setLySummary] = useState<HrC12SummaryResult | null>(null);
   const [fileError, setFileError] = useState<string | null>(null);
+  const [stalePreviewNotice, setStalePreviewNotice] = useState(false);
+
+  const currentParamsRef = useRef({ legalEntityId, periodMonth, matchByInsuranceNumber });
+  currentParamsRef.current = { legalEntityId, periodMonth, matchByInsuranceNumber };
+  const previewReqRef = useRef(0);
+
+  const onParamChange = () => {
+    previewReqRef.current += 1;
+    setFileError(null);
+    setLySummary(null);
+    if (pendingFile) {
+      setPreview(null);
+      setStalePreviewNotice(true);
+    }
+  };
 
   const entitiesQ = useQuery({
     queryKey: ['legalEntities', 'list', orgSlug],
@@ -197,28 +212,60 @@ export function HrBhxhC12ReconcilePanel({ orgSlug }: { orgSlug: string }) {
   });
 
   const runPreview = (filePayload: PendingC12File) => {
-    previewMut.mutate(filePayload);
+    const requestId = (previewReqRef.current += 1);
+    previewMut.mutate({
+      filePayload,
+      legalEntityId,
+      periodMonth,
+      matchByInsuranceNumber,
+      requestId,
+    });
   };
 
   const previewMut = useMutation({
-    mutationFn: async (filePayload: PendingC12File) =>
+    mutationFn: async (vars: {
+      filePayload: PendingC12File;
+      legalEntityId: string;
+      periodMonth: string;
+      matchByInsuranceNumber: boolean;
+      requestId: number;
+    }) =>
       api.hr.payroll.c12.preview({
-        ...(legalEntityId ? { legalEntityId } : {}),
-        periodMonth,
-        fileType: filePayload.fileType,
-        fileName: filePayload.fileName,
-        ...(filePayload.fileType === 'csv'
-          ? { csvText: filePayload.csvText }
-          : { headers: filePayload.headers, rows: filePayload.rows }),
-        matchByInsuranceNumber,
+        ...(vars.legalEntityId ? { legalEntityId: vars.legalEntityId } : {}),
+        periodMonth: vars.periodMonth,
+        fileType: vars.filePayload.fileType,
+        fileName: vars.filePayload.fileName,
+        ...(vars.filePayload.fileType === 'csv'
+          ? { csvText: vars.filePayload.csvText }
+          : { headers: vars.filePayload.headers, rows: vars.filePayload.rows }),
+        matchByInsuranceNumber: vars.matchByInsuranceNumber,
       }),
-    onSuccess: (res) => {
+    onSuccess: (res, vars) => {
+      const cur = currentParamsRef.current;
+      if (
+        vars.requestId !== previewReqRef.current ||
+        vars.legalEntityId !== cur.legalEntityId ||
+        vars.periodMonth !== cur.periodMonth ||
+        vars.matchByInsuranceNumber !== cur.matchByInsuranceNumber
+      ) {
+        return;
+      }
       setFileError(null);
+      setStalePreviewNotice(false);
       setSelectedSaved(null);
       setLySummary(null);
       setPreview(res);
     },
-    onError: (err) => {
+    onError: (err, vars) => {
+      const cur = currentParamsRef.current;
+      if (
+        vars.requestId !== previewReqRef.current ||
+        vars.legalEntityId !== cur.legalEntityId ||
+        vars.periodMonth !== cur.periodMonth ||
+        vars.matchByInsuranceNumber !== cur.matchByInsuranceNumber
+      ) {
+        return;
+      }
       if (!isStepUpRequired(err)) {
         setPreview(null);
         setLySummary(null);
@@ -373,7 +420,10 @@ export function HrBhxhC12ReconcilePanel({ orgSlug }: { orgSlug: string }) {
             <NativeSelect
               id="hr-c12-entity"
               value={legalEntityId}
-              onChange={(e) => setLegalEntityId(e.target.value)}
+              onChange={(e) => {
+                setLegalEntityId(e.target.value);
+                onParamChange();
+              }}
               className={`w-full ${PHONE_SELECT_TARGET}`}
               data-testid="hr-c12-entity"
             >
@@ -392,7 +442,10 @@ export function HrBhxhC12ReconcilePanel({ orgSlug }: { orgSlug: string }) {
             id="hr-c12-month"
             type="month"
             value={periodMonth}
-            onChange={(e) => setPeriodMonth(e.target.value)}
+            onChange={(e) => {
+              setPeriodMonth(e.target.value);
+              onParamChange();
+            }}
             className={PHONE_INPUT_TARGET}
             data-testid="hr-c12-month"
           />
@@ -411,6 +464,14 @@ export function HrBhxhC12ReconcilePanel({ orgSlug }: { orgSlug: string }) {
         </div>
       </div>
 
+      {entitiesQ.error && (
+        <LoadError
+          error={entitiesQ.error}
+          refetch={entitiesQ.refetch}
+          isFetching={entitiesQ.isFetching}
+        />
+      )}
+
       <div className="flex flex-wrap items-center justify-between gap-3">
         <label
           htmlFor="hr-c12-match-ins"
@@ -420,7 +481,10 @@ export function HrBhxhC12ReconcilePanel({ orgSlug }: { orgSlug: string }) {
             id="hr-c12-match-ins"
             type="checkbox"
             checked={matchByInsuranceNumber}
-            onChange={(e) => setMatchByInsuranceNumber(e.target.checked)}
+            onChange={(e) => {
+              setMatchByInsuranceNumber(e.target.checked);
+              onParamChange();
+            }}
             className="h-4 w-4 rounded border-border"
             data-testid="hr-c12-match-ins"
           />
@@ -442,11 +506,17 @@ export function HrBhxhC12ReconcilePanel({ orgSlug }: { orgSlug: string }) {
         )}
       </div>
 
+      {stalePreviewNotice && pendingFile && !preview && (
+        <Alert role="status" data-testid="hr-c12-stale-preview-notice">
+          {t('stalePreviewNotice')}
+        </Alert>
+      )}
+
       {stepUpAction && pendingFile && (
         <StepUpPrompt
           action={t('stepUpAction')}
           onVerified={() => {
-            if (stepUpAction === 'preview') previewMut.mutate(pendingFile);
+            if (stepUpAction === 'preview') runPreview(pendingFile);
             else saveMut.mutate(pendingFile);
           }}
           onCancel={() => {
@@ -597,6 +667,15 @@ export function HrBhxhC12ReconcilePanel({ orgSlug }: { orgSlug: string }) {
             </div>
           )}
 
+          {activeRows.length > 100 && (
+            <Alert role="status" data-testid="hr-c12-truncation-notice">
+              {t('rowsTruncatedNotice', {
+                shown: f.number(100),
+                total: f.number(activeRows.length),
+              })}
+            </Alert>
+          )}
+
           {activeRows.length > 0 && (
             <DataTable
               stickyFirstCol
@@ -647,7 +726,13 @@ export function HrBhxhC12ReconcilePanel({ orgSlug }: { orgSlug: string }) {
         <h3 className="text-sm font-semibold text-foreground">
           {t('historyTitle', { count: f.number(records.length) })}
         </h3>
-        {records.length === 0 ? (
+        {historyQ.error ? (
+          <LoadError
+            error={historyQ.error}
+            refetch={historyQ.refetch}
+            isFetching={historyQ.isFetching}
+          />
+        ) : records.length === 0 ? (
           <p className="text-xs text-muted-foreground">{t('historyEmpty')}</p>
         ) : (
           <DataTable
@@ -681,6 +766,7 @@ export function HrBhxhC12ReconcilePanel({ orgSlug }: { orgSlug: string }) {
                       variant="outline"
                       className={PHONE_TARGET}
                       onClick={() => {
+                        setStalePreviewNotice(false);
                         setPreview(null);
                         setLySummary(null);
                         setSelectedSaved(rec);

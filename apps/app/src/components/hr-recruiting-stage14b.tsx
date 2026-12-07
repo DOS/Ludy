@@ -3,7 +3,7 @@
 // with deterministic score %, matched/partial/missing criteria breakdown, transparent explanation,
 // and Vietnam Law on AI 134/2025/QH15 human-decision notice (`tainted: true`, `autoRejected: false`).
 import { useMutation } from '@tanstack/react-query';
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { useLocale, useTranslations } from 'use-intl';
 import type { HrCandidateScreenResult } from '@ludy/kernel-contract';
 import { Alert } from '@ludy/ui/components/alert';
@@ -37,6 +37,11 @@ export function CandidateScreenPanel({
   const [lastKey, setLastKey] = useState(`${candidateId}:${candidateVersion}`);
 
   const currentKey = `${candidateId}:${candidateVersion}`;
+  const promptKey = `${currentKey}:${locale}:${includeNotes ? 'notes' : 'no-notes'}`;
+  const currentPromptKeyRef = useRef(promptKey);
+  currentPromptKeyRef.current = promptKey;
+  const requestedKeyRef = useRef<string | null>(null);
+
   useEffect(() => {
     if (lastKey !== currentKey) {
       setLastKey(currentKey);
@@ -45,13 +50,18 @@ export function CandidateScreenPanel({
   }, [currentKey, lastKey, initialResult]);
 
   const run = useMutation({
-    mutationFn: () =>
-      client.hr.recruiting.screenDraft({
+    mutationFn: (vars: { requestedKey: string; sendNotes: boolean }) => {
+      requestedKeyRef.current = vars.requestedKey;
+      return client.hr.recruiting.screenDraft({
         candidateId,
         lang: locale,
-        includeNotes,
-      }),
-    onSuccess: (data) => {
+        includeNotes: vars.sendNotes,
+      });
+    },
+    onSuccess: (data, vars) => {
+      if (vars.requestedKey !== currentPromptKeyRef.current || vars.requestedKey !== requestedKeyRef.current) {
+        return;
+      }
       setResult(data);
     },
   });
@@ -74,7 +84,7 @@ export function CandidateScreenPanel({
           variant="secondary"
           className="min-h-11"
           loading={run.isPending}
-          onClick={() => run.mutate()}
+          onClick={() => run.mutate({ requestedKey: promptKey, sendNotes: includeNotes })}
           data-testid="hr-candidate-screen-run"
         >
           {run.isPending ? t('running') : t('run')}

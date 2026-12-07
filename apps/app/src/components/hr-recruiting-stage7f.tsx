@@ -32,7 +32,7 @@ import { Input } from '@ludy/ui/components/input';
 import { Label } from '@ludy/ui/components/label';
 import { NativeSelect, NativeSelectOption } from '@ludy/ui/components/native-select';
 import { Textarea } from '@ludy/ui/components/textarea';
-import { ErrorText } from './ui.tsx';
+import { ErrorText, Notice } from './ui.tsx';
 import { useFormat } from '../i18n/provider.tsx';
 import { client, errorMessage, orpc, queryClient } from '../lib/api.ts';
 
@@ -138,11 +138,14 @@ export function PublicCareersLinkBar({ orgSlug }: { orgSlug?: string | null | un
 export function CandidateCvAndConsentSummary({ candidate }: { candidate: HrCandidateView }) {
   const t = useTranslations('hrRecruiting.stage7f');
   const f = useFormat();
+  const [cvNotice, setCvNotice] = useState<string | null>(null);
 
   const downloadCv = useMutation({
+    onMutate: () => setCvNotice(null),
     mutationFn: () => client.hr.recruiting.candidates.cvDownload({ candidateId: candidate.id }),
     onSuccess: (res) => {
       triggerBase64Download(res.cvBase64, res.filename, res.contentType);
+      setCvNotice(res.filename);
     },
   });
 
@@ -187,6 +190,11 @@ export function CandidateCvAndConsentSummary({ candidate }: { candidate: HrCandi
         </div>
       )}
       {downloadCv.error && <ErrorText>{errorMessage(downloadCv.error)}</ErrorText>}
+      {cvNotice && (
+        <div data-testid="hr-candidate-cv-notice">
+          <Notice>{t('cvDownloaded', { filename: cvNotice })}</Notice>
+        </div>
+      )}
     </section>
   );
 }
@@ -380,7 +388,7 @@ export function InterviewScorecardsPanel({
                   data-testid={`hr-scorecard-criterion-label-${idx}`}
                 />
                 <NativeSelect
-                  aria-label={`Score ${idx + 1}`}
+                  aria-label={t('criterionScoreAria', { index: idx + 1 })}
                   className="w-24 [&_select]:min-h-11"
                   value={String(row.score)}
                   onChange={(ev) =>
@@ -623,6 +631,7 @@ export function JobOffersPanel({
   const [startOn, setStartOn] = useState('');
   const [expiresOn, setExpiresOn] = useState('');
   const [notes, setNotes] = useState('');
+  const [pdfNotice, setPdfNotice] = useState<string | null>(null);
 
   const openNewOffer = () => {
     setEditingOffer(null);
@@ -729,9 +738,11 @@ export function JobOffersPanel({
   });
 
   const downloadPdf = useMutation({
+    onMutate: () => setPdfNotice(null),
     mutationFn: (offerId: string) => client.hr.recruiting.offers.pdf({ offerId, includeSignTags: true }),
     onSuccess: (res) => {
       triggerBase64Download(res.pdfBase64, res.filename, res.contentType);
+      setPdfNotice(res.filename);
     },
   });
 
@@ -909,6 +920,11 @@ export function JobOffersPanel({
 
       {(approveOffer.error || markStatus.error || downloadPdf.error) && (
         <ErrorText>{errorMessage(approveOffer.error ?? markStatus.error ?? downloadPdf.error)}</ErrorText>
+      )}
+      {pdfNotice && (
+        <div data-testid="hr-offer-pdf-notice">
+          <Notice>{t('pdfDownloaded', { filename: pdfNotice })}</Notice>
+        </div>
       )}
 
       {offersQuery.error && <ErrorText>{errorMessage(offersQuery.error)}</ErrorText>}

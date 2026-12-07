@@ -163,6 +163,9 @@ describe('HR Stage 12C 1-click candidate recruiting email UI (#6672)', () => {
     expect(openVi).toContain('hr-candidate-email-template');
     expect(openVi).toContain('hr-candidate-email-ly-draft');
     expect(openVi).toContain('hr-candidate-email-preview');
+    expect(openVi).toContain('hr-candidate-email-preview-body');
+    expect(openVi).toContain('[overflow-wrap:anywhere]');
+    expect(openVi).toContain('break-words');
     expect(openVi).toContain('hr-candidate-email-send');
     expect(openVi).toContain(BOOKING_PATH);
     expect(openVi).toContain(viMessages.hrRecruiting.stage12c.email.sendButton);
