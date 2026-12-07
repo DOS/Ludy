@@ -309,12 +309,11 @@ describe('which definitions an MCP grant can reach (#2975)', () => {
     'crm.quote.accept_approved': 'ludy.engage.write',
     // #6829: the twin that sends a one-off Zalo ZNS booking reminder from the org's approved template within the monthly cap; it runs only from an approved proposal, as the approver.
     'crm.booking.zns_remind_approved': 'ludy.engage.write',
-  };
-  // Step 0 two-step allowance for an upcoming Engage twin before it is registered: existing twins and arbitrary commands remain strictly pinned by PROPOSALS.
-  const PROPOSALS_PENDING: Record<string, string> = {
-    // Step 1 of 2 for #6823: the twin that creates a GHN shipment from a sales order with the quoted fee shown on the approval card; it runs only from an approved proposal, as the approver; the change that adds it is the next PR.
+    // #6823: the twin that creates a GHN shipment from a confirmed sales order with the quoted fee shown on the approval card; it runs only from an approved proposal, as the approver.
     'crm.order.shipment_create_approved': 'ludy.engage.write',
   };
+  // Step 0 two-step allowance for an upcoming Engage twin before it is registered: existing twins and arbitrary commands remain strictly pinned by PROPOSALS.
+  const PROPOSALS_PENDING: Record<string, string> = {};
   const allowedProposals: Record<string, string> = { ...PROPOSALS, ...PROPOSALS_PENDING };
   it('has only the proposal-only twins of the Engage commands (E4) as commands a grant reaches as a proposal, each R2, access proposal, under its scope', () => {
     const proposing = commands.filter((c) => (c as { mcp?: { mode?: string } }).mcp?.mode === 'proposal');
