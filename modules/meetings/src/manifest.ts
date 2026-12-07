@@ -23,8 +23,8 @@ export const meetingsManifest = defineModule({
         'joined_from_pieces',
         'created_at',
       ]),
-      // The meeting bot's session (ADR-0052 L4b-2, #6080): the SHA-256 of the one-time capture grant (never the grant), the platform, a state and times. Definer-only: no login role reads it, and no content, address or title is held.
-      bot_session: columns(['org_id', 'id', 'meeting_id', 'recorder_user_id', 'platform', 'status', 'created_at', 'expires_at', 'claimed_at', 'ended_at', 'token_expires_at', 'notice_confirmed_at', 'last_chunk_at'], { grant_hash: 'sensitive', token_hash: 'sensitive' }),
+      // The meeting bot's session (ADR-0052 L4b-2, #6080): the SHA-256 of the one-time capture grant (never the grant), the platform, a state and times. Definer-only: no login role reads it, and no content, join address or title is held (the RTMS columns hold Zoom's stream ids, the key made of them and the stream's addresses, until the session ends, #7112).
+      bot_session: columns(['org_id', 'id', 'meeting_id', 'recorder_user_id', 'platform', 'status', 'created_at', 'expires_at', 'claimed_at', 'ended_at', 'token_expires_at', 'notice_confirmed_at', 'last_chunk_at', 'rtms_requested_at', 'rtms_bound_at'], { grant_hash: 'sensitive', token_hash: 'sensitive', rtms_stream_key: 'sensitive', rtms_meeting_uuid: 'sensitive', rtms_stream_id: 'sensitive', rtms_server_urls: 'sensitive' }),
       // A member's own Google Calendar meetings, read to suggest "record this meeting" (B1, #3165): title, start, end, time zone, a join address and the number of invitees, never an invitee address, a description or an attachment. Read by the member alone.
       calendar_agenda: columns(
         [

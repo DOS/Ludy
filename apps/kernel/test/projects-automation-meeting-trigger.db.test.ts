@@ -275,4 +275,55 @@ suite('a rule that starts from published minutes (#7090, step 2a)', () => {
     const reader = await workerPool.query<{ ok: boolean }>('SELECT ludy_meetings.automation_meeting_reader($1::uuid, $2::uuid, $3::uuid) AS ok', [orgId, meetingId, users.outsider]);
     expect(reader.rows[0]?.ok).toBe(false);
   });
+  it('the Meetings reader and the rules list say no for a disabled account, a meeting past its text retention date and an app the org switched off (Platform PO review of #7115)', async () => {
+    const reads = async (meetingId: string, who: string) =>
+      (await workerPool.query<{ ok: boolean }>('SELECT ludy_meetings.automation_meeting_reader($1::uuid, $2::uuid, $3::uuid) AS ok', [orgId, meetingId, users[who]])).rows[0]?.ok;
+    const listsFor = async (meetingId: string) =>
+      (await workerPool.query('SELECT * FROM ludy_projects.automation_meeting_rules($1::uuid, $2::text, $3::uuid)', [orgId, TRIGGER, meetingId])).rows.length;
+    const setAppsOff = (apps: string[]) =>
+      admin(async (c) => {
+        await c.query('BEGIN');
+        await c.query('SET LOCAL session_replication_role = replica');
+        await c.query('UPDATE ludy_kernel.tenant SET apps_off = $2::text[] WHERE org_id = $1', [orgId, apps]);
+        await c.query('COMMIT');
+      });
+    const rule = (await createRule('admin', { actions: [{ type: 'create_task', title: `Việc kiểm tra ${randomUUID().slice(0, 6)}` }] })).rule;
+    const meetingId = await seedMeeting('admin');
+    expect(await reads(meetingId, 'admin')).toBe(true);
+    expect(await listsFor(meetingId)).toBeGreaterThanOrEqual(1);
+
+    // A disabled account keeps its member row but reads nothing.
+    await sqlAdmin('UPDATE ludy_kernel.user_account SET disabled_at = now() WHERE id = $1', [users.admin]);
+    try {
+      expect(await reads(meetingId, 'admin')).toBe(false);
+    } finally {
+      await sqlAdmin('UPDATE ludy_kernel.user_account SET disabled_at = NULL WHERE id = $1', [users.admin]);
+    }
+    expect(await reads(meetingId, 'admin')).toBe(true);
+
+    // A meeting whose text retention date has passed (before the shred) reads as nothing.
+    await sqlAdmin('UPDATE ludy_meetings.meeting SET text_retention_date = current_date - 1 WHERE org_id = $1 AND id = $2', [orgId, meetingId]);
+    expect(await reads(meetingId, 'admin')).toBe(false);
+    await sqlAdmin('UPDATE ludy_meetings.meeting SET text_retention_date = current_date + 365 WHERE org_id = $1 AND id = $2', [orgId, meetingId]);
+    expect(await reads(meetingId, 'admin')).toBe(true);
+
+    // Meetings switched off: the reader says no, so no rule starts for a minutes event that was queued before.
+    await setAppsOff(['meetings']);
+    try {
+      expect(await reads(meetingId, 'admin')).toBe(false);
+      expect(await listsFor(meetingId)).toBe(0);
+    } finally {
+      await setAppsOff([]);
+    }
+    // Projects switched off: the rules list is empty even though the reader still says yes.
+    await setAppsOff(['projects']);
+    try {
+      expect(await reads(meetingId, 'admin')).toBe(true);
+      expect(await listsFor(meetingId)).toBe(0);
+    } finally {
+      await setAppsOff([]);
+    }
+    expect(await listsFor(meetingId)).toBeGreaterThanOrEqual(1);
+    await exec('admin', 'projects.automation.rule.update', { projectId, ruleId: rule.id, enabled: false });
+  });
 });

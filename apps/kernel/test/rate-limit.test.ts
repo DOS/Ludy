@@ -259,6 +259,7 @@ describe('per-extension-token write limit and fail-closed appOn edge (#3742)', (
           if (typeof fn === 'function') return [{ orgId, slug: 'org-1', name: 'Org 1', role: 'owner' }];
           return [];
         },
+        orgless: async (_fn: unknown) => [{ orgId, slug: 'org-1', name: 'Org 1', role: 'owner' }],
       } as unknown as Runtime,
       store: {} as BlobStore,
       authenticate: async (header) => {

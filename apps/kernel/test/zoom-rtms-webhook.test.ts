@@ -9,8 +9,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { BlobStore, Runtime } from '@ludy/kernel-runtime';
 import { loadConfig } from '../src/config.ts';
 import { createHttpApp } from '../src/http.ts';
-import { createZoomRtmsDoorbell, type ZoomRtmsStreamEndedEvent } from '../src/zoom-rtms-doorbell.ts';
-import { MAX_STREAM_GRANT_SECONDS, StreamGrantError, rtmsHandshakeSignature } from '../src/zoom-rtms-grant.ts';
+import { createZoomRtmsDoorbell, type ZoomRtmsStarted, type ZoomRtmsStreamEndedEvent } from '../src/zoom-rtms-doorbell.ts';
+import { StreamGrantError } from '../src/zoom-rtms-grant.ts';
 import { ZOOM_REPLAY_WINDOW_MS, ZOOM_WEBHOOK_PATH, ZoomReplayCache, acceptZoomWebhook, type ZoomRtmsNotice } from '../src/zoom-webhook.ts';
 
 const SECRET = 'zoom-secret-token-not-real-0001';
@@ -68,7 +68,7 @@ describe('the Zoom webhook doorbell for the meeting bot (#6079)', () => {
     const response = await signed(started());
     expect(response.status).toBe(200);
     expect(await bodyOf(response)).toEqual({ ok: true });
-    expect(seen).toEqual([{ kind: 'rtms', event: 'meeting.rtms_started', uuid: 'uuid-rtms-1', streamId: 'stream-1', eventTs: '1764676800000', serverUrls: ['wss://rtms.example.invalid/never-called'] }]);
+    expect(seen).toEqual([{ kind: 'rtms', event: 'meeting.rtms_started', uuid: 'uuid-rtms-1', streamId: 'stream-1', eventTs: '1764676800000', serverUrls: ['wss://rtms.example.invalid/never-called'], operatorId: 'op' }]);
     // No database statement ran, and the stream's address is handed on to the handler only, never logged.
     expect(calls).toEqual([]);
     expect(logs.join('\n')).not.toMatch(/never-called|uuid-rtms-1/);
@@ -165,37 +165,35 @@ describe('the Zoom webhook doorbell for the meeting bot (#6079)', () => {
   });
 });
 
-describe('Zoom RTMS doorbell-to-grant wiring (#6152)', () => {
-  const CLIENT_ID = 'zoom-client-id-001';
-  const CLIENT_SECRET = 'zoom-client-secret-never-leaked-001';
-  const SINK_TOKEN = 'K'.repeat(43);
-  const MEETING_ID = '0b9e3c34-6a52-4c1e-9d1f-2f6f1f2a7c11';
-
-  function doorbellSetup(opts: { enabled?: boolean; sinkToken?: string | null } = {}) {
-    const grants: string[] = [];
+describe('Zoom RTMS doorbell-to-bot-session wiring (#7112)', () => {
+  function doorbellSetup(opts: { enabled?: boolean } = {}) {
+    const startedSeen: ZoomRtmsStarted[] = [];
     const ended: ZoomRtmsStreamEndedEvent[] = [];
-    const resolvedFor: Array<{ meetingUuid: string; streamId: string }> = [];
     const doorbell = createZoomRtmsDoorbell({
-      clientId: CLIENT_ID,
-      clientSecret: CLIENT_SECRET,
-      now: () => NOW,
-      resolveSinkToken: async (stream) => {
-        resolvedFor.push(stream);
-        return opts.sinkToken === null ? null : { meetingId: MEETING_ID, sinkToken: opts.sinkToken ?? SINK_TOKEN };
-      },
-      onGrant: async (grant) => {
-        grants.push(grant);
+      onStarted: async (s) => {
+        startedSeen.push(s);
       },
       onStreamEnded: async (event) => {
         ended.push(event);
       },
     });
     const harness = app({ ...(opts.enabled !== undefined ? { enabled: opts.enabled } : {}), handler: doorbell });
-    return { ...harness, doorbell, grants, ended, resolvedFor };
+    return { ...harness, doorbell, startedSeen, ended };
   }
 
-  it('mints a signed stream grant from acceptZoomWebhook -> createZoomRtmsDoorbell -> mintStreamGrant for valid wss://*.zoom.us + srt://', async () => {
-    const { grants, ended, resolvedFor, doorbell } = doorbellSetup();
+  const notice = (over: Record<string, unknown> = {}) => ({
+    kind: 'rtms' as const,
+    event: 'meeting.rtms_started',
+    uuid: 'uuid-rtms-1',
+    streamId: 'stream-1',
+    eventTs: '1764676800000',
+    operatorId: 'op',
+    serverUrls: ['wss://rtms-sg.zoom.us/signaling/abc'],
+    ...over,
+  });
+
+  it('hands a started stream to onStarted from acceptZoomWebhook, with the operator and only the wss addresses, and makes no grant', async () => {
+    const { startedSeen, ended, doorbell } = doorbellSetup();
     const { calls, runtime } = fakeRuntime();
     const bodyText = started({ server_urls: ['wss://rtms-sg.zoom.us/signaling/abc', 'srt://rtms-sg.zoom.us:9/media'] });
     const outcome = await acceptZoomWebhook(
@@ -205,118 +203,67 @@ describe('Zoom RTMS doorbell-to-grant wiring (#6152)', () => {
       new ZoomReplayCache(() => NOW),
     );
     expect(outcome).toEqual({ status: 200, body: { ok: true } });
+    // The doorbell itself touches no database: the wiring in the kernel calls the definers.
     expect(calls).toEqual([]);
     expect(ended).toEqual([]);
-    expect(resolvedFor).toEqual([{ meetingUuid: 'uuid-rtms-1', streamId: 'stream-1' }]);
-    expect(grants).toHaveLength(1);
-    const grantText = grants[0] as string;
-    const grant = JSON.parse(grantText) as {
-      version: number;
-      stream: { serverUrl: string; meetingUuid: string; streamId: string; signature: string };
-      sinkToken: string;
-      meetingId: string;
-      expiresAtMs: number;
-      maxSeconds: number;
-    };
-    expect(grant).toEqual({
-      version: 1,
-      stream: {
-        serverUrl: 'wss://rtms-sg.zoom.us/signaling/abc',
-        meetingUuid: 'uuid-rtms-1',
-        streamId: 'stream-1',
-        signature: rtmsHandshakeSignature(CLIENT_ID, CLIENT_SECRET, 'uuid-rtms-1', 'stream-1'),
-      },
-      sinkToken: SINK_TOKEN,
-      meetingId: MEETING_ID,
-      expiresAtMs: NOW + MAX_STREAM_GRANT_SECONDS * 1000,
-      maxSeconds: MAX_STREAM_GRANT_SECONDS,
-    });
-    expect(grantText).not.toContain(CLIENT_SECRET);
-    expect(grantText).not.toContain(CLIENT_ID);
-    expect(logs.join('\n')).not.toMatch(/rtms-sg\.zoom\.us|zoom-client|KKKK|uuid-rtms-1|stream-1/);
+    expect(startedSeen).toEqual([{ operatorId: 'op', meetingUuid: 'uuid-rtms-1', streamId: 'stream-1', serverUrls: ['wss://rtms-sg.zoom.us/signaling/abc'], eventTs: '1764676800000' }]);
+    expect(logs.join('\n')).not.toMatch(/rtms-sg\.zoom\.us|uuid-rtms-1|stream-1/);
   });
 
-  it('refuses non-Zoom hosts, ws:// URLs, and srt-only lists without minting or logging URLs, tokens, secrets, or IDs', async () => {
+  it('refuses non-Zoom hosts, ws:// URLs, and srt-only lists without calling onStarted or logging URLs or ids', async () => {
     for (const badUrls of [
       ['wss://attacker.example.com/rtms', 'srt://rtms-sg.zoom.us:9/media'],
       ['wss://rtms-sg.zoom.us/ok', 'ws://rtms-sg.zoom.us/plain'],
       ['srt://rtms-sg.zoom.us:9/only-srt'],
     ]) {
       logs = [];
-      const { signed, doorbell, grants, resolvedFor } = doorbellSetup();
-      await expect(
-        doorbell({
-          kind: 'rtms',
-          event: 'meeting.rtms_started',
-          uuid: 'uuid-rtms-1',
-          streamId: 'stream-1',
-          eventTs: '1764676800000',
-          serverUrls: badUrls,
-        }),
-      ).rejects.toThrow(StreamGrantError);
+      const { signed, doorbell, startedSeen } = doorbellSetup();
+      await expect(doorbell(notice({ serverUrls: badUrls }))).rejects.toThrow(StreamGrantError);
       expect(logs).toEqual([]);
-      expect(resolvedFor).toEqual([]);
-      expect(grants).toEqual([]);
+      expect(startedSeen).toEqual([]);
 
       const response = await signed(started({ server_urls: badUrls }));
       expect(response.status).toBe(200);
       expect(await bodyOf(response)).toEqual({ ok: true });
-      expect(resolvedFor).toEqual([]);
-      expect(grants).toEqual([]);
+      expect(startedSeen).toEqual([]);
       expect(logs).toEqual(['zoom rtms handler failed']);
-      expect(logs.join('\n')).not.toMatch(/attacker|rtms-sg|uuid-rtms-1|stream-1|zoom-client/);
+      expect(logs.join('\n')).not.toMatch(/attacker|rtms-sg|uuid-rtms-1|stream-1/);
     }
   });
 
-  it('refuses an empty streamId on rtms_started without resolving a sink token or minting a grant', async () => {
-    const { signed, doorbell, grants, resolvedFor } = doorbellSetup();
-    await expect(
-      doorbell({
-        kind: 'rtms',
-        event: 'meeting.rtms_started',
-        uuid: 'uuid-rtms-1',
-        streamId: '',
-        eventTs: '1764676800000',
-        serverUrls: ['wss://rtms-sg.zoom.us/signaling/abc'],
-      }),
-    ).rejects.toThrow(StreamGrantError);
+  it('refuses a started notice with no stream id, no meeting id or no operator id without calling onStarted', async () => {
+    const { signed, doorbell, startedSeen } = doorbellSetup();
+    for (const missing of [{ streamId: '' }, { uuid: '' }, { operatorId: '' }]) {
+      await expect(doorbell(notice(missing))).rejects.toThrow(StreamGrantError);
+    }
     expect(logs).toEqual([]);
 
-    const response = await signed(started({ rtms_stream_id: '', server_urls: ['wss://rtms-sg.zoom.us/signaling/abc'] }));
+    const response = await signed(started({ operator_id: undefined }));
     expect(response.status).toBe(200);
-    expect(resolvedFor).toEqual([]);
-    expect(grants).toEqual([]);
+    expect(startedSeen).toEqual([]);
     expect(logs).toEqual(['zoom rtms handler failed']);
   });
 
-  it('mints nothing when resolveSinkToken returns null, and refuses replays', async () => {
-    const nullSetup = doorbellSetup({ sinkToken: null });
-    const validNotice = started({ server_urls: 'wss://rtms-sg.zoom.us/signaling/abc,srt://rtms-sg.zoom.us:9/media' });
-    expect((await nullSetup.signed(validNotice)).status).toBe(200);
-    expect(nullSetup.resolvedFor).toEqual([{ meetingUuid: 'uuid-rtms-1', streamId: 'stream-1' }]);
-    expect(nullSetup.grants).toEqual([]);
-
-    const activeSetup = doorbellSetup();
-    expect((await activeSetup.signed(validNotice)).status).toBe(200);
-    expect((await activeSetup.signed(validNotice)).status).toBe(200);
-    expect(activeSetup.resolvedFor).toHaveLength(1);
-    expect(activeSetup.grants).toHaveLength(1);
+  it('answers a replay of a signed started notice without calling onStarted again', async () => {
+    const { signed, startedSeen } = doorbellSetup();
+    const text = started({ server_urls: 'wss://rtms-sg.zoom.us/signaling/abc,srt://rtms-sg.zoom.us:9/media' });
+    expect((await signed(text)).status).toBe(200);
+    expect((await signed(text)).status).toBe(200);
+    expect(startedSeen).toHaveLength(1);
   });
 
   it('ignores RTMS notices when MEETINGS_BOT_ZOOM_RTMS is off, and forwards rtms_stopped / rtms_interrupted / concurrency_limited to onStreamEnded', async () => {
     const offSetup = doorbellSetup({ enabled: false });
     expect((await offSetup.signed(started({ server_urls: ['wss://rtms-sg.zoom.us/signaling/abc'] }))).status).toBe(200);
     expect((await offSetup.signed(JSON.stringify({ event: 'meeting.rtms_stopped', event_ts: 1764676860000, payload: { meeting_uuid: 'uuid-rtms-1', rtms_stream_id: 'stream-1' } }))).status).toBe(200);
-    expect(offSetup.resolvedFor).toEqual([]);
-    expect(offSetup.grants).toEqual([]);
+    expect(offSetup.startedSeen).toEqual([]);
     expect(offSetup.ended).toEqual([]);
 
     const onSetup = doorbellSetup({ enabled: true });
     expect((await onSetup.signed(JSON.stringify({ event: 'meeting.rtms_stopped', event_ts: 1764676860000, payload: { meeting_uuid: 'uuid-rtms-1', rtms_stream_id: 'stream-1' } }))).status).toBe(200);
     expect((await onSetup.signed(JSON.stringify({ event: 'webinar.rtms_interrupted', event_ts: 1764676861000, payload: { webinar_uuid: 'uuid-webinar-1', rtms_stream_id: 'stream-2' } }))).status).toBe(200);
     expect((await onSetup.signed(JSON.stringify({ event: 'rtms.concurrency_limited', event_ts: 1764676862000, payload: { id_field: { meeting_uuid: 'uuid-rtms-3' } } }))).status).toBe(200);
-    expect(onSetup.resolvedFor).toEqual([]);
-    expect(onSetup.grants).toEqual([]);
+    expect(onSetup.startedSeen).toEqual([]);
     expect(onSetup.ended).toEqual([
       { event: 'meeting.rtms_stopped', meetingUuid: 'uuid-rtms-1', streamId: 'stream-1' },
       { event: 'webinar.rtms_interrupted', meetingUuid: 'uuid-webinar-1', streamId: 'stream-2' },

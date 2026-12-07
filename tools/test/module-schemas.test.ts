@@ -75,6 +75,10 @@ const KERNEL_MODULE_REFERENCES: Record<string, { modules: readonly string[]; why
     modules: ['meetings'],
     why: "the meeting bot's two credentials on the HTTP edge (#6081, ADR-0052): ludy_meetings.bot_grant_exchange and ludy_meetings.bot_session_verify turn the SHA-256 of a capture grant or a session token into its session for the API login, with no member context. Both routes answer 404 unless the Meetings module is installed (runtime.installed) and the deployment's bot switch is on, so the code never runs with meetings off",
   },
+  'apps/kernel/src/zoom-rtms-bot.ts': {
+    modules: ['meetings'],
+    why: "the Zoom RTMS doorbell's two calls into the meeting bot session (#7112, ADR-0052): ludy_meetings.bot_rtms_ring binds a verified stream notice to the one waiting bot session Ludy asked Zoom to stream, and ludy_meetings.bot_rtms_end ends the session of a stopped stream; both are definers for the API login with no org in the context, called from the signed webhook only when the deployment's Zoom RTMS switch is on, and the ring checks org_app_on in SQL itself (the org, meeting and recorder come from the matched row, never from the notice)",
+  },
   'packages/kernel/src/agents.ts': {
     modules: ['projects'],
     why: 'kernel.projects_roadmap.otp_cleanup and kernel.projects_portal.otp_cleanup prune expired/invalidated OTP challenges older than 24 hours through crove_projects.cleanup_roadmap_otp_org (#4399, ADR-0053, ADR-0057) and ludy_projects.cleanup_portal_otp_org (#5894, ADR-0062) whether or not projects is switched on',

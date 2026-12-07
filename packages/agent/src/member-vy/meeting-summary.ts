@@ -59,6 +59,8 @@ export interface SummaryTemplate {
 export interface MeetingSummaryInput {
   segments: readonly SummarySegment[];
   language: 'vi' | 'en';
+  // The meter key of the call when it is not the summary's: the running live notes name theirs (#7140), so the usage report tells their windows from summaries. Absent: meetings.summary.
+  feature?: 'meetings.live_summary';
   template?: SummaryTemplate;
   // The display names of the people in the meeting (the recorder and the attendees), as the caller read them for the recorder. Not trusted: speakerNames cleans them. Absent or
   // empty: the run is what it was, with no speaker suggestion.
@@ -481,7 +483,12 @@ export async function summarizeMeeting(input: MeetingSummaryInput, ports: BoundP
   // With the labels or the glossary and no attendees the transcript still gets its header, so the model always sees where the organization's text ends and the transcript begins.
   const header = roster === '' && labels !== '' ? 'TRANSCRIPT:\n' : '';
   const out = await runFeature(
-    { instruction: INSTRUCTION(input.language, template, attendees, glossary), subject: privateText(labels + roster + header + text), maxSubjectChars: SUMMARY_LIMITS.transcriptBytes + labels.length + roster.length + header.length },
+    {
+      instruction: INSTRUCTION(input.language, template, attendees, glossary),
+      subject: privateText(labels + roster + header + text),
+      maxSubjectChars: SUMMARY_LIMITS.transcriptBytes + labels.length + roster.length + header.length,
+      ...(input.feature ? { feature: input.feature } : {}),
+    },
     ports,
     options,
   );

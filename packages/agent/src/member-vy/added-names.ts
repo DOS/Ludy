@@ -15,19 +15,20 @@ export function trimEdges(token: string, keepStart: (c: string) => boolean, keep
 }
 
 // Names that may be written differently in the other language (days, months, countries), so a capitalised word of this list is never a warning. Lower case, one word each (a
-// name of two words is checked word by word).
-export const KNOWN_WORDS = new Set<string>([
-  // Days.
-  'monday', 'tuesday', 'wednesday', 'thursday', 'friday', 'saturday', 'sunday', 'thứ', 'hai', 'ba', 'tư', 'năm', 'sáu', 'bảy', 'chủ', 'nhật',
-  // Months.
-  'january', 'february', 'march', 'april', 'may', 'june', 'july', 'august', 'september', 'october', 'november', 'december', 'tháng', 'giêng', 'chạp',
-  // Countries and regions, in both languages.
-  'vietnam', 'việt', 'nam', 'united', 'states', 'america', 'american', 'usa', 'mỹ', 'hoa', 'kỳ', 'japan', 'japanese', 'bản', 'korea', 'korean', 'hàn', 'quốc', 'china', 'chinese', 'trung', 'singapore', 'thailand', 'thái', 'lan',
-  'germany', 'german', 'đức', 'france', 'french', 'pháp', 'england', 'britain', 'british', 'kingdom', 'india', 'indian', 'ấn', 'độ', 'australia', 'úc', 'canada', 'laos', 'lào', 'cambodia', 'campuchia', 'indonesia', 'malaysia', 'philippines',
-  'taiwan', 'đài', 'loan', 'europe', 'châu', 'âu', 'asia', 'á', 'hong', 'kong', 'hồng',
-  // Words a vi/en pair capitalises at a title or before a name.
-  'mr', 'ms', 'mrs', 'ông', 'bà', 'anh', 'chị', 'em',
-]);
+// name of two words is checked word by word). KNOWN_WORDS is the union and every feature but the translation accepts all of it. The translation (`gatedKnown`) lets the English words and the
+// titles through always (no one is called "Monday" or "Japan") and the Vietnamese syllables only when the source speaks of the same thing, since "Hoa", "Lan", "Nam", "Trung", "Đức" and "Hai" are also people.
+const EN_TIME = ['monday', 'tuesday', 'wednesday', 'thursday', 'friday', 'saturday', 'sunday', 'january', 'february', 'march', 'april', 'may', 'june', 'july', 'august', 'september', 'october', 'november', 'december'];
+const VI_TIME = ['thứ', 'hai', 'ba', 'tư', 'năm', 'sáu', 'bảy', 'chủ', 'nhật', 'tháng', 'giêng', 'chạp'];
+const EN_PLACE = [
+  'vietnam', 'vietnamese', 'united', 'states', 'america', 'american', 'usa', 'japan', 'japanese', 'korea', 'korean', 'china', 'chinese', 'singapore', 'thailand', 'germany', 'german', 'france', 'french',
+  'england', 'britain', 'british', 'kingdom', 'india', 'indian', 'australia', 'canada', 'laos', 'cambodia', 'indonesia', 'malaysia', 'philippines', 'taiwan', 'europe', 'asia', 'hong', 'kong',
+];
+const VI_PLACE = ['việt', 'nam', 'mỹ', 'hoa', 'kỳ', 'nhật', 'bản', 'hàn', 'quốc', 'trung', 'thái', 'lan', 'đức', 'pháp', 'ấn', 'độ', 'úc', 'lào', 'campuchia', 'đài', 'loan', 'châu', 'âu', 'á', 'hồng'];
+// What in a source lets the Vietnamese time words through besides its own words: a day or month written short ("Mon", "Nov") or in digits ("14/11").
+const TIME_SHORT = ['mon', 'tue', 'wed', 'thu', 'fri', 'sat', 'sun', 'jan', 'feb', 'mar', 'apr', 'jun', 'jul', 'aug', 'sep', 'sept', 'oct', 'nov', 'dec'];
+// Words a vi/en pair capitalises at a title or before a name.
+const TITLE_WORDS = ['mr', 'ms', 'mrs', 'ông', 'bà', 'anh', 'chị', 'em'];
+export const KNOWN_WORDS = new Set<string>([...EN_TIME, ...VI_TIME, ...EN_PLACE, ...VI_PLACE, ...TITLE_WORDS]);
 
 export const norm = (word: string): string => word.normalize('NFC').toLowerCase();
 export const wordsOf = (text: string): string[] => text.normalize('NFC').split(/[^\p{L}\p{N}]+/u).filter((w) => w !== '');
@@ -59,18 +60,26 @@ export function midSentenceCapitals(text: string): string[] {
 // at the start of a line only, so "ta gặp (1) Hùng" keeps reading Hùng.
 const BULLET = /^[^\p{L}\p{N}]+$/u;
 const ITEM_MARK = /^(?:\[[ xX]?\]|\(?\d{1,3}[.)/]|\(?[a-z]\)|\(?[ivxIVX]{1,4}\))$/u;
+const SEPARATOR = /^[–—\-/&|]+$/u;
 const SENTENCE_END = /[.!?…:;][\p{Pe}\p{Pf}"'*_]*$/u;
 // An opening quote that runs on past its own token ("Chốt giá..." or “Chốt giá...): a quoted word that closes in the same token (“Hùng”) is read like any word.
 const OPEN_QUOTE = /^["“«‘„]/u;
 const CLOSING_QUOTE_AT_END = /["”»’]\W*$/u;
-export function proseCapitals(text: string, startsSentence = true): string[] {
+// The capitalised words of a prose text in two lists: the ones in the middle of a sentence (`mid`) and the first word of each sentence, which is always capital and so says nothing
+// unless it is a given name that cannot be an ordinary word (GIVEN_NAMES).
+function proseWords(text: string, startsSentence = true, separatorsStartSegment = false): { mid: string[]; start: string[] } {
   const out: string[] = [];
+  const starts: string[] = [];
   text.normalize('NFC').split('\n').forEach((line, index) => {
     let atStart = index === 0 ? startsSentence : true;
     let leading = true;
     for (const token of line.split(/\s+/)) {
       if (token === '') continue;
-      if (BULLET.test(token)) continue;
+      if (BULLET.test(token)) {
+        // In a heading (a chapter, a title) a dash or a slash between two words starts a new segment ("Báo giá – Chiết khấu"); elsewhere it is no more than a mark.
+        if (separatorsStartSegment && !leading && SEPARATOR.test(token)) atStart = true;
+        continue;
+      }
       if (leading && ITEM_MARK.test(token)) {
         atStart = true;
         continue;
@@ -79,17 +88,26 @@ export function proseCapitals(text: string, startsSentence = true): string[] {
       const bare = trimEdges(token, () => false, () => false);
       // A word right after an opening quote begins what is quoted, so it starts a sentence like the first word of a line does.
       const quotedStart = OPEN_QUOTE.test(token) && !CLOSING_QUOTE_AT_END.test(token);
-      if (bare !== '' && !atStart && !quotedStart) {
+      if (bare !== '') {
         const first = bare[0] as string;
         const upper = first !== first.toLowerCase() && first === first.toUpperCase();
         const allCaps = bare.length > 1 && bare === bare.toUpperCase() && bare !== bare.toLowerCase();
-        if (upper && !allCaps && bare.length >= 2 && !/\p{Nd}/u.test(bare)) for (const w of wordsOf(bare)) out.push(w);
+        if (upper && !allCaps && bare.length >= 2 && !/\p{Nd}/u.test(bare)) for (const w of wordsOf(bare)) (!atStart && !quotedStart ? out : starts).push(w);
       }
       atStart = SENTENCE_END.test(token);
     }
   });
-  return out;
+  return { mid: out, start: starts };
 }
+
+// Given names and surnames that are not an ordinary word in Vietnamese or English, so a sentence that opens with one has added a person. The first word of a sentence is skipped by the other
+// checks because it is always capital; this short list is the exception. A name that is also a word ("Mai", "Thu", "Trang", "Phong", "Minh", "Hằng", "Phạm", "Trần", "Dũng", "Mark", "Will", "Grace", "Jack") is left out on purpose:
+// a miss costs nothing, a false mark on a sentence of ordinary words costs the reader's trust. The names of the places and days (Nam, Lan, Hoa, Trung, Đức) are covered in the middle of a sentence
+// by `gatedKnown`, not here, since "Nam giới" and "Lan truyền" open ordinary Vietnamese sentences.
+const GIVEN_NAMES = new Set<string>([
+  'hùng', 'tuấn', 'nguyễn', 'huỳnh', 'đặng', 'bùi',
+  'john', 'david', 'michael', 'sarah', 'james', 'emma', 'anna', 'peter', 'thomas', 'daniel', 'linda', 'lisa', 'jessica', 'jennifer', 'robert', 'william', 'richard', 'kevin', 'brian', 'jason', 'laura', 'alice', 'maria', 'nguyen',
+]);
 
 // The product and assistant names of this app: written as the app writes them in any language, so never "a name nobody said".
 const PRODUCT_WORDS = new Set<string>(['ludy', 'vy']);
@@ -99,13 +117,18 @@ const fold = (word: string): string => norm(word).normalize('NFD').replace(/\p{M
 const unmarked = (word: string): boolean => fold(word) === norm(word);
 
 export interface NameGuardOptions {
-  // Read the text as prose (a summary, notes): list markers, line breaks, closing quotes, digit codes and the app's own names, as proseCapitals says. The translation reads exactly as before.
+  // Read the text as prose (a summary, notes): list markers, line breaks, closing quotes, digit codes and the app's own names, as proseWords says. The translation reads exactly as before.
   prose?: boolean;
   // Also accept a word whose tone marks differ from the source's when one of the two has none: the model wrote "Hang" for the source's "Hằng", or put the marks back on a source text that
   // has none at all ("Chi Hang se gui"). Two spellings that both carry marks must match exactly, so "Hằng" is not covered by an unrelated "hàng", nor "Quản" by the "quan" of "quan hệ".
   foldMarks?: boolean;
+  // With `prose`, for a heading: a lone dash, slash or ampersand between two words starts a new segment, so the word after it is read like the first word of a sentence.
+  headingSeparators?: boolean;
   // With `prose`: the text is a name or a phrase of its own, so its first word is as much a name as the rest (an item's "who"); otherwise the first word of a sentence is skipped, as it is always capital.
   firstWordCounts?: boolean;
+  // A Vietnamese place or time syllable of the fixed list passes only when a source speaks of a place or a date ("Hoa" is not a country the source never spoke of), and a sentence that opens with a given name
+  // of GIVEN_NAMES that no source holds is an added name too (the translation, #7156). English day, month and country names and titles always pass. Off, all of KNOWN_WORDS passes and a sentence start is never read, as before.
+  gatedKnown?: boolean;
 }
 
 /**
@@ -119,14 +142,49 @@ export function nameGuard(sources: readonly string[], options: NameGuardOptions 
   const seenUnmarked = options.foldMarks ? new Set(sources.filter((source) => unmarked(source)).flatMap((source) => wordsOf(source)).map(norm)) : null;
   const startsSentence = options.firstWordCounts !== true;
   const prose = options.prose === true;
+  const gated = options.gatedKnown === true;
+  // With `gatedKnown`: a Vietnamese time word passes when a source holds a day or month word (either language, short or whole) or a digit, a Vietnamese place syllable when a source holds a place word of either
+  // language. Exact words only: "sau" is not "sáu" and "do" is not "độ" here.
+  const spoken = (words: readonly string[]): boolean => words.some((w) => seen.has(w));
+  const timeOpen = gated && (spoken(EN_TIME) || spoken(VI_TIME) || spoken(TIME_SHORT) || sources.some((source) => /\p{Nd}/u.test(source)));
+  const placeOpen = gated && (spoken(EN_PLACE) || spoken(VI_PLACE));
+  const gatedWords = new Set<string>([...(timeOpen ? VI_TIME : []), ...(placeOpen ? VI_PLACE : [])]);
+  const alwaysWords = new Set<string>([...EN_TIME, ...EN_PLACE, ...TITLE_WORDS]);
+  const listed = (w: string): boolean => (gated ? alwaysWords.has(w) || gatedWords.has(w) : KNOWN_WORDS.has(w));
   const known = (word: string): boolean => {
     const w = norm(word);
-    if (seen.has(w) || KNOWN_WORDS.has(w) || (prose && PRODUCT_WORDS.has(w))) return true;
+    if (seen.has(w) || listed(w) || (prose && PRODUCT_WORDS.has(w))) return true;
     if (seenFolded === null || seenUnmarked === null) return false;
     return (unmarked(word) && seenFolded.has(fold(word))) || seenUnmarked.has(fold(word));
   };
-  return (text) => (prose ? proseCapitals(text, startsSentence) : midSentenceCapitals(text)).some((word) => !known(word));
+  const separators = options.headingSeparators === true;
+  return (text) => {
+    if (!prose) return midSentenceCapitals(text).some((word) => !known(word));
+    const { mid, start } = proseWords(text, startsSentence, separators);
+    return mid.some((word) => !known(word)) || (gated && start.some((word) => GIVEN_NAMES.has(norm(word)) && !known(word)));
+  };
 }
+
+// The words of a heading that may be capitalised in Title Case without being a name: the small words of Vietnamese and English headings ("Họp Về Kế Hoạch", "Sales Plan For Q3").
+const HEADING_FUNCTION_WORDS = new Set<string>(['với', 'của', 'cho', 'về', 'và', 'để', 'trong', 'khi', 'từ', 'đến', 'with', 'for', 'of', 'the', 'to', 'and', 'in', 'on', 'at', 'a', 'an', 'by', 'from']);
+
+// A heading in Title Case ("Opening Remarks", "Sales Plan For Q3", "Họp Về Kế Hoạch"): the model capitalised the words, so a capital in the middle says nothing about a name. It is Title Case when every
+// word of two letters or more is capitalised (two words or more), or when a small word after the first ("Về", "For") is capitalised and at least 60% of the words are. A heading with one name in it and
+// its small words in lower case ("Họp với Hùng", "Báo giá cho khách Hùng") is not Title Case: the first word is a capital in any heading and does not make it one.
+export function isTitleCase(text: string): boolean {
+  const words = wordsOf(text).filter((w) => [...w].length >= 2 && /\p{L}/u.test(w));
+  if (words.length < 2) return false;
+  const isCapital = (w: string): boolean => {
+    const first = [...w][0] as string;
+    return first !== first.toLowerCase() && first === first.toUpperCase();
+  };
+  const capitals = words.filter(isCapital).length;
+  if (capitals === words.length) return true;
+  return words.length >= 3 && capitals / words.length >= 0.6 && words.slice(1).some((w) => HEADING_FUNCTION_WORDS.has(w.toLowerCase()) && isCapital(w));
+}
+
+/** Whether a heading (a chapter or a title candidate) adds a name. A heading in Title Case is not read: its capitals are style, not names (a stated limit of the check). */
+export const headingAddsName = (guard: (text: string) => boolean, heading: string): boolean => !isTitleCase(heading) && guard(heading);
 
 /** The same check once: whether `text` adds a name to `sources`. */
 export const addsName = (text: string, sources: readonly string[], options: NameGuardOptions = {}): boolean => nameGuard(sources, options)(text);
