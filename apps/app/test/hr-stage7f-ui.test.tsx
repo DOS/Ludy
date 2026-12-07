@@ -289,5 +289,17 @@ describe('HR Stage 7F public careers, scorecards, Ly C1 summary, and Offer Lette
     const publicCareersLoadingVi = wrap(<PublicCareersPage orgSlug="acme-vn" />, 'vi');
     expect(publicCareersLoadingVi).toContain('<h1');
     expect(publicCareersLoadingVi).toContain(viMessages.careersPublic.badge);
+
+    expect(Object.keys(viMessages.hrRecruiting.stage7f).sort()).toEqual(Object.keys(en.hrRecruiting.stage7f).sort());
+    expect(Object.keys(viMessages.hrRecruiting.stage7f.scorecards).sort()).toEqual(
+      Object.keys(en.hrRecruiting.stage7f.scorecards).sort(),
+    );
+    expect(Object.keys(viMessages.hrRecruiting.stage7f.offers).sort()).toEqual(
+      Object.keys(en.hrRecruiting.stage7f.offers).sort(),
+    );
+    expect(viMessages.hrRecruiting.stage7f.scorecards.criterionScoreAria).toContain('{index}');
+    expect(en.hrRecruiting.stage7f.scorecards.criterionScoreAria).toContain('{index}');
+    expect(viMessages.hrRecruiting.stage7f.cvDownloaded).toContain('{filename}');
+    expect(en.hrRecruiting.stage7f.offers.pdfDownloaded).toContain('{filename}');
   });
 });

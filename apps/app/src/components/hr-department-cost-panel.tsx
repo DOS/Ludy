@@ -19,7 +19,7 @@ import { Input } from '@ludy/ui/components/input';
 import { Label } from '@ludy/ui/components/label';
 import { NativeSelect, NativeSelectOption } from '@ludy/ui/components/native-select';
 import { TableCell, TableRow } from '@ludy/ui/components/table';
-import { DataTable, Empty, ErrorText, TableSkeleton } from './ui.tsx';
+import { DataTable, Empty, ErrorText, Notice, TableSkeleton } from './ui.tsx';
 import { useFormat } from '../i18n/provider.tsx';
 import { client, errorMessage, orpc } from '../lib/api.ts';
 
@@ -82,6 +82,7 @@ export function HrDepartmentCostPanel({
   const [toMonth, setToMonth] = useState(summaryOverride?.toMonth ?? defaultMonth);
   const [includeDraftRuns, setIncludeDraftRuns] = useState(summaryOverride?.includeDraftRuns ?? false);
   const [legalEntityId, setLegalEntityId] = useState(selectedEntityOverride ?? '');
+  const [exportNotice, setExportNotice] = useState<string | null>(null);
 
   const rangeError = validateDepartmentCostRange(fromMonth, toMonth);
 
@@ -112,6 +113,7 @@ export function HrDepartmentCostPanel({
   const queryError = errorOverride ?? summaryQuery.error;
 
   const exportXlsx = useMutation({
+    onMutate: () => setExportNotice(null),
     mutationFn: async () => {
       const targetEntity = activeLegalEntityId || data?.legalEntityId;
       const res = await client.hr.payroll.departmentCostExport({
@@ -124,6 +126,7 @@ export function HrDepartmentCostPanel({
       downloadBase64Xlsx(res.filename, res.mimeType, res.base64);
       return res;
     },
+    onSuccess: (res) => setExportNotice(res.filename),
   });
 
   if (
@@ -182,7 +185,10 @@ export function HrDepartmentCostPanel({
                 id="hr-dept-cost-entity"
                 className={PHONE_SELECT}
                 value={selectedEntity}
-                onChange={(e) => setLegalEntityId(e.target.value)}
+                onChange={(e) => {
+                  setLegalEntityId(e.target.value);
+                  setExportNotice(null);
+                }}
                 data-testid="hr-dept-cost-entity-select"
               >
                 {!selectedEntity && <NativeSelectOption value="">{t('selectLegalEntity')}</NativeSelectOption>}
@@ -204,7 +210,10 @@ export function HrDepartmentCostPanel({
               type="month"
               className={`w-40 ${PHONE_TARGET}`}
               value={fromMonth}
-              onChange={(e) => setFromMonth(e.target.value)}
+              onChange={(e) => {
+                setFromMonth(e.target.value);
+                setExportNotice(null);
+              }}
               data-testid="hr-dept-cost-from"
             />
           </div>
@@ -218,7 +227,10 @@ export function HrDepartmentCostPanel({
               type="month"
               className={`w-40 ${PHONE_TARGET}`}
               value={toMonth}
-              onChange={(e) => setToMonth(e.target.value)}
+              onChange={(e) => {
+                setToMonth(e.target.value);
+                setExportNotice(null);
+              }}
               data-testid="hr-dept-cost-to"
             />
           </div>
@@ -230,7 +242,10 @@ export function HrDepartmentCostPanel({
             <input
               type="checkbox"
               checked={includeDraftRuns}
-              onChange={(e) => setIncludeDraftRuns(e.target.checked)}
+              onChange={(e) => {
+                setIncludeDraftRuns(e.target.checked);
+                setExportNotice(null);
+              }}
               data-testid="hr-dept-cost-include-drafts"
             />
             <span>{t('includeDraftRunsLabel')}</span>
@@ -252,6 +267,11 @@ export function HrDepartmentCostPanel({
         {exportXlsx.error && (
           <div className="mt-3" role="alert" data-testid="hr-dept-cost-export-error">
             <ErrorText>{errorMessage(exportXlsx.error)}</ErrorText>
+          </div>
+        )}
+        {exportNotice && (
+          <div className="mt-3 print:hidden" data-testid="hr-dept-cost-export-notice">
+            <Notice>{t('exportDownloaded', { filename: exportNotice })}</Notice>
           </div>
         )}
 

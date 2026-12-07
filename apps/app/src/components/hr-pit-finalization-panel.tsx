@@ -19,7 +19,7 @@ import { Card } from '@ludy/ui/components/card';
 import { Input } from '@ludy/ui/components/input';
 import { Label } from '@ludy/ui/components/label';
 import { NativeSelect, NativeSelectOption } from '@ludy/ui/components/native-select';
-import { Empty, ErrorText, RowsSkeleton } from './ui.tsx';
+import { Empty, ErrorText, Notice, RowsSkeleton } from './ui.tsx';
 import { useFormat } from '../i18n/provider.tsx';
 import { client, clientForOrg, errorMessage, getCurrentOrg, orpc, queryClient } from '../lib/api.ts';
 import { uploadSignPdf } from '../lib/sign-api.ts';
@@ -98,6 +98,7 @@ export function HrPitFinalizationPanel({
   const [statusFilter, setStatusFilter] = useState<HrPitAuthorizationStatus | ''>('');
   const [certRefById, setCertRefById] = useState<Record<string, string>>({});
   const [actionError, setActionError] = useState<string | null>(null);
+  const [pdfNotice, setPdfNotice] = useState<string | null>(null);
   const [busyPdfItemId, setBusyPdfItemId] = useState<string | null>(null);
   const [busySignItemId, setBusySignItemId] = useState<string | null>(null);
   const [signDraftByItemId, setSignDraftByItemId] = useState<Record<string, SignDraft>>({});
@@ -149,9 +150,12 @@ export function HrPitFinalizationPanel({
       certificate03Issued?: boolean;
       certificate03Ref?: string | null;
     }) => rpc.hr.declarations.pitFinalization.update(vars),
-    onSuccess: () => {
+    onSuccess: (_data, vars) => {
       setActionError(null);
       setLySummary(null);
+      if (vars.certificate03Issued === false) {
+        setCertRefById((prev) => ({ ...prev, [vars.itemId]: '' }));
+      }
       invalidatePitQueries();
     },
     onError: (err) => setActionError(errorMessage(err)),
@@ -172,6 +176,7 @@ export function HrPitFinalizationPanel({
 
   const handleDownloadPdf = async (itemId: string) => {
     setActionError(null);
+    setPdfNotice(null);
     setBusyPdfItemId(itemId);
     try {
       const pdf = await rpc.hr.declarations.pitFinalization.pdf({
@@ -179,6 +184,7 @@ export function HrPitFinalizationPanel({
         includeSignTags: false,
       });
       triggerPdfDownload(pdf.filename, pdf.pdfBase64);
+      setPdfNotice(pdf.filename);
     } catch (err) {
       setActionError(errorMessage(err));
     } finally {
@@ -381,6 +387,11 @@ export function HrPitFinalizationPanel({
       )}
 
       {actionError && <ErrorText>{actionError}</ErrorText>}
+      {pdfNotice && (
+        <div data-testid="hr-pit-pdf-notice">
+          <Notice>{t('pdfDownloaded', { filename: pdfNotice })}</Notice>
+        </div>
+      )}
       {listQ.error && <ErrorText>{errorMessage(listQ.error)}</ErrorText>}
 
       {lySummary && (
@@ -562,9 +573,6 @@ export function HrPitFinalizationPanel({
                       }
                       onClick={() => {
                         const nextIssued = !item.certificate03Issued;
-                        if (!nextIssued) {
-                          setCertRefById((prev) => ({ ...prev, [item.id]: '' }));
-                        }
                         updateMut.mutate({
                           itemId: item.id,
                           certificate03Issued: nextIssued,
