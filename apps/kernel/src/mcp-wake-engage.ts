@@ -14,11 +14,16 @@
 //   engage.email_campaign_sent      an Email campaign that finished sending in the last week (from email.mcp.campaigns)  window: the day it finished
 //   engage.email_marketing_paused   the org's marketing guard paused all campaigns (from email.mcp.campaigns)               window: the day it paused
 //   social.post_comment_new         a comment under a published post, in the last day                                 window: the day it arrived
+//   engage.quote_viewed             a sent quote a customer opened (crm.wake.signals), in the last week               window: the day of the first opening
+//   engage.deal_stale               a deal whose follow-up the CRM raised as quiet or past its close (crm.wake.signals)   window: the day the rule counts from
+//   engage.channel_broken           a Social or messaging channel whose sign-in expired or broke (kernel.wake.channels)  window: the day the status changed
+//   social.post_failed              a post a channel failed to publish, in the last week (social.wake.facts)           window: the day it failed
+//   social.queue_low                a queue that ran low and told the team (social.wake.facts)                         window: the day of the dip
 //   ads.pace_over                   a monthly cap on course to be passed (from ads.mcp.flags, as the Ads screen)       window: the month
 //   ads.daily_cap_over              a day that spent more than its share of a daily cap (from ads.mcp.flags)           window: the day
 //   ads.monthly_cap_over            a day that spent more than its share of a monthly cap (from ads.mcp.flags)         window: the day
 import { money, toMoney } from '@ludy/l10n-vn';
-import { ENGAGE_WAKE_LOOKBACK_DAYS, ENGAGE_WAKE_PAGES_MAX, ENGAGE_WAKE_ROWS_MAX, vietnamDayOf, zEngageWakeConversations, zEngageWakeCrm, zEngageWakeEmail, zAdsFlag, type AdsFlag, type EngageWakeConversations, type EngageWakeCrm, type EngageWakeEmail } from '@ludy/kernel-contract';
+import { ENGAGE_WAKE_LOOKBACK_DAYS, ENGAGE_WAKE_PAGES_MAX, ENGAGE_WAKE_ROWS_MAX, vietnamDayOf, zEngageWakeChannels, zEngageWakeConversations, zEngageWakeCrm, zEngageWakeCrmSignals, zEngageWakeEmail, zEngageWakeSocial, zAdsFlag, type AdsFlag, type EngageWakeChannels, type EngageWakeConversations, type EngageWakeCrm, type EngageWakeCrmSignals, type EngageWakeEmail, type EngageWakeSocial } from '@ludy/kernel-contract';
 import { DomainError, type Runtime, type UserActor } from '@ludy/kernel-runtime';
 import type { McpWakeLinePlan } from '@ludy/kernel';
 import type { LineWakeFeed, LineWakeItem, WakeGrant } from './mcp-wake-sweep.ts';
@@ -83,6 +88,39 @@ export function crmItems(read: EngageWakeCrm, opts: { includeQuietCustomers?: bo
     }
   }
   return out;
+}
+
+// The CRM's wave 2 rules (crm.wake.signals): a sent quote a customer opened, and a deal that went quiet or passed its close. The quote's window is the day of its first opening, which never moves, so a quote wakes once.
+export function crmSignalItems(read: EngageWakeCrmSignals): LineWakeItem[] {
+  const out: LineWakeItem[] = [];
+  for (const v of read.quotesViewed) {
+    const on = vietnamDayOf(v.viewedAt);
+    out.push(item('engage.quote_viewed', v.quoteId, on, { quote_id: v.quoteId, deal_id: v.dealId, viewed_on: on }));
+  }
+  for (const s of read.dealsStale) out.push(item('engage.deal_stale', s.stepId, s.sinceOn, { deal_id: s.dealId, next_step_id: s.stepId, reason: s.reason, since: s.sinceOn }));
+  return out;
+}
+
+// Social's wave 2 rules (social.wake.facts): a failed post (one wake per channel's variant and day) and a queue that dipped (a new dip after a refill is a new instant, so a new window).
+export function socialItems(read: EngageWakeSocial): LineWakeItem[] {
+  const out: LineWakeItem[] = [];
+  for (const f of read.postsFailed) {
+    const on = vietnamDayOf(f.failedAt);
+    out.push(item('social.post_failed', f.variantId, on, { post_id: f.postId, variant_id: f.variantId, failed_on: on }));
+  }
+  for (const q of read.queuesLow) {
+    const on = vietnamDayOf(q.alertedAt);
+    out.push(item('social.queue_low', q.queueId, on, { queue_id: q.queueId, alerted_on: on }));
+  }
+  return out;
+}
+
+// A channel whose sign-in expired or broke (kernel.wake.channels), once for the day its status changed.
+export function channelItems(read: EngageWakeChannels): LineWakeItem[] {
+  return read.channels.map((c) => {
+    const on = vietnamDayOf(c.sinceAt);
+    return item('engage.channel_broken', c.connectionId, on, { connection_id: c.connectionId, status: c.status, since: on });
+  });
 }
 
 // The Email campaigns' read as events: a campaign that finished sending (status `sent`) in the last ENGAGE_WAKE_LOOKBACK_DAYS days, and the guard's pause (the org's marketing is stopped until a person resumes it). Neither
@@ -159,7 +197,7 @@ async function readPages<T>(runtime: Runtime, name: string, base: Record<string,
 
 export function engageWakeFeed(runtime: Runtime): LineWakeFeed {
   return {
-    types: ['engage.conversation_new', 'engage.conversation_unanswered', 'engage.reply_window_closing', 'engage.quote_unanswered', 'engage.booking_tomorrow', 'engage.email_campaign_sent', 'engage.email_marketing_paused', 'engage.review_new', 'engage.customer_quiet', 'social.post_comment_new', 'ads.pace_over', 'ads.daily_cap_over', 'ads.monthly_cap_over'],
+    types: ['engage.conversation_new', 'engage.conversation_unanswered', 'engage.reply_window_closing', 'engage.quote_unanswered', 'engage.booking_tomorrow', 'engage.email_campaign_sent', 'engage.email_marketing_paused', 'engage.review_new', 'engage.customer_quiet', 'engage.quote_viewed', 'engage.deal_stale', 'engage.channel_broken', 'social.post_comment_new', 'social.post_failed', 'social.queue_low', 'ads.pace_over', 'ads.daily_cap_over', 'ads.monthly_cap_over'],
     read: async (grant, plan) => {
       const out: LineWakeItem[] = [];
       const scopes = plan.scopes;
@@ -240,6 +278,54 @@ export function engageWakeFeed(runtime: Runtime): LineWakeFeed {
           }
           out.push(...crmItems(filteredCrm, { includeQuietCustomers: includeQuiet }));
         }
+        // Wave 2 (#6818): the quotes a customer opened and the deals that went quiet, from the CRM's company-grant read.
+        const signals = await readPages<EngageWakeCrmSignals>(
+          runtime,
+          'crm.wake.signals',
+          {},
+          grant,
+          plan,
+          (raw) => {
+            const parsed = zEngageWakeCrmSignals.safeParse(raw);
+            return parsed.success ? parsed.data : null;
+          },
+          (pages) => ({ quotesViewed: pages.flatMap((p) => p.quotesViewed), dealsStale: pages.flatMap((p) => p.dealsStale) }),
+          (p) => p.quotesViewed.length >= ENGAGE_WAKE_ROWS_MAX || p.dealsStale.length >= ENGAGE_WAKE_ROWS_MAX,
+        );
+        if (signals) out.push(...crmSignalItems(signals));
+      }
+      // A channel's sign-in is the Social app's: with it off no coworker is woken about one (ADR-0053). The engage-scope grant hears it, as the Home flag shows it to the owner.
+      if (engage && inboxOn) {
+        const channels = await readPages<EngageWakeChannels>(
+          runtime,
+          'kernel.wake.channels',
+          {},
+          grant,
+          plan,
+          (raw) => {
+            const parsed = zEngageWakeChannels.safeParse(raw);
+            return parsed.success ? parsed.data : null;
+          },
+          (pages) => ({ channels: pages.flatMap((p) => p.channels) }),
+          (p) => p.channels.length >= ENGAGE_WAKE_ROWS_MAX,
+        );
+        if (channels) out.push(...channelItems(channels));
+      }
+      if (social && inboxOn) {
+        const facts = await readPages<EngageWakeSocial>(
+          runtime,
+          'social.wake.facts',
+          {},
+          grant,
+          plan,
+          (raw) => {
+            const parsed = zEngageWakeSocial.safeParse(raw);
+            return parsed.success ? parsed.data : null;
+          },
+          (pages) => ({ postsFailed: pages.flatMap((p) => p.postsFailed), queuesLow: pages.flatMap((p) => p.queuesLow) }),
+          (p) => p.postsFailed.length >= ENGAGE_WAKE_ROWS_MAX || p.queuesLow.length >= ENGAGE_WAKE_ROWS_MAX,
+        );
+        if (facts) out.push(...socialItems(facts));
       }
       // Email: the sent campaigns of the week and the guard's state, from the read the Email tools use (an owner's or an admin's company grant; with the Email module off the read is not there and nothing is sent).
       if (engage && !plan.appsOff.includes('email')) {
