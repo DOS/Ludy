@@ -45,14 +45,17 @@ export async function buildStockWorkbook(
   orgName: string,
   brand = 'Ludy',
   costingMethod?: StockCostingMethod,
+  warehouse?: { code: string; name: string } | null,
 ): Promise<Uint8Array> {
   const activeMethod = costingMethod ?? report[0]?.costingMethod ?? card?.costingMethod;
   const showMethodCol = costingMethod !== undefined || report.some((r) => r.costingMethod !== undefined);
+  const warehouseLabel = warehouse ? `${warehouse.code} - ${warehouse.name}` : null;
   const workbook = new ExcelJS.Workbook();
   workbook.creator = brand;
-  workbook.title = activeMethod
-    ? `Nhập xuất tồn tháng ${monthLabel(month)} ${orgName} - ${COSTING_METHOD_LABELS[activeMethod]}`
-    : `Nhập xuất tồn tháng ${monthLabel(month)} ${orgName}`;
+  const titleParts = [`Nhập xuất tồn tháng ${monthLabel(month)} ${orgName}`];
+  if (warehouseLabel) titleParts.push(`Kho: ${warehouseLabel}`);
+  if (activeMethod) titleParts.push(COSTING_METHOD_LABELS[activeMethod]);
+  workbook.title = titleParts.join(' - ');
   const sheet = workbook.addWorksheet('Nhập xuất tồn');
   sheet.columns = [
     { key: 'code', width: 16 },
@@ -70,6 +73,11 @@ export async function buildStockWorkbook(
     { key: 'state', width: 14 },
     ...(showMethodCol ? [{ key: 'costingMethod', width: 28 }] : []),
   ];
+  if (warehouseLabel) {
+    const whRow = sheet.addRow([]);
+    setText(whRow.getCell(1), `Kho: ${warehouseLabel}`);
+    whRow.font = { bold: true };
+  }
   const head = sheet.addRow([]);
   const titles: Record<string, string> = {
     code: 'Mã hàng',
@@ -89,7 +97,7 @@ export async function buildStockWorkbook(
   };
   for (const [key, title] of Object.entries(titles)) setText(head.getCell(key), title);
   head.font = { bold: true };
-  sheet.views = [{ state: 'frozen', ySplit: 1 }];
+  sheet.views = [{ state: 'frozen', ySplit: warehouseLabel ? 2 : 1 }];
   for (const r of report) {
     const row = sheet.addRow([]);
     setText(row.getCell('code'), r.code);
@@ -120,7 +128,8 @@ export async function buildStockWorkbook(
       { key: 'balance', width: 14 },
     ];
     const title = cardSheet.addRow([]);
-    setText(title.getCell(1), `Thẻ kho ${card.item.code} - ${card.item.name}, tháng ${monthLabel(card.month)} (${card.provisional ? 'tạm tính' : 'đã chốt sổ'})`);
+    const cardSuffix = warehouseLabel ? ` - Kho: ${warehouseLabel}` : '';
+    setText(title.getCell(1), `Thẻ kho ${card.item.code} - ${card.item.name}, tháng ${monthLabel(card.month)} (${card.provisional ? 'tạm tính' : 'đã chốt sổ'})${cardSuffix}`);
     title.font = { bold: true };
     const opening = cardSheet.addRow([]);
     setText(opening.getCell('source'), 'Tồn đầu kỳ');
@@ -154,12 +163,18 @@ const ALL: readonly MemberRole[] = ['owner', 'admin', 'member', 'viewer'];
 // who took the figures out, and a failure stops the download.
 export const exportStock = defineCommand({
   name: 'finance.stock.export',
-  input: z.object({ month: zStockMonth, items: z.number().int().min(0), card: z.boolean(), legalEntityId: zId.optional() }),
+  input: z.object({ month: zStockMonth, items: z.number().int().min(0), card: z.boolean(), legalEntityId: zId.optional(), warehouseId: zId.optional() }),
   risk: 'R0',
   sideEffect: 'none',
   access: ALL,
   handler: async (ctx, input) => {
-    ctx.audit({ month: input.month, items: input.items, card: input.card, ...(input.legalEntityId ? { legal_entity_id: input.legalEntityId } : {}) });
+    ctx.audit({
+      month: input.month,
+      items: input.items,
+      card: input.card,
+      ...(input.legalEntityId ? { legal_entity_id: input.legalEntityId } : {}),
+      ...(input.warehouseId ? { warehouse_id: input.warehouseId } : {}),
+    });
     return { ok: true as const };
   },
 });
