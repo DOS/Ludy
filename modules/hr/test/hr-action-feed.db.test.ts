@@ -928,7 +928,7 @@ suite('HR Weekly Unified Action Feed (#6971, Stage 14A)', () => {
     // Erased participant -> false even for authorized callers:
     await adminPool.query(
       `UPDATE ludy_hr.payroll_employee
-          SET status = 'ended', ended_on = '2025-06-01'::date, erased_at = now()
+          SET status = 'ended', ended_on = '2015-01-01'::date, erased_at = now()
         WHERE org_id = $1 AND id = $2`,
       [o.orgId, tgtEmp.employeeId],
     );
