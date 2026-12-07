@@ -50,3 +50,32 @@ Các bước đầu (#2531) chưa có chấm công, số dư ngày phép hay c�
 5. Xuất D02-LT, số liệu tờ khai TNCN quý và năm, dữ liệu chứng từ khấu trừ.
 6. Đồng nghiệp AI Ly chuẩn bị, báo bất thường, giải thích phiếu lương trên bảng ẩn danh.
 7. Bốn việc của người (#2535 đến #2538; #2538 đã quyết định ngày 2026-11-08 và 2026-11-15); gửi phiếu lương qua email (#2539) ở Icebox P3; Giai đoạn 1 chấm công gọn và số dư phép năm (#2540) cùng Giai đoạn 2 hợp đồng lao động, sổ quản lý lao động và dữ liệu báo cáo 01/PLI, lương tháng 13 và trợ cấp thôi việc (#2541) chuyển vào `M3 Paid pilot` P2 (trợ cấp mất việc, lao động nước ngoài và các khoản còn lại vẫn chờ sau Giai đoạn 2, XML HTKK vẫn chờ #2536); Giai đoạn 3 theo Giai đoạn 7 HRM.
+
+## Giai đoạn 15: Thông báo qua chat và liên kết mở nhanh trên điện thoại (Telegram & Slack)
+
+### Quyết định của chủ sở hữu (2026-12-08)
+
+- **Kênh chat:** triển khai Telegram Bot và Slack Incoming Webhook trước (100% mã nguồn mở miễn phí, chạy trọn vẹn trên `docker compose up` và không phụ thuộc vào DOS Cloud). Zalo OA dời sang giai đoạn nối tiếp sau.
+- **Ranh giới bảo mật và bảo vệ dữ liệu cá nhân (PDPL, ADR-0051 và quy định PDPL Giai đoạn 10A):** thông báo chỉ chứa liên kết xác thực mở trực tiếp trên điện thoại hoặc trình duyệt. Webhook chat bên ngoài không bao giờ tự động duyệt nghỉ phép, chấm công hay bảng lương, và tin nhắn chat tuyệt đối không mang con số lương, mã số thuế, số BHXH, số tài khoản ngân hàng hay file PDF phiếu lương tải về. Người nhận chỉ nhận đường dẫn yêu cầu đăng nhập tới `/o/<slug>/hr/my` và `/o/<slug>/hr/attendance?tab=approvals`.
+- **Kiểm tra 3 cổng sản phẩm:**
+  - **Phù hợp nhu cầu:** nhắc chấm công hằng ngày và báo có phiếu lương hằng tháng là việc doanh nghiệp nhỏ làm đều đặn.
+  - **Lát cắt nhỏ nhất:** quản trị viên chỉ cần dán Slack Incoming Webhook hoặc token Telegram bot; nhân viên bật hoặc thu hồi liên kết nhận tin Telegram trong 1 bước.
+  - **Phần AI:** chỉ chạy quy tắc xác định bằng mã nguồn (0 lượt gọi AI / 0 đồng). Toàn bộ luồng nghiệp vụ vẫn hoạt động khi tắt AI, và con người luôn là người duyệt cuối cùng trong Ludy.
+
+### Thiết kế 4 bảng dữ liệu
+
+Cả 4 bảng nằm trong schema `ludy_hr`, dùng khóa chính theo công ty và áp dụng phân tách dữ liệu (`ludy_kernel.apply_tenant_rls`), niêm phong khóa kết nối qua `CredentialBroker` (trình quản lý thông tin xác thực đã mã hóa niêm phong), kèm ràng buộc kiểm tra `chat_summary_meta_ok` (chỉ cho phép siêu dữ liệu tóm tắt an toàn) và khóa quyền đọc của tác nhân AI đối với dữ liệu niêm phong:
+
+1. `ludy_hr.chat_channel`: cấu hình kênh chat theo công ty (nhà cung cấp Telegram hoặc Slack, trạng thái bật/tắt và thông tin hiển thị không nhạy cảm).
+2. `ludy_hr.chat_channel_target`: đích nhận tin và thông tin xác thực đã niêm phong qua `CredentialBroker`, kèm ràng buộc `chat_summary_meta_ok`.
+3. `ludy_hr.member_chat_link`: trạng thái nhân viên tự bật hoặc thu hồi liên kết nhận tin Telegram cá nhân chỉ trong 1 bước.
+4. `ludy_hr.chat_delivery`: nhật ký gửi thông báo theo quy tắc (nhắc thiếu lượt chấm công, tổng hợp chờ duyệt, báo có phiếu lương mới) chỉ lưu tham chiếu liên kết, không lưu hay phát dữ liệu lương hoặc PDPL.
+
+### Các bước xây Giai đoạn 15
+
+| Bước | Issue | Phạm vi | Phụ thuộc |
+| --- | --- | --- | --- |
+| `S15-0` | [#7123](https://github.com/DOS/Ludy/issues/7123) | Bước 0 đăng ký trước vào bộ kiểm tra bất biến (`rls-matrix`, `channel-credentials`, `org-app-public-definers`, `app-gate-keeping`) | không |
+| `S15-1` | [#7126](https://github.com/DOS/Ludy/issues/7126) | Thiết lập kênh Telegram Bot và Slack Webhook, niêm phong khóa kết nối, nhân viên bật/tắt liên kết Telegram và tiến trình gửi tin nền | `S15-0` (#7123) |
+| `S15-2` | [#7127](https://github.com/DOS/Ludy/issues/7127) | Nhắc thiếu lượt chấm công hằng ngày và gửi bản tin tổng hợp yêu cầu chờ duyệt cho quản lý cấp 1 (L1) / Nhân sự (HR) | `S15-1` (#7126) |
+| `S15-3` | [#7128](https://github.com/DOS/Ludy/issues/7128) | Thông báo phát hành phiếu lương chỉ chứa liên kết an toàn theo PDPL và bộ kiểm thử E2E Playwright cho Giai đoạn 15 | `S15-1` (#7126), `S15-2` (#7127) |
