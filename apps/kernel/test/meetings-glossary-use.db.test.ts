@@ -90,9 +90,10 @@ suite('meetings glossary integration and definer gate (#4043, step 3b)', () => {
       const body = /<subject-[0-9a-f]+>\n([\s\S]*?)\n<\/subject-[0-9a-f]+>/.exec(prompt.user)?.[1] ?? '[]';
       const marker = body.includes('\nSEGMENTS:\n') ? '\nSEGMENTS:\n' : body.includes('\nLINES:\n') ? '\nLINES:\n' : null;
       const jsonPart = marker ? body.slice(body.indexOf(marker) + marker.length) : body;
-      const rows = JSON.parse(jsonPart) as Array<{ n: number; text: string }>;
+      const rows = JSON.parse(jsonPart) as Array<{ n: number; text: string; echo: number }>;
       return {
-        text: JSON.stringify({ segments: rows.map((r) => ({ n: r.n, text: transform(r.text, r.n) })) }),
+        // Each entry copies the first `echo` characters of its own text before the translation, as the prompt asks (#7168).
+        text: JSON.stringify({ segments: rows.map((r) => ({ n: r.n, echo: Array.from(r.text.normalize('NFC').trimStart()).slice(0, r.echo).join(''), text: transform(r.text, r.n) })) }),
         usage: { inputTokens: 100, outputTokens: 50 },
       };
     },

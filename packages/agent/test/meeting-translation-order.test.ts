@@ -80,8 +80,11 @@ describe('an answer already refused', () => {
 });
 
 describe('through checkTranslation (the summary, a transcript chunk and the titles use this one)', () => {
+  // Each answer entry carries the start of its own source line as `echo` (#7168): the strict check refuses an entry without one, and these tests are about the text that moved, not the echo.
+  const startOf = (text: string): string => Array.from(text).slice(0, 12).join('');
+  const entry = (n: number, source: string, text: string): { n: number; echo: string; text: string } => ({ n, echo: startOf(source), text });
   it('refuses the two answers that traded places as MISSING and keeps the line that did not move', () => {
-    const raw = JSON.stringify({ segments: [{ n: 1, text: SHORT_STATEMENT_EN }, { n: 2, text: LONG_QUESTION_EN }, { n: 3, text: 'Agreed on a price for customer A' }] });
+    const raw = JSON.stringify({ segments: [entry(1, LONG_QUESTION, SHORT_STATEMENT_EN), entry(2, SHORT_STATEMENT, LONG_QUESTION_EN), entry(3, 'Chốt giá cho khách A', 'Agreed on a price for customer A')] });
     const out = checkTranslation(raw, [seg(LONG_QUESTION), seg(SHORT_STATEMENT, 'decision:0'), seg('Chốt giá cho khách A', 'decision:1')]);
     expect(out.map((s) => [s.key, s.state, s.codes, s.text === ''])).toEqual([
       ['summary', 'refused', ['MISSING'], true],
@@ -91,7 +94,7 @@ describe('through checkTranslation (the summary, a transcript chunk and the titl
   });
 
   it('refuses a long answer next to a missing one, so the line is asked for again, and keeps the line before it', () => {
-    const raw = JSON.stringify({ segments: [{ n: 1, text: 'Agreed on a price for customer A' }, { n: 2, text: BOTH_LINES_EN }] });
+    const raw = JSON.stringify({ segments: [entry(1, 'Chốt giá cho khách A', 'Agreed on a price for customer A'), entry(2, SHORT_LINE, BOTH_LINES_EN)] });
     const out = checkTranslation(raw, [seg('Chốt giá cho khách A'), seg(SHORT_LINE, 'decision:0'), seg(FOLLOWING_LINE, 'decision:1')]);
     expect(out.map((s) => [s.key, s.state, s.codes])).toEqual([
       ['summary', 'ok', []],
@@ -101,7 +104,7 @@ describe('through checkTranslation (the summary, a transcript chunk and the titl
   });
 
   it('keeps a faithful translation as it was', () => {
-    const raw = JSON.stringify({ segments: [{ n: 1, text: LONG_QUESTION_EN }, { n: 2, text: SHORT_STATEMENT_EN }] });
+    const raw = JSON.stringify({ segments: [entry(1, LONG_QUESTION, LONG_QUESTION_EN), entry(2, SHORT_STATEMENT, SHORT_STATEMENT_EN)] });
     expect(checkTranslation(raw, [seg(LONG_QUESTION), seg(SHORT_STATEMENT, 'decision:0')]).map((s) => s.state)).toEqual(['ok', 'ok']);
   });
 });

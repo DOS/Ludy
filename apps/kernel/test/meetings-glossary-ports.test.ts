@@ -23,6 +23,16 @@ const ATTENDEE: UserActor = { type: 'user', userId: '0197a1c2-7b3e-7c11-9a55-3f2
 const METER: AiMeter = { admit: async () => undefined, record: async () => undefined };
 const LINE_ID = '0197a1c2-7b3e-7c11-9a55-3f2d8e6b4a05';
 
+// A translation answer for the entries the model was given: each entry copies the start of its own text as the prompt asks (#7168), then carries the translation of that entry (by n).
+const echoing =
+  (...texts: string[]) =>
+  (prompt: { user: string }): string => {
+    const subject = /<subject-[0-9a-f]+>\n([\s\S]*?)\n<\/subject-[0-9a-f]+>/.exec(prompt.user)?.[1] ?? '[]';
+    const at = Math.max(subject.lastIndexOf('SEGMENTS:\n'), subject.lastIndexOf('LINES:\n'));
+    const entries = JSON.parse(at < 0 ? subject : subject.slice(subject.indexOf('\n', at) + 1)) as Array<{ n: number; text: string; echo: number }>;
+    return JSON.stringify({ segments: entries.map((entry) => ({ n: entry.n, echo: Array.from(entry.text.normalize('NFC').trimStart()).slice(0, entry.echo).join(''), text: texts[entry.n - 1] ?? '' })) });
+  };
+
 function makeHarness(opts: { isRecorder: boolean; terms: string[]; answer: string | ((prompt: { system: string; user: string }) => string) }) {
   const queries: Array<{ name: string; userId: string }> = [];
   const stored: string[] = [];
@@ -182,7 +192,7 @@ describe('member-vy-ports glossary wiring (#4043, step 3b)', () => {
     const recSummaryTr = makeHarness({
       isRecorder: true,
       terms,
-      answer: JSON.stringify({ segments: [{ n: 1, text: 'Push data to misa amis and crove.' }] }),
+      answer: echoing('Push data to misa amis and crove.'),
     });
     expect((await runMeetingTranslation(recSummaryTr.deps, ORG_ID, RECORDER, MEETING_ID, 'published')).state).toBe('ready');
     expect(recSummaryTr.queries.map((q) => q.name)).toContain('meetings.glossary.for_meeting');
@@ -193,7 +203,7 @@ describe('member-vy-ports glossary wiring (#4043, step 3b)', () => {
     const attSummaryTr = makeHarness({
       isRecorder: false,
       terms,
-      answer: JSON.stringify({ segments: [{ n: 1, text: 'Push data to misa amis and some platform.' }] }),
+      answer: echoing('Push data to misa amis and some platform.'),
     });
     expect((await runMeetingTranslation(attSummaryTr.deps, ORG_ID, ATTENDEE, MEETING_ID, 'published')).state).toBe('ready');
     expect(attSummaryTr.queries.map((q) => q.name)).not.toContain('meetings.glossary.for_meeting');
@@ -204,7 +214,7 @@ describe('member-vy-ports glossary wiring (#4043, step 3b)', () => {
     const recLineTr = makeHarness({
       isRecorder: true,
       terms,
-      answer: JSON.stringify({ segments: [{ n: 1, text: 'Connect with misa amis and crove today.' }] }),
+      answer: echoing('Connect with misa amis and crove today.'),
     });
     expect((await runTranscriptTranslation(recLineTr.deps, ORG_ID, RECORDER, MEETING_ID)).state).toBe('ready');
     expect(recLineTr.queries.filter((q) => q.name === 'meetings.glossary.for_meeting')).toHaveLength(1);
@@ -215,7 +225,7 @@ describe('member-vy-ports glossary wiring (#4043, step 3b)', () => {
     const attLineTr = makeHarness({
       isRecorder: false,
       terms,
-      answer: JSON.stringify({ segments: [{ n: 1, text: 'Connect with another system today.' }] }),
+      answer: echoing('Connect with another system today.'),
     });
     expect((await runTranscriptTranslation(attLineTr.deps, ORG_ID, ATTENDEE, MEETING_ID)).state).toBe('ready');
     expect(attLineTr.queries.map((q) => q.name)).not.toContain('meetings.glossary.for_meeting');

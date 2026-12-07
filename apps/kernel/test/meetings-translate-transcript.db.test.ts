@@ -96,7 +96,7 @@ suite("the member's Vy translating the transcript (E2, #3185)", () => {
     generate: async (_who, prompt) => {
       prompts.push(prompt.user);
       const data = /<subject-[0-9a-f]+>\n([\s\S]*?)\n<\/subject-[0-9a-f]+>/.exec(prompt.user)?.[1] ?? '[]';
-      const lines = JSON.parse(data) as Array<{ n: number; text: string }>;
+      const lines = JSON.parse(data) as Array<{ n: number; text: string; echo: number }>;
       const answered = await metered(
         'meetings.translate',
         async () => {
@@ -104,7 +104,8 @@ suite("the member's Vy translating the transcript (E2, #3185)", () => {
           for (const l of lines) seen.push(l.text);
           const segments = lines.flatMap((s) => {
             const text = transform(s.text, s.n);
-            return text === null ? [] : [{ n: s.n, text }];
+            // Each entry copies the first `echo` characters of its own text before the translation, as the prompt asks (#7168).
+            return text === null ? [] : [{ n: s.n, echo: Array.from(s.text.normalize('NFC').trimStart()).slice(0, s.echo).join(''), text }];
           });
           const usage = { inputTokens: prompt.expected?.inputTokens ?? 100, outputTokens: prompt.expected?.outputTokens ?? 60 };
           usedTokens += usage.inputTokens + usage.outputTokens;
