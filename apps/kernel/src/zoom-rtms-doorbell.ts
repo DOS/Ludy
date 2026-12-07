@@ -26,9 +26,10 @@ export interface ZoomRtmsSink {
 export interface ZoomRtmsDoorbellOptions {
   clientId: string;
   clientSecret: string;
-  // Finds the bot session the stream belongs to, or null for a stream that is not one of ours. Whoever wires it (#6152) must take the meeting and the token from the sealed bot session that meetings.bot.start
-  // made, never from the webhook body (a Zoom account is not mapped to an org; a wrong mapping would put one org's audio into another org's meeting), must make the doorbell idempotent per (meetingUuid,
-  // streamId) across restarts and kernels (the replay cache of the webhook is per process), and must refuse an empty streamId (this doorbell does).
+  // Finds the bot session the stream belongs to, or null for a stream that is not one of ours. Whoever wires it (#6152) must take the meeting and the token from the bot session that meetings.bot.start made,
+  // never from the webhook body (a Zoom account is not mapped to an org; a wrong mapping would put one org's audio into another org's meeting). The session keeps only a hash of its one-time grant, so the
+  // wiring has to carry the grant itself from the start. It must also make the doorbell idempotent per (meetingUuid, streamId) across restarts and kernels (the replay cache of the webhook is per process),
+  // and refuse an empty streamId (this doorbell does).
   resolveSinkToken: (stream: ZoomRtmsStreamRef) => Promise<ZoomRtmsSink | null> | ZoomRtmsSink | null;
   onGrant: (grant: string) => Promise<void> | void;
   onStreamEnded?: ((ended: ZoomRtmsStreamEndedEvent) => Promise<void> | void) | undefined;

@@ -6,7 +6,7 @@
 //   - The handshake signature Zoom's signaling server asks for (HMAC-SHA256 of `client_id,meeting_uuid,rtms_stream_id` under the app's client secret, hex) is computed HERE, so the bot container never holds the
 //     Zoom client secret. The container checks the same host list again on its side (apps/bot/src/grant.ts); the two lists are the same on purpose.
 //   - The result is the JSON the container reads once from its standard input (the BotGrant of apps/bot/src/grant.ts): the stream, the Ludy meeting it records into, the one-time token the bot redeems at
-//     /api/bot/exchange, and when it ends. The meeting and the token come from the bot session that meetings.bot.start made (the sealed row), never from the webhook body (#7099).
+//     /api/bot/exchange, and when it ends. The meeting and the token come from the bot session that meetings.bot.start made (which keeps only a hash of the token, so the wiring carries the token itself), never from the webhook body (#7099).
 //     The test apps/bot/test/grant-contract.test.ts feeds this output through the container's own parser and exchange, so the two sides cannot drift apart again.
 // Pure functions: no clock but the one passed in, no network, no database. Wiring them to the doorbell's notice (#6091) and to the bot session is a later step of #6152.
 import { createHmac } from 'node:crypto';

@@ -110,6 +110,13 @@ export const EXCEPTIONS = [
   },
   {
     rule: 'no-deep-import',
+    from: ['apps/bot/test/grant-contract.test.ts'],
+    to: '^apps/kernel/src/zoom-rtms-grant\\.ts$',
+    reason:
+      '#7099: the bot container\'s own parser and exchange read the text the kernel\'s pure grant minter (node:crypto only) writes, so the two sides cannot drift. Test code that never ships (the image drops apps/bot/test); this one file pair only.',
+  },
+  {
+    rule: 'no-deep-import',
     from: ['apps/kernel/test/command-labels.test.ts', 'apps/kernel/test/social-plan-export.db.test.ts'],
     to: '^apps/app/src/(lib/(audit|social-import|bank-statement)|i18n/messages/(vi|en))\\.ts$',
     reason:
