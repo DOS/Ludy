@@ -15,7 +15,7 @@ import { Card } from '@ludy/ui/components/card';
 import { Input } from '@ludy/ui/components/input';
 import { Label } from '@ludy/ui/components/label';
 import { NativeSelect, NativeSelectOption } from '@ludy/ui/components/native-select';
-import { ErrorText, RowsSkeleton } from './ui.tsx';
+import { ErrorText, Notice, RowsSkeleton } from './ui.tsx';
 import { useFormat } from '../i18n/provider.tsx';
 import { client, errorMessage, orpc, queryClient } from '../lib/api.ts';
 import { PHONE_TARGET } from '../lib/touch-target.ts';
@@ -73,6 +73,7 @@ export function HrSelfPitAuthorizationCard() {
   const [singleIncomeAttested, setSingleIncomeAttested] = useState<boolean>(true);
   const [employeeNote, setEmployeeNote] = useState('');
   const [pdfError, setPdfError] = useState<string | null>(null);
+  const [pdfNotice, setPdfNotice] = useState<string | null>(null);
   const [busyPdf, setBusyPdf] = useState(false);
   const [submittedNotice, setSubmittedNotice] = useState(false);
 
@@ -108,10 +109,12 @@ export function HrSelfPitAuthorizationCard() {
 
   const handleDownloadPdf = async (itemId: string) => {
     setPdfError(null);
+    setPdfNotice(null);
     setBusyPdf(true);
     try {
       const pdf = await client.hr.self.pitAuthorization.pdf({ itemId, includeSignTags: false });
       triggerPdfDownload(pdf.filename, pdf.pdfBase64);
+      setPdfNotice(pdf.filename);
     } catch (err) {
       setPdfError(errorMessage(err));
     } finally {
@@ -149,6 +152,7 @@ export function HrSelfPitAuthorizationCard() {
             onChange={(ev) => {
               setTaxYear(Number(ev.target.value));
               setSubmittedNotice(false);
+              setPdfNotice(null);
             }}
             data-testid="hr-my-pit-year"
           >
@@ -256,6 +260,11 @@ export function HrSelfPitAuthorizationCard() {
             </div>
             {submitMut.error && <ErrorText>{errorMessage(submitMut.error)}</ErrorText>}
             {pdfError && <ErrorText>{pdfError}</ErrorText>}
+            {pdfNotice && (
+              <div data-testid="hr-my-pit-pdf-notice">
+                <Notice>{td('pdfDownloaded', { filename: pdfNotice })}</Notice>
+              </div>
+            )}
           </form>
         </>
       )}

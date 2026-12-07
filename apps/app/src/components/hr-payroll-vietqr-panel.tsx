@@ -3,7 +3,7 @@
 // Non-custodial: generates standard NAPAS 247 (EMVCo QRIBFTTA) codes on explicit user click after step-up MFA,
 // keeps sensitive account numbers hidden until requested and cleared on hide/unmount, and never initiates transfers.
 import { useMutation } from '@tanstack/react-query';
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslations } from 'use-intl';
 import type { HrPayrollVietQrItem, HrPayrollVietQrList, HrPayrollVietQrStatus } from '@ludy/kernel-contract';
 import { Badge } from '@ludy/ui/components/badge';
@@ -55,15 +55,20 @@ export function HrPayrollVietQrPanel({
   const t = useTranslations('hrPayroll.vietqr');
   const f = useFormat();
 
+  const [trackedRunId, setTrackedRunId] = useState(runId);
   const [loadedData, setLoadedData] = useState<HrPayrollVietQrList | null>(null);
   const [statusFilter, setStatusFilter] = useState<StatusFilter>('all');
   const [bankFilter, setBankFilter] = useState('');
   const [revealedIds, setRevealedIds] = useState<ReadonlySet<string>>(() => new Set());
   const [paidIds, setPaidIds] = useState<ReadonlySet<string>>(() => new Set());
 
+  const loadReqRef = useRef(0);
+
   const load = useMutation({
-    mutationFn: () => client.hr.payroll.vietqrList({ runId }),
-    onSuccess: (result) => {
+    mutationFn: (vars: { targetRunId: string; requestId: number }) =>
+      client.hr.payroll.vietqrList({ runId: vars.targetRunId }),
+    onSuccess: (result, vars) => {
+      if (vars.targetRunId !== runId || vars.requestId !== loadReqRef.current) return;
       setLoadedData(result);
       setRevealedIds(new Set());
       setStatusFilter('all');
@@ -71,18 +76,23 @@ export function HrPayrollVietQrPanel({
     },
   });
 
-  useEffect(() => {
+  if (trackedRunId !== runId) {
+    setTrackedRunId(runId);
     setLoadedData(null);
     setRevealedIds(new Set());
     setPaidIds(new Set());
     setStatusFilter('all');
     setBankFilter('');
-    load.reset();
-    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }
+
+  useEffect(() => {
+    loadReqRef.current += 1;
   }, [runId]);
 
   const data = dataOverride ?? loadedData;
-  const stepUp = isStepUpRequired(load.error);
+  const loadPending = load.isPending && load.variables?.targetRunId === runId;
+  const loadError = load.error && load.variables?.targetRunId === runId ? load.error : null;
+  const stepUp = isStepUpRequired(loadError);
 
   const bankChoices = useMemo(() => {
     if (!data) return [];
@@ -119,12 +129,18 @@ export function HrPayrollVietQrPanel({
   };
 
   const hideLoaded = () => {
+    loadReqRef.current += 1;
     setLoadedData(null);
     setRevealedIds(new Set());
     setPaidIds(new Set());
     setStatusFilter('all');
     setBankFilter('');
     load.reset();
+  };
+
+  const triggerLoad = () => {
+    const requestId = (loadReqRef.current += 1);
+    load.mutate({ targetRunId: runId, requestId });
   };
 
   return (
@@ -147,11 +163,11 @@ export function HrPayrollVietQrPanel({
               type="button"
               variant="outline"
               className={PHONE_TARGET}
-              loading={load.isPending}
-              onClick={() => load.mutate()}
+              loading={loadPending}
+              onClick={triggerLoad}
               data-testid="hr-vietqr-generate"
             >
-              {load.isPending ? t('generating') : t('generate')}
+              {loadPending ? t('generating') : t('generate')}
             </Button>
           )}
           {data && !dataOverride && (
@@ -172,15 +188,15 @@ export function HrPayrollVietQrPanel({
         <div className="mt-3" data-testid="hr-vietqr-stepup">
           <StepUpPrompt
             action={t('stepUp')}
-            onVerified={() => load.mutate()}
+            onVerified={triggerLoad}
             onCancel={() => load.reset()}
           />
         </div>
       )}
 
-      {load.error && !stepUp && (
+      {loadError && !stepUp && (
         <div className="mt-3">
-          <ErrorText>{errorMessage(load.error)}</ErrorText>
+          <ErrorText>{errorMessage(loadError)}</ErrorText>
         </div>
       )}
 
@@ -205,9 +221,9 @@ export function HrPayrollVietQrPanel({
                 {data.skippedCount}
               </div>
             </div>
-            <div>
+            <div className="min-w-0">
               <div className="text-xs text-muted-foreground">{t('summaryMemo')}</div>
-              <div className="font-mono text-sm font-semibold text-foreground" data-testid="hr-vietqr-memo">
+              <div className="min-w-0 break-all font-mono text-sm font-semibold text-foreground" data-testid="hr-vietqr-memo">
                 {data.memo}
               </div>
             </div>
@@ -267,7 +283,7 @@ export function HrPayrollVietQrPanel({
                 return (
                   <Card
                     key={item.employeeId}
-                    className="flex flex-col justify-between gap-3 p-4"
+                    className="flex min-w-0 flex-col justify-between gap-3 p-4"
                     data-testid={`hr-vietqr-card-${item.employeeId}`}
                   >
                     <div className="space-y-2">
@@ -293,7 +309,7 @@ export function HrPayrollVietQrPanel({
                         </div>
                         <div className="mt-1 flex items-center justify-between gap-2">
                           <span className="text-muted-foreground">{t('memoLabel')}</span>
-                          <span className="font-mono font-medium text-foreground">{item.memo}</span>
+                          <span className="min-w-0 break-all text-right font-mono font-medium text-foreground">{item.memo}</span>
                         </div>
                         {item.maskedAccount && (
                           <div className="mt-1 flex items-center justify-between gap-2">
