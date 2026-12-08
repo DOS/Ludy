@@ -181,18 +181,23 @@ export const contractorCreate = defineCommand({
       })
       .execute();
 
+    const hasServiceCategory = input.serviceCategory !== undefined;
+    const hasNationalId = nationalIdSealed !== null;
+    const hasTaxCode = taxCodeSealed !== null;
+    const hasBankAccount = bankAccountSealed !== null;
+
     ctx.audit({
       contractorId,
       legalEntityId,
       residencyStatus: input.residencyStatus,
-      hasServiceCategory: input.serviceCategory !== undefined,
+      hasServiceCategory,
       displayName: auditValue(CONTRACTOR, 'display_name', input.displayName),
       email: auditValue(CONTRACTOR, 'email', input.email ?? null),
       phone: auditValue(CONTRACTOR, 'phone', input.phone ?? null),
       bankCode: auditValue(CONTRACTOR, 'bank_code', input.bankCode ?? null),
-      hasNationalId: nationalIdSealed !== null,
-      hasTaxCode: taxCodeSealed !== null,
-      hasBankAccount: bankAccountSealed !== null,
+      hasNationalId,
+      hasTaxCode,
+      hasBankAccount,
       notes: auditValue(CONTRACTOR, 'notes', input.notes ?? null),
     });
 
@@ -238,7 +243,10 @@ export const contractorUpdate = defineCommand({
         input.serviceCategory !== undefined ||
         input.email !== undefined ||
         input.phone !== undefined ||
-        input.notes !== undefined)
+        input.notes !== undefined ||
+        input.taxCode === null ||
+        input.bankAccount === null ||
+        input.bankCode === null)
     ) {
       throw new DomainError('HR_CONTRACTOR_ENDED', 409, 'Cộng tác viên này đã ngừng hợp tác');
     }

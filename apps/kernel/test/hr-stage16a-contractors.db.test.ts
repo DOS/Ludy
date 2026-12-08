@@ -417,6 +417,12 @@ suite('HR Stage 16A contractor directory, SubjectVault PII, 08/CK-TNCN & PDPL er
       contractorId: created1.contractorId,
       endedOn: '2026-06-01',
     });
+    // Ended contractor cannot clear sealed taxCode, bankAccount, or bankCode via API.
+    for (const clearPatch of [{ taxCode: null }, { bankAccount: null }, { bankCode: null }]) {
+      await expect(
+        o1.exec(o1.admin, 'hr.contractor.update', { contractorId: created1.contractorId, ...clearPatch }),
+      ).rejects.toMatchObject({ code: 'HR_CONTRACTOR_ENDED' });
+    }
     // Cannot erase as admin (owner only).
     await expect(
       o1.exec(o1.admin, 'hr.contractor.erase', { contractorId: created1.contractorId }, asMfa(o1.admin)),

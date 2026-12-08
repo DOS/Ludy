@@ -8,6 +8,7 @@ import { describe, expect, it, vi } from 'vitest';
 import type { HrContractorDetail, HrContractorSummary, LegalEntity } from '@ludy/kernel-contract';
 import { en } from '../src/i18n/messages/en.ts';
 import { vi as viMessages } from '../src/i18n/messages/vi.ts';
+import { formatDate } from '../src/lib/format.ts';
 
 vi.mock('@tanstack/react-router', () => ({
   Link: ({ children, to }: { children: ReactNode; to: string }) => <a href={to}>{children}</a>,
@@ -180,7 +181,7 @@ describe('HR Stage 16A contractor directory & 08/CK-TNCN UI (#7406)', () => {
       />,
     );
     expect(endedDetailHtml).toContain('hr-contractor-erase');
-    expect(endedDetailHtml).toContain('2025-01-01');
+    expect(endedDetailHtml).toContain(formatDate('2025-01-01', 'en'));
   });
 
   it('renders the 2-tab switcher (Monthly payroll / Contractors & seasonal) in HrPayrollContent', () => {
@@ -190,10 +191,10 @@ describe('HR Stage 16A contractor directory & 08/CK-TNCN UI (#7406)', () => {
     expect(viHtml).toContain('hr-payroll-tab-payroll');
     expect(viHtml).toContain('hr-payroll-tab-contractors');
     expect(viHtml).toContain(viMessages.hrPayroll.tabs.payroll);
-    expect(viHtml).toContain(viMessages.hrPayroll.tabs.contractors);
+    expect(viHtml.replaceAll('&amp;', '&')).toContain(viMessages.hrPayroll.tabs.contractors);
 
     const enHtml = renderWithLocale('en', <HrPayrollContent />);
     expect(enHtml).toContain(en.hrPayroll.tabs.payroll);
-    expect(enHtml).toContain(en.hrPayroll.tabs.contractors);
+    expect(enHtml.replaceAll('&amp;', '&')).toContain(en.hrPayroll.tabs.contractors);
   });
 });
