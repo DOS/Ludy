@@ -7,8 +7,8 @@
 //     item that has one;
 //   - the quote leaves out a negation of its sentence ("Không đồng ý với thứ Sáu" cited as "đồng ý với thứ Sáu"), or starts right after a negation word;
 //   - the quote is a bare thanks ("Cảm ơn anh"), which answers no item;
-//   - the quote is only our own item words (#7534): every word of it, thanks and polite words aside, is a word of the item's title, owner or due day, so it can be our own mail quoted back and not the
-//     customer's word ("Gửi hợp đồng bản cuối (Lan, thứ Sáu)" under an item of that very line). A quote with a word of its own ("OK", "đồng ý", "được") is not refused.
+//   - the quote is only our own item words (#7534): every word of it, a thanks and a form of address aside, is a word of the item's title, owner or due day, so it can be our own mail quoted back and not
+//     the customer's word ("Gửi hợp đồng bản cuối (Lan, thứ Sáu)" under an item of that very line). A quote with a word of its own ("OK", "ý", "được", a closing "nhé" or "ạ") is not refused.
 // "disputed" is never refused here: a quote that contradicts the item is what a dispute is. Pure and deterministic, no model, no clock; a text the checks cannot read is not refused.
 import { datesOrWeekdaysDiffer } from '../meeting-translation-dates.ts';
 import { negationFlipped } from '../translation-negation.ts';
@@ -17,7 +17,7 @@ import { numbersIn } from './meeting-summary.ts';
 import { decimalMoved } from './translation-decimals.ts';
 import { amountsDisagree } from './translation-amounts.ts';
 
-// The words of an action item the check reads; the item the caller holds also has an owner, which is not read here.
+// The words of an action item the check reads: its title and due day, and its owner for the own-words check (#7534).
 interface ReplyItemText {
   title: string;
   when: string;
@@ -61,10 +61,14 @@ function isBareThanks(quote: string, title: string): boolean {
   return rest.length <= 2 && !rest.some((word) => /\d/u.test(word) || titleWords.has(word));
 }
 
-// A quote made only of the item's own words (#7534): what is left after the thanks and the polite words is a non-empty run of words that all appear in the item's title, owner or due day. It may be
-// our own follow-up mail quoted back (an attribution in another locale, a client that quotes with `|`), so it grounds no "confirmed". A word the item does not hold ("ok", "đồng", "được") frees it.
+// The words that address a person: our own mail writes them too (a greeting), so they prove nothing about who wrote the quote. A closing particle ("nhé", "ạ", "dạ", "vâng") is not here: our item line
+// never holds one, so it is the customer's word and frees the quote.
+const ADDRESS = new Set(['anh', 'chị', 'em', 'bạn', 'ông', 'bà', 'cô', 'chú', 'you']);
+
+// A quote made only of the item's own words (#7534): what is left after a thanks and the forms of address are removed is a non-empty run of words that all appear in the item's title, owner or due day. It
+// may be our own follow-up mail quoted back (an attribution in another locale, a client that quotes with `|`), so it grounds no "confirmed". A word the item does not hold ("ok", "được", "nhé") frees it.
 function isOwnItemWords(item: ReplyItemText, quote: string): boolean {
-  const rest = wordsOf(quote.normalize('NFC').toLowerCase().replace(THANKS, ' ')).filter((word) => !POLITE.has(word));
+  const rest = wordsOf(quote.normalize('NFC').toLowerCase().replace(THANKS, ' ')).filter((word) => !ADDRESS.has(word));
   if (rest.length === 0) return false;
   const own = new Set(wordsOf(`${item.title} ${item.who ?? ''} ${item.when}`));
   return rest.every((word) => own.has(word));

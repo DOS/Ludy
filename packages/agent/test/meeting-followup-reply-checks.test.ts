@@ -81,8 +81,11 @@ describe('a confirmed badge never quotes our own item words (#7534)', () => {
     expect(confirm(contract, 'Gửi hợp đồng bản cuối (Lan, thứ Sáu)\nKhông được, dời sang tuần sau.', 'Gửi hợp đồng bản cuối (Lan, thứ Sáu)').items[0]).toEqual(noWord);
     expect(confirm(contract, '| 1. Gửi hợp đồng bản cuối (Lan, thứ Sáu)\nXin lỗi anh.', '1. Gửi hợp đồng bản cuối (Lan, thứ Sáu)').items[0]).toEqual(noWord);
     expect(confirm(contract, 'Lan thứ Sáu hợp đồng bản cuối gửi', 'Lan thứ Sáu hợp đồng bản cuối gửi').items[0]).toEqual(noWord);
-    // A polite word or a thanks around our own words does not make them the customer's.
-    expect(confirm(contract, 'Gửi hợp đồng bản cuối nhé anh.', 'Gửi hợp đồng bản cuối nhé').items[0]).toEqual(noWord);
+    // A form of address or a thanks around our own words does not make them the customer's.
+    expect(confirm(contract, 'Anh gửi hợp đồng bản cuối.', 'Anh gửi hợp đồng bản cuối').items[0]).toEqual(noWord);
+    // A numbered item: the figure is the item's own, so the own-words check (not the figure check) refuses it.
+    const crate = { title: 'Giao 1 thùng', who: 'Lan', when: '' };
+    expect(confirm(crate, 'Lan giao 1 thùng', 'Lan giao 1 thùng').items[0]).toEqual(noWord);
     expect(confirm(contract, 'Cảm ơn anh. Gửi hợp đồng bản cuối.', 'Cảm ơn anh. Gửi hợp đồng bản cuối').items[0]).toEqual(noWord);
   });
 
@@ -90,9 +93,11 @@ describe('a confirmed badge never quotes our own item words (#7534)', () => {
     expect(confirm(contract, 'OK, gửi hợp đồng bản cuối.', 'OK, gửi hợp đồng bản cuối').items[0]).toMatchObject({ status: 'confirmed' });
     expect(confirm(contract, 'Đồng ý với thứ Sáu nhé.', 'Đồng ý với thứ Sáu').items[0]).toMatchObject({ status: 'confirmed' });
     expect(confirm(contract, 'Vâng, được ạ.', 'Vâng, được ạ').items[0]).toMatchObject({ status: 'confirmed' });
+    // A closing particle is the customer's word (our item line never holds one), as the figure twin of #7190 keeps.
+    expect(confirm(contract, 'Gửi hợp đồng bản cuối nhé.', 'Gửi hợp đồng bản cuối nhé').items[0]).toMatchObject({ status: 'confirmed' });
   });
 
-  it('never touches a disputed badge, and leaves an empty rest to the thanks check', () => {
+  it('never touches a disputed badge, and leaves a quote of address words only to the other checks', () => {
     const out = checkFollowupReply(
       JSON.stringify({ items: [{ n: 1, status: 'disputed', r: 1, quote: 'Gửi hợp đồng bản cuối' }] }),
       [contract],
@@ -100,6 +105,7 @@ describe('a confirmed badge never quotes our own item words (#7534)', () => {
     );
     expect(out.items[0]).toMatchObject({ status: 'disputed' });
     expect(confirmationOffItem(contract, 'Dạ nhé anh.', 'Dạ nhé')).toBe(false);
+    expect(confirmationOffItem(contract, 'Anh ơi.', 'Anh')).toBe(false);
   });
 
   it('reads the owner and the due day of the item as its own words', () => {
