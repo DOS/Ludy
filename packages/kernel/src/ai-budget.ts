@@ -23,7 +23,7 @@ import {
   defineQuery,
   type CommandContext,
 } from "@ludy/kernel-runtime";
-import { AI_STEP_OUTCOMES, type AgentScope, type MemberRole } from "@ludy/db";
+import { AI_STEP_OUTCOMES, MEMBER_ROLES, type AgentScope, type MemberRole } from "@ludy/db";
 import { acquireAdvisoryXactLock, advisoryLockKey } from "./advisory-lock.ts";
 import { notifyMembers, ownersAndAdmins } from "./notifications.ts";
 
@@ -525,12 +525,13 @@ const stepCommand = (name: string, access: readonly MemberRole[] | "system") =>
           gateway_request_id: input.gatewayRequestId,
         })
         .execute();
-      ctx.audit({ feature: input.feature, module: input.module, outcome: input.outcome });
+      // No audit detail: the ledger row is the record, and the audit log is kept longer than the ledger.
       return { recorded: true };
     },
   });
 export const aiStepRecord = stepCommand("kernel.ai.step.record", "system");
-export const aiStepRecordMember = stepCommand("kernel.ai.step.record_member", AI_MEMBER_ROLES);
+// Every member role, a viewer included: the member Vy meters its calls for any member, and a viewer's calls must reach the ledger too.
+export const aiStepRecordMember = stepCommand("kernel.ai.step.record_member", MEMBER_ROLES);
 
 // Tells the org's owners and admins that a budget crossed its warning percentage ('warn') or 100% ('stop') this month,
 // once per budget, month and level (the notification's key). The crossing is read again from the database: the input

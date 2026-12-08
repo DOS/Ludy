@@ -30,8 +30,8 @@ CREATE INDEX IF NOT EXISTS ai_step_org_created_idx ON ludy_kernel.ai_step (org_i
 -- Serves the retention prune, which reads the oldest rows of every org.
 CREATE INDEX IF NOT EXISTS ai_step_created_idx ON ludy_kernel.ai_step (created_at);
 
-SELECT ludy_kernel.apply_tenant_rls('ludy_kernel.ai_step');
--- A step is written once and kept for the retention period; never edited in place.
+-- Append only: a tenant context can read and insert, never edit or delete a step (the retention prune and the org purge are definer functions).
+SELECT ludy_kernel.apply_tenant_rls('ludy_kernel.ai_step', true);
 REVOKE UPDATE ON ludy_kernel.ai_step FROM ludy_tenant;
 
 -- Deletes steps older than p_keep_days, at most p_batch rows per call, and returns how many it deleted. Maintenance across orgs with no tenant context:
