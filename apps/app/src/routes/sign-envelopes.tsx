@@ -199,7 +199,7 @@ function renderRecipientInitialsCell(
   }
   const visible = recipients.slice(0, 3);
   const overflow = Math.max(0, recipients.length - visible.length);
-  const fullLabel = recipients.map((r) => r.name).join(', ');
+  const fullLabel = recipients.map((r) => r.displayName).join(', ');
   return (
     <div
       className="flex items-center gap-2"
@@ -210,8 +210,8 @@ function renderRecipientInitialsCell(
         <div className="flex items-center -space-x-1.5" data-testid="sign-recipient-avatars">
           {visible.map((r, idx) => (
             <span
-              key={`${r.name}-${idx}`}
-              title={r.name}
+              key={`${r.displayName}-${idx}`}
+              title={r.displayName}
               className={cn(
                 'inline-flex size-7 items-center justify-center rounded-full border-2 border-card text-[11px] font-medium',
                 recipientAvatarToneClass(r.status),
@@ -2845,7 +2845,7 @@ export function SignEnvelopesPage() {
                                   {t('actions.downloadSealed')}
                                 </DropdownMenuItem>
                               ) : null}
-                              {canWriteSign ? (
+                              {canActOnEnvelope(item) ? (
                                 <DropdownMenuItem
                                   onClick={() => setMoveFolderTarget(item)}
                                   data-testid={`sign-row-move-folder-${item.id}`}

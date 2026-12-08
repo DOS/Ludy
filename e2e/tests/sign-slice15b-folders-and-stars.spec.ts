@@ -52,7 +52,7 @@ test('eSign Slice 15b: Folders, Starred filter, 5-column Documents table, Move-t
 }) => {
   test.setTimeout(120_000);
 
-  await signInNewUser(page, { email: newEmail('sign-15b'), name: 'Chủ doanh nghiệp' });
+  await signInNewUser(page, newEmail('sign-15b'));
   const slug = await createOrg(page, 'Ludy Sign 15b Studio');
   await enableSignApp(page, slug);
 
@@ -81,19 +81,18 @@ test('eSign Slice 15b: Folders, Starred filter, 5-column Documents table, Move-t
   const envelopeId = page.url().split('/').pop()!;
 
   // Add signer so recipient initials avatar appears on the list
-  const addSignerName = page.getByTestId('sign-signer-name-input');
-  if (await addSignerName.isVisible().catch(() => false)) {
-    await addSignerName.fill('Nguyễn Văn An');
-    const addSignerBtn = page.getByTestId('sign-add-signer-btn');
-    if (await addSignerBtn.isVisible().catch(() => false)) {
-      await addSignerBtn.click();
-    }
-  }
+  await expect(page.getByTestId('add-signer-form')).toBeVisible({ timeout: 20_000 });
+  await page.locator('#signer-name').fill('Nguyễn Văn An');
+  await page.locator('#signer-delivery').selectOption('link');
+  await page.getByRole('button', { name: 'Thêm người nhận' }).click();
+  await expect(page.getByTestId('signer-list')).toContainText('Nguyễn Văn An', { timeout: 15_000 });
 
   // Return to envelopes workspace
   await page.goto(`/o/${slug}/sign/envelopes`);
   await expect(page.getByTestId('sign-envelope-list')).toBeVisible({ timeout: 15_000 });
   await expect(page.getByTestId('sign-envelope-list')).toContainText('Hợp đồng thuê văn phòng Q1');
+  await expect(page.getByTestId('sign-recipient-avatars')).toContainText('NA');
+  await expect(page.getByTestId('sign-envelope-list')).toContainText('0/1');
 
   // 3. Toggle star on row and verify ★ Đã gắn sao filter pill
   const starBtn = page.getByTestId(`sign-row-star-${envelopeId}`);

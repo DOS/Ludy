@@ -62,6 +62,8 @@ vi.mock('../src/lib/api.ts', async () => {
     orpc: node([]),
     queryClient: new QC(),
     client: {},
+    clientForOrg: () => ({}),
+    orglessClient: {},
     getCurrentOrg: () => 'acme',
     errorMessage: (e: unknown) => String(e),
     isStepUpRequired: () => false,
@@ -134,10 +136,10 @@ const SAMPLE_ENVELOPES: SignEnvelopeSummary[] = [
     folderName: SAMPLE_FOLDERS[0]!.name,
     starred: true,
     recipients: [
-      { name: 'Nguyễn Văn An', initials: 'NA', status: 'signed' },
-      { name: 'Trần Thị Bình', initials: 'TB', status: 'pending' },
-      { name: 'Lê Minh Châu', initials: 'LC', status: 'declined' },
-      { name: 'Phạm Quốc Dũng', initials: 'PD', status: 'waiting' },
+      { displayName: 'Nguyễn Văn An', initials: 'NA', status: 'signed', signerRole: 'signer' },
+      { displayName: 'Trần Thị Bình', initials: 'TB', status: 'pending', signerRole: 'signer' },
+      { displayName: 'Lê Minh Châu', initials: 'LC', status: 'declined', signerRole: 'signer' },
+      { displayName: 'Phạm Quốc Dũng', initials: 'PD', status: 'waiting', signerRole: 'signer' },
     ],
   },
   {

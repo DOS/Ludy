@@ -172,7 +172,7 @@ export function SignFoldersBar({
                   {canWrite ? (
                     <DropdownMenu>
                       <DropdownMenuTrigger
-                        className="inline-flex h-full w-8 shrink-0 items-center justify-center rounded-r-lg text-muted-foreground hover:bg-muted/60 hover:text-foreground focus-visible:outline-none focus-visible:ring-3 focus-visible:ring-ring/50"
+                        className="inline-flex h-full w-8 shrink-0 items-center justify-center rounded-r-lg text-muted-foreground hover:bg-muted/60 hover:text-foreground focus-visible:outline-none focus-visible:ring-3 focus-visible:ring-ring/50 max-md:min-w-11"
                         aria-label={t('folders.menuLabel', { name: folder.name })}
                         onClick={(event) => event.stopPropagation()}
                         data-testid={`sign-folder-menu-${folder.id}`}
