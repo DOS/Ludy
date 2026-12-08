@@ -68,7 +68,11 @@ function moneyScalePhrasesIn(text: string): string[] {
       if (at + phrase.length < normalized.length && /^\p{L}/u.test(normalized.slice(at + phrase.length, at + phrase.length + 2))) continue;
       found = true;
       const start = Math.max(0, at - 120);
-      const prefix = start > 0 ? `a${normalized.slice(start, at)}` : normalized.slice(0, at);
+      let prefix = normalized.slice(start, at);
+      if (start > 0) {
+        const isWordChar = /[\p{L}\p{N}]$/u.test(normalized.slice(Math.max(0, start - 2), start));
+        prefix = (isWordChar ? 'a' : ' ') + prefix;
+      }
       const lead = LEADING_NUM_WORDS_RE.exec(prefix)?.[1];
       out.push(lead ? `${lead.trim().replace(/\s+/gu, ' ')} ${clean}` : clean);
     }
