@@ -10521,7 +10521,6 @@ export const vi = {
       blockedForbidden: 'Bạn chưa được bật quyền dùng Vy để tóm tắt nhanh.',
       blockedPaused: 'Vy đang tạm dừng nên tạm không tạo tóm tắt nhanh.',
       blockedBudget: 'Ngân sách AI tháng này đã hết nên tạm không tạo tóm tắt bằng Vy.',
-      recorderOnlyNote: 'Thẻ cập nhật nhanh chỉ dành cho người đọc vắng mặt; bạn là người ghi cuộc họp nên không cần thẻ này.',
       failed: 'Không tạo được bản cập nhật nhanh.',
       codes: {
         default: 'Không tạo được bản cập nhật nhanh.',
