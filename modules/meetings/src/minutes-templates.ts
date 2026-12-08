@@ -66,6 +66,8 @@ export const minutesTemplateCreate = defineCommand({
     const sections = assignSectionKeys([], input.sections);
     // A new template has no keys to keep: one sent with a key is a request for a section that does not exist.
     if (sections === null) throw invalidSections();
+    // Serialize concurrent template creations per org so two admins at 49 active templates cannot both pass the cap (#7526).
+    await sql`SELECT pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtextextended(${`meetings.minutes_template:${ctx.orgId}`}, 0))`.execute(ctx.trx);
     const active = await ctx.trx
       .selectFrom('ludy_meetings.minutes_template')
       .select(sql<string>`count(*)::text`.as('n'))
