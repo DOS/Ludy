@@ -1637,10 +1637,10 @@ export async function runMeetingProcedure(deps: MeetingSummaryDeps, orgId: strin
       const bound = bindPorts({ orgId, memberUserId: actor.userId }, { model, memory: nothingToRemember, knowledge: noKnowledge });
       answer = (await withDeadline(withAiScope({ orgId, memberRunId: runId, meter }, () => draftProcedure({ segments, language: facts.language }, bound)), timeoutMs)).answer;
     } catch (error: unknown) {
-      // An answer that could not be read, or that holds no procedure, or none that passed the checks, is "no proposal", not a failure of the service; nothing is kept for the save.
+      // An answer that holds no procedure, or none that passed the checks, is "no proposal", not a failure of the service; nothing is kept for the save. An answer that could not be read at all is a failure of the run (its
+      // code is stored and shown in its own words, #7383): saying "no procedure in this meeting" about a malformed answer would tell the recorder something the model never judged.
       if (error instanceof ProcedureError && error.code === 'PROCEDURE_UNPARSABLE') {
-        await fail('PROCEDURE_UNPARSABLE');
-        return empty();
+        return await fail('PROCEDURE_UNPARSABLE');
       }
       if (error instanceof ProcedureError && error.code === 'PROCEDURE_EMPTY') {
         await storeNothing(0);
@@ -3056,14 +3056,18 @@ export async function runTranscriptTranslation(deps: TranscriptTranslationDeps, 
       const ports: Ports = { model, memory: nothingToRemember, knowledge: noKnowledge };
       const bound = bindPorts({ orgId, memberUserId: actor.userId }, ports);
       for (const lines of planTranscriptChunks(source.lines)) {
-        try {
-          const done = await withDeadline(
+        const ask = () =>
+          withDeadline(
             withAiScope({ orgId, memberRunId: runId, meter }, () => translateTranscriptChunk({ lines, from: started.from, to: started.to, ...(glossary ? { glossary } : {}) }, bound)),
             timeoutMs,
           );
+        try {
+          // One transient bad answer (not the JSON asked for, or cut short) is asked again once before the chunk is refused (#7159): the second call is a second metered call, behind the same meter and budget
+          // as the first, so a spent budget stops it as it stops any call.
+          const done = await ask().catch((error: unknown) => (error instanceof TranslationError ? ask() : Promise.reject(error)));
           parts.push(...done.parts);
         } catch (error: unknown) {
-          // An answer that cannot be used at all (not the JSON asked for, no line that survived the checks, a line too long) is final for these lines, as a line the checks refused is: they are
+          // An answer that cannot be used at all, twice running (not the JSON asked for, no line that survived the checks, a line too long) is final for these lines, as a line the checks refused is: they are
           // kept as lines that could not be translated, so one odd line cannot hold the rest of the transcript back by being asked again for ever. A failure of the call itself (a timeout,
           // the provider, the budget) keeps nothing and is retried by the next click.
           if (error instanceof TranslationError) {

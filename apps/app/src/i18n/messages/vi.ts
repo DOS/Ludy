@@ -10430,7 +10430,7 @@ export const vi = {
     // Vy của chính người ghi liệt kê mỗi người nói đã cam kết hay quyết định gì, khi bấm (#3954).
     commitments: {
       title: 'Ai cam kết làm gì',
-      desc: 'Vy đọc bản ghi lời nói và liệt kê, với mỗi người nói, việc họ nói sẽ làm và điều họ nói đã quyết định. Mỗi dòng mở bản ghi lời nói đúng chỗ họ nói. Không có gì được lưu, chia sẻ hay thành việc cần làm từ đây. Vy có thể sai.',
+      desc: 'Vy đọc bản ghi lời nói và liệt kê, với mỗi người nói, việc họ nói sẽ làm và điều họ nói đã quyết định. Mỗi dòng mở bản ghi lời nói đúng chỗ họ nói. Không có gì được lưu, chia sẻ hay thành việc cần làm từ đây. Vy có thể sai: một dòng vẫn có thể bỏ sót điều kiện ("nếu khách đồng ý") hay việc đó của ai, nên hãy mở dòng đó ra xem.',
       button: 'Liệt kê cam kết',
       restart: 'Hỏi lại',
       running: 'Vy đang đọc bản ghi lời nói…',
@@ -10639,6 +10639,7 @@ export const vi = {
       who: 'Người làm: {who}',
       open: 'Mở bản ghi lời nói ở {time}',
       found: '{count, plural, other {# bước}}',
+      order: 'Vy xếp các bước theo thứ tự việc diễn ra, không nhất thiết theo thứ tự trong bản ghi lời nói. Hãy xem giờ ghi cạnh từng bước.',
       dropped: 'Đã bỏ {count} bước của Vy vì không qua được các bước kiểm tra.',
       empty: 'Vy không thấy quy trình nào trong cuộc họp này.',
       refused: 'Các bước Vy viết không qua được các bước kiểm tra nên chưa có đề xuất nào. Hãy thử lại, hoặc đọc bản ghi lời nói.',
@@ -10656,6 +10657,7 @@ export const vi = {
         PROCEDURE_TOO_LONG: 'Bản ghi lời nói quá dài để Vy đọc một lần.',
         PROCEDURE_NO_TRANSCRIPT: 'Chưa có bản ghi lời nói.',
         PROCEDURE_BUSY: 'Đang có một lần chạy. Hãy đợi một lát.',
+        PROCEDURE_UNPARSABLE: 'Câu trả lời của Vy không đọc được nên chưa có đề xuất, chưa phải là cuộc họp không có quy trình. Hãy thử lại.',
       },
     },
     salesInsight: {
