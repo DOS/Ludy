@@ -9970,6 +9970,8 @@ export const en = {
       linkLabel: 'Client portal link',
       openProject: 'Open project & Client Portal',
       warning: 'Review carefully and remove any internal numbers, sensitive context, or team-only notes before saving this draft to the client portal.',
+      leftOutSummary: 'The meeting summary is internal and is not copied in.',
+      leftOutLines: '{count} decision or item line(s) with an amount or a contact were left out; add what the client should read yourself.',
       vyRewriteBtn: 'Rewrite for client with Vy',
       vyRewriting: 'Vy is rewriting...',
       vyBadge: 'Vy draft',

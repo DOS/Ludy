@@ -49,6 +49,14 @@ export type MeetingPortalUpdateProject = z.infer<typeof zMeetingPortalUpdateProj
 export const zMeetingPortalUpdateDraftContent = z.strictObject({
   title: z.string().max(MEETING_PORTAL_UPDATE_TITLE_MAX),
   bodyMd: z.string().max(MEETING_PORTAL_UPDATE_BODY_MAX),
+  // What the default draft left out of the minutes (#7194): the free-text summary is internal talk and is not prefilled, and a decision or an item that holds a way to reach someone or an amount is not either.
+  // The person is told, and writes in what the customer should read.
+  leftOut: z
+    .strictObject({
+      summary: z.boolean(),
+      lines: z.number().int().min(0).max(MEETING_PORTAL_UPDATE_DECISIONS_MAX + MEETING_PORTAL_UPDATE_ITEMS_MAX),
+    })
+    .optional(),
 });
 export type MeetingPortalUpdateDraftContent = z.infer<typeof zMeetingPortalUpdateDraftContent>;
 
@@ -117,6 +125,34 @@ export interface DeterministicPortalUpdateDraftInput {
   items: readonly { title: string; whenDate: string | null }[];
 }
 
+// A way to reach someone (an address, a link, a long run of digits such as a phone number) or an amount (a figure with a currency, a percent or a scale word): a line that holds one is not copied into text a customer
+// reads, because minutes of an internal meeting carry prices, discounts and contacts that were agreed for someone else. A line the team means to share is written in by the person, who sees what was left out.
+const NUMBER_WORD = '(?:một|hai|ba|bốn|năm|sáu|bảy|tám|chín|mười|mấy|vài|nhiều|one|two|three|four|five|six|seven|eight|nine|ten)';
+const CONTACT_OR_AMOUNT = new RegExp(
+  [
+    '@',
+    'https?:\\/\\/',
+    'www\\.',
+    '[\\p{L}\\p{N}-]+\\.(?:com|vn|net|org|io|app|ly|me|co)(?![\\p{L}])',
+    '\\d{6,}',
+    '\\d(?:[ .\\-]?\\d){6,}',
+    '\\d{1,3}(?:[.,]\\d{3})+(?!\\d)',
+    '[$€₫]\\s*\\d',
+    '(?<![\\p{L}])(?:usd|eur|vnd|vnđ)\\s*\\d',
+    '\\d\\s*(?:%|đồng(?!\\s+ý)|dong|đ|₫|vnd|vnđ|usd|eur|k|tr|triệu|tỷ|tỉ|nghìn|ngàn|trăm|million|billion|thousand|bn|đô|dollars?|euro)(?![\\p{L}])',
+    '(?<![\\p{L}])phần\\s+trăm(?![\\p{L}])',
+    '(?<![\\p{L}])(?:nghìn|ngàn|million|billion|thousand)(?![\\p{L}])',
+    `(?<![\\p{L}])${NUMBER_WORD}\\s+(?:triệu|tỷ|tỉ|trăm)(?![\\p{L}])`,
+  ].join('|'),
+  'iu',
+);
+// A dotted date such as 20.10.2026 is a date, not a phone number.
+const DOTTED_DATE = /(?<![\p{N}])\d{1,2}\.\d{1,2}\.\d{2,4}(?![\p{N}])/gu;
+
+function holdsContactOrAmount(text: string): boolean {
+  return CONTACT_OR_AMOUNT.test(text.normalize('NFC').replace(DOTTED_DATE, ' '));
+}
+
 function formatDayDisplay(date: string, language: 'vi' | 'en'): string {
   const m = /^(\d{4})-(\d{2})-(\d{2})$/u.exec(date);
   if (!m) return plainLine(date, 20);
@@ -147,19 +183,20 @@ export function buildDeterministicPortalUpdateDraft(
   const title = plainLine(rawHeading, MEETING_PORTAL_UPDATE_TITLE_MAX);
 
   const sections: string[] = [];
-  const cleanSummary = plainText(input.summary, 2400).text;
-  if (cleanSummary) {
-    sections.push(
-      lang === 'vi'
-        ? `Tóm tắt trao đổi:\n${cleanSummary}`
-        : `Meeting summary:\n${cleanSummary}`,
-    );
-  }
+  // The free-text summary is the team's own account of the talk and is not prefilled (#7194); only what the meeting decided and the accepted items go in, and only when they hold no contact or amount.
+  const summaryLeftOut = plainText(input.summary, 2400).text !== '';
+  let linesLeftOut = 0;
+  const shareable = (text: string): boolean => {
+    if (!holdsContactOrAmount(text)) return true;
+    linesLeftOut += 1;
+    return false;
+  };
 
   const decisions = input.decisions
     .slice(0, MEETING_PORTAL_UPDATE_DECISIONS_MAX)
     .map((d) => plainLine(d, 300))
-    .filter(Boolean);
+    .filter(Boolean)
+    .filter(shareable);
   if (decisions.length > 0) {
     const header = lang === 'vi' ? 'Các nội dung đã thống nhất:' : 'Agreed decisions:';
     sections.push([header, ...decisions.map((d) => `- ${d}`)].join('\n'));
@@ -169,7 +206,7 @@ export function buildDeterministicPortalUpdateDraft(
     .slice(0, MEETING_PORTAL_UPDATE_ITEMS_MAX)
     .map((item) => {
       const text = plainLine(item.title, 260);
-      if (!text) return '';
+      if (!text || !shareable(text)) return '';
       if (item.whenDate) {
         const due = formatDayDisplay(item.whenDate, lang);
         return lang === 'vi' ? `- ${text} (dự kiến ${due})` : `- ${text} (target ${due})`;
@@ -189,5 +226,5 @@ export function buildDeterministicPortalUpdateDraft(
       ? rawBody
       : bodyPoints.slice(0, MEETING_PORTAL_UPDATE_BODY_MAX).join('').trim();
 
-  return { title, bodyMd };
+  return { title, bodyMd, leftOut: { summary: summaryLeftOut, lines: linesLeftOut } };
 }
