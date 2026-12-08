@@ -125,7 +125,8 @@ describe('cancel an approved supplier payment, and name a stale one (#7272)', ()
     expect(plain).toContain('data-testid="supplier-payment-cancel-form"');
     expect(plain).toContain('data-testid="supplier-payment-cancel-reason"');
     const confirm = /<button[^>]*data-testid="supplier-payment-cancel-confirm"[^>]*>/.exec(plain)?.[0] ?? '';
-    expect(confirm).toContain('disabled');
+    // The attribute itself, not the `disabled:` utility classes in the class list.
+    expect(confirm).toMatch(/ disabled(?:=""| |>)/);
     expect(plain).toContain('can be asked for again from the invoice');
     expect(plain).not.toContain('already made');
     expect(open({ ...base, exportedAt: '2026-12-02T03:00:00.000Z', exportCount: 1 })).toContain('already made');
