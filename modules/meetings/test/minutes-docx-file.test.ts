@@ -271,3 +271,16 @@ describe('minutesFilename', () => {
     expect(zMinutesDocx.safeParse({ filename: longEn, mimeType: MINUTES_DOCX_MIME, bytes: 1, contentBase64: 'AA==' }).success).toBe(true);
   });
 });
+
+describe('the line for the other attendees (#7421)', () => {
+  const texts = (over: Partial<MinutesDoc>) => [...documentXml(doc(over)).matchAll(/<w:t xml:space="preserve">([^<]*)<\/w:t>/gu)].map((m) => m[1]);
+
+  it('prints a dotted line after the attendees when asked, in both languages, and nothing when not', () => {
+    const vi = texts({ attendees: ['Nguyễn Văn Lan'], otherAttendees: true });
+    const at = vi.indexOf('• Nguyễn Văn Lan (Người ghi biên bản)');
+    expect(vi.slice(at + 1, at + 3)).toEqual(['Thành phần khác: ', '………………………………']);
+    const en = texts({ language: 'en', attendees: ['Alice'], otherAttendees: true });
+    expect(en).toContain('Other attendees: ');
+    expect(texts({}).join('|')).not.toContain('Thành phần khác');
+  });
+});
