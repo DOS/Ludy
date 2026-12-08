@@ -39,6 +39,8 @@ describe('looksLikeQuestion', () => {
       'Chưa ai gửi lại báo giá cho em',
       'Chả ai nhận cuộc gọi hôm đó',
       'Không có ai ở đó vào chủ nhật',
+      'Đâu có ai nhận cuộc gọi hôm đó',
+      'Không phải ai khác gửi mà là em',
       'Ai cũng biết giá đã tăng',
       'Bao nhiêu cũng được, miễn là đúng hạn',
       'Dù thế nào em cũng sẽ gửi',
