@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // The text a meeting's results were copied into roadmap signals and triage items goes with the meeting (#6037, step 2) on PostgreSQL 17: a roadmap signal's quote becomes NULL (the signal stays, with its counts) and a
 // triage item's title becomes the mark and its description NULL (its status, priority and a decline reason a person typed stay), on the recorder's delete, an owner's compliance delete, the recorder's redaction, the text
-// retention purge and the draft retention purge, for that meeting's rows of that org only: another meeting's rows, another org's rows with the very same source id and a manual item stay; the audit rows hold counts, never text;
+// retention purge and (for the signal quote and the triage text only, #7594) the draft retention purge, for that meeting's rows of that org only: another meeting's rows, another org's rows with the very same source id and a manual item stay; the audit rows hold counts, never text;
 // a backfill clears the copies of meetings deleted before; and the definer refuses a member who is neither the recorder nor an owner or admin, and a context with no org.
 // Set LUDY_TEST_ADMIN_URL (or CROVE_TEST_ADMIN_URL) to a superuser URL; each run makes its own database.
 import { createHash, randomBytes, randomUUID } from 'node:crypto';

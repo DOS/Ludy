@@ -5,7 +5,8 @@
 -- longer holds, and expiring draft lines removes nothing a copy of published minutes was made from. Each copy source was read: the deal-update note (meetings.deal_update.facts reads stage 'published' only) and the client-portal
 -- update draft (meetings.portal_update.facts reads stage 'published' only) are made from published minutes, so a draft shred leaves them. The roadmap signal quote and the triage item text are made from formatMeetingTaskSource,
 -- which reads the draft summary, decisions and action items before the published ones, so a draft shred still clears those two. This restates their two statements from
--- 20270511030000_ludy_meetings_portal_update_clear.sql in a worker-only definer for the draft shred; ludy_meetings.meeting_copies_clear(uuid) is unchanged and still serves a delete, a redaction, the text shred and the replay.
+-- 20270511030000_ludy_meetings_portal_update_clear.sql in a worker-only definer for the draft shred (it still runs when the purge deleted only a live line or a chapter, and then also clears a signal or an item made from
+-- published minutes, which no source link tells apart); ludy_meetings.meeting_copies_clear(uuid) is unchanged and still serves a delete, a redaction, the text shred and the replay.
 SET LOCAL lock_timeout = '2s';
 
 CREATE OR REPLACE FUNCTION ludy_meetings.meeting_draft_copies_clear(p_meeting uuid)
