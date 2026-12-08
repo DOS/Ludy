@@ -98,6 +98,8 @@ function assertLabeledControls(labelHtml: string, forms: readonly string[], expe
   for (const form of forms) {
     for (const tagMatch of form.matchAll(/<(input|select)\b[^>]*>/g)) {
       const tag = tagMatch[0];
+      // The date field's hidden picker (aria-hidden, in no form, never focused) is not a control a person meets.
+      if (tag.includes('aria-hidden="true"')) continue;
       controlCount += 1;
       const id = /\bid="([^"]+)"/.exec(tag)?.[1];
       expect(id, `control missing id: ${tag}`).toBeTruthy();

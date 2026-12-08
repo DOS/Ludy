@@ -312,6 +312,7 @@ describe('@ludy/mod-projects (#2591)', () => {
       'projects.github.outbound_context',
       'projects.github.sync_log',
       'projects.github.task_links',
+      'projects.goal.ai_checkin_source',
       'projects.goal.checkins',
       'projects.goal.list',
       'projects.issue.triage_suggest_source',

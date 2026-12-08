@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Spoken cues to Vy (#4807, plan docs/plan/meetings.md L19). "Vy ơi, ghi lại việc này cho anh Nam, hạn thứ Sáu" said in a meeting lands in the transcript, and until now the summary may or may not pick it
+// Spoken cues to Vy (#4807, plan docs/plan/meetings.md L24). "Vy ơi, ghi lại việc này cho anh Nam, hạn thứ Sáu" said in a meeting lands in the transcript, and until now the summary may or may not pick it
 // up. Here CODE (no model, no AI budget) finds the explicit cues in the transcript lines the recorder reads and the recorder's own click turns each into a DRAFT action item.
 //
 // meetings.voice_cue.draft   the recorder's click: Vietnamese "Vy ơi, ghi lại / ghi chú / ghi nhớ / lưu lại / nhắc (việc, nhở)" (with or without marks and capitals) and English "Vy, note / remind (me, us)" (also "hey

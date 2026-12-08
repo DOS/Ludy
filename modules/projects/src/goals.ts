@@ -45,6 +45,7 @@ import {
 import { money } from '@ludy/l10n-vn';
 import { DomainError, defineCommand, defineQuery, type QueryContext } from '@ludy/kernel-runtime';
 import { projectsManifest } from './manifest.ts';
+import { loadProjectsAiMeta } from './roadmap.ts';
 import {
   MANAGERS,
   READERS,
@@ -1700,4 +1701,91 @@ export const projectGoalCommands = [
   projectGoalCheckin,
 ];
 
-export const projectGoalQueries = [projectsSettingsGet, projectGoalList, projectGoalCheckins];
+export interface ProjectGoalAiCheckinSource {
+  goal: ProjectGoalView;
+  childKrs: ProjectGoalView[];
+  recentCheckins: Array<{
+    occurredAt: string;
+    health: ProjectGoalHealth;
+    progressPct: string | null;
+    currentValue: string | null;
+    hasNote: boolean;
+  }>;
+  aiStopped: boolean;
+  aiBudgetSpent: boolean;
+}
+
+export const projectGoalAiCheckinSource = defineQuery({
+  name: 'projects.goal.ai_checkin_source',
+  input: zProjectGoalCheckinsInput,
+  access: READERS,
+  handler: async (ctx, input): Promise<ProjectGoalAiCheckinSource> => {
+    userOf(ctx.actor);
+    await assertProjectsGoalsEnabled(ctx.trx, ctx.orgId);
+
+    const goal = await loadSingleGoalView(ctx, input.goalId);
+
+    let childKrs: ProjectGoalView[] = [];
+    if (goal.parentGoalId === null) {
+      const childRows = await ctx.trx
+        .selectFrom('ludy_projects.project_goal')
+        .selectAll()
+        .where('org_id', '=', ctx.orgId)
+        .where('parent_goal_id', '=', goal.id)
+        .where('status', '!=', 'archived')
+        .orderBy('created_at', 'asc')
+        .limit(PROJECT_GOAL_MAX_ACTIVE_CHILDREN)
+        .execute();
+      if (childRows.length > 0) {
+        childKrs = await computeGoalRollupsAndViews(ctx, childRows as unknown as GoalRow[]);
+      }
+    }
+
+    const { rows: events } = await sql<{
+      occurred_at: Date;
+      detail: Record<string, unknown> | null;
+    }>`
+      SELECT e.occurred_at,
+             e.detail
+        FROM ludy_kernel.audit_event e
+       WHERE e.org_id = ${ctx.orgId}::uuid
+         AND e.occurred_at >= ${new Date(goal.createdAt)}
+         AND e.command = 'projects.goal.checkin'
+         AND e.target_type = 'projects.project_goal'
+         AND e.target_id = ${goal.id}::uuid
+         AND e.outcome = 'ok'
+       ORDER BY e.occurred_at DESC, e.id DESC
+       LIMIT 5`.execute(ctx.trx);
+
+    const recentCheckins = events.map((ev) => {
+      const detail = ev.detail && typeof ev.detail === 'object' ? ev.detail : null;
+      const health: ProjectGoalHealth = isProjectGoalHealth(detail?.health) ? detail.health : 'on_track';
+      const progressPct = typeof detail?.progressPct === 'string' ? detail.progressPct : null;
+      const currentValue = typeof detail?.currentValue === 'string' ? detail.currentValue : null;
+      const hasNote = detail?.hasNote === true;
+      return {
+        occurredAt: new Date(ev.occurred_at).toISOString(),
+        health,
+        progressPct,
+        currentValue,
+        hasNote,
+      };
+    });
+
+    const aiMeta = await loadProjectsAiMeta(ctx.trx, ctx.orgId);
+    return {
+      goal,
+      childKrs,
+      recentCheckins,
+      aiStopped: aiMeta.aiStopped,
+      aiBudgetSpent: aiMeta.aiBudgetSpent,
+    };
+  },
+});
+
+export const projectGoalQueries = [
+  projectsSettingsGet,
+  projectGoalList,
+  projectGoalCheckins,
+  projectGoalAiCheckinSource,
+];

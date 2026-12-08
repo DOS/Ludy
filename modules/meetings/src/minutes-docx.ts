@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// The published biên bản as a Word file (#4774, plan docs/plan/meetings.md L17), the module's side.
+// The published biên bản as a Word file (#4774, plan docs/plan/meetings.md L23), the module's side.
 //
 // meetings.minutes_docx.download   the file of the minutes a reader of the meeting may read: the published result (summary, decisions) and the published action items, laid out as the printable page does
 //                                  and per the meeting's template (a built-in one, or the meeting's own copy of an organization's). A sensitive read: each one leaves an audit row naming the meeting, and

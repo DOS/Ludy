@@ -188,6 +188,16 @@ suite('The week\'s meeting load (#4770)', () => {
     await expect(load('lan')).rejects.toMatchObject({ code: 'FORBIDDEN' });
   });
 
+  it('counts a series the recorder sat alone in even when they are also in their own reader list (#7419), and says nothing of a cut for a small org (#7420)', async () => {
+    const own = randomUUID();
+    await weekly('Họp tự thêm mình', own, 3, { recorder: 'owner', readers: ['owner'], visibility: 'attendees', seconds: 1800 });
+    const owner = await load('owner');
+    const found = owner.series.find((s) => s.seriesId === own);
+    expect(found).toMatchObject({ meetings: 3, soloMeetings: 3 });
+    expect(found?.signals).toContain('few_people');
+    expect(owner.readCut).toBeUndefined();
+  });
+
   it('leaves an audit row for the read, with no figure or title in it', async () => {
     await load('owner');
     const audit = await sqlAdmin<{ row: string }>(`SELECT audit_event::text AS row FROM ludy_kernel.audit_event WHERE org_id = $1 AND audit_event::text LIKE '%meetings.load.week%'`, [orgId]);

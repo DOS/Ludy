@@ -53,6 +53,7 @@ import {
   CommitmentsError, listCommitments, FollowupNoteError, draftFollowupPersonalNote,
   FollowupReplyError, checkMeetingFollowupReplies, serializeFollowupReplySubject,
   OpenPointsError, ProcedureError, draftProcedure, type MeetingProcedureAnswer, listOpenPoints,
+  titleTranscriptFits, commitmentsTranscriptFits, openPointsTranscriptFits, procedureTranscriptFits,
   CatchUpError, writeCatchUp, NotesMinutesError, draftMinutesFromNotes,
   SalesInsightError, analyzeSalesInsight, computeCustomerTalkShare,
   TemplateSuggestError, suggestMeetingTemplate, QuoteCheckError, checkQuoteAgainstMinutes, serializeQuoteCheckSubject,
@@ -737,11 +738,31 @@ export async function runMeetingTitle(deps: MeetingSummaryDeps, orgId: string, a
   const ticket = deps.budget.take(orgId, actor.userId);
   if (!ticket.allowed) throw new DomainError('TITLE_BUSY', 429, 'Vy is busy; try again in a few minutes', { retryAfterSeconds: ticket.retryAfterSeconds });
   try {
+    // Too long to send is refused before a run exists, by the measure the agent refuses by, so the click leaves no failed run row and does not lock the audio (#7382); the ticket goes back, no call was made.
+    let fits = true;
+    try {
+      const early = await deps.runtime.query<Transcript>('meetings.transcript.get', { meetingId }, as);
+      const earlySegments = early.segments.map((s) => ({ startSeconds: s.startSeconds, endSeconds: s.endSeconds, speakerLabel: s.speakerLabel, text: s.text }));
+      fits = titleTranscriptFits(earlySegments);
+    } catch (error: unknown) {
+      // No lines yet (a recording still being transcribed, or none): the start command says which, and gives the ticket back itself. Any other failure here made no run and no call, so the ticket goes back.
+      if (!(error instanceof DomainError && error.code === 'TRANSCRIPT_EMPTY')) {
+        ticket.refund?.();
+        throw error;
+      }
+    }
+    if (!fits) {
+      ticket.refund?.();
+      console.error('[meetings-title] run not started: TITLE_TOO_LONG');
+      return failed('TITLE_TOO_LONG');
+    }
     // The checks come first: the switch, vy.use, the kill switches (the member's own Vy's included) and the budget. A refusal here has made no run and no call.
     let started: { meetingId: string; runId: string };
     try {
       started = await deps.runtime.execute<{ meetingId: string; runId: string }>('meetings.title.start', { meetingId }, as);
     } catch (error: unknown) {
+      // The run was not started: no run, no model call, so the rate ticket is given back (#7382).
+      ticket.refund?.();
       if (error instanceof DomainError && (error.code === 'AI_BUDGET_EXHAUSTED' || error.code === 'VY_RUN_BUSY')) {
         const errorCode = error.code === 'VY_RUN_BUSY' ? 'TITLE_BUSY' : error.code;
         console.error(`[meetings-title] run not started: ${errorCode}`);
@@ -769,6 +790,8 @@ export async function runMeetingTitle(deps: MeetingSummaryDeps, orgId: string, a
       const bound = bindPorts({ orgId, memberUserId: actor.userId }, { model, memory: nothingToRemember, knowledge: noKnowledge });
       answer = (await withDeadline(withAiScope({ orgId, memberRunId: runId, meter }, () => suggestMeetingTitles({ segments, language: meeting.language, glossary }, bound)), timeoutMs)).answer;
     } catch (error: unknown) {
+      // Refused before the model was asked (no transcript, or one too long to send): no call was made, so the rate ticket is given back (#7382).
+      if (error instanceof TitleError && (error.code === 'TITLE_TOO_LONG' || error.code === 'TITLE_NO_TRANSCRIPT')) ticket.refund?.();
       // An answer with no candidate left, or none that could be read, is "no suggestion", not a failure of the service; the run's result still says which.
       if (error instanceof TitleError && error.code === 'TITLE_UNPARSABLE') {
         await fail('TITLE_UNPARSABLE');
@@ -856,6 +879,8 @@ export async function runMeetingLabelSuggest(deps: MeetingSummaryDeps, orgId: st
     try {
       started = await deps.runtime.execute<{ meetingId: string; runId: string }>('meetings.label.suggest_start', { meetingId }, as);
     } catch (error: unknown) {
+      // The run was not started: no run, no model call, so the rate ticket is given back (#7382).
+      ticket.refund?.();
       if (error instanceof DomainError && (error.code === 'AI_BUDGET_EXHAUSTED' || error.code === 'VY_RUN_BUSY')) {
         const errorCode = error.code === 'VY_RUN_BUSY' ? 'LABEL_SUGGEST_BUSY' : error.code;
         console.error(`[meetings-label-suggest] run not started: ${errorCode}`);
@@ -943,11 +968,31 @@ export async function runMeetingCommitments(deps: MeetingSummaryDeps, orgId: str
   const ticket = deps.budget.take(orgId, actor.userId);
   if (!ticket.allowed) throw new DomainError('COMMITMENTS_BUSY', 429, 'Vy is busy; try again in a few minutes', { retryAfterSeconds: ticket.retryAfterSeconds });
   try {
+    // Too long to send is refused before a run exists, by the measure the agent refuses by, so the click leaves no failed run row and does not lock the audio (#7382); the ticket goes back, no call was made.
+    let fits = true;
+    try {
+      const early = await deps.runtime.query<Transcript>('meetings.transcript.get', { meetingId }, as);
+      const earlySegments = early.segments.map((s) => ({ startSeconds: s.startSeconds, endSeconds: s.endSeconds, speakerLabel: s.speakerLabel, text: s.text }));
+      fits = commitmentsTranscriptFits(earlySegments);
+    } catch (error: unknown) {
+      // No lines yet (a recording still being transcribed, or none): the start command says which, and gives the ticket back itself. Any other failure here made no run and no call, so the ticket goes back.
+      if (!(error instanceof DomainError && error.code === 'TRANSCRIPT_EMPTY')) {
+        ticket.refund?.();
+        throw error;
+      }
+    }
+    if (!fits) {
+      ticket.refund?.();
+      console.error('[meetings-commitments] run not started: COMMITMENTS_TOO_LONG');
+      return failed('COMMITMENTS_TOO_LONG');
+    }
     // The checks come first: the switch, vy.use, the kill switches (the member's own Vy's included) and the budget. A refusal here has made no run and no call.
     let started: { meetingId: string; runId: string };
     try {
       started = await deps.runtime.execute<{ meetingId: string; runId: string }>('meetings.commitments.start', { meetingId }, as);
     } catch (error: unknown) {
+      // The run was not started: no run, no model call, so the rate ticket is given back (#7382).
+      ticket.refund?.();
       if (error instanceof DomainError && (error.code === 'AI_BUDGET_EXHAUSTED' || error.code === 'VY_RUN_BUSY')) {
         const errorCode = error.code === 'VY_RUN_BUSY' ? 'COMMITMENTS_BUSY' : error.code;
         console.error(`[meetings-commitments] run not started: ${errorCode}`);
@@ -974,6 +1019,8 @@ export async function runMeetingCommitments(deps: MeetingSummaryDeps, orgId: str
       const bound = bindPorts({ orgId, memberUserId: actor.userId }, { model, memory: nothingToRemember, knowledge: noKnowledge });
       answer = (await withDeadline(withAiScope({ orgId, memberRunId: runId, meter }, () => listCommitments({ segments, language: meeting.language }, bound)), timeoutMs)).answer;
     } catch (error: unknown) {
+      // Refused before the model was asked (no transcript, or one too long to send): no call was made, so the rate ticket is given back (#7382).
+      if (error instanceof CommitmentsError && (error.code === 'COMMITMENTS_TOO_LONG' || error.code === 'COMMITMENTS_NO_TRANSCRIPT')) ticket.refund?.();
       // An answer with no line left, or none that could be read, is "no suggestion", not a failure of the service; the run's result still says which.
       if (error instanceof CommitmentsError && error.code === 'COMMITMENTS_UNPARSABLE') {
         await fail('COMMITMENTS_UNPARSABLE');
@@ -1276,11 +1323,31 @@ export async function runMeetingOpenPoints(deps: MeetingSummaryDeps, orgId: stri
   const ticket = deps.budget.take(orgId, actor.userId);
   if (!ticket.allowed) throw new DomainError('OPEN_POINTS_BUSY', 429, 'Vy is busy; try again in a few minutes', { retryAfterSeconds: ticket.retryAfterSeconds });
   try {
+    // Too long to send is refused before a run exists, by the measure the agent refuses by, so the click leaves no failed run row and does not lock the audio (#7382); the ticket goes back, no call was made.
+    let fits = true;
+    try {
+      const early = await deps.runtime.query<Transcript>('meetings.transcript.get', { meetingId }, as);
+      const earlySegments = early.segments.map((s) => ({ startSeconds: s.startSeconds, endSeconds: s.endSeconds, speakerLabel: s.speakerLabel, text: s.text }));
+      fits = openPointsTranscriptFits(earlySegments);
+    } catch (error: unknown) {
+      // No lines yet (a recording still being transcribed, or none): the start command says which, and gives the ticket back itself. Any other failure here made no run and no call, so the ticket goes back.
+      if (!(error instanceof DomainError && error.code === 'TRANSCRIPT_EMPTY')) {
+        ticket.refund?.();
+        throw error;
+      }
+    }
+    if (!fits) {
+      ticket.refund?.();
+      console.error('[meetings-open-points] run not started: OPEN_POINTS_TOO_LONG');
+      return failed('OPEN_POINTS_TOO_LONG');
+    }
     // The checks come first: the switch, vy.use, the kill switches (the member's own Vy's included) and the budget. A refusal here has made no run and no call.
     let started: { meetingId: string; runId: string };
     try {
       started = await deps.runtime.execute<{ meetingId: string; runId: string }>('meetings.open_points.start', { meetingId }, as);
     } catch (error: unknown) {
+      // The run was not started: no run, no model call, so the rate ticket is given back (#7382).
+      ticket.refund?.();
       if (error instanceof DomainError && (error.code === 'AI_BUDGET_EXHAUSTED' || error.code === 'VY_RUN_BUSY')) {
         const errorCode = error.code === 'VY_RUN_BUSY' ? 'OPEN_POINTS_BUSY' : error.code;
         console.error(`[meetings-open-points] run not started: ${errorCode}`);
@@ -1307,6 +1374,8 @@ export async function runMeetingOpenPoints(deps: MeetingSummaryDeps, orgId: stri
       const bound = bindPorts({ orgId, memberUserId: actor.userId }, { model, memory: nothingToRemember, knowledge: noKnowledge });
       answer = (await withDeadline(withAiScope({ orgId, memberRunId: runId, meter }, () => listOpenPoints({ segments, language: meeting.language }, bound)), timeoutMs)).answer;
     } catch (error: unknown) {
+      // Refused before the model was asked (no transcript, or one too long to send): no call was made, so the rate ticket is given back (#7382).
+      if (error instanceof OpenPointsError && (error.code === 'OPEN_POINTS_TOO_LONG' || error.code === 'OPEN_POINTS_NO_TRANSCRIPT')) ticket.refund?.();
       // An answer with no line left, or none that could be read, is "no suggestion", not a failure of the service; the run's result still says which.
       if (error instanceof OpenPointsError && error.code === 'OPEN_POINTS_UNPARSABLE') {
         await fail('OPEN_POINTS_UNPARSABLE');
@@ -1596,11 +1665,31 @@ export async function runMeetingProcedure(deps: MeetingSummaryDeps, orgId: strin
   const ticket = deps.budget.take(orgId, actor.userId);
   if (!ticket.allowed) throw new DomainError('PROCEDURE_BUSY', 429, 'Vy is busy; try again in a few minutes', { retryAfterSeconds: ticket.retryAfterSeconds });
   try {
+    // Too long to send is refused before a run exists, by the measure the agent refuses by, so the click leaves no failed run row and does not lock the audio (#7382); the ticket goes back, no call was made.
+    let fits = true;
+    try {
+      const early = await deps.runtime.query<ProcedureFacts>('meetings.procedure.facts', { meetingId }, as);
+      const earlySegments = early.lines.map((l) => ({ startSeconds: l.second, endSeconds: l.second, speakerLabel: l.speaker, text: l.text }));
+      fits = procedureTranscriptFits(earlySegments);
+    } catch (error: unknown) {
+      // No lines yet (a recording still being transcribed, or none): the start command says which, and gives the ticket back itself. Any other failure here made no run and no call, so the ticket goes back.
+      if (!(error instanceof DomainError && error.code === 'TRANSCRIPT_EMPTY')) {
+        ticket.refund?.();
+        throw error;
+      }
+    }
+    if (!fits) {
+      ticket.refund?.();
+      console.error('[meetings-procedure] run not started: PROCEDURE_TOO_LONG');
+      return failed('PROCEDURE_TOO_LONG');
+    }
     // The checks come first: the switch, vy.use, the kill switches (the member's own Vy's included) and the budget. A refusal here has made no run and no call.
     let started: { meetingId: string; runId: string };
     try {
       started = await deps.runtime.execute<{ meetingId: string; runId: string }>('meetings.procedure.start', { meetingId }, as);
     } catch (error: unknown) {
+      // The run was not started: no run, no model call, so the rate ticket is given back (#7382).
+      ticket.refund?.();
       if (error instanceof DomainError && (error.code === 'AI_BUDGET_EXHAUSTED' || error.code === 'VY_RUN_BUSY')) {
         const errorCode = error.code === 'VY_RUN_BUSY' ? 'PROCEDURE_BUSY' : error.code;
         console.error(`[meetings-procedure] run not started: ${errorCode}`);
@@ -1637,6 +1726,8 @@ export async function runMeetingProcedure(deps: MeetingSummaryDeps, orgId: strin
       const bound = bindPorts({ orgId, memberUserId: actor.userId }, { model, memory: nothingToRemember, knowledge: noKnowledge });
       answer = (await withDeadline(withAiScope({ orgId, memberRunId: runId, meter }, () => draftProcedure({ segments, language: facts.language }, bound)), timeoutMs)).answer;
     } catch (error: unknown) {
+      // Refused before the model was asked (no transcript, or one too long to send): no call was made, so the rate ticket is given back (#7382).
+      if (error instanceof ProcedureError && (error.code === 'PROCEDURE_TOO_LONG' || error.code === 'PROCEDURE_NO_TRANSCRIPT')) ticket.refund?.();
       // An answer that holds no procedure, or none that passed the checks, is "no proposal", not a failure of the service; nothing is kept for the save. An answer that could not be read at all is a failure of the run (its
       // code is stored and shown in its own words, #7383): saying "no procedure in this meeting" about a malformed answer would tell the recorder something the model never judged.
       if (error instanceof ProcedureError && error.code === 'PROCEDURE_UNPARSABLE') {
@@ -3045,7 +3136,7 @@ export async function runTranscriptTranslation(deps: TranscriptTranslationDeps, 
       console.error(`[meetings-translate-transcript] run failed: ${errorCode}`);
       return { meetingId, runId, state: 'failed', errorCode, translated: 0, remaining: started.remaining };
     };
-    const parts: Array<{ k: string; h: string; t: string; s: 'ok' | 'warn' | 'refused'; c: Array<'MISSING' | 'EMPTY' | 'TOO_LONG' | 'UNCHANGED' | 'INVENTED_NUMBER' | 'CONTACT_ADDED' | 'NUMBER_DROPPED' | 'NAME_ADDED' | 'NEGATION_CHANGED'> }> = [];
+    const parts: Array<{ k: string; h: string; t: string; s: 'ok' | 'warn' | 'refused'; c: Array<'MISSING' | 'EMPTY' | 'TOO_LONG' | 'UNCHANGED' | 'INVENTED_NUMBER' | 'CONTACT_ADDED' | 'NUMBER_DROPPED' | 'NAME_ADDED' | 'NEGATION_CHANGED' | 'DATE_CHANGED'> }> = [];
     try {
       // 2. The text the member reads, in their own context. Only the meeting's recorder receives the organization's glossary; non-recorder attendees stay strictly free of glossary terms.
       const source = await deps.runtime.query<TranscriptSource>('meetings.translation.transcript_source', { meetingId, lineIds: started.lineIds }, as);
