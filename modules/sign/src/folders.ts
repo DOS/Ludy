@@ -77,6 +77,10 @@ function isUniqueViolation(err: unknown): boolean {
   return typeof err === 'object' && err !== null && 'code' in err && (err as { code?: unknown }).code === '23505';
 }
 
+function isForeignKeyViolation(err: unknown): boolean {
+  return typeof err === 'object' && err !== null && 'code' in err && (err as { code?: unknown }).code === '23503';
+}
+
 function toIso(value: Date | string): string {
   return value instanceof Date ? value.toISOString() : new Date(value).toISOString();
 }
@@ -440,12 +444,13 @@ export const signEnvelopeStarSet = defineCommand({
   handler: async (ctx, input): Promise<SignEnvelopeStarSetResult> => {
     const userId = requireUserActor(ctx);
 
+    // Plain SELECT (not FOR SHARE) so viewers pass ludy_sign.envelope FOR SELECT RLS;
+    // concurrent draft deletion races are mapped from PG 23503 to 404 SIGN_ENVELOPE_NOT_FOUND.
     const env = await ctx.trx
       .selectFrom('ludy_sign.envelope')
       .select(['id', 'source_kind', 'source_id', 'created_by', 'status', 'retained_org_visible', 'retained_reader_ids'])
       .where('org_id', '=', ctx.orgId)
       .where('id', '=', input.envelopeId)
-      .forShare()
       .executeTakeFirst();
 
     if (!env) {
@@ -456,16 +461,23 @@ export const signEnvelopeStarSet = defineCommand({
     await assertCanAccessMeetingMinutesEnvelopeRow(ctx, env);
 
     if (input.starred) {
-      await ctx.trx
-        .insertInto('ludy_sign.envelope_star')
-        .values({
-          org_id: ctx.orgId,
-          user_id: userId,
-          envelope_id: env.id,
-          created_at: ctx.now,
-        })
-        .onConflict((oc) => oc.columns(['org_id', 'user_id', 'envelope_id']).doNothing())
-        .execute();
+      try {
+        await ctx.trx
+          .insertInto('ludy_sign.envelope_star')
+          .values({
+            org_id: ctx.orgId,
+            user_id: userId,
+            envelope_id: env.id,
+            created_at: ctx.now,
+          })
+          .onConflict((oc) => oc.columns(['org_id', 'user_id', 'envelope_id']).doNothing())
+          .execute();
+      } catch (err) {
+        if (isForeignKeyViolation(err)) {
+          throw new DomainError('SIGN_ENVELOPE_NOT_FOUND', 404, 'Envelope not found');
+        }
+        throw err;
+      }
     } else {
       await ctx.trx
         .deleteFrom('ludy_sign.envelope_star')
