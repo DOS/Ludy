@@ -1953,11 +1953,12 @@ export async function runMeetingFollowupReply(
   const timeoutMs = deps.timeoutMs ?? FOLLOWUP_REPLY_TIMEOUT_MS;
   const model = deps.model;
   const meter = deps.meter(actor);
-  // What the caps left out stays on a "nothing to check" answer (#7511): the panel says items past the cap were not looked at, also then.
+  // How many replies of the facts were cut at the read length (#7634): a count only, never their text.
   const clippedOf = (replies: FollowupReplyFacts['replies'] | undefined): { repliesClipped?: number } => {
     const n = replies === undefined ? 0 : replies.filter((r) => r.clipped === true).length;
     return n > 0 ? { repliesClipped: n } : {};
   };
+  // What the caps left out stays on a "nothing to check" answer (#7511): the panel says items past the cap were not looked at, also then.
   const none = (dropped = 0, cuts: Partial<Pick<FollowupReplyFacts, 'itemsCut' | 'repliesCut' | 'mailsCut' | 'replies'>> = {}): FollowupReplyCheckAnswer => ({
     state: 'none',
     errorCode: null,
