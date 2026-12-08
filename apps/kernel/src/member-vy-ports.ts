@@ -80,7 +80,7 @@ import {
   type NoteVyResults, type NoteVyStatus, type ProjectSeat, type ProjectTaskSourceType,
   type ProjectTasksFromNoteInput, type ProjectTasksFromNoteResult, type ProjectTasksFromNoteStatus,
   type ProjectTasksFromSourceInput, type ProjectTasksFromSourceResult, type ProjectTasksFromSourceStatus,
-  type Summarized, type TodoPlanFocusItem, type TodoPlanFreeWindow, type TodoPlanInput,
+  type Summarized, type SummaryStatus, type TodoPlanFocusItem, type TodoPlanFreeWindow, type TodoPlanInput,
   type TodoPlanRescheduleItem, type TodoPlanResult, type Transcript, type TranscriptSource,
   type TranscriptStarted, type TranscriptTranslated, type TranscriptTranslationStatus, type Translated,
   type TranslationSource, type TranslationTarget, type TranslationStatus, type TitleAnswer,
@@ -703,6 +703,19 @@ async function runChapters(deps: MeetingSummaryDeps, orgId: string, actor: UserA
 //   4. the run's result row is stored with COUNTS ONLY (candidates, dropped), never a title, with kernel.member_vy.result.store in the member's own session.
 // The candidates go back to the browser and nowhere else: no result row, task, mail, search hit or export holds one, and neither the transcript nor a candidate is ever logged (a failure is named by a
 // fixed code). The recorder's pick is the rename command, a click of its own.
+export async function titleStatusOf(
+  deps: Pick<MeetingSummaryDeps, 'runtime' | 'model' | 'meter'>,
+  orgId: string,
+  actor: UserActor,
+  meetingId: string,
+): Promise<SummaryStatus> {
+  const status = await deps.runtime.query<SummaryStatus>('meetings.title.status', { meetingId }, { actor, orgId });
+  if (status.enabled && (!deps.model || !deps.meter(actor))) {
+    return { meetingId, enabled: false, reason: 'off' };
+  }
+  return status;
+}
+
 export async function runMeetingTitle(deps: MeetingSummaryDeps, orgId: string, actor: UserActor, meetingId: string): Promise<TitleAnswer> {
   const as = { actor, orgId };
   const timeoutMs = deps.timeoutMs ?? SUMMARY_TIMEOUT_MS;
@@ -711,9 +724,14 @@ export async function runMeetingTitle(deps: MeetingSummaryDeps, orgId: string, a
   if (!model || !meter) throw new DomainError('SUMMARY_OFF', 422, 'Vy is not turned on here; type the title by hand');
   const none = (dropped = 0): TitleAnswer => ({ state: 'none', errorCode: null, titles: [], dropped });
   const failed = (errorCode: string): TitleAnswer => ({ state: 'failed', errorCode, titles: [], dropped: 0 });
-  const allowed = await deps.runtime.query<{ enabled: boolean; reason: 'off' | 'not_recorder' | null }>('meetings.title.status', { meetingId }, as);
+  const allowed = await deps.runtime.query<SummaryStatus>('meetings.title.status', { meetingId }, as);
   if (!allowed.enabled) {
     if (allowed.reason === 'not_recorder') throw new DomainError('FORBIDDEN', 403, 'Only the meeting recorder can ask Vy for a title');
+    if (allowed.reason === 'forbidden') throw new DomainError('VY_NOT_ALLOWED', 403, 'Bạn chưa được phép làm việc với Vy');
+    if (allowed.reason === 'paused' || allowed.reason === 'budget') {
+      console.error('[meetings-title] run not started: AI_BUDGET_EXHAUSTED');
+      return failed('AI_BUDGET_EXHAUSTED');
+    }
     throw new DomainError('SUMMARY_OFF', 422, 'Vy is not turned on here; type the title by hand');
   }
   const ticket = deps.budget.take(orgId, actor.userId);
@@ -803,6 +821,19 @@ const LABEL_RULES: LabelRules = { clean: (text) => (labelProblem(text) === null 
 //   4. the run's result row is stored with COUNTS ONLY (labels, dropped), never a label or the title, with kernel.member_vy.result.store in the member's own session.
 // The labels go back to the browser and nowhere else: no result row, audit row, log, mail, search hit or export holds one, and neither the title nor a label is ever logged (a failure is named by a fixed code).
 // The recorder's pick is the label add command, a click of its own.
+export async function labelSuggestStatusOf(
+  deps: Pick<MeetingSummaryDeps, 'runtime' | 'model' | 'meter'>,
+  orgId: string,
+  actor: UserActor,
+  meetingId: string,
+): Promise<SummaryStatus> {
+  const status = await deps.runtime.query<SummaryStatus>('meetings.label.suggest_status', { meetingId }, { actor, orgId });
+  if (status.enabled && (!deps.model || !deps.meter(actor))) {
+    return { meetingId, enabled: false, reason: 'off' };
+  }
+  return status;
+}
+
 export async function runMeetingLabelSuggest(deps: MeetingSummaryDeps, orgId: string, actor: UserActor, meetingId: string): Promise<LabelSuggestAnswer> {
   const as = { actor, orgId };
   const timeoutMs = deps.timeoutMs ?? SUMMARY_TIMEOUT_MS;
@@ -811,9 +842,14 @@ export async function runMeetingLabelSuggest(deps: MeetingSummaryDeps, orgId: st
   if (!model || !meter) throw new DomainError('SUMMARY_OFF', 422, 'Vy is not turned on here; type the label by hand');
   const none = (dropped = 0): LabelSuggestAnswer => ({ state: 'none', errorCode: null, labels: [], dropped });
   const failed = (errorCode: string): LabelSuggestAnswer => ({ state: 'failed', errorCode, labels: [], dropped: 0 });
-  const allowed = await deps.runtime.query<{ enabled: boolean; reason: 'off' | 'not_recorder' | null }>('meetings.label.suggest_status', { meetingId }, as);
+  const allowed = await deps.runtime.query<SummaryStatus>('meetings.label.suggest_status', { meetingId }, as);
   if (!allowed.enabled) {
     if (allowed.reason === 'not_recorder') throw new DomainError('FORBIDDEN', 403, 'Only the meeting recorder can ask Vy for labels');
+    if (allowed.reason === 'forbidden') throw new DomainError('VY_NOT_ALLOWED', 403, 'Bạn chưa được phép làm việc với Vy');
+    if (allowed.reason === 'paused' || allowed.reason === 'budget') {
+      console.error('[meetings-label-suggest] run not started: AI_BUDGET_EXHAUSTED');
+      return failed('AI_BUDGET_EXHAUSTED');
+    }
     throw new DomainError('SUMMARY_OFF', 422, 'Vy is not turned on here; type the label by hand');
   }
   const ticket = deps.budget.take(orgId, actor.userId);
@@ -1539,6 +1575,19 @@ export async function runMeetingPayPromise(
 //   4. the checked proposal is stored in the run's PRIVATE result (sealed to the member) with the fingerprint of the lines it was written from, with kernel.member_vy.result.store in the member's own session. The
 //      recorder's save (meetings.procedure.save) copies THAT, takes the run's id and nothing from the screen, and refuses it when the transcript changed since. An empty, refused, unusable or failed answer stores no proposal.
 // The audit rows and the logs hold ids and counts, never a word of the transcript or the proposal (a failure is named by a fixed code). Nothing is saved, published or made a task from here.
+export async function procedureStatusOf(
+  deps: Pick<MeetingSummaryDeps, 'runtime' | 'model' | 'meter'>,
+  orgId: string,
+  actor: UserActor,
+  meetingId: string,
+): Promise<SummaryStatus> {
+  const status = await deps.runtime.query<SummaryStatus>('meetings.procedure.status', { meetingId }, { actor, orgId });
+  if (status.enabled && (!deps.model || !deps.meter(actor))) {
+    return { meetingId, enabled: false, reason: 'off' };
+  }
+  return status;
+}
+
 export async function runMeetingProcedure(deps: MeetingSummaryDeps, orgId: string, actor: UserActor, meetingId: string): Promise<ProcedureAnswer> {
   const as = { actor, orgId };
   const timeoutMs = deps.timeoutMs ?? SUMMARY_TIMEOUT_MS;
@@ -1548,9 +1597,14 @@ export async function runMeetingProcedure(deps: MeetingSummaryDeps, orgId: strin
   const empty = (): ProcedureAnswer => ({ runId: null, proposal: null, reason: 'empty', errorCode: null, dropped: 0 });
   const refused = (dropped: number): ProcedureAnswer => ({ runId: null, proposal: null, reason: 'refused', errorCode: null, dropped });
   const failed = (errorCode: string): ProcedureAnswer => ({ runId: null, proposal: null, reason: 'failed', errorCode, dropped: 0 });
-  const allowed = await deps.runtime.query<{ enabled: boolean; reason: 'off' | 'not_recorder' | null }>('meetings.procedure.status', { meetingId }, as);
+  const allowed = await deps.runtime.query<SummaryStatus>('meetings.procedure.status', { meetingId }, as);
   if (!allowed.enabled) {
     if (allowed.reason === 'not_recorder') throw new DomainError('FORBIDDEN', 403, 'Only the meeting recorder can ask Vy to write a procedure from the meeting');
+    if (allowed.reason === 'forbidden') throw new DomainError('VY_NOT_ALLOWED', 403, 'Bạn chưa được phép làm việc với Vy');
+    if (allowed.reason === 'paused' || allowed.reason === 'budget') {
+      console.error('[meetings-procedure] run not started: AI_BUDGET_EXHAUSTED');
+      return failed('AI_BUDGET_EXHAUSTED');
+    }
     throw new DomainError('SUMMARY_OFF', 422, 'Vy is not turned on here');
   }
   const ticket = deps.budget.take(orgId, actor.userId);

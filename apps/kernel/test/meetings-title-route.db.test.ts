@@ -14,7 +14,7 @@ import { createOrg, kernelCommands, kernelQueries, upsertIdentity } from '@ludy/
 import { Runtime } from '@ludy/kernel-runtime';
 import { meetingsCommands, meetingsQueries, setSummaryEnabled } from '@ludy/mod-meetings';
 import { DraftBudget } from '../src/ai-draft-limit.ts';
-import { runMeetingTitle, type MeetingSummaryDeps } from '../src/member-vy-ports.ts';
+import { runMeetingTitle, titleStatusOf, type MeetingSummaryDeps } from '../src/member-vy-ports.ts';
 import { TEST_MANIFESTS } from './invariant/fixtures/manifests.ts';
 
 const ADMIN = process.env.LUDY_TEST_ADMIN_URL ?? process.env.CROVE_TEST_ADMIN_URL;
@@ -212,5 +212,43 @@ suite('the recorder\'s Vy title route (#3947)', () => {
     // The same budget still lets one draft through (it would be refused as busy with the ticket spent), and that one asks the model.
     expect(await refuses(ask('recorder', fine, { budget }))).toBeNull();
     expect(modelCalls).toBe(1);
+  });
+
+  it('status reflects model, meter, deployment switch, vy.use, kill switches and budget (#7380)', async () => {
+    const meetingId = await seedMeeting('recorder');
+    expect(await titleStatusOf(deps(), orgId, asUser('recorder'), meetingId)).toEqual({ meetingId, enabled: true, reason: null });
+    expect(await titleStatusOf(deps({ model: null }), orgId, asUser('recorder'), meetingId)).toEqual({ meetingId, enabled: false, reason: 'off' });
+    expect(await titleStatusOf(deps({ meter: () => null }), orgId, asUser('recorder'), meetingId)).toEqual({ meetingId, enabled: false, reason: 'off' });
+
+    setSummaryEnabled(false);
+    try {
+      expect(await titleStatusOf(deps(), orgId, asUser('recorder'), meetingId)).toEqual({ meetingId, enabled: false, reason: 'off' });
+    } finally {
+      setSummaryEnabled(true);
+    }
+
+    await exec('owner', 'kernel.member.permission.set', { userId: users.recorder, permission: 'vy.use', allowed: false });
+    try {
+      expect(await titleStatusOf(deps(), orgId, asUser('recorder'), meetingId)).toEqual({ meetingId, enabled: false, reason: 'forbidden' });
+      expect(await refuses(ask('recorder', meetingId))).toBe('VY_NOT_ALLOWED');
+    } finally {
+      await exec('owner', 'kernel.member.permission.set', { userId: users.recorder, permission: 'vy.use', allowed: null });
+    }
+
+    await sqlAdmin(`INSERT INTO ludy_kernel.kill_switch (org_id, scope, target, engaged_by) VALUES ($1, 'module', 'meetings', $2)`, [orgId, users.owner]);
+    try {
+      expect(await titleStatusOf(deps(), orgId, asUser('recorder'), meetingId)).toEqual({ meetingId, enabled: false, reason: 'paused' });
+      expect(await ask('recorder', meetingId)).toEqual({ state: 'failed', errorCode: 'AI_BUDGET_EXHAUSTED', titles: [], dropped: 0 });
+    } finally {
+      await sqlAdmin(`UPDATE ludy_kernel.kill_switch SET released_at = now(), released_by = $2 WHERE org_id = $1 AND released_at IS NULL`, [orgId, users.owner]);
+    }
+
+    await sqlAdmin(`INSERT INTO ludy_kernel.budget_policy (org_id, scope, target, monthly_limit, warn_percent, hard_stop, updated_by) VALUES ($1, 'org', '*', 0, 80, true, $2)`, [orgId, users.owner]);
+    try {
+      expect(await titleStatusOf(deps(), orgId, asUser('recorder'), meetingId)).toEqual({ meetingId, enabled: false, reason: 'budget' });
+    } finally {
+      await sqlAdmin(`DELETE FROM ludy_kernel.budget_policy WHERE org_id = $1 AND scope = 'org' AND target = '*'`, [orgId]);
+    }
+    expect(modelCalls).toBe(0);
   });
 });
