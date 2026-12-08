@@ -30,8 +30,10 @@ suite('Projects Wave 15E Slice 3: Goal Health, Cycle Start & Milestone Completed
   const dbName = `ludy_test_proj_w15e_s3_${Date.now()}_${Math.floor(Math.random() * 1e6)}`;
   let appPool: Pool | undefined;
   let workerPool: Pool | undefined;
+  let adminPool: Pool | undefined;
   let db: Db;
   let workerDb: Db;
+  let adminDb: Db;
   let rt: Runtime;
   let workerRt: Runtime;
 
@@ -90,9 +92,11 @@ suite('Projects Wave 15E Slice 3: Goal Health, Cycle Start & Milestone Completed
 
     appPool = createPool({ connectionString: appUrl.toString(), max: 6 });
     workerPool = createPool({ connectionString: workerUrl.toString(), max: 2 });
+    adminPool = createPool({ connectionString: adminUrl, max: 2 });
     const manifests = [kernelManifest.tables, projectsManifest.tables];
     db = createDb(appPool);
     workerDb = createDb(workerPool);
+    adminDb = createDb(adminPool);
     rt = new Runtime(db, { manifests, stepUp: 'required' }).register({
       commands: [...kernelCommands, ...projectsCommands],
       queries: [...kernelQueries({ inboundDomain: null }), ...projectsQueries],
@@ -104,7 +108,7 @@ suite('Projects Wave 15E Slice 3: Goal Health, Cycle Start & Milestone Completed
   }, 120_000);
 
   afterAll(async () => {
-    await Promise.allSettled([appPool?.end(), workerPool?.end()]);
+    await Promise.allSettled([appPool?.end(), workerPool?.end(), adminPool?.end()]);
     if (!ADMIN) return;
     const root = createPool({ connectionString: ADMIN, max: 1 });
     try {
@@ -143,9 +147,9 @@ suite('Projects Wave 15E Slice 3: Goal Health, Cycle Start & Milestone Completed
 
     const beforeEvents = await sql<{ type: string; payload: Record<string, unknown> }>`
       SELECT type, payload
-        FROM ludy_kernel.outbox
+        FROM ludy_kernel.outbox_event
        WHERE org_id = ${org.orgId}::uuid
-         AND type = 'projects.goal.health_changed'`.execute(workerDb);
+         AND type = 'projects.goal.health_changed'`.execute(adminDb);
     expect(beforeEvents.rows).toHaveLength(0);
 
     // Check-in changing health (on_track -> at_risk) MUST emit projects.goal.health_changed.
@@ -163,10 +167,10 @@ suite('Projects Wave 15E Slice 3: Goal Health, Cycle Start & Milestone Completed
 
     const emitted = await sql<{ type: string; payload: Record<string, unknown> }>`
       SELECT type, payload
-        FROM ludy_kernel.outbox
+        FROM ludy_kernel.outbox_event
        WHERE org_id = ${org.orgId}::uuid
          AND type = 'projects.goal.health_changed'
-       ORDER BY created_at ASC, id ASC`.execute(workerDb);
+       ORDER BY created_at ASC, id ASC`.execute(adminDb);
     expect(emitted.rows).toHaveLength(2);
     expect(emitted.rows[0]?.payload).toEqual({
       goalId,
@@ -285,9 +289,9 @@ suite('Projects Wave 15E Slice 3: Goal Health, Cycle Start & Milestone Completed
     // Verify milestone.updated outbox event carries previousStatus for clean transition detection.
     const msEvents = await sql<{ payload: Record<string, unknown> }>`
       SELECT payload
-        FROM ludy_kernel.outbox
+        FROM ludy_kernel.outbox_event
        WHERE org_id = ${org.orgId}::uuid
-         AND type = 'projects.milestone.updated'`.execute(workerDb);
+         AND type = 'projects.milestone.updated'`.execute(adminDb);
     expect(msEvents.rows).toHaveLength(1);
     expect(msEvents.rows[0]?.payload).toMatchObject({
       projectId,
