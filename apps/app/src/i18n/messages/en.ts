@@ -11313,7 +11313,7 @@ export const en = {
       reloadPrompt: 'Reload list',
       disclosuresTitle: 'Before you confirm',
       disclosureNoUndo: 'Original hidden text is kept nowhere and cannot be undone once confirmed.',
-      disclosureDropsCopies: 'Confirming also drops your own private Vy results and draft translations for this meeting so old numbers or emails cannot return via re-copy (other members and published translations are unaffected).',
+      disclosureDropsCopies: 'Confirming also drops the private Vy results of this meeting, yours and those other members asked for, and your own draft translations, so old numbers or emails cannot return via re-copy (published translations are unaffected).',
       disclosureMedia: 'Audio and video recordings are not edited by text redaction; delete the recording itself if the spoken audio must be removed.',
       disclosureCodeOnly: 'Deterministic code checks (no AI) look for emails, phone numbers, national IDs, tax codes, and long account or card digit runs; spoken names, street addresses, salaries, and spelled-out numbers (such as "zero nine...") are not detected automatically.',
       disclosureNotScanned: 'Not scanned: text that is already published (it cannot be changed) and private brief drafts (yours and other members\').',
