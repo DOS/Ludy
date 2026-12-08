@@ -323,8 +323,8 @@ suite('minutes posted to Slack and Teams by a worker job (B4, #3168)', () => {
     expect(await bodies()).toBe(0);
   });
 
-  // A second connection that holds the follow-up lock and the meeting row of the meeting in an open transaction, as an erasure or a redaction running at that moment does.
-  async function holdErasure(meetingId: string): Promise<{ client: pg.Client; pid: number }> {
+  // A second connection that holds the follow-up lock and the meeting row of the meeting in an open transaction, as a redaction (lock, then row) running at that moment does.
+  async function holdRedaction(meetingId: string): Promise<{ client: pg.Client; pid: number }> {
     const client = new pg.Client({ connectionString: adminUrl });
     await client.connect();
     const pid = Number((await client.query<{ pid: number }>('SELECT pg_backend_pid() AS pid')).rows[0]?.pid);
@@ -342,15 +342,15 @@ suite('minutes posted to Slack and Teams by a worker job (B4, #3168)', () => {
     throw new Error(`Nothing blocked on pid ${holdPid}`);
   }
 
-  it('waits for an erasure that has not committed, then refuses the old text: nothing with it is queued (#7588)', async () => {
+  it('waits for a redaction that has not committed, then refuses the old text: nothing with it is queued (#7588)', async () => {
     const meeting = await seedMeeting(true, 'Gọi 0987 654 321 để chốt báo giá.');
     const { id: channel } = await saveChannel('owner', 'slack', SLACK_URL);
     const read = await preview(meeting);
-    // The erasure, not yet committed: it holds the follow-up lock and the meeting row, and has redacted the published summary.
-    const { client, pid } = await holdErasure(meeting);
+    // The redaction, not yet committed: it holds the follow-up lock and the meeting row, and has redacted the published summary.
+    const { client, pid } = await holdRedaction(meeting);
     try {
       await client.query("UPDATE ludy_meetings.meeting_result SET summary = 'Gọi [số điện thoại] để chốt báo giá.' WHERE org_id = $1 AND meeting_id = $2 AND stage = 'published'", [orgId, meeting]);
-      // The click of a recorder who read the old text: it must wait for the erasure, not read the old text and queue it.
+      // The click of a recorder who read the old text: it must wait for the redaction, not read the old text and queue it.
       const posting = refuses(post(meeting, channel, { factsKey: read.factsKey }));
       await waitForBlockedOnPid(pid);
       expect(await posts(meeting)).toEqual([]);
