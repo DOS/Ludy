@@ -24,6 +24,7 @@ import {
   portalDraftAddsName,
   portalDraftClaimsUngrounded,
   portalDraftFlipsNegation,
+  portalDraftMisplacesCount,
   portalDraftMovesDate,
 } from './meeting-portal-draft-checks.ts';
 import { datePartsForAllowed, hasMarkdownNoise } from './project-summary-shared.ts';
@@ -245,7 +246,14 @@ export function checkMeetingPortalUpdateDraft(
     portalDraftAddsName(facts, title, bodyMd) ||
     portalDraftFlipsNegation(facts, `${title}\n${bodyMd}`) ||
     portalDraftMovesDate(facts, title, bodyMd) ||
-    portalDraftClaimsUngrounded(facts, title, bodyMd)
+    portalDraftClaimsUngrounded(facts, title, bodyMd) ||
+    // A digit allowed only because it equals a count has to stand next to what it counts (#7193): "gia hạn thêm 3 ngày" is not "3 hạng mục".
+    portalDraftMisplacesCount(
+      { decisions: Math.min(facts.decisions.length, MEETING_PORTAL_DRAFT_DECISIONS_MAX), items: Math.min(facts.items.length, MEETING_PORTAL_DRAFT_ITEMS_MAX) },
+      summaryNumbersOutside(combined, { ...summaryInput, figures: [] }),
+      title,
+      bodyMd,
+    )
   ) {
     return { kind: 'none', code: 'AI_OUTPUT_UNSAFE' };
   }
