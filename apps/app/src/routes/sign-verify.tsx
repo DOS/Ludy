@@ -7,6 +7,7 @@ import { Button } from '@ludy/ui/components/button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@ludy/ui/components/card';
 import { Input } from '@ludy/ui/components/input';
 import { Label } from '@ludy/ui/components/label';
+import { cn } from '@ludy/ui/lib/utils';
 import { publicSignApi } from '../lib/sign-api.ts';
 import { copyTextToClipboard, hashFileSha256 } from '../lib/sign-hash.ts';
 import { publicErrorMessage } from '../lib/public-errors.ts';
@@ -82,22 +83,32 @@ export function SignVerifyPage() {
   const [fileName, setFileName] = useState<string | null>(null);
   const [computedSha256, setComputedSha256] = useState<string | null>(null);
   const [computing, setComputing] = useState(false);
+  const [fileError, setFileError] = useState<string | null>(null);
+  const [isDragOver, setIsDragOver] = useState(false);
   const [certificateCode, setCertificateCode] = useState('');
   const [checking, setChecking] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [verdict, setVerdict] = useState<VerifyVerdict | null>(null);
   const pickGenerationRef = useRef(0);
 
-  const handlePdfPick = async (event: React.ChangeEvent<HTMLInputElement>) => {
+  const processPdfFile = async (file: File | null | undefined) => {
     const gen = ++pickGenerationRef.current;
+    setFileError(null);
     setError(null);
     setVerdict(null);
     setComputedSha256(null);
     setChecking(false);
-    const file = event.target.files?.[0];
     if (!file) {
       setFileName(null);
       setComputing(false);
+      return;
+    }
+    const isPdf = file.type === 'application/pdf' || (!file.type && file.name.toLowerCase().endsWith('.pdf'));
+    if (!isPdf) {
+      setFileName(null);
+      setComputedSha256(null);
+      setComputing(false);
+      setFileError(t('invalidPdfFile'));
       return;
     }
     setFileName(file.name);
@@ -108,11 +119,39 @@ export function SignVerifyPage() {
       setComputedSha256(digest);
     } catch (err) {
       if (pickGenerationRef.current !== gen) return;
-      setError(publicErrorMessage(err, t('hashFailed')));
+      setFileName(null);
+      setComputedSha256(null);
+      setFileError(publicErrorMessage(err, t('hashFailed')));
     } finally {
       if (pickGenerationRef.current === gen) {
         setComputing(false);
       }
+    }
+  };
+
+  const handlePdfPick = async (event: React.ChangeEvent<HTMLInputElement>) => {
+    const file = event.target.files?.[0];
+    event.target.value = '';
+    await processPdfFile(file);
+  };
+
+  const handleDropZoneDragOver = (event: React.DragEvent<HTMLLabelElement>) => {
+    event.preventDefault();
+    if (!isDragOver) setIsDragOver(true);
+  };
+
+  const handleDropZoneDragLeave = (event: React.DragEvent<HTMLLabelElement>) => {
+    if (!event.currentTarget.contains(event.relatedTarget as Node | null)) {
+      setIsDragOver(false);
+    }
+  };
+
+  const handleDropZoneDrop = (event: React.DragEvent<HTMLLabelElement>) => {
+    event.preventDefault();
+    setIsDragOver(false);
+    const file = event.dataTransfer.files?.[0];
+    if (file) {
+      void processPdfFile(file);
     }
   };
 
@@ -188,34 +227,122 @@ export function SignVerifyPage() {
   };
 
   return (
-    <div className="space-y-6">
+    <div className="mx-auto w-full max-w-5xl space-y-6">
       <PageHeader title={t('title')} subtitle={t('subtitle')} />
 
       <div className="grid gap-6 lg:grid-cols-2">
         <Card>
-          <CardHeader>
-            <CardTitle className="text-base">{t('pickFile')}</CardTitle>
+          <CardHeader className="space-y-1.5">
+            <div className="flex items-center gap-2.5">
+              <span
+                className="inline-flex size-6 shrink-0 items-center justify-center rounded-full bg-primary/10 text-xs font-semibold text-primary"
+                aria-hidden="true"
+              >
+                1
+              </span>
+              <CardTitle className="text-base">{t('pickFile')}</CardTitle>
+            </div>
             <CardDescription>{t('dropHint')}</CardDescription>
           </CardHeader>
           <CardContent className="space-y-4">
-            <div className="space-y-1.5">
-              <Label htmlFor="verify-pdf-file" className="sr-only">
-                {t('pickFile')}
-              </Label>
-              <Input
+            <label
+              htmlFor="verify-pdf-file"
+              onDragOver={handleDropZoneDragOver}
+              onDragLeave={handleDropZoneDragLeave}
+              onDrop={handleDropZoneDrop}
+              className={cn(
+                'flex min-h-36 cursor-pointer flex-col items-center justify-center gap-2.5 rounded-xl border border-dashed px-4 py-6 text-center transition-colors focus-within:ring-2 focus-within:ring-ring focus-within:ring-offset-2',
+                isDragOver
+                  ? 'border-primary bg-primary/5'
+                  : computedSha256
+                    ? 'border-success/50 bg-success/5 hover:bg-success/10'
+                    : 'border-border bg-muted/20 hover:border-primary/50 hover:bg-muted/40',
+              )}
+              data-testid="verify-pdf-dropzone"
+            >
+              <input
                 id="verify-pdf-file"
                 type="file"
                 accept="application/pdf,.pdf"
+                className="sr-only"
                 onChange={(e) => void handlePdfPick(e)}
                 data-testid="verify-pdf-input"
               />
-            </div>
-            {computing ? <p className="text-xs text-muted-foreground">{t('computing')}</p> : null}
+              <span
+                className={cn(
+                  'flex size-10 items-center justify-center rounded-xl transition-colors',
+                  computedSha256
+                    ? 'bg-success/15 text-success'
+                    : isDragOver
+                      ? 'bg-primary/15 text-primary'
+                      : 'bg-muted text-muted-foreground',
+                )}
+                aria-hidden="true"
+              >
+                {computedSha256 ? (
+                  <svg
+                    viewBox="0 0 24 24"
+                    fill="none"
+                    stroke="currentColor"
+                    strokeWidth="1.75"
+                    strokeLinecap="round"
+                    strokeLinejoin="round"
+                    className="size-5"
+                    aria-hidden="true"
+                  >
+                    <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z" />
+                    <polyline points="14 2 14 8 20 8" />
+                    <path d="m9 15 2 2 4-4" />
+                  </svg>
+                ) : (
+                  <svg
+                    viewBox="0 0 24 24"
+                    fill="none"
+                    stroke="currentColor"
+                    strokeWidth="1.75"
+                    strokeLinecap="round"
+                    strokeLinejoin="round"
+                    className="size-5"
+                    aria-hidden="true"
+                  >
+                    <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" />
+                    <polyline points="17 8 12 3 7 8" />
+                    <line x1="12" x2="12" y1="3" y2="15" />
+                  </svg>
+                )}
+              </span>
+              <span className="block space-y-0.5">
+                <span className="block text-sm font-medium text-foreground">
+                  {fileName ? fileName : t('pickFile')}
+                </span>
+                <span className="block text-xs text-muted-foreground">
+                  {computing ? t('computing') : fileName ? t('changeFile') : t('dropHint')}
+                </span>
+              </span>
+            </label>
+
+            {fileError ? <ErrorText>{fileError}</ErrorText> : null}
+
             {computedSha256 ? (
-              <div className="space-y-1.5 rounded-lg border bg-muted/40 p-3" data-testid="verify-computed-sha256">
+              <div className="space-y-2 rounded-lg border border-border bg-muted/40 p-3" data-testid="verify-computed-sha256">
                 <div className="flex items-center justify-between gap-2">
-                  <span className="text-xs font-medium text-muted-foreground">
-                    {t('computedDigest')} ({fileName})
+                  <span className="flex min-w-0 items-center gap-1.5 text-xs font-medium text-muted-foreground">
+                    <svg
+                      viewBox="0 0 24 24"
+                      fill="none"
+                      stroke="currentColor"
+                      strokeWidth="1.75"
+                      strokeLinecap="round"
+                      strokeLinejoin="round"
+                      className="size-3.5 shrink-0 text-primary"
+                      aria-hidden="true"
+                    >
+                      <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z" />
+                      <path d="m9 12 2 2 4-4" />
+                    </svg>
+                    <span className="truncate">
+                      {t('computedDigest')} ({fileName})
+                    </span>
                   </span>
                   <Button type="button" size="sm" variant="ghost" onClick={() => void handleCopyDigest()}>
                     {tEvidence('copyDigest')}
@@ -228,8 +355,16 @@ export function SignVerifyPage() {
         </Card>
 
         <Card>
-          <CardHeader>
-            <CardTitle className="text-base">{t('checkButton')}</CardTitle>
+          <CardHeader className="space-y-1.5">
+            <div className="flex items-center gap-2.5">
+              <span
+                className="inline-flex size-6 shrink-0 items-center justify-center rounded-full bg-primary/10 text-xs font-semibold text-primary"
+                aria-hidden="true"
+              >
+                2
+              </span>
+              <CardTitle className="text-base">{t('checkButton')}</CardTitle>
+            </div>
             <CardDescription>{t('offlineNote')}</CardDescription>
           </CardHeader>
           <CardContent className="space-y-4">
@@ -242,13 +377,14 @@ export function SignVerifyPage() {
                   id="verify-cert-code"
                   value={certificateCode}
                   onChange={(e) => setCertificateCode(e.target.value)}
-                  className="font-mono"
+                  className="min-h-11 font-mono"
                   placeholder="CS-XXXX-XXXX-XXXX"
                   data-testid="verify-cert-code-input"
                 />
               </div>
               <Button
                 type="submit"
+                className="min-h-11"
                 disabled={!computedSha256 || !certificateCode.trim()}
                 loading={checking}
                 data-testid="verify-check-btn"
@@ -257,7 +393,7 @@ export function SignVerifyPage() {
               </Button>
             </form>
 
-            <div className="space-y-1.5 border-t pt-3">
+            <div className="space-y-1.5 border-t border-border/60 pt-4">
               <Label htmlFor="verify-cert-json">{t('loadCertificateJson')}</Label>
               <Input
                 id="verify-cert-json"
@@ -272,21 +408,60 @@ export function SignVerifyPage() {
             {verdict ? (
               <Alert
                 variant={verdict.matched ? 'default' : 'destructive'}
-                className={verdict.matched ? 'border-success/40 bg-success/10 text-success' : 'border-destructive/40 bg-destructive/10'}
+                className={cn(
+                  'flex items-start gap-3',
+                  verdict.matched
+                    ? 'border-success/40 bg-success/10 text-success'
+                    : 'border-destructive/40 bg-destructive/10',
+                )}
                 data-testid="verify-verdict-banner"
               >
-                <AlertTitle>{verdict.matched ? t('matchOk') : t('matchFail')}</AlertTitle>
-                {verdict.title || verdict.certificateCode || verdict.completedAt ? (
-                  <AlertDescription className="mt-1 font-mono text-xs">
-                    {[
-                      verdict.title,
-                      verdict.certificateCode,
-                      verdict.completedAt ? f.dateTime(verdict.completedAt) : null,
-                    ]
-                      .filter(Boolean)
-                      .join(' - ')}
-                  </AlertDescription>
-                ) : null}
+                <span className="mt-0.5 flex size-5 shrink-0 items-center justify-center" aria-hidden="true">
+                  {verdict.matched ? (
+                    <svg
+                      viewBox="0 0 24 24"
+                      fill="none"
+                      stroke="currentColor"
+                      strokeWidth="2"
+                      strokeLinecap="round"
+                      strokeLinejoin="round"
+                      className="size-5"
+                      aria-hidden="true"
+                    >
+                      <circle cx="12" cy="12" r="10" />
+                      <path d="m9 12 2 2 4-4" />
+                    </svg>
+                  ) : (
+                    <svg
+                      viewBox="0 0 24 24"
+                      fill="none"
+                      stroke="currentColor"
+                      strokeWidth="2"
+                      strokeLinecap="round"
+                      strokeLinejoin="round"
+                      className="size-5"
+                      aria-hidden="true"
+                    >
+                      <circle cx="12" cy="12" r="10" />
+                      <line x1="15" x2="9" y1="9" y2="15" />
+                      <line x1="9" x2="15" y1="9" y2="15" />
+                    </svg>
+                  )}
+                </span>
+                <div className="min-w-0 flex-1">
+                  <AlertTitle>{verdict.matched ? t('matchOk') : t('matchFail')}</AlertTitle>
+                  {verdict.title || verdict.certificateCode || verdict.completedAt ? (
+                    <AlertDescription className="mt-1 font-mono text-xs">
+                      {[
+                        verdict.title,
+                        verdict.certificateCode,
+                        verdict.completedAt ? f.dateTime(verdict.completedAt) : null,
+                      ]
+                        .filter(Boolean)
+                        .join(' - ')}
+                    </AlertDescription>
+                  ) : null}
+                </div>
               </Alert>
             ) : null}
           </CardContent>
