@@ -127,7 +127,7 @@ export function MinutesPageView({ view, onRetry }: { view: MinutesView; onRetry?
                 {page.actionItems.map((a, i) => (
                   <li key={i} className="space-y-0.5 py-3 print:break-inside-avoid" data-testid="minutes-action">
                     <p className="break-words whitespace-pre-line font-medium text-foreground">{a.text}</p>
-                    {a.due !== null && a.due !== '' && <p className="break-words text-muted-foreground">{t('due', { due: ISO_DAY.test(a.due) ? f.date(a.due) : a.due })}</p>}
+                    {a.due && <p className="break-words text-muted-foreground">{t('due', { due: ISO_DAY.test(a.due) ? f.date(a.due) : a.due })}</p>}
                   </li>
                 ))}
               </ul>
