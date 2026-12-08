@@ -186,6 +186,7 @@ describe('plain text with the speaker and the time on a header line (#7554)', ()
     // A name that is a sentence or an address is no speaker.
     expect(parseTranscriptFile('txt', 'Tôi nghĩ vậy. Còn anh 00:00:05\nổn\nTôi nghĩ vậy. Còn anh 00:00:09\nổn\n').labelled).toBe(false);
     expect(parseTranscriptFile('txt', 'https://example.test/a 00:00:05\nổn\nhttps://example.test/a 00:00:09\nổn\n').labelled).toBe(false);
+    expect(parseTranscriptFile('txt', 'www.example.test 00:00:05\nổn\nwww.example.test 00:00:09\nổn\n').labelled).toBe(false);
   });
 
   it('keeps the old time-first layouts as they are, even beside header looking lines', () => {
@@ -200,6 +201,18 @@ describe('plain text with the speaker and the time on a header line (#7554)', ()
     expect(reasonOf('txt', 'Lan 00:00:05\n<script>alert(1)</script>\nLan 00:00:09\nvâng\n')).toBe('MARKUP');
     expect(reasonOf('txt', 'Lan 00:00:05\n&lt;iframe src=x&gt;\nLan 00:00:09\nvâng\n')).toBe('MARKUP');
     expect(reasonOf('txt', 'Lan 100:00:00\nchào\nLan 100:00:01\nvâng\n')).toBe('TOO_LONG');
+    // The name of a header is checked like a voice tag or a "Name:" label: a tag, or an entity that decodes to one, is refused.
+    expect(reasonOf('txt', '<script> 00:00:05\nhi\n<script> 00:00:09\nhi\n')).toBe('MARKUP');
+    expect(reasonOf('txt', '<img src=x onerror=alert(1)> 00:00:05\nhi\nLan 00:00:09\nhi\n')).toBe('MARKUP');
+    expect(reasonOf('txt', '&lt;b&gt; 00:00:05\nhi\n&lt;b&gt; 00:00:09\nhi\n')).toBe('MARKUP');
+    // The error names the line of the markup, not the first line of the turn.
+    try {
+      parseTranscriptFile('txt', 'Lan 00:00:05\nxin chào\nvà <b>đậm</b>\nLan 00:00:09\nvâng\n');
+      throw new Error('expected the file to be refused');
+    } catch (error) {
+      expect(error).toBeInstanceOf(TranscriptFileError);
+      expect((error as TranscriptFileError).line).toBe(3);
+    }
     // A line that ends in a time over a day is a header only inside the layout: alone it stays a sentence.
     expect(parseTranscriptFile('txt', 'Hẹn 200:00:00\nxin chào\n').segments).toHaveLength(2);
     const hidden = parseTranscriptFile('txt', `La\u200bn\u202e 00:00:05\nxin\u200b chào\nLan 00:00:09\nvâng\n`);

@@ -270,7 +270,7 @@ function estimate(text: string): number {
 // shows it, so a sentence that happens to end in a time ("Họp lúc 10:30") never becomes a header: the first line is a header, there are at least two headers, each has words below it, the times never go back
 // and a name comes twice. Anything else answers null and the file is read line by line as before. The name is a certain label (the file said it), the times are the file's own.
 function headerDrafts(lines: string[]): Draft[] | null {
-  const heads: Array<{ line: number; label: string; start: number; body: string[] }> = [];
+  const heads: Array<{ line: number; label: string; start: number; body: Array<{ text: string; line: number }> }> = [];
   for (let i = 0; i < lines.length; i += 1) {
     const raw = (lines[i] as string).replace(SEPARATOR_RE, ' ').trim();
     if (raw === '') continue;
@@ -283,7 +283,7 @@ function headerDrafts(lines: string[]): Draft[] | null {
     } else {
       const last = heads[heads.length - 1];
       if (last === undefined) return null;
-      last.body.push(raw);
+      last.body.push({ text: raw, line: i + 1 });
     }
   }
   if (heads.length < 2 || heads.some((h) => h.body.length === 0)) return null;
@@ -296,13 +296,16 @@ function headerDrafts(lines: string[]): Draft[] | null {
   if (![...names.values()].some((n) => n >= 2)) return null;
   const drafts: Draft[] = [];
   for (const h of heads) {
-    const cleaned = clean(h.body.join(' '));
-    if (MARKUP_LEFT_RE.test(cleaned)) throw new TranscriptFileError('MARKUP', h.line + 1);
+    // The name is the file's text like any other: a tag in it, or one that an entity decodes to, is refused as in a "Name:" label and a voice tag.
+    const label = clean(decodeEntities(h.label));
+    if (MARKUP_LEFT_RE.test(h.label) || MARKUP_LEFT_RE.test(label)) throw new TranscriptFileError('MARKUP', h.line);
+    const cleaned = clean(h.body.map((b) => b.text).join(' '));
+    if (MARKUP_LEFT_RE.test(cleaned)) throw new TranscriptFileError('MARKUP', (h.body.find((b) => MARKUP_LEFT_RE.test(clean(b.text))) ?? { line: h.line + 1 }).line);
     const text = clean(decodeEntities(cleaned));
-    if (MARKUP_LEFT_RE.test(text)) throw new TranscriptFileError('MARKUP', h.line + 1);
+    if (MARKUP_LEFT_RE.test(text)) throw new TranscriptFileError('MARKUP', (h.body.find((b) => MARKUP_LEFT_RE.test(clean(decodeEntities(clean(b.text))))) ?? { line: h.line + 1 }).line);
     if (text === '') continue;
     if (h.start > SECONDS_MAX) throw new TranscriptFileError('TOO_LONG', h.line);
-    drafts.push({ start: h.start, end: null, text, label: h.label, certain: true, line: h.line });
+    drafts.push({ start: h.start, end: null, text, label, certain: true, line: h.line });
   }
   return drafts;
 }
