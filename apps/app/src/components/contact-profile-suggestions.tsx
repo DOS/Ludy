@@ -186,8 +186,10 @@ export function ContactProfileSuggestions({
   }
 
   const touchClass = `${TOUCH_BUTTON} ${PHONE_TARGET}`;
+  const isApplyBusy = apply.isPending || suggestions.isFetching;
 
   const handleApply = (items: readonly ContactProfileSuggestionItem[], key: string) => {
+    if (isApplyBusy) return;
     setPendingKey(key);
     setStatusMessage(null);
     apply.mutate(buildProfileSuggestionPartyPatch(activeParty, items));
@@ -206,7 +208,7 @@ export function ContactProfileSuggestions({
       size="sm"
       variant="outline"
       className={touchClass}
-      disabled={askDy.isPending || apply.isPending}
+      disabled={askDy.isPending || isApplyBusy}
       loading={askDy.isPending}
       data-testid="profile-suggestions-ask-dy"
       onClick={() => askDy.mutate()}
@@ -241,6 +243,7 @@ export function ContactProfileSuggestions({
   return (
     <section
       aria-labelledby={headingId}
+      aria-busy={isApplyBusy || undefined}
       className="space-y-1.5"
       data-testid="contact-profile-suggestions"
     >
@@ -261,7 +264,7 @@ export function ContactProfileSuggestions({
               size="sm"
               variant="outline"
               className={touchClass}
-              disabled={apply.isPending}
+              disabled={isApplyBusy}
               loading={apply.isPending && pendingKey === 'all'}
               aria-label={t('applyAllAria')}
               data-testid="profile-suggestions-apply-all"
@@ -305,7 +308,7 @@ export function ContactProfileSuggestions({
                   size="sm"
                   variant="outline"
                   className={touchClass}
-                  disabled={apply.isPending}
+                  disabled={isApplyBusy}
                   loading={apply.isPending && pendingKey === itemKey}
                   aria-label={t('applyAria', { field: fieldLabel, value: item.value })}
                   data-testid={`profile-suggestion-apply-${item.field}`}
@@ -318,7 +321,7 @@ export function ContactProfileSuggestions({
                   size="sm"
                   variant="ghost"
                   className={touchClass}
-                  disabled={apply.isPending}
+                  disabled={isApplyBusy}
                   aria-label={t('dismissAria', { field: fieldLabel, value: item.value })}
                   data-testid={`profile-suggestion-dismiss-${item.field}`}
                   onClick={() => handleDismiss(item)}

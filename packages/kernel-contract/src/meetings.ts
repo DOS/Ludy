@@ -586,7 +586,90 @@ export const TRANSCRIPT_REPLACE_MAX = 500;
 // `[` and `]` are refused too (#7568): the redaction marks are written in brackets, so a word that holds them could forge the placeholder of data that was never there (the agent's own token guard bans them as well).
 const TRANSCRIPT_WORD_NOT_ALLOWED_RE = /[\p{Cc}\p{Cf}\p{Co}\p{Cs}\p{Zl}\p{Zp}\u115f\u1160\u3164\uffa0\u2800<>[\]]/u;
 const TRANSCRIPT_WORD_HIDDEN_MARKS_RE = /[\ufe00-\ufe0f\u{e0100}-\u{e01ef}]|\u034f/u;
-export const hasDisallowedTranscriptWordChars = (word: string): boolean => TRANSCRIPT_WORD_NOT_ALLOWED_RE.test(word) || TRANSCRIPT_WORD_HIDDEN_MARKS_RE.test(word);
+// The look-alikes of `[` and `]` (#7630): a full-width, lenticular, tortoise-shell, white square, quill, ornament, corner or half-width corner bracket around a mark's text reads as the placeholder to a person. The agent's token guard
+// carries its own copy of the same characters (it cannot import this package) and a drift test walks this list against it.
+export const REDACTION_BRACKET_LOOKALIKES_OPEN: readonly string[] = Object.freeze([
+  '\uff3b', '\u3010', '\u3014', '\u3016', '\u3018', '\u301a', '\u2045', '\u27e6', '\u27ec', '\u2772', '\u2e22', '\u2e24', '\u298b', '\u298d', '\u298f', '\ufe47', '\ufe5d', '\uff62', '\u300c',
+]);
+export const REDACTION_BRACKET_LOOKALIKES_CLOSE: readonly string[] = Object.freeze([
+  '\uff3d', '\u3011', '\u3015', '\u3017', '\u3019', '\u301b', '\u2046', '\u27e7', '\u27ed', '\u2773', '\u2e23', '\u2e25', '\u298c', '\u298e', '\u2990', '\ufe48', '\ufe5e', '\uff63', '\u300d',
+]);
+const BRACKET_OPEN_RE = new RegExp(`[${REDACTION_BRACKET_LOOKALIKES_OPEN.join('')}]`, 'gu');
+const BRACKET_CLOSE_RE = new RegExp(`[${REDACTION_BRACKET_LOOKALIKES_CLOSE.join('')}]`, 'gu');
+const BRACKET_LOOKALIKE_RE = new RegExp(`[${REDACTION_BRACKET_LOOKALIKES_OPEN.join('')}${REDACTION_BRACKET_LOOKALIKES_CLOSE.join('')}]`, 'u');
+// The word is read as typed and as NFKC, so a compatibility form (a full-width or small-form bracket) is refused with the character it stands for.
+export const hasDisallowedTranscriptWordChars = (word: string): boolean =>
+  [word, word.normalize('NFKC')].some((form) => TRANSCRIPT_WORD_NOT_ALLOWED_RE.test(form) || TRANSCRIPT_WORD_HIDDEN_MARKS_RE.test(form) || BRACKET_LOOKALIKE_RE.test(form));
+/**
+ * A line as the refusal of a forged mark reads it (#7630): NFKC (full-width forms, no-break spaces and the like become their plain characters), format characters, variation selectors and the combining grapheme joiner
+ * removed, runs of white space folded to one space, the look-alike brackets written as `[` and `]`. It only makes the refusal stricter: the machine readers of a mark keep their exact matching.
+ */
+const foldForRedactionMark = (text: string): string =>
+  text
+    .normalize('NFKC')
+    .replace(/[\p{Cf}\ufe00-\ufe0f\u{e0100}-\u{e01ef}\u034f]/gu, '')
+    .replace(/\s+/gu, ' ')
+    .replace(BRACKET_OPEN_RE, '[')
+    .replace(BRACKET_CLOSE_RE, ']');
+// Confusable homoglyphs mapped to their ASCII skeleton letters and colon (#7635), so look-alike characters inside `[đã ẩn:` and known kind labels fold cleanly.
+const REDACTION_CONFUSABLES: Readonly<Record<string, string>> = Object.freeze({
+  '\u0111': 'd', '\u00f0': 'd', '\u0256': 'd', '\u0501': 'd', '\u0434': 'd', '\u03b4': 'd',
+  '\u0430': 'a', '\u03b1': 'a', '\u0251': 'a',
+  '\u043d': 'n', '\u043f': 'n', '\u0578': 'n', '\u03bd': 'n', '\u019e': 'n', '\u0273': 'n',
+  '\u02d0': ':', '\u02f8': ':', '\u0589': ':', '\u05c3': ':', '\u2236': ':', '\ua789': ':', '\ufe13': ':', '\ufe55': ':', '\uff1a': ':',
+  '\u0435': 'e', '\u03b5': 'e',
+  '\u043e': 'o', '\u03bf': 'o',
+  '\u0441': 'c', '\u03f2': 'c',
+  '\u0456': 'i', '\u03b9': 'i', '\u0131': 'i',
+  '\u043c': 'm', '\u03bc': 'm',
+  '\u0442': 't', '\u03c4': 't',
+  '\u0440': 'p', '\u03c1': 'p',
+  '\u04bb': 'h',
+  '\u0455': 's',
+  '\u04cf': 'l', '\u217c': 'l',
+  '\u043a': 'k', '\u03ba': 'k',
+  '\u03c5': 'u',
+});
+const REDACTION_CONFUSABLE_RE = new RegExp(`[${Object.keys(REDACTION_CONFUSABLES).join('')}]`, 'gu');
+// Skeleton form applied after `foldForRedactionMark` (#7635): NFD, strip combining marks, lowercase, then fold confusable homoglyphs to ASCII.
+const foldRedactionSkeleton = (folded: string): string =>
+  folded
+    .normalize('NFD')
+    .replace(/\p{Mn}/gu, '')
+    .toLowerCase()
+    .replace(REDACTION_CONFUSABLE_RE, (ch) => REDACTION_CONFUSABLES[ch] ?? ch);
+// A bracket pair that opens with the mark's fixed words on the skeleton, whatever the kind text holds (a Cyrillic letter in "email", a confusable letter in "[đã ẩn:", a kind that is not one of ours):
+// it reads as a mark, so it is counted as one. At most 60 characters between the brackets and none of them a bracket, so the scan is linear.
+const MARK_LIKE_SKELETON_RE = /\[da an:[^[\]]{0,60}\]/gu;
+const countPrefixMarks = (skeleton: string): number => (skeleton.match(MARK_LIKE_SKELETON_RE) ?? []).length;
+const countMarkOccurrences = (skeleton: string, mark: string): number => {
+  let count = 0;
+  for (let at = skeleton.indexOf(mark); at >= 0; at = skeleton.indexOf(mark, at + mark.length)) count += 1;
+  return count;
+};
+// Computed lazily because REDACTION_MARK_BY_KIND is declared later in this module.
+let cachedKnownMarkSkeletons: readonly string[] | undefined;
+const knownMarkSkeletons = (): readonly string[] => {
+  cachedKnownMarkSkeletons ??= Object.values(REDACTION_MARK_BY_KIND).map((mark) => foldRedactionSkeleton(foldForRedactionMark(mark)));
+  return cachedKnownMarkSkeletons;
+};
+/**
+ * Whether a line or a speaker label made of `to` holds more redaction marks than the texts `from` it was made of (#7630, #7635), counted on the confusables-folded skeleton and refused if either rises:
+ * the pairs that open with the fixed words `[đã ẩn:` (including confusable look-alike letters, tone-stripped forms, and look-alike colons) whatever the kind text holds, and the per-kind multiset of
+ * known marks from `REDACTION_MARK_BY_KIND` (so relabeling or swapping one kind for another, such as `[đã ẩn: email]` to `[đã ẩn: CCCD]`, or turning `[đã ẩn: Crôp]` into `[đã ẩn: email]`, raises that
+ * kind's count and is refused). The redaction writes the marks: a correction, a merge, a rename or a word fix that raises the prefix count or any known kind's count has forged or relabeled a mark. A
+ * write that keeps or lowers every count (moving, keeping, dropping, or merging existing marks of the same kinds) is fine. The import and `draft_store` paths write whole drafts and are not checked: a
+ * redacted export that is brought back legitimately carries marks.
+ */
+export const raisesRedactionMarks = (from: readonly string[], to: string): boolean => {
+  const fromSkeletons = from.map((text) => foldRedactionSkeleton(foldForRedactionMark(text)));
+  const nextSkeleton = foldRedactionSkeleton(foldForRedactionMark(to));
+  if (countPrefixMarks(nextSkeleton) > fromSkeletons.reduce((sum, text) => sum + countPrefixMarks(text), 0)) return true;
+  for (const mark of knownMarkSkeletons()) {
+    if (countMarkOccurrences(nextSkeleton, mark) > fromSkeletons.reduce((sum, text) => sum + countMarkOccurrences(text, mark), 0)) return true;
+  }
+  return false;
+};
 const zTranscriptWord = z.string().trim().min(1).max(TRANSCRIPT_WORD_MAX);
 export const zTranscriptWordMatchesInput = z.strictObject({ meetingId: zId, from: zTranscriptWord });
 export const zTranscriptWordMatch = z.strictObject({

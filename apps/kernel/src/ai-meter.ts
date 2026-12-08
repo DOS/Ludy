@@ -7,9 +7,26 @@
 // A refused check throws AiBudgetExhaustedError; the caller turns it into "Vy đã hết ngân sách tháng này" (the API) or
 // keeps the work for later (the worker). A failure to ask the database is the caller's to handle too: the call is not
 // made, since an unmetered call is worse than a retried one.
-import { AiBudgetExhaustedError, aiCost, projectedUsage, type AiCall, type AiMeter, type AiUsage } from '@ludy/agent';
+import { AiBudgetExhaustedError, aiCost, projectedUsage, type AiCall, type AiMeter, type AiStep, type AiUsage } from '@ludy/agent';
 import type { AiBudgetReserve } from '@ludy/kernel';
 import { DomainError, type MemberVyRuntime, type Runtime, type SystemActor, type UserActor } from '@ludy/kernel-runtime';
+
+// The input of kernel.ai.step.record: the call's row in the per-call ledger (#7279), ids, counts and fixed codes only.
+function stepInput(call: AiCall, step: AiStep, price: AiPrice | undefined, agentId: string | null) {
+  return {
+    feature: call.feature,
+    module: call.module,
+    agentId,
+    memberRunId: call.memberRunId ?? null,
+    outcome: step.outcome,
+    inputTokens: step.usage.inputTokens,
+    outputTokens: step.usage.outputTokens,
+    audioSeconds: step.usage.audioSeconds ?? null,
+    cost: aiCost([step.usage], price),
+    modelId: step.modelId,
+    gatewayRequestId: step.requestId,
+  };
+}
 
 export interface AiPrice {
   inputPerMTok: string;
@@ -109,6 +126,14 @@ class RuntimeMeter implements AiMeter {
     );
   }
 
+  async step(call: AiCall, step: AiStep): Promise<void> {
+    await this.runtime.execute(
+      this.authority.kind === 'system' ? 'kernel.ai.step.record' : 'kernel.ai.step.record_member',
+      stepInput(call, step, this.options.price, call.agentId),
+      this.as(call.orgId),
+    );
+  }
+
   async release(call: AiCall, reservationId: string): Promise<void> {
     if (call.memberRunId != null) {
       await this.runtime.execute('kernel.member_vy.meter.release', { reservationId }, this.as(call.orgId));
@@ -167,6 +192,10 @@ export function memberVyRunMeter(params: {
         { actor: params.actor, orgId: params.orgId },
       );
     },
+    // The actor is the system's (its type says so): the system command is the right door, and the member-owned run is named by the call, which the member's own meters write through record_member.
+    step: async (call: AiCall, step: AiStep): Promise<void> => {
+      await params.runtime.execute('kernel.ai.step.record', stepInput(call, step, params.price, params.agentId), { actor: params.actor, orgId: params.orgId });
+    },
     release: async (_call: AiCall, reservationId: string): Promise<void> => {
       await params.runtime.execute(
         'kernel.ai.budget.release',
@@ -188,6 +217,7 @@ export function guardAiMeter(
   },
 ): AiMeter {
   const baseRelease = baseMeter.release;
+  const baseStep = baseMeter.step;
   return {
     admit: async (call) => {
       try {
@@ -219,6 +249,7 @@ export function guardAiMeter(
       }
     },
     record: (call, usage, reservationId) => baseMeter.record(call, usage, reservationId),
+    ...(baseStep ? { step: (call: AiCall, step: AiStep) => baseStep.call(baseMeter, call, step) } : {}),
     ...(baseRelease
       ? { release: (call: AiCall, reservationId: string) => baseRelease.call(baseMeter, call, reservationId) }
       : {}),

@@ -12593,6 +12593,7 @@ export const vi = {
       found: 'Tìm thấy {count} điểm cần xem lại:',
       none: 'Chưa thấy điểm nào lệch giữa bản nháp này và {count} biên bản đã công bố.',
       dropped: 'Đã ẩn {count} mục chưa đủ căn cứ trích dẫn.',
+      cut: 'Chưa đọc: {count} (quyết định quá {decisions} mục đầu và việc cần làm quá {items} mục đầu của một cuộc họp), nên kết quả này không bao gồm phần bị bỏ qua.',
       citedDecision: 'Quyết định #{index} ({date})',
       citedItem: 'Việc cần làm ({date})',
       openMeeting: 'Mở cuộc họp',
@@ -19327,6 +19328,8 @@ export const vi = {
       projects_automation_rule_draft: 'Soạn bản nháp quy tắc tự động hóa dự án từ mô tả tiếng Việt hoặc tiếng Anh bằng Vy',
       projects_automation_vy_suggest: 'Soạn gợi ý @Vy không tự ý ghi đè để người dùng duyệt trước khi áp dụng',
       projects_goal_checkin_draft: 'Soạn bản nháp cập nhật tiến độ mục tiêu hàng tuần bằng Vy',
+      projects_custom_fields_schema_suggest: 'Gợi ý bộ trường tùy chỉnh cho dự án bằng Vy',
+      projects_custom_fields_fill_suggest: 'Gợi ý điền trường tùy chỉnh trống trên công việc bằng Vy',
       notes_summary: 'Tóm tắt một ghi chú bằng Vy',
       notes_todo_suggest: 'Gợi ý việc cần làm cá nhân từ ghi chú bằng Vy',
       notes_todo_plan: 'Sắp xếp 3 việc trọng tâm và hẹn lại việc quá hạn hôm nay với Vy',
@@ -21611,6 +21614,30 @@ export const vi = {
           name: 'Đơn hàng / Vận hành',
           desc: 'Mã đơn, Giá trị đơn (VND), Trạng thái giao, Đã thu tiền',
         },
+      },
+      vySchema: {
+        askBtn: 'Nhờ @Vy gợi ý trường',
+        askingBtn: 'Đang phân tích...',
+        heading: 'Gợi ý từ @Vy',
+        proposalBadge: 'Đề xuất',
+        deterministicNotice: 'Đang dùng gợi ý theo mẫu chuẩn (AI đang tắt hoặc hết ngân sách).',
+        empty: 'Chưa có gợi ý trường mới phù hợp hoặc dự án đã đủ trường.',
+        applySelectedBtn: 'Áp dụng các trường đã chọn ({count})',
+        applyingBtn: 'Đang tạo...',
+        dismissBtn: 'Đóng gợi ý',
+        appliedToast: 'Đã tạo {count} trường tùy chỉnh theo gợi ý.',
+      },
+      vyFill: {
+        askBtn: 'Nhờ @Vy điền trường trống',
+        askingBtn: 'Đang đọc nội dung...',
+        proposalBadge: 'Đề xuất',
+        deterministicNotice: 'Đang dùng trích xuất tự động (AI đang tắt hoặc hết ngân sách).',
+        empty: 'Không tìm thấy giá trị phù hợp cho các trường đang trống.',
+        applyBtn: 'Áp dụng',
+        dismissBtn: 'Bỏ qua',
+        appliedToast: 'Đã áp dụng giá trị cho trường "{name}".',
+        confidenceHigh: 'Độ tin cậy cao',
+        confidenceMedium: 'Cần kiểm tra',
       },
     },
     automations: {
@@ -26336,6 +26363,7 @@ export const vi = {
       TRANSCRIPT_WORD_UNCHANGED: 'Từ mới trùng với từ cũ.',
       TRANSCRIPT_TEXT_TOO_LONG: 'Một dòng sau khi sửa sẽ dài quá mức cho phép.',
       TRANSCRIPT_REPLACEMENT_HAS_PERSONAL_DATA: 'Văn bản sau khi sửa sẽ chứa dữ liệu cá nhân. Hãy sửa các dòng đó bằng tay và che dữ liệu.',
+      TRANSCRIPT_REDACTION_MARK_FORGED: 'Dấu che dữ liệu chỉ do chức năng che dữ liệu ghi. Không thể tự thêm một dấu mới vào dòng.',
       TRANSCRIPT_CORRECTION_HAS_PERSONAL_DATA: 'Nội dung sửa không được thêm thông tin cá nhân mới (như email, số điện thoại, CCCD)',
       TRANSCRIPT_MERGE_NOT_ADJACENT: 'Chỉ có thể gộp hai dòng nháp đứng liền nhau theo thứ tự.',
       TRANSCRIPT_MERGE_DIFFERENT_SPEAKERS: 'Hai dòng này thuộc hai người nói khác nhau. Hãy xác nhận để gộp dưới tên người nói ở dòng trên.',
@@ -29709,6 +29737,10 @@ export const vi = {
         meter: {
           status: 'Xem mức dùng ngân sách AI',
         },
+        step: {
+          record: 'Ghi một lượt gọi AI vào sổ lượt gọi',
+          record_member: 'Ghi một lượt gọi AI vào sổ lượt gọi',
+        },
         usage: {
           record: 'Ghi một lượt gọi AI vào sổ dùng',
           record_member: 'Ghi một lượt gọi AI vào sổ dùng',
@@ -30060,6 +30092,9 @@ export const vi = {
         },
         kill_switch: {
           check: 'Kiểm tra công tắc khẩn cấp cho đồng nghiệp AI',
+        },
+        provision: {
+          record: 'Ghi nhận cổng AI đã tạo hoặc gỡ agent Gm của tổ chức (đợt quét cấp phát)',
         },
         thread: {
           archive: 'Lưu trữ cuộc trò chuyện với đồng nghiệp AI',
@@ -30926,6 +30961,8 @@ export const vi = {
         update: 'Cập nhật cột tùy chỉnh trên bảng dự án',
       },
       custom_field: {
+        ai_fill_source: 'Đọc thông tin công việc và các trường tùy chỉnh trống để Vy gợi ý điền',
+        ai_schema_source: 'Đọc thông tin dự án để Vy gợi ý bộ trường tùy chỉnh',
         archive: 'Lưu trữ trường tùy chỉnh của dự án',
         create: 'Tạo trường tùy chỉnh cho dự án',
         list: 'Xem danh sách trường tùy chỉnh của dự án',

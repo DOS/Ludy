@@ -9,6 +9,7 @@ import { sql } from 'kysely';
 import type { MemberRole } from '@ludy/db';
 import {
   TRANSCRIPT_TEXT_MAX,
+  raisesRedactionMarks,
   transcriptSourceText,
   zMeetingRef,
   zTranscriptCorrect,
@@ -32,6 +33,14 @@ export function userOf(actor: { type: string; userId?: string }): string {
 }
 
 const notFound = () => new DomainError('MEETING_NOT_FOUND', 404, 'Meeting not found');
+
+// A line or a speaker label written by hand (a correction, a merge, a word fix, a speaker rename) that holds more redaction marks than the text it came from has typed one in (#7630), so it is refused. `from` is every text the new
+// one is made of (the old line, or the two lines of a merge). The import and draft_store paths are not checked: a redacted export brought back legitimately carries marks.
+export function refuseForgedRedactionMark(from: readonly string[], to: string): void {
+  if (raisesRedactionMarks(from, to)) {
+    throw new DomainError('TRANSCRIPT_REDACTION_MARK_FORGED', 422, 'A redaction mark is written by the redaction only; a line cannot get a new one by hand');
+  }
+}
 
 // The meeting, 404 when the caller cannot read it or its text period has ended.
 export async function openMeeting(trx: QueryContext['trx'], orgId: string, meetingId: string) {
@@ -170,6 +179,8 @@ export const transcriptCorrect = defineCommand({
       .forUpdate()
       .executeTakeFirst();
     if (!locked) throw new DomainError('TRANSCRIPT_SEGMENT_NOT_FOUND', 404, 'Transcript segment not found');
+    if (input.text !== undefined) refuseForgedRedactionMark([locked.text], input.text);
+    if (input.speakerLabel !== undefined) refuseForgedRedactionMark([locked.speaker_label], input.speakerLabel);
     // Refuse corrections that introduce new personal data detected by text_detect (#6200).
     const checkText = input.text !== undefined;
     const checkLabel = input.speakerLabel !== undefined;
@@ -287,6 +298,7 @@ export const transcriptMergeLines = defineCommand({
       }
     }
     const mergedText = `${first.text.trim()} ${second.text.trim()}`.trim();
+    refuseForgedRedactionMark([first.text, second.text], mergedText);
     if (mergedText.length === 0 || Array.from(mergedText).length > TRANSCRIPT_TEXT_MAX) {
       throw new DomainError('TRANSCRIPT_TEXT_TOO_LONG', 422, 'The merged line would be longer than a transcript line may be');
     }

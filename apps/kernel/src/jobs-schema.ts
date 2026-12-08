@@ -86,6 +86,8 @@ export const QUEUES = {
   notesTodoFeedRevoke: 'notes-todo-feed-revoke',
   // Created by the member Vy sweeps migration (20261212100000): the daily expiry of results and purge of a former member's Vy data (#2822).
   memberVySweep: 'kernel-member-vy-sweep',
+  // Created by the coworker provisioning migration (20270513000000): the sweep, every 5 minutes, that makes an org's default Vy at the agent gateway and ends a disabled one (#7278).
+  coworkerProvisionSweep: 'kernel-coworker-provision-sweep',
   // Created by the kernel member Vy stale-run sweep migration (20270410140000): the sweep, every 5 minutes, that closes expired member-Vy runs (#2906, #5817, #5822).
   memberVyRunsSweep: 'kernel-member-vy-runs-sweep',
   // Created by the wake-up delivery migration (20261224000000): one delivery of an MCP grant's wake-up webhook, and the sweep that hands deliveries over (ADR-0051 decision 4, #3024).
@@ -272,6 +274,8 @@ const QUEUE_EGRESS: { readonly [Q in QueueName]: JobEgress } = {
   // The sweep reads the ids of expired running member-Vy runs, of every feature, through a worker-only kernel definer and closes them via kernel.member_vy.run.finish (#2906, #5817, #5822); it reaches nothing.
   [QUEUES.memberVyRunsSweep]: 'none',
   [QUEUES.memberVySweep]: 'none',
+  // The sweep reads the database through a worker-only definer and calls the agent gateway the operator names in AGENT_GATEWAY_URL, through the provisioning port of packages/agent (one host, no tenant-supplied URL).
+  [QUEUES.coworkerProvisionSweep]: ['provider:agent_gateway'],
   // The one request to the receiver URL an org set, through the egress guard (egressFetch, https only): the delivery's only reach. The sweep reads and writes the database and hands jobs over, nothing else.
   [QUEUES.mcpWake]: ['tenant_url'],
   [QUEUES.mcpWakeSweep]: 'none',

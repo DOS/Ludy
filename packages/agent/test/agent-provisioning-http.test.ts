@@ -1,0 +1,189 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// The org provisioning client against a fake gateway (#7278, #5673): the provisioning token (scope agents:provision, no grant),
+// an idempotent create of the default assistant for the gm coworker, the removal of a disabled one, and the refusals that make no call.
+import { generateKeyPairSync } from 'node:crypto';
+import { describe, expect, it } from 'vitest';
+import { ExternalAgentHttpError, ExternalAgentValidationError, createAgentProvisioningHttpClient } from '../src/index.ts';
+
+const { privateKey } = generateKeyPairSync('ec', { namedCurve: 'P-256', privateKeyEncoding: { type: 'pkcs8', format: 'pem' }, publicKeyEncoding: { type: 'spki', format: 'pem' } });
+const ORG = '0192f3c2-7a51-7c3e-9b0f-1a2b3c4d5e6f';
+const AGENT = 'agent-123';
+
+interface Call {
+  method: string;
+  url: string;
+  headers: Record<string, string>;
+  body: string | null;
+}
+
+function fakeGateway(answer: (call: Call) => Response) {
+  const calls: Call[] = [];
+  const fetchImpl = (async (input: string | URL | Request, init?: RequestInit) => {
+    const call: Call = { method: init?.method ?? 'GET', url: String(input), headers: Object.fromEntries(Object.entries((init?.headers ?? {}) as Record<string, string>)), body: typeof init?.body === 'string' ? init.body : null };
+    calls.push(call);
+    return answer(call);
+  }) as typeof fetch;
+  return { calls, fetchImpl };
+}
+
+const json = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json' } });
+
+const config = { gatewayUrl: 'https://gateway.example.test', clientId: 'client-1', keyId: 'key-1', privateKeyPem: privateKey };
+
+describe('createAgentProvisioningHttpClient (#7278)', () => {
+  it('asks for a provisioning token with no grant, then creates the default assistant of the org', async () => {
+    const gateway = fakeGateway((call) => (call.url.endsWith('/oauth/token') ? json({ access_token: 'tok-1', expires_in: 300 }) : json({ agent_id: AGENT, role: 'vy', name: 'Vy', status: 'provisioning' }, 201)));
+    const client = createAgentProvisioningHttpClient(config, { fetch: gateway.fetchImpl });
+    const result = await client.provisionOrgDefault({ orgId: ORG, coworkerKey: 'gm', displayName: 'Vy' });
+    expect(result).toEqual({ externalAgentId: AGENT, externalGrantId: null, status: 'active' });
+    const [token, create] = gateway.calls;
+    expect(token?.url).toBe('https://gateway.example.test/v1/apps/oauth/token');
+    const form = new URLSearchParams(token?.body ?? '');
+    expect(form.get('scope')).toBe('agents:provision');
+    expect(form.get('grant_type')).toBe('client_credentials');
+    expect(form.has('grant_id')).toBe(false);
+    expect(form.has('member')).toBe(false);
+    expect(create?.method).toBe('POST');
+    expect(create?.url).toBe(`https://gateway.example.test/v1/apps/orgs/${ORG}/agents`);
+    expect(create?.headers.authorization).toBe('Bearer tok-1');
+    expect(JSON.parse(create?.body ?? '{}')).toEqual({ role: 'vy', name: 'Vy' });
+  });
+
+  it('reuses the token for later calls and asks again after it expired', async () => {
+    let clock = 1_000_000;
+    const gateway = fakeGateway((call) => (call.url.endsWith('/oauth/token') ? json({ access_token: `tok-${clock}`, expires_in: 60 }) : json({ agent_id: AGENT, status: 'running' })));
+    const client = createAgentProvisioningHttpClient(config, { fetch: gateway.fetchImpl, now: () => clock });
+    await client.provisionOrgDefault({ orgId: ORG, coworkerKey: 'gm' });
+    await client.provisionOrgDefault({ orgId: ORG, coworkerKey: 'gm' });
+    expect(gateway.calls.filter((c) => c.url.endsWith('/oauth/token'))).toHaveLength(1);
+    clock += 120_000;
+    await client.provisionOrgDefault({ orgId: ORG, coworkerKey: 'gm' });
+    expect(gateway.calls.filter((c) => c.url.endsWith('/oauth/token'))).toHaveLength(2);
+  });
+
+  it('answers the same agent on a repeated create (the gateway is idempotent) and sends no name when none is given', async () => {
+    const gateway = fakeGateway((call) => (call.url.endsWith('/oauth/token') ? json({ access_token: 't', expires_in: 300 }) : json({ agent_id: AGENT, role: 'vy', name: 'Vy', status: 'running' })));
+    const client = createAgentProvisioningHttpClient(config, { fetch: gateway.fetchImpl });
+    const first = await client.provisionOrgDefault({ orgId: ORG, coworkerKey: 'gm' });
+    const second = await client.setEntitlement({ orgId: ORG, coworkerKey: 'gm', status: 'active' });
+    expect(second.externalAgentId).toBe(first.externalAgentId);
+    expect(JSON.parse(gateway.calls[1]?.body ?? '{}')).toEqual({ role: 'vy' });
+  });
+
+  it('ends only the agent the gateway lists for the org, never a stored id, and treats an agent that is already gone as removed', async () => {
+    const gateway = fakeGateway((call) => {
+      if (call.url.endsWith('/oauth/token')) return json({ access_token: 't', expires_in: 300 });
+      if (call.method === 'GET') return json({ data: [{ agent_id: AGENT, role: 'vy', status: 'running' }] });
+      return json({ error: { code: 'not_found_error' } }, 404);
+    });
+    const client = createAgentProvisioningHttpClient(config, { fetch: gateway.fetchImpl });
+    // The stored id is another org's agent (an admin typed it): it is not sent anywhere.
+    const result = await client.setEntitlement({ orgId: ORG, coworkerKey: 'gm', status: 'disabled', externalAgentId: 'foreign-agent' });
+    expect(result).toEqual({ orgId: ORG, coworkerKey: 'gm', status: 'disabled', externalAgentId: null, externalGrantId: null });
+    const removals = gateway.calls.filter((c) => c.method === 'DELETE');
+    expect(removals.map((c) => c.url)).toEqual([`https://gateway.example.test/v1/apps/orgs/${ORG}/agents/${AGENT}`]);
+    expect(gateway.calls.some((c) => c.url.includes('foreign-agent'))).toBe(false);
+  });
+
+  it('finds the live agent of the org when a disabled entitlement holds no agent id, and skips one that is gone or pending', async () => {
+    const gateway = fakeGateway((call) => {
+      if (call.url.endsWith('/oauth/token')) return json({ access_token: 't', expires_in: 300 });
+      if (call.method === 'GET') return json({ data: [{ agent_id: 'old', role: 'vy', status: 'gone' }, { agent_id: 'wait', role: 'vy', status: 'pending' }, { agent_id: AGENT, role: 'vy', status: 'running' }] });
+      return json({ agent_id: AGENT, removed: true });
+    });
+    const client = createAgentProvisioningHttpClient(config, { fetch: gateway.fetchImpl });
+    await client.setEntitlement({ orgId: ORG, coworkerKey: 'gm', status: 'disabled' });
+    expect(gateway.calls.find((c) => c.method === 'DELETE')?.url.endsWith(`/agents/${AGENT}`)).toBe(true);
+  });
+
+  it('keeps the removal pending while the only agent of the org is still being made', async () => {
+    const gateway = fakeGateway((call) => (call.url.endsWith('/oauth/token') ? json({ access_token: 't', expires_in: 300 }) : json({ data: [{ agent_id: AGENT, role: 'vy', status: 'pending' }] })));
+    const client = createAgentProvisioningHttpClient(config, { fetch: gateway.fetchImpl });
+    await expect(client.setEntitlement({ orgId: ORG, coworkerKey: 'gm', status: 'disabled' })).rejects.toMatchObject({ status: 409, errorCode: 'agent_pending' });
+    expect(gateway.calls.some((c) => c.method === 'DELETE')).toBe(false);
+  });
+
+  it('never clears a stored agent id on the absence of an agent alone: it needs the gateway to list that agent as gone, and a list that is only a part proves nothing', async () => {
+    const answer = (body: unknown) => fakeGateway((call) => (call.url.endsWith('/oauth/token') ? json({ access_token: 't', expires_in: 300 }) : json(body)));
+    const disable = (gateway: ReturnType<typeof fakeGateway>) => createAgentProvisioningHttpClient(config, { fetch: gateway.fetchImpl }).setEntitlement({ orgId: ORG, coworkerKey: 'gm', status: 'disabled', externalAgentId: AGENT });
+    // An empty list, or one that lists other agents only: the stored agent may be running and billed, so the row is kept (a retryable answer about the org).
+    await expect(disable(answer({ data: [] }))).rejects.toMatchObject({ status: 409, errorCode: 'agent_not_confirmed_gone', retryable: true });
+    await expect(disable(answer({ data: [{ agent_id: 'other', role: 'vy', status: 'gone' }] }))).rejects.toMatchObject({ errorCode: 'agent_not_confirmed_gone' });
+    // A page with more after it (any usual marker) and no live agent on it: the agent may be on another page.
+    await expect(disable(answer({ data: [], has_more: true }))).rejects.toMatchObject({ status: 409, errorCode: 'agent_list_incomplete', retryable: true });
+    await expect(disable(answer({ data: [], next_cursor: 'abc' }))).rejects.toMatchObject({ errorCode: 'agent_list_incomplete' });
+    await expect(disable(answer({ data: [{ agent_id: AGENT, role: 'vy', status: 'gone' }], has_more: true }))).rejects.toMatchObject({ errorCode: 'agent_list_incomplete' });
+    // The gateway listing that very agent as gone is the proof: the ids are cleared. A live agent on a partial page is still ended.
+    const gone = answer({ data: [{ agent_id: AGENT, role: 'vy', status: 'gone' }] });
+    expect(await disable(gone)).toMatchObject({ externalAgentId: null, externalGrantId: null });
+    const partialLive = fakeGateway((call) => {
+      if (call.url.endsWith('/oauth/token')) return json({ access_token: 't', expires_in: 300 });
+      if (call.method === 'GET') return json({ data: [{ agent_id: AGENT, role: 'vy', status: 'running' }], has_more: true });
+      return json({ agent_id: AGENT, removed: true });
+    });
+    await disable(partialLive);
+    expect(partialLive.calls.some((c) => c.method === 'DELETE')).toBe(true);
+  });
+
+  it('makes no call for a suspension and none for an org with no live agent to remove', async () => {
+    const gateway = fakeGateway((call) => (call.url.endsWith('/oauth/token') ? json({ access_token: 't', expires_in: 300 }) : json({ data: [] })));
+    const client = createAgentProvisioningHttpClient(config, { fetch: gateway.fetchImpl });
+    const suspended = await client.setEntitlement({ orgId: ORG, coworkerKey: 'gm', status: 'suspended', externalAgentId: AGENT, externalGrantId: 'grant-1' });
+    expect(suspended).toMatchObject({ status: 'suspended', externalAgentId: AGENT, externalGrantId: 'grant-1' });
+    expect(gateway.calls).toHaveLength(0);
+    await client.setEntitlement({ orgId: ORG, coworkerKey: 'gm', status: 'disabled' });
+    expect(gateway.calls.some((c) => c.method === 'DELETE')).toBe(false);
+  });
+
+  it('refuses a coworker the gateway does not provision, with no call at all', async () => {
+    const gateway = fakeGateway(() => json({}));
+    const client = createAgentProvisioningHttpClient(config, { fetch: gateway.fetchImpl });
+    await expect(client.provisionOrgDefault({ orgId: ORG, coworkerKey: 'finance' })).rejects.toBeInstanceOf(ExternalAgentValidationError);
+    await expect(client.setEntitlement({ orgId: ORG, coworkerKey: 'sales', status: 'active' })).rejects.toBeInstanceOf(ExternalAgentValidationError);
+    expect(gateway.calls).toHaveLength(0);
+  });
+
+  it('refuses an org reference that could change the path, and a name that is empty, too long or has control characters', async () => {
+    const gateway = fakeGateway((call) => (call.url.endsWith('/oauth/token') ? json({ access_token: 't', expires_in: 300 }) : json({ agent_id: AGENT })));
+    const client = createAgentProvisioningHttpClient(config, { fetch: gateway.fetchImpl });
+    await expect(client.provisionOrgDefault({ orgId: '../other', coworkerKey: 'gm' })).rejects.toBeInstanceOf(ExternalAgentValidationError);
+    await expect(client.provisionOrgDefault({ orgId: ORG, coworkerKey: 'gm', displayName: 'x'.repeat(65) })).rejects.toBeInstanceOf(ExternalAgentValidationError);
+    await expect(client.provisionOrgDefault({ orgId: ORG, coworkerKey: 'gm', displayName: 'a\nb' })).rejects.toBeInstanceOf(ExternalAgentValidationError);
+    await expect(client.provisionOrgDefault({ orgId: ORG, coworkerKey: 'gm', displayName: '   ' })).rejects.toBeInstanceOf(ExternalAgentValidationError);
+    expect(gateway.calls).toHaveLength(0);
+  });
+
+  it('turns a gateway refusal into a typed error that says whether to retry, and drops a rejected token', async () => {
+    let tokens = 0;
+    const gateway = fakeGateway((call) => {
+      if (call.url.endsWith('/oauth/token')) {
+        tokens += 1;
+        return json({ access_token: `t${tokens}`, expires_in: 300 });
+      }
+      return tokens === 1 ? json({ error: { code: 'authentication_error', message: 'expired' } }, 401) : json({ error: { code: 'payment_required' } }, 402);
+    });
+    const client = createAgentProvisioningHttpClient(config, { fetch: gateway.fetchImpl });
+    await expect(client.provisionOrgDefault({ orgId: ORG, coworkerKey: 'gm' })).rejects.toMatchObject({ status: 401, retryable: false });
+    await expect(client.provisionOrgDefault({ orgId: ORG, coworkerKey: 'gm' })).rejects.toMatchObject({ status: 402, errorCode: 'payment_required' });
+    expect(tokens).toBe(2);
+    const unavailable = fakeGateway((call) => (call.url.endsWith('/oauth/token') ? json({ access_token: 't', expires_in: 300 }) : json({ error: { code: 'unavailable' } }, 503)));
+    const retry = createAgentProvisioningHttpClient(config, { fetch: unavailable.fetchImpl });
+    await expect(retry.provisionOrgDefault({ orgId: ORG, coworkerKey: 'gm' })).rejects.toMatchObject({ status: 503, retryable: true });
+    // A refusal of the client at the token endpoint (a bad scope, say) is reported as a rejected credential, so a sweep stops on it.
+    const badScope = fakeGateway(() => json({ error: { code: 'invalid_scope' } }, 400));
+    const refused = createAgentProvisioningHttpClient(config, { fetch: badScope.fetchImpl });
+    await expect(refused.provisionOrgDefault({ orgId: ORG, coworkerKey: 'gm' })).rejects.toMatchObject({ status: 401, errorCode: 'invalid_scope' });
+  });
+
+  it('fails when the answer carries no agent id, and refuses calls after close', async () => {
+    const gateway = fakeGateway((call) => (call.url.endsWith('/oauth/token') ? json({ access_token: 't', expires_in: 300 }) : json({ role: 'vy' })));
+    const client = createAgentProvisioningHttpClient(config, { fetch: gateway.fetchImpl });
+    await expect(client.provisionOrgDefault({ orgId: ORG, coworkerKey: 'gm' })).rejects.toBeInstanceOf(ExternalAgentHttpError);
+    client.close();
+    await expect(client.provisionOrgDefault({ orgId: ORG, coworkerKey: 'gm' })).rejects.toBeInstanceOf(ExternalAgentValidationError);
+  });
+
+  it('refuses an http gateway that is not on localhost, as the chat client does', () => {
+    expect(() => createAgentProvisioningHttpClient({ ...config, gatewayUrl: 'http://gateway.example.test' })).toThrow(ExternalAgentValidationError);
+  });
+});

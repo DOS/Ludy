@@ -13,7 +13,7 @@
 //   tools.hints-present              every tool carries readOnlyHint and destructiveHint, coherently
 //   tools.hints-match-tier           a proposal tool (R2 and R3) is neither read only nor destructive
 //   proposals.no-execution           a proposal tool answers a pending proposal, never the effect
-//   pairing.code                     the pairing-code path (skipped until #4591 lands)
+//   pairing.code                     the pairing-code path: a code is traded once for an lpt_ token that opens /mcp, every other case is one generic 400, the token is refused on /api
 //   wake.*                           a sample receiver verifies the signature and refuses a stale timestamp and a repeated event id
 import { randomBytes, randomUUID } from 'node:crypto';
 import { CookieJar, pkce, readJwt, request, verifyEs256 } from './http.mjs';
@@ -103,8 +103,8 @@ export function parseMcpBody(text, contentType = '') {
 
 /**
  * Runs every check. `options`: url (the instance), token (an owner's or admin's access token for the consent page), signUp (make a throwaway
- * account and org on a throwaway instance), org, wakeUrl and wakeSecret (the connector's own receiver), proposalTool and proposalArgs.
- * @param {{ url: string, token?: string, signUp?: boolean, org?: string, wakeUrl?: string, wakeSecret?: string, proposalTool?: string, proposalArgs?: Record<string, unknown>, receiverFlaws?: string[], only?: string, progress?: (result: Result) => void }} options
+ * account and org on a throwaway instance), org, pairingCode, wakeUrl and wakeSecret (the connector's own receiver), proposalTool and proposalArgs.
+ * @param {{ url: string, token?: string, signUp?: boolean, org?: string, wakeUrl?: string, wakeSecret?: string, pairingCode?: string, proposalTool?: string, proposalArgs?: Record<string, unknown>, receiverFlaws?: string[], only?: string, progress?: (result: Result) => void }} options
  * @returns {Promise<Result[]>}
  */
 export async function runConformance(options) {
@@ -278,7 +278,10 @@ export async function runConformance(options) {
   });
 
   // The consent page needs a signed-in owner or admin: the caller's token, or a throwaway account made with --sign-up.
-  async function consentToken() {
+  /** @type {Promise<string | null> | null} */
+  let consent = null;
+  const consentToken = () => (consent ??= makeConsentToken());
+  async function makeConsentToken() {
     if (options.token) return options.token;
     if (!options.signUp) return null;
     const email = `mcp-conformance-${Date.now()}-${randomBytes(3).toString('hex')}@example.com`;
@@ -291,6 +294,8 @@ export async function runConformance(options) {
       body: JSON.stringify({ json: { name: 'MCP conformance', idempotencyKey: randomUUID() } }),
     });
     if (made.status >= 300) throw fail(`--sign-up: creating the throwaway org answered ${made.status} ${made.text.slice(0, 160)}`);
+    const slug = /** @type {any} */ (made.json)?.json?.slug;
+    if (typeof slug === 'string') state.orgSlug = slug;
     return session.access_token;
   }
 
@@ -310,6 +315,7 @@ export async function runConformance(options) {
     const detailsDoc = /** @type {any} */ (details.json);
     if (details.status !== 200 || !Array.isArray(detailsDoc?.orgs) || detailsDoc.orgs.length === 0) throw fail(`the consent page details answered ${details.status} ${details.text.slice(0, 160)}: the account must be an owner or admin of an org`);
     const org = options.org ? detailsDoc.orgs.find((/** @type {any} */ o) => o.orgId === options.org || o.slug === options.org) : detailsDoc.orgs[0];
+    if (org && typeof org.slug === 'string') state.orgSlug ??= org.slug;
     if (!org) throw fail(`--org ${options.org} is not among the orgs this account may connect (${detailsDoc.orgs.map((/** @type {any} */ o) => o.slug).join(', ')}); nothing was approved`);
     const consent = await request(`${base}/oauth/interaction/${uid}/consent`, {
       method: 'POST',
@@ -449,7 +455,51 @@ export async function runConformance(options) {
   });
 
   await check('pairing.code', [], async () => {
-    throw skip('the pairing-code path is not checked yet: it waits for the pairing code of #4591; this check will run once that lands');
+    const label = 'Ludy MCP conformance check';
+    let code = options.pairingCode;
+    let source = 'the code you gave';
+    if (!code) {
+      const token = await consentToken();
+      if (!token) throw skip('the pairing code is made by an owner or admin in Settings: pass --sign-up (throwaway instance), MCP_CONFORMANCE_TOKEN with --org, or a fresh code in MCP_CONFORMANCE_PAIRING_CODE');
+      const slug = state.orgSlug ?? (options.org && !/^[0-9a-f-]{36}$/i.test(options.org) ? options.org : null);
+      if (!slug) throw skip('the pairing code is made for an org by its slug: pass --org <slug>, or MCP_CONFORMANCE_PAIRING_CODE');
+      const issued = await request(`${base}/api/rpc/mcp/pairing/issue`, { method: 'POST', headers: { 'content-type': 'application/json', authorization: `Bearer ${token}`, 'x-ludy-org': slug }, body: JSON.stringify({ json: { label } }) });
+      const made = /** @type {any} */ (issued.json)?.json?.code;
+      if (issued.status !== 200 || typeof made !== 'string') throw skip(`the instance did not make a pairing code for that account (${issued.status} ${issued.text.slice(0, 120)}): an account with a second factor must have used it in the last 5 minutes; pass a fresh code in MCP_CONFORMANCE_PAIRING_CODE`);
+      code = made;
+      source = 'a code made for this check';
+    }
+    const redeem = (/** @type {string} */ value) => request(`${base}/oauth/pairing/redeem`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ code: value }) });
+    const first = await redeem(code);
+    const paired = /** @type {any} */ (first.json);
+    if (first.status !== 200 || typeof paired?.access_token !== 'string') throw fail(`POST /oauth/pairing/redeem with ${source} answered ${first.status} ${first.text.slice(0, 160)}, not 200 with an access_token`);
+    if (!paired.access_token.startsWith('lpt_')) throw fail('the token is not the opaque lpt_ token the pairing route makes');
+    if (String(paired.token_type).toLowerCase() !== 'bearer') throw fail(`token_type is ${JSON.stringify(paired.token_type)}, it must be "Bearer"`);
+    if (paired.scope !== READ_SCOPE) throw fail(`the scope is ${JSON.stringify(paired.scope)}: a pairing code gives ${READ_SCOPE} only (a write scope needs the consent screen)`);
+    if (typeof paired.expires_in !== 'number' || paired.expires_in <= 0) throw fail('expires_in must be the seconds left of the grant');
+    if (!(first.headers.get('cache-control') ?? '').includes('no-store')) throw fail('the redeem answer must carry cache-control: no-store (it holds a token)');
+    const headers = { 'content-type': 'application/json', accept: 'application/json, text/event-stream', authorization: `Bearer ${paired.access_token}`, 'mcp-protocol-version': PROTOCOL_VERSION };
+    const call = (/** @type {number} */ id, /** @type {string} */ method, /** @type {Record<string, unknown>} */ params) => request(resource, { method: 'POST', headers, body: JSON.stringify({ jsonrpc: '2.0', id, method, params }) });
+    const init = await call(1, 'initialize', { protocolVersion: PROTOCOL_VERSION, capabilities: {}, clientInfo: { name: 'ludy-mcp-conformance', version: '1' } });
+    if (init.status !== 200) throw fail(`initialize with the pairing token answered ${init.status}`);
+    const listed = await call(2, 'tools/list', {});
+    /** @type {any} */
+    let doc = null;
+    try {
+      doc = parseMcpBody(listed.text, listed.headers.get('content-type') ?? '');
+    } catch {
+      // answered below
+    }
+    if (listed.status !== 200 || !Array.isArray(doc?.result?.tools) || doc.result.tools.length === 0) throw fail(`tools/list with the pairing token answered ${listed.status} with no tools`);
+    const again = await redeem(code);
+    const refused = [['the same code a second time', again], ['a malformed code', await redeem('not-a-code')], ['a well-formed code nobody made', await redeem('ABCD-EFGH-JKMN')]];
+    for (const [what, res] of /** @type {[string, Awaited<ReturnType<typeof redeem>>][]} */ (refused)) {
+      if (res.status !== 400 || /** @type {any} */ (res.json)?.error !== 'invalid_grant') throw fail(`${what} answered ${res.status} ${res.text.slice(0, 120)}, it must be 400 invalid_grant`);
+    }
+    if (new Set(refused.map(([, res]) => /** @type {any} */ (res).text)).size !== 1) throw fail('a used, a malformed and an unknown code were answered differently: every refusal must be the same 400 body, so nothing tells them apart');
+    const onApi = await request(`${base}/api/rpc/mcp/grant/list`, { method: 'POST', headers: { 'content-type': 'application/json', authorization: `Bearer ${paired.access_token}`, ...(state.orgSlug ? { 'x-ludy-org': state.orgSlug } : {}) }, body: '{}' });
+    if (onApi.status !== 401) throw fail(`the pairing token on /api answered ${onApi.status}, it must be refused 401 (it is for /mcp only)`);
+    return `${source} gave an lpt_ token (${READ_SCOPE}, ${doc.result.tools.length} tools); a used, a malformed and an unknown code were each the same 400; the token is refused on /api. The grant is named "${label}" in Settings: disconnect it`;
   });
 
   // --- the wake-up webhook ---------------------------------------------------------------------------------------------------------------
