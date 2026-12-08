@@ -68,7 +68,7 @@ const ADDRESS = new Set(['anh', 'chị', 'em', 'bạn', 'ông', 'bà', 'cô', 'c
 // A quote made only of the item's own words (#7534): what is left after a thanks and the forms of address are removed is a non-empty run of words that all appear in the item's title, owner or due day. It
 // may be our own follow-up mail quoted back (an attribution in another locale, a client that quotes with `|`), so it grounds no "confirmed". A word the item does not hold ("ok", "được", "nhé") frees it.
 function isOwnItemWords(item: ReplyItemText, quote: string): boolean {
-  const rest = wordsOf(quote.normalize('NFC').toLowerCase().replace(THANKS, ' ')).filter((word) => !ADDRESS.has(word));
+  const rest = wordsOf(quote.normalize('NFC').replace(THANKS, ' ')).filter((word) => !ADDRESS.has(word));
   if (rest.length === 0) return false;
   const own = new Set(wordsOf(`${item.title} ${item.who ?? ''} ${item.when}`));
   return rest.every((word) => own.has(word));
