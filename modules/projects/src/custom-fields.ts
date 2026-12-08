@@ -18,6 +18,7 @@ import {
   tableWrite,
   zProjectCustomFieldArchiveInput,
   zProjectCustomFieldCreateInput,
+  zProjectCustomFieldReorderInput,
   zProjectCustomFieldUpdateInput,
   zProjectCustomFieldsListInput,
   zProjectTaskSetCustomFieldInput,
@@ -27,6 +28,9 @@ import {
   type ProjectCustomFieldFilter,
   type ProjectCustomFieldMutateResult,
   type ProjectCustomFieldOption,
+  type ProjectCustomFieldReorderResult,
+  type ProjectCustomFieldRollup,
+  type ProjectCustomFieldSortDirection,
   type ProjectCustomFieldType,
   type ProjectCustomFieldWriteValue,
   type ProjectCustomFieldsListResult,
@@ -582,6 +586,90 @@ export function buildCustomFieldBoardPredicates(
   }
 
   return predicates;
+}
+
+type DecimalValue = ReturnType<typeof money>;
+
+export function buildCustomFieldOrderByExpr(
+  field: Pick<ProjectCustomField, 'fieldType'>,
+  direction: ProjectCustomFieldSortDirection,
+): RawBuilder<unknown> {
+  const dir = direction === 'desc' ? 'DESC' : 'ASC';
+  switch (field.fieldType) {
+    case 'money':
+    case 'number':
+      return sql`sort_cfv.numeric_value ${sql.raw(dir)} NULLS LAST`;
+    case 'date':
+      return sql`sort_cfv.date_value ${sql.raw(dir)} NULLS LAST`;
+    case 'checkbox':
+      return sql`sort_cfv.bool_value ${sql.raw(dir)} NULLS LAST`;
+    case 'text':
+    case 'url':
+      return sql`lower(sort_cfv.text_value) ${sql.raw(dir)} NULLS LAST`;
+    case 'select':
+    case 'multi_select':
+      return sql`sort_cfv.option_keys[1] ${sql.raw(dir)} NULLS LAST`;
+  }
+}
+
+export function computeCustomFieldRollups(
+  fields: readonly ProjectCustomField[],
+  valuesByTaskId: ReadonlyMap<string, readonly ProjectTaskCustomFieldValue[]>,
+): ProjectCustomFieldRollup[] {
+  const activeNumericFields = fields.filter(
+    (f) => f.archivedAt === null && (f.fieldType === 'money' || f.fieldType === 'number'),
+  );
+  if (activeNumericFields.length === 0 || valuesByTaskId.size === 0) return [];
+
+  const accum = new Map<string, Map<string, { count: number; total: DecimalValue }>>();
+  const activeFieldById = new Map(activeNumericFields.map((f) => [f.id, f]));
+
+  for (const taskValues of valuesByTaskId.values()) {
+    for (const val of taskValues) {
+      if (val.numericValue === null) continue;
+      const field = activeFieldById.get(val.fieldId);
+      if (!field) continue;
+      const currencyKey =
+        field.fieldType === 'money' ? (val.currencyCode ?? PROJECT_CUSTOM_FIELD_DEFAULT_CURRENCY) : '';
+      let byCurrency = accum.get(field.id);
+      if (!byCurrency) {
+        byCurrency = new Map();
+        accum.set(field.id, byCurrency);
+      }
+      const prev = byCurrency.get(currencyKey);
+      const parsed = money(val.numericValue);
+      if (prev) {
+        prev.count += 1;
+        prev.total = prev.total.plus(parsed);
+      } else {
+        byCurrency.set(currencyKey, { count: 1, total: parsed });
+      }
+    }
+  }
+
+  const rollups: ProjectCustomFieldRollup[] = [];
+  for (const field of activeNumericFields) {
+    const byCurrency = accum.get(field.id);
+    if (!byCurrency || byCurrency.size === 0) continue;
+    const keys = [...byCurrency.keys()].sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
+    const rollupType: 'money' | 'number' = field.fieldType === 'money' ? 'money' : 'number';
+    for (const key of keys) {
+      const entry = byCurrency.get(key);
+      if (!entry || entry.count === 0) continue;
+      const avg = entry.total.div(money(String(entry.count)));
+      rollups.push({
+        fieldId: field.id,
+        fieldName: field.name,
+        fieldType: rollupType,
+        currencyCode: rollupType === 'money' ? key : null,
+        count: entry.count,
+        sum: toMoney(entry.total),
+        avg: toMoney(avg),
+      });
+    }
+  }
+
+  return rollups;
 }
 
 async function upsertOrDeleteTaskFieldValue(
@@ -1164,10 +1252,76 @@ export const projectTaskSetCustomField = defineCommand({
   },
 });
 
+export const projectCustomFieldReorder = defineCommand({
+  name: 'projects.custom_field.reorder',
+  input: zProjectCustomFieldReorderInput,
+  risk: 'R1',
+  sideEffect: 'internal',
+  access: WRITERS,
+  writes: [tableWrite(TABLES, 'ludy_projects', 'project_custom_field', ['position', 'updated_at'])],
+  target: projectTarget,
+  handler: async (ctx, input): Promise<ProjectCustomFieldReorderResult> => {
+    const uid = userOf(ctx.actor);
+    const project = await loadProject(ctx.trx, ctx.orgId, input.projectId, true);
+    assertNotArchived(project);
+    assertCanManage(ctx, project, uid);
+
+    const rows = await ctx.trx
+      .selectFrom('ludy_projects.project_custom_field')
+      .select(['id', 'position', 'archived_at', 'created_at'])
+      .where('org_id', '=', ctx.orgId)
+      .where('project_id', '=', project.id)
+      .orderBy('id', 'asc')
+      .forUpdate()
+      .execute();
+
+    const byId = new Map(rows.map((r) => [r.id, r]));
+    for (const fieldId of input.fieldIds) {
+      const existing = byId.get(fieldId);
+      if (!existing) throw fieldNotFound();
+      if (existing.archived_at !== null) throw fieldArchived();
+    }
+
+    const requestedSet = new Set(input.fieldIds);
+    const remainingActive = rows
+      .filter((r) => r.archived_at === null && !requestedSet.has(r.id))
+      .sort((a, b) => {
+        if (a.position !== b.position) return a.position - b.position;
+        const aTime = new Date(a.created_at).getTime();
+        const bTime = new Date(b.created_at).getTime();
+        if (aTime !== bTime) return aTime - bTime;
+        return a.id.localeCompare(b.id);
+      })
+      .map((r) => r.id);
+
+    const orderedIds = [...input.fieldIds, ...remainingActive];
+    const orderedPositions = orderedIds.map((_, idx) => idx);
+
+    await sql`
+      UPDATE ludy_projects.project_custom_field AS f
+         SET position = ord.pos,
+             updated_at = ${ctx.now}
+        FROM unnest(${orderedIds}::uuid[], ${orderedPositions}::int[]) AS ord(id, pos)
+       WHERE f.org_id = ${ctx.orgId}::uuid
+         AND f.project_id = ${project.id}::uuid
+         AND f.id = ord.id`.execute(ctx.trx);
+
+    const fields = await loadProjectCustomFields(ctx.trx, ctx.orgId, project.id, false);
+    ctx.audit({
+      projectId: project.id,
+      count: input.fieldIds.length,
+    });
+    await ctx.activity('projects.project', project.id, 'projects.custom_field.reordered', 'Sắp xếp lại thứ tự trường tùy chỉnh');
+
+    return { projectId: project.id, fields };
+  },
+});
+
 export const projectCustomFieldCommands = [
   projectCustomFieldCreate,
   projectCustomFieldUpdate,
   projectCustomFieldArchive,
+  projectCustomFieldReorder,
   projectTaskSetCustomField,
 ];
 

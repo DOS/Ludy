@@ -239,9 +239,13 @@ suite('personal data in meeting text on PostgreSQL (#2594, ADR-0047)', () => {
     ).toEqual([]);
     const answer = JSON.stringify(found);
     for (const secret of [TITLE, LINE, SUMMARY, 'Tuấn', 'Chương về', 'Nghe nói qua', 'Ghi chú riêng']) expect(answer, secret).not.toContain(secret);
-    const audit = JSON.stringify(
-      await admin(async (c) => (await c.query(`SELECT detail FROM ludy_kernel.audit_event WHERE org_id = $1 AND command = 'kernel.personal_data.find'`, [orgId])).rows),
+    const auditRows = await admin(
+      async (c) => (await c.query<{ command: string; detail: unknown }>(`SELECT command, detail FROM ludy_kernel.audit_event WHERE org_id = $1 AND command = 'kernel.personal_data.find'`, [orgId])).rows,
     );
+    // The secret loop below proves nothing on an empty read: the finder must have written its audit row (#7518, as #7498 did for the erase read).
+    expect(auditRows.length, 'the find audit row exists').toBeGreaterThan(0);
+    for (const row of auditRows) expect(row.command).toBe('kernel.personal_data.find');
+    const audit = JSON.stringify(auditRows);
     for (const secret of [EMAIL, TITLE, LINE, SUMMARY, 'Chương về', 'Nghe nói qua', 'Ghi chú riêng']) expect(audit, secret).not.toContain(secret);
   });
 
@@ -252,10 +256,14 @@ suite('personal data in meeting text on PostgreSQL (#2594, ADR-0047)', () => {
     expect(await textOf()).toBe(before);
     const answer = JSON.stringify(erased);
     for (const secret of [TITLE, LINE, SUMMARY, 'Chương về', 'Nghe nói qua', 'Ghi chú riêng']) expect(answer, secret).not.toContain(secret);
-    const audit = JSON.stringify(
-      await admin(async (c) => (await c.query(`SELECT detail FROM ludy_kernel.audit_event WHERE org_id = $1 AND command = 'kernel.personal_data.erase'`, [orgId])).rows),
+    const auditRows = await admin(
+      async (c) => (await c.query<{ command: string; detail: unknown }>(`SELECT command, detail FROM ludy_kernel.audit_event WHERE org_id = $1 AND command = 'kernel.personal_data.erase'`, [orgId])).rows,
     );
-    for (const secret of [EMAIL, TITLE, LINE, SUMMARY]) expect(audit, secret).not.toContain(secret);
+    // The secret loop below proves nothing on an empty read: the erasure must have written its audit row (#7498).
+    expect(auditRows.length, 'the erase audit row exists').toBeGreaterThan(0);
+    for (const row of auditRows) expect(row.command).toBe('kernel.personal_data.erase');
+    const audit = JSON.stringify(auditRows);
+    for (const secret of [EMAIL, TITLE, LINE, SUMMARY, 'Chương về', 'Nghe nói qua', 'Ghi chú riêng']) expect(audit, secret).not.toContain(secret);
   });
 
   it('replaces a value only as a whole number or address: amounts, dates and longer numbers are left alone', async () => {
@@ -300,6 +308,10 @@ suite('personal data in meeting text on PostgreSQL (#2594, ADR-0047)', () => {
       'ludy_meetings.minutes_version.body',
       'ludy_meetings.hook_delivery.body',
       'ludy_meetings.chat_post_body.body',
+      // The private briefing and agenda texts (#7480): each free text the registry marks erase.
+      'ludy_meetings.morning_brief_lines.lines',
+      'ludy_meetings.meeting_brief_draft.body',
+      'ludy_meetings.calendar_agenda.title',
     ];
     for (const key of columns) {
       const entry =
@@ -309,6 +321,14 @@ suite('personal data in meeting text on PostgreSQL (#2594, ADR-0047)', () => {
       expect(entry?.handling, key).toBe('erase');
       expect(['other', 'free_text'], key).toContain(entry?.kind);
     }
+    // The private briefing and agenda texts are free text exactly, not merely `other` (#7498).
+    for (const key of ['ludy_meetings.morning_brief_lines.lines', 'ludy_meetings.meeting_brief_draft.body', 'ludy_meetings.calendar_agenda.title'] as const) {
+      expect(PERSONAL_DATA_COLUMNS[key].kind, key).toBe('free_text');
+    }
+    // The invitee hashes of a synced calendar event are not text: they stay a hashed `other` column, so a change of its kind or handling is seen here (#7480).
+    const hashes = PERSONAL_DATA_COLUMNS['ludy_meetings.calendar_agenda.attendee_email_hashes'];
+    expect(hashes.kind).toBe('other');
+    expect(hashes.handling).toBe('hashed');
   });
 
   it('pins every personal-data definer of ludy_meetings that exists: search_path, no PUBLIC or worker grant, an owner\'s user context only, no text', async () => {

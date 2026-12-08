@@ -589,7 +589,7 @@ suite('morning full daily briefing end-to-end (#5080)', () => {
     const rendered = sent[0]!;
     expect(rendered.subject).toBe('Lịch họp trong ngày');
     // Deduplicated 3 events (shared-standup collapsed, paused-connection ignored).
-    expect(rendered.text).toContain('3 cuộc họp');
+    expect(rendered.text).toContain('3 sự kiện trong lịch');
     expect(rendered.text).toContain('Họp triển khai Q4');
     expect(rendered.text).toContain('Họp chốt hợp đồng Bình Minh');
     expect(rendered.text).toContain('Trao đổi đối tác bên ngoài');

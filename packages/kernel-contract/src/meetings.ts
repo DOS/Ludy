@@ -1418,6 +1418,9 @@ export const zMeetingOfTarget = z.strictObject({
   status: zMeetingStatus,
   visibility: zMeetingVisibility,
   recorderUserId: zId,
+  // The counts of the project card (L47, #5887): decisions of the published minutes and published action items still open. Optional so an older reader of the answer keeps working; the server always sets them.
+  decisions: z.number().int().min(0).optional(),
+  openItems: z.number().int().min(0).optional(),
 });
 export type MeetingOfTarget = z.infer<typeof zMeetingOfTarget>;
 
@@ -1671,6 +1674,8 @@ export const zSeriesOpenItem = z.strictObject({
   // The task's live status, or null when the item has no task or the caller cannot read the task.
   taskStatus: z.enum(SERIES_TASK_STATUSES).nullable(),
   due: z.string().nullable(),
+  // True only on the series card, for an accepted item whose task the caller cannot read (#7448): it shows no status, says so, and is not counted as open. Absent otherwise.
+  taskHidden: z.boolean().optional(),
 });
 export type SeriesOpenItem = z.infer<typeof zSeriesOpenItem>;
 export const zSeriesOpenItems = z.strictObject({
@@ -1678,6 +1683,8 @@ export const zSeriesOpenItems = z.strictObject({
   inSeries: z.boolean(),
   previous: z.strictObject({ meetingId: zId, title: z.string(), startedAt: z.string() }).nullable(),
   items: z.array(zSeriesOpenItem).max(SERIES_ITEMS_MAX),
+  // True when the previous meeting held more open items than SERIES_ITEMS_MAX and the list stops there (#7448). Absent otherwise.
+  cut: z.boolean().optional(),
 });
 export type SeriesOpenItems = z.infer<typeof zSeriesOpenItems>;
 

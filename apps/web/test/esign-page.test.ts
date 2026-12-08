@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Regression coverage for the Ludy eSign public landing page (/esign and /en/esign, #4605, #5109, #5583, #5677, #5731, #6278, #6745, #6870, #6980, #7056, #7093):
+// Regression coverage for the Ludy eSign public landing page (/esign and /en/esign, #4605, #5109, #5583, #5677, #5731, #6278, #6745, #6870, #6980, #7056, #7093, #7616):
 // enforces visual-first scannability budgets, zero developer jargon on public copy, core business coverage (Zalo, QR, VietQR, CCCD, 6 templates, Vy), bilingual group/visual parity, interactive hero wiring, GPU-only CSS keyframes, 4-vendor 9-row comparison, ASCII font-mono tokens, and DESIGN.md rules.
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
@@ -19,6 +19,12 @@ const BANNED_DEV_JARGON = [
   'sign.template_prefill',
   'sign.packet_consistency',
   'sign.addendum_draft',
+  'sign.folder_suggest',
+  'sign.intake_check',
+  'sign.renewal_brief',
+  'Slice 15',
+  'Slice 16',
+  'Slice 17',
   'SignCounterQrDialog',
   'prepareSignCaptureFile',
   'EnvelopeKycCard',
@@ -124,6 +130,15 @@ describe('Ludy eSign landing page (#4605, #5109, #5583, #5677, #5731, #6278, #67
       // Core business topics remain covered in plain human language
       for (const topic of ['Zalo', 'QR', 'VietQR', 'CCCD', '6', N.gm, 'SHA-256', 'PAdES-LTV']) {
         expect(text, `${lang} missing core topic "${topic}"`).toContain(topic);
+      }
+
+      // Live v0.3.34 eSign packages: Folders/Starred, Guided Signing & 2-step form, Renewal & VietQR Deposit Radar (#7616)
+      const packageMarkers =
+        lang === 'vi'
+          ? ['thư mục', 'gắn sao', 'Ký dẫn đường', 'form 2 bước', 'Radar gia hạn', 'tóm tắt 3 dòng']
+          : ['Folders', 'Starred', 'Guided signing', '2-step', 'Deposit Radar', '3-line'];
+      for (const marker of packageMarkers) {
+        expect(text, `${lang} missing live package marker "${marker}"`).toContain(marker);
       }
     }
   });

@@ -131,6 +131,7 @@ suite('customer email in the Inbox on PostgreSQL (#2439)', () => {
 
   interface Org {
     orgId: string;
+    slug: string;
     owner: string;
     member: string;
     address: string;
@@ -138,12 +139,12 @@ suite('customer email in the Inbox on PostgreSQL (#2439)', () => {
   }
   async function org(): Promise<Org> {
     const owner = await person('owner');
-    const { orgId } = await createOrg(rt, asUser(owner), `Công ty ${randomUUID().slice(0, 6)}`);
+    const { orgId, slug } = await createOrg(rt, asUser(owner), `Công ty ${randomUUID().slice(0, 6)}`);
     const member = await person('member');
     await admin((c) => c.query("INSERT INTO ludy_kernel.tenant_member (org_id, user_id, role) VALUES ($1, $2, 'member')", [orgId, member]));
     await rt.execute('kernel.conversation.address_issue', {}, { actor: asUser(owner), orgId });
     const detail = await rt.query<OrgDetail>('kernel.org.get', {}, { actor: asUser(owner), orgId });
-    return { orgId, owner, member, address: detail.conversationAddress as string, document: detail.inboundAddress as string };
+    return { orgId, slug, owner, member, address: detail.conversationAddress as string, document: detail.inboundAddress as string };
   }
   const exec = <O>(o: Org, user: string, name: string, input: unknown) => rt.execute<O>(name, input, { actor: asUser(user), orgId: o.orgId });
   const query = <O>(o: Org, user: string, name: string, input: unknown) => rt.query<O>(name, input, { actor: asUser(user), orgId: o.orgId });
@@ -213,7 +214,8 @@ suite('customer email in the Inbox on PostgreSQL (#2439)', () => {
 
   it('gives the org an address of its own, apart from the document address, made once by an owner or admin', async () => {
     const o = await org();
-    expect(o.address).toMatch(/^[0-9a-f]{24}@in\.test$/);
+    expect(o.address).toMatch(/^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?@in\.test$/);
+    expect(o.address).toBe(`${o.slug}@${DOMAIN}`);
     expect(o.address).not.toBe(o.document);
     expect(o.address.split('@')[0]).not.toBe(o.document.split('@')[0]);
     // Asked again, it is the same address; a member neither sees it nor makes it.
@@ -225,9 +227,77 @@ suite('customer email in the Inbox on PostgreSQL (#2439)', () => {
     const idle = await org();
     expect(idle.address).toBeDefined();
     const bare = await person('bare');
-    const { orgId } = await createOrg(rt, asUser(bare), `Công ty ${randomUUID().slice(0, 6)}`);
-    expect((await query<OrgDetail>({ orgId, owner: bare, member: bare, address: '', document: '' }, bare, 'kernel.org.get', {})).conversationAddress).toBeNull();
+    const { orgId, slug } = await createOrg(rt, asUser(bare), `Công ty ${randomUUID().slice(0, 6)}`);
+    expect((await query<OrgDetail>({ orgId, slug, owner: bare, member: bare, address: '', document: '' }, bare, 'kernel.org.get', {})).conversationAddress).toBeNull();
     expect((await rows<{ n: string }>("SELECT count(*)::text AS n FROM ludy_kernel.inbound_address WHERE org_id = $1 AND kind = 'conversation'", [orgId]))[0]?.n).toBe('0');
+  });
+
+  it('derives slug-based conversation addresses with safe fallbacks, rotation format, and legacy 24-hex compatibility (#7612)', async () => {
+    // (a) Clean org slug gets <slug>@in.test and routes mail to Inbox (not Finance documents).
+    const clean = await org();
+    expect(clean.address).toBe(`${clean.slug}@${DOMAIN}`);
+    expect(await deliver(clean.address, raw({ to: clean.address, messageId: '<slug-clean@mau.test>' }))).toMatchObject({ conversation: 'stored' });
+    expect((await threads(clean)).length).toBe(1);
+    expect(await rows('SELECT 1 FROM ludy_kernel.inbound_message WHERE org_id = $1', [clean.orgId])).toEqual([]);
+
+    // (b) Reserved or UUID-like slug falls back to org-<5 digits>@in.test.
+    const reservedOwner = await person('reserved');
+    const reservedOrg = await createOrg(rt, asUser(reservedOwner), `Reserved ${randomUUID().slice(0, 6)}`);
+    await admin((c) => c.query('UPDATE ludy_kernel.tenant SET slug = $2 WHERE org_id = $1', [reservedOrg.orgId, 'support']));
+    await rt.execute('kernel.conversation.address_issue', {}, { actor: asUser(reservedOwner), orgId: reservedOrg.orgId });
+    const reservedAddr = (await rt.query<OrgDetail>('kernel.org.get', {}, { actor: asUser(reservedOwner), orgId: reservedOrg.orgId })).conversationAddress;
+    expect(reservedAddr).toMatch(/^org-\d{5}@in\.test$/);
+
+    const uuidOwner = await person('uuid-slug');
+    const uuidOrg = await createOrg(rt, asUser(uuidOwner), `Uuid ${randomUUID().slice(0, 6)}`);
+    await admin((c) => c.query('UPDATE ludy_kernel.tenant SET slug = $2 WHERE org_id = $1', [uuidOrg.orgId, randomUUID()]));
+    await rt.execute('kernel.conversation.address_issue', {}, { actor: asUser(uuidOwner), orgId: uuidOrg.orgId });
+    const uuidAddr = (await rt.query<OrgDetail>('kernel.org.get', {}, { actor: asUser(uuidOwner), orgId: uuidOrg.orgId })).conversationAddress;
+    expect(uuidAddr).toMatch(/^org-\d{5}@in\.test$/);
+
+    // (c) Slug collision (already owned or retired by another org) falls back to <slug>-<5 digits>@in.test.
+    const sharedSlug = `taken-${randomUUID().slice(0, 8)}`;
+    const firstOwner = await person('first');
+    const firstOrg = await createOrg(rt, asUser(firstOwner), `First ${randomUUID().slice(0, 6)}`);
+    await admin((c) => c.query('UPDATE ludy_kernel.tenant SET slug = $2 WHERE org_id = $1', [firstOrg.orgId, sharedSlug]));
+    await rt.execute('kernel.conversation.address_issue', {}, { actor: asUser(firstOwner), orgId: firstOrg.orgId });
+    expect((await rt.query<OrgDetail>('kernel.org.get', {}, { actor: asUser(firstOwner), orgId: firstOrg.orgId })).conversationAddress).toBe(`${sharedSlug}@${DOMAIN}`);
+    await rt.execute('kernel.conversation.address_rotate', {}, { actor: asMfa(firstOwner), orgId: firstOrg.orgId, idempotencyKey: randomUUID() });
+    await admin((c) => c.query('UPDATE ludy_kernel.tenant SET slug = $2 WHERE org_id = $1', [firstOrg.orgId, `${sharedSlug}-old`]));
+
+    const secondOwner = await person('second');
+    const secondOrg = await createOrg(rt, asUser(secondOwner), `Second ${randomUUID().slice(0, 6)}`);
+    await admin((c) => c.query('UPDATE ludy_kernel.tenant SET slug = $2 WHERE org_id = $1', [secondOrg.orgId, sharedSlug]));
+    await rt.execute('kernel.conversation.address_issue', {}, { actor: asUser(secondOwner), orgId: secondOrg.orgId });
+    const secondAddr = (await rt.query<OrgDetail>('kernel.org.get', {}, { actor: asUser(secondOwner), orgId: secondOrg.orgId })).conversationAddress;
+    expect(secondAddr).toMatch(new RegExp(`^${sharedSlug}-\\d{5}@in\\.test$`));
+
+    // (d) Rotation produces <slug-prefix>-<6 hex>@in.test, retires old slug, leaves Finance document address untouched.
+    const rotated = (await rt.query<OrgDetail>('kernel.org.get', {}, { actor: asUser(firstOwner), orgId: firstOrg.orgId })).conversationAddress as string;
+    expect(rotated).toMatch(new RegExp(`^${sharedSlug}-[0-9a-f]{6}@in\\.test$`));
+    await expect(deliver(`${sharedSlug}@${DOMAIN}`, raw({ to: `${sharedSlug}@${DOMAIN}`, messageId: '<slug-retired@mau.test>' }))).rejects.toMatchObject({ code: 'UNKNOWN_RECIPIENT' });
+    const firstDoc = (await rt.query<OrgDetail>('kernel.org.get', {}, { actor: asUser(firstOwner), orgId: firstOrg.orgId })).inboundAddress as string;
+    expect(firstDoc).toMatch(/^[0-9a-f]{24}@in\.test$/);
+
+    // (e) Legacy 24-hex conversation_token still routes cleanly to Inbox.
+    const legacyOwner = await person('legacy');
+    const legacyOrg = await createOrg(rt, asUser(legacyOwner), `Legacy ${randomUUID().slice(0, 6)}`);
+    const legacyToken = randomUUID().replace(/-/g, '').slice(0, 24);
+    await admin(async (c) => {
+      await c.query('BEGIN');
+      try {
+        await c.query("INSERT INTO ludy_kernel.inbound_address (org_id, token, kind) VALUES ($1, $2, 'conversation')", [legacyOrg.orgId, legacyToken]);
+        await c.query('UPDATE ludy_kernel.tenant SET conversation_token = $2 WHERE org_id = $1', [legacyOrg.orgId, legacyToken]);
+        await c.query('COMMIT');
+      } catch (e) {
+        await c.query('ROLLBACK');
+        throw e;
+      }
+    });
+    const legacyAddress = `${legacyToken}@${DOMAIN}`;
+    expect(await deliver(legacyAddress, raw({ to: legacyAddress, messageId: '<slug-legacy@mau.test>' }))).toMatchObject({ conversation: 'stored' });
+    expect((await rows('SELECT 1 FROM ludy_kernel.conversation WHERE org_id = $1', [legacyOrg.orgId])).length).toBe(1);
+    expect(await rows('SELECT 1 FROM ludy_kernel.inbound_message WHERE org_id = $1', [legacyOrg.orgId])).toEqual([]);
   });
 
   it('replaces the address for good: the old one stops receiving, the document address is untouched, and the rate limit holds', async () => {

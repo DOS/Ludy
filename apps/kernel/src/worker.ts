@@ -4,7 +4,7 @@ import { CompiledQuery, sql, type Transaction } from 'kysely';
 import pg from 'pg';
 import { PgBoss, type Db as BossDb, type SendOptions } from 'pg-boss';
 import type { Database, Db } from '@ludy/db';
-import { isBankFeedProviderId, MINUTES_PUBLISHED_EVENT, PROJECT_AUTOMATION_WAKE_EVENT, PROPOSAL_DECIDED_EVENT, SUMMARY_READY_EVENT, TRACKER_ALERT_EVENT, vietnamToday } from '@ludy/kernel-contract';
+import { isBankFeedProviderId, MINUTES_PUBLISHED_EVENT, PROJECT_AUTOMATION_GOAL_FANOUT_MAX, PROJECT_AUTOMATION_WAKE_EVENT, PROPOSAL_DECIDED_EVENT, SUMMARY_READY_EVENT, TRACKER_ALERT_EVENT, vietnamToday } from '@ludy/kernel-contract';
 import { DomainError, inboundKey, moduleOffOf, type AgentProgram, type BlobStore, type CredentialBroker, type Runtime } from '@ludy/kernel-runtime';
 import { KERNEL_NOTIFYING_EVENTS, PUSH_EVENTS, MCP_ENGAGE_READS_NOTICE_SWEEP_MS, MCP_PROPOSAL_NOTICE_SWEEP_MS, PROPOSAL_NUDGE_SWEEP_MS, TODAY_MAIL_SWEEP_MS, runAgentWake, sweepMcpEngageReadsNotices, sweepMcpProposalNotices, sweepProposalNudges, sweepTodayMail, type SealedChannelCredential, type UsageLimits } from '@ludy/kernel';
 import { aiDocumentFailure, type AdsCampaignWriter, type ConversationWriter, type InboxReader, type InvoiceReader } from '@ludy/agent';
@@ -16,7 +16,7 @@ import { RESEAL_SWEEP_MS, resealCredentials, unopenableKeysLog } from './credent
 import { runHrChatSweep } from './hr-chat-sweep.ts';
 import { resealSubjectKeys, unopenableSubjectKeysLog } from './subject-key-reseal.ts';
 import type { ExtractClient } from '@ludy/extract-contract';
-import { EINVOICE_DUE_PAGE, FINANCE_NOTIFYING_EVENTS, isMisaChannelProvider, MARKETPLACE_POLL_DUE_PAGE, PERIOD_CLOSING_SWEEP_MS, einvoiceDue, marketplacePollDue, type MarketplaceProvider, extractAndPropose, readMarketplaceFile, readMarketplaceIncomeFile, importPortalList, readStatementFile, recordExtractionFailure, recordStatementReadFailure, recordPortalListFailure, sweepPeriodClosing } from '@ludy/mod-finance';
+import { EINVOICE_DUE_PAGE, FINANCE_NOTIFYING_EVENTS, isMisaChannelProvider, MARKETPLACE_POLL_DUE_PAGE, PERIOD_CLOSING_SWEEP_MS, einvoiceDue, marketplacePollDue, type MarketplaceProvider, type MarketplaceStockWriter, extractAndPropose, readMarketplaceFile, readMarketplaceIncomeFile, importPortalList, readStatementFile, recordExtractionFailure, recordStatementReadFailure, recordPortalListFailure, sweepPeriodClosing } from '@ludy/mod-finance';
 import { SIGN_NOTIFYING_EVENTS } from '@ludy/mod-sign';
 import { ACCOUNT_SWEEP_MS, CHAT_ALERT_TEST_EVENT, CHAT_ALERTING_EVENTS, DIGEST_SWEEP_MS, EVERGREEN_SWEEP_MS, EXTERNAL_SWEEP_MS, FEED_SWEEP_MS, LATE_ID_SWEEP_MS, MAX_EDIT_AUTO_ATTEMPTS, METRICS_SWEEP_MS, NOTIFYING_EVENTS, NOTIFY_WHEN_OFF_EVENT, PUBLISH_STALE_SECONDS, QUEUE_LOW_SWEEP_MS, RECURRING_SWEEP_MS, REMINDER_SWEEP_MS, REPORT_SCHEDULE_SWEEP_MS, runChannelOptionJob, runCommentJob, runPublishJob, runEditJob, runRemoveJob, runThreadJob, sweepAccounts, sweepDigests, sweepEvergreen, sweepExternalPosts, sweepLateIds, sweepMetrics, sweepQueueLow, sweepRecurring, sweepReminders, sweepAssignmentReminders, sweepReportSchedules, REMOVE_READY, REMOVE_SWEEP_MS, REMOVE_WATCH_AFTER_MS, isProvider, runRemoveWatch, sweepRemovals } from '@ludy/mod-social';
 import { sweepFeeds } from './feeds.ts';
@@ -78,6 +78,7 @@ import { DEFAULT_EXPORT_RETENTION_DAYS, runOrgExport } from './org-export.ts';
 import { archiveOutbox } from './outbox-retention.ts';
 import { RETENTION_CRON, RETENTION_TZ, expireExports, runRetention, sweepInboundBlobs, sweepOrgOrphanBlobs, sweepStaging, sweepTmpBlobs } from './retention.ts';
 import { pruneMarketplaceColumnChecks, runMarketplacePurge, runMarketplaceRetention } from './marketplace-retention.ts';
+import { MAX_STOCK_PUSH_ROUNDS, runMarketplaceStockPush, type MarketplaceStockPushJob } from './marketplace-stock-push-job.ts';
 import { runBankStatementRetention } from './bank-statement-retention.ts';
 import { runMeetingsTranscribe, type MeetingsTranscribeDeps, type MeetingsTranscribeJob } from './meetings-transcribe.ts';
 import { runMeetingsLiveNotes, type MeetingsLiveNotesDeps, type MeetingsLiveNotesJob } from './meetings-live-notes.ts';
@@ -963,6 +964,8 @@ export interface WorkerDeps {
     einvoiceProviders?: Readonly<Record<string, EInvoiceProvider>>;
     // The marketplace providers this deployment offers (ADR-0045 point 7, #2519), by adapter id; the worker alone uses them, with the credentials it opens.
     marketplaceProviders?: Readonly<Record<string, MarketplaceProvider>>;
+    // Dedicated write-only marketplace stock writers (#7360, Build 14e-1); used exclusively by QUEUES.marketplaceStockPush.
+    marketplaceStockWriters?: Readonly<Record<string, MarketplaceStockWriter>>;
     // The adapters that run on Ludy's own partner app, with the app (#5491): the push relay resolves a partner connection's secret with it. Never logged, stored or returned.
     marketplacePartnerApps?: Readonly<Record<string, PartnerApp>>;
     // The MISA AMIS Kế toán client (#3854, S2b): built only where the deployment holds the integrator's ClientID, over a transport bound to developer.misa.vn by the egress guard. The test job alone
@@ -2909,6 +2912,23 @@ export async function startWorker(deps: WorkerDeps): Promise<() => Promise<void>
     });
   }
 
+  // Marketplace stock write-back (#7360, #7361, Build 14e-1/14e-2, Refs #2525): commit-before-send stock push job using dedicated write-only writers.
+  // Drains >100-item batches across bounded rounds (up to MAX_STOCK_PUSH_ROUNDS * 100 = 500 items, matching MAX_LISTINGS_PER_BATCH) without extra out-of-relay sends.
+  const marketplaceStockWriters = deps.channels?.marketplaceStockWriters;
+  if (finance && marketplaceBroker && marketplaceStockWriters && Object.keys(marketplaceStockWriters).length > 0) {
+    await boss.work<MarketplaceStockPushJob>(QUEUES.marketplaceStockPush, { batchSize: 1 }, async ([job]) => {
+      if (!job) return;
+      const startRound = typeof job.data.round === 'number' && Number.isInteger(job.data.round) && job.data.round >= 1 ? job.data.round : 1;
+      for (let round = startRound; round <= MAX_STOCK_PUSH_ROUNDS; round++) {
+        const outcome = await runMarketplaceStockPush(
+          { runtime: deps.runtime, broker: marketplaceBroker, writers: marketplaceStockWriters },
+          { ...job.data, round },
+        );
+        if (!outcome.hasMore) break;
+      }
+    });
+  }
+
   // Ads (ADR-0040, #2217): an ad account's sync, queued by the relay below when an account is linked or a refresh is asked
   // for, and every hour for every active ad account of an active org. The adapters are the deployment's; with none on,
   // the sweep queues nothing.
@@ -4680,6 +4700,17 @@ export async function startWorker(deps: WorkerDeps): Promise<() => Promise<void>
                   retryBackoff: true,
                 });
               }
+              // An owner or admin queued a digest-bound marketplace stock push (#7360, Build 14e-1): enqueue on the dedicated egress-allowlisted stock push queue.
+              if (finance && deps.channels?.broker && deps.channels.marketplaceStockWriters && Object.keys(deps.channels.marketplaceStockWriters).length > 0 && row.type === 'finance.marketplace_stock.push_requested') {
+                const connectionId = String(row.payload.connection_id);
+                const batchId = typeof row.payload.batch_id === 'string' ? row.payload.batch_id : undefined;
+                await boss.send(QUEUES.marketplaceStockPush, { orgId: row.org_id, connectionId, ...(batchId ? { batchId } : {}) } satisfies MarketplaceStockPushJob, {
+                  singletonKey: jobKey(row.org_id, QUEUES.marketplaceStockPush, `${connectionId}:${batchId ?? row.event_id}`),
+                  retryLimit: 2,
+                  retryDelay: 30,
+                  retryBackoff: true,
+                });
+              }
               // An ad account linked, or a refresh asked for (ADR-0040, #2217): its sync reads the platform.
               if (ads && deps.channels?.adPlatforms && Object.keys(deps.channels.adPlatforms).length > 0 && (row.type === 'ads.account.linked' || row.type === 'ads.sync.requested')) {
                 const connectionId = String(row.payload.connection_id);
@@ -5220,6 +5251,53 @@ export async function startWorker(deps: WorkerDeps): Promise<() => Promise<void>
                     projectId: row.payload.projectId,
                     cycleId: row.payload.cycleId,
                   };
+                } else if (
+                  row.type === 'projects.cycle.started' &&
+                  typeof row.payload.projectId === 'string' &&
+                  typeof row.payload.cycleId === 'string'
+                ) {
+                  dispatchJob = {
+                    orgId: row.org_id,
+                    eventId: row.event_id,
+                    triggerEvent: 'cycle.started',
+                    projectId: row.payload.projectId,
+                    cycleId: row.payload.cycleId,
+                  };
+                } else if (
+                  row.type === 'projects.milestone.updated' &&
+                  row.payload.status === 'completed' &&
+                  row.payload.previousStatus !== 'completed' &&
+                  typeof row.payload.projectId === 'string' &&
+                  typeof row.payload.milestoneId === 'string'
+                ) {
+                  dispatchJob = {
+                    orgId: row.org_id,
+                    eventId: row.event_id,
+                    triggerEvent: 'milestone.completed',
+                    projectId: row.payload.projectId,
+                    milestoneId: row.payload.milestoneId,
+                  };
+                } else if (
+                  row.type === 'projects.goal.health_changed' &&
+                  typeof row.payload.goalId === 'string' &&
+                  (row.payload.health === 'on_track' ||
+                    row.payload.health === 'at_risk' ||
+                    row.payload.health === 'off_track') &&
+                  Array.isArray(row.payload.projectIds)
+                ) {
+                  const linkedProjectIds = row.payload.projectIds
+                    .filter((id): id is string => typeof id === 'string')
+                    .slice(0, PROJECT_AUTOMATION_GOAL_FANOUT_MAX);
+                  if (linkedProjectIds.length > 0) {
+                    dispatchJob = {
+                      orgId: row.org_id,
+                      eventId: row.event_id,
+                      triggerEvent: 'goal.health_changed',
+                      goalId: row.payload.goalId,
+                      goalHealth: row.payload.health,
+                      projectIds: linkedProjectIds,
+                    };
+                  }
                 } else if (row.type === MINUTES_PUBLISHED_EVENT && typeof row.payload.meetingId === 'string') {
                   // The minutes of an org-visible meeting were published (#7090): the event carries the meeting's id and the instant, no word of the minutes. The rules it may start are found when the job runs.
                   dispatchJob = {

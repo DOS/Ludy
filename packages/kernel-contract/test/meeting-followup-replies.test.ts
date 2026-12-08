@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // The answer of "which recipients of the follow-up replied" (Meetings #6102): addresses, the day and the thread of a verified reply, a count of the unverified ones, and no text of any reply.
 import { describe, expect, it } from 'vitest';
-import { FOLLOWUP_REPLIES_MAX, zFollowupReplies } from '../src/index.ts';
+import { FOLLOWUP_REPLIES_MAX, zFollowupReplies, zFollowupReplyCheckAnswer, zFollowupReplyFacts } from '../src/index.ts';
 
 const id = '11111111-1111-4111-8111-111111111111';
 const replied = { address: 'khach@mau.test', repliedAt: '2026-12-02T08:00:00.000Z', conversationId: id };
@@ -29,5 +29,24 @@ describe('zFollowupReplies', () => {
     expect(zFollowupReplies.safeParse({ meetingId: id, recipients: [], unverified: -1, inboxAccess: true }).success).toBe(false);
     const many = Array.from({ length: FOLLOWUP_REPLIES_MAX + 1 }, (_, i) => ({ ...silent, address: `a${i}@mau.test` }));
     expect(zFollowupReplies.safeParse({ meetingId: id, recipients: many, unverified: 0, inboxAccess: true }).success).toBe(false);
+  });
+});
+
+// What the caps left out (#7509): present only when more than 0, in the facts and in the answer built from them.
+describe('the counts of what the caps left out', () => {
+  const facts = { meetingId: id, language: 'vi', inboxAccess: true, items: [], replies: [] };
+  const answer = { state: 'checked', errorCode: null, items: [], dropped: 0 };
+
+  it('are optional, whole and at least 1, in the facts and in the check answer', () => {
+    expect(zFollowupReplyFacts.safeParse(facts).success).toBe(true);
+    expect(zFollowupReplyFacts.safeParse({ ...facts, itemsCut: 2, repliesCut: 3 }).success).toBe(true);
+    expect(zFollowupReplyCheckAnswer.safeParse(answer).success).toBe(true);
+    expect(zFollowupReplyCheckAnswer.safeParse({ ...answer, itemsCut: 1, repliesCut: 1 }).success).toBe(true);
+    for (const bad of [0, -1, 1.5, '2']) {
+      expect(zFollowupReplyFacts.safeParse({ ...facts, itemsCut: bad }).success, `facts itemsCut ${String(bad)}`).toBe(false);
+      expect(zFollowupReplyFacts.safeParse({ ...facts, repliesCut: bad }).success, `facts repliesCut ${String(bad)}`).toBe(false);
+      expect(zFollowupReplyCheckAnswer.safeParse({ ...answer, itemsCut: bad }).success, `answer itemsCut ${String(bad)}`).toBe(false);
+      expect(zFollowupReplyCheckAnswer.safeParse({ ...answer, repliesCut: bad }).success, `answer repliesCut ${String(bad)}`).toBe(false);
+    }
   });
 });

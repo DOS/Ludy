@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { describe, expect, it } from 'vitest';
 import { SERIES_ITEMS_MAX } from '@ludy/kernel-contract';
-import { openItemsOf, openItemsOfBatch } from '../src/series.ts';
+import { openItemsOf, openItemsOfBatch, seriesCardItemsOf } from '../src/series.ts';
 
 interface FakeRow {
   meeting_id: string;
@@ -142,6 +142,38 @@ describe('openItemsOfBatch (#6546)', () => {
       ['vacant-seat', false],
       ['no-seat', false],
     ]);
+  });
+
+  // #7448: an accepted item whose task the caller cannot read (row security hides it: a private project they are not part of) has no status. Every reader keeps listing it, as the digest and the weekly notice
+  // count it as open on purpose; only the series card asks for it to be marked hidden, with no status.
+  it('keeps listing an item whose task the caller cannot read, and marks it hidden only for the series card', async () => {
+    const m = '00000000-0000-4000-8000-000000000004';
+    const rows = [
+      row(m, 'visible', { status: 'accepted', task_id: 't1', task_status: 'todo' }),
+      row(m, 'hidden', { status: 'accepted', task_id: 't2', task_status: null }),
+      row(m, 'suggested'),
+    ];
+    const open = (await openItemsOfBatch(makeFakeTrx(rows).trx, 'org-1', [m])).get(m) ?? [];
+    expect(open.map((i) => i.id)).toEqual(['visible', 'hidden', 'suggested']);
+    expect(open.some((i) => 'taskHidden' in i)).toBe(false);
+    const card = await seriesCardItemsOf(makeFakeTrx(rows).trx, 'org-1', m);
+    expect(card.cut).toBe(false);
+    expect(card.items.map((i) => [i.id, i.taskStatus, i.taskHidden ?? false])).toEqual([
+      ['visible', 'todo', false],
+      ['hidden', null, true],
+      ['suggested', null, false],
+    ]);
+  });
+
+  // #7448: the list stops at SERIES_ITEMS_MAX, and the card is told so.
+  it('says the list was cut at SERIES_ITEMS_MAX only when there was more behind it', async () => {
+    const m = '00000000-0000-4000-8000-000000000005';
+    const exact = Array.from({ length: SERIES_ITEMS_MAX }, (_, idx) => row(m, `x-${idx}`));
+    expect(await seriesCardItemsOf(makeFakeTrx(exact).trx, 'org-1', m)).toMatchObject({ cut: false });
+    const more = [...exact, row(m, 'one-more')];
+    const card = await seriesCardItemsOf(makeFakeTrx(more).trx, 'org-1', m);
+    expect(card.cut).toBe(true);
+    expect(card.items).toHaveLength(SERIES_ITEMS_MAX);
   });
 
   it('delegates openItemsOf to the same batch query', async () => {

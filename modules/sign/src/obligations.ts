@@ -29,6 +29,9 @@ import {
   type SignObligationItemContract,
   type SignObligationProposalContract,
   type SignObligationRenewalListItem,
+  type SignObligationRenewalsListResult,
+  type SignObligationRenewalsSummary,
+  type SignRadarDepositItem,
   type TodayItem,
 } from '@ludy/kernel-contract';
 import {
@@ -40,14 +43,17 @@ import {
 } from '@ludy/kernel-runtime';
 import { Decimal, isValidCalendarDate, money, toMoney } from '@ludy/l10n-vn';
 import {
+  applyEnvelopeVisibilityFilter,
   assertCanAccessEnvelopeRow,
   canAccessEnvelopeRow,
   isHrPrivilegedRole,
 } from './hr-visibility.ts';
 import {
+  applyMeetingMinutesVisibilityFilter,
   assertCanAccessMeetingMinutesEnvelopeRow,
   canAccessMeetingMinutesEnvelopeRow,
 } from './meeting-visibility.ts';
+import { trimDepositDecimalString } from './deposit.ts';
 import { signManifest } from './manifest.ts';
 import { resolvePrimaryEnvelopeDocMap, resolvePrimaryEnvelopeDocMeta } from './shared.ts';
 
@@ -1273,11 +1279,169 @@ export function summarizeObligationUrgency(
   };
 }
 
+export async function loadRadarDeposits(
+  ctx: Pick<QueryContext, 'trx' | 'orgId' | 'actor' | 'role'>,
+  todayVn: string,
+  limit = 50,
+): Promise<SignRadarDepositItem[]> {
+  let envQ = ctx.trx
+    .selectFrom('ludy_sign.envelope')
+    .select(['id', 'title', 'completed_at', 'source_kind', 'created_by'])
+    .where('org_id', '=', ctx.orgId)
+    .where('status', '=', 'completed')
+    .where('source_kind', 'not in', ['hr_contract', 'meeting_minutes'])
+    .where((eb) =>
+      eb.exists(
+        eb
+          .selectFrom('ludy_sign.envelope_deposit as d')
+          .select(sql`1`.as('one'))
+          .whereRef('d.org_id', '=', 'ludy_sign.envelope.org_id')
+          .whereRef('d.envelope_id', '=', 'ludy_sign.envelope.id')
+          .where('d.snapshot_frozen_at', 'is not', null)
+          .where('d.amount', 'is not', null),
+      ),
+    );
+  envQ = applyEnvelopeVisibilityFilter(envQ, ctx);
+  envQ = applyMeetingMinutesVisibilityFilter(envQ, ctx);
+
+  const envRows = await envQ.orderBy('completed_at', 'desc').orderBy('id', 'desc').limit(200).execute();
+  const visibleEnvs = envRows.filter((r) =>
+    canAccessEnvelopeRow(ctx, { source_kind: r.source_kind, created_by: r.created_by }),
+  );
+  if (visibleEnvs.length === 0) return [];
+
+  const envMap = new Map(visibleEnvs.map((e) => [e.id, e]));
+  const envIds = visibleEnvs.map((e) => e.id);
+
+  const [depositRows, signerRows] = await Promise.all([
+    ctx.trx
+      .selectFrom('ludy_sign.envelope_deposit')
+      .select([
+        'envelope_id',
+        'amount',
+        'currency',
+        'memo_token',
+        'due_days',
+        'snapshot_frozen_at',
+        'snapshot_finance_bank_account',
+        'signer_notice_at',
+      ])
+      .where('org_id', '=', ctx.orgId)
+      .where('envelope_id', 'in', envIds)
+      .where('snapshot_frozen_at', 'is not', null)
+      .where('amount', 'is not', null)
+      .execute(),
+    ctx.trx
+      .selectFrom('ludy_sign.signer')
+      .select(['envelope_id', 'name', 'routing_order'])
+      .where('org_id', '=', ctx.orgId)
+      .where('envelope_id', 'in', envIds)
+      .where('signer_role', '!=', 'cc')
+      .orderBy('routing_order', 'asc')
+      .orderBy('id', 'asc')
+      .execute(),
+  ]);
+
+  const firstSignerByEnv = new Map<string, string>();
+  for (const s of signerRows) {
+    if (!firstSignerByEnv.has(s.envelope_id)) {
+      firstSignerByEnv.set(s.envelope_id, cleanLine(s.name, 200));
+    }
+  }
+
+  const todayEpoch = dayEpochDays(todayVn);
+  const items: SignRadarDepositItem[] = [];
+
+  for (const d of depositRows) {
+    if (d.amount === null) continue;
+    const env = envMap.get(d.envelope_id);
+    if (!env) continue;
+    const baseTs = env.completed_at ?? d.snapshot_frozen_at;
+    let dueDate: string | null = null;
+    let daysUntilDue: number | null = null;
+    if (baseTs !== null && d.due_days !== null) {
+      const baseYmd = vietnamToday(new Date(baseTs));
+      dueDate = addDaysIso(baseYmd, d.due_days);
+      daysUntilDue = dayEpochDays(dueDate) - todayEpoch;
+    }
+    const rawCurrency = typeof d.currency === 'string' ? d.currency.trim().toUpperCase() : '';
+    items.push({
+      envelopeId: d.envelope_id,
+      title: cleanLine(env.title, 300),
+      amount: trimDepositDecimalString(String(d.amount)),
+      currency: /^[A-Z]{3}$/.test(rawCurrency) ? rawCurrency : 'VND',
+      memoToken: d.memo_token,
+      dueDays: d.due_days ?? null,
+      dueDate,
+      daysUntilDue,
+      completedAt: isoOrNull(env.completed_at),
+      signerNoticeAt: isoOrNull(d.signer_notice_at),
+      financeBankAccount: d.snapshot_finance_bank_account ?? null,
+      signerName: firstSignerByEnv.get(d.envelope_id) ?? null,
+    });
+  }
+
+  items.sort((a, b) => {
+    const aOverdue = a.daysUntilDue !== null && a.daysUntilDue < 0 && a.signerNoticeAt === null ? 0 : 1;
+    const bOverdue = b.daysUntilDue !== null && b.daysUntilDue < 0 && b.signerNoticeAt === null ? 0 : 1;
+    if (aOverdue !== bOverdue) return aOverdue - bOverdue;
+    const aDue = a.daysUntilDue ?? Number.POSITIVE_INFINITY;
+    const bDue = b.daysUntilDue ?? Number.POSITIVE_INFINITY;
+    if (aDue !== bDue) return aDue - bDue;
+    const aComp = a.completedAt ?? '';
+    const bComp = b.completedAt ?? '';
+    if (aComp !== bComp) return aComp > bComp ? -1 : 1;
+    return a.envelopeId < b.envelopeId ? -1 : a.envelopeId > b.envelopeId ? 1 : 0;
+  });
+
+  return items.slice(0, limit);
+}
+
+export function computeRadarSummary(
+  items: readonly SignObligationRenewalListItem[],
+  deposits: readonly SignRadarDepositItem[],
+): SignObligationRenewalsSummary {
+  let expiringCount = 0;
+  let obligationCount = 0;
+  for (const item of items) {
+    if (
+      item.daysUntilExpiry !== null &&
+      item.daysUntilExpiry >= 0 &&
+      item.daysUntilNotice !== null &&
+      item.daysUntilNotice <= RENEWAL_NOTICE_ALERT_WINDOW_DAYS
+    ) {
+      expiringCount += 1;
+    }
+    obligationCount += item.pendingObligationCount;
+  }
+
+  let overdueDepositCount = 0;
+  let totalDeposit = new Decimal(0);
+  for (const dep of deposits) {
+    if (dep.daysUntilDue !== null && dep.daysUntilDue < 0 && dep.signerNoticeAt === null) {
+      overdueDepositCount += 1;
+    }
+    try {
+      totalDeposit = totalDeposit.plus(new Decimal(dep.amount));
+    } catch {
+      // Ignore malformed decimal strings defensively.
+    }
+  }
+
+  return {
+    expiringCount,
+    obligationCount,
+    depositCount: deposits.length,
+    overdueDepositCount,
+    totalDepositAmount: trimDepositDecimalString(totalDeposit.toFixed()),
+  };
+}
+
 export const obligationRenewalsList = defineQuery({
   name: 'sign.obligation.renewals_list',
   input: zSignObligationRenewalsListInput,
   access: READERS,
-  handler: async (ctx, input): Promise<{ items: SignObligationRenewalListItem[] }> => {
+  handler: async (ctx, input): Promise<SignObligationRenewalsListResult> => {
     const actorUserId = assertUser(ctx);
     const limit = input.limit ?? 50;
     const todayVn = vietnamToday(new Date());
@@ -1326,26 +1490,33 @@ export const obligationRenewalsList = defineQuery({
       ]),
     );
 
-    const joinedRows = await q
-      .orderBy(
-        sql`CASE
+    const [joinedRows, deposits] = await Promise.all([
+      q
+        .orderBy(
+          sql`CASE
           WHEN o.obligations_json @> '[{"status":"pending"}]'::jsonb THEN 0
           WHEN o.expiry_date IS NOT NULL AND o.expiry_date >= ${todayVn}::date THEN 1
           ELSE 2
         END`,
-        'asc',
-      )
-      .orderBy(sql`(o.expiry_date - COALESCE(o.renewal_notice_days, 0)) ASC NULLS FIRST`)
-      .orderBy('o.updated_at', 'desc')
-      .orderBy('e.id', 'asc')
-      .limit(200)
-      .execute();
+          'asc',
+        )
+        .orderBy(sql`(o.expiry_date - COALESCE(o.renewal_notice_days, 0)) ASC NULLS FIRST`)
+        .orderBy('o.updated_at', 'desc')
+        .orderBy('e.id', 'asc')
+        .limit(200)
+        .execute(),
+      loadRadarDeposits(ctx, todayVn, limit),
+    ]);
 
     const accessibleRows = joinedRows.filter((r) =>
       canAccessEnvelopeRow(ctx, { source_kind: r.env_source_kind, created_by: r.env_created_by }),
     );
     if (accessibleRows.length === 0) {
-      return { items: [] };
+      return {
+        items: [],
+        deposits,
+        summary: computeRadarSummary([], deposits),
+      };
     }
 
     const accessibleIds = accessibleRows.map((r) => r.envelope_id);
@@ -1426,7 +1597,12 @@ export const obligationRenewalsList = defineQuery({
         (a.item.envelope.id < b.item.envelope.id ? -1 : a.item.envelope.id > b.item.envelope.id ? 1 : 0),
     );
 
-    return { items: ranked.slice(0, limit).map((r) => r.item) };
+    const slicedItems = ranked.slice(0, limit).map((r) => r.item);
+    return {
+      items: slicedItems,
+      deposits,
+      summary: computeRadarSummary(slicedItems, deposits),
+    };
   },
 });
 

@@ -153,17 +153,19 @@ describe('@ludy/mod-projects (#2591)', () => {
     expect(projectsManifest.nav).toEqual(MODULE_SCREENS.projects.nav);
   });
 
-  it('exports all 132 commands and 71 queries with consistent module prefix', () => {
+  it('exports all 135 commands and 72 queries with consistent module prefix', () => {
     expect(projectsCommands.map((c) => c.name).sort()).toEqual([
       'projects.automation.dispatch',
       'projects.automation.proposal.approve',
       'projects.automation.proposal.create',
       'projects.automation.proposal.reject',
+      'projects.automation.proposal.update_draft',
       'projects.automation.queue_wake',
       'projects.automation.queue_webhook',
       'projects.automation.rule.create',
       'projects.automation.rule.delete',
       'projects.automation.rule.update',
+      'projects.automation.run.retry',
       'projects.capacity.upsert',
       'projects.column.create',
       'projects.column.delete',
@@ -172,6 +174,7 @@ describe('@ludy/mod-projects (#2591)', () => {
       'projects.column.update',
       'projects.custom_field.archive',
       'projects.custom_field.create',
+      'projects.custom_field.reorder',
       'projects.custom_field.update',
       'projects.cycle.complete',
       'projects.cycle.create',
@@ -292,6 +295,7 @@ describe('@ludy/mod-projects (#2591)', () => {
     expect(projectsQueries.map((q) => q.name).sort()).toEqual([
       'projects.automation.draft_source',
       'projects.automation.proposal.list',
+      'projects.automation.recommendations',
       'projects.automation.rule.list',
       'projects.automation.runs.list',
       'projects.automation.simulate',
@@ -369,6 +373,7 @@ describe('@ludy/mod-projects (#2591)', () => {
         command.name === 'projects.automation.proposal.approve' ||
         command.name === 'projects.automation.queue_wake' ||
         command.name === 'projects.automation.queue_webhook' ||
+        command.name === 'projects.automation.run.retry' ||
         command.name === 'projects.weekly_status.send_mail' ||
         command.name === 'projects.roadmap.announcement.send_notifications' ||
         command.name === 'projects.github.binding.save' ||
@@ -390,6 +395,7 @@ describe('@ludy/mod-projects (#2591)', () => {
       if (
         command.name === 'projects.automation.dispatch' ||
         command.name === 'projects.automation.proposal.approve' ||
+        command.name === 'projects.automation.run.retry' ||
         command.name === 'projects.task.create' ||
         command.name === 'projects.task.create_sub_issue' ||
         command.name === 'projects.task.move_column' ||

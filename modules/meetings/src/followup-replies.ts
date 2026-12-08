@@ -10,13 +10,14 @@
 import { randomUUID } from 'node:crypto';
 import { sesProviderIdsFromRefs } from '@ludy/kernel';
 import {
+  EMAIL_PROVIDER,
   FOLLOWUP_MAIL_SOURCE,
   FOLLOWUP_REPLIES_MAX,
   FOLLOWUP_REPLY_ITEMS_MAX,
   FOLLOWUP_REPLY_MESSAGES_MAX,
   FOLLOWUP_REPLY_MESSAGE_CHARS_MAX,
   followupClean,
-  splitQuoted,
+  freshOfReply,
   zFollowupReplies,
   zFollowupReplyFacts,
   zFollowupReplyStatus,
@@ -57,47 +58,38 @@ async function requireRecorder(trx: QueryContext['trx'] | CommandContext['trx'],
   return meeting;
 }
 
-async function hasInboxEmailAccess(trx: QueryContext['trx'] | CommandContext['trx']): Promise<boolean> {
-  const access = await sql<{ ok: boolean }>`SELECT ludy_kernel.conversation_access('email', NULL::uuid, false) AS ok`.execute(trx);
+// Whether the caller may read the org's email threads in Hộp thư. The database's own rule (`conversation_access`) answers per channel connection: owners and admins always, a member who holds the permission to
+// read direct conversations when no channel limit is set for them, and a member LIMITED to some channels only for those. A limited member is false for a NULL connection, yet reads the threads of the email
+// connection they were given (#7510), so the probe asks about the org's email connection too, never the other way round: it widens nothing the row security would not show.
+async function hasInboxEmailAccess(trx: QueryContext['trx'] | CommandContext['trx'], orgId: string): Promise<boolean> {
+  const access = await sql<{ ok: boolean }>`
+    SELECT (ludy_kernel.conversation_access('email', NULL::uuid, false)
+            OR EXISTS (SELECT 1 FROM ludy_kernel.channel_connection c
+                        WHERE c.org_id = ${orgId}::uuid AND c.provider = ${EMAIL_PROVIDER} AND c.status <> 'revoked'
+                          AND ludy_kernel.conversation_access('email', c.id, false))) AS ok`.execute(trx);
   return access.rows[0]?.ok === true;
 }
 
-// The items the sent follow-up mails carried, as they stood at the send (#7191): item id -> the fingerprints of its words written into the payloads (accepting an item or publishing the minutes moves
-// `updated_at` without changing a word, so the words are what is compared). `legacy` is true only when no sent mail has a stamp and some sent mail still has its payload without one (queued before the stamp
-// existed): the live items stay the only basis there is, as before. A mail whose payload a retention purge dropped says nothing, and a meeting with stamped mails is judged by the stamps alone.
-async function sentItemStamps(trx: QueryContext['trx'], orgId: string, meetingId: string): Promise<{ stamps: Map<string, Set<string>>; legacy: boolean }> {
-  const mails = await trx
-    .selectFrom('ludy_kernel.mail_message')
-    .select('payload')
-    .where('org_id', '=', orgId)
-    .where('source', '=', FOLLOWUP_MAIL_SOURCE)
-    .where('source_id', '=', meetingId)
-    .where('status', 'in', [...WENT_OUT])
-    .where('to_address', 'is not', null)
-    .orderBy('created_at')
-    .orderBy('id')
-    .limit(MAILS_MAX)
-    .execute();
-  const stamps = new Map<string, Set<string>>();
-  let unstamped = false;
-  for (const mail of mails) {
-    const payload: unknown = mail.payload;
-    if (typeof payload !== 'object' || payload === null || Array.isArray(payload)) continue;
-    const stamp = (payload as Record<string, unknown>).stamp;
-    if (!Array.isArray(stamp)) {
-      unstamped = true;
-      continue;
-    }
-    for (const entry of stamp as unknown[]) {
-      if (typeof entry !== 'object' || entry === null) continue;
-      const { id, fp } = entry as Record<string, unknown>;
-      if (typeof id !== 'string' || typeof fp !== 'string') continue;
-      const seen = stamps.get(id) ?? new Set<string>();
-      seen.add(fp);
-      stamps.set(id, seen);
-    }
+type MailStampKind = 'stamped' | 'legacy' | 'purged';
+
+// What a sent follow-up mail carried as its items stood at the send (#7191, #7508): item id -> the fingerprint of its words written into the payload.
+// A mail whose payload a retention purge dropped is 'purged' and says nothing; a pre-stamp mail whose payload still exists without `stamp` is 'legacy'; a stamped mail is 'stamped'.
+function readFollowupStamp(payload: unknown): { stampKind: MailStampKind; stamp: ReadonlyMap<string, string> } {
+  if (typeof payload !== 'object' || payload === null || Array.isArray(payload)) {
+    return { stampKind: 'purged', stamp: new Map() };
   }
-  return { stamps, legacy: unstamped && stamps.size === 0 };
+  const raw = (payload as Record<string, unknown>).stamp;
+  if (!Array.isArray(raw)) {
+    return { stampKind: 'legacy', stamp: new Map() };
+  }
+  const stamp = new Map<string, string>();
+  for (const entry of raw as unknown[]) {
+    if (typeof entry !== 'object' || entry === null) continue;
+    const { id, fp } = entry as Record<string, unknown>;
+    if (typeof id !== 'string' || typeof fp !== 'string') continue;
+    stamp.set(id, fp);
+  }
+  return { stampKind: 'stamped', stamp };
 }
 
 async function isConversationAutoDraftEnabled(ctx: Pick<QueryContext, 'query'>): Promise<boolean> {
@@ -111,12 +103,15 @@ interface SentMail {
   provider: string | null;
   provider_message_id: string | null;
   created_at: Date;
+  stampKind: MailStampKind;
+  stamp: ReadonlyMap<string, string>;
 }
 
 async function loadFollowupMailAndIdentities(
   trx: QueryContext['trx'],
   orgId: string,
   meetingId: string,
+  includePayload = false,
 ): Promise<{
   addresses: string[];
   inboxAccess: boolean;
@@ -126,9 +121,8 @@ async function loadFollowupMailAndIdentities(
   idKeys: string[];
   sesPatterns: string[];
 }> {
-  const mails = await trx
+  const baseQuery = trx
     .selectFrom('ludy_kernel.mail_message')
-    .select(['to_address', 'message_id_header', 'provider', 'provider_message_id', 'created_at'])
     .where('org_id', '=', orgId)
     .where('source', '=', FOLLOWUP_MAIL_SOURCE)
     .where('source_id', '=', meetingId)
@@ -137,9 +131,47 @@ async function loadFollowupMailAndIdentities(
     .where('to_address', 'is not', null)
     .orderBy('created_at')
     .orderBy('id')
-    .limit(MAILS_MAX)
-    .execute();
-  const sent = mails.flatMap((m) => (m.to_address === null ? [] : [{ ...m, to_address: m.to_address.toLowerCase() }]));
+    .limit(MAILS_MAX);
+
+  const emptyStamp: ReadonlyMap<string, string> = new Map();
+  const sent: SentMail[] = includePayload
+    ? (
+        await baseQuery
+          .select(['to_address', 'message_id_header', 'provider', 'provider_message_id', 'created_at', 'payload'])
+          .execute()
+      ).flatMap((m) =>
+        m.to_address === null
+          ? []
+          : [
+              {
+                to_address: m.to_address.toLowerCase(),
+                message_id_header: m.message_id_header,
+                provider: m.provider,
+                provider_message_id: m.provider_message_id,
+                created_at: m.created_at,
+                ...readFollowupStamp(m.payload),
+              },
+            ],
+      )
+    : (
+        await baseQuery
+          .select(['to_address', 'message_id_header', 'provider', 'provider_message_id', 'created_at'])
+          .execute()
+      ).flatMap((m) =>
+        m.to_address === null
+          ? []
+          : [
+              {
+                to_address: m.to_address.toLowerCase(),
+                message_id_header: m.message_id_header,
+                provider: m.provider,
+                provider_message_id: m.provider_message_id,
+                created_at: m.created_at,
+                stampKind: 'legacy' as const,
+                stamp: emptyStamp,
+              },
+            ],
+      );
   const addresses = [...new Set(sent.map((m) => m.to_address))].sort().slice(0, FOLLOWUP_REPLIES_MAX);
   if (addresses.length === 0) {
     return { addresses, inboxAccess: true, sent, addressOfIdentity: new Map(), firstMailAt: null, idKeys: [], sesPatterns: [] };
@@ -147,7 +179,7 @@ async function loadFollowupMailAndIdentities(
 
   // The Inbox's own row security hides email threads from a member who may not read them (owner and admin, or the permission to read direct conversations): ask it, and say so
   // rather than answer "no reply" from a lookup that could see nothing.
-  if (!(await hasInboxEmailAccess(trx))) {
+  if (!(await hasInboxEmailAccess(trx, orgId))) {
     return { addresses, inboxAccess: false, sent, addressOfIdentity: new Map(), firstMailAt: null, idKeys: [], sesPatterns: [] };
   }
 
@@ -178,20 +210,28 @@ async function loadFollowupMailAndIdentities(
   return { addresses, inboxAccess: true, sent, addressOfIdentity, firstMailAt, idKeys, sesPatterns };
 }
 
-function matchesSentMail(
+// `sent` is ordered by created_at ASC, id ASC: scanning in reverse returns the latest sent mail whose Message-ID or SES provider id the reply references (#7508).
+function matchedSentMail(
   sent: readonly SentMail[],
   address: string,
   receivedAt: Date,
   emailRefs: readonly string[],
-): boolean {
+): SentMail | null {
   const refs = new Set(emailRefs.map((r) => r.trim().toLowerCase()));
   const sesIds = new Set(sesProviderIdsFromRefs([...emailRefs]));
-  return sent.some(
-    (mail) =>
+  const receivedMs = receivedAt.getTime();
+  for (let i = sent.length - 1; i >= 0; i -= 1) {
+    const mail = sent[i]!;
+    if (
       mail.to_address === address &&
-      mail.created_at.getTime() <= receivedAt.getTime() &&
-      (refs.has(mail.message_id_header.trim().toLowerCase()) || (mail.provider === 'ses' && mail.provider_message_id !== null && sesIds.has(mail.provider_message_id))),
-  );
+      mail.created_at.getTime() <= receivedMs &&
+      (refs.has(mail.message_id_header.trim().toLowerCase()) ||
+        (mail.provider === 'ses' && mail.provider_message_id !== null && sesIds.has(mail.provider_message_id)))
+    ) {
+      return mail;
+    }
+  }
+  return null;
 }
 
 // The query with its message cap as a parameter: production uses MESSAGES_MAX; a database test builds one with a tiny cap to show that the references filter, not the cap, decides which messages are read.
@@ -236,7 +276,7 @@ export function followupRepliesQuery(messagesMax: number) {
       for (const message of messages) {
         const address = message.identity_id === null ? undefined : loaded.addressOfIdentity.get(message.identity_id);
         if (address === undefined) continue;
-        if (!matchesSentMail(loaded.sent, address, message.received_at, message.email_refs)) continue;
+        if (matchedSentMail(loaded.sent, address, message.received_at, message.email_refs) === null) continue;
         if (message.sender_verified !== true) {
           unverified += 1;
           continue;
@@ -273,7 +313,7 @@ export const followupReplyStatus = defineQuery({
     if (!isSummaryEnabled()) {
       return zFollowupReplyStatus.parse({ meetingId: input.meetingId, enabled: false, reason: 'off' });
     }
-    if (!(await hasInboxEmailAccess(ctx.trx))) {
+    if (!(await hasInboxEmailAccess(ctx.trx, ctx.orgId))) {
       return zFollowupReplyStatus.parse({ meetingId: input.meetingId, enabled: false, reason: 'no_inbox_access' });
     }
     if (!(await isConversationAutoDraftEnabled(ctx))) {
@@ -308,7 +348,7 @@ function followupReplyFactsQuery(messagesMax: number) {
         throw new DomainError('FOLLOWUP_REPLY_AUTO_DRAFT_OFF', 422, 'AI reading customer messages is turned off for this organization');
       }
 
-      if (!(await hasInboxEmailAccess(ctx.trx))) {
+      if (!(await hasInboxEmailAccess(ctx.trx, ctx.orgId))) {
         return zFollowupReplyFacts.parse({ meetingId: input.meetingId, language, inboxAccess: false, items: [], replies: [] });
       }
 
@@ -325,12 +365,21 @@ function followupReplyFactsQuery(messagesMax: number) {
         .limit(FOLLOWUP_REPLY_ITEMS_MAX)
         .execute();
 
-      // A reply answers the mail, so it is judged only against an item that still stands as the mail carried it (#7191): an item edited, or added, after the send is left out, and an old OK is never read
-      // as an OK to the new text. A mail with no stamp (legacy) keeps the live items as the only basis.
-      const sent = await sentItemStamps(ctx.trx, ctx.orgId, input.meetingId);
-      const carried = sent.legacy ? rawItems : rawItems.filter((row) => sent.stamps.get(row.id)?.has(followupItemFingerprint(row)) === true);
+      // Items past the cap are not read; the panel says how many were left out (#7509), so a "No word yet" is never read as covering them.
+      let itemsCut = 0;
+      if (rawItems.length >= FOLLOWUP_REPLY_ITEMS_MAX) {
+        const total = await ctx.trx
+          .selectFrom('ludy_meetings.action_item')
+          .select((eb) => eb.fn.countAll<string>().as('n'))
+          .where('org_id', '=', ctx.orgId)
+          .where('meeting_id', '=', input.meetingId)
+          .where('stage', '=', 'published')
+          .where('status', 'in', ['suggested', 'accepted'])
+          .executeTakeFirst();
+        itemsCut = Math.max(0, Number(total?.n ?? 0) - rawItems.length);
+      }
 
-      const items = carried.flatMap((row) => {
+      const candidates = rawItems.flatMap((row) => {
         const title = clip(followupClean(row.title, true), 300);
         if (title === '') return [];
         return [
@@ -339,19 +388,20 @@ function followupReplyFactsQuery(messagesMax: number) {
             title,
             who: clip(followupClean(row.who_drafted ?? '', true), 120),
             when: clip(followupClean(row.when_drafted ?? '', true), 120),
+            fp: followupItemFingerprint(row),
           },
         ];
       });
-      if (items.length === 0) {
+      if (candidates.length === 0) {
         return zFollowupReplyFacts.parse({ meetingId: input.meetingId, language, inboxAccess: true, items: [], replies: [] });
       }
 
-      const loaded = await loadFollowupMailAndIdentities(ctx.trx, ctx.orgId, input.meetingId);
+      const loaded = await loadFollowupMailAndIdentities(ctx.trx, ctx.orgId, input.meetingId, true);
       if (!loaded.inboxAccess) {
         return zFollowupReplyFacts.parse({ meetingId: input.meetingId, language, inboxAccess: false, items: [], replies: [] });
       }
       if (loaded.addressOfIdentity.size === 0 || loaded.firstMailAt === null) {
-        return zFollowupReplyFacts.parse({ meetingId: input.meetingId, language, inboxAccess: true, items, replies: [] });
+        return zFollowupReplyFacts.parse({ meetingId: input.meetingId, language, inboxAccess: true, items: [], replies: [] });
       }
 
       const messages = await ctx.trx
@@ -375,24 +425,87 @@ function followupReplyFactsQuery(messagesMax: number) {
         .limit(messagesMax)
         .execute();
 
-      const replies: FollowupReplyFacts['replies'] = [];
+      // A reply answers the specific sent mail it references, so it is judged only against items that mail carried as they currently stand (#7191, #7508).
+      // A legacy mail (no stamp in payload) keeps the live items only when no stamped mail exists for the meeting; a purged mail carries nothing.
+      const anyStamped = loaded.sent.some((m) => m.stampKind === 'stamped');
+      const matchedReplies: Array<{
+        id: string;
+        conversationId: string;
+        address: string;
+        receivedAt: string;
+        text: string;
+        itemIds: string[];
+      }> = [];
       for (const message of messages) {
-        if (replies.length >= FOLLOWUP_REPLY_MESSAGES_MAX) break;
         const address = message.identity_id === null ? undefined : loaded.addressOfIdentity.get(message.identity_id);
         if (address === undefined) continue;
-        if (!matchesSentMail(loaded.sent, address, message.received_at, message.email_refs)) continue;
-        const fresh = clip(followupClean(splitQuoted(message.body).fresh, false), FOLLOWUP_REPLY_MESSAGE_CHARS_MAX);
+        const matched = matchedSentMail(loaded.sent, address, message.received_at, message.email_refs);
+        if (matched === null) continue;
+        const fresh = clip(followupClean(freshOfReply(message.body), false), FOLLOWUP_REPLY_MESSAGE_CHARS_MAX);
         if (fresh === '') continue;
-        replies.push({
+        let carriedIds: string[];
+        if (matched.stampKind === 'stamped') {
+          carriedIds = candidates.filter((item) => matched.stamp.get(item.id) === item.fp).map((item) => item.id);
+        } else if (matched.stampKind === 'legacy') {
+          carriedIds = anyStamped ? [] : candidates.map((item) => item.id);
+        } else {
+          carriedIds = [];
+        }
+        matchedReplies.push({
           id: message.id,
           conversationId: message.conversation_id,
           address,
           receivedAt: message.received_at.toISOString(),
           text: fresh,
+          itemIds: carriedIds,
         });
       }
 
-      return zFollowupReplyFacts.parse({ meetingId: input.meetingId, language, inboxAccess: true, items, replies });
+      const addressesWithKeptReply = new Set<string>();
+      for (const reply of matchedReplies) {
+        if (reply.itemIds.length > 0) addressesWithKeptReply.add(reply.address);
+      }
+      if (addressesWithKeptReply.size === 0) {
+        return zFollowupReplyFacts.parse({ meetingId: input.meetingId, language, inboxAccess: true, items: [], replies: [] });
+      }
+
+      // Keep replies that carry at least one current item, plus any reply from the same address (with itemIds: []) so newerReplyOfSameAddress still sees a newer retraction.
+      // The cap goes to the newest reply of each address first, then to the rest newest first (#7509): a meeting sent to 15 people is not read as 10 replies from the busiest few, with the quiet ones'
+      // newest answer cut. What the cap left out is counted, and the panel says so.
+      const eligible = matchedReplies.filter((reply) => reply.itemIds.length > 0 || addressesWithKeptReply.has(reply.address));
+      const chosen = new Set<string>();
+      const newestOfAddress = new Set<string>();
+      for (const reply of eligible) {
+        if (newestOfAddress.has(reply.address)) continue;
+        newestOfAddress.add(reply.address);
+        if (chosen.size < FOLLOWUP_REPLY_MESSAGES_MAX) chosen.add(reply.id);
+      }
+      for (const reply of eligible) {
+        if (chosen.size >= FOLLOWUP_REPLY_MESSAGES_MAX) break;
+        chosen.add(reply.id);
+      }
+      const chosenReplies = eligible.filter((reply) => chosen.has(reply.id));
+      const replies: FollowupReplyFacts['replies'] = chosenReplies;
+      const repliesCut = eligible.length - chosenReplies.length;
+      const carriedItemSet = new Set<string>();
+      for (const reply of chosenReplies) for (const id of reply.itemIds) carriedItemSet.add(id);
+      if (carriedItemSet.size === 0) {
+        return zFollowupReplyFacts.parse({ meetingId: input.meetingId, language, inboxAccess: true, items: [], replies: [] });
+      }
+
+      const items = candidates
+        .filter((item) => carriedItemSet.has(item.id))
+        .map(({ id, title, who, when }) => ({ id, title, who, when }));
+
+      return zFollowupReplyFacts.parse({
+        meetingId: input.meetingId,
+        language,
+        inboxAccess: true,
+        items,
+        replies,
+        ...(itemsCut > 0 ? { itemsCut } : {}),
+        ...(repliesCut > 0 ? { repliesCut } : {}),
+      });
     },
   });
 }
@@ -410,7 +523,7 @@ export const followupReplyStart = defineCommand({
     const userId = userOf(ctx.actor);
     if (!isSummaryEnabled()) throw new DomainError('SUMMARY_OFF', 422, 'Vy is not turned on here');
     await requireRecorder(ctx.trx, ctx.orgId, input.meetingId, userId);
-    if (!(await hasInboxEmailAccess(ctx.trx))) {
+    if (!(await hasInboxEmailAccess(ctx.trx, ctx.orgId))) {
       throw new DomainError('FOLLOWUP_REPLY_NO_INBOX', 403, 'You do not have permission to read customer email threads');
     }
     if (!(await isConversationAutoDraftEnabled(ctx))) {

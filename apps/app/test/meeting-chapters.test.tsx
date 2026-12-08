@@ -174,6 +174,27 @@ describe('the recorder\'s Vy chapters', () => {
   });
 });
 
+// A search or Ask hit opens the meeting at `?seg=<line id>` (L2, #2589; #7442): the route hands the id to the transcript as `focusSegmentId`, which marks and scrolls to that line. A chapter or cited-line click
+// (`focusSecond`) is a later, more specific choice and wins over the id in the address.
+describe('a search or Ask hit that opens the transcript at its line (#7442)', () => {
+  const marked = (html: string) => html.split('data-testid="transcript-line"').slice(1).map((l) => l.includes('data-focused'));
+  it('marks the line whose id the address names, and only that line', () => {
+    client.current.setQueryData(['meetings', 'transcript', 'get'], TRANSCRIPT);
+    expect(marked(wrap(<MeetingTranscript meetingId="m1" focusSegmentId="s3" />))).toEqual([false, false, true]);
+    expect(marked(wrap(<MeetingTranscript meetingId="m1" focusSegmentId="s1" />))).toEqual([true, false, false]);
+    expect(wrap(<MeetingTranscript meetingId="m1" focusSegmentId="s3" />)).toContain('aria-current="location"');
+  });
+  it('marks nothing for an id that is not among the lines the reader may read, and nothing without one', () => {
+    client.current.setQueryData(['meetings', 'transcript', 'get'], TRANSCRIPT);
+    expect(marked(wrap(<MeetingTranscript meetingId="m1" focusSegmentId="11111111-1111-4111-8111-111111111111" />))).toEqual([false, false, false]);
+    expect(marked(wrap(<MeetingTranscript meetingId="m1" />))).toEqual([false, false, false]);
+  });
+  it('lets a chapter click win over the id in the address', () => {
+    client.current.setQueryData(['meetings', 'transcript', 'get'], TRANSCRIPT);
+    expect(marked(wrap(<MeetingTranscript meetingId="m1" focusSegmentId="s1" focusSecond={{ second: 10, token: 1 }} />))).toEqual([false, true, false]);
+  });
+});
+
 describe('a click on a chapter', () => {
   it('marks the transcript line that starts at its second, and only that line', () => {
     client.current.setQueryData(['meetings', 'transcript', 'get'], TRANSCRIPT);

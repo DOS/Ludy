@@ -13,6 +13,7 @@ import {
 import {
   SIGN_BY_SOURCE_MAX,
   SIGN_ENVELOPE_SEARCH_MAX,
+  vietnamToday,
   zId,
   zSignDrafterRenderPdfInput,
   zSignFollowupRenderPdfInput,
@@ -1362,7 +1363,15 @@ import { signBulkQueries } from './bulk-send.ts';
 import { signCaQueries } from './ca.ts';
 import { signKycQueries } from './kyc.ts';
 import { signInPersonQueries } from './in-person.ts';
-import { signObligationQueries } from './obligations.ts';
+import {
+  RENEWAL_NOTICE_ALERT_WINDOW_DAYS,
+  loadRadarDeposits,
+  signObligationQueries,
+  summarizeObligationUrgency,
+  toObligationRecord,
+} from './obligations.ts';
+import { Decimal } from '@ludy/l10n-vn';
+import { trimDepositDecimalString } from './deposit.ts';
 import { signPlaybookQueries } from './playbook.ts';
 import { signProfileQueries } from './profiles.ts';
 import { signTemplateQueries } from './templates.ts';
@@ -2010,6 +2019,196 @@ export const signAiIntakeCheckSource = defineQuery({
   },
 });
 
+export const signAiFolderSuggestSource = defineQuery({
+  name: 'sign.ai.folder_suggest_source',
+  input: z.strictObject({
+    envelopeId: zId,
+  }),
+  access: SIGN_WRITERS,
+  handler: async (ctx, input): Promise<SignFolderSuggestSource> => {
+    assertUser(ctx);
+    const aiStopped = await isSignAiStoppedOnTrx(ctx.trx, ctx.orgId);
+
+    const envelope = await ctx.trx
+      .selectFrom('ludy_sign.envelope')
+      .selectAll()
+      .where('org_id', '=', ctx.orgId)
+      .where('id', '=', input.envelopeId)
+      .executeTakeFirst();
+    if (!envelope) {
+      throw new DomainError('SIGN_ENVELOPE_NOT_FOUND', 404, 'Envelope not found');
+    }
+    assertCanAccessEnvelopeRow(ctx, envelope);
+    await assertCanAccessMeetingMinutesEnvelopeRow(ctx, envelope);
+
+    const folderRows = await ctx.trx
+      .selectFrom('ludy_sign.folder')
+      .select(['id', 'name'])
+      .where('org_id', '=', ctx.orgId)
+      .orderBy('name', 'asc')
+      .limit(100)
+      .execute();
+
+    return {
+      aiStopped,
+      envelopeId: envelope.id,
+      title: envelope.title,
+      sourceKind: envelope.source_kind,
+      existingFolders: folderRows.map((row) => ({ id: row.id, name: row.name })),
+    };
+  },
+});
+
+export interface SignFolderSuggestSource {
+  aiStopped: boolean;
+  envelopeId: string;
+  title: string;
+  sourceKind: string;
+  existingFolders: Array<{ id: string; name: string }>;
+}
+
+export interface SignRenewalBriefSource {
+  aiStopped: boolean;
+  expiringCount: number;
+  noticeOpenCount: number;
+  pendingObligationCount: number;
+  overdueObligationCount: number;
+  depositCount: number;
+  overdueDepositCount: number;
+  totalDepositAmount: string;
+  currency: string;
+  topRenewals: Array<{ title: string; daysUntilExpiry: number | null; daysUntilNotice: number | null }>;
+  topDeposits: Array<{ title: string; daysUntilDue: number | null; signerNotified: boolean }>;
+}
+
+export const signAiRenewalBriefSource = defineQuery({
+  name: 'sign.ai.renewal_brief_source',
+  input: z.strictObject({}),
+  access: READERS,
+  handler: async (ctx): Promise<SignRenewalBriefSource> => {
+    assertUser(ctx);
+    const actorUserId = ctx.actor.type === 'user' ? ctx.actor.userId : '';
+    const todayVn = vietnamToday(new Date());
+
+    let oblQ = ctx.trx
+      .selectFrom('ludy_sign.envelope_obligation as o')
+      .innerJoin('ludy_sign.envelope as e', (join) =>
+        join.onRef('e.org_id', '=', 'o.org_id').onRef('e.id', '=', 'o.envelope_id'),
+      )
+      .selectAll('o')
+      .select([
+        'e.title as env_title',
+        'e.source_kind as env_source_kind',
+        'e.created_by as env_created_by',
+      ])
+      .where('o.org_id', '=', ctx.orgId)
+      .where('o.status', '=', 'confirmed')
+      .where('o.superseded_by_envelope_id', 'is', null)
+      .where('e.status', '=', 'completed');
+
+    if (!isHrPrivilegedRole(ctx.role)) {
+      oblQ = oblQ.where((eb) =>
+        eb.or([eb('e.source_kind', '!=', 'hr_contract'), eb('e.created_by', '=', actorUserId)]),
+      );
+    }
+    oblQ = oblQ.where((eb) =>
+      eb.or([
+        eb('e.source_kind', '!=', 'meeting_minutes'),
+        sql<boolean>`ludy_sign.can_access_meeting_minutes_envelope_row(${eb.ref('e.org_id')}, ${eb.ref('e.source_id')}, ${eb.ref('e.created_by')}, ${eb.ref('e.status')}, ${eb.ref('e.retained_org_visible')}, ${eb.ref('e.retained_reader_ids')})`,
+      ]),
+    );
+
+    const [aiStopped, joinedRows, deposits] = await Promise.all([
+      isSignAiStoppedOnTrx(ctx.trx, ctx.orgId),
+      oblQ
+        .orderBy(sql`(o.expiry_date - COALESCE(o.renewal_notice_days, 0)) ASC NULLS LAST`)
+        .orderBy('o.updated_at', 'desc')
+        .orderBy('e.id', 'asc')
+        .limit(100)
+        .execute(),
+      loadRadarDeposits(ctx, todayVn, 100),
+    ]);
+
+    const accessible = joinedRows.filter((r) =>
+      canAccessEnvelopeRow(ctx, { source_kind: r.env_source_kind, created_by: r.env_created_by }),
+    );
+
+    let expiringCount = 0;
+    let noticeOpenCount = 0;
+    let pendingObligationCount = 0;
+    let overdueObligationCount = 0;
+    const rankedRenewals: Array<{
+      rank: number;
+      dayEpoch: number;
+      title: string;
+      daysUntilExpiry: number | null;
+      daysUntilNotice: number | null;
+    }> = [];
+
+    for (const row of accessible) {
+      const rec = toObligationRecord(row);
+      const u = summarizeObligationUrgency(rec, todayVn);
+      if (
+        u.daysUntilExpiry !== null &&
+        u.daysUntilExpiry >= 0 &&
+        u.daysUntilNotice !== null &&
+        u.daysUntilNotice <= RENEWAL_NOTICE_ALERT_WINDOW_DAYS
+      ) {
+        expiringCount += 1;
+        if (u.daysUntilNotice <= 0) {
+          noticeOpenCount += 1;
+        }
+      }
+      pendingObligationCount += u.pendingObligationCount;
+      overdueObligationCount += u.overdueObligationCount;
+      rankedRenewals.push({
+        rank: u.urgencyRank,
+        dayEpoch: u.urgencyDayEpoch,
+        title: row.env_title.replace(/[\r\n\t]+/g, ' ').trim().slice(0, 140),
+        daysUntilExpiry: u.daysUntilExpiry,
+        daysUntilNotice: u.daysUntilNotice,
+      });
+    }
+
+    rankedRenewals.sort((a, b) => a.rank - b.rank || a.dayEpoch - b.dayEpoch);
+
+    let overdueDepositCount = 0;
+    let totalDepositDec = new Decimal(0);
+    for (const d of deposits) {
+      if (d.daysUntilDue !== null && d.daysUntilDue < 0 && d.signerNoticeAt === null) {
+        overdueDepositCount += 1;
+      }
+      try {
+        totalDepositDec = totalDepositDec.plus(new Decimal(d.amount));
+      } catch {
+        // Ignore malformed decimal strings defensively.
+      }
+    }
+
+    return {
+      aiStopped,
+      expiringCount,
+      noticeOpenCount,
+      pendingObligationCount,
+      overdueObligationCount,
+      depositCount: deposits.length,
+      overdueDepositCount,
+      totalDepositAmount: trimDepositDecimalString(totalDepositDec.toFixed()),
+      currency: 'VND',
+      topRenewals: rankedRenewals.slice(0, 8).map((r) => ({
+        title: r.title,
+        daysUntilExpiry: r.daysUntilExpiry,
+        daysUntilNotice: r.daysUntilNotice,
+      })),
+      topDeposits: deposits.slice(0, 8).map((d) => ({
+        title: d.title.slice(0, 140),
+        daysUntilDue: d.daysUntilDue,
+        signerNotified: d.signerNoticeAt !== null,
+      })),
+    };
+  },
+});
+
 export const signQueries = [
   envelopeList,
   envelopeBySource,
@@ -2027,6 +2226,8 @@ export const signQueries = [
   signDrafterRenderFollowupPdf,
   signAiInviteDraftSource,
   signAiIntakeCheckSource,
+  signAiFolderSuggestSource,
+  signAiRenewalBriefSource,
   ...signTemplateQueries,
   ...signAcceptanceQueries,
   ...signCaQueries,

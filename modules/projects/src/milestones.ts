@@ -332,7 +332,12 @@ export const projectMilestoneUpdate = defineCommand({
       ...(input.targetOn !== undefined ? { targetOn: milestone.targetOn } : {}),
       ...(input.status !== undefined ? { status: milestone.status } : {}),
     });
-    await ctx.emit('projects.milestone.updated', { projectId: project.id, milestoneId: milestone.id, status: milestone.status });
+    await ctx.emit('projects.milestone.updated', {
+      projectId: project.id,
+      milestoneId: milestone.id,
+      status: milestone.status,
+      previousStatus: current.status,
+    });
     return { milestone };
   },
 });

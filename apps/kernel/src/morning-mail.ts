@@ -28,12 +28,12 @@ const BRIEFING_HTML_MAX_BYTES = 96 * 1024;
 
 const COPY = {
   vi: {
-    lead: (count: number) => `Hôm nay bạn có ${count} cuộc họp.`,
+    lead: (count: number) => `Hôm nay bạn có ${count} sự kiện trong lịch.`,
     open: 'Xem các cuộc họp hôm nay',
     footer: (brand: string, org: string) => `Thư này do ${brand} gửi theo lựa chọn của bạn ở ${org}. Tắt thông báo này trong phần thông báo của Cài đặt.`,
   },
   en: {
-    lead: (count: number) => (count === 1 ? 'You have 1 meeting today.' : `You have ${count} meetings today.`),
+    lead: (count: number) => (count === 1 ? 'You have 1 event on your calendar today.' : `You have ${count} events on your calendar today.`),
     open: "See today's meetings",
     footer: (brand: string, org: string) => `${brand} sent this because you asked for it in ${org}. Turn this notice off in the notification settings.`,
   },
@@ -43,12 +43,12 @@ const BRIEFING_COPY = {
   vi: {
     subject: 'Lịch họp trong ngày',
     title: (day: string, org: string) => `Lịch họp ngày ${day} tại ${org}`,
-    leadNone: (day: string) => `Ngày ${day} bạn không có cuộc họp nào trong lịch.`,
-    leadCount: (day: string, total: number) => `Ngày ${day} bạn có ${total} cuộc họp.`,
+    leadNone: (day: string) => `Ngày ${day} bạn không có sự kiện nào trong lịch.`,
+    leadCount: (day: string, total: number) => `Ngày ${day} bạn có ${total} sự kiện trong lịch.`,
     truncated: (shown: number, total: number, day: string) =>
       shown === 0
-        ? `Thư này không kèm chi tiết ${total} cuộc họp ngày ${day}.`
-        : `Đang hiển thị ${shown} cuộc họp đầu tiên trong tổng số ${total} cuộc họp ngày ${day}.`,
+        ? `Thư này không kèm chi tiết ${total} sự kiện ngày ${day}.`
+        : `Đang hiển thị ${shown} sự kiện đầu tiên trong tổng số ${total} sự kiện ngày ${day}.`,
     openMeetings: 'Mở trang Cuộc họp',
     meetingLabel: (index: number) => `Cuộc họp ${index}`,
     timeLabel: 'Thời gian',
@@ -61,6 +61,9 @@ const BRIEFING_COPY = {
     invitees: (count: number) => `${count} khách mời`,
     readersHeading: 'Người đọc trong tổ chức',
     moreReaders: (count: number) => `+${count} khác`,
+    // What the caps cut, said and not silent (#7528).
+    moreInApp: (count: number) => `… và ${count} mục nữa trong ứng dụng`,
+    moreDealsInApp: '… và còn cơ hội khác trong ứng dụng',
     decisionsHeading: 'Quyết định từ cuộc họp trước',
     openItemsHeading: 'Việc cần làm còn mở',
     overdue: 'Quá hạn',
@@ -81,13 +84,13 @@ const BRIEFING_COPY = {
   en: {
     subject: 'Daily meeting briefing',
     title: (day: string, org: string) => `Meetings for ${day} at ${org}`,
-    leadNone: (day: string) => `You have no meetings scheduled for ${day}.`,
+    leadNone: (day: string) => `You have no events on your calendar for ${day}.`,
     leadCount: (day: string, total: number) =>
-      total === 1 ? `You have 1 meeting scheduled for ${day}.` : `You have ${total} meetings scheduled for ${day}.`,
+      total === 1 ? `You have 1 event on your calendar for ${day}.` : `You have ${total} events on your calendar for ${day}.`,
     truncated: (shown: number, total: number, day: string) =>
       shown === 0
-        ? `Meeting details for the ${total} ${total === 1 ? 'meeting' : 'meetings'} on ${day} are omitted from this email.`
-        : `Showing the first ${shown} of ${total} meetings for ${day}.`,
+        ? `Details for the ${total} ${total === 1 ? 'event' : 'events'} on ${day} are omitted from this email.`
+        : `Showing the first ${shown} of ${total} events for ${day}.`,
     openMeetings: 'Open Meetings',
     meetingLabel: (index: number) => `Meeting ${index}`,
     timeLabel: 'Time',
@@ -100,6 +103,8 @@ const BRIEFING_COPY = {
     invitees: (count: number) => (count === 1 ? '1 invitee' : `${count} invitees`),
     readersHeading: 'Org readers',
     moreReaders: (count: number) => `+${count} more`,
+    moreInApp: (count: number) => (count === 1 ? '… and 1 more in the app' : `… and ${count} more in the app`),
+    moreDealsInApp: '… and more deals in the app',
     decisionsHeading: 'Decisions from previous meeting',
     openItemsHeading: 'Open action items',
     overdue: 'Overdue',
@@ -411,6 +416,7 @@ function renderMeetingBlock(
   ];
   if (decisions.length > 0) {
     textLines.push(`${t.decisionsHeading}:`, ...decisions.map((d) => `  - ${d}`));
+    if (meeting.moreDecisions) textLines.push(`  ${t.moreInApp(meeting.moreDecisions)}`);
   }
   if (items.length > 0) {
     textLines.push(`${t.openItemsHeading}:`);
@@ -420,6 +426,7 @@ function renderMeetingBlock(
         textLines.push(`    ${marker}`);
       }
     }
+    if (meeting.moreOpenItems) textLines.push(`  ${t.moreInApp(meeting.moreOpenItems)}`);
   }
   if (deals.length > 0) {
     textLines.push(`${t.dealsHeading}:`);
@@ -429,6 +436,7 @@ function renderMeetingBlock(
         textLines.push(`    ${line}`);
       }
     }
+    if (meeting.moreDeals) textLines.push(`  ${t.moreDealsInApp}`);
     textLines.push(`  ${t.openDeals}: ${dealsUrl}`);
   }
   if (vyLines.length > 0) {
@@ -445,6 +453,7 @@ function renderMeetingBlock(
     htmlParts.push(
       `<h3 style="margin:10px 0 4px;font-size:13px;font-weight:600;color:#1f2328">${escapeHtml(t.decisionsHeading)}</h3>`,
       `<ul style="margin:0 0 8px;padding-left:18px">${decisions.map((d) => `<li style="margin:2px 0">${escapeHtml(d)}</li>`).join('')}</ul>`,
+      ...(meeting.moreDecisions ? [`<p style="margin:0 0 8px;font-size:13px;color:#57606a">${escapeHtml(t.moreInApp(meeting.moreDecisions))}</p>`] : []),
     );
   }
   if (items.length > 0) {
@@ -470,6 +479,7 @@ function renderMeetingBlock(
     htmlParts.push(
       `<h3 style="margin:10px 0 4px;font-size:13px;font-weight:600;color:#1f2328">${escapeHtml(t.openItemsHeading)}</h3>`,
       `<ul style="margin:0 0 8px;padding-left:18px">${itemLis}</ul>`,
+      ...(meeting.moreOpenItems ? [`<p style="margin:0 0 8px;font-size:13px;color:#57606a">${escapeHtml(t.moreInApp(meeting.moreOpenItems))}</p>`] : []),
     );
   }
   if (deals.length > 0) {
@@ -482,6 +492,7 @@ function renderMeetingBlock(
     htmlParts.push(
       `<h3 style="margin:10px 0 4px;font-size:13px;font-weight:600;color:#1f2328">${escapeHtml(t.dealsHeading)}</h3>`,
       `<ul style="margin:0 0 8px;padding-left:18px">${dealLis}</ul>`,
+      ...(meeting.moreDeals ? [`<p style="margin:0 0 8px;font-size:13px;color:#57606a">${escapeHtml(t.moreDealsInApp)}</p>`] : []),
       `<p style="margin:6px 0 8px"><a href="${escapeHtml(dealsUrl)}" aria-label="${escapeHtml(t.dealsAria(meetingIndex))}" style="display:inline-block;padding:10px 14px;min-height:44px;line-height:22px;box-sizing:border-box;border:1px solid #d0d7de;border-radius:6px;color:#b91c1c;text-decoration:underline;font-weight:600">${escapeHtml(t.openDeals)}</a></p>`,
     );
   }

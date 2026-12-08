@@ -1,74 +1,234 @@
 -- SPDX-License-Identifier: AGPL-3.0-only
--- Ludy kernel: the per-call AI ledger (issue #7279, plan docs/plan/crove-os-kernel.md section 8 "ai_run and ai_step"). Idempotent; applied files stay untouched.
---
--- ludy_kernel.ai_step          one row per metered model call: feature, module, agent, member-Vy run, outcome, token counts, cost, the model name and the provider's
---                              request id. Ids, counts, money and fixed codes only: no prompt, answer, name, email or free text (the column privacy check is on the issue).
---                              Written only through kernel.ai.step.record (Runtime.execute); never edited.
--- ludy_kernel.ai_step_prune    deletes rows older than p_keep_days (the worker passes 180), at most p_batch per call; worker-only, no tenant context.
--- ludy_kernel.org_purge        restated verbatim from 20270511130000_ludy_kernel_org_purge_sign_folders.sql with ludy_kernel.ai_step added to v_kernel_first.
+-- Marketplace stock write-back core (issue #7360, Build 14e-1, Refs #2525, #2499):
+-- marketplace_connection.stock_writeback_enabled, marketplace_stock_listing,
+-- marketplace_stock_push_batch, marketplace_stock_push_item, pg-boss queue,
+-- and org_purge restatement. Idempotent; applied files stay untouched.
 SET LOCAL lock_timeout = '2s';
 
-CREATE TABLE IF NOT EXISTS ludy_kernel.ai_step (
+-- ---------------------------------------------------------------------------
+-- 1. Opt-in stock write-back flag and composite unique key on marketplace_connection
+-- ---------------------------------------------------------------------------
+ALTER TABLE ludy_finance.marketplace_connection
+  ADD COLUMN IF NOT EXISTS stock_writeback_enabled boolean NOT NULL DEFAULT false;
+GRANT UPDATE (stock_writeback_enabled) ON ludy_finance.marketplace_connection TO ludy_tenant;
+
+DO $$
+BEGIN
+  IF NOT EXISTS (
+    SELECT 1
+    FROM pg_catalog.pg_constraint
+    WHERE conrelid = 'ludy_finance.marketplace_connection'::regclass
+      AND conname = 'marketplace_connection_entity_id_uq'
+  ) THEN
+    ALTER TABLE ludy_finance.marketplace_connection
+      ADD CONSTRAINT marketplace_connection_entity_id_uq UNIQUE (org_id, legal_entity_id, id);
+  END IF;
+END $$;
+
+-- ---------------------------------------------------------------------------
+-- 2. Per-connection outbound SKU listing mapping (no DELETE, column-level UPDATE)
+-- ---------------------------------------------------------------------------
+CREATE TABLE IF NOT EXISTS ludy_finance.marketplace_stock_listing (
   org_id uuid NOT NULL REFERENCES ludy_kernel.tenant (org_id) ON DELETE CASCADE,
   id uuid NOT NULL DEFAULT ludy_kernel.uuid_v7(),
-  feature text NOT NULL CHECK (feature ~ '^[a-z][a-z0-9_]*(\.[a-z][a-z0-9_]*)+$' AND pg_catalog.length(feature) <= 60),
-  module text NOT NULL CHECK (module ~ '^[a-z][a-z0-9_]*$' AND pg_catalog.length(module) <= 40),
-  agent_id uuid,
-  member_run_id uuid,
-  outcome text NOT NULL CHECK (outcome IN ('succeeded', 'unusable', 'cut_off', 'failed', 'refused')),
-  input_tokens integer NOT NULL CHECK (input_tokens >= 0),
-  output_tokens integer NOT NULL CHECK (output_tokens >= 0),
-  audio_seconds numeric(12, 3) CHECK (audio_seconds IS NULL OR (audio_seconds >= 0 AND audio_seconds < 'Infinity'::numeric AND audio_seconds <> 'NaN'::numeric)),
-  cost numeric(18, 6) NOT NULL CHECK (cost >= 0 AND cost < 'Infinity'::numeric AND cost <> 'NaN'::numeric),
-  model_id text CHECK (model_id IS NULL OR model_id ~ '^[A-Za-z0-9._:/-]{1,80}$'),
-  gateway_request_id text CHECK (gateway_request_id IS NULL OR gateway_request_id ~ '^[A-Za-z0-9._:/-]{1,128}$'),
+  legal_entity_id uuid NOT NULL,
+  connection_id uuid NOT NULL,
+  item_id uuid NOT NULL,
+  warehouse_id uuid,
+  platform_item_id text NOT NULL CHECK (pg_catalog.char_length(pg_catalog.btrim(platform_item_id)) BETWEEN 1 AND 128 AND platform_item_id = pg_catalog.btrim(platform_item_id)),
+  platform_sku_id text NOT NULL CHECK (pg_catalog.char_length(pg_catalog.btrim(platform_sku_id)) BETWEEN 1 AND 128 AND platform_sku_id = pg_catalog.btrim(platform_sku_id)),
+  platform_warehouse_id text CHECK (platform_warehouse_id IS NULL OR (pg_catalog.char_length(pg_catalog.btrim(platform_warehouse_id)) BETWEEN 1 AND 128 AND platform_warehouse_id = pg_catalog.btrim(platform_warehouse_id))),
+  seller_sku text CHECK (seller_sku IS NULL OR (pg_catalog.char_length(pg_catalog.btrim(seller_sku)) BETWEEN 1 AND 128 AND seller_sku = pg_catalog.btrim(seller_sku))),
+  safety_buffer integer NOT NULL DEFAULT 0 CHECK (safety_buffer >= 0 AND safety_buffer <= 1000000),
+  enabled boolean NOT NULL DEFAULT true,
+  last_pushed_quantity integer CHECK (last_pushed_quantity IS NULL OR last_pushed_quantity >= 0),
+  last_pushed_at timestamptz,
+  created_by uuid,
   created_at timestamptz NOT NULL DEFAULT pg_catalog.now(),
-  PRIMARY KEY (org_id, id)
+  updated_at timestamptz NOT NULL DEFAULT pg_catalog.now(),
+  PRIMARY KEY (org_id, id),
+  CONSTRAINT marketplace_stock_listing_entity_id_uq UNIQUE (org_id, legal_entity_id, id),
+  CONSTRAINT marketplace_stock_listing_entity_fk FOREIGN KEY (org_id, legal_entity_id) REFERENCES ludy_kernel.legal_entity (org_id, id),
+  CONSTRAINT marketplace_stock_listing_connection_fk FOREIGN KEY (org_id, legal_entity_id, connection_id) REFERENCES ludy_finance.marketplace_connection (org_id, legal_entity_id, id) ON DELETE CASCADE,
+  CONSTRAINT marketplace_stock_listing_item_fk FOREIGN KEY (org_id, legal_entity_id, item_id) REFERENCES ludy_finance.stock_item (org_id, legal_entity_id, id),
+  CONSTRAINT marketplace_stock_listing_warehouse_fk FOREIGN KEY (org_id, legal_entity_id, warehouse_id) REFERENCES ludy_finance.stock_warehouse (org_id, legal_entity_id, id),
+  CONSTRAINT marketplace_stock_listing_member_fk FOREIGN KEY (org_id, created_by) REFERENCES ludy_kernel.tenant_member (org_id, user_id) ON DELETE SET NULL (created_by)
 );
 
--- Serves the retention prune, which reads the oldest rows of every org. No per-org index yet: nothing reads the ledger by org until a reader exists (add it with that reader).
-CREATE INDEX IF NOT EXISTS ai_step_created_idx ON ludy_kernel.ai_step (created_at);
+CREATE UNIQUE INDEX IF NOT EXISTS marketplace_stock_listing_platform_uq
+  ON ludy_finance.marketplace_stock_listing (org_id, connection_id, platform_item_id, platform_sku_id);
+CREATE INDEX IF NOT EXISTS marketplace_stock_listing_entity_idx
+  ON ludy_finance.marketplace_stock_listing (org_id, legal_entity_id);
+CREATE INDEX IF NOT EXISTS marketplace_stock_listing_connection_idx
+  ON ludy_finance.marketplace_stock_listing (org_id, legal_entity_id, connection_id);
+CREATE INDEX IF NOT EXISTS marketplace_stock_listing_item_idx
+  ON ludy_finance.marketplace_stock_listing (org_id, legal_entity_id, item_id);
+CREATE INDEX IF NOT EXISTS marketplace_stock_listing_warehouse_idx
+  ON ludy_finance.marketplace_stock_listing (org_id, legal_entity_id, warehouse_id);
+CREATE INDEX IF NOT EXISTS marketplace_stock_listing_created_by_idx
+  ON ludy_finance.marketplace_stock_listing (org_id, created_by);
 
--- Append only: a tenant context can read and insert, never edit or delete a step (the retention prune and the org purge are definer functions).
-SELECT ludy_kernel.apply_tenant_rls('ludy_kernel.ai_step', true);
-REVOKE UPDATE ON ludy_kernel.ai_step FROM ludy_tenant;
+SELECT ludy_kernel.apply_tenant_rls('ludy_finance.marketplace_stock_listing', true);
+GRANT UPDATE (item_id, warehouse_id, platform_warehouse_id, seller_sku, safety_buffer, enabled, last_pushed_quantity, last_pushed_at, updated_at)
+  ON ludy_finance.marketplace_stock_listing TO ludy_tenant;
 
--- Deletes steps older than p_keep_days, at most p_batch rows per call, and returns how many it deleted. Maintenance across orgs with no tenant context:
--- only the worker login role may execute it, and a keep period under 30 days is refused so a bad argument cannot wipe the ledger.
-CREATE OR REPLACE FUNCTION ludy_kernel.ai_step_prune(p_keep_days integer, p_batch integer)
-RETURNS integer LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
-DECLARE
-  v_deleted integer;
-BEGIN
-  IF NOT pg_catalog.pg_has_role(SESSION_USER, 'ludy_worker', 'MEMBER') OR ludy_kernel.ctx_actor_type() IS NOT NULL THEN
-    RAISE EXCEPTION 'AI_STEP_PRUNE_WORKER_ONLY' USING ERRCODE = '42501';
-  END IF;
-  IF p_keep_days IS NULL OR p_keep_days NOT BETWEEN 30 AND 3650 OR p_batch IS NULL OR p_batch NOT BETWEEN 1 AND 100000 THEN
-    RAISE EXCEPTION 'AI_STEP_PRUNE_INVALID' USING ERRCODE = '22023';
-  END IF;
-  DELETE FROM ludy_kernel.ai_step t
-  WHERE t.ctid = ANY (ARRAY(
-    SELECT o.ctid FROM ludy_kernel.ai_step o
-    WHERE o.created_at < pg_catalog.now() - pg_catalog.make_interval(days => p_keep_days)
-    LIMIT p_batch));
-  GET DIAGNOSTICS v_deleted = ROW_COUNT;
-  RETURN v_deleted;
-END $$;
+DROP TRIGGER IF EXISTS b_legal_entity ON ludy_finance.marketplace_stock_listing;
+CREATE TRIGGER b_legal_entity BEFORE INSERT OR UPDATE OF legal_entity_id, connection_id ON ludy_finance.marketplace_stock_listing
+  FOR EACH ROW EXECUTE FUNCTION ludy_finance.legal_entity_fill('ludy_finance.marketplace_connection', 'connection_id');
+ALTER TABLE ludy_finance.marketplace_stock_listing ENABLE ALWAYS TRIGGER b_legal_entity;
 
-REVOKE ALL ON FUNCTION ludy_kernel.ai_step_prune(integer, integer) FROM PUBLIC, ludy_tenant, ludy_app, ludy_worker, ludy_definer_tenant;
-DO $$
-DECLARE
-  v_role name;
-BEGIN
-  FOR v_role IN
-    SELECT rolname FROM pg_catalog.pg_roles
-    WHERE (rolname LIKE 'ludy\_%' ESCAPE '\' OR rolname LIKE 'crove\_%' ESCAPE '\') AND rolname <> current_user
-  LOOP
-    EXECUTE pg_catalog.format('REVOKE ALL ON FUNCTION ludy_kernel.ai_step_prune(integer, integer) FROM %I', v_role);
-  END LOOP;
-END $$;
-GRANT EXECUTE ON FUNCTION ludy_kernel.ai_step_prune(integer, integer) TO ludy_worker;
+DROP POLICY IF EXISTS le_scope ON ludy_finance.marketplace_stock_listing;
+CREATE POLICY le_scope ON ludy_finance.marketplace_stock_listing AS RESTRICTIVE FOR ALL TO ludy_tenant
+  USING ('*' = ANY ((SELECT ludy_kernel.ctx_le_scope())::text[]) OR legal_entity_id::text = ANY ((SELECT ludy_kernel.ctx_le_scope())::text[]))
+  WITH CHECK ('*' = ANY ((SELECT ludy_kernel.ctx_le_scope())::text[]) OR legal_entity_id::text = ANY ((SELECT ludy_kernel.ctx_le_scope())::text[]));
 
+DROP POLICY IF EXISTS marketplace_stock_listing_insert ON ludy_finance.marketplace_stock_listing;
+CREATE POLICY marketplace_stock_listing_insert ON ludy_finance.marketplace_stock_listing AS RESTRICTIVE FOR INSERT TO ludy_tenant
+  WITH CHECK ((SELECT ludy_kernel.ctx_actor_type()) = 'system'
+    OR EXISTS (SELECT 1 FROM ludy_kernel.tenant_member m WHERE m.org_id = marketplace_stock_listing.org_id AND m.user_id = (SELECT ludy_kernel.ctx_user_id()) AND m.role IN ('owner', 'admin', 'member')));
+
+DROP POLICY IF EXISTS marketplace_stock_listing_update ON ludy_finance.marketplace_stock_listing;
+CREATE POLICY marketplace_stock_listing_update ON ludy_finance.marketplace_stock_listing AS RESTRICTIVE FOR UPDATE TO ludy_tenant
+  USING ((SELECT ludy_kernel.ctx_actor_type()) = 'system'
+    OR EXISTS (SELECT 1 FROM ludy_kernel.tenant_member m WHERE m.org_id = marketplace_stock_listing.org_id AND m.user_id = (SELECT ludy_kernel.ctx_user_id()) AND m.role IN ('owner', 'admin', 'member')))
+  WITH CHECK ((SELECT ludy_kernel.ctx_actor_type()) = 'system'
+    OR EXISTS (SELECT 1 FROM ludy_kernel.tenant_member m WHERE m.org_id = marketplace_stock_listing.org_id AND m.user_id = (SELECT ludy_kernel.ctx_user_id()) AND m.role IN ('owner', 'admin', 'member')));
+
+-- ---------------------------------------------------------------------------
+-- 3. Digest-bound stock push batch header (no DELETE, column-level UPDATE)
+-- ---------------------------------------------------------------------------
+CREATE TABLE IF NOT EXISTS ludy_finance.marketplace_stock_push_batch (
+  org_id uuid NOT NULL REFERENCES ludy_kernel.tenant (org_id) ON DELETE CASCADE,
+  id uuid NOT NULL DEFAULT ludy_kernel.uuid_v7(),
+  legal_entity_id uuid NOT NULL,
+  connection_id uuid NOT NULL,
+  batch_digest text NOT NULL CHECK (batch_digest ~ '^[0-9a-f]{64}$'),
+  status text NOT NULL DEFAULT 'queued' CHECK (status IN ('queued', 'running', 'completed', 'partial', 'failed')),
+  requested_by uuid,
+  requested_at timestamptz NOT NULL DEFAULT pg_catalog.now(),
+  completed_at timestamptz,
+  total_items integer NOT NULL CHECK (total_items >= 1 AND total_items <= 10000),
+  succeeded_items integer NOT NULL DEFAULT 0 CHECK (succeeded_items >= 0),
+  failed_items integer NOT NULL DEFAULT 0 CHECK (failed_items >= 0),
+  ambiguous_items integer NOT NULL DEFAULT 0 CHECK (ambiguous_items >= 0),
+  created_at timestamptz NOT NULL DEFAULT pg_catalog.now(),
+  updated_at timestamptz NOT NULL DEFAULT pg_catalog.now(),
+  PRIMARY KEY (org_id, id),
+  CONSTRAINT marketplace_stock_push_batch_entity_id_uq UNIQUE (org_id, legal_entity_id, id),
+  CONSTRAINT marketplace_stock_push_batch_entity_fk FOREIGN KEY (org_id, legal_entity_id) REFERENCES ludy_kernel.legal_entity (org_id, id),
+  CONSTRAINT marketplace_stock_push_batch_connection_fk FOREIGN KEY (org_id, legal_entity_id, connection_id) REFERENCES ludy_finance.marketplace_connection (org_id, legal_entity_id, id) ON DELETE CASCADE,
+  CONSTRAINT marketplace_stock_push_batch_member_fk FOREIGN KEY (org_id, requested_by) REFERENCES ludy_kernel.tenant_member (org_id, user_id) ON DELETE SET NULL (requested_by)
+);
+
+CREATE INDEX IF NOT EXISTS marketplace_stock_push_batch_entity_idx
+  ON ludy_finance.marketplace_stock_push_batch (org_id, legal_entity_id);
+CREATE INDEX IF NOT EXISTS marketplace_stock_push_batch_connection_idx
+  ON ludy_finance.marketplace_stock_push_batch (org_id, legal_entity_id, connection_id, requested_at DESC, id DESC);
+CREATE INDEX IF NOT EXISTS marketplace_stock_push_batch_requested_by_idx
+  ON ludy_finance.marketplace_stock_push_batch (org_id, requested_by);
+
+SELECT ludy_kernel.apply_tenant_rls('ludy_finance.marketplace_stock_push_batch', true);
+GRANT UPDATE (status, completed_at, succeeded_items, failed_items, ambiguous_items, updated_at)
+  ON ludy_finance.marketplace_stock_push_batch TO ludy_tenant;
+
+DROP TRIGGER IF EXISTS b_legal_entity ON ludy_finance.marketplace_stock_push_batch;
+CREATE TRIGGER b_legal_entity BEFORE INSERT OR UPDATE OF legal_entity_id, connection_id ON ludy_finance.marketplace_stock_push_batch
+  FOR EACH ROW EXECUTE FUNCTION ludy_finance.legal_entity_fill('ludy_finance.marketplace_connection', 'connection_id');
+ALTER TABLE ludy_finance.marketplace_stock_push_batch ENABLE ALWAYS TRIGGER b_legal_entity;
+
+DROP POLICY IF EXISTS le_scope ON ludy_finance.marketplace_stock_push_batch;
+CREATE POLICY le_scope ON ludy_finance.marketplace_stock_push_batch AS RESTRICTIVE FOR ALL TO ludy_tenant
+  USING ('*' = ANY ((SELECT ludy_kernel.ctx_le_scope())::text[]) OR legal_entity_id::text = ANY ((SELECT ludy_kernel.ctx_le_scope())::text[]))
+  WITH CHECK ('*' = ANY ((SELECT ludy_kernel.ctx_le_scope())::text[]) OR legal_entity_id::text = ANY ((SELECT ludy_kernel.ctx_le_scope())::text[]));
+
+DROP POLICY IF EXISTS marketplace_stock_push_batch_insert ON ludy_finance.marketplace_stock_push_batch;
+CREATE POLICY marketplace_stock_push_batch_insert ON ludy_finance.marketplace_stock_push_batch AS RESTRICTIVE FOR INSERT TO ludy_tenant
+  WITH CHECK ((SELECT ludy_kernel.ctx_actor_type()) = 'system'
+    OR EXISTS (SELECT 1 FROM ludy_kernel.tenant_member m WHERE m.org_id = marketplace_stock_push_batch.org_id AND m.user_id = (SELECT ludy_kernel.ctx_user_id()) AND m.role IN ('owner', 'admin')));
+
+DROP POLICY IF EXISTS marketplace_stock_push_batch_update ON ludy_finance.marketplace_stock_push_batch;
+CREATE POLICY marketplace_stock_push_batch_update ON ludy_finance.marketplace_stock_push_batch AS RESTRICTIVE FOR UPDATE TO ludy_tenant
+  USING ((SELECT ludy_kernel.ctx_actor_type()) = 'system'
+    OR EXISTS (SELECT 1 FROM ludy_kernel.tenant_member m WHERE m.org_id = marketplace_stock_push_batch.org_id AND m.user_id = (SELECT ludy_kernel.ctx_user_id()) AND m.role IN ('owner', 'admin')))
+  WITH CHECK ((SELECT ludy_kernel.ctx_actor_type()) = 'system'
+    OR EXISTS (SELECT 1 FROM ludy_kernel.tenant_member m WHERE m.org_id = marketplace_stock_push_batch.org_id AND m.user_id = (SELECT ludy_kernel.ctx_user_id()) AND m.role IN ('owner', 'admin')));
+
+-- ---------------------------------------------------------------------------
+-- 4. Per-listing push item rows (no DELETE, column-level UPDATE)
+-- ---------------------------------------------------------------------------
+CREATE TABLE IF NOT EXISTS ludy_finance.marketplace_stock_push_item (
+  org_id uuid NOT NULL REFERENCES ludy_kernel.tenant (org_id) ON DELETE CASCADE,
+  id uuid NOT NULL DEFAULT ludy_kernel.uuid_v7(),
+  legal_entity_id uuid NOT NULL,
+  batch_id uuid NOT NULL,
+  listing_id uuid NOT NULL,
+  item_id uuid NOT NULL,
+  warehouse_id uuid,
+  expected_on_hand numeric(18, 4) NOT NULL,
+  safety_buffer integer NOT NULL CHECK (safety_buffer >= 0 AND safety_buffer <= 1000000),
+  pushed_quantity integer NOT NULL CHECK (pushed_quantity >= 0),
+  status text NOT NULL DEFAULT 'queued' CHECK (status IN ('queued', 'sending', 'succeeded', 'failed', 'ambiguous')),
+  error_code text CHECK (error_code IS NULL OR pg_catalog.char_length(error_code) <= 128),
+  provider_request_id text CHECK (provider_request_id IS NULL OR pg_catalog.char_length(provider_request_id) <= 128),
+  sent_at timestamptz,
+  completed_at timestamptz,
+  created_at timestamptz NOT NULL DEFAULT pg_catalog.now(),
+  updated_at timestamptz NOT NULL DEFAULT pg_catalog.now(),
+  PRIMARY KEY (org_id, id),
+  CONSTRAINT marketplace_stock_push_item_batch_listing_uq UNIQUE (org_id, batch_id, listing_id),
+  CONSTRAINT marketplace_stock_push_item_entity_fk FOREIGN KEY (org_id, legal_entity_id) REFERENCES ludy_kernel.legal_entity (org_id, id),
+  CONSTRAINT marketplace_stock_push_item_batch_fk FOREIGN KEY (org_id, legal_entity_id, batch_id) REFERENCES ludy_finance.marketplace_stock_push_batch (org_id, legal_entity_id, id) ON DELETE CASCADE,
+  CONSTRAINT marketplace_stock_push_item_listing_fk FOREIGN KEY (org_id, legal_entity_id, listing_id) REFERENCES ludy_finance.marketplace_stock_listing (org_id, legal_entity_id, id) ON DELETE CASCADE,
+  CONSTRAINT marketplace_stock_push_item_item_fk FOREIGN KEY (org_id, legal_entity_id, item_id) REFERENCES ludy_finance.stock_item (org_id, legal_entity_id, id),
+  CONSTRAINT marketplace_stock_push_item_warehouse_fk FOREIGN KEY (org_id, legal_entity_id, warehouse_id) REFERENCES ludy_finance.stock_warehouse (org_id, legal_entity_id, id)
+);
+
+CREATE INDEX IF NOT EXISTS marketplace_stock_push_item_entity_idx
+  ON ludy_finance.marketplace_stock_push_item (org_id, legal_entity_id);
+CREATE INDEX IF NOT EXISTS marketplace_stock_push_item_batch_idx
+  ON ludy_finance.marketplace_stock_push_item (org_id, legal_entity_id, batch_id, status, id);
+CREATE INDEX IF NOT EXISTS marketplace_stock_push_item_listing_idx
+  ON ludy_finance.marketplace_stock_push_item (org_id, legal_entity_id, listing_id);
+CREATE INDEX IF NOT EXISTS marketplace_stock_push_item_item_idx
+  ON ludy_finance.marketplace_stock_push_item (org_id, legal_entity_id, item_id);
+CREATE INDEX IF NOT EXISTS marketplace_stock_push_item_warehouse_idx
+  ON ludy_finance.marketplace_stock_push_item (org_id, legal_entity_id, warehouse_id);
+
+SELECT ludy_kernel.apply_tenant_rls('ludy_finance.marketplace_stock_push_item', true);
+GRANT UPDATE (status, error_code, provider_request_id, sent_at, completed_at, updated_at)
+  ON ludy_finance.marketplace_stock_push_item TO ludy_tenant;
+
+DROP TRIGGER IF EXISTS b_legal_entity ON ludy_finance.marketplace_stock_push_item;
+CREATE TRIGGER b_legal_entity BEFORE INSERT OR UPDATE OF legal_entity_id, batch_id ON ludy_finance.marketplace_stock_push_item
+  FOR EACH ROW EXECUTE FUNCTION ludy_finance.legal_entity_fill('ludy_finance.marketplace_stock_push_batch', 'batch_id');
+ALTER TABLE ludy_finance.marketplace_stock_push_item ENABLE ALWAYS TRIGGER b_legal_entity;
+
+DROP POLICY IF EXISTS le_scope ON ludy_finance.marketplace_stock_push_item;
+CREATE POLICY le_scope ON ludy_finance.marketplace_stock_push_item AS RESTRICTIVE FOR ALL TO ludy_tenant
+  USING ('*' = ANY ((SELECT ludy_kernel.ctx_le_scope())::text[]) OR legal_entity_id::text = ANY ((SELECT ludy_kernel.ctx_le_scope())::text[]))
+  WITH CHECK ('*' = ANY ((SELECT ludy_kernel.ctx_le_scope())::text[]) OR legal_entity_id::text = ANY ((SELECT ludy_kernel.ctx_le_scope())::text[]));
+
+DROP POLICY IF EXISTS marketplace_stock_push_item_insert ON ludy_finance.marketplace_stock_push_item;
+CREATE POLICY marketplace_stock_push_item_insert ON ludy_finance.marketplace_stock_push_item AS RESTRICTIVE FOR INSERT TO ludy_tenant
+  WITH CHECK ((SELECT ludy_kernel.ctx_actor_type()) = 'system'
+    OR EXISTS (SELECT 1 FROM ludy_kernel.tenant_member m WHERE m.org_id = marketplace_stock_push_item.org_id AND m.user_id = (SELECT ludy_kernel.ctx_user_id()) AND m.role IN ('owner', 'admin')));
+
+DROP POLICY IF EXISTS marketplace_stock_push_item_update ON ludy_finance.marketplace_stock_push_item;
+CREATE POLICY marketplace_stock_push_item_update ON ludy_finance.marketplace_stock_push_item AS RESTRICTIVE FOR UPDATE TO ludy_tenant
+  USING ((SELECT ludy_kernel.ctx_actor_type()) = 'system'
+    OR EXISTS (SELECT 1 FROM ludy_kernel.tenant_member m WHERE m.org_id = marketplace_stock_push_item.org_id AND m.user_id = (SELECT ludy_kernel.ctx_user_id()) AND m.role IN ('owner', 'admin')))
+  WITH CHECK ((SELECT ludy_kernel.ctx_actor_type()) = 'system'
+    OR EXISTS (SELECT 1 FROM ludy_kernel.tenant_member m WHERE m.org_id = marketplace_stock_push_item.org_id AND m.user_id = (SELECT ludy_kernel.ctx_user_id()) AND m.role IN ('owner', 'admin')));
+
+-- ---------------------------------------------------------------------------
+-- 5. Dedicated egress-allowlisted worker queue for stock write-back pushes
+-- ---------------------------------------------------------------------------
+SELECT ludy_jobs.create_queue('finance-marketplace-stock-push', '{"policy":"standard","deadLetter":"kernel-job.dlq"}'::jsonb);
+
+-- ---------------------------------------------------------------------------
+-- 6. Restate ludy_kernel.org_purge to delete stock write-back rows before marketplace_connection and stock_item
+-- ---------------------------------------------------------------------------
+-- migration-lint: cross-module org_purge restated verbatim from 20270511130000 to delete ludy_finance.marketplace_stock_push_item, ludy_finance.marketplace_stock_push_batch, and ludy_finance.marketplace_stock_listing before ludy_finance.marketplace_connection and ludy_finance.stock_item (#7360).
 CREATE OR REPLACE FUNCTION ludy_kernel.org_purge(p_min_days integer)
  RETURNS TABLE(outcome text, counts jsonb, blob_keys text[])
  LANGUAGE plpgsql
@@ -133,8 +293,8 @@ DECLARE
     'ludy_kernel.idempotency_key', 'ludy_kernel.extension_token', 'ludy_kernel.extension_auth_code', 'ludy_kernel.agent_wake_delivery', 'ludy_kernel.agent_wake_signal_seen', 'ludy_kernel.agent_grant_wake', 'ludy_kernel.agent_grant', 'ludy_kernel.oauth_state', 'ludy_kernel.outbox_pending', 'ludy_kernel.outbox_held',
     'ludy_kernel.proposal_policy', 'ludy_kernel.refusal_tally', 'ludy_kernel.tax_lookup_cache', 'ludy_kernel.tax_obligation_done',
     'ludy_kernel.usage_deferral', 'ludy_kernel.file_upload', 'ludy_kernel.record_le',
-    'ludy_kernel.ai_step', 'ludy_kernel.ai_budget_reservation', 'ludy_kernel.budget_policy', 'ludy_kernel.kill_switch', 'ludy_kernel.credential', 'ludy_kernel.subject_key', 'ludy_kernel.calendar_credential',
-    'ludy_finance.vendor_account_rule', 'ludy_finance.categorization_rule', 'ludy_finance.stock_alias', 'ludy_finance.marketplace_column_profile', 'ludy_finance.marketplace_party', 'ludy_finance.einvoice_connection', 'ludy_finance.marketplace_hook_notice', 'ludy_finance.marketplace_hook', 'ludy_finance.marketplace_connection_file', 'ludy_finance.marketplace_vat_rate', 'ludy_finance.marketplace_connection', 'ludy_finance.marketplace_column_check', 'ludy_finance.misa_amis_match', 'ludy_finance.misa_amis_match_check', 'ludy_finance.misa_amis_push', 'ludy_finance.misa_amis_connection', 'ludy_finance.einvoice_series', 'ludy_finance.bank_account_rule', 'ludy_finance.bank_party_rule', 'ludy_finance.customer_collection', 'ludy_finance.cash_forecast_item', 'ludy_finance.cit_year_input', 'ludy_finance.household_qtt_expense_override', 'ludy_finance.collection_setting', 'ludy_finance.bank_account_number', 'ludy_finance.bank_feed_webhook_notice', 'ludy_finance.bank_feed_hook', 'ludy_finance.bank_feed_account', 'ludy_finance.bank_feed_listed_account', 'ludy_crm.party_attention_seen', 'ludy_crm.booking_feed', 'ludy_crm.booking_zns_send', 'ludy_crm.booking_zns_config', 'ludy_crm.booking', 'ludy_kernel.availability_rule',
+    'ludy_kernel.ai_budget_reservation', 'ludy_kernel.budget_policy', 'ludy_kernel.kill_switch', 'ludy_kernel.credential', 'ludy_kernel.subject_key', 'ludy_kernel.calendar_credential',
+    'ludy_finance.vendor_account_rule', 'ludy_finance.categorization_rule', 'ludy_finance.stock_alias', 'ludy_finance.marketplace_column_profile', 'ludy_finance.marketplace_party', 'ludy_finance.einvoice_connection', 'ludy_finance.marketplace_hook_notice', 'ludy_finance.marketplace_hook', 'ludy_finance.marketplace_connection_file', 'ludy_finance.marketplace_vat_rate', 'ludy_finance.marketplace_stock_push_item', 'ludy_finance.marketplace_stock_push_batch', 'ludy_finance.marketplace_stock_listing', 'ludy_finance.marketplace_connection', 'ludy_finance.marketplace_column_check', 'ludy_finance.misa_amis_match', 'ludy_finance.misa_amis_match_check', 'ludy_finance.misa_amis_push', 'ludy_finance.misa_amis_connection', 'ludy_finance.einvoice_series', 'ludy_finance.bank_account_rule', 'ludy_finance.bank_party_rule', 'ludy_finance.customer_collection', 'ludy_finance.cash_forecast_item', 'ludy_finance.cit_year_input', 'ludy_finance.household_qtt_expense_override', 'ludy_finance.collection_setting', 'ludy_finance.bank_account_number', 'ludy_finance.bank_feed_webhook_notice', 'ludy_finance.bank_feed_hook', 'ludy_finance.bank_feed_account', 'ludy_finance.bank_feed_listed_account', 'ludy_crm.party_attention_seen', 'ludy_crm.booking_feed', 'ludy_crm.booking_zns_send', 'ludy_crm.booking_zns_config', 'ludy_crm.booking', 'ludy_kernel.availability_rule',
     'ludy_kernel.calendar_event_link', 'ludy_kernel.calendar_event', 'ludy_kernel.calendar_connection', 'ludy_kernel.meeting_platform_recording', 'ludy_kernel.meeting_platform_credential', 'ludy_kernel.meeting_platform_connection', 'ludy_crm.sales_order_shipment', 'ludy_crm.shipping_carrier_config', 'ludy_crm.sales_order_delivery', 'ludy_crm.sales_order_line', 'ludy_crm.sales_order', 'ludy_crm.quote_link', 'ludy_crm.quote_line', 'ludy_crm.quote', 'ludy_crm.quote_setting', 'ludy_crm.deal_next_step', 'ludy_crm.deal_setting', 'ludy_crm.deal', 'ludy_crm.pipeline_stage', 'ludy_crm.import_row', 'ludy_crm.import_batch', 'ludy_crm.event_type'];
   v_social text[] := ARRAY[
     'ludy_social.account_snapshot', 'ludy_social.bio_click', 'ludy_social.bio_inquiry', 'ludy_social.bio_page', 'ludy_social.brand_voice',
@@ -541,6 +701,7 @@ BEGIN
   RETURN NEXT;
 END $$;
 
+-- migration-lint: cross-module restated org_purge EXECUTE matrix: revoke from PUBLIC (#7360).
 REVOKE ALL ON FUNCTION ludy_kernel.org_purge(integer) FROM PUBLIC;
 DO $$
 DECLARE
@@ -550,7 +711,9 @@ BEGIN
     SELECT rolname FROM pg_catalog.pg_roles
     WHERE (rolname LIKE 'ludy\_%' ESCAPE '\' OR rolname LIKE 'crove\_%' ESCAPE '\') AND rolname <> current_user
   LOOP
+    -- migration-lint: cross-module restated org_purge EXECUTE matrix: revoke from non-owner roles (#7360).
     EXECUTE pg_catalog.format('REVOKE ALL ON FUNCTION ludy_kernel.org_purge(integer) FROM %I', v_role);
   END LOOP;
 END $$;
+-- migration-lint: cross-module restated org_purge EXECUTE matrix: grant to ludy_worker only (#7360).
 GRANT EXECUTE ON FUNCTION ludy_kernel.org_purge(integer) TO ludy_worker;
