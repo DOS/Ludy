@@ -563,6 +563,12 @@ suite('Client Portal status update draft from linked published meetings (#6674)'
     await link2(raced.update.id, randomUUID());
     expect(await refuses(publish('member', raced.update.id))).toBe('PORTAL_UPDATE_SOURCE_GONE');
     expect(await status(raced.update.id)).toBe('draft');
+    // Saving it again with the same text changes nothing (it is still refused); once the person rewrites the text it is theirs, unlinked, and it publishes.
+    await save({ updateId: raced.update.id });
+    expect(await refuses(publish('member', raced.update.id))).toBe('PORTAL_UPDATE_SOURCE_GONE');
+    await save({ updateId: raced.update.id, bodyMd: 'Nội dung CANARY-XUAT-BAN viết lại.' });
+    expect((await sqlAdmin<{ source_meeting_id: string | null }>(`SELECT source_meeting_id FROM ludy_projects.portal_update WHERE org_id = $1 AND id = $2`, [orgId, raced.update.id])).rows[0]?.source_meeting_id).toBeNull();
+    expect((await publish('member', raced.update.id)).update.status).toBe('published');
 
     // The recorder deletes the meeting through the command after the save: the clear marks the draft, and the publish is refused as before.
     const doomed = await seedMeeting({ title: 'Họp sẽ bị xóa sau khi lưu' });
@@ -575,6 +581,10 @@ suite('Client Portal status update draft from linked published meetings (#6674)'
     await link2(unreadable.update.id, privateOfOther);
     expect(await refuses(publish('member', unreadable.update.id))).toBe('PORTAL_UPDATE_SOURCE_GONE');
     expect(await status(unreadable.update.id)).toBe('draft');
+    // A draft whose source is still readable keeps its link when its text is changed (it still goes with its meeting).
+    const kept = await save({ sourceMeetingId: live });
+    await save({ updateId: kept.update.id, bodyMd: 'Nội dung CANARY-XUAT-BAN đã sửa.' });
+    expect((await sqlAdmin<{ source_meeting_id: string | null }>(`SELECT source_meeting_id FROM ludy_projects.portal_update WHERE org_id = $1 AND id = $2`, [orgId, kept.update.id])).rows[0]?.source_meeting_id).toBe(live);
 
     // An update already published is returned as it is, even when its meeting is gone later: a retried publish stays harmless.
     await link2(fromLive.update.id, randomUUID());

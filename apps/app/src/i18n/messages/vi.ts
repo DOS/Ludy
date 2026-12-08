@@ -26355,7 +26355,7 @@ export const vi = {
       PORTAL_FEEDBACK_LIMIT: 'Liên kết cổng khách hàng này đã đạt giới hạn phản hồi tối đa',
       PORTAL_FEEDBACK_NOT_FOUND: 'Không tìm thấy phản hồi khách hàng này',
       PORTAL_UPDATE_ALREADY_PUBLISHED: 'Bản cập nhật này đã được xuất bản rồi',
-      PORTAL_UPDATE_SOURCE_GONE: 'Cuộc họp dùng để soạn bản nháp này đã bị xóa hoặc chỉnh sửa nên nội dung đã được gỡ. Hãy viết lại nội dung trước khi xuất bản.',
+      PORTAL_UPDATE_SOURCE_GONE: 'Cuộc họp dùng để soạn bản nháp này đã bị xóa, đã chỉnh sửa hoặc bạn không đọc được nữa, nên bản nháp chưa thể xuất bản. Hãy viết lại nội dung rồi lưu trước khi xuất bản.',
       PORTAL_UPDATE_LIMIT_REACHED: 'Liên kết cổng khách hàng này đã đạt số lượng bản cập nhật tối đa',
       PORTAL_UPDATE_NOT_FOUND: 'Không tìm thấy bản cập nhật cổng khách hàng này',
       BOOKING_LINK_NOT_FOUND: 'Liên kết này không còn dùng được',
