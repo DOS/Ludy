@@ -9,7 +9,8 @@
 // spent or a kill switch is on, the member's calls are too frequent, the call fails or its text is refused, the answer names the state (`ai`) with no words, and the dialog keeps
 // the fixed words. A failure is named, never quoted: neither the org's name, the hint nor the model's answer is logged.
 import { AiBudgetExhaustedError, type InboxReader } from '@ludy/agent';
-import { FOLLOWUP_CLOSING_MAX, FOLLOWUP_LEAD_MAX, followupClean, followupWordsProblem, type FollowupWording } from '@ludy/kernel-contract';
+import { FOLLOWUP_CLOSING_MAX, FOLLOWUP_LEAD_MAX, followupClean, followupWordsProblem, type FollowupDraft, type FollowupNoteStatus, type FollowupWording, type FollowupWordingAsk } from '@ludy/kernel-contract';
+import { DomainError, type Runtime, type UserActor } from '@ludy/kernel-runtime';
 import type { DraftBudget } from './ai-draft-limit.ts';
 
 export interface FollowupAi {
@@ -43,4 +44,31 @@ export async function wordFollowup(ai: FollowupAi, orgId: string, userId: string
   } finally {
     ticket.release();
   }
+}
+
+// The route's whole answer (#7444): who may ask and whether Vy may be used come first, then the draft's facts (the language and the sender), then the model. The recorder only, and a member
+// whose vy.use was taken away, or for whom the deployment switch, a kill switch or the budget says no, is turned away before the draft is read and before any ticket is taken: the status is
+// the one the personal-note follow-up reads (meetings.followup.note_status: recorder, deployment switch, vy.use, kill switches, budget), so the two paths of one dialog agree.
+export async function followupWordingOf(
+  deps: { runtime: Pick<Runtime, 'query'>; ai: FollowupAi },
+  orgId: string,
+  actor: UserActor,
+  input: FollowupWordingAsk,
+): Promise<FollowupWording> {
+  const as = { actor, orgId };
+  const status = await deps.runtime.query<FollowupNoteStatus>('meetings.followup.note_status', { meetingId: input.meetingId }, as);
+  if (status.reason === 'not_recorder') throw new DomainError('FORBIDDEN', 403, 'Only the meeting recorder can ask Vy for the follow-up words');
+  if (status.reason === 'forbidden') throw new DomainError('VY_NOT_ALLOWED', 403, 'Bạn chưa được phép làm việc với Vy');
+  if (status.reason === 'off') return { ai: 'off', words: null };
+  if (status.reason === 'paused' || status.reason === 'budget') return { ai: 'budget', words: null };
+  const draft = await deps.runtime.query<FollowupDraft>(
+    'meetings.followup.draft',
+    {
+      meetingId: input.meetingId,
+      ...(input.stage ? { stage: input.stage } : {}),
+      ...(input.versionLanguage ? { versionLanguage: input.versionLanguage } : {}),
+    },
+    as,
+  );
+  return wordFollowup(deps.ai, orgId, actor.userId, { lang: draft.lang, org: draft.org }, input.hint);
 }

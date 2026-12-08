@@ -242,3 +242,23 @@ describe('meeting minutes place stale guard helpers (#6054)', () => {
     expect(describeError(serverEnglish, translatorFor('en'), 'en')).toBe(enMessages.kernelErrors.codes.PLACE_STALE);
   });
 });
+
+describe('the line for the other attendees (#7421)', () => {
+  const published = result('published', 'Họp báo giá.');
+  const build = (over: Partial<MinutesMeeting>) => buildMinutes({ ...meeting, ...over }, results({ published }), nameOf);
+
+  it('is on the model only for an org-wide meeting that lists nobody but the recorder', () => {
+    expect(build({ visibility: 'org', readers: [] }).otherAttendees).toBe(true);
+    expect(build({ visibility: 'org', readers: [REC] }).otherAttendees).toBe(true);
+    expect(build({ visibility: 'org', readers: [LAN] }).otherAttendees).toBeUndefined();
+    expect(build({ visibility: 'attendees', readers: [] }).otherAttendees).toBeUndefined();
+    expect(build({ readers: [] }).otherAttendees).toBeUndefined();
+  });
+
+  it('prints "Thành phần khác" with a dotted line to fill in under the attendees, and only then', () => {
+    const wide = sheet(build({ visibility: 'org', readers: [] }));
+    expect(wide).toContain('data-testid="minutes-other-attendees"');
+    expect(wide.replace(/<[^>]*>/g, ' ').replace(/\s+/g, ' ')).toContain('Thành phần khác: ………………………………');
+    expect(sheet(build({ visibility: 'org', readers: [LAN] }))).not.toContain('minutes-other-attendees');
+  });
+});

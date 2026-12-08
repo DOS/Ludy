@@ -268,6 +268,12 @@ suite('the recorder publishes the transcript lines with the minutes (#4899)', ()
     expect(await chapterSeconds()).toEqual([['published', 12]]);
     expect(await marks('reader')).toEqual([0]);
     expect(await marks('recorder')).toEqual([0]);
+    // The audit row of each publish counts the marks it removed, as a number (#7432): none the first two times, the two at 10 and 20 the last.
+    const audited = await sqlAdmin<{ detail: Record<string, unknown> }>(
+      `SELECT detail FROM ludy_kernel.audit_event WHERE org_id = $1 AND command = 'meetings.result.publish' AND target_id = $2 AND pg_catalog.jsonb_exists(detail, 'highlightsRemoved') ORDER BY occurred_at`,
+      [orgId, meetingId],
+    );
+    expect(audited.rows.map((r) => r.detail.highlightsRemoved)).toEqual([0, 0, 2]);
   });
 
   it('shares the summary, the items and the lines in one publish, and counts each', async () => {

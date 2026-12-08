@@ -396,6 +396,18 @@ export {
   type SignMailBranding,
 } from './branding.ts';
 export {
+  computeRecipientInitials,
+  normalizeSignFolderName,
+  signEnvelopeFolderSet,
+  signEnvelopeStarSet,
+  signFolderCommands,
+  signFolderCreate,
+  signFolderDelete,
+  signFolderList,
+  signFolderQueries,
+  signFolderRename,
+} from './folders.ts';
+export {
   DEFAULT_SIGN_REMINDER_SETTINGS,
   envelopeCadenceColumnsOf,
   envelopeExtendExpiry,
