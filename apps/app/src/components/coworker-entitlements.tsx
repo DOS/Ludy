@@ -15,16 +15,16 @@ import { Input } from '@ludy/ui/components/input';
 import { ErrorText } from './ui.tsx';
 import { errorMessage, orpc, queryClient } from '../lib/api.ts';
 import { CHAT_COWORKER_KEYS, isValidExternalId, listCoworkers, maskGrantId, setCoworkerEntitlement } from '../lib/coworker-chat.ts';
-import type { ChatCoworkerKey, CoworkerEntitlementView } from '../lib/coworker-chat.ts';
+import type { ChatCoworkerKey, CoworkerEntitlementView, CoworkerListResponse } from '../lib/coworker-chat.ts';
 
 export type EntitlementState = 'off' | 'preparing' | 'active' | 'suspended';
 
-/** Where a coworker stands: on (both ids and active), paused, created but not ready (an agent id and not on), or off. */
+/** Where a coworker stands: on (both ids and active), paused, created but not ready (an agent id, no grant id yet), or off (ids kept or none). */
 export function entitlementState(entitlement: CoworkerEntitlementView | undefined): EntitlementState {
   if (!entitlement) return 'off';
   if (entitlement.status === 'active' && entitlement.externalAgentId && entitlement.externalGrantId) return 'active';
   if (entitlement.status === 'suspended') return 'suspended';
-  if (entitlement.externalAgentId) return 'preparing';
+  if (entitlement.externalAgentId && !entitlement.externalGrantId) return 'preparing';
   return 'off';
 }
 
@@ -77,11 +77,21 @@ function EntitlementRow({ coworkerKey, entitlement, orgId, slug }: { coworkerKey
   const grantInput = useRef<HTMLInputElement>(null);
   const state = entitlementState(entitlement);
   const masked = maskGrantId(entitlement?.externalGrantId ?? null);
+  const problemId = `${grantFieldId}-problem`;
+  const savingOn = save.isPending && save.variables?.status === 'active';
+  const savingOff = save.isPending && save.variables?.status === 'disabled';
   const save = useMutation({
     mutationFn: setCoworkerEntitlement,
-    onSuccess: () => {
-      setAgentDraft(null);
-      setGrantId('');
+    onSuccess: ({ entitlement: saved }, variables) => {
+      // The answer is the new state; the read after it only confirms, so the row never shows the old one in between.
+      queryClient.setQueryData<CoworkerListResponse>(['coworker-chat', 'coworkers', orgId], (old) =>
+        old ? { ...old, coworkers: [...old.coworkers.filter((c) => c.coworkerKey !== saved.coworkerKey), saved] } : old,
+      );
+      // Turning off keeps what the person was typing.
+      if (variables.status === 'active') {
+        setAgentDraft(null);
+        setGrantId('');
+      }
     },
     onSettled: () => queryClient.invalidateQueries({ queryKey: ['coworker-chat', 'coworkers', orgId] }),
   });
@@ -131,6 +141,7 @@ function EntitlementRow({ coworkerKey, entitlement, orgId, slug }: { coworkerKey
             autoComplete="off"
             maxLength={128}
             aria-invalid={problem && !isValidExternalId(agentId) ? true : undefined}
+            aria-describedby={problem ? problemId : undefined}
             data-testid="coworker-entitlement-agent"
           />
         </div>
@@ -147,10 +158,10 @@ function EntitlementRow({ coworkerKey, entitlement, orgId, slug }: { coworkerKey
               setGrantId(e.target.value);
               setProblem(false);
             }}
-            autoComplete="off"
+            autoComplete="new-password"
             maxLength={128}
-            aria-describedby={`${grantFieldId}-saved`}
-            aria-invalid={problem && grantId.trim() === '' && !masked ? true : undefined}
+            aria-describedby={problem ? `${grantFieldId}-saved ${problemId}` : `${grantFieldId}-saved`}
+            aria-invalid={problem && !isValidExternalId(grantId.trim() !== '' ? grantId : (entitlement?.externalGrantId ?? '')) ? true : undefined}
             data-testid="coworker-entitlement-grant"
           />
           <p className="text-xs text-subtle-foreground" id={`${grantFieldId}-saved`}>
@@ -158,16 +169,16 @@ function EntitlementRow({ coworkerKey, entitlement, orgId, slug }: { coworkerKey
           </p>
         </div>
         {problem && (
-          <p className="text-xs text-destructive" role="alert" data-testid="coworker-entitlement-problem">
+          <p className="text-xs text-destructive" role="alert" id={problemId} data-testid="coworker-entitlement-problem">
             {t('idsRequired')}
           </p>
         )}
         <div className="flex flex-wrap gap-2">
-          <Button type="submit" size="sm" loading={save.isPending} data-testid="coworker-entitlement-save">
+          <Button type="submit" size="sm" loading={savingOn} disabled={savingOff} data-testid="coworker-entitlement-save">
             {t('save')}
           </Button>
           {state === 'active' && (
-            <Button type="button" size="sm" variant="outline" disabled={save.isPending} onClick={turnOff} data-testid="coworker-entitlement-off">
+            <Button type="button" size="sm" variant="outline" loading={savingOff} disabled={savingOn} onClick={turnOff} data-testid="coworker-entitlement-off">
               {t('turnOff')}
             </Button>
           )}

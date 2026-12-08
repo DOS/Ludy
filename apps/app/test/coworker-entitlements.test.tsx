@@ -94,6 +94,8 @@ describe('turning a coworker on from the AI team screen (#7319)', () => {
     expect(entitlementState(undefined)).toBe('off');
     expect(entitlementState(ent())).toBe('active');
     expect(entitlementState(ent({ status: 'disabled', externalGrantId: null }))).toBe('preparing');
+    // Switched off with both ids kept is plainly off, not "not ready".
+    expect(entitlementState(ent({ status: 'disabled' }))).toBe('off');
     expect(entitlementState(ent({ status: 'suspended' }))).toBe('suspended');
     expect(entitlementState(ent({ status: 'disabled', externalAgentId: null, externalGrantId: null }))).toBe('off');
     expect(maskGrantId(null)).toBeNull();
@@ -107,10 +109,11 @@ describe('turning a coworker on from the AI team screen (#7319)', () => {
 
   it('is wired for owners and admins only and sends the saved grant id when the field is empty', () => {
     const page = readFileSync(new URL('../src/routes/agents.tsx', import.meta.url), 'utf8');
-    expect(page).toContain('{perms.manage && <CoworkerEntitlements />}');
+    expect(page).toContain('{perms.stop && <CoworkerEntitlements />}');
     const src = readFileSync(new URL('../src/components/coworker-entitlements.tsx', import.meta.url), 'utf8');
     expect(src).toContain("grantId.trim() !== '' ? grantId.trim() : (entitlement?.externalGrantId ?? '')");
     expect(src).toContain("status: 'active'");
+    expect(src).toContain("queryClient.setQueryData<CoworkerListResponse>(['coworker-chat', 'coworkers', orgId]");
     expect(src).toContain("status: 'disabled'");
     expect(src).toContain("queryKey: ['coworker-chat', 'coworkers', orgId]");
     const lib = readFileSync(new URL('../src/lib/coworker-chat.ts', import.meta.url), 'utf8');

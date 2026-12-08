@@ -1242,7 +1242,8 @@ export function AgentsPage() {
             killSwitches={chart.data.killSwitches}
             budgetsEnabled={perms.budgets}
           />
-          {perms.manage && <CoworkerEntitlements />}
+          {/* Owners and admins (the server's rule for the entitlement command); `manage` is owners only. */}
+          {perms.stop && <CoworkerEntitlements />}
           <section>
             <h2 className="mb-3 text-sm font-semibold text-foreground">{t('chart')}</h2>
             <Card className="mb-3 gap-1 p-3">
