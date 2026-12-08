@@ -729,6 +729,8 @@ export const OWNER_RUN_EXPORT_TABLES = {
   'hr.job_offer': { from: 'ludy_hr.job_offer', omit: [] },
   // Frozen HR copy of published interview or 1:1 meeting minutes attached to a candidate or employee record with its own consent record (#5914, ADR-0063), readable by owners and admins only.
   'hr.record_minutes': { from: 'ludy_hr.record_minutes', omit: [] },
+  'hr.chat_channel': { from: 'ludy_hr.chat_channel', omit: [] },
+  'hr.chat_delivery': { from: 'ludy_hr.chat_delivery', omit: [] },
   // The glossary the org keeps for Vy's spelling (#4043): plain text an owner or admin wrote (no personal data by its rules). Its owner_admin policy shows the system actor nothing, so the snapshot would
   // export an empty table: the owner's own session reads it here.
   'meetings.glossary_term': { from: 'ludy_meetings.glossary_term', omit: [] },

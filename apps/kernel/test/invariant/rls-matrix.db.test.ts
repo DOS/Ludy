@@ -57,7 +57,7 @@ const MACHINERY = new Set([
   'ludy_email.opt_in_token',
   // #543 (Email E6): hashed unsubscribe token revocation markers (token_sha256 only): reached only by definers, RLS enabled, no login role grant. Lands before its table (PENDING_TABLES).
   'ludy_email.unsubscribe_revocation',
-  // #7123 / #7126 (Stage 15 HR, Step 0): sealed Telegram/Slack webhook target envelope for HR chat notifications: reached only by definers, RLS enabled, no login role grant. Lands before its table (PENDING_TABLES).
+  // #7123 / #7126 (Stage 15 HR): sealed Telegram/Slack webhook target envelope for HR chat notifications: reached only by definers, RLS enabled, no login role grant. Its table landed in Stage 15, which removed it from PENDING_TABLES.
   'ludy_hr.chat_channel_target',
   // #5425 (Stage 8D): per-survey HMAC participation marks, anonymous pulse eNPS responses, and per-survey HMAC secrets:
   // reached only by definers with RLS enabled and zero login role grants. Their tables landed in #5425, which removed them from PENDING_TABLES.
@@ -161,11 +161,7 @@ const PENDING_TABLES = new Set<string>([
   'ludy_finance.stock_period_layer',
   // #7041 (Inter-warehouse transfers, Build 14c; Refs #2525): ludy_finance.stock_transfer and ludy_finance.stock_transfer_line graduated to active RLS checks in Step 1.
   // #7040 (Multiple warehouses, Build 14b; Refs #2525): ludy_finance.stock_warehouse graduated to active RLS checks in Step 1.
-  // Stage 15 HR (#7123, #7126, Step 0): chat notification channel config, sealed target envelope, delivery log, and member opt-in / PDPL consent link.
-  'ludy_hr.chat_channel',
-  'ludy_hr.chat_channel_target',
-  'ludy_hr.chat_delivery',
-  'ludy_hr.member_chat_link',
+  // Stage 15 HR (#7123, #7126): chat_channel, chat_channel_target, chat_delivery, and member_chat_link are graduated to active RLS checks.
   // Stage 13 HR (#6740, #6741, #6742): all three Stage 13 features (BHXH C12 reconcile #6741, PIT finalization #6742, and 3-step SME performance appraisal #6740) are graduated to active RLS checks.
   // Stage 12 HR (#6670, #6671, #6672, #6673 promoted): #6671 (approval_delegation) landed in 20270504110000 alongside 12A/12C/12D and is covered by active RLS checks.
   // #542 (Email E5, step 1): kernel contact points (kind email, value_norm not unique, source_trust, verified_at) backfilled from party.email.

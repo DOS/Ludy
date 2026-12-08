@@ -262,12 +262,14 @@ interface VisibleTaskProgressRow {
   milestone_id: string | null;
   task_id: string;
   status: string;
+  is_overdue: boolean;
 }
 
 interface VisibleMilestoneProgressRow {
   id: string;
   project_id: string;
   status: string;
+  is_overdue: boolean;
 }
 
 async function computeGoalRollupsAndViews(
@@ -315,7 +317,7 @@ async function computeGoalRollupsAndViews(
     list.push(l);
     linksByGoal.set(l.goal_id, list);
     const mode = modeByGoal.get(l.goal_id);
-    if (mode === 'auto_tasks') {
+    if (mode === 'auto_tasks' || mode === 'manual') {
       autoTasksProjectIds.add(l.project_id);
     } else if (mode === 'auto_milestones') {
       autoMilestonesProjectIds.add(l.project_id);
@@ -342,7 +344,8 @@ async function computeGoalRollupsAndViews(
           SELECT pt.project_id,
                  pt.milestone_id,
                  pt.task_id,
-                 t.status
+                 t.status,
+                 (t.status <> 'done' AND t.due IS NOT NULL AND t.due < pg_catalog.now()) AS is_overdue
             FROM ludy_projects.project_task pt
             JOIN ludy_kernel.task t
               ON t.org_id = pt.org_id
@@ -355,7 +358,8 @@ async function computeGoalRollupsAndViews(
       ? sql<VisibleMilestoneProgressRow>`
           SELECT pm.id,
                  pm.project_id,
-                 pm.status
+                 pm.status,
+                 (pm.status <> 'completed' AND pm.target_on IS NOT NULL AND pm.target_on < (pg_catalog.now() AT TIME ZONE 'Asia/Ho_Chi_Minh')::date) AS is_overdue
             FROM ludy_projects.project_milestone pm
            WHERE pm.org_id = ${ctx.orgId}::uuid
              AND pm.project_id = ANY(${Array.from(autoMilestonesProjectIds)}::uuid[])
@@ -388,21 +392,47 @@ async function computeGoalRollupsAndViews(
 
   return rows.map((row) => {
     const joinedLinks = linksByGoal.get(row.id) ?? [];
-    const links: ProjectGoalLinkView[] = joinedLinks.map((l) => ({
-      id: l.id,
-      goalId: l.goal_id,
-      projectId: l.project_id,
-      projectName: l.project_name,
-      projectStatus: l.project_status,
-      milestoneId: l.milestone_id,
-      milestoneName: l.milestone_name,
-      milestoneStatus: l.milestone_status,
-      canUnlink:
-        row.status !== 'archived' &&
-        l.project_status !== 'archived' &&
-        canManageProject(ctx.role, userId, l.project_owner_user_id),
-      createdAt: new Date(l.created_at).toISOString(),
-    }));
+    const links: ProjectGoalLinkView[] = joinedLinks.map((l) => {
+      let doneCount = 0;
+      let totalCount = 0;
+      let overdueCount = 0;
+      if (row.progress_mode === 'auto_milestones') {
+        const projMilestones = milestonesByProject.get(l.project_id) ?? [];
+        for (const m of projMilestones) {
+          if (l.milestone_id !== null && m.id !== l.milestone_id) continue;
+          totalCount += 1;
+          if (m.status === 'completed') doneCount += 1;
+          else if (m.is_overdue) overdueCount += 1;
+        }
+      } else {
+        const projTasks = tasksByProject.get(l.project_id) ?? [];
+        for (const t of projTasks) {
+          if (l.milestone_id !== null && t.milestone_id !== l.milestone_id) continue;
+          totalCount += 1;
+          if (t.status === 'done') doneCount += 1;
+          else if (t.is_overdue) overdueCount += 1;
+        }
+      }
+      return {
+        id: l.id,
+        goalId: l.goal_id,
+        projectId: l.project_id,
+        projectName: l.project_name,
+        projectStatus: l.project_status,
+        milestoneId: l.milestone_id,
+        milestoneName: l.milestone_name,
+        milestoneStatus: l.milestone_status,
+        doneCount,
+        totalCount,
+        overdueCount,
+        progressPct: computeGoalAutoPct(doneCount, totalCount),
+        canUnlink:
+          row.status !== 'archived' &&
+          l.project_status !== 'archived' &&
+          canManageProject(ctx.role, userId, l.project_owner_user_id),
+        createdAt: new Date(l.created_at).toISOString(),
+      };
+    });
 
     const manualPct = formatGoalPct(money(row.manual_progress_pct));
     let visibleDoneCount = 0;
@@ -553,6 +583,75 @@ export async function loadProjectAlignedGoalsSummary(
   }
 
   return { goalsEnabled: true, projectGoals, milestoneGoals };
+}
+
+/**
+ * Batch-loads aligned non-archived Goal badges for a list of projects in one link query + one rollup pass
+ * under caller RLS (zero N+1). Deduplicates goals per project when a goal links both project and milestone(s).
+ */
+export async function loadProjectsAlignedGoalsMap(
+  ctx: QueryContext,
+  projectIds: readonly string[],
+): Promise<Map<string, ProjectGoalAlignmentBadge[]>> {
+  const result = new Map<string, ProjectGoalAlignmentBadge[]>();
+  if (projectIds.length === 0) return result;
+
+  const { rows: linkRows } = await sql<{
+    link_id: string;
+    goal_id: string;
+    project_id: string;
+  }>`
+    SELECT l.id AS link_id,
+           l.goal_id,
+           l.project_id
+      FROM ludy_projects.project_goal_link l
+      JOIN ludy_projects.project_goal g
+        ON g.org_id = l.org_id
+       AND g.id = l.goal_id
+     WHERE l.org_id = ${ctx.orgId}::uuid
+       AND l.project_id = ANY(${Array.from(projectIds)}::uuid[])
+       AND g.status <> 'archived'
+     ORDER BY l.created_at ASC, l.id ASC`.execute(ctx.trx);
+
+  if (linkRows.length === 0) return result;
+
+  const uniqueGoalIds = Array.from(new Set(linkRows.map((l) => l.goal_id)));
+  const goalRows = await ctx.trx
+    .selectFrom('ludy_projects.project_goal')
+    .selectAll()
+    .where('org_id', '=', ctx.orgId)
+    .where('id', 'in', uniqueGoalIds)
+    .execute();
+
+  const goalViews = await computeGoalRollupsAndViews(ctx, goalRows, { includeHrLookup: false });
+  const goalsById = new Map(goalViews.map((g) => [g.id, g]));
+  const seenPerProject = new Map<string, Set<string>>();
+
+  for (const link of linkRows) {
+    const goal = goalsById.get(link.goal_id);
+    if (!goal) continue;
+    let seen = seenPerProject.get(link.project_id);
+    if (!seen) {
+      seen = new Set<string>();
+      seenPerProject.set(link.project_id, seen);
+    }
+    if (seen.has(goal.id)) continue;
+    seen.add(goal.id);
+
+    const list = result.get(link.project_id) ?? [];
+    list.push({
+      id: goal.id,
+      linkId: link.link_id,
+      title: goal.title,
+      quarter: goal.quarter,
+      status: goal.status,
+      progressMode: goal.progressMode,
+      computedProgressPct: goal.computedProgressPct,
+    });
+    result.set(link.project_id, list);
+  }
+
+  return result;
 }
 
 export const projectsSettingsGet = defineQuery({

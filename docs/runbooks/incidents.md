@@ -77,6 +77,8 @@ docker compose logs --tail 200 db
 df -h /var/lib/docker                              # a full disk stops PostgreSQL
 ```
 
+The prober's `disk` finding (#7228) warns before that: `disk space is low: / has 4.0 GiB free of 50.0 GiB (8.0%, limit 10% or 2.0 GiB)`. It reads the disk the prober runs on (in Docker, `/` is the host's Docker data root, where the volumes of `db` and the file store live) and alerts under `PROBER_MIN_DISK_FREE_PERCENT` (default 10) or `PROBER_MIN_DISK_FREE_MB` (default 2048). It also goes out when the database cannot be read, because a full disk is a common reason. Add disks with `PROBER_DISK_PATHS`; with a database hosted elsewhere set both limits to `0`. To see what grew: `docker compose exec db psql -U postgres -c "SELECT datname, pg_size_pretty(pg_database_size(datname)) FROM pg_database"`.
+
 Restart it with `docker compose restart db`, then the app (`docker compose restart crove`). When the disk is full, free space first (old images: `docker image prune`; old release directories are kept to `LUDY_KEEP_RELEASES`). When the data is damaged or lost, restore: [backup-and-restore.md](backup-and-restore.md). Always SEV1.
 
 ## 2. Outbox lag

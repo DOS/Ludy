@@ -110,6 +110,7 @@ import {
   meetingPortalUpdateAi,
 } from './meeting-portal-update-ai.ts';
 import { minutesLink, postMinutesFromClick, saveMinutesChannel, type MinutesChatDeps } from './meeting-chat.ts';
+import { HrChatSaveBudget, HrChatTestBudget, saveHrChatChannel, testHrChatChannel, type HrChatDeps } from './hr-chat-save.ts';
 import { refreshMeetingSummaryNote, saveMeetingSummaryAsNote } from './notes-meeting-summary.ts';
 import { saveMeetingActionItemsAsTodos } from './notes-meeting-todos.ts';
 import { explainPayrollDiff, explainPayslip, explainSelfPayslip, flagMonth, prepareMonth, type PayrollAi, type PayrollExplainAi, type PayrollReads, type SelfPayrollExplainReads } from './payroll-coworker-ai.ts';
@@ -1451,6 +1452,22 @@ export function createRpcHandler(
     if (!hr) throw new ORPCError('NOT_FOUND', { status: 404, message: 'Mô-đun Nhân sự chưa được bật' });
     return inOrg(context, fn);
   };
+  const hrChatSaves = new HrChatSaveBudget();
+  const hrChatTests = new HrChatTestBudget();
+  const hrChat = (): HrChatDeps => {
+    if (!channels) throw new DomainError('BROKER_NOT_CONFIGURED', 503, 'Chưa cấu hình khóa mã hóa thông tin kết nối');
+    return { runtime, broker: channels.broker, publicUrl: channels.publicUrl ?? '', saves: hrChatSaves, tests: hrChatTests };
+  };
+  const hrChatScope = async <T>(
+    context: RpcContext,
+    fn: (scope: { orgId: string; orgSlug: string | null; actor: UserActor; role: OrgSummary['role'] }) => Promise<T>,
+  ) => {
+    if (!hr) throw new ORPCError('NOT_FOUND', { status: 404, message: 'Mô-đun Nhân sự chưa được bật' });
+    return guard(async () => {
+      const { orgId, role } = await resolveMembership(runtime, context.user, context.orgSlug);
+      return fn({ orgId, orgSlug: context.orgSlug, actor: actorOf(context.user), role });
+    });
+  };
   const hrCommand =
     (name: string) =>
     <I, O>({ context, input }: { context: RpcContext; input: I }): Promise<O> =>
@@ -2273,6 +2290,11 @@ export function createRpcHandler(
           submit: os.hr.self.pitAuthorization.submit.handler(hrCommand('hr.self.pit_authorization.submit')),
           pdf: os.hr.self.pitAuthorization.pdf.handler(hrQuery('hr.declarations.pit_authorization.pdf')),
         },
+        chatLink: {
+          get: os.hr.self.chatLink.get.handler(hrQuery('hr.self.chat_link.get')),
+          save: os.hr.self.chatLink.save.handler(hrCommand('hr.self.chat_link.save')),
+          revoke: os.hr.self.chatLink.revoke.handler(hrCommand('hr.self.chat_link.revoke')),
+        },
       },
       shifts: {
         templates: {
@@ -3043,6 +3065,17 @@ export function createRpcHandler(
       },
       today: {
         actionFeed: os.hr.today.actionFeed.handler(hrQuery('hr.action_feed')),
+      },
+      chat: {
+        channels: os.hr.chat.channels.handler(hrQuery('hr.chat.channels')),
+        save: os.hr.chat.save.handler(({ context, input }) =>
+          hrChatScope(context, (scope) => saveHrChatChannel(hrChat(), scope, input)),
+        ),
+        toggle: os.hr.chat.toggle.handler(hrCommand('hr.chat.channel_toggle')),
+        remove: os.hr.chat.remove.handler(hrCommand('hr.chat.channel_remove')),
+        test: os.hr.chat.test.handler(({ context, input }) =>
+          hrChatScope(context, (scope) => testHrChatChannel(hrChat(), scope, input)),
+        ),
       },
     },
     notes: {

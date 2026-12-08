@@ -1750,6 +1750,24 @@ export type HrBhxhC12ReconcileTable = Refine<
   },
   'legal_entity_id'
 >;
+export const HR_CHAT_CHANNEL_KINDS = ['telegram', 'slack'] as const;
+export type HrChatChannelKind = (typeof HR_CHAT_CHANNEL_KINDS)[number];
+export type HrChatChannelTable = Refine<
+  G.HrChatChannelTable,
+  { kind: HrChatChannelKind }
+>;
+export const HR_CHAT_DELIVERY_STATUSES = ['queued', 'sending', 'sent', 'failed', 'skipped', 'ambiguous'] as const;
+export type HrChatDeliveryStatus = (typeof HR_CHAT_DELIVERY_STATUSES)[number];
+export type HrChatDeliveryTable = Refine<
+  G.HrChatDeliveryTable,
+  { status: Generated<HrChatDeliveryStatus> }
+>;
+export const HR_MEMBER_CHAT_LINK_KINDS = ['telegram'] as const;
+export type HrMemberChatLinkKind = (typeof HR_MEMBER_CHAT_LINK_KINDS)[number];
+export type HrMemberChatLinkTable = Refine<
+  G.HrMemberChatLinkTable,
+  { kind: HrMemberChatLinkKind }
+>;
 export type HrWorkplaceGeofenceTable = Refine<
   G.HrWorkplaceGeofenceTable,
   {
@@ -3030,6 +3048,8 @@ type Refined = Tables<{
   'ludy_hr.candidate': HrCandidateTable;
   'ludy_hr.candidate_email_delivery': HrCandidateEmailDeliveryTable;
   'ludy_hr.candidate_stage_transition': HrCandidateStageTransitionTable;
+  'ludy_hr.chat_channel': HrChatChannelTable;
+  'ludy_hr.chat_delivery': HrChatDeliveryTable;
   'ludy_hr.comp_off_entry': HrCompOffEntryTable;
   'ludy_hr.contract_addendum': HrContractAddendumTable;
   'ludy_hr.department': HrDepartmentTable;
@@ -3047,6 +3067,7 @@ type Refined = Tables<{
   'ludy_hr.kpi_commission_entry': HrKpiCommissionEntryTable;
   'ludy_hr.leave_carryover_entry': HrLeaveCarryoverEntryTable;
   'ludy_hr.leave_request': HrLeaveRequestTable;
+  'ludy_hr.member_chat_link': HrMemberChatLinkTable;
   'ludy_hr.offboarding_task': HrOffboardingTaskTable;
   'ludy_hr.okr_key_result': HrOkrKeyResultTable;
   'ludy_hr.okr_objective': HrOkrObjectiveTable;

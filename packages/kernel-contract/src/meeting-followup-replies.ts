@@ -17,7 +17,8 @@ export const FOLLOWUP_REPLY_QUOTE_CHARS_MAX = 240;
 
 const FOLLOWUP_REPLY_STATUSES = ['confirmed', 'disputed', 'no_word'] as const;
 const FOLLOWUP_REPLY_CHECK_STATES = ['checked', 'none', 'failed'] as const;
-const FOLLOWUP_REPLY_STATUS_REASONS = ['off', 'not_recorder', 'auto_draft_off', 'no_inbox_access'] as const;
+// `forbidden` (no right to work with Vy), `paused` (a kill switch) and `budget` (spent) are the reasons note_status gives too (#7197): the button is not shown just to fail at the click.
+const FOLLOWUP_REPLY_STATUS_REASONS = ['off', 'not_recorder', 'auto_draft_off', 'no_inbox_access', 'forbidden', 'paused', 'budget'] as const;
 
 export const zFollowupReplyRecipient = z.strictObject({
   address: z.string().min(3).max(320),

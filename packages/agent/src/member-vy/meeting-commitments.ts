@@ -15,6 +15,7 @@ import {
 import { privateText, revealPrivateText } from '../private-text.ts';
 import { foldTitleText } from './meeting-chapters.ts';
 import { swappedDateGuard } from '../meeting-translation-dates.ts';
+import { swappedAmountGuard } from './translation-amounts.ts';
 import { negationFlippedAgainst } from '../translation-negation.ts';
 import type { BoundPorts } from './ports.ts';
 import { runFeature } from './run-feature.ts';
@@ -117,6 +118,9 @@ export function checkCommitments(raw: string, segments: readonly SummarySegment[
   const transcriptHasMoneyScaleWords = hasUngroundedMoneyOrScaleWords(segments.map((s) => s.text).join('\n'));
   // A date with day and month swapped, or a weekday nobody said (#7180): the figures are a set per line, so "5/3" passes when the line says "3/5".
   const swappedDate = swappedDateGuard(segments.map((s) => s.text).join('\n'));
+  // An amount that keeps the digits of one said at the cited second but changes its scale or currency ("2 triệu" kept as "2 tỷ", #7178): judged against the lines that start at that second.
+  const textAt = new Map<number, string>();
+  for (const s of segments) textAt.set(wholeSecond(s.startSeconds), `${textAt.get(wholeSecond(s.startSeconds)) ?? ''}\n${s.text}`);
   const kept = new Map<string, { lines: CommitmentLine[]; seen: Set<string> }>();
   let dropped = 0;
   const drop = () => {
@@ -153,6 +157,7 @@ export function checkCommitments(raw: string, segments: readonly SummarySegment[
         (!transcriptHasMoneyScaleWords && hasUngroundedMoneyOrScaleWords(text)) ||
         text.includes('@') ||
         swappedDate(text) ||
+        swappedAmountGuard(textAt.get(line.second as number) ?? '')(text) ||
         // A decision that turns around the line it rests on (#7179: "chưa chốt" written as "đã chốt"); a commitment is what someone will do and may rightly come from a negated clause, so it is not asked.
         (kind === 'decision' && negationFlippedAgainst(wordsOf.get(label)?.get(line.second as number) ?? '', text)) ||
         /\p{Nd}{8}/u.test(text.normalize('NFKC')) ||

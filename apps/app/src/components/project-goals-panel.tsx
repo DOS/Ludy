@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Wave 13 Slice 1 (#6619, ADR-0066): Unified Projects Goals / OKR Bridge UI, org toggle, and project/milestone alignment selectors.
 import { useMutation, useQuery } from '@tanstack/react-query';
+import { Link } from '@tanstack/react-router';
 import { useId, useState, type FormEvent } from 'react';
 import { useTranslations } from 'use-intl';
 import {
@@ -11,6 +12,7 @@ import {
   PROJECT_GOAL_STATUSES,
   PROJECT_GOAL_TITLE_MAX,
   type ProjectGoalAlignmentBadge,
+  type ProjectGoalLinkView,
   type ProjectGoalProgressMode,
   type ProjectGoalStatus,
   type ProjectGoalView,
@@ -60,6 +62,192 @@ function clampProgressPct(pctText: string): number {
   if (!Number.isFinite(n) || n <= 0) return 0;
   if (n >= 100) return 100;
   return Math.round(n);
+}
+
+const QUARTER_OPTIONS = [1, 2, 3, 4] as const;
+
+export function currentCalendarQuarter(now: Date = new Date()): string {
+  const year = now.getFullYear();
+  const q = Math.floor(now.getMonth() / 3) + 1;
+  return `${year}-Q${q}`;
+}
+
+export function parseQuarterValue(value: string): { year: number; quarter: 1 | 2 | 3 | 4 } | null {
+  const m = /^(\d{4})-Q([1-4])$/.exec(value.trim());
+  if (!m) return null;
+  return { year: Number(m[1]), quarter: Number(m[2]) as 1 | 2 | 3 | 4 };
+}
+
+export function GoalQuarterPicker({
+  id,
+  value,
+  onChange,
+  now,
+}: {
+  id?: string | undefined;
+  value: string;
+  onChange: (next: string) => void;
+  now?: Date | undefined;
+}) {
+  const t = useTranslations('projects');
+  const fallbackYear = (now ?? new Date()).getFullYear();
+  const parsed = parseQuarterValue(value);
+  const [selectedYear, setSelectedYear] = useState<number>(parsed?.year ?? fallbackYear);
+  const activeYear = parsed?.year ?? selectedYear;
+  const yearOptions = Array.from(
+    new Set([fallbackYear - 1, fallbackYear, fallbackYear + 1, fallbackYear + 2, fallbackYear + 3, activeYear]),
+  ).sort((a, b) => a - b);
+
+  return (
+    <div className="space-y-1.5" data-testid="project-goal-quarter-picker">
+      <div className="flex flex-wrap items-center gap-1.5">
+        <NativeSelect
+          id={id}
+          value={String(activeYear)}
+          onChange={(e) => {
+            const nextYear = Number(e.target.value);
+            setSelectedYear(nextYear);
+            if (parsed) {
+              onChange(`${nextYear}-Q${parsed.quarter}`);
+            }
+          }}
+          aria-label={t('goals.quarterYearLabel')}
+          className="min-h-11 w-24 tabular-nums"
+          data-testid="project-goal-quarter-year"
+        >
+          {yearOptions.map((y) => (
+            <NativeSelectOption key={y} value={String(y)}>
+              {y}
+            </NativeSelectOption>
+          ))}
+        </NativeSelect>
+        <div className="flex items-center gap-1" role="group" aria-label={t('goals.quarterLabel')}>
+          {QUARTER_OPTIONS.map((q) => {
+            const code = `${activeYear}-Q${q}`;
+            const isSelected = value === code;
+            return (
+              <Button
+                key={q}
+                type="button"
+                size="sm"
+                variant={isSelected ? 'default' : 'outline'}
+                aria-pressed={isSelected}
+                className="min-h-11 min-w-11 px-2.5 tabular-nums"
+                onClick={() => onChange(code)}
+                data-testid={`project-goal-quarter-btn-Q${q}`}
+              >
+                {`Q${q}`}
+              </Button>
+            );
+          })}
+        </div>
+        {value ? (
+          <Button
+            type="button"
+            size="sm"
+            variant="ghost"
+            className="min-h-11 px-2 text-xs text-muted-foreground"
+            onClick={() => onChange('')}
+            data-testid="project-goal-quarter-clear"
+          >
+            {t('goals.quarterClearBtn')}
+          </Button>
+        ) : null}
+      </div>
+      <p className="text-xs text-muted-foreground tabular-nums" data-testid="project-goal-quarter-selected">
+        {value || t('goals.quarterNoneSelected')}
+      </p>
+    </div>
+  );
+}
+
+export function ProjectGoalLinksBreakdown({
+  goalId,
+  progressMode,
+  links,
+  orgSlug,
+}: {
+  goalId: string;
+  progressMode: ProjectGoalProgressMode;
+  links: readonly ProjectGoalLinkView[];
+  orgSlug?: string | undefined;
+}) {
+  const t = useTranslations('projects');
+  if (links.length === 0) return null;
+
+  return (
+    <div
+      className="space-y-2 rounded-lg border border-border bg-muted/20 p-2.5"
+      data-testid={`project-goal-breakdown-${goalId}`}
+    >
+      <p className="text-xs font-medium text-muted-foreground">{t('goals.breakdownHeading')}</p>
+      <ul className="space-y-2" aria-label={t('goals.breakdownHeading')}>
+        {links.map((link) => {
+          const label = link.milestoneName ? `${link.projectName} · ${link.milestoneName}` : link.projectName;
+          const linkPct = clampProgressPct(link.progressPct);
+          const countLabel =
+            progressMode === 'auto_milestones'
+              ? t('goals.progressMilestonesCount', {
+                  done: String(link.doneCount),
+                  total: String(link.totalCount),
+                })
+              : t('goals.progressTasksCount', {
+                  done: String(link.doneCount),
+                  total: String(link.totalCount),
+                });
+          return (
+            <li
+              key={link.id}
+              className="space-y-1 rounded-md border border-border/60 bg-card px-2.5 py-2"
+              data-testid={`project-goal-breakdown-row-${link.id}`}
+            >
+              <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                <div className="min-w-0 font-medium text-foreground">
+                  {orgSlug ? (
+                    <Link
+                      to="/o/$slug/projects/$id"
+                      params={{ slug: orgSlug, id: link.projectId }}
+                      className="inline-flex min-h-6 max-md:min-h-11 items-center rounded-sm text-link hover:underline focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
+                      data-testid={`project-goal-breakdown-link-${link.id}`}
+                    >
+                      {label}
+                    </Link>
+                  ) : (
+                    <span>{label}</span>
+                  )}
+                </div>
+                <div className="flex shrink-0 items-center gap-1.5 tabular-nums">
+                  {link.overdueCount > 0 && (
+                    <Badge
+                      variant="destructive"
+                      className="px-1.5 py-0 text-[11px]"
+                      data-testid={`project-goal-link-overdue-${link.id}`}
+                    >
+                      {t('goals.breakdownOverdue', { count: String(link.overdueCount) })}
+                    </Badge>
+                  )}
+                  <span className="text-muted-foreground">{countLabel}</span>
+                  <span className="font-medium text-foreground" data-testid={`project-goal-link-pct-${link.id}`}>
+                    {link.progressPct}%
+                  </span>
+                </div>
+              </div>
+              <div
+                role="progressbar"
+                aria-valuenow={linkPct}
+                aria-valuemin={0}
+                aria-valuemax={100}
+                aria-label={label}
+                className="h-1.5 w-full overflow-hidden rounded-full bg-muted"
+              >
+                <div className="h-full rounded-full bg-primary transition-all" style={{ width: `${linkPct}%` }} />
+              </div>
+            </li>
+          );
+        })}
+      </ul>
+    </div>
+  );
 }
 
 async function invalidateGoalQueries(): Promise<void> {
@@ -181,7 +369,7 @@ export function GoalOwnerSelectField({
   );
 }
 
-export function ProjectGoalsPanel() {
+export function ProjectGoalsPanel({ orgSlug }: { orgSlug?: string | undefined } = {}) {
   const t = useTranslations('projects');
   const tc = useTranslations('common');
   const f = useFormat();
@@ -193,6 +381,7 @@ export function ProjectGoalsPanel() {
   const [quarterFilter, setQuarterFilter] = useState('');
   const [statusFilter, setStatusFilter] = useState<'all' | ProjectGoalStatus>('all');
   const [includeArchived, setIncludeArchived] = useState(false);
+  const [expandedGoalIds, setExpandedGoalIds] = useState<Set<string>>(() => new Set());
 
   const [dialogOpen, setDialogOpen] = useState(false);
   const [editingGoal, setEditingGoal] = useState<ProjectGoalView | null>(null);
@@ -314,7 +503,7 @@ export function ProjectGoalsPanel() {
     setEditingGoal(null);
     setTitle('');
     setDescription('');
-    setQuarter('');
+    setQuarter(currentCalendarQuarter());
     setTargetDate('');
     setStatus('active');
     setProgressMode('auto_tasks');
@@ -518,6 +707,7 @@ export function ProjectGoalsPanel() {
           {goals.map((goal) => {
             const pctValue = clampProgressPct(goal.computedProgressPct);
             const isLinkingThis = linkingGoalId === goal.id;
+            const isExpanded = expandedGoalIds.has(goal.id);
             return (
               <li key={goal.id} data-testid={`project-goal-card-${goal.id}`}>
                 <Card className="h-full">
@@ -650,36 +840,80 @@ export function ProjectGoalsPanel() {
                       {goal.links.length === 0 ? (
                         <p className="text-xs text-muted-foreground">{t('goals.linksEmpty')}</p>
                       ) : (
-                        <ul className="flex flex-wrap gap-1.5" aria-label={t('goals.linksHeading')}>
-                          {goal.links.map((link) => {
-                            const label = link.milestoneName
-                              ? `${link.projectName} · ${link.milestoneName}`
-                              : link.projectName;
-                            return (
-                              <li key={link.id}>
-                                <Badge
-                                  variant="secondary"
-                                  className="h-auto min-h-11 gap-1.5 py-1 pr-1 md:min-h-6 md:py-0.5"
-                                  data-testid={`project-goal-link-chip-${link.id}`}
-                                >
-                                  <span>{label}</span>
-                                  {link.canUnlink && (
-                                    <button
-                                      type="button"
-                                      onClick={() => unlinkGoal.mutate({ linkId: link.id, idempotencyKey: crypto.randomUUID() })}
-                                      disabled={unlinkGoal.isPending}
-                                      aria-label={t('goals.unlinkBtn', { name: label })}
-                                      className="inline-flex min-h-11 min-w-11 items-center justify-center rounded-sm text-muted-foreground hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none md:min-h-6 md:min-w-6"
-                                      data-testid={`project-goal-unlink-${link.id}`}
-                                    >
-                                      <ProjectIcon name="remove" className="size-3" />
-                                    </button>
-                                  )}
-                                </Badge>
-                              </li>
-                            );
-                          })}
-                        </ul>
+                        <>
+                          <ul className="flex flex-wrap gap-1.5" aria-label={t('goals.linksHeading')}>
+                            {goal.links.map((link) => {
+                              const label = link.milestoneName
+                                ? `${link.projectName} · ${link.milestoneName}`
+                                : link.projectName;
+                              return (
+                                <li key={link.id}>
+                                  <Badge
+                                    variant="secondary"
+                                    className="h-auto min-h-11 gap-1.5 py-1 pr-1 md:min-h-6 md:py-0.5"
+                                    data-testid={`project-goal-link-chip-${link.id}`}
+                                  >
+                                    {orgSlug ? (
+                                      <Link
+                                        to="/o/$slug/projects/$id"
+                                        params={{ slug: orgSlug, id: link.projectId }}
+                                        className="inline-flex max-md:min-h-11 items-center rounded-sm hover:underline focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
+                                        data-testid={`project-goal-link-nav-${link.id}`}
+                                      >
+                                        {label}
+                                      </Link>
+                                    ) : (
+                                      <span>{label}</span>
+                                    )}
+                                    {link.canUnlink && (
+                                      <button
+                                        type="button"
+                                        onClick={() => unlinkGoal.mutate({ linkId: link.id, idempotencyKey: crypto.randomUUID() })}
+                                        disabled={unlinkGoal.isPending}
+                                        aria-label={t('goals.unlinkBtn', { name: label })}
+                                        className="inline-flex min-h-11 min-w-11 items-center justify-center rounded-sm text-muted-foreground hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none md:min-h-6 md:min-w-6"
+                                        data-testid={`project-goal-unlink-${link.id}`}
+                                      >
+                                        <ProjectIcon name="remove" className="size-3" />
+                                      </button>
+                                    )}
+                                  </Badge>
+                                </li>
+                              );
+                            })}
+                          </ul>
+
+                          <div className="pt-1">
+                            <Button
+                              type="button"
+                              variant="ghost"
+                              size="sm"
+                              aria-expanded={isExpanded}
+                              className="min-h-11 px-2 text-xs text-muted-foreground hover:text-foreground"
+                              onClick={() => {
+                                setExpandedGoalIds((prev) => {
+                                  const next = new Set(prev);
+                                  if (next.has(goal.id)) next.delete(goal.id);
+                                  else next.add(goal.id);
+                                  return next;
+                                });
+                              }}
+                              data-testid={`project-goal-breakdown-toggle-${goal.id}`}
+                            >
+                              <ProjectIcon name={isExpanded ? 'arrowUp' : 'arrowDown'} className="size-3.5" />
+                              {isExpanded ? t('goals.breakdownHide') : t('goals.breakdownShow')}
+                            </Button>
+                          </div>
+
+                          {isExpanded && (
+                            <ProjectGoalLinksBreakdown
+                              goalId={goal.id}
+                              progressMode={goal.progressMode}
+                              links={goal.links}
+                              orgSlug={orgSlug}
+                            />
+                          )}
+                        </>
                       )}
 
                       {isLinkingThis && (
@@ -811,13 +1045,10 @@ export function ProjectGoalsPanel() {
             <div className="grid gap-3 sm:grid-cols-2">
               <div className="space-y-1">
                 <Label htmlFor={quarterInputId}>{t('goals.quarterLabel')}</Label>
-                <Input
+                <GoalQuarterPicker
                   id={quarterInputId}
                   value={quarter}
-                  onChange={(e) => setQuarter(e.target.value)}
-                  placeholder={t('goals.quarterPlaceholder')}
-                  className="min-h-11"
-                  data-testid="project-goal-quarter-input"
+                  onChange={setQuarter}
                 />
               </div>
 
