@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Spoken cues to Vy (#4807, plan docs/plan/meetings.md L19): "Vy ơi, ghi lại việc này cho anh Nam, hạn thứ Sáu" in the transcript becomes a DRAFT action item, marked as asked for out loud ('asked_aloud' in
+// Spoken cues to Vy (#4807, plan docs/plan/meetings.md L24): "Vy ơi, ghi lại việc này cho anh Nam, hạn thứ Sáu" in the transcript becomes a DRAFT action item, marked as asked for out loud ('asked_aloud' in
 // the item's flags) and citing the second of the line. Found by code (no model call); the recorder's own click makes the drafts and the recorder confirms each one as any other Vy item. This file holds the
 // shapes and the limits both sides use. No database or network access here.
 import { z } from 'zod';
