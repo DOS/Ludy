@@ -266,7 +266,7 @@ export function SignRenewalRadarSection({
         depositItems,
         summary,
         formatMoney: f.money,
-        t: (key, values) => t(key, values),
+        t: (key, values) => t(key as never, values as never),
       });
 
   const filterPills: ReadonlyArray<{ key: RadarFilterKind; label: string }> = [
@@ -2310,7 +2310,7 @@ export function SignEnvelopesPage() {
   });
 
   const handleCopyDepositReminder = async (deposit: SignRadarDepositItem) => {
-    const text = buildDepositReminderCopy(deposit, f.money, f.date, (key, values) => t(key, values));
+    const text = buildDepositReminderCopy(deposit, f.money, f.date, (key, values) => t(key as never, values as never));
     if (await copyTextToClipboard(text)) {
       toast(t('radar.remindCopiedToast'));
     } else {
