@@ -30963,6 +30963,7 @@ export const vi = {
         events: 'Xem chuỗi nhật ký ký của hồ sơ',
         expire_sweep: 'Đánh dấu hết hạn các hồ sơ ký quá hạn (hệ thống)',
         extend_expiry: 'Gia hạn thời hạn ký hồ sơ',
+        folder_set: 'Gán hoặc gỡ thư mục cho hồ sơ ký',
         get: 'Xem chi tiết hồ sơ ký, người nhận và các ô ký',
         inspect_complete: 'Ghi kết quả kiểm tra tệp PDF của hồ sơ ký (hệ thống)',
         inspect_job_data: 'Đọc dữ liệu đầu vào để kiểm tra PDF hồ sơ ký (hệ thống)',
@@ -30976,12 +30977,19 @@ export const vi = {
         seal_job_data: 'Đọc dữ liệu niêm phong cho hồ sơ đã ký xong (hệ thống)',
         send: 'Gửi hồ sơ ký tới các người nhận',
         shared_summary_set: 'Lưu và bật tắt bản tóm tắt tham khảo chia sẻ cho người ký',
+        star_set: 'Gắn dấu sao hoặc bỏ dấu sao hồ sơ ký cho thành viên hiện tại',
         update: 'Cập nhật bản nháp hồ sơ ký',
         verify: 'Kiểm tra tính toàn vẹn chuỗi sự kiện và mã băm của hồ sơ ký',
         void: 'Hủy hồ sơ ký đang mở',
       },
       field: {
         set: 'Lưu danh sách ô ký trên bản nháp hồ sơ',
+      },
+      folder: {
+        create: 'Tạo thư mục lưu trữ hồ sơ ký',
+        delete: 'Xóa thư mục hồ sơ ký mà không xóa hồ sơ bên trong',
+        list: 'Xem danh sách thư mục hồ sơ ký và số lượng hồ sơ được phép xem',
+        rename: 'Đổi tên hoặc đổi màu thư mục hồ sơ ký',
       },
       hook: {
         delivery: 'Đọc thông tin bản ghi gửi webhook ký kết đang chờ (hệ thống)',

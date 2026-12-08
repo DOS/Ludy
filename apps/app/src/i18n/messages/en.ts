@@ -30958,6 +30958,7 @@ export const en = {
         },
         events: 'Read the signing audit chain of an envelope',
         expire_sweep: 'Expire overdue signing envelopes (system)',
+        folder_set: 'Assign or remove a folder on a signing envelope',
         get: 'Read a signing envelope and its signers and fields',
         inspect_complete: 'Record PDF inspection results for an envelope (system)',
         inspect_job_data: 'Read PDF inspection input for an envelope (system)',
@@ -30972,12 +30973,19 @@ export const en = {
         seal_job_data: 'Read PDF sealing input for a completed envelope (system)',
         send: 'Send a signing envelope to its recipients',
         shared_summary_set: 'Save and toggle the sender-approved counterparty reference summary',
+        star_set: 'Star or unstar a signing envelope for the current member',
         update: 'Edit a draft signing envelope',
         verify: 'Verify the signing audit chain and file hashes of an envelope',
         void: 'Cancel an active signing envelope',
       },
       field: {
         set: 'Save fields on a draft signing envelope',
+      },
+      folder: {
+        create: 'Create a custom eSign folder',
+        delete: 'Delete a custom eSign folder without deleting its envelopes',
+        list: 'List eSign folders and visible envelope counts',
+        rename: 'Rename or recolor a custom eSign folder',
       },
       hook: {
         delivery: 'Read a queued signing webhook delivery (system)',
