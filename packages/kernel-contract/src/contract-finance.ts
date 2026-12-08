@@ -137,6 +137,8 @@ import {
 } from './marketplace.ts';
 import {
   zStockAliasTeach,
+  zStockAlias,
+  zStockAliasListInput,
   zStockAssign,
   zStockCard,
   zStockCardInput,
@@ -860,6 +862,8 @@ export const financeContractParts = {
       // STOCK_ALIAS_TAKEN and STOCK_ALIAS_FACTOR (409), STOCK_ALIAS_EMPTY (422), STOCK_ITEM_INACTIVE (409).
       teach: oc.input(zStockAliasTeach).output(z.object({ id: zId, existing: z.boolean() })),
       forget: oc.input(z.object({ aliasId: zId })).output(z.object({ removed: z.boolean() })),
+      // The names taught to one item, newest first, at most STOCK_ALIAS_LIST_MAX (#7467): every role reads, as the stock screen does. STOCK_ITEM_NOT_FOUND (404).
+      list: oc.input(zStockAliasListInput).output(z.array(zStockAlias)),
     },
     moves: {
       list: oc.input(z.object({ itemId: zId, limit: z.number().int().min(1).max(500).optional(), warehouseId: zId.optional() })).output(z.array(zStockMove)),
