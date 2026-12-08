@@ -116,7 +116,7 @@ function mapTelegramSaveError(error: unknown): DomainError {
     }
     return new DomainError(
       'TELEGRAM_CHECK_FAILED',
-      502,
+      503,
       'Không kiểm tra được kết nối Telegram lúc này; hãy thử lại sau',
     );
   }
@@ -137,13 +137,13 @@ function mapTelegramSaveError(error: unknown): DomainError {
     }
     return new DomainError(
       'TELEGRAM_CHECK_FAILED',
-      502,
+      503,
       'Không kiểm tra được kết nối Telegram lúc này; hãy thử lại sau',
     );
   }
   return new DomainError(
     'TELEGRAM_CHECK_FAILED',
-    502,
+    503,
     'Không kiểm tra được kết nối Telegram lúc này; hãy thử lại sau',
   );
 }

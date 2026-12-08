@@ -1450,7 +1450,7 @@ export function createRpcHandler(
   };
   const hrChatScope = async <T>(
     context: RpcContext,
-    fn: (scope: { orgId: string; orgSlug: string | null; actor: UserActor; role: MemberRole }) => Promise<T>,
+    fn: (scope: { orgId: string; orgSlug: string | null; actor: UserActor; role: OrgSummary['role'] }) => Promise<T>,
   ) => {
     if (!hr) throw new ORPCError('NOT_FOUND', { status: 404, message: 'Mô-đun Nhân sự chưa được bật' });
     return guard(async () => {

@@ -89,7 +89,13 @@ suite('HR Stage 15 chat notifications (Telegram & Slack, CredentialBroker, PDPL 
       return new Response(JSON.stringify({ ok: true, result: { id: 1, is_bot: true, username: 'ludy_hr_test_bot' } }), { status: 200 });
     }
     if (input.endsWith('/getChat')) {
-      return new Response(JSON.stringify({ ok: true, result: { id: -1001234567890, type: 'supergroup' } }), { status: 200 });
+      return new Response(JSON.stringify({ ok: true, result: { id: -1001234567890, type: 'supergroup', title: 'Nhom duyet HR' } }), { status: 200 });
+    }
+    if (input.endsWith('/getChatMember')) {
+      return new Response(
+        JSON.stringify({ ok: true, result: { status: 'administrator', can_post_messages: true, can_send_messages: true } }),
+        { status: 200 },
+      );
     }
     if (tgNextStatus >= 400) {
       return new Response(JSON.stringify({ ok: false, error_code: tgNextStatus, description: 'mock error' }), { status: tgNextStatus });

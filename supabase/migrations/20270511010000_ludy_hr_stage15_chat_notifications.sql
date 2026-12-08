@@ -158,7 +158,8 @@ DECLARE
 BEGIN
   FOR v_role IN
     SELECT rolname FROM pg_catalog.pg_roles
-    WHERE (rolname LIKE 'ludy\_%' ESCAPE '\' OR rolname LIKE 'crove\_%' ESCAPE '\') AND rolname <> current_user
+    WHERE ((rolname LIKE 'ludy\_%' ESCAPE '\' OR rolname LIKE 'crove\_%' ESCAPE '\') AND rolname <> current_user)
+       OR rolname IN ('supabase_etl_admin', 'supabase_read_only_user')
   LOOP
     EXECUTE pg_catalog.format('REVOKE ALL ON TABLE ludy_hr.chat_channel_target FROM %I', v_role);
   END LOOP;
@@ -723,7 +724,8 @@ DECLARE
 BEGIN
   FOR v_role IN
     SELECT rolname FROM pg_catalog.pg_roles
-    WHERE (rolname LIKE 'ludy\_%' ESCAPE '\' OR rolname LIKE 'crove\_%' ESCAPE '\') AND rolname <> current_user
+    WHERE ((rolname LIKE 'ludy\_%' ESCAPE '\' OR rolname LIKE 'crove\_%' ESCAPE '\') AND rolname <> current_user)
+       OR rolname IN ('supabase_etl_admin', 'supabase_read_only_user')
   LOOP
     EXECUTE pg_catalog.format(
       'REVOKE ALL ON FUNCTION '

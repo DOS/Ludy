@@ -332,7 +332,6 @@ export const hrChatReseal = defineCommand({
   risk: 'R1',
   sideEffect: 'internal',
   access: 'system',
-  writes: [],
   handler: async (ctx: CommandContext, input): Promise<{ channelId: string; resealed: boolean }> => {
     systemOnly(ctx, 'reseal a sealed HR chat target');
     const { rows } = await sql<{ ok: boolean }>`
@@ -401,7 +400,6 @@ export const hrChatDeliveryRecord = defineCommand({
   risk: 'R1',
   sideEffect: 'internal',
   access: 'system',
-  writes: [],
   handler: async (ctx: CommandContext, input): Promise<{ id: string; recorded: boolean }> => {
     systemOnly(ctx, 'record an HR chat delivery outcome');
     const nextAt = input.nextAttemptAt ? new Date(input.nextAttemptAt) : null;
