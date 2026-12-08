@@ -5,7 +5,7 @@
 // and shows plain-text sentences with `/o/$slug/meetings/$id` citation chips (44px touch targets on mobile) plus `none`/`failed` plain decision hits fallback.
 import { useMutation, useQuery } from '@tanstack/react-query';
 import { Link } from '@tanstack/react-router';
-import { useId, useState, type FormEvent } from 'react';
+import { useEffect, useId, useRef, useState, type FormEvent } from 'react';
 import { useTranslations } from 'use-intl';
 import { ASK_QUESTION_MAX, ASK_QUESTION_MIN, type DecisionAskAnswer, type DecisionRegisterRow } from '@ludy/kernel-contract';
 import { Button } from '@ludy/ui/components/button';
@@ -110,6 +110,16 @@ export function MeetingDecisionsAsk({ slug, filters }: { slug: string; filters: 
     mutationFn: (question: string): Promise<DecisionAskAnswer> =>
       orpc.meetings.decisions.ask.call({ question, ...decisionScope(filters) }),
   });
+
+  // The answer is about the scope it was asked under (#7572): when a scope filter changes, it goes, with the question it answered, so it never stands beside another register.
+  const scopeKey = JSON.stringify(decisionScope(filters));
+  const lastScope = useRef(scopeKey);
+  useEffect(() => {
+    if (lastScope.current === scopeKey) return;
+    lastScope.current = scopeKey;
+    ask.reset();
+    setAsked(null);
+  }, [scopeKey, ask]);
 
   const blocked = askBlocked(status.data, ai.status);
   if (!status.data || blocked === 'off' || blocked === 'noModel') return null;
