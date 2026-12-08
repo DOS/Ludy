@@ -2902,9 +2902,52 @@ export const zSignObligationRenewalListItem = z.strictObject({
 });
 export type SignObligationRenewalListItem = z.infer<typeof zSignObligationRenewalListItem>;
 
+export const zSignRadarDepositItem = z.strictObject({
+  envelopeId: zId,
+  title: z.string(),
+  amount: z.string(),
+  currency: z.string(),
+  memoToken: z.string(),
+  dueDays: z.number().int().nullable(),
+  dueDate: zSignObligationDate.nullable(),
+  daysUntilDue: z.number().int().nullable(),
+  completedAt: z.string().nullable(),
+  signerNoticeAt: z.string().nullable(),
+  financeBankAccount: z.string().nullable().optional(),
+  signerName: z.string().nullable().optional(),
+});
+export type SignRadarDepositItem = z.infer<typeof zSignRadarDepositItem>;
+
+export const zSignObligationRenewalsSummary = z.strictObject({
+  expiringCount: z.number().int().min(0),
+  obligationCount: z.number().int().min(0),
+  depositCount: z.number().int().min(0),
+  overdueDepositCount: z.number().int().min(0),
+  totalDepositAmount: z.string(),
+});
+export type SignObligationRenewalsSummary = z.infer<typeof zSignObligationRenewalsSummary>;
+
 export const zSignObligationRenewalsListResult = z.strictObject({
   items: z.array(zSignObligationRenewalListItem),
+  deposits: z.array(zSignRadarDepositItem).optional(),
+  summary: zSignObligationRenewalsSummary.optional(),
 });
+export type SignObligationRenewalsListResult = z.infer<typeof zSignObligationRenewalsListResult>;
+
+export const zSignRenewalBriefInput = z.strictObject({
+  language: z.enum(['vi', 'en']).optional(),
+});
+export type SignRenewalBriefInput = z.infer<typeof zSignRenewalBriefInput>;
+
+export const zSignRenewalBriefResult = z.strictObject({
+  ai: z.enum(['used', 'off', 'budget', 'busy', 'failed']),
+  source: z.enum(['ai', 'deterministic']),
+  tainted: z.literal(true),
+  proposedByAi: z.boolean(),
+  lines: z.array(z.string()).min(1).max(3),
+  language: z.enum(['vi', 'en']),
+});
+export type SignRenewalBriefResult = z.infer<typeof zSignRenewalBriefResult>;
 
 export const zSignObligationExtractInput = z.strictObject({
   envelopeId: zId,
