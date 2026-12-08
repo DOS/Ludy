@@ -71,7 +71,7 @@ export function freshOfReply(body: string): string {
     if (single || wrapped) {
       // The history under the attribution is quoted line by line, or it is the old mail written out whole: in that case nothing after it is the customer's.
       const after = lines.slice(i + (wrapped ? 2 : 1)).map(seen).find((l) => l !== '');
-      if (after !== undefined && !after.startsWith('>')) break;
+      if (after === undefined || !after.startsWith('>')) break;
       if (wrapped) i += 1;
       continue;
     }
