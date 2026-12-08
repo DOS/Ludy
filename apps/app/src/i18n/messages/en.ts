@@ -7,7 +7,7 @@ export const en = {
   common: {
     toasts: 'Results',
     undo: 'Undo',
-    toastShortcut: 'Press {key} to reach {action}.',
+    toastShortcut: 'Press {keyWrong} to reach {action}.',
     undoFailed: 'Could not undo: {reason}',
     datePlaceholder: 'dd/mm/yyyy',
     monthPlaceholder: 'mm/yyyy',
@@ -31898,7 +31898,7 @@ export const en = {
     pdfTooLarge: 'PDF file exceeds 25 MB.',
     pdfInvalidType: 'Only PDF or Word (.docx) files are supported.',
     docxConverting: 'Converting Word (.docx) file to A4 PDF...',
-    docxConvertedReady: 'Converted to A4 PDF ({pages} pages): {filename}',
+    docxConvertedReady: 'Converted to A4 PDF ({pagesWrong} pages): {filename}',
     docxDetectedVars: 'Detected {count} merge variables: {vars}',
     docxWarningBanner: 'Converted from .docx; please verify the PDF page layout before sending for signature.',
     docxWarningOpenPending: 'Could not verify your account yet; keeping the conversion warning here so you can retry opening.',
