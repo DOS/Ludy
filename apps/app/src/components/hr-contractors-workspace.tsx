@@ -725,6 +725,7 @@ export function HrContractorsWorkspace({
   initialDetailOverride?: HrContractorDetail | null | undefined;
 } = {}) {
   const t = useTranslations('hrPayroll.contractors');
+  const common = useTranslations('common');
   const [statusFilter, setStatusFilter] = useState<StatusFilter>('active');
   const [selectedId, setSelectedId] = useState<string | null>(initialDetailOverride?.id ?? null);
   const [formOpen, setFormOpen] = useState(false);
@@ -786,9 +787,16 @@ export function HrContractorsWorkspace({
       </div>
 
       {notice && (
-        <Notice className="mb-4" onClose={() => setNotice(null)}>
-          {notice}
-        </Notice>
+        <div className="mb-4">
+          <Notice>
+            <div className="flex items-center justify-between gap-2">
+              <span>{notice}</span>
+              <Button type="button" variant="ghost" size="sm" className={PHONE_TARGET} onClick={() => setNotice(null)}>
+                {common('close')}
+              </Button>
+            </div>
+          </Notice>
+        </div>
       )}
 
       {formOpen && (
