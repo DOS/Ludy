@@ -413,10 +413,20 @@ suite('HR Stage 15B deterministic attendance & approval digest reminders (#7127)
       [orgId, legalEntityId, employees.empOptIn, deptId],
     );
 
+    // Seed morning check-in logs on 2026-12-09 for L1 and delegate so this test isolates approval_digest only.
+    await sqlAdmin(
+      `INSERT INTO ludy_hr.attendance_log
+         (org_id, legal_entity_id, employee_id, work_date, checked_in_at, status)
+       VALUES ($1, $2, $3, '2026-12-09', '2026-12-09T08:30:00+07:00', 'missing_checkout'),
+              ($1, $2, $4, '2026-12-09', '2026-12-09T08:30:00+07:00', 'missing_checkout')`,
+      [orgId, legalEntityId, employees.l1, employees.delegate],
+    );
+
     const runRes = await exec<HrChatRemindersResult>('owner', 'hr.chat.reminders_run', {
       atIso: '2026-12-09T10:00:00+07:00',
     });
     // Expect 3 approval digests: L1 personal (count=1), delegate personal (count=1), owner via org Slack (count=2)
+    expect(runRes.attendanceQueued).toBe(0);
     expect(runRes.approvalDigestCandidates).toBe(3);
     expect(runRes.approvalDigestQueued).toBe(3);
 
