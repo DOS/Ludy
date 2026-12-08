@@ -653,6 +653,12 @@ services:
       # AI document readings that failed every attempt (#1998): more than this many in the window alert; 0 turns it off.
       PROBER_MAX_EXTRACTION_FAILURES: ${PROBER_MAX_EXTRACTION_FAILURES:-2}
       PROBER_EXTRACTION_WINDOW_SECONDS: ${PROBER_EXTRACTION_WINDOW_SECONDS:-3600}
+      # Free disk space (#7228), read from the prober's own filesystem (`/` is the host's Docker data root, where the
+      # volumes of db and the file store live): a path is low under this percent or these megabytes free; 0 turns a limit
+      # off, both 0 the check (a database hosted elsewhere). PROBER_DISK_PATHS: more absolute paths, comma-separated.
+      PROBER_MIN_DISK_FREE_PERCENT: ${PROBER_MIN_DISK_FREE_PERCENT:-10}
+      PROBER_MIN_DISK_FREE_MB: ${PROBER_MIN_DISK_FREE_MB:-2048}
+      PROBER_DISK_PATHS: ${PROBER_DISK_PATHS:-}
       ARCHIVE_LAG_SECONDS: ${ARCHIVE_LAG_SECONDS:-600}
       # The verification heartbeat outside the database (#2082): the newest marker the nightly verification wrote to the
       # worker's archive store, read from the store (the read-only `archive` volume, or the bucket); 0 turns it off.

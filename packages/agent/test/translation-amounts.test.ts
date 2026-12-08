@@ -3,7 +3,7 @@
 // Pure code compares the value (scale words applied), the currency and a lost scale; the segment is then refused as an invented number, with the same fixed code. Bilingual fixtures, and the sums that must stay.
 import { describe, expect, it } from 'vitest';
 import { checkSegment } from '../src/member-vy/meeting-translation.ts';
-import { amountsDisagree, parseAmountNumber } from '../src/member-vy/translation-amounts.ts';
+import { amountsDisagree, parseAmountNumber, swappedAmountGuard } from '../src/member-vy/translation-amounts.ts';
 
 const seg = (text: string) => ({ key: 'summary', text });
 
@@ -129,5 +129,26 @@ describe('amountsDisagree on long input', () => {
     expect(amountsDisagree('1 triệu' + ' '.repeat(60_000) + 'x 2 nghìn', '1 million' + ' '.repeat(60_000) + 'x 2 thousand')).toBe(false);
     expect(amountsDisagree('1 '.repeat(30_000), '1 '.repeat(30_000))).toBe(false);
     expect(performance.now() - started).toBeLessThan(3000);
+  });
+});
+
+describe('swappedAmountGuard (#7178): one source against many lines', () => {
+  const guard = swappedAmountGuard('Gói của khách là 2 triệu đồng một tháng, phí cài đặt 500.000 đồng.');
+  it('says yes for a line that keeps the digits of an amount of the source but changes its scale or currency', () => {
+    expect(guard('Gói của khách là 2 tỷ đồng một tháng.')).toBe(true);
+    expect(guard('Gói của khách là 2 triệu đô một tháng.')).toBe(true);
+    expect(guard('Gói của khách là 2 nghìn đồng một tháng.')).toBe(true);
+  });
+  it('says no for the amounts of the source, however they are written, and for a line with no amount or none that shares the source\'s digits', () => {
+    expect(guard('Gói của khách là 2 triệu đồng một tháng.')).toBe(false);
+    expect(guard('Gói của khách là 2tr đồng một tháng, phí cài đặt 500k.')).toBe(false);
+    expect(guard('Phí cài đặt 500.000 đồng.')).toBe(false);
+    expect(guard('Họp lại vào thứ sáu.')).toBe(false);
+    expect(guard('Gói 7 tỷ.')).toBe(false);
+  });
+  it('is silent when the source writes no amount it can read: spoken, slang or no scale', () => {
+    expect(swappedAmountGuard('Gói của khách là hai triệu đồng một tháng.')('Gói của khách là 2 tỷ đồng một tháng.')).toBe(false);
+    expect(swappedAmountGuard('Gói của khách là 2 củ một tháng.')('Gói của khách là 2 tỷ một tháng.')).toBe(false);
+    expect(swappedAmountGuard('Họp 3 lần.')('Họp 3 tỷ lần.')).toBe(false);
   });
 });

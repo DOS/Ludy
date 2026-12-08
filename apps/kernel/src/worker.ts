@@ -13,6 +13,7 @@ import type { OrderShipmentWorkerPayload } from '@ludy/mod-crm';
 import { postMessage, type WebhookTarget } from './alert.ts';
 import { REFRESH_SWEEP_MS, refreshChannels } from './channel-refresh.ts';
 import { RESEAL_SWEEP_MS, resealCredentials, unopenableKeysLog } from './credential-reseal.ts';
+import { runHrChatSweep } from './hr-chat-sweep.ts';
 import { resealSubjectKeys, unopenableSubjectKeysLog } from './subject-key-reseal.ts';
 import type { ExtractClient } from '@ludy/extract-contract';
 import { EINVOICE_DUE_PAGE, FINANCE_NOTIFYING_EVENTS, isMisaChannelProvider, MARKETPLACE_POLL_DUE_PAGE, PERIOD_CLOSING_SWEEP_MS, einvoiceDue, marketplacePollDue, type MarketplaceProvider, extractAndPropose, readMarketplaceFile, readMarketplaceIncomeFile, importPortalList, readStatementFile, recordExtractionFailure, recordStatementReadFailure, recordPortalListFailure, sweepPeriodClosing } from '@ludy/mod-finance';
@@ -3803,6 +3804,30 @@ export async function startWorker(deps: WorkerDeps): Promise<() => Promise<void>
     void resealSweep();
   }
 
+  let hrChatSweeping = false;
+  const hrChatBroker = channels && channels.broker.id !== 'none' ? channels.broker : null;
+  const hrChatSweep = async () => {
+    if (hrChatSweeping || stopped || !hrChatBroker) return;
+    hrChatSweeping = true;
+    try {
+      await runHrChatSweep({
+        runtime: deps.runtime,
+        workerDb: deps.workerDb,
+        broker: hrChatBroker,
+        publicUrl: deps.appUrl ?? deps.publicUrl ?? '',
+      });
+    } catch (error) {
+      console.error('[hr-chat] sweep', error instanceof Error ? error.name : typeof error);
+    } finally {
+      hrChatSweeping = false;
+    }
+  };
+  const hrChatTimer =
+    deps.runtime.installed('hr') && hrChatBroker ? setInterval(() => void hrChatSweep(), 30_000) : null;
+  if (hrChatTimer) {
+    hrChatTimer.unref();
+  }
+
   // Meetings (#2579): the shred references of meetings a person deleted are written to the archive store, and the ciphertext objects and file rows of every
   // deleted or expired meeting are removed, every minute; after a restore, the references delete again what the restore brought back (ADR-0017 section 8).
   // Each pass catches its own errors: a store that is down is tried again on the next one.
@@ -5505,6 +5530,7 @@ export async function startWorker(deps: WorkerDeps): Promise<() => Promise<void>
     if (refreshTimer) clearInterval(refreshTimer);
     if (calendarTimer) clearInterval(calendarTimer);
     if (resealTimer) clearInterval(resealTimer);
+    if (hrChatTimer) clearInterval(hrChatTimer);
     if (meetingsTimer) clearInterval(meetingsTimer);
     if (metricsTimer) clearInterval(metricsTimer);
     if (sizeTimer) clearInterval(sizeTimer);

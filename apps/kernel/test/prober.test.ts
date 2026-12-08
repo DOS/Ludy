@@ -8,6 +8,7 @@ import { createS3Client } from '@ludy/kernel-runtime';
 import {
   EXIT,
   checkAuth,
+  checkDisk,
   checkVerifyMarker,
   describeMarkerCheck,
   evaluateHealth,
@@ -383,7 +384,7 @@ describe('prober configuration', () => {
     expect(loadProberConfig({ LUDY_MODULES: 'crm' }).modules).toEqual(['kernel', 'crm']);
     expect(() => loadProberConfig({ LUDY_MODULES: 'finanse' })).toThrow(/LUDY_MODULES/);
     const readHealth = vi.fn(async () => healthy);
-    const config = { ...loadProberConfig({ LUDY_MODULES: 'finance' }), databaseUrl: 'postgres://prober@db.test/ludy' };
+    const config = { ...loadProberConfig({ LUDY_MODULES: 'finance', PROBER_MIN_DISK_FREE_PERCENT: '0', PROBER_MIN_DISK_FREE_MB: '0' }), databaseUrl: 'postgres://prober@db.test/ludy' };
     await probeOnce(config, { log: () => {}, error: () => {}, readHealth });
     expect(readHealth).toHaveBeenCalledWith('postgres://prober@db.test/ludy', 3600, ['kernel', 'finance'], 3600);
   });
@@ -1237,5 +1238,85 @@ describe('WORM verification marker (#2082)', () => {
     expect((await run(storeOf(batch), twoDays)).code).toBe(EXIT.unhealthy);
     // Nothing archived yet: nothing to verify.
     expect(await run(storeOf({}))).toEqual({ code: EXIT.ok, finding: null });
+  });
+});
+
+describe('the disk space check (#7228)', () => {
+  const GIB = 1024 ** 3;
+  const disk = { paths: ['/'], minFreePercent: 10, minFreeBytes: 2048 * 1024 * 1024 };
+  // A 50 GiB filesystem with `freeGib` GiB free, in 4 KiB blocks.
+  const fs = (freeGib: number) => async () => ({ bsize: 4096, blocks: (50 * GIB) / 4096, bavail: (freeGib * GIB) / 4096 });
+
+  it('reads the defaults, lets either limit be turned off and refuses a path that is not absolute', () => {
+    expect(loadProberConfig({}).disk).toEqual({ paths: ['/'], minFreePercent: 10, minFreeBytes: 2048 * 1024 * 1024 });
+    expect(loadProberConfig({ PROBER_MIN_DISK_FREE_PERCENT: '', PROBER_MIN_DISK_FREE_MB: '' }).disk).toMatchObject({ minFreePercent: 10 });
+    expect(loadProberConfig({ PROBER_MIN_DISK_FREE_PERCENT: '0' }).disk).toMatchObject({ minFreePercent: 0, minFreeBytes: 2048 * 1024 * 1024 });
+    expect(loadProberConfig({ PROBER_MIN_DISK_FREE_PERCENT: '0', PROBER_MIN_DISK_FREE_MB: '0' }).disk).toBeUndefined();
+    expect(loadProberConfig({ PROBER_DISK_PATHS: ' /data , /var/lib/docker,' }).disk?.paths).toEqual(['/data', '/var/lib/docker']);
+    expect(() => loadProberConfig({ PROBER_DISK_PATHS: 'data' })).toThrow(/PROBER_DISK_PATHS/);
+    expect(() => loadProberConfig({ PROBER_MIN_DISK_FREE_PERCENT: '95' })).toThrow(/PROBER_MIN_DISK_FREE_PERCENT/);
+  });
+
+  it('stays silent while every path has room, and when the check is off', async () => {
+    expect(await checkDisk(disk, { statfs: fs(30) })).toBeNull();
+    expect(await checkDisk(undefined, { statfs: fs(0) })).toBeNull();
+    expect(await checkDisk({ ...disk, minFreePercent: 0, minFreeBytes: 0 }, { statfs: fs(0) })).toBeNull();
+    // A pseudo filesystem that reports no blocks has nothing to run out of.
+    expect(await checkDisk(disk, { statfs: async () => ({ bsize: 4096, blocks: 0, bavail: 0 }) })).toBeNull();
+  });
+
+  it('raises a finding under the percent limit, under the size limit, and names the path and the sizes', async () => {
+    const percent = await checkDisk(disk, { statfs: fs(4) });
+    expect(percent).toEqual({ check: 'disk', value: 8, threshold: 10, message: expect.stringContaining('/ has 4.0 GiB free of 50.0 GiB (8.0%, limit 10% or 2.0 GiB)') });
+    // 1 GiB free of 50 is under both; 3 GiB free of a 20 GiB disk (15%) is over the percent and over 2 GiB: silent.
+    expect(await checkDisk({ ...disk, minFreePercent: 0 }, { statfs: fs(1) })).toMatchObject({ check: 'disk', value: 2, threshold: null });
+    expect(await checkDisk({ ...disk, minFreeBytes: 0 }, { statfs: fs(6) })).toBeNull();
+    expect(await checkDisk({ ...disk, minFreePercent: 0 }, { statfs: fs(3) })).toBeNull();
+  });
+
+  it('reports every low path, the lowest share first in value, and an unreadable path by its error code only', async () => {
+    const reads: Record<string, number> = { '/a': 40, '/b': 3, '/c': 1 };
+    const finding = await checkDisk({ ...disk, paths: ['/a', '/b', '/c', '/gone'] }, {
+      statfs: async (path) => {
+        if (path === '/gone') throw Object.assign(new Error("ENOENT: no such file or directory, statfs '/gone'"), { code: 'ENOENT' });
+        return fs(reads[path] ?? 0)();
+      },
+    });
+    expect(finding?.value).toBe(2);
+    expect(finding?.message).toContain('/b has 3.0 GiB free');
+    expect(finding?.message).toContain('/c has 1.0 GiB free');
+    expect(finding?.message).not.toContain('/a has');
+    expect(finding?.message).toContain('/gone cannot be read (ENOENT)');
+    expect(finding?.message).not.toContain('no such file');
+    const unreadable = await checkDisk(disk, { statfs: async () => { throw new Error('boom /secret/path'); } });
+    expect(unreadable).toMatchObject({ check: 'disk', value: null, message: expect.stringContaining('/ cannot be read (error)') });
+    expect(unreadable?.message).not.toContain('secret');
+  });
+
+  it('alerts with the other findings, resolves, and still alerts when the database cannot be read', async () => {
+    const io = capture();
+    const hook = webhook();
+    const cfg = config({ disk });
+    expect(await probeOnce(cfg, { ...io, fetch: hook.fetch, readHealth: async () => healthy, statfs: fs(30) })).toBe(EXIT.ok);
+    expect(hook.calls).toHaveLength(0);
+
+    const low = await probeOnce(cfg, { ...io, fetch: hook.fetch, readHealth: async () => ({ ...healthy, worker_heartbeat_age_seconds: 900 }), statfs: fs(4) });
+    expect(low).toBe(EXIT.unhealthy);
+    expect(hook.body().ludy.findings.map((f: { check: string }) => f.check).sort()).toEqual(['disk', 'heartbeat']);
+    expect(io.err.some((l) => l.startsWith('[prober] FAIL disk: '))).toBe(true);
+
+    const down = capture();
+    const hook2 = webhook();
+    const outage = await probeOnce(cfg, {
+      ...down,
+      fetch: hook2.fetch,
+      readHealth: async () => {
+        throw new Error('connect ECONNREFUSED 10.0.0.5:5432');
+      },
+      statfs: fs(1),
+    });
+    expect(outage).toBe(EXIT.probeFailed);
+    expect(hook2.body().ludy.findings.map((f: { check: string }) => f.check)).toEqual(['probe', 'disk']);
+    expect(down.err.filter((l) => l.includes('FAIL disk'))).toHaveLength(1);
   });
 });

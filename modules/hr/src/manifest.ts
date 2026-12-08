@@ -154,6 +154,29 @@ export const hrManifest = defineModule({
         'created_by',
         'created_at',
       ]),
+      // HR Stage 15 org-level Telegram Bot & Slack webhook notification channels (#7126).
+      chat_channel: columns(['org_id', 'id', 'kind', 'label', 'enabled', 'saved_by', 'created_at', 'updated_at']),
+      // HR Stage 15 sealed channel credentials (#7126): definer-only, opened by the worker's job (the API seals and never opens).
+      chat_channel_target: columns(['org_id', 'id', 'channel_id', 'key_id', 'sealed_at'], { envelope: 'sensitive' }),
+      // HR Stage 15 PDPL-safe link-only chat delivery log (#7126): no salary, tax, or bank values.
+      chat_delivery: columns([
+        'org_id',
+        'id',
+        'channel_id',
+        'recipient_user_id',
+        'kind',
+        'dedupe_key',
+        'deep_link_path',
+        'summary_meta',
+        'status',
+        'attempts',
+        'next_attempt_at',
+        'attempt_started_at',
+        'http_status',
+        'last_error_code',
+        'created_at',
+        'sent_at',
+      ]),
       // OT compensatory leave credit/debit ledger per employee (#6009 Stage 9A): hours_delta holds plain hour counts (no money or PII), note cleared on employee erasure.
       comp_off_entry: columns(
         ['org_id', 'id', 'legal_entity_id', 'employee_id', 'hours_delta', 'source_kind', 'overtime_request_id', 'leave_request_id', 'work_date', 'expires_on', 'status', 'created_by', 'created_at', 'updated_at'],
@@ -395,6 +418,11 @@ export const hrManifest = defineModule({
       leave_request: columns(
         ['org_id', 'id', 'legal_entity_id', 'employee_id', 'department_id', 'month', 'start_on', 'end_on', 'kind', 'days', 'status', 'l1_approver_user_id', 'l1_acted_at', 'final_acted_by', 'final_acted_at', 'payroll_leave_entry_id', 'created_by', 'created_at', 'updated_at'],
         { reason: 'pii', decision_note: 'pii', hospital_discharge_on: 'pii', bhxh_certificate_no: 'pii' },
+      ),
+      // HR Stage 15 employee self-service Telegram opt-in and PDPL consent links (#7126).
+      member_chat_link: columns(
+        ['org_id', 'id', 'user_id', 'channel_id', 'kind', 'consent_given_at', 'revoked_at', 'created_at', 'updated_at'],
+        { external_chat_id: 'contact' },
       ),
       // Employee offboarding checklist tasks linking Stage 6C assets, workspace access revocation, and final leave/severance settlement (#5425 Stage 8D).
       // `settlement_amount` stays `internal` in the global bare-column map (`audit-facts.test.ts`): commands omit raw `settlement_amount` from `ctx.audit` so employee figures never enter WORM `audit_event`.
@@ -653,6 +681,8 @@ export const hrManifest = defineModule({
     // Lightweight recruiting candidates and job openings (#3425): edited by owners and admins, audited as commands.
     { type: 'hr.candidate', table: 'candidate', legalEntityScoped: true, audit: 'command' },
     { type: 'hr.candidate_email_delivery', table: 'candidate_email_delivery', legalEntityScoped: true, audit: 'command' },
+    { type: 'hr.chat_channel', table: 'chat_channel', legalEntityScoped: false, audit: 'command' },
+    { type: 'hr.chat_delivery', table: 'chat_delivery', legalEntityScoped: false, audit: 'command' },
     { type: 'hr.comp_off_entry', table: 'comp_off_entry', legalEntityScoped: true, audit: 'command' },
     { type: 'hr.contract_addendum', table: 'contract_addendum', legalEntityScoped: true, audit: 'command' },
     // Departments per legal entity (#3412): edited and archived by commands, so it is their audit target.
@@ -671,6 +701,7 @@ export const hrManifest = defineModule({
     { type: 'hr.kpi_commission_entry', table: 'kpi_commission_entry', legalEntityScoped: true, audit: 'command' },
     { type: 'hr.leave_carryover_entry', table: 'leave_carryover_entry', legalEntityScoped: true, audit: 'command' },
     { type: 'hr.leave_request', table: 'leave_request', legalEntityScoped: true, audit: 'command' },
+    { type: 'hr.member_chat_link', table: 'member_chat_link', legalEntityScoped: false, audit: 'command' },
     { type: 'hr.offboarding_task', table: 'offboarding_task', legalEntityScoped: true, audit: 'command' },
     { type: 'hr.okr_key_result', table: 'okr_key_result', legalEntityScoped: true, audit: 'command' },
     { type: 'hr.okr_objective', table: 'okr_objective', legalEntityScoped: true, audit: 'command' },

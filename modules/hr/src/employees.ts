@@ -1001,12 +1001,19 @@ export const employeeErase = defineCommand({
       'updated_at',
     ]),
     tableWrite(hrManifest.tables, 'ludy_hr', 'pit_finalization_item', ['authorization_status', 'certificate_03_ref', 'employee_note', 'hr_note', 'erased_at', 'updated_at']),
+    tableWrite(hrManifest.tables, 'ludy_hr', 'member_chat_link', ['revoked_at', 'updated_at']),
     // The person's key, deleted by ludy_kernel.subject_key_shred.
     tableWrite(kernelManifest.tables, 'ludy_kernel', 'subject_key', ['ref']),
   ],
   handler: async (ctx, input): Promise<HrEmployeeErased> => {
     await lockEmployeeErasure(ctx.trx, ctx.orgId, input.employeeId);
     const employee = await loadEmployee(ctx, input.employeeId);
+    const empUserBeforeErase = await ctx.trx
+      .selectFrom('ludy_hr.payroll_employee')
+      .select('user_id')
+      .where('org_id', '=', ctx.orgId)
+      .where('id', '=', input.employeeId)
+      .executeTakeFirst();
     if (employee.status !== 'ended' || employee.ended_on === null) {
       throw new DomainError('HR_EMPLOYEE_NOT_ENDED', 409, 'Chỉ xóa được hồ sơ của nhân viên đã nghỉ việc');
     }
@@ -1685,6 +1692,18 @@ export const employeeErase = defineCommand({
       .where('erased_at', 'is', null)
       .returning('id')
       .execute();
+    if (empUserBeforeErase?.user_id) {
+      await ctx.trx
+        .updateTable('ludy_hr.member_chat_link')
+        .set({
+          revoked_at: sql`COALESCE(revoked_at, ${ctx.now})`,
+          updated_at: ctx.now,
+        })
+        .where('org_id', '=', ctx.orgId)
+        .where('user_id', '=', empUserBeforeErase.user_id)
+        .where('revoked_at', 'is', null)
+        .execute();
+    }
     const { rows } = await sql<{ n: number }>`SELECT ludy_kernel.subject_key_shred(ARRAY[${subjectOf(input.employeeId)}]::text[]) AS n`.execute(ctx.trx);
     const shreddedKeys = Number(rows[0]?.n ?? 0);
     ctx.audit({

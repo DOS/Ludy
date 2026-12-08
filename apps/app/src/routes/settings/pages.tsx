@@ -84,7 +84,7 @@ export function SettingsOrgPage() {
             <Card className="block p-4">
               <p className="text-sm font-medium text-muted-foreground">{t('taxProfile')}</p>
               <dl className="mt-3 space-y-3 text-sm">
-                <TaxCodeField key={`tax-code:${org.slug}:${org.taxCode ?? ''}`} taxCode={org.taxCode ?? null} canManage={canManage} />
+                <TaxCodeField key={`tax-code:${org.slug}:${org.taxCode ?? ''}`} taxCode={org.taxCode ?? null} canManage={canManage} name={org.name} address={org.address ?? null} />
                 <VatFilingPeriodField key={`vat-filing-period:${org.slug}:${org.vatFilingPeriod ?? ''}`} period={org.vatFilingPeriod ?? null} canManage={canManage} />
                 <TaxCalendarField key={`tax-calendar:${org.slug}`} canManage={canManage} />
               </dl>

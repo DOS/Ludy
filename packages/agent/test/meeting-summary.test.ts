@@ -796,6 +796,35 @@ describe('a date with day and month swapped, or a weekday nobody said (#7180)', 
   });
 });
 
+describe('an amount that keeps the digits of one said but changes its scale or currency (#7178)', () => {
+  const said = [seg(0, 20, 'Nam', 'Gói của khách A là 2 triệu đồng một tháng, gửi báo giá trước ngày 3/5.')];
+  const run = (body: Record<string, unknown>) => checkSummary(JSON.stringify({ summary: '', decisions: [], items: [], ...body }), said);
+
+  it('removes a decision or an item title with "2 tỷ", "2 triệu đô" or "2 nghìn đồng" for the said "2 triệu đồng", and keeps the faithful one', () => {
+    const out = run({
+      decisions: ['Chốt gói 2 tỷ một tháng.', 'Chốt gói 2 triệu đồng một tháng.', 'Chốt gói 2 triệu đô một tháng.', 'Chốt gói 2 nghìn đồng một tháng.'],
+      items: [{ title: 'Gửi báo giá gói 2 tỷ cho khách A', who: 'Nam', when: '', seconds: 5 }],
+    });
+    expect(out.decisions).toEqual(['Chốt gói 2 triệu đồng một tháng.']);
+    expect(out.items).toEqual([]);
+    expect(out.dropped).toBe(4);
+  });
+
+  it('holds the lines Vy adds to the recorder\'s notes to the same rule, judged against the moment they cite', () => {
+    const out = checkEnhanced(
+      JSON.stringify({ sections: [{ key: 'all', lines: [{ note: 1 }, { text: 'Gói của khách là 2 triệu đồng một tháng.', seconds: 5 }, { text: 'Gói của khách là 2 tỷ đồng một tháng.', seconds: 5 }] }] }),
+      said,
+      ['họp khách A'],
+    );
+    const lines = (out.enhanced.sections[0] as { lines: Array<{ own: boolean; text: string }> }).lines;
+    expect(lines.map((l) => [l.own, l.text])).toEqual([
+      [true, 'họp khách A'],
+      [false, 'Gói của khách là 2 triệu đồng một tháng.'],
+    ]);
+    expect(out.dropped).toBe(1);
+  });
+});
+
 describe('a negation dropped or added (#7179)', () => {
   const said = [
     seg(0, 20, 'Lan', 'Về hợp đồng thì bên em chưa chốt, chờ khách phản hồi.'),
