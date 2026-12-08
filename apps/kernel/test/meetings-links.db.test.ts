@@ -221,8 +221,11 @@ suite('meeting links on PostgreSQL (#2587)', () => {
       { partyId: named, name: 'Công ty Chỉ Được Nhắc', mentions: 1, invited: false },
     ]);
 
-    // A linked contact is left out, and a meeting with a deal is offered none.
+    // A linked contact is left out, but its open deal is still offered (the contact is the natural first click, #7441); a meeting with a deal is offered none.
     await exec('recorder', 'meetings.link.add', { meetingId: m, kind: 'party', targetId: invited });
+    const contactOnly = await query<MeetingLinkSuggested>('recorder', 'meetings.link.suggest', { meetingId: m });
+    expect(contactOnly.parties.map((p) => p.partyId)).toEqual([named]);
+    expect(contactOnly.deals).toEqual([{ dealId: invitedDeal, title: 'Gói kế toán năm', partyId: invited, partyName: 'Công ty Lời Mời', invited: true }]);
     await exec('recorder', 'meetings.link.add', { meetingId: m, kind: 'deal', targetId: invitedDeal });
     const third = await query<MeetingLinkSuggested>('recorder', 'meetings.link.suggest', { meetingId: m });
     expect(third.parties.map((p) => p.partyId)).toEqual([named]);
