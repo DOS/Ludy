@@ -61,7 +61,7 @@ export const ITEM_ORDER: Partial<Record<AppId, readonly string[]>> = {
   teamwork: ['tasks', 'projects', 'notes', 'meetings'],
   engage: ['social/inbox', 'contacts', 'deals', 'social', 'bookings', 'ads', 'email', 'reports'],
   finance: ['accounting', 'inbox', 'sales-invoices', 'vendors', 'bank', 'vat', 'stock', 'journal'],
-  sign: ['sign/envelopes', 'sign/verify'],
+  sign: ['sign/envelopes', 'sign/templates', 'sign/verify', 'sign/settings'],
 };
 
 // Every app with its groups, each in the order its first item appears in the manifests, unless GROUP_ORDER fixes it. An item a manifest flags `more` leaves its group for the app's last group, `more` (#4790),
@@ -190,7 +190,6 @@ export const TAB_GROUPS: readonly TabGroup[] = [
   // Bảng lương (lean nav F6, #4796): the payroll, its declarations, the bank templates of the salary file. Managers only, as the items were: the strip shows only the tabs the role may open.
   { menu: 'hr/payroll', tabs: [{ path: 'hr/payroll', label: 'payroll' }, { path: 'hr/declarations', label: 'declarations' }, { path: 'hr/bank-templates', label: 'bankTemplates' }] },
   { menu: 'ads', tabs: [{ path: 'ads', label: 'adsFigures' }, { path: 'ads/campaigns', label: 'adsCampaigns' }] },
-  { menu: 'sign/envelopes', tabs: [{ path: 'sign/envelopes', label: 'signEnvelopes' }, { path: 'sign/templates', label: 'signTemplates' }] },
 ];
 
 // The tab group a screen is a tab of: the path after /o/<slug>/, exactly (a screen under a tab, a post or an invoice, is not one).

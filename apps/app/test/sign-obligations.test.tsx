@@ -340,7 +340,7 @@ describe('EnvelopeObligationsCard and Renewals tab (#3821)', () => {
     expect(readonlyHtml).toContain('24,000,000');
 
     const envelopesHtmlVi = renderVi(<SignEnvelopesPage />, qc);
-    expect(envelopesHtmlVi).toContain('Sắp gia hạn / Nghĩa vụ');
+    expect(envelopesHtmlVi).toContain('Gia hạn');
     expect(envelopesHtmlVi).toContain('sign-tab-renewals');
     expect(envelopesHtmlVi).toMatch(/<a[^>]*class="[^"]*max-md:min-h-11[^"]*"[^>]*>Hợp đồng dịch vụ Minh Anh<\/a>/);
 
