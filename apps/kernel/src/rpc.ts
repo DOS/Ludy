@@ -40,7 +40,7 @@ import {
   type GithubLinkPrepareResult,
   type GithubTaskLinkView,
 } from '@ludy/kernel-contract';
-import type { BankAccountSuggestRead, BankLineVoucher, MarketplaceColumnsStatus, AdAccountView, AdsChange, AdsChangeRequest, ConversationDetail, ConversationListed, BankPayrollMatch, BankSignDepositMatch, ConversationEvent, EInvoiceConnection, EInvoiceCorrectionRate, MisaAmisConnection, EInvoiceReasonSource, StockSurplusSource, StockCostingView, StockTransferSuggestSource, EInvoiceSeriesTemplate, ChatPreview, CashForecast, FinanceExpenseVariance, FinanceUnusualEntries, FinanceHomeMoney, FinanceOverview, HouseholdQtt, MonthClose, YearEnd, FxRevaluation, FollowupDraft, HrPayslip, HrRunSheet, HrRunSummary, MarketplaceBalance, MarketplaceConnection, MarketplaceFacts, SupplierPayableList, PaymentReminderDraft, TodayList, VatLateSource, VatWorkingSource, WeeklyFigures } from '@ludy/kernel-contract';
+import type { BankAccountSuggestRead, BankLineVoucher, MarketplaceColumnsStatus, AdAccountView, AdsChange, AdsChangeRequest, ConversationDetail, ConversationListed, BankPayrollMatch, BankSignDepositMatch, ConversationEvent, EInvoiceConnection, EInvoiceCorrectionRate, MisaAmisConnection, EInvoiceReasonSource, StockSurplusSource, StockCostingView, StockTransferSuggestSource, StockLotExpiringResult, EInvoiceSeriesTemplate, ChatPreview, CashForecast, FinanceExpenseVariance, FinanceUnusualEntries, FinanceHomeMoney, FinanceOverview, HouseholdQtt, MonthClose, YearEnd, FxRevaluation, FollowupDraft, HrPayslip, HrRunSheet, HrRunSummary, MarketplaceBalance, MarketplaceConnection, MarketplaceFacts, SupplierPayableList, PaymentReminderDraft, TodayList, VatLateSource, VatWorkingSource, WeeklyFigures } from '@ludy/kernel-contract';
 import { briefAnswer } from './today-brief.ts';
 import { weeklyAnswer } from './today-weekly.ts';
 import { CalDavAdapter, calDavSecretOf, type CalendarAdapter, type MeetingPlatformAdapter, BlueskyError, ConnectorError, MeetingPlatformConsentError, MeetingPlatformError, hasOAuth, blueskyLogin, connectBluesky, connectDiscord, connectMastodon, connectTelegram, connectWhatsApp, connectWordPress, discordLogin, mastodonLogin, telegramLogin, whatsappLogin, wordpressLogin, newOAuthAttempt, oauthStateComments, oauthStateHash, sandbox, sandboxNoticeBody, type OAuthConnector } from '@ludy/channel';
@@ -257,6 +257,7 @@ import { einvoiceRateAi, explainCorrectionRate } from './einvoice-rate-ai.ts';
 import { explainSurplus, stockSurplusAi } from './stock-surplus-ai.ts';
 import { explainStockCosting, stockCostingAi } from './stock-costing-ai.ts';
 import { stockTransferAi, suggestStockTransferWithLy } from './stock-transfer-ai.ts';
+import { stockExpiryAi, summarizeStockExpiryWithLy } from './stock-expiry-ai.ts';
 import { einvoiceReasonAi, suggestCorrectionReason } from './einvoice-reason-ai.ts';
 import { crmFollowupAi, draftCrmFollowup } from './crm-followup-ai.ts';
 import { meetingBriefAi, prepareMeetingBrief } from './crm-meeting-brief-ai.ts';
@@ -1158,6 +1159,10 @@ export function createRpcHandler(
   );
   const stockTransferCoworker = stockTransferAi(
     conversationReader?.stockTransferSuggest ? { stockTransferSuggest: conversationReader.stockTransferSuggest.bind(conversationReader) } : null,
+    suggestionBudget(),
+  );
+  const stockExpiryCoworker = stockExpiryAi(
+    conversationReader?.stockExpiryAlert ? { stockExpiryAlert: conversationReader.stockExpiryAlert.bind(conversationReader) } : null,
     suggestionBudget(),
   );
 
@@ -2786,6 +2791,8 @@ export function createRpcHandler(
               ),
             ),
           ),
+          chatStatus: os.hr.payroll.payslips.chatStatus.handler(hrQuery('hr.payslip.chat_status')),
+          chatNotify: os.hr.payroll.payslips.chatNotify.handler(hrCommand('hr.payslip.chat_notify')),
         },
       },
       policies: {
@@ -3071,6 +3078,8 @@ export function createRpcHandler(
         test: os.hr.chat.test.handler(({ context, input }) =>
           hrChatScope(context, (scope) => testHrChatChannel(hrChat(), scope, input)),
         ),
+        remindersPreview: os.hr.chat.remindersPreview.handler(hrQuery('hr.chat.reminders_preview')),
+        remindersRun: os.hr.chat.remindersRun.handler(hrCommand('hr.chat.reminders_run')),
       },
     },
     notes: {
@@ -6663,6 +6672,12 @@ export function createRpcHandler(
       },
       moves: {
         list: os.stock.moves.list.handler(({ context, input }) => inFinance(context, (orgId, actor) => runtime.query('finance.stock_move.list', input, { actor, orgId }))),
+        record: os.stock.moves.record.handler(({ context, input }) =>
+          inFinance(context, (orgId, actor) => {
+            const { idempotencyKey, ...rest } = input;
+            return runtime.execute('finance.stock_move.record', rest, { actor, orgId, idempotencyKey });
+          }),
+        ),
         reverse: os.stock.moves.reverse.handler(({ context, input }) => inFinance(context, (orgId, actor) => runtime.execute('finance.stock_move.reverse', input, { actor, orgId }))),
         return: os.stock.moves.return.handler(({ context, input }) =>
           inFinance(context, (orgId, actor) => {
@@ -6727,6 +6742,26 @@ export function createRpcHandler(
           inFinance(context, async (orgId, actor) => {
             const source = await runtime.query<StockTransferSuggestSource>('finance.stock_transfer.suggest_source', input ?? {}, { actor, orgId });
             return suggestStockTransferWithLy(stockTransferCoworker, orgId, actor.userId, source, input?.lang ?? 'vi');
+          }),
+        ),
+      },
+      lots: {
+        list: os.stock.lots.list.handler(({ context, input }) => inFinance(context, (orgId, actor) => runtime.query('finance.stock_lot.list', input ?? {}, { actor, orgId }))),
+        save: os.stock.lots.save.handler(({ context, input }) => inFinance(context, (orgId, actor) => runtime.execute('finance.stock_lot.save', input, { actor, orgId }))),
+        fefoPlan: os.stock.lots.fefoPlan.handler(({ context, input }) => inFinance(context, (orgId, actor) => runtime.query('finance.stock_lot.fefo_plan', input, { actor, orgId }))),
+        expiring: os.stock.lots.expiring.handler(({ context, input }) => inFinance(context, (orgId, actor) => runtime.query('finance.stock_lot.expiring', input ?? {}, { actor, orgId }))),
+        expiryAlert: os.stock.lots.expiryAlert.handler(({ context, input }) =>
+          inFinance(context, async (orgId, actor) => {
+            const source = await runtime.query<StockLotExpiringResult>(
+              'finance.stock_lot.expiring',
+              {
+                ...(input?.legalEntityId ? { legalEntityId: input.legalEntityId } : {}),
+                ...(input?.warehouseId ? { warehouseId: input.warehouseId } : {}),
+                ...(input?.warnDays ? { warnDays: input.warnDays } : {}),
+              },
+              { actor, orgId },
+            );
+            return summarizeStockExpiryWithLy(stockExpiryCoworker, orgId, actor.userId, source, input?.lang ?? 'vi');
           }),
         ),
       },

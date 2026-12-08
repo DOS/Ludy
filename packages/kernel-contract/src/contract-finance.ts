@@ -154,11 +154,21 @@ import {
   zStockCountListInput,
   zStockCountPreviewInput,
   zStockCountPreviewRow,
+  zStockExpiryAlertInput,
+  zStockExpiryAlertResult,
   zStockItem,
   zStockItemInput,
+  zStockLot,
+  zStockLotExpiringInput,
+  zStockLotExpiringResult,
+  zStockLotFefoPlan,
+  zStockLotFefoPlanInput,
+  zStockLotListInput,
+  zStockLotSaveInput,
   zStockLowInput,
   zStockLowItem,
   zStockMove,
+  zStockMoveRecord,
   zStockMoveReturn,
   zStockMoveReverse,
   zStockOpeningCheck,
@@ -172,6 +182,7 @@ import {
   zStockReportInput,
   zStockReportRow,
   zStockSetting,
+  zStockSettingSet,
   zStockSuggested,
   zStockSuggestInput,
   zStockSurplusNote,
@@ -852,6 +863,8 @@ export const financeContractParts = {
     },
     moves: {
       list: oc.input(z.object({ itemId: zId, limit: z.number().int().min(1).max(500).optional(), warehouseId: zId.optional() })).output(z.array(zStockMove)),
+      // Records a manual stock-in or stock-out move (#7042), optionally scoped to a warehouse and lot.
+      record: oc.input(zStockMoveRecord.extend({ idempotencyKey: zId })).output(z.object({ id: zId })),
       // The correction of a move: a reversing move of the opposite quantity. STOCK_MOVE_NOT_FOUND (404), STOCK_MOVE_IS_REVERSAL and STOCK_MOVE_REVERSED (409).
       reverse: oc.input(zStockMoveReverse).output(z.object({ id: zId })),
       // A partial return of the goods of a sale (#3712, a document line or a delivered CRM order line; not a marketplace order line): a stock-in of the same item naming the sale's stock-out, today's date, priced by the month close like any return in; no entry is posted.
@@ -884,10 +897,10 @@ export const financeContractParts = {
     // none), to copy or send from the person's own mail. STOCK_ITEM_NOT_FOUND and PARTY_NOT_FOUND (404), STOCK_ITEM_ENTITY_MISMATCH and STOCK_ITEM_INACTIVE (422/409).
     suggest: oc.input(zStockSuggestInput).output(zStockSuggested),
     low: oc.input(zStockLowInput.optional()).output(z.array(zStockLowItem)),
-    // How many days a supplier takes to deliver (#2685): every role reads (14 until the org sets another), owners and admins set (R1, audited).
+    // How many days a supplier takes to deliver (#2685) and early expiry warning window (#7042): every role reads, owners and admins set (R1, audited).
     settings: {
       get: oc.output(zStockSetting),
-      set: oc.input(zStockSetting).output(zStockSetting),
+      set: oc.input(zStockSettingSet).output(zStockSetting),
     },
     // Per-entity fiscal-year costing method (#7039, Refs #2525): monthly_weighted_average (default), moving_average, or fifo.
     // Every role reads and asks Ly for a plain-language explanation; owners and admins set (R2, audited), locked once any month in that fiscal year is closed (STOCK_COSTING_YEAR_LOCKED, 409).
@@ -914,6 +927,14 @@ export const financeContractParts = {
       cancel: oc.input(zStockTransferIdInput).output(z.object({ id: zId })),
       reverse: oc.input(zStockTransferReverseInput).output(z.object({ id: zId, moves: z.number().int().min(2) })),
       suggest: oc.input(zStockTransferSuggestInput.optional()).output(zStockTransferSuggestResult),
+    },
+    // Optional lot and expiry tracking, FEFO pick planning, and expiry warnings (#7042, Refs #2525, #2499; Build 14d).
+    lots: {
+      list: oc.input(zStockLotListInput.optional()).output(z.array(zStockLot)),
+      save: oc.input(zStockLotSaveInput).output(z.object({ id: zId })),
+      fefoPlan: oc.input(zStockLotFefoPlanInput).output(zStockLotFefoPlan),
+      expiring: oc.input(zStockLotExpiringInput.optional()).output(zStockLotExpiringResult),
+      expiryAlert: oc.input(zStockExpiryAlertInput.optional()).output(zStockExpiryAlertResult),
     },
     reorderDraft: oc.input(zStockReorderAsk).output(zStockReorderDraft),
     // Counts of stock (#2513 part b), newest first (every role reads). create makes a draft with what was counted (owners, admins, members; STOCK_COUNT_FUTURE (422), STOCK_COUNT_CLOSED,

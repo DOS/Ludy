@@ -2,17 +2,78 @@
 // The approved payments to suppliers waiting for the bank (#3113 S3b-2, #3700), for owners and admins: pick the payments and download one bank file (xlsx) to upload to the bank. Ludy never moves money.
 // A sensitive read: it needs a second factor used in the last 5 minutes (the StepUpPrompt repeats the refused request). A refusal that belongs to one payment is shown on that payment's own row
 // (by its id, never a holder, a number or an amount); a payment that already has a file asks for a confirmation before a second one is made, and that confirmation is audited.
+// An approved payment can be cancelled with a reason (#7272, finance.supplier_payment.cancel, R2); a payment stopped because the supplier's account changed is listed so it can be asked for again.
 import { useMutation, useQuery } from '@tanstack/react-query';
-import { useState } from 'react';
+import { useRef, useState } from 'react';
 import { useTranslations } from 'use-intl';
 import type { SupplierPayment } from '@ludy/kernel-contract';
 import { Button } from '@ludy/ui/components/button';
 import { Checkbox } from '@ludy/ui/components/checkbox';
+import { Input } from '@ludy/ui/components/input';
+import { PaymentConfirm } from './supplier-payment-confirm.tsx';
 import { StepUpPrompt } from './two-factor.tsx';
 import { ErrorText } from './ui.tsx';
 import { apiFetch, errorMessage, isStepUpRequired, orpc, queryClient } from '../lib/api.ts';
 import { ApiError } from '../lib/errors.ts';
 import { useFormat } from '../i18n/provider.tsx';
+
+// One approved payment's cancel: a button, then a short form that asks for the reason (kept in the books, not in the audit). Focus moves into the form and returns to the button when it closes.
+export function PaymentCancel({ payment, name, onCancelled, defaultOpen = false }: { payment: SupplierPayment; name: string; onCancelled?: (paymentId: string) => void; defaultOpen?: boolean }) {
+  const t = useTranslations('vendors.payments');
+  const [open, setOpen] = useState(defaultOpen);
+  const [reason, setReason] = useState('');
+  const trigger = useRef<HTMLButtonElement>(null);
+  const cancel = useMutation(
+    orpc.supplierPayment.cancel.mutationOptions({
+      onSuccess: () => {
+        setOpen(false);
+        setReason('');
+        onCancelled?.(payment.id);
+      },
+      // A refusal (the payment is no longer approved) means the list is out of date: read it again either way.
+      onSettled: async () => {
+        await queryClient.invalidateQueries({ queryKey: orpc.supplierPayment.key() });
+      },
+    }),
+  );
+  const close = () => {
+    setOpen(false);
+    cancel.reset();
+    // The form is gone on the next render, so focus goes back to the button once it is there.
+    setTimeout(() => trigger.current?.focus(), 0);
+  };
+  if (!open) {
+    return (
+      <Button ref={trigger} type="button" size="sm" variant="ghost" className="mt-1" onClick={() => setOpen(true)} aria-label={t('cancelOf', { name })} data-testid="supplier-payment-cancel">
+        {t('cancel')}
+      </Button>
+    );
+  }
+  const trimmed = reason.trim();
+  return (
+    <form
+      className="mt-2 space-y-2"
+      aria-label={t('cancelOf', { name })}
+      data-testid="supplier-payment-cancel-form"
+      onSubmit={(e) => {
+        e.preventDefault();
+        if (trimmed !== '' && !cancel.isPending) cancel.mutate({ paymentId: payment.id, reason: trimmed });
+      }}
+    >
+      <p className="text-xs text-subtle-foreground">{payment.exportedAt !== null ? t('cancelExportedHint') : t('cancelHint')}</p>
+      <Input autoFocus required aria-required="true" value={reason} maxLength={300} onChange={(e) => setReason(e.target.value)} aria-label={t('cancelReason')} placeholder={t('cancelReason')} data-testid="supplier-payment-cancel-reason" />
+      <div className="flex flex-wrap gap-2">
+        <Button type="submit" size="sm" variant="destructive" loading={cancel.isPending} disabled={trimmed === ''} data-testid="supplier-payment-cancel-confirm">
+          {t('cancelConfirm')}
+        </Button>
+        <Button type="button" size="sm" variant="ghost" disabled={cancel.isPending} onClick={close}>
+          {t('cancelBack')}
+        </Button>
+      </div>
+      {cancel.error && <ErrorText>{errorMessage(cancel.error)}</ErrorText>}
+    </form>
+  );
+}
 
 export function SupplierPaymentsPanel({ names }: { names: ReadonlyMap<string, string> }) {
   const t = useTranslations('vendors.payments');
@@ -38,7 +99,12 @@ export function SupplierPaymentsPanel({ names }: { names: ReadonlyMap<string, st
     },
   });
   const approved = (list.data ?? []).filter((p) => p.status === 'approved');
-  if (approved.length === 0) return null;
+  // Stopped because the supplier's account changed after the approval: only a new request brings it back, so it is named here instead of vanishing.
+  // A stale row stays in the list for good, so one whose invoice was asked for again and approved or paid is not shown.
+  const live = new Set((list.data ?? []).filter((p) => p.status === 'approved' || p.status === 'paid').map((p) => p.purchaseDocumentId));
+  const stale = (list.data ?? []).filter((p) => p.status === 'stale' && !live.has(p.purchaseDocumentId));
+  if (approved.length === 0 && stale.length === 0) return null;
+  const staleNames = [...new Set(stale.map((p) => names.get(p.partyId) ?? ''))].filter(Boolean).join(', ');
   const stepUp = isStepUpRequired(download.error);
   const refusal = download.error instanceof ApiError ? download.error : null;
   const refused = refusal?.paymentId ?? null;
@@ -55,7 +121,7 @@ export function SupplierPaymentsPanel({ names }: { names: ReadonlyMap<string, st
   return (
     <section className="mb-6 rounded-md border border-border p-4 print:hidden" aria-label={t('title')} data-testid="supplier-payments">
       <h2 className="mb-1 text-sm font-semibold">{t('title')}</h2>
-      <p className="mb-3 text-sm text-muted-foreground">{t('hint')}</p>
+      {approved.length > 0 && <p className="mb-3 text-sm text-muted-foreground">{t('hint')}</p>}
       <ul className="divide-y">
         {approved.map((p) => (
           <li key={p.id} className="py-2" data-testid="supplier-payment-row">
@@ -77,30 +143,48 @@ export function SupplierPaymentsPanel({ names }: { names: ReadonlyMap<string, st
                 {refusal?.code === 'SUPPLIER_PAYMENT_ALREADY_EXPORTED' && refusal.exportedAt !== null ? ` ${t('earlier', { when: f.dateTime(refusal.exportedAt) })}` : ''}
               </p>
             )}
+            <PaymentCancel
+              payment={p}
+              name={names.get(p.partyId) ?? ''}
+              onCancelled={(id) => {
+                // A cancelled payment leaves the list: it must not stay picked for the next bank file.
+                setPicked((cur) => new Set([...cur].filter((x) => x !== id)));
+                download.reset();
+                setReexport(false);
+              }}
+            />
+            <PaymentConfirm payment={p} name={names.get(p.partyId) ?? ''} />
           </li>
         ))}
       </ul>
-      <div className="mt-3 flex flex-wrap items-center gap-3">
-        <Button variant="outline" loading={download.isPending} disabled={picked.size === 0} onClick={() => download.mutate(reexport)} data-testid="supplier-payments-download">
-          {t('download')}
-        </Button>
-        {refusal?.code === 'SUPPLIER_PAYMENT_ALREADY_EXPORTED' && (
-          <>
-            <Button
-              variant="outline"
-              disabled={download.isPending}
-              onClick={() => {
-                setReexport(true);
-                download.mutate(true);
-              }}
-              data-testid="supplier-payments-reexport"
-            >
-              {t('reexport')}
-            </Button>
-            <span className="text-sm text-muted-foreground">{t('reexportHint')}</span>
-          </>
-        )}
-      </div>
+      {stale.length > 0 && (
+        <p className="mt-3 text-sm text-warning" role="status" data-testid="supplier-payments-stale">
+          {staleNames === '' ? t('staleBare', { count: stale.length }) : t('stale', { count: stale.length, names: staleNames })}
+        </p>
+      )}
+      {approved.length > 0 && (
+        <div className="mt-3 flex flex-wrap items-center gap-3">
+          <Button variant="outline" loading={download.isPending} disabled={picked.size === 0} onClick={() => download.mutate(reexport)} data-testid="supplier-payments-download">
+            {t('download')}
+          </Button>
+          {refusal?.code === 'SUPPLIER_PAYMENT_ALREADY_EXPORTED' && (
+            <>
+              <Button
+                variant="outline"
+                disabled={download.isPending}
+                onClick={() => {
+                  setReexport(true);
+                  download.mutate(true);
+                }}
+                data-testid="supplier-payments-reexport"
+              >
+                {t('reexport')}
+              </Button>
+              <span className="text-sm text-muted-foreground">{t('reexportHint')}</span>
+            </>
+          )}
+        </div>
+      )}
       {stepUp && <StepUpPrompt action={t('stepUp')} onVerified={() => download.mutate(reexport)} onCancel={() => download.reset()} />}
       {download.error && !stepUp && refused === null && <ErrorText>{errorMessage(download.error)}</ErrorText>}
     </section>

@@ -48,8 +48,16 @@ export function HrChatSettingsPanel({
     enabled: canManage,
   });
 
+  const remindersPreviewQ = useQuery({
+    ...orpc.hr.chat.remindersPreview.queryOptions({ input: {} }),
+    enabled: canManage,
+  });
+
   const refresh = async () => {
-    await queryClient.invalidateQueries({ queryKey: orpc.hr.chat.channels.key({ input: {} }) });
+    await Promise.all([
+      queryClient.invalidateQueries({ queryKey: orpc.hr.chat.channels.key({ input: {} }) }),
+      queryClient.invalidateQueries({ queryKey: orpc.hr.chat.remindersPreview.key({ input: {} }) }),
+    ]);
   };
 
   const saveM = useMutation({
@@ -103,6 +111,22 @@ export function HrChatSettingsPanel({
     },
   });
 
+  const runRemindersM = useMutation({
+    mutationFn: () => client.hr.chat.remindersRun({}),
+    onSuccess: async (res) => {
+      setFeedback(
+        res.quietHours
+          ? t('remindersQuietNotice')
+          : t('remindersRunResult', {
+              attendance: res.attendanceQueued,
+              approvals: res.approvalDigestQueued,
+              deduplicated: res.deduplicated,
+            }),
+      );
+      await refresh();
+    },
+  });
+
   if (!canManage) return null;
 
   const onSubmit = (e: FormEvent) => {
@@ -111,9 +135,11 @@ export function HrChatSettingsPanel({
     saveM.mutate();
   };
 
-  const activeError = saveM.error ?? toggleM.error ?? removeM.error ?? testM.error;
+  const activeError =
+    saveM.error ?? toggleM.error ?? removeM.error ?? testM.error ?? runRemindersM.error;
   const channels = channelsQ.data?.channels ?? [];
   const deliveries = channelsQ.data?.deliveries ?? [];
+  const preview = remindersPreviewQ.data;
 
   return (
     <Card className="space-y-4 p-5" data-testid="hr-chat-settings-panel">
@@ -205,6 +231,54 @@ export function HrChatSettingsPanel({
           )}
         </div>
       )}
+
+      <div className="space-y-3 border-t border-border/60 pt-4" data-testid="hr-chat-reminders-section">
+        <div className="space-y-1">
+          <p className="text-sm font-medium text-foreground">{t('remindersHeading')}</p>
+          <p className="text-xs text-muted-foreground">{t('remindersSubtitle')}</p>
+        </div>
+        {preview && (
+          <p className="text-xs text-muted-foreground" data-testid="hr-chat-reminders-preview-summary">
+            {preview.quietHours
+              ? t('remindersQuietNotice')
+              : t('remindersPreviewSummary', {
+                  attendance: preview.attendanceCandidates,
+                  approvals: preview.approvalDigestCandidates,
+                  deduplicated: preview.deduplicated,
+                })}
+          </p>
+        )}
+        <div className="flex flex-wrap items-center gap-2">
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            className={PHONE_TARGET}
+            disabled={remindersPreviewQ.isFetching}
+            onClick={() => {
+              setFeedback(null);
+              void remindersPreviewQ.refetch();
+            }}
+            data-testid="hr-chat-reminders-preview-btn"
+          >
+            {t('remindersPreviewBtn')}
+          </Button>
+          <Button
+            type="button"
+            variant="secondary"
+            size="sm"
+            className={PHONE_TARGET}
+            disabled={runRemindersM.isPending || channels.every((c) => !c.enabled)}
+            onClick={() => {
+              setFeedback(null);
+              runRemindersM.mutate();
+            }}
+            data-testid="hr-chat-reminders-run-btn"
+          >
+            {runRemindersM.isPending ? t('remindersRunningBtn') : t('remindersRunBtn')}
+          </Button>
+        </div>
+      </div>
 
       <form onSubmit={onSubmit} className="space-y-3 border-t border-border/60 pt-4">
         <p className="text-sm font-medium text-foreground">{t('addHeading')}</p>

@@ -58,6 +58,8 @@ describe('an Inbox with no channel (IN-7)', () => {
     expect(html).toContain('data-testid="email-address"');
     expect(html).toContain('data-testid="email-address-copy"');
     expect(html).toContain('hop-thu-abc@mail.example.com');
+    expect(html).toContain('rounded-xl');
+    expect(html).not.toContain('rounded-full');
     const en = render(<NoChannelsEmpty slug="shop" address="hop-thu-abc@mail.example.com" />, 'en');
     expect(en).toContain('No channel connected yet');
     expect(en).toContain('>Connect a channel<');

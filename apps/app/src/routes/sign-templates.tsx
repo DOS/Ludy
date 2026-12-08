@@ -2327,46 +2327,87 @@ export function SignTemplatesPage() {
   };
 
   return (
-    <div className="mx-auto flex w-full max-w-7xl flex-col gap-4 px-3 py-4 sm:px-6">
+    <div className="mx-auto flex w-full max-w-7xl flex-col gap-5 px-3 py-4 sm:px-6">
       <PageHeader
         title={t('title')}
+        subtitle={t('subtitle')}
         actions={
           <div className="flex flex-wrap items-center gap-2">
             {slug ? (
               <Link
                 to="/o/$slug/sign/bulk"
                 params={{ slug }}
-                className={cn(buttonVariants({ variant: 'outline' }), 'min-h-11')}
+                className={cn(buttonVariants({ variant: 'outline' }), 'min-h-11 gap-1.5')}
                 data-testid="sign-tpl-bulk-page-link"
               >
-                {t('bulkSendPageButton')}
+                <svg
+                  viewBox="0 0 24 24"
+                  fill="none"
+                  stroke="currentColor"
+                  strokeWidth="1.75"
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
+                  className="size-4 shrink-0"
+                  aria-hidden="true"
+                >
+                  <path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2" />
+                  <circle cx="9" cy="7" r="4" />
+                  <path d="M22 21v-2a4 4 0 0 0-3-3.87" />
+                  <path d="M16 3.13a4 4 0 0 1 0 7.75" />
+                </svg>
+                <span>{t('bulkSendPageButton')}</span>
               </Link>
             ) : null}
             <Button
               type="button"
               variant="outline"
-              className="min-h-11"
+              className="min-h-11 gap-1.5"
               onClick={() => {
                 setDrafterInitialKind(undefined);
                 setDrafterOpen(true);
               }}
               data-testid="sign-tpl-open-drafter-btn"
             >
-              {tSign('drafter.openButton')}
+              <svg
+                viewBox="0 0 24 24"
+                fill="none"
+                stroke="currentColor"
+                strokeWidth="1.75"
+                strokeLinecap="round"
+                strokeLinejoin="round"
+                className="size-4 shrink-0"
+                aria-hidden="true"
+              >
+                <path d="m12 3-1.912 5.813a2 2 0 0 1-1.275 1.275L3 12l5.813 1.912a2 2 0 0 1 1.275 1.275L12 21l1.912-5.813a2 2 0 0 1 1.275-1.275L21 12l-5.813-1.912a2 2 0 0 1-1.275-1.275L12 3Z" />
+              </svg>
+              <span>{tSign('drafter.openButton')}</span>
             </Button>
             <Button
               type="button"
-              className="min-h-11"
+              className="min-h-11 gap-1.5"
               onClick={() => setCreateOpen(true)}
               data-testid="sign-tpl-new-btn"
             >
-              {t('createButton')}
+              <svg
+                viewBox="0 0 24 24"
+                fill="none"
+                stroke="currentColor"
+                strokeWidth="2"
+                strokeLinecap="round"
+                strokeLinejoin="round"
+                className="size-4 shrink-0"
+                aria-hidden="true"
+              >
+                <path d="M5 12h14" />
+                <path d="M12 5v14" />
+              </svg>
+              <span>{t('createButton')}</span>
             </Button>
           </div>
         }
       />
 
-      <div className="flex flex-col gap-3 sm:flex-row sm:items-end sm:justify-between">
+      <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
         <Tabs
           value={tab}
           onValueChange={(next) => {
@@ -2383,10 +2424,26 @@ export function SignTemplatesPage() {
           </TabsList>
         </Tabs>
 
-        <div className="w-full space-y-1 sm:w-64">
-          <Label htmlFor="sign-tpl-search">{t('searchLabel')}</Label>
+        <div className="relative w-full sm:w-72">
+          <Label htmlFor="sign-tpl-search" className="sr-only">
+            {t('searchLabel')}
+          </Label>
+          <svg
+            viewBox="0 0 24 24"
+            fill="none"
+            stroke="currentColor"
+            strokeWidth="1.75"
+            strokeLinecap="round"
+            strokeLinejoin="round"
+            className="pointer-events-none absolute top-1/2 left-3 size-4 -translate-y-1/2 text-muted-foreground"
+            aria-hidden="true"
+          >
+            <circle cx="11" cy="11" r="8" />
+            <path d="m21 21-4.3-4.3" />
+          </svg>
           <Input
             id="sign-tpl-search"
+            className="pl-9"
             value={searchQuery}
             placeholder={t('searchPlaceholder')}
             onChange={(e) => {
@@ -2447,35 +2504,41 @@ export function SignTemplatesPage() {
               setDrafterOpen(true);
             }}
           />
-          <div className="grid grid-cols-1 gap-4 lg:grid-cols-[320px_minmax(0,1fr)]">
-          <div className="min-w-0 space-y-2">
+          <div className="grid grid-cols-1 gap-4 lg:grid-cols-[300px_minmax(0,1fr)]">
+          <div className="min-w-0 space-y-1.5">
             {items.map((item) => {
               const isSelected = item.id === resolvedSelectedId;
               return (
                 <button
                   key={item.id}
                   type="button"
+                  aria-current={isSelected ? 'true' : undefined}
                   onClick={() => {
                     pendingCreatedIdRef.current = null;
                     setSelectedId(item.id);
                   }}
-                  className={`w-full rounded-lg border p-3 text-left transition-colors ${
-                    isSelected ? 'border-primary bg-primary/5' : 'border-border bg-card hover:bg-muted/40'
-                  }`}
+                  className={cn(
+                    'w-full rounded-lg border px-3 py-2.5 text-left transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-1',
+                    isSelected
+                      ? 'border-primary/60 bg-primary/5 ring-1 ring-primary/15'
+                      : 'border-border bg-card hover:bg-muted/40',
+                  )}
                   data-testid={`sign-tpl-item-${item.id}`}
                 >
-                  <div className="flex flex-wrap items-start justify-between gap-2">
-                    <span className="min-w-0 flex-1 truncate font-medium text-foreground">{item.title}</span>
-                    <Badge variant={TEMPLATE_BADGE_VARIANT[item.status]}>{t(`status.${item.status}`)}</Badge>
+                  <div className="flex items-start justify-between gap-2">
+                    <span className="min-w-0 flex-1 truncate text-sm font-medium text-foreground">{item.title}</span>
+                    <Badge variant={TEMPLATE_BADGE_VARIANT[item.status]} className="shrink-0">
+                      {t(`status.${item.status}`)}
+                    </Badge>
                   </div>
-                  <p className="mt-1 text-xs text-muted-foreground">
+                  <p className="mt-0.5 text-xs text-muted-foreground">
                     {t('roleSummary', { roles: String(item.roleCount), fields: String(item.fieldCount) })}
                   </p>
                   {item.directLink?.enabled ||
                   (item.mergeVariables?.length ?? 0) > 0 ||
                   (item.documentCount ?? 1) > 1 ||
                   (item.approverCount ?? 0) > 0 ? (
-                    <div className="mt-2 flex flex-wrap gap-1.5">
+                    <div className="mt-1.5 flex flex-wrap gap-1">
                       {(item.approverCount ?? 0) > 0 ? (
                         <Badge variant="outline" data-testid={`sign-tpl-approvers-badge-${item.id}`}>
                           {t('approvers.countBadge', { count: String(item.approverCount) })}

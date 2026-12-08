@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Update the deal a meeting is linked to (#4766): the recorder of a meeting with published minutes and an open linked deal asks their own Vy for the deal's next step and a short note, reads and
-// edits them, and saves. Nothing is written until "Lưu vào cơ hội": the text on screen is what is saved (a task for the next step, a line on the contact's timeline for the note). It works
+// edits them, and saves. Nothing is written until "Lưu vào cơ hội": the text on screen is what is saved (a task for the next step, with the note as its description; a note alone becomes a task of its own titled with fixed words;
+// the contact's timeline gets one line of fixed words, never the note), and the screen says so before the click, with the reminders a save closes (#7186). What the checks dropped of Vy's answer is said too. It works
 // with Vy off: the recorder types the same two fields. The day of the next step is only ever one the meeting wrote for an action item, shown, never typed.
 import { useMutation, useQuery } from '@tanstack/react-query';
 import { useRef, useState } from 'react';
@@ -27,6 +28,26 @@ function Label({ htmlFor, children }: { htmlFor: string; children: React.ReactNo
   );
 }
 
+/** What a save will do, said before the click (#7186): the task, where the note goes, and that the "gone quiet" and "past close" reminders of the deal are closed by any save. */
+export function SaveWill({ step, note }: { step: boolean; note: boolean }) {
+  const t = useTranslations('meetings.dealUpdate');
+  if (!step && !note) return null;
+  return (
+    <p className="text-xs text-muted-foreground" data-testid="deal-update-will">
+      {t(step && note ? 'saveWill.both' : step ? 'saveWill.step' : 'saveWill.note')} {t('saveWill.reminders')}
+    </p>
+  );
+}
+
+/** What the checks removed of Vy's answer (the count of parts, 1 or 2), so a person who sees the step but no note knows it was dropped and not forgotten (#7186). A span: it sits inside the state line, the one live region of the card, so it is announced with it. */
+export function DroppedHint({ count }: { count: number }) {
+  const t = useTranslations('meetings.dealUpdate');
+  if (count <= 0) return null;
+  return (
+    <span data-testid="deal-update-dropped">{t('dropped', { count })}</span>
+  );
+}
+
 export function MeetingDealUpdate({ meetingId }: { meetingId: string }) {
   const status = useQuery({ ...orpc.meetings.dealUpdate.status.queryOptions({ input: { meetingId } }), ...FRESH });
   if (!status.data || !status.data.available || !status.data.deal || status.data.minutesKey === null) return null;
@@ -40,6 +61,8 @@ function DealUpdateCard({ meetingId, status, onStale }: { meetingId: string; sta
   const [step, setStep] = useState('');
   const [note, setNote] = useState('');
   const [dueOn, setDueOn] = useState<string | null>(null);
+  // The action item the day comes from: the card shows it beside the day, so the recorder sees which job the date belongs to (#7185).
+  const [dueItem, setDueItem] = useState<string | null>(null);
   // The minutes the text on screen answers: the card's own (as the status reads them now) until Vy proposes, then the proposal's.
   const [proposalKey, setProposalKey] = useState<string | null>(null);
   const minutesKey = proposalKey ?? (status.minutesKey as string);
@@ -63,6 +86,7 @@ function DealUpdateCard({ meetingId, status, onStale }: { meetingId: string; sta
       if (answer.ai !== 'used' || answer.minutesKey === null) return;
       setStep(answer.nextStep?.text ?? '');
       setDueOn(answer.nextStep?.dueOn ?? null);
+      setDueItem(answer.nextStep?.dueItemTitle ?? null);
       setNote(answer.note ?? '');
       setProposalKey(answer.minutesKey);
       setFromVy(true);
@@ -92,6 +116,7 @@ function DealUpdateCard({ meetingId, status, onStale }: { meetingId: string; sta
         setFromVy(false);
         setReviewed(false);
         setDueOn(null);
+        setDueItem(null);
         onStale();
       }
     },
@@ -100,6 +125,7 @@ function DealUpdateCard({ meetingId, status, onStale }: { meetingId: string; sta
       setStep('');
       setNote('');
       setDueOn(null);
+      setDueItem(null);
       setFromVy(false);
       setReviewed(false);
       setAudienceOk(false);
@@ -132,6 +158,7 @@ function DealUpdateCard({ meetingId, status, onStale }: { meetingId: string; sta
       )}
       <p className="text-xs text-muted-foreground" role="status" aria-live="polite" data-testid="deal-update-state">
         {state === null ? '' : propose.data?.errorCode === 'DEAL_UPDATE_TOO_LONG' ? t('tooLong') : t(STATE[state])}
+        {state !== null && done === null && propose.data?.errorCode !== 'DEAL_UPDATE_TOO_LONG' && <> <DroppedHint count={propose.data?.dropped ?? 0} /></>}
         {done !== null
           ? [t('saved'), t('taskSaved'), done.noteSaved ? t('noteSaved') : null, done.remindersClosed > 0 ? t('remindersClosed') : null].filter(Boolean).join(' ')
           : ''}
@@ -148,10 +175,17 @@ function DealUpdateCard({ meetingId, status, onStale }: { meetingId: string; sta
             setStep(e.target.value);
             // The day belongs to the action item Vy pointed at: a rewritten step no longer has it.
             setDueOn(null);
+            setDueItem(null);
             touch();
           }}
         />
-        {dueOn !== null && step.trim() !== '' && <p className="text-xs text-muted-foreground">{t('due', { date: new Intl.DateTimeFormat(locale, { dateStyle: 'medium', timeZone: 'UTC' }).format(new Date(`${dueOn}T00:00:00Z`)) })}</p>}
+        {dueOn !== null && step.trim() !== '' && (
+          <p className="text-xs text-muted-foreground" data-testid="deal-update-due">
+            {dueItem === null
+              ? t('due', { date: new Intl.DateTimeFormat(locale, { dateStyle: 'medium', timeZone: 'UTC' }).format(new Date(`${dueOn}T00:00:00Z`)) })
+              : t('dueFrom', { date: new Intl.DateTimeFormat(locale, { dateStyle: 'medium', timeZone: 'UTC' }).format(new Date(`${dueOn}T00:00:00Z`)), item: dueItem })}
+          </p>
+        )}
       </div>
       <div className="space-y-1">
         <Label htmlFor={`deal-update-note-${meetingId}`}>{t('note')}</Label>
@@ -186,6 +220,7 @@ function DealUpdateCard({ meetingId, status, onStale }: { meetingId: string; sta
         </label>
       )}
       {save.error && <ErrorText>{errorMessage(save.error)}</ErrorText>}
+      <SaveWill step={step.trim() !== ''} note={note.trim() !== ''} />
       {blocked && (
         <p id={`deal-update-why-${meetingId}`} className="text-xs text-muted-foreground" data-testid="deal-update-why">
           {empty ? t('needText') : fromVy && !reviewed ? t('needRead') : t('needAudience')}

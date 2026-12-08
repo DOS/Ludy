@@ -16,7 +16,7 @@ import { DataTable, Empty, ErrorText } from './ui.tsx';
 import { meetingsInstalled } from './linked-meetings.tsx';
 import { useFormat } from '../i18n/provider.tsx';
 import { errorMessage, orpc, queryClient } from '../lib/api.ts';
-import { BriefBody } from './meeting-brief.tsx';
+import { AgendaBrief, BriefBody } from './meeting-brief.tsx';
 import { ContactMeetingFacts } from './contact-meeting-facts.tsx';
 import { PHONE_TARGET } from '../lib/touch-target.ts';
 
@@ -297,6 +297,8 @@ export function UpcomingAgenda({ slug, showUnconfiguredHint = false }: { slug: s
                       </Link>
                     )}
                   </div>
+                  {/* The brief of an event not recorded yet opens on a click (nothing is read before it, #7314): a recorded one has it on the page of its meeting. */}
+                  {!event.meetingId && <AgendaBrief slug={slug} agendaId={event.id} describedBy={titleId} />}
                   <ContactMeetingFacts
                     slug={slug}
                     targetKind="agenda"
