@@ -22,6 +22,7 @@ export function ProductVideoSection({ dict }: { dict: Dictionary }) {
 
   const [mode, setMode] = useState<Mode>('loop');
   const [inView, setInView] = useState(false);
+  const [hasEntered, setHasEntered] = useState(false);
   const [reducedMotion, setReducedMotion] = useState(false);
   const [saveData, setSaveData] = useState(false);
   const [userPaused, setUserPaused] = useState(false);
@@ -52,7 +53,10 @@ export function ProductVideoSection({ dict }: { dict: Dictionary }) {
     const observer = new IntersectionObserver(
       (entries) => {
         const entry = entries[0];
-        if (entry) setInView(entry.isIntersecting);
+        if (entry) {
+          setInView(entry.isIntersecting);
+          if (entry.isIntersecting) setHasEntered(true);
+        }
       },
       { rootMargin: '120px' },
     );
@@ -61,7 +65,7 @@ export function ProductVideoSection({ dict }: { dict: Dictionary }) {
   }, []);
 
   const autoAllowed = !reducedMotion && !saveData;
-  const shouldMountLoop = mode === 'loop' && (userForcedPlay || (inView && autoAllowed));
+  const shouldMountLoop = mode === 'loop' && (userForcedPlay || (hasEntered && autoAllowed));
   const shouldPlayLoop = shouldMountLoop && inView && !userPaused;
 
   useEffect(() => {
@@ -117,7 +121,7 @@ export function ProductVideoSection({ dict }: { dict: Dictionary }) {
       <SectionHead id="video-heading" title={v.heading} lead={v.lead} />
 
       <div className="overflow-hidden rounded-xl border border-line bg-surface">
-        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-line bg-surface px-4 py-3">
+        <div className="flex flex-col items-start gap-2 border-b border-line bg-surface px-4 py-3 sm:flex-row sm:items-center sm:justify-between">
           <div className="flex flex-wrap items-center gap-2">
             <button
               type="button"
@@ -144,16 +148,24 @@ export function ProductVideoSection({ dict }: { dict: Dictionary }) {
               className="inline-flex min-h-11 items-center justify-center gap-2 rounded-md border border-line-strong/70 bg-surface px-3.5 text-sm font-medium text-fg whitespace-nowrap transition-colors hover:bg-surface-2"
             >
               {isPlaying ? (
-                <>
-                  <Pause className="size-4" aria-hidden="true" />
-                  <span>{v.pauseLabel}</span>
-                </>
+                <Pause className="size-4 shrink-0" aria-hidden="true" />
               ) : (
-                <>
-                  <Play className="size-4" aria-hidden="true" />
-                  <span>{v.playLabel}</span>
-                </>
+                <Play className="size-4 shrink-0" aria-hidden="true" />
               )}
+              <span className="inline-grid text-left">
+                <span
+                  className={`[grid-area:1/1] ${isPlaying ? '' : 'invisible'}`}
+                  aria-hidden={!isPlaying}
+                >
+                  {v.pauseLabel}
+                </span>
+                <span
+                  className={`[grid-area:1/1] ${isPlaying ? 'invisible' : ''}`}
+                  aria-hidden={isPlaying}
+                >
+                  {v.playLabel}
+                </span>
+              </span>
             </button>
           ) : null}
         </div>
