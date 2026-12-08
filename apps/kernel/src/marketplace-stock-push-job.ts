@@ -12,12 +12,14 @@ import {
 import { DomainError, type CredentialBroker, type Runtime } from '@ludy/kernel-runtime';
 
 const SYSTEM = { type: 'system' as const, component: 'finance.marketplace_stock' };
-const MAX_ITEMS_PER_RUN = 100;
+export const MAX_ITEMS_PER_RUN = 100;
+export const MAX_STOCK_PUSH_ROUNDS = 5;
 
 export interface MarketplaceStockPushJob {
   readonly orgId: string;
   readonly connectionId: string;
   readonly batchId?: string;
+  readonly round?: number;
 }
 
 export interface MarketplaceStockPushDeps {
@@ -25,6 +27,7 @@ export interface MarketplaceStockPushDeps {
   readonly broker: CredentialBroker;
   readonly writers: Readonly<Record<string, MarketplaceStockWriter>>;
   readonly sleep?: (ms: number) => Promise<void>;
+  readonly maxItemsPerRun?: number;
 }
 
 export interface MarketplaceStockPushRunOutcome {
@@ -33,6 +36,7 @@ export interface MarketplaceStockPushRunOutcome {
   readonly failed: number;
   readonly ambiguous: number;
   readonly stoppedReason: string | null;
+  readonly hasMore: boolean;
 }
 
 interface SealedChannelCredential {
@@ -50,6 +54,7 @@ export async function runMarketplaceStockPush(
 ): Promise<MarketplaceStockPushRunOutcome> {
   const options = { actor: SYSTEM, orgId: job.orgId };
   const sleep = deps.sleep ?? defaultSleep;
+  const maxItems = deps.maxItemsPerRun ?? MAX_ITEMS_PER_RUN;
   let processed = 0;
   let succeeded = 0;
   let failed = 0;
@@ -57,7 +62,7 @@ export async function runMarketplaceStockPush(
   let stoppedReason: string | null = null;
   let lastSendAt = 0;
 
-  for (let step = 0; step < MAX_ITEMS_PER_RUN; step++) {
+  for (let step = 0; step < maxItems; step++) {
     const begun = await deps.runtime.execute<MarketplaceStockPushBeginResult>(
       'finance.marketplace_stock.push_begin',
       { connectionId: job.connectionId, ...(job.batchId ? { batchId: job.batchId } : {}) },
@@ -204,5 +209,6 @@ export async function runMarketplaceStockPush(
     else ambiguous += 1;
   }
 
-  return { processed, succeeded, failed, ambiguous, stoppedReason };
+  const hasMore = processed === maxItems && stoppedReason === null;
+  return { processed, succeeded, failed, ambiguous, stoppedReason, hasMore };
 }
