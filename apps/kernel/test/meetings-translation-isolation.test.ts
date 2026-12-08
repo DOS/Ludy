@@ -302,6 +302,8 @@ describe('a translation is never a source: the migrations (E1, #3184)', () => {
       'ludy_finance_marketplace_stock_writeback.sql',
       // #7279 (the per-call AI ledger): org_purge restates the full table list with ludy_kernel.ai_step added.
       'ludy_kernel_ai_step.sql',
+      // #7656 (member notes metadata): org_purge restates the full table list with ludy_notes.note_meta added.
+      'ludy_notes_note_meta.sql',
     ]);
   });
 });
