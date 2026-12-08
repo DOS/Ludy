@@ -88,7 +88,7 @@ export function MeetingDigest({ slug }: { slug: string }) {
                 {t('cut')}
               </p>
             )}
-            <VyWords key={days} days={days} count={digestLines(data).length} pageKey={factsKeyOf(digestLines(data).map((l) => l.text))} />
+            <VyWords key={days} days={days} count={digestLines(data).length} pageKey={factsKeyOf(digestLines(data).map((l) => `${l.date}\u0002${l.meeting}\u0002${l.text}`))} />
           </>
         )}
       </CardContent>

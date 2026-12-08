@@ -2756,7 +2756,8 @@ export async function runMeetingDigest(deps: MeetingBriefDeps, orgId: string, ac
       ticket.refund?.();
       return none();
     }
-    factsKey = factsKeyOf(lines.map((l) => l.text));
+    // The meeting and the day are part of what the card shows beside a fact, so they are part of its key.
+    factsKey = factsKeyOf(lines.map((l) => `${l.date}\u0002${l.meeting}\u0002${l.text}`));
     let started: { runId: string };
     try {
       started = await deps.runtime.execute<{ runId: string }>('meetings.digest.start', {}, as);
