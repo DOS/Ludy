@@ -192,15 +192,47 @@ suite('the overdue sweep of meeting action items (#7090, step 2b-sweep)', () => 
     expect(MEETING_OVERDUE_SWEEP_ITEMS_PER_ORG).toBe(200);
   });
 
-  it('lists the orgs that have such an item, after a cursor, and nothing for an org with none or for no date', async () => {
-    const orgs = await workerPool.query<{ org_id: string }>('SELECT org_id FROM ludy_meetings.automation_overdue_orgs($1::date, NULL, 50)', [TODAY]);
-    expect(orgs.rows.map((r) => r.org_id)).toContain(orgId);
-    const next = await workerPool.query<{ org_id: string }>('SELECT org_id FROM ludy_meetings.automation_overdue_orgs($1::date, $2::uuid, 50)', [TODAY, orgId]);
-    expect(next.rows.map((r) => r.org_id)).not.toContain(orgId);
-    const noDate = await workerPool.query('SELECT org_id FROM ludy_meetings.automation_overdue_orgs(NULL, NULL, 50)');
-    expect(noDate.rows).toEqual([]);
-    const farBefore = await workerPool.query('SELECT org_id FROM ludy_meetings.automation_overdue_orgs($1::date, NULL, 50)', ['2027-04-01']);
-    expect(farBefore.rows).toEqual([]);
+  it('lists the orgs that have such an item and an enabled overdue rule, after a cursor, and nothing for an org with none, with the app off, or for no date (#7240)', async () => {
+    const orgsList = async (after: string | null = null) =>
+      (await workerPool.query<{ org_id: string }>('SELECT org_id FROM ludy_meetings.automation_overdue_orgs($1::date, $2::uuid, 50)', [TODAY, after])).rows.map((r) => r.org_id);
+    const setAppsOff = (apps: string[]) =>
+      admin(async (c) => {
+        await c.query('BEGIN');
+        await c.query('SET LOCAL session_replication_role = replica');
+        await c.query('UPDATE ludy_kernel.tenant SET apps_off = $2::text[] WHERE org_id = $1', [orgId, apps]);
+        await c.query('COMMIT');
+      });
+
+    // Late items but no overdue rule: nothing for the sweep to start, so the org is not listed.
+    expect(await orgsList()).not.toContain(orgId);
+
+    const rule = (await createRule('owner')).rule;
+    try {
+      expect(await orgsList()).toContain(orgId);
+      expect(await orgsList(orgId)).not.toContain(orgId);
+      const noDate = await workerPool.query('SELECT org_id FROM ludy_meetings.automation_overdue_orgs(NULL, NULL, 50)');
+      expect(noDate.rows).toEqual([]);
+      const farBefore = await workerPool.query('SELECT org_id FROM ludy_meetings.automation_overdue_orgs($1::date, NULL, 50)', ['2027-04-01']);
+      expect(farBefore.rows).toEqual([]);
+
+      // A disabled rule, and the Meetings or Projects app switched off, each leave the org out.
+      await sqlAdmin('UPDATE ludy_projects.project_automation_rule SET enabled = false WHERE org_id = $1 AND id = $2', [orgId, rule.id]);
+      expect(await orgsList()).not.toContain(orgId);
+      await sqlAdmin('UPDATE ludy_projects.project_automation_rule SET enabled = true WHERE org_id = $1 AND id = $2', [orgId, rule.id]);
+      expect(await orgsList()).toContain(orgId);
+      for (const app of ['meetings', 'projects']) {
+        await setAppsOff([app]);
+        try {
+          expect(await orgsList()).not.toContain(orgId);
+        } finally {
+          await setAppsOff([]);
+        }
+      }
+      expect(await orgsList()).toContain(orgId);
+    } finally {
+      // The later tests count the tasks of their own rule: this one must not stay.
+      await sqlAdmin('DELETE FROM ludy_projects.project_automation_rule WHERE org_id = $1 AND id = $2', [orgId, rule.id]);
+    }
   });
 
   it('is the worker\'s: no request login can call either definer', async () => {
