@@ -120,7 +120,7 @@ describe('confirming a new bank account (#7287)', () => {
     expect(src).toMatch(/<StepUpPrompt action=\{t\('confirmStepUp'\)\} onVerified=\{\(\) => confirm\.mutate/);
     expect(src).toContain('SUPPLIER_PAYMENT_CHANNELS.map');
     expect(src).toContain('type="radio"');
-    expect(src).toContain('disabled={channel === null}');
+    expect(src).toContain('disabled={channel === null || stepUp}');
     expect(src).toContain('trigger.current?.focus()');
     // The prompt is a form of its own, so it must sit beside the confirm form and not inside it.
     expect(src.indexOf('</form>')).toBeLessThan(src.indexOf('<StepUpPrompt'));
