@@ -614,12 +614,26 @@ const foldForRedactionMark = (text: string): string =>
 // A bracket pair that opens with the mark's fixed words, whatever the kind text holds (a Cyrillic letter in "email", a kind that is not one of ours): it reads as a mark, so it is counted as one. At most 60 characters between the
 // brackets and none of them a bracket, so the scan is linear.
 const MARK_LIKE_RE = /\[đã ẩn:[^[\]]{0,60}\]/giu;
+const countPrefixMarks = (folded: string): number => (folded.match(MARK_LIKE_RE) ?? []).length;
+// The marks the redaction writes, exactly, on the folded text: `[đã ẩn: email]` and the others of REDACTION_MARK_BY_KIND.
+const countKnownMarks = (folded: string): number => {
+  let count = 0;
+  for (const mark of Object.values(REDACTION_MARK_BY_KIND)) {
+    for (let at = folded.indexOf(mark); at >= 0; at = folded.indexOf(mark, at + mark.length)) count += 1;
+  }
+  return count;
+};
 /**
- * How many redaction marks, or text that reads as one, a line or a speaker label holds (#7630), on its folded form. The redaction writes the marks: a correction, a merge or a word fix that raises the count of a line or a
- * label has typed one in (a bracket pair around "email", or the two halves of a mark joined), so the commands refuse it. A write that keeps or lowers the count is fine. The import and `draft_store` paths write whole
- * drafts and are not checked: a redacted export that is brought back legitimately carries marks.
+ * Whether a line or a speaker label made of `to` holds more redaction marks than the texts `from` it was made of (#7630), counted two ways on the folded form, and refused if either rises: the pairs that open with the
+ * fixed words `[đã ẩn:` whatever the kind text holds (a Cyrillic letter in "email", a colon written after "ẩn"), and the exact marks of the kinds the redaction writes (a word fix that turns `[đã ẩn: Crôp]` into
+ * `[đã ẩn: email]`). The redaction writes the marks: a correction, a merge, a rename or a word fix that raises either count has typed one in (a bracket pair around "email", or the two halves of a mark joined). A write
+ * that keeps or lowers both is fine. The import and `draft_store` paths write whole drafts and are not checked: a redacted export that is brought back legitimately carries marks. Swapping one real kind for another is not seen.
  */
-export const countRedactionMarks = (text: string): number => (foldForRedactionMark(text).match(MARK_LIKE_RE) ?? []).length;
+export const raisesRedactionMarks = (from: readonly string[], to: string): boolean => {
+  const folded = from.map(foldForRedactionMark);
+  const next = foldForRedactionMark(to);
+  return countPrefixMarks(next) > folded.reduce((sum, text) => sum + countPrefixMarks(text), 0) || countKnownMarks(next) > folded.reduce((sum, text) => sum + countKnownMarks(text), 0);
+};
 const zTranscriptWord = z.string().trim().min(1).max(TRANSCRIPT_WORD_MAX);
 export const zTranscriptWordMatchesInput = z.strictObject({ meetingId: zId, from: zTranscriptWord });
 export const zTranscriptWordMatch = z.strictObject({

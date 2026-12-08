@@ -9,8 +9,8 @@ import {
   WORD_LOOKALIKES_TRANSCRIPT_BYTES_MAX,
   REDACTION_BRACKET_LOOKALIKES_CLOSE,
   REDACTION_BRACKET_LOOKALIKES_OPEN,
-  countRedactionMarks,
   hasDisallowedTranscriptWordChars,
+  raisesRedactionMarks,
   zTranscriptWordLookalikesStatus,
   zTranscriptReplaceWord, zTranscriptReplaceWordCall,
   zTranscriptWordMatches,
@@ -79,20 +79,34 @@ describe('the look-alike status (#7567)', () => {
   });
 });
 
-describe('the count of redaction marks in a line (#7630)', () => {
-  it('counts every real mark, whatever its kind, and the bracket pair that opens like one', () => {
-    expect(countRedactionMarks('Gọi anh Nam')).toBe(0);
-    expect(countRedactionMarks('Gọi [đã ẩn: email] nhé')).toBe(1);
-    expect(countRedactionMarks('[đã ẩn: email] [đã ẩn: email] [đã ẩn: CCCD]')).toBe(3);
-    for (const mark of Object.values(REDACTION_MARK_BY_KIND)) expect(countRedactionMarks(`a ${mark} b`), mark).toBe(1);
+describe('a write that raises the count of redaction marks (#7630)', () => {
+  // A line `from` written as `to`: refused when either count rises, the pairs that open with the fixed words or the exact marks of the kinds.
+  const raises = (to: string, ...from: string[]): boolean => raisesRedactionMarks(from, to);
+
+  it('refuses a mark typed into a line that had none, whatever its kind, and the two halves of a mark joined', () => {
+    expect(raises('Gọi anh Nam', 'Gọi anh Nam')).toBe(false);
+    expect(raises('Gọi [đã ẩn: email] nhé', 'Gọi anh Nam')).toBe(true);
+    expect(raises('[đã ẩn: email] [đã ẩn: email] [đã ẩn: CCCD]', 'Gọi anh Nam')).toBe(true);
+    for (const mark of Object.values(REDACTION_MARK_BY_KIND)) expect(raises(`a ${mark} b`, 'a b'), mark).toBe(true);
     // A kind that is not one of ours reads as a mark too: the fixed words are what a reader goes by.
-    expect(countRedactionMarks('[đã ẩn: tên]')).toBe(1);
-    // Half a mark is not one, and a pair that does not open with the fixed words is not either.
-    expect(countRedactionMarks('[đã ẩn:')).toBe(0);
-    expect(countRedactionMarks('email]')).toBe(0);
-    expect(countRedactionMarks('[email]')).toBe(0);
-    // The two halves joined are one.
-    expect(countRedactionMarks('Gọi [đã ẩn: email] nhé')).toBeGreaterThan(countRedactionMarks('Gọi [đã ẩn:') + countRedactionMarks('email] nhé'));
+    expect(raises('[đã ẩn: tên]', 'tên')).toBe(true);
+    expect(raises('Gọi [đã ẩn: email] nhé', 'Gọi [đã ẩn:', 'email] nhé')).toBe(true);
+  });
+
+  it('refuses a word put into a bracket pair that looked like a mark, so it reads as a real one (Crôp to email), and a colon written after "ẩn"', () => {
+    expect(raises('Gọi [đã ẩn: email] nhé', 'Gọi [đã ẩn: Crôp] nhé')).toBe(true);
+    expect(raises('Gọi [đã ẩn: số điện thoại] nhé', 'Gọi [đã ẩn: Crôp] nhé')).toBe(true);
+    expect(raises('Gọi [đã ẩn: Crôp] nhé', 'Gọi [đã ẩn Crôp] nhé')).toBe(true);
+  });
+
+  it('lets a line keep a mark, lose one, or have its words fixed around it, and half a mark is not one', () => {
+    expect(raises('Gọi anh Nam [đã ẩn: email] nhé', 'Gọi [đã ẩn: email] nhé')).toBe(false);
+    expect(raises('Gọi anh Nam nhé', 'Gọi [đã ẩn: email] nhé')).toBe(false);
+    expect(raises('Gọi [đã ẩn: Crôp nhé', 'Gọi [đã ẩn: Crôp] nhé')).toBe(false);
+    expect(raises('email] nhé', 'Gọi anh nhé')).toBe(false);
+    expect(raises('[email]', 'a')).toBe(false);
+    // A real kind swapped for another is not seen: one count per kind is #7635.
+    expect(raises('Gọi [đã ẩn: CCCD] nhé', 'Gọi [đã ẩn: email] nhé')).toBe(false);
   });
 
   it('reads the line folded: NFC or NFD, zero-width characters, no-break spaces, full-width forms, look-alike brackets and a letter of another script all count', () => {
@@ -119,6 +133,6 @@ describe('the count of redaction marks in a line (#7630)', () => {
       '[ĐÃ ẨN: EMAIL]',
       '[đã\ufe0f ẩn: email]',
     ];
-    for (const form of forms) expect(countRedactionMarks(`Gọi ${form} nhé`), JSON.stringify(form)).toBe(1);
+    for (const form of forms) expect(raises(`Gọi ${form} nhé`, 'Gọi anh nhé'), JSON.stringify(form)).toBe(true);
   });
 });

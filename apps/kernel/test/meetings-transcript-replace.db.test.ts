@@ -267,16 +267,15 @@ suite('fix a misheard word on every chosen draft line on PostgreSQL (#6190)', ()
   });
 
   it('refuses to write a redaction mark by hand: a word fix, a correction or a merge that raises the count of marks (#7630)', async () => {
-    const made = await meetingWith(['Gọi [đã ẩn Crôp] nhé', 'Gọi [đã ẩn: email] nhé', 'Gọi [đã ẩn:', 'email] nhé', 'Một dòng thường']);
+    const made = await meetingWith(['Gọi [đã ẩn: Crôp] nhé', 'Gọi [đã ẩn: email] nhé', 'Gọi [đã ẩn:', 'email] nhé', 'Một dòng thường']);
     const [fake, real, half, rest, plain] = made.lines as [Line, Line, Line, Line, Line];
     const texts = () => lines(made.meetingId).then((rows) => rows.map((l) => l.text));
-    const original = ['Gọi [đã ẩn Crôp] nhé', 'Gọi [đã ẩn: email] nhé', 'Gọi [đã ẩn:', 'email] nhé', 'Một dòng thường'];
+    const original = ['Gọi [đã ẩn: Crôp] nhé', 'Gọi [đã ẩn: email] nhé', 'Gọi [đã ẩn:', 'email] nhé', 'Một dòng thường'];
 
-    // A word fix: a colon written after "ẩn" turns a bracket pair that only looked like a mark into the opening of one.
-    const offer = (await matches('recorder', made.meetingId, 'ẩn')).matches;
-    expect(offer.map((m) => m.segmentId)).toContain(fake.id);
-    const chosenFake = offer.filter((m) => m.segmentId === fake.id).map((m) => ({ segmentId: m.segmentId, version: m.version }));
-    expect(await refuses(replace('recorder', made.meetingId, 'ẩn', 'ẩn:', chosenFake))).toBe('TRANSCRIPT_REDACTION_MARK_FORGED');
+    // A word fix: "Crôp" inside a bracket pair that only looks like a mark becomes the word of a real one.
+    const offer = (await matches('recorder', made.meetingId, 'Crôp')).matches;
+    expect(offer.map((m) => m.segmentId)).toEqual([fake.id]);
+    expect(await refuses(replace('recorder', made.meetingId, 'Crôp', 'email', offer.map((m) => ({ segmentId: m.segmentId, version: m.version }))))).toBe('TRANSCRIPT_REDACTION_MARK_FORGED');
     expect(await texts()).toEqual(original);
 
     // A correction: any text is accepted by the command, so it is the count that decides.
@@ -299,6 +298,16 @@ suite('fix a misheard word on every chosen draft line on PostgreSQL (#6190)', ()
     // Two lines that are not halves of a mark merge as before.
     await merge(rest.id, plain.id);
     expect((await texts()).at(-1)).toBe('email] nhé Một dòng thường');
+  });
+
+  it('refuses a word fix that makes a bracket pair open like a mark, by a colon written after "ẩn" (#7630)', async () => {
+    const made = await meetingWith(['Gọi [đã ẩn Crôp] nhé', 'Một dòng thường']);
+    const [fake] = made.lines as [Line, Line];
+    const offer = (await matches('recorder', made.meetingId, 'ẩn')).matches;
+    const chosen = offer.filter((m) => m.segmentId === fake.id).map((m) => ({ segmentId: m.segmentId, version: m.version }));
+    expect(chosen).toHaveLength(1);
+    expect(await refuses(replace('recorder', made.meetingId, 'ẩn', 'ẩn:', chosen))).toBe('TRANSCRIPT_REDACTION_MARK_FORGED');
+    expect((await lines(made.meetingId)).map((l) => l.text)).toEqual(['Gọi [đã ẩn Crôp] nhé', 'Một dòng thường']);
   });
 
   it('counts a mark on its folded form: a zero-width space, a no-break space, a full-width colon or bracket, a look-alike bracket and a Cyrillic letter do not get one past the refusal (#7630)', async () => {

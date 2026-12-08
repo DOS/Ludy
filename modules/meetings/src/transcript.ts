@@ -9,7 +9,7 @@ import { sql } from 'kysely';
 import type { MemberRole } from '@ludy/db';
 import {
   TRANSCRIPT_TEXT_MAX,
-  countRedactionMarks,
+  raisesRedactionMarks,
   transcriptSourceText,
   zMeetingRef,
   zTranscriptCorrect,
@@ -37,7 +37,7 @@ const notFound = () => new DomainError('MEETING_NOT_FOUND', 404, 'Meeting not fo
 // A line or a speaker label written by hand (a correction, a merge, a word fix, a speaker rename) that holds more redaction marks than the text it came from has typed one in (#7630), so it is refused. `from` is every text the new
 // one is made of (the old line, or the two lines of a merge). The import and draft_store paths are not checked: a redacted export brought back legitimately carries marks.
 export function refuseForgedRedactionMark(from: readonly string[], to: string): void {
-  if (countRedactionMarks(to) > from.reduce((sum, text) => sum + countRedactionMarks(text), 0)) {
+  if (raisesRedactionMarks(from, to)) {
     throw new DomainError('TRANSCRIPT_REDACTION_MARK_FORGED', 422, 'A redaction mark is written by the redaction only; a line cannot get a new one by hand');
   }
 }
