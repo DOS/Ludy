@@ -18,6 +18,7 @@ import type {
   MeetingPortalUpdateSource,
   ProjectPortalLinkMutateResult,
   ProjectPortalUpdateMutateResult,
+  TranscriptRedactCandidates,
 } from '@ludy/kernel-contract';
 import { Runtime } from '@ludy/kernel-runtime';
 import { meetingsCommands, meetingsQueries } from '@ludy/mod-meetings';
@@ -33,6 +34,7 @@ import { TEST_MANIFESTS } from './invariant/fixtures/manifests.ts';
 const ADMIN = process.env.LUDY_TEST_ADMIN_URL ?? process.env.CROVE_TEST_ADMIN_URL;
 const MIGRATIONS = fileURLToPath(new URL('../../../supabase/migrations', import.meta.url));
 const suite = ADMIN ? describe : describe.skip;
+const SYSTEM = { type: 'system' as const, component: 'test.meetings-portal-update' };
 
 const tokenSha256 = (token: string) => createHash('sha256').update(token, 'utf8').digest('hex');
 
@@ -42,6 +44,7 @@ suite('Client Portal status update draft from linked published meetings (#6674)'
   const pools: pg.Pool[] = [];
   let orgId = '';
   let runtime: Runtime;
+  let worker: Runtime;
   let noProjectsRuntime: Runtime;
   const users: Record<string, string> = {};
 
@@ -110,13 +113,19 @@ suite('Client Portal status update draft from linked published meetings (#6674)'
     appUrl.username = 'ludy_app';
     appUrl.password = 'test-app-pw';
     const appPool = createPool({ connectionString: appUrl.toString(), max: 4 });
-    pools.push(appPool);
+    const workerUrl = new URL(adminUrl);
+    workerUrl.username = 'ludy_worker';
+    workerUrl.password = 'test-worker-pw';
+    const workerPool = createPool({ connectionString: workerUrl.toString(), max: 4 });
+    pools.push(appPool, workerPool);
     const db = createDb(appPool);
 
-    runtime = new Runtime(db, { manifests: TEST_MANIFESTS }).register({
+    const registry = {
       commands: [...kernelCommands, ...meetingsCommands, ...projectsCommands],
       queries: [...kernelQueries({ inboundDomain: null }), ...meetingsQueries, ...projectsQueries],
-    });
+    };
+    runtime = new Runtime(db, { manifests: TEST_MANIFESTS }).register(registry);
+    worker = new Runtime(createDb(workerPool), { manifests: TEST_MANIFESTS }).register(registry);
     noProjectsRuntime = new Runtime(db, { manifests: TEST_MANIFESTS }).register({
       commands: [...kernelCommands, ...meetingsCommands],
       queries: [...kernelQueries({ inboundDomain: null }), ...meetingsQueries],
@@ -589,5 +598,248 @@ suite('Client Portal status update draft from linked published meetings (#6674)'
     // An update already published is returned as it is, even when its meeting is gone later: a retried publish stays harmless.
     await link2(fromLive.update.id, randomUUID());
     expect((await publish('member', fromLive.update.id)).update.status).toBe('published');
+  });
+
+  it('clears meeting-linked portal drafts on owner delete, transcript redaction, text retention shred, and shred replay (#7598)', async () => {
+    const MARK = '[đã xóa]';
+    const proj = await exec<{ projectId: string }>('member', 'projects.project.create', {
+      name: 'Dự án Dọn Bản Nháp',
+      visibility: 'org',
+    });
+    const link = await createPortalLink('member', proj.projectId, 'Cổng dọn bản nháp');
+
+    const saveDraft = (meetingId: string, label: string) =>
+      exec<ProjectPortalUpdateMutateResult>('member', 'projects.portal.update.save_draft', {
+        portalLinkId: link.link.id,
+        title: `Tiêu đề CANARY-${label}`,
+        bodyMd: `Nội dung CANARY-${label} lấy từ cuộc họp.`,
+        aiAssisted: true,
+        sourceMeetingId: meetingId,
+      });
+
+    const draftRow = async (updateId: string, targetOrg = orgId) =>
+      (
+        await sqlAdmin<{
+          id: string;
+          title: string;
+          body_md: string;
+          status: string;
+          source_meeting_id: string | null;
+          created_by: string;
+        }>(
+          `SELECT id, title, body_md, status, source_meeting_id, created_by
+             FROM ludy_projects.portal_update
+            WHERE org_id = $1 AND id = $2`,
+          [targetOrg, updateId],
+        )
+      ).rows[0];
+
+    // a) Owner compliance delete of a meeting recorded by member.
+    const ownerDelMeeting = await seedMeeting({ title: 'Họp bị owner xóa', recorder: 'member' });
+    const ownerDelDraft = await saveDraft(ownerDelMeeting, 'OWNER-DEL');
+    await runtime.execute(
+      'meetings.meeting.owner_delete',
+      { meetingId: ownerDelMeeting },
+      { actor: { ...asUser('owner'), aal: 'aal2' as const, mfaAt: Math.floor(Date.now() / 1000) }, orgId, idempotencyKey: randomUUID() },
+    );
+    expect(await draftRow(ownerDelDraft.update.id)).toEqual({
+      id: ownerDelDraft.update.id,
+      title: MARK,
+      body_md: MARK,
+      status: 'draft',
+      source_meeting_id: ownerDelMeeting,
+      created_by: users.member,
+    });
+
+    // b) Transcript segment redaction by the recorder.
+    const redactMeeting = await seedMeeting({ title: 'Họp bị che đoạn ghi', recorder: 'member' });
+    await sqlAdmin(
+      `INSERT INTO ludy_meetings.transcript_segment (org_id, id, meeting_id, start_seconds, end_seconds, speaker_label, text, stage)
+       VALUES ($1, $2, $3, 0, 10, 'S1', 'Gọi 0987 654 321 để chốt tiến độ.', 'draft')`,
+      [orgId, randomUUID(), redactMeeting],
+    );
+    const redactDraft = await saveDraft(redactMeeting, 'REDACT');
+    const scan = await ask<TranscriptRedactCandidates>('member', 'meetings.transcript.redact_candidates', {
+      meetingId: redactMeeting,
+    });
+    expect(scan.candidates.length).toBeGreaterThanOrEqual(1);
+    await exec('member', 'meetings.transcript.redact', {
+      meetingId: redactMeeting,
+      confirmed: true,
+      items: scan.candidates.map((c) => ({
+        surface: c.surface,
+        targetId: c.targetId,
+        decisionIndex: c.decisionIndex,
+        kind: c.kind,
+        startPos: c.startPos,
+        version: c.version,
+      })),
+    });
+    expect(await draftRow(redactDraft.update.id)).toEqual({
+      id: redactDraft.update.id,
+      title: MARK,
+      body_md: MARK,
+      status: 'draft',
+      source_meeting_id: redactMeeting,
+      created_by: users.member,
+    });
+
+    // c) Text retention shred by the worker (ludy_worker + SYSTEM actor).
+    const shredMeeting = await seedMeeting({ title: 'Họp hết hạn lưu chữ', recorder: 'member' });
+    const shredDraft = await saveDraft(shredMeeting, 'SHRED');
+    await sqlAdmin(
+      'UPDATE ludy_meetings.meeting SET text_retention_date = current_date - 1 WHERE org_id = $1 AND id = $2',
+      [orgId, shredMeeting],
+    );
+    expect(
+      await worker.execute('meetings.retention.shred', { meetingId: shredMeeting, kind: 'text' }, { actor: SYSTEM, orgId }),
+    ).toMatchObject({ applied: true });
+    expect(await draftRow(shredDraft.update.id)).toEqual({
+      id: shredDraft.update.id,
+      title: MARK,
+      body_md: MARK,
+      status: 'draft',
+      source_meeting_id: shredMeeting,
+      created_by: users.member,
+    });
+
+    // d) Archive shred replay by the worker (ludy_worker + SYSTEM actor).
+    const replayMeeting = await seedMeeting({ title: 'Họp chạy lại shred', recorder: 'member' });
+    const replayDraft = await saveDraft(replayMeeting, 'REPLAY');
+    expect(
+      await worker.execute('meetings.shred.replay', { meetingId: replayMeeting }, { actor: SYSTEM, orgId }),
+    ).toMatchObject({ deleted: true });
+    expect(await draftRow(replayDraft.update.id)).toEqual({
+      id: replayDraft.update.id,
+      title: MARK,
+      body_md: MARK,
+      status: 'draft',
+      source_meeting_id: replayMeeting,
+      created_by: users.member,
+    });
+  });
+
+  it('clears a private-project draft when a non-member recorder deletes the meeting and leaves foreign-org drafts with the same source_meeting_id untouched (#7598)', async () => {
+    const MARK = '[đã xóa]';
+    const draftRow = async (updateId: string, targetOrg = orgId) =>
+      (
+        await sqlAdmin<{
+          id: string;
+          title: string;
+          body_md: string;
+          status: string;
+          source_meeting_id: string | null;
+          created_by: string;
+        }>(
+          `SELECT id, title, body_md, status, source_meeting_id, created_by
+             FROM ludy_projects.portal_update
+            WHERE org_id = $1 AND id = $2`,
+          [targetOrg, updateId],
+        )
+      ).rows[0];
+
+    // e) Private-project draft cleared by a non-member recorder via SECURITY DEFINER meeting_copies_clear.
+    const privateProj = await exec<{ projectId: string }>('owner', 'projects.project.create', {
+      name: 'Dự án Riêng Tư Xóa Nháp',
+      visibility: 'private',
+    });
+    const privateLink = await createPortalLink('owner', privateProj.projectId, 'Cổng riêng tư owner');
+    const orgVisibleMeeting = await seedMeeting({
+      title: 'Họp công khai do member ghi',
+      recorder: 'member',
+      visibility: 'org',
+    });
+    const privateDraft = await exec<ProjectPortalUpdateMutateResult>('owner', 'projects.portal.update.save_draft', {
+      portalLinkId: privateLink.link.id,
+      title: 'Bản nháp riêng CANARY-PRIVATE',
+      bodyMd: 'Nội dung riêng CANARY-PRIVATE từ cuộc họp.',
+      aiAssisted: false,
+      sourceMeetingId: orgVisibleMeeting,
+    });
+    await exec('member', 'meetings.meeting.delete', { meetingId: orgVisibleMeeting });
+    expect(await draftRow(privateDraft.update.id)).toEqual({
+      id: privateDraft.update.id,
+      title: MARK,
+      body_md: MARK,
+      status: 'draft',
+      source_meeting_id: orgVisibleMeeting,
+      created_by: users.owner,
+    });
+
+    // f) Foreign-org same-source_meeting_id isolation.
+    const org1Proj = await exec<{ projectId: string }>('member', 'projects.project.create', {
+      name: 'Dự án Cách Ly Org1',
+      visibility: 'org',
+    });
+    const org1Link = await createPortalLink('member', org1Proj.projectId, 'Cổng cách ly org1');
+    const sharedMeetingId = await seedMeeting({ title: 'Họp org1 trùng UUID', recorder: 'member', visibility: 'org' });
+    const org1Draft = await exec<ProjectPortalUpdateMutateResult>('member', 'projects.portal.update.save_draft', {
+      portalLinkId: org1Link.link.id,
+      title: 'Bản nháp org1 CANARY-ORG1',
+      bodyMd: 'Nội dung org1 CANARY-ORG1.',
+      aiAssisted: false,
+      sourceMeetingId: sharedMeetingId,
+    });
+
+    const org2Id = (await createOrg(runtime, asUser('owner'), 'Công ty Ngoại Lai Portal')).orgId;
+    try {
+      const org2Proj = await runtime.execute<{ projectId: string }>(
+        'projects.project.create',
+        { name: 'Dự án Ngoại Lai', visibility: 'org' },
+        { actor: asUser('owner'), orgId: org2Id, idempotencyKey: randomUUID() },
+      );
+      const org2Link = await runtime.execute<ProjectPortalLinkMutateResult>(
+        'projects.portal.link.create',
+        {
+          projectId: org2Proj.projectId,
+          label: 'Cổng ngoại lai',
+          expiresInDays: 30,
+          tokenHash: tokenSha256(randomBytes(32).toString('base64url')),
+        },
+        { actor: asUser('owner'), orgId: org2Id, idempotencyKey: randomUUID() },
+      );
+      await sqlAdmin(
+        `INSERT INTO ludy_meetings.meeting
+           (org_id, id, title, language, started_at, ended_at, length_seconds, recorder_user_id, visibility, status, consent_method, consent_confirmed_by, consent_confirmed_at, consent_notice_version, audio_retention_date, text_retention_date)
+         VALUES
+           ($1, $2, 'Họp org2 cùng UUID', 'vi', '2026-10-15T03:00:00Z', '2026-10-15T03:30:00Z', 1800, $3, 'org', 'ready', 'told_at_start', $3, now(), '1.0', current_date + 20, current_date + 365)`,
+        [org2Id, sharedMeetingId, users.owner],
+      );
+      const org2Draft = await runtime.execute<ProjectPortalUpdateMutateResult>(
+        'projects.portal.update.save_draft',
+        {
+          portalLinkId: org2Link.link.id,
+          title: 'Bản nháp org2 CANARY-ORG2',
+          bodyMd: 'Nội dung org2 CANARY-ORG2 phải còn nguyên.',
+          aiAssisted: false,
+          sourceMeetingId: sharedMeetingId,
+        },
+        { actor: asUser('owner'), orgId: org2Id, idempotencyKey: randomUUID() },
+      );
+
+      await exec('member', 'meetings.meeting.delete', { meetingId: sharedMeetingId });
+
+      expect(await draftRow(org1Draft.update.id, orgId)).toEqual({
+        id: org1Draft.update.id,
+        title: MARK,
+        body_md: MARK,
+        status: 'draft',
+        source_meeting_id: sharedMeetingId,
+        created_by: users.member,
+      });
+      expect(await draftRow(org2Draft.update.id, org2Id)).toEqual({
+        id: org2Draft.update.id,
+        title: 'Bản nháp org2 CANARY-ORG2',
+        body_md: 'Nội dung org2 CANARY-ORG2 phải còn nguyên.',
+        status: 'draft',
+        source_meeting_id: sharedMeetingId,
+        created_by: users.owner,
+      });
+    } finally {
+      await sqlAdmin('DELETE FROM ludy_projects.portal_update WHERE org_id = $1', [org2Id]);
+      await sqlAdmin('DELETE FROM ludy_projects.portal_link WHERE org_id = $1', [org2Id]);
+      await sqlAdmin('DELETE FROM ludy_projects.project WHERE org_id = $1', [org2Id]);
+      await sqlAdmin('DELETE FROM ludy_meetings.meeting WHERE org_id = $1', [org2Id]);
+    }
   });
 });
