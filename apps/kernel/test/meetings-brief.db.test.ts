@@ -956,14 +956,14 @@ suite("Vy's brief before a meeting (#3543)", () => {
             [orgId, entry, randomUUID(), entityId],
           );
           await c.query(
-            `INSERT INTO ludy_kernel.party (org_id, id, name, kind) SELECT $1, gen_random_uuid(), 'NCC hàng loạt ' || g, 'organization' FROM generate_series(1, 501) g`,
+            `INSERT INTO ludy_kernel.party (org_id, id, name, kind) SELECT $1::uuid, gen_random_uuid(), 'NCC hàng loạt ' || g, 'organization' FROM generate_series(1, 501) g`,
             [orgId],
           );
           await c.query(
             `INSERT INTO ludy_finance.journal_line (org_id, entry_id, line_no, account_code, debit, credit, party_id, legal_entity_id)
-             SELECT $1, $2, 1, '6422', 1002000000, 0, NULL, $3
+             SELECT $1::uuid, $2::uuid, 1, '6422', 1002000000::numeric, 0::numeric, NULL::uuid, $3::uuid
              UNION ALL
-             SELECT $1, $2, 1 + row_number() OVER (ORDER BY p.id), '331', 0, 2000000, p.id, $3 FROM ludy_kernel.party p WHERE p.org_id = $1 AND p.name LIKE 'NCC hàng loạt %'`,
+             SELECT $1::uuid, $2::uuid, (1 + row_number() OVER (ORDER BY p.id))::int, '331', 0::numeric, 2000000::numeric, p.id, $3::uuid FROM ludy_kernel.party p WHERE p.org_id = $1::uuid AND p.name LIKE 'NCC hàng loạt %'`,
             [orgId, entry, entityId],
           );
           await c.query('COMMIT');
