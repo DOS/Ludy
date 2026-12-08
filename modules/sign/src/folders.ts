@@ -320,7 +320,7 @@ export const signFolderDelete = defineCommand({
   risk: 'R1',
   sideEffect: 'none',
   access: FOLDER_WRITE_ROLES,
-  writes: [SIGN_FOLDER_DELETE_WRITE],
+  writes: [SIGN_FOLDER_DELETE_WRITE, SIGN_ENVELOPE_FOLDER_WRITE],
   handler: async (ctx, input): Promise<SignFolderDeleteResult> => {
     requireUserActor(ctx);
 
