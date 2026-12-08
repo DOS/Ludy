@@ -170,6 +170,9 @@ export interface LudyHrSchema {
   'ludy_hr.chat_delivery': HrChatDeliveryTable;
   'ludy_hr.comp_off_entry': HrCompOffEntryTable;
   'ludy_hr.contract_addendum': HrContractAddendumTable;
+  'ludy_hr.contractor': HrContractorTable;
+  'ludy_hr.contractor_commitment': HrContractorCommitmentTable;
+  'ludy_hr.contractor_payout': HrContractorPayoutTable;
   'ludy_hr.department': HrDepartmentTable;
   'ludy_hr.dependent_request': HrDependentRequestTable;
   'ludy_hr.employee_asset_handover': HrEmployeeAssetHandoverTable;
@@ -3093,6 +3096,75 @@ export interface HrContractAddendumTable {
   voided_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
   void_reason: string | null;
   created_by: ColumnType<string | null, string | null, NotGranted>;
+  created_at: ColumnType<Date, Date | string | undefined, NotGranted>;
+  updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
+}
+
+/** ludy_hr.contractor */
+export interface HrContractorTable {
+  org_id: ColumnType<string, string, NotGranted>;
+  id: Generated<string>;
+  legal_entity_id: ColumnType<string, string, NotGranted>;
+  display_name: string;
+  residency_status: Generated<string>;
+  service_category: string | null;
+  email: string | null;
+  phone: string | null;
+  bank_code: string | null;
+  national_id_sealed: string | null;
+  tax_code_sealed: string | null;
+  bank_account_sealed: string | null;
+  has_tax_code: Generated<boolean>;
+  status: Generated<string>;
+  ended_on: string | null;
+  erased_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
+  notes: string | null;
+  created_by: ColumnType<string | null, string | null | undefined, NotGranted>;
+  created_at: ColumnType<Date, Date | string | undefined, NotGranted>;
+  updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
+}
+
+/** ludy_hr.contractor_commitment */
+export interface HrContractorCommitmentTable {
+  org_id: ColumnType<string, string, NotGranted>;
+  id: Generated<string>;
+  contractor_id: ColumnType<string, string, NotGranted>;
+  tax_year: number;
+  commitment_code: Generated<string>;
+  signed_on: string;
+  estimated_annual_income_below_threshold: Generated<boolean>;
+  status: Generated<string>;
+  revoked_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
+  notes: string | null;
+  created_by: ColumnType<string | null, string | null | undefined, NotGranted>;
+  created_at: ColumnType<Date, Date | string | undefined, NotGranted>;
+  updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
+}
+
+/** ludy_hr.contractor_payout */
+export interface HrContractorPayoutTable {
+  org_id: ColumnType<string, string, NotGranted>;
+  id: Generated<string>;
+  legal_entity_id: ColumnType<string, string, NotGranted>;
+  contractor_id: ColumnType<string, string, NotGranted>;
+  payout_month: string;
+  payout_date: string;
+  description: string;
+  cost_function: Generated<string>;
+  gross_amount: string;
+  pit_rate: string;
+  pit_amount: string;
+  net_amount: string;
+  exemption_commitment_id: string | null;
+  split_payment_warning: Generated<boolean>;
+  status: Generated<string>;
+  approved_by: string | null;
+  approved_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
+  paid_on: string | null;
+  payment_method: Generated<string>;
+  finance_proposal_id: string | null;
+  notes: string | null;
+  created_by: ColumnType<string | null, string | null | undefined, NotGranted>;
   created_at: ColumnType<Date, Date | string | undefined, NotGranted>;
   updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
 }

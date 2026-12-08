@@ -187,6 +187,37 @@ export const hrManifest = defineModule({
         ['org_id', 'id', 'legal_entity_id', 'employee_id', 'employment_id', 'addendum_number', 'effective_on', 'status', 'issued_at', 'voided_at', 'created_by', 'created_at', 'updated_at'],
         { change_summary: 'pii', previous_pay_rate: 'sensitive', new_pay_rate: 'sensitive', previous_title: 'pii', new_title: 'pii', void_reason: 'pii' },
       ),
+      // CTV/freelancer/seasonal contractors (#7406 Stage 16a): owners/admins only, SubjectVault sealed PII + 10-year retention guard.
+      contractor: columns(
+        ['org_id', 'id', 'legal_entity_id', 'residency_status', 'service_category', 'has_tax_code', 'status', 'ended_on', 'erased_at', 'created_by', 'created_at', 'updated_at'],
+        {
+          display_name: 'pii',
+          email: 'contact',
+          phone: 'contact',
+          bank_code: 'payment',
+          national_id_sealed: 'national_id',
+          tax_code_sealed: 'national_id',
+          bank_account_sealed: 'payment',
+          notes: 'pii',
+        },
+      ),
+      // Annual 08/CK-TNCN tax exemption commitments for resident contractors with a personal tax code (#7406 Stage 16a).
+      contractor_commitment: columns(
+        ['org_id', 'id', 'contractor_id', 'tax_year', 'commitment_code', 'signed_on', 'estimated_annual_income_below_threshold', 'status', 'revoked_at', 'created_by', 'created_at', 'updated_at'],
+        { notes: 'pii' },
+      ),
+      // Contractor service payouts and PIT 10%/20% withholding records (#7406 Stage 16a schema; payout commands in S16-2).
+      contractor_payout: columns(
+        ['org_id', 'id', 'legal_entity_id', 'contractor_id', 'payout_month', 'payout_date', 'cost_function', 'exemption_commitment_id', 'split_payment_warning', 'status', 'approved_by', 'approved_at', 'paid_on', 'payment_method', 'finance_proposal_id', 'created_by', 'created_at', 'updated_at'],
+        {
+          description: 'pii',
+          gross_amount: 'sensitive',
+          pit_rate: 'sensitive',
+          pit_amount: 'sensitive',
+          net_amount: 'sensitive',
+          notes: 'pii',
+        },
+      ),
       // Departments per legal entity (#3412, #4300): optional team structure with default pay_function and optional L1 leave manager. Org master data: internal.
       department: columns(['org_id', 'id', 'legal_entity_id', 'name', 'code', 'pay_function', 'manager_user_id', 'archived_at', 'created_by', 'created_at', 'updated_at']),
       // Employee self-service PIT dependent registration drafts (#6010 Stage 9B): reviewed by owner/admin before writing payroll_dependent.
@@ -685,6 +716,9 @@ export const hrManifest = defineModule({
     { type: 'hr.chat_delivery', table: 'chat_delivery', legalEntityScoped: false, audit: 'command' },
     { type: 'hr.comp_off_entry', table: 'comp_off_entry', legalEntityScoped: true, audit: 'command' },
     { type: 'hr.contract_addendum', table: 'contract_addendum', legalEntityScoped: true, audit: 'command' },
+    { type: 'hr.contractor', table: 'contractor', legalEntityScoped: true, audit: 'command' },
+    { type: 'hr.contractor_commitment', table: 'contractor_commitment', legalEntityScoped: false, audit: 'command' },
+    { type: 'hr.contractor_payout', table: 'contractor_payout', legalEntityScoped: true, audit: 'command' },
     // Departments per legal entity (#3412): edited and archived by commands, so it is their audit target.
     { type: 'hr.department', table: 'department', legalEntityScoped: true, audit: 'command' },
     { type: 'hr.dependent_request', table: 'dependent_request', legalEntityScoped: true, audit: 'command' },
