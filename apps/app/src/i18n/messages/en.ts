@@ -2114,6 +2114,7 @@ export const en = {
     empty: 'You are not part of any company yet',
     emptyHint: 'Create your first company to get started.',
     create: 'Create a company',
+    add: 'Add a company',
     loadError: "This company's figures could not be loaded.",
     retry: 'Load again',
     social: {
