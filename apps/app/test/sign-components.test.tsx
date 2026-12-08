@@ -1420,12 +1420,12 @@ describe('Public signing ceremony and offline SHA-256 verifier (#3325)', () => {
 
     const draftVi = renderVi(<SignEnvelopeDetailPage />, qc);
     expect(draftVi).toContain('data-testid="env-auto-remind-checkbox"');
-    expect(draftVi).toContain('Tự động nhắc qua email trước 24 giờ khi sắp hết hạn');
+    expect(draftVi).toContain('Tự động nhắc email trước 24 giờ');
     expect(draftVi).toContain('id="env-expires-at-input"');
     expect(draftVi).toContain('max-md:min-h-11');
 
     const draftEn = renderEn(<SignEnvelopeDetailPage />, qc);
-    expect(draftEn).toContain('Send automatic 24-hour pre-expiry email reminder');
+    expect(draftEn).toContain('Auto-remind by email 24h before expiry');
     expect(draftEn).toContain('Signing deadline (optional)');
 
     // Declined unacknowledged envelope shows Acknowledge decline action in PageHeader.
@@ -1683,7 +1683,7 @@ describe('Public signing ceremony and offline SHA-256 verifier (#3325)', () => {
     });
     const draftHtml = renderVi(<SignEnvelopeDetailPage />, draftQc);
     expect(draftHtml).toContain('data-testid="env-allow-delegation-checkbox"');
-    expect(draftHtml).toContain('Cho phép người ký ủy quyền cho người khác (tối đa 2 lần)');
+    expect(draftHtml).toContain('Cho phép ủy quyền ký (tối đa 2 lần)');
 
     // 3. SignCeremonyReadyView shows "Ủy quyền người khác ký" when allowDelegation=true and delegationCount < 2,
     //    hides it when allowDelegation=false or delegationCount >= 2, and renders delegatedFromName notice.
