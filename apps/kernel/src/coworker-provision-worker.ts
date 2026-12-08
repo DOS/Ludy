@@ -24,8 +24,11 @@ const DEFAULT_NAME = 'Vy';
 
 const ACTOR = { type: 'system' as const, component: 'kernel.coworker_provision' };
 
+// The code is gateway-supplied text, so only [A-Za-z0-9_.-] is logged (no CR or LF can forge a log line), cut to 64 characters.
+const logSafe = (code: string): string => code.replace(/[^A-Za-z0-9_.-]/g, '_').slice(0, 64);
+
 const codeOf = (error: unknown): string =>
-  error instanceof ExternalAgentHttpError ? (error.errorCode ?? `http_${error.status}`) : error instanceof DomainError ? error.code : error instanceof Error ? error.name : 'error';
+  logSafe(error instanceof ExternalAgentHttpError ? (error.errorCode ?? `http_${error.status}`) : error instanceof DomainError ? error.code : error instanceof Error ? error.name : 'error');
 
 // An answer that is about the gateway or the app, not the org: more orgs would only meet the same one.
 function stopsThePass(error: unknown): boolean {
