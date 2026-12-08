@@ -644,7 +644,7 @@ suite('the copies of a meeting in roadmap signals and triage items (#6037)', () 
     const notAnId = await insertTask(orgId, `${CANARY} not an id`, { type: 'meetings.meeting', id: 'KHONG-PHAI-ID', noteFromSource: true });
 
     const { readFileSync } = await import('node:fs');
-    const file = readFileSync(fileURLToPath(new URL('../../../supabase/migrations/20270512110000_ludy_meetings_copies_clear_lower_id.sql', import.meta.url)), 'utf8');
+    const file = readFileSync(fileURLToPath(new URL('../../../supabase/migrations/20270512120000_ludy_meetings_copies_clear_lower_id.sql', import.meta.url)), 'utf8');
     const backfill = file.slice(file.indexOf('-- The backfill:'));
     await admin((c) => c.query(backfill));
 
@@ -692,7 +692,7 @@ suite('the copies of a meeting in roadmap signals and triage items (#6037)', () 
     await record(otherOrgId, meetings.foreign, 'meetings.transcript.redact', later, { redactedCount: 1 });
 
     const { readFileSync } = await import('node:fs');
-    const file = readFileSync(fileURLToPath(new URL('../../../supabase/migrations/20270512110000_ludy_meetings_copies_clear_lower_id.sql', import.meta.url)), 'utf8');
+    const file = readFileSync(fileURLToPath(new URL('../../../supabase/migrations/20270512120000_ludy_meetings_copies_clear_lower_id.sql', import.meta.url)), 'utf8');
     const backfill = file.slice(file.indexOf('-- The backfill:'));
     await admin((c) => c.query(backfill));
     expect((await taskRow(tasks.redacted))?.description).toBeNull();
