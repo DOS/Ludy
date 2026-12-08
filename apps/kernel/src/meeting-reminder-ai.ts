@@ -8,7 +8,7 @@
 // model is off, the member's calls are too frequent, the AI budget is spent or a kill switch is on, the call fails or its text is refused, the answer names the state (`ai`) with no words and the screen keeps its
 // fixed ones. A call that was never made gives the ticket back. A failure is named, never quoted.
 import { AiBudgetExhaustedError, AiMeterMissingError, type InboxReader } from '@ludy/agent';
-import { REMINDER_CLOSING_MAX, REMINDER_GREETING_MAX, type ReminderWordsAsk, type ReminderWording } from '@ludy/kernel-contract';
+import { REMINDER_CLOSING_MAX, REMINDER_GREETING_MAX, type AskStatus, type ReminderWordsAsk, type ReminderWording } from '@ludy/kernel-contract';
 import { DomainError, type Runtime, type UserActor } from '@ludy/kernel-runtime';
 import type { DraftBudget } from './ai-draft-limit.ts';
 
@@ -62,7 +62,7 @@ export async function meetingReminderWordsOf(
   actor: UserActor,
   ask: ReminderWordsAsk,
 ): Promise<ReminderWording> {
-  const access = await deps.runtime.query<{ ok: true; reason: 'off' | 'forbidden' | 'paused' | 'budget' | null }>('meetings.reminder.words_access', {}, { actor, orgId });
+  const access = await deps.runtime.query<{ ok: true; reason: AskStatus['reason'] }>('meetings.reminder.words_access', {}, { actor, orgId });
   if (access.reason === 'forbidden') throw new DomainError('VY_NOT_ALLOWED', 403, 'Bạn chưa được phép làm việc với Vy');
   if (access.reason === 'off') return { ai: 'off', words: null };
   if (access.reason === 'paused' || access.reason === 'budget') return { ai: 'budget', words: null };
