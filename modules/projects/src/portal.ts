@@ -1605,6 +1605,7 @@ export const projectPortalUpdatePublish = defineCommand({
         'body_md',
         'status',
         'ai_assisted',
+        'source_meeting_id',
         'published_at',
         'published_by',
         'created_by',
@@ -1628,6 +1629,20 @@ export const projectPortalUpdatePublish = defineCommand({
     // A draft whose meeting was deleted, redacted or text-shredded holds the mark its text was replaced with (by the Meetings module's meeting-copies definer, #7196): it is not published until a person writes the text again.
     if (existing.status === 'draft' && (existing.title === PORTAL_UPDATE_CLEARED_MARK || existing.body_md === PORTAL_UPDATE_CLEARED_MARK)) {
       throw new DomainError('PORTAL_UPDATE_SOURCE_GONE', 409, 'Cuộc họp nguồn của bản nháp này đã bị xóa hoặc chỉnh sửa; hãy viết lại nội dung trước khi xuất bản');
+    }
+    // A draft made from a meeting is published only while that meeting is still there to the publisher (#7286): the save checks it (#7203), but a delete that commits between that check and the save's commit clears no text
+    // (the meeting-copies definer cannot see an uncommitted draft), so the draft would keep it. Read again here, under the publisher's own row security as at the save; a meeting the publisher cannot read is
+    // refused too, as the meeting's own answer does not tell a deleted meeting from a private one. A published update is returned as it is below, so this runs for a draft only.
+    if (existing.status === 'draft' && existing.source_meeting_id !== null) {
+      const sourceGone = () => new DomainError('PORTAL_UPDATE_SOURCE_GONE', 409, 'Cuộc họp nguồn của bản nháp này không còn hoặc bạn không đọc được; hãy viết lại nội dung trước khi xuất bản');
+      const there = await ctx.query('meetings.meeting.get', { meetingId: existing.source_meeting_id }).then(
+        (meeting) => meeting.status === 'ok',
+        (error: unknown) => {
+          if (error instanceof DomainError && error.code === 'MEETING_NOT_FOUND') return false;
+          throw error;
+        },
+      );
+      if (!there) throw sourceGone();
     }
     // A draft is published only in the version the person looked at (#7195): a teammate's edit made after the list was opened changes `updated_at`, and the publish is refused until the person has seen the new text.
     // A draft that is already published is returned as it is, as before, so a retried publish stays harmless.

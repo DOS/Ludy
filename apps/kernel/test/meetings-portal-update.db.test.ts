@@ -531,4 +531,53 @@ suite('Client Portal status update draft from linked published meetings (#6674)'
     expect(await refuses(save(gone))).toBe('MEETING_NOT_FOUND');
     expect(await count()).toBe(before);
   });
+
+  it('a draft whose source meeting is gone or unreadable is not published, whatever the order of the save and the delete; a hand-made draft, a readable source and a published update are unaffected (#7286)', async () => {
+    const proj = await exec<{ projectId: string }>('member', 'projects.project.create', { name: 'Dự án Xuất bản Họp', visibility: 'org' });
+    const link = await createPortalLink('member', proj.projectId, 'Cổng xuất bản họp');
+    const save = (extra: Record<string, unknown> = {}) =>
+      exec<ProjectPortalUpdateMutateResult>('member', 'projects.portal.update.save_draft', {
+        portalLinkId: link.link.id,
+        title: 'Cập nhật CANARY-XUAT-BAN',
+        bodyMd: 'Nội dung CANARY-XUAT-BAN.',
+        aiAssisted: false,
+        ...extra,
+      });
+    const publish = (who: string, updateId: string) => exec<ProjectPortalUpdateMutateResult>(who, 'projects.portal.update.publish', { updateId });
+    const status = async (updateId: string) =>
+      (await sqlAdmin<{ status: string }>(`SELECT status FROM ludy_projects.portal_update WHERE org_id = $1 AND id = $2`, [orgId, updateId])).rows[0]?.status;
+    const link2 = async (updateId: string, meetingId: string) =>
+      sqlAdmin(`UPDATE ludy_projects.portal_update SET source_meeting_id = $3 WHERE org_id = $1 AND id = $2`, [orgId, updateId, meetingId]);
+
+    const live = await seedMeeting({ title: 'Họp còn nguyên' });
+    const privateOfOther = await seedMeeting({ title: 'Họp riêng của người khác', recorder: 'otherMember', visibility: 'attendees' });
+
+    // A draft made from a readable meeting is published; a hand-made one is too.
+    const fromLive = await save({ sourceMeetingId: live });
+    expect((await publish('member', fromLive.update.id)).update.status).toBe('published');
+    const byHand = await save();
+    expect((await publish('member', byHand.update.id)).update.status).toBe('published');
+
+    // The save raced a delete and kept its text: here the draft is linked, by hand, to a meeting that is not there (the state the race leaves). It is refused, and stays a draft with its text.
+    const raced = await save({ sourceMeetingId: live });
+    await link2(raced.update.id, randomUUID());
+    expect(await refuses(publish('member', raced.update.id))).toBe('PORTAL_UPDATE_SOURCE_GONE');
+    expect(await status(raced.update.id)).toBe('draft');
+
+    // The recorder deletes the meeting through the command after the save: the clear marks the draft, and the publish is refused as before.
+    const doomed = await seedMeeting({ title: 'Họp sẽ bị xóa sau khi lưu' });
+    const afterDelete = await save({ sourceMeetingId: doomed });
+    await exec('member', 'meetings.meeting.delete', { meetingId: doomed });
+    expect(await refuses(publish('member', afterDelete.update.id))).toBe('PORTAL_UPDATE_SOURCE_GONE');
+
+    // A publisher who cannot read the source (another member's private meeting) is refused as for a deleted one: the meeting's own answer does not tell them apart.
+    const unreadable = await save({ sourceMeetingId: live });
+    await link2(unreadable.update.id, privateOfOther);
+    expect(await refuses(publish('member', unreadable.update.id))).toBe('PORTAL_UPDATE_SOURCE_GONE');
+    expect(await status(unreadable.update.id)).toBe('draft');
+
+    // An update already published is returned as it is, even when its meeting is gone later: a retried publish stays harmless.
+    await link2(fromLive.update.id, randomUUID());
+    expect((await publish('member', fromLive.update.id)).update.status).toBe('published');
+  });
 });
