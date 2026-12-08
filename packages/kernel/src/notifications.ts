@@ -55,6 +55,10 @@ export const TELEGRAM_CHAT_DISPLACED = 'kernel.telegram_chat_displaced';
 // (#2335): a warning for the person who uploaded it and the one who approved the posting. The ledger is never touched.
 export const ORIGINAL_FLAGGED = 'kernel.original_flagged';
 
+// The org's default coworker (Vy) could not be made at, or ended by, the agent gateway after several tries (#7660): the org's owners and admins are told once, with what failed ('provision' or 'remove') and
+// nothing the gateway said. Not one a member can turn off: it is about spend and about the coworker not working. It goes when the sweep succeeds for the org (kernel.coworker.provision.notify).
+export const COWORKER_PROVISION_STUCK = 'kernel.coworker_provision_stuck';
+
 export interface NotifyInput {
   // '<module>.<kind>', for example 'finance.bank_attention'.
   kind: string;

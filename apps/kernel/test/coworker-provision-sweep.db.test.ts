@@ -8,6 +8,7 @@
 //   - a failed org waits 5, then 10 minutes before its next try (kept in the database, #7659), and a gateway-wide answer makes the whole sweep wait, then clears on a clean pass;
 //   - the worker-only definer rejects the app login and the system record command rejects a person;
 //   - an offboarding org's `gm` row that holds an agent id is ended and cleared whatever its status, and keeps its status (#7291);
+//   - an org that fails 6 tries gets one required notice for its owners (#7660), repeated failures add none, and a success takes it back;
 //   - the purge of an org that holds an agent id succeeds at once, moves the id to the hand-off queue and never calls the gateway; the sweep ends the agent from the queue and empties it,
 //     keeps the entry (with a later next try) while the gateway cannot confirm, logs a stuck entry once, and a second pass makes no call (#7291).
 import { randomUUID } from 'node:crypto';
@@ -153,6 +154,7 @@ suite('org provisioning sweep (#7278)', () => {
     await sqlAdmin(`DELETE FROM ludy_kernel.org_coworker_entitlement WHERE org_id = ANY($1::uuid[])`, [orgs]);
     await sqlAdmin(`DELETE FROM ludy_kernel.coworker_agent_end`);
     await sqlAdmin(`DELETE FROM ludy_kernel.coworker_provision_retry`);
+    await sqlAdmin(`DELETE FROM ludy_kernel.notification WHERE org_id = ANY($1::uuid[]) AND kind = 'kernel.coworker_provision_stuck'`, [orgs]);
     // Only these orgs are young and active in a given test: the other orgs are put out of the window.
     for (const org of orgs) await age(org, 30);
     await sqlAdmin(`UPDATE ludy_kernel.tenant SET status = 'active' WHERE org_id = ANY($1::uuid[])`, [orgs]);
@@ -339,6 +341,53 @@ suite('org provisioning sweep (#7278)', () => {
     expect(lines.filter((l) => l.includes('STUCK provision'))).toHaveLength(1);
     expect(lines.join('\n')).not.toContain(a);
     expect((await retry(a))?.failures).toBe(COWORKER_STUCK_AFTER + 2);
+  });
+
+  const notices = async (org: string) =>
+    (await sqlAdmin<{ user_id: string; kind: string; detail: Record<string, string>; dedupe_key: string }>(
+      `SELECT user_id, kind, detail, dedupe_key FROM ludy_kernel.notification WHERE org_id = $1 AND kind = 'kernel.coworker_provision_stuck' ORDER BY user_id`,
+      [org],
+    )).rows;
+
+  it('tells an org its Vy is stuck once after the sixth failed try, however many fail after, and takes the notice back on a success (#7660)', async () => {
+    const [a] = orgs as [string];
+    await age(a, 0);
+    failFor[a] = new ExternalAgentHttpError(400, 'bad request', { errorCode: 'invalid_request' });
+    for (let i = 0; i < COWORKER_STUCK_AFTER - 1; i += 1) {
+      await pass();
+      await retryDue(a);
+    }
+    expect(await notices(a)).toEqual([]);
+    // The sixth failure tells the owner, naming only what failed.
+    await pass();
+    await retryDue(a);
+    expect(await notices(a)).toEqual([{ user_id: ownerOf[a], kind: 'kernel.coworker_provision_stuck', detail: { action: 'provision' }, dedupe_key: 'coworker_provision_stuck:provision' }]);
+    // More failures add nothing.
+    await pass();
+    await retryDue(a);
+    expect(await notices(a)).toHaveLength(1);
+    // A success takes it back and clears the retry row.
+    failFor = {};
+    expect(await pass()).toMatchObject({ provisioned: 1, failed: 0 });
+    expect(await notices(a)).toEqual([]);
+    expect(await retry(a)).toBeUndefined();
+  });
+
+  it('tells the owner about a stuck removal as a removal, and refuses the notice command to a person or without an action', async () => {
+    const [a] = orgs as [string];
+    const system = { type: 'system' as const, component: 'kernel.coworker_provision' };
+    await expect(workerRuntime.execute('kernel.coworker.provision.notify', { state: 'stuck' }, { actor: system, orgId: a })).rejects.toThrow();
+    await expect(
+      appRuntime.execute('kernel.coworker.provision.notify', { state: 'stuck', action: 'remove' }, { actor: { type: 'user', userId: ownerOf[a] as string, aal: 'aal1' }, orgId: a }),
+    ).rejects.toThrow();
+    const told = await workerRuntime.execute<{ told: number }>('kernel.coworker.provision.notify', { state: 'stuck', action: 'remove' }, { actor: system, orgId: a });
+    expect(told.told).toBe(1);
+    expect((await notices(a))[0]?.detail).toEqual({ action: 'remove' });
+    const again = await workerRuntime.execute<{ told: number }>('kernel.coworker.provision.notify', { state: 'stuck', action: 'remove' }, { actor: system, orgId: a });
+    expect(again.told).toBe(0);
+    const recovered = await workerRuntime.execute<{ cleared: number }>('kernel.coworker.provision.notify', { state: 'recovered' }, { actor: system, orgId: a });
+    expect(recovered.cleared).toBe(1);
+    expect(await notices(a)).toEqual([]);
   });
 
   it('refuses the definer to the app login and the record command to a person', async () => {

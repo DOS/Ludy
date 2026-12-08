@@ -76,6 +76,16 @@ describe('notificationKinds', () => {
     expect(isKnownKind('kernel.telegram_chat_displaced')).toBe(true);
     expect(notificationKinds(['finance', 'notes', 'ads', 'projects', 'meetings'])).not.toContain('kernel.mcp_engage_reads');
     expect(notificationKinds(['finance', 'notes', 'ads', 'projects', 'meetings'])).not.toContain('kernel.telegram_chat_displaced');
+    // A Vy that could not be made or ended by the AI gateway (#7660) is shown and cannot be muted, in both languages, and opens the page of the org's coworkers.
+    expect(isKnownKind('kernel.coworker_provision_stuck')).toBe(true);
+    expect(notificationKinds(['finance', 'notes', 'ads', 'projects', 'meetings'])).not.toContain('kernel.coworker_provision_stuck');
+    expect(notificationApp('kernel.coworker_provision_stuck')).toBe('ai');
+    expect(notificationTarget({ kind: 'kernel.coworker_provision_stuck', subjectId: null, detail: { action: 'remove' } })).toEqual({ to: 'agents' });
+    for (const messages of [en, vi]) {
+      expect(messages.notifications.detail.titles.kernel_coworker_provision_stuck).toBeTruthy();
+      expect(messages.notifications.text.coworker_provision_stuck_provision).toBeTruthy();
+      expect(messages.notifications.text.coworker_provision_stuck_remove).toBeTruthy();
+    }
     // A receiving account number recorded or changed (#6816) is a security notice to the owners: shown, named in both languages, and never muted.
     expect(isKnownKind('finance.bank_number_changed')).toBe(true);
     expect(notificationKinds(['finance', 'notes', 'ads', 'projects', 'meetings'])).not.toContain('finance.bank_number_changed');

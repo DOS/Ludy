@@ -1,3 +1,24 @@
+// A success clears the org's retry state. A failing clear is only logged (it must not turn a success into a counted failure); a stale row only delays the org's next listing, never its handling.
+// Answers whether the org had a retry row, that is whether it had failed before.
+async function clearRetry(workerDb: Db, orgId: string): Promise<boolean> {
+  try {
+    const { rows } = await sql<{ cleared: boolean }>`SELECT ludy_kernel.coworker_provision_retry_clear(${orgId}::uuid) AS cleared`.execute(workerDb);
+    return rows[0]?.cleared === true;
+  } catch (error) {
+    console.warn(`[coworker-provision] org ${orgId.slice(0, 8)} retry state`, codeOf(error));
+    return false;
+  }
+}
+
+// Tells the org's owners and admins (#7660) that the sweep keeps failing for it, or takes the notice back once it succeeded. A failing notice is only logged: the sweep's own work is done.
+async function noticeStuck(runtime: Runtime, orgId: string, input: { state: 'stuck'; action: 'provision' | 'remove' } | { state: 'recovered' }): Promise<void> {
+  try {
+    await runtime.execute('kernel.coworker.provision.notify', input, { actor: ACTOR, orgId });
+  } catch (error) {
+    console.warn(`[coworker-provision] org ${orgId.slice(0, 8)} notice`, codeOf(error));
+  }
+}
+
 // SPDX-License-Identifier: AGPL-3.0-only
 // The worker's part of org provisioning (issue #7278, docs/plan/ludy-cloud-dos-claw.md "Provisioning & Entitlements"): every few minutes it
 // lists the orgs that need their default Vy made at the agent gateway (a new org with no `gm` entitlement row, or an active row with no agent
@@ -120,7 +141,8 @@ export async function sweepCoworkerProvisioning(deps: {
         await deps.runtime.execute('kernel.coworker.provision.record', { outcome: 'removed', externalAgentId: row.external_agent_id }, { actor: ACTOR, orgId: row.org_id });
         pass.removed += 1;
       }
-      await clearRetry(deps.workerDb, row.org_id);
+      // An org that had failed and now succeeded: its stuck notice, if it was told, goes.
+      if (await clearRetry(deps.workerDb, row.org_id)) await noticeStuck(deps.runtime, row.org_id, { state: 'recovered' });
     } catch (error) {
       pass.failed += 1;
       console.warn(`[coworker-provision] org ${row.org_id.slice(0, 8)} ${row.action}`, codeOf(error));
@@ -134,6 +156,10 @@ export async function sweepCoworkerProvisioning(deps: {
       const failures = await recordRetry(deps.workerDb, row.org_id, true);
       if (failures === COWORKER_STUCK_AFTER) {
         console.error(`[coworker-provision] STUCK ${row.action} org ${row.org_id.slice(0, 8)} failures ${COWORKER_STUCK_AFTER} code`, codeOf(error));
+      }
+      // The notice is asked for at the sixth failure and every one after it: its key makes a repeat a no-op while it stands, and a notice that could not be written is made on the next failure.
+      if (failures !== null && failures >= COWORKER_STUCK_AFTER && (row.action === 'provision' || row.action === 'remove')) {
+        await noticeStuck(deps.runtime, row.org_id, { state: 'stuck', action: row.action });
       }
     }
   }

@@ -1800,6 +1800,7 @@ export const vi = {
         kernel_channel_expired: 'Kết nối tài khoản quảng cáo hết hạn',
         kernel_telegram_chat_displaced: 'Bot Telegram đã chuyển sang tổ chức khác',
         kernel_mcp_engage_reads: 'Quyền đọc của ứng dụng AI',
+        kernel_coworker_provision_stuck: 'Chưa tạo hoặc gỡ được Vy',
         email_guard_paused: 'Đã tạm dừng gửi email tiếp thị',
         email_domain_failing: 'Tên miền gửi email đang lỗi',
         kernel_personal_data_notice: 'Thông báo xóa dữ liệu cá nhân',
@@ -2052,6 +2053,8 @@ export const vi = {
       ai_budget_stop: 'Ngân sách AI tháng này đã hết. Việc cần AI sẽ chờ; hãy nâng ngân sách hoặc đợi sang tháng mới. Sổ sách vẫn chạy bình thường.',
       channel_expired: 'Một tài khoản quảng cáo bị tạm dừng cập nhật vì kết nối hết hạn hoặc bị từ chối. Hãy kết nối lại để lấy tiếp số liệu, không mất ngày nào.',
       telegram_chat_displaced: 'Một bot Telegram vừa được bật nhận tin nhắn ở một tổ chức khác, nên kênh ở đây đã tự tắt nhận tin nhắn khách. Mở Kênh để bật lại nếu bạn muốn bot trả lời tại đây.',
+      coworker_provision_stuck_provision: 'Ludy đã thử nhiều lần tạo Vy của tổ chức này ở cổng AI nhưng chưa được. Trò chuyện với Vy có thể tạm thời chưa dùng được. Ludy vẫn tự thử lại; sổ sách vẫn chạy bình thường. Nếu tình trạng này kéo dài, hãy kiểm tra kết nối cổng AI hoặc liên hệ hỗ trợ.',
+      coworker_provision_stuck_remove: 'Ludy đã thử nhiều lần gỡ Vy của tổ chức này ở cổng AI nhưng chưa được, nên có thể cổng AI vẫn đang tính phí. Ludy vẫn tự thử lại. Nếu tình trạng này kéo dài, hãy kiểm tra kết nối cổng AI hoặc liên hệ hỗ trợ.',
       mcp_engage_reads: 'Các ứng dụng AI bạn đã kết nối trước đây có quyền “Chỉ đọc”, và quyền đó nay còn đọc được Hộp thư Engage (bình luận, tin nhắn riêng và email của khách), cơ hội bán hàng và báo giá, lịch hẹn, kết quả bài đăng Social và quảng cáo. Mở Kết nối AI để xem từng ứng dụng và ngắt kết nối nếu bạn không muốn. Ludy không tự đổi gì ở kết nối của bạn.',
       mcp_engage_reads_member: 'Các ứng dụng AI bạn kết nối riêng cho mình trước đây có quyền “Chỉ đọc”, và quyền đó nay còn đọc được những gì bạn đọc được trong Hộp thư Engage (tin nhắn riêng và email chỉ khi bạn được đọc), cùng cơ hội bán hàng và báo giá của cả tổ chức. Mở Kết nối AI để xem và ngắt kết nối nếu bạn không muốn. Ludy không tự đổi gì ở kết nối của bạn.',
       mcp_engage_reads_both: 'Các ứng dụng AI bạn đã kết nối trước đây có quyền “Chỉ đọc”, và quyền đó nay còn đọc được Hộp thư Engage (bình luận, tin nhắn riêng và email; với kết nối riêng của bạn, chỉ những gì bạn được đọc), cơ hội bán hàng và báo giá. Kết nối của công ty còn đọc lịch hẹn, kết quả bài đăng Social và quảng cáo. Mở Kết nối AI để xem từng ứng dụng và ngắt kết nối nếu bạn không muốn. Ludy không tự đổi gì ở kết nối của bạn.',
@@ -30095,6 +30098,7 @@ export const vi = {
         },
         provision: {
           record: 'Ghi nhận cổng AI đã tạo hoặc gỡ agent Gm của tổ chức (đợt quét cấp phát)',
+          notify: 'Báo cho chủ sở hữu và quản trị viên của tổ chức rằng agent Gm cứ chưa tạo hoặc gỡ được, và rút thông báo khi đã được (đợt quét cấp phát)',
         },
         thread: {
           archive: 'Lưu trữ cuộc trò chuyện với đồng nghiệp AI',

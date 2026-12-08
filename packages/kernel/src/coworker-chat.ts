@@ -7,6 +7,7 @@ import { z } from 'zod';
 import { COWORKER_KEYS, columns, plainLine, tableWrite, zId, type CoworkerKey } from '@ludy/kernel-contract';
 import type { MemberRole } from '@ludy/db';
 import { DomainError, defineCommand, defineQuery, type CommandContext, type QueryContext } from '@ludy/kernel-runtime';
+import { COWORKER_PROVISION_STUCK, notifyMembers, ownersAndAdmins } from './notifications.ts';
 
 const COWORKER_TABLES = {
   ludy_kernel: {
@@ -369,6 +370,42 @@ export const coworkerProvisionRecord = defineCommand({
   },
 });
 
+// What the worker's provisioning sweep tells the org's owners and admins about a coworker that keeps failing (#7660), in the org's system context:
+//  - 'stuck': the sweep failed this many tries for the org (the same threshold as its STUCK log line): one notice, kernel.coworker_provision_stuck, naming only what failed ('provision' or 'remove');
+//    the key is per action, so a repeat call while the notice exists adds nothing;
+//  - 'recovered': the sweep succeeded for an org that had failed before, so its notice goes.
+// The input names no gateway text and no agent id, and the notice is not one a member can turn off.
+export const coworkerProvisionNotify = defineCommand({
+  name: 'kernel.coworker.provision.notify',
+  input: z
+    .strictObject({
+      state: z.enum(['stuck', 'recovered']),
+      action: z.enum(['provision', 'remove']).optional(),
+    })
+    .superRefine((val, issueCtx) => {
+      if (val.state === 'stuck' && val.action === undefined) issueCtx.addIssue({ code: 'custom', path: ['action'], message: 'action is required' });
+    }),
+  risk: 'R1',
+  sideEffect: 'internal',
+  access: 'system',
+  handler: async (ctx, input): Promise<{ told: number; cleared: number }> => {
+    if (input.state === 'stuck') {
+      const told = await notifyMembers(ctx, {
+        kind: COWORKER_PROVISION_STUCK,
+        users: await ownersAndAdmins(ctx),
+        key: `coworker_provision_stuck:${input.action}`,
+        required: true,
+        detail: { action: input.action as string },
+      });
+      ctx.audit({ state: input.state, action: input.action as string, told });
+      return { told, cleared: 0 };
+    }
+    const cleared = await sql`DELETE FROM ludy_kernel.notification WHERE org_id = ${ctx.orgId} AND kind = ${COWORKER_PROVISION_STUCK}`.execute(ctx.trx);
+    ctx.audit({ state: input.state, cleared: Number(cleared.numAffectedRows ?? 0) });
+    return { told: 0, cleared: Number(cleared.numAffectedRows ?? 0) };
+  },
+});
+
 export const coworkerThreadList = defineQuery({
   name: 'kernel.coworker.thread.list',
   input: z.object({
@@ -665,6 +702,7 @@ export const coworkerChatPreflight = defineQuery({
 export const coworkerChatCommands = [
   coworkerEntitlementSet,
   coworkerProvisionRecord,
+  coworkerProvisionNotify,
   coworkerThreadCreate,
   coworkerThreadUpdate,
   coworkerThreadArchive,
