@@ -75,4 +75,15 @@ describe('buildDeterministicPortalUpdateDraft (#7194)', () => {
     expect(plain.title).toBe('Cập nhật sau cuộc họp: Nghiệm thu tuần 1 (15/10/2026)');
     expect(plain.leftOut).toEqual({ summary: false, lines: 0 });
   });
+
+  it('reads the whole meeting title, so an amount cut by the heading length is still caught, and keeps a title with a dash date (#7249)', () => {
+    const long = `${'Họp '.repeat(34)}5 triệu`;
+    const cut = buildDeterministicPortalUpdateDraft({ ...base, meetingTitle: long });
+    expect(cut.title).toBe('Cập nhật tiến độ cuộc họp (15/10/2026)');
+    expect(cut.leftOut).toEqual({ summary: false, title: true, lines: 0 });
+    const dated = buildDeterministicPortalUpdateDraft({ ...base, meetingTitle: 'Họp 15-10-2026 với khách A', decisions: ['Chốt 2026-10-15 là ngày giao'] });
+    expect(dated.title).toBe('Cập nhật sau cuộc họp: Họp 15-10-2026 với khách A (15/10/2026)');
+    expect(dated.bodyMd).toContain('Chốt 2026-10-15 là ngày giao');
+    expect(dated.leftOut).toEqual({ summary: false, lines: 0 });
+  });
 });

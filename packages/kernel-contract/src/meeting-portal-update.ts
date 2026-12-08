@@ -148,8 +148,8 @@ const CONTACT_OR_AMOUNT = new RegExp(
   ].join('|'),
   'iu',
 );
-// A dotted date such as 20.10.2026 is a date, not a phone number.
-const DOTTED_DATE = /(?<![\p{N}])\d{1,2}\.\d{1,2}\.\d{2,4}(?![\p{N}])/gu;
+// A date such as 20.10.2026, 15-10-2026 or 2026-10-15 is a date, not a phone number.
+const DOTTED_DATE = /(?<![\p{N}])(?:\d{4}-\d{1,2}-\d{1,2}|\d{1,2}[./-]\d{1,2}[./-]\d{2,4})(?![\p{N}])/gu;
 
 function holdsContactOrAmount(text: string): boolean {
   return CONTACT_OR_AMOUNT.test(text.normalize('NFC').replace(DOTTED_DATE, ' '));
@@ -171,11 +171,13 @@ export function buildDeterministicPortalUpdateDraft(
   input: DeterministicPortalUpdateDraftInput,
 ): MeetingPortalUpdateDraftContent {
   const lang = input.language;
-  const cleanTitle = plainLine(input.meetingTitle, 140);
+  // The filter reads the whole title: a cut at 140 characters could land inside an amount or a contact and hide it from the filter (#7249).
+  const fullTitle = plainLine(input.meetingTitle, 300);
+  const cleanTitle = [...fullTitle].slice(0, 140).join('').trim();
   const dateDisplay = formatDayDisplay(input.meetingDate, lang);
 
   // The meeting title is text a customer reads in the heading, so it passes the same filter as the lines (#7249): one that holds a contact or an amount gives the neutral heading and is reported.
-  const titleLeftOut = cleanTitle !== '' && holdsContactOrAmount(cleanTitle);
+  const titleLeftOut = fullTitle !== '' && holdsContactOrAmount(fullTitle);
   const headingTitle = titleLeftOut ? '' : cleanTitle;
 
   const rawHeading =
