@@ -32,8 +32,8 @@ describe('a decimal point that moved or was dropped', () => {
     ['points with a leading zero lost', 'Tăng 0,5 điểm so với tháng trước', 'Up 5 points from last month'],
     ['a decimal with a dot', 'Lãi suất 12.5 phần trăm', 'Interest rate 125 percent'],
     ['a figure turned into a decimal', 'Tăng 25 phần trăm so với quý trước', 'Up 2.5 percent from last quarter'],
-    ['a trailing zero is still a decimal', 'Còn 5,0 ngày', 'Only 50 days left'],
-    ['English into Vietnamese', 'Growth of 3.5 percent', 'Tăng trưởng 35 phần trăm'],
+    ['a decimal written with a trailing zero is still a decimal', 'Còn 5,0 ngày', 'Only 50 days left'],
+    ['English into Vietnamese', 'The rate is 3.5 points', 'Lãi suất là 35 điểm'],
   ])('%s', (_why, source, translation) => {
     expect(decimalMoved(source, translation)).toBe(true);
   });
@@ -44,6 +44,8 @@ describe('what it leaves alone', () => {
     ['the same decimal in the other language', 'Giảm giá 2,5 phần trăm', 'Discount of 2.5 percent'],
     ['the same decimal with a trailing zero', 'Lãi suất 12,5 phần trăm', 'Interest rate 12.50 percent'],
     ['a decimal with a leading zero', 'Tăng 0,5 điểm', 'Up 0.5 points'],
+    ['a decimal with a trailing zero written without it', 'Còn 5,0 ngày', 'Only 5 days left'],
+    ['a decimal with a trailing zero written the other way', 'Còn 5,0 ngày', 'Only 5.0 days left'],
     ['a thousands group written the other way', 'Giá 1.250 cho một cái', 'Price 1,250 each'],
     ['a thousands run', 'Giá 1.250.000 đồng', 'Price 1,250,000 dong'],
     ['a scaled decimal', 'Doanh thu 1,5 tỷ', 'Revenue 1.5 billion'],
@@ -64,7 +66,7 @@ describe('through checkSegment', () => {
     for (const [source, answer, to] of [
       ['Giảm giá 2,5 phần trăm cho khách A', 'Discount of 25 percent for customer A', 'en'],
       ['Tăng 0,5 điểm so với tháng trước', 'Up 5 points from last month', 'en'],
-      ['Growth of 3.5 percent', 'Tăng trưởng 35 phần trăm', 'vi'],
+      ['The rate is 3.5 points', 'Lãi suất là 35 điểm', 'vi'],
     ] as const) {
       expect(checkSegment(seg(source), answer, to), source).toEqual({ key: 'summary', text: '', state: 'refused', codes: ['INVENTED_NUMBER'] });
     }
@@ -74,7 +76,7 @@ describe('through checkSegment', () => {
     for (const [source, answer, to] of [
       ['Giảm giá 2,5 phần trăm cho khách A', 'Discount of 2.5 percent for customer A', 'en'],
       ['Tăng 0,5 điểm so với tháng trước', 'Up 0.5 points from last month', 'en'],
-      ['Growth of 3.5 percent', 'Tăng trưởng 3,5 phần trăm', 'vi'],
+      ['The rate is 3.5 points', 'Lãi suất là 3,5 điểm', 'vi'],
       ['Giá 1.250 cho một cái', 'Price 1,250 each', 'en'],
     ] as const) {
       expect(checkSegment(seg(source), answer, to), source).toMatchObject({ state: 'ok', codes: [] });

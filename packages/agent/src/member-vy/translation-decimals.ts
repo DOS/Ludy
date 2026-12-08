@@ -29,15 +29,23 @@ export function canonicalFigure(token: string): string | null {
 
 const digitsOf = (token: string): string => stripZeros(token.replace(/[.,]/g, ''));
 
+/** Whether a token is written as a decimal: two groups, and not a thousands group (the same rule as above, so "5,0" is a decimal that is worth 5, and "1,250" is not). */
+function writtenAsDecimal(token: string): boolean {
+  const groups = token.split(/[.,]/);
+  if (groups.length !== 2) return false;
+  return !((groups[1] as string).length === 3 && stripZeros(groups[0] as string) !== '0');
+}
+
 interface Figure {
   canonical: string;
   digits: string;
+  decimal: boolean;
 }
 function figuresIn(text: string): Figure[] {
   const out: Figure[] = [];
   for (const token of numbersIn(text)) {
     const canonical = canonicalFigure(token);
-    if (canonical !== null) out.push({ canonical, digits: digitsOf(token) });
+    if (canonical !== null) out.push({ canonical, digits: digitsOf(token), decimal: writtenAsDecimal(token) });
   }
   return out;
 }
@@ -45,7 +53,7 @@ function figuresIn(text: string): Figure[] {
 // Whether a decimal figure of `from` is missing from `to` while `to` writes the same digits at another position.
 function movedOneWay(from: readonly Figure[], to: readonly Figure[]): boolean {
   const values = new Set(to.map((f) => f.canonical));
-  return from.some((f) => f.canonical.includes('.') && !values.has(f.canonical) && to.some((t) => t.digits === f.digits));
+  return from.some((f) => f.decimal && !values.has(f.canonical) && to.some((t) => t.digits === f.digits));
 }
 
 /** Whether the translation writes a decimal figure of the source with its decimal point moved or dropped, or the source writes one that the translation moved (a figure turned into a decimal). */
