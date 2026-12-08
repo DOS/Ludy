@@ -170,7 +170,7 @@ export const supplierBriefSummaryQuery = defineQuery({
       const owed = openAmountOf(bill, foreignById.get(bill.id), settled.get(bill.id.toLowerCase())?.settledForeign, bookCode);
       if (!owed.amount.greaterThan(0)) continue;
       payableCount += 1;
-      addCurrencyAmount(totals, owed.currency, owed.amount);
+      totals.set(owed.currency, (totals.get(owed.currency) ?? money(0)).plus(owed.amount));
       if (oldestPayableDate === null || bill.date < oldestPayableDate) oldestPayableDate = bill.date;
     }
     const payableTotals = [...totals.entries()]
