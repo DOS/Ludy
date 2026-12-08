@@ -592,6 +592,15 @@ suite('the copies of a meeting in roadmap signals and triage items (#6037)', () 
     const otherDealTask = await seedDealUpdateTask(other);
     const foreignMeeting = await seedMeeting('owner2', foreignOrgId);
     const foreignDealTask = await seedDealUpdateTask(foreignMeeting, { org: foreignOrgId, recorder: 'owner2' });
+    // Another org's task whose source_ref points at the exact same meeting UUID must stay untouched (org_id scope pin, #7598).
+    const foreignSameIdTask = await seedDealUpdateTask(foreignMeeting, { org: foreignOrgId, recorder: 'owner2' });
+    await sqlAdmin(
+      "UPDATE ludy_kernel.task SET source_ref = jsonb_build_object('type', 'meetings.meeting', 'id', $3::text, 'noteFromSource', true) WHERE org_id = $1 AND id = $2",
+      [foreignOrgId, foreignSameIdTask, gone],
+    );
+    const foreignSameIdBefore = await taskRow(foreignSameIdTask, foreignOrgId);
+    expect(foreignSameIdBefore?.source_ref).toEqual({ type: 'meetings.meeting', id: gone, noteFromSource: true });
+    expect(foreignSameIdBefore?.description).toContain(CANARY);
 
     // Moving status to done bumps revision without editing description; noteFromSource stays and the note still clears on delete.
     expect((await taskRow(dealTask))?.source_ref).toEqual({ type: 'meetings.meeting', id: gone, noteFromSource: true });
@@ -646,6 +655,9 @@ suite('the copies of a meeting in roadmap signals and triage items (#6037)', () 
     expect((await taskRow(triaged.taskId))?.description).toBe('Mô tả phân loại đã nhận');
     expect((await taskRow(otherDealTask))?.description).toContain(CANARY);
     expect((await taskRow(foreignDealTask, foreignOrgId))?.description).toContain(CANARY);
+    const foreignSameIdAfter = await taskRow(foreignSameIdTask, foreignOrgId);
+    expect(foreignSameIdAfter?.description).toContain(CANARY);
+    expect(foreignSameIdAfter?.source_ref).toEqual({ type: 'meetings.meeting', id: gone, noteFromSource: true });
     await noCanaryInAudit();
   });
 
