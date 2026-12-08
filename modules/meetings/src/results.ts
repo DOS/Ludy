@@ -62,7 +62,16 @@ function hasEmail(token: string): boolean {
   }
   return false;
 }
-// A phone-like run: digits with spaces, dots and dashes between them, nine characters or more from the first digit to the last.
+// A date written with dashes or dots (2026-12-08, 08-12-2026, 08.12.2026) is a run of digits and separators too, but it is no way to reach anyone (#7667): a month of 1 to 12 and a day of 1 to 31, the year of four digits first
+// or last. A longer run that only holds a date among other digits is not one.
+function isDateRun(run: string): boolean {
+  const ymd = /^(\d{4})-(\d{1,2})-(\d{1,2})$/.exec(run);
+  const dmy = /^(\d{1,2})[-.](\d{1,2})[-.](\d{4})$/.exec(run);
+  const month = Number(ymd ? ymd[2] : dmy ? dmy[2] : 0);
+  const day = Number(ymd ? ymd[3] : dmy ? dmy[1] : 0);
+  return (ymd !== null || dmy !== null) && month >= 1 && month <= 12 && day >= 1 && day <= 31;
+}
+// A phone-like run: digits with spaces, dots and dashes between them, nine characters or more from the first digit to the last, and not a date.
 function hasPhone(text: string): boolean {
   let start = -1;
   let last = -1;
@@ -73,7 +82,7 @@ function hasPhone(text: string): boolean {
       if (start < 0) start = i;
       last = i;
     } else if (!(c === ' ' || c === '\t' || c === '\n' || c === '.' || c === '-')) {
-      if (start >= 0 && last - start + 1 >= 9) return true;
+      if (start >= 0 && last - start + 1 >= 9 && !isDateRun(text.slice(start, last + 1))) return true;
       start = -1;
       last = -1;
     }

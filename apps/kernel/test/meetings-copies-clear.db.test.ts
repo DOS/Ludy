@@ -310,6 +310,66 @@ suite('the copies of a meeting in roadmap signals and triage items (#6037)', () 
     await noCanaryInAudit();
   });
 
+  // #7637: the draft shred's own definer writes only the context org's rows, and no one but the worker's system context may run it.
+  it('the draft shred leaves another organization\'s copies of the very same source id (#7637)', async () => {
+    const due = await seedMeeting();
+    const dueCopies = await seedCopies(due);
+    // Another org's rows that carry the very same source id (a meeting id of its own that happens to match): not this org's to clear.
+    const foreignCopies = await seedCopies(due, otherOrgId);
+    await exec('recorder', 'meetings.summary.save', { meetingId: due, summary: 'Chốt báo giá tuần này.', decisions: ['Giữ giá cũ'] });
+    await sqlAdmin("UPDATE ludy_meetings.meeting_result SET created_at = now() - interval '31 days' WHERE org_id = $1 AND meeting_id = $2 AND stage = 'draft'", [orgId, due]);
+    expect(await worker.execute('meetings.retention.shred', { meetingId: due, kind: 'draft' }, { actor: SYSTEM, orgId })).toMatchObject({ applied: true });
+    await expectCopiesGone(dueCopies);
+    await expectCopiesKept(foreignCopies);
+    await noCanaryInAudit();
+  });
+
+  it('ludy_meetings.meeting_draft_copies_clear is granted to the worker login alone, and refused to a user context and to a worker with no context (#7637)', async () => {
+    const copies = await seedCopies(await seedMeeting());
+    const target = (await sqlAdmin<{ id: string }>('SELECT source_id::text AS id FROM ludy_projects.roadmap_signal WHERE id = $1', [copies.signalId]))[0]!.id;
+    const call = 'SELECT ludy_meetings.meeting_draft_copies_clear($1::uuid) AS n';
+    // No EXECUTE for the API's or the tenant's login, and the grant list names the worker's login and no one else (the owner's own implicit right and a PUBLIC grant would show up here).
+    const fn = 'ludy_meetings.meeting_draft_copies_clear(uuid)';
+    const privileges = await sqlAdmin<{ role: string; can_execute: boolean }>(
+      `SELECT r AS role, pg_catalog.has_function_privilege(r, '${fn}', 'EXECUTE') AS can_execute FROM pg_catalog.unnest(ARRAY['ludy_tenant', 'ludy_app', 'ludy_worker']) r`,
+    );
+    expect(privileges).toEqual([
+      { role: 'ludy_tenant', can_execute: false },
+      { role: 'ludy_app', can_execute: false },
+      { role: 'ludy_worker', can_execute: true },
+    ]);
+    const grantees = await sqlAdmin<{ names: string[] }>(
+      `SELECT coalesce(pg_catalog.array_agg(a.grantee::pg_catalog.regrole::text ORDER BY a.grantee::pg_catalog.regrole::text) FILTER (WHERE a.grantee <> 0 AND a.grantee <> p.proowner), '{}') AS names
+         FROM pg_catalog.pg_proc p
+         CROSS JOIN LATERAL pg_catalog.aclexplode(p.proacl) a
+        WHERE p.oid = '${fn}'::pg_catalog.regprocedure AND a.privilege_type = 'EXECUTE'`,
+    );
+    expect(grantees[0]?.names).toEqual(['ludy_worker']);
+    // PUBLIC has no EXECUTE either (grantee 0 would be an entry of its own).
+    expect((await sqlAdmin<{ n: number }>(`SELECT pg_catalog.count(*)::int AS n FROM pg_catalog.pg_proc p CROSS JOIN LATERAL pg_catalog.aclexplode(p.proacl) a WHERE p.oid = '${fn}'::pg_catalog.regprocedure AND a.grantee = 0`))[0]?.n).toBe(0);
+    // The worker's login, with no context: refused by the definer.
+    const noContext = await workerPool.connect();
+    try {
+      expect(await noContext.query(call, [target]).then(() => 'ran').catch((e: Error) => e.message)).toMatch(/MEETINGS_WORKER_ONLY/);
+    } finally {
+      noContext.release();
+    }
+    // A session that may run it (a superuser is a member of every role) but is in a signed-in member's context: refused, as only the system actor may.
+    const asUserActor = await admin(async (c) => {
+      await c.query('BEGIN');
+      try {
+        const token = mintContextToken(process.env.LUDY_CONTEXT_TOKEN_KEY ?? process.env.CROVE_CONTEXT_TOKEN_KEY ?? '', { userId: users.recorder as string, orgId, sessionId: null, aal: 'aal1', mfaAt: null });
+        await c.query('SELECT ludy_kernel.enter_user_context($1::uuid, $2::text)', [orgId, token]);
+        return await c.query(call, [target]).then(() => 'ran').catch((e: Error) => e.message);
+      } finally {
+        await c.query('ROLLBACK');
+      }
+    });
+    expect(asUserActor).toMatch(/MEETINGS_WORKER_ONLY/);
+    // None of the refusals touched the copies.
+    await expectCopiesKept(copies);
+  });
+
   it('the archive replay of a shred clears them (the delete trigger, in the system context)', async () => {
     const gone = await seedMeeting();
     const copies = await seedCopies(gone);

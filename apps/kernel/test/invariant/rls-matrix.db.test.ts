@@ -75,6 +75,8 @@ const MACHINERY = new Set([
   'ludy_kernel.calendar_credential',
   // #7291 (step 0): the hand-off queue of gateway agents still to be ended once an org's entitlement row is purged (an agent id only, no personal data): reached only by worker definers, RLS enabled, zero login role grants.
   'ludy_kernel.coworker_agent_end',
+  // #7659 (step 0): the retry state of the org provisioning sweep (a try count and the next try time per org, no personal data): reached only by worker definers, RLS enabled, zero login role grants. Lands before its table (PENDING_TABLES).
+  'ludy_kernel.coworker_provision_retry',
   'ludy_kernel.credential',
   // #3173 (meetings integrations C1): the sealed tokens of a member's meeting platform connection: reached only by definers, no login role grant.
   'ludy_kernel.meeting_platform_credential',
@@ -5229,6 +5231,10 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
   // org's tenant row stays after a purge.
   'ludy_kernel.coworker_agent_end': {
     make: (o) => ({ row: { org_id: o.id, id: randomUUID(), external_agent_id: `agent-${randomUUID()}` } }),
+  },
+  // #7659 (step 0): the retry state of the org provisioning sweep: one row per org with a try count and the next try time. Definer-only, in MACHINERY (no login role grant). Lands in PENDING_TABLES before its migration.
+  'ludy_kernel.coworker_provision_retry': {
+    make: (o) => ({ row: { org_id: o.id, id: randomUUID() } }),
   },
   'ludy_kernel.credential': {
     make: (o) => {
