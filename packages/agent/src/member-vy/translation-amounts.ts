@@ -405,3 +405,17 @@ export function amountsDisagree(rawSource: string, rawTranslation: string): bool
   }
   return false;
 }
+
+/**
+ * The same eyes for a line written from a source (#7178): one source against many lines. Built once per source, it says of a line whether it writes an amount that has the digits of an amount of the
+ * source (a scaled number or one with a currency) but another scale or currency, or any amount the source does not hold, when the source holds such an amount at all ("2 triệu đồng" kept as "2 tỷ đồng",
+ * "2 triệu đô", "2 nghìn đồng"). Silent when the source writes no amount it can read (spoken "hai triệu", slang "2 củ", "2M" are not read), and when no amount of the line shares its digits with one of the source:
+ * a figure the source does not hold at all is the digit rules' to find, so a line is dropped only for the swap a reader cannot see.
+ */
+export function swappedAmountGuard(rawSource: string): (line: string) => boolean {
+  const from = partsIn(rawSource.normalize('NFKC'));
+  const written = new Set<string>();
+  for (const part of from) if (part.scaled || part.currency !== null) written.add(part.raw.toString());
+  if (written.size === 0) return () => false;
+  return (line) => partsIn(line.normalize('NFKC')).some((part) => (part.scaled || part.currency !== null) && written.has(part.raw.toString())) && amountsDisagree(rawSource, line);
+}
