@@ -49,3 +49,31 @@ export function splitQuoted(body: string): SplitEmail {
   if (fresh === '') return { fresh: body.trim(), quoted: '' };
   return { fresh, quoted: lines.slice(cut).join('\n').trim() };
 }
+
+// The customer's own words of a reply, for what a model reads and what a badge quotes (#7507). `splitQuoted` serves a chat bubble: it leaves a body whole when it cannot tell where the new text starts
+// (the attribution on the first line, or "> quoted" lines mixed in with the answers), which is right for a person who reads it. A claim shown as the customer's must never be our own mail quoted back at us, so
+// this one is strict: every "> quoted" line goes wherever it stands; an attribution line ("On ... wrote:" and its Vietnamese form, wrapped or not) followed by quoted lines goes too, and the answers written
+// above, between or under the quote stay; a rule line ("-----Original Message-----"), a header block ("From:" then another header), a signature mark ("--") or an attribution followed by unquoted history
+// ends the customer's text there, even on the first line. Text that is all quote gives ''.
+export function freshOfReply(body: string): string {
+  const lines = body.replace(/\r\n?/g, '\n').split('\n');
+  const kept: string[] = [];
+  for (let i = 0; i < lines.length; i++) {
+    const line = (lines[i] ?? '').trim();
+    const next = (lines[i + 1] ?? '').trim();
+    if (RULE.test(line) || /^_{10,}$/.test(line) || line === '--') break;
+    if (HEADER.test(line) && NEXT_HEADER.test(next)) break;
+    const single = WROTE.some((re) => re.test(line));
+    const wrapped = !single && line !== '' && WROTE.some((re) => re.test(`${line} ${next}`));
+    if (single || wrapped) {
+      // The history under the attribution is quoted line by line, or it is the old mail written out whole: in that case nothing after it is the customer's.
+      const after = lines.slice(i + (wrapped ? 2 : 1)).find((l) => l.trim() !== '');
+      if (after !== undefined && !after.trim().startsWith('>')) break;
+      if (wrapped) i += 1;
+      continue;
+    }
+    if (line.startsWith('>')) continue;
+    kept.push(lines[i] ?? '');
+  }
+  return kept.join('\n').trim();
+}
