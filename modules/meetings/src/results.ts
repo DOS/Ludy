@@ -454,7 +454,7 @@ export const resultPublish = defineCommand({
     if (published !== null && (await meetingIsOrgVisible(ctx.trx, ctx.orgId, input.meetingId))) {
       await ctx.emit('meetings.minutes.published', zMinutesPublishedEvent.parse({ meetingId: input.meetingId, publishedAt: published.updated_at.toISOString() }));
     }
-    // The alert for a tracked word in the minutes (#4873): one event with the meeting's id and language when this call published a summary (a publish of items alone emits nothing). Who is told, and
+    // The alert for a tracked word in the minutes (#4873): one event with the meeting's id when this call published a summary (the minutes only: a publish of items or of the transcript lines alone emits nothing, #7434). Who is told, and
     // what they may read, is decided by the worker's dispatch when it runs.
     if (published !== null) await emitTrackerAlert(ctx, input.meetingId);
 

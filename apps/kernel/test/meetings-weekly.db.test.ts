@@ -153,11 +153,11 @@ suite("the opt-in weekly notice of the week's meetings (#4967)", () => {
     const registry = { commands: [...kernelCommands, ...meetingsCommands, trackedProbe], queries: [...kernelQueries({ inboundDomain: null }), ...meetingsQueries] };
     runtime = new Runtime(createDb(appPool), { manifests: TEST_MANIFESTS }).register(registry);
     worker = new Runtime(workerDb, { manifests: TEST_MANIFESTS }).register(registry);
-    for (const key of ['owner', 'rec', 'lan', 'ltd', 'other', 'muted', 'odd', 'gone', 'disabled', 'late', 'early', 'sunday', 'sweepy', 'big', 'quiet', 'hid', 'hidltd', 'tracky', 'trackblind', 'slots', 'windowed', 'zonal', 'zonal2', 'zonal3', 'zoneset', 'tracksets']) {
+    for (const key of ['owner', 'rec', 'lan', 'ltd', 'other', 'muted', 'odd', 'gone', 'disabled', 'late', 'early', 'sunday', 'sweepy', 'big', 'quiet', 'hid', 'hidltd', 'tracky', 'trackblind', 'slots', 'windowed', 'zonal', 'zonal2', 'zonal3', 'zoneset', 'tracksets', 'capped', 'opencut']) {
       users[key] = await upsertIdentity(createDb(appPool), { issuer: 'weekly', subject: key, email: `${key}@weekly.test`, name: key });
     }
     orgId = (await createOrg(runtime, asUser('owner'), 'Công ty Tổng Kết Tuần')).orgId;
-    const members = ['rec', 'lan', 'ltd', 'other', 'muted', 'odd', 'gone', 'disabled', 'late', 'early', 'sunday', 'sweepy', 'big', 'quiet', 'hid', 'hidltd', 'tracky', 'trackblind', 'slots', 'windowed', 'zonal', 'zonal2', 'zonal3', 'zoneset', 'tracksets'];
+    const members = ['rec', 'lan', 'ltd', 'other', 'muted', 'odd', 'gone', 'disabled', 'late', 'early', 'sunday', 'sweepy', 'big', 'quiet', 'hid', 'hidltd', 'tracky', 'trackblind', 'slots', 'windowed', 'zonal', 'zonal2', 'zonal3', 'zoneset', 'tracksets', 'capped', 'opencut'];
     await sqlAdmin(`INSERT INTO ludy_kernel.tenant_member (org_id, user_id, role) SELECT $1, u, 'member' FROM unnest($2::uuid[]) u`, [orgId, members.map((m) => users[m])]);
     // ltd reads one legal entity only (the scope enter_context seals for a member whose only assignments name an entity), so an org-visible meeting is not theirs.
     const branch = (await sqlAdmin<{ id: string }>(`INSERT INTO ludy_kernel.legal_entity (org_id, name, kind, created_by) VALUES ($1, 'Chi nhánh', 'branch', $2) RETURNING id`, [orgId, users.owner])).rows[0]?.id;
@@ -607,6 +607,33 @@ suite("the opt-in weekly notice of the week's meetings (#4967)", () => {
     // The four numbers beside it are the card's, for the same meetings.
     const row = await due('tracksets');
     expect(row && numbersOf(row)).toEqual({ meetings: 2, decisions: 1, open: 1, overdue: 0, cut: false });
+  });
+
+  it('caps the tracked-word number at 999: 998 hits say 998, a thousand say 999 (#7435)', async () => {
+    const TERM = 'zzz';
+    const m = await meeting('Họp nhiều từ khóa', 1, 'capped', []);
+    await result(m, ['Một quyết định'], 'published');
+    await sqlAdmin(`INSERT INTO ludy_meetings.weekly_notice (org_id, user_id, send_minute, time_zone, language) VALUES ($1, $2, 480, $3, 'vi')`, [orgId, users.capped, ZONE]);
+    await sqlAdmin('INSERT INTO ludy_meetings.tracker_term (org_id, term, created_by) VALUES ($1, $2, $3)', [orgId, TERM, users.owner]);
+    try {
+      await line(m, Array.from({ length: 998 }, () => TERM).join(' '));
+      expect(await trackedOf('capped')).toBe(998);
+      // Two more hits make a thousand: the number stops at 999 (the notice writes it "999+").
+      await line(m, `${TERM} ${TERM}`);
+      expect(await trackedOf('capped')).toBe(999);
+    } finally {
+      await sqlAdmin('DELETE FROM ludy_meetings.tracker_term WHERE org_id = $1 AND term = $2', [orgId, TERM]);
+    }
+  });
+
+  it('reports a cut like the card does: at most 30 open items, and the flag that says it, for 31 (#7435)', async () => {
+    const m = await meeting('Họp nhiều việc còn mở', 1, 'opencut', []);
+    await result(m, ['Một quyết định'], 'published');
+    for (let i = 1; i <= 31; i += 1) await item(m, `Việc còn mở số ${i}`);
+    await sqlAdmin(`INSERT INTO ludy_meetings.weekly_notice (org_id, user_id, send_minute, time_zone, language) VALUES ($1, $2, 480, $3, 'vi')`, [orgId, users.opencut, ZONE]);
+    const row = await due('opencut');
+    expect(row && numbersOf(row)).toEqual({ meetings: 1, decisions: 1, open: 30, overdue: 0, cut: true });
+    expect(row && numbersOf(row)).toEqual(await cardNumbers('opencut'));
   });
 
   it('sends nothing for an org that is closing', async () => {
