@@ -1,24 +1,3 @@
-// A success clears the org's retry state. A failing clear is only logged (it must not turn a success into a counted failure); a stale row only delays the org's next listing, never its handling.
-// Answers whether the org had a retry row, that is whether it had failed before.
-async function clearRetry(workerDb: Db, orgId: string): Promise<boolean> {
-  try {
-    const { rows } = await sql<{ cleared: boolean }>`SELECT ludy_kernel.coworker_provision_retry_clear(${orgId}::uuid) AS cleared`.execute(workerDb);
-    return rows[0]?.cleared === true;
-  } catch (error) {
-    console.warn(`[coworker-provision] org ${orgId.slice(0, 8)} retry state`, codeOf(error));
-    return false;
-  }
-}
-
-// Tells the org's owners and admins (#7660) that the sweep keeps failing for it, or takes the notice back once it succeeded. A failing notice is only logged: the sweep's own work is done.
-async function noticeStuck(runtime: Runtime, orgId: string, input: { state: 'stuck'; action: 'provision' | 'remove' } | { state: 'recovered' }): Promise<void> {
-  try {
-    await runtime.execute('kernel.coworker.provision.notify', input, { actor: ACTOR, orgId });
-  } catch (error) {
-    console.warn(`[coworker-provision] org ${orgId.slice(0, 8)} notice`, codeOf(error));
-  }
-}
-
 // SPDX-License-Identifier: AGPL-3.0-only
 // The worker's part of org provisioning (issue #7278, docs/plan/ludy-cloud-dos-claw.md "Provisioning & Entitlements"): every few minutes it
 // lists the orgs that need their default Vy made at the agent gateway (a new org with no `gm` entitlement row, or an active row with no agent
@@ -91,11 +70,23 @@ async function recordRetry(workerDb: Db, orgId: string, blame: boolean): Promise
 }
 
 // A success clears the org's retry state. A failing clear is only logged (it must not turn a success into a counted failure); a stale row only delays the org's next listing, never its handling.
-async function clearRetry(workerDb: Db, orgId: string): Promise<void> {
+// Answers whether the org had a retry row, that is whether it had failed before.
+async function clearRetry(workerDb: Db, orgId: string): Promise<boolean> {
   try {
-    await sql`SELECT ludy_kernel.coworker_provision_retry_clear(${orgId}::uuid)`.execute(workerDb);
+    const { rows } = await sql<{ cleared: boolean }>`SELECT ludy_kernel.coworker_provision_retry_clear(${orgId}::uuid) AS cleared`.execute(workerDb);
+    return rows[0]?.cleared === true;
   } catch (error) {
     console.warn(`[coworker-provision] org ${orgId.slice(0, 8)} retry state`, codeOf(error));
+    return false;
+  }
+}
+
+// Tells the org's owners and admins (#7660) that the sweep keeps failing for it, or takes the notice back once it succeeded. A failing notice is only logged: the sweep's own work is done.
+async function noticeStuck(runtime: Runtime, orgId: string, input: { state: 'stuck'; action: 'provision' | 'remove' } | { state: 'recovered' }): Promise<void> {
+  try {
+    await runtime.execute('kernel.coworker.provision.notify', input, { actor: ACTOR, orgId });
+  } catch (error) {
+    console.warn(`[coworker-provision] org ${orgId.slice(0, 8)} notice`, codeOf(error));
   }
 }
 

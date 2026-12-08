@@ -389,15 +389,15 @@ export const coworkerProvisionNotify = defineCommand({
   sideEffect: 'internal',
   access: 'system',
   handler: async (ctx, input): Promise<{ told: number; cleared: number }> => {
-    if (input.state === 'stuck') {
+    if (input.state === 'stuck' && input.action !== undefined) {
       const told = await notifyMembers(ctx, {
         kind: COWORKER_PROVISION_STUCK,
         users: await ownersAndAdmins(ctx),
         key: `coworker_provision_stuck:${input.action}`,
         required: true,
-        detail: { action: input.action as string },
+        detail: { action: input.action },
       });
-      ctx.audit({ state: input.state, action: input.action as string, told });
+      ctx.audit({ state: input.state, action: input.action, told });
       return { told, cleared: 0 };
     }
     const cleared = await sql`DELETE FROM ludy_kernel.notification WHERE org_id = ${ctx.orgId} AND kind = ${COWORKER_PROVISION_STUCK}`.execute(ctx.trx);
