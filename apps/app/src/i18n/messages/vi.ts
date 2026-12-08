@@ -12502,7 +12502,6 @@ export const vi = {
     noDecisions: 'Không có quyết định nào được ghi.',
     actions: 'Việc cần làm',
     noActions: 'Không có việc nào được giao.',
-    owner: 'Người phụ trách: {owner}',
     due: 'Hạn: {due}',
     print: 'In hoặc lưu PDF',
     invalid: 'Liên kết này không mở được. Có thể nó đã hết hạn, đã bị thu hồi hoặc bị chép thiếu.',

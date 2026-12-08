@@ -12501,7 +12501,6 @@ export const en = {
     noDecisions: 'No decisions were recorded.',
     actions: 'Action items',
     noActions: 'No action items were assigned.',
-    owner: 'Owner: {owner}',
     due: 'Due: {due}',
     print: 'Print or save as PDF',
     invalid: 'This link does not open. It may have expired, been revoked or been copied incompletely.',
