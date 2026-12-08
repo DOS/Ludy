@@ -1728,10 +1728,10 @@ export async function runMeetingProcedure(deps: MeetingSummaryDeps, orgId: strin
     } catch (error: unknown) {
       // Refused before the model was asked (no transcript, or one too long to send): no call was made, so the rate ticket is given back (#7382).
       if (error instanceof ProcedureError && (error.code === 'PROCEDURE_TOO_LONG' || error.code === 'PROCEDURE_NO_TRANSCRIPT')) ticket.refund?.();
-      // An answer that could not be read, or that holds no procedure, or none that passed the checks, is "no proposal", not a failure of the service; nothing is kept for the save.
+      // An answer that holds no procedure, or none that passed the checks, is "no proposal", not a failure of the service; nothing is kept for the save. An answer that could not be read at all is a failure of the run (its
+      // code is stored and shown in its own words, #7383): saying "no procedure in this meeting" about a malformed answer would tell the recorder something the model never judged.
       if (error instanceof ProcedureError && error.code === 'PROCEDURE_UNPARSABLE') {
-        await fail('PROCEDURE_UNPARSABLE');
-        return empty();
+        return await fail('PROCEDURE_UNPARSABLE');
       }
       if (error instanceof ProcedureError && error.code === 'PROCEDURE_EMPTY') {
         await storeNothing(0);
