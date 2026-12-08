@@ -101,6 +101,7 @@ const SIGN_TRIGGERS = [
   ['routes/sign-templates.tsx', 'data-testid="sign-tpl-intake-check-btn"'],
   ['routes/sign-envelope-detail.tsx', 'data-testid="sign-envelope-intake-check-btn"'],
   ['components/sign/move-to-folder-dialog.tsx', 'data-testid="sign-folder-vy-suggest-btn"'],
+  ['routes/sign-envelopes.tsx', 'data-testid="sign-renewal-brief-vy-btn"'],
 ] as const;
 
 describe('Sign AI triggers', () => {

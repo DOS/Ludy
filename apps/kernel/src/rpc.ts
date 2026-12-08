@@ -285,6 +285,7 @@ import {
   draftEnvelopePostSealSummary,
   checkSignIntake,
   suggestSignEnvelopeFolder,
+  getSignRenewalBrief,
   draftSignInviteMessage,
   evaluateEnvelopePlaybook,
   generateSignApprovalBrief,
@@ -9834,6 +9835,19 @@ export function createRpcHandler(
       obligation: {
         get: os.sign.obligation.get.handler(signQuery('sign.obligation.get')),
         renewals_list: os.sign.obligation.renewals_list.handler(signQuery('sign.obligation.renewals_list')),
+        renewal_brief: os.sign.obligation.renewal_brief.handler(({ context, input }) =>
+          inSign(context, (orgId, actor) =>
+            getSignRenewalBrief({
+              ai: signCoworker,
+              runtime,
+              orgId,
+              actor,
+              input,
+              meter: 'runtime',
+              ...(aiPrice ? { meterOptions: { price: aiPrice } } : {}),
+            }),
+          ),
+        ),
         extract: os.sign.obligation.extract.handler(({ context, input }) =>
           inSign(context, (orgId, actor) =>
             proposeEnvelopeObligations({

@@ -50,6 +50,10 @@ import {
   type SignFolderListResult,
   type SignFolderRenameResult,
   type SignFolderSuggestResult,
+  type SignObligationRenewalsListResult,
+  type SignObligationRenewalsSummary,
+  type SignRadarDepositItem,
+  type SignRenewalBriefResult,
   type SignFolderSummary,
   type SignTemplateApproverRecord,
   type SignTemplateApproversSetInput,
@@ -259,6 +263,10 @@ export type {
   SignFolderColor,
   SignFolderListResult,
   SignFolderSuggestResult,
+  SignObligationRenewalsListResult,
+  SignObligationRenewalsSummary,
+  SignRadarDepositItem,
+  SignRenewalBriefResult,
   SignFolderSummary,
   SignFieldCondition,
   SignFieldFormula,
@@ -1656,6 +1664,8 @@ export const signApi = {
     client.sign.envelope.star_set({ ...input, idempotencyKey: crypto.randomUUID() }),
   suggestFolder: (input: { envelopeId: string; language?: 'vi' | 'en' }): Promise<SignFolderSuggestResult> =>
     client.sign.ai.folder_suggest({ ...input, language: input.language ?? 'vi' }),
+  getRenewalBrief: (input: { language?: 'vi' | 'en' } = {}): Promise<SignRenewalBriefResult> =>
+    client.sign.obligation.renewal_brief({ language: input.language ?? 'vi' }),
 };
 
 export const signBulkKeys = {

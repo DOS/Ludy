@@ -684,6 +684,8 @@ import {
   zSignObligationRenewalsListInput,
   zSignObligationRenewalsListResult,
   zSignObligationUpsertInput,
+  zSignRenewalBriefInput,
+  zSignRenewalBriefResult,
   zSignKycAnalyzeInput,
   zSignKycAnalyzeResult,
   zSignKycCheckRecord,
@@ -1447,6 +1449,7 @@ export const signContract = {
   obligation: {
     get: oc.input(z.strictObject({ envelopeId: zId })).output(zSignObligationGetResult),
     renewals_list: oc.input(zSignObligationRenewalsListInput).output(zSignObligationRenewalsListResult),
+    renewal_brief: oc.input(zSignRenewalBriefInput).output(zSignRenewalBriefResult),
     extract: oc.input(zSignObligationExtractInput).output(zSignObligationExtractResult),
     upsert: oc.input(zSignObligationUpsertInput).output(zSignEnvelopeObligationRecord),
     dismiss_proposal: oc.input(zSignObligationDismissInput).output(zSignObligationDismissResult),

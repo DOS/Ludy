@@ -2,8 +2,8 @@
 // eSign envelopes list route (/o/$slug/sign/envelopes): upload PDF, filter status tabs, copy Zalo link, remind, download (#3325).
 import { useMutation, useQuery } from '@tanstack/react-query';
 import { Link, useNavigate, useParams } from '@tanstack/react-router';
-import { useEffect, useRef, useState, type DragEvent, type FormEvent } from 'react';
-import { useTranslations } from 'use-intl';
+import { useEffect, useRef, useState, type DragEvent, type FormEvent, type MouseEvent, type ReactNode } from 'react';
+import { useLocale, useTranslations } from 'use-intl';
 import { COWORKER_ROSTER } from '@ludy/kernel-contract';
 import { Alert, AlertDescription } from '@ludy/ui/components/alert';
 import { Badge } from '@ludy/ui/components/badge';
@@ -49,6 +49,7 @@ import {
   upsertPendingDocxListNotice,
 } from '../lib/sign-docx-notices.ts';
 import { VersionDiffDialog } from '../components/sign/version-diff-dialog.tsx';
+import { AiActionButton } from '../components/ai-action-button.tsx';
 import { FormDialog } from '../components/form-dialog.tsx';
 import { CoworkerAttribution, ProposalSurface } from '../components/proposal-surface.tsx';
 import { useFormat } from '../i18n/provider.tsx';
@@ -74,6 +75,9 @@ import {
   type SignEnvelopeRecipientSummary,
   type SignEnvelopeSummary,
   type SignObligationRenewalListItem,
+  type SignObligationRenewalsSummary,
+  type SignRadarDepositItem,
+  type SignRenewalBriefResult,
   type SignStarterTemplateKind,
 } from '../lib/sign-api.ts';
 import type { SignEnvelopeStatus, SignRoutingMode } from '../lib/sign-fields.ts';
@@ -81,6 +85,530 @@ import type { SignFollowupRelationshipKind } from '../lib/sign-api.ts';
 import { buildInPersonSigningUrl, buildSigningUrl, copyTextToClipboard } from '../lib/sign-hash.ts';
 import { toast } from '../lib/toast.ts';
 import { DataTable, Empty, ErrorText, PageHeader, PeekSheet, TableSkeleton } from '../components/ui.tsx';
+
+export type RadarFilterKind = 'all' | 'expiring' | 'obligations' | 'deposits';
+
+export type DepositReminderCopyKey = 'radar.remindTemplate' | 'radar.remindTemplateWithDue';
+
+export function buildDepositReminderCopy(
+  deposit: Pick<SignRadarDepositItem, 'title' | 'amount' | 'currency' | 'memoToken' | 'dueDate'>,
+  formatMoney: (amount: string, currency?: string) => string,
+  formatDate: (date: string) => string,
+  t: (key: DepositReminderCopyKey, values?: Record<string, string>) => string,
+): string {
+  const formattedAmount = formatMoney(deposit.amount, deposit.currency);
+  if (deposit.dueDate) {
+    return t('radar.remindTemplateWithDue', {
+      title: deposit.title,
+      amount: formattedAmount,
+      dueDate: formatDate(deposit.dueDate),
+      memo: deposit.memoToken,
+    });
+  }
+  return t('radar.remindTemplate', {
+    title: deposit.title,
+    amount: formattedAmount,
+    memo: deposit.memoToken,
+  });
+}
+
+export type LocalRadarBriefKey =
+  | 'radar.briefAllClear'
+  | 'radar.briefExpiringLine'
+  | 'radar.briefExpiringPlainLine'
+  | 'radar.briefObligationsLine'
+  | 'radar.briefObligationsPlainLine'
+  | 'radar.briefDepositsLine'
+  | 'radar.briefDepositsPlainLine';
+
+export function buildLocalRadarBriefLines(params: {
+  renewalItems: readonly SignObligationRenewalListItem[];
+  depositItems: readonly SignRadarDepositItem[];
+  summary?: SignObligationRenewalsSummary | undefined;
+  formatMoney: (amount: string, currency?: string) => string;
+  t: (key: LocalRadarBriefKey, values?: Record<string, string>) => string;
+}): string[] {
+  const { renewalItems, depositItems, summary, formatMoney, t } = params;
+  const expiringCount =
+    summary?.expiringCount ??
+    renewalItems.filter(
+      (item) =>
+        item.daysUntilExpiry !== null &&
+        item.daysUntilExpiry >= 0 &&
+        item.daysUntilNotice !== null &&
+        item.daysUntilNotice <= 30,
+    ).length;
+  const noticeOpenCount = renewalItems.filter(
+    (item) =>
+      item.daysUntilExpiry !== null &&
+      item.daysUntilExpiry >= 0 &&
+      item.daysUntilNotice !== null &&
+      item.daysUntilNotice <= 0,
+  ).length;
+  const obligationCount =
+    summary?.obligationCount ??
+    renewalItems.reduce((acc, item) => acc + item.pendingObligationCount, 0);
+  const overdueObligationCount = renewalItems.reduce((acc, item) => acc + item.overdueObligationCount, 0);
+  const depositCount = summary?.depositCount ?? depositItems.length;
+  const overdueDepositCount =
+    summary?.overdueDepositCount ??
+    depositItems.filter((d) => d.daysUntilDue !== null && d.daysUntilDue < 0 && d.signerNoticeAt === null).length;
+  const totalDepositAmount = summary?.totalDepositAmount ?? '0';
+
+  if (expiringCount === 0 && obligationCount === 0 && depositCount === 0) {
+    return [t('radar.briefAllClear')];
+  }
+
+  const lines: string[] = [];
+  if (expiringCount > 0) {
+    lines.push(
+      noticeOpenCount > 0
+        ? t('radar.briefExpiringLine', { count: String(expiringCount), noticeOpen: String(noticeOpenCount) })
+        : t('radar.briefExpiringPlainLine', { count: String(expiringCount) }),
+    );
+  }
+  if (obligationCount > 0) {
+    lines.push(
+      overdueObligationCount > 0
+        ? t('radar.briefObligationsLine', { count: String(obligationCount), overdue: String(overdueObligationCount) })
+        : t('radar.briefObligationsPlainLine', { count: String(obligationCount) }),
+    );
+  }
+  if (depositCount > 0) {
+    const formattedTotal = formatMoney(totalDepositAmount, 'VND');
+    lines.push(
+      overdueDepositCount > 0
+        ? t('radar.briefDepositsLine', {
+            count: String(depositCount),
+            overdue: String(overdueDepositCount),
+            total: formattedTotal,
+          })
+        : t('radar.briefDepositsPlainLine', { count: String(depositCount), total: formattedTotal }),
+    );
+  }
+  return lines.slice(0, 3);
+}
+
+export interface SignRenewalRadarSectionProps {
+  slug?: string | undefined;
+  isLoading: boolean;
+  isError: boolean;
+  errorText?: string | undefined;
+  renewalItems: readonly SignObligationRenewalListItem[];
+  depositItems: readonly SignRadarDepositItem[];
+  summary?: SignObligationRenewalsSummary | undefined;
+  radarFilter: RadarFilterKind;
+  onFilterChange: (next: RadarFilterKind) => void;
+  vyBrief: SignRenewalBriefResult | null;
+  vyBriefPending: boolean;
+  onRequestVyBrief: () => void;
+  selectedPeekId: string | null;
+  onPeekRowClick: (id: string, event: MouseEvent<HTMLTableRowElement>) => void;
+  onOpenPeek: (id: string) => void;
+  canCreateFollowupFor: (item: SignEnvelopeSummary) => boolean;
+  onOpenFollowup: (entry: SignObligationRenewalListItem) => void;
+  onDownloadSealed: (item: SignEnvelopeSummary) => void;
+  pendingRowAction: { id: string; kind: string } | null;
+  renderEnvelopeTitleControl: (item: SignEnvelopeSummary) => ReactNode;
+  onCopyDepositReminder: (deposit: SignRadarDepositItem) => void;
+}
+
+export function SignRenewalRadarSection({
+  slug,
+  isLoading,
+  isError,
+  errorText,
+  renewalItems,
+  depositItems,
+  summary,
+  radarFilter,
+  onFilterChange,
+  vyBrief,
+  vyBriefPending,
+  onRequestVyBrief,
+  selectedPeekId,
+  onPeekRowClick,
+  onOpenPeek,
+  canCreateFollowupFor,
+  onOpenFollowup,
+  onDownloadSealed,
+  pendingRowAction,
+  renderEnvelopeTitleControl,
+  onCopyDepositReminder,
+}: SignRenewalRadarSectionProps) {
+  const t = useTranslations('sign');
+  const f = useFormat();
+
+  const filteredRenewals =
+    radarFilter === 'deposits'
+      ? []
+      : radarFilter === 'expiring'
+        ? renewalItems.filter((entry) => entry.obligation.expiryDate !== null)
+        : radarFilter === 'obligations'
+          ? renewalItems.filter((entry) => entry.pendingObligationCount > 0)
+          : renewalItems;
+
+  const filteredDeposits = radarFilter === 'all' || radarFilter === 'deposits' ? depositItems : [];
+  const totalRadarRows = filteredRenewals.length + filteredDeposits.length;
+  const hasAnyRadarData = renewalItems.length + depositItems.length > 0;
+
+  const briefLines =
+    vyBrief && vyBrief.lines.length > 0
+      ? vyBrief.lines
+      : buildLocalRadarBriefLines({
+          renewalItems,
+          depositItems,
+          summary,
+          formatMoney: f.money,
+          t,
+        });
+
+  const filterPills: ReadonlyArray<{ key: RadarFilterKind; label: string }> = [
+    { key: 'all', label: t('radar.filterAll') },
+    { key: 'expiring', label: t('radar.filterExpiring') },
+    { key: 'obligations', label: t('radar.filterObligations') },
+    { key: 'deposits', label: t('radar.filterDeposits') },
+  ];
+
+  return (
+    <div className="space-y-3">
+      <div
+        data-testid="sign-renewal-brief-card"
+        className="flex flex-wrap items-start justify-between gap-3 rounded-lg border border-border bg-card px-4 py-3"
+      >
+        <div className="min-w-0 flex-1 space-y-1">
+          <div className="flex flex-wrap items-center gap-2">
+            <span className="text-xs font-medium text-muted-foreground">{t('radar.briefTitle')}</span>
+            <Badge variant={vyBrief?.source === 'ai' ? 'secondary' : 'outline'}>
+              {vyBrief?.source === 'ai' ? t('radar.briefAiNote') : t('radar.briefDeterministicNote')}
+            </Badge>
+          </div>
+          <ul className="space-y-0.5 text-sm text-foreground">
+            {briefLines.slice(0, 3).map((line, idx) => (
+              <li key={idx}>{line}</li>
+            ))}
+          </ul>
+        </div>
+        <AiActionButton
+          aiModule="sign"
+          data-testid="sign-renewal-brief-vy-btn"
+          size="sm"
+          variant="outline"
+          className="shrink-0 max-md:min-h-11"
+          loading={vyBriefPending}
+          onClick={onRequestVyBrief}
+        >
+          {vyBriefPending ? t('radar.briefVyLoading') : t('radar.briefVyButton')}
+        </AiActionButton>
+      </div>
+
+      <div data-testid="sign-radar-filters" className="flex flex-wrap items-center gap-1.5">
+        {filterPills.map((pill) => (
+          <Button
+            key={pill.key}
+            type="button"
+            size="sm"
+            variant={radarFilter === pill.key ? 'secondary' : 'ghost'}
+            className="max-md:min-h-11"
+            data-testid={`sign-radar-filter-${pill.key}`}
+            aria-pressed={radarFilter === pill.key}
+            onClick={() => onFilterChange(pill.key)}
+          >
+            {pill.label}
+          </Button>
+        ))}
+      </div>
+
+      {isLoading ? <TableSkeleton columns={5} rows={4} /> : null}
+      {isError && errorText ? <ErrorText>{errorText}</ErrorText> : null}
+
+      {!isLoading && !isError && totalRadarRows === 0 ? (
+        <Empty
+          title={hasAnyRadarData ? t('radar.emptyFilteredTitle') : t('obligations.renewalsEmptyTitle')}
+          hint={hasAnyRadarData ? t('radar.emptyFilteredHint') : t('obligations.renewalsEmptyHint')}
+        />
+      ) : null}
+
+      {totalRadarRows > 0 ? (
+        <div data-testid="sign-renewals-list">
+          <DataTable
+            stacked
+            numeric={[2]}
+            head={[
+              t('radar.colDocument'),
+              t('radar.colType'),
+              t('radar.colAmount'),
+              t('radar.colDue'),
+              t('radar.colAction'),
+            ]}
+          >
+            {filteredRenewals.map((entry) => {
+              const { envelope: item, obligation } = entry;
+              const isSealed = item.status === 'completed' && item.sealStatus === 'sealed';
+              const selected = selectedPeekId === item.id;
+              const renewalBadge =
+                entry.daysUntilExpiry !== null ? (
+                  entry.daysUntilExpiry < 0 ? (
+                    <Badge variant="outline">{t('obligations.expiredBadge')}</Badge>
+                  ) : entry.daysUntilExpiry === 0 ? (
+                    <Badge variant="destructive">{t('obligations.expiresTodayBadge')}</Badge>
+                  ) : entry.daysUntilNotice !== null && entry.daysUntilNotice <= 0 ? (
+                    <Badge variant="warning">
+                      {t('obligations.noticeWindowOpenBadge', { days: String(entry.daysUntilExpiry) })}
+                    </Badge>
+                  ) : entry.daysUntilNotice !== null && entry.daysUntilNotice <= 30 ? (
+                    <Badge variant="secondary">
+                      {t('obligations.noticeSoonBadge', { days: String(entry.daysUntilNotice) })}
+                    </Badge>
+                  ) : null
+                ) : null;
+              const dueDateDisplay =
+                entry.nextObligationDueDate && (!obligation.expiryDate || entry.nextObligationDueDate < obligation.expiryDate)
+                  ? f.date(entry.nextObligationDueDate)
+                  : obligation.expiryDate
+                    ? f.date(obligation.expiryDate)
+                    : '';
+
+              return (
+                <TableRow
+                  key={item.id}
+                  data-peek-row={item.id}
+                  data-selected={selected ? 'true' : undefined}
+                  onClick={(event) => onPeekRowClick(item.id, event)}
+                  className={cn(
+                    'cursor-pointer',
+                    selected ? 'bg-primary/5 shadow-[inset_2px_0_0_var(--primary)]' : 'hover:bg-muted/40',
+                  )}
+                >
+                  <TableCell data-label={t('radar.colDocument')}>
+                    <span className="inline-flex flex-wrap items-center gap-1.5">
+                      {renderEnvelopeTitleControl(item)}
+                      {entry.overdueObligationCount > 0 ? (
+                        <Badge variant="destructive">
+                          {t('obligations.overdueCountBadge', { count: String(entry.overdueObligationCount) })}
+                        </Badge>
+                      ) : null}
+                      {renewalBadge}
+                      {obligation.autoRenew ? (
+                        <Badge variant="outline">{t('obligations.autoRenewBadge')}</Badge>
+                      ) : null}
+                      {entry.pendingObligationCount > 0 ? (
+                        <Badge variant="secondary">
+                          {t('obligations.pendingCountBadge', { count: String(entry.pendingObligationCount) })}
+                        </Badge>
+                      ) : null}
+                    </span>
+                  </TableCell>
+                  <TableCell data-label={t('radar.colType')} className="text-foreground">
+                    <span className="inline-flex flex-wrap items-center gap-1.5">
+                      <Badge variant="outline">
+                        {entry.pendingObligationCount > 0 && !obligation.expiryDate
+                          ? t('radar.typeObligation')
+                          : t('radar.typeRenewal')}
+                      </Badge>
+                      {obligation.counterpartyName ? (
+                        <span className="text-xs text-muted-foreground">{obligation.counterpartyName}</span>
+                      ) : null}
+                    </span>
+                  </TableCell>
+                  <TableCell data-label={t('radar.colAmount')} className="text-right font-mono tabular-nums text-foreground">
+                    {obligation.contractValue !== null ? f.money(obligation.contractValue, obligation.currency) : ''}
+                  </TableCell>
+                  <TableCell data-label={t('radar.colDue')} className="text-muted-foreground tabular-nums">
+                    {dueDateDisplay}
+                  </TableCell>
+                  <TableCell data-label={t('radar.colAction')} className="text-right">
+                    <div className="flex flex-wrap items-center justify-end gap-1.5 max-sm:justify-start">
+                      {canCreateFollowupFor(item) ? (
+                        <Button
+                          type="button"
+                          size="sm"
+                          variant="outline"
+                          className="max-md:min-h-11"
+                          onClick={(event) => {
+                            event.stopPropagation();
+                            onOpenFollowup(entry);
+                          }}
+                          data-testid="sign-renewal-followup-btn"
+                        >
+                          {t('followup.openButton')}
+                        </Button>
+                      ) : null}
+                      <DropdownMenu>
+                        <DropdownMenuTrigger
+                          render={
+                            <Button
+                              type="button"
+                              size="sm"
+                              variant="ghost"
+                              className="max-md:min-h-11"
+                              aria-label={t('radar.moreActionsLabel', { title: item.title })}
+                              onClick={(event) => event.stopPropagation()}
+                            />
+                          }
+                        >
+                          <MoreHorizontalIcon className="h-4 w-4" />
+                        </DropdownMenuTrigger>
+                        <DropdownMenuContent align="end">
+                          <DropdownMenuItem
+                            data-peek-trigger={item.id}
+                            data-testid="sign-envelope-peek-btn"
+                            onClick={() => onOpenPeek(item.id)}
+                          >
+                            {t('peek.inspect')}
+                          </DropdownMenuItem>
+                          {isSealed ? (
+                            <DropdownMenuItem
+                              disabled={pendingRowAction !== null}
+                              onClick={() => onDownloadSealed(item)}
+                            >
+                              {t('actions.downloadSealed')}
+                            </DropdownMenuItem>
+                          ) : null}
+                          {slug ? (
+                            <DropdownMenuItem
+                              render={
+                                <Link
+                                  to="/o/$slug/sign/envelopes/$id"
+                                  params={{ slug, id: item.id }}
+                                />
+                              }
+                            >
+                              {t('actions.open')}
+                            </DropdownMenuItem>
+                          ) : null}
+                        </DropdownMenuContent>
+                      </DropdownMenu>
+                    </div>
+                  </TableCell>
+                </TableRow>
+              );
+            })}
+
+            {filteredDeposits.map((dep) => {
+              const depositStatusBadge = dep.signerNoticeAt ? (
+                <Badge variant="success">{t('radar.depositNotifiedBadge')}</Badge>
+              ) : dep.daysUntilDue !== null ? (
+                dep.daysUntilDue < 0 ? (
+                  <Badge variant="destructive">
+                    {t('radar.depositOverdueBadge', { days: String(-dep.daysUntilDue) })}
+                  </Badge>
+                ) : dep.daysUntilDue === 0 ? (
+                  <Badge variant="warning">{t('radar.depositDueTodayBadge')}</Badge>
+                ) : (
+                  <Badge variant="secondary">
+                    {t('radar.depositDueInBadge', { days: String(dep.daysUntilDue) })}
+                  </Badge>
+                )
+              ) : null;
+
+              return (
+                <TableRow
+                  key={`deposit-${dep.envelopeId}`}
+                  data-testid={`sign-radar-deposit-row-${dep.envelopeId}`}
+                  className="hover:bg-muted/40"
+                >
+                  <TableCell data-label={t('radar.colDocument')}>
+                    <span className="inline-flex flex-wrap items-center gap-1.5">
+                      {slug ? (
+                        <Link
+                          to="/o/$slug/sign/envelopes/$id"
+                          params={{ slug, id: dep.envelopeId }}
+                          className="inline-flex items-center font-medium text-foreground hover:underline max-md:min-h-11"
+                        >
+                          {dep.title}
+                        </Link>
+                      ) : (
+                        <span className="font-medium text-foreground">{dep.title}</span>
+                      )}
+                      {depositStatusBadge}
+                    </span>
+                  </TableCell>
+                  <TableCell data-label={t('radar.colType')} className="text-foreground">
+                    <span className="inline-flex flex-wrap items-center gap-1.5">
+                      <Badge variant="outline">{t('radar.depositBadge')}</Badge>
+                      <span className="font-mono text-xs text-muted-foreground">{dep.memoToken}</span>
+                    </span>
+                  </TableCell>
+                  <TableCell data-label={t('radar.colAmount')} className="text-right font-mono tabular-nums text-foreground">
+                    {f.money(dep.amount, dep.currency)}
+                  </TableCell>
+                  <TableCell data-label={t('radar.colDue')} className="text-muted-foreground tabular-nums">
+                    {dep.dueDate ? f.date(dep.dueDate) : ''}
+                  </TableCell>
+                  <TableCell data-label={t('radar.colAction')} className="text-right">
+                    <div className="flex flex-wrap items-center justify-end gap-1.5 max-sm:justify-start">
+                      {dep.signerNoticeAt && slug ? (
+                        <Link
+                          to="/o/$slug/bank"
+                          params={{ slug }}
+                          className={cn(buttonVariants({ size: 'sm', variant: 'outline' }), 'max-md:min-h-11')}
+                          data-testid={`sign-deposit-reconcile-btn-${dep.envelopeId}`}
+                        >
+                          {t('radar.openReconcileButton')}
+                        </Link>
+                      ) : (
+                        <Button
+                          type="button"
+                          size="sm"
+                          variant="outline"
+                          className="max-md:min-h-11"
+                          data-testid={`sign-deposit-remind-btn-${dep.envelopeId}`}
+                          onClick={() => onCopyDepositReminder(dep)}
+                        >
+                          {t('radar.remindDepositButton')}
+                        </Button>
+                      )}
+                      <DropdownMenu>
+                        <DropdownMenuTrigger
+                          render={
+                            <Button
+                              type="button"
+                              size="sm"
+                              variant="ghost"
+                              className="max-md:min-h-11"
+                              aria-label={t('radar.moreActionsLabel', { title: dep.title })}
+                            />
+                          }
+                        >
+                          <MoreHorizontalIcon className="h-4 w-4" />
+                        </DropdownMenuTrigger>
+                        <DropdownMenuContent align="end">
+                          <DropdownMenuItem onClick={() => onCopyDepositReminder(dep)}>
+                            {t('radar.remindDepositButton')}
+                          </DropdownMenuItem>
+                          {slug ? (
+                            <DropdownMenuItem
+                              render={<Link to="/o/$slug/bank" params={{ slug }} />}
+                            >
+                              {t('radar.openReconcileButton')}
+                            </DropdownMenuItem>
+                          ) : null}
+                          {slug ? (
+                            <DropdownMenuItem
+                              render={
+                                <Link
+                                  to="/o/$slug/sign/envelopes/$id"
+                                  params={{ slug, id: dep.envelopeId }}
+                                />
+                              }
+                            >
+                              {t('actions.open')}
+                            </DropdownMenuItem>
+                          ) : null}
+                        </DropdownMenuContent>
+                      </DropdownMenu>
+                    </div>
+                  </TableCell>
+                </TableRow>
+              );
+            })}
+          </DataTable>
+        </div>
+      ) : null}
+    </div>
+  );
+}
 
 export type EnvelopeFilterTab = 'all' | 'actionNeeded' | 'approvals' | 'waiting' | 'completed' | 'renewals' | 'closed';
 
@@ -1750,11 +2278,32 @@ export function SignEnvelopesPage() {
   });
 
   const renewalsSupported = typeof signApi.listRenewalEnvelopes === 'function';
+  const locale = useLocale();
+  const [radarFilter, setRadarFilter] = useState<RadarFilterKind>('all');
+  const [vyBrief, setVyBrief] = useState<SignRenewalBriefResult | null>(null);
   const renewalsQuery = useQuery({
     queryKey: ['sign', 'renewals', slug],
     queryFn: () => signApi.listRenewalEnvelopes({ limit: 100 }),
     enabled: renewalsSupported,
   });
+  const renewalBriefMutation = useMutation({
+    mutationFn: () => signApi.getRenewalBrief({ language: locale === 'en' ? 'en' : 'vi' }),
+    onSuccess: (res) => {
+      setVyBrief(res);
+    },
+    onError: (err) => {
+      toast(errorMessage(err), 'error');
+    },
+  });
+
+  const handleCopyDepositReminder = async (deposit: SignRadarDepositItem) => {
+    const text = buildDepositReminderCopy(deposit, f.money, f.date, t);
+    if (await copyTextToClipboard(text)) {
+      toast(t('radar.remindCopiedToast'));
+    } else {
+      toast(t('radar.remindCopyFailed'), 'error');
+    }
+  };
 
   const getDueSigners = (signers: readonly { id: string; signerRole: string; status: string; deliveryMode: string; email: string | null }[]) =>
     signers.filter((s) => s.signerRole !== 'cc' && (s.status === 'pending' || s.status === 'viewed'));
@@ -1871,12 +2420,14 @@ export function SignEnvelopesPage() {
   const items = envelopesQuery.data?.items ?? [];
   const filtered = filterEnvelopesByTab(items, tab);
   const renewalItems: readonly SignObligationRenewalListItem[] = renewalsQuery.data?.items ?? [];
+  const depositItems: readonly SignRadarDepositItem[] = renewalsQuery.data?.deposits ?? [];
+  const radarSummary = renewalsQuery.data?.summary;
   const overviewEnvelopes = tab === 'all' ? items : (allEnvelopesQuery.data?.items ?? items);
   const overviewCounts = {
     actionNeeded: filterEnvelopesByTab(overviewEnvelopes, 'actionNeeded').length,
     waiting: filterEnvelopesByTab(overviewEnvelopes, 'waiting').length,
     completed: filterEnvelopesByTab(overviewEnvelopes, 'completed').length,
-    renewals: renewalItems.length,
+    renewals: renewalItems.length + depositItems.length,
   };
   const visibleEnvelopes: readonly SignEnvelopeSummary[] = isRenewalsTab
     ? renewalItems.map((entry) => entry.envelope)
@@ -2483,148 +3034,39 @@ export function SignEnvelopesPage() {
 
       <div ref={listContainerRef}>
         {isRenewalsTab ? (
-        <>
-          {renewalsQuery.isLoading ? <TableSkeleton columns={6} rows={4} /> : null}
-          {renewalsQuery.isError ? <ErrorText>{errorMessage(renewalsQuery.error)}</ErrorText> : null}
-
-          {!renewalsQuery.isLoading && !renewalsQuery.isError && renewalItems.length === 0 ? (
-            <Empty title={t('obligations.renewalsEmptyTitle')} hint={t('obligations.renewalsEmptyHint')} />
-          ) : null}
-
-          {renewalItems.length > 0 ? (
-            <div data-testid="sign-renewals-list">
-              <DataTable
-                stacked
-                numeric={[2]}
-                head={[
-                  t('columns.title'),
-                  t('columns.counterparty'),
-                  t('columns.contractValue'),
-                  t('columns.expiryDate'),
-                  t('columns.nextObligation'),
-                  '',
-                ]}
-              >
-                {renewalItems.map((entry) => {
-                  const { envelope: item, obligation } = entry;
-                  const isSealed = item.status === 'completed' && item.sealStatus === 'sealed';
-                  const selected = peek.selectedId === item.id;
-                  const renewalBadge =
-                    entry.daysUntilExpiry !== null ? (
-                      entry.daysUntilExpiry < 0 ? (
-                        <Badge variant="outline">{t('obligations.expiredBadge')}</Badge>
-                      ) : entry.daysUntilExpiry === 0 ? (
-                        <Badge variant="destructive">{t('obligations.expiresTodayBadge')}</Badge>
-                      ) : entry.daysUntilNotice !== null && entry.daysUntilNotice <= 0 ? (
-                        <Badge variant="warning">
-                          {t('obligations.noticeWindowOpenBadge', { days: String(entry.daysUntilExpiry) })}
-                        </Badge>
-                      ) : entry.daysUntilNotice !== null && entry.daysUntilNotice <= 30 ? (
-                        <Badge variant="secondary">
-                          {t('obligations.noticeSoonBadge', { days: String(entry.daysUntilNotice) })}
-                        </Badge>
-                      ) : null
-                    ) : null;
-
-                  return (
-                    <TableRow
-                      key={item.id}
-                      data-peek-row={item.id}
-                      data-selected={selected ? 'true' : undefined}
-                      onClick={(event) => peek.onRowClick(item.id, event)}
-                      className={cn(
-                        'cursor-pointer',
-                        selected ? 'bg-primary/5 shadow-[inset_2px_0_0_var(--primary)]' : 'hover:bg-muted/40',
-                      )}
-                    >
-                      <TableCell data-label={t('columns.title')}>
-                        <span className="inline-flex flex-wrap items-center gap-1.5">
-                          {renderEnvelopeTitleControl(item)}
-                          {entry.overdueObligationCount > 0 ? (
-                            <Badge variant="destructive">
-                              {t('obligations.overdueCountBadge', { count: String(entry.overdueObligationCount) })}
-                            </Badge>
-                          ) : null}
-                          {renewalBadge}
-                          {obligation.autoRenew ? (
-                            <Badge variant="outline">{t('obligations.autoRenewBadge')}</Badge>
-                          ) : null}
-                          {entry.pendingObligationCount > 0 ? (
-                            <Badge variant="secondary">
-                              {t('obligations.pendingCountBadge', { count: String(entry.pendingObligationCount) })}
-                            </Badge>
-                          ) : null}
-                        </span>
-                      </TableCell>
-                      <TableCell data-label={t('columns.counterparty')} className="text-foreground">
-                        {obligation.counterpartyName ?? ''}
-                      </TableCell>
-                      <TableCell data-label={t('columns.contractValue')} className="text-right font-mono tabular-nums text-foreground">
-                        {obligation.contractValue !== null ? f.money(obligation.contractValue, obligation.currency) : ''}
-                      </TableCell>
-                      <TableCell data-label={t('columns.expiryDate')} className="text-muted-foreground tabular-nums">
-                        {obligation.expiryDate ? f.date(obligation.expiryDate) : ''}
-                      </TableCell>
-                      <TableCell data-label={t('columns.nextObligation')} className="text-muted-foreground tabular-nums">
-                        {entry.nextObligationDueDate ? f.date(entry.nextObligationDueDate) : ''}
-                      </TableCell>
-                      <TableCell className="text-right">
-                        <div className="flex flex-wrap justify-end gap-1.5 max-sm:justify-start">
-                          <Button
-                            type="button"
-                            size="xs"
-                            variant="ghost"
-                            data-peek-trigger={item.id}
-                            data-testid="sign-envelope-peek-btn"
-                            aria-label={t('peek.inspectOf', { title: item.title })}
-                            onClick={() => peek.openPeek(item.id)}
-                          >
-                            {t('peek.inspect')}
-                          </Button>
-                          {canCreateFollowupFor(item) ? (
-                            <Button
-                              type="button"
-                              size="sm"
-                              variant="outline"
-                              className="max-md:min-h-11"
-                              onClick={() =>
-                                setFollowupTarget({
-                                  parentEnvelopeId: item.id,
-                                  parentTitle: item.title,
-                                  defaultRelationshipKind: 'renewal',
-                                  defaultExpiryDate: obligation.expiryDate,
-                                  defaultContractValue: obligation.contractValue,
-                                  defaultCurrency: obligation.currency,
-                                })
-                              }
-                              data-testid="sign-renewal-followup-btn"
-                            >
-                              {t('followup.openButton')}
-                            </Button>
-                          ) : null}
-                          {isSealed ? (
-                            <Button
-                              type="button"
-                              size="sm"
-                              variant="outline"
-                              loading={pendingRowAction?.id === item.id && pendingRowAction.kind === 'sealed'}
-                              disabled={pendingRowAction !== null}
-                              onClick={() => void handleDownloadSealed(item)}
-                            >
-                              {t('actions.downloadSealed')}
-                            </Button>
-                          ) : null}
-                          {renderEnvelopeOpenControl(item.id, 'secondary')}
-                        </div>
-                      </TableCell>
-                    </TableRow>
-                  );
-                })}
-              </DataTable>
-            </div>
-          ) : null}
-        </>
-      ) : (
+          <SignRenewalRadarSection
+            slug={slug}
+            isLoading={renewalsQuery.isLoading}
+            isError={renewalsQuery.isError}
+            errorText={renewalsQuery.isError ? errorMessage(renewalsQuery.error) : undefined}
+            renewalItems={renewalItems}
+            depositItems={depositItems}
+            summary={radarSummary}
+            radarFilter={radarFilter}
+            onFilterChange={setRadarFilter}
+            vyBrief={vyBrief}
+            vyBriefPending={renewalBriefMutation.isPending}
+            onRequestVyBrief={() => renewalBriefMutation.mutate()}
+            selectedPeekId={peek.selectedId}
+            onPeekRowClick={(id, event) => peek.onRowClick(id, event)}
+            onOpenPeek={(id) => peek.openPeek(id)}
+            canCreateFollowupFor={canCreateFollowupFor}
+            onOpenFollowup={(entry) =>
+              setFollowupTarget({
+                parentEnvelopeId: entry.envelope.id,
+                parentTitle: entry.envelope.title,
+                defaultRelationshipKind: 'renewal',
+                defaultExpiryDate: entry.obligation.expiryDate,
+                defaultContractValue: entry.obligation.contractValue,
+                defaultCurrency: entry.obligation.currency,
+              })
+            }
+            onDownloadSealed={(item) => void handleDownloadSealed(item)}
+            pendingRowAction={pendingRowAction}
+            renderEnvelopeTitleControl={renderEnvelopeTitleControl}
+            onCopyDepositReminder={(dep) => void handleCopyDepositReminder(dep)}
+          />
+        ) : (
         <>
           {envelopesQuery.isLoading ? <TableSkeleton columns={5} rows={4} /> : null}
           {envelopesQuery.isError ? <ErrorText>{errorMessage(envelopesQuery.error)}</ErrorText> : null}
