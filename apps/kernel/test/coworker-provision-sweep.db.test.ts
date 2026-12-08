@@ -5,6 +5,7 @@
 //   - an active row without an agent id gets one; an active row that holds one, and a row an owner disabled without an agent id, are left alone;
 //   - a disabled row that still holds an agent id is ended through the port and its ids are cleared; a row an owner enabled again is not cleared;
 //   - a failing org is counted and does not stop the others, but a gateway-wide answer (402) ends the pass;
+//   - a failed org waits 5, then 10 minutes before its next try, and a gateway-wide answer makes the whole sweep wait, then clears on a clean pass;
 //   - the worker-only definer rejects the app login and the system record command rejects a person.
 import { fileURLToPath } from 'node:url';
 import { sql } from 'kysely';
@@ -15,7 +16,7 @@ import { createDb, createPool, type Db } from '@ludy/db';
 import { migrate, setRolePasswords } from '@ludy/db/migrate';
 import { createOrg, kernelCommands, kernelQueries, upsertIdentity } from '@ludy/kernel';
 import { Runtime } from '@ludy/kernel-runtime';
-import { sweepCoworkerProvisioning } from '../src/coworker-provision-worker.ts';
+import { createCoworkerProvisionBackoff, sweepCoworkerProvisioning } from '../src/coworker-provision-worker.ts';
 import { TEST_MANIFESTS } from './manifests.ts';
 
 const ADMIN = process.env.LUDY_TEST_ADMIN_URL ?? process.env.CROVE_TEST_ADMIN_URL;
@@ -206,6 +207,38 @@ suite('org provisioning sweep (#7278)', () => {
     expect(calls.provision).toEqual([sorted[0], sorted[1]]);
     expect(await row(sorted[0])).toBeUndefined();
     expect(await row(sorted[2])).toBeUndefined();
+  });
+
+  it('backs off a failing org (5 then 10 minutes) and the whole sweep after a gateway-wide answer', async () => {
+    const [a] = orgs as [string];
+    await age(a, 0);
+    const backoff = createCoworkerProvisionBackoff();
+    let clock = 1_000_000;
+    const run = () => sweepCoworkerProvisioning({ runtime: workerRuntime, workerDb, port, backoff, now: () => clock });
+    failFor[a] = new ExternalAgentHttpError(400, 'bad request', { errorCode: 'invalid_request' });
+    expect(await run()).toMatchObject({ failed: 1, stopped: false });
+    expect(calls.provision).toEqual([a]);
+    clock += 4 * 60_000;
+    expect(await run()).toMatchObject({ failed: 0 });
+    expect(calls.provision).toEqual([a]);
+    clock += 2 * 60_000;
+    expect(await run()).toMatchObject({ failed: 1 });
+    expect(calls.provision).toEqual([a, a]);
+    expect(backoff.orgs.get(a)?.failures).toBe(2);
+    clock += 9 * 60_000;
+    expect(await run()).toMatchObject({ failed: 0 });
+    expect(calls.provision).toHaveLength(2);
+    // The gateway answers 503: the sweep waits 5 minutes, then asks again and, on a clean pass, forgets the wait.
+    clock += 2 * 60_000;
+    failFor[a] = new ExternalAgentHttpError(503, 'unavailable', { errorCode: 'unavailable' });
+    expect(await run()).toMatchObject({ failed: 1, stopped: true });
+    expect(await run()).toMatchObject({ waiting: true, failed: 0 });
+    expect(calls.provision).toHaveLength(3);
+    clock += 5 * 60_000 + 1;
+    failFor = {};
+    expect(await run()).toMatchObject({ provisioned: 1, stopped: false });
+    expect(backoff.gateway).toEqual({ failures: 0, retryAt: 0 });
+    expect(backoff.orgs.has(a)).toBe(false);
   });
 
   it('refuses the definer to the app login and the record command to a person', async () => {

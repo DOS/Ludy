@@ -85,7 +85,7 @@ import { createShredRefSync, pruneStaleBriefDrafts, pruneStaleCalendarAgenda, re
 import { CRM_BOOKING_PREP_CRON, CRM_DEAL_STALE_CRON, CRM_IMPORT_EXPIRE_CRON, raiseCrmNextSteps, sweepBookingPrep, sweepBookingPrepEnded, sweepCrmImports } from './crm-worker.ts';
 import { MEMBER_VY_SWEEP_CRON, MEMBER_VY_SWEEP_EXPIRE_SECONDS, MEMBER_VY_SWEEP_TZ, sweepMemberVyFormerMembers, sweepMemberVyResults } from './member-vy-worker.ts';
 import { MEMBER_VY_RUNS_SWEEP_CRON, runMemberVyRunsSweep } from './member-vy-runs-sweep.ts';
-import { COWORKER_PROVISION_SWEEP_CRON, COWORKER_PROVISION_SWEEP_EXPIRE_SECONDS, sweepCoworkerProvisioning } from './coworker-provision-worker.ts';
+import { COWORKER_PROVISION_SWEEP_CRON, COWORKER_PROVISION_SWEEP_EXPIRE_SECONDS, createCoworkerProvisionBackoff, sweepCoworkerProvisioning } from './coworker-provision-worker.ts';
 import { WAKE_JOB_EXPIRE_SECONDS, WAKE_RETRY_DELAY_SECONDS, WAKE_RETRY_LIMIT, runWakeDelivery, type WakeJob } from './mcp-wake.ts';
 import { wakeMinutesPublished } from './mcp-wake-minutes.ts';
 import { wakeProposalDecided } from './mcp-wake-proposal.ts';
@@ -2348,6 +2348,7 @@ export async function startWorker(deps: WorkerDeps): Promise<() => Promise<void>
   // Org provisioning (#7278, plan ludy-cloud-dos-claw.md): every 5 minutes, the default Vy of a new org is made at the agent gateway and the agent of a disabled entitlement is ended, through the
   // provisioning port. Only where AGENT_GATEWAY_URL is set (the no-op port makes no call, so nothing is scheduled). One sweep at a time across worker processes, by a session advisory lock.
   if (deps.agentProvisioning && deps.agentProvisioning !== NOOP_AGENT_PROVISIONING_PORT) {
+    const provisionBackoff = createCoworkerProvisionBackoff();
     await boss.work(QUEUES.coworkerProvisionSweep, { batchSize: 1 }, async () => {
       const port = deps.agentProvisioning;
       if (!port) return;
@@ -2355,7 +2356,7 @@ export async function startWorker(deps: WorkerDeps): Promise<() => Promise<void>
         const { rows: lock } = await sql<{ locked: boolean }>`SELECT pg_catalog.pg_try_advisory_lock(pg_catalog.hashtextextended('ludy.coworker-provision', 0)) AS locked`.execute(db);
         if (!lock[0]?.locked) return;
         try {
-          const pass = await sweepCoworkerProvisioning({ runtime: deps.runtime, workerDb: deps.workerDb, port });
+          const pass = await sweepCoworkerProvisioning({ runtime: deps.runtime, workerDb: deps.workerDb, port, backoff: provisionBackoff });
           if (pass.provisioned > 0 || pass.removed > 0 || pass.failed > 0) {
             console.log(`[coworker-provision] provisioned ${pass.provisioned}, removed ${pass.removed}, failed ${pass.failed}${pass.stopped ? ', pass stopped by the gateway' : ''}`);
           }

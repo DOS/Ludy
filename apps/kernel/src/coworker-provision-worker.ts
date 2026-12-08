@@ -34,18 +34,48 @@ function stopsThePass(error: unknown): boolean {
   return error.status === 401 || error.status === 402 || error.status === 403 || error.status === 429 || error.status >= 500 || error.errorCode === 'app_not_provisionable' || error.errorCode === 'provision_limit_reached';
 }
 
+// Retry backoff, kept in memory by the worker process (a restart starts clean, which is fine: the sweep is idempotent). An org that failed waits 5 minutes, then 10, 20 ... up to an hour
+// before its next try; a pass the gateway stopped makes the whole sweep wait the same way. A success clears the org, a clean pass clears the gateway wait.
+const BACKOFF_BASE_MS = 5 * 60_000;
+const BACKOFF_MAX_MS = 60 * 60_000;
+const backoffMs = (failures: number): number => Math.min(BACKOFF_BASE_MS * 2 ** Math.max(0, failures - 1), BACKOFF_MAX_MS);
+
+export interface CoworkerProvisionBackoff {
+  orgs: Map<string, { failures: number; retryAt: number }>;
+  gateway: { failures: number; retryAt: number };
+}
+
+export function createCoworkerProvisionBackoff(): CoworkerProvisionBackoff {
+  return { orgs: new Map(), gateway: { failures: 0, retryAt: 0 } };
+}
+
 export interface CoworkerProvisionPass {
   provisioned: number;
   removed: number;
   failed: number;
   stopped: boolean;
+  // True when the pass did not run because the gateway is still in its backoff wait.
+  waiting?: boolean;
 }
 
-export async function sweepCoworkerProvisioning(deps: { runtime: Runtime; workerDb: Db; port: AgentProvisioningPort }): Promise<CoworkerProvisionPass> {
-  const { rows } = await sql<{ org_id: string; action: string; external_agent_id: string | null }>`
-    SELECT org_id, action, external_agent_id FROM ludy_kernel.coworker_provision_due(${COWORKER_PROVISION_RECENT_DAYS}::int, ${COWORKER_PROVISION_ORGS_PER_PASS}::int)`.execute(deps.workerDb);
+export async function sweepCoworkerProvisioning(deps: {
+  runtime: Runtime;
+  workerDb: Db;
+  port: AgentProvisioningPort;
+  backoff?: CoworkerProvisionBackoff;
+  now?: () => number;
+}): Promise<CoworkerProvisionPass> {
+  const now = deps.now ?? Date.now;
+  const backoff = deps.backoff ?? createCoworkerProvisionBackoff();
   const pass: CoworkerProvisionPass = { provisioned: 0, removed: 0, failed: 0, stopped: false };
-  for (const row of rows) {
+  if (backoff.gateway.retryAt > now()) return { ...pass, waiting: true };
+  // Asks for the orgs that wait out a backoff too, so a few persistent failures never fill the pass; the pass handles at most COWORKER_PROVISION_ORGS_PER_PASS of the rest.
+  const ask = Math.min(COWORKER_PROVISION_ORGS_PER_PASS + backoff.orgs.size, 500);
+  const { rows } = await sql<{ org_id: string; action: string; external_agent_id: string | null }>`
+    SELECT org_id, action, external_agent_id FROM ludy_kernel.coworker_provision_due(${COWORKER_PROVISION_RECENT_DAYS}::int, ${ask}::int)`.execute(deps.workerDb);
+  const ready = rows.filter((row) => (backoff.orgs.get(row.org_id)?.retryAt ?? 0) <= now()).slice(0, COWORKER_PROVISION_ORGS_PER_PASS);
+  let gatewayFailed = false;
+  for (const row of ready) {
     try {
       if (row.action === 'provision') {
         const made = await deps.port.provisionOrgDefault({ orgId: row.org_id, coworkerKey: 'gm', displayName: DEFAULT_NAME });
@@ -56,14 +86,25 @@ export async function sweepCoworkerProvisioning(deps: { runtime: Runtime; worker
         await deps.runtime.execute('kernel.coworker.provision.record', { outcome: 'removed' }, { actor: ACTOR, orgId: row.org_id });
         pass.removed += 1;
       }
+      backoff.orgs.delete(row.org_id);
     } catch (error) {
       pass.failed += 1;
       console.warn(`[coworker-provision] org ${row.org_id.slice(0, 8)} ${row.action}`, codeOf(error));
       if (stopsThePass(error)) {
+        // The answer is about the gateway, not the org: the org is not blamed, and the whole sweep waits.
         pass.stopped = true;
+        gatewayFailed = true;
         break;
       }
+      const failures = (backoff.orgs.get(row.org_id)?.failures ?? 0) + 1;
+      backoff.orgs.set(row.org_id, { failures, retryAt: now() + backoffMs(failures) });
     }
+  }
+  if (gatewayFailed) {
+    const failures = backoff.gateway.failures + 1;
+    backoff.gateway = { failures, retryAt: now() + backoffMs(failures) };
+  } else {
+    backoff.gateway = { failures: 0, retryAt: 0 };
   }
   return pass;
 }
