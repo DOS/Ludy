@@ -9,8 +9,10 @@ import { chatModel, type AiConfig } from './index.ts';
 import {
   collectTrustedContactSets,
   hasAutonomousActionDirective,
+  hasNegativeNumberSign,
   hasObfuscatedContactOrLinkFromSets,
   hasPromptMarkupLeak,
+  hasStealthControls,
   hasUngroundedMoneyOrIdToken,
   hasUngroundedMoneyOrScaleWords,
   stripStealthControls,
@@ -9217,19 +9219,17 @@ export function checkSignIntakeCheckOutput(
   if (!cleanSummary) {
     return { kind: 'none', code: 'EMPTY', summary: null, findings: [], proposedByAi: false };
   }
-  const trustedRaw = [
-    request.title,
-    ...(request.mergeVariables ?? []),
-    ...(request.roles ?? []).map((r) => `${r.roleKey} ${r.roleLabel}`),
-    ...(request.submittedValues ?? []).map((v) => `${v.key} ${v.label ?? ''} ${v.value}`),
-  ].join('\n');
   const emptyAddresses = new Set<string>();
   const containsAssistantTerm = (text: string): boolean => /(?:^|\W)trợ\s*lý(?:\W|$)|\bassistant\b/iu.test(text);
-  const isUnsafeText = createSignOutputTextChecker([trustedRaw]);
+  const isUnsafeText = createSignOutputTextChecker([]);
 
   const checkText = (text: string): boolean =>
+    hasStealthControls(text) ||
     hasPromptMarkupLeak(text) ||
     hasUnsourcedLinkOrEmail(text, emptyAddresses) ||
+    hasNegativeNumberSign(text) ||
+    hasUngroundedMoneyOrScaleWords(text) ||
+    hasUngroundedMoneyOrIdToken(text, []) ||
     hasAutonomousActionDirective(text) ||
     containsAssistantTerm(text) ||
     isUnsafeText(text);
@@ -9301,7 +9301,7 @@ export async function runSignIntakeCheck(
         ai: 'used',
         summary: aiRes.summary,
         findings: aiRes.findings.length > 0 ? aiRes.findings : deterministic.findings,
-        proposedByAi: aiRes.findings.length > 0 ? true : false,
+        proposedByAi: true,
       };
     }
     return {

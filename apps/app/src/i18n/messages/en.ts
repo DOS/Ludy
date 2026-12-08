@@ -19170,6 +19170,7 @@ export const en = {
       sign_bulk_list_check: 'Checking bulk send recipient lists and suggesting column mappings with Vy',
       sign_approval_brief: 'Summarizing a draft signing envelope and readiness checks before internal approval with Vy',
       sign_invite_draft: 'Drafting a signing invitation or reminder email copy with Vy',
+      sign_intake_check: 'Checking Direct Link intake fields and counterparty values with Vy',
       kernel_unattributed: 'Not attributed to a feature (before the meter)',
     },
   },

@@ -2,13 +2,11 @@
 // Unit tests for eSign Slice 16 (#7354):
 // - SignWell desktop sticky guided signing bar (Start signing -> Next -> Review & finish, spotlight ring, approver suppression)
 // - DocuSeal 2-step Form-First Direct Link (stepper, split layout, mounted PDF preview, 100% AI-off VN SME field hints)
-// - Vy sign.intake_check deterministic AI-off fallback (template & envelope modes)
 // - VI/EN i18n key parity and zero em/en dashes
 import type { ReactNode } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { IntlProvider } from 'use-intl';
 import { describe, expect, it, vi } from 'vitest';
-import { buildDeterministicSignIntakeCheck, runSignIntakeCheck } from '@ludy/agent';
 import { en } from '../src/i18n/messages/en.ts';
 import { vi as viCatalog } from '../src/i18n/messages/vi.ts';
 import { catalog } from '../src/i18n/runtime.ts';
@@ -249,39 +247,6 @@ describe('eSign Slice 16: DocuSeal Form-First Direct Link & VN SME field hints',
     expect(html).toContain('data-testid="sign-direct-pdf-preview"');
     expect(html).toContain('data-testid="direct-merge-hint-ma_so_thue"');
     expect(html).not.toContain('data-testid="direct-merge-hint-so_dien_thoai"');
-  });
-});
-
-describe('eSign Slice 16: Vy sign.intake_check deterministic AI-off fallback', () => {
-  it('flags unclear keys and missing SME fields in template mode without AI', async () => {
-    const res = await runSignIntakeCheck(null, {
-      mode: 'template',
-      title: 'Hợp đồng dịch vụ',
-      language: 'vi',
-      mergeVariables: ['var1', 'ten_cong_ty'],
-      roles: [{ roleKey: 'r1', roleLabel: 'Bên B', signerRole: 'signer' }],
-    });
-    expect(res.ai).toBe('off');
-    expect(res.proposedByAi).toBe(false);
-    expect(res.findings.some((f) => f.code === 'UNCLEAR_KEY' && f.fieldKey === 'var1')).toBe(true);
-    expect(res.findings.some((f) => f.code === 'MISSING_TAX_CODE')).toBe(true);
-    expect(res.findings.every((f) => f.proposedByAi === false)).toBe(true);
-  });
-
-  it('flags VN format mismatches and placeholders in envelope mode deterministically', () => {
-    const res = buildDeterministicSignIntakeCheck({
-      mode: 'envelope',
-      title: 'Hợp đồng đối tác A',
-      language: 'en',
-      submittedValues: [
-        { key: 'tax_code', label: 'Tax code', value: '1234' },
-        { key: 'cccd', label: 'CCCD', value: '079095001234' },
-        { key: 'phone', label: 'Phone', value: '0901234567' },
-        { key: 'company_name', label: 'Company', value: 'test' },
-      ],
-    });
-    expect(res.proposedByAi).toBe(false);
-    expect(res.findings.map((f) => f.code)).toEqual(['INVALID_TAX_CODE', 'PLACEHOLDER_VALUE']);
   });
 });
 

@@ -170,11 +170,11 @@ test('eSign Slice 16: desktop guided signing bar & mobile 375px Direct Link 2-st
 
       // Click Start signing -> opens signature pad for first field.
       await publicPage.getByTestId('ceremony-desktop-next-btn').click();
-      await expect(publicPage.getByTestId('signature-pad-modal')).toBeVisible();
-      await publicPage.getByTestId('signature-pad-tab-type').click();
-      await publicPage.getByTestId('signature-pad-type-input').fill('Nguyen Van Desktop');
-      await publicPage.getByTestId('signature-pad-apply-btn').click();
-      await expect(publicPage.getByTestId('signature-pad-modal')).toBeHidden();
+      await expect(publicPage.getByTestId('signature-pad-dialog')).toBeVisible();
+      await publicPage.getByRole('tab', { name: 'Gõ tên' }).click();
+      await publicPage.locator('#typed-signature-input').fill('Nguyen Van Desktop');
+      await publicPage.getByTestId('signature-pad-apply').click();
+      await expect(publicPage.getByTestId('signature-pad-dialog')).toBeHidden();
 
       // Guided bar advances to Next: ... (còn 1).
       await expect(publicPage.getByTestId('ceremony-desktop-next-btn')).toContainText('Tiếp theo:');
@@ -212,21 +212,23 @@ test('eSign Slice 16: desktop guided signing bar & mobile 375px Direct Link 2-st
       buffer: createTextPdfBytes(['HOP DONG DIRECT FORM FIRST', 'Ben ky: Doi tac']),
     });
     await page.getByTestId('sign-tpl-create-submit-btn').click();
-
-    await expect
-      .poll(
-        async () => {
-          const ok = await page.getByText('PDF đạt chuẩn', { exact: true }).isVisible();
-          if (!ok) await page.reload();
-          return ok;
-        },
-        { message: 'Template PDF inspect status to pass', timeout: 60_000, intervals: [1500, 2500, 3500] },
-      )
-      .toBe(true);
+    await expect(page.getByTestId('sign-tpl-activate-btn')).toBeEnabled({ timeout: 60_000 });
 
     await page.getByTestId('sign-tpl-add-role-btn').click();
     await page.getByTestId('sign-tpl-save-roles-btn').click();
+    await page.getByTestId('sign-tpl-add-field-signature').click();
+    await page.getByTestId('sign-tpl-save-fields-btn').click();
+    await page.getByTestId('sign-tpl-activate-btn').click();
     await expect(page.getByTestId('sign-tpl-direct-link-card')).toBeVisible({ timeout: 15_000 });
+
+    const intakeBtn = page.getByTestId('sign-tpl-intake-check-btn');
+    await expect(intakeBtn).toBeVisible();
+    if ((await intakeBtn.getAttribute('aria-disabled')) === 'true') {
+      await expect(intakeBtn).toHaveAttribute('data-ai-blocked', 'off');
+    } else {
+      await intakeBtn.click();
+      await expect(page.getByTestId('sign-tpl-intake-check-result')).toBeVisible({ timeout: 15_000 });
+    }
 
     const directToggle = page.locator('#sign-tpl-direct-enabled');
     await directToggle.click();

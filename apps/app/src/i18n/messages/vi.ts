@@ -19173,6 +19173,7 @@ export const vi = {
       sign_bulk_list_check: 'Kiểm tra và gợi ý ghép cột danh sách người nhận gửi hàng loạt bằng Vy',
       sign_approval_brief: 'Tóm tắt hồ sơ ký kết nháp và kiểm tra sẵn sàng trước khi duyệt nội bộ bằng Vy',
       sign_invite_draft: 'Soạn gợi ý nội dung email mời ký hoặc nhắc ký tài liệu bằng Vy',
+      sign_intake_check: 'Kiểm tra biểu mẫu và thông tin đầu vào của liên kết ký trực tiếp bằng Vy',
       kernel_unattributed: 'Chưa gán tính năng (trước khi có đồng hồ)',
     },
   },

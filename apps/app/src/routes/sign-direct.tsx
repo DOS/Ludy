@@ -90,8 +90,7 @@ export function validateDirectFieldHint(varKey: string, rawValue: string): Direc
   if (DIRECT_AMOUNT_KEY_RE.test(varKey)) {
     const normalized = value.replace(/[\s,._](?=\d{3}(?:\D|$))/g, '').replace(/,/g, '.');
     if (!/^\d+(?:\.\d+)?$/.test(normalized)) return 'amountFormat';
-    const numeric = Number(normalized);
-    return Number.isFinite(numeric) && numeric > 0 ? null : 'amountFormat';
+    return /[1-9]/.test(normalized) ? null : 'amountFormat';
   }
   return null;
 }

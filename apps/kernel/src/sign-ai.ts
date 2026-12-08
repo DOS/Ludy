@@ -3627,7 +3627,7 @@ export async function checkSignIntake(params: {
       return buildResult('failed');
     }
     const mergedFindings = aiRes.findings.length > 0 ? aiRes.findings : fallback.findings;
-    return buildResult('used', aiRes.summary, mergedFindings, aiRes.findings.length > 0);
+    return buildResult('used', aiRes.summary, mergedFindings, true);
   } catch (error: unknown) {
     if (error instanceof SignAiStoppedError) {
       return buildResult('off');

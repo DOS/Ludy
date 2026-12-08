@@ -1568,7 +1568,7 @@ export const signApi = {
   draftPostSealSummary: (envelopeId: string, language?: 'vi' | 'en') =>
     client.sign.ai.post_seal_draft({ envelopeId, ...(language ? { language } : {}) }),
   checkIntake: (input: { templateId?: string; envelopeId?: string; language?: 'vi' | 'en' }) =>
-    client.sign.ai.intake_check({ language: input.language ?? 'vi', ...input }),
+    client.sign.ai.intake_check({ ...input, language: input.language ?? 'vi' }),
   getDossierReadiness: (input: SignDossierFilterInput = {}) =>
     client.sign.dossier.readiness(input),
   analyzeDossierReadiness: (input: SignAuditReadinessAiInput = {}) =>
