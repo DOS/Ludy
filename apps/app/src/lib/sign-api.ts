@@ -49,7 +49,6 @@ import {
   type SignFolderDeleteResult,
   type SignFolderListResult,
   type SignFolderRenameResult,
-  type SignFolderSummary,
   type SignTemplateApproverRecord,
   type SignTemplateApproversSetInput,
   type SignTemplateApproversSetResult,
@@ -350,13 +349,6 @@ export interface SignEnvelopeSummary {
   starred?: boolean | undefined;
   recipients?: SignEnvelopeRecipientSummary[] | undefined;
 }
-
-export type {
-  SignEnvelopeRecipientSummary,
-  SignFolderColor,
-  SignFolderListResult,
-  SignFolderSummary,
-};
 
 export type SignEnvelopeDetail = Awaited<ReturnType<typeof client.sign.envelope.get>>;
 

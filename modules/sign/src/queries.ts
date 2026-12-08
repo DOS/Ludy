@@ -104,11 +104,12 @@ export const envelopeList = defineQuery({
     starredOnly: z.boolean().optional(),
     search: z.string().max(SIGN_ENVELOPE_SEARCH_MAX).optional(),
     limit: z.number().int().min(1).max(100).default(50),
-    offset: z.number().int().min(0).max(10_000).default(0),
+    offset: z.number().int().min(0).max(10_000).optional(),
   }),
   access: READERS,
   handler: async (ctx, input) => {
     assertUser(ctx);
+    const offset = input.offset ?? 0;
     const actorUserId = ctx.actor.type === 'user' ? ctx.actor.userId : null;
     if (input.starredOnly === true && actorUserId === null) {
       return { items: [], totalCount: 0, hasMore: false };
@@ -209,14 +210,14 @@ export const envelopeList = defineQuery({
       .orderBy('created_at', 'desc')
       .orderBy('id', 'desc')
       .limit(input.limit)
-      .offset(input.offset)
+      .offset(offset)
       .execute();
 
     if (rows.length === 0) {
       return { items: [], totalCount, hasMore: false };
     }
 
-    const hasMore = input.offset + rows.length < totalCount;
+    const hasMore = offset + rows.length < totalCount;
     const envelopeIds = rows.map((r) => r.id);
 
     let actorEmail: string | null = null;
