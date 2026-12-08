@@ -385,18 +385,22 @@ suite('HR Stage 16A contractor directory, SubjectVault PII, 08/CK-TNCN & PDPL er
     try {
       await appClient.query('BEGIN');
       await enterUser(appClient, o1.owner, o1.orgId);
+      await appClient.query('SAVEPOINT sp_del_contractor');
       await expect(
         appClient.query(`DELETE FROM ludy_hr.contractor WHERE org_id = $1 AND id = $2`, [
           o1.orgId,
           created1.contractorId,
         ]),
       ).rejects.toMatchObject({ code: '42501' });
+      await appClient.query('ROLLBACK TO SAVEPOINT sp_del_contractor');
+      await appClient.query('SAVEPOINT sp_del_commitment');
       await expect(
         appClient.query(`DELETE FROM ludy_hr.contractor_commitment WHERE org_id = $1 AND contractor_id = $2`, [
           o1.orgId,
           created1.contractorId,
         ]),
       ).rejects.toMatchObject({ code: '42501' });
+      await appClient.query('ROLLBACK TO SAVEPOINT sp_del_commitment');
       await appClient.query('ROLLBACK');
     } finally {
       appClient.release();

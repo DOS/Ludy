@@ -28993,6 +28993,18 @@ export const en = {
         reseal: 'Re-seal HR chat channel target credentials under the active key',
         target: 'Unseal HR chat channel target credentials for delivery or key rotation',
       },
+      contractor: {
+        commitment: {
+          revoke: 'Revoke an active 08/CK-TNCN tax exemption commitment for a contractor',
+          save: 'Save an annual 08/CK-TNCN tax exemption commitment for a contractor',
+        },
+        create: 'Add a contractor or seasonal worker record',
+        detail: 'Unseal and view contractor identity and bank details (requires fresh MFA)',
+        end: 'End a contractor engagement',
+        erase: 'Erase contractor personal data after the 10-year retention window (PDPL)',
+        list: 'List contractors and seasonal workers (sensitive identifiers masked)',
+        update: 'Update contractor profile details or rotate sealed identifiers',
+      },
       certificates: {
         compliance_audit: 'Record a Ly certificate compliance summary run (counts only, no employee names)',
         compliance_source: 'Read pseudonymized certificate compliance counts and expiry windows for Ly',

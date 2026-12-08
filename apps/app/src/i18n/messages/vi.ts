@@ -28997,6 +28997,18 @@ export const vi = {
         reseal: 'Mã hóa lại thông tin kết nối kênh thông báo nhân sự theo khóa đang hoạt động',
         target: 'Mở niêm phong thông tin đích kênh thông báo nhân sự để gửi tin hoặc xoay khóa',
       },
+      contractor: {
+        commitment: {
+          revoke: 'Thu hồi cam kết miễn thuế 08/CK-TNCN đang hiệu lực của cộng tác viên',
+          save: 'Ghi nhận cam kết miễn thuế 08/CK-TNCN theo năm cho cộng tác viên',
+        },
+        create: 'Thêm hồ sơ cộng tác viên hoặc lao động thời vụ mới',
+        detail: 'Mở niêm phong và xem chi tiết định danh cộng tác viên (yêu cầu xác thực MFA)',
+        end: 'Ghi nhận ngừng hợp tác với cộng tác viên',
+        erase: 'Xóa dữ liệu cá nhân cộng tác viên sau thời hạn lưu trữ 10 năm (PDPL)',
+        list: 'Xem danh sách cộng tác viên và thời vụ (đã che thông tin nhạy cảm)',
+        update: 'Cập nhật hồ sơ hoặc mã số định danh niêm phong của cộng tác viên',
+      },
       certificates: {
         compliance_audit: 'Ghi nhận một lần Ly tóm tắt rà soát chứng chỉ đào tạo (chỉ số lượng, không lưu tên nhân viên)',
         compliance_source: 'Đọc số liệu chứng chỉ và khóa đào tạo đã ẩn danh để Ly tổng hợp rà soát',
