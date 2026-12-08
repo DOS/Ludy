@@ -68,12 +68,18 @@ suite('the received invoices that can be asked for payment (#3113 S4b)', () => {
     const direction = opts.direction ?? 'purchase';
     const date = opts.date ?? '2026-10-01';
     const currency = opts.currency ?? 'VND';
+    const isForeign = currency.trim().toUpperCase() !== 'VND';
+    const exchangeRate = isForeign ? (opts.exchangeRate ?? null) : null;
+    const exchangeRateSource = isForeign ? 'invoice' : null;
+    const foreignSubtotal = isForeign ? (opts.foreignTotal ?? null) : null;
+    const foreignVatAmount = isForeign ? '0' : null;
+    const foreignTotal = isForeign ? (opts.foreignTotal ?? null) : null;
     await admin(async (c) => {
       await c.query('BEGIN');
       if (opts.legalEntityId) {
         await c.query(
-          "INSERT INTO ludy_finance.purchase_document (org_id, id, legal_entity_id, party_id, invoice_number, invoice_date, subtotal, vat_amount, total, direction, currency, exchange_rate, foreign_total) VALUES ($1, $2, $3, $4, $5, $6::date, $7::numeric - 10, 10, $7, $8, $9, $10, $11)",
-          [o.orgId, doc, opts.legalEntityId, partyId, `inv-${doc.slice(0, 8)}`, date, total, direction, currency, opts.exchangeRate ?? null, opts.foreignTotal ?? null],
+          "INSERT INTO ludy_finance.purchase_document (org_id, id, legal_entity_id, party_id, invoice_number, invoice_date, subtotal, vat_amount, total, direction, currency, exchange_rate, exchange_rate_source, foreign_subtotal, foreign_vat_amount, foreign_total) VALUES ($1, $2, $3, $4, $5, $6::date, $7::numeric - 10, 10, $7, $8, $9, $10, $11, $12, $13, $14)",
+          [o.orgId, doc, opts.legalEntityId, partyId, `inv-${doc.slice(0, 8)}`, date, total, direction, currency, exchangeRate, exchangeRateSource, foreignSubtotal, foreignVatAmount, foreignTotal],
         );
         await c.query(
           "INSERT INTO ludy_finance.journal_entry (org_id, id, legal_entity_id, entry_date, description, source_type, source_id) VALUES ($1, $2, $3, $4::date, 'rule 3 test', 'finance.purchase_document', $5)",
@@ -92,8 +98,8 @@ suite('the received invoices that can be asked for payment (#3113 S4b)', () => {
         }
       } else {
         await c.query(
-          "INSERT INTO ludy_finance.purchase_document (org_id, id, party_id, invoice_number, invoice_date, subtotal, vat_amount, total, direction, currency, exchange_rate, foreign_total) VALUES ($1, $2, $3, $4, $5::date, $6::numeric - 10, 10, $6, $7, $8, $9, $10)",
-          [o.orgId, doc, partyId, `inv-${doc.slice(0, 8)}`, date, total, direction, currency, opts.exchangeRate ?? null, opts.foreignTotal ?? null],
+          "INSERT INTO ludy_finance.purchase_document (org_id, id, party_id, invoice_number, invoice_date, subtotal, vat_amount, total, direction, currency, exchange_rate, exchange_rate_source, foreign_subtotal, foreign_vat_amount, foreign_total) VALUES ($1, $2, $3, $4, $5::date, $6::numeric - 10, 10, $6, $7, $8, $9, $10, $11, $12, $13)",
+          [o.orgId, doc, partyId, `inv-${doc.slice(0, 8)}`, date, total, direction, currency, exchangeRate, exchangeRateSource, foreignSubtotal, foreignVatAmount, foreignTotal],
         );
         await c.query(
           "INSERT INTO ludy_finance.journal_entry (org_id, id, entry_date, description, source_type, source_id) VALUES ($1, $2, $3::date, 'rule 3 test', 'finance.purchase_document', $4)",
