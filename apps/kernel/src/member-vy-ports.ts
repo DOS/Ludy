@@ -1954,13 +1954,14 @@ export async function runMeetingFollowupReply(
   const model = deps.model;
   const meter = deps.meter(actor);
   // What the caps left out stays on a "nothing to check" answer (#7511): the panel says items past the cap were not looked at, also then.
-  const none = (dropped = 0, cuts: Pick<FollowupReplyFacts, 'itemsCut' | 'repliesCut'> = {}): FollowupReplyCheckAnswer => ({
+  const none = (dropped = 0, cuts: Pick<FollowupReplyFacts, 'itemsCut' | 'repliesCut' | 'mailsCut'> = {}): FollowupReplyCheckAnswer => ({
     state: 'none',
     errorCode: null,
     items: [],
     dropped,
     ...(cuts.itemsCut !== undefined ? { itemsCut: cuts.itemsCut } : {}),
     ...(cuts.repliesCut !== undefined ? { repliesCut: cuts.repliesCut } : {}),
+    ...(cuts.mailsCut !== undefined ? { mailsCut: cuts.mailsCut } : {}),
   });
   const failed = (errorCode: string): FollowupReplyCheckAnswer => ({ state: 'failed', errorCode, items: [], dropped: 0 });
 
@@ -2104,6 +2105,7 @@ export async function runMeetingFollowupReply(
       dropped: answer.dropped,
       ...(facts.itemsCut !== undefined ? { itemsCut: facts.itemsCut } : {}),
       ...(facts.repliesCut !== undefined ? { repliesCut: facts.repliesCut } : {}),
+      ...(facts.mailsCut !== undefined ? { mailsCut: facts.mailsCut } : {}),
     };
   } finally {
     ticket.release();
