@@ -57,8 +57,18 @@ describe('a confirmed badge is checked against its item (#7190)', () => {
     expect(confirmationOffItem({ title: 'Send the final contract', who: 'Lan', when: 'Friday' }, "We can't agree to Friday.", 'agree to Friday')).toBe(true);
   });
 
-  it('does not take a figure of the quote that is the item as a contradiction, and keeps a no-figure item open', () => {
-    expect(confirmationOffItem({ title: 'Giao 5 thùng', who: 'Lan', when: '' }, 'Giao 5 thùng, thanh toán 3 triệu.', 'Giao 5 thùng')).toBe(false);
+  it('refuses a quote that writes a figure the item does not hold, and keeps its faithful twin', () => {
+    const crates = { title: 'Giao 5 thùng', who: 'Lan', when: '' };
+    expect(confirm(crates, 'Giao 8 thùng nhé.', 'Giao 8 thùng nhé').items[0]).toEqual({ n: 1, status: 'no_word', r: null, quote: null });
+    expect(confirm(crates, 'Giao 5 thùng nhé.', 'Giao 5 thùng nhé').items[0]).toMatchObject({ status: 'confirmed' });
+    // A quote with no figure still confirms an item that has one; a figure the item holds in its due date counts.
+    expect(confirm(crates, 'OK, giao như đã nói.', 'OK, giao như đã nói').items[0]).toMatchObject({ status: 'confirmed' });
+    expect(confirm(appendix, 'Ngày 20/12 thì được.', 'Ngày 20/12 thì được').items[0]).toMatchObject({ status: 'confirmed' });
+    // The figure of the sentence outside the quote is read by the amount and date rules, not by this one.
+    expect(confirmationOffItem(crates, 'Giao 5 thùng nhé, thanh toán 3 triệu.', 'Giao 5 thùng nhé')).toBe(false);
+  });
+
+  it('keeps a no-figure item open to a weekday of its own and refuses another weekday', () => {
     expect(confirmationOffItem(contract, 'Thứ Sáu thì được.', 'Thứ Sáu thì được')).toBe(false);
     expect(confirmationOffItem(contract, 'Thứ Hai thì được.', 'Thứ Hai thì được')).toBe(true);
   });

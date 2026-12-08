@@ -2,13 +2,16 @@
 // A "confirmed" badge of a follow-up reply against the action item it is pinned to (#7190). meeting-followup-reply.ts proves the quote is a verbatim piece of the cited reply; it does not prove the
 // quote is about THIS item. The recorder acts on a green badge, so a "confirmed" is accepted only when none of these holds, and the item then falls back to no_word like any other entry that fails a check:
 //   - the reply sentence of the quote writes an amount, a decimal figure, a date or a weekday that the item's title and due date do not hold ("chốt 8 triệu" for an item of 10 million, "25/12 thì được" for
-//     an item due 20/12). Only a contradiction is refused: a quote with no figure ("OK rồi, gửi qua nhé") confirms an item that has one, as before;
+//     an item due 20/12);
+//   - the quote writes a figure (a run of digits) that the item's title and due date do not hold ("8 thùng" for an item of 5 crates). A quote with no figure ("OK rồi, gửi qua nhé") still confirms an
+//     item that has one;
 //   - the quote leaves out a negation of its sentence ("Không đồng ý với thứ Sáu" cited as "đồng ý với thứ Sáu"), or starts right after a negation word;
 //   - the quote is a bare thanks ("Cảm ơn anh"), which answers no item.
 // "disputed" is never refused here: a quote that contradicts the item is what a dispute is. Pure and deterministic, no model, no clock; a text the checks cannot read is not refused.
 import { datesOrWeekdaysDiffer } from '../meeting-translation-dates.ts';
 import { negationFlipped } from '../translation-negation.ts';
 import { squashSpaces } from './meeting-ask.ts';
+import { numbersIn } from './meeting-summary.ts';
 import { decimalMoved } from './translation-decimals.ts';
 import { amountsDisagree } from './translation-amounts.ts';
 
@@ -54,11 +57,20 @@ function isBareThanks(quote: string, title: string): boolean {
   return rest.length <= 2 && !rest.some((word) => /\d/u.test(word) || titleWords.has(word));
 }
 
-/** Whether a quote cited for "confirmed" is refused: it contradicts the item's amount, figure, date or weekday, drops a negation of its sentence, or is a bare thanks. */
+const stripZeros = (digits: string): string => digits.replace(/^0+(?=\d)/u, '');
+
+// A figure of the quote that the item does not write (compared as written, leading zeros aside).
+function quoteWritesForeignFigure(itemText: string, quote: string): boolean {
+  const held = new Set(numbersIn(itemText).map(stripZeros));
+  return numbersIn(quote).some((figure) => !held.has(stripZeros(figure)));
+}
+
+/** Whether a quote cited for "confirmed" is refused: it writes a figure the item does not hold or contradicts the item's amount, date or weekday, drops a negation of its sentence, or is a bare thanks. */
 export function confirmationOffItem(item: ReplyItemText, replyText: string, quote: string): boolean {
   if (isBareThanks(quote, item.title)) return true;
   if (startsAfterNegation(replyText, quote)) return true;
   const itemText = `${item.title} ${item.when}`;
+  if (quoteWritesForeignFigure(itemText, quote)) return true;
   // An amount is compared only when the item writes one ("Giao 5 thùng" has none, so a reply sum is not a contradiction of it).
   const itemHoldsAmount = amountsDisagree('', itemText);
   for (const sentence of scopeOf(replyText, quote)) {
