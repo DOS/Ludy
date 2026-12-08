@@ -28412,6 +28412,7 @@ export const vi = {
       },
       stock_alias: {
         forget: 'Bỏ gán tên cho mặt hàng',
+        list: 'Xem các tên đã gán cho mặt hàng',
         teach: 'Gán tên cho mặt hàng',
       },
       stock_count: {

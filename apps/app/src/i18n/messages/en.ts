@@ -28408,6 +28408,7 @@ export const en = {
       },
       stock_alias: {
         forget: 'Forget the name of an item',
+        list: 'View the names taught for an item',
         teach: 'Name an item',
       },
       stock_count: {

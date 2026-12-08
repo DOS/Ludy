@@ -26,8 +26,9 @@ export function StockItemNames({ item, canWrite, onClose }: { item: StockItem; c
   const [confirming, setConfirming] = useState<string | null>(null);
   const forget = useMutation({
     mutationFn: (aliasId: string) => client.stock.aliases.forget({ aliasId }),
-    onSuccess: () => {
-      setConfirming(null);
+    // A late answer must not close the prompt now open on another row: clear it only when it is still this alias's.
+    onSuccess: (_result, aliasId) => {
+      setConfirming((current) => (current === aliasId ? null : current));
       refresh();
     },
   });
