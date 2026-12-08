@@ -153,11 +153,11 @@ suite("the opt-in weekly notice of the week's meetings (#4967)", () => {
     const registry = { commands: [...kernelCommands, ...meetingsCommands, trackedProbe], queries: [...kernelQueries({ inboundDomain: null }), ...meetingsQueries] };
     runtime = new Runtime(createDb(appPool), { manifests: TEST_MANIFESTS }).register(registry);
     worker = new Runtime(workerDb, { manifests: TEST_MANIFESTS }).register(registry);
-    for (const key of ['owner', 'rec', 'lan', 'ltd', 'other', 'muted', 'odd', 'gone', 'disabled', 'late', 'early', 'sunday', 'sweepy', 'big', 'quiet', 'hid', 'hidltd', 'tracky', 'trackblind', 'slots', 'windowed', 'zonal', 'zonal2', 'zonal3', 'zoneset']) {
+    for (const key of ['owner', 'rec', 'lan', 'ltd', 'other', 'muted', 'odd', 'gone', 'disabled', 'late', 'early', 'sunday', 'sweepy', 'big', 'quiet', 'hid', 'hidltd', 'tracky', 'trackblind', 'slots', 'windowed', 'zonal', 'zonal2', 'zonal3', 'zoneset', 'tracksets']) {
       users[key] = await upsertIdentity(createDb(appPool), { issuer: 'weekly', subject: key, email: `${key}@weekly.test`, name: key });
     }
     orgId = (await createOrg(runtime, asUser('owner'), 'Công ty Tổng Kết Tuần')).orgId;
-    const members = ['rec', 'lan', 'ltd', 'other', 'muted', 'odd', 'gone', 'disabled', 'late', 'early', 'sunday', 'sweepy', 'big', 'quiet', 'hid', 'hidltd', 'tracky', 'trackblind', 'slots', 'windowed', 'zonal', 'zonal2', 'zonal3', 'zoneset'];
+    const members = ['rec', 'lan', 'ltd', 'other', 'muted', 'odd', 'gone', 'disabled', 'late', 'early', 'sunday', 'sweepy', 'big', 'quiet', 'hid', 'hidltd', 'tracky', 'trackblind', 'slots', 'windowed', 'zonal', 'zonal2', 'zonal3', 'zoneset', 'tracksets'];
     await sqlAdmin(`INSERT INTO ludy_kernel.tenant_member (org_id, user_id, role) SELECT $1, u, 'member' FROM unnest($2::uuid[]) u`, [orgId, members.map((m) => users[m])]);
     // ltd reads one legal entity only (the scope enter_context seals for a member whose only assignments name an entity), so an org-visible meeting is not theirs.
     const branch = (await sqlAdmin<{ id: string }>(`INSERT INTO ludy_kernel.legal_entity (org_id, name, kind, created_by) VALUES ($1, 'Chi nhánh', 'branch', $2) RETURNING id`, [orgId, users.owner])).rows[0]?.id;
@@ -575,6 +575,38 @@ suite("the opt-in weekly notice of the week's meetings (#4967)", () => {
       const zoneOf = (who: string) => zones.find((z) => z.user_id === users[who])?.time_zone;
       expect([table, zoneOf('zonal'), zoneOf('zonal2'), zoneOf('zonal3')]).toEqual([table, ZONE, 'Not/AZone', 'Europe/London']);
     }
+  });
+
+  it('counts tracked words only in the meetings the card and the notice read: Vietnam days, and only a meeting with a published decision or an open item (#7376)', async () => {
+    const WORD = 'kỳ lân xanh';
+    await sqlAdmin(
+      `INSERT INTO ludy_meetings.tracker_term (org_id, term, created_by) SELECT $1, $2, $3 WHERE NOT EXISTS (SELECT 1 FROM ludy_meetings.tracker_term WHERE org_id = $1 AND term = $2)`,
+      [orgId, WORD, users.owner],
+    );
+    await sqlAdmin(`INSERT INTO ludy_meetings.weekly_notice (org_id, user_id, send_minute, time_zone, language) VALUES ($1, $2, 480, $3, 'vi')`, [orgId, users.tracksets, ZONE]);
+    // Minutes only (a result with no decision): the word is said, and it is not counted, as the meeting takes no place on the card.
+    const minutes = await meeting('Họp chỉ có biên bản', 1, 'tracksets', []);
+    await result(minutes, [], 'published');
+    await line(minutes, `${WORD} ${WORD}`);
+    // A decision: counted. An open item: counted. A finished item: not.
+    const decided = await meeting('Họp có quyết định', 1, 'tracksets', []);
+    await result(decided, ['Chốt lịch'], 'published');
+    await line(decided, `Nhắc ${WORD}`);
+    const opened = await meeting('Họp có việc còn mở', 2, 'tracksets', []);
+    await item(opened, 'Gửi báo giá', { task: 'todo' });
+    await line(opened, `Nhắc ${WORD}`);
+    const finished = await meeting('Họp có việc đã xong', 2, 'tracksets', []);
+    await item(finished, 'Đã gửi', { task: 'done' });
+    await line(finished, `${WORD} ${WORD}`);
+    // The last minute of the Vietnam day before the window (the Monday AT reads the week from the start of the day six days before): a rolling 7 x 24 hours would keep it.
+    const first = (await sqlAdmin<{ at: string }>(`SELECT to_char((date '${AT_DAY}' - 7)::timestamp + interval '16 hours 59 minutes', 'YYYY-MM-DD"T"HH24:MI:SS"Z"') AS at`)).rows[0]?.at ?? '';
+    const early = await meeting('Họp ngày liền trước cửa sổ', 0, 'tracksets', [], { at: first });
+    await result(early, ['Một quyết định'], 'published');
+    await line(early, `${WORD} ${WORD} ${WORD}`);
+    expect(await trackedOf('tracksets')).toBe(2);
+    // The four numbers beside it are the card's, for the same meetings.
+    const row = await due('tracksets');
+    expect(row && numbersOf(row)).toEqual({ meetings: 2, decisions: 1, open: 1, overdue: 0, cut: false });
   });
 
   it('sends nothing for an org that is closing', async () => {
