@@ -10037,6 +10037,7 @@ export const en = {
       },
       factsTitle: 'From the meeting',
       factsNote: 'This part is taken again from the source when you send. To change it, edit it in the meeting results section.',
+      factsCompare: 'Shown only so you can check your note against it; this part is not added to the mail.',
       footerTitle: 'Footer added when sent',
       footerMail: {
         vi: 'Thư này được gửi qua {brand} bởi người tổ chức cuộc họp. Bạn có thể trả lời thư này.',

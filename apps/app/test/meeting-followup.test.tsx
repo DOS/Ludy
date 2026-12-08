@@ -143,7 +143,11 @@ describe('FollowupForm', () => {
       expect(html).toContain('Gửi báo giá');
       expect(html).toContain('thứ sáu');
     }
-    // Only the personal note has no structured words around the facts, so only it shows the footer the mail gets.
+    // The structured mail repeats the facts, the personal note does not: each panel says which, and only the personal note shows the footer the mail gets.
+    expect(structured).toContain(en.meetings.followup.factsNote);
+    expect(structured).not.toContain(en.meetings.followup.factsCompare);
+    expect(personal).toContain(en.meetings.followup.factsCompare);
+    expect(personal).not.toContain(en.meetings.followup.factsNote);
     expect(personal).toContain('data-testid="followup-footer"');
     expect(personal).toContain('Thư này được gửi qua Ludy bởi người tổ chức cuộc họp.');
     expect(structured).not.toContain('data-testid="followup-footer"');
