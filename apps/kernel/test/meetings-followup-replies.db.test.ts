@@ -906,6 +906,14 @@ suite('who answered a meeting follow-up on PostgreSQL (#6102)', () => {
     const mB = await seedMeeting('recorder', orgB);
     await seedActionItem(mB, 'Gửi hợp đồng bên B', 'published', orgB);
     await seedSentMail(mB, customer, { messageId: shared }, orgB);
+    // First the pure negative: org B has sent the very same Message-ID to the very same address, but holds no reply of it yet, while org A does. Nothing of org A's reply, identity or conversation shows in org B.
+    const beforeB = await runtime.query<FollowupReplies>('meetings.followup.replies', { meetingId: mB }, { actor: asUser('recorder'), orgId: orgB });
+    expect(beforeB.inboxAccess).toBe(true);
+    expect(beforeB.recipients).toEqual([{ address: customer, repliedAt: null, conversationId: null }]);
+    expect(beforeB.unverified).toBe(0);
+    const factsBeforeB = await runtime.query<FollowupReplyFacts>('meetings.followup.reply_facts', { meetingId: mB }, { actor: asUser('recorder'), orgId: orgB });
+    expect(factsBeforeB.replies).toEqual([]);
+    expect(factsBeforeB.items).toEqual([]);
     await deliver(raw({ from: customer, to: addressB, inReplyTo: shared, references: shared, body: 'Chị đồng ý hợp đồng bên B nhé.' }), addressB);
 
     // Each organization holds its own identity of the customer and its own conversation.
@@ -916,6 +924,8 @@ suite('who answered a meeting follow-up on PostgreSQL (#6102)', () => {
     const asB = await runtime.query<FollowupReplies>('meetings.followup.replies', { meetingId: mB }, { actor: asUser('recorder'), orgId: orgB });
     expect(asA.recipients).toEqual([{ address: customer, repliedAt: expect.any(String), conversationId: expect.any(String) }]);
     expect(asB.recipients).toEqual([{ address: customer, repliedAt: expect.any(String), conversationId: expect.any(String) }]);
+    expect(asA.unverified).toBe(0);
+    expect(asB.unverified).toBe(0);
     expect(asA.recipients[0]!.conversationId).not.toBe(asB.recipients[0]!.conversationId);
     const orgOfConversation = async (id: string) => (await sql<{ org_id: string }>('SELECT org_id FROM ludy_kernel.conversation WHERE id = $1', [id]))[0]?.org_id;
     expect(await orgOfConversation(asA.recipients[0]!.conversationId as string)).toBe(orgId);
