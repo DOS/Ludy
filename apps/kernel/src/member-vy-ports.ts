@@ -2052,7 +2052,7 @@ export async function runMeetingFollowupReply(
       // A reply speaks only to the items the mail it answered carried (#7508): a word on an item the answered mail did not carry as it stands now is no word on it, however the model matched it.
       const speaksTo = reply === null || reply.carries === undefined || reply.carries.includes(item.id);
       const hasMatch = reply !== null && speaksTo && (entry.status === 'confirmed' || entry.status === 'disputed') && entry.quote !== null;
-      if (reply !== null && !speaksTo && (entry.status === 'confirmed' || entry.status === 'disputed')) unbound += 1;
+      if (reply !== null && !speaksTo && (entry.status === 'confirmed' || entry.status === 'disputed') && entry.quote !== null) unbound += 1;
       return {
         itemId: item.id,
         title: item.title,
