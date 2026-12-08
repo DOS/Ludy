@@ -73,12 +73,18 @@ describe('checkFollowupReply (#6299)', () => {
       { n: 2, status: 'confirmed', r: 3, quote: 'Lịch giao hàng đợt 1 OK nhé.' },
       { n: 3, status: 'disputed', r: 1, quote: 'anh rút lại lời đồng ý hôm qua.' },
     ]);
+    // The other way round: the newest reply of the address is the OK and the older one the retraction: a confirmation that cites the newest reply stands.
+    const reversed = [
+      { address: 'khach@example.test', receivedAt: '2026-12-04T09:00:00.000Z', text: 'Mục hợp đồng bản cuối OK rồi, gửi qua để ký nhé.' },
+      { address: 'khach@example.test', receivedAt: '2026-12-03T10:00:00.000Z', text: 'Xin lỗi, mục hợp đồng bản cuối chưa duyệt được.' },
+    ];
     const newest = checkFollowupReply(
-      JSON.stringify({ items: [{ n: 1, status: 'confirmed', r: 1, quote: 'anh rút lại lời đồng ý hôm qua.' }] }),
+      JSON.stringify({ items: [{ n: 1, status: 'confirmed', r: 1, quote: 'Mục hợp đồng bản cuối OK rồi, gửi qua để ký nhé.' }] }),
       items,
-      thread,
+      reversed,
     );
-    expect(newest.items[0]).toEqual({ n: 1, status: 'confirmed', r: 1, quote: 'anh rút lại lời đồng ý hôm qua.' });
+    expect(newest.items[0]).toEqual({ n: 1, status: 'confirmed', r: 1, quote: 'Mục hợp đồng bản cuối OK rồi, gửi qua để ký nhé.' });
+    expect(newest.dropped).toBe(0);
   });
 
   it('drops fabricated quotes, out-of-range indices, links, stealth controls, and duplicate items cleanly', () => {
