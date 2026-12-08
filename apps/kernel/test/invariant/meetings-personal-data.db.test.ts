@@ -173,7 +173,12 @@ suite('personal data in meeting text on PostgreSQL (#2594, ADR-0047)', () => {
     itemId = randomUUID();
     sharedMeetingId = randomUUID();
     sharedSegmentId = randomUUID();
-    for (const group of [extra.hidden, extra.shared]) for (const key of Object.keys(group) as Array<keyof typeof group>) group[key] = randomUUID();
+    for (const group of [extra.hidden, extra.shared]) {
+      group.chapter = randomUUID();
+      group.label = randomUUID();
+      group.live = randomUUID();
+      group.note = randomUUID();
+    }
     await admin(async (c) => {
       await c.query(`INSERT INTO ludy_kernel.tenant_member (org_id, user_id, role) VALUES ($1, $2, 'admin'), ($1, $3, 'member'), ($1, $4, 'member'), ($1, $5, 'viewer')`, [
         orgId,
