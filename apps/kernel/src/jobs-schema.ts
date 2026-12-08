@@ -86,7 +86,7 @@ export const QUEUES = {
   notesTodoFeedRevoke: 'notes-todo-feed-revoke',
   // Created by the member Vy sweeps migration (20261212100000): the daily expiry of results and purge of a former member's Vy data (#2822).
   memberVySweep: 'kernel-member-vy-sweep',
-  // Created by the coworker provisioning migration (20270511050000): the sweep, every 5 minutes, that makes an org's default Vy at the agent gateway and ends a disabled one (#7278).
+  // Created by the coworker provisioning migration (20270511100000): the sweep, every 5 minutes, that makes an org's default Vy at the agent gateway and ends a disabled one (#7278).
   coworkerProvisionSweep: 'kernel-coworker-provision-sweep',
   // Created by the kernel member Vy stale-run sweep migration (20270410140000): the sweep, every 5 minutes, that closes expired member-Vy runs (#2906, #5817, #5822).
   memberVyRunsSweep: 'kernel-member-vy-runs-sweep',
