@@ -10,6 +10,7 @@ import {
   type ProjectBulkCustomFieldUpdateItem,
   type ProjectColumn,
   type ProjectCustomFieldFilter,
+  type ProjectCustomFieldSortDirection,
   type ProjectCycleFilter,
   type ProjectSavedViewFilters,
   type ProjectSavedViewMode,
@@ -69,8 +70,14 @@ import {
   ProjectCustomFieldsFilterPopover,
   collectCreateCustomFieldsPayload,
   emptyCustomFieldInputDraft,
+  formatCustomFieldMoneyDisplay,
   type CustomFieldInputDraft,
 } from '../components/project-custom-fields-dialog.tsx';
+import {
+  buildProjectTasksCsv,
+  downloadProjectTasksCsv,
+  projectCsvFilename,
+} from '../lib/project-csv-export.ts';
 import { ProjectAutomationStudio } from '../components/project-automation-studio.tsx';
 import { ProjectAutomationsDialog } from '../components/project-automations-dialog.tsx';
 import { ProjectCyclesPanel } from '../components/project-cycles.tsx';
@@ -646,6 +653,8 @@ export function buildProjectBoardInput({
   customFieldFilters,
   filters,
   sort,
+  sortByCustomFieldId,
+  sortDirection,
 }: {
   projectId: string;
   positionId: string;
@@ -661,6 +670,8 @@ export function buildProjectBoardInput({
   customFieldFilters?: readonly ProjectCustomFieldFilter[];
   filters: FilterAst;
   sort: SavedViewSort | null;
+  sortByCustomFieldId?: string;
+  sortDirection?: ProjectCustomFieldSortDirection;
 }): ProjectBoardInput {
   const effectivePriorities =
     priorityFilters && priorityFilters.length > 0
@@ -695,6 +706,7 @@ export function buildProjectBoardInput({
     ...(customFieldFilters && customFieldFilters.length > 0 ? { customFields: [...customFieldFilters] } : {}),
     ...(filters.all.length > 0 ? { filters } : {}),
     ...(sort ? { sort } : {}),
+    ...(sortByCustomFieldId ? { sortByCustomFieldId, sortDirection: sortDirection ?? 'asc' } : {}),
   };
 }
 
@@ -808,6 +820,8 @@ export function ProjectDetailView({
   const [labelFilters, setLabelFilters] = useState<string[]>([]);
   const [milestoneFilter, setMilestoneFilter] = useState('');
   const [customFieldFilters, setCustomFieldFilters] = useState<ProjectCustomFieldFilter[]>([]);
+  const [sortByCustomFieldId, setSortByCustomFieldId] = useState('');
+  const [sortDirection, setSortDirection] = useState<ProjectCustomFieldSortDirection>('asc');
   const [selectedMetricsCycleId, setSelectedMetricsCycleId] = useState('');
   const [selectedTaskIds, setSelectedTaskIds] = useState<string[]>([]);
   const [savedViewClearKey, setSavedViewClearKey] = useState(0);
@@ -840,6 +854,8 @@ export function ProjectDetailView({
   const applyKernelView = ({ filters: next, sort: nextSort }: ViewState) => {
     setBar(astToTaskFilter(next));
     setSort(nextSort);
+    setSortByCustomFieldId('');
+    setSortDirection('asc');
     setSavedViewClearKey((n) => n + 1);
   };
   const applySavedView = (next: ProjectSavedViewState) => {
@@ -870,6 +886,8 @@ export function ProjectDetailView({
     setTimelineIncludeCancelled(nextIncludeCancelled);
     setBar(astToTaskFilter((next.filters.bar ?? { v: 1, all: [] }) as FilterAst));
     setSort(next.sort);
+    setSortByCustomFieldId('');
+    setSortDirection('asc');
     setSelectedTaskIds([]);
     setKernelViewClearKey((n) => n + 1);
     lastSelectedTaskIdRef.current = null;
@@ -902,6 +920,8 @@ export function ProjectDetailView({
     setLabelFilters([]);
     setMilestoneFilter('');
     setCustomFieldFilters([]);
+    setSortByCustomFieldId('');
+    setSortDirection('asc');
     setSelectedMetricsCycleId('');
     setSelectedTaskIds([]);
     setSavedViewClearKey((n) => n + 1);
@@ -974,6 +994,8 @@ export function ProjectDetailView({
     customFieldFilters,
     filters: applied,
     sort,
+    sortByCustomFieldId,
+    sortDirection,
   });
   const boardQueryOptions = orpc.projects.board.queryOptions({ input: boardInput });
   const boardQuery = useQuery({
@@ -1055,14 +1077,20 @@ export function ProjectDetailView({
   }, [boardQuery.data?.labels, labelFilters]);
   useEffect(() => {
     const boardCustomFields = boardQuery.data?.customFields;
-    if (customFieldFilters.length > 0 && boardCustomFields) {
+    if (boardCustomFields) {
       const validIds = new Set(boardCustomFields.map((cf) => cf.id));
-      setCustomFieldFilters((prev) => {
-        const next = prev.filter((item) => validIds.has(item.fieldId));
-        return next.length === prev.length ? prev : next;
-      });
+      if (customFieldFilters.length > 0) {
+        setCustomFieldFilters((prev) => {
+          const next = prev.filter((item) => validIds.has(item.fieldId));
+          return next.length === prev.length ? prev : next;
+        });
+      }
+      if (sortByCustomFieldId && !validIds.has(sortByCustomFieldId)) {
+        setSortByCustomFieldId('');
+        setSortDirection('asc');
+      }
     }
-  }, [boardQuery.data?.customFields, customFieldFilters]);
+  }, [boardQuery.data?.customFields, customFieldFilters, sortByCustomFieldId]);
   const cycleMetricsQuery = useQuery({
     ...orpc.projects.cycleMetrics.queryOptions({
       input: {
@@ -1349,6 +1377,8 @@ export function ProjectDetailView({
     setLabelFilters([]);
     setMilestoneFilter('');
     setCustomFieldFilters([]);
+    setSortByCustomFieldId('');
+    setSortDirection('asc');
     setSavedViewClearKey((n) => n + 1);
     setKernelViewClearKey((n) => n + 1);
   };
@@ -1526,6 +1556,18 @@ export function ProjectDetailView({
         key: 'sort',
         label: `${tt('filters.sort')}: ${sortLabel}`,
         onDismiss: () => setSort(null),
+      });
+    }
+    if (sortByCustomFieldId) {
+      const sortField = (board.customFields ?? []).find((f) => f.id === sortByCustomFieldId);
+      const dirLabel = sortDirection === 'desc' ? t('customFields.sortDesc') : t('customFields.sortAsc');
+      activeFilterChips.push({
+        key: 'custom-field-sort',
+        label: `${t('customFields.sortLabel')}: ${sortField?.name ?? sortByCustomFieldId} (${dirLabel})`,
+        onDismiss: () => {
+          setSortByCustomFieldId('');
+          setSortDirection('asc');
+        },
       });
     }
   }
@@ -1916,7 +1958,12 @@ export function ProjectDetailView({
                         bar={bar}
                         setBar={setBar}
                         sort={sort}
-                        setSort={setSort}
+                        setSort={(nextSort) => {
+                          setSort(nextSort);
+                          if (nextSort !== null) {
+                            setSortByCustomFieldId('');
+                          }
+                        }}
                         extraSortOptions={extraSortOptions}
                         positions={filterPositions}
                       />
@@ -2592,6 +2639,158 @@ export function ProjectDetailView({
             <p className="text-xs text-muted-foreground">{t('detail.truncated', { count: String(tasks.length) })}</p>
           )}
 
+          {(() => {
+            const activeCustomFields = (board.customFields ?? []).filter((f) => f.archivedAt === null);
+            const rollups = (board.customFieldRollups ?? []).filter((r) => r.count > 0);
+            const handleExportCsv = () => {
+              const assigneeByPositionId = new Map(
+                seats.map((seat) => [
+                  seat.id,
+                  seatOptionLabel(seat, t('modals.aiSeatSuffix'), t('modals.openSeatSuffix')),
+                ]),
+              );
+              // board.tasks already populates task.customFields directly; pass undefined to avoid reallocating a map.
+              const csv = buildProjectTasksCsv(tasks, activeCustomFields, undefined, {
+                headers: {
+                  taskKey: t('customFields.csvHeaders.taskKey'),
+                  title: t('customFields.csvHeaders.title'),
+                  status: t('customFields.csvHeaders.status'),
+                  priority: t('customFields.csvHeaders.priority'),
+                  assignee: t('customFields.csvHeaders.assignee'),
+                  due: t('customFields.csvHeaders.due'),
+                },
+                statusLabels: {
+                  todo: tt('status.todo'),
+                  in_progress: tt('status.in_progress'),
+                  waiting: tt('status.waiting'),
+                  in_review: tt('status.in_review'),
+                  done: tt('status.done'),
+                  cancelled: tt('status.cancelled'),
+                },
+                priorityLabels: {
+                  none: t('softwareMeta.priorities.none'),
+                  low: t('softwareMeta.priorities.low'),
+                  medium: t('softwareMeta.priorities.medium'),
+                  high: t('softwareMeta.priorities.high'),
+                  urgent: t('softwareMeta.priorities.urgent'),
+                },
+                assigneeByPositionId,
+                boolTrue: t('customFields.boolTrue'),
+                boolFalse: t('customFields.boolFalse'),
+              });
+              downloadProjectTasksCsv(projectCsvFilename(project.name), csv);
+            };
+
+            return (
+              <div
+                data-testid="project-custom-fields-toolbar"
+                className="flex flex-wrap items-center justify-between gap-2"
+              >
+                <div className="flex min-w-0 flex-wrap items-center gap-2">
+                  {rollups.length > 0 && (
+                    <div
+                      data-testid="project-custom-field-rollups-bar"
+                      className="flex flex-wrap items-center gap-1.5"
+                    >
+                      {rollups.map((r) => (
+                        <div
+                          key={`${r.fieldId}:${r.currencyCode ?? 'number'}`}
+                          data-testid={`project-rollup-pill-${r.fieldId}${r.currencyCode ? `-${r.currencyCode}` : ''}`}
+                          className="inline-flex flex-wrap items-center gap-1.5 rounded-md border border-border bg-muted/40 px-2.5 py-1 text-xs"
+                        >
+                          <span className="font-medium text-foreground">{r.fieldName}:</span>
+                          <span className="text-muted-foreground">
+                            {t('customFields.rollupSum')}{' '}
+                            <span className="font-medium tabular-nums text-foreground">
+                              {formatCustomFieldMoneyDisplay(r.sum, r.currencyCode)}
+                            </span>
+                          </span>
+                          <span className="text-muted-foreground" aria-hidden="true">
+                            ·
+                          </span>
+                          <span className="text-muted-foreground">
+                            {t('customFields.rollupAvg')}{' '}
+                            <span className="font-medium tabular-nums text-foreground">
+                              {formatCustomFieldMoneyDisplay(r.avg, r.currencyCode)}
+                            </span>
+                          </span>
+                          <span className="text-muted-foreground">
+                            ({t('customFields.rollupCount', { count: String(r.count) })})
+                          </span>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </div>
+
+                <div className="flex flex-wrap items-center gap-2">
+                  {activeCustomFields.length > 0 && (
+                    <div className="flex items-center gap-1.5">
+                      <Label htmlFor="project-custom-field-sort" className="sr-only">
+                        {t('customFields.sortLabel')}
+                      </Label>
+                      <NativeSelect
+                        id="project-custom-field-sort"
+                        data-testid="project-custom-field-sort"
+                        aria-label={t('customFields.sortLabel')}
+                        value={sortByCustomFieldId}
+                        onChange={(e) => {
+                          const nextId = e.target.value;
+                          setSortByCustomFieldId(nextId);
+                          if (nextId) {
+                            setSort(null);
+                          } else {
+                            setSortDirection('asc');
+                          }
+                        }}
+                        className="w-44 text-xs [&>select]:min-h-11 sm:[&>select]:min-h-8"
+                      >
+                        <NativeSelectOption value="">{t('customFields.sortDefault')}</NativeSelectOption>
+                        {activeCustomFields.map((field) => (
+                          <NativeSelectOption key={field.id} value={field.id}>
+                            {field.name}
+                          </NativeSelectOption>
+                        ))}
+                      </NativeSelect>
+                      {sortByCustomFieldId && (
+                        <Button
+                          type="button"
+                          variant="outline"
+                          size="sm"
+                          data-testid="project-custom-field-sort-direction"
+                          onClick={() => setSortDirection((prev) => (prev === 'asc' ? 'desc' : 'asc'))}
+                          className="min-h-11 gap-1 px-2.5 text-xs sm:min-h-8"
+                        >
+                          <ProjectIcon
+                            name={sortDirection === 'asc' ? 'arrowUp' : 'arrowDown'}
+                            className="size-3.5"
+                            aria-hidden="true"
+                          />
+                          <span>
+                            {sortDirection === 'asc' ? t('customFields.sortAsc') : t('customFields.sortDesc')}
+                          </span>
+                        </Button>
+                      )}
+                    </div>
+                  )}
+
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="sm"
+                    disabled={tasks.length === 0}
+                    onClick={handleExportCsv}
+                    data-testid="project-export-csv-button"
+                    className="min-h-11 gap-1.5 px-2.5 text-xs sm:min-h-8"
+                  >
+                    <ProjectIcon name="download" className="size-3.5" aria-hidden="true" />
+                    <span>{t('customFields.exportCsvBtn')}</span>
+                  </Button>
+                </div>
+              </div>
+            );
+          })()}
+
           {boardQuery.error && <ErrorText>{errorMessage(boardQuery.error)}</ErrorText>}
           {moveError !== null && <ErrorText>{errorMessage(moveError)}</ErrorText>}
           {createTask.error && <ErrorText>{errorMessage(createTask.error)}</ErrorText>}
@@ -2614,7 +2813,7 @@ export function ProjectDetailView({
             canEdit={project.canWrite}
             includeCancelled={effectiveIncludeCancelled}
             creatingTask={createTask.isPending}
-            customSortActive={sort !== null}
+            customSortActive={sort !== null || sortByCustomFieldId !== ''}
             cyclesEnabled={cyclesEnabled}
             pointsEnabled={pointsEnabled}
             githubEnabled={githubEnabled}

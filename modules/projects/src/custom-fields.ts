@@ -29,6 +29,8 @@ import {
   type ProjectCustomFieldMutateResult,
   type ProjectCustomFieldOption,
   type ProjectCustomFieldReorderResult,
+  type ProjectCustomFieldRollup,
+  type ProjectCustomFieldSortDirection,
   type ProjectCustomFieldType,
   type ProjectCustomFieldWriteValue,
   type ProjectCustomFieldsListResult,
@@ -584,6 +586,90 @@ export function buildCustomFieldBoardPredicates(
   }
 
   return predicates;
+}
+
+type DecimalValue = ReturnType<typeof money>;
+
+export function buildCustomFieldOrderByExpr(
+  field: Pick<ProjectCustomField, 'fieldType'>,
+  direction: ProjectCustomFieldSortDirection,
+): RawBuilder<unknown> {
+  const dir = direction === 'desc' ? 'DESC' : 'ASC';
+  switch (field.fieldType) {
+    case 'money':
+    case 'number':
+      return sql`sort_cfv.numeric_value ${sql.raw(dir)} NULLS LAST`;
+    case 'date':
+      return sql`sort_cfv.date_value ${sql.raw(dir)} NULLS LAST`;
+    case 'checkbox':
+      return sql`sort_cfv.bool_value ${sql.raw(dir)} NULLS LAST`;
+    case 'text':
+    case 'url':
+      return sql`lower(sort_cfv.text_value) ${sql.raw(dir)} NULLS LAST`;
+    case 'select':
+    case 'multi_select':
+      return sql`sort_cfv.option_keys[1] ${sql.raw(dir)} NULLS LAST`;
+  }
+}
+
+export function computeCustomFieldRollups(
+  fields: readonly ProjectCustomField[],
+  valuesByTaskId: ReadonlyMap<string, readonly ProjectTaskCustomFieldValue[]>,
+): ProjectCustomFieldRollup[] {
+  const activeNumericFields = fields.filter(
+    (f) => f.archivedAt === null && (f.fieldType === 'money' || f.fieldType === 'number'),
+  );
+  if (activeNumericFields.length === 0 || valuesByTaskId.size === 0) return [];
+
+  const accum = new Map<string, Map<string, { count: number; total: DecimalValue }>>();
+  const activeFieldById = new Map(activeNumericFields.map((f) => [f.id, f]));
+
+  for (const taskValues of valuesByTaskId.values()) {
+    for (const val of taskValues) {
+      if (val.numericValue === null) continue;
+      const field = activeFieldById.get(val.fieldId);
+      if (!field) continue;
+      const currencyKey =
+        field.fieldType === 'money' ? (val.currencyCode ?? PROJECT_CUSTOM_FIELD_DEFAULT_CURRENCY) : '';
+      let byCurrency = accum.get(field.id);
+      if (!byCurrency) {
+        byCurrency = new Map();
+        accum.set(field.id, byCurrency);
+      }
+      const prev = byCurrency.get(currencyKey);
+      const parsed = money(val.numericValue);
+      if (prev) {
+        prev.count += 1;
+        prev.total = prev.total.plus(parsed);
+      } else {
+        byCurrency.set(currencyKey, { count: 1, total: parsed });
+      }
+    }
+  }
+
+  const rollups: ProjectCustomFieldRollup[] = [];
+  for (const field of activeNumericFields) {
+    const byCurrency = accum.get(field.id);
+    if (!byCurrency || byCurrency.size === 0) continue;
+    const keys = [...byCurrency.keys()].sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
+    const rollupType: 'money' | 'number' = field.fieldType === 'money' ? 'money' : 'number';
+    for (const key of keys) {
+      const entry = byCurrency.get(key);
+      if (!entry || entry.count === 0) continue;
+      const avg = entry.total.div(money(String(entry.count)));
+      rollups.push({
+        fieldId: field.id,
+        fieldName: field.name,
+        fieldType: rollupType,
+        currencyCode: rollupType === 'money' ? key : null,
+        count: entry.count,
+        sum: toMoney(entry.total),
+        avg: toMoney(avg),
+      });
+    }
+  }
+
+  return rollups;
 }
 
 async function upsertOrDeleteTaskFieldValue(

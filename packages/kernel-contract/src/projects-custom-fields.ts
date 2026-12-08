@@ -371,3 +371,18 @@ export const zProjectPortalPublicCustomField = z.strictObject({
   selectedOptions: z.array(zProjectCustomFieldOption).max(PROJECT_CUSTOM_FIELD_OPTIONS_MAX).nullable(),
 });
 export type ProjectPortalPublicCustomField = z.infer<typeof zProjectPortalPublicCustomField>;
+
+export const PROJECT_CUSTOM_FIELD_SORT_DIRECTIONS = ['asc', 'desc'] as const;
+export type ProjectCustomFieldSortDirection = (typeof PROJECT_CUSTOM_FIELD_SORT_DIRECTIONS)[number];
+export const zProjectCustomFieldSortDirection = z.enum(PROJECT_CUSTOM_FIELD_SORT_DIRECTIONS);
+
+export const zProjectCustomFieldRollup = z.strictObject({
+  fieldId: zId,
+  fieldName: z.string(),
+  fieldType: z.enum(['money', 'number']),
+  currencyCode: z.string().nullable(),
+  count: z.number().int().nonnegative(),
+  sum: z.string(),
+  avg: z.string(),
+});
+export type ProjectCustomFieldRollup = z.infer<typeof zProjectCustomFieldRollup>;

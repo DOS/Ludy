@@ -439,4 +439,50 @@ suite('ask Vy about published decisions (#6257 slice 2)', () => {
     expect(secondaryRes.lines[0]?.meetingId).toBe(olderSecondary);
     expect(secondaryRes.lines[0]?.text).toBe('StarveBeta02 StarveGamma chốt ngân sách cũ');
   });
+  // #7574: an attendees-only meeting reached through a deal or a project is read by Vy only for its real readers.
+  it('reads the decisions of an attendees-only meeting through a deal or a project only for its recorder and readers (#7574)', async () => {
+    const deal = randomUUID();
+    const project = randomUUID();
+    const m = await meeting({ visibility: 'attendees', readers: ['attendee'], decisions: ['LinkedPrivate đồng ý chiết khấu 7% cho khách'] });
+    await link(m, 'deal_id', deal);
+    await link(m, 'project_id', project);
+    for (const scope of [{ dealId: deal }, { projectId: project }]) {
+      expect((await askLines('attendee', { question: 'LinkedPrivate chiết khấu bao nhiêu?', ...scope })).lines.map((l) => l.meetingId)).toEqual([m]);
+      expect((await askLines('recorder', { question: 'LinkedPrivate chiết khấu bao nhiêu?', ...scope })).lines.map((l) => l.meetingId)).toEqual([m]);
+      expect((await askLines('outsider', { question: 'LinkedPrivate chiết khấu bao nhiêu?', ...scope })).lines).toEqual([]);
+    }
+  });
+
+  // #7574: the recorder's real delete takes the decisions out of the lines Vy reads.
+  it('leaves nothing for Vy to read of a meeting the recorder deletes with the real command (#7574)', async () => {
+    const m = await meeting({ daysAgo: 1, decisions: ['DelCheck55 đồng ý thanh toán 12 triệu'] });
+    expect((await askLines('attendee', { question: 'DelCheck55 là gì?' })).lines.map((l) => l.meetingId)).toEqual([m]);
+    await exec('recorder', 'meetings.meeting.delete', { meetingId: m });
+    expect((await askLines('attendee', { question: 'DelCheck55 là gì?' })).lines).toEqual([]);
+    expect(await ask('attendee', { question: 'DelCheck55 là gì?' })).toMatchObject({ state: 'none', sources: [], hits: [] });
+    expect(modelCalls).toBe(0);
+  });
+
+  // #7574: every switch that stops Vy stops this one before a model call: the org's, and the operator's global one for AI.
+  it('stops at the org kill switch and at the operator global AI switch, with no model call (#7574)', async () => {
+    await meeting({ daysAgo: 1, title: 'Họp công tắc', decisions: ['SwitchCheck77 đồng ý thanh toán 10 triệu'] });
+    const killId = (
+      await sqlAdmin<{ id: string }>(`INSERT INTO ludy_kernel.kill_switch (org_id, scope, target, engaged_by) VALUES ($1, 'org', '*', $2) RETURNING id`, [orgId, users.owner])
+    ).rows[0]?.id as string;
+    try {
+      expect(await refuses(ask('attendee', { question: 'SwitchCheck77 là gì?' }))).toBe('AI_BUDGET_EXHAUSTED');
+      expect(modelCalls).toBe(0);
+    } finally {
+      await sqlAdmin(`UPDATE ludy_kernel.kill_switch SET released_at = now(), released_by = engaged_by WHERE org_id = $1 AND id = $2`, [orgId, killId]);
+    }
+    await sqlAdmin(`SELECT ludy_kernel.global_kill_switch_set('ai', true, 'thử', 'ops')`);
+    try {
+      expect(await refuses(ask('attendee', { question: 'SwitchCheck77 là gì?' }))).toBe('AI_BUDGET_EXHAUSTED');
+      expect(modelCalls).toBe(0);
+    } finally {
+      await sqlAdmin(`SELECT ludy_kernel.global_kill_switch_set('ai', false, 'xong', 'ops')`);
+    }
+    // Released, the same question is answered.
+    expect((await ask('attendee', { question: 'SwitchCheck77 là gì?' })).state).toBe('answered');
+  });
 });

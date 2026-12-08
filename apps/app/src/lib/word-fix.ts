@@ -31,3 +31,27 @@ export function changedWord(before: string, after: string): WordFix | null {
   if (from.length > TRANSCRIPT_WORD_MAX || to.length > TRANSCRIPT_WORD_MAX) return null;
   return { from, to };
 }
+
+interface OfferedLine {
+  segmentId: string;
+  version: string;
+}
+
+/**
+ * The offered lines whose version differs from the one the recorder last saw (#7570): a line that changed under a ticked box is unticked until the recorder looks at it again. The first look (nothing seen yet)
+ * changes nothing, and a line that is new to the list counts as changed.
+ */
+export function driftedSegmentIds(seen: ReadonlyMap<string, string>, offered: readonly OfferedLine[]): string[] {
+  if (seen.size === 0) return [];
+  return offered.filter((m) => seen.get(m.segmentId) !== m.version).map((m) => m.segmentId);
+}
+
+/** The ticked lines (a line id to the version it was ticked at) that are still offered at that very version; a line whose version moved on, or that is no longer offered, loses its tick. */
+export function tickedAtSameVersion(ticked: ReadonlyMap<string, string>, offered: readonly OfferedLine[]): Map<string, string> {
+  const byId = new Map(offered.map((m) => [m.segmentId, m.version]));
+  const next = new Map<string, string>();
+  for (const [id, version] of ticked) {
+    if (byId.get(id) === version) next.set(id, version);
+  }
+  return next;
+}

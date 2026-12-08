@@ -355,6 +355,28 @@ suite('the decision register (#6257)', () => {
     expect(noModules.dealOptions).toEqual([]);
     expect(noModules.projectOptions).toEqual([]);
   });
+  // #7574: an attendees-only meeting reached through a deal or a project is still only for its real readers.
+  it('lists a decision of an attendees-only meeting through a deal or a project only for its recorder and its readers (#7574)', async () => {
+    const deal = randomUUID();
+    const project = randomUUID();
+    const m = await meeting({ visibility: 'attendees', readers: ['lan'], decisions: ['Quyết định kín tìm qua liên kết'] });
+    await link(m, 'deal_id', deal);
+    await link(m, 'project_id', project);
+    for (const scope of [{ dealId: deal }, { projectId: project }]) {
+      expect(texts(await list('lan', scope))).toEqual(['Quyết định kín tìm qua liên kết']);
+      expect(texts(await list('rec', scope))).toEqual(['Quyết định kín tìm qua liên kết']);
+      expect(texts(await list('other', scope))).toEqual([]);
+    }
+  });
+
+  // #7574: the recorder's real delete takes the decisions out of the register with the meeting.
+  it('drops the decisions of a meeting the recorder deletes with the real command (#7574)', async () => {
+    const m = await meeting({ decisions: ['Quyết định sẽ mất cùng cuộc họp'] });
+    expect(texts(await list('lan'))).toEqual(['Quyết định sẽ mất cùng cuộc họp']);
+    await runtime.execute('meetings.meeting.delete', { meetingId: m }, { actor: asUser('rec'), orgId });
+    expect(texts(await list('lan'))).toEqual([]);
+  });
+
   // #7571: the filter list names the newest 30 series, but a card of an older one still shows its series.
   it('names the series of every card on the page, also one past the newest 30 series (#7571)', async () => {
     const seriesIds = Array.from({ length: 31 }, () => randomUUID());
@@ -383,6 +405,50 @@ suite('the decision register (#6257)', () => {
     const out = await runtimeWithModules.query<DecisionRegister>('meetings.decisions.list', {}, { actor: asUser('rec'), orgId });
     expect(out.dealOptions).toEqual([{ id: readable, name: 'Gói đọc được (Công ty Hạn Mười)' }]);
     expect(out.deals).toEqual([readable]);
+  });
+
+  // #7574: LINKS_READ (50) is tied by hand to the .max(50) of crm.deal.titles and projects.project.titles; if either side drifts, the names fall back to nothing and this fails loudly.
+  it('names the readable deals and projects among the 50 newest links, so the read size and the titles queries cannot drift apart (#7574)', async () => {
+    const partyId = (await sqlAdmin<{ id: string }>(`INSERT INTO ludy_kernel.party (org_id, name, kind) VALUES ($1, 'Công ty Năm Mươi', 'organization') RETURNING id`, [orgId])).rows[0]!.id;
+    await runtimeWithModules.execute('crm.pipeline.setup', {}, { actor: asUser('rec'), orgId }).catch(() => undefined);
+    const realDeals: string[] = [];
+    const realProjects: string[] = [];
+    for (let i = 0; i < 12; i += 1) {
+      realDeals.push((await runtimeWithModules.execute<Deal>('crm.deal.create', { partyId, title: `Gói số ${i}`, amount: '1000000', expectedClose: '2026-12-31' }, { actor: asUser('rec'), orgId })).id);
+      realProjects.push((await runtimeWithModules.execute<{ projectId: string }>('projects.project.create', { name: `Dự án số ${i}`, visibility: 'org' }, { actor: asUser('rec'), orgId })).projectId);
+    }
+    // 50 meetings, each linked to one deal and one project: the 12 real ones sit on the oldest meetings, 38 ids nobody can read on the newest.
+    for (let i = 0; i < 50; i += 1) {
+      const m = await meeting({ daysAgo: 60 - i, decisions: [`Quyết định liên kết ${i}`] });
+      await link(m, 'deal_id', i < 12 ? (realDeals[i] as string) : randomUUID());
+      await link(m, 'project_id', i < 12 ? (realProjects[i] as string) : randomUUID());
+    }
+    const out = await runtimeWithModules.query<DecisionRegister>('meetings.decisions.list', {}, { actor: asUser('rec'), orgId });
+    expect(out.dealOptions).toHaveLength(10);
+    expect(out.deals).toHaveLength(10);
+    expect(out.projectOptions).toHaveLength(10);
+    expect(out.projects).toHaveLength(10);
+    // The newest 10 readable ones, by their meeting: the oldest two of the 12 are left out.
+    expect(out.dealOptions.map((d) => d.id)).toEqual(realDeals.slice(2).reverse());
+    expect(out.projectOptions.map((p) => p.id)).toEqual(realProjects.slice(2).reverse());
+  });
+
+  // #7574: a series is named by the newest meeting the caller can read, never by one they cannot.
+  it('names a series past the newest 30 by its newest readable meeting when the newest of it is attendees-only (#7574)', async () => {
+    const seriesIds = Array.from({ length: 31 }, () => randomUUID());
+    // The oldest series holds an older readable meeting and the newest meeting of all, an attendees-only one nobody but its recorder reads.
+    await meeting({ daysAgo: 80, title: 'Họp cũ đọc được', seriesId: seriesIds[0] as string, decisions: ['Quyết định đọc được'] });
+    await meeting({ daysAgo: 1, title: 'Họp mới chỉ người dự', seriesId: seriesIds[0] as string, visibility: 'attendees', decisions: ['Quyết định kín'] });
+    for (let i = 1; i < 31; i += 1) await meeting({ daysAgo: 60 - i, title: `Chuỗi số ${i}`, seriesId: seriesIds[i] as string, decisions: [`Quyết định của chuỗi ${i}`] });
+    const asOther = await list('other', { limit: 50 });
+    expect(asOther.rows).toHaveLength(31);
+    expect(asOther.series.map((s) => s.seriesId)).not.toContain(seriesIds[0]);
+    expect(asOther.rowSeries).toEqual([{ seriesId: seriesIds[0], title: 'Họp cũ đọc được', meetings: 1 }]);
+    expect(JSON.stringify(asOther)).not.toContain('Họp mới chỉ người dự');
+    // Its recorder reads the hidden meeting, so for them this series is the newest one and is listed; the oldest other series takes its place in rowSeries.
+    const asRecorder = await list('rec', { limit: 50 });
+    expect(asRecorder.series.map((s) => s.seriesId)).toContain(seriesIds[0]);
+    expect(asRecorder.rowSeries).toEqual([{ seriesId: seriesIds[1], title: 'Chuỗi số 1', meetings: 1 }]);
   });
 
   it('uses the first 8 different words of a search and ignores the ninth (#7571)', async () => {
