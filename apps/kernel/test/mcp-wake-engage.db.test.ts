@@ -17,6 +17,7 @@ import { createOrg, kernelCommands, kernelQueries, upsertIdentity } from '@ludy/
 import type { Deal, EngageWakeConversations, EngageWakeCrm, EngageWakeRulesView, PipelineStage, TodayList } from '@ludy/kernel-contract';
 import { CredentialVault, Runtime, parseVaultKey, type UserActor } from '@ludy/kernel-runtime';
 import { crmCommands, crmQueries } from '@ludy/mod-crm';
+import { socialCommands, socialQueries } from '@ludy/mod-social';
 import { makeWakeSecret } from '../src/mcp-wake-setup.ts';
 import { LINE_WAKE_EVENTS, wakeBody } from '../src/mcp-wake-body.ts';
 import { adsItems, conversationItems, crmItems, engageWakeFeed, wakeKey } from '../src/mcp-wake-engage.ts';
@@ -174,7 +175,7 @@ suite('Engage wake rules on PostgreSQL (#3862)', () => {
     pools.push(appPool, workerPool);
     db = createDb(appPool);
     workerDb = createDb(workerPool);
-    const registered = { commands: [...kernelCommands, ...crmCommands], queries: [...kernelQueries({ inboundDomain: null }), ...crmQueries] };
+    const registered = { commands: [...kernelCommands, ...crmCommands, ...socialCommands], queries: [...kernelQueries({ inboundDomain: null }), ...crmQueries, ...socialQueries] };
     rt = new Runtime(db, { manifests: TEST_MANIFESTS }).register(registered);
     worker = new Runtime(workerDb, { manifests: TEST_MANIFESTS, mcpEntry: 'worker' }).register(registered);
   }, 120_000);
@@ -353,7 +354,14 @@ suite('Engage wake rules on PostgreSQL (#3862)', () => {
     expect(asked).toEqual(['ads.mcp.flags']);
     asked.length = 0;
     await feed.read(grant, plan(['ludy.read', 'ludy.social.draft']));
-    expect(asked).toEqual(['kernel.wake.conversations']);
+    expect(asked).toEqual(['kernel.wake.conversations', 'social.wake.facts']);
+    // Engage's scope asks the inbox, the CRM's two reads, the channels and Email; a Social that is switched off leaves out the inbox, the channels and Social's own read (#6818).
+    asked.length = 0;
+    await feed.read(grant, plan(['ludy.read', 'ludy.engage.write']));
+    expect([...asked].sort()).toEqual(['crm.wake.facts', 'crm.wake.signals', 'email.mcp.campaigns', 'kernel.wake.channels', 'kernel.wake.conversations']);
+    asked.length = 0;
+    await feed.read(grant, plan(['ludy.read', 'ludy.engage.write', 'ludy.social.draft'], ['social']));
+    expect([...asked].sort()).toEqual(['crm.wake.facts', 'crm.wake.signals', 'email.mcp.campaigns']);
 
     const o = await org();
     for (let n = 0; n < 25; n += 1) await o.thread({ kind: 'direct', sinceMinutes: 6 * 60 + n });
@@ -465,6 +473,63 @@ suite('Engage wake rules on PostgreSQL (#3862)', () => {
     const scoped = { id: eventId, grantId: readOnly, type: 'engage.booking_tomorrow', body: { id: eventId, type: 'engage.booking_tomorrow', created_at: new Date().toISOString(), org: o.orgId, grant: readOnly, data: { booking_id: booking, on: '2026-11-20' } }, keys: [`engage_booking_tomorrow:${booking}:2026-11-20`] };
     await expect(worker.execute('kernel.mcp.wake.enqueue', scoped, { actor: { type: 'system', component: 'kernel.mcp.wake' }, orgId: o.orgId })).rejects.toMatchObject({ code: 'MCP_WAKE_SCOPE', status: 403 });
     expect(await o.deliveries(readOnly)).toHaveLength(0);
+  });
+
+  it('wakes wave 2 once per item per window: a quote opened, a deal gone quiet, a post that failed, a low queue and a broken sign-in, to the grant that holds the line\'s scope, and not about Social with the app off (#6818)', async () => {
+    const o = await org();
+    // A quote a customer opened yesterday, and a deal nobody touched for 40 days (its follow-up raised by the daily rule).
+    const openedDeal = await o.dealWithQuote(1);
+    await rows("UPDATE ludy_crm.quote SET first_viewed_at = now() - interval '1 day' WHERE org_id = $1 AND deal_id = $2", [o.orgId, openedDeal]);
+    const quietDeal = await o.dealWithQuote(1);
+    await rows("UPDATE ludy_crm.deal SET updated_at = now() - interval '40 days' WHERE org_id = $1 AND id = $2", [o.orgId, quietDeal]);
+    await o.raise();
+    // A post a channel failed to publish, a queue that ran low (the dip marker the queue check sets), and a Facebook sign-in that expired.
+    const channel = randomUUID();
+    await rows(`INSERT INTO ludy_kernel.channel_connection (org_id, id, provider, external_account_id, display_name, connected_by) VALUES ($1, $2, 'sandbox', $3, $4, $5)`, [o.orgId, channel, `acct-${channel.slice(0, 8)}`, `Kênh ${CANARY}`, o.owner]);
+    const post = await o.exec<{ postId: string }>(o.owner, 'social.post.create', { body: `Bài ${CANARY}`, channels: [{ connectionId: channel }] });
+    await rows("UPDATE ludy_social.post_variant SET status = 'failed', error_code = 'canary_error', updated_at = now() WHERE org_id = $1 AND post_id = $2", [o.orgId, post.postId]);
+    const minute = (new Date().getUTCHours() * 60 + new Date().getUTCMinutes() + 7 * 60 + 120) % 1440;
+    const queue = await o.exec<{ queueId: string }>(o.owner, 'social.queue.set', { connectionId: channel, timeZone: 'Asia/Ho_Chi_Minh', slots: [1, 2, 3, 4, 5, 6, 7].map((weekday) => ({ weekday, minute })), lowDays: 2 });
+    await rows('UPDATE ludy_social.queue SET low_alerted_at = now() WHERE org_id = $1 AND id = $2', [o.orgId, queue.queueId]);
+    const broken = randomUUID();
+    await rows(`INSERT INTO ludy_kernel.channel_connection (org_id, id, provider, external_account_id, display_name, connected_by, status) VALUES ($1, $2, 'facebook_page', $3, $4, $5, 'expired')`, [o.orgId, broken, `ext-${broken.slice(0, 8)}`, `Trang ${CANARY}`, o.owner]);
+
+    const grantId = await o.wakeUp();
+    const engageOnly = await o.wakeUp(['ludy.read', 'ludy.engage.write']);
+    const feeds = [engageWakeFeed(worker)];
+    await o.sweep(feeds);
+    const first = await o.deliveries(grantId);
+    const byType = (type: string, rows1 = first) => rows1.filter((r) => r.type === type);
+    expect(byType('engage.quote_viewed').map((r) => r.body.data.deal_id)).toEqual([openedDeal]);
+    expect(byType('engage.deal_stale').map((r) => [r.body.data.deal_id, r.body.data.reason])).toEqual([[quietDeal, 'no_activity']]);
+    expect(byType('engage.channel_broken').map((r) => [r.body.data.connection_id, r.body.data.status])).toEqual([[broken, 'expired']]);
+    expect(byType('social.post_failed').map((r) => r.body.data.post_id)).toEqual([post.postId]);
+    expect(byType('social.queue_low').map((r) => r.body.data.queue_id)).toEqual([queue.queueId]);
+    // The grant that holds no Social scope is woken about the CRM and the sign-in (Engage's types) and not about a post or a queue.
+    const engageTypes = (await o.deliveries(engageOnly)).map((r) => r.type).sort();
+    expect(engageTypes).toEqual(['engage.channel_broken', 'engage.deal_stale', 'engage.quote_viewed']);
+    // No name, title, number, text or error word in any body.
+    const all = JSON.stringify(first.map((r) => r.body));
+    for (const secret of [CANARY, 'Canary', DEAL_TITLE, 'BG-2026', 'canary_error', 'Kênh', 'Trang']) expect(all).not.toContain(secret);
+    for (const r of first) expect(() => wakeBody(r.body)).not.toThrow();
+
+    // Again, five minutes on: the same items hold and nothing is sent twice.
+    await o.due(grantId);
+    await o.due(engageOnly);
+    const again = await o.sweep(feeds);
+    expect(again.lines).toBe(0);
+    expect(await o.deliveries(grantId)).toHaveLength(first.length);
+
+    // Social switched off: a coworker is told nothing about its failed posts, its queues or its channels, and the CRM's rules go on.
+    const quiet = await org();
+    const qDeal = await quiet.dealWithQuote(1);
+    await rows("UPDATE ludy_crm.quote SET first_viewed_at = now() - interval '1 day' WHERE org_id = $1 AND deal_id = $2", [quiet.orgId, qDeal]);
+    const qBroken = randomUUID();
+    await rows(`INSERT INTO ludy_kernel.channel_connection (org_id, id, provider, external_account_id, display_name, connected_by, status) VALUES ($1, $2, 'facebook_page', $3, $4, $5, 'expired')`, [quiet.orgId, qBroken, `ext-${qBroken.slice(0, 8)}`, 'Trang', quiet.owner]);
+    await rows("UPDATE ludy_kernel.tenant SET apps_off = ARRAY['social'] WHERE org_id = $1", [quiet.orgId]);
+    const qGrant = await quiet.wakeUp();
+    await quiet.sweep(feeds);
+    expect((await quiet.deliveries(qGrant)).map((r) => r.type)).toEqual(['engage.quote_viewed']);
   });
 
   it('has the same types in the catalog as in the registry in code, each with the scope of its line', async () => {
