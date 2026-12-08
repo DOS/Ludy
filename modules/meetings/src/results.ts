@@ -398,7 +398,7 @@ export const resultPublish = defineCommand({
         ? []
         : await ctx.trx
             .selectFrom('ludy_meetings.action_item')
-            .select(['id', 'title', 'who_drafted', 'who_parsed', 'when_parsed', 'tainted', 'source_run_id'])
+            .select(['id', 'title', 'who_drafted', 'who_parsed', 'when_parsed', 'tainted', 'source_run_id', 'flags'])
             .where('org_id', '=', ctx.orgId)
             .where('meeting_id', '=', input.meetingId)
             .where('id', 'in', acceptedIds)
@@ -413,7 +413,7 @@ export const resultPublish = defineCommand({
       .where('meeting_id', '=', input.meetingId)
       .where('stage', '=', 'draft')
       .where('status', '=', 'suggested')
-      .returning(['id', 'title', 'who_drafted', 'who_parsed', 'when_parsed', 'tainted', 'source_run_id'])
+      .returning(['id', 'title', 'who_drafted', 'who_parsed', 'when_parsed', 'tainted', 'source_run_id', 'flags'])
       .execute();
     const items = [...acceptedRows, ...suggestedRows];
     // The draft transcript lines (#4899) replace the lines published before them, as the summary and the chapters do: a reader reads the transcript only once the recorder has shared it (ADR-0047 point 3).
@@ -477,7 +477,12 @@ export const resultPublish = defineCommand({
       resultId: draft?.id ?? null,
       summary: published && published.summary.length > 0 ? published.summary : null,
       decisions: published && Array.isArray(published.decisions) ? published.decisions.filter((d): d is string => typeof d === 'string') : null,
-      items: items.slice(0, 100).map((i) => ({ title: i.title, whoDrafted: i.who_drafted, whenParsed: i.when_parsed })),
+      // An item whose title holds a phone number, an email or a link stays out of the payload (#7589), as it stays out of the portal update, the deal update, the quote check and the MCP read: the receiver is a machine the recorder does not read.
+      // It is left out when the stored flag says so (what the other readers go by) or when the rule says so now for its title, so an item flagged by an earlier version of the rule still stays out.
+      items: items
+        .filter((i) => !(Array.isArray(i.flags) && i.flags.includes('contact_in_title')) && !itemFlags(i.title).includes('contact_in_title'))
+        .slice(0, 100)
+        .map((i) => ({ title: i.title, whoDrafted: i.who_drafted, whenParsed: i.when_parsed })),
     });
     // The wake-up for an agent (#3803): when this call published a result of a meeting the recorder shared with the whole company, one event with the meeting's id and the instant, and no word of the minutes.
     // A publish of items alone, an attendees-only meeting and a refused publish emit nothing. The same transaction stores it, so a rollback sends nothing.

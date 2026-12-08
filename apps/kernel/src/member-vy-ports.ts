@@ -1953,7 +1953,15 @@ export async function runMeetingFollowupReply(
   const timeoutMs = deps.timeoutMs ?? FOLLOWUP_REPLY_TIMEOUT_MS;
   const model = deps.model;
   const meter = deps.meter(actor);
-  const none = (dropped = 0): FollowupReplyCheckAnswer => ({ state: 'none', errorCode: null, items: [], dropped });
+  // What the caps left out stays on a "nothing to check" answer (#7511): the panel says items past the cap were not looked at, also then.
+  const none = (dropped = 0, cuts: Pick<FollowupReplyFacts, 'itemsCut' | 'repliesCut'> = {}): FollowupReplyCheckAnswer => ({
+    state: 'none',
+    errorCode: null,
+    items: [],
+    dropped,
+    ...(cuts.itemsCut !== undefined ? { itemsCut: cuts.itemsCut } : {}),
+    ...(cuts.repliesCut !== undefined ? { repliesCut: cuts.repliesCut } : {}),
+  });
   const failed = (errorCode: string): FollowupReplyCheckAnswer => ({ state: 'failed', errorCode, items: [], dropped: 0 });
 
   const allowed = await deps.runtime.query<FollowupReplyStatus>('meetings.followup.reply_status', { meetingId }, as);
@@ -1985,7 +1993,7 @@ export async function runMeetingFollowupReply(
     const facts = await deps.runtime.query<FollowupReplyFacts>('meetings.followup.reply_facts', { meetingId }, as);
     if (!facts.inboxAccess || facts.items.length === 0 || facts.replies.length === 0) {
       ticket.refund?.();
-      return none();
+      return none(0, facts);
     }
     const itemNumberById = new Map(facts.items.map((item, idx) => [item.id, idx + 1]));
     const modelInput = {
@@ -2053,7 +2061,7 @@ export async function runMeetingFollowupReply(
         } catch (storeError: unknown) {
           console.error(`[meetings-followup-reply] result not stored: ${followupReplyCodeOf(storeError)}`);
         }
-        return none();
+        return none(0, facts);
       }
       return await fail(followupReplyCodeOf(error));
     }
@@ -4744,6 +4752,7 @@ export async function runMeetingWordLookalikes(
     if (status.reason === 'transcribing') throw new DomainError('TRANSCRIBE_RUNNING', 409, 'This meeting is still being transcribed; wait for it to finish');
     if (status.reason === 'forbidden') throw new DomainError('VY_NOT_ALLOWED', 403, 'You do not have permission to use Vy');
     if (status.reason === 'paused' || status.reason === 'budget') throw new DomainError('AI_BUDGET_EXHAUSTED', 422, 'Vy is paused or out of monthly AI budget');
+    if (status.reason === 'too_long') throw new DomainError('WORD_LOOKALIKES_TOO_LONG', 422, 'The draft transcript is too long for Vy to read at once');
     throw new DomainError('SUMMARY_OFF', 422, 'Vy is not turned on here');
   }
   if (!model || !meter) throw new DomainError('SUMMARY_OFF', 422, 'Vy is not turned on here');

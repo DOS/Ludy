@@ -278,6 +278,20 @@ describe('MeetingFollowupReplies', () => {
     expect(enHtml).toContain('only the button below');
   });
 
+  // #7511: "nothing to check" must not hide that the caps left something out.
+  it('says what the caps left out also when there is nothing to check (#7511)', () => {
+    const none: FollowupReplyCheckAnswer = { state: 'none', errorCode: null, items: [], dropped: 0, itemsCut: 2, repliesCut: 1 };
+    const status = { replyStatus: { meetingId: MEETING, enabled: true, reason: null } } as const;
+    const html = panel(ONE_REPLY, 'en', { ...status, vyAnswer: none });
+    expect(html).toContain('followup-replies-vy-none');
+    expect(html).toContain('2 more action items beyond the first 20 were not checked.');
+    expect(html).toContain('1 older reply was not read');
+    const plain = panel(ONE_REPLY, 'en', { ...status, vyAnswer: { state: 'none', errorCode: null, items: [], dropped: 0 } });
+    expect(plain).toContain('followup-replies-vy-none');
+    expect(plain).not.toContain('followup-replies-vy-items-cut');
+    expect(plain).not.toContain('followup-replies-vy-replies-cut');
+  });
+
   it('keeps vi and en i18n keys matched for followupReplies and commands.meetings.followup', () => {
     const enCatalog = catalog('en') as { meetings: { followupReplies: Record<string, unknown> }; commands: { meetings: { followup: Record<string, unknown> } } };
     const viCatalog = catalog('vi') as { meetings: { followupReplies: Record<string, unknown> }; commands: { meetings: { followup: Record<string, unknown> } } };

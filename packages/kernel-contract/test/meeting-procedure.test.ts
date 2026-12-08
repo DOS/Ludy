@@ -37,6 +37,21 @@ describe('the label of a speaker and the length of a text', () => {
   });
 });
 
+describe('the length of a title is counted in characters everywhere (#7512)', () => {
+  it('takes 120 astral characters in the proposal and the stored result alike, and refuses 121 in both', () => {
+    const steps = [{ text: 'Khóa sổ.', who: null, cites: [0] }];
+    const hash = 'a'.repeat(32);
+    const accept = (title: string) => [zProcedureProposal.safeParse({ title, steps }).success, zProcedureResult.safeParse({ v: 1, title, steps, dropped: 0, transcriptHash: hash }).success];
+    // A title of 120 characters that are two UTF-16 units each is 240 units: the proposal took it and the result did not, before.
+    expect(accept('😀'.repeat(120))).toEqual([true, true]);
+    expect(accept('😀'.repeat(121))).toEqual([false, false]);
+    expect(accept('a'.repeat(120))).toEqual([true, true]);
+    expect(accept('a'.repeat(121))).toEqual([false, false]);
+    expect(accept('ab')).toEqual([false, false]);
+    expect(accept('abc')).toEqual([true, true]);
+  });
+});
+
 describe('procedureProblem', () => {
   it('accepts steps that cite real lines, say only figures those lines say and name a speaker the transcript has', () => {
     expect(procedureProblem('Quy trình khóa sổ', [step('Đối chiếu sổ phụ.', [20], 'Nam'), step('Duyệt trước 5 giờ chiều.', [65, 0], 'Lan'), step('Khóa sổ.', [0])], LINES)).toBeNull();

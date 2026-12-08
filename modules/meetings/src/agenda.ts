@@ -230,9 +230,10 @@ function hostOf(url: string | null): string | null {
   }
 }
 
-// The extension's "Sắp họp" card (B2, #3166): the member's own next events, at most 5 starting within 30 minutes or running now, none already recorded, with the title, the times and the join host
-// only. It runs for a browser member too (the same rows, the same row security) and for an extension token holding the `agenda` scope and no other; a read is audited naming the token. Time is the
-// only rule here: nothing is matched, suggested or started, and the recording's consent step is the extension's own.
+// The extension's "Sắp họp" card (B2, #3166): the member's own next meetings, at most 5 starting within 30 minutes or running now, none already recorded, with the title, the times and the join host
+// only. Like Home and Today (#7595), it keeps only meeting-like events (a join address or at least one invitee) lasting at most 12 hours and merges twin invites across connected calendars before
+// dropping linked ones, so a linked copy hides its unlinked twin too. It runs for a browser member too (the same rows, the same row security) and for an extension token holding the `agenda` scope
+// and no other; a read is audited naming the token. Nothing is matched, suggested or started, and the recording's consent step is the extension's own.
 export const agendaNext = defineQuery({
   name: 'meetings.agenda.next',
   input: zAgendaNextInput,
@@ -244,7 +245,8 @@ export const agendaNext = defineQuery({
     if (!(await hasReadableCalendar(ctx.trx, ctx.orgId, userId))) return zAgendaNext.parse({ enabled: false, events: [] });
     const now = new Date();
     const rows = await agendaOf(ctx.trx, ctx.orgId, userId)
-      .where('a.meeting_id', 'is', null)
+      .where(MEETING_LIKE)
+      .where(sql<boolean>`a.ends_at - a.starts_at <= ${`${HOME_EVENT_MAX_HOURS} hours`}::interval`)
       // Not one the member already recorded: the extension cannot link an event, so a meeting this member started within the event's time (from 15 minutes before it) hides it from the card.
       .where(
         sql<boolean>`NOT EXISTS (SELECT 1 FROM ludy_meetings.meeting m WHERE m.org_id = a.org_id AND m.recorder_user_id = ${userId}::uuid AND m.started_at >= a.starts_at - interval '15 minutes' AND m.started_at < a.ends_at)`,
@@ -253,9 +255,10 @@ export const agendaNext = defineQuery({
       .where('a.starts_at', '<=', new Date(now.getTime() + AGENDA_NEXT_MINUTES * 60_000))
       .orderBy('a.starts_at')
       .orderBy('a.id')
-      .limit(AGENDA_NEXT_MAX)
+      .limit(AGENDA_NEXT_MAX * 4)
       .execute();
-    return zAgendaNext.parse({ enabled: true, events: rows.map((r) => ({ title: r.title, startsAt: r.starts_at.toISOString(), endsAt: r.ends_at.toISOString(), joinHost: hostOf(r.join_url) })) });
+    const events = dedupeCachedEvents(rows).filter((r) => r.meeting_id === null).slice(0, AGENDA_NEXT_MAX);
+    return zAgendaNext.parse({ enabled: true, events: events.map((r) => ({ title: r.title, startsAt: r.starts_at.toISOString(), endsAt: r.ends_at.toISOString(), joinHost: hostOf(r.join_url) })) });
   },
 });
 

@@ -583,7 +583,8 @@ export type TranscriptMergedLines = z.infer<typeof zTranscriptMergedLines>;
 export const TRANSCRIPT_WORD_MAX = 80;
 // The most lines one call rewrites, and the most the offer lists.
 export const TRANSCRIPT_REPLACE_MAX = 500;
-const TRANSCRIPT_WORD_NOT_ALLOWED_RE = /[\p{Cc}\p{Cf}\p{Co}\p{Cs}\p{Zl}\p{Zp}\u115f\u1160\u3164\uffa0\u2800<>]/u;
+// `[` and `]` are refused too (#7568): the redaction marks are written in brackets, so a word that holds them could forge the placeholder of data that was never there (the agent's own token guard bans them as well).
+const TRANSCRIPT_WORD_NOT_ALLOWED_RE = /[\p{Cc}\p{Cf}\p{Co}\p{Cs}\p{Zl}\p{Zp}\u115f\u1160\u3164\uffa0\u2800<>[\]]/u;
 const TRANSCRIPT_WORD_HIDDEN_MARKS_RE = /[\ufe00-\ufe0f\u{e0100}-\u{e01ef}]|\u034f/u;
 export const hasDisallowedTranscriptWordChars = (word: string): boolean => TRANSCRIPT_WORD_NOT_ALLOWED_RE.test(word) || TRANSCRIPT_WORD_HIDDEN_MARKS_RE.test(word);
 const zTranscriptWord = z.string().trim().min(1).max(TRANSCRIPT_WORD_MAX);
@@ -612,11 +613,14 @@ export const zTranscriptWordReplaced = z.strictObject({ meetingId: zId, segments
 
 // "Sửa ở mọi dòng" (#6190, slice 2): on a click, the recorder's own Vy suggests up to TRANSCRIPT_LOOKALIKES_MAX other tokens from the same draft transcript that look like the same mishearing.
 export const TRANSCRIPT_LOOKALIKES_MAX = 5;
+// The most bytes of draft transcript one look-alike run reads (the agent's `WORD_LOOKALIKES_LIMITS.transcriptBytes`, which this package cannot import; a test keeps the two equal): a longer draft is refused after the click, so the
+// status says `too_long` before it.
+export const WORD_LOOKALIKES_TRANSCRIPT_BYTES_MAX = 60_000;
 export const zTranscriptWordLookalikesStatusInput = z.strictObject({ meetingId: zId });
 export const zTranscriptWordLookalikesStatus = z.strictObject({
   meetingId: zId,
   available: z.boolean(),
-  reason: z.enum(['off', 'not_recorder', 'not_draft', 'transcribing', 'forbidden', 'paused', 'budget']).nullable(),
+  reason: z.enum(['off', 'not_recorder', 'not_draft', 'transcribing', 'forbidden', 'paused', 'budget', 'too_long']).nullable(),
   estimate: z
     .strictObject({
       inputTokens: z.number().int().min(0),
