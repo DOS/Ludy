@@ -10049,10 +10049,17 @@ export const en = {
       audience: 'This meeting is for its attendees only. The next step and the note will be visible to everyone in the organization.',
       needAudience: 'Tick the box above to confirm that everyone in the organization may read the step and the note.',
       save: 'Save to the deal',
+      saveWill: {
+        both: 'When you save, {brand} creates a task from the next step and the note becomes the description of that task.',
+        step: 'When you save, {brand} creates a task from the next step.',
+        note: 'When you save, {brand} creates the task "Ghi chú sau cuộc họp" (note after the meeting) with the note as its description.',
+        reminders: 'Saving also closes the follow-up reminders of this deal (gone quiet, expected closing day passed), if there are any.',
+      },
+      dropped: '{count, plural, one {The checks removed # part that Vy wrote because it did not match the minutes; you can write it yourself.} other {The checks removed # parts that Vy wrote because they did not match the minutes; you can write them yourself.}}',
       saved: 'Saved.',
       taskSaved: 'The task is in your task list.',
       noteSaved: 'The note is the description of that task.',
-      remindersClosed: 'The reminder that this deal had gone quiet was closed.',
+      remindersClosed: 'The follow-up reminders of this deal were closed.',
       state: {
         used: 'Vy proposed this from the minutes. Read it carefully, edit it if needed and tick "I have read it" before you save.',
         none: 'Vy found nothing it could safely propose from the minutes. You can still write the update yourself.',
