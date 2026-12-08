@@ -27278,9 +27278,11 @@ export const en = {
         disable: 'Switch the automated Boost off for an ad account',
         due: 'List the automated Boost rules that are due to run',
         enable: 'Turn on the automated Boost within a monthly spending cap (an approved request)',
+        prepare_approval: 'Prepare the request to approve a boost that went over its cap',
         prepare_enable: 'Prepare the request to turn on the automated Boost',
         run_one: 'Boost one qualifying post within the monthly cap',
         state: 'Read the automated Boost rule, its cap and what is left of it',
+        waiting: 'List the posts that went over the automated Boost cap and wait for a person',
       },
       boost: {
         draft: 'Make a draft to boost a published post',
@@ -27585,7 +27587,7 @@ export const en = {
         behaviour_parties: 'Read org-scoped CRM party IDs matching behaviour presets for email segments',
       },
       today: 'Read the CRM items that need you today',
-      wake: { facts: 'Read the quote follow-ups and bookings tomorrow that call an AI coworker in' },
+      wake: { facts: 'Read the quote follow-ups and bookings tomorrow that call an AI coworker in', signals: 'Read the quotes a customer opened and the deals gone quiet that call an AI coworker in' },
       mcp: {
         deal_create: 'Lets a connected AI app create a sales deal',
         deal_move: 'Lets a connected AI app move a deal to another stage',
@@ -29383,6 +29385,7 @@ export const en = {
         reject: 'Reject a proposal',
         remind: 'Remind about a proposal',
         request: 'Request a proposal',
+        request_system: 'File a proposal as the system',
         resubmit: 'Resubmit a proposal',
         timeline: "Read a proposal's timeline",
       },
@@ -29412,6 +29415,7 @@ export const en = {
         set_shared: 'Share or unshare a saved view',
       },
       wake: {
+        channels: 'Let an AI app read which Social sign-ins expired or broke, by id and since when (no channel name)',
         conversations: 'Let an AI app and Home read which conversations wait, by id and since when (no message text)',
         today: 'Read the inbox rules that need you today',
       },
@@ -29427,6 +29431,7 @@ export const en = {
         conversations: 'Let an AI app list the inbox conversations',
         seats: 'Let an AI app read the org chart\'s active seats, by id and title',
         saved_replies: 'Let an AI app read the saved replies of the inbox',
+        my_proposals: 'Let an AI app read what became of its own proposals, with the reply the person left',
         party_timeline: 'Let an AI app read the organization activity timeline of a contact',
         about: 'Show an AI app the organization name and its own connection',
         engage_reads_notify: 'Tell, once, a person who connected an AI app earlier that it now also reads the Inbox, bookings and ads',
@@ -29455,6 +29460,7 @@ export const en = {
           line_plan: 'Read what a wake-up needs before the lines read for it',
           minutes_targets: 'Find the AI apps to wake when meeting minutes are published',
           projects_targets: 'Find company AI apps to wake when a project automation rule fires',
+          proposal_decided_targets: 'Find the AI app to wake when a person decides its proposal',
           queued: 'Note a wake-up was handed to the queue',
           record: 'Record the result of sending a wake-up',
           rotate_secret: 'Rotate the wake-up secret of an AI app',
@@ -30644,6 +30650,7 @@ export const en = {
       },
     },
     social: {
+      wake: { facts: 'Read the failed posts and low queues that call an AI coworker in' },
       account: {
         audience_due: 'Check whether the audience is due',
         connection_version: "Read a channel connection's version",

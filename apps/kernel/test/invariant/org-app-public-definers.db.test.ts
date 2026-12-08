@@ -46,8 +46,45 @@ interface PendingEntry {
 // Two-step escape hatches (docs/security/invariant-suite.md): pre-register an upcoming definer here in step 1
 // so `Invariant suite (from base)` stays green while step 2 lands its migration/caller, then promote in step 3.
 // Every entry must cite an issue (#NNN) in `reason` and carry a YYYY-MM-DD `expires` date (expired entries fail CI).
-const PENDING_CHECKED: ReadonlyArray<CheckedDefiner & PendingEntry> = [];
-const PENDING_EXEMPT: ReadonlyArray<readonly [fn: string, exemption: string, pending: PendingEntry]> = [];
+// #7106 (refuse a pre-notice bot piece before its body is read): the edge asks how long ago the recorder confirmed the notice. A new definer and not a changed return type of bot_session_verify, because
+// re-applying the older migration that made it must stay a no-op (the migrate invariant re-applies every file). It is called next to bot_session_verify in verifyBotToken (auth-bot.ts), which enforces
+// entitledTo before any session is used, and its body checks org_app_on itself. Step 1 (the migration and the caller) lands in #7111; promote to CHECKED then.
+const PENDING_CHECKED: ReadonlyArray<CheckedDefiner & PendingEntry> = [
+  {
+    fn: 'ludy_meetings.bot_session_notice_age(text)',
+    app: 'meetings',
+    mode: 'direct',
+    entitlement: 'edge_entitlement',
+    callerFile: 'auth-bot.ts',
+    secdef: true,
+    appExecutable: true,
+    reason: '#7106 (meeting bot notice gate before the body is read)',
+    expires: '2027-01-31',
+  },
+];
+// Meeting bot RTMS wiring, step 0 (#7112, design note docs/plan/meetings-bot-rtms-wiring.md): the three definers of the doorbell-to-bot-session path, registered before the migration that creates them. All are orgless
+// intake or claim definers for the API login: the org, meeting and recorder come only from the matched bot_session row (never from the webhook body), they store no meeting content, and the billing entitlement is
+// enforced where the grant is redeemed (exchangeBotGrant calls entitledTo before a session token is issued). Ring and launch claim check org_app_on, an active tenant and an active recorder in SQL; the end does
+// not gate on org_app_on on purpose (a stream that ended must end its capture even when the app was switched off meanwhile, a keeping duty). They write org rows, so the promotion target is CHECKED (which
+// verifies the org_app_on claim in the SQL body) for ring and launch claim; the date is the longest this may stay pending.
+const BOT_RTMS_PENDING: PendingEntry = { reason: '#7112 (meeting bot RTMS wiring, slice 2 migration)', expires: '2027-01-31' };
+const PENDING_EXEMPT: ReadonlyArray<readonly [fn: string, exemption: string, pending: PendingEntry]> = [
+  [
+    'ludy_meetings.bot_rtms_ring(text,text,text,text[],text)',
+    'orgless webhook doorbell for a Zoom RTMS stream (binds the one waiting, stamped bot session of the recorder whose Zoom account is the notice operator, or none; org_app_on, active tenant and recorder checked in SQL; stores the stream key, the Zoom meeting uuid and stream id and the addresses on the session, no meeting content; returns a count)',
+    BOT_RTMS_PENDING,
+  ],
+  [
+    'ludy_meetings.bot_rtms_end(text,text,text)',
+    'orgless webhook doorbell for the end of a Zoom RTMS stream (ends the bot session and capture bound to that stream key; no org_app_on gate, so an ended stream always ends its capture; writes only the end state; returns a count)',
+    BOT_RTMS_PENDING,
+  ],
+  [
+    'ludy_meetings.bot_rtms_launch_claim(text)',
+    'orgless launch claim for the bot agent (claims one bound, unlaunched session and replaces its grant hash in one statement; only a waiting, unexpired session; org_app_on, active tenant and recorder checked in SQL; reached only through the launch route behind the deployment secret, which waits for the owner decision on ADR-0052)',
+    BOT_RTMS_PENDING,
+  ],
+];
 
 const CHECKED: ReadonlyArray<CheckedDefiner> = [
   { fn: 'ludy_social.review_link_by_token(text,boolean)', app: 'social', mode: 'direct', entitlement: 'sql_helper', secdef: false, appExecutable: false },
