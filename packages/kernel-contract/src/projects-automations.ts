@@ -50,6 +50,16 @@ export const PROJECT_AUTOMATION_TRIGGER_EVENTS = [
 export type ProjectAutomationTriggerEvent = (typeof PROJECT_AUTOMATION_TRIGGER_EVENTS)[number];
 export const zProjectAutomationTriggerEvent = z.enum(PROJECT_AUTOMATION_TRIGGER_EVENTS);
 
+// The two meeting events (#7090): they start from a meeting, not from a task, so a rule that holds one has no condition (a condition reads a task) and may only run the actions below, which need no task and
+// carry no meeting text: the task a rule creates, a notice, an outbound webhook. A wake of an MCP agent is allowed in the rule but is not sent for these events yet.
+export const PROJECT_AUTOMATION_MEETING_TRIGGER_EVENTS = ['meeting.minutes_published', 'meeting.action_item_overdue'] as const;
+export type ProjectAutomationMeetingTriggerEvent = (typeof PROJECT_AUTOMATION_MEETING_TRIGGER_EVENTS)[number];
+export const isProjectAutomationMeetingTrigger = (event: string): event is ProjectAutomationMeetingTriggerEvent =>
+  (PROJECT_AUTOMATION_MEETING_TRIGGER_EVENTS as readonly string[]).includes(event);
+export const PROJECT_AUTOMATION_MEETING_TRIGGER_ACTION_TYPES = ['create_task', 'notify_member', 'emit_webhook', 'wake_mcp_agent'] as const;
+export const PROJECT_AUTOMATION_RULE_TASK_TITLE_MAX = 200;
+export const PROJECT_AUTOMATION_MEETING_RULES_MAX = 200;
+
 export const PROJECT_AUTOMATION_RUN_STATUSES = ['applied', 'deferred_locked', 'skipped', 'failed'] as const;
 export type ProjectAutomationRunStatus = (typeof PROJECT_AUTOMATION_RUN_STATUSES)[number];
 export const zProjectAutomationRunStatus = z.enum(PROJECT_AUTOMATION_RUN_STATUSES);
@@ -198,6 +208,14 @@ export const zProjectAutomationAction = z.discriminatedUnion('type', [
     titles: z.array(z.string().trim().min(1).max(200)).max(PROJECT_AUTOMATION_SUBTASKS_MAX).optional(),
   }),
   z.strictObject({ type: z.literal('move_to_next_cycle') }),
+  // A new task in the rule's project (#7090). Every field is fixed by the rule: the title, the priority, the board column and the assignee are what a member typed in the builder, never text taken from an event.
+  z.strictObject({
+    type: z.literal('create_task'),
+    title: z.string().trim().min(1).max(PROJECT_AUTOMATION_RULE_TASK_TITLE_MAX),
+    priority: zProjectTaskPriority.optional(),
+    columnId: zId.nullable().optional(),
+    assignUserId: zId.nullable().optional(),
+  }),
   z.strictObject({
     type: z.literal('notify_member'),
     target: zProjectAutomationNotifyTarget,
@@ -235,6 +253,21 @@ export const zProjectAutomationActionsList = z
   .refine((items) => automationUtf8Bytes(JSON.stringify(items)) <= PROJECT_AUTOMATION_ACTIONS_MAX_BYTES, {
     message: 'Actions JSON exceeds byte limit',
   });
+
+/**
+ * Why a rule with a meeting trigger may not be saved, or null (#7090). A meeting event has no task, so the rule has no condition and runs only the actions that need none. A rule with another trigger is not restricted here.
+ */
+export function projectAutomationMeetingRuleProblem(
+  triggerEvent: string,
+  conditions: readonly unknown[],
+  actions: ReadonlyArray<{ type: string }>,
+): string | null {
+  if (!isProjectAutomationMeetingTrigger(triggerEvent)) return null;
+  if (conditions.length > 0) return 'A rule that starts from a meeting has no condition';
+  const allowed: readonly string[] = PROJECT_AUTOMATION_MEETING_TRIGGER_ACTION_TYPES;
+  const bad = actions.find((a) => !allowed.includes(a.type));
+  return bad ? `A rule that starts from a meeting cannot run ${bad.type}` : null;
+}
 
 export const zProjectAutomationRule = z.object({
   id: zId,
@@ -458,19 +491,36 @@ export const zProjectAutomationVySuggestResult = z.object({
 });
 export type ProjectAutomationVySuggestResult = z.infer<typeof zProjectAutomationVySuggestResult>;
 
-export const zProjectAutomationDispatchInput = z.strictObject({
-  projectId: zId.optional(),
-  taskId: zId.optional(),
-  cycleId: zId.optional(),
-  triageItemId: zId.optional(),
-  triggerEventId: zId,
-  triggerEvent: zProjectAutomationTriggerEvent,
-  depth: z.number().int().min(0).max(PROJECT_AUTOMATION_RECURSION_DEPTH_MAX).default(0),
-  triggeredAt: z.string().datetime().optional(),
-  overdueDays: z.number().int().min(0).max(3650).optional(),
-  changedFields: z.array(z.string().max(64)).max(32).optional(),
-  prMergedTitle: z.string().max(300).optional(),
-});
+export const zProjectAutomationDispatchInput = z
+  .strictObject({
+    projectId: zId.optional(),
+    taskId: zId.optional(),
+    cycleId: zId.optional(),
+    triageItemId: zId.optional(),
+    // A meeting event (#7090): the meeting by id and the rules the worker found whose owner may read it (it asks the database, as the owner, before it dispatches). Both only for a meeting trigger.
+    meetingId: zId.optional(),
+    ruleIds: z.array(zId).min(1).max(PROJECT_AUTOMATION_MEETING_RULES_MAX).optional(),
+    triggerEventId: zId,
+    triggerEvent: zProjectAutomationTriggerEvent,
+    depth: z.number().int().min(0).max(PROJECT_AUTOMATION_RECURSION_DEPTH_MAX).default(0),
+    triggeredAt: z.string().datetime().optional(),
+    overdueDays: z.number().int().min(0).max(3650).optional(),
+    changedFields: z.array(z.string().max(64)).max(32).optional(),
+    prMergedTitle: z.string().max(300).optional(),
+  })
+  .superRefine((input, ctx) => {
+    const meeting = isProjectAutomationMeetingTrigger(input.triggerEvent);
+    if (meeting) {
+      if (!input.projectId || !input.meetingId || !input.ruleIds) {
+        ctx.addIssue({ code: z.ZodIssueCode.custom, message: 'A meeting trigger needs projectId, meetingId and ruleIds' });
+      }
+      if (input.taskId || input.cycleId || input.triageItemId) {
+        ctx.addIssue({ code: z.ZodIssueCode.custom, message: 'A meeting trigger has no task, cycle or triage item' });
+      }
+    } else if (input.meetingId || input.ruleIds) {
+      ctx.addIssue({ code: z.ZodIssueCode.custom, message: 'meetingId and ruleIds are only for a meeting trigger' });
+    }
+  });
 export type ProjectAutomationDispatchInput = z.input<typeof zProjectAutomationDispatchInput>;
 
 export const zProjectAutomationPendingWebhook = z.strictObject({

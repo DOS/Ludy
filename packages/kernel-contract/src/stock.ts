@@ -7,7 +7,7 @@ import { zId, zJournalVoucherProposal, zLocalDate } from './schemas.ts';
 export const STOCK_ITEM_KINDS = ['goods'] as const;
 export const STOCK_TRADES = ['goods', 'services', 'catering', 'digital_content', 'asset_rental_agents', 'property_rental', 'other'] as const;
 export type StockTradeKey = (typeof STOCK_TRADES)[number];
-export const STOCK_MOVE_SOURCES = ['document_line', 'manual', 'reversal', 'order_line', 'count', 'crm_order_line', 'sale_return'] as const;
+export const STOCK_MOVE_SOURCES = ['document_line', 'manual', 'reversal', 'order_line', 'count', 'crm_order_line', 'sale_return', 'transfer'] as const;
 export type StockMoveSourceKey = (typeof STOCK_MOVE_SOURCES)[number];
 
 // A signed decimal quantity with at most six decimals, not zero.
@@ -549,3 +549,122 @@ export const zStockOpeningCheck = z.object({
   accounts: z.array(zStockOpeningAccountCheck),
 });
 export type StockOpeningCheck = z.infer<typeof zStockOpeningCheck>;
+
+// Inter-warehouse stock transfers (#7041, Refs #2525, #2499; Build 14c):
+// draft -> confirmed | cancelled; confirmed transfers write paired out/in stock_move rows in one transaction with zero GL entry.
+export const STOCK_TRANSFER_STATUSES = ['draft', 'confirmed', 'cancelled'] as const;
+export type StockTransferStatusKey = (typeof STOCK_TRANSFER_STATUSES)[number];
+export const STOCK_TRANSFER_SIDES = ['out', 'in'] as const;
+export type StockTransferSideKey = (typeof STOCK_TRANSFER_SIDES)[number];
+export const STOCK_TRANSFER_MAX_LINES = 500;
+export const STOCK_TRANSFER_REVERSE_REASON_MAX = 300;
+export const STOCK_TRANSFER_SUGGEST_MAX = 10;
+
+export const zStockTransferQuantity = zStockQuantity.refine((v) => !v.startsWith('-'), 'above zero');
+
+export const zStockTransferLineInput = z.strictObject({
+  itemId: zId,
+  quantity: zStockTransferQuantity,
+});
+export type StockTransferLineInput = z.infer<typeof zStockTransferLineInput>;
+
+export const zStockTransferCreateInput = z.strictObject({
+  legalEntityId: zId.optional(),
+  transferNo: z.string().trim().min(1).max(60).optional(),
+  transferDate: zLocalDate,
+  fromWarehouseId: zId,
+  toWarehouseId: zId,
+  note: z.string().trim().max(300).optional(),
+  lines: z.array(zStockTransferLineInput).min(1).max(STOCK_TRANSFER_MAX_LINES),
+});
+export type StockTransferCreateInput = z.infer<typeof zStockTransferCreateInput>;
+
+export const zStockTransferIdInput = z.strictObject({
+  transferId: zId,
+});
+export type StockTransferIdInput = z.infer<typeof zStockTransferIdInput>;
+
+export const zStockTransferReverseInput = z.strictObject({
+  transferId: zId,
+  reason: z.string().trim().min(1).max(STOCK_TRANSFER_REVERSE_REASON_MAX),
+});
+export type StockTransferReverseInput = z.infer<typeof zStockTransferReverseInput>;
+
+export const zStockTransferListInput = z.strictObject({
+  legalEntityId: zId.optional(),
+  status: z.enum(STOCK_TRANSFER_STATUSES).optional(),
+  limit: z.number().int().min(1).max(100).optional(),
+});
+export type StockTransferListInput = z.infer<typeof zStockTransferListInput>;
+
+export const zStockTransferLine = z.object({
+  id: zId,
+  lineNo: z.number().int().min(1),
+  itemId: zId,
+  code: z.string(),
+  name: z.string(),
+  unit: z.string(),
+  quantity: z.string(),
+});
+export type StockTransferLine = z.infer<typeof zStockTransferLine>;
+
+export const zStockTransfer = z.object({
+  id: zId,
+  legalEntityId: zId,
+  legalEntityName: z.string(),
+  legalEntityTaxCode: z.string().nullable(),
+  transferNo: z.string(),
+  transferDate: zLocalDate,
+  fromWarehouseId: zId,
+  fromWarehouseCode: z.string(),
+  fromWarehouseName: z.string(),
+  fromWarehouseAddress: z.string().nullable(),
+  toWarehouseId: zId,
+  toWarehouseCode: z.string(),
+  toWarehouseName: z.string(),
+  toWarehouseAddress: z.string().nullable(),
+  status: z.enum(STOCK_TRANSFER_STATUSES),
+  note: z.string().nullable(),
+  reversed: z.boolean(),
+  createdAt: z.string(),
+  confirmedAt: z.string().nullable(),
+  lines: z.array(zStockTransferLine),
+});
+export type StockTransfer = z.infer<typeof zStockTransfer>;
+
+export const zStockTransferSuggestInput = z.strictObject({
+  legalEntityId: zId.optional(),
+  limit: z.number().int().min(1).max(STOCK_TRANSFER_SUGGEST_MAX).optional(),
+  lang: z.enum(['vi', 'en']).optional(),
+});
+export type StockTransferSuggestInput = z.infer<typeof zStockTransferSuggestInput>;
+
+export const zStockTransferSuggestionPair = z.object({
+  itemId: zId,
+  itemCode: z.string(),
+  itemName: z.string(),
+  unit: z.string(),
+  fromWarehouseId: zId,
+  fromWarehouseCode: z.string(),
+  fromWarehouseName: z.string(),
+  fromOnHand: z.string(),
+  toWarehouseId: zId,
+  toWarehouseCode: z.string(),
+  toWarehouseName: z.string(),
+  toOnHand: z.string(),
+  suggestedQuantity: z.string(),
+});
+export type StockTransferSuggestionPair = z.infer<typeof zStockTransferSuggestionPair>;
+
+export const zStockTransferSuggestSource = z.object({
+  legalEntityId: zId,
+  activeWarehouseCount: z.number().int().min(0),
+  suggestions: z.array(zStockTransferSuggestionPair),
+});
+export type StockTransferSuggestSource = z.infer<typeof zStockTransferSuggestSource>;
+
+export const zStockTransferSuggestResult = zStockTransferSuggestSource.extend({
+  ai: z.enum(STOCK_SURPLUS_NOTE_STATES),
+  explanation: z.string(),
+});
+export type StockTransferSuggestResult = z.infer<typeof zStockTransferSuggestResult>;

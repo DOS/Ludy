@@ -15,12 +15,13 @@ import {
 } from '../injection-guards.ts';
 import { privateText, revealPrivateText, type PrivateText } from '../private-text.ts';
 import { glossaryData, glossaryTerms, spellGlossary, termsInSource, writesTerm } from './glossary.ts';
-import { KNOWN_WORDS, addsName, midSentenceCapitals, norm, trimEdges, wordsOf } from './added-names.ts';
-import { datesOrWeekdaysDiffer } from './meeting-translation-dates.ts';
+import { KNOWN_WORDS, addsName, midSentenceCapitals, norm, trimEdges, wordsOf } from '../added-names.ts';
+import { datesOrWeekdaysDiffer } from '../meeting-translation-dates.ts';
 import { numbersIn } from './meeting-summary.ts';
 import { refuseMoved } from './meeting-translation-order.ts';
 import { amountsDisagree } from './translation-amounts.ts';
-import { negationFlipped } from './translation-negation.ts';
+import { decimalMoved } from './translation-decimals.ts';
+import { negationFlipped } from '../translation-negation.ts';
 import type { BoundPorts } from './ports.ts';
 import { runFeature } from './run-feature.ts';
 
@@ -265,7 +266,7 @@ const carriesExactTerm = (text: string, term: string): boolean =>
 
 /**
  * What code says about one translated segment against its original. Refused (the original shows, the model's text is dropped): nothing came back, an empty text, one over its
- * length, the original unchanged, a digit run the original does not hold, a link, address or phone number the original does not hold, a negation the translation dropped or added. Warned (the text shows with a mark): a digit
+ * length, the original unchanged, a digit run the original does not hold, a decimal figure whose point moved, a link, address or phone number the original does not hold, a negation the translation dropped or added. Warned (the text shows with a mark): a digit
  * run of the original is gone, or a capitalised word in the middle of a sentence that neither the original nor the fixed list holds.
  */
 export function checkSegment(source: TranslationSegmentInput, answered: string | null, to?: TranslationTarget, glossary: readonly string[] = []): TranslatedSegment {
@@ -287,6 +288,8 @@ export function checkSegment(source: TranslationSegmentInput, answered: string |
   if (translated.some((token) => !held(token, original))) return refuse('INVENTED_NUMBER');
   // The digits may match while the sum does not ("2 triệu" as "2 billion", "1,5 tỷ" as "15 billion", dong as dollars): the amounts are read as values and compared (#7153).
   if (amountsDisagree(source.text, text)) return refuse('INVENTED_NUMBER');
+  // The decimal point of a short figure dropped or moved ("2,5 phần trăm" as "25 percent"): the digits match and the value is ten times off (#7176).
+  if (decimalMoved(source.text, text)) return refuse('INVENTED_NUMBER');
   const known = contactsIn(source.text);
   for (const contact of contactsIn(text)) if (!known.has(contact)) return refuse('CONTACT_ADDED');
   if (hasObfuscatedContactOrLink(text, [source.text])) return refuse('CONTACT_ADDED');
