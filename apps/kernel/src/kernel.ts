@@ -422,6 +422,7 @@ export function moduleDefinitions(
           orgCreateLimits: { perDay: config.ORG_CREATE_LIMIT_PER_DAY, total: config.ORG_CREATE_LIMIT_TOTAL },
           inboundRotateLimits: { perDay: config.INBOUND_ROTATE_LIMIT_PER_DAY, total: config.INBOUND_ROTATE_LIMIT_TOTAL },
           uploadBeginLimits: { perMinute: config.UPLOAD_BEGIN_LIMIT_PER_MINUTE },
+          uploadBytesPerDay: String(config.ORG_LIMIT_UPLOAD_MB_PER_DAY * 1024 * 1024),
           inviteLimits: { perRecipientPerDay: config.INVITE_LIMIT_PER_RECIPIENT_PER_DAY },
           messageIdDomain: messageIdDomain(config),
           shippedModules: AVAILABLE_MODULES,

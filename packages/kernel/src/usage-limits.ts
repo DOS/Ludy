@@ -7,8 +7,8 @@
 // the auth email budget.
 import { sql } from 'kysely';
 import { z } from 'zod';
-import { USAGE_DEFERRAL_METRICS, USAGE_DEFERRAL_SUBJECTS, USAGE_METRICS, type UsageMetric } from '@ludy/db';
-import { defineCommand, defineQuery } from '@ludy/kernel-runtime';
+import { UPLOAD_USAGE_METRIC, USAGE_DEFERRAL_METRICS, USAGE_DEFERRAL_SUBJECTS, USAGE_METRICS, type UsageMetric } from '@ludy/db';
+import { DomainError, defineCommand, defineQuery } from '@ludy/kernel-runtime';
 import { createMailMessage } from './mail.ts';
 
 export const USAGE_DEFERRED_TEMPLATE = 'kernel.usage.deferred';
@@ -172,6 +172,80 @@ export const usageDefer = defineCommand({
     return { notified: !told && !aiBudget, queued };
   },
 });
+
+// The bytes members upload themselves (#7253, plan section 4.12 "upload MB"): the sum of what the org's members stored in
+// any 24 hours is capped, and each upload path asks kernel.file.upload.admit before it writes a blob. Unlike the checks
+// above this one reserves: the bytes are counted when the upload is admitted, under a per-org lock, so concurrent
+// uploads cannot pass the limit together (a refusal by the cap inserts nothing; an upload that fails after it was admitted still
+// counts: that is the point against a retry loop).
+// A file the org already stores in ludy_kernel.file adds nothing (the blob is content addressed); a caller that writes
+// elsewhere (the sign .docx is a tmp blob, not a file row) does not pass the hash, so each of its uploads counts. It fails closed: any error, and a count
+// that cannot be read, refuse the upload because the blob is written only after this returns.
+export const DEFAULT_UPLOAD_BYTES_PER_DAY = String(10_240 * 1024 * 1024);
+const UPLOAD_MEMBERS = ['owner', 'admin', 'member'] as const;
+
+// "3 giờ 5 phút", "20 phút", for a wait in seconds (at least one minute).
+function waitText(seconds: number): string {
+  const minutes = Math.max(1, Math.ceil(seconds / 60));
+  const h = Math.floor(minutes / 60);
+  const m = minutes % 60;
+  return h === 0 ? `${m} phút` : m === 0 ? `${h} giờ` : `${h} giờ ${m} phút`;
+}
+
+const megabytes = (bytes: string) => String(Math.floor(Number(bytes) / (1024 * 1024)));
+
+export function admitUploadCommand(limitBytes: string = DEFAULT_UPLOAD_BYTES_PER_DAY) {
+  if (!/^[1-9]\d{0,17}$/.test(limitBytes)) throw new Error('the upload limit must be a whole number of bytes of at most 18 digits');
+  return defineCommand({
+    name: 'kernel.file.upload.admit',
+    input: z.strictObject({
+      sizeBytes: z.number().int().min(1).max(Number.MAX_SAFE_INTEGER),
+      // The file's content hash when the caller knows it: a file the org already stores adds nothing.
+      sha256: z.string().regex(/^[0-9a-f]{64}$/).optional(),
+    }),
+    risk: 'R1',
+    sideEffect: 'internal',
+    access: UPLOAD_MEMBERS,
+    handler: async (ctx, input): Promise<{ counted: boolean }> => {
+      await sql`SELECT pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtextextended(${`ludy.upload_limit:${ctx.orgId}`}, 0))`.execute(ctx.trx);
+      if (input.sha256 !== undefined) {
+        const stored = await ctx.trx.selectFrom('ludy_kernel.file').select('id').where('org_id', '=', ctx.orgId).where('sha256', '=', input.sha256).limit(1).executeTakeFirst();
+        if (stored) return { counted: false };
+      }
+      const { rows } = await sql<{ used: string; wait_seconds: number | null }>`
+        WITH w AS (
+          SELECT created_at, amount,
+                 sum(amount) OVER (ORDER BY created_at, id) AS prefix,
+                 sum(amount) OVER () AS total
+          FROM ludy_kernel.org_usage
+          WHERE org_id = ${ctx.orgId} AND metric = ${UPLOAD_USAGE_METRIC}
+            AND created_at > pg_catalog.now() - pg_catalog.make_interval(hours => ${USAGE_WINDOW_HOURS}::int)
+        )
+        SELECT (SELECT coalesce(max(total), 0)::text FROM w) AS used,
+               (SELECT ceil(extract(epoch FROM created_at + pg_catalog.make_interval(hours => ${USAGE_WINDOW_HOURS}::int) - pg_catalog.now()))::int
+                FROM w WHERE total - prefix + ${String(input.sizeBytes)}::numeric <= ${limitBytes}::numeric ORDER BY created_at LIMIT 1) AS wait_seconds`.execute(ctx.trx);
+      const row = rows[0];
+      if (!row) throw new DomainError('INTERNAL', 500, 'Lỗi hệ thống');
+      const limitMb = megabytes(limitBytes);
+      if (input.sizeBytes > Number(limitBytes)) {
+        throw new DomainError('UPLOAD_LIMIT_REACHED', 429, `Tệp lớn hơn giới hạn tải lên của tổ chức (${limitMb} MB trong 24 giờ)`, { rule: 'upload_bytes_per_day', limitMb: Number(limitMb), usedMb: Number(megabytes(row.used)), retryAfterSeconds: null });
+      }
+      if (BigInt(row.used.split('.')[0] ?? '0') + BigInt(input.sizeBytes) > BigInt(limitBytes)) {
+        const wait = row.wait_seconds ?? USAGE_WINDOW_HOURS * 3600;
+        throw new DomainError(
+          'UPLOAD_LIMIT_REACHED',
+          429,
+          `Tổ chức đã tải lên đủ ${limitMb} MB trong 24 giờ qua; hãy thử lại sau ${waitText(wait)}`,
+          { rule: 'upload_bytes_per_day', limitMb: Number(limitMb), usedMb: Number(megabytes(row.used)), retryAfterSeconds: wait },
+        );
+      }
+      await ctx.trx.insertInto('ludy_kernel.org_usage').values({ org_id: ctx.orgId, metric: UPLOAD_USAGE_METRIC, amount: String(input.sizeBytes) }).execute();
+      return { counted: true };
+    },
+  });
+}
+
+export const admitUpload = admitUploadCommand();
 
 export const usageCommands = [usageRecord, usageDefer];
 export const usageQueries = [usageOver];

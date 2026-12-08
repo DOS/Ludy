@@ -18,6 +18,7 @@ import { NativeSelect, NativeSelectOption } from '@ludy/ui/components/native-sel
 import { TableCell, TableRow } from '@ludy/ui/components/table';
 import { useChosenEntity } from '../components/entity-switcher.tsx';
 import { MarketplaceOrders, MarketplaceUnassigned } from '../components/marketplace-orders.tsx';
+import { StockLeadTime } from '../components/stock-lead-time.tsx';
 import { LowStock, SuggestBar, SuggestionChip, lineKey, useLineSuggestions, type Suggestion } from '../components/stock-ai.tsx';
 import { StockCounts } from '../components/stock-counts.tsx';
 import { StockCostingCard } from '../components/stock-costing.tsx';
@@ -758,6 +759,8 @@ export function StockPage() {
       {/* The panel is of the item's own entity: after the entity on screen changes it is not shown (its Reverse action must not sit on another entity's screen). */}
       {viewing && (entity.legalEntityId === undefined || viewing.legalEntityId === entity.legalEntityId) && <MovesPanel key={viewing.id} item={viewing} canWrite={canWrite} onClose={() => setViewing(null)} />}
 
+      {/* The delivery time the running-low list uses, changed by owners and admins (#7283); it stays reachable when no item is low. */}
+      {canRecordOpening && <StockLeadTime ready={entity.ready} />}
       <LowStock legalEntityId={entity.legalEntityId} ready={entity.ready} canWrite={canWrite} />
 
       {lines.length > 0 && (
