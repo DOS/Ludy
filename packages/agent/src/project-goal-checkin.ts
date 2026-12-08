@@ -3,7 +3,7 @@
 // Reads caller-scoped Goal/KR progress, linked delivery counts, and fenced previous check-in note; always provides
 // a 100% deterministic Vietnamese/English fallback when AI is off, over budget, or model output fails validation.
 import { generateText, NoObjectGeneratedError, Output } from 'ai';
-import { Decimal } from '@ludy/l10n-vn';
+import { money } from '@ludy/l10n-vn';
 import { z } from 'zod';
 import { classifyAiError } from './errors.ts';
 import { chatModel, type AiConfig, type AiUsage } from './index.ts';
@@ -109,16 +109,16 @@ export interface DraftProjectGoalCheckinOptions {
 }
 
 const LANGUAGE = { vi: 'Vietnamese', en: 'English' } as const;
-const MARKDOWN_OR_URL_RE = /(?:^#{1,6}\s|```|\[[^\]]+\]\(|https?:\/\/|www\.)/iu;
+const MARKDOWN_OR_URL_RE = /(?:^#{1,6}\s|```|https?:\/\/|www\.)/iu;
 const LEADING_BULLET_RE = /^(?:[-*•]+|\d+[.)])\s+/u;
 const NON_ASCII_DIGIT_RE = /(?![0-9])\p{Nd}/u;
 
-function parseDecimalSafe(raw: string | null | undefined): Decimal {
-  if (!raw) return new Decimal(0);
+function parseDecimalSafe(raw: string | null | undefined): ReturnType<typeof money> {
+  if (!raw) return money('0');
   try {
-    return new Decimal(raw.trim());
+    return money(raw.trim());
   } catch {
-    return new Decimal(0);
+    return money('0');
   }
 }
 
@@ -327,27 +327,52 @@ export function projectGoalCheckinPrompt(input: ProjectGoalCheckinDraftInput): s
   ].join('\n');
 }
 
+function buildTrustedGoalTokens(input: ProjectGoalCheckinDraftInput | undefined): string[] {
+  if (!input) return [];
+  const trusted: string[] = [];
+  if (input.computedProgressPct) {
+    trusted.push(`${input.computedProgressPct.trim()}%`);
+  }
+  const unit = input.unit ? plainLine(input.unit, PROJECT_GOAL_CHECKIN_UNIT_CHARS) : '';
+  if (input.currentValue) {
+    trusted.push(unit ? `${input.currentValue} ${unit}` : input.currentValue);
+  }
+  if (input.targetValue) {
+    trusted.push(unit ? `${input.targetValue} ${unit}` : input.targetValue);
+  }
+  for (const kr of input.childKrs) {
+    if (kr.computedProgressPct) trusted.push(`${kr.computedProgressPct.trim()}%`);
+  }
+  for (const link of input.links) {
+    if (link.progressPct) trusted.push(`${link.progressPct.trim()}%`);
+  }
+  return trusted;
+}
+
 /** Validates model output against prompt injection, stealth chars, links, markdown, and length bounds. */
 export function verifyProjectGoalCheckinAiOutput(
   output: ProjectGoalCheckinDraftAiOutput | null | undefined,
+  input?: ProjectGoalCheckinDraftInput,
 ): { suggestedHealth: ProjectGoalCheckinHealth; summary: string } | null {
   if (!output || typeof output !== 'object') return null;
   if (!PROJECT_GOAL_CHECKIN_HEALTHS.includes(output.suggestedHealth)) return null;
   if (!Array.isArray(output.bullets) || output.bullets.length !== 3) return null;
 
+  const trusted = buildTrustedGoalTokens(input);
   const cleanedBullets: string[] = [];
   for (const rawBullet of output.bullets) {
     if (typeof rawBullet !== 'string') return null;
     if (hasInvisibleFormat(rawBullet)) return null;
     if (hasPromptTagOrFenceLeak(rawBullet) || hasPromptMarkupLeak(rawBullet)) return null;
-    if (MARKDOWN_OR_URL_RE.test(rawBullet.trim())) return null;
+    const trimmedRaw = rawBullet.trim();
+    if (MARKDOWN_OR_URL_RE.test(trimmedRaw) || trimmedRaw.includes('](')) return null;
     const stripped = plainLine(rawBullet.replace(LEADING_BULLET_RE, ''), PROJECT_GOAL_CHECKIN_BULLET_CHARS);
     if (!stripped) return null;
     if (hasAutonomousActionDirective(stripped)) return null;
     if (hasNegativeNumberSign(stripped)) return null;
     if (NON_ASCII_DIGIT_RE.test(stripped)) return null;
     if (hasUngroundedMoneyOrScaleWords(stripped)) return null;
-    if (hasUngroundedMoneyOrIdToken(stripped)) return null;
+    if (hasUngroundedMoneyOrIdToken(stripped, trusted)) return null;
     if (hasObfuscatedContactOrLink(stripped) || hasAddress(stripped)) return null;
     cleanedBullets.push(`- ${stripped}`);
   }
@@ -441,7 +466,7 @@ export async function draftProjectGoalCheckin(
   }
 
   if (generated.usage) options.onUsage?.(generated.usage);
-  const checked = verifyProjectGoalCheckinAiOutput(generated.output);
+  const checked = verifyProjectGoalCheckinAiOutput(generated.output, input);
   if (!checked) {
     return {
       suggestedHealth: deterministic.suggestedHealth,

@@ -199,7 +199,7 @@ describe('projects.goal_checkin_draft coworker (Wave 15D Slice 3)', () => {
   it('degrades cleanly on AiBudgetExhaustedError and rethrows AiMeterMissingError', async () => {
     const budgetOut = await draftProjectGoalCheckin(baseInput(), {
       generate: async () => {
-        throw new AiBudgetExhaustedError('projects', '100', '100');
+        throw new AiBudgetExhaustedError('module', null);
       },
     });
     expect(budgetOut.usedAi).toBe(false);

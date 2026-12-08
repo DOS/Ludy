@@ -2,7 +2,7 @@
 // Wave 13 Slice 1 (#6619, ADR-0066): Unified Projects Goals / OKR Bridge UI, org toggle, and project/milestone alignment selectors.
 import { useMutation, useQuery } from '@tanstack/react-query';
 import { Link } from '@tanstack/react-router';
-import { useId, useState, type FormEvent } from 'react';
+import { useId, useRef, useState, type FormEvent } from 'react';
 import { useLocale, useTranslations } from 'use-intl';
 import { money } from '@ludy/l10n-vn';
 import {
@@ -559,6 +559,8 @@ export function ProjectGoalsPanel({ orgSlug }: { orgSlug?: string | undefined } 
   const [linkMilestoneId, setLinkMilestoneId] = useState('');
   const [linkTaskId, setLinkTaskId] = useState('');
   const [checkinGoal, setCheckinGoal] = useState<ProjectGoalView | null>(null);
+  const checkinGoalIdRef = useRef<string | null>(null);
+  checkinGoalIdRef.current = checkinGoal?.id ?? null;
   const [checkinHealth, setCheckinHealth] = useState<ProjectGoalHealth>('on_track');
   const [checkinCurrentValue, setCheckinCurrentValue] = useState('');
   const [checkinManualPct, setCheckinManualPct] = useState('');
@@ -712,6 +714,7 @@ export function ProjectGoalsPanel({ orgSlug }: { orgSlug?: string | undefined } 
   const draftCheckin = useMutation(
     orpc.projects.goal.draftCheckin.mutationOptions({
       onSuccess: (res) => {
+        if (checkinGoalIdRef.current !== res.goalId) return;
         setCheckinHealth(res.suggestedHealth);
         setCheckinNote(res.summary);
         setCheckinDraftMeta({ usedAi: res.usedAi });

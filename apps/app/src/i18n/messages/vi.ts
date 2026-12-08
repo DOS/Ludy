@@ -19151,6 +19151,7 @@ export const vi = {
       projects_portal_status_draft: 'Soạn bản nháp cập nhật tiến độ cho cổng khách hàng bằng Vy',
       projects_automation_rule_draft: 'Soạn bản nháp quy tắc tự động hóa dự án từ mô tả tiếng Việt hoặc tiếng Anh bằng Vy',
       projects_automation_vy_suggest: 'Soạn gợi ý @Vy không tự ý ghi đè để người dùng duyệt trước khi áp dụng',
+      projects_goal_checkin_draft: 'Soạn bản nháp cập nhật tiến độ mục tiêu hàng tuần bằng Vy',
       notes_summary: 'Tóm tắt một ghi chú bằng Vy',
       notes_todo_suggest: 'Gợi ý việc cần làm cá nhân từ ghi chú bằng Vy',
       notes_todo_plan: 'Sắp xếp 3 việc trọng tâm và hẹn lại việc quá hạn hôm nay với Vy',

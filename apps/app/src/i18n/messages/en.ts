@@ -19148,6 +19148,7 @@ export const en = {
       projects_portal_status_draft: 'Drafting a client portal status update with Vy',
       projects_automation_rule_draft: 'Drafting a project automation rule from natural language with Vy',
       projects_automation_vy_suggest: 'Drafting non-destructive @Vy task suggestions for human approval',
+      projects_goal_checkin_draft: 'Drafting a weekly project goal check-in update with Vy',
       notes_summary: 'Summarizing a note with Vy',
       notes_todo_suggest: 'Suggesting personal to-dos from a note with Vy',
       notes_todo_plan: 'Planning today top focus items and overdue reschedules with Vy',
