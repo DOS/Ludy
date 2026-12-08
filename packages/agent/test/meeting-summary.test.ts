@@ -824,3 +824,52 @@ describe('an amount that keeps the digits of one said but changes its scale or c
     expect(out.dropped).toBe(1);
   });
 });
+
+describe('a negation dropped or added (#7179)', () => {
+  const said = [
+    seg(0, 20, 'Lan', 'Về hợp đồng thì bên em chưa chốt, chờ khách phản hồi.'),
+    seg(20, 40, 'Nam', 'Ok mình thống nhất gửi báo giá cho khách A trước thứ sáu, không có vấn đề gì.'),
+    seg(40, 60, 'Lan', 'Giá mới đã duyệt rồi.'),
+  ];
+  const run = (body: Record<string, unknown>, segments = said) => checkSummary(JSON.stringify({ summary: '', decisions: [], items: [], ...body }), segments);
+
+  it('removes a summary sentence or a decision that no clause of the transcript supports, and keeps the faithful ones', () => {
+    const out = run({ summary: 'Hợp đồng đã chốt. Hợp đồng chưa chốt, chờ khách phản hồi.', decisions: ['Giá mới đã duyệt', 'Giá mới chưa duyệt'] });
+    expect(out.summary).toBe('Hợp đồng chưa chốt, chờ khách phản hồi.');
+    expect(out.decisions).toEqual(['Giá mới đã duyệt']);
+    expect(out.dropped).toBe(2);
+  });
+
+  it('keeps a line the transcript supports elsewhere, and a line with no clause that says what it says', () => {
+    const later = [seg(0, 20, 'Lan', 'Hợp đồng chưa chốt.'), seg(20, 40, 'Lan', 'Cuối họp hợp đồng đã chốt xong.')];
+    expect(run({ decisions: ['Hợp đồng đã chốt'] }, later).decisions).toEqual(['Hợp đồng đã chốt']);
+    expect(run({ decisions: ['Khách hẹn gặp vào tuần sau'] }).dropped).toBe(0);
+  });
+
+  it('keeps an action item that comes from a negated clause: a task rightly says what is not done yet', () => {
+    const owed = [seg(0, 20, 'Nam', 'Báo giá em chưa gửi cho khách A, mai em gửi.')];
+    const out = run({ items: [{ title: 'Gửi báo giá cho khách A', who: 'Nam', when: '', seconds: 5 }] }, owed);
+    expect(out.items.map((i) => i.title)).toEqual(['Gửi báo giá cho khách A']);
+    expect(out.dropped).toBe(0);
+  });
+
+  it('does not refuse a sentence on a topic only because one clause of the transcript on it is negated, nor one that keeps a part of a clause', () => {
+    const topic = [seg(0, 20, 'Lan', 'Hợp đồng với khách A thì chưa ký. Em gửi báo giá cho khách mà không cần hợp đồng.')];
+    expect(run({ summary: 'Cuộc họp bàn về hợp đồng với khách A.' }, topic).summary).toBe('Cuộc họp bàn về hợp đồng với khách A.');
+    expect(run({ decisions: ['Gửi báo giá cho khách'] }, topic).decisions).toEqual(['Gửi báo giá cho khách']);
+  });
+
+  it('holds the lines Vy adds to the recorder\'s notes to the transcript line they cite', () => {
+    const out = checkEnhanced(
+      JSON.stringify({ sections: [{ key: 'all', lines: [{ note: 1 }, { text: 'Hợp đồng đã chốt.', seconds: 10 }, { text: 'Chờ khách phản hồi hợp đồng.', seconds: 10 }] }] }),
+      said,
+      ['họp khách A'],
+    );
+    const lines = (out.enhanced.sections[0] as { lines: Array<{ own: boolean; text: string }> }).lines;
+    expect(lines.map((l) => [l.own, l.text])).toEqual([
+      [true, 'họp khách A'],
+      [false, 'Chờ khách phản hồi hợp đồng.'],
+    ]);
+    expect(out.dropped).toBe(1);
+  });
+});

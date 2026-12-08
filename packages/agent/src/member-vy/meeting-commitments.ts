@@ -16,6 +16,7 @@ import { privateText, revealPrivateText } from '../private-text.ts';
 import { foldTitleText } from './meeting-chapters.ts';
 import { swappedDateGuard } from '../meeting-translation-dates.ts';
 import { swappedAmountGuard } from './translation-amounts.ts';
+import { negationFlippedAgainst } from '../translation-negation.ts';
 import type { BoundPorts } from './ports.ts';
 import { runFeature } from './run-feature.ts';
 import { hasContact, numbersIn, SUMMARY_LIMITS, transcriptLines, type SummarySegment } from './meeting-summary.ts';
@@ -99,6 +100,8 @@ export function checkCommitments(raw: string, segments: readonly SummarySegment[
   // Who speaks which whole second, and the order speakers first appear in. A speaker's lines are only those that rest on a second this very speaker has, and a figure in a line must be one that
   // very transcript line says (the line the reader opens), not one said anywhere in the meeting.
   const secondsOf = new Map<string, Map<number, Set<string>>>();
+  // The words that very line says, for the polarity check (#7179).
+  const wordsOf = new Map<string, Map<number, string>>();
   for (const s of segments) {
     const label = labelOf(s.speakerLabel);
     if (label === '') continue;
@@ -108,6 +111,9 @@ export function checkCommitments(raw: string, segments: readonly SummarySegment[
     for (const n of numbersIn(s.text)) figures.add(n);
     bySecond.set(second, figures);
     secondsOf.set(label, bySecond);
+    const said = wordsOf.get(label) ?? new Map<number, string>();
+    said.set(second, [said.get(second), s.text].filter((part) => part !== undefined).join(' '));
+    wordsOf.set(label, said);
   }
   const transcriptHasMoneyScaleWords = hasUngroundedMoneyOrScaleWords(segments.map((s) => s.text).join('\n'));
   // A date with day and month swapped, or a weekday nobody said (#7180): the figures are a set per line, so "5/3" passes when the line says "3/5".
@@ -152,6 +158,8 @@ export function checkCommitments(raw: string, segments: readonly SummarySegment[
         text.includes('@') ||
         swappedDate(text) ||
         swappedAmountGuard(textAt.get(line.second as number) ?? '')(text) ||
+        // A decision that turns around the line it rests on (#7179: "chưa chốt" written as "đã chốt"); a commitment is what someone will do and may rightly come from a negated clause, so it is not asked.
+        (kind === 'decision' && negationFlippedAgainst(wordsOf.get(label)?.get(line.second as number) ?? '', text)) ||
         /\p{Nd}{8}/u.test(text.normalize('NFKC')) ||
         numbersIn(text).some((n) => !bySecond.get(line.second as number)?.has(n)) ||
         into.seen.has(key) ||

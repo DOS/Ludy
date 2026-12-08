@@ -20,6 +20,7 @@ import { nameGuard } from '../added-names.ts';
 import { GLOSSARY_LINE, glossaryData, glossaryTerms, spellGlossary } from './glossary.ts';
 import { swappedDateGuard } from '../meeting-translation-dates.ts';
 import { swappedAmountGuard } from './translation-amounts.ts';
+import { negationGuard } from '../translation-negation.ts';
 import type { BoundPorts } from './ports.ts';
 import { runFeature } from './run-feature.ts';
 
@@ -284,6 +285,9 @@ export function checkSummary(
   const swappedDate = swappedDateGuard(transcriptText);
   // An amount that keeps the digits of one the transcript says but changes its scale or currency ("2 triệu" kept as "2 tỷ", #7178): the figures above are digit runs, so the swap passes them.
   const swappedAmount = swappedAmountGuard(transcriptText);
+  // A negation dropped or added (#7179: "chưa chốt" written as "đã chốt"). A sentence or a decision, which states what was said or decided, is refused only when no clause of the transcript supports its polarity.
+  // An action item is not asked: its title says what to do, and a task rightly comes from a negated clause ("chưa gửi báo giá" gives "Gửi báo giá"). Heuristic for vi and en: silent when it cannot tell.
+  const flipsAnywhere = negationGuard(transcriptText);
   // A name nobody said (#7138): a capitalised word in the middle of a line that the transcript, a speaker label, the attendees or the glossary does not hold (the same marks-folded spelling counts).
   // The line is removed like one with a foreign figure; the summary has no per-line mark to show instead.
   const nameSources = [transcriptText, ...segments.map((s) => s.speakerLabel), ...attendees, ...glossary];
@@ -293,6 +297,7 @@ export function checkSummary(
     foreign(text) ||
     swappedDate(text) ||
     swappedAmount(text) ||
+    flipsAnywhere(text) ||
     hasContact(text) ||
     hasStealthControls(text) ||
     hasPromptMarkupLeak(text) ||
@@ -572,6 +577,9 @@ export function checkEnhanced(raw: string, segments: readonly SummarySegment[], 
   // A line rests on a real moment: an amount in it that keeps the digits of one said there but changes the scale or the currency (#7178) is judged against the lines of that moment and the recorder's notes.
   const swappedAmountAt = (seconds: number, text: string): boolean =>
     swappedAmountGuard([...segments.filter((s) => seconds >= Math.floor(s.startSeconds) && seconds <= Math.ceil(s.endSeconds)).map((s) => s.text), ...notes].join('\n'))(text);
+  // A negation dropped or added against the transcript at the second an added line cites (#7179). Segments of two speakers can overlap a second, so the line is refused only when every clause there that says
+  // what it says turns its negation around: a clause of the other speaker cannot make a faithful line look flipped.
+  const textAt = (second: number): string => segments.filter((s) => second >= Math.floor(s.startSeconds) && second <= Math.ceil(s.endSeconds)).map((s) => s.text).join(' ');
   // A name nobody said (#7138): the transcript, a speaker label or the recorder's own notes must hold every capitalised mid-sentence word of a line Vy adds, or the line is dropped like one with a foreign figure.
   const addsName = nameGuard([...segments.map((s) => s.text), ...segments.map((s) => s.speakerLabel), ...notes], { prose: true, foldMarks: true });
   let dropped = 0;
@@ -617,7 +625,7 @@ export function checkEnhanced(raw: string, segments: readonly SummarySegment[], 
         }
         // Every line Vy adds rests on a real moment of the transcript, has no figure nobody said and no way to reach someone off the page.
         const real = typeof seconds === 'number' && Number.isInteger(seconds) && segments.some((s) => seconds >= Math.floor(s.startSeconds) && seconds <= Math.ceil(s.endSeconds));
-        if (!real || foreign(text) || swappedDate(text) || swappedAmountAt(seconds as number, text) || addsName(text) || hasContact(text) || hasStealthControls(text) || hasPromptMarkupLeak(text) || hasAutonomousActionDirective(text) || (!hasUngroundedMoneyOrScaleWords(segments.map((s) => s.text).join('\n')) && hasUngroundedMoneyOrScaleWords(text)) || addedCount >= ENHANCE_LIMITS.addedLines || addedTotal + text.length + 1 > ENHANCE_LIMITS.totalChars - ownTotal) {
+        if (!real || foreign(text) || swappedDate(text) || swappedAmountAt(seconds as number, text) || negationGuard(textAt(seconds as number))(text) || addsName(text) || hasContact(text) || hasStealthControls(text) || hasPromptMarkupLeak(text) || hasAutonomousActionDirective(text) || (!hasUngroundedMoneyOrScaleWords(segments.map((s) => s.text).join('\n')) && hasUngroundedMoneyOrScaleWords(text)) || addedCount >= ENHANCE_LIMITS.addedLines || addedTotal + text.length + 1 > ENHANCE_LIMITS.totalChars - ownTotal) {
           dropped += 1;
           continue;
         }

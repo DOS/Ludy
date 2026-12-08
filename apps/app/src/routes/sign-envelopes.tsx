@@ -2,21 +2,27 @@
 // eSign envelopes list route (/o/$slug/sign/envelopes): upload PDF, filter status tabs, copy Zalo link, remind, download (#3325).
 import { useMutation, useQuery } from '@tanstack/react-query';
 import { Link, useNavigate, useParams } from '@tanstack/react-router';
-import { useEffect, useRef, useState, type FormEvent } from 'react';
+import { useEffect, useRef, useState, type DragEvent, type FormEvent } from 'react';
 import { useTranslations } from 'use-intl';
 import { COWORKER_ROSTER } from '@ludy/kernel-contract';
 import { Alert, AlertDescription } from '@ludy/ui/components/alert';
 import { Badge } from '@ludy/ui/components/badge';
 import { Button, buttonVariants } from '@ludy/ui/components/button';
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@ludy/ui/components/dialog';
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuTrigger,
+} from '@ludy/ui/components/dropdown-menu';
 import { Input } from '@ludy/ui/components/input';
 import { Label } from '@ludy/ui/components/label';
+import { NavIcon, type NavIconName } from '@ludy/ui/components/nav-icon';
 import { TableCell, TableRow } from '@ludy/ui/components/table';
 import { Tabs, TabsList, TabsTrigger } from '@ludy/ui/components/tabs';
 import { cn } from '@ludy/ui/lib/utils';
 import { AuditDossierDialog } from '../components/sign/audit-dossier-dialog.tsx';
 import { ContractDrafterDialog } from '../components/sign/contract-drafter-dialog.tsx';
-import { SignStarterGallery } from '../components/sign/sign-starter-gallery.tsx';
 import { ContractVaultBar } from '../components/sign/contract-vault-bar.tsx';
 import { FollowupEnvelopeDialog } from '../components/sign/followup-envelope-dialog.tsx';
 import {
@@ -860,6 +866,7 @@ export function CreateEnvelopeDialog({
   onClose,
   onCreated,
   orgSlug,
+  initialFile = null,
   captureContext,
   isContextValid,
 }: {
@@ -871,6 +878,7 @@ export function CreateEnvelopeDialog({
     envelopeTitle?: string,
   ) => Promise<void> | void;
   orgSlug?: string | undefined;
+  initialFile?: File | null | undefined;
   captureContext?:
     | ((options?: { needsUserScope?: boolean }) => CreatedEnvelopeSubmitContext | Promise<CreatedEnvelopeSubmitContext>)
     | undefined;
@@ -936,13 +944,12 @@ export function CreateEnvelopeDialog({
     },
   });
 
-  const handleFileChange = async (event: React.ChangeEvent<HTMLInputElement>) => {
+  const processSelectedFile = async (file: File | null) => {
     const token = ++pickTokenRef.current;
     setSelectedFile(null);
     setFormError(null);
     setDocxStatus('idle');
     setDocxResult(null);
-    const file = event.target.files?.[0] ?? null;
     if (!file) {
       setInspectingFile(false);
       return;
@@ -972,6 +979,19 @@ export function CreateEnvelopeDialog({
         setFormError(errorMessage(error));
       }
     }
+  };
+
+  useEffect(() => {
+    if (initialFile) {
+      void processSelectedFile(initialFile);
+    }
+    // Only pre-process initialFile when passed from the quick dropzone on open.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [initialFile]);
+
+  const handleFileChange = async (event: React.ChangeEvent<HTMLInputElement>) => {
+    const file = event.target.files?.[0] ?? null;
+    await processSelectedFile(file);
   };
 
   const handleCreateSubmit = async (event: FormEvent<HTMLFormElement>) => {
@@ -1046,6 +1066,11 @@ export function CreateEnvelopeDialog({
           onChange={(e) => void handleFileChange(e)}
           data-testid="sign-upload-pdf-input"
         />
+        {selectedFile && initialFile === selectedFile ? (
+          <p className="text-xs text-muted-foreground" data-testid="sign-dropped-file-name">
+            {selectedFile.name}
+          </p>
+        ) : null}
         <DocxConversionNotice status={docxStatus} result={docxResult} />
       </div>
       <div className="space-y-1.5">
@@ -1290,6 +1315,8 @@ export function SignEnvelopesPage() {
 
   const [tab, setTab] = useState<EnvelopeFilterTab>('all');
   const [createOpen, setCreateOpen] = useState(false);
+  const [droppedFile, setDroppedFile] = useState<File | null>(null);
+  const [isDragOver, setIsDragOver] = useState(false);
   const [pendingDocxNotices, setPendingDocxNotices] = useState<CreatedDocxListNotice[]>(() =>
     listPendingDocxListNotices(slug, null),
   );
@@ -1337,6 +1364,8 @@ export function SignEnvelopesPage() {
     setInPersonModal(null);
     setSharedLinkDialog(null);
     setCreateOpen(false);
+    setDroppedFile(null);
+    setIsDragOver(false);
     setPendingDocxNotices(listPendingDocxListNotices(slug, null));
     setVerifiedNoticeSessions(new Set());
     setDiffOpen(false);
@@ -1540,10 +1569,16 @@ export function SignEnvelopesPage() {
     enabled: !isRenewalsTab,
   });
 
+  const allEnvelopesQuery = useQuery({
+    queryKey: ['sign', 'envelopes', slug, 'all'],
+    queryFn: () => fetchEnvelopesForTab('all'),
+  });
+
+  const renewalsSupported = typeof signApi.listRenewalEnvelopes === 'function';
   const renewalsQuery = useQuery({
     queryKey: ['sign', 'renewals', slug],
     queryFn: () => signApi.listRenewalEnvelopes({ limit: 100 }),
-    enabled: isRenewalsTab,
+    enabled: renewalsSupported,
   });
 
   const getDueSigners = (signers: readonly { id: string; signerRole: string; status: string; deliveryMode: string; email: string | null }[]) =>
@@ -1661,9 +1696,68 @@ export function SignEnvelopesPage() {
   const items = envelopesQuery.data?.items ?? [];
   const filtered = filterEnvelopesByTab(items, tab);
   const renewalItems: readonly SignObligationRenewalListItem[] = renewalsQuery.data?.items ?? [];
+  const overviewEnvelopes = tab === 'all' ? items : (allEnvelopesQuery.data?.items ?? items);
+  const overviewCounts = {
+    actionNeeded: filterEnvelopesByTab(overviewEnvelopes, 'actionNeeded').length,
+    waiting: filterEnvelopesByTab(overviewEnvelopes, 'waiting').length,
+    completed: filterEnvelopesByTab(overviewEnvelopes, 'completed').length,
+    renewals: renewalItems.length,
+  };
   const visibleEnvelopes: readonly SignEnvelopeSummary[] = isRenewalsTab
     ? renewalItems.map((entry) => entry.envelope)
     : filtered;
+
+  const handleQuickDropzoneDragOver = (event: DragEvent<HTMLDivElement>) => {
+    event.preventDefault();
+    if (!isDragOver) setIsDragOver(true);
+  };
+
+  const handleQuickDropzoneDragLeave = (event: DragEvent<HTMLDivElement>) => {
+    if (!event.currentTarget.contains(event.relatedTarget as Node | null)) {
+      setIsDragOver(false);
+    }
+  };
+
+  const handleQuickDropzoneDrop = (event: DragEvent<HTMLDivElement>) => {
+    event.preventDefault();
+    setIsDragOver(false);
+    const file = event.dataTransfer.files?.[0] ?? null;
+    if (!file) return;
+    setDroppedFile(file);
+    setCreateOpen(true);
+  };
+
+  const overviewStatCards: ReadonlyArray<{
+    tab: EnvelopeFilterTab;
+    label: string;
+    count: number;
+    icon: NavIconName;
+  }> = [
+    {
+      tab: 'actionNeeded',
+      label: t('overviewStats.actionNeeded'),
+      count: overviewCounts.actionNeeded,
+      icon: 'signEnvelopes',
+    },
+    {
+      tab: 'waiting',
+      label: t('overviewStats.waiting'),
+      count: overviewCounts.waiting,
+      icon: 'inbox',
+    },
+    {
+      tab: 'completed',
+      label: t('overviewStats.completed'),
+      count: overviewCounts.completed,
+      icon: 'portalList',
+    },
+    {
+      tab: 'renewals',
+      label: t('overviewStats.renewals'),
+      count: overviewCounts.renewals,
+      icon: 'bookings',
+    },
+  ];
 
   const peek = useListPeekNav({
     items: visibleEnvelopes,
@@ -1910,62 +2004,152 @@ export function SignEnvelopesPage() {
   };
 
   return (
-    <div className="space-y-5">
+    <div className="space-y-4">
       <PageHeader
         title={t('title')}
-        subtitle={t('subtitle')}
         actions={
           <div className="flex flex-wrap items-center gap-2">
-            <Link
-              to="/o/$slug/sign/verify"
-              params={{ slug }}
-              className={buttonVariants({ variant: 'outline' })}
-              data-testid="sign-verify-link"
-            >
-              {t('navVerify')}
-            </Link>
-            <Button
-              type="button"
-              variant="outline"
-              className="min-h-11"
-              onClick={() => setDossierOpen(true)}
-              data-testid="sign-open-audit-dossier-btn"
-            >
-              {t('dossier.openButton')}
-            </Button>
+            <DropdownMenu>
+              <DropdownMenuTrigger
+                className={cn(buttonVariants({ variant: 'outline' }), 'gap-1.5')}
+                data-testid="sign-tools-menu-btn"
+              >
+                <span>{t('toolsMenu.button')}</span>
+                <NavIcon name="expand" className="text-muted-foreground" />
+              </DropdownMenuTrigger>
+              <DropdownMenuContent align="end" className="w-auto min-w-56">
+                <DropdownMenuItem
+                  onClick={() => setDossierOpen(true)}
+                  data-testid="sign-open-audit-dossier-btn"
+                >
+                  {t('dossier.openButton')}
+                </DropdownMenuItem>
+                {canWriteSign ? (
+                  <>
+                    <DropdownMenuItem
+                      onClick={() => {
+                        setDrafterInitialKind(undefined);
+                        setDrafterOpen(true);
+                      }}
+                      data-testid="sign-open-drafter-btn"
+                    >
+                      {t('drafter.openButton')}
+                    </DropdownMenuItem>
+                    <DropdownMenuItem
+                      onClick={() => setDiffOpen(true)}
+                      data-testid="sign-open-version-diff-btn"
+                    >
+                      {t('diff.openButton')}
+                    </DropdownMenuItem>
+                  </>
+                ) : null}
+              </DropdownMenuContent>
+            </DropdownMenu>
             {canWriteSign ? (
-              <>
-                <Button
-                  type="button"
-                  variant="outline"
-                  onClick={() => setDiffOpen(true)}
-                  data-testid="sign-open-version-diff-btn"
-                >
-                  {t('diff.openButton')}
-                </Button>
-                <Button
-                  type="button"
-                  variant="outline"
-                  onClick={() => {
-                    setDrafterInitialKind(undefined);
-                    setDrafterOpen(true);
-                  }}
-                  data-testid="sign-open-drafter-btn"
-                >
-                  {t('drafter.openButton')}
-                </Button>
-                <Button
-                  type="button"
-                  onClick={() => setCreateOpen(true)}
-                  data-testid="sign-new-envelope-btn"
-                >
-                  {t('createButton')}
-                </Button>
-              </>
+              <Button
+                type="button"
+                onClick={() => {
+                  setDroppedFile(null);
+                  setCreateOpen(true);
+                }}
+                data-testid="sign-new-envelope-btn"
+              >
+                {t('createButton')}
+              </Button>
             ) : null}
           </div>
         }
       />
+
+      {canWriteSign ? (
+        <div
+          role="region"
+          aria-label={t('quickDropzone.title')}
+          onDragOver={handleQuickDropzoneDragOver}
+          onDragLeave={handleQuickDropzoneDragLeave}
+          onDrop={handleQuickDropzoneDrop}
+          className={cn(
+            'flex flex-wrap items-center justify-between gap-3 rounded-xl border border-dashed px-4 py-3 transition-colors',
+            isDragOver ? 'border-primary bg-primary/5' : 'border-border bg-card/50',
+          )}
+          data-testid="sign-quick-dropzone"
+        >
+          <div className="flex min-w-0 flex-1 items-center gap-3">
+            <span className="flex size-9 shrink-0 items-center justify-center rounded-lg bg-muted text-muted-foreground">
+              <svg
+                viewBox="0 0 24 24"
+                fill="none"
+                stroke="currentColor"
+                strokeWidth="1.5"
+                strokeLinecap="round"
+                strokeLinejoin="round"
+                className="size-4"
+                aria-hidden="true"
+              >
+                <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" />
+                <polyline points="17 8 12 3 7 8" />
+                <line x1="12" x2="12" y1="3" y2="15" />
+              </svg>
+            </span>
+            <div className="min-w-0 flex-1" id="sign-quick-dropzone-prompt">
+              <p className="text-sm font-medium text-foreground sm:truncate">
+                {t('quickDropzone.title')}
+              </p>
+              <p className="text-xs text-muted-foreground">{t('quickDropzone.hint')}</p>
+            </div>
+          </div>
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            aria-describedby="sign-quick-dropzone-prompt"
+            onClick={() => {
+              setDroppedFile(null);
+              setCreateOpen(true);
+            }}
+            data-testid="sign-quick-dropzone-upload-btn"
+          >
+            {t('quickDropzone.uploadButton')}
+          </Button>
+        </div>
+      ) : null}
+
+      <div
+        className="grid grid-cols-2 gap-3 lg:grid-cols-4"
+        data-testid="sign-overview-stats"
+      >
+        {overviewStatCards.map((card) => {
+          const isActive = tab === card.tab;
+          return (
+            <button
+              key={card.tab}
+              type="button"
+              aria-pressed={isActive}
+              onClick={() => setTab((prev) => (prev === card.tab ? 'all' : card.tab))}
+              className={cn(
+                'min-h-11 rounded-xl border p-3.5 text-left transition-colors focus-visible:outline-none focus-visible:ring-3 focus-visible:ring-ring/50',
+                isActive
+                  ? 'border-primary/60 bg-primary/5'
+                  : 'border-border bg-card hover:bg-muted/40',
+              )}
+              data-testid={`sign-stat-${card.tab}`}
+            >
+              <div className="flex items-center justify-between gap-2">
+                <span className="truncate text-xs font-medium text-muted-foreground">
+                  {card.label}
+                </span>
+                <NavIcon
+                  name={card.icon}
+                  className={isActive ? 'text-primary' : 'text-muted-foreground'}
+                />
+              </div>
+              <p className="mt-1.5 text-2xl font-semibold tabular-nums text-foreground">
+                {card.count}
+              </p>
+            </button>
+          );
+        })}
+      </div>
 
       <ContractVaultBar
         key={slug}
@@ -2252,62 +2436,40 @@ export function SignEnvelopesPage() {
           {envelopesQuery.isError ? <ErrorText>{errorMessage(envelopesQuery.error)}</ErrorText> : null}
 
           {!envelopesQuery.isLoading && !envelopesQuery.isError && filtered.length === 0 ? (
-            <div className="space-y-4">
-              {canWriteSign ? (
-                <SignStarterGallery
-                  limit={4}
-                  createDraftEnvelope
-                  testId="sign-envelopes-starter-gallery"
-                  onInstalled={async (res) => {
-                    if (res.envelopeId && slug) {
-                      await navigate({ to: '/o/$slug/sign/envelopes/$id', params: { slug, id: res.envelopeId } });
-                    } else if (slug) {
-                      await navigate({ to: '/o/$slug/sign/templates', params: { slug } });
-                    }
-                  }}
-                  onCustomizeWithVy={(kind) => {
-                    setDrafterInitialKind(kind);
-                    setDrafterOpen(true);
-                  }}
-                />
-              ) : null}
-              <Empty
-                title={t('emptyTitle')}
-                hint={t('emptyHint')}
-                action={
-                  canWriteSign ? (
-                    <Button type="button" className="min-h-11" onClick={() => setCreateOpen(true)}>
+            <Empty
+              title={t('emptyTitle')}
+              hint={t('emptyHint')}
+              action={
+                <div className="flex flex-wrap items-center justify-center gap-2">
+                  {canWriteSign ? (
+                    <Button
+                      type="button"
+                      className="min-h-11"
+                      onClick={() => {
+                        setDroppedFile(null);
+                        setCreateOpen(true);
+                      }}
+                    >
                       {t('createButton')}
                     </Button>
-                  ) : undefined
-                }
-              />
-            </div>
+                  ) : null}
+                  {slug ? (
+                    <Link
+                      to="/o/$slug/sign/templates"
+                      params={{ slug }}
+                      className={cn(buttonVariants({ variant: 'outline' }), 'min-h-11')}
+                      data-testid="sign-empty-templates-link"
+                    >
+                      {t('emptyTemplatesLink')}
+                    </Link>
+                  ) : null}
+                </div>
+              }
+            />
           ) : null}
 
           {filtered.length > 0 ? (
             <div className="space-y-4" data-testid="sign-envelope-list">
-              {canWriteSign ? (
-                <SignStarterGallery
-                  limit={4}
-                  compact
-                  collapsible
-                  defaultExpanded={false}
-                  createDraftEnvelope
-                  testId="sign-envelopes-starter-gallery"
-                  onInstalled={async (res) => {
-                    if (res.envelopeId && slug) {
-                      await navigate({ to: '/o/$slug/sign/envelopes/$id', params: { slug, id: res.envelopeId } });
-                    } else if (slug) {
-                      await navigate({ to: '/o/$slug/sign/templates', params: { slug } });
-                    }
-                  }}
-                  onCustomizeWithVy={(kind) => {
-                    setDrafterInitialKind(kind);
-                    setDrafterOpen(true);
-                  }}
-                />
-              ) : null}
               <DataTable
                 stacked
                 head={[
@@ -2596,6 +2758,7 @@ export function SignEnvelopesPage() {
         <CreateEnvelopeDialog
           key={slug}
           orgSlug={slug || undefined}
+          initialFile={droppedFile}
           captureContext={(options) =>
             captureEnvelopeSubmitContext({
               slug,
@@ -2609,7 +2772,10 @@ export function SignEnvelopesPage() {
             isSameActiveOrgContext(ctx.slug, ctx.reqId) &&
             (ctx.authEpoch === undefined || getDocxNoticeAuthEpoch() === ctx.authEpoch)
           }
-          onClose={() => setCreateOpen(false)}
+          onClose={() => {
+            setCreateOpen(false);
+            setDroppedFile(null);
+          }}
           onCreated={async (envelopeId, warnings = [], submitContext, envelopeTitle) => {
             const targetSlug = submitContext?.slug ?? slug;
             const targetOrgId = submitContext ? submitContext.orgId : null;
@@ -2637,7 +2803,10 @@ export function SignEnvelopesPage() {
               hasOtherPendingNotice: () =>
                 pendingDocxNoticesRef.current.some((n) => n.envelopeId !== envelopeId),
               onPendingNoticeAction: syncPendingNoticeAction,
-              setCreateOpen,
+              setCreateOpen: (open) => {
+                setCreateOpen(open);
+                if (!open) setDroppedFile(null);
+              },
               setCreatedDocxNotice: () => {},
               invalidateEnvelopes: () =>
                 queryClient.invalidateQueries({

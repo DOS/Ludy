@@ -111,8 +111,6 @@ interface SignStarterGalleryProps {
   defaultExpanded?: boolean | undefined;
   /** Optional custom heading override. */
   heading?: string | undefined;
-  /** Optional custom subtitle override. */
-  subtitle?: string | undefined;
   /** Called immediately after `installStarter` succeeds so the caller can open/select the template or envelope. */
   onInstalled?: ((result: SignTemplateInstallStarterResult, kind: SignStarterTemplateKind) => void | Promise<void>) | undefined;
   /** Called when the user clicks "Customize with Vy" to open ContractDrafterDialog pre-selected to `kind`. */
@@ -129,7 +127,6 @@ export function SignStarterGallery({
   collapsible = false,
   defaultExpanded = true,
   heading,
-  subtitle,
   onInstalled,
   onCustomizeWithVy,
   createDraftEnvelope = false,
@@ -186,21 +183,16 @@ export function SignStarterGallery({
     <section
       className={cn(
         'w-full min-w-0 rounded-xl border border-border bg-card',
-        compact ? 'p-3 sm:p-4' : 'p-4 sm:p-5',
+        compact ? 'p-3' : 'p-3.5 sm:p-4',
       )}
       data-testid={testId}
     >
-      <div className="flex flex-wrap items-start justify-between gap-2">
-        <div className="min-w-0 flex-1 space-y-1">
-          <div className="flex flex-wrap items-center gap-2">
-            <h2 className="text-sm font-semibold text-foreground sm:text-base">
-              {heading ?? t('title')}
-            </h2>
-            <Badge variant="secondary">{t('countBadge', { count: String(items.length) })}</Badge>
-          </div>
-          <p className="text-xs text-muted-foreground sm:text-sm">
-            {subtitle ?? t('subtitle')}
-          </p>
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div className="flex min-w-0 items-center gap-2">
+          <h2 className="truncate text-sm font-semibold text-foreground">
+            {heading ?? t('title')}
+          </h2>
+          <Badge variant="secondary">{t('countBadge', { count: String(items.length) })}</Badge>
         </div>
 
         {collapsible ? (
@@ -208,7 +200,7 @@ export function SignStarterGallery({
             type="button"
             variant="outline"
             size="sm"
-            className="min-h-11 shrink-0"
+            className="min-h-11 shrink-0 md:min-h-0"
             aria-expanded={expanded}
             onClick={() => setExpanded((prev) => !prev)}
             data-testid={`${testId}-toggle`}
@@ -219,18 +211,13 @@ export function SignStarterGallery({
       </div>
 
       {installError ? (
-        <div className="mt-3" data-testid={`${testId}-error`}>
+        <div className="mt-2.5" data-testid={`${testId}-error`}>
           <ErrorText>{installError}</ErrorText>
         </div>
       ) : null}
 
       {!collapsible || expanded ? (
-        <div
-          className={cn(
-            'mt-3 grid grid-cols-1 gap-3 sm:grid-cols-2',
-            limit === 4 ? 'lg:grid-cols-2' : 'lg:grid-cols-3',
-          )}
-        >
+        <div className="mt-3 grid grid-cols-1 gap-3 md:grid-cols-2 lg:grid-cols-3">
           {items.map((item) => {
             const label = isVi ? item.labelVi : item.labelEn;
             const description = isVi ? item.descriptionVi : item.descriptionEn;
@@ -241,33 +228,25 @@ export function SignStarterGallery({
                 className="flex min-w-0 flex-col justify-between border-border bg-background"
                 data-testid={`starter-card-${item.kind}`}
               >
-                <CardHeader className={cn('space-y-1.5', compact ? 'p-3 pb-2' : 'p-4 pb-2')}>
-                  <div className="flex flex-wrap items-start justify-between gap-1.5">
-                    <CardTitle className="min-w-0 flex-1 break-words text-sm font-semibold text-foreground">
+                <CardHeader className="space-y-1 p-3 pb-2">
+                  <div className="flex items-start justify-between gap-2">
+                    <CardTitle className="min-w-0 flex-1 truncate text-sm font-semibold text-foreground">
                       {label}
                     </CardTitle>
-                    <Badge variant="outline" className="shrink-0">
+                    <Badge variant="outline" className="shrink-0 text-[11px]">
                       {t('estimatedMinutesBadge', { minutes: String(item.estimatedMinutes) })}
                     </Badge>
                   </div>
-                  <CardDescription className="break-words text-xs leading-relaxed text-muted-foreground">
+                  <CardDescription className="line-clamp-1 text-xs text-muted-foreground">
                     {description}
                   </CardDescription>
-                  <div className="flex flex-wrap items-center gap-1.5 pt-1">
-                    <Badge variant="secondary" data-testid={`starter-meta-${item.kind}`}>
-                      {t('roleFieldBadge', {
-                        roles: String(item.defaultRolesCount),
-                        fields: String(item.defaultFieldsCount),
-                      })}
-                    </Badge>
-                  </div>
                 </CardHeader>
 
-                <CardContent className={cn('flex flex-col gap-2 pt-2', compact ? 'p-3 pt-2' : 'p-4 pt-2')}>
+                <CardContent className="flex items-center gap-2 p-3 pt-1">
                   <Button
                     type="button"
                     size="sm"
-                    className="min-h-11 w-full justify-center whitespace-normal text-center"
+                    className="max-md:min-h-11"
                     loading={isInstallingThis}
                     disabled={installMutation.isPending}
                     onClick={() => handleInstall(item.kind)}
@@ -278,9 +257,9 @@ export function SignStarterGallery({
                   {onCustomizeWithVy ? (
                     <Button
                       type="button"
-                      variant="outline"
+                      variant="ghost"
                       size="sm"
-                      className="min-h-11 w-full justify-center whitespace-normal text-center"
+                      className="max-md:min-h-11"
                       disabled={installMutation.isPending}
                       onClick={() => onCustomizeWithVy(item.kind)}
                       data-testid={`starter-customize-${item.kind}`}
