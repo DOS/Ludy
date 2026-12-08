@@ -127,6 +127,8 @@ export async function sweepCoworkerProvisioning(deps: {
         pass.failed += 1;
         console.warn(`[coworker-provision] org ${entry.org_id.slice(0, 8)} agent-end`, codeOf(error));
         if (stopsThePass(error)) {
+          // About the gateway, not the entry: no failure is counted, but the entry moves back in line so one entry the gateway answers badly for never stops every pass.
+          await sql`SELECT ludy_kernel.coworker_agent_end_defer(${entry.org_id}::uuid, ${entry.id}::uuid)`.execute(deps.workerDb);
           pass.stopped = true;
           gatewayFailed = true;
           break;

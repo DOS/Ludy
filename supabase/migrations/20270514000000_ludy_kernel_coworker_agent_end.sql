@@ -6,6 +6,7 @@
 --                                           It is kept with the org's tenant row (docs/runbooks/org-offboarding.md): an entry leaves only when the gateway confirms the agent is gone.
 -- ludy_kernel.coworker_agent_end_due        the entries whose next try is due, oldest try first, so a stuck entry never starves a younger one. Worker-only.
 -- ludy_kernel.coworker_agent_end_clear      deletes one entry after the gateway confirmed its agent is gone. Worker-only.
+-- ludy_kernel.coworker_agent_end_defer      moves an entry's next try out by 5 minutes without counting a failure (the gateway gave a gateway-wide answer, so the entry is not blamed, but it must not stay first in line). Worker-only.
 -- ludy_kernel.coworker_agent_end_fail       counts a failed try and moves the next try out (5 minutes, doubling, at most an hour); answers the new failure count. Worker-only.
 -- ludy_kernel.coworker_provision_due        restated: an offboarding org's `gm` row that holds an agent id is listed as 'remove' whatever the row's status (the org is leaving, so its agent is ended now).
 -- ludy_kernel.org_purge                     restated verbatim from the newest restatement with one statement added before the kernel tables are deleted: the held agent id goes to the queue.
@@ -72,9 +73,26 @@ BEGIN
   RETURN COALESCE(v_failures, 0);
 END $$;
 
+CREATE OR REPLACE FUNCTION ludy_kernel.coworker_agent_end_defer(p_org_id uuid, p_id uuid)
+RETURNS boolean
+LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
+DECLARE
+  v_n bigint;
+BEGIN
+  IF NOT pg_catalog.pg_has_role(SESSION_USER, 'ludy_worker', 'MEMBER') OR ludy_kernel.ctx_actor_type() IS NOT NULL THEN
+    RAISE EXCEPTION 'COWORKER_AGENT_END_WORKER_ONLY' USING ERRCODE = '42501';
+  END IF;
+  UPDATE ludy_kernel.coworker_agent_end q
+  SET next_attempt_at = pg_catalog.now() + pg_catalog.make_interval(mins => 5)
+  WHERE q.org_id = p_org_id AND q.id = p_id;
+  GET DIAGNOSTICS v_n = ROW_COUNT;
+  RETURN v_n > 0;
+END $$;
+
 REVOKE ALL ON FUNCTION ludy_kernel.coworker_agent_end_due(integer) FROM PUBLIC, ludy_tenant, ludy_app, ludy_worker, ludy_definer_tenant;
 REVOKE ALL ON FUNCTION ludy_kernel.coworker_agent_end_clear(uuid, uuid) FROM PUBLIC, ludy_tenant, ludy_app, ludy_worker, ludy_definer_tenant;
 REVOKE ALL ON FUNCTION ludy_kernel.coworker_agent_end_fail(uuid, uuid) FROM PUBLIC, ludy_tenant, ludy_app, ludy_worker, ludy_definer_tenant;
+REVOKE ALL ON FUNCTION ludy_kernel.coworker_agent_end_defer(uuid, uuid) FROM PUBLIC, ludy_tenant, ludy_app, ludy_worker, ludy_definer_tenant;
 DO $$
 DECLARE
   v_fn text;
@@ -83,7 +101,8 @@ BEGIN
   FOREACH v_fn IN ARRAY ARRAY[
     'ludy_kernel.coworker_agent_end_due(integer)',
     'ludy_kernel.coworker_agent_end_clear(uuid, uuid)',
-    'ludy_kernel.coworker_agent_end_fail(uuid, uuid)'
+    'ludy_kernel.coworker_agent_end_fail(uuid, uuid)',
+    'ludy_kernel.coworker_agent_end_defer(uuid, uuid)'
   ] LOOP
     FOR v_role IN
       SELECT rolname FROM pg_catalog.pg_roles
@@ -96,6 +115,7 @@ END $$;
 GRANT EXECUTE ON FUNCTION ludy_kernel.coworker_agent_end_due(integer) TO ludy_worker;
 GRANT EXECUTE ON FUNCTION ludy_kernel.coworker_agent_end_clear(uuid, uuid) TO ludy_worker;
 GRANT EXECUTE ON FUNCTION ludy_kernel.coworker_agent_end_fail(uuid, uuid) TO ludy_worker;
+GRANT EXECUTE ON FUNCTION ludy_kernel.coworker_agent_end_defer(uuid, uuid) TO ludy_worker;
 
 CREATE OR REPLACE FUNCTION ludy_kernel.coworker_provision_due(p_recent_days integer, p_limit integer)
 RETURNS TABLE (org_id uuid, action text, external_agent_id text)
@@ -496,7 +516,7 @@ BEGIN
   INSERT INTO ludy_kernel.coworker_agent_end (org_id, external_agent_id)
   SELECT e.org_id, e.external_agent_id
   FROM ludy_kernel.org_coworker_entitlement e
-  WHERE e.org_id = v_org AND e.external_agent_id IS NOT NULL
+  WHERE e.org_id = v_org AND e.coworker_key = 'gm' AND e.external_agent_id IS NOT NULL
   ON CONFLICT (org_id, external_agent_id) DO NOTHING;
 
   FOREACH v_t IN ARRAY v_kernel_first || v_social LOOP

@@ -5227,7 +5227,7 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
     make: (o) => ({ setup: [], row: { org_id: o.id, id: randomUUID() } }),
   },
   // #7291 (step 0): the hand-off queue of gateway agents still to be ended once an org's entitlement row is purged: the gateway's agent id and the retry state. Definer-only, in MACHINERY (no login role grant); the
-  // org's tenant row stays after a purge. Lands in PENDING_TABLES before its migration.
+  // org's tenant row stays after a purge.
   'ludy_kernel.coworker_agent_end': {
     make: (o) => ({ row: { org_id: o.id, id: randomUUID(), external_agent_id: `agent-${randomUUID()}` } }),
   },

@@ -304,6 +304,7 @@ suite('org provisioning sweep (#7278)', () => {
     await expect(sql`SELECT * FROM ludy_kernel.coworker_agent_end_due(10)`.execute(appDb)).rejects.toThrow();
     await expect(sql`SELECT ludy_kernel.coworker_agent_end_clear(${a}::uuid, ${randomUUID()}::uuid)`.execute(appDb)).rejects.toThrow();
     await expect(sql`SELECT ludy_kernel.coworker_agent_end_fail(${a}::uuid, ${randomUUID()}::uuid)`.execute(appDb)).rejects.toThrow();
+    await expect(sql`SELECT ludy_kernel.coworker_agent_end_defer(${a}::uuid, ${randomUUID()}::uuid)`.execute(appDb)).rejects.toThrow();
     await expect(
       appRuntime.execute('kernel.coworker.provision.record', { outcome: 'provisioned', externalAgentId: 'x' }, { actor: { type: 'user', userId: ownerOf[a] as string, aal: 'aal1' }, orgId: a }),
     ).rejects.toThrow();
@@ -443,6 +444,26 @@ suite('org provisioning sweep (#7278)', () => {
     expect(await purge(org)).toBe(0);
     failFor[org] = new ExternalAgentHttpError(402, 'no payment', { errorCode: 'payment_required' });
     expect(await pass()).toMatchObject({ ended: 0, failed: 1, stopped: true });
-    expect(await queue()).toEqual([{ org_id: org, external_agent_id: 'agent-gateway', failures: 0, later: false }]);
+    // Not blamed (no failure counted), but moved back in line so it does not stop every pass.
+    expect(await queue()).toEqual([{ org_id: org, external_agent_id: 'agent-gateway', failures: 0, later: true }]);
+  });
+  it('queues only the gm agent id: another coworker\'s id is deleted with its row and never queued', async () => {
+    const org = await purgeableOrg('keys', 'agent-gm');
+    await sqlAdmin(`INSERT INTO ludy_kernel.org_coworker_entitlement (org_id, coworker_key, status, external_agent_id) VALUES ($1, 'finance', 'active', 'agent-finance')`, [org]);
+    expect(await purge(org)).toBe(0);
+    expect((await queue()).map((q) => q.external_agent_id)).toEqual(['agent-gm']);
+  });
+
+  it('doubles the wait of a queue entry from 5 minutes up to an hour', async () => {
+    const org = await purgeableOrg('steps', 'agent-steps');
+    expect(await purge(org)).toBe(0);
+    failFor[org] = new ExternalAgentHttpError(409, 'not listed as gone', { errorCode: 'agent_not_confirmed_gone', retryable: true });
+    const minutes: number[] = [];
+    for (let i = 0; i < 6; i += 1) {
+      await makeDue();
+      await pass();
+      minutes.push(Math.round(Number((await sqlAdmin<{ m: string }>(`SELECT extract(epoch FROM next_attempt_at - now()) / 60 AS m FROM ludy_kernel.coworker_agent_end`)).rows[0]?.m)));
+    }
+    expect(minutes).toEqual([5, 10, 20, 40, 60, 60]);
   });
 });
