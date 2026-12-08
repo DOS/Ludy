@@ -1,0 +1,119 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// UI tests for turning a coworker on from the AI team screen (#7319): one row per chat coworker with its status, the two id
+// fields, the grant id shown masked and never in full, the empty-keeps-saved rule, and the pure helpers.
+import { QueryClientProvider } from '@tanstack/react-query';
+import { readFileSync } from 'node:fs';
+import { renderToStaticMarkup } from 'react-dom/server';
+import { IntlProvider } from 'use-intl';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { en } from '../src/i18n/messages/en.ts';
+import { vi as viMessages } from '../src/i18n/messages/vi.ts';
+import { catalog } from '../src/i18n/runtime.ts';
+import type { CoworkerEntitlementView } from '../src/lib/coworker-chat.ts';
+
+const state = vi.hoisted(() => ({ qc: null as unknown as import('@tanstack/react-query').QueryClient }));
+const ORG = '01900000-0000-7000-8000-0000000000a1';
+const GRANT = 'grant-secret-1234567890';
+
+vi.mock('@tanstack/react-router', () => ({ useParams: () => ({ slug: 'demo' }) }));
+vi.mock('../src/lib/api.ts', async () => {
+  const { QueryClient: QC } = await import('@tanstack/react-query');
+  state.qc = new QC();
+  const node = (path: string[]): unknown =>
+    new Proxy(() => undefined, {
+      get: (_t, prop: string) => {
+        if (prop === 'queryOptions') return () => ({ queryKey: path, queryFn: () => Promise.reject(new Error('not fetched')) });
+        if (prop === 'mutationOptions') return () => ({ mutationFn: () => Promise.resolve({}) });
+        if (prop === 'key') return () => path;
+        return node([...path, prop]);
+      },
+    });
+  return { client: node([]), orpc: node([]), queryClient: state.qc, errorMessage: (e: unknown) => String(e), takeOrgLeftNotice: () => null };
+});
+
+const { CoworkerEntitlements, entitlementState } = await import('../src/components/coworker-entitlements.tsx');
+const { isValidExternalId, maskGrantId } = await import('../src/lib/coworker-chat.ts');
+
+function ent(over: Partial<CoworkerEntitlementView> = {}): CoworkerEntitlementView {
+  return { id: '01900000-0000-7000-8000-0000000000b1', coworkerKey: 'gm', status: 'active', externalAgentId: 'agent-vy-1', externalGrantId: GRANT, updatedAt: '2026-12-08T01:00:00.000Z', updatedBy: null, ...over };
+}
+
+function render(coworkers: CoworkerEntitlementView[], opts: { enabled?: boolean; locale?: 'vi' | 'en' } = {}): string {
+  const locale = opts.locale ?? 'vi';
+  state.qc.setQueryData(['me', 'get'], { orgs: [{ orgId: ORG, slug: 'demo', name: 'Demo', role: 'owner' }] });
+  state.qc.setQueryData(['coworker-chat', 'coworkers', ORG], { enabled: opts.enabled ?? true, coworkers });
+  return renderToStaticMarkup(
+    <QueryClientProvider client={state.qc}>
+      <IntlProvider locale={locale} messages={catalog(locale)}>
+        <CoworkerEntitlements />
+      </IntlProvider>
+    </QueryClientProvider>,
+  );
+}
+
+describe('turning a coworker on from the AI team screen (#7319)', () => {
+  beforeEach(() => state.qc.clear());
+
+  it('shows one row per chat coworker (Vy, Ly, Dy, Uy, not Hy) with both fields, in both languages', () => {
+    for (const locale of ['vi', 'en'] as const) {
+      const html = render([], { locale });
+      expect(html.match(/data-testid="coworker-entitlement-row"/g)).toHaveLength(4);
+      for (const name of ['Vy', 'Ly', 'Dy', 'Uy']) expect(html).toContain(`>${name}<`);
+      expect(html).not.toContain('>Hy<');
+      expect(html.match(/data-testid="coworker-entitlement-agent"/g)).toHaveLength(4);
+      expect(html.match(/data-testid="coworker-entitlement-grant"/g)).toHaveLength(4);
+      expect(html).toContain((locale === 'vi' ? viMessages : en).agents.entitlements.title);
+    }
+  });
+
+  it('names the status: off, created but not ready, on and paused', () => {
+    const html = render([
+      ent({ coworkerKey: 'gm' }),
+      ent({ coworkerKey: 'finance', status: 'disabled', externalGrantId: null }),
+      ent({ coworkerKey: 'sales', status: 'suspended' }),
+    ]);
+    for (const label of ['Đang bật', 'Đã tạo, chưa sẵn sàng', 'Tạm dừng', 'Chưa bật']) expect(html).toContain(`>${label}<`);
+    expect(html).toContain(viMessages.agents.entitlements.preparingHint);
+  });
+
+  it('never shows a grant id in full: masked after saving, the field password type and empty', () => {
+    const html = render([ent()]);
+    expect(html).not.toContain(GRANT);
+    expect(html).toContain('••••7890');
+    expect(html).toContain('type="password"');
+    expect(html).toContain(viMessages.agents.entitlements.grantNone);
+  });
+
+  it('shows the saved agent id in its field, and says when the system has no coworker gateway', () => {
+    expect(render([ent()])).toContain('value="agent-vy-1"');
+    expect(render([], { enabled: false })).toContain(viMessages.agents.entitlements.gatewayOff);
+    expect(render([], { enabled: true })).not.toContain(viMessages.agents.entitlements.gatewayOff);
+  });
+
+  it('classifies the state and masks and validates ids', () => {
+    expect(entitlementState(undefined)).toBe('off');
+    expect(entitlementState(ent())).toBe('active');
+    expect(entitlementState(ent({ status: 'disabled', externalGrantId: null }))).toBe('preparing');
+    expect(entitlementState(ent({ status: 'suspended' }))).toBe('suspended');
+    expect(entitlementState(ent({ status: 'disabled', externalAgentId: null, externalGrantId: null }))).toBe('off');
+    expect(maskGrantId(null)).toBeNull();
+    expect(maskGrantId('short')).toBe('••••');
+    expect(maskGrantId(GRANT)).toBe('••••7890');
+    expect(isValidExternalId(' agent-1 ')).toBe(true);
+    expect(isValidExternalId('   ')).toBe(false);
+    expect(isValidExternalId('a'.repeat(129))).toBe(false);
+    expect(isValidExternalId('bad\u0007id')).toBe(false);
+  });
+
+  it('is wired for owners and admins only and sends the saved grant id when the field is empty', () => {
+    const page = readFileSync(new URL('../src/routes/agents.tsx', import.meta.url), 'utf8');
+    expect(page).toContain('{perms.manage && <CoworkerEntitlements />}');
+    const src = readFileSync(new URL('../src/components/coworker-entitlements.tsx', import.meta.url), 'utf8');
+    expect(src).toContain("grantId.trim() !== '' ? grantId.trim() : (entitlement?.externalGrantId ?? '')");
+    expect(src).toContain("status: 'active'");
+    expect(src).toContain("status: 'disabled'");
+    expect(src).toContain("queryKey: ['coworker-chat', 'coworkers', orgId]");
+    const lib = readFileSync(new URL('../src/lib/coworker-chat.ts', import.meta.url), 'utf8');
+    expect(lib).toContain("method: 'PUT'");
+  });
+});
