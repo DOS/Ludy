@@ -2791,6 +2791,8 @@ export function createRpcHandler(
               ),
             ),
           ),
+          chatStatus: os.hr.payroll.payslips.chatStatus.handler(hrQuery('hr.payslip.chat_status')),
+          chatNotify: os.hr.payroll.payslips.chatNotify.handler(hrCommand('hr.payslip.chat_notify')),
         },
       },
       policies: {
