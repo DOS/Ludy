@@ -7,7 +7,7 @@ import type { Database, Db } from '@ludy/db';
 import { isBankFeedProviderId, MINUTES_PUBLISHED_EVENT, PROJECT_AUTOMATION_WAKE_EVENT, PROPOSAL_DECIDED_EVENT, SUMMARY_READY_EVENT, TRACKER_ALERT_EVENT, vietnamToday } from '@ludy/kernel-contract';
 import { DomainError, inboundKey, moduleOffOf, type AgentProgram, type BlobStore, type CredentialBroker, type Runtime } from '@ludy/kernel-runtime';
 import { KERNEL_NOTIFYING_EVENTS, PUSH_EVENTS, MCP_ENGAGE_READS_NOTICE_SWEEP_MS, MCP_PROPOSAL_NOTICE_SWEEP_MS, PROPOSAL_NUDGE_SWEEP_MS, TODAY_MAIL_SWEEP_MS, runAgentWake, sweepMcpEngageReadsNotices, sweepMcpProposalNotices, sweepProposalNudges, sweepTodayMail, type SealedChannelCredential, type UsageLimits } from '@ludy/kernel';
-import { aiDocumentFailure, type AdsCampaignWriter, type ConversationWriter, type InboxReader, type InvoiceReader } from '@ludy/agent';
+import { NOOP_AGENT_PROVISIONING_PORT, aiDocumentFailure, type AdsCampaignWriter, type AgentProvisioningPort, type ConversationWriter, type InboxReader, type InvoiceReader } from '@ludy/agent';
 import type { CalendarAdapter, ConversationAdapter, MeetingPlatformAdapter, Publisher, Refresher, ShippingCarrierAdapter } from '@ludy/channel';
 import type { OrderShipmentWorkerPayload } from '@ludy/mod-crm';
 import { postMessage, type WebhookTarget } from './alert.ts';
@@ -85,6 +85,7 @@ import { createShredRefSync, pruneStaleBriefDrafts, pruneStaleCalendarAgenda, re
 import { CRM_BOOKING_PREP_CRON, CRM_DEAL_STALE_CRON, CRM_IMPORT_EXPIRE_CRON, raiseCrmNextSteps, sweepBookingPrep, sweepBookingPrepEnded, sweepCrmImports } from './crm-worker.ts';
 import { MEMBER_VY_SWEEP_CRON, MEMBER_VY_SWEEP_EXPIRE_SECONDS, MEMBER_VY_SWEEP_TZ, sweepMemberVyFormerMembers, sweepMemberVyResults } from './member-vy-worker.ts';
 import { MEMBER_VY_RUNS_SWEEP_CRON, runMemberVyRunsSweep } from './member-vy-runs-sweep.ts';
+import { COWORKER_PROVISION_SWEEP_CRON, COWORKER_PROVISION_SWEEP_EXPIRE_SECONDS, sweepCoworkerProvisioning } from './coworker-provision-worker.ts';
 import { WAKE_JOB_EXPIRE_SECONDS, WAKE_RETRY_DELAY_SECONDS, WAKE_RETRY_LIMIT, runWakeDelivery, type WakeJob } from './mcp-wake.ts';
 import { wakeMinutesPublished } from './mcp-wake-minutes.ts';
 import { wakeProposalDecided } from './mcp-wake-proposal.ts';
@@ -901,6 +902,8 @@ export interface WorkerDeps {
   meetingsImportMediaInputBytes?: number;
   // Vy's reply drafts (CV8, #2310): the model that reads a conversation's text and writes a draft; null runs without AI (a draft asked for is settled as none).
   conversationWriter?: Pick<ConversationWriter, 'draft'> | null;
+  // Org provisioning (#7278): makes an org's default Vy at the agent gateway and ends a disabled one; null or the no-op port runs without it (the sweep is not scheduled).
+  agentProvisioning?: AgentProvisioningPort | null;
   // The AI coworker's campaign drafts (ads W1b, #2295): the model that reads a member's brief and writes the creative part of a campaign; null runs without
   // AI (a request is settled as none with the code AI_OFF).
   adsCampaignWriter?: Pick<AdsCampaignWriter, 'draft'> | null;
@@ -2342,6 +2345,29 @@ export async function startWorker(deps: WorkerDeps): Promise<() => Promise<void>
     if (done.closed + done.failures > 0) console.log(`[member-vy-runs-sweep] closed ${done.closed}, failures ${done.failures}`);
   });
   await boss.schedule(QUEUES.memberVyRunsSweep, MEMBER_VY_RUNS_SWEEP_CRON, null, { tz: MEMBER_VY_SWEEP_TZ });
+  // Org provisioning (#7278, plan ludy-cloud-dos-claw.md): every 5 minutes, the default Vy of a new org is made at the agent gateway and the agent of a disabled entitlement is ended, through the
+  // provisioning port. Only where AGENT_GATEWAY_URL is set (the no-op port makes no call, so nothing is scheduled). One sweep at a time across worker processes, by a session advisory lock.
+  if (deps.agentProvisioning && deps.agentProvisioning !== NOOP_AGENT_PROVISIONING_PORT) {
+    await boss.work(QUEUES.coworkerProvisionSweep, { batchSize: 1 }, async () => {
+      const port = deps.agentProvisioning;
+      if (!port) return;
+      await deps.workerDb.connection().execute(async (db) => {
+        const { rows: lock } = await sql<{ locked: boolean }>`SELECT pg_catalog.pg_try_advisory_lock(pg_catalog.hashtextextended('ludy.coworker-provision', 0)) AS locked`.execute(db);
+        if (!lock[0]?.locked) return;
+        try {
+          const pass = await sweepCoworkerProvisioning({ runtime: deps.runtime, workerDb: deps.workerDb, port });
+          if (pass.provisioned > 0 || pass.removed > 0 || pass.failed > 0) {
+            console.log(`[coworker-provision] provisioned ${pass.provisioned}, removed ${pass.removed}, failed ${pass.failed}${pass.stopped ? ', pass stopped by the gateway' : ''}`);
+          }
+        } finally {
+          await sql`SELECT pg_catalog.pg_advisory_unlock(pg_catalog.hashtextextended('ludy.coworker-provision', 0))`.execute(db);
+        }
+      });
+    });
+    await boss.schedule(QUEUES.coworkerProvisionSweep, COWORKER_PROVISION_SWEEP_CRON, null, { tz: MEMBER_VY_SWEEP_TZ, expireInSeconds: COWORKER_PROVISION_SWEEP_EXPIRE_SECONDS });
+  } else {
+    await dropCron(QUEUES.coworkerProvisionSweep);
+  }
 
   // The wake-up webhook of an MCP grant (ADR-0051 decision 4, #3024): a sweep every minute stores and hands over what is due (mcp-wake-sweep.ts), and one job per delivery posts
   // it to the receiver the org set (mcp-wake.ts). Without a credential key no secret can be opened, so neither runs and nothing is sent; the queue's retries are bounded.

@@ -13,13 +13,16 @@ import {
   EmailWriter,
   InboxReader,
   InvoiceExtractor,
+  NOOP_AGENT_PROVISIONING_PORT,
   NOOP_EXTERNAL_AGENT_CHAT_PORT,
   SchedulingReader,
   SignAiReader,
   SocialWriter,
   TodayWriter,
   WeeklyWriter,
+  createAgentProvisioningHttpClient,
   createExternalAgentHttpClient,
+  type AgentProvisioningPort,
   type ExternalAgentChatPort,
   type InvoiceReader,
 } from '@ludy/agent';
@@ -276,6 +279,8 @@ export interface KernelAdapters {
   partyTaxLookup?: PartyTaxLookupOptions | null;
   // External AI coworker chat port (#5682); defaults to NOOP_EXTERNAL_AGENT_CHAT_PORT when AGENT_GATEWAY_URL is unset.
   externalAgentChat?: ExternalAgentChatPort | null;
+  // Org provisioning port (#7278): creates an org's default Vy at the agent gateway and ends it when the entitlement is disabled; defaults to NOOP_AGENT_PROVISIONING_PORT (no call) when AGENT_GATEWAY_URL is unset.
+  agentProvisioning?: AgentProvisioningPort | null;
 }
 
 export type ResolvedAdapters = Required<KernelAdapters>;
@@ -1068,6 +1073,8 @@ export function createKernel(config: Config, adapters: KernelAdapters): Kernel {
     externalAgentChat:
       adapters.externalAgentChat ??
       (config.externalAgentGateway ? createExternalAgentHttpClient(config.externalAgentGateway) : NOOP_EXTERNAL_AGENT_CHAT_PORT),
+    agentProvisioning:
+      adapters.agentProvisioning ?? (config.externalAgentGateway ? createAgentProvisioningHttpClient(config.externalAgentGateway) : NOOP_AGENT_PROVISIONING_PORT),
   };
 
   function buildRuntime(
@@ -1387,6 +1394,7 @@ export function createKernel(config: Config, adapters: KernelAdapters): Kernel {
             store,
             extractor: resolved.ai,
             conversationWriter: resolved.conversationWriter,
+            agentProvisioning: resolved.agentProvisioning,
             adsCampaignWriter: resolved.adsCampaignWriter,
             bookingBriefReader: resolved.inboxReader?.meetingBrief ? { meetingBrief: resolved.inboxReader.meetingBrief.bind(resolved.inboxReader) } : null,
             meetingsBriefWriter: resolved.summaryModel ? createMeetingsBriefWriter(resolved.summaryModel) : null,
@@ -1628,6 +1636,7 @@ export function defaultAdapters(config: Config): KernelAdapters {
     // crove-local: the vault keyed by CREDENTIAL_KEY or CREDENTIAL_KEY_FILE; none without a key (ADR-0025).
     broker: createCredentialBroker(config),
     externalAgentChat: config.externalAgentGateway ? createExternalAgentHttpClient(config.externalAgentGateway) : NOOP_EXTERNAL_AGENT_CHAT_PORT,
+    agentProvisioning: config.externalAgentGateway ? createAgentProvisioningHttpClient(config.externalAgentGateway) : NOOP_AGENT_PROVISIONING_PORT,
   };
 }
 
