@@ -5,7 +5,7 @@
 import { randomUUID } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import pg from 'pg';
-import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createDb, createPool } from '@ludy/db';
 import { migrate, setRolePasswords } from '@ludy/db/migrate';
 import { createOrg, kernelCommands, kernelQueries, upsertIdentity } from '@ludy/kernel';
@@ -301,5 +301,75 @@ suite('the series nudge (#3542)', () => {
     // A person cannot run it, nor read what the sweep reads.
     expect(await refuses(appRuntime.execute('meetings.series.nudge', args, { actor: { type: 'user', userId: users.lan as string, aal: 'aal1' }, orgId }))).toMatch(/FORBIDDEN|ACCESS|NOT_ALLOWED/);
     await expect((pools[0] as pg.Pool).query('SELECT * FROM ludy_meetings.series_nudges_due(10)')).rejects.toThrow(/permission denied/);
+  });
+
+  // #7450: the branches of the definer's previous-meeting rule and of its calendar and text-period clauses that no other test would catch if they were removed.
+  it('nudges the recorder of the previous meeting too, though they have no reader row', async () => {
+    const series = randomUUID();
+    // `meeting` is recorded by `rec` and given no readers here: only the recorder branch (`m.recorder_user_id = u.user_id`) can find it for them.
+    const earlier = await meeting(-300, [], series);
+    await item(earlier, 'Việc của người ghi', { task: 'todo', parsed: 'rec' });
+    await calendarEvent('rec', 15, series);
+    expect(await sweep()).toEqual({ found: 1, sent: 1, failures: 0 });
+    const got = await notices('rec');
+    expect(got).toHaveLength(1);
+    expect(got[0]).toMatchObject({ subject_id: earlier, detail: { count: '1' } });
+  });
+
+  it('does not nudge from a calendar the member switched off (read_events), and does again when it is switched on', async () => {
+    const series = randomUUID();
+    const earlier = await meeting(-300, ['lan'], series);
+    await item(earlier, 'Việc mở', { task: 'todo' });
+    const connectionId = await calendarEvent('lan', 15, series);
+    await sqlAdmin('UPDATE ludy_kernel.calendar_connection SET read_events = false WHERE org_id = $1 AND id = $2', [orgId, connectionId]);
+    expect(await sweep()).toEqual({ found: 0, sent: 0, failures: 0 });
+    expect(await notices()).toHaveLength(0);
+    await sqlAdmin('UPDATE ludy_kernel.calendar_connection SET read_events = true WHERE org_id = $1 AND id = $2', [orgId, connectionId]);
+    expect(await sweep()).toEqual({ found: 1, sent: 1, failures: 0 });
+  });
+
+  it('does not nudge about a previous meeting whose text period has ended, though the nightly purge has not run', async () => {
+    const series = randomUUID();
+    const earlier = await meeting(-300, ['lan'], series);
+    await item(earlier, 'Việc mở', { task: 'todo' });
+    await calendarEvent('lan', 15, series);
+    await sqlAdmin('UPDATE ludy_meetings.meeting SET text_retention_date = current_date - 2 WHERE org_id = $1 AND id = $2', [orgId, earlier]);
+    expect(await sweep()).toEqual({ found: 0, sent: 0, failures: 0 });
+    expect(await notices()).toHaveLength(0);
+    // The same meeting with its period still running is nudged: the date was the only difference.
+    await sqlAdmin('UPDATE ludy_meetings.meeting SET text_retention_date = current_date + 5 WHERE org_id = $1 AND id = $2', [orgId, earlier]);
+    expect(await sweep()).toEqual({ found: 1, sent: 1, failures: 0 });
+  });
+
+  it('goes on with the other members when the command fails for one: the failure is counted, the rest are told', async () => {
+    const series = randomUUID();
+    const earlier = await meeting(-300, ['lan', 'nam', 'other'], series);
+    for (const who of ['lan', 'nam', 'other']) {
+      await item(earlier, `Việc của ${who}`, { task: 'todo', parsed: who });
+      await calendarEvent(who, 15, series);
+    }
+    // The worker's runtime, but the nudge command of Lan always fails (and its one retry too).
+    const failing = new Proxy(worker, {
+      get(target, prop) {
+        if (prop === 'execute') {
+          return (name: string, input: { userId?: string }, options: unknown) =>
+            name === 'meetings.series.nudge' && input.userId === users.lan ? Promise.reject(new Error('boom')) : (target.execute.bind(target) as unknown as (...args: unknown[]) => Promise<unknown>)(name, input, options);
+        }
+        const value = Reflect.get(target, prop, target) as unknown;
+        return typeof value === 'function' ? (value as (...args: unknown[]) => unknown).bind(target) : value;
+      },
+    });
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    try {
+      expect(await runMeetingsSeriesNudgeSweep({ runtime: failing, workerDb })).toEqual({ found: 3, sent: 2, failures: 1 });
+    } finally {
+      warn.mockRestore();
+    }
+    expect(await notices('lan')).toHaveLength(0);
+    expect(await notices('nam')).toHaveLength(1);
+    expect(await notices('other')).toHaveLength(1);
+    // The next pass, with the command working, tells Lan (nothing was written for her) and nobody twice.
+    expect(await sweep()).toEqual({ found: 1, sent: 1, failures: 0 });
+    expect(await notices()).toHaveLength(3);
   });
 });
