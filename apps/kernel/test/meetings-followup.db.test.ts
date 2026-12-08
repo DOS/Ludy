@@ -12,7 +12,7 @@ import { migrate, setRolePasswords } from '@ludy/db/migrate';
 import { createOrg, kernelCommands, kernelQueries, upsertIdentity } from '@ludy/kernel';
 import { FOLLOWUP_SENDS_PER_MEETING_PER_DAY, type FollowupDraft, type FollowupSent, type TranslationSource } from '@ludy/kernel-contract';
 import { Runtime } from '@ludy/kernel-runtime';
-import { meetingsCommands, meetingsQueries } from '@ludy/mod-meetings';
+import { meetingsCommands, meetingsQueries, setSummaryEnabled } from '@ludy/mod-meetings';
 import { renderFollowupMail } from '../src/followup-mail.ts';
 import { TEST_MANIFESTS } from './invariant/fixtures/manifests.ts';
 
@@ -133,6 +133,32 @@ suite('the follow-up email of a meeting (#2590)', () => {
     // Nobody but the recorder reads a draft of the follow-up.
     expect(await refuses(query('attendee', 'meetings.followup.draft', { meetingId: m }))).toBe('FORBIDDEN');
     expect(await refuses(query('other', 'meetings.followup.draft', { meetingId: m }))).toBe('MEETING_NOT_FOUND');
+  });
+
+  // #7449: a meeting past its text date is gone for everyone (openMeeting), though the nightly purge may not have run yet: the recorder can neither draft, send nor start Vy's note on it.
+  it('refuses the draft, the send and the Vy note of a meeting whose text period has ended, and queues no mail', async () => {
+    const m = await seedPublished(['attendee']);
+    const draft = await query<FollowupDraft>('recorder', 'meetings.followup.draft', { meetingId: m });
+    await sqlAdmin(`UPDATE ludy_meetings.meeting SET text_retention_date = (timezone('Asia/Ho_Chi_Minh', now()))::date WHERE id = $1`, [m]);
+    expect(await refuses(query('recorder', 'meetings.followup.draft', { meetingId: m }))).toBe('MEETING_NOT_FOUND');
+    expect(
+      await refuses(
+        exec(
+          'recorder',
+          'meetings.followup.send',
+          { meetingId: m, factsKey: draft.factsKey, subject: 'Tóm tắt cuộc họp', ...WORDS, recipients: ['attendee@followup.test'], confirmedOutsiders: [], confirmRepeat: false, fromVy: false, reviewed: false },
+          randomUUID(),
+        ),
+      ),
+    ).toBe('MEETING_NOT_FOUND');
+    // Vy's note: the switch is on for this check, so the refusal is the meeting's and not "Vy is off". It comes before any run starts.
+    setSummaryEnabled(true);
+    try {
+      expect(await refuses(exec('recorder', 'meetings.followup.note_start', { meetingId: m }))).toBe('MEETING_NOT_FOUND');
+    } finally {
+      setSummaryEnabled(false);
+    }
+    expect(await mails(m)).toEqual([]);
   });
 
   it('queues one mail per recipient from the published facts, audits counts only, and stores nothing before the click', async () => {
