@@ -181,7 +181,6 @@ export const usageDefer = defineCommand({
 // A file the org already stores in ludy_kernel.file adds nothing (the blob is content addressed); a caller that writes
 // elsewhere (the sign .docx is a tmp blob, not a file row) does not pass the hash, so each of its uploads counts. It fails closed: any error, and a count
 // that cannot be read, refuse the upload because the blob is written only after this returns.
-export const UPLOAD_LIMIT_CODE = 'UPLOAD_LIMIT_REACHED';
 export const DEFAULT_UPLOAD_BYTES_PER_DAY = String(10_240 * 1024 * 1024);
 const UPLOAD_MEMBERS = ['owner', 'admin', 'member'] as const;
 
@@ -229,12 +228,12 @@ export function admitUploadCommand(limitBytes: string = DEFAULT_UPLOAD_BYTES_PER
       if (!row) throw new DomainError('INTERNAL', 500, 'Lỗi hệ thống');
       const limitMb = megabytes(limitBytes);
       if (input.sizeBytes > Number(limitBytes)) {
-        throw new DomainError(UPLOAD_LIMIT_CODE, 429, `Tệp lớn hơn giới hạn tải lên của tổ chức (${limitMb} MB trong 24 giờ)`, { rule: 'upload_bytes_per_day', limitMb: Number(limitMb), usedMb: Number(megabytes(row.used)), retryAfterSeconds: null });
+        throw new DomainError('UPLOAD_LIMIT_REACHED', 429, `Tệp lớn hơn giới hạn tải lên của tổ chức (${limitMb} MB trong 24 giờ)`, { rule: 'upload_bytes_per_day', limitMb: Number(limitMb), usedMb: Number(megabytes(row.used)), retryAfterSeconds: null });
       }
       if (BigInt(row.used.split('.')[0] ?? '0') + BigInt(input.sizeBytes) > BigInt(limitBytes)) {
         const wait = row.wait_seconds ?? USAGE_WINDOW_HOURS * 3600;
         throw new DomainError(
-          UPLOAD_LIMIT_CODE,
+          'UPLOAD_LIMIT_REACHED',
           429,
           `Tổ chức đã tải lên đủ ${limitMb} MB trong 24 giờ qua; hãy thử lại sau ${waitText(wait)}`,
           { rule: 'upload_bytes_per_day', limitMb: Number(limitMb), usedMb: Number(megabytes(row.used)), retryAfterSeconds: wait },

@@ -29364,6 +29364,7 @@ export const en = {
         ingest: 'Take in a file',
         reextract: 'Read a file again',
         upload: {
+          admit: "Check an upload against the organization's daily upload limit",
           begin: 'Start a file upload',
           claim: 'Complete a file upload',
         },
