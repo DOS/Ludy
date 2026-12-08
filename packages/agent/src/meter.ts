@@ -237,6 +237,9 @@ export const AI_FEATURES = {
   'projects.automation_vy_suggest': 'projects',
   // Vy's weekly Goal check-in draft (#7215, Wave 15D Slice 3): <<< >>> fenced goal context, 3-bullet summary + suggested health with 100% deterministic AI-off fallback; human edits and submits projects.goal.checkin.
   'projects.goal_checkin_draft': 'projects',
+  // Vy's custom field schema advisor & smart empty-field auto-fill (#7606, Wave 15F Slice 3): <<< >>> fenced project/task context, strict typed validation, 100% deterministic AI-off fallback, read-only suggestions only.
+  'projects.custom_fields_schema_suggest': 'projects',
+  'projects.custom_fields_fill_suggest': 'projects',
   // Ly's pseudonymized recruiting screening brief and interview focus questions (#3403 Stage 3 slice 3b-1 / #3413): reads alias C1, role facts, readiness flags, and scrubbed untrusted notes only; never decides hire or reject.
   'hr.recruiting_brief': 'hr',
   // Ly's pseudonymized JD-CV criteria screening explainer (#6972 Stage 14B S14-2): reads alias C1, deterministic match %, criteria breakdown, and optional scrubbed notes only; never auto-rejects or disqualifies.

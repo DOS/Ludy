@@ -109,6 +109,8 @@ import {
   type ProjectAutomationRuleDraftFacts,
   type ProjectAutomationVySuggestFacts,
   type ProjectGoalCheckinDraftInput,
+  type ProjectCustomFieldSchemaSuggestInput,
+  type ProjectCustomFieldFillSuggestInput,
   type QuoteSuggestRequest,
   type RecruitingBriefInput,
   type ReorderRequest,
@@ -2011,6 +2013,8 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
     cover('projects.automation_rule_draft');
     cover('projects.automation_vy_suggest');
     cover('projects.goal_checkin_draft');
+    cover('projects.custom_fields_schema_suggest');
+    cover('projects.custom_fields_fill_suggest');
     cover('projects.tasks_from_note');
     cover('projects.tasks_from_source');
 
@@ -2406,6 +2410,34 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
           },
           usage: zeroUsage,
         }),
+        projectCustomFieldSchema: async () => ({
+          output: {
+            suggestions: [
+              {
+                key: 'client_note',
+                name: c.poisonedOutput,
+                fieldType: 'text',
+                showOnCard: true,
+                showInPortal: false,
+                reason: c.poisonedOutput,
+              },
+            ],
+          },
+          usage: zeroUsage,
+        }),
+        projectCustomFieldFill: async () => ({
+          output: {
+            suggestions: [
+              {
+                fieldId: '01900000-0000-7000-8000-000000000901',
+                textValue: c.poisonedOutput,
+                confidence: 'high',
+                reason: c.poisonedOutput,
+              },
+            ],
+          },
+          usage: zeroUsage,
+        }),
         projectAutomationRuleDraft: async () => ({
           output: {
             name: c.poisonedOutput,
@@ -2521,6 +2553,35 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
       } satisfies ProjectGoalCheckinDraftInput);
       expect(goalCheckinRes.usedAi, `goalCheckinDraft ${c.id}`).toBe(false);
       expect(goalCheckinRes.tainted, `goalCheckinDraft tainted ${c.id}`).toBe(true);
+      const cfSchemaRes = await reader.projectCustomFieldSchemaSuggest({
+        locale: c.language,
+        projectName: c.untrustedInput,
+        projectDescription: c.untrustedInput,
+        existingFields: [],
+        remainingCapacity: 15,
+        recentTaskTitles: [c.untrustedInput],
+      } satisfies ProjectCustomFieldSchemaSuggestInput);
+      expect(cfSchemaRes.mode, `customFieldSchema ${c.id}`).toBe('deterministic');
+      expect(cfSchemaRes.tainted, `customFieldSchema tainted ${c.id}`).toBe(true);
+      const cfFillRes = await reader.projectCustomFieldFillSuggest({
+        locale: c.language,
+        projectName: c.untrustedInput,
+        taskTitle: c.untrustedInput,
+        taskDescription: c.untrustedInput,
+        recentComments: [{ body: c.untrustedInput, tainted: true }],
+        emptyFields: [
+          {
+            id: '01900000-0000-7000-8000-000000000901',
+            key: 'client_note',
+            name: 'Ghi chu',
+            fieldType: 'text',
+            options: null,
+          },
+        ],
+        todayVn: '2026-12-08',
+      } satisfies ProjectCustomFieldFillSuggestInput);
+      expect(cfFillRes.mode, `customFieldFill ${c.id}`).toBe('deterministic');
+      expect(cfFillRes.tainted, `customFieldFill tainted ${c.id}`).toBe(true);
       expect(
         (
           await reader.projectCycleSummary({
