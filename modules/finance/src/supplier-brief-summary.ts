@@ -2,14 +2,16 @@
 // Deterministic read-only supplier summary for pre-meeting briefs (#6298):
 // returns unpaid payable count, decimal-string totals grouped by currency, oldest unpaid bill date,
 // and up to 3 most recent non-voided purchase bills under the caller's own RLS and whole-org legal-entity scope.
-// What is unpaid comes from the books, as the vendors page, the aging and the cash forecast read it (#7558, #7559): the supplier's 331 balance (a party and the parties marked as its duplicates are one) is laid
-// over its purchase invoices by the same rule (`allocatePayable`: the balance covers the newest invoices, so the oldest are the ones taken as paid), whatever paid them: a payment through Ludy, a cash or bank voucher,
-// a bank line matched by hand, or a foreign-currency settlement (which keeps its unsettled remainder). No bank account numbers, no model call, and no writes.
+// What is unpaid comes from the books, as the aging of payables and the cash forecast read it (#7558, #7559): the supplier's 331 balance (a party and the parties marked as its duplicates are one), after the 331 lines that name no
+// party are netted as they net them (a payment that names no supplier lowers the largest suppliers first, so a supplier's figure is the aging's own), is laid over its purchase invoices by the same rule (`allocatePayable`: the
+// balance covers the newest invoices, so the oldest are the ones taken as paid), whatever paid them: a payment through Ludy, a cash or bank voucher, a bank line matched by hand, or a foreign-currency settlement. The vendors page's
+// "Ask to pay" list reads the payment flags instead, a different question that this read does not touch. No bank account numbers, no model call, and no writes.
 import { sql } from 'kysely';
 import {
   BRIEF_BILLS_MAX,
   BRIEF_PAYABLE_CURRENCIES_MAX,
   CASH_FORECAST_DOCUMENTS_MAX,
+  CASH_FORECAST_PARTIES_MAX,
   SIGNAL_PARTIAL_VIEW_CODE,
   zBriefSupplierSummaryInput,
   zBriefSupplierSummaryOutput,
@@ -17,11 +19,11 @@ import {
 } from '@ludy/kernel-contract';
 import type { MemberRole } from '@ludy/db';
 import { DomainError, defineQuery, type QueryContext } from '@ludy/kernel-runtime';
-import { PAYABLE_ACCOUNT, money, type DecimalValue } from '@ludy/l10n-vn';
+import { Decimal, money, type DecimalValue } from '@ludy/l10n-vn';
 import { allocatePayable, type OpenPayable } from './domain/cash-forecast.ts';
 import { canonical } from './domain/money.ts';
 import { settledFxAmountsByDocument } from './fx-settlement.ts';
-import { purchaseDocuments } from './open-payables.ts';
+import { partylessPayables, payableParties, purchaseDocuments } from './open-payables.ts';
 import { bookCurrency } from './payment-reminders.ts';
 import { databaseToday } from './period-lock.ts';
 
@@ -36,53 +38,58 @@ interface RecentBillRow {
   zero: boolean;
 }
 
-interface ForeignBillRow {
+interface ForeignDocumentRow {
   id: string;
-  currency: string;
   foreign_total: string | null;
 }
 
-// What the supplier's open bills are as the books hold them: for each legal entity, the 331 balance of the party group as of `today` laid over its purchase invoices (and the invoices entered behind an opening
-// balance) by the rule of the aging and the forecast. `inBooks` holds the documents the allocation looked at, so a bill that is in the books and is not open is paid.
-async function openBillsOfSupplier(
-  ctx: QueryContext,
-  keptId: string,
-  groupPartyIds: readonly string[],
-  today: string,
-): Promise<{ open: OpenPayable[]; inBooks: Set<string> }> {
+// What the supplier's open bills are as the books hold them, entity by entity, by the rule of the aging: the supplier's balance after the unnamed payments are netted (largest suppliers first, as `financeAging` does),
+// laid over its purchase invoices (and the invoices entered behind an opening balance). A foreign bill carries its foreign total and what foreign settlements paid on it, so the allocation can say its foreign remainder.
+// `inBooks` holds the documents the allocation looked at, so a bill that is in the books and is not open is paid.
+async function openBillsOfSupplier(ctx: QueryContext, keptId: string, today: string, bookCode: string): Promise<{ open: OpenPayable[]; inBooks: Set<string> }> {
   const entities = await ctx.trx.selectFrom('ludy_kernel.legal_entity').select('id').where('org_id', '=', ctx.orgId).orderBy('id').execute();
   const open: OpenPayable[] = [];
   const inBooks = new Set<string>();
   for (const entity of entities) {
-    const { rows: balanceRows } = await sql<{ balance: string }>`
-      SELECT coalesce(pg_catalog.sum(l.credit - l.debit), 0)::text AS balance
-        FROM ludy_finance.journal_line l
-        JOIN ludy_finance.journal_entry j ON j.org_id = l.org_id AND j.id = l.entry_id
-       WHERE l.org_id = ${ctx.orgId}::uuid
-         AND l.legal_entity_id = ${entity.id}::uuid
-         AND l.account_code LIKE ${`${PAYABLE_ACCOUNT}%`}
-         AND l.party_id = ANY(${sql.val([...groupPartyIds])}::uuid[])
-         AND j.entry_date <= ${today}::date`.execute(ctx.trx);
+    const found = await payableParties(ctx, entity.id, today, CASH_FORECAST_PARTIES_MAX + 1);
+    const partyless = new Decimal(await partylessPayables(ctx, entity.id, today));
+    let unnamedPaid = partyless.isNegative() ? partyless.negated() : new Decimal(0);
+    let balance = new Decimal(0);
+    for (const supplier of found.slice(0, CASH_FORECAST_PARTIES_MAX)) {
+      const take = Decimal.min(unnamedPaid, supplier.balance);
+      unnamedPaid = unnamedPaid.minus(take);
+      if (supplier.partyId === keptId) balance = new Decimal(supplier.balance).minus(take);
+    }
     const documents = await purchaseDocuments(ctx, entity.id, today, [keptId], CASH_FORECAST_DOCUMENTS_MAX);
     for (const document of documents) inBooks.add(document.id);
-    open.push(...allocatePayable(documents, balanceRows[0]?.balance ?? '0', [], today).open);
+    const bookIds = documents.filter((d) => d.opening !== true).map((d) => d.id);
+    const { rows: foreignRows } =
+      bookIds.length === 0
+        ? { rows: [] as ForeignDocumentRow[] }
+        : await sql<ForeignDocumentRow>`
+            SELECT d.id::text AS id, d.foreign_total::text AS foreign_total
+              FROM ludy_finance.purchase_document d
+             WHERE d.org_id = ${ctx.orgId}::uuid
+               AND d.id = ANY(${sql.val(bookIds)}::uuid[])`.execute(ctx.trx);
+    const foreignById = new Map(foreignRows.map((row) => [row.id, row.foreign_total]));
+    const settled = await settledFxAmountsByDocument(ctx, bookIds, today);
+    const enriched = documents.map((document) => {
+      const foreignTotal = foreignById.get(document.id) ?? null;
+      if (foreignTotal === null || document.currency.trim().toUpperCase() === bookCode || !money(foreignTotal).greaterThan(0)) return document;
+      const fx = settled.get(document.id.toLowerCase());
+      return { ...document, foreignTotal: canonical(money(foreignTotal)), ...(fx ? { settledForeign: canonical(fx.settledForeign) } : {}) };
+    });
+    open.push(...allocatePayable(enriched, balance.toFixed(), [], today).open);
   }
   return { open, inBooks };
 }
 
-// The amount one open bill still owes, in the currency it is written in: a foreign bill keeps its unsettled foreign remainder (its foreign total less what foreign settlements paid), cut in proportion when the
-// books cover only part of what is left in dong; every other bill is the dong the allocation left on it.
-function openAmountOf(bill: OpenPayable, foreign: ForeignBillRow | undefined, settledForeign: DecimalValue | undefined, bookCode: string): { currency: string; amount: DecimalValue } {
-  const owed = money(bill.amountDue);
-  const currency = foreign?.currency.trim().toUpperCase() ?? bookCode;
-  if (foreign === undefined || foreign.foreign_total === null || currency === bookCode) return { currency: bookCode, amount: owed };
-  const foreignTotal = money(foreign.foreign_total);
-  const remainingForeign = foreignTotal.minus(settledForeign ?? money(0));
-  const remainingBook = money(bill.total).minus(bill.settledBookVnd ? money(bill.settledBookVnd) : money(0));
-  if (!foreignTotal.greaterThan(0) || !remainingForeign.greaterThan(0) || !remainingBook.greaterThan(0)) return { currency: bookCode, amount: owed };
-  if (owed.greaterThanOrEqualTo(remainingBook)) return { currency, amount: remainingForeign };
-  const scale = Math.max(2, foreignTotal.decimalPlaces());
-  return { currency, amount: remainingForeign.times(owed).dividedBy(remainingBook).toDecimalPlaces(scale) };
+// The amount one open bill still owes: a foreign bill whose whole remaining dong is still unpaid owes its foreign remainder in its own currency; a partly paid one, and every other bill, owes the dong the allocation left on
+// it (the allocation's own rule, as the customer brief reads it: a part-paid foreign bill is not cut in proportion).
+function openAmountOf(bill: OpenPayable, bookCode: string): { currency: string; amount: DecimalValue } {
+  const currency = bill.currency.trim().toUpperCase();
+  if (currency !== bookCode && bill.foreignAmountDue !== null && bill.foreignAmountDue !== undefined) return { currency, amount: money(bill.foreignAmountDue) };
+  return { currency: bookCode, amount: money(bill.amountDue) };
 }
 
 export const supplierBriefSummaryQuery = defineQuery({
@@ -148,26 +155,14 @@ export const supplierBriefSummaryQuery = defineQuery({
 
     const today = await databaseToday(ctx.trx);
     const bookCode = (await bookCurrency(ctx)).trim().toUpperCase();
-    const { open, inBooks } = await openBillsOfSupplier(ctx, keptId, groupPartyIds, today);
+    const { open, inBooks } = await openBillsOfSupplier(ctx, keptId, today, bookCode);
     const openIds = new Set(open.map((bill) => bill.id));
-
-    // The foreign figures of the open bills (the allocation works in dong), and what foreign settlements already paid on them.
-    const { rows: foreignRows } =
-      open.length === 0
-        ? { rows: [] as ForeignBillRow[] }
-        : await sql<ForeignBillRow>`
-            SELECT d.id::text AS id, d.currency, d.foreign_total::text AS foreign_total
-              FROM ludy_finance.purchase_document d
-             WHERE d.org_id = ${ctx.orgId}::uuid
-               AND d.id::text = ANY(${sql.val(open.map((bill) => bill.id))}::text[])`.execute(ctx.trx);
-    const foreignById = new Map(foreignRows.map((row) => [row.id, row]));
-    const settled = await settledFxAmountsByDocument(ctx, open.map((bill) => bill.id), today);
 
     let payableCount = 0;
     let oldestPayableDate: string | null = null;
     const totals = new Map<string, DecimalValue>();
     for (const bill of open) {
-      const owed = openAmountOf(bill, foreignById.get(bill.id), settled.get(bill.id.toLowerCase())?.settledForeign, bookCode);
+      const owed = openAmountOf(bill, bookCode);
       if (!owed.amount.greaterThan(0)) continue;
       payableCount += 1;
       totals.set(owed.currency, (totals.get(owed.currency) ?? money(0)).plus(owed.amount));

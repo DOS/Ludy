@@ -346,6 +346,51 @@ suite("Vy's brief before a meeting (#3543)", () => {
     });
   }
 
+  // A second legal entity of the org (#7559): a supplier's bills and payments in it are laid out apart from the first one's, as the aging reads one entity at a time.
+  const newEntity = async (name: string): Promise<string> =>
+    (await sqlAdmin<{ id: string }>("INSERT INTO ludy_kernel.legal_entity (org_id, name, kind, created_by) VALUES ($1, $2, 'branch', $3) RETURNING id", [orgId, name, users.owner])).rows[0]!.id;
+  // Runs the bill and payment helpers against another legal entity, then puts the first one back.
+  async function inEntity<T>(id: string, fn: () => Promise<T>): Promise<T> {
+    const saved = entityId;
+    entityId = id;
+    try {
+      return await fn();
+    } finally {
+      entityId = saved;
+    }
+  }
+  // A 331 payment that names no supplier (a manual journal): the aging lowers the largest suppliers' balances by it, the largest first.
+  async function unnamedSupplierPayment(entryDate: string, amount: string): Promise<void> {
+    await admin(async (c) => {
+      await c.query('BEGIN');
+      try {
+        const entry = randomUUID();
+        await c.query(
+          `INSERT INTO ludy_finance.journal_entry (org_id, id, entry_date, description, source_type, source_id, legal_entity_id)
+           VALUES ($1, $2, $3::date, 'Chi trả nhà cung cấp không nêu tên', 'finance.journal_voucher', $4, $5)`,
+          [orgId, entry, entryDate, randomUUID(), entityId],
+        );
+        await c.query(
+          `INSERT INTO ludy_finance.journal_line (org_id, entry_id, line_no, account_code, debit, credit, party_id, legal_entity_id)
+           VALUES ($1, $2, 1, '331', $3::numeric, 0, NULL, $4), ($1, $2, 2, '1121', 0, $3::numeric, NULL, $4)`,
+          [orgId, entry, amount, entityId],
+        );
+        await c.query('COMMIT');
+      } catch (err) {
+        await c.query('ROLLBACK');
+        throw err;
+      }
+    });
+  }
+  // What the aging of payables says is open for one legal entity, in the book currency: the sum of its buckets.
+  const agingOpenTotal = async (legalEntityId: string): Promise<string> => {
+    const aging = await runtime.query<{ buckets: Record<string, string>; undated: string }>('finance.aging', { side: 'payable', legalEntityId }, { actor: asUser('owner'), orgId });
+    // Whole dong in these tests, so the sum is exact in BigInt.
+    return Object.values(aging.buckets)
+      .reduce((sum, amount) => sum + BigInt(amount.replace(/\.0+$/, '')), 0n)
+      .toString();
+  };
+
   async function customerReceipt(partyId: string, entryDate: string, amount: string, reversedOn?: string): Promise<void> {
     await admin(async (c) => {
       await c.query('BEGIN');
@@ -659,7 +704,7 @@ suite("Vy's brief before a meeting (#3543)", () => {
       accountNumber: ['9999', '0000', '1111'].join(''),
     });
 
-    // The oldest bill is paid by a manual cash payment of the same amount (the books take the oldest as paid, as the vendors page does), three newer bills are open (one via the duplicate party), and one bill is
+    // The oldest bill is paid by a manual cash payment of the same amount (the books take the oldest as paid, as the aging does), three newer bills are open (one via the duplicate party), and one bill is
     // voided; a sale bill on a separate customer party comes later.
     await purchaseBill(sup, 'HD-01', '2026-09-01', '5000000');
     await purchaseBill(sup, 'HD-02', '2026-11-22', '7000000');
@@ -797,6 +842,98 @@ suite("Vy's brief before a meeting (#3543)", () => {
     await reverseSupplierPayment(restSettlement, sup, '15000000', '2026-10-26');
     expect(await read()).toMatchObject({ payableCount: 1, payableTotals: [{ currency: 'USD', amount: '600' }] });
     expect(partSettlement).not.toBe(restSettlement);
+  });
+
+  it('counts a bill paid through Ludy (proposal, approval, bank settlement) as paid by the books, and an approved payment not yet settled as still owed (#7559)', async () => {
+    const sup = await party('NCC Qua Ludy');
+    await execMfa('owner', 'finance.supplier_bank_account.add', { partyId: sup, bankName: 'Vietcombank', accountHolder: 'CONG TY QUA LUDY', accountNumber: ['8888', '0000', '1111'].join('') });
+    const older = await purchaseBill(sup, 'LU-01', '2026-10-01', '6000000');
+    const newer = await purchaseBill(sup, 'LU-02', '2026-11-01', '4000000');
+    const supMeeting = await meeting('rec', 'Họp NCC qua Ludy', -15, ['lan'], null);
+    await linkParty(supMeeting, sup);
+    const read = async () => (await facts('lan', { meetingId: supMeeting })).supplier;
+
+    // The payment of the newer bill is asked for and approved: nothing is in the books yet, so both bills are owed.
+    const { proposalId } = await execMfa<{ proposalId: string }>('owner', 'kernel.proposal.request', { command: 'finance.supplier_payment.record', input: { purchaseDocumentId: newer } });
+    await execMfa('admin', 'kernel.proposal.approve', { id: proposalId, revision: 1 });
+    expect(await read()).toMatchObject({ payableCount: 2, payableTotals: [{ currency: 'VND', amount: '10000000' }], oldestPayableDate: '2026-10-01' });
+
+    // The bank settlement posts the voucher (Dr 331, Cr 112) and marks the payment paid (finance.supplier_payment.settle.record does both; the voucher is posted here by the helper). The brief follows the books: the supplier is
+    // owed 6.000.000 whichever bill the payment named, and the books lay that balance over the newest bills first, as the aging does, so the older bill is not shown as the paid one.
+    await supplierPayment(sup, '2026-11-10', '4000000');
+    await unguarded((c) => c.query("UPDATE ludy_finance.supplier_payment SET status = 'paid', paid_at = now() WHERE org_id = $1 AND purchase_document_id = $2", [orgId, newer]));
+    const supplier = await read();
+    expect(supplier).toMatchObject({ payableCount: 2, payableTotals: [{ currency: 'VND', amount: '6000000' }], oldestPayableDate: '2026-10-01' });
+    expect(supplier?.recentBills.map((b) => [b.number, b.paid])).toEqual([['LU-02', false], ['LU-01', false]]);
+    expect(older).not.toBe(newer);
+  });
+
+  it('keeps the dong of a foreign-currency bill that was paid in part in dong, as the customer brief does, and calls an over-payment nothing owed (#7558, #7559)', async () => {
+    const sup = await party('NCC Trả Dong Từng Phần');
+    await purchaseBill(sup, 'PD-01', '2026-10-01', '25000000', { currency: 'USD', foreignTotal: '1000' });
+    const supMeeting = await meeting('rec', 'Họp NCC trả dong', -15, ['lan'], null);
+    await linkParty(supMeeting, sup);
+    const read = async () => (await facts('lan', { meetingId: supMeeting })).supplier;
+    expect(await read()).toMatchObject({ payableCount: 1, payableTotals: [{ currency: 'USD', amount: '1000' }] });
+
+    // A payment in dong with no foreign settlement: the dong left on the bill is exact, the foreign amount is not (no cut in proportion), so the figure falls back to the book currency.
+    await supplierPayment(sup, '2026-10-10', '10000000');
+    expect(await read()).toMatchObject({ payableCount: 1, payableTotals: [{ currency: 'VND', amount: '15000000' }], oldestPayableDate: '2026-10-01' });
+
+    // Paid more than the bill was (an advance): the supplier is owed nothing and the bill is paid; the advance is not a negative figure.
+    await supplierPayment(sup, '2026-10-20', '20000000');
+    const over = await read();
+    expect(over).toMatchObject({ payableCount: 0, payableTotals: [], oldestPayableDate: null });
+    expect(over?.recentBills.map((b) => [b.number, b.paid])).toEqual([['PD-01', true]]);
+  });
+
+  it('lays each legal entity\'s 331 balance over that entity\'s bills apart, and adds the entities up (#7559)', async () => {
+    const second = await newEntity('Chi nhánh NCC hai pháp nhân');
+    const sup = await party('NCC Hai Pháp Nhân');
+    // First entity: an older bill of 3.000.000 paid by a voucher, a newer one of 5.000.000 owed.
+    await purchaseBill(sup, 'HP-01', '2026-09-01', '3000000');
+    await purchaseBill(sup, 'HP-02', '2026-10-01', '5000000');
+    await supplierPayment(sup, '2026-09-10', '3000000');
+    // Second entity: one bill of 7.000.000 and 2.000.000 paid, so 5.000.000 is owed there. The balance of one entity never pays the bills of the other.
+    await inEntity(second, async () => {
+      await purchaseBill(sup, 'HP-03', '2026-11-01', '7000000');
+      await supplierPayment(sup, '2026-11-05', '2000000');
+    });
+    const supMeeting = await meeting('rec', 'Họp NCC hai pháp nhân', -15, ['lan'], null);
+    await linkParty(supMeeting, sup);
+    const supplier = (await facts('lan', { meetingId: supMeeting })).supplier;
+    expect(supplier).toMatchObject({ payableCount: 2, payableTotals: [{ currency: 'VND', amount: '10000000' }], oldestPayableDate: '2026-10-01' });
+    expect(supplier?.recentBills.map((b) => [b.number, b.paid]).sort()).toEqual([['HP-01', true], ['HP-02', false], ['HP-03', false]]);
+  });
+
+  it('gives, per supplier, the amount the aging of payables reads: a plain voucher, a payment the bank settlement of Ludy posts, a payment that names no supplier, and a second supplier that takes the unnamed one (#7559)', async () => {
+    const entity = await newEntity('Chi nhánh đối chiếu sổ tuổi nợ');
+    const small = await party('NCC Đối Chiếu Nhỏ');
+    const large = await party('NCC Đối Chiếu Lớn');
+    await inEntity(entity, async () => {
+      // The small supplier: 6.000.000 + 5.000.000 + 8.000.000 owed; a plain cash voucher of 5.000.000 and the voucher that a Ludy bank settlement of the newest bill posts (8.000.000) leave 6.000.000.
+      await purchaseBill(small, 'DC-01', '2026-09-01', '6000000');
+      await purchaseBill(small, 'DC-02', '2026-10-01', '5000000');
+      await purchaseBill(small, 'DC-03', '2026-11-01', '8000000');
+      await supplierPayment(small, '2026-09-20', '5000000', { account: '1111' });
+      await supplierPayment(small, '2026-11-10', '8000000');
+      // The large supplier owes 30.000.000; a 4.000.000 payment that names no supplier lowers the largest balance, so it is this one's 26.000.000 the aging reads.
+      await purchaseBill(large, 'DL-01', '2026-10-15', '30000000');
+      await unnamedSupplierPayment('2026-11-12', '4000000');
+    });
+    const read = async (partyId: string, title: string) => {
+      const m = await meeting('rec', title, -15, ['lan'], null);
+      await linkParty(m, partyId);
+      return (await facts('lan', { meetingId: m })).supplier;
+    };
+    const smallBrief = await read(small, 'Họp đối chiếu nhỏ');
+    const largeBrief = await read(large, 'Họp đối chiếu lớn');
+    expect(smallBrief).toMatchObject({ payableCount: 1, payableTotals: [{ currency: 'VND', amount: '6000000' }], oldestPayableDate: '2026-11-01' });
+    expect(largeBrief).toMatchObject({ payableCount: 1, payableTotals: [{ currency: 'VND', amount: '26000000' }], oldestPayableDate: '2026-10-15' });
+    // The aging of the same entity says the same, in one figure: the two suppliers' open amounts together, and nothing it cannot date.
+    expect(await agingOpenTotal(entity)).toBe('32000000');
+    const aging = await runtime.query<{ undated: string }>('finance.aging', { side: 'payable', legalEntityId: entity }, { actor: asUser('owner'), orgId });
+    expect(aging.undated).toBe('0');
   });
 
   it('caps supplier payableTotals at 5 currencies (VND first) and reports omittedCurrencyCount when unpaid bills span 6+ currencies (#6320)', async () => {
