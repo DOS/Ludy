@@ -135,7 +135,7 @@ suite('Projects Wave 15D Slice 2: Objective -> KR Hierarchy, Key Task Links & We
 
   it('enforces Objective -> KR hierarchy (max depth 1, max 10 active KRs) and computes metric & auto_children rollups via decimal.js', async () => {
     const owner = await newPerson('okr-owner');
-    const org = await createOrg(rt, asUser(owner.userId), { name: 'OKR Hierarchy Co', slug: `okr-w15d-${randomUUID().slice(0, 6)}` });
+    const org = await createOrg(rt, asUser(owner.userId), 'OKR Hierarchy Co');
     await exec(owner.userId, org.orgId, 'projects.settings.goals_toggle', { enabled: true });
 
     const { goalId: objId } = await exec<ProjectGoalMutateResult>(owner.userId, org.orgId, 'projects.goal.create', {
@@ -251,7 +251,7 @@ suite('Projects Wave 15D Slice 2: Objective -> KR Hierarchy, Key Task Links & We
   it('links key tasks (deduped in auto_tasks, mutually exclusive with milestoneId, RLS isolated on private projects, and filtered on board)', async () => {
     const owner = await newPerson('tl-owner');
     const outsider = await newPerson('tl-member');
-    const org = await createOrg(rt, asUser(owner.userId), { name: 'Task Link Co', slug: `tl-w15d-${randomUUID().slice(0, 6)}` });
+    const org = await createOrg(rt, asUser(owner.userId), 'Task Link Co');
     await inviteAndAccept(owner.userId, org.orgId, outsider.email, outsider.userId, 'member');
     await exec(owner.userId, org.orgId, 'projects.settings.goals_toggle', { enabled: true });
 
@@ -362,7 +362,7 @@ suite('Projects Wave 15D Slice 2: Objective -> KR Hierarchy, Key Task Links & We
     const owner = await newPerson('ci-owner');
     const leaver = await newPerson('ci-leaver');
     const viewer = await newPerson('ci-viewer');
-    const org = await createOrg(rt, asUser(owner.userId), { name: 'Checkin Co', slug: `ci-w15d-${randomUUID().slice(0, 6)}` });
+    const org = await createOrg(rt, asUser(owner.userId), 'Checkin Co');
     await inviteAndAccept(owner.userId, org.orgId, leaver.email, leaver.userId, 'member');
     await inviteAndAccept(owner.userId, org.orgId, viewer.email, viewer.userId, 'viewer');
     await exec(owner.userId, org.orgId, 'projects.settings.goals_toggle', { enabled: true });
@@ -406,6 +406,7 @@ suite('Projects Wave 15D Slice 2: Objective -> KR Hierarchy, Key Task Links & We
     expect(history.checkins[0]?.progressPct).toBe('45');
     expect(history.checkins[0]?.currentValue).toBe('45');
     expect(history.checkins[0]?.actorId).toBe(leaver.userId);
+    expect(history.checkins[0]?.hasNote).toBe(true);
 
     // Backdate last_checkin_at by 9 days -> staleCheckin becomes true
     await withAdmin((c) =>

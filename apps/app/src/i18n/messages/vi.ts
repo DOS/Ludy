@@ -21678,6 +21678,8 @@ export const vi = {
       checkinLastLabel: 'Cập nhật gần nhất: {date}',
       checkinHistoryHeading: 'Lịch sử cập nhật',
       checkinHistoryEmpty: 'Chưa có lần cập nhật nào.',
+      checkinLatestNoteLabel: 'Ghi chú gần nhất',
+      checkinHasNoteBadge: 'Có ghi chú',
     },
   },
   tasks: {

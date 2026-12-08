@@ -216,7 +216,7 @@ const CHECKIN_ITEMS: ProjectGoalCheckinItem[] = [
     health: 'at_risk',
     progressPct: '60',
     currentValue: '120',
-    note: 'Closed 20 new SMEs this week; onboarding queue needs help.',
+    hasNote: true,
   },
 ];
 
@@ -296,6 +296,6 @@ describe('Projects Wave 15D Slice 2: Objective -> KR Hierarchy, Health Badges & 
     expect(timelineHtml).toContain('60%');
     expect(timelineHtml).toContain('(120)');
     expect(timelineHtml).toContain('Lan');
-    expect(timelineHtml).toContain('Closed 20 new SMEs this week');
+    expect(timelineHtml).toContain('Note recorded');
   });
 });

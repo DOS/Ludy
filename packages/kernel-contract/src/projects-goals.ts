@@ -355,7 +355,7 @@ export const zProjectGoalCheckinItem = z.object({
   health: zProjectGoalHealth,
   progressPct: z.string().nullable(),
   currentValue: z.string().nullable(),
-  note: z.string().nullable(),
+  hasNote: z.boolean(),
 });
 export type ProjectGoalCheckinItem = z.infer<typeof zProjectGoalCheckinItem>;
 

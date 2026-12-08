@@ -1619,7 +1619,7 @@ export const projectGoalCheckin = defineCommand({
       health: input.health,
       progressPct: goal.computedProgressPct,
       currentValue: goal.currentValue,
-      note: note ? note.slice(0, 500) : null,
+      hasNote: note !== null,
     });
 
     return { goalId: existing.id, goal };
@@ -1636,7 +1636,7 @@ export const projectGoalCheckins = defineQuery({
 
     const goal = await ctx.trx
       .selectFrom('ludy_projects.project_goal')
-      .select(['id'])
+      .select(['id', 'created_at'])
       .where('org_id', '=', ctx.orgId)
       .where('id', '=', input.goalId)
       .executeTakeFirst();
@@ -1654,6 +1654,7 @@ export const projectGoalCheckins = defineQuery({
              e.detail
         FROM ludy_kernel.audit_event e
        WHERE e.org_id = ${ctx.orgId}::uuid
+         AND e.occurred_at >= ${goal.created_at}
          AND e.command = 'projects.goal.checkin'
          AND e.target_type = 'projects.project_goal'
          AND e.target_id = ${goal.id}::uuid
@@ -1671,7 +1672,7 @@ export const projectGoalCheckins = defineQuery({
       const health: ProjectGoalHealth = isProjectGoalHealth(detail?.health) ? detail.health : 'on_track';
       const progressPct = typeof detail?.progressPct === 'string' ? detail.progressPct : null;
       const currentValue = typeof detail?.currentValue === 'string' ? detail.currentValue : null;
-      const note = typeof detail?.note === 'string' ? detail.note : null;
+      const hasNote = detail?.hasNote === true;
       return {
         id: ev.id,
         occurredAt: new Date(ev.occurred_at).toISOString(),
@@ -1680,7 +1681,7 @@ export const projectGoalCheckins = defineQuery({
         health,
         progressPct,
         currentValue,
-        note,
+        hasNote,
       };
     });
 

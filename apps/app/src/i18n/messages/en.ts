@@ -21675,6 +21675,8 @@ export const en = {
       checkinLastLabel: 'Last check-in: {date}',
       checkinHistoryHeading: 'Check-in history',
       checkinHistoryEmpty: 'No check-ins recorded yet.',
+      checkinLatestNoteLabel: 'Latest note',
+      checkinHasNoteBadge: 'Note recorded',
     },
   },
   tasks: {

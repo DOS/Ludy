@@ -133,13 +133,17 @@ export function GoalCheckinHistoryList({
               {item.currentValue !== null && (
                 <span className="text-muted-foreground tabular-nums">({item.currentValue})</span>
               )}
+              {item.hasNote && (
+                <Badge variant="outline" className="px-1.5 py-0 text-[11px]">
+                  {t('goals.checkinHasNoteBadge')}
+                </Badge>
+              )}
             </div>
             <span className="text-muted-foreground tabular-nums">
               {item.actorName ? `${item.actorName} · ` : ''}
               {f.date(item.occurredAt)}
             </span>
           </div>
-          {item.note && <p className="whitespace-pre-wrap text-foreground">{item.note}</p>}
         </li>
       ))}
     </ul>
@@ -1871,6 +1875,16 @@ export function ProjectGoalsPanel({ orgSlug }: { orgSlug?: string | undefined } 
                   </Button>
                 </DialogFooter>
               </form>
+
+              {checkinGoal.lastCheckinNote && (
+                <div
+                  className="space-y-1 rounded-md border border-border bg-muted/20 p-2.5 text-xs"
+                  data-testid="project-goal-checkin-latest-note"
+                >
+                  <p className="font-medium text-muted-foreground">{t('goals.checkinLatestNoteLabel')}</p>
+                  <p className="whitespace-pre-wrap text-foreground">{checkinGoal.lastCheckinNote}</p>
+                </div>
+              )}
 
               <div className="space-y-2 border-t border-border pt-3">
                 <p className="text-xs font-medium text-muted-foreground">{t('goals.checkinHistoryHeading')}</p>
