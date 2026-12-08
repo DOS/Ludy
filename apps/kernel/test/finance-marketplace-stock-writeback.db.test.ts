@@ -158,7 +158,7 @@ suite('marketplace stock write-back core (#7360)', () => {
       commands: [...kernelCommands, ...financeCommands],
       queries: [...kernelQueries({ inboundDomain: null }), ...financeQueries],
     });
-    broker = new CredentialVault([parseVaultKey(`test:${randomBytes(32).toString('base64')}`)]);
+    broker = new CredentialVault([parseVaultKey(randomBytes(32).toString('base64'))]);
   }, 60_000);
 
   afterAll(async () => {

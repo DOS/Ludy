@@ -2195,7 +2195,7 @@ export interface FinanceMarketplaceStockListingTable {
   last_pushed_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
   created_by: ColumnType<string | null, string | null, NotGranted>;
   created_at: ColumnType<Date, Date | string | undefined, NotGranted>;
-  updated_at: ColumnType<Date, Date | string | undefined, Date | string | undefined>;
+  updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
 }
 
 /** ludy_finance.marketplace_stock_push_batch */
@@ -2214,7 +2214,7 @@ export interface FinanceMarketplaceStockPushBatchTable {
   failed_items: Generated<number>;
   ambiguous_items: Generated<number>;
   created_at: ColumnType<Date, Date | string | undefined, NotGranted>;
-  updated_at: ColumnType<Date, Date | string | undefined, Date | string | undefined>;
+  updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
 }
 
 /** ludy_finance.marketplace_stock_push_item */
@@ -2235,7 +2235,7 @@ export interface FinanceMarketplaceStockPushItemTable {
   sent_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
   completed_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
   created_at: ColumnType<Date, Date | string | undefined, NotGranted>;
-  updated_at: ColumnType<Date, Date | string | undefined, Date | string | undefined>;
+  updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
 }
 
 /** ludy_finance.marketplace_vat_rate */
