@@ -400,7 +400,7 @@ describe('OAuth step-up round trip that comes back without a second factor (#725
     expect(tokenHasSecondFactor({ amr: 'totp' })).toBe(false);
     // The kernel skips an entry without a finite timestamp, so the screen does too.
     expect(tokenHasSecondFactor({ amr: [{ method: 'totp' }] })).toBe(false);
-    expect(tokenHasSecondFactor({ amr: [{ method: 'totp', timestamp: '1765000100' }] })).toBe(false);
+    expect(tokenHasSecondFactor({ amr: [{ method: 'totp', timestamp: '1765000101' }] })).toBe(false);
     expect(tokenHasSecondFactor(null)).toBe(false);
     for (const method of ['totp', 'mfa/totp', 'phone', 'mfa/phone', 'webauthn', 'mfa/webauthn']) {
       expect(tokenHasSecondFactor({ amr: [...OAUTH_ONLY_AMR, { method, timestamp: 1_765_000_100 }] })).toBe(true);
