@@ -103,7 +103,7 @@ import { conversationTaskTitleAi, suggestConversationTaskTitleWithDy } from './c
 import { suggestCompanies, type CompanyAi } from './contact-company-ai.ts';
 import { wordReminder, type ReminderAi } from './payment-reminder-ai.ts';
 import { followupWordingOf, type FollowupAi } from './followup-ai.ts';
-import { wordMeetingReminder, type MeetingReminderAi } from './meeting-reminder-ai.ts';
+import { meetingReminderWordsOf, type MeetingReminderAi } from './meeting-reminder-ai.ts';
 import {
   draftMeetingPortalUpdateWithVy,
   enrichMeetingPortalUpdateSource,
@@ -3352,12 +3352,9 @@ export function createRpcHandler(
       },
       reminder: {
         overdueItems: os.meetings.reminder.overdueItems.handler(meetingsQuery('meetings.reminder.overdue_items')),
-        // The wording of the greeting and the closing (#6055 step 2): the roles of the read of the items first (a viewer is refused before a ticket is taken), then the one model call, outside any transaction.
+        // The wording of the greeting and the closing (#6055 step 2): the roles of the read of the items and whether Vy may be used (vy.use, the switches, the budget) first (#7502: refused or answered before a ticket is taken), then the one model call, outside any transaction.
         words: os.meetings.reminder.words.handler(({ context, input }) =>
-          inMeetings(context, async (orgId, actor) => {
-            await runtime.query('meetings.reminder.words_access', {}, { actor, orgId });
-            return wordMeetingReminder(meetingReminderAi, orgId, actor.userId, input);
-          }),
+          inMeetings(context, (orgId, actor) => meetingReminderWordsOf({ runtime, ai: meetingReminderAi }, orgId, actor, input)),
         ),
       },
       payPromise: {
