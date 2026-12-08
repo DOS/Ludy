@@ -905,6 +905,8 @@ export const PERSONAL_DATA_COLUMNS = {
   'ludy_hr.record_minutes.decisions': { kind: 'free_text', handling: 'erase', reason: 'Published meeting decisions copied to an HR candidate or employee record (#5914, ADR-0063): cleared on candidate or employee erasure and mentions redacted on text match' },
   'ludy_hr.record_minutes.action_items': { kind: 'free_text', handling: 'erase', reason: 'Published meeting action items copied to an HR candidate or employee record (#5914, ADR-0063): cleared on candidate or employee erasure and mentions redacted on text match' },
   'ludy_hr.record_minutes.consent_subject_name': { kind: 'name', handling: 'erase', reason: 'Data subject name recorded on an HR minutes-copy consent record (#5914, ADR-0063): redacted on candidate or employee erasure' },
+  'ludy_hr.chat_delivery.recipient_user_id': { kind: 'other', handling: 'not_personal', reason: 'Optional tenant user UUID receiving a link-only HR chat notification (#7126 Stage 15); holds an internal org member UUID only, never an email, phone, or external chat ID' },
+  'ludy_hr.member_chat_link.external_chat_id': { kind: 'other', handling: 'erase', reason: "Employee's self-service Telegram chat ID linked with explicit PDPL consent (#7126 Stage 15); hr.payroll.employee.erase revokes the active link once the retention after the last day of work has passed" },
   'ludy_projects.project.name': { kind: 'free_text', handling: 'erase', reason: "A project's title, which may name a person: mentions are replaced with a redaction marker" },
   'ludy_projects.project.description': { kind: 'free_text', handling: 'erase', reason: "A project's description, which may name a person: mentions are replaced with a redaction marker" },
   'ludy_projects.project.template_tasks': {

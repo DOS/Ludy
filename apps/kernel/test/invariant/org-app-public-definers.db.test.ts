@@ -59,22 +59,6 @@ const PENDING_EXEMPT: ReadonlyArray<readonly [fn: string, exemption: string, pen
     'orgless launch claim for the bot agent (claims one bound, unlaunched session and replaces its grant hash in one statement; only a waiting, unexpired session; org_app_on, active tenant and recorder checked in SQL; reached only through the launch route behind the deployment secret, which waits for the owner decision on ADR-0052)',
     BOT_RTMS_PENDING,
   ],
-  [
-    'ludy_hr.chat_target_drop(uuid)',
-    'ADR-0053 keeping duty (erasure, retention, credential/hook cleanup) that must remain callable when the app is off',
-    {
-      reason: 'Stage 15 HR (#7123, #7126): drop sealed Telegram/Slack target credential for an HR notification channel',
-      expires: '2027-01-31',
-    },
-  ],
-  [
-    'ludy_hr.chat_target_put(uuid,text,bytea)',
-    'sealed-context definer (requires ctx_org_id/ctx_user_id); only reachable after Runtime enforces MODULE_OFF and entitlement (or runsWhenOff keeping duty)',
-    {
-      reason: 'Stage 15 HR (#7123, #7126): seal Telegram/Slack target credential envelope into ludy_hr.chat_channel_target',
-      expires: '2027-01-31',
-    },
-  ],
 ];
 
 const CHECKED: ReadonlyArray<CheckedDefiner> = [
@@ -253,6 +237,8 @@ const EXEMPT: ReadonlyArray<readonly [string, string]> = [
   ['ludy_hr.can_insert_one_on_one_note(uuid,uuid,uuid,uuid)', 'sealed-context definer (requires ctx_org_id/ctx_user_id); only reachable after Runtime enforces MODULE_OFF and entitlement (or runsWhenOff keeping duty)'],
   ['ludy_hr.can_manage_okr_objective(uuid,uuid)', 'sealed-context definer (requires ctx_org_id/ctx_user_id); only reachable after Runtime enforces MODULE_OFF and entitlement (or runsWhenOff keeping duty)'],
   ['ludy_hr.can_read_okr_objective(uuid,uuid)', 'sealed-context definer (requires ctx_org_id/ctx_user_id); only reachable after Runtime enforces MODULE_OFF and entitlement (or runsWhenOff keeping duty)'],
+  ['ludy_hr.chat_target_drop(uuid)', 'ADR-0053 keeping duty (erasure, retention, credential/hook cleanup) that must remain callable when the app is off'],
+  ['ludy_hr.chat_target_put(uuid,text,bytea)', 'sealed-context definer (requires ctx_org_id/ctx_user_id); only reachable after Runtime enforces MODULE_OFF and entitlement (or runsWhenOff keeping duty)'],
   ['ludy_hr.dept_overlap_leave_count(uuid,uuid,uuid,date,date)', 'sealed-context definer (requires ctx_org_id/ctx_user_id); only reachable after Runtime enforces MODULE_OFF and entitlement (or runsWhenOff keeping duty)'],
   ['ludy_hr.employee_scheduled_hours_per_day(uuid,uuid,date)', 'sealed-context definer (requires ctx_org_id/ctx_user_id); only reachable after Runtime enforces MODULE_OFF and entitlement (or runsWhenOff keeping duty)'],
   ['ludy_hr.has_linked_employee(uuid,uuid)', 'sealed-context definer (requires ctx_org_id/ctx_user_id); only reachable after Runtime enforces MODULE_OFF and entitlement (or runsWhenOff keeping duty)'],
