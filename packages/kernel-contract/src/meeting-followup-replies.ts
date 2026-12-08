@@ -101,5 +101,7 @@ export const zFollowupReplyCheckAnswer = z.strictObject({
   itemsCut: z.number().int().min(1).optional(),
   repliesCut: z.number().int().min(1).optional(),
   mailsCut: z.number().int().min(1).optional(),
+  // How many of the replies read were cut at FOLLOWUP_REPLY_MESSAGE_CHARS_MAX (the `clipped` of the facts, #7623), present only when more than 0: the panel says a retraction after the cut is not seen (#7634).
+  repliesClipped: z.number().int().min(1).max(FOLLOWUP_REPLY_MESSAGES_MAX).optional(),
 });
 export type FollowupReplyCheckAnswer = z.infer<typeof zFollowupReplyCheckAnswer>;
