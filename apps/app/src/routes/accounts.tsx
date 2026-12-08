@@ -13,7 +13,7 @@ import { Input } from '@ludy/ui/components/input';
 import { NativeSelect, NativeSelectOption } from '@ludy/ui/components/native-select';
 import { FormDialog } from '../components/form-dialog.tsx';
 import { DuplicateHint } from '../components/form-panel.tsx';
-import { ErrorText, Field, RowsSkeleton } from '../components/ui.tsx';
+import { ErrorText, Field, LoadError, RowsSkeleton } from '../components/ui.tsx';
 import { accountLabel, parentChoices, subAccounts, type ChartAccount } from '../lib/accounts.ts';
 import { errorMessage, orpc, queryClient } from '../lib/api.ts';
 import { duplicateAccountCode } from '../lib/duplicates.ts';
@@ -166,8 +166,8 @@ export function ChartOfAccountsCard({ canManage }: { canManage: boolean }) {
       <p className="mt-2 text-sm text-muted-foreground">{t('intro')}</p>
       {accounts.isLoading ? (
         <RowsSkeleton />
-      ) : accounts.error ? (
-        <ErrorText>{errorMessage(accounts.error)}</ErrorText>
+      ) : accounts.error && !accounts.data ? (
+        <LoadError error={accounts.error} refetch={accounts.refetch} isFetching={accounts.isFetching} />
       ) : (
         <>
           {own.length === 0 ? (

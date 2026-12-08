@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// "Lệnh đã nói với Vy" (#4807, plan docs/plan/meetings.md L19): when people said "Vy ơi, ghi lại ..." in the meeting, the recorder's own click finds those cues in the transcript (by code, no AI) and drafts one
+// "Lệnh đã nói với Vy" (#4807, plan docs/plan/meetings.md L24): when people said "Vy ơi, ghi lại ..." in the meeting, the recorder's own click finds those cues in the transcript (by code, no AI) and drafts one
 // action item for each, marked "Nói với Vy" and citing the second it was said. Nothing is published or made a task from here; the recorder confirms each item as any other Vy item. Shown to the recorder
 // when the meeting has a transcript.
 import { useMutation, useQuery } from '@tanstack/react-query';

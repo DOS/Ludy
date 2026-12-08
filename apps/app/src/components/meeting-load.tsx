@@ -154,6 +154,7 @@ export function MeetingLoad({ slug }: { slug: string }) {
             </ul>
           )}
           {data.seriesCut && <p className="text-xs text-muted-foreground">{t('trim.cut')}</p>}
+          {data.readCut && <p className="text-xs text-muted-foreground">{t('trim.readCut')}</p>}
         </section>
       </CardContent>
     </Card>

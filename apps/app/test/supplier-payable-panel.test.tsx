@@ -15,7 +15,7 @@ vi.mock('../src/lib/api.ts', async () => {
   const node = (path: string[]): unknown =>
     new Proxy(() => undefined, {
       get: (_t, prop: string) => {
-        if (prop === 'queryOptions') return () => ({ queryKey: path, queryFn: () => Promise.reject(new Error('not fetched')) });
+        if (prop === 'queryOptions') return () => ({ queryKey: path, queryFn: () => Promise.reject(new Error('not fetched')), retryOnMount: false });
         if (prop === 'key') return () => path;
         return node([...path, prop]);
       },
@@ -57,6 +57,20 @@ describe('the invoices to pay on the vendors page (#3113 S4b)', () => {
   beforeEach(() => {
     cache.current.clear();
     cache.calls.length = 0;
+  });
+
+  it('says the list could not be read, with a retry, instead of showing nothing', () => {
+    setActiveLocale('en');
+    cache.current.getQueryCache().build(cache.current, { queryKey: ['supplierPayment', 'payable'] }).setState({ status: 'error', error: new Error('Could not load'), fetchStatus: 'idle', data: undefined });
+    const html = renderToStaticMarkup(
+      <QueryClientProvider client={cache.current}>
+        <I18nProvider>
+          <SupplierPayablePanel slug="acme" />
+        </I18nProvider>
+      </QueryClientProvider>,
+    );
+    expect(html).toContain('data-testid="load-error"');
+    expect(html).toContain('data-testid="load-error-retry"');
   });
 
   it('shows a ready supplier\'s invoice with the supplier, the invoice and one button, and calls nothing', () => {

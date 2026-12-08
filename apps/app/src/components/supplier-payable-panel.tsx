@@ -12,6 +12,7 @@ import { useLocale, useTranslations } from 'use-intl';
 import type { SupplierPayable } from '@ludy/kernel-contract';
 import { Badge } from '@ludy/ui/components/badge';
 import { Button } from '@ludy/ui/components/button';
+import { LoadError } from './ui.tsx';
 import { useFormat } from '../i18n/provider.tsx';
 import { client, errorMessage, orpc, queryClient } from '../lib/api.ts';
 import { isServerRefusal } from '../lib/errors.ts';
@@ -132,6 +133,12 @@ export function SupplierPayablePanel({ slug }: { slug: string }) {
       </section>
     );
   }
+  // A list that could not be read is not an empty one: say so and offer the retry (DESIGN.md 5.3).
+  if (!visible && list.error && !list.data) return (
+      <div className="mb-6">
+        <LoadError error={list.error} refetch={() => list.refetch()} isFetching={list.isFetching} />
+      </div>
+    );
   if (!visible) return null;
   return (
     // The anchor of the Home action "Trả nhà cung cấp" (lean nav F10, #4800): the link lands here, focused, with the invoices to pay.

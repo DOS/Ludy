@@ -2,7 +2,7 @@
 // The biên bản page of a meeting (Meetings A4, #3162): what the page says, worked out in code from the meeting row and the PUBLISHED result. Nothing here comes from the model
 // except the text of the sections, the conclusions and the action titles the recorder read and shared; the date, the attendees, the owners and the due dates come from the meeting
 // (its start, its readers, the attendee code matched, the date code parsed), and the layout is the component's.
-import { textToSections, type ActionItemView, type MeetingResults, type MeetingSummaryTemplate, type MinutesTemplateCopy } from '@ludy/kernel-contract';
+import { textToSections, type ActionItemView, type MeetingResults, type MeetingSummaryTemplate, type MeetingVisibility, type MinutesTemplateCopy } from '@ludy/kernel-contract';
 
 // A day and a time as Vietnamese offices write them, in Vietnam time whatever the browser's zone is.
 export interface VnMoment {
@@ -46,6 +46,8 @@ export interface MinutesModel {
   to: VnMoment | null;
   recorder: string;
   attendees: string[];
+  // An org-wide meeting with no reader rows: only the recorder is known, so the sheet prints a line for the other attendees to be written by hand (#7421).
+  otherAttendees?: boolean;
   sections: MinutesSection[];
   conclusions: string[];
   actions: MinutesAction[];
@@ -57,6 +59,7 @@ export interface MinutesMeeting {
   endedAt: string | null;
   recorderUserId: string;
   readers: readonly string[];
+  visibility?: MeetingVisibility;
   summaryTemplate: MeetingSummaryTemplate;
   // The meeting's own copy of an organization's template (#3578), null on a built-in one.
   minutesTemplate: MinutesTemplateCopy | null;
@@ -81,6 +84,7 @@ export function buildMinutes(meeting: MinutesMeeting, results: MeetingResults, n
     to: meeting.endedAt ? vnMoment(meeting.endedAt) : null,
     recorder: nameOf(meeting.recorderUserId),
     attendees: people.map(nameOf),
+    ...(meeting.visibility === 'org' && people.length === 1 ? { otherAttendees: true } : {}),
     sections,
     conclusions: published ? [...published.decisions] : [],
     actions: items.map((i) => ({ title: i.title, owner: owner(i), due: dueText(i.whenDate) })),

@@ -9102,6 +9102,7 @@ export const vi = {
         none: 'Chưa có cuộc họp lặp lại nào đáng xem lại.',
         count: '{count, number} cuộc họp, trung bình {average}',
         cut: 'Chỉ hiện các nhóm đáng xem nhất.',
+        readCut: 'Có nhiều cuộc họp hơn mức đọc được một lần, nên số liệu có thể còn thiếu.',
       },
       signals: {
         few_people: '{solo, number} trong {meetings, number} cuộc họp riêng chỉ có người ghi, chưa thêm ai.',
@@ -9808,6 +9809,7 @@ export const vi = {
         marks: {
           NUMBER_DROPPED: 'Số liệu có thể khác bản gốc',
           NAME_ADDED: 'Tên riêng có thể khác bản gốc',
+          DATE_CHANGED: 'Ngày hoặc thứ có thể khác bản gốc',
         },
         blocked: {
           off: 'Hệ thống này chưa bật tính năng Vy dịch.',
@@ -10521,7 +10523,6 @@ export const vi = {
       blockedForbidden: 'Bạn chưa được bật quyền dùng Vy để tóm tắt nhanh.',
       blockedPaused: 'Vy đang tạm dừng nên tạm không tạo tóm tắt nhanh.',
       blockedBudget: 'Ngân sách AI tháng này đã hết nên tạm không tạo tóm tắt bằng Vy.',
-      recorderOnlyNote: 'Thẻ cập nhật nhanh chỉ dành cho người đọc vắng mặt; bạn là người ghi cuộc họp nên không cần thẻ này.',
       failed: 'Không tạo được bản cập nhật nhanh.',
       codes: {
         default: 'Không tạo được bản cập nhật nhanh.',
@@ -10972,6 +10973,7 @@ export const vi = {
       timeStart: 'Từ {from}, ngày {day} tháng {month} năm {year}',
       place: 'Địa điểm',
       attendees: 'Thành phần tham dự',
+      otherAttendees: 'Thành phần khác',
       recorder: 'Người ghi biên bản',
       content: 'I. NỘI DUNG CUỘC HỌP',
       conclusions: 'II. KẾT LUẬN',
@@ -11119,6 +11121,7 @@ export const vi = {
         marks: {
           NUMBER_DROPPED: 'Số liệu có thể khác bản gốc',
           NAME_ADDED: 'Tên riêng có thể khác bản gốc',
+          DATE_CHANGED: 'Ngày hoặc thứ có thể khác bản gốc',
         },
         blocked: {
           off: 'Hệ thống này chưa bật tính năng Vy dịch.',
@@ -12519,7 +12522,6 @@ export const vi = {
     noDecisions: 'Không có quyết định nào được ghi.',
     actions: 'Việc cần làm',
     noActions: 'Không có việc nào được giao.',
-    owner: 'Người phụ trách: {owner}',
     due: 'Hạn: {due}',
     print: 'In hoặc lưu PDF',
     invalid: 'Liên kết này không mở được. Có thể nó đã hết hạn, đã bị thu hồi hoặc bị chép thiếu.',
