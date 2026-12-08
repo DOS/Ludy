@@ -270,7 +270,12 @@ import { preparePortalStatusDraft, projectPortalAi } from './project-portal-ai.t
 import { prepareRoadmapChangelogDraft, prepareRoadmapDedupe, prepareRoadmapSignalMatch, projectRoadmapAi } from './project-roadmap-ai.ts';
 import { prepareProjectTriageAssist, projectTriageAi } from './project-triage-ai.ts';
 import { prepareProjectIssueTriageSuggest, projectIssueTriageAi } from './project-issue-triage-ai.ts';
-import { prepareProjectAutomationRuleDraft, prepareProjectAutomationVySuggest, projectAutomationAi } from './project-automation-ai.ts';
+import {
+  hydrateProjectAutomationProposalWithVy,
+  prepareProjectAutomationRuleDraft,
+  prepareProjectAutomationVySuggest,
+  projectAutomationAi,
+} from './project-automation-ai.ts';
 import { prepareProjectGithubIssueMatch, prepareProjectGithubPrSummary, projectGithubAi } from './project-github-ai.ts';
 import { prepareProjectWorkloadRebalanceAssist, projectWorkloadAi } from './project-workload-ai.ts';
 import { prepareProjectDeliveryInsights, projectDeliveryInsightsAi } from './project-delivery-insights-ai.ts';
@@ -9087,6 +9092,22 @@ export function createRpcHandler(
         proposalCreate: os.projects.automations.proposalCreate.handler(projectsCommand('projects.automation.proposal.create')),
         proposalApprove: os.projects.automations.proposalApprove.handler(projectsCommand('projects.automation.proposal.approve')),
         proposalReject: os.projects.automations.proposalReject.handler(projectsCommand('projects.automation.proposal.reject')),
+        proposalUpdateDraft: os.projects.automations.proposalUpdateDraft.handler(
+          projectsCommand('projects.automation.proposal.update_draft'),
+        ),
+        proposalHydrateVy: os.projects.automations.proposalHydrateVy.handler(({ context, input }) =>
+          inProjects(context, async (orgId, actor) =>
+            hydrateProjectAutomationProposalWithVy({
+              ai: projectAutomationCoworker,
+              runtime,
+              orgId,
+              actor,
+              projectId: input.projectId,
+              proposalId: input.proposalId,
+              language: input.locale ?? 'vi',
+            }),
+          ),
+        ),
         draftRule: os.projects.automations.draftRule.handler(({ context, input }) =>
           inProjects(context, async (orgId, actor) => {
             const source = await runtime.query<ProjectAutomationDraftSource>(
