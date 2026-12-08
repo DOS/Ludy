@@ -164,9 +164,6 @@ interface Part {
   readonly ranged: boolean;
   // The number of digits when it was written as plain digits ("5", "250"), else 0.
   readonly digits: number;
-  // The other reading of a figure like "1,250 tỷ" or "1.250 billion" (#7172): with a scale of a million or more, one separator and three digits after it is a thousands separator in one locale and a decimal point in
-  // the other, and the text does not say which. Both are accepted for an original, either one for a translation.
-  readonly alt: { readonly raw: DecimalValue; readonly value: DecimalValue } | null;
 }
 
 // A number with dots and commas as the separator rules above read it, or null when it is not one number (a version, an ip address).
@@ -247,8 +244,7 @@ function prefixCurrency(lower: string, start: number): Currency | null {
   return null;
 }
 
-// The currencies a text names anywhere, next to a number or not (#7172: "giá là 2 triệu, thanh toán bằng đô la"): a translation may put the currency word next to the number when the original said it elsewhere.
-// Only ever used to say a currency is named, so a word read wrongly here only makes the guard speak less.
+// The currencies a text names anywhere, next to a number or not (#7172: "giá là 2 triệu, thanh toán bằng đô la"). Used only when the original names exactly one currency in all (see amountsDisagree).
 function currenciesNamed(text: string): Set<Currency> {
   const lower = text.toLowerCase();
   const found = new Set<Currency>();
@@ -280,11 +276,6 @@ function partsIn(text: string): Part[] {
     const start = m.index;
     const after = suffix(text, start + m[0].length, lower);
     const code = after.currency ?? prefixCurrency(lower, start);
-    let alt: Part['alt'] = null;
-    if (after.mult !== null && after.mult.greaterThanOrEqualTo(1_000_000) && /^[1-9]\d{0,2}[.,]\d{3}$/.test(cleaned)) {
-      const decimalRaw = new Decimal(cleaned.replace(/[.,]/, '.'));
-      alt = { raw: decimalRaw, value: decimalRaw.times(after.mult) };
-    }
     out.push({
       raw,
       value: after.mult === null ? raw : raw.times(after.mult),
@@ -295,7 +286,6 @@ function partsIn(text: string): Part[] {
       end: after.end,
       ranged: false,
       digits: /^\d+$/.test(cleaned) ? cleaned.length : 0,
-      alt,
     });
   }
   // "2-3 triệu", "từ 2 đến 3 triệu", "between 2 and 3 million": the first number of a range shares the scale of the last one (read from the end, so "2 - 3 - 4 triệu" works).
@@ -304,7 +294,7 @@ function partsIn(text: string): Part[] {
     const b = out[i + 1] as Part;
     if (a.mult !== null || a.currency !== null || b.mult === null || b.start - a.end > MAX_GAP) continue;
     if (!RANGE_WORDS.has(text.slice(a.end, b.start).trim().toLowerCase())) continue;
-    out[i] = { ...a, value: a.raw.times(b.mult), mult: b.mult, scaled: true, ranged: true, alt: null };
+    out[i] = { ...a, value: a.raw.times(b.mult), mult: b.mult, scaled: true, ranged: true };
   }
   return out;
 }
@@ -360,10 +350,6 @@ export function amountsDisagree(rawSource: string, rawTranslation: string): bool
   const unscaled = new Set<string>();
   for (const part of from) {
     known.add(part.value.toString());
-    if (part.alt !== null) {
-      known.add(part.alt.value.toString());
-      unscaled.add(part.alt.raw.toString());
-    }
     // A plain number that took the scale of a range is also read as written.
     if (part.ranged) known.add(part.raw.toString());
     if (part.scaled && part.mult !== null) unscaled.add(part.raw.toString());
@@ -373,8 +359,13 @@ export function amountsDisagree(rawSource: string, rawTranslation: string): bool
     if (trailing !== null) known.add(trailing.toString());
   }
   for (const group of groupsOf(source, from)) known.add(group.value.toString());
-  const named = currenciesNamed(source);
+  const named = new Set<Currency>();
   for (const part of from) if (part.currency !== null) named.add(part.currency);
+  // A currency named away from its number (#7172) is paired with the amount only when the original names exactly one currency in all: then a translation that gives the amount that currency is faithful, and any
+  // other currency (dong included) is refused. With two or more currencies named, the pairing is unknown and the amounts keep today's reading: only the currencies written next to a number.
+  const everywhere = currenciesNamed(source);
+  for (const code of named) everywhere.add(code);
+  if (everywhere.size === 1) for (const code of everywhere) named.add(code);
   // The parts of the translation that write a sum of the original with trailing decimals ("2 triệu 5" for 2.5 million).
   const covered = new Set<Part>();
   for (let i = 0; i < to.length; i += 1) {
@@ -392,10 +383,7 @@ export function amountsDisagree(rawSource: string, rawTranslation: string): bool
       if (!holdsAmount && !covered.has(only) && !known.has(only.value.toString()) && unscaled.has(only.value.toString())) return true;
       continue;
     }
-    // A figure with two readings ("1,250 tỷ") is known when either reading of the translation is.
-    const ok =
-      known.has(group.value.toString()) ||
-      group.parts.every((p) => covered.has(p) || known.has(p.value.toString()) || (p.alt !== null && known.has(p.alt.value.toString())));
+    const ok = known.has(group.value.toString()) || group.parts.every((p) => covered.has(p) || known.has(p.value.toString()));
     if (!ok) return true;
   }
   for (const part of to) {

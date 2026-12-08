@@ -59,8 +59,12 @@ describe('amountsDisagree', () => {
     ['won written as dong', '₩50,000', 'Phí 50.000 đồng'],
     ['a glued capital M that grew (vi to en)', 'Doanh thu 2M', 'Revenue 2 billion'],
     ['a glued capital B with a decimal read as a digit', 'Vốn 1.5B', 'Capital 15 billion'],
-    ['a figure with two readings written as another sum', 'Chốt giá 1,250 tỷ', 'Price 12 billion'],
+    // "1,250 tỷ" keeps today's reading (1,250 tỷ is 1250 tỷ): the other reading is not accepted, because accepting both would let a swap of a thousand pass.
+    ['"1,250 tỷ" written as 1.25 billion keeps today\'s result', 'Chốt giá 1,250 tỷ', 'Price agreed at 1.25 billion'],
+    ['"1,250 tỷ" written as another sum', 'Chốt giá 1,250 tỷ', 'Price 12 billion'],
     ['a currency the original never names, away from or next to the number', 'Giá là 2 triệu, thanh toán chuyển khoản', 'The price is 2 million dollars'],
+    ['the only currency of the original, named away from its number, swapped for dong', 'Giá là 2 triệu, thanh toán bằng đô la', 'The price is 2 million VND'],
+    ['two currencies named and an unpaired amount keeps today\'s result', 'Giá là 2 triệu, thanh toán bằng đô la hoặc euro', 'The price is 2 million dollars'],
   ])('finds %s', (_name, source, translation) => {
     expect(amountsDisagree(source, translation)).toBe(true);
   });
@@ -111,9 +115,9 @@ describe('amountsDisagree', () => {
     ['a glued capital B kept', 'Vốn 1.5B', 'Capital 1.5 billion'],
     ['a file size and a length, which are no amount', 'Tệp 5MB, cao 5m', 'A 5MB file, 5m tall'],
     ['a length written out', 'Cao 5m', 'Height of 5 metres'],
-    ['a figure with two readings, as a decimal in the other locale', 'Chốt giá 1,250 tỷ', 'Price agreed at 1.25 billion'],
-    ['a figure with two readings, as grouped digits', 'Chốt giá 1,250 tỷ', 'Price 1,250 billion'],
-    ['a currency named away from its number in the original', 'Giá là 2 triệu, thanh toán bằng đô la', 'The price is 2 million dollars, payable in dollars'],
+    ['"1,250 tỷ" as grouped digits, today\'s reading', 'Chốt giá 1,250 tỷ', 'Price 1,250 billion'],
+    ['the only currency of the original, named away from its number', 'Giá là 2 triệu, thanh toán bằng đô la', 'The price is 2 million dollars, payable in dollars'],
+    ['the same, with the currency word next to the number', 'Giá là 2 triệu, thanh toán bằng đô la', 'The price is 2 million dollars'],
     ['a verb that is no currency (won) and a company that is no scale', 'We won 3 contracts for the công ty', 'Chúng tôi thắng 3 hợp đồng cho công ty'],
   ])('keeps %s', (_name, source, translation) => {
     expect(amountsDisagree(source, translation)).toBe(false);
