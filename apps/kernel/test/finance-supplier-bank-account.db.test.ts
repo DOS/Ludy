@@ -482,7 +482,10 @@ suite('a supplier\'s bank accounts (#3113 S1)', () => {
           "INSERT INTO ludy_finance.journal_entry (org_id, id, entry_date, description, source_type, source_id) VALUES ($1, $2, '2026-10-01', 'erase test', 'finance.purchase_document', $3)",
           [o.orgId, entry, doc],
         );
-        await c.query("INSERT INTO ludy_finance.journal_line (org_id, entry_id, line_no, account_code, debit, credit) VALUES ($1, $2, 1, '6422', 100, 0), ($1, $2, 2, '331', 0, 100)", [o.orgId, entry]);
+        await c.query(
+          "INSERT INTO ludy_finance.journal_line (org_id, entry_id, line_no, account_code, debit, credit, party_id) VALUES ($1, $2, 1, '6422', $3, 0, NULL), ($1, $2, 2, '331', 0, $3, $4)",
+          [o.orgId, entry, total, o.supplier],
+        );
         await c.query('COMMIT');
       });
       return doc;
@@ -720,7 +723,7 @@ suite('a supplier\'s bank accounts (#3113 S1)', () => {
         "INSERT INTO ludy_finance.journal_entry (org_id, id, entry_date, description, source_type, source_id) VALUES ($1, $2, '2026-10-01', 'prepare replay test', 'finance.purchase_document', $3)",
         [o.orgId, entry, doc],
       );
-      await c.query("INSERT INTO ludy_finance.journal_line (org_id, entry_id, line_no, account_code, debit, credit) VALUES ($1, $2, 1, '6422', 100, 0), ($1, $2, 2, '331', 0, 100)", [o.orgId, entry]);
+      await c.query("INSERT INTO ludy_finance.journal_line (org_id, entry_id, line_no, account_code, debit, credit, party_id) VALUES ($1, $2, 1, '6422', 110, 0, NULL), ($1, $2, 2, '331', 0, 110, $3)", [o.orgId, entry, o.supplier]);
       await c.query('COMMIT');
     });
     const prepareKey = randomUUID();
@@ -759,7 +762,7 @@ suite('a supplier\'s bank accounts (#3113 S1)', () => {
           "INSERT INTO ludy_finance.journal_entry (org_id, id, entry_date, description, source_type, source_id) VALUES ($1, $2, '2026-10-01', 'concurrent race test', 'finance.purchase_document', $3)",
           [o.orgId, entry, doc],
         );
-        await c.query("INSERT INTO ludy_finance.journal_line (org_id, entry_id, line_no, account_code, debit, credit) VALUES ($1, $2, 1, '6422', 100, 0), ($1, $2, 2, '331', 0, 100)", [o.orgId, entry]);
+        await c.query("INSERT INTO ludy_finance.journal_line (org_id, entry_id, line_no, account_code, debit, credit, party_id) VALUES ($1, $2, 1, '6422', 110, 0, NULL), ($1, $2, 2, '331', 0, 110, $3)", [o.orgId, entry, o.supplier]);
         await c.query('COMMIT');
       });
 
@@ -812,7 +815,7 @@ suite('a supplier\'s bank accounts (#3113 S1)', () => {
           "INSERT INTO ludy_finance.journal_entry (org_id, id, entry_date, description, source_type, source_id) VALUES ($1, $2, '2026-10-01', 'concurrent resubmit race', 'finance.purchase_document', $3)",
           [o.orgId, entry, doc],
         );
-        await c.query("INSERT INTO ludy_finance.journal_line (org_id, entry_id, line_no, account_code, debit, credit) VALUES ($1, $2, 1, '6422', 100, 0), ($1, $2, 2, '331', 0, 100)", [o.orgId, entry]);
+        await c.query("INSERT INTO ludy_finance.journal_line (org_id, entry_id, line_no, account_code, debit, credit, party_id) VALUES ($1, $2, 1, '6422', 110, 0, NULL), ($1, $2, 2, '331', 0, 110, $3)", [o.orgId, entry, o.supplier]);
         await c.query('COMMIT');
       });
       const expiredReq = await execute<{ proposalId: string }>(o, 'kernel.proposal.request', { command: 'finance.supplier_payment.record', input: { purchaseDocumentId: doc } }, o.owner);
@@ -866,7 +869,7 @@ suite('a supplier\'s bank accounts (#3113 S1)', () => {
           "INSERT INTO ludy_finance.journal_entry (org_id, id, entry_date, description, source_type, source_id) VALUES ($1, $2, '2026-10-01', 'pending prelock erase test', 'finance.purchase_document', $3)",
           [o.orgId, entry, doc],
         );
-        await c.query("INSERT INTO ludy_finance.journal_line (org_id, entry_id, line_no, account_code, debit, credit) VALUES ($1, $2, 1, '6422', 100, 0), ($1, $2, 2, '331', 0, 100)", [o.orgId, entry]);
+        await c.query("INSERT INTO ludy_finance.journal_line (org_id, entry_id, line_no, account_code, debit, credit, party_id) VALUES ($1, $2, 1, '6422', 110, 0, NULL), ($1, $2, 2, '331', 0, 110, $3)", [o.orgId, entry, o.supplier]);
         await c.query('COMMIT');
       });
       return doc;

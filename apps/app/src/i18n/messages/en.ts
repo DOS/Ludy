@@ -2313,7 +2313,7 @@ export const en = {
     payable: {
       title: 'Invoices to pay',
       none: 'No invoice is waiting to be paid.',
-      hint: 'Received invoices that have no payment yet. "Ask to pay" sends a request for approval to the Inbox: a second person approves it (or you, with a fresh second factor and a 24 hour hold on a new account). Ludy does not move money.',
+      hint: 'Received invoices still unpaid on the 331 payable ledger (bills already paid in full or in part via cash, bank, or FX vouchers are not listed here). "Ask to pay" sends a request for approval to the Inbox: a second person approves it (or you, with a fresh second factor and a 24 hour hold on a new account). Ludy does not move money.',
       ask: 'Ask to pay',
       askOf: 'Ask to pay {name}, invoice {number}',
       confirm: 'This sends a request to pay this invoice to the supplier\'s bank account on file. It waits in the Inbox for someone who may approve. Ludy does not move money.',
@@ -27047,6 +27047,7 @@ export const en = {
       SUPPLIER_PAYMENT_NO_ACCOUNT: 'This supplier has no bank account yet; add one first.',
       SUPPLIER_PAYMENT_ACCOUNT_AMBIGUOUS: 'This supplier has several active accounts; stop using the old ones first.',
       SUPPLIER_PAYMENT_EXISTS: 'This invoice already has an approved payment.',
+      SUPPLIER_PAYMENT_LEDGER_SETTLED: 'This invoice has already been paid (in full or in part) on the 331 payable ledger.',
       SUPPLIER_PAYMENT_PENDING: 'This invoice already has a payment request waiting for approval.',
       SUPPLIER_PAYMENT_CHANGED: 'The account or the invoice changed since the request; ask again.',
       SUPPLIER_PAYMENT_NOT_APPROVED: 'This payment is no longer approved.',
