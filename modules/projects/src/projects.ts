@@ -54,6 +54,8 @@ import { loadColumnsForProjects, loadProjectColumns, placeProjectTaskBetween, re
 import {
   applyBulkCustomFieldUpdates,
   buildCustomFieldBoardPredicates,
+  buildCustomFieldOrderByExpr,
+  computeCustomFieldRollups,
   loadProjectCustomFields,
   loadTaskCustomFieldValuesMap,
 } from './custom-fields.ts';
@@ -1181,6 +1183,7 @@ export const projectBoard = defineQuery({
         milestones,
         issueTemplates,
         customFields,
+        customFieldRollups: [],
         tasks: [],
         activeCycle,
         totalVisible: 0,
@@ -1337,33 +1340,55 @@ export const projectBoard = defineQuery({
       countQuery = countQuery.where(filterExpr);
     }
 
-    if (input.sort?.field === 'priority') {
-      const priorityDir = input.sort.dir === 'desc' ? 'DESC' : 'ASC';
-      taskQuery = taskQuery
-        .orderBy(
-          sql`CASE pt.priority WHEN 'urgent' THEN 4 WHEN 'high' THEN 3 WHEN 'medium' THEN 2 WHEN 'low' THEN 1 ELSE 0 END ${sql.raw(priorityDir)}`,
-        )
-        .orderBy(sql`pt.sort_key ASC NULLS LAST`)
-        .orderBy('t.created_at', 'asc')
-        .orderBy('t.id', 'asc');
-    } else if (input.sort?.field === 'story_points') {
-      const pointsDir = input.sort.dir === 'desc' ? 'DESC' : 'ASC';
-      taskQuery = taskQuery
-        .orderBy(sql`pt.story_points ${sql.raw(pointsDir)} NULLS LAST`)
-        .orderBy(sql`pt.sort_key ASC NULLS LAST`)
-        .orderBy('t.created_at', 'asc')
-        .orderBy('t.id', 'asc');
-    } else if (orderTerms) {
-      for (const term of orderTerms) taskQuery = taskQuery.orderBy(term);
-    } else {
-      taskQuery = taskQuery
-        .orderBy(sql`pt.sort_key ASC NULLS LAST`)
-        .orderBy(sql`t.due ASC NULLS LAST`)
-        .orderBy('t.created_at', 'asc')
-        .orderBy('t.id', 'asc');
+    const sortCustomField =
+      input.sortByCustomFieldId !== undefined
+        ? customFields.find((f) => f.id === input.sortByCustomFieldId && f.archivedAt === null)
+        : undefined;
+
+    if (!sortCustomField) {
+      if (input.sort?.field === 'priority') {
+        const priorityDir = input.sort.dir === 'desc' ? 'DESC' : 'ASC';
+        taskQuery = taskQuery
+          .orderBy(
+            sql`CASE pt.priority WHEN 'urgent' THEN 4 WHEN 'high' THEN 3 WHEN 'medium' THEN 2 WHEN 'low' THEN 1 ELSE 0 END ${sql.raw(priorityDir)}`,
+          )
+          .orderBy(sql`pt.sort_key ASC NULLS LAST`)
+          .orderBy('t.created_at', 'asc')
+          .orderBy('t.id', 'asc');
+      } else if (input.sort?.field === 'story_points') {
+        const pointsDir = input.sort.dir === 'desc' ? 'DESC' : 'ASC';
+        taskQuery = taskQuery
+          .orderBy(sql`pt.story_points ${sql.raw(pointsDir)} NULLS LAST`)
+          .orderBy(sql`pt.sort_key ASC NULLS LAST`)
+          .orderBy('t.created_at', 'asc')
+          .orderBy('t.id', 'asc');
+      } else if (orderTerms) {
+        for (const term of orderTerms) taskQuery = taskQuery.orderBy(term);
+      } else {
+        taskQuery = taskQuery
+          .orderBy(sql`pt.sort_key ASC NULLS LAST`)
+          .orderBy(sql`t.due ASC NULLS LAST`)
+          .orderBy('t.created_at', 'asc')
+          .orderBy('t.id', 'asc');
+      }
     }
 
-    const rawTasks = await taskQuery.limit(PROJECT_BOARD_LIMIT + 1).execute();
+    const rawTasks = sortCustomField
+      ? await taskQuery
+          .leftJoin('ludy_projects.project_task_field_value as sort_cfv', (join) =>
+            join
+              .onRef('sort_cfv.org_id', '=', 'pt.org_id')
+              .onRef('sort_cfv.project_id', '=', 'pt.project_id')
+              .onRef('sort_cfv.task_id', '=', 'pt.task_id')
+              .on('sort_cfv.field_id', '=', sortCustomField.id),
+          )
+          .orderBy(buildCustomFieldOrderByExpr(sortCustomField, input.sortDirection ?? 'asc'))
+          .orderBy(sql`pt.sort_key ASC NULLS LAST`)
+          .orderBy('t.created_at', 'asc')
+          .orderBy('t.id', 'asc')
+          .limit(PROJECT_BOARD_LIMIT + 1)
+          .execute()
+      : await taskQuery.limit(PROJECT_BOARD_LIMIT + 1).execute();
 
     const truncated = rawTasks.length > PROJECT_BOARD_LIMIT;
     const page = truncated ? rawTasks.slice(0, PROJECT_BOARD_LIMIT) : rawTasks;
@@ -1539,6 +1564,8 @@ export const projectBoard = defineQuery({
       };
     });
 
+    const customFieldRollups = computeCustomFieldRollups(customFields, customFieldsByTaskId);
+
     return {
       project: projectWithGoals,
       members,
@@ -1551,6 +1578,7 @@ export const projectBoard = defineQuery({
       milestones,
       issueTemplates,
       customFields,
+      customFieldRollups,
       tasks,
       activeCycle,
       totalVisible,
