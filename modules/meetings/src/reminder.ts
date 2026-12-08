@@ -7,8 +7,9 @@
 // (openItemsOf, in the caller's own context: a task the caller may not read has no visible status and the item stays open); the due day is the task's due day in Vietnam when it has one, else the day the
 // item was parsed to; it is overdue when that day is before today in Vietnam. The rows are read under row security (a published item is read by the readers of its meeting), so a caller who does not
 // read the meeting gets MEETING_NOT_FOUND and no title. A sensitive read: it returns item text, so it leaves an audit row naming the meeting and never the text.
-import { REMINDER_ITEMS_MAX, zAskEmpty, zMeetingRef, zReminderOverdueItems, type ReminderOverdueItems } from '@ludy/kernel-contract';
+import { REMINDER_ITEMS_MAX, zAskEmpty, zMeetingRef, zReminderOverdueItems, type AskStatus, type ReminderOverdueItems } from '@ludy/kernel-contract';
 import { defineQuery } from '@ludy/kernel-runtime';
+import { vyReason } from './ask.ts';
 import { vnDay } from './retention.ts';
 import { openItemsOf } from './series.ts';
 import { ROLES, openMeeting, userOf } from './transcript.ts';
@@ -31,16 +32,18 @@ export const reminderOverdueItems = defineQuery({
   },
 });
 
-// Who may ask the coworker to word the reminder (#6055 step 2): the roles that may use the read of the overdue items (owner, admin, member), a user and not the system. It reads no meeting and answers ok: the
-// route calls it first, so a viewer or an agent is refused before a ticket of the budget is taken or the model is asked. The request holds no text of any meeting, so there is nothing to read access to; the cost is
-// bounded by the member's own ticket of the budget. The wording itself runs on the API side (apps/kernel meeting-reminder-ai.ts).
+// Who may ask the coworker to word the reminder (#6055 step 2, #7502): the roles that may use the read of the overdue items (owner, admin, member), a user and not the system, and whether Vy may be used now by
+// this member: the deployment's switch, vy.use, a kill switch and the budget (the same `vyReason` as every other Vy box of Meetings, so a member whose vy.use was taken away cannot spend the org's budget
+// here either). It reads no meeting and answers `reason` (null when Vy may be used): the route calls it first, so a viewer, an agent or a member Vy may not serve is refused or answered before a ticket of
+// the budget is taken or the model is asked. The request holds no text of any meeting, so there is nothing to read access to; the cost is bounded by the member's own ticket of the budget. The wording
+// itself runs on the API side (apps/kernel meeting-reminder-ai.ts).
 export const reminderWordsAccess = defineQuery({
   name: 'meetings.reminder.words_access',
   input: zAskEmpty,
   access: ROLES,
-  handler: async (ctx): Promise<{ ok: true }> => {
+  handler: async (ctx): Promise<{ ok: true; reason: AskStatus['reason'] }> => {
     userOf(ctx.actor);
-    return { ok: true };
+    return { ok: true, reason: await vyReason(ctx) };
   },
 });
 
