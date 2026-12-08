@@ -119,6 +119,8 @@ export const QUEUES = {
   einvoiceIssue: 'finance-einvoice-issue',
   // Created by the marketplace poll migration (crove_finance_marketplace_poll): one marketplace connection's pull of orders (#2519).
   marketplacePoll: 'finance-marketplace-poll',
+  // Created by the marketplace stock write-back migration (20270511080000): dedicated egress-allowlisted stock write-back queue (#7360, Build 14e-1).
+  marketplaceStockPush: 'finance-marketplace-stock-push',
   // Created by the MISA AMIS test queue migration (20270119130000): one MISA AMIS connection's test, a token and the company's information (#3885, S2b of #3854).
   misaAmisTest: 'finance-misa-amis-test',
   misaAmisMatch: 'finance-misa-amis-match',
@@ -299,6 +301,8 @@ const QUEUE_EGRESS: { readonly [Q in QueueName]: JobEgress } = {
   // The marketplace provider adapters (channels.marketplaceProviders, modules/finance marketplace-provider.ts): the offline sandbox reaches nothing, a real adapter the hosts it declares, each
   // through hostBoundFetch (backed by allowlistedFetch). What they list goes through the ordinary intake (kernel.file.ingest), whose extraction job declares its own egress.
   [QUEUES.marketplacePoll]: ['provider:marketplace'],
+  // Dedicated write-only stock writers (channels.marketplaceStockWriters, #7360): offline sandbox reaches nothing; dormant real writers bind strictly to allowlisted platform hosts via hostBoundFetch.
+  [QUEUES.marketplaceStockPush]: ['provider:marketplace'],
   // The MISA AMIS client (channels.misaAmis, @ludy/misa-amis): its transport is bound to developer.misa.vn by the egress guard (guardedRequest, https and that host only). The test job reads a token and the
   // company's information; a later slice's push job declares itself here too.
   [QUEUES.misaAmisTest]: ['provider:misa_amis'],

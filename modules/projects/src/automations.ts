@@ -7,8 +7,11 @@ import { createHash } from 'node:crypto';
 import { sql } from 'kysely';
 import { notifyMembers } from '@ludy/kernel';
 import {
+  PROJECT_AUTOMATION_GOAL_HEALTH_VALUES,
   PROJECT_AUTOMATION_PROPOSALS_LIST_DEFAULT,
+  PROJECT_AUTOMATION_RECOMMENDATIONS_MAX,
   PROJECT_AUTOMATION_RECURSION_DEPTH_MAX,
+  PROJECT_AUTOMATION_RUN_RETRY_MAX,
   PROJECT_AUTOMATION_RULES_ENABLED_MAX,
   PROJECT_AUTOMATION_RUNS_LIST_DEFAULT,
   PROJECT_AUTOMATION_SIMULATE_TASKS_MAX,
@@ -17,21 +20,28 @@ import {
   PROJECT_TASK_LABELS_MAX,
   PROJECT_TASK_SUB_ISSUES_MAX,
   auditValue,
+  automationUtf8Bytes,
   formatProjectTaskKey,
   normalizeSafeHttpsAutomationUrl,
   tableWrite,
   isProjectAutomationMeetingTrigger,
+  isProjectAutomationProjectLevelTrigger,
   projectAutomationMeetingRuleProblem,
+  projectAutomationProjectLevelRuleProblem,
   zProjectAutomationDispatchInput,
   zProjectAutomationDraftRuleInput,
   zProjectAutomationProposalApproveResult,
   zProjectAutomationProposalCreateFields,
   zProjectAutomationProposalDecideFields,
   zProjectAutomationProposalsListInput,
+  zProjectAutomationProposalUpdateDraftFields,
+  zProjectAutomationRecommendationsInput,
   zProjectAutomationRuleCreateFields,
   zProjectAutomationRuleDeleteFields,
   zProjectAutomationRuleUpdateFields,
   zProjectAutomationRulesListInput,
+  zProjectAutomationRunRetryFields,
+  zProjectAutomationRunRetryResult,
   zProjectAutomationRunsListInput,
   zProjectAutomationSimulateInput,
   zProjectAutomationVySuggestInput,
@@ -43,13 +53,17 @@ import {
   type ProjectAutomationAction,
   type ProjectAutomationCondition,
   type ProjectAutomationDispatchResult,
+  type ProjectAutomationGoalHealthValue,
   type ProjectAutomationPendingWake,
   type ProjectAutomationPendingWebhook,
   type ProjectAutomationProposalActionType,
   type ProjectAutomationProposalApproveResult,
   type ProjectAutomationProposalStatus,
   type ProjectAutomationProposalView,
+  type ProjectAutomationRecommendation,
+  type ProjectAutomationRecommendationsResult,
   type ProjectAutomationRuleView,
+  type ProjectAutomationRunRetryResult,
   type ProjectAutomationRunStatus,
   type ProjectAutomationRunView,
   type ProjectAutomationSimulateActionPreview,
@@ -93,6 +107,7 @@ const VY_SUGGEST_COMMENTS_LIMIT = 20;
 const VY_RELEASE_NOTES_TASKS_LIMIT = 40;
 const DAY_MS = 86_400_000;
 const AUTOMATION_CHAIN_NAMESPACE = '6d2e4c1b-5f3a-4b88-9a21-3c7e8b1a92d0';
+const AUTOMATION_RETRY_NAMESPACE = '9e41b6a2-7c8d-4f10-8b3e-2a5d9f6c1e40';
 
 function deriveChainedTriggerEventId(
   parentEventId: string,
@@ -103,6 +118,17 @@ function deriveChainedTriggerEventId(
   const hash = createHash('sha1')
     .update(Buffer.from(AUTOMATION_CHAIN_NAMESPACE.replace(/-/g, ''), 'hex'))
     .update(`${parentEventId}:${depth}:${triggerEvent}:${targetTaskId}`)
+    .digest();
+  hash[6] = (hash[6]! & 0x0f) | 0x50;
+  hash[8] = (hash[8]! & 0x3f) | 0x80;
+  const hex = hash.subarray(0, 16).toString('hex');
+  return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`;
+}
+
+function deriveRetryTriggerEventId(rootRunId: string, attempt: number): string {
+  const hash = createHash('sha1')
+    .update(Buffer.from(AUTOMATION_RETRY_NAMESPACE.replace(/-/g, ''), 'hex'))
+    .update(`retry:${rootRunId}:${attempt}`)
     .digest();
   hash[6] = (hash[6]! & 0x0f) | 0x50;
   hash[8] = (hash[8]! & 0x3f) | 0x80;
@@ -648,15 +674,20 @@ function evaluateRuleConditions(
   fieldValues: ReadonlyMap<string, CustomFieldValueRow>,
   overdueDays: number | undefined,
   now: Date,
+  goalHealth?: ProjectAutomationGoalHealthValue | null,
 ): boolean {
   if (conditions.length === 0) return true;
-  if (!task) return false;
 
   const effectiveOverdueDays =
     overdueDays ??
-    (task.due !== null ? Math.max(0, Math.floor((now.getTime() - new Date(task.due).getTime()) / DAY_MS)) : null);
+    (task && task.due !== null ? Math.max(0, Math.floor((now.getTime() - new Date(task.due).getTime()) / DAY_MS)) : null);
 
   for (const cond of conditions) {
+    if (cond.field === 'goal_health') {
+      if (!evaluateScalarCondition(goalHealth ?? null, cond.op, cond.value)) return false;
+      continue;
+    }
+    if (!task) return false;
     switch (cond.field) {
       case 'status':
         if (!evaluateScalarCondition(task.status, cond.op, cond.value, { rank: STATUS_RANK })) return false;
@@ -1107,7 +1138,66 @@ export const projectAutomationRulesList = defineQuery({
       .orderBy('id', 'asc')
       .execute()) as RuleRow[];
 
-    const rules = rows.map(toRuleView);
+    const healthByRuleId = new Map<
+      string,
+      { lastRunAt: string | null; lastRunStatus: ProjectAutomationRunStatus | null; recentFailedCount: number }
+    >();
+    if (rows.length > 0) {
+      const ruleIds = rows.map((r) => r.id);
+      const sevenDaysAgo = new Date(Date.now() - 7 * DAY_MS);
+      const { rows: healthRows } = await sql<{
+        rule_id: string;
+        last_run_at: Date | string | null;
+        last_run_status: string | null;
+        recent_failed_count: number;
+      }>`
+        WITH latest AS (
+          SELECT DISTINCT ON (rule_id)
+                 rule_id,
+                 created_at AS last_run_at,
+                 status AS last_run_status
+            FROM ludy_projects.project_automation_run
+           WHERE org_id = ${ctx.orgId}::uuid
+             AND project_id = ${project.id}::uuid
+             AND rule_id = ANY(${ruleIds}::uuid[])
+           ORDER BY rule_id, created_at DESC, id DESC
+        ),
+        failed_counts AS (
+          SELECT rule_id,
+                 pg_catalog.count(*)::int AS recent_failed_count
+            FROM ludy_projects.project_automation_run
+           WHERE org_id = ${ctx.orgId}::uuid
+             AND project_id = ${project.id}::uuid
+             AND rule_id = ANY(${ruleIds}::uuid[])
+             AND status = 'failed'
+             AND created_at >= ${sevenDaysAgo}::timestamptz
+           GROUP BY rule_id
+        )
+        SELECT l.rule_id,
+               l.last_run_at,
+               l.last_run_status,
+               coalesce(f.recent_failed_count, 0)::int AS recent_failed_count
+          FROM latest l
+          LEFT JOIN failed_counts f ON f.rule_id = l.rule_id`.execute(ctx.trx);
+
+      for (const h of healthRows) {
+        healthByRuleId.set(h.rule_id, {
+          lastRunAt: h.last_run_at ? toIso(h.last_run_at) : null,
+          lastRunStatus: (h.last_run_status as ProjectAutomationRunStatus | null) ?? null,
+          recentFailedCount: Number(h.recent_failed_count ?? 0),
+        });
+      }
+    }
+
+    const rules = rows.map((row) => {
+      const health = healthByRuleId.get(row.id);
+      return {
+        ...toRuleView(row),
+        lastRunAt: health?.lastRunAt ?? null,
+        lastRunStatus: health?.lastRunStatus ?? null,
+        recentFailedCount: health?.recentFailedCount ?? 0,
+      };
+    });
     return {
       projectId: project.id,
       enabledCount: rules.filter((r) => r.enabled).length,
@@ -1149,6 +1239,12 @@ export const projectAutomationRuleCreate = defineCommand({
 
     const meetingProblem = projectAutomationMeetingRuleProblem(input.triggerEvent, input.conditions, input.actions);
     if (meetingProblem) throw invalidRule('Quy tắc bắt đầu từ cuộc họp không có điều kiện và chỉ chạy: tạo việc, thông báo, webhook hoặc đánh thức agent');
+    const projectLevelProblem = projectAutomationProjectLevelRuleProblem(input.triggerEvent, input.conditions, input.actions);
+    if (projectLevelProblem) {
+      throw invalidRule(
+        'Quy tắc cấp dự án (mục tiêu, chu kỳ, cột mốc) chỉ chạy hành động cấp dự án (tạo việc, thông báo, webhook hoặc đánh thức agent) và chỉ hỗ trợ điều kiện trạng thái mục tiêu trên sự kiện mục tiêu',
+      );
+    }
 
     const normalizedActions = await validateRuleReferences(ctx, project, input.conditions, input.actions);
 
@@ -1296,6 +1392,16 @@ export const projectAutomationRuleUpdate = defineCommand({
     const nextActionsRaw = input.actions ?? asArray<ProjectAutomationAction>(existing.actions);
     const nextMeetingProblem = projectAutomationMeetingRuleProblem(input.triggerEvent ?? existing.trigger_event, nextConditions, nextActionsRaw);
     if (nextMeetingProblem) throw invalidRule('Quy tắc bắt đầu từ cuộc họp không có điều kiện và chỉ chạy: tạo việc, thông báo, webhook hoặc đánh thức agent');
+    const nextProjectLevelProblem = projectAutomationProjectLevelRuleProblem(
+      input.triggerEvent ?? existing.trigger_event,
+      nextConditions,
+      nextActionsRaw,
+    );
+    if (nextProjectLevelProblem) {
+      throw invalidRule(
+        'Quy tắc cấp dự án (mục tiêu, chu kỳ, cột mốc) chỉ chạy hành động cấp dự án (tạo việc, thông báo, webhook hoặc đánh thức agent) và chỉ hỗ trợ điều kiện trạng thái mục tiêu trên sự kiện mục tiêu',
+      );
+    }
     const keptAssignees = new Set(
       asArray<ProjectAutomationAction>(existing.actions).flatMap((a) => (a.type === 'create_task' && a.assignUserId ? [a.assignUserId] : [])),
     );
@@ -1463,14 +1569,85 @@ export const projectAutomationRunsList = defineQuery({
     if (input.ruleId) {
       q = q.where('rule_id', '=', input.ruleId);
     }
+    if (input.status) {
+      q = q.where('status', '=', input.status);
+    }
 
     const rows = (await q.orderBy('created_at', 'desc').orderBy('id', 'desc').limit(limit).execute()) as RunRow[];
+    if (rows.length === 0) {
+      return {
+        projectId: project.id,
+        runs: [],
+      };
+    }
+
+    const ruleIds = [...new Set(rows.map((row) => row.rule_id))];
+    const taskIds = [...new Set(rows.map((row) => row.task_id).filter((id): id is string => id !== null))];
+
+    const [ruleRows, taskRows, bindingRow] = await Promise.all([
+      ruleIds.length > 0
+        ? ctx.trx
+            .selectFrom('ludy_projects.project_automation_rule')
+            .select(['id', 'name'])
+            .where('org_id', '=', ctx.orgId)
+            .where('project_id', '=', project.id)
+            .where('id', 'in', ruleIds)
+            .execute()
+        : Promise.resolve([]),
+      taskIds.length > 0
+        ? ctx.trx
+            .selectFrom('ludy_projects.project_task as pt')
+            .innerJoin('ludy_kernel.task as t', (join) => join.onRef('t.org_id', '=', 'pt.org_id').onRef('t.id', '=', 'pt.task_id'))
+            .select(['pt.task_id', 'pt.task_number', 't.title'])
+            .where('pt.org_id', '=', ctx.orgId)
+            .where('pt.project_id', '=', project.id)
+            .where('pt.task_id', 'in', taskIds)
+            .execute()
+        : Promise.resolve([]),
+      taskIds.length > 0
+        ? ctx.trx
+            .selectFrom('ludy_projects.github_project_binding')
+            .select(['github_enabled', 'task_key_prefix'])
+            .where('org_id', '=', ctx.orgId)
+            .where('project_id', '=', project.id)
+            .executeTakeFirst()
+        : Promise.resolve(undefined),
+    ]);
+
+    const taskKeyPrefix = bindingRow?.github_enabled ? bindingRow.task_key_prefix : null;
+    const ruleNameById = new Map(ruleRows.map((r) => [r.id, r.name]));
+    const taskInfoById = new Map(
+      taskRows.map((t) => [
+        t.task_id,
+        {
+          taskKey: formatProjectTaskKey(taskKeyPrefix, t.task_number),
+          taskTitle: t.title,
+        },
+      ]),
+    );
+
     return {
       projectId: project.id,
-      runs: rows.map(toRunView),
+      runs: rows.map((row) => {
+        const taskInfo = row.task_id ? taskInfoById.get(row.task_id) : undefined;
+        return {
+          ...toRunView(row),
+          ruleName: ruleNameById.get(row.rule_id) ?? null,
+          taskKey: taskInfo?.taskKey ?? null,
+          taskTitle: taskInfo?.taskTitle ?? null,
+        };
+      }),
     };
   },
 });
+
+const PROPOSAL_TASK_UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+function resolveProposalTaskId(row: Pick<ProposalRow, 'task_id' | 'payload'>): string | null {
+  if (row.task_id) return row.task_id;
+  const payload = asRecord(row.payload);
+  return typeof payload.taskId === 'string' && PROPOSAL_TASK_UUID_RE.test(payload.taskId) ? payload.taskId : null;
+}
 
 export const projectAutomationProposalsList = defineQuery({
   name: 'projects.automation.proposal.list',
@@ -1506,6 +1683,9 @@ export const projectAutomationProposalsList = defineQuery({
       .where('org_id', '=', ctx.orgId)
       .where('project_id', '=', project.id);
 
+    if (input.proposalId) {
+      q = q.where('id', '=', input.proposalId);
+    }
     if (input.status) {
       q = q.where('status', '=', input.status);
     }
@@ -1514,9 +1694,70 @@ export const projectAutomationProposalsList = defineQuery({
     }
 
     const rows = (await q.orderBy('created_at', 'desc').orderBy('id', 'desc').limit(limit).execute()) as ProposalRow[];
+    if (rows.length === 0) {
+      return {
+        projectId: project.id,
+        proposals: [],
+      };
+    }
+
+    const ruleIds = [...new Set(rows.map((row) => row.rule_id).filter((id): id is string => id !== null))];
+    const taskIds = [...new Set(rows.map(resolveProposalTaskId).filter((id): id is string => id !== null))];
+
+    const [ruleRows, taskRows, bindingRow] = await Promise.all([
+      ruleIds.length > 0
+        ? ctx.trx
+            .selectFrom('ludy_projects.project_automation_rule')
+            .select(['id', 'name'])
+            .where('org_id', '=', ctx.orgId)
+            .where('project_id', '=', project.id)
+            .where('id', 'in', ruleIds)
+            .execute()
+        : Promise.resolve([]),
+      taskIds.length > 0
+        ? ctx.trx
+            .selectFrom('ludy_projects.project_task as pt')
+            .innerJoin('ludy_kernel.task as t', (join) => join.onRef('t.org_id', '=', 'pt.org_id').onRef('t.id', '=', 'pt.task_id'))
+            .select(['pt.task_id', 'pt.task_number', 't.title'])
+            .where('pt.org_id', '=', ctx.orgId)
+            .where('pt.project_id', '=', project.id)
+            .where('pt.task_id', 'in', taskIds)
+            .execute()
+        : Promise.resolve([]),
+      taskIds.length > 0
+        ? ctx.trx
+            .selectFrom('ludy_projects.github_project_binding')
+            .select(['github_enabled', 'task_key_prefix'])
+            .where('org_id', '=', ctx.orgId)
+            .where('project_id', '=', project.id)
+            .executeTakeFirst()
+        : Promise.resolve(undefined),
+    ]);
+
+    const taskKeyPrefix = bindingRow?.github_enabled ? bindingRow.task_key_prefix : null;
+    const ruleNameById = new Map(ruleRows.map((r) => [r.id, r.name]));
+    const taskInfoById = new Map(
+      taskRows.map((t) => [
+        t.task_id,
+        {
+          taskKey: formatProjectTaskKey(taskKeyPrefix, t.task_number),
+          taskTitle: t.title,
+        },
+      ]),
+    );
+
     return {
       projectId: project.id,
-      proposals: rows.map(toProposalView),
+      proposals: rows.map((row) => {
+        const effectiveTaskId = resolveProposalTaskId(row);
+        const taskInfo = effectiveTaskId ? taskInfoById.get(effectiveTaskId) : undefined;
+        return {
+          ...toProposalView(row),
+          ruleName: row.rule_id ? (ruleNameById.get(row.rule_id) ?? null) : null,
+          taskKey: taskInfo?.taskKey ?? null,
+          taskTitle: taskInfo?.taskTitle ?? null,
+        };
+      }),
     };
   },
 });
@@ -1675,6 +1916,213 @@ const zApproveDraftUpdatePayload = z.strictObject({
 const zApproveSummarizeThreadPayload = z.strictObject({
   taskId: z.string().uuid().optional(),
   summaryText: z.string().trim().min(1).max(10000),
+});
+
+function validateDraftProposalPayload(
+  actionType: ProjectAutomationProposalActionType,
+  rawPayload: Record<string, unknown>,
+): Record<string, unknown> {
+  if (rawPayload.needsVyGeneration === true) {
+    throw invalidProposal('Bản nháp đề xuất không được giữ trạng thái chờ @Vy soạn');
+  }
+  const cleaned: Record<string, unknown> = {};
+  for (const [key, value] of Object.entries(rawPayload)) {
+    if (key === 'needsVyGeneration' || key === 'triggerEvent' || value === undefined) continue;
+    cleaned[key] = value;
+  }
+
+  let validated: Record<string, unknown>;
+  switch (actionType) {
+    case 'send_portal_reply': {
+      const parsed = zApprovePortalReplyPayload.safeParse(cleaned);
+      if (!parsed.success) throw invalidProposal('Thiếu thông tin phản hồi cổng khách hàng để gửi');
+      validated = parsed.data;
+      break;
+    }
+    case 'change_committed_due_date': {
+      const parsed = zApproveDueDatePayload.safeParse(cleaned);
+      if (!parsed.success) throw invalidProposal('Thiếu thông tin ngày hạn công việc');
+      validated = parsed.data;
+      break;
+    }
+    case 'bulk_edit': {
+      const parsed = zApproveBulkEditPayload.safeParse(cleaned);
+      if (!parsed.success) throw invalidProposal('Dữ liệu chỉnh sửa hàng loạt không hợp lệ');
+      validated = parsed.data;
+      break;
+    }
+    case 'draft_subtasks': {
+      const parsed = zApproveSubtasksPayload.safeParse(cleaned);
+      if (!parsed.success) throw invalidProposal('Thiếu danh sách việc con hợp lệ cho đề xuất');
+      validated = parsed.data;
+      break;
+    }
+    case 'triage_suggest': {
+      const parsed = zApproveTriagePayload.safeParse(cleaned);
+      if (!parsed.success) throw invalidProposal('Dữ liệu phân loại công việc không hợp lệ');
+      const hasChange =
+        Boolean(parsed.data.triageItemId) ||
+        parsed.data.priority !== undefined ||
+        parsed.data.issueType !== undefined ||
+        (parsed.data.labelIds !== undefined && parsed.data.labelIds.length > 0);
+      if (!hasChange) {
+        throw invalidProposal('Cần chọn ít nhất một thuộc tính phân loại công việc');
+      }
+      validated = parsed.data;
+      break;
+    }
+    case 'draft_portal_reply': {
+      const parsed = zApproveDraftUpdatePayload.safeParse(cleaned);
+      if (!parsed.success || (!parsed.data.replyBody && !(parsed.data.title && parsed.data.bodyMd))) {
+        throw invalidProposal('Thiếu nội dung phản hồi cổng khách hàng hoặc bản nháp cập nhật');
+      }
+      validated = parsed.data;
+      break;
+    }
+    case 'draft_release_notes': {
+      const parsed = zApproveDraftUpdatePayload.safeParse(cleaned);
+      if (!parsed.success || !parsed.data.title || !parsed.data.bodyMd) {
+        throw invalidProposal('Thiếu tiêu đề hoặc nội dung ghi chú phát hành');
+      }
+      validated = parsed.data;
+      break;
+    }
+    case 'summarize_thread': {
+      const parsed = zApproveSummarizeThreadPayload.safeParse(cleaned);
+      if (!parsed.success) throw invalidProposal('Thiếu nội dung tóm tắt trao đổi');
+      validated = parsed.data;
+      break;
+    }
+  }
+
+  if (automationUtf8Bytes(JSON.stringify(validated)) > 16384) {
+    throw invalidProposal('Dữ liệu đề xuất vượt quá giới hạn 16KB');
+  }
+  return validated;
+}
+
+export const projectAutomationProposalUpdateDraft = defineCommand({
+  name: 'projects.automation.proposal.update_draft',
+  input: zProjectAutomationProposalUpdateDraftFields,
+  risk: 'R1',
+  sideEffect: 'internal',
+  access: WRITERS,
+  writes: [
+    tableWrite(TABLES, 'ludy_projects', 'project_automation_proposal', [
+      'title',
+      'reason',
+      'payload',
+      'updated_at',
+    ]),
+  ],
+  target: projectTarget,
+  handler: async (ctx, input): Promise<{ proposal: ProjectAutomationProposalView }> => {
+    userOf(ctx.actor);
+    const project = await loadProject(ctx.trx, ctx.orgId, input.projectId, 'share');
+    assertNotArchived(project);
+
+    const existing = (await ctx.trx
+      .selectFrom('ludy_projects.project_automation_proposal')
+      .select([
+        'id',
+        'project_id',
+        'rule_id',
+        'run_id',
+        'task_id',
+        'action_type',
+        'title',
+        'reason',
+        'payload',
+        'status',
+        'tainted',
+        'decided_by',
+        'decided_at',
+        'decision_note',
+        'expires_at',
+        'created_by',
+        'created_at',
+        'updated_at',
+      ])
+      .where('org_id', '=', ctx.orgId)
+      .where('project_id', '=', project.id)
+      .where('id', '=', input.proposalId)
+      .forUpdate()
+      .executeTakeFirst()) as ProposalRow | undefined;
+
+    if (!existing) throw proposalNotFound();
+    if (existing.status !== 'pending') {
+      throw new DomainError('PROJECT_AUTOMATION_PROPOSAL_ALREADY_DECIDED', 409, 'Đề xuất này đã được xử lý trước đó');
+    }
+    if (existing.expires_at !== null && new Date(existing.expires_at).getTime() <= ctx.now.getTime()) {
+      throw new DomainError('PROJECT_AUTOMATION_PROPOSAL_EXPIRED', 409, 'Đề xuất này đã hết hạn');
+    }
+
+    const validatedPayload = validateDraftProposalPayload(
+      existing.action_type as ProjectAutomationProposalActionType,
+      input.payload,
+    );
+
+    const nextTitle =
+      input.title !== undefined
+        ? input.title !== null && input.title.length > 0
+          ? input.title
+          : null
+        : existing.title;
+    const nextReason =
+      input.reason !== undefined
+        ? input.reason !== null && input.reason.length > 0
+          ? input.reason
+          : null
+        : existing.reason;
+
+    const updated = (await ctx.trx
+      .updateTable('ludy_projects.project_automation_proposal')
+      .set({
+        title: nextTitle,
+        reason: nextReason,
+        payload: JSON.stringify(validatedPayload),
+        updated_at: ctx.now,
+      })
+      .where('org_id', '=', ctx.orgId)
+      .where('project_id', '=', project.id)
+      .where('id', '=', existing.id)
+      .returning([
+        'id',
+        'project_id',
+        'rule_id',
+        'run_id',
+        'task_id',
+        'action_type',
+        'title',
+        'reason',
+        'payload',
+        'status',
+        'tainted',
+        'decided_by',
+        'decided_at',
+        'decision_note',
+        'expires_at',
+        'created_by',
+        'created_at',
+        'updated_at',
+      ])
+      .executeTakeFirstOrThrow()) as ProposalRow;
+
+    const proposal = toProposalView(updated);
+    const actionType = proposal.actionType;
+    ctx.audit({
+      projectId: project.id,
+      proposalId: proposal.id,
+      actionType,
+    });
+    await ctx.emit('projects.automation.proposal.draft_updated', {
+      projectId: project.id,
+      proposalId: proposal.id,
+      actionType,
+    });
+
+    return { proposal };
+  },
 });
 
 export const projectAutomationProposalApprove = defineCommand({
@@ -2164,10 +2612,11 @@ export const projectAutomationVySuggestSource = defineQuery({
     cycleId: zProjectAutomationVySuggestInput.shape.cycleId,
     actionType: zProjectAutomationVySuggestInput.shape.actionType,
   }),
-  access: READERS,
+  access: WRITERS,
   handler: async (ctx, input): Promise<ProjectAutomationVySuggestSource> => {
     userOf(ctx.actor);
     const project = await loadProject(ctx.trx, ctx.orgId, input.projectId, false);
+    assertNotArchived(project);
     const [aiMeta, labelRows, bindingRow, portalLinkRow] = await Promise.all([
       loadProjectsAiMeta(ctx.trx, ctx.orgId),
       ctx.trx
@@ -2337,222 +2786,238 @@ async function recordAutomationRun(
   return row?.id ?? null;
 }
 
-export const projectAutomationDispatch = defineCommand({
-  name: 'projects.automation.dispatch',
-  input: zProjectAutomationDispatchInput,
-  risk: 'R1',
-  sideEffect: 'internal',
-  access: 'system',
-  // Evaluates rules and writes across project_automation_run, project_automation_proposal, project_task, and ludy_kernel.task.
-  target: (input) =>
-    input.projectId
-      ? { type: 'projects.project', id: input.projectId }
-      : input.taskId
-        ? { type: 'kernel.task', id: input.taskId }
-        : { type: 'projects.automation', id: input.triggerEventId },
-  handler: async (ctx, input): Promise<ProjectAutomationDispatchResult> => {
-    if (ctx.actor.type !== 'system') {
-      throw new DomainError('FORBIDDEN', 403, 'Chỉ tác vụ hệ thống mới chạy được bộ xử lý tự động');
-    }
+async function executeProjectAutomationDispatch(
+  ctx: CommandContext,
+  input: z.output<typeof zProjectAutomationDispatchInput>,
+  options?: {
+    targetRuleIds?: readonly string[];
+    extraRunDetail?: Record<string, unknown>;
+    skipAudit?: boolean;
+  },
+): Promise<ProjectAutomationDispatchResult> {
+  if (input.depth > PROJECT_AUTOMATION_RECURSION_DEPTH_MAX) {
+    throw new DomainError(
+      'PROJECT_AUTOMATION_DEPTH_EXCEEDED',
+      422,
+      'Chuỗi tự động hóa vượt quá độ sâu tối đa',
+    );
+  }
 
-    if (input.depth > PROJECT_AUTOMATION_RECURSION_DEPTH_MAX) {
-      throw new DomainError(
-        'PROJECT_AUTOMATION_DEPTH_EXCEEDED',
-        422,
-        'Chuỗi tự động hóa vượt quá độ sâu tối đa',
-      );
-    }
-
-    let projectId = input.projectId ?? null;
-    if (!projectId && input.taskId) {
-      const linkRow = await ctx.trx
-        .selectFrom('ludy_projects.project_task')
-        .select('project_id')
-        .where('org_id', '=', ctx.orgId)
-        .where('task_id', '=', input.taskId)
-        .executeTakeFirst();
-      projectId = linkRow?.project_id ?? null;
-    }
-
-    if (!projectId) {
-      return {
-        evaluated: 0,
-        applied: 0,
-        deferredLocked: 0,
-        skipped: 0,
-        pendingWebhooks: [],
-        pendingWakes: [],
-        pendingVyActions: [],
-      };
-    }
-
-    const projectRow = await ctx.trx
-      .selectFrom('ludy_projects.project')
-      .select(['id', 'org_id', 'owner_user_id', 'status', 'is_template', 'cycles_enabled'])
+  let projectId = input.projectId ?? null;
+  if (!projectId && input.taskId) {
+    const linkRow = await ctx.trx
+      .selectFrom('ludy_projects.project_task')
+      .select('project_id')
       .where('org_id', '=', ctx.orgId)
-      .where('id', '=', projectId)
-      .forShare()
+      .where('task_id', '=', input.taskId)
       .executeTakeFirst();
+    projectId = linkRow?.project_id ?? null;
+  }
 
-    if (!projectRow || projectRow.is_template || projectRow.status === 'archived') {
-      return {
-        evaluated: 0,
-        applied: 0,
-        deferredLocked: 0,
-        skipped: 0,
-        pendingWebhooks: [],
-        pendingWakes: [],
-        pendingVyActions: [],
-      };
-    }
-
-    const triggeredAt = input.triggeredAt ?? ctx.now.toISOString();
-    let evaluated = 0;
-    let applied = 0;
-    let deferredLocked = 0;
-    let skippedRuns = 0;
-    const pendingWebhooks: ProjectAutomationPendingWebhook[] = [];
-    const pendingWakes: ProjectAutomationPendingWake[] = [];
-    const pendingVyActions: ProjectAutomationDispatchResult['pendingVyActions'] = [];
-    const aiMetaCache: { loaded: boolean; aiStopped: boolean; aiBudgetSpent: boolean } = {
-      loaded: false,
-      aiStopped: false,
-      aiBudgetSpent: false,
+  if (!projectId) {
+    return {
+      evaluated: 0,
+      applied: 0,
+      deferredLocked: 0,
+      skipped: 0,
+      pendingWebhooks: [],
+      pendingWakes: [],
+      pendingVyActions: [],
     };
+  }
 
-    const runRulesForEvent = async (
-      triggerEvent: ProjectAutomationTriggerEvent,
-      targetTaskId: string | null,
-      depth: number,
-      currentTriggerEventId: string,
-    ): Promise<void> => {
-      const rules = (await ctx.trx
-        .selectFrom('ludy_projects.project_automation_rule')
-        .select(['id', 'name', 'trigger_event', 'conditions', 'actions'])
+  const projectRow = await ctx.trx
+    .selectFrom('ludy_projects.project')
+    .select(['id', 'org_id', 'owner_user_id', 'status', 'is_template', 'cycles_enabled'])
+    .where('org_id', '=', ctx.orgId)
+    .where('id', '=', projectId)
+    .forShare()
+    .executeTakeFirst();
+
+  if (!projectRow || projectRow.is_template || projectRow.status === 'archived') {
+    return {
+      evaluated: 0,
+      applied: 0,
+      deferredLocked: 0,
+      skipped: 0,
+      pendingWebhooks: [],
+      pendingWakes: [],
+      pendingVyActions: [],
+    };
+  }
+
+  const extraRunDetail = options?.extraRunDetail;
+  const withExtraDetail = (detail: Record<string, unknown>): Record<string, unknown> =>
+    extraRunDetail ? { ...detail, ...extraRunDetail } : detail;
+  const effectiveRuleIds = options?.targetRuleIds ?? input.ruleIds;
+
+  const triggeredAt = input.triggeredAt ?? ctx.now.toISOString();
+  let evaluated = 0;
+  let applied = 0;
+  let deferredLocked = 0;
+  let skippedRuns = 0;
+  const pendingWebhooks: ProjectAutomationPendingWebhook[] = [];
+  const pendingWakes: ProjectAutomationPendingWake[] = [];
+  const pendingVyActions: ProjectAutomationDispatchResult['pendingVyActions'] = [];
+  const aiMetaCache: { loaded: boolean; aiStopped: boolean; aiBudgetSpent: boolean } = {
+    loaded: false,
+    aiStopped: false,
+    aiBudgetSpent: false,
+  };
+
+  const runRulesForEvent = async (
+    triggerEvent: ProjectAutomationTriggerEvent,
+    targetTaskId: string | null,
+    depth: number,
+    currentTriggerEventId: string,
+  ): Promise<void> => {
+    const rules = (await ctx.trx
+      .selectFrom('ludy_projects.project_automation_rule')
+      .select(['id', 'name', 'trigger_event', 'conditions', 'actions'])
+      .where('org_id', '=', ctx.orgId)
+      .where('project_id', '=', projectRow.id)
+      .where('enabled', '=', true)
+      .where('trigger_event', '=', triggerEvent)
+      .$if(effectiveRuleIds !== undefined, (qb) =>
+        qb.where('id', 'in', [...(effectiveRuleIds as readonly string[])]),
+      )
+      .orderBy('position', 'asc')
+      .orderBy('created_at', 'asc')
+      .orderBy('id', 'asc')
+      .execute()) as Array<{
+      id: string;
+      name: string;
+      trigger_event: string;
+      conditions: unknown;
+      actions: unknown;
+    }>;
+
+    if (rules.length === 0) return;
+
+    let taskState = targetTaskId
+      ? await loadDispatchTaskState(ctx.trx, ctx.orgId, projectRow.id, targetTaskId)
+      : null;
+    const conditionTaskState: DispatchTaskState | null = taskState
+      ? { ...taskState, labelIds: new Set(taskState.labelIds) }
+      : null;
+    const fieldValues =
+      taskState !== null
+        ? await loadTaskFieldValuesMap(ctx.trx, ctx.orgId, projectRow.id, taskState.taskId)
+        : new Map<string, CustomFieldValueRow>();
+
+    let statusChangedByRule = false;
+    let priorityChangedByRule = false;
+
+    for (const rule of rules) {
+      const lockScope = `${rule.id}:${currentTriggerEventId}`;
+      await sql`SELECT pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtext(${ctx.orgId}), pg_catalog.hashtext(${lockScope}))`.execute(
+        ctx.trx,
+      );
+      const existingRun = await ctx.trx
+        .selectFrom('ludy_projects.project_automation_run')
+        .select('id')
         .where('org_id', '=', ctx.orgId)
-        .where('project_id', '=', projectRow.id)
-        .where('enabled', '=', true)
-        .where('trigger_event', '=', triggerEvent)
-        .$if(input.ruleIds !== undefined, (qb) => qb.where('id', 'in', input.ruleIds as string[]))
-        .orderBy('position', 'asc')
-        .orderBy('created_at', 'asc')
-        .orderBy('id', 'asc')
-        .execute()) as Array<{
-        id: string;
-        name: string;
-        trigger_event: string;
-        conditions: unknown;
-        actions: unknown;
-      }>;
+        .where('rule_id', '=', rule.id)
+        .where('trigger_event_id', '=', currentTriggerEventId)
+        .executeTakeFirst();
+      if (existingRun) continue;
 
-      if (rules.length === 0) return;
+      evaluated += 1;
 
-      let taskState = targetTaskId
-        ? await loadDispatchTaskState(ctx.trx, ctx.orgId, projectRow.id, targetTaskId)
-        : null;
-      const conditionTaskState: DispatchTaskState | null = taskState
-        ? { ...taskState, labelIds: new Set(taskState.labelIds) }
-        : null;
-      const fieldValues =
-        taskState !== null
-          ? await loadTaskFieldValuesMap(ctx.trx, ctx.orgId, projectRow.id, taskState.taskId)
-          : new Map<string, CustomFieldValueRow>();
+      if (depth > PROJECT_AUTOMATION_RECURSION_DEPTH_MAX) {
+        skippedRuns += 1;
+        await recordAutomationRun(ctx, {
+          projectId: projectRow.id,
+          ruleId: rule.id,
+          taskId: taskState?.taskId ?? targetTaskId,
+          triggerEventId: currentTriggerEventId,
+          triggerEvent,
+          depth: PROJECT_AUTOMATION_RECURSION_DEPTH_MAX,
+          status: 'skipped',
+          detail: withExtraDetail({ reason: 'recursion_depth_exceeded', attemptedDepth: depth }),
+          errorCode: 'PROJECT_AUTOMATION_DEPTH_EXCEEDED',
+        });
+        continue;
+      }
 
-      let statusChangedByRule = false;
-      let priorityChangedByRule = false;
+      const conditions = asArray<ProjectAutomationCondition>(rule.conditions);
+      const actions = asArray<ProjectAutomationAction>(rule.actions);
 
-      for (const rule of rules) {
-        const lockScope = `${rule.id}:${currentTriggerEventId}`;
-        await sql`SELECT pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtext(${ctx.orgId}), pg_catalog.hashtext(${lockScope}))`.execute(
-          ctx.trx,
-        );
-        const existingRun = await ctx.trx
-          .selectFrom('ludy_projects.project_automation_run')
-          .select('id')
-          .where('org_id', '=', ctx.orgId)
-          .where('rule_id', '=', rule.id)
-          .where('trigger_event_id', '=', currentTriggerEventId)
-          .executeTakeFirst();
-        if (existingRun) continue;
+      // A rule that starts from a meeting has no condition and runs only the actions that need no task (#7090). Rule create and update refuse anything else; a row written another way is refused here, at run time.
+      if (isProjectAutomationMeetingTrigger(triggerEvent) && projectAutomationMeetingRuleProblem(triggerEvent, conditions, actions) !== null) {
+        skippedRuns += 1;
+        await recordAutomationRun(ctx, {
+          projectId: projectRow.id,
+          ruleId: rule.id,
+          taskId: null,
+          triggerEventId: currentTriggerEventId,
+          triggerEvent,
+          depth,
+          status: 'skipped',
+          detail: withExtraDetail({ reason: 'meeting_rule_not_allowed' }),
+        });
+        continue;
+      }
 
-        evaluated += 1;
+      if (
+        isProjectAutomationProjectLevelTrigger(triggerEvent) &&
+        projectAutomationProjectLevelRuleProblem(triggerEvent, conditions, actions) !== null
+      ) {
+        skippedRuns += 1;
+        await recordAutomationRun(ctx, {
+          projectId: projectRow.id,
+          ruleId: rule.id,
+          taskId: null,
+          triggerEventId: currentTriggerEventId,
+          triggerEvent,
+          depth,
+          status: 'skipped',
+          detail: withExtraDetail({ reason: 'project_level_rule_not_allowed' }),
+        });
+        continue;
+      }
 
-        if (depth > PROJECT_AUTOMATION_RECURSION_DEPTH_MAX) {
-          skippedRuns += 1;
+      if (!evaluateRuleConditions(conditions, conditionTaskState, fieldValues, input.overdueDays, ctx.now, input.goalHealth ?? null)) {
+        skippedRuns += 1;
+        // Do not burn the per-(rule, due) idempotency key for threshold rules on task.overdue before overdue_days is reached.
+        if (triggerEvent !== 'task.overdue' || extraRunDetail !== undefined) {
           await recordAutomationRun(ctx, {
             projectId: projectRow.id,
             ruleId: rule.id,
             taskId: taskState?.taskId ?? targetTaskId,
             triggerEventId: currentTriggerEventId,
             triggerEvent,
-            depth: PROJECT_AUTOMATION_RECURSION_DEPTH_MAX,
-            status: 'skipped',
-            detail: { reason: 'recursion_depth_exceeded', attemptedDepth: depth },
-            errorCode: 'PROJECT_AUTOMATION_DEPTH_EXCEEDED',
-          });
-          continue;
-        }
-
-        const conditions = asArray<ProjectAutomationCondition>(rule.conditions);
-        const actions = asArray<ProjectAutomationAction>(rule.actions);
-
-        // A rule that starts from a meeting has no condition and runs only the actions that need no task (#7090). Rule create and update refuse anything else; a row written another way is refused here, at run time.
-        if (isProjectAutomationMeetingTrigger(triggerEvent) && projectAutomationMeetingRuleProblem(triggerEvent, conditions, actions) !== null) {
-          skippedRuns += 1;
-          await recordAutomationRun(ctx, {
-            projectId: projectRow.id,
-            ruleId: rule.id,
-            taskId: null,
-            triggerEventId: currentTriggerEventId,
-            triggerEvent,
             depth,
             status: 'skipped',
-            detail: { reason: 'meeting_rule_not_allowed' },
+            detail: withExtraDetail({ reason: 'conditions_not_matched' }),
           });
-          continue;
         }
+        continue;
+      }
 
-        if (!evaluateRuleConditions(conditions, conditionTaskState, fieldValues, input.overdueDays, ctx.now)) {
-          skippedRuns += 1;
-          // Do not burn the per-(rule, due) idempotency key for threshold rules on task.overdue before overdue_days is reached.
-          if (triggerEvent !== 'task.overdue') {
-            await recordAutomationRun(ctx, {
-              projectId: projectRow.id,
-              ruleId: rule.id,
-              taskId: taskState?.taskId ?? targetTaskId,
-              triggerEventId: currentTriggerEventId,
-              triggerEvent,
-              depth,
-              status: 'skipped',
-              detail: { reason: 'conditions_not_matched' },
-            });
-          }
-          continue;
-        }
-
-        const hasMutatingAction = actions.some((a) => MUTATING_TIER1_ACTIONS.has(a.type));
-        if (
-          hasMutatingAction &&
-          taskState !== null &&
-          isTaskCheckedOut(taskState.checkoutRunId, taskState.lockExpiresAt, ctx.now)
-        ) {
-          deferredLocked += 1;
-          await recordAutomationRun(ctx, {
-            projectId: projectRow.id,
-            ruleId: rule.id,
-            taskId: taskState.taskId,
-            triggerEventId: currentTriggerEventId,
-            triggerEvent,
-            depth,
-            status: 'deferred_locked',
-            detail: {
-              reason: 'task_checked_out',
-              checkoutRunId: taskState.checkoutRunId,
-            },
-            errorCode: 'TASK_CHECKED_OUT',
-          });
-          continue;
-        }
+      const hasMutatingAction = actions.some((a) => MUTATING_TIER1_ACTIONS.has(a.type));
+      if (
+        hasMutatingAction &&
+        taskState !== null &&
+        isTaskCheckedOut(taskState.checkoutRunId, taskState.lockExpiresAt, ctx.now)
+      ) {
+        deferredLocked += 1;
+        await recordAutomationRun(ctx, {
+          projectId: projectRow.id,
+          ruleId: rule.id,
+          taskId: taskState.taskId,
+          triggerEventId: currentTriggerEventId,
+          triggerEvent,
+          depth,
+          status: 'deferred_locked',
+          detail: withExtraDetail({
+            reason: 'task_checked_out',
+            checkoutRunId: taskState.checkoutRunId,
+          }),
+          errorCode: 'TASK_CHECKED_OUT',
+        });
+        continue;
+      }
 
         const savepointName = `rule_${rule.id.replace(/[^a-z0-9]/gi, '_')}`;
         await sql.raw(`SAVEPOINT ${savepointName}`).execute(ctx.trx);
@@ -2813,6 +3278,8 @@ export const projectAutomationDispatch = defineCommand({
               case 'wake_mcp_agent': {
                 // No wake is sent for a meeting event yet (#7090): the wake body of an MCP agent has a fixed list of triggers.
                 if (isProjectAutomationMeetingTrigger(triggerEvent)) break;
+                // Project-level triggers (goal.health_changed, cycle.started, milestone.completed) also skip MCP wake until ludy_kernel.mcp_wake_body_ok widens its trigger allowlist.
+                if (isProjectAutomationProjectLevelTrigger(triggerEvent)) break;
                 ruleWakes.push({
                   runId: '',
                   projectId: projectRow.id,
@@ -2879,7 +3346,7 @@ export const projectAutomationDispatch = defineCommand({
             triggerEvent,
             depth,
             status: 'failed',
-            detail: { reason: actionErrorMessage ?? actionErrorCode },
+            detail: withExtraDetail({ reason: actionErrorMessage ?? actionErrorCode }),
             errorCode: actionErrorCode,
           });
           continue;
@@ -2896,7 +3363,16 @@ export const projectAutomationDispatch = defineCommand({
           triggerEvent,
           depth,
           status: 'applied',
-          detail: { actions: executedActions, ...(input.meetingId ? { meetingId: input.meetingId } : {}), ...(input.actionItemId ? { actionItemId: input.actionItemId } : {}), ...(assigneeDropped ? { assigneeDropped: true } : {}) },
+          detail: withExtraDetail({
+            actions: executedActions,
+            ...(input.meetingId ? { meetingId: input.meetingId } : {}),
+            ...(input.actionItemId ? { actionItemId: input.actionItemId } : {}),
+            ...(input.goalId ? { goalId: input.goalId } : {}),
+            ...(input.goalHealth ? { goalHealth: input.goalHealth } : {}),
+            ...(input.cycleId ? { cycleId: input.cycleId } : {}),
+            ...(input.milestoneId ? { milestoneId: input.milestoneId } : {}),
+            ...(assigneeDropped ? { assigneeDropped: true } : {}),
+          }),
         });
 
         if (runId) {
@@ -3002,28 +3478,275 @@ export const projectAutomationDispatch = defineCommand({
       }
     }
 
+  if (!options?.skipAudit) {
     ctx.audit({
       projectId: projectRow.id,
       triggerEvent: input.triggerEvent,
       triggerEventId: input.triggerEventId,
       ...(input.meetingId ? { meetingId: input.meetingId } : {}),
       ...(input.actionItemId ? { actionItemId: input.actionItemId } : {}),
+      ...(input.goalId ? { goalId: input.goalId } : {}),
+      ...(input.goalHealth ? { goalHealth: input.goalHealth } : {}),
+      ...(input.cycleId ? { cycleId: input.cycleId } : {}),
+      ...(input.milestoneId ? { milestoneId: input.milestoneId } : {}),
       depth: input.depth,
       evaluated,
       applied,
       deferredLocked,
       skippedRuns,
     });
+  }
 
-    return {
-      evaluated,
-      applied,
-      deferredLocked,
-      skipped: skippedRuns,
-      pendingWebhooks,
-      pendingWakes,
-      pendingVyActions,
-    };
+  return {
+    evaluated,
+    applied,
+    deferredLocked,
+    skipped: skippedRuns,
+    pendingWebhooks,
+    pendingWakes,
+    pendingVyActions,
+  };
+}
+
+export const projectAutomationDispatch = defineCommand({
+  name: 'projects.automation.dispatch',
+  input: zProjectAutomationDispatchInput,
+  risk: 'R1',
+  sideEffect: 'internal',
+  access: 'system',
+  // Evaluates rules and writes across project_automation_run, project_automation_proposal, project_task, and ludy_kernel.task.
+  target: (input) =>
+    input.projectId
+      ? { type: 'projects.project', id: input.projectId }
+      : input.taskId
+        ? { type: 'kernel.task', id: input.taskId }
+        : { type: 'projects.automation', id: input.triggerEventId },
+  handler: async (ctx, input): Promise<ProjectAutomationDispatchResult> => {
+    if (ctx.actor.type !== 'system') {
+      throw new DomainError('FORBIDDEN', 403, 'Chỉ tác vụ hệ thống mới chạy được bộ xử lý tự động');
+    }
+    return executeProjectAutomationDispatch(ctx, input);
+  },
+});
+
+export const projectAutomationRunRetry = defineCommand({
+  name: 'projects.automation.run.retry',
+  input: zProjectAutomationRunRetryFields,
+  risk: 'R2',
+  sideEffect: 'external',
+  access: WRITERS,
+  // Re-dispatches the rule through executeProjectAutomationDispatch across project_automation_run, project_automation_proposal, project_task, and ludy_kernel.task.
+  target: projectTarget,
+  handler: async (ctx, input): Promise<ProjectAutomationRunRetryResult> => {
+    userOf(ctx.actor);
+    const project = await loadProject(ctx.trx, ctx.orgId, input.projectId, 'share');
+    assertNotArchived(project);
+
+    const targetRun = (await ctx.trx
+      .selectFrom('ludy_projects.project_automation_run')
+      .select([
+        'id',
+        'project_id',
+        'rule_id',
+        'task_id',
+        'trigger_event_id',
+        'trigger_event',
+        'depth',
+        'status',
+        'detail',
+        'error_code',
+        'created_at',
+        'updated_at',
+      ])
+      .where('org_id', '=', ctx.orgId)
+      .where('project_id', '=', project.id)
+      .where('id', '=', input.runId)
+      .forUpdate()
+      .executeTakeFirst()) as RunRow | undefined;
+
+    if (!targetRun) {
+      throw new DomainError('PROJECT_AUTOMATION_RUN_NOT_FOUND', 404, 'Không tìm thấy lượt thực thi quy tắc tự động');
+    }
+    if (isProjectAutomationMeetingTrigger(targetRun.trigger_event)) {
+      throw new DomainError(
+        'PROJECT_AUTOMATION_RETRY_MEETING_FORBIDDEN',
+        403,
+        'Không hỗ trợ chạy lại quy tắc xuất phát từ cuộc họp',
+      );
+    }
+    if (targetRun.status !== 'failed' && targetRun.status !== 'deferred_locked') {
+      throw new DomainError(
+        'PROJECT_AUTOMATION_RUN_NOT_RETRYABLE',
+        409,
+        'Chỉ có thể chạy lại lượt thực thi bị lỗi hoặc hoãn do khóa',
+      );
+    }
+
+    const rule = await ctx.trx
+      .selectFrom('ludy_projects.project_automation_rule')
+      .select(['id', 'enabled'])
+      .where('org_id', '=', ctx.orgId)
+      .where('project_id', '=', project.id)
+      .where('id', '=', targetRun.rule_id)
+      .executeTakeFirst();
+
+    if (!rule) throw ruleNotFound();
+    if (!rule.enabled) {
+      throw new DomainError('PROJECT_AUTOMATION_RULE_DISABLED', 409, 'Quy tắc đang tắt nên không thể chạy lại');
+    }
+
+    const targetDetail = asRecord(targetRun.detail);
+    const rootRunId =
+      typeof targetDetail.retryOfRunId === 'string' && PROPOSAL_TASK_UUID_RE.test(targetDetail.retryOfRunId)
+        ? targetDetail.retryOfRunId
+        : targetRun.id;
+
+    const candidates = Array.from({ length: PROJECT_AUTOMATION_RUN_RETRY_MAX }, (_, idx) => {
+      const attempt = idx + 1;
+      return {
+        attempt,
+        triggerEventId: deriveRetryTriggerEventId(rootRunId, attempt),
+      };
+    });
+
+    const existingRetries = await ctx.trx
+      .selectFrom('ludy_projects.project_automation_run')
+      .select('trigger_event_id')
+      .where('org_id', '=', ctx.orgId)
+      .where('project_id', '=', project.id)
+      .where('rule_id', '=', targetRun.rule_id)
+      .where(
+        'trigger_event_id',
+        'in',
+        candidates.map((c) => c.triggerEventId),
+      )
+      .execute();
+
+    const usedTriggerEventIds = new Set(existingRetries.map((r) => r.trigger_event_id));
+    const nextCandidate = candidates.find((c) => !usedTriggerEventIds.has(c.triggerEventId));
+    if (!nextCandidate) {
+      throw new DomainError(
+        'PROJECT_AUTOMATION_RETRY_LIMIT_EXCEEDED',
+        409,
+        'Lượt chạy này đã đạt giới hạn tối đa 3 lần thử lại',
+      );
+    }
+
+    const retryGoalId =
+      typeof targetDetail.goalId === 'string' && PROPOSAL_TASK_UUID_RE.test(targetDetail.goalId)
+        ? targetDetail.goalId
+        : undefined;
+    const retryGoalHealth =
+      typeof targetDetail.goalHealth === 'string' &&
+      (PROJECT_AUTOMATION_GOAL_HEALTH_VALUES as readonly string[]).includes(targetDetail.goalHealth)
+        ? (targetDetail.goalHealth as ProjectAutomationGoalHealthValue)
+        : undefined;
+    const retryCycleId =
+      typeof targetDetail.cycleId === 'string' && PROPOSAL_TASK_UUID_RE.test(targetDetail.cycleId)
+        ? targetDetail.cycleId
+        : undefined;
+    const retryMilestoneId =
+      typeof targetDetail.milestoneId === 'string' && PROPOSAL_TASK_UUID_RE.test(targetDetail.milestoneId)
+        ? targetDetail.milestoneId
+        : undefined;
+
+    const dispatch = await executeProjectAutomationDispatch(
+      ctx,
+      {
+        projectId: project.id,
+        ...(targetRun.task_id ? { taskId: targetRun.task_id } : {}),
+        ...(retryGoalId ? { goalId: retryGoalId } : {}),
+        ...(retryGoalHealth ? { goalHealth: retryGoalHealth } : {}),
+        ...(retryCycleId ? { cycleId: retryCycleId } : {}),
+        ...(retryMilestoneId ? { milestoneId: retryMilestoneId } : {}),
+        triggerEventId: nextCandidate.triggerEventId,
+        triggerEvent: targetRun.trigger_event as ProjectAutomationTriggerEvent,
+        depth: 0,
+        triggeredAt: ctx.now.toISOString(),
+      },
+      {
+        targetRuleIds: [targetRun.rule_id],
+        extraRunDetail: {
+          retryOfRunId: rootRunId,
+          retryAttempt: nextCandidate.attempt,
+        },
+        skipAudit: true,
+      },
+    );
+
+    for (const webhook of dispatch.pendingWebhooks) {
+      await ctx.emit('projects.automation.webhook_requested', {
+        runId: webhook.runId,
+        projectId: webhook.projectId,
+        ruleId: webhook.ruleId,
+        taskId: webhook.taskId,
+        url: webhook.url,
+        triggerEvent: webhook.triggerEvent,
+        triggeredAt: webhook.triggeredAt,
+      });
+    }
+
+    for (const wake of dispatch.pendingWakes) {
+      await ctx.emit('projects.automation.wake_requested', {
+        runId: wake.runId,
+        projectId: wake.projectId,
+        ruleId: wake.ruleId,
+        taskId: wake.taskId,
+        grantId: wake.grantId,
+        triggerEvent: wake.triggerEvent,
+        priority: wake.priority,
+        status: wake.status,
+        triggeredAt: wake.triggeredAt,
+      });
+    }
+
+    const retriedRow = (await ctx.trx
+      .selectFrom('ludy_projects.project_automation_run')
+      .select([
+        'id',
+        'project_id',
+        'rule_id',
+        'task_id',
+        'trigger_event_id',
+        'trigger_event',
+        'depth',
+        'status',
+        'detail',
+        'error_code',
+        'created_at',
+        'updated_at',
+      ])
+      .where('org_id', '=', ctx.orgId)
+      .where('project_id', '=', project.id)
+      .where('rule_id', '=', targetRun.rule_id)
+      .where('trigger_event_id', '=', nextCandidate.triggerEventId)
+      .executeTakeFirst()) as RunRow | undefined;
+
+    ctx.audit({
+      projectId: project.id,
+      runId: targetRun.id,
+      rootRunId,
+      ruleId: targetRun.rule_id,
+      attempt: nextCandidate.attempt,
+      triggerEventId: nextCandidate.triggerEventId,
+      newRunId: retriedRow?.id ?? null,
+    });
+    await ctx.emit('projects.automation.run.retried', {
+      projectId: project.id,
+      runId: targetRun.id,
+      rootRunId,
+      ruleId: targetRun.rule_id,
+      attempt: nextCandidate.attempt,
+      newRunId: retriedRow?.id ?? null,
+    });
+
+    return zProjectAutomationRunRetryResult.parse({
+      retriedFromRunId: targetRun.id,
+      attempt: nextCandidate.attempt,
+      triggerEventId: nextCandidate.triggerEventId,
+      run: retriedRow ? toRunView(retriedRow) : null,
+      dispatch,
+    });
   },
 });
 
@@ -3132,9 +3855,11 @@ export const projectAutomationCommands = [
   projectAutomationRuleUpdate,
   projectAutomationRuleDelete,
   projectAutomationProposalCreate,
+  projectAutomationProposalUpdateDraft,
   projectAutomationProposalApprove,
   projectAutomationProposalReject,
   projectAutomationDispatch,
+  projectAutomationRunRetry,
   projectAutomationQueueWebhook,
   projectAutomationQueueWake,
 ];
@@ -3333,8 +4058,170 @@ export const projectAutomationSimulate = defineQuery({
   },
 });
 
+const RECOMMENDATION_PRIORITY_ORDER: Readonly<Record<ProjectAutomationRecommendation['templateKey'], number>> = {
+  overdue_escalate: 0,
+  urgent_bug_alert: 1,
+  triage_vy_suggest: 2,
+  subtasks_done_complete: 3,
+  pr_merged_done: 4,
+  cycle_release_notes: 5,
+};
+
+function ruleCoversUrgentBug(conditions: readonly ProjectAutomationCondition[]): boolean {
+  const hasBug = conditions.some(
+    (c) =>
+      c.field === 'issue_type' &&
+      ((c.op === 'eq' && c.value === 'bug') || (c.op === 'in' && Array.isArray(c.value) && c.value.includes('bug'))),
+  );
+  const hasUrgent = conditions.some(
+    (c) =>
+      c.field === 'priority' &&
+      ((c.op === 'eq' && c.value === 'urgent') ||
+        (c.op === 'gte' && (c.value === 'urgent' || c.value === 'high')) ||
+        (c.op === 'in' && Array.isArray(c.value) && c.value.includes('urgent'))),
+  );
+  return hasBug || hasUrgent;
+}
+
+export const projectAutomationRecommendations = defineQuery({
+  name: 'projects.automation.recommendations',
+  input: zProjectAutomationRecommendationsInput,
+  access: READERS,
+  handler: async (ctx, input): Promise<ProjectAutomationRecommendationsResult> => {
+    userOf(ctx.actor);
+    const project = await loadProject(ctx.trx, ctx.orgId, input.projectId, false);
+    const now = new Date();
+
+    const [enabledRules, taskSignalRes, triageCountRow, gitBindingRow, activeCycleRow] = await Promise.all([
+      ctx.trx
+        .selectFrom('ludy_projects.project_automation_rule')
+        .select(['trigger_event', 'conditions'])
+        .where('org_id', '=', ctx.orgId)
+        .where('project_id', '=', project.id)
+        .where('enabled', '=', true)
+        .execute(),
+      sql<{
+        overdue_count: number;
+        subtask_parent_count: number;
+        urgent_bug_count: number;
+      }>`
+        SELECT pg_catalog.count(*) FILTER (
+                 WHERE t.due IS NOT NULL AND t.due < ${now}::timestamptz
+               )::int AS overdue_count,
+               pg_catalog.count(DISTINCT pt.parent_project_task_id) FILTER (
+                 WHERE pt.parent_project_task_id IS NOT NULL
+               )::int AS subtask_parent_count,
+               pg_catalog.count(*) FILTER (
+                 WHERE pt.issue_type = 'bug' AND pt.priority = 'urgent'
+               )::int AS urgent_bug_count
+          FROM ludy_projects.project_task pt
+          JOIN ludy_kernel.task t
+            ON t.org_id = pt.org_id
+           AND t.id = pt.task_id
+         WHERE pt.org_id = ${ctx.orgId}::uuid
+           AND pt.project_id = ${project.id}::uuid
+           AND t.status NOT IN ('done', 'cancelled')`.execute(ctx.trx),
+      ctx.trx
+        .selectFrom('ludy_projects.project_triage_item')
+        .select(sql<number>`pg_catalog.count(*)::int`.as('n'))
+        .where('org_id', '=', ctx.orgId)
+        .where('project_id', '=', project.id)
+        .where('status', '=', 'pending')
+        .executeTakeFirst(),
+      ctx.trx
+        .selectFrom('ludy_projects.github_project_binding')
+        .select('github_enabled')
+        .where('org_id', '=', ctx.orgId)
+        .where('project_id', '=', project.id)
+        .where('github_enabled', '=', true)
+        .executeTakeFirst(),
+      ctx.trx
+        .selectFrom('ludy_projects.project_cycle')
+        .select(sql<number>`pg_catalog.count(*)::int`.as('n'))
+        .where('org_id', '=', ctx.orgId)
+        .where('project_id', '=', project.id)
+        .where('status', 'in', ['active', 'upcoming'])
+        .executeTakeFirst(),
+    ]);
+
+    const coveredTriggers = new Set(enabledRules.map((r) => r.trigger_event));
+    const urgentBugCovered = enabledRules.some(
+      (r) => r.trigger_event === 'task.created' && ruleCoversUrgentBug(asArray<ProjectAutomationCondition>(r.conditions)),
+    );
+
+    const taskSignals = taskSignalRes.rows[0];
+    const overdueCount = Number(taskSignals?.overdue_count ?? 0);
+    const subtaskParentCount = Number(taskSignals?.subtask_parent_count ?? 0);
+    const urgentBugCount = Number(taskSignals?.urgent_bug_count ?? 0);
+    const openTriageCount = Number(triageCountRow?.n ?? 0);
+    const gitBindingCount = gitBindingRow?.github_enabled ? 1 : 0;
+    const activeCycleCount = Number(activeCycleRow?.n ?? 0);
+
+    const candidates: ProjectAutomationRecommendation[] = [];
+    if (!coveredTriggers.has('task.overdue') && overdueCount > 0) {
+      candidates.push({
+        templateKey: 'overdue_escalate',
+        triggerEvent: 'task.overdue',
+        tier: 1,
+        signalCount: overdueCount,
+      });
+    }
+    if (!coveredTriggers.has('task.subtasks_all_done') && subtaskParentCount > 0) {
+      candidates.push({
+        templateKey: 'subtasks_done_complete',
+        triggerEvent: 'task.subtasks_all_done',
+        tier: 1,
+        signalCount: subtaskParentCount,
+      });
+    }
+    if (!urgentBugCovered && urgentBugCount > 0) {
+      candidates.push({
+        templateKey: 'urgent_bug_alert',
+        triggerEvent: 'task.created',
+        tier: 1,
+        signalCount: urgentBugCount,
+      });
+    }
+    if (!coveredTriggers.has('triage.received') && openTriageCount > 0) {
+      candidates.push({
+        templateKey: 'triage_vy_suggest',
+        triggerEvent: 'triage.received',
+        tier: 2,
+        signalCount: openTriageCount,
+      });
+    }
+    if (!coveredTriggers.has('github.pr_merged') && gitBindingCount > 0) {
+      candidates.push({
+        templateKey: 'pr_merged_done',
+        triggerEvent: 'github.pr_merged',
+        tier: 1,
+        signalCount: gitBindingCount,
+      });
+    }
+    if (!coveredTriggers.has('cycle.completed') && activeCycleCount > 0) {
+      candidates.push({
+        templateKey: 'cycle_release_notes',
+        triggerEvent: 'cycle.completed',
+        tier: 2,
+        signalCount: activeCycleCount,
+      });
+    }
+
+    candidates.sort((a, b) => {
+      if (b.signalCount !== a.signalCount) return b.signalCount - a.signalCount;
+      return RECOMMENDATION_PRIORITY_ORDER[a.templateKey] - RECOMMENDATION_PRIORITY_ORDER[b.templateKey];
+    });
+
+    return {
+      projectId: project.id,
+      recommendations: candidates.slice(0, PROJECT_AUTOMATION_RECOMMENDATIONS_MAX),
+    };
+  },
+});
+
 export const projectAutomationQueries = [
   projectAutomationRulesList,
+  projectAutomationRecommendations,
   projectAutomationRunsList,
   projectAutomationProposalsList,
   projectAutomationDraftSource,

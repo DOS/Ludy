@@ -359,6 +359,18 @@ suite('meetings live notes capture on PostgreSQL (#3109)', () => {
     expect(store.storage.size).toBe(stored);
   });
 
+  // #7450: the text period is checked first, before the recorder or the consent: past it the meeting is gone for everyone, though the nightly purge may not have run yet.
+  it('refuses a piece for a meeting whose text period has passed: it is not found, and nothing is stored', async () => {
+    const gone = await liveMeeting();
+    await rows(`UPDATE ludy_meetings.meeting SET text_retention_date = ${yesterday} WHERE id = $1`, [gone]);
+    const stored = store.storage.size;
+    const sent = await sendChunk('recorder', gone, 0, piece('a', 0));
+    expect(sent.status).toBe(404);
+    expect(sent.body.code).toBe('MEETING_NOT_FOUND');
+    expect(await chunkCount(gone)).toBe(0);
+    expect(store.storage.size).toBe(stored);
+  });
+
   it('refuses a piece once the recording has ended: the final audio is recorded, the retention date has passed, or the longest run is over', async () => {
     const ended = await liveMeeting();
     await upload('recorder', ended, 'audio', 'e');

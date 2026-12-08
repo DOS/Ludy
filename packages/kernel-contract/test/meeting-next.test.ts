@@ -58,6 +58,9 @@ describe('nextMeetingWordIn', () => {
       'phù hợp khách hàng',
       'phu hop voi ngan sach',
       'Mua hộp để quà',
+      'Giao bản vẽ cho khách',
+      'Giao bàn ghế mới',
+      'Giao bán hàng cho đại lý',
       'Hợp lại hai bảng',
       'hop luc voi doi tac',
       'hop de thong nhat',
@@ -81,10 +84,32 @@ describe('nextMeetingWordIn', () => {
     const decomposed = 'Ho' + String.fromCodePoint(0x0323) + 'p lại';
     expect(nextMeetingWordIn(decomposed)).toBe(true);
   });
+
+  it('reads "giao ban" as a meeting however it is cased, spaced or hyphenated, and not "giao bản", "giao bàn" or "giao bán" (#7564)', () => {
+    for (const text of ['Giao ban', 'GIAO BAN đầu tuần', 'giao-ban tuần', 'Giao  ban\u00a0sáng thứ Hai', 'Giao ban tuần sau', 'giao ban']) expect(nextMeetingWordIn(text), text).toBe(true);
+    // The same words as NFD text keep their accents apart.
+    for (const text of ['Giao ba\u0309n ve\u0303 cho khách', 'Giao ba\u0300n ghế', 'Giao ba\u0301n hàng']) expect(nextMeetingWordIn(text), text).toBe(false);
+    // Upper case, decomposed: "GIAO BẢN" (a drawing) is not the meeting, and "GIAO BAN" is.
+    expect(nextMeetingWordIn('GIAO BA\u0309N VE\u0303 CHO KHÁCH'), 'GIAO BẢN NFD').toBe(false);
+    expect(nextMeetingWordIn('GIAO BAN ĐẦU TUẦN')).toBe(true);
+    // A text typed with no accents at all cannot be told apart and is read as the meeting, as "hop lai" is.
+    expect(nextMeetingWordIn('giao ban ve cho khach')).toBe(true);
+  });
+
+  it('does not read "giao ban" when a combining mark that cannot be composed follows "ban" (#7585)', () => {
+    // "n" with a hook above has no precomposed letter, so after NFC the mark stays a separate character: it is part of the word, not a space.
+    for (const text of ['Giao ban\u0309 tuần sau', 'giao ban\u0309', 'Giao ban\u0309\u0323 sáng']) expect(nextMeetingWordIn(text), text).toBe(false);
+    // The plain words next to such a mark elsewhere in the text are still read.
+    expect(nextMeetingWordIn('Giao ban sáng nay, ghi chu\u0309')).toBe(true);
+  });
 });
 
 describe('nextMeetingCandidates', () => {
   const today = '2026-12-03';
+
+  it('does not propose a day for a "giao bản" or "giao bàn" item (#7564)', () => {
+    expect(nextMeetingCandidates([item('Giao bản vẽ cho khách', '2026-12-09'), item('Giao bàn ghế', '2026-12-09')], today)).toEqual([]);
+  });
 
   it('proposes the whenDate of an item that names a meeting, earliest first, one for each day', () => {
     const items = [item('Họp lại với khách A', '2026-12-10'), item('Gặp lại chị Lan', '2026-12-08'), item('Hẹn khách B', '2026-12-10'), item('Gửi báo giá', '2026-12-05')];
@@ -99,6 +124,14 @@ describe('nextMeetingCandidates', () => {
     // The words say a day and a meeting, but no whenDate was read from them: nothing is proposed, whatever the text says.
     expect(nextMeetingCandidates([item('Họp lại với khách A', null, 'thứ Ba tuần sau 10h')], today)).toEqual([]);
     expect(nextMeetingCandidates([item('Họp lại ngày 2026-12-09', null, '2026-12-09')], today)).toEqual([]);
+  });
+
+  it('proposes the day of a paperwork item whose "when" words name a meeting, and none for one whose words name no meeting (#7563)', () => {
+    // "Prepare the report" for "the Wednesday giao ban": that meeting exists on that day, so the day is right to offer.
+    expect(nextMeetingCandidates([item('Gửi biên bản cuộc họp', '2026-12-12', 'sau cuộc họp thứ Sáu')], today)).toEqual([{ day: '2026-12-12', itemTitle: 'Gửi biên bản cuộc họp' }]);
+    // The paperwork alone, with no meeting named anywhere, is not a meeting.
+    expect(nextMeetingCandidates([item('Gửi biên bản', '2026-12-12', 'thứ Sáu')], today)).toEqual([]);
+    expect(nextMeetingCandidates([item('Chuẩn bị tài liệu', '2026-12-12', 'trước thứ Sáu'), item('Send the minutes', '2026-12-12', 'by Friday')], today)).toEqual([]);
   });
 
   it('gives nothing for a false friend without a day, and with a day only the item that names a meeting', () => {

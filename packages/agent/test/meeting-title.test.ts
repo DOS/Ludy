@@ -79,6 +79,13 @@ describe('checkTitles', () => {
     // Seven digits are allowed when each figure is said; eight or more are not, however written.
     const said = [seg(0, 5, 'A', 'Mã 1234567 và 12345678')];
     expect(checkTitles(json({ titles: ['Mã 1234567', 'Mã 12345678'] }), said)).toEqual({ titles: ['Mã 1234567'], dropped: 1 });
+    // The same in other scripts (#7399): full-width and Arabic-Indic digits are counted as the digits they are, eight or more are refused and six are kept.
+    // The transcript says the same figures in the same script, so only the digit-run rule can drop them.
+    const saidWide = [seg(0, 5, 'A', 'Mã １２３４５６７８ và ١٢٣٤٥٦٧٨ và ٠٩١٢٣٤٥٦٧')];
+    expect(codeOf(() => checkTitles(json({ titles: ['Mã １２３４５６７８', 'Mã ١٢٣٤٥٦٧٨', 'Mã ٠٩١٢٣٤٥٦٧'] }), saidWide))).toBe('TITLE_EMPTY');
+    const six = [seg(0, 5, 'A', 'Mã 123456')];
+    expect(checkTitles(json({ titles: ['Mã １２３４５６'] }), six).titles).toHaveLength(1);
+    expect(checkTitles(json({ titles: ['Mã 123456'] }), six).titles).toEqual(['Mã 123456']);
   });
 
   it('drops a repeat of an earlier candidate, without case and after NFKC, and anything that is not a string', () => {

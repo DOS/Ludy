@@ -233,13 +233,17 @@ import {
 } from './projects.ts';
 import {
   PROJECT_CUSTOM_FIELD_OPTIONS_ISSUE,
+  PROJECT_CUSTOM_FIELD_REORDER_DUPLICATE_ISSUE,
   PROJECT_CUSTOM_FIELD_UPDATE_ISSUE,
+  uniqueCustomFieldReorderIds,
   validCustomFieldCreateOptions,
   validCustomFieldUpdateInput,
   zProjectCustomFieldArchiveInput,
   zProjectCustomFieldArchiveResult,
   zProjectCustomFieldCreateFields,
   zProjectCustomFieldMutateResult,
+  zProjectCustomFieldReorderFields,
+  zProjectCustomFieldReorderResult,
   zProjectCustomFieldsListInput,
   zProjectCustomFieldsListResult,
   zProjectCustomFieldUpdateFields,
@@ -253,14 +257,21 @@ import {
   zProjectAutomationProposalApproveResult,
   zProjectAutomationProposalCreateInput,
   zProjectAutomationProposalDecideInput,
+  zProjectAutomationProposalHydrateVyInput,
+  zProjectAutomationProposalHydrateVyOutput,
   zProjectAutomationProposalsListInput,
   zProjectAutomationProposalsListResult,
+  zProjectAutomationProposalUpdateDraftInput,
+  zProjectAutomationRecommendationsInput,
+  zProjectAutomationRecommendationsResult,
   zProjectAutomationRule,
   zProjectAutomationRuleCreateInput,
   zProjectAutomationRuleDeleteInput,
   zProjectAutomationRulesListInput,
   zProjectAutomationRulesListResult,
   zProjectAutomationRuleUpdateInput,
+  zProjectAutomationRunRetryInput,
+  zProjectAutomationRunRetryResult,
   zProjectAutomationRunsListInput,
   zProjectAutomationRunsListResult,
   zProjectAutomationSimulateInput,
@@ -684,6 +695,8 @@ import {
   zSignObligationRenewalsListInput,
   zSignObligationRenewalsListResult,
   zSignObligationUpsertInput,
+  zSignRenewalBriefInput,
+  zSignRenewalBriefResult,
   zSignKycAnalyzeInput,
   zSignKycAnalyzeResult,
   zSignKycCheckRecord,
@@ -725,6 +738,8 @@ import {
   zSignInviteDraftResult,
   zSignIntakeCheckInput,
   zSignIntakeCheckResult,
+  zSignFolderSuggestInput,
+  zSignFolderSuggestResult,
   zSignEnvelopeExtendExpiryInput,
   zSignEnvelopeExtendExpiryResult,
   zSignEnvelopeFolderSetInput,
@@ -1093,6 +1108,13 @@ export const projectsContract = {
     archive: oc
       .input(zProjectCustomFieldArchiveInput.extend({ idempotencyKey: zId }))
       .output(zProjectCustomFieldArchiveResult),
+    reorder: oc
+      .input(
+        zProjectCustomFieldReorderFields
+          .extend({ idempotencyKey: zId })
+          .refine(uniqueCustomFieldReorderIds, PROJECT_CUSTOM_FIELD_REORDER_DUPLICATE_ISSUE),
+      )
+      .output(zProjectCustomFieldReorderResult),
   },
   settings: {
     get: oc.input(zProjectSettingsGetInput).output(zProjectSettingsResult),
@@ -1322,7 +1344,11 @@ export const projectsContract = {
     ruleCreate: oc.input(zProjectAutomationRuleCreateInput).output(z.strictObject({ rule: zProjectAutomationRule })),
     ruleUpdate: oc.input(zProjectAutomationRuleUpdateInput).output(z.strictObject({ rule: zProjectAutomationRule })),
     ruleDelete: oc.input(zProjectAutomationRuleDeleteInput).output(z.strictObject({ deleted: z.boolean() })),
+    recommendations: oc
+      .input(zProjectAutomationRecommendationsInput)
+      .output(zProjectAutomationRecommendationsResult),
     runsList: oc.input(zProjectAutomationRunsListInput).output(zProjectAutomationRunsListResult),
+    runRetry: oc.input(zProjectAutomationRunRetryInput).output(zProjectAutomationRunRetryResult),
     proposalsList: oc.input(zProjectAutomationProposalsListInput).output(zProjectAutomationProposalsListResult),
     proposalCreate: oc
       .input(zProjectAutomationProposalCreateInput)
@@ -1331,6 +1357,12 @@ export const projectsContract = {
     proposalReject: oc
       .input(zProjectAutomationProposalDecideInput)
       .output(z.strictObject({ proposal: zProjectAutomationProposal })),
+    proposalUpdateDraft: oc
+      .input(zProjectAutomationProposalUpdateDraftInput)
+      .output(z.strictObject({ proposal: zProjectAutomationProposal })),
+    proposalHydrateVy: oc
+      .input(zProjectAutomationProposalHydrateVyInput)
+      .output(zProjectAutomationProposalHydrateVyOutput),
     draftRule: oc.input(zProjectAutomationDraftRuleInput).output(zProjectAutomationDraftRuleResult),
     vySuggest: oc.input(zProjectAutomationVySuggestInput).output(zProjectAutomationVySuggestResult),
     simulate: oc.input(zProjectAutomationSimulateInput).output(zProjectAutomationSimulateResult),
@@ -1397,6 +1429,7 @@ export const signContract = {
     post_seal_draft: oc.input(zSignPostSealDraftInput).output(zSignPostSealDraftResult),
     draft_invite: oc.input(zSignInviteDraftInput).output(zSignInviteDraftResult),
     intake_check: oc.input(zSignIntakeCheckInput).output(zSignIntakeCheckResult),
+    folder_suggest: oc.input(zSignFolderSuggestInput).output(zSignFolderSuggestResult),
   },
   acceptance: {
     draft_summary: oc.input(zSignAcceptanceDraftInput).output(zSignAcceptanceDraftResult),
@@ -1444,6 +1477,7 @@ export const signContract = {
   obligation: {
     get: oc.input(z.strictObject({ envelopeId: zId })).output(zSignObligationGetResult),
     renewals_list: oc.input(zSignObligationRenewalsListInput).output(zSignObligationRenewalsListResult),
+    renewal_brief: oc.input(zSignRenewalBriefInput).output(zSignRenewalBriefResult),
     extract: oc.input(zSignObligationExtractInput).output(zSignObligationExtractResult),
     upsert: oc.input(zSignObligationUpsertInput).output(zSignEnvelopeObligationRecord),
     dismiss_proposal: oc.input(zSignObligationDismissInput).output(zSignObligationDismissResult),

@@ -16,6 +16,7 @@ import {
   DECISIONS_OFFSET_MAX,
   DECISIONS_PAGE_DEFAULT,
   DECISIONS_SERIES_MAX,
+  DECISIONS_WORDS_MAX,
   DECISION_TEXT_MAX,
   askKeywords,
   askQueries,
@@ -42,8 +43,9 @@ const clean = (value: unknown): string | null => {
   return text === '' ? null : Array.from(text).slice(0, DECISION_TEXT_MAX).join('');
 };
 
-const WORDS_MAX = 8;
-const wordsOf = (q: string | undefined): string[] => Array.from(new Set((q ?? '').split(/\s+/u).filter((w) => w !== ''))).slice(0, WORDS_MAX);
+const wordsOf = (q: string | undefined): string[] => Array.from(new Set((q ?? '').split(/\s+/u).filter((w) => w !== ''))).slice(0, DECISIONS_WORDS_MAX);
+// The link ids read before they are named: a target the caller cannot resolve (private, deleted, module off) must not use up one of the DECISIONS_LINKS_MAX places of one they can (#7571).
+const LINKS_READ = 50;
 
 interface DecisionRow {
   meeting_id: string;
@@ -70,7 +72,7 @@ async function linkedTargets(ctx: QueryContext, column: 'deal_id' | 'project_id'
       )
     GROUP BY l.${sql.ref(column)}
     ORDER BY pg_catalog.max(${HELD_AT}) DESC, l.${sql.ref(column)} DESC
-    LIMIT ${DECISIONS_LINKS_MAX}`.execute(ctx.trx);
+    LIMIT ${LINKS_READ}`.execute(ctx.trx);
   return found.rows.map((r) => r.target_id);
 }
 
@@ -131,7 +133,7 @@ async function queryDecisionRows(
   offset: number,
 ): Promise<{ rawCount: number; rows: DecisionRegisterRow[] }> {
   const allConditions = [...conditions];
-  // Every word typed (at most WORDS_MAX) must be in the decision, folded as search folds (case and Vietnamese marks; every run of other characters is one space); found by position, so no character typed is
+  // Every word typed (at most DECISIONS_WORDS_MAX) must be in the decision, folded as search folds (case and Vietnamese marks; every run of other characters is one space); found by position, so no character typed is
   // ever a pattern. A word that folds to nothing ("%", "-") is no filter: strpos finds an empty string everywhere, so it is skipped here instead of matching by accident.
   for (const word of wordsOf(q)) {
     allConditions.push(sql`(ludy_kernel.search_fold(${word}) = '' OR pg_catalog.strpos(ludy_kernel.search_fold(d.value #>> '{}'), ludy_kernel.search_fold(${word})) > 0)`);
@@ -185,32 +187,61 @@ export const decisionRegisterList = defineQuery({
       ORDER BY pg_catalog.max(${HELD_AT}) DESC, m.series_id DESC
       LIMIT ${DECISIONS_SERIES_MAX}`.execute(ctx.trx);
 
-    // The deals and projects linked to those meetings (a link is read under its own policy: the readers of its meeting), newest meeting first.
-    const deals = await linkedTargets(ctx, 'deal_id', live);
-    const projects = await linkedTargets(ctx, 'project_id', live);
+    // A card always shows its series (#7571): the series of this page's rows that the newest DECISIONS_SERIES_MAX above does not hold are named the same way, by their ids.
+    const listedSeries = new Set(series.rows.map((s) => s.series_id));
+    const missingSeries = [...new Set(pageRows.flatMap((r) => (r.seriesId !== null && !listedSeries.has(r.seriesId) ? [r.seriesId] : [])))];
+    const rowSeries =
+      missingSeries.length === 0
+        ? []
+        : (
+            await sql<{ series_id: string; title: string; meetings: number | string }>`
+              SELECT m.series_id, (pg_catalog.array_agg(m.title ORDER BY ${HELD_AT} DESC, m.id DESC))[1] AS title, pg_catalog.count(*)::integer AS meetings
+              FROM ludy_meetings.meeting_result r
+              JOIN ludy_meetings.meeting m ON m.org_id = r.org_id AND m.id = r.meeting_id
+              WHERE r.org_id = ${ctx.orgId}::uuid
+                AND r.stage = 'published'
+                AND m.series_id = ANY (${missingSeries}::uuid[])
+                AND pg_catalog.jsonb_array_length(r.decisions) > 0
+                AND ${live}
+              GROUP BY m.series_id
+              ORDER BY pg_catalog.max(${HELD_AT}) DESC, m.series_id DESC`.execute(ctx.trx)
+          ).rows;
+
+    // The deals and projects linked to those meetings (a link is read under its own policy: the readers of its meeting), newest meeting first. About LINKS_READ ids are read and named under the
+    // caller's own RLS; the first DECISIONS_LINKS_MAX that resolve are the options, so a target they cannot read does not take a place from one they can (#7571).
+    const readDeals = await linkedTargets(ctx, 'deal_id', live);
+    const readProjects = await linkedTargets(ctx, 'project_id', live);
+    let deals = readDeals.slice(0, DECISIONS_LINKS_MAX);
+    let projects = readProjects.slice(0, DECISIONS_LINKS_MAX);
 
     // Resolve deal and project display titles in one batched query per module under the caller's own RLS; missing, deleted, private, or off-module targets are omitted.
     let dealOptions: Array<{ id: string; name: string }> = [];
-    if (deals.length > 0) {
-      const resolved = await ctx.query<Array<{ id: string; title: string; partyName: string }>>('crm.deal.titles', { dealIds: deals });
+    if (readDeals.length > 0) {
+      const resolved = await ctx.query<Array<{ id: string; title: string; partyName: string }>>('crm.deal.titles', { dealIds: readDeals });
       if (resolved.status === 'ok') {
         const byId = new Map(resolved.value.map((d) => [d.id, d]));
-        dealOptions = deals.flatMap((id) => {
-          const deal = byId.get(id);
-          return deal ? [{ id, name: `${deal.title} (${deal.partyName})` }] : [];
-        });
+        dealOptions = readDeals
+          .flatMap((id) => {
+            const deal = byId.get(id);
+            return deal ? [{ id, name: `${deal.title} (${deal.partyName})` }] : [];
+          })
+          .slice(0, DECISIONS_LINKS_MAX);
+        deals = dealOptions.map((d) => d.id);
       }
     }
 
     let projectOptions: Array<{ id: string; name: string }> = [];
-    if (projects.length > 0) {
-      const resolved = await ctx.query<Array<{ id: string; name: string }>>('projects.project.titles', { projectIds: projects });
+    if (readProjects.length > 0) {
+      const resolved = await ctx.query<Array<{ id: string; name: string }>>('projects.project.titles', { projectIds: readProjects });
       if (resolved.status === 'ok') {
         const byId = new Map(resolved.value.map((p) => [p.id, p]));
-        projectOptions = projects.flatMap((id) => {
-          const project = byId.get(id);
-          return project ? [{ id, name: project.name }] : [];
-        });
+        projectOptions = readProjects
+          .flatMap((id) => {
+            const project = byId.get(id);
+            return project ? [{ id, name: project.name }] : [];
+          })
+          .slice(0, DECISIONS_LINKS_MAX);
+        projects = projectOptions.map((p) => p.id);
       }
     }
 
@@ -218,7 +249,10 @@ export const decisionRegisterList = defineQuery({
       rows: pageRows,
       // A page past the offset cap cannot be asked for, so the last reachable page says there is no next one.
       hasMore: rawCount > limit && offset + limit <= DECISIONS_OFFSET_MAX,
+      // More match than the pages reach: the screen says to narrow the filters instead of stopping with no word (#7574).
+      ...(rawCount > limit && offset + limit > DECISIONS_OFFSET_MAX ? { capped: true as const } : {}),
       series: series.rows.map((s) => ({ seriesId: s.series_id, title: s.title, meetings: Number(s.meetings) })),
+      ...(rowSeries.length > 0 ? { rowSeries: rowSeries.map((s) => ({ seriesId: s.series_id, title: s.title, meetings: Number(s.meetings) })) } : {}),
       deals,
       projects,
       dealOptions,

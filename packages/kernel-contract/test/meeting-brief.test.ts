@@ -2,7 +2,26 @@
 // The numbered facts of the brief before a meeting (#3543): one fixed order and numbering both the model's prompt and the page use, the day a task is due as the Vietnam day (a day starts at 17:00 UTC the
 // evening before, so a slice of the instant is a day early), and the amounts as the books write them.
 import { describe, expect, it } from 'vitest';
-import { briefItemDue, briefLines, factsKeyOf, groupedAmount, vnDateOf, zBriefReceivable, zBriefSign, zBriefSupplier, zBriefTarget, type BriefFacts } from '../src/meeting-brief.ts';
+import {
+  BRIEF_BILLS_MAX,
+  BRIEF_CONTRACTS_MAX,
+  BRIEF_DEALS_MAX,
+  BRIEF_DECISIONS_MAX,
+  BRIEF_INVOICES_MAX,
+  BRIEF_ITEMS_MAX,
+  BRIEF_LINES_MAX,
+  BRIEF_OBLIGATIONS_MAX,
+  briefItemDue,
+  briefLines,
+  factsKeyOf,
+  groupedAmount,
+  vnDateOf,
+  zBriefReceivable,
+  zBriefSign,
+  zBriefSupplier,
+  zBriefTarget,
+  type BriefFacts,
+} from '../src/meeting-brief.ts';
 
 const ID = '0198a0b4-3c5d-7e6f-8a9b-0c1d2e3f4a5b';
 const item = (over: Partial<BriefFacts['items'][number]> = {}): BriefFacts['items'][number] => ({
@@ -50,7 +69,7 @@ describe('the numbered facts', () => {
     expect(briefLines(facts({ previous: null, decisions: [], items: [], customer: null, deals: [], supplier: null, receivable: null, sign: null, empty: true }))).toEqual([]);
   });
 
-  it('numbers supplier payables and recent bills after deals, omits payable line when count is zero, and caps at 27 lines', () => {
+  it('numbers supplier payables and recent bills after deals, omits payable line when count is zero, and caps at 37 lines (BRIEF_LINES_MAX)', () => {
     const supplierFacts = facts({
       previous: null,
       decisions: [],
@@ -260,6 +279,103 @@ describe('the numbered facts', () => {
     expect(lines[2]?.text).toBe(
       'Confirmed obligation for Công ty Ký Kết: Hợp đồng thuê văn phòng (value: 120.000.000 VND; expires: 2027-01-31; renewal notice: 2027-01-01; auto-renew; 2 pending obligations (1 overdue); Nộp bảo lãnh due 2026-11-25 overdue; Nghiệm thu quý 4 due 2026-12-28)',
     );
+  });
+
+  it('caps numbered facts at BRIEF_LINES_MAX (37) in fixed category order when all categories are full or overflowing', () => {
+    expect(BRIEF_LINES_MAX).toBe(37);
+
+    const makeFullFacts = (extraDecisions: number): BriefFacts =>
+      facts({
+        decisions: Array.from({ length: BRIEF_DECISIONS_MAX + extraDecisions }, (_, i) => `Decision ${i + 1}`),
+        items: Array.from({ length: BRIEF_ITEMS_MAX }, (_, i) => item({ title: `Item ${i + 1}` })),
+        deals: Array.from({ length: BRIEF_DEALS_MAX }, (_, i) => ({
+          id: ID,
+          title: `Deal ${i + 1}`,
+          stage: 'Mới',
+          amount: '1000000',
+          expectedClose: '2026-12-31',
+        })),
+        supplier: {
+          partyId: ID,
+          payableCount: 4,
+          payableTotals: [{ currency: 'VND', amount: '20000000' }],
+          omittedCurrencyCount: 0,
+          oldestPayableDate: '2026-11-01',
+          recentBills: Array.from({ length: BRIEF_BILLS_MAX + 2 }, (_, i) => ({
+            id: ID,
+            number: `HD-00${i + 1}`,
+            date: '2026-11-25',
+            total: '5000000',
+            currency: 'VND',
+            paid: false,
+          })),
+        },
+        receivable: {
+          partyId: ID,
+          openCount: 4,
+          overdueCount: 1,
+          openTotals: [{ currency: 'VND', amount: '30000000' }],
+          overdueTotals: [{ currency: 'VND', amount: '10000000' }],
+          omittedCurrencyCount: 0,
+          oldestOverdueDate: '2026-10-15',
+          lastPaidDate: '2026-11-05',
+          recentInvoices: Array.from({ length: BRIEF_INVOICES_MAX + 2 }, (_, i) => ({
+            id: ID,
+            number: `BH-00${i + 1}`,
+            issuedOn: '2026-11-20',
+            dueOn: '2026-12-20',
+            total: '7500000',
+            currency: 'VND',
+            status: 'open' as const,
+          })),
+        },
+        sign: {
+          partyId: ID,
+          contracts: Array.from({ length: BRIEF_CONTRACTS_MAX + 2 }, (_, i) => ({
+            id: ID,
+            title: `Contract ${i + 1}`,
+            status: 'in_progress' as const,
+            signedCount: 1,
+            signerCount: 2,
+            expiresAt: '2026-12-20T09:00:00.000Z',
+            completedAt: null,
+          })),
+          obligations: Array.from({ length: BRIEF_OBLIGATIONS_MAX + 2 }, (_, i) => ({
+            envelopeId: ID,
+            title: `Obligation ${i + 1}`,
+            expiryDate: '2027-01-31',
+            renewalNoticeDate: '2027-01-01',
+            autoRenew: false,
+            contractValue: '50000000',
+            currency: 'VND',
+            pendingCount: 1,
+            overdueCount: 0,
+            pendingItems: [{ id: `o${i + 1}`, title: `Duty ${i + 1}`, dueDate: '2026-12-28', overdue: false }],
+          })),
+        },
+      });
+
+    // Every category at its cap, with per-category slices overflowing on bills, invoices, contracts, and obligations (total 37).
+    const fullLines = briefLines(makeFullFacts(0));
+    expect(fullLines).toHaveLength(BRIEF_LINES_MAX);
+    expect(fullLines.map((l) => l.n)).toEqual(Array.from({ length: BRIEF_LINES_MAX }, (_, i) => i + 1));
+    expect(fullLines.map((l) => l.kind)).toEqual([
+      ...Array.from({ length: BRIEF_DECISIONS_MAX }, () => 'decision' as const),
+      ...Array.from({ length: BRIEF_ITEMS_MAX }, () => 'item' as const),
+      ...Array.from({ length: BRIEF_DEALS_MAX }, () => 'deal' as const),
+      'supplier_payable',
+      ...Array.from({ length: BRIEF_BILLS_MAX }, () => 'supplier_bill' as const),
+      'customer_receivable',
+      ...Array.from({ length: BRIEF_INVOICES_MAX }, () => 'customer_invoice' as const),
+      ...Array.from({ length: BRIEF_CONTRACTS_MAX }, () => 'sign_contract' as const),
+      ...Array.from({ length: BRIEF_OBLIGATIONS_MAX }, () => 'sign_obligation' as const),
+    ]);
+
+    // Total lines exceeding BRIEF_LINES_MAX are truncated to 37 and numbered 1..37.
+    const overflowLines = briefLines(makeFullFacts(3));
+    expect(overflowLines).toHaveLength(BRIEF_LINES_MAX);
+    expect(overflowLines.map((l) => l.n)).toEqual(Array.from({ length: BRIEF_LINES_MAX }, (_, i) => i + 1));
+    expect(overflowLines.at(-1)?.kind).toBe('sign_contract');
   });
 });
 
