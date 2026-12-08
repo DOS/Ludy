@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // The approved supplier payments list (#7272): each approved payment has a cancel button (the reason is asked after the press), a payment stopped by a changed supplier account is named instead of vanishing,
-// and the bank file controls show only while something approved waits. Rendered on the server with the answer of supplierPayment.list seeded in the cache.
+// and the bank file controls show only while something approved waits. Rendered on the server with the answer of supplierPayment.list seeded in the cache; the press and the supplierPayment.cancel call itself
+// are not exercised here (no DOM), the kernel command has its own tests.
 import { QueryClientProvider } from '@tanstack/react-query';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
@@ -25,7 +26,7 @@ vi.mock('../src/lib/api.ts', async () => {
   return { orpc: node([]), queryClient: cache.current, errorMessage: (e: unknown) => String(e), apiFetch: () => Promise.reject(new Error('not called')), isStepUpRequired: () => false };
 });
 
-const { SupplierPaymentsPanel } = await import('../src/components/supplier-payments-panel.tsx');
+const { PaymentCancel, SupplierPaymentsPanel } = await import('../src/components/supplier-payments-panel.tsx');
 const { I18nProvider } = await import('../src/i18n/provider.tsx');
 const { setActiveLocale } = await import('../src/i18n/runtime.ts');
 
@@ -70,7 +71,8 @@ describe('cancel an approved supplier payment, and name a stale one (#7272)', ()
   it('gives an approved payment a cancel button named for its supplier, and asks for the reason only after the press', () => {
     const html = render([base]);
     expect(html).toContain('data-testid="supplier-payment-cancel"');
-    expect(html).toContain('aria-label="Cancel the payment to Cong ty Anh Duong"');
+    // The accessible name starts with the visible text (WCAG 2.5.3).
+    expect(html).toContain('aria-label="Cancel this payment to Cong ty Anh Duong"');
     expect(html).not.toContain('supplier-payment-cancel-form');
     expect(html).toContain('data-testid="supplier-payments-download"');
     expect(html).not.toContain('supplier-payments-stale');
@@ -84,15 +86,60 @@ describe('cancel an approved supplier payment, and name a stale one (#7272)', ()
     expect(html).not.toContain('supplier-payments-download');
   });
 
+  it('does not name a stale payment whose invoice was asked for again and approved or paid', () => {
+    const stale: SupplierPayment = { ...base, id: '00000000-0000-4000-8000-0000000000f3', status: 'stale', staleAt: '2026-12-02T03:00:00.000Z' };
+    expect(render([stale, { ...base, status: 'paid' }])).toBe('');
+    cache.current.clear();
+    expect(render([stale, base])).not.toContain('supplier-payments-stale');
+    cache.current.clear();
+    const otherInvoice = render([stale, { ...base, purchaseDocumentId: '00000000-0000-4000-8000-0000000000d2' }]);
+    expect(otherInvoice).toContain('supplier-payments-stale');
+  });
+
+  it('names no supplier when none is loaded yet, without empty brackets', () => {
+    setActiveLocale('en');
+    cache.current.setQueryData(['supplierPayment', 'list'], [{ ...base, status: 'stale' }]);
+    const html = renderToStaticMarkup(
+      <QueryClientProvider client={cache.current}>
+        <I18nProvider>
+          <SupplierPaymentsPanel names={new Map()} />
+        </I18nProvider>
+      </QueryClientProvider>,
+    );
+    expect(html).toContain('supplier-payments-stale');
+    expect(html).not.toContain('()');
+  });
+
+  it('the opened cancel form asks for the reason, warns when the bank file was made, and keeps confirm off until a reason is typed', () => {
+    const open = (payment: SupplierPayment) => {
+      setActiveLocale('en');
+      return renderToStaticMarkup(
+        <QueryClientProvider client={cache.current}>
+          <I18nProvider>
+            <PaymentCancel payment={payment} name="Cong ty Anh Duong" defaultOpen />
+          </I18nProvider>
+        </QueryClientProvider>,
+      );
+    };
+    const plain = open(base);
+    expect(plain).toContain('data-testid="supplier-payment-cancel-form"');
+    expect(plain).toContain('data-testid="supplier-payment-cancel-reason"');
+    const confirm = /<button[^>]*data-testid="supplier-payment-cancel-confirm"[^>]*>/.exec(plain)?.[0] ?? '';
+    expect(confirm).toContain('disabled');
+    expect(plain).toContain('can be asked for again from the invoice');
+    expect(plain).not.toContain('already made');
+    expect(open({ ...base, exportedAt: '2026-12-02T03:00:00.000Z', exportCount: 1 })).toContain('already made');
+  });
+
   it('shows nothing for paid and cancelled payments, and speaks Vietnamese', () => {
     expect(render([{ ...base, status: 'paid' }, { ...base, id: '00000000-0000-4000-8000-0000000000f2', status: 'cancelled' }])).toBe('');
     cache.current.clear();
-    const vi = render([base], 'vi');
-    expect(vi).toContain('Hủy khoản này');
+    const html = render([base], 'vi');
+    expect(html).toContain('Hủy khoản này');
   });
 
   it('the labels exist in both languages', () => {
-    for (const key of ['cancel', 'cancelOf', 'cancelHint', 'cancelExportedHint', 'cancelReason', 'cancelConfirm', 'cancelBack', 'stale'] as const) {
+    for (const key of ['cancel', 'cancelOf', 'cancelHint', 'cancelExportedHint', 'cancelReason', 'cancelConfirm', 'cancelBack', 'stale', 'staleBare'] as const) {
       expect(viMessages.vendors.payments[key], key).toBeTruthy();
       expect(en.vendors.payments[key], key).toBeTruthy();
     }
