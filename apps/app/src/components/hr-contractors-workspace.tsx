@@ -564,21 +564,29 @@ function ContractorDetailPanel({
                   onChange={(e) => setCommitmentNotes(e.target.value)}
                 />
               </div>
-              <label className="flex items-center gap-2 text-xs text-foreground sm:col-span-2 max-md:min-h-11">
+              <div className="flex items-center gap-2 sm:col-span-2 max-md:min-h-11">
                 <input
+                  id="hr-ck-below-threshold"
                   type="checkbox"
                   checked={belowThreshold}
                   onChange={(e) => setBelowThreshold(e.target.checked)}
                 />
-                {t('commitmentBelowThreshold')}
-              </label>
+                <Label htmlFor="hr-ck-below-threshold" className="text-xs font-normal text-foreground">
+                  {t('commitmentBelowThreshold')}
+                </Label>
+              </div>
               <div className="flex justify-end">
                 <Button
                   type="button"
                   size="sm"
                   className={PHONE_TARGET}
                   loading={saveCommitmentM.isPending}
-                  disabled={!/^\d{4}$/.test(commitmentYear) || !signedOn}
+                  disabled={
+                    !/^\d{4}$/.test(commitmentYear) ||
+                    Number(commitmentYear) < 2020 ||
+                    Number(commitmentYear) > 2100 ||
+                    !signedOn
+                  }
                   onClick={() => saveCommitmentM.mutate()}
                   data-testid="hr-contractor-commitment-save"
                 >
