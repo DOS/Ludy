@@ -3175,6 +3175,12 @@ export const en = {
       publishHint: 'Publish finalized payslips to My HR (/hr/my) in 1 click so employees can view, ask Ly to explain, and confirm or raise a dispute.',
       publishBtn: 'Publish payslips internally',
       publishDone: 'Published {published} new payslip receipt(s) ({existing} already published).',
+      chatNotifyBtn: 'Send Telegram payslip link notice',
+      chatNotifyPdplBadge: 'Link-only (PDPL)',
+      chatNotifyReadyBadge: '{optedIn}/{eligible} opted in on Telegram (queued/sent: {notified})',
+      chatNotifyPdplNote: 'Sends an authenticated /hr/my link only to PDPL-consented employees; salary, tax, social insurance, and PDF files are never sent.',
+      chatNotifyDone: 'Queued {queued} link-only Telegram notification(s) (already queued/sent: {deduped}, not opted in: {skipped}).',
+      chatNotifyNoChannel: 'No active Telegram channel is configured for this organization yet; set up a Telegram channel first.',
       emptyReceipts: 'No payslips have been published internally for this run yet.',
       colEmployee: 'Employee',
       colStatus: 'Status',
@@ -28880,6 +28886,8 @@ export const en = {
         reject: 'Reject an employee shift swap request',
       },
       payslip: {
+        chat_notify: 'Queue PDPL-safe link-only Telegram payslip publish notifications to consented employees',
+        chat_status: 'Read opt-in readiness counts for Telegram payslip publish notifications',
         dispute: {
           resolve: 'Resolve an employee payslip dispute with a response note',
         },

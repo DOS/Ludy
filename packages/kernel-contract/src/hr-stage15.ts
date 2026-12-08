@@ -287,3 +287,29 @@ export interface HrChatDeliveryContextRow {
   status: HrChatDeliveryStatus;
   attempts: number;
 }
+
+export const zHrPayslipChatNotifyInput = z.strictObject({
+  runId: zId,
+});
+export type HrPayslipChatNotifyInput = z.infer<typeof zHrPayslipChatNotifyInput>;
+
+export const zHrPayslipChatStatusResult = z.strictObject({
+  runId: zId,
+  month: z.string(),
+  runStatus: z.string(),
+  enabledTelegramChannelsCount: z.number().int().min(0),
+  eligibleEmployeesCount: z.number().int().min(0),
+  optedInCount: z.number().int().min(0),
+  notifiedCount: z.number().int().min(0),
+});
+export type HrPayslipChatStatusResult = z.infer<typeof zHrPayslipChatStatusResult>;
+
+export const zHrPayslipChatNotifyResult = z.strictObject({
+  runId: zId,
+  month: z.string(),
+  enabledTelegramChannelsCount: z.number().int().min(0),
+  queuedCount: z.number().int().min(0),
+  deduplicatedCount: z.number().int().min(0),
+  skippedNoOptInCount: z.number().int().min(0),
+});
+export type HrPayslipChatNotifyResult = z.infer<typeof zHrPayslipChatNotifyResult>;

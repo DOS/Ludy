@@ -40,6 +40,9 @@ import {
   zHrChatSaveInput,
   zHrChatTestInput,
   zHrChatTestResult,
+  zHrPayslipChatNotifyInput,
+  zHrPayslipChatNotifyResult,
+  zHrPayslipChatStatusResult,
   zHrSelfChatLinkRevoke,
   zHrSelfChatLinkSave,
   zHrSelfChatLinkState,
@@ -1454,6 +1457,8 @@ export const hrContract = {
       emailList: oc.input(zHrPayslipEmailList).output(zHrPayslipEmailListResult),
       emailSend: oc.input(zHrPayslipEmailSend).output(zHrPayslipEmailSendResult),
       emailDeliverySummary: oc.input(zHrPayslipDeliverySummaryAsk).output(zHrPayslipDeliverySummaryResult),
+      chatStatus: oc.input(zHrPayslipChatNotifyInput).output(zHrPayslipChatStatusResult),
+      chatNotify: oc.input(zHrPayslipChatNotifyInput).output(zHrPayslipChatNotifyResult),
     },
   },
   policies: {

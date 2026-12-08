@@ -3176,6 +3176,12 @@ export const vi = {
       publishHint: 'Gửi phiếu lương của kỳ đã duyệt lên Cổng nhân viên (/hr/my) chỉ với 1 bấm để nhân sự xem, nhờ Ly giải thích và xác nhận hoặc gửi thắc mắc.',
       publishBtn: 'Phát hành phiếu lương nội bộ',
       publishDone: 'Đã phát hành {published} phiếu lương mới ({existing} phiếu đã phát hành trước đó).',
+      chatNotifyBtn: 'Gửi thông báo xem phiếu lương qua Telegram',
+      chatNotifyPdplBadge: 'Chỉ gửi liên kết (PDPL)',
+      chatNotifyReadyBadge: '{optedIn}/{eligible} nhân sự đã bật Telegram (đã xếp hàng: {notified})',
+      chatNotifyPdplNote: 'Chỉ gửi đường dẫn mở Cổng nhân viên (/hr/my) cho nhân sự đã đồng ý PDPL; không gửi số tiền lương, thuế, BHXH hay tệp PDF.',
+      chatNotifyDone: 'Đã xếp hàng {queued} thông báo Telegram chỉ gắn liên kết (đã gửi trước đó: {deduped}, chưa đăng ký/chưa đồng ý: {skipped}).',
+      chatNotifyNoChannel: 'Chưa có kênh Telegram nào đang bật trong công ty; hãy thiết lập kênh Telegram tại Chấm công hoặc Nhân sự trước khi gửi.',
       emptyReceipts: 'Chưa phát hành phiếu lương nội bộ cho kỳ này.',
       colEmployee: 'Nhân viên',
       colStatus: 'Trạng thái',
@@ -28884,6 +28890,8 @@ export const vi = {
         reject: 'Từ chối yêu cầu đổi ca của nhân viên',
       },
       payslip: {
+        chat_notify: 'Xếp hàng gửi thông báo Telegram chỉ gắn liên kết khi phát hành phiếu lương (an toàn PDPL)',
+        chat_status: 'Xem số lượng nhân sự đủ điều kiện nhận thông báo Telegram phiếu lương trong kỳ',
         dispute: {
           resolve: 'Xác nhận đã xử lý thắc mắc phiếu lương của nhân viên',
         },
