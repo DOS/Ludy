@@ -217,19 +217,19 @@ test('Stage 15 HR chat notifications & PDPL-safe link-only payslip publish (#712
     expect(rpcChannels.text).not.toContain('stage15e2esecretxyz123');
 
     // Pause -> Enable -> Send test on Slack channel
-    await slackRow.getByRole('button', { name: 'Tạm tắt' }).click();
+    await slackRow.getByRole('button', { name: 'Tạm tắt', exact: true }).click();
     await expect(slackRow).toContainText('Đang tắt');
-    await slackRow.getByRole('button', { name: 'Bật' }).click();
+    await slackRow.getByRole('button', { name: 'Bật', exact: true }).click();
     await expect(slackRow).toContainText('Đang bật');
-    await slackRow.getByRole('button', { name: 'Gửi thử' }).click();
+    await slackRow.getByRole('button', { name: 'Gửi thử', exact: true }).click();
     await expect(panel).toContainText('Đã đưa tin nhắn thử nghiệm vào hàng đợi gửi.');
 
     // Toggle seeded Telegram channel off then back on to verify toggle path
     const tgRow = panel.locator('li').filter({ hasText: 'Telegram HR E2E' });
     await expect(tgRow).toBeVisible();
-    await tgRow.getByRole('button', { name: 'Tạm tắt' }).click();
+    await tgRow.getByRole('button', { name: 'Tạm tắt', exact: true }).click();
     await expect(tgRow).toContainText('Đang tắt');
-    await tgRow.getByRole('button', { name: 'Bật' }).click();
+    await tgRow.getByRole('button', { name: 'Bật', exact: true }).click();
     await expect(tgRow).toContainText('Đang bật');
 
     expect(await scanPanelA11y(page, 'hr-chat-settings-panel', 'desktop /hr/attendance chat settings')).toEqual([]);
@@ -248,7 +248,7 @@ test('Stage 15 HR chat notifications & PDPL-safe link-only payslip publish (#712
       await expect(card).toContainText('91/2025/QH15');
       await expect(card).toContainText('Chưa liên kết');
 
-      const saveBtn = card.getByRole('button', { name: 'Lưu liên kết Telegram' });
+      const saveBtn = card.getByRole('button', { name: 'Bật thông báo Telegram', exact: true });
       await card.locator('#hr-self-chat-channel').selectOption(tgChannelId);
       await card.locator('#hr-self-telegram-id').fill('987654321');
       await expect(saveBtn).toBeDisabled();
@@ -261,7 +261,7 @@ test('Stage 15 HR chat notifications & PDPL-safe link-only payslip publish (#712
       await expect(card).toContainText('987654321');
 
       // Revoke PDPL consent
-      await card.getByRole('button', { name: 'Ngừng liên kết Telegram' }).click();
+      await card.getByRole('button', { name: 'Hủy liên kết Telegram', exact: true }).click();
       await expect(card).toContainText('Chưa liên kết');
       await expect(card.locator('#hr-self-telegram-id')).toBeVisible();
 
@@ -269,7 +269,7 @@ test('Stage 15 HR chat notifications & PDPL-safe link-only payslip publish (#712
       await card.locator('#hr-self-chat-channel').selectOption(tgChannelId);
       await card.locator('#hr-self-telegram-id').fill('987654321');
       await card.locator('#hr-self-chat-consent').check();
-      await card.getByRole('button', { name: 'Lưu liên kết Telegram' }).click();
+      await card.getByRole('button', { name: 'Bật thông báo Telegram', exact: true }).click();
       await expect(card).toContainText('Đã liên kết');
 
       // Mobile 375px overflow & WCAG scan on /hr/my
