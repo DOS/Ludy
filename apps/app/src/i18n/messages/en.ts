@@ -26673,6 +26673,7 @@ export const en = {
       UNSUPPORTED_TYPE: 'Only XML, PDF, JPG, PNG, WEBP and ZIP files are accepted.',
       NO_FILE: 'No file was chosen, or the file is empty.',
       UPLOAD_BUSY: 'The server is processing many files. Try again in a few seconds.',
+      UPLOAD_LIMIT_REACHED: 'Your organization has uploaded its limit for the last 24 hours. Try again later.',
       EXPORT_BUSY: 'Other exports are running. Try again in a few seconds.',
       UPLOAD_EXPIRED: 'The upload expired. Upload the file again.',
       UPLOAD_MISSING: 'The file for this upload was not received.',

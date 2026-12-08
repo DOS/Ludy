@@ -5279,6 +5279,12 @@ export function createHttpApp(deps: HttpDeps) {
   // purpose import: an .xlsx workbook for a module's import (the tax portal's purchase list, #465), recorded with source
   // 'import' so it never goes to extraction either; the module has it read in the parsing sandbox. Only its container
   // is checked here (a ZIP of at most MAX_IMPORT_BYTES); the sandbox decides whether it is a workbook.
+  // kernel.file.upload.admit (#7253): the per-org daily upload cap, asked before a blob is written. It runs as the uploader,
+  // so a token without the right scope (an extension or desktop token) is refused here: such a path calls it only for sessions.
+  function admitUploadBytes(user: AuthUser, orgId: string, sizeBytes: number, sha256?: string) {
+    return runtime.execute<{ counted: boolean }>('kernel.file.upload.admit', { sizeBytes, ...(sha256 === undefined ? {} : { sha256 }) }, { actor: actorOf(user), orgId });
+  }
+
   async function ingest(
     user: AuthUser,
     orgId: string,
@@ -5327,6 +5333,9 @@ export function createHttpApp(deps: HttpDeps) {
     }
     if (!type) throw new DomainError('UNSUPPORTED_TYPE', 415, `${name}: không nhận dạng được tệp`);
     const storageKey = fileKey(orgId, sha256);
+    // The org's daily upload cap (#7253), before the blob is written: it reserves these bytes (none for a file the org
+    // already stores), and refuses with UPLOAD_LIMIT_REACHED, or on any failure to count, so nothing is stored.
+    await admitUploadBytes(user, orgId, bytes.byteLength, sha256);
     const generation = await putFile(store, storageKey, bytes, type, sha256);
     return runtime.execute<{ fileId: string; duplicate: boolean }>(
       'kernel.file.ingest',
@@ -6565,6 +6574,14 @@ export function createHttpApp(deps: HttpDeps) {
           });
           source = onepiece(extracted.audio);
           declaredLength = extracted.audio.length;
+        }
+
+        // The org's daily upload cap (#7253) before anything is written: the sealed bytes are the file's (the audio alone after
+        // an extraction). An extension or desktop token is not counted here (its scope does not reach the command; the upload is
+        // still bounded per meeting: one media per kind, per-kind size caps), and the follow-up #7256 counts it later.
+        if (!user.extension) {
+          if (!Number.isSafeInteger(declaredLength) || declaredLength < 1) throw new DomainError('NO_FILE', 400, 'Tệp rỗng');
+          await admitUploadBytes(user, orgId, declaredLength);
         }
 
         // Sealed as it streams: the container is sniffed from the first bytes, the cap is counted as the bytes arrive, and the

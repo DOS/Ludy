@@ -496,6 +496,8 @@ export async function handleSignDocxConvertUpload(deps: {
   const jobId = randomUUID();
   const pdfName = pdfFilenameFromDocx(filename);
 
+  // The org's daily upload cap (#7253), before the blob is written; a file the org already stores adds nothing.
+  await deps.runtime.execute('kernel.file.upload.admit', { sizeBytes: bytes.byteLength, sha256 }, { actor, orgId: deps.orgId });
   await deps.store.put(inputStorageKey, bytes, DOCX_MIME);
   await deps.runtime.execute(
     'sign.docx_convert.request',

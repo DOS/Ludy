@@ -1,4 +1,4 @@
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { readFileSync, writeFileSync } from 'node:fs';
 import { mkdir, mkdtemp, rm } from 'node:fs/promises';
 import { createServer, type IncomingHttpHeaders, type Server } from 'node:http';
@@ -30,6 +30,7 @@ import { secretMatches } from '../src/inbound.ts';
 import { buildZip } from '../../extract/test/zip-fixture.ts';
 
 const SECRET = 'x'.repeat(32);
+const sha256Hex = (bytes: Uint8Array) => createHash('sha256').update(bytes).digest('hex');
 const FIXTURE = readFileSync(new URL('../../extract/test/fixtures/einvoice-basic.xml', import.meta.url));
 
 describe('configuration guards', () => {
@@ -1052,6 +1053,8 @@ describe('store errors on the file routes', () => {
       modules: () => ['kernel', 'finance'],
       forUser: async () => [{ orgId, slug: 'acme', name: 'Acme', role: 'owner' }],
       query: async () => ({ filename: 'hd.xml', content_type: 'application/xml', storage_key: storageKey }),
+      // The org's upload cap (#7253) is asked before the blob is written: here it admits.
+      execute: async () => ({ counted: true }),
     } as unknown as Runtime,
     store: failing,
     authenticate: async () => user,
@@ -1166,6 +1169,100 @@ describe('ZIP uploads (bulk intake, #314)', () => {
     expect(await xml.json()).toMatchObject({ code: 'UNSUPPORTED_TYPE' });
     expect((await post(zip, 'bien-ban.zip', 'agreement')).status).toBe(415);
     expect(executed.length).toBe(count);
+  });
+});
+
+describe('the org upload cap on POST /api/files and the staged completion (#7253)', () => {
+  const user: AuthUser = { userId: randomUUID(), email: 'member@example.com', name: null, aal: 'aal1', sessionId: randomUUID(), mfaAt: null };
+  const orgId = randomUUID();
+  const headers = { authorization: 'Bearer t', [ORG_HEADER]: 'acme' };
+  const config = loadConfig({ DATABASE_URL: 'postgres://localhost/x', AUTH_JWT_SECRET: SECRET, AUTH_ISSUER: 'crove-auth', WEB_DIST: '/nonexistent' });
+  const refused = new DomainError('UPLOAD_LIMIT_REACHED', 429, 'Tổ chức đã tải lên đủ 10240 MB trong 24 giờ qua; hãy thử lại sau 3 giờ', { rule: 'upload_bytes_per_day', retryAfterSeconds: 10_800 });
+  const pdf = new Uint8Array([...new TextEncoder().encode('%PDF-1.4\n'), 1, 2, 3]);
+  let admit: (input: Record<string, unknown>) => Promise<unknown> = async () => ({ counted: true });
+  const executed: Array<{ name: string; input: Record<string, unknown> }> = [];
+  const stored: string[] = [];
+  const deleted: string[] = [];
+  const runtime = {
+    installed: () => true,
+    modules: () => ['kernel', 'finance'],
+    forUser: async () => [{ orgId, slug: 'acme', name: 'Acme', role: 'member' }],
+    execute: async (name: string, input: Record<string, unknown>) => {
+      executed.push({ name, input });
+      if (name === 'kernel.file.upload.admit') return admit(input);
+      if (name === 'kernel.file.upload.claim') return { stagingKey: `staging/${randomUUID()}`, maxBytes: 25 * 1024 * 1024 };
+      return { fileId: randomUUID(), duplicate: false };
+    },
+  } as unknown as Runtime;
+  const store: BlobStore = {
+    put: async (key) => {
+      stored.push(key);
+      return undefined as unknown as string;
+    },
+    get: async () => {
+      throw new BlobNotFoundError('x');
+    },
+    delete: async (key) => {
+      deleted.push(key);
+    },
+    direct: { readStaged: async () => ({ bytes: pdf, sha256: sha256Hex(pdf) }) } as unknown as NonNullable<BlobStore['direct']>,
+  };
+  const app = createHttpApp({ config, runtime, store, authenticate: async () => user, pool: {} as pg.Pool, aiEnabled: false });
+  const post = () => {
+    const form = new FormData();
+    form.append('file', new File([pdf], 'hd.pdf', { type: 'application/pdf' }));
+    return app.request('/api/files', { method: 'POST', body: form, headers });
+  };
+  const complete = () => app.request(`/api/files/uploads/${randomUUID()}/complete`, { method: 'POST', body: JSON.stringify({ filename: 'hd.pdf' }), headers: { ...headers, 'content-type': 'application/json' } });
+  const reset = () => {
+    executed.length = 0;
+    stored.length = 0;
+    deleted.length = 0;
+  };
+
+  it('asks for the size and the hash of the bytes before it writes, then writes and records', async () => {
+    reset();
+    admit = async () => ({ counted: true });
+    expect((await post()).status).toBe(200);
+    expect(executed.map((e) => e.name)).toEqual(['kernel.file.upload.admit', 'kernel.file.ingest']);
+    expect(executed[0]?.input).toEqual({ sizeBytes: pdf.byteLength, sha256: sha256Hex(pdf) });
+    expect(stored).toHaveLength(1);
+  });
+
+  it('refuses a direct upload over the cap with the code and the wait, and writes nothing', async () => {
+    reset();
+    admit = async () => {
+      throw refused;
+    };
+    const response = await post();
+    expect(response.status).toBe(429);
+    expect(await response.json()).toMatchObject({ code: 'UPLOAD_LIMIT_REACHED', message: refused.message });
+    expect(stored).toEqual([]);
+    expect(executed.map((e) => e.name)).toEqual(['kernel.file.upload.admit']);
+  });
+
+  it('refuses a staged completion over the cap, writes nothing and drops the staged object', async () => {
+    reset();
+    admit = async () => {
+      throw refused;
+    };
+    const response = await complete();
+    expect(response.status).toBe(429);
+    expect(await response.json()).toMatchObject({ code: 'UPLOAD_LIMIT_REACHED' });
+    expect(stored).toEqual([]);
+    expect(executed.map((e) => e.name)).toEqual(['kernel.file.upload.claim', 'kernel.file.upload.admit']);
+    expect(deleted).toHaveLength(1);
+  });
+
+  it('fails closed: an error from the count refuses the upload and writes nothing', async () => {
+    reset();
+    admit = async () => {
+      throw new Error('connection terminated');
+    };
+    expect((await post()).status).toBe(500);
+    expect((await complete()).status).toBe(500);
+    expect(stored).toEqual([]);
+    expect(executed.some((e) => e.name === 'kernel.file.ingest')).toBe(false);
   });
 });
 
