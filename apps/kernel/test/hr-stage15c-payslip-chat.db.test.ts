@@ -433,6 +433,24 @@ suite('HR Stage 15C PDPL-safe payslip publish chat notifications (#7128)', () =>
     }
     expect(inspectedPayload.toLowerCase()).not.toMatch(/lương|luong|salary|gross|net_pay|thuế|thue|tncn|bhxh|bhyt|bhtn|payslip\.pdf/);
 
+    // 4b. Verify positive allowlist also permits 'paid' and 'closed' pay-run statuses
+    for (const [month, targetStatus] of [
+      ['2027-01', 'paid'],
+      ['2027-02', 'closed'],
+    ] as const) {
+      const extraRun = await exec<HrRunWritten>(owner, 'hr.payroll.run.open', { month });
+      await adminPool.query(
+        `UPDATE ludy_hr.payroll_run
+         SET status = $1, approved_by = $2, approved_at = now(), approval = '{}'::jsonb
+         WHERE org_id = $3 AND id = $4`,
+        [targetStatus, owner, orgId, extraRun.runId],
+      );
+      const extraRes = await exec<HrPayslipChatNotifyResult>(admin, 'hr.payslip.chat_notify', {
+        runId: extraRun.runId,
+      });
+      expect(extraRes.queuedCount).toBe(1);
+    }
+
     // 5. Disabled Telegram channel skips opt-in targets cleanly
     await exec(owner, 'hr.chat.channel_toggle', { channelId: tgChannel.id, enabled: false });
     const statusDisabled = await query<HrPayslipChatStatusResult>(owner, 'hr.payslip.chat_status', {

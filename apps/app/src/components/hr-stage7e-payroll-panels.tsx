@@ -25,6 +25,7 @@ import { client, errorMessage, orpc, queryClient } from '../lib/api.ts';
 import { PHONE_TARGET } from '../lib/touch-target.ts';
 
 const ONCE = { staleTime: Infinity, refetchOnWindowFocus: false, refetchOnReconnect: false } as const;
+const PUBLISHED_PAY_RUN_STATUSES = new Set(['approved', 'paid', 'closed']);
 
 function receiptBadgeVariant(status: HrPayslipReceiptStatus): 'default' | 'secondary' | 'outline' | 'destructive' | 'warning' {
   if (status === 'confirmed') return 'default';
@@ -51,7 +52,7 @@ export function HrPayslipPublishPanel({
   const [resolutionNotes, setResolutionNotes] = useState<Record<string, string>>({});
   const [lastPublish, setLastPublish] = useState<HrPayslipPublishResult | null>(null);
   const [lastChatNotify, setLastChatNotify] = useState<HrPayslipChatNotifyResult | null>(null);
-  const isDraft = runStatus === 'draft';
+  const canNotifyChat = PUBLISHED_PAY_RUN_STATUSES.has(runStatus);
 
   const receiptsQ = useQuery({
     ...orpc.hr.payroll.payslips.receipts.queryOptions({ input: { runId } }),
@@ -116,7 +117,7 @@ export function HrPayslipPublishPanel({
               variant="outline"
               className={PHONE_TARGET}
               loading={chatNotifyMut.isPending}
-              disabled={isDraft || chatNotifyMut.isPending}
+              disabled={!canNotifyChat || chatNotifyMut.isPending}
               onClick={() => chatNotifyMut.mutate()}
               data-testid="hr-payslips-chat-notify-btn"
             >

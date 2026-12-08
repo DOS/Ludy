@@ -114,7 +114,7 @@ describe('HR Stage 15C payslip publish Telegram notify UI (#7128)', () => {
     cache.current.setQueryData(['hr', 'payroll', 'payslips', 'receipts', { runId: RUN_ID }], receipts);
     cache.current.setQueryData(['hr', 'payroll', 'payslips', 'chatStatus', { runId: RUN_ID }], chatStatus);
 
-    // Approved / published run: button is enabled and shows PDPL note + readiness badge + PHONE_TARGET
+    // Approved / paid / closed runs: button is enabled and shows PDPL note + readiness badge + PHONE_TARGET
     const approvedVi = wrap(<HrPayslipPublishPanel runId={RUN_ID} runStatus="approved" canManage={true} />, 'vi');
     const notifyBtnViMatch = /<button[^>]*data-testid="hr-payslips-chat-notify-btn"[^>]*>/.exec(approvedVi);
     expect(notifyBtnViMatch).not.toBeNull();
@@ -124,19 +124,29 @@ describe('HR Stage 15C payslip publish Telegram notify UI (#7128)', () => {
     expect(approvedVi).toContain('2/3 nhân sự đã bật Telegram (đã xếp hàng: 1)');
     expect(approvedVi).toContain('max-md:min-h-11');
 
-    const approvedEn = wrap(<HrPayslipPublishPanel runId={RUN_ID} runStatus="published" canManage={true} />, 'en');
-    const notifyBtnEnMatch = /<button[^>]*data-testid="hr-payslips-chat-notify-btn"[^>]*>/.exec(approvedEn);
+    const paidEn = wrap(<HrPayslipPublishPanel runId={RUN_ID} runStatus="paid" canManage={true} />, 'en');
+    const notifyBtnEnMatch = /<button[^>]*data-testid="hr-payslips-chat-notify-btn"[^>]*>/.exec(paidEn);
     expect(notifyBtnEnMatch).not.toBeNull();
     expect(notifyBtnEnMatch![0]).not.toMatch(/\bdisabled(?:=|(?=>|\s))/);
-    expect(approvedEn).toContain(enMessages.hrPayroll.stage7e.chatNotifyBtn);
-    expect(approvedEn).toContain('Link-only (PDPL)');
-    expect(approvedEn).toContain('2/3 opted in on Telegram (queued/sent: 1)');
+    expect(paidEn).toContain(enMessages.hrPayroll.stage7e.chatNotifyBtn);
+    expect(paidEn).toContain('Link-only (PDPL)');
+    expect(paidEn).toContain('2/3 opted in on Telegram (queued/sent: 1)');
 
-    // Draft run: button is rendered disabled
-    const draftVi = wrap(<HrPayslipPublishPanel runId={RUN_ID} runStatus="draft" canManage={true} />, 'vi');
-    const draftBtnMatch = /<button[^>]*data-testid="hr-payslips-chat-notify-btn"[^>]*>/.exec(draftVi);
-    expect(draftBtnMatch).not.toBeNull();
-    expect(draftBtnMatch![0]).toContain('disabled');
+    const closedVi = wrap(<HrPayslipPublishPanel runId={RUN_ID} runStatus="closed" canManage={true} />, 'vi');
+    const closedBtnMatch = /<button[^>]*data-testid="hr-payslips-chat-notify-btn"[^>]*>/.exec(closedVi);
+    expect(closedBtnMatch).not.toBeNull();
+    expect(closedBtnMatch![0]).not.toMatch(/\bdisabled(?:=|(?=>|\s))/);
+
+    // Non-approved statuses (draft, open, calculating): button is rendered disabled
+    for (const nonApprovedStatus of ['draft', 'open', 'calculating']) {
+      const blockedVi = wrap(
+        <HrPayslipPublishPanel runId={RUN_ID} runStatus={nonApprovedStatus} canManage={true} />,
+        'vi',
+      );
+      const blockedBtnMatch = /<button[^>]*data-testid="hr-payslips-chat-notify-btn"[^>]*>/.exec(blockedVi);
+      expect(blockedBtnMatch).not.toBeNull();
+      expect(blockedBtnMatch![0]).toContain('disabled');
+    }
 
     // Non-manager: chat-notify button & PDPL meta hidden
     const nonManagerVi = wrap(<HrPayslipPublishPanel runId={RUN_ID} runStatus="approved" canManage={false} />, 'vi');

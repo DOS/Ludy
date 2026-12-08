@@ -22,6 +22,7 @@ import { runNotFound } from './payroll-run.ts';
 
 const ADMINS: readonly MemberRole[] = ['owner', 'admin'];
 const STAFF_MEMBER_ROLES: readonly MemberRole[] = ['owner', 'admin', 'member'];
+const PUBLISHED_PAY_RUN_STATUSES = new Set(['approved', 'paid', 'closed']);
 
 interface PayslipChatTarget {
   employeeId: string;
@@ -185,7 +186,7 @@ export const payslipChatNotify = defineCommand({
   handler: async (ctx: CommandContext, input): Promise<HrPayslipChatNotifyResult> => {
     userOf(ctx.actor);
     const state = await loadPayslipChatState(ctx.trx, ctx.orgId, input.runId, true);
-    if (state.payRun.status === 'draft') {
+    if (!PUBLISHED_PAY_RUN_STATUSES.has(state.payRun.status)) {
       throw new DomainError('HR_RUN_NOT_APPROVED', 409, 'Chỉ gửi thông báo phiếu lương cho bảng lương đã duyệt');
     }
 
