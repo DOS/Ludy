@@ -363,6 +363,9 @@ export async function hydrateProjectAutomationProposalWithVy(params: {
   if (existing.status !== 'pending') {
     throw new DomainError('PROJECT_AUTOMATION_PROPOSAL_ALREADY_DECIDED', 409, 'Đề xuất này đã được xử lý trước đó');
   }
+  if (existing.expiresAt !== null && new Date(existing.expiresAt).getTime() <= Date.now()) {
+    throw new DomainError('PROJECT_AUTOMATION_PROPOSAL_EXPIRED', 409, 'Đề xuất này đã hết hạn');
+  }
   if (!isVyProposalActionType(existing.actionType)) {
     throw new DomainError('PROJECT_AUTOMATION_INVALID_PROPOSAL', 422, 'Loại đề xuất này không hỗ trợ @Vy soạn nội dung');
   }

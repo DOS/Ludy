@@ -349,5 +349,47 @@ suite('Projects Wave 15E Slice 1: Proposal Draft Editing & Approval Inbox (#7477
         payload: { taskId, summaryText: 'Cross-tenant edit' },
       }),
     ).rejects.toThrow();
+
+    // Viewer in same org on a normal (non-private) project is denied (FORBIDDEN) on both vy_suggest_source and update_draft.
+    const viewer = await newPerson('w15e-rls-viewer');
+    await inviteAndAccept(ownerA.userId, orgA.orgId, viewer.email, viewer.userId, 'viewer');
+    const { projectId: openProjectId } = await exec<{ projectId: string }>(
+      ownerA.userId,
+      orgA.orgId,
+      'projects.project.create',
+      { name: 'Open Wave 15E Project' },
+    );
+    const { taskId: openTaskId } = await exec<{ taskId: string }>(
+      ownerA.userId,
+      orgA.orgId,
+      'projects.task.create',
+      { projectId: openProjectId, title: 'Open task' },
+    );
+    const { proposal: openProposal } = await exec<{ proposal: ProjectAutomationProposalView }>(
+      ownerA.userId,
+      orgA.orgId,
+      'projects.automation.proposal.create',
+      {
+        projectId: openProjectId,
+        taskId: openTaskId,
+        actionType: 'summarize_thread',
+        payload: { needsVyGeneration: true, taskId: openTaskId },
+      },
+    );
+
+    await expect(
+      query(viewer.userId, orgA.orgId, 'projects.automation.vy_suggest_source', {
+        projectId: openProjectId,
+        taskId: openTaskId,
+        actionType: 'summarize_thread',
+      }),
+    ).rejects.toMatchObject({ code: 'FORBIDDEN', status: 403 });
+    await expect(
+      exec(viewer.userId, orgA.orgId, 'projects.automation.proposal.update_draft', {
+        projectId: openProjectId,
+        proposalId: openProposal.id,
+        payload: { taskId: openTaskId, summaryText: 'Viewer edit attempt' },
+      }),
+    ).rejects.toMatchObject({ code: 'FORBIDDEN', status: 403 });
   });
 });

@@ -2445,10 +2445,11 @@ export const projectAutomationVySuggestSource = defineQuery({
     cycleId: zProjectAutomationVySuggestInput.shape.cycleId,
     actionType: zProjectAutomationVySuggestInput.shape.actionType,
   }),
-  access: READERS,
+  access: WRITERS,
   handler: async (ctx, input): Promise<ProjectAutomationVySuggestSource> => {
     userOf(ctx.actor);
     const project = await loadProject(ctx.trx, ctx.orgId, input.projectId, false);
+    assertNotArchived(project);
     const [aiMeta, labelRows, bindingRow, portalLinkRow] = await Promise.all([
       loadProjectsAiMeta(ctx.trx, ctx.orgId),
       ctx.trx

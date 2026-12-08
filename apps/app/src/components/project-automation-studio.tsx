@@ -2231,7 +2231,7 @@ export function ProjectAutomationStudio({
                               >
                                 {TRIAGE_PRIORITY_OPTIONS.map((prio) => (
                                   <NativeSelectOption key={prio} value={prio}>
-                                    {prio}
+                                    {t(`softwareMeta.priorities.${prio}`)}
                                   </NativeSelectOption>
                                 ))}
                               </NativeSelect>
