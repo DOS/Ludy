@@ -189,3 +189,49 @@ describe('checkDealUpdate: what a part may not change of the minutes (#7184)', (
     expect(checkNo({ nextStep: { text: 'Gửi lại báo giá cho khách', item: null }, note: null }).nextStep).not.toBeNull();
   });
 });
+
+describe('checkDealUpdate: an amount is a value, a scale, a currency and a thing (#7183)', () => {
+  const MINUTES: DealUpdateFacts = {
+    summary: 'Báo giá thiết bị 80 triệu. Phí lắp đặt 50 triệu. Khách muốn giảm 10%.',
+    decisions: [],
+    items: [{ title: 'Gửi lại báo giá thiết bị', who: '', when: '', whenDate: null }],
+  };
+  const note = (text: string, facts: DealUpdateFacts = MINUTES) => checkDealUpdate(raw({ nextStep: null, note: text }), { ...DEAL, facts }).note;
+  const step = (text: string) => checkDealUpdate(raw({ nextStep: { text, item: null }, note: null }), { ...DEAL, facts: MINUTES }).nextStep;
+
+  it('drops a note whose amount has another scale, another currency or a lost scale, and keeps the same sum', () => {
+    expect(note('Báo giá thiết bị là 80 triệu.')).not.toBeNull();
+    expect(note('Báo giá thiết bị là 80 tỷ.')).toBeNull();
+    expect(note('Báo giá thiết bị là 80 nghìn.')).toBeNull();
+    expect(note('Báo giá thiết bị là 80 USD.')).toBeNull();
+    expect(note('Báo giá thiết bị là 80%.')).toBeNull();
+    expect(note('Khách muốn giảm 10%.')).not.toBeNull();
+  });
+
+  it('reads the same sum written another way as the same: "50tr" in the minutes, "50 triệu" in the note', () => {
+    const short: DealUpdateFacts = { summary: 'Báo giá thiết bị 50tr, phí lắp đặt 20tr.', decisions: [], items: [] };
+    expect(note('Báo giá thiết bị là 50 triệu.', short)).not.toBeNull();
+    expect(note('Báo giá thiết bị là 50 tỷ.', short)).toBeNull();
+  });
+
+  it('drops a note that moves the decimal point of a figure', () => {
+    const decimal: DealUpdateFacts = { summary: 'Báo giá thiết bị 1,5 tỷ.', decisions: [], items: [] };
+    expect(note('Báo giá thiết bị là 1,5 tỷ.', decimal)).not.toBeNull();
+    expect(note('Báo giá thiết bị là 15 tỷ.', decimal)).toBeNull();
+  });
+
+  it('drops two sums swapped between two things, and keeps them on their own things', () => {
+    expect(note('Báo giá thiết bị 80 triệu, phí lắp đặt 50 triệu.')).not.toBeNull();
+    expect(note('Báo giá thiết bị 50 triệu, phí lắp đặt 80 triệu.')).toBeNull();
+    expect(note('Phí lắp đặt 80 triệu.')).toBeNull();
+  });
+
+  it('holds the next step to the same amounts, and the other part still shows', () => {
+    expect(step('Gửi lại báo giá thiết bị 80 tỷ')).toBeNull();
+    expect(step('Gửi lại báo giá thiết bị 80 triệu')).not.toBeNull();
+    const both = checkDealUpdate(raw({ nextStep: { text: 'Gửi lại báo giá thiết bị', item: 1 }, note: 'Báo giá thiết bị là 80 tỷ.' }), { ...DEAL, facts: MINUTES });
+    expect(both.note).toBeNull();
+    expect(both.nextStep).not.toBeNull();
+    expect(both.dropped).toBe(1);
+  });
+});
