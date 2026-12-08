@@ -143,7 +143,7 @@ aws s3api put-bucket-cors --bucket <bucket> --cors-configuration file://cors.jso
 - **`S3_VERSIONING=off` on a bucket that has versioning on:** the delete leaves a noncurrent version that nothing expires. Set `S3_VERSIONING=required` on a versioned bucket; `off` is for stores that have no versioning (Cloudflare R2);
 - **a store that does not support tagging** (its tag request answers 405 on a live object): the retention delete fails closed, alerts and retries every night. Use a store that supports object tagging, or one of the two cases above.
 
-The CORS rule lets the browser post files straight to the bucket (`S3_PRESIGNED_URLS=true`, the default) and download them. MinIO has no per-bucket CORS: it answers every origin unless `MINIO_API_CORS_ALLOW_ORIGIN` narrows it to `https://<your domain>`. On Cloudflare R2, which has neither versioning nor presigned POST, set `S3_VERSIONING=off` and `S3_PRESIGNED_URLS=false` instead and skip the CORS rule (`.env.example` explains the trade-off).
+The CORS rule lets the browser post files straight to the bucket (`S3_PRESIGNED_URLS=true`, the default) and download them. When the Ludy browser extension uploads meeting media via presigned URL, the request comes from its `chrome-extension://<id>` origin, so include that origin in `AllowedOrigins` (see [apps/extension/README.md](../../apps/extension/README.md)). MinIO has no per-bucket CORS: it answers every origin unless `MINIO_API_CORS_ALLOW_ORIGIN` narrows it to `https://<your domain>`. On Cloudflare R2, which has neither versioning nor presigned POST, set `S3_VERSIONING=off` and `S3_PRESIGNED_URLS=false` instead and skip the CORS rule (`.env.example` explains the trade-off).
 
 The backup bucket is separate: see [backup-and-restore.md](backup-and-restore.md).
 
