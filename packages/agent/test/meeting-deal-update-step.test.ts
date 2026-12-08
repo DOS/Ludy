@@ -40,6 +40,18 @@ describe('a step and the item whose date it takes', () => {
   });
 });
 
+describe('a long item title', () => {
+  // Action item titles go up to 300 characters (ITEM_TITLE_MAX): a tied step on one keeps its date and carries the whole title, which the answer schema takes (kernel-contract test).
+  const LONG = `${'Gửi báo giá '.repeat(24)}Gửi báo giá.`;
+  it('keeps the date of a tied step and carries the 300-character title whole', () => {
+    expect(Array.from(LONG).length).toBe(300);
+    const minutes = { ...MINUTES, facts: { ...MINUTES.facts, items: [{ title: LONG, who: 'Minh', when: 'thứ Sáu', whenDate: '2026-12-18' }] } };
+    const out = checkDealUpdate(JSON.stringify({ nextStep: { text: 'Gửi báo giá cho chị Hoa', item: 1 }, note: null }), minutes);
+    expect(out.nextStep).toEqual({ text: 'Gửi báo giá cho chị Hoa', dueOn: '2026-12-18', itemNumber: 1, dueItemTitle: LONG });
+    expect(out.dropped).toBe(0);
+  });
+});
+
 describe('stepTiesToItem', () => {
   const items = [{ title: 'Gửi báo giá chính thức' }, { title: 'Ký hợp đồng' }, { title: 'Với khách' }];
   it('needs half of the key words of the title and no other title with more of them', () => {

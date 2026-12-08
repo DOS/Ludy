@@ -8,7 +8,7 @@
 // The model never writes the day: it is the parsed date of the action item the next step is about.
 import { z } from 'zod';
 import { FOLLOWUP_NOTE_STATES, followupNoteProblem, type FollowupTextProblem } from './meeting-followup.ts';
-import { zMeetingRef } from './meetings.ts';
+import { ITEM_TITLE_MAX, zMeetingRef } from './meetings.ts';
 import { zId } from './schemas.ts';
 
 export const DEAL_UPDATE_STEP_MAX = 160;
@@ -51,7 +51,7 @@ export const zDealUpdateNextStep = z.strictObject({
 });
 export type DealUpdateNextStep = z.infer<typeof zDealUpdateNextStep>;
 // The step as Vy proposes it: the same, with the title of the action item the day comes from (null when there is no day), so the card shows which item the date is taken from (#7185). Confirm never takes it back.
-export const zDealUpdateProposedStep = zDealUpdateNextStep.extend({ dueItemTitle: z.string().max(200).nullable() });
+export const zDealUpdateProposedStep = zDealUpdateNextStep.extend({ dueItemTitle: z.string().max(ITEM_TITLE_MAX).nullable() });
 export type DealUpdateProposedStep = z.infer<typeof zDealUpdateProposedStep>;
 
 export const zDealUpdateAnswer = z.strictObject({
