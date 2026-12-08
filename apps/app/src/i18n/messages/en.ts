@@ -11687,6 +11687,7 @@ export const en = {
       emptyNewHint: 'New comments and messages from customers on your connected channels will show up here.',
       noChannels: 'No channel connected yet',
       noChannelsHint: 'Connect a social channel or forward email to your Inbox address.',
+      noConversationsYet: 'No conversations yet',
       connectChannel: 'Connect a channel',
       orForward: 'or forward an email to this address:',
       retry: 'Try again',
