@@ -117,7 +117,7 @@ suite("the opt-in weekly notice of the week's meetings (#4967)", () => {
   const trackedIn = (ctxOrg: string, org: string, who: string) =>
     worker.execute<number | null>('test.weekly_tracked_probe', { org, userId: users[who], at: AT }, { actor: SYSTEM, orgId: ctxOrg });
   const trackedOf = (who: string) => trackedIn(orgId, orgId, who);
-  async function item(meetingId: string, title: string, over: { task?: string; due?: string; stage?: 'draft' | 'published' } = {}): Promise<void> {
+  async function item(meetingId: string, title: string, over: { task?: string; due?: string; stage?: 'draft' | 'published'; seconds?: number | null } = {}): Promise<void> {
     let taskId: string | null = null;
     if (over.task !== undefined) {
       taskId = randomUUID();
@@ -125,8 +125,8 @@ suite("the opt-in weekly notice of the week's meetings (#4967)", () => {
     }
     await sqlAdmin(
       `INSERT INTO ludy_meetings.action_item (org_id, id, meeting_id, title, who_drafted, who_parsed, when_drafted, stage, status, task_id, tainted, transcript_seconds)
-       VALUES ($1, $2, $3, $4, 'Lan', $5, 'thứ sáu', $6, $7, $8, false, 10)`,
-      [orgId, randomUUID(), meetingId, title, users.lan, over.stage ?? 'published', taskId === null ? 'suggested' : 'accepted', taskId],
+       VALUES ($1, $2, $3, $4, 'Lan', $5, 'thứ sáu', $6, $7, $8, false, $9)`,
+      [orgId, randomUUID(), meetingId, title, users.lan, over.stage ?? 'published', taskId === null ? 'suggested' : 'accepted', taskId, over.seconds === undefined ? 10 : over.seconds],
     );
   }
 
@@ -153,11 +153,11 @@ suite("the opt-in weekly notice of the week's meetings (#4967)", () => {
     const registry = { commands: [...kernelCommands, ...meetingsCommands, trackedProbe], queries: [...kernelQueries({ inboundDomain: null }), ...meetingsQueries] };
     runtime = new Runtime(createDb(appPool), { manifests: TEST_MANIFESTS }).register(registry);
     worker = new Runtime(workerDb, { manifests: TEST_MANIFESTS }).register(registry);
-    for (const key of ['owner', 'rec', 'lan', 'ltd', 'other', 'muted', 'odd', 'gone', 'disabled', 'late', 'early', 'sunday', 'sweepy', 'big', 'quiet', 'hid', 'hidltd', 'tracky', 'trackblind', 'slots', 'windowed', 'zonal', 'zonal2', 'zonal3', 'zoneset', 'tracksets', 'capped', 'opencut']) {
+    for (const key of ['owner', 'rec', 'lan', 'ltd', 'other', 'muted', 'odd', 'gone', 'disabled', 'late', 'early', 'sunday', 'sweepy', 'big', 'quiet', 'hid', 'hidltd', 'tracky', 'trackblind', 'slots', 'windowed', 'zonal', 'zonal2', 'zonal3', 'zoneset', 'tracksets', 'capped', 'opencut', 'overcut', 'overlast', 'overorder']) {
       users[key] = await upsertIdentity(createDb(appPool), { issuer: 'weekly', subject: key, email: `${key}@weekly.test`, name: key });
     }
     orgId = (await createOrg(runtime, asUser('owner'), 'Công ty Tổng Kết Tuần')).orgId;
-    const members = ['rec', 'lan', 'ltd', 'other', 'muted', 'odd', 'gone', 'disabled', 'late', 'early', 'sunday', 'sweepy', 'big', 'quiet', 'hid', 'hidltd', 'tracky', 'trackblind', 'slots', 'windowed', 'zonal', 'zonal2', 'zonal3', 'zoneset', 'tracksets', 'capped', 'opencut'];
+    const members = ['rec', 'lan', 'ltd', 'other', 'muted', 'odd', 'gone', 'disabled', 'late', 'early', 'sunday', 'sweepy', 'big', 'quiet', 'hid', 'hidltd', 'tracky', 'trackblind', 'slots', 'windowed', 'zonal', 'zonal2', 'zonal3', 'zoneset', 'tracksets', 'capped', 'opencut', 'overcut', 'overlast', 'overorder'];
     await sqlAdmin(`INSERT INTO ludy_kernel.tenant_member (org_id, user_id, role) SELECT $1, u, 'member' FROM unnest($2::uuid[]) u`, [orgId, members.map((m) => users[m])]);
     // ltd reads one legal entity only (the scope enter_context seals for a member whose only assignments name an entity), so an org-visible meeting is not theirs.
     const branch = (await sqlAdmin<{ id: string }>(`INSERT INTO ludy_kernel.legal_entity (org_id, name, kind, created_by) VALUES ($1, 'Chi nhánh', 'branch', $2) RETURNING id`, [orgId, users.owner])).rows[0]?.id;
@@ -634,6 +634,45 @@ suite("the opt-in weekly notice of the week's meetings (#4967)", () => {
     const row = await due('opencut');
     expect(row && numbersOf(row)).toEqual({ meetings: 1, decisions: 1, open: 30, overdue: 0, cut: true });
     expect(row && numbersOf(row)).toEqual(await cardNumbers('opencut'));
+  });
+
+  // #7665: the overdue count reads the items the notice shows (the first 30, newest meeting first and in the card's order within a meeting), not every open item of every meeting.
+  it('counts overdue only among the open items it shows: a newest meeting with 30 open items none overdue hides an older one with 10 overdue (#7665)', async () => {
+    const newest = await meeting('Họp mới nhiều việc', 1, 'overcut', []);
+    const older = await meeting('Họp cũ trễ hạn', 2, 'overcut', []);
+    for (let i = 1; i <= 30; i += 1) await item(newest, `Việc còn hạn số ${i}`);
+    const late = new Date(Date.parse(AT) - 2 * 86_400_000).toISOString();
+    for (let i = 1; i <= 10; i += 1) await item(older, `Việc trễ hạn số ${i}`, { task: 'todo', due: late });
+    await sqlAdmin(`INSERT INTO ludy_meetings.weekly_notice (org_id, user_id, send_minute, time_zone, language) VALUES ($1, $2, 480, $3, 'vi')`, [orgId, users.overcut, ZONE]);
+    const row = await due('overcut');
+    // 30 open items are shown (all of the newest meeting's), none overdue; the 10 overdue ones of the older meeting are left out and the notice says it is a cut.
+    expect(row && numbersOf(row)).toEqual({ meetings: 1, decisions: 0, open: 30, overdue: 0, cut: true });
+    expect(row && numbersOf(row)).toEqual(await cardNumbers('overcut'));
+  });
+
+  it('counts overdue only among the items shown inside one meeting too: of 31 open items the cut leaves out the 31st, so its being overdue is not counted (#7665)', async () => {
+    const m = await meeting('Họp 31 việc', 1, 'overlast', []);
+    const late = new Date(Date.parse(AT) - 2 * 86_400_000).toISOString();
+    // Items 1 to 3 are overdue and shown, 4 to 30 are not overdue, the 31st (the one the cut leaves out) is overdue.
+    for (let i = 1; i <= 31; i += 1) await item(m, `Việc số ${i}`, i <= 3 || i === 31 ? { task: 'todo', due: late } : {});
+    await sqlAdmin(`INSERT INTO ludy_meetings.weekly_notice (org_id, user_id, send_minute, time_zone, language) VALUES ($1, $2, 480, $3, 'vi')`, [orgId, users.overlast, ZONE]);
+    const row = await due('overlast');
+    expect(row && numbersOf(row)).toEqual({ meetings: 1, decisions: 0, open: 30, overdue: 3, cut: true });
+    expect(row && numbersOf(row)).toEqual(await cardNumbers('overlast'));
+  });
+
+  // #7665: the first items shown are chosen in the card's own order, `transcript_seconds` with a NULL last, then creation, then id, not in the order they were written.
+  it('counts overdue in the card\'s order when the items\' transcript seconds vary, a NULL sorting last (#7665)', async () => {
+    const m = await meeting('Họp thứ tự theo giây', 1, 'overorder', []);
+    const late = new Date(Date.parse(AT) - 2 * 86_400_000).toISOString();
+    // Written first, so the oldest by creation, but with no transcript second: it sorts last, as the 31st, and is not shown (an ORDER BY created_at, or a NULL first, would show it).
+    await item(m, 'Việc không có giây, trễ hạn', { task: 'todo', due: late, seconds: null });
+    // 30 items written in descending order of their second (30 first, 1 last): the card lists them from second 1; those at seconds 1 to 3 (written last) are overdue.
+    for (let sec = 30; sec >= 1; sec -= 1) await item(m, `Việc ở giây ${sec}`, sec <= 3 ? { task: 'todo', due: late, seconds: sec } : { seconds: sec });
+    await sqlAdmin(`INSERT INTO ludy_meetings.weekly_notice (org_id, user_id, send_minute, time_zone, language) VALUES ($1, $2, 480, $3, 'vi')`, [orgId, users.overorder, ZONE]);
+    const row = await due('overorder');
+    expect(row && numbersOf(row)).toEqual({ meetings: 1, decisions: 0, open: 30, overdue: 3, cut: true });
+    expect(row && numbersOf(row)).toEqual(await cardNumbers('overorder'));
   });
 
   it('sends nothing for an org that is closing', async () => {
