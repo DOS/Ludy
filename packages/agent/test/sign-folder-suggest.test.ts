@@ -8,7 +8,7 @@ import {
   runSignFolderSuggest,
 } from '../src/sign-ai.ts';
 
-const STUB_CONFIG = { baseUrl: 'http://localhost:9999/v1', apiKey: 'test-key', model: 'test-model' };
+const STUB_CONFIG = { baseURL: 'http://localhost:9999/v1', apiKey: 'test-key', model: 'test-model' };
 
 describe('sign.folder_suggest deterministic AI-off helper (#7483)', () => {
   const existingFolders = [
