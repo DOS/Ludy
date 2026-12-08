@@ -583,7 +583,8 @@ export type TranscriptMergedLines = z.infer<typeof zTranscriptMergedLines>;
 export const TRANSCRIPT_WORD_MAX = 80;
 // The most lines one call rewrites, and the most the offer lists.
 export const TRANSCRIPT_REPLACE_MAX = 500;
-const TRANSCRIPT_WORD_NOT_ALLOWED_RE = /[\p{Cc}\p{Cf}\p{Co}\p{Cs}\p{Zl}\p{Zp}\u115f\u1160\u3164\uffa0\u2800<>]/u;
+// `[` and `]` are refused too (#7568): the redaction marks are written in brackets, so a word that holds them could forge the placeholder of data that was never there (the agent's own token guard bans them as well).
+const TRANSCRIPT_WORD_NOT_ALLOWED_RE = /[\p{Cc}\p{Cf}\p{Co}\p{Cs}\p{Zl}\p{Zp}\u115f\u1160\u3164\uffa0\u2800<>[\]]/u;
 const TRANSCRIPT_WORD_HIDDEN_MARKS_RE = /[\ufe00-\ufe0f\u{e0100}-\u{e01ef}]|\u034f/u;
 export const hasDisallowedTranscriptWordChars = (word: string): boolean => TRANSCRIPT_WORD_NOT_ALLOWED_RE.test(word) || TRANSCRIPT_WORD_HIDDEN_MARKS_RE.test(word);
 const zTranscriptWord = z.string().trim().min(1).max(TRANSCRIPT_WORD_MAX);

@@ -4736,6 +4736,7 @@ export async function runMeetingWordLookalikes(
     if (status.reason === 'transcribing') throw new DomainError('TRANSCRIBE_RUNNING', 409, 'This meeting is still being transcribed; wait for it to finish');
     if (status.reason === 'forbidden') throw new DomainError('VY_NOT_ALLOWED', 403, 'You do not have permission to use Vy');
     if (status.reason === 'paused' || status.reason === 'budget') throw new DomainError('AI_BUDGET_EXHAUSTED', 422, 'Vy is paused or out of monthly AI budget');
+    if (status.reason === 'too_long') throw new DomainError('WORD_LOOKALIKES_TOO_LONG', 422, 'The draft transcript is too long for Vy to read at once');
     throw new DomainError('SUMMARY_OFF', 422, 'Vy is not turned on here');
   }
   if (!model || !meter) throw new DomainError('SUMMARY_OFF', 422, 'Vy is not turned on here');

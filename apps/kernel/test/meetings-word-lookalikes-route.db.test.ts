@@ -276,9 +276,9 @@ suite('Vy look-alike mishearing suggestions on PostgreSQL (#6190 slice 2)', () =
     expect(ok.estimate?.inputTokens).toBeGreaterThan((12 * 4_500) / 2 + 400);
 
     expect(await wordLookalikesStatusOf(statusDeps(), orgId, asUser('recorder'), tooLong)).toEqual({ meetingId: tooLong, available: false, reason: 'too_long', estimate: null });
-    // The run itself refuses the same draft, and the model is never called.
+    // The run route refuses the same draft before it starts a run, and the model is never called.
     const calls = modelCalls;
-    expect(await runMeetingWordLookalikes(runDeps(), orgId, asUser('recorder'), { meetingId: tooLong, from: 'Crôp', to: 'Crove' })).toMatchObject({ state: 'failed', errorCode: 'WORD_LOOKALIKES_TOO_LONG' });
+    expect(await refuses(runMeetingWordLookalikes(runDeps(), orgId, asUser('recorder'), { meetingId: tooLong, from: 'Crôp', to: 'Crove' }))).toMatchObject({ code: 'WORD_LOOKALIKES_TOO_LONG', status: 422 });
     expect(modelCalls).toBe(calls);
   });
 
