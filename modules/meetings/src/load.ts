@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// The week's meeting load for an owner or an admin (#4770, plan docs/plan/meetings.md L16): how many meetings and minutes each member spent in a week, and the recurring series that may be worth trimming.
+// The week's meeting load for an owner or an admin (#4770, plan docs/plan/meetings.md L17): how many meetings and minutes each member spent in a week, and the recurring series that may be worth trimming.
 //
 // meetings.load.week   for a week (this one, or up to 12 back; Monday to Sunday, Vietnam time): per member the meetings they were in (as the recorder, or a reader the recorder added) and the minutes those
 //                      took (an overlap counted once), most first; and the series (the meetings of one recurring event, see series.ts) with at least 3 meetings in the last 8 weeks (the last day left out: its minutes may not be out yet) and at least one signal
