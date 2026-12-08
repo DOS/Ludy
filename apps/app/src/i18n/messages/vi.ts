@@ -10442,6 +10442,7 @@ export const vi = {
         dropped: '{count, plural, other {Đã bỏ qua # trích dẫn không khớp nguyên văn thư đã xác minh.}}',
         cutItems: '{count, plural, other {Còn # việc sau {max} việc đầu chưa được đối chiếu.}}',
         cutReplies: '{count, plural, other {Còn # thư cũ hơn chưa được đọc, nên mục "Chưa nhắc tới" có thể đã có câu trả lời ở đó.}}',
+        cutMails: '{count, plural, other {Còn # thư đã gửi cũ hơn chưa được xem, nên thư trả lời cho chúng chưa hiện ở đây.}}',
         status: {
           confirmed: 'Khách xác nhận',
           disputed: 'Cần xem lại',

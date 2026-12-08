@@ -10441,6 +10441,7 @@ export const en = {
         dropped: '{count, plural, one {Dropped # quote that did not match the verified reply verbatim.} other {Dropped # quotes that did not match a verified reply verbatim.}}',
         cutItems: '{count, plural, one {# more action item beyond the first {max} was not checked.} other {# more action items beyond the first {max} were not checked.}}',
         cutReplies: '{count, plural, one {# older reply was not read, so a "No word yet" may already have an answer there.} other {# older replies were not read, so a "No word yet" may already have an answer there.}}',
+        cutMails: '{count, plural, one {# older sent mail was not looked at, so a reply to it is not shown.} other {# older sent mails were not looked at, so a reply to them is not shown.}}',
         status: {
           confirmed: 'Confirmed',
           disputed: 'Needs review',
