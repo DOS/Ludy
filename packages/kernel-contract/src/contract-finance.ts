@@ -50,6 +50,21 @@ import {
   zMarketplacePushHookStatus,
 } from './marketplace-connections.ts';
 import {
+  zMarketplaceStockListing,
+  zMarketplaceStockListingListInput,
+  zMarketplaceStockListingSaveInput,
+  zMarketplaceStockListingSaveResult,
+  zMarketplaceStockPreview,
+  zMarketplaceStockPreviewInput,
+  zMarketplaceStockPushBatchDetail,
+  zMarketplaceStockPushBatchSummary,
+  zMarketplaceStockPushListInput,
+  zMarketplaceStockPushQueueInput,
+  zMarketplaceStockPushQueued,
+  zMarketplaceStockWritebackSetInput,
+  zMarketplaceStockWritebackSetResult,
+} from './marketplace-stock-writeback.ts';
+import {
   zMisaAmisConnect,
   zMisaAmisConnection,
   zMisaAmisDefaultItem,
@@ -752,6 +767,17 @@ export const financeContractParts = {
       // System confirmation still requires >= 1 prior human-confirmed import for that platform; otherwise polled files stay staged in the Inbox.
       // MARKETPLACE_CONNECTION_NOT_FOUND (404), CHANNEL_NOT_ACTIVE (409), FORBIDDEN (403) unless owner or admin.
       setAutoConfirm: oc.input(zMarketplaceAutoConfirmSet).output(zMarketplaceAutoConfirmResult),
+    },
+    // Marketplace stock write-back (#7360, Build 14e-1, Refs #2525, #2499): per-connection opt-in, explicit SKU listing mappings,
+    // deterministic preview + SHA-256 batchDigest, digest-bound R2 external push queue, and batch history.
+    stockWriteback: {
+      setEnabled: oc.input(zMarketplaceStockWritebackSetInput).output(zMarketplaceStockWritebackSetResult),
+      listings: oc.input(zMarketplaceStockListingListInput).output(z.array(zMarketplaceStockListing)),
+      saveListing: oc.input(zMarketplaceStockListingSaveInput).output(zMarketplaceStockListingSaveResult),
+      preview: oc.input(zMarketplaceStockPreviewInput).output(zMarketplaceStockPreview),
+      pushQueue: oc.input(zMarketplaceStockPushQueueInput).output(zMarketplaceStockPushQueued),
+      pushList: oc.input(zMarketplaceStockPushListInput).output(z.array(zMarketplaceStockPushBatchSummary)),
+      pushGet: oc.input(z.strictObject({ batchId: zId })).output(zMarketplaceStockPushBatchDetail),
     },
     // The VAT method and rate of an entity's marketplace sales (#4303 S3a): dated entries, by effective date and, within a date, in the order entered (the last of a date is in force); every role reads, owners and admins add rows from a date
     // (R1, audited; append-only, a wrong row is corrected by a later entry for any date outside a locked period). The suggested schedule on the settings field applies only when a person picks the method and confirms it.

@@ -480,6 +480,11 @@ const schema = z.object({
     .string()
     .default('')
     .refine((value) => value.split(',').every((id) => id.trim() === '' || /^[a-z][a-z0-9_]{0,21}$/.test(id.trim())), 'a comma-separated list of adapter ids'),
+  // Comma-separated adapter ids whose outbound stock write-back writer is active (#7360, Build 14e-1, Refs #2525); defaults empty so no real platform receives stock writes until explicitly opted in.
+  MARKETPLACE_STOCK_WRITEBACK_PROVIDERS: z
+    .string()
+    .default('')
+    .refine((value) => value.split(',').every((id) => id.trim() === '' || /^[a-z][a-z0-9_]{0,21}$/.test(id.trim())), 'a comma-separated list of adapter ids'),
   // The marketplaces whose app-level PUSH (#5491 slices 4 and 5: POST /api/marketplace/<adapter>/webhook, the one callback address of Ludy's own partner app) this deployment takes, a comma-separated list of
   // `lazada`, `tiktok_shop` and `shopee`. An adapter's app route, its worker relay entry and the card that says Ludy receives the marketplace's notifications are on only when the adapter is listed HERE and its
   // partner app (below) is set; every other connection is read every 15 minutes. Unset: `lazada` only (it is live since slice 4, so unset changes nothing). Empty: none. Add `tiktok_shop` and `shopee` only after
@@ -1688,6 +1693,9 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     // compose falls back to MARKETPLACE_PROVIDERS=sandbox, so a public deployment that runs the finance module must set it to an empty list.
     if (config.MARKETPLACE_PROVIDERS.split(',').some((id) => id.trim() === 'sandbox') && (config.LUDY_MODULES as readonly string[]).includes('finance')) {
       throw new Error('MARKETPLACE_PROVIDERS=sandbox offers made-up marketplace orders to the stock book; it is for local development only: set MARKETPLACE_PROVIDERS to an empty list');
+    }
+    if (config.MARKETPLACE_STOCK_WRITEBACK_PROVIDERS.split(',').some((id) => id.trim() === 'sandbox') && (config.LUDY_MODULES as readonly string[]).includes('finance')) {
+      throw new Error('MARKETPLACE_STOCK_WRITEBACK_PROVIDERS=sandbox is an offline mock stock writer for local development only: set MARKETPLACE_STOCK_WRITEBACK_PROVIDERS to an empty list');
     }
     // ADR-0044 point 8 (#2502): the offline provider "issues" invoices that the intake reads into sales of the books, so it stays on development deployments. docker compose
     // falls back to EINVOICE_SANDBOX=true, so a public deployment that runs the finance module must set it to false.
