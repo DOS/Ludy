@@ -276,6 +276,33 @@ suite('the recorder\'s Vy procedure route and save (#5888)', () => {
     expect(await notesOf(meetingId)).toHaveLength(1);
   });
 
+  // A note in the trash is no note (#7513): the same proposal may be saved again, as the summary note may, and a restore never makes two live notes of one run.
+  it('lets a proposal be saved again once its note is in the trash, and refuses to restore the old note while the new one lives', async () => {
+    const meetingId = await seedMeeting('recorder');
+    const runId = await propose('recorder', meetingId);
+    const first = await save('recorder', meetingId, runId);
+    expect(await refuses(save('recorder', meetingId, runId))).toBe('PROCEDURE_ALREADY_SAVED');
+    await exec('recorder', 'notes.note.delete', { noteId: first.noteId });
+    const second = await save('recorder', meetingId, runId);
+    expect(second.noteId).not.toBe(first.noteId);
+    // Two notes now (one in the trash), and the live one blocks the restore of the other.
+    expect(await notesOf(meetingId)).toHaveLength(2);
+    expect(await refuses(exec('recorder', 'notes.note.restore', { noteId: first.noteId }))).toBe('PROCEDURE_ALREADY_SAVED');
+    // The live one in the trash, the old one comes back, and a second save is refused again.
+    await exec('recorder', 'notes.note.delete', { noteId: second.noteId });
+    await exec('recorder', 'notes.note.restore', { noteId: first.noteId });
+    expect(await refuses(save('recorder', meetingId, runId))).toBe('PROCEDURE_ALREADY_SAVED');
+  });
+
+  // The stored proposal is gone once it has expired (#7514), whatever its transcript. The table holds expires_at after created_at, so both move back as the tests of the other runs do.
+  it('finds a proposal gone once its stored result has expired, and writes nothing', async () => {
+    const meetingId = await seedMeeting('recorder');
+    const runId = await propose('recorder', meetingId);
+    await sqlAdmin(`UPDATE ludy_kernel.member_vy_result SET created_at = now() - interval '2 minutes', expires_at = now() - interval '1 minute' WHERE org_id = $1 AND run_id = $2`, [orgId, runId]);
+    expect(await refuses(save('recorder', meetingId, runId))).toBe('PROCEDURE_RESULT_GONE');
+    expect(await notesOf(meetingId)).toEqual([]);
+  });
+
   it('is not available with AI off: the save asks the switch again', async () => {
     const meetingId = await seedMeeting('recorder');
     const runId = await propose('recorder', meetingId);
