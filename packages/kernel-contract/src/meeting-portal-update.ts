@@ -127,8 +127,31 @@ export interface DeterministicPortalUpdateDraftInput {
 
 // A way to reach someone (an address, a link, a long run of digits such as a phone number) or an amount (a figure with a currency, a percent or a scale word): a line that holds one is not copied into text a customer
 // reads, because minutes of an internal meeting carry prices, discounts and contacts that were agreed for someone else. A line the team means to share is written in by the person, who sees what was left out.
-const CONTACT_OR_AMOUNT =
-  /@|https?:\/\/|www\.|[\p{L}\p{N}-]+\.(?:com|vn|net|org|io|app)(?![\p{L}])|\d[\d .,]{6,}\d|\d{1,3}(?:[.,]\d{3})+(?!\d)|[$€₫]\s*\d|\d\s*(?:%|đồng|dong|đ|₫|vnd|usd|eur|k|tr|triệu|tỷ|tỉ|nghìn|ngàn|trăm|million|billion|thousand|bn)(?![\p{L}])|(?<![\p{L}])(?:triệu|tỷ|tỉ|nghìn|ngàn|million|billion|thousand)(?![\p{L}])/iu;
+const NUMBER_WORD = '(?:một|hai|ba|bốn|năm|sáu|bảy|tám|chín|mười|mấy|vài|nhiều|one|two|three|four|five|six|seven|eight|nine|ten)';
+const CONTACT_OR_AMOUNT = new RegExp(
+  [
+    '@',
+    'https?:\\/\\/',
+    'www\\.',
+    '[\\p{L}\\p{N}-]+\\.(?:com|vn|net|org|io|app|ly|me|co)(?![\\p{L}])',
+    '\\d{6,}',
+    '\\d(?:[ .\\-]?\\d){6,}',
+    '\\d{1,3}(?:[.,]\\d{3})+(?!\\d)',
+    '[$€₫]\\s*\\d',
+    '(?<![\\p{L}])(?:usd|eur|vnd|vnđ)\\s*\\d',
+    '\\d\\s*(?:%|đồng(?!\\s+ý)|dong|đ|₫|vnd|vnđ|usd|eur|k|tr|triệu|tỷ|tỉ|nghìn|ngàn|trăm|million|billion|thousand|bn|đô|dollars?|euro)(?![\\p{L}])',
+    '(?<![\\p{L}])phần\\s+trăm(?![\\p{L}])',
+    '(?<![\\p{L}])(?:nghìn|ngàn|million|billion|thousand)(?![\\p{L}])',
+    `(?<![\\p{L}])${NUMBER_WORD}\\s+(?:triệu|tỷ|tỉ|trăm)(?![\\p{L}])`,
+  ].join('|'),
+  'iu',
+);
+// A dotted date such as 20.10.2026 is a date, not a phone number.
+const DOTTED_DATE = /(?<![\p{N}])\d{1,2}\.\d{1,2}\.\d{2,4}(?![\p{N}])/gu;
+
+function holdsContactOrAmount(text: string): boolean {
+  return CONTACT_OR_AMOUNT.test(text.normalize('NFC').replace(DOTTED_DATE, ' '));
+}
 
 function formatDayDisplay(date: string, language: 'vi' | 'en'): string {
   const m = /^(\d{4})-(\d{2})-(\d{2})$/u.exec(date);
@@ -164,7 +187,7 @@ export function buildDeterministicPortalUpdateDraft(
   const summaryLeftOut = plainText(input.summary, 2400).text !== '';
   let linesLeftOut = 0;
   const shareable = (text: string): boolean => {
-    if (!CONTACT_OR_AMOUNT.test(text)) return true;
+    if (!holdsContactOrAmount(text)) return true;
     linesLeftOut += 1;
     return false;
   };
