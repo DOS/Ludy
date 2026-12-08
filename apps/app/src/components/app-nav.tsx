@@ -67,6 +67,12 @@ import {
   useNotesSidebarExpanded,
   type NotesNavSelection,
 } from '../lib/notes-nav-prefs.ts';
+import {
+  activeEngageContactsItem,
+  activeEngageInboxBucket,
+  activeEngageSocialItem,
+  useEngageSidebarGroupExpanded,
+} from '../lib/engage-nav-prefs.ts';
 import type { ProjectViewMode } from '../lib/projects.ts';
 import { ProjectNavCustomizeDialog } from './project-nav-customize-dialog.tsx';
 import { StatusLink } from './status-link.tsx';
@@ -110,6 +116,11 @@ export interface SidebarNotesData {
   notebooks: readonly SidebarNotebookItem[];
 }
 
+export interface SidebarEngageData {
+  newCount?: number | undefined;
+  pendingCount?: number | undefined;
+}
+
 const SIDEBAR_TODO_LIST_DOT: Record<string, string> = {
   slate: 'bg-muted-foreground',
   blue: 'bg-label-blue',
@@ -138,6 +149,8 @@ export interface ShellNavProps {
   sidebarMyWork?: SidebarMyWorkData | undefined;
   // Notes smart buckets and notebooks nested directly under Ghi chu in Ludy Cong tac (Wave 14D #6953, DESIGN.md §3.8).
   sidebarNotes?: SidebarNotesData | undefined;
+  // Live conversation counts for the nested Engage secondary sidebar tree.
+  sidebarEngage?: SidebarEngageData | undefined;
   notesEnabled?: boolean | undefined;
   orgs: readonly { orgId: string; slug: string; name: string }[];
   email: string | undefined;
@@ -171,6 +184,7 @@ export function ShellNav({
   sidebarProjects,
   sidebarMyWork,
   sidebarNotes,
+  sidebarEngage,
   notesEnabled = false,
   orgs,
   email,
@@ -203,6 +217,9 @@ export function ShellNav({
   const [projectsExpanded, setProjectsExpanded] = useProjectsSidebarExpanded();
   const [myWorkExpanded, setMyWorkExpanded] = useMyWorkSidebarExpanded();
   const [notesExpanded, setNotesExpanded] = useNotesSidebarExpanded();
+  const [engageInboxExpanded, setEngageInboxExpanded] = useEngageSidebarGroupExpanded('inbox');
+  const [engageContactsExpanded, setEngageContactsExpanded] = useEngageSidebarGroupExpanded('contacts');
+  const [engageSocialExpanded, setEngageSocialExpanded] = useEngageSidebarGroupExpanded('social');
   const [customizeNavOpen, setCustomizeNavOpen] = useState(false);
   const activeProjectId = activeProjectIdFromPath(pathname);
   const activeProjectView = useActiveProjectView(activeProjectId, searchStr);
@@ -210,6 +227,9 @@ export function ShellNav({
   const activeMyWorkNav = useActiveMyWorkNavSelection(pathname, searchStr);
   const onNotesRoute = isNotesPath(pathname);
   const activeNotesNav = useActiveNotesNavSelection(pathname, searchStr);
+  const activeEngageInbox = activeEngageInboxBucket(pathname, searchStr);
+  const activeEngageContacts = activeEngageContactsItem(pathname);
+  const activeEngageSocial = activeEngageSocialItem(pathname);
   const [expandedProjectIds, setExpandedProjectIds] = useState<Record<string, boolean>>({});
   const isProjectAccordionExpanded = (projectId: string) =>
     expandedProjectIds[projectId] ?? (activeProjectId === projectId);
@@ -283,6 +303,48 @@ export function ShellNav({
       const nestedMyWorkId = `${groupIdBase}-nested-my-work`;
       const isNotesRoot = item.to === '/o/$slug/notes' && current?.id === 'teamwork' && notesEnabled;
       const nestedNotesId = `${groupIdBase}-nested-notes`;
+      const isEngageInboxRoot = item.to === '/o/$slug/social/inbox' && current?.id === 'engage';
+      const nestedEngageInboxId = `${groupIdBase}-nested-engage-inbox`;
+      const isEngageContactsRoot = item.to === '/o/$slug/contacts' && current?.id === 'engage';
+      const nestedEngageContactsId = `${groupIdBase}-nested-engage-contacts`;
+      const isEngageSocialRoot = item.to === '/o/$slug/social' && current?.id === 'engage';
+      const nestedEngageSocialId = `${groupIdBase}-nested-engage-social`;
+      const hasActiveNestedChild =
+        (isProjectsRoot && Boolean(activeProjectId)) ||
+        (isEngageInboxRoot && engageInboxExpanded && activeEngageInbox !== null) ||
+        (isEngageContactsRoot && engageContactsExpanded && activeEngageContacts !== null) ||
+        (isEngageSocialRoot && engageSocialExpanded && activeEngageSocial !== null);
+      const engageInboxItems: ReadonlyArray<{
+        key: 'new' | 'pending' | 'resolved';
+        label: string;
+        search: { status?: 'pending' | 'resolved' };
+        count?: number | undefined;
+      }> = [
+        { key: 'new', label: t('engageSidebar.inboxNew'), search: {}, count: sidebarEngage?.newCount },
+        { key: 'pending', label: t('engageSidebar.inboxPending'), search: { status: 'pending' }, count: sidebarEngage?.pendingCount },
+        { key: 'resolved', label: t('engageSidebar.inboxResolved'), search: { status: 'resolved' } },
+      ];
+      const engageContactItems: ReadonlyArray<{
+        key: 'contacts' | 'companies';
+        to: '/o/$slug/contacts' | '/o/$slug/companies';
+        label: string;
+        testId: string;
+      }> = [
+        { key: 'contacts', to: '/o/$slug/contacts', label: t('engageSidebar.contactsPeople'), testId: 'sidebar-engage-contacts-people' },
+        { key: 'companies', to: '/o/$slug/companies', label: t('engageSidebar.contactsCompanies'), testId: 'sidebar-engage-contacts-companies' },
+      ];
+      const engageSocialItems: ReadonlyArray<{
+        key: 'calendar' | 'channels' | 'ideas' | 'bio' | 'feeds';
+        to: '/o/$slug/social' | '/o/$slug/social/channels' | '/o/$slug/social/ideas' | '/o/$slug/social/bio' | '/o/$slug/social/feeds';
+        label: string;
+        icon: 'calendar' | 'link' | 'sparkles' | 'file' | 'list';
+      }> = [
+        { key: 'calendar', to: '/o/$slug/social', label: t('engageSidebar.socialCalendar'), icon: 'calendar' },
+        { key: 'channels', to: '/o/$slug/social/channels', label: t('engageSidebar.socialChannels'), icon: 'link' },
+        { key: 'ideas', to: '/o/$slug/social/ideas', label: t('engageSidebar.socialIdeas'), icon: 'sparkles' },
+        { key: 'bio', to: '/o/$slug/social/bio', label: t('engageSidebar.socialBio'), icon: 'file' },
+        { key: 'feeds', to: '/o/$slug/social/feeds', label: t('engageSidebar.socialFeeds'), icon: 'list' },
+      ];
       const notesSmartBuckets: ReadonlyArray<{
         key: 'all' | 'daily' | 'meetings';
         label: string;
@@ -310,9 +372,9 @@ export function ShellNav({
               to={item.to}
               params={{ slug }}
               onClick={onNavigate}
-              className={`flex min-h-11 min-w-0 flex-1 items-center gap-2.5 rounded-lg px-3 py-1.5 text-sm hover:bg-sidebar-accent hover:text-foreground md:min-h-0 md:py-0.5 ${isCurrent && !activeProjectId ? 'bg-primary/15 text-foreground' : isCurrent && activeProjectId ? 'font-medium text-foreground' : 'text-muted-foreground'}`}
+              className={`flex min-h-11 min-w-0 flex-1 items-center gap-2.5 rounded-lg px-3 py-1.5 text-sm hover:bg-sidebar-accent hover:text-foreground md:min-h-0 md:py-0.5 ${isCurrent && !hasActiveNestedChild ? 'bg-primary/15 text-foreground' : isCurrent && hasActiveNestedChild ? 'font-medium text-foreground' : 'text-muted-foreground'}`}
               activeOptions={{ exact: true }}
-              {...(isCurrent && !activeProjectId ? { 'aria-current': 'page' as const } : {})}
+              {...(isCurrent && !hasActiveNestedChild ? { 'aria-current': 'page' as const } : {})}
             >
               <NavIcon name={menuIcon(item.label)} />
               <span className="min-w-0 flex-1 truncate">{t(IN_MENU_LABEL[item.label as NavLabel] ?? item.label)}</span>
@@ -375,7 +437,166 @@ export function ShellNav({
                 />
               </button>
             )}
+            {isEngageInboxRoot && (
+              <button
+                type="button"
+                aria-expanded={engageInboxExpanded}
+                aria-controls={nestedEngageInboxId}
+                aria-label={t('engageSidebar.toggleInbox')}
+                onClick={() => setEngageInboxExpanded(!engageInboxExpanded)}
+                data-testid="sidebar-engage-inbox-toggle"
+                className="flex min-h-11 min-w-11 shrink-0 items-center justify-center rounded-md text-muted-foreground hover:bg-sidebar-accent hover:text-foreground focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:outline-none md:size-6 md:min-h-0 md:min-w-0"
+              >
+                <NavIcon
+                  name="expand"
+                  className={cn(
+                    'size-3.5 transition-transform motion-reduce:transition-none',
+                    !engageInboxExpanded && '-rotate-90',
+                  )}
+                />
+              </button>
+            )}
+            {isEngageContactsRoot && (
+              <button
+                type="button"
+                aria-expanded={engageContactsExpanded}
+                aria-controls={nestedEngageContactsId}
+                aria-label={t('engageSidebar.toggleContacts')}
+                onClick={() => setEngageContactsExpanded(!engageContactsExpanded)}
+                data-testid="sidebar-engage-contacts-toggle"
+                className="flex min-h-11 min-w-11 shrink-0 items-center justify-center rounded-md text-muted-foreground hover:bg-sidebar-accent hover:text-foreground focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:outline-none md:size-6 md:min-h-0 md:min-w-0"
+              >
+                <NavIcon
+                  name="expand"
+                  className={cn(
+                    'size-3.5 transition-transform motion-reduce:transition-none',
+                    !engageContactsExpanded && '-rotate-90',
+                  )}
+                />
+              </button>
+            )}
+            {isEngageSocialRoot && (
+              <button
+                type="button"
+                aria-expanded={engageSocialExpanded}
+                aria-controls={nestedEngageSocialId}
+                aria-label={t('engageSidebar.toggleSocial')}
+                onClick={() => setEngageSocialExpanded(!engageSocialExpanded)}
+                data-testid="sidebar-engage-social-toggle"
+                className="flex min-h-11 min-w-11 shrink-0 items-center justify-center rounded-md text-muted-foreground hover:bg-sidebar-accent hover:text-foreground focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:outline-none md:size-6 md:min-h-0 md:min-w-0"
+              >
+                <NavIcon
+                  name="expand"
+                  className={cn(
+                    'size-3.5 transition-transform motion-reduce:transition-none',
+                    !engageSocialExpanded && '-rotate-90',
+                  )}
+                />
+              </button>
+            )}
           </div>
+          {isEngageInboxRoot && engageInboxExpanded && (
+            <ul
+              id={nestedEngageInboxId}
+              data-testid="sidebar-engage-inbox-list"
+              className="mt-0.5 ml-4 flex flex-col gap-0.5 border-l border-sidebar-border pl-2"
+            >
+              {engageInboxItems.map((bucket) => {
+                const isBucketActive = activeEngageInbox === bucket.key;
+                return (
+                  <li key={bucket.key}>
+                    <Link
+                      to="/o/$slug/social/inbox"
+                      params={{ slug }}
+                      search={bucket.search}
+                      onClick={onNavigate}
+                      data-testid={`sidebar-engage-inbox-${bucket.key}`}
+                      activeOptions={{ exact: true, includeSearch: true }}
+                      className={cn(
+                        'flex min-h-11 min-w-0 items-center gap-2 rounded-md px-2 py-1 text-xs hover:bg-sidebar-accent hover:text-foreground focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:outline-none md:min-h-7 md:py-0.5',
+                        isBucketActive ? 'bg-primary/15 font-medium text-foreground' : 'text-muted-foreground',
+                      )}
+                      {...(isBucketActive ? { 'aria-current': 'page' as const } : {})}
+                    >
+                      {bucket.key === 'new' ? (
+                        <NavIcon name="inbox" className="size-3.5 shrink-0" />
+                      ) : (
+                        <ProjectIcon name={bucket.key === 'pending' ? 'clock' : 'check'} className="size-3.5 shrink-0" />
+                      )}
+                      <span className="min-w-0 flex-1 truncate">{bucket.label}</span>
+                      {typeof bucket.count === 'number' && bucket.count > 0 && (
+                        <span className="text-[11px] text-subtle-foreground tabular-nums">{bucket.count}</span>
+                      )}
+                    </Link>
+                  </li>
+                );
+              })}
+            </ul>
+          )}
+          {isEngageContactsRoot && engageContactsExpanded && (
+            <ul
+              id={nestedEngageContactsId}
+              data-testid="sidebar-engage-contacts-list"
+              className="mt-0.5 ml-4 flex flex-col gap-0.5 border-l border-sidebar-border pl-2"
+            >
+              {engageContactItems.map((entry) => {
+                const isEntryActive = activeEngageContacts === entry.key;
+                return (
+                  <li key={entry.key}>
+                    <Link
+                      to={entry.to}
+                      params={{ slug }}
+                      onClick={onNavigate}
+                      data-testid={entry.testId}
+                      activeOptions={{ exact: true }}
+                      className={cn(
+                        'flex min-h-11 min-w-0 items-center gap-2 rounded-md px-2 py-1 text-xs hover:bg-sidebar-accent hover:text-foreground focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:outline-none md:min-h-7 md:py-0.5',
+                        isEntryActive ? 'bg-primary/15 font-medium text-foreground' : 'text-muted-foreground',
+                      )}
+                      {...(isEntryActive ? { 'aria-current': 'page' as const } : {})}
+                    >
+                      {entry.key === 'contacts' ? (
+                        <ProjectIcon name="user" className="size-3.5 shrink-0" />
+                      ) : (
+                        <NavIcon name="companies" className="size-3.5 shrink-0" />
+                      )}
+                      <span className="min-w-0 flex-1 truncate">{entry.label}</span>
+                    </Link>
+                  </li>
+                );
+              })}
+            </ul>
+          )}
+          {isEngageSocialRoot && engageSocialExpanded && (
+            <ul
+              id={nestedEngageSocialId}
+              data-testid="sidebar-engage-social-list"
+              className="mt-0.5 ml-4 flex flex-col gap-0.5 border-l border-sidebar-border pl-2"
+            >
+              {engageSocialItems.map((entry) => {
+                const isEntryActive = activeEngageSocial === entry.key;
+                return (
+                  <li key={entry.key}>
+                    <Link
+                      to={entry.to}
+                      params={{ slug }}
+                      onClick={onNavigate}
+                      data-testid={`sidebar-engage-social-${entry.key}`}
+                      activeOptions={{ exact: true }}
+                      className={cn(
+                        'flex min-h-11 min-w-0 items-center gap-2 rounded-md px-2 py-1 text-xs hover:bg-sidebar-accent hover:text-foreground focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:outline-none md:min-h-7 md:py-0.5',
+                        isEntryActive ? 'bg-primary/15 font-medium text-foreground' : 'text-muted-foreground',
+                      )}
+                      {...(isEntryActive ? { 'aria-current': 'page' as const } : {})}
+                    >
+                      <ProjectIcon name={entry.icon} className="size-3.5 shrink-0" />
+                      <span className="min-w-0 flex-1 truncate">{entry.label}</span>
+                    </Link>
+                  </li>
+                );
+              })}
+            </ul>
+          )}
           {isMyWorkRoot && myWorkExpanded && (
             <ul
               id={nestedMyWorkId}
