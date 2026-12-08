@@ -314,10 +314,9 @@ suite('personal data in meeting text on PostgreSQL (#2594, ADR-0047)', () => {
       expect(['other', 'free_text'], key).toContain(entry?.kind);
     }
     // The invitee hashes of a synced calendar event are not text: they stay a hashed `other` column, so a change of its kind or handling is seen here (#7480).
-    const hashes = (PERSONAL_DATA_COLUMNS as Record<string, { handling: string; kind: string }>)['ludy_meetings.calendar_agenda.attendee_email_hashes'];
-    expect(hashes).toBeDefined();
-    expect(hashes?.kind).toBe('other');
-    expect(hashes?.handling).toBe('hashed');
+    const hashes = PERSONAL_DATA_COLUMNS['ludy_meetings.calendar_agenda.attendee_email_hashes'];
+    expect(hashes.kind).toBe('other');
+    expect(hashes.handling).toBe('hashed');
   });
 
   it('pins every personal-data definer of ludy_meetings that exists: search_path, no PUBLIC or worker grant, an owner\'s user context only, no text', async () => {
