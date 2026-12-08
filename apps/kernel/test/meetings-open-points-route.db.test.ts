@@ -109,10 +109,10 @@ suite('the recorder\'s Vy open points route (#4768)', () => {
       queries: [...kernelQueries({ inboundDomain: null }), ...meetingsQueries],
     });
     setSummaryEnabled(true);
-    for (const key of ['owner', 'recorder', 'attendee', 'foreign']) users[key] = await upsertIdentity(createDb(pool), { issuer: 'open-points-route', subject: key, email: `${key}@open-points-route.test`, name: key === 'recorder' ? 'Hà' : null });
+    for (const key of ['owner', 'recorder', 'attendee', 'foreign', 'nouse']) users[key] = await upsertIdentity(createDb(pool), { issuer: 'open-points-route', subject: key, email: `${key}@open-points-route.test`, name: key === 'recorder' ? 'Hà' : null });
     orgId = (await createOrg(runtime, asUser('owner'), 'Còn bỏ ngỏ chạy')).orgId;
     await createOrg(runtime, asUser('foreign'), 'Org khác');
-    await sqlAdmin(`INSERT INTO ludy_kernel.tenant_member (org_id, user_id, role) VALUES ($1, $2, 'member'), ($1, $3, 'member')`, [orgId, users.recorder, users.attendee]);
+    await sqlAdmin(`INSERT INTO ludy_kernel.tenant_member (org_id, user_id, role) VALUES ($1, $2, 'member'), ($1, $3, 'member'), ($1, $4, 'member')`, [orgId, users.recorder, users.attendee, users.nouse]);
   }, 300_000);
 
   afterAll(async () => {
@@ -193,6 +193,25 @@ suite('the recorder\'s Vy open points route (#4768)', () => {
     } finally {
       await sqlAdmin(`DELETE FROM ludy_kernel.budget_policy WHERE org_id = $1 AND scope = 'org' AND target = '*'`, [orgId]);
     }
+  });
+
+  it('refuses a recorder without vy.use, a kill switch and a meeting past its text period, before any call and with no run (#7387)', async () => {
+    await clearRuns();
+    const noUse = await seedMeeting('nouse');
+    await exec('owner', 'kernel.member.permission.set', { userId: users.nouse, permission: 'vy.use', allowed: false });
+    expect(await refuses(ask('nouse', noUse))).toBe('VY_NOT_ALLOWED');
+    const meetingId = await seedMeeting('recorder');
+    await sqlAdmin(`INSERT INTO ludy_kernel.kill_switch (org_id, scope, target, engaged_by) VALUES ($1, 'org', '*', $2)`, [orgId, users.owner]);
+    try {
+      expect(await ask('recorder', meetingId)).toEqual({ state: 'failed', errorCode: 'AI_BUDGET_EXHAUSTED', questions: [], decisions: [], dropped: 0 });
+    } finally {
+      await sqlAdmin(`UPDATE ludy_kernel.kill_switch SET released_at = now(), released_by = $2 WHERE org_id = $1`, [orgId, users.owner]);
+    }
+    const expired = await seedMeeting('recorder');
+    await sqlAdmin('UPDATE ludy_meetings.meeting SET text_retention_date = current_date - 1 WHERE org_id = $1 AND id = $2', [orgId, expired]);
+    expect(await refuses(ask('recorder', expired))).toBe('MEETING_NOT_FOUND');
+    expect(modelCalls).toBe(0);
+    expect(await runs()).toEqual([]);
   });
 
   it('keeps an instruction in the transcript as data: a model that obeys it gets points dropped and only the honest one stays', async () => {
