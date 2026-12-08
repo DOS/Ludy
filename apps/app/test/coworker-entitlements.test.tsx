@@ -55,6 +55,8 @@ describe('turning a coworker on from the AI team screen (#7319)', () => {
   beforeEach(() => state.qc.clear());
 
   it('says the list could not be read, with a retry, and offers no turn-on while it is unread', () => {
+    // The list query is the component's own (not the mocked orpc one), so an errored query would be read again on mount: this client does not.
+    state.qc.setDefaultOptions({ queries: { retryOnMount: false } });
     state.qc.setQueryData(['me', 'get'], { orgs: [{ orgId: ORG, slug: 'demo', name: 'Demo', role: 'owner' }] });
     state.qc.getQueryCache().build(state.qc, { queryKey: ['coworker-chat', 'coworkers', ORG] }).setState({ status: 'error', error: new Error('Không tải được'), fetchStatus: 'idle', data: undefined });
     const html = renderToStaticMarkup(
@@ -67,6 +69,7 @@ describe('turning a coworker on from the AI team screen (#7319)', () => {
     expect(html).toContain('data-testid="load-error"');
     expect(html).toContain('data-testid="load-error-retry"');
     expect(html).not.toContain('data-testid="coworker-entitlement-row"');
+    state.qc.setDefaultOptions({});
   });
 
   it('shows one row per chat coworker (Vy, Ly, Dy, Uy, not Hy) with both fields, in both languages', () => {
