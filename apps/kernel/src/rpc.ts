@@ -282,6 +282,7 @@ import {
   compareSignPdfVersions,
   draftSignCommentReply,
   draftEnvelopePostSealSummary,
+  checkSignIntake,
   draftSignInviteMessage,
   evaluateEnvelopePlaybook,
   generateSignApprovalBrief,
@@ -9303,6 +9304,19 @@ export function createRpcHandler(
         draft_invite: os.sign.ai.draft_invite.handler(({ context, input }) =>
           inSign(context, (orgId, actor) =>
             draftSignInviteMessage({
+              ai: signCoworker,
+              runtime,
+              orgId,
+              actor,
+              input,
+              meter: aiMeter ? aiMeter(actor) : 'runtime',
+              ...(aiPrice ? { meterOptions: { price: aiPrice } } : {}),
+            }),
+          ),
+        ),
+        intake_check: os.sign.ai.intake_check.handler(({ context, input }) =>
+          inSign(context, (orgId, actor) =>
+            checkSignIntake({
               ai: signCoworker,
               runtime,
               orgId,

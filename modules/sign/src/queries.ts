@@ -1715,6 +1715,188 @@ export const signAiInviteDraftSource = defineQuery({
   },
 });
 
+export interface SignIntakeCheckSource {
+  aiStopped: boolean;
+  mode: 'template' | 'envelope';
+  title: string;
+  mergeVariables: string[];
+  roles: Array<{ roleKey: string; roleLabel: string; signerRole: string }>;
+  submittedValues: Array<{ key: string; label: string | null; value: string }>;
+}
+
+function parseJsonStringArray(raw: unknown): string[] {
+  let arr: unknown = raw;
+  if (typeof raw === 'string') {
+    try {
+      arr = JSON.parse(raw);
+    } catch {
+      return [];
+    }
+  }
+  if (!Array.isArray(arr)) return [];
+  const out: string[] = [];
+  const seen = new Set<string>();
+  for (const item of arr) {
+    if (typeof item !== 'string') continue;
+    const trimmed = item.trim();
+    if (!trimmed || seen.has(trimmed)) continue;
+    seen.add(trimmed);
+    out.push(trimmed);
+  }
+  return out;
+}
+
+function parseJsonStringRecord(raw: unknown): Array<{ key: string; value: string }> {
+  let obj: unknown = raw;
+  if (typeof raw === 'string') {
+    try {
+      obj = JSON.parse(raw);
+    } catch {
+      return [];
+    }
+  }
+  if (!obj || typeof obj !== 'object' || Array.isArray(obj)) return [];
+  const out: Array<{ key: string; value: string }> = [];
+  for (const [k, v] of Object.entries(obj as Record<string, unknown>)) {
+    if (typeof v !== 'string') continue;
+    const key = k.trim();
+    const val = v.trim();
+    if (!key || !val) continue;
+    out.push({ key, value: val });
+  }
+  return out;
+}
+
+export const signAiIntakeCheckSource = defineQuery({
+  name: 'sign.ai.intake_check_source',
+  input: z
+    .strictObject({
+      templateId: zId.optional(),
+      envelopeId: zId.optional(),
+    })
+    .refine((v) => Boolean(v.templateId) !== Boolean(v.envelopeId), {
+      message: 'Provide either templateId or envelopeId',
+    }),
+  access: SIGN_WRITERS,
+  handler: async (ctx, input): Promise<SignIntakeCheckSource> => {
+    assertUser(ctx);
+    const aiStopped = await isSignAiStoppedOnTrx(ctx.trx, ctx.orgId);
+
+    if (input.templateId) {
+      const tpl = await ctx.trx
+        .selectFrom('ludy_sign.template')
+        .select(['id', 'title', 'merge_variables_json'])
+        .where('org_id', '=', ctx.orgId)
+        .where('id', '=', input.templateId)
+        .executeTakeFirst();
+      if (!tpl) {
+        throw new DomainError('SIGN_TEMPLATE_NOT_FOUND', 404, 'Template not found');
+      }
+      const [docRows, roleRows] = await Promise.all([
+        ctx.trx
+          .selectFrom('ludy_sign.template_document')
+          .select(['merge_variables_json'])
+          .where('org_id', '=', ctx.orgId)
+          .where('template_id', '=', tpl.id)
+          .orderBy('doc_index', 'asc')
+          .execute(),
+        ctx.trx
+          .selectFrom('ludy_sign.template_role')
+          .select(['role_key', 'role_label', 'signer_role'])
+          .where('org_id', '=', ctx.orgId)
+          .where('template_id', '=', tpl.id)
+          .orderBy('routing_order', 'asc')
+          .execute(),
+      ]);
+      const unionVars: string[] = [];
+      const seen = new Set<string>();
+      for (const doc of docRows) {
+        for (const v of parseJsonStringArray(doc.merge_variables_json)) {
+          if (!seen.has(v)) {
+            seen.add(v);
+            unionVars.push(v);
+          }
+        }
+      }
+      const mergeVariables = unionVars.length > 0 ? unionVars : parseJsonStringArray(tpl.merge_variables_json);
+      return {
+        aiStopped,
+        mode: 'template',
+        title: tpl.title,
+        mergeVariables,
+        roles: roleRows.map((r) => ({
+          roleKey: r.role_key,
+          roleLabel: r.role_label,
+          signerRole: r.signer_role,
+        })),
+        submittedValues: [],
+      };
+    }
+
+    const envelope = await ctx.trx
+      .selectFrom('ludy_sign.envelope')
+      .selectAll()
+      .where('org_id', '=', ctx.orgId)
+      .where('id', '=', input.envelopeId!)
+      .executeTakeFirst();
+    if (!envelope) {
+      throw new DomainError('SIGN_ENVELOPE_NOT_FOUND', 404, 'Envelope not found');
+    }
+    assertCanAccessEnvelopeRow(ctx, envelope);
+    await assertCanAccessMeetingMinutesEnvelopeRow(ctx, envelope);
+
+    const [fieldRows, signerRows] = await Promise.all([
+      ctx.trx
+        .selectFrom('ludy_sign.field')
+        .select(['field_key', 'label', 'field_type', 'value_text'])
+        .where('org_id', '=', ctx.orgId)
+        .where('envelope_id', '=', envelope.id)
+        .where('value_text', 'is not', null)
+        .execute(),
+      ctx.trx
+        .selectFrom('ludy_sign.signer')
+        .select(['name', 'role_label', 'signer_role'])
+        .where('org_id', '=', ctx.orgId)
+        .where('envelope_id', '=', envelope.id)
+        .where('signer_role', '<>', 'cc')
+        .orderBy('routing_order', 'asc')
+        .execute(),
+    ]);
+
+    const submittedValues: Array<{ key: string; label: string | null; value: string }> = [];
+    for (const pair of parseJsonStringRecord(envelope.pending_merge_values_json)) {
+      submittedValues.push({ key: pair.key, label: null, value: pair.value });
+    }
+    for (const field of fieldRows) {
+      const val = field.value_text?.trim() ?? '';
+      if (!val) continue;
+      submittedValues.push({
+        key: field.field_key?.trim() || field.label?.trim() || field.field_type,
+        label: field.label?.trim() || null,
+        value: val,
+      });
+    }
+    for (const signer of signerRows) {
+      const name = signer.name?.trim() ?? '';
+      if (!name) continue;
+      submittedValues.push({
+        key: 'signer_name',
+        label: signer.role_label?.trim() || null,
+        value: name,
+      });
+    }
+
+    return {
+      aiStopped,
+      mode: 'envelope',
+      title: envelope.title,
+      mergeVariables: [],
+      roles: [],
+      submittedValues: submittedValues.slice(0, 40),
+    };
+  },
+});
+
 export const signQueries = [
   envelopeList,
   envelopeBySource,
@@ -1731,6 +1913,7 @@ export const signQueries = [
   signDrafterRenderPdf,
   signDrafterRenderFollowupPdf,
   signAiInviteDraftSource,
+  signAiIntakeCheckSource,
   ...signTemplateQueries,
   ...signAcceptanceQueries,
   ...signCaQueries,
