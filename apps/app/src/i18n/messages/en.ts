@@ -26714,7 +26714,7 @@ export const en = {
       PORTAL_FEEDBACK_LIMIT: 'This client portal link has reached the maximum number of client feedback items.',
       PORTAL_FEEDBACK_NOT_FOUND: 'This client feedback item was not found.',
       PORTAL_UPDATE_ALREADY_PUBLISHED: 'This status update has already been published.',
-      PORTAL_UPDATE_SOURCE_GONE: 'The meeting this draft was made from was deleted, edited or can no longer be read by you, so the draft cannot be published yet. Write the text again and save it before publishing.',
+      PORTAL_UPDATE_SOURCE_GONE: 'The meeting this draft was made from was deleted, edited or can no longer be read by you, so the draft cannot be published yet. If its text was cleared, write it again and save it. Otherwise ask the meeting\'s recorder to publish it, or delete the draft and start a new one from the meeting.',
       TIME_ZONE_NOT_SERVED: "The notice cannot be sent in your device's time zone yet, so it was not turned on; set the device to a common time zone near you and try again",
       PORTAL_UPDATE_LIMIT_REACHED: 'This client portal link has reached the maximum number of status updates.',
       PORTAL_UPDATE_NOT_FOUND: 'This client portal status update was not found.',

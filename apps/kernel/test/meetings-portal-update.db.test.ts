@@ -603,7 +603,6 @@ suite('Client Portal status update draft from linked published meetings (#6674)'
     expect((await publish('member', fromLive.update.id)).update.status).toBe('published');
   });
 
-
   // #7593 (option B, approved by the Meetings PO standing in for the Projects PO): a rewrite never unlinks a draft made from a meeting, so the draft still goes with the meeting when the recorder deletes it, whoever rewrote it.
   it('a rewrite of a draft made from a private meeting keeps its link: the writer who cannot read the meeting cannot publish it, the recorder can, and the meeting\'s delete still clears its text; the Meetings app being off keeps the link too; clearing still unlinks (#7593)', async () => {
     const MARK = '[đã xóa]';

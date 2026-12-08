@@ -26718,7 +26718,7 @@ export const vi = {
       PORTAL_FEEDBACK_LIMIT: 'Liên kết cổng khách hàng này đã đạt giới hạn phản hồi tối đa',
       PORTAL_FEEDBACK_NOT_FOUND: 'Không tìm thấy phản hồi khách hàng này',
       PORTAL_UPDATE_ALREADY_PUBLISHED: 'Bản cập nhật này đã được xuất bản rồi',
-      PORTAL_UPDATE_SOURCE_GONE: 'Cuộc họp dùng để soạn bản nháp này đã bị xóa, đã chỉnh sửa hoặc bạn không đọc được nữa, nên bản nháp chưa thể xuất bản. Hãy viết lại nội dung rồi lưu trước khi xuất bản.',
+      PORTAL_UPDATE_SOURCE_GONE: 'Cuộc họp dùng để soạn bản nháp này đã bị xóa, đã chỉnh sửa hoặc bạn không đọc được nữa, nên bản nháp chưa thể xuất bản. Nếu nội dung đã bị xóa, hãy viết lại rồi lưu. Nếu không, hãy nhờ người ghi cuộc họp xuất bản, hoặc xóa bản nháp này rồi soạn bản nháp mới từ cuộc họp.',
       TIME_ZONE_NOT_SERVED: 'Hệ thống chưa gửi được thông báo theo múi giờ của thiết bị bạn nên chưa bật thông báo; hãy đặt múi giờ thiết bị về múi giờ thông dụng gần bạn rồi thử lại',
       PORTAL_UPDATE_LIMIT_REACHED: 'Liên kết cổng khách hàng này đã đạt số lượng bản cập nhật tối đa',
       PORTAL_UPDATE_NOT_FOUND: 'Không tìm thấy bản cập nhật cổng khách hàng này',
