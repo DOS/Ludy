@@ -17,7 +17,7 @@ import { glossaryData, glossaryTerms, spellGlossary, termsInSource, writesTerm }
 import { KNOWN_WORDS, addsName, midSentenceCapitals, norm, trimEdges, wordsOf } from '../added-names.ts';
 import { datesOrWeekdaysDiffer } from '../meeting-translation-dates.ts';
 import { numbersIn } from './meeting-summary.ts';
-import { ECHO_OUTPUT_TOKENS, echoLengths, echoMatches } from './meeting-translation-echo.ts';
+import { ECHO_OUTPUT_TOKENS, echoLengths, echoMatches, foldForEcho } from './meeting-translation-echo.ts';
 import { refuseMoved } from './meeting-translation-order.ts';
 import { amountsDisagree } from './translation-amounts.ts';
 import { decimalMoved } from './translation-decimals.ts';
@@ -351,12 +351,19 @@ export function checkTranslation(raw: string, source: readonly TranslationSegmen
   }
   // An entry whose echo is not the start of the line it was assigned to (a swap, a shift, a missing echo) is answered like a skipped one (#7168).
   const lengths = echoLengths(source.map((segment) => segment.text));
+  const wholes = source.map((segment) => foldForEcho(segment.text));
   const answerOf = (index: number): string | null => {
     const entry = byNumber.get(index + 1);
-    return entry !== undefined && echoMatches((source[index] as TranslationSegmentInput).text, lengths[index] as number, entry.echo) ? entry.text : null;
+    const others = wholes.filter((_, j) => j !== index);
+    return entry !== undefined && echoMatches((source[index] as TranslationSegmentInput).text, lengths[index] as number, entry.echo, others) ? entry.text : null;
   };
   // Text that moved to another line (#7155): an answer that may hold another segment's text is refused like one the model skipped, so a transcript line is asked for again.
-  const checked = refuseMoved(source, source.map((segment, index) => checkSegment(segment, answerOf(index), to, glossary)), (s): TranslatedSegment => ({ key: s.key, text: '', state: 'refused', codes: ['MISSING'] }));
+  const refuseAsMissing = (s: TranslatedSegment): TranslatedSegment => ({ key: s.key, text: '', state: 'refused', codes: ['MISSING'] });
+  // The moved-text check runs twice (#7168): on the answers as the model gave them, and on those the echo let through. An entry the echo refused would otherwise leave its neighbour without the pair the check
+  // reads (a swap needs both answers), so a line could be kept with its neighbour's text; the refusals of both runs count.
+  const asGiven = refuseMoved(source, source.map((segment, index) => checkSegment(segment, byNumber.get(index + 1)?.text ?? null, to, glossary)), refuseAsMissing);
+  const afterEcho = refuseMoved(source, source.map((segment, index) => checkSegment(segment, answerOf(index), to, glossary)), refuseAsMissing);
+  const checked = afterEcho.map((s, index) => (s.state !== 'refused' && (asGiven[index] as TranslatedSegment).state === 'refused' && (asGiven[index] as TranslatedSegment).codes.includes('MISSING') ? refuseAsMissing(s) : s));
   if (checked.every((s) => s.state === 'refused')) throw new TranslationError('TRANSLATE_EMPTY');
   return checked;
 }

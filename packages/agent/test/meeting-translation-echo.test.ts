@@ -74,6 +74,38 @@ describe('the comparison of an echo with its source line', () => {
   });
 });
 
+// A short line that opens a longer one (#7168, review): the two characters of slack let the whole short line pass as the echo of the long line that starts with it. It is not given when another line of the call is the
+// start of this one, so the echo has to reach past the short line.
+describe('a short line that opens a longer one', () => {
+  const pairs = [
+    ['Tôi đồng ý.', 'Tôi đồng ý trừ điều khoản 3'],
+    ['Em xin lỗi.', 'Em xin lỗi anh vì sự chậm trễ này'],
+    ['Tôi sẽ gọi.', 'Tôi sẽ gọi lại cho khách vào chiều mai'],
+  ] as const;
+
+  it.each(pairs)('refuses %s copied as the echo of %s, and keeps the true echo of both', (short, long) => {
+    const all = [short, long];
+    const lengths = echoLengths(all);
+    const wholes = all.map(foldForEcho);
+    // The short line's whole text is not the echo of the long line.
+    expect(echoMatches(long, lengths[1] as number, echoPrefix(short, 99), [wholes[0] as string])).toBe(false);
+    // Each line's own echo is kept, and so is the short line copied whole for itself.
+    expect(echoMatches(long, lengths[1] as number, echoPrefix(long, lengths[1] as number), [wholes[0] as string])).toBe(true);
+    expect(echoMatches(short, lengths[0] as number, echoPrefix(short, lengths[0] as number), [wholes[1] as string])).toBe(true);
+    // Before the review the two characters of slack let it through when nothing was known of the other lines.
+    expect(echoMatches(long, lengths[1] as number, echoPrefix(short, 99))).toBe(true);
+  });
+
+  it.each(pairs)('refuses, in the answer, the long line of %s whose echo is the short line, and keeps the short one', (short, long) => {
+    const sources = [short, long];
+    const keyed = sources.map((text, index) => ({ key: `k${index}`, text }));
+    const [first, second] = answerEntries(sources, ['Agreed.', 'Agreed, with a condition about the later items.']);
+    const out = checkTranslation(JSON.stringify({ segments: [first, { ...second, echo: first?.echo }] }), keyed, 'en');
+    expect(out[0]?.state).toBe('ok');
+    expect(out[1]).toEqual({ key: 'k1', text: '', state: 'refused', codes: ['MISSING'] });
+  });
+});
+
 describe('the echo in the check of an answer', () => {
   const sources = ['Chốt giá 500 cho khách A', 'Giữ giá cũ cho khách B'];
   const keyed = sources.map((text, index) => ({ key: `k${index}`, text }));
@@ -153,5 +185,61 @@ describe('the bad answers of a whole translation that only the echo can tell: li
     expect(out[0]).toEqual(refusedMissing('k1'));
     expect(out.slice(1).map((s) => s.state)).toEqual(['ok', 'ok']);
     expect(() => check([entry(1, null, faithful[0] as string), entry(2, null, faithful[1] as string), entry(3, null, faithful[2] as string)])).toThrow(TranslationError);
+  });
+});
+
+// The moved-text check of #7155 reads two answers next to each other, so an entry the echo refuses must not leave its neighbour kept (#7168, review): the check runs on the answers as given too.
+describe('the moved-text check next to an entry the echo refused', () => {
+  const sources = [
+    'Chúng ta có nên gia hạn hợp đồng với nhà cung cấp cũ không?',
+    'Tôi đồng ý cứ làm vậy nhé.',
+    'Cảm ơn các bạn rất nhiều.',
+  ];
+  const keyed = sources.map((text, index) => ({ key: `k${index + 1}`, text }));
+  const lengths = echoLengths(sources);
+  const echoOf = (line: number): string => echoPrefix(sources[line] as string, lengths[line] as number);
+  // The question was answered with the agreement and the agreement with the question: the two ends and the lengths cross, which is what the check reads.
+  const agreement = 'I agree, just do it that way.';
+  const question = 'Should we renew the contract with the old supplier?';
+  const check = (entries: Array<{ n: number; echo: string; text: string }>) => checkTranslation(JSON.stringify({ segments: entries }), keyed, 'en').map((s) => ({ key: s.key, state: s.state, codes: s.codes, text: s.text }));
+
+  it('refuses both lines of a swap when the echoes went with the text (the echo refuses both)', () => {
+    const out = check([{ n: 1, echo: echoOf(1), text: agreement }, { n: 2, echo: echoOf(0), text: question }, { n: 3, echo: echoOf(2), text: 'Thank you all very much.' }]);
+    expect(out[0]?.state).toBe('refused');
+    expect(out[1]?.state).toBe('refused');
+    expect(out[2]?.state).toBe('ok');
+  });
+
+  it('refuses both lines of a swap when the echo of n=1 is right and the echo of n=2 is wrong: the right one is not kept with its neighbour\'s text', () => {
+    const out = check([{ n: 1, echo: echoOf(0), text: agreement }, { n: 2, echo: echoOf(0), text: question }, { n: 3, echo: echoOf(2), text: 'Thank you all very much.' }]);
+    expect(out[0]).toEqual({ key: 'k1', state: 'refused', codes: ['MISSING'], text: '' });
+    expect(out[1]).toEqual({ key: 'k2', state: 'refused', codes: ['MISSING'], text: '' });
+    expect(out[2]?.state).toBe('ok');
+  });
+
+  it('keeps the faithful answer', () => {
+    const out = check([{ n: 1, echo: echoOf(0), text: question }, { n: 2, echo: echoOf(1), text: agreement }, { n: 3, echo: echoOf(2), text: 'Thank you all very much.' }]);
+    expect(out.map((s) => s.state)).toEqual(['ok', 'ok', 'ok']);
+  });
+});
+
+// Every line of a chunk failing its echo (#7168, review): the answer is refused as a whole, TRANSLATE_EMPTY, so a model that does not follow the echo instruction costs one call, not one a line.
+describe('an answer in which every line failed its echo', () => {
+  const sources = ['Chốt giá 500 cho khách A', 'Giữ giá cũ cho khách B', 'Cảm ơn mọi người'];
+  const keyed = sources.map((text, index) => ({ key: `k${index}`, text }));
+  const faithful = ['Agreed 500 for customer A', 'Keep the old price for customer B', 'Thank you everyone'];
+
+  it('throws TRANSLATE_EMPTY when no entry has an echo, or every echo is another line\'s', () => {
+    const noEcho = faithful.map((text, index) => ({ n: index + 1, text }));
+    expect(() => checkTranslation(JSON.stringify({ segments: noEcho }), keyed, 'en')).toThrowError(expect.objectContaining({ code: 'TRANSLATE_EMPTY' }));
+    const entries = answerEntries(sources, faithful);
+    const shifted = entries.map((entry, index) => ({ ...entry, echo: (entries[(index + 1) % entries.length] as { echo: string }).echo }));
+    expect(() => checkTranslation(JSON.stringify({ segments: shifted }), keyed, 'en')).toThrowError(expect.objectContaining({ code: 'TRANSLATE_EMPTY' }));
+  });
+
+  it('keeps the other lines when only one failed', () => {
+    const entries = answerEntries(sources, faithful);
+    const out = checkTranslation(JSON.stringify({ segments: [{ n: 1, text: faithful[0] }, entries[1], entries[2]] }), keyed, 'en');
+    expect(out.map((s) => s.state)).toEqual(['refused', 'ok', 'ok']);
   });
 });

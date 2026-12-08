@@ -72,8 +72,12 @@ export function echoLengths(sources: readonly string[]): number[] {
   return lengths;
 }
 
-/** Whether the echo a model wrote for a source line is that line's own opening, asked for `length` characters (see the comparison above). Anything but a string never matches. */
-export function echoMatches(source: string, length: number, echo: unknown): boolean {
+/**
+ * Whether the echo a model wrote for a source line is that line's own opening, asked for `length` characters (see the comparison above). Anything but a string never matches. `others` are the other lines of
+ * the same call, as folded by `foldForEcho`: when one of them is the start of this line (a short "Tôi đồng ý." and a longer "Tôi đồng ý trừ điều khoản 3"), the two characters of slack are not given, so the
+ * whole of the short line copied as the echo of the long one is not enough (#7168, review): the echo has to reach past the short line.
+ */
+export function echoMatches(source: string, length: number, echo: unknown, others: readonly string[] = []): boolean {
   if (typeof echo !== 'string') return false;
   // A line with nothing in it has nothing to copy.
   if (echoPrefix(source, length).trim() === '') return true;
@@ -83,6 +87,7 @@ export function echoMatches(source: string, length: number, echo: unknown): bool
   const given = foldForEcho(echo);
   if (given === '') return false;
   const asked = foldForEcho(echoPrefix(source, length)).length;
-  const need = Math.min(folded.length, Math.max(ECHO_MIN_FOLDED, asked - ECHO_SLACK));
+  const shadowed = others.some((other) => other !== '' && other !== folded && folded.startsWith(other));
+  const need = Math.min(folded.length, shadowed ? asked : Math.max(ECHO_MIN_FOLDED, asked - ECHO_SLACK));
   return given.length >= need && folded.startsWith(given);
 }

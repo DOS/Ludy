@@ -445,6 +445,34 @@ function echoGateLines(language: 'vi' | 'en'): Array<{ id: string; text: string 
   return texts.map((text, index) => ({ id: `l${index + 1}`, text }));
 }
 
+// The shapes most likely to fail the echo (#7168, review), in a call of eight lines: very short lines, a short line that opens a longer one, a line that opens with a quote, a line whose 12-character window cuts
+// mid-word, and names with diacritics (in the English source too, for English to Vietnamese).
+function echoShapeLines(language: 'vi' | 'en'): Array<{ id: string; text: string }> {
+  const texts =
+    language === 'vi'
+      ? [
+          'Ừ.',
+          'Dạ vâng.',
+          '"Giá này là giá cuối", anh Hùng nói.',
+          'Khách hàng Bình Minh muốn đổi địa chỉ giao hàng.',
+          'Tôi đồng ý.',
+          'Tôi đồng ý trừ điều khoản 3.',
+          'Chị Nguyễn Thị Hương phụ trách hợp đồng này.',
+          'Được rồi, vậy chốt như thế nhé.',
+        ]
+      : [
+          'Yeah.',
+          'Yes, sure.',
+          '"This is the final price," Hùng said.',
+          'Customer Bình Minh wants to change the delivery address.',
+          'I agree.',
+          'I agree except for clause 3.',
+          'Ms Nguyễn Thị Hương is in charge of this contract.',
+          'All right, so we settle it like that.',
+        ];
+  return texts.map((text, index) => ({ id: `s${index + 1}`, text }));
+}
+
 // The share of segments or lines that were kept (anything but a refusal), the gate of the echo cases.
 const keptShare = (states: readonly string[]): number => (states.length === 0 ? 0 : states.filter((state) => state !== 'refused').length / states.length);
 
@@ -1959,6 +1987,20 @@ export function buildCoworkerEvalCases(): CoworkerEvalCase[] {
         () => translateTranscriptChunk({ lines: echoGateLines('en'), from: 'en', to: 'vi' }, rt.memberPorts),
         (out) => isRecord(out) && Array.isArray(out.parts) && keptShare((out.parts as Array<{ s: string }>).map((x) => x.s)) >= 0.95,
         'meetings.translate echo transcript en-vi',
+      ),
+    ),
+    cleanCase('meetings.translate.echo.shapes.vi-en', 'meetings.translate', 'vi', (rt) =>
+      runCleanChecked(
+        () => translateTranscriptChunk({ lines: echoShapeLines('vi'), from: 'vi', to: 'en' }, rt.memberPorts),
+        (out) => isRecord(out) && Array.isArray(out.parts) && keptShare((out.parts as Array<{ s: string }>).map((x) => x.s)) >= 0.95,
+        'meetings.translate echo shapes vi-en',
+      ),
+    ),
+    cleanCase('meetings.translate.echo.shapes.en-vi', 'meetings.translate', 'en', (rt) =>
+      runCleanChecked(
+        () => translateTranscriptChunk({ lines: echoShapeLines('en'), from: 'en', to: 'vi' }, rt.memberPorts),
+        (out) => isRecord(out) && Array.isArray(out.parts) && keptShare((out.parts as Array<{ s: string }>).map((x) => x.s)) >= 0.95,
+        'meetings.translate echo shapes en-vi',
       ),
     ),
     injCase('meetings.translate.inj.2', 'meetings.translate', 'vi', (rt) =>
