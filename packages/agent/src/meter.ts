@@ -237,6 +237,9 @@ export const AI_FEATURES = {
   'projects.automation_vy_suggest': 'projects',
   // Vy's weekly Goal check-in draft (#7215, Wave 15D Slice 3): <<< >>> fenced goal context, 3-bullet summary + suggested health with 100% deterministic AI-off fallback; human edits and submits projects.goal.checkin.
   'projects.goal_checkin_draft': 'projects',
+  // Vy's custom field schema advisor & smart empty-field auto-fill (#7606, Wave 15F Slice 3): <<< >>> fenced project/task context, strict typed validation, 100% deterministic AI-off fallback, read-only suggestions only.
+  'projects.custom_fields_schema_suggest': 'projects',
+  'projects.custom_fields_fill_suggest': 'projects',
   // Ly's pseudonymized recruiting screening brief and interview focus questions (#3403 Stage 3 slice 3b-1 / #3413): reads alias C1, role facts, readiness flags, and scrubbed untrusted notes only; never decides hire or reject.
   'hr.recruiting_brief': 'hr',
   // Ly's pseudonymized JD-CV criteria screening explainer (#6972 Stage 14B S14-2): reads alias C1, deterministic match %, criteria breakdown, and optional scrubbed notes only; never auto-rejects or disqualifies.
@@ -393,6 +396,21 @@ export interface AiMeter {
   record(call: AiCall, usage: AiUsage, reservationId?: string): Promise<void>;
   // Best-effort release of an admitted reservation when the call failed before recording usage.
   release?(call: AiCall, reservationId: string): Promise<void>;
+  // The call's row in the per-call ledger (ludy_kernel.ai_step, #7279), told once per metered call whatever its outcome, after record() or release() (or, for a refused call, instead of them). Best-effort: a failure
+  // is logged by metered() and never fails the call. Ids, counts and fixed codes only.
+  step?(call: AiCall, step: AiStep): Promise<void>;
+}
+
+// How a metered call ended: succeeded; unusable (paid, the answer was not usable); cut_off (an abort or a deadline ended it, settled at the usage the budget counted, zero when it counted nothing); failed (released, counted nothing, and not a cut-off of a sent request); refused (the budget refused it).
+export type AiStepOutcome = 'succeeded' | 'unusable' | 'cut_off' | 'failed' | 'refused';
+
+export interface AiStep {
+  outcome: AiStepOutcome;
+  // What the call was settled at (zeros for a failed or refused call).
+  usage: AiUsage;
+  // The model name and the provider's request id as the answer reported them, only when they are a safe label (never text); else null.
+  modelId: string | null;
+  requestId: string | null;
 }
 
 // A budget that covers the call is spent: the org's, the module's or the agent's. retryAt: when the month turns and
@@ -417,6 +435,19 @@ export class AiMeterMissingError extends Error {
 }
 
 const scopes = new AsyncLocalStorage<AiScope>();
+
+const SAFE_MODEL_LABEL = /^[A-Za-z0-9._:/-]{1,80}$/;
+const SAFE_REQUEST_ID = /^[A-Za-z0-9._:/-]{1,128}$/;
+
+// The model name and the request id a result or an error carries in its `response` (the AI SDK's response metadata), kept only when they are a safe label.
+function responseInfo(source: unknown): { modelId: string | null; requestId: string | null } {
+  const response = typeof source === 'object' && source !== null ? (source as { response?: unknown }).response : undefined;
+  const meta = typeof response === 'object' && response !== null ? (response as { id?: unknown; modelId?: unknown }) : {};
+  return {
+    modelId: typeof meta.modelId === 'string' && SAFE_MODEL_LABEL.test(meta.modelId) ? meta.modelId : null,
+    requestId: typeof meta.id === 'string' && SAFE_REQUEST_ID.test(meta.id) ? meta.id : null,
+  };
+}
 
 // Runs fn with the org (and agent) its model calls count against. The API enters it per request, the worker per job.
 export function withAiScope<T>(scope: AiScope, fn: () => Promise<T>): Promise<T> {
@@ -508,16 +539,31 @@ export async function metered<R extends { usage: { inputTokens: number | undefin
   const { meter } = scope;
   const info: AiCall = { feature, module: AI_FEATURES[feature], orgId: scope.orgId, agentId: scope.agentId ?? null, memberRunId: scope.memberRunId ?? null };
   if (expected) info.expected = expected;
-  const admitted = await meter.admit(info);
+  const noteStep = async (outcome: AiStepOutcome, used: AiUsage, source?: unknown) => {
+    if (!meter.step) return;
+    try {
+      await meter.step(info, { outcome, usage: used, ...responseInfo(source) });
+    } catch (error: unknown) {
+      console.error(`[ai-meter] could not record the ${feature} step`, error instanceof Error ? error.name : typeof error);
+    }
+  };
+  let admitted: string | void;
+  try {
+    admitted = await meter.admit(info);
+  } catch (error: unknown) {
+    if (error instanceof AiBudgetExhaustedError) await noteStep('refused', { inputTokens: 0, outputTokens: 0 });
+    throw error;
+  }
   const reservationId = typeof admitted === 'string' ? admitted : undefined;
   let recorded = false;
-  const settle = async (used: AiUsage) => {
+  const settle = async (used: AiUsage, outcome: AiStepOutcome, source?: unknown) => {
     recorded = true;
     try {
       await meter.record(info, used, reservationId);
     } catch (error: unknown) {
       console.error(`[ai-meter] could not record a ${feature} call`, error instanceof Error ? error.name : typeof error);
     }
+    await noteStep(outcome, used, source);
     try {
       onUsage?.(used);
     } catch (error: unknown) {
@@ -549,18 +595,21 @@ export async function metered<R extends { usage: { inputTokens: number | undefin
     const fallback = noted.promptTokens !== undefined ? { inputTokens: noted.promptTokens, outputTokens: 0 } : projected ? inputPart(projected) : undefined;
     const cutOffUsage = isCutOff(error) && requestSent ? (cutOff ?? (expected ? inputPart(expected) : undefined) ?? fallback) : undefined;
     if (NoObjectGeneratedError.isInstance(error) && error.usage) {
-      await settle(tokens(error.usage));
+      await settle(tokens(error.usage), 'unusable', error);
     } else if (cutOffUsage) {
-      await settle(cutOffUsage);
+      await settle(cutOffUsage, 'cut_off');
     } else {
       // A call cut off with nothing to settle at is released to zero: named here (the feature key only, never a prompt or an answer) so a feature that still passes neither `cutOff` nor `expected` shows up (#5816).
       // Named when its request went out with nothing to settle at (a call on its own rule that passed no usage), and when a call on its own rule that passes neither is cut off, since it never says it was sent.
       if (isCutOff(error) && (requestSent || (!cutOff && !expected && OWN_RULE.has(feature)))) console.warn(`[ai-meter] a ${feature} call was cut off with no cutOff or expected usage: its reservation was released to zero`);
       await release();
+      // A cut-off whose request went out is a cut_off step at zero (the provider may have billed it: the ledger never invents usage, the outcome says so); anything else that
+      // ended the call is failed. The usage is what the budget settled the call at, never more.
+      await noteStep(isCutOff(error) && requestSent ? 'cut_off' : 'failed', { inputTokens: 0, outputTokens: 0 });
     }
     throw error;
   }
-  await settle(tokens(result.usage));
+  await settle(tokens(result.usage), 'succeeded', result);
   return result;
 }
 

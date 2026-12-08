@@ -30,6 +30,16 @@ describe('changedWord', () => {
     expect(changedWord('Crôp ra', 'Crove ra')).toEqual({ from: 'Crôp', to: 'Crove' });
   });
 
+  it('offers nothing for a word the server would refuse (#7630)', () => {
+    expect(changedWord('Crôp ra', 'Cro[v]e ra')).toBeNull();
+    expect(changedWord('Cro[v]e ra', 'Crôp ra')).toBeNull();
+    expect(changedWord('Crôp ra', 'Cro\uff3bve ra')).toBeNull();
+    expect(changedWord('Crôp ra', 'Cro\u3010v\u3011e ra')).toBeNull();
+    expect(changedWord('Crôp ra', 'Cro\u200bve ra')).toBeNull();
+    // A bracket at the edge is punctuation around the word, set aside as before.
+    expect(changedWord('Crôp ra', '[Crove] ra')).toEqual({ from: 'Crôp', to: 'Crove' });
+  });
+
   it('offers nothing for a word longer than the contract allows', () => {
     expect(changedWord('a', 'b'.repeat(81))).toBeNull();
     expect(changedWord('a', 'b'.repeat(80))).toEqual({ from: 'a', to: 'b'.repeat(80) });

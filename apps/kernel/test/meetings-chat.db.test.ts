@@ -742,4 +742,23 @@ suite('minutes posted to Slack and Teams by a worker job (B4, #3168)', () => {
     }
     for (const line of logged) for (const bit of SECRET_BITS) expect(line).not.toContain(bit);
   });
+
+  it('refuses preview and post with MEETING_NOT_FOUND once text_retention_date has passed (#7598)', async () => {
+    const meeting = await seedMeeting(true);
+    const { id: channel } = await saveChannel('owner', 'slack', SLACK_URL);
+    const { factsKey } = await preview(meeting);
+    await sqlAdmin('UPDATE ludy_meetings.meeting SET text_retention_date = current_date - 2 WHERE org_id = $1 AND id = $2', [orgId, meeting]);
+
+    expect(await refuses(preview(meeting))).toBe('MEETING_NOT_FOUND');
+    expect(
+      await refuses(postMinutesFromClick(deps(), scope('recorder'), { meetingId: meeting, channelId: channel, factsKey, confirmRepeat: false })),
+    ).toBe('MEETING_NOT_FOUND');
+    expect(
+      await refuses(exec('recorder', 'meetings.chat.post', { meetingId: meeting, channelId: channel, factsKey, confirmRepeat: false, link: null })),
+    ).toBe('MEETING_NOT_FOUND');
+    expect(await posts(meeting)).toEqual([]);
+    expect(await bodies()).toBe(0);
+    expect(await work()).toEqual({});
+    expect(sent).toHaveLength(0);
+  });
 });

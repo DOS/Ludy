@@ -233,7 +233,7 @@ test('Stage 3b recruiting owner workflow, calendar interview, 1-click hire, Ly b
 
     const hirePanel = detail.getByTestId('hr-hire-panel');
     await expect(hirePanel.locator('#hr-hire-wage')).toHaveValue(/^19500000(\.00)?$/);
-    await expect(hirePanel.locator('#hr-hire-date')).toHaveValue(today);
+    await expect(hirePanel.locator('#hr-hire-date')).toHaveValue(today.split('-').reverse().join('/'));
     await expect(hirePanel.locator('#hr-hire-title')).toHaveValue(openingTitle);
     await expect(hirePanel.locator('#hr-hire-contract')).toHaveValue('fixed_term');
     await expect(hirePanel.getByTestId('hr-hire-fixed-term-hint')).toBeVisible();

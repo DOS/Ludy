@@ -57,6 +57,7 @@ import { HrSelfPayslipReceiptBar, HrSelfPoliciesCard, receiptStatusVariant } fro
 import { HrSelfCompensationCard } from '../components/hr-stage8c-panels.tsx';
 import { HrOkrPanel } from '../components/hr-okr-panel.tsx';
 import { HrOneOnOnePanel, HrSelfPulseCard } from '../components/hr-stage8d-panels.tsx';
+import { DateInput } from '../components/date-input.tsx';
 import { DataTable, Empty, ErrorText, LoadError, PageHeader, TableSkeleton } from '../components/ui.tsx';
 import { formatVietnamTime, HrAttendanceCheckinCard } from '../components/hr-attendance-checkin-card.tsx';
 import {
@@ -701,24 +702,22 @@ export function HrSelfServicePage() {
               <div className="grid gap-3 sm:grid-cols-4">
                 <div className="space-y-1">
                   <Label htmlFor="hr-my-start-on">{t('leave.startOn')}</Label>
-                  <Input
+                  <DateInput
                     id="hr-my-start-on"
-                    className={PHONE_INPUT_TARGET}
-                    type="date"
+                    inputClassName={PHONE_INPUT_TARGET}
                     value={startOn}
-                    onChange={(ev) => setStartOn(ev.target.value)}
+                    onChange={(v) => setStartOn(v)}
                     data-testid="hr-my-start-on"
                   />
                 </div>
                 <div className="space-y-1">
                   <Label htmlFor="hr-my-end-on">{t('leave.endOn')}</Label>
-                  <Input
+                  <DateInput
                     id="hr-my-end-on"
-                    className={PHONE_INPUT_TARGET}
-                    type="date"
+                    inputClassName={PHONE_INPUT_TARGET}
                     min={startOn}
                     value={endOn}
-                    onChange={(ev) => setEndOn(ev.target.value)}
+                    onChange={(v) => setEndOn(v)}
                     data-testid="hr-my-end-on"
                   />
                 </div>
@@ -764,12 +763,11 @@ export function HrSelfServicePage() {
                 <div className="grid gap-3 rounded-md border bg-muted/30 p-3 sm:grid-cols-2" data-testid="hr-my-bhxh-fields">
                   <div className="space-y-1">
                     <Label htmlFor="hr-my-hospital-discharge">{t('leave.hospitalDischargeOn')}</Label>
-                    <Input
+                    <DateInput
                       id="hr-my-hospital-discharge"
-                      type="date"
-                      className={PHONE_INPUT_TARGET}
+                      inputClassName={PHONE_INPUT_TARGET}
                       value={hospitalDischargeOn}
-                      onChange={(ev) => setHospitalDischargeOn(ev.target.value)}
+                      onChange={(v) => setHospitalDischargeOn(v)}
                       data-testid="hr-my-hospital-discharge"
                     />
                   </div>

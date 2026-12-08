@@ -9,7 +9,7 @@
 -- ludy_kernel.coworker_agent_end_defer      moves an entry's next try out by 5 minutes without counting a failure (the gateway gave a gateway-wide answer, so the entry is not blamed, but it must not stay first in line). Worker-only.
 -- ludy_kernel.coworker_agent_end_fail       counts a failed try and moves the next try out (5 minutes, doubling, at most an hour); answers the new failure count. Worker-only.
 -- ludy_kernel.coworker_provision_due        restated: an offboarding org's `gm` row that holds an agent id is listed as 'remove' whatever the row's status (the org is leaving, so its agent is ended now).
--- ludy_kernel.org_purge                     restated verbatim from the newest restatement with one statement added before the kernel tables are deleted: the held agent id goes to the queue.
+-- ludy_kernel.org_purge                     restated verbatim from 20270513010000_ludy_kernel_ai_step.sql with one statement added before the kernel tables are deleted: the held agent id goes to the queue.
 SET LOCAL lock_timeout = '2s';
 
 CREATE TABLE IF NOT EXISTS ludy_kernel.coworker_agent_end (
