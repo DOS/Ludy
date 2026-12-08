@@ -159,7 +159,10 @@ suite('per-call AI ledger (#7279)', () => {
 
   it('lets a member write a step only for their own Vy run (the agent is the run\'s, read by the database), and refuses another member\'s run, an unknown run or a named agent', async () => {
     const o = await org();
-    const [alice, bob, viewer] = await Promise.all(['alice', 'bob', 'viewer'].map((n) => upsertIdentity(db, { issuer: 'test', subject: randomUUID(), email: `${n}-${randomUUID().slice(0, 8)}@step.test`, name: null })));
+    const identity = (n: string) => upsertIdentity(db, { issuer: 'test', subject: randomUUID(), email: `${n}-${randomUUID().slice(0, 8)}@step.test`, name: null });
+    const alice = await identity('alice');
+    const bob = await identity('bob');
+    const viewer = await identity('viewer');
     await admin((c) => c.query(`INSERT INTO ludy_kernel.tenant_member (org_id, user_id, role) VALUES ($1, $2, 'member'), ($1, $3, 'member'), ($1, $4, 'viewer')`, [o.orgId, alice, bob, viewer]));
     const start = (who: string) => rt.execute<{ runId: string }>('kernel.member_vy.run.start', { feature: 'notes.todo_plan', subjectType: 'member', subjectId: randomUUID() }, { actor: asUser(who), orgId: o.orgId });
     const aliceRun = (await start(alice)).runId;
