@@ -170,8 +170,8 @@ const SIGNALS = [
   'kernel.signals.deal_without_invoice:ludy.read',
   'kernel.signals.receivable_with_open_deal:ludy.read',
   'kernel.signals.supplier_bank_changed:ludy.read',
-  // The fourth rule (#3124): a customer conversation unanswered past its reply window on an open deal. The screens' own conversation read (`kernel.conversation.*`) declares no scope on purpose, so over MCP that
-  // read refuses and this rule reports `not_available`, never an empty "all clear"; a grant reads conversations only through the two paged projections `kernel.mcp.conversations` and `kernel.mcp.conversation` (above).
+  // The fourth rule (#3124): a customer conversation unanswered past its reply window on an open deal. The screens' own conversation reads (`kernel.conversation.*`) declare no scope on purpose and stay out of a grant's
+  // reach, but for the one id-only read of this rule (#7235, an exact-name exception in the ban below): a company grant gets the rule, a member-bound grant reads nothing and the rule reports `not_available`, never an empty "all clear"; a grant reads threads through the two paged projections `kernel.mcp.conversations` and `kernel.mcp.conversation` (above).
   'kernel.signals.conversation_unanswered:ludy.read',
   // Step 1 of 2 for #7235 (rule 4 over a company grant): the inbox's own read of rule 4 may declare `mcp` once its handler runs for a company grant with the whole org in view and still refuses a member-bound grant and any
   // partial view, so an empty answer never reads as "all clear". Optional like the others: this lets the name in without requiring it, so the base copy of this test holds on both sides of the code change.
@@ -344,8 +344,9 @@ describe('which definitions an MCP grant can reach (#2975)', () => {
       expect(q.stream === true, q.name).toBe(false);
       expect(q.memberVy, q.name).toBeUndefined();
       expect(q.extension, q.name).toBeUndefined();
-      // Member-private data (ADR-0049, ADR-0037): nothing from the notes, the member's own results or memory, until the member-bound grant exists. The screens' own conversation queries (`kernel.conversation.*`, `kernel.inbox*`) stay out of a grant's reach (the signals rule over them reports not_available); a grant reads conversations only through `kernel.mcp.conversations` and `kernel.mcp.conversation`, which read inside the sealed grant context and are pinned in mcp-conversation-reads.db.test.ts.
-      expect(q.name.startsWith('notes.') || q.name.startsWith('kernel.member_vy.') || q.name.startsWith('kernel.inbox') || q.name.startsWith('kernel.conversation.'), q.name).toBe(false);
+      // Member-private data (ADR-0049, ADR-0037): nothing from the notes, the member's own results or memory, until the member-bound grant exists. The screens' own conversation queries (`kernel.conversation.*`, `kernel.inbox*`) stay out of a grant's reach (but for the one id-only read behind rule 4 of the signals, #7235; the signals rule over the others reports not_available); a grant reads conversations only through `kernel.mcp.conversations` and `kernel.mcp.conversation`, which read inside the sealed grant context and are pinned in mcp-conversation-reads.db.test.ts.
+      // One exact-name exception (#7235): the id-only inbox read behind rule 4 of `ludy_signals`, whose handler answers a person and a company grant and refuses a member-bound grant and any partial view.
+      expect(q.name.startsWith('notes.') || q.name.startsWith('kernel.member_vy.') || q.name.startsWith('kernel.inbox') || (q.name.startsWith('kernel.conversation.') && q.name !== 'kernel.conversation.signals_unanswered'), q.name).toBe(false);
     }
   });
 
