@@ -496,6 +496,10 @@ export async function handleSignDocxConvertUpload(deps: {
   const jobId = randomUUID();
   const pdfName = pdfFilenameFromDocx(filename);
 
+  // The org's daily upload cap (#7253), before the blob is written. The hash is not passed: the exemption for a file the org
+  // already stores looks in ludy_kernel.file, and this upload is a tmp blob under its own key, so a second upload of the same
+  // .docx writes the blob again and counts again.
+  await deps.runtime.execute('kernel.file.upload.admit', { sizeBytes: bytes.byteLength }, { actor, orgId: deps.orgId });
   await deps.store.put(inputStorageKey, bytes, DOCX_MIME);
   await deps.runtime.execute(
     'sign.docx_convert.request',

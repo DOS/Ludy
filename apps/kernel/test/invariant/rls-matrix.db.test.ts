@@ -157,14 +157,15 @@ const PENDING_TABLES = new Set<string>([
   'ludy_email.topic',
   // #7039 (Stock costing methods, Build 14a, step 0; Refs #2525): per-entity fiscal-year costing policy and append-only FIFO closing layers. Lands before their tables.
   'ludy_finance.stock_costing_policy',
-  // #7042 (Optional lot and expiry tracking, Build 14d, step 0; Refs #2525): per-entity stock lot and expiry metadata. Lands before its table.
-  'ludy_finance.stock_lot',
+  // #7042 (Optional lot and expiry tracking, Build 14d; Refs #2525): ludy_finance.stock_lot graduated to active RLS checks in Step 1.
   'ludy_finance.stock_period_layer',
   // #7041 (Inter-warehouse transfers, Build 14c; Refs #2525): ludy_finance.stock_transfer and ludy_finance.stock_transfer_line graduated to active RLS checks in Step 1.
   // #7040 (Multiple warehouses, Build 14b; Refs #2525): ludy_finance.stock_warehouse graduated to active RLS checks in Step 1.
   // Stage 15 HR (#7123, #7126): chat_channel, chat_channel_target, chat_delivery, and member_chat_link are graduated to active RLS checks.
   // Stage 13 HR (#6740, #6741, #6742): all three Stage 13 features (BHXH C12 reconcile #6741, PIT finalization #6742, and 3-step SME performance appraisal #6740) are graduated to active RLS checks.
   // Stage 12 HR (#6670, #6671, #6672, #6673 promoted): #6671 (approval_delegation) landed in 20270504110000 alongside 12A/12C/12D and is covered by active RLS checks.
+  // #7279 (per-call AI ledger, step 0): append-only ai_step rows (ids, counts, cost and fixed codes). Lands before its table.
+  'ludy_kernel.ai_step',
   // #542 (Email E5, step 1): kernel contact points (kind email, value_norm not unique, source_trust, verified_at) backfilled from party.email.
   'ludy_kernel.contact_point',
   // #5073 / #5080 (ADR-0049 #5108): short-lived 36h prep lines for opted-in members, strict user + member_briefing RLS.
@@ -675,6 +676,8 @@ const APPEND_ONLY = new Set<string>([
   'ludy_finance.supplier_bank_account_change',
   // #4487 (Stage 5D): append-only candidate stage-entry history for funnel BI (SELECT and INSERT only; no runtime role holds UPDATE or DELETE).
   'ludy_hr.candidate_stage_transition',
+  // #7279 (per-call AI ledger, step 0): one row per metered model call; a tenant context reads and inserts, never edits or deletes (the retention prune and the org purge are definers).
+  'ludy_kernel.ai_step',
   // #6178 (meetings sample on first use): per-member write-once dismissal marker (SELECT and INSERT only; UPDATE and DELETE revoked from ludy_tenant).
   'ludy_meetings.sample_dismissal',
   // #3330 / #3323 (eSign): hash-chained signing ledger per envelope (SELECT and INSERT only; no runtime role holds UPDATE or DELETE).
@@ -4792,6 +4795,13 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
         },
       };
     },
+  },
+  // #7279 (per-call AI ledger, step 0): one row per metered model call (ids, token counts, cost and fixed codes only), append-only (SELECT and INSERT only).
+  // Lands in PENDING_TABLES and APPEND_ONLY before its migration.
+  'ludy_kernel.ai_step': {
+    make: (o) => ({
+      row: { org_id: o.id, id: randomUUID(), feature: 'social.draft', module: 'social', outcome: 'succeeded', input_tokens: 1, output_tokens: 1, cost: '0.000000' },
+    }),
   },
   'ludy_kernel.audit_event': {
     make: (o) => ({

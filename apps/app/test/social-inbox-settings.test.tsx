@@ -120,6 +120,7 @@ vi.mock('../src/components/social-channel-sets.tsx', () => ({ ChannelSetsCard: s
 
 const { SocialChannelsPage } = await import('../src/routes/social-channels.tsx');
 const { SocialInboxPage } = await import('../src/routes/social-inbox.tsx');
+const { isFullBleedWorkspacePath } = await import('../src/lib/project-nav-prefs.ts');
 const { moveFocusToScreen } = await import('../src/lib/route-focus.ts');
 
 function seed(role: 'owner' | 'admin' | 'member' | 'viewer' = 'owner') {
@@ -259,5 +260,11 @@ describe('Channels to Inbox settings move (#3673)', () => {
     } as unknown as HTMLElement;
     moveFocusToScreen(mainWithoutModal);
     expect(focusHeading).toHaveBeenCalledTimes(1);
+  });
+
+  it('enables full-bleed workspace layout for /o/$slug/social/inbox and trailing slash', () => {
+    expect(isFullBleedWorkspacePath('/o/demo/social/inbox')).toBe(true);
+    expect(isFullBleedWorkspacePath('/o/demo/social/inbox/')).toBe(true);
+    expect(isFullBleedWorkspacePath('/o/demo/social/channels')).toBe(false);
   });
 });

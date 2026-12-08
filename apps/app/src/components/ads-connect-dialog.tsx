@@ -10,6 +10,7 @@ import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } f
 import { Input } from '@ludy/ui/components/input';
 import { NativeSelect, NativeSelectOption } from '@ludy/ui/components/native-select';
 import { cn } from '@ludy/ui/lib/utils';
+import { PlatformBrandIcon } from './platform-brand-icon.tsx';
 import { ErrorText, Field, focusFirstInvalid, useFieldErrors } from './ui.tsx';
 import { errorMessage, orpc, queryClient } from '../lib/api.ts';
 import { keyFor, type KeyHolder } from '../lib/ads.ts';
@@ -23,26 +24,8 @@ type SandboxCurrency = (typeof ADS_SANDBOX_CURRENCIES)[number];
 const H2 = 'text-base font-semibold text-foreground';
 const refreshAccounts = () => queryClient.invalidateQueries({ queryKey: orpc.ads.accounts.key() });
 
-const PLATFORM_MONOGRAM: Readonly<Record<AdConnectPlatform, string>> = {
-  meta: 'M',
-  google: 'G',
-  sandbox: '★',
-};
-
 export function AdPlatformBadge({ platform, size = 'md' }: { platform: AdConnectPlatform; size?: 'sm' | 'md' }) {
-  const isPrimary = platform === 'meta' || platform === 'google';
-  return (
-    <span
-      aria-hidden="true"
-      className={cn(
-        'inline-flex shrink-0 items-center justify-center rounded-full font-semibold tracking-tight',
-        size === 'sm' ? 'size-8 text-xs' : 'size-10 text-sm',
-        isPrimary ? 'bg-primary/10 text-primary' : 'bg-muted text-foreground',
-      )}
-    >
-      {PLATFORM_MONOGRAM[platform]}
-    </span>
-  );
+  return <PlatformBrandIcon provider={platform} size={size} />;
 }
 
 // Connecting a test ad account: owners and admins only; shown where the deployment offers the sandbox ad platform.

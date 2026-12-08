@@ -27,6 +27,7 @@ import { planStockRebalancing, type ItemWarehouseBalances } from './domain/stock
 import { resolveLegalEntity } from './legal-entity.ts';
 import { databaseToday } from './period-lock.ts';
 import { writeStockMove } from './stock.ts';
+import { validateLotForItem } from './stock-lot.ts';
 import { resolveWarehouseId } from './stock-warehouse.ts';
 
 const ALL: readonly MemberRole[] = ['owner', 'admin', 'member', 'viewer'];
@@ -168,6 +169,9 @@ async function loadTransfersWithLines(
     transfer_id: string;
     line_no: number;
     item_id: string;
+    lot_id: string | null;
+    lot_code: string | null;
+    expiry_date: string | null;
     code: string;
     name: string;
     unit: string;
@@ -178,12 +182,16 @@ async function loadTransfersWithLines(
       tl.transfer_id::text AS transfer_id,
       tl.line_no,
       tl.item_id::text AS item_id,
+      tl.lot_id::text AS lot_id,
+      lot.lot_code AS lot_code,
+      lot.expiry_date::text AS expiry_date,
       i.code,
       i.name,
       i.unit,
       tl.quantity::text AS quantity
     FROM ludy_finance.stock_transfer_line tl
     JOIN ludy_finance.stock_item i ON i.org_id = tl.org_id AND i.id = tl.item_id
+    LEFT JOIN ludy_finance.stock_lot lot ON lot.org_id = tl.org_id AND lot.id = tl.lot_id
     WHERE tl.org_id = ${ctx.orgId}::uuid
       AND tl.transfer_id = ANY (${transferIds}::uuid[])
     ORDER BY tl.transfer_id, tl.line_no ASC`.execute(ctx.trx);
@@ -194,6 +202,9 @@ async function loadTransfersWithLines(
       id: r.id,
       lineNo: r.line_no,
       itemId: r.item_id,
+      lotId: r.lot_id,
+      lotCode: r.lot_code,
+      expiryDate: r.expiry_date ? r.expiry_date.slice(0, 10) : null,
       code: r.code,
       name: r.name,
       unit: r.unit,
@@ -266,24 +277,28 @@ export const stockTransferCreate = defineCommand({
     await resolveWarehouseId(ctx, legalEntityId, input.fromWarehouseId);
     await resolveWarehouseId(ctx, legalEntityId, input.toWarehouseId);
 
-    const seenItems = new Set<string>();
+    const seenKeys = new Set<string>();
+    const uniqueItemIds = new Set<string>();
     for (const line of input.lines) {
-      if (seenItems.has(line.itemId)) {
-        throw new DomainError('STOCK_TRANSFER_DUPLICATE_ITEM', 409, 'Mỗi mặt hàng chỉ xuất hiện một dòng trong cùng phiếu chuyển kho');
+      const key = `${line.itemId}:${line.lotId ?? ''}`;
+      if (seenKeys.has(key)) {
+        throw new DomainError('STOCK_TRANSFER_DUPLICATE_ITEM', 409, 'Mỗi mặt hàng (hoặc mỗi lô hàng) chỉ xuất hiện một dòng trong cùng phiếu chuyển kho');
       }
-      seenItems.add(line.itemId);
+      seenKeys.add(key);
+      uniqueItemIds.add(line.itemId);
     }
 
-    const itemIds = [...seenItems];
+    const itemIds = [...uniqueItemIds];
     const items = await ctx.trx
       .selectFrom('ludy_finance.stock_item')
-      .select(['id', 'legal_entity_id', 'active'])
+      .select(['id', 'legal_entity_id', 'active', 'track_lots'])
       .where('org_id', '=', ctx.orgId)
       .where('id', 'in', itemIds)
       .execute();
     const byItem = new Map(items.map((i) => [i.id, i]));
-    for (const itemId of itemIds) {
-      const item = byItem.get(itemId);
+    const validatedLines: Array<{ itemId: string; lotId: string | null; quantity: string }> = [];
+    for (const line of input.lines) {
+      const item = byItem.get(line.itemId);
       if (!item) throw new DomainError('STOCK_ITEM_NOT_FOUND', 404, 'Không tìm thấy mặt hàng này');
       if (item.legal_entity_id !== legalEntityId) {
         throw new DomainError('STOCK_TRANSFER_ITEM_ENTITY', 422, 'Mặt hàng và phiếu chuyển kho thuộc hai pháp nhân khác nhau');
@@ -291,6 +306,8 @@ export const stockTransferCreate = defineCommand({
       if (!item.active) {
         throw new DomainError('STOCK_TRANSFER_ITEM_INACTIVE', 409, 'Mặt hàng này đã ngừng sử dụng');
       }
+      const lotId = await validateLotForItem(ctx, item, line.lotId);
+      validatedLines.push({ itemId: line.itemId, lotId, quantity: plainQuantity(line.quantity) });
     }
 
     await lockEntityStock(ctx, legalEntityId);
@@ -333,13 +350,14 @@ export const stockTransferCreate = defineCommand({
     await ctx.trx
       .insertInto('ludy_finance.stock_transfer_line')
       .values(
-        input.lines.map((line, index) => ({
+        validatedLines.map((line, index) => ({
           org_id: ctx.orgId,
           legal_entity_id: legalEntityId,
           transfer_id: transferId,
           line_no: index + 1,
           item_id: line.itemId,
-          quantity: plainQuantity(line.quantity),
+          lot_id: line.lotId,
+          quantity: line.quantity,
         })),
       )
       .execute();
@@ -395,7 +413,7 @@ export const stockTransferConfirm = defineCommand({
 
     const lines = await ctx.trx
       .selectFrom('ludy_finance.stock_transfer_line')
-      .select(['id', 'line_no', 'item_id', 'quantity'])
+      .select(['id', 'line_no', 'item_id', 'lot_id', 'quantity'])
       .where('org_id', '=', ctx.orgId)
       .where('transfer_id', '=', header.id)
       .orderBy('line_no', 'asc')
@@ -411,8 +429,22 @@ export const stockTransferConfirm = defineCommand({
       fromWh.is_default,
       lines.map((l) => l.item_id),
     );
+    const lotIds = [...new Set(lines.map((l) => l.lot_id).filter((id): id is string => id !== null))];
+    const lotBalances = new Map<string, string>();
+    if (lotIds.length > 0) {
+      const { rows: lotRows } = await sql<{ lot_id: string; on_hand: string }>`
+        SELECT m.lot_id::text AS lot_id, COALESCE(pg_catalog.sum(m.quantity), 0)::text AS on_hand
+        FROM ludy_finance.stock_move m
+        WHERE m.org_id = ${ctx.orgId}::uuid
+          AND m.legal_entity_id = ${header.legal_entity_id}::uuid
+          AND m.lot_id = ANY (${lotIds}::uuid[])
+          AND (${fromWh.is_default}::boolean AND (m.warehouse_id = ${fromWh.id}::uuid OR m.warehouse_id IS NULL)
+               OR (NOT ${fromWh.is_default}::boolean AND m.warehouse_id = ${fromWh.id}::uuid))
+        GROUP BY m.lot_id`.execute(ctx.trx);
+      for (const r of lotRows) lotBalances.set(r.lot_id, plainQuantity(r.on_hand));
+    }
     for (const line of lines) {
-      const available = money(balances.get(line.item_id) ?? '0');
+      const available = money(line.lot_id ? (lotBalances.get(line.lot_id) ?? '0') : (balances.get(line.item_id) ?? '0'));
       const requested = money(line.quantity);
       if (available.lessThan(requested)) {
         throw new DomainError(
@@ -447,6 +479,7 @@ export const stockTransferConfirm = defineCommand({
         date: transferDate,
         quantity: oppositeQuantity(qty),
         warehouseId: header.from_warehouse_id,
+        lotId: line.lot_id,
         source: { type: 'transfer', transferLineId: line.id, side: 'out' },
       });
       await writeStockMove(ctx, {
@@ -454,6 +487,7 @@ export const stockTransferConfirm = defineCommand({
         date: transferDate,
         quantity: qty,
         warehouseId: header.to_warehouse_id,
+        lotId: line.lot_id,
         source: { type: 'transfer', transferLineId: line.id, side: 'in' },
       });
     }
@@ -529,6 +563,7 @@ export const stockTransferReverse = defineCommand({
       id: string;
       item_id: string;
       warehouse_id: string | null;
+      lot_id: string | null;
       move_date: string;
       quantity: string;
       transfer_side: 'out' | 'in';
@@ -538,6 +573,7 @@ export const stockTransferReverse = defineCommand({
         m.id::text AS id,
         m.item_id::text AS item_id,
         m.warehouse_id::text AS warehouse_id,
+        m.lot_id::text AS lot_id,
         m.move_date::text AS move_date,
         m.quantity::text AS quantity,
         m.transfer_side,
@@ -596,6 +632,7 @@ export const stockTransferReverse = defineCommand({
         date: today,
         quantity: oppositeQuantity(m.quantity),
         warehouseId: m.warehouse_id,
+        lotId: m.lot_id,
         source: { type: 'reversal', reversesMoveId: m.id },
       });
     }

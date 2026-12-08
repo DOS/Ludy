@@ -157,6 +157,13 @@ const OTHER_SENDS: Readonly<Record<string, OtherSendWhy>> = {
   [otherSendKey('startWorker', 'crm-booking-prep')]: {
     reason: 'cron tick of the booking brief sweep (#6512): only orgs that turned it on (crm.booking_prep.set_enabled, owner or admin), words from deal facts through the AI budget meter, written by a system-only command, nothing sent to anyone',
   },
+  // - kernel-coworker-provision-sweep: the 5-minute cron tick that creates or ends the Gm agent of an org at the agent gateway (#7278, step 0: listed in OTHER_SENDS_PENDING until the site exists).
+  //   It reads, through a worker-only definer, each org's status, age and gm entitlement row (a new org with no row, or a row an owner or admin disabled through kernel.coworker.entitlement.set), sends the org id and a fixed name
+  //   (no customer data), and records the result through the system-only kernel.coworker.provision.record; nothing is sent to anyone and no tenant money moves (the operator's gateway account is billed per agent made, for orgs at most
+  //   7 days old, 20 per pass; plan docs/plan/ludy-cloud-dos-claw.md Q4).
+  [otherSendKey('startWorker', 'kernel-coworker-provision-sweep')]: {
+    reason: 'cron tick of the coworker provisioning sweep (#7278): reads, through a worker-only definer, each org\'s status, age and gm row, sends the org id and a fixed name to the agent gateway, records through a system-only command; nothing is sent to anyone and no tenant money moves (the operator\'s gateway account is billed per agent made, plan Q4)',
+  },
   // The sweep queues the marketplace connections of active orgs, each connected by an owner or admin through finance.marketplace_connection.connect (#2519).
   [otherSendKey(`${QUEUES.marketplacePoll} handler`, QUEUES.marketplacePoll)]: { command: 'finance.marketplace_connection.connect' },
   // The sweep (every minute) hands the wake-up deliveries it stored to the delivery queue; each exists only for a receiver an owner or admin set through kernel.mcp.wake.set, which
@@ -212,7 +219,10 @@ const OTHER_SENDS: Readonly<Record<string, OtherSendWhy>> = {
 // Reviewed send sites that may be listed before the site exists, so the two steps of an invariant change can land apart (the PENDING_DEPS pattern): each names the issue that adds
 // the site. While the site is absent from the code the entry is not required to be found and its command is not required to exist; once the site is found it is reviewed like
 // any other. Remove the entry here once the site is on the base branch.
-const OTHER_SENDS_PENDING: Readonly<Record<string, string>> = {};
+const OTHER_SENDS_PENDING: Readonly<Record<string, string>> = {
+  // #7278 (step 0): the cron tick of the coworker provisioning sweep. Remove once the sweep is on the base branch.
+  [otherSendKey('startWorker', 'kernel-coworker-provision-sweep')]: '#7278',
+};
 
 // Events that feed a queue with egress and that no command emits: a definer writes them for a request without one.
 const NO_COMMAND: Readonly<Record<string, string>> = {
