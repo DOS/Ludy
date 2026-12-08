@@ -150,7 +150,15 @@ suite('per-call AI ledger (#7279)', () => {
     for (const bad of [{ modelId: 'two words' }, { modelId: 'x'.repeat(81) }, { gatewayRequestId: 'line\nbreak' }, { outcome: 'ok' }, { cost: '-1' }, { inputTokens: -1 }, { prompt: 'secret text' }]) {
       await expect(worker.execute('kernel.ai.step.record', { ...validStep, ...bad }, { actor: system, orgId: o.orgId })).rejects.toBeTruthy();
     }
+    // The column is numeric(12, 3): the contract stops at its largest value, so an audio length past it is refused instead of overflowing the insert.
+    const tooLong = await worker.execute('kernel.ai.step.record', { ...validStep, audioSeconds: 1_000_000 }, { actor: system, orgId: o.orgId }).then(() => null, (error: unknown) => error as { code?: string; status?: number });
+    expect(tooLong, 'refused').not.toBeNull();
+    expect(tooLong?.code, 'refused by the contract, not by the column overflowing (22003)').not.toBe('22003');
+    expect(tooLong?.status, 'a refusal, not a 500').not.toBe(500);
     expect(await steps(o.orgId)).toEqual([]);
+    await worker.execute('kernel.ai.step.record', { ...validStep, audioSeconds: 999_999.999 }, { actor: system, orgId: o.orgId });
+    expect((await steps(o.orgId)).length).toBe(1);
+    await admin((c) => c.query('DELETE FROM ludy_kernel.ai_step WHERE org_id = $1', [o.orgId]));
     await worker.execute('kernel.ai.step.record', validStep, { actor: system, orgId: o.orgId });
     expect(await steps(o.orgId)).toHaveLength(1);
     // The table's own checks hold even for a writer that skips the command.

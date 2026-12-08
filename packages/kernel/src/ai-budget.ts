@@ -494,7 +494,8 @@ const zStepInput = z.strictObject({
   outcome: z.enum(AI_STEP_OUTCOMES),
   inputTokens: z.number().int().min(0).max(100_000_000),
   outputTokens: z.number().int().min(0).max(100_000_000),
-  audioSeconds: z.number().min(0).max(1_000_000).nullable(),
+  // numeric(12, 3) in the table: at most 999999.999, three decimals (a larger value would overflow the column with 22003 and reach the caller as a 500, not a refusal).
+  audioSeconds: z.number().min(0).max(999_999.999).nullable(),
   cost: zAmount,
   modelId: zModelLabel,
   gatewayRequestId: zGatewayRequestId,
