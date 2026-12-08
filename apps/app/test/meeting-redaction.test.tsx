@@ -51,6 +51,7 @@ const {
   RedactionReviewContent,
   buildCandidateExcerpt,
   canQueryRedactCandidates,
+  hasDraftActionItem,
   hasRedactableOwnText,
   candidateKey,
   defaultSelectedKeys,
@@ -155,6 +156,17 @@ describe('meeting redaction helpers (#4001 Slice 3)', () => {
     expect(gate({ place: null, labels: [], notesBody: 'Khách muốn giảm giá' })).toBe(true);
     // A reader never queries, whatever text exists.
     expect(canQueryRedactCandidates({ isRecorder: false, hasAnyPublished: true, hasAnyDraftSurface: hasRedactableOwnText({ place: 'x' }) })).toBe(false);
+  });
+
+  // A draft that holds only accepted items still has something to review (#7523): the server scans them and the publish shares them.
+  it('counts an accepted draft action item as a draft surface, so the review opens for it after other things were published', () => {
+    expect(hasDraftActionItem(undefined)).toBe(false);
+    expect(hasDraftActionItem([])).toBe(false);
+    expect(hasDraftActionItem([{ stage: 'published' }])).toBe(false);
+    expect(hasDraftActionItem([{ stage: 'published' }, { stage: 'draft' }])).toBe(true);
+    const accepted = [{ stage: 'draft', status: 'accepted' }];
+    expect(canQueryRedactCandidates({ isRecorder: true, hasAnyPublished: true, hasAnyDraftSurface: hasDraftActionItem(accepted) })).toBe(true);
+    expect(canQueryRedactCandidates({ isRecorder: false, hasAnyPublished: true, hasAnyDraftSurface: hasDraftActionItem(accepted) })).toBe(false);
   });
 
   it('resolves text and speaker context across all 9 publish surfaces', () => {

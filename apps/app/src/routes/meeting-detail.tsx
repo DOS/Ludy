@@ -34,6 +34,7 @@ import {
   DraftRedactionDialog,
   RedactionNudge,
   canQueryRedactCandidates,
+  hasDraftActionItem,
   hasRedactableOwnText,
   useRedactCandidatesQuery,
 } from '../components/meeting-redaction.tsx';
@@ -177,7 +178,7 @@ export function MeetingDetailPage() {
   const hasAnyDraftSurface = Boolean(
     hasTranscriptDraft ||
       (resultsData?.draft !== null && resultsData?.draft !== undefined) ||
-      resultsData?.items.some((i) => i.stage === 'draft' && i.status === 'suggested') ||
+      hasDraftActionItem(resultsData?.items) ||
       (chaptersData?.draft.length ?? 0) > 0 ||
       // The place, the rough notes and the labels are not published rows, so the review stays open for them after everything is shared (#6039); the review lists all three in the same pass.
       hasRedactableOwnText({ place: meeting?.place, labels: labelsQuery.data?.labels, notesBody: ownNotesQuery.data?.body }),
