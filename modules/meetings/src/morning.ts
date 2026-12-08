@@ -56,6 +56,24 @@ function safeTimeZone(value: string): string {
   return zTimeZoneName.safeParse(value).success ? value : DEFAULT_ZONE;
 }
 
+/**
+ * The name the sweep serves for a zone the member's browser reported (#7312): the database's own spelling of it, or null when its list does not hold it.
+ * The save checks the name with ICU (any letter case, names newer than the database's tzdata), but `morning_notices_due` keeps only a name that `pg_timezone_names` lists, spelled exactly as it lists it,
+ * so a case variant or a newer name was saved, shown as saved, and never served. An exact match wins; otherwise the one name that differs in letter case only.
+ */
+export function servedZone(name: string, listed: readonly string[]): string | null {
+  if (listed.includes(name)) return name;
+  const folded = name.toLowerCase();
+  return listed.find((candidate) => candidate.toLowerCase() === folded) ?? null;
+}
+
+/** The database's spelling of the zone the member's browser reported, read from pg_timezone_names inside the command's transaction, or null when the database does not list it (#7312). */
+export async function servedZoneOf(trx: QueryContext['trx'], name: string): Promise<string | null> {
+  const { rows } = await sql<{ name: string }>`
+    SELECT z.name FROM pg_catalog.pg_timezone_names z WHERE pg_catalog.lower(z.name) = pg_catalog.lower(${name}::text)`.execute(trx);
+  return servedZone(name, rows.map((row) => row.name));
+}
+
 export const morningGet = defineQuery({
   name: 'meetings.morning.get',
   input: zMorningEmpty,
@@ -110,13 +128,22 @@ export const morningSet = defineCommand({
       .forKeyShare()
       .executeTakeFirst();
     if (member === undefined) throw new DomainError('FORBIDDEN', 403, 'Bạn không còn là thành viên của tổ chức này');
+    // The zone is kept as the database spells it, or the save is refused with a reason: a zone the sweep cannot serve would be saved, shown as saved, and never send anything (#7312).
+    const timeZone = await servedZoneOf(ctx.trx, input.timeZone);
+    if (timeZone === null) {
+      throw new DomainError(
+        'TIME_ZONE_NOT_SERVED',
+        422,
+        `Hệ thống chưa gửi được thông báo theo múi giờ "${input.timeZone}" của thiết bị bạn nên chưa bật thông báo buổi sáng; hãy đặt múi giờ thiết bị về múi giờ thông dụng gần bạn rồi thử lại`,
+      );
+    }
     await ctx.trx
       .insertInto('ludy_meetings.morning_notice')
       .values({
         org_id: ctx.orgId,
         user_id: userId,
         send_minute: input.minute,
-        time_zone: input.timeZone,
+        time_zone: timeZone,
         language: input.language,
         enabled: true,
         content: input.content,
@@ -125,7 +152,7 @@ export const morningSet = defineCommand({
       .onConflict((oc) =>
         oc.columns(['org_id', 'user_id']).doUpdateSet({
           send_minute: input.minute,
-          time_zone: input.timeZone,
+          time_zone: timeZone,
           language: input.language,
           enabled: true,
           content: input.content,
@@ -139,7 +166,7 @@ export const morningSet = defineCommand({
     return zMorningState.parse({
       enabled: true,
       minute: input.minute,
-      timeZone: input.timeZone,
+      timeZone,
       language: input.language,
       content: input.content,
       vyLines,

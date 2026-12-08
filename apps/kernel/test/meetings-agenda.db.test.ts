@@ -786,11 +786,11 @@ suite("the member's own calendar meetings (B1, #3165)", () => {
         expect(upcoming.enabled).toBe(true);
         expect(upcoming.events.map((e) => e.title)).toEqual(['Họp multiday', 'Họp running', 'Họp later-today', 'Họp tomorrow', 'Họp day7']);
 
-        // Default {} and range: 'today' remain today-only (includes ended today, excludes tomorrow/day7).
+        // Default {} and range: 'today' stay on today (includes ended today and an event begun earlier that still runs today, as 'upcoming' does; excludes tomorrow/day7) (#7310).
         const todayDefault = await query<AgendaList>('lan', 'meetings.agenda.list');
-        expect(todayDefault.events.map((e) => e.title)).toEqual(['Họp ended', 'Họp running', 'Họp later-today']);
+        expect(todayDefault.events.map((e) => e.title)).toEqual(['Họp multiday', 'Họp ended', 'Họp running', 'Họp later-today']);
         const todayExplicit = await query<AgendaList>('lan', 'meetings.agenda.list', { range: 'today' });
-        expect(todayExplicit.events.map((e) => e.title)).toEqual(['Họp ended', 'Họp running', 'Họp later-today']);
+        expect(todayExplicit.events.map((e) => e.title)).toEqual(['Họp multiday', 'Họp ended', 'Họp running', 'Họp later-today']);
 
         // Member-only RLS: other members, owner, and admin see nothing.
         for (const who of ['nam', 'owner', 'admin']) {

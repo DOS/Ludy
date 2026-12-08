@@ -357,6 +357,17 @@ function createStubRuntime() {
       },
       usage: zeroUsage,
     }),
+    projectGoalCheckinDraft: async () => ({
+      output: {
+        suggestedHealth: 'on_track',
+        bullets: [
+          'Tien do muc tieu Q4 dat 65% theo ke hoach.',
+          'Du an Web Ban Hang da hoan thanh 13/20 hang muc lien ket.',
+          'Tiep tuc theo doi 7 hang muc con lai de giu dung tien do.',
+        ],
+      },
+      usage: zeroUsage,
+    }),
     projectCycleSummary: async () => ({
       output: {
         sentences: [
@@ -1150,6 +1161,21 @@ function createStubRuntime() {
           subject: 'Moi ky tai lieu: Hop dong cung cap dich vu phan mem',
           message:
             'Kinh gui Tran Van Nam, Cong ty TNHH Minh Anh moi ban xem xet va ky tai lieu voi vai tro Giam doc Ben B.',
+        },
+        usage: zeroUsage,
+      }),
+      intakeCheck: async () => ({
+        output: {
+          summary: 'Bieu mau lien ket ky truc tiep da day du vai tro va truong thong tin co ban.',
+          findings: [
+            {
+              severity: 'info',
+              code: 'MISSING_ADDRESS',
+              fieldKey: null,
+              title: 'Goi y bo sung dia chi doanh nghiep',
+              detail: 'Them truong dia chi giup day du thong tin phap ly khi ky ket.',
+            },
+          ],
         },
         usage: zeroUsage,
       }),

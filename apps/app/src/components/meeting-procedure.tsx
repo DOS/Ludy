@@ -16,12 +16,20 @@ import { errorMessage, orpc } from '../lib/api.ts';
 import { PHONE_TARGET } from '../lib/touch-target.ts';
 
 // The failures of a run the person is told about in their own words; any other code gets the general line.
-const RUN_CODES = ['AI_BUDGET_EXHAUSTED', 'AI_STOPPED', 'PROCEDURE_TIMEOUT', 'PROCEDURE_FAILED', 'PROCEDURE_TOO_LONG', 'PROCEDURE_NO_TRANSCRIPT', 'PROCEDURE_BUSY'] as const;
+const RUN_CODES = ['AI_BUDGET_EXHAUSTED', 'AI_STOPPED', 'PROCEDURE_TIMEOUT', 'PROCEDURE_FAILED', 'PROCEDURE_TOO_LONG', 'PROCEDURE_NO_TRANSCRIPT', 'PROCEDURE_BUSY', 'PROCEDURE_UNPARSABLE'] as const;
 // The fixed code of a failed call, when the server sent one.
 export const procedureErrorCodeOf = (error: unknown): string | null => (typeof error === 'object' && error !== null && typeof (error as { code?: unknown }).code === 'string' ? (error as { code: string }).code : null);
 // The refusals after which the proposal is no use: the lines changed since Vy wrote it, or the run's result is gone or unreadable. The recorder asks Vy again.
 export const procedureGoneCodes: readonly string[] = ['PROCEDURE_STALE', 'PROCEDURE_RESULT_GONE', 'PROCEDURE_RESULT_INVALID'];
 export const procedureRunCodeOf = (code: string | null): (typeof RUN_CODES)[number] | 'default' => RUN_CODES.find((c) => c === code) ?? 'default';
+// Whether a step rests on an earlier part of the transcript than the step before it (the earliest line each one cites): Vy ordered the steps by when the thing is done, which need not be the order of the talk (#7383).
+export const procedureOutOfTalkOrder = (steps: readonly { cites: readonly number[] }[]): boolean =>
+  steps.some((step, index) => {
+    const previous = steps[index - 1];
+    // A step with no cite (the contract requires one) has no earliest line to compare, so it never counts as out of order.
+    if (previous === undefined || step.cites.length === 0 || previous.cites.length === 0) return false;
+    return Math.min(...step.cites) < Math.min(...previous.cites);
+  });
 
 export function MeetingProcedure({ slug, meetingId, isRecorder, hasTranscript, onJump }: { slug: string; meetingId: string; isRecorder: boolean; hasTranscript: boolean; onJump: (seconds: number) => void }) {
   const t = useTranslations('meetings.procedure');
@@ -124,6 +132,11 @@ export function ProcedureResult({
       <h3 className="text-sm font-semibold" data-testid="procedure-title">
         {proposal.title}
       </h3>
+      {procedureOutOfTalkOrder(proposal.steps) && (
+        <p className="text-xs text-muted-foreground" data-testid="procedure-order">
+          {t('order')}
+        </p>
+      )}
       <ol className="list-decimal space-y-2 pl-5" aria-label={t('steps')}>
         {proposal.steps.map((step, index) => (
           <li key={`${index}-${step.cites.join('-')}`} className="space-y-1 text-sm" data-testid="procedure-step">

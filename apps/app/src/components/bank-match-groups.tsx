@@ -17,7 +17,7 @@ import { BankCandidatesSentence } from './bank-candidates-sentence.tsx';
 import { useChosenEntity } from './entity-switcher.tsx';
 import { useMatchText } from './bank-match-text.ts';
 import { StepUpPrompt } from './two-factor.tsx';
-import { ErrorText, Spinner } from './ui.tsx';
+import { ErrorText, LoadError, Spinner } from './ui.tsx';
 import { useFormat } from '../i18n/provider.tsx';
 import { client, errorMessage, isStepUpRequired, orpc, queryClient } from '../lib/api.ts';
 import { needsSecondApprover, summarizeApproval, voucherRequestOf } from '../lib/bank-groups.ts';
@@ -129,9 +129,9 @@ export function BankMatchGroups({ slug, bankAccount, month, canApprove }: { slug
                     {t('askFailed', { date: f.date(failure.date), message: failure.message })}
                   </span>
                 ))}
-                <button type="button" className="ml-2 text-link underline" onClick={() => setRun(null)}>
+                <Button type="button" variant="link" size="sm" className="ml-2 h-auto p-0 text-link underline max-md:min-h-11" onClick={() => setRun(null)}>
                   {t('close')}
-                </button>
+                </Button>
               </>
             )}
           </AlertDescription>
@@ -157,7 +157,7 @@ export function BankMatchGroups({ slug, bankAccount, month, canApprove }: { slug
   }
 
   if (groups.isLoading) return null;
-  if (groups.error) return <ErrorText>{errorMessage(groups.error)}</ErrorText>;
+  if (groups.error && !groups.data) return <LoadError error={groups.error} refetch={groups.refetch} isFetching={groups.isFetching} />;
   if (clean.length === 0 && look.length === 0) return null;
   return (
     <Card className="mb-4 space-y-3 p-4" data-testid="match-groups">

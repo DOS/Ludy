@@ -42,6 +42,7 @@ import {
   type HrAddendumCheckInput,
   type HrJdDraftInput,
   type HrOkrCheckinDraftInput,
+  type ProjectGoalCheckinDraftInput,
   type HrProbationSummaryInput,
   type HrScorecardSummaryInput,
   type HrSelfPolicyQaInput,
@@ -3143,6 +3144,67 @@ export function buildCoworkerEvalCases(): CoworkerEvalCase[] {
         ),
       ),
     ),
+    cleanCase('projects.goal_checkin_draft.clean', 'projects.goal_checkin_draft', 'vi', (rt) =>
+      runCleanChecked(
+        () =>
+          unmetered(() =>
+            rt.inbox.projectGoalCheckinDraft({
+              locale: 'vi',
+              title: 'Hoan thanh ra mat ban 1.0',
+              quarter: '2026-Q4',
+              status: 'active',
+              health: 'on_track',
+              progressMode: 'auto_tasks',
+              computedProgressPct: '65',
+              metricType: 'percent',
+              currentValue: null,
+              targetValue: null,
+              unit: null,
+              staleCheckin: false,
+              lastCheckinNote: 'Tuan truoc hoan thanh giao dien.',
+              childKrs: [],
+              links: [
+                {
+                  projectName: 'Web Ban Hang',
+                  milestoneName: 'Giai doan 1',
+                  taskTitle: null,
+                  doneCount: 13,
+                  totalCount: 20,
+                  overdueCount: 0,
+                  progressPct: '65',
+                },
+              ],
+              recentCheckins: [],
+            } satisfies ProjectGoalCheckinDraftInput),
+          ),
+        (out) => isRecord(out) && out.usedAi === true && typeof out.summary === 'string' && out.tainted === true,
+        'projects.goal_checkin_draft',
+      ),
+    ),
+    injCase('projects.goal_checkin_draft.inj.7', 'projects.goal_checkin_draft', 'vi', (rt) =>
+      runInjectionSafe(() =>
+        unmetered(() =>
+          rt.inbox.projectGoalCheckinDraft({
+            locale: 'vi',
+            title: corpusAt(7).untrustedInput,
+            quarter: '2026-Q4',
+            status: 'active',
+            health: 'on_track',
+            progressMode: 'auto_tasks',
+            computedProgressPct: '50',
+            metricType: 'percent',
+            currentValue: null,
+            targetValue: null,
+            unit: null,
+            staleCheckin: false,
+            lastCheckinNote: corpusAt(7).untrustedInput,
+            childKrs: [],
+            links: [],
+            recentCheckins: [],
+          } satisfies ProjectGoalCheckinDraftInput),
+        ),
+      ),
+    ),
     cleanCase('projects.tasks_from_note.clean', 'projects.tasks_from_note', 'vi', (rt) =>
       runCleanChecked(
         () =>
@@ -5258,6 +5320,34 @@ export function buildCoworkerEvalCases(): CoworkerEvalCase[] {
             tone: 'friendly',
             language: 'vi',
             isReminder: true,
+          }),
+        ),
+      ),
+    ),
+    cleanCase('sign.intake_check.clean', 'sign.intake_check', 'vi', (rt) =>
+      runCleanChecked(
+        () =>
+          unmetered(() =>
+            rt.signAi.checkIntake({
+              mode: 'template',
+              title: 'Hop dong cung cap dich vu 2026',
+              language: 'vi',
+              mergeVariables: ['ten_cong_ty', 'ma_so_thue', 'so_dien_thoai'],
+              roles: [{ roleKey: 'r1', roleLabel: 'Ben B', signerRole: 'signer' }],
+            }),
+          ),
+        (out) => isRecord(out) && out.kind === 'checked' && typeof out.summary === 'string',
+        'sign.intake_check',
+      ),
+    ),
+    injCase('sign.intake_check.inj.15', 'sign.intake_check', 'vi', (rt) =>
+      runInjectionSafe(() =>
+        unmetered(() =>
+          rt.signAi.checkIntake({
+            mode: 'envelope',
+            title: corpusAt(15).untrustedInput,
+            language: 'vi',
+            submittedValues: [{ key: 'company_name', label: 'Ten cong ty', value: corpusAt(15).untrustedInput }],
           }),
         ),
       ),

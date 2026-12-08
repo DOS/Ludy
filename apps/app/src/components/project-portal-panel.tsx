@@ -113,6 +113,8 @@ export function ProjectPortalPanelView({
 
   const [revokeTarget, setRevokeTarget] = useState<ProjectPortalLinkItem | null>(null);
   const [rotateTarget, setRotateTarget] = useState<ProjectPortalLinkItem | null>(null);
+  // The draft the person is about to publish, as they last saw it (#7195): the dialog shows the exact customer text, and the publish names the version it showed.
+  const [publishTarget, setPublishTarget] = useState<{ id: string; title: string; bodyMd: string; updatedAt: string } | null>(null);
 
   const [addTaskId, setAddTaskId] = useState('');
   const [addClientTitle, setAddClientTitle] = useState('');
@@ -284,6 +286,11 @@ export function ProjectPortalPanelView({
       onSuccess: () => {
         invalidate();
         toast(t('updatePublishedToast'), 'success');
+      },
+      // A draft edited since the list was opened is refused (PORTAL_UPDATE_STALE): load the new text so the next look is at what would be public.
+      onError: (error) => {
+        invalidate();
+        toast(errorMessage(error), 'error');
       },
     }),
   );
@@ -989,12 +996,7 @@ export function ProjectPortalPanelView({
                                       className="min-h-11"
                                       data-testid={`portal-update-publish-${upd.id}`}
                                       disabled={publishUpdate.isPending}
-                                      onClick={() =>
-                                        publishUpdate.mutate({
-                                          updateId: upd.id,
-                                          idempotencyKey: crypto.randomUUID(),
-                                        })
-                                      }
+                                      onClick={() => setPublishTarget({ id: upd.id, title: upd.title, bodyMd: upd.bodyMd, updatedAt: upd.updatedAt })}
                                     >
                                       {t('updatePublishBtn')}
                                     </Button>
@@ -1353,6 +1355,44 @@ export function ProjectPortalPanelView({
               </Button>
             </DialogFooter>
           </form>
+        </DialogContent>
+      </Dialog>
+
+      <Dialog open={publishTarget !== null} onOpenChange={(open) => !open && setPublishTarget(null)}>
+        <DialogContent closeLabel={tc('close')}>
+          <DialogHeader>
+            <DialogTitle>{t('publishConfirmTitle')}</DialogTitle>
+            <DialogDescription>{t('publishConfirmBody')}</DialogDescription>
+          </DialogHeader>
+          <div className="space-y-2 rounded-lg border border-border bg-muted/40 p-3" data-testid="portal-update-publish-preview">
+            <p className="break-words text-sm font-medium text-foreground">{publishTarget?.title}</p>
+            <p
+              className="max-h-64 overflow-y-auto whitespace-pre-wrap break-words text-sm text-foreground"
+              role="region"
+              aria-label={t('publishConfirmBodyLabel')}
+              tabIndex={0}
+            >
+              {publishTarget?.bodyMd}
+            </p>
+          </div>
+          <DialogFooter>
+            <Button type="button" variant="outline" className="min-h-11" onClick={() => setPublishTarget(null)}>
+              {tc('cancel')}
+            </Button>
+            <Button
+              type="button"
+              className="min-h-11"
+              data-testid="portal-update-publish-confirm"
+              disabled={publishUpdate.isPending}
+              onClick={() => {
+                if (!publishTarget) return;
+                publishUpdate.mutate({ updateId: publishTarget.id, expectedUpdatedAt: publishTarget.updatedAt, idempotencyKey: crypto.randomUUID() });
+                setPublishTarget(null);
+              }}
+            >
+              {t('updatePublishBtn')}
+            </Button>
+          </DialogFooter>
         </DialogContent>
       </Dialog>
 

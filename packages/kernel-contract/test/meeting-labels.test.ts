@@ -42,6 +42,10 @@ describe('meeting label text (#4955)', () => {
     expect(labelProblem('Tháng 12/2026')).toBeNull();
     expect(labelProblem('Họp 25/11')).toBeNull();
     expect(labelProblem('Quý 4 - 2026 (v2)')).toBeNull();
+    // Digits of other scripts and fullwidth digits are digits too (#7386): a tax code or a phone number written that way is refused like its ASCII twin, and six of them are as fine as six ASCII ones.
+    for (const bad of ['MST １２３４５６７８９０', '０９０１２３４５６７', '０９０１ ２３４ ５６７', 'MST ٠١٠١٢٣٤٥٦٧', '१२३४५६७', '090１２３４５６７']) expect(labelProblem(bad), bad).toBe('digits');
+    expect(labelProblem('１２３４５６')).toBeNull();
+    expect(labelProblem('Quý ４ - ２０２６')).toBeNull();
     // Invisible format characters are refused: bidi isolates, the soft hyphen, the Arabic letter mark, the Mongolian vowel separator, interlinear marks and tag characters.
     for (const code of [0x2066, 0x2067, 0x2068, 0x2069, 0x00ad, 0x061c, 0x180e, 0xfff9, 0xfffa, 0xfffb, 0xe0001, 0xe0041, 0xe007f, 0xfeff]) {
       expect(labelProblem(`ab${String.fromCodePoint(code)}cd`), code.toString(16)).toBe('control');

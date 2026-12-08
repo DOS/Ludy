@@ -49,7 +49,8 @@ export function labelProblem(text: string): LabelProblem | null {
   }
   if (clean.includes('@')) return 'address';
   // Seven digits, with any run of separators between them (a phone number is written "+84 (912) 345 678" as well as "0912 345 678"): everything the personal-data scan reports needs eight digits, so none of it fits in a label (#6039).
-  if (/\d(?:[\s.\-/()+]*\d){6,}/.test(clean)) return 'digits';
+  // Read after NFKC and with every decimal digit, so fullwidth and Arabic-Indic digits count as the digits they are (#7386; the title check reads them the same way).
+  if (/\p{Nd}(?:[\s.\-/()+]*\p{Nd}){6,}/u.test(clean.normalize('NFKC'))) return 'digits';
   return null;
 }
 
