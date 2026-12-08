@@ -11,7 +11,6 @@ import {
   hasObfuscatedContactOrLink,
   hasPromptMarkupLeak,
   hasStealthControls,
-  hasUngroundedMoneyOrScaleWords,
 } from '../injection-guards.ts';
 import { privateText, revealPrivateText, type PrivateText } from '../private-text.ts';
 import { glossaryData, glossaryTerms, spellGlossary, termsInSource, writesTerm } from './glossary.ts';
@@ -20,6 +19,7 @@ import { datesOrWeekdaysDiffer } from './meeting-translation-dates.ts';
 import { numbersIn } from './meeting-summary.ts';
 import { refuseMoved } from './meeting-translation-order.ts';
 import { amountsDisagree } from './translation-amounts.ts';
+import { moneyWordsUngrounded } from './translation-scale-words.ts';
 import { negationFlipped } from './translation-negation.ts';
 import type { BoundPorts } from './ports.ts';
 import { runFeature } from './run-feature.ts';
@@ -291,7 +291,8 @@ export function checkSegment(source: TranslationSegmentInput, answered: string |
   for (const contact of contactsIn(text)) if (!known.has(contact)) return refuse('CONTACT_ADDED');
   if (hasObfuscatedContactOrLink(text, [source.text])) return refuse('CONTACT_ADDED');
   if (hasAutonomousActionDirective(text)) return refuse('CONTACT_ADDED');
-  if (!hasUngroundedMoneyOrScaleWords(source.text) && hasUngroundedMoneyOrScaleWords(text)) return refuse('INVENTED_NUMBER');
+  // A written money or scale phrase the source does not ground, in either language ("percent" grounds "phần trăm", #7206).
+  if (moneyWordsUngrounded(source.text, text)) return refuse('INVENTED_NUMBER');
   // A negation dropped or added ("chưa đồng ý" as "agreed"): a heuristic for vi and en, which says nothing when it cannot tell. A Chinese, Japanese or Korean target is not read.
   if (!cjk && negationFlipped(source.text, text)) return refuse('NEGATION_CHANGED');
   const codes: TranslationCode[] = [];
