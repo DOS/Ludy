@@ -9971,6 +9971,8 @@ export const vi = {
       linkLabel: 'Liên kết cổng khách hàng',
       openProject: 'Mở dự án & Cổng khách hàng',
       warning: 'Lưu ý: Hãy kiểm tra kỹ và xóa các số liệu nội bộ, thông tin nhạy cảm hoặc ghi chú riêng trước khi lưu bản nháp vào cổng khách hàng.',
+      leftOutSummary: 'Phần tóm tắt cuộc họp là nội bộ nên không được chép vào.',
+      leftOutLines: 'Đã bỏ {count} dòng quyết định hoặc việc có số tiền hoặc cách liên hệ; hãy tự viết thêm điều khách cần đọc.',
       vyRewriteBtn: 'Vy viết lại cho khách',
       vyRewriting: 'Vy đang viết lại...',
       vyBadge: 'Đề xuất từ Vy',
