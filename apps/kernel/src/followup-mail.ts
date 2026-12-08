@@ -27,6 +27,8 @@ const LABELS = {
     footer: (brand: string) => `This message was sent through ${brand} by the person who recorded the meeting. You can reply to it.`,
   },
 } as const;
+// The fixed words the mail prints, read by the reply check so that its own words around an item line (the section heading, the owner and due labels) are never taken for a customer's (#7534).
+export const FOLLOWUP_MAIL_LABELS = LABELS;
 
 const escapeHtml = (value: string): string => value.replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c] ?? c);
 // A paragraph of the summary as HTML: escaped, a line break kept.

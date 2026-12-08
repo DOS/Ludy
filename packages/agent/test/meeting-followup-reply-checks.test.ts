@@ -96,6 +96,11 @@ describe('a confirmed badge never quotes our own item words (#7534)', () => {
     const en = { title: 'Send the final contract', who: 'Lan', when: 'Friday' };
     const enLine = 'Send the final contract, Owner: Lan, Due: Friday';
     expect(confirm(en, `${enLine}\nNot possible.`, enLine).items[0]).toEqual(noWord);
+    // A quote that spans the mail's section heading and the line (the heading is the mail's word too), vi and en.
+    const viSpan = `Việc cần làm:\n- ${vi}`;
+    expect(confirm(contract, `${viSpan}\nKhông được.`, viSpan).items[0]).toEqual(noWord);
+    const enSpan = `Action items:\n- ${enLine}`;
+    expect(confirm(en, `${enSpan}\nNot possible.`, enSpan).items[0]).toEqual(noWord);
     // Only the labels and the item's own words: refused by this check alone (no figure, no negation, no thanks in it).
     expect(confirmationOffItem(contract, 'Hạn: thứ Sáu', 'Hạn: thứ Sáu')).toBe(true);
     // A word of the customer's own beside the labels frees it.
