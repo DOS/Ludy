@@ -323,6 +323,20 @@ export function hasUngroundedMoneyOrScaleWords(text: string): boolean {
   return MONEY_SCALE_WORDS_RE.some((re) => re.test(normalized));
 }
 
+// Global copies of the money and scale patterns, built once (matchAll works on a clone, so they hold no state between calls).
+const MONEY_SCALE_WORDS_SCANS: readonly RegExp[] = MONEY_SCALE_WORDS_RE.map((re) => new RegExp(re.source, re.flags.includes('g') ? re.flags : `${re.flags}g`));
+
+/**
+ * The phrases of a text that hasUngroundedMoneyOrScaleWords reads, lower case, as written. A check that wants to ground each of them against the words of a source (the translation, which maps a
+ * Vietnamese scale or money word to its English counterpart, #7206) reads them here; hasUngroundedMoneyOrScaleWords and the callers that use it are unchanged.
+ */
+export function ungroundedMoneyOrScaleMatches(text: string): string[] {
+  const normalized = normalizeForGuard(text);
+  const out: string[] = [];
+  for (const re of MONEY_SCALE_WORDS_SCANS) for (const m of normalized.matchAll(re)) out.push(m[0]);
+  return out;
+}
+
 /** Whether a text says a number in words (either language): "twenty", "hai mươi ngày". */
 export function hasNumberWords(text: string): boolean {
   const read = stripStealthControls(text).normalize('NFKC');

@@ -5,9 +5,14 @@
 //  - the DATE of the next step is never the model's: it is the parsed date of the numbered action item the model points at ("item"), so a date shows only when the meeting itself wrote one;
 //  - each text is cleaned (invisible, bidi and control characters out), kept to its length, and held to the checks the follow-up note has (no link, address, phone or long digit run, no
 //    figure, date or currency the minutes do not write) and to the checks the summary and translation features have (#7184): no name the minutes do not hold (the example name in the
+<<<<<<< HEAD
 //    prompt included), no date with day and month swapped, no weekday, relative day or number in words the minutes do not write, and, for the note, no negation turned around; and its amounts
 //    are read as amounts (#7183): a value with its scale and currency ("50 triệu", "50tr", "50 million" are one sum; "50 tỷ", "50 USD" and "50%" are others), a decimal point not moved, and each
 //    amount on the thing the minutes put it on (two sums swapped between two things). A text that fails is dropped on its own, the other one still shows, and the drop is counted.
+=======
+//    prompt included), no date with day and month swapped, no weekday, relative day or number in words the minutes do not write, and, for the note, no negation turned around. A text that
+//    fails is dropped on its own, the other one still shows, and the drop is counted.
+>>>>>>> origin/dev
 // The words are data and the model has no tools: an instruction inside the minutes is obeyed by nobody, and nothing here writes. The recorder reads the proposal, edits it and confirms it
 // (meetings.deal_update.confirm), which checks the text again. Nothing here reads a database, names a table or command, or persists prose (the boundary test pins that).
 import { randomBytes } from 'node:crypto';
@@ -17,7 +22,10 @@ import { hasPromptMarkupLeak, hasStealthControls, numberWordsIn } from '../injec
 import { swappedDateGuard } from '../meeting-translation-dates.ts';
 import { privateText, revealPrivateText } from '../private-text.ts';
 import { negationFlippedAgainst } from '../translation-negation.ts';
+<<<<<<< HEAD
 import { amountPairingGuard } from './amount-pairing.ts';
+=======
+>>>>>>> origin/dev
 import { FollowupNoteError, assertGroundedPlainText, cleanFollowupNoteBody } from './meeting-followup-note.ts';
 import type { BoundPorts } from './ports.ts';
 import { runFeature } from './run-feature.ts';
@@ -98,6 +106,7 @@ interface PartChecks {
   swappedDate: (text: string, strictWeekday?: boolean) => boolean;
   heldNumberWords: ReadonlySet<string>;
   heldDayWords: ReadonlySet<string>;
+<<<<<<< HEAD
   // An amount on another thing than the minutes put it on (#7183).
   swappedAmount: (text: string) => boolean;
 }
@@ -107,24 +116,38 @@ const WEEKDAY_WORD = /^(?:thu |chu nhat$|monday$|tuesday$|wednesday$|thursday$|f
 // at the start of a number (the lookbehinds), so a long run of digits is scanned once, not from every digit.
 const WRITTEN_AMOUNT = /(?<!\d)(?<!\d[.,])\d+(?:[.,]\d+)*\s?(?:triệu|trieu|tỷ|tỉ|nghìn|nghin|ngàn|trăm|trillion|billion|million|thousand|hundred|đồng|dong|vnđ|vnd|usd|eur|dollars?|euros?)(?![\p{L}])/giu;
 const spokenNumbersIn = (text: string): string[] => numberWordsIn(text.replace(WRITTEN_AMOUNT, ' '));
+=======
+}
+// "thứ Sáu", "chủ nhật", "Monday": a weekday is held by its number (the minutes may write "thứ 6"), which swappedDateGuard reads; the other day words ("ngày mai", "tuần sau") are held by their letters.
+const WEEKDAY_WORD = /^(?:thu |chu nhat$|monday$|tuesday$|wednesday$|thursday$|friday$|saturday$|sunday$)/u;
+>>>>>>> origin/dev
 function partChecksOf(source: string): PartChecks {
   // gatedKnown: a fixed-list word such as "Lan" (a country as well) is not a name the minutes hold unless they speak of a place; the model's example name must not pass for one.
   return {
     source,
     addsName: nameGuard([source], { prose: true, foldMarks: true, gatedKnown: true }),
     swappedDate: swappedDateGuard(source),
+<<<<<<< HEAD
     heldNumberWords: new Set(spokenNumbersIn(source)),
     heldDayWords: new Set(dayWordsIn(source)),
     swappedAmount: amountPairingGuard(source),
+=======
+    heldNumberWords: new Set(numberWordsIn(source)),
+    heldDayWords: new Set(dayWordsIn(source)),
+>>>>>>> origin/dev
   };
 }
 function changesMinutes(text: string, checks: PartChecks, statement: boolean): boolean {
   // A weekday of the text must be one the minutes write even when they write none (the step may not name a day the meeting did not).
   if (checks.addsName(text) || checks.swappedDate(text, true)) return true;
   if (dayWordsIn(text).some((word) => !WEEKDAY_WORD.test(word) && !checks.heldDayWords.has(word))) return true;
+<<<<<<< HEAD
   if (spokenNumbersIn(text).some((word) => !checks.heldNumberWords.has(word))) return true;
   // An amount is a value, a scale and a currency, on a thing (#7183): the digit-run check of assertGroundedPlainText sees only the digits.
   if (amountsDisagree(checks.source, text) || decimalMoved(checks.source, text) || checks.swappedAmount(text)) return true;
+=======
+  if (numberWordsIn(text).some((word) => !checks.heldNumberWords.has(word))) return true;
+>>>>>>> origin/dev
   return statement && negationFlippedAgainst(checks.source, text);
 }
 

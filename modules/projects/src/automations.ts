@@ -2877,7 +2877,7 @@ export const projectAutomationDispatch = defineCommand({
           triggerEvent,
           depth,
           status: 'applied',
-          detail: { actions: executedActions, ...(input.meetingId ? { meetingId: input.meetingId } : {}) },
+          detail: { actions: executedActions, ...(input.meetingId ? { meetingId: input.meetingId } : {}), ...(input.actionItemId ? { actionItemId: input.actionItemId } : {}) },
         });
 
         if (runId) {
@@ -2988,6 +2988,7 @@ export const projectAutomationDispatch = defineCommand({
       triggerEvent: input.triggerEvent,
       triggerEventId: input.triggerEventId,
       ...(input.meetingId ? { meetingId: input.meetingId } : {}),
+      ...(input.actionItemId ? { actionItemId: input.actionItemId } : {}),
       depth: input.depth,
       evaluated,
       applied,
