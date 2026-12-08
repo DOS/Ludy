@@ -31,7 +31,10 @@ describe('the meeting page', () => {
     const source = readFileSync(new URL('../src/routes/meeting-detail.tsx', import.meta.url), 'utf8');
     expect(source).toMatch(/<MeetingChapters\b[^>]*\bredactedEpoch=\{redactedEpoch\}/);
     expect(source).toMatch(/<MeetingTrackerHits\b[^>]*\bredactedEpoch=\{redactedEpoch\}/);
-    expect(source).toMatch(/<MeetingTranscript\b[\s\S]*?redaction=\{\{[\s\S]*?\bredactedEpoch,?[\s\S]*?\}\}/);
+    // Only the transcript's own element: from its tag to the first self-closing `/>` on a line of its own, so a later `redactedEpoch` elsewhere on the page cannot satisfy the check.
+    const transcript = /<MeetingTranscript\b[\s\S]*?\n\s*\/>/.exec(source)?.[0] ?? '';
+    expect(transcript).not.toBe('');
+    expect(transcript).toMatch(/redaction=\{\{[\s\S]*?\bredactedEpoch\b[\s\S]*?\}\}/);
   });
 
   it('reads a card key out of the source and reads a missing epoch as a missing epoch', () => {
