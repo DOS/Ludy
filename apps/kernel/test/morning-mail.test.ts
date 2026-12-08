@@ -63,16 +63,16 @@ const sampleMeeting = (over: Record<string, unknown> = {}) => ({
 describe('the morning mail', () => {
   it('says the count and links the meetings page in both languages', async () => {
     const vi = await morningMailTemplate.render(input(base));
-    expect(vi?.text).toContain('Hôm nay bạn có 3 cuộc họp.');
+    expect(vi?.text).toContain('Hôm nay bạn có 3 sự kiện trong lịch.');
     expect(vi?.text).toContain('https://ludy.test/o/acme/meetings');
     expect(vi?.html).toContain('href="https://ludy.test/o/acme/meetings"');
     // The org's name is escaped in the HTML.
     expect(vi?.html).toContain('Công ty &lt;A&gt;');
     expect(vi?.html).not.toContain('<A>');
     const one = await morningMailTemplate.render(input({ ...base, lang: 'en', count: 1 }));
-    expect(one?.text).toContain('You have 1 meeting today.');
+    expect(one?.text).toContain('You have 1 event on your calendar today.');
     const many = await morningMailTemplate.render(input({ ...base, lang: 'en' }));
-    expect(many?.text).toContain('You have 3 meetings today.');
+    expect(many?.text).toContain('You have 3 events on your calendar today.');
   });
 
   it('refuses merge data with a key it does not use (a title, a time) or a link that is not the meetings page', async () => {
@@ -438,7 +438,7 @@ describe('morning briefing contract (#5080)', () => {
     expect(out?.subject).toBe('Lịch họp trong ngày');
     expect(out?.html).toContain('lang="vi"');
     expect(out?.text).toContain('Lịch họp ngày 26/11/2026 tại Công ty <A>');
-    expect(out?.text).toContain('Ngày 26/11/2026 bạn có 1 cuộc họp.');
+    expect(out?.text).toContain('Ngày 26/11/2026 bạn có 1 sự kiện trong lịch.');
     expect(out?.text).not.toContain('Hôm nay');
     expect(out?.text).toContain('Mở trang Cuộc họp: https://ludy.test/o/acme/meetings');
     expect(out?.text).toContain('Cuộc họp 1: Họp giao ban tuần');
@@ -516,14 +516,14 @@ describe('morning briefing contract (#5080)', () => {
           }),
         ],
       }),
-      briefingCtx({ subject: 'You have meetings today' }),
+      briefingCtx({ subject: 'You have events on your calendar today' }),
     );
 
     expect(out).not.toBeNull();
     expect(out?.subject).toBe('Daily meeting briefing');
     expect(out?.html).toContain('lang="en"');
     expect(out?.text).toContain('Meetings for 2026-11-26 at Acme Co');
-    expect(out?.text).toContain('You have 2 meetings scheduled for 2026-11-26.');
+    expect(out?.text).toContain('You have 2 events on your calendar for 2026-11-26.');
     expect(out?.text).not.toContain('today');
     expect(out?.text).toContain('Meeting 1: Untitled meeting');
     expect(out?.text).toContain('Time: 09:00 - 10:30 (America/New_York, UTC-05:00)');
@@ -821,7 +821,7 @@ describe('morning briefing contract (#5080)', () => {
     expect(Buffer.byteLength(out?.html ?? '', 'utf8')).toBeLessThanOrEqual(96 * 1024);
     expect(out?.html).toContain('https://ludy.test/o/acme/settings/notifications');
     expect(out?.text).toContain('https://ludy.test/o/acme/settings/notifications');
-    const shownMatch = /Showing the first (\d+) of 12 meetings for 2026-11-26\./.exec(out?.text ?? '');
+    const shownMatch = /Showing the first (\d+) of 12 events for 2026-11-26\./.exec(out?.text ?? '');
     expect(shownMatch).not.toBeNull();
     const shown = Number.parseInt(shownMatch?.[1] ?? '0', 10);
     expect(shown).toBeGreaterThan(0);
@@ -899,7 +899,7 @@ describe('morning briefing contract (#5080)', () => {
       briefingContent({ totalMeetings: 0, meetings: [] }),
       briefingCtx(),
     );
-    expect(emptyVi?.text).toContain('Ngày 26/11/2026 bạn không có cuộc họp nào trong lịch.');
+    expect(emptyVi?.text).toContain('Ngày 26/11/2026 bạn không có sự kiện nào trong lịch.');
     expect(emptyVi?.text).not.toContain('Đang hiển thị');
     expect(emptyVi?.text).toContain('https://ludy.test/o/acme/meetings');
     expect(emptyVi?.text).toContain('https://ludy.test/o/acme/settings/notifications');
@@ -909,7 +909,7 @@ describe('morning briefing contract (#5080)', () => {
       briefingContent({ totalMeetings: 0, meetings: [] }),
       briefingCtx({ subject: 'Morning briefing' }),
     );
-    expect(emptyEn?.text).toContain('You have no meetings scheduled for 2026-11-26.');
+    expect(emptyEn?.text).toContain('You have no events on your calendar for 2026-11-26.');
     expect(emptyEn?.text).not.toContain('Showing the first');
 
     const truncatedEn = renderMorningBriefingMail(
@@ -925,16 +925,16 @@ describe('morning briefing contract (#5080)', () => {
       }),
       briefingCtx({ subject: 'Morning briefing' }),
     );
-    expect(truncatedEn?.text).toContain('You have 15 meetings scheduled for 2026-11-26.');
-    expect(truncatedEn?.text).toContain('Showing the first 12 of 15 meetings for 2026-11-26.');
+    expect(truncatedEn?.text).toContain('You have 15 events on your calendar for 2026-11-26.');
+    expect(truncatedEn?.text).toContain('Showing the first 12 of 15 events for 2026-11-26.');
 
     const truncatedVi = renderMorningBriefingMail(
       briefingMail({ lang: 'vi' }),
       briefingContent({ totalMeetings: 3, meetings: [] }),
       briefingCtx(),
     );
-    expect(truncatedVi?.text).toContain('Ngày 26/11/2026 bạn có 3 cuộc họp.');
-    expect(truncatedVi?.text).toContain('Thư này không kèm chi tiết 3 cuộc họp ngày 26/11/2026.');
+    expect(truncatedVi?.text).toContain('Ngày 26/11/2026 bạn có 3 sự kiện trong lịch.');
+    expect(truncatedVi?.text).toContain('Thư này không kèm chi tiết 3 sự kiện ngày 26/11/2026.');
   });
 
   it('returns null on blank/missing subject and rejects invalid paths, mismatched day, cap breaches, numeric amount, and rogue fields', () => {

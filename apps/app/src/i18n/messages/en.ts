@@ -2014,7 +2014,7 @@ export const en = {
       summary_ready: 'The minutes draft of a meeting you recorded is ready. Open the meeting to review and edit it.',
       tracker_alert: 'In the transcript of a new meeting: {words}. Open the meeting to read them.',
       tracker_alert_plain: 'A word you track is in the transcript of a new meeting. Open the meeting to read them.',
-      morning: 'You have {count, plural, one {# meeting} other {# meetings}} today. Open the meetings page to see them.',
+      morning: 'You have {count, plural, one {# event} other {# events}} on your calendar today. Open the meetings page to see them.',
       weekly: 'Last 7 days: {cut, select, yes {at least } other {}}{meetings, plural, one {# meeting} other {# meetings}} with a published result, {decisions, plural, one {# decision} other {# decisions}} published, {open, plural, one {# open action item} other {# open action items}}{overdue, plural, =0 {} other {, # overdue}}{tracked, plural, =0 {} other {, tracked word mentions: {trackedMore, select, atleast {at least } other {}}#{trackedMore, select, max {+} other {}}}}. Open the meetings page to see this week.',
       ai_budget_warn: 'The AI budget is {percent}% used. When it runs out only the AI stops; the books keep working.',
       ai_budget_stop: "This month's AI budget is used up. Work that needs the AI waits; raise the budget or wait for next month. The books keep working as usual.",
