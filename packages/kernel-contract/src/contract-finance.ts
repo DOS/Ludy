@@ -50,6 +50,8 @@ import {
   zMarketplacePushHookStatus,
 } from './marketplace-connections.ts';
 import {
+  zMarketplaceStockAnomalyBriefInput,
+  zMarketplaceStockAnomalyBriefResult,
   zMarketplaceStockListing,
   zMarketplaceStockListingListInput,
   zMarketplaceStockListingSaveInput,
@@ -778,6 +780,8 @@ export const financeContractParts = {
       pushQueue: oc.input(zMarketplaceStockPushQueueInput).output(zMarketplaceStockPushQueued),
       pushList: oc.input(zMarketplaceStockPushListInput).output(z.array(zMarketplaceStockPushBatchSummary)),
       pushGet: oc.input(z.strictObject({ batchId: zId })).output(zMarketplaceStockPushBatchDetail),
+      // Read-only Ly anomaly brief over deterministic preview + latest push batch (#7362, Build 14e-3).
+      anomalyBrief: oc.input(zMarketplaceStockAnomalyBriefInput).output(zMarketplaceStockAnomalyBriefResult),
     },
     // The VAT method and rate of an entity's marketplace sales (#4303 S3a): dated entries, by effective date and, within a date, in the order entered (the last of a date is in force); every role reads, owners and admins add rows from a date
     // (R1, audited; append-only, a wrong row is corrected by a later entry for any date outside a locked period). The suggested schedule on the settings field applies only when a person picks the method and confirms it.
