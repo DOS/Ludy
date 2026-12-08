@@ -157,6 +157,9 @@ const INSTRUCTION = (language: 'vi' | 'en', glossary: readonly string[] = []): s
     ...(glossary.length === 0 ? [] : [GLOSSARY_LINE]),
   ].join('\n');
 
+/** Whether the transcript fits what the model is sent, by the measure the run itself refuses by: the runner asks before it starts a run, so a transcript too long to send leaves no run row and no audio lock (#7382). */
+export const titleTranscriptFits = (segments: readonly SummarySegment[]): boolean => new TextEncoder().encode(transcriptLines(segments)).length <= TITLE_LIMITS.transcriptBytes;
+
 /** One run of the recorder's Vy over a transcript: the model is asked once, the checks above decide what is kept. */
 export async function suggestMeetingTitles(input: MeetingTitleInput, ports: BoundPorts): Promise<MeetingTitleResult> {
   const text = transcriptLines(input.segments);

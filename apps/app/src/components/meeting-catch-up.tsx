@@ -97,16 +97,8 @@ export function MeetingCatchUp({ meetingId }: { meetingId: string }) {
   const run = useMutation({ mutationFn: () => orpc.meetings.catchUp.write.call({ meetingId }) });
   const status: CatchUpStatus | undefined = statusQuery.data;
   if (!status) return null;
-  if (status.reason === 'is_recorder') {
-    return (
-      <section className="space-y-2 rounded-lg border p-3" data-testid="meeting-catch-up" aria-label={t('title')}>
-        <p className="text-xs text-muted-foreground" data-testid="catch-up-recorder-note">
-          {t('recorderOnlyNote')}
-        </p>
-      </section>
-    );
-  }
-  if (status.reason === 'not_published' || status.reason === 'redacted') return null;
+  // The card is mounted for readers only (meeting-results.tsx), and the recorder is shown nothing here (#7431).
+  if (status.reason === 'is_recorder' || status.reason === 'not_published' || status.reason === 'redacted') return null;
 
   const hasYourItems = status.yourItems.length > 0;
   const showBlockedNote = !status.available && (status.reason === 'forbidden' || status.reason === 'paused' || status.reason === 'budget');
