@@ -1473,8 +1473,9 @@ export const projectPortalUpdateSaveDraft = defineCommand({
       if (existing.status !== 'draft') {
         throw new DomainError('PORTAL_UPDATE_ALREADY_PUBLISHED', 409, 'Cập nhật đã xuất bản không thể lưu đè dưới dạng nháp');
       }
-      // A draft whose meeting went holds the mark (#7196); the person who saves it again owns the text from then on (publish still refuses a mark left in either field), so it no longer goes with a meeting.
-      const wasCleared = existing.title === PORTAL_UPDATE_CLEARED_MARK || existing.body_md === PORTAL_UPDATE_CLEARED_MARK;
+      // A draft whose meeting went holds the mark in both its title and its body (#7196); the person who saves it again owns the text from then on (publish still refuses a mark left in either field), so it no longer goes with a meeting.
+      // Both fields, not either: a person who types the mark into one field of a draft whose meeting is still there keeps the meeting's text in the other, and that draft must keep going with its meeting.
+      const wasCleared = existing.title === PORTAL_UPDATE_CLEARED_MARK && existing.body_md === PORTAL_UPDATE_CLEARED_MARK;
       saved = await ctx.trx
         .updateTable('ludy_projects.portal_update')
         .set({

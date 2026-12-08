@@ -489,5 +489,12 @@ suite('Client Portal status update draft from linked published meetings (#6674)'
     await exec('member', 'projects.portal.update.save_draft', { portalLinkId: link.link.id, updateId: second.update.id, title: MARK, bodyMd: 'Nội dung mới do người dùng viết.', aiAssisted: false });
     expect(byId(await rows(), second.update.id).source_meeting_id).toBeNull();
     expect(await refuses(exec('member', 'projects.portal.update.publish', { updateId: second.update.id }))).toBe('PORTAL_UPDATE_SOURCE_GONE');
+
+    // A person who types the mark into one field of a draft whose meeting is still there keeps the meeting's text in the other: the draft stays linked, however often it is saved (review of #7199).
+    const live = await save({ sourceMeetingId: otherMeetingId });
+    for (let pass = 0; pass < 2; pass += 1) {
+      await exec('member', 'projects.portal.update.save_draft', { portalLinkId: link.link.id, updateId: live.update.id, title: MARK, bodyMd: 'Nội dung CANARY-HOP-XOA lấy từ cuộc họp.', aiAssisted: true });
+      expect(byId(await rows(), live.update.id).source_meeting_id).toBe(otherMeetingId);
+    }
   });
 });
