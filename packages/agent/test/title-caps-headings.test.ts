@@ -2,7 +2,7 @@
 // A heading in Title Case or ALL CAPS may only capitalise words the meeting holds (#7500, after #7385): a chapter heading, a procedure title and a portal update title were not read at all in that
 // shape, so a name nobody said passed. Each drop has its faithful twin, the same shape made of words the sources hold.
 import { describe, expect, it } from 'vitest';
-import { checkChapters, checkProcedure, type SummarySegment } from '../src/member-vy/index.ts';
+import { checkChapters, checkProcedure, checkTitles, type SummarySegment } from '../src/member-vy/index.ts';
 import { portalDraftAddsName, type PortalDraftSource } from '../src/meeting-portal-draft-checks.ts';
 
 const seg = (startSeconds: number, endSeconds: number, speakerLabel: string, text: string): SummarySegment => ({ startSeconds, endSeconds, speakerLabel, text });
@@ -31,6 +31,18 @@ describe('chapter headings in Title Case or ALL CAPS', () => {
     // A glossary term may be named, and is dropped as a name without it.
     expect(kept('Báo Giá Zalo Ads', ['Zalo Ads'])).toBe(true);
     expect(kept('Báo Giá Zalo Ads')).toBe(false);
+  });
+});
+
+describe('a glossary spelling does not make a heading Title Case', () => {
+  const said: SummarySegment[] = [seg(0, 30, 'Quân', 'Bàn việc hôm nay.')];
+  it('reads the capitals the model wrote, not the ones the glossary put in', () => {
+    // "Chốt crove" is spelled "Chốt Crove": two capitalised words, but only the glossary term is capital by the model's choice of spelling, so the heading is not read as Title Case.
+    const chapter = checkChapters(JSON.stringify({ chapters: [{ title: 'Chốt crove', startSecond: 0 }] }), said, ['Crove']);
+    expect(chapter.chapters.map((c) => c.title)).toEqual(['Chốt Crove']);
+    expect(checkTitles(JSON.stringify({ titles: ['Chốt crove'] }), said, ['Crove']).titles).toEqual(['Chốt Crove']);
+    // The model's own Title Case with the same unsaid word is still dropped.
+    expect(() => checkChapters(JSON.stringify({ chapters: [{ title: 'Chốt Crove', startSecond: 0 }] }), said, ['Crove'])).toThrow();
   });
 });
 

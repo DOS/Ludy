@@ -142,7 +142,8 @@ export function checkChapters(raw: string, segments: readonly SummarySegment[], 
       digits >= 8 ||
       figures.some((n) => !known.has(n)) ||
       headingAddsName(addsName, title) ||
-      capsUngrounded(title) ||
+      // Read as the model wrote it: spelling a glossary term in capitals can make a two-word heading look like Title Case ("Chốt crove" becomes "Chốt Crove"), and that is the glossary's capital, not style.
+      capsUngrounded(baseTitle) ||
       bySecond.has(second)
     ) {
       dropped += 1;

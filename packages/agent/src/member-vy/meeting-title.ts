@@ -137,7 +137,8 @@ export function checkTitles(raw: string, segments: readonly SummarySegment[], gl
       digits >= 8 ||
       numbersIn(title).some((n) => !known.has(n)) ||
       headingAddsName(addsName, title) ||
-      capsUngrounded(title) ||
+      // Read as the model wrote it, before the glossary spelling: "Chốt crove" spelled "Chốt Crove" is not Title Case, its capital is the glossary's.
+      capsUngrounded(folded) ||
       seen.has(key) ||
       titles.length >= TITLE_LIMITS.candidates
     ) {
