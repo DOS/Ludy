@@ -1778,7 +1778,7 @@ describe('LUDY_* env vars and x-ludy-* headers contract legacy shims (#3972)', (
       aiEnabled: false,
     });
     const addr = `${'a'.repeat(24)}@in.test`;
-    const badAddr = 'bad@in.test';
+    const badAddr = '-bad@in.test';
     const send = (headers: Record<string, string>) =>
       app.request('/api/inbound/email', {
         method: 'POST',
