@@ -795,3 +795,81 @@ describe('a date with day and month swapped, or a weekday nobody said (#7180)', 
     expect(out.dropped).toBe(1);
   });
 });
+
+describe('an amount that keeps the digits of one said but changes its scale or currency (#7178)', () => {
+  const said = [seg(0, 20, 'Nam', 'Gói của khách A là 2 triệu đồng một tháng, gửi báo giá trước ngày 3/5.')];
+  const run = (body: Record<string, unknown>) => checkSummary(JSON.stringify({ summary: '', decisions: [], items: [], ...body }), said);
+
+  it('removes a decision or an item title with "2 tỷ", "2 triệu đô" or "2 nghìn đồng" for the said "2 triệu đồng", and keeps the faithful one', () => {
+    const out = run({
+      decisions: ['Chốt gói 2 tỷ một tháng.', 'Chốt gói 2 triệu đồng một tháng.', 'Chốt gói 2 triệu đô một tháng.', 'Chốt gói 2 nghìn đồng một tháng.'],
+      items: [{ title: 'Gửi báo giá gói 2 tỷ cho khách A', who: 'Nam', when: '', seconds: 5 }],
+    });
+    expect(out.decisions).toEqual(['Chốt gói 2 triệu đồng một tháng.']);
+    expect(out.items).toEqual([]);
+    expect(out.dropped).toBe(4);
+  });
+
+  it('holds the lines Vy adds to the recorder\'s notes to the same rule, judged against the moment they cite', () => {
+    const out = checkEnhanced(
+      JSON.stringify({ sections: [{ key: 'all', lines: [{ note: 1 }, { text: 'Gói của khách là 2 triệu đồng một tháng.', seconds: 5 }, { text: 'Gói của khách là 2 tỷ đồng một tháng.', seconds: 5 }] }] }),
+      said,
+      ['họp khách A'],
+    );
+    const lines = (out.enhanced.sections[0] as { lines: Array<{ own: boolean; text: string }> }).lines;
+    expect(lines.map((l) => [l.own, l.text])).toEqual([
+      [true, 'họp khách A'],
+      [false, 'Gói của khách là 2 triệu đồng một tháng.'],
+    ]);
+    expect(out.dropped).toBe(1);
+  });
+});
+
+describe('a negation dropped or added (#7179)', () => {
+  const said = [
+    seg(0, 20, 'Lan', 'Về hợp đồng thì bên em chưa chốt, chờ khách phản hồi.'),
+    seg(20, 40, 'Nam', 'Ok mình thống nhất gửi báo giá cho khách A trước thứ sáu, không có vấn đề gì.'),
+    seg(40, 60, 'Lan', 'Giá mới đã duyệt rồi.'),
+  ];
+  const run = (body: Record<string, unknown>, segments = said) => checkSummary(JSON.stringify({ summary: '', decisions: [], items: [], ...body }), segments);
+
+  it('removes a summary sentence or a decision that no clause of the transcript supports, and keeps the faithful ones', () => {
+    const out = run({ summary: 'Hợp đồng đã chốt. Hợp đồng chưa chốt, chờ khách phản hồi.', decisions: ['Giá mới đã duyệt', 'Giá mới chưa duyệt'] });
+    expect(out.summary).toBe('Hợp đồng chưa chốt, chờ khách phản hồi.');
+    expect(out.decisions).toEqual(['Giá mới đã duyệt']);
+    expect(out.dropped).toBe(2);
+  });
+
+  it('keeps a line the transcript supports elsewhere, and a line with no clause that says what it says', () => {
+    const later = [seg(0, 20, 'Lan', 'Hợp đồng chưa chốt.'), seg(20, 40, 'Lan', 'Cuối họp hợp đồng đã chốt xong.')];
+    expect(run({ decisions: ['Hợp đồng đã chốt'] }, later).decisions).toEqual(['Hợp đồng đã chốt']);
+    expect(run({ decisions: ['Khách hẹn gặp vào tuần sau'] }).dropped).toBe(0);
+  });
+
+  it('keeps an action item that comes from a negated clause: a task rightly says what is not done yet', () => {
+    const owed = [seg(0, 20, 'Nam', 'Báo giá em chưa gửi cho khách A, mai em gửi.')];
+    const out = run({ items: [{ title: 'Gửi báo giá cho khách A', who: 'Nam', when: '', seconds: 5 }] }, owed);
+    expect(out.items.map((i) => i.title)).toEqual(['Gửi báo giá cho khách A']);
+    expect(out.dropped).toBe(0);
+  });
+
+  it('does not refuse a sentence on a topic only because one clause of the transcript on it is negated, nor one that keeps a part of a clause', () => {
+    const topic = [seg(0, 20, 'Lan', 'Hợp đồng với khách A thì chưa ký. Em gửi báo giá cho khách mà không cần hợp đồng.')];
+    expect(run({ summary: 'Cuộc họp bàn về hợp đồng với khách A.' }, topic).summary).toBe('Cuộc họp bàn về hợp đồng với khách A.');
+    expect(run({ decisions: ['Gửi báo giá cho khách'] }, topic).decisions).toEqual(['Gửi báo giá cho khách']);
+  });
+
+  it('holds the lines Vy adds to the recorder\'s notes to the transcript line they cite', () => {
+    const out = checkEnhanced(
+      JSON.stringify({ sections: [{ key: 'all', lines: [{ note: 1 }, { text: 'Hợp đồng đã chốt.', seconds: 10 }, { text: 'Chờ khách phản hồi hợp đồng.', seconds: 10 }] }] }),
+      said,
+      ['họp khách A'],
+    );
+    const lines = (out.enhanced.sections[0] as { lines: Array<{ own: boolean; text: string }> }).lines;
+    expect(lines.map((l) => [l.own, l.text])).toEqual([
+      [true, 'họp khách A'],
+      [false, 'Chờ khách phản hồi hợp đồng.'],
+    ]);
+    expect(out.dropped).toBe(1);
+  });
+});

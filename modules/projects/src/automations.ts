@@ -345,6 +345,8 @@ async function validateRuleReferences(
   project: ProjectRow,
   conditions: readonly ProjectAutomationCondition[],
   actions: readonly ProjectAutomationAction[],
+  // Assignees the stored rule already names (an update): kept as they are, so a rule whose assignee lost their position since it was saved can still be renamed or switched off (#7150).
+  keptAssignees: ReadonlySet<string> = new Set(),
 ): Promise<ProjectAutomationAction[]> {
   const columnIds = new Set<string>();
   const labelIds = new Set<string>();
@@ -432,6 +434,14 @@ async function validateRuleReferences(
       .execute();
     if (found.length !== ids.length) {
       throw invalidRule('Thành viên được chọn trong quy tắc không thuộc tổ chức');
+    }
+  }
+
+  // A `create_task` assignee is a seat, not a person: the task is assigned to the member's position. A member who holds none cannot be named (the run would have nobody to give the task to), and the form says so (#7150).
+  for (const action of actions) {
+    if (action.type !== 'create_task' || !action.assignUserId || keptAssignees.has(action.assignUserId)) continue;
+    if ((await resolvePositionForOrgMember(ctx.trx, ctx.orgId, action.assignUserId, null)) === null) {
+      throw invalidRule('Thành viên được giao việc chưa có vị trí trong tổ chức: hãy chọn người khác hoặc để trống');
     }
   }
 
@@ -947,7 +957,7 @@ async function createRuleTaskInsideDispatch(
   ctx: CommandContext,
   projectId: string,
   action: Extract<ProjectAutomationAction, { type: 'create_task' }>,
-): Promise<string> {
+): Promise<{ taskId: string; assigneeDropped: boolean }> {
   const columns = await loadProjectColumns(ctx.trx, ctx.orgId, projectId, false);
   let status: TaskStatus = 'todo';
   let columnId: string | null = null;
@@ -959,10 +969,13 @@ async function createRuleTaskInsideDispatch(
   } else if (columns.length > 0) {
     columnId = resolveTaskColumnId(columns, null, 'todo');
   }
+  // The assignee may have lost their position since the rule was saved (or never had one, for a rule saved before the save-time check): the task is still made, unassigned, and the run says so, instead of the whole run
+  // failing with nothing made (#7150).
   let assigneePositionId: string | null = null;
+  let assigneeDropped = false;
   if (action.assignUserId) {
     assigneePositionId = await resolvePositionForOrgMember(ctx.trx, ctx.orgId, action.assignUserId, null);
-    if (!assigneePositionId) throw new DomainError('POSITION_NOT_FOUND', 404, 'Thành viên chưa có vị trí phù hợp pháp nhân');
+    assigneeDropped = assigneePositionId === null;
   }
   const [taskNumber] = await allocateProjectTaskNumbers(ctx.trx, ctx.orgId, projectId, 1, ctx.now);
   const insertedKernel = await ctx.trx
@@ -1001,7 +1014,7 @@ async function createRuleTaskInsideDispatch(
       created_at: ctx.now,
     })
     .execute();
-  return insertedKernel.id;
+  return { taskId: insertedKernel.id, assigneeDropped };
 }
 
 async function applyStatusTransitionInsideDispatch(
@@ -1283,7 +1296,10 @@ export const projectAutomationRuleUpdate = defineCommand({
     const nextActionsRaw = input.actions ?? asArray<ProjectAutomationAction>(existing.actions);
     const nextMeetingProblem = projectAutomationMeetingRuleProblem(input.triggerEvent ?? existing.trigger_event, nextConditions, nextActionsRaw);
     if (nextMeetingProblem) throw invalidRule('Quy tắc bắt đầu từ cuộc họp không có điều kiện và chỉ chạy: tạo việc, thông báo, webhook hoặc đánh thức agent');
-    const nextActions = await validateRuleReferences(ctx, project, nextConditions, nextActionsRaw);
+    const keptAssignees = new Set(
+      asArray<ProjectAutomationAction>(existing.actions).flatMap((a) => (a.type === 'create_task' && a.assignUserId ? [a.assignUserId] : [])),
+    );
+    const nextActions = await validateRuleReferences(ctx, project, nextConditions, nextActionsRaw, keptAssignees);
     const nextEnabled = input.enabled !== undefined ? input.enabled : Boolean(existing.enabled);
 
     if (nextEnabled && !existing.enabled) {
@@ -2542,6 +2558,7 @@ export const projectAutomationDispatch = defineCommand({
         await sql.raw(`SAVEPOINT ${savepointName}`).execute(ctx.trx);
 
         const executedActions: string[] = [];
+        let assigneeDropped = false;
         const ruleWebhooks: ProjectAutomationPendingWebhook[] = [];
         const ruleWakes: ProjectAutomationPendingWake[] = [];
         const ruleVyActions: Array<{
@@ -2739,7 +2756,9 @@ export const projectAutomationDispatch = defineCommand({
                 break;
               }
               case 'create_task': {
-                createdTaskId = await createRuleTaskInsideDispatch(ctx, projectRow.id, action);
+                const made = await createRuleTaskInsideDispatch(ctx, projectRow.id, action);
+                createdTaskId = made.taskId;
+                if (made.assigneeDropped) assigneeDropped = true;
                 executedActions.push('create_task');
                 break;
               }
@@ -2877,7 +2896,7 @@ export const projectAutomationDispatch = defineCommand({
           triggerEvent,
           depth,
           status: 'applied',
-          detail: { actions: executedActions, ...(input.meetingId ? { meetingId: input.meetingId } : {}) },
+          detail: { actions: executedActions, ...(input.meetingId ? { meetingId: input.meetingId } : {}), ...(input.actionItemId ? { actionItemId: input.actionItemId } : {}), ...(assigneeDropped ? { assigneeDropped: true } : {}) },
         });
 
         if (runId) {
@@ -2988,6 +3007,7 @@ export const projectAutomationDispatch = defineCommand({
       triggerEvent: input.triggerEvent,
       triggerEventId: input.triggerEventId,
       ...(input.meetingId ? { meetingId: input.meetingId } : {}),
+      ...(input.actionItemId ? { actionItemId: input.actionItemId } : {}),
       depth: input.depth,
       evaluated,
       applied,

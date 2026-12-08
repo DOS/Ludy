@@ -59,6 +59,13 @@ export interface ProjectWeeklyStatusTimeFact {
   billableAmount: string;
 }
 
+export interface ProjectWeeklyStatusGoalFact {
+  title: string;
+  quarter: string | null;
+  status: string;
+  computedProgressPct: string;
+}
+
 export interface ProjectWeeklyStatusFacts {
   language: 'vi' | 'en';
   projectName: string;
@@ -85,6 +92,7 @@ export interface ProjectWeeklyStatusFacts {
   };
   bottlenecks?: readonly ProjectWeeklyStatusBottleneckFact[];
   timeThisWeek?: ProjectWeeklyStatusTimeFact;
+  goals?: readonly ProjectWeeklyStatusGoalFact[];
 }
 
 const LANGUAGE = { vi: 'Vietnamese', en: 'English' } as const;
@@ -206,6 +214,21 @@ function formatColumns(columns?: readonly ProjectWeeklyStatusColumnFact[]): stri
   return `Board columns:\n<<<\n${lines.join('\n')}\n>>>`;
 }
 
+function formatAlignedGoals(goals: readonly ProjectWeeklyStatusGoalFact[] | undefined, language: 'vi' | 'en'): string | null {
+  if (!goals || goals.length === 0) return null;
+  const lines = goals.slice(0, PROJECT_WEEKLY_STATUS_BUCKET_TASKS_MAX).map((goal) => {
+    const meta = [
+      goal.quarter ? `quarter ${oneLine(goal.quarter, 16)}` : null,
+      `status ${oneLine(goal.status, 32)}`,
+      `progress ${formatPrimaryDecimal(goal.computedProgressPct, language)}%`,
+    ]
+      .filter(Boolean)
+      .join(', ');
+    return `- "${fenced(oneLine(goal.title, PROJECT_WEEKLY_STATUS_TITLE_CHARS))}" (${meta})`;
+  });
+  return `Aligned goals:\n<<<\n${lines.join('\n')}\n>>>`;
+}
+
 /** Instructions for Vy when writing one project's weekly status summary. */
 export function projectWeeklyStatusInstructions(language: 'vi' | 'en'): string {
   return [
@@ -225,6 +248,7 @@ export function projectWeeklyStatusPrompt(facts: ProjectWeeklyStatusFacts): stri
   const bottlenecksBlock = formatBottlenecks(facts.bottlenecks);
   const columnsSection = formatColumns(facts.columns);
   const timeSection = formatTimeThisWeek(facts.timeThisWeek, facts.language);
+  const goalsSection = formatAlignedGoals(facts.goals, facts.language);
   return [
     `Project: ${fenced(oneLine(facts.projectName, PROJECT_WEEKLY_STATUS_TITLE_CHARS))} (status: ${oneLine(facts.projectStatus, 32)})`,
     `Review window (${PROJECT_WEEKLY_STATUS_DAYS} days): ${w.from} to ${w.to}. Next ${PROJECT_WEEKLY_STATUS_DAYS} days: ${w.nextFrom} to ${w.nextTo}.`,
@@ -236,6 +260,7 @@ export function projectWeeklyStatusPrompt(facts: ProjectWeeklyStatusFacts): stri
       `- Waiting tasks: ${counts.waiting}`,
       `- Due next week: ${counts.dueNextWeek}`,
     ].join('\n'),
+    ...(goalsSection ? [goalsSection] : []),
     ...(timeSection ? [timeSection] : []),
     ...(columnsSection ? [columnsSection] : []),
     formatBucket('Done this week tasks', facts.tasks.doneThisWeek),
@@ -284,6 +309,21 @@ function buildAllowedSummaryInput(facts: ProjectWeeklyStatusFacts): {
     figures.push({ label: 'Board column task count', value: col.taskCount });
     if (col.wipLimit !== null) {
       figures.push({ label: 'Board column WIP limit', value: col.wipLimit });
+    }
+  }
+
+  for (const goal of (facts.goals ?? []).slice(0, PROJECT_WEEKLY_STATUS_BUCKET_TASKS_MAX)) {
+    const goalTitle = oneLine(goal.title, PROJECT_WEEKLY_STATUS_TITLE_CHARS);
+    if (goalTitle) {
+      channels.push(goalTitle);
+      trustedTexts.push(goalTitle);
+    }
+    if (goal.quarter) {
+      channels.push(goal.quarter);
+      trustedTexts.push(goal.quarter);
+    }
+    for (const form of decimalStringForms(goal.computedProgressPct, facts.language)) {
+      channels.push(form);
     }
   }
 

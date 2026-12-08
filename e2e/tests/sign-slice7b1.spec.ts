@@ -269,10 +269,11 @@ test('Slice 7b-1: 1-click renewal auto-clears renewal alert, addendum keeps aler
     await nav.getByRole('link', { name: 'Hồ sơ ký', exact: true }).click();
     await expect(page).toHaveURL(new RegExp(`/o/${slug}/sign/envelopes$`));
 
-    // Verify lean nav tab strip keeps Mẫu tài liệu as a tab under Hồ sơ ký (#4797).
-    const tabList = page.getByRole('list', { name: 'Các thẻ của màn hình' });
-    await expect(tabList.getByRole('link', { name: 'Hồ sơ ký', exact: true })).toBeVisible();
-    await expect(tabList.getByRole('link', { name: 'Mẫu tài liệu', exact: true })).toBeVisible();
+    // Verify all 4 eSign screens are directly visible in the left sidebar (#7216).
+    await expect(nav.getByRole('link', { name: 'Hồ sơ ký', exact: true })).toBeVisible();
+    await expect(nav.getByRole('link', { name: 'Mẫu tài liệu', exact: true })).toBeVisible();
+    await expect(nav.getByRole('link', { name: 'Xác minh tệp', exact: true })).toBeVisible();
+    await expect(nav.getByRole('link', { name: 'Chữ ký số & con dấu', exact: true })).toBeVisible();
   });
 
   await test.step('create and seal parent contract 1, confirm expiring obligation, and verify renewals tab', async () => {
