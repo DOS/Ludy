@@ -2010,6 +2010,54 @@ export const signAiIntakeCheckSource = defineQuery({
   },
 });
 
+export const signAiFolderSuggestSource = defineQuery({
+  name: 'sign.ai.folder_suggest_source',
+  input: z.strictObject({
+    envelopeId: zId,
+  }),
+  access: SIGN_WRITERS,
+  handler: async (ctx, input): Promise<SignFolderSuggestSource> => {
+    assertUser(ctx);
+    const aiStopped = await isSignAiStoppedOnTrx(ctx.trx, ctx.orgId);
+
+    const envelope = await ctx.trx
+      .selectFrom('ludy_sign.envelope')
+      .selectAll()
+      .where('org_id', '=', ctx.orgId)
+      .where('id', '=', input.envelopeId)
+      .executeTakeFirst();
+    if (!envelope) {
+      throw new DomainError('SIGN_ENVELOPE_NOT_FOUND', 404, 'Envelope not found');
+    }
+    assertCanAccessEnvelopeRow(ctx, envelope);
+    await assertCanAccessMeetingMinutesEnvelopeRow(ctx, envelope);
+
+    const folderRows = await ctx.trx
+      .selectFrom('ludy_sign.folder')
+      .select(['id', 'name'])
+      .where('org_id', '=', ctx.orgId)
+      .orderBy('name', 'asc')
+      .limit(100)
+      .execute();
+
+    return {
+      aiStopped,
+      envelopeId: envelope.id,
+      title: envelope.title,
+      sourceKind: envelope.source_kind,
+      existingFolders: folderRows.map((row) => ({ id: row.id, name: row.name })),
+    };
+  },
+});
+
+export interface SignFolderSuggestSource {
+  aiStopped: boolean;
+  envelopeId: string;
+  title: string;
+  sourceKind: string;
+  existingFolders: Array<{ id: string; name: string }>;
+}
+
 export const signQueries = [
   envelopeList,
   envelopeBySource,
@@ -2027,6 +2075,7 @@ export const signQueries = [
   signDrafterRenderFollowupPdf,
   signAiInviteDraftSource,
   signAiIntakeCheckSource,
+  signAiFolderSuggestSource,
   ...signTemplateQueries,
   ...signAcceptanceQueries,
   ...signCaQueries,
