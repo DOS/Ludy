@@ -45,6 +45,8 @@ export interface MinutesDoc {
   to: VnMoment | null;
   place: string;
   attendees: string[];
+  // An org-wide meeting has no reader rows, so only the recorder is known: the sheet prints a line for a person to fill in the other attendees by hand (#7421).
+  otherAttendees?: boolean;
   sections: MinutesDocSection[];
   conclusions: string[];
   actions: MinutesDocAction[];
@@ -211,6 +213,7 @@ const CHROME: Record<
     clockStart: (from: VnMoment) => string;
     placeLabel: string;
     attendeesLabel: string;
+    otherAttendeesLabel: string;
     recorder: string;
     sectionSummary: string;
     noSummary: string;
@@ -237,6 +240,7 @@ const CHROME: Record<
     clockStart: (from) => `Từ ${from.time}, ngày ${from.day} tháng ${from.month} năm ${from.year}`,
     placeLabel: 'Địa điểm',
     attendeesLabel: 'Thành phần tham dự:',
+    otherAttendeesLabel: 'Thành phần khác',
     recorder: 'Người ghi biên bản',
     sectionSummary: 'I. NỘI DUNG CUỘC HỌP',
     noSummary: 'Chưa có nội dung được chia sẻ.',
@@ -262,6 +266,7 @@ const CHROME: Record<
     clockStart: (from) => `From ${from.time}, ${from.day}/${from.month}/${from.year}`,
     placeLabel: 'Place',
     attendeesLabel: 'Attendees:',
+    otherAttendeesLabel: 'Other attendees',
     recorder: 'Minute taker',
     sectionSummary: 'I. MEETING SUMMARY',
     noSummary: 'No content has been shared yet.',
@@ -294,6 +299,7 @@ export function documentXml(doc: MinutesDoc): string {
   out.push(labelled(c.placeLabel, doc.place.trim() === '' ? DOTS : doc.place.trim()));
   out.push(text(c.attendeesLabel, { bold: true }, { keepNext: true }));
   doc.attendees.forEach((name, i) => out.push(bullet(i === 0 ? `${name} (${c.recorder})` : name)));
+  if (doc.otherAttendees) out.push(labelled(c.otherAttendeesLabel, DOTS));
 
   out.push(heading(c.sectionSummary));
   if (doc.sections.length === 0) out.push(text(c.noSummary));
