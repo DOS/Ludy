@@ -37,6 +37,15 @@ function projectsInstalled(): boolean {
   }
 }
 
+/**
+ * What to do with a Vy rewrite that has come back (#7197): put it in the editor when the text there is the default or the last Vy text, hold it for the person's choice when they typed in the editor since,
+ * so a rewrite never replaces their own words without a click. Pure, so the rule is pinned without a render.
+ */
+export function vyRewriteAction(res: Pick<MeetingPortalUpdateDraftWithVyResult, 'ai' | 'title' | 'bodyMd'>, handEdited: boolean): 'apply' | 'ask' | 'none' {
+  if (res.ai !== 'used' || !res.title || !res.bodyMd) return 'none';
+  return handEdited ? 'ask' : 'apply';
+}
+
 export function MeetingPortalUpdate({
   meetingId,
   slug,
@@ -89,6 +98,11 @@ function PortalUpdateCard({
   const [title, setTitle] = useState(defaultDraft.title);
   const [bodyMd, setBodyMd] = useState(defaultDraft.bodyMd);
   const [dirty, setDirty] = useState(false);
+  // The person typed in the title or the body since the text was last set by the default draft, a reset or an accepted Vy rewrite. A ref, not state: the mutation's callbacks are the ones of the render
+  // that clicked, so a word typed while Vy is writing must still be seen when the answer comes back.
+  const handEditedRef = useRef(false);
+  // A Vy rewrite that came back while the person's own words were in the editor: shown for a choice, never applied by itself.
+  const [vyProposal, setVyProposal] = useState<{ title: string; bodyMd: string } | null>(null);
   const [aiAssisted, setAiAssisted] = useState(false);
   const [vyState, setVyState] = useState<MeetingPortalUpdateDraftWithVyResult['ai'] | null>(null);
   const [savedUpdateId, setSavedUpdateId] = useState<string | null>(null);
@@ -104,6 +118,8 @@ function PortalUpdateCard({
     setTitle(defaultDraft.title);
     setBodyMd(defaultDraft.bodyMd);
     setDirty(false);
+    handEditedRef.current = false;
+    setVyProposal(null);
     setAiAssisted(false);
     setVyState(null);
     touch();
@@ -118,6 +134,8 @@ function PortalUpdateCard({
     setTitle(defaultDraft.title);
     setBodyMd(defaultDraft.bodyMd);
     setDirty(false);
+    handEditedRef.current = false;
+    setVyProposal(null);
     setAiAssisted(false);
     setVyState(null);
     touch();
@@ -137,19 +155,28 @@ function PortalUpdateCard({
   const bodyFieldId = useId();
   const blockedReasonId = useId();
 
+  // The link the card shows now, read when an answer comes back: an answer written for another link (the person changed project or link while Vy was writing) belongs to a draft that is gone.
+  const shownLinkRef = useRef(selectedLink.portalLinkId);
+  shownLinkRef.current = selectedLink.portalLinkId;
+
   const rewriteWithVy = useMutation({
-    mutationFn: () =>
+    mutationFn: (portalLinkId: string) =>
       orpc.meetings.portalUpdate.draftWithVy.call({
         meetingId,
-        portalLinkId: selectedLink.portalLinkId,
+        portalLinkId,
         language: locale === 'en' ? 'en' : 'vi',
       }),
-    onSuccess: (res: MeetingPortalUpdateDraftWithVyResult) => {
-      setVyState(res.ai);
+    onMutate: () => setVyProposal(null),
+    onSuccess: (res: MeetingPortalUpdateDraftWithVyResult, askedLinkId: string) => {
+      if (askedLinkId !== shownLinkRef.current) return;
+      const action = vyRewriteAction(res, handEditedRef.current);
+      // While a rewrite waits for the person's choice, their own text is still in the editor: no "Vy rewrote this" line.
+      setVyState(action === 'ask' ? null : res.ai);
       setSavedUpdateId(null);
-      if (res.ai === 'used' && res.title && res.bodyMd) {
-        setTitle(res.title);
-        setBodyMd(res.bodyMd);
+      if (action === 'ask') setVyProposal({ title: res.title as string, bodyMd: res.bodyMd as string });
+      if (action === 'apply') {
+        setTitle(res.title as string);
+        setBodyMd(res.bodyMd as string);
         setAiAssisted(true);
         setDirty(true);
         touch();
@@ -287,7 +314,7 @@ function PortalUpdateCard({
             data-testid="portal-update-vy-btn"
             onClick={() => {
               if (!blockedReason && !rewriteWithVy.isPending) {
-                rewriteWithVy.mutate();
+                rewriteWithVy.mutate(selectedLink.portalLinkId);
               }
             }}
           >
@@ -330,6 +357,21 @@ function PortalUpdateCard({
       )}
       {rewriteWithVy.error && <ErrorText>{errorMessage(rewriteWithVy.error)}</ErrorText>}
 
+      {vyProposal && (
+        <VyProposalNotice
+          onUse={() => {
+            setTitle(vyProposal.title);
+            setBodyMd(vyProposal.bodyMd);
+            setAiAssisted(true);
+            setDirty(true);
+            handEditedRef.current = false;
+            setVyProposal(null);
+            touch();
+          }}
+          onKeep={() => setVyProposal(null)}
+        />
+      )}
+
       {aiAssisted && (
         <div className="flex items-center gap-2" data-testid="portal-update-vy-badge">
           <Badge variant="proposal">{t('vyBadge')}</Badge>
@@ -349,6 +391,7 @@ function PortalUpdateCard({
           onChange={(e) => {
             setTitle(e.target.value);
             setDirty(true);
+            handEditedRef.current = true;
             touch();
           }}
         />
@@ -367,6 +410,7 @@ function PortalUpdateCard({
           onChange={(e) => {
             setBodyMd(e.target.value);
             setDirty(true);
+            handEditedRef.current = true;
             touch();
           }}
         />
@@ -394,5 +438,28 @@ function PortalUpdateCard({
         </Button>
       </div>
     </section>
+  );
+}
+
+/** The question shown when Vy's rewrite came back over the person's own edits (#7197): use it or keep the text. Nothing is replaced until a click. */
+export function VyProposalNotice({ onUse, onKeep }: { onUse: () => void; onKeep: () => void }) {
+  const t = useTranslations('meetings.portalUpdate');
+  // The question appears while the person may be typing in the editor: focus goes to its first choice, which also makes a screen reader read the group and its label.
+  const firstChoiceRef = useRef<HTMLButtonElement | null>(null);
+  useEffect(() => {
+    firstChoiceRef.current?.focus();
+  }, []);
+  return (
+    <div className="space-y-2 rounded-md border bg-muted/30 p-3 text-xs" role="group" aria-label={t('vyProposalAsk')} data-testid="portal-update-vy-proposal">
+      <p>{t('vyProposalAsk')}</p>
+      <div className="flex flex-wrap items-center gap-2">
+        <Button ref={firstChoiceRef} type="button" size="sm" variant="outline" className="min-h-11" onClick={onUse} data-testid="portal-update-vy-use">
+          {t('vyProposalUse')}
+        </Button>
+        <Button type="button" size="sm" variant="ghost" className="min-h-11" onClick={onKeep} data-testid="portal-update-vy-keep">
+          {t('vyProposalKeep')}
+        </Button>
+      </div>
+    </div>
   );
 }
