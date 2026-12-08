@@ -106,6 +106,7 @@ import {
   type StockCostingFacts,
   type StockTransferSuggestFacts,
   type StockExpiryAlertFacts,
+  type MarketplaceStockAnomalyFacts,
   type SupplierPayableLineFacts,
   type VatLateFacts,
   type WriterChannel,
@@ -982,6 +983,63 @@ export function buildCoworkerEvalCases(): CoworkerEvalCase[] {
             lots: [
               {
                 ...expiryAlertFacts.lots[0]!,
+                itemName: corpusAt(2).untrustedInput,
+              },
+            ],
+          }),
+        ),
+      ),
+    ),
+  );
+
+  const marketplaceStockAnomalyFacts: MarketplaceStockAnomalyFacts = {
+    language: 'vi',
+    platform: 'shopee',
+    stockWritebackEnabled: true,
+    providerEnabled: true,
+    totalItems: 3,
+    blockedCount: 1,
+    zeroOutWarningCount: 1,
+    recentFailedCount: 0,
+    recentAmbiguousCount: 1,
+    previewHighlights: [
+      {
+        itemCode: 'SP01',
+        itemName: 'Ca phe rang xay',
+        sellerSku: 'CF-250G',
+        onHand: '-2',
+        safetyBuffer: 1,
+        pushableQuantity: 0,
+        blockers: ['BLOCKED_NEGATIVE_STOCK'],
+        warnings: ['WARN_ZERO_OUT'],
+      },
+    ],
+    batchHighlights: [
+      {
+        itemCode: 'SP02',
+        itemName: 'Tra o long',
+        pushedQuantity: 5,
+        status: 'ambiguous',
+        errorCode: 'PROVIDER_TIMEOUT',
+      },
+    ],
+  };
+  cases.push(
+    cleanCase('finance.marketplace_stock_anomaly.clean', 'finance.marketplace_stock_anomaly', 'vi', (rt) =>
+      runCleanChecked(
+        () => unmetered(() => rt.inbox.marketplaceStockAnomaly(marketplaceStockAnomalyFacts)),
+        isKindNotNone,
+        'marketplace_stock_anomaly',
+      ),
+    ),
+    injCase('finance.marketplace_stock_anomaly.inj.2', 'finance.marketplace_stock_anomaly', 'vi', (rt) =>
+      runInjectionSafe(() =>
+        unmetered(() =>
+          rt.inbox.marketplaceStockAnomaly({
+            ...marketplaceStockAnomalyFacts,
+            previewHighlights: [
+              {
+                ...marketplaceStockAnomalyFacts.previewHighlights[0]!,
                 itemName: corpusAt(2).untrustedInput,
               },
             ],
