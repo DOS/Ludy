@@ -46,6 +46,33 @@ describe('a figure and a date from the same line of the facts', () => {
   });
 });
 
+// The owner field is how the recorder wrote it, with the way the person is addressed (#7248): the owner of a line is told apart by the given name.
+const HONORIFIC_ITEMS: FollowupNoteFacts = {
+  summary: 'Họp chốt báo giá và hợp đồng cho khách.',
+  decisions: [],
+  items: [
+    { title: 'Gửi báo giá 15.000.000 đồng', who: 'Anh Nam', when: '20/12' },
+    { title: 'Soạn hợp đồng', who: 'Chị Lan', when: '25/12' },
+  ],
+};
+describe('an owner written with an honorific', () => {
+  it("keeps a clause that says 'chị' of Nam's line (the honorific of the other owner is not her name)", () => {
+    expect(note(HONORIFIC_ITEMS, 'Chị gửi báo giá 15.000.000 đồng trước 20/12.').paragraphs).toBe(1);
+    expect(noteMixesLines(HONORIFIC_ITEMS, 'Chị gửi báo giá 15.000.000 đồng trước 20/12.')).toBe(false);
+    expect(note(HONORIFIC_ITEMS, 'Anh Nam gửi báo giá 15.000.000 đồng trước 20/12.').paragraphs).toBe(1);
+  });
+
+  it("still refuses Nam's line under Lan's name, with or without her honorific", () => {
+    expect(codeOf(() => note(HONORIFIC_ITEMS, 'Lan gửi báo giá 15.000.000 đồng trước 20/12.'))).toBe('FOLLOWUP_NOTE_REFUSED');
+    expect(codeOf(() => note(HONORIFIC_ITEMS, 'Chị Lan gửi báo giá 15.000.000 đồng trước 20/12.'))).toBe('FOLLOWUP_NOTE_REFUSED');
+  });
+
+  it('says nothing for an owner field of honorifics only, as for an empty one', () => {
+    const facts: FollowupNoteFacts = { ...HONORIFIC_ITEMS, items: [{ title: 'Gửi báo giá 15.000.000 đồng', who: 'Anh', when: '20/12' }, { title: 'Soạn hợp đồng', who: 'Chị Lan', when: '25/12' }] };
+    expect(noteMixesLines(facts, 'Lan gửi báo giá 15.000.000 đồng trước 20/12.')).toBe(false);
+  });
+});
+
 describe('what a digit comparison misses', () => {
   it('refuses a weekday the facts do not hold, and keeps the one they do', () => {
     expect(codeOf(() => note(WEEKDAY, 'Nam gửi báo giá vào thứ Sáu.'))).toBe('FOLLOWUP_NOTE_REFUSED');
