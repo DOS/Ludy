@@ -14,6 +14,7 @@ import { money } from '@ludy/l10n-vn';
 import { STOCK_GOODS_ACCOUNT, STOCK_SALE_DEFAULT_ACCOUNT, moveQuantity, movableQuantity, normalizeAlias, oppositeQuantity, sameUnit } from './domain/stock.ts';
 import { latestRevision } from './source-entry.ts';
 import { loadItem, reverseLiveReturns, writeStockMove } from './stock.ts';
+import { resolveWarehouseId } from './stock-warehouse.ts';
 
 const ALL: readonly MemberRole[] = ['owner', 'admin', 'member', 'viewer'];
 const EDITORS: readonly MemberRole[] = ['owner', 'admin', 'member'];
@@ -146,7 +147,7 @@ export async function reverseDocumentStock(ctx: CommandContext, documentId: stri
   await lockDocumentStock(ctx, documentId);
   const moves = await ctx.trx
     .selectFrom('ludy_finance.stock_move as m')
-    .select(['m.id', 'm.item_id', 'm.quantity'])
+    .select(['m.id', 'm.item_id', 'm.quantity', 'm.warehouse_id'])
     .where('m.org_id', '=', ctx.orgId)
     .where('m.document_id', '=', documentId)
     .where('m.source_type', '=', 'document_line')
@@ -157,7 +158,7 @@ export async function reverseDocumentStock(ctx: CommandContext, documentId: stri
     // The returns of a sale come back first (#3712): the database refuses to reverse a sale move that still has a live return. The goods that really came back are returned again against the
     // replacement document's move, by a person.
     await reverseLiveReturns(ctx, move.id, date);
-    await writeStockMove(ctx, { itemId: move.item_id, date, quantity: oppositeQuantity(move.quantity), source: { type: 'reversal', reversesMoveId: move.id } });
+    await writeStockMove(ctx, { itemId: move.item_id, date, quantity: oppositeQuantity(move.quantity), warehouseId: move.warehouse_id, source: { type: 'reversal', reversesMoveId: move.id } });
   }
   return moves.length;
 }
@@ -269,9 +270,16 @@ export const stockAssign = defineCommand({
             .where(latestRevision('e'))
             .executeTakeFirst();
     const date = isoDate(entry?.entry_date ?? line.invoice_date);
+    const warehouseId = await resolveWarehouseId(ctx, item.legal_entity_id, input.warehouseId);
     let moveId: string;
     try {
-      moveId = await writeStockMove(ctx, { itemId: item.id, date, quantity: signed, source: { type: 'document_line', documentId: input.documentId, lineNo: input.lineNo } });
+      moveId = await writeStockMove(ctx, {
+        itemId: item.id,
+        date,
+        quantity: signed,
+        warehouseId,
+        source: { type: 'document_line', documentId: input.documentId, lineNo: input.lineNo },
+      });
     } catch (error) {
       // Two assignments of one line at once: the second meets the unique index of a line's move.
       if (pgCode(error) === '23505') throw new DomainError('STOCK_LINE_ASSIGNED', 409, 'Dòng này đã được gán cho một mặt hàng');
@@ -282,7 +290,7 @@ export const stockAssign = defineCommand({
       const unit = line.unit?.trim().slice(0, 40);
       aliasId = (await ctx.run<{ id: string }>('finance.stock_alias.teach', { itemId: item.id, source: 'text', key: line.description, factor: input.factor, ...(unit ? { unit } : {}) })).id;
     }
-    ctx.audit({ itemId: item.id, documentId: input.documentId, lineNo: input.lineNo, moveId, taught: aliasId !== null });
+    ctx.audit({ itemId: item.id, documentId: input.documentId, lineNo: input.lineNo, moveId, taught: aliasId !== null, ...(warehouseId ? { warehouseId } : {}) });
     return { moveId, aliasId };
   },
 });

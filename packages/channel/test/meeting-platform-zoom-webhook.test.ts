@@ -103,11 +103,12 @@ describe('parseZoomNotice: Realtime Media Streams events (L4b, #6079)', () => {
 
   it('reads the event, the meeting instance, the stream and the event time, and the addresses of a started stream only', () => {
     const notice = parseZoomNotice(body(rtms()));
-    expect(notice).toEqual({ kind: 'rtms', event: 'meeting.rtms_started', uuid: '4444AAAiAAAAAiAiAiiAii==', streamId: 'stream-1', eventTs: '1731931200000', serverUrls: ['wss://rtms.example.invalid/never-read', 'srt://rtms.example.invalid:9/never-read'] });
-    expect(JSON.stringify(notice)).not.toMatch(/operator|acc/);
+    expect(notice).toEqual({ kind: 'rtms', event: 'meeting.rtms_started', uuid: '4444AAAiAAAAAiAiAiiAii==', streamId: 'stream-1', eventTs: '1731931200000', serverUrls: ['wss://rtms.example.invalid/never-read', 'srt://rtms.example.invalid:9/never-read'], operatorId: 'op' });
+    // The operator is read (a key into Ludy's own state); the account is not.
+    expect(JSON.stringify(notice)).not.toMatch(/account|"acc"/);
     // Every event of a session, for a meeting and for a webinar, is read the same way; the ids may sit under `object` too.
     for (const event of ZOOM_RTMS_EVENTS) expect(parseZoomNotice(body(rtms({ event })))).toMatchObject({ kind: 'rtms', event });
-    expect(parseZoomNotice(body({ event: 'meeting.rtms_stopped', event_ts: 5, payload: { object: { meeting_uuid: 'u/1+2=', rtms_stream_id: 's' } } }))).toEqual({ kind: 'rtms', event: 'meeting.rtms_stopped', uuid: 'u/1+2=', streamId: 's', eventTs: '5', serverUrls: [] });
+    expect(parseZoomNotice(body({ event: 'meeting.rtms_stopped', event_ts: 5, payload: { object: { meeting_uuid: 'u/1+2=', rtms_stream_id: 's' } } }))).toEqual({ kind: 'rtms', event: 'meeting.rtms_stopped', uuid: 'u/1+2=', streamId: 's', eventTs: '5', serverUrls: [], operatorId: '' });
   });
 
   it('gives no address for any event but a start, even when the notice carries one', () => {
@@ -144,7 +145,7 @@ describe('parseZoomNotice: Realtime Media Streams events (L4b, #6079)', () => {
 
   it('reads the meeting of a concurrency limit from id_field, where Zoom puts it, and has no stream id for it', () => {
     const limited = { event: 'rtms.concurrency_limited', event_ts: 7, payload: { operator_id: 'op', concurrency_number: 5, id_field: { meeting_uuid: 'uuid-limited' } } };
-    expect(parseZoomNotice(body(limited))).toEqual({ kind: 'rtms', event: 'rtms.concurrency_limited', uuid: 'uuid-limited', streamId: '', eventTs: '7', serverUrls: [] });
+    expect(parseZoomNotice(body(limited))).toEqual({ kind: 'rtms', event: 'rtms.concurrency_limited', uuid: 'uuid-limited', streamId: '', eventTs: '7', serverUrls: [], operatorId: 'op' });
     // With no meeting anywhere in it, it is ignored.
     expect(parseZoomNotice(body({ ...limited, payload: { operator_id: 'op', concurrency_number: 5 } }))).toEqual({ kind: 'ignored' });
   });

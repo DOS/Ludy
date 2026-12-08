@@ -284,8 +284,15 @@ export function summaryModelPort(config: AiConfig, timeoutMs: number = SUMMARY_T
           return invokeNoteAiModel(prompt, (safePrompt, signal) => generateTodoPlanText(config, safePrompt, signal), timeoutMs);
         case 'notes.organize':
           return invokeNoteAiModel(prompt, (safePrompt, signal) => generateNoteOrganizeText(config, safePrompt, signal), timeoutMs);
-        default:
+        case 'meetings.live_summary':
+          return generateMeetingSummaryText(config, prompt, timeoutMs, options?.signal, 'meetings.live_summary');
+        // The summary and the notes enhance name no feature: they are the port's own, metered as meetings.summary (the enhance is a meetings.summary run).
+        case undefined:
+        case 'meetings.summary':
           return generateMeetingSummaryText(config, prompt, timeoutMs, options?.signal);
+        // A feature with no case of its own is a wiring mistake: it fails with a fixed word instead of being billed as a summary (#7140). The test summary-model-port-features.test.ts keeps every feature of MODEL_FEATURES out of here.
+        default:
+          throw new NoteAiModelError('failed');
       }
     },
   };
@@ -2119,7 +2126,7 @@ export async function runLiveNotes(deps: MeetingSummaryDeps, orgId: string, acto
       ];
       const ports: Ports = { model, memory: nothingToRemember, knowledge: noKnowledge };
       const result = await withDeadline(
-        (signal) => withAiScope({ orgId, memberRunId: runId, meter }, () => summarizeMeeting({ segments, language: input.language }, bindPorts({ orgId, memberUserId: actor.userId }, ports), { signal })),
+        (signal) => withAiScope({ orgId, memberRunId: runId, meter }, () => summarizeMeeting({ segments, language: input.language, feature: 'meetings.live_summary' }, bindPorts({ orgId, memberUserId: actor.userId }, ports), { signal })),
         timeoutMs,
       );
       // The key of what the model was given and the last live line it read go in the stored result: the copy refuses the notes once those lines or the previous notes have changed (an erase; #5932).
@@ -2974,7 +2981,7 @@ export async function runTranscriptTranslation(deps: TranscriptTranslationDeps, 
       console.error(`[meetings-translate-transcript] run failed: ${errorCode}`);
       return { meetingId, runId, state: 'failed', errorCode, translated: 0, remaining: started.remaining };
     };
-    const parts: Array<{ k: string; h: string; t: string; s: 'ok' | 'warn' | 'refused'; c: Array<'MISSING' | 'EMPTY' | 'TOO_LONG' | 'UNCHANGED' | 'INVENTED_NUMBER' | 'CONTACT_ADDED' | 'NUMBER_DROPPED' | 'NAME_ADDED'> }> = [];
+    const parts: Array<{ k: string; h: string; t: string; s: 'ok' | 'warn' | 'refused'; c: Array<'MISSING' | 'EMPTY' | 'TOO_LONG' | 'UNCHANGED' | 'INVENTED_NUMBER' | 'CONTACT_ADDED' | 'NUMBER_DROPPED' | 'NAME_ADDED' | 'NEGATION_CHANGED'> }> = [];
     try {
       // 2. The text the member reads, in their own context. Only the meeting's recorder receives the organization's glossary; non-recorder attendees stay strictly free of glossary terms.
       const source = await deps.runtime.query<TranscriptSource>('meetings.translation.transcript_source', { meetingId, lineIds: started.lineIds }, as);

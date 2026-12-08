@@ -6,7 +6,7 @@ import { useMutation, useQuery } from '@tanstack/react-query';
 import { Link, useParams } from '@tanstack/react-router';
 import { useState } from 'react';
 import { useTranslations } from 'use-intl';
-import { SURPLUS_ACCOUNTS, vietnamToday, type StockCount, type SurplusAccount } from '@ludy/kernel-contract';
+import { SURPLUS_ACCOUNTS, vietnamToday, type StockCount, type StockWarehouse, type SurplusAccount } from '@ludy/kernel-contract';
 import { Alert, AlertDescription } from '@ludy/ui/components/alert';
 import { Badge } from '@ludy/ui/components/badge';
 import { Button } from '@ludy/ui/components/button';
@@ -29,17 +29,33 @@ const decimalOf = (value: string, locale: string) => (locale.startsWith('vi') ? 
 const STATUS_VARIANT = { draft: 'secondary', confirmed: 'success', cancelled: 'outline' } as const;
 
 // Makes a draft count: the day, the norm for a shortage, and what was counted of each item (an item left empty is not counted).
-function CountForm({ legalEntityId, onDone, onCancel }: { legalEntityId: string | undefined; onDone: () => void; onCancel: () => void }) {
+function CountForm({
+  legalEntityId,
+  warehouses,
+  onDone,
+  onCancel,
+}: {
+  legalEntityId: string | undefined;
+  warehouses: readonly StockWarehouse[];
+  onDone: () => void;
+  onCancel: () => void;
+}) {
   const t = useTranslations('stock.counts');
+  const tw = useTranslations('stock.warehouses');
   const f = useFormat();
   const { locale } = useLocaleSetting();
   const [date, setDate] = useState(() => vietnamToday());
+  const [warehouseId, setWarehouseId] = useState('');
+  const activeWarehouseId = warehouses.length > 1 && warehouseId !== '' ? warehouseId : undefined;
   const [norm, setNorm] = useState('0');
   const [note, setNote] = useState('');
   const [counted, setCounted] = useState<Record<string, string>>({});
   const [costs, setCosts] = useState<Record<string, string>>({});
   const validDate = /^20[0-9]{2}-(?:0[1-9]|1[0-2])-(?:0[1-9]|[12][0-9]|3[01])$/.test(date);
-  const preview = useQuery({ ...orpc.stock.counts.preview.queryOptions({ input: { countDate: date, legalEntityId } }), enabled: validDate });
+  const preview = useQuery({
+    ...orpc.stock.counts.preview.queryOptions({ input: { countDate: date, legalEntityId, ...(activeWarehouseId ? { warehouseId: activeWarehouseId } : {}) } }),
+    enabled: validDate,
+  });
   const lines = (preview.data ?? []).filter((r) => (counted[r.itemId] ?? '').trim() !== '');
   const create = useMutation({
     mutationFn: () =>
@@ -48,6 +64,7 @@ function CountForm({ legalEntityId, onDone, onCancel }: { legalEntityId: string 
         lossNormPercent: decimalOf(norm, locale),
         ...(note.trim() ? { note: note.trim() } : {}),
         ...(legalEntityId ? { legalEntityId } : {}),
+        ...(activeWarehouseId ? { warehouseId: activeWarehouseId } : {}),
         lines: lines.map((r) => ({
           itemId: r.itemId,
           countedQuantity: decimalOf(counted[r.itemId] ?? '', locale),
@@ -71,6 +88,27 @@ function CountForm({ legalEntityId, onDone, onCancel }: { legalEntityId: string 
       >
         <h3 className="text-base font-medium text-foreground">{t('new')}</h3>
         <div className="flex flex-wrap items-end gap-4">
+          {warehouses.length > 1 && (
+            <div className="space-y-1">
+              <Label htmlFor="stock-count-warehouse">{tw('filterLabel')}</Label>
+              <NativeSelect
+                id="stock-count-warehouse"
+                className="min-h-11"
+                value={warehouseId}
+                onChange={(e) => setWarehouseId(e.target.value)}
+                data-testid="stock-count-warehouse"
+              >
+                <NativeSelectOption value="">{tw('selectWarehouse')}</NativeSelectOption>
+                {warehouses.map((w) =>
+                  w.id ? (
+                    <NativeSelectOption key={w.id} value={w.id}>
+                      {w.code} - {w.name}
+                    </NativeSelectOption>
+                  ) : null,
+                )}
+              </NativeSelect>
+            </div>
+          )}
           <div className="space-y-1">
             <Label htmlFor="stock-count-date">{t('date')}</Label>
             <Input id="stock-count-date" type="date" max={vietnamToday()} value={date} onChange={(e) => setDate(e.target.value)} />
@@ -363,7 +401,17 @@ function CountCard({ count, canWrite, slug }: { count: StockCount; canWrite: boo
   );
 }
 
-export function StockCounts({ legalEntityId, ready, canWrite }: { legalEntityId: string | undefined; ready: boolean; canWrite: boolean }) {
+export function StockCounts({
+  legalEntityId,
+  ready,
+  canWrite,
+  warehouses = [],
+}: {
+  legalEntityId: string | undefined;
+  ready: boolean;
+  canWrite: boolean;
+  warehouses?: readonly StockWarehouse[];
+}) {
   const t = useTranslations('stock.counts');
   const { slug } = useParams({ strict: false }) as { slug: string };
   const [making, setMaking] = useState(false);
@@ -381,7 +429,7 @@ export function StockCounts({ legalEntityId, ready, canWrite }: { legalEntityId:
           </Button>
         )}
       </div>
-      {making && <CountForm legalEntityId={legalEntityId} onDone={() => setMaking(false)} onCancel={() => setMaking(false)} />}
+      {making && <CountForm legalEntityId={legalEntityId} warehouses={warehouses} onDone={() => setMaking(false)} onCancel={() => setMaking(false)} />}
       {counts.isPending ? (
         <TableSkeleton columns={6} />
       ) : counts.error ? (
