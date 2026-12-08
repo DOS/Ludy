@@ -41,7 +41,7 @@ export function MeetingFollowupReplies({ meetingId }: { meetingId: string }) {
   return <FollowupRepliesPanel replies={replies.data} />;
 }
 
-// What the caps left out of the check (#7509, #7511): said with the results and also with "nothing to check", so a cap is never hidden behind the empty answer.
+// What the caps left out of the check (#7509, #7511, #7629): said with the results and also with "nothing to check", so a cap is never hidden behind the empty answer.
 function CutNotes({ answer }: { answer: FollowupReplyCheckAnswer }) {
   const t = useTranslations('meetings.followupReplies');
   return (
@@ -54,6 +54,11 @@ function CutNotes({ answer }: { answer: FollowupReplyCheckAnswer }) {
       {answer.repliesCut !== undefined && (
         <p className="text-xs text-muted-foreground" data-testid="followup-replies-vy-replies-cut">
           {t('vy.cutReplies', { count: answer.repliesCut })}
+        </p>
+      )}
+      {answer.mailsCut !== undefined && (
+        <p className="text-xs text-muted-foreground" data-testid="followup-replies-vy-mails-cut">
+          {t('vy.cutMails', { count: answer.mailsCut })}
         </p>
       )}
     </>

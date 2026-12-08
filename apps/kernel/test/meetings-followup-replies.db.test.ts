@@ -127,10 +127,10 @@ suite('who answered a meeting follow-up on PostgreSQL (#6102)', () => {
     await sql("UPDATE ludy_kernel.mail_message SET status = 'sent', sent_at = now(), provider = $4, provider_message_id = $3 WHERE org_id = $1 AND id = $2", [org, id, providerId, opts.provider ?? 'ses']);
     return { messageId, providerId };
   }
-  async function deliver(message: Uint8Array) {
+  async function deliver(message: Uint8Array, recipient = inboxAddress) {
     const blobId = newInboundBlobId();
     await store.put(inboundKey(blobId), message);
-    return processInboundEmail({ runtime: worker, store, domain: DOMAIN, extract, authservId: AUTHSERV }, { blobId, sha256: sha256Hex(message), sizeBytes: message.byteLength, recipient: inboxAddress });
+    return processInboundEmail({ runtime: worker, store, domain: DOMAIN, extract, authservId: AUTHSERV }, { blobId, sha256: sha256Hex(message), sizeBytes: message.byteLength, recipient });
   }
 
   beforeAll(async () => {
@@ -350,12 +350,12 @@ suite('who answered a meeting follow-up on PostgreSQL (#6102)', () => {
     expect(text).not.toContain('báo giá');
   });
 
-  async function seedActionItem(meetingId: string, title: string, stage: 'published' | 'draft' = 'published'): Promise<string> {
+  async function seedActionItem(meetingId: string, title: string, stage: 'published' | 'draft' = 'published', org = orgId): Promise<string> {
     const id = randomUUID();
     await sql(
       `INSERT INTO ludy_meetings.action_item (org_id, id, meeting_id, title, who_drafted, who_parsed, when_drafted, stage, status, tainted, transcript_seconds)
        VALUES ($1, $2, $3, $4, 'Lan', $5, 'thứ Sáu', $6, 'accepted', false, 15)`,
-      [orgId, id, meetingId, title, users.recorder, stage],
+      [org, id, meetingId, title, users.recorder, stage],
     );
     return id;
   }
@@ -903,27 +903,65 @@ suite('who answered a meeting follow-up on PostgreSQL (#6102)', () => {
     const row = await sql<{ status: string }>("SELECT status FROM ludy_kernel.member_vy_result WHERE org_id = $1 AND feature = 'meetings.followup_reply' ORDER BY created_at DESC LIMIT 1", [orgId]);
     expect(row[0]?.status).toBe('failed');
   });
-  // #7511: an organization never reads another's conversation or identity ids, even for the same address.
-  it('reads no reply of another organization for the same address (#7511)', async () => {
+  // #7511, #7629: an organization never reads another's conversation or identity ids, even for the same address and the same Message-ID. Both organizations hold a published item, an Inbox address, an email identity
+  // of the very same customer and a verified reply that names the very same Message-ID: each one sees its own reply and nothing of the other's.
+  it('reads no reply of another organization for the same address and the same Message-ID (#7511, #7629)', async () => {
+    const shared = '<shared-xorg-7629@ludy.test>';
+    const customer = 'xorg@mau.test';
     const mA = await seedMeeting();
-    await answer('xorg@mau.test', await seedSentMail(mA, 'xorg@mau.test'), 'Anh đồng ý báo giá này nhé.');
-    expect((await replies('recorder', mA)).recipients[0]).toMatchObject({ address: 'xorg@mau.test', repliedAt: expect.any(String), conversationId: expect.any(String) });
+    await seedActionItem(mA, 'Gửi báo giá bên A');
+    await seedSentMail(mA, customer, { messageId: shared });
+    await answer(customer, { messageId: shared }, 'Anh đồng ý báo giá bên A nhé.');
+
     const orgB = (await createOrg(runtime, asUser('owner'), 'Công ty Khác Trả lời')).orgId;
     await sql("INSERT INTO ludy_kernel.tenant_member (org_id, user_id, role) VALUES ($1, $2, 'admin')", [orgB, users.recorder]);
+    await runtime.execute('kernel.conversation.address_issue', {}, { actor: asUser('owner'), orgId: orgB });
+    const addressB = ((await runtime.query<{ conversationAddress?: string | null }>('kernel.org.get', {}, { actor: asUser('owner'), orgId: orgB })).conversationAddress ?? '') as string;
+    expect(addressB).not.toBe('');
+    expect(addressB).not.toBe(inboxAddress);
     const mB = await seedMeeting('recorder', orgB);
-    await seedSentMail(mB, 'xorg@mau.test', {}, orgB);
-    // The same address was mailed in the other organization, which holds no reply of it: nothing of the first one's conversation or identity shows.
-    const other = await runtime.query<FollowupReplies>('meetings.followup.replies', { meetingId: mB }, { actor: asUser('recorder'), orgId: orgB });
-    expect(other.inboxAccess).toBe(true);
-    expect(other.recipients).toEqual([{ address: 'xorg@mau.test', repliedAt: null, conversationId: null }]);
-    const otherFacts = await runtime.query<FollowupReplyFacts>('meetings.followup.reply_facts', { meetingId: mB }, { actor: asUser('recorder'), orgId: orgB });
-    expect(otherFacts.replies).toEqual([]);
+    await seedActionItem(mB, 'Gửi hợp đồng bên B', 'published', orgB);
+    await seedSentMail(mB, customer, { messageId: shared }, orgB);
+    // First the pure negative: org B has sent the very same Message-ID to the very same address, but holds no reply of it yet, while org A does. Nothing of org A's reply, identity or conversation shows in org B.
+    const beforeB = await runtime.query<FollowupReplies>('meetings.followup.replies', { meetingId: mB }, { actor: asUser('recorder'), orgId: orgB });
+    expect(beforeB.inboxAccess).toBe(true);
+    expect(beforeB.recipients).toEqual([{ address: customer, repliedAt: null, conversationId: null }]);
+    expect(beforeB.unverified).toBe(0);
+    const factsBeforeB = await runtime.query<FollowupReplyFacts>('meetings.followup.reply_facts', { meetingId: mB }, { actor: asUser('recorder'), orgId: orgB });
+    expect(factsBeforeB.replies).toEqual([]);
+    expect(factsBeforeB.items).toEqual([]);
+    await deliver(raw({ from: customer, to: addressB, inReplyTo: shared, references: shared, body: 'Chị đồng ý hợp đồng bên B nhé.' }), addressB);
+
+    // Each organization holds its own identity of the customer and its own conversation.
+    const identities = await sql<{ org_id: string }>("SELECT org_id FROM ludy_kernel.conversation_identity WHERE provider = 'email' AND external_user_id = $1 AND org_id = ANY($2::uuid[])", [customer, [orgId, orgB]]);
+    expect(identities.map((i) => i.org_id).sort()).toEqual([orgId, orgB].sort());
+
+    const asA = await replies('recorder', mA);
+    const asB = await runtime.query<FollowupReplies>('meetings.followup.replies', { meetingId: mB }, { actor: asUser('recorder'), orgId: orgB });
+    expect(asA.recipients).toEqual([{ address: customer, repliedAt: expect.any(String), conversationId: expect.any(String) }]);
+    expect(asB.recipients).toEqual([{ address: customer, repliedAt: expect.any(String), conversationId: expect.any(String) }]);
+    expect(asA.unverified).toBe(0);
+    expect(asB.unverified).toBe(0);
+    expect(asA.recipients[0]!.conversationId).not.toBe(asB.recipients[0]!.conversationId);
+    const orgOfConversation = async (id: string) => (await sql<{ org_id: string }>('SELECT org_id FROM ludy_kernel.conversation WHERE id = $1', [id]))[0]?.org_id;
+    expect(await orgOfConversation(asA.recipients[0]!.conversationId as string)).toBe(orgId);
+    expect(await orgOfConversation(asB.recipients[0]!.conversationId as string)).toBe(orgB);
+
+    const factsA = await factsOf('recorder', mA);
+    const factsB = await runtime.query<FollowupReplyFacts>('meetings.followup.reply_facts', { meetingId: mB }, { actor: asUser('recorder'), orgId: orgB });
+    expect(factsA.replies.map((r) => r.text)).toEqual([expect.stringContaining('bên A')]);
+    expect(factsB.replies.map((r) => r.text)).toEqual([expect.stringContaining('bên B')]);
+    expect(factsA.items.map((i) => i.title)).toEqual(['Gửi báo giá bên A']);
+    expect(factsB.items.map((i) => i.title)).toEqual(['Gửi hợp đồng bên B']);
+    expect(JSON.stringify(factsA)).not.toContain('bên B');
+    expect(JSON.stringify(factsB)).not.toContain('bên A');
   });
 
-  // #7511: at most 500 sent mails are read; a reply that names a mail beyond them matches nothing, one that names the 500th still does.
-  it('reads at most 500 sent mails of a meeting (#7511)', async () => {
+  // #7511, #7629: the newest 500 sent mails are read, the older ones are counted; a reply that names one of the older mails matches nothing, one that names the oldest mail still read does.
+  it('reads the newest 500 sent mails of a meeting and counts the older ones it left out (#7511, #7629)', async () => {
     const m = await seedMeeting();
-    // 501 mails to one address, one second apart, oldest first; the last one is the 501st and is not read.
+    await seedActionItem(m, 'Gửi báo giá tháng này');
+    // 501 mails to one address, one second apart, oldest first: the first one is the oldest and is not read.
     await sql(
       `INSERT INTO ludy_kernel.mail_message (org_id, stream, source, source_id, template_key, to_address, to_hash, subject, payload, message_id_header, status, created_at)
        SELECT $1, 'transactional', 'meetings.followup', $2, 'meetings.followup', 'cap500@mau.test', repeat('c', 64), 'Tóm tắt', '{}'::jsonb, '<cap-' || n || '@ludy.test>', 'queued', now() - interval '1 hour' + n * interval '1 second'
@@ -932,10 +970,20 @@ suite('who answered a meeting follow-up on PostgreSQL (#6102)', () => {
     );
     await sql("UPDATE ludy_kernel.mail_message SET status = 'sending' WHERE org_id = $1 AND source_id = $2", [orgId, m]);
     await sql("UPDATE ludy_kernel.mail_message SET status = 'sent', sent_at = now(), provider = 'other', provider_message_id = 'p-' || message_id_header WHERE org_id = $1 AND source_id = $2", [orgId, m]);
-    await answer('cap500@mau.test', { messageId: '<cap-501@ludy.test>' }, 'Anh đồng ý bản này nhé.');
+    await answer('cap500@mau.test', { messageId: '<cap-1@ludy.test>' }, 'Anh đồng ý bản này nhé, thư thứ nhất.');
     expect((await replies('recorder', m)).recipients).toEqual([{ address: 'cap500@mau.test', repliedAt: null, conversationId: null }]);
-    await answer('cap500@mau.test', { messageId: '<cap-500@ludy.test>' }, 'Anh đồng ý bản này nhé, thư thứ 500.');
+    expect((await factsOf('recorder', m)).replies).toEqual([]);
+    await answer('cap500@mau.test', { messageId: '<cap-2@ludy.test>' }, 'Anh đồng ý bản này nhé, thư thứ hai.');
     expect((await replies('recorder', m)).recipients[0]).toMatchObject({ address: 'cap500@mau.test', repliedAt: expect.any(String), conversationId: expect.any(String) });
+    const facts = await factsOf('recorder', m);
+    expect(facts.replies.map((r) => r.text)).toEqual([expect.stringContaining('thư thứ hai')]);
+    expect(JSON.stringify(facts)).not.toContain('thư thứ nhất');
+    expect(facts.mailsCut).toBe(1);
+    // A meeting with no more than 500 mails reports no cut.
+    const small = await seedMeeting();
+    await seedActionItem(small, 'Gửi hợp đồng');
+    await answer('small500@mau.test', await seedSentMail(small, 'small500@mau.test'), 'Anh đồng ý hợp đồng nhé.');
+    expect((await factsOf('recorder', small)).mailsCut).toBeUndefined();
   });
 
   // #7511 (security review of #7551): the cut counts stay on the answer when there is nothing to check.

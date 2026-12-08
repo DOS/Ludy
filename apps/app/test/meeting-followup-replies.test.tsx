@@ -261,19 +261,23 @@ describe('MeetingFollowupReplies', () => {
       ...extra,
     });
     const status = { replyStatus: { meetingId: MEETING, enabled: true, reason: null } } as const;
-    const enHtml = panel(ONE_REPLY, 'en', { ...status, vyAnswer: checked({ itemsCut: 3, repliesCut: 2 }) });
+    const enHtml = panel(ONE_REPLY, 'en', { ...status, vyAnswer: checked({ itemsCut: 3, repliesCut: 2, mailsCut: 5 }) });
     expect(enHtml).toContain('followup-replies-vy-items-cut');
     expect(enHtml).toContain('3 more action items beyond the first 20 were not checked.');
     expect(enHtml).toContain('followup-replies-vy-replies-cut');
     expect(enHtml).toContain('2 older replies were not read');
-    const viHtml = panel(ONE_REPLY, 'vi', { ...status, vyAnswer: checked({ itemsCut: 1, repliesCut: 4 }) });
+    expect(enHtml).toContain('followup-replies-vy-mails-cut');
+    expect(enHtml).toContain('5 older sent mails were not looked at');
+    const viHtml = panel(ONE_REPLY, 'vi', { ...status, vyAnswer: checked({ itemsCut: 1, repliesCut: 4, mailsCut: 1 }) });
     expect(viHtml).toContain('Còn 1 việc sau 20 việc đầu chưa được đối chiếu.');
     expect(viHtml).toContain('Còn 4 thư cũ hơn chưa được đọc');
+    expect(viHtml).toContain('Còn 1 thư đã gửi cũ hơn chưa được xem');
     expect(viHtml).not.toMatch(/[–—]/);
     const plain = panel(ONE_REPLY, 'en', { ...status, vyAnswer: checked({}) });
     expect(plain).toContain('followup-replies-vy-results');
     expect(plain).not.toContain('followup-replies-vy-items-cut');
     expect(plain).not.toContain('followup-replies-vy-replies-cut');
+    expect(plain).not.toContain('followup-replies-vy-mails-cut');
     // The list is built without reading the text of the replies; the note says what the button does instead of denying that any text is read.
     expect(enHtml).toContain('only the button below');
     // The blind spots of the judging are said on the panel (#7597): the 1,500 characters read of a reply and a retraction that is not a reply to our mail.
@@ -282,12 +286,13 @@ describe('MeetingFollowupReplies', () => {
 
   // #7511: "nothing to check" must not hide that the caps left something out.
   it('says what the caps left out also when there is nothing to check (#7511)', () => {
-    const none: FollowupReplyCheckAnswer = { state: 'none', errorCode: null, items: [], dropped: 0, itemsCut: 2, repliesCut: 1 };
+    const none: FollowupReplyCheckAnswer = { state: 'none', errorCode: null, items: [], dropped: 0, itemsCut: 2, repliesCut: 1, mailsCut: 3 };
     const status = { replyStatus: { meetingId: MEETING, enabled: true, reason: null } } as const;
     const html = panel(ONE_REPLY, 'en', { ...status, vyAnswer: none });
     expect(html).toContain('followup-replies-vy-none');
     expect(html).toContain('2 more action items beyond the first 20 were not checked.');
     expect(html).toContain('1 older reply was not read');
+    expect(html).toContain('3 older sent mails were not looked at');
     const plain = panel(ONE_REPLY, 'en', { ...status, vyAnswer: { state: 'none', errorCode: null, items: [], dropped: 0 } });
     expect(plain).toContain('followup-replies-vy-none');
     expect(plain).not.toContain('followup-replies-vy-items-cut');

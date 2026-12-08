@@ -1,17 +1,17 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // The text a meeting's results were copied into roadmap signals and triage items goes with the meeting (#6037, step 2) on PostgreSQL 17: a roadmap signal's quote becomes NULL (the signal stays, with its counts) and a
 // triage item's title becomes the mark and its description NULL (its status, priority and a decline reason a person typed stay), on the recorder's delete, an owner's compliance delete, the recorder's redaction, the text
-// retention purge and the draft retention purge, for that meeting's rows of that org only: another meeting's rows, another org's rows with the very same source id and a manual item stay; the audit rows hold counts, never text;
+// retention purge and (for the signal quote and the triage text only, #7594) the draft retention purge, for that meeting's rows of that org only: another meeting's rows, another org's rows with the very same source id and a manual item stay; the audit rows hold counts, never text;
 // a backfill clears the copies of meetings deleted before; and the definer refuses a member who is neither the recorder nor an owner or admin, and a context with no org.
 // Set LUDY_TEST_ADMIN_URL (or CROVE_TEST_ADMIN_URL) to a superuser URL; each run makes its own database.
-import { randomUUID } from 'node:crypto';
+import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import pg from 'pg';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { createDb, createPool } from '@ludy/db';
 import { migrate, setRolePasswords } from '@ludy/db/migrate';
 import { createOrg, kernelCommands, kernelQueries, upsertIdentity } from '@ludy/kernel';
-import type { Deal, DealUpdateConfirmed, DealUpdateStatus, TranscriptRedactCandidates } from '@ludy/kernel-contract';
+import type { Deal, DealUpdateConfirmed, DealUpdateStatus, ProjectPortalLinkMutateResult, ProjectPortalUpdateMutateResult, TranscriptRedactCandidates } from '@ludy/kernel-contract';
 import { Runtime, mintContextToken, sha256Hex, type BlobStore } from '@ludy/kernel-runtime';
 import { crmCommands, crmQueries } from '@ludy/mod-crm';
 import { meetingsCommands, meetingsQueries } from '@ludy/mod-meetings';
@@ -259,18 +259,55 @@ suite('the copies of a meeting in roadmap signals and triage items (#6037)', () 
     await noCanaryInAudit();
   });
 
-  it('the draft retention purge clears them when it deleted rows and leaves them when no draft is due', async () => {
+  // #7594: a draft shred clears only what can have been made from a draft (the signal quote and the triage text: their sources read the draft lines first). The deal-update note and the portal update draft are made from
+  // published minutes only (meetings.deal_update.facts and meetings.portal_update.facts read stage 'published'), so they stay; a delete and the text shred still clear every copy.
+  it('the draft retention purge clears the signal quote and the triage text when it deleted rows, leaves a deal-update note and a portal draft made from published minutes, and changes nothing when no draft is due (#7594)', async () => {
     const due = await seedMeeting();
     const young = await seedMeeting();
-    for (const meeting of [due, young]) await exec('recorder', 'meetings.summary.save', { meetingId: meeting, summary: 'Chốt báo giá tuần này.', decisions: ['Giữ giá cũ'] });
     const dueCopies = await seedCopies(due);
     const youngCopies = await seedCopies(young);
-    await sqlAdmin("UPDATE ludy_meetings.meeting_result SET created_at = now() - interval '31 days' WHERE org_id = $1 AND meeting_id = $2", [orgId, due]);
+    // The deal-update note and the portal draft are made from the published minutes; the recorder then re-runs the summary and leaves a draft, which is what expires.
+    const dueNote = await seedDealUpdateTask(due);
+    const duePortal = await seedPortalDraft(due);
+    const youngNote = await seedDealUpdateTask(young);
+    for (const meeting of [due, young]) await exec('recorder', 'meetings.summary.save', { meetingId: meeting, summary: 'Chốt báo giá tuần này.', decisions: ['Giữ giá cũ'] });
+    await sqlAdmin("UPDATE ludy_meetings.meeting_result SET created_at = now() - interval '31 days' WHERE org_id = $1 AND meeting_id = $2 AND stage = 'draft'", [orgId, due]);
     expect(await worker.execute('meetings.retention.shred', { meetingId: young, kind: 'draft' }, { actor: SYSTEM, orgId })).toMatchObject({ applied: false });
-    expect((await signal(youngCopies.signalId))?.quote_excerpt).toContain(CANARY);
+    await expectCopiesKept(youngCopies);
+    expect((await taskRow(youngNote))?.description).toContain(CANARY);
     expect(await worker.execute('meetings.retention.shred', { meetingId: due, kind: 'draft' }, { actor: SYSTEM, orgId })).toMatchObject({ applied: true });
     await expectCopiesGone(dueCopies);
+    // The copies of published minutes survive the draft purge.
+    expect(await taskRow(dueNote)).toMatchObject({ source_ref: { type: 'meetings.meeting', id: due, noteFromSource: true } });
+    expect((await taskRow(dueNote))?.description).toContain(CANARY);
+    expect(await portalRow(duePortal)).toEqual({ title: PORTAL_TITLE, body_md: PORTAL_BODY, status: 'draft' });
     expect((await audit('meetings.retention.shred', due))[0]?.detail).toMatchObject({ applied: true, clearedCopies: 3 });
+    expect((await audit('meetings.retention.shred', young))[0]?.detail).toMatchObject({ applied: false });
+    await noCanaryInAudit();
+  });
+
+  it('the text shred and a delete still clear a deal-update note and a portal draft that the draft purge left (#7594)', async () => {
+    const shredded = await seedMeeting();
+    const deleted = await seedMeeting();
+    const notes = { [shredded]: await seedDealUpdateTask(shredded), [deleted]: await seedDealUpdateTask(deleted) };
+    const portals = { [shredded]: await seedPortalDraft(shredded), [deleted]: await seedPortalDraft(deleted) };
+    for (const meeting of [shredded, deleted]) await exec('recorder', 'meetings.summary.save', { meetingId: meeting, summary: 'Bản nháp quá hạn.', decisions: ['Chốt'] });
+    await sqlAdmin("UPDATE ludy_meetings.meeting_result SET created_at = now() - interval '31 days' WHERE org_id = $1 AND meeting_id = ANY($2::uuid[]) AND stage = 'draft'", [orgId, [shredded, deleted]]);
+    for (const meeting of [shredded, deleted]) {
+      expect(await worker.execute('meetings.retention.shred', { meetingId: meeting, kind: 'draft' }, { actor: SYSTEM, orgId })).toMatchObject({ applied: true });
+      expect((await taskRow(notes[meeting] as string))?.description).toContain(CANARY);
+      expect((await portalRow(portals[meeting] as string))?.body_md).toBe(PORTAL_BODY);
+    }
+    // The text shred deletes the meeting and clears every copy.
+    await sqlAdmin('UPDATE ludy_meetings.meeting SET text_retention_date = current_date - 1 WHERE org_id = $1 AND id = $2', [orgId, shredded]);
+    expect(await worker.execute('meetings.retention.shred', { meetingId: shredded, kind: 'text' }, { actor: SYSTEM, orgId })).toMatchObject({ applied: true });
+    expect((await taskRow(notes[shredded] as string))?.description).toBeNull();
+    expect(await portalRow(portals[shredded] as string)).toEqual({ title: MARK, body_md: MARK, status: 'draft' });
+    // The recorder's delete does the same.
+    await exec('recorder', 'meetings.meeting.delete', { meetingId: deleted });
+    expect((await taskRow(notes[deleted] as string))?.description).toBeNull();
+    expect(await portalRow(portals[deleted] as string)).toEqual({ title: MARK, body_md: MARK, status: 'draft' });
+    await noCanaryInAudit();
   });
 
   it('the archive replay of a shred clears them (the delete trigger, in the system context)', async () => {
@@ -462,6 +499,30 @@ suite('the copies of a meeting in roadmap signals and triage items (#6037)', () 
       'SELECT id, description, source_ref, revision FROM ludy_kernel.task WHERE org_id = $1 AND id = $2',
       [org, id],
     ).then((r) => r[0]);
+  // A client-portal update draft made from a meeting (projects.portal.update.save_draft with the meeting card's sourceMeetingId, #7196), by the recorder.
+  const PORTAL_TITLE = 'Cập nhật cổng từ biên bản đã công bố';
+  const PORTAL_BODY = 'Nội dung cổng lấy từ biên bản đã công bố, không phải từ bản nháp.';
+  const seedPortalDraft = async (meetingId: string): Promise<string> => {
+    counter += 1;
+    const project = await exec<{ projectId: string }>('recorder', 'projects.project.create', { name: `Dự án cổng ${counter}`, visibility: 'org' });
+    const token = randomBytes(32).toString('base64url');
+    const link = await exec<ProjectPortalLinkMutateResult>('recorder', 'projects.portal.link.create', {
+      projectId: project.projectId,
+      label: `Cổng ${counter}`,
+      expiresInDays: 30,
+      tokenHash: createHash('sha256').update(token, 'utf8').digest('hex'),
+    });
+    const saved = await exec<ProjectPortalUpdateMutateResult>('recorder', 'projects.portal.update.save_draft', {
+      portalLinkId: link.link.id,
+      title: PORTAL_TITLE,
+      bodyMd: PORTAL_BODY,
+      aiAssisted: true,
+      sourceMeetingId: meetingId,
+    });
+    return saved.update.id;
+  };
+  const portalRow = (id: string) =>
+    sqlAdmin<{ title: string; body_md: string; status: string }>('SELECT title, body_md, status FROM ludy_projects.portal_update WHERE org_id = $1 AND id = $2', [orgId, id]).then((r) => r[0]);
 
   it('delete clears unedited deal-update note (even after status change) and keeps edited, action-item, triage-accepted, other-meeting, and other-org tasks (#6245)', async () => {
     const gone = await seedMeeting();
@@ -528,7 +589,7 @@ suite('the copies of a meeting in roadmap signals and triage items (#6037)', () 
     await noCanaryInAudit();
   });
 
-  it('owner delete, redaction, text shred, draft shred, and archive replay each clear the deal-update note and audit counts only (#6245)', async () => {
+  it('owner delete, redaction, text shred and archive replay each clear the deal-update note, the draft shred leaves it, and audit counts only (#6245, #7594)', async () => {
     // 1) Owner's compliance delete (not the recorder).
     const byAttendee = await seedMeeting('attendee');
     const ownerDelTask = await seedDealUpdateTask(byAttendee, { recorder: 'attendee' });
@@ -563,8 +624,9 @@ suite('the copies of a meeting in roadmap signals and triage items (#6037)', () 
     await exec('recorder', 'meetings.summary.save', { meetingId: draftDue, summary: 'Bản nháp quá hạn sau khi cập nhật.', decisions: ['Chốt'] });
     await sqlAdmin("UPDATE ludy_meetings.meeting_result SET created_at = now() - interval '31 days' WHERE org_id = $1 AND meeting_id = $2 AND stage = 'draft'", [orgId, draftDue]);
     expect(await worker.execute('meetings.retention.shred', { meetingId: draftDue, kind: 'draft' }, { actor: SYSTEM, orgId })).toMatchObject({ applied: true });
-    expect((await taskRow(draftTask))?.description).toBeNull();
-    expect((await audit('meetings.retention.shred', draftDue))[0]?.detail).toMatchObject({ applied: true, clearedCopies: 1 });
+    // The note is made from published minutes, so the draft purge leaves it (#7594); it counts no cleared copy.
+    expect((await taskRow(draftTask))?.description).toContain(CANARY);
+    expect((await audit('meetings.retention.shred', draftDue))[0]?.detail).toMatchObject({ applied: true, clearedCopies: 0 });
 
     // 4) Text retention purge (kind: 'text').
     const textDue = await seedMeeting();
