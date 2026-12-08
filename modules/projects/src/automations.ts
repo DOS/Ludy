@@ -20,6 +20,8 @@ import {
   formatProjectTaskKey,
   normalizeSafeHttpsAutomationUrl,
   tableWrite,
+  isProjectAutomationMeetingTrigger,
+  projectAutomationMeetingRuleProblem,
   zProjectAutomationDispatchInput,
   zProjectAutomationDraftRuleInput,
   zProjectAutomationProposalApproveResult,
@@ -376,6 +378,10 @@ async function validateRuleReferences(
 
   for (const action of actions) {
     if (action.type === 'set_column') columnIds.add(action.columnId);
+    if (action.type === 'create_task') {
+      if (action.columnId) columnIds.add(action.columnId);
+      if (action.assignUserId) userIds.add(action.assignUserId);
+    }
     if (action.type === 'add_label' || action.type === 'remove_label') labelIds.add(action.labelId);
     if (action.type === 'assign_member' && action.userId) userIds.add(action.userId);
     if (action.type === 'notify_member') {
@@ -935,6 +941,69 @@ async function createSubtasksInsideDispatch(
   return titles.length;
 }
 
+// The task a `create_task` action makes (#7090): a new human-free task in the rule's project, with the title, priority, column and assignee the rule holds and nothing from the event that started it.
+// It is made in the same transaction as the run row, so a rule that fails leaves no task, and the run's idempotency key (rule, event) means one task per event.
+async function createRuleTaskInsideDispatch(
+  ctx: CommandContext,
+  projectId: string,
+  action: Extract<ProjectAutomationAction, { type: 'create_task' }>,
+): Promise<string> {
+  const columns = await loadProjectColumns(ctx.trx, ctx.orgId, projectId, false);
+  let status: TaskStatus = 'todo';
+  let columnId: string | null = null;
+  if (action.columnId) {
+    const found = columns.find((c) => c.id === action.columnId);
+    if (!found) throw new DomainError('COLUMN_NOT_FOUND', 404, 'Không tìm thấy cột trên bảng dự án');
+    columnId = found.id;
+    status = found.taskStatus as TaskStatus;
+  } else if (columns.length > 0) {
+    columnId = resolveTaskColumnId(columns, null, 'todo');
+  }
+  let assigneePositionId: string | null = null;
+  if (action.assignUserId) {
+    assigneePositionId = await resolvePositionForOrgMember(ctx.trx, ctx.orgId, action.assignUserId, null);
+    if (!assigneePositionId) throw new DomainError('POSITION_NOT_FOUND', 404, 'Thành viên chưa có vị trí phù hợp pháp nhân');
+  }
+  const [taskNumber] = await allocateProjectTaskNumbers(ctx.trx, ctx.orgId, projectId, 1, ctx.now);
+  const insertedKernel = await ctx.trx
+    .insertInto('ludy_kernel.task')
+    .values({
+      org_id: ctx.orgId,
+      title: action.title,
+      description: null,
+      kind: 'general',
+      assignee_position_id: assigneePositionId,
+      parent_task_id: null,
+      source: 'event',
+      source_ref: JSON.stringify({ type: 'projects.automation_rule' }),
+      created_by_type: 'system',
+      created_by_id: null,
+      created_by_run: null,
+      status,
+      legal_entity_id: null,
+      tainted: false,
+    })
+    .returning('id')
+    .executeTakeFirstOrThrow();
+  await ctx.trx
+    .insertInto('ludy_projects.project_task')
+    .values({
+      org_id: ctx.orgId,
+      project_id: projectId,
+      task_id: insertedKernel.id,
+      task_number: taskNumber ?? null,
+      column_id: columnId,
+      priority: action.priority ?? 'none',
+      issue_type: 'task',
+      milestone_id: null,
+      parent_project_task_id: null,
+      added_by: null,
+      created_at: ctx.now,
+    })
+    .execute();
+  return insertedKernel.id;
+}
+
 async function applyStatusTransitionInsideDispatch(
   ctx: CommandContext,
   projectId: string,
@@ -1064,6 +1133,9 @@ export const projectAutomationRuleCreate = defineCommand({
     const project = await loadProject(ctx.trx, ctx.orgId, input.projectId, true);
     assertNotArchived(project);
     assertCanManage(ctx, project, userId);
+
+    const meetingProblem = projectAutomationMeetingRuleProblem(input.triggerEvent, input.conditions, input.actions);
+    if (meetingProblem) throw invalidRule('Quy tắc bắt đầu từ cuộc họp không có điều kiện và chỉ chạy: tạo việc, thông báo, webhook hoặc đánh thức agent');
 
     const normalizedActions = await validateRuleReferences(ctx, project, input.conditions, input.actions);
 
@@ -1209,6 +1281,8 @@ export const projectAutomationRuleUpdate = defineCommand({
 
     const nextConditions = input.conditions ?? asArray<ProjectAutomationCondition>(existing.conditions);
     const nextActionsRaw = input.actions ?? asArray<ProjectAutomationAction>(existing.actions);
+    const nextMeetingProblem = projectAutomationMeetingRuleProblem(input.triggerEvent ?? existing.trigger_event, nextConditions, nextActionsRaw);
+    if (nextMeetingProblem) throw invalidRule('Quy tắc bắt đầu từ cuộc họp không có điều kiện và chỉ chạy: tạo việc, thông báo, webhook hoặc đánh thức agent');
     const nextActions = await validateRuleReferences(ctx, project, nextConditions, nextActionsRaw);
     const nextEnabled = input.enabled !== undefined ? input.enabled : Boolean(existing.enabled);
 
@@ -2343,6 +2417,7 @@ export const projectAutomationDispatch = defineCommand({
         .where('project_id', '=', projectRow.id)
         .where('enabled', '=', true)
         .where('trigger_event', '=', triggerEvent)
+        .$if(input.ruleIds !== undefined, (qb) => qb.where('id', 'in', input.ruleIds as string[]))
         .orderBy('position', 'asc')
         .orderBy('created_at', 'asc')
         .orderBy('id', 'asc')
@@ -2405,6 +2480,22 @@ export const projectAutomationDispatch = defineCommand({
         const conditions = asArray<ProjectAutomationCondition>(rule.conditions);
         const actions = asArray<ProjectAutomationAction>(rule.actions);
 
+        // A rule that starts from a meeting has no condition and runs only the actions that need no task (#7090). Rule create and update refuse anything else; a row written another way is refused here, at run time.
+        if (isProjectAutomationMeetingTrigger(triggerEvent) && projectAutomationMeetingRuleProblem(triggerEvent, conditions, actions) !== null) {
+          skippedRuns += 1;
+          await recordAutomationRun(ctx, {
+            projectId: projectRow.id,
+            ruleId: rule.id,
+            taskId: null,
+            triggerEventId: currentTriggerEventId,
+            triggerEvent,
+            depth,
+            status: 'skipped',
+            detail: { reason: 'meeting_rule_not_allowed' },
+          });
+          continue;
+        }
+
         if (!evaluateRuleConditions(conditions, conditionTaskState, fieldValues, input.overdueDays, ctx.now)) {
           skippedRuns += 1;
           // Do not burn the per-(rule, due) idempotency key for threshold rules on task.overdue before overdue_days is reached.
@@ -2461,6 +2552,7 @@ export const projectAutomationDispatch = defineCommand({
         let actionErrorMessage: string | null = null;
         let ruleStatusChanged = false;
         let rulePriorityChanged = false;
+        let createdTaskId: string | null = null;
 
         try {
           if (taskState !== null && hasMutatingAction) {
@@ -2646,6 +2738,11 @@ export const projectAutomationDispatch = defineCommand({
                 executedActions.push('move_to_next_cycle');
                 break;
               }
+              case 'create_task': {
+                createdTaskId = await createRuleTaskInsideDispatch(ctx, projectRow.id, action);
+                executedActions.push('create_task');
+                break;
+              }
               case 'notify_member': {
                 const recipients = new Set<string>();
                 if (action.target === 'assignee' && taskState?.assigneeUserId) {
@@ -2695,6 +2792,8 @@ export const projectAutomationDispatch = defineCommand({
                 break;
               }
               case 'wake_mcp_agent': {
+                // No wake is sent for a meeting event yet (#7090): the wake body of an MCP agent has a fixed list of triggers.
+                if (isProjectAutomationMeetingTrigger(triggerEvent)) break;
                 ruleWakes.push({
                   runId: '',
                   projectId: projectRow.id,
@@ -2773,12 +2872,12 @@ export const projectAutomationDispatch = defineCommand({
         const runId = await recordAutomationRun(ctx, {
           projectId: projectRow.id,
           ruleId: rule.id,
-          taskId: taskState?.taskId ?? targetTaskId,
+          taskId: taskState?.taskId ?? targetTaskId ?? createdTaskId,
           triggerEventId: currentTriggerEventId,
           triggerEvent,
           depth,
           status: 'applied',
-          detail: { actions: executedActions },
+          detail: { actions: executedActions, ...(input.meetingId ? { meetingId: input.meetingId } : {}), ...(input.actionItemId ? { actionItemId: input.actionItemId } : {}) },
         });
 
         if (runId) {
@@ -2888,6 +2987,8 @@ export const projectAutomationDispatch = defineCommand({
       projectId: projectRow.id,
       triggerEvent: input.triggerEvent,
       triggerEventId: input.triggerEventId,
+      ...(input.meetingId ? { meetingId: input.meetingId } : {}),
+      ...(input.actionItemId ? { actionItemId: input.actionItemId } : {}),
       depth: input.depth,
       evaluated,
       applied,
@@ -3040,6 +3141,17 @@ export const projectAutomationSimulate = defineQuery({
     userOf(ctx.actor);
     const project = await loadProject(ctx.trx, ctx.orgId, input.projectId, false);
     const now = new Date();
+
+    // A meeting event starts from a meeting, not from a task: there is no open task for a rule to match, so the dry run lists none and shows only the actions it would run (#7090).
+    if (isProjectAutomationMeetingTrigger(input.triggerEvent)) {
+      return {
+        evaluatedCount: 0,
+        matchedCount: 0,
+        truncated: false,
+        matches: [],
+        plannedActions: input.actions.map((action) => ({ type: action.type, tier: simulateActionTier(action.type) })),
+      };
+    }
 
     const [bindingRow, rawTaskRows] = await Promise.all([
       ctx.trx

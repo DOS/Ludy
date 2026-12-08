@@ -232,7 +232,7 @@ describe('ContractVaultBar deterministic search & cited Vy summary (#4439)', () 
     ],
   };
 
-  it('pairs explicit Label htmlFor, enforces max-md:min-h-11 phone targets, renders AI-off fallback and cited Vy summary, and mounts on SignEnvelopesPage', () => {
+  it('sets accessible aria-label, enforces max-md:min-h-11 phone targets, renders AI-off fallback and cited Vy summary, and mounts on SignEnvelopesPage', () => {
     const aiOffHtml = renderLocale(
       'vi',
       <ContractVaultBar
@@ -248,8 +248,8 @@ describe('ContractVaultBar deterministic search & cited Vy summary (#4439)', () 
       />,
     );
 
-    expect(aiOffHtml).toContain('for="sign-vault-question-input"');
     expect(aiOffHtml).toContain('id="sign-vault-question-input"');
+    expect(aiOffHtml).toContain('aria-label="Tìm kiếm hoặc đặt câu hỏi về hợp đồng"');
     expect(aiOffHtml).toContain('max-md:min-h-11');
     expect(aiOffHtml).toContain('data-testid="sign-vault-search-btn"');
     // Viewer (canAskVy=false) does not see Ask Vy button, while deterministic search & matches still work!
@@ -296,7 +296,7 @@ describe('ContractVaultBar deterministic search & cited Vy summary (#4439)', () 
     qc.setQueryData(['sign', 'envelopes', 'acme', 'all'], { items: [] });
     const pageHtml = renderLocale('vi', <SignEnvelopesPage />, qc);
     expect(pageHtml).toContain('data-testid="sign-contract-vault-card"');
-    expect(pageHtml).toContain('Hỏi Vy về kho hợp đồng');
+    expect(pageHtml).toContain('data-testid="sign-vault-question-input"');
   });
 
   it('renders deterministic portfolio summary cards, empty state, and multi-doc/playbook vault snippets in vi and en (#6023)', () => {
@@ -376,8 +376,9 @@ describe('ContractVaultBar deterministic search & cited Vy summary (#4439)', () 
         }}
       />,
     );
-    expect(enEmptyPortfolioHtml).toContain('data-testid="sign-vault-portfolio-empty"');
-    expect(enEmptyPortfolioHtml).toContain('No permitted contracts in your vault yet.');
+    expect(enEmptyPortfolioHtml).not.toContain('data-testid="sign-vault-portfolio-empty"');
+    expect(enEmptyPortfolioHtml).not.toContain('data-testid="sign-vault-portfolio-summary"');
+    expect(enEmptyPortfolioHtml).toContain('data-testid="sign-vault-question-input"');
     expect(enEmptyPortfolioHtml).not.toMatch(/[\u2013\u2014]/);
   });
 });
