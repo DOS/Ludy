@@ -10,6 +10,7 @@
 import { randomUUID } from 'node:crypto';
 import { sesProviderIdsFromRefs } from '@ludy/kernel';
 import {
+  EMAIL_PROVIDER,
   FOLLOWUP_MAIL_SOURCE,
   FOLLOWUP_REPLIES_MAX,
   FOLLOWUP_REPLY_ITEMS_MAX,
@@ -57,8 +58,15 @@ async function requireRecorder(trx: QueryContext['trx'] | CommandContext['trx'],
   return meeting;
 }
 
-async function hasInboxEmailAccess(trx: QueryContext['trx'] | CommandContext['trx']): Promise<boolean> {
-  const access = await sql<{ ok: boolean }>`SELECT ludy_kernel.conversation_access('email', NULL::uuid, false) AS ok`.execute(trx);
+// Whether the caller may read the org's email threads in Hộp thư. The database's own rule (`conversation_access`) answers per channel connection: owners and admins always, a member who holds the permission to
+// read direct conversations when no channel limit is set for them, and a member LIMITED to some channels only for those. A limited member is false for a NULL connection, yet reads the threads of the email
+// connection they were given (#7510), so the probe asks about the org's email connection too, never the other way round: it widens nothing the row security would not show.
+async function hasInboxEmailAccess(trx: QueryContext['trx'] | CommandContext['trx'], orgId: string): Promise<boolean> {
+  const access = await sql<{ ok: boolean }>`
+    SELECT (ludy_kernel.conversation_access('email', NULL::uuid, false)
+            OR EXISTS (SELECT 1 FROM ludy_kernel.channel_connection c
+                        WHERE c.org_id = ${orgId}::uuid AND c.provider = ${EMAIL_PROVIDER} AND c.status <> 'revoked'
+                          AND ludy_kernel.conversation_access('email', c.id, false))) AS ok`.execute(trx);
   return access.rows[0]?.ok === true;
 }
 
@@ -171,7 +179,7 @@ async function loadFollowupMailAndIdentities(
 
   // The Inbox's own row security hides email threads from a member who may not read them (owner and admin, or the permission to read direct conversations): ask it, and say so
   // rather than answer "no reply" from a lookup that could see nothing.
-  if (!(await hasInboxEmailAccess(trx))) {
+  if (!(await hasInboxEmailAccess(trx, orgId))) {
     return { addresses, inboxAccess: false, sent, addressOfIdentity: new Map(), firstMailAt: null, idKeys: [], sesPatterns: [] };
   }
 
@@ -305,7 +313,7 @@ export const followupReplyStatus = defineQuery({
     if (!isSummaryEnabled()) {
       return zFollowupReplyStatus.parse({ meetingId: input.meetingId, enabled: false, reason: 'off' });
     }
-    if (!(await hasInboxEmailAccess(ctx.trx))) {
+    if (!(await hasInboxEmailAccess(ctx.trx, ctx.orgId))) {
       return zFollowupReplyStatus.parse({ meetingId: input.meetingId, enabled: false, reason: 'no_inbox_access' });
     }
     if (!(await isConversationAutoDraftEnabled(ctx))) {
@@ -340,7 +348,7 @@ function followupReplyFactsQuery(messagesMax: number) {
         throw new DomainError('FOLLOWUP_REPLY_AUTO_DRAFT_OFF', 422, 'AI reading customer messages is turned off for this organization');
       }
 
-      if (!(await hasInboxEmailAccess(ctx.trx))) {
+      if (!(await hasInboxEmailAccess(ctx.trx, ctx.orgId))) {
         return zFollowupReplyFacts.parse({ meetingId: input.meetingId, language, inboxAccess: false, items: [], replies: [] });
       }
 
@@ -356,6 +364,20 @@ function followupReplyFactsQuery(messagesMax: number) {
         .orderBy('id')
         .limit(FOLLOWUP_REPLY_ITEMS_MAX)
         .execute();
+
+      // Items past the cap are not read; the panel says how many were left out (#7509), so a "No word yet" is never read as covering them.
+      let itemsCut = 0;
+      if (rawItems.length >= FOLLOWUP_REPLY_ITEMS_MAX) {
+        const total = await ctx.trx
+          .selectFrom('ludy_meetings.action_item')
+          .select((eb) => eb.fn.countAll<string>().as('n'))
+          .where('org_id', '=', ctx.orgId)
+          .where('meeting_id', '=', input.meetingId)
+          .where('stage', '=', 'published')
+          .where('status', 'in', ['suggested', 'accepted'])
+          .executeTakeFirst();
+        itemsCut = Math.max(0, Number(total?.n ?? 0) - rawItems.length);
+      }
 
       const candidates = rawItems.flatMap((row) => {
         const title = clip(followupClean(row.title, true), 300);
@@ -448,14 +470,24 @@ function followupReplyFactsQuery(messagesMax: number) {
       }
 
       // Keep replies that carry at least one current item, plus any reply from the same address (with itemIds: []) so newerReplyOfSameAddress still sees a newer retraction.
-      const replies: FollowupReplyFacts['replies'] = [];
-      const carriedItemSet = new Set<string>();
-      for (const reply of matchedReplies) {
-        if (replies.length >= FOLLOWUP_REPLY_MESSAGES_MAX) break;
-        if (reply.itemIds.length === 0 && !addressesWithKeptReply.has(reply.address)) continue;
-        replies.push(reply);
-        for (const id of reply.itemIds) carriedItemSet.add(id);
+      // The cap goes to the newest reply of each address first, then to the rest newest first (#7509): a meeting sent to 15 people is not read as 10 replies from the busiest few, with the quiet ones'
+      // newest answer cut. What the cap left out is counted, and the panel says so.
+      const eligible = matchedReplies.filter((reply) => reply.itemIds.length > 0 || addressesWithKeptReply.has(reply.address));
+      const chosen = new Set<string>();
+      const newestOfAddress = new Set<string>();
+      for (const reply of eligible) {
+        if (newestOfAddress.has(reply.address)) continue;
+        newestOfAddress.add(reply.address);
+        if (chosen.size < FOLLOWUP_REPLY_MESSAGES_MAX) chosen.add(reply.id);
       }
+      for (const reply of eligible) {
+        if (chosen.size >= FOLLOWUP_REPLY_MESSAGES_MAX) break;
+        chosen.add(reply.id);
+      }
+      const replies: FollowupReplyFacts['replies'] = eligible.filter((reply) => chosen.has(reply.id));
+      const repliesCut = eligible.length - replies.length;
+      const carriedItemSet = new Set<string>();
+      for (const reply of replies) for (const id of reply.itemIds) carriedItemSet.add(id);
       if (carriedItemSet.size === 0) {
         return zFollowupReplyFacts.parse({ meetingId: input.meetingId, language, inboxAccess: true, items: [], replies: [] });
       }
@@ -464,7 +496,15 @@ function followupReplyFactsQuery(messagesMax: number) {
         .filter((item) => carriedItemSet.has(item.id))
         .map(({ id, title, who, when }) => ({ id, title, who, when }));
 
-      return zFollowupReplyFacts.parse({ meetingId: input.meetingId, language, inboxAccess: true, items, replies });
+      return zFollowupReplyFacts.parse({
+        meetingId: input.meetingId,
+        language,
+        inboxAccess: true,
+        items,
+        replies,
+        ...(itemsCut > 0 ? { itemsCut } : {}),
+        ...(repliesCut > 0 ? { repliesCut } : {}),
+      });
     },
   });
 }
@@ -482,7 +522,7 @@ export const followupReplyStart = defineCommand({
     const userId = userOf(ctx.actor);
     if (!isSummaryEnabled()) throw new DomainError('SUMMARY_OFF', 422, 'Vy is not turned on here');
     await requireRecorder(ctx.trx, ctx.orgId, input.meetingId, userId);
-    if (!(await hasInboxEmailAccess(ctx.trx))) {
+    if (!(await hasInboxEmailAccess(ctx.trx, ctx.orgId))) {
       throw new DomainError('FOLLOWUP_REPLY_NO_INBOX', 403, 'You do not have permission to read customer email threads');
     }
     if (!(await isConversationAutoDraftEnabled(ctx))) {

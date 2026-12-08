@@ -34,6 +34,16 @@ describe('splitQuoted', () => {
     expect(middle.quoted).toBe('');
   });
 
+  // #7511: the cut at the first line (nothing above the quote) shows the mail whole, and "> quoted" lines mixed into the fresh text stay with it until a real quote header starts the history.
+  it('shows a mail whole when the quote begins on its first line, and keeps interleaved "> " lines in the fresh text above a quote header', () => {
+    const headerFirst = 'On Tue, 3 Nov 2026 at 09:00, Shop <shop@x.test> wrote:\n> Giá 25.000';
+    expect(splitQuoted(headerFirst)).toEqual({ fresh: headerFirst, quoted: '' });
+    expect(splitQuoted('-- \nNguyễn Văn A\n0912345678')).toEqual({ fresh: '-- \nNguyễn Văn A\n0912345678', quoted: '' });
+    const interleaved = splitQuoted('> dòng trích 1\nTrả lời xen kẽ.\n> dòng trích 2\nVà thêm một dòng nữa.\n\nOn Tue, 3 Nov 2026 at 09:00, Shop <shop@x.test> wrote:\n> Giá 25.000');
+    expect(interleaved.fresh).toBe('> dòng trích 1\nTrả lời xen kẽ.\n> dòng trích 2\nVà thêm một dòng nữa.');
+    expect(interleaved.quoted).toContain('Giá 25.000');
+  });
+
   it('stays fast on a mail of thousands of quote lines', () => {
     const started = Date.now();
     const body = `${'> trích dẫn\n'.repeat(10_000)}một dòng thường`;

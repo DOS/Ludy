@@ -183,6 +183,16 @@ function FollowupRepliesList({
                   {t('vy.dropped', { count: vyAnswer.dropped })}
                 </p>
               )}
+              {vyAnswer.itemsCut !== undefined && (
+                <p className="text-xs text-muted-foreground" data-testid="followup-replies-vy-items-cut">
+                  {t('vy.cutItems', { count: vyAnswer.itemsCut })}
+                </p>
+              )}
+              {vyAnswer.repliesCut !== undefined && (
+                <p className="text-xs text-muted-foreground" data-testid="followup-replies-vy-replies-cut">
+                  {t('vy.cutReplies', { count: vyAnswer.repliesCut })}
+                </p>
+              )}
               <ul className="space-y-2" data-testid="followup-replies-vy-items">
                 {vyAnswer.items.map((item) => {
                   const variant = item.status === 'confirmed' ? 'success' : item.status === 'disputed' ? 'destructive' : 'outline';
