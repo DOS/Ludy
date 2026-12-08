@@ -3312,6 +3312,20 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
     update: { set: 'name = name' },
     make: (o) => ({ row: { org_id: o.id, id: randomUUID(), code: stockCode(), name: 'RLS matrix', unit: 'cái', stock_account: '156' } }),
   },
+  // #7042 (Optional lot and expiry tracking, Build 14d, step 0; Refs #2525): per-entity stock lot and expiry metadata.
+  // Takes the org's default legal entity via b_legal_entity and SQL default (active = true); owners, admins and members insert and update (column grant, no delete), viewers read only. Lands in PENDING_TABLES before its migration.
+  'ludy_finance.stock_lot': {
+    update: { set: 'note = note' },
+    make: (o) => {
+      const item = randomUUID();
+      return {
+        setup: [
+          { table: 'ludy_finance.stock_item', values: { org_id: o.id, id: item, code: stockCode(), name: 'RLS matrix', unit: 'cái', stock_account: '156' } },
+        ],
+        row: { org_id: o.id, id: randomUUID(), item_id: item, lot_code: stockLotCode() },
+      };
+    },
+  },
   // #2512: a move of stock, append-only (signed quantity, date, its source): tenant roles read and insert, and nothing updates or deletes a move. It takes its item's
   // entity, and the item is seeded with it.
   'ludy_finance.stock_move': {
@@ -3365,20 +3379,6 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
           unit_cost: '10000',
           remaining_value: '50000',
         },
-      };
-    },
-  },
-  // #7042 (Optional lot and expiry tracking, Build 14d, step 0; Refs #2525): per-entity stock lot and expiry metadata.
-  // Takes the org's default legal entity via b_legal_entity and SQL default (active = true); owners, admins and members insert and update (column grant, no delete), viewers read only. Lands in PENDING_TABLES before its migration.
-  'ludy_finance.stock_lot': {
-    update: { set: 'note = note' },
-    make: (o) => {
-      const item = randomUUID();
-      return {
-        setup: [
-          { table: 'ludy_finance.stock_item', values: { org_id: o.id, id: item, code: stockCode(), name: 'RLS matrix', unit: 'cái', stock_account: '156' } },
-        ],
-        row: { org_id: o.id, id: randomUUID(), item_id: item, lot_code: stockLotCode() },
       };
     },
   },
