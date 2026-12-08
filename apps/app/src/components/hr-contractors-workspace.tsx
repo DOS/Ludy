@@ -124,10 +124,12 @@ function ContractorFormPanel({
                 email: form.email.trim() || null,
                 phone: form.phone.trim() || null,
                 notes: form.notes.trim() || null,
+                bankCode: form.bankCode || null,
                 ...(form.nationalId.trim() !== '' ? { nationalId: form.nationalId.trim() } : {}),
               }
-            : {}),
-          bankCode: form.bankCode || null,
+            : form.bankCode !== ''
+              ? { bankCode: form.bankCode }
+              : {}),
           ...(form.taxCode.trim() !== '' ? { taxCode: form.taxCode.trim() } : {}),
           ...(form.bankAccount.trim() !== '' ? { bankAccount: form.bankAccount.trim() } : {}),
         });
