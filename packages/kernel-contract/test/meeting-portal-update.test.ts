@@ -49,7 +49,7 @@ describe('buildDeterministicPortalUpdateDraft (#7194)', () => {
   });
 
   it('catches amounts written other ways (VNĐ, a bare long number, percent in words, a scale after a number word) and a decomposed spelling', () => {
-    const bad = ['Giá 500 VNĐ', 'Chốt giá 500000', 'Giảm 50 phần trăm', 'Giá năm triệu', 'Gửi 10 đô la', 'USD 500', 'Link bit.ly/abc', 'Giá 2 tri\u0323\u0302êu'.normalize('NFD')];
+    const bad = ['Giá 500 VNĐ', 'Chốt giá 500000', 'Giảm 50 phần trăm', 'Giá năm triệu', 'Gửi 10 đô la', 'USD 500', 'Link bit.ly/abc', 'Giá 2 triệu'.normalize('NFD')];
     const draft = buildDeterministicPortalUpdateDraft({ ...base, decisions: bad });
     expect(draft.leftOut).toEqual({ summary: false, lines: bad.length });
     expect(draft.bodyMd).not.toContain('Giá');
