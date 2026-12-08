@@ -218,6 +218,22 @@ suite('org provisioning sweep (#7278)', () => {
     expect(calls.provision).toEqual([sorted[0]]);
   });
 
+  it('does not stop the pass on a plain error of the record step, which is the org\'s own write and not the gateway\'s answer', async () => {
+    const sorted = [...orgs].sort() as [string, string, string, string];
+    for (const org of sorted) await age(org, 0);
+    // The gateway answers every call; only the first org's record write fails with an error that is neither a DomainError nor a validation error.
+    const flaky = {
+      execute: async (name: string, input: unknown, ctx: { orgId: string }) => {
+        if (ctx.orgId === sorted[0]) throw new Error('connection reset');
+        return workerRuntime.execute(name, input, ctx as never);
+      },
+    } as unknown as Runtime;
+    const result = await sweepCoworkerProvisioning({ runtime: flaky, workerDb, port });
+    expect(result.stopped).toBe(false);
+    expect(result).toMatchObject({ provisioned: 3, failed: 1 });
+    expect(calls.provision).toEqual(sorted);
+  });
+
   it('backs off a failing org (5 then 10 minutes) and the whole sweep after a gateway-wide answer', async () => {
     const [a] = orgs as [string];
     await age(a, 0);

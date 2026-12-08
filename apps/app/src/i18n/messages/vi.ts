@@ -29550,6 +29550,9 @@ export const vi = {
         kill_switch: {
           check: 'Kiểm tra công tắc khẩn cấp cho đồng nghiệp AI',
         },
+        provision: {
+          record: 'Ghi nhận cổng AI đã tạo hoặc gỡ agent Gm của tổ chức (đợt quét cấp phát)',
+        },
         thread: {
           archive: 'Lưu trữ cuộc trò chuyện với đồng nghiệp AI',
           create: 'Tạo cuộc trò chuyện mới với đồng nghiệp AI',

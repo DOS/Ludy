@@ -29546,6 +29546,9 @@ export const en = {
         kill_switch: {
           check: 'Check AI coworker kill switches',
         },
+        provision: {
+          record: "Record that the gateway created or removed an organization's Gm agent (provisioning sweep)",
+        },
         thread: {
           archive: 'Archive an AI coworker conversation thread',
           create: 'Create an AI coworker conversation thread',
