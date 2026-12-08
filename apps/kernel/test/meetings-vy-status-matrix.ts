@@ -56,3 +56,28 @@ export async function expectVyStatusReasons(c: {
   expect(await c.status({})).toEqual(is(true, null));
   expect(c.modelCalls()).toBe(calls);
 }
+
+// The click agrees with the box when the AI is paused or spent (#7669): a kill switch of the module and a spent budget of the org each give the calm failed answer with the fixed code, before any model call.
+export async function expectCalmFailedClicks(c: {
+  click: () => Promise<unknown>;
+  failed: unknown;
+  orgId: string;
+  ownerId: string;
+  sql: (text: string, params?: unknown[]) => Promise<unknown>;
+  modelCalls: () => number;
+}): Promise<void> {
+  const calls = c.modelCalls();
+  await c.sql(`INSERT INTO ludy_kernel.kill_switch (org_id, scope, target, engaged_by) VALUES ($1, 'module', 'meetings', $2)`, [c.orgId, c.ownerId]);
+  try {
+    expect(await c.click()).toEqual(c.failed);
+  } finally {
+    await c.sql(`UPDATE ludy_kernel.kill_switch SET released_at = now(), released_by = $2 WHERE org_id = $1 AND released_at IS NULL`, [c.orgId, c.ownerId]);
+  }
+  await c.sql(`INSERT INTO ludy_kernel.budget_policy (org_id, scope, target, monthly_limit, warn_percent, hard_stop, updated_by) VALUES ($1, 'org', '*', 0, 80, true, $2)`, [c.orgId, c.ownerId]);
+  try {
+    expect(await c.click()).toEqual(c.failed);
+  } finally {
+    await c.sql(`DELETE FROM ludy_kernel.budget_policy WHERE org_id = $1 AND scope = 'org' AND target = '*'`, [c.orgId]);
+  }
+  expect(c.modelCalls()).toBe(calls);
+}

@@ -16,7 +16,7 @@ import { Runtime } from '@ludy/kernel-runtime';
 import { meetingsCommands, meetingsQueries, setSummaryEnabled } from '@ludy/mod-meetings';
 import { DraftBudget } from '../src/ai-draft-limit.ts';
 import { meetingVyStatusOf, runMeetingCommitments, type MeetingSummaryDeps } from '../src/member-vy-ports.ts';
-import { expectVyStatusReasons } from './meetings-vy-status-matrix.ts';
+import { expectCalmFailedClicks, expectVyStatusReasons } from './meetings-vy-status-matrix.ts';
 import { TEST_MANIFESTS } from './invariant/fixtures/manifests.ts';
 
 const ADMIN = process.env.LUDY_TEST_ADMIN_URL ?? process.env.CROVE_TEST_ADMIN_URL;
@@ -287,6 +287,15 @@ suite('the recorder\'s Vy commitments route (#3954)', () => {
     } finally {
       await exec('owner', 'kernel.member.permission.set', { userId: users.recorder, permission: 'vy.use', allowed: null });
     }
+    // Paused or spent: the click is the calm failed answer with the fixed code, and the model is not called.
+    await expectCalmFailedClicks({
+      click: () => ask('recorder', meetingId),
+      failed: { state: 'failed', errorCode: 'AI_BUDGET_EXHAUSTED', speakers: [], dropped: 0 },
+      orgId,
+      ownerId: users.owner as string,
+      sql: (text, params) => sqlAdmin(text, params),
+      modelCalls: () => modelCalls,
+    });
   });
 
 });
