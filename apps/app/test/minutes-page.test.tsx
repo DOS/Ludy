@@ -106,8 +106,11 @@ describe('the shared minutes page (#4822)', () => {
     const vi = renderPage('vi', page({ leftOut: 2 }));
     expect(vi).toContain('2 việc khác không hiển thị ở đây vì có chứa thông tin liên hệ.');
     for (const html of [one, vi]) expect(html).not.toMatch(/[–—]/);
-    // The note stands under an empty list too: every item may have been left out.
-    expect(renderPage('en', page({ actionItems: [], leftOut: 2 }))).toContain('2 more action items are not shown here');
+    // Every item left out: only the note, never "no action items were assigned"; and with nothing left out an empty list still says so.
+    const allOut = renderPage('en', page({ actionItems: [], leftOut: 2 }));
+    expect(allOut).toContain('2 more action items are not shown here');
+    expect(allOut).not.toContain('No action items were assigned');
+    expect(renderPage('en', page({ actionItems: [], leftOut: 0 }))).toContain('No action items were assigned');
   });
 
   it('says it is read-only and offers print, not a form, an edit or an account', () => {

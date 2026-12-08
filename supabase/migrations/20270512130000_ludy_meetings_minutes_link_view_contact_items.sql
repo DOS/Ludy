@@ -79,7 +79,7 @@ BEGIN
             ORDER BY a.transcript_seconds NULLS LAST, a.id LIMIT 100) i), '[]'::jsonb),
     -- How many published items were left out because their title holds a phone number, an email or a link (flag contact_in_title): a count and never their text (#7589).
     'leftOut', (
-      SELECT pg_catalog.least(pg_catalog.count(*), 100)::integer
+      SELECT LEAST(pg_catalog.count(*), 100)::integer
       FROM ludy_meetings.action_item a
       WHERE a.org_id = v_link.org_id AND a.meeting_id = v_link.meeting_id AND a.stage = 'published'
         AND pg_catalog.jsonb_exists(a.flags, 'contact_in_title')),

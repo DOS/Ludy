@@ -383,7 +383,7 @@ suite("a member's minutes webhook (A6, #3164)", () => {
     await setHook('recorder', ['title']);
   });
 
-  it('leaves an action item with a phone number, an email or a link out of the payload and still sends a clean one (#7589)', async () => {
+  it('leaves an action item with a phone number, an email or a link, or with the stored flag, out of the payload and still sends a clean one (#7589)', async () => {
     await setHook('recorder', ['title', 'summary', 'decisions', 'action_items']);
     const meetingId = await seedPublishable('recorder', 'Họp có liên hệ');
     for (const title of ['Gọi anh Nam 0912345678', 'Gửi báo giá cho nam@example.com', 'Xem https://example.com/bao-gia-rieng']) {
@@ -392,9 +392,14 @@ suite("a member's minutes webhook (A6, #3164)", () => {
         [orgId, randomUUID(), meetingId, title],
       );
     }
+    // A title the rule does not flag today, carrying the stored flag (set by an earlier version of the rule): it stays out too, as the other readers go by the stored flag.
+    await sqlAdmin(
+      `INSERT INTO ludy_meetings.action_item (org_id, id, meeting_id, title, who_drafted, when_drafted, stage, status, tainted, flags) VALUES ($1, $2, $3, 'Gửi báo giá cho anh Nam', 'Lan', 'thứ sáu', 'draft', 'suggested', false, '["contact_in_title"]'::jsonb)`,
+      [orgId, randomUUID(), meetingId],
+    );
     await publish('recorder', meetingId);
     const body = (await deliveries(meetingId))[0]?.body as { data: { action_items: Array<{ text: string }> } };
-    // The two clean items of the seed stay; the three with a contact detail do not go to the receiver.
+    // The two clean items of the seed stay; the three with a contact detail and the one with a stored flag do not go to the receiver.
     expect(body.data.action_items.map((i) => i.text).sort()).toEqual(['Gửi báo giá cho khách', 'Kiểm kho']);
     const text = JSON.stringify(body);
     for (const secret of ['0912345678', 'nam@example.com', 'example.com']) expect(text, secret).not.toContain(secret);

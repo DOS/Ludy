@@ -121,7 +121,8 @@ export function MinutesPageView({ view, onRetry }: { view: MinutesView; onRetry?
               {t('actions')}
             </h2>
             {page.actionItems.length === 0 ? (
-              <p className="text-muted-foreground">{t('noActions')}</p>
+              // Every item left out for holding a contact detail: only the note below says so, not "no action items were assigned", which would be untrue.
+              page.leftOut === 0 && <p className="text-muted-foreground">{t('noActions')}</p>
             ) : (
               <ul role="list" className="divide-y divide-border border-y border-border" data-testid="minutes-actions">
                 {page.actionItems.map((a, i) => (
