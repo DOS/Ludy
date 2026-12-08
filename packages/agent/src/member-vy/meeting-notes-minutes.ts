@@ -20,6 +20,8 @@ import { GLOSSARY_LINE, glossaryTerms, spellGlossary } from './glossary.ts';
 import { foldTitleText } from './meeting-chapters.ts';
 import { claimsGrounded, hasShownContact as hasNotesContact, quotesGrounded } from './meeting-grounding.ts';
 import { numbersIn } from './meeting-summary.ts';
+import { datesOrWeekdaysDiffer } from './meeting-translation-dates.ts';
+import { negationFlippedAgainst } from './translation-negation.ts';
 import type { BoundPorts } from './ports.ts';
 import { runFeature } from './run-feature.ts';
 
@@ -182,12 +184,17 @@ function isPlainObject(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
 
-function isGroundedText(cleanText: string, citedText: string, citedHasMoneyScale: boolean): boolean {
+// `polarity` is asked for a text that rests on ONE typed note line (a decision, an item title), where a dropped or added negation ("chưa chốt" written as "đã chốt", #7181) can be compared with
+// that line; a summary sentence rests on the notes as a whole and a "who" or "when" is a name or a date, so they are not asked. A numeric date written day and month swapped, or a weekday the
+// cited text does not hold, is looked at for every text (the digit rule below compares figures as a set, so "5/3" passes against "3/5").
+function isGroundedText(cleanText: string, citedText: string, citedHasMoneyScale: boolean, polarity: boolean): boolean {
   if (hasNotesContact(cleanText)) return false;
   if (hasAutonomousActionDirective(cleanText)) return false;
   if (hasPromptMarkupLeak(cleanText)) return false;
   if (!citedHasMoneyScale && hasUngroundedMoneyOrScaleWords(cleanText)) return false;
   if (!claimsGrounded(cleanText, citedText)) return false;
+  if (datesOrWeekdaysDiffer(citedText, cleanText)) return false;
+  if (polarity && negationFlippedAgainst(citedText, cleanText)) return false;
   return numbersGrounded(cleanText, citedText);
 }
 
@@ -254,11 +261,12 @@ function cleanAndCheckText(
   glossary: readonly string[],
   minLen: number,
   maxLen: number,
+  polarity = false,
 ): string | null {
   if (hasRawControls(raw)) return null;
   const cleaned = spellGlossary(cleanLine(raw), glossary);
   if (cleaned.length < minLen || cleaned.length > maxLen) return null;
-  if (!isGroundedText(cleaned, citedText, citedHasMoneyScale)) return null;
+  if (!isGroundedText(cleaned, citedText, citedHasMoneyScale, polarity)) return null;
   return cleaned;
 }
 
@@ -428,6 +436,7 @@ export function checkNotesMinutes(
         glossary,
         NOTES_MINUTES_LIMITS.sentenceMin,
         NOTES_MINUTES_LIMITS.decisionMax,
+        true,
       );
       if (checked === null) {
         dropped += 1;
@@ -464,6 +473,7 @@ export function checkNotesMinutes(
         glossary,
         NOTES_MINUTES_LIMITS.sentenceMin,
         NOTES_MINUTES_LIMITS.itemTitleMax,
+        true,
       );
       if (checkedTitle === null) {
         dropped += 1;
