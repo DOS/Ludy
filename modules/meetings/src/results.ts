@@ -383,7 +383,14 @@ export const resultPublish = defineCommand({
     }
     // The items the recorder accepted in the draft are the meeting's own action items and are shared with it (#7522): the tenant role's update policy covers suggested items only, so a recorder-only database function
     // moves them (it locks them, refuses one still unread and returns ids, never text); their text is read back below, as the recorder, once they are published. The same transaction holds both moves.
-    const acceptedIds = (await sql<{ item_id: string }>`SELECT item_id FROM ludy_meetings.action_item_publish_accepted(${input.meetingId}::uuid)`.execute(ctx.trx)).rows.map((r) => r.item_id);
+    let acceptedIds: string[];
+    try {
+      acceptedIds = (await sql<{ item_id: string }>`SELECT item_id FROM ludy_meetings.action_item_publish_accepted(${input.meetingId}::uuid)`.execute(ctx.trx)).rows.map((r) => r.item_id);
+    } catch (error: unknown) {
+      // The unread check above refuses first; a tainted accepted item that appears between that check and the lock is the same refusal.
+      if (error instanceof Error && error.message.includes('MEETINGS_DRAFT_NOT_REVIEWED')) throw new DomainError('DRAFT_NOT_REVIEWED', 409, 'Read the draft Vy wrote before sharing it');
+      throw error;
+    }
     const acceptedRows =
       acceptedIds.length === 0
         ? []
