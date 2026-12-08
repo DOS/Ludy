@@ -4,7 +4,7 @@
 import { randomUUID } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import pg from 'pg';
-import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createDb, createPool } from '@ludy/db';
 import { migrate, setRolePasswords } from '@ludy/db/migrate';
 import { createOrg, kernelCommands, kernelQueries, upsertIdentity } from '@ludy/kernel';
@@ -507,5 +507,89 @@ suite('the next meeting proposed from the minutes (#6186)', () => {
     await exec('rec', 'meetings.meeting.delete', { meetingId: mDel });
     expect(await eventTitle(otherManualDel)).toBe('Lịch khác lúc xóa');
     expect(await eventTitle(recManualDel)).toBe('Họp tiếp');
+  });
+
+  it('lists at most eight open items as the agenda, in the order of the minutes, and none from a draft (#7566)', async () => {
+    const id = await meeting('attendees');
+    const titles = Array.from({ length: 10 }, (_, i) => `Việc mở số ${i + 1}`);
+    await item(id, 'Họp lại với khách A', vnDay(7));
+    for (const title of titles) await item(id, title, null);
+    await item(id, 'Việc nháp không vào chương trình', null, { stage: 'draft' });
+    const s = await status('rec', id);
+    // The first of the minutes is the item that gave the day; then the next seven open ones, never a ninth line and never a draft.
+    expect(s.agenda).toEqual(['Họp lại với khách A', ...titles.slice(0, 7)]);
+    expect(s.agenda).toHaveLength(8);
+    expect(s.agenda).not.toContain('Việc nháp không vào chương trình');
+  });
+
+  it('holds the meeting while the click re-reads the minutes: an item unpublished while the click waits is no longer a day it may add (#7566)', async () => {
+    const id = await meeting('attendees');
+    const day = vnDay(7);
+    const itemId = await item(id, 'Họp lại với khách A', day);
+    const holder = new pg.Client({ connectionString: adminUrl });
+    await holder.connect();
+    try {
+      // Another transaction holds the meeting row, as a redaction or an unpublish does while it runs.
+      await holder.query('BEGIN');
+      await holder.query('SELECT id FROM ludy_meetings.meeting WHERE org_id = $1 AND id = $2 FOR NO KEY UPDATE', [orgId, id]);
+      let answered = false;
+      const click = confirm('rec', id, day).then(
+        (done) => {
+          answered = true;
+          return done;
+        },
+        (error: unknown) => {
+          answered = true;
+          throw error;
+        },
+      );
+      await new Promise((resolve) => setTimeout(resolve, 800));
+      // Without the lock the click would have read the item (still published) and added the block already.
+      expect(answered).toBe(false);
+      await holder.query("UPDATE ludy_meetings.action_item SET stage = 'draft' WHERE org_id = $1 AND id = $2", [orgId, itemId]);
+      await holder.query('COMMIT');
+      expect(await refuses(click)).toBe('NEXT_MEETING_NO_MINUTES');
+    } finally {
+      await holder.query('ROLLBACK').catch(() => undefined);
+      await holder.end();
+    }
+    expect(await blocks('rec')).toEqual([]);
+  });
+
+  it('takes today as the Vietnam day at 17:30 UTC, when it is already tomorrow there: yesterday in Vietnam is not offered and a start already past is refused (#7566)', async () => {
+    const id = await meeting('attendees');
+    await item(id, 'Họp lại ngày hôm qua', '2026-12-08');
+    await item(id, 'Họp lại ngày hôm nay', '2026-12-09');
+    await item(id, 'Họp lại ngày mai', '2026-12-10');
+    // 17:30 UTC on 8 December is 00:30 on 9 December in Vietnam. Only Date is moved: the context tokens are still signed with the real clock the database checks them with.
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime(new Date('2026-12-08T17:30:00Z'));
+    try {
+      expect((await status('rec', id)).candidates.map((c) => c.day)).toEqual(['2026-12-09', '2026-12-10']);
+      expect(await refuses(confirm('rec', id, '2026-12-08'))).toBe('NEXT_MEETING_DATE_INVALID');
+      // 00:15 on the 9th has already passed (it is 00:30 there); 10:00 has not.
+      expect(await refuses(confirm('rec', id, '2026-12-09', { startMinute: 15 }))).toBe('NEXT_MEETING_PAST');
+      const added = await confirm('rec', id, '2026-12-09', { startMinute: 10 * 60 });
+      expect(added.startsAt).toBe('2026-12-09T03:00:00.000Z');
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('leaves the title of a private meeting and the words of its items out of the audit row of the calendar block it adds (#7566)', async () => {
+    const id = await meeting('attendees', [], 'Tiêu đề kín ppyy');
+    const day = vnDay(7);
+    await item(id, 'Họp lại với khách kín rrtt', day);
+    const auditRows = async (command: string): Promise<string[]> =>
+      (await sqlAdmin<{ row: string }>(`SELECT row_to_json(a)::text AS row FROM ludy_kernel.audit_event a WHERE a.org_id = $1 AND a.command = $2`, [orgId, command])).rows.map((r) => r.row);
+    const before = new Set(await auditRows('kernel.calendar.event.add'));
+    await confirm('rec', id, day);
+    const added = (await auditRows('kernel.calendar.event.add')).filter((row) => !before.has(row));
+    // The nested command is audited (so the check below reads something), and holds the fixed words of the block, never the private title or an item's words.
+    expect(added.length).toBeGreaterThan(0);
+    for (const row of added) {
+      expect(row).not.toContain('ppyy');
+      expect(row).not.toContain('rrtt');
+    }
   });
 });

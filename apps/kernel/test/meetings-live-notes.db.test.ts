@@ -765,4 +765,22 @@ suite("live notes as the recorder's own Vy (#3110, L4a-2)", () => {
       await app.execute('meetings.live.stop', { meetingId }, { actor: asUser('recorder'), orgId });
     });
   });
+
+  // #7450: one window of live notes per recorder (a cost bound), and none before audio has arrived. A member of its own (`reader`, who records nothing elsewhere here), so a window an earlier test left running for `recorder` is not in the way.
+  it('refuses to start the live notes of a meeting no audio has arrived for, and of a second meeting while the first is running', async () => {
+    // No piece yet: told so, and nothing is running for it (so the recorder's other meetings are not held back).
+    const silent = await seedMeeting('reader', { pieces: 0 });
+    expect(await refuses(start('reader', silent))).toBe('LIVE_NO_AUDIO');
+    expect(await status('reader', silent)).not.toMatchObject({ state: 'running' });
+    const first = await seedMeeting('reader', { pieces: 3 });
+    const second = await seedMeeting('reader', { pieces: 3 });
+    const { runId } = await start('reader', first);
+    expect(await status('reader', first)).toMatchObject({ state: 'running', runId });
+    // The recorder's other meeting is not started while this window runs, and nothing runs for it.
+    expect(await refuses(start('reader', second))).toBe('LIVE_OTHER_RUNNING');
+    expect(await status('reader', second)).not.toMatchObject({ state: 'running' });
+    // The first meeting's window is still the one running; stopping it leaves the suite as it was.
+    expect(await status('reader', first)).toMatchObject({ state: 'running', runId });
+    expect(await app.execute('meetings.live.stop', { meetingId: first }, { actor: asUser('reader'), orgId })).toMatchObject({ stopped: true });
+  });
 });

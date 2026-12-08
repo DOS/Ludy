@@ -296,6 +296,10 @@ describe('a translation is never a source: the migrations (E1, #3184)', () => {
       'ludy_kernel_org_purge_hr_stage15.sql',
       // #7042 (Build 14d optional lot and expiry tracking): org_purge restates the full table list deleting unreferenced ludy_finance.stock_lot rows ahead of ludy_finance.stock_item.
       'ludy_finance_stock_lot.sql',
+      // #7353 (eSign Slice 15a Folders & Starred): org_purge restates the full table list adding ludy_sign.envelope_star, ludy_sign.envelope_folder, and ludy_sign.folder ahead of ludy_sign.envelope.
+      'ludy_kernel_org_purge_sign_folders.sql',
+      // #7360 (Build 14e-1 marketplace stock write-back): org_purge restates the full table list deleting marketplace_stock_push_item, marketplace_stock_push_batch, and marketplace_stock_listing ahead of marketplace_connection and stock_item.
+      'ludy_finance_marketplace_stock_writeback.sql',
     ]);
   });
 });

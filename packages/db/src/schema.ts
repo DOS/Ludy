@@ -878,6 +878,34 @@ export type MarketplaceConnectionTable = Refine<
   },
   'legal_entity_id'
 >;
+// Marketplace stock write-back (#7360, Build 14e-1, Refs #2525): per-connection SKU listing mapping, digest-bound push batch header, and per-listing push item rows.
+export const MARKETPLACE_STOCK_PUSH_BATCH_STATUSES = ['queued', 'running', 'completed', 'partial', 'failed'] as const;
+export type MarketplaceStockPushBatchStatus = (typeof MARKETPLACE_STOCK_PUSH_BATCH_STATUSES)[number];
+export const MARKETPLACE_STOCK_PUSH_ITEM_STATUSES = ['queued', 'sending', 'succeeded', 'failed', 'ambiguous'] as const;
+export type MarketplaceStockPushItemStatus = (typeof MARKETPLACE_STOCK_PUSH_ITEM_STATUSES)[number];
+export type MarketplaceStockListingTable = Refine<
+  G.FinanceMarketplaceStockListingTable,
+  {
+    legal_entity_id: LegalEntityColumn;
+  },
+  'legal_entity_id'
+>;
+export type MarketplaceStockPushBatchTable = Refine<
+  G.FinanceMarketplaceStockPushBatchTable,
+  {
+    status: Generated<MarketplaceStockPushBatchStatus>;
+    legal_entity_id: LegalEntityColumn;
+  },
+  'legal_entity_id'
+>;
+export type MarketplaceStockPushItemTable = Refine<
+  G.FinanceMarketplaceStockPushItemTable,
+  {
+    status: Generated<MarketplaceStockPushItemStatus>;
+    legal_entity_id: LegalEntityColumn;
+  },
+  'legal_entity_id'
+>;
 export type BankPartyRuleTable = Refine<G.FinanceBankPartyRuleTable, { kind: ColumnType<BankPartyRuleKind, BankPartyRuleKind, never>; legal_entity_id: LegalEntityColumn }, 'legal_entity_id'>;
 export type BankAccountRuleTable = Refine<G.FinanceBankAccountRuleTable, { legal_entity_id: LegalEntityColumn }, 'legal_entity_id'>;
 
@@ -2413,6 +2441,9 @@ export const PROJECT_AUTOMATION_TRIGGER_EVENTS = [
   'task.overdue',
   'meeting.minutes_published',
   'meeting.action_item_overdue',
+  'goal.health_changed',
+  'cycle.started',
+  'milestone.completed',
 ] as const;
 export type ProjectAutomationTriggerEvent = (typeof PROJECT_AUTOMATION_TRIGGER_EVENTS)[number];
 
@@ -2879,6 +2910,16 @@ export type SignEnvelopeTable = Refine<
   }
 >;
 
+export const SIGN_FOLDER_COLORS = ['slate', 'violet', 'blue', 'emerald', 'amber', 'rose'] as const;
+export type SignFolderColor = (typeof SIGN_FOLDER_COLORS)[number];
+
+export type SignFolderTable = Refine<
+  G.SignFolderTable,
+  {
+    color: SignFolderColor | null;
+  }
+>;
+
 export type SignEnvelopeApprovalStepTable = Refine<
   G.SignEnvelopeApprovalStepTable,
   {
@@ -3171,9 +3212,12 @@ type Refined = Tables<{
   'ludy_sign.envelope_comment': SignEnvelopeCommentTable;
   'ludy_sign.envelope_deposit': SignEnvelopeDepositTable;
   'ludy_sign.envelope_document': SignEnvelopeDocumentTable;
+  'ludy_sign.envelope_folder': G.SignEnvelopeFolderTable;
   'ludy_sign.envelope_obligation': SignEnvelopeObligationTable;
   'ludy_sign.envelope_page_text': SignEnvelopePageTextTable;
+  'ludy_sign.envelope_star': G.SignEnvelopeStarTable;
   'ludy_sign.field': SignFieldTable;
+  'ludy_sign.folder': SignFolderTable;
   'ludy_sign.kyc_check': SignKycCheckTable;
   'ludy_sign.member_signature': SignMemberSignatureTable;
   'ludy_sign.org_stamp': SignOrgStampTable;
@@ -3262,6 +3306,9 @@ type Refined = Tables<{
   'ludy_finance.marketplace_column_check': MarketplaceColumnCheckTable;
   'ludy_finance.marketplace_column_profile': MarketplaceColumnProfileTable;
   'ludy_finance.marketplace_connection': MarketplaceConnectionTable;
+  'ludy_finance.marketplace_stock_listing': MarketplaceStockListingTable;
+  'ludy_finance.marketplace_stock_push_batch': MarketplaceStockPushBatchTable;
+  'ludy_finance.marketplace_stock_push_item': MarketplaceStockPushItemTable;
   'ludy_finance.misa_amis_connection': MisaAmisConnectionTable;
   'ludy_finance.misa_amis_match': MisaAmisMatchTable;
   'ludy_finance.misa_amis_match_check': MisaAmisMatchCheckTable;

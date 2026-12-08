@@ -51,6 +51,7 @@ const {
   RedactionReviewContent,
   buildCandidateExcerpt,
   canQueryRedactCandidates,
+  hasDraftActionItem,
   hasRedactableOwnText,
   candidateKey,
   defaultSelectedKeys,
@@ -155,6 +156,17 @@ describe('meeting redaction helpers (#4001 Slice 3)', () => {
     expect(gate({ place: null, labels: [], notesBody: 'Khách muốn giảm giá' })).toBe(true);
     // A reader never queries, whatever text exists.
     expect(canQueryRedactCandidates({ isRecorder: false, hasAnyPublished: true, hasAnyDraftSurface: hasRedactableOwnText({ place: 'x' }) })).toBe(false);
+  });
+
+  // A draft that holds only accepted items still has something to review (#7523): the server scans them and the publish shares them.
+  it('counts an accepted draft action item as a draft surface, so the review opens for it after other things were published', () => {
+    expect(hasDraftActionItem(undefined)).toBe(false);
+    expect(hasDraftActionItem([])).toBe(false);
+    expect(hasDraftActionItem([{ stage: 'published' }])).toBe(false);
+    expect(hasDraftActionItem([{ stage: 'published' }, { stage: 'draft' }])).toBe(true);
+    const accepted = [{ stage: 'draft', status: 'accepted' }];
+    expect(canQueryRedactCandidates({ isRecorder: true, hasAnyPublished: true, hasAnyDraftSurface: hasDraftActionItem(accepted) })).toBe(true);
+    expect(canQueryRedactCandidates({ isRecorder: false, hasAnyPublished: true, hasAnyDraftSurface: hasDraftActionItem(accepted) })).toBe(false);
   });
 
   it('resolves text and speaker context across all 9 publish surfaces', () => {
@@ -487,6 +499,9 @@ describe('meeting redaction SSR components (#4001 Slice 3)', () => {
     // D2, D5, audio/video, D4 disclosures.
     expect(htmlVi).toContain(escapeHtml(viMessages.meetings.redaction.disclosureNoUndo));
     expect(htmlVi).toContain(escapeHtml(viMessages.meetings.redaction.disclosureDropsCopies));
+    // The copy says other members' private Vy results go too (#7524), and no longer claims other members are untouched.
+    expect(viMessages.meetings.redaction.disclosureDropsCopies).toContain('thành viên khác');
+    expect(viMessages.meetings.redaction.disclosureDropsCopies).not.toContain('không ảnh hưởng bản dịch đã công bố hoặc của thành viên khác');
     expect(htmlVi).toContain(escapeHtml(viMessages.meetings.redaction.disclosureMedia));
     expect(htmlVi).toContain(escapeHtml(viMessages.meetings.redaction.disclosureCodeOnly));
     // What is not scanned is said on the screen (#6039), and the place and the rough notes are groups of their own.
@@ -530,6 +545,8 @@ describe('meeting redaction SSR components (#4001 Slice 3)', () => {
     );
     expect(htmlEn).toContain(escapeHtml(en.meetings.redaction.disclosureNoUndo));
     expect(htmlEn).toContain(escapeHtml(en.meetings.redaction.disclosureDropsCopies));
+    expect(en.meetings.redaction.disclosureDropsCopies).toContain('other members asked for');
+    expect(en.meetings.redaction.disclosureDropsCopies).not.toContain('other members and published translations are unaffected');
     expect(htmlEn).toContain(escapeHtml(en.meetings.redaction.disclosureMedia));
     expect(htmlEn).toContain(escapeHtml(en.meetings.redaction.disclosureCodeOnly));
     expect(htmlEn).toContain(escapeHtml(en.meetings.redaction.disclosureNotScanned));

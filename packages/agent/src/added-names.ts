@@ -136,11 +136,24 @@ export interface NameGuardOptions {
  * does not know. The sources are every text the answer may draw a name from (the transcript, the speaker labels, the attendees, the glossary terms, the person's own notes).
  */
 export function nameGuard(sources: readonly string[], options: NameGuardOptions = {}): (text: string) => boolean {
+  const known = wordKnown(sources, options);
+  const gated = options.gatedKnown === true;
+  const prose = options.prose === true;
+  const startsSentence = options.firstWordCounts !== true;
+  const separators = options.headingSeparators === true;
+  return (text) => {
+    if (!prose) return midSentenceCapitals(text).some((word) => !known(word));
+    const { mid, start } = proseWords(text, startsSentence, separators);
+    return mid.some((word) => !known(word)) || (gated && start.some((word) => GIVEN_NAMES.has(norm(word)) && !known(word)));
+  };
+}
+
+// Whether a word is one the sources hold or the fixed list lets through, with the options' folds: what nameGuard and the Title Case check below both ask of a word.
+function wordKnown(sources: readonly string[], options: NameGuardOptions): (word: string) => boolean {
   const seen = new Set(sources.flatMap((source) => wordsOf(source)).map(norm));
   const seenFolded = options.foldMarks ? new Set([...seen].map(fold)) : null;
   // The words of a source that has no tone mark anywhere (a transcript or notes typed without marks): the only words a model's marked spelling may be matched to by their letters.
   const seenUnmarked = options.foldMarks ? new Set(sources.filter((source) => unmarked(source)).flatMap((source) => wordsOf(source)).map(norm)) : null;
-  const startsSentence = options.firstWordCounts !== true;
   const prose = options.prose === true;
   const gated = options.gatedKnown === true;
   // With `gatedKnown`: a Vietnamese time word passes when a source holds a day or month word (either language, short or whole) or a digit, a Vietnamese place syllable when a source holds a place word of either
@@ -151,17 +164,11 @@ export function nameGuard(sources: readonly string[], options: NameGuardOptions 
   const gatedWords = new Set<string>([...(timeOpen ? VI_TIME : []), ...(placeOpen ? VI_PLACE : [])]);
   const alwaysWords = new Set<string>([...EN_TIME, ...EN_PLACE, ...TITLE_WORDS]);
   const listed = (w: string): boolean => (gated ? alwaysWords.has(w) || gatedWords.has(w) : KNOWN_WORDS.has(w));
-  const known = (word: string): boolean => {
+  return (word) => {
     const w = norm(word);
     if (seen.has(w) || listed(w) || (prose && PRODUCT_WORDS.has(w))) return true;
     if (seenFolded === null || seenUnmarked === null) return false;
     return (unmarked(word) && seenFolded.has(fold(word))) || seenUnmarked.has(fold(word));
-  };
-  const separators = options.headingSeparators === true;
-  return (text) => {
-    if (!prose) return midSentenceCapitals(text).some((word) => !known(word));
-    const { mid, start } = proseWords(text, startsSentence, separators);
-    return mid.some((word) => !known(word)) || (gated && start.some((word) => GIVEN_NAMES.has(norm(word)) && !known(word)));
   };
 }
 
@@ -188,3 +195,20 @@ export const headingAddsName = (guard: (text: string) => boolean, heading: strin
 
 /** The same check once: whether `text` adds a name to `sources`. */
 export const addsName = (text: string, sources: readonly string[], options: NameGuardOptions = {}): boolean => nameGuard(sources, options)(text);
+
+/**
+ * A check for a heading in Title Case or ALL CAPS (#7385): headingAddsName does not read such a heading, as its capitals are style, so a name the model made up ("Báo Giá Cho Khách Hoàng Long",
+ * "HỌP VỚI CÔNG TY ABC") passed. Here every capitalised word of two letters or more, the first one and the all-capitals ones included, must be a word of the sources (folded as nameGuard folds), a word of the
+ * fixed list or a small word of a heading ("Với", "For"). A word with a digit ("Q3") is a figure, and the figure checks read it. A heading that is not in Title Case is left to headingAddsName.
+ */
+export function titleCaseUngrounded(sources: readonly string[], options: NameGuardOptions = {}): (heading: string) => boolean {
+  const known = wordKnown(sources, options);
+  return (heading) =>
+    isTitleCase(heading) &&
+    wordsOf(heading).some((w) => {
+      const chars = [...w];
+      const first = chars[0] as string;
+      const capital = first !== first.toLowerCase() && first === first.toUpperCase();
+      return capital && chars.length >= 2 && /\p{L}/u.test(w) && !/\p{Nd}/u.test(w) && !HEADING_FUNCTION_WORDS.has(w.toLowerCase()) && !known(w);
+    });
+}
