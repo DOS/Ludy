@@ -73,3 +73,37 @@ describe('a confirmed badge is checked against its item (#7190)', () => {
     expect(confirmationOffItem(contract, 'Thứ Hai thì được.', 'Thứ Hai thì được')).toBe(true);
   });
 });
+
+describe('a confirmed badge never quotes our own item words (#7534)', () => {
+  const noWord = { n: 1, status: 'no_word', r: null, quote: null };
+
+  it('refuses our own item line, with or without its numbering, owner and day, in either order', () => {
+    expect(confirm(contract, 'Gửi hợp đồng bản cuối (Lan, thứ Sáu)\nKhông được, dời sang tuần sau.', 'Gửi hợp đồng bản cuối (Lan, thứ Sáu)').items[0]).toEqual(noWord);
+    expect(confirm(contract, '| 1. Gửi hợp đồng bản cuối (Lan, thứ Sáu)\nXin lỗi anh.', '1. Gửi hợp đồng bản cuối (Lan, thứ Sáu)').items[0]).toEqual(noWord);
+    expect(confirm(contract, 'Lan thứ Sáu hợp đồng bản cuối gửi', 'Lan thứ Sáu hợp đồng bản cuối gửi').items[0]).toEqual(noWord);
+    // A polite word or a thanks around our own words does not make them the customer's.
+    expect(confirm(contract, 'Gửi hợp đồng bản cuối nhé anh.', 'Gửi hợp đồng bản cuối nhé').items[0]).toEqual(noWord);
+    expect(confirm(contract, 'Cảm ơn anh. Gửi hợp đồng bản cuối.', 'Cảm ơn anh. Gửi hợp đồng bản cuối').items[0]).toEqual(noWord);
+  });
+
+  it('keeps a quote with a word of the customer\'s own, even when it echoes the item', () => {
+    expect(confirm(contract, 'OK, gửi hợp đồng bản cuối.', 'OK, gửi hợp đồng bản cuối').items[0]).toMatchObject({ status: 'confirmed' });
+    expect(confirm(contract, 'Đồng ý với thứ Sáu nhé.', 'Đồng ý với thứ Sáu').items[0]).toMatchObject({ status: 'confirmed' });
+    expect(confirm(contract, 'Vâng, được ạ.', 'Vâng, được ạ').items[0]).toMatchObject({ status: 'confirmed' });
+  });
+
+  it('never touches a disputed badge, and leaves an empty rest to the thanks check', () => {
+    const out = checkFollowupReply(
+      JSON.stringify({ items: [{ n: 1, status: 'disputed', r: 1, quote: 'Gửi hợp đồng bản cuối' }] }),
+      [contract],
+      reply('Gửi hợp đồng bản cuối? Không được.'),
+    );
+    expect(out.items[0]).toMatchObject({ status: 'disputed' });
+    expect(confirmationOffItem(contract, 'Dạ nhé anh.', 'Dạ nhé')).toBe(false);
+  });
+
+  it('reads the owner and the due day of the item as its own words', () => {
+    expect(confirmationOffItem(appendix, 'Hà 20/12 phụ lục giá', 'Hà 20/12 phụ lục giá')).toBe(true);
+    expect(confirmationOffItem(appendix, 'Hà 20/12 phụ lục giá ok', 'Hà 20/12 phụ lục giá ok')).toBe(false);
+  });
+});

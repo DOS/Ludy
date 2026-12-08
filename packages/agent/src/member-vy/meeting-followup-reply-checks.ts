@@ -6,7 +6,9 @@
 //   - the quote writes a figure (a run of digits) that the item's title and due date do not hold ("8 thùng" for an item of 5 crates). A quote with no figure ("OK rồi, gửi qua nhé") still confirms an
 //     item that has one;
 //   - the quote leaves out a negation of its sentence ("Không đồng ý với thứ Sáu" cited as "đồng ý với thứ Sáu"), or starts right after a negation word;
-//   - the quote is a bare thanks ("Cảm ơn anh"), which answers no item.
+//   - the quote is a bare thanks ("Cảm ơn anh"), which answers no item;
+//   - the quote is only our own item words (#7534): every word of it, thanks and polite words aside, is a word of the item's title, owner or due day, so it can be our own mail quoted back and not the
+//     customer's word ("Gửi hợp đồng bản cuối (Lan, thứ Sáu)" under an item of that very line). A quote with a word of its own ("OK", "đồng ý", "được") is not refused.
 // "disputed" is never refused here: a quote that contradicts the item is what a dispute is. Pure and deterministic, no model, no clock; a text the checks cannot read is not refused.
 import { datesOrWeekdaysDiffer } from '../meeting-translation-dates.ts';
 import { negationFlipped } from '../translation-negation.ts';
@@ -59,6 +61,15 @@ function isBareThanks(quote: string, title: string): boolean {
   return rest.length <= 2 && !rest.some((word) => /\d/u.test(word) || titleWords.has(word));
 }
 
+// A quote made only of the item's own words (#7534): what is left after the thanks and the polite words is a non-empty run of words that all appear in the item's title, owner or due day. It may be
+// our own follow-up mail quoted back (an attribution in another locale, a client that quotes with `|`), so it grounds no "confirmed". A word the item does not hold ("ok", "đồng", "được") frees it.
+function isOwnItemWords(item: ReplyItemText, quote: string): boolean {
+  const rest = wordsOf(quote.normalize('NFC').toLowerCase().replace(THANKS, ' ')).filter((word) => !POLITE.has(word));
+  if (rest.length === 0) return false;
+  const own = new Set(wordsOf(`${item.title} ${item.who ?? ''} ${item.when}`));
+  return rest.every((word) => own.has(word));
+}
+
 const stripZeros = (digits: string): string => digits.replace(/^0+(?=\d)/u, '');
 
 // A figure of the quote that the item does not write (compared as written, leading zeros aside).
@@ -67,9 +78,10 @@ function quoteWritesForeignFigure(itemText: string, quote: string): boolean {
   return numbersIn(quote).some((figure) => !held.has(stripZeros(figure)));
 }
 
-/** Whether a quote cited for "confirmed" is refused: it writes a figure the item does not hold or contradicts the item's amount, date or weekday, drops a negation of its sentence, or is a bare thanks. */
+/** Whether a quote cited for "confirmed" is refused: it is only the item's own words, writes a figure the item does not hold or contradicts the item's amount, date or weekday, drops a negation of its sentence, or is a bare thanks. */
 export function confirmationOffItem(item: ReplyItemText, replyText: string, quote: string): boolean {
   if (isBareThanks(quote, item.title)) return true;
+  if (isOwnItemWords(item, quote)) return true;
   if (startsAfterNegation(replyText, quote)) return true;
   const itemText = `${item.title} ${item.when}`;
   if (quoteWritesForeignFigure(itemText, quote)) return true;
