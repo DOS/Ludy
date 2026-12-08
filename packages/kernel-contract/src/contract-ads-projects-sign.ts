@@ -721,6 +721,8 @@ import {
   zSignBrandingSaveResult,
   zSignInviteDraftInput,
   zSignInviteDraftResult,
+  zSignIntakeCheckInput,
+  zSignIntakeCheckResult,
   zSignEnvelopeExtendExpiryInput,
   zSignEnvelopeExtendExpiryResult,
   zSignEnvelopeFolderSetInput,
@@ -1391,6 +1393,7 @@ export const signContract = {
     suggest_logic: oc.input(zSignAiSuggestLogicInput).output(zSignAiSuggestLogicResult),
     post_seal_draft: oc.input(zSignPostSealDraftInput).output(zSignPostSealDraftResult),
     draft_invite: oc.input(zSignInviteDraftInput).output(zSignInviteDraftResult),
+    intake_check: oc.input(zSignIntakeCheckInput).output(zSignIntakeCheckResult),
   },
   acceptance: {
     draft_summary: oc.input(zSignAcceptanceDraftInput).output(zSignAcceptanceDraftResult),
