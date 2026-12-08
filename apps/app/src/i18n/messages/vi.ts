@@ -2115,6 +2115,7 @@ export const vi = {
     empty: 'Bạn chưa thuộc doanh nghiệp nào',
     emptyHint: 'Tạo doanh nghiệp đầu tiên của bạn để bắt đầu.',
     create: 'Tạo doanh nghiệp',
+    add: 'Thêm doanh nghiệp',
     loadError: 'Chưa tải được số liệu của doanh nghiệp này.',
     retry: 'Tải lại',
     social: {
