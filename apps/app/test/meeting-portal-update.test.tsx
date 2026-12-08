@@ -42,7 +42,7 @@ vi.mock('@tanstack/react-router', async (importOriginal) => {
   };
 });
 
-const { MeetingPortalUpdate } = await import('../src/components/meeting-portal-update.tsx');
+const { MeetingPortalUpdate, VyProposalNotice, vyRewriteAction } = await import('../src/components/meeting-portal-update.tsx');
 
 const MEETING_ID = '0198a0b4-3c5d-7e6f-8a9b-0c1d2e3f4a5b';
 const PROJECT_ID = '0198a0b4-3c5d-7e6f-8a9b-0c1d2e3f4a5c';
@@ -165,6 +165,34 @@ describe('MeetingPortalUpdate', () => {
     expect(htmlBudget).toContain('aria-disabled="true"');
     expect(htmlBudget).toContain(en.meetings.portalUpdate.blocked.budget);
     expect(htmlBudget).toContain('data-testid="portal-update-save-btn"');
+  });
+
+  it('puts a Vy rewrite in the editor only when the person has not typed there since, and asks otherwise (#7197)', () => {
+    const used = { ai: 'used', title: 'Cập nhật', bodyMd: 'Nội dung mới.' } as const;
+    expect(vyRewriteAction(used, false)).toBe('apply');
+    expect(vyRewriteAction(used, true)).toBe('ask');
+    // Nothing to apply or ask when Vy gave no text.
+    expect(vyRewriteAction({ ai: 'refused', title: null, bodyMd: null }, false)).toBe('none');
+    expect(vyRewriteAction({ ai: 'used', title: 'Cập nhật', bodyMd: null }, true)).toBe('none');
+    expect(vyRewriteAction({ ai: 'budget', title: null, bodyMd: null }, true)).toBe('none');
+  });
+
+  it('asks before Vy replaces the person\'s text: a group with the question and the two choices, in both languages', () => {
+    for (const locale of ['en', 'vi'] as const) {
+      const messages = locale === 'en' ? en.meetings.portalUpdate : viMessages.meetings.portalUpdate;
+      const html = renderToStaticMarkup(
+        <IntlProvider locale={locale} messages={catalog(locale)}>
+          <VyProposalNotice onUse={() => {}} onKeep={() => {}} />
+        </IntlProvider>,
+      );
+      expect(html).toContain('data-testid="portal-update-vy-proposal"');
+      expect(html).toContain(messages.vyProposalAsk);
+      expect(html).toContain('data-testid="portal-update-vy-use"');
+      expect(html).toContain(messages.vyProposalUse);
+      expect(html).toContain('data-testid="portal-update-vy-keep"');
+      expect(html).toContain(messages.vyProposalKeep);
+      expect(html).not.toMatch(/[\u2013\u2014]/);
+    }
   });
 
   it('has matching VI/EN portalUpdate, command, and aiMeter feature labels with zero em/en dashes', () => {
