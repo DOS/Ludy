@@ -26674,6 +26674,7 @@ export const en = {
       SHIPMENT_NOT_FOUND: 'No shipment quote was found for this sales order.',
       SHIPMENT_NOT_QUOTED: 'This shipment is not in the quoted state.',
       BOOKING_EMAIL_REQUIRED: 'This contact has no valid email address; add an email before creating a booking.',
+      BOOKING_EMAIL_SUPPRESSED: 'This contact email address is suppressed, so booking confirmation mail cannot be sent; update the email before creating a booking.',
       SAME_PARTY: 'Choose two different parties.',
       PARTY_ALREADY_DUPLICATE: 'This party is already merged into another one; separate it first.',
       PARTY_IS_DUPLICATE: 'The party chosen is merged into another one; merge with the party kept instead.',

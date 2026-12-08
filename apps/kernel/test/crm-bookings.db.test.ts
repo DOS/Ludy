@@ -629,6 +629,39 @@ suite('the public booking page on PostgreSQL (#1318)', () => {
       app.execute('crm.booking.create', { eventTypeId: o.type.id, partyId: noEmailId, startsAt: at(day, 720) }, { actor: asUser(o.owner), orgId: o.orgId }),
     ).rejects.toMatchObject({ code: 'BOOKING_EMAIL_REQUIRED', status: 422 });
 
+    // 3b. Suppressed contact email (scope 'all') refused 422 with zero side effects; marketing-only suppression still books (#6604).
+    const suppressedId = await admin((c) =>
+      c.query<{ id: string }>("INSERT INTO ludy_kernel.party (org_id, name, kind, email) VALUES ($1, 'Khách bị chặn', 'person', 'blocked@example.test') RETURNING id", [o.orgId]).then((r) => r.rows[0]!.id),
+    );
+    await admin((c) =>
+      c.query(
+        "INSERT INTO ludy_kernel.mail_suppression (org_id, to_hash, scope, reason) SELECT $1, ludy_kernel.mail_address_hash('blocked@example.test'), 'all', 'manual'",
+        [o.orgId],
+      ),
+    );
+    await expect(
+      app.execute('crm.booking.create', { eventTypeId: o.type.id, partyId: suppressedId, startsAt: at(day, 720) }, { actor: asUser(o.owner), orgId: o.orgId }),
+    ).rejects.toMatchObject({ code: 'BOOKING_EMAIL_SUPPRESSED', status: 422 });
+    const suppressedBookings = await admin((c) =>
+      c.query<{ n: number }>('SELECT count(*)::int AS n FROM ludy_crm.booking WHERE org_id = $1 AND party_id = $2', [o.orgId, suppressedId]),
+    );
+    expect(suppressedBookings.rows[0]?.n).toBe(0);
+    const marketingSuppressedId = await admin((c) =>
+      c.query<{ id: string }>("INSERT INTO ludy_kernel.party (org_id, name, kind, email) VALUES ($1, 'Khách hủy marketing', 'person', 'mkt-optout@example.test') RETURNING id", [o.orgId]).then((r) => r.rows[0]!.id),
+    );
+    await admin((c) =>
+      c.query(
+        "INSERT INTO ludy_kernel.mail_suppression (org_id, to_hash, scope, reason) SELECT $1, ludy_kernel.mail_address_hash('mkt-optout@example.test'), 'marketing', 'complaint'",
+        [o.orgId],
+      ),
+    );
+    const mktBooked = await app.execute<{ bookingId: string; status: string }>(
+      'crm.booking.create',
+      { eventTypeId: o.type.id, partyId: marketingSuppressedId, startsAt: at(day, 780) },
+      { actor: asUser(o.owner), orgId: o.orgId },
+    );
+    expect(mktBooked.status).toBe('confirmed');
+
     // 4. Taken slot and inactive type refused 409.
     await expect(
       app.execute('crm.booking.create', { eventTypeId: o.type.id, partyId: contactId, startsAt: ownerSlot }, { actor: asUser(o.owner), orgId: o.orgId }),

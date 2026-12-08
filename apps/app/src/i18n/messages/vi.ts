@@ -26678,6 +26678,7 @@ export const vi = {
       SHIPMENT_NOT_FOUND: 'Không tìm thấy vận đơn của đơn hàng này',
       SHIPMENT_NOT_QUOTED: 'Vận đơn này không ở trạng thái đã báo phí',
       BOOKING_EMAIL_REQUIRED: 'Liên hệ này chưa có email hợp lệ; hãy cập nhật email trước khi đặt lịch',
+      BOOKING_EMAIL_SUPPRESSED: 'Địa chỉ email của liên hệ này đang bị chặn nên không thể gửi xác nhận đặt lịch; hãy cập nhật email khác trước khi đặt lịch',
       SAME_PARTY: 'Hãy chọn hai đối tác khác nhau',
       PARTY_ALREADY_DUPLICATE: 'Đối tác này đã được gộp vào một đối tác khác; hãy tách ra trước',
       PARTY_IS_DUPLICATE: 'Đối tác được chọn đã được gộp vào đối tác khác; hãy gộp vào đối tác được giữ lại',
