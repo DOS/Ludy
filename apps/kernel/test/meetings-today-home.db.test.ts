@@ -267,6 +267,7 @@ suite('Meetings on Home\'s Today (#5978)', () => {
       await sqlAdmin(`DELETE FROM ludy_meetings.calendar_agenda WHERE org_id = $1 AND connection_id = $2`, [orgId, second]);
       await sqlAdmin(`DELETE FROM ludy_meetings.calendar_agenda WHERE org_id = $1 AND user_id = $2 AND external_id IS NOT NULL AND starts_at > ${VN_NINE} + interval '60 minutes'`, [orgId, users.other]);
       await sqlAdmin(`DELETE FROM ludy_kernel.calendar_connection WHERE org_id = $1 AND id = $2`, [orgId, second]);
+      await sqlAdmin(`DELETE FROM ludy_meetings.meeting WHERE org_id = $1 AND recorder_user_id = $2`, [orgId, users.other]);
     }
   });
 

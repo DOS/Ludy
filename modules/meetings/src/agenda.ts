@@ -118,6 +118,8 @@ export async function unrecordedEventsToday(trx: Trx, orgId: string, userId: str
       WHERE m.org_id = a.org_id AND m.recorder_user_id = ${userId}::uuid AND m.started_at IS NOT NULL
         AND m.started_at < a.ends_at + ${overlap}::interval
         AND coalesce(m.ended_at, m.started_at + pg_catalog.make_interval(secs => coalesce(m.length_seconds, 0))) > a.starts_at - ${overlap}::interval)`)
+    .orderBy('a.starts_at')
+    .orderBy('a.id')
     .limit(HOME_COUNT_MAX * 2 + 1)
     .execute();
   // An invite two connected calendars hold is one event (#7505, the same rule as the Today card and the brief, #7310): the copies are merged first, keeping the one already linked to a meeting, and only then is
