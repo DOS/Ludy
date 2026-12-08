@@ -53,6 +53,12 @@ describe('what a digit comparison misses', () => {
     expect(note(WEEKDAY, 'Nam gửi báo giá vào thứ Hai.').paragraphs).toBe(1);
   });
 
+  it('reads an English weekday as the Vietnamese one of the facts (the item "when" stays as spoken)', () => {
+    expect(note(WEEKDAY, 'Nam will send the quote on Monday.').paragraphs).toBe(1);
+    expect(codeOf(() => note(WEEKDAY, 'Nam will send the quote on Friday.'))).toBe('FOLLOWUP_NOTE_REFUSED');
+    expect(codeOf(() => note(WEEKDAY, 'Nam will send the quote tomorrow.'))).toBe('FOLLOWUP_NOTE_REFUSED');
+  });
+
   it('keeps "hôm nay": the day of the meeting promises nothing', () => {
     expect(note(WEEKDAY, 'Cảm ơn bạn đã dành thời gian trao đổi hôm nay.').paragraphs).toBe(1);
   });

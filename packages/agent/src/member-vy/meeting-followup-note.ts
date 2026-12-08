@@ -404,6 +404,32 @@ export function noteMixesLines(facts: FollowupNoteFacts, body: string): boolean 
 // "hôm nay" and "today" in a note are the day of the meeting, which the note is written after; they promise nothing, so they are not read as a day word the facts must hold.
 const MEETING_DAY_WORDS = /(?<![\p{L}\p{N}])(?:hôm nay|hom nay|today)(?![\p{L}\p{N}])/giu;
 
+// A note in English from facts whose item "when" is Vietnamese ("thứ sáu") says "Friday": the two are one day. Both texts are read with the English weekdays and the common relative days written the
+// Vietnamese way, so the day-word check compares days, not languages.
+const EN_DAY_WORDS: ReadonlyArray<readonly [string, string]> = [
+  ['monday', 'thứ hai'],
+  ['tuesday', 'thứ ba'],
+  ['wednesday', 'thứ tư'],
+  ['thursday', 'thứ năm'],
+  ['friday', 'thứ sáu'],
+  ['saturday', 'thứ bảy'],
+  ['sunday', 'chủ nhật'],
+  ['tomorrow', 'ngày mai'],
+  ['yesterday', 'hôm qua'],
+  ['next week', 'tuần sau'],
+  ['last week', 'tuần trước'],
+  ['this week', 'tuần này'],
+  ['next month', 'tháng sau'],
+  ['last month', 'tháng trước'],
+  ['this month', 'tháng này'],
+];
+const EN_DAY_WORDS_RE = EN_DAY_WORDS.map(([en, vi]) => [new RegExp(`(?<![\\p{L}\\p{N}])${en.replace(' ', '\\s+')}(?![\\p{L}\\p{N}])`, 'giu'), vi] as const);
+function unifyDayWords(text: string): string {
+  let out = text;
+  for (const [re, vi] of EN_DAY_WORDS_RE) out = out.replace(re, vi);
+  return out;
+}
+
 /**
  * Deterministic post-checks for a model-generated personal note.
  * Rejects unparsable/empty/overlong output, any link/email/phone/8+-digit contact detail,
@@ -422,7 +448,7 @@ export function checkFollowupPersonalNote(raw: string, facts: FollowupNoteFacts)
 
   assertGroundedPlainText(body, sourceTextOf(facts));
   // Beyond the set of figures and dates (#7188): each figure and date of a clause comes from one item with its owner, and a quotation, a number in words and a weekday or relative day are the facts' own.
-  if (noteMixesLines(facts, body) || !claimsGrounded(body.replace(MEETING_DAY_WORDS, ' '), sourceTextOf(facts))) throw new FollowupNoteError('FOLLOWUP_NOTE_REFUSED');
+  if (noteMixesLines(facts, body) || !claimsGrounded(unifyDayWords(body.replace(MEETING_DAY_WORDS, ' ')), unifyDayWords(sourceTextOf(facts)))) throw new FollowupNoteError('FOLLOWUP_NOTE_REFUSED');
 
   const counts = countNoteParts(body);
   return { body, paragraphs: counts.paragraphs, bullets: counts.bullets, dropped: 0 };
