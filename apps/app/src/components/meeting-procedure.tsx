@@ -24,7 +24,12 @@ export const procedureGoneCodes: readonly string[] = ['PROCEDURE_STALE', 'PROCED
 export const procedureRunCodeOf = (code: string | null): (typeof RUN_CODES)[number] | 'default' => RUN_CODES.find((c) => c === code) ?? 'default';
 // Whether a step rests on an earlier part of the transcript than the step before it (the earliest line each one cites): Vy ordered the steps by when the thing is done, which need not be the order of the talk (#7383).
 export const procedureOutOfTalkOrder = (steps: readonly { cites: readonly number[] }[]): boolean =>
-  steps.some((step, index) => index > 0 && Math.min(...step.cites) < Math.min(...(steps[index - 1] as { cites: readonly number[] }).cites));
+  steps.some((step, index) => {
+    const previous = steps[index - 1];
+    // A step with no cite (the contract requires one) has no earliest line to compare, so it never counts as out of order.
+    if (previous === undefined || step.cites.length === 0 || previous.cites.length === 0) return false;
+    return Math.min(...step.cites) < Math.min(...previous.cites);
+  });
 
 export function MeetingProcedure({ slug, meetingId, isRecorder, hasTranscript, onJump }: { slug: string; meetingId: string; isRecorder: boolean; hasTranscript: boolean; onJump: (seconds: number) => void }) {
   const t = useTranslations('meetings.procedure');

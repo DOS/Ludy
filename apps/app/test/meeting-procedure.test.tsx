@@ -192,6 +192,9 @@ describe('no proposal', () => {
     expect(procedureOutOfTalkOrder([{ cites: [50, 10] }, { cites: [10, 90] }])).toBe(false);
     expect(procedureOutOfTalkOrder([{ cites: [5] }])).toBe(false);
     expect(procedureOutOfTalkOrder([])).toBe(false);
+    // A step with no cite has nothing to compare and is never out of order.
+    expect(procedureOutOfTalkOrder([{ cites: [30] }, { cites: [] }])).toBe(false);
+    expect(procedureOutOfTalkOrder([{ cites: [] }, { cites: [5] }])).toBe(false);
     const inOrder = result(answer());
     expect(inOrder).not.toContain('data-testid="procedure-order"');
     const swapped = answer({ proposal: { ...PROPOSAL, steps: [{ text: 'Gửi bảng giá.', who: null, cites: [300] }, { text: 'Chờ khách xác nhận.', who: null, cites: [10] }] } });
