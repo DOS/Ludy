@@ -2,8 +2,9 @@
 // Wave 13 Slice 1 (#6619, ADR-0066): Unified Projects Goals / OKR Bridge UI, org toggle, and project/milestone alignment selectors.
 import { useMutation, useQuery } from '@tanstack/react-query';
 import { Link } from '@tanstack/react-router';
-import { useId, useState, type FormEvent } from 'react';
-import { useTranslations } from 'use-intl';
+import { useId, useRef, useState, type FormEvent } from 'react';
+import { useLocale, useTranslations } from 'use-intl';
+import { money } from '@ludy/l10n-vn';
 import {
   PROJECT_GOAL_CHECKIN_NOTE_MAX,
   PROJECT_GOAL_CREATE_STATUSES,
@@ -74,6 +75,43 @@ function goalHealthVariant(health: ProjectGoalHealth): 'default' | 'secondary' |
     default:
       return 'secondary';
   }
+}
+
+export function GoalCheckinVyDraftBar({
+  pending,
+  draftMeta,
+  onDraft,
+}: {
+  pending: boolean;
+  draftMeta: { usedAi: boolean } | null;
+  onDraft: () => void;
+}) {
+  const t = useTranslations('projects');
+  return (
+    <div className="flex flex-wrap items-center justify-between gap-2">
+      <Button
+        type="button"
+        variant="outline"
+        size="sm"
+        className="min-h-11"
+        disabled={pending}
+        onClick={onDraft}
+        data-testid="project-goal-checkin-vy-btn"
+      >
+        <ProjectIcon name="sparkles" className="size-3.5 text-primary" />
+        {pending ? t('goals.vyDraftLoading') : t('goals.vyDraftBtn')}
+      </Button>
+      {draftMeta && (
+        <Badge
+          variant="secondary"
+          className="text-xs font-normal"
+          data-testid="project-goal-checkin-vy-disclosure"
+        >
+          {draftMeta.usedAi ? t('goals.vyDraftDisclosureAi') : t('goals.vyDraftDisclosureFallback')}
+        </Badge>
+      )}
+    </div>
+  );
 }
 
 export function GoalHealthBadge({
@@ -175,6 +213,21 @@ function clampProgressPct(pctText: string): number {
   if (!Number.isFinite(n) || n <= 0) return 0;
   if (n >= 100) return 100;
   return Math.round(n);
+}
+
+export function computeHrOkrDriftPct(
+  computedProgressPct: string,
+  keyResultProgressPct: string | null | undefined,
+): string | null {
+  if (keyResultProgressPct === null || keyResultProgressPct === undefined) return null;
+  try {
+    const drift = money(computedProgressPct).minus(money(keyResultProgressPct)).abs();
+    if (drift.lt(10)) return null;
+    const fixed = drift.toDecimalPlaces(2).toFixed();
+    return fixed.replace(/\.00$/, '').replace(/(\.\d)0$/, '$1');
+  } catch {
+    return null;
+  }
 }
 
 const QUARTER_OPTIONS = [1, 2, 3, 4] as const;
@@ -485,6 +538,7 @@ export function GoalOwnerSelectField({
 export function ProjectGoalsPanel({ orgSlug }: { orgSlug?: string | undefined } = {}) {
   const t = useTranslations('projects');
   const tc = useTranslations('common');
+  const locale = useLocale();
   const f = useFormat();
 
   const quarterFilterId = useId();
@@ -505,10 +559,13 @@ export function ProjectGoalsPanel({ orgSlug }: { orgSlug?: string | undefined } 
   const [linkMilestoneId, setLinkMilestoneId] = useState('');
   const [linkTaskId, setLinkTaskId] = useState('');
   const [checkinGoal, setCheckinGoal] = useState<ProjectGoalView | null>(null);
+  const checkinGoalIdRef = useRef<string | null>(null);
+  checkinGoalIdRef.current = checkinGoal?.id ?? null;
   const [checkinHealth, setCheckinHealth] = useState<ProjectGoalHealth>('on_track');
   const [checkinCurrentValue, setCheckinCurrentValue] = useState('');
   const [checkinManualPct, setCheckinManualPct] = useState('');
   const [checkinNote, setCheckinNote] = useState('');
+  const [checkinDraftMeta, setCheckinDraftMeta] = useState<{ usedAi: boolean } | null>(null);
 
   // Form state for create / edit dialog
   const titleInputId = useId();
@@ -648,7 +705,19 @@ export function ProjectGoalsPanel({ orgSlug }: { orgSlug?: string | undefined } 
       onSuccess: async (res) => {
         setCheckinGoal(res.goal);
         setCheckinNote('');
+        setCheckinDraftMeta(null);
         await invalidateGoalQueries();
+      },
+    }),
+  );
+
+  const draftCheckin = useMutation(
+    orpc.projects.goal.draftCheckin.mutationOptions({
+      onSuccess: (res) => {
+        if (checkinGoalIdRef.current !== res.goalId) return;
+        setCheckinHealth(res.suggestedHealth);
+        setCheckinNote(res.summary);
+        setCheckinDraftMeta({ usedAi: res.usedAi });
       },
     }),
   );
@@ -704,6 +773,8 @@ export function ProjectGoalsPanel({ orgSlug }: { orgSlug?: string | undefined } 
     setCheckinCurrentValue(goal.currentValue ?? '');
     setCheckinManualPct(goal.manualProgressPct);
     setCheckinNote('');
+    setCheckinDraftMeta(null);
+    draftCheckin.reset();
   };
 
   const handleSubmitGoal = (e: FormEvent<HTMLFormElement>) => {
@@ -1176,25 +1247,50 @@ export function ProjectGoalsPanel({ orgSlug }: { orgSlug?: string | undefined } 
                       </div>
                     </div>
 
-                    {goal.hrAlignment && (
-                      <div
-                        className="flex flex-wrap items-center gap-1.5 rounded-md border border-border bg-muted/30 px-2.5 py-1.5 text-xs"
-                        data-testid={`project-goal-hr-badge-${goal.id}`}
-                      >
-                        <ProjectIcon name="trendingUp" className="size-3.5 text-primary" />
-                        {goal.hrAlignment.accessible ? (
-                          <span className="font-medium text-foreground">
-                            {t('goals.hrLinkedPrefix', {
-                              title: goal.hrAlignment.keyResultTitle
-                                ? `${goal.hrAlignment.objectiveTitle ?? ''} / ${goal.hrAlignment.keyResultTitle} (${goal.hrAlignment.keyResultProgressPct ?? '0'}%)`
-                                : (goal.hrAlignment.objectiveTitle ?? ''),
-                            })}
-                          </span>
-                        ) : (
-                          <span className="italic text-muted-foreground">{t('goals.hrRestrictedBadge')}</span>
-                        )}
-                      </div>
-                    )}
+                    {goal.hrAlignment && (() => {
+                      const hrDriftPct = goal.hrAlignment.accessible
+                        ? computeHrOkrDriftPct(goal.computedProgressPct, goal.hrAlignment.keyResultProgressPct)
+                        : null;
+                      return (
+                        <div
+                          className="flex flex-wrap items-center gap-1.5 rounded-md border border-border bg-muted/30 px-2.5 py-1.5 text-xs"
+                          data-testid={`project-goal-hr-badge-${goal.id}`}
+                        >
+                          <ProjectIcon name="trendingUp" className="size-3.5 text-primary" />
+                          {goal.hrAlignment.accessible ? (
+                            <>
+                              <span className="font-medium text-foreground">
+                                {t('goals.hrLinkedPrefix', {
+                                  title: goal.hrAlignment.keyResultTitle
+                                    ? `${goal.hrAlignment.objectiveTitle ?? ''} / ${goal.hrAlignment.keyResultTitle} (${goal.hrAlignment.keyResultProgressPct ?? '0'}%)`
+                                    : (goal.hrAlignment.objectiveTitle ?? ''),
+                                })}
+                              </span>
+                              {hrDriftPct !== null && (
+                                <Badge
+                                  variant="outline"
+                                  className="border-destructive/50 text-destructive tabular-nums"
+                                  data-testid="project-goal-hr-drift-badge"
+                                >
+                                  {t('goals.hrDriftBadge', { delta: hrDriftPct })}
+                                </Badge>
+                              )}
+                              {orgSlug && (
+                                <a
+                                  href={`/o/${encodeURIComponent(orgSlug)}/hr?tab=okr`}
+                                  className="inline-flex items-center rounded px-1.5 py-0.5 font-medium text-primary underline-offset-4 hover:underline max-md:min-h-11"
+                                  data-testid={`project-goal-open-hr-okr-${goal.id}`}
+                                >
+                                  {t('goals.openHrOkrLink')}
+                                </a>
+                              )}
+                            </>
+                          ) : (
+                            <span className="italic text-muted-foreground">{t('goals.hrRestrictedBadge')}</span>
+                          )}
+                        </div>
+                      );
+                    })()}
 
                     {goal.parentGoalId === null && (
                       <div
@@ -1845,6 +1941,19 @@ export function ProjectGoalsPanel({ orgSlug }: { orgSlug?: string | undefined } 
                     </div>
                   )}
                 </div>
+
+                <GoalCheckinVyDraftBar
+                  pending={draftCheckin.isPending}
+                  draftMeta={checkinDraftMeta}
+                  onDraft={() =>
+                    draftCheckin.mutate({
+                      goalId: checkinGoal.id,
+                      locale: locale === 'en' ? 'en' : 'vi',
+                    })
+                  }
+                />
+
+                {draftCheckin.error && <ErrorText>{errorMessage(draftCheckin.error)}</ErrorText>}
 
                 <div className="space-y-1">
                   <Label htmlFor={checkinNoteId}>{t('goals.checkinNoteLabel')}</Label>
