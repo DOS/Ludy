@@ -5,7 +5,7 @@
 //   - an active row without an agent id gets one; an active row that holds one, and a row an owner disabled without an agent id, are left alone;
 //   - a disabled row that still holds an agent id is ended through the port and its ids are cleared; a row an owner enabled again is not cleared;
 //   - a failing org is counted and does not stop the others, but a gateway-wide answer (402) ends the pass;
-//   - a failed org waits 5, then 10 minutes before its next try, and a gateway-wide answer makes the whole sweep wait, then clears on a clean pass;
+//   - a failed org waits 5, then 10 minutes before its next try (kept in the database, #7659), and a gateway-wide answer makes the whole sweep wait, then clears on a clean pass;
 //   - the worker-only definer rejects the app login and the system record command rejects a person;
 //   - an offboarding org's `gm` row that holds an agent id is ended and cleared whatever its status, and keeps its status (#7291);
 //   - the purge of an org that holds an agent id succeeds at once, moves the id to the hand-off queue and never calls the gateway; the sweep ends the agent from the queue and empties it,
@@ -20,7 +20,7 @@ import { createDb, createPool, type Db } from '@ludy/db';
 import { migrate, setRolePasswords } from '@ludy/db/migrate';
 import { createOrg, kernelCommands, kernelQueries, upsertIdentity } from '@ludy/kernel';
 import { Runtime, type BlobStore } from '@ludy/kernel-runtime';
-import { COWORKER_AGENT_END_STUCK_AFTER, createCoworkerProvisionBackoff, sweepCoworkerProvisioning } from '../src/coworker-provision-worker.ts';
+import { COWORKER_STUCK_AFTER, createCoworkerProvisionBackoff, sweepCoworkerProvisioning } from '../src/coworker-provision-worker.ts';
 import { orgPurgeCommand, runOrgPurge } from '../src/org-purge.ts';
 import { TEST_MANIFESTS } from './manifests.ts';
 
@@ -329,7 +329,7 @@ suite('org provisioning sweep (#7278)', () => {
     const original = console.error;
     console.error = (...args: unknown[]) => void lines.push(args.map(String).join(' '));
     try {
-      for (let i = 0; i < COWORKER_AGENT_END_STUCK_AFTER + 2; i += 1) {
+      for (let i = 0; i < COWORKER_STUCK_AFTER + 2; i += 1) {
         await pass();
         await retryDue(a);
       }
@@ -337,7 +337,8 @@ suite('org provisioning sweep (#7278)', () => {
       console.error = original;
     }
     expect(lines.filter((l) => l.includes('STUCK provision'))).toHaveLength(1);
-    expect((await retry(a))?.failures).toBe(COWORKER_AGENT_END_STUCK_AFTER + 2);
+    expect(lines.join('\n')).not.toContain(a);
+    expect((await retry(a))?.failures).toBe(COWORKER_STUCK_AFTER + 2);
   });
 
   it('refuses the definer to the app login and the record command to a person', async () => {
@@ -471,7 +472,7 @@ suite('org provisioning sweep (#7278)', () => {
     const original = console.error;
     console.error = (...args: unknown[]) => void lines.push(args.map(String).join(' '));
     try {
-      for (let i = 0; i < COWORKER_AGENT_END_STUCK_AFTER + 2; i += 1) {
+      for (let i = 0; i < COWORKER_STUCK_AFTER + 2; i += 1) {
         await makeDue();
         await pass();
       }
@@ -480,7 +481,7 @@ suite('org provisioning sweep (#7278)', () => {
     }
     expect(lines.filter((l) => l.includes('STUCK agent-end'))).toHaveLength(1);
     expect(lines.join('\n')).not.toContain('agent-stuck-secret');
-    expect((await queue())[0]?.failures).toBe(COWORKER_AGENT_END_STUCK_AFTER + 2);
+    expect((await queue())[0]?.failures).toBe(COWORKER_STUCK_AFTER + 2);
   });
 
   it('does not blame a queue entry for a gateway-wide answer: the pass stops and the entry is tried again later', async () => {

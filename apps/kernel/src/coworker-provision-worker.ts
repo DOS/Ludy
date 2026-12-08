@@ -22,7 +22,7 @@ export const COWORKER_PROVISION_ORGS_PER_PASS = 20;
 // Hand-off queue entries one pass tries at most (#7291): the agents of orgs whose purge deleted the entitlement row; they share the gateway's call budget with the orgs above.
 export const COWORKER_AGENT_END_PER_PASS = 10;
 // An org (or a queue entry) that has failed this many tries (about two hours of backoff) is logged once as stuck, so an operator sees it (docs/runbooks/org-offboarding.md).
-export const COWORKER_AGENT_END_STUCK_AFTER = 6;
+export const COWORKER_STUCK_AFTER = 6;
 // The name the gateway gives the org's assistant.
 const DEFAULT_NAME = 'Vy';
 
@@ -56,6 +56,26 @@ export interface CoworkerProvisionBackoff {
 
 export function createCoworkerProvisionBackoff(): CoworkerProvisionBackoff {
   return { gateway: { failures: 0, retryAt: 0 } };
+}
+
+// Writes an org's retry state. A failing write is only logged: it must not end the pass or hide the answer already counted (the next due list simply lists the org again).
+async function recordRetry(workerDb: Db, orgId: string, blame: boolean): Promise<number | null> {
+  try {
+    const { rows } = await sql<{ failures: number }>`SELECT ludy_kernel.coworker_provision_retry_fail(${orgId}::uuid, ${blame}) AS failures`.execute(workerDb);
+    return rows[0]?.failures ?? null;
+  } catch (error) {
+    console.warn(`[coworker-provision] org ${orgId.slice(0, 8)} retry state`, codeOf(error));
+    return null;
+  }
+}
+
+// A success clears the org's retry state. A failing clear is only logged (it must not turn a success into a counted failure); a stale row only delays the org's next listing, never its handling.
+async function clearRetry(workerDb: Db, orgId: string): Promise<void> {
+  try {
+    await sql`SELECT ludy_kernel.coworker_provision_retry_clear(${orgId}::uuid)`.execute(workerDb);
+  } catch (error) {
+    console.warn(`[coworker-provision] org ${orgId.slice(0, 8)} retry state`, codeOf(error));
+  }
 }
 
 export interface CoworkerProvisionPass {
@@ -100,20 +120,20 @@ export async function sweepCoworkerProvisioning(deps: {
         await deps.runtime.execute('kernel.coworker.provision.record', { outcome: 'removed', externalAgentId: row.external_agent_id }, { actor: ACTOR, orgId: row.org_id });
         pass.removed += 1;
       }
-      await sql`SELECT ludy_kernel.coworker_provision_retry_clear(${row.org_id}::uuid)`.execute(deps.workerDb);
+      await clearRetry(deps.workerDb, row.org_id);
     } catch (error) {
       pass.failed += 1;
       console.warn(`[coworker-provision] org ${row.org_id.slice(0, 8)} ${row.action}`, codeOf(error));
       if (!recordStep && stopsThePass(error)) {
         // The answer is about the gateway, not the org: the org is not blamed (no failure counted) but moves back in line, and the whole sweep waits.
-        await sql`SELECT ludy_kernel.coworker_provision_retry_fail(${row.org_id}::uuid, false)`.execute(deps.workerDb);
         pass.stopped = true;
         gatewayFailed = true;
+        await recordRetry(deps.workerDb, row.org_id, false);
         break;
       }
-      const { rows: tries } = await sql<{ failures: number }>`SELECT ludy_kernel.coworker_provision_retry_fail(${row.org_id}::uuid, true) AS failures`.execute(deps.workerDb);
-      if (tries[0]?.failures === COWORKER_AGENT_END_STUCK_AFTER) {
-        console.error(`[coworker-provision] STUCK ${row.action} org ${row.org_id.slice(0, 8)} failures ${COWORKER_AGENT_END_STUCK_AFTER} code`, codeOf(error));
+      const failures = await recordRetry(deps.workerDb, row.org_id, true);
+      if (failures === COWORKER_STUCK_AFTER) {
+        console.error(`[coworker-provision] STUCK ${row.action} org ${row.org_id.slice(0, 8)} failures ${COWORKER_STUCK_AFTER} code`, codeOf(error));
       }
     }
   }
@@ -136,8 +156,8 @@ export async function sweepCoworkerProvisioning(deps: {
           break;
         }
         const { rows } = await sql<{ failures: number }>`SELECT ludy_kernel.coworker_agent_end_fail(${entry.org_id}::uuid, ${entry.id}::uuid) AS failures`.execute(deps.workerDb);
-        if (rows[0]?.failures === COWORKER_AGENT_END_STUCK_AFTER) {
-          console.error(`[coworker-provision] STUCK agent-end org ${entry.org_id.slice(0, 8)} failures ${COWORKER_AGENT_END_STUCK_AFTER} code`, codeOf(error));
+        if (rows[0]?.failures === COWORKER_STUCK_AFTER) {
+          console.error(`[coworker-provision] STUCK agent-end org ${entry.org_id.slice(0, 8)} failures ${COWORKER_STUCK_AFTER} code`, codeOf(error));
         }
         continue;
       }
