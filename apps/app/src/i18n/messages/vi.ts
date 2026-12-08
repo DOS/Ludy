@@ -11316,7 +11316,7 @@ export const vi = {
       reloadPrompt: 'Tải lại danh sách',
       disclosuresTitle: 'Lưu ý trước khi ẩn',
       disclosureNoUndo: 'Nội dung gốc bị ẩn không được lưu ở bất kỳ đâu và không thể hoàn tác sau khi xác nhận.',
-      disclosureDropsCopies: 'Xác nhận ẩn sẽ xóa toàn bộ kết quả Vy riêng và bản dịch nháp của bạn cho cuộc họp này để số hoặc email cũ không quay lại khi chép lại (không ảnh hưởng bản dịch đã công bố hoặc của thành viên khác).',
+      disclosureDropsCopies: 'Xác nhận ẩn cũng xóa các kết quả Vy riêng của cuộc họp này, của bạn và của các thành viên khác đã nhờ Vy, cùng bản dịch nháp của bạn, để số hoặc email cũ không quay lại khi chép lại (không ảnh hưởng bản dịch đã công bố).',
       disclosureMedia: 'Bản ghi âm và video không bị chỉnh sửa khi ẩn chữ; nếu cần bỏ hẳn tiếng nói hoặc hình ảnh, hãy xóa bản ghi của cuộc họp.',
       disclosureCodeOnly: 'Bộ quét chỉ chạy bằng mã (không gọi AI) để tìm email, số điện thoại, CCCD/CMND, mã số thuế và số tài khoản hoặc số thẻ dài; hệ thống không tự nhận ra tên người, địa chỉ nhà, mức lương hay số viết bằng chữ (như "không chín...").',
       disclosureNotScanned: 'Không quét: nội dung đã công bố (không sửa được) và bản nháp chuẩn bị riêng (của bạn và của thành viên khác).',
