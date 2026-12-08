@@ -21,7 +21,7 @@ import { NativeSelect, NativeSelectOption } from '@ludy/ui/components/native-sel
 import { TableCell, TableRow } from '@ludy/ui/components/table';
 import { useFormat } from '../i18n/provider.tsx';
 import { client, errorMessage, orpc, queryClient } from '../lib/api.ts';
-import { DateInput } from './date-input.tsx';
+import { DateInput, hasInvalidDate } from './date-input.tsx';
 import { DataTable, Empty, ErrorText, LoadError, TableSkeleton } from './ui.tsx';
 
 const NUM = 'text-right tabular-nums';
@@ -470,7 +470,13 @@ export function StockTransfersSection({
               className="min-h-11"
               loading={createDraft.isPending}
               disabled={!formReady || createDraft.isPending}
-              onClick={() =>
+              onClick={(event) => {
+                // Not a form: a half-typed day would otherwise be sent as the last whole one, so the block is asked first.
+                const block = event.currentTarget.closest('[data-testid="stock-transfer-form"]');
+                if (block && hasInvalidDate(block)) {
+                  document.getElementById('stock-transfer-date')?.focus();
+                  return;
+                }
                 createDraft.mutate({
                   ...(legalEntityId ? { legalEntityId } : {}),
                   ...(transferNo.trim() ? { transferNo: transferNo.trim() } : {}),
@@ -479,8 +485,8 @@ export function StockTransfersSection({
                   toWarehouseId: effectiveTo,
                   ...(note.trim() ? { note: note.trim() } : {}),
                   lines: validLines.map((l) => ({ itemId: l.itemId, quantity: l.quantity.trim() })),
-                })
-              }
+                });
+              }}
               data-testid="stock-transfer-save"
             >
               {t('saveDraft')}

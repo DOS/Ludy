@@ -42,6 +42,11 @@ describe('stock screens (DESIGN.md 4.1, 4.2, 5.3, 5.5, 7)', () => {
     expect(read('components/stock-ai.tsx')).toContain('<LoadError error={low.error}');
   });
 
+  it('stops a save button outside a form on a half-typed day instead of sending the last whole one', () => {
+    expect(read('components/stock-opening-panel.tsx')).toContain('hasInvalidDate(block)');
+    expect(read('components/stock-transfers.tsx')).toContain('hasInvalidDate(block)');
+  });
+
   it('keeps the opening draft key when a unit cost field is only tidied on leaving it', () => {
     expect(read('components/stock-opening-panel.tsx')).toMatch(/onBlur=\{\(\) => setRows\(/);
   });

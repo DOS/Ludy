@@ -21,7 +21,7 @@ import { Input } from '@ludy/ui/components/input';
 import { Label } from '@ludy/ui/components/label';
 import { NativeSelect, NativeSelectOption } from '@ludy/ui/components/native-select';
 import { TableCell, TableRow } from '@ludy/ui/components/table';
-import { DateInput } from './date-input.tsx';
+import { DateInput, hasInvalidDate } from './date-input.tsx';
 import { DataTable, ErrorText, FieldError, LoadError, fieldControl } from './ui.tsx';
 import { useFormat } from '../i18n/provider.tsx';
 import { client, errorMessage, orpc, queryClient } from '../lib/api.ts';
@@ -493,7 +493,15 @@ export function StockOpeningPanel({
               className="min-h-11"
               loading={record.isPending}
               disabled={!allValid}
-              onClick={() => record.mutate()}
+              onClick={(event) => {
+                // Not a form: a half-typed opening day would otherwise be sent as the last whole one, so the block is asked first.
+                const block = event.currentTarget.closest('[data-testid="stock-opening-form"]');
+                if (block && hasInvalidDate(block)) {
+                  document.getElementById('stock-opening-date')?.focus();
+                  return;
+                }
+                record.mutate();
+              }}
               data-testid="stock-opening-submit"
             >
               {t('submit')}
