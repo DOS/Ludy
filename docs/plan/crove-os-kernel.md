@@ -892,7 +892,7 @@ wake: LISTEN crove_outbox (per-statement NOTIFY) + poll every 500 ms
 | `outbox_event` | 30 days | Archived as org-prefixed JSONL with a sha256 manifest before deletion. Done in #997: the daily retention run archives each org's UTC day to the WORM archive store (`outbox/v1/<org_id>/<day>.jsonl`, locked 13 months), reads it back, records it in `crove_kernel.outbox_archive` and deletes exactly that day's events; the database refuses any other delete (`outbox_event_guard`) |
 | `processed_message`, `security_event`, `idp_event` | 30 days | |
 | `idempotency_key` | 7 days | |
-| `ai_step` | 180 days | |
+| `ai_step` | 180 days | Built (#7279): one row per metered call (ids, counts, cost, fixed codes); the nightly retention job deletes older rows; deleted with the org. Prompt and toolset hashes are not stored yet: `metered()` never sees the prompt |
 | `inbox_item` | 30 days after dismissal, 90 days after raising | Done in #1747: the daily retention run pages through the active orgs `crove_kernel.inbox_item_prune_due()` names (`crove_worker` only, outside every context) and runs `kernel.inbox.prune` in each org's system context; a RESTRICTIVE policy lets only the system context delete. The failed jobs stay where the prober counts them |
 | pg-boss | per `deleteAfterSeconds` | |
 

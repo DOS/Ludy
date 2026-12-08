@@ -29732,6 +29732,10 @@ export const en = {
         meter: {
           status: 'See where the AI budget stands',
         },
+        step: {
+          record: 'Record an AI call in the call ledger',
+          record_member: 'Record an AI call in the call ledger',
+        },
         usage: {
           record: 'Record an AI call in the usage ledger',
           record_member: 'Record an AI call in the usage ledger',
