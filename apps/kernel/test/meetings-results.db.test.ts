@@ -409,6 +409,57 @@ suite('the summary and the action items of a meeting (#2580)', () => {
     expect(await refuses(query('owner', 'meetings.action_item.source', { itemId }))).toBe('MEETING_NOT_FOUND');
   });
 
+  // An item the recorder accepted in the draft is the meeting's own action item: the click that shares the minutes shares it too (#7522), so the readers, the series and the task's link back all see it.
+  it('shares the items the recorder accepted in the draft with the minutes: the readers read them, the task links back to a meeting they can open, and a draft of only accepted items publishes (#7522)', async () => {
+    const meetingId = await seedMeeting('recorder', ['attendee']);
+    const seat = await seedPosition('recorder', 'Quản lý bán hàng');
+    const { itemId: acceptedItem } = await exec<{ itemId: string }>('recorder', 'meetings.action_item.create', item(meetingId, { title: 'Gửi hợp đồng bản cuối', whoUserId: users.recorder }));
+    const { taskId } = await exec<{ taskId: string }>('recorder', 'meetings.action_item.accept', { itemId: acceptedItem, confirmed: true, title: 'Gửi hợp đồng bản cuối', due: null, positionId: seat });
+    // The item is accepted and still the recorder's draft: the reader sees nothing of it and cannot open it from the task.
+    expect((await results('recorder', meetingId)).items.map((i) => [i.title, i.stage, i.status])).toEqual([['Gửi hợp đồng bản cuối', 'draft', 'accepted']]);
+    expect((await results('attendee', meetingId)).items).toEqual([]);
+    expect(await refuses(query('attendee', 'meetings.action_item.source', { itemId: acceptedItem }))).toBe('MEETING_NOT_FOUND');
+    // A draft that holds only an accepted item has something to share: the result counts it.
+    expect(await exec('recorder', 'meetings.result.publish', { meetingId, confirmed: true })).toEqual({ meetingId, results: 0, items: 1, chapters: 0, lines: 0 });
+    const seen = (await results('attendee', meetingId)).items;
+    expect(seen.map((i) => [i.title, i.stage, i.status])).toEqual([['Gửi hợp đồng bản cuối', 'published', 'accepted']]);
+    expect(seen[0]).toMatchObject({ id: acceptedItem, taskId });
+    expect(await query('attendee', 'meetings.action_item.source', { itemId: acceptedItem })).toEqual({ meetingId });
+    // Nothing is left to share the second time.
+    expect(await refuses(exec('recorder', 'meetings.result.publish', { meetingId, confirmed: true }))).toBe('NOTHING_TO_PUBLISH');
+
+    // With a suggested item beside an accepted one, one click shares both, and the count is both.
+    const second = await seedMeeting('recorder', ['attendee']);
+    const { itemId: one } = await exec<{ itemId: string }>('recorder', 'meetings.action_item.create', item(second, { title: 'Chốt lịch giao hàng', whoUserId: users.recorder }));
+    await exec('recorder', 'meetings.action_item.create', item(second, { title: 'Gửi báo giá cho khách' }));
+    await exec('recorder', 'meetings.action_item.accept', { itemId: one, confirmed: true, title: 'Chốt lịch giao hàng', due: null, positionId: seat });
+    expect(await exec('recorder', 'meetings.result.publish', { meetingId: second, confirmed: true })).toEqual({ meetingId: second, results: 0, items: 2, chapters: 0, lines: 0 });
+    expect((await results('attendee', second)).items.map((i) => [i.title, i.stage, i.status]).sort()).toEqual([
+      ['Chốt lịch giao hàng', 'published', 'accepted'],
+      ['Gửi báo giá cho khách', 'published', 'suggested'],
+    ]);
+  });
+
+  it('refuses to share an accepted item the model wrote until the recorder has read it, and keeps every draft where it was (#7522)', async () => {
+    const meetingId = await seedMeeting('recorder', ['attendee']);
+    const seat = await seedPosition('recorder', 'Quản lý kho');
+    await exec('recorder', 'meetings.summary.save', { meetingId, summary: 'Chốt kế hoạch giao hàng.', decisions: [] });
+    const { itemId } = await exec<{ itemId: string }>('recorder', 'meetings.action_item.create', item(meetingId, { title: 'Kiểm kho trước thứ sáu', whoUserId: users.recorder }));
+    await exec('recorder', 'meetings.action_item.accept', { itemId, confirmed: true, title: 'Kiểm kho trước thứ sáu', due: null, positionId: seat });
+    await taint(itemId);
+    // The same refusal as for a suggested item the model wrote, and nothing is half published: the summary stays a draft too.
+    expect(await refuses(exec('recorder', 'meetings.result.publish', { meetingId, confirmed: true }))).toBe('DRAFT_NOT_REVIEWED');
+    const draft = await results('recorder', meetingId);
+    expect(draft.draft?.summary).toBe('Chốt kế hoạch giao hàng.');
+    expect(draft.published).toBeNull();
+    expect(draft.items.map((i) => [i.stage, i.status])).toEqual([['draft', 'accepted']]);
+    expect((await results('attendee', meetingId)).items).toEqual([]);
+    // Once the recorder has read it, the click shares the summary and the item together.
+    await exec('recorder', 'meetings.draft.review', { meetingId, confirmed: true, ids: [itemId] });
+    expect(await exec('recorder', 'meetings.result.publish', { meetingId, confirmed: true })).toEqual({ meetingId, results: 1, items: 1, chapters: 0, lines: 0 });
+    expect((await results('attendee', meetingId)).items.map((i) => [i.stage, i.status])).toEqual([['published', 'accepted']]);
+  });
+
   it('keeps the taint when only the date changes, refuses an impossible date, and closes an item once the meeting text expires', async () => {
     const meetingId = await seedMeeting('recorder', ['attendee']);
     const seat = await seedPosition('attendee', 'Bán hàng');

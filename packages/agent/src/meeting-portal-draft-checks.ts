@@ -3,7 +3,7 @@
 // number in words or a day word the minutes do not hold. The portal draft check (meeting-portal-update.ts) already refuses links, contacts, directives and digits outside the minutes; these
 // are the checks the summary and translation features have, applied to a text a customer reads. All of them are code on the model's text, linear in it, and say "no" only when they can see the change:
 // a text they cannot read passes as before, and a refusal sends the person to the deterministic draft, never to a blocked screen.
-import { addsName, headingAddsName, nameGuard, norm, wordsOf } from './added-names.ts';
+import { addsName, headingAddsName, nameGuard, norm, titleCaseUngrounded, wordsOf } from './added-names.ts';
 import { dayWordsGrounded } from './day-words.ts';
 import { numberWordsIn } from './injection-guards.ts';
 import { datesIn, datesOrWeekdaysDiffer } from './meeting-translation-dates.ts';
@@ -47,7 +47,8 @@ const POLITE_WORDS = 'Kính gửi Quý khách Quý vị Công ty Trân trọng C
 export function portalDraftAddsName(source: PortalDraftSource, title: string, bodyMd: string): boolean {
   const sources = [trustedText(source), POLITE_WORDS];
   const guard = nameGuard(sources, { prose: true, foldMarks: true, headingSeparators: true });
-  return headingAddsName(guard, title) || addsName(bodyMd, sources, { prose: true, foldMarks: true });
+  // A title in Title Case or ALL CAPS is not read by the guard above, so each of its capitalised words must be one of the minutes or the polite words (#7500).
+  return headingAddsName(guard, title) || titleCaseUngrounded(sources, { prose: true, foldMarks: true })(title) || addsName(bodyMd, sources, { prose: true, foldMarks: true });
 }
 
 /** Whether the draft turns around a negation of the minutes (one dropped or one added): each clause of the draft against the clause of the minutes it shares the most words with, and each line of the minutes against the draft. Silent when it cannot tell. */

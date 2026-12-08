@@ -108,6 +108,7 @@ export * from './stock-surplus-note.ts';
 export * from './stock-costing-explain.ts';
 export * from './stock-transfer-suggest.ts';
 export * from './stock-expiry-alert.ts';
+export * from './marketplace-stock-anomaly.ts';
 export * from './einvoice-reason.ts';
 export * from './quote-lines.ts';
 export * from './crm-followup.ts';

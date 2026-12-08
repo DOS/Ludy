@@ -8,7 +8,8 @@
 // model is off, the member's calls are too frequent, the AI budget is spent or a kill switch is on, the call fails or its text is refused, the answer names the state (`ai`) with no words and the screen keeps its
 // fixed ones. A call that was never made gives the ticket back. A failure is named, never quoted.
 import { AiBudgetExhaustedError, AiMeterMissingError, type InboxReader } from '@ludy/agent';
-import { REMINDER_CLOSING_MAX, REMINDER_GREETING_MAX, type ReminderWordsAsk, type ReminderWording } from '@ludy/kernel-contract';
+import { REMINDER_CLOSING_MAX, REMINDER_GREETING_MAX, type AskStatus, type ReminderWordsAsk, type ReminderWording } from '@ludy/kernel-contract';
+import { DomainError, type Runtime, type UserActor } from '@ludy/kernel-runtime';
 import type { DraftBudget } from './ai-draft-limit.ts';
 
 export interface MeetingReminderAi {
@@ -50,4 +51,20 @@ export async function wordMeetingReminder(ai: MeetingReminderAi, orgId: string, 
   } finally {
     ticket.release();
   }
+}
+
+// The route's whole answer (#7502): who may ask and whether Vy may be used come first, then the model. A viewer or an agent is refused by the access; a member whose vy.use was taken away is refused with
+// VY_NOT_ALLOWED; the deployment's switch off answers `off`, and a kill switch or a spent budget answers `budget`; all before any ticket is taken, so the same budget answers once the member has Vy back.
+// The status is the one every other Vy box of Meetings reads (`vyReason`), and the follow-up wording route does the same (followupWordingOf).
+export async function meetingReminderWordsOf(
+  deps: { runtime: Pick<Runtime, 'query'>; ai: MeetingReminderAi },
+  orgId: string,
+  actor: UserActor,
+  ask: ReminderWordsAsk,
+): Promise<ReminderWording> {
+  const access = await deps.runtime.query<{ ok: true; reason: AskStatus['reason'] }>('meetings.reminder.words_access', {}, { actor, orgId });
+  if (access.reason === 'forbidden') throw new DomainError('VY_NOT_ALLOWED', 403, 'Bạn chưa được phép làm việc với Vy');
+  if (access.reason === 'off') return { ai: 'off', words: null };
+  if (access.reason === 'paused' || access.reason === 'budget') return { ai: 'budget', words: null };
+  return wordMeetingReminder(deps.ai, orgId, actor.userId, ask);
 }
