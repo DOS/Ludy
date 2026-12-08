@@ -30792,6 +30792,7 @@ export const en = {
       },
       ai: {
         invite_draft_source: 'Read envelope or document details for Vy invite copy drafting',
+        intake_check_source: 'Read Direct Link template variables or submitted counterparty values for Vy intake check',
         logic_source: 'Read draft signing field definitions for Vy conditional logic and formula suggestions',
         post_seal_source: 'Read sealed contract total, counterparty, and deposit summary for Vy post-seal invoice drafting',
       },

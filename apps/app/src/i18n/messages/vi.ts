@@ -30796,6 +30796,7 @@ export const vi = {
       },
       ai: {
         invite_draft_source: 'Đọc thông tin hồ sơ hoặc tài liệu để Vy gợi ý nội dung email mời ký',
+        intake_check_source: 'Đọc biến mẫu hoặc thông tin đối tác đã điền để Vy kiểm tra đầu vào liên kết trực tiếp',
         logic_source: 'Đọc cấu trúc các ô ký trên bản nháp để Vy gợi ý điều kiện hiển thị và công thức',
         post_seal_source: 'Đọc tổng giá trị hợp đồng đã niêm phong, đối tác và tiền cọc để Vy gợi ý nội dung hóa đơn',
       },

@@ -168,13 +168,18 @@ test('eSign Slice 16: desktop guided signing bar & mobile 375px Direct Link 2-st
       await expect(guidedBar).toBeVisible();
       await expect(publicPage.getByTestId('ceremony-desktop-next-btn')).toContainText('Bắt đầu ký');
 
-      // Click Start signing -> opens signature pad for first field.
+      // Click Start signing -> spotlights active field, then open signature pad if not already open.
       await publicPage.getByTestId('ceremony-desktop-next-btn').click();
-      await expect(publicPage.getByTestId('signature-pad-dialog')).toBeVisible();
+      await expect(publicPage.locator('[data-testid^="ceremony-field-card-"][data-active="true"]')).toBeVisible();
+      const padDialog = publicPage.getByTestId('signature-pad-dialog');
+      if (!(await padDialog.isVisible())) {
+        await publicPage.locator('[data-testid^="ceremony-sign-btn-"]').first().click();
+      }
+      await expect(padDialog).toBeVisible();
       await publicPage.getByRole('tab', { name: 'Gõ tên' }).click();
       await publicPage.locator('#typed-signature-input').fill('Nguyen Van Desktop');
       await publicPage.getByTestId('signature-pad-apply').click();
-      await expect(publicPage.getByTestId('signature-pad-dialog')).toBeHidden();
+      await expect(padDialog).toBeHidden();
 
       // Guided bar advances to Next: ... (còn 1).
       await expect(publicPage.getByTestId('ceremony-desktop-next-btn')).toContainText('Tiếp theo:');

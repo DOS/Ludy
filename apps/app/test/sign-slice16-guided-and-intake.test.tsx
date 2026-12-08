@@ -22,6 +22,18 @@ vi.mock('@tanstack/react-router', async (importOriginal) => {
   };
 });
 
+vi.mock('../src/lib/api.ts', async () => {
+  const { QueryClient: QC } = await import('@tanstack/react-query');
+  return {
+    orpc: {},
+    queryClient: new QC(),
+    client: {},
+    errorMessage: (e: unknown) => String(e),
+    isStepUpRequired: () => false,
+    apiFetch: vi.fn(),
+  };
+});
+
 vi.mock('../src/components/sign/pdf-canvas-viewer.tsx', async () => {
   const { createElement } = await import('react');
   return {
@@ -144,7 +156,7 @@ describe('eSign Slice 16: SignWell desktop guided signing bar', () => {
     expect(midHtml).toContain('Next: Mã số thuế (1 left)');
     expect(midHtml).toContain('data-testid="ceremony-overlay-field-f-txt-1"');
     expect(midHtml).toContain('data-testid="ceremony-field-card-f-txt-1"');
-    expect(midHtml).toContain('ring-2 ring-primary ring-offset-2 shadow-md');
+    expect(midHtml).toContain('ring-2 ring-primary ring-offset-2');
 
     const doneHtml = renderLocale(
       <SignCeremonyReadyView

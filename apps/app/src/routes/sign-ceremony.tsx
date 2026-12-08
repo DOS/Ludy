@@ -2452,7 +2452,7 @@ export function SignCeremonyReadyView(props: SignCeremonyReadyViewProps) {
                     className={cn(
                       'pointer-events-auto absolute flex items-center justify-center rounded border-2 p-1 text-xs font-medium transition-shadow focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-1',
                       filled ? 'border-success bg-success/10 text-success' : 'border-primary bg-primary/10 text-primary',
-                      isActive ? 'ring-2 ring-primary ring-offset-2 shadow-md' : '',
+                      isActive ? 'ring-2 ring-primary ring-offset-2' : '',
                     )}
                   >
                     {answer?.signaturePngDataUrl ? (
@@ -2538,7 +2538,7 @@ export function SignCeremonyReadyView(props: SignCeremonyReadyViewProps) {
                       : field.required
                         ? 'border-primary/30 bg-card'
                         : 'border-border bg-card',
-                    isActiveCard ? 'ring-2 ring-primary ring-offset-2 shadow-md' : '',
+                    isActiveCard ? 'ring-2 ring-primary ring-offset-2' : '',
                   )}
                 >
                   <div className="min-w-0">
