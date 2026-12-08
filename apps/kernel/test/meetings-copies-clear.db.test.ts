@@ -324,18 +324,29 @@ suite('the copies of a meeting in roadmap signals and triage items (#6037)', () 
     await noCanaryInAudit();
   });
 
-  it('ludy_meetings.meeting_draft_copies_clear is the worker\'s alone: refused to the API and tenant logins, to a user context and to a worker with no context (#7637)', async () => {
+  it('ludy_meetings.meeting_draft_copies_clear is the worker\'s alone: granted to the worker's login alone, and refused to a user context and to a worker with no context (#7637)', async () => {
     const copies = await seedCopies(await seedMeeting());
     const target = (await sqlAdmin<{ id: string }>('SELECT source_id::text AS id FROM ludy_projects.roadmap_signal WHERE id = $1', [copies.signalId]))[0]!.id;
     const call = 'SELECT ludy_meetings.meeting_draft_copies_clear($1::uuid) AS n';
-    // No EXECUTE for the API's or the tenant's login: refused before the function runs.
-    for (const role of ['ludy_app', 'ludy_tenant']) {
-      const refused = await admin(async (c) => {
-        await c.query(`SET ROLE ${role}`);
-        return c.query(call, [target]).then(() => 'ran').catch((e: Error) => e.message);
-      });
-      expect(refused, role).toMatch(/permission denied/);
-    }
+    // No EXECUTE for the API's or the tenant's login, and the grant list names the worker's login and no one else (the owner's own implicit right and a PUBLIC grant would show up here).
+    const fn = 'ludy_meetings.meeting_draft_copies_clear(uuid)';
+    const privileges = await sqlAdmin<{ role: string; can_execute: boolean }>(
+      `SELECT r AS role, pg_catalog.has_function_privilege(r, '${fn}', 'EXECUTE') AS can_execute FROM pg_catalog.unnest(ARRAY['ludy_tenant', 'ludy_app', 'ludy_worker']) r`,
+    );
+    expect(privileges).toEqual([
+      { role: 'ludy_tenant', can_execute: false },
+      { role: 'ludy_app', can_execute: false },
+      { role: 'ludy_worker', can_execute: true },
+    ]);
+    const grantees = await sqlAdmin<{ names: string[] }>(
+      `SELECT coalesce(pg_catalog.array_agg(a.grantee::pg_catalog.regrole::text ORDER BY a.grantee::pg_catalog.regrole::text) FILTER (WHERE a.grantee <> 0 AND a.grantee <> p.proowner), '{}') AS names
+         FROM pg_catalog.pg_proc p
+         CROSS JOIN LATERAL pg_catalog.aclexplode(p.proacl) a
+        WHERE p.oid = '${fn}'::pg_catalog.regprocedure AND a.privilege_type = 'EXECUTE'`,
+    );
+    expect(grantees[0]?.names).toEqual(['ludy_worker']);
+    // PUBLIC has no EXECUTE either (grantee 0 would be an entry of its own).
+    expect((await sqlAdmin<{ n: number }>(`SELECT pg_catalog.count(*)::int AS n FROM pg_catalog.pg_proc p CROSS JOIN LATERAL pg_catalog.aclexplode(p.proacl) a WHERE p.oid = '${fn}'::pg_catalog.regprocedure AND a.grantee = 0`))[0]?.n).toBe(0);
     // The worker's login, with no context: refused by the definer.
     const noContext = await workerPool.connect();
     try {
