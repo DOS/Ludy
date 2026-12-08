@@ -153,6 +153,7 @@ export function TaxCodeField({ taxCode, canManage, name, address }: { taxCode: s
       )}
       <dd className="mt-1 text-xs text-subtle-foreground">{t('taxCodeHint')}</dd>
       {canManage && (
+        <dd>
         <TaxLookupCard
           lookup={lookup}
           currentName={name}
@@ -161,9 +162,10 @@ export function TaxCodeField({ taxCode, canManage, name, address }: { taxCode: s
           // The company has no rename here, so the name is shown for comparison only.
           onFillName={() => {}}
           onFillAddress={(next) => {
-            if (!address?.trim()) fillAddress.mutate({ address: next });
+            if (!address?.trim() && !fillAddress.isPending) fillAddress.mutate({ address: next });
           }}
         />
+        </dd>
       )}
       {save.error && <ErrorText>{errorMessage(save.error)}</ErrorText>}
       {fillAddress.error && <ErrorText>{errorMessage(fillAddress.error)}</ErrorText>}
