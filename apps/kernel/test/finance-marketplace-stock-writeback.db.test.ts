@@ -36,8 +36,10 @@ suite('marketplace stock write-back core (#7360)', () => {
   let adminUrl = '';
   let workerPassword = '';
   let pool: pg.Pool;
+  let workerPool: pg.Pool;
   let db: Db;
   let rt: Runtime;
+  let workerRt: Runtime;
   let broker: CredentialVault;
 
   const asUser = (userId: string) => ({ type: 'user' as const, userId, aal: 'aal1' as const });
@@ -158,10 +160,19 @@ suite('marketplace stock write-back core (#7360)', () => {
       commands: [...kernelCommands, ...financeCommands],
       queries: [...kernelQueries({ inboundDomain: null }), ...financeQueries],
     });
+    const workerConnUrl = new URL(adminUrl);
+    workerConnUrl.username = 'ludy_worker';
+    workerConnUrl.password = pw;
+    workerPool = createPool({ connectionString: workerConnUrl.toString(), max: 2 });
+    workerRt = new Runtime(createDb(workerPool), { manifests: TEST_MANIFESTS }).register({
+      commands: [...kernelCommands, ...financeCommands],
+      queries: [...kernelQueries({ inboundDomain: null }), ...financeQueries],
+    });
     broker = new CredentialVault([parseVaultKey(randomBytes(32).toString('base64'))]);
   }, 60_000);
 
   afterAll(async () => {
+    if (workerPool) await workerPool.end();
     if (pool) await pool.end();
     if (ADMIN) {
       const base = new URL(ADMIN);
@@ -345,7 +356,7 @@ suite('marketplace stock write-back core (#7360)', () => {
 
     // Run commit-before-send worker with offline sandbox writer.
     const run = await runMarketplaceStockPush(
-      { runtime: rt, broker, writers: { sandbox: sandboxMarketplaceStockWriter } },
+      { runtime: workerRt, broker, writers: { sandbox: sandboxMarketplaceStockWriter } },
       { orgId: o.orgId, connectionId: connId, batchId: queued.batchId },
     );
     expect(run.processed).toBe(3);
@@ -368,7 +379,7 @@ suite('marketplace stock write-back core (#7360)', () => {
 
     // Re-running worker does NOT auto-retry ambiguous or failed items.
     const secondRun = await runMarketplaceStockPush(
-      { runtime: rt, broker, writers: { sandbox: sandboxMarketplaceStockWriter } },
+      { runtime: workerRt, broker, writers: { sandbox: sandboxMarketplaceStockWriter } },
       { orgId: o.orgId, connectionId: connId, batchId: queued.batchId },
     );
     expect(secondRun.processed).toBe(0);
@@ -398,12 +409,23 @@ suite('marketplace stock write-back core (#7360)', () => {
     const workerUrl = new URL(adminUrl);
     workerUrl.username = 'ludy_worker';
     workerUrl.password = workerPassword;
-    await admin((c) =>
-      c.query(
-        `UPDATE ludy_kernel.tenant SET status = 'offboarding', offboarding_at = pg_catalog.now() - interval '40 days' WHERE org_id = $1`,
-        [o.orgId],
-      ),
-    );
+    const fortyDaysAgo = new Date(Date.now() - 40 * 24 * 60 * 60 * 1000);
+    await admin(async (c) => {
+      await c.query('BEGIN');
+      await c.query('SET LOCAL session_replication_role = replica');
+      await c.query(`UPDATE ludy_kernel.tenant SET status = 'offboarding' WHERE org_id = $1 AND status = 'active'`, [o.orgId]);
+      await c.query('COMMIT');
+      await c.query(
+        `INSERT INTO ludy_kernel.audit_event (org_id, occurred_at, actor_type, actor_id, command, command_id, outcome, input_sha256, detail)
+         VALUES ($1, $2, 'user', $3, 'kernel.org.offboard', $4, 'ok', $5, '{}'::jsonb)`,
+        [o.orgId, fortyDaysAgo, o.owner, randomUUID(), 'a'.repeat(64)],
+      );
+      await c.query(
+        `INSERT INTO ludy_kernel.audit_event (org_id, occurred_at, actor_type, actor_id, command, command_id, outcome, input_sha256, detail)
+         VALUES ($1, $2, 'system', NULL, 'kernel.org.export.record', $3, 'ok', $4, $5::jsonb)`,
+        [o.orgId, fortyDaysAgo, randomUUID(), 'b'.repeat(64), JSON.stringify({ format: 'crove.org-export.v2', file_count: 1 })],
+      );
+    });
     const workerClient = new pg.Client({ connectionString: workerUrl.toString() });
     await workerClient.connect();
     try {

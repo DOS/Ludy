@@ -228,7 +228,7 @@ SELECT ludy_jobs.create_queue('finance-marketplace-stock-push', '{"policy":"stan
 -- ---------------------------------------------------------------------------
 -- 6. Restate ludy_kernel.org_purge to delete stock write-back rows before marketplace_connection and stock_item
 -- ---------------------------------------------------------------------------
--- migration-lint: cross-module org_purge restated verbatim from 20270511050000 to delete ludy_finance.marketplace_stock_push_item, ludy_finance.marketplace_stock_push_batch, and ludy_finance.marketplace_stock_listing before ludy_finance.marketplace_connection and ludy_finance.stock_item (#7360).
+-- migration-lint: cross-module org_purge restated verbatim from 20270511130000 to delete ludy_finance.marketplace_stock_push_item, ludy_finance.marketplace_stock_push_batch, and ludy_finance.marketplace_stock_listing before ludy_finance.marketplace_connection and ludy_finance.stock_item (#7360).
 CREATE OR REPLACE FUNCTION ludy_kernel.org_purge(p_min_days integer)
  RETURNS TABLE(outcome text, counts jsonb, blob_keys text[])
  LANGUAGE plpgsql
@@ -273,7 +273,7 @@ DECLARE
     'ludy_sign.ca_signing_request', 'ludy_sign.ca_connection',
     'ludy_sign.bulk_send_recipient', 'ludy_sign.bulk_send',
     'ludy_sign.template_direct_link', 'ludy_sign.template_field', 'ludy_sign.template_role', 'ludy_sign.template_document', 'ludy_sign.template_approver', 'ludy_sign.template',
-    'ludy_sign.envelope_approval_step', 'ludy_sign.envelope_comment', 'ludy_sign.signing_otp', 'ludy_sign.signing_token', 'ludy_sign.ai_analysis', 'ludy_sign.field', 'ludy_sign.signer', 'ludy_sign.envelope_page_text', 'ludy_sign.envelope_document', 'ludy_sign.envelope_deposit', 'ludy_sign.deposit_profile', 'ludy_sign.envelope',
+    'ludy_sign.envelope_approval_step', 'ludy_sign.envelope_comment', 'ludy_sign.signing_otp', 'ludy_sign.signing_token', 'ludy_sign.ai_analysis', 'ludy_sign.field', 'ludy_sign.signer', 'ludy_sign.envelope_page_text', 'ludy_sign.envelope_document', 'ludy_sign.envelope_deposit', 'ludy_sign.deposit_profile', 'ludy_sign.envelope_star', 'ludy_sign.envelope_folder', 'ludy_sign.folder', 'ludy_sign.envelope',
     'ludy_kernel.member_vy_memory', 'ludy_kernel.member_vy_result',
     'ludy_hr.record_minutes', 'ludy_hr.interview_booking_link', 'ludy_hr.interview_scorecard', 'ludy_hr.job_offer', 'ludy_hr.candidate', 'ludy_hr.job_opening',
     'ludy_hr.payroll_bank_template', 'ludy_hr.dependent_request', 'ludy_hr.payroll_dependent', 'ludy_hr.attendance_log', 'ludy_hr.attendance_qr_config', 'ludy_hr.workplace_geofence', 'ludy_hr.overtime_request', 'ludy_hr.probation_review', 'ludy_hr.leave_request', 'ludy_hr.payroll_leave_entry', 'ludy_hr.offboarding_task', 'ludy_hr.employee_asset_handover', 'ludy_hr.onboarding_submission', 'ludy_hr.one_on_one_note', 'ludy_hr.okr_key_result', 'ludy_hr.okr_objective', 'ludy_hr.shift_swap_request', 'ludy_hr.shift_assignment', 'ludy_hr.shift_template', 'ludy_hr.pulse_participation', 'ludy_hr.pulse_response', 'ludy_hr.pulse_survey_secret', 'ludy_hr.pulse_survey', 'ludy_hr.chat_delivery', 'ludy_hr.member_chat_link', 'ludy_hr.chat_channel_target', 'ludy_hr.chat_channel', 'ludy_hr.payroll_employee', 'ludy_hr.department',
