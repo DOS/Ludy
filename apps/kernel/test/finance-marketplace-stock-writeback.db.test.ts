@@ -126,8 +126,8 @@ suite('marketplace stock write-back core (#7360)', () => {
     if (qty !== '0') {
       await admin((c) =>
         c.query(
-          `INSERT INTO ludy_finance.stock_move (org_id, legal_entity_id, item_id, move_date, quantity, source_type, is_opening, created_by)
-           VALUES ($1, $2, $3, '2026-12-01', $4::numeric, 'opening', true, $5)`,
+          `INSERT INTO ludy_finance.stock_move (org_id, legal_entity_id, item_id, move_date, quantity, source_type, created_by)
+           VALUES ($1, $2, $3, '2026-12-01', $4::numeric, 'manual', $5)`,
           [o.orgId, o.entityId, item.id, qty, o.owner],
         ),
       );
