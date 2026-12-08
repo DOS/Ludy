@@ -19,7 +19,7 @@ export function TaxLookupSwitchCard({ canManage }: { canManage: boolean }) {
     orpc.parties.taxLookupSwitch.set.mutationOptions({
       onSuccess: async (saved) => {
         // The saved value is the answer; the read after it only confirms, so a failed refetch cannot bring back the old one.
-        queryClient.setQueryData(orpc.parties.taxLookupSwitch.get.key({ input: {} }), saved);
+        queryClient.setQueryData(orpc.parties.taxLookupSwitch.get.queryOptions({ input: {} }).queryKey, saved);
         await queryClient.invalidateQueries({ queryKey: orpc.parties.taxLookupSwitch.get.key() });
       },
     }),
