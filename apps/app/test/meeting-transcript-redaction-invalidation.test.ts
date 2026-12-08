@@ -22,7 +22,7 @@ function seededClient() {
     status: orpc.meetings.transcript.status.queryKey({ input: { meetingId: MEETING_ID } }),
     redactCandidates: orpc.meetings.transcript.redactCandidates.queryKey({ input: { meetingId: MEETING_ID } }),
   };
-  for (const key of Object.values(keys)) qc.setQueryData(key, {});
+  for (const key of Object.values(keys)) qc.setQueryData<unknown>([...key], {});
   const stale = () =>
     Object.entries(keys)
       .filter(([, key]) => qc.getQueryState(key)?.isInvalidated)
