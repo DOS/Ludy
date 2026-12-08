@@ -96,6 +96,13 @@ describe('createAgentProvisioningHttpClient (#7278)', () => {
     expect(gateway.calls.find((c) => c.method === 'DELETE')?.url.endsWith(`/agents/${AGENT}`)).toBe(true);
   });
 
+  it('keeps the removal pending while the only agent of the org is still being made', async () => {
+    const gateway = fakeGateway((call) => (call.url.endsWith('/oauth/token') ? json({ access_token: 't', expires_in: 300 }) : json({ data: [{ agent_id: AGENT, role: 'vy', status: 'pending' }] })));
+    const client = createAgentProvisioningHttpClient(config, { fetch: gateway.fetchImpl });
+    await expect(client.setEntitlement({ orgId: ORG, coworkerKey: 'gm', status: 'disabled' })).rejects.toMatchObject({ status: 409, errorCode: 'agent_pending' });
+    expect(gateway.calls.some((c) => c.method === 'DELETE')).toBe(false);
+  });
+
   it('makes no call for a suspension and none for an org with no live agent to remove', async () => {
     const gateway = fakeGateway((call) => (call.url.endsWith('/oauth/token') ? json({ access_token: 't', expires_in: 300 }) : json({ data: [] })));
     const client = createAgentProvisioningHttpClient(config, { fetch: gateway.fetchImpl });

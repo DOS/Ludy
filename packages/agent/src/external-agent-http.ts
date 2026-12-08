@@ -1132,18 +1132,22 @@ export function createAgentProvisioningHttpClient(config: ExternalAgentHttpConfi
     return readProvisionedAgent(raw ?? {});
   }
 
-  // The org's live agent of the role, or null (none, or one the gateway says was destroyed outside this API).
-  async function findAgent(orgId: string, signal?: AbortSignal): Promise<string | null> {
+  // The org's live agent of the role (null when there is none, or only one the gateway says was destroyed outside this API) and whether one is still pending.
+  async function findAgent(orgId: string, signal?: AbortSignal): Promise<{ live: string | null; pending: boolean }> {
     const orgSegment = encodePathSegment(orgId, 'orgId');
     const raw = await request('GET', `/v1/apps/orgs/${orgSegment}/agents`, undefined, signal);
     const data = Array.isArray(raw?.data) ? raw.data : [];
+    let live: string | null = null;
+    let pending = false;
     for (const item of data) {
       if (!isRecord(item) || readOptionalString(item, 'role') !== PROVISION_ROLE) continue;
       const status = readOptionalString(item, 'status');
       const agentId = readOptionalString(item, 'agent_id', 'agentId');
-      if (agentId !== undefined && status !== 'gone' && status !== 'pending') return agentId;
+      if (agentId === undefined || status === 'gone') continue;
+      if (status === 'pending') pending = true;
+      else live ??= agentId;
     }
-    return null;
+    return { live, pending };
   }
 
   return {
@@ -1166,7 +1170,10 @@ export function createAgentProvisioningHttpClient(config: ExternalAgentHttpConfi
         return { ...base, externalAgentId: input.externalAgentId ?? null, externalGrantId: input.externalGrantId ?? null };
       }
       // A stored agent id is an admin-editable value, so it is never sent: only the agent the gateway lists for this org is ended (an id of another org or a malformed one would otherwise reach the gateway under the app-wide token).
-      const agentId = await findAgent(input.orgId, input.signal);
+      const found = await findAgent(input.orgId, input.signal);
+      // An agent that is still being made cannot be ended yet: this is an answer about the org, so the caller keeps the row and tries again after its backoff instead of losing track of the agent.
+      if (found.live === null && found.pending) throw new ExternalAgentHttpError(409, 'The org agent is still being provisioned', { errorCode: 'agent_pending', retryable: true });
+      const agentId = found.live;
       if (agentId !== null) {
         const orgSegment = encodePathSegment(input.orgId, 'orgId');
         await request('DELETE', `/v1/apps/orgs/${orgSegment}/agents/${encodePathSegment(agentId, 'agentId')}`, undefined, input.signal, 404);

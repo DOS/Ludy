@@ -77,14 +77,18 @@ export async function sweepCoworkerProvisioning(deps: {
   const ready = rows.filter((row) => (backoff.orgs.get(row.org_id)?.retryAt ?? 0) <= now()).slice(0, COWORKER_PROVISION_ORGS_PER_PASS);
   let gatewayFailed = false;
   for (const row of ready) {
+    // Set while the record step runs, after the gateway answered: an error there is about this org (its own write), so it never ends the pass.
+    let recordStep = false;
     try {
       if (row.action === 'provision') {
         const made = await deps.port.provisionOrgDefault({ orgId: row.org_id, coworkerKey: 'gm', displayName: DEFAULT_NAME });
+        recordStep = true;
         await deps.runtime.execute('kernel.coworker.provision.record', { outcome: 'provisioned', externalAgentId: made.externalAgentId }, { actor: ACTOR, orgId: row.org_id });
         pass.provisioned += 1;
       } else if (row.action === 'remove' && row.external_agent_id) {
         // The port ends the agent the gateway lists for the org, never the stored id; the record clears the row only while it is still disabled with that same id.
         await deps.port.setEntitlement({ orgId: row.org_id, coworkerKey: 'gm', status: 'disabled' });
+        recordStep = true;
         await deps.runtime.execute('kernel.coworker.provision.record', { outcome: 'removed', externalAgentId: row.external_agent_id }, { actor: ACTOR, orgId: row.org_id });
         pass.removed += 1;
       }
@@ -92,7 +96,7 @@ export async function sweepCoworkerProvisioning(deps: {
     } catch (error) {
       pass.failed += 1;
       console.warn(`[coworker-provision] org ${row.org_id.slice(0, 8)} ${row.action}`, codeOf(error));
-      if (stopsThePass(error)) {
+      if (!recordStep && stopsThePass(error)) {
         // The answer is about the gateway, not the org: the org is not blamed, and the whole sweep waits.
         pass.stopped = true;
         gatewayFailed = true;
