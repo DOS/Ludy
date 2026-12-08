@@ -369,3 +369,18 @@ export const zProjectGoalCheckinsResult = z.object({
   checkins: z.array(zProjectGoalCheckinItem),
 });
 export type ProjectGoalCheckinsResult = z.infer<typeof zProjectGoalCheckinsResult>;
+
+export const zProjectGoalDraftCheckinInput = z.strictObject({
+  goalId: zId,
+  locale: z.enum(['vi', 'en']).optional(),
+});
+export type ProjectGoalDraftCheckinInput = z.input<typeof zProjectGoalDraftCheckinInput>;
+
+export const zProjectGoalDraftCheckinOutput = z.object({
+  goalId: zId,
+  suggestedHealth: zProjectGoalHealth,
+  summary: z.string(),
+  usedAi: z.boolean(),
+  tainted: z.literal(true),
+});
+export type ProjectGoalDraftCheckinOutput = z.infer<typeof zProjectGoalDraftCheckinOutput>;

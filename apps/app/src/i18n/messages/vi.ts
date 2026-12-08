@@ -21754,6 +21754,8 @@ export const vi = {
       hrUnavailableNote: 'Mô-đun OKR Nhân sự đang tắt; mục tiêu dự án hoạt động độc lập.',
       hrRestrictedBadge: 'OKR Nhân sự (giới hạn quyền xem)',
       hrLinkedPrefix: 'OKR HR: {title}',
+      hrDriftBadge: 'Lệch {delta}% so với HR OKR',
+      openHrOkrLink: 'Mở HR OKR',
       statuses: {
         draft: 'Nháp',
         active: 'Đang chạy',
@@ -21840,6 +21842,10 @@ export const vi = {
       checkinLastLabel: 'Cập nhật gần nhất: {date}',
       checkinHistoryHeading: 'Lịch sử cập nhật',
       checkinHistoryEmpty: 'Chưa có lần cập nhật nào.',
+      vyDraftBtn: 'Nhờ Vy soạn cập nhật',
+      vyDraftLoading: 'Vy đang soạn cập nhật...',
+      vyDraftDisclosureAi: 'Bản nháp từ Vy: hãy kiểm tra trước khi lưu',
+      vyDraftDisclosureFallback: 'Gợi ý tự động từ dữ liệu dự án: hãy kiểm tra trước khi lưu',
       checkinLatestNoteLabel: 'Ghi chú gần nhất',
       checkinHasNoteBadge: 'Có ghi chú',
     },
@@ -30603,6 +30609,7 @@ export const vi = {
       goal: {
         checkin: 'Ghi nhận cập nhật tiến độ mục tiêu dự án',
         checkins: 'Xem lịch sử cập nhật tiến độ mục tiêu dự án',
+        ai_checkin_source: 'Đọc dữ liệu mục tiêu để Vy soạn bản nháp cập nhật',
         create: 'Tạo mục tiêu dự án của tổ chức',
         delete: 'Xóa mục tiêu dự án',
         link: 'Gắn dự án hoặc cột mốc vào mục tiêu',

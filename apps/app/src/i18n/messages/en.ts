@@ -21751,6 +21751,8 @@ export const en = {
       hrUnavailableNote: 'HR OKRs are off or unavailable; project goals run standalone.',
       hrRestrictedBadge: 'HR OKR (restricted access)',
       hrLinkedPrefix: 'HR OKR: {title}',
+      hrDriftBadge: '{delta}% drift vs HR OKR',
+      openHrOkrLink: 'Open HR OKR',
       statuses: {
         draft: 'Draft',
         active: 'Active',
@@ -21837,6 +21839,10 @@ export const en = {
       checkinLastLabel: 'Last check-in: {date}',
       checkinHistoryHeading: 'Check-in history',
       checkinHistoryEmpty: 'No check-ins recorded yet.',
+      vyDraftBtn: 'Draft with Vy',
+      vyDraftLoading: 'Vy is drafting update...',
+      vyDraftDisclosureAi: 'Draft from Vy: review before saving',
+      vyDraftDisclosureFallback: 'Automatic suggestion from project data: review before saving',
       checkinLatestNoteLabel: 'Latest note',
       checkinHasNoteBadge: 'Note recorded',
     },
@@ -30599,6 +30605,7 @@ export const en = {
       goal: {
         checkin: 'Record a weekly project goal check-in',
         checkins: 'List project goal check-in history',
+        ai_checkin_source: 'Read goal telemetry for Vy check-in draft',
         create: 'Create an organization project goal',
         delete: 'Delete a project goal',
         link: 'Link a project or milestone to a goal',

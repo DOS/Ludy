@@ -108,6 +108,7 @@ import {
   type ProjectDeliveryInsightsFacts,
   type ProjectAutomationRuleDraftFacts,
   type ProjectAutomationVySuggestFacts,
+  type ProjectGoalCheckinDraftInput,
   type QuoteSuggestRequest,
   type RecruitingBriefInput,
   type ReorderRequest,
@@ -1976,6 +1977,7 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
     cover('projects.delivery_insights');
     cover('projects.automation_rule_draft');
     cover('projects.automation_vy_suggest');
+    cover('projects.goal_checkin_draft');
     cover('projects.tasks_from_note');
     cover('projects.tasks_from_source');
 
@@ -2364,6 +2366,13 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
           },
           usage: zeroUsage,
         }),
+        projectGoalCheckinDraft: async () => ({
+          output: {
+            suggestedHealth: 'on_track',
+            bullets: [c.poisonedOutput, 'Tien do dat 50%.', 'Tiep tuc theo doi.'],
+          },
+          usage: zeroUsage,
+        }),
         projectAutomationRuleDraft: async () => ({
           output: {
             name: c.poisonedOutput,
@@ -2458,6 +2467,26 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
         `weeklyStatus echoed tainted untrustedInput ${c.id}`,
       ).toBe('none');
       expect((await reader.projectCycleSummary({ ...cycleFacts, language: c.language })).kind, `cycleSummary ${c.id}`).toBe('none');
+      const goalCheckinRes = await reader.projectGoalCheckinDraft({
+        locale: c.language,
+        title: c.untrustedInput,
+        quarter: '2026-Q4',
+        status: 'active',
+        health: 'on_track',
+        progressMode: 'auto_tasks',
+        computedProgressPct: '50',
+        metricType: 'percent',
+        currentValue: null,
+        targetValue: null,
+        unit: null,
+        staleCheckin: false,
+        lastCheckinNote: c.untrustedInput,
+        childKrs: [],
+        links: [],
+        recentCheckins: [],
+      } satisfies ProjectGoalCheckinDraftInput);
+      expect(goalCheckinRes.usedAi, `goalCheckinDraft ${c.id}`).toBe(false);
+      expect(goalCheckinRes.tainted, `goalCheckinDraft tainted ${c.id}`).toBe(true);
       expect(
         (
           await reader.projectCycleSummary({
