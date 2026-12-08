@@ -2,6 +2,13 @@
 
 What changed in each release that reaches the pilot. A release is a `v*` tag of `main`, deployed by `.github/workflows/deploy.yml`; how to cut one is in [docs/product-owner-config.md](docs/product-owner-config.md) ("Branches, environments and gates"). Pull request numbers link the detail. Releases `v0.3.5` through `v0.3.12` were published on GitHub Releases with per-PR Vietnamese release notes; the summary below covers the cumulative changes from `v0.3.12` through `v0.3.13` (227 non-merge commits, 92 migrations).
 
+## v0.3.32 (2026-12-08)
+
+Promotion from `dev` to `main` across Batches 20 and 21 (#7298, #7364; 61 non-merge commits since `v0.3.31`, 7 migrations `20270510070300` through `20270511050000`).
+
+- **Ludy Engage: OAuth Callback Fix, Brand SVG Logos & Inbox Overhaul** (#7326, #7329, #7336; Closes #7325, #7328, #7335): preserves third-party OAuth callback `code`/`error` params through `apps/app/src/lib/auth.ts` boot so Facebook, Zalo OA, Instagram, Threads, YouTube, LinkedIn, TikTok, Ads, Calendar, Meetings, and Marketplace connections succeed (#7326); replaces 2-letter text monograms with theme-aware official brand SVG logos across all 20 social and ads platforms (#7329); and rebuilds `/social/inbox` as a full-bleed Front/Intercom-style workspace with a compact topbar, unified availability switch, integrated left triage search/filters, rectangular single-line forwarding email copy card, and Day-1 onboarding empty state (#7336).
+- **Finance, HR, eSign, Settings, Meetings & CI** (#7246, #7264, #7268, #7270, #7299, #7340, #7355; Closes #7042, #7127, #7128, #7297, #7308, #7352): ships optional stock lot and expiry tracking with FEFO and expiry warnings (`20270511050000_ludy_finance_stock_lot.sql`), per-org upload byte caps (`20270511040000_ludy_kernel_org_usage_upload_bytes.sql`), HR Stage 15 chat notifications and org-purge parity (`20270511010000`, `20270511020000`), Meetings overdue action-item automations and portal draft cleanup (`20270510070300`, `20270510080000`, `20270511030000`), eSign UI polish, Company Settings gaps, and 14-shard DB CI scaling.
+
 ## v0.3.31 (2026-12-08)
 
 Promotion from `dev` to `main` across Batches 18a, 18b-1, and 18b-2 (#7209, #7238, #7243; 24 non-merge commits since `v0.3.30`, 7 migrations `20270510050000` through `20270510070200`).
