@@ -287,3 +287,43 @@ describe('meeting notes minutes agent (#5129)', () => {
     expect(boundedSeen[0]?.user).toContain('LudyApp');
   });
 });
+
+describe('checkNotesMinutes: a dropped negation and a swapped numeric date (#7181)', () => {
+  const ACCENTED = ['Hợp đồng chưa chốt, chờ khách phản hồi', 'Lan gửi báo giá trước 3/5, thứ sáu', 'Giá không đổi so với tháng trước'];
+  const run = (body: Record<string, unknown>) => checkNotesMinutes(JSON.stringify({ summary: '', decisions: [], items: [], ...body }), ACCENTED);
+
+  it('drops a decision or an item title that turns its cited note around, and keeps the faithful ones', () => {
+    const out = run({
+      decisions: [
+        { text: 'Hợp đồng đã chốt', noteLine: 1 },
+        { text: 'Hợp đồng chưa chốt, đang chờ khách phản hồi', noteLine: 1 },
+        // A word that negates by itself on the plain side: not a flip.
+        { text: 'Hợp đồng còn mở, đang chờ khách', noteLine: 1 },
+      ],
+      items: [{ title: 'Giá thay đổi so với tháng trước', who: '', when: '', noteLine: 3 }],
+    });
+    expect(out.decisions.map((d) => d.text)).toEqual(['Hợp đồng chưa chốt, đang chờ khách phản hồi', 'Hợp đồng còn mở, đang chờ khách']);
+    expect(out.items).toEqual([]);
+    expect(out.dropped).toBe(2);
+  });
+
+  it('keeps a decision or title that rests on one clause of its cited note and not on the negated one', () => {
+    const notes = ['Lan gửi báo giá cho khách, chưa cần hợp đồng', 'Giá chưa chốt. Giao hàng thứ Sáu.'];
+    const out = checkNotesMinutes(
+      JSON.stringify({ summary: '', decisions: [{ text: 'Giao hàng thứ Sáu', noteLine: 2 }], items: [{ title: 'Gửi báo giá cho khách', who: 'Lan', when: '', noteLine: 1 }] }),
+      notes,
+    );
+    expect(out.decisions).toEqual([{ text: 'Giao hàng thứ Sáu', noteLine: 2 }]);
+    expect(out.items).toEqual([{ title: 'Gửi báo giá cho khách', who: 'Lan', when: '', noteLine: 1 }]);
+    expect(out.dropped).toBe(0);
+  });
+
+  it('blanks a "when" that writes the cited numeric date with day and month swapped, and keeps the same date', () => {
+    const swapped = run({ items: [{ title: 'Gửi báo giá', who: '', when: '5/3', noteLine: 2 }] });
+    expect(swapped.items).toEqual([{ title: 'Gửi báo giá', who: '', when: '', noteLine: 2 }]);
+    expect(swapped.dropped).toBe(1);
+    const same = run({ items: [{ title: 'Lan gửi báo giá trước 3/5', who: 'Lan', when: '3/5', noteLine: 2 }] });
+    expect(same.items).toEqual([{ title: 'Lan gửi báo giá trước 3/5', who: 'Lan', when: '3/5', noteLine: 2 }]);
+    expect(same.dropped).toBe(0);
+  });
+});

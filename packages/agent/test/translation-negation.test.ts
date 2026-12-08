@@ -3,7 +3,7 @@
 // double negation; a fair translation (an implicit negator, a figure of speech, a question tag, "not only ... but also", "không gian") is kept. The check is a heuristic for vi and en.
 import { describe, expect, it } from 'vitest';
 import { checkSegment, type TranslationSegmentInput } from '../src/member-vy/meeting-translation.ts';
-import { negationFlipped } from '../src/member-vy/translation-negation.ts';
+import { negationFlipped, negationFlippedAgainst } from '../src/member-vy/translation-negation.ts';
 
 const seg = (text: string, key = 'summary'): TranslationSegmentInput => ({ key, text });
 const refusedForNegation = (source: string, answer: string, to?: 'vi' | 'en' | 'zh') => {
@@ -141,5 +141,22 @@ describe('a long text of negation words', () => {
     expect(negationFlipped(source, answer)).toBe(false);
     expect(negationFlipped(`${'không '.repeat(30_000)}.`, `${'not '.repeat(30_001)}.`)).toBe(true);
     expect(Date.now() - started).toBeLessThan(3000);
+  });
+});
+
+describe('negationFlippedAgainst: a line that rests on one cited text (#7181)', () => {
+  it('compares the line with the clause of the cited text it shares the most words with', () => {
+    expect(negationFlippedAgainst('Hợp đồng chưa chốt, chờ khách phản hồi', 'Hợp đồng đã chốt')).toBe(true);
+    expect(negationFlippedAgainst('Hợp đồng chưa chốt, chờ khách phản hồi', 'Hợp đồng chưa chốt, đang chờ khách phản hồi')).toBe(false);
+    // A line may keep one clause of the cited text: the negation of another clause is not its own.
+    expect(negationFlippedAgainst('Lan gửi báo giá cho khách, chưa cần hợp đồng', 'Gửi báo giá cho khách')).toBe(false);
+    expect(negationFlippedAgainst('Giá chưa chốt. Giao hàng thứ Sáu.', 'Giao hàng thứ Sáu')).toBe(false);
+    expect(negationFlippedAgainst('Giá chưa chốt. Giao hàng thứ Sáu.', 'Giá đã chốt')).toBe(true);
+  });
+
+  it('says nothing when no clause shares two words with the line', () => {
+    expect(negationFlippedAgainst('Khách chưa đồng ý', 'Họp lại sau')).toBe(false);
+    expect(negationFlippedAgainst('', 'Hợp đồng đã chốt')).toBe(false);
+    expect(negationFlippedAgainst('Hợp đồng chưa chốt', '')).toBe(false);
   });
 });
