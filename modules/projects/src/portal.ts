@@ -1503,6 +1503,15 @@ export const projectPortalUpdateSaveDraft = defineCommand({
         ])
         .executeTakeFirstOrThrow();
     } else {
+      // A new draft that says which meeting it was made from is linked to a meeting the caller reads (#7203): through the Meetings module's own query, as the caller, so a deleted meeting, an expired one, one of another
+      // organization and a private meeting of another member all answer MEETING_NOT_FOUND, with no way to tell them apart. A draft saved after its meeting went would otherwise keep its text for good, because the clear
+      // runs when the meeting is deleted (#7196) and never again; and a draft linked to a meeting its writer cannot read would go blank when that meeting's recorder deletes it.
+      if (input.sourceMeetingId !== undefined) {
+        const meeting = await ctx.query('meetings.meeting.get', { meetingId: input.sourceMeetingId });
+        if (meeting.status !== 'ok') {
+          throw new DomainError('PORTAL_UPDATE_SOURCE_GONE', 409, 'Cuộc họp nguồn của bản nháp này không còn hoặc không đọc được; hãy mở lại từ cuộc họp');
+        }
+      }
       const countRow = await ctx.trx
         .selectFrom('ludy_projects.portal_update')
         .select(sql<string>`pg_catalog.count(*)::text`.as('count'))
