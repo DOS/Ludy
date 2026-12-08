@@ -9131,7 +9131,11 @@ export function createRpcHandler(
         ruleCreate: os.projects.automations.ruleCreate.handler(projectsCommand('projects.automation.rule.create')),
         ruleUpdate: os.projects.automations.ruleUpdate.handler(projectsCommand('projects.automation.rule.update')),
         ruleDelete: os.projects.automations.ruleDelete.handler(projectsCommand('projects.automation.rule.delete')),
+        recommendations: os.projects.automations.recommendations.handler(
+          projectsQuery('projects.automation.recommendations'),
+        ),
         runsList: os.projects.automations.runsList.handler(projectsQuery('projects.automation.runs.list')),
+        runRetry: os.projects.automations.runRetry.handler(projectsCommand('projects.automation.run.retry')),
         proposalsList: os.projects.automations.proposalsList.handler(projectsQuery('projects.automation.proposal.list')),
         proposalCreate: os.projects.automations.proposalCreate.handler(projectsCommand('projects.automation.proposal.create')),
         proposalApprove: os.projects.automations.proposalApprove.handler(projectsCommand('projects.automation.proposal.approve')),
