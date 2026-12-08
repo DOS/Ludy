@@ -7,7 +7,7 @@ import type { ReactNode } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { IntlProvider } from 'use-intl';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import type { FollowupReplies, FollowupReplyCheckAnswer, FollowupReplyStatus } from '@ludy/kernel-contract';
+import { FOLLOWUP_REPLY_ITEMS_MAX, type FollowupReplies, type FollowupReplyCheckAnswer, type FollowupReplyStatus } from '@ludy/kernel-contract';
 import { en } from '../src/i18n/messages/en.ts';
 import { catalog } from '../src/i18n/runtime.ts';
 
@@ -251,8 +251,8 @@ describe('MeetingFollowupReplies', () => {
     expect(viHtml).not.toMatch(/[–—]/);
   });
 
-  // #7509: the check reads the newest replies and the first 20 items; when the caps left some out the panel says so, and says nothing when they did not.
-  it('says how many action items and replies the caps left out, and nothing when none was left out (#7509)', () => {
+  // #7509, #7511: the check reads the newest replies and the first FOLLOWUP_REPLY_ITEMS_MAX items; when the caps left some out the panel says so on both checked and none states, and says nothing when they did not.
+  it('says how many action items and replies the caps left out on checked and none states, and nothing when none was left out (#7509, #7511)', () => {
     const checked = (extra: Partial<FollowupReplyCheckAnswer>): FollowupReplyCheckAnswer => ({
       state: 'checked',
       errorCode: null,
@@ -260,20 +260,44 @@ describe('MeetingFollowupReplies', () => {
       items: [{ itemId: '0198a0b4-3c5d-7e6f-8a9b-0c1d2e3f4a03', title: 'Confirm price appendix', status: 'no_word', quote: null, address: null, conversationId: null, repliedAt: null }],
       ...extra,
     });
+    const none = (extra: Partial<FollowupReplyCheckAnswer>): FollowupReplyCheckAnswer => ({
+      state: 'none',
+      errorCode: null,
+      dropped: 0,
+      items: [],
+      ...extra,
+    });
     const status = { replyStatus: { meetingId: MEETING, enabled: true, reason: null } } as const;
     const enHtml = panel(ONE_REPLY, 'en', { ...status, vyAnswer: checked({ itemsCut: 3, repliesCut: 2 }) });
     expect(enHtml).toContain('followup-replies-vy-items-cut');
-    expect(enHtml).toContain('3 more action items beyond the first 20 were not checked.');
+    expect(enHtml).toContain(`3 more action items beyond the first ${FOLLOWUP_REPLY_ITEMS_MAX} were not checked.`);
     expect(enHtml).toContain('followup-replies-vy-replies-cut');
     expect(enHtml).toContain('2 older replies were not read');
     const viHtml = panel(ONE_REPLY, 'vi', { ...status, vyAnswer: checked({ itemsCut: 1, repliesCut: 4 }) });
-    expect(viHtml).toContain('Còn 1 việc sau 20 việc đầu chưa được đối chiếu.');
+    expect(viHtml).toContain(`Còn 1 việc sau ${FOLLOWUP_REPLY_ITEMS_MAX} việc đầu chưa được đối chiếu.`);
     expect(viHtml).toContain('Còn 4 thư cũ hơn chưa được đọc');
     expect(viHtml).not.toMatch(/[–—]/);
     const plain = panel(ONE_REPLY, 'en', { ...status, vyAnswer: checked({}) });
     expect(plain).toContain('followup-replies-vy-results');
     expect(plain).not.toContain('followup-replies-vy-items-cut');
     expect(plain).not.toContain('followup-replies-vy-replies-cut');
+
+    // Also shown on state === 'none' inside the status block when caps hid items or replies (#7511).
+    const noneEn = panel(ONE_REPLY, 'en', { ...status, vyAnswer: none({ itemsCut: 2, repliesCut: 1 }) });
+    expect(noneEn).toContain('followup-replies-vy-none');
+    expect(noneEn).toContain('followup-replies-vy-items-cut');
+    expect(noneEn).toContain(`2 more action items beyond the first ${FOLLOWUP_REPLY_ITEMS_MAX} were not checked.`);
+    expect(noneEn).toContain('followup-replies-vy-replies-cut');
+    expect(noneEn).toContain('1 older reply was not read');
+    const noneVi = panel(ONE_REPLY, 'vi', { ...status, vyAnswer: none({ itemsCut: 2, repliesCut: 3 }) });
+    expect(noneVi).toContain('followup-replies-vy-none');
+    expect(noneVi).toContain(`Còn 2 việc sau ${FOLLOWUP_REPLY_ITEMS_MAX} việc đầu chưa được đối chiếu.`);
+    expect(noneVi).toContain('Còn 3 thư cũ hơn chưa được đọc');
+    expect(noneVi).not.toMatch(/[–—]/);
+    const nonePlain = panel(ONE_REPLY, 'en', { ...status, vyAnswer: none({}) });
+    expect(nonePlain).toContain('followup-replies-vy-none');
+    expect(nonePlain).not.toContain('followup-replies-vy-items-cut');
+    expect(nonePlain).not.toContain('followup-replies-vy-replies-cut');
     // The list is built without reading the text of the replies; the note says what the button does instead of denying that any text is read.
     expect(enHtml).toContain('only the button below');
   });

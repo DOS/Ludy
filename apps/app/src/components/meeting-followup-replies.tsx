@@ -5,7 +5,7 @@
 import { useMutation, useQuery } from '@tanstack/react-query';
 import { Link, useParams } from '@tanstack/react-router';
 import { useTranslations } from 'use-intl';
-import type { FollowupReplies, FollowupReplyCheckAnswer, FollowupReplyStatus } from '@ludy/kernel-contract';
+import { FOLLOWUP_REPLY_ITEMS_MAX, type FollowupReplies, type FollowupReplyCheckAnswer, type FollowupReplyStatus } from '@ludy/kernel-contract';
 import { Badge } from '@ludy/ui/components/badge';
 import { AiActionButton } from './ai-action-button.tsx';
 import { conversationInboxInstalled } from './task-conversation-link.tsx';
@@ -160,9 +160,21 @@ function FollowupRepliesList({
           <div role="status" aria-live="polite" className="space-y-1 empty:hidden">
             {vy.isPending && <p className="text-xs text-muted-foreground">{t('vy.running')}</p>}
             {vyAnswer?.state === 'none' && !vy.isPending && (
-              <p className="text-xs text-muted-foreground" data-testid="followup-replies-vy-none">
-                {t('vy.none')}
-              </p>
+              <>
+                <p className="text-xs text-muted-foreground" data-testid="followup-replies-vy-none">
+                  {t('vy.none')}
+                </p>
+                {vyAnswer.itemsCut !== undefined && (
+                  <p className="text-xs text-muted-foreground" data-testid="followup-replies-vy-items-cut">
+                    {t('vy.cutItems', { count: vyAnswer.itemsCut, max: FOLLOWUP_REPLY_ITEMS_MAX })}
+                  </p>
+                )}
+                {vyAnswer.repliesCut !== undefined && (
+                  <p className="text-xs text-muted-foreground" data-testid="followup-replies-vy-replies-cut">
+                    {t('vy.cutReplies', { count: vyAnswer.repliesCut })}
+                  </p>
+                )}
+              </>
             )}
           </div>
           {vy.error && (
@@ -185,7 +197,7 @@ function FollowupRepliesList({
               )}
               {vyAnswer.itemsCut !== undefined && (
                 <p className="text-xs text-muted-foreground" data-testid="followup-replies-vy-items-cut">
-                  {t('vy.cutItems', { count: vyAnswer.itemsCut })}
+                  {t('vy.cutItems', { count: vyAnswer.itemsCut, max: FOLLOWUP_REPLY_ITEMS_MAX })}
                 </p>
               )}
               {vyAnswer.repliesCut !== undefined && (

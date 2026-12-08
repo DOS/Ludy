@@ -1953,7 +1953,14 @@ export async function runMeetingFollowupReply(
   const timeoutMs = deps.timeoutMs ?? FOLLOWUP_REPLY_TIMEOUT_MS;
   const model = deps.model;
   const meter = deps.meter(actor);
-  const none = (dropped = 0): FollowupReplyCheckAnswer => ({ state: 'none', errorCode: null, items: [], dropped });
+  const none = (cuts?: Pick<FollowupReplyFacts, 'itemsCut' | 'repliesCut'>): FollowupReplyCheckAnswer => ({
+    state: 'none',
+    errorCode: null,
+    items: [],
+    dropped: 0,
+    ...(cuts?.itemsCut !== undefined ? { itemsCut: cuts.itemsCut } : {}),
+    ...(cuts?.repliesCut !== undefined ? { repliesCut: cuts.repliesCut } : {}),
+  });
   const failed = (errorCode: string): FollowupReplyCheckAnswer => ({ state: 'failed', errorCode, items: [], dropped: 0 });
 
   const allowed = await deps.runtime.query<FollowupReplyStatus>('meetings.followup.reply_status', { meetingId }, as);
@@ -1985,7 +1992,7 @@ export async function runMeetingFollowupReply(
     const facts = await deps.runtime.query<FollowupReplyFacts>('meetings.followup.reply_facts', { meetingId }, as);
     if (!facts.inboxAccess || facts.items.length === 0 || facts.replies.length === 0) {
       ticket.refund?.();
-      return none();
+      return none(facts);
     }
     const itemNumberById = new Map(facts.items.map((item, idx) => [item.id, idx + 1]));
     const modelInput = {
@@ -2052,7 +2059,7 @@ export async function runMeetingFollowupReply(
         } catch (storeError: unknown) {
           console.error(`[meetings-followup-reply] result not stored: ${followupReplyCodeOf(storeError)}`);
         }
-        return none();
+        return none(facts);
       }
       return await fail(followupReplyCodeOf(error));
     }

@@ -887,4 +887,126 @@ suite('who answered a meeting follow-up on PostgreSQL (#6102)', () => {
     const row = await sql<{ status: string }>("SELECT status FROM ludy_kernel.member_vy_result WHERE org_id = $1 AND feature = 'meetings.followup_reply' ORDER BY created_at DESC LIMIT 1", [orgId]);
     expect(row[0]?.status).toBe('failed');
   });
+
+  // #7511: another organization with the same recipient address and a verified reply referencing orgA's Message-ID is never visible to orgA.
+  it('never reads conversations, identities, or replies from another organization (#7511)', async () => {
+    const orgB = (await createOrg(runtime, asUser('owner'), 'Công ty Khác')).orgId;
+    await sql("INSERT INTO ludy_kernel.tenant_member (org_id, user_id, role) VALUES ($1, $2, 'admin')", [orgB, users.recorder]);
+    await runtime.execute('kernel.conversation.address_issue', {}, { actor: asUser('owner'), orgId: orgB });
+    const detailB = await runtime.query<{ conversationAddress?: string | null }>('kernel.org.get', {}, { actor: asUser('owner'), orgId: orgB });
+    const inboxAddressB = detailB.conversationAddress as string;
+
+    const m = await seedMeeting();
+    await seedActionItem(m, 'Gửi hợp đồng cách ly tổ chức');
+    const sent = await seedSentMail(m, 'shared7511@mau.test');
+
+    // Give orgA an identity for the same address via an unrelated email so both queries execute the message lookup rather than stopping on missing identity.
+    expect(await deliver(raw({ from: 'shared7511@mau.test', to: inboxAddress, body: 'Thư không liên quan ở tổ chức A' }))).toMatchObject({ conversation: 'stored' });
+
+    const secretOrgB = 'Nội dung tuyệt mật chỉ thuộc tổ chức B';
+    const msgB = raw({ from: 'shared7511@mau.test', to: inboxAddressB, inReplyTo: sent.messageId, references: sent.messageId, body: secretOrgB });
+    const blobIdB = newInboundBlobId();
+    await store.put(inboundKey(blobIdB), msgB);
+    expect(
+      await processInboundEmail({ runtime: worker, store, domain: DOMAIN, extract, authservId: AUTHSERV }, { blobId: blobIdB, sha256: sha256Hex(msgB), sizeBytes: msgB.byteLength, recipient: inboxAddressB }),
+    ).toMatchObject({ conversation: 'stored' });
+
+    // Confirm the verified reply actually landed in orgB.
+    const storedInB = await sql<{ id: string }>(
+      "SELECT id FROM ludy_kernel.conversation_message WHERE org_id = $1 AND direction = 'in' AND sender_verified = true AND email_refs @> ARRAY[$2]::text[]",
+      [orgB, sent.messageId],
+    );
+    expect(storedInB).toHaveLength(1);
+
+    // orgA's queries must not read orgB's identity, conversation, or message.
+    const outReplies = await replies('recorder', m);
+    expect(outReplies).toEqual({
+      meetingId: m,
+      recipients: [{ address: 'shared7511@mau.test', repliedAt: null, conversationId: null }],
+      unverified: 0,
+      inboxAccess: true,
+    });
+    const outFacts = await factsOf('recorder', m);
+    expect(outFacts.items).toEqual([]);
+    expect(outFacts.replies).toEqual([]);
+    expect(JSON.stringify(outFacts)).not.toContain(secretOrgB);
+  });
+
+  // #7511: loadFollowupMailAndIdentities caps sent follow-up mails at MAILS_MAX = 500 ordered by created_at ASC, id ASC.
+  it('caps sent follow-up mails at 500 ordered by created_at ASC and excludes the 501st newest mail (#7511)', async () => {
+    const m = await seedMeeting();
+    await seedActionItem(m, 'Gửi biên bản kiểm tra giới hạn 500 thư');
+
+    await sql(
+      `INSERT INTO ludy_kernel.mail_message (org_id, stream, source, source_id, template_key, to_address, to_hash, subject, payload, message_id_header, status, created_at)
+       SELECT $1, 'transactional', 'meetings.followup', $2, 'meetings.followup',
+              CASE WHEN g <= 500 THEN 'kept500@mau.test' ELSE 'beyond500@mau.test' END,
+              repeat('c', 64), 'Tóm tắt', '{}'::jsonb,
+              '<fu-cap-' || $2::text || '-' || g::text || '@ludy.test>',
+              'sending',
+              now() - interval '600 seconds' + make_interval(secs => g)
+       FROM generate_series(1, 501) AS g`,
+      [orgId, m],
+    );
+    await sql(
+      "UPDATE ludy_kernel.mail_message SET status = 'sent', sent_at = created_at, provider = 'ses', provider_message_id = 'ses-cap-' || id::text WHERE org_id = $1 AND source_id = $2",
+      [orgId, m],
+    );
+
+    const msg500 = `<fu-cap-${m}-500@ludy.test>`;
+    const msg501 = `<fu-cap-${m}-501@ludy.test>`;
+    await answer('kept500@mau.test', { messageId: msg500 }, 'Thư thứ 500 anh đồng ý nhé.');
+    await answer('beyond500@mau.test', { messageId: msg501 }, 'Thư thứ 501 anh cũng đồng ý nhé.');
+
+    const outReplies = await replies('recorder', m);
+    expect(outReplies.recipients).toEqual([{ address: 'kept500@mau.test', repliedAt: expect.any(String), conversationId: expect.any(String) }]);
+
+    const outFacts = await factsOf('recorder', m);
+    expect(outFacts.replies.map((r) => r.address)).toEqual(['kept500@mau.test']);
+  });
+
+  // #7511: when all published items carried by a stamped reply fall beyond the first 20 items, early returns still carry itemsCut.
+  it('carries itemsCut on early-return empty facts and none runner answers when the only stamped reply covers items past the 20-item cap (#7511)', async () => {
+    const m = await seedMeeting();
+    for (let i = 1; i <= 22; i += 1) {
+      await sql(
+        `INSERT INTO ludy_meetings.action_item (org_id, id, meeting_id, title, who_drafted, who_parsed, when_drafted, stage, status, tainted, transcript_seconds)
+         VALUES ($1, $2, $3, $4, 'Lan', $5, 'thứ Sáu', 'published', 'accepted', false, $6)`,
+        [orgId, randomUUID(), m, `Việc thứ ${i} của buổi họp`, users.recorder, i],
+      );
+    }
+    const cutRows = await sql<{ id: string; title: string; who_drafted: string | null; when_drafted: string | null }>(
+      'SELECT id, title, who_drafted, when_drafted FROM ludy_meetings.action_item WHERE org_id = $1 AND meeting_id = $2 ORDER BY transcript_seconds, created_at, id OFFSET 20',
+      [orgId, m],
+    );
+    expect(cutRows).toHaveLength(2);
+    const stamp = cutRows.map((row) => ({
+      id: row.id,
+      fp: sha256Hex(JSON.stringify([row.title, row.who_drafted ?? '', row.when_drafted ?? ''])).slice(0, 32),
+    }));
+    const mail = await seedSentMail(m, 'cutearly7511@mau.test', {
+      payload: { style: 'personal_note', lang: 'vi', org: 'Ludy', batch: randomUUID(), body: 'Thư theo dõi.', stamp },
+    });
+    await answer('cutearly7511@mau.test', mail, 'Hai việc cuối anh đồng ý rồi nhé.');
+
+    const facts = await factsOf('recorder', m);
+    expect(facts).toEqual({
+      meetingId: m,
+      language: 'vi',
+      inboxAccess: true,
+      items: [],
+      replies: [],
+      itemsCut: 2,
+    });
+
+    const runner = replyRunner(() => '{}');
+    expect(await runMeetingFollowupReply(runner.deps, orgId, asUser('recorder'), m)).toEqual({
+      state: 'none',
+      errorCode: null,
+      items: [],
+      dropped: 0,
+      itemsCut: 2,
+    });
+    expect(runner.calls()).toBe(0);
+  });
 });

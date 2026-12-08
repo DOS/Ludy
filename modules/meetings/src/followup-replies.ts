@@ -46,6 +46,10 @@ const MAILS_MAX = 500;
 const MESSAGES_MAX = 2000;
 
 const escapeRegex = (value: string): string => value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+const cutFields = (itemsCut: number, repliesCut = 0) => ({
+  ...(itemsCut > 0 ? { itemsCut } : {}),
+  ...(repliesCut > 0 ? { repliesCut } : {}),
+});
 function clip(value: string, max: number): string {
   if (value.length <= max) return value.trim();
   const end = value.charCodeAt(max - 1) >= 0xd800 && value.charCodeAt(max - 1) <= 0xdbff ? max - 1 : max;
@@ -393,15 +397,15 @@ function followupReplyFactsQuery(messagesMax: number) {
         ];
       });
       if (candidates.length === 0) {
-        return zFollowupReplyFacts.parse({ meetingId: input.meetingId, language, inboxAccess: true, items: [], replies: [] });
+        return zFollowupReplyFacts.parse({ meetingId: input.meetingId, language, inboxAccess: true, items: [], replies: [], ...cutFields(itemsCut) });
       }
 
       const loaded = await loadFollowupMailAndIdentities(ctx.trx, ctx.orgId, input.meetingId, true);
       if (!loaded.inboxAccess) {
-        return zFollowupReplyFacts.parse({ meetingId: input.meetingId, language, inboxAccess: false, items: [], replies: [] });
+        return zFollowupReplyFacts.parse({ meetingId: input.meetingId, language, inboxAccess: false, items: [], replies: [], ...cutFields(itemsCut) });
       }
       if (loaded.addressOfIdentity.size === 0 || loaded.firstMailAt === null) {
-        return zFollowupReplyFacts.parse({ meetingId: input.meetingId, language, inboxAccess: true, items: [], replies: [] });
+        return zFollowupReplyFacts.parse({ meetingId: input.meetingId, language, inboxAccess: true, items: [], replies: [], ...cutFields(itemsCut) });
       }
 
       const messages = await ctx.trx
@@ -466,7 +470,7 @@ function followupReplyFactsQuery(messagesMax: number) {
         if (reply.itemIds.length > 0) addressesWithKeptReply.add(reply.address);
       }
       if (addressesWithKeptReply.size === 0) {
-        return zFollowupReplyFacts.parse({ meetingId: input.meetingId, language, inboxAccess: true, items: [], replies: [] });
+        return zFollowupReplyFacts.parse({ meetingId: input.meetingId, language, inboxAccess: true, items: [], replies: [], ...cutFields(itemsCut) });
       }
 
       // Keep replies that carry at least one current item, plus any reply from the same address (with itemIds: []) so newerReplyOfSameAddress still sees a newer retraction.
@@ -490,7 +494,7 @@ function followupReplyFactsQuery(messagesMax: number) {
       const carriedItemSet = new Set<string>();
       for (const reply of chosenReplies) for (const id of reply.itemIds) carriedItemSet.add(id);
       if (carriedItemSet.size === 0) {
-        return zFollowupReplyFacts.parse({ meetingId: input.meetingId, language, inboxAccess: true, items: [], replies: [] });
+        return zFollowupReplyFacts.parse({ meetingId: input.meetingId, language, inboxAccess: true, items: [], replies: [], ...cutFields(itemsCut, repliesCut) });
       }
 
       const items = candidates
@@ -503,8 +507,7 @@ function followupReplyFactsQuery(messagesMax: number) {
         inboxAccess: true,
         items,
         replies,
-        ...(itemsCut > 0 ? { itemsCut } : {}),
-        ...(repliesCut > 0 ? { repliesCut } : {}),
+        ...cutFields(itemsCut, repliesCut),
       });
     },
   });
