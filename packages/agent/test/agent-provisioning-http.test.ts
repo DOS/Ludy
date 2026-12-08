@@ -123,6 +123,14 @@ describe('createAgentProvisioningHttpClient (#7278)', () => {
     });
     await disable(partialLive);
     expect(partialLive.calls.some((c) => c.method === 'DELETE')).toBe(true);
+    // A live agent that is not the stored one, on a partial page (#7291): it is ended, and the row is still kept, because the stored agent may be on another page.
+    const otherLive = fakeGateway((call) => {
+      if (call.url.endsWith('/oauth/token')) return json({ access_token: 't', expires_in: 300 });
+      if (call.method === 'GET') return json({ data: [{ agent_id: 'other-live', role: 'vy', status: 'running' }], has_more: true });
+      return json({ agent_id: 'other-live', removed: true });
+    });
+    await expect(disable(otherLive)).rejects.toMatchObject({ status: 409, errorCode: 'agent_list_incomplete', retryable: true });
+    expect(otherLive.calls.find((c) => c.method === 'DELETE')?.url.endsWith('/agents/other-live')).toBe(true);
   });
 
   it('makes no call for a suspension and none for an org with no live agent to remove', async () => {

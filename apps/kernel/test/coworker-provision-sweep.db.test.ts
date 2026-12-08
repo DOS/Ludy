@@ -6,7 +6,10 @@
 //   - a disabled row that still holds an agent id is ended through the port and its ids are cleared; a row an owner enabled again is not cleared;
 //   - a failing org is counted and does not stop the others, but a gateway-wide answer (402) ends the pass;
 //   - a failed org waits 5, then 10 minutes before its next try, and a gateway-wide answer makes the whole sweep wait, then clears on a clean pass;
-//   - the worker-only definer rejects the app login and the system record command rejects a person.
+//   - the worker-only definer rejects the app login and the system record command rejects a person;
+//   - an offboarding org's `gm` row that holds an agent id is ended and cleared whatever its status, and keeps its status (#7291);
+//   - the purge of an org that holds an agent id succeeds at once, moves the id to the hand-off queue and never calls the gateway; the sweep ends the agent from the queue and empties it,
+//     keeps the entry (with a later next try) while the gateway cannot confirm, logs a stuck entry once, and a second pass makes no call (#7291).
 import { randomUUID } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import { sql } from 'kysely';
@@ -16,13 +19,26 @@ import { ExternalAgentHttpError, type AgentProvisioningPort } from '@ludy/agent'
 import { createDb, createPool, type Db } from '@ludy/db';
 import { migrate, setRolePasswords } from '@ludy/db/migrate';
 import { createOrg, kernelCommands, kernelQueries, upsertIdentity } from '@ludy/kernel';
-import { Runtime } from '@ludy/kernel-runtime';
-import { createCoworkerProvisionBackoff, sweepCoworkerProvisioning } from '../src/coworker-provision-worker.ts';
+import { Runtime, type BlobStore } from '@ludy/kernel-runtime';
+import { COWORKER_AGENT_END_STUCK_AFTER, createCoworkerProvisionBackoff, sweepCoworkerProvisioning } from '../src/coworker-provision-worker.ts';
+import { orgPurgeCommand, runOrgPurge } from '../src/org-purge.ts';
 import { TEST_MANIFESTS } from './manifests.ts';
 
 const ADMIN = process.env.LUDY_TEST_ADMIN_URL ?? process.env.CROVE_TEST_ADMIN_URL;
 const MIGRATIONS = fileURLToPath(new URL('../../../supabase/migrations', import.meta.url));
 const suite = ADMIN ? describe : describe.skip;
+const DAY = 24 * 60 * 60 * 1000;
+
+// The purge holds no blobs for these orgs: a store that keeps nothing is enough.
+const NO_BLOBS: BlobStore = {
+  async put() {
+    return 'content:none';
+  },
+  async get() {
+    return new Uint8Array();
+  },
+  async delete() {},
+};
 
 type Calls = { provision: string[]; setEntitlement: Array<{ orgId: string; status: string }> };
 
@@ -112,7 +128,7 @@ suite('org provisioning sweep (#7278)', () => {
     workerDb = createDb(workerPool);
     const registry = { commands: [...kernelCommands], queries: [...kernelQueries({ inboundDomain: null })] };
     appRuntime = new Runtime(appDb, { manifests: TEST_MANIFESTS }).register(registry);
-    workerRuntime = new Runtime(workerDb, { manifests: TEST_MANIFESTS }).register(registry);
+    workerRuntime = new Runtime(workerDb, { manifests: TEST_MANIFESTS }).register(registry).register({ commands: [orgPurgeCommand({ store: NO_BLOBS })] });
     for (let i = 0; i < 4; i += 1) {
       const user = await upsertIdentity(appDb, { issuer: 'cw-provision', subject: `u${i}`, email: `u${i}@cw-provision.test`, name: null });
       const { orgId } = await createOrg(appRuntime, { type: 'user', userId: user, aal: 'aal1' }, `Provision org ${i}`);
@@ -135,6 +151,7 @@ suite('org provisioning sweep (#7278)', () => {
     calls.setEntitlement = [];
     failFor = {};
     await sqlAdmin(`DELETE FROM ludy_kernel.org_coworker_entitlement WHERE org_id = ANY($1::uuid[])`, [orgs]);
+    await sqlAdmin(`DELETE FROM ludy_kernel.coworker_agent_end`);
     // Only these orgs are young and active in a given test: the other orgs are put out of the window.
     for (const org of orgs) await age(org, 30);
     await sqlAdmin(`UPDATE ludy_kernel.tenant SET status = 'active' WHERE org_id = ANY($1::uuid[])`, [orgs]);
@@ -284,6 +301,9 @@ suite('org provisioning sweep (#7278)', () => {
   it('refuses the definer to the app login and the record command to a person', async () => {
     const [a] = orgs as [string];
     await expect(sql`SELECT * FROM ludy_kernel.coworker_provision_due(7, 10)`.execute(appDb)).rejects.toThrow();
+    await expect(sql`SELECT * FROM ludy_kernel.coworker_agent_end_due(10)`.execute(appDb)).rejects.toThrow();
+    await expect(sql`SELECT ludy_kernel.coworker_agent_end_clear(${a}::uuid, ${randomUUID()}::uuid)`.execute(appDb)).rejects.toThrow();
+    await expect(sql`SELECT ludy_kernel.coworker_agent_end_fail(${a}::uuid, ${randomUUID()}::uuid)`.execute(appDb)).rejects.toThrow();
     await expect(
       appRuntime.execute('kernel.coworker.provision.record', { outcome: 'provisioned', externalAgentId: 'x' }, { actor: { type: 'user', userId: ownerOf[a] as string, aal: 'aal1' }, orgId: a }),
     ).rejects.toThrow();
@@ -316,5 +336,113 @@ suite('org provisioning sweep (#7278)', () => {
     expect(await row(a)).toMatchObject({ status: 'disabled', external_agent_id: 'agent-orphan' });
     expect(await pass()).toMatchObject({ removed: 1 });
     expect(await row(a)).toEqual({ status: 'disabled', external_agent_id: null, external_grant_id: null });
+  });
+
+  // An org of its own that is offboarding for long enough to be purged (the request and the export are backdated, as the purge's own tests do).
+  async function purgeableOrg(label: string, agent: string | null): Promise<string> {
+    const user = await upsertIdentity(appDb, { issuer: 'cw-provision', subject: `purge-${label}-${randomUUID()}`, email: `${label}-${randomUUID()}@cw-provision.test`, name: null });
+    const { orgId } = await createOrg(appRuntime, { type: 'user', userId: user, aal: 'aal1' }, `Purge org ${label}`);
+    await age(orgId, 30);
+    if (agent !== null) await setRow(orgId, 'active', agent);
+    await admin(async (c) => {
+      await c.query('BEGIN');
+      await c.query('SET LOCAL session_replication_role = replica');
+      await c.query(`UPDATE ludy_kernel.tenant SET status = 'offboarding' WHERE org_id = $1`, [orgId]);
+      await c.query('COMMIT');
+      const audit = (command: string, actorType: string, when: Date, detail: Record<string, unknown>) =>
+        c.query(
+          `INSERT INTO ludy_kernel.audit_event (org_id, occurred_at, actor_type, actor_id, command, command_id, outcome, input_sha256, detail) VALUES ($1, $2, $3, $4, $5, $6, 'ok', $7, $8)`,
+          [orgId, when, actorType, actorType === 'user' ? user : null, command, randomUUID(), '0'.repeat(64), JSON.stringify(detail)],
+        );
+      await audit('kernel.org.offboard', 'user', new Date(Date.now() - 40 * DAY), {});
+      await audit('kernel.org.export.record', 'system', new Date(Date.now() - 31 * DAY), { format: 'crove.org-export.v2', file_count: 2 });
+    });
+    return orgId;
+  }
+
+  const purge = async (orgId: string) => runOrgPurge({ runtime: workerRuntime, minDays: 30, log: () => {}, error: () => {} }, [orgId, '--reason', 'Owner left, export downloaded']);
+  const queue = async () =>
+    (await sqlAdmin<{ org_id: string; external_agent_id: string; failures: number; later: boolean }>(
+      `SELECT org_id, external_agent_id, failures, next_attempt_at > now() AS later FROM ludy_kernel.coworker_agent_end ORDER BY org_id`,
+    )).rows;
+  const makeDue = () => sqlAdmin(`UPDATE ludy_kernel.coworker_agent_end SET next_attempt_at = now() - interval '1 minute'`);
+
+  it('ends and clears the agent id of an offboarding org whatever its row status, keeping the status', async () => {
+    const [a] = orgs as [string];
+    await setRow(a, 'active', 'agent-a', 'grant-a');
+    const slug = (await sqlAdmin<{ slug: string }>(`SELECT slug FROM ludy_kernel.tenant WHERE org_id = $1`, [a])).rows[0]?.slug ?? '';
+    await appRuntime.execute('kernel.org.offboard', { confirmSlug: slug }, { actor: { type: 'user', userId: ownerOf[a] as string, aal: 'aal2', sessionId: randomUUID(), mfaAt: Math.floor(Date.now() / 1000) }, orgId: a });
+    expect(await pass()).toMatchObject({ removed: 1, failed: 0 });
+    expect(calls.setEntitlement).toEqual([{ orgId: a, status: 'disabled' }]);
+    expect(await row(a)).toEqual({ status: 'active', external_agent_id: null, external_grant_id: null });
+    expect(await pass()).toMatchObject({ removed: 0 });
+    expect(calls.setEntitlement).toHaveLength(1);
+  });
+
+  it('purges an org that holds an agent id at once, leaves one queue entry, and the sweep ends the agent from it once', async () => {
+    const org = await purgeableOrg('held', 'agent-held');
+    expect(await purge(org)).toBe(0);
+    // The purge deleted the row and never called the gateway; the id went to the queue and outlives the purge.
+    expect(await row(org)).toBeUndefined();
+    expect(calls.setEntitlement).toEqual([]);
+    expect(await queue()).toEqual([{ org_id: org, external_agent_id: 'agent-held', failures: 0, later: false }]);
+    expect((await sqlAdmin<{ status: string }>(`SELECT status FROM ludy_kernel.tenant WHERE org_id = $1`, [org])).rows[0]?.status).toBe('closed');
+    expect(await pass()).toMatchObject({ ended: 1, failed: 0 });
+    expect(calls.setEntitlement).toEqual([{ orgId: org, status: 'disabled' }]);
+    expect(await queue()).toEqual([]);
+    expect(await pass()).toMatchObject({ ended: 0, failed: 0 });
+    expect(calls.setEntitlement).toHaveLength(1);
+  });
+
+  it('queues nothing for an org whose row holds no agent id', async () => {
+    const org = await purgeableOrg('none', null);
+    await setRow(org, 'disabled', null);
+    expect(await purge(org)).toBe(0);
+    expect(await queue()).toEqual([]);
+  });
+
+  it('keeps a queue entry while the gateway cannot confirm the agent is gone, moves its next try out, and ends it once the gateway can', async () => {
+    const org = await purgeableOrg('retry', 'agent-retry');
+    expect(await purge(org)).toBe(0);
+    failFor[org] = new ExternalAgentHttpError(409, 'not listed as gone', { errorCode: 'agent_not_confirmed_gone', retryable: true });
+    const first = await pass();
+    expect(first).toMatchObject({ ended: 0, failed: 1, stopped: false });
+    expect(await queue()).toEqual([{ org_id: org, external_agent_id: 'agent-retry', failures: 1, later: true }]);
+    // Waiting out its backoff: no call at all.
+    const callsBefore = calls.setEntitlement.length;
+    expect(await pass()).toMatchObject({ ended: 0, failed: 0 });
+    expect(calls.setEntitlement).toHaveLength(callsBefore);
+    failFor = {};
+    await makeDue();
+    expect(await pass()).toMatchObject({ ended: 1, failed: 0 });
+    expect(await queue()).toEqual([]);
+  });
+
+  it('logs a stuck queue entry once, after the sixth failed try, with no agent id in the line', async () => {
+    const org = await purgeableOrg('stuck', 'agent-stuck-secret');
+    expect(await purge(org)).toBe(0);
+    failFor[org] = new ExternalAgentHttpError(409, 'not listed as gone', { errorCode: 'agent_not_confirmed_gone', retryable: true });
+    const lines: string[] = [];
+    const original = console.error;
+    console.error = (...args: unknown[]) => void lines.push(args.map(String).join(' '));
+    try {
+      for (let i = 0; i < COWORKER_AGENT_END_STUCK_AFTER + 2; i += 1) {
+        await makeDue();
+        await pass();
+      }
+    } finally {
+      console.error = original;
+    }
+    expect(lines.filter((l) => l.includes('STUCK agent-end'))).toHaveLength(1);
+    expect(lines.join('\n')).not.toContain('agent-stuck-secret');
+    expect((await queue())[0]?.failures).toBe(COWORKER_AGENT_END_STUCK_AFTER + 2);
+  });
+
+  it('does not blame a queue entry for a gateway-wide answer: the pass stops and the entry is tried again later', async () => {
+    const org = await purgeableOrg('gateway', 'agent-gateway');
+    expect(await purge(org)).toBe(0);
+    failFor[org] = new ExternalAgentHttpError(402, 'no payment', { errorCode: 'payment_required' });
+    expect(await pass()).toMatchObject({ ended: 0, failed: 1, stopped: true });
+    expect(await queue()).toEqual([{ org_id: org, external_agent_id: 'agent-gateway', failures: 0, later: false }]);
   });
 });

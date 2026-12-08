@@ -1181,6 +1181,10 @@ export function createAgentProvisioningHttpClient(config: ExternalAgentHttpConfi
       if (agentId !== null) {
         const orgSegment = encodePathSegment(input.orgId, 'orgId');
         await request('DELETE', `/v1/apps/orgs/${orgSegment}/agents/${encodePathSegment(agentId, 'agentId')}`, undefined, input.signal, 404);
+        // The live agent is not the stored one and the list is only a page: the stored agent may still run, so the live one is ended but the row is kept and tried again (#7291).
+        if (input.externalAgentId && input.externalAgentId !== agentId && found.partial) {
+          throw new ExternalAgentHttpError(409, 'The gateway lists only part of the org agents', { errorCode: 'agent_list_incomplete', retryable: true });
+        }
         return { ...base, externalAgentId: null, externalGrantId: null };
       }
       // No live agent in the list. When the caller holds an agent id for the org (the stored one, used here only to compare, never sent), an absence is not proof that the agent is gone: the list may be a page of

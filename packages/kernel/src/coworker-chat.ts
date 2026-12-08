@@ -301,7 +301,7 @@ export const coworkerEntitlementSet = defineCommand({
 
 // What the worker's provisioning sweep records after the agent gateway answered (#7278, #5673), in the org's system context: no person runs it, and it never overrides a person's decision.
 //  - 'provisioned': the org's `gm` row is created active with the agent id, or, when it is active or disabled and holds none yet, gets it (a disabled row stays disabled, so the next pass ends that agent; a row that holds an id is left as it is);
-//  - 'removed': the agent of a row that is still disabled and still holds that same agent id is gone, so its ids are cleared (a row an owner has enabled again or given another id is left as it is).
+//  - 'removed': the agent of a row that holds that same agent id is gone, so its ids are cleared when the row is still disabled or its org is offboarding (a row of a live org that an owner has enabled again or given another id is left as it is, and a cleared row keeps its status).
 // The grant id the chat relay needs is not part of the gateway's answer: it stays as it is until an admin sets it with kernel.coworker.entitlement.set.
 export const coworkerProvisionRecord = defineCommand({
   name: 'kernel.coworker.provision.record',
@@ -354,8 +354,14 @@ export const coworkerProvisionRecord = defineCommand({
       .set({ external_agent_id: null, external_grant_id: null, updated_at: sql<Date>`pg_catalog.now()` })
       .where('org_id', '=', ctx.orgId)
       .where('coworker_key', '=', 'gm')
-      .where('status', '=', 'disabled')
       .where('external_agent_id', '=', input.externalAgentId ?? '')
+      // A disabled row, or any row of an org that is offboarding (it is leaving, so its agent is ended whatever the row says; the row's status is not touched).
+      .where((eb) =>
+        eb.or([
+          eb('status', '=', 'disabled'),
+          eb.exists(eb.selectFrom('ludy_kernel.tenant as t').select('t.org_id').whereRef('t.org_id', '=', 'ludy_kernel.org_coworker_entitlement.org_id').where('t.status', '=', 'offboarding')),
+        ]),
+      )
       .returning('id')
       .executeTakeFirst();
     ctx.audit({ coworker_key: 'gm', outcome: input.outcome, recorded: cleared !== undefined });
