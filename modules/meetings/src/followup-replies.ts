@@ -17,7 +17,7 @@ import {
   FOLLOWUP_REPLY_MESSAGES_MAX,
   FOLLOWUP_REPLY_MESSAGE_CHARS_MAX,
   followupClean,
-  splitQuoted,
+  freshOfReply,
   zFollowupReplies,
   zFollowupReplyFacts,
   zFollowupReplyStatus,
@@ -441,7 +441,7 @@ function followupReplyFactsQuery(messagesMax: number) {
         if (address === undefined) continue;
         const matched = matchedSentMail(loaded.sent, address, message.received_at, message.email_refs);
         if (matched === null) continue;
-        const fresh = clip(followupClean(splitQuoted(message.body).fresh, false), FOLLOWUP_REPLY_MESSAGE_CHARS_MAX);
+        const fresh = clip(followupClean(freshOfReply(message.body), false), FOLLOWUP_REPLY_MESSAGE_CHARS_MAX);
         if (fresh === '') continue;
         let carriedIds: string[];
         if (matched.stampKind === 'stamped') {

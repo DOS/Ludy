@@ -125,6 +125,26 @@ suite('the overdue-item reminder read (#6055)', () => {
     }
   });
 
+  // #7503: a task the caller cannot read (a private project they are not part of) may be done, so no reminder is offered for its item; the reader who can read the task still gets it.
+  it('leaves out an item whose task the caller cannot read, and keeps it for a caller who can', async () => {
+    const m = await meeting(['reader']);
+    const project = (await sqlAdmin<{ id: string }>(`INSERT INTO ludy_projects.project (org_id, name, visibility, owner_user_id, created_by) VALUES ($1, 'Dự án riêng của nhắc việc', 'private', $2, $2) RETURNING id`, [orgId, users.owner])).rows[0]?.id;
+    const taskId = randomUUID();
+    await sqlAdmin(`INSERT INTO ludy_kernel.task (org_id, id, title, source, created_by_type, status, due) VALUES ($1, $2, 'Việc ẩn đã xong', 'human', 'system', 'done', $3)`, [orgId, taskId, day(-9)]);
+    await sqlAdmin(`INSERT INTO ludy_projects.project_task (org_id, project_id, task_id, added_by) VALUES ($1, $2, $3, $4)`, [orgId, project, taskId, users.owner]);
+    const hidden = randomUUID();
+    await sqlAdmin(
+      `INSERT INTO ludy_meetings.action_item (org_id, id, meeting_id, title, who_drafted, when_drafted, when_parsed, stage, status, task_id, tainted, transcript_seconds)
+       VALUES ($1, $2, $3, 'Việc đã xong trong dự án riêng', 'Khách', 'tuần trước', '2020-01-10'::date, 'published', 'accepted', $4, false, 10)`,
+      [orgId, hidden, m, taskId],
+    );
+    const visible = await item(m, 'Việc quá hạn thấy được', { task: 'todo', taskDue: day(-3) });
+    for (const who of ['rec', 'reader']) {
+      const out = await query<ReminderOverdueItems>(who, { meetingId: m });
+      expect(out.items.map((i) => i.itemId), who).toEqual([visible]);
+    }
+  });
+
   it('answers only the people who read the meeting: a member who does not, a viewer and the system get nothing, and an expired meeting is gone', async () => {
     const m = await meeting(['reader']);
     await item(m, 'Việc quá hạn của khách', { parsed: '2020-01-10' });

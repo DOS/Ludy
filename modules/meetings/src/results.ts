@@ -356,7 +356,7 @@ export const resultPublish = defineCommand({
       .where('meeting_id', '=', input.meetingId)
       .where('stage', '=', 'draft')
       .where('tainted', '=', true)
-      .unionAll(ctx.trx.selectFrom('ludy_meetings.action_item').select('id').where('org_id', '=', ctx.orgId).where('meeting_id', '=', input.meetingId).where('stage', '=', 'draft').where('status', '=', 'suggested').where('tainted', '=', true))
+      .unionAll(ctx.trx.selectFrom('ludy_meetings.action_item').select('id').where('org_id', '=', ctx.orgId).where('meeting_id', '=', input.meetingId).where('stage', '=', 'draft').where('tainted', '=', true))
       .executeTakeFirst();
     // The same for the draft chapters (#3844); the database refuses a tainted draft chapter too.
     const unreadChapter = await ctx.trx.selectFrom('ludy_meetings.meeting_chapter').select('id').where('org_id', '=', ctx.orgId).where('meeting_id', '=', input.meetingId).where('stage', '=', 'draft').where('tainted', '=', true).executeTakeFirst();
@@ -381,7 +381,32 @@ export const resultPublish = defineCommand({
           .executeTakeFirst()) ?? null;
       results = 1;
     }
-    const items = await ctx.trx
+    // The items the recorder accepted in the draft are the meeting's own action items and are shared with it (#7522): the tenant role's update policy covers suggested items only, so a recorder-only database function
+    // moves them (it locks them, refuses one still unread and returns ids, never text); their text is read back below, as the recorder, once they are published. The same transaction holds both moves.
+    let acceptedIds: string[];
+    try {
+      acceptedIds = (await sql<{ item_id: string }>`SELECT item_id FROM ludy_meetings.action_item_publish_accepted(${input.meetingId}::uuid)`.execute(ctx.trx)).rows.map((r) => r.item_id);
+    } catch (error: unknown) {
+      // The unread check above refuses first; a tainted accepted item that appears between that check and the lock is the same refusal.
+      if (error instanceof Error && error.message.includes('MEETINGS_DRAFT_NOT_REVIEWED')) throw new DomainError('DRAFT_NOT_REVIEWED', 409, 'Read the draft Vy wrote before sharing it');
+      // The command's own recorder check ran first; a recorder who changed in between (or a context the definer refuses) is the same refusal as everywhere else.
+      if (error instanceof Error && error.message.includes('MEETINGS_FORBIDDEN')) throw new DomainError('FORBIDDEN', 403, 'Only the meeting recorder can share its summary');
+      throw error;
+    }
+    const acceptedRows =
+      acceptedIds.length === 0
+        ? []
+        : await ctx.trx
+            .selectFrom('ludy_meetings.action_item')
+            .select(['id', 'title', 'who_drafted', 'who_parsed', 'when_parsed', 'tainted', 'source_run_id'])
+            .where('org_id', '=', ctx.orgId)
+            .where('meeting_id', '=', input.meetingId)
+            .where('id', 'in', acceptedIds)
+            .where('stage', '=', 'published')
+            .orderBy('created_at')
+            .orderBy('id')
+            .execute();
+    const suggestedRows = await ctx.trx
       .updateTable('ludy_meetings.action_item')
       .set({ stage: 'published', updated_at: sql<Date>`pg_catalog.now()` })
       .where('org_id', '=', ctx.orgId)
@@ -390,6 +415,7 @@ export const resultPublish = defineCommand({
       .where('status', '=', 'suggested')
       .returning(['id', 'title', 'who_drafted', 'who_parsed', 'when_parsed', 'tainted', 'source_run_id'])
       .execute();
+    const items = [...acceptedRows, ...suggestedRows];
     // The draft transcript lines (#4899) replace the lines published before them, as the summary and the chapters do: a reader reads the transcript only once the recorder has shared it (ADR-0047 point 3).
     // The tenant role may not set a line's stage nor delete a published line, so the database function does the move (the recorder's user context, the draft lines locked first, the whole publish refused
     // while a line is still the model's and unread); the chapters below are checked against the lines as they stand after the move (the lines this publish shares), so a chapter saved against a line that this publish replaces is refused, not left pointing at nothing.
@@ -469,7 +495,7 @@ export const resultPublish = defineCommand({
       if (notesOn) {
         const publishedItems = await ctx.trx
           .selectFrom('ludy_meetings.action_item')
-          .select(['id', 'title', 'who_drafted', 'who_parsed', sql<string | null>`when_parsed::text`.as('when_parsed'), 'tainted', 'source_run_id'])
+          .select(['id', 'title', 'who_drafted', 'who_parsed', 'status', sql<string | null>`when_parsed::text`.as('when_parsed'), 'tainted', 'source_run_id'])
           .where('org_id', '=', ctx.orgId)
           .where('meeting_id', '=', input.meetingId)
           .where('stage', '=', 'published')
@@ -518,7 +544,8 @@ export const resultPublish = defineCommand({
         }
         if (input.createPersonalTodos) {
           const eligible = publishedItems.filter(
-            (item) => (item.who_parsed === null || item.who_parsed === userId) && item.title.trim() !== '',
+            // An accepted item already has its team task (#7522): a personal to-do beside it would be a second copy of the same work.
+            (item) => item.status !== 'accepted' && (item.who_parsed === null || item.who_parsed === userId) && item.title.trim() !== '',
           );
           if (eligible.length > 0) {
             const todoRes = await ctx.tryRun<TodoFromMeetingActionItemsResult>(

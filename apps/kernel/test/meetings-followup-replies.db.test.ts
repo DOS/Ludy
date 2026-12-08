@@ -605,6 +605,40 @@ suite('who answered a meeting follow-up on PostgreSQL (#6102)', () => {
     expect(outAllowed.items[1]).toMatchObject({ itemId: itemB, status: 'confirmed', quote: 'OK anh', address: 'lan7508@mau.test' });
   });
 
+  // A reply that quotes our own mail (#7507): the attribution first, or quoted lines among the answers. The text the model reads and a badge quotes is the customer's own words only, never our item line.
+  it('reads only the customer\'s own words of a reply that begins with the attribution or mixes quoted lines in with the answers', async () => {
+    const m = await seedMeeting();
+    await seedActionItem(m, 'Gửi hợp đồng bản cuối');
+    const sent = await seedSentMail(m, 'khach7@mau.test');
+    await deliver(
+      raw({
+        from: 'khach7@mau.test',
+        to: inboxAddress,
+        inReplyTo: sent.messageId,
+        references: sent.messageId,
+        body: 'On Tue, 3 Nov 2026 at 09:00, Ludy <sales@example.test> wrote:\n> 1. Gửi hợp đồng bản cuối (Lan, thứ Sáu)\n\nKhông được, dời sang tuần sau.',
+      }),
+    );
+    const bottom = await runtime.query<FollowupReplyFacts>('meetings.followup.reply_facts', { meetingId: m }, { actor: asUser('recorder'), orgId });
+    expect(bottom.replies.map((r) => r.text)).toEqual(['Không được, dời sang tuần sau.']);
+
+    const mixed = await seedMeeting();
+    await seedActionItem(mixed, 'Gửi hợp đồng bản cuối');
+    const sent2 = await seedSentMail(mixed, 'khach8@mau.test');
+    await deliver(
+      raw({
+        from: 'khach8@mau.test',
+        to: inboxAddress,
+        inReplyTo: sent2.messageId,
+        references: sent2.messageId,
+        body: '> Gửi hợp đồng bản cuối\nOK rồi, gửi đi nhé.\n> dòng khác của thư mình\nCảm ơn nhiều.',
+      }),
+    );
+    const inline = await runtime.query<FollowupReplyFacts>('meetings.followup.reply_facts', { meetingId: mixed }, { actor: asUser('recorder'), orgId });
+    expect(inline.replies.map((r) => r.text)).toEqual(['OK rồi, gửi đi nhé.\nCảm ơn nhiều.']);
+    expect(JSON.stringify(inline)).not.toContain('dòng khác của thư mình');
+  });
+
   it('runs meetings.followup_reply on verified stripped replies only, drops fabricated quotes, stores counts only, and leaks zero text (#6299)', async () => {
     const m = await seedMeeting();
     const item1 = await seedActionItem(m, 'Gửi hợp đồng bản cuối');
