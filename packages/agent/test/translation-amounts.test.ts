@@ -64,6 +64,8 @@ describe('amountsDisagree', () => {
     ['"1,250 tỷ" written as another sum', 'Chốt giá 1,250 tỷ', 'Price 12 billion'],
     ['a currency the original never names, away from or next to the number', 'Giá là 2 triệu, thanh toán chuyển khoản', 'The price is 2 million dollars'],
     ['the only currency of the original, named away from its number, swapped for dong', 'Giá là 2 triệu, thanh toán bằng đô la', 'The price is 2 million VND'],
+    ['the yen sign written as dollars', 'Giá ¥200 mỗi tháng', 'Price 200 USD per month'],
+    ['a word that is only the dong, written as dollars (the only currency word of the original is "đồng ý")', 'Cả nhóm đồng ý, giá 2 triệu', 'The group agrees, price 2 million dollars'],
     ['two currencies named and an unpaired amount keeps today\'s result', 'Giá là 2 triệu, thanh toán bằng đô la hoặc euro', 'The price is 2 million dollars'],
   ])('finds %s', (_name, source, translation) => {
     expect(amountsDisagree(source, translation)).toBe(true);
@@ -113,6 +115,11 @@ describe('amountsDisagree', () => {
     ['yuan kept', 'Giá 200 nhân dân tệ', 'Price 200 yuan'],
     ['a glued capital M kept', 'Doanh thu 2M', 'Revenue 2 million'],
     ['a glued capital B kept', 'Vốn 1.5B', 'Capital 1.5 billion'],
+    ['the yen sign for a yuan sum, spelled out', 'Giá ¥200 mỗi tháng', 'Price 200 yuan per month'],
+    ['a yuan sum written with the sign', 'Giá 200 nhân dân tệ', 'Price ¥200'],
+    ['a code with a capital B after a digit that follows a letter (B2B), no amount', 'Khách B2B, giá 2 triệu', 'B2B client, price 2 million'],
+    ['"yên tâm" (be reassured) is no currency: dong may still be added to the bare sum', 'Anh yên tâm, giá 2 triệu một tháng', 'Rest assured, 2 million VND a month'],
+    ['"thủ đô" (capital) is no currency: dong may still be added to the bare sum', 'Thủ đô, giá 2 triệu', 'The capital, price 2 million VND'],
     ['a file size and a length, which are no amount', 'Tệp 5MB, cao 5m', 'A 5MB file, 5m tall'],
     ['a length written out', 'Cao 5m', 'Height of 5 metres'],
     ['"1,250 tỷ" as grouped digits, today\'s reading', 'Chốt giá 1,250 tỷ', 'Price 1,250 billion'],

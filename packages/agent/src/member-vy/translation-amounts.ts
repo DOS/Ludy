@@ -7,13 +7,14 @@
 //     words for dong and dollar), or a number after a currency sign. Scale words multiply ("nghìn tỷ", "trăm nghìn"); "3 tỷ 500 triệu" is one amount, 3.5 billion, and is also read part by part.
 //   - Separators: spaces between groups of three digits are thousands separators ("2 000 000"); one dot or comma followed by exactly three digits (and at most three before it) is a thousands separator, any other single one is a decimal point, several are thousands separators when every group
 //     after the first has three digits, and with both kinds the last one is the decimal point. "1,5 tỷ" and "1.5 billion" are 1.5 billion; "1.500.000" and "1,500,000" are one and a half million.
-//   - A currency the translation names that the original does not is refused, except that VND may be added when the original names no currency (a bare sum in a Vietnamese meeting is dong).
+//   - A currency the translation names that the original does not is refused, except that VND may be added when the original names no currency (a bare sum in a Vietnamese meeting is dong). When the original writes no
+//     currency next to a number and names exactly one in all ("giá là 2 triệu, thanh toán bằng đô la"), that one is the currency of its amounts: a translation that gives it passes, any other (dong included) is refused (#7172).
 //   - A plain number of the translation that equals the unscaled digits of a scaled amount of the original ("2 triệu" written as "2") and is not a number of the original is a lost scale.
-// What it does not read: numbers written in words ("two million", "hai triệu"), "rưỡi" and other fractions of a scale word, and currencies other than dong, dollar and euro (yen, yuan, won are ignored, not refused).
+// What it does not read: numbers written in words ("two million", "hai triệu"), "rưỡi" and other fractions of a scale word, and currencies other than dong, dollar, euro, yen, yuan and won. "¥" is written for both the yen and the yuan: it stands for either, and each of them passes where the other is named with it.
 // Linear in the length of the text: one pass for the numbers, a bounded look at what follows each.
 import { Decimal, type DecimalValue } from '@ludy/l10n-vn';
 
-type Currency = 'VND' | 'USD' | 'EUR' | 'JPY' | 'CNY' | 'KRW';
+type Currency = 'VND' | 'USD' | 'EUR' | 'JPY' | 'CNY' | 'KRW' | 'YEN';
 
 interface Token {
   readonly text: string;
@@ -88,7 +89,7 @@ const TOKENS: readonly Token[] = [
   currency('eur', 'EUR'),
   currency('€', 'EUR', false),
   currency('欧元', 'EUR', false),
-  // Yen, yuan and won (#7172). "¥" is written for both the yen and the yuan: it reads as yen, and a translation that spells the other one out is a different currency.
+  // Yen, yuan and won (#7172). "¥" is written for both the yen and the yuan: it is its own code ('YEN'), which a translation may spell out as either of them (see sameCurrency).
   currency('nhân dân tệ', 'CNY'),
   currency('yuan', 'CNY'),
   currency('cny', 'CNY'),
@@ -100,7 +101,7 @@ const TOKENS: readonly Token[] = [
   currency('jpy', 'JPY'),
   currency('日元', 'JPY', false),
   currency('円', 'JPY', false),
-  currency('¥', 'JPY', false),
+  currency('¥', 'YEN', false),
   currency('krw', 'KRW'),
   currency('원', 'KRW', false),
   currency('ウォン', 'KRW', false),
@@ -117,7 +118,7 @@ const PREFIXES: ReadonlyArray<readonly [string, Currency]> = [
   ['$', 'USD'],
   ['€', 'EUR'],
   ['₫', 'VND'],
-  ['¥', 'JPY'],
+  ['¥', 'YEN'],
   ['₩', 'KRW'],
   ['jpy', 'JPY'],
   ['krw', 'KRW'],
@@ -195,8 +196,16 @@ export function parseAmountNumber(raw: string): DecimalValue | null {
   return new Decimal(fraction === '' ? whole : `${whole}.${fraction}`);
 }
 
+// Whether a currency of the translation is one the original names: the same code, or the "¥" sign on one side and the yen or the yuan on the other.
+function sameCurrency(named: ReadonlySet<Currency>, code: Currency): boolean {
+  if (named.has(code)) return true;
+  if (code === 'YEN') return named.has('JPY') || named.has('CNY');
+  if (code === 'JPY' || code === 'CNY') return named.has('YEN');
+  return false;
+}
+
 // What follows the number at `from`: scale words (any number of them, multiplied) and then one currency, each after at most one space.
-function suffix(text: string, from: number, lower: string): { end: number; mult: DecimalValue | null; currency: Currency | null } {
+function suffix(text: string, from: number, lower: string, numberStart: number): { end: number; mult: DecimalValue | null; currency: Currency | null } {
   let at = from;
   let mult: DecimalValue | null = null;
   let code: Currency | null = null;
@@ -208,6 +217,8 @@ function suffix(text: string, from: number, lower: string): { end: number; mult:
       if (!lower.startsWith(token.text, start)) continue;
       if (token.attached && spaced) continue;
       if (token.upper && !text.startsWith(token.text.toUpperCase(), start)) continue;
+      // "B2B", "H1B", "Q2B": a capital M or B after a number that sits right behind a letter is part of a code, not a million or a billion.
+      if (token.upper && numberStart > 0 && LETTER.test(text[numberStart - 1] as string)) continue;
       if (token.word) {
         const next = text[start + token.text.length];
         if (next !== undefined && LETTER.test(next)) continue;
@@ -245,11 +256,13 @@ function prefixCurrency(lower: string, start: number): Currency | null {
 }
 
 // The currencies a text names anywhere, next to a number or not (#7172: "giá là 2 triệu, thanh toán bằng đô la"). Used only when the original names exactly one currency in all (see amountsDisagree).
+// Words that are a currency only next to a number: on their own they are another word ("thủ đô", "đô thị", "yên tâm", "单元素", "원칙"), so they never count as a currency named away from its number.
+const AMBIGUOUS_ALONE: ReadonlySet<string> = new Set(['đô', 'yên', '元', '원', '円']);
 function currenciesNamed(text: string): Set<Currency> {
   const lower = text.toLowerCase();
   const found = new Set<Currency>();
   for (const token of TOKENS) {
-    if (token.kind !== 'currency' || token.attached) continue;
+    if (token.kind !== 'currency' || token.attached || AMBIGUOUS_ALONE.has(token.text)) continue;
     let at = lower.indexOf(token.text);
     while (at >= 0) {
       const before = lower[at - 1];
@@ -274,7 +287,7 @@ function partsIn(text: string): Part[] {
     const raw = parseAmountNumber(cleaned);
     if (raw === null) continue;
     const start = m.index;
-    const after = suffix(text, start + m[0].length, lower);
+    const after = suffix(text, start + m[0].length, lower, start);
     const code = after.currency ?? prefixCurrency(lower, start);
     out.push({
       raw,
@@ -387,7 +400,7 @@ export function amountsDisagree(rawSource: string, rawTranslation: string): bool
     if (!ok) return true;
   }
   for (const part of to) {
-    if (part.currency === null || named.has(part.currency)) continue;
+    if (part.currency === null || sameCurrency(named, part.currency)) continue;
     if (part.currency === 'VND' && named.size === 0) continue;
     return true;
   }
@@ -397,7 +410,7 @@ export function amountsDisagree(rawSource: string, rawTranslation: string): bool
 /**
  * The same eyes for a line written from a source (#7178): one source against many lines. Built once per source, it says of a line whether it writes an amount that has the digits of an amount of the
  * source (a scaled number or one with a currency) but another scale or currency, or any amount the source does not hold, when the source holds such an amount at all ("2 triệu đồng" kept as "2 tỷ đồng",
- * "2 triệu đô", "2 nghìn đồng"). Silent when the source writes no amount it can read (spoken "hai triệu", slang "2 củ", "2M" are not read), and when no amount of the line shares its digits with one of the source:
+ * "2 triệu đô", "2 nghìn đồng"). Silent when the source writes no amount it can read (spoken "hai triệu", slang "2 củ", a lower case "2m" are not read), and when no amount of the line shares its digits with one of the source:
  * a figure the source does not hold at all is the digit rules' to find, so a line is dropped only for the swap a reader cannot see.
  */
 export function swappedAmountGuard(rawSource: string): (line: string) => boolean {
