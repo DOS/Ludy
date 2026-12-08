@@ -369,6 +369,7 @@ const MEMBER_VY_READS = new Map<string, (member: string) => string>([
       `EXISTS (SELECT 1 FROM ludy_notes.note n WHERE n.org_id OPERATOR(pg_catalog.=) t.org_id AND n.id OPERATOR(pg_catalog.=) t.note_id AND (n.visibility OPERATOR(pg_catalog.=) 'org'::text OR n.author_user_id OPERATOR(pg_catalog.=) '${m}'::uuid))`,
   ],
   ['ludy_notes.note', (m) => `(t.visibility OPERATOR(pg_catalog.=) 'org'::text OR t.author_user_id OPERATOR(pg_catalog.=) '${m}'::uuid)`],
+  ['ludy_notes.note_meta', () => 'false'], // #7656: the metadata of a member's own notes, read by its author in a user context and by a member-bound MCP grant; member Vy reads none.
   ['ludy_notes.note_template', () => 'false'], // Not in member_vy_table; keyed to ctx_user_id() per ADR-0037.
   ['ludy_notes.note_version', () => 'false'], // Not in member_vy_table; reads through parent note with ctx_agent_id() IS NULL.
   ['ludy_notes.notebook', () => 'false'], // Not in member_vy_table; keyed to ctx_user_id() per ADR-0037.
@@ -614,6 +615,8 @@ const AUTHOR_ONLY = new Map<string, string>([
   ],
   // The system context reads shared notes (the factory's rows), for the export.
   ['ludy_notes.note', "t.visibility OPERATOR(pg_catalog.=) 'org'::text"],
+  // #7656: the metadata of a member's own notes is its author's alone, the system context's included (a trigger on the notes keeps it).
+  ['ludy_notes.note_meta', 'false'],
   // The system context reads shared note templates (visibility = 'org'), never private ones (ADR-0037).
   ['ludy_notes.note_template', "t.visibility OPERATOR(pg_catalog.=) 'org'::text"],
   // A note version reads through its parent note: the system context sees shared notes' snapshots only (ADR-0037).
@@ -6270,6 +6273,17 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
   },
   // A shared note, so the system context keeps a row to read, beside a private one (its setup).
   'ludy_notes.note': { make: (o) => ({ setup: [{ table: 'ludy_notes.note', values: notesNoteRow(o, 'private') }], row: notesNoteRow(o, 'org') }) },
+  // #7656 (the metadata of a member's own notes, step 0): a trigger on ludy_notes.note keeps it and ludy_tenant holds SELECT only on it, so the factory seeds a trashed note (the trigger
+  // writes no row for it) and the metadata row of that note as the superuser. Its author is the org's owner, the user every actor enters as. Lands in PENDING_TABLES before its migration.
+  'ludy_notes.note_meta': {
+    make: (o) => {
+      const note = { ...notesNoteRow(o, 'private'), deleted_at: '2026-10-01T00:00:00Z' };
+      return {
+        setup: [{ table: 'ludy_notes.note', values: note }],
+        row: { org_id: o.id, id: note.id, author_user_id: o.owner, title: 'RLS matrix note', created_at: '2026-10-01T00:00:00Z', updated_at: '2026-10-01T00:00:00Z' },
+      };
+    },
+  },
   // A shared note template, so the system context keeps a row to read, beside a private one (its setup).
   'ludy_notes.note_template': { make: (o) => ({ setup: [{ table: 'ludy_notes.note_template', values: notesTemplateRow(o, 'private') }], row: notesTemplateRow(o, 'org') }) },
   'ludy_notes.note_version': {
