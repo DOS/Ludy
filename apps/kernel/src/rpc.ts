@@ -9211,6 +9211,8 @@ export function createRpcHandler(
         extendExpiry: os.sign.envelope.extendExpiry.handler(signCommand('sign.envelope.extend_expiry')),
         void: os.sign.envelope.void.handler(signCommand('sign.envelope.void')),
         acknowledge_decline: os.sign.envelope.acknowledge_decline.handler(signCommand('sign.envelope.acknowledge_decline')),
+        folder_set: os.sign.envelope.folder_set.handler(signCommand('sign.envelope.folder_set')),
+        star_set: os.sign.envelope.star_set.handler(signCommand('sign.envelope.star_set')),
         document: {
           add: os.sign.envelope.document.add.handler(signCommand('sign.envelope.document.add')),
           remove: os.sign.envelope.document.remove.handler(signCommand('sign.envelope.document.remove')),
@@ -10104,6 +10106,14 @@ export function createRpcHandler(
         ),
         save: os.sign.branding.save.handler(signCommand('sign.branding.save')),
         reset: os.sign.branding.reset.handler(signCommand('sign.branding.reset')),
+      },
+      folder: {
+        list: os.sign.folder.list.handler(({ context }) =>
+          inSign(context, (orgId, actor) => runtime.query('sign.folder.list', {}, { actor, orgId })),
+        ),
+        create: os.sign.folder.create.handler(signCommand('sign.folder.create')),
+        rename: os.sign.folder.rename.handler(signCommand('sign.folder.rename')),
+        delete: os.sign.folder.delete.handler(signCommand('sign.folder.delete')),
       },
       reminderSettings: {
         get: os.sign.reminderSettings.get.handler(({ context }) =>
