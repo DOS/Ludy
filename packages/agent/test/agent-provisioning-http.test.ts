@@ -70,13 +70,19 @@ describe('createAgentProvisioningHttpClient (#7278)', () => {
     expect(JSON.parse(gateway.calls[1]?.body ?? '{}')).toEqual({ role: 'vy' });
   });
 
-  it('removes the agent of a disabled entitlement by its id, and treats an agent that is already gone as removed', async () => {
-    const gateway = fakeGateway((call) => (call.url.endsWith('/oauth/token') ? json({ access_token: 't', expires_in: 300 }) : call.method === 'DELETE' ? json({ error: { code: 'not_found_error' } }, 404) : json({})));
+  it('ends only the agent the gateway lists for the org, never a stored id, and treats an agent that is already gone as removed', async () => {
+    const gateway = fakeGateway((call) => {
+      if (call.url.endsWith('/oauth/token')) return json({ access_token: 't', expires_in: 300 });
+      if (call.method === 'GET') return json({ data: [{ agent_id: AGENT, role: 'vy', status: 'running' }] });
+      return json({ error: { code: 'not_found_error' } }, 404);
+    });
     const client = createAgentProvisioningHttpClient(config, { fetch: gateway.fetchImpl });
-    const result = await client.setEntitlement({ orgId: ORG, coworkerKey: 'gm', status: 'disabled', externalAgentId: AGENT });
+    // The stored id is another org's agent (an admin typed it): it is not sent anywhere.
+    const result = await client.setEntitlement({ orgId: ORG, coworkerKey: 'gm', status: 'disabled', externalAgentId: 'foreign-agent' });
     expect(result).toEqual({ orgId: ORG, coworkerKey: 'gm', status: 'disabled', externalAgentId: null, externalGrantId: null });
-    const removal = gateway.calls.find((c) => c.method === 'DELETE');
-    expect(removal?.url).toBe(`https://gateway.example.test/v1/apps/orgs/${ORG}/agents/${AGENT}`);
+    const removals = gateway.calls.filter((c) => c.method === 'DELETE');
+    expect(removals.map((c) => c.url)).toEqual([`https://gateway.example.test/v1/apps/orgs/${ORG}/agents/${AGENT}`]);
+    expect(gateway.calls.some((c) => c.url.includes('foreign-agent'))).toBe(false);
   });
 
   it('finds the live agent of the org when a disabled entitlement holds no agent id, and skips one that is gone or pending', async () => {
@@ -134,6 +140,10 @@ describe('createAgentProvisioningHttpClient (#7278)', () => {
     const unavailable = fakeGateway((call) => (call.url.endsWith('/oauth/token') ? json({ access_token: 't', expires_in: 300 }) : json({ error: { code: 'unavailable' } }, 503)));
     const retry = createAgentProvisioningHttpClient(config, { fetch: unavailable.fetchImpl });
     await expect(retry.provisionOrgDefault({ orgId: ORG, coworkerKey: 'gm' })).rejects.toMatchObject({ status: 503, retryable: true });
+    // A refusal of the client at the token endpoint (a bad scope, say) is reported as a rejected credential, so a sweep stops on it.
+    const badScope = fakeGateway(() => json({ error: { code: 'invalid_scope' } }, 400));
+    const refused = createAgentProvisioningHttpClient(config, { fetch: badScope.fetchImpl });
+    await expect(refused.provisionOrgDefault({ orgId: ORG, coworkerKey: 'gm' })).rejects.toMatchObject({ status: 401, errorCode: 'invalid_scope' });
   });
 
   it('fails when the answer carries no agent id, and refuses calls after close', async () => {

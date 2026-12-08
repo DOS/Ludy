@@ -1056,7 +1056,12 @@ export function createAgentProvisioningHttpClient(config: ExternalAgentHttpConfi
       redirect: 'error',
       signal: AbortSignal.timeout(requestTimeoutMs),
     });
-    if (!response.ok) throw await readHttpError(response);
+    if (!response.ok) {
+      const refused = await readHttpError(response);
+      // A refusal of the client itself (a bad scope or client, for instance) is about the gateway for every org: it is reported as a rejected credential so a sweep stops instead of repeating it per org.
+      if (refused.status === 401 || refused.status === 402 || refused.status === 403 || refused.status === 429 || refused.status >= 500) throw refused;
+      throw new ExternalAgentHttpError(401, `Token endpoint refused the client (${refused.status})`, { errorCode: refused.errorCode, retryable: false });
+    }
     const payload = await readJsonObject(response, 'Token endpoint');
     const accessToken = readOptionalString(payload, 'access_token');
     if (accessToken === undefined) {
@@ -1160,7 +1165,8 @@ export function createAgentProvisioningHttpClient(config: ExternalAgentHttpConfi
         // A suspension keeps the agent: Ludy stops chat turns itself, so nothing is destroyed and nothing is called.
         return { ...base, externalAgentId: input.externalAgentId ?? null, externalGrantId: input.externalGrantId ?? null };
       }
-      const agentId = input.externalAgentId ?? (await findAgent(input.orgId, input.signal));
+      // A stored agent id is an admin-editable value, so it is never sent: only the agent the gateway lists for this org is ended (an id of another org or a malformed one would otherwise reach the gateway under the app-wide token).
+      const agentId = await findAgent(input.orgId, input.signal);
       if (agentId !== null) {
         const orgSegment = encodePathSegment(input.orgId, 'orgId');
         await request('DELETE', `/v1/apps/orgs/${orgSegment}/agents/${encodePathSegment(agentId, 'agentId')}`, undefined, input.signal, 404);

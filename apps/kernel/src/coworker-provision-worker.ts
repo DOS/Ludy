@@ -8,7 +8,7 @@
 // says the gateway itself cannot serve (rejected credentials, no payment, the app's cap or owner, rate limit, outage) ends the pass, so one
 // bad day does not turn into a request per org per tick. Logs carry org prefixes and codes only, never a name or an agent id.
 import { sql } from 'kysely';
-import { ExternalAgentHttpError, ExternalAgentNotConfiguredError, type AgentProvisioningPort } from '@ludy/agent';
+import { ExternalAgentHttpError, ExternalAgentNotConfiguredError, ExternalAgentValidationError, type AgentProvisioningPort } from '@ludy/agent';
 import type { Db } from '@ludy/db';
 import { DomainError, type Runtime } from '@ludy/kernel-runtime';
 
@@ -30,7 +30,8 @@ const codeOf = (error: unknown): string =>
 // An answer that is about the gateway or the app, not the org: more orgs would only meet the same one.
 function stopsThePass(error: unknown): boolean {
   if (error instanceof ExternalAgentNotConfiguredError) return true;
-  if (!(error instanceof ExternalAgentHttpError)) return false;
+  // A network failure, a timeout or any other error that is not an answer about one org (a refused name, a rejected record) is about the gateway: the pass ends.
+  if (!(error instanceof ExternalAgentHttpError)) return !(error instanceof ExternalAgentValidationError) && !(error instanceof DomainError);
   return error.status === 401 || error.status === 402 || error.status === 403 || error.status === 429 || error.status >= 500 || error.errorCode === 'app_not_provisionable' || error.errorCode === 'provision_limit_reached';
 }
 
@@ -81,9 +82,10 @@ export async function sweepCoworkerProvisioning(deps: {
         const made = await deps.port.provisionOrgDefault({ orgId: row.org_id, coworkerKey: 'gm', displayName: DEFAULT_NAME });
         await deps.runtime.execute('kernel.coworker.provision.record', { outcome: 'provisioned', externalAgentId: made.externalAgentId }, { actor: ACTOR, orgId: row.org_id });
         pass.provisioned += 1;
-      } else if (row.action === 'remove') {
-        await deps.port.setEntitlement({ orgId: row.org_id, coworkerKey: 'gm', status: 'disabled', ...(row.external_agent_id ? { externalAgentId: row.external_agent_id } : {}) });
-        await deps.runtime.execute('kernel.coworker.provision.record', { outcome: 'removed' }, { actor: ACTOR, orgId: row.org_id });
+      } else if (row.action === 'remove' && row.external_agent_id) {
+        // The port ends the agent the gateway lists for the org, never the stored id; the record clears the row only while it is still disabled with that same id.
+        await deps.port.setEntitlement({ orgId: row.org_id, coworkerKey: 'gm', status: 'disabled' });
+        await deps.runtime.execute('kernel.coworker.provision.record', { outcome: 'removed', externalAgentId: row.external_agent_id }, { actor: ACTOR, orgId: row.org_id });
         pass.removed += 1;
       }
       backoff.orgs.delete(row.org_id);

@@ -23,7 +23,7 @@ const ADMIN = process.env.LUDY_TEST_ADMIN_URL ?? process.env.CROVE_TEST_ADMIN_UR
 const MIGRATIONS = fileURLToPath(new URL('../../../supabase/migrations', import.meta.url));
 const suite = ADMIN ? describe : describe.skip;
 
-type Calls = { provision: string[]; setEntitlement: Array<{ orgId: string; status: string; externalAgentId?: string }> };
+type Calls = { provision: string[]; setEntitlement: Array<{ orgId: string; status: string }> };
 
 suite('org provisioning sweep (#7278)', () => {
   const dbName = `ludy_test_coworker_provision_${Date.now()}_${Math.floor(Math.random() * 1e6)}`;
@@ -46,7 +46,7 @@ suite('org provisioning sweep (#7278)', () => {
       return { externalAgentId: `agent-${input.orgId.slice(0, 8)}`, externalGrantId: null, status: 'active' };
     },
     async setEntitlement(input) {
-      calls.setEntitlement.push({ orgId: input.orgId, status: input.status, ...(input.externalAgentId ? { externalAgentId: input.externalAgentId } : {}) });
+      calls.setEntitlement.push({ orgId: input.orgId, status: input.status });
       const failure = failFor[input.orgId];
       if (failure) throw failure;
       return { orgId: input.orgId, coworkerKey: input.coworkerKey, status: input.status, externalAgentId: null, externalGrantId: null };
@@ -181,8 +181,8 @@ suite('org provisioning sweep (#7278)', () => {
     const result = await pass();
     expect(result).toMatchObject({ provisioned: 0, removed: 2, failed: 0 });
     expect(calls.setEntitlement).toEqual([
-      { orgId: [a, b].sort()[0], status: 'disabled', externalAgentId: [a, b].sort()[0] === a ? 'agent-a' : 'agent-b' },
-      { orgId: [a, b].sort()[1], status: 'disabled', externalAgentId: [a, b].sort()[1] === a ? 'agent-a' : 'agent-b' },
+      { orgId: [a, b].sort()[0], status: 'disabled' },
+      { orgId: [a, b].sort()[1], status: 'disabled' },
     ]);
     expect(await row(a)).toEqual({ status: 'disabled', external_agent_id: null, external_grant_id: null });
     expect(await row(b)).toEqual({ status: 'disabled', external_agent_id: null, external_grant_id: null });
@@ -207,6 +207,15 @@ suite('org provisioning sweep (#7278)', () => {
     expect(calls.provision).toEqual([sorted[0], sorted[1]]);
     expect(await row(sorted[0])).toBeUndefined();
     expect(await row(sorted[2])).toBeUndefined();
+  });
+
+  it('stops the pass on a network failure, which is about the gateway and not the org', async () => {
+    const sorted = [...orgs].sort() as [string, string, string, string];
+    for (const org of sorted) await age(org, 0);
+    const down: AgentProvisioningPort = { ...port, async provisionOrgDefault(input) { calls.provision.push(input.orgId); throw new TypeError('fetch failed'); } };
+    const result = await sweepCoworkerProvisioning({ runtime: workerRuntime, workerDb, port: down });
+    expect(result).toMatchObject({ failed: 1, stopped: true });
+    expect(calls.provision).toEqual([sorted[0]]);
   });
 
   it('backs off a failing org (5 then 10 minutes) and the whole sweep after a gateway-wide answer', async () => {
@@ -250,16 +259,31 @@ suite('org provisioning sweep (#7278)', () => {
     expect(await row(a)).toBeUndefined();
   });
 
-  it('never overrides an owner: a row enabled again is not cleared, and an owner-set agent id is not replaced', async () => {
-    const [a, b] = orgs as [string, string];
+  it('never overrides an owner: a row enabled again or given another id is not cleared, an owner-set agent id is not replaced', async () => {
+    const [a, b, c] = orgs as [string, string, string];
+    const system = { type: 'system' as const, component: 'kernel.coworker_provision' };
     await setRow(a, 'disabled', 'agent-a');
     await sqlAdmin(`UPDATE ludy_kernel.org_coworker_entitlement SET status = 'active' WHERE org_id = $1`, [a]);
-    const cleared = await workerRuntime.execute<{ recorded: boolean }>('kernel.coworker.provision.record', { outcome: 'removed' }, { actor: { type: 'system', component: 'kernel.coworker_provision' }, orgId: a });
-    expect(cleared.recorded).toBe(false);
+    const enabled = await workerRuntime.execute<{ recorded: boolean }>('kernel.coworker.provision.record', { outcome: 'removed', externalAgentId: 'agent-a' }, { actor: system, orgId: a });
+    expect(enabled.recorded).toBe(false);
     expect(await row(a)).toMatchObject({ status: 'active', external_agent_id: 'agent-a' });
+    await setRow(c, 'disabled', 'agent-changed');
+    const changed = await workerRuntime.execute<{ recorded: boolean }>('kernel.coworker.provision.record', { outcome: 'removed', externalAgentId: 'agent-listed' }, { actor: system, orgId: c });
+    expect(changed.recorded).toBe(false);
+    expect(await row(c)).toMatchObject({ status: 'disabled', external_agent_id: 'agent-changed' });
     await setRow(b, 'active', 'agent-owner');
-    const replaced = await workerRuntime.execute<{ recorded: boolean }>('kernel.coworker.provision.record', { outcome: 'provisioned', externalAgentId: 'agent-late' }, { actor: { type: 'system', component: 'kernel.coworker_provision' }, orgId: b });
+    const replaced = await workerRuntime.execute<{ recorded: boolean }>('kernel.coworker.provision.record', { outcome: 'provisioned', externalAgentId: 'agent-late' }, { actor: system, orgId: b });
     expect(replaced.recorded).toBe(false);
     expect(await row(b)).toMatchObject({ external_agent_id: 'agent-owner' });
+  });
+
+  it('keeps the id of an agent made for an org an owner disabled meanwhile, so the next pass ends it', async () => {
+    const [a] = orgs as [string];
+    await setRow(a, 'disabled', null);
+    const made = await workerRuntime.execute<{ recorded: boolean }>('kernel.coworker.provision.record', { outcome: 'provisioned', externalAgentId: 'agent-orphan' }, { actor: { type: 'system', component: 'kernel.coworker_provision' }, orgId: a });
+    expect(made.recorded).toBe(true);
+    expect(await row(a)).toMatchObject({ status: 'disabled', external_agent_id: 'agent-orphan' });
+    expect(await pass()).toMatchObject({ removed: 1 });
+    expect(await row(a)).toEqual({ status: 'disabled', external_agent_id: null, external_grant_id: null });
   });
 });
