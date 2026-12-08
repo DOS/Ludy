@@ -67,6 +67,7 @@ describe('definitions that run while their app is off for an org (ADR-0053)', ()
       // Empties a list of catalogue item names a person asked for within 10 minutes (#4153), so it runs while Finance is off.
       'finance.misa_amis_item_lookup.expire',
       'finance.supplier_bank_account.erase',
+      'hr.chat.reseal',
       'hr.payroll.employee.erase',
       'hr.recruiting.candidate.erase',
       'meetings.chat.reseal',
@@ -90,10 +91,8 @@ describe('definitions that run while their app is off for an org (ADR-0053)', ()
       'social.review_link.revoke',
     ].sort();
     // Step 1 of 2 (Refs #5914, ADR-0063 section 7): hr.minutes_copy.delete and meetings.minutes.detach_hr remove an attached HR copy of meeting minutes while HR or Teamwork is off.
-    // Step 0 (Refs #7123, #7126): hr.chat.reseal rewraps sealed HR chat channel targets while HR is off.
     // Accepted present or absent here so follow-up slices can declare runsWhenOff on them, pass this file from the base branch, and move them into current.
     const pending = new Set([
-      'hr.chat.reseal',
       'hr.minutes_copy.delete',
       'meetings.minutes.detach_hr',
     ]);
@@ -101,16 +100,14 @@ describe('definitions that run while their app is off for an org (ADR-0053)', ()
   });
 
   it('are exactly these queries', () => {
-    // Step 0 (Refs #7123, #7126): hr.chat.target reads sealed HR chat targets for the key reseal while HR is off.
-    // Accepted present or absent here so S15-1 can declare runsWhenOff on it and move it into the exact list below.
-    const pending = new Set(['hr.chat.target']);
-    expect(named(queries).filter((name) => !pending.has(name))).toEqual(
+    expect(named(queries)).toEqual(
       [
         'ads.account.live',
         'ads.launch.live',
         'ads.pause.pending',
         'crm.quote.live_links',
         'finance.marketplace_retention.key',
+        'hr.chat.target',
         'meetings.chat.target',
         'meetings.media.orphan_keys',
         'social.chat_alert.target',

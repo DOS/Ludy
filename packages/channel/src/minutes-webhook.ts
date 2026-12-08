@@ -75,7 +75,7 @@ export function parseMinutesUrl(kind: MinutesKind, raw: string): ParsedMinutesUr
 // The payloads
 // ---------------------------------------------------------------------------
 // Slack's text: `&`, `<` and `>` escaped (the only characters Slack reads as control sequences).
-const slackEscape = (text: string) => text.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+export const slackEscape = (text: string): string => text.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
 
 /** The plain lines of the message, the order the recorder reads them in. */
 export function minutesLines(message: MinutesMessage, link: string | null): string[] {

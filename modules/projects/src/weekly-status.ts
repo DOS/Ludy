@@ -20,6 +20,7 @@ import {
   type ProjectWeeklyStatusBottleneck,
   type ProjectWeeklyStatusColumn,
   type ProjectWeeklyStatusCounts,
+  type ProjectWeeklyStatusGoal,
   type ProjectWeeklyStatusSendMailResult,
   type ProjectWeeklyStatusTask,
   type ProjectWeeklyStatusTasks,
@@ -28,6 +29,7 @@ import {
 import { DomainError, defineCommand, defineQuery, type CommandContext, type QueryContext } from '@ludy/kernel-runtime';
 import { z } from 'zod';
 import { loadProjectColumns, resolveTaskColumnId } from './columns.ts';
+import { loadProjectAlignedGoalsSummary } from './goals.ts';
 import { READERS, loadProject, userOf } from './projects.ts';
 import { queryProjectWeeklyTimeSummary } from './time.ts';
 
@@ -68,6 +70,7 @@ export interface ProjectWeeklyStatusSource {
   tasks: ProjectWeeklyStatusTasks;
   bottlenecks?: ProjectWeeklyStatusBottleneck[];
   timeThisWeek?: ProjectWeeklyStatusTimeSummary;
+  goals?: ProjectWeeklyStatusGoal[];
   hiddenByEntityCount: number;
   truncated: boolean;
   aiAllowed: boolean;
@@ -445,7 +448,29 @@ export const projectWeeklyStatusSource = defineQuery({
       counts.waiting > tasks.waiting.length ||
       counts.dueNextWeek > tasks.dueNextWeek.length;
 
-    const timeThisWeek = await queryProjectWeeklyTimeSummary(ctx.trx, ctx.orgId, project.id, fromStartIso, nextStartIso);
+    const [timeThisWeek, goalSummary] = await Promise.all([
+      queryProjectWeeklyTimeSummary(ctx.trx, ctx.orgId, project.id, fromStartIso, nextStartIso),
+      loadProjectAlignedGoalsSummary(ctx, project.id),
+    ]);
+
+    const alignedGoals: ProjectWeeklyStatusGoal[] = [];
+    if (goalSummary.goalsEnabled) {
+      const seenGoalIds = new Set<string>();
+      for (const badge of [
+        ...goalSummary.projectGoals,
+        ...Array.from(goalSummary.milestoneGoals.values()).flat(),
+      ]) {
+        if (seenGoalIds.has(badge.id)) continue;
+        seenGoalIds.add(badge.id);
+        alignedGoals.push({
+          id: badge.id,
+          title: badge.title,
+          quarter: badge.quarter,
+          status: badge.status,
+          computedProgressPct: badge.computedProgressPct,
+        });
+      }
+    }
 
     return {
       project: { id: project.id, name: project.name, status: project.status },
@@ -455,6 +480,7 @@ export const projectWeeklyStatusSource = defineQuery({
       tasks,
       bottlenecks,
       timeThisWeek,
+      ...(alignedGoals.length > 0 ? { goals: alignedGoals } : {}),
       hiddenByEntityCount,
       truncated,
       aiAllowed,
