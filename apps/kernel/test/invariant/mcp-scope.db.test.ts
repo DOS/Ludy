@@ -173,6 +173,9 @@ const SIGNALS = [
   // The fourth rule (#3124): a customer conversation unanswered past its reply window on an open deal. The screens' own conversation read (`kernel.conversation.*`) declares no scope on purpose, so over MCP that
   // read refuses and this rule reports `not_available`, never an empty "all clear"; a grant reads conversations only through the two paged projections `kernel.mcp.conversations` and `kernel.mcp.conversation` (above).
   'kernel.signals.conversation_unanswered:ludy.read',
+  // Step 1 of 2 for #7235 (rule 4 over a company grant): the inbox's own read of rule 4 may declare `mcp` once its handler runs for a company grant with the whole org in view and still refuses a member-bound grant and any
+  // partial view, so an empty answer never reads as "all clear". Optional like the others: this lets the name in without requiring it, so the base copy of this test holds on both sides of the code change.
+  'kernel.conversation.signals_unanswered:ludy.read',
   'finance.signals.sales:ludy.read',
   'finance.signals.overdue_receivables:ludy.read',
   'finance.signals.supplier_bank_changes:ludy.read',
