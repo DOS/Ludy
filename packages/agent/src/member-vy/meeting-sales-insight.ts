@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Sales call insights for a meeting linked to an open deal (#4920, L26, ADR-0049): pure prompt construction, code-only customer talk-time share, and deterministic post-model checks.
 // Every extracted item (customer concerns, buying signals, agreed next steps + owner) MUST cite at least one existing transcript line ID of that meeting, pass ADR-0018 prompt-injection checks,
-// and contain NO URL, bare domain, email, phone number, or figure unless present verbatim in the cited transcript lines for that item.
+// and contain NO URL, bare domain, email, phone number, or figure unless present verbatim in the cited transcript lines for that item. They also say no person, quoted phrase, number in words, weekday or
+// relative day that the cited lines (and, for a person, the call's own speakers, the deal and the mapped names) do not say (#7430), as the other Vy cards do.
 import {
   collectTrustedContactSets,
   escapePromptFences,
@@ -14,7 +15,9 @@ import {
   stripStealthControls,
   type TrustedContactSets,
 } from '../injection-guards.ts';
+import { nameGuard } from '../added-names.ts';
 import { privateText, revealPrivateText } from '../private-text.ts';
+import { claimsGrounded } from './meeting-grounding.ts';
 import { figuresIn, sameFigure } from './meeting-ask.ts';
 import { foldTitleText } from './meeting-chapters.ts';
 import { contactsIn } from './meeting-translation.ts';
@@ -411,9 +414,11 @@ function clampSeconds(seconds: number): number {
  * Validates model output deterministically against the meeting's own transcript lines:
  * - Drops any item lacking >= 1 existing transcript line ID of that meeting;
  * - Rejects prompt leaks, stealth controls, autonomous directives, ungrounded figures/amounts,
- *   and any URL, bare domain, email, or phone number not appearing verbatim in that item's cited lines (#4789 / L15).
+ *   and any URL, bare domain, email, or phone number not appearing verbatim in that item's cited lines (#4789 / L15);
+ * - Rejects a text that names a person, quotes a phrase, writes a number in words or says a weekday or relative day that the cited lines do not (#7430). `trusted` is what code knows of the call and may
+ *   be named without being said in the cited lines: the deal's title and the mapped internal and customer names. An owner may also be any speaker of the call.
  */
-export function checkSalesInsight(rawText: string, segments: readonly SalesInsightSegment[]): MeetingSalesInsightAnswer {
+export function checkSalesInsight(rawText: string, segments: readonly SalesInsightSegment[], trusted: readonly string[] = []): MeetingSalesInsightAnswer {
   const root = extractJson(rawText);
   const hasAnyCategory = Array.isArray(root.concerns) || Array.isArray(root.buyingSignals) || Array.isArray(root.nextSteps);
   if (!hasAnyCategory) throw new SalesInsightError('SALES_INSIGHT_UNPARSABLE');
@@ -426,6 +431,7 @@ export function checkSalesInsight(rawText: string, segments: readonly SalesInsig
     }
   });
 
+  const allSpeakerLabels = segments.map((seg) => seg.speakerLabel).filter((label) => label.trim() !== '');
   let dropped = 0;
 
   const validateEntries = <T extends boolean>(entries: unknown[], withOwner: T): Array<T extends true ? SalesInsightNextStepOut : SalesInsightItemOut> => {
@@ -489,7 +495,20 @@ export function checkSalesInsight(rawText: string, segments: readonly SalesInsig
         dropped += 1;
         continue;
       }
+      // What a figure comparison misses (#7430): a quoted phrase, a number in words and a weekday or relative day the cited lines do not say, and a person they (and the call's own names) do not name.
+      const citedLabels = citedEntries.map((c) => c.seg.speakerLabel);
+      const nameSources = [citedText, ...citedLabels, ...trusted];
+      if (!claimsGrounded(cleanText, citedText) || nameGuard(nameSources, { prose: true, foldMarks: true })(cleanText)) {
+        dropped += 1;
+        continue;
+      }
       if (ownerClean !== null && hasTextViolation(entry.owner as string, ownerClean, citedText, citedFigs, trustedSets, citedContacts, citedPhones, citedHosts)) {
+        dropped += 1;
+        continue;
+      }
+      // The owner is a name: a speaker of this call, a mapped name, the deal's or one the cited lines say. A name from nowhere is an invented owner, and the whole step goes (an "agreed" step with no owner is a
+      // different claim; the model may write the owner null).
+      if (ownerClean !== null && nameGuard([...nameSources, ...allSpeakerLabels], { prose: true, foldMarks: true, firstWordCounts: true })(ownerClean)) {
         dropped += 1;
         continue;
       }
@@ -606,7 +625,7 @@ export async function analyzeSalesInsight(input: MeetingSalesInsightInput, ports
     ports,
   );
   return {
-    answer: checkSalesInsight(revealPrivateText(out.text), usable),
+    answer: checkSalesInsight(revealPrivateText(out.text), usable, [input.deal?.title ?? '', ...(input.speakerMapping?.internalNames ?? []), ...(input.speakerMapping?.customerNames ?? [])]),
     customerTalkShare,
     usage: out.usage,
   };
