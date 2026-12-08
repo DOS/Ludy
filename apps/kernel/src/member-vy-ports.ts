@@ -3067,7 +3067,7 @@ export async function runMeetingAdherence(deps: MeetingBriefDeps, orgId: string,
       });
       return { n: line.n, text: line.text, source: line.source, covered: cites.length > 0, cites };
     });
-    return { state: 'checked', errorCode: null, reason: null, items, dropped: checked.dropped };
+    return { state: 'checked', errorCode: null, reason: null, items, dropped: checked.dropped, ...(facts.omitted ? { omitted: facts.omitted } : {}) };
   } finally {
     ticket.release();
   }

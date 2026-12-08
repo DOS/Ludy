@@ -40,7 +40,7 @@ import {
   type GithubLinkPrepareResult,
   type GithubTaskLinkView,
 } from '@ludy/kernel-contract';
-import type { BankAccountSuggestRead, BankLineVoucher, MarketplaceColumnsStatus, AdAccountView, AdsChange, AdsChangeRequest, ConversationDetail, ConversationListed, BankPayrollMatch, BankSignDepositMatch, ConversationEvent, EInvoiceConnection, EInvoiceCorrectionRate, MisaAmisConnection, EInvoiceReasonSource, StockSurplusSource, StockCostingView, StockTransferSuggestSource, StockLotExpiringResult, EInvoiceSeriesTemplate, ChatPreview, CashForecast, FinanceExpenseVariance, FinanceUnusualEntries, FinanceHomeMoney, FinanceOverview, HouseholdQtt, MonthClose, YearEnd, FxRevaluation, FollowupDraft, HrPayslip, HrRunSheet, HrRunSummary, MarketplaceBalance, MarketplaceConnection, MarketplaceFacts, SupplierPayableList, PaymentReminderDraft, TodayList, VatLateSource, VatWorkingSource, WeeklyFigures } from '@ludy/kernel-contract';
+import type { BankAccountSuggestRead, BankLineVoucher, MarketplaceColumnsStatus, AdAccountView, AdsChange, AdsChangeRequest, ConversationDetail, ConversationListed, BankPayrollMatch, BankSignDepositMatch, ConversationEvent, EInvoiceConnection, EInvoiceCorrectionRate, MisaAmisConnection, EInvoiceReasonSource, StockSurplusSource, StockCostingView, StockTransferSuggestSource, StockLotExpiringResult, EInvoiceSeriesTemplate, ChatPreview, CashForecast, FinanceExpenseVariance, FinanceUnusualEntries, FinanceHomeMoney, FinanceOverview, HouseholdQtt, MonthClose, YearEnd, FxRevaluation, HrPayslip, HrRunSheet, HrRunSummary, MarketplaceBalance, MarketplaceConnection, MarketplaceFacts, SupplierPayableList, PaymentReminderDraft, TodayList, VatLateSource, VatWorkingSource, WeeklyFigures } from '@ludy/kernel-contract';
 import { briefAnswer } from './today-brief.ts';
 import { weeklyAnswer } from './today-weekly.ts';
 import { CalDavAdapter, calDavSecretOf, type CalendarAdapter, type MeetingPlatformAdapter, BlueskyError, ConnectorError, MeetingPlatformConsentError, MeetingPlatformError, hasOAuth, blueskyLogin, connectBluesky, connectDiscord, connectMastodon, connectTelegram, connectWhatsApp, connectWordPress, discordLogin, mastodonLogin, telegramLogin, whatsappLogin, wordpressLogin, newOAuthAttempt, oauthStateComments, oauthStateHash, sandbox, sandboxNoticeBody, type OAuthConnector } from '@ludy/channel';
@@ -102,7 +102,7 @@ import { IntentCache, matchContacts, suggestIntents, type ConversationAi, type C
 import { conversationTaskTitleAi, suggestConversationTaskTitleWithDy } from './conversation-task-ai.ts';
 import { suggestCompanies, type CompanyAi } from './contact-company-ai.ts';
 import { wordReminder, type ReminderAi } from './payment-reminder-ai.ts';
-import { wordFollowup, type FollowupAi } from './followup-ai.ts';
+import { followupWordingOf, type FollowupAi } from './followup-ai.ts';
 import { wordMeetingReminder, type MeetingReminderAi } from './meeting-reminder-ai.ts';
 import {
   draftMeetingPortalUpdateWithVy,
@@ -270,7 +270,12 @@ import { preparePortalStatusDraft, projectPortalAi } from './project-portal-ai.t
 import { prepareRoadmapChangelogDraft, prepareRoadmapDedupe, prepareRoadmapSignalMatch, projectRoadmapAi } from './project-roadmap-ai.ts';
 import { prepareProjectTriageAssist, projectTriageAi } from './project-triage-ai.ts';
 import { prepareProjectIssueTriageSuggest, projectIssueTriageAi } from './project-issue-triage-ai.ts';
-import { prepareProjectAutomationRuleDraft, prepareProjectAutomationVySuggest, projectAutomationAi } from './project-automation-ai.ts';
+import {
+  hydrateProjectAutomationProposalWithVy,
+  prepareProjectAutomationRuleDraft,
+  prepareProjectAutomationVySuggest,
+  projectAutomationAi,
+} from './project-automation-ai.ts';
 import { prepareProjectGithubIssueMatch, prepareProjectGithubPrSummary, projectGithubAi } from './project-github-ai.ts';
 import { prepareProjectWorkloadRebalanceAssist, projectWorkloadAi } from './project-workload-ai.ts';
 import { prepareProjectDeliveryInsights, projectDeliveryInsightsAi } from './project-delivery-insights-ai.ts';
@@ -284,6 +289,7 @@ import {
   draftSignCommentReply,
   draftEnvelopePostSealSummary,
   checkSignIntake,
+  suggestSignEnvelopeFolder,
   draftSignInviteMessage,
   evaluateEnvelopePlaybook,
   generateSignApprovalBrief,
@@ -3247,18 +3253,7 @@ export function createRpcHandler(
         ),
         // The wording is asked of the model outside any transaction, from the language and sender the draft read in the recorder's own one (recorder only).
         wording: os.meetings.followup.wording.handler(({ context, input }) =>
-          inMeetings(context, async (orgId, actor) => {
-            const draft = await runtime.query<FollowupDraft>(
-              'meetings.followup.draft',
-              {
-                meetingId: input.meetingId,
-                ...(input.stage ? { stage: input.stage } : {}),
-                ...(input.versionLanguage ? { versionLanguage: input.versionLanguage } : {}),
-              },
-              { actor, orgId },
-            );
-            return wordFollowup(followupAi, orgId, actor.userId, { lang: draft.lang, org: draft.org }, input.hint);
-          }),
+          inMeetings(context, (orgId, actor) => followupWordingOf({ runtime, ai: followupAi }, orgId, actor, input)),
         ),
         noteStatus: os.meetings.followup.noteStatus.handler(({ context, input }) =>
           inMeetings(context, (orgId, actor) => followupNoteStatusOf({ runtime, model: summaryModel, meter: aiMeter ?? (() => null) }, orgId, actor, input.meetingId)),
@@ -9097,6 +9092,22 @@ export function createRpcHandler(
         proposalCreate: os.projects.automations.proposalCreate.handler(projectsCommand('projects.automation.proposal.create')),
         proposalApprove: os.projects.automations.proposalApprove.handler(projectsCommand('projects.automation.proposal.approve')),
         proposalReject: os.projects.automations.proposalReject.handler(projectsCommand('projects.automation.proposal.reject')),
+        proposalUpdateDraft: os.projects.automations.proposalUpdateDraft.handler(
+          projectsCommand('projects.automation.proposal.update_draft'),
+        ),
+        proposalHydrateVy: os.projects.automations.proposalHydrateVy.handler(({ context, input }) =>
+          inProjects(context, async (orgId, actor) =>
+            hydrateProjectAutomationProposalWithVy({
+              ai: projectAutomationCoworker,
+              runtime,
+              orgId,
+              actor,
+              projectId: input.projectId,
+              proposalId: input.proposalId,
+              language: input.locale ?? 'vi',
+            }),
+          ),
+        ),
         draftRule: os.projects.automations.draftRule.handler(({ context, input }) =>
           inProjects(context, async (orgId, actor) => {
             const source = await runtime.query<ProjectAutomationDraftSource>(
@@ -9222,6 +9233,8 @@ export function createRpcHandler(
         extendExpiry: os.sign.envelope.extendExpiry.handler(signCommand('sign.envelope.extend_expiry')),
         void: os.sign.envelope.void.handler(signCommand('sign.envelope.void')),
         acknowledge_decline: os.sign.envelope.acknowledge_decline.handler(signCommand('sign.envelope.acknowledge_decline')),
+        folder_set: os.sign.envelope.folder_set.handler(signCommand('sign.envelope.folder_set')),
+        star_set: os.sign.envelope.star_set.handler(signCommand('sign.envelope.star_set')),
         document: {
           add: os.sign.envelope.document.add.handler(signCommand('sign.envelope.document.add')),
           remove: os.sign.envelope.document.remove.handler(signCommand('sign.envelope.document.remove')),
@@ -9346,6 +9359,19 @@ export function createRpcHandler(
         intake_check: os.sign.ai.intake_check.handler(({ context, input }) =>
           inSign(context, (orgId, actor) =>
             checkSignIntake({
+              ai: signCoworker,
+              runtime,
+              orgId,
+              actor,
+              input,
+              meter: aiMeter ? aiMeter(actor) : 'runtime',
+              ...(aiPrice ? { meterOptions: { price: aiPrice } } : {}),
+            }),
+          ),
+        ),
+        folder_suggest: os.sign.ai.folder_suggest.handler(({ context, input }) =>
+          inSign(context, (orgId, actor) =>
+            suggestSignEnvelopeFolder({
               ai: signCoworker,
               runtime,
               orgId,
@@ -10115,6 +10141,14 @@ export function createRpcHandler(
         ),
         save: os.sign.branding.save.handler(signCommand('sign.branding.save')),
         reset: os.sign.branding.reset.handler(signCommand('sign.branding.reset')),
+      },
+      folder: {
+        list: os.sign.folder.list.handler(({ context }) =>
+          inSign(context, (orgId, actor) => runtime.query('sign.folder.list', {}, { actor, orgId })),
+        ),
+        create: os.sign.folder.create.handler(signCommand('sign.folder.create')),
+        rename: os.sign.folder.rename.handler(signCommand('sign.folder.rename')),
+        delete: os.sign.folder.delete.handler(signCommand('sign.folder.delete')),
       },
       reminderSettings: {
         get: os.sign.reminderSettings.get.handler(({ context }) =>

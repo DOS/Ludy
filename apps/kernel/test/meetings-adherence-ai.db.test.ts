@@ -11,7 +11,7 @@ import type { ModelPort } from '@ludy/agent/member-vy';
 import { createDb, createPool } from '@ludy/db';
 import { migrate, setRolePasswords } from '@ludy/db/migrate';
 import { createOrg, kernelCommands, kernelQueries, upsertIdentity } from '@ludy/kernel';
-import type { AdherenceAgenda } from '@ludy/kernel-contract';
+import type { AdherenceAgenda, AdherenceFacts } from '@ludy/kernel-contract';
 import { Runtime } from '@ludy/kernel-runtime';
 import { meetingsCommands, meetingsQueries, setSummaryEnabled } from '@ludy/mod-meetings';
 import { DraftBudget } from '../src/ai-draft-limit.ts';
@@ -289,5 +289,50 @@ suite('Vy checking whether a meeting covered its agenda (#3959)', () => {
     expect(await refuses(check('rec', s.current, ['Chốt giá gói bảo trì'], { budget }))).toBe('ADHERENCE_BUSY');
     const half = await check('rec', s.current, ['Chốt giá gói bảo trì'], { model: saying((agenda) => ({ items: [{ n: agenda[0]?.n, covered: false, lines: [] }] })) });
     expect(half).toMatchObject({ state: 'failed', errorCode: 'ADHERENCE_UNPARSABLE', items: [] });
+  });
+  it('says how many agenda lines the cap of twelve left out, on the agenda, the facts and the answer, and nothing when all fit (#7452)', async () => {
+    const factsOf = (meetingId: string, typed: string[]) => runtime.query<AdherenceFacts>('meetings.adherence.facts', { meetingId, typed }, { actor: asUser('rec'), orgId });
+    // Six open items on the previous meeting of the series and eight typed lines: the twelve are the eight typed ones and four open items, and two are left out.
+    const series = randomUUID();
+    const earlier = await meeting('Giao ban có nhiều việc', -7 * 24 * 60, series, ['lan']);
+    for (let i = 1; i <= 6; i += 1) await openItem(earlier, `Việc còn mở số ${i}`);
+    const current = await meeting('Giao ban tuần này nhiều việc', -90, series, ['lan']);
+    await line(current, 5, 'Chào mọi người, hôm nay mình rà lại việc tuần trước.');
+    const typed = Array.from({ length: 8 }, (_, i) => `Mục tự gõ số ${i + 1}`);
+    const cut = await factsOf(current, typed);
+    expect(cut.eligible).toBe(true);
+    expect(cut.agenda).toHaveLength(12);
+    expect(cut.agenda.filter((a) => a.source === 'typed')).toHaveLength(8);
+    expect(cut.omitted).toBe(2);
+    // The answer carries it, so the card can say that two points were never compared.
+    const out = await check('rec', current, typed);
+    expect(out).toMatchObject({ state: 'checked', omitted: 2 });
+    expect(out.items).toHaveLength(12);
+    // The six open items alone are listed on the agenda and fit: no count anywhere. With two typed lines the eight fit as well.
+    const six = await agendaOf('rec', current);
+    expect(six.items).toHaveLength(6);
+    expect('omitted' in six).toBe(false);
+    const fits = await factsOf(current, typed.slice(0, 2));
+    expect(fits.agenda).toHaveLength(8);
+    expect('omitted' in fits).toBe(false);
+    expect(await check('rec', current, typed.slice(0, 2))).not.toHaveProperty('omitted');
+    // A line typed twice, or typed and also an open item, is dropped as before and is not counted as left out.
+    const repeated = await factsOf(current, ['Việc còn mở số 1', 'việc CÒN mở số 2']);
+    expect(repeated.agenda).toHaveLength(6);
+    expect('omitted' in repeated).toBe(false);
+
+    // Fifteen open items and nothing typed: the agenda lists twelve and says three more are not there; the check compares the same twelve and says the same.
+    const series15 = randomUUID();
+    const earlier15 = await meeting('Giao ban mười lăm việc', -7 * 24 * 60, series15, ['lan']);
+    for (let i = 1; i <= 15; i += 1) await openItem(earlier15, `Việc tồn đọng số ${i}`);
+    const current15 = await meeting('Giao ban sau mười lăm việc', -90, series15, ['lan']);
+    await line(current15, 5, 'Chào mọi người, hôm nay mình rà lại việc tuần trước.');
+    const agenda = await agendaOf('rec', current15);
+    expect(agenda.items).toHaveLength(12);
+    expect(agenda.omitted).toBe(3);
+    const facts = await factsOf(current15, []);
+    expect(facts.agenda).toHaveLength(12);
+    expect(facts.omitted).toBe(3);
+    expect(await check('rec', current15)).toMatchObject({ state: 'checked', omitted: 3 });
   });
 });

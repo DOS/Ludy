@@ -1505,6 +1505,31 @@ export const PERSONAL_DATA_COLUMNS = {
     handling: 'not_personal',
     reason: 'Internal org member user_account UUID foreign key configuring a default pre-send approver on a template; removed on email erasure via ludy_sign.personal_erase_unsealed_signers',
   },
+  'ludy_sign.folder.name': {
+    kind: 'name',
+    handling: 'keep_org',
+    reason: "Organization's own eSign folder label (#7353); deleted with the folder or on org purge",
+  },
+  'ludy_sign.folder.color': {
+    kind: 'other',
+    handling: 'not_personal',
+    reason: 'Fixed palette token for eSign folder badge color (#7353); contains no personal data',
+  },
+  'ludy_sign.folder.created_by': {
+    kind: 'other',
+    handling: 'not_personal',
+    reason: 'Internal org member user_account UUID foreign key recording who created an eSign folder (#7353); ON DELETE SET NULL',
+  },
+  'ludy_sign.envelope_folder.assigned_by': {
+    kind: 'other',
+    handling: 'not_personal',
+    reason: 'Internal org member user_account UUID foreign key recording who filed an envelope into a folder (#7353); ON DELETE SET NULL',
+  },
+  'ludy_sign.envelope_star.user_id': {
+    kind: 'other',
+    handling: 'not_personal',
+    reason: 'Internal org member user_account UUID foreign key owning a per-user starred eSign envelope bookmark (#7353); ON DELETE CASCADE',
+  },
   'ludy_email.campaign.recipient_snapshot_done': {
     kind: 'other',
     handling: 'not_personal',

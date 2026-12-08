@@ -2490,6 +2490,7 @@ export function ProjectDetailView({
         <div className="mx-auto w-full max-w-5xl py-1" data-testid="project-automations-tab-panel">
           <ProjectAutomationStudio
             key={project.id}
+            orgSlug={slug}
             projectId={project.id}
             canManage={project.canManage && project.status !== 'archived'}
             canWrite={project.canWrite && project.status !== 'archived'}
@@ -2864,6 +2865,7 @@ export function ProjectDetailView({
       <ProjectAutomationsDialog
         open={automationsOpen}
         onOpenChange={setAutomationsOpen}
+        orgSlug={slug}
         projectId={project.id}
         canManage={project.canManage && project.status !== 'archived'}
         canWrite={project.canWrite && project.status !== 'archived'}

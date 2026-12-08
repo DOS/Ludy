@@ -378,11 +378,15 @@ export const zProjectAutomationProposal = z.object({
   createdBy: zId.nullable(),
   createdAt: z.string(),
   updatedAt: z.string(),
+  ruleName: z.string().nullable().optional(),
+  taskKey: z.string().nullable().optional(),
+  taskTitle: z.string().nullable().optional(),
 });
 export type ProjectAutomationProposalView = z.infer<typeof zProjectAutomationProposal>;
 
 export const zProjectAutomationProposalsListInput = z.strictObject({
   projectId: zId,
+  proposalId: zId.optional(),
   status: zProjectAutomationProposalStatus.optional(),
   taskId: zId.optional(),
   limit: z
@@ -427,6 +431,33 @@ export const zProjectAutomationProposalApproveResult = z.object({
   appliedCount: z.number().int(),
 });
 export type ProjectAutomationProposalApproveResult = z.infer<typeof zProjectAutomationProposalApproveResult>;
+
+export const zProjectAutomationProposalUpdateDraftFields = z.strictObject({
+  projectId: zId,
+  proposalId: zId,
+  title: z.string().trim().max(PROJECT_AUTOMATION_PROPOSAL_TITLE_MAX).nullable().optional(),
+  reason: z.string().trim().max(PROJECT_AUTOMATION_REASON_MAX).nullable().optional(),
+  payload: z
+    .record(z.string(), z.unknown())
+    .refine((p) => automationUtf8Bytes(JSON.stringify(p)) <= 16384, { message: 'Proposal payload exceeds byte limit' }),
+});
+export const zProjectAutomationProposalUpdateDraftInput = zProjectAutomationProposalUpdateDraftFields.extend({
+  idempotencyKey: zId,
+});
+export type ProjectAutomationProposalUpdateDraftInput = z.input<typeof zProjectAutomationProposalUpdateDraftFields>;
+
+export const zProjectAutomationProposalHydrateVyInput = z.strictObject({
+  projectId: zId,
+  proposalId: zId,
+  locale: z.enum(['vi', 'en']).optional(),
+});
+export type ProjectAutomationProposalHydrateVyInput = z.input<typeof zProjectAutomationProposalHydrateVyInput>;
+
+export const zProjectAutomationProposalHydrateVyOutput = z.strictObject({
+  proposal: zProjectAutomationProposal,
+  usedAi: z.boolean(),
+});
+export type ProjectAutomationProposalHydrateVyOutput = z.infer<typeof zProjectAutomationProposalHydrateVyOutput>;
 
 export const zProjectAutomationRuleDraft = z.strictObject({
   name: z.string().trim().min(1).max(PROJECT_AUTOMATION_RULE_NAME_MAX),

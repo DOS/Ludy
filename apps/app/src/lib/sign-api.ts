@@ -41,6 +41,16 @@ import {
   type SignEnvelopeApprovalRequestInput,
   type SignEnvelopeApprovalStateResult,
   type SignEnvelopeApprovalWithdrawInput,
+  type SignEnvelopeFolderSetResult,
+  type SignEnvelopeRecipientSummary,
+  type SignEnvelopeStarSetResult,
+  type SignFolderColor,
+  type SignFolderCreateResult,
+  type SignFolderDeleteResult,
+  type SignFolderListResult,
+  type SignFolderRenameResult,
+  type SignFolderSuggestResult,
+  type SignFolderSummary,
   type SignTemplateApproverRecord,
   type SignTemplateApproversSetInput,
   type SignTemplateApproversSetResult,
@@ -245,6 +255,11 @@ export type {
   SignEnvelopeDepositRecordContract,
   SignEnvelopeDepositSetInput,
   SignEnvelopeDocumentSummary,
+  SignEnvelopeRecipientSummary,
+  SignFolderColor,
+  SignFolderListResult,
+  SignFolderSuggestResult,
+  SignFolderSummary,
   SignFieldCondition,
   SignFieldFormula,
   SignInPersonStatusOutput,
@@ -336,6 +351,10 @@ export interface SignEnvelopeSummary {
     signed: number;
     waitingForMe: boolean;
   };
+  folderId?: string | null | undefined;
+  folderName?: string | null | undefined;
+  starred?: boolean | undefined;
+  recipients?: SignEnvelopeRecipientSummary[] | undefined;
 }
 
 export type SignEnvelopeDetail = Awaited<ReturnType<typeof client.sign.envelope.get>>;
@@ -1012,7 +1031,17 @@ export async function downloadSignAuditDossierZip(
 }
 
 export const signApi = {
-  listEnvelopes: (input: { status?: SignEnvelopeStatus; limit?: number } = {}) => client.sign.envelope.list(input),
+  listEnvelopes: (
+    input: {
+      status?: SignEnvelopeStatus;
+      folderId?: string;
+      unfiled?: boolean;
+      starredOnly?: boolean;
+      search?: string;
+      limit?: number;
+      offset?: number;
+    } = {},
+  ) => client.sign.envelope.list(input),
   getEnvelope: (envelopeId: string) => client.sign.envelope.get({ envelopeId }),
   getEnvelopeEvents: (envelopeId: string) => client.sign.envelope.events({ envelopeId }),
   verifyEnvelope: (envelopeId: string) => client.sign.envelope.verify({ envelopeId }),
@@ -1610,6 +1639,23 @@ export const signApi = {
     client.sign.envelope.approval.list({ envelopeId }),
   getEnvelopeApprovalBrief: (input: SignApprovalBriefInput): Promise<SignApprovalBriefResult> =>
     client.sign.envelope.approval.brief(input),
+  listFolders: (): Promise<SignFolderListResult> => client.sign.folder.list(),
+  createFolder: (input: { name: string; color?: SignFolderColor | null }): Promise<SignFolderCreateResult> =>
+    client.sign.folder.create({ ...input, idempotencyKey: crypto.randomUUID() }),
+  renameFolder: (input: {
+    folderId: string;
+    name: string;
+    color?: SignFolderColor | null;
+  }): Promise<SignFolderRenameResult> =>
+    client.sign.folder.rename({ ...input, idempotencyKey: crypto.randomUUID() }),
+  deleteFolder: (folderId: string): Promise<SignFolderDeleteResult> =>
+    client.sign.folder.delete({ folderId, idempotencyKey: crypto.randomUUID() }),
+  setEnvelopeFolder: (input: { envelopeId: string; folderId: string | null }): Promise<SignEnvelopeFolderSetResult> =>
+    client.sign.envelope.folder_set({ ...input, idempotencyKey: crypto.randomUUID() }),
+  setEnvelopeStar: (input: { envelopeId: string; starred: boolean }): Promise<SignEnvelopeStarSetResult> =>
+    client.sign.envelope.star_set({ ...input, idempotencyKey: crypto.randomUUID() }),
+  suggestFolder: (input: { envelopeId: string; language?: 'vi' | 'en' }): Promise<SignFolderSuggestResult> =>
+    client.sign.ai.folder_suggest({ ...input, language: input.language ?? 'vi' }),
 };
 
 export const signBulkKeys = {

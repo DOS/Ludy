@@ -253,8 +253,11 @@ import {
   zProjectAutomationProposalApproveResult,
   zProjectAutomationProposalCreateInput,
   zProjectAutomationProposalDecideInput,
+  zProjectAutomationProposalHydrateVyInput,
+  zProjectAutomationProposalHydrateVyOutput,
   zProjectAutomationProposalsListInput,
   zProjectAutomationProposalsListResult,
+  zProjectAutomationProposalUpdateDraftInput,
   zProjectAutomationRule,
   zProjectAutomationRuleCreateInput,
   zProjectAutomationRuleDeleteInput,
@@ -725,8 +728,21 @@ import {
   zSignInviteDraftResult,
   zSignIntakeCheckInput,
   zSignIntakeCheckResult,
+  zSignFolderSuggestInput,
+  zSignFolderSuggestResult,
   zSignEnvelopeExtendExpiryInput,
   zSignEnvelopeExtendExpiryResult,
+  zSignEnvelopeFolderSetInput,
+  zSignEnvelopeFolderSetResult,
+  zSignEnvelopeStarSetInput,
+  zSignEnvelopeStarSetResult,
+  zSignFolderCreateInput,
+  zSignFolderCreateResult,
+  zSignFolderDeleteInput,
+  zSignFolderDeleteResult,
+  zSignFolderListResult,
+  zSignFolderRenameInput,
+  zSignFolderRenameResult,
   zSignReminderSettingsGetResult,
   zSignReminderSettingsResetInput,
   zSignReminderSettingsResetResult,
@@ -1320,6 +1336,12 @@ export const projectsContract = {
     proposalReject: oc
       .input(zProjectAutomationProposalDecideInput)
       .output(z.strictObject({ proposal: zProjectAutomationProposal })),
+    proposalUpdateDraft: oc
+      .input(zProjectAutomationProposalUpdateDraftInput)
+      .output(z.strictObject({ proposal: zProjectAutomationProposal })),
+    proposalHydrateVy: oc
+      .input(zProjectAutomationProposalHydrateVyInput)
+      .output(zProjectAutomationProposalHydrateVyOutput),
     draftRule: oc.input(zProjectAutomationDraftRuleInput).output(zProjectAutomationDraftRuleResult),
     vySuggest: oc.input(zProjectAutomationVySuggestInput).output(zProjectAutomationVySuggestResult),
     simulate: oc.input(zProjectAutomationSimulateInput).output(zProjectAutomationSimulateResult),
@@ -1346,6 +1368,8 @@ export const signContract = {
     extendExpiry: oc.input(zSignEnvelopeExtendExpiryInput).output(zSignEnvelopeExtendExpiryResult),
     void: oc.input(zSignEnvelopeVoidInput).output(zSignEnvelopeVoidResult),
     acknowledge_decline: oc.input(zSignEnvelopeAcknowledgeDeclineInput).output(zSignEnvelopeAcknowledgeDeclineResult),
+    folder_set: oc.input(zSignEnvelopeFolderSetInput).output(zSignEnvelopeFolderSetResult),
+    star_set: oc.input(zSignEnvelopeStarSetInput).output(zSignEnvelopeStarSetResult),
     document: {
       add: oc.input(zSignEnvelopeDocumentAddInput).output(zSignEnvelopeDocumentAddResult),
       remove: oc.input(zSignEnvelopeDocumentRemoveInput).output(zSignEnvelopeDocumentRemoveResult),
@@ -1384,6 +1408,7 @@ export const signContract = {
     post_seal_draft: oc.input(zSignPostSealDraftInput).output(zSignPostSealDraftResult),
     draft_invite: oc.input(zSignInviteDraftInput).output(zSignInviteDraftResult),
     intake_check: oc.input(zSignIntakeCheckInput).output(zSignIntakeCheckResult),
+    folder_suggest: oc.input(zSignFolderSuggestInput).output(zSignFolderSuggestResult),
   },
   acceptance: {
     draft_summary: oc.input(zSignAcceptanceDraftInput).output(zSignAcceptanceDraftResult),
@@ -1489,6 +1514,12 @@ export const signContract = {
     get: oc.output(zSignBrandingGetResult),
     save: oc.input(zSignBrandingSaveInput).output(zSignBrandingSaveResult),
     reset: oc.input(zSignBrandingResetInput).output(zSignBrandingResetResult),
+  },
+  folder: {
+    list: oc.output(zSignFolderListResult),
+    create: oc.input(zSignFolderCreateInput).output(zSignFolderCreateResult),
+    rename: oc.input(zSignFolderRenameInput).output(zSignFolderRenameResult),
+    delete: oc.input(zSignFolderDeleteInput).output(zSignFolderDeleteResult),
   },
   reminderSettings: {
     get: oc.output(zSignReminderSettingsGetResult),
