@@ -350,6 +350,7 @@ export interface LudyNotesSchema {
   'ludy_notes.attachment': NotesAttachmentTable;
   'ludy_notes.link': NotesLinkTable;
   'ludy_notes.note': NotesNoteTable;
+  'ludy_notes.note_meta': NotesNoteMetaTable;
   'ludy_notes.note_template': NotesNoteTemplateTable;
   'ludy_notes.note_version': NotesNoteVersionTable;
   'ludy_notes.notebook': NotesNotebookTable;
@@ -5984,6 +5985,20 @@ export interface NotesLinkTable {
   created_at: ColumnType<Date, Date | string | undefined, NotGranted>;
   todo_id: ColumnType<string | null, string | null, NotGranted>;
   task_id: ColumnType<string | null, string | null, NotGranted>;
+}
+
+/** ludy_notes.note_meta */
+export interface NotesNoteMetaTable {
+  org_id: ColumnType<string, NotGranted, NotGranted>;
+  id: ColumnType<string, NotGranted, NotGranted>;
+  author_user_id: ColumnType<string, NotGranted, NotGranted>;
+  notebook_id: ColumnType<string | null, NotGranted, NotGranted>;
+  title: ColumnType<string, NotGranted, NotGranted>;
+  tags: ColumnType<string[], NotGranted, NotGranted>;
+  pinned: ColumnType<boolean, NotGranted, NotGranted>;
+  created_at: ColumnType<Date, NotGranted, NotGranted>;
+  updated_at: ColumnType<Date, NotGranted, NotGranted>;
+  archived_at: ColumnType<Date | null, NotGranted, NotGranted>;
 }
 
 /** ludy_notes.note */

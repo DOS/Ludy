@@ -30,6 +30,11 @@ export const notesManifest = defineModule({
         ['org_id', 'id', 'note_id', 'author_user_id', 'revision', 'tainted', 'created_at'],
         { title: 'pii', body: 'pii', tags: 'pii' },
       ),
+      // The metadata of a member's live notes for the member-bound MCP grant (#7656): a copy of the note's own columns kept by a trigger, never the body. Title and tags are free text, so pii.
+      note_meta: columns(
+        ['org_id', 'id', 'author_user_id', 'notebook_id', 'pinned', 'created_at', 'updated_at', 'archived_at'],
+        { title: 'pii', tags: 'pii' },
+      ),
       // Notebooks and 2-level stacks (#3559), private to their author or shared with the org: name and stack_name are free text, so pii.
       notebook: columns(
         ['org_id', 'id', 'author_user_id', 'visibility', 'pinned', 'sort_key', 'revision', 'created_at', 'updated_at'],

@@ -564,6 +564,10 @@ export const PERSONAL_DATA_COLUMNS = {
   'ludy_notes.note.title': { kind: 'free_text', handling: 'erase', reason: 'A shared note: the erasure edits the value out of its title, body and tags, and the note stays', privateRows: 'unless_shared' },
   'ludy_notes.note.body': { kind: 'free_text', handling: 'erase', reason: 'A shared note: the erasure edits the value out of its title, body and tags, and the note stays', privateRows: 'unless_shared' },
   'ludy_notes.note.tags': { kind: 'free_text', handling: 'erase', reason: 'A shared note: the erasure edits the value out of its title, body and tags, and the note stays', privateRows: 'unless_shared', list: true },
+  // The metadata copy of a member's live notes for the member-bound MCP grant (#7656): a trigger on ludy_notes.note rewrites it whenever the note's title or tags change, so the erasure of a
+  // shared note edits the copy with it, and a private note's copy goes when the note is deleted. The finder reads the notes themselves, so it skips the copy.
+  'ludy_notes.note_meta.title': { kind: 'free_text', handling: 'erase', machinery: true, reason: "A trigger-kept copy of a note's title: the erasure edits the note and the trigger rewrites the copy; a private note's copy goes with the note" },
+  'ludy_notes.note_meta.tags': { kind: 'free_text', handling: 'erase', machinery: true, list: true, reason: "A trigger-kept copy of a note's tags: the erasure edits the note and the trigger rewrites the copy; a private note's copy goes with the note" },
   'ludy_notes.note.search': { kind: 'other', handling: 'erase', reason: "The folded search words of a note's title, tags, body and attachments, rebuilt from them" },
   'ludy_notes.attachment.filename': {
     kind: 'free_text',
