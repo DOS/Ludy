@@ -2330,7 +2330,6 @@ export function SignTemplatesPage() {
     <div className="mx-auto flex w-full max-w-7xl flex-col gap-4 px-3 py-4 sm:px-6">
       <PageHeader
         title={t('title')}
-        subtitle={t('subtitle')}
         actions={
           <div className="flex flex-wrap items-center gap-2">
             {slug ? (
