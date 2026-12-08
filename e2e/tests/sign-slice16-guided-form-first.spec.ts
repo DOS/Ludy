@@ -223,12 +223,8 @@ test('eSign Slice 16: desktop guided signing bar & mobile 375px Direct Link 2-st
 
     const intakeBtn = page.getByTestId('sign-tpl-intake-check-btn');
     await expect(intakeBtn).toBeVisible();
-    if ((await intakeBtn.getAttribute('aria-disabled')) === 'true') {
-      await expect(intakeBtn).toHaveAttribute('data-ai-blocked', 'off');
-    } else {
-      await intakeBtn.click();
-      await expect(page.getByTestId('sign-tpl-intake-check-result')).toBeVisible({ timeout: 15_000 });
-    }
+    await expect(intakeBtn).toHaveAttribute('aria-disabled', 'true', { timeout: 10_000 });
+    await expect(intakeBtn).toHaveAttribute('data-ai-blocked', 'off');
 
     const directToggle = page.locator('#sign-tpl-direct-enabled');
     await directToggle.click();
