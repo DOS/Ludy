@@ -5,6 +5,7 @@
 // kind, a member who turned it off or left, a disabled account, an org that is closing and a zone the database does not know send nothing; and a second dispatch or pass for the same Monday sends nothing more.
 // The tests read the week at a Monday of their own (the `at` of the sweep and of the command): the worker never passes it, so it reads the clock.
 import { randomUUID } from 'node:crypto';
+import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import pg from 'pg';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
@@ -152,11 +153,11 @@ suite("the opt-in weekly notice of the week's meetings (#4967)", () => {
     const registry = { commands: [...kernelCommands, ...meetingsCommands, trackedProbe], queries: [...kernelQueries({ inboundDomain: null }), ...meetingsQueries] };
     runtime = new Runtime(createDb(appPool), { manifests: TEST_MANIFESTS }).register(registry);
     worker = new Runtime(workerDb, { manifests: TEST_MANIFESTS }).register(registry);
-    for (const key of ['owner', 'rec', 'lan', 'ltd', 'other', 'muted', 'odd', 'gone', 'disabled', 'late', 'early', 'sunday', 'sweepy', 'big', 'quiet', 'hid', 'hidltd', 'tracky', 'trackblind']) {
+    for (const key of ['owner', 'rec', 'lan', 'ltd', 'other', 'muted', 'odd', 'gone', 'disabled', 'late', 'early', 'sunday', 'sweepy', 'big', 'quiet', 'hid', 'hidltd', 'tracky', 'trackblind', 'slots', 'windowed', 'zonal', 'zonal2', 'zonal3']) {
       users[key] = await upsertIdentity(createDb(appPool), { issuer: 'weekly', subject: key, email: `${key}@weekly.test`, name: key });
     }
     orgId = (await createOrg(runtime, asUser('owner'), 'Công ty Tổng Kết Tuần')).orgId;
-    const members = ['rec', 'lan', 'ltd', 'other', 'muted', 'odd', 'gone', 'disabled', 'late', 'early', 'sunday', 'sweepy', 'big', 'quiet', 'hid', 'hidltd', 'tracky', 'trackblind'];
+    const members = ['rec', 'lan', 'ltd', 'other', 'muted', 'odd', 'gone', 'disabled', 'late', 'early', 'sunday', 'sweepy', 'big', 'quiet', 'hid', 'hidltd', 'tracky', 'trackblind', 'slots', 'windowed', 'zonal', 'zonal2', 'zonal3'];
     await sqlAdmin(`INSERT INTO ludy_kernel.tenant_member (org_id, user_id, role) SELECT $1, u, 'member' FROM unnest($2::uuid[]) u`, [orgId, members.map((m) => users[m])]);
     // ltd reads one legal entity only (the scope enter_context seals for a member whose only assignments name an entity), so an org-visible meeting is not theirs.
     const branch = (await sqlAdmin<{ id: string }>(`INSERT INTO ludy_kernel.legal_entity (org_id, name, kind, created_by) VALUES ($1, 'Chi nhánh', 'branch', $2) RETURNING id`, [orgId, users.owner])).rows[0]?.id;
@@ -502,6 +503,58 @@ suite("the opt-in weekly notice of the week's meetings (#4967)", () => {
     const blind = (await notices('trackblind'))[0];
     expect(blind?.detail).not.toHaveProperty('tracked');
     expect((await mails()).find((m) => m.to_address === 'trackblind@weekly.test')?.payload).not.toHaveProperty('tracked');
+  });
+
+  it('gives its 50 places only to meetings with a published decision or an open item, as the card does, so minutes-only meetings do not push out one that decided something (#7371)', async () => {
+    await admin(async (c) => {
+      for (let i = 0; i < 51; i += 1) {
+        const id = randomUUID();
+        await c.query(
+          `INSERT INTO ludy_meetings.meeting (org_id, id, title, language, started_at, ended_at, length_seconds, recorder_user_id, visibility, status, consent_method, consent_confirmed_by, consent_confirmed_at, consent_notice_version, audio_retention_date, text_retention_date)
+           VALUES ($1, $2, $4, 'vi', now() - interval '1 day', now() - interval '1 day' + interval '30 minutes', 1800, $3, 'attendees', 'ready', 'told_at_start', $3, now(), '1.0', current_date - 1, current_date + 365)`,
+          [orgId, id, users.slots, `Họp chỉ có biên bản ${i}`],
+        );
+        await c.query(`INSERT INTO ludy_meetings.meeting_result (org_id, meeting_id, summary, decisions, feature, stage) VALUES ($1, $2, 'Chỉ có tóm tắt', $3::jsonb, 'manual', 'published')`, [orgId, id, JSON.stringify(i % 2 === 0 ? [] : ['  '])]);
+      }
+    });
+    const decided = await meeting('Họp cũ có quyết định', 3, 'slots', []);
+    await result(decided, ['Chốt giá mới'], 'published');
+    await sqlAdmin(`INSERT INTO ludy_meetings.weekly_notice (org_id, user_id, send_minute, time_zone, language) VALUES ($1, $2, 480, $3, 'vi')`, [orgId, users.slots, ZONE]);
+    const row = await due('slots');
+    // The 51 minutes-only meetings take no place: the one decision shows and nothing was cut, as the card says.
+    expect(row && numbersOf(row)).toEqual({ meetings: 1, decisions: 1, open: 0, overdue: 0, cut: false });
+    expect(row && numbersOf(row)).toEqual(await cardNumbers('slots'));
+  });
+
+  it('reads the week as Vietnam calendar days from the start of the first day, not as rolling hours (#7371)', async () => {
+    const at = async (title: string, startsAt: string) => {
+      const id = await meeting(title, 0, 'windowed', [], { at: startsAt });
+      await result(id, [`Quyết định của ${title}`], 'published');
+    };
+    // The week is read at the Monday AT: its window starts at the start of the Vietnam day six days before, 17:00 UTC the evening before that.
+    const first = (await sqlAdmin<{ at: string }>(`SELECT to_char((date '${AT_DAY}' - 7)::timestamp + interval '17 hours', 'YYYY-MM-DD"T"HH24:MI:SS"Z"') AS at`)).rows[0]?.at ?? '';
+    const plus = async (minutes: number) => (await sqlAdmin<{ at: string }>(`SELECT to_char($1::timestamptz + ($2 || ' minutes')::interval, 'YYYY-MM-DD"T"HH24:MI:SS"Z"') AS at`, [first, String(minutes)])).rows[0]?.at ?? '';
+    await at('Phút đầu của ngày đầu', await plus(1));
+    // A minute before the window (a rolling 7 x 24 hours from the Monday 08:30 would keep it).
+    await at('Phút cuối của ngày liền trước', await plus(-1));
+    await sqlAdmin(`INSERT INTO ludy_meetings.weekly_notice (org_id, user_id, send_minute, time_zone, language) VALUES ($1, $2, 480, $3, 'vi')`, [orgId, users.windowed, ZONE]);
+    const row = await due('windowed');
+    expect(row && numbersOf(row)).toEqual({ meetings: 1, decisions: 1, open: 0, overdue: 0, cut: false });
+  });
+
+  it('rewrites a stored zone saved in another letter case to the database spelling, leaving a listed name and an unknown one alone (#7312, #7371)', async () => {
+    for (const [who, zone] of [['zonal', 'asia/ho_chi_minh'], ['zonal2', 'Not/AZone'], ['zonal3', 'Europe/London']] as const) {
+      await sqlAdmin(`INSERT INTO ludy_meetings.weekly_notice (org_id, user_id, send_minute, time_zone, language) VALUES ($1, $2, 480, $3, 'vi')`, [orgId, users[who], zone]);
+      await sqlAdmin(`INSERT INTO ludy_meetings.morning_notice (org_id, user_id, send_minute, time_zone, language) VALUES ($1, $2, 420, $3, 'vi')`, [orgId, users[who], zone]);
+    }
+    // The backfill is the tail of the migration: run again, as a migration is applied once.
+    const file = readFileSync(`${MIGRATIONS}/20270511070000_ludy_meetings_weekly_notice_vn_days.sql`, 'utf8');
+    await sqlAdmin(file.slice(file.indexOf('-- Backfill the zone')));
+    for (const table of ['weekly_notice', 'morning_notice']) {
+      const zones = (await sqlAdmin<{ user_id: string; time_zone: string }>(`SELECT user_id, time_zone FROM ludy_meetings.${table} WHERE org_id = $1 AND user_id = ANY($2::uuid[])`, [orgId, [users.zonal, users.zonal2, users.zonal3]])).rows;
+      const zoneOf = (who: string) => zones.find((z) => z.user_id === users[who])?.time_zone;
+      expect([table, zoneOf('zonal'), zoneOf('zonal2'), zoneOf('zonal3')]).toEqual([table, ZONE, 'Not/AZone', 'Europe/London']);
+    }
   });
 
   it('sends nothing for an org that is closing', async () => {
