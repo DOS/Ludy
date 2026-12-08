@@ -13,6 +13,7 @@ import { Badge } from '@ludy/ui/components/badge';
 import { Button } from '@ludy/ui/components/button';
 import { Card } from '@ludy/ui/components/card';
 import { Input } from '@ludy/ui/components/input';
+import { Checkbox } from '@ludy/ui/components/checkbox';
 import { Label } from '@ludy/ui/components/label';
 import { NativeSelect, NativeSelectOption } from '@ludy/ui/components/native-select';
 import { TableCell, TableRow } from '@ludy/ui/components/table';
@@ -115,12 +116,11 @@ function ItemForm({ initial, legalEntityId, locked, onClose }: { initial: ItemFo
         </div>
       </div>
       <div className="mt-3 flex min-h-11 items-start gap-2">
-        <input
+        <Checkbox
           id={`${id}-track-lots`}
-          type="checkbox"
-          className="mt-1 h-4 w-4 rounded border-border"
+          className="mt-1"
           checked={form.trackLots}
-          onChange={(e) => set({ trackLots: e.target.checked })}
+          onCheckedChange={(on) => set({ trackLots: on === true })}
           data-testid="stock-item-track-lots"
         />
         <div>
@@ -687,8 +687,8 @@ function UnassignedRow({
                 </NativeSelect>
               </div>
             )}
-            <label className="flex items-center gap-1 text-xs text-subtle-foreground">
-              <input type="checkbox" checked={teach} onChange={(e) => setTeach(e.target.checked)} />
+            <label className="flex min-h-11 items-center gap-1.5 text-xs text-subtle-foreground md:min-h-0">
+              <Checkbox checked={teach} onCheckedChange={(on) => setTeach(on === true)} />
               {t('teach')}
             </label>
             <Button size="sm" loading={assign.isPending} disabled={itemId === '' || factor.trim() === ''} onClick={() => assign.mutate()} data-testid="stock-assign">
@@ -787,15 +787,15 @@ export function StockPage() {
 
       <div className="mb-2 flex items-center justify-between gap-2">
         <h2 className="text-base font-medium text-foreground">{t('items')}</h2>
-        <label className="flex items-center gap-1 text-xs text-subtle-foreground">
-          <input type="checkbox" checked={showInactive} onChange={(e) => setShowInactive(e.target.checked)} />
+        <label className="flex min-h-11 items-center gap-1.5 text-xs text-subtle-foreground md:min-h-0">
+          <Checkbox checked={showInactive} onCheckedChange={(on) => setShowInactive(on === true)} />
           {t('showInactive')}
         </label>
       </div>
       {items.isPending ? (
         <TableSkeleton columns={5} />
       ) : items.error ? (
-        <ErrorText>{errorMessage(items.error)}</ErrorText>
+        <LoadError error={items.error} refetch={items.refetch} isFetching={items.isFetching} />
       ) : list.length === 0 ? (
         <Empty title={t('empty')} hint={t('emptyHint')} />
       ) : (

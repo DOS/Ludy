@@ -13,7 +13,7 @@ import { Input } from '@ludy/ui/components/input';
 import { Label } from '@ludy/ui/components/label';
 import { Textarea } from '@ludy/ui/components/textarea';
 import { TableCell, TableRow } from '@ludy/ui/components/table';
-import { DataTable, ErrorText } from './ui.tsx';
+import { DataTable, ErrorText, LoadError } from './ui.tsx';
 import { client, errorMessage, orpc } from '../lib/api.ts';
 
 const NUM = 'text-right tabular-nums';
@@ -332,7 +332,7 @@ export function LowStock({ legalEntityId, ready, canWrite }: { legalEntityId: st
   // All of them, up to the most one read returns, the shortest cover first; when the list is cut the section says so.
   const low = useQuery({ ...orpc.stock.low.queryOptions({ input: { legalEntityId, limit: STOCK_LOW_MAX } }), enabled: ready });
   const setting = useQuery({ ...orpc.stock.settings.get.queryOptions(), enabled: ready });
-  if (low.error) return <ErrorText>{errorMessage(low.error)}</ErrorText>;
+  if (low.error && !low.data) return <LoadError error={low.error} refetch={low.refetch} isFetching={low.isFetching} />;
   const items = low.data ?? [];
   if (items.length === 0) return null;
   const leadDays = setting.data?.leadDays ?? STOCK_LEAD_DAYS_DEFAULT;

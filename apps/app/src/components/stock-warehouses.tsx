@@ -10,6 +10,7 @@ import { Badge } from '@ludy/ui/components/badge';
 import { Button } from '@ludy/ui/components/button';
 import { Card } from '@ludy/ui/components/card';
 import { Input } from '@ludy/ui/components/input';
+import { Checkbox } from '@ludy/ui/components/checkbox';
 import { Label } from '@ludy/ui/components/label';
 import { TableCell, TableRow } from '@ludy/ui/components/table';
 import { DataTable, ErrorText, LoadError } from './ui.tsx';
@@ -95,12 +96,7 @@ export function StockWarehousesCard({
         <div className="flex flex-wrap items-center gap-3">
           {warehouses.some((w) => w.persisted) && (
             <label className="flex min-h-11 items-center gap-1.5 text-xs text-subtle-foreground">
-              <input
-                type="checkbox"
-                checked={showInactive}
-                onChange={(e) => setShowInactive(e.target.checked)}
-                data-testid="stock-warehouses-show-inactive"
-              />
+              <Checkbox checked={showInactive} onCheckedChange={(on) => setShowInactive(on === true)} data-testid="stock-warehouses-show-inactive" />
               {t('showInactive')}
             </label>
           )}
