@@ -62,7 +62,7 @@ const EN_IMPLICIT = wordsRe(
 const VI_IMPLICIT = wordsRe(
   [
     'từ\\s+chối|chối|bác\\s+bỏ|bác|hủy|huỷ|hoãn|dừng|ngừng|thiếu|vắng|hết|thất\\s+bại|trượt|bỏ|tránh|cấm|ngăn|phản\\s+đối|phủ\\s+nhận|nghi\\s+ngờ',
-    'bất\\s+(?:khả|hợp|đồng|lợi|thành)|vô\\s+(?:hiệu|giá\\s+trị|nghĩa)|phi\\s+\\p{L}+|ngoại\\s+trừ|miễn|thay\\s+vì|quá\\s+hạn|rỗng|trống|loại\\s+trừ|từ\\s+bỏ|đợi|chờ|để\\s+sau|như\\s+cũ|giữ\\s+nguyên',
+    'bất\\s+(?:khả|hợp|đồng|lợi|thành)|vô\\s+(?:hiệu|giá\\s+trị|nghĩa)|phi\\s+\\p{L}+|ngoại\\s+trừ|miễn|thay\\s+vì|quá\\s+hạn|rỗng|trống|loại\\s+trừ|từ\\s+bỏ|đợi|chờ|để\\s+sau|như\\s+cũ|giữ\\s+nguyên|còn\\s+(?:mở|treo|tồn|thiếu)|treo|tồn\\s+đọng',
   ].join('|'),
   'iu',
 );
@@ -151,6 +151,39 @@ export function negationFlipped(source: string, translation: string): boolean {
   return false;
 }
 
+// The words of a text that say what it is about: letters and digits, at least two characters, without the negation words themselves.
+const NEGATION_WORDS = new Set(['không', 'chưa', 'chẳng', 'đừng', 'chớ', 'not', 'no', 'never', 'cannot', 'without', 'none', 'nothing', 'nobody']);
+const contentWords = (text: string): Set<string> => new Set((normalize(text).match(/[\p{L}\p{N}]{2,}/gu) ?? []).filter((word) => !NEGATION_WORDS.has(word)));
+const clausesOf = (text: string): string[] =>
+  text
+    .split(/[.!?。;:\n]+|,(?=\s)/u)
+    .map((part) => part.trim())
+    .filter((part) => part !== '');
+
+/**
+ * Whether a line that rests on ONE cited text (a typed note line, a published decision or item: #7181) turns the negation of what it says around. The cited text holds several clauses, and a
+ * line may rightly keep only one of them ("Gửi báo giá cho khách" from "Lan gửi báo giá cho khách, chưa cần hợp đồng"), so each clause of the line is compared with the clause of the cited text that
+ * shares the most words with it, and with nothing when no clause shares at least two (the check says "not flipped" when it cannot tell). The same rules as negationFlipped then apply to the pair.
+ */
+export function negationFlippedAgainst(cited: string, line: string): boolean {
+  const sources = clausesOf(cited).map((clause) => ({ clause, words: contentWords(clause) }));
+  for (const part of clausesOf(line)) {
+    const said = contentWords(part);
+    let best: string | null = null;
+    let bestShared = 0;
+    for (const source of sources) {
+      let shared = 0;
+      for (const word of source.words) if (said.has(word)) shared += 1;
+      if (shared > bestShared) {
+        best = source.clause;
+        bestShared = shared;
+      }
+    }
+    if (best !== null && bestShared >= 2 && pairFlipped(best, part)) return true;
+  }
+  return false;
+}
+
 /**
  * The same eyes for a line that rests on no one cited text (a summary sentence, a decision, #7179): one source (the transcript) against many sentences. Built once per source; a clause of the line is
  * flagged only when the source has clauses that say what it says (at least two content words in common, three when the clause has that many) and EVERY one of them turns its negation around: a transcript
@@ -173,4 +206,3 @@ export function negationGuard(source: string): (line: string) => boolean {
     return false;
   };
 }
-

@@ -186,3 +186,13 @@ describe('listOpenPoints', () => {
     await expect(listOpenPoints({ segments: hostile, language: 'vi' }, bindPorts(A, obeying.ports))).rejects.toMatchObject({ code: 'OPEN_POINTS_EMPTY' });
   });
 });
+
+describe('checkOpenPoints: a date with day and month swapped, or a weekday nobody said (#7180)', () => {
+  it('removes a point that swaps the said date or names another weekday, and keeps the faithful ones', () => {
+    const said = [seg(0, 10, 'Lan', 'Có chốt họp lại trước ngày 3/5 không? Hẹn thứ sáu nhé.')];
+    const point = (text: string) => ({ kind: 'decision', text, second: 0 });
+    const out = checkOpenPoints(json({ points: [point('Họp lại trước ngày 5/3'), point('Họp lại trước ngày 3/5'), point('Hẹn vào thứ năm'), point('Hẹn vào thứ sáu')] }), said);
+    expect(out.decisions.map((d) => d.text)).toEqual(['Họp lại trước ngày 3/5', 'Hẹn vào thứ sáu']);
+    expect(out.dropped).toBe(2);
+  });
+});
