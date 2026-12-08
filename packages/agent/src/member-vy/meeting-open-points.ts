@@ -9,6 +9,7 @@
 import { hasAutonomousActionDirective, hasObfuscatedContactOrLink, hasPromptMarkupLeak, hasUngroundedMoneyOrScaleWords } from '../injection-guards.ts';
 import { privateText, revealPrivateText } from '../private-text.ts';
 import { foldTitleText } from './meeting-chapters.ts';
+import { swappedDateGuard } from './meeting-translation-dates.ts';
 import type { BoundPorts } from './ports.ts';
 import { runFeature } from './run-feature.ts';
 import { hasContact, numbersIn, SUMMARY_LIMITS, transcriptLines, type SummarySegment } from './meeting-summary.ts';
@@ -89,6 +90,8 @@ export function checkOpenPoints(raw: string, segments: readonly SummarySegment[]
     figuresAt.set(second, figures);
   }
   const transcriptHasMoneyScaleWords = hasUngroundedMoneyOrScaleWords(segments.map((s) => s.text).join('\n'));
+  // A date with day and month swapped, or a weekday nobody said (#7180): the figures are a set per line, so "5/3" passes when the line says "3/5".
+  const swappedDate = swappedDateGuard(segments.map((s) => s.text).join('\n'));
   const kept: Record<OpenPointKind, { lines: OpenPointLine[]; seen: Set<string> }> = { question: { lines: [], seen: new Set() }, decision: { lines: [], seen: new Set() } };
   let dropped = 0;
   for (const point of root.points as unknown[]) {
@@ -116,6 +119,7 @@ export function checkOpenPoints(raw: string, segments: readonly SummarySegment[]
       text.includes('@') ||
       /\p{Nd}{8}/u.test(text.normalize('NFKC')) ||
       numbersIn(text).some((n) => !figures.has(n)) ||
+      swappedDate(text) ||
       into.seen.has(key) ||
       into.lines.length >= OPEN_POINT_LIMITS.perKind
     ) {
