@@ -37,6 +37,13 @@ describe('freshOfReply', () => {
     expect(freshOfReply('From: tháng sau tôi sẽ lấy hàng nhiều hơn.\nCảm ơn.')).toBe('From: tháng sau tôi sẽ lấy hàng nhiều hơn.\nCảm ơn.');
   });
 
+  it('catches the Vietnamese Outlook header block, and a quote mark hidden behind a zero-width character or written full-width', () => {
+    expect(freshOfReply('Đồng ý nhé.\n\nTừ: Ludy <x@y.test>\nĐã gửi: Thứ Ba, 3 tháng 11, 2026\nĐến: Lan\nChủ đề: Việc cần làm\n\nGửi hợp đồng bản cuối')).toBe('Đồng ý nhé.');
+    expect(freshOfReply('Ok.\n\nFrom: Ludy <x@y.test>\nCc: Minh\nSubject: Giá\n\nGửi hợp đồng bản cuối')).toBe('Ok.');
+    expect(freshOfReply('\u200b> Gửi hợp đồng bản cuối\nOK rồi.')).toBe('OK rồi.');
+    expect(freshOfReply('＞ Gửi hợp đồng bản cuối\nOK rồi.')).toBe('OK rồi.');
+  });
+
   it('leaves a plain reply as it is, with Windows line ends too', () => {
     expect(freshOfReply('Cho tôi hỏi giá gạo ST25.\r\n\r\nCảm ơn.')).toBe('Cho tôi hỏi giá gạo ST25.\n\nCảm ơn.');
     expect(freshOfReply('')).toBe('');

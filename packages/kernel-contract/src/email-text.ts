@@ -13,7 +13,7 @@ export interface SplitEmail {
 const WROTE = [/^on .{3,300} wrote:$/i, /^vào .{3,300} đã viết:$/i];
 const RULE = /^-{2,}\s*(?:original message|forwarded message|thư gốc|tin nhắn gốc)\s*-{2,}$/i;
 const HEADER = /^(?:from|từ):\s/i;
-const NEXT_HEADER = /^(?:sent|date|to|subject|gửi|ngày|tới|đến|chủ đề):/i;
+const NEXT_HEADER = /^(?:sent|date|to|cc|subject|gửi|đã gửi|ngày|tới|đến|chủ đề):/i;
 
 // For each line, whether it and every line after it is blank or a "> quoted" line, computed in one pass.
 function quoteTail(lines: readonly string[]): boolean[] {
@@ -55,20 +55,23 @@ export function splitQuoted(body: string): SplitEmail {
 // this one is strict: every "> quoted" line goes wherever it stands; an attribution line ("On ... wrote:" and its Vietnamese form, wrapped or not) followed by quoted lines goes too, and the answers written
 // above, between or under the quote stay; a rule line ("-----Original Message-----"), a header block ("From:" then another header), a signature mark ("--") or an attribution followed by unquoted history
 // ends the customer's text there, even on the first line. Text that is all quote gives ''.
+const seen = (line: string | undefined): string => (line ?? '').normalize('NFKC').replace(/\p{Cf}+/gu, '').trim();
+
 export function freshOfReply(body: string): string {
   const lines = body.replace(/\r\n?/g, '\n').split('\n');
   const kept: string[] = [];
   for (let i = 0; i < lines.length; i++) {
-    const line = (lines[i] ?? '').trim();
-    const next = (lines[i + 1] ?? '').trim();
+    // Judged as the model will read it: NFKC (a full-width "＞" is a quote mark) and no invisible characters in front of it (followupClean strips them after this).
+    const line = seen(lines[i]);
+    const next = seen(lines[i + 1]);
     if (RULE.test(line) || /^_{10,}$/.test(line) || line === '--') break;
     if (HEADER.test(line) && NEXT_HEADER.test(next)) break;
     const single = WROTE.some((re) => re.test(line));
     const wrapped = !single && line !== '' && WROTE.some((re) => re.test(`${line} ${next}`));
     if (single || wrapped) {
       // The history under the attribution is quoted line by line, or it is the old mail written out whole: in that case nothing after it is the customer's.
-      const after = lines.slice(i + (wrapped ? 2 : 1)).find((l) => l.trim() !== '');
-      if (after !== undefined && !after.trim().startsWith('>')) break;
+      const after = lines.slice(i + (wrapped ? 2 : 1)).map(seen).find((l) => l !== '');
+      if (after !== undefined && !after.startsWith('>')) break;
       if (wrapped) i += 1;
       continue;
     }
