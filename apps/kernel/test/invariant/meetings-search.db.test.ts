@@ -189,20 +189,25 @@ suite('search across meeting text on PostgreSQL (#2589, ADR-0047)', () => {
 
   // #7449: the search reads in two ways. The early way (the meetings the caller reads, newest first) answers while it is within its limits: 300 meetings seen, 40 readable ones visited. Past them the answer is the
   // fallback's (every line that holds the words, found by the index), which carries the same readers, stage and text date rules in its own SQL. The seeds above are a handful of meetings, so only the early way
-  // runs for them; here 41 newer meetings shared with the org (no lines) are put in front of the old ones, so a caller who reads them all visits more than 40 before reaching the meetings with the words, and the
+  // runs for them; here one more newer meetings than that limit, shared with the org (no lines), are put in front of the old ones, so a caller who reads them all visits more than the limit before reaching the meetings with the words, and the
   // lines can only come from the fallback. A fallback with a weaker readers, stage or text date rule would show up here; one that never ran would show nothing.
   it('holds the same rules when the early way gives up and the fallback answers', async () => {
+    // The padding is tied to the limit the function really has: read from its definition, so a raised limit makes the padding grow with it (and a limit that is gone, or no longer read this way, fails here
+    // instead of letting the early way answer and the test pass without the fallback having run).
+    const definition = (await admin((c) => c.query<{ def: string }>(`SELECT pg_catalog.pg_get_functiondef('ludy_meetings.search_segment_ids(text, integer, integer)'::regprocedure) AS def`))).rows[0]?.def ?? '';
+    const limit = Number(/v_visited > (\d+)/.exec(definition)?.[1]);
+    expect(Number.isInteger(limit) && limit > 0 && limit < 300, `the visited-meetings limit read from the definition: ${limit}`).toBe(true);
     const pad = await admin((c) =>
       c.query<{ id: string }>(
         `INSERT INTO ludy_meetings.meeting (org_id, id, title, language, started_at, ended_at, length_seconds, recorder_user_id, visibility, status, consent_method, consent_confirmed_by, consent_confirmed_at, consent_notice_version, audio_retention_date, text_retention_date)
          SELECT $1::uuid, gen_random_uuid(), 'Họp đệm', 'vi', now() + interval '1 day' + n * interval '1 minute', now() + interval '1 day' + n * interval '1 minute' + interval '30 minutes', 1800, $2::uuid, 'org', 'ready', 'told_at_start', $2::uuid, now(), '1.0', current_date + 30, current_date + 365
-           FROM generate_series(1, 41) AS n
+           FROM generate_series(1, $3::int) AS n
          RETURNING id`,
-        [orgId, users.recorder],
+        [orgId, users.recorder, limit + 1],
       ),
     );
     const padIds = pad.rows.map((r) => r.id);
-    expect(padIds).toHaveLength(41);
+    expect(padIds).toHaveLength(limit + 1);
     try {
       // The recorder: the working draft of each of their meetings while one exists, nothing past its text date, nothing of another org.
       expect((await idsFor(member('the recorder', () => users.recorder), 'chiet khau')).sort()).toEqual([seg.hiddenDraft, seg.sharedDraft].sort());

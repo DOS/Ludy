@@ -241,7 +241,7 @@ suite('search across readable meetings (#2589, L2)', () => {
     expect(await found('stranger', 'phieu bau')).toEqual(['Phiếu bầu chung của cả công ty']);
     await sqlAdmin('DELETE FROM ludy_kernel.tenant_member WHERE org_id = $1 AND user_id = $2', [orgId, users.stranger]);
     try {
-      await expect(search('stranger', 'phieu bau')).rejects.toBeDefined();
+      await expect(search('stranger', 'phieu bau')).rejects.toMatchObject({ status: 403, code: expect.stringMatching(/^(NOT_A_MEMBER|FORBIDDEN)$/) });
     } finally {
       await sqlAdmin(`INSERT INTO ludy_kernel.tenant_member (org_id, user_id, role) VALUES ($1, $2, 'member')`, [orgId, users.stranger]);
     }
