@@ -47,7 +47,7 @@ export function MeetingSeries({ meetingId, isRecorder, startedAt }: { meetingId:
             )}
             {data.cut === true && (
               <p className="mt-2 text-xs text-muted-foreground" data-testid="series-cut">
-                {t('cut', { count: SERIES_ITEMS_MAX })}
+                {t('cut', { count: String(SERIES_ITEMS_MAX) })}
               </p>
             )}
           </CardContent>
