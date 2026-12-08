@@ -1012,12 +1012,16 @@ describe('inbound email on the API', () => {
     expect(secretMatches(`Bearer ${INBOUND_SECRET}`, [])).toBe(false);
   });
 
-  it('refuses a wrong secret, an empty body and a malformed address before storing anything', async () => {
+  it('refuses a wrong secret, an empty body, and malformed or reserved addresses before storing anything, and accepts valid slug recipients (#7612)', async () => {
     touched = [];
     expect((await deliver({ authorization: 'Bearer nope' })).status).toBe(401);
     expect((await deliver({ authorization: `Bearer ${INBOUND_SECRET}` }, '')).status).toBe(400);
-    expect((await deliver({ authorization: `Bearer ${INBOUND_SECRET}`, 'x-ludy-recipient': 'not-a-token@in.test' })).status).toBe(404);
+    for (const bad of ['not a token@in.test', '-bad@in.test', 'postmaster@in.test', 'bounce+short@in.test']) {
+      expect((await deliver({ authorization: `Bearer ${INBOUND_SECRET}`, 'x-ludy-recipient': bad })).status, bad).toBe(404);
+    }
     expect(touched).toEqual([]);
+    expect((await deliver({ authorization: `Bearer ${INBOUND_SECRET}`, 'x-ludy-recipient': 'cong-ty-tnhh-dos@in.test' })).status).toBe(202);
+    expect(touched).toHaveLength(2);
   });
 
   it('keeps raw messages under their own key scheme on local disk', async () => {

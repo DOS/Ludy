@@ -32,7 +32,33 @@ import {
 } from './email-unsubscribe-tokens.ts';
 
 export const MAX_EMAIL_BYTES = 40 * 1024 * 1024;
-const TOKEN = /^[0-9a-f]{24}$/;
+const DOC_TOKEN = /^[0-9a-f]{24}$/;
+const CONVERSATION_LOCAL = /^[a-z0-9](?:[a-z0-9-]{0,62}[a-z0-9])?$/;
+// Reserved local-parts that cannot be issued or accepted as org conversation addresses (#7612).
+// Must match v_reserved in ludy_kernel.conversation_address_issue() / conversation_address_rotate().
+const RESERVED_LOCAL_PARTS = new Set([
+  'bounce',
+  'unsubscribe',
+  'postmaster',
+  'abuse',
+  'admin',
+  'root',
+  'mailer-daemon',
+  'hostmaster',
+  'webmaster',
+  'noreply',
+  'no-reply',
+  'support',
+  'billing',
+  'invoice',
+  'hoadon',
+  'security',
+  'privacy',
+  'system',
+  'ludy',
+  'mail',
+  'inbox',
+]);
 const MAX_ADDRESS_LENGTH = 320;
 
 // Whether the Authorization header carries one of the secrets: INBOUND_SECRET and, during a rotation,
@@ -46,13 +72,13 @@ export function secretMatches(header: string | undefined, secrets: readonly stri
   return matched;
 }
 
-// The org token of <token>[+tag]@domain, or null (a document address or the Inbox's own: both are a random token before the @).
+// The org token of <token>[+tag]@domain, or null (a 24-hex document token, or a slug-based/24-hex Inbox address).
 function tokenOf(address: string, domain: string): string | null {
   const suffix = `@${domain.toLowerCase()}`;
   const normalized = address.toLowerCase().trim();
   if (!normalized.endsWith(suffix)) return null;
   const token = normalized.slice(0, -suffix.length).split('+')[0] ?? '';
-  return TOKEN.test(token) ? token : null;
+  return DOC_TOKEN.test(token) || (CONVERSATION_LOCAL.test(token) && !RESERVED_LOCAL_PARTS.has(token)) ? token : null;
 }
 
 // The bounce token of bounce+<token>@domain (#539: the Return-Path of a mail Ludy sent over SMTP), or null.
@@ -220,6 +246,7 @@ export async function processInboundEmail(deps: InboundProcessDeps, job: Inbound
       toConversation = true;
       return inbox.rows[0].org_id;
     }
+    if (!DOC_TOKEN.test(token)) return null;
     const documents = await sql<{ org_id: string | null }>`SELECT ludy_kernel.org_by_inbound_token(${token}) AS org_id`.execute(db);
     return documents.rows[0]?.org_id ?? null;
   });
