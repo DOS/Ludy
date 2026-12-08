@@ -211,7 +211,7 @@ export function VendorsPage() {
       {canManage && <SupplierPayablePanel slug={slug} />}
       {canManage && <SupplierPaymentsPanel names={new Map((vendors.data ?? []).map((v) => [v.id, v.name]))} />}
       <div className="mb-4 max-w-sm">
-        <Input placeholder={t('search')} value={q} onChange={(e) => setQ(e.target.value)} />
+        <Input type="search" placeholder={t('search')} aria-label={t('search')} value={q} onChange={(e) => setQ(e.target.value)} />
       </div>
       {vendors.isLoading ? (
         <TableSkeleton columns={4} />

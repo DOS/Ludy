@@ -37,6 +37,11 @@ const SERIES_ROWS_MAX = 2_000;
 // Most series looked at (each takes two reads of open items), the ones with most meetings first.
 const SERIES_LOOKED_AT_MAX = 30;
 
+/** The first `max` of rows read with one row more than the cap, and whether the read was cut (#7420): a cap is said, not silent. Pure. */
+export function capRows<T>(rows: readonly T[], max: number): { rows: T[]; cut: boolean } {
+  return { rows: rows.slice(0, max), cut: rows.length > max };
+}
+
 /** A held meeting, as the figures need it. */
 export interface HeldMeeting {
   id: string;
@@ -161,21 +166,29 @@ export const loadWeek = defineQuery({
       seconds: lengthSeconds(row),
     });
 
-    const weekRows = await base()
-      .where('m.started_at', '>=', new Date(vnDayStart(week.start)))
-      .where('m.started_at', '<', new Date(vnDayStart(week.end)))
-      .orderBy('m.started_at')
-      .orderBy('m.id')
-      .limit(WEEK_ROWS_MAX)
-      .execute();
-    const seriesRows = await base()
-      .where('m.series_id', 'is not', null)
-      .where('m.started_at', '>=', new Date(now.getTime() - LOAD_SERIES_WEEKS * WEEK_DAYS * DAY_MS))
-      .where('m.started_at', '<=', new Date(now.getTime() - DAY_MS))
-      .orderBy('m.started_at', 'desc')
-      .orderBy('m.id')
-      .limit(SERIES_ROWS_MAX)
-      .execute();
+    const weekRead = capRows(
+      await base()
+        .where('m.started_at', '>=', new Date(vnDayStart(week.start)))
+        .where('m.started_at', '<', new Date(vnDayStart(week.end)))
+        .orderBy('m.started_at')
+        .orderBy('m.id')
+        .limit(WEEK_ROWS_MAX + 1)
+        .execute(),
+      WEEK_ROWS_MAX,
+    );
+    const weekRows = weekRead.rows;
+    const seriesRead = capRows(
+      await base()
+        .where('m.series_id', 'is not', null)
+        .where('m.started_at', '>=', new Date(now.getTime() - LOAD_SERIES_WEEKS * WEEK_DAYS * DAY_MS))
+        .where('m.started_at', '<=', new Date(now.getTime() - DAY_MS))
+        .orderBy('m.started_at', 'desc')
+        .orderBy('m.id')
+        .limit(SERIES_ROWS_MAX + 1)
+        .execute(),
+      SERIES_ROWS_MAX,
+    );
+    const seriesRows = seriesRead.rows;
 
     // The series with enough meetings, the ones with most meetings first.
     const bySeries = new Map<string, typeof seriesRows>();
@@ -185,10 +198,9 @@ export const loadWeek = defineQuery({
       if (list) list.push(row);
       else bySeries.set(row.series_id, [row]);
     }
-    const candidates = [...bySeries]
-      .filter(([, rows]) => rows.length >= LOAD_SERIES_MIN_MEETINGS)
-      .sort((a, b) => b[1].length - a[1].length || (a[0] < b[0] ? -1 : 1))
-      .slice(0, SERIES_LOOKED_AT_MAX);
+    const eligible = [...bySeries].filter(([, rows]) => rows.length >= LOAD_SERIES_MIN_MEETINGS).sort((a, b) => b[1].length - a[1].length || (a[0] < b[0] ? -1 : 1));
+    const looked = capRows(eligible, SERIES_LOOKED_AT_MAX);
+    const candidates = looked.rows;
     const seriesIds = candidates.flatMap(([, rows]) => rows.map((r) => r.id));
 
     const readers = await readersByMeeting(ctx.trx, ctx.orgId, [...new Set([...weekRows.map((r) => r.id), ...seriesIds])]);
@@ -202,7 +214,7 @@ export const loadWeek = defineQuery({
     const weekMeetings = weekRows.map(held);
     const members = memberFigures(weekMeetings, readers);
     const prepared = candidates.map(([seriesId, rows]) => {
-      const meetings: SeriesMeeting[] = rows.map((row) => ({ ...held(row), title: row.title, orgWide: row.visibility === 'org', readers: new Set(readers.get(row.id) ?? []).size, published: published.has(row.id) }));
+      const meetings: SeriesMeeting[] = rows.map((row) => ({ ...held(row), title: row.title, orgWide: row.visibility === 'org', readers: new Set((readers.get(row.id) ?? []).filter((id) => id !== row.recorder_user_id)).size, published: published.has(row.id) }));
       const [first, second] = [...meetings].sort((a, b) => b.startedAt.getTime() - a.startedAt.getTime() || (a.id < b.id ? 1 : -1));
       return { seriesId, meetings, first, second };
     });
@@ -229,6 +241,8 @@ export const loadWeek = defineQuery({
       members,
       series: listed,
       seriesCut: series.length > LOAD_SERIES_MAX,
+      // Said only when a read hit its cap (#7420): the week's meetings, the series window, or the series looked at.
+      ...(weekRead.cut || seriesRead.cut || looked.cut ? { readCut: true } : {}),
     });
   },
 });

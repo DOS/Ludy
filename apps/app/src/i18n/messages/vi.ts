@@ -169,6 +169,21 @@ export const vi = {
       meetings: 'Ghi chú cuộc họp',
       notebooksHeading: 'Sổ tay',
     },
+    engageSidebar: {
+      toggleInbox: 'Mở rộng hoặc thu gọn mục hội thoại',
+      toggleContacts: 'Mở rộng hoặc thu gọn mục liên hệ',
+      toggleSocial: 'Mở rộng hoặc thu gọn mục bài đăng',
+      inboxNew: 'Mới',
+      inboxPending: 'Đang chờ',
+      inboxResolved: 'Đã xong',
+      contactsPeople: 'Khách hàng',
+      contactsCompanies: 'Công ty',
+      socialCalendar: 'Lịch đăng',
+      socialChannels: 'Kênh đã kết nối',
+      socialIdeas: 'Ý tưởng',
+      socialBio: 'Trang bio',
+      socialFeeds: 'Nguồn tin',
+    },
     overview: 'Tổng quan',
     accountingOverview: 'Tổng quan tài chính',
     employees: 'Nhân viên',
@@ -9087,6 +9102,7 @@ export const vi = {
         none: 'Chưa có cuộc họp lặp lại nào đáng xem lại.',
         count: '{count, number} cuộc họp, trung bình {average}',
         cut: 'Chỉ hiện các nhóm đáng xem nhất.',
+        readCut: 'Có nhiều cuộc họp hơn mức đọc được một lần, nên số liệu có thể còn thiếu.',
       },
       signals: {
         few_people: '{solo, number} trong {meetings, number} cuộc họp riêng chỉ có người ghi, chưa thêm ai.',
@@ -9791,6 +9807,7 @@ export const vi = {
         marks: {
           NUMBER_DROPPED: 'Số liệu có thể khác bản gốc',
           NAME_ADDED: 'Tên riêng có thể khác bản gốc',
+          DATE_CHANGED: 'Ngày hoặc thứ có thể khác bản gốc',
         },
         blocked: {
           off: 'Hệ thống này chưa bật tính năng Vy dịch.',
@@ -11102,6 +11119,7 @@ export const vi = {
         marks: {
           NUMBER_DROPPED: 'Số liệu có thể khác bản gốc',
           NAME_ADDED: 'Tên riêng có thể khác bản gốc',
+          DATE_CHANGED: 'Ngày hoặc thứ có thể khác bản gốc',
         },
         blocked: {
           off: 'Hệ thống này chưa bật tính năng Vy dịch.',
@@ -12502,7 +12520,6 @@ export const vi = {
     noDecisions: 'Không có quyết định nào được ghi.',
     actions: 'Việc cần làm',
     noActions: 'Không có việc nào được giao.',
-    owner: 'Người phụ trách: {owner}',
     due: 'Hạn: {due}',
     print: 'In hoặc lưu PDF',
     invalid: 'Liên kết này không mở được. Có thể nó đã hết hạn, đã bị thu hồi hoặc bị chép thiếu.',
