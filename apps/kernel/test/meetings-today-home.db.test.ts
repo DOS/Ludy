@@ -271,6 +271,29 @@ suite('Meetings on Home\'s Today (#5978)', () => {
     }
   });
 
+  it('counts a call a colleague recorded as recorded for a member they added as a reader, and not for one who could only read it org-wide (#7506)', async () => {
+    const paramCount = (item: unknown) => (item as { title?: { params?: { count?: unknown } } } | undefined)?.title?.params?.count;
+    const counted = async () => paramCount(byId(await home('other'), 'unrecorded-events'));
+    const base = await counted();
+    // other's call at 06:00, ended and unrecorded by them: one more than before.
+    await event('other', SECRET_TITLE, `${VN_NINE} - interval '3 hours'`, 60, { invitees: 2 });
+    expect(await counted()).toBe(Number(base) + 1);
+    // rec records a meeting of the same hour and shares it with the whole org, without adding other to it: the call is still unrecorded for other.
+    const colleague = await meeting('rec', { startedExpr: `${VN_NINE} - interval '3 hours'` });
+    await sqlAdmin(`UPDATE ludy_meetings.meeting SET visibility = 'org' WHERE org_id = $1 AND id = $2`, [orgId, colleague]);
+    try {
+      expect(await counted()).toBe(Number(base) + 1);
+      // rec adds other as a reader of it: the colleague's recording is the call's recording, and the flag goes.
+      await sqlAdmin(`INSERT INTO ludy_meetings.meeting_reader (org_id, meeting_id, user_id) VALUES ($1, $2, $3)`, [orgId, colleague, users.other]);
+      expect(await counted()).toBe(base);
+      // Another member who is no reader of it is not helped: lan's count is unchanged by the colleague's meeting.
+      expect(paramCount(byId(await home('lan'), 'unrecorded-events'))).toBe(1);
+    } finally {
+      await sqlAdmin(`DELETE FROM ludy_meetings.meeting WHERE org_id = $1 AND id = $2`, [orgId, colleague]);
+      await sqlAdmin(`DELETE FROM ludy_meetings.calendar_agenda WHERE org_id = $1 AND user_id = $2 AND starts_at < ${VN_NINE} - interval '1 hour' AND starts_at > ${VN_NINE} - interval '1 day'`, [orgId, users.other]);
+    }
+  });
+
   it('adds nothing and fails no line while Meetings is off for the org', async () => {
     const owner = (enabled: boolean) => runtime.execute('kernel.org.set_app', { module: 'meetings', enabled }, { actor: asUser('owner'), orgId, idempotencyKey: randomUUID() });
     await owner(false);
