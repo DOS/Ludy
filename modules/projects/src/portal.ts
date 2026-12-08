@@ -1629,6 +1629,11 @@ export const projectPortalUpdatePublish = defineCommand({
     if (existing.status === 'draft' && (existing.title === PORTAL_UPDATE_CLEARED_MARK || existing.body_md === PORTAL_UPDATE_CLEARED_MARK)) {
       throw new DomainError('PORTAL_UPDATE_SOURCE_GONE', 409, 'Cuộc họp nguồn của bản nháp này đã bị xóa hoặc chỉnh sửa; hãy viết lại nội dung trước khi xuất bản');
     }
+    // A draft is published only in the version the person looked at (#7195): a teammate's edit made after the list was opened changes `updated_at`, and the publish is refused until the person has seen the new text.
+    // A draft that is already published is returned as it is, as before, so a retried publish stays harmless.
+    if (existing.status !== 'published' && input.expectedUpdatedAt !== undefined && toIso(existing.updated_at) !== input.expectedUpdatedAt) {
+      throw new DomainError('PORTAL_UPDATE_STALE', 409, 'Bản nháp đã được sửa sau khi bạn mở nó; hãy xem lại nội dung mới trước khi xuất bản');
+    }
 
     const updated =
       existing.status === 'published' && existing.published_at !== null
