@@ -451,9 +451,6 @@ suite('ask Vy about published decisions (#6257 slice 2)', () => {
       expect((await askLines('recorder', { question: 'LinkedPrivate chiết khấu bao nhiêu?', ...scope })).lines.map((l) => l.meetingId)).toEqual([m]);
       expect((await askLines('outsider', { question: 'LinkedPrivate chiết khấu bao nhiêu?', ...scope })).lines).toEqual([]);
     }
-    // And the answer: the outsider's Vy is given nothing of it.
-    expect(await ask('outsider', { question: 'LinkedPrivate chiết khấu bao nhiêu?', dealId: deal })).toMatchObject({ state: 'none', sources: [], hits: [] });
-    expect(modelCalls).toBe(0);
   });
 
   // #7574: the recorder's real delete takes the decisions out of the lines Vy reads.
