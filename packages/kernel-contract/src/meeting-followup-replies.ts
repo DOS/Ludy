@@ -63,6 +63,8 @@ const zFollowupReplyFactsMessage = z.strictObject({
   text: z.string().min(1).max(FOLLOWUP_REPLY_MESSAGE_CHARS_MAX),
   // The published action item ids carried as they currently stand by the specific sent mail this reply answered (#7508).
   itemIds: z.array(zId).max(FOLLOWUP_REPLY_ITEMS_MAX).optional(),
+  // Set (true) when the customer's own words were longer than FOLLOWUP_REPLY_MESSAGE_CHARS_MAX and the text above is the first part of them (#7623): a retraction after the cut is not seen, so no "confirmed" may rest on it.
+  clipped: z.literal(true).optional(),
 });
 
 export const zFollowupReplyFacts = z.strictObject({
@@ -75,6 +77,8 @@ export const zFollowupReplyFacts = z.strictObject({
   // FOLLOWUP_REPLY_MESSAGES_MAX read (the newest reply of each address is read first). The panel says so, so "No word yet" is not read as covering what was not read.
   itemsCut: z.number().int().min(1).optional(),
   repliesCut: z.number().int().min(1).optional(),
+  // Sent mails of the meeting past the newest 500, which are not read, so a reply to one of them is not looked for (#7629).
+  mailsCut: z.number().int().min(1).optional(),
 });
 export type FollowupReplyFacts = z.infer<typeof zFollowupReplyFacts>;
 
@@ -96,5 +100,6 @@ export const zFollowupReplyCheckAnswer = z.strictObject({
   // The same counts as the facts the check read (#7509), present only when more than 0.
   itemsCut: z.number().int().min(1).optional(),
   repliesCut: z.number().int().min(1).optional(),
+  mailsCut: z.number().int().min(1).optional(),
 });
 export type FollowupReplyCheckAnswer = z.infer<typeof zFollowupReplyCheckAnswer>;

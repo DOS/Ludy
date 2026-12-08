@@ -4,6 +4,7 @@
 // Every confirmed or disputed item is accepted ONLY when code verifies that:
 //   - its item index names one of the given action items (no duplicates, no invented items);
 //   - its reply index names one of the verified replies (no invented replies), and when the reply carries itemNumbers, the item is among those carried by the specific sent mail it answered (#7508);
+//   - a "confirmed" does not cite a reply whose text was cut short (`clipped`, #7623): a retraction after the cut would not be seen;
 //   - a "confirmed" does not cite a reply when a newer reply from the same address exists (#7191): the newer one may retract it, and code cannot tell, so the item falls back to no_word and the recorder reads the thread;
 //   - its quote is a non-empty verbatim substring (modulo case, NFKC width, and collapsed spaces) of that single cited reply, bounded in length, free of stealth controls, markup leaks, directives, links, and ungrounded contacts;
 //   - a "confirmed" quote does not contradict the item's amount, date or weekday, keeps the negation of its sentence and is not a bare thanks (meeting-followup-reply-checks.ts, #7190).
@@ -49,6 +50,8 @@ interface FollowupReplyMessageInput {
   receivedAt: string;
   text: string;
   itemNumbers?: readonly number[] | undefined;
+  // The text is the first part of a longer reply (#7623): a "confirmed" never rests on it, since a retraction after the cut is not seen.
+  clipped?: boolean | undefined;
 }
 
 interface MeetingFollowupReplyInput {
@@ -199,6 +202,11 @@ export function checkFollowupReply(
     }
     const quote = quoteAllowed(rawQuote, reply.text);
     if (quote === null) {
+      dropped += 1;
+      continue;
+    }
+    // A reply cut short may hide a retraction after the cut (#7623): a confirmation never rests on it. A dispute may (a customer who disputes in the first part has said enough).
+    if (status === 'confirmed' && reply.clipped === true) {
       dropped += 1;
       continue;
     }

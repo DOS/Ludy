@@ -259,6 +259,8 @@ export {
   type SourceQueryResponse,
 } from './tasks-from-source.ts';
 import {
+  projectCustomFieldAiFillSource,
+  projectCustomFieldAiSchemaSource,
   projectCustomFieldArchive,
   projectCustomFieldCommands,
   projectCustomFieldCreate,
@@ -267,6 +269,8 @@ import {
   projectCustomFieldReorder,
   projectCustomFieldUpdate,
   projectTaskSetCustomField,
+  type ProjectCustomFieldAiFillSource,
+  type ProjectCustomFieldAiSchemaSource,
 } from './custom-fields.ts';
 import { projectsCommands as baseProjectsCommands } from './projects.ts';
 import {
@@ -456,12 +460,16 @@ export {
   projectLabelList,
   projectLabelUpdate,
   projectTaskSetMetadata,
+  projectCustomFieldAiFillSource,
+  projectCustomFieldAiSchemaSource,
   projectCustomFieldArchive,
   projectCustomFieldCreate,
   projectCustomFieldList,
   projectCustomFieldReorder,
   projectCustomFieldUpdate,
   projectTaskSetCustomField,
+  type ProjectCustomFieldAiFillSource,
+  type ProjectCustomFieldAiSchemaSource,
   projectSavedViewDelete,
   projectSavedViewList,
   projectSavedViewRename,

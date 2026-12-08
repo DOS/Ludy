@@ -158,6 +158,38 @@ suite('stock items, aliases and moves (#2512)', () => {
     expect((await rows<{ legal_entity_id: string }>('SELECT DISTINCT legal_entity_id FROM ludy_finance.stock_alias WHERE org_id = $1 AND item_id = $2', [o.orgId, a.id])).map((r) => r.legal_entity_id)).toEqual([entity]);
   });
 
+  it('lists the names taught to one item, newest first, to every role, and a forgotten name leaves the list (#7467)', async () => {
+    const o = await org();
+    const a = await save(o);
+    const b = await save(o, { code: 'SP002', name: 'Đường' });
+    const teach = (itemId: string, key: string, factor = '1', unit?: string) =>
+      execute<{ id: string }>(o, 'finance.stock_alias.teach', { itemId, source: 'text', key, factor, ...(unit ? { unit } : {}) });
+    const first = await teach(a.id, 'Gạo thơm 5kg');
+    const second = await teach(a.id, 'thùng gạo', '12', 'thùng');
+    await teach(b.id, 'đường cát');
+    // The database stamps both rows in one transaction clock apart; set the order the list must follow.
+    await rows("UPDATE ludy_finance.stock_alias SET created_at = '2026-11-01T01:00:00Z' WHERE org_id = $1 AND id = $2", [o.orgId, first.id]);
+    await rows("UPDATE ludy_finance.stock_alias SET created_at = '2026-11-02T01:00:00Z' WHERE org_id = $1 AND id = $2", [o.orgId, second.id]);
+    type Alias = { id: string; itemId: string; source: string; key: string; factor: string; unit: string | null; createdAt: string };
+    const names = (user = o.owner) => query<Alias[]>(o, 'finance.stock_alias.list', { itemId: a.id }, user);
+    const listed = await names();
+    // Only this item's names, newest first, the key as stored (normalized), the factor as a plain decimal string.
+    expect(listed.map((r) => r.key)).toEqual(['thùng gạo', 'gạo thơm 5kg']);
+    expect(listed[0]).toEqual({ id: second.id, itemId: a.id, source: 'text', key: 'thùng gạo', factor: '12', unit: 'thùng', createdAt: '2026-11-02T01:00:00.000Z' });
+    expect(listed[1]).toMatchObject({ id: first.id, factor: '1', unit: null });
+    // Every role reads it, as the item list; an item that is not there is a 404.
+    expect(await names(o.viewer)).toEqual(listed);
+    expect(await names(o.member)).toEqual(listed);
+    await expect(query(o, 'finance.stock_alias.list', { itemId: randomUUID() })).rejects.toMatchObject({ code: 'STOCK_ITEM_NOT_FOUND' });
+    // Another org's item is not found either (the org is the runtime's, never the input's).
+    const other = await org();
+    await expect(query(other, 'finance.stock_alias.list', { itemId: a.id })).rejects.toMatchObject({ code: 'STOCK_ITEM_NOT_FOUND' });
+    // Forgetting a name takes it off the list; a viewer still cannot forget one.
+    await expect(execute(o, 'finance.stock_alias.forget', { aliasId: second.id }, o.viewer)).rejects.toMatchObject({ code: 'FORBIDDEN' });
+    expect(await execute(o, 'finance.stock_alias.forget', { aliasId: second.id })).toEqual({ removed: true });
+    expect((await names()).map((r) => r.id)).toEqual([first.id]);
+  });
+
   it('keeps the moves append-only for every role, reverses a move once by the opposite quantity, and sums on hand from the moves', async () => {
     const o = await org();
     const { id } = await save(o);

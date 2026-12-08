@@ -22,6 +22,7 @@ import {
 import { Alert, AlertDescription } from '@ludy/ui/components/alert';
 import { Badge } from '@ludy/ui/components/badge';
 import { Button } from '@ludy/ui/components/button';
+import { Checkbox } from '@ludy/ui/components/checkbox';
 import { Card } from '@ludy/ui/components/card';
 import { Input } from '@ludy/ui/components/input';
 import { Label } from '@ludy/ui/components/label';
@@ -1857,14 +1858,14 @@ function ProfileForm({ entityId, onDone }: { entityId: string; onDone: () => voi
       <fieldset className="flex flex-wrap gap-4">
         <legend className="mb-1 text-xs text-subtle-foreground">{t('trades')}</legend>
         {HOUSEHOLD_TRADES.map((x) => (
-          <label key={x} className="flex items-center gap-2 text-sm">
-            <input type="checkbox" checked={trades.includes(x)} onChange={(e) => setTrades(e.target.checked ? [...trades, x] : trades.filter((y) => y !== x))} />
+          <label key={x} className="flex min-h-11 items-center gap-2 text-sm md:min-h-0">
+            <Checkbox checked={trades.includes(x)} onCheckedChange={(on) => setTrades(on === true ? [...trades, x] : trades.filter((y) => y !== x))} />
             {t(`tradeNames.${x}`)}
           </label>
         ))}
       </fieldset>
-      <label className="flex items-center gap-2 text-sm">
-        <input type="checkbox" checked={einvoice} onChange={(e) => setEinvoice(e.target.checked)} />
+      <label className="flex min-h-11 items-center gap-2 text-sm md:min-h-0">
+        <Checkbox checked={einvoice} onCheckedChange={(on) => setEinvoice(on === true)} />
         {t('einvoice')}
       </label>
       <div className="space-y-1">

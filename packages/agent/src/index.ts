@@ -81,6 +81,7 @@ export * from './hr-self.ts';
 export * from './hr-addendum.ts';
 export * from './hr-okr.ts';
 export * from './project-goal-checkin.ts';
+export * from './project-custom-fields.ts';
 export * from './hr-id-ocr.ts';
 export * from './hr-stage7f.ts';
 export * from './hr-candidate-screen.ts';
