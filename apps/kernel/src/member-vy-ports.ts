@@ -2502,13 +2502,13 @@ export async function runMeetingBrief(deps: MeetingBriefDeps, orgId: string, act
     // 2. The facts, as the member reads them. Nothing to say: no run and no call.
     const facts = await deps.runtime.query<BriefFacts>('meetings.brief.facts', target, as);
     const lines = briefLines(facts);
-    // The key of the numbered facts the answer is written from, so the page can tell when its own list is no longer the one the numbers cite (#7311).
-    const factsKey = factsKeyOf(lines.map((l) => l.text));
     if (facts.empty || lines.length === 0) {
       // No model call is made: the member's slot of the rate limit and the org's are given back, as the other modules' runners do (#6031).
       ticket.refund?.();
       return none();
     }
+    // The key of the numbered facts the answer is written from, so the page can tell when its own list is no longer the one the numbers cite (#7311).
+    const factsKey = factsKeyOf(lines.map((l) => l.text));
     // 3. The checks come first: the switch, vy.use, the kill switches (the member's own Vy's included) and the budget. A refusal here has made no run, and the member still has the facts list.
     let started: { runId: string };
     try {

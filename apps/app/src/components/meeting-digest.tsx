@@ -37,6 +37,8 @@ export function MeetingDigest({ slug }: { slug: string }) {
   // The card stays on screen while another window loads (the picker the member just used must not vanish).
   const facts = useQuery({ ...orpc.meetings.digest.facts.queryOptions({ input: { days } }), ...READ_ONCE, placeholderData: keepPreviousData });
   const data = facts.data;
+  // The numbered facts once per render: the count and the key both read them (#7311).
+  const lines = data ? digestLines(data) : [];
   // The first read failed: the error stands alone. A window the member picked failed: the card stays with its picker (they may pick another window) and the error sits in it, so the focus is not lost (WCAG 2.4.3).
   if (facts.error && !data && !picked) return <ErrorText>{errorMessage(facts.error)}</ErrorText>;
   // Nothing else is shown until the facts have been read.
@@ -88,7 +90,7 @@ export function MeetingDigest({ slug }: { slug: string }) {
                 {t('cut')}
               </p>
             )}
-            <VyWords key={days} days={days} count={digestLines(data).length} pageKey={factsKeyOf(digestLines(data).map((l) => `${l.date}\u0002${l.meeting}\u0002${l.text}`))} />
+            <VyWords key={days} days={days} count={lines.length} pageKey={factsKeyOf(lines.map((l) => `${l.date}\u0002${l.meeting}\u0002${l.text}`))} />
           </>
         )}
       </CardContent>
