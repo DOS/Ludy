@@ -374,7 +374,7 @@ export const zFollowupSent = z.strictObject({
 });
 export type FollowupSent = z.infer<typeof zFollowupSent>;
 
-// The merge data of one queued mail (mail_message.payload), validated at the send and again by the worker's template:
+// The merge data of one queued mail (mail_message.payload), validated strictly at the send and read again by the worker's template (tolerantly, see zFollowupMailRead below):
 // keeps structured payloads 100% backward-compatible for any already-queued mail rows, and supports personal_note payloads.
 const zFollowupStructuredMail = z.strictObject({
   style: z.literal('structured').optional(),
