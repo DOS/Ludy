@@ -1,5 +1,6 @@
 // The kernel's and finance's in-app notifications in the app (#671): the kinds the settings list, what an item opens
 // and how a VAT period reads.
+import { PROJECT_AUTOMATION_TRIGGER_EVENTS } from '@ludy/kernel-contract';
 import { describe, expect, it } from 'vitest';
 import {
   CONNECTION_ATTENTION_REASONS,
@@ -30,6 +31,7 @@ import {
   notificationTarget,
   parseNotificationsSearch,
   periodParts,
+  projectAutomationTriggerKey,
   resolveNotificationSelection,
   restoreNotificationFallbackFocus,
   restoreNotificationRowFocus,
@@ -44,7 +46,7 @@ describe('notificationKinds', () => {
     expect(notificationKinds(['finance'])).toEqual(['kernel.approval_waiting', 'kernel.file_unreadable', 'kernel.task_assigned', 'kernel.task_rerouted', 'kernel.original_flagged', 'kernel.ai_budget', 'kernel.conversation_new', 'finance.bank_attention', 'finance.portal_attention', 'finance.period_closing', 'finance.tax_deadline', 'finance.household_tax', 'finance.connection_attention']);
     expect(notificationKinds(['social'])).toEqual(['kernel.approval_waiting', 'kernel.file_unreadable', 'kernel.task_assigned', 'kernel.task_rerouted', 'kernel.original_flagged', 'kernel.ai_budget', 'kernel.conversation_new']);
     expect(notificationKinds(['notes'])).toEqual(['kernel.approval_waiting', 'kernel.file_unreadable', 'kernel.task_assigned', 'kernel.task_rerouted', 'kernel.original_flagged', 'kernel.ai_budget', 'kernel.conversation_new', 'notes.todo_due']);
-    expect(notificationKinds(['projects'])).toEqual(['kernel.approval_waiting', 'kernel.file_unreadable', 'kernel.task_assigned', 'kernel.task_rerouted', 'kernel.original_flagged', 'kernel.ai_budget', 'kernel.conversation_new', 'projects.weekly_status']);
+    expect(notificationKinds(['projects'])).toEqual(['kernel.approval_waiting', 'kernel.file_unreadable', 'kernel.task_assigned', 'kernel.task_rerouted', 'kernel.original_flagged', 'kernel.ai_budget', 'kernel.conversation_new', 'projects.weekly_status', 'projects.automation_alert']);
     // The series nudge is a kind of the Meetings module (#3542).
     expect(notificationKinds(['meetings']).slice(-4)).toEqual(['meetings.summary_ready', 'meetings.morning', 'meetings.weekly', 'meetings.tracker_alert']);
     expect(notificationKinds(['finance'])).not.toContain('meetings.series_open_items');
@@ -130,6 +132,12 @@ describe('notificationTarget', () => {
     expect(notificationTarget({ kind: 'notes.todo_due', subjectId: id, detail: {} })).toEqual({ to: 'myWork' });
     expect(notificationTarget({ kind: 'projects.weekly_status', subjectId: id, detail: {} })).toEqual({ to: 'project', id });
     expect(notificationTarget({ kind: 'projects.weekly_status', subjectId: null, detail: {} })).toEqual({ to: 'projects' });
+    const projectId = '00000000-0000-4000-8000-000000000099';
+    expect(notificationTarget({ kind: 'projects.automation_alert', subjectType: 'kernel.task', subjectId: id, detail: { projectId, ruleId: 'r1', triggerEvent: 'task.overdue' } })).toEqual({ to: 'task', id });
+    expect(notificationTarget({ kind: 'projects.automation_alert', subjectType: 'projects.project', subjectId: projectId, detail: { projectId, ruleId: 'r1', triggerEvent: 'meeting.action_item_overdue' } })).toEqual({ to: 'project', id: projectId });
+    expect(notificationTarget({ kind: 'projects.automation_alert', subjectId: id, detail: { projectId } })).toEqual({ to: 'task', id });
+    expect(notificationTarget({ kind: 'projects.automation_alert', subjectId: null, detail: { projectId } })).toEqual({ to: 'project', id: projectId });
+    expect(notificationTarget({ kind: 'projects.automation_alert', subjectId: null, detail: {} })).toEqual({ to: 'projects' });
     expect(notificationTarget({ kind: 'kernel.channel_expired', subjectId: id, detail: { provider: 'meta_ads' } })).toEqual({ to: 'ads' });
     expect(notificationTarget({ kind: 'kernel.telegram_chat_displaced', subjectId: id, detail: {} })).toEqual({ to: 'channels' });
     expect(notificationTarget({ kind: 'sign.approval_requested', subjectId: id, detail: { round: '1' } })).toEqual({ to: 'signEnvelope', id });
@@ -594,5 +602,34 @@ describe('the household tax notice', () => {
 
   it('belongs to Finance, so it can be turned off with the other finance notices', () => {
     expect(notificationApp('finance.household_tax')).toBe('finance');
+  });
+});
+
+// Project automation notify_member alerts (#7592): known kind, closed trigger messages with no raw meeting text.
+describe('projects.automation_alert notice (#7592)', () => {
+  it('is a known kind belonging to projects and teamwork', () => {
+    expect(isKnownKind('projects.automation_alert')).toBe(true);
+    expect(notificationKinds(['projects'])).toContain('projects.automation_alert');
+    expect(notificationApp('projects.automation_alert')).toBe('teamwork');
+  });
+
+  it('maps every project automation trigger to closed vi and en labels and falls back to other', () => {
+    for (const trigger of PROJECT_AUTOMATION_TRIGGER_EVENTS) {
+      const key = projectAutomationTriggerKey(trigger);
+      expect(key).not.toBe('other');
+      for (const messages of [vi, en]) {
+        expect(messages.notifications.text[`projects_automation_alert_${key}`], trigger).toBeTruthy();
+        expect(messages.notifications.detail.fields[`automationTrigger_${key}`], trigger).toBeTruthy();
+      }
+    }
+    expect(projectAutomationTriggerKey('unknown.raw_meeting_text')).toBe('other');
+    expect(projectAutomationTriggerKey(undefined)).toBe('other');
+    for (const messages of [vi, en]) {
+      expect(messages.notifications.detail.titles.projects_automation_alert).toBeTruthy();
+      expect(messages.notifications.kinds.projects_automation_alert).toBeTruthy();
+      expect(messages.notifications.text.projects_automation_alert_other).toBeTruthy();
+      expect(messages.notifications.detail.fields.automationTrigger).toBeTruthy();
+      expect(messages.notifications.detail.fields.automationTrigger_other).toBeTruthy();
+    }
   });
 });

@@ -27,7 +27,7 @@ export const esignEn: EsignCopy = {
       { name: 'Pick template or file', body: 'Start from 6 ready-made SME templates or upload PDF/Word (.docx).', outcome: 'Packet ready', tone: 'neutral' },
       { name: 'Place fields & approve', body: 'Drop signatures, red stamps, VAT formulas and run playbook checks.', outcome: 'Approved to send', tone: 'accent' },
       { name: 'Send via Zalo or QR', body: 'Send solo or in bulk; signers tap to sign on any phone without accounts.', outcome: 'Sent to signers', tone: 'ok' },
-      { name: 'Seal & collect deposit', body: 'Seal with SHA-256, show a VietQR deposit card and archive to Vault.', outcome: 'Sealed & archived', tone: 'ok' },
+      { name: 'Seal & collect deposit', body: 'Seal with SHA-256, show VietQR deposit card, file in folders & Starred.', outcome: 'Sealed & archived', tone: 'ok' },
     ],
   },
   groups: {
@@ -54,11 +54,11 @@ export const esignEn: EsignCopy = {
       },
       {
         id: 'signing-links-and-ceremony',
-        title: 'Mobile signing, counter QR & ID photo',
-        lead: 'Recipients open Zalo or scan counter QR to sign, with zero accounts.',
+        title: 'Guided signing, 2-step forms & counter QR',
+        lead: 'Step-by-step signing on desktop or mobile and 2-step direct forms, zero accounts.',
         points: [
-          'Apply your org logo and brand color on signing pages and 1-click counter QR',
-          'Rear-camera CCCD capture stripping GPS, plus email OTP and 1-click extensions',
+          '2-step form-first direct links with instant VN phone/ID/tax checks & counter QR',
+          'Guided signing, custom logo, GPS-free CCCD photo capture and email OTP',
         ],
       },
       {
@@ -67,16 +67,16 @@ export const esignEn: EsignCopy = {
         lead: 'Every sealed contract includes tamper-evident hashes and accountant ZIPs.',
         points: [
           'Seals signatures, red stamps and a SHA-256 Audit Certificate with hash chain',
-          'Checks masked CCCD/Tax IDs (********XXXX) and exports quarterly Audit ZIPs',
+          'Checks masked CCCD/Tax IDs (********XXXX), Folders, Starred & quarterly ZIPs',
         ],
       },
       {
         id: 'obligations-playbook-and-vy',
-        title: 'Playbook checks, 1-click renewals & Vault',
-        lead: 'Catch risky terms early, chain renewals in 1 click and search every page.',
+        title: 'Renewal & Deposit Radar + SME playbook',
+        lead: `Track renewals, obligations and VietQR deposits with a 3-line ${N.gm} brief, 100% AI-off.`,
         points: [
-          '6 editable SME playbook rules (8% penalty cap Art. 301) with 1-click redlines',
-          'Create renewals or addenda in 1 click, clear old alerts and search the Vault',
+          'Renewal, obligation & VietQR Deposit Radar, copy-only reminders & 3-line brief',
+          '6 SME playbook rules (8% cap Art. 301), 1-click redlines, renewals & addenda',
         ],
       },
       {
@@ -110,8 +110,8 @@ export const esignEn: EsignCopy = {
     lead: `${N.gm} is the AI coworker across Ludy, running inside your budget on request. Every core workflow works 100% with AI off.`,
     doesTitle: `${N.gm} does`,
     does: [
-      'Suggests fields, pre-fills templates from a brief and checks bulk send lists',
-      'Checks contracts against 6 SME playbook rules, drafts redlines and extracts dates',
+      'Suggests fields, auto-folders and reviews 2-step direct form intake entries',
+      'Checks 6 SME playbook rules, drafts redlines & writes a 3-line renewal/deposit brief',
       'Reads masked ID photos for KYC and answers Vault questions with page citations',
     ],
     doesNotTitle: `${N.gm} does not`,
@@ -245,9 +245,9 @@ export const esignEn: EsignCopy = {
       nodes: ['Signed', 'Sealed', 'Quarterly ZIP'],
     },
     obligationsAndPlaybook: {
-      title: '1-click renewal & clause check',
-      sub: '6-rule SME playbook',
-      milestones: ['Signed', '30d notice', '1-click renewal'],
+      title: 'Renewal & Deposit Radar + Playbook',
+      sub: `3-line ${N.gm} brief · 6-rule playbook`,
+      milestones: ['Renewal & deposit', 'Copy reminder', '1-click renewal'],
       diffOld: 'Penalty 12%',
       diffNew: 'Penalty ≤ 8%',
       lineageCode: '2026 -> 2027',
@@ -276,14 +276,14 @@ export const esignEn: EsignCopy = {
     ],
     rows: [
       { id: 'self-host-licensing', label: 'Self-host & custom branding', values: ['AGPL-3.0, zero seat fees, custom logo', 'Community self-host; branding paid', 'Closed SaaS, annual per-user fees', 'Closed SaaS + doc packs & CA'] },
-      { id: 'zalo-qr-handoff', label: 'Zalo OA, counter QR & mobile', values: ['3-mode Zalo OA + 1-click counter QR', 'Email and direct links only', 'Email/SMS first, no Zalo OA', 'Email, SMS and paid Zalo ZNS'] },
+      { id: 'zalo-qr-handoff', label: 'Zalo OA, guided signing & 2-step forms', values: ['Zalo OA, guided signing, 2-step form & QR', 'Email and direct links only', 'Email/SMS first, no Zalo OA', 'Email, SMS and paid Zalo ZNS'] },
       { id: 'docx-multi-doc', label: 'Word (.docx), bulk send & VAT', values: ['Native Word, bulk send & VAT', 'LibreOffice; no bulk send/VAT', 'Included on Business Pro/IAM', 'Word & batch sign; no VAT'] },
       { id: 'post-sign-vietqr', label: 'VietQR deposits & accounting', values: ['Auto 36-bank VietQR + invoice', 'No payment collection or VietQR', 'Card/ACH upper tiers, no VietQR', 'Handled separately in AMIS'] },
       { id: 'vn-signatures-kyc', label: 'Initials, red stamp & ID check', values: ['1-click initials, stamp, CCCD', 'Manual initials, no KYC check', 'Stamps upper tiers, no CCCD', 'Initials, seal & eKYC'] },
       { id: 'public-ca-decree-337', label: 'Vietnam Public CA signing', values: ['Sandbox PAdES; live CA soon', 'Generic X.509, no Vietnam CA', 'Global CAs, no VN labor sync', 'Built-in MISA eSign CA'] },
       { id: 'ai-coworker-parity', label: 'AI coworker & AI-off parity', values: [`Metered ${N.gm}; 100% parity AI off`, 'Rate-limited AI, no VN playbook', 'Paid Iris AI, no AI-off mode', 'Templates without AI review'] },
-      { id: 'renewal-addendum-chain', label: 'Redline diff & 1-click renewals', values: ['Word redline, Q&A & renewals', 'Standalone envelopes, no diff', 'Renewals on upper IAM tiers', 'Addendum templates, no diff'] },
-      { id: 'audit-dossier-zip', label: 'Vault search & Audit ZIP', values: ['Full-page Vault & quarterly ZIP', 'Title search & single PDF', 'AI search & bulk upper tiers', 'Status lookup in AMIS'] },
+      { id: 'renewal-addendum-chain', label: 'Renewal & Deposit Radar + redlines', values: ['Renewal/deposit radar, 3-line brief & diff', 'Standalone envelopes, no diff', 'Renewals on upper IAM tiers', 'Addendum templates, no diff'] },
+      { id: 'audit-dossier-zip', label: 'Folders, Starred & Audit ZIP', values: ['Folders, Starred, page search & ZIP', 'Title search & single PDF', 'AI search & bulk upper tiers', 'Status lookup in AMIS'] },
     ],
     note: 'Comparison reflects live Ludy eSign capabilities and public vendor docs as of December 2026. Live public CA stays under Coming soon.',
   },

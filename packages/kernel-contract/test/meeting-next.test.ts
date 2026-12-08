@@ -84,17 +84,30 @@ describe('nextMeetingWordIn', () => {
     const decomposed = 'Ho' + String.fromCodePoint(0x0323) + 'p lại';
     expect(nextMeetingWordIn(decomposed)).toBe(true);
   });
-});
-
-describe('nextMeetingCandidates', () => {
-  const today = '2026-12-03';
 
   it('reads "giao ban" as a meeting however it is cased, spaced or hyphenated, and not "giao bản", "giao bàn" or "giao bán" (#7564)', () => {
     for (const text of ['Giao ban', 'GIAO BAN đầu tuần', 'giao-ban tuần', 'Giao  ban\u00a0sáng thứ Hai', 'Giao ban tuần sau', 'giao ban']) expect(nextMeetingWordIn(text), text).toBe(true);
     // The same words as NFD text keep their accents apart.
     for (const text of ['Giao ba\u0309n ve\u0303 cho khách', 'Giao ba\u0300n ghế', 'Giao ba\u0301n hàng']) expect(nextMeetingWordIn(text), text).toBe(false);
+    // Upper case, decomposed: "GIAO BẢN" (a drawing) is not the meeting, and "GIAO BAN" is.
+    expect(nextMeetingWordIn('GIAO BA\u0309N VE\u0303 CHO KHÁCH'), 'GIAO BẢN NFD').toBe(false);
+    expect(nextMeetingWordIn('GIAO BAN ĐẦU TUẦN')).toBe(true);
     // A text typed with no accents at all cannot be told apart and is read as the meeting, as "hop lai" is.
     expect(nextMeetingWordIn('giao ban ve cho khach')).toBe(true);
+  });
+
+  it('does not read "giao ban" when a combining mark that cannot be composed follows "ban" (#7585)', () => {
+    // "n" with a hook above has no precomposed letter, so after NFC the mark stays a separate character: it is part of the word, not a space.
+    for (const text of ['Giao ban\u0309 tuần sau', 'giao ban\u0309', 'Giao ban\u0309\u0323 sáng']) expect(nextMeetingWordIn(text), text).toBe(false);
+    // The plain words next to such a mark elsewhere in the text are still read.
+    expect(nextMeetingWordIn('Giao ban sáng nay, ghi chu\u0309')).toBe(true);
+  });
+});
+
+describe('nextMeetingCandidates', () => {
+  const today = '2026-12-03';
+
+  it('does not propose a day for a "giao bản" or "giao bàn" item (#7564)', () => {
     expect(nextMeetingCandidates([item('Giao bản vẽ cho khách', '2026-12-09'), item('Giao bàn ghế', '2026-12-09')], today)).toEqual([]);
   });
 
