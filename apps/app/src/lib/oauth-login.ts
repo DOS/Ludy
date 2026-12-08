@@ -32,7 +32,7 @@ export const OAUTH_MFA_ATTEMPT_KEY = 'ludy-oauth-mfa-attempted';
 export const OAUTH_MFA_ATTEMPT_TTL_MS = 5 * 60_000;
 export const OAUTH_STEP_UP_ATTEMPT_KEY = 'ludy-oauth-step-up-attempt';
 export const OAUTH_STEP_UP_ATTEMPT_TTL_MS = 15 * 60_000;
-export const OAUTH_LOGIN_ATTEMPT_KEY ='ludy-oauth-login-attempted';
+export const OAUTH_LOGIN_ATTEMPT_KEY = 'ludy-oauth-login-attempted';
 export const OAUTH_LOGIN_ATTEMPT_TTL_MS = 2 * 60_000;
 export const OAUTH_REDIRECT_SETTLE_MS = 8_000;
 export const OAUTH_SIGNED_OUT_KEY = 'ludy-oauth-signed-out';
@@ -103,13 +103,15 @@ export function clearOauthMfaAttempt(storage?: HostedStorage | null): void {
 // The `amr` methods that prove a second factor: the kernel's set (apps/kernel/src/auth.ts, SECOND_FACTORS).
 const SECOND_FACTOR_AMR = new Set(['totp', 'mfa/totp', 'phone', 'mfa/phone', 'webauthn', 'mfa/webauthn']);
 
-// True when the token's `amr` names a second factor (an entry's `method`), as the kernel reads it.
+// True when the token's `amr` names a second factor as the kernel reads it (mfaTimestamp): an entry whose `method` is in the
+// set and whose `timestamp` is a finite number.
 export function tokenHasSecondFactor(claims: Record<string, unknown> | null): boolean {
   const amr = claims?.['amr'];
   if (!Array.isArray(amr)) return false;
   return amr.some((entry) => {
-    const method = entry && typeof entry === 'object' ? (entry as { method?: unknown }).method : undefined;
-    return typeof method === 'string' && SECOND_FACTOR_AMR.has(method);
+    if (!entry || typeof entry !== 'object') return false;
+    const { method, timestamp } = entry as { method?: unknown; timestamp?: unknown };
+    return typeof method === 'string' && SECOND_FACTOR_AMR.has(method) && typeof timestamp === 'number' && Number.isFinite(timestamp);
   });
 }
 
