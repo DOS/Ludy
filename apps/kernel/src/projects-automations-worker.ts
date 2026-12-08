@@ -8,6 +8,7 @@ import { createHash } from 'node:crypto';
 import type { Db } from '@ludy/db';
 import {
   PROJECT_AUTOMATION_OVERDUE_SWEEP_BATCH,
+  isProjectAutomationMeetingTrigger,
   type ProjectAutomationDispatchResult,
   type ProjectAutomationTriggerEvent,
   normalizeSafeHttpsAutomationUrl,
@@ -33,6 +34,8 @@ export interface ProjectsAutomationDispatchJob {
   changedFields?: string[];
   cycleId?: string;
   triageItemId?: string;
+  // A meeting event (#7090): the meeting by id. The rules it may start are found by the worker's database check, as each rule's owner, when the job runs.
+  meetingId?: string;
   triggeredAt?: string;
   overdueDays?: number;
 }
@@ -68,6 +71,8 @@ async function runSingleDispatch(
     taskId?: string;
     cycleId?: string;
     triageItemId?: string;
+    meetingId?: string;
+    ruleIds?: string[];
     triggerEventId: string;
     triggerEvent: ProjectAutomationTriggerEvent;
     triggeredAt?: string;
@@ -118,13 +123,51 @@ async function runSingleDispatch(
   return { applied: result.applied, deferredLocked: result.deferredLocked };
 }
 
+// A meeting event (#7090): the rules the event may start are the enabled rules of that trigger whose owner could read the meeting, which only the database can say (the worker is not a member): a worker-only definer
+// answers ids and nothing else, and the dispatch runs for those rules only. The event id is derived from the trigger, the org and the meeting, so one rule fires once per meeting: a publish again after an edit finds
+// the run row of the first and makes nothing new.
+async function runMeetingDispatch(
+  deps: { runtime: Runtime; workerDb?: Db },
+  job: ProjectsAutomationDispatchJob,
+): Promise<{ applied: number; deferredLocked: number }> {
+  if (!job.meetingId) return { applied: 0, deferredLocked: 0 };
+  if (!deps.workerDb) throw new Error('projects-automation-dispatch: a meeting event needs the worker database');
+  const { rows } = await sql<{ project_id: string; rule_id: string }>`
+    SELECT project_id, rule_id
+      FROM ludy_projects.automation_meeting_rules(${job.orgId}::uuid, ${job.triggerEvent}::text, ${job.meetingId}::uuid)`.execute(deps.workerDb);
+  const byProject = new Map<string, string[]>();
+  for (const row of rows) {
+    const list = byProject.get(row.project_id);
+    if (list) list.push(row.rule_id);
+    else byProject.set(row.project_id, [row.rule_id]);
+  }
+  const triggerEventId = derivedUuid(`meeting:${job.triggerEvent}:${job.orgId}:${job.meetingId}`);
+  let applied = 0;
+  let deferredLocked = 0;
+  for (const [projectId, ruleIds] of byProject) {
+    const res = await runSingleDispatch(deps.runtime, job.orgId, {
+      projectId,
+      meetingId: job.meetingId,
+      ruleIds,
+      triggerEventId,
+      triggerEvent: job.triggerEvent,
+      ...(job.triggeredAt ? { triggeredAt: job.triggeredAt } : {}),
+    });
+    applied += res.applied;
+    deferredLocked += res.deferredLocked;
+  }
+  return { applied, deferredLocked };
+}
+
 export async function runProjectsAutomationDispatchJob(
-  deps: { runtime: Runtime },
+  deps: { runtime: Runtime; workerDb?: Db },
   job: ProjectsAutomationDispatchJob,
 ): Promise<{ applied: number; deferredLocked: number }> {
   if (!(await deps.runtime.appOn(job.orgId, 'projects', { fresh: true }))) {
     return { applied: 0, deferredLocked: 0 };
   }
+
+  if (isProjectAutomationMeetingTrigger(job.triggerEvent)) return runMeetingDispatch(deps, job);
 
   if (Array.isArray(job.taskIds) && job.taskIds.length > 0 && job.projectId) {
     const changed = new Set(job.changedFields ?? []);

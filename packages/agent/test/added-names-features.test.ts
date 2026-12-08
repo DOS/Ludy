@@ -21,7 +21,7 @@ import {
   type QuoteCheckFacts,
   type SummarySegment,
 } from '../src/member-vy/index.ts';
-import { headingAddsName, isTitleCase, nameGuard } from '../src/member-vy/added-names.ts';
+import { headingAddsName, isTitleCase, nameGuard } from '../src/added-names.ts';
 
 const answer = (sentences: Array<{ text: string; cites: number[] }>) => JSON.stringify({ sentences });
 const texts = (out: { sentences: Array<{ text: string }> }) => out.sentences.map((s) => s.text);
