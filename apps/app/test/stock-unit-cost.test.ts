@@ -21,6 +21,15 @@ describe('parseUnitCostInput', () => {
     expect(parseUnitCostInput('12.345')).toBe('12345');
   });
 
+  it('reads four decimals after a leading-zero whole part (DOScout, #7344)', () => {
+    expect(parseUnitCostInput('0,1250')).toBe('0.1250');
+    expect(parseUnitCostInput('0.1250')).toBe('0.1250');
+    expect(parseUnitCostInput('0,0001')).toBe('0.0001');
+    expect(parseUnitCostInput('0.0001')).toBe('0.0001');
+    expect(parseUnitCostInput('0,125')).toBe('0.125');
+    expect(parseUnitCostInput('0,0000')).toBeNull();
+  });
+
   it('refuses what is not a unit cost', () => {
     for (const bad of ['', '  ', 'abc', '0', '0,0', '12,34567', '1.234,5678,1', '-5', '1e3', '12,3.4']) expect(parseUnitCostInput(bad)).toBeNull();
   });
