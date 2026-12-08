@@ -125,6 +125,8 @@ export function computeMarketplaceStockPreview(input: {
     v: 1,
     connectionId: input.connectionId,
     platform: input.platform,
+    stockWritebackEnabled: input.stockWritebackEnabled,
+    providerEnabled: input.providerEnabled,
     items: items.map((item) => ({
       listingId: item.listingId,
       itemId: item.itemId,

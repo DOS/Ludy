@@ -117,7 +117,7 @@ export const QUEUES = {
   einvoiceIssue: 'finance-einvoice-issue',
   // Created by the marketplace poll migration (crove_finance_marketplace_poll): one marketplace connection's pull of orders (#2519).
   marketplacePoll: 'finance-marketplace-poll',
-  // Created by the marketplace stock write-back migration (20270511070000): dedicated egress-allowlisted stock write-back queue (#7360, Build 14e-1).
+  // Created by the marketplace stock write-back migration (20270511080000): dedicated egress-allowlisted stock write-back queue (#7360, Build 14e-1).
   marketplaceStockPush: 'finance-marketplace-stock-push',
   // Created by the MISA AMIS test queue migration (20270119130000): one MISA AMIS connection's test, a token and the company's information (#3885, S2b of #3854).
   misaAmisTest: 'finance-misa-amis-test',

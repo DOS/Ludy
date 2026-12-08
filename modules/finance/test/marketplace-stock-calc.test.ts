@@ -77,6 +77,27 @@ describe('computeMarketplaceStockPreview', () => {
       listings: [baseListing({ listingId: a.listingId, onHand: '11' }), b],
     });
     expect(p3.batchDigest).not.toBe(p1.batchDigest);
+
+    const pDisabledConn = computeMarketplaceStockPreview({
+      connectionId: connId,
+      legalEntityId: entityId,
+      platform: 'shopee',
+      stockWritebackEnabled: false,
+      providerEnabled: true,
+      listings: [a, b],
+    });
+    expect(pDisabledConn.batchDigest).not.toBe(p1.batchDigest);
+
+    const pDisabledProvider = computeMarketplaceStockPreview({
+      connectionId: connId,
+      legalEntityId: entityId,
+      platform: 'shopee',
+      stockWritebackEnabled: true,
+      providerEnabled: false,
+      listings: [a, b],
+    });
+    expect(pDisabledProvider.batchDigest).not.toBe(p1.batchDigest);
+    expect(pDisabledProvider.batchDigest).not.toBe(pDisabledConn.batchDigest);
   });
 
   it('raises fail-closed blockers for disabled writeback, negative stock, and unconfirmed orders', () => {

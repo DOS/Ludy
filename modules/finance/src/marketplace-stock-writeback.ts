@@ -323,7 +323,7 @@ export const marketplaceConnectionSetStockWriteback = defineCommand({
       .set({ stock_writeback_enabled: input.enabled })
       .where('org_id', '=', ctx.orgId)
       .where('id', '=', conn.id)
-      .execute();
+      .executeTakeFirst();
     ctx.audit({ connectionId: conn.id, enabled: input.enabled });
     return { connectionId: conn.id, stockWritebackEnabled: input.enabled };
   },
@@ -502,7 +502,7 @@ export const marketplaceStockListingSave = defineCommand({
         })
         .where('org_id', '=', ctx.orgId)
         .where('id', '=', existing.id)
-        .execute();
+        .executeTakeFirst();
       ctx.audit({ connectionId: conn.id, listingId: existing.id, itemId: item.id, enabled: input.enabled, safetyBuffer: input.safetyBuffer });
       return { id: existing.id, connectionId: conn.id, created: false };
     }
@@ -532,7 +532,7 @@ export const marketplaceStockListingSave = defineCommand({
         })
         .where('org_id', '=', ctx.orgId)
         .where('id', '=', existingByPlatform.id)
-        .execute();
+        .executeTakeFirst();
       ctx.audit({ connectionId: conn.id, listingId: existingByPlatform.id, itemId: item.id, enabled: input.enabled, safetyBuffer: input.safetyBuffer });
       return { id: existingByPlatform.id, connectionId: conn.id, created: false };
     }
@@ -912,7 +912,7 @@ async function rollupBatch(ctx: CommandContext, batchId: string): Promise<Market
     })
     .where('org_id', '=', ctx.orgId)
     .where('id', '=', batchId)
-    .execute();
+    .executeTakeFirst();
 
   return nextStatus;
 }
@@ -968,10 +968,23 @@ export const marketplaceStockPushBegin = defineCommand({
             .where('b.connection_id', '=', conn.id),
         ),
       )
-      .returning('pi.batch_id')
+      .returning(['pi.id', 'pi.batch_id'])
       .execute();
-    for (const batchId of new Set(swept.map((s) => s.batch_id))) {
-      await rollupBatch(ctx, batchId);
+    if (swept.length > 0) {
+      await ctx.trx
+        .updateTable('ludy_kernel.external_call')
+        .set({ state: 'ambiguous', error_kind: 'unknown', error_code: 'LOST_ANSWER', updated_at: ctx.now })
+        .where('org_id', '=', ctx.orgId)
+        .where(
+          'key',
+          'in',
+          swept.map((s) => `marketplace_stock_push:${s.id}`),
+        )
+        .where('state', 'in', ['started', 'ambiguous'])
+        .executeTakeFirst();
+      for (const batchId of new Set(swept.map((s) => s.batch_id))) {
+        await rollupBatch(ctx, batchId);
+      }
     }
 
     let nextQuery = ctx.trx
@@ -1020,14 +1033,21 @@ export const marketplaceStockPushBegin = defineCommand({
       .executeTakeFirst();
 
     if (!insertedCall) {
-      // Already attempted once: never blindly resend; mark ambiguous and roll up.
+      // Already attempted once: never blindly resend; mark both item and external_call ambiguous and roll up.
       await ctx.trx
         .updateTable('ludy_finance.marketplace_stock_push_item')
         .set({ status: 'ambiguous', error_code: 'CALL_ALREADY_STARTED', completed_at: ctx.now, updated_at: ctx.now })
         .where('org_id', '=', ctx.orgId)
         .where('id', '=', next.push_item_id)
         .where('status', '=', 'queued')
-        .execute();
+        .executeTakeFirst();
+      await ctx.trx
+        .updateTable('ludy_kernel.external_call')
+        .set({ state: 'ambiguous', error_kind: 'unknown', error_code: 'CALL_ALREADY_STARTED', updated_at: ctx.now })
+        .where('org_id', '=', ctx.orgId)
+        .where('key', '=', callKey)
+        .where('state', '=', 'started')
+        .executeTakeFirst();
       await rollupBatch(ctx, next.batch_id);
       return { action: 'none', reason: 'nothing' };
     }
@@ -1038,7 +1058,7 @@ export const marketplaceStockPushBegin = defineCommand({
       .where('org_id', '=', ctx.orgId)
       .where('id', '=', next.batch_id)
       .where('status', '=', 'queued')
-      .execute();
+      .executeTakeFirst();
 
     await ctx.trx
       .updateTable('ludy_finance.marketplace_stock_push_item')
@@ -1046,7 +1066,7 @@ export const marketplaceStockPushBegin = defineCommand({
       .where('org_id', '=', ctx.orgId)
       .where('id', '=', next.push_item_id)
       .where('status', '=', 'queued')
-      .execute();
+      .executeTakeFirst();
 
     ctx.audit({ connectionId: conn.id, batchId: next.batch_id, pushItemId: next.push_item_id });
     return {
@@ -1109,7 +1129,7 @@ export const marketplaceStockPushRecord = defineCommand({
       .where('org_id', '=', ctx.orgId)
       .where('id', '=', item.id)
       .where('status', '=', 'sending')
-      .execute();
+      .executeTakeFirst();
 
     if (input.outcome === 'succeeded') {
       await ctx.trx
@@ -1121,7 +1141,7 @@ export const marketplaceStockPushRecord = defineCommand({
         })
         .where('org_id', '=', ctx.orgId)
         .where('id', '=', item.listing_id)
-        .execute();
+        .executeTakeFirst();
     }
 
     const callSet =
@@ -1137,7 +1157,7 @@ export const marketplaceStockPushRecord = defineCommand({
       .where('org_id', '=', ctx.orgId)
       .where('key', '=', input.callKey)
       .where('state', 'in', ['started', 'ambiguous'])
-      .execute();
+      .executeTakeFirst();
 
     const batchStatus = await rollupBatch(ctx, item.batch_id);
     ctx.audit({ connectionId: input.connectionId, batchId: item.batch_id, pushItemId: item.id, outcome: input.outcome });

@@ -34,6 +34,7 @@ const suite = ADMIN ? describe : describe.skip;
 suite('marketplace stock write-back core (#7360)', () => {
   const dbName = `ludy_test_mpstock_${Date.now()}_${Math.floor(Math.random() * 1e6)}`;
   let adminUrl = '';
+  let workerPassword = '';
   let pool: pg.Pool;
   let db: Db;
   let rt: Runtime;
@@ -143,19 +144,19 @@ suite('marketplace stock write-back core (#7360)', () => {
 
     base.pathname = `/${dbName}`;
     adminUrl = base.toString();
-    await migrate(adminUrl, MIGRATIONS);
+    await migrate({ adminUrl, dir: MIGRATIONS });
     const pw = `pw_${randomUUID().replace(/-/g, '')}`;
-    await setRolePasswords(adminUrl, { app: pw, worker: pw });
+    workerPassword = pw;
+    await setRolePasswords(adminUrl, { ludy_app: pw, ludy_worker: pw });
 
     const appUrl = new URL(adminUrl);
     appUrl.username = 'ludy_app';
     appUrl.password = pw;
-    pool = createPool(appUrl.toString());
+    pool = createPool({ connectionString: appUrl.toString(), max: 4 });
     db = createDb(pool);
-    rt = new Runtime(db, {
+    rt = new Runtime(db, { manifests: TEST_MANIFESTS }).register({
       commands: [...kernelCommands, ...financeCommands],
-      queries: [...kernelQueries, ...financeQueries],
-      manifests: TEST_MANIFESTS,
+      queries: [...kernelQueries({ inboundDomain: null }), ...financeQueries],
     });
     broker = new CredentialVault([parseVaultKey(`test:${randomBytes(32).toString('base64')}`)]);
   }, 60_000);
@@ -396,7 +397,7 @@ suite('marketplace stock write-back core (#7360)', () => {
     // Verify org_purge removes marketplace_stock_push_item, marketplace_stock_push_batch, and marketplace_stock_listing cleanly.
     const workerUrl = new URL(adminUrl);
     workerUrl.username = 'ludy_worker';
-    workerUrl.password = (pool.options as { password?: string }).password ?? '';
+    workerUrl.password = workerPassword;
     await admin((c) =>
       c.query(
         `UPDATE ludy_kernel.tenant SET status = 'offboarding', offboarding_at = pg_catalog.now() - interval '40 days' WHERE org_id = $1`,

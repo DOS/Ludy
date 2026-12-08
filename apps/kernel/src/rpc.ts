@@ -6432,7 +6432,7 @@ export function createRpcHandler(
           inFinance(context, async (orgId, actor) => {
             const conns = await runtime.query<MarketplaceConnection[]>('finance.marketplace_connection.list', {}, { actor, orgId });
             const conn = conns.find((c) => c.id === input.connectionId);
-            const adapterId = conn?.provider.startsWith('marketplace_') ? conn.provider.slice('marketplace_'.length) : '';
+            const adapterId = conn?.provider?.startsWith('marketplace_') ? conn.provider.slice('marketplace_'.length) : '';
             const providerEnabled = (channels?.marketplaceStockWritebackProviders ?? []).includes(adapterId);
             return runtime.query<MarketplaceStockPreview>('finance.marketplace_stock.preview', { ...input, providerEnabled }, { actor, orgId });
           }),
@@ -6442,7 +6442,7 @@ export function createRpcHandler(
             await requireOwnerOrAdmin(context, 'Chỉ chủ sở hữu hoặc quản trị viên mới xác nhận đẩy tồn kho lên sàn');
             const conns = await runtime.query<MarketplaceConnection[]>('finance.marketplace_connection.list', {}, { actor, orgId });
             const conn = conns.find((c) => c.id === input.connectionId);
-            const adapterId = conn?.provider.startsWith('marketplace_') ? conn.provider.slice('marketplace_'.length) : '';
+            const adapterId = conn?.provider?.startsWith('marketplace_') ? conn.provider.slice('marketplace_'.length) : '';
             const providerEnabled = (channels?.marketplaceStockWritebackProviders ?? []).includes(adapterId);
             const { idempotencyKey, ...rest } = input;
             return runtime.execute<MarketplaceStockPushQueuedResult>('finance.marketplace_stock.push_queue', { ...rest, providerEnabled }, { actor, orgId, ...(idempotencyKey ? { idempotencyKey } : {}) });

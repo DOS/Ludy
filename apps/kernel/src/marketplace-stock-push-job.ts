@@ -112,12 +112,11 @@ export async function runMarketplaceStockPush(
         failed += 1;
         continue;
       }
-      credential = String(
-        deps.broker.open(
-          { keyId: sealed.keyId, envelope: Buffer.from(sealed.envelope, 'base64') },
-          { orgId: job.orgId, provider: sealed.provider, externalAccountId: sealed.externalAccountId },
-        ),
+      const opened = deps.broker.open(
+        { keyId: sealed.keyId, envelope: Buffer.from(sealed.envelope, 'base64') },
+        { orgId: job.orgId, provider: sealed.provider, externalAccountId: sealed.externalAccountId },
       );
+      credential = typeof opened === 'string' ? opened : String(opened);
     } catch (error) {
       if (error instanceof DomainError && (error.code === 'CHANNEL_OWNER_LEFT' || error.code === 'CHANNEL_NOT_ACTIVE')) {
         if (error.code === 'CHANNEL_OWNER_LEFT') {
@@ -144,7 +143,23 @@ export async function runMarketplaceStockPush(
         stoppedReason = 'credentials';
         break;
       }
-      throw error;
+      // Failed before any external send: record failed cleanly so item never stays stuck in `sending`.
+      await deps.runtime.execute(
+        'finance.marketplace_stock.push_record',
+        {
+          connectionId: job.connectionId,
+          pushItemId: begun.pushItemId,
+          callKey: begun.callKey,
+          outcome: 'failed',
+          errorCode: 'CREDENTIAL_OPEN_FAILED',
+          providerRequestId: null,
+        },
+        options,
+      );
+      processed += 1;
+      failed += 1;
+      stoppedReason = 'credentials';
+      break;
     }
 
     if (writer.minSpacingMs > 0 && lastSendAt > 0) {

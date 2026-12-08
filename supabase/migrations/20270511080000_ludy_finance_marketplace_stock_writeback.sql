@@ -223,7 +223,7 @@ CREATE POLICY marketplace_stock_push_item_update ON ludy_finance.marketplace_sto
 -- ---------------------------------------------------------------------------
 -- 5. Dedicated egress-allowlisted worker queue for stock write-back pushes
 -- ---------------------------------------------------------------------------
-SELECT ludy_jobs.create_queue('finance-marketplace-stock-push', '{"policy":"exclusive","deadLetter":"kernel-job.dlq"}'::jsonb);
+SELECT ludy_jobs.create_queue('finance-marketplace-stock-push', '{"policy":"standard","deadLetter":"kernel-job.dlq"}'::jsonb);
 
 -- ---------------------------------------------------------------------------
 -- 6. Restate ludy_kernel.org_purge to delete stock write-back rows before marketplace_connection and stock_item
