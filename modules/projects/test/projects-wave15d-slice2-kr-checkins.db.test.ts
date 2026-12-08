@@ -346,7 +346,7 @@ suite('Projects Wave 15D Slice 2: Objective -> KR Hierarchy, Key Task Links & We
     expect(memberGoal?.links.some((l) => l.projectId === privProjId)).toBe(false);
 
     // Board filtered by goalId returns only t1 and t2 (excludes unlinked t3)
-    const board = await query<ProjectBoard>(owner.userId, org.orgId, 'projects.project.board', {
+    const board = await query<ProjectBoard>(owner.userId, org.orgId, 'projects.board', {
       projectId: orgProjId,
       goalId,
     });
