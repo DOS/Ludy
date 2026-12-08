@@ -611,28 +611,64 @@ const foldForRedactionMark = (text: string): string =>
     .replace(/\s+/gu, ' ')
     .replace(BRACKET_OPEN_RE, '[')
     .replace(BRACKET_CLOSE_RE, ']');
-// A bracket pair that opens with the mark's fixed words, whatever the kind text holds (a Cyrillic letter in "email", a kind that is not one of ours): it reads as a mark, so it is counted as one. At most 60 characters between the
-// brackets and none of them a bracket, so the scan is linear.
-const MARK_LIKE_RE = /\[đã ẩn:[^[\]]{0,60}\]/giu;
-const countPrefixMarks = (folded: string): number => (folded.match(MARK_LIKE_RE) ?? []).length;
-// The marks the redaction writes, exactly, on the folded text: `[đã ẩn: email]` and the others of REDACTION_MARK_BY_KIND.
-const countKnownMarks = (folded: string): number => {
+// Confusable homoglyphs mapped to their ASCII skeleton letters and colon (#7635), so look-alike characters inside `[đã ẩn:` and known kind labels fold cleanly.
+const REDACTION_CONFUSABLES: Readonly<Record<string, string>> = Object.freeze({
+  '\u0111': 'd', '\u00f0': 'd', '\u0256': 'd', '\u0501': 'd', '\u0434': 'd', '\u03b4': 'd',
+  '\u0430': 'a', '\u03b1': 'a', '\u0251': 'a',
+  '\u043d': 'n', '\u043f': 'n', '\u0578': 'n', '\u03bd': 'n', '\u019e': 'n', '\u0273': 'n',
+  '\u02d0': ':', '\u02f8': ':', '\u0589': ':', '\u05c3': ':', '\u2236': ':', '\ua789': ':', '\ufe13': ':', '\ufe55': ':', '\uff1a': ':',
+  '\u0435': 'e', '\u03b5': 'e',
+  '\u043e': 'o', '\u03bf': 'o',
+  '\u0441': 'c', '\u03f2': 'c',
+  '\u0456': 'i', '\u03b9': 'i', '\u0131': 'i',
+  '\u043c': 'm', '\u03bc': 'm',
+  '\u0442': 't', '\u03c4': 't',
+  '\u0440': 'p', '\u03c1': 'p',
+  '\u04bb': 'h',
+  '\u0455': 's',
+  '\u04cf': 'l', '\u217c': 'l',
+  '\u043a': 'k', '\u03ba': 'k',
+  '\u03c5': 'u',
+});
+const REDACTION_CONFUSABLE_RE = new RegExp(`[${Object.keys(REDACTION_CONFUSABLES).join('')}]`, 'gu');
+// Skeleton form applied after `foldForRedactionMark` (#7635): NFD, strip combining marks, lowercase, then fold confusable homoglyphs to ASCII.
+const foldRedactionSkeleton = (folded: string): string =>
+  folded
+    .normalize('NFD')
+    .replace(/\p{Mn}/gu, '')
+    .toLowerCase()
+    .replace(REDACTION_CONFUSABLE_RE, (ch) => REDACTION_CONFUSABLES[ch] ?? ch);
+// A bracket pair that opens with the mark's fixed words on the skeleton, whatever the kind text holds (a Cyrillic letter in "email", a confusable letter in "[đã ẩn:", a kind that is not one of ours):
+// it reads as a mark, so it is counted as one. At most 60 characters between the brackets and none of them a bracket, so the scan is linear.
+const MARK_LIKE_SKELETON_RE = /\[da an:[^[\]]{0,60}\]/gu;
+const countPrefixMarks = (skeleton: string): number => (skeleton.match(MARK_LIKE_SKELETON_RE) ?? []).length;
+const countMarkOccurrences = (skeleton: string, mark: string): number => {
   let count = 0;
-  for (const mark of Object.values(REDACTION_MARK_BY_KIND)) {
-    for (let at = folded.indexOf(mark); at >= 0; at = folded.indexOf(mark, at + mark.length)) count += 1;
-  }
+  for (let at = skeleton.indexOf(mark); at >= 0; at = skeleton.indexOf(mark, at + mark.length)) count += 1;
   return count;
 };
+// Computed lazily because REDACTION_MARK_BY_KIND is declared later in this module.
+let cachedKnownMarkSkeletons: readonly string[] | undefined;
+const knownMarkSkeletons = (): readonly string[] => {
+  cachedKnownMarkSkeletons ??= Object.values(REDACTION_MARK_BY_KIND).map((mark) => foldRedactionSkeleton(foldForRedactionMark(mark)));
+  return cachedKnownMarkSkeletons;
+};
 /**
- * Whether a line or a speaker label made of `to` holds more redaction marks than the texts `from` it was made of (#7630), counted two ways on the folded form, and refused if either rises: the pairs that open with the
- * fixed words `[đã ẩn:` whatever the kind text holds (a Cyrillic letter in "email", a colon written after "ẩn"), and the exact marks of the kinds the redaction writes (a word fix that turns `[đã ẩn: Crôp]` into
- * `[đã ẩn: email]`). The redaction writes the marks: a correction, a merge, a rename or a word fix that raises either count has typed one in (a bracket pair around "email", or the two halves of a mark joined). A write
- * that keeps or lowers both is fine. The import and `draft_store` paths write whole drafts and are not checked: a redacted export that is brought back legitimately carries marks. Swapping one real kind for another is not seen.
+ * Whether a line or a speaker label made of `to` holds more redaction marks than the texts `from` it was made of (#7630, #7635), counted on the confusables-folded skeleton and refused if either rises:
+ * the pairs that open with the fixed words `[đã ẩn:` (including confusable look-alike letters, tone-stripped forms, and look-alike colons) whatever the kind text holds, and the per-kind multiset of
+ * known marks from `REDACTION_MARK_BY_KIND` (so relabeling or swapping one kind for another, such as `[đã ẩn: email]` to `[đã ẩn: CCCD]`, or turning `[đã ẩn: Crôp]` into `[đã ẩn: email]`, raises that
+ * kind's count and is refused). The redaction writes the marks: a correction, a merge, a rename or a word fix that raises the prefix count or any known kind's count has forged or relabeled a mark. A
+ * write that keeps or lowers every count (moving, keeping, dropping, or merging existing marks of the same kinds) is fine. The import and `draft_store` paths write whole drafts and are not checked: a
+ * redacted export that is brought back legitimately carries marks.
  */
 export const raisesRedactionMarks = (from: readonly string[], to: string): boolean => {
-  const folded = from.map(foldForRedactionMark);
-  const next = foldForRedactionMark(to);
-  return countPrefixMarks(next) > folded.reduce((sum, text) => sum + countPrefixMarks(text), 0) || countKnownMarks(next) > folded.reduce((sum, text) => sum + countKnownMarks(text), 0);
+  const fromSkeletons = from.map((text) => foldRedactionSkeleton(foldForRedactionMark(text)));
+  const nextSkeleton = foldRedactionSkeleton(foldForRedactionMark(to));
+  if (countPrefixMarks(nextSkeleton) > fromSkeletons.reduce((sum, text) => sum + countPrefixMarks(text), 0)) return true;
+  for (const mark of knownMarkSkeletons()) {
+    if (countMarkOccurrences(nextSkeleton, mark) > fromSkeletons.reduce((sum, text) => sum + countMarkOccurrences(text, mark), 0)) return true;
+  }
+  return false;
 };
 const zTranscriptWord = z.string().trim().min(1).max(TRANSCRIPT_WORD_MAX);
 export const zTranscriptWordMatchesInput = z.strictObject({ meetingId: zId, from: zTranscriptWord });

@@ -3343,5 +3343,400 @@
       "inputSchemaSha256": "5e8ff3802068abc96483791b75e5171c14b6662a72688290aa2ffb14540d400f",
       "outputSchemaSha256": "da1eda2ad6c1543eaca68361798dac2c9b3231879be32c09b34b095f90473d9d"
     }
+  ],
+  "member_private": [
+    {
+      "name": "ludy_about",
+      "module": null,
+      "writeScope": null,
+      "annotations": {
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false
+      },
+      "inputProperties": [],
+      "required": [],
+      "inputSchemaSha256": "99334726611ccf58a148b0814696bfa6fe08c1b2d027e946beccf5a74331c9aa",
+      "outputSchemaSha256": "d301eb16a8bcbb00835951681a21bebadf33878d3f33555ab362d7a6d430a697"
+    },
+    {
+      "name": "ludy_conversation",
+      "module": null,
+      "writeScope": null,
+      "annotations": {
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false
+      },
+      "inputProperties": [
+        "beforeSeq",
+        "conversationId",
+        "limit"
+      ],
+      "required": [
+        "conversationId"
+      ],
+      "inputSchemaSha256": "383e476c5674e7731d426224ebbcd7f506d4a257d761c67334389b1d355eaa47",
+      "outputSchemaSha256": "917fba6deea82332b5f48bb2273c7de7fb3c7d2f8886476c3948d8f14f33758d"
+    },
+    {
+      "name": "ludy_conversations_list",
+      "module": null,
+      "writeScope": null,
+      "annotations": {
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false
+      },
+      "inputProperties": [
+        "assignee",
+        "before",
+        "connectionId",
+        "intent",
+        "kind",
+        "limit",
+        "status"
+      ],
+      "required": [],
+      "inputSchemaSha256": "2a59242fb9f4cb99b18c522620c34db9fc0d0334fec50fbe7d87c72d74c2760f",
+      "outputSchemaSha256": "f56cc16352cc08bae3be40bef6fb9c30f8ec021f0d749561e73540b5de97990a"
+    },
+    {
+      "name": "ludy_deal",
+      "module": "crm",
+      "writeScope": null,
+      "annotations": {
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false
+      },
+      "inputProperties": [
+        "dealId"
+      ],
+      "required": [
+        "dealId"
+      ],
+      "inputSchemaSha256": "6e8e6a13ab284a95ae3d0fe883d90efc6d76c45e6ba481749ab6588f8407f5cd",
+      "outputSchemaSha256": "f31271478fb1840932f06a59d4a9f8f31a8069ac54f3afa74345910e1ba384e5"
+    },
+    {
+      "name": "ludy_deals_list",
+      "module": "crm",
+      "writeScope": null,
+      "annotations": {
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false
+      },
+      "inputProperties": [
+        "cursor",
+        "limit",
+        "partyId",
+        "stageId",
+        "status"
+      ],
+      "required": [],
+      "inputSchemaSha256": "bd3e1b892f5f8d7c0c53b2b171b2cccefe08ae22d7e6a2dc4987d3932e5ee764",
+      "outputSchemaSha256": "30a72c6bbbf26e98f677b743862955ca94eb9ca553652f3504a8f789d4660614"
+    },
+    {
+      "name": "ludy_finance_cash_forecast",
+      "module": "finance",
+      "writeScope": null,
+      "annotations": {
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false
+      },
+      "inputProperties": [],
+      "required": [],
+      "inputSchemaSha256": "99334726611ccf58a148b0814696bfa6fe08c1b2d027e946beccf5a74331c9aa",
+      "outputSchemaSha256": "c5f3b5689dfae1911589302a5df020ff4e8ca71d2ba5a22dea4fb79f9574c7cf"
+    },
+    {
+      "name": "ludy_finance_month_close",
+      "module": "finance",
+      "writeScope": null,
+      "annotations": {
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false
+      },
+      "inputProperties": [
+        "month"
+      ],
+      "required": [
+        "month"
+      ],
+      "inputSchemaSha256": "1eba60c0f7f5bd8d55a4595716450d056425a312d34b12779a1f80d764caf588",
+      "outputSchemaSha256": "230305e0cba856ee56f37e549868b6bf8420b6ccc46aba51616d64972411f213"
+    },
+    {
+      "name": "ludy_finance_open_balances",
+      "module": "finance",
+      "writeScope": null,
+      "annotations": {
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false
+      },
+      "inputProperties": [
+        "limit",
+        "side"
+      ],
+      "required": [
+        "side"
+      ],
+      "inputSchemaSha256": "a77754ceee759775296d9c12a9cae65f91207cbd00f3eddad28bc244d230b718",
+      "outputSchemaSha256": "d5719a5d35a56fd9e231611d502d2ccb764c265358f3a0d1b9a747cdad481dd0"
+    },
+    {
+      "name": "ludy_finance_overview",
+      "module": "finance",
+      "writeScope": null,
+      "annotations": {
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false
+      },
+      "inputProperties": [
+        "range"
+      ],
+      "required": [],
+      "inputSchemaSha256": "667786bbbe7175ef5e2a4507421c75e8f58af72f082dc66ef384e26a201a13e0",
+      "outputSchemaSha256": "2dd1812b9467a22f2a5c83f9fa09c8668dd401cbc94735c8bd241b57a4523954"
+    },
+    {
+      "name": "ludy_invoices_list",
+      "module": "finance",
+      "writeScope": null,
+      "annotations": {
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false
+      },
+      "inputProperties": [
+        "direction",
+        "limit",
+        "since"
+      ],
+      "required": [],
+      "inputSchemaSha256": "5c75716ecad0bc343a71b92538cb28feb5fbdfe365fce617cda1cd7b6a854b6e",
+      "outputSchemaSha256": "ac2d27d6248c18b4642b1ce7933ad3c3f65cc05e883ad9efff98af9368afd7b6"
+    },
+    {
+      "name": "ludy_order_shipments",
+      "module": null,
+      "writeScope": null,
+      "annotations": {
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false
+      },
+      "inputProperties": [
+        "orderId"
+      ],
+      "required": [
+        "orderId"
+      ],
+      "inputSchemaSha256": "d47fb08f58dc82be59b2e4750ae838a57384d57954e8bf1e8438beeed0b89fe0",
+      "outputSchemaSha256": "ec23220e5fd6f64870981f5b46e311c61b8629e43120252fda236ae3e61dcdba"
+    },
+    {
+      "name": "ludy_parties_list",
+      "module": null,
+      "writeScope": null,
+      "annotations": {
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false
+      },
+      "inputProperties": [
+        "kind",
+        "limit"
+      ],
+      "required": [],
+      "inputSchemaSha256": "a32d041c74b91f25d93a64bcee1d46a79b8e99b3cf29c352f1f3b87cfcd2b9a9",
+      "outputSchemaSha256": "09dd1ac32c1cd3196a1cfdc8257fb0d97858980c9b57b7abf5ae69c646826744"
+    },
+    {
+      "name": "ludy_payment_reminder_draft",
+      "module": "finance",
+      "writeScope": null,
+      "annotations": {
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false
+      },
+      "inputProperties": [
+        "partyId"
+      ],
+      "required": [
+        "partyId"
+      ],
+      "inputSchemaSha256": "bc3032a55ee8edec2359d151fe8e739bd5e8dfcd0a52fd023465dcb5a2d51b61",
+      "outputSchemaSha256": "11c425919ca033fea477011378c7ab899c01466bf1666da782cdde2ba13fe1ba"
+    },
+    {
+      "name": "ludy_quote",
+      "module": "crm",
+      "writeScope": null,
+      "annotations": {
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false
+      },
+      "inputProperties": [
+        "quoteId"
+      ],
+      "required": [
+        "quoteId"
+      ],
+      "inputSchemaSha256": "f21ff351883f84827ca1fe85f61626069e524c2357ffdfc00d2e0064b9ea6da6",
+      "outputSchemaSha256": "a7048adb1cafcad29837540142d071235c20dc88fb82d47b7c9a29135857aef6"
+    },
+    {
+      "name": "ludy_quotes_list",
+      "module": "crm",
+      "writeScope": null,
+      "annotations": {
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false
+      },
+      "inputProperties": [
+        "cursor",
+        "dealId",
+        "limit",
+        "partyId",
+        "status"
+      ],
+      "required": [],
+      "inputSchemaSha256": "941c00cda13b87d184a5a97ef952355abf1a30677bfcd680bfc27173f279a947",
+      "outputSchemaSha256": "8a89cd445b358a606782524b379d2cd3a70f730081130b83308cf6cb6b575ce9"
+    },
+    {
+      "name": "ludy_sales_order",
+      "module": "crm",
+      "writeScope": null,
+      "annotations": {
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false
+      },
+      "inputProperties": [
+        "orderId"
+      ],
+      "required": [
+        "orderId"
+      ],
+      "inputSchemaSha256": "7bb272652e21d5b3940df424a525b2dd0191e5cc09ce0cf4d4b4b685135216c3",
+      "outputSchemaSha256": "04d82036147e6b13530fa9c9e526aeaf885b211dd0980e1c07801138113bade0"
+    },
+    {
+      "name": "ludy_sales_orders_list",
+      "module": "crm",
+      "writeScope": null,
+      "annotations": {
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false
+      },
+      "inputProperties": [
+        "cursor",
+        "dealId",
+        "limit",
+        "partyId",
+        "status"
+      ],
+      "required": [],
+      "inputSchemaSha256": "bcd985464cc7f4889ae00395a1a1be316114baf834690f92d50300093430a628",
+      "outputSchemaSha256": "5a9fc5ac17f1cebf38b083eef62283ed37c60e0650483eb953896b679efe2fe0"
+    },
+    {
+      "name": "ludy_signals",
+      "module": null,
+      "writeScope": null,
+      "annotations": {
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false
+      },
+      "inputProperties": [],
+      "required": [],
+      "inputSchemaSha256": "99334726611ccf58a148b0814696bfa6fe08c1b2d027e946beccf5a74331c9aa",
+      "outputSchemaSha256": "5cc475c5f674ec9a91568b4a60cd35c7de0a8871deecdd9cd568ee270dee6805"
+    },
+    {
+      "name": "ludy_social_channels_list",
+      "module": "social",
+      "writeScope": null,
+      "annotations": {
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false
+      },
+      "inputProperties": [],
+      "required": [],
+      "inputSchemaSha256": "99334726611ccf58a148b0814696bfa6fe08c1b2d027e946beccf5a74331c9aa",
+      "outputSchemaSha256": "ad337b8228f6646e8add07547638c893d7cacbb6b9d5d8d7ed02e30ac3e402fd"
+    },
+    {
+      "name": "ludy_social_posts_list",
+      "module": "social",
+      "writeScope": null,
+      "annotations": {
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false
+      },
+      "inputProperties": [
+        "connectionId",
+        "from",
+        "limit",
+        "status",
+        "to"
+      ],
+      "required": [],
+      "inputSchemaSha256": "bc9c3598bb45577b72d33958eacb8bdfe28a4050176402407cee2825155c70bd",
+      "outputSchemaSha256": "68d0236ac7e1c7d847c454bcd34f9513028bf1704c48e2d6d315941d3bafd6fb"
+    },
+    {
+      "name": "ludy_social_review_queue",
+      "module": "social",
+      "writeScope": null,
+      "annotations": {
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false
+      },
+      "inputProperties": [
+        "limit"
+      ],
+      "required": [],
+      "inputSchemaSha256": "5e8ff3802068abc96483791b75e5171c14b6662a72688290aa2ffb14540d400f",
+      "outputSchemaSha256": "da1eda2ad6c1543eaca68361798dac2c9b3231879be32c09b34b095f90473d9d"
+    }
   ]
 }

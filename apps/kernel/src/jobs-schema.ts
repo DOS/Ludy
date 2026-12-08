@@ -132,6 +132,8 @@ export const QUEUES = {
   misaAmisPush: 'finance-misa-amis-push',
   // Created by the ads core migration (20261115120000): an ad account's sync (ADR-0040, #2217).
   adsSync: 'ads-sync',
+  // Created by the automatic Boost queue migration (20270512140000): one stately job per org, dispatched by the hourly ads sweep (#6832).
+  adsAutoboost: 'ads-autoboost',
   // Created by the email core migration (20270412070000): the sweep of the sender domain checks, no data (email plan 3.4, #540).
   emailDomainCheck: 'email-domain-check',
   // Created by the conversations migration (20261118120000): a reply or a hide of the conversation core, ids only in its data (#2303).
@@ -316,6 +318,8 @@ const QUEUE_EGRESS: { readonly [Q in QueueName]: JobEgress } = {
   // The ad platform adapters (channels.adPlatforms, @ludy/ad-platform): the offline sandbox reaches nothing, the real ones
   // (Meta from A2, #2218) the host of their platform, each through its own host-bound fetch.
   [QUEUES.adsSync]: ['provider:ad_platform'],
+  // Automatic Boost per-org sweep (#6832): reads due rules, Social candidates and waiting posts, and runs ads.autoboost.run_one / kernel.proposal.request_system through the runtime; reaches no external host directly (launches reach the platform via QUEUES.adsLaunch).
+  [QUEUES.adsAutoboost]: 'none',
   // The sender domain check reads TXT records through the DNS reader that rides the mail dependency (deps.mail.dns, @ludy/mail): resolver lookups only, no HTTP.
   [QUEUES.emailDomainCheck]: ['provider:mail'],
   // The platform's reply and hide calls of the conversation core, through the publishers' conversation adapters (the offline sandbox reaches nothing).
@@ -383,6 +387,7 @@ export function queueEgress(queue: string): JobEgress {
 const QUEUE_POLICIES: Partial<Record<QueueName, 'stately' | 'exclusive'>> = {
   [QUEUES.agentWake]: 'stately',
   [QUEUES.adsSync]: 'stately',
+  [QUEUES.adsAutoboost]: 'stately',
   [QUEUES.emailDomainCheck]: 'stately',
   [QUEUES.mcpWake]: 'stately',
   [QUEUES.meetingHook]: 'stately',

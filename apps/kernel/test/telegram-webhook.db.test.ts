@@ -713,7 +713,7 @@ suite('the Telegram bot chats webhook on PostgreSQL (#3132)', () => {
     const kept = update('Tin cũ để xóa theo thời hạn', { chat: 1502, messageId: 133 });
     expect((await post(app, hookB, kept, signed(hookB))).status).toBe(200);
     await intake();
-    await rows("UPDATE ludy_kernel.conversation SET last_message_at = now() - interval '30 months', last_inbound_at = now() - interval '30 months' WHERE org_id = $1 AND external_thread_id = '1502'", [b.orgId]);
+    await rows("UPDATE ludy_kernel.conversation SET status = 'resolved', resolved_at = now() - interval '30 months', last_message_at = now() - interval '30 months', last_inbound_at = now() - interval '30 months' WHERE org_id = $1 AND external_thread_id = '1502'", [b.orgId]);
     await rows("UPDATE ludy_kernel.conversation_message SET received_at = now() - interval '30 months', sent_at = now() - interval '30 months' WHERE org_id = $1 AND body = 'Tin cũ để xóa theo thời hạn'", [b.orgId]);
     const purged = await worker.execute<{ threads: number }>('kernel.conversation.purge_expired', { limit: 10 }, { actor: { type: 'system', component: 'conversations' }, orgId: b.orgId });
     expect(purged.threads).toBe(1);
