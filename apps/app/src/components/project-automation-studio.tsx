@@ -1389,7 +1389,12 @@ export function ProjectAutomationStudio({
                                 updateConditionRow(row.id, {
                                   field: nextField,
                                   op: nextOp,
-                                  value: nextField === 'goal_health' ? 'at_risk' : '',
+                                  value:
+                                    nextField === 'goal_health'
+                                      ? nextOp === 'in' || nextOp === 'not_in'
+                                        ? 'at_risk, off_track'
+                                        : 'at_risk'
+                                      : '',
                                 });
                               }}
                             >

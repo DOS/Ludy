@@ -69,19 +69,30 @@ function emptyRuleAction(
   overrides: Partial<{
     type: ProjectAutomationRuleDraftFacts extends never
       ? never
-      : 'set_priority' | 'add_label' | 'assign_member' | 'emit_webhook' | 'wake_mcp_agent' | 'set_column' | 'create_task';
+      :
+          | 'set_priority'
+          | 'set_status'
+          | 'add_label'
+          | 'assign_member'
+          | 'emit_webhook'
+          | 'wake_mcp_agent'
+          | 'set_column'
+          | 'create_task'
+          | 'notify_member';
+    status: 'todo' | 'in_progress' | 'waiting' | 'in_review' | 'done' | 'cancelled' | null;
     columnId: string | null;
     priority: 'urgent' | 'high' | 'medium' | 'low' | 'none' | null;
     userId: string | null;
     labelId: string | null;
     taskTitle: string | null;
+    notifyTarget: 'assignee' | 'creator' | 'project_owner' | 'specific_member' | null;
     webhookUrl: string | null;
     grantId: string | null;
   }> = {},
 ) {
   return {
     type: overrides.type ?? 'set_priority',
-    status: null,
+    status: overrides.status ?? null,
     columnId: overrides.columnId ?? null,
     priority: overrides.priority ?? null,
     userId: overrides.userId ?? null,
@@ -96,7 +107,7 @@ function emptyRuleAction(
     templateId: null,
     subtaskTitles: null,
     taskTitle: overrides.taskTitle ?? null,
-    notifyTarget: null,
+    notifyTarget: overrides.notifyTarget ?? null,
     webhookUrl: overrides.webhookUrl ?? null,
     grantId: overrides.grantId ?? null,
   };

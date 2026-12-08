@@ -680,7 +680,7 @@ function evaluateRuleConditions(
 
   const effectiveOverdueDays =
     overdueDays ??
-    (task !== null && task.due !== null ? Math.max(0, Math.floor((now.getTime() - new Date(task.due).getTime()) / DAY_MS)) : null);
+    (task && task.due !== null ? Math.max(0, Math.floor((now.getTime() - new Date(task.due).getTime()) / DAY_MS)) : null);
 
   for (const cond of conditions) {
     if (cond.field === 'goal_health') {
