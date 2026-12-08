@@ -10014,9 +10014,9 @@ export const vi = {
       needAudience: 'Hãy đánh dấu ô ở trên để xác nhận cả công ty được đọc bước tiếp theo và ghi chú.',
       save: 'Lưu vào cơ hội',
       saveWill: {
-        both: 'Khi lưu, Ludy tạo một việc từ bước tiếp theo và ghi chú thành phần mô tả của việc đó.',
-        step: 'Khi lưu, Ludy tạo một việc từ bước tiếp theo.',
-        note: 'Khi lưu, Ludy tạo việc "Ghi chú sau cuộc họp" có ghi chú làm phần mô tả.',
+        both: 'Khi lưu, {brand} tạo một việc từ bước tiếp theo và ghi chú thành phần mô tả của việc đó.',
+        step: 'Khi lưu, {brand} tạo một việc từ bước tiếp theo.',
+        note: 'Khi lưu, {brand} tạo việc "Ghi chú sau cuộc họp" có ghi chú làm phần mô tả.',
         reminders: 'Lưu cũng đóng các nhắc việc theo dõi của cơ hội này (đã lâu không có thay đổi, đã quá ngày dự kiến chốt), nếu đang có.',
       },
       dropped: '{count, plural, other {Các kiểm tra đã bỏ # phần Vy viết vì không khớp với biên bản; bạn có thể tự viết phần đó.}}',

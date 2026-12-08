@@ -9,6 +9,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { DealUpdateStatus } from '@ludy/kernel-contract';
 import { en } from '../src/i18n/messages/en.ts';
 import { vi as viMessages } from '../src/i18n/messages/vi.ts';
+import { brandName } from '../src/i18n/brand.ts';
 import { catalog } from '../src/i18n/runtime.ts';
 
 const client = vi.hoisted(() => ({ current: null as unknown as import('@tanstack/react-query').QueryClient }));
@@ -96,18 +97,21 @@ describe('MeetingDealUpdate', () => {
           {node}
         </IntlProvider>,
       );
+    // The catalog is filled with the product name at runtime ({brand}), so the raw message is compared after the same fill.
+    const filled = (message: string) => message.replaceAll('{brand}', brandName());
     const both = view(<SaveWill step note />);
     expect(both).toContain('data-testid="deal-update-will"');
-    expect(both).toContain(en.meetings.dealUpdate.saveWill.both);
-    expect(both).toContain(en.meetings.dealUpdate.saveWill.reminders);
-    expect(view(<SaveWill step note={false} />)).toContain(en.meetings.dealUpdate.saveWill.step);
+    expect(both).toContain(filled(en.meetings.dealUpdate.saveWill.both));
+    expect(both).toContain(filled(en.meetings.dealUpdate.saveWill.reminders));
+    expect(view(<SaveWill step note={false} />)).toContain(filled(en.meetings.dealUpdate.saveWill.step));
     // A note alone becomes a task of its own with fixed words for the title, and the screen names it (the quotes are escaped in markup).
     const noteOnly = view(<SaveWill step={false} note />);
     expect(noteOnly).toContain('Ghi chú sau cuộc họp');
-    expect(noteOnly).toContain(en.meetings.dealUpdate.saveWill.reminders);
+    expect(noteOnly).toContain(filled(en.meetings.dealUpdate.saveWill.reminders));
     // Nothing to save, nothing said.
     expect(view(<SaveWill step={false} note={false} />)).toBe('');
-    expect(view(<SaveWill step note />, 'vi')).toContain(viMessages.meetings.dealUpdate.saveWill.both);
+    expect(view(<SaveWill step note />, 'vi')).toContain(filled(viMessages.meetings.dealUpdate.saveWill.both));
+    expect(both).not.toContain('{brand}');
     // The card shows it only once there is a text: the empty form says nothing about a save.
     expect(render(STATUS)).not.toContain('data-testid="deal-update-will"');
   });

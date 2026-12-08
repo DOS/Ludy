@@ -10013,9 +10013,9 @@ export const en = {
       needAudience: 'Tick the box above to confirm that everyone in the organization may read the step and the note.',
       save: 'Save to the deal',
       saveWill: {
-        both: 'When you save, Ludy creates a task from the next step and the note becomes the description of that task.',
-        step: 'When you save, Ludy creates a task from the next step.',
-        note: 'When you save, Ludy creates the task "Ghi chú sau cuộc họp" (note after the meeting) with the note as its description.',
+        both: 'When you save, {brand} creates a task from the next step and the note becomes the description of that task.',
+        step: 'When you save, {brand} creates a task from the next step.',
+        note: 'When you save, {brand} creates the task "Ghi chú sau cuộc họp" (note after the meeting) with the note as its description.',
         reminders: 'Saving also closes the follow-up reminders of this deal (gone quiet, expected closing day passed), if there are any.',
       },
       dropped: '{count, plural, one {The checks removed # part that Vy wrote because it did not match the minutes; you can write it yourself.} other {The checks removed # parts that Vy wrote because they did not match the minutes; you can write them yourself.}}',
