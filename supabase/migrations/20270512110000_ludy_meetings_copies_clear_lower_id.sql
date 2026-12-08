@@ -138,3 +138,47 @@ UPDATE ludy_kernel.task t
           THEN (pg_catalog.lower(t.source_ref ->> 'id'))::uuid
         END
    );
+
+-- The same notes whose meeting is still there but was redacted (meetings.transcript.redact) or had its drafts shredded (meetings.retention.shred, kind draft, applied) before this step: the definer of that time compared the id in lower
+-- case and missed them, so they still hold the text of the meeting as it was. Cleared when the org's own audit log has such a row for that meeting dated after the task was made (a redaction or shred before the task was made
+-- could not have left this text in it). The audit rows are read in the org of the task; the cast is CASE-guarded; a repeat changes nothing (the note is gone, or the task is no longer an upper-case-id deal-update note).
+-- migration-lint: cross-module backfill of #7590 for deal-update task descriptions whose meetings were redacted or draft-shredded before this step and whose source id was written in upper case
+UPDATE ludy_kernel.task t
+   SET description = NULL,
+       source_ref = t.source_ref - 'noteFromSource'
+ WHERE pg_catalog.jsonb_typeof(t.source_ref) = 'object'
+   AND t.source_ref ->> 'type' = 'meetings.meeting'
+   AND t.source_ref ->> 'id' ~ '^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$'
+   AND t.source_ref ->> 'id' <> pg_catalog.lower(t.source_ref ->> 'id')
+   AND t.description IS NOT NULL
+   AND (
+     (t.source_ref -> 'noteFromSource') = 'true'::jsonb
+     OR (
+       NOT (t.source_ref ? 'noteFromSource')
+       AND t.revision = 1
+       AND t.assignee_position_id IS NULL
+       AND t.parent_task_id IS NULL
+       AND NOT EXISTS (
+         SELECT 1 FROM ludy_projects.project_task pt
+          WHERE pt.org_id = t.org_id AND pt.task_id = t.id
+       )
+       AND NOT EXISTS (
+         SELECT 1 FROM ludy_projects.project_triage_item ti
+          WHERE ti.org_id = t.org_id AND ti.accepted_task_id = t.id
+       )
+     )
+   )
+   AND EXISTS (
+     SELECT 1 FROM ludy_kernel.audit_event a
+      WHERE a.org_id = t.org_id
+        AND a.outcome = 'ok'
+        AND a.occurred_at > t.created_at
+        AND a.target_id = CASE
+          WHEN t.source_ref ->> 'id' ~ '^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$'
+          THEN (pg_catalog.lower(t.source_ref ->> 'id'))::uuid
+        END
+        AND (
+          a.command = 'meetings.transcript.redact'
+          OR (a.command = 'meetings.retention.shred' AND a.detail ->> 'kind' = 'draft' AND a.detail ->> 'applied' = 'true')
+        )
+   );
