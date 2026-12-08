@@ -244,7 +244,7 @@ suite('the opt-in morning notice of the day\'s meetings (#3955)', () => {
     expect((await notices('quiet'))[0]?.dedupe_key).toBe(`morning:${now.day}`);
     const english = (await mails()).find((m) => m.to_address === 'quiet@morning.test');
     expect(english?.payload).toMatchObject({ lang: 'en', count: 1 });
-    expect(english?.subject).toBe('You have meetings today');
+    expect(english?.subject).toBe('You have events on your calendar today');
   });
 
   it('drops a member\'s setting when they leave the org, so a later return finds it off, and leaves the others alone', async () => {
@@ -438,7 +438,7 @@ suite('the opt-in morning notice of the day\'s meetings (#3955)', () => {
       url: `/o/${slug}/meetings`,
       tag: `${MORNING_KIND}:${queued[0]!.notificationId}`,
     });
-    expect(payload.body).toBe('Hôm nay bạn có cuộc họp');
+    expect(payload.body).toBe('Hôm nay bạn có sự kiện trong lịch');
     expect(JSON.stringify(payload)).not.toMatch(/Họp kín|Á Châu|hợp đồng/u);
     // A second sweep or duplicate notice dispatch notifies nothing and queues no second push.
     const secondQueued: Array<{ orgId: string; notificationId: string }> = [];

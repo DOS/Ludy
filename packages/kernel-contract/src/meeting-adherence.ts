@@ -22,6 +22,10 @@ export const ADHERENCE_CITES_MAX = 3;
 // What one check is expected to use (the instruction, up to 12 short agenda lines and up to 120 KB of transcript, a short JSON answer), for the cost shown before the click. An estimate, not a promise.
 export const ADHERENCE_ESTIMATE = { inputTokens: 30_000, outputTokens: 400 } as const;
 
+// How many lines the cap of 12 cut off, present only when something was cut (#7452: the caps are said, not silent): on the agenda, the open items beyond the twelve listed; on the facts and the answer, the
+// lines beyond the twelve a check compares (the typed lines come first, then the open items, a line repeated is not counted).
+const zOmitted = z.number().int().min(1).max(10_000).optional();
+
 export const zAdherenceRef = z.strictObject({ meetingId: zId });
 // One typed agenda line: trimmed, one to 200 characters.
 export const zAdherenceTyped = z.string().trim().min(1).max(ADHERENCE_LINE_CHARS);
@@ -38,6 +42,7 @@ export const zAdherenceAgenda = z.strictObject({
   meetingId: zId,
   previous: z.strictObject({ meetingId: zId, title: z.string(), startedAt: z.string() }).nullable(),
   items: z.array(z.strictObject({ text: z.string().min(1).max(ADHERENCE_LINE_CHARS) })).max(ADHERENCE_AGENDA_MAX),
+  omitted: zOmitted,
   // The number of transcript lines the recorder reads, and whether the check can run on them (some, and not more than the model is given).
   transcriptLines: z.number().int().min(0),
   transcriptFits: z.boolean(),
@@ -53,6 +58,7 @@ export const zAdherenceFacts = z.strictObject({
   eligible: z.boolean(),
   reason: z.enum(ADHERENCE_REASONS).nullable(),
   agenda: z.array(zAdherenceAgendaLine).max(ADHERENCE_AGENDA_MAX),
+  omitted: zOmitted,
   transcript: z.array(zAdherenceTranscriptLine).max(ADHERENCE_TRANSCRIPT_LINES_MAX),
 });
 export type AdherenceFacts = z.infer<typeof zAdherenceFacts>;
@@ -89,5 +95,6 @@ export const zAdherenceAnswer = z.strictObject({
   reason: z.enum(ADHERENCE_REASONS).nullable(),
   items: z.array(zAdherenceItem).max(ADHERENCE_AGENDA_MAX),
   dropped: z.number().int().min(0).max(ADHERENCE_AGENDA_MAX),
+  omitted: zOmitted,
 });
 export type AdherenceAnswer = z.infer<typeof zAdherenceAnswer>;

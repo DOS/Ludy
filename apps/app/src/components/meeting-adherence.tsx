@@ -6,7 +6,7 @@
 import { useMutation, useQuery } from '@tanstack/react-query';
 import { useId, useState } from 'react';
 import { useTranslations } from 'use-intl';
-import { ADHERENCE_LINE_CHARS, ADHERENCE_TYPED_MAX, type AdherenceAnswer, type AdherenceStatus } from '@ludy/kernel-contract';
+import { ADHERENCE_AGENDA_MAX, ADHERENCE_LINE_CHARS, ADHERENCE_TYPED_MAX, type AdherenceAnswer, type AdherenceStatus } from '@ludy/kernel-contract';
 import { Badge } from '@ludy/ui/components/badge';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@ludy/ui/components/card';
 import { Textarea } from '@ludy/ui/components/textarea';
@@ -81,6 +81,10 @@ export function MeetingAdherence({ meetingId, isRecorder, onJump, redactedEpoch 
             {typedOverflow(text) ? t('typedOverflow', { max: String(ADHERENCE_TYPED_MAX) }) : ''}
           </p>
         </div>
+        {/* The cap is said before the click, not only after it (#7452): a check compares twelve lines, the typed ones first and then the open items; the exact count is on the answer. */}
+        {lines + (data.omitted ?? 0) > ADHERENCE_AGENDA_MAX && (
+          <p className="text-xs text-muted-foreground" data-testid="adherence-cap-notice">{t('capNotice', { max: String(ADHERENCE_AGENDA_MAX) })}</p>
+        )}
         {lines === 0 && <p className="text-xs text-muted-foreground" data-testid="adherence-no-agenda">{t('noAgenda')}</p>}
         {!data.transcriptFits && <p className="text-xs text-muted-foreground" data-testid="adherence-too-long">{t('transcriptTooLong')}</p>}
         {/* Keyed by the typed lines and redaction epoch: stale Vy answers clear on edit or draft redaction while preserving typed lines. */}
@@ -158,6 +162,7 @@ export function AdherenceResult({ answer, onJump }: { answer: AdherenceAnswer; o
             </li>
           ))}
         </ol>
+        {answer.omitted !== undefined && <p className="text-xs text-muted-foreground" data-testid="adherence-omitted">{t('omitted', { count: String(answer.omitted), max: String(ADHERENCE_AGENDA_MAX) })}</p>}
         {answer.dropped > 0 && <p className="text-xs text-muted-foreground">{t('dropped', { count: String(answer.dropped) })}</p>}
         <p className="text-xs text-muted-foreground">{t('private')}</p>
       </div>

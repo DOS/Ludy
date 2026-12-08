@@ -179,6 +179,10 @@ export const zMorningBriefingMeeting = z.strictObject({
   openItems: z.array(zMorningBriefingOpenItem).max(MORNING_BRIEFING_CAPS.actionItemsPerMeetingMax).default([]),
   // Related open CRM deals (O5).
   deals: z.array(zMorningBriefingDeal).max(MORNING_BRIEFING_CAPS.dealsPerMeetingMax).default([]),
+  // What the caps above left out, said and not silent (#7528): present only when something was cut. moreDecisions and moreOpenItems are exact; moreDeals is 1 for "at least one more" (one more is read than shown).
+  moreDecisions: z.number().int().min(1).max(MORNING_COUNT_MAX).optional(),
+  moreOpenItems: z.number().int().min(1).max(MORNING_COUNT_MAX).optional(),
+  moreDeals: z.number().int().min(1).max(MORNING_COUNT_MAX).optional(),
   // Checked Vy prep lines (O3): omitted or empty when AI is off or lines are not ready.
   vyLines: z.array(zBoundedText(MORNING_BRIEFING_CAPS.vyLineTextMax, 1)).max(MORNING_BRIEFING_CAPS.vyLinesPerMeetingMax).optional(),
 });

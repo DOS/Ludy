@@ -2,7 +2,7 @@
 // The decision register (Meetings #6257, slice 1) on a real database: the decisions of the PUBLISHED minutes the caller reads, newest meeting first, read at the time of the question under the caller's own row
 // security. An attendees-only meeting the caller does not read is not a row (and not in a series count), another organization's decisions are never there, the recorder's draft is never shown, a redacted
 // line shows its mark, and a deleted meeting or one past its text date is gone with no code of its own. Nothing is stored: the tests change the minutes and read again.
-import { randomUUID } from 'node:crypto';
+import { randomBytes, randomUUID } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import pg from 'pg';
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
@@ -94,8 +94,10 @@ suite('the decision register (#6257)', () => {
     const appPool = createPool({ connectionString: appUrl.toString(), max: 4 });
     pools.push(appPool);
     const registry = { commands: [...kernelCommands, ...meetingsCommands], queries: [...kernelQueries({ inboundDomain: null }), ...meetingsQueries] };
-    runtime = new Runtime(createDb(appPool), { manifests: TEST_MANIFESTS }).register(registry);
-    runtimeWithModules = new Runtime(createDb(appPool), { manifests: TEST_MANIFESTS }).register({
+    // The key a sensitive read is hashed under: without it the audit row holds no hash of the input.
+    const readAuditKey = randomBytes(32);
+    runtime = new Runtime(createDb(appPool), { manifests: TEST_MANIFESTS, readAuditKey }).register(registry);
+    runtimeWithModules = new Runtime(createDb(appPool), { manifests: TEST_MANIFESTS, readAuditKey }).register({
       commands: [...kernelCommands, ...crmCommands, ...meetingsCommands, ...projectsCommands],
       queries: [...kernelQueries({ inboundDomain: null }), ...crmQueries, ...meetingsQueries, ...projectsQueries],
     });
@@ -238,9 +240,16 @@ suite('the decision register (#6257)', () => {
   it('leaves an audit row for the read that holds no word typed', async () => {
     await meeting({ decisions: ['Quyết định có từ khóa riêng'] });
     await list('lan', { q: 'tukhoa-rieng-qqzz' });
-    const rows = (await sqlAdmin<{ row: string }>(`SELECT row_to_json(a)::text AS row FROM ludy_kernel.audit_event a WHERE a.org_id = $1 AND a.command = 'meetings.decisions.list'`, [orgId])).rows;
+    await list('lan', { q: 'tukhoa-khac-wwxx' });
+    const rows = (await sqlAdmin<{ row: string; input_sha256: string }>(`SELECT row_to_json(a)::text AS row, a.input_sha256 FROM ludy_kernel.audit_event a WHERE a.org_id = $1 AND a.command = 'meetings.decisions.list'`, [orgId])).rows;
     expect(rows.length).toBeGreaterThan(0);
-    for (const r of rows) expect(r.row).not.toContain('qqzz');
+    for (const r of rows) {
+      expect(r.row).not.toContain('qqzz');
+      expect(r.row).not.toContain('wwxx');
+      // What the row holds of the input is a hash, and two different questions leave two different hashes (#7574).
+      expect(r.input_sha256).toMatch(/^h1:[0-9a-f]{64}$/);
+    }
+    expect(new Set(rows.map((r) => r.input_sha256)).size).toBeGreaterThanOrEqual(2);
   });
 
   it('skips a blank line, and shows a redacted line with its mark exactly as it is stored', async () => {
@@ -323,7 +332,8 @@ suite('the decision register (#6257)', () => {
     await link(mNew, 'project_id', privateProject);
 
     const recList = await runtimeWithModules.query<DecisionRegister>('meetings.decisions.list', {}, { actor: asUser('rec'), orgId });
-    expect(recList.deals).toEqual([newerDeal, missingDeal, olderDeal]);
+    // The ids are the ones that resolved (#7571): the missing deal is named by nobody and takes no place.
+    expect(recList.deals).toEqual([newerDeal, olderDeal]);
     expect(recList.dealOptions).toEqual([
       { id: newerDeal, name: 'Gói B (Công ty Minh Anh)' },
       { id: olderDeal, name: 'Gói A (Công ty Minh Anh)' },
@@ -344,5 +354,55 @@ suite('the decision register (#6257)', () => {
     expect(noModules.deals).toEqual([newerDeal, missingDeal, olderDeal]);
     expect(noModules.dealOptions).toEqual([]);
     expect(noModules.projectOptions).toEqual([]);
+  });
+  // #7571: the filter list names the newest 30 series, but a card of an older one still shows its series.
+  it('names the series of every card on the page, also one past the newest 30 series (#7571)', async () => {
+    const seriesIds = Array.from({ length: 31 }, () => randomUUID());
+    for (let i = 0; i < 31; i += 1) await meeting({ daysAgo: 60 - i, title: `Chuỗi số ${i}`, seriesId: seriesIds[i] as string, decisions: [`Quyết định của chuỗi ${i}`] });
+    const all = await list('lan', { limit: 50 });
+    expect(all.rows).toHaveLength(31);
+    expect(all.series).toHaveLength(30);
+    expect(all.series.map((s) => s.seriesId)).not.toContain(seriesIds[0]);
+    expect(all.rowSeries).toEqual([{ seriesId: seriesIds[0], title: 'Chuỗi số 0', meetings: 1 }]);
+    // A page of the newest rows needs no extra name.
+    expect((await list('lan', { limit: 5 })).rowSeries).toBeUndefined();
+  });
+
+  // #7571: a deal the caller cannot read must not take one of the 10 places from one they can.
+  it('keeps the first 10 linked deals the caller can read after naming them, so unreadable ones take no place (#7571)', async () => {
+    const partyId = (await sqlAdmin<{ id: string }>(`INSERT INTO ludy_kernel.party (org_id, name, kind) VALUES ($1, 'Công ty Hạn Mười', 'organization') RETURNING id`, [orgId])).rows[0]!.id;
+    await runtimeWithModules.execute('crm.pipeline.setup', {}, { actor: asUser('rec'), orgId }).catch(() => undefined);
+    const readable = (await runtimeWithModules.execute<Deal>('crm.deal.create', { partyId, title: 'Gói đọc được', amount: '1000000', expectedClose: '2026-12-31' }, { actor: asUser('rec'), orgId })).id;
+    const oldest = await meeting({ daysAgo: 40, decisions: ['Quyết định của họp cũ nhất'] });
+    await link(oldest, 'deal_id', readable);
+    // The 11 newest meetings are linked to deals that do not exist for anyone.
+    for (let i = 0; i < 11; i += 1) {
+      const m = await meeting({ daysAgo: 12 - i, decisions: [`Quyết định số ${i}`] });
+      await link(m, 'deal_id', randomUUID());
+    }
+    const out = await runtimeWithModules.query<DecisionRegister>('meetings.decisions.list', {}, { actor: asUser('rec'), orgId });
+    expect(out.dealOptions).toEqual([{ id: readable, name: 'Gói đọc được (Công ty Hạn Mười)' }]);
+    expect(out.deals).toEqual([readable]);
+  });
+
+  it('uses the first 8 different words of a search and ignores the ninth (#7571)', async () => {
+    await meeting({ decisions: ['một hai ba bốn năm sáu bảy tám chín mười quyết định'] });
+    expect(texts(await list('lan', { q: 'một hai ba bốn năm sáu bảy tám zzkhongcoo' }))).toEqual(['một hai ba bốn năm sáu bảy tám chín mười quyết định']);
+    // The eighth word still counts: a text without it does not match.
+    expect(texts(await list('lan', { q: 'một hai ba bốn năm sáu bảy zzkhongcoo' }))).toEqual([]);
+  });
+
+  // #7574: the register stops at the offset cap; the answer says so instead of stopping with no word.
+  it('says when more decisions match than the pages reach, and only then (#7574)', async () => {
+    const fifty = Array.from({ length: 50 }, (_, i) => `Quyết định số ${i + 1}`);
+    for (let i = 0; i < 22; i += 1) await meeting({ daysAgo: 1 + i, decisions: fifty });
+    const last = await list('lan', { limit: 50, offset: 1000 });
+    expect(last.rows).toHaveLength(50);
+    expect(last.hasMore).toBe(false);
+    expect(last.capped).toBe(true);
+    const before = await list('lan', { limit: 50, offset: 950 });
+    expect(before.hasMore).toBe(true);
+    expect(before.capped).toBeUndefined();
+    expect((await list('lan')).capped).toBeUndefined();
   });
 });

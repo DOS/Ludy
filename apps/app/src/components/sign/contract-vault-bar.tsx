@@ -10,7 +10,9 @@ import { Alert, AlertDescription } from '@ludy/ui/components/alert';
 import { Badge } from '@ludy/ui/components/badge';
 import { Button, buttonVariants } from '@ludy/ui/components/button';
 import { Input } from '@ludy/ui/components/input';
+import { cn } from '@ludy/ui/lib/utils';
 import { Empty, ErrorText } from '../ui.tsx';
+import { StarIcon } from './sign-icons.tsx';
 import { useFormat } from '../../i18n/provider.tsx';
 import { errorMessage } from '../../lib/api.ts';
 import { AiActionButton } from '../ai-action-button.tsx';
@@ -46,6 +48,8 @@ export interface ContractVaultBarProps {
   initialPortfolioSummary?: SignVaultPortfolioSummaryResult | null | undefined;
   pendingEnvelopeIds?: ReadonlySet<string> | undefined;
   onOpenPendingEnvelope?: ((envelopeId: string) => void) | undefined;
+  starredOnly?: boolean | undefined;
+  onToggleStarred?: (() => void) | undefined;
 }
 
 export function ContractVaultBar({
@@ -56,6 +60,8 @@ export function ContractVaultBar({
   initialPortfolioSummary,
   pendingEnvelopeIds,
   onOpenPendingEnvelope,
+  starredOnly = false,
+  onToggleStarred,
 }: ContractVaultBarProps) {
   const t = useTranslations('sign');
   const f = useFormat();
@@ -180,7 +186,7 @@ export function ContractVaultBar({
 
   return (
     <div
-      className="space-y-3 rounded-xl border border-border bg-card p-3"
+      className="space-y-2"
       data-testid="sign-contract-vault-card"
     >
       <form onSubmit={handleSubmitSearch} className="flex flex-col gap-2 sm:flex-row sm:items-center">
@@ -220,6 +226,26 @@ export function ContractVaultBar({
               {askMutation.isPending ? t('vault.askingVy') : t('vault.askVyButton')}
             </AiActionButton>
           ) : null}
+          {onToggleStarred ? (
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              aria-pressed={starredOnly}
+              onClick={onToggleStarred}
+              className={cn(
+                'gap-1.5 max-md:min-h-11',
+                starredOnly ? 'border-warning/60 bg-warning/10 text-foreground' : 'text-muted-foreground',
+              )}
+              data-testid="sign-filter-starred-btn"
+            >
+              <StarIcon
+                filled={starredOnly}
+                className={cn('size-3.5', starredOnly ? 'text-warning' : 'text-muted-foreground')}
+              />
+              <span>{t('starred.filterPill')}</span>
+            </Button>
+          ) : null}
           {result !== null || question.length > 0 ? (
             <Button
               type="button"
@@ -238,7 +264,7 @@ export function ContractVaultBar({
 
       {portfolioSummary !== null && portfolioSummary.totalEnvelopes > 0 ? (
         <div
-          className="flex flex-wrap items-center gap-x-3 gap-y-1.5 border-t border-border pt-2.5 text-xs"
+          className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-muted-foreground"
           data-testid="sign-vault-portfolio-summary"
         >
           <span className="font-medium text-foreground">

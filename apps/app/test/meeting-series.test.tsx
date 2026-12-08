@@ -72,6 +72,20 @@ describe('the open items of a series on a meeting page', () => {
     expect(html.match(/data-testid="series-item"/g)).toHaveLength(2);
   });
 
+  // #7448: a task the caller cannot read has no status to show and is not told as open; the list says when it was cut.
+  it('shows an item whose task the caller cannot read with no status and a muted line, and says when the list was cut', () => {
+    const hidden = { id: 'i3', title: 'Việc không thấy', who: '', whoUserId: null, assigneeSeat: null, when: '', whenDate: null, assigned: true, taskStatus: null, due: null, taskHidden: true } as const;
+    const data = open();
+    const html = render({ ...data, items: [...data.items, hidden], cut: true });
+    expect(html.match(/data-testid="series-item"/g)).toHaveLength(3);
+    expect(html.match(/data-testid="series-task-hidden"/g)).toHaveLength(1);
+    expect(html).toContain('data-testid="series-cut"');
+    // The line comes with the hidden item only: a plain list has none of it.
+    const plain = render(open());
+    expect(plain).not.toContain('series-task-hidden');
+    expect(plain).not.toContain('series-cut');
+  });
+
   it('gives the recorder a button to carry each item into their notes, and a reader none', () => {
     expect(render(open(), { isRecorder: true }).match(new RegExp(`>${en.meetings.series.carry}<`, 'g'))).toHaveLength(2);
     expect(render(open(), { isRecorder: false })).not.toContain(en.meetings.series.carry);

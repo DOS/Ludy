@@ -53,4 +53,16 @@ describe('the meeting page', () => {
     expect(keyOfId('id')).toBe(keyOfId('String(id)'));
     expect(keyOfId('`chapters-${id}`')).not.toBe(keyOfId('`adherence-${id}`'));
   });
+
+  // A search or Ask hit opens the meeting at `?seg=<line id>` (L2, #2589; #7442): the router keeps the id only when it has the shape of one, the page reads it from the address, and the transcript gets it as
+  // `focusSegmentId`. A rename of `seg` or of the prop on one side only would break "opens at its line" for every hit with every render test green.
+  it('hands the route\'s seg to the transcript as focusSegmentId', () => {
+    const router = readFileSync(new URL('../src/router.tsx', import.meta.url), 'utf8');
+    expect(router).toMatch(/validateSearch:[^\n]*typeof search\.seg === 'string'[^\n]*\{ seg: search\.seg\.toLowerCase\(\) \}/);
+    expect(router).toContain('[0-9a-f-]{36}');
+    const source = readFileSync(new URL('../src/routes/meeting-detail.tsx', import.meta.url), 'utf8');
+    expect(source).toMatch(/const \{ seg \} = useSearch\(\{ strict: false \}\) as \{ seg\?: string \}/);
+    const element = /<MeetingTranscript\b[\s\S]*?\n\s*\/>/.exec(source)?.[0] ?? '';
+    expect(element).toMatch(/\{\.\.\.\(seg \? \{ focusSegmentId: seg \} : \{\}\)\}/);
+  });
 });

@@ -3,7 +3,7 @@
 // The replies and action items are untrusted external data: the model receives them inside JSON strings wrapped by a random boundary tag of the run, has zero tools, and only classifies items and copies short verbatim quotes.
 // Every confirmed or disputed item is accepted ONLY when code verifies that:
 //   - its item index names one of the given action items (no duplicates, no invented items);
-//   - its reply index names one of the verified replies (no invented replies);
+//   - its reply index names one of the verified replies (no invented replies), and when the reply carries itemNumbers, the item is among those carried by the specific sent mail it answered (#7508);
 //   - a "confirmed" does not cite a reply when a newer reply from the same address exists (#7191): the newer one may retract it, and code cannot tell, so the item falls back to no_word and the recorder reads the thread;
 //   - its quote is a non-empty verbatim substring (modulo case, NFKC width, and collapsed spaces) of that single cited reply, bounded in length, free of stealth controls, markup leaks, directives, links, and ungrounded contacts;
 //   - a "confirmed" quote does not contradict the item's amount, date or weekday, keeps the negation of its sentence and is not a bare thanks (meeting-followup-reply-checks.ts, #7190).
@@ -22,6 +22,8 @@ import { confirmationOffItem } from './meeting-followup-reply-checks.ts';
 import { contactsIn } from './meeting-translation.ts';
 import type { BoundPorts } from './ports.ts';
 import { runFeature } from './run-feature.ts';
+
+export { MAIL_LABEL_WORDS } from './meeting-followup-reply-checks.ts';
 
 const FOLLOWUP_REPLY_LIMITS = {
   items: 20,
@@ -46,6 +48,7 @@ interface FollowupReplyMessageInput {
   address: string;
   receivedAt: string;
   text: string;
+  itemNumbers?: readonly number[] | undefined;
 }
 
 interface MeetingFollowupReplyInput {
@@ -186,6 +189,11 @@ export function checkFollowupReply(
     }
     const reply = boundedReplies[r - 1];
     if (!reply) {
+      dropped += 1;
+      continue;
+    }
+    // A reply answers only the specific sent mail it references (#7508): never let it confirm or dispute an item that mail did not carry as it currently stands.
+    if (reply.itemNumbers !== undefined && !reply.itemNumbers.includes(n)) {
       dropped += 1;
       continue;
     }

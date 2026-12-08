@@ -118,6 +118,9 @@ export interface LudyFinanceSchema {
   'ludy_finance.marketplace_connection': FinanceMarketplaceConnectionTable;
   'ludy_finance.marketplace_connection_file': FinanceMarketplaceConnectionFileTable;
   'ludy_finance.marketplace_party': FinanceMarketplacePartyTable;
+  'ludy_finance.marketplace_stock_listing': FinanceMarketplaceStockListingTable;
+  'ludy_finance.marketplace_stock_push_batch': FinanceMarketplaceStockPushBatchTable;
+  'ludy_finance.marketplace_stock_push_item': FinanceMarketplaceStockPushItemTable;
   'ludy_finance.marketplace_vat_rate': FinanceMarketplaceVatRateTable;
   'ludy_finance.misa_amis_connection': FinanceMisaAmisConnectionTable;
   'ludy_finance.misa_amis_match': FinanceMisaAmisMatchTable;
@@ -405,9 +408,12 @@ export interface LudySignSchema {
   'ludy_sign.envelope_comment': SignEnvelopeCommentTable;
   'ludy_sign.envelope_deposit': SignEnvelopeDepositTable;
   'ludy_sign.envelope_document': SignEnvelopeDocumentTable;
+  'ludy_sign.envelope_folder': SignEnvelopeFolderTable;
   'ludy_sign.envelope_obligation': SignEnvelopeObligationTable;
   'ludy_sign.envelope_page_text': SignEnvelopePageTextTable;
+  'ludy_sign.envelope_star': SignEnvelopeStarTable;
   'ludy_sign.field': SignFieldTable;
+  'ludy_sign.folder': SignFolderTable;
   'ludy_sign.kyc_check': SignKycCheckTable;
   'ludy_sign.member_signature': SignMemberSignatureTable;
   'ludy_sign.org_stamp': SignOrgStampTable;
@@ -2160,6 +2166,7 @@ export interface FinanceMarketplaceConnectionTable {
   last_income_poll_state: string | null;
   partner_app: Generated<boolean>;
   auto_confirm: Generated<boolean>;
+  stock_writeback_enabled: Generated<boolean>;
 }
 
 /** ludy_finance.marketplace_party */
@@ -2171,6 +2178,67 @@ export interface FinanceMarketplacePartyTable {
   party_id: ColumnType<string, string, NotGranted>;
   created_by: ColumnType<string | null, string | null, NotGranted>;
   created_at: ColumnType<Date, Date | string | undefined, NotGranted>;
+}
+
+/** ludy_finance.marketplace_stock_listing */
+export interface FinanceMarketplaceStockListingTable {
+  org_id: ColumnType<string, string, NotGranted>;
+  id: ColumnType<string, string | undefined, NotGranted>;
+  legal_entity_id: ColumnType<string, string, NotGranted>;
+  connection_id: ColumnType<string, string, NotGranted>;
+  item_id: string;
+  warehouse_id: string | null;
+  platform_item_id: ColumnType<string, string, NotGranted>;
+  platform_sku_id: ColumnType<string, string, NotGranted>;
+  platform_warehouse_id: string | null;
+  seller_sku: string | null;
+  safety_buffer: Generated<number>;
+  enabled: Generated<boolean>;
+  last_pushed_quantity: number | null;
+  last_pushed_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
+  created_by: ColumnType<string | null, string | null, NotGranted>;
+  created_at: ColumnType<Date, Date | string | undefined, NotGranted>;
+  updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
+}
+
+/** ludy_finance.marketplace_stock_push_batch */
+export interface FinanceMarketplaceStockPushBatchTable {
+  org_id: ColumnType<string, string, NotGranted>;
+  id: ColumnType<string, string | undefined, NotGranted>;
+  legal_entity_id: ColumnType<string, string, NotGranted>;
+  connection_id: ColumnType<string, string, NotGranted>;
+  batch_digest: ColumnType<string, string, NotGranted>;
+  status: Generated<string>;
+  requested_by: ColumnType<string | null, string | null, NotGranted>;
+  requested_at: ColumnType<Date, Date | string | undefined, NotGranted>;
+  completed_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
+  total_items: ColumnType<number, number, NotGranted>;
+  succeeded_items: Generated<number>;
+  failed_items: Generated<number>;
+  ambiguous_items: Generated<number>;
+  created_at: ColumnType<Date, Date | string | undefined, NotGranted>;
+  updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
+}
+
+/** ludy_finance.marketplace_stock_push_item */
+export interface FinanceMarketplaceStockPushItemTable {
+  org_id: ColumnType<string, string, NotGranted>;
+  id: ColumnType<string, string | undefined, NotGranted>;
+  legal_entity_id: ColumnType<string, string, NotGranted>;
+  batch_id: ColumnType<string, string, NotGranted>;
+  listing_id: ColumnType<string, string, NotGranted>;
+  item_id: ColumnType<string, string, NotGranted>;
+  warehouse_id: ColumnType<string | null, string | null, NotGranted>;
+  expected_on_hand: ColumnType<string, string, NotGranted>;
+  safety_buffer: ColumnType<number, number, NotGranted>;
+  pushed_quantity: ColumnType<number, number, NotGranted>;
+  status: Generated<string>;
+  error_code: string | null;
+  provider_request_id: string | null;
+  sent_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
+  completed_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
+  created_at: ColumnType<Date, Date | string | undefined, NotGranted>;
+  updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
 }
 
 /** ludy_finance.marketplace_vat_rate */
@@ -6890,6 +6958,16 @@ export interface SignEnvelopeDocumentTable {
   updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
 }
 
+/** ludy_sign.envelope_folder */
+export interface SignEnvelopeFolderTable {
+  org_id: string;
+  id: Generated<string>;
+  envelope_id: string;
+  folder_id: string;
+  assigned_by: string | null;
+  created_at: ColumnType<Date, Date | string | undefined, Date | string>;
+}
+
 /** ludy_sign.envelope_obligation */
 export interface SignEnvelopeObligationTable {
   org_id: string;
@@ -6930,6 +7008,15 @@ export interface SignEnvelopePageTextTable {
   search: ColumnType<string | null, never, never>;
   created_at: ColumnType<Date, Date | string | undefined, Date | string>;
   updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
+}
+
+/** ludy_sign.envelope_star */
+export interface SignEnvelopeStarTable {
+  org_id: string;
+  id: Generated<string>;
+  user_id: string;
+  envelope_id: string;
+  created_at: ColumnType<Date, Date | string | undefined, Date | string>;
 }
 
 /** ludy_sign.envelope */
@@ -7034,6 +7121,17 @@ export interface SignFieldTable {
   field_key: string | null;
   condition_json: ColumnType<unknown, string | null | undefined, string | null>;
   formula_json: ColumnType<unknown, string | null | undefined, string | null>;
+}
+
+/** ludy_sign.folder */
+export interface SignFolderTable {
+  org_id: string;
+  id: Generated<string>;
+  name: string;
+  color: string | null;
+  created_by: string | null;
+  created_at: ColumnType<Date, Date | string | undefined, Date | string>;
+  updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
 }
 
 /** ludy_sign.kyc_check */

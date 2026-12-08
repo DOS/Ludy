@@ -26,6 +26,7 @@ import {
   notificationRowId,
   notificationTarget,
   periodParts,
+  projectAutomationTriggerKey,
   type GroupableKind,
   type NotificationAppFilter,
   type NotificationRow,
@@ -180,6 +181,10 @@ export function useNotificationLine(wantsTrackerWords = false, wantsMembers = fa
         return t('text.todo_due');
       case 'projects.weekly_status':
         return t('text.projects_weekly_status', { title: n.detail.title ?? '' });
+      case 'projects.automation_alert': {
+        const triggerKey = projectAutomationTriggerKey(n.detail.triggerEvent);
+        return t(`text.projects_automation_alert_${triggerKey}`);
+      }
       case 'meetings.series_open_items':
         return t('text.series_open_items', { count: Number(n.detail.count ?? 0) });
       case 'meetings.summary_ready':
@@ -298,6 +303,8 @@ export function useNotificationTitle() {
         return titles('notes_todo_due');
       case 'projects.weekly_status':
         return titles('projects_weekly_status');
+      case 'projects.automation_alert':
+        return titles('projects_automation_alert');
       case 'meetings.series_open_items':
         return titles('meetings_series_open_items');
       case 'meetings.summary_ready':
@@ -662,6 +669,14 @@ function useMetadataEntries(item: WorkNotification): MetadataEntry[] {
         value: t(`detail.fields.domainFailingReason_${reason}`),
       });
     }
+  }
+  if (item.kind === 'projects.automation_alert') {
+    const triggerKey = projectAutomationTriggerKey(d.triggerEvent);
+    entries.push({
+      key: 'triggerEvent',
+      label: t('detail.fields.automationTrigger'),
+      value: t(`detail.fields.automationTrigger_${triggerKey}`),
+    });
   }
   if (d.rule) {
     entries.push({ key: 'rule', label: t('detail.fields.rule'), value: d.rule });

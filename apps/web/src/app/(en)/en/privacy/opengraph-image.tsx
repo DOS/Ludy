@@ -8,5 +8,5 @@ export const size = OG_SIZE;
 export const contentType = 'image/png';
 
 export default function Image() {
-  return renderOgImage({ name: 'Ludy', title: privacyEn.ogTitle, tagline: en.footer.tagline });
+  return renderOgImage({ name: 'Ludy', title: privacyEn.ogTitle, tagline: en.footer.tagline, lang: 'en' });
 }

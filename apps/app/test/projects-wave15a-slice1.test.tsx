@@ -206,8 +206,8 @@ const wrap = (locale: 'vi' | 'en', node: ReactNode) => (
 );
 
 describe('Projects Wave 15A Slice 1 Automation Studio & Templates (Refs #7007)', () => {
-  it('builds schema-valid rule create payloads for all 6 starter templates in vi and en', () => {
-    expect(PROJECT_AUTOMATION_STARTER_TEMPLATES).toHaveLength(6);
+  it('builds schema-valid rule create payloads for all 9 starter templates in vi and en', () => {
+    expect(PROJECT_AUTOMATION_STARTER_TEMPLATES).toHaveLength(9);
 
     for (const locale of ['vi', 'en'] as const) {
       for (const tpl of PROJECT_AUTOMATION_STARTER_TEMPLATES) {
@@ -224,6 +224,31 @@ describe('Projects Wave 15A Slice 1 Automation Studio & Templates (Refs #7007)',
         expect(input.triggerEvent).toBe(tpl.triggerEvent);
       }
     }
+
+    const goalRiskRule = buildStarterRuleInput('goal_at_risk_alert', {
+      projectId: PROJECT_ID,
+      locale: 'vi',
+    });
+    expect(goalRiskRule.triggerEvent).toBe('goal.health_changed');
+    expect(goalRiskRule.conditions).toEqual([{ field: 'goal_health', op: 'in', value: ['at_risk', 'off_track'] }]);
+    expect(goalRiskRule.actions).toEqual([{ type: 'notify_member', target: 'project_owner' }]);
+
+    const cycleStartRule = buildStarterRuleInput('cycle_started_kickoff', {
+      projectId: PROJECT_ID,
+      locale: 'vi',
+    });
+    expect(cycleStartRule.triggerEvent).toBe('cycle.started');
+    expect(cycleStartRule.conditions).toEqual([]);
+    expect(cycleStartRule.actions).toHaveLength(2);
+    expect(cycleStartRule.actions[0]?.type).toBe('create_task');
+
+    const milestoneDoneRule = buildStarterRuleInput('milestone_completed_notify', {
+      projectId: PROJECT_ID,
+      locale: 'vi',
+    });
+    expect(milestoneDoneRule.triggerEvent).toBe('milestone.completed');
+    expect(milestoneDoneRule.conditions).toEqual([]);
+    expect(milestoneDoneRule.actions).toEqual([{ type: 'notify_member', target: 'project_owner' }]);
 
     const subtasksRule = buildStarterRuleInput('subtasks_done_complete', {
       projectId: PROJECT_ID,

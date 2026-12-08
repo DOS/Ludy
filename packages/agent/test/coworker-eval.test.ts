@@ -275,6 +275,7 @@ function createStubRuntime() {
     stockCosting: async () => ({ output: { sentence: 'Nam 2026 ap dung phuong phap FIFO theo tung lo nhap.' }, usage: zeroUsage }),
     stockTransferSuggest: async () => ({ output: { sentence: 'Nen chuyen 10 goi Ca phe rang xay tu Kho chinh sang Kho chi nhanh de tranh het hang.' }, usage: zeroUsage }),
     stockExpiryAlert: async () => ({ output: { sentence: 'Co 1 lo het han va 1 lo sap het han trong 30 ngay; can tach rieng lo LO-01 va uu tien FEFO lo LO-02.' }, usage: zeroUsage }),
+    marketplaceStockAnomaly: async () => ({ output: { sentence: 'Shopee co 1 SKU bi chan va 1 canh bao dua ton ve 0; can kiem tra SP01 truoc khi xac nhan.' }, usage: zeroUsage }),
     einvoiceReason: async () => ({ output: { choice: 1, why: 'Mo ta noi sai thong tin khach hang.' }, usage: zeroUsage }),
     laborCheck: async () => ({
       output: {
@@ -506,6 +507,7 @@ function createStubRuntime() {
             optionKeys: null,
             templateId: null,
             subtaskTitles: null,
+            taskTitle: null,
             notifyTarget: null,
             webhookUrl: null,
             grantId: null,
@@ -1175,6 +1177,23 @@ function createStubRuntime() {
               title: 'Goi y bo sung dia chi doanh nghiep',
               detail: 'Them truong dia chi giup day du thong tin phap ly khi ky ket.',
             },
+          ],
+        },
+        usage: zeroUsage,
+      }),
+      folderSuggest: async () => ({
+        output: {
+          folderId: '01900000-0000-7000-8000-000000000012',
+          suggestedName: 'Thue mat bang',
+          reason: 'Phu hop voi hop dong thue van phong va mat bang.',
+        },
+        usage: zeroUsage,
+      }),
+      renewalBrief: async () => ({
+        output: {
+          lines: [
+            'Uu tien ra soat hop dong thue van phong dang trong han bao truoc.',
+            'Theo doi khoan coc VietQR cua hop dong thiet ke noi that trong tuan nay.',
           ],
         },
         usage: zeroUsage,

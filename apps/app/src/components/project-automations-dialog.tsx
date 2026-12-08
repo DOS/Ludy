@@ -33,6 +33,7 @@ export {
 export function ProjectAutomationsDialog({
   open,
   onOpenChange,
+  orgSlug,
   projectId,
   canManage,
   canWrite,
@@ -46,6 +47,7 @@ export function ProjectAutomationsDialog({
 }: {
   open: boolean;
   onOpenChange: (open: boolean) => void;
+  orgSlug?: string | undefined;
   projectId: string;
   canManage: boolean;
   canWrite: boolean;
@@ -55,7 +57,7 @@ export function ProjectAutomationsDialog({
   cycles: readonly ProjectAutomationCycleOption[];
   customFields: readonly ProjectCustomField[];
   milestones: readonly ProjectMilestone[];
-  initialTab?: AutomationsTab;
+  initialTab?: AutomationsTab | undefined;
 }) {
   const t = useTranslations('projects');
   const tc = useTranslations('common');
@@ -103,6 +105,7 @@ export function ProjectAutomationsDialog({
         </DialogHeader>
 
         <ProjectAutomationStudio
+          orgSlug={orgSlug}
           projectId={projectId}
           canManage={canManage}
           canWrite={canWrite}

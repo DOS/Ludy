@@ -8,6 +8,7 @@ import { useLocale, useTranslations } from 'use-intl';
 import {
   PROJECT_AUTOMATION_ACTIONS_MAX,
   PROJECT_AUTOMATION_CONDITIONS_MAX,
+  PROJECT_AUTOMATION_GOAL_HEALTH_VALUES,
   PROJECT_AUTOMATION_RULES_ENABLED_MAX,
   PROJECT_AUTOMATION_RULE_DESCRIPTION_MAX,
   PROJECT_AUTOMATION_RULE_NAME_MAX,
@@ -18,6 +19,7 @@ import {
   PROJECT_TASK_ISSUE_TYPES,
   PROJECT_TASK_PRIORITIES,
   isProjectAutomationMeetingTrigger,
+  isProjectAutomationProjectLevelTrigger,
   type ProjectAutomationAction,
   type ProjectAutomationCondition,
   type ProjectAutomationConditionField,
@@ -26,6 +28,7 @@ import {
   type ProjectAutomationProposalView,
   type ProjectAutomationRuleDraft,
   type ProjectAutomationRuleView,
+  type ProjectAutomationRunStatus,
   type ProjectAutomationRunView,
   type ProjectAutomationSimulateInput,
   type ProjectAutomationSimulateResult,
@@ -48,6 +51,7 @@ import { errorMessage, orpc, queryClient } from '../lib/api.ts';
 import {
   MEETING_ACTION_TYPE_OPTIONS,
   PROJECT_AUTOMATION_STARTER_TEMPLATES,
+  PROJECT_LEVEL_ACTION_TYPE_OPTIONS,
   actionRowPatchForType,
   actionRowsForTrigger,
   actionTier,
@@ -73,6 +77,129 @@ import { AiWrittenBadge } from './ai-written-badge.tsx';
 import { Empty, ErrorText, ListSkeleton } from './ui.tsx';
 
 export type AutomationsTab = 'rules' | 'proposals' | 'runs';
+export type ProposalStatusFilter = 'pending' | 'approved' | 'rejected' | 'all';
+
+const EDITABLE_PROPOSAL_ACTION_TYPES = new Set<ProjectAutomationProposalView['actionType']>([
+  'draft_subtasks',
+  'triage_suggest',
+  'summarize_thread',
+  'draft_release_notes',
+  'draft_portal_reply',
+]);
+
+export function isProposalDraftEditable(actionType: ProjectAutomationProposalView['actionType']): boolean {
+  return EDITABLE_PROPOSAL_ACTION_TYPES.has(actionType);
+}
+
+export interface ProposalDraftFormState {
+  subtasksText: string;
+  priority: ProjectTaskPriority;
+  reason: string;
+  summaryText: string;
+  releaseTitle: string;
+  releaseBodyMd: string;
+  replyBody: string;
+}
+
+const TRIAGE_PRIORITY_OPTIONS: readonly ProjectTaskPriority[] = ['urgent', 'high', 'medium', 'low'];
+
+export function proposalToDraftFormState(prop: ProjectAutomationProposalView): ProposalDraftFormState {
+  const p = prop.payload;
+  const subtasks = Array.isArray(p.subtaskTitles)
+    ? p.subtaskTitles.filter((item): item is string => typeof item === 'string' && item.trim().length > 0)
+    : [];
+  const rawPriority = typeof p.priority === 'string' && TRIAGE_PRIORITY_OPTIONS.includes(p.priority as ProjectTaskPriority)
+    ? (p.priority as ProjectTaskPriority)
+    : 'medium';
+  return {
+    subtasksText: subtasks.join('\n'),
+    priority: rawPriority,
+    reason: prop.reason ?? '',
+    summaryText: typeof p.summaryText === 'string' ? p.summaryText : '',
+    releaseTitle: typeof p.title === 'string' ? p.title : (prop.title ?? ''),
+    releaseBodyMd: typeof p.bodyMd === 'string' ? p.bodyMd : '',
+    replyBody: typeof p.replyBody === 'string' ? p.replyBody : '',
+  };
+}
+
+export function buildProposalDraftUpdatePayload(
+  prop: ProjectAutomationProposalView,
+  draft: ProposalDraftFormState,
+): { payload: Record<string, unknown>; title?: string | null; reason?: string | null } | null {
+  const p = prop.payload;
+  const effectiveTaskId = prop.taskId ?? (typeof p.taskId === 'string' ? p.taskId : undefined);
+  const feedbackId = typeof p.feedbackId === 'string' ? p.feedbackId : undefined;
+  const portalLinkId = typeof p.portalLinkId === 'string' ? p.portalLinkId : undefined;
+
+  switch (prop.actionType) {
+    case 'draft_subtasks': {
+      const subtaskTitles = draft.subtasksText
+        .split('\n')
+        .map((line) => line.trim())
+        .filter((line) => line.length > 0);
+      if (subtaskTitles.length === 0) return null;
+      return {
+        payload: {
+          ...(effectiveTaskId ? { taskId: effectiveTaskId } : {}),
+          subtaskTitles,
+        },
+      };
+    }
+    case 'triage_suggest': {
+      const triageItemId = typeof p.triageItemId === 'string' ? p.triageItemId : undefined;
+      const issueType = typeof p.issueType === 'string' ? p.issueType : undefined;
+      const labelIds = Array.isArray(p.labelIds)
+        ? p.labelIds.filter((id): id is string => typeof id === 'string')
+        : undefined;
+      return {
+        reason: draft.reason.trim() || null,
+        payload: {
+          ...(triageItemId ? { triageItemId } : {}),
+          ...(effectiveTaskId ? { taskId: effectiveTaskId } : {}),
+          priority: draft.priority,
+          ...(issueType ? { issueType } : {}),
+          ...(labelIds ? { labelIds } : {}),
+        },
+      };
+    }
+    case 'summarize_thread': {
+      const summaryText = draft.summaryText.trim();
+      if (!summaryText) return null;
+      return {
+        payload: {
+          ...(effectiveTaskId ? { taskId: effectiveTaskId } : {}),
+          summaryText,
+        },
+      };
+    }
+    case 'draft_release_notes': {
+      const releaseTitle = draft.releaseTitle.trim();
+      const bodyMd = draft.releaseBodyMd.trim();
+      if (!releaseTitle || !bodyMd) return null;
+      return {
+        title: releaseTitle,
+        payload: {
+          ...(portalLinkId ? { portalLinkId } : {}),
+          title: releaseTitle,
+          bodyMd,
+        },
+      };
+    }
+    case 'draft_portal_reply': {
+      const replyBody = draft.replyBody.trim();
+      if (!replyBody) return null;
+      return {
+        payload: {
+          ...(feedbackId ? { feedbackId } : {}),
+          ...(portalLinkId ? { portalLinkId } : {}),
+          replyBody,
+        },
+      };
+    }
+    default:
+      return null;
+  }
+}
 
 export interface ProjectAutomationMemberOption {
   userId: string;
@@ -89,6 +216,7 @@ export interface ProjectAutomationCycleOption {
 }
 
 export interface ProjectAutomationStudioProps {
+  orgSlug?: string | undefined;
   projectId: string;
   canManage: boolean;
   canWrite: boolean;
@@ -98,12 +226,14 @@ export interface ProjectAutomationStudioProps {
   cycles: readonly ProjectAutomationCycleOption[];
   customFields: readonly ProjectCustomField[];
   milestones: readonly ProjectMilestone[];
-  initialTab?: AutomationsTab;
-  initialVyDraft?: ProjectAutomationRuleDraft | null;
-  initialDryRunResult?: ProjectAutomationSimulateResult | null;
-  initialDryRunLabel?: string | null;
-  enabled?: boolean;
-  showSummaryHeader?: boolean;
+  initialTab?: AutomationsTab | undefined;
+  initialProposalFilter?: ProposalStatusFilter | undefined;
+  initialEditingProposalId?: string | undefined;
+  initialVyDraft?: ProjectAutomationRuleDraft | null | undefined;
+  initialDryRunResult?: ProjectAutomationSimulateResult | null | undefined;
+  initialDryRunLabel?: string | null | undefined;
+  enabled?: boolean | undefined;
+  showSummaryHeader?: boolean | undefined;
 }
 
 const CONDITION_FIELD_OPTIONS: readonly ProjectAutomationConditionField[] = [
@@ -128,6 +258,7 @@ const ACTION_TYPE_OPTIONS: readonly BuilderActionType[] = [
   'remove_label',
   'set_custom_field',
   'move_to_next_cycle',
+  'create_task',
   'create_subtasks_from_template',
   'notify_member',
   'emit_webhook',
@@ -225,10 +356,17 @@ function triggerTranslation(
       return t('automations.triggers.meeting_minutes_published');
     case 'meeting.action_item_overdue':
       return t('automations.triggers.meeting_action_item_overdue');
+    case 'goal.health_changed':
+      return t('automations.triggers.goal_health_changed');
+    case 'cycle.started':
+      return t('automations.triggers.cycle_started');
+    case 'milestone.completed':
+      return t('automations.triggers.milestone_completed');
   }
 }
 
 export function ProjectAutomationStudio({
+  orgSlug,
   projectId,
   canManage,
   canWrite,
@@ -239,6 +377,8 @@ export function ProjectAutomationStudio({
   customFields,
   milestones,
   initialTab = 'rules',
+  initialProposalFilter = 'all',
+  initialEditingProposalId,
   initialVyDraft = null,
   initialDryRunResult = null,
   initialDryRunLabel = null,
@@ -283,24 +423,51 @@ export function ProjectAutomationStudio({
     createDefaultActionDraftRow('act-0', actionDefaults),
   ]);
   const [decisionNotes, setDecisionNotes] = useState<Record<string, string>>({});
+  const [proposalStatusFilter, setProposalStatusFilter] = useState<ProposalStatusFilter>(initialProposalFilter);
+  const [editingProposalId, setEditingProposalId] = useState<string | null>(initialEditingProposalId ?? null);
+  const [proposalDraftForm, setProposalDraftForm] = useState<ProposalDraftFormState | null>(null);
+  const [draftFormError, setDraftFormError] = useState<string | null>(null);
+  const [hydratingProposalId, setHydratingProposalId] = useState<string | null>(null);
   const [dryRunResult, setDryRunResult] = useState<ProjectAutomationSimulateResult | null>(initialDryRunResult);
   const [dryRunLabel, setDryRunLabel] = useState<string | null>(initialDryRunLabel);
   const [dryRunFromMeeting, setDryRunFromMeeting] = useState(false);
+
+  // Wave 15E Slice 2: rule search + run inspector filters & expandable detail state
+  const [ruleSearch, setRuleSearch] = useState('');
+  const [runRuleFilter, setRunRuleFilter] = useState<string>('all');
+  const [runStatusFilter, setRunStatusFilter] = useState<'all' | ProjectAutomationRunStatus>('all');
+  const [expandedRunIds, setExpandedRunIds] = useState<Record<string, boolean>>({});
+  const [retryingRunId, setRetryingRunId] = useState<string | null>(null);
 
   const rulesQuery = useQuery({
     ...orpc.projects.automations.rulesList.queryOptions({ input: { projectId } }),
     enabled,
   });
-  const proposalsQuery = useQuery({
-    ...orpc.projects.automations.proposalsList.queryOptions({ input: { projectId, limit: 100 } }),
+  const recommendationsQuery = useQuery({
+    ...orpc.projects.automations.recommendations.queryOptions({ input: { projectId } }),
     enabled,
   });
+  const proposalsListInput =
+    proposalStatusFilter === 'all'
+      ? { projectId, limit: 100 }
+      : { projectId, status: proposalStatusFilter, limit: 100 };
+  const proposalsQuery = useQuery({
+    ...orpc.projects.automations.proposalsList.queryOptions({ input: proposalsListInput }),
+    enabled,
+  });
+  const runsListInput = {
+    projectId,
+    ...(runRuleFilter !== 'all' ? { ruleId: runRuleFilter } : {}),
+    ...(runStatusFilter !== 'all' ? { status: runStatusFilter } : {}),
+    limit: 100,
+  };
   const runsQuery = useQuery({
-    ...orpc.projects.automations.runsList.queryOptions({ input: { projectId, limit: 100 } }),
+    ...orpc.projects.automations.runsList.queryOptions({ input: runsListInput }),
     enabled,
   });
 
   const rules = rulesQuery.data?.rules ?? [];
+  const recommendations = recommendationsQuery.data?.recommendations ?? [];
   const proposals = proposalsQuery.data?.proposals ?? [];
   const runs = runsQuery.data?.runs ?? [];
   const enabledCount = rulesQuery.data?.enabledCount ?? rules.filter((r) => r.enabled).length;
@@ -308,18 +475,57 @@ export function ProjectAutomationStudio({
   const pendingCount = proposals.filter((p) => p.status === 'pending').length;
   const atLimit = ruleEnabledLimitReached(rules);
 
-  const isMeetingRule = isProjectAutomationMeetingTrigger(triggerEvent);
-  const actionTypeOptions = isMeetingRule ? MEETING_ACTION_TYPE_OPTIONS : ACTION_TYPE_OPTIONS;
+  const normalizedRuleSearch = ruleSearch.trim().toLowerCase();
+  const filteredRules = normalizedRuleSearch
+    ? rules.filter((rule) => {
+        const triggerText = triggerTranslation(t, rule.triggerEvent).toLowerCase();
+        return (
+          rule.name.toLowerCase().includes(normalizedRuleSearch) ||
+          (rule.description?.toLowerCase().includes(normalizedRuleSearch) ?? false) ||
+          triggerText.includes(normalizedRuleSearch)
+        );
+      })
+    : rules;
+  const ruleNameLookup = new Map(rules.map((r) => [r.id, r.name]));
 
-  // Switching between a meeting event and any other drops what the new event cannot hold: conditions for a meeting rule, actions it does not run.
+  const isMeetingRule = isProjectAutomationMeetingTrigger(triggerEvent);
+  const isProjectLevelRule = isProjectAutomationProjectLevelTrigger(triggerEvent);
+  const isGoalHealthRule = triggerEvent === 'goal.health_changed';
+  const hasNoConditions = isMeetingRule || (isProjectLevelRule && !isGoalHealthRule);
+  const conditionFieldOptions: readonly ProjectAutomationConditionField[] = isGoalHealthRule
+    ? ['goal_health']
+    : CONDITION_FIELD_OPTIONS;
+  const actionTypeOptions = isMeetingRule
+    ? MEETING_ACTION_TYPE_OPTIONS
+    : isProjectLevelRule
+      ? PROJECT_LEVEL_ACTION_TYPE_OPTIONS
+      : ACTION_TYPE_OPTIONS;
+
+  // Switching trigger categories drops what the new event cannot hold: conditions for meeting/cycle/milestone rules, task-only conditions on goal rules, and unsupported actions.
   const handleTriggerChange = (next: ProjectAutomationTriggerEvent) => {
     setTriggerEvent(next);
     const toMeeting = isProjectAutomationMeetingTrigger(next);
-    if (toMeeting === isMeetingRule) return;
-    setConditionRows(toMeeting ? [] : [createEmptyConditionDraftRow(nextRowId('cond'), customFields[0]?.id ?? '')]);
-    setActionRows((prev) =>
-      actionRowsForTrigger(next, prev, () => createDefaultActionDraftRowFor(next, nextRowId('act'), actionDefaults)),
-    );
+    const toProjectLevel = isProjectAutomationProjectLevelTrigger(next);
+    const toGoalHealth = next === 'goal.health_changed';
+    if (toMeeting) {
+      setConditionRows([]);
+    } else if (toProjectLevel && !toGoalHealth) {
+      setConditionRows([]);
+    } else if (toGoalHealth) {
+      setConditionRows((prev) => {
+        const kept = prev.filter((row) => row.field === 'goal_health');
+        return kept.length > 0
+          ? kept
+          : [{ id: nextRowId('cond'), field: 'goal_health', op: 'eq', value: 'at_risk', customFieldId: '' }];
+      });
+    } else if (isMeetingRule || isProjectLevelRule) {
+      setConditionRows([createEmptyConditionDraftRow(nextRowId('cond'), customFields[0]?.id ?? '')]);
+    }
+    if (toMeeting !== isMeetingRule || toProjectLevel !== isProjectLevelRule) {
+      setActionRows((prev) =>
+        actionRowsForTrigger(next, prev, () => createDefaultActionDraftRowFor(next, nextRowId('act'), actionDefaults)),
+      );
+    }
   };
 
   const resetBuilder = () => {
@@ -359,6 +565,17 @@ export function ProjectAutomationStudio({
           resetBuilder();
         }
         void invalidateAutomationQueries();
+      },
+    }),
+  );
+
+  const retryRun = useMutation(
+    orpc.projects.automations.runRetry.mutationOptions({
+      onSuccess: () => {
+        void invalidateAutomationQueries();
+      },
+      onSettled: () => {
+        setRetryingRunId(null);
       },
     }),
   );
@@ -403,6 +620,71 @@ export function ProjectAutomationStudio({
       },
     }),
   );
+
+  const updateProposalDraft = useMutation(
+    orpc.projects.automations.proposalUpdateDraft.mutationOptions({
+      onSuccess: () => {
+        setEditingProposalId(null);
+        setProposalDraftForm(null);
+        setDraftFormError(null);
+        toast(t('automations.proposals.draftSavedToast'), 'success');
+        void invalidateAutomationQueries();
+      },
+      onError: (err) => {
+        setDraftFormError(errorMessage(err));
+      },
+    }),
+  );
+
+  const hydrateProposalVy = useMutation({
+    mutationFn: (proposalId: string) =>
+      orpc.projects.automations.proposalHydrateVy.call({
+        projectId,
+        proposalId,
+        locale,
+      }),
+    onMutate: (proposalId) => {
+      setHydratingProposalId(proposalId);
+      setDraftFormError(null);
+    },
+    onSuccess: (res) => {
+      toast(
+        res.usedAi ? t('automations.proposals.hydratedAiToast') : t('automations.proposals.hydratedFallbackToast'),
+        'success',
+      );
+      void invalidateAutomationQueries();
+    },
+    onError: (err) => {
+      setDraftFormError(errorMessage(err));
+    },
+    onSettled: () => {
+      setHydratingProposalId(null);
+    },
+  });
+
+  const openProposalDraftEditor = (prop: ProjectAutomationProposalView) => {
+    setEditingProposalId(prop.id);
+    setProposalDraftForm(proposalToDraftFormState(prop));
+    setDraftFormError(null);
+  };
+
+  const handleSaveProposalDraft = (prop: ProjectAutomationProposalView) => {
+    const activeForm = proposalDraftForm ?? proposalToDraftFormState(prop);
+    const built = buildProposalDraftUpdatePayload(prop, activeForm);
+    if (!built) {
+      setDraftFormError(t('automations.proposals.editor.invalidDraftError'));
+      return;
+    }
+    setDraftFormError(null);
+    updateProposalDraft.mutate({
+      projectId,
+      proposalId: prop.id,
+      ...(built.title !== undefined ? { title: built.title } : {}),
+      ...(built.reason !== undefined ? { reason: built.reason } : {}),
+      payload: built.payload,
+      idempotencyKey: crypto.randomUUID(),
+    });
+  };
 
   const draftReleaseNotesMutation = useMutation({
     mutationFn: () =>
@@ -528,6 +810,22 @@ export function ProjectAutomationStudio({
     });
   };
 
+  const handleCloneRule = (rule: ProjectAutomationRuleView) => {
+    const suffix = t('automations.ruleList.cloneSuffix');
+    const clonedName = `${rule.name} ${suffix}`.slice(0, PROJECT_AUTOMATION_RULE_NAME_MAX);
+    createRule.mutate({
+      projectId,
+      name: clonedName,
+      description: rule.description,
+      triggerEvent: rule.triggerEvent,
+      conditions: rule.conditions,
+      actions: rule.actions,
+      enabled: atLimit ? false : rule.enabled,
+      aiDrafted: rule.aiDrafted,
+      idempotencyKey: crypto.randomUUID(),
+    });
+  };
+
   const updateConditionRow = (id: string, patch: Partial<ConditionDraftRow>) => {
     setConditionRows((prev) => prev.map((row) => (row.id === id ? { ...row, ...patch } : row)));
   };
@@ -571,7 +869,7 @@ export function ProjectAutomationStudio({
     }
 
     const conditions: ProjectAutomationCondition[] = [];
-    for (const row of isMeetingRule ? [] : conditionRows.slice(0, PROJECT_AUTOMATION_CONDITIONS_MAX)) {
+    for (const row of hasNoConditions ? [] : conditionRows.slice(0, PROJECT_AUTOMATION_CONDITIONS_MAX)) {
       const built = draftRowToCondition(row);
       if (built) {
         conditions.push(built);
@@ -666,11 +964,18 @@ export function ProjectAutomationStudio({
 
   const busyError =
     formError ||
-    ((createRule.error ?? updateRule.error ?? deleteRule.error ?? approveProposal.error ?? rejectProposal.error ?? rulesQuery.error)
+    ((createRule.error ??
+      updateRule.error ??
+      deleteRule.error ??
+      retryRun.error ??
+      approveProposal.error ??
+      rejectProposal.error ??
+      rulesQuery.error)
       ? errorMessage(
           createRule.error ??
             updateRule.error ??
             deleteRule.error ??
+            retryRun.error ??
             approveProposal.error ??
             rejectProposal.error ??
             rulesQuery.error,
@@ -729,6 +1034,63 @@ export function ProjectAutomationStudio({
 
       {tab === 'rules' && (
         <div className="space-y-4">
+          {canManage && recommendations.length > 0 && (
+            <section
+              className="space-y-2.5 rounded-lg border border-primary/30 bg-primary/5 p-3"
+              data-testid="automation-recommendations-banner"
+            >
+              <div className="flex items-center gap-1.5">
+                <ProjectIcon name="sparkles" className="size-4 text-primary" />
+                <h3 className="text-sm font-semibold text-foreground">{t('automations.recommendations.heading')}</h3>
+              </div>
+              <p className="text-xs text-muted-foreground">{t('automations.recommendations.hint')}</p>
+              <div className="grid gap-2 sm:grid-cols-3">
+                {recommendations.map((rec) => {
+                  const tpl = PROJECT_AUTOMATION_STARTER_TEMPLATES.find((item) => item.id === rec.templateKey);
+                  if (!tpl) return null;
+                  return (
+                    <div
+                      key={rec.templateKey}
+                      className="flex min-w-0 flex-col justify-between gap-2 rounded-md border border-border bg-card p-2.5"
+                      data-testid={`automation-recommendation-card-${rec.templateKey}`}
+                    >
+                      <div className="space-y-1">
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <span className="text-xs font-semibold text-foreground">{tpl.name[locale]}</span>
+                          <Badge variant={rec.tier === 2 ? 'proposal' : 'outline'}>
+                            {rec.tier === 2 ? t('automations.tiers.tier2') : t('automations.tiers.tier1')}
+                          </Badge>
+                        </div>
+                        <p className="text-xs text-muted-foreground">
+                          {t(`automations.recommendations.reason.${rec.templateKey}`, {
+                            count: String(rec.signalCount),
+                          })}
+                        </p>
+                      </div>
+                      <div className="pt-1">
+                        <Button
+                          type="button"
+                          size="sm"
+                          className="min-h-11 sm:min-h-8"
+                          disabled={createRule.isPending || atLimit}
+                          onClick={() => handleInstallTemplate(rec.templateKey)}
+                          data-testid={`automation-recommendation-enable-${rec.templateKey}`}
+                        >
+                          <ProjectIcon name="play" className="size-3.5" />
+                          <span>
+                            {createRule.isPending
+                              ? t('automations.recommendations.enablingBtn')
+                              : t('automations.recommendations.enableBtn')}
+                          </span>
+                        </Button>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            </section>
+          )}
+
           {canManage && (
             <section
               className="space-y-2.5 rounded-lg border border-border bg-muted/20 p-3"
@@ -963,6 +1325,13 @@ export function ProjectAutomationStudio({
                 >
                   {t('automations.form.meetingNoConditions')}
                 </p>
+              ) : hasNoConditions ? (
+                <p
+                  className="rounded-md border border-border bg-muted/15 p-2.5 text-xs text-muted-foreground"
+                  data-testid="automation-project-level-no-conditions"
+                >
+                  {t('automations.form.projectLevelNoConditions')}
+                </p>
               ) : (
                 <div className="space-y-2 rounded-md border border-border bg-muted/15 p-2.5">
                   <div className="flex flex-wrap items-center justify-between gap-2">
@@ -1014,16 +1383,23 @@ export function ProjectAutomationStudio({
                                 const nextOp =
                                   nextField === 'overdue_days' && (row.op === 'in' || row.op === 'not_in')
                                     ? 'gte'
-                                    : row.op;
+                                    : nextField === 'goal_health' && (row.op === 'gte' || row.op === 'lte')
+                                      ? 'eq'
+                                      : row.op;
                                 updateConditionRow(row.id, {
                                   field: nextField,
                                   op: nextOp,
-                                  value: '',
+                                  value:
+                                    nextField === 'goal_health'
+                                      ? nextOp === 'in' || nextOp === 'not_in'
+                                        ? 'at_risk, off_track'
+                                        : 'at_risk'
+                                      : '',
                                 });
                               }}
                             >
                               <NativeSelectOption value="">{t('automations.form.conditionNone')}</NativeSelectOption>
-                              {CONDITION_FIELD_OPTIONS.map((cfKey) => (
+                              {conditionFieldOptions.map((cfKey) => (
                                 <NativeSelectOption key={cfKey} value={cfKey}>
                                   {t(`automations.conditionFields.${cfKey}`)}
                                 </NativeSelectOption>
@@ -1175,6 +1551,19 @@ export function ProjectAutomationStudio({
                                     {milestones.map((m) => (
                                       <NativeSelectOption key={m.id} value={m.id}>
                                         {m.name}
+                                      </NativeSelectOption>
+                                    ))}
+                                  </NativeSelect>
+                                ) : !needsNoValue && !isListOp && row.field === 'goal_health' ? (
+                                  <NativeSelect
+                                    id={`${formId}-cond-val-${idx}`}
+                                    value={row.value}
+                                    onChange={(e) => updateConditionRow(row.id, { value: e.target.value })}
+                                  >
+                                    <NativeSelectOption value="">...</NativeSelectOption>
+                                    {PROJECT_AUTOMATION_GOAL_HEALTH_VALUES.map((gh) => (
+                                      <NativeSelectOption key={gh} value={gh}>
+                                        {t(`automations.goalHealth.${gh}`)}
                                       </NativeSelectOption>
                                     ))}
                                   </NativeSelect>
@@ -1717,112 +2106,221 @@ export function ProjectAutomationStudio({
           ) : rules.length === 0 ? (
             <Empty title={t('automations.form.empty')} compact />
           ) : (
-            <ul className="space-y-2" data-testid="automations-rules-list">
-              {rules.map((rule) => (
-                <li
-                  key={rule.id}
-                  className="flex flex-wrap items-start justify-between gap-2 rounded-lg border border-border bg-card p-3"
-                  data-testid={`automation-rule-item-${rule.id}`}
-                >
-                  <div className="min-w-0 flex-1 space-y-1">
-                    <div className="flex flex-wrap items-center gap-1.5">
-                      <span className="text-sm font-medium text-foreground">{rule.name}</span>
-                      <Badge variant={rule.enabled ? 'success' : 'secondary'}>
-                        {rule.enabled ? t('automations.form.enabledBadge') : t('automations.form.disabledBadge')}
-                      </Badge>
-                      {rule.aiDrafted && <Badge variant="proposal">{t('automations.form.aiDraftedBadge')}</Badge>}
-                    </div>
-                    {rule.description && <p className="text-xs text-muted-foreground">{rule.description}</p>}
-                    <div className="flex flex-wrap gap-1.5 text-xs">
-                      <Badge variant="outline">{triggerTranslation(t, rule.triggerEvent)}</Badge>
-                      {rule.conditions.length > 0 && (
-                        <Badge variant="outline">
-                          {t('automations.form.conditionsBadge', { count: String(rule.conditions.length) })}
-                        </Badge>
-                      )}
-                      {rule.actions.map((act, idx) => (
-                        <Badge key={idx} variant={actionTier(act.type) === 2 ? 'proposal' : 'secondary'}>
-                          {t(`automations.actions.${act.type}`)}
-                        </Badge>
-                      ))}
-                    </div>
-                  </div>
-                  <div className="flex flex-wrap items-center gap-1.5">
-                    <Button
-                      type="button"
-                      variant="outline"
-                      size="sm"
-                      className="min-h-11 sm:min-h-9"
-                      disabled={simulateRule.isPending}
-                      onClick={() => handleDryRunExistingRule(rule)}
-                      data-testid={`automation-rule-dry-run-${rule.id}`}
-                    >
-                      <ProjectIcon name="play" className="size-3.5" />
-                      <span>{t('automations.dryRun.ruleBtn')}</span>
-                    </Button>
-                    {canManage && (
-                      <>
-                        <Button
-                          type="button"
-                          variant="outline"
-                          size="sm"
-                          className="min-h-11 sm:min-h-9"
-                          onClick={() => handleEditRule(rule)}
-                          data-testid={`automation-rule-edit-${rule.id}`}
-                        >
-                          <ProjectIcon name="edit" className="size-3.5" />
-                          <span>{t('automations.form.editBtn')}</span>
-                        </Button>
-                        <Button
-                          type="button"
-                          variant="outline"
-                          size="sm"
-                          className="min-h-11 sm:min-h-9"
-                          disabled={updateRule.isPending}
-                          onClick={() =>
-                            updateRule.mutate({
-                              projectId,
-                              ruleId: rule.id,
-                              enabled: !rule.enabled,
-                              idempotencyKey: crypto.randomUUID(),
-                            })
-                          }
-                          data-testid={`automation-rule-toggle-${rule.id}`}
-                        >
-                          {rule.enabled ? t('automations.form.toggleOff') : t('automations.form.toggleOn')}
-                        </Button>
-                        <Button
-                          type="button"
-                          variant="ghost"
-                          size="sm"
-                          className="min-h-11 sm:min-h-9"
-                          disabled={deleteRule.isPending}
-                          onClick={() =>
-                            deleteRule.mutate({
-                              projectId,
-                              ruleId: rule.id,
-                              idempotencyKey: crypto.randomUUID(),
-                            })
-                          }
-                          data-testid={`automation-rule-delete-${rule.id}`}
-                        >
-                          <ProjectIcon name="trash" className="size-3.5" />
-                          <span>{t('automations.form.deleteBtn')}</span>
-                        </Button>
-                      </>
-                    )}
-                  </div>
-                </li>
-              ))}
-            </ul>
+            <div className="space-y-2.5">
+              <div className="space-y-1">
+                <Label htmlFor={`${formId}-rule-search`} className="sr-only">
+                  {t('automations.ruleList.searchLabel')}
+                </Label>
+                <Input
+                  id={`${formId}-rule-search`}
+                  type="search"
+                  value={ruleSearch}
+                  onChange={(e) => setRuleSearch(e.target.value)}
+                  placeholder={t('automations.ruleList.searchPlaceholder')}
+                  className="min-h-11 sm:min-h-9"
+                  data-testid="automations-rule-search-input"
+                />
+              </div>
+
+              {filteredRules.length === 0 ? (
+                <Empty title={t('automations.ruleList.searchEmpty')} compact />
+              ) : (
+                <ul className="space-y-2" data-testid="automations-rules-list">
+                  {filteredRules.map((rule) => {
+                    const actionLabels = rule.actions.map((act) => t(`automations.actions.${act.type}`)).join(', ');
+                    const summaryText =
+                      rule.conditions.length > 0
+                        ? t('automations.ruleList.summaryWithConditions', {
+                            trigger: triggerTranslation(t, rule.triggerEvent),
+                            count: String(rule.conditions.length),
+                            actions: actionLabels,
+                          })
+                        : t('automations.ruleList.summary', {
+                            trigger: triggerTranslation(t, rule.triggerEvent),
+                            actions: actionLabels,
+                          });
+                    const recentFailedCount = rule.recentFailedCount ?? 0;
+
+                    return (
+                      <li
+                        key={rule.id}
+                        className="flex flex-wrap items-start justify-between gap-2 rounded-lg border border-border bg-card p-3"
+                        data-testid={`automation-rule-item-${rule.id}`}
+                      >
+                        <div className="min-w-0 flex-1 space-y-1">
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            <span className="text-sm font-medium text-foreground">{rule.name}</span>
+                            <Badge variant={rule.enabled ? 'success' : 'secondary'}>
+                              {rule.enabled ? t('automations.form.enabledBadge') : t('automations.form.disabledBadge')}
+                            </Badge>
+                            {rule.aiDrafted && <Badge variant="proposal">{t('automations.form.aiDraftedBadge')}</Badge>}
+                            {rule.lastRunStatus ? (
+                              <Badge
+                                variant={badgeVariantForRunStatus(rule.lastRunStatus)}
+                                data-testid={`automation-rule-health-${rule.id}`}
+                              >
+                                {rule.lastRunAt
+                                  ? t('automations.ruleList.healthLastRun', {
+                                      status: t(`automations.runs.status.${rule.lastRunStatus}`),
+                                      time: f.dateTime(rule.lastRunAt),
+                                    })
+                                  : t(`automations.runs.status.${rule.lastRunStatus}`)}
+                              </Badge>
+                            ) : (
+                              <Badge variant="outline" data-testid={`automation-rule-health-${rule.id}`}>
+                                {t('automations.ruleList.healthNever')}
+                              </Badge>
+                            )}
+                            {recentFailedCount > 0 && (
+                              <Badge
+                                variant="destructive"
+                                className="tabular-nums"
+                                data-testid={`automation-rule-failed-count-${rule.id}`}
+                              >
+                                {t('automations.ruleList.healthRecentFailed', { count: String(recentFailedCount) })}
+                              </Badge>
+                            )}
+                          </div>
+                          <p
+                            className="text-xs font-medium text-foreground/80"
+                            data-testid={`automation-rule-summary-${rule.id}`}
+                          >
+                            {summaryText}
+                          </p>
+                          {rule.description && <p className="text-xs text-muted-foreground">{rule.description}</p>}
+                          <div className="flex flex-wrap gap-1.5 text-xs">
+                            <Badge variant="outline">{triggerTranslation(t, rule.triggerEvent)}</Badge>
+                            {rule.conditions.length > 0 && (
+                              <Badge variant="outline">
+                                {t('automations.form.conditionsBadge', { count: String(rule.conditions.length) })}
+                              </Badge>
+                            )}
+                            {rule.actions.map((act, idx) => (
+                              <Badge key={idx} variant={actionTier(act.type) === 2 ? 'proposal' : 'secondary'}>
+                                {t(`automations.actions.${act.type}`)}
+                              </Badge>
+                            ))}
+                          </div>
+                        </div>
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <Button
+                            type="button"
+                            variant="outline"
+                            size="sm"
+                            className="min-h-11 sm:min-h-9"
+                            disabled={simulateRule.isPending}
+                            onClick={() => handleDryRunExistingRule(rule)}
+                            data-testid={`automation-rule-dry-run-${rule.id}`}
+                          >
+                            <ProjectIcon name="play" className="size-3.5" />
+                            <span>{t('automations.dryRun.ruleBtn')}</span>
+                          </Button>
+                          {canManage && (
+                            <>
+                              <Button
+                                type="button"
+                                variant="outline"
+                                size="sm"
+                                className="min-h-11 sm:min-h-9"
+                                disabled={createRule.isPending}
+                                onClick={() => handleCloneRule(rule)}
+                                data-testid={`automation-rule-clone-${rule.id}`}
+                              >
+                                <ProjectIcon name="template" className="size-3.5" />
+                                <span>{t('automations.ruleList.cloneBtn')}</span>
+                              </Button>
+                              <Button
+                                type="button"
+                                variant="outline"
+                                size="sm"
+                                className="min-h-11 sm:min-h-9"
+                                onClick={() => handleEditRule(rule)}
+                                data-testid={`automation-rule-edit-${rule.id}`}
+                              >
+                                <ProjectIcon name="edit" className="size-3.5" />
+                                <span>{t('automations.form.editBtn')}</span>
+                              </Button>
+                              <Button
+                                type="button"
+                                variant="outline"
+                                size="sm"
+                                className="min-h-11 sm:min-h-9"
+                                disabled={updateRule.isPending}
+                                onClick={() =>
+                                  updateRule.mutate({
+                                    projectId,
+                                    ruleId: rule.id,
+                                    enabled: !rule.enabled,
+                                    idempotencyKey: crypto.randomUUID(),
+                                  })
+                                }
+                                data-testid={`automation-rule-toggle-${rule.id}`}
+                              >
+                                {rule.enabled ? t('automations.form.toggleOff') : t('automations.form.toggleOn')}
+                              </Button>
+                              <Button
+                                type="button"
+                                variant="ghost"
+                                size="sm"
+                                className="min-h-11 sm:min-h-9"
+                                disabled={deleteRule.isPending}
+                                onClick={() =>
+                                  deleteRule.mutate({
+                                    projectId,
+                                    ruleId: rule.id,
+                                    idempotencyKey: crypto.randomUUID(),
+                                  })
+                                }
+                                data-testid={`automation-rule-delete-${rule.id}`}
+                              >
+                                <ProjectIcon name="trash" className="size-3.5" />
+                                <span>{t('automations.form.deleteBtn')}</span>
+                              </Button>
+                            </>
+                          )}
+                        </div>
+                      </li>
+                    );
+                  })}
+                </ul>
+              )}
+            </div>
           )}
         </div>
       )}
 
       {tab === 'proposals' && (
         <div className="space-y-3">
-          {canWrite && (
-            <div className="flex justify-end">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex flex-wrap items-center gap-1.5" data-testid="automation-proposals-filter-tabs">
+              {(
+                [
+                  { key: 'pending', label: t('automations.proposals.filters.pending') },
+                  { key: 'approved', label: t('automations.proposals.filters.approved') },
+                  { key: 'rejected', label: t('automations.proposals.filters.rejected') },
+                  { key: 'all', label: t('automations.proposals.filters.all') },
+                ] as const
+              ).map((item) => (
+                <Button
+                  key={item.key}
+                  type="button"
+                  size="sm"
+                  variant={proposalStatusFilter === item.key ? 'secondary' : 'outline'}
+                  aria-pressed={proposalStatusFilter === item.key}
+                  className="min-h-11 sm:min-h-8"
+                  onClick={() => setProposalStatusFilter(item.key)}
+                  data-testid={`automation-proposals-filter-${item.key}`}
+                >
+                  <span>{item.label}</span>
+                  {item.key === 'pending' && pendingCount > 0 && (
+                    <Badge variant="proposal" className="ml-1 tabular-nums">
+                      {String(pendingCount)}
+                    </Badge>
+                  )}
+                </Button>
+              ))}
+            </div>
+            {canWrite && (
               <AiActionButton
                 aiModule="projects"
                 type="button"
@@ -1836,8 +2334,10 @@ export function ProjectAutomationStudio({
                 <ProjectIcon name="sparkles" className="size-3.5" />
                 <span>{t('automations.proposals.releaseNotesBtn')}</span>
               </AiActionButton>
-            </div>
-          )}
+            )}
+          </div>
+
+          {draftFormError && <ErrorText>{draftFormError}</ErrorText>}
 
           {proposalsQuery.isLoading ? (
             <ListSkeleton rows={3} />
@@ -1848,6 +2348,15 @@ export function ProjectAutomationStudio({
               {proposals.map((prop) => {
                 const previewLines = formatProposalPayloadPreview(prop);
                 const needsVy = prop.payload.needsVyGeneration === true;
+                const isEditing = editingProposalId === prop.id;
+                const activeDraft = isEditing ? (proposalDraftForm ?? proposalToDraftFormState(prop)) : null;
+                const canEditDraft = prop.status === 'pending' && canWrite && isProposalDraftEditable(prop.actionType);
+                const isHydrating = hydratingProposalId === prop.id;
+                const effectiveTaskId = prop.taskId ?? (typeof prop.payload.taskId === 'string' ? prop.payload.taskId : null);
+                const taskLabel = prop.taskKey && prop.taskTitle
+                  ? `[${prop.taskKey}] ${prop.taskTitle}`
+                  : (prop.taskTitle ?? prop.taskKey ?? null);
+
                 return (
                   <li
                     key={prop.id}
@@ -1866,11 +2375,78 @@ export function ProjectAutomationStudio({
                       </div>
                       <span className="text-xs text-muted-foreground">{f.dateTime(prop.createdAt)}</span>
                     </div>
-                    {prop.reason && <p className="text-xs text-muted-foreground">{prop.reason}</p>}
-                    {needsVy && previewLines.length === 0 && (
-                      <p className="text-xs text-muted-foreground">{t('automations.proposals.needsVyHint')}</p>
+
+                    {(prop.ruleName || (effectiveTaskId && taskLabel)) && (
+                      <div className="flex flex-wrap items-center gap-2 text-xs">
+                        {prop.ruleName && (
+                          <Badge variant="outline" data-testid={`automation-proposal-rule-${prop.id}`}>
+                            {t('automations.proposals.ruleContextBadge', { name: prop.ruleName })}
+                          </Badge>
+                        )}
+                        {effectiveTaskId && taskLabel && (
+                          orgSlug ? (
+                            <a
+                              href={`/o/${encodeURIComponent(orgSlug)}/projects/${encodeURIComponent(projectId)}?task=${encodeURIComponent(effectiveTaskId)}`}
+                              className="inline-flex min-h-11 items-center font-medium text-primary underline-offset-2 hover:underline sm:min-h-0"
+                              data-testid={`automation-proposal-task-link-${prop.id}`}
+                            >
+                              {taskLabel}
+                            </a>
+                          ) : (
+                            <Badge variant="secondary" data-testid={`automation-proposal-task-link-${prop.id}`}>
+                              {taskLabel}
+                            </Badge>
+                          )
+                        )}
+                      </div>
                     )}
-                    {previewLines.length > 0 && (
+
+                    {prop.reason && <p className="text-xs text-muted-foreground">{prop.reason}</p>}
+
+                    {needsVy && (
+                      <div className="space-y-2 rounded border border-border bg-muted/20 p-2.5">
+                        <p
+                          className="text-xs text-muted-foreground"
+                          data-testid={`automation-proposal-needs-vy-hint-${prop.id}`}
+                        >
+                          {t('automations.proposals.needsVyBlockedHint')}
+                        </p>
+                        {prop.status === 'pending' && canWrite && !isEditing && (
+                          <div className="flex flex-wrap items-center gap-2">
+                            <Button
+                              type="button"
+                              size="sm"
+                              className="min-h-11 sm:min-h-9"
+                              disabled={hydrateProposalVy.isPending}
+                              onClick={() => hydrateProposalVy.mutate(prop.id)}
+                              data-testid="automation-proposal-hydrate-vy"
+                            >
+                              <ProjectIcon name="sparkles" className="size-3.5" />
+                              <span>
+                                {isHydrating
+                                  ? t('automations.proposals.hydratingVyBtn')
+                                  : t('automations.proposals.hydrateVyBtn')}
+                              </span>
+                            </Button>
+                            {canEditDraft && (
+                              <Button
+                                type="button"
+                                variant="outline"
+                                size="sm"
+                                className="min-h-11 sm:min-h-9"
+                                onClick={() => openProposalDraftEditor(prop)}
+                                data-testid="automation-proposal-manual-edit"
+                              >
+                                <ProjectIcon name="edit" className="size-3.5" />
+                                <span>{t('automations.proposals.manualEditBtn')}</span>
+                              </Button>
+                            )}
+                          </div>
+                        )}
+                      </div>
+                    )}
+
+                    {!isEditing && previewLines.length > 0 && (
                       <div className="space-y-1 rounded border border-border bg-muted/25 p-2 text-xs text-foreground">
                         {previewLines.map((line, i) => (
                           <p key={i} className="whitespace-pre-wrap">
@@ -1879,6 +2455,168 @@ export function ProjectAutomationStudio({
                         ))}
                       </div>
                     )}
+
+                    {isEditing && activeDraft && (
+                      <div
+                        className="space-y-2.5 rounded-md border border-border bg-muted/20 p-3"
+                        data-testid={`automation-proposal-draft-editor-${prop.id}`}
+                      >
+                        {prop.actionType === 'draft_subtasks' && (
+                          <div className="space-y-1">
+                            <Label htmlFor={`${formId}-draft-subtasks-${prop.id}`}>
+                              {t('automations.proposals.editor.subtasksLabel')}
+                            </Label>
+                            <Textarea
+                              id={`${formId}-draft-subtasks-${prop.id}`}
+                              rows={4}
+                              value={activeDraft.subtasksText}
+                              placeholder={t('automations.proposals.editor.subtasksPlaceholder')}
+                              onChange={(e) =>
+                                setProposalDraftForm({ ...activeDraft, subtasksText: e.target.value })
+                              }
+                              data-testid="automation-proposal-draft-subtasks"
+                            />
+                          </div>
+                        )}
+
+                        {prop.actionType === 'triage_suggest' && (
+                          <div className="space-y-2">
+                            <div className="space-y-1">
+                              <Label htmlFor={`${formId}-draft-priority-${prop.id}`}>
+                                {t('automations.proposals.editor.priorityLabel')}
+                              </Label>
+                              <NativeSelect
+                                id={`${formId}-draft-priority-${prop.id}`}
+                                value={activeDraft.priority}
+                                onChange={(e) =>
+                                  setProposalDraftForm({
+                                    ...activeDraft,
+                                    priority: e.target.value as ProjectTaskPriority,
+                                  })
+                                }
+                                data-testid="automation-proposal-draft-priority"
+                              >
+                                {TRIAGE_PRIORITY_OPTIONS.map((prio) => (
+                                  <NativeSelectOption key={prio} value={prio}>
+                                    {t(`softwareMeta.priorities.${prio}`)}
+                                  </NativeSelectOption>
+                                ))}
+                              </NativeSelect>
+                            </div>
+                            <div className="space-y-1">
+                              <Label htmlFor={`${formId}-draft-reason-${prop.id}`}>
+                                {t('automations.proposals.editor.reasonLabel')}
+                              </Label>
+                              <Textarea
+                                id={`${formId}-draft-reason-${prop.id}`}
+                                rows={2}
+                                value={activeDraft.reason}
+                                placeholder={t('automations.proposals.editor.reasonPlaceholder')}
+                                onChange={(e) =>
+                                  setProposalDraftForm({ ...activeDraft, reason: e.target.value })
+                                }
+                                data-testid="automation-proposal-draft-reason"
+                              />
+                            </div>
+                          </div>
+                        )}
+
+                        {prop.actionType === 'summarize_thread' && (
+                          <div className="space-y-1">
+                            <Label htmlFor={`${formId}-draft-summary-${prop.id}`}>
+                              {t('automations.proposals.editor.summaryLabel')}
+                            </Label>
+                            <Textarea
+                              id={`${formId}-draft-summary-${prop.id}`}
+                              rows={4}
+                              value={activeDraft.summaryText}
+                              onChange={(e) =>
+                                setProposalDraftForm({ ...activeDraft, summaryText: e.target.value })
+                              }
+                              data-testid="automation-proposal-draft-summary"
+                            />
+                          </div>
+                        )}
+
+                        {prop.actionType === 'draft_release_notes' && (
+                          <div className="space-y-2">
+                            <div className="space-y-1">
+                              <Label htmlFor={`${formId}-draft-release-title-${prop.id}`}>
+                                {t('automations.proposals.editor.releaseTitleLabel')}
+                              </Label>
+                              <Input
+                                id={`${formId}-draft-release-title-${prop.id}`}
+                                value={activeDraft.releaseTitle}
+                                onChange={(e) =>
+                                  setProposalDraftForm({ ...activeDraft, releaseTitle: e.target.value })
+                                }
+                                data-testid="automation-proposal-draft-release-title"
+                              />
+                            </div>
+                            <div className="space-y-1">
+                              <Label htmlFor={`${formId}-draft-release-body-${prop.id}`}>
+                                {t('automations.proposals.editor.releaseBodyLabel')}
+                              </Label>
+                              <Textarea
+                                id={`${formId}-draft-release-body-${prop.id}`}
+                                rows={5}
+                                value={activeDraft.releaseBodyMd}
+                                onChange={(e) =>
+                                  setProposalDraftForm({ ...activeDraft, releaseBodyMd: e.target.value })
+                                }
+                                data-testid="automation-proposal-draft-release-body"
+                              />
+                            </div>
+                          </div>
+                        )}
+
+                        {prop.actionType === 'draft_portal_reply' && (
+                          <div className="space-y-1">
+                            <Label htmlFor={`${formId}-draft-reply-${prop.id}`}>
+                              {t('automations.proposals.editor.replyBodyLabel')}
+                            </Label>
+                            <Textarea
+                              id={`${formId}-draft-reply-${prop.id}`}
+                              rows={4}
+                              value={activeDraft.replyBody}
+                              onChange={(e) =>
+                                setProposalDraftForm({ ...activeDraft, replyBody: e.target.value })
+                              }
+                              data-testid="automation-proposal-draft-reply"
+                            />
+                          </div>
+                        )}
+
+                        <div className="flex flex-wrap items-center gap-2 pt-1">
+                          <Button
+                            type="button"
+                            size="sm"
+                            className="min-h-11 sm:min-h-9"
+                            disabled={updateProposalDraft.isPending}
+                            onClick={() => handleSaveProposalDraft(prop)}
+                            data-testid="automation-proposal-save-draft"
+                          >
+                            <ProjectIcon name="check" className="size-3.5" />
+                            <span>{t('automations.proposals.saveDraftBtn')}</span>
+                          </Button>
+                          <Button
+                            type="button"
+                            variant="outline"
+                            size="sm"
+                            className="min-h-11 sm:min-h-9"
+                            onClick={() => {
+                              setEditingProposalId(null);
+                              setProposalDraftForm(null);
+                              setDraftFormError(null);
+                            }}
+                            data-testid="automation-proposal-cancel-draft"
+                          >
+                            <span>{t('automations.proposals.cancelEditBtn')}</span>
+                          </Button>
+                        </div>
+                      </div>
+                    )}
+
                     {prop.decisionNote && <p className="text-xs text-muted-foreground">{prop.decisionNote}</p>}
                     {prop.status === 'pending' && canWrite && (
                       <div className="flex flex-wrap items-center gap-2 pt-1">
@@ -1890,11 +2628,24 @@ export function ProjectAutomationStudio({
                           className="min-h-11 min-w-44 flex-1 sm:min-h-9"
                           maxLength={500}
                         />
+                        {canEditDraft && !needsVy && !isEditing && (
+                          <Button
+                            type="button"
+                            variant="outline"
+                            size="sm"
+                            className="min-h-11 sm:min-h-9"
+                            onClick={() => openProposalDraftEditor(prop)}
+                            data-testid={`automation-proposal-edit-draft-${prop.id}`}
+                          >
+                            <ProjectIcon name="edit" className="size-3.5" />
+                            <span>{t('automations.proposals.editDraftBtn')}</span>
+                          </Button>
+                        )}
                         <Button
                           type="button"
                           size="sm"
                           className="min-h-11 sm:min-h-9"
-                          disabled={approveProposal.isPending}
+                          disabled={approveProposal.isPending || needsVy}
                           onClick={() =>
                             approveProposal.mutate({
                               projectId,
@@ -1938,32 +2689,212 @@ export function ProjectAutomationStudio({
       )}
 
       {tab === 'runs' && (
-        <div className="space-y-2">
+        <div className="space-y-3">
+          <div className="grid gap-2 sm:grid-cols-2" data-testid="automations-runs-filters">
+            <div className="space-y-1">
+              <Label htmlFor={`${formId}-runs-rule-filter`} className="text-xs">
+                {t('automations.runs.filterRuleLabel')}
+              </Label>
+              <NativeSelect
+                id={`${formId}-runs-rule-filter`}
+                value={runRuleFilter}
+                onChange={(e) => setRunRuleFilter(e.target.value)}
+                className="min-h-11 sm:min-h-9"
+                data-testid="automations-runs-rule-filter"
+              >
+                <NativeSelectOption value="all">{t('automations.runs.filterRuleAll')}</NativeSelectOption>
+                {rules.map((r) => (
+                  <NativeSelectOption key={r.id} value={r.id}>
+                    {r.name}
+                  </NativeSelectOption>
+                ))}
+              </NativeSelect>
+            </div>
+            <div className="space-y-1">
+              <Label htmlFor={`${formId}-runs-status-filter`} className="text-xs">
+                {t('automations.runs.filterStatusLabel')}
+              </Label>
+              <NativeSelect
+                id={`${formId}-runs-status-filter`}
+                value={runStatusFilter}
+                onChange={(e) => setRunStatusFilter(e.target.value as 'all' | ProjectAutomationRunStatus)}
+                className="min-h-11 sm:min-h-9"
+                data-testid="automations-runs-status-filter"
+              >
+                <NativeSelectOption value="all">{t('automations.runs.filterStatusAll')}</NativeSelectOption>
+                {(['applied', 'deferred_locked', 'failed', 'skipped'] as const).map((st) => (
+                  <NativeSelectOption key={st} value={st}>
+                    {t(`automations.runs.status.${st}`)}
+                  </NativeSelectOption>
+                ))}
+              </NativeSelect>
+            </div>
+          </div>
+
           {runsQuery.isLoading ? (
             <ListSkeleton rows={3} />
           ) : runs.length === 0 ? (
             <Empty title={t('automations.runs.empty')} compact />
           ) : (
             <ul className="space-y-2" data-testid="automations-runs-list">
-              {runs.map((run) => (
-                <li
-                  key={run.id}
-                  className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-border bg-card p-2.5 text-xs"
-                  data-testid={`automation-run-item-${run.id}`}
-                >
-                  <div className="flex flex-wrap items-center gap-1.5">
-                    <Badge variant={badgeVariantForRunStatus(run.status)}>
-                      {t(`automations.runs.status.${run.status}`)}
-                    </Badge>
-                    <Badge variant="outline">{triggerTranslation(t, run.triggerEvent)}</Badge>
-                    <Badge variant="secondary" className="tabular-nums">
-                      {t('automations.runs.depthBadge', { depth: String(run.depth) })}
-                    </Badge>
-                    {run.errorCode && <span className="font-mono text-muted-foreground">{run.errorCode}</span>}
-                  </div>
-                  <span className="text-muted-foreground">{f.dateTime(run.createdAt)}</span>
-                </li>
-              ))}
+              {runs.map((run) => {
+                const resolvedRuleName = run.ruleName ?? ruleNameLookup.get(run.ruleId) ?? null;
+                const taskLabel =
+                  run.taskKey && run.taskTitle
+                    ? `[${run.taskKey}] ${run.taskTitle}`
+                    : (run.taskTitle ?? run.taskKey ?? null);
+                const canRetry =
+                  canWrite &&
+                  (run.status === 'failed' || run.status === 'deferred_locked') &&
+                  !isProjectAutomationMeetingTrigger(run.triggerEvent);
+                const isRetrying = retryingRunId === run.id && retryRun.isPending;
+                const isExpanded = Boolean(expandedRunIds[run.id]);
+                const detailActions = Array.isArray(run.detail?.actions)
+                  ? run.detail.actions.filter((a): a is string => typeof a === 'string')
+                  : [];
+                const detailReason = typeof run.detail?.reason === 'string' ? run.detail.reason : null;
+                const detailRetryAttempt =
+                  typeof run.detail?.retryAttempt === 'number' ? run.detail.retryAttempt : null;
+                const hasDetail =
+                  detailActions.length > 0 ||
+                  detailReason !== null ||
+                  Boolean(run.detail && Object.keys(run.detail).length > 0);
+
+                return (
+                  <li
+                    key={run.id}
+                    className="space-y-2 rounded-lg border border-border bg-card p-2.5 text-xs"
+                    data-testid={`automation-run-item-${run.id}`}
+                  >
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <Badge variant={badgeVariantForRunStatus(run.status)}>
+                          {t(`automations.runs.status.${run.status}`)}
+                        </Badge>
+                        {resolvedRuleName && (
+                          <span
+                            className="font-semibold text-foreground"
+                            data-testid={`automation-run-rule-${run.id}`}
+                          >
+                            {resolvedRuleName}
+                          </span>
+                        )}
+                        <Badge variant="outline">{triggerTranslation(t, run.triggerEvent)}</Badge>
+                        <Badge variant="secondary" className="tabular-nums">
+                          {t('automations.runs.depthBadge', { depth: String(run.depth) })}
+                        </Badge>
+                        {detailRetryAttempt !== null && (
+                          <Badge variant="outline" className="tabular-nums">
+                            {t('automations.runs.retryAttemptBadge', { attempt: String(detailRetryAttempt) })}
+                          </Badge>
+                        )}
+                        {run.errorCode && <span className="font-mono text-muted-foreground">{run.errorCode}</span>}
+                      </div>
+                      <span className="text-muted-foreground">{f.dateTime(run.createdAt)}</span>
+                    </div>
+
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div className="min-w-0">
+                        {run.taskId && taskLabel && (
+                          orgSlug ? (
+                            <a
+                              href={`/o/${encodeURIComponent(orgSlug)}/projects/${encodeURIComponent(projectId)}?task=${encodeURIComponent(run.taskId)}`}
+                              className="inline-flex min-h-11 items-center font-medium text-primary underline-offset-2 hover:underline sm:min-h-0"
+                              data-testid={`automation-run-task-link-${run.id}`}
+                            >
+                              {taskLabel}
+                            </a>
+                          ) : (
+                            <Badge variant="secondary" data-testid={`automation-run-task-link-${run.id}`}>
+                              {taskLabel}
+                            </Badge>
+                          )
+                        )}
+                      </div>
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <Button
+                          type="button"
+                          variant="ghost"
+                          size="sm"
+                          className="min-h-11 sm:min-h-8"
+                          aria-expanded={isExpanded}
+                          onClick={() =>
+                            setExpandedRunIds((prev) => ({
+                              ...prev,
+                              [run.id]: !prev[run.id],
+                            }))
+                          }
+                          data-testid={`automation-run-detail-toggle-${run.id}`}
+                        >
+                          {isExpanded ? t('automations.runs.detailHideBtn') : t('automations.runs.detailShowBtn')}
+                        </Button>
+                        {canRetry && (
+                          <Button
+                            type="button"
+                            variant="outline"
+                            size="sm"
+                            className="min-h-11 sm:min-h-8"
+                            disabled={retryRun.isPending}
+                            onClick={() => {
+                              setRetryingRunId(run.id);
+                              retryRun.mutate({
+                                projectId,
+                                runId: run.id,
+                                idempotencyKey: crypto.randomUUID(),
+                              });
+                            }}
+                            data-testid={`automation-run-retry-${run.id}`}
+                          >
+                            <ProjectIcon name="repeat" className="size-3.5" />
+                            <span>
+                              {isRetrying ? t('automations.runs.retryingBtn') : t('automations.runs.retryBtn')}
+                            </span>
+                          </Button>
+                        )}
+                      </div>
+                    </div>
+
+                    {isExpanded && (
+                      <div
+                        className="space-y-1.5 rounded-md border border-border bg-muted/30 p-2 text-xs"
+                        data-testid={`automation-run-detail-panel-${run.id}`}
+                      >
+                        {!hasDetail ? (
+                          <p className="text-muted-foreground">{t('automations.runs.detailEmpty')}</p>
+                        ) : (
+                          <>
+                            {detailActions.length > 0 && (
+                              <div className="flex flex-wrap items-center gap-1.5">
+                                <span className="font-medium text-foreground">
+                                  {t('automations.runs.detailActionsLabel')}:
+                                </span>
+                                {detailActions.map((act, idx) => (
+                                  <Badge key={idx} variant="secondary">
+                                    {isKnownActionType(act) ? t(`automations.actions.${act}`) : act}
+                                  </Badge>
+                                ))}
+                              </div>
+                            )}
+                            {detailReason && (
+                              <p className="text-muted-foreground">
+                                <span className="font-medium text-foreground">
+                                  {t('automations.runs.detailReasonLabel')}:{' '}
+                                </span>
+                                {detailReason}
+                              </p>
+                            )}
+                            {detailActions.length === 0 && detailReason === null && (
+                              <pre className="overflow-x-auto whitespace-pre-wrap font-mono text-[11px] text-muted-foreground">
+                                {JSON.stringify(run.detail, null, 2)}
+                              </pre>
+                            )}
+                          </>
+                        )}
+                      </div>
+                    )}
+                  </li>
+                );
+              })}
             </ul>
           )}
         </div>
