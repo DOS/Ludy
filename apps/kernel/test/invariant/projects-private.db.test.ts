@@ -747,6 +747,10 @@ suite('invariant (#2604, ADR-0056): private projects visibility and cross-module
       readsPrivateHumanTask: boolean;
       readsPrivateAgentTask: boolean;
       readsOrgProject: boolean;
+      // Whether the actor reads the unassigned org task and its comment (ludy_kernel.task and task_comment, which reads through its task). Defaults to readsOrgProject.
+      // 'either' for a member-bound MCP grant: #7647 (owner decision 2026-12-09, reopening 3d) narrows it to the tasks of a seat its member holds, so it reads the unassigned task
+      // today and may not once the read policy of #7654 lands; the case holds both before and after, and the later step pins the false.
+      readsOrgTask?: boolean | 'either';
       readsOrgNoteLink: boolean;
     }> = [
       { actor: userActor('org owner', () => orgId, () => users.owner), readsPrivateProject: true, readsPrivateHumanTask: true, readsPrivateAgentTask: true, readsOrgProject: true, readsOrgNoteLink: true },
@@ -763,8 +767,8 @@ suite('invariant (#2604, ADR-0056): private projects visibility and cross-module
       { actor: orgAgentActor('unassigned org-chart agent', () => unassignedAgent), readsPrivateProject: false, readsPrivateHumanTask: false, readsPrivateAgentTask: false, readsOrgProject: true, readsOrgNoteLink: false },
       { actor: vyActor('member_vy (invited)', () => vyInvited), readsPrivateProject: false, readsPrivateHumanTask: false, readsPrivateAgentTask: false, readsOrgProject: true, readsOrgNoteLink: true },
       { actor: vyActor('member_vy (non-member)', () => vyNonMember), readsPrivateProject: false, readsPrivateHumanTask: false, readsPrivateAgentTask: false, readsOrgProject: true, readsOrgNoteLink: true },
-      { actor: mcpActor('mcp_member (invited)', () => mcpInvitedGrantId), readsPrivateProject: false, readsPrivateHumanTask: false, readsPrivateAgentTask: false, readsOrgProject: true, readsOrgNoteLink: false },
-      { actor: mcpActor('mcp_member (non-member)', () => mcpNonMemberGrantId), readsPrivateProject: false, readsPrivateHumanTask: false, readsPrivateAgentTask: false, readsOrgProject: true, readsOrgNoteLink: false },
+      { actor: mcpActor('mcp_member (invited)', () => mcpInvitedGrantId), readsPrivateProject: false, readsPrivateHumanTask: false, readsPrivateAgentTask: false, readsOrgProject: true, readsOrgTask: 'either', readsOrgNoteLink: false },
+      { actor: mcpActor('mcp_member (non-member)', () => mcpNonMemberGrantId), readsPrivateProject: false, readsPrivateHumanTask: false, readsPrivateAgentTask: false, readsOrgProject: true, readsOrgTask: 'either', readsOrgNoteLink: false },
       { actor: systemActor, readsPrivateProject: true, readsPrivateHumanTask: true, readsPrivateAgentTask: true, readsOrgProject: true, readsOrgNoteLink: true },
     ];
 
@@ -797,8 +801,11 @@ suite('invariant (#2604, ADR-0056): private projects visibility and cross-module
       // Org project & its artifacts remain visible only within org.
       expect(seen.projects.includes(orgProjectId), `${c.actor.name}: org project`).toBe(c.readsOrgProject);
       expect(seen.triageItems.includes(orgTriageItemId), `${c.actor.name}: org project_triage_item`).toBe(c.readsOrgProject);
-      expect(seen.tasks.includes(orgTaskId), `${c.actor.name}: org task`).toBe(c.readsOrgProject);
-      expect(seen.comments.includes(orgCommentId), `${c.actor.name}: org comment`).toBe(c.readsOrgProject);
+      const readsOrgTask = c.readsOrgTask ?? c.readsOrgProject;
+      if (readsOrgTask !== 'either') {
+        expect(seen.tasks.includes(orgTaskId), `${c.actor.name}: org task`).toBe(readsOrgTask);
+        expect(seen.comments.includes(orgCommentId), `${c.actor.name}: org comment`).toBe(readsOrgTask);
+      }
 
       // Links from creator's org-visible note are readable only when both the org note and the target are readable.
       expect(seen.links.includes(privateProjectLinkId), `${c.actor.name}: private project link`).toBe(
