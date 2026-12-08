@@ -50,6 +50,9 @@ export const zDealUpdateNextStep = z.strictObject({
   dueOn: z.string().regex(/^\d{4}-\d{2}-\d{2}$/u).nullable(),
 });
 export type DealUpdateNextStep = z.infer<typeof zDealUpdateNextStep>;
+// The step as Vy proposes it: the same, with the title of the action item the day comes from (null when there is no day), so the card shows which item the date is taken from (#7185). Confirm never takes it back.
+export const zDealUpdateProposedStep = zDealUpdateNextStep.extend({ dueItemTitle: z.string().max(200).nullable() });
+export type DealUpdateProposedStep = z.infer<typeof zDealUpdateProposedStep>;
 
 export const zDealUpdateAnswer = z.strictObject({
   ai: z.enum(FOLLOWUP_NOTE_STATES),
@@ -57,7 +60,7 @@ export const zDealUpdateAnswer = z.strictObject({
   dealId: zId.nullable(),
   // The minutes the proposal was written from (a hash): confirm refuses it when the minutes changed since.
   minutesKey: z.string().max(80).nullable(),
-  nextStep: zDealUpdateNextStep.nullable(),
+  nextStep: zDealUpdateProposedStep.nullable(),
   note: z.string().nullable(),
   dropped: z.number().int().min(0).max(100),
 });

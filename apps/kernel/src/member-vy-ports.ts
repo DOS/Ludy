@@ -2058,7 +2058,7 @@ export async function runMeetingDealUpdate(
     return out('used', null, {
       dealId: read.dealId,
       minutesKey: read.minutesKey,
-      nextStep: proposal.nextStep === null ? null : { text: proposal.nextStep.text, dueOn: proposal.nextStep.dueOn },
+      nextStep: proposal.nextStep === null ? null : { text: proposal.nextStep.text, dueOn: proposal.nextStep.dueOn, dueItemTitle: proposal.nextStep.dueItemTitle },
       note: proposal.note,
       dropped: proposal.dropped,
     });

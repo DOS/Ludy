@@ -53,13 +53,13 @@ describe('checkDealUpdate', () => {
   it('accepts a next step and a note grounded in the minutes, and takes the day from the action item', () => {
     const out = check({ nextStep: { text: 'Gửi báo giá chính thức cho chị Lan', item: 1 }, note: 'Hai bên chốt giá 15.000.000 đồng một tháng và giao thử trong 2 tuần.' });
     expect(out.dropped).toBe(0);
-    expect(out.nextStep).toEqual({ text: 'Gửi báo giá chính thức cho chị Lan', dueOn: '2026-11-27', itemNumber: 1 });
+    expect(out.nextStep).toEqual({ text: 'Gửi báo giá chính thức cho chị Lan', dueOn: '2026-11-27', itemNumber: 1, dueItemTitle: 'Gửi báo giá chính thức cho chị Lan' });
     expect(out.note).toContain('15.000.000');
   });
 
   it('gives no day when the action item wrote none, or when the model points at no item', () => {
     expect(check({ nextStep: { text: 'Chuẩn bị mẫu thử cho chị Lan', item: 2 }, note: null }).nextStep?.dueOn).toBeNull();
-    expect(check({ nextStep: { text: 'Gọi lại cho chị Lan', item: null }, note: null }).nextStep).toEqual({ text: 'Gọi lại cho chị Lan', dueOn: null, itemNumber: null });
+    expect(check({ nextStep: { text: 'Gọi lại cho chị Lan', item: null }, note: null }).nextStep).toEqual({ text: 'Gọi lại cho chị Lan', dueOn: null, itemNumber: null, dueItemTitle: null });
   });
 
   it('never takes a day the model wrote: a date in the text that the minutes do not write drops the part', () => {

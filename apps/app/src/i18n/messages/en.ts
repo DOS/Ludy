@@ -9940,6 +9940,7 @@ export const en = {
       step: 'Next step',
       stepHint: 'One short action, for example "Send the quote".',
       due: 'Due {date}, the day the meeting wrote for this action item.',
+      dueFrom: 'Due {date}, the day the meeting wrote for the action item "{item}".',
       note: 'Note for the deal',
       noteHint: 'Two or three sentences on what was agreed. It is kept as the description of the task, which everyone in the organization can read and fix.',
       needText: 'Write a next step or a note to save.',
