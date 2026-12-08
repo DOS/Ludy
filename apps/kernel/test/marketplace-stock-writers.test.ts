@@ -186,6 +186,19 @@ describe('Shopee stock writer (#7361)', () => {
     });
     expect(await badJsonWriter.updateStock(SHOPEE_CRED, baseRequest())).toEqual({ outcome: 'ambiguous', errorCode: 'INVALID_RESPONSE' });
     expect(calls).toBe(1);
+
+    // Malformed 2xx JSON objects (missing response wrapper or non-string error) must fail closed as ambiguous.
+    const empty200Writer = createShopeeStockWriter({
+      fetch: async () => jsonResponse({}, 200),
+      now: () => FIXED_NOW,
+    });
+    expect(await empty200Writer.updateStock(SHOPEE_CRED, baseRequest())).toEqual({ outcome: 'ambiguous', errorCode: 'INVALID_RESPONSE' });
+
+    const nonStringErrWriter = createShopeeStockWriter({
+      fetch: async () => jsonResponse({ error: 1001, response: { failure_list: [] } }, 200),
+      now: () => FIXED_NOW,
+    });
+    expect(await nonStringErrWriter.updateStock(SHOPEE_CRED, baseRequest())).toEqual({ outcome: 'ambiguous', errorCode: 'INVALID_RESPONSE' });
   });
 
   it('retries HTTP 429 honoring Retry-After and recomputing timestamp/signature, then returns ambiguous when exhausted', async () => {
@@ -317,6 +330,15 @@ describe('TikTok Shop stock writer (#7361)', () => {
       outcome: 'ambiguous',
       errorCode: 'NETWORK_ERROR',
     });
+
+    const empty200Writer = createTiktokStockWriter({
+      fetch: async () => jsonResponse({}, 200),
+      now: () => FIXED_NOW,
+    });
+    expect(await empty200Writer.updateStock(TIKTOK_CRED, baseRequest({ platform: 'tiktok_shop' }))).toEqual({
+      outcome: 'ambiguous',
+      errorCode: 'INVALID_RESPONSE',
+    });
   });
 });
 
@@ -389,6 +411,15 @@ describe('Lazada stock writer (#7361)', () => {
       outcome: 'ambiguous',
       errorCode: 'HTTP_502',
     });
+
+    const empty200Writer = createLazadaStockWriter({
+      fetch: async () => jsonResponse({}, 200),
+      now: () => FIXED_NOW,
+    });
+    expect(await empty200Writer.updateStock(LAZADA_CRED, baseRequest({ platform: 'lazada' }))).toEqual({
+      outcome: 'ambiguous',
+      errorCode: 'INVALID_RESPONSE',
+    });
   });
 });
 
@@ -397,11 +428,13 @@ describe('dormant kernel wiring and batch continuation (#7361)', () => {
     expect(Object.keys(marketplaceStockWritersOf({}))).toEqual([]);
     expect(Object.keys(marketplaceStockWritersOf({ MARKETPLACE_STOCK_WRITEBACK_PROVIDERS: '' }))).toEqual([]);
 
-    // Listed without partner credentials -> none of the real writers register.
+    // Listed without partner credentials (or TikTok missing MARKETPLACE_TIKTOK_SERVICE_ID) -> none register.
     expect(
       Object.keys(
         marketplaceStockWritersOf({
           MARKETPLACE_STOCK_WRITEBACK_PROVIDERS: 'shopee,tiktok_shop,lazada',
+          MARKETPLACE_TIKTOK_APP_KEY: 'tt_key',
+          MARKETPLACE_TIKTOK_APP_SECRET: 'tt_secret',
         }),
       ),
     ).toEqual([]);

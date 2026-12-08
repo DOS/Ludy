@@ -111,6 +111,10 @@ export function createShopeeStockWriter(options: ShopeeStockWriterOptions = {}):
         return { outcome: 'failed', errorCode: `HTTP_${http.status}` };
       }
 
+      if (http.body.error !== undefined && http.body.error !== null && typeof http.body.error !== 'string') {
+        return { outcome: 'ambiguous', errorCode: 'INVALID_RESPONSE' };
+      }
+
       const errorField = typeof http.body.error === 'string' ? http.body.error.trim() : '';
       const requestIdRaw = typeof http.body.request_id === 'string' ? http.body.request_id.trim() : '';
       const providerRequestId = requestIdRaw.length > 0 ? sanitizeStockErrorCode(requestIdRaw, '') || null : null;
@@ -122,8 +126,14 @@ export function createShopeeStockWriter(options: ShopeeStockWriterOptions = {}):
         return { outcome: 'failed', errorCode: sanitizeStockErrorCode(errorField, 'SHOPEE_ERROR') };
       }
 
-      const responseData = isPlainRecord(http.body.response) ? http.body.response : null;
-      const failureList = Array.isArray(responseData?.failure_list) ? responseData.failure_list : [];
+      if (!isPlainRecord(http.body.response)) {
+        return { outcome: 'ambiguous', errorCode: 'INVALID_RESPONSE' };
+      }
+      const responseData = http.body.response;
+      if (responseData.failure_list !== undefined && !Array.isArray(responseData.failure_list)) {
+        return { outcome: 'ambiguous', errorCode: 'INVALID_RESPONSE' };
+      }
+      const failureList = Array.isArray(responseData.failure_list) ? responseData.failure_list : [];
       if (failureList.length > 0) {
         const first = failureList[0];
         const reason = isPlainRecord(first) && typeof first.failed_reason === 'string' ? first.failed_reason : '';

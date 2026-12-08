@@ -113,6 +113,9 @@ export function createTiktokStockWriter(options: TiktokStockWriterOptions = {}):
       const requestIdRaw = typeof http.body.request_id === 'string' ? http.body.request_id.trim() : '';
       const providerRequestId = requestIdRaw.length > 0 ? sanitizeStockErrorCode(requestIdRaw, '') || null : null;
 
+      if (http.ok && code === '') {
+        return { outcome: 'ambiguous', errorCode: 'INVALID_RESPONSE' };
+      }
       if (http.ok && code === '0') {
         return { outcome: 'succeeded', providerRequestId };
       }

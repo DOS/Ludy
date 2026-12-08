@@ -842,10 +842,9 @@ export function marketplaceStockWritersOf(
       const partner = shopeePartnerApp(config);
       if (partner) out[id] = withPartnerAppStockWriter(createShopeeStockWriter(), partner);
     }
-    if (id === 'tiktok_shop' && isMarketplaceAdapter(id) && config.MARKETPLACE_TIKTOK_APP_KEY && config.MARKETPLACE_TIKTOK_APP_SECRET) {
-      const base = createTiktokStockWriter();
+    if (id === 'tiktok_shop' && isMarketplaceAdapter(id)) {
       const partner = tiktokPartnerApp(config);
-      out[id] = partner ? withPartnerAppStockWriter(base, partner) : base;
+      if (partner) out[id] = withPartnerAppStockWriter(createTiktokStockWriter(), partner);
     }
     if (id === 'lazada' && isMarketplaceAdapter(id)) {
       const partner = lazadaPartnerApp(config);
