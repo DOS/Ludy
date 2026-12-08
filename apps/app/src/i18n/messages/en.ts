@@ -18523,6 +18523,7 @@ export const en = {
     taxCodeChange: 'Change',
     taxCodeSave: 'Save',
     taxCodeHint: 'Invoices whose seller has this tax code are posted as sales; all other invoices are purchases.',
+    taxCodeInvalid: 'Not a valid tax code: 10 digits, 10 digits and a 3-digit dependent unit, or 12 digits.',
     taxLookupSwitch: {
       title: 'Tax code lookup',
       label: 'Turn on the tax code lookup',

@@ -18523,6 +18523,7 @@ export const vi = {
     taxCodeChange: 'Sửa',
     taxCodeSave: 'Lưu',
     taxCodeHint: 'Hóa đơn có người bán là mã số thuế này được ghi sổ như hóa đơn bán ra; các hóa đơn khác là hóa đơn mua vào.',
+    taxCodeInvalid: 'Mã số thuế không hợp lệ: 10 chữ số, 10 chữ số kèm 3 chữ số đơn vị phụ thuộc, hoặc 12 chữ số',
     taxLookupSwitch: {
       title: 'Tra cứu mã số thuế',
       label: 'Bật tra cứu mã số thuế',
