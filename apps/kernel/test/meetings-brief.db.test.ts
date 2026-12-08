@@ -844,7 +844,7 @@ suite("Vy's brief before a meeting (#3543)", () => {
     expect(partSettlement).not.toBe(restSettlement);
   });
 
-  it('counts a bill paid through Ludy (proposal, approval, bank settlement) as paid by the books, and an approved payment not yet settled as still owed (#7559)', async () => {
+  it('counts the voucher a Ludy payment posts as paid by the books (the approved proposal is real, the bank settlement voucher is posted by a helper), and an approved payment not yet settled as still owed (#7559)', async () => {
     const sup = await party('NCC Qua Ludy');
     await execMfa('owner', 'finance.supplier_bank_account.add', { partyId: sup, bankName: 'Vietcombank', accountHolder: 'CONG TY QUA LUDY', accountNumber: ['8888', '0000', '1111'].join('') });
     const older = await purchaseBill(sup, 'LU-01', '2026-10-01', '6000000');
@@ -921,6 +921,7 @@ suite("Vy's brief before a meeting (#3543)", () => {
       await purchaseBill(large, 'DL-01', '2026-10-15', '30000000');
       await unnamedSupplierPayment('2026-11-12', '4000000');
     });
+    const smallOrLarge = (supplier: { payableTotals: Array<{ currency: string; amount: string }> } | null | undefined): string => supplier?.payableTotals.find((t) => t.currency === 'VND')?.amount ?? '0';
     const read = async (partyId: string, title: string) => {
       const m = await meeting('rec', title, -15, ['lan'], null);
       await linkParty(m, partyId);
@@ -930,10 +931,54 @@ suite("Vy's brief before a meeting (#3543)", () => {
     const largeBrief = await read(large, 'Họp đối chiếu lớn');
     expect(smallBrief).toMatchObject({ payableCount: 1, payableTotals: [{ currency: 'VND', amount: '6000000' }], oldestPayableDate: '2026-11-01' });
     expect(largeBrief).toMatchObject({ payableCount: 1, payableTotals: [{ currency: 'VND', amount: '26000000' }], oldestPayableDate: '2026-10-15' });
-    // The aging of the same entity says the same, in one figure: the two suppliers' open amounts together, and nothing it cannot date.
+    // The aging of the same entity says the same, in one figure and for each supplier: the two suppliers' open amounts together, the amount each holds past due (every bill here is past its 30 days), and nothing it cannot date.
     expect(await agingOpenTotal(entity)).toBe('32000000');
-    const aging = await runtime.query<{ undated: string }>('finance.aging', { side: 'payable', legalEntityId: entity }, { actor: asUser('owner'), orgId });
+    const aging = await runtime.query<{ undated: string; overdue: { parties: Array<{ name: string | null; amount: string }> } }>('finance.aging', { side: 'payable', legalEntityId: entity }, { actor: asUser('owner'), orgId });
     expect(aging.undated).toBe('0');
+    expect(aging.overdue.parties).toEqual([
+      { name: 'NCC Đối Chiếu Lớn', amount: smallOrLarge(largeBrief) },
+      { name: 'NCC Đối Chiếu Nhỏ', amount: smallOrLarge(smallBrief) },
+    ]);
+  });
+
+  it('reads the own 331 balance of a supplier that ranks beyond the 500 largest balances of its entity, as owed, not as paid (#7559)', async () => {
+    const entity = await newEntity('Chi nhánh nhiều nhà cung cấp');
+    const small = await party('NCC Hạng Cuối');
+    await inEntity(entity, async () => {
+      // 501 suppliers owed 2.000.000 each in one journal entry (a single statement, not 501 helper calls): the aging reads the 500 largest balances, so the supplier owed 1.000.000 is the 502nd and is not on its page.
+      await admin(async (c) => {
+        await c.query('BEGIN');
+        try {
+          const entry = randomUUID();
+          await c.query(
+            `INSERT INTO ludy_finance.journal_entry (org_id, id, entry_date, description, source_type, source_id, legal_entity_id)
+             VALUES ($1, $2, '2026-10-01', 'Nhiều nhà cung cấp', 'finance.journal_voucher', $3, $4)`,
+            [orgId, entry, randomUUID(), entityId],
+          );
+          await c.query(
+            `INSERT INTO ludy_kernel.party (org_id, id, name, kind) SELECT $1, gen_random_uuid(), 'NCC hàng loạt ' || g, 'organization' FROM generate_series(1, 501) g`,
+            [orgId],
+          );
+          await c.query(
+            `INSERT INTO ludy_finance.journal_line (org_id, entry_id, line_no, account_code, debit, credit, party_id, legal_entity_id)
+             SELECT $1, $2, 1, '6422', 1002000000, 0, NULL, $3
+             UNION ALL
+             SELECT $1, $2, 1 + row_number() OVER (ORDER BY p.id), '331', 0, 2000000, p.id, $3 FROM ludy_kernel.party p WHERE p.org_id = $1 AND p.name LIKE 'NCC hàng loạt %'`,
+            [orgId, entry, entityId],
+          );
+          await c.query('COMMIT');
+        } catch (err) {
+          await c.query('ROLLBACK');
+          throw err;
+        }
+      });
+      await purchaseBill(small, 'HL-01', '2026-10-05', '1000000');
+    });
+    const supMeeting = await meeting('rec', 'Họp NCC hạng cuối', -15, ['lan'], null);
+    await linkParty(supMeeting, small);
+    const supplier = (await facts('lan', { meetingId: supMeeting })).supplier;
+    expect(supplier).toMatchObject({ payableCount: 1, payableTotals: [{ currency: 'VND', amount: '1000000' }], oldestPayableDate: '2026-10-05' });
+    expect(supplier?.recentBills.map((b) => [b.number, b.paid])).toEqual([['HL-01', false]]);
   });
 
   it('caps supplier payableTotals at 5 currencies (VND first) and reports omittedCurrencyCount when unpaid bills span 6+ currencies (#6320)', async () => {

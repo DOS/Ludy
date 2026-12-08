@@ -19,7 +19,7 @@ import {
 } from '@ludy/kernel-contract';
 import type { MemberRole } from '@ludy/db';
 import { DomainError, defineQuery, type QueryContext } from '@ludy/kernel-runtime';
-import { Decimal, money, type DecimalValue } from '@ludy/l10n-vn';
+import { Decimal, PAYABLE_ACCOUNT, money, type DecimalValue } from '@ludy/l10n-vn';
 import { allocatePayable, type OpenPayable } from './domain/cash-forecast.ts';
 import { canonical } from './domain/money.ts';
 import { settledFxAmountsByDocument } from './fx-settlement.ts';
@@ -55,11 +55,18 @@ async function openBillsOfSupplier(ctx: QueryContext, keptId: string, today: str
     const partyless = new Decimal(await partylessPayables(ctx, entity.id, today));
     let unnamedPaid = partyless.isNegative() ? partyless.negated() : new Decimal(0);
     let balance = new Decimal(0);
+    let listed = false;
     for (const supplier of found.slice(0, CASH_FORECAST_PARTIES_MAX)) {
       const take = Decimal.min(unnamedPaid, supplier.balance);
       unnamedPaid = unnamedPaid.minus(take);
-      if (supplier.partyId === keptId) balance = new Decimal(supplier.balance).minus(take);
+      if (supplier.partyId === keptId) {
+        balance = new Decimal(supplier.balance).minus(take);
+        listed = true;
+      }
     }
+    // An entity with more suppliers owed than the aging reads (its page is the CASH_FORECAST_PARTIES_MAX largest balances): a supplier beyond the page is not in the aging at all, so the unnamed payments reached none of
+    // it, and its own 331 balance is what the books say is owed. Reading it here keeps a smaller supplier from showing as paid (#7559).
+    if (!listed && found.length > CASH_FORECAST_PARTIES_MAX) balance = await ownBalance(ctx, entity.id, keptId, today);
     const documents = await purchaseDocuments(ctx, entity.id, today, [keptId], CASH_FORECAST_DOCUMENTS_MAX);
     for (const document of documents) inBooks.add(document.id);
     const bookIds = documents.filter((d) => d.opening !== true).map((d) => d.id);
@@ -82,6 +89,21 @@ async function openBillsOfSupplier(ctx: QueryContext, keptId: string, today: str
     open.push(...allocatePayable(enriched, balance.toFixed(), [], today).open);
   }
   return { open, inBooks };
+}
+
+// The 331 balance of one supplier (a party and the parties marked as its duplicates are one) in one legal entity as of `today`, never below zero: the credit minus the debit of its lines.
+async function ownBalance(ctx: QueryContext, entity: string, keptId: string, today: string): Promise<Decimal> {
+  const { rows } = await sql<{ balance: string }>`
+    SELECT coalesce(pg_catalog.sum(l.credit - l.debit), 0)::text AS balance
+      FROM ludy_finance.journal_line l
+      JOIN ludy_finance.journal_entry j ON j.org_id = l.org_id AND j.id = l.entry_id
+      JOIN ludy_kernel.party x ON x.org_id = l.org_id AND x.id = l.party_id
+     WHERE l.org_id = ${ctx.orgId}::uuid
+       AND l.legal_entity_id = ${entity}::uuid
+       AND l.account_code LIKE ${`${PAYABLE_ACCOUNT}%`}
+       AND coalesce(x.duplicate_of, x.id) = ${keptId}::uuid
+       AND j.entry_date <= ${today}::date`.execute(ctx.trx);
+  return Decimal.max(new Decimal(rows[0]?.balance ?? '0'), 0);
 }
 
 // The amount one open bill still owes: a foreign bill whose whole remaining dong is still unpaid owes its foreign remainder in its own currency; a partly paid one, and every other bill, owes the dong the allocation left on
