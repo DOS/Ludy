@@ -46,6 +46,8 @@ const status = (over: Partial<NextMeetingStatus> = {}): NextMeetingStatus => ({
   ...over,
 });
 const tagOf = (html: string, testId: string): string => new RegExp(`<button[^>]*data-testid="${testId}"[^>]*>`, 'u').exec(html)?.[0] ?? '';
+// The attribute itself: the class names of a button hold "disabled:" variants whatever its state.
+const isDisabled = (tag: string): boolean => /\sdisabled(?:=""|\s|>)/u.test(tag);
 
 describe('the next meeting card', () => {
   it('writes the agenda as text: the title, the day and the time, then the still-open items one to a line', () => {
@@ -61,8 +63,8 @@ describe('the next meeting card', () => {
     const html = renderToStaticMarkup(wrap(<MeetingNextMeeting meetingId="m1" />));
     expect(tagOf(html, 'next-add')).not.toBe('');
     expect(tagOf(html, 'next-copy')).not.toBe('');
-    expect(tagOf(html, 'next-add')).not.toContain('disabled');
-    expect(tagOf(html, 'next-copy')).not.toContain('disabled');
+    expect(isDisabled(tagOf(html, 'next-add'))).toBe(false);
+    expect(isDisabled(tagOf(html, 'next-copy'))).toBe(false);
     expect(html).not.toContain(en.meetings.next.needTime);
   });
 
@@ -71,8 +73,8 @@ describe('the next meeting card', () => {
     client.current.setQueryData(['meetings', 'next', 'status'], status({ startMinute: Number.NaN }));
     const html = renderToStaticMarkup(wrap(<MeetingNextMeeting meetingId="m1" />));
     expect(html).toContain(en.meetings.next.needTime);
-    expect(tagOf(html, 'next-add')).toContain('disabled');
-    expect(tagOf(html, 'next-copy')).toContain('disabled');
+    expect(isDisabled(tagOf(html, 'next-add'))).toBe(true);
+    expect(isDisabled(tagOf(html, 'next-copy'))).toBe(true);
     expect(tagOf(html, 'next-copy')).toContain('aria-describedby');
   });
 });
