@@ -117,6 +117,11 @@ function Facts({ slug, facts }: { slug: string; facts: BriefFacts }) {
               </li>
             ))}
           </ol>
+          {facts.omitted && facts.omitted.decisions > 0 && (
+            <p className="text-xs text-muted-foreground" data-testid="brief-more-decisions">
+              {t('moreDecisions', { count: String(facts.omitted.decisions) })}
+            </p>
+          )}
         </section>
       )}
       {items.length > 0 && (
@@ -128,6 +133,11 @@ function Facts({ slug, facts }: { slug: string; facts: BriefFacts }) {
               return item ? <OpenItemLine key={line.n} n={line.n} item={item} testId="brief-fact" /> : null;
             })}
           </ol>
+          {facts.omitted && facts.omitted.items > 0 && (
+            <p className="text-xs text-muted-foreground" data-testid="brief-more-items">
+              {t('moreItems', { count: String(facts.omitted.items) })}
+            </p>
+          )}
         </section>
       )}
       {deals.length > 0 && (
@@ -150,6 +160,11 @@ function Facts({ slug, facts }: { slug: string; facts: BriefFacts }) {
               );
             })}
           </ol>
+          {facts.omitted?.moreDeals === true && (
+            <p className="text-xs text-muted-foreground" data-testid="brief-more-deals">
+              {t('moreDeals')}
+            </p>
+          )}
         </section>
       )}
       {hasSupplier && facts.supplier && (

@@ -65,7 +65,14 @@ export const todayFacts = defineQuery({
       items.push({ event, brief });
     }
     const totalMinutes = occupiedMinutes(agenda.events);
-    return zMeetingsTodayFacts.parse({ enabled: true, totalMinutes, items });
+    return zMeetingsTodayFacts.parse({
+      enabled: true,
+      totalMinutes,
+      items,
+      // Said only when the day was cut (#7309): the count and the minutes are of the listed events, and the briefs of the later ones were not read.
+      ...(agenda.more ? { moreEvents: true } : {}),
+      ...(agenda.events.length > BRIEFS_MAX ? { briefsFor: BRIEFS_MAX } : {}),
+    });
   },
 });
 

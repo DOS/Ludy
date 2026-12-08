@@ -157,6 +157,47 @@ suite('the Today view of the meetings page (#3955)', () => {
     expect(await refuses(runtime.query('meetings.brief.facts', { meetingId: null, agendaId: ids.e1 }, { actor: asUser('rec'), orgId }))).toBe('AGENDA_NOT_FOUND');
   });
 
+  it('says what the caps cut: the briefs after the 20th event, the events after the 50th, and the decisions and open items past the brief caps (#7309)', async () => {
+    const many = (count: number) =>
+      sqlAdmin(
+        `INSERT INTO ludy_meetings.calendar_agenda (org_id, connection_id, user_id, external_id, title, starts_at, ends_at, time_zone, invitee_count)
+         SELECT $1, $2, $3, gen_random_uuid(), 'Họp thêm ' || g, ${VN_NINE} + (g || ' minutes')::interval, ${VN_NINE} + (g || ' minutes')::interval + interval '10 minutes', 'Asia/Ho_Chi_Minh', 2
+           FROM generate_series(1, $4::int) g`,
+        [orgId, connection, users.lan, count],
+      );
+    // A day that is not cut says nothing about a cut.
+    const plain = await today('lan');
+    expect(plain.moreEvents).toBeUndefined();
+    expect(plain.briefsFor).toBeUndefined();
+    expect(plain.items[0]?.brief.omitted).toBeUndefined();
+    // 25 events: all listed, the facts read for the first 20 only.
+    await many(22);
+    const twentyFive = await today('lan');
+    expect(twentyFive.items).toHaveLength(25);
+    expect(twentyFive.briefsFor).toBe(20);
+    expect(twentyFive.moreEvents).toBeUndefined();
+    // 55 events: the first 50 are listed and the day says it has more.
+    await many(30);
+    const cut = await today('lan');
+    expect(cut.items).toHaveLength(50);
+    expect(cut.moreEvents).toBe(true);
+    expect(cut.briefsFor).toBe(20);
+    // More decisions and open items than a brief lists: it lists 8 and 10 and says how many it left out.
+    await sqlAdmin('UPDATE ludy_meetings.meeting_result SET decisions = $3::jsonb WHERE org_id = $1 AND meeting_id = $2', [orgId, ids.earlier, JSON.stringify(Array.from({ length: 11 }, (_, i) => `Quyết định ${i + 1}`))]);
+    await sqlAdmin(
+      `INSERT INTO ludy_meetings.action_item (org_id, id, meeting_id, title, who_drafted, who_parsed, when_drafted, stage, status, tainted, transcript_seconds)
+       SELECT $1, gen_random_uuid(), $2, 'Việc thêm ' || g, 'Lan', $3, 'thứ sáu', 'published', 'suggested', false, 10 + g FROM generate_series(1, 12) g`,
+      [orgId, ids.earlier, users.lan],
+    );
+    const first = (await today('lan')).items[0];
+    expect(first?.brief.decisions).toHaveLength(8);
+    expect(first?.brief.items).toHaveLength(10);
+    expect(first?.brief.omitted).toEqual({ decisions: 3, items: 3, moreDeals: false });
+    await sqlAdmin('UPDATE ludy_meetings.meeting_result SET decisions = $3::jsonb WHERE org_id = $1 AND meeting_id = $2', [orgId, ids.earlier, JSON.stringify(['Chốt giá gói kế toán 15.000.000 đồng'])]);
+    await sqlAdmin(`DELETE FROM ludy_meetings.action_item WHERE org_id = $1 AND meeting_id = $2 AND title LIKE 'Việc thêm %'`, [orgId, ids.earlier]);
+    await sqlAdmin(`DELETE FROM ludy_meetings.calendar_agenda WHERE org_id = $1 AND title LIKE 'Họp thêm %'`, [orgId]);
+  });
+
   it('says the calendar is not read when the member switched the read off, and does not fail the page for an event whose meeting the member no longer reads', async () => {
     await sqlAdmin(`UPDATE ludy_kernel.calendar_connection SET read_events = false WHERE org_id = $1 AND id = $2`, [orgId, connection]);
     expect(await today('lan')).toEqual({ enabled: false, totalMinutes: 0, items: [] });

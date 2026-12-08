@@ -159,9 +159,11 @@ export async function todaysAgenda(trx: Trx, orgId: string, userId: string): Pro
     .where('a.starts_at', '<', new Date(start.getTime() + DAY_MS))
     .orderBy('a.starts_at')
     .orderBy('a.id')
-    .limit(AGENDA_LIST_MAX)
+    // One more than the list holds, to know whether the day was cut (#7309).
+    .limit(AGENDA_LIST_MAX + 1)
     .execute();
-  return zAgendaList.parse({ enabled: true, events: rows.map(toEvent) });
+  const more = rows.length > AGENDA_LIST_MAX;
+  return zAgendaList.parse({ enabled: true, events: rows.slice(0, AGENDA_LIST_MAX).map(toEvent), ...(more ? { more: true } : {}) });
 }
 
 // In-progress and upcoming meetings over the next AGENDA_UPCOMING_DAYS rolling 24h window (#4477).

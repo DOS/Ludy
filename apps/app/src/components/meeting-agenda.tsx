@@ -194,6 +194,17 @@ export function TodayAgenda({ slug, showUnconfiguredHint = false }: { slug: stri
           ))}
         </ul>
       )}
+      {/* The day was cut (#7309): the count and the time are of the listed events, and the facts of the later ones were not read. Said once each, so a short list is not read as the whole day. */}
+      {agenda.data.moreEvents === true && (
+        <p className="text-xs text-muted-foreground" data-testid="meeting-agenda-more">
+          {t('moreEvents', { count: String(items.length) })}
+        </p>
+      )}
+      {agenda.data.briefsFor !== undefined && (
+        <p className="text-xs text-muted-foreground" data-testid="meeting-agenda-briefs-for">
+          {t('briefsFor', { count: String(agenda.data.briefsFor) })}
+        </p>
+      )}
       <p className="text-xs text-muted-foreground">{t('private')}</p>
     </section>
   );

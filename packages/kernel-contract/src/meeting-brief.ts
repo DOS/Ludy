@@ -183,6 +183,8 @@ export const zBriefFacts = z.strictObject({
   sign: zBriefSign.nullable().default(null),
   // Nothing to say: no decision, no open item, no open deal and no supplier/receivable/eSign facts. The page then shows no brief at all.
   empty: z.boolean(),
+  // What the caps left out, present only when something was (#7309): how many more decisions and open items there are than listed, and whether the customer has more open deals than the first BRIEF_DEALS_MAX.
+  omitted: z.strictObject({ decisions: z.number().int().min(0), items: z.number().int().min(0), moreDeals: z.boolean() }).optional(),
 });
 export type BriefFacts = z.infer<typeof zBriefFacts>;
 
