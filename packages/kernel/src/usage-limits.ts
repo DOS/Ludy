@@ -176,8 +176,10 @@ export const usageDefer = defineCommand({
 // The bytes members upload themselves (#7253, plan section 4.12 "upload MB"): the sum of what the org's members stored in
 // any 24 hours is capped, and each upload path asks kernel.file.upload.admit before it writes a blob. Unlike the checks
 // above this one reserves: the bytes are counted when the upload is admitted, under a per-org lock, so concurrent
-// uploads cannot pass the limit together (a refused or failed upload still counts: that is the point against a loop).
-// A file the org already stores adds nothing (the blob is content addressed). It fails closed: any error, and a count
+// uploads cannot pass the limit together (a refusal by the cap inserts nothing; an upload that fails after it was admitted still
+// counts: that is the point against a retry loop).
+// A file the org already stores in ludy_kernel.file adds nothing (the blob is content addressed); a caller that writes
+// elsewhere (the sign .docx is a tmp blob, not a file row) does not pass the hash, so each of its uploads counts. It fails closed: any error, and a count
 // that cannot be read, refuse the upload because the blob is written only after this returns.
 export const UPLOAD_LIMIT_CODE = 'UPLOAD_LIMIT_REACHED';
 export const DEFAULT_UPLOAD_BYTES_PER_DAY = String(10_240 * 1024 * 1024);
