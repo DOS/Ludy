@@ -111,6 +111,22 @@ interface SentMail {
   provider: string | null;
   provider_message_id: string | null;
   created_at: Date;
+  // What the mail said of each item at the send (item id -> fingerprint), or null for a mail sent before the stamp existed (#7508).
+  stamp: ReadonlyMap<string, string> | null;
+}
+
+// The stamp a mail's payload carries (#7191): the fingerprint of each item's words as they were sent.
+function stampOfPayload(payload: unknown): Map<string, string> | null {
+  if (typeof payload !== 'object' || payload === null || Array.isArray(payload)) return null;
+  const stamp = (payload as Record<string, unknown>).stamp;
+  if (!Array.isArray(stamp)) return null;
+  const out = new Map<string, string>();
+  for (const entry of stamp as unknown[]) {
+    if (typeof entry !== 'object' || entry === null) continue;
+    const { id, fp } = entry as Record<string, unknown>;
+    if (typeof id === 'string' && typeof fp === 'string') out.set(id, fp);
+  }
+  return out;
 }
 
 async function loadFollowupMailAndIdentities(
@@ -128,7 +144,7 @@ async function loadFollowupMailAndIdentities(
 }> {
   const mails = await trx
     .selectFrom('ludy_kernel.mail_message')
-    .select(['to_address', 'message_id_header', 'provider', 'provider_message_id', 'created_at'])
+    .select(['to_address', 'message_id_header', 'provider', 'provider_message_id', 'created_at', 'payload'])
     .where('org_id', '=', orgId)
     .where('source', '=', FOLLOWUP_MAIL_SOURCE)
     .where('source_id', '=', meetingId)
@@ -139,7 +155,20 @@ async function loadFollowupMailAndIdentities(
     .orderBy('id')
     .limit(MAILS_MAX)
     .execute();
-  const sent = mails.flatMap((m) => (m.to_address === null ? [] : [{ ...m, to_address: m.to_address.toLowerCase() }]));
+  const sent: SentMail[] = mails.flatMap((m) =>
+    m.to_address === null
+      ? []
+      : [
+          {
+            to_address: m.to_address.toLowerCase(),
+            message_id_header: m.message_id_header,
+            provider: m.provider,
+            provider_message_id: m.provider_message_id,
+            created_at: m.created_at,
+            stamp: stampOfPayload(m.payload),
+          },
+        ],
+  );
   const addresses = [...new Set(sent.map((m) => m.to_address))].sort().slice(0, FOLLOWUP_REPLIES_MAX);
   if (addresses.length === 0) {
     return { addresses, inboxAccess: true, sent, addressOfIdentity: new Map(), firstMailAt: null, idKeys: [], sesPatterns: [] };
@@ -178,20 +207,27 @@ async function loadFollowupMailAndIdentities(
   return { addresses, inboxAccess: true, sent, addressOfIdentity, firstMailAt, idKeys, sesPatterns };
 }
 
-function matchesSentMail(
+// The sent mail a reply answers (#7508): the newest one that went to this address before the reply and whose Message-ID the reply names (or the SES form of it). A reply answers one mail, so what it may speak to
+// is what that mail carried, not what any mail of the meeting carried.
+function answeredMail(
   sent: readonly SentMail[],
   address: string,
   receivedAt: Date,
   emailRefs: readonly string[],
-): boolean {
+): SentMail | undefined {
   const refs = new Set(emailRefs.map((r) => r.trim().toLowerCase()));
   const sesIds = new Set(sesProviderIdsFromRefs([...emailRefs]));
-  return sent.some(
-    (mail) =>
-      mail.to_address === address &&
-      mail.created_at.getTime() <= receivedAt.getTime() &&
-      (refs.has(mail.message_id_header.trim().toLowerCase()) || (mail.provider === 'ses' && mail.provider_message_id !== null && sesIds.has(mail.provider_message_id))),
-  );
+  let answered: SentMail | undefined;
+  for (const mail of sent) {
+    if (mail.to_address !== address || mail.created_at.getTime() > receivedAt.getTime()) continue;
+    const names = refs.has(mail.message_id_header.trim().toLowerCase()) || (mail.provider === 'ses' && mail.provider_message_id !== null && sesIds.has(mail.provider_message_id));
+    if (names && (answered === undefined || mail.created_at.getTime() >= answered.created_at.getTime())) answered = mail;
+  }
+  return answered;
+}
+
+function matchesSentMail(sent: readonly SentMail[], address: string, receivedAt: Date, emailRefs: readonly string[]): boolean {
+  return answeredMail(sent, address, receivedAt, emailRefs) !== undefined;
 }
 
 // The query with its message cap as a parameter: production uses MESSAGES_MAX; a database test builds one with a tiny cap to show that the references filter, not the cap, decides which messages are read.
@@ -330,6 +366,7 @@ function followupReplyFactsQuery(messagesMax: number) {
       const sent = await sentItemStamps(ctx.trx, ctx.orgId, input.meetingId);
       const carried = sent.legacy ? rawItems : rawItems.filter((row) => sent.stamps.get(row.id)?.has(followupItemFingerprint(row)) === true);
 
+      const fingerprintOf = new Map(carried.map((row) => [row.id, followupItemFingerprint(row)] as const));
       const items = carried.flatMap((row) => {
         const title = clip(followupClean(row.title, true), 300);
         if (title === '') return [];
@@ -380,7 +417,11 @@ function followupReplyFactsQuery(messagesMax: number) {
         if (replies.length >= FOLLOWUP_REPLY_MESSAGES_MAX) break;
         const address = message.identity_id === null ? undefined : loaded.addressOfIdentity.get(message.identity_id);
         if (address === undefined) continue;
-        if (!matchesSentMail(loaded.sent, address, message.received_at, message.email_refs)) continue;
+        const mail = answeredMail(loaded.sent, address, message.received_at, message.email_refs);
+        if (mail === undefined) continue;
+        // The items the answered mail carried as they stand now (#7508); a mail with no stamp restricts nothing. A reply to a mail that carried none of them has nothing to say about them and is not read.
+        const carries = mail.stamp === null ? undefined : items.filter((item) => mail.stamp?.get(item.id) === fingerprintOf.get(item.id)).map((item) => item.id);
+        if (carries !== undefined && carries.length === 0) continue;
         const fresh = clip(followupClean(splitQuoted(message.body).fresh, false), FOLLOWUP_REPLY_MESSAGE_CHARS_MAX);
         if (fresh === '') continue;
         replies.push({
@@ -389,6 +430,7 @@ function followupReplyFactsQuery(messagesMax: number) {
           address,
           receivedAt: message.received_at.toISOString(),
           text: fresh,
+          ...(carries !== undefined ? { carries } : {}),
         });
       }
 

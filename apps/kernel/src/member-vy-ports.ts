@@ -2045,10 +2045,14 @@ export async function runMeetingFollowupReply(
       return await fail(followupReplyCodeOf(error));
     }
 
+    let unbound = 0;
     const mapped = answer.items.map((entry) => {
       const item = facts.items[entry.n - 1]!;
       const reply = entry.r === null ? null : (facts.replies[entry.r - 1] ?? null);
-      const hasMatch = reply !== null && (entry.status === 'confirmed' || entry.status === 'disputed') && entry.quote !== null;
+      // A reply speaks only to the items the mail it answered carried (#7508): a word on an item the answered mail did not carry as it stands now is no word on it, however the model matched it.
+      const speaksTo = reply === null || reply.carries === undefined || reply.carries.includes(item.id);
+      const hasMatch = reply !== null && speaksTo && (entry.status === 'confirmed' || entry.status === 'disputed') && entry.quote !== null;
+      if (reply !== null && !speaksTo && (entry.status === 'confirmed' || entry.status === 'disputed')) unbound += 1;
       return {
         itemId: item.id,
         title: item.title,
@@ -2066,7 +2070,7 @@ export async function runMeetingFollowupReply(
     try {
       stored = await deps.runtime.execute<{ stored: boolean; status: 'ready' | 'failed' }>(
         'kernel.member_vy.result.store',
-        { runId, outcome: { status: 'ready', body: JSON.stringify({ v: 1, items: mapped.length, matched: matchedCount, dropped: answer.dropped }) } },
+        { runId, outcome: { status: 'ready', body: JSON.stringify({ v: 1, items: mapped.length, matched: matchedCount, dropped: answer.dropped + unbound }) } },
         as,
       );
     } catch (error: unknown) {
@@ -2077,7 +2081,7 @@ export async function runMeetingFollowupReply(
       console.error('[meetings-followup-reply] run failed: AI_STOPPED');
       return failed('AI_STOPPED');
     }
-    return { state: 'checked', errorCode: null, items: mapped, dropped: answer.dropped };
+    return { state: 'checked', errorCode: null, items: mapped, dropped: answer.dropped + unbound };
   } finally {
     ticket.release();
   }

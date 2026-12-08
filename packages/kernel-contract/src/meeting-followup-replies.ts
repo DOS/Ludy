@@ -61,6 +61,8 @@ const zFollowupReplyFactsMessage = z.strictObject({
   address: z.string().min(3).max(320),
   receivedAt: z.string().min(1),
   text: z.string().min(1).max(FOLLOWUP_REPLY_MESSAGE_CHARS_MAX),
+  // The items (of `items`) that the mail this reply answered carried as they stand now (#7508): a reply speaks only to those. Absent for a mail sent before the stamp existed, which keeps the old basis.
+  carries: z.array(zId).max(FOLLOWUP_REPLY_ITEMS_MAX).optional(),
 });
 
 export const zFollowupReplyFacts = z.strictObject({

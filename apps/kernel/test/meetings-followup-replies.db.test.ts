@@ -496,6 +496,50 @@ suite('who answered a meeting follow-up on PostgreSQL (#6102)', () => {
     expect(facts.replies).toHaveLength(1);
   });
 
+  // A reply answers one mail (#7508): after an item is edited and a second mail goes out, an OK to the first mail is no OK to the item as the second says it.
+  it('ties a reply to the mail it answered: an OK to the first mail does not confirm an item the second mail says otherwise', async () => {
+    const m = await seedMeeting();
+    const quoted = await seedActionItem(m, 'Gửi báo giá, hạn 20/12');
+    const steady = await seedActionItem(m, 'Chốt lịch giao hàng đợt một');
+    const fingerprint = async (id: string): Promise<string> => {
+      const row = (await sql<{ title: string; who_drafted: string | null; when_drafted: string | null }>('SELECT title, who_drafted, when_drafted FROM ludy_meetings.action_item WHERE org_id = $1 AND id = $2', [orgId, id]))[0]!;
+      return sha256Hex(JSON.stringify([row.title, row.who_drafted ?? '', row.when_drafted ?? ''])).slice(0, 32);
+    };
+    const payload = (stamp: Array<{ id: string; fp: string }>) => ({ style: 'personal_note', lang: 'vi', org: 'Ludy', batch: randomUUID(), body: 'Cảm ơn anh.', stamp });
+    // The first mail, to Lan, carries both items as they stand; then the first item is edited; the second mail, to Minh, carries the edited one.
+    const first = await seedSentMail(m, 'lan7508@mau.test', { payload: payload([{ id: quoted, fp: await fingerprint(quoted) }, { id: steady, fp: await fingerprint(steady) }]) });
+    await sql("UPDATE ludy_meetings.action_item SET title = 'Gửi báo giá, hạn 25/12', updated_at = now() + interval '5 seconds' WHERE org_id = $1 AND id = $2", [orgId, quoted]);
+    const second = await seedSentMail(m, 'minh7508@mau.test', { payload: payload([{ id: quoted, fp: await fingerprint(quoted) }, { id: steady, fp: await fingerprint(steady) }]) });
+    const lanWords = 'Mục này tôi đồng ý nhé.';
+    await deliver(raw({ from: 'lan7508@mau.test', to: inboxAddress, inReplyTo: first.messageId, references: first.messageId, body: lanWords }));
+    await deliver(raw({ from: 'minh7508@mau.test', to: inboxAddress, inReplyTo: second.messageId, references: second.messageId, body: 'Tôi cũng đồng ý hết nhé.' }));
+
+    const facts = await runtime.query<FollowupReplyFacts>('meetings.followup.reply_facts', { meetingId: m }, { actor: asUser('recorder'), orgId });
+    expect(facts.items.map((i) => i.id)).toEqual([quoted, steady]);
+    // Newest first: Minh's reply speaks to both items; Lan's only to the one the first mail still carries as it stands.
+    expect(facts.replies.map((r) => [r.address, r.carries])).toEqual([
+      ['minh7508@mau.test', [quoted, steady]],
+      ['lan7508@mau.test', [steady]],
+    ]);
+
+    // Even when the model matches the edited item to Lan's OK, the badge is not shown for it; the item her mail carried keeps its badge.
+    const runner = replyRunner(() =>
+      JSON.stringify({
+        items: [
+          { n: 1, status: 'confirmed', r: 2, quote: lanWords },
+          { n: 2, status: 'confirmed', r: 2, quote: lanWords },
+        ],
+      }),
+    );
+    const out: FollowupReplyCheckAnswer = await runMeetingFollowupReply(runner.deps, orgId, asUser('recorder'), m);
+    expect(out.state).toBe('checked');
+    expect(out.items.map((i) => [i.itemId, i.status, i.address])).toEqual([
+      [quoted, 'no_word', null],
+      [steady, 'confirmed', 'lan7508@mau.test'],
+    ]);
+    expect(out.dropped).toBe(1);
+  });
+
   it('runs meetings.followup_reply on verified stripped replies only, drops fabricated quotes, stores counts only, and leaks zero text (#6299)', async () => {
     const m = await seedMeeting();
     const item1 = await seedActionItem(m, 'Gửi hợp đồng bản cuối');
