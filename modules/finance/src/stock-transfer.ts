@@ -62,7 +62,7 @@ async function nextTransferNo(ctx: CommandContext, legalEntityId: string, transf
   const { rows } = await sql<{ max_seq: number | null }>`
     SELECT pg_catalog.max(
       CASE
-        WHEN transfer_no ~ ${`^CK-${year}-[0-9]+$`} THEN substring(transfer_no FROM '[0-9]+$')::int
+        WHEN transfer_no ~ ${`^CK-${year}-[0-9]{1,9}$`} THEN substring(transfer_no FROM '[0-9]{1,9}$')::int
         ELSE NULL
       END
     ) AS max_seq
@@ -525,9 +525,6 @@ export const stockTransferReverse = defineCommand({
       throw new DomainError('STOCK_TRANSFER_NOT_CONFIRMED', 409, 'Chỉ có thể đảo phiếu chuyển kho đã xác nhận');
     }
 
-    const transferDate = typeof header.transfer_date === 'string' ? header.transfer_date : new Date(header.transfer_date).toISOString().slice(0, 10);
-    await assertDateNotClosed(ctx, header.legal_entity_id, transferDate);
-
     const { rows: transferMoves } = await sql<{
       id: string;
       item_id: string;
@@ -594,10 +591,9 @@ export const stockTransferReverse = defineCommand({
     await assertDateNotClosed(ctx, header.legal_entity_id, today);
 
     for (const m of transferMoves) {
-      const revDate = today >= m.move_date ? today : m.move_date;
       await writeStockMove(ctx, {
         itemId: m.item_id,
-        date: revDate,
+        date: today,
         quantity: oppositeQuantity(m.quantity),
         warehouseId: m.warehouse_id,
         source: { type: 'reversal', reversesMoveId: m.id },
