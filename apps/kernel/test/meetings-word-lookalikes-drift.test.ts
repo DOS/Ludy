@@ -2,7 +2,13 @@
 // What the look-alike agent copies from the contract must not drift (#7570, #7567): the agent cannot import `@ludy/kernel-contract`, so it carries its own list of the redaction marks and its own byte limit, and this is the
 // one place that sees both. A mark added or reworded in the contract that the agent does not skip would be taken as a token by the agent and dropped later by `word_matches_batch`, which makes the `dropped` count wrong.
 import { WORD_LOOKALIKES_LIMITS, checkWordLookalikes, hasWholeWordToken, transcriptLines } from '@ludy/agent/member-vy';
-import { REDACTION_MARK_BY_KIND, WORD_LOOKALIKES_TRANSCRIPT_BYTES_MAX, hasDisallowedTranscriptWordChars } from '@ludy/kernel-contract';
+import {
+  REDACTION_BRACKET_LOOKALIKES_CLOSE,
+  REDACTION_BRACKET_LOOKALIKES_OPEN,
+  REDACTION_MARK_BY_KIND,
+  WORD_LOOKALIKES_TRANSCRIPT_BYTES_MAX,
+  hasDisallowedTranscriptWordChars,
+} from '@ludy/kernel-contract';
 import { lookalikesBodyBytes, wordOccurrences } from '@ludy/mod-meetings';
 import { describe, expect, it } from 'vitest';
 
@@ -33,7 +39,7 @@ describe('the look-alike agent and the contract agree', () => {
   });
 
   it('refuses the same characters in a word, the look-alikes of the square brackets included (#7630)', () => {
-    const marks = ['[', ']', '\uff3b', '\uff3d', '\u3010', '\u3011', '\u3014', '\u3015', '\u2045', '\u2046', '\u27e6', '\u27e7', '\u2772', '\u2773', '<', '>', '\u200b', '\u034f', '\ufe0f'];
+    const marks = ['[', ']', ...REDACTION_BRACKET_LOOKALIKES_OPEN, ...REDACTION_BRACKET_LOOKALIKES_CLOSE, '<', '>', '\u200b', '\u034f', '\ufe0f'];
     for (const mark of marks) {
       const token = `Cro${mark}ve`;
       expect(hasDisallowedTranscriptWordChars(token), JSON.stringify(token)).toBe(true);

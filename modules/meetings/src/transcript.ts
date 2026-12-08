@@ -34,8 +34,8 @@ export function userOf(actor: { type: string; userId?: string }): string {
 
 const notFound = () => new DomainError('MEETING_NOT_FOUND', 404, 'Meeting not found');
 
-// The redaction marks are written by the redaction alone (#7630): a line written by hand (a correction, a merge, a word fix) that holds more marks than the text it came from has forged one, so it is refused.
-// `from` is every text the new line is made of (the old line, or the two lines of a merge).
+// A line or a speaker label written by hand (a correction, a merge, a word fix, a speaker rename) that holds more redaction marks than the text it came from has typed one in (#7630), so it is refused. `from` is every text the new
+// one is made of (the old line, or the two lines of a merge). The import and draft_store paths are not checked: a redacted export brought back legitimately carries marks.
 export function refuseForgedRedactionMark(from: readonly string[], to: string): void {
   if (countRedactionMarks(to) > from.reduce((sum, text) => sum + countRedactionMarks(text), 0)) {
     throw new DomainError('TRANSCRIPT_REDACTION_MARK_FORGED', 422, 'A redaction mark is written by the redaction only; a line cannot get a new one by hand');
@@ -180,6 +180,7 @@ export const transcriptCorrect = defineCommand({
       .executeTakeFirst();
     if (!locked) throw new DomainError('TRANSCRIPT_SEGMENT_NOT_FOUND', 404, 'Transcript segment not found');
     if (input.text !== undefined) refuseForgedRedactionMark([locked.text], input.text);
+    if (input.speakerLabel !== undefined) refuseForgedRedactionMark([locked.speaker_label], input.speakerLabel);
     // Refuse corrections that introduce new personal data detected by text_detect (#6200).
     const checkText = input.text !== undefined;
     const checkLabel = input.speakerLabel !== undefined;

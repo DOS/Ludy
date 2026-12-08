@@ -7,6 +7,8 @@ import {
   TRANSCRIPT_REPLACE_MAX,
   TRANSCRIPT_WORD_MAX,
   WORD_LOOKALIKES_TRANSCRIPT_BYTES_MAX,
+  REDACTION_BRACKET_LOOKALIKES_CLOSE,
+  REDACTION_BRACKET_LOOKALIKES_OPEN,
   countRedactionMarks,
   hasDisallowedTranscriptWordChars,
   zTranscriptWordLookalikesStatus,
@@ -52,10 +54,14 @@ describe('the words a rewrite may write (#7568)', () => {
     for (const word of ['[', ']', 'Crove]', '[Crove', 'Cro[v]e', '[đã ẩn: tên]']) expect(hasDisallowedTranscriptWordChars(word), word).toBe(true);
   });
 
-  it('refuses the look-alikes of the square brackets as well (#7630)', () => {
-    for (const bracket of ['\uff3b', '\uff3d', '\u3010', '\u3011', '\u3014', '\u3015', '\u2045', '\u2046', '\u27e6', '\u27e7', '\u2772', '\u2773']) {
-      expect(hasDisallowedTranscriptWordChars(`${bracket}Crove`), bracket).toBe(true);
-      expect(hasDisallowedTranscriptWordChars(`Crove${bracket}`), bracket).toBe(true);
+  it('refuses the look-alikes of the square brackets as well, as typed and in a compatibility form (#7630)', () => {
+    for (const bracket of [...REDACTION_BRACKET_LOOKALIKES_OPEN, ...REDACTION_BRACKET_LOOKALIKES_CLOSE]) {
+      expect(hasDisallowedTranscriptWordChars(`${bracket}Crove`), bracket.codePointAt(0)?.toString(16)).toBe(true);
+      expect(hasDisallowedTranscriptWordChars(`Crove${bracket}`), bracket.codePointAt(0)?.toString(16)).toBe(true);
+    }
+    // The brackets the review named, one of each kind.
+    for (const bracket of ['\u301a', '\u3016', '\u3018', '\ufe47', '\ufe5d', '\u27ec', '\u2e22', '\u298b', '\uff62', '\u300d']) {
+      expect(REDACTION_BRACKET_LOOKALIKES_OPEN.includes(bracket) || REDACTION_BRACKET_LOOKALIKES_CLOSE.includes(bracket), bracket).toBe(true);
     }
   });
 
@@ -74,17 +80,45 @@ describe('the look-alike status (#7567)', () => {
 });
 
 describe('the count of redaction marks in a line (#7630)', () => {
-  it('counts every real mark, whatever its kind, and nothing that only looks like one', () => {
+  it('counts every real mark, whatever its kind, and the bracket pair that opens like one', () => {
     expect(countRedactionMarks('Gọi anh Nam')).toBe(0);
     expect(countRedactionMarks('Gọi [đã ẩn: email] nhé')).toBe(1);
     expect(countRedactionMarks('[đã ẩn: email] [đã ẩn: email] [đã ẩn: CCCD]')).toBe(3);
     for (const mark of Object.values(REDACTION_MARK_BY_KIND)) expect(countRedactionMarks(`a ${mark} b`), mark).toBe(1);
-    expect(countRedactionMarks('[đã ẩn: tên]')).toBe(0);
-    expect(countRedactionMarks('\uff3bđã ẩn: email\uff3d')).toBe(0);
+    // A kind that is not one of ours reads as a mark too: the fixed words are what a reader goes by.
+    expect(countRedactionMarks('[đã ẩn: tên]')).toBe(1);
+    // Half a mark is not one, and a pair that does not open with the fixed words is not either.
     expect(countRedactionMarks('[đã ẩn:')).toBe(0);
+    expect(countRedactionMarks('email]')).toBe(0);
+    expect(countRedactionMarks('[email]')).toBe(0);
+    // The two halves joined are one.
+    expect(countRedactionMarks('Gọi [đã ẩn: email] nhé')).toBeGreaterThan(countRedactionMarks('Gọi [đã ẩn:') + countRedactionMarks('email] nhé'));
   });
 
-  it('reads the line as NFC, like the word matching', () => {
-    expect(countRedactionMarks('[đã ẩn: email]'.normalize('NFD'))).toBe(1);
+  it('reads the line folded: NFC or NFD, zero-width characters, no-break spaces, full-width forms, look-alike brackets and a letter of another script all count', () => {
+    const forms = [
+      '[đã ẩn: email]'.normalize('NFD'),
+      '[đã\u200b ẩn: email]',
+      '[đã\u00a0ẩn: email]',
+      '[đã  \t ẩn: email]',
+      '[đã ẩn\uff1a email]',
+      '\uff3bđã ẩn: email\uff3d',
+      '\u3010đã ẩn: email\u3011',
+      '\u3014đã ẩn: email\u3015',
+      '\u301ađã ẩn: email\u301b',
+      '\u3016đã ẩn: email\u3017',
+      '\u3018đã ẩn: email\u3019',
+      '\ufe47đã ẩn: email\ufe48',
+      '\ufe5dđã ẩn: email\ufe5e',
+      '\uff62đã ẩn: email\uff63',
+      '\u27ecđã ẩn: email\u27ed',
+      '\u2e22đã ẩn: email\u2e23',
+      '\u298bđã ẩn: email\u298c',
+      // Cyrillic "а" in the kind: the fixed words are what makes it read as a mark.
+      '[đã ẩn: em\u0430il]',
+      '[ĐÃ ẨN: EMAIL]',
+      '[đã\ufe0f ẩn: email]',
+    ];
+    for (const form of forms) expect(countRedactionMarks(`Gọi ${form} nhé`), JSON.stringify(form)).toBe(1);
   });
 });

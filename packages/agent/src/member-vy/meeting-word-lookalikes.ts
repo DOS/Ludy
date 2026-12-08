@@ -52,7 +52,8 @@ export interface WordLookalikesResult {
 
 const WORD_CHAR = /[\p{L}\p{N}\p{M}]/u;
 const HAS_LETTER = /\p{L}/u;
-const NOT_ALLOWED_IN_WORD = /[\p{Cc}\p{Cf}\p{Co}\p{Cs}\p{Zl}\p{Zp}\u115f\u1160\u3164\uffa0\u2800<>[\]\uff3b\uff3d\u3010\u3011\u3014\u3015\u2045\u2046\u27e6\u27e7\u2772\u2773]/u;
+// The look-alikes of `[` and `]` are refused with them (#7630); the contract keeps the same list (REDACTION_BRACKET_LOOKALIKES_*) and a drift test compares the two. A token is read as typed and as NFKC, like the contract's word rule.
+const NOT_ALLOWED_IN_WORD = /[\p{Cc}\p{Cf}\p{Co}\p{Cs}\p{Zl}\p{Zp}\u115f\u1160\u3164\uffa0\u2800<>[\]\uff3b\uff3d\u3010\u3011\u3014\u3015\u3016\u3017\u3018\u3019\u301a\u301b\u2045\u2046\u27e6\u27e7\u27ec\u27ed\u2772\u2773\u2e22-\u2e25\u298b-\u2990\ufe47\ufe48\ufe5d\ufe5e\uff62\uff63\u300c\u300d]/u;
 const HIDDEN_MARKS = /[\ufe00-\ufe0f\u{e0100}-\u{e01ef}]|\u034f/u;
 // Redaction markers placed by transcript redaction: whole-word matching must skip tokens inside them (e.g. "email" inside "[đã ẩn: email]").
 const REDACTION_MARKS = ['[đã ẩn: email]', '[đã ẩn: số điện thoại]', '[đã ẩn: CCCD]', '[đã ẩn: mã số thuế]', '[đã ẩn: số tài khoản]'] as const;
@@ -149,6 +150,7 @@ export function checkWordLookalikes(
       token === '' ||
       token.length > WORD_LOOKALIKES_LIMITS.maxTokenChars ||
       NOT_ALLOWED_IN_WORD.test(token) ||
+      NOT_ALLOWED_IN_WORD.test(token.normalize('NFKC')) ||
       HIDDEN_MARKS.test(token) ||
       !WORD_CHAR.test(pointAt(token, 0)) ||
       !WORD_CHAR.test(pointBefore(token, token.length)) ||
