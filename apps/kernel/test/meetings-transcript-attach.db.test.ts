@@ -217,6 +217,16 @@ suite('meetings.transcript.attach_file (#7678)', () => {
     await sql(`UPDATE ludy_kernel.meeting_platform_recording SET status = 'imported', staging_key = NULL WHERE org_id = $1::uuid AND id = $2::uuid`, [orgId, recordingId]);
     expect(await attach('recorder', claimed)).toMatchObject({ stored: 3 });
 
+    // A platform recording that is still importing or staged will be claimed next: its transcript would replace the lines of the file, so it refuses too.
+    const staged = await seedMeeting();
+    await sql(
+      `INSERT INTO ludy_kernel.meeting_platform_recording (org_id, id, connection_id, user_id, external_id, title, started_at, has_audio, has_video, has_transcript, status, meeting_id, staging_key)
+       VALUES ($1::uuid, $2::uuid, $3::uuid, $4::uuid, $5, 'Họp nền tảng 2', now(), false, false, true, 'staged', $6::uuid, $7)`,
+      [orgId, randomUUID(), connection.rows[0]!.id, users.recorder, randomUUID(), staged, `staging/${'b'.repeat(64)}`],
+    );
+    expect(await refusedWith(attach('recorder', staged))).toBe('IMPORT_PENDING');
+    expect(await lines(staged)).toEqual([]);
+
     // A capture that has been heard from in the last 90 seconds.
     const capturing = await seedMeeting();
     await sql(`INSERT INTO ludy_meetings.capture_session (org_id, id, meeting_id, recorder_user_id, kind) VALUES ($1::uuid, $2::uuid, $3::uuid, $4::uuid, 'app')`, [orgId, randomUUID(), capturing, users.recorder]);
@@ -247,8 +257,9 @@ suite('meetings.transcript.attach_file (#7678)', () => {
     expect(await lines(stale)).toEqual([]);
 
     // The personal-data erasure of the address rewrites the line that holds it.
-    const erased = await seedMeeting();
-    await attach('recorder', erased);
+    // The owner records this one: the erasure rewrites a draft only when the person who runs it can read it (a recorder's draft is kept until the recorder has been told, as for every draft).
+    const erased = await seedMeeting('owner');
+    await attach('owner', erased);
     const out = await runtime.execute<{ erased: Array<{ column: string; rows: number }> }>('kernel.personal_data.erase', { value: EMAIL }, { actor: asMfa('owner'), orgId, idempotencyKey: randomUUID() });
     expect(out.erased.some((e) => e.column === 'ludy_meetings.transcript_segment.text' && e.rows >= 1)).toBe(true);
     expect((await lines(erased)).map((l) => l.text).join('\n')).not.toContain(EMAIL);

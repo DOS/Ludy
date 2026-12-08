@@ -15,7 +15,7 @@ import { sql } from 'kysely';
 import { lockMeetingMedia } from './media-record.ts';
 import { createMeetingRow } from './meeting-core.ts';
 import { TRANSCRIBE_FEATURE } from './transcribe-run.ts';
-import { ROLES, openMeeting, replaceDraft } from './transcript.ts';
+import { ROLES, lockMeeting, openMeeting, replaceDraft } from './transcript.ts';
 
 const UNTITLED: Record<MeetingLanguage, string> = { vi: 'Cuộc họp từ tệp chép lời', en: 'Meeting from a transcript file' };
 const DEFAULT_SPEAKER: Record<MeetingLanguage, string> = { vi: 'Người nói', en: 'Speaker' };
@@ -130,7 +130,7 @@ export const meetingTranscriptAttachFile = defineCommand({
     // The same lock as every writer of a meeting's media, taken before the checks below: a transcription start or a late upload that races with this either commits first and is seen here, or waits for it.
     await lockMeetingMedia(ctx, input.meetingId);
     // The meeting row next (the order of a publish, a chapters save and the personal-data erasure); `replaceDraft` takes it again, which is the same lock.
-    await ctx.trx.selectFrom('ludy_meetings.meeting').select('id').where('org_id', '=', ctx.orgId).where('id', '=', input.meetingId).forNoKeyUpdate().executeTakeFirstOrThrow();
+    await lockMeeting(ctx.trx, ctx.orgId, input.meetingId);
     const lines = await ctx.trx.selectFrom('ludy_meetings.transcript_segment').select('id').where('org_id', '=', ctx.orgId).where('meeting_id', '=', input.meetingId).limit(1).executeTakeFirst();
     if (lines) throw new DomainError('TRANSCRIPT_EXISTS', 409, 'Cuộc họp này đã có bản chép lời; tệp không thay thế nó');
     const live = await ctx.query<{ live: boolean }>('kernel.member_vy.run.live', { feature: TRANSCRIBE_FEATURE, subjectId: input.meetingId });
@@ -140,7 +140,7 @@ export const meetingTranscriptAttachFile = defineCommand({
       .select('id')
       .where('org_id', '=', ctx.orgId)
       .where('meeting_id', '=', input.meetingId)
-      .where('status', '=', 'claimed')
+      .where('status', 'in', ['importing', 'staged', 'claimed'])
       .limit(1)
       .executeTakeFirst();
     if (claimed) throw new DomainError('IMPORT_PENDING', 409, 'Cuộc họp này đang chờ nhập bản chép lời từ nền tảng');
