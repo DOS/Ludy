@@ -38,7 +38,12 @@ function DecisionCard({ slug, row, typed, seriesTitle }: { slug: string; row: De
         >
           {t('openMinutes', { title: row.meetingTitle })}
         </Link>
-        {seriesTitle !== null && <Badge variant="outline">{t('inSeries', { title: seriesTitle })}</Badge>}
+        {seriesTitle !== null && (
+          // A series is named by its newest meeting's title, up to 200 characters: the badge wraps inside the card instead of widening it (#7573).
+          <Badge variant="outline" className="h-auto max-w-full whitespace-normal break-words py-0.5" data-testid="decision-series-badge">
+            {t('inSeries', { title: seriesTitle })}
+          </Badge>
+        )}
       </div>
     </li>
   );

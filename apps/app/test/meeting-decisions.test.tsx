@@ -509,6 +509,88 @@ describe('MeetingDecisions DOM behavior (#6257)', () => {
   });
 });
 
+describe('the answer follows the scope filters, and a long series title wraps (#7572, #7573)', () => {
+  const domHarness = createScopedDomHarness();
+  const LONG_TITLE = 'Giao ban định kỳ hằng tuần của cả khối kinh doanh và chăm sóc khách hàng khu vực phía Nam';
+
+  beforeEach(() => {
+    state.queryClient.clear();
+    state.listCalls = [];
+    state.listHandler = async () => ({ ...SAMPLE_REGISTER, series: [{ seriesId: SERIES_ID, title: LONG_TITLE, meetings: 2 }] });
+    state.askStatus = ON_STATUS;
+    state.aiMeter = OK_METER;
+    state.askCalls = [];
+    state.askHandler = async () => ({ state: 'answered', errorCode: null, sentences: [{ text: 'Chốt chiết khấu 5% cho hợp đồng năm.', sources: [0] }], sources: [SAMPLE_REGISTER.rows[0]!], hits: [], dropped: 0 });
+    state.toasts = [];
+  });
+
+  afterEach(async () => {
+    setActiveLocale('vi');
+    await domHarness.teardownScopedDom();
+  });
+
+  async function mount(): Promise<FakeDomNode> {
+    const body = domHarness.installScopedDom();
+    setActiveLocale('vi');
+    const container = new FakeDomNode(1, 'div');
+    body.appendChild(container);
+    const root = createRoot(container as unknown as Element);
+    domHarness.setMountedRoot(root);
+    await act(async () => {
+      root.render(
+        <QueryClientProvider client={state.queryClient}>
+          <I18nProvider>
+            <MeetingDecisions slug="acme" />
+          </I18nProvider>
+        </QueryClientProvider>,
+      );
+      await flushAsync();
+    });
+    return container;
+  }
+
+  it('drops the answer when a scope filter changes, and keeps it while the filters stay the same', async () => {
+    const container = await mount();
+    await waitUntil(() => container.querySelector('#decisions-series') !== null && container.querySelector('[data-testid="meeting-decisions-ask"]') !== null, 'filters and ask box');
+    const seriesSelect = container.querySelector('#decisions-series');
+    await act(async () => {
+      if (seriesSelect) setSelectValue(seriesSelect, SERIES_ID);
+      await flushAsync();
+    });
+    const textarea = container.querySelector('#decision-ask-input');
+    const askForm = container.querySelector('[data-testid="meeting-decisions-ask"]')?.querySelector('form') ?? null;
+    await act(async () => {
+      if (textarea) typeTextarea(textarea, 'Chiết khấu hợp đồng năm bao nhiêu?');
+    });
+    await act(async () => {
+      if (askForm) submitForm(askForm);
+      await flushAsync();
+    });
+    await waitUntil(() => container.querySelector('[data-testid="decision-ask-answer"]') !== null, 'answer under the series');
+    expect(state.askCalls).toEqual([{ question: 'Chiết khấu hợp đồng năm bao nhiêu?', seriesId: SERIES_ID }]);
+    // A re-render with the same filters keeps the answer.
+    await act(async () => {
+      await flushAsync();
+    });
+    expect(container.querySelector('[data-testid="decision-ask-answer"]')).not.toBeNull();
+    // Another series (here: none) is another register: the answer about the first one is gone.
+    await act(async () => {
+      if (seriesSelect) setSelectValue(seriesSelect, '');
+      await flushAsync();
+    });
+    await waitUntil(() => container.querySelector('[data-testid="decision-ask-answer"]') === null, 'answer cleared after the filter changed');
+  });
+
+  it('draws the series badge so it can wrap inside the card instead of widening it', async () => {
+    const container = await mount();
+    await waitUntil(() => container.querySelector('[data-testid="decision-series-badge"]') !== null, 'series badge');
+    const badge = container.querySelector('[data-testid="decision-series-badge"]');
+    expect(badge?.textContent).toContain(LONG_TITLE);
+    for (const cls of ['max-w-full', 'whitespace-normal', 'break-words', 'h-auto']) expect(badge?.className, cls).toContain(cls);
+    expect(badge?.className).not.toContain('whitespace-nowrap');
+  });
+});
+
 describe('MeetingDecisionsAsk SSR, escaping, fallbacks, and i18n parity (#6257 slice 2)', () => {
   function renderSsr(node: ReactNode, locale: 'en' | 'vi' = 'en'): string {
     setActiveLocale(locale);

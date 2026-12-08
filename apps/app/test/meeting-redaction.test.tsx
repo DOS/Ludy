@@ -499,6 +499,9 @@ describe('meeting redaction SSR components (#4001 Slice 3)', () => {
     // D2, D5, audio/video, D4 disclosures.
     expect(htmlVi).toContain(escapeHtml(viMessages.meetings.redaction.disclosureNoUndo));
     expect(htmlVi).toContain(escapeHtml(viMessages.meetings.redaction.disclosureDropsCopies));
+    // The copy says other members' private Vy results go too (#7524), and no longer claims other members are untouched.
+    expect(viMessages.meetings.redaction.disclosureDropsCopies).toContain('thành viên khác');
+    expect(viMessages.meetings.redaction.disclosureDropsCopies).not.toContain('không ảnh hưởng bản dịch đã công bố hoặc của thành viên khác');
     expect(htmlVi).toContain(escapeHtml(viMessages.meetings.redaction.disclosureMedia));
     expect(htmlVi).toContain(escapeHtml(viMessages.meetings.redaction.disclosureCodeOnly));
     // What is not scanned is said on the screen (#6039), and the place and the rough notes are groups of their own.
@@ -542,6 +545,8 @@ describe('meeting redaction SSR components (#4001 Slice 3)', () => {
     );
     expect(htmlEn).toContain(escapeHtml(en.meetings.redaction.disclosureNoUndo));
     expect(htmlEn).toContain(escapeHtml(en.meetings.redaction.disclosureDropsCopies));
+    expect(en.meetings.redaction.disclosureDropsCopies).toContain('other members asked for');
+    expect(en.meetings.redaction.disclosureDropsCopies).not.toContain('other members and published translations are unaffected');
     expect(htmlEn).toContain(escapeHtml(en.meetings.redaction.disclosureMedia));
     expect(htmlEn).toContain(escapeHtml(en.meetings.redaction.disclosureCodeOnly));
     expect(htmlEn).toContain(escapeHtml(en.meetings.redaction.disclosureNotScanned));
