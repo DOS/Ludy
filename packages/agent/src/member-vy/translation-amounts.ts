@@ -13,7 +13,7 @@
 // Linear in the length of the text: one pass for the numbers, a bounded look at what follows each.
 import { Decimal, type DecimalValue } from '@ludy/l10n-vn';
 
-type Currency = 'VND' | 'USD' | 'EUR';
+type Currency = 'VND' | 'USD' | 'EUR' | 'JPY' | 'CNY' | 'KRW';
 
 interface Token {
   readonly text: string;
@@ -24,11 +24,13 @@ interface Token {
   readonly word: boolean;
   // Only right after the number, with no space ("500đ"): one letter that is also a word start.
   readonly attached: boolean;
+  // Only as a capital letter ("2M", "1.5B"): the lower case letter is a metre or a byte more often than a million or a billion.
+  readonly upper: boolean;
 }
 
 const D = (n: number | string) => new Decimal(n);
-const scale = (text: string, value: DecimalValue, word = true, attached = false): Token => ({ text, kind: 'scale', scale: value, word, attached });
-const currency = (text: string, code: Currency, word = true, attached = false): Token => ({ text, kind: 'currency', currency: code, word, attached });
+const scale = (text: string, value: DecimalValue, word = true, attached = false, upper = false): Token => ({ text, kind: 'scale', scale: value, word, attached, upper });
+const currency = (text: string, code: Currency, word = true, attached = false): Token => ({ text, kind: 'currency', currency: code, word, attached, upper: false });
 
 // Longest first, so "đô la" wins over "đô" and "nghìn" over "n".
 const TOKENS: readonly Token[] = [
@@ -48,6 +50,9 @@ const TOKENS: readonly Token[] = [
   scale('k', D(1000)),
   scale('tr', D(1_000_000)),
   scale('bn', D(1_000_000_000)),
+  // "2M" and "1.5B" glued to the number and in capitals only (#7172): "5m" is a length and "5MB" a size.
+  scale('m', D(1_000_000), true, true, true),
+  scale('b', D(1_000_000_000), true, true, true),
   scale('千', D(1000), false),
   scale('百', D(100), false),
   scale('万', D(10_000), false),
@@ -83,6 +88,24 @@ const TOKENS: readonly Token[] = [
   currency('eur', 'EUR'),
   currency('€', 'EUR', false),
   currency('欧元', 'EUR', false),
+  // Yen, yuan and won (#7172). "¥" is written for both the yen and the yuan: it reads as yen, and a translation that spells the other one out is a different currency.
+  currency('nhân dân tệ', 'CNY'),
+  currency('yuan', 'CNY'),
+  currency('cny', 'CNY'),
+  currency('rmb', 'CNY'),
+  currency('人民币', 'CNY', false),
+  currency('元', 'CNY', false),
+  currency('yên', 'JPY'),
+  currency('yen', 'JPY'),
+  currency('jpy', 'JPY'),
+  currency('日元', 'JPY', false),
+  currency('円', 'JPY', false),
+  currency('¥', 'JPY', false),
+  currency('krw', 'KRW'),
+  currency('원', 'KRW', false),
+  currency('ウォン', 'KRW', false),
+  currency('韩元', 'KRW', false),
+  currency('₩', 'KRW', false),
 ].sort((a, b) => b.text.length - a.text.length);
 
 const PREFIXES: ReadonlyArray<readonly [string, Currency]> = [
@@ -94,6 +117,12 @@ const PREFIXES: ReadonlyArray<readonly [string, Currency]> = [
   ['$', 'USD'],
   ['€', 'EUR'],
   ['₫', 'VND'],
+  ['¥', 'JPY'],
+  ['₩', 'KRW'],
+  ['jpy', 'JPY'],
+  ['krw', 'KRW'],
+  ['cny', 'CNY'],
+  ['rmb', 'CNY'],
 ];
 
 // Words that look like a scale or a currency after a number and are another word with the next one: "3 đô thị" (cities), "2 đồng sáng lập" (co-founders), "3 tỷ phú" (billionaires), "5 triệu chứng" (symptoms).
@@ -135,6 +164,9 @@ interface Part {
   readonly ranged: boolean;
   // The number of digits when it was written as plain digits ("5", "250"), else 0.
   readonly digits: number;
+  // The other reading of a figure like "1,250 tỷ" or "1.250 billion" (#7172): with a scale of a million or more, one separator and three digits after it is a thousands separator in one locale and a decimal point in
+  // the other, and the text does not say which. Both are accepted for an original, either one for a translation.
+  readonly alt: { readonly raw: DecimalValue; readonly value: DecimalValue } | null;
 }
 
 // A number with dots and commas as the separator rules above read it, or null when it is not one number (a version, an ip address).
@@ -178,6 +210,7 @@ function suffix(text: string, from: number, lower: string): { end: number; mult:
     for (const token of TOKENS) {
       if (!lower.startsWith(token.text, start)) continue;
       if (token.attached && spaced) continue;
+      if (token.upper && !text.startsWith(token.text.toUpperCase(), start)) continue;
       if (token.word) {
         const next = text[start + token.text.length];
         if (next !== undefined && LETTER.test(next)) continue;
@@ -214,6 +247,25 @@ function prefixCurrency(lower: string, start: number): Currency | null {
   return null;
 }
 
+// The currencies a text names anywhere, next to a number or not (#7172: "giá là 2 triệu, thanh toán bằng đô la"): a translation may put the currency word next to the number when the original said it elsewhere.
+// Only ever used to say a currency is named, so a word read wrongly here only makes the guard speak less.
+function currenciesNamed(text: string): Set<Currency> {
+  const lower = text.toLowerCase();
+  const found = new Set<Currency>();
+  for (const token of TOKENS) {
+    if (token.kind !== 'currency' || token.attached) continue;
+    let at = lower.indexOf(token.text);
+    while (at >= 0) {
+      const before = lower[at - 1];
+      const next = lower[at + token.text.length];
+      const free = !token.word || ((before === undefined || !LETTER.test(before)) && (next === undefined || !LETTER.test(next)));
+      if (free) found.add(token.currency as Currency);
+      at = lower.indexOf(token.text, at + 1);
+    }
+  }
+  return found;
+}
+
 function partsIn(text: string): Part[] {
   const lowered = text.toLowerCase();
   // Lower casing can change the length of a text (a dotted capital I): then the original is read, whose tokens are the lower case ones as they stand.
@@ -228,6 +280,11 @@ function partsIn(text: string): Part[] {
     const start = m.index;
     const after = suffix(text, start + m[0].length, lower);
     const code = after.currency ?? prefixCurrency(lower, start);
+    let alt: Part['alt'] = null;
+    if (after.mult !== null && after.mult.greaterThanOrEqualTo(1_000_000) && /^[1-9]\d{0,2}[.,]\d{3}$/.test(cleaned)) {
+      const decimalRaw = new Decimal(cleaned.replace(/[.,]/, '.'));
+      alt = { raw: decimalRaw, value: decimalRaw.times(after.mult) };
+    }
     out.push({
       raw,
       value: after.mult === null ? raw : raw.times(after.mult),
@@ -238,6 +295,7 @@ function partsIn(text: string): Part[] {
       end: after.end,
       ranged: false,
       digits: /^\d+$/.test(cleaned) ? cleaned.length : 0,
+      alt,
     });
   }
   // "2-3 triệu", "từ 2 đến 3 triệu", "between 2 and 3 million": the first number of a range shares the scale of the last one (read from the end, so "2 - 3 - 4 triệu" works).
@@ -246,7 +304,7 @@ function partsIn(text: string): Part[] {
     const b = out[i + 1] as Part;
     if (a.mult !== null || a.currency !== null || b.mult === null || b.start - a.end > MAX_GAP) continue;
     if (!RANGE_WORDS.has(text.slice(a.end, b.start).trim().toLowerCase())) continue;
-    out[i] = { ...a, value: a.raw.times(b.mult), mult: b.mult, scaled: true, ranged: true };
+    out[i] = { ...a, value: a.raw.times(b.mult), mult: b.mult, scaled: true, ranged: true, alt: null };
   }
   return out;
 }
@@ -302,6 +360,10 @@ export function amountsDisagree(rawSource: string, rawTranslation: string): bool
   const unscaled = new Set<string>();
   for (const part of from) {
     known.add(part.value.toString());
+    if (part.alt !== null) {
+      known.add(part.alt.value.toString());
+      unscaled.add(part.alt.raw.toString());
+    }
     // A plain number that took the scale of a range is also read as written.
     if (part.ranged) known.add(part.raw.toString());
     if (part.scaled && part.mult !== null) unscaled.add(part.raw.toString());
@@ -311,7 +373,7 @@ export function amountsDisagree(rawSource: string, rawTranslation: string): bool
     if (trailing !== null) known.add(trailing.toString());
   }
   for (const group of groupsOf(source, from)) known.add(group.value.toString());
-  const named = new Set<Currency>();
+  const named = currenciesNamed(source);
   for (const part of from) if (part.currency !== null) named.add(part.currency);
   // The parts of the translation that write a sum of the original with trailing decimals ("2 triệu 5" for 2.5 million).
   const covered = new Set<Part>();
@@ -330,7 +392,10 @@ export function amountsDisagree(rawSource: string, rawTranslation: string): bool
       if (!holdsAmount && !covered.has(only) && !known.has(only.value.toString()) && unscaled.has(only.value.toString())) return true;
       continue;
     }
-    const ok = known.has(group.value.toString()) || group.parts.every((p) => covered.has(p) || known.has(p.value.toString()));
+    // A figure with two readings ("1,250 tỷ") is known when either reading of the translation is.
+    const ok =
+      known.has(group.value.toString()) ||
+      group.parts.every((p) => covered.has(p) || known.has(p.value.toString()) || (p.alt !== null && known.has(p.alt.value.toString())));
     if (!ok) return true;
   }
   for (const part of to) {

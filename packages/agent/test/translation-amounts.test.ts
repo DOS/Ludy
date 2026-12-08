@@ -52,6 +52,15 @@ describe('amountsDisagree', () => {
     ['a range whose scale grew', 'Từ 2 triệu đến 3 triệu', 'From 2 to 3 billion'],
     ['a lost scale beside a plain quantity', 'Giá 2 triệu', 'Price 2 for 3 people'],
     ['a decimal tail that does not match', 'Giá 1 triệu 2', 'Price 1.5 million'],
+    // The gaps of #7172.
+    ['yen written as dollars (vi to en)', 'Giá 5.000 yên', 'Price 5,000 USD'],
+    ['the yen sign written as dollars (en to vi)', 'Price ¥5,000', 'Giá 5.000 đô'],
+    ['yuan written as yen', 'Giá 200 nhân dân tệ', 'Price 200 yen'],
+    ['won written as dong', '₩50,000', 'Phí 50.000 đồng'],
+    ['a glued capital M that grew (vi to en)', 'Doanh thu 2M', 'Revenue 2 billion'],
+    ['a glued capital B with a decimal read as a digit', 'Vốn 1.5B', 'Capital 15 billion'],
+    ['a figure with two readings written as another sum', 'Chốt giá 1,250 tỷ', 'Price 12 billion'],
+    ['a currency the original never names, away from or next to the number', 'Giá là 2 triệu, thanh toán chuyển khoản', 'The price is 2 million dollars'],
   ])('finds %s', (_name, source, translation) => {
     expect(amountsDisagree(source, translation)).toBe(true);
   });
@@ -94,6 +103,18 @@ describe('amountsDisagree', () => {
     ['spaces as thousands separators', 'Thu 2 000 000 đồng', 'Collect 2,000,000 VND'],
     ['an attached dong sign and dots', 'Thu 1.500.000đ', 'Collect 1,500,000 VND'],
     ['an abbreviated million', 'Thuê 2tr một tháng', 'Rent of 2 million a month'],
+    // The gaps of #7172, and what each new token must not catch.
+    ['yen kept (vi to en)', 'Giá 5.000 yên', 'Price 5,000 yen'],
+    ['the won sign kept', '₩50,000', '50,000 KRW'],
+    ['yuan kept', 'Giá 200 nhân dân tệ', 'Price 200 yuan'],
+    ['a glued capital M kept', 'Doanh thu 2M', 'Revenue 2 million'],
+    ['a glued capital B kept', 'Vốn 1.5B', 'Capital 1.5 billion'],
+    ['a file size and a length, which are no amount', 'Tệp 5MB, cao 5m', 'A 5MB file, 5m tall'],
+    ['a length written out', 'Cao 5m', 'Height of 5 metres'],
+    ['a figure with two readings, as a decimal in the other locale', 'Chốt giá 1,250 tỷ', 'Price agreed at 1.25 billion'],
+    ['a figure with two readings, as grouped digits', 'Chốt giá 1,250 tỷ', 'Price 1,250 billion'],
+    ['a currency named away from its number in the original', 'Giá là 2 triệu, thanh toán bằng đô la', 'The price is 2 million dollars, payable in dollars'],
+    ['a verb that is no currency (won) and a company that is no scale', 'We won 3 contracts for the công ty', 'Chúng tôi thắng 3 hợp đồng cho công ty'],
   ])('keeps %s', (_name, source, translation) => {
     expect(amountsDisagree(source, translation)).toBe(false);
   });
