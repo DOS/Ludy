@@ -13,7 +13,9 @@ import { metered, withAiScope } from '@ludy/agent';
 import { createDb, createPool, type Db } from '@ludy/db';
 import { migrate, setRolePasswords } from '@ludy/db/migrate';
 import { createOrg, kernelCommands, kernelQueries, upsertIdentity } from '@ludy/kernel';
-import { Runtime } from '@ludy/kernel-runtime';
+import { MEMBER_ROLES } from '@ludy/db';
+import { Runtime, defineQuery } from '@ludy/kernel-runtime';
+import { z } from 'zod';
 import { memberMeter, systemMeter } from '../src/ai-meter.ts';
 import { AI_STEP_RETENTION_DAYS, pruneAiSteps } from '../src/worker.ts';
 import { TEST_MANIFESTS } from './manifests.ts';
@@ -21,6 +23,17 @@ import { TEST_MANIFESTS } from './manifests.ts';
 const ADMIN = process.env.LUDY_TEST_ADMIN_URL ?? process.env.CROVE_TEST_ADMIN_URL;
 const MIGRATIONS = fileURLToPath(new URL('../../../supabase/migrations', import.meta.url));
 const suite = ADMIN ? describe : describe.skip;
+
+// A reader the table has none of (the ledger is written only): a tenant-context read of the org's own steps, to show that row level security keeps another org's out.
+const stepCount = defineQuery({
+  name: 'test.ai_step.count',
+  input: z.strictObject({}),
+  access: MEMBER_ROLES,
+  handler: async (ctx): Promise<{ n: number }> => {
+    const rows = await ctx.trx.selectFrom('ludy_kernel.ai_step').select('id').execute();
+    return { n: rows.length };
+  },
+});
 
 const PRICE = { inputPerMTok: '3', outputPerMTok: '15' };
 const usage = { inputTokens: 1000, outputTokens: 100 };
@@ -85,7 +98,7 @@ suite('per-call AI ledger (#7279)', () => {
     workerPool = createPool({ connectionString: login('ludy_worker', 'test-worker-pw'), max: 2 });
     db = createDb(pool);
     workerDb = createDb(workerPool);
-    const registry = { commands: [...kernelCommands], queries: [...kernelQueries({ inboundDomain: 'in.test' })] };
+    const registry = { commands: [...kernelCommands], queries: [...kernelQueries({ inboundDomain: 'in.test' }), stepCount] };
     rt = new Runtime(db, { manifests: TEST_MANIFESTS }).register(registry);
     worker = new Runtime(workerDb, { manifests: TEST_MANIFESTS }).register(registry);
   }, 300_000);
@@ -144,13 +157,25 @@ suite('per-call AI ledger (#7279)', () => {
     await expect(admin((c) => c.query(`INSERT INTO ludy_kernel.ai_step (org_id, feature, module, outcome, input_tokens, output_tokens, cost, model_id) VALUES ($1, 'social.draft', 'social', 'succeeded', 1, 1, 0, 'free text with spaces')`, [o.orgId]))).rejects.toMatchObject({ code: '23514' });
   });
 
-  it('is a tenant table: row level security is on, and a step is never edited by a tenant', async () => {
+  it('is a tenant table: row level security is on, a tenant can read and insert but never update or delete, and another org\'s steps are not visible', async () => {
     const rls = await admin((c) =>
       c.query<{ relrowsecurity: boolean }>(`SELECT relrowsecurity FROM pg_catalog.pg_class WHERE oid = 'ludy_kernel.ai_step'::regclass`),
     );
     expect(rls.rows[0]).toEqual({ relrowsecurity: true });
-    const update = await admin((c) => c.query(`SELECT has_table_privilege('ludy_tenant', 'ludy_kernel.ai_step', 'UPDATE') AS u`));
-    expect(update.rows[0].u).toBe(false);
+    const grants = await admin((c) =>
+      c.query<{ s: boolean; i: boolean; u: boolean; d: boolean }>(
+        `SELECT has_table_privilege('ludy_tenant', 'ludy_kernel.ai_step', 'SELECT') AS s, has_table_privilege('ludy_tenant', 'ludy_kernel.ai_step', 'INSERT') AS i,
+                has_table_privilege('ludy_tenant', 'ludy_kernel.ai_step', 'UPDATE') AS u, has_table_privilege('ludy_tenant', 'ludy_kernel.ai_step', 'DELETE') AS d`,
+      ),
+    );
+    expect(grants.rows[0]).toEqual({ s: true, i: true, u: false, d: false });
+    const a = await org();
+    const b = await org();
+    await worker.execute('kernel.ai.step.record', validStep, { actor: system, orgId: a.orgId });
+    await worker.execute('kernel.ai.step.record', validStep, { actor: system, orgId: a.orgId });
+    await worker.execute('kernel.ai.step.record', validStep, { actor: system, orgId: b.orgId });
+    expect(await rt.query('test.ai_step.count', {}, { actor: asUser(a.owner), orgId: a.orgId })).toEqual({ n: 2 });
+    expect(await rt.query('test.ai_step.count', {}, { actor: asUser(b.owner), orgId: b.orgId })).toEqual({ n: 1 });
   });
 
   it('prunes only the rows past the retention period, for the worker login role only', async () => {

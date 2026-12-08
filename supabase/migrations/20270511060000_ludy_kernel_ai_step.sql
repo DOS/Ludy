@@ -26,8 +26,7 @@ CREATE TABLE IF NOT EXISTS ludy_kernel.ai_step (
   PRIMARY KEY (org_id, id)
 );
 
-CREATE INDEX IF NOT EXISTS ai_step_org_created_idx ON ludy_kernel.ai_step (org_id, created_at DESC);
--- Serves the retention prune, which reads the oldest rows of every org.
+-- Serves the retention prune, which reads the oldest rows of every org. No per-org index yet: nothing reads the ledger by org until a reader exists (add it with that reader).
 CREATE INDEX IF NOT EXISTS ai_step_created_idx ON ludy_kernel.ai_step (created_at);
 
 -- Append only: a tenant context can read and insert, never edit or delete a step (the retention prune and the org purge are definer functions).
