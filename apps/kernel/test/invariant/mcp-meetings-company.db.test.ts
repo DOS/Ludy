@@ -329,8 +329,10 @@ suite('what a company MCP grant reads of Meetings (#3731, invariants first)', ()
     // No function of the module names either kind, but a read helper for the member catalog's tables, named `is_mcp_member_*`, which is checked below to be stable with a pinned search path.
     expect(functions.map((f) => f.n).filter((n) => !/^ludy_meetings\.is_mcp_member_[a-z_]+\(/.test(n))).toEqual([]);
     for (const f of functions) {
-      const def = (await sqlAdmin<{ d: string; vol: string }>(`SELECT pg_get_functiondef(p.oid) AS d, p.provolatile AS vol FROM pg_proc p WHERE p.oid = $1::regprocedure`, [f.n])).rows[0];
+      const def = (await sqlAdmin<{ d: string; vol: string; ret: string; setof: boolean }>(`SELECT pg_get_functiondef(p.oid) AS d, p.provolatile AS vol, p.prorettype::regtype::text AS ret, p.proretset AS setof FROM pg_proc p WHERE p.oid = $1::regprocedure`, [f.n])).rows[0];
       expect(def?.vol, `${f.n} is stable`).toBe('s');
+      expect(def?.ret, `${f.n} answers a boolean, never rows`).toBe('boolean');
+      expect(def?.setof, `${f.n} is not set returning`).toBe(false);
       expect(def?.d, `${f.n} pins its search path`).toMatch(/SET search_path TO 'pg_catalog', 'pg_temp'|SET search_path TO pg_catalog, pg_temp/);
     }
   });

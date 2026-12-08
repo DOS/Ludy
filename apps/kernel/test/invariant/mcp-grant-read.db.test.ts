@@ -455,8 +455,10 @@ suite('what a sealed MCP grant context reads of Hộp thư and the CRM, and that
     // A read helper for a catalogued table, named `is_mcp_member_*` in any schema (#7647 step 0), is let in if it is stable, pinned and a definer; no other new reader is.
     const helpers = readers.rows.map((r) => r.n).filter((n) => /\.is_mcp_member_[a-z0-9_]+\(/.test(n));
     for (const h of helpers) {
-      const d = (await sqlAdmin<{ d: string; vol: string }>(`SELECT pg_get_functiondef(p.oid) AS d, p.provolatile AS vol FROM pg_proc p WHERE p.oid = $1::regprocedure`, [h])).rows[0];
+      const d = (await sqlAdmin<{ d: string; vol: string; ret: string; setof: boolean }>(`SELECT pg_get_functiondef(p.oid) AS d, p.provolatile AS vol, p.prorettype::regtype::text AS ret, p.proretset AS setof FROM pg_proc p WHERE p.oid = $1::regprocedure`, [h])).rows[0];
       expect(d?.vol, `${h} is stable`).toBe('s');
+      expect(d?.ret, `${h} answers a boolean, never rows`).toBe('boolean');
+      expect(d?.setof, `${h} is not set returning`).toBe(false);
       expect(d?.d, `${h} pins its search path`).toMatch(/SET search_path TO 'pg_catalog', 'pg_temp'|SET search_path TO pg_catalog, pg_temp/);
       expect(d?.d, `${h} is a definer`).toMatch(/SECURITY DEFINER/);
     }
