@@ -138,7 +138,7 @@ async function stageFacts(
     .executeTakeFirst();
   const items = await trx
     .selectFrom('ludy_meetings.action_item')
-    .select(['id', 'title', 'who_drafted', 'when_drafted', 'updated_at', 'tainted', 'status'])
+    .select(['id', 'title', 'who_drafted', 'when_drafted', 'updated_at', 'tainted'])
     .where('org_id', '=', orgId)
     .where('meeting_id', '=', meetingId)
     .where('stage', '=', stage)
@@ -147,7 +147,7 @@ async function stageFacts(
     .orderBy('id')
     .execute();
   if (!result && items.length === 0) return null;
-  if (stage === 'draft' && (result?.tainted === true || items.some((i) => i.status === 'suggested' && i.tainted === true))) {
+  if (stage === 'draft' && (result?.tainted === true || items.some((i) => i.tainted === true))) {
     throw draftNotReviewed();
   }
   const originalLang: Lang = opts?.originalLang ?? 'vi';
@@ -213,13 +213,13 @@ async function stageAvailable(trx: Trx, orgId: string, meetingId: string, stage:
     .executeTakeFirst();
   const items = await trx
     .selectFrom('ludy_meetings.action_item')
-    .select(['id', 'tainted', 'status'])
+    .select(['id', 'tainted'])
     .where('org_id', '=', orgId)
     .where('meeting_id', '=', meetingId)
     .where('stage', '=', stage)
     .execute();
   if (!result && items.length === 0) return false;
-  if (stage === 'draft' && (result?.tainted === true || items.some((i) => i.status === 'suggested' && i.tainted === true))) return false;
+  if (stage === 'draft' && (result?.tainted === true || items.some((i) => i.tainted === true))) return false;
   return true;
 }
 

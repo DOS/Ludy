@@ -744,6 +744,53 @@ suite("the member's own calendar meetings (B1, #3165)", () => {
       const direct = await sqlAdmin("INSERT INTO ludy_kernel.extension_token (org_id, user_id, token_hash, device_name, scopes, created_at, expires_at, created_by) VALUES ($1, $2, $3, 'x', ARRAY['nope'], now(), now() + interval '1 day', $2)", [orgId, users.lan, createHash('sha256').update(randomBytes(32)).digest()]).then(() => 'inserted', (e: { code?: string }) => e.code);
       expect(direct).toBe('23514');
     });
+
+    it('merges twin events across connected calendars and hides an unlinked twin once one copy is linked (#7595)', async () => {
+      const c1 = await connection('lan');
+      const c2 = await connection('lan');
+      await on('lan', c1);
+      await on('lan', c2);
+      const t = await token('lan', ['agenda']);
+
+      const twin = event('twin', 2, 30);
+      await sweep(c1, [twin, event('e2', 5), event('e3', 6), event('e4', 7), event('e5', 8)]);
+      await sweep(c2, [twin]);
+      expect((await next('lan', t)).events.map((e) => e.title)).toEqual(['Họp twin', 'Họp e2', 'Họp e3', 'Họp e4', 'Họp e5']);
+
+      // Linking one copy of the twin to a meeting far away hides the unlinked twin on the second calendar too.
+      const twinRow = (await sqlAdmin<{ id: string }>("SELECT id FROM ludy_meetings.calendar_agenda WHERE connection_id = $1 AND external_id = 'twin'", [c1])).rows[0]?.id as string;
+      await exec('lan', 'meetings.agenda.link', { agendaId: twinRow, meetingId: await meeting('lan', 600) });
+      expect((await next('lan', t)).events.map((e) => e.title)).toEqual(['Họp e2', 'Họp e3', 'Họp e4', 'Họp e5']);
+    });
+
+    it('filters solo blocks and >12h blocks while keeping joinUrl-only and 12h meetings (#7595)', async () => {
+      const c = await connection('lan');
+      await on('lan', c);
+      const t = await token('lan', ['agenda']);
+
+      await sweep(c, [
+        event('solo-block', 5, 8 * 60, { invitees: 0, joinUrl: null }),
+        event('too-long', 6, 13 * 60, { invitees: 3, joinUrl: 'https://meet.google.com/long-call' }),
+        event('join-only', 7, 30, { invitees: 0, joinUrl: 'https://meet.google.com/solo-host' }),
+        event('max-len', 8, 12 * 60, { invitees: 1, joinUrl: null }),
+      ]);
+      expect((await next('lan', t)).events.map((e) => e.title)).toEqual(['Họp join-only', 'Họp max-len']);
+    });
+
+    it('honors the 30-minute window boundary (#7595)', async () => {
+      const c = await connection('lan');
+      await on('lan', c);
+      const t = await token('lan', ['agenda']);
+
+      const nowMs = Date.now();
+      const justInStart = new Date(nowMs + (29 * 60 + 50) * 1000);
+      const justInEnd = new Date(justInStart.getTime() + 30 * 60_000);
+      await sweep(c, [
+        event('just-in', 0, 30, { startsAt: justInStart.toISOString(), endsAt: justInEnd.toISOString() }),
+        event('just-out', 31, 30),
+      ]);
+      expect((await next('lan', t)).events.map((e) => e.title)).toEqual(['Họp just-in']);
+    });
   });
 
   // #4477: upcoming 7-day agenda view and hasTranscript/platform badges on MeetingSummary & MeetingDetail.
