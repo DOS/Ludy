@@ -365,6 +365,20 @@ describe('enhanced notes', () => {
     expect(out.template).toBe('general');
   });
 
+  // #7692: a figure in words and a relative date are claims the digit check cannot see.
+  it('removes an added line with a figure in words or a relative date that neither the transcript nor the recorder\'s notes say, and keeps one they do say (#7692)', () => {
+    const run = (texts: string[], notes: string[] = NOTES) =>
+      (checkEnhanced(answer({ sections: [{ key: 'all', lines: texts.map((text) => ({ text, seconds: 25 })) }] }), SEGMENTS, notes).enhanced.sections[0] as { lines: Array<{ own: boolean; text: string }> }).lines
+        .filter((l) => !l.own)
+        .map((l) => l.text);
+    // The transcript says "trước thứ sáu" and no number in words: "hai ngày" and "ngày mai" are the model's own.
+    expect(run(['Nam gửi báo giá trước thứ sáu.', 'Nam gửi báo giá trong hai ngày.', 'Nam gửi báo giá ngày mai.'])).toEqual(['Nam gửi báo giá trước thứ sáu.']);
+    // The recorder's own notes count as a source, as they do for digits.
+    expect(run(['Nam gửi báo giá trong hai ngày.', 'Nam gửi báo giá ngày mai.'], ['Nam gửi trong hai ngày', 'chốt ngày mai'])).toEqual(['Nam gửi báo giá trong hai ngày.', 'Nam gửi báo giá ngày mai.']);
+    // Another figure in words than the one the notes say is still dropped.
+    expect(run(['Nam gửi báo giá trong ba ngày.'], ['Nam gửi trong hai ngày'])).toEqual([]);
+  });
+
   it('never rewords a note line: a line the model writes out instead of naming is an added line that needs a second, and the original is appended where it belongs', () => {
     const out = checkEnhanced(answer({ sections: [{ key: 'all', lines: [{ note: 1 }, { text: 'Nam gửi báo giá trước thứ sáu.', seconds: 25 }, { text: 'báo giá khách A 120 triệu (sửa lại)' }] }] }), SEGMENTS, NOTES);
     const lines = (out.enhanced.sections[0] as { lines: Array<{ own: boolean; text: string }> }).lines;

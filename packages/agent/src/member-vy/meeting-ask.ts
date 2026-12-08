@@ -200,7 +200,7 @@ export const sameFigure = (a: Figure, b: Figure): boolean => a.digits === b.digi
 /**
  * What code says about one sentence the model wrote. Returns the sentence with its valid citations, or null when it is dropped: no text, a text over its length, no citation that names a
  * line of the set, a quoted phrase that is not a substring of a cited line, a figure (digits, written the same way) that no cited line writes, or a link (never allowed, with or without a scheme) or an
- * address or phone number that no cited line holds. Figures spelled out in words are not checked (the rule of #1237 is digits); the prompt asks the model to write a figure only as a cited line writes it. A citation that names no line (0, 99, a word) is ignored, not trusted: the sentence stands on the valid ones, or falls.
+ * address or phone number that no cited line holds. A figure written in words ("hai mươi ngày", "twenty") and a weekday or relative date ("thứ Sáu", "tuần sau") must be in a cited line too (#7692: as the decisions ask and the sibling features already check them), so a spelled-out wrong figure does not pass beside a real citation. A citation that names no line (0, 99, a word) is ignored, not trusted: the sentence stands on the valid ones, or falls.
  */
 export function checkSentence(entry: unknown, lines: readonly AskLine[], context: readonly string[] = []): CheckedSentence | null {
   if (!isRecord(entry) || typeof entry.text !== 'string' || !Array.isArray(entry.cites)) return null;
@@ -217,6 +217,8 @@ export function checkSentence(entry: unknown, lines: readonly AskLine[], context
   const cited = cites.map((n) => (lines[n - 1] as { text: string }).text);
   const citedJoined = cited.join('\n');
   if (!hasUngroundedMoneyOrScaleWords(citedJoined) && hasUngroundedMoneyOrScaleWords(text)) return null;
+  // A figure in words and a weekday or relative date, against the cited lines only (the question is not a source: an answer that repeats "hai ngày" from the question without a line saying it is the claim to refuse).
+  if (!numberWordsGrounded(text, citedJoined) || !dayWordsGrounded(text, citedJoined)) return null;
   const haystack = cited.map(squashSpaces);
   for (const phrase of quotedPhrases(text)) {
     if (phrase.length > ASK_LIMITS.quoteChars) return null;
@@ -240,16 +242,14 @@ export function checkSentence(entry: unknown, lines: readonly AskLine[], context
 }
 
 /**
- * Additional grounding and injection parity checks for answers over published decisions:
- * checks raw prompt-markup leaks and variation selectors, plus written number words and weekdays/relative dates against the cited decision `text` ONLY.
+ * Additional injection parity checks for answers over published decisions: raw prompt-markup leaks and variation selectors on the sentence as the model wrote it. Written number words and weekdays/relative
+ * dates are checked by `checkSentence` for every ask (#7692), against the cited lines only.
  */
 export function checkDecisionSentence(entry: unknown, lines: readonly AskLine[], context: readonly string[] = []): CheckedSentence | null {
   const checked = checkSentence(entry, lines, context);
   if (checked === null) return null;
   const rawText = (entry as { text: string }).text;
   if (hasPromptMarkupLeak(rawText) || SELECTOR_RE.test(rawText)) return null;
-  const citedJoined = checked.cites.map((n) => (lines[n - 1] as { text: string }).text).join('\n');
-  if (!numberWordsGrounded(checked.text, citedJoined) || !dayWordsGrounded(checked.text, citedJoined)) return null;
   return checked;
 }
 
