@@ -49,6 +49,38 @@ describe('checkFollowupReply (#6299)', () => {
     ]);
   });
 
+  it('does not let an older OK stand when a newer reply from the same address exists, and keeps the newest one (#7191)', () => {
+    const thread = [
+      { address: 'khach@example.test', receivedAt: '2026-12-04T09:00:00.000Z', text: 'Xin lỗi, mục hợp đồng bản cuối chưa duyệt được, anh rút lại lời đồng ý hôm qua.' },
+      { address: 'khach@example.test', receivedAt: '2026-12-03T10:00:00.000Z', text: 'Mục hợp đồng bản cuối OK rồi, gửi qua để ký nhé.' },
+      { address: 'khac@example.test', receivedAt: '2026-12-03T12:00:00.000Z', text: 'Lịch giao hàng đợt 1 OK nhé.' },
+    ];
+    const out = checkFollowupReply(
+      JSON.stringify({
+        items: [
+          { n: 1, status: 'confirmed', r: 2, quote: 'Mục hợp đồng bản cuối OK rồi, gửi qua để ký nhé.' },
+          { n: 2, status: 'confirmed', r: 3, quote: 'Lịch giao hàng đợt 1 OK nhé.' },
+          { n: 3, status: 'disputed', r: 1, quote: 'anh rút lại lời đồng ý hôm qua.' },
+        ],
+      }),
+      items,
+      thread,
+    );
+    // Item 1 cites the older reply of an address that wrote again: it falls back to no_word. A reply with no newer one from its address, and a dispute, stand.
+    expect(out.dropped).toBe(1);
+    expect(out.items).toEqual([
+      { n: 1, status: 'no_word', r: null, quote: null },
+      { n: 2, status: 'confirmed', r: 3, quote: 'Lịch giao hàng đợt 1 OK nhé.' },
+      { n: 3, status: 'disputed', r: 1, quote: 'anh rút lại lời đồng ý hôm qua.' },
+    ]);
+    const newest = checkFollowupReply(
+      JSON.stringify({ items: [{ n: 1, status: 'confirmed', r: 1, quote: 'anh rút lại lời đồng ý hôm qua.' }] }),
+      items,
+      thread,
+    );
+    expect(newest.items[0]).toEqual({ n: 1, status: 'confirmed', r: 1, quote: 'anh rút lại lời đồng ý hôm qua.' });
+  });
+
   it('drops fabricated quotes, out-of-range indices, links, stealth controls, and duplicate items cleanly', () => {
     const out = checkFollowupReply(
       JSON.stringify({

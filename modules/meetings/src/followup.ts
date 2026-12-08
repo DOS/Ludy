@@ -18,6 +18,7 @@ import {
   FOLLOWUP_MAIL_TEMPLATE,
   FOLLOWUP_RECIPIENTS_MAX,
   FOLLOWUP_SENDS_PER_MEETING_PER_DAY,
+  FOLLOWUP_STAMP_MAX,
   followupAddress,
   followupClean,
   followupNoteProblem,
@@ -37,6 +38,7 @@ import {
   type FollowupMail,
   type FollowupRecipient,
   type FollowupSent,
+  type FollowupStamp,
   type FollowupStage,
   type FollowupTextProblem,
   type FollowupWords,
@@ -101,6 +103,8 @@ export interface Published {
 }
 
 export interface StageFacts extends Published {
+  // The items of the stage and their `updated_at`, written into the mail so a reply is judged against what the mail said (#7191).
+  stamp: FollowupStamp;
   stage: FollowupStage;
   lang: Lang;
 }
@@ -151,6 +155,7 @@ async function stageFacts(
   }
   const stamp = result ? `${result.id}:${new Date(result.updated_at).toISOString()}` : 'items-only';
   const itemStamps = items.map((i) => `${i.id}:${new Date(i.updated_at).toISOString()}`);
+  const itemStampList: FollowupStamp = items.slice(0, FOLLOWUP_STAMP_MAX).map((i) => ({ id: i.id, at: new Date(i.updated_at).toISOString() }));
   const rawDecisions = Array.isArray(result?.decisions) ? (result.decisions as unknown[]) : [];
   if (opts?.versionLanguage !== undefined && opts.versionLanguage !== originalLang) {
     const version = await trx
@@ -183,6 +188,7 @@ async function stageFacts(
     const versionStamp = [version.language, version.source_hash, new Date(version.published_at).toISOString(), version.id];
     return {
       stage,
+      stamp: itemStampList,
       lang: version.language === 'en' ? 'en' : 'vi',
       facts,
       key: sha256Hex(JSON.stringify([stage, stamp, facts, itemStamps, versionStamp])),
@@ -193,7 +199,7 @@ async function stageFacts(
     decisions: rawDecisions.filter((d): d is string => typeof d === 'string'),
     items: items.map((i) => ({ title: i.title, who: i.who_drafted ?? '', when: i.when_drafted ?? '' })),
   };
-  return { stage, lang: originalLang, facts, key: sha256Hex(JSON.stringify([stage, stamp, facts, itemStamps])) };
+  return { stage, stamp: itemStampList, lang: originalLang, facts, key: sha256Hex(JSON.stringify([stage, stamp, facts, itemStamps])) };
 }
 
 async function stageAvailable(trx: Trx, orgId: string, meetingId: string, stage: FollowupStage): Promise<boolean> {
@@ -494,7 +500,7 @@ export const followupSend = defineCommand({
       const body = followupClean(input.body ?? '', false);
       const bodyProblem = followupNoteProblem(body);
       if (bodyProblem) throw invalidText('body', bodyProblem);
-      payload = { style: 'personal_note', lang, org, batch: batchId, body };
+      payload = { style: 'personal_note', lang, org, batch: batchId, body, stamp: loaded.stamp };
     } else {
       const greeting = followupClean(input.greeting, true);
       const lead = followupClean(input.lead, false);
@@ -507,7 +513,7 @@ export const followupSend = defineCommand({
         const problem = followupWordsProblem(text, max);
         if (problem) throw invalidText(field, problem);
       }
-      payload = { lang, org, batch: batchId, greeting, lead, closing, facts: loaded.facts };
+      payload = { lang, org, batch: batchId, greeting, lead, closing, facts: loaded.facts, stamp: loaded.stamp };
     }
 
     // The recipients: valid mailboxes, each once.
