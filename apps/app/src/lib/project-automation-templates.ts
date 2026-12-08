@@ -408,14 +408,14 @@ export function taskAssigneeOptions(members: ReadonlyArray<{ userId: string; dis
   return members.map((m) => ({ userId: m.userId, label: m.displayName ?? m.email ?? m.userId, disabled: m.hasPosition === false }));
 }
 
-// Switching a rule's trigger keeps the rows the new trigger can run: a meeting trigger keeps only its own action types, any other trigger drops create_task (offered only for meetings). Never returns an empty list.
+// Switching a rule's trigger keeps the rows the new trigger can run: a meeting trigger keeps only its own action types, while non-meeting triggers keep every action type (including create_task). Never returns an empty list.
 export function actionRowsForTrigger(
   trigger: string,
   rows: readonly ActionDraftRow[],
   makeDefault: () => ActionDraftRow,
 ): ActionDraftRow[] {
   const meeting = isProjectAutomationMeetingTrigger(trigger);
-  const kept = rows.filter((row) => (meeting ? MEETING_ACTION_TYPE_OPTIONS.includes(row.type) : row.type !== 'create_task'));
+  const kept = meeting ? rows.filter((row) => MEETING_ACTION_TYPE_OPTIONS.includes(row.type)) : [...rows];
   return kept.length > 0 ? kept : [makeDefault()];
 }
 

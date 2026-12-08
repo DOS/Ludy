@@ -195,6 +195,10 @@ import { TIKTOK_TOKEN_HOSTS, TiktokRefresher } from './marketplace-tiktok-token.
 import { TIKTOK_HOSTS, tiktokCaller } from './marketplace-tiktok.ts';
 import { tiktokMarketplace } from './marketplace-tiktok-orders.ts';
 import { withTiktokAuthorize } from './marketplace-tiktok-authorize.ts';
+import { createLazadaStockWriter } from './marketplace-lazada-stock.ts';
+import { createShopeeStockWriter } from './marketplace-shopee-stock.ts';
+import { withPartnerAppStockWriter } from './marketplace-stock-http.ts';
+import { createTiktokStockWriter } from './marketplace-tiktok-stock.ts';
 
 // Identity (ADR-0027, ADR-0028): who the caller is and whether their session still holds. When
 // sessions.liveCheckForR3 is true, the authenticator must set confirmLive on each user, or every R3 command fails
@@ -263,7 +267,7 @@ export interface KernelAdapters {
           >
         >)
     | null;
-  inboxReader?: (Pick<InboxReader, 'intents' | 'rank' | 'rankCompanies'> & Partial<Pick<InboxReader, 'reminderWords' | 'followupWords' | 'meetingReminderWords' | 'overviewSentence' | 'monthCloseNote' | 'yearEndNote' | 'householdQttNote' | 'expenseVarianceNotes' | 'unusualEntriesNotes' | 'quarterSummaryNotes' | 'citEstimateNote' | 'openingInvoiceDraft' | 'advanceSettleProposal' | 'cashForecastSentence' | 'vatLateSentence' | 'vatWorkingNote' | 'payrollMatchSentence' | 'signDepositMatchSentence' | 'marketplaceLineSentence' | 'marketplaceFeeNotes' | 'marketplaceProposalNote' | 'originalDifferenceNote' | 'marketplaceColumns' | 'supplierPayableLineSentence' | 'bankCandidatesLineSentence' | 'bankLineAccount' | 'misaCheckLineSentence' | 'misaAmisBlockerNotes' | 'stockSurplusNote' | 'stockCostingExplain' | 'stockTransferSuggest' | 'stockExpiryAlert' | 'einvoiceRateExplanation' | 'einvoiceReasonSuggestion' | 'stockMatch' | 'reorderText' | 'einvoiceDraft' | 'quoteLines' | 'crmFollowupWords' | 'meetingBrief' | 'meetingResearch' | 'extractContactProfile' | 'projectWeeklyStatus' | 'projectCycleSummary' | 'roadmapDedupe' | 'roadmapChangelogDraft' | 'portalStatusDraft' | 'meetingPortalUpdateDraft' | 'roadmapSignalMatch' | 'projectTriageAssist' | 'projectIssueTriageSuggest' | 'projectAutomationRuleDraft' | 'projectAutomationVySuggest' | 'projectWorkloadRebalanceAssist' | 'projectDeliveryInsights' | 'payrollPrepare' | 'payrollFlag' | 'payrollExplain' | 'payrollDiffExplain' | 'laborCheck' | 'recruitingBrief' | 'attendanceAnomalies' | 'cvExtract' | 'hrProbationSummary' | 'hrRequestDraft' | 'hrPolicyQa' | 'hrAddendumCheck' | 'hrContractRenewalCheck' | 'hrOkrCheckinDraft' | 'shiftCoverageSuggest' | 'hrExecutiveDigest' | 'hrRaiseImpactSummary' | 'absenceCoverageSummary' | 'hrPayslipDeliverySummary' | 'hrSalaryAdvanceSummary' | 'hrCertificateComplianceSummary' | 'hrEmployeeDocumentChecklistSummary' | 'hrRecognitionDisciplineSummary' | 'hrApprovalTriage' | 'hrCandidateEmailDraft' | 'hrReviewDraft' | 'hrPitFinalizationSummary' | 'signAcceptanceDraft'>>) | null;
+  inboxReader?: (Pick<InboxReader, 'intents' | 'rank' | 'rankCompanies'> & Partial<Pick<InboxReader, 'reminderWords' | 'followupWords' | 'meetingReminderWords' | 'overviewSentence' | 'monthCloseNote' | 'yearEndNote' | 'householdQttNote' | 'expenseVarianceNotes' | 'unusualEntriesNotes' | 'quarterSummaryNotes' | 'citEstimateNote' | 'openingInvoiceDraft' | 'advanceSettleProposal' | 'cashForecastSentence' | 'vatLateSentence' | 'vatWorkingNote' | 'payrollMatchSentence' | 'signDepositMatchSentence' | 'marketplaceLineSentence' | 'marketplaceFeeNotes' | 'marketplaceProposalNote' | 'originalDifferenceNote' | 'marketplaceColumns' | 'supplierPayableLineSentence' | 'bankCandidatesLineSentence' | 'bankLineAccount' | 'misaCheckLineSentence' | 'misaAmisBlockerNotes' | 'stockSurplusNote' | 'stockCostingExplain' | 'stockTransferSuggest' | 'stockExpiryAlert' | 'marketplaceStockAnomaly' | 'einvoiceRateExplanation' | 'einvoiceReasonSuggestion' | 'stockMatch' | 'reorderText' | 'einvoiceDraft' | 'quoteLines' | 'crmFollowupWords' | 'meetingBrief' | 'meetingResearch' | 'extractContactProfile' | 'projectWeeklyStatus' | 'projectCycleSummary' | 'roadmapDedupe' | 'roadmapChangelogDraft' | 'portalStatusDraft' | 'meetingPortalUpdateDraft' | 'roadmapSignalMatch' | 'projectTriageAssist' | 'projectIssueTriageSuggest' | 'projectAutomationRuleDraft' | 'projectAutomationVySuggest' | 'projectWorkloadRebalanceAssist' | 'projectDeliveryInsights' | 'payrollPrepare' | 'payrollFlag' | 'payrollExplain' | 'payrollDiffExplain' | 'laborCheck' | 'recruitingBrief' | 'attendanceAnomalies' | 'cvExtract' | 'hrProbationSummary' | 'hrRequestDraft' | 'hrPolicyQa' | 'hrAddendumCheck' | 'hrContractRenewalCheck' | 'hrOkrCheckinDraft' | 'shiftCoverageSuggest' | 'hrExecutiveDigest' | 'hrRaiseImpactSummary' | 'absenceCoverageSummary' | 'hrPayslipDeliverySummary' | 'hrSalaryAdvanceSummary' | 'hrCertificateComplianceSummary' | 'hrEmployeeDocumentChecklistSummary' | 'hrRecognitionDisciplineSummary' | 'hrApprovalTriage' | 'hrCandidateEmailDraft' | 'hrReviewDraft' | 'hrPitFinalizationSummary' | 'signAcceptanceDraft'>>) | null;
   storage: BlobStore;
   // Outbound mail (member invites, issue #129); the default logs that nothing was sent.
   mail?: MailProvider;
@@ -812,15 +816,40 @@ export function marketplaceProvidersOf(
   return out;
 }
 
-// Dedicated write-only stock writers (#7360, Build 14e-1): off by default (MARKETPLACE_STOCK_WRITEBACK_PROVIDERS='').
-// Slice 1 registers the offline `sandbox` writer; dormant real platform writers (Shopee, TikTok Shop, Lazada) land in Slice 2.
+// Dedicated write-only stock writers (#7360, #7361, Build 14e-1/14e-2): off by default (MARKETPLACE_STOCK_WRITEBACK_PROVIDERS='').
+// Real platform writers (shopee, tiktok_shop, lazada) are registered ONLY when BOTH explicitly listed in
+// MARKETPLACE_STOCK_WRITEBACK_PROVIDERS AND their partner app env credentials are configured.
 export function marketplaceStockWritersOf(
-  config: Partial<Pick<Config, 'MARKETPLACE_STOCK_WRITEBACK_PROVIDERS'>>,
+  config: Partial<
+    Pick<
+      Config,
+      | 'MARKETPLACE_STOCK_WRITEBACK_PROVIDERS'
+      | 'MARKETPLACE_SHOPEE_PARTNER_ID'
+      | 'MARKETPLACE_SHOPEE_PARTNER_KEY'
+      | 'MARKETPLACE_TIKTOK_APP_KEY'
+      | 'MARKETPLACE_TIKTOK_APP_SECRET'
+      | 'MARKETPLACE_TIKTOK_SERVICE_ID'
+      | 'MARKETPLACE_LAZADA_APP_KEY'
+      | 'MARKETPLACE_LAZADA_APP_SECRET'
+    >
+  >,
 ): Readonly<Record<string, MarketplaceStockWriter>> {
   const out: Record<string, MarketplaceStockWriter> = {};
   for (const raw of (config.MARKETPLACE_STOCK_WRITEBACK_PROVIDERS ?? '').split(',')) {
     const id = raw.trim();
     if (id === 'sandbox' && isMarketplaceAdapter(id)) out[id] = sandboxMarketplaceStockWriter;
+    if (id === 'shopee' && isMarketplaceAdapter(id)) {
+      const partner = shopeePartnerApp(config);
+      if (partner) out[id] = withPartnerAppStockWriter(createShopeeStockWriter(), partner);
+    }
+    if (id === 'tiktok_shop' && isMarketplaceAdapter(id)) {
+      const partner = tiktokPartnerApp(config);
+      if (partner) out[id] = withPartnerAppStockWriter(createTiktokStockWriter(), partner);
+    }
+    if (id === 'lazada' && isMarketplaceAdapter(id)) {
+      const partner = lazadaPartnerApp(config);
+      if (partner) out[id] = withPartnerAppStockWriter(createLazadaStockWriter(), partner);
+    }
   }
   return out;
 }

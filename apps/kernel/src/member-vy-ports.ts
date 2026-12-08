@@ -1987,10 +1987,22 @@ export async function runMeetingFollowupReply(
       ticket.refund?.();
       return none();
     }
+    const itemNumberById = new Map(facts.items.map((item, idx) => [item.id, idx + 1]));
     const modelInput = {
       language: facts.language,
       items: facts.items.map((item) => ({ title: item.title, who: item.who, when: item.when })),
-      replies: facts.replies.map((reply) => ({ address: reply.address, receivedAt: reply.receivedAt, text: reply.text })),
+      replies: facts.replies.map((reply) => ({
+        address: reply.address,
+        receivedAt: reply.receivedAt,
+        text: reply.text,
+        itemNumbers:
+          reply.itemIds === undefined
+            ? undefined
+            : reply.itemIds.flatMap((id) => {
+                const n = itemNumberById.get(id);
+                return n === undefined ? [] : [n];
+              }),
+      })),
     };
     if (serializeFollowupReplySubject(modelInput).tooLong) {
       ticket.refund?.();
@@ -2929,7 +2941,7 @@ export async function runMeetingDigest(deps: MeetingBriefDeps, orgId: string, ac
     try {
       const ports: Ports = { model, memory: nothingToRemember, knowledge: noKnowledge };
       const result = await withDeadline(
-        withAiScope({ orgId, memberRunId: runId, meter }, () => writeDigest({ facts: lines.map((l) => ({ kind: l.kind, text: l.text, meeting: l.meeting, date: l.date })) }, bindPorts({ orgId, memberUserId: actor.userId }, ports))),
+        withAiScope({ orgId, memberRunId: runId, meter }, () => writeDigest({ facts: lines.map((l) => ({ kind: l.kind, text: l.text, meeting: l.meeting, date: l.date })), days: facts.days }, bindPorts({ orgId, memberUserId: actor.userId }, ports))),
         timeoutMs,
       );
       checked = result.answer;

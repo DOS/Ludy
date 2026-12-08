@@ -27,6 +27,20 @@ export const PROJECT_AUTOMATION_PORTAL_REPLY_MAX = 2000;
 export const PROJECT_AUTOMATION_RELEASE_NOTES_MAX = 4000;
 export const PROJECT_AUTOMATION_THREAD_SUMMARY_MAX = 1500;
 export const PROJECT_AUTOMATION_WEBHOOK_URL_MAX = 500;
+export const PROJECT_AUTOMATION_RUN_RETRY_MAX = 3;
+export const PROJECT_AUTOMATION_RECOMMENDATIONS_MAX = 3;
+
+export const PROJECT_AUTOMATION_RECOMMENDATION_TEMPLATE_KEYS = [
+  'overdue_escalate',
+  'subtasks_done_complete',
+  'urgent_bug_alert',
+  'triage_vy_suggest',
+  'pr_merged_done',
+  'cycle_release_notes',
+] as const;
+export type ProjectAutomationRecommendationTemplateKey =
+  (typeof PROJECT_AUTOMATION_RECOMMENDATION_TEMPLATE_KEYS)[number];
+export const zProjectAutomationRecommendationTemplateKey = z.enum(PROJECT_AUTOMATION_RECOMMENDATION_TEMPLATE_KEYS);
 
 export const PROJECT_AUTOMATION_WAKE_EVENT = 'projects.automation.wake_requested';
 export const PROJECTS_AUTOMATION_WAKE_TYPE = 'projects.automation_wake';
@@ -283,6 +297,9 @@ export const zProjectAutomationRule = z.object({
   createdBy: zId.nullable(),
   createdAt: z.string(),
   updatedAt: z.string(),
+  lastRunAt: z.string().nullable().optional(),
+  lastRunStatus: zProjectAutomationRunStatus.nullable().optional(),
+  recentFailedCount: z.number().int().nonnegative().optional(),
 });
 export type ProjectAutomationRuleView = z.infer<typeof zProjectAutomationRule>;
 
@@ -345,12 +362,16 @@ export const zProjectAutomationRun = z.object({
   errorCode: z.string().nullable(),
   createdAt: z.string(),
   updatedAt: z.string(),
+  ruleName: z.string().nullable().optional(),
+  taskKey: z.string().nullable().optional(),
+  taskTitle: z.string().nullable().optional(),
 });
 export type ProjectAutomationRunView = z.infer<typeof zProjectAutomationRun>;
 
 export const zProjectAutomationRunsListInput = z.strictObject({
   projectId: zId,
   ruleId: zId.optional(),
+  status: zProjectAutomationRunStatus.optional(),
   limit: z.number().int().min(1).max(PROJECT_AUTOMATION_RUNS_LIST_MAX).default(PROJECT_AUTOMATION_RUNS_LIST_DEFAULT),
 });
 export const zProjectAutomationRunsListResult = z.object({
@@ -358,6 +379,32 @@ export const zProjectAutomationRunsListResult = z.object({
   runs: z.array(zProjectAutomationRun),
 });
 export type ProjectAutomationRunsListResult = z.infer<typeof zProjectAutomationRunsListResult>;
+
+export const zProjectAutomationRecommendation = z.strictObject({
+  templateKey: zProjectAutomationRecommendationTemplateKey,
+  triggerEvent: zProjectAutomationTriggerEvent,
+  tier: z.union([z.literal(1), z.literal(2)]),
+  signalCount: z.number().int().positive(),
+});
+export type ProjectAutomationRecommendation = z.infer<typeof zProjectAutomationRecommendation>;
+
+export const zProjectAutomationRecommendationsInput = z.strictObject({
+  projectId: zId,
+});
+export type ProjectAutomationRecommendationsInput = z.input<typeof zProjectAutomationRecommendationsInput>;
+
+export const zProjectAutomationRecommendationsResult = z.object({
+  projectId: zId,
+  recommendations: z.array(zProjectAutomationRecommendation).max(PROJECT_AUTOMATION_RECOMMENDATIONS_MAX),
+});
+export type ProjectAutomationRecommendationsResult = z.infer<typeof zProjectAutomationRecommendationsResult>;
+
+export const zProjectAutomationRunRetryFields = z.strictObject({
+  projectId: zId,
+  runId: zId,
+});
+export const zProjectAutomationRunRetryInput = zProjectAutomationRunRetryFields.extend({ idempotencyKey: zId });
+export type ProjectAutomationRunRetryInput = z.input<typeof zProjectAutomationRunRetryFields>;
 
 export const zProjectAutomationProposal = z.object({
   id: zId,
@@ -604,6 +651,15 @@ export const zProjectAutomationDispatchResult = z.object({
   ),
 });
 export type ProjectAutomationDispatchResult = z.infer<typeof zProjectAutomationDispatchResult>;
+
+export const zProjectAutomationRunRetryResult = z.object({
+  retriedFromRunId: zId,
+  attempt: z.number().int().min(1).max(PROJECT_AUTOMATION_RUN_RETRY_MAX),
+  triggerEventId: zId,
+  run: zProjectAutomationRun.nullable(),
+  dispatch: zProjectAutomationDispatchResult,
+});
+export type ProjectAutomationRunRetryResult = z.infer<typeof zProjectAutomationRunRetryResult>;
 
 export const zProjectsAutomationWakeData = z.strictObject({
   project_id: zId,

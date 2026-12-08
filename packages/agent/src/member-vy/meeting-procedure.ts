@@ -9,7 +9,7 @@
 // The checked proposal is stored by the kernel in the run's private result, with a fingerprint of the lines it was written from; the recorder's save copies that stored proposal (never browser text) and refuses it when the lines changed.
 // Nothing here reads a database, names a table or a store, or persists anything (the boundary test pins that); the proposal goes back to the recorder's browser as plain text and is not stored.
 import { hasAutonomousActionDirective, hasObfuscatedContactOrLink, hasPromptMarkupLeak, hasUngroundedMoneyOrScaleWords } from '../injection-guards.ts';
-import { headingAddsName, nameGuard } from '../added-names.ts';
+import { headingAddsName, nameGuard, titleCaseUngrounded } from '../added-names.ts';
 import { privateText, revealPrivateText } from '../private-text.ts';
 import { negationFlippedAgainst } from '../translation-negation.ts';
 import { foldTitleText } from './meeting-chapters.ts';
@@ -168,12 +168,15 @@ export function checkProcedure(raw: string, segments: readonly SummarySegment[])
   const title = cleanText(root.title);
   const titleFigures = numbersIn(title);
   const transcriptText = segments.map((s) => s.text).join('\n');
-  // A name nobody said (#7379): the transcript and its speaker labels are what a title may name; a title in Title Case is not read (its capitals are style).
-  const addsName = nameGuard([transcriptText, ...facts.labels], { prose: true, foldMarks: true, headingSeparators: true });
+  // A name nobody said (#7379): the transcript and its speaker labels are what a title may name; a title in Title Case or ALL CAPS is read word by word instead (#7500).
+  const nameSources = [transcriptText, ...facts.labels];
+  const addsName = nameGuard(nameSources, { prose: true, foldMarks: true, headingSeparators: true });
+  const capsUngrounded = titleCaseUngrounded(nameSources, { prose: true, foldMarks: true });
   if (
     textBreaks(root.title, title, facts.moneyScaleInTranscript, PROCEDURE_LIMITS.minTitleChars, PROCEDURE_LIMITS.titleChars) ||
     titleFigures.some((n) => !facts.allFigures.has(n)) ||
     headingAddsName(addsName, title) ||
+    capsUngrounded(title) ||
     !claimsGrounded(title, transcriptText)
   ) {
     throw new ProcedureError('PROCEDURE_REFUSED', proposed.length);

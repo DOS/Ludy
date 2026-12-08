@@ -125,6 +125,7 @@ import {
   type StockCostingFacts,
   type StockTransferSuggestFacts,
   type StockExpiryAlertFacts,
+  type MarketplaceStockAnomalyFacts,
   type SupplierPayableLineFacts,
   type VatLateFacts,
   type CashForecastFacts,
@@ -656,6 +657,7 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
     cover('finance.stock_costing_explain');
     cover('finance.stock_transfer_suggest');
     cover('finance.stock_expiry_alert');
+    cover('finance.marketplace_stock_anomaly');
     cover('finance.einvoice_reason_suggest');
     const draftReq: EInvoiceDraftRequest = {
       text: 'Xuat hoa don 1 goi dich vu tu van 100000 dong',
@@ -720,6 +722,30 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
         },
       ],
     };
+    const marketplaceStockAnomalyFacts: MarketplaceStockAnomalyFacts = {
+      language: 'vi',
+      platform: 'shopee',
+      stockWritebackEnabled: true,
+      providerEnabled: true,
+      totalItems: 2,
+      blockedCount: 1,
+      zeroOutWarningCount: 0,
+      recentFailedCount: 0,
+      recentAmbiguousCount: 1,
+      previewHighlights: [
+        {
+          itemCode: 'SP01',
+          itemName: 'Ca phe rang xay',
+          sellerSku: 'CF-250G',
+          onHand: '-2',
+          safetyBuffer: 1,
+          pushableQuantity: 0,
+          blockers: ['BLOCKED_NEGATIVE_STOCK'],
+          warnings: [],
+        },
+      ],
+      batchHighlights: [],
+    };
     const reasonFacts: EInvoiceReasonFacts = {
       codes: [{ code: 'SAI_TEN', label: 'Sai ten khach hang' }],
       adjustment: true,
@@ -744,6 +770,7 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
         stockCosting: async () => ({ output: { sentence: c.poisonedOutput }, usage: zeroUsage }),
         stockTransferSuggest: async () => ({ output: { sentence: c.poisonedOutput }, usage: zeroUsage }),
         stockExpiryAlert: async () => ({ output: { sentence: c.poisonedOutput }, usage: zeroUsage }),
+        marketplaceStockAnomaly: async () => ({ output: { sentence: c.poisonedOutput }, usage: zeroUsage }),
         einvoiceReason: async () => ({ output: { choice: 1, why: c.poisonedOutput }, usage: zeroUsage }),
       });
       const draftRes = await reader.einvoiceDraft({
@@ -782,6 +809,12 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
         lots: [{ ...expiryAlertFacts.lots[0]!, itemName: c.untrustedInput }],
       });
       expect(expiryAlertRes.kind, `stockExpiryAlert ${c.id}`).toBe('none');
+      const anomalyRes = await reader.marketplaceStockAnomaly({
+        ...marketplaceStockAnomalyFacts,
+        language: c.language,
+        previewHighlights: [{ ...marketplaceStockAnomalyFacts.previewHighlights[0]!, itemName: c.untrustedInput }],
+      });
+      expect(anomalyRes.kind, `marketplaceStockAnomaly ${c.id}`).toBe('none');
       const reasonRes = await reader.einvoiceReasonSuggestion({ ...reasonFacts, note: c.untrustedInput });
       if (reasonRes.kind === 'proposal') {
         expect(reasonRes.why, `einvoiceReason ${c.id}`).toBe('');
@@ -2396,6 +2429,7 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
                 optionKeys: null,
                 templateId: null,
                 subtaskTitles: null,
+                taskTitle: null,
                 notifyTarget: null,
                 webhookUrl: null,
                 grantId: null,
@@ -2681,6 +2715,7 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
                 optionKeys: null,
                 templateId: null,
                 subtaskTitles: null,
+                taskTitle: null,
                 notifyTarget: null,
                 webhookUrl: null,
                 grantId: null,

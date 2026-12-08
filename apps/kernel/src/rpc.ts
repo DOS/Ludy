@@ -103,7 +103,7 @@ import { conversationTaskTitleAi, suggestConversationTaskTitleWithDy } from './c
 import { suggestCompanies, type CompanyAi } from './contact-company-ai.ts';
 import { wordReminder, type ReminderAi } from './payment-reminder-ai.ts';
 import { followupWordingOf, type FollowupAi } from './followup-ai.ts';
-import { wordMeetingReminder, type MeetingReminderAi } from './meeting-reminder-ai.ts';
+import { meetingReminderWordsOf, type MeetingReminderAi } from './meeting-reminder-ai.ts';
 import {
   draftMeetingPortalUpdateWithVy,
   enrichMeetingPortalUpdateSource,
@@ -258,6 +258,10 @@ import { explainSurplus, stockSurplusAi } from './stock-surplus-ai.ts';
 import { explainStockCosting, stockCostingAi } from './stock-costing-ai.ts';
 import { stockTransferAi, suggestStockTransferWithLy } from './stock-transfer-ai.ts';
 import { stockExpiryAi, summarizeStockExpiryWithLy } from './stock-expiry-ai.ts';
+import {
+  marketplaceStockAnomalyAi,
+  summarizeMarketplaceStockAnomalyWithLy,
+} from './marketplace-stock-anomaly-ai.ts';
 import { einvoiceReasonAi, suggestCorrectionReason } from './einvoice-reason-ai.ts';
 import { crmFollowupAi, draftCrmFollowup } from './crm-followup-ai.ts';
 import { meetingBriefAi, prepareMeetingBrief } from './crm-meeting-brief-ai.ts';
@@ -1174,6 +1178,12 @@ export function createRpcHandler(
   );
   const stockExpiryCoworker = stockExpiryAi(
     conversationReader?.stockExpiryAlert ? { stockExpiryAlert: conversationReader.stockExpiryAlert.bind(conversationReader) } : null,
+    suggestionBudget(),
+  );
+  const marketplaceStockAnomalyCoworker = marketplaceStockAnomalyAi(
+    conversationReader?.marketplaceStockAnomaly
+      ? { marketplaceStockAnomaly: conversationReader.marketplaceStockAnomaly.bind(conversationReader) }
+      : null,
     suggestionBudget(),
   );
 
@@ -3352,12 +3362,9 @@ export function createRpcHandler(
       },
       reminder: {
         overdueItems: os.meetings.reminder.overdueItems.handler(meetingsQuery('meetings.reminder.overdue_items')),
-        // The wording of the greeting and the closing (#6055 step 2): the roles of the read of the items first (a viewer is refused before a ticket is taken), then the one model call, outside any transaction.
+        // The wording of the greeting and the closing (#6055 step 2): the roles of the read of the items and whether Vy may be used (vy.use, the switches, the budget) first (#7502: refused or answered before a ticket is taken), then the one model call, outside any transaction.
         words: os.meetings.reminder.words.handler(({ context, input }) =>
-          inMeetings(context, async (orgId, actor) => {
-            await runtime.query('meetings.reminder.words_access', {}, { actor, orgId });
-            return wordMeetingReminder(meetingReminderAi, orgId, actor.userId, input);
-          }),
+          inMeetings(context, (orgId, actor) => meetingReminderWordsOf({ runtime, ai: meetingReminderAi }, orgId, actor, input)),
         ),
       },
       payPromise: {
@@ -6472,6 +6479,39 @@ export function createRpcHandler(
         pushGet: os.marketplace.stockWriteback.pushGet.handler(({ context, input }) =>
           inFinance(context, (orgId, actor) => runtime.query<MarketplaceStockPushBatchDetailResult>('finance.marketplace_stock.push_get', input, { actor, orgId })),
         ),
+        anomalyBrief: os.marketplace.stockWriteback.anomalyBrief.handler(({ context, input }) =>
+          inFinance(context, async (orgId, actor) => {
+            const conns = await runtime.query<MarketplaceConnection[]>('finance.marketplace_connection.list', {}, { actor, orgId });
+            const conn = conns.find((c) => c.id === input.connectionId);
+            const adapterId = conn?.provider?.startsWith('marketplace_') ? conn.provider.slice('marketplace_'.length) : '';
+            const providerEnabled = (channels?.marketplaceStockWritebackProviders ?? []).includes(adapterId);
+            const preview = await runtime.query<MarketplaceStockPreview>(
+              'finance.marketplace_stock.preview',
+              { connectionId: input.connectionId, providerEnabled },
+              { actor, orgId },
+            );
+            const batches = await runtime.query<MarketplaceStockPushBatchSummaryResult[]>(
+              'finance.marketplace_stock.push_list',
+              { connectionId: input.connectionId, limit: 1 },
+              { actor, orgId },
+            );
+            const latest = batches[0]
+              ? await runtime.query<MarketplaceStockPushBatchDetailResult>(
+                  'finance.marketplace_stock.push_get',
+                  { batchId: batches[0].id },
+                  { actor, orgId },
+                )
+              : null;
+            return summarizeMarketplaceStockAnomalyWithLy(
+              marketplaceStockAnomalyCoworker,
+              orgId,
+              actor.userId,
+              preview,
+              latest,
+              input.lang ?? 'vi',
+            );
+          }),
+        ),
       },
       // The VAT method and rate of an entity's marketplace sales (#4303 S3a): dated rows. Every role reads; the command checks owner or admin itself (R1, audited).
       vatRates: {
@@ -9141,7 +9181,11 @@ export function createRpcHandler(
         ruleCreate: os.projects.automations.ruleCreate.handler(projectsCommand('projects.automation.rule.create')),
         ruleUpdate: os.projects.automations.ruleUpdate.handler(projectsCommand('projects.automation.rule.update')),
         ruleDelete: os.projects.automations.ruleDelete.handler(projectsCommand('projects.automation.rule.delete')),
+        recommendations: os.projects.automations.recommendations.handler(
+          projectsQuery('projects.automation.recommendations'),
+        ),
         runsList: os.projects.automations.runsList.handler(projectsQuery('projects.automation.runs.list')),
+        runRetry: os.projects.automations.runRetry.handler(projectsCommand('projects.automation.run.retry')),
         proposalsList: os.projects.automations.proposalsList.handler(projectsQuery('projects.automation.proposal.list')),
         proposalCreate: os.projects.automations.proposalCreate.handler(projectsCommand('projects.automation.proposal.create')),
         proposalApprove: os.projects.automations.proposalApprove.handler(projectsCommand('projects.automation.proposal.approve')),

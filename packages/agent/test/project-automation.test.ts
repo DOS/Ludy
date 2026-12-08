@@ -67,11 +67,14 @@ const baseVyFacts: ProjectAutomationVySuggestFacts = {
 
 function emptyRuleAction(
   overrides: Partial<{
-    type: ProjectAutomationRuleDraftFacts extends never ? never : 'set_priority' | 'add_label' | 'assign_member' | 'emit_webhook' | 'wake_mcp_agent' | 'set_column';
+    type: ProjectAutomationRuleDraftFacts extends never
+      ? never
+      : 'set_priority' | 'add_label' | 'assign_member' | 'emit_webhook' | 'wake_mcp_agent' | 'set_column' | 'create_task';
     columnId: string | null;
     priority: 'urgent' | 'high' | 'medium' | 'low' | 'none' | null;
     userId: string | null;
     labelId: string | null;
+    taskTitle: string | null;
     webhookUrl: string | null;
     grantId: string | null;
   }> = {},
@@ -92,6 +95,7 @@ function emptyRuleAction(
     optionKeys: null,
     templateId: null,
     subtaskTitles: null,
+    taskTitle: overrides.taskTitle ?? null,
     notifyTarget: null,
     webhookUrl: overrides.webhookUrl ?? null,
     grantId: overrides.grantId ?? null,
@@ -238,5 +242,73 @@ describe('Projects 2-Tier Automation Vy helpers (#6621)', () => {
         'Thêm kiểm thử phản hồi',
       ]);
     }
+  });
+
+  it('supports create_task action in NL rule drafts for non-meeting triggers and rejects foreign refs', () => {
+    const okRes = checkProjectAutomationRuleDraft(
+      {
+        ...baseRuleFacts,
+        promptText: 'Khi có việc quá hạn thì tạo việc theo dõi xử lý quá hạn giao cho Nguyễn Văn An ở cột Xong',
+      },
+      {
+        name: 'Tạo việc theo dõi khi quá hạn',
+        description: 'Tự tạo công việc xử lý khi có việc quá hạn',
+        triggerEvent: 'task.overdue',
+        conditions: [],
+        actions: [
+          emptyRuleAction({
+            type: 'create_task',
+            taskTitle: 'Theo dõi xử lý quá hạn',
+            priority: 'high',
+            columnId: COL_DONE_ID,
+            userId: MEMBER_AN_ID,
+          }),
+        ],
+        reason: 'Giúp theo dõi các việc quá hạn nhanh hơn',
+      },
+    );
+    expect(okRes.kind).toBe('draft');
+    if (okRes.kind === 'draft') {
+      expect(okRes.draft.actions).toEqual([
+        {
+          type: 'create_task',
+          title: 'Theo dõi xử lý quá hạn',
+          priority: 'high',
+          columnId: COL_DONE_ID,
+          assignUserId: MEMBER_AN_ID,
+        },
+      ]);
+    }
+
+    const badAssignee = checkProjectAutomationRuleDraft(baseRuleFacts, {
+      name: 'Tạo việc theo dõi',
+      description: null,
+      triggerEvent: 'task.created',
+      conditions: [],
+      actions: [
+        emptyRuleAction({
+          type: 'create_task',
+          taskTitle: 'Kiểm tra gấp',
+          userId: FOREIGN_ID,
+        }),
+      ],
+      reason: null,
+    });
+    expect(badAssignee).toEqual({ kind: 'none', code: 'UNKNOWN_ID' });
+
+    const emptyTitle = checkProjectAutomationRuleDraft(baseRuleFacts, {
+      name: 'Tạo việc trống',
+      description: null,
+      triggerEvent: 'task.created',
+      conditions: [],
+      actions: [
+        emptyRuleAction({
+          type: 'create_task',
+          taskTitle: null,
+        }),
+      ],
+      reason: null,
+    });
+    expect(emptyTitle).toEqual({ kind: 'none', code: 'EMPTY' });
   });
 });
