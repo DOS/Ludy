@@ -640,6 +640,20 @@ export const contractorList = defineQuery({
     if (input.status !== 'all') {
       q = q.where('c.status', '=', input.status);
     }
+    if (input.taxYear !== undefined) {
+      const targetYear = input.taxYear;
+      q = q.where((eb) =>
+        eb.exists(
+          eb
+            .selectFrom('ludy_hr.contractor_commitment as cc')
+            .select(sql`1`.as('one'))
+            .whereRef('cc.org_id', '=', 'c.org_id')
+            .whereRef('cc.contractor_id', '=', 'c.id')
+            .where('cc.status', '=', 'active')
+            .where('cc.tax_year', '=', targetYear),
+        ),
+      );
+    }
 
     const rows = await q.orderBy('c.display_name', 'asc').orderBy('c.id', 'asc').limit(input.limit).execute();
     if (rows.length === 0) return [];

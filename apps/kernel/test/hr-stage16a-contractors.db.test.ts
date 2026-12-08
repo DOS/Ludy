@@ -183,7 +183,7 @@ suite('HR Stage 16A contractor directory, SubjectVault PII, 08/CK-TNCN & PDPL er
       email: 'mai.ctv@example.test',
       phone: '0901234567',
       bankCode: 'VCB',
-      nationalId: '079092004567',
+      nationalId: '079092000001',
       taxCode: '8234567890',
       bankAccount: '0071001234567',
       notes: 'CTV thiet ke thuong hieu',
@@ -217,7 +217,7 @@ suite('HR Stage 16A contractor directory, SubjectVault PII, 08/CK-TNCN & PDPL er
     expect(rawDbRow.national_id_sealed).toMatch(/^ludy:s1:/);
     expect(rawDbRow.tax_code_sealed).toMatch(/^ludy:s1:/);
     expect(rawDbRow.bank_account_sealed).toMatch(/^ludy:s1:/);
-    expect(rawDbRow.national_id_sealed).not.toContain('079092004567');
+    expect(rawDbRow.national_id_sealed).not.toContain('079092000001');
     expect(rawDbRow.tax_code_sealed).not.toContain('8234567890');
     expect(rawDbRow.bank_account_sealed).not.toContain('0071001234567');
     expect(rawDbRow.has_tax_code).toBe(true);
@@ -231,7 +231,7 @@ suite('HR Stage 16A contractor directory, SubjectVault PII, 08/CK-TNCN & PDPL er
       hasNationalId: true,
       hasTaxCode: true,
       hasBankAccount: true,
-      bankAccountMasked: '****4567',
+      bankAccountMasked: '****',
       activeCommitmentYears: [],
     });
 
@@ -246,7 +246,7 @@ suite('HR Stage 16A contractor directory, SubjectVault PII, 08/CK-TNCN & PDPL er
       { contractorId: created1.contractorId },
       asMfa(o1.admin),
     );
-    expect(detail1.nationalId).toBe('079092004567');
+    expect(detail1.nationalId).toBe('079092000001');
     expect(detail1.taxCode).toBe('8234567890');
     expect(detail1.bankAccount).toBe('0071001234567');
 
@@ -259,7 +259,7 @@ suite('HR Stage 16A contractor directory, SubjectVault PII, 08/CK-TNCN & PDPL er
         [o1.orgId],
       )
     ).rows[0]!;
-    expect(JSON.stringify(createAudit.detail)).not.toContain('079092004567');
+    expect(JSON.stringify(createAudit.detail)).not.toContain('079092000001');
     expect(JSON.stringify(createAudit.detail)).not.toContain('8234567890');
     expect(JSON.stringify(createAudit.detail)).not.toContain('0071001234567');
 

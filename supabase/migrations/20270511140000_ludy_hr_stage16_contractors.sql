@@ -204,6 +204,10 @@ CREATE INDEX IF NOT EXISTS contractor_payout_org_entity_month_idx
 CREATE INDEX IF NOT EXISTS contractor_payout_org_contractor_date_idx
   ON ludy_hr.contractor_payout (org_id, contractor_id, payout_date DESC);
 
+CREATE INDEX IF NOT EXISTS contractor_payout_org_commitment_idx
+  ON ludy_hr.contractor_payout (org_id, exemption_commitment_id)
+  WHERE exemption_commitment_id IS NOT NULL;
+
 SELECT ludy_kernel.apply_tenant_rls('ludy_hr.contractor_payout');
 REVOKE ALL ON TABLE ludy_hr.contractor_payout FROM PUBLIC, ludy_tenant, ludy_app, ludy_worker, ludy_definer_tenant;
 DO $$

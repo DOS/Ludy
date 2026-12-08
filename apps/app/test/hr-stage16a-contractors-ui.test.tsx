@@ -68,7 +68,7 @@ const SAMPLE_SUMMARY: HrContractorSummary = {
   email: 'mai@example.test',
   phone: '0901234567',
   bankCode: 'VCB',
-  bankAccountMasked: '****4567',
+  bankAccountMasked: '****',
   hasNationalId: true,
   hasTaxCode: true,
   hasBankAccount: true,
@@ -85,7 +85,7 @@ const SAMPLE_SUMMARY: HrContractorSummary = {
 
 const SAMPLE_DETAIL: HrContractorDetail = {
   ...SAMPLE_SUMMARY,
-  nationalId: '079092004567',
+  nationalId: '079092000001',
   taxCode: '8234567890',
   bankAccount: '0071001234567',
   commitments: [
@@ -127,14 +127,14 @@ describe('HR Stage 16A contractor directory & 08/CK-TNCN UI (#7406)', () => {
 
     const requiredErrorCodes = [
       'HR_CONTRACTOR_NOT_FOUND',
-      'HR_CONTRACTOR_ENDED',
-      'HR_CONTRACTOR_ALREADY_ENDED',
       'HR_CONTRACTOR_ERASED',
+      'HR_CONTRACTOR_ENDED',
+      'HR_CONTRACTOR_HAS_ACTIVE_COMMITMENT',
       'HR_CONTRACTOR_NOT_ENDED',
       'HR_CONTRACTOR_COMMITMENT_RESIDENT_ONLY',
       'HR_CONTRACTOR_COMMITMENT_TAX_CODE_REQUIRED',
       'HR_CONTRACTOR_COMMITMENT_NOT_FOUND',
-      'HR_CONTRACTOR_COMMITMENT_ALREADY_REVOKED',
+      'HR_CONTRACTOR_COMMITMENT_REVOKED',
     ] as const;
     for (const code of requiredErrorCodes) {
       expect(viMessages.kernelErrors[code]).toBeTruthy();
@@ -161,7 +161,7 @@ describe('HR Stage 16A contractor directory & 08/CK-TNCN UI (#7406)', () => {
     const detailHtml = renderWithLocale('vi', <HrContractorsWorkspace initialDetailOverride={SAMPLE_DETAIL} />);
     expect(detailHtml).toContain('Le Thi Thanh Mai');
     expect(detailHtml).toContain('08/CK-TNCN: 2026');
-    expect(detailHtml).toContain('079092004567');
+    expect(detailHtml).toContain('079092000001');
     expect(detailHtml).toContain('8234567890');
     expect(detailHtml).toContain('0071001234567');
     expect(detailHtml).toContain('hr-contractor-commitment-save');
