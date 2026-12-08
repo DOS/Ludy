@@ -525,6 +525,8 @@ export function ProjectCustomFieldsDialog({
       if (createdCount > 0) {
         toast(t('customFields.packs.appliedToast', { count: String(createdCount) }));
       }
+    } catch {
+      // Mutation error is surfaced via createField.error.
     } finally {
       setInstallingPackId(null);
       await invalidateCustomFieldQueries();
@@ -1721,8 +1723,11 @@ export function ProjectListInlineCustomFieldCell({
       setErrorKind(null);
       void invalidateCustomFieldQueries();
     },
-    onError: () => {
+    onError: (err) => {
       setOptimisticBool(null);
+      if (field.fieldType === 'checkbox') {
+        toast(errorMessage(err));
+      }
     },
   });
 
@@ -1766,12 +1771,13 @@ export function ProjectListInlineCustomFieldCell({
 
   if (field.fieldType === 'checkbox') {
     const checked = optimisticBool !== null ? optimisticBool : value?.boolValue === true;
+    const boolLabel = checked ? t('customFields.boolTrue') : t('customFields.boolFalse');
     return (
       <button
         type="button"
         role="checkbox"
         aria-checked={checked}
-        aria-label={t('customFields.inlineToggleAria', { field: field.name, task: taskTitle })}
+        aria-label={`${field.name}: ${boolLabel} (${taskTitle})`}
         disabled={setCustomField.isPending}
         onClick={() => {
           const next = !checked;
@@ -1790,10 +1796,12 @@ export function ProjectListInlineCustomFieldCell({
           ✓
         </span>
         <span className="font-medium">{field.name}:</span>
-        <span className="text-muted-foreground">{checked ? t('customFields.boolTrue') : t('customFields.boolFalse')}</span>
+        <span className="text-muted-foreground">{boolLabel}</span>
       </button>
     );
   }
+
+  const displayText = formatted ? formatted.text : t('customFields.emptyValue');
 
   const handleSave = () => {
     const kindErr = validateCustomFieldDraft(field.fieldType, draft);
@@ -1822,16 +1830,14 @@ export function ProjectListInlineCustomFieldCell({
           render={
             <button
               type="button"
-              aria-label={t('customFields.inlineEditAria', { field: field.name, task: taskTitle })}
+              aria-label={`${field.name}: ${displayText} (${taskTitle})`}
               data-testid={`list-custom-field-edit-${taskId}-${field.id}`}
               className="inline-flex min-h-11 max-w-full items-center gap-1 rounded-md border border-transparent px-1.5 text-left text-xs text-muted-foreground transition-colors hover:border-border hover:bg-muted/40 focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none md:min-h-7"
             />
           }
         >
           <span className="font-medium text-foreground">{field.name}:</span>
-          <span className={`truncate tabular-nums ${formatted ? 'text-muted-foreground' : 'text-muted-foreground/70'}`}>
-            {formatted ? formatted.text : t('customFields.emptyValue')}
-          </span>
+          <span className="truncate tabular-nums text-muted-foreground">{displayText}</span>
         </PopoverTrigger>
         <PopoverContent
           className="w-72 space-y-2.5"
