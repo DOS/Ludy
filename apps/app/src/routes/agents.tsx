@@ -16,6 +16,7 @@ import { Input } from '@ludy/ui/components/input';
 import { NativeSelect, NativeSelectOption } from '@ludy/ui/components/native-select';
 import { TableCell, TableRow } from '@ludy/ui/components/table';
 import { AiMeter } from '../components/ai-meter.tsx';
+import { CoworkerEntitlements } from '../components/coworker-entitlements.tsx';
 import { FormDialog, useLive } from '../components/form-dialog.tsx';
 import { StepUpPrompt } from '../components/two-factor.tsx';
 import { DataTable, Empty, ErrorText, Field, focusFirstInvalid, ListSkeleton, PageHeader, TableSkeleton, useFieldErrors } from '../components/ui.tsx';
@@ -1241,6 +1242,8 @@ export function AgentsPage() {
             killSwitches={chart.data.killSwitches}
             budgetsEnabled={perms.budgets}
           />
+          {/* Owners and admins (the server's rule for the entitlement command); `manage` is owners only. */}
+          {perms.stop && <CoworkerEntitlements />}
           <section>
             <h2 className="mb-3 text-sm font-semibold text-foreground">{t('chart')}</h2>
             <Card className="mb-3 gap-1 p-3">

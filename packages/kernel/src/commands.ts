@@ -89,7 +89,7 @@ import { meetingPlatformCommands } from './meeting-platform.ts';
 import { proposalReminderCommands } from './proposal-reminders.ts';
 import { PROPOSAL_PREPARERS, REQUESTABLE, preparedCoAuthors, preparedEntity, resubmitProposal, zPreparedProposal } from './proposal-resubmit.ts';
 import { aiBudgetCommands } from './ai-budget.ts';
-import { usageCommands } from './usage-limits.ts';
+import { admitUpload, admitUploadCommand, usageCommands } from './usage-limits.ts';
 import { userStatusCommands } from './user-status.ts';
 import { subjectKeyCommands } from './subject-key-reseal.ts';
 import { hrMinutesAttachCommands } from './hr-minutes-attach.ts';
@@ -1417,6 +1417,8 @@ export function buildKernelCommands(
     orgCreateLimits?: OrgCreateLimits;
     inboundRotateLimits?: InboundRotateLimits;
     uploadBeginLimits?: UploadBeginLimits;
+    // The bytes an org's members may upload in any 24 hours (kernel.file.upload.admit, #7253), as a whole number of bytes.
+    uploadBytesPerDay?: string;
     inviteLimits?: InviteLimits;
     messageIdDomain?: string;
     // The modules this build ships, so kernel.org.set_app refuses an app that does not exist (ADR-0053); absent: any well-formed id.
@@ -1442,6 +1444,7 @@ export function buildKernelCommands(
     ...homeLayoutCommands(options.apps ? { apps: options.apps } : {}),
     setAppCommand({ ...(options.shippedModules ? { shipped: options.shippedModules } : {}), ...(options.appBusy ? { busy: options.appBusy } : {}) }),
     options.uploadBeginLimits ? beginUploadCommand(options.uploadBeginLimits) : beginUpload,
+    options.uploadBytesPerDay ? admitUploadCommand(options.uploadBytesPerDay) : admitUpload,
     options.inboundRotateLimits ? inboundRotateCommand(options.inboundRotateLimits) : rotateInbound,
     options.inboundRotateLimits ? conversationAddressRotateCommand(options.inboundRotateLimits) : rotateConversationAddress,
   ];

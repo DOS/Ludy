@@ -806,6 +806,9 @@ function problem(c: Context, error: unknown) {
   // The file's key holds its content hash: in the log (with the error), never in the posted line.
   if (error instanceof BlobIntegrityError) opsAlert('[http] ALERT evidence integrity: a stored file does not match its recorded sha256', error);
   else if (domain.status === 500 || store) console.error('[http]', error);
+  // The wait of an org over its upload cap (#7253), where a client that does not show the server's words can read it.
+  const wait = (domain.details as { retryAfterSeconds?: unknown } | undefined)?.retryAfterSeconds;
+  if (domain.code === 'UPLOAD_LIMIT_REACHED' && typeof wait === 'number' && Number.isFinite(wait) && wait > 0) c.header('retry-after', String(Math.ceil(wait)));
   return c.json({ code: domain.code, message: domain.message }, domain.status);
 }
 
@@ -5279,6 +5282,12 @@ export function createHttpApp(deps: HttpDeps) {
   // purpose import: an .xlsx workbook for a module's import (the tax portal's purchase list, #465), recorded with source
   // 'import' so it never goes to extraction either; the module has it read in the parsing sandbox. Only its container
   // is checked here (a ZIP of at most MAX_IMPORT_BYTES); the sandbox decides whether it is a workbook.
+  // kernel.file.upload.admit (#7253): the per-org daily upload cap, asked before a blob is written. It runs as the uploader,
+  // so a token without the right scope (an extension or desktop token) is refused here: such a path calls it only for sessions.
+  function admitUploadBytes(user: AuthUser, orgId: string, sizeBytes: number, sha256?: string) {
+    return runtime.execute<{ counted: boolean }>('kernel.file.upload.admit', { sizeBytes, ...(sha256 === undefined ? {} : { sha256 }) }, { actor: actorOf(user), orgId });
+  }
+
   async function ingest(
     user: AuthUser,
     orgId: string,
@@ -5327,6 +5336,9 @@ export function createHttpApp(deps: HttpDeps) {
     }
     if (!type) throw new DomainError('UNSUPPORTED_TYPE', 415, `${name}: không nhận dạng được tệp`);
     const storageKey = fileKey(orgId, sha256);
+    // The org's daily upload cap (#7253), before the blob is written: it reserves these bytes (none for a file the org
+    // already stores), and refuses with UPLOAD_LIMIT_REACHED, or on any failure to count, so nothing is stored.
+    await admitUploadBytes(user, orgId, bytes.byteLength, sha256);
     const generation = await putFile(store, storageKey, bytes, type, sha256);
     return runtime.execute<{ fileId: string; duplicate: boolean }>(
       'kernel.file.ingest',
@@ -6350,6 +6362,7 @@ export function createHttpApp(deps: HttpDeps) {
         let kind: 'audio' | 'video';
         // The plaintext as it arrives, sealed piece by piece below (#2780): never held whole, and its declared length is checked.
         let source: AsyncIterable<Uint8Array>;
+        let stagedRead = false;
         let declaredLength: number;
         // Why the recording stopped without the recorder's click, when the client says so (A1, #3159): a code from a fixed list in the
         // JSON body, the form or the query, whichever carries the file. Anything else is refused; absent means the recorder stopped it.
@@ -6466,6 +6479,7 @@ export function createHttpApp(deps: HttpDeps) {
           if (direct?.openStaged) {
             // Streamed from the bucket: the declared size is checked against the cap before a byte is read.
             const opened = await direct.openStaged(claim.stagingKey, cap).catch(missing);
+            stagedRead = true;
             source = opened.chunks;
             declaredLength = opened.size;
           } else {
@@ -6550,6 +6564,25 @@ export function createHttpApp(deps: HttpDeps) {
 
         if (!keys || !dataKey) throw new Error('media keys were not prepared');
         const { keyId, wrappedKey, binding } = keys;
+
+        // The org's daily upload cap (#7253) before anything is written, and before a video is sealed for its audio to be extracted:
+        // the bytes counted are the ones the member uploaded (the video when audio is extracted from it). An extension or desktop
+        // token is not counted here (its scope does not reach the command; the upload is still bounded per meeting: one media
+        // per kind, per-kind size caps), and the follow-up #7256 counts it later.
+        if (!user.extension) {
+          try {
+            if (!Number.isSafeInteger(declaredLength) || declaredLength < 1) throw new DomainError('NO_FILE', 400, 'Tệp rỗng');
+            await admitUploadBytes(user, orgId, declaredLength);
+          } catch (error) {
+            // A staged read is open on a connection: an unstarted generator never runs its own cleanup, so start it and close it.
+            if (stagedRead) {
+              const open = source[Symbol.asyncIterator]();
+              await open.next().catch(() => undefined);
+              await open.return?.(undefined as never).catch(() => undefined);
+            }
+            throw error;
+          }
+        }
 
         // The video of an `extract=audio` upload is sealed under a throwaway key, streamed to crove-media and deleted; what is sealed below, and recorded,
         // is only the Opus audio it returned (audio cap, audio container, measured like any audio): the video is never stored (#3337).
