@@ -237,6 +237,41 @@ describe('MeetingDecisions DOM behavior (#6257)', () => {
     return container;
   }
 
+  // #7571, #7574: a card of a series past the filter list is still named, a ninth typed word is said to be ignored, and the register says when the pages stop short.
+  it('names a card whose series is not in the filter list, says a ninth word is ignored, and says when the pages stop short', async () => {
+    const OLD_SERIES = '00000000-0000-4000-8000-0000000000b9';
+    state.listHandler = async () => ({
+      ...SAMPLE_REGISTER,
+      rows: [{ ...SAMPLE_REGISTER.rows[0]!, seriesId: OLD_SERIES }],
+      series: [],
+      rowSeries: [{ seriesId: OLD_SERIES, title: 'Chuỗi cũ hơn ba mươi chuỗi', meetings: 1 }],
+      capped: true,
+    });
+    const container = await mountDecisions('vi');
+    await waitUntil(() => container.querySelector('[data-testid="decision-card"]') !== null, 'card');
+    expect(container.querySelector('[data-testid="decision-card"]')?.textContent).toContain('Chuỗi cũ hơn ba mươi chuỗi');
+    expect(container.querySelector('[data-testid="decisions-capped"]')?.textContent).toBe(viMessages.meetings.decisions.capped);
+    // Eight different words: no hint; a ninth: the hint.
+    const input = container.querySelector('#decisions-q');
+    expect(container.querySelector('[data-testid="decisions-words-max"]')).toBeNull();
+    await act(async () => {
+      if (input) typeTextarea(input, 'a b c d e f g h');
+      await flushAsync();
+    });
+    expect(container.querySelector('[data-testid="decisions-words-max"]')).toBeNull();
+    await act(async () => {
+      if (input) typeTextarea(input, 'a b c d e f g h i');
+      await flushAsync();
+    });
+    expect(container.querySelector('[data-testid="decisions-words-max"]')?.textContent).toBe(viMessages.meetings.decisions.search.wordsMax.replace('{count}', '8'));
+    // The same word twice is one word.
+    await act(async () => {
+      if (input) typeTextarea(input, 'a a a a a a a a a b');
+      await flushAsync();
+    });
+    expect(container.querySelector('[data-testid="decisions-words-max"]')).toBeNull();
+  });
+
   it('renders decisions and full-width filter NativeSelects in vi and en', async () => {
     for (const [locale, expectedTitle, expectedSubmit] of [
       ['vi', viMessages.meetings.decisions.title, viMessages.meetings.decisions.search.submit],
