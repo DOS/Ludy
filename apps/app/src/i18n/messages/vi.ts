@@ -2313,6 +2313,18 @@ export const vi = {
       cancelConfirm: 'Hủy khoản chi',
       cancelBack: 'Không hủy',
       stale: '{count, plural, other {# khoản chi}} đã dừng vì tài khoản ngân hàng của nhà cung cấp đã đổi ({names}); hãy đề xuất lại từ hóa đơn.',
+      // Xác nhận tài khoản mới với nhà cung cấp (#7287): chỉ ghi bằng chứng, không rút ngắn thời gian giữ 24 giờ.
+      confirm: 'Đã hỏi lại nhà cung cấp',
+      confirmOf: 'Đã hỏi lại nhà cung cấp {name}',
+      confirmHint: 'Chỉ chọn cách bạn đã biết từ trước. Không dùng số điện thoại hay email nằm trong thư báo đổi tài khoản. Việc này chỉ ghi lại là bạn đã hỏi lại và không rút ngắn thời gian giữ 24 giờ.',
+      confirmChoice: 'Bạn đã hỏi lại nhà cung cấp bằng cách nào?',
+      confirmChannel: { phone_on_file: 'Gọi số điện thoại đã lưu từ trước', in_person: 'Gặp trực tiếp', email_on_file: 'Email đã lưu từ trước' },
+      // Cách hỏi lại, viết thường để đứng giữa câu "đã xác nhận ... bằng cách ...".
+      confirmedVia: { phone_on_file: 'gọi số điện thoại đã lưu từ trước', in_person: 'gặp trực tiếp', email_on_file: 'gửi email đã lưu từ trước' },
+      confirmSave: 'Ghi nhận',
+      confirmBack: 'Quay lại',
+      confirmStepUp: 'ghi nhận đã hỏi lại nhà cung cấp về tài khoản mới',
+      confirmed: 'Đã xác nhận với nhà cung cấp bằng cách {channel}, lúc {when}',
     },
     bank: {
       open: 'Ngân hàng',
