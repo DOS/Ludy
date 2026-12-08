@@ -60,6 +60,28 @@ describe('checkDigest', () => {
     for (const raw of ['not json', '{"other": []}', '[]', '']) expect(() => checkDigest(raw, facts), raw).toThrow(DigestError);
     expect(checkDigest(answer([]), facts)).toEqual({ sentences: [], dropped: 0 });
   });
+
+  it('drops swapped package amounts across two cited decisions and keeps the matching pair (#7308)', () => {
+    const decisionFacts = [
+      { text: 'Chốt giá gói kế toán 15.000.000 đồng' },
+      { text: 'Chốt giá gói nhân sự 40.000.000 đồng' },
+    ];
+    expect(
+      checkDigest(
+        answer([{ text: 'Tuần này đã chốt giá gói kế toán 40.000.000 đồng.', cites: [1, 2] }]),
+        decisionFacts,
+      ),
+    ).toEqual({ sentences: [], dropped: 1 });
+    expect(
+      checkDigest(
+        answer([{ text: 'Tuần này đã chốt giá gói kế toán 15.000.000 đồng.', cites: [1, 2] }]),
+        decisionFacts,
+      ),
+    ).toEqual({
+      sentences: [{ text: 'Tuần này đã chốt giá gói kế toán 15.000.000 đồng.', cites: [1, 2] }],
+      dropped: 0,
+    });
+  });
 });
 
 describe('writeDigest', () => {

@@ -142,6 +142,61 @@ describe('checkBrief', () => {
     expect(() => checkBrief('{"other": []}', facts)).toThrow(BriefError);
     expect(checkBrief(answer([]), facts)).toEqual({ sentences: [], dropped: 0 });
   });
+
+  it('pairs deal amounts and dates with their cited fact and drops cross-fact and intra-fact swaps (#7308)', () => {
+    const dealFacts = [
+      { text: 'Decision of the last meeting: Chốt điều khoản bảo hành 12 tháng' },
+      { text: 'Open item: Gửi lại bảng giá (accepted as a task; owner: Lan; due: 2026-12-05; status: in progress)' },
+      { text: 'Open deal for Công ty Á Châu: Gói A (stage: Mới; amount: 15.000.000 VND; expected close: 2026-12-10)' },
+      { text: 'Open deal for Công ty Á Châu: Gói B (stage: Mới; amount: 40.000.000 VND; expected close: 2026-12-25)' },
+    ];
+    const verdict = (text: string, cites: number[], list: readonly { text: string }[] = dealFacts) =>
+      checkBrief(answer([{ text, cites }]), list).sentences.length;
+
+    // Exact #7308 failure cases: Gói A put under Gói B's amount, lowercase variant, and swapped two-clause.
+    expect(verdict('Gói A có giá trị 40.000.000 đồng.', [3, 4])).toBe(0);
+    expect(verdict('gói a có giá trị 40.000.000 đồng.', [3, 4])).toBe(0);
+    expect(verdict('Gói A trị giá 40.000.000 đồng và Gói B trị giá 15.000.000 đồng.', [3, 4])).toBe(0);
+
+    // Matching single and two-clause pairings stay.
+    expect(verdict('Gói A có giá trị 15.000.000 đồng.', [3, 4])).toBe(1);
+    expect(verdict('Gói A có giá trị 15.000.000 đồng.', [3])).toBe(1);
+    expect(verdict('Gói A trị giá 15.000.000 đồng và Gói B trị giá 40.000.000 đồng.', [3, 4])).toBe(1);
+
+    // Swapped dates, comma-continuation swapped dates, and mixed amount+date in one clause are dropped.
+    expect(verdict('Gói A dự kiến chốt 25/12.', [3, 4])).toBe(0);
+    expect(verdict('Gói A trị giá 15.000.000 đồng, dự kiến chốt 25/12.', [3, 4])).toBe(0);
+    expect(verdict('Gói A trị giá 15.000.000 đồng dự kiến chốt 25/12.', [3, 4])).toBe(0);
+
+    // Matching amount + date pair and shared customer without A/B stay.
+    expect(verdict('Gói A trị giá 15.000.000 đồng, dự kiến chốt 10/12.', [3, 4])).toBe(1);
+    expect(verdict('Công ty Á Châu có gói trị giá 40.000.000 đồng.', [3, 4])).toBe(1);
+
+    // Alphanumeric invoice codes.
+    const invoiceFacts = [
+      { text: 'Recent sales invoice for Khách Hàng B: number: BH-12; issued: 2026-09-15; due: 2026-10-15; total: 20.000.000 VND; overdue' },
+      { text: 'Recent sales invoice for Khách Hàng B: number: BH-19; issued: 2026-10-01; due: 2026-11-01; total: 35.000.000 VND; unpaid' },
+    ];
+    expect(verdict('Hóa đơn BH-12 có tổng 35.000.000 VND.', [1, 2], invoiceFacts)).toBe(0);
+    expect(verdict('Hóa đơn BH-12 có hạn 01/11/2026.', [1, 2], invoiceFacts)).toBe(0);
+    expect(verdict('Hóa đơn BH-12 có tổng 20.000.000 VND, hạn 15/10/2026.', [1, 2], invoiceFacts)).toBe(1);
+
+    // Single-word distinctive deal names.
+    const namedDeals = [
+      { text: 'Open deal for Công ty Á Châu: Alpha (stage: Mới; amount: 15.000.000 VND; expected close: 2026-12-10)' },
+      { text: 'Open deal for Công ty Á Châu: Beta (stage: Mới; amount: 40.000.000 VND; expected close: 2026-12-25)' },
+    ];
+    expect(verdict('Alpha có giá trị 40.000.000 VND.', [1, 2], namedDeals)).toBe(0);
+    expect(verdict('Alpha có giá trị 15.000.000 VND.', [1, 2], namedDeals)).toBe(1);
+
+    // Intra-fact swap within a single decision.
+    const intraFacts = [{ text: 'Decision of the last meeting: Chốt giá thiết bị 80 triệu, phí lắp đặt 50 triệu' }];
+    expect(verdict('Buổi trước chốt giá thiết bị 50 triệu, phí lắp đặt 80 triệu.', [1], intraFacts)).toBe(0);
+    expect(verdict('Buổi trước chốt giá thiết bị 80 triệu, phí lắp đặt 50 triệu.', [1], intraFacts)).toBe(1);
+
+    // Non-false-positive multi-fact brief sentence combining a decision figure and an open deal amount.
+    expect(verdict('Buổi trước chốt điều khoản bảo hành 12 tháng, hiện có cơ hội 15.000.000 đồng.', [1, 3])).toBe(1);
+  });
 });
 
 const MODEL_CONFIG: AiConfig = { baseURL: 'http://127.0.0.1:9/v1', apiKey: null, model: 'test-model' };

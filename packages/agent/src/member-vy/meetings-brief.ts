@@ -9,7 +9,8 @@
 // string between tags named with a random value of the run, and nothing in the answer is acted on).
 // Nothing here reads a database, names a table or command, or persists anything (the boundary test pins that).
 import { privateText, revealPrivateText } from '../private-text.ts';
-import { AskError, ASK_LIMITS, checkAnswer, checkSentence, figuresIn, sameFigure, type AskLine, type CheckedAnswer, type CheckedSentence } from './meeting-ask.ts';
+import { briefFiguresPaired } from './brief-figure-pairing.ts';
+import { AskError, ASK_LIMITS, checkAnswer, checkSentence, type AskLine, type CheckedAnswer, type CheckedSentence } from './meeting-ask.ts';
 import { dayWordsGrounded, numberWordsGrounded } from './meeting-grounding.ts';
 import type { BoundPorts } from './ports.ts';
 import { runFeature } from './run-feature.ts';
@@ -42,34 +43,18 @@ export class BriefError extends Error {
   }
 }
 
-// A date as people write it: "2026-12-01", "01/12/2026" or "1/12" (day first, as Vietnamese write it; the year may be left out).
-const DATE = /(?<![\d./-])(?:\d{4}-\d{2}-\d{2}|\d{1,2}\/\d{1,2}\/\d{2,4}|\d{1,2}\/\d{1,2})(?![\d/]|-\d)/gu;
-interface Day {
-  y: number | null;
-  m: number;
-  d: number;
-}
-function daysIn(text: string): Day[] {
-  return [...text.matchAll(DATE)].map((hit) => {
-    const iso = /^(\d{4})-(\d{2})-(\d{2})$/u.exec(hit[0]);
-    if (iso) return { y: Number(iso[1]), m: Number(iso[2]), d: Number(iso[3]) };
-    const [d = 0, m = 0, y] = hit[0].split('/').map(Number);
-    return { y: y === undefined ? null : y < 100 ? 2000 + y : y, m, d };
-  });
-}
-const withoutDays = (text: string): string => text.replace(DATE, ' ');
-
 /**
- * Whether the dates and the other figures of a kept sentence are the cited facts' own. A date is one figure, not three: it must be a date a cited fact writes (the same day and month, and the same year when
- * the sentence gives one, whichever way it is written), so "12/01" is not "2026-12-01" (12 January, not 1 December); and the figures left once the dates are taken out of the sentence must be written in
- * a cited fact once its dates are taken out too, so the 20 of a closing day "2026-12-20" is never an amount of 20.
+ * Whether the dates and the other figures of a kept sentence are the cited facts' own and paired with the cited fact
+ * that owns them (#7308). A date is one figure, not three: it must be a date a cited fact writes (the same day and
+ * month, and the same year when the sentence gives one, whichever way it is written), so "12/01" is not "2026-12-01"
+ * (12 January, not 1 December); the figures left once the dates are taken out of the sentence must be written in a
+ * cited fact once its dates are taken out too; and each clause's figures and dates must stay with the fact they belong to.
  */
 function figuresHold(sentence: CheckedSentence, facts: readonly { text: string }[]): boolean {
-  const cited = sentence.cites.map((n) => (facts[n - 1] as { text: string }).text);
-  const known = cited.flatMap(daysIn);
-  for (const day of daysIn(sentence.text)) if (!known.some((k) => k.m === day.m && k.d === day.d && (day.y === null || k.y === null || k.y === day.y))) return false;
-  const held = cited.map(withoutDays).flatMap(figuresIn);
-  return figuresIn(withoutDays(sentence.text)).every((figure) => held.some((h) => sameFigure(h, figure)));
+  return briefFiguresPaired(
+    sentence.text,
+    sentence.cites.map((n) => (facts[n - 1] as { text: string }).text),
+  );
 }
 
 /**
