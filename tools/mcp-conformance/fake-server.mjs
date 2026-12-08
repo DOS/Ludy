@@ -165,6 +165,8 @@ export async function startFakeServer(options = {}) {
         return json(res, 200, { access_token: access, token_type: 'Bearer', expires_in: 600, refresh_token: randomUUID(), scope: grant.scope });
       }
 
+      // The pairing token is for /mcp alone: one that the API accepts is the flaw, whichever procedure it asks (before the routes of the accounts, which would answer first).
+      if (path.startsWith('/api/rpc/') && bearer && pairingTokens.has(bearer) && flaws.has('pairing-token-on-api')) return json(res, 200, { json: [] });
       if (path === '/api/rpc/mcp/pairing/issue' && req.method === 'POST') {
         if (accountOf(bearer)?.role !== 'owner') return json(res, 401, { error: 'unauthorized' });
         if (req.headers['x-ludy-org'] !== 'fake-org') return json(res, 400, { error: 'org_required' });
@@ -260,7 +262,6 @@ export async function startFakeServer(options = {}) {
         return json(res, 200, { json: { grantId: target.id, revoked: true } });
       }
       if (path.startsWith('/api/rpc/') && req.method === 'POST') {
-        if (bearer && pairingTokens.has(bearer) && flaws.has('pairing-token-on-api')) return json(res, 200, { json: [] });
         return json(res, 401, { error: 'unauthorized' });
       }
 

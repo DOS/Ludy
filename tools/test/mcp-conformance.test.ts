@@ -308,7 +308,9 @@ describe('the command line', () => {
     expect(lines.join('\n')).toContain('incomplete: oauth.flow');
     expect(await run(['--url', noAccount.url, '--strict'], {})).toBe(1);
     const complete = await fake();
-    expect(await run(['--url', complete.url, '--strict'], env)).toBe(0);
+    // The member checks make their own accounts, so a run that was given an account and not --sign-up did not show them: strict fails it, and a run that may sign up shows every rule.
+    expect(await run(['--url', complete.url, '--strict'], env)).toBe(1);
+    expect(await run(['--url', complete.url, '--strict', '--sign-up'], env)).toBe(0);
   });
 });
 
