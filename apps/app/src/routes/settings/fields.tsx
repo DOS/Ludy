@@ -7,6 +7,7 @@ import { Checkbox } from '@ludy/ui/components/checkbox';
 import { PROFILE_OBLIGATIONS, type TaxProfile } from '@ludy/kernel-contract';
 import { Input } from '@ludy/ui/components/input';
 import { NativeSelect, NativeSelectOption } from '@ludy/ui/components/native-select';
+import { TaxCodeFieldRow, TaxLookupButton, TaxLookupCard, usePartyTaxLookup } from '../../components/tax-lookup-card.tsx';
 import { StepUpPrompt } from '../../components/two-factor.tsx';
 import { ErrorText, Spinner } from '../../components/ui.tsx';
 import { errorMessage, isStepUpRequired, orpc, queryClient } from '../../lib/api.ts';
@@ -85,11 +86,23 @@ export function RotateInboundAddress() {
 
 // The org's own tax code (MST, issue #313): an e-invoice whose seller has it is read as a sale. Owners and admins edit
 // it; everyone else sees it.
-export function TaxCodeField({ taxCode, canManage }: { taxCode: string | null; canManage: boolean }) {
+//
+// With the registry lookup on (M3-2, #7227), the code typed or on file can be looked up: the registry's name, address and status
+// show beside the company's own, and an empty address is filled from it with one tap (a filled one is never overwritten).
+export function TaxCodeField({ taxCode, canManage, name, address }: { taxCode: string | null; canManage: boolean; name: string; address: string | null }) {
   const t = useTranslations('settings');
   const tc = useTranslations('common');
   const [editing, setEditing] = useState(false);
   const [value, setValue] = useState(taxCode ?? '');
+  // Only owners and admins look up: the lookup is there to fill what they may edit.
+  const lookup = usePartyTaxLookup(editing ? value : (taxCode ?? ''), canManage);
+  const fillAddress = useMutation(
+    orpc.org.setAddress.mutationOptions({
+      onSuccess: async () => {
+        await queryClient.invalidateQueries({ queryKey: orpc.org.get.key() });
+      },
+    }),
+  );
   const save = useMutation(
     orpc.org.setTaxCode.mutationOptions({
       onSuccess: async () => {
@@ -109,7 +122,11 @@ export function TaxCodeField({ taxCode, canManage }: { taxCode: string | null; c
       <dt className="text-subtle-foreground">{t('taxCode')}</dt>
       {editing ? (
         <form onSubmit={submit} aria-label={t('taxCode')} className="mt-1 flex flex-wrap items-center gap-2">
-          <Input value={value} onChange={(e) => setValue(e.target.value)} maxLength={20} placeholder="0101234567" aria-label={t('taxCode')} className="w-48 font-mono" />
+          <TaxCodeFieldRow lookup={lookup}>
+            {(inputClassName) => (
+              <Input value={value} onChange={(e) => setValue(e.target.value)} maxLength={20} placeholder="0101234567" aria-label={t('taxCode')} className={inputClassName ?? 'w-48 font-mono'} />
+            )}
+          </TaxCodeFieldRow>
           <Button loading={save.isPending} type="submit" size="sm">
             {t('taxCodeSave')}
           </Button>
@@ -131,10 +148,25 @@ export function TaxCodeField({ taxCode, canManage }: { taxCode: string | null; c
               {taxCode ? t('taxCodeChange') : t('taxCodeSet')}
             </Button>
           )}
+          {canManage && lookup.canLookup && <TaxLookupButton isPending={lookup.isPending} onClick={lookup.lookUpNow} />}
         </dd>
       )}
       <dd className="mt-1 text-xs text-subtle-foreground">{t('taxCodeHint')}</dd>
+      {canManage && (
+        <TaxLookupCard
+          lookup={lookup}
+          currentName={name}
+          currentAddress={address ?? ''}
+          className="mt-2"
+          // The company has no rename here, so the name is shown for comparison only.
+          onFillName={() => {}}
+          onFillAddress={(next) => {
+            if (!address?.trim()) fillAddress.mutate({ address: next });
+          }}
+        />
+      )}
       {save.error && <ErrorText>{errorMessage(save.error)}</ErrorText>}
+      {fillAddress.error && <ErrorText>{errorMessage(fillAddress.error)}</ErrorText>}
     </div>
   );
 }
