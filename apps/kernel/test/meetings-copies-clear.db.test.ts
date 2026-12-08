@@ -324,7 +324,7 @@ suite('the copies of a meeting in roadmap signals and triage items (#6037)', () 
     await noCanaryInAudit();
   });
 
-  it('ludy_meetings.meeting_draft_copies_clear is the worker\'s alone: granted to the worker's login alone, and refused to a user context and to a worker with no context (#7637)', async () => {
+  it('ludy_meetings.meeting_draft_copies_clear is granted to the worker login alone, and refused to a user context and to a worker with no context (#7637)', async () => {
     const copies = await seedCopies(await seedMeeting());
     const target = (await sqlAdmin<{ id: string }>('SELECT source_id::text AS id FROM ludy_projects.roadmap_signal WHERE id = $1', [copies.signalId]))[0]!.id;
     const call = 'SELECT ludy_meetings.meeting_draft_copies_clear($1::uuid) AS n';
