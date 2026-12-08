@@ -16,6 +16,8 @@ export const QUOTE_CHECK_DISCREPANCIES_MAX = 3;
 export const QUOTE_CHECK_SNIPPET_MAX = 240;
 export const QUOTE_CHECK_WHY_MAX = 200;
 export const QUOTE_CHECK_DROPPED_MAX = 1000;
+// The most the `cut` count can say; a larger count is clamped to it (#7623).
+export const QUOTE_CHECK_CUT_MAX = 100_000;
 export const QUOTE_CHECK_OUTPUT_TOKENS = 600;
 
 export const QUOTE_CHECK_REASONS = [
@@ -91,6 +93,9 @@ export const zQuoteCheckAnswer = z.strictObject({
     .nullable(),
   discrepancies: z.array(zQuoteCheckDiscrepancy).max(QUOTE_CHECK_DISCREPANCIES_MAX),
   dropped: z.number().int().min(0).max(QUOTE_CHECK_DROPPED_MAX),
+  // How many decisions and action items of the meetings were not read because a meeting holds more than the check reads (QUOTE_CHECK_DECISIONS_MAX, QUOTE_CHECK_ITEMS_MAX): present only when above zero, so "no discrepancy"
+  // is never taken to cover what was cut (#7623).
+  cut: z.number().int().min(1).max(QUOTE_CHECK_CUT_MAX).optional(),
 });
 export type QuoteCheckAnswer = z.infer<typeof zQuoteCheckAnswer>;
 
@@ -145,6 +150,8 @@ export const zQuoteCheckFacts = z.strictObject({
     lines: z.array(zQuoteCheckQuoteLine).max(QUOTE_LINES_MAX),
   }),
   meetings: z.array(zQuoteCheckMeeting).max(QUOTE_CHECK_MEETINGS_MAX),
+  // The decisions and action items left out by the per-meeting caps, when there are any (#7623); the answer carries it to the screen.
+  cut: z.number().int().min(1).max(QUOTE_CHECK_CUT_MAX).optional(),
 });
 export type QuoteCheckFacts = z.infer<typeof zQuoteCheckFacts>;
 

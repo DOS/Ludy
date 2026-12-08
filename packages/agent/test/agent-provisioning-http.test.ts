@@ -131,6 +131,16 @@ describe('createAgentProvisioningHttpClient (#7278)', () => {
     });
     await expect(disable(otherLive)).rejects.toMatchObject({ status: 409, errorCode: 'agent_list_incomplete', retryable: true });
     expect(otherLive.calls.find((c) => c.method === 'DELETE')?.url.endsWith('/agents/other-live')).toBe(true);
+    // A complete list that shows the stored agent too, in any state but gone, next to the live one just ended (N1): the row is kept, so the stored agent is not forgotten while it may still run.
+    for (const status of ['running', 'stopped', 'pending']) {
+      const both = fakeGateway((call) => {
+        if (call.url.endsWith('/oauth/token')) return json({ access_token: 't', expires_in: 300 });
+        if (call.method === 'GET') return json({ data: [{ agent_id: 'other-live', role: 'vy', status: 'running' }, { agent_id: AGENT, role: 'vy', status }] });
+        return json({ agent_id: 'other-live', removed: true });
+      });
+      await expect(disable(both)).rejects.toMatchObject({ status: 409, errorCode: 'agent_not_confirmed_gone', retryable: true });
+      expect(both.calls.find((c) => c.method === 'DELETE')?.url.endsWith('/agents/other-live')).toBe(true);
+    }
   });
 
   it('makes no call for a suspension and none for an org with no live agent to remove', async () => {
