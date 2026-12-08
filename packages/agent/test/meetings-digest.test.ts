@@ -84,6 +84,22 @@ describe('checkDigest', () => {
   });
 });
 
+// #7453: "tuần này" is the card's own period only for its 7 day window; with 14 or 30 days it needs a cited fact like any other day word.
+describe('checkDigest: the window of the card', () => {
+  const sentence = answer([{ text: 'Tuần này đã chốt giá gói kế toán 15.000.000 đồng.', cites: [1] }]);
+  it('keeps "tuần này" for the 7 day window (and by default) and drops it for 14 and 30 days', () => {
+    expect(checkDigest(sentence, facts, 7).sentences).toHaveLength(1);
+    expect(checkDigest(sentence, facts).sentences).toHaveLength(1);
+    for (const days of [14, 30]) expect(checkDigest(sentence, facts, days), String(days)).toEqual({ sentences: [], dropped: 1 });
+  });
+  it('keeps a sentence that names the window in days and a "tuần này" that a cited fact writes', () => {
+    const ok = answer([{ text: 'Trong 30 ngày qua đã chốt giá gói kế toán 15.000.000 đồng.', cites: [1] }]);
+    expect(checkDigest(ok, facts, 30).sentences).toHaveLength(1);
+    const said = answer([{ text: 'Tuần này đã gặp khách.', cites: [1] }]);
+    expect(checkDigest(said, [{ text: 'Tuần này đã gặp khách' }], 30).sentences).toHaveLength(1);
+  });
+});
+
 describe('writeDigest', () => {
   const fake = (text: string, seen: ModelPrompt[] = []): Ports => ({
     model: { generate: async (_who, prompt) => (seen.push(prompt), { text, usage: { inputTokens: 900, outputTokens: 40 } }) },
@@ -147,5 +163,18 @@ describe('writeDigest', () => {
 
   it('refuses an unparsable answer', async () => {
     await expect(writeDigest(input(), bound(fake('Tuần này có hai quyết định.')))).rejects.toMatchObject({ code: 'DIGEST_UNPARSABLE' });
+  });
+  it('tells the model the window it was asked for: the week for 7 days, the last N days otherwise', async () => {
+    const week: ModelPrompt[] = [];
+    await writeDigest(input(), bound(fake(answer([]), week)));
+    expect(week[0]?.system).toContain('look back on the week');
+    expect(week[0]?.system).not.toContain('ngày qua');
+    const month: ModelPrompt[] = [];
+    const out = await writeDigest({ ...input(), days: 30 }, bound(fake(answer([{ text: 'Tuần này đã chốt giá gói kế toán 15.000.000 đồng.', cites: [1] }]), month)));
+    expect(month[0]?.system).toContain('look back on the last 30 days');
+    expect(month[0]?.system).toContain('never write "tuần này"');
+    expect(month[0]?.system).toContain('30 ngày qua');
+    // The model said it anyway: with a 30 day window code drops it.
+    expect(out.answer).toEqual({ sentences: [], dropped: 1 });
   });
 });
