@@ -95,6 +95,8 @@ export const adherenceAgenda = defineQuery({
       meetingId: input.meetingId,
       previous: previous ? { meetingId: previous.id, title: previous.title, startedAt: previous.at.toISOString() } : null,
       items: lines.slice(0, ADHERENCE_AGENDA_MAX).map((text) => ({ text })),
+      // The open items the twelve listed leave out, said and not silent (#7452).
+      ...(lines.length > ADHERENCE_AGENDA_MAX ? { omitted: lines.length - ADHERENCE_AGENDA_MAX } : {}),
       transcriptLines: n,
       // An estimate for the button (the text, the framing of each line and room for the agenda); the exact count is made when the check is asked, and a transcript that passes here but not there is told so and no run starts.
       transcriptFits: n > 0 && n <= ADHERENCE_TRANSCRIPT_LINES_MAX && bytes + 48 * n + 3_000 <= ADHERENCE_TRANSCRIPT_BYTES_MAX,
@@ -118,10 +120,16 @@ export const adherenceFacts = defineQuery({
     const { lines: items } = await openItemLines(ctx.trx, ctx.orgId, input.meetingId);
     const seen = new Set<string>();
     const agenda: AdherenceAgendaLine[] = [];
+    // A line beyond the cap is counted, not silently dropped (#7452); a repeated line is dropped as before and is not counted.
+    let omitted = 0;
     for (const [text, source] of [...typed.map((t) => [t, 'typed'] as const), ...items.map((t) => [t, 'open_item'] as const)]) {
       const key = text.normalize('NFD').replace(/\p{M}+/gu, '').toLowerCase();
-      if (seen.has(key) || agenda.length >= ADHERENCE_AGENDA_MAX) continue;
+      if (seen.has(key)) continue;
       seen.add(key);
+      if (agenda.length >= ADHERENCE_AGENDA_MAX) {
+        omitted += 1;
+        continue;
+      }
       agenda.push({ n: agenda.length + 1, text, source });
     }
     if (agenda.length === 0) return none('no_agenda');
@@ -132,7 +140,7 @@ export const adherenceFacts = defineQuery({
     // The size of what the model is given, counted the way the agent counts it (the clock of a line is at most 7 characters), so a check that passes here is never refused after its run has started.
     const sent = JSON.stringify({ agenda: agenda.map((a) => ({ n: a.n, text: a.text })), transcript: transcript.map((l) => ({ n: l.n, t: '0:00:00', text: l.text })) });
     if (Buffer.byteLength(sent, 'utf8') > ADHERENCE_TRANSCRIPT_BYTES_MAX) return none('too_long');
-    return zAdherenceFacts.parse({ eligible: true, reason: null, agenda, transcript });
+    return zAdherenceFacts.parse({ eligible: true, reason: null, agenda, ...(omitted > 0 ? { omitted } : {}), transcript });
   },
 });
 

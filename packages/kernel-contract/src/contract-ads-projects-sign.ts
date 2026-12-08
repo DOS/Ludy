@@ -253,8 +253,11 @@ import {
   zProjectAutomationProposalApproveResult,
   zProjectAutomationProposalCreateInput,
   zProjectAutomationProposalDecideInput,
+  zProjectAutomationProposalHydrateVyInput,
+  zProjectAutomationProposalHydrateVyOutput,
   zProjectAutomationProposalsListInput,
   zProjectAutomationProposalsListResult,
+  zProjectAutomationProposalUpdateDraftInput,
   zProjectAutomationRule,
   zProjectAutomationRuleCreateInput,
   zProjectAutomationRuleDeleteInput,
@@ -684,6 +687,8 @@ import {
   zSignObligationRenewalsListInput,
   zSignObligationRenewalsListResult,
   zSignObligationUpsertInput,
+  zSignRenewalBriefInput,
+  zSignRenewalBriefResult,
   zSignKycAnalyzeInput,
   zSignKycAnalyzeResult,
   zSignKycCheckRecord,
@@ -725,6 +730,8 @@ import {
   zSignInviteDraftResult,
   zSignIntakeCheckInput,
   zSignIntakeCheckResult,
+  zSignFolderSuggestInput,
+  zSignFolderSuggestResult,
   zSignEnvelopeExtendExpiryInput,
   zSignEnvelopeExtendExpiryResult,
   zSignEnvelopeFolderSetInput,
@@ -1331,6 +1338,12 @@ export const projectsContract = {
     proposalReject: oc
       .input(zProjectAutomationProposalDecideInput)
       .output(z.strictObject({ proposal: zProjectAutomationProposal })),
+    proposalUpdateDraft: oc
+      .input(zProjectAutomationProposalUpdateDraftInput)
+      .output(z.strictObject({ proposal: zProjectAutomationProposal })),
+    proposalHydrateVy: oc
+      .input(zProjectAutomationProposalHydrateVyInput)
+      .output(zProjectAutomationProposalHydrateVyOutput),
     draftRule: oc.input(zProjectAutomationDraftRuleInput).output(zProjectAutomationDraftRuleResult),
     vySuggest: oc.input(zProjectAutomationVySuggestInput).output(zProjectAutomationVySuggestResult),
     simulate: oc.input(zProjectAutomationSimulateInput).output(zProjectAutomationSimulateResult),
@@ -1397,6 +1410,7 @@ export const signContract = {
     post_seal_draft: oc.input(zSignPostSealDraftInput).output(zSignPostSealDraftResult),
     draft_invite: oc.input(zSignInviteDraftInput).output(zSignInviteDraftResult),
     intake_check: oc.input(zSignIntakeCheckInput).output(zSignIntakeCheckResult),
+    folder_suggest: oc.input(zSignFolderSuggestInput).output(zSignFolderSuggestResult),
   },
   acceptance: {
     draft_summary: oc.input(zSignAcceptanceDraftInput).output(zSignAcceptanceDraftResult),
@@ -1444,6 +1458,7 @@ export const signContract = {
   obligation: {
     get: oc.input(z.strictObject({ envelopeId: zId })).output(zSignObligationGetResult),
     renewals_list: oc.input(zSignObligationRenewalsListInput).output(zSignObligationRenewalsListResult),
+    renewal_brief: oc.input(zSignRenewalBriefInput).output(zSignRenewalBriefResult),
     extract: oc.input(zSignObligationExtractInput).output(zSignObligationExtractResult),
     upsert: oc.input(zSignObligationUpsertInput).output(zSignEnvelopeObligationRecord),
     dismiss_proposal: oc.input(zSignObligationDismissInput).output(zSignObligationDismissResult),

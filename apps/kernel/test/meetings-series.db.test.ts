@@ -318,4 +318,51 @@ suite('a series of meetings (#3542)', () => {
     await sqlAdmin('UPDATE ludy_meetings.meeting SET text_retention_date = current_date - 1 WHERE id = $1', [earlier]);
     expect(await openItems('lan', current)).toEqual({ meetingId: current, inSeries: true, previous: null, items: [] });
   });
+
+  // #7447: a series id is the hash of the provider and the recurring event id, with no org in it, so one person who connects the same recurring event in two orgs gets the same series id in both. Only the
+  // org filters of the reads keep the orgs apart; this pins that the open items of one org never name a meeting, an item or a count of the other.
+  it('keeps two orgs apart when they hold the same series id: each sees only its own previous meeting and its own items', async () => {
+    const other = (await createOrg(runtime, asUser('owner'), 'Công ty Chuỗi khác')).orgId;
+    await sqlAdmin(`INSERT INTO ludy_kernel.tenant_member (org_id, user_id, role) VALUES ($1, $2, 'member')`, [other, users.lan]);
+    const series = randomUUID();
+    // A meeting of the series in `org`, started `startMinutes` from now, read by Lan, with one published open item (accepted, so its task is open).
+    const inOrg = async (org: string, recorder: string, startMinutes: number, title: string, itemTitle: string | null): Promise<string> => {
+      const id = randomUUID();
+      await sqlAdmin(
+        `INSERT INTO ludy_meetings.meeting (org_id, id, title, language, started_at, ended_at, length_seconds, recorder_user_id, visibility, status, consent_method, consent_confirmed_by, consent_confirmed_at, consent_notice_version, audio_retention_date, text_retention_date, series_id)
+         VALUES ($1, $2, $6, 'vi', $4, $5, 3600, $3, 'attendees', 'ready', 'told_at_start', $3, now(), '1.0', current_date + 20, current_date + 365, $7)`,
+        [org, id, users[recorder], iso(startMinutes), iso(startMinutes + 60), title, series],
+      );
+      await sqlAdmin('INSERT INTO ludy_meetings.meeting_reader (org_id, id, meeting_id, user_id) VALUES ($1, $2, $3, $4)', [org, randomUUID(), id, users.lan]);
+      if (itemTitle !== null) {
+        const taskId = randomUUID();
+        await sqlAdmin(`INSERT INTO ludy_kernel.task (org_id, id, title, source, created_by_type, status) VALUES ($1, $2, $3, 'human', 'system', 'todo')`, [org, taskId, itemTitle]);
+        await sqlAdmin(
+          `INSERT INTO ludy_meetings.action_item (org_id, id, meeting_id, title, who_drafted, who_parsed, when_drafted, stage, status, task_id, tainted, transcript_seconds)
+           VALUES ($1, $2, $3, $4, 'Lan', $5, 'thứ sáu', 'published', 'accepted', $6, false, 10)`,
+          [org, randomUUID(), id, itemTitle, users.lan, taskId],
+        );
+      }
+      return id;
+    };
+    const openIn = (org: string, meetingId: string) => runtime.query<SeriesOpenItems>('meetings.series.open_items', { meetingId }, { actor: asUser('lan'), orgId: org });
+    // Org A's previous meeting is LATER than org B's: a read that crossed orgs would pick it for B.
+    const aPrev = await inOrg(orgId, 'rec', -60, 'Họp bên A', 'Việc bên A');
+    const aNow = await inOrg(orgId, 'rec', -10, 'Họp bên A hiện tại', null);
+    const bPrev = await inOrg(other, 'owner', -300, 'Họp bên B', 'Việc bên B');
+    const bNow = await inOrg(other, 'owner', -10, 'Họp bên B hiện tại', null);
+    const a = await openIn(orgId, aNow);
+    const b = await openIn(other, bNow);
+    expect(a.previous?.meetingId).toBe(aPrev);
+    expect(a.items.map((i) => i.title)).toEqual(['Việc bên A']);
+    expect(JSON.stringify(a)).not.toMatch(/bên B/);
+    expect(b.previous?.meetingId).toBe(bPrev);
+    expect(b.items.map((i) => i.title)).toEqual(['Việc bên B']);
+    expect(JSON.stringify(b)).not.toMatch(/bên A/);
+    // An org whose own series has no earlier meeting gets nothing, though the other org holds one under the same id.
+    const lonely = await inOrg(orgId, 'rec', -5, 'Họp bên A sau này', null);
+    await sqlAdmin('DELETE FROM ludy_meetings.meeting WHERE org_id = $1 AND id = $2', [orgId, aPrev]);
+    await sqlAdmin('DELETE FROM ludy_meetings.meeting WHERE org_id = $1 AND id = $2', [orgId, aNow]);
+    expect(await openIn(orgId, lonely)).toEqual({ meetingId: lonely, inSeries: true, previous: null, items: [] });
+  });
 });
