@@ -629,4 +629,109 @@ suite('the follow-up email of a meeting (#2590)', () => {
     ).toBe('MINUTES_VERSION_INCOMPLETE');
     expect(await mails(m)).toHaveLength(0);
   });
+
+  it('refuses draft follow-up preview, send and Vy note while any draft action item is tainted, even when already accepted (#7596)', async () => {
+    const m = await seedPublished(['attendee'], 'Bản công bố ban đầu.');
+    const partyId = (await sqlAdmin<{ id: string }>("INSERT INTO ludy_kernel.party (org_id, name, kind, email) VALUES ($1, 'Đối tác Taint', 'organization', 'doitac@taint-draft.test') RETURNING id", [orgId])).rows[0]!.id;
+    await exec('recorder', 'meetings.link.add', { meetingId: m, kind: 'party', targetId: partyId });
+
+    // Clean draft summary makes draft stage available before a tainted accepted item is present.
+    await exec('recorder', 'meetings.summary.save', { meetingId: m, summary: 'Bản nháp có việc đã nhận nhưng chưa duyệt.', decisions: ['Giữ tiến độ'] });
+    const cleanDraft = await query<FollowupDraft>('recorder', 'meetings.followup.draft', { meetingId: m, stage: 'draft' });
+    expect(cleanDraft).toMatchObject({ stage: 'draft', hasPublished: true, hasDraft: true });
+
+    // Seed an accepted-and-tainted draft action item (matching the publish rule in results.ts).
+    const itemId = randomUUID();
+    await sqlAdmin(
+      `INSERT INTO ludy_meetings.action_item (org_id, id, meeting_id, title, who_drafted, when_drafted, stage, status, tainted, transcript_seconds)
+       VALUES ($1, $2, $3, 'Gửi hợp đồng cho khách', 'An', 'thứ sáu', 'draft', 'accepted', true, 90)`,
+      [orgId, itemId, m],
+    );
+
+    // Without stage, published stays default and draft is not offered while the accepted item is tainted.
+    const defaultDraft = await query<FollowupDraft>('recorder', 'meetings.followup.draft', { meetingId: m });
+    expect(defaultDraft).toMatchObject({ stage: 'published', hasPublished: true, hasDraft: false });
+
+    // Explicit draft preview, structured send, personal_note send and Vy note start all refuse with DRAFT_NOT_REVIEWED.
+    expect(await refuses(query('recorder', 'meetings.followup.draft', { meetingId: m, stage: 'draft' }))).toBe('DRAFT_NOT_REVIEWED');
+    expect(
+      await refuses(
+        exec(
+          'recorder',
+          'meetings.followup.send',
+          {
+            meetingId: m,
+            stage: 'draft',
+            confirmUnpublished: true,
+            factsKey: cleanDraft.factsKey,
+            subject: 'Tóm tắt cuộc họp',
+            ...WORDS,
+            recipients: ['doitac@taint-draft.test'],
+            confirmedOutsiders: [],
+            confirmRepeat: false,
+            fromVy: false,
+            reviewed: false,
+          },
+          randomUUID(),
+        ),
+      ),
+    ).toBe('DRAFT_NOT_REVIEWED');
+    expect(
+      await refuses(
+        exec(
+          'recorder',
+          'meetings.followup.send',
+          {
+            meetingId: m,
+            stage: 'draft',
+            style: 'personal_note',
+            confirmUnpublished: true,
+            factsKey: cleanDraft.factsKey,
+            subject: 'Tóm tắt cuộc họp',
+            body: 'Chào bạn, cảm ơn bạn đã dành thời gian cho cuộc họp hôm nay.',
+            recipients: ['doitac@taint-draft.test'],
+            confirmedOutsiders: [],
+            confirmRepeat: false,
+            fromVy: false,
+            reviewed: false,
+          },
+          randomUUID(),
+        ),
+      ),
+    ).toBe('DRAFT_NOT_REVIEWED');
+    setSummaryEnabled(true);
+    try {
+      expect(await refuses(exec('recorder', 'meetings.followup.note_start', { meetingId: m, stage: 'draft' }))).toBe('DRAFT_NOT_REVIEWED');
+    } finally {
+      setSummaryEnabled(false);
+    }
+    expect(await mails(m)).toEqual([]);
+
+    // Reviewing the draft item clears tainted and restores draft availability, preview and send.
+    await exec('recorder', 'meetings.draft.review', { meetingId: m, confirmed: true, ids: [itemId] });
+    const afterReviewDefault = await query<FollowupDraft>('recorder', 'meetings.followup.draft', { meetingId: m });
+    expect(afterReviewDefault).toMatchObject({ stage: 'published', hasPublished: true, hasDraft: true });
+    const reviewedDraft = await query<FollowupDraft>('recorder', 'meetings.followup.draft', { meetingId: m, stage: 'draft' });
+    expect(reviewedDraft).toMatchObject({ stage: 'draft', hasPublished: true, hasDraft: true });
+    expect(reviewedDraft.facts.items).toEqual([{ title: 'Gửi hợp đồng cho khách', who: 'An', when: 'thứ sáu' }]);
+    const sent = await exec<FollowupSent>(
+      'recorder',
+      'meetings.followup.send',
+      {
+        meetingId: m,
+        stage: 'draft',
+        confirmUnpublished: true,
+        factsKey: reviewedDraft.factsKey,
+        subject: 'Tóm tắt cuộc họp',
+        ...WORDS,
+        recipients: ['doitac@taint-draft.test'],
+        confirmedOutsiders: [],
+        confirmRepeat: false,
+        fromVy: false,
+        reviewed: false,
+      },
+      randomUUID(),
+    );
+    expect(sent).toMatchObject({ meetingId: m, queued: 1, suppressed: 0 });
+  });
 });

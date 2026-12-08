@@ -378,6 +378,17 @@ function followupReplyFactsQuery(messagesMax: number) {
           .executeTakeFirst();
         itemsCut = Math.max(0, Number(total?.n ?? 0) - rawItems.length);
       }
+      // What the caps left out is carried on every answer from here on (#7511), also when there is nothing to check: "nothing to check" must not hide that items past the cap were not looked at.
+      const finish = (items: FollowupReplyFacts['items'], replies: FollowupReplyFacts['replies'], repliesCut = 0): FollowupReplyFacts =>
+        zFollowupReplyFacts.parse({
+          meetingId: input.meetingId,
+          language,
+          inboxAccess: true,
+          items,
+          replies,
+          ...(itemsCut > 0 ? { itemsCut } : {}),
+          ...(repliesCut > 0 ? { repliesCut } : {}),
+        });
 
       const candidates = rawItems.flatMap((row) => {
         const title = clip(followupClean(row.title, true), 300);
@@ -393,7 +404,7 @@ function followupReplyFactsQuery(messagesMax: number) {
         ];
       });
       if (candidates.length === 0) {
-        return zFollowupReplyFacts.parse({ meetingId: input.meetingId, language, inboxAccess: true, items: [], replies: [] });
+        return finish([], []);
       }
 
       const loaded = await loadFollowupMailAndIdentities(ctx.trx, ctx.orgId, input.meetingId, true);
@@ -401,7 +412,7 @@ function followupReplyFactsQuery(messagesMax: number) {
         return zFollowupReplyFacts.parse({ meetingId: input.meetingId, language, inboxAccess: false, items: [], replies: [] });
       }
       if (loaded.addressOfIdentity.size === 0 || loaded.firstMailAt === null) {
-        return zFollowupReplyFacts.parse({ meetingId: input.meetingId, language, inboxAccess: true, items: [], replies: [] });
+        return finish([], []);
       }
 
       const messages = await ctx.trx
@@ -466,7 +477,7 @@ function followupReplyFactsQuery(messagesMax: number) {
         if (reply.itemIds.length > 0) addressesWithKeptReply.add(reply.address);
       }
       if (addressesWithKeptReply.size === 0) {
-        return zFollowupReplyFacts.parse({ meetingId: input.meetingId, language, inboxAccess: true, items: [], replies: [] });
+        return finish([], []);
       }
 
       // Keep replies that carry at least one current item, plus any reply from the same address (with itemIds: []) so newerReplyOfSameAddress still sees a newer retraction.
@@ -490,22 +501,14 @@ function followupReplyFactsQuery(messagesMax: number) {
       const carriedItemSet = new Set<string>();
       for (const reply of chosenReplies) for (const id of reply.itemIds) carriedItemSet.add(id);
       if (carriedItemSet.size === 0) {
-        return zFollowupReplyFacts.parse({ meetingId: input.meetingId, language, inboxAccess: true, items: [], replies: [] });
+        return finish([], [], repliesCut);
       }
 
       const items = candidates
         .filter((item) => carriedItemSet.has(item.id))
         .map(({ id, title, who, when }) => ({ id, title, who, when }));
 
-      return zFollowupReplyFacts.parse({
-        meetingId: input.meetingId,
-        language,
-        inboxAccess: true,
-        items,
-        replies,
-        ...(itemsCut > 0 ? { itemsCut } : {}),
-        ...(repliesCut > 0 ? { repliesCut } : {}),
-      });
+      return finish(items, replies, repliesCut);
     },
   });
 }
