@@ -174,11 +174,22 @@ function statusFilterParam(filter: ProjectStatusFilter): ProjectStatus[] | undef
   return [filter];
 }
 
-function ProjectCardItem({ slug, project }: { slug: string; project: ProjectSummary }) {
+function ProjectCardItem({
+  slug,
+  project,
+  goalsEnabled,
+}: {
+  slug: string;
+  project: ProjectSummary;
+  goalsEnabled: boolean;
+}) {
   const t = useTranslations('projects');
   const f = useFormat();
   const pct = projectCompletionPct(project.openTaskCount, project.doneTaskCount);
   const total = project.openTaskCount + project.doneTaskCount;
+  const alignedGoals = goalsEnabled ? (project.goals ?? []) : [];
+  const visibleGoals = alignedGoals.slice(0, 2);
+  const overflowGoalCount = alignedGoals.length - visibleGoals.length;
 
   return (
     <li className="min-w-0">
@@ -205,6 +216,31 @@ function ProjectCardItem({ slug, project }: { slug: string; project: ProjectSumm
             </div>
             {project.description && (
               <p className="line-clamp-2 text-xs leading-relaxed text-muted-foreground">{project.description}</p>
+            )}
+            {visibleGoals.length > 0 && (
+              <div className="flex flex-wrap items-center gap-1.5 pt-0.5" data-testid="project-card-goals">
+                {visibleGoals.map((goal) => (
+                  <Badge
+                    key={goal.id}
+                    variant="outline"
+                    className="max-w-full gap-1 border-primary/35 bg-primary/5 text-[11px] text-foreground"
+                    data-testid={`project-card-goal-${goal.id}`}
+                  >
+                    <ProjectIcon name="target" className="size-3 text-primary" />
+                    <span className="max-w-36 truncate">{goal.title}</span>
+                    <span className="tabular-nums text-muted-foreground">{goal.computedProgressPct}%</span>
+                  </Badge>
+                ))}
+                {overflowGoalCount > 0 && (
+                  <Badge
+                    variant="secondary"
+                    className="text-[11px] tabular-nums"
+                    data-testid="project-card-goals-overflow"
+                  >
+                    {t('goals.cardOverflowBadge', { count: String(overflowGoalCount) })}
+                  </Badge>
+                )}
+              </div>
             )}
           </div>
 
@@ -261,6 +297,7 @@ export function ProjectsPage() {
     return tab === 'goals' || tab === 'workload' || tab === 'triage' || tab === 'roadmap' ? tab : 'projects';
   });
   const [statusFilter, setStatusFilter] = useState<ProjectStatusFilter>('open');
+  const [goalFilter, setGoalFilter] = useState('');
   const [search, setSearch] = useState('');
   const [createOpen, setCreateOpen] = useState(false);
   const [templateOpen, setTemplateOpen] = useState(false);
@@ -271,10 +308,23 @@ export function ProjectsPage() {
   const triagePendingCount = triageBadgeQuery.data?.counts.pending ?? 0;
 
   const statuses = statusFilterParam(statusFilter);
-  const query = useQuery(orpc.projects.list.queryOptions({ input: statuses ? { status: statuses } : {} }));
   const goalsSettingsQuery = useQuery(orpc.projects.settings.get.queryOptions({ input: {} }));
+  const activeGoalFilter = goalsSettingsQuery.data?.goalsEnabled !== false && goalFilter ? goalFilter : undefined;
+  const query = useQuery(
+    orpc.projects.list.queryOptions({
+      input: {
+        ...(statuses ? { status: statuses } : {}),
+        ...(activeGoalFilter ? { goalId: activeGoalFilter } : {}),
+      },
+    }),
+  );
   const goalsEnabled = goalsSettingsQuery.data?.goalsEnabled ?? query.data?.goalsEnabled === true;
   const canToggleGoals = goalsSettingsQuery.data?.canToggle ?? false;
+  const goalsFilterQuery = useQuery({
+    ...orpc.projects.goal.list.queryOptions({ input: { includeArchived: false, includeHrOptions: false } }),
+    enabled: goalsEnabled && workspaceTab === 'projects',
+  });
+  const filterGoals = goalsFilterQuery.data?.goals ?? [];
 
   const canWrite = query.data?.canWrite ?? false;
   const projects = filterProjects(query.data?.projects ?? [], search);
@@ -305,8 +355,11 @@ export function ProjectsPage() {
         goalsEnabled={goalsEnabled}
         canToggle={canToggleGoals}
         onToggled={(nextEnabled) => {
-          if (!nextEnabled && workspaceTab === 'goals') {
-            setWorkspaceTab('projects');
+          if (!nextEnabled) {
+            setGoalFilter('');
+            if (workspaceTab === 'goals') {
+              setWorkspaceTab('projects');
+            }
           }
         }}
       />
@@ -343,7 +396,7 @@ export function ProjectsPage() {
       </Tabs>
 
       {workspaceTab === 'goals' ? (
-        <ProjectGoalsPanel />
+        <ProjectGoalsPanel orgSlug={slug} />
       ) : workspaceTab === 'workload' ? (
         <ProjectWorkloadPanel orgSlug={slug} />
       ) : workspaceTab === 'triage' ? (
@@ -384,14 +437,32 @@ export function ProjectsPage() {
               </TabsList>
             </Tabs>
 
-            <div className="w-full sm:w-72">
-              <Input
-                type="search"
-                aria-label={t('searchLabel')}
-                placeholder={t('searchPlaceholder')}
-                value={search}
-                onChange={(e) => setSearch(e.target.value)}
-              />
+            <div className="flex w-full flex-col gap-2 sm:w-auto sm:flex-row sm:items-center">
+              {goalsEnabled && (
+                <NativeSelect
+                  value={goalFilter}
+                  onChange={(e) => setGoalFilter(e.target.value)}
+                  aria-label={t('goals.projectFilterLabel')}
+                  className="min-h-11 w-full sm:w-52"
+                  data-testid="projects-goal-filter"
+                >
+                  <NativeSelectOption value="">{t('goals.projectFilterAll')}</NativeSelectOption>
+                  {filterGoals.map((g) => (
+                    <NativeSelectOption key={g.id} value={g.id}>
+                      {g.quarter ? `${g.quarter} · ${g.title}` : g.title}
+                    </NativeSelectOption>
+                  ))}
+                </NativeSelect>
+              )}
+              <div className="w-full sm:w-72">
+                <Input
+                  type="search"
+                  aria-label={t('searchLabel')}
+                  placeholder={t('searchPlaceholder')}
+                  value={search}
+                  onChange={(e) => setSearch(e.target.value)}
+                />
+              </div>
             </div>
           </div>
 
@@ -401,10 +472,10 @@ export function ProjectsPage() {
             <LoadError error={query.error} refetch={query.refetch} isFetching={query.isFetching} />
           ) : projects.length === 0 ? (
             <Empty
-              title={search.trim() || statusFilter !== 'open' ? t('emptyFiltered') : t('empty')}
-              hint={search.trim() || statusFilter !== 'open' ? t('emptyFilteredHint') : t('emptyHint')}
+              title={search.trim() || statusFilter !== 'open' || Boolean(activeGoalFilter) ? t('emptyFiltered') : t('empty')}
+              hint={search.trim() || statusFilter !== 'open' || Boolean(activeGoalFilter) ? t('emptyFilteredHint') : t('emptyHint')}
               action={
-                canWrite && !search.trim() ? (
+                canWrite && !search.trim() && !activeGoalFilter ? (
                   <Button onClick={() => setCreateOpen(true)}>
                     <ProjectIcon name="plus" />
                     {t('newProject')}
@@ -419,7 +490,7 @@ export function ProjectsPage() {
               )}
               <ul className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3" data-testid="projects-list">
                 {projects.map((project) => (
-                  <ProjectCardItem key={project.id} slug={slug} project={project} />
+                  <ProjectCardItem key={project.id} slug={slug} project={project} goalsEnabled={goalsEnabled} />
                 ))}
               </ul>
             </>
@@ -2750,6 +2821,8 @@ export function ProjectDetailView({
         labels={board.labels ?? []}
         milestones={board.milestones ?? []}
         customFields={board.customFields ?? []}
+        goalsEnabled={board.goalsEnabled === true}
+        projectGoals={project.goals ?? []}
         open={editingTask !== null}
         onOpenChange={(next) => {
           if (!next) setEditingTask(null);
