@@ -962,7 +962,7 @@ async function probe(config: ProberConfig, deps: ProbeDeps): Promise<{ code: num
       findings.push(diskFinding);
       error(`[prober] FAIL ${diskFinding.check}: ${diskFinding.message}`);
     }
-    const result = await outage.decide(problemKey(findings.map((f) => f.check)), now);
+    const result = await outage.decide('probe', now);
     const sent = (await notify(outage, result, notification(result, { instance: config.instance, at }, findings))) && markerDelivered;
     return { code: sent ? EXIT.probeFailed : EXIT.deliveryFailed, failing: null, at: now };
   }
