@@ -2,11 +2,14 @@
 // The recorder's Vy suggesting the minutes template of one meeting when code could not tell (#4772, ADR-0049 stage A): one of the four built-in templates that are not the general summary, a one-line reason, and the
 // whole start second of the transcript line the reason rests on. The model is asked once, through the member-Vy ports, and what it answers is only a proposal: the checks below are code, not the model. The answer is
 // dropped, never repaired, when its template is not one of the four (or is null: "none fits"), its second is not the whole start second of a real transcript line, or its reason is empty after cleaning, shorter than 3 or
-// longer than 160 characters, carries a link, an email address, a phone number, a run of 8 or more digits or a figure the cited line does not say. Nothing here reads a database, names a table or command, or persists
+// longer than 160 characters, carries a link, an email address, a phone number, a run of 8 or more digits, a figure the cited line does not say, a person's name, a number in words or a weekday or relative date that
+// cited line does not say (#7417). Nothing here reads a database, names a table or command, or persists
 // anything (the boundary test pins that); the answer goes back to the recorder's browser, who accepts it with one click that is the existing meetings.minutes.set_template.
+import { nameGuard } from '../added-names.ts';
 import { hasAutonomousActionDirective, hasObfuscatedContactOrLink, hasPromptMarkupLeak, hasUngroundedMoneyOrScaleWords } from '../injection-guards.ts';
 import { privateText, revealPrivateText } from '../private-text.ts';
 import { foldTitleText } from './meeting-chapters.ts';
+import { dayWordsGrounded, numberWordsGrounded } from './meeting-grounding.ts';
 import type { BoundPorts } from './ports.ts';
 import { runFeature } from './run-feature.ts';
 import { hasContact, numbersIn, SUMMARY_LIMITS, transcriptLines, type SummarySegment } from './meeting-summary.ts';
@@ -83,8 +86,10 @@ export function checkTemplateSuggestion(raw: string, segments: readonly SummaryS
   const text = typeof root.reason === 'string' ? foldTitleText(root.reason) : '';
   const second = typeof root.second === 'number' && Number.isInteger(root.second) ? root.second : null;
   const figures = second === null ? undefined : figuresAt.get(second);
+  // The words the cited line says: the reader opens that line, so a name, a number in words or a day word of the reason must be one it holds, not one said anywhere in the meeting.
+  const citedText = second === null ? '' : segments.filter((s) => Math.max(0, Math.floor(s.startSeconds)) === second).map((s) => s.text).join('\n');
   // A scale word (million, billion...) in the reason is allowed only when the CITED line has one, not any line of the transcript.
-  const citedHasScaleWords = second === null ? false : hasUngroundedMoneyOrScaleWords(segments.filter((s) => Math.max(0, Math.floor(s.startSeconds)) === second).map((s) => s.text).join('\n'));
+  const citedHasScaleWords = second === null ? false : hasUngroundedMoneyOrScaleWords(citedText);
   if (
     template === null ||
     second === null ||
@@ -100,7 +105,11 @@ export function checkTemplateSuggestion(raw: string, segments: readonly SummaryS
     (!citedHasScaleWords && hasUngroundedMoneyOrScaleWords(text)) ||
     text.includes('@') ||
     /\p{Nd}{8}/u.test(text.normalize('NFKC')) ||
-    numbersIn(text).some((n) => !figures.has(n))
+    numbersIn(text).some((n) => !figures.has(n)) ||
+    // A person nobody named in the cited line, a number in words it writes another way, a weekday or relative day it does not say (the same checks as the other Vy cards, #7377, #7378).
+    nameGuard([citedText], { prose: true, foldMarks: true })(text) ||
+    !numberWordsGrounded(text, citedText) ||
+    !dayWordsGrounded(text, citedText)
   ) {
     throw new TemplateSuggestError('TEMPLATE_SUGGEST_EMPTY');
   }
