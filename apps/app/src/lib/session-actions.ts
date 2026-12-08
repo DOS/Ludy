@@ -2,7 +2,7 @@
 import { client, orglessClient, orpc, queryClient } from './api.ts';
 import { auth } from './auth.ts';
 import { forgetInvite } from './invite.ts';
-import { clearOauthLoginAttempt, clearOauthMfaAttempt, markOauthSignedOut } from './oauth-login.ts';
+import { clearOauthLoginAttempt, clearOauthMfaAttempt, clearOauthStepUpAttempt, markOauthSignedOut } from './oauth-login.ts';
 import { clearRecentItems } from './palette-recents.ts';
 import { forgetPushDevice } from './push.ts';
 import { clearAllCreatedDocxWarnings } from './sign-docx-notices.ts';
@@ -24,6 +24,8 @@ export async function signOut(options: { keepInvite?: boolean } = {}): Promise<v
   markOauthSignedOut();
   clearOauthLoginAttempt();
   clearOauthMfaAttempt();
+  // The step-up round trip of this tab (#7255) belongs to the session that started it, never to the next person's.
+  clearOauthStepUpAttempt();
   forgetShare();
   clearRecentItems();
   clearAllCreatedDocxWarnings();

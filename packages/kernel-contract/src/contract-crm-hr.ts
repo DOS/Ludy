@@ -37,6 +37,8 @@ import {
   zHrChatChannelListResult,
   zHrChatChannelRemove,
   zHrChatChannelToggle,
+  zHrChatRemindersResult,
+  zHrChatRemindersTrigger,
   zHrChatSaveInput,
   zHrChatTestInput,
   zHrChatTestResult,
@@ -1599,12 +1601,14 @@ export const hrContract = {
   today: {
     actionFeed: oc.input(zHrActionFeedAsk).output(zHrActionFeedResult),
   },
-  // Stage 15 (S15-1, #7126): HR chat notifications (Telegram Bot & Slack Incoming Webhook).
+  // Stage 15 (S15-1, #7126 & S15-2, #7127): HR chat notifications and deterministic attendance/approval reminders.
   chat: {
     channels: oc.input(z.strictObject({})).output(zHrChatChannelListResult),
     save: oc.input(zHrChatSaveInput).output(zHrChatChannel),
     toggle: oc.input(zHrChatChannelToggle).output(zHrChatChannel),
     remove: oc.input(zHrChatChannelRemove).output(z.strictObject({ removed: z.boolean() })),
     test: oc.input(zHrChatTestInput).output(zHrChatTestResult),
+    remindersPreview: oc.input(zHrChatRemindersTrigger).output(zHrChatRemindersResult),
+    remindersRun: oc.input(zHrChatRemindersTrigger).output(zHrChatRemindersResult),
   },
 };
