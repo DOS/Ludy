@@ -1,0 +1,320 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Org provisioning sweep (#7278) on a real database, with a fake provisioning port (no gateway):
+//   - a new org with no `gm` row is provisioned: the port is asked once and the answer is recorded as an active row with the agent id and no grant id;
+//   - a second pass does nothing for it, and an org older than the recent window with no row is not listed;
+//   - an active row without an agent id gets one; an active row that holds one, and a row an owner disabled without an agent id, are left alone;
+//   - a disabled row that still holds an agent id is ended through the port and its ids are cleared; a row an owner enabled again is not cleared;
+//   - a failing org is counted and does not stop the others, but a gateway-wide answer (402) ends the pass;
+//   - a failed org waits 5, then 10 minutes before its next try, and a gateway-wide answer makes the whole sweep wait, then clears on a clean pass;
+//   - the worker-only definer rejects the app login and the system record command rejects a person.
+import { randomUUID } from 'node:crypto';
+import { fileURLToPath } from 'node:url';
+import { sql } from 'kysely';
+import pg from 'pg';
+import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
+import { ExternalAgentHttpError, type AgentProvisioningPort } from '@ludy/agent';
+import { createDb, createPool, type Db } from '@ludy/db';
+import { migrate, setRolePasswords } from '@ludy/db/migrate';
+import { createOrg, kernelCommands, kernelQueries, upsertIdentity } from '@ludy/kernel';
+import { Runtime } from '@ludy/kernel-runtime';
+import { createCoworkerProvisionBackoff, sweepCoworkerProvisioning } from '../src/coworker-provision-worker.ts';
+import { TEST_MANIFESTS } from './manifests.ts';
+
+const ADMIN = process.env.LUDY_TEST_ADMIN_URL ?? process.env.CROVE_TEST_ADMIN_URL;
+const MIGRATIONS = fileURLToPath(new URL('../../../supabase/migrations', import.meta.url));
+const suite = ADMIN ? describe : describe.skip;
+
+type Calls = { provision: string[]; setEntitlement: Array<{ orgId: string; status: string }> };
+
+suite('org provisioning sweep (#7278)', () => {
+  const dbName = `ludy_test_coworker_provision_${Date.now()}_${Math.floor(Math.random() * 1e6)}`;
+  let adminUrl = '';
+  const pools: pg.Pool[] = [];
+  let appRuntime!: Runtime;
+  let workerRuntime!: Runtime;
+  let appDb!: Db;
+  let workerDb!: Db;
+  const orgs: string[] = [];
+  const ownerOf: Record<string, string> = {};
+  const calls: Calls = { provision: [], setEntitlement: [] };
+  let failFor: Record<string, ExternalAgentHttpError> = {};
+
+  const port: AgentProvisioningPort = {
+    async provisionOrgDefault(input) {
+      calls.provision.push(input.orgId);
+      const failure = failFor[input.orgId];
+      if (failure) throw failure;
+      return { externalAgentId: `agent-${input.orgId.slice(0, 8)}`, externalGrantId: null, status: 'active' };
+    },
+    async setEntitlement(input) {
+      calls.setEntitlement.push({ orgId: input.orgId, status: input.status });
+      const failure = failFor[input.orgId];
+      if (failure) throw failure;
+      return { orgId: input.orgId, coworkerKey: input.coworkerKey, status: input.status, externalAgentId: null, externalGrantId: null };
+    },
+  };
+
+  async function admin<T>(fn: (c: pg.Client) => Promise<T>): Promise<T> {
+    const c = new pg.Client({ connectionString: adminUrl });
+    await c.connect();
+    try {
+      return await fn(c);
+    } finally {
+      await c.end();
+    }
+  }
+  const sqlAdmin = <R extends pg.QueryResultRow = pg.QueryResultRow>(text: string, params: unknown[] = []) => admin((c) => c.query<R>(text, params));
+
+  const row = async (org: string) =>
+    (await sqlAdmin<{ status: string; external_agent_id: string | null; external_grant_id: string | null }>(
+      `SELECT status, external_agent_id, external_grant_id FROM ludy_kernel.org_coworker_entitlement WHERE org_id = $1 AND coworker_key = 'gm'`,
+      [org],
+    )).rows[0];
+
+  const setRow = (org: string, status: string, agent: string | null, grant: string | null = null) =>
+    sqlAdmin(
+      `INSERT INTO ludy_kernel.org_coworker_entitlement (org_id, coworker_key, status, external_agent_id, external_grant_id)
+       VALUES ($1, 'gm', $2, $3, $4)
+       ON CONFLICT (org_id, coworker_key) DO UPDATE SET status = $2, external_agent_id = $3, external_grant_id = $4`,
+      [org, status, agent, grant],
+    );
+
+  const age = (org: string, days: number) =>
+    admin(async (c) => {
+      await c.query('BEGIN');
+      await c.query('SET LOCAL session_replication_role = replica');
+      await c.query(`UPDATE ludy_kernel.tenant SET created_at = now() - make_interval(days => $2) WHERE org_id = $1`, [org, days]);
+      await c.query('COMMIT');
+    });
+
+  const pass = () => sweepCoworkerProvisioning({ runtime: workerRuntime, workerDb, port });
+
+  beforeAll(async () => {
+    const root = new pg.Client({ connectionString: ADMIN });
+    await root.connect();
+    await root.query(`CREATE DATABASE ${dbName}`);
+    await root.end();
+    const base = new URL(ADMIN as string);
+    base.pathname = `/${dbName}`;
+    adminUrl = base.toString();
+    await migrate({ adminUrl, dir: MIGRATIONS });
+    await setRolePasswords(adminUrl, { ludy_app: 'test-app-pw', ludy_worker: 'test-worker-pw' });
+    const login = (username: string, password: string) => {
+      const url = new URL(adminUrl);
+      url.username = username;
+      url.password = password;
+      return url.toString();
+    };
+    const appPool = createPool({ connectionString: login('ludy_app', 'test-app-pw'), max: 4 });
+    const workerPool = createPool({ connectionString: login('ludy_worker', 'test-worker-pw'), max: 4 });
+    pools.push(appPool, workerPool);
+    appDb = createDb(appPool);
+    workerDb = createDb(workerPool);
+    const registry = { commands: [...kernelCommands], queries: [...kernelQueries({ inboundDomain: null })] };
+    appRuntime = new Runtime(appDb, { manifests: TEST_MANIFESTS }).register(registry);
+    workerRuntime = new Runtime(workerDb, { manifests: TEST_MANIFESTS }).register(registry);
+    for (let i = 0; i < 4; i += 1) {
+      const user = await upsertIdentity(appDb, { issuer: 'cw-provision', subject: `u${i}`, email: `u${i}@cw-provision.test`, name: null });
+      const { orgId } = await createOrg(appRuntime, { type: 'user', userId: user, aal: 'aal1' }, `Provision org ${i}`);
+      orgs.push(orgId);
+      ownerOf[orgId] = user;
+    }
+  }, 300_000);
+
+  afterAll(async () => {
+    for (const p of pools) await p.end();
+    if (!ADMIN) return;
+    const root = new pg.Client({ connectionString: ADMIN });
+    await root.connect();
+    await root.query(`DROP DATABASE IF EXISTS ${dbName} WITH (FORCE)`);
+    await root.end();
+  });
+
+  beforeEach(async () => {
+    calls.provision = [];
+    calls.setEntitlement = [];
+    failFor = {};
+    await sqlAdmin(`DELETE FROM ludy_kernel.org_coworker_entitlement WHERE org_id = ANY($1::uuid[])`, [orgs]);
+    // Only these orgs are young and active in a given test: the other orgs are put out of the window.
+    for (const org of orgs) await age(org, 30);
+    await sqlAdmin(`UPDATE ludy_kernel.tenant SET status = 'active' WHERE org_id = ANY($1::uuid[])`, [orgs]);
+  });
+
+  it('provisions a new org without a row once, and records the agent id without a grant id', async () => {
+    const [org] = orgs as [string];
+    await age(org, 0);
+    const first = await pass();
+    expect(first).toMatchObject({ provisioned: 1, removed: 0, failed: 0, stopped: false });
+    expect(calls.provision).toEqual([org]);
+    expect(await row(org)).toEqual({ status: 'active', external_agent_id: `agent-${org.slice(0, 8)}`, external_grant_id: null });
+    const second = await pass();
+    expect(second).toMatchObject({ provisioned: 0, removed: 0, failed: 0 });
+    expect(calls.provision).toEqual([org]);
+  });
+
+  it('does not list an older org without a row, and leaves a disabled row without an agent id alone', async () => {
+    const [young, old] = orgs as [string, string];
+    await age(young, 0);
+    await setRow(young, 'disabled', null);
+    const result = await pass();
+    expect(result).toMatchObject({ provisioned: 0, removed: 0, failed: 0 });
+    expect(calls.provision).toEqual([]);
+    expect(await row(young)).toMatchObject({ status: 'disabled', external_agent_id: null });
+    expect(await row(old)).toBeUndefined();
+  });
+
+  it('gives an active row without an agent id its agent, keeping its grant id, and leaves a complete row alone', async () => {
+    const [a, b] = orgs as [string, string];
+    await setRow(a, 'active', null, 'grant-a');
+    await setRow(b, 'active', 'agent-b', 'grant-b');
+    const result = await pass();
+    expect(result).toMatchObject({ provisioned: 1, failed: 0 });
+    expect(calls.provision).toEqual([a]);
+    expect(await row(a)).toEqual({ status: 'active', external_agent_id: `agent-${a.slice(0, 8)}`, external_grant_id: 'grant-a' });
+    expect(await row(b)).toEqual({ status: 'active', external_agent_id: 'agent-b', external_grant_id: 'grant-b' });
+  });
+
+  it('ends the agent of a disabled row and clears its ids, in an offboarding org too', async () => {
+    const [a, b] = orgs as [string, string];
+    await setRow(a, 'disabled', 'agent-a', 'grant-a');
+    await setRow(b, 'disabled', 'agent-b', 'grant-b');
+    // The way an owner does it (the database refuses a move to offboarding that has no audited, owner-made kernel.org.offboard): the command, with a fresh second factor.
+    const slug = (await sqlAdmin<{ slug: string }>(`SELECT slug FROM ludy_kernel.tenant WHERE org_id = $1`, [b])).rows[0]?.slug ?? '';
+    await appRuntime.execute('kernel.org.offboard', { confirmSlug: slug }, { actor: { type: 'user', userId: ownerOf[b] as string, aal: 'aal2', sessionId: randomUUID(), mfaAt: Math.floor(Date.now() / 1000) }, orgId: b });
+    const result = await pass();
+    expect(result).toMatchObject({ provisioned: 0, removed: 2, failed: 0 });
+    expect(calls.setEntitlement).toEqual([
+      { orgId: [a, b].sort()[0], status: 'disabled' },
+      { orgId: [a, b].sort()[1], status: 'disabled' },
+    ]);
+    expect(await row(a)).toEqual({ status: 'disabled', external_agent_id: null, external_grant_id: null });
+    expect(await row(b)).toEqual({ status: 'disabled', external_agent_id: null, external_grant_id: null });
+  });
+
+  it('keeps the ids of a disabled row while the gateway cannot confirm its agent is gone, and goes on to the next org', async () => {
+    const [a, b] = [...orgs].sort() as [string, string, string, string];
+    await setRow(a, 'disabled', 'agent-a', 'grant-a');
+    await setRow(b, 'disabled', 'agent-b', 'grant-b');
+    failFor[a] = new ExternalAgentHttpError(409, 'not listed as gone', { errorCode: 'agent_not_confirmed_gone', retryable: true });
+    const result = await pass();
+    // The first org's agent is not confirmed gone: its row keeps both ids (a missed agent is never forgotten), the pass is not stopped, and the next org is handled.
+    expect(result).toMatchObject({ removed: 1, failed: 1, stopped: false });
+    expect(await row(a)).toEqual({ status: 'disabled', external_agent_id: 'agent-a', external_grant_id: 'grant-a' });
+    expect(await row(b)).toEqual({ status: 'disabled', external_agent_id: null, external_grant_id: null });
+  });
+
+  it('does not list a closed org', async () => {
+    const [a] = orgs as [string];
+    await age(a, 0);
+    await sqlAdmin(`UPDATE ludy_kernel.tenant SET status = 'closed' WHERE org_id = $1`, [a]);
+    expect(await pass()).toMatchObject({ provisioned: 0, removed: 0, failed: 0 });
+    expect(calls.provision).toEqual([]);
+  });
+
+  it('counts an org-level failure and goes on, but stops the pass on a gateway-wide answer', async () => {
+    const sorted = [...orgs].sort() as [string, string, string, string];
+    for (const org of sorted) await age(org, 0);
+    // The first org fails on its own (a 400), the second says the app cannot pay (402), so the rest are not asked.
+    failFor[sorted[0]] = new ExternalAgentHttpError(400, 'bad request', { errorCode: 'invalid_request' });
+    failFor[sorted[1]] = new ExternalAgentHttpError(402, 'payment required', { errorCode: 'payment_required' });
+    const result = await pass();
+    expect(result).toMatchObject({ provisioned: 0, failed: 2, stopped: true });
+    expect(calls.provision).toEqual([sorted[0], sorted[1]]);
+    expect(await row(sorted[0])).toBeUndefined();
+    expect(await row(sorted[2])).toBeUndefined();
+  });
+
+  it('stops the pass on a network failure, which is about the gateway and not the org', async () => {
+    const sorted = [...orgs].sort() as [string, string, string, string];
+    for (const org of sorted) await age(org, 0);
+    const down: AgentProvisioningPort = { ...port, async provisionOrgDefault(input) { calls.provision.push(input.orgId); throw new TypeError('fetch failed'); } };
+    const result = await sweepCoworkerProvisioning({ runtime: workerRuntime, workerDb, port: down });
+    expect(result).toMatchObject({ failed: 1, stopped: true });
+    expect(calls.provision).toEqual([sorted[0]]);
+  });
+
+  it('does not stop the pass on a plain error of the record step, which is the org\'s own write and not the gateway\'s answer', async () => {
+    const sorted = [...orgs].sort() as [string, string, string, string];
+    for (const org of sorted) await age(org, 0);
+    // The gateway answers every call; only the first org's record write fails with an error that is neither a DomainError nor a validation error.
+    const flaky = {
+      execute: async (name: string, input: unknown, ctx: { orgId: string }) => {
+        if (ctx.orgId === sorted[0]) throw new Error('connection reset');
+        return workerRuntime.execute(name, input, ctx as never);
+      },
+    } as unknown as Runtime;
+    const result = await sweepCoworkerProvisioning({ runtime: flaky, workerDb, port });
+    expect(result.stopped).toBe(false);
+    expect(result).toMatchObject({ provisioned: 3, failed: 1 });
+    expect(calls.provision).toEqual(sorted);
+  });
+
+  it('backs off a failing org (5 then 10 minutes) and the whole sweep after a gateway-wide answer', async () => {
+    const [a] = orgs as [string];
+    await age(a, 0);
+    const backoff = createCoworkerProvisionBackoff();
+    let clock = 1_000_000;
+    const run = () => sweepCoworkerProvisioning({ runtime: workerRuntime, workerDb, port, backoff, now: () => clock });
+    failFor[a] = new ExternalAgentHttpError(400, 'bad request', { errorCode: 'invalid_request' });
+    expect(await run()).toMatchObject({ failed: 1, stopped: false });
+    expect(calls.provision).toEqual([a]);
+    clock += 4 * 60_000;
+    expect(await run()).toMatchObject({ failed: 0 });
+    expect(calls.provision).toEqual([a]);
+    clock += 2 * 60_000;
+    expect(await run()).toMatchObject({ failed: 1 });
+    expect(calls.provision).toEqual([a, a]);
+    expect(backoff.orgs.get(a)?.failures).toBe(2);
+    clock += 9 * 60_000;
+    expect(await run()).toMatchObject({ failed: 0 });
+    expect(calls.provision).toHaveLength(2);
+    // The gateway answers 503: the sweep waits 5 minutes, then asks again and, on a clean pass, forgets the wait.
+    clock += 2 * 60_000;
+    failFor[a] = new ExternalAgentHttpError(503, 'unavailable', { errorCode: 'unavailable' });
+    expect(await run()).toMatchObject({ failed: 1, stopped: true });
+    expect(await run()).toMatchObject({ waiting: true, failed: 0 });
+    expect(calls.provision).toHaveLength(3);
+    clock += 5 * 60_000 + 1;
+    failFor = {};
+    expect(await run()).toMatchObject({ provisioned: 1, stopped: false });
+    expect(backoff.gateway).toEqual({ failures: 0, retryAt: 0 });
+    expect(backoff.orgs.has(a)).toBe(false);
+  });
+
+  it('refuses the definer to the app login and the record command to a person', async () => {
+    const [a] = orgs as [string];
+    await expect(sql`SELECT * FROM ludy_kernel.coworker_provision_due(7, 10)`.execute(appDb)).rejects.toThrow();
+    await expect(
+      appRuntime.execute('kernel.coworker.provision.record', { outcome: 'provisioned', externalAgentId: 'x' }, { actor: { type: 'user', userId: ownerOf[a] as string, aal: 'aal1' }, orgId: a }),
+    ).rejects.toThrow();
+    expect(await row(a)).toBeUndefined();
+  });
+
+  it('never overrides an owner: a row enabled again or given another id is not cleared, an owner-set agent id is not replaced', async () => {
+    const [a, b, c] = orgs as [string, string, string];
+    const system = { type: 'system' as const, component: 'kernel.coworker_provision' };
+    await setRow(a, 'disabled', 'agent-a');
+    await sqlAdmin(`UPDATE ludy_kernel.org_coworker_entitlement SET status = 'active' WHERE org_id = $1`, [a]);
+    const enabled = await workerRuntime.execute<{ recorded: boolean }>('kernel.coworker.provision.record', { outcome: 'removed', externalAgentId: 'agent-a' }, { actor: system, orgId: a });
+    expect(enabled.recorded).toBe(false);
+    expect(await row(a)).toMatchObject({ status: 'active', external_agent_id: 'agent-a' });
+    await setRow(c, 'disabled', 'agent-changed');
+    const changed = await workerRuntime.execute<{ recorded: boolean }>('kernel.coworker.provision.record', { outcome: 'removed', externalAgentId: 'agent-listed' }, { actor: system, orgId: c });
+    expect(changed.recorded).toBe(false);
+    expect(await row(c)).toMatchObject({ status: 'disabled', external_agent_id: 'agent-changed' });
+    await setRow(b, 'active', 'agent-owner');
+    const replaced = await workerRuntime.execute<{ recorded: boolean }>('kernel.coworker.provision.record', { outcome: 'provisioned', externalAgentId: 'agent-late' }, { actor: system, orgId: b });
+    expect(replaced.recorded).toBe(false);
+    expect(await row(b)).toMatchObject({ external_agent_id: 'agent-owner' });
+  });
+
+  it('keeps the id of an agent made for an org an owner disabled meanwhile, so the next pass ends it', async () => {
+    const [a] = orgs as [string];
+    await setRow(a, 'disabled', null);
+    const made = await workerRuntime.execute<{ recorded: boolean }>('kernel.coworker.provision.record', { outcome: 'provisioned', externalAgentId: 'agent-orphan' }, { actor: { type: 'system', component: 'kernel.coworker_provision' }, orgId: a });
+    expect(made.recorded).toBe(true);
+    expect(await row(a)).toMatchObject({ status: 'disabled', external_agent_id: 'agent-orphan' });
+    expect(await pass()).toMatchObject({ removed: 1 });
+    expect(await row(a)).toEqual({ status: 'disabled', external_agent_id: null, external_grant_id: null });
+  });
+});

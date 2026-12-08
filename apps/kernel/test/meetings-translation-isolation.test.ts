@@ -300,6 +300,8 @@ describe('a translation is never a source: the migrations (E1, #3184)', () => {
       'ludy_kernel_org_purge_sign_folders.sql',
       // #7360 (Build 14e-1 marketplace stock write-back): org_purge restates the full table list deleting marketplace_stock_push_item, marketplace_stock_push_batch, and marketplace_stock_listing ahead of marketplace_connection and stock_item.
       'ludy_finance_marketplace_stock_writeback.sql',
+      // #7279 (the per-call AI ledger): org_purge restates the full table list with ludy_kernel.ai_step added.
+      'ludy_kernel_ai_step.sql',
     ]);
   });
 });

@@ -10,6 +10,7 @@ import { agreementRequirement, BUYER_IDENTITY_KINDS, BUYER_KINDS, EINVOICE_DRAFT
 import { Alert, AlertDescription } from '@ludy/ui/components/alert';
 import { Badge } from '@ludy/ui/components/badge';
 import { Button } from '@ludy/ui/components/button';
+import { Checkbox } from '@ludy/ui/components/checkbox';
 import { Card } from '@ludy/ui/components/card';
 import { Input } from '@ludy/ui/components/input';
 import { Label } from '@ludy/ui/components/label';
@@ -817,13 +818,13 @@ export function CorrectionAction({ draft, onStarted, openWith = null }: { draft:
           <div className="mt-2">
             {personWithTaxCode && (
               <label className="mb-2 flex min-h-11 items-center gap-2 text-xs" data-testid="invoice-correction-not-business-row">
-                <input type="checkbox" checked={notBusiness} onChange={(e) => setNotBusiness(e.target.checked)} data-testid="invoice-correction-not-business" />
+                <Checkbox checked={notBusiness} onCheckedChange={(on) => setNotBusiness(on === true)} data-testid="invoice-correction-not-business" />
                 <span>{t('correction.buyerNotBusiness')}</span>
               </label>
             )}
             {platformOffered && (
               <label className="mb-2 flex min-h-11 items-center gap-2 text-xs" data-testid="invoice-correction-platform-row">
-                <input type="checkbox" checked={platformSale} onChange={(e) => setPlatformSale(e.target.checked)} data-testid="invoice-correction-platform" />
+                <Checkbox checked={platformSale} onCheckedChange={(on) => setPlatformSale(on === true)} data-testid="invoice-correction-platform" />
                 <span>{t('correction.platformSale')}</span>
               </label>
             )}
@@ -874,7 +875,7 @@ export function CorrectionAction({ draft, onStarted, openWith = null }: { draft:
                 )}
                 {proposal.precedentNote && <p className="mt-1 text-subtle-foreground" data-testid="invoice-correction-rate-precedent">{proposal.precedentNote}</p>}
                 <label className="mt-2 flex min-h-11 items-center gap-2">
-                  <input type="checkbox" checked={rateConfirmed} onChange={(e) => setRateConfirmed(e.target.checked)} data-testid="invoice-correction-rate-confirm" />
+                  <Checkbox checked={rateConfirmed} onCheckedChange={(on) => setRateConfirmed(on === true)} data-testid="invoice-correction-rate-confirm" />
                   <span>{t('correction.rateConfirm')}</span>
                 </label>
               </div>

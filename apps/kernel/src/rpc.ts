@@ -94,7 +94,7 @@ import type { z } from 'zod';
 import type { CompanyCandidates, ConversationAutoDraft, ConversationTaskTitleSourceOutput, zAgentBudget, zAgentTemplate, zAiMeter, zAiUsageReport, zSignEnvelopeDetail, zSignTemplateDetail, zTask } from '@ludy/kernel-contract';
 import type { FollowupSource, MeetingBriefSource, SuggestedSlots } from '@ludy/mod-crm';
 import type { MeetingResults, MeetingPortalUpdateSource, Notes, Transcript } from '@ludy/kernel-contract';
-import type { ProjectAutomationDraftSource, ProjectAutomationVySuggestSource, ProjectCycleSummarySource, ProjectDeliveryInsightsSource, ProjectGithubIssueMatchSource, ProjectGithubPrSummarySource, ProjectGoalAiCheckinSource, ProjectIssueTriageSuggestSource, ProjectPortalStatusDraftSource, ProjectTriageAssistSource, ProjectWeeklyStatusSource, ProjectWorkloadRebalanceAssistSource, RoadmapAiChangelogSource, RoadmapAiDedupeSource, RoadmapAiSignalMatchSource } from '@ludy/mod-projects';
+import type { ProjectAutomationDraftSource, ProjectAutomationVySuggestSource, ProjectCustomFieldAiFillSource, ProjectCustomFieldAiSchemaSource, ProjectCycleSummarySource, ProjectDeliveryInsightsSource, ProjectGithubIssueMatchSource, ProjectGithubPrSummarySource, ProjectGoalAiCheckinSource, ProjectIssueTriageSuggestSource, ProjectPortalStatusDraftSource, ProjectTriageAssistSource, ProjectWeeklyStatusSource, ProjectWorkloadRebalanceAssistSource, RoadmapAiChangelogSource, RoadmapAiDedupeSource, RoadmapAiSignalMatchSource } from '@ludy/mod-projects';
 import { enrichMeetingSignalMatchSource } from '@ludy/mod-projects';
 import { sql } from 'kysely';
 import { AiBudgetExhaustedError, GITHUB_ISSUE_MATCH_CANDIDATES_MAX, withAiScope, type AiMeter, type BriefFacts, type BriefResult, type ProjectGithubIssueMatchCandidateInput, type WeeklyFacts, type WeeklyResult } from '@ludy/agent';
@@ -269,6 +269,11 @@ import { meetingResearchAi, prepareMeetingResearch } from './crm-meeting-researc
 import { contactProfileExtractAi, extractContactProfileWithDy } from './contact-profile-ai.ts';
 import { prepareProjectWeeklyStatus, projectWeeklyStatusAi } from './project-weekly-status-ai.ts';
 import { prepareProjectGoalCheckinDraft, projectGoalCheckinAi } from './project-goal-checkin-ai.ts';
+import {
+  prepareProjectCustomFieldFillSuggestions,
+  prepareProjectCustomFieldSchemaSuggestions,
+  projectCustomFieldsAi,
+} from './project-custom-fields-ai.ts';
 import { prepareProjectCycleSummary, projectCycleSummaryAi } from './project-cycle-summary-ai.ts';
 import { preparePortalStatusDraft, projectPortalAi } from './project-portal-ai.ts';
 import { prepareRoadmapChangelogDraft, prepareRoadmapDedupe, prepareRoadmapSignalMatch, projectRoadmapAi } from './project-roadmap-ai.ts';
@@ -1219,6 +1224,19 @@ export function createRpcHandler(
   );
   const projectGoalCheckinCoworker = projectGoalCheckinAi(
     conversationReader?.projectGoalCheckinDraft ? { projectGoalCheckinDraft: conversationReader.projectGoalCheckinDraft.bind(conversationReader) } : null,
+    suggestionBudget(),
+  );
+  const projectCustomFieldsCoworker = projectCustomFieldsAi(
+    conversationReader
+      ? {
+          ...(conversationReader.projectCustomFieldSchemaSuggest
+            ? { projectCustomFieldSchemaSuggest: conversationReader.projectCustomFieldSchemaSuggest.bind(conversationReader) }
+            : {}),
+          ...(conversationReader.projectCustomFieldFillSuggest
+            ? { projectCustomFieldFillSuggest: conversationReader.projectCustomFieldFillSuggest.bind(conversationReader) }
+            : {}),
+        }
+      : null,
     suggestionBudget(),
   );
   const projectCycleSummaryCoworker = projectCycleSummaryAi(
@@ -6760,6 +6778,7 @@ export function createRpcHandler(
       aliases: {
         teach: os.stock.aliases.teach.handler(({ context, input }) => inFinance(context, (orgId, actor) => runtime.execute('finance.stock_alias.teach', input, { actor, orgId }))),
         forget: os.stock.aliases.forget.handler(({ context, input }) => inFinance(context, (orgId, actor) => runtime.execute('finance.stock_alias.forget', input, { actor, orgId }))),
+        list: os.stock.aliases.list.handler(({ context, input }) => inFinance(context, (orgId, actor) => runtime.query('finance.stock_alias.list', input, { actor, orgId }))),
       },
       moves: {
         list: os.stock.moves.list.handler(({ context, input }) => inFinance(context, (orgId, actor) => runtime.query('finance.stock_move.list', input, { actor, orgId }))),
@@ -8102,6 +8121,38 @@ export function createRpcHandler(
         update: os.projects.customFields.update.handler(projectsCommand('projects.custom_field.update')),
         archive: os.projects.customFields.archive.handler(projectsCommand('projects.custom_field.archive')),
         reorder: os.projects.customFields.reorder.handler(projectsCommand('projects.custom_field.reorder')),
+        suggestSchema: os.projects.customFields.suggestSchema.handler(({ context, input }) =>
+          inProjects(context, async (orgId, actor) => {
+            const source = await runtime.query<ProjectCustomFieldAiSchemaSource>(
+              'projects.custom_field.ai_schema_source',
+              { projectId: input.projectId },
+              { actor, orgId },
+            );
+            return prepareProjectCustomFieldSchemaSuggestions(
+              projectCustomFieldsCoworker,
+              orgId,
+              actor.userId,
+              source,
+              input.locale ?? 'vi',
+            );
+          }),
+        ),
+        suggestFill: os.projects.customFields.suggestFill.handler(({ context, input }) =>
+          inProjects(context, async (orgId, actor) => {
+            const source = await runtime.query<ProjectCustomFieldAiFillSource>(
+              'projects.custom_field.ai_fill_source',
+              { projectId: input.projectId, taskId: input.taskId },
+              { actor, orgId },
+            );
+            return prepareProjectCustomFieldFillSuggestions(
+              projectCustomFieldsCoworker,
+              orgId,
+              actor.userId,
+              source,
+              input.locale ?? 'vi',
+            );
+          }),
+        ),
       },
       settings: {
         get: os.projects.settings.get.handler(projectsQuery('projects.settings.get')),

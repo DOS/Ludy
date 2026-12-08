@@ -39,14 +39,16 @@ describe('the counts of what the caps left out', () => {
 
   it('are optional, whole and at least 1, in the facts and in the check answer', () => {
     expect(zFollowupReplyFacts.safeParse(facts).success).toBe(true);
-    expect(zFollowupReplyFacts.safeParse({ ...facts, itemsCut: 2, repliesCut: 3 }).success).toBe(true);
+    expect(zFollowupReplyFacts.safeParse({ ...facts, itemsCut: 2, repliesCut: 3, mailsCut: 4 }).success).toBe(true);
     expect(zFollowupReplyCheckAnswer.safeParse(answer).success).toBe(true);
-    expect(zFollowupReplyCheckAnswer.safeParse({ ...answer, itemsCut: 1, repliesCut: 1 }).success).toBe(true);
+    expect(zFollowupReplyCheckAnswer.safeParse({ ...answer, itemsCut: 1, repliesCut: 1, mailsCut: 1 }).success).toBe(true);
     for (const bad of [0, -1, 1.5, '2']) {
       expect(zFollowupReplyFacts.safeParse({ ...facts, itemsCut: bad }).success, `facts itemsCut ${String(bad)}`).toBe(false);
       expect(zFollowupReplyFacts.safeParse({ ...facts, repliesCut: bad }).success, `facts repliesCut ${String(bad)}`).toBe(false);
       expect(zFollowupReplyCheckAnswer.safeParse({ ...answer, itemsCut: bad }).success, `answer itemsCut ${String(bad)}`).toBe(false);
       expect(zFollowupReplyCheckAnswer.safeParse({ ...answer, repliesCut: bad }).success, `answer repliesCut ${String(bad)}`).toBe(false);
+      expect(zFollowupReplyFacts.safeParse({ ...facts, mailsCut: bad }).success, `facts mailsCut ${String(bad)}`).toBe(false);
+      expect(zFollowupReplyCheckAnswer.safeParse({ ...answer, mailsCut: bad }).success, `answer mailsCut ${String(bad)}`).toBe(false);
     }
   });
 });

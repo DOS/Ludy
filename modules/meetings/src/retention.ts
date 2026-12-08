@@ -34,6 +34,13 @@ async function clearCopies(ctx: CommandContext, meetingId: string): Promise<numb
   return Number(rows[0]?.n ?? 0);
 }
 
+// The draft shred's own clear (#7594): only the copies that can have been made from a draft, the roadmap signal quote and the triage item text, whose sources read the draft lines before the published ones. The deal-update
+// note (meetings.deal_update.facts) and the client-portal update draft (meetings.portal_update.facts) are made from published minutes only, so expiring draft lines leaves them. Worker-only definer; answers a count, never text.
+async function clearDraftCopies(ctx: CommandContext, meetingId: string): Promise<number> {
+  const { rows } = await sql<{ n: number }>`SELECT ludy_meetings.meeting_draft_copies_clear(${meetingId}::uuid) AS n`.execute(ctx.trx);
+  return Number(rows[0]?.n ?? 0);
+}
+
 // The retention periods count calendar days in Vietnam (UTC+7, no daylight saving), the zone the nightly job and the database's due check use.
 const VN_OFFSET_MS = 7 * 3_600_000;
 const DAY_MS = 86_400_000;
@@ -203,8 +210,9 @@ export const meetingRetentionShred = defineCommand({
       const { rows } = await sql<{ n: number }>`
         SELECT ludy_meetings.meeting_draft_purge(${ctx.orgId}::uuid, ${input.meetingId}::uuid) AS n`.execute(ctx.trx);
       const rowCount = rows[0]?.n ?? 0;
-      // The quote and the text copied from the meeting into roadmap signals, triage items (#6037), and unedited deal-update task descriptions (#6245) go with its drafts when the purge deleted rows.
-      const draftCopies = rowCount > 0 ? await clearCopies(ctx, input.meetingId) : 0;
+      // The quote and the text copied from the meeting into roadmap signals and triage items (#6037) can have been made from the drafts, so they go with them when the purge deleted rows. A deal-update note (#6245) and a
+      // client-portal update draft (#7196) are made from published minutes only and stay (#7594).
+      const draftCopies = rowCount > 0 ? await clearDraftCopies(ctx, input.meetingId) : 0;
       // The follow-up mails hold a copy of the draft the purge just deleted: it goes with it, as with a redaction (#5945). Only when the purge deleted rows.
       const draftMailPayloads = rowCount > 0 ? await dropFollowupPayloads(ctx, input.meetingId) : 0;
       ctx.audit({ meetingId: input.meetingId, kind: input.kind, applied: rowCount > 0, rows: rowCount, mailPayloads: draftMailPayloads, clearedCopies: draftCopies });

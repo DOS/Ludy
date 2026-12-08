@@ -141,3 +141,16 @@ describe('runMeetingQuoteCheck preflight nonce alignment (#6366)', () => {
     }
   });
 });
+
+describe('the answer carries what the per-meeting caps left unread (#7623)', () => {
+  it('passes the cut count of the facts to the answer, and nothing when nothing was cut', async () => {
+    const model: ModelPort = { generate: async () => ({ text: '{"discrepancies":[]}', usage: { inputTokens: 100, outputTokens: 20 } }) };
+    for (const [cut, expected] of [[4, { cut: 4 }], [undefined, {}]] as const) {
+      const facts: QuoteCheckFacts = { ...makeFacts('Ghi chú'), ...(cut !== undefined ? { cut } : {}) };
+      const { runtime } = makeRuntime(() => facts);
+      const budget = new DraftBudget({ perUserPerMinute: 5, perOrgPerMinute: 5 });
+      const answer = await runMeetingQuoteCheck({ runtime, model, meter: () => METER, budget, timeoutMs: 2000 }, ORG_ID, SELLER, QUOTE_ID);
+      expect(answer).toEqual({ state: 'none', errorCode: null, discrepancies: [], dropped: 0, ...expected });
+    }
+  });
+});

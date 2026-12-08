@@ -6,12 +6,12 @@
 // - finance.stock_alias.teach / forget (same roles; R1): the names a source uses for an item and the factor to its unit.
 // - finance.stock_move.reverse (same roles; R1; the reason is required and goes to the audit trail, #2618 L3): the correction of a move, which is a reversing move of the opposite quantity; moves are append-only and written only here
 //   and by the lines of a posted document (stock-lines.ts: the posting, finance.stock.assign and the void of a document), always through writeStockMove.
-// - finance.stock_item.list / finance.stock_move.list: every member reads. On hand is the sum of an item's moves, computed here, never a column.
+// - finance.stock_item.list / finance.stock_alias.list / finance.stock_move.list: every member reads. On hand is the sum of an item's moves, computed here, never a column.
 // Quantities are decimal strings (numeric(20,6) in the database) and sums go through decimal.js; audit facts carry ids and counts, never a name (the one free text is the reason a person gives for a reversal, #2618).
 import { sql } from 'kysely';
 import { money } from '@ludy/l10n-vn';
 import { z } from 'zod';
-import { zId, zStockAliasTeach, zStockItemInput, zStockMoveRecord, zStockMoveReturn, zStockMoveReverse, type StockItem, type StockMove } from '@ludy/kernel-contract';
+import { STOCK_ALIAS_LIST_MAX, zId, zStockAliasListInput, zStockAliasTeach, zStockItemInput, zStockMoveRecord, zStockMoveReturn, zStockMoveReverse, type StockAlias, type StockItem, type StockMove } from '@ludy/kernel-contract';
 import type { MemberRole } from '@ludy/db';
 import { DomainError, defineCommand, defineQuery, type CommandContext, type QueryContext } from '@ludy/kernel-runtime';
 import { chartAccounts } from './accounts.ts';
@@ -316,6 +316,36 @@ export const stockAliasForget = defineCommand({
   },
 });
 
+// The names taught to one item (#7467), newest first and bounded: the item's entity and the item id are the leading columns of stock_alias_item_idx. Every member reads, as the
+// item list does; the row policies (le_scope) hold the entity limit, and loadItem answers 404 for an item the caller cannot read.
+export const stockAliasList = defineQuery({
+  name: 'finance.stock_alias.list',
+  input: zStockAliasListInput,
+  access: ALL,
+  handler: async (ctx, input): Promise<StockAlias[]> => {
+    const item = await loadItem(ctx, input.itemId);
+    const rows = await ctx.trx
+      .selectFrom('ludy_finance.stock_alias')
+      .select(['id', 'item_id', 'source', 'alias_key', 'factor', 'source_unit', 'created_at'])
+      .where('org_id', '=', ctx.orgId)
+      .where('legal_entity_id', '=', item.legal_entity_id)
+      .where('item_id', '=', item.id)
+      .orderBy('created_at', 'desc')
+      .orderBy('id')
+      .limit(STOCK_ALIAS_LIST_MAX)
+      .execute();
+    return rows.map((r) => ({
+      id: r.id,
+      itemId: r.item_id,
+      source: r.source,
+      key: r.alias_key,
+      factor: plainQuantity(String(r.factor)),
+      unit: r.source_unit,
+      createdAt: new Date(r.created_at).toISOString(),
+    }));
+  },
+});
+
 export const stockMoveRecord = defineCommand({
   name: 'finance.stock_move.record',
   input: zStockMoveRecord,
@@ -583,4 +613,4 @@ export const stockMoveList = defineQuery({
 });
 
 export const stockCommands = [stockItemSave, stockItemSetActive, stockAliasTeach, stockAliasForget, stockMoveRecord, stockMoveReverse, stockMoveReturn];
-export const stockQueries = [stockItemList, stockMoveList];
+export const stockQueries = [stockItemList, stockAliasList, stockMoveList];

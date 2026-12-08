@@ -91,6 +91,7 @@ export {
   coworkerEntitlementList,
   coworkerEntitlementSet,
   coworkerKillSwitchCheck,
+  coworkerProvisionRecord,
   coworkerThreadArchive,
   coworkerThreadCreate,
   coworkerThreadGet,
