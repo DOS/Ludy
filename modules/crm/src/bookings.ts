@@ -28,7 +28,7 @@ import { z } from 'zod';
 import { sql } from 'kysely';
 import { BOOKING_DEAL_LIST_MAX, GOOGLE_CALENDAR_EVENTS_SCOPE, MEET_URL, freeSlots, zBookingCancel, zBookingCreate, zBookingDealLink, zBookingDealUnlink, zBookingListQuery, zBookingMove, zDealBookingsQuery, zId, zonedDate, zoneOffsetMs, type BookingDealChanged, type BookingItem, type DealBookings, type Interval, type WorkingHours } from '@ludy/kernel-contract';
 import type { MemberRole } from '@ludy/db';
-import { acquireAdvisoryXactLock, busyOf, createMailMessage, hostCalendarLockKey, workingHoursOf } from '@ludy/kernel';
+import { acquireAdvisoryXactLock, busyOf, createMailMessage, hostCalendarLockKey, isSuppressed, mailAddressHash, workingHoursOf } from '@ludy/kernel';
 import { DomainError, defineCommand, defineQuery, type CommandContext, type QueryContext } from '@ludy/kernel-runtime';
 import { openDealsFor, suggestDeals } from './booking-deals.ts';
 import { maybeQueueAutoZnsReminder } from './booking-zns.ts';
@@ -692,6 +692,14 @@ export const bookingCreate = defineCommand({
     const email = party.email?.trim() ?? null;
     if (!visitorName || !email || email.length < 3 || email.length > 254 || !z.email().safeParse(email).success) {
       throw new DomainError('BOOKING_EMAIL_REQUIRED', 422, 'Liên hệ này chưa có email hợp lệ; hãy cập nhật email trước khi đặt lịch');
+    }
+    const emailHash = await mailAddressHash(ctx, email);
+    if (await isSuppressed(ctx, emailHash, 'transactional', ctx.now)) {
+      throw new DomainError(
+        'BOOKING_EMAIL_SUPPRESSED',
+        422,
+        'Địa chỉ email của liên hệ này đang bị chặn nên không thể gửi xác nhận đặt lịch; hãy cập nhật email khác trước khi đặt lịch',
+      );
     }
     const rawPhone = party.phone?.trim() ?? null;
     const phone = rawPhone && rawPhone.length >= 3 && rawPhone.length <= 30 ? rawPhone : null;

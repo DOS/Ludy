@@ -959,6 +959,55 @@ suite("Vy's brief before a meeting (#3543)", () => {
     expect(partSettlement).not.toBe(restSettlement);
   });
 
+  it('excludes future-dated and future-posted bills from recentBills so they match payableCount (#7664)', async () => {
+    const supOnlyFuture = await party('NCC Hóa Đơn Tương Lai');
+    await purchaseBill(supOnlyFuture, 'FUT-ONLY', '2099-01-15', '3000000');
+    const futureOnlyMeeting = await meeting('rec', 'Họp NCC tương lai', -15, ['lan'], null);
+    await linkParty(futureOnlyMeeting, supOnlyFuture);
+    expect((await facts('lan', { meetingId: futureOnlyMeeting })).supplier).toBeNull();
+
+    const supMixed = await party('NCC Hỗn Hợp Ngày');
+    await purchaseBill(supMixed, 'POSTED-01', '2026-10-01', '4000000');
+    await purchaseBill(supMixed, 'FUT-DATE', '2099-01-15', '9000000');
+    // A bill with a past invoice_date whose journal_entry is posted in the future is also not in the books as of today.
+    const lateDoc = randomUUID();
+    const lateEntry = randomUUID();
+    await admin(async (c) => {
+      await c.query('BEGIN');
+      try {
+        await c.query(
+          `INSERT INTO ludy_finance.purchase_document (org_id, id, party_id, invoice_series, invoice_number, invoice_date, currency, subtotal, vat_amount, total, direction, legal_entity_id)
+           VALUES ($1, $2, $3, 'K26T', 'FUT-POST', '2026-10-10'::date, 'VND', 7000000, 0, 7000000, 'purchase', $4)`,
+          [orgId, lateDoc, supMixed, entityId],
+        );
+        await c.query(
+          `INSERT INTO ludy_finance.journal_entry (org_id, id, entry_date, description, source_type, source_id, legal_entity_id)
+           VALUES ($1, $2, '2099-01-20'::date, 'Future posted bill', 'finance.purchase_document', $3, $4)`,
+          [orgId, lateEntry, lateDoc, entityId],
+        );
+        await c.query(
+          `INSERT INTO ludy_finance.journal_line (org_id, entry_id, line_no, account_code, debit, credit, party_id, legal_entity_id)
+           VALUES ($1, $2, 1, '6422', 7000000, 0, NULL, $3), ($1, $2, 2, '331', 0, 7000000, $4, $3)`,
+          [orgId, lateEntry, entityId, supMixed],
+        );
+        await c.query('COMMIT');
+      } catch (err) {
+        await c.query('ROLLBACK');
+        throw err;
+      }
+    });
+
+    const mixedMeeting = await meeting('rec', 'Họp NCC hỗn hợp ngày', -15, ['lan'], null);
+    await linkParty(mixedMeeting, supMixed);
+    const supplier = (await facts('lan', { meetingId: mixedMeeting })).supplier;
+    expect(supplier).toMatchObject({
+      payableCount: 1,
+      payableTotals: [{ currency: 'VND', amount: '4000000' }],
+      oldestPayableDate: '2026-10-01',
+    });
+    expect(supplier?.recentBills.map((b) => [b.number, b.total, b.paid])).toEqual([['POSTED-01', '4000000', false]]);
+  });
+
   it('counts the voucher a Ludy payment posts as paid by the books (the approved proposal is real, the bank settlement voucher is posted by a helper), and an approved payment not yet settled as still owed (#7559)', async () => {
     const sup = await party('NCC Qua Ludy');
     await execMfa('owner', 'finance.supplier_bank_account.add', { partyId: sup, bankName: 'Vietcombank', accountHolder: 'CONG TY QUA LUDY', accountNumber: ['8888', '0000', '1111'].join('') });
