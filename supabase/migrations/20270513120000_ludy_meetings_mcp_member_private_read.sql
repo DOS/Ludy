@@ -1,5 +1,5 @@
 -- SPDX-License-Identifier: AGPL-3.0-only
--- DRAFT of step 1 of #7647 (the first private MCP tools of a member), written to prove that the invariants of step 0 (#7653) accept it. Not for merge as it stands.
+-- Ludy meetings: step 1 of #7647 (the first private MCP tools of a member), the database part. The invariants of step 0 (#7653) accept it unchanged.
 -- A member-bound grant reads its member's OWN tasks and meetings, through rows of ludy_kernel.mcp_member_table and the read policies that go with them (ADR-0049, ADR-0051 decision 2; owner decision 2026-12-09):
 --   ludy_meetings.is_mcp_member_meeting_reader(org, meeting)  a stable boolean definer asking the sealed member: true only for the recorder or an attendee (a meeting_reader row) of the meeting, an active
 --                                                       owner, admin or member of the org of the context. It returns a boolean, never a row.
@@ -138,6 +138,7 @@ CREATE POLICY action_item_read ON ludy_meetings.action_item AS RESTRICTIVE FOR S
     )
     OR (
       stage = 'published'
+      AND flags = '[]'::jsonb
       AND ludy_kernel.ctx_actor_type() = 'agent'
       AND (SELECT ludy_kernel.ctx_mcp_member_id()) IS NOT NULL
       AND ludy_meetings.is_mcp_member_meeting_reader(org_id, meeting_id)
