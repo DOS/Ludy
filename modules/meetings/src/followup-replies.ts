@@ -484,10 +484,11 @@ function followupReplyFactsQuery(messagesMax: number) {
         if (chosen.size >= FOLLOWUP_REPLY_MESSAGES_MAX) break;
         chosen.add(reply.id);
       }
-      const replies: FollowupReplyFacts['replies'] = eligible.filter((reply) => chosen.has(reply.id));
-      const repliesCut = eligible.length - replies.length;
+      const chosenReplies = eligible.filter((reply) => chosen.has(reply.id));
+      const replies: FollowupReplyFacts['replies'] = chosenReplies;
+      const repliesCut = eligible.length - chosenReplies.length;
       const carriedItemSet = new Set<string>();
-      for (const reply of replies) for (const id of reply.itemIds) carriedItemSet.add(id);
+      for (const reply of chosenReplies) for (const id of reply.itemIds) carriedItemSet.add(id);
       if (carriedItemSet.size === 0) {
         return zFollowupReplyFacts.parse({ meetingId: input.meetingId, language, inboxAccess: true, items: [], replies: [] });
       }
