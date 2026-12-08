@@ -25,11 +25,11 @@ Wave 13 Slice 3 (`#6621`), Wave 15A (`docs/plan/projects-automation-wave15a.md`:
 - **Backend (`packages/kernel-contract/src/projects-automations.ts`, `modules/projects/src/automations.ts`, `apps/kernel/src/project-automation-ai.ts`, `apps/kernel/src/rpc.ts`):**
   - Add `projects.automation.proposal.update_draft` command (`WRITERS`, caller RLS): validates pending proposal & structured payload (`<= 16384B`), clears `needsVyGeneration`, preserves `tainted = true`, and updates `payload`.
   - Add `projects.automation.proposal.hydrateVy` oRPC mutation: runs existing metered `vySuggest` for a `needsVyGeneration: true` proposal and persists the hydrated tainted draft via `Runtime.execute('projects.automation.proposal.update_draft')`, falling back cleanly to a deterministic editable draft when AI is off or over budget.
-  - Add optional `status` filter (`pending | approved | rejected | expired`) and batched `ruleName` + `taskKey` / `taskTitle` on `projects.automation.proposal.list` (zero N+1, caller RLS).
+  - Add optional `status` filter (`pending | approved | rejected | expired`) and batched `ruleName?` + `taskKey?` / `taskTitle?` on `projects.automation.proposal.list` (zero N+1, caller RLS).
 - **Frontend (`apps/app/src/components/project-automation-studio.tsx`, `vi.ts`, `en.ts`):**
-  - Disable Approve while `needsVyGeneration === true` (eliminating guaranteed 400 errors) and show primary CTA `"Nho @Vy soan ngay"` plus secondary `"Tu soan thu cong"` (100% AI-off parity).
+  - Disable Approve while `needsVyGeneration === true` (eliminating guaranteed 400 errors) and show primary CTA `"Nhờ @Vy soạn ngay"` plus secondary `"Tự soạn thủ công"` (100% AI-off parity).
   - Add inline draft editor on pending proposals so users can tweak suggested subtasks, priority, release notes, or portal reply text before approving.
-  - Add status filter tabs (`Cho duyet`, `Da duyet`, `Da tu choi`, `Tat ca`) and clickable source rule/task context.
+  - Add status filter tabs (`Chờ duyệt`, `Đã duyệt`, `Đã từ chối`, `Tất cả`) and clickable source rule/task context.
 - **Acceptance:** Rules with `vy_*` actions complete end-to-end (hydrate via Vy or edit manually with AI off -> human review -> approve), with zero 400 dead-ends and zero N+1 queries.
 
 ### Slice 2: Smart Automation Recommendations, Rule Health & Filterable Run Inspector
@@ -37,7 +37,7 @@ Wave 13 Slice 3 (`#6621`), Wave 15A (`docs/plan/projects-automation-wave15a.md`:
 - **Backend (`packages/kernel-contract/src/projects-automations.ts`, `modules/projects/src/automations.ts`, `apps/kernel/src/rpc.ts`, `packages/agent/src/project-automation.ts`):**
   - Add read-only query `projects.automation.recommendations`: scans open overdue tasks, subtasks, urgent bugs, open triage intake, Git bindings, and active cycles against enabled rules under caller RLS to return top 3 missing 1-click recipe cards with real counts (100% deterministic, zero AI calls).
   - Enrich `projects.automation.runs.list` with batched `ruleName`, `taskKey`, `taskTitle`, and optional `status` filter (`applied | deferred_locked | failed | skipped`).
-  - Add `projects.automation.run.retry` command (`WRITERS`, strictly refuses `meeting.*` triggers): re-dispatches a `failed` or `deferred_locked` run using a bounded idempotent retry event ID (`retry:<runId>:<n>`, max 3 retries).
+  - Add `projects.automation.run.retry` command (`WRITERS`, strictly refuses `meeting.*` triggers): re-dispatches a `failed` or `deferred_locked` run using a bounded idempotent retry event ID derived as a UUID (for example via a hashing helper such as `derivedUuid` / `deriveChainedTriggerEventId` from `retry:<runId>:<n>`, max 3 retries).
   - Attach batched per-rule health summary (`lastRunAt`, `lastRunStatus`, `recentFailedCount`) in `projects.automation.rule.list` and expose `create_task` for non-meeting triggers in Vy NL rule drafter (`packages/agent/src/project-automation.ts`).
 - **Frontend (`apps/app/src/components/project-automation-studio.tsx`, `apps/app/src/lib/project-automation-templates.ts`, `vi.ts`, `en.ts`):**
   - Render tailored 1-click recommendation banner cards with real counts, plain-language rule summary sentences, last-run health badge, rule search filter, 1-click Clone/Duplicate rule, and `create_task` action in the visual builder for non-meeting triggers.
