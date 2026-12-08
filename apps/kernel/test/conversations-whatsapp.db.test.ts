@@ -1214,7 +1214,7 @@ suite('WhatsApp conversations on PostgreSQL (#3131)', () => {
       await intake();
       const { thread } = await customerWrites(o, MINH);
       await api.execute('kernel.conversation.retention_set', { retentionMonths: 6 }, { actor: asUser(o.owner), orgId: o.orgId });
-      await aged("UPDATE ludy_kernel.conversation SET last_message_at = now() - interval '7 months' WHERE org_id = $1 AND external_thread_id = $2", [o.orgId, LAN]);
+      await aged("UPDATE ludy_kernel.conversation SET status = 'resolved', resolved_at = now() - interval '7 months', last_message_at = now() - interval '7 months' WHERE org_id = $1 AND external_thread_id = $2", [o.orgId, LAN]);
       const [row] = await rows<{ storage_key: string }>('SELECT storage_key FROM ludy_kernel.conversation_attachment WHERE org_id = $1', [o.orgId]);
       await purgeExpiredConversations({ runtime: worker, workerDb });
       expect(await rows('SELECT external_thread_id FROM ludy_kernel.conversation WHERE org_id = $1', [o.orgId])).toEqual([{ external_thread_id: MINH }]);

@@ -14,7 +14,8 @@ import { createOrg, kernelCommands, kernelQueries, upsertIdentity } from '@ludy/
 import { Runtime } from '@ludy/kernel-runtime';
 import { meetingsCommands, meetingsQueries, setSummaryEnabled } from '@ludy/mod-meetings';
 import { DraftBudget } from '../src/ai-draft-limit.ts';
-import { runMeetingChapters, type MeetingSummaryDeps } from '../src/member-vy-ports.ts';
+import { meetingVyStatusOf, runMeetingChapters, type MeetingSummaryDeps } from '../src/member-vy-ports.ts';
+import { expectVyStatusReasons } from './meetings-vy-status-matrix.ts';
 import { TEST_MANIFESTS } from './invariant/fixtures/manifests.ts';
 
 const ADMIN = process.env.LUDY_TEST_ADMIN_URL ?? process.env.CROVE_TEST_ADMIN_URL;
@@ -222,4 +223,34 @@ suite('the recorder\'s Vy chapters route (#3844, step 3)', () => {
     await sqlAdmin(`UPDATE ludy_kernel.ai_run SET status = 'cancelled', finished_at = now() WHERE org_id = $1 AND id = $2`, [orgId, live.runId]);
     expect((await runMeetingChapters(deps(), orgId, asUser('recorder'), meetingId)).state).toBe('ready');
   });
+
+  it('the status of the box reflects the model, the meter, the switch, vy.use, the kill switch and the budget, and the click agrees (#7669)', async () => {
+    const meetingId = await seedMeeting('recorder');
+    await expectVyStatusReasons({
+      status: (over) => meetingVyStatusOf(deps(over), 'meetings.chapters.status', orgId, asUser('recorder'), meetingId),
+      meetingId,
+      orgId,
+      ownerId: users.owner as string,
+      setVyUse: (allowed) => exec('owner', 'kernel.member.permission.set', { userId: users.recorder, permission: 'vy.use', allowed }),
+      sql: (text, params) => sqlAdmin(text, params),
+      setSummaryEnabled,
+      modelCalls: () => modelCalls,
+    });
+    // The click agrees with the box, before any call and with no run: a withdrawn vy.use is its fixed code, and a paused or spent AI the refusal the kernel gives for it.
+    const before = modelCalls;
+    await exec('owner', 'kernel.member.permission.set', { userId: users.recorder, permission: 'vy.use', allowed: false });
+    try {
+      expect(await refuses(runMeetingChapters(deps(), orgId, asUser('recorder'), meetingId))).toBe('VY_NOT_ALLOWED');
+    } finally {
+      await exec('owner', 'kernel.member.permission.set', { userId: users.recorder, permission: 'vy.use', allowed: null });
+    }
+    await sqlAdmin(`INSERT INTO ludy_kernel.kill_switch (org_id, scope, target, engaged_by) VALUES ($1, 'module', 'meetings', $2)`, [orgId, users.owner]);
+    try {
+      expect(await refuses(runMeetingChapters(deps(), orgId, asUser('recorder'), meetingId))).toBe('AI_BUDGET_EXHAUSTED');
+    } finally {
+      await sqlAdmin(`UPDATE ludy_kernel.kill_switch SET released_at = now(), released_by = $2 WHERE org_id = $1 AND released_at IS NULL`, [orgId, users.owner]);
+    }
+    expect(modelCalls).toBe(before);
+  });
+
 });

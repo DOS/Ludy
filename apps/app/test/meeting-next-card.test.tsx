@@ -39,6 +39,7 @@ const wrap = (node: ReactNode) => (
 const status = (over: Partial<NextMeetingStatus> = {}): NextMeetingStatus => ({
   meetingId: '11111111-1111-4111-8111-111111111111',
   candidates: [{ day: '2026-12-09', itemTitle: 'Họp lại với khách A', added: false }],
+  suggestions: [],
   startMinute: 540,
   lengthMinutes: 60,
   title: 'Họp tiếp: Giao ban tuần',
@@ -76,5 +77,40 @@ describe('the next meeting card', () => {
     expect(isDisabled(tagOf(html, 'next-add'))).toBe(true);
     expect(isDisabled(tagOf(html, 'next-copy'))).toBe(true);
     expect(tagOf(html, 'next-copy')).toContain('aria-describedby');
+  });
+
+  it('shows no card when neither the minutes nor the calendar give a day', () => {
+    client.current.setQueryData(['meetings', 'next', 'status'], status({ candidates: [], suggestions: [] }));
+    expect(renderToStaticMarkup(wrap(<MeetingNextMeeting meetingId="m1" />))).toBe('');
+  });
+
+  it('offers the recorder\'s free days as suggestions when no item gave a day, each at the start of its own free slot, and says nothing is saved yet (#7679)', () => {
+    client.current.setQueryData(
+      ['meetings', 'next', 'status'],
+      status({
+        candidates: [],
+        suggestions: [
+          { day: '2026-12-08', startMinute: 12 * 60, added: false },
+          { day: '2026-12-09', startMinute: 540, added: false },
+        ],
+      }),
+    );
+    const html = renderToStaticMarkup(wrap(<MeetingNextMeeting meetingId="m1" />));
+    expect(html).toContain(en.meetings.next.descSuggested);
+    expect(html).toContain('(suggestion)');
+    expect(html).toContain(en.meetings.next.suggestedNote);
+    // The time starts at the first suggestion's own free slot, not at the time of the meeting.
+    expect(/<input[^>]*type="time"[^>]*>/u.exec(html)?.[0]).toContain('value="12:00"');
+    // No item gave the day, so the card does not say it comes from one.
+    expect(html).not.toContain('next-item');
+    expect(isDisabled(tagOf(html, 'next-add'))).toBe(false);
+  });
+
+  it('does not call a day an agreement of the minutes when it came from the calendar, and keeps the plain card for the days of the minutes', () => {
+    client.current.setQueryData(['meetings', 'next', 'status'], status());
+    const html = renderToStaticMarkup(wrap(<MeetingNextMeeting meetingId="m1" />));
+    expect(html).not.toContain('(suggestion)');
+    expect(html).not.toContain(en.meetings.next.suggestedNote);
+    expect(html).toContain('next-item');
   });
 });

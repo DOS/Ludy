@@ -5,11 +5,15 @@
 //
 // Flaws: 'no-resource-metadata', 'wrong-resource', 'no-challenge-pointer', 'no-pkce', 'any-resource', 'wrong-audience', 'readonly-missing',
 // 'read-destructive', 'proposal-readonly', 'proposal-executes', 'no-proposal-tool', 'foreign-issuer', 'foreign-endpoint', 'foreign-redirect', 'missing-iss',
-// and for the pairing code (#7640): 'pairing-reusable', 'pairing-tells-apart', 'pairing-token-on-api', 'pairing-write-scope', 'pairing-no-token'.
-import { createHash, generateKeyPairSync, randomUUID, sign } from 'node:crypto';
+// for the pairing code (#7640): 'pairing-reusable', 'pairing-tells-apart', 'pairing-token-on-api', 'pairing-write-scope', 'pairing-no-token'.
+// and for the member-bound grant (#7641): 'member-offered-when-off', 'member-write-allowed', 'member-gets-writes', 'grant-list-sees-all', 'revoke-keeps-working',
+// 'switch-off-keeps-working', 'refusal-names-reason'. Accounts, the org and the invite are made with --sign-up as on a throwaway Ludy.
+import { createHash, generateKeyPairSync, randomInt, randomUUID, sign } from 'node:crypto';
 import { createServer } from 'node:http';
+import { totpCode } from './totp.mjs';
 
 export const FAKE_OWNER_TOKEN = 'fake-owner-token';
+export const FAKE_ORG_ID = '00000000-0000-4000-8000-0000000000f0';
 
 /** @param {{ flaws?: string[] }} [options] */
 export async function startFakeServer(options = {}) {
@@ -25,6 +29,19 @@ export async function startFakeServer(options = {}) {
   const pairingCodes = new Set();
   const pairingTokens = new Set();
   const usedPairingCodes = new Set();
+  /** @type {Map<string, { id: string, email: string, role: 'owner' | 'member' | null, aal2?: boolean }>} accounts made by /auth/v1/signup, by their token; aal2 once a TOTP factor was verified (inviting a member is R3, as on Ludy) */
+  const accounts = new Map();
+  /** @type {Map<string, { secret: string, token: string }>} factors enrolled by /auth/v1/factors, by id */
+  const factors = new Map();
+  const owner0 = { id: 'owner-0', email: 'owner@example.com', role: /** @type {'owner'} */ ('owner') };
+  /** @type {Map<string, string>} invite token -> email */
+  const invites = new Map();
+  let memberSwitch = false;
+  /** @type {Map<string, { id: string, userId: string, kind: 'company' | 'member', revoked: boolean, role: string | null }>} access token -> its grant */
+  const grantOf = new Map();
+  /** @type {{ id: string, userId: string, kind: 'company' | 'member', revoked: boolean, role: string | null }[]} */
+  const grantRows = [];
+  const accountOf = (/** @type {string | undefined} */ token) => (token === FAKE_OWNER_TOKEN ? owner0 : token ? accounts.get(token) : undefined);
   /** @type {Map<string, string[]>} registered redirect addresses per client (an authorization request with any other is refused, never redirected to) */
   const clients = new Map();
   /** @type {string[]} */
@@ -111,9 +128,17 @@ export async function startFakeServer(options = {}) {
       const interaction = /^\/oauth\/interaction\/([^/]+)\/(details|consent)$/.exec(path);
       if (interaction) {
         const found = interactions.get(interaction[1] ?? '');
-        if (bearer !== FAKE_OWNER_TOKEN) return json(res, 401, { error: 'unauthorized' });
+        const who = accountOf(bearer);
+        if (!who) return json(res, 401, { error: 'unauthorized' });
         if (!found || !String(req.headers.cookie ?? '').includes(`_interaction=${interaction[1]}`)) return json(res, 404, { error: 'interaction_gone' });
-        if (interaction[2] === 'details') return json(res, 200, { orgs: [{ orgId: randomUUID(), slug: 'fake-org', name: 'Fake', role: 'owner', memberGrants: false }] });
+        const offered = who.role === 'owner' || (who.role === 'member' && (memberSwitch || flaws.has('member-offered-when-off')));
+        if (interaction[2] === 'details') return json(res, 200, { orgs: offered ? [{ orgId: FAKE_ORG_ID, slug: 'fake-org', name: 'Fake', role: who.role, memberGrants: memberSwitch }] : [] });
+        const asked = JSON.parse(body || '{}');
+        const kind = asked.kind === 'member' ? 'member' : 'company';
+        if (!offered || (kind === 'company' && who.role !== 'owner')) return json(res, 403, { error: 'forbidden' });
+        if (kind === 'member' && Array.isArray(asked.writes) && asked.writes.length > 0 && !flaws.has('member-write-allowed')) return json(res, 422, { error: 'invalid' });
+        found.account = who;
+        found.kind = kind;
         return json(res, 200, { redirectTo: `${base}/oauth/authorize/${interaction[1]}` });
       }
       const resume = /^\/oauth\/authorize\/([^/]+)$/.exec(path);
@@ -121,7 +146,7 @@ export async function startFakeServer(options = {}) {
         const found = interactions.get(resume[1] ?? '');
         if (!found) return json(res, 404, { error: 'interaction_gone' });
         const code = randomUUID();
-        codes.set(code, { challenge: found.challenge, resource: found.resource, redirectUri: found.redirectUri, clientId: found.clientId, scope: found.scope });
+        codes.set(code, { challenge: found.challenge, resource: found.resource, redirectUri: found.redirectUri, clientId: found.clientId, scope: found.scope, account: found.account ?? owner0, kind: found.kind ?? 'company' });
         return redirect(res, `${found.redirectUri}?code=${code}&state=${found.state}${flaws.has('missing-iss') ? '' : `&iss=${encodeURIComponent(base)}`}`);
       }
       if (path === '/oauth/token' && req.method === 'POST') {
@@ -134,14 +159,19 @@ export async function startFakeServer(options = {}) {
         const signature = sign('sha256', Buffer.from(`${header}.${payload}`), { key: privateKey, dsaEncoding: 'ieee-p1363' }).toString('base64url');
         const access = `${header}.${payload}.${signature}`;
         tokens.add(access);
+        const made = { id: randomUUID(), userId: grant.account.id, kind: grant.kind, revoked: false, role: grant.account.role };
+        grantOf.set(access, made);
+        grantRows.push(made);
         return json(res, 200, { access_token: access, token_type: 'Bearer', expires_in: 600, refresh_token: randomUUID(), scope: grant.scope });
       }
 
+      // The pairing token is for /mcp alone: one that the API accepts is the flaw, whichever procedure it asks (before the routes of the accounts, which would answer first).
+      if (path.startsWith('/api/rpc/') && bearer && pairingTokens.has(bearer) && flaws.has('pairing-token-on-api')) return json(res, 200, { json: [] });
       if (path === '/api/rpc/mcp/pairing/issue' && req.method === 'POST') {
-        if (bearer !== FAKE_OWNER_TOKEN) return json(res, 401, { error: 'unauthorized' });
+        if (accountOf(bearer)?.role !== 'owner') return json(res, 401, { error: 'unauthorized' });
         if (req.headers['x-ludy-org'] !== 'fake-org') return json(res, 400, { error: 'org_required' });
         const symbols = 'ABCDEFGHJKMNPQRSTVWXYZ23456789';
-        const group = () => Array.from({ length: 4 }, () => symbols[Math.floor(Math.random() * symbols.length)]).join('');
+        const group = () => Array.from({ length: 4 }, () => symbols[randomInt(symbols.length)]).join('');
         const code = `${group()}-${group()}-${group()}`;
         pairingCodes.add(code);
         return json(res, 200, { json: { code, expiresAt: new Date(Date.now() + 600_000).toISOString() } });
@@ -164,19 +194,91 @@ export async function startFakeServer(options = {}) {
         pairingTokens.add(token);
         return json(res, 200, { access_token: flaws.has('pairing-no-token') ? 'plain-token' : token, token_type: 'Bearer', expires_in: 2_592_000, scope: flaws.has('pairing-write-scope') ? 'ludy.read ludy.engage.write' : 'ludy.read' }, { 'cache-control': 'no-store' });
       }
+      if (path === '/auth/v1/signup' && req.method === 'POST') {
+        const email = String(JSON.parse(body || '{}').email ?? '');
+        const token = `acct-${randomUUID()}`;
+        accounts.set(token, { id: `user-${accounts.size + 1}`, email, role: null });
+        return json(res, 200, { access_token: token });
+      }
+      if (path === '/api/rpc/org/create' && req.method === 'POST') {
+        const who = accountOf(bearer);
+        if (!who) return json(res, 401, { error: 'unauthorized' });
+        who.role = 'owner';
+        return json(res, 200, { json: { orgId: FAKE_ORG_ID, slug: 'fake-org', name: 'Fake', role: 'owner' } });
+      }
+      if (path === '/auth/v1/factors' && req.method === 'POST') {
+        if (!accountOf(bearer)) return json(res, 401, { error: 'unauthorized' });
+        const secret = Array.from({ length: 32 }, () => 'ABCDEFGHIJKLMNOPQRSTUVWXYZ234567'[randomInt(32)]).join('');
+        const id = randomUUID();
+        factors.set(id, { secret, token: bearer ?? '' });
+        return json(res, 200, { id, type: 'totp', totp: { secret } });
+      }
+      const factorRoute = /^\/auth\/v1\/factors\/([^/]+)\/(challenge|verify)$/.exec(path);
+      if (factorRoute && req.method === 'POST') {
+        const factor = factors.get(factorRoute[1] ?? '');
+        if (!factor || factor.token !== bearer) return json(res, 404, { error: 'not_found' });
+        if (factorRoute[2] === 'challenge') return json(res, 200, { id: randomUUID() });
+        const now = Date.now();
+        const sent = String(JSON.parse(body || '{}').code ?? '');
+        if (![now - 30_000, now, now + 30_000].some((at) => totpCode(factor.secret, at) === sent)) return json(res, 422, { error: 'invalid_code' });
+        const account = accounts.get(bearer ?? '');
+        if (!account) return json(res, 401, { error: 'unauthorized' });
+        account.aal2 = true;
+        return json(res, 200, { access_token: bearer });
+      }
+      if (path === '/api/rpc/org/invite' && req.method === 'POST') {
+        if (accountOf(bearer)?.role !== 'owner') return json(res, 403, { error: 'forbidden' });
+        if (!accountOf(bearer)?.aal2) return json(res, 403, { error: 'STEP_UP_REQUIRED' });
+        const email = String(JSON.parse(body || '{}').json?.email ?? '');
+        const token = randomUUID();
+        invites.set(token, email);
+        return json(res, 200, { json: { inviteId: randomUUID(), email, role: 'member', expiresAt: new Date(Date.now() + 86_400_000).toISOString(), acceptPath: `/accept#${token}` } });
+      }
+      if (path === '/api/rpc/invites/accept' && req.method === 'POST') {
+        const who = accountOf(bearer);
+        const email = invites.get(String(JSON.parse(body || '{}').json?.token ?? ''));
+        if (!who || !email || email !== who.email) return json(res, 400, { error: 'invalid_invite' });
+        who.role = 'member';
+        return json(res, 200, { json: { orgId: FAKE_ORG_ID, slug: 'fake-org', name: 'Fake', role: 'member' } });
+      }
+      if (path === '/api/rpc/mcp/memberGrants/set' && req.method === 'POST') {
+        if (accountOf(bearer)?.role !== 'owner') return json(res, 403, { error: 'forbidden' });
+        memberSwitch = JSON.parse(body || '{}').json?.enabled === true;
+        return json(res, 200, { json: { enabled: memberSwitch } });
+      }
+      if (path === '/api/rpc/mcp/grant/list' && req.method === 'POST') {
+        const who = accountOf(bearer);
+        if (!who || who.role === null) return json(res, 401, { error: 'unauthorized' });
+        const rows = grantRows
+          .filter((g) => who.role === 'owner' || g.userId === who.id || flaws.has('grant-list-sees-all'))
+          .map((g) => ({ id: g.id, userId: g.userId, clientId: 'conformance', clientName: 'Ludy MCP conformance check', clientHost: '127.0.0.1', scopes: ['ludy.read'], createdAt: new Date().toISOString(), expiresAt: new Date(Date.now() + 86_400_000).toISOString(), lastUsedAt: null, revokedAt: g.revoked ? new Date().toISOString() : null, kind: g.kind, mine: g.userId === who.id }));
+        return json(res, 200, { json: rows });
+      }
+      if (path === '/api/rpc/mcp/grant/revoke' && req.method === 'POST') {
+        const who = accountOf(bearer);
+        const target = grantRows.find((g) => g.id === JSON.parse(body || '{}').json?.grantId);
+        if (!who || !target || (who.role !== 'owner' && target.userId !== who.id)) return json(res, 404, { error: 'not_found' });
+        target.revoked = true;
+        return json(res, 200, { json: { grantId: target.id, revoked: true } });
+      }
       if (path.startsWith('/api/rpc/') && req.method === 'POST') {
-        if (bearer && pairingTokens.has(bearer) && flaws.has('pairing-token-on-api')) return json(res, 200, { json: [] });
         return json(res, 401, { error: 'unauthorized' });
       }
 
       if (path === '/mcp' && req.method === 'POST') {
-        if (!bearer || !(tokens.has(bearer) || pairingTokens.has(bearer))) {
+        const g = bearer ? grantOf.get(bearer) : undefined;
+        const ended = g && ((g.revoked && !flaws.has('revoke-keeps-working')) || (g.kind === 'member' && g.role === 'member' && !memberSwitch && !flaws.has('switch-off-keeps-working')));
+        if (!bearer || !(tokens.has(bearer) || pairingTokens.has(bearer)) || ended) {
           const pointer = flaws.has('no-challenge-pointer') ? '' : `, resource_metadata="${base}/.well-known/oauth-protected-resource/mcp"`;
-          return json(res, 401, { error: 'unauthorized' }, { 'www-authenticate': `Bearer scope="ludy.read"${pointer}` });
+          return json(res, 401, { error: flaws.has('refusal-names-reason') && ended ? 'the grant was revoked' : 'unauthorized' }, { 'www-authenticate': `Bearer scope="ludy.read"${pointer}` });
         }
         const call = JSON.parse(body || '{}');
         if (call.method === 'initialize') return json(res, 200, { jsonrpc: '2.0', id: call.id, result: { protocolVersion: '2025-11-25', capabilities: { tools: {} }, serverInfo: { name: 'fake', version: '1' } } });
-        if (call.method === 'tools/list') return json(res, 200, { jsonrpc: '2.0', id: call.id, result: { tools: tools() } });
+        if (call.method === 'tools/list') {
+          const g = grantOf.get(bearer);
+          const listed = g?.kind === 'member' && !flaws.has('member-gets-writes') ? tools().filter((t) => t.annotations?.readOnlyHint === true) : tools();
+          return json(res, 200, { jsonrpc: '2.0', id: call.id, result: { tools: listed } });
+        }
         if (call.method === 'tools/call') {
           if (call.params?.name === 'ludy_conversation_reply') {
             if (flaws.has('proposal-executes')) {
