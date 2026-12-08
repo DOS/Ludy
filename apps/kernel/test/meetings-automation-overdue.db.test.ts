@@ -290,7 +290,11 @@ suite('the overdue sweep of meeting action items (#7090, step 2b-sweep)', () => 
     const first = await seedMeeting('owner');
     const second = await seedMeeting('owner');
     for (const [meetingId, whenParsed] of [[first, '2027-05-09'], [first, '2027-05-08'], [second, '2027-05-09']] as const) await seedItem(meetingId, { whenParsed });
-    // No enabled rule of the overdue trigger: one lookup per meeting (two, not three), nothing dispatched.
+    // An org with no enabled rule of the overdue trigger is not listed at all (#7240): nothing is looked up, nothing dispatched.
+    expect(await sweep()).toMatchObject({ checked: 0, ruleLookups: 0, applied: 0, failures: 0 });
+    // A rule whose owner cannot read these meetings (a member who is neither the recorder nor a reader of an attendees-only meeting) lists the org, but matches nothing:
+    // one lookup per meeting (two, not three), nothing dispatched.
+    const blind = (await createRule('admin', { actions: [{ type: 'create_task', title: `Việc không đọc được ${randomUUID().slice(0, 6)}` }] })).rule;
     const none = await sweep();
     expect(none).toMatchObject({ checked: 3, ruleLookups: 2, applied: 0, failures: 0 });
     expect(await tasksTitled(title)).toHaveLength(0);
@@ -304,6 +308,7 @@ suite('the overdue sweep of meeting action items (#7090, step 2b-sweep)', () => 
     expect(await tasksTitled(title)).toHaveLength(3);
     expect((await runsOf(rule.id)).filter((r) => r.status === 'applied')).toHaveLength(3);
     await exec('owner', 'projects.automation.rule.update', { projectId, ruleId: rule.id, enabled: false });
+    await exec('admin', 'projects.automation.rule.update', { projectId, ruleId: blind.id, enabled: false });
   });
 
   it('gives a date in Asia/Ho_Chi_Minh as today', () => {
