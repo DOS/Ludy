@@ -260,6 +260,7 @@ export const SIGN_FOLDER_TABLE = columns([
 
 export const SIGN_ENVELOPE_FOLDER_TABLE = columns([
   'org_id',
+  'id',
   'envelope_id',
   'folder_id',
   'assigned_by',
@@ -268,6 +269,7 @@ export const SIGN_ENVELOPE_FOLDER_TABLE = columns([
 
 export const SIGN_ENVELOPE_STAR_TABLE = columns([
   'org_id',
+  'id',
   'user_id',
   'envelope_id',
   'created_at',

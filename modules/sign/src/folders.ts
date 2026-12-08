@@ -392,6 +392,7 @@ export const signEnvelopeFolderSet = defineCommand({
       .select(['id', 'name'])
       .where('org_id', '=', ctx.orgId)
       .where('id', '=', input.folderId)
+      .forShare()
       .executeTakeFirst();
 
     if (!folder) {

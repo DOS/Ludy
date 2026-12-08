@@ -6886,6 +6886,7 @@ export interface SignEnvelopeDocumentTable {
 /** ludy_sign.envelope_folder */
 export interface SignEnvelopeFolderTable {
   org_id: string;
+  id: Generated<string>;
   envelope_id: string;
   folder_id: string;
   assigned_by: string | null;
@@ -6937,6 +6938,7 @@ export interface SignEnvelopePageTextTable {
 /** ludy_sign.envelope_star */
 export interface SignEnvelopeStarTable {
   org_id: string;
+  id: Generated<string>;
   user_id: string;
   envelope_id: string;
   created_at: ColumnType<Date, Date | string | undefined, Date | string>;
