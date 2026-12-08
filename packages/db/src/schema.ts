@@ -2441,6 +2441,9 @@ export const PROJECT_AUTOMATION_TRIGGER_EVENTS = [
   'task.overdue',
   'meeting.minutes_published',
   'meeting.action_item_overdue',
+  'goal.health_changed',
+  'cycle.started',
+  'milestone.completed',
 ] as const;
 export type ProjectAutomationTriggerEvent = (typeof PROJECT_AUTOMATION_TRIGGER_EVENTS)[number];
 
