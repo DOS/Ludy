@@ -38,8 +38,9 @@ const OTHER_PHRASES: readonly string[] = ['hen gap', 'hen hop', 'gap lai', 'gap 
 const PAPERWORK: readonly string[] = ['bien ban', 'minutes', 'notes', 'tai lieu', 'chuan bi', 'prepare'];
 // "họp" with the dot below, as a whole word, in the text as written (NFC, lower case).
 const HOP_DOT_BELOW = new RegExp(`(?:^|[^\\p{L}\\p{N}])h${String.fromCodePoint(0x1ecd)}p(?:[^\\p{L}\\p{N}]|$)`, 'u');
-// "giao ban" as whole words in the text as written: the letters of "ban" carry no accent, so "bản", "bàn" and "bán" (letters of their own) are not it.
-const GIAO_BAN = /(?:^|[^\p{L}\p{N}])giao[^\p{L}\p{N}]+ban(?:[^\p{L}\p{N}]|$)/u;
+// "giao ban" as whole words in the text as written: the letters of "ban" carry no accent, so "bản", "bàn" and "bán" (letters of their own) are not it. A combining mark counts as part of a word, like a letter:
+// a tone mark that cannot be composed with its letter ("n" and a hook above) stays a separate mark after NFC, and it must not end "ban" as a space would (#7585).
+const GIAO_BAN = /(?:^|[^\p{L}\p{N}\p{M}])giao[^\p{L}\p{N}\p{M}]+ban(?:[^\p{L}\p{N}\p{M}]|$)/u;
 
 /** Whether the words of an item (its title or its "when" words) name a meeting. See the notes above for what is and is not read as one. */
 export function nextMeetingWordIn(text: string): boolean {
