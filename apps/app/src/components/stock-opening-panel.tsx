@@ -9,7 +9,6 @@ import {
   STOCK_OPENING_MAX_LINES,
   vietnamToday,
   zStockOpeningQuantity,
-  zStockUnitCost,
   type StockItem,
   type StockWarehouse,
 } from '@ludy/kernel-contract';
@@ -22,10 +21,12 @@ import { Input } from '@ludy/ui/components/input';
 import { Label } from '@ludy/ui/components/label';
 import { NativeSelect, NativeSelectOption } from '@ludy/ui/components/native-select';
 import { TableCell, TableRow } from '@ludy/ui/components/table';
-import { DataTable, ErrorText, LoadError } from './ui.tsx';
+import { DateInput } from './date-input.tsx';
+import { DataTable, ErrorText, FieldError, LoadError, fieldControl } from './ui.tsx';
 import { useFormat } from '../i18n/provider.tsx';
 import { client, errorMessage, orpc, queryClient } from '../lib/api.ts';
 import { buildStockOpeningTemplate, parseStockOpeningSheet } from '../lib/stock-opening.ts';
+import { parseUnitCostInput, tidyUnitCostInput } from '../lib/stock-unit-cost.ts';
 import { XlsxError, readFirstSheet } from '../lib/xlsx.ts';
 
 const NUM = 'text-right tabular-nums';
@@ -35,14 +36,17 @@ interface DraftRow {
   itemId: string;
   quantity: string;
   unitCost: string;
+  // Set when the person has left the unit cost field once, so a half-typed amount is not called wrong while they type.
+  costBlurred?: boolean;
 }
 
 const newRow = (): DraftRow => ({ key: crypto.randomUUID(), itemId: '', quantity: '', unitCost: '' });
 
 function lineTotal(quantity: string, unitCost: string): string | null {
   const q = quantity.trim();
-  const c = unitCost.trim();
-  if (!zStockOpeningQuantity.safeParse(q).success || !zStockUnitCost.safeParse(c).success) return null;
+  // The unit cost is read as a person types an amount (32.832.000, 20,5): the decimal string is what is multiplied and sent (DESIGN.md 4.2).
+  const c = parseUnitCostInput(unitCost);
+  if (!zStockOpeningQuantity.safeParse(q).success || c === null) return null;
   const val = money(q).times(money(c)).toDecimalPlaces(4);
   return val.greaterThan(0) ? val.toFixed() : null;
 }
@@ -93,7 +97,7 @@ export function StockOpeningPanel({
         idempotencyKey,
         lines: rows
           .filter((r) => r.itemId !== '' || r.quantity.trim() !== '' || r.unitCost.trim() !== '')
-          .map((r) => ({ itemId: r.itemId, quantity: r.quantity.trim(), unitCost: r.unitCost.trim() })),
+          .map((r) => ({ itemId: r.itemId, quantity: r.quantity.trim(), unitCost: parseUnitCostInput(r.unitCost) ?? r.unitCost.trim() })),
       }),
     onSuccess: async () => {
       setOpen(false);
@@ -178,7 +182,7 @@ export function StockOpeningPanel({
           key: crypto.randomUUID(),
           itemId: eligible.id,
           quantity: row.quantity,
-          unitCost: row.unitCost,
+          unitCost: tidyUnitCostInput(row.unitCost),
         });
       }
       if (imported.length === 0) {
@@ -344,16 +348,15 @@ export function StockOpeningPanel({
             <div className="flex flex-wrap items-end gap-3">
               <div className="space-y-1">
                 <Label htmlFor="stock-opening-date">{t('openingDate')}</Label>
-                <Input
+                <DateInput
                   id="stock-opening-date"
-                  type="date"
-                  className="min-h-11 w-44"
+                  inputClassName="min-h-11"
+                  className="w-44"
                   value={effectiveDate}
-                  onChange={(e) => {
-                    setOpeningDate(e.target.value);
+                  onChange={(value) => {
+                    setOpeningDate(value);
                     resetDraftKey();
                   }}
-                  data-testid="stock-opening-date"
                 />
               </div>
             </div>
@@ -402,6 +405,8 @@ export function StockOpeningPanel({
             <DataTable head={[t('item'), t('quantity'), t('unitCost'), t('lineValue'), '']} numeric={[1, 2, 3]} stacked>
               {rows.map((row) => {
                 const val = lineTotal(row.quantity, row.unitCost);
+                // Wrong only after the person has left the field once; empty is not wrong, the row is just not ready.
+                const costError = row.costBlurred === true && row.unitCost.trim() !== '' && parseUnitCostInput(row.unitCost) === null;
                 return (
                   <TableRow key={row.key} data-testid="stock-opening-draft-row">
                     <TableCell data-label={t('item')}>
@@ -431,13 +436,17 @@ export function StockOpeningPanel({
                     </TableCell>
                     <TableCell data-label={t('unitCost')}>
                       <Input
+                        {...fieldControl(`stock-opening-cost-${row.key}`, { error: costError })}
                         aria-label={t('unitCost')}
                         className="min-h-11 text-right tabular-nums"
                         inputMode="decimal"
                         placeholder="0"
                         value={row.unitCost}
                         onChange={(e) => updateRow(row.key, { unitCost: e.target.value })}
+                        // Not through updateRow: leaving the field changes how the cost is written, not what it is, so the draft keeps its idempotency key.
+                        onBlur={() => setRows((prev) => prev.map((r) => (r.key === row.key ? { ...r, unitCost: tidyUnitCostInput(r.unitCost), costBlurred: true } : r)))}
                       />
+                      <FieldError id={`stock-opening-cost-${row.key}`}>{costError ? t('unitCostInvalid') : null}</FieldError>
                     </TableCell>
                     <TableCell data-label={t('lineValue')} className={NUM}>
                       {val ? f.money(val, 'VND') : '-'}

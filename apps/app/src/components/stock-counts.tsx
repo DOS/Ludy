@@ -15,9 +15,11 @@ import { Input } from '@ludy/ui/components/input';
 import { Label } from '@ludy/ui/components/label';
 import { NativeSelect, NativeSelectOption } from '@ludy/ui/components/native-select';
 import { TableCell, TableRow } from '@ludy/ui/components/table';
-import { DataTable, ErrorText, TableSkeleton } from './ui.tsx';
+import { DateInput } from './date-input.tsx';
+import { DataTable, ErrorText, FieldError, LoadError, TableSkeleton, fieldControl } from './ui.tsx';
 import { useFormat, useLocaleSetting } from '../i18n/provider.tsx';
 import { client, errorMessage, orpc, queryClient } from '../lib/api.ts';
+import { parseUnitCostInput, tidyUnitCostInput } from '../lib/stock-unit-cost.ts';
 
 const NUM = 'text-right tabular-nums';
 const refresh = () => queryClient.invalidateQueries({ queryKey: orpc.stock.key() });
@@ -51,6 +53,10 @@ function CountForm({
   const [note, setNote] = useState('');
   const [counted, setCounted] = useState<Record<string, string>>({});
   const [costs, setCosts] = useState<Record<string, string>>({});
+  // The items whose cost field was left once: a half-typed amount is not called wrong while it is typed.
+  const [costsLeft, setCostsLeft] = useState<Record<string, boolean>>({});
+  const costOk = (itemId: string) => (costs[itemId] ?? '').trim() === '' || parseUnitCostInput(costs[itemId] ?? '') !== null;
+  const costBad = (itemId: string) => costsLeft[itemId] === true && !costOk(itemId);
   const validDate = /^20[0-9]{2}-(?:0[1-9]|1[0-2])-(?:0[1-9]|[12][0-9]|3[01])$/.test(date);
   const preview = useQuery({
     ...orpc.stock.counts.preview.queryOptions({ input: { countDate: date, legalEntityId, ...(activeWarehouseId ? { warehouseId: activeWarehouseId } : {}) } }),
@@ -68,7 +74,7 @@ function CountForm({
         lines: lines.map((r) => ({
           itemId: r.itemId,
           countedQuantity: decimalOf(counted[r.itemId] ?? '', locale),
-          ...((costs[r.itemId] ?? '').trim() ? { unitCost: decimalOf(costs[r.itemId] ?? '', locale) } : {}),
+          ...((costs[r.itemId] ?? '').trim() ? { unitCost: parseUnitCostInput(costs[r.itemId] ?? '') ?? decimalOf(costs[r.itemId] ?? '', locale) } : {}),
         })),
       }),
     onSuccess: async () => {
@@ -111,7 +117,7 @@ function CountForm({
           )}
           <div className="space-y-1">
             <Label htmlFor="stock-count-date">{t('date')}</Label>
-            <Input id="stock-count-date" type="date" max={vietnamToday()} value={date} onChange={(e) => setDate(e.target.value)} />
+            <DateInput id="stock-count-date" max={vietnamToday()} className="w-44" value={date} onChange={setDate} />
           </div>
           <div className="space-y-1">
             <Label htmlFor="stock-count-norm">{t('norm')}</Label>
@@ -126,7 +132,7 @@ function CountForm({
         {preview.isPending && validDate ? (
           <TableSkeleton columns={5} />
         ) : preview.error ? (
-          <ErrorText>{errorMessage(preview.error)}</ErrorText>
+          <LoadError error={preview.error} refetch={preview.refetch} isFetching={preview.isFetching} />
         ) : (
           <DataTable head={[t('code'), t('name'), t('book'), t('counted'), t('unitCost')]} numeric={[2, 3, 4]}>
             {(preview.data ?? []).map((r) => (
@@ -147,6 +153,7 @@ function CountForm({
                 </TableCell>
                 <TableCell className="text-right">
                   <Input
+                    {...fieldControl(`stock-count-cost-${r.itemId}`, { error: costBad(r.itemId) })}
                     aria-label={`${t('unitCost')} ${r.code}`}
                     title={t('unitCostHint')}
                     placeholder={r.averageCost === null ? '' : f.money(r.averageCost, 'VND')}
@@ -154,7 +161,14 @@ function CountForm({
                     className="ml-auto w-28 text-right"
                     value={costs[r.itemId] ?? ''}
                     onChange={(e) => setCosts({ ...costs, [r.itemId]: e.target.value })}
+                    onBlur={() => {
+                      setCosts((prev) => ({ ...prev, [r.itemId]: tidyUnitCostInput(prev[r.itemId] ?? '') }));
+                      setCostsLeft((prev) => ({ ...prev, [r.itemId]: true }));
+                    }}
                   />
+                  <FieldError id={`stock-count-cost-${r.itemId}`} className="text-right">
+                    {costBad(r.itemId) ? t('unitCostInvalid') : null}
+                  </FieldError>
                 </TableCell>
               </TableRow>
             ))}
@@ -162,7 +176,7 @@ function CountForm({
         )}
         {create.error && <ErrorText>{errorMessage(create.error)}</ErrorText>}
         <div className="flex gap-2">
-          <Button type="submit" loading={create.isPending} disabled={create.isPending || lines.length === 0 || !validDate} data-testid="stock-count-save">
+          <Button type="submit" loading={create.isPending} disabled={create.isPending || lines.length === 0 || !validDate || !lines.every((r) => costOk(r.itemId))} data-testid="stock-count-save">
             {t('save')}
           </Button>
           <Button type="button" variant="ghost" onClick={onCancel} disabled={create.isPending}>
@@ -364,16 +378,18 @@ function CountCard({ count, canWrite, slug }: { count: StockCount; canWrite: boo
               {t('viewProposal')}
             </Link>{' '}
             {/* A proposal that was rejected leaves the count a draft: it can be sent again, under a new key. */}
-            <button
+            <Button
               type="button"
-              className="text-link underline"
+              variant="link"
+              size="sm"
+              className="h-auto p-0 text-link underline max-md:min-h-11"
               onClick={() => {
                 request.reset();
                 setIdempotencyKey(crypto.randomUUID());
               }}
             >
               {t('requestAgain')}
-            </button>
+            </Button>
           </AlertDescription>
         </Alert>
       ) : (
@@ -433,7 +449,7 @@ export function StockCounts({
       {counts.isPending ? (
         <TableSkeleton columns={6} />
       ) : counts.error ? (
-        <ErrorText>{errorMessage(counts.error)}</ErrorText>
+        <LoadError error={counts.error} refetch={counts.refetch} isFetching={counts.isFetching} />
       ) : counts.data.length === 0 ? (
         <p className="text-sm text-subtle-foreground">{t('empty')}</p>
       ) : (
