@@ -152,3 +152,40 @@ describe('proposeDealUpdate', () => {
     expect(seen).toHaveLength(0);
   });
 });
+
+describe('checkDealUpdate: what a part may not change of the minutes (#7184)', () => {
+  const FACTS_NO = { summary: 'Khách chưa đồng ý giá 15.000.000 đồng một tháng. Giao hàng thứ Sáu.', decisions: [], items: [] };
+  const checkNo = (answer: unknown, facts: DealUpdateFacts = FACTS_NO, deal = DEAL) => checkDealUpdate(raw(answer), { ...deal, facts });
+
+  it('drops a note that turns a negation of the minutes around, and keeps the faithful one', () => {
+    const flipped = checkNo({ nextStep: null, note: 'Khách đồng ý giá 15.000.000 đồng một tháng.' });
+    expect(flipped.note).toBeNull();
+    expect(flipped.dropped).toBe(1);
+    expect(checkNo({ nextStep: null, note: 'Khách chưa đồng ý giá 15.000.000 đồng một tháng.' }).note).not.toBeNull();
+  });
+
+  it('drops a part that names someone the minutes do not (the name of the prompt\'s own example included), and keeps one that names a person of the minutes', () => {
+    const minutes = { dealTitle: 'Hợp đồng cà phê', stageName: 'Đàm phán', facts: { summary: 'Trao đổi về hợp đồng cà phê.', decisions: [], items: [{ title: 'Gửi báo giá', who: 'Minh', when: '', whenDate: null }] } };
+    expect(checkDealUpdate(raw({ nextStep: { text: 'Gửi báo giá cho chị Lan', item: null }, note: null }), minutes).nextStep).toBeNull();
+    expect(checkDealUpdate(raw({ nextStep: { text: 'Gửi báo giá cho anh Minh', item: null }, note: null }), minutes).nextStep).not.toBeNull();
+  });
+
+  it('drops a part that writes a relative day, a weekday or a number in words that the minutes do not, and keeps the ones they write', () => {
+    const step = (text: string) => check({ nextStep: { text, item: null }, note: null }).nextStep;
+    expect(step('Gửi báo giá ngày mai')).toBeNull();
+    expect(step('Gửi báo giá vào thứ Hai')).toBeNull();
+    expect(step('Gửi báo giá vào thứ Sáu')).not.toBeNull();
+    // The minutes may write the weekday as a number: "thứ 6" is "thứ Sáu".
+    const spoken = { dealTitle: 'Hợp đồng cà phê', stageName: 'Đàm phán', facts: { summary: 'Hẹn gặp khách vào thứ 6.', decisions: [], items: [] } };
+    expect(checkDealUpdate(raw({ nextStep: { text: 'Gửi báo giá vào thứ Sáu', item: null }, note: null }), spoken).nextStep).not.toBeNull();
+    // And a weekday is refused even when the minutes write none.
+    const none = { dealTitle: 'Hợp đồng cà phê', stageName: 'Đàm phán', facts: { summary: 'Trao đổi về hợp đồng cà phê.', decisions: [], items: [] } };
+    expect(checkDealUpdate(raw({ nextStep: { text: 'Gửi báo giá vào thứ Sáu', item: null }, note: null }), none).nextStep).toBeNull();
+    expect(check({ nextStep: null, note: 'Hai bên giao thử trong hai tuần.' }).note).toBeNull();
+    expect(check({ nextStep: null, note: 'Hai bên giao thử trong 2 tuần.' }).note).not.toBeNull();
+  });
+
+  it('does not ask a next step for a negation: a task rightly comes from what is not done yet', () => {
+    expect(checkNo({ nextStep: { text: 'Gửi lại báo giá cho khách', item: null }, note: null }).nextStep).not.toBeNull();
+  });
+});
