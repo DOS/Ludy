@@ -3,13 +3,22 @@
 // item's `whenDate`; the words only choose which of those items is about a meeting.
 import { describe, expect, it } from 'vitest';
 import {
+  DEFAULT_WORKING_HOURS,
   NEXT_MEETING_CANDIDATES_MAX,
   NEXT_MEETING_DAYS_MAX,
+  NEXT_MEETING_FREE_DAYS_AHEAD,
+  NEXT_MEETING_FREE_DAYS_MAX,
+  NEXT_MEETING_TIME_ZONE,
   nextMeetingCandidates,
   nextMeetingDefaults,
+  nextMeetingFreeDays,
+  nextMeetingFreeRange,
   nextMeetingTitle,
   nextMeetingWordIn,
   zNextMeetingConfirm,
+  zNextMeetingStatus,
+  zonedInstant,
+  type WorkingHours,
 } from '../src/index.ts';
 
 const item = (title: string, whenDate: string | null, when = '') => ({ title, when, whenDate });
@@ -191,6 +200,106 @@ describe('nextMeetingTitle', () => {
     const emoji = nextMeetingTitle({ visibility: 'org', language: 'vi', title: '\u{1f600}'.repeat(300) });
     expect(emoji.length).toBeLessThanOrEqual(200);
     expect(/[\ud800-\udbff]$/u.test(emoji)).toBe(false);
+  });
+});
+
+// Free days of the recorder's own calendar (#7679). 2026-12-07 is a Monday; the default hours are Monday to Friday, 8:00 to 17:00, Vietnam time.
+describe('nextMeetingFreeDays', () => {
+  const vn = (day: string, minute: number): number => zonedInstant(NEXT_MEETING_TIME_ZONE, day, minute);
+  const monday = vn('2026-12-07', 10 * 60);
+  const base = { hours: DEFAULT_WORKING_HOURS, busy: [], now: monday, lengthMinutes: 60, preferredStartMinute: 9 * 60 } as const;
+  const free = (over: Partial<Parameters<typeof nextMeetingFreeDays>[0]> = {}, max?: number) => nextMeetingFreeDays({ ...base, ...over }, max);
+
+  it('offers the next three working days of an empty calendar, each at the time of the meeting, and never today', () => {
+    expect(free()).toEqual([
+      { day: '2026-12-08', startMinute: 540 },
+      { day: '2026-12-09', startMinute: 540 },
+      { day: '2026-12-10', startMinute: 540 },
+    ]);
+    expect(NEXT_MEETING_FREE_DAYS_MAX).toBe(3);
+    // Free later today, but a next meeting is offered from tomorrow.
+    expect(free().some((d) => d.day === '2026-12-07')).toBe(false);
+  });
+
+  it('takes the free slot nearest the time of the meeting on a busy day, and skips a day with none', () => {
+    const busy = [
+      { start: vn('2026-12-08', 8 * 60), end: vn('2026-12-08', 12 * 60) },
+      { start: vn('2026-12-09', 0), end: vn('2026-12-10', 0) },
+      // A day that is busy but for the last hour of the working day.
+      { start: vn('2026-12-10', 8 * 60), end: vn('2026-12-10', 16 * 60) },
+    ];
+    expect(free({ busy })).toEqual([
+      { day: '2026-12-08', startMinute: 12 * 60 },
+      { day: '2026-12-10', startMinute: 16 * 60 },
+      { day: '2026-12-11', startMinute: 540 },
+    ]);
+  });
+
+  it('puts a slot that only touches a busy block still free, and one that overlaps it by a minute not', () => {
+    const touching = [{ start: vn('2026-12-08', 9 * 60), end: vn('2026-12-08', 10 * 60) }];
+    expect(free({ busy: touching })[0]).toEqual({ day: '2026-12-08', startMinute: 10 * 60 });
+    // 8:00 to 9:00 is free before the block, and nearer to nine o'clock by nothing: the earlier of two equally near wins.
+    const lateStart = [{ start: vn('2026-12-08', 9 * 60 + 1), end: vn('2026-12-08', 10 * 60) }];
+    expect(free({ busy: lateStart })[0]).toEqual({ day: '2026-12-08', startMinute: 8 * 60 });
+  });
+
+  it('keeps to working days: no Saturday, no Sunday, no public holiday', () => {
+    // Thursday 2026-12-10: the next days are Friday, then Monday and Tuesday.
+    expect(free({ now: vn('2026-12-10', 10 * 60) }).map((d) => d.day)).toEqual(['2026-12-11', '2026-12-14', '2026-12-15']);
+    // Wednesday 2026-12-30: 1 January is a public holiday.
+    expect(free({ now: vn('2026-12-30', 10 * 60) }).map((d) => d.day)).toEqual(['2026-12-31', '2027-01-04', '2027-01-05']);
+  });
+
+  it('follows the saved working hours of the recorder, in any zone, and reads the day and the start in Vietnam', () => {
+    const wednesdays: WorkingHours = { timeZone: NEXT_MEETING_TIME_ZONE, windows: [{ weekday: 3, start: 14 * 60, end: 16 * 60 }] };
+    expect(free({ hours: wednesdays })).toEqual([
+      { day: '2026-12-09', startMinute: 14 * 60 },
+      { day: '2026-12-16', startMinute: 14 * 60 },
+    ]);
+    // Paris 9:00 to 17:00 in winter is 15:00 to 23:00 in Vietnam.
+    const paris: WorkingHours = { timeZone: 'Europe/Paris', windows: [1, 2, 3, 4, 5].map((weekday) => ({ weekday, start: 9 * 60, end: 17 * 60 })) };
+    expect(free({ hours: paris })[0]).toEqual({ day: '2026-12-08', startMinute: 15 * 60 });
+  });
+
+  it('gives none when the length does not fit a window, when a window is off the five-minute step, and when the whole range is busy', () => {
+    expect(free({ lengthMinutes: 240, hours: { timeZone: NEXT_MEETING_TIME_ZONE, windows: [{ weekday: 2, start: 8 * 60, end: 11 * 60 }] } })).toEqual([]);
+    // 8:03 to 10:00: every slot starts at 8:03 plus five minutes, never on the step the confirm takes.
+    expect(free({ hours: { timeZone: NEXT_MEETING_TIME_ZONE, windows: [{ weekday: 2, start: 8 * 60 + 3, end: 10 * 60 }] } })).toEqual([]);
+    const range = nextMeetingFreeRange(monday);
+    expect(free({ busy: [{ start: range.from - 1_000, end: range.to + 1_000 }] })).toEqual([]);
+    expect(free({ hours: { timeZone: NEXT_MEETING_TIME_ZONE, windows: [] } })).toEqual([]);
+  });
+
+  it('looks from tomorrow for fourteen days, and gives at most the asked number of days', () => {
+    expect(NEXT_MEETING_FREE_DAYS_AHEAD).toBe(14);
+    const range = nextMeetingFreeRange(monday);
+    expect(range.from).toBe(vn('2026-12-08', 0));
+    expect(range.to).toBe(vn('2026-12-22', 0));
+    // The fourteen days hold ten working days.
+    expect(free({}, NEXT_MEETING_FREE_DAYS_AHEAD).map((d) => d.day)).toEqual([
+      '2026-12-08', '2026-12-09', '2026-12-10', '2026-12-11', '2026-12-14', '2026-12-15', '2026-12-16', '2026-12-17', '2026-12-18', '2026-12-21',
+    ]);
+    expect(free({}, 1)).toHaveLength(1);
+    expect(free({}, 0)).toEqual([]);
+  });
+
+  it('takes the Vietnam day at 17:30 UTC, when it is already tomorrow there', () => {
+    // 2026-12-07 17:30 UTC is 2026-12-08 00:30 in Vietnam: "tomorrow" is 2026-12-09.
+    expect(free({ now: Date.UTC(2026, 11, 7, 17, 30) }).map((d) => d.day)).toEqual(['2026-12-09', '2026-12-10', '2026-12-11']);
+  });
+});
+
+describe('zNextMeetingStatus', () => {
+  const status = { meetingId: ID, candidates: [], suggestions: [], startMinute: 540, lengthMinutes: 60, title: 'Họp tiếp', agenda: [] };
+
+  it('holds at most three suggestions, each a day with the start of its slot', () => {
+    const one = { day: '2026-12-08', startMinute: 540, added: false };
+    expect(zNextMeetingStatus.safeParse({ ...status, suggestions: [one, one, one] }).success).toBe(true);
+    expect(zNextMeetingStatus.safeParse({ ...status, suggestions: [one, one, one, one] }).success).toBe(false);
+    expect(zNextMeetingStatus.safeParse({ ...status, suggestions: [{ ...one, startMinute: 1440 }] }).success).toBe(false);
+    expect(zNextMeetingStatus.safeParse({ ...status, suggestions: [{ ...one, itemTitle: 'x' }] }).success).toBe(false);
+    const { suggestions: _omit, ...without } = status;
+    expect(zNextMeetingStatus.safeParse(without).success).toBe(false);
   });
 });
 

@@ -8,7 +8,7 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vites
 import { createDb, createPool } from '@ludy/db';
 import { migrate, setRolePasswords } from '@ludy/db/migrate';
 import { createOrg, kernelCommands, kernelQueries, upsertIdentity } from '@ludy/kernel';
-import type { NextMeetingConfirmed, NextMeetingStatus } from '@ludy/kernel-contract';
+import { isVietnamHoliday, type NextMeetingConfirmed, type NextMeetingStatus } from '@ludy/kernel-contract';
 import { Runtime } from '@ludy/kernel-runtime';
 import { meetingsCommands, meetingsQueries } from '@ludy/mod-meetings';
 import { contextToken } from './invariant/fixtures/context-token.ts';
@@ -130,6 +130,7 @@ suite('the next meeting proposed from the minutes (#6186)', () => {
 
   beforeEach(async () => {
     await sqlAdmin('DELETE FROM ludy_kernel.calendar_event WHERE org_id = ANY($1::uuid[])', [[orgId, orgBId]]);
+    await sqlAdmin('DELETE FROM ludy_kernel.availability_rule WHERE org_id = ANY($1::uuid[])', [[orgId, orgBId]]);
     await sqlAdmin('DELETE FROM ludy_meetings.meeting WHERE org_id = ANY($1::uuid[])', [[orgId, orgBId]]);
   });
 
@@ -591,5 +592,138 @@ suite('the next meeting proposed from the minutes (#6186)', () => {
       expect(row).not.toContain('ppyy');
       expect(row).not.toContain('rrtt');
     }
+  });
+  // ---- Free days of the recorder's own calendar when no item gave a day (#7679). Working hours are saved for all seven days, 08:00 to 18:00, so the days offered do not depend on the weekday the suite runs on;
+  // the public holidays (which the booking pages skip too) are taken out of the expected days.
+  const everyDay = { timeZone: 'Asia/Ho_Chi_Minh', windows: [1, 2, 3, 4, 5, 6, 7].map((weekday) => ({ weekday, start: 8 * 60, end: 18 * 60 })) };
+  const saveHours = (who: string) => exec(who, 'kernel.calendar.hours.save', everyDay);
+  const workDays = (): string[] => Array.from({ length: 14 }, (_, i) => vnDay(i + 1)).filter((d) => !isVietnamHoliday(d));
+  const busy = (who: string, day: string, from: number, to: number) =>
+    exec<{ id: string }>(who, 'kernel.calendar.event.add', { startsAt: vnInstant(day, from), endsAt: vnInstant(day, to), timeZone: 'Asia/Ho_Chi_Minh', title: 'Việc bận', kind: 'manual' });
+  // Published minutes in which no item gives a day for a meeting.
+  async function minutesWithoutDay(): Promise<string> {
+    const id = await meeting('attendees');
+    await item(id, 'Gửi báo giá cho khách', null, { when: '' });
+    return id;
+  }
+  const auditRows = async (command: string): Promise<string[]> =>
+    (await sqlAdmin<{ row: string }>(`SELECT row_to_json(a)::text AS row FROM ludy_kernel.audit_event a WHERE a.org_id = $1 AND a.command = $2`, [orgId, command])).rows.map((r) => r.row);
+
+  it('offers up to three free days of the recorder\'s own calendar when no item gave a day, each at the start of its free slot, and writes nothing (#7679)', async () => {
+    const id = await minutesWithoutDay();
+    await saveHours('rec');
+    const days = workDays();
+    const s = await status('rec', id);
+    expect(s.candidates).toEqual([]);
+    expect(s.suggestions).toEqual(days.slice(0, 3).map((day) => ({ day, startMinute: 540, added: false })));
+    // The meeting's own length and the open items still come with it.
+    expect(s).toMatchObject({ lengthMinutes: 60, agenda: ['Gửi báo giá cho khách'] });
+    expect(await blocks('rec')).toEqual([]);
+    // A busy morning moves the first day's slot to noon (the nearest free start to nine o'clock); a day busy all day is left out and the next one comes in.
+    await busy('rec', days[0]!, 8 * 60, 12 * 60);
+    await busy('rec', days[1]!, 0, 24 * 60);
+    expect((await status('rec', id)).suggestions).toEqual([
+      { day: days[0], startMinute: 12 * 60, added: false },
+      { day: days[2], startMinute: 540, added: false },
+      { day: days[3], startMinute: 540, added: false },
+    ]);
+  });
+
+  it('leaves the card as it was with no saved working hours, with no free slot in the next two weeks, and with no published minutes (#7679)', async () => {
+    const id = await minutesWithoutDay();
+    // No working hours saved: no calendar of the recorder's own to read, so no day is made up from the defaults.
+    expect(await status('rec', id)).toMatchObject({ candidates: [], suggestions: [] });
+    // Hours saved, but every day of the next fourteen is taken (one block from the start of tomorrow, thirteen days long).
+    await saveHours('rec');
+    await busy('rec', vnDay(1), 0, 14 * 24 * 60);
+    expect(await status('rec', id)).toMatchObject({ candidates: [], suggestions: [], agenda: [] });
+    // Published minutes are needed too: with only a draft nothing is offered.
+    const draftOnly = await meeting('attendees');
+    await item(draftOnly, 'Gửi báo giá', null, { stage: 'draft' });
+    await sqlAdmin('DELETE FROM ludy_kernel.calendar_event WHERE org_id = $1', [orgId]);
+    expect(await status('rec', draftOnly)).toMatchObject({ candidates: [], suggestions: [] });
+    expect((await status('rec', id)).suggestions).toHaveLength(3);
+  });
+
+  it('offers only the days of the minutes when an item gave one, and no free day beside them (#7679)', async () => {
+    const id = await meeting('attendees');
+    const day = vnDay(7);
+    await item(id, 'Họp lại với khách A', day);
+    await saveHours('rec');
+    const s = await status('rec', id);
+    expect(s.candidates.map((c) => c.day)).toEqual([day]);
+    expect(s.suggestions).toEqual([]);
+    // A free day that no item gave is refused at the click, whatever the calendar says.
+    expect(await refuses(confirm('rec', id, workDays()[0] as string))).toBe('NEXT_MEETING_DATE_INVALID');
+    expect(await blocks('rec')).toEqual([]);
+  });
+
+  it('reads the recorder\'s calendar and nobody else\'s: another member\'s hours and busy time change nothing, and a reader is offered nothing (#7679)', async () => {
+    const id = await meeting('attendees', ['lan']);
+    await item(id, 'Gửi báo giá cho khách', null, { when: '' });
+    const days = workDays();
+    // Lan, a reader, has hours of her own and a calendar blocked for the whole fortnight; the recorder has hours and one busy morning.
+    await saveHours('lan');
+    await busy('lan', vnDay(1), 0, 14 * 24 * 60);
+    await saveHours('rec');
+    await busy('rec', days[0]!, 8 * 60, 12 * 60);
+    expect((await status('rec', id)).suggestions.map((d) => d.day)).toEqual(days.slice(0, 3));
+    expect((await status('rec', id)).suggestions[0]).toMatchObject({ day: days[0], startMinute: 12 * 60 });
+    // The reader is offered nothing, even though her own calendar is saved, and cannot add a block from a suggested day.
+    expect(await status('lan', id)).toMatchObject({ candidates: [], suggestions: [] });
+    expect(await refuses(confirm('lan', id, days[1] as string))).toBe('FORBIDDEN');
+    // The other way round: the recorder has no saved hours and the reader has, so the recorder is offered nothing (the reader's hours are not borrowed).
+    await sqlAdmin('DELETE FROM ludy_kernel.availability_rule WHERE org_id = $1 AND user_id = $2', [orgId, users.rec]);
+    expect((await status('rec', id)).suggestions).toEqual([]);
+    expect(await refuses(confirm('rec', id, days[1] as string))).toBe('NEXT_MEETING_DATE_INVALID');
+    expect((await blocks('lan')).filter((b) => b.title === 'Họp tiếp')).toEqual([]);
+  });
+
+  it('adds one block on a suggested day at the time the recorder chose, only when that time is clear, and a repeat adds none (#7679)', async () => {
+    const id = await minutesWithoutDay();
+    await saveHours('rec');
+    const [first, second] = workDays() as [string, string];
+    await busy('rec', first, 10 * 60 + 15, 11 * 60);
+    // 10:00 to 10:45 runs into the busy block: refused, and nothing is added.
+    expect(await refuses(confirm('rec', id, first))).toBe('NEXT_MEETING_SLOT_BUSY');
+    expect((await blocks('rec')).filter((b) => b.title === 'Họp tiếp')).toEqual([]);
+    const before = new Set(await auditRows('meetings.next.confirm'));
+    const added = await confirm('rec', id, first, { startMinute: 12 * 60 });
+    expect(added).toMatchObject({ day: first, alreadyAdded: false, startsAt: vnInstant(first, 12 * 60), endsAt: vnInstant(first, 12 * 60 + 45) });
+    const mine = (await blocks('rec')).filter((b) => b.title === 'Họp tiếp');
+    expect(mine).toHaveLength(1);
+    expect(mine[0]).toMatchObject({ id: added.eventId, kind: 'manual', status: 'active' });
+    // The audit row says the day came from the calendar, with ids only.
+    const audits = (await auditRows('meetings.next.confirm')).filter((row) => !before.has(row));
+    expect(audits).toHaveLength(1);
+    expect(audits[0]).toMatch(/"daySource":\s*"calendar"/u);
+    expect(audits[0]).not.toContain('Gửi báo giá');
+    // The same click again: the block is found, and the busy time it made is not held against it.
+    expect(await confirm('rec', id, first, { startMinute: 12 * 60 })).toMatchObject({ eventId: added.eventId, alreadyAdded: true });
+    expect((await blocks('rec')).filter((b) => b.title === 'Họp tiếp')).toHaveLength(1);
+    // The card marks the day.
+    expect((await status('rec', id)).suggestions.find((d) => d.day === first)).toMatchObject({ added: true });
+    // Another day, at the time of its own free slot, is a second block.
+    expect((await confirm('rec', id, second, { startMinute: 540 })).alreadyAdded).toBe(false);
+    expect((await blocks('rec')).filter((b) => b.title === 'Họp tiếp')).toHaveLength(2);
+  });
+
+  it('refuses a day that is not free for the chosen length, today, a day past the fortnight and a date that does not exist, and leaves no block (#7679)', async () => {
+    const id = await minutesWithoutDay();
+    await saveHours('rec');
+    const days = workDays();
+    // A day busy until 17:30 holds only a half hour: free for 30 minutes at 17:30, not for 45.
+    await busy('rec', days[0]!, 8 * 60, 17 * 60 + 30);
+    expect(await refuses(confirm('rec', id, days[0] as string, { startMinute: 17 * 60 + 30 }))).toBe('NEXT_MEETING_DATE_INVALID');
+    expect((await confirm('rec', id, days[0] as string, { startMinute: 17 * 60 + 30, lengthMinutes: 30 })).alreadyAdded).toBe(false);
+    // A day taken whole, today, a day past the fortnight, a day in the past, and dates that do not exist.
+    await busy('rec', days[1]!, 0, 24 * 60);
+    for (const typed of [days[1] as string, vnDay(0), vnDay(-1), vnDay(15), vnDay(40), '2026-02-30']) {
+      expect(await refuses(confirm('rec', id, typed)), typed).toBe('NEXT_MEETING_DATE_INVALID');
+    }
+    expect((await blocks('rec')).filter((b) => b.title === 'Họp tiếp')).toHaveLength(1);
+    // A published minute is needed here too.
+    await sqlAdmin(`UPDATE ludy_meetings.action_item SET stage = 'draft' WHERE org_id = $1 AND meeting_id = $2`, [orgId, id]);
+    expect(await refuses(confirm('rec', id, days[2] as string))).toBe('NEXT_MEETING_NO_MINUTES');
   });
 });
