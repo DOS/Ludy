@@ -26359,7 +26359,7 @@ export const en = {
       PORTAL_FEEDBACK_NOT_FOUND: 'This client feedback item was not found.',
       PORTAL_UPDATE_ALREADY_PUBLISHED: 'This status update has already been published.',
       PORTAL_UPDATE_SOURCE_GONE: 'The meeting this draft was made from was deleted or edited, so its text was removed. Write the text again before publishing.',
-      TIME_ZONE_NOT_SERVED: "The morning notice cannot be sent in your device's time zone yet, so it was not turned on; set the device to a common time zone near you and try again",
+      TIME_ZONE_NOT_SERVED: "The notice cannot be sent in your device's time zone yet, so it was not turned on; set the device to a common time zone near you and try again",
       PORTAL_UPDATE_LIMIT_REACHED: 'This client portal link has reached the maximum number of status updates.',
       PORTAL_UPDATE_NOT_FOUND: 'This client portal status update was not found.',
       BOOKING_LINK_NOT_FOUND: 'This link no longer works.',
