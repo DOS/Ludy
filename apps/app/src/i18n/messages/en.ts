@@ -30670,12 +30670,16 @@ export const en = {
         },
         queue_wake: 'Queue an ID-only MCP agent wake from an automation rule',
         queue_webhook: 'Queue an outbound HTTPS webhook delivery from an automation rule',
+        recommendations: 'Read tailored automation rule recommendations from live project signals',
         simulate: 'Simulate a project automation rule against open tasks (read-only dry run)',
         rule: {
           create: 'Create a project automation rule',
           delete: 'Delete a project automation rule',
           list: 'List automation rules of a project',
           update: 'Update or toggle a project automation rule',
+        },
+        run: {
+          retry: 'Retry a failed or deferred-locked project automation execution run',
         },
         runs: {
           list: 'List recent execution logs of project automation rules',

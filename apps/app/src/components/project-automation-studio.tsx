@@ -2687,13 +2687,16 @@ export function ProjectAutomationStudio({
                   !isProjectAutomationMeetingTrigger(run.triggerEvent);
                 const isRetrying = retryingRunId === run.id && retryRun.isPending;
                 const isExpanded = Boolean(expandedRunIds[run.id]);
-                const detailActions = Array.isArray(run.detail.actions)
+                const detailActions = Array.isArray(run.detail?.actions)
                   ? run.detail.actions.filter((a): a is string => typeof a === 'string')
                   : [];
-                const detailReason = typeof run.detail.reason === 'string' ? run.detail.reason : null;
+                const detailReason = typeof run.detail?.reason === 'string' ? run.detail.reason : null;
                 const detailRetryAttempt =
-                  typeof run.detail.retryAttempt === 'number' ? run.detail.retryAttempt : null;
-                const hasDetail = detailActions.length > 0 || detailReason !== null || Object.keys(run.detail).length > 0;
+                  typeof run.detail?.retryAttempt === 'number' ? run.detail.retryAttempt : null;
+                const hasDetail =
+                  detailActions.length > 0 ||
+                  detailReason !== null ||
+                  Boolean(run.detail && Object.keys(run.detail).length > 0);
 
                 return (
                   <li

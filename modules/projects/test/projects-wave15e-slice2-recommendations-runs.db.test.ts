@@ -32,8 +32,10 @@ const suite = ADMIN ? describe : describe.skip;
 suite('Projects Wave 15E Slice 2: Recommendations, Rule Health & Filterable Run Inspector (#7478)', () => {
   const dbName = `ludy_test_proj_w15e_s2_${Date.now()}_${Math.floor(Math.random() * 1e6)}`;
   let appPool: Pool | undefined;
+  let workerPool: Pool | undefined;
   let db: Db;
   let rt: Runtime;
+  let workerRt: Runtime;
 
   const asUser = (userId: string) => ({ type: 'user' as const, userId, aal: 'aal1' as const, sessionId: randomUUID() });
   const asMfa = (userId: string) => ({
@@ -79,23 +81,31 @@ suite('Projects Wave 15E Slice 2: Recommendations, Rule Health & Filterable Run 
     const adminUrl = base.toString();
 
     await migrate({ adminUrl, dir: MIGRATIONS });
-    await setRolePasswords(adminUrl, { ludy_app: 'proj-w15e-s2-app-pw' });
+    await setRolePasswords(adminUrl, { ludy_app: 'proj-w15e-s2-app-pw', ludy_worker: 'proj-w15e-s2-worker-pw' });
 
     const appUrl = new URL(adminUrl);
     appUrl.username = 'ludy_app';
     appUrl.password = 'proj-w15e-s2-app-pw';
+    const workerUrl = new URL(adminUrl);
+    workerUrl.username = 'ludy_worker';
+    workerUrl.password = 'proj-w15e-s2-worker-pw';
 
     appPool = createPool({ connectionString: appUrl.toString(), max: 6 });
+    workerPool = createPool({ connectionString: workerUrl.toString(), max: 2 });
     const manifests = [kernelManifest.tables, projectsManifest.tables];
     db = createDb(appPool);
     rt = new Runtime(db, { manifests, stepUp: 'required' }).register({
       commands: [...kernelCommands, ...projectsCommands],
       queries: [...kernelQueries({ inboundDomain: null }), ...projectsQueries],
     });
+    workerRt = new Runtime(createDb(workerPool), { manifests }).register({
+      commands: [...kernelCommands, ...projectsCommands],
+      queries: [...kernelQueries({ inboundDomain: null }), ...projectsQueries],
+    });
   }, 120_000);
 
   afterAll(async () => {
-    await Promise.allSettled([appPool?.end()]);
+    await Promise.allSettled([appPool?.end(), workerPool?.end()]);
     if (!ADMIN) return;
     const root = createPool({ connectionString: ADMIN, max: 1 });
     try {
@@ -249,7 +259,7 @@ suite('Projects Wave 15E Slice 2: Recommendations, Rule Health & Filterable Run 
     );
 
     // Dispatch failing rule, applied rule, and meeting rule via system actor.
-    await rt.execute<ProjectAutomationDispatchResult>(
+    await workerRt.execute<ProjectAutomationDispatchResult>(
       'projects.automation.dispatch',
       {
         projectId,
@@ -259,7 +269,7 @@ suite('Projects Wave 15E Slice 2: Recommendations, Rule Health & Filterable Run 
       },
       { actor: asSystem(), orgId: org.orgId, idempotencyKey: randomUUID() },
     );
-    await rt.execute<ProjectAutomationDispatchResult>(
+    await workerRt.execute<ProjectAutomationDispatchResult>(
       'projects.automation.dispatch',
       {
         projectId,
@@ -269,7 +279,7 @@ suite('Projects Wave 15E Slice 2: Recommendations, Rule Health & Filterable Run 
       },
       { actor: asSystem(), orgId: org.orgId, idempotencyKey: randomUUID() },
     );
-    await rt.execute<ProjectAutomationDispatchResult>(
+    await workerRt.execute<ProjectAutomationDispatchResult>(
       'projects.automation.dispatch',
       {
         projectId,
@@ -404,7 +414,7 @@ suite('Projects Wave 15E Slice 2: Recommendations, Rule Health & Filterable Run 
         enabled: true,
       },
     );
-    await rt.execute<ProjectAutomationDispatchResult>(
+    await workerRt.execute<ProjectAutomationDispatchResult>(
       'projects.automation.dispatch',
       {
         projectId,

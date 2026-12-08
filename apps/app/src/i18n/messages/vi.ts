@@ -30674,12 +30674,16 @@ export const vi = {
         },
         queue_wake: 'Xếp hàng đánh thức tác tử MCP chỉ chứa mã định danh từ quy tắc',
         queue_webhook: 'Xếp hàng gọi webhook HTTPS ra ngoài từ quy tắc tự động hóa',
+        recommendations: 'Đọc các gợi ý quy tắc tự động hóa phù hợp theo dữ liệu dự án',
         simulate: 'Chạy thử quy tắc tự động hóa trên các công việc đang mở (chỉ đọc, không thay đổi dữ liệu)',
         rule: {
           create: 'Tạo một quy tắc tự động hóa cho dự án',
           delete: 'Xóa một quy tắc tự động hóa của dự án',
           list: 'Xem danh sách quy tắc tự động hóa của dự án',
           update: 'Cập nhật hoặc bật tắt quy tắc tự động hóa của dự án',
+        },
+        run: {
+          retry: 'Chạy lại một lượt thực thi quy tắc tự động hóa bị lỗi hoặc hoãn do khóa',
         },
         runs: {
           list: 'Xem nhật ký các lượt chạy quy tắc tự động hóa dự án',

@@ -372,6 +372,7 @@ describe('@ludy/mod-projects (#2591)', () => {
         command.name === 'projects.automation.proposal.approve' ||
         command.name === 'projects.automation.queue_wake' ||
         command.name === 'projects.automation.queue_webhook' ||
+        command.name === 'projects.automation.run.retry' ||
         command.name === 'projects.weekly_status.send_mail' ||
         command.name === 'projects.roadmap.announcement.send_notifications' ||
         command.name === 'projects.github.binding.save' ||

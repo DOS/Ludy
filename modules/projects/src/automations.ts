@@ -1142,25 +1142,34 @@ export const projectAutomationRulesList = defineQuery({
         last_run_status: string | null;
         recent_failed_count: number;
       }>`
-        WITH ranked AS (
-          SELECT rule_id,
-                 status,
-                 created_at,
-                 pg_catalog.row_number() OVER (PARTITION BY rule_id ORDER BY created_at DESC, id DESC) AS rn
+        WITH latest AS (
+          SELECT DISTINCT ON (rule_id)
+                 rule_id,
+                 created_at AS last_run_at,
+                 status AS last_run_status
             FROM ludy_projects.project_automation_run
            WHERE org_id = ${ctx.orgId}::uuid
              AND project_id = ${project.id}::uuid
              AND rule_id = ANY(${ruleIds}::uuid[])
+           ORDER BY rule_id, created_at DESC, id DESC
+        ),
+        failed_counts AS (
+          SELECT rule_id,
+                 pg_catalog.count(*)::int AS recent_failed_count
+            FROM ludy_projects.project_automation_run
+           WHERE org_id = ${ctx.orgId}::uuid
+             AND project_id = ${project.id}::uuid
+             AND rule_id = ANY(${ruleIds}::uuid[])
+             AND status = 'failed'
+             AND created_at >= ${sevenDaysAgo}::timestamptz
+           GROUP BY rule_id
         )
-        SELECT rule_id,
-               pg_catalog.max(CASE WHEN rn = 1 THEN created_at END) AS last_run_at,
-               pg_catalog.max(CASE WHEN rn = 1 THEN status END) AS last_run_status,
-               pg_catalog.count(*) FILTER (
-                 WHERE status = 'failed'
-                   AND created_at >= ${sevenDaysAgo}::timestamptz
-               )::int AS recent_failed_count
-          FROM ranked
-         GROUP BY rule_id`.execute(ctx.trx);
+        SELECT l.rule_id,
+               l.last_run_at,
+               l.last_run_status,
+               pg_catalog.coalesce(f.recent_failed_count, 0)::int AS recent_failed_count
+          FROM latest l
+          LEFT JOIN failed_counts f ON f.rule_id = l.rule_id`.execute(ctx.trx);
 
       for (const h of healthRows) {
         healthByRuleId.set(h.rule_id, {
@@ -3470,8 +3479,8 @@ export const projectAutomationDispatch = defineCommand({
 export const projectAutomationRunRetry = defineCommand({
   name: 'projects.automation.run.retry',
   input: zProjectAutomationRunRetryFields,
-  risk: 'R1',
-  sideEffect: 'internal',
+  risk: 'R2',
+  sideEffect: 'external',
   access: WRITERS,
   // Re-dispatches the rule through executeProjectAutomationDispatch across project_automation_run, project_automation_proposal, project_task, and ludy_kernel.task.
   target: projectTarget,
