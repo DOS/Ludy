@@ -73,6 +73,7 @@ export {
   ReturningApplicantBadge,
   ReturningApplicantHistoryPanel,
 };
+import { DateInput, datesBlockSave } from '../components/date-input.tsx';
 import { DataTable, Empty, ErrorText, PageHeader, TableSkeleton } from '../components/ui.tsx';
 import { useFormat } from '../i18n/provider.tsx';
 import { client, errorMessage, isStepUpRequired, orpc, queryClient } from '../lib/api.ts';
@@ -608,7 +609,7 @@ export function CandidateForm({
   });
 
   return (
-    <Card className="mb-6 block p-4" data-testid="hr-candidate-form">
+    <Card className="mb-6 block p-4" data-testid="hr-candidate-form" data-date-block>
       <div className="mb-3 flex items-center justify-between">
         <div className="flex items-center gap-2">
           <h2 className="text-base font-medium text-foreground">{candidate ? t('candidateForm.editTitle') : t('candidateForm.newTitle')}</h2>
@@ -733,7 +734,7 @@ export function CandidateForm({
         </div>
         <div className="space-y-1">
           <Label htmlFor="hr-cand-start">{t('fields.plannedStartOn')}</Label>
-          <Input id="hr-cand-start" type="date" value={plannedStartOn} onChange={(e) => setPlannedStartOn(e.target.value)} />
+          <DateInput id="hr-cand-start" value={plannedStartOn} onChange={(v) => setPlannedStartOn(v)} />
         </div>
         <div className="space-y-1">
           <Label htmlFor="hr-cand-skills">{t('fields.matchedSkills')}</Label>
@@ -784,7 +785,7 @@ export function CandidateForm({
       </div>
       {save.error && <ErrorText>{errorMessage(save.error)}</ErrorText>}
       <div className="mt-4 flex gap-2">
-        <Button loading={save.isPending} disabled={!canSave} onClick={() => save.mutate()} data-testid="hr-candidate-save">
+        <Button loading={save.isPending} disabled={!canSave} onClick={(ev) => { if (!datesBlockSave(ev.currentTarget)) save.mutate(); }} data-testid="hr-candidate-save">
           {t('save')}
         </Button>
         <Button variant="ghost" onClick={onClose}>
@@ -1326,12 +1327,12 @@ export function HireCandidatePanel({
     draft.effectiveFrom.trim() !== '' && WAGE_RE.test(draft.baseWage.trim()) && fixedTermValid && (!needsOverride || draft.allowDirectHire);
 
   return (
-    <section className="mt-4 border-t pt-4" data-testid="hr-hire-panel">
+    <section className="mt-4 border-t pt-4" data-testid="hr-hire-panel" data-date-block>
       <h3 className="mb-2 text-sm font-medium text-foreground">{t('hire.title')}</h3>
       <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
         <div className="space-y-1">
           <Label htmlFor="hr-hire-date">{t('fields.plannedStartOn')}</Label>
-          <Input id="hr-hire-date" type="date" value={draft.effectiveFrom} onChange={(e) => updateField('effectiveFrom', e.target.value)} />
+          <DateInput id="hr-hire-date" value={draft.effectiveFrom} onChange={(v) => updateField('effectiveFrom', v)} />
         </div>
         <div className="space-y-1">
           <Label htmlFor="hr-hire-wage">{t('fields.agreedWage')}</Label>
@@ -1365,12 +1366,11 @@ export function HireCandidatePanel({
             </div>
             <div className="space-y-1">
               <Label htmlFor="hr-hire-contract-end">{t('fields.contractEndOn')}</Label>
-              <Input
+              <DateInput
                 id="hr-hire-contract-end"
                 data-testid="hr-hire-contract-end"
-                type="date"
                 value={draft.contractEndOn}
-                onChange={(e) => updateField('contractEndOn', e.target.value)}
+                onChange={(v) => updateField('contractEndOn', v)}
               />
             </div>
           </>
@@ -1424,7 +1424,7 @@ export function HireCandidatePanel({
       )}
       {hire.error && <ErrorText>{errorMessage(hire.error)}</ErrorText>}
       <div className="mt-3">
-        <Button loading={hire.isPending} disabled={!canSubmit} onClick={() => hire.mutate()} data-testid="hr-candidate-hire">
+        <Button loading={hire.isPending} disabled={!canSubmit} onClick={(ev) => { if (!datesBlockSave(ev.currentTarget)) hire.mutate(); }} data-testid="hr-candidate-hire">
           {t('hire.submit')}
         </Button>
       </div>
