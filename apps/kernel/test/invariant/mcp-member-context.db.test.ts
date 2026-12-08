@@ -2,7 +2,8 @@
 // The sealed context of a member-bound MCP grant and its fail-closed catalog, pinned before they exist (ADR-0051 decision 2, ADR-0049; design note on #2975, slice 3, step 3b).
 // Every case holds now and keeps holding when the feature lands, so this file passes today and bites the moment the migration does:
 // - the catalog `ludy_kernel.mcp_member_table` (once it exists) is read-only data a migration fills: mode 'read' only, no login role can write it, every row names a table that
-//   exists and carries a policy that reads `ctx_acting_user_id()`, and every policy that reads that helper is listed in this catalog or in `member_vy_table` (never in neither);
+//   exists, and every policy that reads `ctx_acting_user_id()` is on a table of this catalog or of `member_vy_table` (never in neither); a table opts in to a member grant by a catalog row AND a
+//   policy that reads the sealed member (`ctx_mcp_member_id()`), and by nothing else but the two mail tables of #3858 (#7647 step 0 pins both ways, so the first private tool changes no test);
 // - the entry `ludy_kernel.enter_mcp_member_context(org, grant)` (once it exists) is executable by the API's login alone, pins its search path, and refuses an org and a grant that
 //   are not a live member grant (nothing is entered for a made-up id);
 // - until then no policy outside the Vy catalog reads the helper, which is what keeps every private table closed to anything but a user's own context.
@@ -66,7 +67,7 @@ suite('the sealed context of a member-bound MCP grant and its catalog (#2975, sl
 
   const POLICY_TEXT = `coalesce(pg_get_expr(p.polqual, p.polrelid), '') || ' ' || coalesce(pg_get_expr(p.polwithcheck, p.polrelid), '')`;
 
-  it('reads the helper ctx_acting_user_id() only in policies of a listed table: the Vy catalog now, the Vy or the MCP catalog once there is one', async () => {
+  it('reads the helper ctx_acting_user_id() only in policies of a listed table: the Vy catalog, or the MCP catalog once it has rows', async () => {
     await admin(async (c) => {
       const used = (
         await c.query(
@@ -81,8 +82,28 @@ suite('the sealed context of a member-bound MCP grant and its catalog (#2975, sl
         ? (await c.query(`SELECT table_name FROM ludy_kernel.mcp_member_table`)).rows.map((r: { table_name: string }) => r.table_name)
         : [];
       expect(used.filter((t: string) => !vy.includes(t) && !mcp.includes(t)), 'a table that reads the helper and is in no catalog').toEqual([]);
-      // No catalog row without a policy that uses the helper: a listed table is one that really opted in.
-      expect(mcp.filter((t: string) => !used.includes(t)), 'an MCP catalog row with no policy that reads the helper').toEqual([]);
+    });
+  });
+
+  // The sealed member of a member grant is read by `ctx_mcp_member_id()`, directly or through a definer helper named `*_mcp_member_*` (as `conversation_access_mcp_member` is). A table opts in by a
+  // policy that reads it AND a row in `mcp_member_table`, never by one of the two alone (step 0 of #7647: this holds with the catalog empty, as now, and with the private tools' rows once they land).
+  it('opts a table in to a member grant by both a catalog row and a policy that reads the sealed member, and by nothing else but the two mail tables pinned since #3858', async () => {
+    await admin(async (c) => {
+      const readers = (
+        await c.query(
+          `SELECT DISTINCT format('%I.%I', n.nspname, r.relname) AS t
+           FROM pg_policy p JOIN pg_class r ON r.oid = p.polrelid JOIN pg_namespace n ON n.oid = r.relnamespace
+           WHERE ${POLICY_TEXT} ~* '(ctx_mcp_member_id|[a-z_]+_mcp_member[a-z_]*\\()'`,
+        )
+      ).rows.map((r: { t: string }) => r.t);
+      const mcpExists = (await c.query(`SELECT to_regclass('ludy_kernel.mcp_member_table') IS NOT NULL AS ok`)).rows[0].ok as boolean;
+      const catalog = mcpExists
+        ? (await c.query(`SELECT table_name FROM ludy_kernel.mcp_member_table`)).rows.map((r: { table_name: string }) => r.table_name)
+        : [];
+      // Org tables a member grant reads by the member's own rights, with no catalog row (20270119100000: the conversation and its messages); no other table is let in this way.
+      const mail = ['ludy_kernel.conversation', 'ludy_kernel.conversation_message'];
+      expect(readers.filter((t: string) => !catalog.includes(t) && !mail.includes(t)), 'a table with a policy that reads the sealed member and no catalog row').toEqual([]);
+      expect(catalog.filter((t: string) => !readers.includes(t)), 'a catalog row with no policy that reads the sealed member').toEqual([]);
     });
   });
 

@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // The MCP tool catalog as a reviewable snapshot (#7277, plan crove-os-kernel.md section 4.15 "CI snapshots every tool schema"):
-// for three kinds of grant, every tool a client is offered with its module, write scope, annotations and the hashes of its
+// for four kinds of grant, every tool a client is offered with its module, write scope, annotations and the hashes of its
 // input and output schemas, plus the names of its input properties. The test compares it with
 // fixtures/mcp-tool-catalog.json; after a change to a tool on purpose, regenerate that file with
 //   node apps/kernel/test/mcp-tool-catalog-snapshot.ts
@@ -25,7 +25,7 @@ export interface CatalogEntry {
   outputSchemaSha256: string;
 }
 
-export const GRANT_PROFILES = ['company_read', 'company_all_scopes', 'member_bound'] as const;
+export const GRANT_PROFILES = ['company_read', 'company_all_scopes', 'member_bound', 'member_private'] as const;
 export type GrantProfile = (typeof GRANT_PROFILES)[number];
 
 function actorOf(profile: GrantProfile): UserActor {
@@ -34,7 +34,10 @@ function actorOf(profile: GrantProfile): UserActor {
       ? { kind: 'company' as const, scopes: [MCP_SCOPE] as string[] }
       : profile === 'company_all_scopes'
         ? { kind: 'company' as const, scopes: [...MCP_OFFERED_SCOPES] as string[] }
-        : { kind: 'member' as const, scopes: [MCP_SCOPE] as string[] };
+        : profile === 'member_bound'
+          ? { kind: 'member' as const, scopes: [MCP_SCOPE] as string[] }
+          : // A member grant that also holds the private scope (#7647): the tools of the member's own tasks, notes and meetings are offered to this one alone.
+            { kind: 'member' as const, scopes: [MCP_SCOPE, 'ludy.member.read'] as string[] };
   return { type: 'user', userId: 'u-catalog', aal: 'aal1', mcp: { grantId: 'g-catalog', clientId: 'c-catalog', clientName: 'Catalog', ...mcp } } as UserActor;
 }
 
