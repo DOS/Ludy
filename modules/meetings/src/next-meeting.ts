@@ -5,7 +5,7 @@
 //                         own), the title the block would carry and the still-open published items as an agenda. Empty for anyone else, and when nothing qualifies. A read: nothing is stored.
 // meetings.next.confirm   the recorder's click. Holds the meeting, re-reads the published items (an item redacted or unpublished since the card was shown no longer gives a day), allows only a day that is still
 //                         one of them, and runs the existing kernel.calendar.event.add for the recorder: one `manual` block on their own Ludy calendar. No attendee, no invite, no Google or Outlook write, no
-//                         message. A block of the same title and start that is already there is returned and nothing is added (a double click is one block).
+//                         message. A block of this meeting, for this member, with the same start and length that is already there is returned and nothing is added (a double click is one block).
 // No model is used and no budget: it works with AI off. The agenda is shown and copied by the app, never stored here. The audit row holds ids, the day and the length; no title, no item text.
 import { sql } from 'kysely';
 import {

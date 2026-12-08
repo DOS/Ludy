@@ -85,6 +85,7 @@ import { HrStage11cAdminQueues } from '../components/hr-stage11c-cards.tsx';
 import { HrTeamDirectoryWorkspace, HrTeammateOverlapAlert } from '../components/hr-team-directory-panel.tsx';
 import { signEnvelopePollMs, useSignAppEnabled } from '../components/quote-sign-handoff.tsx';
 import { StepUpPrompt } from '../components/two-factor.tsx';
+import { DateInput, datesBlockSave, hasInvalidDate } from '../components/date-input.tsx';
 import { DataTable, Empty, ErrorText, fieldControl, FieldError, focusFirstInvalid, LoadError, PageHeader, TableSkeleton, useFieldErrors } from '../components/ui.tsx';
 import { useFormat } from '../i18n/provider.tsx';
 import { client, errorMessage, isStepUpRequired, orpc, queryClient } from '../lib/api.ts';
@@ -350,7 +351,7 @@ export function TermsFields({
     <>
       <div className="space-y-1">
         <Label htmlFor={`${id}-from`}>{t('effectiveFrom')}</Label>
-        <Input id={`${id}-from`} type="date" value={value.effectiveFrom} onChange={(e) => onChange({ effectiveFrom: e.target.value })} />
+        <DateInput id={`${id}-from`} value={value.effectiveFrom} onChange={(v) => onChange({ effectiveFrom: v })} />
       </div>
       <div className="space-y-1">
         <Label htmlFor={`${id}-contract`}>{t('contractType')}</Label>
@@ -509,11 +510,10 @@ export function TermsFields({
             </div>
             <div className="space-y-1">
               <Label htmlFor={`${id}-contract-end`}>{t('contractEndOn')}</Label>
-              <Input
+              <DateInput
                 id={`${id}-contract-end`}
-                type="date"
                 value={value.contractEndOn}
-                onChange={(e) => onChange({ contractEndOn: e.target.value })}
+                onChange={(v) => onChange({ contractEndOn: v })}
               />
               {derivedEnd && (
                 <p className="text-xs text-subtle-foreground" data-testid="hr-contract-auto-end">
@@ -550,11 +550,10 @@ export function TermsFields({
             </div>
             <div className="space-y-1">
               <Label htmlFor={`${id}-probation-end`}>{t('probationEndOn')}</Label>
-              <Input
+              <DateInput
                 id={`${id}-probation-end`}
-                type="date"
                 value={value.probationEndOn}
-                onChange={(e) => onChange({ probationEndOn: e.target.value })}
+                onChange={(v) => onChange({ probationEndOn: v })}
               />
             </div>
             <div className="space-y-1">
@@ -1249,7 +1248,7 @@ export function EditForm({
   const submit = (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
     if (!hasChange || pending) return;
-    if (!fields.checkAll(['taxCode', 'insuranceNumber', 'workPermitNumber'])) {
+    if (!fields.checkAll(['taxCode', 'insuranceNumber', 'workPermitNumber']) || hasInvalidDate(event.currentTarget)) {
       focusFirstInvalid(event.currentTarget);
       return;
     }
@@ -1385,14 +1384,13 @@ export function EditForm({
       </div>
       <div className="space-y-1">
         <Label htmlFor="hr-edit-birth">{t('birthDate')}</Label>
-        <Input
+        <DateInput
           id="hr-edit-birth"
-          type="date"
           min="1900-01-01"
           max={vietnamToday()}
           value={draft.birth}
           disabled={draft.clear.birth}
-          onChange={(ev) => onChange({ ...draft, birth: ev.target.value })}
+          onChange={(v) => onChange({ ...draft, birth: v })}
           data-testid="hr-edit-birth"
         />
         {employee.birthDate !== null && (
@@ -1524,12 +1522,11 @@ export function EditForm({
           </div>
           <div className="space-y-1">
             <Label htmlFor="hr-edit-work-permit-expires">{t('workPermitExpiresOn')}</Label>
-            <Input
+            <DateInput
               id="hr-edit-work-permit-expires"
-              type="date"
               value={draft.workPermitExpiresOn}
               disabled={draft.clear.workPermitExpiresOn}
-              onChange={(ev) => onChange({ ...draft, workPermitExpiresOn: ev.target.value })}
+              onChange={(v) => onChange({ ...draft, workPermitExpiresOn: v })}
               data-testid="hr-edit-work-permit-expires"
             />
             {employee.workPermitExpiresOn !== null && (
@@ -1632,7 +1629,7 @@ export function AddForm({
   const submit = (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
     if (name.trim() === '' || !termsValid(terms) || contractErrors.length > 0 || save.isPending) return;
-    if (!fields.checkAll(['taxCode', 'insuranceNumber', 'workPermitNumber'])) {
+    if (!fields.checkAll(['taxCode', 'insuranceNumber', 'workPermitNumber']) || hasInvalidDate(event.currentTarget)) {
       focusFirstInvalid(event.currentTarget);
       return;
     }
@@ -1731,7 +1728,7 @@ export function AddForm({
           </div>
           <div className="space-y-1">
             <Label htmlFor={`${id}-birth`}>{t('birthDate')}</Label>
-            <Input id={`${id}-birth`} type="date" min="1900-01-01" max={vietnamToday()} value={birth} onChange={(e) => setBirth(e.target.value)} />
+            <DateInput id={`${id}-birth`} min="1900-01-01" max={vietnamToday()} value={birth} onChange={(v) => setBirth(v)} />
           </div>
           <div className="space-y-1">
             <Label htmlFor={`${id}-tax`}>{t('taxCode')}</Label>
@@ -1812,11 +1809,10 @@ export function AddForm({
                   </div>
                   <div className="space-y-1">
                     <Label htmlFor={`${id}-work-permit-expires`}>{t('workPermitExpiresOn')}</Label>
-                    <Input
+                    <DateInput
                       id={`${id}-work-permit-expires`}
-                      type="date"
                       value={workPermitExpiresOn}
-                      onChange={(e) => setWorkPermitExpiresOn(e.target.value)}
+                      onChange={(v) => setWorkPermitExpiresOn(v)}
                       data-testid="hr-add-work-permit-expires"
                     />
                   </div>
@@ -2273,10 +2269,10 @@ export function Detail({
         </div>
       )}
       {active && (
-        <div className="mt-3 grid gap-3 sm:grid-cols-4">
+        <div className="mt-3 grid gap-3 sm:grid-cols-4" data-date-block>
           <TermsFields id="hr-terms" value={terms} onChange={(patch) => setTerms((s) => ({ ...s, ...patch }))} />
           <div className="sm:col-span-4">
-            <Button loading={addTerms.isPending} disabled={!termsValid(terms) || contractErrors.length > 0} onClick={() => addTerms.mutate()} data-testid="hr-terms-add">
+            <Button loading={addTerms.isPending} disabled={!termsValid(terms) || contractErrors.length > 0} onClick={(ev) => { if (!datesBlockSave(ev.currentTarget)) addTerms.mutate(); }} data-testid="hr-terms-add">
               {t('addTerms')}
             </Button>
             <span className="ml-2 text-xs text-subtle-foreground">{t('termsHint')}</span>
@@ -2328,7 +2324,7 @@ export function Detail({
         </DataTable>
       )}
       {active && (
-        <div className="mt-3 grid gap-3 sm:grid-cols-4">
+        <div className="mt-3 grid gap-3 sm:grid-cols-4" data-date-block>
           <div className="space-y-1">
             <Label htmlFor="hr-dep-name">{t('name')}</Label>
             <Input id="hr-dep-name" value={dep.name} maxLength={200} onChange={(ev) => setDep({ ...dep, name: ev.target.value })} />
@@ -2345,11 +2341,11 @@ export function Detail({
           </div>
           <div className="space-y-1">
             <Label htmlFor="hr-dep-from">{t('registeredOn')}</Label>
-            <Input id="hr-dep-from" type="date" value={dep.registeredOn} onChange={(ev) => setDep({ ...dep, registeredOn: ev.target.value })} />
+            <DateInput id="hr-dep-from" value={dep.registeredOn} onChange={(v) => setDep({ ...dep, registeredOn: v })} />
           </div>
           <div className="space-y-1">
             <Label htmlFor="hr-dep-dob">{t('dependentQueue.birthDate')}</Label>
-            <Input id="hr-dep-dob" type="date" value={dep.birthDate} onChange={(ev) => setDep({ ...dep, birthDate: ev.target.value })} />
+            <DateInput id="hr-dep-dob" value={dep.birthDate} onChange={(v) => setDep({ ...dep, birthDate: v })} />
           </div>
           <div className="space-y-1">
             <Label htmlFor="hr-dep-id">{t('dependentQueue.identityNumber')}</Label>
@@ -2360,7 +2356,7 @@ export function Detail({
             <Input id="hr-dep-tax" value={dep.taxCode} maxLength={32} onChange={(ev) => setDep({ ...dep, taxCode: ev.target.value })} />
           </div>
           <div className="flex items-end sm:col-span-2">
-            <Button loading={addDependent.isPending} disabled={dep.name.trim() === ''} onClick={() => addDependent.mutate()} data-testid="hr-dependent-add">
+            <Button loading={addDependent.isPending} disabled={dep.name.trim() === ''} onClick={(ev) => { if (!datesBlockSave(ev.currentTarget)) addDependent.mutate(); }} data-testid="hr-dependent-add">
               {t('addDependent')}
             </Button>
           </div>
@@ -2510,10 +2506,10 @@ export function Detail({
               {t('endUnreturnedWarning', { count: f.number(countUnreturnedAssets(assetsQ.data)) })}
             </p>
           )}
-          <div className="flex flex-wrap items-end gap-3">
+          <div className="flex flex-wrap items-end gap-3" data-date-block>
             <div className="space-y-1">
               <Label htmlFor="hr-end-date">{t('endedOn')}</Label>
-              <Input id="hr-end-date" type="date" className="max-md:min-h-11" value={endedOn} onChange={(ev) => setEndedOn(ev.target.value)} />
+              <DateInput id="hr-end-date" inputClassName="max-md:min-h-11" value={endedOn} onChange={(v) => setEndedOn(v)} />
             </div>
             {(countUnreturnedAssets(assetsQ.data) > 0 || Boolean(endEmployee.error) || assetOverrideNote.length > 0) && (
               <div className="min-w-[220px] flex-1 space-y-1">
@@ -2533,7 +2529,9 @@ export function Detail({
               variant="outline"
               className="max-md:min-h-11"
               loading={endEmployee.isPending}
-              onClick={() => endEmployee.mutate()}
+              onClick={(ev) => {
+                if (!datesBlockSave(ev.currentTarget)) endEmployee.mutate();
+              }}
               data-testid="hr-employee-end"
             >
               {t('endEmployee')}

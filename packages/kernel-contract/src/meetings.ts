@@ -583,9 +583,57 @@ export type TranscriptMergedLines = z.infer<typeof zTranscriptMergedLines>;
 export const TRANSCRIPT_WORD_MAX = 80;
 // The most lines one call rewrites, and the most the offer lists.
 export const TRANSCRIPT_REPLACE_MAX = 500;
-const TRANSCRIPT_WORD_NOT_ALLOWED_RE = /[\p{Cc}\p{Cf}\p{Co}\p{Cs}\p{Zl}\p{Zp}\u115f\u1160\u3164\uffa0\u2800<>]/u;
+// `[` and `]` are refused too (#7568): the redaction marks are written in brackets, so a word that holds them could forge the placeholder of data that was never there (the agent's own token guard bans them as well).
+const TRANSCRIPT_WORD_NOT_ALLOWED_RE = /[\p{Cc}\p{Cf}\p{Co}\p{Cs}\p{Zl}\p{Zp}\u115f\u1160\u3164\uffa0\u2800<>[\]]/u;
 const TRANSCRIPT_WORD_HIDDEN_MARKS_RE = /[\ufe00-\ufe0f\u{e0100}-\u{e01ef}]|\u034f/u;
-export const hasDisallowedTranscriptWordChars = (word: string): boolean => TRANSCRIPT_WORD_NOT_ALLOWED_RE.test(word) || TRANSCRIPT_WORD_HIDDEN_MARKS_RE.test(word);
+// The look-alikes of `[` and `]` (#7630): a full-width, lenticular, tortoise-shell, white square, quill, ornament, corner or half-width corner bracket around a mark's text reads as the placeholder to a person. The agent's token guard
+// carries its own copy of the same characters (it cannot import this package) and a drift test walks this list against it.
+export const REDACTION_BRACKET_LOOKALIKES_OPEN: readonly string[] = Object.freeze([
+  '\uff3b', '\u3010', '\u3014', '\u3016', '\u3018', '\u301a', '\u2045', '\u27e6', '\u27ec', '\u2772', '\u2e22', '\u2e24', '\u298b', '\u298d', '\u298f', '\ufe47', '\ufe5d', '\uff62', '\u300c',
+]);
+export const REDACTION_BRACKET_LOOKALIKES_CLOSE: readonly string[] = Object.freeze([
+  '\uff3d', '\u3011', '\u3015', '\u3017', '\u3019', '\u301b', '\u2046', '\u27e7', '\u27ed', '\u2773', '\u2e23', '\u2e25', '\u298c', '\u298e', '\u2990', '\ufe48', '\ufe5e', '\uff63', '\u300d',
+]);
+const BRACKET_OPEN_RE = new RegExp(`[${REDACTION_BRACKET_LOOKALIKES_OPEN.join('')}]`, 'gu');
+const BRACKET_CLOSE_RE = new RegExp(`[${REDACTION_BRACKET_LOOKALIKES_CLOSE.join('')}]`, 'gu');
+const BRACKET_LOOKALIKE_RE = new RegExp(`[${REDACTION_BRACKET_LOOKALIKES_OPEN.join('')}${REDACTION_BRACKET_LOOKALIKES_CLOSE.join('')}]`, 'u');
+// The word is read as typed and as NFKC, so a compatibility form (a full-width or small-form bracket) is refused with the character it stands for.
+export const hasDisallowedTranscriptWordChars = (word: string): boolean =>
+  [word, word.normalize('NFKC')].some((form) => TRANSCRIPT_WORD_NOT_ALLOWED_RE.test(form) || TRANSCRIPT_WORD_HIDDEN_MARKS_RE.test(form) || BRACKET_LOOKALIKE_RE.test(form));
+/**
+ * A line as the refusal of a forged mark reads it (#7630): NFKC (full-width forms, no-break spaces and the like become their plain characters), format characters, variation selectors and the combining grapheme joiner
+ * removed, runs of white space folded to one space, the look-alike brackets written as `[` and `]`. It only makes the refusal stricter: the machine readers of a mark keep their exact matching.
+ */
+const foldForRedactionMark = (text: string): string =>
+  text
+    .normalize('NFKC')
+    .replace(/[\p{Cf}\ufe00-\ufe0f\u{e0100}-\u{e01ef}\u034f]/gu, '')
+    .replace(/\s+/gu, ' ')
+    .replace(BRACKET_OPEN_RE, '[')
+    .replace(BRACKET_CLOSE_RE, ']');
+// A bracket pair that opens with the mark's fixed words, whatever the kind text holds (a Cyrillic letter in "email", a kind that is not one of ours): it reads as a mark, so it is counted as one. At most 60 characters between the
+// brackets and none of them a bracket, so the scan is linear.
+const MARK_LIKE_RE = /\[đã ẩn:[^[\]]{0,60}\]/giu;
+const countPrefixMarks = (folded: string): number => (folded.match(MARK_LIKE_RE) ?? []).length;
+// The marks the redaction writes, exactly, on the folded text: `[đã ẩn: email]` and the others of REDACTION_MARK_BY_KIND.
+const countKnownMarks = (folded: string): number => {
+  let count = 0;
+  for (const mark of Object.values(REDACTION_MARK_BY_KIND)) {
+    for (let at = folded.indexOf(mark); at >= 0; at = folded.indexOf(mark, at + mark.length)) count += 1;
+  }
+  return count;
+};
+/**
+ * Whether a line or a speaker label made of `to` holds more redaction marks than the texts `from` it was made of (#7630), counted two ways on the folded form, and refused if either rises: the pairs that open with the
+ * fixed words `[đã ẩn:` whatever the kind text holds (a Cyrillic letter in "email", a colon written after "ẩn"), and the exact marks of the kinds the redaction writes (a word fix that turns `[đã ẩn: Crôp]` into
+ * `[đã ẩn: email]`). The redaction writes the marks: a correction, a merge, a rename or a word fix that raises either count has typed one in (a bracket pair around "email", or the two halves of a mark joined). A write
+ * that keeps or lowers both is fine. The import and `draft_store` paths write whole drafts and are not checked: a redacted export that is brought back legitimately carries marks. Swapping one real kind for another is not seen.
+ */
+export const raisesRedactionMarks = (from: readonly string[], to: string): boolean => {
+  const folded = from.map(foldForRedactionMark);
+  const next = foldForRedactionMark(to);
+  return countPrefixMarks(next) > folded.reduce((sum, text) => sum + countPrefixMarks(text), 0) || countKnownMarks(next) > folded.reduce((sum, text) => sum + countKnownMarks(text), 0);
+};
 const zTranscriptWord = z.string().trim().min(1).max(TRANSCRIPT_WORD_MAX);
 export const zTranscriptWordMatchesInput = z.strictObject({ meetingId: zId, from: zTranscriptWord });
 export const zTranscriptWordMatch = z.strictObject({
@@ -612,11 +660,14 @@ export const zTranscriptWordReplaced = z.strictObject({ meetingId: zId, segments
 
 // "Sửa ở mọi dòng" (#6190, slice 2): on a click, the recorder's own Vy suggests up to TRANSCRIPT_LOOKALIKES_MAX other tokens from the same draft transcript that look like the same mishearing.
 export const TRANSCRIPT_LOOKALIKES_MAX = 5;
+// The most bytes of draft transcript one look-alike run reads (the agent's `WORD_LOOKALIKES_LIMITS.transcriptBytes`, which this package cannot import; a test keeps the two equal): a longer draft is refused after the click, so the
+// status says `too_long` before it.
+export const WORD_LOOKALIKES_TRANSCRIPT_BYTES_MAX = 60_000;
 export const zTranscriptWordLookalikesStatusInput = z.strictObject({ meetingId: zId });
 export const zTranscriptWordLookalikesStatus = z.strictObject({
   meetingId: zId,
   available: z.boolean(),
-  reason: z.enum(['off', 'not_recorder', 'not_draft', 'transcribing', 'forbidden', 'paused', 'budget']).nullable(),
+  reason: z.enum(['off', 'not_recorder', 'not_draft', 'transcribing', 'forbidden', 'paused', 'budget', 'too_long']).nullable(),
   estimate: z
     .strictObject({
       inputTokens: z.number().int().min(0),

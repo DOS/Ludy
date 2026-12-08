@@ -323,6 +323,53 @@ suite('minutes posted to Slack and Teams by a worker job (B4, #3168)', () => {
     expect(await bodies()).toBe(0);
   });
 
+  // A second connection that holds the follow-up lock and the meeting row of the meeting in an open transaction, as a redaction (lock, then row) running at that moment does.
+  async function holdRedaction(meetingId: string): Promise<{ client: pg.Client; pid: number }> {
+    const client = new pg.Client({ connectionString: adminUrl });
+    await client.connect();
+    const pid = Number((await client.query<{ pid: number }>('SELECT pg_backend_pid() AS pid')).rows[0]?.pid);
+    await client.query('BEGIN');
+    await client.query('SELECT pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtextextended($1, 0))', [`meetings.followup:${orgId}:${meetingId}`]);
+    await client.query('SELECT 1 FROM ludy_meetings.meeting WHERE org_id = $1 AND id = $2 FOR NO KEY UPDATE', [orgId, meetingId]);
+    return { client, pid };
+  }
+  async function waitForBlockedOnPid(holdPid: number): Promise<void> {
+    for (let i = 0; i < 400; i += 1) {
+      const blocked = await sqlAdmin<{ pid: number }>('SELECT pid FROM pg_stat_activity WHERE datname = current_database() AND $1 = ANY(pg_blocking_pids(pid))', [holdPid]);
+      if (blocked.rows.length >= 1) return;
+      await new Promise((r) => setTimeout(r, 15));
+    }
+    throw new Error(`Nothing blocked on pid ${holdPid}`);
+  }
+
+  it('waits for a redaction that has not committed, then refuses the old text: nothing with it is queued (#7588)', async () => {
+    const meeting = await seedMeeting(true, 'Gọi 0987 654 321 để chốt báo giá.');
+    const { id: channel } = await saveChannel('owner', 'slack', SLACK_URL);
+    const read = await preview(meeting);
+    // The redaction, not yet committed: it holds the follow-up lock and the meeting row, and has redacted the published summary.
+    const { client, pid } = await holdRedaction(meeting);
+    try {
+      await client.query("UPDATE ludy_meetings.meeting_result SET summary = 'Gọi [số điện thoại] để chốt báo giá.' WHERE org_id = $1 AND meeting_id = $2 AND stage = 'published'", [orgId, meeting]);
+      // The click of a recorder who read the old text: it must wait for the redaction, not read the old text and queue it.
+      const posting = refuses(post(meeting, channel, { factsKey: read.factsKey }));
+      await waitForBlockedOnPid(pid);
+      expect(await posts(meeting)).toEqual([]);
+      await client.query('COMMIT');
+      expect(await posting).toBe('STALE_CHAT');
+    } finally {
+      await client.end();
+    }
+    expect(await posts(meeting)).toEqual([]);
+    expect(await bodies()).toBe(0);
+    expect(await work()).toEqual({});
+    expect(sent).toHaveLength(0);
+    // The recorder who reads again posts the redacted text: no number of the old one goes out.
+    const queued = await post(meeting, channel);
+    expect(await work()).toEqual({ [queued.postId]: 'sent' });
+    expect(sent[0]?.body).toContain('[số điện thoại]');
+    expect(sent[0]?.body).not.toContain('0987 654 321');
+  });
+
   it('needs the tick to repeat a post that went, or may have gone, and none after a failure; one post waits at a time', async () => {
     const meeting = await seedMeeting(true);
     const { id: channel } = await saveChannel('owner', 'slack', SLACK_URL);
@@ -694,5 +741,24 @@ suite('minutes posted to Slack and Teams by a worker job (B4, #3168)', () => {
       console.warn = warn;
     }
     for (const line of logged) for (const bit of SECRET_BITS) expect(line).not.toContain(bit);
+  });
+
+  it('refuses preview and post with MEETING_NOT_FOUND once text_retention_date has passed (#7598)', async () => {
+    const meeting = await seedMeeting(true);
+    const { id: channel } = await saveChannel('owner', 'slack', SLACK_URL);
+    const { factsKey } = await preview(meeting);
+    await sqlAdmin('UPDATE ludy_meetings.meeting SET text_retention_date = current_date - 2 WHERE org_id = $1 AND id = $2', [orgId, meeting]);
+
+    expect(await refuses(preview(meeting))).toBe('MEETING_NOT_FOUND');
+    expect(
+      await refuses(postMinutesFromClick(deps(), scope('recorder'), { meetingId: meeting, channelId: channel, factsKey, confirmRepeat: false })),
+    ).toBe('MEETING_NOT_FOUND');
+    expect(
+      await refuses(exec('recorder', 'meetings.chat.post', { meetingId: meeting, channelId: channel, factsKey, confirmRepeat: false, link: null })),
+    ).toBe('MEETING_NOT_FOUND');
+    expect(await posts(meeting)).toEqual([]);
+    expect(await bodies()).toBe(0);
+    expect(await work()).toEqual({});
+    expect(sent).toHaveLength(0);
   });
 });

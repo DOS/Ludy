@@ -120,67 +120,56 @@ async function loadFollowupMailAndIdentities(
   firstMailAt: Date | null;
   idKeys: string[];
   sesPatterns: string[];
+  // Sent mails of this meeting past the MAILS_MAX newest, which are not read (0 when none).
+  mailsCut: number;
 }> {
-  const baseQuery = trx
+  const wentOut = trx
     .selectFrom('ludy_kernel.mail_message')
     .where('org_id', '=', orgId)
     .where('source', '=', FOLLOWUP_MAIL_SOURCE)
     .where('source_id', '=', meetingId)
     .where('status', 'in', [...WENT_OUT])
     // The retention worker nulls the address of an old mail; such a mail names no one.
-    .where('to_address', 'is not', null)
-    .orderBy('created_at')
-    .orderBy('id')
-    .limit(MAILS_MAX);
+    .where('to_address', 'is not', null);
+  // The newest MAILS_MAX mails are read (#7629): a reply answers a recent mail far more often than the first one a meeting was sent with, and the ones left out are counted, so the panel can say so. The rows come
+  // back newest first and are turned around below, as the match scans `sent` from the latest mail backwards.
+  const baseQuery = wentOut.orderBy('created_at', 'desc').orderBy('id', 'desc').limit(MAILS_MAX);
 
   const emptyStamp: ReadonlyMap<string, string> = new Map();
-  const sent: SentMail[] = includePayload
-    ? (
-        await baseQuery
-          .select(['to_address', 'message_id_header', 'provider', 'provider_message_id', 'created_at', 'payload'])
-          .execute()
-      ).flatMap((m) =>
-        m.to_address === null
-          ? []
-          : [
-              {
-                to_address: m.to_address.toLowerCase(),
-                message_id_header: m.message_id_header,
-                provider: m.provider,
-                provider_message_id: m.provider_message_id,
-                created_at: m.created_at,
-                ...readFollowupStamp(m.payload),
-              },
-            ],
-      )
-    : (
-        await baseQuery
-          .select(['to_address', 'message_id_header', 'provider', 'provider_message_id', 'created_at'])
-          .execute()
-      ).flatMap((m) =>
-        m.to_address === null
-          ? []
-          : [
-              {
-                to_address: m.to_address.toLowerCase(),
-                message_id_header: m.message_id_header,
-                provider: m.provider,
-                provider_message_id: m.provider_message_id,
-                created_at: m.created_at,
-                stampKind: 'legacy' as const,
-                stamp: emptyStamp,
-              },
-            ],
-      );
+  const newestFirst: Array<{ to_address: string | null; message_id_header: string; provider: string | null; provider_message_id: string | null; created_at: Date; payload?: unknown }> = includePayload
+    ? await baseQuery.select(['to_address', 'message_id_header', 'provider', 'provider_message_id', 'created_at', 'payload']).execute()
+    : await baseQuery.select(['to_address', 'message_id_header', 'provider', 'provider_message_id', 'created_at']).execute();
+  const sent: SentMail[] = newestFirst
+    .reverse()
+    .flatMap((m) =>
+      m.to_address === null
+        ? []
+        : [
+            {
+              to_address: m.to_address.toLowerCase(),
+              message_id_header: m.message_id_header,
+              provider: m.provider,
+              provider_message_id: m.provider_message_id,
+              created_at: m.created_at,
+              ...(includePayload ? readFollowupStamp(m.payload) : { stampKind: 'legacy' as const, stamp: emptyStamp }),
+            },
+          ],
+    );
+  // The mails past the cap are counted only when the cap was reached (one more query then, as for the items).
+  let mailsCut = 0;
+  if (newestFirst.length >= MAILS_MAX) {
+    const total = await wentOut.select((eb) => eb.fn.countAll<string>().as('n')).executeTakeFirst();
+    mailsCut = Math.max(0, Number(total?.n ?? 0) - newestFirst.length);
+  }
   const addresses = [...new Set(sent.map((m) => m.to_address))].sort().slice(0, FOLLOWUP_REPLIES_MAX);
   if (addresses.length === 0) {
-    return { addresses, inboxAccess: true, sent, addressOfIdentity: new Map(), firstMailAt: null, idKeys: [], sesPatterns: [] };
+    return { addresses, inboxAccess: true, sent, addressOfIdentity: new Map(), firstMailAt: null, idKeys: [], sesPatterns: [], mailsCut };
   }
 
   // The Inbox's own row security hides email threads from a member who may not read them (owner and admin, or the permission to read direct conversations): ask it, and say so
   // rather than answer "no reply" from a lookup that could see nothing.
   if (!(await hasInboxEmailAccess(trx, orgId))) {
-    return { addresses, inboxAccess: false, sent, addressOfIdentity: new Map(), firstMailAt: null, idKeys: [], sesPatterns: [] };
+    return { addresses, inboxAccess: false, sent, addressOfIdentity: new Map(), firstMailAt: null, idKeys: [], sesPatterns: [], mailsCut };
   }
 
   // The Inbox identities of the recipients: the exact address decides, never a name or a subject. At most FOLLOWUP_REPLIES_MAX of them, so the message read below has a short IN list.
@@ -193,7 +182,7 @@ async function loadFollowupMailAndIdentities(
     .where('external_user_id', 'in', addresses)
     .execute();
   if (identities.length === 0) {
-    return { addresses, inboxAccess: true, sent, addressOfIdentity: new Map(), firstMailAt: null, idKeys: [], sesPatterns: [] };
+    return { addresses, inboxAccess: true, sent, addressOfIdentity: new Map(), firstMailAt: null, idKeys: [], sesPatterns: [], mailsCut };
   }
 
   const addressOfIdentity = new Map(identities.map((i) => [i.id, i.external_user_id.toLowerCase()]));
@@ -207,7 +196,7 @@ async function loadFollowupMailAndIdentities(
     ),
   ];
 
-  return { addresses, inboxAccess: true, sent, addressOfIdentity, firstMailAt, idKeys, sesPatterns };
+  return { addresses, inboxAccess: true, sent, addressOfIdentity, firstMailAt, idKeys, sesPatterns, mailsCut };
 }
 
 // `sent` is ordered by created_at ASC, id ASC: scanning in reverse returns the latest sent mail whose Message-ID or SES provider id the reply references (#7508).
@@ -378,6 +367,20 @@ function followupReplyFactsQuery(messagesMax: number) {
           .executeTakeFirst();
         itemsCut = Math.max(0, Number(total?.n ?? 0) - rawItems.length);
       }
+      // What the caps left out is carried on every answer from here on (#7511), also when there is nothing to check: "nothing to check" must not hide that items past the cap were not looked at.
+      // The sent mails past the newest MAILS_MAX are counted the same way (#7629): a reply to one of them is not looked for.
+      let mailsCut = 0;
+      const finish = (items: FollowupReplyFacts['items'], replies: FollowupReplyFacts['replies'], repliesCut = 0): FollowupReplyFacts =>
+        zFollowupReplyFacts.parse({
+          meetingId: input.meetingId,
+          language,
+          inboxAccess: true,
+          items,
+          replies,
+          ...(itemsCut > 0 ? { itemsCut } : {}),
+          ...(repliesCut > 0 ? { repliesCut } : {}),
+          ...(mailsCut > 0 ? { mailsCut } : {}),
+        });
 
       const candidates = rawItems.flatMap((row) => {
         const title = clip(followupClean(row.title, true), 300);
@@ -393,15 +396,16 @@ function followupReplyFactsQuery(messagesMax: number) {
         ];
       });
       if (candidates.length === 0) {
-        return zFollowupReplyFacts.parse({ meetingId: input.meetingId, language, inboxAccess: true, items: [], replies: [] });
+        return finish([], []);
       }
 
       const loaded = await loadFollowupMailAndIdentities(ctx.trx, ctx.orgId, input.meetingId, true);
+      mailsCut = loaded.mailsCut;
       if (!loaded.inboxAccess) {
         return zFollowupReplyFacts.parse({ meetingId: input.meetingId, language, inboxAccess: false, items: [], replies: [] });
       }
       if (loaded.addressOfIdentity.size === 0 || loaded.firstMailAt === null) {
-        return zFollowupReplyFacts.parse({ meetingId: input.meetingId, language, inboxAccess: true, items: [], replies: [] });
+        return finish([], []);
       }
 
       const messages = await ctx.trx
@@ -466,7 +470,7 @@ function followupReplyFactsQuery(messagesMax: number) {
         if (reply.itemIds.length > 0) addressesWithKeptReply.add(reply.address);
       }
       if (addressesWithKeptReply.size === 0) {
-        return zFollowupReplyFacts.parse({ meetingId: input.meetingId, language, inboxAccess: true, items: [], replies: [] });
+        return finish([], []);
       }
 
       // Keep replies that carry at least one current item, plus any reply from the same address (with itemIds: []) so newerReplyOfSameAddress still sees a newer retraction.
@@ -490,22 +494,14 @@ function followupReplyFactsQuery(messagesMax: number) {
       const carriedItemSet = new Set<string>();
       for (const reply of chosenReplies) for (const id of reply.itemIds) carriedItemSet.add(id);
       if (carriedItemSet.size === 0) {
-        return zFollowupReplyFacts.parse({ meetingId: input.meetingId, language, inboxAccess: true, items: [], replies: [] });
+        return finish([], [], repliesCut);
       }
 
       const items = candidates
         .filter((item) => carriedItemSet.has(item.id))
         .map(({ id, title, who, when }) => ({ id, title, who, when }));
 
-      return zFollowupReplyFacts.parse({
-        meetingId: input.meetingId,
-        language,
-        inboxAccess: true,
-        items,
-        replies,
-        ...(itemsCut > 0 ? { itemsCut } : {}),
-        ...(repliesCut > 0 ? { repliesCut } : {}),
-      });
+      return finish(items, replies, repliesCut);
     },
   });
 }

@@ -34,6 +34,13 @@ async function clearCopies(ctx: CommandContext, meetingId: string): Promise<numb
   return Number(rows[0]?.n ?? 0);
 }
 
+// The draft shred's own clear (#7594): only the copies that can have been made from a draft, the roadmap signal quote and the triage item text, whose sources read the draft lines before the published ones. The deal-update
+// note (meetings.deal_update.facts) and the client-portal update draft (meetings.portal_update.facts) are made from published minutes only, so expiring draft lines leaves them. Worker-only definer; answers a count, never text.
+async function clearDraftCopies(ctx: CommandContext, meetingId: string): Promise<number> {
+  const { rows } = await sql<{ n: number }>`SELECT ludy_meetings.meeting_draft_copies_clear(${meetingId}::uuid) AS n`.execute(ctx.trx);
+  return Number(rows[0]?.n ?? 0);
+}
+
 // The retention periods count calendar days in Vietnam (UTC+7, no daylight saving), the zone the nightly job and the database's due check use.
 const VN_OFFSET_MS = 7 * 3_600_000;
 const DAY_MS = 86_400_000;
@@ -203,8 +210,9 @@ export const meetingRetentionShred = defineCommand({
       const { rows } = await sql<{ n: number }>`
         SELECT ludy_meetings.meeting_draft_purge(${ctx.orgId}::uuid, ${input.meetingId}::uuid) AS n`.execute(ctx.trx);
       const rowCount = rows[0]?.n ?? 0;
-      // The quote and the text copied from the meeting into roadmap signals, triage items (#6037), and unedited deal-update task descriptions (#6245) go with its drafts when the purge deleted rows.
-      const draftCopies = rowCount > 0 ? await clearCopies(ctx, input.meetingId) : 0;
+      // The quote and the text copied from the meeting into roadmap signals and triage items (#6037) can have been made from the drafts, so they go with them when the purge deleted rows. A deal-update note (#6245) and a
+      // client-portal update draft (#7196) are made from published minutes only and stay (#7594).
+      const draftCopies = rowCount > 0 ? await clearDraftCopies(ctx, input.meetingId) : 0;
       // The follow-up mails hold a copy of the draft the purge just deleted: it goes with it, as with a redaction (#5945). Only when the purge deleted rows.
       const draftMailPayloads = rowCount > 0 ? await dropFollowupPayloads(ctx, input.meetingId) : 0;
       ctx.audit({ meetingId: input.meetingId, kind: input.kind, applied: rowCount > 0, rows: rowCount, mailPayloads: draftMailPayloads, clearedCopies: draftCopies });
@@ -217,9 +225,11 @@ export const meetingRetentionShred = defineCommand({
         SELECT ludy_meetings.meeting_text_purge(${ctx.orgId}::uuid, ${input.meetingId}::uuid) AS done`.execute(ctx.trx);
       applied = rows[0]?.done === true;
       // The follow-up mails hold a copy of the text the purge just deleted: it goes with it (#3016). Only when the purge ran (a meeting not yet due keeps its text).
-      if (applied) mailPayloads = await dropFollowupPayloads(ctx, input.meetingId);
-      // The quote and the text copied into roadmap signals, triage items (#6037), and unedited deal-update task descriptions (#6245) go in the same statement: the purge deleted the meeting row, and the delete trigger clears them. The audit row holds no count of
-      // them (the draft shred, which keeps the meeting, calls the definer itself and records its count).
+      if (applied) {
+        mailPayloads = await dropFollowupPayloads(ctx, input.meetingId);
+        // In an offboarding (or closed) org, the meeting delete trigger skips meeting_copies_clear so org_purge does not run it per meeting, which also skipped text retention shreds; calling clearCopies directly here clears all copied surfaces in offboarding orgs too while remaining idempotent (0 when the trigger already cleared them in an active org, and never reached by org_purge, #7591). The audit row keeps no clearedCopies count (the draft shred, which keeps the meeting, records its own count).
+        await clearCopies(ctx, input.meetingId);
+      }
     } else {
       const { rows } = await sql<{ n: number }>`
         SELECT ludy_meetings.meeting_shred(${ctx.orgId}::uuid, ${input.meetingId}::uuid, ${input.kind}::text) AS n`.execute(ctx.trx);
@@ -248,6 +258,8 @@ export const meetingShredReplay = defineCommand({
     const deleted = rows[0]?.done === true;
     // The same for the follow-up mails' copy of the text (#3016).
     const mailPayloads = await dropFollowupPayloads(ctx, input.meetingId);
+    // Clear copied surfaces directly as well: idempotent in system context, and clears copies in an offboarding org (where the delete trigger skips meeting_copies_clear) or if a restore left copies of an already-deleted meeting (#7591).
+    await clearCopies(ctx, input.meetingId);
     ctx.audit({ meetingId: input.meetingId, replayed: true, deleted, mailPayloads });
     return { deleted };
   },

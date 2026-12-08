@@ -53,6 +53,7 @@ import { useRootAssigneeLabel } from '../lib/root-assignee.ts';
 import { ProjectDependencies } from './project-dependencies.tsx';
 import {
   ProjectCustomFieldTypedControl,
+  ProjectTaskVyFillSuggestionsBar,
   draftFromTaskCustomFieldValue,
   draftToCustomFieldWriteValue,
   draftsEqualForField,
@@ -1246,6 +1247,34 @@ export function EditProjectTaskPanel({
       {activeCustomFields.length > 0 && (
         <div className="space-y-3 rounded-lg border border-border bg-muted/20 p-3" data-testid="edit-task-custom-fields">
           <p className="text-xs font-semibold text-foreground">{t('customFields.taskSectionHeading')}</p>
+          {canWrite && !task.checkedOut && (
+            <ProjectTaskVyFillSuggestionsBar
+              projectId={projectId}
+              taskId={task.id}
+              fields={activeCustomFields}
+              emptyFieldCount={
+                activeCustomFields.filter((cf) => !(task.customFields ?? []).some((v) => v.fieldId === cf.id)).length
+              }
+              disabled={task.checkedOut || !canWrite || setTaskCustomField.isPending}
+              onApply={async (suggestion) => {
+                const res = await setTaskCustomField.mutateAsync({
+                  projectId,
+                  taskId: task.id,
+                  fieldId: suggestion.fieldId,
+                  value: suggestion.value,
+                  idempotencyKey: crypto.randomUUID(),
+                });
+                if (res.value) {
+                  setCustomFieldDrafts((prev) => ({
+                    ...prev,
+                    [suggestion.fieldId]: draftFromTaskCustomFieldValue(res.value),
+                  }));
+                  setCustomFieldErrors((prev) => ({ ...prev, [suggestion.fieldId]: null }));
+                }
+                await refreshProjectQueries();
+              }}
+            />
+          )}
           <div className="grid gap-3 sm:grid-cols-2">
             {activeCustomFields.map((cf) => (
               <ProjectCustomFieldTypedControl

@@ -294,6 +294,32 @@ export const zProjectCustomFieldArchiveResult = z.strictObject({
 });
 export type ProjectCustomFieldArchiveResult = z.infer<typeof zProjectCustomFieldArchiveResult>;
 
+export const PROJECT_CUSTOM_FIELD_REORDER_DUPLICATE_ISSUE = {
+  message: 'Field IDs must be unique',
+  path: ['fieldIds'],
+};
+
+export function uniqueCustomFieldReorderIds(v: { fieldIds: readonly string[] }): boolean {
+  return new Set(v.fieldIds).size === v.fieldIds.length;
+}
+
+export const zProjectCustomFieldReorderFields = z.strictObject({
+  projectId: zId,
+  fieldIds: z.array(zId).min(1).max(PROJECT_CUSTOM_FIELDS_MAX),
+});
+
+export const zProjectCustomFieldReorderInput = zProjectCustomFieldReorderFields.refine(
+  uniqueCustomFieldReorderIds,
+  PROJECT_CUSTOM_FIELD_REORDER_DUPLICATE_ISSUE,
+);
+export type ProjectCustomFieldReorderInput = z.infer<typeof zProjectCustomFieldReorderInput>;
+
+export const zProjectCustomFieldReorderResult = z.strictObject({
+  projectId: zId,
+  fields: z.array(zProjectCustomField),
+});
+export type ProjectCustomFieldReorderResult = z.infer<typeof zProjectCustomFieldReorderResult>;
+
 export const zProjectTaskSetCustomFieldInput = z.strictObject({
   projectId: zId,
   taskId: zId,
@@ -345,3 +371,90 @@ export const zProjectPortalPublicCustomField = z.strictObject({
   selectedOptions: z.array(zProjectCustomFieldOption).max(PROJECT_CUSTOM_FIELD_OPTIONS_MAX).nullable(),
 });
 export type ProjectPortalPublicCustomField = z.infer<typeof zProjectPortalPublicCustomField>;
+
+export const PROJECT_CUSTOM_FIELD_SORT_DIRECTIONS = ['asc', 'desc'] as const;
+export type ProjectCustomFieldSortDirection = (typeof PROJECT_CUSTOM_FIELD_SORT_DIRECTIONS)[number];
+export const zProjectCustomFieldSortDirection = z.enum(PROJECT_CUSTOM_FIELD_SORT_DIRECTIONS);
+
+export const zProjectCustomFieldRollup = z.strictObject({
+  fieldId: zId,
+  fieldName: z.string(),
+  fieldType: z.enum(['money', 'number']),
+  currencyCode: z.string().nullable(),
+  count: z.number().int().nonnegative(),
+  sum: z.string(),
+  avg: z.string(),
+});
+export type ProjectCustomFieldRollup = z.infer<typeof zProjectCustomFieldRollup>;
+
+export const PROJECT_CUSTOM_FIELD_AI_REASON_MAX = 240;
+
+export const zProjectCustomFieldAiMode = z.enum(['ai', 'deterministic']);
+export type ProjectCustomFieldAiMode = z.infer<typeof zProjectCustomFieldAiMode>;
+
+export const zProjectCustomFieldAiSchemaSourceInput = z.strictObject({
+  projectId: zId,
+});
+export type ProjectCustomFieldAiSchemaSourceInput = z.infer<typeof zProjectCustomFieldAiSchemaSourceInput>;
+
+export const zProjectCustomFieldAiFillSourceInput = z.strictObject({
+  projectId: zId,
+  taskId: zId,
+});
+export type ProjectCustomFieldAiFillSourceInput = z.infer<typeof zProjectCustomFieldAiFillSourceInput>;
+
+export const zProjectCustomFieldAiSchemaSuggestion = z
+  .strictObject({
+    key: z.string().trim().regex(PROJECT_CUSTOM_FIELD_KEY_PATTERN, 'Invalid field key'),
+    name: z.string().trim().min(1).max(PROJECT_CUSTOM_FIELD_NAME_MAX),
+    fieldType: zProjectCustomFieldType,
+    options: zProjectCustomFieldOptionsArray.nullable().optional(),
+    showOnCard: z.boolean(),
+    showInPortal: z.boolean(),
+    reason: z.string().trim().min(1).max(PROJECT_CUSTOM_FIELD_AI_REASON_MAX),
+  })
+  .refine(validCustomFieldCreateOptions, PROJECT_CUSTOM_FIELD_OPTIONS_ISSUE);
+export type ProjectCustomFieldAiSchemaSuggestion = z.infer<typeof zProjectCustomFieldAiSchemaSuggestion>;
+
+export const zProjectCustomFieldsSuggestSchemaInput = z.strictObject({
+  projectId: zId,
+  locale: z.enum(['vi', 'en']).optional(),
+});
+export type ProjectCustomFieldsSuggestSchemaInput = z.infer<typeof zProjectCustomFieldsSuggestSchemaInput>;
+
+export const zProjectCustomFieldsSuggestSchemaResult = z.strictObject({
+  projectId: zId,
+  mode: zProjectCustomFieldAiMode,
+  reason: z.string().max(PROJECT_CUSTOM_FIELD_AI_REASON_MAX).optional(),
+  tainted: z.literal(true),
+  remainingCapacity: z.number().int().min(0).max(PROJECT_CUSTOM_FIELDS_MAX),
+  suggestions: z.array(zProjectCustomFieldAiSchemaSuggestion).max(PROJECT_CUSTOM_FIELDS_MAX),
+});
+export type ProjectCustomFieldsSuggestSchemaResult = z.infer<typeof zProjectCustomFieldsSuggestSchemaResult>;
+
+export const zProjectCustomFieldAiFillSuggestion = z.strictObject({
+  fieldId: zId,
+  fieldName: z.string().trim().min(1).max(PROJECT_CUSTOM_FIELD_NAME_MAX),
+  fieldType: zProjectCustomFieldType,
+  value: zProjectCustomFieldWriteValue,
+  confidence: z.enum(['high', 'medium']),
+  reason: z.string().trim().min(1).max(PROJECT_CUSTOM_FIELD_AI_REASON_MAX),
+});
+export type ProjectCustomFieldAiFillSuggestion = z.infer<typeof zProjectCustomFieldAiFillSuggestion>;
+
+export const zProjectCustomFieldsSuggestFillInput = z.strictObject({
+  projectId: zId,
+  taskId: zId,
+  locale: z.enum(['vi', 'en']).optional(),
+});
+export type ProjectCustomFieldsSuggestFillInput = z.infer<typeof zProjectCustomFieldsSuggestFillInput>;
+
+export const zProjectCustomFieldsSuggestFillResult = z.strictObject({
+  projectId: zId,
+  taskId: zId,
+  mode: zProjectCustomFieldAiMode,
+  reason: z.string().max(PROJECT_CUSTOM_FIELD_AI_REASON_MAX).optional(),
+  tainted: z.literal(true),
+  suggestions: z.array(zProjectCustomFieldAiFillSuggestion).max(PROJECT_CUSTOM_FIELDS_MAX),
+});
+export type ProjectCustomFieldsSuggestFillResult = z.infer<typeof zProjectCustomFieldsSuggestFillResult>;

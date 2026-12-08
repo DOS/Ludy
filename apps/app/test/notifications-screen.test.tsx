@@ -143,7 +143,7 @@ vi.mock('../src/lib/api.ts', async () => {
 const { NotificationsPage } = await import('../src/routes/notifications.tsx');
 const { NotificationPreferences } = await import('../src/routes/settings/notifications-card.tsx');
 
-type Item = { id: string; kind: string; subjectId: string | null; legalEntityId?: string; detail: Record<string, string>; tainted?: boolean; read: boolean; createdAt: string };
+type Item = { id: string; kind: string; subjectType?: string | null; subjectId: string | null; legalEntityId?: string; detail: Record<string, string>; tainted?: boolean; read: boolean; createdAt: string };
 const approvals = (count: number, read = false): Item[] =>
   Array.from({ length: count }, (_v, i) => ({ id: `00000000-0000-4000-8000-0000000000${String(i).padStart(2, '0')}`, kind: 'kernel.approval_waiting', subjectId: `00000000-0000-4000-9000-0000000000${String(i).padStart(2, '0')}`, detail: { title: `HĐ C26TFA-${1185 + i}` }, read, createdAt: '2026-11-18T08:00:00.000Z' }));
 const bank = (n: number): Item => ({ id: `00000000-0000-4000-a000-00000000000${n}`, kind: 'finance.bank_attention', subjectId: null, detail: { bankAccount: '1121', lines: '3' }, read: false, createdAt: '2026-11-18T07:00:00.000Z' });
@@ -959,5 +959,67 @@ describe('sender domain failing notification rendering (#6612)', () => {
     expect(html.match(/data-testid="notification-row"/g)).toHaveLength(1);
     expect(html).toContain('congty.vn');
     expect(html).not.toContain('1121');
+  });
+});
+
+describe('projects.automation_alert notification rendering (#7592)', () => {
+  const projectId = '00000000-0000-4000-8000-000000007592';
+  const taskId = '00000000-0000-4000-8000-000000007593';
+  const ruleId = '00000000-0000-4000-8000-000000007594';
+
+  const projectAlert = (triggerEvent: string): Item => ({
+    id: '00000000-0000-4000-8000-000000007595',
+    kind: 'projects.automation_alert',
+    subjectType: 'projects.project',
+    subjectId: projectId,
+    detail: { projectId, ruleId, triggerEvent },
+    read: false,
+    createdAt: '2026-12-08T10:00:00.000Z',
+  });
+
+  const taskAlert = (triggerEvent: string): Item => ({
+    id: '00000000-0000-4000-8000-000000007596',
+    kind: 'projects.automation_alert',
+    subjectType: 'kernel.task',
+    subjectId: taskId,
+    detail: { projectId, ruleId, triggerEvent },
+    read: false,
+    createdAt: '2026-12-08T10:05:00.000Z',
+  });
+
+  it('renders projects.automation_alert in vi and en without filtering it out or leaking unknown trigger text', () => {
+    state.desktop = true;
+    const viHtml = page({ items: [projectAlert('meeting.action_item_overdue')] }, 'vi');
+    expect(viHtml.match(/data-testid="notification-row"/g)).toHaveLength(1);
+    expect(viHtml).toContain(catalog('vi').notifications.detail.titles.projects_automation_alert);
+    expect(viHtml).toContain(catalog('vi').notifications.text.projects_automation_alert_meeting_action_item_overdue);
+    expect(viHtml).toContain(catalog('vi').notifications.detail.fields.automationTrigger_meeting_action_item_overdue);
+    expect(viHtml).toContain(`href="/o/hoa-mai/projects/${projectId}"`);
+
+    const enHtml = page({ items: [taskAlert('task.overdue')] }, 'en');
+    expect(enHtml.match(/data-testid="notification-row"/g)).toHaveLength(1);
+    expect(enHtml).toContain(catalog('en').notifications.detail.titles.projects_automation_alert);
+    expect(enHtml).toContain(catalog('en').notifications.text.projects_automation_alert_task_overdue);
+    expect(enHtml).toContain(catalog('en').notifications.detail.fields.automationTrigger_task_overdue);
+    expect(enHtml).toContain(`href="/o/hoa-mai/tasks/${taskId}"`);
+
+    // Unknown/raw trigger falls back to closed generic copy and never renders raw text.
+    const unknownHtml = page({ items: [projectAlert('raw secret meeting transcript line')] }, 'en');
+    expect(unknownHtml).toContain(catalog('en').notifications.text.projects_automation_alert_other);
+    expect(unknownHtml).toContain(catalog('en').notifications.detail.fields.automationTrigger_other);
+    expect(unknownHtml).not.toContain('raw secret meeting transcript line');
+  });
+
+  it('shows projects.automation_alert under teamwork filter and in NotificationPreferences when projects is installed', () => {
+    state.desktop = true;
+    state.search = { app: 'teamwork' };
+    const filteredHtml = page({ items: [projectAlert('meeting.minutes_published'), bank(1)] }, 'vi');
+    expect(filteredHtml.match(/data-testid="notification-row"/g)).toHaveLength(1);
+    expect(filteredHtml).toContain(catalog('vi').notifications.text.projects_automation_alert_meeting_minutes_published);
+    expect(filteredHtml).not.toContain('1121');
+
+    state.modules = ['kernel', 'projects'];
+    const prefsHtml = render(<NotificationPreferences />, {}, 'vi');
+    expect(prefsHtml).toContain(catalog('vi').notifications.kinds.projects_automation_alert);
   });
 });

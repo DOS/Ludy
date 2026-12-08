@@ -11,6 +11,8 @@ import {
   zProjectBulkCustomFieldUpdateItem,
   zProjectCustomField,
   zProjectCustomFieldFilter,
+  zProjectCustomFieldRollup,
+  zProjectCustomFieldSortDirection,
   zProjectTaskCustomFieldValue,
   type ProjectBulkCustomFieldUpdateItem,
 } from './projects-custom-fields.ts';
@@ -466,6 +468,14 @@ export const zProjectTaskCreate = z.strictObject({
   milestoneId: zId.nullable().optional(),
   labelIds: z.array(zId).max(PROJECT_TASK_LABELS_MAX).optional(),
   templateId: zId.optional(),
+  customFields: z
+    .array(zProjectBulkCustomFieldUpdateItem)
+    .max(PROJECT_CUSTOM_FIELDS_MAX)
+    .refine(
+      (items) => new Set(items.map((item) => item.fieldId)).size === items.length,
+      'Custom field IDs must be unique',
+    )
+    .optional(),
 });
 export type ProjectTaskCreateInput = z.infer<typeof zProjectTaskCreate>;
 
@@ -687,6 +697,8 @@ export const zProjectBoardInput = z.strictObject({
   customFields: z.array(zProjectCustomFieldFilter).max(PROJECT_CUSTOM_FIELD_FILTER_MAX).optional(),
   filters: zFilterAstShape.optional(),
   sort: zSavedViewSortShape.nullable().optional(),
+  sortByCustomFieldId: zId.optional(),
+  sortDirection: zProjectCustomFieldSortDirection.optional(),
 });
 export type ProjectBoardInput = z.infer<typeof zProjectBoardInput>;
 
@@ -702,6 +714,7 @@ export const zProjectBoard = z.object({
   milestones: z.array(zProjectMilestone).optional(),
   issueTemplates: z.array(zProjectIssueTemplate).optional(),
   customFields: z.array(zProjectCustomField).optional(),
+  customFieldRollups: z.array(zProjectCustomFieldRollup).optional(),
   tasks: z.array(zProjectTaskCard),
   activeCycle: zProjectCycle.nullable().optional(),
   totalVisible: z.number().int().nonnegative(),

@@ -233,15 +233,23 @@ import {
 } from './projects.ts';
 import {
   PROJECT_CUSTOM_FIELD_OPTIONS_ISSUE,
+  PROJECT_CUSTOM_FIELD_REORDER_DUPLICATE_ISSUE,
   PROJECT_CUSTOM_FIELD_UPDATE_ISSUE,
+  uniqueCustomFieldReorderIds,
   validCustomFieldCreateOptions,
   validCustomFieldUpdateInput,
   zProjectCustomFieldArchiveInput,
   zProjectCustomFieldArchiveResult,
   zProjectCustomFieldCreateFields,
   zProjectCustomFieldMutateResult,
+  zProjectCustomFieldReorderFields,
+  zProjectCustomFieldReorderResult,
   zProjectCustomFieldsListInput,
   zProjectCustomFieldsListResult,
+  zProjectCustomFieldsSuggestFillInput,
+  zProjectCustomFieldsSuggestFillResult,
+  zProjectCustomFieldsSuggestSchemaInput,
+  zProjectCustomFieldsSuggestSchemaResult,
   zProjectCustomFieldUpdateFields,
   zProjectTaskSetCustomFieldInput,
   zProjectTaskSetCustomFieldResult,
@@ -1104,6 +1112,19 @@ export const projectsContract = {
     archive: oc
       .input(zProjectCustomFieldArchiveInput.extend({ idempotencyKey: zId }))
       .output(zProjectCustomFieldArchiveResult),
+    reorder: oc
+      .input(
+        zProjectCustomFieldReorderFields
+          .extend({ idempotencyKey: zId })
+          .refine(uniqueCustomFieldReorderIds, PROJECT_CUSTOM_FIELD_REORDER_DUPLICATE_ISSUE),
+      )
+      .output(zProjectCustomFieldReorderResult),
+    suggestSchema: oc
+      .input(zProjectCustomFieldsSuggestSchemaInput)
+      .output(zProjectCustomFieldsSuggestSchemaResult),
+    suggestFill: oc
+      .input(zProjectCustomFieldsSuggestFillInput)
+      .output(zProjectCustomFieldsSuggestFillResult),
   },
   settings: {
     get: oc.input(zProjectSettingsGetInput).output(zProjectSettingsResult),

@@ -10,6 +10,7 @@ import {
   REDACTION_MARK_BY_KIND,
   TRANSCRIPT_REPLACE_MAX,
   TRANSCRIPT_TEXT_MAX,
+  WORD_LOOKALIKES_TRANSCRIPT_BYTES_MAX,
   hasDisallowedTranscriptWordChars,
   zSummaryStart,
   zSummaryStarted,
@@ -26,7 +27,7 @@ import { DomainError, defineCommand, defineQuery, type QueryContext } from '@lud
 import { vyReason } from './ask.ts';
 import { lockMeetingMedia, markAudioUsed } from './media-record.ts';
 import { isSummaryEnabled } from './summary-run.ts';
-import { ROLES, lockMeeting, openMeeting, userOf } from './transcript.ts';
+import { ROLES, lockMeeting, openMeeting, refuseForgedRedactionMark, userOf } from './transcript.ts';
 
 export const WORD_LOOKALIKES_FEATURE = 'meetings.word_lookalikes';
 
@@ -91,7 +92,10 @@ export function wordOccurrences(text: string, word: string): number[] {
   return found;
 }
 
-/** `text` (as NFC) with each whole-word, exact occurrence of `from` written as `to`; the count says how many. */
+/**
+ * `text` (as NFC) with each whole-word, exact occurrence of `from` written as `to`; the count says how many. The whole line comes back as NFC, the words that were not chosen too (#7569): the matching is done on the NFC
+ * text, so the offsets are NFC offsets, and a line typed with combining marks is stored precomposed once it is rewritten.
+ */
 export function replaceWordOccurrences(text: string, from: string, to: string): { text: string; occurrences: number } {
   const haystack = nfc(text);
   const length = nfc(from).length;
@@ -228,6 +232,8 @@ export const transcriptReplaceWord = defineCommand({
       const replaced = replaceWordOccurrences(line.text, input.from, input.to);
       if (replaced.occurrences === 0) throw new DomainError('TRANSCRIPT_WORD_NOT_FOUND', 422, 'A chosen line no longer holds the word');
       if (replaced.text.length > TRANSCRIPT_TEXT_MAX) throw new DomainError('TRANSCRIPT_TEXT_TOO_LONG', 422, 'A fixed line would be longer than a transcript line may be');
+      // A word fix that raises the count of redaction marks has forged one (a word put inside a bracket pair that only looked like a mark), #7630.
+      refuseForgedRedactionMark([line.text], replaced.text);
       occurrences += replaced.occurrences;
       changes.push({ id, before: line.text, after: replaced.text });
     }
@@ -258,6 +264,25 @@ export const transcriptReplaceWord = defineCommand({
   },
 });
 
+// What the run sends besides the draft lines: the instruction (about 1.1 KB) and the WRONG / RIGHT header (two words of at most 80 characters, up to 4 bytes each), rounded up so the estimate is never low.
+const WORD_LOOKALIKES_PROMPT_BYTES = 2_000;
+// The fewest bytes one draft line takes in the agent's format, the newline between two lines included, and the most raw stored bytes the status reads before it says too long (eight times the run's cap).
+const WORD_LOOKALIKES_LINE_BYTES_MIN = 10;
+const WORD_LOOKALIKES_READ_BYTES_MAX = WORD_LOOKALIKES_TRANSCRIPT_BYTES_MAX * 8;
+
+// The draft lines as the agent writes them for the model (`transcriptLines`: "[m:ss] speaker: text", one line each, whitespace folded, the speaker cut at 80 and the text at 4000 UTF-16 units), in UTF-8 bytes.
+export function lookalikesBodyBytes(rows: ReadonlyArray<{ start_seconds: number; speaker_label: string; text: string }>): number {
+  const oneLine = (value: string, max: number): string => value.replace(/\s+/g, ' ').trim().slice(0, max);
+  const clock = (seconds: number): string => {
+    const whole = Math.max(0, Math.floor(seconds));
+    const two = (n: number): string => String(n).padStart(2, '0');
+    const h = Math.floor(whole / 3600);
+    return h > 0 ? `${h}:${two(Math.floor((whole % 3600) / 60))}:${two(whole % 60)}` : `${Math.floor(whole / 60)}:${two(whole % 60)}`;
+  };
+  const lines = rows.map((r) => `[${clock(r.start_seconds)}] ${oneLine(r.speaker_label, 80)}: ${oneLine(r.text, 4000)}`);
+  return Buffer.byteLength(lines.join('\n'), 'utf8');
+}
+
 // Status of the on-click Vy look-alike mishearing suggestion (#6190, slice 2): recorder only, draft transcript, not transcribing, Vy enabled/unblocked, plus size-based token estimate.
 export const transcriptWordLookalikesStatus = defineQuery({
   name: 'meetings.transcript.word_lookalikes_status',
@@ -269,13 +294,25 @@ export const transcriptWordLookalikesStatus = defineQuery({
     if (meeting.recorder_user_id !== userId) {
       return zTranscriptWordLookalikesStatus.parse({ meetingId: input.meetingId, available: false, reason: 'not_recorder', estimate: null });
     }
-    const { rows: aggRows } = await sql<{ draft_count: string; draft_bytes: string }>`
-      SELECT pg_catalog.count(*)::text AS draft_count,
-             COALESCE(pg_catalog.sum(LEAST(pg_catalog.octet_length(text), 4000) + 32), 0)::text AS draft_bytes
+    // The size first, from the database, so a huge draft is never loaded into memory (#7630). A line takes at least 10 bytes in the agent's format ("[0:00] : " and the newline), so a draft of more than the cap divided by 10 lines is
+    // too long whatever the lines hold. A draft of more than eight times the cap in stored bytes is called too long without being read: the run folds each line's whitespace, which would have to cut it to an eighth, so the
+    // answer errs only on the side of refusing before the click.
+    const { rows: sized } = await sql<{ n: number; raw: string }>`
+      SELECT pg_catalog.count(*)::int AS n,
+             COALESCE(pg_catalog.sum(pg_catalog.octet_length(speaker_label) + pg_catalog.octet_length(text)), 0)::text AS raw
       FROM ludy_meetings.transcript_segment
       WHERE org_id = ${ctx.orgId}::uuid AND meeting_id = ${input.meetingId}::uuid AND stage = 'draft'`.execute(ctx.trx);
-    const draftCount = Number(aggRows[0]?.draft_count ?? '0');
-    if (draftCount === 0) {
+    const lineCount = sized[0]?.n ?? 0;
+    const rawBytes = Number(sized[0]?.raw ?? '0');
+    const oversized = lineCount > Math.floor(WORD_LOOKALIKES_TRANSCRIPT_BYTES_MAX / WORD_LOOKALIKES_LINE_BYTES_MIN) || rawBytes > WORD_LOOKALIKES_READ_BYTES_MAX;
+    const { rows: draftRows } = oversized
+      ? { rows: [] as Array<{ start_seconds: number; speaker_label: string; text: string }> }
+      : await sql<{ start_seconds: number; speaker_label: string; text: string }>`
+          SELECT start_seconds::float8 AS start_seconds, speaker_label, text
+          FROM ludy_meetings.transcript_segment
+          WHERE org_id = ${ctx.orgId}::uuid AND meeting_id = ${input.meetingId}::uuid AND stage = 'draft'
+          ORDER BY start_seconds, id`.execute(ctx.trx);
+    if (lineCount === 0) {
       return zTranscriptWordLookalikesStatus.parse({ meetingId: input.meetingId, available: false, reason: 'not_draft', estimate: null });
     }
     const live = await ctx.query<{ live: boolean }>('kernel.member_vy.run.live', { feature: 'meetings.transcribe', subjectId: input.meetingId });
@@ -286,13 +323,17 @@ export const transcriptWordLookalikesStatus = defineQuery({
     if (blocked !== null) {
       return zTranscriptWordLookalikesStatus.parse({ meetingId: input.meetingId, available: false, reason: blocked, estimate: null });
     }
-    const draftBytes = Number(aggRows[0]?.draft_bytes ?? '0');
+    // The text the run would read, counted as the agent builds it, so a draft the run would refuse after the click (#7567) is said to be too long before it.
+    const bodyBytes = oversized ? Number.POSITIVE_INFINITY : lookalikesBodyBytes(draftRows);
+    if (bodyBytes > WORD_LOOKALIKES_TRANSCRIPT_BYTES_MAX) {
+      return zTranscriptWordLookalikesStatus.parse({ meetingId: input.meetingId, available: false, reason: 'too_long', estimate: null });
+    }
     return zTranscriptWordLookalikesStatus.parse({
       meetingId: input.meetingId,
       available: true,
       reason: null,
       estimate: {
-        inputTokens: Math.max(400, Math.ceil(draftBytes / 2) + 400),
+        inputTokens: Math.max(400, Math.ceil((bodyBytes + WORD_LOOKALIKES_PROMPT_BYTES) / 2) + 400),
         outputTokens: 200,
         cost: null,
       },

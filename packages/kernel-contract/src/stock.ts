@@ -63,6 +63,20 @@ export const zStockAliasTeach = z.strictObject({
 });
 export type StockAliasTeach = z.infer<typeof zStockAliasTeach>;
 
+// The names taught to one item (#7467), newest first, at most STOCK_ALIAS_LIST_MAX: the key is stored normalized, the unit is the one the factor was taught in (null: any).
+export const STOCK_ALIAS_LIST_MAX = 200;
+export const zStockAliasListInput = z.strictObject({ itemId: zId });
+export const zStockAlias = z.strictObject({
+  id: zId,
+  itemId: zId,
+  source: z.string(),
+  key: z.string(),
+  factor: z.string(),
+  unit: z.string().nullable(),
+  createdAt: z.string(),
+});
+export type StockAlias = z.infer<typeof zStockAlias>;
+
 export const zStockMove = z.object({
   id: zId,
   itemId: zId,

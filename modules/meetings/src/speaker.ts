@@ -7,7 +7,7 @@ import { sql } from 'kysely';
 import { cleanSpeakerName, zSpeakerName, zSpeakerNamed } from '@ludy/kernel-contract';
 import { DomainError, defineCommand, type CommandContext, type QueryContext } from '@ludy/kernel-runtime';
 import { plainName } from './plain-name.ts';
-import { ROLES, lockMeeting, openMeeting, userOf } from './transcript.ts';
+import { ROLES, lockMeeting, openMeeting, refuseForgedRedactionMark, userOf } from './transcript.ts';
 
 // The people of a meeting a speaker may be named after (#3502): the recorder first, then the readers they added, by the display name the org knows them by (member_profiles answers for
 // members only). A member with no display name has no name to offer, and an email address is never one.
@@ -77,6 +77,8 @@ export const speakerName = defineCommand({
       .execute();
     if (targets.length === 0) throw new DomainError('SPEAKER_LABEL_GONE', 409, 'No draft line has this speaker any more');
     const storedLabel = targets[0]!.speaker_label;
+    // A name is not a way to type a redaction mark into a label (#7630).
+    refuseForgedRedactionMark([storedLabel], nextName);
     const { rows: detected } = await sql<{ label_adds_pii: boolean }>`
       SELECT
         (SELECT count(*)::int FROM ludy_kernel.text_detect(${nextName}::text))

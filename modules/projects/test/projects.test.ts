@@ -153,7 +153,7 @@ describe('@ludy/mod-projects (#2591)', () => {
     expect(projectsManifest.nav).toEqual(MODULE_SCREENS.projects.nav);
   });
 
-  it('exports all 134 commands and 72 queries with consistent module prefix', () => {
+  it('exports all 135 commands and 72 queries with consistent module prefix', () => {
     expect(projectsCommands.map((c) => c.name).sort()).toEqual([
       'projects.automation.dispatch',
       'projects.automation.proposal.approve',
@@ -174,6 +174,7 @@ describe('@ludy/mod-projects (#2591)', () => {
       'projects.column.update',
       'projects.custom_field.archive',
       'projects.custom_field.create',
+      'projects.custom_field.reorder',
       'projects.custom_field.update',
       'projects.cycle.complete',
       'projects.cycle.create',
@@ -301,6 +302,8 @@ describe('@ludy/mod-projects (#2591)', () => {
       'projects.automation.vy_suggest_source',
       'projects.board',
       'projects.board_snapshots',
+      'projects.custom_field.ai_fill_source',
+      'projects.custom_field.ai_schema_source',
       'projects.custom_field.list',
       'projects.cycle.list',
       'projects.cycle.metrics',

@@ -30,8 +30,9 @@ import {
 import type { MemberRole } from '@ludy/db';
 import { sql } from 'kysely';
 import { DomainError, defineCommand, defineQuery, type CommandContext } from '@ludy/kernel-runtime';
-import { settledFxAmountsByDocument, lockFxDocument } from './fx-settlement.ts';
+import { settledFxAmountsByDocument, lockFxDocument, lockFxPartyBalance } from './fx-settlement.ts';
 import { lockSupplierBank } from './supplier-bank-account.ts';
+import { assertInvoiceOpenOnPayableLedger } from './supplier-payment-payable.ts';
 import { money } from '@ludy/l10n-vn';
 
 const MANAGERS: readonly MemberRole[] = ['owner', 'admin'];
@@ -47,7 +48,8 @@ const changed = () => new DomainError('SUPPLIER_PAYMENT_CHANGED', 409, 'Tài kho
 async function loadInvoice(trx: Trx, orgId: string, id: string) {
   const doc = await trx
     .selectFrom('ludy_finance.purchase_document as d')
-    .select(['d.id', 'd.party_id', 'd.total', 'd.currency', 'd.legal_entity_id', 'd.direction'])
+    .innerJoin('ludy_kernel.party as pa', (join) => join.onRef('pa.org_id', '=', 'd.org_id').onRef('pa.id', '=', 'd.party_id'))
+    .select(['d.id', 'd.party_id', 'd.total', 'd.currency', 'd.legal_entity_id', 'd.direction', sql<string>`coalesce(pa.duplicate_of, pa.id)::text`.as('kept_party_id')])
     .where('d.org_id', '=', orgId)
     .where('d.id', '=', id.toLowerCase())
     .where(sql<boolean>`NOT EXISTS (SELECT 1 FROM ludy_finance.purchase_document_void v WHERE v.org_id = d.org_id AND v.document_id = d.id)`)
@@ -101,12 +103,15 @@ export const supplierPaymentPrepare = defineCommand({
   access: MANAGERS,
   handler: async (ctx, input) => {
     const invoiceId = input.purchaseDocumentId.toLowerCase();
+    const initialDoc = await loadInvoice(ctx.trx, ctx.orgId, invoiceId);
+    await lockFxPartyBalance(ctx, initialDoc.legal_entity_id, 'purchase', initialDoc.kept_party_id);
     await refuseDuplicate(ctx, invoiceId);
     await lockFxDocument(ctx, invoiceId);
     const doc = await loadInvoice(ctx.trx, ctx.orgId, invoiceId);
     if ((await settledFxAmountsByDocument(ctx, [invoiceId])).has(invoiceId)) {
       throw new DomainError('SUPPLIER_PAYMENT_EXISTS', 409, 'Hóa đơn này đã được thanh toán qua chứng từ ngoại tệ');
     }
+    await assertInvoiceOpenOnPayableLedger(ctx, { legalEntityId: doc.legal_entity_id, keptPartyId: doc.kept_party_id, documentId: invoiceId });
     // Serialize with supplier bank erasure before reading the active account so an erase cannot commit without seeing this proposal.
     await lockSupplierBank(ctx.trx, ctx.orgId, doc.party_id);
     const account = await activeAccount(ctx.trx, ctx.orgId, doc.party_id);
@@ -146,12 +151,20 @@ export const supplierPaymentRecord = defineCommand({
     const mfaAt = ctx.actor.mfaAt;
     if (typeof mfaAt !== 'number' || !Number.isFinite(mfaAt)) throw new DomainError('STEP_UP_REQUIRED', 401, 'Cần xác thực hai lớp gần đây để thực hiện việc này');
     const invoiceId = payload.purchaseDocumentId.toLowerCase();
+    const initialDoc = await loadInvoice(ctx.trx, ctx.orgId, invoiceId);
+    await lockFxPartyBalance(ctx, initialDoc.legal_entity_id, 'purchase', initialDoc.kept_party_id);
     await refuseDuplicate(ctx, invoiceId);
     await lockFxDocument(ctx, invoiceId);
     const doc = await loadInvoice(ctx.trx, ctx.orgId, invoiceId);
     if ((await settledFxAmountsByDocument(ctx, [invoiceId])).has(invoiceId)) {
       throw new DomainError('SUPPLIER_PAYMENT_EXISTS', 409, 'Hóa đơn này đã được thanh toán qua chứng từ ngoại tệ');
     }
+    await assertInvoiceOpenOnPayableLedger(ctx, {
+      legalEntityId: doc.legal_entity_id,
+      keptPartyId: doc.kept_party_id,
+      documentId: invoiceId,
+      excludeProposalId: ctx.proposalId,
+    });
     const account = await activeAccount(ctx.trx, ctx.orgId, doc.party_id);
     // "Approve what you saw": the request showed this account (by its row, its last four digits and the day it was added), this supplier and this amount.
     const proposal = await ctx.trx.selectFrom('ludy_kernel.proposal').select('legal_entity_id').where('org_id', '=', ctx.orgId).where('id', '=', ctx.proposalId).executeTakeFirst();

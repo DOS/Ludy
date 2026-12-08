@@ -5,7 +5,7 @@
 import { useMutation, useQuery } from '@tanstack/react-query';
 import { Link, useParams } from '@tanstack/react-router';
 import { useTranslations } from 'use-intl';
-import type { FollowupReplies, FollowupReplyCheckAnswer, FollowupReplyStatus } from '@ludy/kernel-contract';
+import { FOLLOWUP_REPLY_ITEMS_MAX, type FollowupReplies, type FollowupReplyCheckAnswer, type FollowupReplyStatus } from '@ludy/kernel-contract';
 import { Badge } from '@ludy/ui/components/badge';
 import { AiActionButton } from './ai-action-button.tsx';
 import { conversationInboxInstalled } from './task-conversation-link.tsx';
@@ -39,6 +39,30 @@ export function MeetingFollowupReplies({ meetingId }: { meetingId: string }) {
   // Nothing before it loads, nothing when it fails (the panel is an aid, not a gate), and nothing for a meeting whose follow-up never went out.
   if (replies.isPending || replies.isError || replies.data.recipients.length === 0) return null;
   return <FollowupRepliesPanel replies={replies.data} />;
+}
+
+// What the caps left out of the check (#7509, #7511, #7629): said with the results and also with "nothing to check", so a cap is never hidden behind the empty answer.
+function CutNotes({ answer }: { answer: FollowupReplyCheckAnswer }) {
+  const t = useTranslations('meetings.followupReplies');
+  return (
+    <>
+      {answer.itemsCut !== undefined && (
+        <p className="text-xs text-muted-foreground" data-testid="followup-replies-vy-items-cut">
+          {t('vy.cutItems', { count: answer.itemsCut, max: String(FOLLOWUP_REPLY_ITEMS_MAX) })}
+        </p>
+      )}
+      {answer.repliesCut !== undefined && (
+        <p className="text-xs text-muted-foreground" data-testid="followup-replies-vy-replies-cut">
+          {t('vy.cutReplies', { count: answer.repliesCut })}
+        </p>
+      )}
+      {answer.mailsCut !== undefined && (
+        <p className="text-xs text-muted-foreground" data-testid="followup-replies-vy-mails-cut">
+          {t('vy.cutMails', { count: answer.mailsCut })}
+        </p>
+      )}
+    </>
+  );
 }
 
 export function FollowupRepliesPanel({
@@ -160,9 +184,12 @@ function FollowupRepliesList({
           <div role="status" aria-live="polite" className="space-y-1 empty:hidden">
             {vy.isPending && <p className="text-xs text-muted-foreground">{t('vy.running')}</p>}
             {vyAnswer?.state === 'none' && !vy.isPending && (
-              <p className="text-xs text-muted-foreground" data-testid="followup-replies-vy-none">
-                {t('vy.none')}
-              </p>
+              <>
+                <p className="text-xs text-muted-foreground" data-testid="followup-replies-vy-none">
+                  {t('vy.none')}
+                </p>
+                <CutNotes answer={vyAnswer} />
+              </>
             )}
           </div>
           {vy.error && (
@@ -183,16 +210,7 @@ function FollowupRepliesList({
                   {t('vy.dropped', { count: vyAnswer.dropped })}
                 </p>
               )}
-              {vyAnswer.itemsCut !== undefined && (
-                <p className="text-xs text-muted-foreground" data-testid="followup-replies-vy-items-cut">
-                  {t('vy.cutItems', { count: vyAnswer.itemsCut })}
-                </p>
-              )}
-              {vyAnswer.repliesCut !== undefined && (
-                <p className="text-xs text-muted-foreground" data-testid="followup-replies-vy-replies-cut">
-                  {t('vy.cutReplies', { count: vyAnswer.repliesCut })}
-                </p>
-              )}
+              <CutNotes answer={vyAnswer} />
               <ul className="space-y-2" data-testid="followup-replies-vy-items">
                 {vyAnswer.items.map((item) => {
                   const variant = item.status === 'confirmed' ? 'success' : item.status === 'disputed' ? 'destructive' : 'outline';
