@@ -300,6 +300,8 @@ describe('the owner of an open item', () => {
 
   it('names nobody for an item with no owner', () => {
     expect(ownerLine({ who: '', whoUserId: null })).not.toContain('owner:');
+  });
+});
 
 // #7311: a short key of the numbered fact texts, so a page can tell that a citation now points at another fact when the count did not change.
 describe('factsKeyOf', () => {
