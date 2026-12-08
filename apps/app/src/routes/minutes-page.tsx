@@ -132,6 +132,11 @@ export function MinutesPageView({ view, onRetry }: { view: MinutesView; onRetry?
                 ))}
               </ul>
             )}
+            {page.leftOut > 0 && (
+              <p className="text-xs text-muted-foreground" data-testid="minutes-left-out">
+                {t('leftOut', { count: page.leftOut })}
+              </p>
+            )}
           </section>
         </article>
       )}

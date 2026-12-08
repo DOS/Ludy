@@ -12618,6 +12618,7 @@ export const en = {
     noDecisions: 'No decisions were recorded.',
     actions: 'Action items',
     noActions: 'No action items were assigned.',
+    leftOut: '{count, plural, one {# more action item is not shown here because it holds a contact detail.} other {# more action items are not shown here because they hold contact details.}}',
     due: 'Due: {due}',
     print: 'Print or save as PDF',
     invalid: 'This link does not open. It may have expired, been revoked or been copied incompletely.',

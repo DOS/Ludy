@@ -477,7 +477,11 @@ export const resultPublish = defineCommand({
       resultId: draft?.id ?? null,
       summary: published && published.summary.length > 0 ? published.summary : null,
       decisions: published && Array.isArray(published.decisions) ? published.decisions.filter((d): d is string => typeof d === 'string') : null,
-      items: items.slice(0, 100).map((i) => ({ title: i.title, whoDrafted: i.who_drafted, whenParsed: i.when_parsed })),
+      // An item whose title holds a phone number, an email or a link stays out of the payload (#7589), as it stays out of the portal update, the deal update, the quote check and the MCP read: the receiver is a machine the recorder does not read.
+      items: items
+        .filter((i) => !itemFlags(i.title).includes('contact_in_title'))
+        .slice(0, 100)
+        .map((i) => ({ title: i.title, whoDrafted: i.who_drafted, whenParsed: i.when_parsed })),
     });
     // The wake-up for an agent (#3803): when this call published a result of a meeting the recorder shared with the whole company, one event with the meeting's id and the instant, and no word of the minutes.
     // A publish of items alone, an attendees-only meeting and a refused publish emit nothing. The same transaction stores it, so a rollback sends nothing.
