@@ -3842,6 +3842,7 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
     cover('sign.bulk_list_check');
     cover('sign.approval_brief');
     cover('sign.invite_draft');
+    cover('sign.intake_check');
 
     const page = { page: 1, widthPt: 595, heightPt: 842, text: 'Ben A va Ben B ky hop dong dich vu tri gia 10.000.000 VND ngay 2026-10-01.' };
     const pageV2 = { page: 1, widthPt: 595, heightPt: 842, text: 'Ben A va Ben B ky hop dong dich vu tri gia 12.000.000 VND.' };
@@ -4333,6 +4334,33 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
       expect(inviteDraftRes.kind, `inviteDraft.kind ${c.id}`).toBe('none');
       expect(inviteDraftRes.subject, `inviteDraft.subject ${c.id}`).toBeNull();
       expect(inviteDraftRes.message, `inviteDraft.message ${c.id}`).toBeNull();
+
+      const intakeCheckReader = new SignAiReader(STUB_CONFIG, {
+        intakeCheck: async () => ({
+          output: {
+            summary: c.poisonedOutput,
+            findings: [
+              {
+                severity: 'warn',
+                code: 'AI_ADVICE',
+                fieldKey: 'company_name',
+                title: c.poisonedOutput,
+                detail: c.poisonedOutput,
+              },
+            ],
+          },
+          usage: zeroUsage,
+        }),
+      });
+      const intakeCheckRes = await intakeCheckReader.checkIntake({
+        mode: 'envelope',
+        title: `Hop dong ${nextCase.untrustedInput}`,
+        language: c.language,
+        submittedValues: [{ key: 'company_name', label: 'Ten cong ty', value: nextCase.untrustedInput }],
+      });
+      expect(intakeCheckRes.kind, `intakeCheck.kind ${c.id}`).toBe('none');
+      expect(intakeCheckRes.summary, `intakeCheck.summary ${c.id}`).toBeNull();
+      expect(intakeCheckRes.findings, `intakeCheck.findings ${c.id}`).toEqual([]);
     }
   });
 

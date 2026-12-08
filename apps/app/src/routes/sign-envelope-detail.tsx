@@ -3,11 +3,11 @@
 import { useMutation, useQuery } from '@tanstack/react-query';
 import { Link, useNavigate, useParams } from '@tanstack/react-router';
 import { useCallback, useEffect, useId, useMemo, useRef, useState, type ReactNode, type RefObject } from 'react';
-import { useTranslations } from 'use-intl';
+import { useLocale, useTranslations } from 'use-intl';
 import { Alert, AlertDescription, AlertTitle } from '@ludy/ui/components/alert';
 import { Badge } from '@ludy/ui/components/badge';
 import { Button, buttonVariants } from '@ludy/ui/components/button';
-import { Card, CardContent, CardHeader, CardTitle } from '@ludy/ui/components/card';
+import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@ludy/ui/components/card';
 import { Checkbox } from '@ludy/ui/components/checkbox';
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@ludy/ui/components/dialog';
 import {
@@ -24,7 +24,7 @@ import { cn } from '@ludy/ui/lib/utils';
 import { FieldOptionsAndAttachmentEditor } from '../components/sign/field-options-editor.tsx';
 import { FieldLogicEditor } from '../components/sign/field-logic-editor.tsx';
 import { FieldOverlayLayer } from '../components/sign/field-placer.tsx';
-import type { SignAiSuggestLogicResult } from '@ludy/kernel-contract';
+import type { SignAiSuggestLogicResult, SignIntakeCheckResult } from '@ludy/kernel-contract';
 import {
   DocxWarningsAlert,
   clearCreatedDocxWarnings,
@@ -798,6 +798,21 @@ export function SignEnvelopeDetailPage() {
       (Boolean(kycGateQuery.error) || (kycGateQuery.data?.items.length ?? 0) > 0),
   );
   const roleHere = meQuery.data?.orgs.find((o) => o.slug === slug)?.role ?? orgQuery.data?.role;
+  const locale = useLocale();
+  const [envelopeIntakeCheckState, setEnvelopeIntakeCheckState] = useState<{
+    envelopeId: string;
+    result: SignIntakeCheckResult | null;
+    error: string | null;
+  }>({ envelopeId: '', result: null, error: null });
+  const envelopeIntakeCheckMutation = useMutation({
+    mutationFn: (vars: { envelopeId: string; language: 'vi' | 'en' }) => signApi.checkIntake(vars),
+    onSuccess: (result, vars) => {
+      setEnvelopeIntakeCheckState({ envelopeId: vars.envelopeId, result, error: null });
+    },
+    onError: (err, vars) => {
+      setEnvelopeIntakeCheckState({ envelopeId: vars.envelopeId, result: null, error: errorMessage(err) });
+    },
+  });
   const currentUserId = meQuery.data?.userId ?? null;
   const noticeOrg =
     meQuery.data?.orgs.find((o) => o.slug === slug)?.orgId ??
@@ -2474,6 +2489,87 @@ export function SignEnvelopeDetailPage() {
         sendPending={sendMutation.isPending}
         sendDisabledReason={readinessIssue ? t(`sendConfirm.readyHints.${readinessIssue}`) : null}
       />
+
+      {envelope.isDirectLink ? (
+        <Card data-testid="sign-envelope-intake-check-card">
+          <CardHeader className="pb-2">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="space-y-0.5">
+                <CardTitle className="text-base">{t('templates.envelopeIntakeCheckTitle')}</CardTitle>
+                <CardDescription>{t('templates.envelopeIntakeCheckHint')}</CardDescription>
+              </div>
+              <AiActionButton
+                aiModule="sign"
+                type="button"
+                variant="outline"
+                size="sm"
+                className="min-h-11 sm:min-h-9"
+                loading={envelopeIntakeCheckMutation.isPending}
+                onClick={() =>
+                  envelopeIntakeCheckMutation.mutate({
+                    envelopeId: envelope.id,
+                    language: locale === 'en' ? 'en' : 'vi',
+                  })
+                }
+                data-testid="sign-envelope-intake-check-btn"
+              >
+                {t('templates.envelopeIntakeCheckButton')}
+              </AiActionButton>
+            </div>
+          </CardHeader>
+          {envelopeIntakeCheckState.envelopeId === envelope.id &&
+          (envelopeIntakeCheckState.error || envelopeIntakeCheckState.result) ? (
+            <CardContent className="space-y-2 pt-0 text-xs">
+              {envelopeIntakeCheckState.error ? <ErrorText>{envelopeIntakeCheckState.error}</ErrorText> : null}
+              {envelopeIntakeCheckState.result ? (
+                <div
+                  className="space-y-2 rounded-md border border-border bg-muted/30 p-3"
+                  data-testid="sign-envelope-intake-check-result"
+                >
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <p className="font-medium text-foreground">{envelopeIntakeCheckState.result.summary}</p>
+                    {envelopeIntakeCheckState.result.proposedByAi ? (
+                      <Badge variant="secondary">{t('templates.intakeCheckAiBadge')}</Badge>
+                    ) : (
+                      <Badge variant="outline">{t('templates.intakeCheckDeterministicBadge')}</Badge>
+                    )}
+                  </div>
+                  {envelopeIntakeCheckState.result.findings.length > 0 ? (
+                    <ul className="space-y-1.5">
+                      {envelopeIntakeCheckState.result.findings.map((finding, idx) => (
+                        <li
+                          key={`${finding.code}-${finding.fieldKey ?? idx}`}
+                          className="rounded border border-border/70 bg-card px-2.5 py-2"
+                        >
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            <Badge
+                              variant={
+                                finding.severity === 'critical'
+                                  ? 'destructive'
+                                  : finding.severity === 'warn'
+                                    ? 'warning'
+                                    : 'outline'
+                              }
+                            >
+                              {finding.severity === 'critical'
+                                ? t('templates.intakeSeverityCritical')
+                                : finding.severity === 'warn'
+                                  ? t('templates.intakeSeverityWarn')
+                                  : t('templates.intakeSeverityInfo')}
+                            </Badge>
+                            <span className="font-medium text-foreground">{finding.title}</span>
+                          </div>
+                          <p className="mt-1 text-muted-foreground">{finding.detail}</p>
+                        </li>
+                      ))}
+                    </ul>
+                  ) : null}
+                </div>
+              ) : null}
+            </CardContent>
+          ) : null}
+        </Card>
+      ) : null}
 
       <MintedZaloLinksCard
         mintedLinks={mintedLinks}
