@@ -57,7 +57,7 @@ const MACHINERY = new Set([
   'ludy_email.opt_in_token',
   // #543 (Email E6): hashed unsubscribe token revocation markers (token_sha256 only): reached only by definers, RLS enabled, no login role grant. Lands before its table (PENDING_TABLES).
   'ludy_email.unsubscribe_revocation',
-  // #7123 / #7126 (Stage 15 HR, Step 0): sealed Telegram/Slack webhook target envelope for HR chat notifications: reached only by definers, RLS enabled, no login role grant. Lands before its table (PENDING_TABLES).
+  // #7123 / #7126 (Stage 15 HR): sealed Telegram/Slack webhook target envelope for HR chat notifications: reached only by definers, RLS enabled, no login role grant. Its table landed in Stage 15, which removed it from PENDING_TABLES.
   'ludy_hr.chat_channel_target',
   // #5425 (Stage 8D): per-survey HMAC participation marks, anonymous pulse eNPS responses, and per-survey HMAC secrets:
   // reached only by definers with RLS enabled and zero login role grants. Their tables landed in #5425, which removed them from PENDING_TABLES.

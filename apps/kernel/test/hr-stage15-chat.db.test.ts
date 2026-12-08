@@ -490,7 +490,8 @@ suite('HR Stage 15 chat notifications (Telegram & Slack, CredentialBroker, PDPL 
       `SELECT key_id FROM ludy_hr.chat_channel_target WHERE org_id = $1 AND channel_id = $2`,
       [orgId, ch.id],
     );
-    expect(keyRow.rows[0]?.key_id).toBe(keyB.id);
+    expect(keyB.key.id).not.toBe(keyA.key.id);
+    expect(keyRow.rows[0]?.key_id).toBe(keyB.key.id);
 
     // Verify new key B opens the resealed envelope cleanly
     const targetRes = await worker.query<{ keyId: string; envelope: string } | null>(
