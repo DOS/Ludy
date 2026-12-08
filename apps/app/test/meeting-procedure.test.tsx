@@ -31,7 +31,7 @@ vi.mock('../src/lib/api.ts', async () => {
   return { orpc: node([]), queryClient: client.current, errorMessage: String };
 });
 
-const { MeetingProcedure, ProcedureResult, procedureErrorCodeOf, procedureGoneCodes, procedureRunCodeOf } = await import('../src/components/meeting-procedure.tsx');
+const { MeetingProcedure, ProcedureResult, procedureErrorCodeOf, procedureGoneCodes, procedureOutOfTalkOrder, procedureRunCodeOf } = await import('../src/components/meeting-procedure.tsx');
 
 const wrap = (node: React.ReactNode, locale: 'en' | 'vi' = 'vi') =>
   renderToStaticMarkup(
@@ -176,7 +176,27 @@ describe('no proposal', () => {
     expect(result(failed('AI_BUDGET_EXHAUSTED'), {}, 'en')).toContain('The AI budget for this period is used up.');
     expect(result(failed('SOMETHING_ELSE'), {}, 'en')).toContain('Try again in a few minutes');
     expect(result(failed('PROCEDURE_TIMEOUT'))).toContain('Mất quá nhiều thời gian.');
+    // A model answer that could not be read is told as such, not as "no procedure in this meeting" (#7383).
+    expect(result(failed('PROCEDURE_UNPARSABLE'))).toContain('không đọc được');
+    expect(result(failed('PROCEDURE_UNPARSABLE'))).not.toContain(viMessages.meetings.procedure.empty);
+    expect(result(failed('PROCEDURE_UNPARSABLE'), {}, 'en')).toContain('could not be read');
+    expect(procedureRunCodeOf('PROCEDURE_UNPARSABLE')).toBe('PROCEDURE_UNPARSABLE');
     expect(procedureRunCodeOf(null)).toBe('default');
     expect(procedureRunCodeOf('PROCEDURE_TIMEOUT')).toBe('PROCEDURE_TIMEOUT');
+  });
+
+  it('says so when the steps are not in the order of the transcript lines they cite, and says nothing when they are (#7383)', () => {
+    expect(procedureOutOfTalkOrder([{ cites: [10] }, { cites: [20, 3725] }])).toBe(false);
+    expect(procedureOutOfTalkOrder([{ cites: [300] }, { cites: [10] }])).toBe(true);
+    // The earliest cited line of each step is what is compared; equal is in order.
+    expect(procedureOutOfTalkOrder([{ cites: [50, 10] }, { cites: [10, 90] }])).toBe(false);
+    expect(procedureOutOfTalkOrder([{ cites: [5] }])).toBe(false);
+    expect(procedureOutOfTalkOrder([])).toBe(false);
+    const inOrder = result(answer());
+    expect(inOrder).not.toContain('data-testid="procedure-order"');
+    const swapped = answer({ proposal: { ...PROPOSAL, steps: [{ text: 'Gửi bảng giá.', who: null, cites: [300] }, { text: 'Chờ khách xác nhận.', who: null, cites: [10] }] } });
+    expect(result(swapped)).toContain('data-testid="procedure-order"');
+    expect(result(swapped)).toContain('không nhất thiết theo thứ tự');
+    expect(result(swapped, {}, 'en')).toContain('not necessarily in the order of the talk');
   });
 });

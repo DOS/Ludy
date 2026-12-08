@@ -10638,6 +10638,7 @@ export const en = {
       who: 'Done by: {who}',
       open: 'Open the transcript at {time}',
       found: '{count, plural, one {# step} other {# steps}}',
+      order: "Vy orders the steps by when each thing is done, not necessarily in the order of the talk. Check the time beside each step.",
       dropped: '{count} of Vy\'s steps were left out because they did not pass the checks.',
       empty: 'Vy did not find a procedure in this meeting.',
       refused: 'The steps Vy wrote did not pass the checks, so there is no proposal. Try again, or read the transcript.',
@@ -10655,6 +10656,7 @@ export const en = {
         PROCEDURE_TOO_LONG: 'The transcript is too long for Vy to read in one go.',
         PROCEDURE_NO_TRANSCRIPT: 'There is no transcript yet.',
         PROCEDURE_BUSY: 'A run is already going. Wait a moment.',
+        PROCEDURE_UNPARSABLE: "Vy's answer could not be read, so there is no proposal; that is not the same as the meeting having no procedure. Try again.",
       },
     },
     salesInsight: {

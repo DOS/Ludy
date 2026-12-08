@@ -1583,10 +1583,10 @@ export async function runMeetingProcedure(deps: MeetingSummaryDeps, orgId: strin
       const bound = bindPorts({ orgId, memberUserId: actor.userId }, { model, memory: nothingToRemember, knowledge: noKnowledge });
       answer = (await withDeadline(withAiScope({ orgId, memberRunId: runId, meter }, () => draftProcedure({ segments, language: facts.language }, bound)), timeoutMs)).answer;
     } catch (error: unknown) {
-      // An answer that could not be read, or that holds no procedure, or none that passed the checks, is "no proposal", not a failure of the service; nothing is kept for the save.
+      // An answer that holds no procedure, or none that passed the checks, is "no proposal", not a failure of the service; nothing is kept for the save. An answer that could not be read at all is a failure of the run (its
+      // code is stored and shown in its own words, #7383): saying "no procedure in this meeting" about a malformed answer would tell the recorder something the model never judged.
       if (error instanceof ProcedureError && error.code === 'PROCEDURE_UNPARSABLE') {
-        await fail('PROCEDURE_UNPARSABLE');
-        return empty();
+        return await fail('PROCEDURE_UNPARSABLE');
       }
       if (error instanceof ProcedureError && error.code === 'PROCEDURE_EMPTY') {
         await storeNothing(0);
