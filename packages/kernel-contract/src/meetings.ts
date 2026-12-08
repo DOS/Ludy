@@ -1418,6 +1418,9 @@ export const zMeetingOfTarget = z.strictObject({
   status: zMeetingStatus,
   visibility: zMeetingVisibility,
   recorderUserId: zId,
+  // The counts of the project card (L47, #5887): decisions of the published minutes and published action items still open. Optional so an older reader of the answer keeps working; the server always sets them.
+  decisions: z.number().int().min(0).optional(),
+  openItems: z.number().int().min(0).optional(),
 });
 export type MeetingOfTarget = z.infer<typeof zMeetingOfTarget>;
 
