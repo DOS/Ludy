@@ -49,6 +49,8 @@ import {
   type SignFolderDeleteResult,
   type SignFolderListResult,
   type SignFolderRenameResult,
+  type SignFolderSuggestResult,
+  type SignFolderSummary,
   type SignTemplateApproverRecord,
   type SignTemplateApproversSetInput,
   type SignTemplateApproversSetResult,
@@ -253,6 +255,11 @@ export type {
   SignEnvelopeDepositRecordContract,
   SignEnvelopeDepositSetInput,
   SignEnvelopeDocumentSummary,
+  SignEnvelopeRecipientSummary,
+  SignFolderColor,
+  SignFolderListResult,
+  SignFolderSuggestResult,
+  SignFolderSummary,
   SignFieldCondition,
   SignFieldFormula,
   SignInPersonStatusOutput,
@@ -1647,6 +1654,8 @@ export const signApi = {
     client.sign.envelope.folder_set({ ...input, idempotencyKey: crypto.randomUUID() }),
   setEnvelopeStar: (input: { envelopeId: string; starred: boolean }): Promise<SignEnvelopeStarSetResult> =>
     client.sign.envelope.star_set({ ...input, idempotencyKey: crypto.randomUUID() }),
+  suggestFolder: (input: { envelopeId: string; language?: 'vi' | 'en' }): Promise<SignFolderSuggestResult> =>
+    client.sign.ai.folder_suggest({ ...input, language: input.language ?? 'vi' }),
 };
 
 export const signBulkKeys = {

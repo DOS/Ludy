@@ -1179,6 +1179,14 @@ function createStubRuntime() {
         },
         usage: zeroUsage,
       }),
+      folderSuggest: async () => ({
+        output: {
+          folderId: '01900000-0000-7000-8000-000000000012',
+          suggestedName: 'Thue mat bang',
+          reason: 'Phu hop voi hop dong thue van phong va mat bang.',
+        },
+        usage: zeroUsage,
+      }),
     }),
     signAcceptance: new SignAcceptanceReader(STUB_CONFIG, async () => ({
       output: { bullets: [{ text: 'Ban giao ma nguon trang chu cho Du an Website.', taskIds: ['task-1'] }] },

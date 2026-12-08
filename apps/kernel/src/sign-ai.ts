@@ -16,6 +16,7 @@ import {
   buildDeterministicPostSealDraft,
   buildDeterministicSignIntakeCheck,
   buildDeterministicSignInviteDraft,
+  buildDeterministicSignFolderSuggest,
   deterministicPrefillTemplateVariables,
   evaluateDeterministicBulkList,
   withAiScope,
@@ -75,6 +76,8 @@ import {
   type SignInviteDraftResult,
   type SignIntakeCheckInput,
   type SignIntakeCheckResult,
+  type SignFolderSuggestInput,
+  type SignFolderSuggestResult,
   type SignEnvelopePlaybookCheckRecord,
   type SignKycAiOutcomeContract,
   type SignKycAnalyzeResult,
@@ -125,6 +128,7 @@ import {
   type SignFollowupAiSourceResult,
   type SignInviteDraftSource,
   type SignIntakeCheckSource,
+  type SignFolderSuggestSource,
   type SignKycSource,
   type SignLogicSuggestSource,
   type SignObligationSource,
@@ -157,6 +161,7 @@ export type SignAiReaderPort = Pick<SignAiReader, 'proposeFields' | 'summarizeRi
       | 'checkApprovalBrief'
       | 'draftInvite'
       | 'checkIntake'
+      | 'suggestFolder'
     >
   >;
 
@@ -3642,6 +3647,109 @@ export async function checkSignIntake(params: {
       throw error;
     }
     console.error('[sign-ai] intake check failed', error instanceof Error ? error.name : typeof error);
+    return buildResult('failed');
+  } finally {
+    ticket.release();
+  }
+}
+
+export async function suggestSignEnvelopeFolder(params: {
+  ai: SignAi;
+  runtime: Pick<Runtime, 'query'>;
+  orgId: string;
+  actor: Actor;
+  input: SignFolderSuggestInput;
+  meter: 'runtime' | AiMeter;
+  meterOptions?: Parameters<typeof memberMeter>[2];
+}): Promise<SignFolderSuggestResult> {
+  const { ai, runtime, orgId, actor, input } = params;
+  if (actor.type !== 'user') {
+    throw new DomainError('FORBIDDEN', 403, 'Workspace user context required');
+  }
+
+  const language = input.language ?? 'vi';
+  const source = await runtime.query<SignFolderSuggestSource>(
+    'sign.ai.folder_suggest_source',
+    { envelopeId: input.envelopeId },
+    { actor, orgId },
+  );
+
+  const request = {
+    envelopeTitle: source.title,
+    sourceKind: source.sourceKind,
+    existingFolders: source.existingFolders,
+    language,
+  };
+  const fallback = buildDeterministicSignFolderSuggest(request);
+
+  const buildResult = (
+    aiStatus: SignFolderSuggestResult['ai'],
+    folderId = fallback.folderId,
+    suggestedName = fallback.suggestedName,
+    reason = fallback.reason,
+    proposedByAi = false,
+  ): SignFolderSuggestResult => ({
+    ai: aiStatus,
+    tainted: true,
+    proposedByAi,
+    folderId,
+    suggestedName,
+    reason,
+    language,
+  });
+
+  if (!ai.reader?.suggestFolder || source.aiStopped) {
+    return buildResult('off');
+  }
+
+  const ticket = ai.budget.take(orgId, actorRateKey(actor));
+  if (!ticket.allowed) {
+    return buildResult('busy');
+  }
+
+  const isAiStopped = async (): Promise<boolean> => {
+    const latest = await runtime.query<SignFolderSuggestSource>(
+      'sign.ai.folder_suggest_source',
+      { envelopeId: input.envelopeId },
+      { actor, orgId },
+    );
+    return latest.aiStopped;
+  };
+
+  const baseMeter =
+    params.meter === 'runtime'
+      ? memberMeter(runtime as Runtime, actor, params.meterOptions ?? {})
+      : params.meter;
+  const guardedMeter = guardAiMeter(baseMeter, {
+    isStopped: isAiStopped,
+    stoppedError: () => new SignAiStoppedError(),
+  });
+
+  try {
+    const runSuggest = ai.reader.suggestFolder.bind(ai.reader);
+    const aiRes = await withAiScope({ orgId, meter: guardedMeter }, () => runSuggest(request));
+
+    if (await isAiStopped()) {
+      return buildResult('off');
+    }
+    if (aiRes.kind === 'none' || !aiRes.suggestedName || !aiRes.reason) {
+      return buildResult('failed');
+    }
+    return buildResult('used', aiRes.folderId, aiRes.suggestedName, aiRes.reason, true);
+  } catch (error: unknown) {
+    if (error instanceof SignAiStoppedError) {
+      return buildResult('off');
+    }
+    if (error instanceof AiBudgetExhaustedError) {
+      return buildResult('budget');
+    }
+    if (error instanceof AiMeterMissingError) {
+      throw error;
+    }
+    if (error instanceof DomainError && (error.status === 403 || error.status === 404)) {
+      throw error;
+    }
+    console.error('[sign-ai] folder suggest failed', error instanceof Error ? error.name : typeof error);
     return buildResult('failed');
   } finally {
     ticket.release();

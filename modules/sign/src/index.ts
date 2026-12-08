@@ -423,4 +423,4 @@ export {
   type EnvelopeReminderCadenceDefaults,
   type OrgReminderDefaults,
 } from './reminders.ts';
-export type { SignInviteDraftSource, SignIntakeCheckSource } from './queries.ts';
+export type { SignInviteDraftSource, SignIntakeCheckSource, SignFolderSuggestSource } from './queries.ts';

@@ -13,6 +13,7 @@ import {
   DropdownMenu,
   DropdownMenuContent,
   DropdownMenuItem,
+  DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from '@ludy/ui/components/dropdown-menu';
 import { Input } from '@ludy/ui/components/input';
@@ -25,6 +26,10 @@ import { AuditDossierDialog } from '../components/sign/audit-dossier-dialog.tsx'
 import { ContractDrafterDialog } from '../components/sign/contract-drafter-dialog.tsx';
 import { ContractVaultBar } from '../components/sign/contract-vault-bar.tsx';
 import { FollowupEnvelopeDialog } from '../components/sign/followup-envelope-dialog.tsx';
+import { MoveToFolderDialog } from '../components/sign/move-to-folder-dialog.tsx';
+import { SignFoldersBar } from '../components/sign/sign-folders-bar.tsx';
+import { FolderIcon, MoreHorizontalIcon, StarIcon } from '../components/sign/sign-icons.tsx';
+import { VoidEnvelopeDialog } from '../components/sign/void-envelope-dialog.tsx';
 import {
   DocxConversionNotice,
   DocxWarningsAlert,
@@ -54,6 +59,7 @@ import {
   SignSessionMismatchError,
   SignSessionUnverifiedError,
   canManageEnvelopeLinks,
+  canVoidEnvelope,
   convertSignDocx,
   downloadSignFile,
   fetchUserScopeForSession,
@@ -65,6 +71,7 @@ import {
   type SignAiAnalysis,
   type SignDocxConvertCompletedResult,
   type SignDocxToPdfWarning,
+  type SignEnvelopeRecipientSummary,
   type SignEnvelopeSummary,
   type SignObligationRenewalListItem,
   type SignStarterTemplateKind,
@@ -97,12 +104,24 @@ const TAB_STATUS_FILTERS: Record<EnvelopeFilterTab, readonly SignEnvelopeStatus[
   closed: ['declined', 'voided', 'expired'],
 };
 
-export async function fetchEnvelopesForTab(tab: EnvelopeFilterTab): Promise<{ items: SignEnvelopeSummary[] }> {
+export interface EnvelopeListFilterOptions {
+  folderId?: string | null | undefined;
+  starredOnly?: boolean | undefined;
+}
+
+export async function fetchEnvelopesForTab(
+  tab: EnvelopeFilterTab,
+  filters?: EnvelopeListFilterOptions,
+): Promise<{ items: SignEnvelopeSummary[] }> {
+  const extra: { folderId?: string; starredOnly?: boolean } = {
+    ...(filters?.folderId ? { folderId: filters.folderId } : {}),
+    ...(filters?.starredOnly ? { starredOnly: true } : {}),
+  };
   const statuses = TAB_STATUS_FILTERS[tab];
   if (!statuses) {
-    return signApi.listEnvelopes({ limit: 100 });
+    return signApi.listEnvelopes({ ...extra, limit: 100 });
   }
-  const responses = await Promise.all(statuses.map((status) => signApi.listEnvelopes({ status, limit: 100 })));
+  const responses = await Promise.all(statuses.map((status) => signApi.listEnvelopes({ ...extra, status, limit: 100 })));
   const byId = new Map<string, SignEnvelopeSummary>();
   for (const res of responses) {
     for (const item of res.items) {
@@ -114,6 +133,107 @@ export async function fetchEnvelopesForTab(tab: EnvelopeFilterTab): Promise<{ it
     a.createdAt < b.createdAt ? 1 : a.createdAt > b.createdAt ? -1 : a.id < b.id ? 1 : a.id > b.id ? -1 : 0,
   );
   return { items: merged };
+}
+
+const VALID_TABS: ReadonlySet<string> = new Set([
+  'all',
+  'actionNeeded',
+  'approvals',
+  'waiting',
+  'completed',
+  'renewals',
+  'closed',
+]);
+
+function readInitialWorkspaceFilters(): {
+  tab: EnvelopeFilterTab;
+  folderId: string | null;
+  starredOnly: boolean;
+} {
+  if (typeof window === 'undefined') {
+    return { tab: 'all', folderId: null, starredOnly: false };
+  }
+  const params = new URLSearchParams(window.location.search);
+  const rawTab = params.get('tab');
+  const tab: EnvelopeFilterTab = rawTab && VALID_TABS.has(rawTab) ? (rawTab as EnvelopeFilterTab) : 'all';
+  const rawFolder = params.get('folder')?.trim() ?? '';
+  const folderId = rawFolder.length > 0 ? rawFolder : null;
+  const starredOnly = params.get('starred') === '1' || params.get('starred') === 'true';
+  return { tab, folderId, starredOnly };
+}
+
+function syncWorkspaceFiltersToUrl(filters: {
+  tab: EnvelopeFilterTab;
+  folderId: string | null;
+  starredOnly: boolean;
+}): void {
+  if (typeof window === 'undefined' || typeof window.history?.replaceState !== 'function') return;
+  const url = new URL(window.location.href);
+  if (filters.tab !== 'all') url.searchParams.set('tab', filters.tab);
+  else url.searchParams.delete('tab');
+  if (filters.folderId) url.searchParams.set('folder', filters.folderId);
+  else url.searchParams.delete('folder');
+  if (filters.starredOnly) url.searchParams.set('starred', '1');
+  else url.searchParams.delete('starred');
+  const next = `${url.pathname}${url.search}${url.hash}`;
+  const current = `${window.location.pathname}${window.location.search}${window.location.hash}`;
+  if (next !== current) {
+    window.history.replaceState(window.history.state, '', next);
+  }
+}
+
+function recipientAvatarToneClass(status: SignEnvelopeRecipientSummary['status']): string {
+  if (status === 'signed') return 'bg-success/15 text-success';
+  if (status === 'declined' || status === 'voided' || status === 'expired') {
+    return 'bg-destructive/15 text-destructive';
+  }
+  return 'bg-muted text-foreground';
+}
+
+function renderRecipientInitialsCell(
+  item: Pick<SignEnvelopeSummary, 'recipients' | 'signerSummary'>,
+) {
+  const recipients = item.recipients ?? [];
+  if (recipients.length === 0 && item.signerSummary.total === 0) {
+    return <span className="text-xs text-muted-foreground">-</span>;
+  }
+  const visible = recipients.slice(0, 3);
+  const overflow = Math.max(0, recipients.length - visible.length);
+  const fullLabel = recipients.map((r) => r.name).join(', ');
+  return (
+    <div
+      className="flex items-center gap-2"
+      title={fullLabel || undefined}
+      aria-label={fullLabel || undefined}
+    >
+      {visible.length > 0 ? (
+        <div className="flex items-center -space-x-1.5" data-testid="sign-recipient-avatars">
+          {visible.map((r, idx) => (
+            <span
+              key={`${r.name}-${idx}`}
+              title={r.name}
+              className={cn(
+                'inline-flex size-7 items-center justify-center rounded-full border-2 border-card text-[11px] font-medium',
+                recipientAvatarToneClass(r.status),
+              )}
+            >
+              {r.initials}
+            </span>
+          ))}
+          {overflow > 0 ? (
+            <span className="inline-flex size-7 items-center justify-center rounded-full border-2 border-card bg-muted text-[11px] font-medium text-muted-foreground tabular-nums">
+              +{overflow}
+            </span>
+          ) : null}
+        </div>
+      ) : null}
+      {item.signerSummary.total > 0 ? (
+        <span className="text-xs text-muted-foreground tabular-nums">
+          {item.signerSummary.signed}/{item.signerSummary.total}
+        </span>
+      ) : null}
+    </div>
+  );
 }
 
 export function filterEnvelopesByTab(items: readonly SignEnvelopeSummary[], tab: EnvelopeFilterTab): SignEnvelopeSummary[] {
@@ -1313,7 +1433,13 @@ export function SignEnvelopesPage() {
   const navigate = useNavigate();
   const { slug = '' } = useParams({ strict: false }) as { slug?: string };
 
-  const [tab, setTab] = useState<EnvelopeFilterTab>('all');
+  const initialFilters = readInitialWorkspaceFilters();
+  const [tab, setTab] = useState<EnvelopeFilterTab>(initialFilters.tab);
+  const [activeFolderId, setActiveFolderId] = useState<string | null>(initialFilters.folderId);
+  const [starredOnly, setStarredOnly] = useState<boolean>(initialFilters.starredOnly);
+  const [moveFolderTarget, setMoveFolderTarget] = useState<SignEnvelopeSummary | null>(null);
+  const [voidTarget, setVoidTarget] = useState<SignEnvelopeSummary | null>(null);
+  const [starPendingId, setStarPendingId] = useState<string | null>(null);
   const [createOpen, setCreateOpen] = useState(false);
   const [droppedFile, setDroppedFile] = useState<File | null>(null);
   const [isDragOver, setIsDragOver] = useState(false);
@@ -1371,6 +1497,8 @@ export function SignEnvelopesPage() {
     setDiffOpen(false);
     setDrafterOpen(false);
     setFollowupTarget(null);
+    setMoveFolderTarget(null);
+    setVoidTarget(null);
     setPendingRowAction(null);
     const unsubscribePendingStore = subscribePendingDocxListNotices(() => {
       if (!cancelled && mountedRef.current) {
@@ -1561,13 +1689,60 @@ export function SignEnvelopesPage() {
     item.status === 'completed' &&
     item.sourceKind !== 'meeting_minutes' &&
     (item.sourceKind !== 'hr_contract' || roleHere === 'owner' || roleHere === 'admin');
+  const canVoidRow = (item: Pick<SignEnvelopeSummary, 'createdBy' | 'status'>): boolean =>
+    (item.status === 'draft' || item.status === 'sent' || item.status === 'in_progress') &&
+    canVoidEnvelope({
+      role: roleHere,
+      userId: currentUserId,
+      createdBy: item.createdBy,
+    });
   const isRenewalsTab = tab === 'renewals';
 
+  useEffect(() => {
+    syncWorkspaceFiltersToUrl({ tab, folderId: activeFolderId, starredOnly });
+  }, [tab, activeFolderId, starredOnly]);
+
+  const foldersSupported = typeof signApi.listFolders === 'function';
+  const foldersQuery = useQuery({
+    queryKey: ['sign', 'folders', slug],
+    queryFn: () => signApi.listFolders(),
+    enabled: foldersSupported,
+  });
+  const folders = foldersQuery.data?.items ?? [];
+
+  const hasListSubFilter = Boolean(activeFolderId) || starredOnly;
   const envelopesQuery = useQuery({
-    queryKey: ['sign', 'envelopes', slug, tab],
-    queryFn: () => fetchEnvelopesForTab(tab),
+    queryKey: hasListSubFilter
+      ? (['sign', 'envelopes', slug, tab, activeFolderId ?? '', starredOnly ? 'starred' : ''] as const)
+      : (['sign', 'envelopes', slug, tab] as const),
+    queryFn: () =>
+      hasListSubFilter
+        ? fetchEnvelopesForTab(tab, { folderId: activeFolderId, starredOnly })
+        : fetchEnvelopesForTab(tab),
     enabled: !isRenewalsTab,
   });
+
+  const refreshFoldersAndEnvelopes = async () => {
+    await Promise.all([
+      queryClient.invalidateQueries({ queryKey: ['sign', 'folders'] }),
+      queryClient.invalidateQueries({ queryKey: ['sign', 'envelopes'] }),
+    ]);
+  };
+
+  const handleToggleStar = async (item: SignEnvelopeSummary) => {
+    if (starPendingId === item.id) return;
+    setStarPendingId(item.id);
+    try {
+      const nextStarred = !item.starred;
+      await signApi.setEnvelopeStar({ envelopeId: item.id, starred: nextStarred });
+      toast(nextStarred ? t('starred.starredToast') : t('starred.unstarredToast'));
+      await refreshFoldersAndEnvelopes();
+    } catch (error) {
+      toast(errorMessage(error), 'error');
+    } finally {
+      setStarPendingId((prev) => (prev === item.id ? null : prev));
+    }
+  };
 
   const allEnvelopesQuery = useQuery({
     queryKey: ['sign', 'envelopes', slug, 'all'],
@@ -2151,11 +2326,30 @@ export function SignEnvelopesPage() {
         })}
       </div>
 
+      <SignFoldersBar
+        folders={folders}
+        activeFolderId={activeFolderId}
+        canWrite={canWriteSign}
+        onSelectFolder={(nextFolderId) => {
+          setActiveFolderId(nextFolderId);
+          if (nextFolderId && tab === 'renewals') setTab('all');
+        }}
+        onFoldersChanged={refreshFoldersAndEnvelopes}
+      />
+
       <ContractVaultBar
         key={slug}
         slug={slug}
         canAskVy={canAskVy}
         pendingEnvelopeIds={pendingEnvelopeIds}
+        starredOnly={starredOnly}
+        onToggleStarred={() => {
+          setStarredOnly((prev) => {
+            const next = !prev;
+            if (next && tab === 'renewals') setTab('all');
+            return next;
+          });
+        }}
         onOpenPendingEnvelope={(envelopeId) => {
           const targetNotice = pendingNoticeByEnvelopeId.get(envelopeId);
           if (targetNotice) triggerOpenPendingNotice(targetNotice);
@@ -2474,16 +2668,20 @@ export function SignEnvelopesPage() {
                 stacked
                 head={[
                   t('columns.title'),
+                  t('columns.recipients'),
                   t('columns.status'),
-                  t('columns.progress'),
                   t('columns.createdAt'),
-                  '',
+                  t('columns.actions'),
                 ]}
               >
                 {filtered.map((item) => {
                   const isActive = item.status === 'sent' || item.status === 'in_progress';
                   const isSealed = item.status === 'completed' && item.sealStatus === 'sealed';
+                  const showSealWarning =
+                    item.sealStatus === 'failed' || (item.status === 'completed' && item.sealStatus === 'pending');
                   const selected = peek.selectedId === item.id;
+                  const isStarred = Boolean(item.starred);
+                  const showFolderChip = Boolean(item.folderName && activeFolderId !== item.folderId);
                   return (
                     <TableRow
                       key={item.id}
@@ -2496,11 +2694,42 @@ export function SignEnvelopesPage() {
                       )}
                     >
                       <TableCell data-label={t('columns.title')}>
-                        <span className="inline-flex flex-wrap items-center gap-1.5">
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <button
+                            type="button"
+                            aria-pressed={isStarred}
+                            aria-label={
+                              isStarred
+                                ? t('starred.unstarAria', { title: item.title })
+                                : t('starred.starAria', { title: item.title })
+                            }
+                            disabled={starPendingId === item.id}
+                            onClick={(event) => {
+                              event.stopPropagation();
+                              void handleToggleStar(item);
+                            }}
+                            className={cn(
+                              'inline-flex size-7 shrink-0 items-center justify-center rounded-md transition-colors hover:bg-muted/60 focus-visible:outline-none focus-visible:ring-3 focus-visible:ring-ring/50 max-md:min-h-11 max-md:min-w-11',
+                              isStarred ? 'text-warning' : 'text-muted-foreground/40 hover:text-muted-foreground',
+                            )}
+                            data-testid={`sign-row-star-${item.id}`}
+                          >
+                            <StarIcon filled={isStarred} className="size-4" />
+                          </button>
                           {renderEnvelopeTitleControl(item)}
-                          {item.certificateCode ? <span className="font-mono text-xs text-muted-foreground">{item.certificateCode}</span> : null}
-                          {item.pageCount ? <span className="text-xs text-subtle-foreground">{t('pagesCount', { count: String(item.pageCount) })}</span> : null}
-                        </span>
+                          {showFolderChip ? (
+                            <span
+                              className="inline-flex items-center gap-1 rounded-md bg-muted px-1.5 py-0.5 text-[11px] text-muted-foreground"
+                              data-testid={`sign-row-folder-chip-${item.id}`}
+                            >
+                              <FolderIcon className="size-3 shrink-0" />
+                              <span className="max-w-[140px] truncate">{item.folderName}</span>
+                            </span>
+                          ) : null}
+                        </div>
+                      </TableCell>
+                      <TableCell data-label={t('columns.recipients')}>
+                        {renderRecipientInitialsCell(item)}
                       </TableCell>
                       <TableCell data-label={t('columns.status')}>
                         <span className="inline-flex flex-wrap items-center gap-1.5">
@@ -2524,77 +2753,127 @@ export function SignEnvelopesPage() {
                                 : t(`approval.statuses.${item.approvalStatus ?? 'pending'}`)}
                             </Badge>
                           ) : null}
-                          <Badge variant="outline">{t(`routing.${item.routingMode}`)}</Badge>
-                          {item.status === 'completed' || item.sealStatus ? (
-                            <Badge variant="secondary">{t(`sealStatuses.${item.sealStatus ?? 'pending'}`)}</Badge>
+                          {showSealWarning ? (
+                            <Badge variant={item.sealStatus === 'failed' ? 'destructive' : 'warning'}>
+                              {t(`sealStatuses.${item.sealStatus ?? 'pending'}`)}
+                            </Badge>
                           ) : null}
                         </span>
                       </TableCell>
-                      <TableCell data-label={t('columns.progress')} className="tabular-nums">
-                        {item.signerSummary.total > 0 ? (
-                          <Badge variant="secondary">
-                            {t('progress', {
-                              signed: String(item.signerSummary.signed),
-                              total: String(item.signerSummary.total),
-                            })}
-                          </Badge>
-                        ) : (
-                          ''
-                        )}
-                      </TableCell>
-                      <TableCell data-label={t('columns.createdAt')} className="text-muted-foreground tabular-nums">
+                      <TableCell data-label={t('columns.createdAt')} className="text-xs text-muted-foreground tabular-nums">
                         {f.dateTime(item.createdAt)}
                       </TableCell>
-                      <TableCell className="text-right">
-                        <div className="flex flex-wrap justify-end gap-1.5 max-sm:justify-start">
-                          <Button
-                            type="button"
-                            size="xs"
-                            variant="ghost"
-                            data-peek-trigger={item.id}
-                            data-testid="sign-envelope-peek-btn"
-                            aria-label={t('peek.inspectOf', { title: item.title })}
-                            onClick={() => peek.openPeek(item.id)}
-                          >
-                            {t('peek.inspect')}
-                          </Button>
-                          {isActive && canManageEnvelope(item) ? (
-                            <Button
-                              type="button"
-                              size="sm"
-                              variant="outline"
-                              loading={pendingRowAction?.id === item.id && pendingRowAction.kind === 'zalo'}
-                              disabled={pendingRowAction !== null}
-                              onClick={() => void handleCopyZaloLink(item)}
-                            >
-                              {t('actions.copyZalo')}
-                            </Button>
-                          ) : null}
-                          {isActive && canActOnEnvelope(item) ? (
-                            <Button
-                              type="button"
-                              size="sm"
-                              variant="ghost"
-                              loading={pendingRowAction?.id === item.id && pendingRowAction.kind === 'remind'}
-                              disabled={pendingRowAction !== null}
-                              onClick={() => void handleRemind(item)}
-                            >
-                              {t('actions.remind')}
-                            </Button>
-                          ) : null}
+                      <TableCell data-label={t('columns.actions')} className="text-right">
+                        <div className="flex items-center justify-end gap-1.5 max-sm:justify-start">
                           {isSealed ? (
                             <Button
                               type="button"
                               size="sm"
-                              variant="outline"
+                              variant="secondary"
                               loading={pendingRowAction?.id === item.id && pendingRowAction.kind === 'sealed'}
                               disabled={pendingRowAction !== null}
-                              onClick={() => void handleDownloadSealed(item)}
+                              onClick={(event) => {
+                                event.stopPropagation();
+                                void handleDownloadSealed(item);
+                              }}
+                              data-testid={`sign-row-download-${item.id}`}
                             >
                               {t('actions.downloadSealed')}
                             </Button>
-                          ) : null}
-                          {renderEnvelopeOpenControl(item.id, 'secondary')}
+                          ) : (
+                            renderEnvelopeOpenControl(item.id, 'secondary')
+                          )}
+                          <DropdownMenu>
+                            <DropdownMenuTrigger
+                              className={cn(
+                                buttonVariants({ variant: 'ghost', size: 'sm' }),
+                                'size-8 px-0 max-md:min-h-11 max-md:min-w-11',
+                              )}
+                              aria-label={t('rowMenu.triggerAria', { title: item.title })}
+                              onClick={(event) => event.stopPropagation()}
+                              data-testid={`sign-row-menu-${item.id}`}
+                            >
+                              <MoreHorizontalIcon className="size-4" />
+                            </DropdownMenuTrigger>
+                            <DropdownMenuContent align="end" className="w-auto min-w-44">
+                              <DropdownMenuItem
+                                onClick={() => peek.openPeek(item.id)}
+                                data-testid={`sign-row-peek-${item.id}`}
+                              >
+                                {t('rowMenu.peek')}
+                              </DropdownMenuItem>
+                              <DropdownMenuItem
+                                onClick={() => {
+                                  const pendingNotice = pendingNoticeByEnvelopeId.get(item.id);
+                                  if (pendingNotice) {
+                                    triggerOpenPendingNotice(pendingNotice);
+                                  } else if (slug) {
+                                    void navigate({
+                                      to: '/o/$slug/sign/envelopes/$id',
+                                      params: { slug, id: item.id },
+                                    });
+                                  }
+                                }}
+                                data-testid={`sign-row-open-${item.id}`}
+                              >
+                                {t('rowMenu.openDetail')}
+                              </DropdownMenuItem>
+                              {isActive && canManageEnvelope(item) ? (
+                                <DropdownMenuItem
+                                  disabled={pendingRowAction !== null}
+                                  onClick={() => void handleCopyZaloLink(item)}
+                                  data-testid={`sign-row-zalo-${item.id}`}
+                                >
+                                  {t('actions.copyZalo')}
+                                </DropdownMenuItem>
+                              ) : null}
+                              {isActive && canActOnEnvelope(item) ? (
+                                <DropdownMenuItem
+                                  disabled={pendingRowAction !== null}
+                                  onClick={() => void handleRemind(item)}
+                                  data-testid={`sign-row-remind-${item.id}`}
+                                >
+                                  {t('actions.remind')}
+                                </DropdownMenuItem>
+                              ) : null}
+                              {isSealed ? (
+                                <DropdownMenuItem
+                                  disabled={pendingRowAction !== null}
+                                  onClick={() => void handleDownloadSealed(item)}
+                                  data-testid={`sign-row-menu-download-${item.id}`}
+                                >
+                                  {t('actions.downloadSealed')}
+                                </DropdownMenuItem>
+                              ) : null}
+                              {canWriteSign ? (
+                                <DropdownMenuItem
+                                  onClick={() => setMoveFolderTarget(item)}
+                                  data-testid={`sign-row-move-folder-${item.id}`}
+                                >
+                                  {t('rowMenu.moveToFolder')}
+                                </DropdownMenuItem>
+                              ) : null}
+                              <DropdownMenuItem
+                                disabled={starPendingId === item.id}
+                                onClick={() => void handleToggleStar(item)}
+                                data-testid={`sign-row-menu-star-${item.id}`}
+                              >
+                                {isStarred ? t('starred.unstarAction') : t('starred.starAction')}
+                              </DropdownMenuItem>
+                              {canVoidRow(item) ? (
+                                <>
+                                  <DropdownMenuSeparator />
+                                  <DropdownMenuItem
+                                    className="text-destructive focus:text-destructive"
+                                    onClick={() => setVoidTarget(item)}
+                                    data-testid={`sign-row-void-${item.id}`}
+                                  >
+                                    {t('rowMenu.voidEnvelope')}
+                                  </DropdownMenuItem>
+                                </>
+                              ) : null}
+                            </DropdownMenuContent>
+                          </DropdownMenu>
                         </div>
                       </TableCell>
                     </TableRow>
@@ -3010,6 +3289,24 @@ export function SignEnvelopesPage() {
               await navigate({ to: '/o/$slug/sign/envelopes/$id', params: { slug, id: newEnvelopeId } });
             }
           }}
+        />
+      ) : null}
+
+      {moveFolderTarget ? (
+        <MoveToFolderDialog
+          envelope={moveFolderTarget}
+          folders={folders}
+          canAskVy={canAskVy}
+          onClose={() => setMoveFolderTarget(null)}
+          onMoved={refreshFoldersAndEnvelopes}
+        />
+      ) : null}
+
+      {voidTarget ? (
+        <VoidEnvelopeDialog
+          envelope={voidTarget}
+          onClose={() => setVoidTarget(null)}
+          onVoided={refreshFoldersAndEnvelopes}
         />
       ) : null}
     </div>

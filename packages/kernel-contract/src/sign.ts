@@ -4766,3 +4766,21 @@ export const zSignEnvelopeStarSetResult = z.strictObject({
   starred: z.boolean(),
 });
 export type SignEnvelopeStarSetResult = z.infer<typeof zSignEnvelopeStarSetResult>;
+
+// Vy folder suggestion for an envelope (Slice 15b, #7483).
+export const zSignFolderSuggestInput = z.strictObject({
+  envelopeId: zId,
+  language: z.enum(['vi', 'en']).optional(),
+});
+export type SignFolderSuggestInput = z.infer<typeof zSignFolderSuggestInput>;
+
+export const zSignFolderSuggestResult = z.strictObject({
+  ai: z.enum(['used', 'off', 'budget', 'busy', 'failed']),
+  tainted: z.literal(true),
+  proposedByAi: z.boolean(),
+  folderId: zId.nullable(),
+  suggestedName: z.string(),
+  reason: z.string(),
+  language: z.enum(['vi', 'en']),
+});
+export type SignFolderSuggestResult = z.infer<typeof zSignFolderSuggestResult>;
