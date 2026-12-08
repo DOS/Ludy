@@ -17,7 +17,7 @@ import {
   isTrustedPersonContact,
 } from '../injection-guards.ts';
 import { privateText, revealPrivateText } from '../private-text.ts';
-import { nameGuard } from './added-names.ts';
+import { nameGuard } from '../added-names.ts';
 import { dayWordsGrounded, numberWordsGrounded } from './meeting-grounding.ts';
 import { numbersIn } from './meeting-summary.ts';
 import { contactsIn } from './meeting-translation.ts';

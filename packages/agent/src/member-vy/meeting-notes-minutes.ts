@@ -20,8 +20,8 @@ import { GLOSSARY_LINE, glossaryTerms, spellGlossary } from './glossary.ts';
 import { foldTitleText } from './meeting-chapters.ts';
 import { claimsGrounded, hasShownContact as hasNotesContact, quotesGrounded } from './meeting-grounding.ts';
 import { numbersIn } from './meeting-summary.ts';
-import { datesOrWeekdaysDiffer } from './meeting-translation-dates.ts';
-import { negationFlippedAgainst } from './translation-negation.ts';
+import { datesOrWeekdaysDiffer } from '../meeting-translation-dates.ts';
+import { negationFlippedAgainst } from '../translation-negation.ts';
 import type { BoundPorts } from './ports.ts';
 import { runFeature } from './run-feature.ts';
 

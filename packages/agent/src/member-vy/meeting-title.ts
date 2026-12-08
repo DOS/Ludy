@@ -6,7 +6,7 @@
 // the candidates go back to the recorder's browser as plain text and are not stored; the recorder's own click on one runs the rename command.
 import { hasAutonomousActionDirective, hasPromptMarkupLeak, hasUngroundedMoneyOrScaleWords } from '../injection-guards.ts';
 import { privateText, revealPrivateText } from '../private-text.ts';
-import { headingAddsName, nameGuard } from './added-names.ts';
+import { headingAddsName, nameGuard } from '../added-names.ts';
 import { GLOSSARY_LINE, glossaryData, glossaryTerms, spellGlossary } from './glossary.ts';
 import { foldTitleText } from './meeting-chapters.ts';
 import type { BoundPorts } from './ports.ts';
