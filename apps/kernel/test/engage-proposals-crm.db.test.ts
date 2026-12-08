@@ -333,6 +333,19 @@ suite('the CRM proposal twins (#3863)', () => {
     const noEmailProp = await h.propose(actor, 'crm.booking.create_approved', { eventTypeId, partyId: noEmailPartyId, startsAt: at(day, 1320) });
     await expect(h.approve(noEmailProp.proposalId, approver)).rejects.toMatchObject({ code: 'BOOKING_EMAIL_REQUIRED', status: 422 });
 
+    // 4b. Contact whose email is suppressed (scope 'all') -> BOOKING_EMAIL_SUPPRESSED (422), proposal remains pending with 0 executions (#6604).
+    const suppressedPartyId = (
+      await h.q<{ id: string }>("INSERT INTO ludy_kernel.party (org_id, name, kind, email) VALUES ($1, 'Khách chặn mail', 'person', 'suppressed-book@example.test') RETURNING id", [h.orgId])
+    ).rows[0]?.id as string;
+    await h.q(
+      "INSERT INTO ludy_kernel.mail_suppression (org_id, to_hash, scope, reason) SELECT $1, ludy_kernel.mail_address_hash('suppressed-book@example.test'), 'all', 'hard_bounce'",
+      [h.orgId],
+    );
+    const suppressedProp = await h.propose(actor, 'crm.booking.create_approved', { eventTypeId, partyId: suppressedPartyId, startsAt: at(day, 1320) });
+    await expect(h.approve(suppressedProp.proposalId, approver)).rejects.toMatchObject({ code: 'BOOKING_EMAIL_SUPPRESSED', status: 422 });
+    expect((await h.proposal(suppressedProp.proposalId)).status).toBe('pending');
+    expect(await h.executions('crm.booking.create', suppressedProp.proposalId)).toBe(0);
+
     // 5. Expired proposal -> PROPOSAL_EXPIRED (409).
     const expProp = await h.propose(actor, 'crm.booking.create_approved', { eventTypeId, partyId, startsAt: at(day, 1320) });
     await h.q("UPDATE ludy_kernel.proposal SET status = 'expired', decided_at = now() WHERE org_id = $1 AND id = $2", [h.orgId, expProp.proposalId]);

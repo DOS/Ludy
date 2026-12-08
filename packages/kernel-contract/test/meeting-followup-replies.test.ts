@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // The answer of "which recipients of the follow-up replied" (Meetings #6102): addresses, the day and the thread of a verified reply, a count of the unverified ones, and no text of any reply.
 import { describe, expect, it } from 'vitest';
-import { FOLLOWUP_REPLIES_MAX, zFollowupReplies, zFollowupReplyCheckAnswer, zFollowupReplyFacts } from '../src/index.ts';
+import { FOLLOWUP_REPLIES_MAX, FOLLOWUP_REPLY_MESSAGES_MAX, zFollowupReplies, zFollowupReplyCheckAnswer, zFollowupReplyFacts } from '../src/index.ts';
 
 const id = '11111111-1111-4111-8111-111111111111';
 const replied = { address: 'khach@mau.test', repliedAt: '2026-12-02T08:00:00.000Z', conversationId: id };
@@ -50,5 +50,19 @@ describe('the counts of what the caps left out', () => {
       expect(zFollowupReplyFacts.safeParse({ ...facts, mailsCut: bad }).success, `facts mailsCut ${String(bad)}`).toBe(false);
       expect(zFollowupReplyCheckAnswer.safeParse({ ...answer, mailsCut: bad }).success, `answer mailsCut ${String(bad)}`).toBe(false);
     }
+  });
+});
+
+describe('the count of replies read only in part (#7634)', () => {
+  const answer = { state: 'checked', errorCode: null, items: [], dropped: 0 };
+
+  it('is optional, whole, at least 1 and at most the replies a check reads, in the check answer only', () => {
+    expect(zFollowupReplyCheckAnswer.safeParse({ ...answer, repliesClipped: 1 }).success).toBe(true);
+    expect(zFollowupReplyCheckAnswer.safeParse({ ...answer, repliesClipped: FOLLOWUP_REPLY_MESSAGES_MAX }).success).toBe(true);
+    for (const bad of [0, -1, 1.5, '2', FOLLOWUP_REPLY_MESSAGES_MAX + 1]) {
+      expect(zFollowupReplyCheckAnswer.safeParse({ ...answer, repliesClipped: bad }).success, `answer repliesClipped ${String(bad)}`).toBe(false);
+    }
+    // The facts carry the mark per reply (`clipped`), not a count.
+    expect(zFollowupReplyFacts.safeParse({ meetingId: id, language: 'vi', inboxAccess: true, items: [], replies: [], repliesClipped: 1 }).success).toBe(false);
   });
 });

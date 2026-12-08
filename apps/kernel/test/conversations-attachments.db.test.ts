@@ -485,7 +485,7 @@ suite('customers’ images as files bound to their message on PostgreSQL (CV5c, 
     it('purge_expired deletes the images of the threads past the retention, with their blobs', async () => {
       const o = await org();
       const old = await stored(o, 'old-thread');
-      await rows("UPDATE ludy_kernel.conversation SET last_message_at = now() - interval '30 months', opened_at = now() - interval '30 months' WHERE org_id = $1", [o.orgId]);
+      await rows("UPDATE ludy_kernel.conversation SET status = 'resolved', resolved_at = now() - interval '30 months', last_message_at = now() - interval '30 months', opened_at = now() - interval '30 months' WHERE org_id = $1", [o.orgId]);
       expect(await purgeExpiredConversations({ runtime: worker, workerDb })).toBeGreaterThanOrEqual(1);
       expect(await attachments(o)).toEqual([]);
       expect((await doomed()).map((d) => d.storage_key)).toContain(old.key);
@@ -995,7 +995,7 @@ suite('customers’ images as files bound to their message on PostgreSQL (CV5c, 
       expect(await runConversationAttachment({ runtime: worker, store, egress: metaEgress }, { orgId: ig.orgId, connectionId: ig.connectionId, action: 'attachment', attachmentId: igRow!.id })).toBe('stored');
       expect(blobsOf(ig)).toEqual([igRow!.storage_key]);
 
-      await rows("UPDATE ludy_kernel.conversation SET last_message_at = now() - interval '30 months', opened_at = now() - interval '30 months' WHERE org_id = $1", [ig.orgId]);
+      await rows("UPDATE ludy_kernel.conversation SET status = 'resolved', resolved_at = now() - interval '30 months', last_message_at = now() - interval '30 months', opened_at = now() - interval '30 months' WHERE org_id = $1", [ig.orgId]);
       expect(await purgeExpiredConversations({ runtime: worker, workerDb })).toBeGreaterThanOrEqual(1);
       expect(await attachments(ig)).toEqual([]);
       await sweepConversationBlobs({ workerDb, store, force: true });

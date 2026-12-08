@@ -231,7 +231,7 @@ Ordered by value for an OPC owner. One issue per slice. Line: who builds it (sec
 | # | Slice | Acceptance | Line |
 |---|---|---|---|
 | V10 | The Ludy connector in DOS Claw and work.dos.ai phase 3 (DOS.AI repository) | DOS builds them; Ludy supplies the pairing, endpoint and webhook of phase 2 and a conformance check a connector can run | DOS (not ours) |
-| V11 | One Vy agent serving many members of one org without cross-member leaks | Ludy's half: a member-bound grant on every call (V8); DOS's half: a per-member identity in the agent's memory; until shown, a shared org agent works in company mode only | Platform (Ludy half), DOS (agent memory) |
+| V11 | One Vy agent serving many members of one org without cross-member leaks | Ludy's half: a member-bound grant on every call (V8); DOS's half: a per-member identity in the agent's memory; until shown, a shared org agent works in company mode only | Platform (Ludy half), DOS (agent memory) **Ludy's half as built:** the member-bound grant (#2975) and the `member.*` checks of `pnpm mcp:conformance` ([#7641](https://github.com/DOS/Ludy/issues/7641); runbook `mcp-endpoint.md`, "One agent for many members"). |
 | V12 | ADR-0052 (proposed): retrieval over text, only if Ludy indexes text itself | Section 7, point 1 | Platform |
 
 ## 7. Security and privacy

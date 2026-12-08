@@ -5869,9 +5869,10 @@ export const conversationPersonalDataFind = defineCommand({
   },
 });
 
-// The retention purge of the org in context (the worker, as the system): the threads whose last message is past the org's
-// retention, oldest first, at most `limit` a call, and the identities left with no thread. `more` says the batch was full, so the
-// job calls again. It deletes nothing of an org that keeps threads (retention NULL), and it never touches a thread of another org.
+// The retention purge of the org in context (the worker, as the system): the resolved threads whose last message is past the org's
+// retention, oldest first, at most `limit` a call, and the identities left with no thread. Open/unresolved threads ('new', 'pending')
+// are exempt so active cases are never purged by age (#6019). `more` says the batch was full, so the job calls again. It deletes
+// nothing of an org that keeps threads (retention NULL), and it never touches a thread of another org.
 export const conversationPurgeExpired = defineCommand({
   name: 'kernel.conversation.purge_expired',
   input: zConversationPurgeExpired,
@@ -5909,6 +5910,7 @@ export const conversationPurgeExpired = defineCommand({
           pg_catalog.to_char(COALESCE(c.last_message_at, c.opened_at) AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS sort_ts_iso
         FROM ludy_kernel.conversation c
         WHERE c.org_id = ${ctx.orgId}::uuid
+          AND c.status = 'resolved'
           AND COALESCE(c.last_message_at, c.opened_at) < ${cutoffSql}
           ${cursorTs !== null && cursorId !== null
             ? sql`AND (
@@ -5945,6 +5947,7 @@ export const conversationPurgeExpired = defineCommand({
         SELECT c.id FROM ludy_kernel.conversation c
         WHERE c.org_id = ${ctx.orgId}::uuid
           AND c.id = ANY (${candidateIds}::uuid[])
+          AND c.status = 'resolved'
           AND COALESCE(c.last_message_at, c.opened_at) < ${cutoffSql}
           AND (
             ${allLockedYtIds.length > 0 ? sql`c.channel_connection_id = ANY (${allLockedYtIds}::uuid[]) OR ` : sql``}NOT EXISTS (
