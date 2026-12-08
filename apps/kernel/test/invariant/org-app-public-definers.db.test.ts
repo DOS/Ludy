@@ -53,18 +53,11 @@ const PENDING_CHECKED: ReadonlyArray<CheckedDefiner & PendingEntry> = [];
 // not gate on org_app_on on purpose (a stream that ended must end its capture even when the app was switched off meanwhile, a keeping duty). They write org rows, so the promotion target is CHECKED (which
 // verifies the org_app_on claim in the SQL body) for ring and launch claim; the date is the longest this may stay pending.
 const BOT_RTMS_PENDING: PendingEntry = { reason: '#7112 (meeting bot RTMS wiring, launch route not built yet)', expires: '2027-01-31' };
-// Publishing the action items the recorder accepted in the draft (#7522): the definer is pre-registered before the migration that creates it (two-step escape hatch); the next PR lands it and promotes the entry to EXEMPT.
-const ACCEPTED_PUBLISH_PENDING: PendingEntry = { reason: '#7522 (publish moves the accepted draft items through a recorder-only definer)', expires: '2027-01-31' };
 const PENDING_EXEMPT: ReadonlyArray<readonly [fn: string, exemption: string, pending: PendingEntry]> = [
   [
     'ludy_meetings.bot_rtms_launch_claim(text)',
     'orgless launch claim for the bot agent (claims one bound, unlaunched session and replaces its grant hash in one statement; only a waiting, unexpired session; org_app_on, active tenant and recorder checked in SQL; reached only through the launch route behind the deployment secret, which waits for the owner decision on ADR-0052)',
     BOT_RTMS_PENDING,
-  ],
-  [
-    'ludy_meetings.action_item_publish_accepted(uuid)',
-    'sealed-context definer (requires ctx_org_id and a user actor and refuses unless the context is the meeting\'s recorder, checked again under the row lock); only reachable after the Runtime has run the recorder-only meetings.result.publish; moves the accepted draft action items of that meeting to published (the table\'s update policy covers suggested items only, so the tenant role cannot) and returns their ids, never text; a tainted item is refused (#7522)',
-    ACCEPTED_PUBLISH_PENDING,
   ],
 ];
 
@@ -465,6 +458,7 @@ const EXEMPT: ReadonlyArray<readonly [string, string]> = [
   ['ludy_kernel.worker_build_lag(timestamp with time zone)', 'ludy_kernel core platform/auth/context/tenancy definer (kernel is always effective per ADR-0053)'],
   ['ludy_meetings.bot_rtms_end(text,text,text)', 'orgless webhook doorbell for the end of a Zoom RTMS stream (ends the bot session and capture bound to that stream key; no org_app_on gate on purpose, so an ended stream always ends its capture even when the app was switched off meanwhile, a keeping duty; writes only the end state; returns a count; reached only from the signed webhook, zoom-rtms-bot.ts)'],
   ['ludy_meetings.action_item_accept(uuid,uuid,uuid)', 'sealed-context definer (requires ctx_org_id/ctx_user_id); only reachable after Runtime enforces MODULE_OFF and entitlement (or runsWhenOff keeping duty)'],
+  ['ludy_meetings.action_item_publish_accepted(uuid)', 'sealed-context definer (requires ctx_org_id and a user actor and refuses unless the context is the meeting\'s recorder, checked again under the row lock); only reachable after the Runtime has run the recorder-only meetings.result.publish; moves the accepted draft action items of that meeting to published (the table\'s update policy covers suggested items only, so the tenant role cannot) and returns their ids, never text; a tainted item is refused (#7522)',],
   ['ludy_meetings.action_item_redact_lock(uuid,uuid[])', 'sealed-context definer (requires ctx_org_id and a user actor and refuses unless the context is the meeting\'s recorder, checked again under the row lock); only reachable after the Runtime has run the recorder-only redaction command; locks accepted draft items and returns ids and stamps, no text'],
   ['ludy_meetings.action_item_redact_write(uuid,uuid[],timestamp with time zone[],jsonb)', 'sealed-context definer (requires ctx_org_id and a user actor and refuses unless the context is the meeting\'s recorder, checked again under the row lock); only reachable after the Runtime has run the recorder-only redaction command; takes spans and stamps, never text, and writes only the fixed redaction mark into accepted draft items'],
   ['ludy_meetings.bot_capture_restart(uuid)', 'sealed-context definer (requires ctx_org_id, ctx_user_id and the recorder of the meeting); reachable only after the Runtime has run the recorder-only meetings.bot.start; removes a bot capture that went silent before any piece was stored and ends its sessions (#6081)'],
