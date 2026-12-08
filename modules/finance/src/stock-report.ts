@@ -33,12 +33,14 @@ export interface StockCostMoveRow {
   warehouse_id: string | null;
   move_date: string;
   quantity: string;
-  source_type: 'document_line' | 'manual' | 'reversal' | 'order_line' | 'count' | 'crm_order_line' | 'sale_return';
+  source_type: 'document_line' | 'manual' | 'reversal' | 'order_line' | 'count' | 'crm_order_line' | 'sale_return' | 'transfer';
   document_id: string | null;
   line_no: number | null;
   reverses_move_id: string | null;
   return_of_move_id: string | null;
   is_opening: boolean;
+  // True for both direct transfer moves and reversals of transfer moves, so entity-wide costing excludes balanced transfer pairs symmetrically.
+  is_transfer_move: boolean;
   // The value a purchase line brought in, negative for the reversal of such a move; null for any other move.
   value: string | null;
 }
@@ -55,6 +57,7 @@ export async function movesUpTo(
   const { rows } = await sql<StockCostMoveRow>`
     SELECT m.id::text AS id, m.item_id::text AS item_id, m.warehouse_id::text AS warehouse_id, m.move_date::text AS move_date, m.quantity::text AS quantity, m.source_type, m.document_id::text AS document_id, m.line_no,
            m.reverses_move_id::text AS reverses_move_id, m.return_of_move_id::text AS return_of_move_id, m.is_opening,
+           (m.source_type = 'transfer' OR (m.source_type = 'reversal' AND rev_orig.source_type = 'transfer')) AS is_transfer_move,
            CASE
              WHEN m.source_type = 'document_line' THEN (
                SELECT l.amount::text FROM ludy_finance.purchase_line l JOIN ludy_finance.purchase_document d ON d.org_id = l.org_id AND d.id = l.document_id
@@ -69,6 +72,7 @@ export async function movesUpTo(
            END AS value
     FROM ludy_finance.stock_move m
     JOIN ludy_finance.stock_item i ON i.org_id = m.org_id AND i.id = m.item_id
+    LEFT JOIN ludy_finance.stock_move rev_orig ON m.source_type = 'reversal' AND rev_orig.org_id = m.org_id AND rev_orig.id = m.reverses_move_id
     WHERE m.org_id = ${ctx.orgId}::uuid
       AND m.move_date < ${before}::date
       AND (${filter.from ?? null}::date IS NULL OR m.move_date >= ${filter.from ?? null}::date)
@@ -84,7 +88,7 @@ export const costOf = (move: StockCostMoveRow): CostMove => ({
   date: move.move_date,
   quantity: move.quantity,
   value: move.value,
-  sourceType: move.source_type,
+  sourceType: move.is_transfer_move ? 'transfer' : move.source_type,
   reversesMoveId: move.reverses_move_id,
   returnOfMoveId: move.return_of_move_id,
 });
