@@ -9903,13 +9903,6 @@ export const en = {
         hint: 'Use it when you already have the transcript from Zoom, Google Meet, Teams or a recording app. Ludy reads only the text of the file and does not keep the file. The lines are a draft that only you read until you publish. No AI is used and nothing is sent anywhere.',
         submit: 'Add to this meeting',
         done: 'The lines were added. Read them before you publish.',
-        codes: {
-          TRANSCRIPT_EXISTS: 'This meeting already has a transcript, and a file does not replace it.',
-          TRANSCRIBE_RUNNING: 'Vy is transcribing this meeting. Wait for it to finish or stop it first.',
-          IMPORT_PENDING: 'A transcript from the meeting platform is waiting to be imported for this meeting.',
-          MEETING_IN_PROGRESS: 'This meeting is still being recorded. Add the file after the recording ends.',
-          MEETING_NOT_FOUND: 'The meeting was not found.',
-        },
       },
       vy: {
         title: 'Vy transcribes this meeting',
