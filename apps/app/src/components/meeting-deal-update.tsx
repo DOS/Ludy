@@ -39,14 +39,12 @@ export function SaveWill({ step, note }: { step: boolean; note: boolean }) {
   );
 }
 
-/** What the checks removed of Vy's answer (the count of parts, 1 or 2), so a person who sees the step but no note knows it was dropped and not forgotten (#7186). */
+/** What the checks removed of Vy's answer (the count of parts, 1 or 2), so a person who sees the step but no note knows it was dropped and not forgotten (#7186). A span: it sits inside the state line, the one live region of the card, so it is announced with it. */
 export function DroppedHint({ count }: { count: number }) {
   const t = useTranslations('meetings.dealUpdate');
   if (count <= 0) return null;
   return (
-    <p className="text-xs text-muted-foreground" role="status" data-testid="deal-update-dropped">
-      {t('dropped', { count: String(count) })}
-    </p>
+    <span data-testid="deal-update-dropped">{t('dropped', { count: String(count) })}</span>
   );
 }
 
@@ -155,12 +153,12 @@ function DealUpdateCard({ meetingId, status, onStale }: { meetingId: string; sta
       )}
       <p className="text-xs text-muted-foreground" role="status" aria-live="polite" data-testid="deal-update-state">
         {state === null ? '' : propose.data?.errorCode === 'DEAL_UPDATE_TOO_LONG' ? t('tooLong') : t(STATE[state])}
+        {state !== null && done === null && propose.data?.errorCode !== 'DEAL_UPDATE_TOO_LONG' && <> <DroppedHint count={propose.data?.dropped ?? 0} /></>}
         {done !== null
           ? [t('saved'), t('taskSaved'), done.noteSaved ? t('noteSaved') : null, done.remindersClosed > 0 ? t('remindersClosed') : null].filter(Boolean).join(' ')
           : ''}
       </p>
       {propose.error && <ErrorText>{errorMessage(propose.error)}</ErrorText>}
-      {state !== null && done === null && propose.data?.errorCode !== 'DEAL_UPDATE_TOO_LONG' && <DroppedHint count={propose.data?.dropped ?? 0} />}
       <div className="space-y-1">
         <Label htmlFor={`deal-update-step-${meetingId}`}>{t('step')}</Label>
         <Input
