@@ -96,13 +96,15 @@ export interface ChunkSink {
   send(piece: Piece, startedAgoMs: number): Promise<SinkReply>;
 }
 
-// The one socket shape the session needs; the real one wraps the runtime's global WebSocket (realSocket), the tests use a scripted one.
+// The one socket shape the session needs; the real one is socket.ts (undici's WebSocket behind the egress guard), the tests use a scripted one.
 export interface SocketLike {
   send(data: string): void;
   close(): void;
   onopen: (() => void) | null;
   onmessage: ((text: string) => void) | null;
   onclose: (() => void) | null;
+  // True when the socket's own connect refused the address (egress.ts): the run ends as BAD_SERVER_URL and does not reconnect.
+  readonly egressRefused?: boolean;
 }
 type Connect = (address: string) => SocketLike;
 
@@ -116,25 +118,6 @@ const realClock: Clock = {
   setTimer: (fn, ms) => setTimeout(fn, ms),
   clearTimer: (handle) => clearTimeout(handle as ReturnType<typeof setTimeout>),
 };
-
-export function realSocket(address: string): SocketLike {
-  const socket = new WebSocket(address);
-  const wrapped: SocketLike = {
-    send: (data) => socket.send(data),
-    close: () => socket.close(),
-    onopen: null,
-    onmessage: null,
-    onclose: null,
-  };
-  socket.onopen = () => wrapped.onopen?.();
-  // Binary frames are not part of the audio path (it is JSON text); they are dropped.
-  socket.onmessage = (event) => {
-    if (typeof event.data === 'string') wrapped.onmessage?.(event.data);
-  };
-  socket.onclose = () => wrapped.onclose?.();
-  socket.onerror = () => wrapped.onclose?.();
-  return wrapped;
-}
 
 // The only things that are ever logged: a fixed word and a number.
 type LogEvent = 'connecting' | 'handshake_ok' | 'streaming' | 'reconnect' | 'piece_stored' | 'frame_dropped' | 'ended';
@@ -493,6 +476,8 @@ export async function runSession(grant: BotGrant, deps: SessionDeps): Promise<Se
     }
   };
   // Opens the socket once the egress pre-check (when there is one) has passed it; the caller's `attach` runs with the socket, in the same turn when there is no pre-check.
+  // A socket that closed: a connect the egress guard refused ends the run as a bad address (no reconnect loop), any other close is a lost stream.
+  const closedBy = (socket: SocketLike): void => (socket.egressRefused === true ? end('BAD_SERVER_URL') : lost());
   const openChecked = (address: string, attach: (socket: SocketLike) => void): void => {
     const check = deps.checkAddress;
     const openNow = (): void => {
@@ -535,7 +520,7 @@ export async function runSession(grant: BotGrant, deps: SessionDeps): Promise<Se
       });
     };
     socket.onmessage = onMedia;
-    socket.onclose = () => lost();
+    socket.onclose = () => closedBy(socket);
   };
   const connectSignaling = (): void => {
     if (ended) return;
@@ -563,7 +548,7 @@ export async function runSession(grant: BotGrant, deps: SessionDeps): Promise<Se
       });
     };
     socket.onmessage = onSignaling;
-    socket.onclose = () => lost();
+    socket.onclose = () => closedBy(socket);
   };
 
   // ---- Start.

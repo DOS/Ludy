@@ -2,7 +2,7 @@
 // A name the model added (#7138): the check the translation wrote first (NAME_ADDED) is one shared helper now, and the summary and the enhanced notes use it. The cases are Vietnamese names
 // with tone marks and several syllables against the transcript, the attendees and the glossary, and the removal of a line (or an item's "who") that names someone nobody said.
 import { describe, expect, it } from 'vitest';
-import { addsName, nameGuard } from '../src/member-vy/added-names.ts';
+import { addsName, nameGuard } from '../src/added-names.ts';
 import { checkEnhanced, checkSummary, type SummarySegment } from '../src/member-vy/meeting-summary.ts';
 
 const seg = (startSeconds: number, endSeconds: number, speakerLabel: string, text: string): SummarySegment => ({ startSeconds, endSeconds, speakerLabel, text });

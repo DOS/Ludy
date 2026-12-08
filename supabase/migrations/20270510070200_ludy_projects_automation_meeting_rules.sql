@@ -1,5 +1,5 @@
 -- SPDX-License-Identifier: AGPL-3.0-only
--- Projects side of Projects automations, step 2a of #7090 (the Meetings reader check is in 20270510040000): which rules a meeting event may start. Idempotent; applied files stay untouched.
+-- Projects side of Projects automations, step 2a of #7090 (the Meetings reader check is in 20270510070100): which rules a meeting event may start. Idempotent; applied files stay untouched.
 --   ludy_projects.automation_meeting_rules(org, trigger, meeting) the enabled rules of that meeting trigger in open projects of the org whose owner (the member who made the rule) passes
 --                                                                ludy_meetings.automation_meeting_reader and can see the project (an org project, or one they own or belong to). A rule with no
 --                                                                owner (the member was removed) never matches. Ids only, at most 200 rows. Worker login only (42501 otherwise), search_path pinned, no grant to the app or tenant logins.
@@ -18,6 +18,10 @@ BEGIN
     RAISE EXCEPTION 'PROJECTS_AUTOMATION_WORKER_ONLY' USING ERRCODE = '42501';
   END IF;
   IF p_org IS NULL OR p_meeting IS NULL OR p_trigger IS NULL OR p_trigger NOT IN ('meeting.minutes_published', 'meeting.action_item_overdue') THEN
+    RETURN;
+  END IF;
+  -- The Projects app switched off for the org: nothing is listed, so no rule starts.
+  IF NOT ludy_kernel.org_app_on(p_org, 'projects') THEN
     RETURN;
   END IF;
   RETURN QUERY

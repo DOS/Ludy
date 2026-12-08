@@ -200,3 +200,28 @@ describe('checkCatchUp (#5130)', () => {
     expect(seen[0]?.user).toContain(ITEM_A);
   });
 });
+
+describe('checkCatchUp: a dropped negation and a swapped numeric date (#7181)', () => {
+  const source: CatchUpSource = {
+    ...SOURCE,
+    decisions: ['Họp lại trước ngày 3/5.', 'Hợp đồng chưa chốt, chờ khách phản hồi.'],
+    items: [{ id: ITEM_A, title: 'Gửi báo giá', who: 'An', when: '3/5', isYours: true }],
+  };
+
+  it('drops a line that turns its cited text around or swaps its date, and keeps the faithful ones', () => {
+    const out = checkCatchUp(
+      JSON.stringify({
+        lines: [
+          { text: 'Họp lại trước ngày 5/3.', cite: { kind: 'decision', index: 1 } },
+          { text: 'Họp lại trước ngày 3/5.', cite: { kind: 'decision', index: 1 } },
+          { text: 'Hợp đồng đã chốt.', cite: { kind: 'decision', index: 2 } },
+          { text: 'Hợp đồng chưa chốt, đang chờ khách.', cite: { kind: 'decision', index: 2 } },
+          { text: 'Bạn cần gửi báo giá trước 5/3.', cite: { kind: 'item', itemId: ITEM_A } },
+        ],
+      }),
+      source,
+    );
+    expect(out.lines.map((l) => l.text)).toEqual(['Họp lại trước ngày 3/5.', 'Hợp đồng chưa chốt, đang chờ khách.']);
+    expect(out.dropped).toBe(3);
+  });
+});

@@ -178,6 +178,18 @@ import {
   zStockSurplusNoteInput,
   zStockUnassignedInput,
   zStockUnassignedLine,
+  zStockTransfer,
+  zStockTransferCreateInput,
+  zStockTransferIdInput,
+  zStockTransferListInput,
+  zStockTransferReverseInput,
+  zStockTransferSuggestInput,
+  zStockTransferSuggestResult,
+  zStockWarehouseListInput,
+  zStockWarehouseListResult,
+  zStockWarehouseSave,
+  zStockWarehouseSetActive,
+  zStockWarehouseSetDefault,
 } from './stock.ts';
 import {
   zSupplierBankAccount,
@@ -839,7 +851,7 @@ export const financeContractParts = {
       forget: oc.input(z.object({ aliasId: zId })).output(z.object({ removed: z.boolean() })),
     },
     moves: {
-      list: oc.input(z.object({ itemId: zId, limit: z.number().int().min(1).max(500).optional() })).output(z.array(zStockMove)),
+      list: oc.input(z.object({ itemId: zId, limit: z.number().int().min(1).max(500).optional(), warehouseId: zId.optional() })).output(z.array(zStockMove)),
       // The correction of a move: a reversing move of the opposite quantity. STOCK_MOVE_NOT_FOUND (404), STOCK_MOVE_IS_REVERSAL and STOCK_MOVE_REVERSED (409).
       reverse: oc.input(zStockMoveReverse).output(z.object({ id: zId })),
       // A partial return of the goods of a sale (#3712, a document line or a delivered CRM order line; not a marketplace order line): a stock-in of the same item naming the sale's stock-out, today's date, priced by the month close like any return in; no entry is posted.
@@ -883,6 +895,25 @@ export const financeContractParts = {
       get: oc.input(zStockCostingGet.optional()).output(zStockCostingView),
       set: oc.input(zStockCostingSet).output(zStockCostingView),
       explain: oc.input(zStockCostingExplainInput.optional()).output(zStockCostingExplainResult),
+    },
+    // Multiple warehouses per legal entity (#7040, Refs #2525, #2499; Build 14b).
+    // Every role lists warehouses; owners and admins create/rename, activate/deactivate (non-default with zero stock), and switch the default warehouse.
+    warehouses: {
+      list: oc.input(zStockWarehouseListInput.optional()).output(zStockWarehouseListResult),
+      save: oc.input(zStockWarehouseSave).output(z.object({ id: zId })),
+      setActive: oc.input(zStockWarehouseSetActive).output(z.object({ active: z.boolean() })),
+      setDefault: oc.input(zStockWarehouseSetDefault).output(z.object({ id: zId })),
+    },
+    // Inter-warehouse stock transfers (#7041, Refs #2525, #2499; Build 14c).
+    // Every role lists, inspects, and views Ly rebalancing suggestions; owners, admins, and members create/confirm/cancel; owners and admins reverse confirmed transfers with a mandatory reason.
+    transfers: {
+      list: oc.input(zStockTransferListInput.optional()).output(z.array(zStockTransfer)),
+      get: oc.input(zStockTransferIdInput).output(zStockTransfer),
+      create: oc.input(zStockTransferCreateInput).output(z.object({ id: zId, transferNo: z.string() })),
+      confirm: oc.input(zStockTransferIdInput).output(z.object({ id: zId, moves: z.number().int().min(2) })),
+      cancel: oc.input(zStockTransferIdInput).output(z.object({ id: zId })),
+      reverse: oc.input(zStockTransferReverseInput).output(z.object({ id: zId, moves: z.number().int().min(2) })),
+      suggest: oc.input(zStockTransferSuggestInput.optional()).output(zStockTransferSuggestResult),
     },
     reorderDraft: oc.input(zStockReorderAsk).output(zStockReorderDraft),
     // Counts of stock (#2513 part b), newest first (every role reads). create makes a draft with what was counted (owners, admins, members; STOCK_COUNT_FUTURE (422), STOCK_COUNT_CLOSED,

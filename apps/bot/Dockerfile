@@ -11,7 +11,7 @@ ENV CI=true
 # pnpm 10 is plain JavaScript; it downloads the pnpm version pinned in package.json (packageManager).
 RUN npm install -g pnpm@10.34.7 --no-fund --no-audit
 COPY . .
-# Only crove-bot: it has no dependencies of its own.
+# Only crove-bot: its one dependency is undici, the WebSocket behind the connect-time egress guard (#7117).
 RUN pnpm install --frozen-lockfile --prod --filter "@ludy/bot..." \
  && rm -rf apps/bot/test
 
@@ -20,6 +20,7 @@ ENV NODE_ENV=production
 WORKDIR /app
 # Owned by root and read only for the service user: the service cannot change its own code.
 COPY --from=build /app/package.json /app/package.json
+COPY --from=build /app/node_modules /app/node_modules
 COPY --from=build /app/apps/bot /app/apps/bot
 USER node
 # No inspector: SIGUSR1 must not open a debugger port on the service. The grant arrives on standard input (docker run -i), never in an argument or an environment variable.

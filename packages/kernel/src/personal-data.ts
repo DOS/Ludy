@@ -270,6 +270,12 @@ export const PERSONAL_DATA_COLUMNS = {
     handling: 'erase',
     reason: "The owner's own name for an expected cost or receipt in the cash forecast, which may name a person: mentions are replaced with a redaction marker",
   },
+  // Stock warehouses (#7040, Refs #2525): street address of the org's own warehouse or stock location.
+  'ludy_finance.stock_warehouse.address': {
+    kind: 'address',
+    handling: 'keep_org',
+    reason: "The street address of the org's own warehouse or stock location, kept with the org and removed on offboarding (#7040)",
+  },
   // Agents and connected accounts.
   'ludy_kernel.agent.display_name': { kind: 'other', handling: 'not_personal', reason: 'The name of an AI agent' },
   'ludy_kernel.channel_connection.display_name': {
