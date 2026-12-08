@@ -10,7 +10,7 @@ import { CATALOG_FIXTURE, GRANT_PROFILES, catalogSnapshot, listedTools } from '.
 describe('the MCP tool catalog (#7277)', () => {
   it('matches the committed snapshot for a read-only company grant, a company grant with every scope and a member-bound grant', () => {
     const fixture = JSON.parse(readFileSync(CATALOG_FIXTURE, 'utf8')) as unknown;
-    expect(catalogSnapshot()).toEqual(fixture);
+    expect(catalogSnapshot(), 'the MCP tool catalog changed: if it is on purpose, run `node apps/kernel/test/mcp-tool-catalog-snapshot.ts` and review the fixture diff in this PR').toEqual(fixture);
   });
 
   it('offers no write tool to a grant without its write scope, and none to a member-bound grant', () => {
