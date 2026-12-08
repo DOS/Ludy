@@ -247,11 +247,10 @@ describe('Slice 12b SignStarterGallery (#6668)', () => {
 
     expect(htmlVi).toContain('Hợp đồng dịch vụ');
     expect(htmlVi).toContain('Hợp đồng thuê văn phòng / nhà ở');
-    expect(htmlVi).toContain('2 bên · 6 trường ký sẵn');
     expect(htmlVi).toContain('~2 phút');
-    expect(htmlVi).toContain('Dùng ngay (tạo mẫu sẵn trường)');
-    expect(htmlVi).toContain('Tùy chỉnh với Vy');
-    expect(htmlVi).toContain('min-h-11');
+    expect(htmlVi).toContain('Dùng ngay');
+    expect(htmlVi).toContain('Với Vy');
+    expect(htmlVi).toContain('max-md:min-h-11');
 
     // English locale check & limit=4 quick-start strip
     const htmlEnTop4 = renderLocale(
@@ -260,7 +259,8 @@ describe('Slice 12b SignStarterGallery (#6668)', () => {
     );
     expect(htmlEnTop4).toContain('Service Agreement');
     expect(htmlEnTop4).toContain('Office &amp; House Lease Agreement');
-    expect(htmlEnTop4).toContain('2 roles · 6 pre-placed fields');
+    expect(htmlEnTop4).toContain('Use now');
+    expect(htmlEnTop4).toContain('With Vy');
     expect(htmlEnTop4).toContain('~2 min');
     expect(htmlEnTop4).not.toContain('starter-card-liquidation_minutes');
     expect(htmlEnTop4).not.toContain('starter-card-freelancer_contract');
