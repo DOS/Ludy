@@ -18,6 +18,7 @@ import {
   zBotNoticeConfirmed,
   zBotStart,
   zBotStarted,
+  zBotStartedNoGrant,
   zBotStatus,
   zBotStop,
   zBotStopped,
@@ -28,6 +29,7 @@ import {
   type BotNoticeConfirmed,
   type BotSessionStatus,
   type BotStarted,
+  type BotStartedNoGrant,
   type BotStatus,
   type BotStopped,
   type BotStreamEndedDone,
@@ -47,6 +49,12 @@ export function setBotEnabled(enabled: boolean): void {
   botEnabled = enabled;
 }
 
+// On when the stream is started through Zoom's own RTMS (MEETINGS_BOT_ZOOM_RTMS, #7112): the start answer then carries no grant, because the kernel makes the grant itself when an agent launches the stream.
+let botRtmsEnabled = false;
+export function setBotRtmsEnabled(enabled: boolean): void {
+  botRtmsEnabled = enabled;
+}
+
 export const meetingBotStart = defineCommand({
   name: 'meetings.bot.start',
   input: zBotStart,
@@ -57,7 +65,7 @@ export const meetingBotStart = defineCommand({
   // The grant is a one-time credential in the answer: it must never be stored for a replay.
   noIdempotency: true,
   target: (input) => ({ type: 'meetings.meeting', id: input.meetingId }),
-  handler: async (ctx: CommandContext, input): Promise<BotStarted> => {
+  handler: async (ctx: CommandContext, input): Promise<BotStarted | BotStartedNoGrant> => {
     const userId = userOf(ctx.actor);
     if (!botEnabled) throw new DomainError('BOT_OFF', 422, 'The meeting bot is not turned on here');
     const meeting = await ctx.trx
@@ -109,6 +117,7 @@ export const meetingBotStart = defineCommand({
     }
     // The call's key and the one-call-at-a-time rule of the recorder: refused with CAPTURE_ALREADY_RUNNING when the call, or the recorder, is already held. The join address is read into a key and never stored.
     await openCapture(ctx, input.meetingId, { joinUrl: input.joinUrl }, 'bot');
+    // With RTMS on the session still needs a hash (the column is required), but of a value nobody is shown: the kernel replaces it with a fresh grant at launch (bot_rtms_launch_claim). Until then no grant opens it.
     const grant = randomBytes(32).toString('base64url');
     const grantHash = createHash('sha256').update(grant).digest('hex');
     const { rows } = await sql<{ id: string; expires_at: Date | string }>`
@@ -117,7 +126,9 @@ export const meetingBotStart = defineCommand({
     if (!session) throw new DomainError('INTERNAL', 500, 'The bot session was not recorded');
     // The audit row names the session and the meeting; it never holds the grant, its hash or the call's address.
     ctx.audit({ meetingId: input.meetingId, sessionId: session.id, platform: 'zoom' });
-    return zBotStarted.parse({ sessionId: session.id, meetingId: input.meetingId, expiresAt: new Date(session.expires_at).toISOString(), grant });
+    const answer = { sessionId: session.id, meetingId: input.meetingId, expiresAt: new Date(session.expires_at).toISOString() };
+    if (botRtmsEnabled) return zBotStartedNoGrant.parse(answer);
+    return zBotStarted.parse({ ...answer, grant });
   },
 });
 

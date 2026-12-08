@@ -92,8 +92,8 @@ export type ZoomNotice =
   | { kind: 'validation'; plainToken: unknown }
   // A recording (or its transcript) is finished: the host's Zoom user id (lower case, the way a connection keys its account) and the meeting instance, for the replay guard.
   | { kind: 'recording'; event: string; hostId: string; uuid: string; eventTs: string }
-  // A Realtime Media Streams event (#6079): which event, the meeting instance and the stream, and Zoom's event time for the replay guard. Only a `*.rtms_started` notice has addresses: its `server_urls` come back as raw strings, never parsed, trusted or logged here (every one must pass `checkRtmsServerUrls` (#6160, not in `dev` yet) before any use); every other event, and every other field of the notice, is never read.
-  | { kind: 'rtms'; event: string; uuid: string; streamId: string; eventTs: string; serverUrls: string[] }
+  // A Realtime Media Streams event (#6079): which event, the meeting instance and the stream, the Zoom user who started it (`operator_id`, #7112: only a key into Ludy's own state, never an org, and empty when the notice has none), and Zoom's event time for the replay guard. Only a `*.rtms_started` notice has addresses: its `server_urls` come back as raw strings, never parsed, trusted or logged here (every one must pass `checkRtmsServerUrls` (#6160, not in `dev` yet) before any use); every other event, and every other field of the notice, is never read.
+  | { kind: 'rtms'; event: string; uuid: string; streamId: string; eventTs: string; serverUrls: string[]; operatorId: string }
   // Any other event, or a recording notice with no usable host id: acknowledged and ignored.
   | { kind: 'ignored' };
 
@@ -132,7 +132,7 @@ export function parseZoomNotice(body: Uint8Array): ZoomNotice {
     const uuid = pick('meeting_uuid') || pick('webinar_uuid');
     const rtmsEventTs = typeof parsed.event_ts === 'number' && Number.isFinite(parsed.event_ts) ? String(parsed.event_ts) : '';
     if (uuid === '' || rtmsEventTs === '') return { kind: 'ignored' };
-    return { kind: 'rtms', event: parsed.event, uuid, streamId: pick('rtms_stream_id'), eventTs: rtmsEventTs, serverUrls: parsed.event.endsWith('.rtms_started') ? rtmsServerUrls(payload, inner) : [] };
+    return { kind: 'rtms', event: parsed.event, uuid, streamId: pick('rtms_stream_id'), eventTs: rtmsEventTs, serverUrls: parsed.event.endsWith('.rtms_started') ? rtmsServerUrls(payload, inner) : [], operatorId: pick('operator_id') };
   }
   if (parsed.event !== 'recording.completed' && parsed.event !== 'recording.transcript_completed') return { kind: 'ignored' };
   const object = isRecord(payload.object) ? payload.object : {};

@@ -299,7 +299,9 @@ export function checkSegment(source: TranslationSegmentInput, answered: string |
   if (original.some((token) => !held(token, translated, true))) codes.push('NUMBER_DROPPED');
   if (!codes.includes('NUMBER_DROPPED') && datesOrWeekdaysDiffer(source.text, text)) codes.push('NUMBER_DROPPED'); // a date read in another order or another weekday (#7157): the same mark
   if (!cjk) {
-    if (addsName(text, [source.text])) codes.push('NAME_ADDED');
+    // Read as prose with the marks folded and the fixed list gated by the source (#7156): a sentence that opens with a given name, a place or day word the source never spoke of, and a name the model
+    // spelled with other tone marks than the source all show the mark; a capitalised first word that is only a word does not.
+    if (addsName(text, [source.text], { prose: true, foldMarks: true, gatedKnown: true })) codes.push('NAME_ADDED');
   } else {
     // The capitalised-name check reads Latin script split by spaces, which a CJK text has neither of. The other way is checked instead: every Latin name and acronym the source has
     // must stand in the translation as written (the prompt says so); one that was transliterated or dropped shows the same mark, "a name may differ from the original".
