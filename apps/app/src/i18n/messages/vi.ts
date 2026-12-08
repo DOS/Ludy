@@ -26336,6 +26336,7 @@ export const vi = {
       TRANSCRIPT_WORD_UNCHANGED: 'Từ mới trùng với từ cũ.',
       TRANSCRIPT_TEXT_TOO_LONG: 'Một dòng sau khi sửa sẽ dài quá mức cho phép.',
       TRANSCRIPT_REPLACEMENT_HAS_PERSONAL_DATA: 'Văn bản sau khi sửa sẽ chứa dữ liệu cá nhân. Hãy sửa các dòng đó bằng tay và che dữ liệu.',
+      TRANSCRIPT_REDACTION_MARK_FORGED: 'Dấu che dữ liệu chỉ do chức năng che dữ liệu ghi. Không thể tự thêm một dấu mới vào dòng.',
       TRANSCRIPT_CORRECTION_HAS_PERSONAL_DATA: 'Nội dung sửa không được thêm thông tin cá nhân mới (như email, số điện thoại, CCCD)',
       TRANSCRIPT_MERGE_NOT_ADJACENT: 'Chỉ có thể gộp hai dòng nháp đứng liền nhau theo thứ tự.',
       TRANSCRIPT_MERGE_DIFFERENT_SPEAKERS: 'Hai dòng này thuộc hai người nói khác nhau. Hãy xác nhận để gộp dưới tên người nói ở dòng trên.',

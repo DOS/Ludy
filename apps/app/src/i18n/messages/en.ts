@@ -26332,6 +26332,7 @@ export const en = {
       TRANSCRIPT_WORD_UNCHANGED: 'The new word is the old word.',
       TRANSCRIPT_TEXT_TOO_LONG: 'A fixed line would be longer than a transcript line may be.',
       TRANSCRIPT_REPLACEMENT_HAS_PERSONAL_DATA: 'The fixed text would hold personal data. Fix those lines by hand and redact them.',
+      TRANSCRIPT_REDACTION_MARK_FORGED: 'A redaction mark can only be written by the redaction. A line cannot get a new one by hand.',
       TRANSCRIPT_CORRECTION_HAS_PERSONAL_DATA: 'Corrected text cannot add new personal data such as an email, phone number, or ID number.',
       TRANSCRIPT_MERGE_NOT_ADJACENT: 'Only two adjacent draft lines in order can be merged.',
       TRANSCRIPT_MERGE_DIFFERENT_SPEAKERS: 'These two lines have different speakers. Confirm to merge them under the first speaker.',

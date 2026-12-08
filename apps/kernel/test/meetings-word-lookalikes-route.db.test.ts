@@ -282,6 +282,24 @@ suite('Vy look-alike mishearing suggestions on PostgreSQL (#6190 slice 2)', () =
     expect(modelCalls).toBe(calls);
   });
 
+  it('says a draft of far too many lines, or of far too many stored bytes, is too long from the size alone (#7630)', async () => {
+    // 6,001 lines are more than the cap can hold at the least bytes a line takes; 130 lines of 4,000 letters are over eight times the cap in stored bytes. Neither is loaded to be counted.
+    const manyLines = await seedMeeting({ texts: [] });
+    await sqlAdmin(
+      `INSERT INTO ludy_meetings.transcript_segment (org_id, id, meeting_id, speaker_label, text, start_seconds, end_seconds, stage, tainted)
+       SELECT $1, gen_random_uuid(), $2, 'Lan', 'a', g, g, 'draft', false FROM generate_series(1, 6001) AS g`,
+      [orgId, manyLines],
+    );
+    const manyBytes = await seedMeeting({ texts: [] });
+    await sqlAdmin(
+      `INSERT INTO ludy_meetings.transcript_segment (org_id, id, meeting_id, speaker_label, text, start_seconds, end_seconds, stage, tainted)
+       SELECT $1, gen_random_uuid(), $2, 'Lan', pg_catalog.repeat('a', 4000), g, g, 'draft', false FROM generate_series(1, 130) AS g`,
+      [orgId, manyBytes],
+    );
+    expect(await wordLookalikesStatusOf(statusDeps(), orgId, asUser('recorder'), manyLines)).toEqual({ meetingId: manyLines, available: false, reason: 'too_long', estimate: null });
+    expect(await wordLookalikesStatusOf(statusDeps(), orgId, asUser('recorder'), manyBytes)).toEqual({ meetingId: manyBytes, available: false, reason: 'too_long', estimate: null });
+  });
+
   it('verifies look-alikes against real draft lines, stores counts only, keeps CANARY isolated, and applies ticked suggestion cleanly', async () => {
     const meetingId = await seedMeeting({ stage: 'draft' });
     await seedMeeting({ stage: 'draft', recorder: 'otherRecorder' });
