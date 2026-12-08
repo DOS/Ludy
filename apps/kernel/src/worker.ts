@@ -201,7 +201,7 @@ import { pruneAdsStateReads } from './ads-state-prune.ts';
 import { runAdsPause, type AdsPauseJob } from './ads-pause.ts';
 import { runAdsRevoke } from './ads-revoke.ts';
 import { ADS_DUE_PAGE, adsDue, pruneAdsRuns, runAdsSync, type AdsSyncJob } from './ads-sync.ts';
-import { runAdsAutoboostForOrg } from './ads-autoboost.ts';
+import { enqueueAdsAutoboostOrgs, runAdsAutoboostForOrg, type AdsAutoboostJob } from './ads-autoboost.ts';
 import { runEmailDomainChecks } from './email-domain-check.ts';
 import { HELD_SWEEP_MS, holdEvents, planHolds, releaseHeld, releaseHeldOfOrg, type SweepCursor } from './outbox-hold.ts';
 import { failUnaskable, runAdsCampaignDraft, sweepAdsCampaignRequests, type AdsCampaignDraftJob } from './ads-worker.ts';
@@ -2939,16 +2939,8 @@ export async function startWorker(deps: WorkerDeps): Promise<() => Promise<void>
           if (!last || page.length < ADS_DUE_PAGE) break;
           after = { orgId: last.orgId, connectionId: last.connectionId };
         }
-        // The automatic Boost rules (#6539): per org, the posts that did better than their Page's usual are offered to each rule that is on; every run is judged again by ads.autoboost.run_one
-        // under the org's lock. One org's failure never stops the others.
-        for (const orgId of boostOrgs) {
-          try {
-            const boosted = await runAdsAutoboostForOrg({ runtime: deps.runtime }, orgId);
-            if (boosted.rules > 0 || boosted.asked > 0) console.log(`[ads-autoboost] ${orgId}: ${boosted.rules} rule(s), ${boosted.offered} post(s) offered, ${boosted.launched} launched, ${boosted.waiting} waiting for a person, ${boosted.skipped} skipped, ${boosted.failed} refused, ${boosted.asked} Inbox item(s) filed`);
-          } catch (error) {
-            console.warn(`[ads-autoboost] ${orgId}: the run failed (${error instanceof Error ? error.name : 'error'}); the next sweep asks again`);
-          }
-        }
+        // The automatic Boost rules (#6539, #6832): queue one stately job per eligible org so a slow org never delays the rest and one org's failure never stops the others.
+        await enqueueAdsAutoboostOrgs(boss, boostOrgs);
         // The runs older than 90 days.
         const pruned = await pruneAdsRuns(deps.workerDb, new Date());
         if (pruned > 0) console.log(`[ads] pruned ${pruned} old sync run(s)`);
@@ -2969,6 +2961,24 @@ export async function startWorker(deps: WorkerDeps): Promise<() => Promise<void>
     await boss.schedule(QUEUES.adsSync, ADS_SYNC_CRON, { sweep: true }, { tz: RETENTION_TZ, missed: 'once' });
   } else {
     await dropCron(QUEUES.adsSync);
+  }
+
+  // Automatic Boost per-org sweep (#6539, #6832): each eligible org runs in its own stately job (at most 50 rules, 10 posts per rule) so a slow or failing org never delays or blocks the others.
+  if (ads) {
+    await boss.work<AdsAutoboostJob>(QUEUES.adsAutoboost, { batchSize: 1 }, async ([job]) => {
+      if (!job) return;
+      try {
+        const boosted = await runAdsAutoboostForOrg({ runtime: deps.runtime }, job.data.orgId);
+        if (boosted.rules > 0 || boosted.asked > 0) {
+          console.log(
+            `[ads-autoboost] ${job.data.orgId}: ${boosted.rules} rule(s), ${boosted.offered} post(s) offered, ${boosted.launched} launched, ${boosted.waiting} waiting for a person, ${boosted.skipped} skipped, ${boosted.failed} refused, ${boosted.asked} Inbox item(s) filed`,
+          );
+        }
+      } catch (error) {
+        console.warn(`[ads-autoboost] ${job.data.orgId}: the run failed (${error instanceof Error ? error.name : 'error'}); pg-boss will retry`);
+        throw error;
+      }
+    });
   }
 
   // Email sender domains (email plan 3.4, #540): the sweep that reads the DNS records of the domains that are due and records what it found. Without the
