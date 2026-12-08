@@ -361,6 +361,34 @@ suite('the copies of a meeting in roadmap signals and triage items (#6037)', () 
     expect((await signal(liveCopies.signalId))?.quote_excerpt).toContain(CANARY);
   });
 
+  it('the text retention shred and the archive replay clear the copies of an organisation that is offboarding too, where the delete trigger leaves them to the org purge (#7591)', async () => {
+    const setStatus = (status: 'active' | 'offboarding') =>
+      admin(async (c) => {
+        await c.query('BEGIN');
+        await c.query('SET LOCAL session_replication_role = replica');
+        await c.query('UPDATE ludy_kernel.tenant SET status = $2 WHERE org_id = $1::uuid', [otherOrgId, status]);
+        await c.query('COMMIT');
+      });
+    const due = await seedMeeting('owner2', otherOrgId);
+    const dueCopies = await seedCopies(due, otherOrgId);
+    const replayed = await seedMeeting('owner2', otherOrgId);
+    const replayedCopies = await seedCopies(replayed, otherOrgId);
+    const kept = await seedMeeting('owner2', otherOrgId);
+    const keptCopies = await seedCopies(kept, otherOrgId);
+    await sqlAdmin('UPDATE ludy_meetings.meeting SET text_retention_date = current_date - 1 WHERE org_id = $1 AND id = $2', [otherOrgId, due]);
+    await setStatus('offboarding');
+    try {
+      expect(await worker.execute('meetings.retention.shred', { meetingId: due, kind: 'text' }, { actor: SYSTEM, orgId: otherOrgId })).toMatchObject({ applied: true });
+      await expectCopiesGone(dueCopies);
+      expect(await worker.execute('meetings.shred.replay', { meetingId: replayed }, { actor: SYSTEM, orgId: otherOrgId })).toMatchObject({ deleted: true });
+      await expectCopiesGone(replayedCopies);
+      // A meeting that was not shred keeps its copies.
+      await expectCopiesKept(keptCopies);
+    } finally {
+      await setStatus('active');
+    }
+  });
+
   it('the org purge does not call the definer per meeting (it deletes the signals and the triage items itself), while a recorder\'s delete does', async () => {
     // A probe on the two tables counts the UPDATEs the definer makes (the quote becoming NULL, a title becoming the mark), per org; the foreign keys of other tables update these rows too while the purge deletes, which is not the definer's.
     await sqlAdmin('CREATE TABLE public.copies_clear_probe (org_id uuid NOT NULL, tbl text, guc text, depth integer, actor text)');

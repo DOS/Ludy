@@ -220,6 +220,9 @@ export const meetingRetentionShred = defineCommand({
       if (applied) mailPayloads = await dropFollowupPayloads(ctx, input.meetingId);
       // The quote and the text copied into roadmap signals, triage items (#6037), and unedited deal-update task descriptions (#6245) go in the same statement: the purge deleted the meeting row, and the delete trigger clears them. The audit row holds no count of
       // them (the draft shred, which keeps the meeting, calls the definer itself and records its count).
+      // The trigger leaves them alone in the system context of an offboarding or closed org (it takes that for the org purge, which deletes them itself), and this shred also runs there until the purge: so the definer is called here too (#7591). It answers zero when the
+      // trigger already cleared them, and needs no meeting row (the system path checks the worker login only).
+      if (applied) await clearCopies(ctx, input.meetingId);
     } else {
       const { rows } = await sql<{ n: number }>`
         SELECT ludy_meetings.meeting_shred(${ctx.orgId}::uuid, ${input.meetingId}::uuid, ${input.kind}::text) AS n`.execute(ctx.trx);
@@ -248,6 +251,8 @@ export const meetingShredReplay = defineCommand({
     const deleted = rows[0]?.done === true;
     // The same for the follow-up mails' copy of the text (#3016).
     const mailPayloads = await dropFollowupPayloads(ctx, input.meetingId);
+    // And for the copies in roadmap signals, triage items and deal-update notes, which the delete trigger leaves alone in an offboarding or closed org (#7591); zero when it already cleared them.
+    if (deleted) await clearCopies(ctx, input.meetingId);
     ctx.audit({ meetingId: input.meetingId, replayed: true, deleted, mailPayloads });
     return { deleted };
   },
