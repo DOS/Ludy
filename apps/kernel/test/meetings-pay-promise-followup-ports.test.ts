@@ -4,7 +4,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import type { AiMeter } from '@ludy/agent';
 import type { ModelPort } from '@ludy/agent/member-vy';
-import type { FollowupReplyFacts, PayPromiseFacts } from '@ludy/kernel-contract';
+import { FOLLOWUP_REPLY_MESSAGE_CHARS_MAX, type FollowupReplyFacts, type PayPromiseFacts } from '@ludy/kernel-contract';
 import { DomainError, type Runtime, type UserActor } from '@ludy/kernel-runtime';
 import { DraftBudget } from '../src/ai-draft-limit.ts';
 import { runMeetingFollowupReply, runMeetingPayPromise } from '../src/member-vy-ports.ts';
@@ -124,5 +124,62 @@ describe('DraftBudget refund on .start failure (#6543)', () => {
     } finally {
       errSpy.mockRestore();
     }
+  });
+});
+
+// A reply cut at FOLLOWUP_REPLY_MESSAGE_CHARS_MAX may hide a retraction past the cut, so the port must hand the checker the `clipped` mark the facts carry (#7623).
+describe('runMeetingFollowupReply carries the clipped mark of a reply to the checker (#7623)', () => {
+  const OK_LINE = 'Mục hợp đồng bản cuối OK rồi, gửi qua để ký nhé.';
+  // The facts hold the reply as the module cut it: the first characters only. The retraction that follows in the real mail is not in them.
+  const CUT_TEXT = `${OK_LINE} ${'Cảm ơn anh đã gửi. '.repeat(100)}`.slice(0, FOLLOWUP_REPLY_MESSAGE_CHARS_MAX);
+
+  const answerFor = async (clipped: boolean) => {
+    const facts: FollowupReplyFacts = {
+      meetingId: MEETING_ID,
+      language: 'vi',
+      inboxAccess: true,
+      items: [{ id: ITEM_ID, title: 'Gửi hợp đồng bản cuối', who: 'Lan', when: 'thứ Sáu' }],
+      replies: [
+        {
+          id: MSG_ID,
+          conversationId: CONV_ID,
+          address: 'khach@example.test',
+          receivedAt: '2026-12-02T03:00:00Z',
+          text: CUT_TEXT,
+          ...(clipped ? { clipped: true as const } : {}),
+        },
+      ],
+    };
+    const runtime = {
+      query: async (name: string) => {
+        if (name === 'meetings.followup.reply_status') return { meetingId: MEETING_ID, enabled: true, reason: null };
+        if (name === 'meetings.followup.reply_facts') return facts;
+        throw new Error(`Unexpected query: ${name}`);
+      },
+      execute: async (name: string) => {
+        if (name === 'meetings.followup.reply_start') return { meetingId: MEETING_ID, runId: RUN_ID };
+        if (name === 'kernel.member_vy.result.store') return { stored: true, status: 'ready' };
+        throw new Error(`Unexpected command: ${name}`);
+      },
+    } as unknown as Runtime;
+    const model: ModelPort = {
+      generate: async () => ({
+        text: JSON.stringify({ items: [{ n: 1, status: 'confirmed', r: 1, quote: OK_LINE }] }),
+        usage: { inputTokens: 10, outputTokens: 5 },
+      }),
+    };
+    const budget = new DraftBudget({ perUserPerMinute: 5, perOrgPerMinute: 5 });
+    return runMeetingFollowupReply({ runtime, model, meter: () => METER, budget, timeoutMs: 2000 }, ORG_ID, RECORDER, MEETING_ID);
+  };
+
+  it('keeps the confirmation of a whole reply, and drops it to no_word when the reply was cut', async () => {
+    expect(CUT_TEXT).toHaveLength(FOLLOWUP_REPLY_MESSAGE_CHARS_MAX);
+    const whole = await answerFor(false);
+    expect(whole.items).toMatchObject([{ status: 'confirmed', quote: OK_LINE }]);
+    expect(whole.dropped).toBe(0);
+
+    const cut = await answerFor(true);
+    expect(cut.items).toMatchObject([{ status: 'no_word', quote: null, address: null }]);
+    expect(cut.dropped).toBe(1);
   });
 });

@@ -23,7 +23,7 @@ import {
   defineQuery,
   type CommandContext,
 } from "@ludy/kernel-runtime";
-import type { AgentScope, MemberRole } from "@ludy/db";
+import { AI_STEP_OUTCOMES, MEMBER_ROLES, type AgentScope, type MemberRole } from "@ludy/db";
 import { acquireAdvisoryXactLock, advisoryLockKey } from "./advisory-lock.ts";
 import { notifyMembers, ownersAndAdmins } from "./notifications.ts";
 
@@ -474,6 +474,93 @@ export const aiUsageRecordMember = recordCommand(
   AI_MEMBER_ROLES,
 );
 
+// The per-call ledger (#7279, plan section 8 "ai_run and ai_step"): one ludy_kernel.ai_step row per metered model call, whatever its outcome (succeeded; unusable: the model was paid but the answer was
+// not; cut_off: an abort or a deadline settled it; failed: released, counted nothing; refused: the budget refused it). Ids, counts, money and fixed codes only (the column privacy check is on the
+// issue): the model name and the provider's request id are stored only when they match a safe charset, else as null, and no prompt, answer, error message or person is ever a field.
+const zModelLabel = z
+  .string()
+  .regex(/^[A-Za-z0-9._:/-]{1,80}$/)
+  .nullable();
+const zGatewayRequestId = z
+  .string()
+  .regex(/^[A-Za-z0-9._:/-]{1,128}$/)
+  .nullable();
+
+const zStepInput = z.strictObject({
+  feature: zFeature,
+  module: zModule,
+  agentId: zAgentId.nullable(),
+  memberRunId: z.uuid().nullable(),
+  outcome: z.enum(AI_STEP_OUTCOMES),
+  inputTokens: z.number().int().min(0).max(100_000_000),
+  outputTokens: z.number().int().min(0).max(100_000_000),
+  // numeric(12, 3) in the table: at most 999999.999, three decimals (a larger value would overflow the column with 22003 and reach the caller as a 500, not a refusal).
+  audioSeconds: z.number().min(0).max(999_999.999).nullable(),
+  cost: zAmount,
+  modelId: zModelLabel,
+  gatewayRequestId: zGatewayRequestId,
+});
+
+const stepCommand = (name: string, access: readonly MemberRole[] | "system") =>
+  defineCommand({
+    name,
+    input: zStepInput,
+    risk: "R1",
+    sideEffect: "internal",
+    access,
+    handler: async (ctx, input) => {
+      // A member context never names an agent or a run of someone else (a viewer could otherwise write rows into another member's run): the run must be the caller's own Vy run and
+      // the agent is that run's, read here, never the input's; a member call that names no run names no agent either. The system context (the worker, a background run) is trusted.
+      let agentId = input.agentId;
+      if (access !== "system") {
+        if (ctx.actor.type !== "user") {
+          throw new DomainError("FORBIDDEN", 403, "Chỉ người dùng mới thực hiện được việc này");
+        }
+        if (input.memberRunId === null) {
+          if (input.agentId !== null) {
+            throw new DomainError("FORBIDDEN", 403, "Lượt gọi này không thuộc một lượt chạy của Vy", { rule: "ai_step_agent" });
+          }
+        } else {
+          const run = await ctx.trx
+            .selectFrom("ludy_kernel.ai_run as r")
+            .innerJoin("ludy_kernel.agent as a", (j) => j.onRef("a.org_id", "=", "r.org_id").onRef("a.id", "=", "r.agent_id"))
+            .select("r.agent_id")
+            .where("r.org_id", "=", ctx.orgId)
+            .where("r.id", "=", input.memberRunId)
+            .where("a.kind", "=", "member_vy")
+            .where("a.member_user_id", "=", ctx.actor.userId)
+            .executeTakeFirst();
+          if (!run || (input.agentId !== null && input.agentId !== run.agent_id)) {
+            throw new DomainError("FORBIDDEN", 403, "Lượt chạy này không phải của bạn", { rule: "ai_step_run" });
+          }
+          agentId = run.agent_id;
+        }
+      }
+      await ctx.trx
+        .insertInto("ludy_kernel.ai_step")
+        .values({
+          org_id: ctx.orgId,
+          feature: input.feature,
+          module: input.module,
+          agent_id: agentId,
+          member_run_id: input.memberRunId,
+          outcome: input.outcome,
+          input_tokens: input.inputTokens,
+          output_tokens: input.outputTokens,
+          audio_seconds: input.audioSeconds === null ? null : String(input.audioSeconds),
+          cost: input.cost,
+          model_id: input.modelId,
+          gateway_request_id: input.gatewayRequestId,
+        })
+        .execute();
+      // No audit detail: the ledger row is the record, and the audit log is kept longer than the ledger.
+      return { recorded: true };
+    },
+  });
+export const aiStepRecord = stepCommand("kernel.ai.step.record", "system");
+// Every member role, a viewer included: the member Vy meters its calls for any member, and a viewer's calls must reach the ledger too.
+export const aiStepRecordMember = stepCommand("kernel.ai.step.record_member", MEMBER_ROLES);
+
 // Tells the org's owners and admins that a budget crossed its warning percentage ('warn') or 100% ('stop') this month,
 // once per budget, month and level (the notification's key). The crossing is read again from the database: the input
 // names a budget and a level, never a number the notice shows.
@@ -696,6 +783,8 @@ export const aiBudgetCommands = [
   aiBudgetNotify,
   aiUsageRecord,
   aiUsageRecordMember,
+  aiStepRecord,
+  aiStepRecordMember,
 ];
 export const aiBudgetQueries = [
   aiBudgetCheck,

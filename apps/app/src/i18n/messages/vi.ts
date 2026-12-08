@@ -12593,6 +12593,7 @@ export const vi = {
       found: 'Tìm thấy {count} điểm cần xem lại:',
       none: 'Chưa thấy điểm nào lệch giữa bản nháp này và {count} biên bản đã công bố.',
       dropped: 'Đã ẩn {count} mục chưa đủ căn cứ trích dẫn.',
+      cut: 'Chưa đọc: {count} (quyết định quá {decisions} mục đầu và việc cần làm quá {items} mục đầu của một cuộc họp), nên kết quả này không bao gồm phần bị bỏ qua.',
       citedDecision: 'Quyết định #{index} ({date})',
       citedItem: 'Việc cần làm ({date})',
       openMeeting: 'Mở cuộc họp',
@@ -29735,6 +29736,10 @@ export const vi = {
         },
         meter: {
           status: 'Xem mức dùng ngân sách AI',
+        },
+        step: {
+          record: 'Ghi một lượt gọi AI vào sổ lượt gọi',
+          record_member: 'Ghi một lượt gọi AI vào sổ lượt gọi',
         },
         usage: {
           record: 'Ghi một lượt gọi AI vào sổ dùng',
