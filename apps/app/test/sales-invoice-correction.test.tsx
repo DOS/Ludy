@@ -154,9 +154,9 @@ describe('the panel that starts a correction', () => {
     expect(person).toContain('type="file"');
     expect(person).toContain('data-testid="invoice-correction-not-business"');
     // The question starts unchecked, so the answer that lifts the agreement is never given by default.
-    const box = /<input[^>]*data-testid="invoice-correction-not-business"[^>]*>/.exec(person)?.[0];
+    const box = /<button[^>]*data-testid="invoice-correction-not-business"[^>]*>/.exec(person)?.[0];
     expect(box).toBeDefined();
-    expect(box).not.toContain('checked');
+    expect(box).toContain('aria-checked="false"');
     expect(person).toContain('có thể là hộ kinh doanh hoặc cá nhân kinh doanh');
     // An individual with no tax code and a consumer: no file, no questions, the notice instead.
     for (const buyerKind of ['individual', 'consumer'] as const) {
