@@ -70,8 +70,10 @@ export function freshOfReply(body: string): string {
     const wrapped = !single && line !== '' && WROTE.some((re) => re.test(`${line} ${next}`));
     if (single || wrapped) {
       // The history under the attribution is quoted line by line, or it is the old mail written out whole: in that case nothing after it is the customer's.
-      const after = lines.slice(i + (wrapped ? 2 : 1)).map(seen).find((l) => l !== '');
-      if (after === undefined || !after.startsWith('>')) break;
+      // Only up to the first non-blank line is looked at (a body of many attribution lines stays linear).
+      let j = i + (wrapped ? 2 : 1);
+      while (j < lines.length && seen(lines[j]) === '') j++;
+      if (j >= lines.length || !seen(lines[j]).startsWith('>')) break;
       if (wrapped) i += 1;
       continue;
     }

@@ -44,6 +44,13 @@ describe('freshOfReply', () => {
     expect(freshOfReply('＞ Gửi hợp đồng bản cuối\nOK rồi.')).toBe('OK rồi.');
   });
 
+  it('stays linear on a body of thousands of attribution and quote lines', () => {
+    const body = Array.from({ length: 5000 }, () => 'On Tue, 3 Nov 2026 at 09:00, Ludy <x@y.test> wrote:\n> trích dẫn').join('\n') + '\nCảm ơn anh.';
+    const started = Date.now();
+    expect(freshOfReply(body)).toBe('Cảm ơn anh.');
+    expect(Date.now() - started).toBeLessThan(2000);
+  });
+
   it('leaves a plain reply as it is, with Windows line ends too', () => {
     expect(freshOfReply('Cho tôi hỏi giá gạo ST25.\r\n\r\nCảm ơn.')).toBe('Cho tôi hỏi giá gạo ST25.\n\nCảm ơn.');
     expect(freshOfReply('')).toBe('');
