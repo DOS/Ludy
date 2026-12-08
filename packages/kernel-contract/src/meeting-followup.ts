@@ -374,10 +374,10 @@ export const zFollowupSent = z.strictObject({
 });
 export type FollowupSent = z.infer<typeof zFollowupSent>;
 
-// The action items a mail carried, as they stood when it went out (#7191): the item and its `updated_at`. A customer's reply is judged only against an item that still stands as the mail said it
-// (an edit after the send moves `updated_at`), so an old OK is never read as an OK to the new text. Optional so a mail queued before this field keeps validating.
+// The action items a mail carried, as they stood when it went out (#7191): the item and a fingerprint of its words. A customer's reply is judged only against an item whose words still are
+// what the mail said (an edit after the send changes the fingerprint), so an old OK is never read as an OK to the new text. Optional so a mail queued before this field keeps validating.
 export const FOLLOWUP_STAMP_MAX = 50;
-const zFollowupStamp = z.array(z.strictObject({ id: zId, at: z.string().max(40) })).max(FOLLOWUP_STAMP_MAX);
+const zFollowupStamp = z.array(z.strictObject({ id: zId, fp: z.string().regex(/^[0-9a-f]{32}$/) })).max(FOLLOWUP_STAMP_MAX);
 export type FollowupStamp = z.infer<typeof zFollowupStamp>;
 
 // The merge data of one queued mail (mail_message.payload), validated at the send and again by the worker's template:

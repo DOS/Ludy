@@ -29,6 +29,7 @@ import {
 import type { MemberRole } from '@ludy/db';
 import { DomainError, defineCommand, defineQuery, type CommandContext, type QueryContext } from '@ludy/kernel-runtime';
 import { sql } from 'kysely';
+import { followupItemFingerprint } from './followup-stamp.ts';
 import { isSummaryEnabled } from './summary-run.ts';
 import { openMeeting, userOf } from './transcript.ts';
 
@@ -60,8 +61,9 @@ async function hasInboxEmailAccess(trx: QueryContext['trx'] | CommandContext['tr
   return access.rows[0]?.ok === true;
 }
 
-// The items the sent follow-up mails carried, as they stood at the send (#7191): item id -> the `updated_at` stamps written into the payload. `legacy` is true when a sent mail has no stamp at all
-// (queued before the stamp existed, or its payload already dropped by a retention purge): for such a mail the live items stay the only basis there is, as they were before.
+// The items the sent follow-up mails carried, as they stood at the send (#7191): item id -> the fingerprints of its words written into the payloads (accepting an item or publishing the minutes moves
+// `updated_at` without changing a word, so the words are what is compared). `legacy` is true only when no sent mail has a stamp and some sent mail still has its payload without one (queued before the stamp
+// existed): the live items stay the only basis there is, as before. A mail whose payload a retention purge dropped says nothing, and a meeting with stamped mails is judged by the stamps alone.
 async function sentItemStamps(trx: QueryContext['trx'], orgId: string, meetingId: string): Promise<{ stamps: Map<string, Set<string>>; legacy: boolean }> {
   const mails = await trx
     .selectFrom('ludy_kernel.mail_message')
@@ -71,27 +73,30 @@ async function sentItemStamps(trx: QueryContext['trx'], orgId: string, meetingId
     .where('source_id', '=', meetingId)
     .where('status', 'in', [...WENT_OUT])
     .where('to_address', 'is not', null)
+    .orderBy('created_at')
+    .orderBy('id')
     .limit(MAILS_MAX)
     .execute();
   const stamps = new Map<string, Set<string>>();
-  let legacy = false;
+  let unstamped = false;
   for (const mail of mails) {
     const payload: unknown = mail.payload;
-    const stamp = typeof payload === 'object' && payload !== null && !Array.isArray(payload) ? (payload as Record<string, unknown>).stamp : undefined;
+    if (typeof payload !== 'object' || payload === null || Array.isArray(payload)) continue;
+    const stamp = (payload as Record<string, unknown>).stamp;
     if (!Array.isArray(stamp)) {
-      legacy = true;
+      unstamped = true;
       continue;
     }
     for (const entry of stamp as unknown[]) {
       if (typeof entry !== 'object' || entry === null) continue;
-      const { id, at } = entry as Record<string, unknown>;
-      if (typeof id !== 'string' || typeof at !== 'string') continue;
+      const { id, fp } = entry as Record<string, unknown>;
+      if (typeof id !== 'string' || typeof fp !== 'string') continue;
       const seen = stamps.get(id) ?? new Set<string>();
-      seen.add(at);
+      seen.add(fp);
       stamps.set(id, seen);
     }
   }
-  return { stamps, legacy };
+  return { stamps, legacy: unstamped && stamps.size === 0 };
 }
 
 async function isConversationAutoDraftEnabled(ctx: Pick<QueryContext, 'query'>): Promise<boolean> {
@@ -305,7 +310,7 @@ function followupReplyFactsQuery(messagesMax: number) {
 
       const rawItems = await ctx.trx
         .selectFrom('ludy_meetings.action_item')
-        .select(['id', 'title', 'who_drafted', 'when_drafted', 'updated_at'])
+        .select(['id', 'title', 'who_drafted', 'when_drafted'])
         .where('org_id', '=', ctx.orgId)
         .where('meeting_id', '=', input.meetingId)
         .where('stage', '=', 'published')
@@ -319,7 +324,7 @@ function followupReplyFactsQuery(messagesMax: number) {
       // A reply answers the mail, so it is judged only against an item that still stands as the mail carried it (#7191): an item edited, or added, after the send is left out, and an old OK is never read
       // as an OK to the new text. A mail with no stamp (legacy) keeps the live items as the only basis.
       const sent = await sentItemStamps(ctx.trx, ctx.orgId, input.meetingId);
-      const carried = sent.legacy ? rawItems : rawItems.filter((row) => sent.stamps.get(row.id)?.has(new Date(row.updated_at).toISOString()) === true);
+      const carried = sent.legacy ? rawItems : rawItems.filter((row) => sent.stamps.get(row.id)?.has(followupItemFingerprint(row)) === true);
 
       const items = carried.flatMap((row) => {
         const title = clip(followupClean(row.title, true), 300);

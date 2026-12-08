@@ -446,24 +446,32 @@ suite('who answered a meeting follow-up on PostgreSQL (#6102)', () => {
     expect(await refuses(runtime.execute('meetings.followup.reply_start', { meetingId: m }, { actor: asUser('other'), orgId }))).toBe('FORBIDDEN');
   });
 
-  it('judges a reply only against the items the mail carried as they stood: an item edited or added after the send is left out (#7191)', async () => {
+  it('judges a reply only against the items the mail carried as they stood: an item whose words changed or that was added after the send is left out, one only accepted or published later stays (#7191)', async () => {
     const m = await seedMeeting();
     const kept = await seedActionItem(m, 'Gửi báo giá 5 triệu');
     const edited = await seedActionItem(m, 'Gửi hợp đồng bản đầu');
-    const stampOf = async (id: string): Promise<string> =>
-      (await sql<{ at: string }>(`SELECT to_char(updated_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"') AS at FROM ludy_meetings.action_item WHERE org_id = $1 AND id = $2`, [orgId, id]))[0]!.at;
+    const fromDraft = await seedActionItem(m, 'Chốt lịch giao hàng', 'draft');
+    // The fingerprint of an item's words, as the send writes it (title, who, when as stored).
+    const fingerprint = async (id: string): Promise<string> => {
+      const row = (await sql<{ title: string; who_drafted: string | null; when_drafted: string | null }>('SELECT title, who_drafted, when_drafted FROM ludy_meetings.action_item WHERE org_id = $1 AND id = $2', [orgId, id]))[0]!;
+      return sha256Hex(JSON.stringify([row.title, row.who_drafted ?? '', row.when_drafted ?? ''])).slice(0, 32);
+    };
     const stamp = [
-      { id: kept, at: await stampOf(kept) },
-      { id: edited, at: await stampOf(edited) },
+      { id: kept, fp: await fingerprint(kept) },
+      { id: edited, fp: await fingerprint(edited) },
+      { id: fromDraft, fp: await fingerprint(fromDraft) },
     ];
     const sent = await seedSentMail(m, 'khach7191@mau.test', { payload: { style: 'personal_note', lang: 'vi', org: 'Ludy', batch: randomUUID(), body: 'Cảm ơn anh.', stamp } });
-    // After the send: one item is edited ("5 triệu" would become "8 triệu"), one is added.
+    // After the send: one item is only touched (accepting an item or publishing moves updated_at, not a word), one has its words changed ("5 triệu" would become "8 triệu"), the draft
+    // row the mail was sent from is published, and one item is added.
+    await sql("UPDATE ludy_meetings.action_item SET updated_at = now() + interval '5 seconds' WHERE org_id = $1 AND id = $2", [orgId, kept]);
     await sql("UPDATE ludy_meetings.action_item SET title = 'Gửi hợp đồng bản sửa', updated_at = now() + interval '5 seconds' WHERE org_id = $1 AND id = $2", [orgId, edited]);
+    await sql("UPDATE ludy_meetings.action_item SET stage = 'published', updated_at = now() + interval '5 seconds' WHERE org_id = $1 AND id = $2", [orgId, fromDraft]);
     await seedActionItem(m, 'Việc thêm sau khi gửi thư');
     await deliver(raw({ from: 'khach7191@mau.test', to: inboxAddress, inReplyTo: sent.messageId, references: sent.messageId, body: 'Các mục anh thấy OK cả.' }));
 
     const facts = await runtime.query<FollowupReplyFacts>('meetings.followup.reply_facts', { meetingId: m }, { actor: asUser('recorder'), orgId });
-    expect(facts.items.map((i) => i.id)).toEqual([kept]);
+    expect(facts.items.map((i) => i.id)).toEqual([kept, fromDraft]);
     expect(facts.replies).toHaveLength(1);
   });
 

@@ -47,6 +47,7 @@ import { createMailMessage, mailAddressHash } from '@ludy/kernel';
 import { DomainError, defineCommand, defineQuery, sha256Hex, type CommandContext, type QueryContext } from '@ludy/kernel-runtime';
 import { vyReason } from './ask.ts';
 import { lockFollowup } from './followup-erase.ts';
+import { followupItemFingerprint } from './followup-stamp.ts';
 import { missingVersionKeys, versionIncomplete } from './minutes-version.ts';
 import { recorderMeeting } from './results.ts';
 import { vnDay } from './retention.ts';
@@ -103,7 +104,7 @@ export interface Published {
 }
 
 export interface StageFacts extends Published {
-  // The items of the stage and their `updated_at`, written into the mail so a reply is judged against what the mail said (#7191).
+  // The items of the stage and a fingerprint of their words, written into the mail so a reply is judged against what the mail said (#7191).
   stamp: FollowupStamp;
   stage: FollowupStage;
   lang: Lang;
@@ -155,7 +156,7 @@ async function stageFacts(
   }
   const stamp = result ? `${result.id}:${new Date(result.updated_at).toISOString()}` : 'items-only';
   const itemStamps = items.map((i) => `${i.id}:${new Date(i.updated_at).toISOString()}`);
-  const itemStampList: FollowupStamp = items.slice(0, FOLLOWUP_STAMP_MAX).map((i) => ({ id: i.id, at: new Date(i.updated_at).toISOString() }));
+  const itemStampList: FollowupStamp = items.slice(0, FOLLOWUP_STAMP_MAX).map((i) => ({ id: i.id, fp: followupItemFingerprint(i) }));
   const rawDecisions = Array.isArray(result?.decisions) ? (result.decisions as unknown[]) : [];
   if (opts?.versionLanguage !== undefined && opts.versionLanguage !== originalLang) {
     const version = await trx
