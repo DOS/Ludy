@@ -13,6 +13,7 @@ import {
 } from '../injection-guards.ts';
 import { privateText, revealPrivateText } from '../private-text.ts';
 import { figuresIn, hasBareLink, sameFigure } from './meeting-ask.ts';
+import { followupNoteAddsName, followupNoteFlipsNegation } from './meeting-followup-note-checks.ts';
 import { numbersIn } from './meeting-summary.ts';
 import type { BoundPorts } from './ports.ts';
 import { runFeature } from './run-feature.ts';
@@ -345,9 +346,10 @@ export function assertGroundedPlainText(body: string, source: string): void {
 /**
  * Deterministic post-checks for a model-generated personal note.
  * Rejects unparsable/empty/overlong output, any link/email/phone/8+-digit contact detail,
- * any currency sign absent from source facts, and any figure or date not grounded in source facts.
+ * any currency sign absent from source facts, any figure or date not grounded in source facts, a capitalised name that neither the facts nor `names` (the organization's name) hold, and a negation
+ * of the facts turned around (#7187).
  */
-export function checkFollowupPersonalNote(raw: string, facts: FollowupNoteFacts): MeetingFollowupNoteAnswer {
+export function checkFollowupPersonalNote(raw: string, facts: FollowupNoteFacts, names: readonly string[] = []): MeetingFollowupNoteAnswer {
   const parsed = jsonObject(raw);
   if (typeof parsed.body !== 'string') throw new FollowupNoteError('FOLLOWUP_NOTE_UNPARSABLE');
   if (hasStealthControls(parsed.body) || hasPromptMarkupLeak(parsed.body)) {
@@ -358,7 +360,10 @@ export function checkFollowupPersonalNote(raw: string, facts: FollowupNoteFacts)
   if (body === '' || length < FOLLOWUP_NOTE_LIMITS.bodyMinChars) throw new FollowupNoteError('FOLLOWUP_NOTE_EMPTY');
   if (length > FOLLOWUP_NOTE_LIMITS.bodyMaxChars) throw new FollowupNoteError('FOLLOWUP_NOTE_REFUSED');
 
-  assertGroundedPlainText(body, sourceTextOf(facts));
+  const source = sourceTextOf(facts);
+  assertGroundedPlainText(body, source);
+  // One note goes to every recipient and the model is given none: a greeting that names someone, or a clause that says the opposite of the minutes, is refused (#7187).
+  if (followupNoteAddsName(source, body, names) || followupNoteFlipsNegation(source, body)) throw new FollowupNoteError('FOLLOWUP_NOTE_REFUSED');
 
   const counts = countNoteParts(body);
   return { body, paragraphs: counts.paragraphs, bullets: counts.bullets, dropped: 0 };
@@ -372,7 +377,7 @@ function buildSystemInstruction(language: 'vi' | 'en', nonce: string): string {
   return [
     'You are the meeting recorder\'s personal assistant Vy. You write a warm, concise personal follow-up email note after a meeting, which the recorder will review and edit before sending.',
     `Write in ${LANGUAGE[language]}.`,
-    'Write like a real person sending a thoughtful note (not a dry minutes dump): start with a warm greeting and thank-you paragraph highlighting key takeaways, include concise "- " bullet points for agreed points, decisions, or next steps when present, and end with a brief warm closing inviting a reply.',
+    'Write like a real person sending a thoughtful note (not a dry minutes dump): start with a warm greeting that names nobody (one note goes to every recipient; name a person only when the facts name them) and a thank-you paragraph highlighting key takeaways, include concise "- " bullet points for agreed points, decisions, or next steps when present, and end with a brief warm closing inviting a reply.',
     'Write plain text only: no markdown headings (#), no bold/italic markers (** or *), no HTML, no emoji spam, and no signature block with contact info.',
     'STRICT GROUNDING RULES: Only state facts, names, numbers, amounts, and dates explicitly present in the provided summary, decisions, and action items. Copy every figure, amount, and date in its exact form without inventing, rounding, summing, or estimating. Do not use numbered lists (1., 2.) unless those numbers are in the facts; use "- " for bullets.',
     'NEVER write any URL, website domain, email address, phone number, or 8+-digit number. NEVER write the organization name if it contains numbers or links.',
@@ -427,6 +432,6 @@ export async function draftFollowupPersonalNote(input: MeetingFollowupNoteInput,
     },
     ports,
   );
-  const answer = checkFollowupPersonalNote(revealPrivateText(out.text), input.facts);
+  const answer = checkFollowupPersonalNote(revealPrivateText(out.text), input.facts, [input.orgName]);
   return { answer, usage: out.usage };
 }
