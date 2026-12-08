@@ -12245,7 +12245,7 @@ export const en = {
     },
     retention: {
       title: 'How long conversations are kept',
-      hint: 'Resolved conversations older than this (from their last message) are deleted every night, with their messages and notes; open or pending conversations are kept. Only owners and admins can change it.',
+      hint: 'Resolved conversations older than this are deleted every night (open ones are kept). Only owners and admins can change it.',
       m6: '6 months',
       m12: '12 months',
       m24: '24 months',

@@ -12246,7 +12246,7 @@ export const vi = {
     },
     retention: {
       title: 'Thời gian lưu hội thoại',
-      hint: 'Hội thoại đã đóng cũ hơn mức này (tính từ tin cuối cùng) bị xóa mỗi đêm, cùng tin nhắn và ghi chú; hội thoại đang mở hoặc chờ xử lý vẫn được giữ lại. Chỉ chủ sở hữu và quản trị viên đổi được.',
+      hint: 'Hội thoại đã xong quá hạn này sẽ bị xóa mỗi đêm (hội thoại đang mở được giữ lại). Chỉ chủ sở hữu và quản trị viên đổi được.',
       m6: '6 tháng',
       m12: '12 tháng',
       m24: '24 tháng',
