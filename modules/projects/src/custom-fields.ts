@@ -16,6 +16,8 @@ import {
   isRealCustomFieldCalendarDate,
   normalizeSafeHttpUrl,
   tableWrite,
+  zProjectCustomFieldAiFillSourceInput,
+  zProjectCustomFieldAiSchemaSourceInput,
   zProjectCustomFieldArchiveInput,
   zProjectCustomFieldCreateInput,
   zProjectCustomFieldReorderInput,
@@ -39,6 +41,7 @@ import {
 } from '@ludy/kernel-contract';
 import { DomainError, defineCommand, defineQuery, type CommandContext } from '@ludy/kernel-runtime';
 import { projectsManifest } from './manifest.ts';
+import { loadProjectsAiMeta } from './roadmap.ts';
 import { READERS, WRITERS, assertCanManage, assertNotArchived, assertTaskNotCheckedOut, loadProject, taskNotFound, userOf, type Trx } from './shared.ts';
 
 const TABLES = projectsManifest.tables;
@@ -1317,6 +1320,168 @@ export const projectCustomFieldReorder = defineCommand({
   },
 });
 
+export interface ProjectCustomFieldAiSchemaSource {
+  projectId: string;
+  projectName: string;
+  projectDescription: string | null;
+  existingFields: Array<{
+    key: string;
+    name: string;
+    fieldType: ProjectCustomFieldType;
+  }>;
+  remainingCapacity: number;
+  recentTaskTitles: string[];
+  aiStopped: boolean;
+  aiBudgetSpent: boolean;
+}
+
+export interface ProjectCustomFieldAiFillSource {
+  projectId: string;
+  projectName: string;
+  taskId: string;
+  taskTitle: string;
+  taskDescription: string | null;
+  recentComments: Array<{
+    body: string;
+    tainted: boolean;
+  }>;
+  emptyFields: Array<{
+    id: string;
+    key: string;
+    name: string;
+    fieldType: ProjectCustomFieldType;
+    options: ProjectCustomFieldOption[] | null;
+  }>;
+  todayVn: string;
+  aiStopped: boolean;
+  aiBudgetSpent: boolean;
+}
+
+const AI_SCHEMA_RECENT_TASKS_LIMIT = 12;
+const AI_FILL_RECENT_COMMENTS_LIMIT = 5;
+const AI_SOURCE_TEXT_CAP = 1200;
+
+function trimSourceText(raw: string | null | undefined, max = AI_SOURCE_TEXT_CAP): string | null {
+  if (!raw) return null;
+  const trimmed = raw.trim();
+  if (!trimmed) return null;
+  return trimmed.length <= max ? trimmed : trimmed.slice(0, max);
+}
+
+export const projectCustomFieldAiSchemaSource = defineQuery({
+  name: 'projects.custom_field.ai_schema_source',
+  input: zProjectCustomFieldAiSchemaSourceInput,
+  access: WRITERS,
+  handler: async (ctx, input): Promise<ProjectCustomFieldAiSchemaSource> => {
+    const uid = userOf(ctx.actor);
+    const project = await loadProject(ctx.trx, ctx.orgId, input.projectId);
+    assertNotArchived(project);
+    assertCanManage(ctx, project, uid);
+
+    const [activeFields, taskRowsRes, aiMeta] = await Promise.all([
+      loadProjectCustomFields(ctx.trx, ctx.orgId, project.id, false),
+      sql<{ title: string }>`
+        SELECT t.title
+          FROM ludy_kernel.task t
+          JOIN ludy_projects.project_task pt
+            ON pt.org_id = t.org_id
+           AND pt.task_id = t.id
+         WHERE t.org_id = ${ctx.orgId}::uuid
+           AND pt.project_id = ${project.id}::uuid
+         ORDER BY t.created_at DESC, t.id DESC
+         LIMIT ${AI_SCHEMA_RECENT_TASKS_LIMIT}`.execute(ctx.trx),
+      loadProjectsAiMeta(ctx.trx, ctx.orgId),
+    ]);
+
+    return {
+      projectId: project.id,
+      projectName: project.name,
+      projectDescription: trimSourceText(project.description),
+      existingFields: activeFields.map((f) => ({
+        key: f.key,
+        name: f.name,
+        fieldType: f.fieldType,
+      })),
+      remainingCapacity: Math.max(0, PROJECT_CUSTOM_FIELDS_MAX - activeFields.length),
+      recentTaskTitles: taskRowsRes.rows
+        .map((r) => trimSourceText(r.title, 200))
+        .filter((t): t is string => t !== null),
+      aiStopped: aiMeta.aiStopped,
+      aiBudgetSpent: aiMeta.aiBudgetSpent,
+    };
+  },
+});
+
+export const projectCustomFieldAiFillSource = defineQuery({
+  name: 'projects.custom_field.ai_fill_source',
+  input: zProjectCustomFieldAiFillSourceInput,
+  access: WRITERS,
+  handler: async (ctx, input): Promise<ProjectCustomFieldAiFillSource> => {
+    userOf(ctx.actor);
+    const project = await loadProject(ctx.trx, ctx.orgId, input.projectId);
+    assertNotArchived(project);
+
+    const { rows: taskRows } = await sql<{
+      id: string;
+      title: string;
+      description: string | null;
+    }>`
+      SELECT t.id,
+             t.title,
+             t.description
+        FROM ludy_kernel.task t
+        JOIN ludy_projects.project_task pt
+          ON pt.org_id = t.org_id
+         AND pt.task_id = t.id
+       WHERE t.org_id = ${ctx.orgId}::uuid
+         AND pt.project_id = ${project.id}::uuid
+         AND t.id = ${input.taskId}::uuid
+       LIMIT 1`.execute(ctx.trx);
+
+    const task = taskRows[0];
+    if (!task) throw taskNotFound();
+
+    const [commentRowsRes, activeFields, valuesMap, aiMeta] = await Promise.all([
+      sql<{ body: string; tainted: boolean }>`
+        SELECT body, tainted
+          FROM ludy_kernel.task_comment
+         WHERE org_id = ${ctx.orgId}::uuid
+           AND task_id = ${task.id}::uuid
+         ORDER BY created_at DESC, id DESC
+         LIMIT ${AI_FILL_RECENT_COMMENTS_LIMIT}`.execute(ctx.trx),
+      loadProjectCustomFields(ctx.trx, ctx.orgId, project.id, false),
+      loadTaskCustomFieldValuesMap(ctx.trx, ctx.orgId, project.id, [task.id]),
+      loadProjectsAiMeta(ctx.trx, ctx.orgId),
+    ]);
+
+    const filledIds = new Set((valuesMap.get(task.id) ?? []).map((v) => v.fieldId));
+    const emptyFields = activeFields
+      .filter((f) => !filledIds.has(f.id))
+      .map((f) => ({
+        id: f.id,
+        key: f.key,
+        name: f.name,
+        fieldType: f.fieldType,
+        options: f.options,
+      }));
+
+    return {
+      projectId: project.id,
+      projectName: project.name,
+      taskId: task.id,
+      taskTitle: trimSourceText(task.title, 240) ?? '',
+      taskDescription: trimSourceText(task.description),
+      recentComments: commentRowsRes.rows
+        .map((r) => ({ body: trimSourceText(r.body, 400) ?? '', tainted: r.tainted }))
+        .filter((c) => c.body.length > 0),
+      emptyFields,
+      todayVn: aiMeta.todayVn,
+      aiStopped: aiMeta.aiStopped,
+      aiBudgetSpent: aiMeta.aiBudgetSpent,
+    };
+  },
+});
+
 export const projectCustomFieldCommands = [
   projectCustomFieldCreate,
   projectCustomFieldUpdate,
@@ -1325,4 +1490,8 @@ export const projectCustomFieldCommands = [
   projectTaskSetCustomField,
 ];
 
-export const projectCustomFieldQueries = [projectCustomFieldList];
+export const projectCustomFieldQueries = [
+  projectCustomFieldList,
+  projectCustomFieldAiSchemaSource,
+  projectCustomFieldAiFillSource,
+];
