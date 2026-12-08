@@ -26829,6 +26829,7 @@ export const vi = {
       UNSUPPORTED_TYPE: 'Chỉ nhận XML, PDF, JPG, PNG, WEBP hoặc ZIP',
       NO_FILE: 'Chưa chọn tệp hoặc tệp rỗng',
       UPLOAD_BUSY: 'Máy chủ đang xử lý nhiều tệp; hãy thử lại sau vài giây',
+      UPLOAD_LIMIT_REACHED: 'Tổ chức đã tải lên đủ dung lượng của 24 giờ qua; hãy thử lại sau',
       EXPORT_BUSY: 'Đang có nhiều lượt xuất sổ sách; hãy thử lại sau vài giây',
       UPLOAD_EXPIRED: 'Lượt tải lên đã hết hạn; hãy tải lại tệp',
       UPLOAD_MISSING: 'Chưa nhận được tệp cho lượt tải lên này',
@@ -29427,6 +29428,7 @@ export const vi = {
         ingest: 'Nhận tệp',
         reextract: 'Đọc lại tệp',
         upload: {
+          admit: 'Kiểm tra lượt tải lên với giới hạn tải lên trong ngày của tổ chức',
           begin: 'Bắt đầu tải tệp lên',
           claim: 'Hoàn tất tải tệp lên',
         },

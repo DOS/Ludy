@@ -2394,4 +2394,31 @@ suite('meetings module database integration tests (#2576)', () => {
     expect(unsetForm.status).toBe(503);
     expect(store.storage.size).toBe(objectsBefore + 4);
   });
+  it('36. #7253: an org past its daily upload cap is refused UPLOAD_LIMIT_REACHED on the media route before anything is written, whatever the shape of the upload', async () => {
+    const createRes = await rpc('meetings/create', 'recorder', { title: 'Over the upload cap', visibility: 'attendees', consentMethod: 'told_at_start' });
+    const meetingId = String(createRes.body.meetingId);
+    const audio = Buffer.concat([Buffer.from([0x4f, 0x67, 0x67, 0x53, 0x00, 0x02]), Buffer.alloc(2048, 0x61)]);
+    const headers = async (extra: Record<string, string> = {}) => ({ authorization: `Bearer ${await token('recorder')}`, 'x-ludy-org': slug, ...extra });
+    // The org has already uploaded the default limit (10240 MB) in the last hour.
+    await admin((c) => c.query("INSERT INTO ludy_kernel.org_usage (org_id, metric, amount, created_at) VALUES ($1, 'upload_bytes', $2, now() - interval '1 hour')", [orgId, String(10_240 * 1024 * 1024)]));
+    try {
+      const objectsBefore = store.storage.size;
+      const form = new FormData();
+      form.append('kind', 'audio');
+      form.append('file', new Blob([audio], { type: 'audio/ogg' }), 'a.ogg');
+      const multipart = await app.request(`/api/meetings/${meetingId}/media`, { method: 'POST', headers: await headers(), body: form });
+      expect(multipart.status).toBe(429);
+      expect(((await multipart.json()) as { code?: string }).code).toBe('UPLOAD_LIMIT_REACHED');
+      expect(Number(multipart.headers.get('retry-after'))).toBeGreaterThan(0);
+      const raw = await app.request(`/api/meetings/${meetingId}/media?kind=audio`, { method: 'POST', headers: await headers({ 'content-type': 'audio/ogg', 'content-length': String(audio.length) }), body: audio });
+      expect(raw.status).toBe(429);
+      expect(((await raw.json()) as { code?: string }).code).toBe('UPLOAD_LIMIT_REACHED');
+      // Nothing was sealed, stored or recorded for the meeting.
+      expect(store.storage.size).toBe(objectsBefore);
+      const segments = await admin(async (c) => Number((await c.query<{ n: string }>('SELECT count(*)::text AS n FROM ludy_meetings.audio_segment WHERE meeting_id = $1', [meetingId])).rows[0]!.n));
+      expect(segments).toBe(0);
+    } finally {
+      await admin((c) => c.query("DELETE FROM ludy_kernel.org_usage WHERE org_id = $1 AND metric = 'upload_bytes'", [orgId]));
+    }
+  });
 });

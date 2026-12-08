@@ -201,6 +201,8 @@ describe.each(backends)('files survive a restart on $name, from the API and the 
         files.set(id, { filename: f.filename, content_type: f.contentType, storage_key: f.storageKey, generation: f.generation, sha256: f.sha256 });
         return id;
       };
+      // The org's daily upload cap (#7253) asks first on every upload path; this stack has no org_usage, so it admits.
+      if (command === 'kernel.file.upload.admit') return { counted: true };
       if (command === 'kernel.file.ingest') return { fileId: record(input as never), duplicate: false };
       if (command === 'kernel.inbound.receive') return { duplicate: false, fileIds: (input.files as never[]).map(record) };
       throw new Error(`unexpected command ${command}`);
