@@ -236,11 +236,12 @@ describe('nextMeetingFreeDays', () => {
   });
 
   it('puts a slot that only touches a busy block still free, and one that overlaps it by a minute not', () => {
-    const touching = [{ start: vn('2026-12-08', 9 * 60), end: vn('2026-12-08', 10 * 60) }];
-    expect(free({ busy: touching })[0]).toEqual({ day: '2026-12-08', startMinute: 10 * 60 });
-    // 8:00 to 9:00 is free before the block, and nearer to nine o'clock by nothing: the earlier of two equally near wins.
-    const lateStart = [{ start: vn('2026-12-08', 9 * 60 + 1), end: vn('2026-12-08', 10 * 60) }];
-    expect(free({ busy: lateStart })[0]).toEqual({ day: '2026-12-08', startMinute: 8 * 60 });
+    // A block from 10:00: the slot 9:00 to 10:00 only touches it, so nine o'clock is offered as it is.
+    const touching = [{ start: vn('2026-12-08', 10 * 60), end: vn('2026-12-08', 11 * 60) }];
+    expect(free({ busy: touching })[0]).toEqual({ day: '2026-12-08', startMinute: 9 * 60 });
+    // A block from 9:59 overlaps that slot by a minute: the latest start that still ends by 9:59 is 8:55.
+    const overlapping = [{ start: vn('2026-12-08', 9 * 60 + 59), end: vn('2026-12-08', 11 * 60) }];
+    expect(free({ busy: overlapping })[0]).toEqual({ day: '2026-12-08', startMinute: 8 * 60 + 55 });
   });
 
   it('keeps to working days: no Saturday, no Sunday, no public holiday', () => {

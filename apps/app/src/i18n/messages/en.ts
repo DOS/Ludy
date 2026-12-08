@@ -10236,7 +10236,7 @@ export const en = {
     next: {
       title: 'Next meeting',
       desc: 'The minutes name a day for a meeting. Check the time and add it to your calendar.',
-      descSuggested: 'The minutes name no day for the next meeting. These are a few days that are free in your calendar, only suggestions. Pick a day, check the time and add it to your calendar.',
+      descSuggested: 'The minutes give no upcoming day for the next meeting. These are a few days that are free in your calendar, only suggestions. Pick a day, check the time and add it to your calendar.',
       suggestedDay: '{day} (suggestion)',
       suggestedNote: 'A suggestion from your own working hours and calendar: this day has a free slot. The minutes do not name this day. Nothing is saved until you press Add to my calendar.',
       day: 'Day',

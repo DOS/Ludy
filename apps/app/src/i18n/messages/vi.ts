@@ -10237,7 +10237,7 @@ export const vi = {
     next: {
       title: 'Cuộc họp tiếp theo',
       desc: 'Biên bản có ghi một ngày cho một cuộc họp. Kiểm tra giờ rồi thêm vào lịch của bạn.',
-      descSuggested: 'Biên bản không ghi ngày nào cho cuộc họp tiếp theo. Đây là vài ngày còn trống trong lịch của bạn, chỉ là gợi ý. Chọn ngày, kiểm tra giờ rồi thêm vào lịch của bạn.',
+      descSuggested: 'Biên bản không có ngày sắp tới nào cho cuộc họp tiếp theo. Đây là vài ngày còn trống trong lịch của bạn, chỉ là gợi ý. Chọn ngày, kiểm tra giờ rồi thêm vào lịch của bạn.',
       suggestedDay: '{day} (gợi ý)',
       suggestedNote: 'Gợi ý từ giờ làm việc và lịch của riêng bạn: ngày này còn khung giờ trống. Biên bản không ghi ngày này. Chưa có gì được lưu cho đến khi bạn bấm Thêm vào lịch.',
       day: 'Ngày',
