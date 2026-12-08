@@ -4,7 +4,6 @@ import { useMutation, useQuery } from '@tanstack/react-query';
 import { Link, useNavigate, useParams } from '@tanstack/react-router';
 import { useEffect, useRef, useState, type DragEvent, type FormEvent } from 'react';
 import { useTranslations } from 'use-intl';
-import { CalendarClock, CheckCircle2, ChevronDown, Clock, PenLine, Upload } from 'lucide-react';
 import { COWORKER_ROSTER } from '@ludy/kernel-contract';
 import { Alert, AlertDescription } from '@ludy/ui/components/alert';
 import { Badge } from '@ludy/ui/components/badge';
@@ -18,6 +17,7 @@ import {
 } from '@ludy/ui/components/dropdown-menu';
 import { Input } from '@ludy/ui/components/input';
 import { Label } from '@ludy/ui/components/label';
+import { NavIcon, type NavIconName } from '@ludy/ui/components/nav-icon';
 import { TableCell, TableRow } from '@ludy/ui/components/table';
 import { Tabs, TabsList, TabsTrigger } from '@ludy/ui/components/tabs';
 import { cn } from '@ludy/ui/lib/utils';
@@ -1727,32 +1727,37 @@ export function SignEnvelopesPage() {
     setCreateOpen(true);
   };
 
-  const overviewStatCards = [
+  const overviewStatCards: ReadonlyArray<{
+    tab: EnvelopeFilterTab;
+    label: string;
+    count: number;
+    icon: NavIconName;
+  }> = [
     {
-      tab: 'actionNeeded' as const,
+      tab: 'actionNeeded',
       label: t('overviewStats.actionNeeded'),
       count: overviewCounts.actionNeeded,
-      icon: PenLine,
+      icon: 'signEnvelopes',
     },
     {
-      tab: 'waiting' as const,
+      tab: 'waiting',
       label: t('overviewStats.waiting'),
       count: overviewCounts.waiting,
-      icon: Clock,
+      icon: 'inbox',
     },
     {
-      tab: 'completed' as const,
+      tab: 'completed',
       label: t('overviewStats.completed'),
       count: overviewCounts.completed,
-      icon: CheckCircle2,
+      icon: 'portalList',
     },
     {
-      tab: 'renewals' as const,
+      tab: 'renewals',
       label: t('overviewStats.renewals'),
       count: overviewCounts.renewals,
-      icon: CalendarClock,
+      icon: 'bookings',
     },
-  ] as const;
+  ];
 
   const peek = useListPeekNav({
     items: visibleEnvelopes,
@@ -2010,7 +2015,7 @@ export function SignEnvelopesPage() {
                 data-testid="sign-tools-menu-btn"
               >
                 <span>{t('toolsMenu.button')}</span>
-                <ChevronDown className="size-4 text-muted-foreground" aria-hidden="true" />
+                <NavIcon name="expand" className="text-muted-foreground" />
               </DropdownMenuTrigger>
               <DropdownMenuContent align="end" className="w-auto min-w-56">
                 <DropdownMenuItem
@@ -2071,7 +2076,20 @@ export function SignEnvelopesPage() {
         >
           <div className="flex min-w-0 flex-1 items-center gap-3">
             <span className="flex size-9 shrink-0 items-center justify-center rounded-lg bg-muted text-muted-foreground">
-              <Upload className="size-4" aria-hidden="true" />
+              <svg
+                viewBox="0 0 24 24"
+                fill="none"
+                stroke="currentColor"
+                strokeWidth="1.5"
+                strokeLinecap="round"
+                strokeLinejoin="round"
+                className="size-4"
+                aria-hidden="true"
+              >
+                <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" />
+                <polyline points="17 8 12 3 7 8" />
+                <line x1="12" x2="12" y1="3" y2="15" />
+              </svg>
             </span>
             <div className="min-w-0 flex-1" id="sign-quick-dropzone-prompt">
               <p className="text-sm font-medium text-foreground sm:truncate">
@@ -2101,7 +2119,6 @@ export function SignEnvelopesPage() {
         data-testid="sign-overview-stats"
       >
         {overviewStatCards.map((card) => {
-          const Icon = card.icon;
           const isActive = tab === card.tab;
           return (
             <button
@@ -2121,12 +2138,9 @@ export function SignEnvelopesPage() {
                 <span className="truncate text-xs font-medium text-muted-foreground">
                   {card.label}
                 </span>
-                <Icon
-                  className={cn(
-                    'size-4 shrink-0',
-                    isActive ? 'text-primary' : 'text-muted-foreground',
-                  )}
-                  aria-hidden="true"
+                <NavIcon
+                  name={card.icon}
+                  className={isActive ? 'text-primary' : 'text-muted-foreground'}
                 />
               </div>
               <p className="mt-1.5 text-2xl font-semibold tabular-nums text-foreground">
