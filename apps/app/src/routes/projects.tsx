@@ -2649,6 +2649,7 @@ export function ProjectDetailView({
                   seatOptionLabel(seat, t('modals.aiSeatSuffix'), t('modals.openSeatSuffix')),
                 ]),
               );
+              // board.tasks already populates task.customFields directly; pass undefined to avoid reallocating a map.
               const csv = buildProjectTasksCsv(tasks, activeCustomFields, undefined, {
                 headers: {
                   taskKey: t('customFields.csvHeaders.taskKey'),

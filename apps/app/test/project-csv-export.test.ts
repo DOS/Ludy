@@ -105,7 +105,6 @@ describe('project-csv-export (Wave 15F Slice 2 #7605)', () => {
         taskKey: null,
         title: 'Chiến dịch Tết',
         status: 'done',
-        priority: 'none',
         assigneePositionId: null,
         due: null,
         customFields: [],

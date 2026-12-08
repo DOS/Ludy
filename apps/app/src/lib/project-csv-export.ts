@@ -101,12 +101,13 @@ export function buildProjectTasksCsv(
         ? (labels.assigneeByPositionId?.get(task.assigneePositionId) ?? '')
         : '';
     const due = task.due !== null ? task.due.slice(0, 10) : '';
+    const priorityKey = task.priority ?? 'none';
 
     const rowCells = [
       task.taskKey ?? '',
       task.title,
       labels.statusLabels[task.status] ?? task.status,
-      labels.priorityLabels[task.priority] ?? task.priority,
+      labels.priorityLabels[priorityKey] ?? priorityKey,
       assignee,
       due,
       ...activeFields.map((field) => formatCustomFieldCsvValue(field, valueByFieldId.get(field.id), labels)),
