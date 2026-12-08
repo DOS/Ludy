@@ -94,7 +94,7 @@ suite('Vy look-alike mishearing suggestions on PostgreSQL (#6190 slice 2)', () =
     ...over,
   });
 
-  async function seedMeeting(opts: { stage?: 'draft' | 'published'; empty?: boolean; recorder?: string } = {}) {
+  async function seedMeeting(opts: { stage?: 'draft' | 'published'; empty?: boolean; recorder?: string; texts?: readonly string[] } = {}) {
     const recorderKey = opts.recorder ?? 'recorder';
     const meetingId = randomUUID();
     await sqlAdmin(
@@ -105,7 +105,9 @@ suite('Vy look-alike mishearing suggestions on PostgreSQL (#6190 slice 2)', () =
     if (!opts.empty) {
       const stage = opts.stage ?? 'draft';
       const texts =
-        recorderKey === 'otherRecorder'
+        opts.texts !== undefined
+          ? opts.texts
+          : recorderKey === 'otherRecorder'
           ? [CANARY_TEXT]
           : ['Crove là sản phẩm chính.', 'Khách hỏi về Cơ rốp sáng nay.', 'Bản Cờ rốp cũng cần sửa.', 'Ngoài ra có Cơ rốp ở cuối.'];
       for (let i = 0; i < texts.length; i++) {
@@ -260,6 +262,24 @@ suite('Vy look-alike mishearing suggestions on PostgreSQL (#6190 slice 2)', () =
     }
 
     expect(modelCalls).toBe(0);
+  });
+
+  it('says a draft the run would refuse is too long before the click, counting the bytes the agent counts, and prices the estimate on them (#7567)', async () => {
+    // A line of 1,500 three-byte letters is 4,500 bytes: the old count (octet_length capped at 4,000, plus 32) let 14 of them through as 56 KB while the run reads 63 KB and refuses at 60 KB.
+    const line = 'ộ'.repeat(1_500);
+    const fits = await seedMeeting({ texts: Array.from({ length: 12 }, () => line) });
+    const tooLong = await seedMeeting({ texts: Array.from({ length: 14 }, () => line) });
+
+    const ok = await wordLookalikesStatusOf(statusDeps(), orgId, asUser('recorder'), fits);
+    expect(ok).toMatchObject({ available: true, reason: null });
+    // 12 lines of 4,500 bytes plus their prefixes, the instruction and the header, at two bytes a token and the fixed 400.
+    expect(ok.estimate?.inputTokens).toBeGreaterThan((12 * 4_500) / 2 + 400);
+
+    expect(await wordLookalikesStatusOf(statusDeps(), orgId, asUser('recorder'), tooLong)).toEqual({ meetingId: tooLong, available: false, reason: 'too_long', estimate: null });
+    // The run route refuses the same draft before it starts a run, and the model is never called.
+    const calls = modelCalls;
+    expect(await refuses(runMeetingWordLookalikes(runDeps(), orgId, asUser('recorder'), { meetingId: tooLong, from: 'Crôp', to: 'Crove' }))).toMatchObject({ code: 'WORD_LOOKALIKES_TOO_LONG', status: 422 });
+    expect(modelCalls).toBe(calls);
   });
 
   it('verifies look-alikes against real draft lines, stores counts only, keeps CANARY isolated, and applies ticked suggestion cleanly', async () => {

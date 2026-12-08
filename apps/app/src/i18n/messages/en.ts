@@ -26320,6 +26320,7 @@ export const en = {
       TRANSCRIPT_MERGE_DIFFERENT_SPEAKERS: 'These two lines have different speakers. Confirm to merge them under the first speaker.',
       TRANSCRIPT_MERGE_CHAPTER_ANCHOR: 'A draft chapter starts at the second line. Move or remove that chapter before merging.',
       WORD_LOOKALIKES_BUSY: 'Vy is busy right now. Try again in a moment.',
+      WORD_LOOKALIKES_TOO_LONG: 'This transcript is too long for Vy to scan at once.',
       TRANSCRIBE_OFF: 'Transcription is not turned on on this system.',
       TRANSCRIBE_NO_BROKER: 'Transcription needs the system credential key to be set. Ask the person who runs this system.',
       TRANSCRIBE_RUNNING: 'Vy is already transcribing this meeting.',

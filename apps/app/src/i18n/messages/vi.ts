@@ -26324,6 +26324,7 @@ export const vi = {
       TRANSCRIPT_MERGE_DIFFERENT_SPEAKERS: 'Hai dòng này thuộc hai người nói khác nhau. Hãy xác nhận để gộp dưới tên người nói ở dòng trên.',
       TRANSCRIPT_MERGE_CHAPTER_ANCHOR: 'Có mục lục nháp đang gắn vào thời điểm của dòng thứ hai. Hãy dời hoặc bỏ mục lục đó trước khi gộp.',
       WORD_LOOKALIKES_BUSY: 'Vy đang bận lúc này. Hãy thử lại sau ít phút.',
+      WORD_LOOKALIKES_TOO_LONG: 'Bản ghi quá dài nên Vy chưa thể quét cùng lúc.',
       TRANSCRIBE_OFF: 'Hệ thống này chưa bật tính năng ghi lời.',
       TRANSCRIBE_NO_BROKER: 'Tính năng ghi lời cần khóa mã hóa thông tin kết nối của hệ thống. Hãy báo người quản trị hệ thống.',
       TRANSCRIBE_RUNNING: 'Vy đang ghi lời cuộc họp này rồi.',
