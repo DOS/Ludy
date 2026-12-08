@@ -165,6 +165,8 @@ export interface LudyHrSchema {
   'ludy_hr.candidate': HrCandidateTable;
   'ludy_hr.candidate_email_delivery': HrCandidateEmailDeliveryTable;
   'ludy_hr.candidate_stage_transition': HrCandidateStageTransitionTable;
+  'ludy_hr.chat_channel': HrChatChannelTable;
+  'ludy_hr.chat_delivery': HrChatDeliveryTable;
   'ludy_hr.comp_off_entry': HrCompOffEntryTable;
   'ludy_hr.contract_addendum': HrContractAddendumTable;
   'ludy_hr.department': HrDepartmentTable;
@@ -182,6 +184,7 @@ export interface LudyHrSchema {
   'ludy_hr.kpi_commission_entry': HrKpiCommissionEntryTable;
   'ludy_hr.leave_carryover_entry': HrLeaveCarryoverEntryTable;
   'ludy_hr.leave_request': HrLeaveRequestTable;
+  'ludy_hr.member_chat_link': HrMemberChatLinkTable;
   'ludy_hr.offboarding_task': HrOffboardingTaskTable;
   'ludy_hr.okr_key_result': HrOkrKeyResultTable;
   'ludy_hr.okr_objective': HrOkrObjectiveTable;
@@ -2995,6 +2998,38 @@ export interface HrCandidateTable {
   source_channel: string | null;
 }
 
+/** ludy_hr.chat_channel */
+export interface HrChatChannelTable {
+  org_id: string;
+  id: Generated<string>;
+  kind: string;
+  label: string;
+  enabled: Generated<boolean>;
+  saved_by: string;
+  created_at: ColumnType<Date, Date | string | undefined, Date | string>;
+  updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
+}
+
+/** ludy_hr.chat_delivery */
+export interface HrChatDeliveryTable {
+  org_id: string;
+  id: Generated<string>;
+  channel_id: string;
+  recipient_user_id: string | null;
+  kind: string;
+  dedupe_key: string;
+  deep_link_path: string;
+  summary_meta: ColumnType<unknown, string | undefined, string>;
+  status: Generated<string>;
+  attempts: Generated<number>;
+  next_attempt_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
+  attempt_started_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
+  http_status: number | null;
+  last_error_code: string | null;
+  created_at: ColumnType<Date, Date | string | undefined, Date | string>;
+  sent_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
+}
+
 /** ludy_hr.comp_off_entry */
 export interface HrCompOffEntryTable {
   org_id: ColumnType<string, string, NotGranted>;
@@ -3385,6 +3420,20 @@ export interface HrLeaveRequestTable {
   updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
   hospital_discharge_on: string | null;
   bhxh_certificate_no: string | null;
+}
+
+/** ludy_hr.member_chat_link */
+export interface HrMemberChatLinkTable {
+  org_id: string;
+  id: Generated<string>;
+  user_id: string;
+  channel_id: string;
+  kind: string;
+  external_chat_id: string;
+  consent_given_at: ColumnType<Date, Date | string, Date | string>;
+  revoked_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
+  created_at: ColumnType<Date, Date | string | undefined, Date | string>;
+  updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
 }
 
 /** ludy_hr.offboarding_task */
@@ -6116,6 +6165,7 @@ export interface ProjectsPortalUpdateTable {
   created_by: string;
   created_at: ColumnType<Date, Date | string | undefined, Date | string>;
   updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
+  source_meeting_id: string | null;
 }
 
 /** ludy_projects.project_automation_proposal */

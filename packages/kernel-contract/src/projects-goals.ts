@@ -53,6 +53,10 @@ export const zProjectGoalLinkView = z.object({
   milestoneId: zId.nullable(),
   milestoneName: z.string().nullable(),
   milestoneStatus: z.string().nullable(),
+  doneCount: z.number().int().nonnegative(),
+  totalCount: z.number().int().nonnegative(),
+  overdueCount: z.number().int().nonnegative(),
+  progressPct: z.string(),
   canUnlink: z.boolean(),
   createdAt: z.string(),
 });

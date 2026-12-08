@@ -220,7 +220,18 @@ export function ClientsPage() {
       </header>
       <main className="mx-auto w-full max-w-6xl px-4 py-6 md:px-8 md:py-8">
         <OrgLeftNotice />
-        <PageHeader title={t('title')} subtitle={t('subtitle')} />
+        {/* Adding the next client is what a firm does here (M3-2); the empty state keeps its own button, so never two. */}
+        <PageHeader
+          title={t('title')}
+          subtitle={t('subtitle')}
+          actions={
+            rows.length > 0 ? (
+              <Link to="/onboarding" className={buttonVariants({ variant: 'outline', size: 'sm', className: 'max-md:min-h-11' })}>
+                {t('add')}
+              </Link>
+            ) : undefined
+          }
+        />
         {clients.isLoading ? (
           <TableSkeleton columns={5} />
         ) : clients.error && !clients.data ? (

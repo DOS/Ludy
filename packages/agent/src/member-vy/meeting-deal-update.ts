@@ -2,17 +2,29 @@
 // The recorder's Vy proposing the update of a deal after a meeting linked to it (#4766, ADR-0049 stage A): one next step and one short note, from the published summary, decisions and
 // action items. One call through the member-Vy ports with nonce-fenced untrusted data blocks, then code decides what shows:
 //  - the answer must be exactly {"nextStep": {"text": string, "item": number|null}|null, "note": string|null}; anything else is refused whole;
-//  - the DATE of the next step is never the model's: it is the parsed date of the numbered action item the model points at ("item"), so a date shows only when the meeting itself wrote one;
+//  - the DATE of the next step is never the model's: it is the parsed date of the numbered action item the model points at ("item"), so a date shows only when the meeting itself wrote one, and only when the step
+//    is about that item (it shares the key words of the item's title, #7185: otherwise the step keeps its text and loses the date);
 //  - each text is cleaned (invisible, bidi and control characters out), kept to its length, and held to the checks the follow-up note has (no link, address, phone or long digit run, no
-//    figure, date or currency the minutes do not write): a text that fails is dropped on its own, the other one still shows, and the drop is counted.
+//    figure, date or currency the minutes do not write) and to the checks the summary and translation features have (#7184): no name the minutes do not hold (the example name in the
+//    prompt included), no date with day and month swapped, no weekday, relative day or number in words the minutes do not write, and, for the note, no negation turned around; and its amounts
+//    are read as amounts (#7183): a value with its scale and currency ("50 triệu", "50tr", "50 million" are one sum; "50 tỷ", "50 USD" and "50%" are others), a decimal point not moved, and each
+//    amount on the thing the minutes put it on (two sums swapped between two things). A text that fails is dropped on its own, the other one still shows, and the drop is counted.
 // The words are data and the model has no tools: an instruction inside the minutes is obeyed by nobody, and nothing here writes. The recorder reads the proposal, edits it and confirms it
 // (meetings.deal_update.confirm), which checks the text again. Nothing here reads a database, names a table or command, or persists prose (the boundary test pins that).
 import { randomBytes } from 'node:crypto';
-import { hasPromptMarkupLeak, hasStealthControls } from '../injection-guards.ts';
+import { nameGuard } from '../added-names.ts';
+import { dayWordsIn } from '../day-words.ts';
+import { hasPromptMarkupLeak, hasStealthControls, numberWordsIn } from '../injection-guards.ts';
+import { swappedDateGuard } from '../meeting-translation-dates.ts';
 import { privateText, revealPrivateText } from '../private-text.ts';
+import { negationFlippedAgainst } from '../translation-negation.ts';
+import { amountPairingGuard } from './amount-pairing.ts';
+import { stepTiesToItem } from './meeting-deal-update-step.ts';
 import { FollowupNoteError, assertGroundedPlainText, cleanFollowupNoteBody } from './meeting-followup-note.ts';
 import type { BoundPorts } from './ports.ts';
 import { runFeature } from './run-feature.ts';
+import { amountsDisagree } from './translation-amounts.ts';
+import { decimalMoved } from './translation-decimals.ts';
 
 export const DEAL_UPDATE_LIMITS = {
   stepMinChars: 5,
@@ -52,7 +64,8 @@ export interface MeetingDealUpdateInput {
 }
 
 export interface DealUpdateProposal {
-  nextStep: { text: string; dueOn: string | null; itemNumber: number | null } | null;
+  // `dueItemTitle` is the title of the action item the date comes from (the card shows it beside the date), null when there is no date.
+  nextStep: { text: string; dueOn: string | null; itemNumber: number | null; dueItemTitle: string | null } | null;
   note: string | null;
   // How many of the two parts the checks dropped (0 to 2).
   dropped: number;
@@ -80,20 +93,58 @@ function sourceTextOf(input: Pick<MeetingDealUpdateInput, 'dealTitle' | 'stageNa
   );
 }
 
+// What a part may not change of the minutes (#7184), built once per answer: a name nobody wrote, a date with day and month swapped or a weekday the minutes do not hold, a weekday, relative day
+// or number in words the minutes do not write ("ngày mai", "trong hai tuần"), and (for the note, which says what was agreed, not what to do) a negation turned around.
+interface PartChecks {
+  source: string;
+  addsName: (text: string) => boolean;
+  swappedDate: (text: string, strictWeekday?: boolean) => boolean;
+  heldNumberWords: ReadonlySet<string>;
+  heldDayWords: ReadonlySet<string>;
+  // An amount on another thing than the minutes put it on (#7183).
+  swappedAmount: (text: string) => boolean;
+}
+// "thứ Sáu", "chủ nhật", "Monday": a weekday is held by its number (the minutes may write "thứ 6"), which swappedDateGuard reads; the other day words ("ngày mai", "tuần sau") are held by their letters.
+const WEEKDAY_WORD = /^(?:thu |chu nhat$|monday$|tuesday$|wednesday$|thursday$|friday$|saturday$|sunday$)/u;
+// A scale or currency word right after a number ("50 triệu", "50 USD") is the amount check's to read (50tr and 50 triệu are one sum), not a number said in words: the words translation-amounts.ts reads, and a match starts only
+// at the start of a number (the lookbehinds), so a long run of digits is scanned once, not from every digit.
+const WRITTEN_AMOUNT = /(?<!\d)(?<!\d[.,])\d+(?:[.,]\d+)*\s?(?:triệu|trieu|tỷ|tỉ|nghìn|nghin|ngàn|trăm|trillion|billion|million|thousand|hundred|đồng|dong|vnđ|vnd|usd|eur|dollars?|euros?)(?![\p{L}])/giu;
+const spokenNumbersIn = (text: string): string[] => numberWordsIn(text.replace(WRITTEN_AMOUNT, ' '));
+function partChecksOf(source: string): PartChecks {
+  // gatedKnown: a fixed-list word such as "Lan" (a country as well) is not a name the minutes hold unless they speak of a place; the model's example name must not pass for one.
+  return {
+    source,
+    addsName: nameGuard([source], { prose: true, foldMarks: true, gatedKnown: true }),
+    swappedDate: swappedDateGuard(source),
+    heldNumberWords: new Set(spokenNumbersIn(source)),
+    heldDayWords: new Set(dayWordsIn(source)),
+    swappedAmount: amountPairingGuard(source),
+  };
+}
+function changesMinutes(text: string, checks: PartChecks, statement: boolean): boolean {
+  // A weekday of the text must be one the minutes write even when they write none (the step may not name a day the meeting did not).
+  if (checks.addsName(text) || checks.swappedDate(text, true)) return true;
+  if (dayWordsIn(text).some((word) => !WEEKDAY_WORD.test(word) && !checks.heldDayWords.has(word))) return true;
+  if (spokenNumbersIn(text).some((word) => !checks.heldNumberWords.has(word))) return true;
+  // An amount is a value, a scale and a currency, on a thing (#7183): the digit-run check of assertGroundedPlainText sees only the digits.
+  if (amountsDisagree(checks.source, text) || decimalMoved(checks.source, text) || checks.swappedAmount(text)) return true;
+  return statement && negationFlippedAgainst(checks.source, text);
+}
+
 /** One line of cleaned text of a proposal part, or null when it does not fit its bounds or the checks. Exported for the confirm side's twin (the contract holds the typed-text rules). */
-function cleanPart(raw: unknown, min: number, max: number, source: string): string | null {
+function cleanPart(raw: unknown, min: number, max: number, checks: PartChecks, statement: boolean): string | null {
   if (typeof raw !== 'string') return null;
   if (hasStealthControls(raw) || hasPromptMarkupLeak(raw)) return null;
   const text = cleanFollowupNoteBody(raw).replace(/\s*\n+\s*/gu, ' ').trim();
   const length = Array.from(text).length;
   if (length < min || length > max) return null;
   try {
-    assertGroundedPlainText(text, source);
+    assertGroundedPlainText(text, checks.source);
   } catch (error: unknown) {
     if (error instanceof FollowupNoteError) return null;
     throw error;
   }
-  return text;
+  return changesMinutes(text, checks, statement) ? null : text;
 }
 
 const isRecord = (value: unknown): value is Record<string, unknown> => typeof value === 'object' && value !== null && !Array.isArray(value);
@@ -118,7 +169,7 @@ export function checkDealUpdate(raw: string, input: Pick<MeetingDealUpdateInput,
   const step = parsed.nextStep;
   if (step !== null && !isRecord(step)) throw new DealUpdateError('DEAL_UPDATE_UNPARSABLE');
   if (parsed.note !== null && typeof parsed.note !== 'string') throw new DealUpdateError('DEAL_UPDATE_UNPARSABLE');
-  const source = sourceTextOf(input);
+  const checks = partChecksOf(sourceTextOf(input));
   let dropped = 0;
 
   let nextStep: DealUpdateProposal['nextStep'] = null;
@@ -127,19 +178,21 @@ export function checkDealUpdate(raw: string, input: Pick<MeetingDealUpdateInput,
     if (stepKeys.length !== 2 || stepKeys[0] !== 'item' || stepKeys[1] !== 'text') throw new DealUpdateError('DEAL_UPDATE_UNPARSABLE');
     const item = step.item;
     if (item !== null && (typeof item !== 'number' || !Number.isInteger(item))) throw new DealUpdateError('DEAL_UPDATE_UNPARSABLE');
-    const text = cleanPart(step.text, DEAL_UPDATE_LIMITS.stepMinChars, DEAL_UPDATE_LIMITS.stepMaxChars, source);
+    const text = cleanPart(step.text, DEAL_UPDATE_LIMITS.stepMinChars, DEAL_UPDATE_LIMITS.stepMaxChars, checks, false);
     const picked = typeof item === 'number' ? input.facts.items[item - 1] : undefined;
     // A number that is not on the list drops the step: it points at nothing the meeting wrote.
     if (text === null || (typeof item === 'number' && picked === undefined)) dropped += 1;
     else {
-      const dueOn = picked?.whenDate !== null && picked?.whenDate !== undefined && DAY.test(picked.whenDate) ? picked.whenDate : null;
-      nextStep = { text, dueOn, itemNumber: typeof item === 'number' ? item : null };
+      // The date is the item's only when the step is about that item (#7185): a step that names one job and cites another loses the date and names no item.
+      const tied = typeof item === 'number' && stepTiesToItem(text, input.facts.items, item - 1);
+      const dueOn = tied && picked?.whenDate !== null && picked?.whenDate !== undefined && DAY.test(picked.whenDate) ? picked.whenDate : null;
+      nextStep = { text, dueOn, itemNumber: tied && typeof item === 'number' ? item : null, dueItemTitle: dueOn === null || picked === undefined ? null : picked.title };
     }
   }
 
   let note: string | null = null;
   if (typeof parsed.note === 'string') {
-    note = cleanPart(parsed.note, DEAL_UPDATE_LIMITS.noteMinChars, DEAL_UPDATE_LIMITS.noteMaxChars, source);
+    note = cleanPart(parsed.note, DEAL_UPDATE_LIMITS.noteMinChars, DEAL_UPDATE_LIMITS.noteMaxChars, checks, true);
     if (note === null) dropped += 1;
   }
   return { nextStep, note, dropped };

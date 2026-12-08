@@ -250,6 +250,16 @@ describe('checkCommitments: a date with day and month swapped, or a weekday nobo
   });
 });
 
+describe('checkCommitments: an amount that keeps the digits of one said but changes its scale or currency (#7178)', () => {
+  it('removes a line that swaps the scale or the currency of the amount said at its second, and keeps the faithful one', () => {
+    const said = [seg(0, 5, 'Lan', 'Gói của khách là 2 triệu đồng một tháng nhé.')];
+    const line = (text: string) => ({ kind: 'commitment', text, second: 0 });
+    const out = checkCommitments(json({ speakers: [{ label: 'Lan', lines: [line('Chốt gói 2 tỷ một tháng cho khách.'), line('Chốt gói 2 triệu đô một tháng cho khách.'), line('Chốt gói 2 triệu đồng một tháng cho khách.')] }] }), said);
+    expect(out.speakers[0]?.lines.map((l) => l.text)).toEqual(['Chốt gói 2 triệu đồng một tháng cho khách.']);
+    expect(out.dropped).toBe(2);
+  });
+});
+
 describe('checkCommitments: a negation dropped or added (#7179)', () => {
   it('removes a line that turns around the line it rests on, and keeps the faithful one', () => {
     const said = [seg(0, 5, 'Lan', 'Về hợp đồng thì em chưa chốt, chờ khách phản hồi.')];

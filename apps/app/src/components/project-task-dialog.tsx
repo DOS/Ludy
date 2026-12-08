@@ -17,6 +17,7 @@ import {
   type ProjectCustomField,
   type ProjectCycle,
   type ProjectDetail,
+  type ProjectGoalAlignmentBadge,
   type ProjectLabel,
   type ProjectMilestone,
   type ProjectSeat,
@@ -397,6 +398,8 @@ export function EditProjectTaskDialog({
   labels = [],
   milestones = [],
   customFields = [],
+  goalsEnabled = false,
+  projectGoals = [],
   open,
   onOpenChange,
 }: {
@@ -413,6 +416,8 @@ export function EditProjectTaskDialog({
   labels?: readonly ProjectLabel[] | undefined;
   milestones?: readonly ProjectMilestone[] | undefined;
   customFields?: readonly ProjectCustomField[] | undefined;
+  goalsEnabled?: boolean;
+  projectGoals?: readonly ProjectGoalAlignmentBadge[] | undefined;
   open: boolean;
   onOpenChange: (open: boolean) => void;
 }) {
@@ -433,6 +438,8 @@ export function EditProjectTaskDialog({
       labels={labels}
       milestones={milestones}
       customFields={customFields}
+      goalsEnabled={goalsEnabled}
+      projectGoals={projectGoals}
       onOpenChange={onOpenChange}
     />
   );
@@ -452,6 +459,8 @@ export function EditProjectTaskPanel({
   labels = [],
   milestones = [],
   customFields = [],
+  goalsEnabled = false,
+  projectGoals = [],
   onOpenChange,
   initialEstimateError = false,
 }: {
@@ -468,6 +477,8 @@ export function EditProjectTaskPanel({
   labels?: readonly ProjectLabel[] | undefined;
   milestones?: readonly ProjectMilestone[] | undefined;
   customFields?: readonly ProjectCustomField[] | undefined;
+  goalsEnabled?: boolean;
+  projectGoals?: readonly ProjectGoalAlignmentBadge[] | undefined;
   onOpenChange: (open: boolean) => void;
   initialEstimateError?: boolean;
 }) {
@@ -548,6 +559,20 @@ export function EditProjectTaskPanel({
 
   // A tainted title that holds characters nobody can see in the field is written out beside it (#4423); the field is described by it.
   const hiddenInTitle = taskTitleHidden({ title, tainted: task.tainted });
+
+  const inheritedGoals: ProjectGoalAlignmentBadge[] = (() => {
+    if (!goalsEnabled) return [];
+    const selectedMs = milestoneId ? milestones.find((m) => m.id === milestoneId) : undefined;
+    const combined = [...(selectedMs?.goals ?? []), ...projectGoals];
+    const seen = new Set<string>();
+    const deduped: ProjectGoalAlignmentBadge[] = [];
+    for (const g of combined) {
+      if (seen.has(g.id)) continue;
+      seen.add(g.id);
+      deduped.push(g);
+    }
+    return deduped;
+  })();
   const titleField = fieldControl(`edit-project-task-${task.id}`, { error: titleError, hint: hiddenInTitle !== null });
   const estimateField = fieldControl(`${formId}-estimate`, { error: estimateError });
   const activeSeats = seats.filter((s) => s.status !== 'archived' || s.id === task.assigneePositionId);
@@ -947,6 +972,36 @@ export function EditProjectTaskPanel({
           <NavIcon name="agents" className="text-warning" />
           <AlertDescription className="text-xs text-foreground">{t('task.checkedOutLocked')}</AlertDescription>
         </Alert>
+      )}
+      {inheritedGoals.length > 0 && (
+        <div
+          className="space-y-1.5 rounded-lg border border-border bg-muted/25 px-3 py-2"
+          data-testid="task-dialog-inherited-goals"
+        >
+          <div className="flex flex-wrap items-center justify-between gap-1">
+            <span className="text-xs font-medium text-foreground">{t('goals.taskInheritedGoalsLabel')}</span>
+            <span className="text-[11px] text-muted-foreground">{t('goals.taskInheritedGoalsHint')}</span>
+          </div>
+          <div className="flex flex-wrap items-center gap-1.5">
+            {inheritedGoals.map((goal) => (
+              <a
+                key={goal.id}
+                href={`/o/${encodeURIComponent(slug)}/projects?tab=goals`}
+                className="inline-flex max-md:min-h-11 items-center rounded-full focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
+                data-testid={`task-dialog-goal-badge-${goal.id}`}
+              >
+                <Badge
+                  variant="outline"
+                  className="gap-1 border-primary/40 bg-primary/5 text-foreground hover:bg-primary/10"
+                >
+                  <ProjectIcon name="target" className="size-3 text-primary" />
+                  <span className="max-w-44 truncate">{goal.title}</span>
+                  <span className="tabular-nums text-muted-foreground">{goal.computedProgressPct}%</span>
+                </Badge>
+              </a>
+            ))}
+          </div>
+        </div>
       )}
       <div className="space-y-1.5">
         <Label htmlFor={titleField.id}>{t('modals.taskTitleLabel')}</Label>

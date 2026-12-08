@@ -428,6 +428,8 @@ export const zProjectPortalUpdateSaveDraftInput = z.strictObject({
   title: zProjectPortalUpdateTitle,
   bodyMd: zProjectPortalUpdateBodyMd,
   aiAssisted: z.boolean().default(false),
+  // The meeting a new draft is made from (the meeting card sets it): the draft's text goes with that meeting while it is still a draft (#7196). Ignored when updateId is set; a draft made by hand has none.
+  sourceMeetingId: zId.optional(),
 });
 export type ProjectPortalUpdateSaveDraftInput = z.input<typeof zProjectPortalUpdateSaveDraftInput>;
 

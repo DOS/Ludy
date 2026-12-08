@@ -1822,6 +1822,10 @@ export async function runMeetingFollowupReply(
     if (allowed.reason === 'auto_draft_off') {
       throw new DomainError('FOLLOWUP_REPLY_AUTO_DRAFT_OFF', 422, 'AI reading customer messages is turned off for this organization');
     }
+    // The same answers as the other runners give for a right withdrawn, a kill switch or a spent budget between the status read and the click (#7197).
+    if (allowed.reason === 'forbidden') throw new DomainError('VY_NOT_ALLOWED', 403, 'Bạn chưa được phép làm việc với Vy');
+    if (allowed.reason === 'paused') return failed('AI_STOPPED');
+    if (allowed.reason === 'budget') return failed('AI_BUDGET_EXHAUSTED');
     throw new DomainError('SUMMARY_OFF', 422, 'Vy is not turned on here');
   }
   if (!model || !meter) {
@@ -2058,7 +2062,7 @@ export async function runMeetingDealUpdate(
     return out('used', null, {
       dealId: read.dealId,
       minutesKey: read.minutesKey,
-      nextStep: proposal.nextStep === null ? null : { text: proposal.nextStep.text, dueOn: proposal.nextStep.dueOn },
+      nextStep: proposal.nextStep === null ? null : { text: proposal.nextStep.text, dueOn: proposal.nextStep.dueOn, dueItemTitle: proposal.nextStep.dueItemTitle },
       note: proposal.note,
       dropped: proposal.dropped,
     });

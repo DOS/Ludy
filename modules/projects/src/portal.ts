@@ -72,6 +72,8 @@ const PORTAL_LINK_COLS = TABLES.ludy_projects.portal_link;
 const PORTAL_TASK_COLS = TABLES.ludy_projects.portal_task;
 const PORTAL_FEEDBACK_COLS = TABLES.ludy_projects.portal_feedback;
 const PORTAL_UPDATE_COLS = TABLES.ludy_projects.portal_update;
+// The text a portal update draft keeps when its source meeting goes (set by the Meetings module's meeting-copies definer, #7196).
+const PORTAL_UPDATE_CLEARED_MARK = '[đã xóa]';
 
 const portalLinkNotFound = () =>
   new DomainError('PORTAL_LINK_NOT_FOUND', 404, 'Không tìm thấy liên kết cổng khách hàng');
@@ -1424,6 +1426,7 @@ export const projectPortalUpdateSaveDraft = defineCommand({
       'created_by',
       'created_at',
       'updated_at',
+      'source_meeting_id',
     ]),
   ],
   target: (input) =>
@@ -1460,7 +1463,7 @@ export const projectPortalUpdateSaveDraft = defineCommand({
     if (input.updateId) {
       const existing = await ctx.trx
         .selectFrom('ludy_projects.portal_update')
-        .select(['id', 'portal_link_id', 'status'])
+        .select(['id', 'portal_link_id', 'status', 'title', 'body_md'])
         .where('org_id', '=', ctx.orgId)
         .where('id', '=', input.updateId)
         .where('portal_link_id', '=', link.id)
@@ -1470,6 +1473,9 @@ export const projectPortalUpdateSaveDraft = defineCommand({
       if (existing.status !== 'draft') {
         throw new DomainError('PORTAL_UPDATE_ALREADY_PUBLISHED', 409, 'Cập nhật đã xuất bản không thể lưu đè dưới dạng nháp');
       }
+      // A draft whose meeting went holds the mark in both its title and its body (#7196); the person who saves it again owns the text from then on (publish still refuses a mark left in either field), so it no longer goes with a meeting.
+      // Both fields, not either: a person who types the mark into one field of a draft whose meeting is still there keeps the meeting's text in the other, and that draft must keep going with its meeting.
+      const wasCleared = existing.title === PORTAL_UPDATE_CLEARED_MARK && existing.body_md === PORTAL_UPDATE_CLEARED_MARK;
       saved = await ctx.trx
         .updateTable('ludy_projects.portal_update')
         .set({
@@ -1477,6 +1483,7 @@ export const projectPortalUpdateSaveDraft = defineCommand({
           body_md: bodyMd,
           ai_assisted: input.aiAssisted,
           updated_at: ctx.now,
+          ...(wasCleared ? { source_meeting_id: null } : {}),
         })
         .where('org_id', '=', ctx.orgId)
         .where('id', '=', existing.id)
@@ -1520,6 +1527,7 @@ export const projectPortalUpdateSaveDraft = defineCommand({
           created_by: userId,
           created_at: ctx.now,
           updated_at: ctx.now,
+          source_meeting_id: input.sourceMeetingId ?? null,
         })
         .returning([
           'id',
@@ -1608,6 +1616,10 @@ export const projectPortalUpdatePublish = defineCommand({
       throw new DomainError('PORTAL_LINK_REVOKED', 409, 'Liên kết cổng khách hàng đã bị thu hồi');
     }
 
+    // A draft whose meeting was deleted, redacted or text-shredded holds the mark its text was replaced with (by the Meetings module's meeting-copies definer, #7196): it is not published until a person writes the text again.
+    if (existing.status === 'draft' && (existing.title === PORTAL_UPDATE_CLEARED_MARK || existing.body_md === PORTAL_UPDATE_CLEARED_MARK)) {
+      throw new DomainError('PORTAL_UPDATE_SOURCE_GONE', 409, 'Cuộc họp nguồn của bản nháp này đã bị xóa hoặc chỉnh sửa; hãy viết lại nội dung trước khi xuất bản');
+    }
     // A draft is published only in the version the person looked at (#7195): a teammate's edit made after the list was opened changes `updated_at`, and the publish is refused until the person has seen the new text.
     // A draft that is already published is returned as it is, as before, so a retried publish stays harmless.
     if (existing.status !== 'published' && input.expectedUpdatedAt !== undefined && toIso(existing.updated_at) !== input.expectedUpdatedAt) {

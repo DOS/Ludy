@@ -37,6 +37,7 @@ import {
   type HrSelfProfileChangePrefill,
 } from '../components/hr-stage11c-cards.tsx';
 import { HrSelfPitAuthorizationCard } from '../components/hr-pit-finalization-self-card.tsx';
+import { HrSelfChatLinkCard } from '../components/hr-self-chat-link-card.tsx';
 import {
   HrSelfCoworkerCard,
   type HrSelfCorrectionPrefill,
@@ -1161,6 +1162,7 @@ export function HrSelfServicePage() {
         />
       )}
       {profile && linked && <HrSelfPitAuthorizationCard />}
+      {profile && linked && <HrSelfChatLinkCard />}
       {profile && (linked || managesTeam) && <HrAttendanceCorrectionCard linked={linked} managesTeam={managesTeam} prefill={correctionPrefill} />}
       {profile && linked && <HrSelfDependentsCard linked={linked} />}
       {profile && (linked || managesTeam) && <HrSelfOvertimeCard linked={linked} prefill={otPrefill} />}
