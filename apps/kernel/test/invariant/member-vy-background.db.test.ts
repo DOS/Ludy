@@ -157,7 +157,11 @@ const MCP_SEALED_CLOSED_POLICIES: readonly McpSealedClosedPolicyEntry[] = [
 ];
 // Two-step pending mcp_sealed_closed policies for tables whose Step 0 registration precedes their migration:
 // skipped while absent (to_regclass(...) IS NULL), and strictly enforced once the table exists (moved into MCP_SEALED_CLOSED_POLICIES in Step 3).
-const PENDING_MCP_SEALED_CLOSED_POLICIES: readonly PendingMcpSealedClosedPolicyEntry[] = [];
+const PENDING_MCP_SEALED_CLOSED_POLICIES: readonly PendingMcpSealedClosedPolicyEntry[] = [
+  { t: "ludy_hr.chat_channel", n: "mcp_sealed_closed", cmd: "*", perm: false, expectedCount: 2, allowConversationReply: false, expires: "2027-01-31" },
+  { t: "ludy_hr.chat_delivery", n: "mcp_sealed_closed", cmd: "*", perm: false, expectedCount: 2, allowConversationReply: false, expires: "2027-01-31" },
+  { t: "ludy_hr.member_chat_link", n: "mcp_sealed_closed", cmd: "*", perm: false, expectedCount: 2, allowConversationReply: false, expires: "2027-01-31" },
+];
 const ALL_MCP_SEALED_CLOSED_POLICIES: readonly McpSealedClosedPolicyEntry[] = [
   ...MCP_SEALED_CLOSED_POLICIES,
   ...PENDING_MCP_SEALED_CLOSED_POLICIES,
@@ -248,7 +252,11 @@ const MEMBER_VY_SEALED_CLOSED_POLICIES: readonly MemberVySealedClosedPolicyEntry
 ];
 // Two-step pending member_vy_sealed_closed policies for tables whose Step 0 registration precedes their migration:
 // skipped while absent (to_regclass(...) IS NULL), and strictly enforced once the table exists (moved into MEMBER_VY_SEALED_CLOSED_POLICIES in Step 3).
-const PENDING_MEMBER_VY_SEALED_CLOSED_POLICIES: readonly PendingMemberVySealedClosedPolicyEntry[] = [];
+const PENDING_MEMBER_VY_SEALED_CLOSED_POLICIES: readonly PendingMemberVySealedClosedPolicyEntry[] = [
+  { t: "ludy_hr.chat_channel", n: "member_vy_sealed_closed", cmd: "*", perm: false, roles: BRIEFING_SEALED_CLOSED_ROLES, expectedCount: 2, expires: "2027-01-31" },
+  { t: "ludy_hr.chat_delivery", n: "member_vy_sealed_closed", cmd: "*", perm: false, roles: BRIEFING_SEALED_CLOSED_ROLES, expectedCount: 2, expires: "2027-01-31" },
+  { t: "ludy_hr.member_chat_link", n: "member_vy_sealed_closed", cmd: "*", perm: false, roles: BRIEFING_SEALED_CLOSED_ROLES, expectedCount: 2, expires: "2027-01-31" },
+];
 const ALL_MEMBER_VY_SEALED_CLOSED_POLICIES: readonly MemberVySealedClosedPolicyEntry[] = [
   ...MEMBER_VY_SEALED_CLOSED_POLICIES,
   ...PENDING_MEMBER_VY_SEALED_CLOSED_POLICIES,

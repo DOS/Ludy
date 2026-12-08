@@ -143,6 +143,9 @@ export interface LudyFinanceSchema {
   'ludy_finance.stock_period': FinanceStockPeriodTable;
   'ludy_finance.stock_period_item': FinanceStockPeriodItemTable;
   'ludy_finance.stock_period_layer': FinanceStockPeriodLayerTable;
+  'ludy_finance.stock_transfer': FinanceStockTransferTable;
+  'ludy_finance.stock_transfer_line': FinanceStockTransferLineTable;
+  'ludy_finance.stock_warehouse': FinanceStockWarehouseTable;
   'ludy_finance.supplier_bank_account': FinanceSupplierBankAccountTable;
   'ludy_finance.supplier_bank_account_change': FinanceSupplierBankAccountChangeTable;
   'ludy_finance.supplier_payment': FinanceSupplierPaymentTable;
@@ -2499,6 +2502,7 @@ export interface FinanceStockCountTable {
   confirmed_by: string | null;
   confirmed_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
   voucher_id: string | null;
+  warehouse_id: ColumnType<string | null, string | null, NotGranted>;
 }
 
 /** ludy_finance.stock_item */
@@ -2542,6 +2546,9 @@ export interface FinanceStockMoveTable {
   crm_order_line_no: ColumnType<number | null, number | null, NotGranted>;
   return_of_move_id: ColumnType<string | null, string | null, NotGranted>;
   is_opening: ColumnType<boolean, boolean | undefined, NotGranted>;
+  warehouse_id: ColumnType<string | null, string | null, NotGranted>;
+  transfer_line_id: ColumnType<string | null, string | null, NotGranted>;
+  transfer_side: ColumnType<string | null, string | null, NotGranted>;
 }
 
 /** ludy_finance.stock_period_item */
@@ -2588,6 +2595,50 @@ export interface FinanceStockPeriodTable {
   closed_by: ColumnType<string | null, string | null, NotGranted>;
   closed_at: ColumnType<Date, Date | string | undefined, NotGranted>;
   costing_method: ColumnType<string, string | undefined, NotGranted>;
+}
+
+/** ludy_finance.stock_transfer_line */
+export interface FinanceStockTransferLineTable {
+  org_id: ColumnType<string, string, NotGranted>;
+  id: ColumnType<string, string | undefined, NotGranted>;
+  legal_entity_id: ColumnType<string, string, NotGranted>;
+  transfer_id: ColumnType<string, string, NotGranted>;
+  line_no: ColumnType<number, number, NotGranted>;
+  item_id: ColumnType<string, string, NotGranted>;
+  quantity: ColumnType<string, string, NotGranted>;
+}
+
+/** ludy_finance.stock_transfer */
+export interface FinanceStockTransferTable {
+  org_id: ColumnType<string, string, NotGranted>;
+  id: ColumnType<string, string | undefined, NotGranted>;
+  legal_entity_id: ColumnType<string, string, NotGranted>;
+  transfer_no: ColumnType<string, string, NotGranted>;
+  transfer_date: ColumnType<string, string, NotGranted>;
+  from_warehouse_id: ColumnType<string, string, NotGranted>;
+  to_warehouse_id: ColumnType<string, string, NotGranted>;
+  status: Generated<string>;
+  note: ColumnType<string | null, string | null, NotGranted>;
+  created_by: ColumnType<string | null, string | null, NotGranted>;
+  confirmed_by: string | null;
+  confirmed_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
+  created_at: ColumnType<Date, Date | string | undefined, NotGranted>;
+  updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
+}
+
+/** ludy_finance.stock_warehouse */
+export interface FinanceStockWarehouseTable {
+  org_id: ColumnType<string, string, NotGranted>;
+  id: ColumnType<string, string | undefined, NotGranted>;
+  legal_entity_id: ColumnType<string, string, NotGranted>;
+  code: string;
+  name: string;
+  address: string | null;
+  is_default: Generated<boolean>;
+  active: Generated<boolean>;
+  created_by: ColumnType<string | null, string | null, NotGranted>;
+  created_at: ColumnType<Date, Date | string | undefined, NotGranted>;
+  updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
 }
 
 /** ludy_finance.supplier_bank_account_change */

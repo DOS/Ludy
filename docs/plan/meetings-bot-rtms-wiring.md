@@ -16,7 +16,7 @@ Issue #7112 (step A: a design note, no code). Status: **proposal for the Meeting
 | `bot_session`, capture grant, `bot_session_open`, `bot_grant_claim` (#6089) | `20270420040000_ludy_meetings_bot_session.sql` | built; the session stores only the SHA-256 of a one-time grant |
 | Exchange, session token, `meetings.bot.chunk`, notice gate (#6081, #6083, #7098, #7106) | `auth-bot.ts`, `modules/meetings/src/bot.ts` | built |
 | Sealed audio pieces (#6150) | `apps/kernel/src/http.ts` `takeLivePiece` | built |
-| Signed webhook, `parseZoomNotice`, doorbell, `mintStreamGrant` (#6079, #6091, #6152, #6160, #7099) | `apps/kernel/src/zoom-*.ts`, `packages/channel` | built; the doorbell in `kernel.ts` is a stub (`resolveSinkToken` returns null, `onGrant` does nothing) |
+| Signed webhook, `parseZoomNotice`, doorbell, `mintStreamGrant` (#6079, #6091, #6152, #6160, #7099) | `apps/kernel/src/zoom-*.ts`, `packages/channel` | built; the doorbell in `kernel.ts` binds a started stream to the waiting session and ends a stopped one through the definers (slice 3, #7112); it makes no grant (`mintStreamGrant` waits for the launch slice) |
 | REST start and stop of the stream (#6096) | `packages/channel/src/meeting-platform-zoom-rtms.ts` | built, never called |
 | `apps/bot` container (#6082) | `apps/bot`, compose service `ludy-bot` | built; reads one grant from stdin, runs one stream, exits; nothing starts it |
 
@@ -34,6 +34,8 @@ Proposal, in the shape of the existing `meeting_platform_ring` (a definer called
 4. **The org and the meeting come from the matched row.** Nothing from the body is stored but the stream key (point 3), the Zoom uuid and stream id needed for the handshake, and the addresses (cleared at launch, never logged or audited).
 
 **Unverified, to confirm on the first live run (#6084):** that `meeting.rtms_started` carries `operator_id`, that it is the Zoom user id the connection stores in `external_account` (the recording import already treats `external_account` as the Zoom user id), and that it is the user whose token made the REST start. If any of that is wrong the fallback is a lookup from the meeting uuid to the meeting number with Zoom's meeting read (a second scope, `meeting:read:meeting`, an owner action on the app) compared with the number the session was started for; that needs the number held until the match (a definer-only column, cleared at match or end, digits only, never the join URL or passcode), which reverses the ADR's "never stored" line and is therefore the owner's call. I recommend not building the fallback until the live run shows it is needed.
+
+**Two limits of the doorbell, known and accepted.** (1) A ring that fails inside the database (a pool or failover error) is lost: the route answers 200 and remembers the notice either way (one answer for every notice, no oracle), and Zoom only retries on a non-200, so the session never binds, lapses at its expiry and the recorder starts again. This fails closed. (2) A ring that finds no stamped session returns 0 and is remembered, so the start job (slice 4) must stamp `rtms_requested_at` BEFORE it calls Zoom's REST start, or `rtms_started` could arrive first and never bind. The live run's checklist is in the runbook (`docs/runbooks/meetings-zoom-bot.md`, "The first live run checklist"): it also confirms that RTMS auto-start is OFF for the app, which the binding relies on (with auto-start on, another meeting's stream of the same Zoom user inside the 10 minute window could bind to the waiting session).
 
 ## 2. Where the raw grant lives: nowhere, the kernel mints a fresh one at launch
 
@@ -69,6 +71,8 @@ A container cannot start another one without the Docker socket, which a compose 
 - **Route tests (mock database, as `meetings-bot-routes.test.ts`):** `/api/bot/launch` is 404 with the flags off, one uniform 401 for a missing, short or wrong secret, 204 when nothing waits, no body read before the secret is checked.
 - **Agent tests (`apps/bot`):** the loop runs one stream per grant, backs off on 204 and 401, never logs the grant or the secret.
 - **Invariant suite:** the new definers and the new route are registered in `test/invariant` first (the two-step rule), in their own PR, before the migration that creates them.
+
+**Change found by CI in slice 2 (#7142): the launch claim moves to the launch slice.** `bot_rtms_launch_claim` must return the Zoom uuid, stream id and addresses as text, and the `ludy_meetings` definer-return rule (`meetings-readers.db.test.ts`, owner-locked exceptions, ADR-0047) refuses any other text, jsonb or array-of-text column. So the slice 2 migration holds the ring and the end only (both return a count), and no `rtms_launched_at` column; the launch claim, its column and the launch route come together, with a named ninth exception to that rule (`bot_rtms_launch_claim`: `zoom_uuid text`, `stream_id text`, `server_urls text[]`, the API login only) that is the owner's decision, put with Q9.
 
 ## Slices (code PRs after this note is reviewed)
 

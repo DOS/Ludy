@@ -22,6 +22,7 @@ import { plainQuantity } from './domain/stock.ts';
 import { resolveLegalEntity } from './legal-entity.ts';
 import { databaseToday, dateLabel } from './period-lock.ts';
 import { writeStockMove } from './stock.ts';
+import { loadWarehouseForRead, readDefaultWarehouseId, resolveWarehouseId } from './stock-warehouse.ts';
 
 const POSTERS: readonly MemberRole[] = ['owner', 'admin'];
 const ALL: readonly MemberRole[] = ['owner', 'admin', 'member', 'viewer'];
@@ -67,17 +68,21 @@ export const stockOpeningRecord = defineCommand({
       );
     }
 
-    // Allowed once per legal entity.
-    const existingOpening = await ctx.trx
-      .selectFrom('ludy_finance.stock_move')
-      .select('id')
-      .where('org_id', '=', ctx.orgId)
-      .where('legal_entity_id', '=', legalEntityId)
-      .where('is_opening', '=', true)
-      .limit(1)
-      .executeTakeFirst();
-    if (existingOpening) {
-      throw new DomainError('STOCK_OPENING_ALREADY_RECORDED', 409, 'Pháp nhân này đã ghi nhận tồn kho đầu kỳ rồi');
+    const warehouseId = await resolveWarehouseId(ctx, legalEntityId, input.warehouseId);
+    const defaultWarehouseId = await readDefaultWarehouseId(ctx, legalEntityId);
+    const targetWarehouseId = warehouseId ?? defaultWarehouseId;
+
+    // Allowed once per (legal entity, effective warehouse), where legacy NULL resolves to the entity's default warehouse.
+    const { rows: existingOpening } = await sql<{ one: number }>`
+      SELECT 1 AS one
+      FROM ludy_finance.stock_move m
+      WHERE m.org_id = ${ctx.orgId}::uuid
+        AND m.legal_entity_id = ${legalEntityId}::uuid
+        AND m.is_opening = true
+        AND COALESCE(m.warehouse_id, ${defaultWarehouseId}::uuid) IS NOT DISTINCT FROM ${targetWarehouseId}::uuid
+      LIMIT 1`.execute(ctx.trx);
+    if (existingOpening[0]) {
+      throw new DomainError('STOCK_OPENING_ALREADY_RECORDED', 409, 'Pháp nhân hoặc kho này đã ghi nhận tồn kho đầu kỳ rồi');
     }
 
     // Reject duplicate itemIds in the same request.
@@ -113,14 +118,16 @@ export const stockOpeningRecord = defineCommand({
       }
     }
 
-    // Refuse if any of the items already has prior stock moves.
-    const priorMove = await ctx.trx
-      .selectFrom('ludy_finance.stock_move')
-      .select('item_id')
-      .where('org_id', '=', ctx.orgId)
-      .where('item_id', 'in', itemIds)
-      .limit(1)
-      .executeTakeFirst();
+    // Refuse if any of the items already has prior stock moves in this effective warehouse.
+    const { rows: priorMoves } = await sql<{ item_id: string }>`
+      SELECT m.item_id::text AS item_id
+      FROM ludy_finance.stock_move m
+      WHERE m.org_id = ${ctx.orgId}::uuid
+        AND m.legal_entity_id = ${legalEntityId}::uuid
+        AND m.item_id = ANY (${itemIds}::uuid[])
+        AND COALESCE(m.warehouse_id, ${defaultWarehouseId}::uuid) IS NOT DISTINCT FROM ${targetWarehouseId}::uuid
+      LIMIT 1`.execute(ctx.trx);
+    const priorMove = priorMoves[0];
     if (priorMove) {
       const item = byId.get(priorMove.item_id.toLowerCase());
       throw new DomainError(
@@ -149,12 +156,13 @@ export const stockOpeningRecord = defineCommand({
           itemId: row.itemId,
           date: input.openingDate,
           quantity: row.quantity,
+          warehouseId,
           source: { type: 'manual', opening: true, amount: row.amount },
         });
       }
     } catch (error) {
       if (pgCode(error) === '23505') {
-        throw new DomainError('STOCK_OPENING_ALREADY_RECORDED', 409, 'Pháp nhân này đã ghi nhận tồn kho đầu kỳ rồi');
+        throw new DomainError('STOCK_OPENING_ALREADY_RECORDED', 409, 'Pháp nhân hoặc kho này đã ghi nhận tồn kho đầu kỳ rồi');
       }
       if (pgCode(error) === '23514' && pgMessage(error).includes('STOCK_OPENING_ITEM_HAS_MOVES')) {
         throw new DomainError('STOCK_OPENING_ITEM_HAS_MOVES', 409, 'Mặt hàng đã có phát sinh kho nên không thể nhập tồn đầu kỳ');
@@ -165,6 +173,7 @@ export const stockOpeningRecord = defineCommand({
     const totalValue = plain(total);
     ctx.audit({
       legalEntityId,
+      ...(warehouseId ? { warehouseId } : {}),
       openingDate: input.openingDate,
       items: prepared.length,
       totalValue,
@@ -184,8 +193,9 @@ export const stockOpeningCheck = defineQuery({
   access: ALL,
   handler: async (ctx, input): Promise<StockOpeningCheck> => {
     const legalEntityId = await resolveLegalEntity(ctx, input.legalEntityId);
+    const wh = input.warehouseId ? await loadWarehouseForRead(ctx, input.warehouseId, legalEntityId) : null;
 
-    // 1. Aggregate recorded opening stock moves per stock account for this entity.
+    // 1. Aggregate recorded opening stock moves per stock account for this entity (or selected warehouse).
     const { rows: stockRows } = await sql<{
       stock_account: string;
       stock_value: string;
@@ -201,6 +211,7 @@ export const stockOpeningCheck = defineQuery({
       WHERE m.org_id = ${ctx.orgId}::uuid
         AND m.legal_entity_id = ${legalEntityId}::uuid
         AND m.is_opening = true
+        ${wh ? (wh.isDefault ? sql`AND (m.warehouse_id = ${wh.id}::uuid OR m.warehouse_id IS NULL)` : sql`AND m.warehouse_id = ${wh.id}::uuid`) : sql``}
       GROUP BY i.stock_account
       ORDER BY i.stock_account`.execute(ctx.trx);
 
