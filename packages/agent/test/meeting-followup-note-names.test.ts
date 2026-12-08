@@ -6,9 +6,9 @@ import { FollowupNoteError, checkFollowupPersonalNote, type FollowupNoteFacts } 
 import { followupNoteAddsName, followupNoteFlipsNegation } from '../src/member-vy/meeting-followup-note-checks.ts';
 
 const FACTS: FollowupNoteFacts = {
-  summary: 'Họp với khách về thiết kế trang chủ. Lan phụ trách làm việc với khách.',
-  decisions: ['Khách chưa duyệt thiết kế trang chủ'],
-  items: [{ title: 'Gửi bản thiết kế mới', who: 'Hằng', when: '' }],
+  summary: 'Họp với khách về báo giá. Lan phụ trách làm việc với khách.',
+  decisions: ['Khách chưa duyệt báo giá'],
+  items: [{ title: 'Gửi bản hợp đồng mới', who: 'Hằng', when: '' }],
 };
 const note = (body: string, names: readonly string[] = []) => checkFollowupPersonalNote(JSON.stringify({ body }), FACTS, names);
 const codeOf = (fn: () => unknown) => {
@@ -22,21 +22,21 @@ const codeOf = (fn: () => unknown) => {
 
 describe('a name the facts do not give', () => {
   it('refuses a greeting that names a person nobody mentioned, in the middle of a sentence and at the start of one', () => {
-    expect(codeOf(() => note('Chào anh Hùng,\n\nCảm ơn anh đã trao đổi về thiết kế trang chủ.'))).toBe('FOLLOWUP_NOTE_REFUSED');
-    expect(codeOf(() => note('Hùng ơi, cảm ơn bạn đã trao đổi về thiết kế trang chủ.'))).toBe('FOLLOWUP_NOTE_REFUSED');
-    expect(codeOf(() => note('Cảm ơn bạn đã trao đổi về thiết kế trang chủ cùng Sarah hôm nay.'))).toBe('FOLLOWUP_NOTE_REFUSED');
+    expect(codeOf(() => note('Chào anh Hùng,\n\nCảm ơn anh đã dành thời gian trao đổi hôm nay.'))).toBe('FOLLOWUP_NOTE_REFUSED');
+    expect(codeOf(() => note('Hùng ơi, cảm ơn bạn đã dành thời gian trao đổi hôm nay.'))).toBe('FOLLOWUP_NOTE_REFUSED');
+    expect(codeOf(() => note('Cảm ơn bạn đã dành thời gian trao đổi cùng Sarah hôm nay.'))).toBe('FOLLOWUP_NOTE_REFUSED');
   });
 
   it('keeps the names the facts hold, with or without their tone marks, and a greeting that names nobody', () => {
-    expect(note('Chào Lan,\n\nCảm ơn bạn đã trao đổi về thiết kế trang chủ.').paragraphs).toBe(2);
-    expect(note('Chào bạn,\n\nCảm ơn bạn đã trao đổi về thiết kế trang chủ. Hằng sẽ gửi bản thiết kế mới.').paragraphs).toBe(2);
-    expect(note('Chào bạn,\n\nCảm ơn bạn đã trao đổi về thiết kế trang chủ. Hang sẽ gửi bản thiết kế mới.').paragraphs).toBe(2);
+    expect(note('Chào Lan,\n\nCảm ơn bạn đã dành thời gian trao đổi hôm nay.').paragraphs).toBe(2);
+    expect(note('Chào bạn,\n\nCảm ơn bạn đã dành thời gian trao đổi hôm nay. Hằng sẽ gửi bản hợp đồng mới.').paragraphs).toBe(2);
+    expect(note('Chào bạn,\n\nCảm ơn bạn đã dành thời gian trao đổi hôm nay. Hang sẽ gửi bản hợp đồng mới.').paragraphs).toBe(2);
     // Two spellings that both carry marks must match: Hưng is not Hằng.
-    expect(codeOf(() => note('Chào bạn,\n\nCảm ơn bạn. Hưng sẽ gửi bản thiết kế mới.'))).toBe('FOLLOWUP_NOTE_REFUSED');
+    expect(codeOf(() => note('Chào bạn,\n\nCảm ơn bạn. Hưng sẽ gửi bản hợp đồng mới.'))).toBe('FOLLOWUP_NOTE_REFUSED');
   });
 
   it('keeps the name of the organization the model is given, and only when it is given', () => {
-    const body = 'Cảm ơn bạn đã trao đổi với Công ty Tiên Phong về thiết kế trang chủ.';
+    const body = 'Cảm ơn bạn đã dành thời gian trao đổi với Công ty Tiên Phong hôm nay.';
     expect(codeOf(() => note(body))).toBe('FOLLOWUP_NOTE_REFUSED');
     expect(note(body, ['Công ty Tiên Phong']).paragraphs).toBe(1);
   });
@@ -50,13 +50,13 @@ describe('a name the facts do not give', () => {
 
 describe('a negation turned around', () => {
   it('refuses "đã duyệt" for the minutes\' "chưa duyệt", and keeps the faithful clause', () => {
-    expect(codeOf(() => note('Cảm ơn bạn. Khách đã duyệt thiết kế trang chủ.'))).toBe('FOLLOWUP_NOTE_REFUSED');
-    expect(note('Cảm ơn bạn. Khách chưa duyệt thiết kế trang chủ.').paragraphs).toBe(1);
+    expect(codeOf(() => note('Cảm ơn bạn. Khách đã duyệt báo giá.'))).toBe('FOLLOWUP_NOTE_REFUSED');
+    expect(note('Cảm ơn bạn. Khách chưa duyệt báo giá.').paragraphs).toBe(1);
   });
 
   it('is a plain function of the minutes and the note, silent when it cannot tell', () => {
-    expect(followupNoteFlipsNegation('Khách chưa duyệt thiết kế trang chủ', 'Khách đã duyệt thiết kế trang chủ.')).toBe(true);
-    expect(followupNoteFlipsNegation('Khách chưa duyệt thiết kế trang chủ', 'Khách chưa duyệt thiết kế trang chủ.')).toBe(false);
-    expect(followupNoteFlipsNegation('Khách chưa duyệt thiết kế trang chủ', 'Cảm ơn bạn đã dành thời gian.')).toBe(false);
+    expect(followupNoteFlipsNegation('Khách chưa duyệt báo giá', 'Khách đã duyệt báo giá.')).toBe(true);
+    expect(followupNoteFlipsNegation('Khách chưa duyệt báo giá', 'Khách chưa duyệt báo giá.')).toBe(false);
+    expect(followupNoteFlipsNegation('Khách chưa duyệt báo giá', 'Cảm ơn bạn đã dành thời gian.')).toBe(false);
   });
 });
