@@ -371,5 +371,44 @@ suite('the series nudge (#3542)', () => {
     // The next pass, with the command working, tells Lan (nothing was written for her) and nobody twice.
     expect(await sweep()).toEqual({ found: 1, sent: 1, failures: 0 });
     expect(await notices()).toHaveLength(3);
+
+  // #7447: the series id has no org in it, so one person who connects the same recurring event in two orgs has the same series id in both. The definer's org filters are all that keeps the nudge of one org
+  // from reading the other's meetings: another org's previous meeting and open item must neither send a notice here nor change its count.
+  it('does not cross between two orgs that hold the same series id: only an org with its own previous meeting nudges, with its own count', async () => {
+    const series = randomUUID();
+    const other = (await createOrg(appRuntime, { type: 'user', userId: users.owner as string, aal: 'aal1' }, 'Công ty Nhắc việc khác')).orgId;
+    await sqlAdmin(`INSERT INTO ludy_kernel.tenant_member (org_id, user_id, role) VALUES ($1, $2, 'member')`, [other, users.lan]);
+    // The other org holds a previous meeting of the series that Lan read, with two open items of hers.
+    const away = randomUUID();
+    await sqlAdmin(
+      `INSERT INTO ludy_meetings.meeting (org_id, id, title, language, started_at, ended_at, length_seconds, recorder_user_id, visibility, status, consent_method, consent_confirmed_by, consent_confirmed_at, consent_notice_version, audio_retention_date, text_retention_date, series_id)
+       VALUES ($1, $2, 'Họp bên khác', 'vi', $4, $5, 3600, $3, 'attendees', 'ready', 'told_at_start', $3, now(), '1.0', current_date + 20, current_date + 365, $6)`,
+      [other, away, users.owner, iso(-300), iso(-240), series],
+    );
+    await sqlAdmin('INSERT INTO ludy_meetings.meeting_reader (org_id, id, meeting_id, user_id) VALUES ($1, $2, $3, $4)', [other, randomUUID(), away, users.lan]);
+    for (const title of ['Việc bên khác một', 'Việc bên khác hai']) {
+      const taskId = randomUUID();
+      await sqlAdmin(`INSERT INTO ludy_kernel.task (org_id, id, title, source, created_by_type, status) VALUES ($1, $2, $3, 'human', 'system', 'todo')`, [other, taskId, title]);
+      await sqlAdmin(
+        `INSERT INTO ludy_meetings.action_item (org_id, id, meeting_id, title, who_drafted, who_parsed, when_drafted, stage, status, task_id, tainted, transcript_seconds)
+         VALUES ($1, $2, $3, $4, 'Lan', $5, 'thứ sáu', 'published', 'accepted', $6, false, 10)`,
+        [other, randomUUID(), away, title, users.lan, taskId],
+      );
+    }
+    const noticesOther = async () => (await sqlAdmin('SELECT id FROM ludy_kernel.notification WHERE org_id = $1 AND kind = $2', [other, KIND])).rows;
+    // Here Lan has an event of the series within the half hour, but this org has no earlier meeting of it: nothing is sent, in either org.
+    await calendarEvent('lan', 20, series);
+    expect(await sweep()).toMatchObject({ found: 0, sent: 0, failures: 0 });
+    expect(await notices()).toHaveLength(0);
+    expect(await noticesOther()).toHaveLength(0);
+    // With its own previous meeting and one open item the nudge counts that one, never the two of the other org, and names this org's meeting.
+    const own = await meeting(-300, ['lan'], series, 'Họp bên mình');
+    await item(own, 'Việc bên mình', { task: 'todo' });
+    expect(await sweep()).toMatchObject({ found: 1, sent: 1, failures: 0 });
+    const got = await notices('lan');
+    expect(got).toHaveLength(1);
+    expect(got[0]).toMatchObject({ subject_id: own, detail: { count: '1' } });
+    expect(JSON.stringify(got[0])).not.toMatch(/khác|bên khác/);
+    expect(await noticesOther()).toHaveLength(0);
   });
 });

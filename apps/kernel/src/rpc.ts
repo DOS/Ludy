@@ -40,7 +40,7 @@ import {
   type GithubLinkPrepareResult,
   type GithubTaskLinkView,
 } from '@ludy/kernel-contract';
-import type { BankAccountSuggestRead, BankLineVoucher, MarketplaceColumnsStatus, AdAccountView, AdsChange, AdsChangeRequest, ConversationDetail, ConversationListed, BankPayrollMatch, BankSignDepositMatch, ConversationEvent, EInvoiceConnection, EInvoiceCorrectionRate, MisaAmisConnection, EInvoiceReasonSource, StockSurplusSource, StockCostingView, StockTransferSuggestSource, StockLotExpiringResult, EInvoiceSeriesTemplate, ChatPreview, CashForecast, FinanceExpenseVariance, FinanceUnusualEntries, FinanceHomeMoney, FinanceOverview, HouseholdQtt, MonthClose, YearEnd, FxRevaluation, HrPayslip, HrRunSheet, HrRunSummary, MarketplaceBalance, MarketplaceConnection, MarketplaceFacts, SupplierPayableList, PaymentReminderDraft, TodayList, VatLateSource, VatWorkingSource, WeeklyFigures } from '@ludy/kernel-contract';
+import type { BankAccountSuggestRead, BankLineVoucher, MarketplaceColumnsStatus, AdAccountView, AdsChange, AdsChangeRequest, ConversationDetail, ConversationListed, BankPayrollMatch, BankSignDepositMatch, ConversationEvent, EInvoiceConnection, EInvoiceCorrectionRate, MisaAmisConnection, EInvoiceReasonSource, StockSurplusSource, StockCostingView, StockTransferSuggestSource, StockLotExpiringResult, EInvoiceSeriesTemplate, ChatPreview, CashForecast, FinanceExpenseVariance, FinanceUnusualEntries, FinanceHomeMoney, FinanceOverview, HouseholdQtt, MonthClose, YearEnd, FxRevaluation, HrPayslip, HrRunSheet, HrRunSummary, MarketplaceBalance, MarketplaceConnection, MarketplaceStockListing, MarketplaceStockListingSaveResult, MarketplaceStockPreview, MarketplaceStockPushBatchDetailResult, MarketplaceStockPushBatchSummaryResult, MarketplaceStockPushQueuedResult, MarketplaceStockWritebackSetResult, MarketplaceFacts, SupplierPayableList, PaymentReminderDraft, TodayList, VatLateSource, VatWorkingSource, WeeklyFigures } from '@ludy/kernel-contract';
 import { briefAnswer } from './today-brief.ts';
 import { weeklyAnswer } from './today-weekly.ts';
 import { CalDavAdapter, calDavSecretOf, type CalendarAdapter, type MeetingPlatformAdapter, BlueskyError, ConnectorError, MeetingPlatformConsentError, MeetingPlatformError, hasOAuth, blueskyLogin, connectBluesky, connectDiscord, connectMastodon, connectTelegram, connectWhatsApp, connectWordPress, discordLogin, mastodonLogin, telegramLogin, whatsappLogin, wordpressLogin, newOAuthAttempt, oauthStateComments, oauthStateHash, sandbox, sandboxNoticeBody, type OAuthConnector } from '@ludy/channel';
@@ -270,7 +270,12 @@ import { preparePortalStatusDraft, projectPortalAi } from './project-portal-ai.t
 import { prepareRoadmapChangelogDraft, prepareRoadmapDedupe, prepareRoadmapSignalMatch, projectRoadmapAi } from './project-roadmap-ai.ts';
 import { prepareProjectTriageAssist, projectTriageAi } from './project-triage-ai.ts';
 import { prepareProjectIssueTriageSuggest, projectIssueTriageAi } from './project-issue-triage-ai.ts';
-import { prepareProjectAutomationRuleDraft, prepareProjectAutomationVySuggest, projectAutomationAi } from './project-automation-ai.ts';
+import {
+  hydrateProjectAutomationProposalWithVy,
+  prepareProjectAutomationRuleDraft,
+  prepareProjectAutomationVySuggest,
+  projectAutomationAi,
+} from './project-automation-ai.ts';
 import { prepareProjectGithubIssueMatch, prepareProjectGithubPrSummary, projectGithubAi } from './project-github-ai.ts';
 import { prepareProjectWorkloadRebalanceAssist, projectWorkloadAi } from './project-workload-ai.ts';
 import { prepareProjectDeliveryInsights, projectDeliveryInsightsAi } from './project-delivery-insights-ai.ts';
@@ -284,6 +289,8 @@ import {
   draftSignCommentReply,
   draftEnvelopePostSealSummary,
   checkSignIntake,
+  suggestSignEnvelopeFolder,
+  getSignRenewalBrief,
   draftSignInviteMessage,
   evaluateEnvelopePlaybook,
   generateSignApprovalBrief,
@@ -595,6 +602,8 @@ export interface RpcChannels {
   einvoiceProviders?: Readonly<Record<string, EInvoiceProvider>>;
   // The marketplace providers this deployment offers, by adapter id (ADR-0045 point 7, #2519): the offline sandbox when MARKETPLACE_PROVIDERS names it.
   marketplaceProviders?: Readonly<Record<string, MarketplaceProvider>>;
+  // The adapter ids enabled for outbound marketplace stock write-back (#7360, MARKETPLACE_STOCK_WRITEBACK_PROVIDERS).
+  marketplaceStockWritebackProviders?: readonly string[];
   // The adapters whose app-level push is on (#5491, MARKETPLACE_APP_PUSH): listed there AND on a complete partner app. A partner connection of any other adapter is read every 15 minutes (no push card).
   marketplaceAppPush?: readonly string[];
   // Whether this deployment holds the integrator's ClientID for MISA AMIS (#3854): only that, never the value.
@@ -6413,6 +6422,47 @@ export function createRpcHandler(
           }),
         ),
       },
+      // Marketplace stock write-back (#7360, Build 14e-1, Refs #2525, #2499): per-connection opt-in, SKU listings, deterministic preview, digest-bound push queue, and batch history.
+      stockWriteback: {
+        setEnabled: os.marketplace.stockWriteback.setEnabled.handler(({ context, input }) =>
+          inFinance(context, async (orgId, actor) => {
+            await requireOwnerOrAdmin(context, 'Chỉ chủ sở hữu hoặc quản trị viên mới bật hoặc tắt đồng bộ tồn kho lên sàn');
+            return runtime.execute<MarketplaceStockWritebackSetResult>('finance.marketplace_connection.set_stock_writeback', input, { actor, orgId });
+          }),
+        ),
+        listings: os.marketplace.stockWriteback.listings.handler(({ context, input }) =>
+          inFinance(context, (orgId, actor) => runtime.query<MarketplaceStockListing[]>('finance.marketplace_stock_listing.list', input, { actor, orgId })),
+        ),
+        saveListing: os.marketplace.stockWriteback.saveListing.handler(({ context, input }) =>
+          inFinance(context, (orgId, actor) => runtime.execute<MarketplaceStockListingSaveResult>('finance.marketplace_stock_listing.save', input, { actor, orgId })),
+        ),
+        preview: os.marketplace.stockWriteback.preview.handler(({ context, input }) =>
+          inFinance(context, async (orgId, actor) => {
+            const conns = await runtime.query<MarketplaceConnection[]>('finance.marketplace_connection.list', {}, { actor, orgId });
+            const conn = conns.find((c) => c.id === input.connectionId);
+            const adapterId = conn?.provider?.startsWith('marketplace_') ? conn.provider.slice('marketplace_'.length) : '';
+            const providerEnabled = (channels?.marketplaceStockWritebackProviders ?? []).includes(adapterId);
+            return runtime.query<MarketplaceStockPreview>('finance.marketplace_stock.preview', { ...input, providerEnabled }, { actor, orgId });
+          }),
+        ),
+        pushQueue: os.marketplace.stockWriteback.pushQueue.handler(({ context, input }) =>
+          inFinance(context, async (orgId, actor) => {
+            await requireOwnerOrAdmin(context, 'Chỉ chủ sở hữu hoặc quản trị viên mới xác nhận đẩy tồn kho lên sàn');
+            const conns = await runtime.query<MarketplaceConnection[]>('finance.marketplace_connection.list', {}, { actor, orgId });
+            const conn = conns.find((c) => c.id === input.connectionId);
+            const adapterId = conn?.provider?.startsWith('marketplace_') ? conn.provider.slice('marketplace_'.length) : '';
+            const providerEnabled = (channels?.marketplaceStockWritebackProviders ?? []).includes(adapterId);
+            const { idempotencyKey, ...rest } = input;
+            return runtime.execute<MarketplaceStockPushQueuedResult>('finance.marketplace_stock.push_queue', { ...rest, providerEnabled }, { actor, orgId, ...(idempotencyKey ? { idempotencyKey } : {}) });
+          }),
+        ),
+        pushList: os.marketplace.stockWriteback.pushList.handler(({ context, input }) =>
+          inFinance(context, (orgId, actor) => runtime.query<MarketplaceStockPushBatchSummaryResult[]>('finance.marketplace_stock.push_list', input, { actor, orgId })),
+        ),
+        pushGet: os.marketplace.stockWriteback.pushGet.handler(({ context, input }) =>
+          inFinance(context, (orgId, actor) => runtime.query<MarketplaceStockPushBatchDetailResult>('finance.marketplace_stock.push_get', input, { actor, orgId })),
+        ),
+      },
       // The VAT method and rate of an entity's marketplace sales (#4303 S3a): dated rows. Every role reads; the command checks owner or admin itself (R1, audited).
       vatRates: {
         list: os.marketplace.vatRates.list.handler(({ context, input }) => inFinance(context, (orgId, actor) => runtime.query('finance.marketplace_vat_rate.list', input, { actor, orgId }))),
@@ -9081,11 +9131,31 @@ export function createRpcHandler(
         ruleCreate: os.projects.automations.ruleCreate.handler(projectsCommand('projects.automation.rule.create')),
         ruleUpdate: os.projects.automations.ruleUpdate.handler(projectsCommand('projects.automation.rule.update')),
         ruleDelete: os.projects.automations.ruleDelete.handler(projectsCommand('projects.automation.rule.delete')),
+        recommendations: os.projects.automations.recommendations.handler(
+          projectsQuery('projects.automation.recommendations'),
+        ),
         runsList: os.projects.automations.runsList.handler(projectsQuery('projects.automation.runs.list')),
+        runRetry: os.projects.automations.runRetry.handler(projectsCommand('projects.automation.run.retry')),
         proposalsList: os.projects.automations.proposalsList.handler(projectsQuery('projects.automation.proposal.list')),
         proposalCreate: os.projects.automations.proposalCreate.handler(projectsCommand('projects.automation.proposal.create')),
         proposalApprove: os.projects.automations.proposalApprove.handler(projectsCommand('projects.automation.proposal.approve')),
         proposalReject: os.projects.automations.proposalReject.handler(projectsCommand('projects.automation.proposal.reject')),
+        proposalUpdateDraft: os.projects.automations.proposalUpdateDraft.handler(
+          projectsCommand('projects.automation.proposal.update_draft'),
+        ),
+        proposalHydrateVy: os.projects.automations.proposalHydrateVy.handler(({ context, input }) =>
+          inProjects(context, async (orgId, actor) =>
+            hydrateProjectAutomationProposalWithVy({
+              ai: projectAutomationCoworker,
+              runtime,
+              orgId,
+              actor,
+              projectId: input.projectId,
+              proposalId: input.proposalId,
+              language: input.locale ?? 'vi',
+            }),
+          ),
+        ),
         draftRule: os.projects.automations.draftRule.handler(({ context, input }) =>
           inProjects(context, async (orgId, actor) => {
             const source = await runtime.query<ProjectAutomationDraftSource>(
@@ -9337,6 +9407,19 @@ export function createRpcHandler(
         intake_check: os.sign.ai.intake_check.handler(({ context, input }) =>
           inSign(context, (orgId, actor) =>
             checkSignIntake({
+              ai: signCoworker,
+              runtime,
+              orgId,
+              actor,
+              input,
+              meter: aiMeter ? aiMeter(actor) : 'runtime',
+              ...(aiPrice ? { meterOptions: { price: aiPrice } } : {}),
+            }),
+          ),
+        ),
+        folder_suggest: os.sign.ai.folder_suggest.handler(({ context, input }) =>
+          inSign(context, (orgId, actor) =>
+            suggestSignEnvelopeFolder({
               ai: signCoworker,
               runtime,
               orgId,
@@ -9820,6 +9903,19 @@ export function createRpcHandler(
       obligation: {
         get: os.sign.obligation.get.handler(signQuery('sign.obligation.get')),
         renewals_list: os.sign.obligation.renewals_list.handler(signQuery('sign.obligation.renewals_list')),
+        renewal_brief: os.sign.obligation.renewal_brief.handler(({ context, input }) =>
+          inSign(context, (orgId, actor) =>
+            getSignRenewalBrief({
+              ai: signCoworker,
+              runtime,
+              orgId,
+              actor,
+              input,
+              meter: 'runtime',
+              ...(aiPrice ? { meterOptions: { price: aiPrice } } : {}),
+            }),
+          ),
+        ),
         extract: os.sign.obligation.extract.handler(({ context, input }) =>
           inSign(context, (orgId, actor) =>
             proposeEnvelopeObligations({

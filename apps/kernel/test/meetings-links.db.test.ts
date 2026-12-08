@@ -221,8 +221,11 @@ suite('meeting links on PostgreSQL (#2587)', () => {
       { partyId: named, name: 'Công ty Chỉ Được Nhắc', mentions: 1, invited: false },
     ]);
 
-    // A linked contact is left out, and a meeting with a deal is offered none.
+    // A linked contact is left out, but its open deal is still offered (the contact is the natural first click, #7441); a meeting with a deal is offered none.
     await exec('recorder', 'meetings.link.add', { meetingId: m, kind: 'party', targetId: invited });
+    const contactOnly = await query<MeetingLinkSuggested>('recorder', 'meetings.link.suggest', { meetingId: m });
+    expect(contactOnly.parties.map((p) => p.partyId)).toEqual([named]);
+    expect(contactOnly.deals).toEqual([{ dealId: invitedDeal, title: 'Gói kế toán năm', partyId: invited, partyName: 'Công ty Lời Mời', invited: true }]);
     await exec('recorder', 'meetings.link.add', { meetingId: m, kind: 'deal', targetId: invitedDeal });
     const third = await query<MeetingLinkSuggested>('recorder', 'meetings.link.suggest', { meetingId: m });
     expect(third.parties.map((p) => p.partyId)).toEqual([named]);
@@ -284,6 +287,138 @@ suite('meeting links on PostgreSQL (#2587)', () => {
     // Past its text day the transcript is gone from the meeting: nothing is derived from it.
     await admin((c) => c.query('UPDATE ludy_meetings.meeting SET text_retention_date = current_date - 1 WHERE org_id = $1 AND id = $2', [orgId, m]));
     expect(await refuses(query('recorder', 'meetings.link.suggest', { meetingId: m }))).toBe('MEETING_NOT_FOUND');
+  });
+
+  it("reads the calendar invitees' contacts as the caller: a contact or a deal the recorder cannot read is not suggested, and an org without the CRM gets the transcript part only (#7440)", async () => {
+    const m = await meeting('recorder', 'Họp lời mời ẩn');
+    const shown = await party('Công ty Mời Thấy');
+    const hiddenParty = await party('Công ty Mời Ẩn');
+    const dealOnly = await party('Công ty Mời Cơ Hội Ẩn');
+    for (const [id, address] of [[shown, 'thay@moi.test'], [hiddenParty, 'an@moi.test'], [dealOnly, 'codan@moi.test']] as const) {
+      await admin((c) => c.query('UPDATE ludy_kernel.party SET email = $3 WHERE org_id = $1 AND id = $2', [orgId, id, address]));
+    }
+    const shownDeal = await deal('recorder', shown);
+    const hiddenPartyDeal = await deal('recorder', hiddenParty);
+    const hiddenDeal = await deal('recorder', dealOnly);
+    // The recorder's own calendar event (read switched on), linked to the meeting, names the three contacts' addresses by their keyed hashes.
+    const connectionId = randomUUID();
+    await admin((c) =>
+      c.query(
+        `INSERT INTO ludy_kernel.calendar_connection (org_id, id, user_id, provider, external_account, display_name, scopes, read_events)
+         VALUES ($1, $2, $3, 'google', $4, $4, ARRAY['https://www.googleapis.com/auth/calendar.freebusy'], true)`,
+        [orgId, connectionId, users.recorder, `recorder-${connectionId.slice(0, 6)}@gmail.test`],
+      ),
+    );
+    await admin((c) =>
+      c.query(
+        `INSERT INTO ludy_meetings.calendar_agenda (org_id, id, connection_id, user_id, external_id, title, starts_at, ends_at, time_zone, invitee_count, meeting_id, attendee_email_hashes)
+         VALUES ($1, $2, $3, $4, $5, 'Họp lời mời ẩn', now(), now() + interval '30 minutes', 'Asia/Ho_Chi_Minh', 4, $6, ARRAY(SELECT ludy_kernel.email_exact_hash(a) FROM unnest($7::text[]) AS a))`,
+        [orgId, randomUUID(), connectionId, users.recorder, `ev-${randomUUID().slice(0, 8)}`, m, ['thay@moi.test', 'an@moi.test', 'codan@moi.test']],
+      ),
+    );
+    const partyIds = (got: MeetingLinkSuggested) => got.parties.map((x) => x.partyId).sort();
+    const dealIds = (got: MeetingLinkSuggested) => got.deals.map((x) => x.dealId).sort();
+    const suggest = () => query<MeetingLinkSuggested>('recorder', 'meetings.link.suggest', { meetingId: m });
+
+    // Read in the recorder's own context all three contacts and their deals are offered, flagged as invited.
+    const all = await suggest();
+    expect(partyIds(all)).toEqual([shown, hiddenParty, dealOnly].sort());
+    expect(all.parties.every((x) => x.invited)).toBe(true);
+    expect(dealIds(all)).toEqual([shownDeal, hiddenPartyDeal, hiddenDeal].sort());
+
+    // A contact the recorder cannot read is not offered, nor its deal, and its name is nowhere in the answer.
+    await admin((c) => c.query(`CREATE POLICY test_hide_invited_party ON ludy_kernel.party AS RESTRICTIVE FOR SELECT TO ludy_tenant USING (id <> '${hiddenParty}'::uuid)`));
+    try {
+      const got = await suggest();
+      expect(partyIds(got)).toEqual([shown, dealOnly].sort());
+      expect(dealIds(got)).toEqual([shownDeal, hiddenDeal].sort());
+      expect(JSON.stringify(got)).not.toContain('Mời Ẩn');
+    } finally {
+      await admin((c) => c.query('DROP POLICY IF EXISTS test_hide_invited_party ON ludy_kernel.party'));
+    }
+
+    // A deal the recorder cannot read is not offered, while its contact (whom they can read) still is.
+    await admin((c) => c.query(`CREATE POLICY test_hide_invited_deal ON ludy_crm.deal AS RESTRICTIVE FOR SELECT TO ludy_tenant USING (id <> '${hiddenDeal}'::uuid)`));
+    try {
+      const got = await suggest();
+      expect(partyIds(got)).toEqual([shown, hiddenParty, dealOnly].sort());
+      expect(dealIds(got)).toEqual([shownDeal, hiddenPartyDeal].sort());
+    } finally {
+      await admin((c) => c.query('DROP POLICY IF EXISTS test_hide_invited_deal ON ludy_crm.deal'));
+    }
+
+    // An org that switched the CRM off gets no invitee suggestion and no error; the transcript part still answers.
+    const named = await party('Công ty Chỉ Trong Bản Ghi');
+    await exec('recorder', 'meetings.transcript.draft_store', { meetingId: m, segments: [{ startSeconds: 0, endSeconds: 6, speakerLabel: 'A', text: 'Công ty Chỉ Trong Bản Ghi hỏi giá.' }] });
+    const mfa = { type: 'user' as const, userId: users.owner as string, aal: 'aal2' as const, sessionId: randomUUID(), mfaAt: Math.floor(Date.now() / 1000) };
+    await rt.execute('kernel.org.set_app', { module: 'crm', enabled: false }, { actor: mfa, orgId });
+    try {
+      const off = await suggest();
+      expect(off.parties).toEqual([{ partyId: named, name: 'Công ty Chỉ Trong Bản Ghi', mentions: 1, invited: false }]);
+      expect(off.parties.every((x) => !x.invited)).toBe(true);
+      expect(off.deals).toEqual([]);
+    } finally {
+      await rt.execute('kernel.org.set_app', { module: 'crm', enabled: true }, { actor: mfa, orgId });
+    }
+    // Switched back on, the invitees are offered again, ahead of the contact only the transcript names.
+    const back = await suggest();
+    expect(partyIds(back)).toEqual([shown, hiddenParty, dealOnly, named].sort());
+    expect(back.parties.filter((x) => x.invited).map((x) => x.partyId).sort()).toEqual([shown, hiddenParty, dealOnly].sort());
+    // Nothing was linked by any of the reads.
+    expect(await linkCount(m)).toBe(0);
+  });
+
+  it("suggests the contact of a confirmed booking whose calendar event the meeting is linked to, to a recorder who may read that booking and to nobody else (#7440)", async () => {
+    // A contact whose email is the visitor's address of a confirmed booking, with an open deal.
+    const visitor = 'khach.dat.lich@booking.test';
+    const contact = await party('Công ty Đặt Lịch');
+    await admin((c) => c.query('UPDATE ludy_kernel.party SET email = $3 WHERE org_id = $1 AND id = $2', [orgId, contact, visitor]));
+    const contactDeal = await deal('recorder', contact);
+    // The booking: an event type led by the recorder, a confirmed booking of it, and the event it holds on the recorder's own calendar (days away from the other cases' events).
+    const typeId = await admin((c) =>
+      c.query<{ id: string }>(`INSERT INTO ludy_crm.event_type (org_id, slug, title, duration_min, host_user_id, created_by) VALUES ($1, $2, 'Tư vấn', 30, $3, $3) RETURNING id`, [orgId, `tu-van-${randomUUID().slice(0, 8)}`, users.recorder]).then((r) => r.rows[0]!.id),
+    );
+    const heldEvent = await admin((c) =>
+      c
+        .query<{ id: string }>(
+          `INSERT INTO ludy_kernel.calendar_event (org_id, user_id, starts_at, ends_at, time_zone, title, kind, created_by) VALUES ($1, $2, now() + interval '3 days', now() + interval '3 days 1 hour', 'Asia/Ho_Chi_Minh', 'Tư vấn', 'manual', $2) RETURNING id`,
+          [orgId, users.recorder],
+        )
+        .then((r) => r.rows[0]!.id),
+    );
+    await admin((c) =>
+      c.query(
+        `INSERT INTO ludy_crm.booking (org_id, event_type_id, starts_at, ends_at, status, calendar_event_id, visitor_name, email, time_zone)
+         VALUES ($1, $2, now() + interval '3 days', now() + interval '3 days 30 minutes', 'confirmed', $3, 'Chị Mai', $4, 'Asia/Ho_Chi_Minh')`,
+        [orgId, typeId, heldEvent, visitor],
+      ),
+    );
+    const suggest = (who: string, meetingId: string) => query<MeetingLinkSuggested>(who, 'meetings.link.suggest', { meetingId });
+    const linkEvent = (meetingId: string, who: string) =>
+      admin((c) => c.query('INSERT INTO ludy_meetings.meeting_link (org_id, meeting_id, calendar_event_id, created_by) VALUES ($1, $2, $3, $4)', [orgId, meetingId, heldEvent, users[who]]));
+
+    // The recorder who leads the type: the meeting is linked to the booking's event by the command, and the booking's contact and its open deal are suggested as invited, with no transcript.
+    const mine = await meeting('recorder', 'Họp từ lịch hẹn');
+    await exec('recorder', 'meetings.link.add', { meetingId: mine, kind: 'calendar_event', targetId: heldEvent });
+    const got = await suggest('recorder', mine);
+    expect(got.parties).toEqual([{ partyId: contact, name: 'Công ty Đặt Lịch', mentions: 0, invited: true }]);
+    expect(got.deals).toEqual([expect.objectContaining({ dealId: contactDeal, partyId: contact, invited: true })]);
+    expect(await linkCount(mine)).toBe(1);
+
+    // An owner reads every booking of the org, so the same meeting of an owner is offered the same contact; another member who neither leads the type nor owns the event reads no such booking and is offered nothing.
+    const ownerMeeting = await meeting('owner', 'Họp của chủ sở hữu');
+    await linkEvent(ownerMeeting, 'owner');
+    expect(
+      (await suggest('owner', ownerMeeting)).parties.map((x) => [x.partyId, x.invited]),
+    ).toEqual([[contact, true]]);
+    const strangerMeeting = await meeting('attendee', 'Họp của người không phụ trách');
+    await linkEvent(strangerMeeting, 'attendee');
+    expect(await suggest('attendee', strangerMeeting)).toEqual({ tainted: true, ai: 'off', parties: [], deals: [] });
+
+    // A cancelled booking is not a reason to suggest its contact.
+    await admin((c) => c.query(`UPDATE ludy_crm.booking SET status = 'cancelled', cancelled_at = now() WHERE org_id = $1 AND calendar_event_id = $2`, [orgId, heldEvent]));
+    expect(await suggest('recorder', mine)).toEqual({ tainted: true, ai: 'off', parties: [], deals: [] });
+    expect(await linkCount(ownerMeeting)).toBe(1);
   });
 
   it('allows one deal per meeting and refuses a target that is not there', async () => {

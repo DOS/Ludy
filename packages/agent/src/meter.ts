@@ -333,6 +333,10 @@ export const AI_FEATURES = {
   'sign.invite_draft': 'sign',
   // Vy (the general manager) checking Direct Link template intake variables/roles or submitted counterparty values (#7354, Slice 16): zero tools, zero PDF fulltext, <<< >>> fenced metadata only, 100% deterministic fallback when AI is off.
   'sign.intake_check': 'sign',
+  // Vy (the general manager) suggesting an existing folder or short new folder name for an eSign envelope (#7483, Slice 15b): zero tools, <<< >>> fenced title/folders only, 100% deterministic fallback when AI is off.
+  'sign.folder_suggest': 'sign',
+  // Vy (the general manager) writing a 3-line monthly renewal, obligation & VietQR deposit brief (#7489, Slice 17): zero tools, <<< >>> fenced counts/titles only, 100% deterministic fallback when AI is off.
+  'sign.renewal_brief': 'sign',
   // Member-scoped Vy summarizing one readable note (notes N8, #1677, ADR-0049): stores a private member_vy_result until the author explicitly accepts it.
   'notes.summary': 'notes',
   // Member-scoped Vy suggesting personal to-dos from one readable note (notes N8, #1677, ADR-0049): stores private suggestions until the reader explicitly confirms them.

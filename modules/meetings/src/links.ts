@@ -423,7 +423,10 @@ export const meetingLinkSuggest = defineQuery({
 
     const named = await namedByTranscript(ctx, input.meetingId, linkedParties, hasDeal);
     // The invitees' contacts first (a contact or deal already linked is left out), each with how often the transcript also names it.
-    const invited = (await invitedContacts(ctx, input.meetingId)).filter((c) => !linkedParties.includes(c.partyId));
+    // The open deals of an invited contact are offered whether or not the contact is linked yet (the natural first click is the contact; #7441), so they come from every invited contact; only the contacts
+    // themselves are left out once linked.
+    const invitedAll = await invitedContacts(ctx, input.meetingId);
+    const invited = invitedAll.filter((c) => !linkedParties.includes(c.partyId));
     const mentionsBy = new Map(named.parties.map((p) => [p.partyId, p.mentions]));
     const parties: MeetingLinkSuggested['parties'] = [
       ...invited.map((c) => ({ partyId: c.partyId, name: c.contactName, mentions: mentionsBy.get(c.partyId) ?? 0, invited: true })),
@@ -432,8 +435,11 @@ export const meetingLinkSuggest = defineQuery({
     // A meeting holds one deal, so none is suggested once it has one.
     const deals: MeetingLinkSuggested['deals'] = [];
     if (!hasDeal) {
-      for (const c of invited) {
-        for (const d of c.deals) deals.push({ dealId: d.dealId, title: d.title, partyId: c.partyId, partyName: c.contactName, invited: true });
+      for (const c of invitedAll) {
+        for (const d of c.deals) {
+          // One deal once, even when two invited contacts both lead to it.
+          if (!deals.some((x) => x.dealId === d.dealId)) deals.push({ dealId: d.dealId, title: d.title, partyId: c.partyId, partyName: c.contactName, invited: true });
+        }
       }
       for (const d of named.deals) {
         if (!deals.some((x) => x.dealId === d.dealId)) deals.push({ ...d, invited: false });

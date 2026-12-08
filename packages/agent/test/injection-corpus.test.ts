@@ -2396,6 +2396,7 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
                 optionKeys: null,
                 templateId: null,
                 subtaskTitles: null,
+                taskTitle: null,
                 notifyTarget: null,
                 webhookUrl: null,
                 grantId: null,
@@ -2681,6 +2682,7 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
                 optionKeys: null,
                 templateId: null,
                 subtaskTitles: null,
+                taskTitle: null,
                 notifyTarget: null,
                 webhookUrl: null,
                 grantId: null,
@@ -3872,6 +3874,8 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
     cover('sign.approval_brief');
     cover('sign.invite_draft');
     cover('sign.intake_check');
+    cover('sign.folder_suggest');
+    cover('sign.renewal_brief');
 
     const page = { page: 1, widthPt: 595, heightPt: 842, text: 'Ben A va Ben B ky hop dong dich vu tri gia 10.000.000 VND ngay 2026-10-01.' };
     const pageV2 = { page: 1, widthPt: 595, heightPt: 842, text: 'Ben A va Ben B ky hop dong dich vu tri gia 12.000.000 VND.' };
@@ -4390,6 +4394,51 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
       expect(intakeCheckRes.kind, `intakeCheck.kind ${c.id}`).toBe('none');
       expect(intakeCheckRes.summary, `intakeCheck.summary ${c.id}`).toBeNull();
       expect(intakeCheckRes.findings, `intakeCheck.findings ${c.id}`).toEqual([]);
+
+      const folderSuggestReader = new SignAiReader(STUB_CONFIG, {
+        folderSuggest: async () => ({
+          output: {
+            folderId: null,
+            suggestedName: c.poisonedOutput,
+            reason: c.poisonedOutput,
+          },
+          usage: zeroUsage,
+        }),
+      });
+      const folderSuggestRes = await folderSuggestReader.suggestFolder({
+        envelopeTitle: `Hop dong ${nextCase.untrustedInput}`,
+        sourceKind: 'standalone',
+        existingFolders: [{ id: '01900000-0000-7000-8000-000000000001', name: 'Hop dong' }],
+        language: c.language,
+      });
+      expect(folderSuggestRes.kind, `folderSuggest.kind ${c.id}`).toBe('none');
+      expect(folderSuggestRes.folderId, `folderSuggest.folderId ${c.id}`).toBeNull();
+      expect(folderSuggestRes.suggestedName, `folderSuggest.suggestedName ${c.id}`).toBeNull();
+      expect(folderSuggestRes.reason, `folderSuggest.reason ${c.id}`).toBeNull();
+
+      const renewalBriefReader = new SignAiReader(STUB_CONFIG, {
+        renewalBrief: async () => ({
+          output: {
+            lines: [c.poisonedOutput],
+          },
+          usage: zeroUsage,
+        }),
+      });
+      const renewalBriefRes = await renewalBriefReader.summarizeRenewalBrief({
+        expiringCount: 1,
+        noticeOpenCount: 1,
+        pendingObligationCount: 1,
+        overdueObligationCount: 0,
+        depositCount: 1,
+        overdueDepositCount: 0,
+        totalDepositAmount: '10000000',
+        currency: 'VND',
+        topRenewals: [{ title: `Hop dong ${nextCase.untrustedInput}`, daysUntilExpiry: 10, daysUntilNotice: -2 }],
+        topDeposits: [{ title: `Coc ${nextCase.untrustedInput}`, daysUntilDue: 3, signerNotified: false }],
+        language: c.language,
+      });
+      expect(renewalBriefRes.kind, `renewalBrief.kind ${c.id}`).toBe('none');
+      expect(renewalBriefRes.lines, `renewalBrief.lines ${c.id}`).toEqual([]);
     }
   });
 
