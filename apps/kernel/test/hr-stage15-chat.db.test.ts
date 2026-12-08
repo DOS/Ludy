@@ -623,7 +623,7 @@ suite('HR Stage 15 chat notifications (Telegram & Slack, CredentialBroker, PDPL 
       {
         actor: {
           type: 'user',
-          userId: users.owner,
+          userId: users.owner!,
           aal: 'aal2',
           sessionId: randomUUID(),
           mfaAt: Math.floor(Date.now() / 1000),
@@ -636,12 +636,6 @@ suite('HR Stage 15 chat notifications (Telegram & Slack, CredentialBroker, PDPL 
       [orgId, users.member],
     );
     expect(linkAfterErase.rows[0]?.revoked_at).not.toBeNull();
-
-    // Restore employee link row for any subsequent test isolation
-    await sqlAdmin(
-      `UPDATE ludy_hr.payroll_employee SET status = 'active', ended_on = NULL, erased_at = NULL, display_name = 'Nguyen Nhan Vien', user_id = $2 WHERE org_id = $1 AND id = $3`,
-      [orgId, users.member, targetEmployeeId],
-    );
   });
 
   it('skips delivery when the admin who saved the channel is demoted (CHAT_ALERT_OWNER_LEFT)', async () => {

@@ -154,7 +154,7 @@ export async function saveHrChatChannel(
   input: HrChatSaveInput,
 ): Promise<HrChatChannel> {
   requireOrgAdmin(scope.role);
-  if (!(await deps.runtime.appOn(scope.orgId, 'hr'))) {
+  if (!(await deps.runtime.appOn(scope.orgId, 'hr', { fresh: true }))) {
     throw new DomainError('MODULE_OFF', 403, 'Ứng dụng Nhân sự đang tắt cho tổ chức này', { module: 'hr' });
   }
   if (deps.broker.id === 'none') throw NO_KEY();
@@ -216,7 +216,7 @@ export async function testHrChatChannel(
   input: HrChatTestInput,
 ): Promise<HrChatTestResult> {
   requireOrgAdmin(scope.role);
-  if (!(await deps.runtime.appOn(scope.orgId, 'hr'))) {
+  if (!(await deps.runtime.appOn(scope.orgId, 'hr', { fresh: true }))) {
     throw new DomainError('MODULE_OFF', 403, 'Ứng dụng Nhân sự đang tắt cho tổ chức này', { module: 'hr' });
   }
   if (deps.broker.id === 'none') throw NO_KEY();
