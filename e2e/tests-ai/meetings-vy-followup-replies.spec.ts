@@ -14,19 +14,16 @@ function seedVerifiedFollowupReply(slug: string, meetingId: string, recipientEma
   const messageIdHeader = `<fu-${randomUUID()}@ludy.test>`;
   const providerMessageId = `ses-${randomUUID().replaceAll('-', '')}`;
   const mailId = randomUUID();
+  // One transaction, so the stack's mail worker never sees the row queued: it takes queued rows only, and a seeded payload that is not a valid follow-up mail would make it fail the row (failed -> sent is refused by mail_message_guard, #7273).
+  // The row goes in as `sending`, a state the guard allows on insert, and is moved to `sent` before the commit makes it visible.
   exec(
-    `INSERT INTO ludy_kernel.mail_message (org_id, id, stream, source, source_id, template_key, to_address, to_hash, subject, payload, message_id_header, status)
-     SELECT t.org_id, :'id'::uuid, 'transactional', 'meetings.followup', :'meeting'::uuid, 'meetings.followup', :'to', repeat('c', 64), 'Biên bản cuộc họp', '{}'::jsonb, :'msg_id', 'queued'
-       FROM ludy_kernel.tenant t WHERE t.slug = :'slug'`,
-    { slug, id: mailId, meeting: meetingId, to: recipientEmail, msg_id: messageIdHeader },
-  );
-  exec(
-    `UPDATE ludy_kernel.mail_message SET status = 'sending' WHERE id = :'id'::uuid`,
-    { id: mailId },
-  );
-  exec(
-    `UPDATE ludy_kernel.mail_message SET status = 'sent', sent_at = now(), provider = 'ses', provider_message_id = :'pid' WHERE id = :'id'::uuid`,
-    { id: mailId, pid: providerMessageId },
+    `BEGIN;
+     INSERT INTO ludy_kernel.mail_message (org_id, id, stream, source, source_id, template_key, to_address, to_hash, subject, payload, message_id_header, status)
+     SELECT t.org_id, :'id'::uuid, 'transactional', 'meetings.followup', :'meeting'::uuid, 'meetings.followup', :'to', repeat('c', 64), 'Biên bản cuộc họp', '{}'::jsonb, :'msg_id', 'sending'
+       FROM ludy_kernel.tenant t WHERE t.slug = :'slug';
+     UPDATE ludy_kernel.mail_message SET status = 'sent', sent_at = now(), provider = 'ses', provider_message_id = :'pid' WHERE id = :'id'::uuid;
+     COMMIT`,
+    { slug, id: mailId, meeting: meetingId, to: recipientEmail, msg_id: messageIdHeader, pid: providerMessageId },
   );
 
   exec(

@@ -4,22 +4,20 @@
 // thread with its reply box, saved replies, the draft and the notes. Right: the contact panel. Comments and private messages are listed together, one
 // unread mark for each; a private message is in the list only for those the database lets read it. The open thread, the tab and the filters live in the
 // address, so a link (Home's, a notification's) opens the screen where it should.
-// Layout (#3582, DESIGN.md 3.4 and 5.3): the filters on one row above one frame; inside it the list on the left (its own scroll) and the reading pane (thread,
-// then the contact panel, or beside it from 2xl) filling the height from xl. Below xl it is a list and then the conversation full screen with a back control.
+// Layout (#3582, #7335, DESIGN.md 3.4 and 5.3): full-bleed edge-to-edge split pane from xl with search and filters integrated at the top of the left triage column
+// and the reading pane (thread, then the contact panel, or beside it from 2xl) filling the height. Below xl it is a list and then the conversation full screen with a back control.
 import { useQuery } from '@tanstack/react-query';
 import { useEffect, useId, useRef, useState } from 'react';
 import { useTranslations } from 'use-intl';
 import { CONVERSATION_INTENTS } from '@ludy/kernel-contract';
 import { Link, useParams } from '@tanstack/react-router';
 import { Button, buttonVariants } from '@ludy/ui/components/button';
-import { Checkbox } from '@ludy/ui/components/checkbox';
 import { Empty, EmptyContent, EmptyDescription, EmptyHeader, EmptyTitle } from '@ludy/ui/components/empty';
 import { NavIcon } from '@ludy/ui/components/nav-icon';
 import { Popover, PopoverContent, PopoverTitle, PopoverTrigger } from '@ludy/ui/components/popover';
 import { cn } from '@ludy/ui/lib/utils';
 import { Input } from '@ludy/ui/components/input';
 import { NativeSelect } from '@ludy/ui/components/native-select';
-import { Badge } from '@ludy/ui/components/badge';
 import { Tabs, TabsList, TabsTrigger } from '@ludy/ui/components/tabs';
 import { ErrorText, RowsSkeleton } from './ui.tsx';
 import { PaneError } from './conversation-states.tsx';
@@ -73,14 +71,46 @@ export function AvailabilityControl({ paused = false }: { paused?: boolean } = {
     }
   };
   return (
-    <div className="flex flex-wrap items-center gap-2 text-sm" data-testid="availability">
-      <label className={cn('flex cursor-pointer items-center gap-2 font-medium whitespace-nowrap text-foreground', TOUCH_BUTTON)} title={hint}>
-        <Checkbox checked={available} aria-busy={busy} aria-describedby={hintId} data-testid="availability-switch" onCheckedChange={(checked) => void change(checked === true)} />
-        {t('switchLabel')}
-      </label>
-      <Badge variant={available ? 'default' : 'outline'} data-testid="availability-status" role="status">
-        {available ? t('available') : t('away')}
-      </Badge>
+    <div className="flex flex-wrap items-center gap-2" data-testid="availability">
+      <div className="inline-flex items-center rounded-lg border border-border bg-muted/40">
+        <button
+          type="button"
+          role="switch"
+          aria-checked={available}
+          aria-busy={busy}
+          aria-describedby={hintId}
+          title={hint}
+          data-testid="availability-switch"
+          onClick={() => void change(!available)}
+          className={cn(
+            'inline-flex cursor-pointer items-center gap-2 rounded-lg px-2.5 py-1 text-xs font-medium whitespace-nowrap text-foreground transition-colors hover:bg-muted/70 focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none',
+            TOUCH_BUTTON,
+          )}
+        >
+          <span
+            aria-hidden="true"
+            className={cn(
+              'relative inline-flex h-4 w-7 shrink-0 items-center rounded-full transition-colors',
+              available ? 'bg-primary' : 'bg-muted-foreground/30',
+            )}
+          >
+            <span
+              className={cn(
+                'block size-3 rounded-full bg-background shadow-xs transition-transform',
+                available ? 'translate-x-3.5' : 'translate-x-0.5',
+              )}
+            />
+          </span>
+          <span>{t('switchLabel')}</span>
+        </button>
+        <span
+          data-testid="availability-status"
+          role="status"
+          className={available ? 'sr-only' : 'border-l border-border px-2 text-xs whitespace-nowrap text-muted-foreground'}
+        >
+          {available ? t('available') : t('away')}
+        </span>
+      </div>
       <span id={hintId} className="sr-only">
         {hint}
       </span>
@@ -90,9 +120,14 @@ export function AvailabilityControl({ paused = false }: { paused?: boolean } = {
 }
 
 // One empty state for both panes: centred in the pane, no box, what will appear and (for a list) nothing to press (DESIGN.md 5.3).
-function PaneEmpty({ title, hint, testId }: { title: string; hint?: string | undefined; testId?: string }) {
+function PaneEmpty({ title, hint, icon, testId }: { title: string; hint?: string | undefined; icon?: 'inbox'; testId?: string }) {
   return (
-    <div className="flex min-h-48 flex-1 flex-col items-center justify-center gap-1 px-6 py-10 text-center" data-testid={testId}>
+    <div className="flex min-h-48 flex-1 flex-col items-center justify-center gap-2 px-6 py-10 text-center" data-testid={testId}>
+      {icon && (
+        <div className="mb-1 flex size-11 items-center justify-center rounded-2xl border border-border bg-muted/40 text-muted-foreground">
+          <NavIcon name={icon} className="size-5" />
+        </div>
+      )}
       <p className="text-sm font-medium text-foreground">{title}</p>
       {hint && <p className="max-w-xs text-xs text-subtle-foreground">{hint}</p>}
     </div>
@@ -104,15 +139,18 @@ function PaneEmpty({ title, hint, testId }: { title: string; hint?: string | und
 export function NoChannelsEmpty({ slug, address, canConnect = true }: { slug: string; address: string | null; canConnect?: boolean }) {
   const t = useTranslations('conversations.inbox');
   return (
-    <Empty className="min-h-48 px-6 py-10" data-testid="inbox-no-channels">
+    <Empty className="min-h-64 flex-1 px-6 py-12" data-testid="inbox-no-channels">
+      <div className="mb-1 flex size-12 items-center justify-center rounded-2xl border border-border bg-muted/40 text-muted-foreground">
+        <NavIcon name="inbox" className="size-6" />
+      </div>
       <EmptyHeader>
-        <EmptyTitle className="text-foreground">{t('noChannels')}</EmptyTitle>
-        <EmptyDescription className="text-xs text-subtle-foreground">{t('noChannelsHint')}</EmptyDescription>
+        <EmptyTitle className="text-base font-semibold text-foreground">{t('noChannels')}</EmptyTitle>
+        <EmptyDescription className="max-w-sm text-sm text-muted-foreground">{t('noChannelsHint')}</EmptyDescription>
       </EmptyHeader>
-      <EmptyContent>
+      <EmptyContent className="mt-2 w-full max-w-md items-center gap-4">
         {/* A viewer cannot connect a channel, so the button is for those who may answer; the others read the hint. */}
         {canConnect && (
-          <Link to="/o/$slug/social/channels" params={{ slug }} className={cn(buttonVariants({ size: 'lg' }), TOUCH_BUTTON)} data-testid="inbox-connect-channel">
+          <Link to="/o/$slug/social/channels" params={{ slug }} className={cn(buttonVariants({ size: 'lg' }), 'px-6', TOUCH_BUTTON)} data-testid="inbox-connect-channel">
             {t('connectChannel')}
           </Link>
         )}
@@ -522,127 +560,12 @@ export function InboxScreen({ search, onSearch, covered = false }: { search: Inb
   const org = useQuery({ ...orpc.org.get.queryOptions(), enabled: activated });
   const orderHintId = useId();
   const secondaryFilterCount = (search.assignee ? 1 : 0) + (search.intent ? 1 : 0) + (canWrite && status === 'new' && search.order === 'intent' ? 1 : 0);
+  const showNoChannels = !hideList && emptyReady && items.length === 0 && noChannels && !search.q && status === 'new';
   const paneClass = 'min-h-0 min-w-0';
   return (
-    <div className="space-y-3" data-testid="inbox" data-reading={reading}>
-      <div className={cn('flex flex-wrap items-center gap-2 sm:flex-nowrap', !showList && 'hidden')} role="search" aria-label={ti('filters.label')}>
-        <div className="min-w-44 flex-1 basis-full sm:basis-auto">
-          <label htmlFor="inbox-search" className="sr-only">
-            {ti('searchLabel')}
-          </label>
-          <Input id="inbox-search" type="search" value={text} maxLength={100} placeholder={ti('searchPlaceholder')} onChange={(e) => setText(e.target.value)} />
-        </div>
-        <div className="min-w-[8.5rem] flex-1 sm:w-44 sm:flex-none">
-          <NativeSelect
-            className="w-full"
-            aria-label={ti('filters.channel')}
-            value={search.channel ?? ''}
-            onChange={(e) => change({ channel: e.target.value === '' ? undefined : e.target.value })}
-            data-testid="inbox-channel"
-          >
-            <option value="">{ti('filters.channelAll')}</option>
-            {channelList.map((c) => (
-              <option key={c.id} value={c.id}>
-                {c.displayName}
-              </option>
-            ))}
-          </NativeSelect>
-        </div>
-        <div className="min-w-[8rem] flex-1 sm:w-40 sm:flex-none">
-          <NativeSelect
-            className="w-full"
-            aria-label={ti('filters.kind')}
-            value={search.kind ?? ''}
-            onChange={(e) => change({ kind: e.target.value === '' ? undefined : (e.target.value as InboxSearch['kind']) })}
-            data-testid="inbox-kind"
-          >
-            <option value="">{ti('filters.kindAll')}</option>
-            <option value="comment_thread">{t('kind.comment_thread')}</option>
-            <option value="direct">{t('kind.direct')}</option>
-            <option value="email">{t('kind.email')}</option>
-          </NativeSelect>
-        </div>
-        <Popover>
-          <PopoverTrigger
-            data-testid="inbox-more-filters-trigger"
-            aria-label={secondaryFilterCount > 0 ? ti('filters.moreCount', { count: String(secondaryFilterCount) }) : ti('filters.more')}
-            render={<Button type="button" variant="outline" className={cn('shrink-0', TOUCH_BUTTON)} />}
-          >
-            {ti('filters.more')}
-            {secondaryFilterCount > 0 && (
-              <span data-testid="inbox-more-filters-count" className="rounded-full bg-primary px-1.5 text-xs text-primary-foreground tabular-nums">
-                {secondaryFilterCount}
-              </span>
-            )}
-          </PopoverTrigger>
-          <PopoverContent data-testid="inbox-more-filters-popover" className="w-80 space-y-3">
-            <PopoverTitle>{ti('filters.more')}</PopoverTitle>
-            <label className="block text-xs font-medium text-muted-foreground">
-              <span className="mb-1 block">{ti('filters.assignee')}</span>
-              <NativeSelect
-                className="w-full"
-                value={search.assignee ?? ''}
-                onChange={(e) => change({ assignee: e.target.value === '' ? undefined : (e.target.value as InboxSearch['assignee']) })}
-                data-testid="inbox-assignee"
-              >
-                <option value="">{ti('filters.assigneeAll')}</option>
-                <option value="me">{ti('filters.assigneeMe')}</option>
-                <option value="none">{ti('filters.assigneeNone')}</option>
-              </NativeSelect>
-            </label>
-            <label className="block text-xs font-medium text-muted-foreground">
-              <span className="mb-1 block">{ti('filters.intent')}</span>
-              <NativeSelect
-                className="w-full"
-                value={search.intent ?? ''}
-                onChange={(e) => change({ intent: e.target.value === '' ? undefined : (e.target.value as InboxSearch['intent']) })}
-                data-testid="inbox-intent"
-              >
-                <option value="">{ti('filters.intentAll')}</option>
-                {CONVERSATION_INTENTS.map((intent) => (
-                  <option key={intent} value={intent}>
-                    {tn(`label.${intent}`)}
-                  </option>
-                ))}
-                <option value="none">{ti('filters.intentNone')}</option>
-              </NativeSelect>
-            </label>
-            {canWrite && status === 'new' && (
-              <div className="space-y-1 border-t border-border pt-2">
-                <label className={cn('flex cursor-pointer items-center gap-2 text-xs font-medium text-foreground', TOUCH_BUTTON)}>
-                  <input
-                    type="checkbox"
-                    checked={search.order === 'intent'}
-                    aria-describedby={orderHintId}
-                    data-testid="inbox-order-intent"
-                    onChange={(e) => change({ order: e.target.checked ? 'intent' : undefined })}
-                  />
-                  {tn('order')}
-                </label>
-                <p id={orderHintId} className="text-xs text-subtle-foreground">
-                  {tn('orderHint')}
-                </p>
-              </div>
-            )}
-            {secondaryFilterCount > 0 && (
-              <div className="border-t border-border pt-2">
-                <Button
-                  type="button"
-                  variant="ghost"
-                  size="sm"
-                  className={cn('w-full', TOUCH_BUTTON)}
-                  data-testid="inbox-more-filters-clear"
-                  onClick={() => change({ assignee: undefined, intent: undefined, order: undefined })}
-                >
-                  {ti('filters.clearSecondary')}
-                </Button>
-              </div>
-            )}
-          </PopoverContent>
-        </Popover>
-      </div>
-      {/* One frame, one hairline between the panes (no cards in cards, DESIGN.md 3.4). From xl it fills the window's height and each pane scrolls on its own. */}
-      <div className="flex flex-col overflow-hidden rounded-lg border border-border xl:grid xl:h-[max(32rem,calc(100dvh-12.5rem))] xl:grid-cols-[20rem_minmax(0,1fr)]">
+    <div className="flex min-h-0 flex-1 flex-col" data-testid="inbox" data-reading={reading}>
+      {/* Edge-to-edge split pane inside the full-bleed workspace: triage column on the left, reading pane on the right. */}
+      <div className="flex min-h-0 flex-1 flex-col overflow-hidden bg-background xl:grid xl:grid-cols-[340px_minmax(0,1fr)] 2xl:grid-cols-[360px_minmax(0,1fr)]">
         {showList && (
         <section
           ref={listRef}
@@ -653,7 +576,7 @@ export function InboxScreen({ search, onSearch, covered = false }: { search: Inb
             if (!e.currentTarget.contains(e.relatedTarget)) captureAnchorNow();
           }}
         >
-          <div className="space-y-2 border-b border-border p-3">
+          <div className="space-y-2 border-b border-border bg-muted/20 p-3">
             <Tabs value={status} onValueChange={(v) => change({ status: v === 'new' ? undefined : (v as InboxSearch['status']) })}>
               <TabsList className="w-full">
                 {STATUSES.map((s) => (
@@ -664,6 +587,134 @@ export function InboxScreen({ search, onSearch, covered = false }: { search: Inb
                 ))}
               </TabsList>
             </Tabs>
+            <div className="space-y-2" role="search" aria-label={ti('filters.label')}>
+              <div>
+                <label htmlFor="inbox-search" className="sr-only">
+                  {ti('searchLabel')}
+                </label>
+                <Input
+                  id="inbox-search"
+                  type="search"
+                  value={text}
+                  maxLength={100}
+                  placeholder={ti('searchPlaceholder')}
+                  onChange={(e) => setText(e.target.value)}
+                  className="h-9 bg-background"
+                />
+              </div>
+              <div className="flex items-center gap-1.5">
+                <div className="min-w-0 flex-1">
+                  <NativeSelect
+                    size="sm"
+                    className="w-full bg-background"
+                    aria-label={ti('filters.channel')}
+                    value={search.channel ?? ''}
+                    onChange={(e) => change({ channel: e.target.value === '' ? undefined : e.target.value })}
+                    data-testid="inbox-channel"
+                  >
+                    <option value="">{ti('filters.channelAll')}</option>
+                    {channelList.map((c) => (
+                      <option key={c.id} value={c.id}>
+                        {c.displayName}
+                      </option>
+                    ))}
+                  </NativeSelect>
+                </div>
+                <div className="min-w-0 flex-1">
+                  <NativeSelect
+                    size="sm"
+                    className="w-full bg-background"
+                    aria-label={ti('filters.kind')}
+                    value={search.kind ?? ''}
+                    onChange={(e) => change({ kind: e.target.value === '' ? undefined : (e.target.value as InboxSearch['kind']) })}
+                    data-testid="inbox-kind"
+                  >
+                    <option value="">{ti('filters.kindAll')}</option>
+                    <option value="comment_thread">{t('kind.comment_thread')}</option>
+                    <option value="direct">{t('kind.direct')}</option>
+                    <option value="email">{t('kind.email')}</option>
+                  </NativeSelect>
+                </div>
+                <Popover>
+                  <PopoverTrigger
+                    data-testid="inbox-more-filters-trigger"
+                    aria-label={secondaryFilterCount > 0 ? ti('filters.moreCount', { count: String(secondaryFilterCount) }) : ti('filters.more')}
+                    render={<Button type="button" variant="outline" size="sm" className={cn('shrink-0 bg-background', TOUCH_BUTTON)} />}
+                  >
+                    {ti('filters.more')}
+                    {secondaryFilterCount > 0 && (
+                      <span data-testid="inbox-more-filters-count" className="rounded-full bg-primary px-1.5 text-xs text-primary-foreground tabular-nums">
+                        {secondaryFilterCount}
+                      </span>
+                    )}
+                  </PopoverTrigger>
+                  <PopoverContent data-testid="inbox-more-filters-popover" className="w-80 space-y-3">
+                    <PopoverTitle>{ti('filters.more')}</PopoverTitle>
+                    <label className="block text-xs font-medium text-muted-foreground">
+                      <span className="mb-1 block">{ti('filters.assignee')}</span>
+                      <NativeSelect
+                        className="w-full"
+                        value={search.assignee ?? ''}
+                        onChange={(e) => change({ assignee: e.target.value === '' ? undefined : (e.target.value as InboxSearch['assignee']) })}
+                        data-testid="inbox-assignee"
+                      >
+                        <option value="">{ti('filters.assigneeAll')}</option>
+                        <option value="me">{ti('filters.assigneeMe')}</option>
+                        <option value="none">{ti('filters.assigneeNone')}</option>
+                      </NativeSelect>
+                    </label>
+                    <label className="block text-xs font-medium text-muted-foreground">
+                      <span className="mb-1 block">{ti('filters.intent')}</span>
+                      <NativeSelect
+                        className="w-full"
+                        value={search.intent ?? ''}
+                        onChange={(e) => change({ intent: e.target.value === '' ? undefined : (e.target.value as InboxSearch['intent']) })}
+                        data-testid="inbox-intent"
+                      >
+                        <option value="">{ti('filters.intentAll')}</option>
+                        {CONVERSATION_INTENTS.map((intent) => (
+                          <option key={intent} value={intent}>
+                            {tn(`label.${intent}`)}
+                          </option>
+                        ))}
+                        <option value="none">{ti('filters.intentNone')}</option>
+                      </NativeSelect>
+                    </label>
+                    {canWrite && status === 'new' && (
+                      <div className="space-y-1 border-t border-border pt-2">
+                        <label className={cn('flex cursor-pointer items-center gap-2 text-xs font-medium text-foreground', TOUCH_BUTTON)}>
+                          <input
+                            type="checkbox"
+                            checked={search.order === 'intent'}
+                            aria-describedby={orderHintId}
+                            data-testid="inbox-order-intent"
+                            onChange={(e) => change({ order: e.target.checked ? 'intent' : undefined })}
+                          />
+                          {tn('order')}
+                        </label>
+                        <p id={orderHintId} className="text-xs text-subtle-foreground">
+                          {tn('orderHint')}
+                        </p>
+                      </div>
+                    )}
+                    {secondaryFilterCount > 0 && (
+                      <div className="border-t border-border pt-2">
+                        <Button
+                          type="button"
+                          variant="ghost"
+                          size="sm"
+                          className={cn('w-full', TOUCH_BUTTON)}
+                          data-testid="inbox-more-filters-clear"
+                          onClick={() => change({ assignee: undefined, intent: undefined, order: undefined })}
+                        >
+                          {ti('filters.clearSecondary')}
+                        </Button>
+                      </div>
+                    )}
+                  </PopoverContent>
+                </Popover>
+              </div>
+            </div>
             {!hideList && ai === 'budget' && status === 'new' && (
               <p className="text-xs text-muted-foreground" role="status">
                 {tn('budget')}
@@ -685,7 +736,15 @@ export function InboxScreen({ search, onSearch, covered = false }: { search: Inb
                 <PaneError message={errorMessage(list.error)} onRetry={list.retry} testId="inbox-list-error" />
               </div>
             )}
-            {!hideList && emptyReady && items.length === 0 && noChannels && !search.q && status === 'new' && <NoChannelsEmpty slug={slug} address={org.data?.conversationAddress ?? null} canConnect={canWrite} />}
+            {showNoChannels && (
+              split ? (
+                <div className="flex min-h-36 flex-1 items-center justify-center px-4 py-8 text-center">
+                  <p className="text-xs text-muted-foreground">{ti('noConversationsYet')}</p>
+                </div>
+              ) : (
+                <NoChannelsEmpty slug={slug} address={org.data?.conversationAddress ?? null} canConnect={canWrite} />
+              )
+            )}
             {!hideList && emptyReady && items.length === 0 && !(noChannels && !search.q && status === 'new') && <PaneEmpty title={search.q ? ti('noMatch') : ti(`empty.${status}`)} hint={!search.q && status === 'new' ? ti('emptyNewHint') : undefined} testId="inbox-list-empty" />}
             {activated && !listRefetchFailed && items.length > 0 && (
               <div className={hideList ? 'hidden' : undefined} data-testid="inbox-list-content">
@@ -716,7 +775,12 @@ export function InboxScreen({ search, onSearch, covered = false }: { search: Inb
         <section
           ref={readingRef}
           aria-label={t('threadLabel')}
-          className={cn(paneClass, 'flex flex-col xl:overflow-y-auto 2xl:grid 2xl:grid-cols-[minmax(0,1fr)_16rem] 2xl:overflow-hidden', !readingVisible && 'hidden')}
+          className={cn(
+            paneClass,
+            'flex flex-col xl:overflow-y-auto',
+            openId ? '2xl:grid 2xl:grid-cols-[minmax(0,1fr)_16rem] 2xl:overflow-hidden' : 'bg-muted/15',
+            !readingVisible && 'hidden',
+          )}
           data-testid="inbox-reading"
         >
           {openId ? (
@@ -740,8 +804,10 @@ export function InboxScreen({ search, onSearch, covered = false }: { search: Inb
                 <ContactPanel key={openId} conversationId={openId} paused={covered || !readingVisible} verifyOnMount={deferredInitialOpen} onOpen={(id) => onSearch({ ...search, c: id })} onErased={leaveAfterErase} />
               </div>
             </>
+          ) : split && showNoChannels ? (
+            <NoChannelsEmpty slug={slug} address={org.data?.conversationAddress ?? null} canConnect={canWrite} />
           ) : (
-            <PaneEmpty title={t('pick')} testId="inbox-reading-empty" />
+            <PaneEmpty title={t('pick')} icon="inbox" testId="inbox-reading-empty" />
           )}
         </section>
         )}

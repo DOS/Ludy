@@ -404,6 +404,43 @@ export async function listCoworkers(opts: ClientRequestOptions): Promise<Coworke
   return (await response.json()) as CoworkerListResponse;
 }
 
+/** The bound of an external agent or grant id, as the server holds it. */
+export const COWORKER_EXTERNAL_ID_MAX = 128;
+
+/** Whether a typed external id is one the server accepts: 1 to 128 characters after trimming, no control characters. */
+export function isValidExternalId(value: string): boolean {
+  const trimmed = value.trim();
+  if (trimmed.length === 0 || trimmed.length > COWORKER_EXTERNAL_ID_MAX) return false;
+  for (let i = 0; i < trimmed.length; i += 1) {
+    const code = trimmed.charCodeAt(i);
+    if (code <= 0x1f || code === 0x7f) return false;
+  }
+  return true;
+}
+
+/** A grant id for the screen: never in full, only the last four characters of one long enough to hide the rest. */
+export function maskGrantId(value: string | null): string | null {
+  if (value === null || value === '') return null;
+  return value.length > 8 ? `••••${value.slice(-4)}` : '••••';
+}
+
+/** Turns a coworker on or off for the org (owners and admins; R1). An active entitlement needs both ids. */
+export async function setCoworkerEntitlement(
+  opts: ClientRequestOptions & {
+    coworkerKey: CoworkerKey;
+    status: CoworkerEntitlementStatus;
+    externalAgentId: string | null;
+    externalGrantId: string | null;
+  },
+): Promise<{ entitlement: CoworkerEntitlementView }> {
+  const response = await authorizedFetch(`/api/orgs/${encodeURIComponent(opts.orgId)}/coworkers/${encodeURIComponent(opts.coworkerKey)}`, opts, {
+    method: 'PUT',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ status: opts.status, externalAgentId: opts.externalAgentId, externalGrantId: opts.externalGrantId }),
+  });
+  return (await response.json()) as { entitlement: CoworkerEntitlementView };
+}
+
 export async function listThreads(
   opts: ClientRequestOptions & {
     coworkerKey: ChatCoworkerKey;
