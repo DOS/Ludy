@@ -23,6 +23,12 @@ const NUMBER_WORDS = 'không|một|hai|ba|bốn|tư|năm|lăm|sáu|bảy|tám|ch
 const NUMBER_WORD_BEFORE = new RegExp(`(?:^|[^\\p{L}])(?:${NUMBER_WORDS})\\s+$`, 'iu');
 const NUMBER_WORD_FIRST = new RegExp(`^(?:${NUMBER_WORDS})(?![\\p{L}])`, 'iu');
 
+function placesOf(text: string, phrase: string): number[] {
+  const out: number[] = [];
+  for (let at = text.indexOf(phrase); at >= 0; at = text.indexOf(phrase, at + 1)) out.push(at);
+  return out;
+}
+
 /** The scale and money concepts a text writes: percent, hundred, thousand, million, billion, currency (a currency word only after a digit or a scale word). */
 export function scaleConceptsIn(rawText: string): Set<string> {
   const out = new Set<string>();
@@ -51,9 +57,9 @@ export function moneyWordsUngrounded(source: string, answer: string): boolean {
   const held = scaleConceptsIn(source);
   const written = answer.normalize('NFC').toLowerCase();
   return matches.some((phrase) => {
-    // Where the phrase stands in the answer (a phrase that cannot be found there, because of invisible characters, is not grounded).
-    const at = written.indexOf(phrase);
-    if (at < 0 || NUMBER_WORD_FIRST.test(phrase) || NUMBER_WORD_BEFORE.test(written.slice(0, at))) return true;
+    // Every place the phrase stands in the answer: one after a number in words is enough ("5 triệu đồng và một triệu đồng"). A phrase that cannot be found, because of invisible characters, is not grounded.
+    const places = placesOf(written, phrase);
+    if (places.length === 0 || NUMBER_WORD_FIRST.test(phrase) || places.some((at) => NUMBER_WORD_BEFORE.test(written.slice(0, at)))) return true;
     const concepts = scaleConceptsIn(phrase);
     return concepts.size === 0 || [...concepts].some((concept) => !held.has(concept));
   });

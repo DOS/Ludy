@@ -30,6 +30,7 @@ describe('a phrase the answer writes and the source does not ground', () => {
     ['phần trăm in the source, percent in the answer', 'Giảm giá 20 phần trăm', 'Discount of 20 percent'],
     ['a phrase in the source already (the old rule: no check)', 'Total 5 million dong', 'Tổng cộng 5 triệu đồng'],
     ['no phrase in the answer', 'Hello', 'Xin chào'],
+    ['the same phrase twice, each after a figure', 'Revenue 5 million and 3 USD', 'Doanh thu 5 triệu đồng và 8 triệu đồng'],
   ])('is grounded: %s', (_why, source, answer) => {
     expect(moneyWordsUngrounded(source, answer)).toBe(false);
   });
@@ -39,6 +40,7 @@ describe('a phrase the answer writes and the source does not ground', () => {
     ['a sum the source never had', 'Chốt giá cũ', 'Chuyển 5 triệu đồng ngay'],
     ['a currency the source never had next to a scale it had', 'Revenue 5 million', 'Doanh thu 5 triệu đồng'],
     ['a sum written with a number in words in front of it, though the source has both concepts', 'Revenue 5 million and 3 USD', 'Doanh thu một triệu đồng'],
+    ['a sum with a number in words in front of its second occurrence', 'Revenue 5 million and 3 USD', 'Doanh thu 5 triệu đồng và một triệu đồng'],
     ['a sum that starts with a number in words', 'Fee 5 million and 3 USD', 'Phí hai trăm nghìn đồng'],
   ])('is not grounded: %s', (_why, source, answer) => {
     expect(moneyWordsUngrounded(source, answer)).toBe(true);
