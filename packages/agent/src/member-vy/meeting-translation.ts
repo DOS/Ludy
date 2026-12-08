@@ -17,7 +17,7 @@ import { glossaryData, glossaryTerms, spellGlossary, termsInSource, writesTerm }
 import { KNOWN_WORDS, addsName, midSentenceCapitals, norm, trimEdges, wordsOf } from '../added-names.ts';
 import { datesOrWeekdaysDiffer } from '../meeting-translation-dates.ts';
 import { numbersIn } from './meeting-summary.ts';
-import { ECHO_OUTPUT_TOKENS, echoLengths, echoMatches, foldForEcho } from './meeting-translation-echo.ts';
+import { ECHO_OUTPUT_TOKENS, echoLengths, echoMatches, foldForEcho, strictEchoLines } from './meeting-translation-echo.ts';
 import { refuseMoved } from './meeting-translation-order.ts';
 import { amountsDisagree } from './translation-amounts.ts';
 import { decimalMoved } from './translation-decimals.ts';
@@ -352,10 +352,11 @@ export function checkTranslation(raw: string, source: readonly TranslationSegmen
   // An entry whose echo is not the start of the line it was assigned to (a swap, a shift, a missing echo) is answered like a skipped one (#7168).
   const lengths = echoLengths(source.map((segment) => segment.text));
   const wholes = source.map((segment) => foldForEcho(segment.text));
+  const strict = strictEchoLines(source.map((segment) => segment.text), lengths);
   const answerOf = (index: number): string | null => {
     const entry = byNumber.get(index + 1);
     const others = wholes.filter((_, j) => j !== index);
-    return entry !== undefined && echoMatches((source[index] as TranslationSegmentInput).text, lengths[index] as number, entry.echo, others) ? entry.text : null;
+    return entry !== undefined && echoMatches((source[index] as TranslationSegmentInput).text, lengths[index] as number, entry.echo, others, strict[index] === true) ? entry.text : null;
   };
   // Text that moved to another line (#7155): an answer that may hold another segment's text is refused like one the model skipped, so a transcript line is asked for again.
   const refuseAsMissing = (s: TranslatedSegment): TranslatedSegment => ({ key: s.key, text: '', state: 'refused', codes: ['MISSING'] });

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // The echo of a translated answer (#7168): how long it is asked to be, how it is compared with the source line, and that the check and the cost figures use it.
 import { describe, expect, it } from 'vitest';
-import { ECHO_BASE, ECHO_OUTPUT_TOKENS, echoLengths, echoMatches, echoPrefix, foldForEcho } from '../src/member-vy/meeting-translation-echo.ts';
+import { ECHO_BASE, ECHO_OUTPUT_TOKENS, echoLengths, echoMatches, echoPrefix, foldForEcho, strictEchoLines, strictFold } from '../src/member-vy/meeting-translation-echo.ts';
 import { checkTranslation, chunkExpectedUsage, lineWeight, TranslationError } from '../src/member-vy/meeting-translation.ts';
 import { answerEntries } from './translation-answer.ts';
 
@@ -16,7 +16,7 @@ describe('the length of the echo asked for', () => {
     expect(echoPrefix('😀😀😀😀', 2)).toBe('😀😀');
   });
 
-  it('grows, 4 at a time up to 40, for lines whose opening another line of the call shares', () => {
+  it('grows, 4 at a time up to 120, for lines whose opening another line of the call shares', () => {
     const lengths = echoLengths(['Tôi đồng ý với mức giá đã nêu', 'Tôi đồng ý với việc giao hàng sớm', 'Gửi báo giá chi tiết cho khách']);
     expect(lengths[2]).toBe(12);
     expect(lengths[0]).toBeGreaterThan(12);
@@ -27,9 +27,13 @@ describe('the length of the echo asked for', () => {
     expect(lengths[0]).toBeGreaterThan(lcp);
   });
 
-  it('never goes past 40, and keeps 12 for two lines that are the same text', () => {
+  it('never goes past 120, and keeps 12 for two lines that are the same text', () => {
     const long = 'Tôi đồng ý với mức giá đã nêu ở trên và điều kiện giao hàng kèm theo';
-    expect(Math.max(...echoLengths([`${long} một`, `${long} hai`]))).toBeLessThanOrEqual(40);
+    // The opening of 68 characters these two share is past the old cap of 40: the echo reaches past it, so it tells them apart (#7638).
+    const [first, second] = echoLengths([`${long} một`, `${long} hai`]);
+    expect(first).toBeGreaterThan(long.length);
+    expect(second).toBeGreaterThan(long.length);
+    expect(Math.max(...echoLengths([`${'a'.repeat(130)} một`, `${'a'.repeat(130)} hai`]))).toBeLessThanOrEqual(120);
     expect(echoLengths(['Giữ giá cũ cho khách A', 'Giữ giá cũ cho khách A'])).toEqual([12, 12]);
   });
 });
@@ -103,6 +107,75 @@ describe('a short line that opens a longer one', () => {
     const out = checkTranslation(JSON.stringify({ segments: [first, { ...second, echo: first?.echo }] }), keyed, 'en');
     expect(out[0]?.state).toBe('ok');
     expect(out[1]).toEqual({ key: 'k1', text: '', state: 'refused', codes: ['MISSING'] });
+  });
+});
+
+// Lines the folded comparison cannot tell apart (#7638): a tone mark or a punctuation mark is all that differs, or the lines share more than the 40 characters the echo used to be capped at.
+describe('lines that differ only in a tone mark or a punctuation mark', () => {
+  const pairs = [
+    ['Tôi bán nhà.', 'Tôi bàn nhà.', 'I sell the house.', 'I will discuss the house.'],
+    ['Được.', 'Được?', 'Okay.', 'Okay?'],
+  ] as const;
+
+  it.each(pairs)('flags %s and %s for an echo compared as written, and no other line', (a, b) => {
+    expect(strictEchoLines([a, b, 'Gửi báo giá chi tiết cho khách'], echoLengths([a, b, 'Gửi báo giá chi tiết cho khách']))).toEqual([true, true, false]);
+    // The same text twice is interchangeable: no strictness.
+    expect(strictEchoLines([a, a], echoLengths([a, a]))).toEqual([false, false]);
+    expect(strictFold(`  ${a.toUpperCase()}   `)).toBe(a.toLowerCase());
+  });
+
+  it.each(pairs)('refuses the echo of %s for %s, and keeps each line\'s own echo, case and spacing aside', (a, b) => {
+    const all = [a, b];
+    const lengths = echoLengths(all);
+    const strict = strictEchoLines(all, lengths);
+    const wholes = all.map(foldForEcho);
+    const own = (i: number): string => echoPrefix(all[i] as string, lengths[i] as number);
+    const matches = (i: number, echo: string): boolean => echoMatches(all[i] as string, lengths[i] as number, echo, wholes.filter((_, j) => j !== i), strict[i] === true);
+    // The other line's opening is the same folded text: the loose comparison lets it through, the one as written does not.
+    expect(echoMatches(all[0] as string, lengths[0] as number, own(1))).toBe(true);
+    expect(matches(0, own(1))).toBe(false);
+    expect(matches(1, own(0))).toBe(false);
+    expect(matches(0, own(0))).toBe(true);
+    expect(matches(1, own(1))).toBe(true);
+    expect(matches(0, `  ${own(0).toUpperCase()}  `)).toBe(true);
+    // The mark that tells the two apart is the whole of the point: an echo that drops it is refused.
+    expect(matches(0, foldForEcho(own(0)))).toBe(false);
+  });
+
+  it.each(pairs)('refuses, in the answer, the lines of %s and %s whose echoes were swapped, and keeps the right ones', (a, b, textA, textB) => {
+    const sources = [a, b, 'Cảm ơn mọi người'];
+    const keyed = sources.map((text, index) => ({ key: `k${index}`, text }));
+    const [first, second, third] = answerEntries(sources, [textA, textB, 'Thank you all.']);
+    const ok = checkTranslation(JSON.stringify({ segments: [first, second, third] }), keyed, 'en');
+    expect(ok.map((s) => s.state)).toEqual(['ok', 'ok', 'ok']);
+    // Each line carries the other's echo: the folded text is the same, the text as written is not.
+    const swapped = checkTranslation(JSON.stringify({ segments: [{ ...first, echo: second?.echo }, { ...second, echo: first?.echo }, third] }), keyed, 'en');
+    expect(swapped[0]).toEqual({ key: 'k0', text: '', state: 'refused', codes: ['MISSING'] });
+    expect(swapped[1]).toEqual({ key: 'k1', text: '', state: 'refused', codes: ['MISSING'] });
+    expect(swapped[2]?.state).toBe('ok');
+  });
+});
+
+describe('lines that share more than 40 characters', () => {
+  const opening = 'Chúng tôi đã thống nhất rằng hợp đồng này ';
+  const sources = [`${opening}đã ký`, `${opening}nhưng không ký`, 'Cảm ơn mọi người'];
+  const keyed = sources.map((text, index) => ({ key: `k${index}`, text }));
+
+  it('asks for an echo that reaches past the shared opening', () => {
+    const lengths = echoLengths(sources);
+    expect(lengths[0]).toBeGreaterThan(opening.length);
+    expect(lengths[1]).toBeGreaterThan(opening.length);
+    expect(lengths[2]).toBe(ECHO_BASE);
+  });
+
+  it('refuses the swap of the two lines when the echoes went with the answers, and keeps the right ones', () => {
+    const [first, second, third] = answerEntries(sources, ['We agreed this contract was signed.', 'We agreed this contract but it is not signed.', 'Thank you all.']);
+    const ok = checkTranslation(JSON.stringify({ segments: [first, second, third] }), keyed, 'en');
+    expect(ok.map((s) => s.state)).toEqual(['ok', 'ok', 'ok']);
+    const swapped = checkTranslation(JSON.stringify({ segments: [{ ...first, echo: second?.echo }, { ...second, echo: first?.echo }, third] }), keyed, 'en');
+    expect(swapped[0]).toEqual({ key: 'k0', text: '', state: 'refused', codes: ['MISSING'] });
+    expect(swapped[1]).toEqual({ key: 'k1', text: '', state: 'refused', codes: ['MISSING'] });
+    expect(swapped[2]?.state).toBe('ok');
   });
 });
 
