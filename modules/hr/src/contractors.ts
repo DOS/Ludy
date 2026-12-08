@@ -646,7 +646,7 @@ export const contractorList = defineQuery({
         eb.exists(
           eb
             .selectFrom('ludy_hr.contractor_commitment as cc')
-            .select(sql`1`.as('one'))
+            .select('cc.id')
             .whereRef('cc.org_id', '=', 'c.org_id')
             .whereRef('cc.contractor_id', '=', 'c.id')
             .where('cc.status', '=', 'active')

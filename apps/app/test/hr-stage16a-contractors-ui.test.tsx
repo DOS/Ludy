@@ -54,8 +54,10 @@ const ENTITIES: LegalEntity[] = [
     name: 'Cong ty TNHH Ludy Viet Nam',
     taxCode: '0312345678',
     kind: 'company',
+    parentId: null,
     isDefault: true,
     createdAt: '2026-01-01T00:00:00.000Z',
+    updatedAt: '2026-01-01T00:00:00.000Z',
   },
 ];
 

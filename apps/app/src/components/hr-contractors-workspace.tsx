@@ -564,17 +564,18 @@ function ContractorDetailPanel({
                   onChange={(e) => setCommitmentNotes(e.target.value)}
                 />
               </div>
-              <div className="flex items-center gap-2 sm:col-span-2 max-md:min-h-11">
+              <Label
+                htmlFor="hr-ck-below-threshold"
+                className="flex items-center gap-2 text-xs font-normal text-foreground sm:col-span-2 max-md:min-h-11"
+              >
                 <input
                   id="hr-ck-below-threshold"
                   type="checkbox"
                   checked={belowThreshold}
                   onChange={(e) => setBelowThreshold(e.target.checked)}
                 />
-                <Label htmlFor="hr-ck-below-threshold" className="text-xs font-normal text-foreground">
-                  {t('commitmentBelowThreshold')}
-                </Label>
-              </div>
+                {t('commitmentBelowThreshold')}
+              </Label>
               <div className="flex justify-end">
                 <Button
                   type="button"

@@ -1941,7 +1941,7 @@ export type HrContractorPaymentMethod = (typeof HR_CONTRACTOR_PAYMENT_METHODS)[n
 export type HrContractorPayoutTable = Refine<
   G.HrContractorPayoutTable,
   {
-    cost_function: Generated<HrPayFunction>;
+    cost_function: Generated<(typeof HR_PAY_FUNCTIONS)[number]>;
     status: Generated<HrContractorPayoutStatus>;
     payment_method: Generated<HrContractorPaymentMethod>;
     legal_entity_id: LegalEntityColumn;
