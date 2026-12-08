@@ -229,3 +229,30 @@ Each step is one issue, one worktree, and one PR targeting `dev`, starting with 
 | `S15-1` | [#7126](https://github.com/DOS/Ludy/issues/7126) | Channel setup (Telegram Bot + Slack Webhook), sealed credentials via `CredentialBroker`, member Telegram opt-in/revoke, worker delivery | `S15-0` (#7123) |
 | `S15-2` | [#7127](https://github.com/DOS/Ludy/issues/7127) | Daily missing-punch attendance reminders and L1/HR pending approval digest notifications (deep-links to `/o/<slug>/hr/attendance?tab=approvals`) | `S15-1` (#7126) |
 | `S15-3` | [#7128](https://github.com/DOS/Ludy/issues/7128) | PDPL-safe link-only payslip publish chat notifications (`/o/<slug>/hr/my`) and Stage 15 Playwright E2E suite | `S15-1` (#7126), `S15-2` (#7127) |
+
+## 12. Stage 16: CTV, freelancer, and seasonal contractor payouts (10% PIT, 08/CK-TNCN, VietQR)
+
+### Owner decisions (2026-12-08)
+
+- **Scope (OPC & SME Fit):** Isolated CTV, freelancer, and seasonal contractor directory (`ludy_hr.contractor`, `ludy_hr.contractor_commitment`, `ludy_hr.contractor_payout`) separate from salaried `ludy_hr.payroll_employee` so compulsory BHXH, `D02-LT`, `01/PLI`, and `05-1/BK-QTT-TNCN` are never contaminated.
+  - **Fit:** paying collaborators, freelancers, and seasonal contractors is a recurring monthly or per-gig task for OPCs and SMEs.
+  - **Smallest slice:** one person can add a contractor, record a payout, and generate a VietQR payment or `05-2/BK-QTT-TNCN` draft with zero setup.
+  - **AI part:** Ly coworker (`hr.contractor_payout_check`) summarizes compliance flags; all calculations are deterministic, core flows work with AI off, and a person approves payouts and ledger postings.
+- **Security & PDPL (`Law 91/2025/QH15`):** `SubjectVault` (`ludy:s1:`) sealed columns (`national_id_sealed`, `tax_code_sealed`, `bank_account_sealed`) with single-column positively anchored CHECK constraints, tenant RLS (`ludy_kernel.apply_tenant_rls`) plus `mcp_sealed_closed`, 10-year tax/accounting retention (`hr.contractor.erase`), and `org_purge`.
+- **Withholding rules (`decimal.js`, TT111/2013 Dieu 25):**
+  - Resident `< 2,000,000` VND per payout: `0%` PIT plus a `split_payment_warning` flag when monthly cumulative payouts reach `>= 2,000,000` VND.
+  - Resident `>= 2,000,000` VND per payout: `10%` PIT unless the contractor has a valid `tax_code_sealed` and an active `08/CK-TNCN` commitment for `tax_year` (`0%`).
+  - Non-resident: `20%` PIT (no `08/CK-TNCN` exemption).
+- **Payout & Ledger Posting:** Non-custodial NAPAS VietQR per contractor (owner/admin, 5-min MFA step-up, `CTV<YYYYMM>` zero-PII memo); Finance `journal_voucher.record` proposal via `kernel.proposal.request` supporting TT133 (`6422`/`6421`/`154`) and TT99 (`6427`/`6417`/`6277`/`154`) Dr gross, Cr `3335` PIT, Cr `3388` zero-setup default payable (or `1121`/`1111` for direct settlement), flagged commentary pending [#2535](https://github.com/DOS/Ludy/issues/2535).
+- **Reporting & AI (`hr.contractor_payout_check`):** `05-2/BK-QTT-TNCN` XLSX/print export with `BAN NHAP` draft banner pending [#2535](https://github.com/DOS/Ludy/issues/2535) / [#2536](https://github.com/DOS/Ludy/issues/2536) (no HTKK XML before [#2536](https://github.com/DOS/Ludy/issues/2536)); Ly coworker `hr.contractor_payout_check` reads strictly pseudonymized `C1..Cn` compliance flags with zero PII sent to the LLM and full deterministic fallback when AI is off.
+
+### Stage 16 build issues
+
+Each step is one issue, one worktree, and one PR targeting `dev`, starting with Step 0 invariant pre-registration before any migration or runtime change:
+
+| Step | Issue | Scope | Depends on |
+| --- | --- | --- | --- |
+| `S16-0` | [#7405](https://github.com/DOS/Ludy/issues/7405) | Step 0 invariant pre-registration | none |
+| `S16-1` | [#7406](https://github.com/DOS/Ludy/issues/7406) | Contractor directory, `SubjectVault` sealing, `08/CK-TNCN`, PDPL erasure & `org_purge` | `S16-0` (#7405) |
+| `S16-2` | [#7407](https://github.com/DOS/Ludy/issues/7407) | CTV payouts, 10%/20% PIT, VietQR & TT133/TT99 ledger posting | `S16-1` (#7406) |
+| `S16-3` | [#7408](https://github.com/DOS/Ludy/issues/7408) | `05-2/BK-QTT-TNCN` export, Ly AI `hr.contractor_payout_check` & Stage 16 Playwright E2E suite | `S16-1` (#7406), `S16-2` (#7407) |
